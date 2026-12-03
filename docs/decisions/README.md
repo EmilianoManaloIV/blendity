@@ -167,6 +167,7 @@ Open each record for its status, amendments and superseding decisions. The numbe
 | [0157](0157-unity-gloss-edit.md) | A measured Unity roughness merges into each material state |
 | [0158](0158-play-pose-before-views.md) | Apply a held rig gizmo before the Play pose step |
 | [0159](0159-vulkan-queued-presentation.md) | Record Vulkan presentation before the deferred scene completes |
+| [0160](0160-gpu-row-refresh-cohorts.md) | Refresh opaque instance rows in cohorts and transparent rows together |
 
 ## Template
 

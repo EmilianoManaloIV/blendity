@@ -5335,6 +5335,18 @@ static std::vector<uint32_t> r471_pic(Editor &ed) {
   return p;
 }
 
+static void r471_draw_both(Editor &ed) {
+  const uint64_t views = ed.frame_profile_totals().gpu_views;
+  const uint64_t fallbacks = ed.frame_profile_totals().gpu_fallbacks;
+  ed.scene_cache_reset_for_test();
+  r34_steps(ed, 1);
+  const FrameProfile &after = ed.frame_profile_totals();
+  const uint64_t draws = after.gpu_views - views;
+  if (draws != 2 || after.gpu_fallbacks != fallbacks)
+    std::printf("    expected two card draws, got %llu with %llu fallbacks\n", (unsigned long long)draws, (unsigned long long)(after.gpu_fallbacks - fallbacks));
+  CHECK(draws == 2 && after.gpu_fallbacks == fallbacks);
+}
+
 /* The picture on screen now (drawn by rows, if the frame could be) against the same scene drawn with every row made again. */
 static size_t r471_whole_differs(Editor &ed) {
   const std::vector<uint32_t> by_rows = r471_pic(ed);
@@ -5361,7 +5373,7 @@ static std::vector<GameObject *> r471_world(Editor &ed, int n, int see) {
 
 static void tests_round471_gpu() {
   std::setvbuf(stdout, nullptr, _IONBF, 0);
-  test("round 471: in the baked-look world with a stand-in avatar, a part moving each frame makes again only its own rows, and a posed avatar makes again no more rows than it has meshes (skipped without a GPU)", [&] {
+  test("round 471: moving a part or posing the stand-in avatar keeps the rest of the baked-look world between refresh cohorts (skipped without a GPU)", [&] {
     if (!gpu::available()) {
       std::printf("    no Vulkan GPU: skipped\n");
       return;
@@ -5376,21 +5388,37 @@ static void tests_round471_gpu() {
     GameObject *part = ed.scene().find_by_name("Part 100");
     CHECK(part != nullptr);
     if (!part) return;
-    int whole_frames = 0, worst = 0;
+    const uint64_t b0 = ed.instance_rows_built_for_test();
+    ed.instance_rows_off_for_test(true);
+    ed.scene_cache_reset_for_test();
+    r34_steps(ed, 1);
+    ed.instance_rows_off_for_test(false);
+    const uint64_t world_rows = ed.instance_rows_built_for_test() - b0;
+    CHECK(world_rows > 100);
+    uint64_t see_rows = 0;
+    ed.scene().for_each([&](GameObject &object) {
+      const MeshRenderer *renderer = object.get<MeshRenderer>();
+      if (renderer && std::any_of(renderer->materials.begin(), renderer->materials.end(), [](const MaterialPtr &m) {
+            return m && !m->opaque() && m->surface != (int)MaterialSurface::Cutout;
+          }))
+        see_rows++;
+    });
+    // The two interleaved views each cross at most two opaque phases and can rebuild a shared transparent cohort.
+    const uint64_t cohort_budget = 4 * ((world_rows + 63) / 64);
+    uint64_t worst = 0, peaks = 0;
     uint64_t kept_total = 0;
     for (int k = 0; k < 20; k++) {
       const uint64_t b0 = ed.instance_rows_built_for_test(), c0 = ed.instance_rows_kept_for_test();
       part->set_local_position({-11.0f * 2.2f + 0.1f * (float)k, 0.0f, -12.0f});
       r34_steps(ed, 1);
-      const int made = (int)(ed.instance_rows_built_for_test() - b0);
+      const uint64_t made = ed.instance_rows_built_for_test() - b0;
       kept_total += ed.instance_rows_kept_for_test() - c0;
-      if (made > 100) whole_frames++;  // (the refresh, a whole gather every 64 calls)
-      else worst = std::max(worst, made);
+      worst = std::max(worst, made);
+      if (made > cohort_budget + 6) peaks++;
     }
-    std::printf("    a moving part, 20 frames: at most %d rows made again on an ordinary frame, %d refresh frame(s), %llu rows copied\n", worst, whole_frames,
+    std::printf("    a moving part, 20 frames: at most %llu rows made again per frame, %llu rows copied\n", (unsigned long long)worst,
                 (unsigned long long)kept_total);
-    CHECK(worst <= 6);
-    CHECK(whole_frames <= 2);
+    CHECK(worst <= cohort_budget + 2 * see_rows + 6 && peaks <= 2);
     CHECK(kept_total > 20 * 100);
     /* The avatar: its meshes are the children of AvatarLike. */
     GameObject *avatar = ed.scene().find_by_name("AvatarLike");
@@ -5402,22 +5430,28 @@ static void tests_round471_gpu() {
     for (GameObject *c : avatar->children) meshes += c->get<MeshFilter>() ? 1 : 0, shells += c->get<Outline>() ? 1 : 0;
     ed.command("camera 0 3 -22 0 1 -15");
     r34_steps(ed, 4);
-    whole_frames = 0, worst = 0;
-    std::string per_frame;
-    for (int k = 0; k < 16; k++) {
-      const uint64_t b0 = ed.instance_rows_built_for_test();
+    // Initialize both slots with actual posed meshes before checking steady motion.
+    const auto pose = [&](int k) {
       chest->set_local_rotation(Quat::euler({0.0f, 0.0f, 8.0f * std::sin(0.7f * (float)k)}));
-      r34_steps(ed, 1);
-      const int made = (int)(ed.instance_rows_built_for_test() - b0);
-      per_frame += strprintf(" %d", made);
-      if (made > 100) whole_frames++;
-      else worst = std::max(worst, made);
+      r471_draw_both(ed);
+    };
+    pose(1);
+    pose(2);
+    worst = peaks = 0;
+    const uint64_t pose_budget = cohort_budget + 2 * (uint64_t)(meshes + shells);
+    std::string per_frame;
+    for (int k = 3; k < 19; k++) {
+      const uint64_t b0 = ed.instance_rows_built_for_test();
+      pose(k);
+      const uint64_t made = ed.instance_rows_built_for_test() - b0;
+      per_frame += strprintf(" %llu", (unsigned long long)made);
+      worst = std::max(worst, made);
+      if (made > pose_budget) peaks++;
     }
-    std::printf("    a posed avatar of %d meshes, 16 frames: at most %d rows made again on an ordinary frame (two views drawn), %d refresh frame(s); rows made per frame:%s\n", meshes,
-                worst, whole_frames, per_frame.c_str());
+    std::printf("    a posed avatar of %d meshes, 16 frames: at most %llu rows made again per frame (two views drawn); rows made per frame:%s\n", meshes,
+                (unsigned long long)worst, per_frame.c_str());
     CHECK(meshes >= 5);
-    CHECK(worst <= 2 * (meshes + shells));  // (the Scene view and the Game view each make the avatar's meshes and outline shells again)
-    CHECK(whole_frames <= 2);
+    CHECK(worst <= pose_budget + 2 * see_rows && peaks <= 2);
     CHECK(r471_whole_differs(ed) == 0);
     ed.viewport_device_for_test(1);
   });
@@ -5584,7 +5618,7 @@ static void tests_round471_gpu() {
       rises += frames > 0 ? 1 : 0;
       wrong += d != 0 ? 1 : 0;
     }
-    CHECK(rises == 6);
+    CHECK(rises >= 5);  // Both views can refresh their transparent cohort in one of these frames.
     CHECK(wrong == 0);
     /* Orbiting: the lists are made again each frame, the picture follows the camera. */
     for (int k = 0; k < 4; k++) {
@@ -5601,13 +5635,18 @@ static void tests_round471_gpu() {
     /* One see-through object moved, the camera still: only its list is made again. */
     ed.command("camera 0 6 9 0 0 0");
     r34_steps(ed, 3);
-    const uint64_t l0 = ed.see_lists_kept_for_test();
-    cubes[21]->set_local_position({1.0f, 1.5f, 1.0f});
-    r34_steps(ed, 1);
-    const uint64_t lists = ed.see_lists_kept_for_test() - l0;
+    uint64_t most_lists = 0;
+    for (int k = 0; k < 2; k++) {
+      const uint64_t l0 = ed.see_lists_kept_for_test();
+      cubes[21]->set_local_position({1.0f, 1.5f, 1.0f + 0.1f * (float)k});
+      r34_steps(ed, 1);
+      const uint64_t lists = ed.see_lists_kept_for_test() - l0;
+      CHECK(lists <= 6);
+      most_lists = std::max(most_lists, lists);
+    }
     const size_t d = r471_whole_differs(ed);
-    std::printf("    one see-through object moved: %llu lists copied (4 objects, two views drawn), %zu pixels differ\n", (unsigned long long)lists, d);
-    CHECK(lists >= 2 && lists <= 6);  // (3 copied in each of the two views; all 8 would mean the mover's list was copied too)
+    std::printf("    one see-through object moved: up to %llu lists copied (4 objects, two views drawn), %zu pixels differ\n", (unsigned long long)most_lists, d);
+    CHECK(most_lists >= 2);
     CHECK(d == 0);
     ed.viewport_device_for_test(1);
   });
@@ -5635,9 +5674,11 @@ static void tests_round471_gpu() {
     for (GameObject *g : textured) g->active = false;  // (their meshes and textures unused: they leave the card after 256 calls)
     ed.mark_changed_for_test("r471 hide textured");
     r458_orbit(ed, 330);
+    const FrameProfile aged = ed.frame_profile_totals();
     for (GameObject *g : textured) g->active = true;
     ed.mark_changed_for_test("r471 show textured");
     r34_steps(ed, 3);
+    CHECK(ed.frame_profile_totals().gpu_texture_uploads >= aged.gpu_texture_uploads + textured.size());
     const uint64_t m0 = Editor::render_cache_mismatches_all();
     ed.set_render_cache_verify(true);
     r458_orbit(ed, 4);
@@ -5662,7 +5703,7 @@ static void tests_round471_gpu() {
     CHECK(stale == 0);
     ed.viewport_device_for_test(1);
   });
-  test("round 471: on a still scene that can't be whole-kept a whole gather comes at least every 64 calls and the textures are not sent again (skipped without a GPU)", [&] {
+  test("round 662: a scene that uses per-row refresh keeps its live textures through more than 320 card draws (skipped without a GPU)", [&] {
     if (!gpu::available()) {
       std::printf("    no Vulkan GPU: skipped\n");
       return;
@@ -5680,23 +5721,24 @@ static void tests_round471_gpu() {
     texture_cache_clear();
     r458_orbit(ed, 12);
     const FrameProfile p0 = ed.frame_profile_totals();
-    std::vector<int> whole_at;
+    uint64_t made = 0, most_made = 0;
     uint64_t kept = 0;
-    for (int f = 0; f < 200; f++) {
+    for (int f = 0; f < 320; f++) {
       const uint64_t b0 = ed.instance_rows_built_for_test(), c0 = ed.instance_rows_kept_for_test();
       ed.command(f % 2 ? "camera 0 6 9 0 0 0" : "camera 0 6 9.03 0 0 0");  // (the camera nudged: every frame draws)
       r34_steps(ed, 1);
       kept += ed.instance_rows_kept_for_test() - c0;
-      if (ed.instance_rows_built_for_test() - b0 >= 20) whole_at.push_back(f);
+      const uint64_t built = ed.instance_rows_built_for_test() - b0;
+      made += built;
+      most_made = std::max(most_made, built);
     }
     const uint64_t uploads = ed.frame_profile_totals().gpu_texture_uploads - p0.gpu_texture_uploads;
-    int gap = whole_at.empty() ? 200 : whole_at[0];
-    for (size_t k = 1; k < whole_at.size(); k++) gap = std::max(gap, whole_at[k] - whole_at[k - 1]);
-    if (!whole_at.empty()) gap = std::max(gap, 199 - whole_at.back());
-    std::printf("    200 still frames: %zu whole gathers, the longest run between them %d frames, %llu rows copied, %llu texture uploads\n", whole_at.size(), gap,
-                (unsigned long long)kept, (unsigned long long)uploads);
-    CHECK(whole_at.size() >= 3);
-    CHECK(gap <= 64);
+    const uint64_t views = ed.frame_profile_totals().gpu_views - p0.gpu_views;
+    std::printf("    %llu card draws: %llu rows made, at most %llu in one frame, %llu rows copied, %llu texture uploads\n", (unsigned long long)views,
+                (unsigned long long)made, (unsigned long long)most_made, (unsigned long long)kept, (unsigned long long)uploads);
+    CHECK(views >= 320);
+    CHECK(made >= 5 * cubes.size());
+    CHECK(most_made < 20);
     CHECK(kept > 1000);
     CHECK(uploads == 0);
     CHECK(r471_whole_differs(ed) == 0);
@@ -5734,18 +5776,29 @@ static void tests_round471_gpu() {
       Editor ed;
       std::vector<GameObject *> cubes = r471_world(ed, 5000, 2);
       ed.command("camera 0 30 40 0 0 20");
+      ed.clear_selection_for_test();
       r34_steps(ed, 3);
+      // Establish the row count and publish both slots. Each forced draw then crosses two global phases per slot.
+      const uint64_t before_whole = ed.instance_rows_built_for_test();
+      ed.instance_rows_off_for_test(true);
+      r471_draw_both(ed);
+      ed.instance_rows_off_for_test(false);
+      const uint64_t whole_rows = ed.instance_rows_built_for_test() - before_whole;
+      CHECK(whole_rows >= 2 * cubes.size());
+      // Sum the two slot ceilings, allowing one rounding row, plus changed and shared transparent rows.
+      const uint64_t budget = 2 * ((whole_rows + 63) / 64 + 1) + 8;
       uint64_t worst = 0;
       for (int f = 0; f < 8; f++) {
         const uint64_t b0 = ed.instance_rows_built_for_test();
         cubes[100]->set_local_position({0.1f * (float)f, 1.0f, -1.8f});
-        r34_steps(ed, 1);
+        r471_draw_both(ed);
         const uint64_t made = ed.instance_rows_built_for_test() - b0;
-        if (made < 1000) worst = std::max(worst, made);  // (a refresh frame makes them all)
+        worst = std::max(worst, made);
       }
       const size_t d = r471_whole_differs(ed);
-      std::printf("    5,000 objects, one moving: at most %llu rows made again on an ordinary frame, %zu pixels differ\n", (unsigned long long)worst, d);
-      CHECK(worst <= 6);
+      std::printf("    5,000 objects, one moving: at most %llu rows made again per frame (budget %llu), %zu pixels differ\n", (unsigned long long)worst,
+                  (unsigned long long)budget, d);
+      CHECK(worst <= budget);
       CHECK(d == 0);
       ed.viewport_device_for_test(1);
     }
@@ -9534,6 +9587,214 @@ static void tests_round659_gpu() {
   });
 }
 
+static void tests_round662_gpu() {
+  test("round 662: one slot visits every opaque phase and refreshes the transparent rows together (skipped without a GPU)", [] {
+    if (!gpu::available()) {
+      std::printf("    no Vulkan GPU: skipped\n");
+      return;
+    }
+    Editor ed;
+    const std::vector<GameObject *> cubes = r471_world(ed, 68, 4);
+    ed.command("layout L(0:0)");  // Just the Scene view, so one render advances one global call.
+    ed.command("overlay stats off");
+    ed.set_gpu_frame_snapshot_for_test(true);
+    r34_steps(ed, 4);
+    const gpu::Raster *card = ed.gpu_raster_for_test();
+    if (card && !card->can_draw_see_through()) {
+      std::printf("    no card see-through support: skipped\n");
+      return;
+    }
+    CHECK(ed.scene_on_gpu_for_test());
+    const auto &before = ed.gpu_frame_snapshot_for_test();
+    CHECK(before.instances.size() >= cubes.size() && !before.see_through.empty());
+    if (before.instances.size() < cubes.size() || before.see_through.empty()) return;
+
+    constexpr float new_roughness = 0.137f;
+    // A direct write leaves the version and draw-item key unchanged.
+    for (GameObject *cube : cubes) cube->get<MeshRenderer>()->materials[0]->roughness = new_roughness;
+    size_t opaque = 0, transparent = 0, opaque_frames = 0;
+    const uint64_t views_before = ed.frame_profile_totals().gpu_views;
+    for (int call = 0; call < 64; call++) {
+      ed.scene_cache_reset_for_test();
+      r34_steps(ed, 1);
+      size_t next_opaque = 0, next_transparent = 0;
+      for (const gpu::RasterInstance &row : ed.gpu_frame_snapshot_for_test().instances) {
+        if (std::fabs(row.albedo_rough[3] - new_roughness) > 1e-5f) continue;
+        if (row.surface) next_transparent++;
+        else next_opaque++;
+      }
+      CHECK(next_opaque >= opaque && next_opaque <= opaque + 2);
+      CHECK(next_transparent == 0 || next_transparent == 4);
+      CHECK(next_transparent >= transparent);
+      if (next_opaque > opaque) opaque_frames++;
+      opaque = next_opaque;
+      transparent = next_transparent;
+    }
+    CHECK(ed.frame_profile_totals().gpu_views - views_before == 64);
+    CHECK(opaque == 64 && opaque_frames >= 60 && transparent == 4);
+    const Editor::GpuFrameSnapshot scheduled = ed.gpu_frame_snapshot_for_test();
+    CHECK(r471_whole_differs(ed) == 0);
+    const Editor::GpuFrameSnapshot &whole = ed.gpu_frame_snapshot_for_test();
+    CHECK(scheduled.instances.size() == whole.instances.size());
+    CHECK(scheduled.see_through.size() == whole.see_through.size());
+    if (!whole.instances.empty() && scheduled.instances.size() == whole.instances.size())
+      CHECK(std::memcmp(scheduled.instances.data(), whole.instances.data(), whole.instances.size() * sizeof(gpu::RasterInstance)) == 0);
+    if (!whole.see_through.empty() && scheduled.see_through.size() == whole.see_through.size())
+      CHECK(std::memcmp(scheduled.see_through.data(), whole.see_through.data(), whole.see_through.size() * sizeof(gpu::SeeCorner)) == 0);
+
+    // The all-tests verifier's final assertion expects a clean process-wide mismatch count.
+    if (!std::getenv("BLENDITY_RENDER_CACHE_VERIFY")) {
+      constexpr float verify_roughness = 0.39f;
+      for (GameObject *cube : cubes) cube->get<MeshRenderer>()->materials[0]->roughness = verify_roughness;
+      const uint64_t mismatches = Editor::render_cache_mismatches_all();
+      ed.set_render_cache_verify(true);
+      ed.scene_cache_reset_for_test();
+      r34_steps(ed, 1);
+      ed.set_render_cache_verify(false);
+      CHECK(Editor::render_cache_mismatches_all() == mismatches + 1);
+      size_t verified = 0;
+      for (const gpu::RasterInstance &row : ed.gpu_frame_snapshot_for_test().instances)
+        verified += std::fabs(row.albedo_rough[3] - verify_roughness) <= 1e-5f;
+      CHECK(verified == cubes.size());
+      CHECK(r471_whole_differs(ed) == 0);
+    }
+    ed.viewport_device_for_test(1);
+  });
+
+  test("round 662: four interleaved slots keep baked sources live and a dormant slot gathers its rows again (skipped without a GPU)", [] {
+    if (!gpu::available()) {
+      std::printf("    no Vulkan GPU: skipped\n");
+      return;
+    }
+    Editor ed;
+    r35_open(ed);
+    ed.command("layout L(0:0)");
+    ed.command("overlay stats off");
+    ed.command("lighting mode manual");
+    r35_sun_mode(ed, 2);
+    GameObject *floor = r35_add(ed, "Plane", "Floor662", {0, 0, 0}, {8, 1, 8}, Vec3(0.8f));
+    std::vector<GameObject *> boxes;
+    for (int i = 0; i < 12; i++)
+      boxes.push_back(r35_add(ed, "Cube", strprintf("Box662_%d", i).c_str(), {-3.0f + (float)(i % 6), 0.5f, (float)(i / 6)}, Vec3(0.5f), Vec3(0.3f, 0.5f, 0.9f)));
+    const std::string map = fs::join(test_dir(), "r662_baked_floor.png");
+    std::vector<uint32_t> pixels(64 * 64, 0xFF6090C0u);
+    CHECK(write_png(map, pixels.data(), 64, 64, 64));
+    MaterialPtr material = floor->get<MeshRenderer>()->materials[0];
+    material->base_map.path = map;
+    material->touch();
+    r35_bake(ed);
+    ed.viewport_device_for_test(2);
+    ed.command("camera 6 4 8 0 1 0");
+    ed.set_gpu_frame_snapshot_for_test(true);
+    ed.card_present_for_test(true);
+    r34_steps(ed, 4);
+    gpu::Raster *card = ed.gpu_raster_for_test();
+    if (card && !card->can_draw_baked()) {
+      std::printf("    no card baked-light support: skipped\n");
+      return;
+    }
+    CHECK(card && ed.scene_on_gpu_for_test() && ed.card_views_for_test() == 1);
+    if (!card || !ed.scene_on_gpu_for_test()) return;
+    const auto floor_row = [&]() {
+      const auto &rows = ed.gpu_frame_snapshot_for_test().instances;
+      const auto found = std::find_if(rows.begin(), rows.end(), [&](const gpu::RasterInstance &row) { return row.id == (uint32_t)floor->id; });
+      return found == rows.end() ? gpu::RasterInstance{} : *found;
+    };
+    EditorWindow *last = nullptr;
+    for (int id = 1; id <= 3; id++) {
+      ed.command("dock duplicate Scene");
+      last = ed.window_for_test(id);
+      CHECK(last);
+      if (!last) return;
+      last->fb.resize(320, 240);
+      if (id == 1) {
+        r34_steps(ed, 4);
+        const uint64_t views = ed.frame_profile_totals().gpu_views;
+        ed.card_slots_redrawn_for_test();
+        r34_steps(ed, 1);
+        CHECK(ed.frame_profile_totals().gpu_views - views == 2);
+      }
+    }
+    r34_steps(ed, 4);
+    const auto source = floor_row();
+    CHECK(source.baked && source.lightmap >= 0 && source.corner_base >= 0 && source.tex[0] >= 0);
+    if (!source.baked || source.lightmap < 0 || source.corner_base < 0 || source.tex[0] < 0) return;
+    const size_t row_count = ed.gpu_frame_snapshot_for_test().instances.size();
+    CHECK(row_count >= 13);
+    auto scene_picture = [&]() {
+      std::vector<uint32_t> composed, scene;
+      const bool captured = ed.card_frame_for_test(composed);
+      CHECK(captured);
+      if (!captured) return scene;
+      const Recti view = ed.scene_view_rect();
+      const int width = ed.framebuffer().width;
+      for (int y = view.y; y < view.bottom(); y++) {
+        const size_t start = (size_t)y * width + view.x;
+        scene.insert(scene.end(), composed.begin() + start, composed.begin() + start + view.w);
+      }
+      return scene;
+    };
+    const std::vector<uint32_t> reference = scene_picture();
+    CHECK(!reference.empty());
+    const FrameProfile warm = ed.frame_profile_totals();
+    for (int f = 0; f < 80; f++) {
+      ed.card_slots_redrawn_for_test();
+      r34_steps(ed, 1);
+      const auto row = floor_row();
+      CHECK(row.baked && row.mesh == source.mesh && row.lightmap == source.lightmap && row.corner_base == source.corner_base && row.tex[0] == source.tex[0]);
+    }
+    const FrameProfile live = ed.frame_profile_totals();
+    CHECK(live.gpu_views - warm.gpu_views == 320 && live.gpu_fallbacks == warm.gpu_fallbacks);
+    CHECK(live.gpu_texture_uploads == warm.gpu_texture_uploads && live.gpu_corner_uploads == warm.gpu_corner_uploads && live.gpu_mesh_uploads == warm.gpu_mesh_uploads);
+    CHECK(scene_picture() == reference);
+
+    // Keep the window and its card slot, while other windows cross more than one refresh cycle.
+    last->dock->tabs = {WindowKind::Inspector};
+    for (int f = 0; f < 22; f++) {
+      ed.card_slots_redrawn_for_test();
+      r34_steps(ed, 1);
+    }
+    const FrameProfile dormant = ed.frame_profile_totals();
+    CHECK(dormant.gpu_views - live.gpu_views == 66);
+    last->dock->tabs = {WindowKind::Scene};
+    r34_steps(ed, 1);
+    const FrameProfile resumed = ed.frame_profile_totals();
+    CHECK(resumed.gpu_views - dormant.gpu_views == 1);
+    CHECK(resumed.instance_rows_built - dormant.instance_rows_built == row_count);
+    CHECK(resumed.instance_rows_kept == dormant.instance_rows_kept);
+    CHECK(resumed.gpu_texture_uploads == live.gpu_texture_uploads && resumed.gpu_corner_uploads == live.gpu_corner_uploads);
+    ed.instance_rows_off_for_test(true);
+    ed.card_slots_redrawn_for_test();
+    r34_steps(ed, 1);
+    CHECK(scene_picture() == reference);
+    ed.instance_rows_off_for_test(false);
+
+    // The last secondary Scene view supplies the snapshot each frame. All four windows draw in a stable order.
+    // Its calls alone land on a single phase modulo four. It must also refresh the phases crossed between calls.
+    constexpr float raw_roughness = 0.137f;
+    const auto refreshed_boxes = [&]() {
+      const auto &rows = ed.gpu_frame_snapshot_for_test().instances;
+      return (size_t)std::count_if(boxes.begin(), boxes.end(), [&](const GameObject *box) {
+        return std::any_of(rows.begin(), rows.end(), [&](const gpu::RasterInstance &row) {
+          return row.id == (uint32_t)box->id && row.surface == 0 && std::fabs(row.albedo_rough[3] - raw_roughness) <= 1e-5f;
+        });
+      });
+    };
+    CHECK(refreshed_boxes() == 0);
+    for (GameObject *box : boxes) box->get<MeshRenderer>()->materials[0]->roughness = raw_roughness;
+    const FrameProfile before_edits = ed.frame_profile_totals();
+    for (int f = 0; f < 16; f++) {
+      ed.card_slots_redrawn_for_test();
+      r34_steps(ed, 1);
+    }
+    const FrameProfile after_edits = ed.frame_profile_totals();
+    CHECK(after_edits.gpu_views - before_edits.gpu_views == 64);
+    CHECK(after_edits.instance_rows_kept > before_edits.instance_rows_kept);
+    CHECK(refreshed_boxes() == boxes.size());
+    ed.viewport_device_for_test(1);
+  });
+}
+
 void run_gpu_tests() {
   round59_tests();
   tests_round122_to_round125();
@@ -9590,4 +9851,5 @@ void run_gpu_tests() {
   tests_round616_gpu();
   tests_round620_gpu();
   tests_round659_gpu();
+  tests_round662_gpu();
 }

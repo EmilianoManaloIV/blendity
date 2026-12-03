@@ -909,6 +909,13 @@ uint64_t instances_global_key(const LightingEnv &env, const RasterOptions &opt) 
   return h;
 }
 
+constexpr uint64_t kInstanceRowRefreshPeriod = 64;
+
+bool instance_row_refresh_due(uint64_t phase, uint64_t last, uint64_t elapsed) {
+  // Offset zero is the first call after the last valid gather. Unsigned subtraction handles counter wrap.
+  return ((phase - last - 1) & (kInstanceRowRefreshPeriod - 1)) < elapsed;
+}
+
 uint64_t instances_key(const std::vector<DrawItem> &items, const LightingEnv &env, const RasterOptions &opt) {
   constexpr uint64_t kPrime = 0x100000001B3ull;
   uint64_t h = 0xcbf29ce484222325ull;
@@ -1725,6 +1732,7 @@ bool Editor::gpu_view_draw(RenderTarget &rt, const Mat4 &v, const Mat4 &p, Vec3 
   /* Round 471 (ADR 0125): this frame's rows - an item's instances and see-through triangles, copied from the last
    * frame's (InstanceRows) or made again. */
   InstanceRows &rows = instance_rows_[slot];
+  const uint64_t rows_elapsed = gpu_calls_ - rows.last_gather_call;
   std::vector<InstanceRows::Row> new_rows;
   std::vector<const DrawItem *> row_items;
   std::deque<DrawItem> skin_cpu_items;  // (round 519: skinned items posed on the CPU - the rows and see-through jobs point at them, so they stay put)
@@ -2026,7 +2034,9 @@ bool Editor::gpu_view_draw(RenderTarget &rt, const Mat4 &v, const Mat4 &p, Vec3 
       row_items.push_back(&it);
       row_see.push_back(-1);
       const InstanceRows::Row *old = by_rows && cur_row < rows.rows.size() ? &rows.rows[cur_row] : nullptr;
-      if (old && old->keep && old->key == r.key) {
+      // Refresh see-through rows together so their periodic rebuilds only need one sort of the packed corners.
+      if (old && old->keep && old->key == r.key &&
+          (cache_verify_ || !instance_row_refresh_due(old->has_see ? 0 : cur_row, rows.last_gather_call, rows_elapsed))) {
         inst.insert(inst.end(), rows.inst.begin() + old->first, rows.inst.begin() + old->first + old->count);
         r.count = old->count, r.keep = true, r.has_see = old->has_see, r.approx = old->approx, r.caps = old->caps, r.approximated = old->approximated;
         add_notes(approx, r.approx);
@@ -2116,10 +2126,10 @@ bool Editor::gpu_view_draw(RenderTarget &rt, const Mat4 &v, const Mat4 &p, Vec3 
     prof_.ms_gpu_instances += gather_timer.ms();  // (the key and the ids asked again: all of this frame's instance work)
   }
   else {
-    /* Round 471: by rows while the last frame's stand - made on this card, under the same shade mode and textures, no
-     * card id let go since, and a whole gather (which marks every id drawn) within the last 64 calls. */
+    /* Round 471: keep rows only while the card and shared inputs match, and no card ID has been released.
+     * Round 662 (ADR 0160): after a full cycle without publishing rows, rebuild every row to refresh its resources. */
     const uint64_t rows_global = instances_global_key(env, opt) ^ (bounce_onto_lm ? 0x8000000000000000ull : 0);
-    by_rows = rows.valid && rows.card == g && rows.global == rows_global && rows.ids_gen == card_ids_gen_ && gpu_calls_ - rows.whole_call < 64 &&
+    by_rows = rows.valid && rows.card == g && rows.global == rows_global && rows.ids_gen == card_ids_gen_ && rows_elapsed < kInstanceRowRefreshPeriod &&
               !instance_rows_off_for_test_;
     inst.reserve(items.size());
     gather(by_rows);
@@ -2191,7 +2201,7 @@ bool Editor::gpu_view_draw(RenderTarget &rt, const Mat4 &v, const Mat4 &p, Vec3 
       if (insts == &inst) insts = &rows.inst;
       rows.rows = std::move(new_rows), rows.see = std::move(new_see), rows.deps = std::move(new_deps);
       rows.card = g, rows.global = rows_global, rows.ids_gen = card_ids_gen_, rows.valid = true;
-      if (!by_rows) rows.whole_call = gpu_calls_;
+      rows.last_gather_call = gpu_calls_;
     }
     prof_.ms_gpu_instances += std::max(0.0, gather_timer.ms() - ms_corners - ms_see);
   }

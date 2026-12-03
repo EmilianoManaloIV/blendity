@@ -7358,8 +7358,9 @@ class Editor {
    * frame's array and its see-through triangles; an item whose words (instance_item_sum: placement, mesh serial,
    * materials' versions, lightmap pages) and mesh id are the row's takes a copy instead of raster_instance and the
    * baked path. The texture ids inside a copy are not asked again: a texture let go bumps card_ids_gen_ (the rows are
-   * dropped), and every 64th call gathers whole, which marks them drawn. Items that are per-frame (a highlight, vertex
-   * colours, a volume, a live texture, an axis material, a texture still waiting) are made again every frame. */
+   * dropped). Periodic rebuilds mark resources as drawn: opaque rows use their position in the gather, and rows with
+   * see-through jobs refresh together (ADR 0160). Items that are per-frame (a highlight, vertex colours, a volume, a
+   * live texture, an axis material, a texture still waiting) are made again every frame. */
   struct InstanceRows {
     struct Row {
       uint64_t key = 0;      // the item's words and its mesh's card id
@@ -7377,7 +7378,8 @@ class Editor {
     };
     const gpu::Raster *card = nullptr;
     bool valid = false;
-    uint64_t global = 0, ids_gen = 0, whole_call = 0;  // what every row shares; the ids' generation; the last whole gather
+    uint64_t global = 0, ids_gen = 0;  // what every row shares; the ids' generation
+    uint64_t last_gather_call = 0;     // gpu_calls_ at the last valid publication for this slot
     std::vector<Row> rows;
     std::vector<gpu::RasterInstance> inst;
     std::vector<SeeRel> see;

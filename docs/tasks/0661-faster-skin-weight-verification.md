@@ -5,7 +5,7 @@
 - **Requirements:** R-13, Q-07
 - **Decisions:** ADR 0124. This changes how an existing membership predicate searches weights.
 - **Implementation:** Implementer, test-engineer and code-reviewer roles coordinated by the Hub.
-- **PR:** Pending.
+- **PR:** [#513](https://github.com/EmilianoManaloIV/blendity/pull/513), published head `0959c706674cc18771d16e8871eb7e085aa966ba`.
 
 ## Goal
 
