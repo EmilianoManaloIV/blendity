@@ -5,7 +5,7 @@
 - **Requirements:** R-13, Q-07
 - **Decisions:** ADR 0160 updates the row-refresh contract in ADR 0125.
 - **Implementation:** Planning-led GPU cache change with separate test engineer and code reviewer.
-- **PR:** Pending.
+- **PR:** [#514](https://github.com/EmilianoManaloIV/blendity/pull/514), published head `20e1c4fe02010b5f8865a0e4631d4e6a499b4a25`.
 
 ## Goal
 

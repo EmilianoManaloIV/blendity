@@ -1448,6 +1448,7 @@ void Editor::gpu_forget_meshes() {
   }
   const uint64_t budget = gpu_mesh_budget(gpu_view_->info());
   if (gpu_calls_ % 64 && gpu_mesh_bytes_ <= budget) return;
+  if (gpu_mesh_bytes_ > budget) gpu_view_->drain_mesh_retirements();
   std::vector<std::pair<uint64_t, const RenderMesh *>> by_age;
   for (const auto &kv : gpu_meshes_)
     if (kv.second.used != gpu_calls_) by_age.push_back({kv.second.used, kv.first});
@@ -1455,7 +1456,10 @@ void Editor::gpu_forget_meshes() {
   for (const auto &a : by_age) {
     if (gpu_calls_ - a.first <= 256 && gpu_mesh_bytes_ <= budget) break;
     GpuMesh &e = gpu_meshes_[a.second];
-    if (e.id >= 0) gpu_view_->remove_mesh(e.id);
+    if (e.id >= 0) {
+      if (gpu_mesh_bytes_ > budget) gpu_view_->remove_mesh(e.id);
+      else gpu_view_->retire_unused_mesh(e.id);
+    }
     card_ids_gen_++;  // (round 471: a mesh let go for age or the budget takes its corner blocks along - a kept row may hold their base)
     gpu_mesh_bytes_ -= e.bytes;
     gpu_meshes_.erase(a.second);

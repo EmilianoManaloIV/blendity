@@ -2589,7 +2589,7 @@ class Editor {
   int skin_kind_ = 0;                                 // the view kind collect_items_build is gathering (skin_stand_for)
   bool skin_settling_ = false;                        // this gather left a moved rest on the CPU: the list isn't kept (it counts gathers)
   SkinStand *skin_stand_of(const DrawItem &it);
-  void skin_drop_card(SkinStand &st);
+  void skin_drop_card(SkinStand &st, bool age_only = false);
   void skin_rest_moved(SkinStand &st, const RenderMesh &r, const SkinPose &sp);
   bool items_card_skin_ = false;                      // collect_items_build makes card-skin items (set by render_deferred's gather alone)
   bool skin_ranges_off_for_test_ = false;             // a test: a rest that moves is posed on the CPU, as for a card that refuses update_skin_rest (round 519's behaviour)

@@ -4,7 +4,9 @@
 #include "../src/core/view_perf.h"
 #include "../src/render/gpu_corner_arena.h"
 #include "../src/render/gpu_vk.h"
+#include <condition_variable>
 #include <cstring>
+#include <mutex>
 #include <numeric>
 #include <thread>
 
@@ -9795,6 +9797,264 @@ static void tests_round662_gpu() {
   });
 }
 
+namespace r664 {
+using Event = gpu::MeshRetirementEvent;
+
+struct ReleaseRecord {
+  Event event;
+  size_t allocations;
+  uint64_t bytes;
+  std::thread::id thread;
+};
+
+// The renderer owns the worker. Only its detached Vulkan frees are held; the render thread can still draw or reuse IDs.
+struct Trace {
+  std::mutex mutex;
+  std::condition_variable changed;
+  std::vector<ReleaseRecord> log;
+  bool hold = false, timed_out = false;
+  Event release_on = Event::PressureWait;
+
+  static void observe(void *arg, Event event, size_t count, uint64_t bytes) {
+    auto &self = *static_cast<Trace *>(arg);
+    std::unique_lock<std::mutex> lock(self.mutex);
+    self.log.push_back({event, count, bytes, std::this_thread::get_id()});
+    if (event == self.release_on || event == Event::BeforeWorkerJoin) self.hold = false;
+    self.changed.notify_all();
+    if (event == Event::BeforeWorkerFree &&
+        !self.changed.wait_for(lock, std::chrono::seconds(20), [&] { return !self.hold; })) self.timed_out = true;
+  }
+  void gate(bool closed, Event release_event = Event::PressureWait) {
+    std::lock_guard<std::mutex> lock(mutex);
+    hold = closed;
+    release_on = release_event;
+    changed.notify_all();
+  }
+  std::vector<ReleaseRecord> events(Event event) {
+    std::lock_guard<std::mutex> lock(mutex);
+    std::vector<ReleaseRecord> matches;
+    for (const ReleaseRecord &r : log)
+      if (r.event == event) matches.push_back(r);
+    return matches;
+  }
+  bool started(size_t count) {
+    std::unique_lock<std::mutex> lock(mutex);
+    return changed.wait_for(lock, std::chrono::seconds(10), [&] {
+      return (size_t)std::count_if(log.begin(), log.end(), [](const ReleaseRecord &r) { return r.event == Event::BeforeWorkerFree; }) >= count;
+    });
+  }
+};
+
+static r565::Pic picture(r565::Rig &rig, int mesh) {
+  r565::Pic out;
+  const auto instance = rig.make(mesh, {0, 0.5f, 0}, {2, 2, 2}, 37);
+  const auto frame = rig.frame({r565::Rig::three_lights()[0]}, 0, false);
+  CHECK(r565::draw(rig, {instance}, frame, out) && out.shows_objects());
+  return out;
+}
+}  // namespace r664
+
+static void tests_round664_gpu() {
+  using namespace r664;
+  using Event = gpu::MeshRetirementEvent;
+  test("round 664: a recycled mesh slot draws its new geometry while the worker still holds the old buffers", [] {
+    Trace trace;
+    r565::Rig rig, reference;
+    if (!rig.open() || !reference.open()) return;
+    const r565::Pic expected = picture(reference, reference.cube);
+    auto &g = *rig.g;
+    g.observe_mesh_retirements_for_test(Trace::observe, &trace);
+    trace.gate(true);
+    const auto frame = rig.frame({}, 0, false);
+    g.set_instances({rig.make(rig.plane, {}, {1, 1, 1}, 11)});
+    std::string err;
+    CHECK(g.render_async(frame, &err));
+    const MeshPtr floor = primitives::plane(20.0f, 1);
+    const auto &indices = floor->render_mesh().indices;
+    gpu::RasterVertex poisoned{};
+    poisoned.p[0] = 10000.0f;
+    CHECK(g.update_mesh_ranges(rig.plane, {poisoned}, {{0, 1}}, indices, {{0, 3}}, &err));
+    CHECK(g.pending_mesh_upload_count_for_test() == 2);
+    g.fail_mesh_retirement_for_test(gpu::MeshRetirementFault::Fence);
+    g.retire_unused_mesh(rig.plane);
+    CHECK(g.pending_mesh_upload_count_for_test() == 2 && trace.events(Event::BeforeWorkerFree).empty() && trace.events(Event::SyncFree).empty());
+    // The rejected retirement still owns the slot. A second request cancels both pending writes before reuse.
+    g.retire_unused_mesh(rig.plane);
+    g.retire_unused_mesh(rig.plane);
+    CHECK(g.pending_mesh_upload_count_for_test() == 0);
+    const bool started = trace.started(1);
+    CHECK(started);
+    const MeshPtr cube = primitives::cube(1.0f);
+    const RenderMesh &replacement = cube->render_mesh();
+    const int id = g.add_mesh(r519_vertices(replacement), replacement.indices, &err);
+    CHECK(id == rig.plane);
+    if (id >= 0) CHECK(picture(rig, id).same(expected));
+    CHECK(trace.events(Event::AfterWorkerFree).empty());
+    trace.gate(false);
+    g.drain_mesh_retirements();
+    const auto finished = trace.events(Event::AfterWorkerFree);
+    CHECK(finished.size() == 1 && finished[0].allocations == 2 && finished[0].bytes > 0 &&
+          finished[0].thread != std::this_thread::get_id() && !trace.timed_out);
+    if (id >= 0) CHECK(picture(rig, id).same(expected));
+  });
+
+  test("round 664: retiring a posed skin releases its palette and leaves the replacement in the same slot intact", [] {
+    Trace trace;
+    r565::Rig rig, reference;
+    if (!rig.open() || !rig.g->can_skin() || !reference.open()) return;
+    auto &g = *rig.g;
+    Scene scene;
+    const Mesh *mesh = r519_tube(scene, 8, 1.0f, 0, 4, 0);
+    CHECK(mesh && mesh->skin_pose);
+    if (!mesh || !mesh->skin_pose) return;
+    const SkinPose &pose = *mesh->skin_pose;
+    const RenderMesh &rest = pose.rest->render_mesh();
+    std::vector<uint32_t> table;
+    skin_render_vertex_table(*pose.rest, rest, table);
+    gpu::SkinWeights weights;
+    CHECK(skin_card_weights(pose, table, false, weights, nullptr));
+    std::vector<float> palette;
+    skin_card_palette(pose, palette);
+    std::string err;
+    const int id = g.add_skin(r519_vertices(rest), rest.indices, weights, &err);
+    CHECK(id >= 0);
+    if (id < 0) return;
+    CHECK(g.set_skin_palette(id, palette, &err) && r519_frame(g, {id}, 0, err));
+    double worst;
+    CHECK(r519m_card_equals_cpu(g, id, *mesh, worst));
+    const r565::Pic expected = picture(reference, reference.cube);
+    g.observe_mesh_retirements_for_test(Trace::observe, &trace);
+    trace.gate(true);
+    g.retire_unused_mesh(id);
+    CHECK(trace.started(1));
+    CHECK(g.skin_count() == 0 && g.take_skin_writes().empty() && !g.set_skin_palette(id, palette, &err));
+    const MeshPtr cube = primitives::cube(1.0f);
+    const RenderMesh &replacement = cube->render_mesh();
+    const int reused = g.add_mesh(r519_vertices(replacement), replacement.indices, &err);
+    CHECK(reused == id && !g.set_skin_palette(reused, palette, &err));
+    if (reused >= 0) CHECK(picture(rig, reused).same(expected));
+    CHECK(trace.events(Event::AfterWorkerFree).empty());
+    trace.gate(false);
+    g.drain_mesh_retirements();
+    const auto finished = trace.events(Event::AfterWorkerFree);
+    CHECK(finished.size() == 1 && finished[0].allocations == 7 && !trace.timed_out);
+    if (reused >= 0) CHECK(picture(rig, reused).same(expected));
+  });
+
+  test("round 664: queued and active mesh frees both count toward memory and allocation limits", [] {
+    Trace trace;
+    r565::Rig rig;
+    if (!rig.open()) return;
+    auto &g = *rig.g;
+    g.observe_mesh_retirements_for_test(Trace::observe, &trace);
+    std::string err;
+    const std::vector<gpu::RasterVertex> vertices(3);
+    auto add = [&] { return g.add_mesh(vertices, {0, 1, 2}, &err); };
+    const int calibration = add();
+    CHECK(calibration >= 0);
+    if (calibration < 0) return;
+    g.retire_unused_mesh(calibration);
+    g.drain_mesh_retirements();
+    const auto measured = trace.events(Event::AfterWorkerFree);
+    CHECK(measured.size() == 1 && measured[0].allocations == 2 && measured[0].bytes >= vertices.size() * sizeof(vertices[0]) + 16);
+    if (measured.size() != 1) return;
+    const uint64_t bytes = measured[0].bytes;
+    for (bool byte_bound : {false, true}) {
+      // Allow precisely two meshes through one limit. The other limit leaves room for all three.
+      g.limit_mesh_retirements_for_test(byte_bound ? 6 : 4, bytes * (byte_bound ? 2 : 3));
+      const int a = add(), b = add(), c = add();
+      CHECK(a >= 0 && b >= 0 && c >= 0);
+      if (a < 0 || b < 0 || c < 0) return;
+      const size_t freed = trace.events(Event::AfterWorkerFree).size(), sync = trace.events(Event::SyncFree).size();
+      const size_t waits = trace.events(Event::PressureWait).size();
+      trace.gate(true);
+      g.retire_unused_mesh(a);
+      CHECK(trace.started(freed + 1));
+      g.retire_unused_mesh(b);
+      CHECK(trace.events(Event::AfterWorkerFree).size() == freed && trace.events(Event::PressureWait).size() == waits);
+      g.retire_unused_mesh(c);  // The pressure event opens the gate with the first mesh active and the second queued.
+      trace.gate(false);
+      g.drain_mesh_retirements();
+      CHECK(trace.events(Event::PressureWait).size() == waits + 1);
+      const size_t worker_frees = trace.events(Event::AfterWorkerFree).size() - freed;
+      const size_t sync_frees = trace.events(Event::SyncFree).size() - sync;
+      CHECK(worker_frees >= 2 && worker_frees + sync_frees == 3 && !trace.timed_out);
+    }
+    const int fallback = add();
+    CHECK(fallback >= 0);
+    if (fallback < 0) return;
+    const size_t synchronous = trace.events(Event::SyncFree).size();
+    g.limit_mesh_retirements_for_test(0, 0);
+    g.retire_unused_mesh(fallback);
+    const auto done = trace.events(Event::SyncFree);
+    CHECK(done.size() == synchronous + 1 && done.back().allocations == 2 && done.back().bytes == bytes &&
+          done.back().thread == std::this_thread::get_id());
+    g.fail_mesh_retirement_for_test(gpu::MeshRetirementFault::IndexAllocation);
+    CHECK(add() < 0);
+    const auto partial = trace.events(Event::PartialMeshFreed);
+    CHECK(partial.size() == 1 && partial[0].allocations == 1 && partial[0].bytes >= vertices.size() * sizeof(vertices[0]));
+    CHECK(add() == fallback);
+  });
+
+  for (bool inject_oom : {false, true}) {
+    test(inject_oom ? "round 664: a device-memory allocation failure drains aged buffers and retries the mesh upload"
+                    : "round 664: the Vulkan device allocation cap counts aged buffers until they are freed", [inject_oom] {
+      Trace trace;
+      r565::Rig rig;
+      if (!rig.open()) return;
+      auto &g = *rig.g;
+      g.observe_mesh_retirements_for_test(Trace::observe, &trace);
+      if (!inject_oom) g.limit_additional_device_allocations_for_test(0);
+      trace.gate(true, Event::AllocationWait);
+      g.retire_unused_mesh(rig.plane);
+      CHECK(trace.started(1));
+      CHECK(trace.events(Event::AfterWorkerFree).empty());
+      if (inject_oom) g.fail_mesh_retirement_for_test(gpu::MeshRetirementFault::DeviceMemoryPressure);
+
+      std::vector<gpu::RasterVertex> vertices(3);
+      vertices[1].p[0] = 2.0f;
+      vertices[2].p[1] = 3.0f;
+      const std::vector<uint32_t> indices{0, 2, 1};
+      std::string err;
+      const int replacement = g.add_mesh(vertices, indices, &err);
+      const auto waits = trace.events(Event::AllocationWait);
+      const auto finished = trace.events(Event::AfterWorkerFree);
+      CHECK(replacement == rig.plane);
+      CHECK(waits.size() == 1 && waits.front().thread == std::this_thread::get_id());
+      CHECK(finished.size() == 1 && finished.front().allocations == 2 && finished.front().thread != std::this_thread::get_id());
+      trace.gate(false);
+      g.drain_mesh_retirements();
+      CHECK(!trace.timed_out);
+      if (replacement < 0) return;
+      if (!inject_oom) {
+        // The replacement owns the last two allocations. No retired allocation can satisfy another mesh.
+        CHECK(g.add_mesh(vertices, indices, &err) < 0);
+        g.limit_additional_device_allocations_for_test(1);  // Room for the readback buffer.
+      }
+      std::vector<gpu::RasterVertex> read_vertices;
+      std::vector<uint32_t> read_indices;
+      CHECK(g.read_mesh(replacement, read_vertices, read_indices, &err));
+      CHECK(read_indices == indices && read_vertices.size() == vertices.size() &&
+            std::memcmp(read_vertices.data(), vertices.data(), vertices.size() * sizeof(gpu::RasterVertex)) == 0);
+    });
+  }
+
+  test("round 664: closing the Vulkan raster joins an active mesh release before destroying its device", [] {
+    Trace trace;  // Outlives the device, so the teardown order is observable.
+    r565::Rig rig;
+    if (!rig.open()) return;
+    rig.g->observe_mesh_retirements_for_test(Trace::observe, &trace);
+    trace.gate(true);
+    rig.g->retire_unused_mesh(rig.cube);
+    CHECK(trace.started(1));
+    rig.g.reset();  // BeforeWorkerJoin releases the gate; the test never issues a manual drain.
+    std::vector<Event> order;
+    for (const ReleaseRecord &r : trace.log) order.push_back(r.event);
+    const std::vector<Event> expected{Event::BeforeWorkerFree, Event::BeforeWorkerJoin, Event::AfterWorkerFree, Event::BeforeDeviceDestroy};
+    CHECK(order == expected && !trace.timed_out);
+  });
+}
+
 void run_gpu_tests() {
   round59_tests();
   tests_round122_to_round125();
@@ -9852,4 +10112,5 @@ void run_gpu_tests() {
   tests_round620_gpu();
   tests_round659_gpu();
   tests_round662_gpu();
+  tests_round664_gpu();
 }

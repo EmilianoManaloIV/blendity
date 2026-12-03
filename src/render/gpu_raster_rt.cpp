@@ -51,7 +51,7 @@ namespace {
 VkDeviceSize align_up(VkDeviceSize v, VkDeviceSize a) { return (v + a - 1) / a * a; }
 }  // namespace
 
-bool Shadows::init(VkDevice dev, PFN_vkGetDeviceProcAddr gdpa, const VkPhysicalDeviceMemoryProperties &mem, VkDeviceSize scratch_align,
+bool Shadows::init(VkDevice dev, PFN_vkGetDeviceProcAddr gdpa, Memory mem, VkDeviceSize scratch_align,
                    std::string *err) {
 #  define BL_RT_LOAD(name) f_.name = (PFN_##name)gdpa(dev, #name);
   BL_RT_FNS(BL_RT_LOAD)
@@ -97,12 +97,6 @@ void Shadows::forget_mesh(uint64_t mesh) {
   tlas_key_ = ~0ull;  // (the top level may name it: built again next frame)
 }
 
-uint32_t Shadows::memory_type(uint32_t bits, VkMemoryPropertyFlags props) const {
-  for (uint32_t i = 0; i < mem_.memoryTypeCount; i++)
-    if ((bits & (1u << i)) && (mem_.memoryTypes[i].propertyFlags & props) == props) return i;
-  return UINT32_MAX;
-}
-
 VkDeviceAddress Shadows::address(VkBuffer b) const {
   VkBufferDeviceAddressInfo ai{VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO};
   ai.buffer = b;
@@ -117,13 +111,7 @@ bool Shadows::make_buffer(Buffer &b, VkDeviceSize size, VkBufferUsageFlags usage
   VkMemoryRequirements req;
   f_.vkGetBufferMemoryRequirements(dev_, b.buf, &req);
   const VkMemoryPropertyFlags props = host ? VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT : VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
-  VkMemoryAllocateFlagsInfo fi{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO};
-  fi.flags = VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT;
-  VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
-  ai.pNext = &fi;
-  ai.allocationSize = req.size;
-  ai.memoryTypeIndex = memory_type(req.memoryTypeBits, props);
-  if (ai.memoryTypeIndex == UINT32_MAX || f_.vkAllocateMemory(dev_, &ai, nullptr, &b.mem) != VK_SUCCESS) {
+  if (!mem_.allocate(mem_.owner, req, props, b.mem)) {
     f_.vkDestroyBuffer(dev_, b.buf, nullptr);
     b = Buffer{};
     return false;
@@ -141,7 +129,7 @@ bool Shadows::make_buffer(Buffer &b, VkDeviceSize size, VkBufferUsageFlags usage
 void Shadows::free_buffer(Buffer &b) {
   if (b.mapped) f_.vkUnmapMemory(dev_, b.mem);
   if (b.buf) f_.vkDestroyBuffer(dev_, b.buf, nullptr);
-  if (b.mem) f_.vkFreeMemory(dev_, b.mem, nullptr);
+  if (b.mem) mem_.release(mem_.owner, b.mem);
   b = Buffer{};
 }
 
