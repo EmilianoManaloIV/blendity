@@ -17367,6 +17367,506 @@ static void tests_round671_scene_raster() {
   });
 }
 
+namespace {
+
+constexpr float kPlayPoseStep = 1.0f / 60.0f;
+constexpr const char *kPlayPoseLayout = "layout H(0.5,L(1:0),L(0:0))";
+
+enum class PlayPoseControl { Target, Pole, FK };
+
+Vec2 play_pose_pixel(const Recti &r, const Mat4 &projection, Vec3 world) {
+  const Vec4 clip = projection * Vec4(world, 1.0f);
+  return {r.x + (0.5f + 0.5f * clip.x / clip.w) * r.w, r.y + (0.5f - 0.5f * clip.y / clip.w) * r.h};
+}
+
+struct PlayPoseFixture {
+  Editor ed;
+  double clock = now_seconds() + 1.0;
+  uint64_t control = 0, driven = 0, spring_bone = 0, marker = 0, camera = 0;
+  int owner = 0;
+
+  GameObject &object(uint64_t id) { return *ed.scene().find(id); }
+
+  PlayPoseFixture(PlayPoseControl kind, bool detached = false) {
+    ed.init_headless(960, 620);
+    ed.force_cpu_views_for_test("Play pose test uses CPU viewport pixels");
+    ed.set_render_cache_verify(false);
+    ed.set_clock_for_test(clock);
+    ed.command(kPlayPoseLayout);  // Game is drawn before the main Scene view.
+    ed.command("assist on physics");
+    ed.command("shading shaded");
+    ed.command("overlay stats off");
+    SceneCamera view;
+    view.yaw = view.pitch = 0.0f;
+    view.pivot = {0, 1.5f, 0};
+    view.distance = 4.0f;
+    view.ortho = true;
+    ed.set_scene_camera_for_test(view);
+
+    Scene &scene = ed.scene();
+    scene.clear();
+    scene.render.view_transform = 0;
+    GameObject *cam = scene.create("Main Camera");
+    camera = cam->id;
+    cam->set_local_position(view.position());
+    Camera *game_camera = cam->add<Camera>();
+    game_camera->orthographic = true;
+    game_camera->ortho_size = 2.0f;
+    game_camera->aspect_mode = 0;
+
+    GameObject *rig = scene.create("Pose Rig");
+    rig->add<Armature>();
+    auto bone = [&](const char *name, GameObject *parent, Vec3 pos, float len) {
+      GameObject *g = scene.create(name, parent);
+      g->set_local_position(pos);
+      Bone *b = g->add<Bone>();
+      b->length = len;
+      b->set_rest(g->local());
+      return g;
+    };
+    auto handle = [&](const char *name, Vec3 pos, RigControl::Role role) {
+      GameObject *g = scene.create(name, rig);
+      g->set_local_position(pos);
+      g->add<RigControl>()->role = role;
+      return g;
+    };
+    GameObject *upper = bone("Upper", rig, {-0.9f, 0.55f, 0.0f}, 0.8f);
+    GameObject *lower = bone("Lower", upper, {0, 0.8f, 0}, 0.8f);
+    GameObject *target = handle("Hand Target", {-0.65f, 1.8f, 0.0f}, RigControl::IKTarget);
+    GameObject *pole = handle("Elbow Pole", {-1.15f, 1.1f, 0.8f}, RigControl::IKPole);
+    IKConstraint *ik = lower->add<IKConstraint>();
+    ik->target = target->name;
+    ik->pole = pole->name;
+
+    GameObject *fk_bone = bone("FK Bone", rig, {0.9f, 1.0f, 0.0f}, 0.65f);
+    GameObject *fk = handle("FK Handle", {0.9f, 1.0f, 0.0f}, RigControl::FK);
+    fk->get<RigControl>()->drives = fk_bone->name;
+    driven = (kind == PlayPoseControl::FK ? fk_bone : lower)->id;
+    control = (kind == PlayPoseControl::FK ? fk : kind == PlayPoseControl::Pole ? pole : target)->id;
+
+    GameObject *strand = bone("Spring Strand", &object(driven), {0, object(driven).get<Bone>()->length, 0}, 0.32f);
+    spring_bone = strand->id;
+    SpringBone *spring = strand->add<SpringBone>();
+    spring->collide = false;
+    GameObject *tip = scene.create("Tip Marker", strand);
+    marker = tip->id;
+    tip->set_local_position({0, strand->get<Bone>()->length, 0});
+    tip->add<MeshFilter>()->mesh = primitives::cube(0.055f);
+    tip->add<MeshRenderer>()->materials = {cf_unlit({1, 0, 0})};
+
+    ed.select_object(control);
+    ed.command(kind == PlayPoseControl::FK ? "tool rotate" : "tool move");
+    ed.mark_changed_for_test("Set up Play pose rig");
+    step();
+    if (detached) {
+      ed.command("dock duplicate Scene");
+      owner = 1;
+      CHECK(ed.in_window_dock_for_test(owner, WindowKind::Scene));
+      step();
+    }
+  }
+
+  void advance_clock() {
+    clock += (double)kPlayPoseStep;
+    ed.set_clock_for_test(clock);
+  }
+
+  void step(std::vector<platform::Event> events = {}) {
+    advance_clock();
+    if (owner) ed.step_window_headless(owner, std::move(events));
+    else ed.step_frame_headless(std::move(events));
+  }
+
+  void step_main(std::vector<platform::Event> events) {
+    advance_clock();
+    ed.step_frame_headless(std::move(events));
+  }
+
+  void begin_play() {
+    ed.command("play");
+    ed.command(kPlayPoseLayout);
+    clock = std::max(clock, now_seconds() + 1.0);
+    step();  // the first tick is capped at 0.05 s, then the fixed clock drives every tested frame
+    CHECK(ed.playing_for_test());
+  }
+
+  bool scene_pixel(Vec3 world, int win, int &x, int &y) {
+    if (!win) return ed.project_to_window(world, x, y);
+    EditorWindow *w = ed.window_for_test(win);
+    if (!w || !w->view) return false;
+    const Recti r = w->view->scene_rect;
+    if (r.w <= 0 || r.h <= 0) return false;
+    const SceneCamera &cam = w->view->cam;
+    const Vec2 screen = play_pose_pixel(r, cam.proj((float)r.w / r.h) * cam.view(), world);
+    x = (int)std::lround(screen.x);
+    y = (int)std::lround(screen.y);
+    return true;
+  }
+
+  bool scene_shows_marker(Vec3 expected, int win) {
+    int x = 0, y = 0;
+    if (!scene_pixel(expected, win, x, y)) return false;
+    if (!win) {
+      const Recti view = ed.scene_view_rect();
+      return ed.scene_id_for_test(x - view.x, y - view.y) == marker;
+    }
+    const EditorViewState &view = *ed.window_for_test(win)->view;
+    return view.scene_rt.id_at(x - view.scene_rect.x, y - view.scene_rect.y) == marker;
+  }
+
+  bool game_shows_marker(Vec3 expected) {
+    const Recti r = ed.game_rect_for_test();
+    if (r.w <= 0 || r.h <= 0) return false;
+    const GameObject &cam = object(camera);
+    const Vec3 eye = cam.world_position();
+    const Mat4 view = Mat4::look_at(eye, eye + Vec3(0, 0, 1), {0, 1, 0});
+    const Vec2 screen = play_pose_pixel(r, cam.get<Camera>()->projection((float)r.w / r.h) * view, expected);
+    const Image &image = ed.framebuffer();
+    if (r.x < 0 || r.y < 0 || r.right() > image.width || r.bottom() > image.height) return false;
+    int count = 0;
+    Vec2 sum;
+    for (int j = r.y; j < r.bottom(); ++j)
+      for (int i = r.x; i < r.right(); ++i) {
+        const Vec3 rgb = Color::to_vec(image.pixels[(size_t)j * image.width + i]);
+        if (rgb.x <= 0.5f || rgb.y >= 0.19f || rgb.z >= 0.19f) continue;
+        sum += Vec2((float)i + 0.5f, (float)j + 0.5f);
+        ++count;
+      }
+    return count > 0 && length(sum / (float)count - screen) < 2.0f;
+  }
+};
+
+struct PlayPosePointer {
+  int x = 0, y = 0;
+  bool rotate = false;
+
+  platform::Event at(R34ET event, int pixels = 0) const {
+    if (!rotate) return r34_mouse(event, x + 55 + pixels, y);
+    const float angle = -0.25f * kPi + (float)pixels / 95.0f;
+    return r34_mouse(event, x + (int)std::lround(95.0f * std::cos(angle)), y + (int)std::lround(95.0f * std::sin(angle)));
+  }
+
+  bool press(PlayPoseFixture &f) {
+    if (!f.scene_pixel(f.object(f.control).world_position(), f.owner, x, y)) return false;
+    f.step({at(R34ET::MouseMove)});
+    f.step({at(R34ET::MouseDown)});
+    return f.ed.interaction_window_for_test() == f.owner;
+  }
+};
+
+Vec3 play_pose_end(GameObject &g) { return g.world_matrix().point({0, g.get<Bone>()->length, 0}); }
+
+void check_play_pose_drag(PlayPoseControl kind, bool detached = false) {
+  PlayPoseFixture f(kind, detached);
+  PlayPosePointer hand;
+  hand.rotate = kind == PlayPoseControl::FK;
+  const Transform start = f.object(f.control).local();
+  const Vec3 joint = f.object(f.driven).world_position(), end = play_pose_end(f.object(f.driven));
+  const Quat turn = f.object(f.driven).world_rotation();
+  const size_t undo = f.ed.undo_steps_for_test();
+  std::unique_ptr<Scene> reference = f.ed.scene().clone();
+  GameObject &ref_driven = *reference->find(f.driven);
+  const SpringBone &ref_spring = *reference->find(f.spring_bone)->get<SpringBone>();
+  spring::reset(*reference);
+
+  f.begin_play();
+  spring::step(*reference, 0.05f);
+  const bool pressed = hand.press(f);
+  CHECK(pressed);
+  if (!pressed) return;
+  spring::step(*reference, kPlayPoseStep);  // hover
+  spring::step(*reference, kPlayPoseStep);  // press
+  CHECK(std::fabs(spring::sim_time(f.ed.scene()) - spring::sim_time(*reference)) < 1e-7);
+
+  CHECK(ref_spring.tip.size() == 1);
+  if (ref_spring.tip.size() != 1) return;
+  const Vec3 start_tip = ref_spring.tip.back();
+  for (int pixels : {18, 36, 54, 72}) {
+    const PoseCounts counts = pose_counts_this_thread();
+    const double sim_time = spring::sim_time(f.ed.scene());
+    const Transform previous = f.object(f.control).local();
+    const auto event = pixels == 72 ? R34ET::MouseUp : R34ET::MouseMove;
+    f.step({hand.at(event, pixels)});
+    const PoseCounts work = pose_counts_this_thread() - counts;
+    CHECK(work.spring_steps == 1 && work.spring_chains == 1);
+    CHECK(std::fabs(spring::sim_time(f.ed.scene()) - sim_time - kPlayPoseStep) < 1e-7);
+
+    const Transform current = f.object(f.control).local();
+    if (hand.rotate) CHECK(!r468_same_turn(current.rotation, previous.rotation, 1e-3f));
+    else CHECK(length(current.position - previous.position) > 0.02f);
+    reference->find(f.control)->set_local(current);
+    CHECK(solve_constraints(*reference));
+    spring::step(*reference, kPlayPoseStep);
+
+    GameObject &driven = f.object(f.driven);
+    CHECK(length(driven.world_position() - ref_driven.world_position()) < 1e-4f);
+    CHECK(length(play_pose_end(driven) - play_pose_end(ref_driven)) < 1e-4f);
+    CHECK(r468_same_turn(driven.world_rotation(), ref_driven.world_rotation(), 1e-4f));
+    if (kind == PlayPoseControl::Target) CHECK(length(play_pose_end(driven) - f.object(f.control).world_position()) < 1e-4f);
+    const SpringBone &spring = *f.object(f.spring_bone).get<SpringBone>();
+    CHECK(spring.tip.size() == 1 && ref_spring.tip.size() == 1 && length(spring.tip[0] - ref_spring.tip[0]) < 1e-4f);
+    if (kind == PlayPoseControl::Target) {
+      const Vec3 marker = reference->find(f.marker)->world_position();
+      CHECK(f.game_shows_marker(marker));
+      CHECK(f.scene_shows_marker(marker, 0));
+      if (f.owner) CHECK(f.scene_shows_marker(marker, f.owner));
+    }
+  }
+  CHECK(length(ref_spring.tip.back() - start_tip) > 0.02f);
+  CHECK(f.ed.interaction_window_for_test() == -1);
+  CHECK(f.ed.undo_steps_for_test() == undo);
+  f.ed.command("stop");
+  f.step();
+  CHECK(f.ed.undo_steps_for_test() == undo);
+  CHECK(length(f.object(f.control).local().position - start.position) < 1e-5f);
+  CHECK(r468_same_turn(f.object(f.control).local().rotation, start.rotation, 1e-5f));
+  CHECK(length(f.object(f.driven).world_position() - joint) < 1e-4f);
+  CHECK(length(play_pose_end(f.object(f.driven)) - end) < 1e-4f);
+  CHECK(r468_same_turn(f.object(f.driven).world_rotation(), turn, 1e-4f));
+  CHECK(f.object(f.spring_bone).get<SpringBone>()->tip.empty());
+}
+
+}  // namespace
+
+static void tests_task0658_play_pose() {
+  test("Play pose (task 0658): the IK target drives the current limb and spring in the docked Scene and Game views, and Stop restores them", [] {
+    check_play_pose_drag(PlayPoseControl::Target);
+  });
+  test("Play pose (task 0658): a moved IK pole bends the elbow and steps the spring on the same frame", [] {
+    check_play_pose_drag(PlayPoseControl::Pole);
+  });
+  test("Play pose (task 0658): rotating the FK control turns a separate bone and drives its spring before rendering", [] {
+    check_play_pose_drag(PlayPoseControl::FK);
+  });
+  test("Play pose (task 0658): a detached Scene drag updates its spring and both main views on the same frame", [] {
+    check_play_pose_drag(PlayPoseControl::Target, true);
+  });
+  test("Play pose (task 0658): later hover in a release batch cannot change the snapped release pose", [] {
+    struct ReleasedPose {
+      Vec3 target, limb, tip;
+    };
+    auto release = [](bool detached, bool hover_after_release) {
+      PlayPoseFixture f(PlayPoseControl::Target, detached);
+      f.begin_play();
+      PlayPosePointer hand;
+      const bool pressed = hand.press(f);
+      CHECK(pressed);
+      if (!pressed) return ReleasedPose{};
+      const Vec3 start = f.object(f.control).world_position();
+      f.step({hand.at(R34ET::MouseMove, 18)});
+      CHECK(length(f.object(f.control).world_position() - start) > 0.02f);
+      auto up = hand.at(R34ET::MouseUp, 36);
+      up.mods = platform::MOD_CTRL;
+      std::vector<platform::Event> events{up};
+      if (hover_after_release) events.push_back(hand.at(R34ET::MouseMove, 68));
+      const double before = spring::sim_time(f.ed.scene());
+      f.step(std::move(events));
+      const Vec3 target = f.object(f.control).world_position();
+      CHECK(length(target - start - Vec3(0.25f, 0, 0)) < 1e-4f);
+      CHECK(f.ed.interaction_window_for_test() == -1);
+      CHECK(std::fabs(spring::sim_time(f.ed.scene()) - before - kPlayPoseStep) < 1e-7);
+      const Vec3 limb = play_pose_end(f.object(f.driven));
+      CHECK(length(limb - target) < 1e-4f);
+      const auto &tips = f.object(f.spring_bone).get<SpringBone>()->tip;
+      CHECK(tips.size() == 1);
+      return ReleasedPose{target, limb, tips.empty() ? Vec3{} : tips.front()};
+    };
+    for (bool detached : {false, true}) {
+      const ReleasedPose alone = release(detached, false);
+      const ReleasedPose with_hover = release(detached, true);
+      CHECK(length(alone.target - with_hover.target) < 1e-5f);
+      CHECK(length(alone.limb - with_hover.limb) < 1e-5f);
+      CHECK(length(alone.tip - with_hover.tip) < 1e-5f);
+    }
+  });
+  test("Play pose (task 0658): focus loss preserves an earlier release and cancels a still-held drag", [] {
+    for (bool release_first : {true, false}) {
+      PlayPoseFixture f(PlayPoseControl::Target, true);
+      f.begin_play();
+      PlayPosePointer hand;
+      const bool pressed = hand.press(f);
+      CHECK(pressed);
+      if (!pressed) return;
+      const Vec3 start = f.object(f.control).world_position();
+      f.step({hand.at(R34ET::MouseMove, 18)});
+      const Vec3 held = f.object(f.control).world_position();
+      const Vec3 released = start + Vec3(0.25f, 0, 0);
+      CHECK(length(held - start) > 0.02f && length(held - released) > 0.02f);
+      auto up = hand.at(R34ET::MouseUp, 36);
+      up.mods = platform::MOD_CTRL;
+      platform::Event lost;
+      lost.type = R34ET::FocusLost;
+      if (release_first) f.step({up, lost});
+      else f.step({lost, up});
+      const Vec3 expected = release_first ? released : held;
+      CHECK(length(f.object(f.control).world_position() - expected) < 1e-4f);
+      CHECK(length(play_pose_end(f.object(f.driven)) - expected) < 1e-4f);
+      CHECK(f.ed.interaction_window_for_test() == -1);
+    }
+  });
+  test("Play pose (task 0658): a digit or Backspace after release leaves the typed move at 0.2 m", [] {
+    auto text = [](char c) {
+      platform::Event event;
+      event.type = R34ET::Text;
+      event.codepoint = c;
+      return event;
+    };
+    for (bool backspace : {false, true}) {
+      PlayPoseFixture f(PlayPoseControl::Target);
+      // Let Backspace reach the gizmo without deleting the selected target after release.
+      f.ed.command("keymap bind edit.delete Delete");
+      f.begin_play();
+      PlayPosePointer hand;
+      const bool pressed = hand.press(f);
+      CHECK(pressed);
+      if (!pressed) return;
+      const Vec3 start = f.object(f.control).world_position();
+      f.step({text('0'), text('.')});
+      CHECK(f.ed.gizmo_typed_for_test() == "0.");
+      const auto up = hand.at(R34ET::MouseUp, 54);
+      // The last digit of 0.2 and release share a frame with a later input event.
+      if (backspace) f.step({text('2'), up, key_ev(platform::KEY_BACKSPACE)});
+      else f.step({text('2'), up, text('5')});
+      GameObject *target = f.ed.scene().find(f.control);
+      GameObject *limb = f.ed.scene().find(f.driven);
+      CHECK(target && limb);
+      if (!target || !limb) return;
+      const Vec3 expected = start + Vec3(0.2f, 0, 0);
+      CHECK(length(target->world_position() - expected) < 1e-4f);
+      CHECK(length(play_pose_end(*limb) - expected) < 1e-4f);
+      CHECK(f.ed.interaction_window_for_test() == -1);
+    }
+  });
+  test("Play pose (task 0658): Stop from the main window releases a held detached handle and restores the rig", [] {
+    PlayPoseFixture f(PlayPoseControl::Target, true);
+    const Vec3 target = f.object(f.control).world_position(), limb = play_pose_end(f.object(f.driven));
+    const size_t undo = f.ed.undo_steps_for_test();
+    f.begin_play();
+    PlayPosePointer hand;
+    const bool pressed = hand.press(f);
+    CHECK(pressed);
+    if (!pressed) return;
+    f.step({hand.at(R34ET::MouseMove, 18)});
+    CHECK(f.ed.interaction_window_for_test() == f.owner);
+    CHECK(length(f.object(f.control).world_position() - target) > 0.02f);
+    f.step_main({key_ev(platform::KEY_P, platform::MOD_CTRL)});
+    CHECK(!f.ed.playing_for_test());
+    CHECK(f.ed.interaction_window_for_test() == -1);
+    CHECK(length(f.object(f.control).world_position() - target) < 1e-5f);
+    f.step({hand.at(R34ET::MouseMove, 54), hand.at(R34ET::MouseUp, 72)});
+    CHECK(f.ed.interaction_window_for_test() == -1);
+    CHECK(length(f.object(f.control).world_position() - target) < 1e-5f);
+    CHECK(length(play_pose_end(f.object(f.driven)) - limb) < 1e-4f);
+    CHECK(f.object(f.spring_bone).get<SpringBone>()->tip.empty());
+    CHECK(f.ed.undo_steps_for_test() == undo);
+  });
+  test("Play pose (task 0658): the same drag outside Play updates the limb and makes one Undo step", [] {
+    PlayPoseFixture f(PlayPoseControl::Target);
+    PlayPosePointer hand;
+    const Vec3 target = f.object(f.control).world_position(), end = play_pose_end(f.object(f.driven));
+    const size_t undo = f.ed.undo_steps_for_test();
+    // A reused Scene address can already have a clock value. Check what the Edit gesture advances.
+    const double clock_before = spring::sim_time(f.ed.scene());
+    const PoseCounts pose_before = pose_counts_this_thread();
+    const bool pressed = hand.press(f);
+    CHECK(pressed);
+    if (!pressed) return;
+    for (int pixels : {20, 40, 60}) {
+      f.step({hand.at(R34ET::MouseMove, pixels)});
+      CHECK(length(play_pose_end(f.object(f.driven)) - f.object(f.control).world_position()) < 1e-4f);
+    }
+    f.step({hand.at(R34ET::MouseUp, 60)});
+    CHECK(length(f.object(f.control).world_position() - target) > 0.1f);
+    CHECK(f.ed.undo_steps_for_test() == undo + 1);
+    CHECK(spring::sim_time(f.ed.scene()) == clock_before);
+    CHECK((pose_counts_this_thread() - pose_before).spring_steps == 0);
+    f.ed.command("undo");
+    f.step();
+    CHECK(length(f.object(f.control).world_position() - target) < 1e-5f);
+    CHECK(length(play_pose_end(f.object(f.driven)) - end) < 1e-4f);
+  });
+  test("Play pose (task 0658): a detached drag stays with its window, uses the resized view and ends when focus leaves", [] {
+    PlayPoseFixture f(PlayPoseControl::Target, true);
+    f.begin_play();
+    PlayPosePointer hand;
+    const bool pressed = hand.press(f);
+    CHECK(pressed);
+    if (!pressed) return;
+    EditorWindow *w = f.ed.window_for_test(f.owner);
+    CHECK(w && w->view);
+    if (!w || !w->view) return;
+    const Recti before_resize = w->view->scene_rect;
+    const Vec3 target = f.object(f.control).world_position();
+    f.step({hand.at(R34ET::MouseMove, 18)});
+    const Vec3 moved = f.object(f.control).world_position();
+    CHECK(length(moved - target) > 0.02f);
+
+    w->pending.push_back(hand.at(R34ET::MouseMove, 18));
+    f.step_main({r34_mouse(R34ET::MouseMove, 5, 5)});
+    CHECK(f.ed.interaction_window_for_test() == f.owner);
+    CHECK(length(f.object(f.control).world_position() - moved) < 1e-5f);
+
+    const auto press = hand.at(R34ET::MouseDown);
+    const auto motion = hand.at(R34ET::MouseMove, 36);
+    w->fb.resize(w->fb.width, w->fb.height + 100);  // the new drawable size that the native backend would report
+    const auto resize = r34_mouse(R34ET::Resize, w->fb.width, w->fb.height);
+    f.step({resize, motion});
+    const Recti after_resize = w->view->scene_rect;
+    CHECK(after_resize.h == before_resize.h + 100);
+    const SceneCamera &cam = w->view->cam;
+    auto project_x = [&](const Recti &r, int x) {
+      return (2.0f * (float)(x - r.x) / r.w - 1.0f) / cam.proj((float)r.w / r.h).m[0];
+    };
+    const Vec3 resized = f.object(f.control).world_position();
+    CHECK(std::fabs(resized.x - (target.x + project_x(after_resize, motion.x) - project_x(before_resize, press.x))) < 1e-4f);
+    CHECK(length(play_pose_end(f.object(f.driven)) - resized) < 1e-4f);
+    CHECK(f.ed.interaction_window_for_test() == f.owner);
+
+    platform::Event lost;
+    lost.type = R34ET::FocusLost;
+    f.step({lost, hand.at(R34ET::MouseMove, 54)});
+    CHECK(f.ed.interaction_window_for_test() == -1);
+    CHECK(length(f.object(f.control).world_position() - resized) < 1e-5f);
+  });
+  test("Play pose (task 0658): cancelling a captured pointer drops its final movement", [] {
+    PlayPoseFixture f(PlayPoseControl::Target, true);
+    f.begin_play();
+    PlayPosePointer hand;
+    const bool pressed = hand.press(f);
+    CHECK(pressed);
+    if (!pressed) return;
+    const Vec3 start = f.object(f.control).world_position();
+    f.step({hand.at(R34ET::MouseMove, 18)});
+    const Vec3 held = f.object(f.control).world_position();
+    CHECK(length(held - start) > 0.02f);
+    auto cancel = hand.at(R34ET::MouseUp, 54);
+    cancel.cancel = true;
+    f.step({cancel});
+    CHECK(f.ed.interaction_window_for_test() == -1);
+    CHECK(length(f.object(f.control).world_position() - held) < 1e-5f);
+  });
+  test("Play pose (task 0658): hiding the drag's Scene tab drops its pending movement and clears its ownership", [] {
+    PlayPoseFixture f(PlayPoseControl::Target);
+    f.begin_play();
+    PlayPosePointer hand;
+    const bool pressed = hand.press(f);
+    CHECK(pressed);
+    if (!pressed) return;
+    const Vec3 start = f.object(f.control).world_position();
+    f.step({hand.at(R34ET::MouseMove, 18)});
+    const Vec3 held = f.object(f.control).world_position();
+    CHECK(length(held - start) > 0.02f);
+    f.ed.command("layout L(1:0)");
+    f.step({hand.at(R34ET::MouseMove, 54)});
+    CHECK(f.ed.interaction_window_for_test() == -1);
+    CHECK(length(f.object(f.control).world_position() - held) < 1e-5f);
+    f.ed.command(kPlayPoseLayout);
+    f.step({hand.at(R34ET::MouseUp, 72)});
+    CHECK(f.ed.interaction_window_for_test() == -1);
+    CHECK(length(f.object(f.control).world_position() - held) < 1e-5f);
+  });
+}
+
 void run_editor_tests() {
   round15_tests();
   round28_tests();
@@ -17489,5 +17989,6 @@ void run_editor_tests() {
   tests_round653_flip_rotate();
   tests_round657_view_transform();
   tests_round671_scene_raster();
+  tests_task0658_play_pose();
   coverage_tests();
 }
