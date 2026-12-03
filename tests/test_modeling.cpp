@@ -13035,6 +13035,193 @@ static void tests_round621() {
   });
 }
 
+namespace r668 {
+
+/* The pre-batch individual operator ran Extrude Region once for each original face ID. */
+size_t reference(Mesh &mesh, std::vector<uint8_t> &selection, float distance) {
+  selection.resize(mesh.face_count(), 0);
+  const std::vector<uint8_t> original = selection;
+  for (size_t f = 0; f < original.size(); f++) {
+    if (!original[f]) continue;
+    std::vector<uint8_t> one(mesh.face_count(), 0);
+    one[f] = 1;
+    meshops::extrude_faces(mesh, one, distance);
+  }
+  selection = original;
+  selection.resize(mesh.face_count(), 0);
+  return (size_t)std::count_if(original.begin(), original.end(), [](uint8_t selected) { return selected != 0; });
+}
+
+Mesh grid(bool curved) {
+  Mesh m;
+  for (int y = 0; y < 3; y++)
+    for (int x = 0; x < 4; x++) m.add_vert({(float)x, curved ? 0.125f * (float)(x * x + x * y) : 0.0f, (float)y});
+  for (uint32_t y = 0; y < 2; y++)
+    for (uint32_t x = 0; x < 3; x++) {
+      const uint32_t a = y * 4 + x;
+      m.add_face({a, a + 4, a + 5, a + 1});
+    }
+  return m;
+}
+
+void paint_with_vertex_attributes(Mesh &mesh) {
+  r621::paint(mesh);
+  mesh.vertex_groups.push_back({"Weighted", {}});
+  mesh.shape_keys.push_back({"Bulge", {}});
+  for (size_t f = 0; f < mesh.face_count(); f++) mesh.face_group.push_back((int32_t)f + 1);
+  for (size_t v = 0; v < mesh.vert_count(); v++) {
+    const float value = (float)(v + 1) / (float)(mesh.vert_count() + 1);
+    mesh.vertex_groups[0].weights.push_back(value);
+    mesh.sculpt_mask.push_back(1.0f - value);
+    mesh.shape_keys[0].delta.emplace_back(0.0f, value, 0.0f);
+    mesh.custom_normals.emplace_back(0.0f, 1.0f, 0.0f);
+  }
+  mesh.touch();
+}
+
+void check_mesh(const Mesh &actual, const Mesh &expected) {
+  CHECK(r461e_same(actual, expected));
+  CHECK(actual.smooth == expected.smooth && actual.smooth_angle == expected.smooth_angle && actual.seams_sharp == expected.seams_sharp);
+  CHECK(actual.sculpt_mask == expected.sculpt_mask && actual.custom_normals == expected.custom_normals);
+  CHECK(actual.vertex_groups.size() == expected.vertex_groups.size());
+  for (size_t i = 0; i < std::min(actual.vertex_groups.size(), expected.vertex_groups.size()); i++) {
+    CHECK(actual.vertex_groups[i].name == expected.vertex_groups[i].name);
+    CHECK(actual.vertex_groups[i].weights == expected.vertex_groups[i].weights);
+  }
+  CHECK(actual.shape_keys.size() == expected.shape_keys.size());
+  for (size_t i = 0; i < std::min(actual.shape_keys.size(), expected.shape_keys.size()); i++) {
+    CHECK(actual.shape_keys[i].name == expected.shape_keys[i].name);
+    CHECK(actual.shape_keys[i].delta == expected.shape_keys[i].delta);
+  }
+  CHECK(actual.active_color == expected.active_color && actual.render_color == expected.render_color);
+  CHECK(actual.color_attributes.size() == expected.color_attributes.size());
+  for (size_t i = 0; i < std::min(actual.color_attributes.size(), expected.color_attributes.size()); i++) {
+    const ColorAttribute &a = actual.color_attributes[i], &b = expected.color_attributes[i];
+    CHECK(a.name == b.name && a.domain == b.domain && a.corners == b.corners);
+    CHECK(a.rgba.size() == b.rgba.size());
+    CHECK(std::equal(a.rgba.begin(), a.rgba.end(), b.rgba.begin(), b.rgba.end(),
+                     [](Vec4 x, Vec4 y) { return x.xyz() == y.xyz() && x.w == y.w; }));
+  }
+}
+
+void check_operation(const Mesh &source, const std::vector<uint8_t> &selected, float distance, size_t walls, size_t new_vertices) {
+  Mesh expected = source, actual = source;
+  std::vector<uint8_t> expected_selection = selected, actual_selection = selected;
+  const size_t extruded = reference(expected, expected_selection, distance);
+  CHECK(extruded > 1 && expected.face_count() == source.face_count() + walls);
+  CHECK(expected.vert_count() == new_vertices);
+  CHECK(meshops::extrude_individual(actual, actual_selection, distance) == extruded);
+  check_mesh(actual, expected);
+  CHECK(actual_selection == expected_selection);
+}
+
+}  // namespace r668
+
+static void tests_round668() {
+  test("round 668 Extrude Individual keeps ordered vertices, faces, UV walls and paint on flat and curved adjacent selections", [] {
+    for (bool curved : {false, true}) {
+      Mesh m = r668::grid(curved);
+      r668::paint_with_vertex_attributes(m);
+      const std::vector<uint8_t> selected{1, 1, 0, 0, 0, 1};
+      for (float amount : {0.375f, 0.0f, -0.25f}) r668::check_operation(m, selected, amount, 12, m.vert_count() + 12);
+    }
+  });
+
+  test("round 668 Extrude Individual matches ordered single faces at a three-face edge and when an unused vertex is removed", [] {
+    Mesh m = r668::grid(true);
+    const uint32_t branch = m.add_vert({1.0f, 1.0f, 0.5f});
+    m.add_face({1, 5, branch});  // The edge from vertices 1 to 5 also belongs to quads 0 and 1.
+    const std::vector<uint8_t> selected{1, 1, 0, 0, 0, 0, 1};
+    r668::paint_with_vertex_attributes(m);
+    // There are two quad fronts and a triangle front on the non-manifold mesh.
+    r668::check_operation(m, selected, 0.375f, 11, m.vert_count() + 11);
+
+    Mesh with_unused = r668::grid(true);
+    with_unused.add_vert({9.0f, 8.0f, 7.0f});
+    with_unused.add_face({1, 5, with_unused.add_vert({1.0f, 1.0f, 0.5f})});
+    r668::paint_with_vertex_attributes(with_unused);
+    // Region extrusion compacts after its first face, before the other fronts add vertices.
+    r668::check_operation(with_unused, selected, 0.375f, 11, with_unused.vert_count() - 1 + 11);
+  });
+
+  test("round 668 Extrude Individual keeps the face selection and painted mesh through Adjust Last and Undo", [] {
+    Editor ed;
+    r34_open(ed);
+    ed.record_buttons_for_test(true);
+    ed.command("keymap Unity");
+    ed.command("autosmooth off");
+    const MeshPtr source = std::make_shared<Mesh>(r668::grid(true));
+    r621::paint(*source);
+    /* Point-layer transfer in the editor can invalidate Adjust Last. The corner paint stays on the operation. */
+    source->color_attributes.pop_back();
+    source->active_color = source->render_color = 0;
+    GameObject *object = ed.scene().create("Individual extrude fixture");
+    const uint64_t id = object->id;
+    object->add<MeshFilter>()->mesh = source;
+    object->add<MeshRenderer>();
+    ed.commit_change("Add Individual extrusion fixture");
+    ed.step_frame_headless();
+    ed.command("select Individual extrude fixture");
+    ed.command("edit face");
+    ed.command("fsel 4 1 0");
+    const std::vector<uint8_t> selected{1, 1, 0, 0, 1, 0};
+    const auto check = [&](const Mesh &expected, const std::vector<uint8_t> &faces) {
+      const GameObject *current = ed.scene().find(id);
+      const MeshFilter *filter = current ? current->get<MeshFilter>() : nullptr;
+      CHECK(filter && filter->mesh && ed.in_edit_mode());
+      if (!filter || !filter->mesh) return;
+      r668::check_mesh(*filter->mesh, expected);
+      CHECK(ed.face_sel_for_test() == faces);
+      std::vector<uint8_t> verts(expected.vert_count(), 0);
+      for (size_t f = 0; f < expected.face_count(); f++)
+        if (faces[f])
+          for (uint32_t i = 0; i < expected.face_size(f); i++) verts[expected.face_verts(f)[i]] = 1;
+      CHECK(ed.vert_sel_for_test() == verts);
+    };
+    const auto check_extruded = [&](float distance) {
+      Mesh expected = *source;
+      std::vector<uint8_t> faces = selected;
+      CHECK(r668::reference(expected, faces, distance) == 3);
+      check(expected, faces);
+    };
+    check(*source, selected);
+    ed.command("editop extrude_individual");
+    CHECK(ed.last_op_name_for_test() == "extrude_individual");
+    const float first_distance = ed.last_op_amount_for_test();
+    CHECK(first_distance != 0.0f);
+    check_extruded(first_distance);
+    ed.step_frame_headless();
+    ed.command("undo");
+    check(*source, selected);
+
+    ed.command("editop extrude_individual");
+    ed.step_frame_headless();
+    const Recti view = ed.scene_view_rect();
+    ed.step_frame_headless({r34_mouse(R34ET::MouseMove, view.x + view.w / 2, view.y + view.h / 2)});
+    CHECK(ed.last_op_valid_for_test());
+    const auto press_f9 = [&] {
+      platform::Event key;
+      key.type = R34ET::KeyDown;
+      key.key = platform::KEY_F9;
+      ed.step_frame_headless({key});
+      key.type = R34ET::KeyUp;
+      ed.step_frame_headless({key});
+    };
+    Recti distance;
+    // A new operator can leave the panel expanded. F9 toggles it, so close it before testing reopen.
+    if (ed.button_rect_for_test("lastop:Distance", distance)) {
+      press_f9();
+      CHECK(!ed.button_rect_for_test("lastop:Distance", distance));
+    }
+    press_f9();
+    CHECK(ed.last_op_valid_for_test());
+    CHECK(ed.button_rect_for_test("lastop:Distance", distance));
+    ed.command("redo amount -0.25");
+    CHECK(ed.last_op_amount_for_test() == -0.25f);
+    check_extruded(-0.25f);
+  });
+}
+
 static void tests_round632() {
   test("round 632 recalculate normals: mixed components keep exact winding and corner attributes", [] {
     Mesh m;
@@ -13358,6 +13545,7 @@ void run_modeling_tests() {
   tests_round535();
   run_vertex_paint_tests();
   tests_round549();
+  tests_round668();
   tests_round621();
   tests_round632();
   tests_round667();

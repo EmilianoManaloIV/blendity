@@ -406,21 +406,6 @@ size_t dissolve_vertices(Mesh &m, std::vector<uint8_t> &vert_sel) {
   return n;
 }
 
-size_t extrude_individual(Mesh &m, std::vector<uint8_t> &face_sel, float distance) {
-  face_sel.resize(m.face_count(), 0);
-  std::vector<uint32_t> faces;
-  for (size_t f = 0; f < face_sel.size(); f++)
-    if (face_sel[f]) faces.push_back((uint32_t)f);
-  for (uint32_t f : faces) {
-    std::vector<uint8_t> one(m.face_count(), 0);
-    one[f] = 1;
-    extrude_faces(m, one, distance);  // face f keeps its index; walls are appended
-  }
-  face_sel.assign(m.face_count(), 0);
-  for (uint32_t f : faces) face_sel[f] = 1;
-  return faces.size();
-}
-
 void shrink_fatten(Mesh &m, const std::vector<uint8_t> &vert_sel, float distance) {
   const std::vector<Vec3> vn = vertex_normals(m);
   for (size_t v = 0; v < m.vert_count() && v < vert_sel.size(); v++)

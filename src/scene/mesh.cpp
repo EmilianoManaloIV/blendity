@@ -2791,6 +2791,34 @@ std::vector<uint32_t> region_wedges(const Mesh &m, const std::vector<uint8_t> &f
   return parent;
 }
 
+struct ExtrudeSide {
+  uint32_t v[4];
+  Vec2 t[4];
+  int mat;
+  uint32_t corners[4];
+};
+
+static ExtrudeSide make_extrude_side(const Mesh &m, size_t f, uint32_t a_corner, uint32_t b_corner,
+                                    uint32_t new_a, uint32_t new_b, float distance, bool uv) {
+  const uint32_t a = m.corner_verts[a_corner], b = m.corner_verts[b_corner];
+  ExtrudeSide side{{a, b, new_b, new_a}, {}, m.material_of(f), {a_corner, b_corner, b_corner, a_corner}};
+  if (uv) {
+    /* Offset the boundary edge's UVs perpendicular by the extrusion length, keeping texel density. */
+    const Vec2 ta = m.uvs[a_corner], tb = m.uvs[b_corner], d = tb - ta;
+    const float l = length(d);
+    const Vec2 perp = l > 1e-8f ? Vec2(-d.y, d.x) / l : Vec2(0, 0);
+    const float uv_per_unit = l / std::max(1e-6f, length(m.positions[b] - m.positions[a]));
+    const Vec2 off = perp * (distance * uv_per_unit);
+    side.t[0] = ta, side.t[1] = tb, side.t[2] = tb - off, side.t[3] = ta - off;
+  }
+  return side;
+}
+
+static void append_extrude_side(Mesh &m, const ExtrudeSide &side, const std::vector<size_t> &layers, bool uv) {
+  m.add_face(side.v, 4, uv ? side.t : nullptr, side.mat);
+  append_corner_copies(m, layers, side.corners, 4);
+}
+
 void extrude_faces(Mesh &m, std::vector<uint8_t> &face_sel, float distance) {
   const size_t nf = m.face_count();
   face_sel.resize(nf, 0);
@@ -2822,49 +2850,94 @@ void extrude_faces(Mesh &m, std::vector<uint8_t> &face_sel, float distance) {
     }
   }
   auto newc = [&](uint32_t corner) { return neww[wedge[corner]]; };
-  struct Side {
-    uint32_t v[4];
-    Vec2 t[4];
-    int mat;
-    uint32_t corners[4];
-  };
-  std::vector<Side> sides;
+  std::vector<ExtrudeSide> sides;
   const auto layers = valid_corner_layers(m);
   const bool uv = m.has_uvs();
   for (size_t f = 0; f < nf; f++) {
     if (!face_sel[f]) continue;
     uint32_t b = m.face_offsets[f], n = m.face_size(f);
     for (uint32_t i = 0; i < n; i++) {
-      uint32_t a = m.corner_verts[b + i], c = m.corner_verts[b + (i + 1) % n];
-      if (count[Mesh::edge_key(a, c)] == 1) {
-        Side s{{a, c, newc(b + (i + 1) % n), newc(b + i)}, {}, m.material_of(f), {b+i, b+(i+1)%n, b+(i+1)%n, b+i}};
-        if (uv) {
-          /* Side walls get a strip along the boundary edge's UVs, offset
-           * perpendicular by the extrusion length (keeps texel density). */
-          Vec2 ta = m.uvs[b + i], tc = m.uvs[b + (i + 1) % n];
-          Vec2 d = tc - ta;
-          float l = length(d);
-          Vec2 perp = l > 1e-8f ? Vec2(-d.y, d.x) / l : Vec2(0, 0);
-          float uv_per_unit = l / std::max(1e-6f, length(m.positions[c] - m.positions[a]));
-          Vec2 off = perp * (distance * uv_per_unit);
-          s.t[0] = ta; s.t[1] = tc; s.t[2] = tc - off; s.t[3] = ta - off;
-        }
-        sides.push_back(s);
-      }
+      const uint32_t a = b + i, c = b + (i + 1) % n;
+      if (count[Mesh::edge_key(m.corner_verts[a], m.corner_verts[c])] == 1)
+        sides.push_back(make_extrude_side(m, f, a, c, newc(a), newc(c), distance, uv));
     }
     for (uint32_t i = 0; i < n; i++) m.corner_verts[b + i] = newc(b + i);
   }
   for (size_t i : layers) m.color_attributes[i].corners = m.corner_verts;
-  for (auto &side : sides) {
-    m.add_face(side.v, 4, uv ? side.t : nullptr, side.mat);
-    append_corner_copies(m, layers, side.corners, 4);
-  }
+  for (const ExtrudeSide &side : sides) append_extrude_side(m, side, layers, uv);
   face_sel.resize(m.face_count(), 0);
   /* Fully-enclosed regions leave the old vertices unused. */
   std::vector<uint8_t> used(m.vert_count(), 0);
   for (uint32_t v : m.corner_verts) used[v] = 1;
   if (std::find(used.begin(), used.end(), 0) != used.end()) remove_loose_verts(m);
   m.touch();
+}
+
+static bool can_batch_individual_faces(const Mesh &m, const std::vector<uint32_t> &faces) {
+  /* The former per-face extrusion can compact the mesh if any vertex has no face.
+   * A face with repeated vertices can also suppress walls and join wedges. */
+  std::vector<uint32_t> seen(m.vert_count(), UINT32_MAX);
+  for (uint32_t v : m.corner_verts) {
+    if (v >= seen.size()) return false;
+    seen[v] = 0;
+  }
+  if (std::find(seen.begin(), seen.end(), UINT32_MAX) != seen.end()) return false;
+  std::fill(seen.begin(), seen.end(), UINT32_MAX);
+  for (uint32_t f : faces) {
+    const uint32_t n = m.face_size(f), *verts = m.face_verts(f);
+    if (n < 3) return false;
+    for (uint32_t i = 0; i < n; i++) {
+      const uint32_t v = verts[i];
+      if (seen[v] == f) return false;
+      seen[v] = f;
+    }
+  }
+  return true;
+}
+
+static bool batch_individual_faces(Mesh &m, const std::vector<uint32_t> &faces, float distance) {
+  const bool uv = m.has_uvs();
+  if (faces.size() < 2 || (!uv && !m.uvs.empty()) || !can_batch_individual_faces(m, faces)) return false;
+  const auto layers = valid_corner_layers(m);
+  const size_t corner_layers = std::count_if(m.color_attributes.begin(), m.color_attributes.end(),
+                                             [](const ColorAttribute &col) { return col.domain == ColorAttribute::Domain::Corner; });
+  if (layers.size() != corner_layers) return false;
+
+  std::vector<uint32_t> front;
+  for (uint32_t f : faces) {
+    const uint32_t base = m.face_offsets[f], n = m.face_size(f);
+    /* The old path accumulates one face normal per wedge, starting at zero. */
+    Vec3 normal;
+    normal += m.face_normal(f);
+    const Vec3 shift = normalize(normal) * distance;
+    front.clear();
+    for (uint32_t i = 0; i < n; i++) front.push_back(m.add_vert(m.positions[m.corner_verts[base + i]] + shift));
+    for (uint32_t i = 0; i < n; i++) {
+      const uint32_t next = (i + 1) % n;
+      append_extrude_side(m, make_extrude_side(m, f, base + i, base + next, front[i], front[next], distance, uv), layers, uv);
+    }
+    std::copy(front.begin(), front.end(), m.corner_verts.begin() + base);
+    for (size_t layer : layers)
+      std::copy(front.begin(), front.end(), m.color_attributes[layer].corners.begin() + base);
+    m.touch();
+  }
+  return true;
+}
+
+size_t extrude_individual(Mesh &m, std::vector<uint8_t> &face_sel, float distance) {
+  face_sel.resize(m.face_count(), 0);
+  std::vector<uint32_t> faces;
+  for (size_t f = 0; f < face_sel.size(); f++)
+    if (face_sel[f]) faces.push_back((uint32_t)f);
+  if (!batch_individual_faces(m, faces, distance))
+    for (uint32_t f : faces) {
+      std::vector<uint8_t> one(m.face_count(), 0);
+      one[f] = 1;
+      extrude_faces(m, one, distance);  // face f keeps its index; walls are appended
+    }
+  face_sel.assign(m.face_count(), 0);
+  for (uint32_t f : faces) face_sel[f] = 1;
+  return faces.size();
 }
 
 void inset_faces(Mesh &m, std::vector<uint8_t> &face_sel, float amount) {
