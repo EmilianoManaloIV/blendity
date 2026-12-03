@@ -42,7 +42,7 @@ struct Window {
   HCURSOR cursor = nullptr;
   float dpi = 1.0f;
   uint32_t high_surrogate = 0;
-  int buttons_down = 0;
+  unsigned buttons_down = 0;  // one bit for each captured mouse button
   bool in_refresh = false;
   /* Touch and pen (task 0075; task 0213: the fingers through WM_POINTER into the recognizer), and the pen's last
    * pressure. */
@@ -149,7 +149,7 @@ static bool message_from_touch() { return (GetMessageExtraInfo() & 0xFFFFFF80) =
 static void push(Window *w, Event e) {
   const bool pointer = e.type == EventType::MouseMove || e.type == EventType::MouseDown || e.type == EventType::MouseUp;
   /* (A mouse message Windows made from a touch only where the touch path below couldn't take it: an old Windows.) */
-  if ((e.type == EventType::MouseMove || e.type == EventType::MouseDown) && w->pen_near && message_from_touch()) return;  // (a palm while the pen is near; a button-up always passes)
+  if (e.type == EventType::MouseMove && w->pen_near && message_from_touch()) return;  // (a palm while the pen is near)
   if (pointer && message_from_touch()) e.pointer = Pointer::Touch;
   if (pointer && message_from_pen())
     e.pen = true, e.pointer = Pointer::Pen, e.eraser = w->pen_eraser, e.tilt_x = w->pen_tilt_x, e.tilt_y = w->pen_tilt_y, e.barrel = w->pen_barrel;
@@ -222,19 +222,41 @@ static void note_pointer(Window *w, WPARAM wp) {
 }
 
 static void mouse_button(Window *w, int button, bool down, LPARAM lp) {
+  if (down && w->pen_near && message_from_touch()) return;  // a palm never claims a button
   Event e;
   e.type = down ? EventType::MouseDown : EventType::MouseUp;
   e.button = button;
   e.x = GET_X_LPARAM(lp);
   e.y = GET_Y_LPARAM(lp);
   e.mods = current_mods();
+  const unsigned bit = 1u << button;
+  const bool had_buttons = w->buttons_down != 0;
   if (down) {
-    if (w->buttons_down++ == 0) SetCapture(w->hwnd);
+    w->buttons_down |= bit;
+    if (!had_buttons) SetCapture(w->hwnd);
   }
-  else if (w->buttons_down > 0 && --w->buttons_down == 0) {
-    ReleaseCapture();
+  else {
+    w->buttons_down &= ~bit;
+    // ReleaseCapture sends WM_CAPTURECHANGED. The normal final up has already cleared its bit.
+    if (had_buttons && !w->buttons_down) ReleaseCapture();
   }
   push(w, e);
+}
+
+static void mouse_capture_lost(Window *w) {
+  const unsigned held = w->buttons_down;
+  if (!held) return;  // also the explicit release before a native chooser
+  w->buttons_down = 0;
+  POINT p{};
+  if (GetCursorPos(&p)) ScreenToClient(w->hwnd, &p);
+  Event e;
+  e.type = EventType::MouseUp;
+  e.x = p.x;
+  e.y = p.y;
+  e.mods = current_mods();
+  e.cancel = true;
+  for (e.button = 0; e.button < 3; e.button++)
+    if (held & (1u << e.button)) w->queue.push_back(e);
 }
 
 static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -303,7 +325,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_RBUTTONUP: mouse_button(w, 1, false, lp); return 0;
     case WM_MBUTTONDOWN: mouse_button(w, 2, true, lp); return 0;
     case WM_MBUTTONUP: mouse_button(w, 2, false, lp); return 0;
-    case WM_CAPTURECHANGED: w->buttons_down = 0; break;
+    case WM_CAPTURECHANGED: mouse_capture_lost(w); break;
     case WM_MOUSEWHEEL:
     case WM_MOUSEHWHEEL: {
       Event e;
