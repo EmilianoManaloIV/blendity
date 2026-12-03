@@ -498,6 +498,7 @@ struct EditorWindow {
   int x = 0, y = 0, monitor = 0;
   bool close = false;
   bool changed = false;  // (it had events this frame: the main window redraws after it)
+  bool frame_begun = false;  // the held Play gizmo may need this window's current input before the main window draws
   bool render_only = false, fullscreen = false, tablet = false;  // (task 0188)
   Recti saved_rect{0, 0, 0, 0};  // (headless full screen's way back)
   /* Task 0193: presented by the card (Editor::card_*). */
@@ -2793,7 +2794,14 @@ class Editor {
   void draw_view_gizmo(const Recti &r);
   Recti view_gizmo_rect(const Recti &view) const;
   void draw_scene_overlay_bar(const Recti &r);
-  bool gizmo_update(const Recti &r);  // returns true if the gizmo owns the mouse
+  bool gizmo_update(const Recti &r, bool before_play_solve = false);  // returns true if the gizmo owns the mouse
+  bool is_pose_gizmo(const std::vector<GameObject *> &objects) const;
+  void capture_play_gizmo_release(const platform::Event &e);
+  void prepare_play_gizmo(double now);
+  void apply_play_gizmo();
+  void end_play_gizmo();
+  Recti below_view_header(const Recti &r) const;
+  void begin_scene_projection(const Recti &view);
   bool gizmo_scale_handle_hot() const;  // (round 496: the Scale tool's handle was under the mouse last frame - it wins a press over a Blockout piece's own handle)
   void draw_gizmo(const Recti &r);
   void pick(const Recti &r, int mx, int my, int mode);
@@ -5105,7 +5113,7 @@ class Editor {
   void note_recent_scene(const std::string &path);
   Recti draw_layout_guide(const Recti &area);
   std::string prefs_text_0190() const;
-  bool typed_axis_move(Vec3 axis, Vec3 &delta);
+  bool typed_axis_move(Vec3 axis, Vec3 &delta, bool released = false);
   std::vector<std::string> palette_recent_;
   std::map<std::string, std::vector<std::string>> favorites_;  // per layout
   std::string palette_query_, last_palette_command_;
@@ -5162,6 +5170,7 @@ class Editor {
   void set_window_tablet(EditorWindow *w, bool on);
   bool window_mode_command(const std::vector<std::string> &t);
   void frame_body(std::vector<platform::Event> &events);
+  void solve_frame_pose(float play_dt);
   bool any_button_down() const;
   bool key_down_any(int k) const;
   float os_units() const;
@@ -5182,6 +5191,7 @@ class Editor {
   void queue_new_window_at_mouse(WindowKind k);
   void draw_secondary_windows(double now);
   void draw_secondary_window(EditorWindow &w, double now);
+  void begin_secondary_frame(EditorWindow &w, double now);
   void update_tab_drag();
   void draw_tab_menu_windows(WindowKind k);
   std::string windows_layout();
@@ -5353,6 +5363,12 @@ class Editor {
   float fly_accel_ = 1.0f;
   /* gizmo */
   int gizmo_hot_ = -1, gizmo_axis_ = -1;
+  int play_gizmo_window_ = -1;  // an acquired IK or FK handle whose movement belongs before the common solve
+  struct PlayGizmoRelease {
+    int x = 0, y = 0, mods = 0;
+    bool vertex_snap = false, valid = false, backspace = false;
+    std::string text;
+  } play_gizmo_release_;
   Vec3 gizmo_pivot_, gizmo_start_hit_;
   Quat gizmo_orient_;
   float gizmo_size_ = 1.0f;
