@@ -311,6 +311,8 @@ static bool bone_binds(const ArmatureBone &b, const Mat4 &base) {
   return b.bone->deform && std::fabs(det) > 1e-12f && finite_bits(det);
 }
 
+static constexpr uint32_t kSkinKeyCheckInterval = 64;
+
 /* What a skin's key was last computed from. Kept while the scene's structure, the mesh and the transforms under the
  * character hold: an avatar nobody touches costs a comparison, not a walk of its bones. */
 struct SkinKeep {
@@ -400,7 +402,7 @@ uint64_t SkinModifier::modifier_dependency_hash() const {
   if (kept && !k->c && k->root->parent && skin_space(*owner, *k->root)) kept = false;  // (world space no longer needed)
   /* A kept key is checked against a fresh walk now and then (every time in the verify mode): a transform or a bone's
    * field written past every funnel shows as a counted miss and is put right, not as a stale pose for good. */
-  const bool check = kept && (verify || (++k->asks & 63u) == 0);
+  const bool check = kept && (verify || ++k->asks % kSkinKeyCheckInterval == 0);
   if (kept && !check) {
     pose_add_skin_keys_kept(1);
     return k->hash;
@@ -411,7 +413,14 @@ uint64_t SkinModifier::modifier_dependency_hash() const {
     return 0;
   }
   PoseTimer timer(PoseStat::SkinKey);  // (the keys that walked the bones; a skin with no rig costs nothing)
-  if (!k) keep.p = std::make_shared<SkinKeep>(), k = keep.p.get();
+  if (!k) {
+    // Assign phases under skin_lock. The odd stride visits every phase and spreads checks across frames that ask several times.
+    static uint32_t next_check_phase = 0;
+    keep.p = std::make_shared<SkinKeep>();
+    k = keep.p.get();
+    k->asks = next_check_phase;
+    next_check_phase = (next_check_phase + 5) % kSkinKeyCheckInterval;
+  }
   const GameObject *c = skin_space(*owner, *root);
   const std::shared_ptr<const ArmaturePose> held = armature_pose(*root, c, check);
   const ArmaturePose &pose = *held;

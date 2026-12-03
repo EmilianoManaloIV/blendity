@@ -121,7 +121,7 @@ namespace {
   X(vkCmdDraw) X(vkCmdSetViewport) X(vkCmdSetScissor) X(vkCmdCopyBuffer) X(vkCmdCopyImageToBuffer)                           \
   X(vkCmdCopyBufferToImage) X(vkCmdCopyImage) X(vkCmdPipelineBarrier) X(vkCmdPushConstants) X(vkCmdWriteTimestamp) X(vkCmdResetQueryPool)          \
   X(vkCreateQueryPool) X(vkDestroyQueryPool) X(vkGetQueryPoolResults) X(vkQueueSubmit) X(vkCreateFence) X(vkDestroyFence)    \
-  X(vkWaitForFences) X(vkResetFences) X(vkCreateSemaphore) X(vkDestroySemaphore) X(vkDeviceWaitIdle)                 \
+  X(vkWaitForFences) X(vkResetFences) X(vkGetFenceStatus) X(vkCreateSemaphore) X(vkDestroySemaphore) X(vkDeviceWaitIdle)     \
   X(vkCreatePipelineCache) X(vkDestroyPipelineCache) X(vkGetPipelineCacheData)
 #define BL_RV_SWAPCHAIN(X)                                                                                                  \
   X(vkCreateSwapchainKHR) X(vkDestroySwapchainKHR) X(vkGetSwapchainImagesKHR) X(vkAcquireNextImageKHR) X(vkQueuePresentKHR)
@@ -3822,7 +3822,7 @@ class VulkanRaster final : public Raster {
     if (frame_fails_for_test(err) || !submit_wait(err)) return rt_abandoned();
     see_submitted();
     frame_waited();
-    read_times();
+    read_times(times_);
     return true;
   }
 
@@ -3860,6 +3860,7 @@ class VulkanRaster final : public Raster {
     return ok;
   }
   RasterTimes take_async_times() override {
+    if (timestamps_ && in_flight_ && !lost_ && f_.vkGetFenceStatus(dev_, fence_) == VK_SUCCESS) finish_async();
     const RasterTimes t = async_done_;
     async_done_ = RasterTimes{};
     return t;
@@ -3873,12 +3874,16 @@ class VulkanRaster final : public Raster {
       lost_ = true;
       return fail(err, info_.name + ": the GPU stopped responding");
     }
-    in_flight_ = false;
-    read_times();
-    async_done_.shadow += times_.shadow, async_done_.gbuffer += times_.gbuffer, async_done_.lighting += times_.lighting;
-    async_done_.total += times_.total;
+    finish_async();
     times_ = RasterTimes{};
     return true;
+  }
+  void finish_async() {
+    in_flight_ = false;
+    RasterTimes t;
+    read_times(t);
+    async_done_.shadow += t.shadow, async_done_.gbuffer += t.gbuffer, async_done_.lighting += t.lighting;
+    async_done_.total += t.total;
   }
 
   /* Task 0160: the frame's passes and the copies out in one command buffer, one wait. */
@@ -3893,7 +3898,7 @@ class VulkanRaster final : public Raster {
     if (frame_fails_for_test(err) || !submit_wait(err)) return false;
     see_submitted();
     frame_waited();
-    read_times();
+    read_times(times_);
     ScopedTimer unpack;
     unpack_planes(px, color, depth, ids);
     detail_.host[RasterDetail::Unpack] += unpack.ms();
@@ -4235,7 +4240,7 @@ class VulkanRaster final : public Raster {
 
   PresentResult present_window(int id, const uint32_t *ui, int width, int height, const std::vector<PresentRect> &rects, bool all,
                                const std::vector<PresentView> &views, std::string *err) override {
-    if (lost_) return fail(err, info_.name + ": the GPU stopped responding"), Failed;  // (task 0204: the views' frame left running is ordered before this on the queue: no wait)
+    if (lost_) return fail(err, info_.name + ": the GPU stopped responding"), Failed;
     if (id < 0 || (size_t)id >= wins_.size() || !wins_[(size_t)id].live) return fail(err, "no such window"), Failed;
     Win &w = wins_[(size_t)id];
     if (width <= 0 || height <= 0) return Skipped;
@@ -4255,19 +4260,21 @@ class VulkanRaster final : public Raster {
       if (r != Shown) return r;
       ar = f_.vkAcquireNextImageKHR(dev_, w.swapchain, 1000000000ull, w.acquired[k], VK_NULL_HANDLE, &image);
     }
+    if (ar == VK_ERROR_OUT_OF_DATE_KHR) w.extent = {0, 0};
     if (ar == VK_ERROR_OUT_OF_DATE_KHR || ar == VK_TIMEOUT || ar == VK_NOT_READY) return Skipped;
     if (ar != VK_SUCCESS && ar != VK_SUBOPTIMAL_KHR) return fail(err, "could not get the window's next image"), Failed;
     VkCommandBuffer frame_cmd = cmd_;
     cmd_ = pcmd_[k];  // (the recording helpers write cmd_: the present's own buffer while it records)
-    begin();
-    upload_ui(w, ui, width, height, all || fresh || resized ? std::vector<PresentRect>{{0, 0, width, height}} : rects, k);
+    start_recording();  // The presentation slot is retired. The scene command buffer can still be running.
+    const bool upload_all = all || fresh || resized || w.ui_layout == VK_IMAGE_LAYOUT_UNDEFINED;
+    upload_ui(w, ui, width, height, upload_all ? std::vector<PresentRect>{{0, 0, width, height}} : rects, k);
     VkImageLayout layout = VK_IMAGE_LAYOUT_UNDEFINED;
     compose(w, w.images[image], layout, w.fbs[image], width, height, views);
     to_layout(w.images[image], layout, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
-    const bool shown = submit_present(w, image, k, err);
+    const PresentResult result = submit_present(w, image, k, err);
     cmd_ = frame_cmd;
     pring_ ^= 1;
-    return shown ? Shown : Failed;
+    return result;
   }
   /* Task 0198: a present slot whose last submission is done (waited for here, a frame later than it was sent). */
   bool present_slot_free(int k, std::string *err) {
@@ -4551,11 +4558,26 @@ class VulkanRaster final : public Raster {
     const VkClearColorValue black{{0.0f, 0.0f, 0.0f, 1.0f}};
     const VkImageSubresourceRange all{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
     f_.vkCmdClearColorImage(cmd_, target, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &black, 1, &all);
+    PresentRect written{0, 0, width, height};
+    bool first_copy = true;
     for (const PresentView &v : views) {
       if (v.slot < 0 || v.slot >= kSlots) continue;
       const Img &color = slots_[v.slot].color;
       const int x0 = std::max(0, v.x), y0 = std::max(0, v.y), x1 = std::min(width, v.x + color.w), y1 = std::min(height, v.y + color.h);
       if (!color.img || x1 <= x0 || y1 <= y0) continue;
+      if (x0 < written.x1 && written.x0 < x1 && y0 < written.y1 && written.y0 < y1) {
+        // The first copy follows the clear and makes the scene writes visible on the shared graphics queue.
+        // Later copies wait when they intersect the bounds written since the last barrier.
+        VkMemoryBarrier b{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+        b.srcAccessMask = first_copy ? VK_ACCESS_MEMORY_WRITE_BIT : VK_ACCESS_TRANSFER_WRITE_BIT;
+        b.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT | (first_copy ? VK_ACCESS_TRANSFER_READ_BIT : 0);
+        const VkPipelineStageFlags src = first_copy ? VK_PIPELINE_STAGE_ALL_COMMANDS_BIT : VK_PIPELINE_STAGE_TRANSFER_BIT;
+        f_.vkCmdPipelineBarrier(cmd_, src, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &b, 0, nullptr, 0, nullptr);
+        written = {x0, y0, x1, y1};
+      } else {
+        written = {std::min(written.x0, x0), std::min(written.y0, y0), std::max(written.x1, x1), std::max(written.y1, y1)};
+      }
+      first_copy = false;
       VkImageCopy c{};
       c.srcSubresource = c.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
       c.srcOffset = {x0 - v.x, y0 - v.y, 0};
@@ -4575,9 +4597,8 @@ class VulkanRaster final : public Raster {
     f_.vkCmdEndRenderPass(cmd_);
     layout = VK_IMAGE_LAYOUT_GENERAL;
   }
-  /* Submits after the acquire, presents after the frame (each image signals its own semaphore: a present may not have
-   * taken the last one yet), and waits for the frame. */
-  bool submit_present(Win &w, uint32_t image, int k, std::string *err) {
+  /* The submit waits for acquire. Present waits on the semaphore associated with that swapchain image. */
+  PresentResult submit_present(Win &w, uint32_t image, int k, std::string *err) {
     submits_++;
     f_.vkEndCommandBuffer(cmd_);
     const VkPipelineStageFlags wait_stage = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
@@ -4590,7 +4611,7 @@ class VulkanRaster final : public Raster {
     si.signalSemaphoreCount = 1;
     si.pSignalSemaphores = &w.rendered[image];
     f_.vkResetFences(dev_, 1, &pfence_[k]);
-    if (f_.vkQueueSubmit(queue_, 1, &si, pfence_[k]) != VK_SUCCESS) return fail(err, "the GPU refused the frame");
+    if (f_.vkQueueSubmit(queue_, 1, &si, pfence_[k]) != VK_SUCCESS) return fail(err, "the GPU refused the frame"), Failed;
     pbusy_[k] = true;  // (not waited for now: the next present in this slot does)
     VkPresentInfoKHR pi{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
     pi.waitSemaphoreCount = 1;
@@ -4599,11 +4620,12 @@ class VulkanRaster final : public Raster {
     pi.pSwapchains = &w.swapchain;
     pi.pImageIndices = &image;
     const VkResult pr = f_.vkQueuePresentKHR(queue_, &pi);
-    if (pr == VK_ERROR_OUT_OF_DATE_KHR) {  // (shown or not, the next frame makes the swapchain again)
+    if (pr == VK_ERROR_OUT_OF_DATE_KHR) {
       w.extent = {0, 0};
-      return true;
+      return Skipped;
     }
-    return pr == VK_SUCCESS || pr == VK_SUBOPTIMAL_KHR ? true : fail(err, "the frame wasn't shown");
+    if (pr == VK_SUCCESS || pr == VK_SUBOPTIMAL_KHR) return Shown;
+    return fail(err, "the frame wasn't shown"), Failed;
   }
   /* The composition's pass (the frame's copies kept: LOAD), its descriptor set's layout, pool and pipeline. */
   bool make_compose(std::string *err) {
@@ -4621,9 +4643,12 @@ class VulkanRaster final : public Raster {
     sp.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
     sp.colorAttachmentCount = 1;
     sp.pColorAttachments = &ref;
-    const VkAccessFlags all = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
-    VkSubpassDependency dep[2] = {{VK_SUBPASS_EXTERNAL, 0, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, all, all, 0},
-                                  {0, VK_SUBPASS_EXTERNAL, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, all, all, 0}};
+    // Load the results of the clear and copies, and make the blended color available for readback or presentation.
+    const VkPipelineStageFlags color = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+    const VkAccessFlags blend = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+    VkSubpassDependency dep[2] = {
+        {VK_SUBPASS_EXTERNAL, 0, VK_PIPELINE_STAGE_TRANSFER_BIT, color, VK_ACCESS_TRANSFER_WRITE_BIT, blend, 0},
+        {0, VK_SUBPASS_EXTERNAL, color, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT, 0}};
     VkRenderPassCreateInfo ri{VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO};
     ri.attachmentCount = 1;
     ri.pAttachments = &d;
@@ -4913,6 +4938,9 @@ class VulkanRaster final : public Raster {
 
   void begin() {
     settle();  // (task 0204: the command buffer may still be on the card; when it stopped responding, the submit after fails)
+    start_recording();
+  }
+  void start_recording() {
     f_.vkResetCommandBuffer(cmd_, 0);
     VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
@@ -5271,7 +5299,7 @@ class VulkanRaster final : public Raster {
   void stamp(uint32_t i) {
     if (timestamps_) f_.vkCmdWriteTimestamp(cmd_, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, queries_, i);
   }
-  void read_times() {
+  void read_times(RasterTimes &times) {
     uint64_t t[kStamps] = {};
     if (!timestamps_ || f_.vkGetQueryPoolResults(dev_, queries_, 0, kStamps, sizeof(t), t, sizeof(uint64_t), VK_QUERY_RESULT_64_BIT) != VK_SUCCESS) return;
     const double k = ts_period_ns_ * 1e-6;
@@ -5280,10 +5308,10 @@ class VulkanRaster final : public Raster {
      * wrapped 1e19.) */
     for (int i = 0; i < kStamps; i++) t[i] &= ts_mask_;
     for (int i = 1; i < kStamps; i++) t[i] = std::max(t[i], t[i - 1]);
-    times_.shadow = (t[kStampShadow] - t[kStampSkin]) * k;
-    times_.gbuffer = (t[kStampBaked] - t[kStampShadow]) * k;  // (with the toon and baked planes, as before round 565)
-    times_.lighting = (t[kStampPost] - t[kStampBaked]) * k;
-    times_.total = (t[kStampPost] - t[kStampSkin]) * k;
+    times.shadow = (t[kStampShadow] - t[kStampSkin]) * k;
+    times.gbuffer = (t[kStampBaked] - t[kStampShadow]) * k;  // (with the toon and baked planes, as before round 565)
+    times.lighting = (t[kStampPost] - t[kStampBaked]) * k;
+    times.total = (t[kStampPost] - t[kStampSkin]) * k;
     for (int g = 0; g < RasterDetail::kGpu; g++) detail_.gpu[g] += (t[g + 1] - t[g]) * k;  // (the parts are the stamps' gaps, in order)
   }
   void viewport(int w, int h) {
@@ -5984,12 +6012,14 @@ class VulkanRaster final : public Raster {
     sp.pDepthStencilAttachment = depth ? &dref : nullptr;
     /* Explicit dependencies both ways: what came before is done before the pass writes, and the pass's writes (and its
      * move to GENERAL) are done before anything after reads them - shaders, copies, the next pass. */
+    const VkPipelineStageFlags graphics = VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT;
+    const VkPipelineStageFlags external = graphics | VK_PIPELINE_STAGE_TRANSFER_BIT;
     const VkAccessFlags writes = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
     const VkAccessFlags reads = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_MEMORY_READ_BIT;
     VkSubpassDependency dep[2] = {
-        {VK_SUBPASS_EXTERNAL, 0, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, reads | writes | VK_ACCESS_TRANSFER_WRITE_BIT,
+        {VK_SUBPASS_EXTERNAL, 0, external, graphics, reads | writes | VK_ACCESS_TRANSFER_WRITE_BIT,
          writes | VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT, 0},
-        {0, VK_SUBPASS_EXTERNAL, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, writes, reads | writes, 0}};
+        {0, VK_SUBPASS_EXTERNAL, graphics, external, writes, reads | writes, 0}};
     VkRenderPassCreateInfo ri{VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO};
     ri.attachmentCount = (uint32_t)a.size();
     ri.pAttachments = a.data();

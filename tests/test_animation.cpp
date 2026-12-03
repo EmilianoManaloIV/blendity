@@ -7106,6 +7106,17 @@ static std::string r468a_log_since(size_t at) {
   return all;
 }
 
+// Round 660 starts each skin at a different verification phase. Observe a check before testing the ordinary fast path.
+static bool r660_finish_skin_key_cycle(GameObject &g) {
+  SkinModifier *skin = g.get<SkinModifier>();
+  const uint64_t before = pose_counts_this_thread().skin_keys;
+  for (int i = 0; i < 64; i++) {
+    skin->modifier_dependency_hash();
+    if (pose_counts_this_thread().skin_keys != before) return true;
+  }
+  return false;
+}
+
 static void tests_round468() {
   test("perf drag puppet lhand 24 36 (round 468): with AutoPosing on, the drag on the left hand's control - as the test of Puppet Posing's handles sends it by hand - moves the hand and keys the pose; the line says whether the pose prior ran", [] {
     Editor ed;
@@ -7217,13 +7228,13 @@ static void tests_round468() {
     R468Skinned a = r468_skinned(s, "A", 0.0f), b = r468_skinned(s, "B", 5.0f);
     a.tube->evaluated_mesh();
     b.tube->evaluated_mesh();
+    CHECK(r660_finish_skin_key_cycle(*a.tube) && r660_finish_skin_key_cycle(*b.tube));
     const PoseCounts p0 = pose_counts_this_thread();
     b.tube->evaluated_mesh();
     a.tube->evaluated_mesh();
     const PoseCounts idle = pose_counts_this_thread() - p0;
     std::printf("    nothing turned: %llu skin keys, %llu deforms, %llu evaluations\n", (unsigned long long)idle.skin_keys, (unsigned long long)idle.skin_deforms, (unsigned long long)idle.evaluations);
-    /* (Round 469, ADR 0124: a key answered from what was kept no longer walks the bones - it counts as skin_keys_kept;
-     * skin_keys counts the walks, none on a frame in which nothing moved.) */
+    /* A kept answer after the periodic check counts as skin_keys_kept without walking bones (ADR 0124). */
     CHECK(idle.skin_keys == 0 && idle.skin_keys_kept == 2 && idle.skin_deforms == 0 && idle.evaluations == 0);
     a.upper->set_local_rotation(Quat::axis_angle({0, 0, 1}, 0.6f));
     const PoseCounts p1 = pose_counts_this_thread();
@@ -7949,6 +7960,7 @@ static void tests_round469() {
     r469_pose(c);
     r469_all(c);
     other.tube->evaluated_mesh();
+    CHECK(r660_finish_skin_key_cycle(*c.body) && r660_finish_skin_key_cycle(*c.hair) && r660_finish_skin_key_cycle(*c.glove));
     PoseCounts p0 = pose_counts_this_thread();
     uint64_t keys[3];
     for (GameObject *g : {c.body, c.hair, c.glove}) g->evaluated_mesh(), g->evaluated_keys(keys);
@@ -8281,21 +8293,27 @@ static void tests_round469() {
     CHECK(d.skin_keys_stale == 0);
   });
 
-  test("a bone's name written past every funnel is caught (round 469): the key kept for it is checked against a fresh walk on the 64th ask and counted stale, and the mesh is right after it - a transform written next puts it right at once", [] {
+  test("a bone's name written past every funnel is caught (round 469): the key is checked within 64 asks and counted stale, and a normal transform edit updates the mesh at once", [] {
     Scene s;
     const R469Char c = r469_build(s, true);
     r469_pose(c);
     CHECK(r469_agrees(*c.hair, "start"));
     const std::vector<Vec3> before = c.hair->evaluated_mesh()->positions;
+    // Start after a verification to test the full interval, regardless of this skin's initial phase (round 660).
+    CHECK(r660_finish_skin_key_cycle(*c.hair));
     const PoseCounts p0 = pose_counts_this_thread();
     c.head->name = "HeadX";  // (no bump, no transform: nothing tells the skin)
     CHECK(c.hair->evaluated_mesh()->positions == before);  // (the kept answer: what the 'stale' count exists to show)
     SkinModifier *skin = c.hair->get<SkinModifier>();
-    for (int i = 0; i < 130; i++) skin->modifier_dependency_hash();
+    int asks = 1;  // evaluated_mesh above asked for the key once
+    while (asks < 64 && r469_since(p0).skin_keys_stale == 0) {
+      skin->modifier_dependency_hash();
+      asks++;
+    }
     const PoseCounts d = r469_since(p0);
-    std::printf("    a name assigned directly: %llu stale key(s) counted in 130 asks\n", (unsigned long long)d.skin_keys_stale);
-    CHECK(d.skin_keys_stale >= 1);
-    CHECK(r469_agrees(*c.hair, "after the 64th-ask check") && c.hair->evaluated_mesh()->positions != before);
+    std::printf("    a name assigned directly: %llu stale key(s) counted in %d asks\n", (unsigned long long)d.skin_keys_stale, asks);
+    CHECK(d.skin_keys_stale == 1);
+    CHECK(r469_agrees(*c.hair, "after the periodic check") && c.hair->evaluated_mesh()->positions != before);
     /* The same rename followed by a transform write is seen at once and counts nothing. */
     const PoseCounts p1 = pose_counts_this_thread();
     c.head->name = "Head";
@@ -8311,6 +8329,7 @@ static void tests_round469() {
       const R469Char c = r469_build(s, false);
       r469_pose(c);
       r469_all(c);
+      CHECK(r660_finish_skin_key_cycle(*c.body) && r660_finish_skin_key_cycle(*c.hair) && r660_finish_skin_key_cycle(*c.glove));
       const PoseCounts p0 = pose_counts_this_thread();
       r469_all(c);
       CHECK(r469_since(p0).skin_keys == 0 && r469_since(p0).skin_deforms == 0);
@@ -15942,6 +15961,191 @@ static void tests_round656() {
   });
 }
 
+static void tests_round657() {
+  test("round 657: dense shape keys keep mesh order and the first authored and camera weights", [] {
+    Mesh m;
+    m.positions = {Vec3(0.0f)};
+    m.shape_keys = {
+        {"Smile", {Vec3(4.0f, 0.0f, 0.0f)}},
+        {"Cheek", {Vec3(0.0f, 8.0f, 0.0f)}},
+        {"Correction", {Vec3(0.0f, 0.0f, 2.0f)}},
+        {"Cancelled", {Vec3(0.0f, 0.0f, 4.0f)}},
+        {"MissingDelta", {}},
+        {"Silent", {Vec3(1.0f, 1.0f, 1.0f)}},
+        {"Unweighted", {Vec3(1.0f, 1.0f, 1.0f)}},
+    };
+    MeshRenderer renderer;
+    renderer.shape_weights = {{"Cheek", -0.25f}, {"Smile", 0.5f}, {"Smile", 9.0f}, {"Cancelled", 0.75f},
+                              {"MissingDelta", 1.0f}, {"Silent", 0.0f}, {"Silent", 1.0f}};
+    renderer.view_weights = {{"Correction", 1.5f}, {"Smile", 0.25f}, {"Smile", 9.0f}, {"Cancelled", -0.75f},
+                             {"MissingDelta", 1.0f}, {"Silent", 0.0f}, {"Silent", 1.0f}};
+    // Both weight lists are long enough to be indexed independently.
+    for (int i = 0; i < 40; ++i) {
+      const std::string name = "Unused" + std::to_string(i);
+      m.shape_keys.push_back({name, {Vec3(1.0f, 1.0f, 1.0f)}});
+      renderer.shape_weights.emplace_back(name, 0.0f);
+      renderer.view_weights.emplace_back(name, 0.0f);
+    }
+
+    const auto expect = [&](bool view, const Vec3 &position,
+                            std::initializer_list<std::pair<const char *, float>> ordered_weights) {
+      uint64_t expected_hash = kFnvBasis;
+      for (const auto &entry : ordered_weights) {
+        uint32_t bits;
+        std::memcpy(&bits, &entry.second, sizeof(bits));
+        expected_hash = (fnv1a_str(entry.first, expected_hash) ^ bits) * kFnvPrime;
+      }
+      CHECK(shape_key_hash(m, &renderer, view) == expected_hash);
+      std::vector<Vec3> positions = m.positions;
+      apply_shape_keys(m, &renderer, positions, view);
+      CHECK(positions[0].x == position.x && positions[0].y == position.y && positions[0].z == position.z);
+    };
+    expect(false, Vec3(2.0f, -2.0f, 3.0f), {{"Smile", 0.5f}, {"Cheek", -0.25f}, {"Cancelled", 0.75f}});
+    expect(true, Vec3(3.0f, -2.0f, 3.0f), {{"Smile", 0.75f}, {"Cheek", -0.25f}, {"Correction", 1.5f}});
+
+    std::swap(m.shape_keys[0], m.shape_keys[1]);
+    expect(true, Vec3(3.0f, -2.0f, 3.0f), {{"Cheek", -0.25f}, {"Smile", 0.75f}, {"Correction", 1.5f}});
+    renderer.set_shape_weight("Smile", -0.5f);
+    renderer.view_weights.front().second = 0.5f;
+    expect(true, Vec3(-1.0f, -2.0f, 1.0f), {{"Cheek", -0.25f}, {"Smile", -0.25f}, {"Correction", 0.5f}});
+    m.shape_keys[0].name = "RenamedCheek";
+    m.shape_keys.erase(m.shape_keys.begin() + 2);
+    expect(true, Vec3(-1.0f, 0.0f, 0.0f), {{"Smile", -0.25f}});
+  });
+
+  test("round 657: a single shape key keeps its sparse weights and open edit preview", [] {
+    Mesh m;
+    m.positions = {Vec3(0.0f)};
+    m.shape_keys = {{"Blink", {Vec3(4.0f, 0.0f, 0.0f)}}};
+    MeshRenderer renderer;
+    renderer.shape_weights = {{"Blink", 0.25f}, {"Blink", 0.75f}};
+    renderer.view_weights = {{"Blink", -0.25f}};
+    const auto expect_x = [&](const MeshRenderer *mr, bool view, float want) {
+      std::vector<Vec3> positions = m.positions;
+      apply_shape_keys(m, mr, positions, view);
+      CHECK(positions[0].x == want);
+    };
+    expect_x(&renderer, false, 1.0f);
+    expect_x(&renderer, true, 0.0f);
+    CHECK(shape_key_hash(m, &renderer, true) == 0);
+
+    m.edit_basis = m.positions;
+    m.edit_shape = "Blink";
+    m.positions[0].x = 8.0f;
+    const uint64_t edit_hash = fnv1a_str("Blink");
+    CHECK(shape_key_hash(m, &renderer, true) == edit_hash);
+    expect_x(&renderer, false, 2.0f);
+    expect_x(&renderer, true, 0.0f);
+    expect_x(nullptr, false, 8.0f);
+    m.edit_show_full = true;
+    CHECK(shape_key_hash(m, &renderer, true) == (edit_hash ^ 0x51u) * kFnvPrime);
+    expect_x(&renderer, true, 8.0f);
+  });
+}
+
+static void tests_round660() {
+  test("round 660: dense skins spread verification across requests and recover a direct bone rename", [] {
+    constexpr size_t skin_count = 12;
+    constexpr int interval = 64, requests = 3 * interval;
+    const bool verify = std::getenv("BLENDITY_RENDER_CACHE_VERIFY") != nullptr;
+    Scene scene;
+    const R469Char character = r469_build(scene, true);
+    // Each skin has its own cache. The tip weights and empty dense groups make a check walk real weight arrays.
+    const MeshPtr mesh = r469_tube(0, 2, 3, 256, {"Head", "Spine", "Arm", "Tail"}, [](size_t group, float y) {
+      if (group == 0) return y > 2.95f ? 1.0f : 0.0f;
+      return group == 1 && y <= 2.95f ? 1.0f : 0.0f;
+    }, true);
+    std::array<GameObject *, skin_count> objects{};
+    std::array<SkinModifier *, skin_count> skins{};
+    for (size_t i = 0; i < skin_count; i++) {
+      objects[i] = r469_skinned(scene, "Dense Skin " + std::to_string(i), character.chr, mesh, character.rig->name);
+      skins[i] = objects[i]->get<SkinModifier>();
+    }
+    r469_pose(character);
+    std::array<uint64_t, skin_count> keys{};
+    for (size_t i = 0; i < skin_count; i++) keys[i] = skins[i]->modifier_dependency_hash();
+    CHECK(std::all_of(keys.begin(), keys.end(), [](uint64_t key) { return key != 0; }));
+
+    std::array<int, skin_count> first_check{}, last_check{}, check_count{};
+    bool valid_counts = true, gaps_in_budget = true, unchanged_keys = true;
+    const PoseCounts before = pose_counts_this_thread();
+    for (int ask = 1; ask <= requests; ask++) {
+      for (size_t i = 0; i < skin_count; i++) {
+        const PoseCounts previous = pose_counts_this_thread();
+        unchanged_keys &= skins[i]->modifier_dependency_hash() == keys[i];
+        const PoseCounts change = r469_since(previous);
+        valid_counts &= change.skin_keys + change.skin_keys_kept == 1;
+        if (change.skin_keys == 0) continue;
+        check_count[i]++;
+        if (first_check[i] == 0) first_check[i] = ask;
+        gaps_in_budget &= ask - last_check[i] <= (verify ? 1 : interval);
+        last_check[i] = ask;
+      }
+    }
+    const std::set<int> phases(first_check.begin(), first_check.end());
+    const int checks_per_skin = verify ? requests : requests / interval;
+    std::printf("    %zu phases for %zu skins, %d requests each (%s)\n", phases.size(), skin_count, requests, verify ? "explicit verify" : "ordinary");
+    CHECK(unchanged_keys && valid_counts && gaps_in_budget);
+    CHECK(phases.count(0) == 0 && phases.size() == (verify ? 1 : skin_count));
+    CHECK(std::all_of(check_count.begin(), check_count.end(), [&](int count) { return count == checks_per_skin; }));
+    CHECK(std::all_of(last_check.begin(), last_check.end(), [&](int last) { return requests - last < (verify ? 1 : interval); }));
+    const PoseCounts stable = r469_since(before);
+    CHECK(stable.skin_keys_stale == 0 && stable.skin_deforms == 0 && stable.skin_bindings == 0);
+
+    const Mesh *posed = objects.front()->evaluated_mesh();
+    CHECK(posed && posed->positions != mesh->positions);
+    if (!posed) return;
+    const std::vector<Vec3> old_positions = posed->positions;
+    character.head->name = "HeadRenamedDirectly";  // Bypass the scene change counter on purpose.
+    std::array<int, skin_count> repaired{};
+    bool stale_counts = true;
+    for (int ask = 1; ask <= (verify ? 1 : interval); ask++) {
+      for (size_t i = 0; i < skin_count; i++) {
+        if (repaired[i] != 0) continue;
+        const PoseCounts previous = pose_counts_this_thread();
+        const bool changed = skins[i]->modifier_dependency_hash() != keys[i];
+        stale_counts &= r469_since(previous).skin_keys_stale == (changed ? 1u : 0u);
+        if (changed) repaired[i] = ask;
+      }
+    }
+    const auto slowest = std::max_element(repaired.begin(), repaired.end());
+    std::printf("    slowest skin repaired in %d requests\n", *slowest);
+    CHECK(stale_counts && std::all_of(repaired.begin(), repaired.end(), [](int ask) { return ask > 0; }));
+    CHECK(r469_agrees(*objects.front(), "after the direct rename") && objects.front()->evaluated_mesh()->positions != old_positions);
+  });
+
+  test("round 660: moving a bone reuses the binding, and versioned weight edits update the pose on the first request", [] {
+    Scene scene;
+    const R469Char character = r469_build(scene, true, true);
+    r469_pose(character);
+    const Mesh *original = character.body->evaluated_mesh();
+    CHECK(original && original->skin_pose && original->skin_pose->binding);
+    if (!original || !original->skin_pose) return;
+    const std::vector<Vec3> original_positions = original->positions;
+    const auto binding = original->skin_pose->binding;
+
+    const PoseCounts before_move = pose_counts_this_thread();
+    character.spine->set_local_rotation(Quat::axis_angle({0, 0, 1}, -0.8f));
+    const Mesh *moved = character.body->evaluated_mesh();
+    const PoseCounts motion = r469_since(before_move);
+    CHECK(moved && moved->skin_pose && moved->positions != original_positions && moved->skin_pose->binding == binding);
+    CHECK(motion.skin_keys == 1 && motion.skin_deforms == 1 && motion.skin_bindings == 0 && motion.skin_keys_stale == 0);
+    CHECK(r469_agrees(*character.body, "after moving the spine"));
+    if (!moved) return;
+    const std::vector<Vec3> moved_positions = moved->positions;
+
+    Mesh &base = *mesh_make_mutable(character.body->mesh_filter()->mesh);
+    for (float &weight : base.vertex_groups[1].weights) weight *= 0.5f;
+    base.touch();
+    const PoseCounts before_weights = pose_counts_this_thread();
+    const Mesh *weighted = character.body->evaluated_mesh();
+    const PoseCounts weights = r469_since(before_weights);
+    CHECK(weighted && weighted->skin_pose && weighted->positions != moved_positions && weighted->skin_pose->binding != binding);
+    CHECK(weights.skin_keys == 1 && weights.skin_deforms == 1 && weights.skin_bindings == 1 && weights.skin_keys_stale == 0);
+    CHECK(r469_agrees(*character.body, "after editing the weights"));
+  });
+}
+
 void run_animation_tests() {
   tests_round300();
   tests_round301();
@@ -15995,4 +16199,6 @@ void run_animation_tests() {
   tests_round569();
   tests_round646();
   tests_round656();
+  tests_round657();
+  tests_round660();
 }
