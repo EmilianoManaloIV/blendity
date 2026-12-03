@@ -498,6 +498,7 @@ struct EditorWindow {
   int x = 0, y = 0, monitor = 0;
   bool close = false;
   bool changed = false;  // (it had events this frame: the main window redraws after it)
+  bool frame_begun = false;  // the held Play gizmo may need this window's current input before the main window draws
   bool render_only = false, fullscreen = false, tablet = false;  // (task 0188)
   Recti saved_rect{0, 0, 0, 0};  // (headless full screen's way back)
   /* Task 0193: presented by the card (Editor::card_*). */
@@ -2588,7 +2589,7 @@ class Editor {
   int skin_kind_ = 0;                                 // the view kind collect_items_build is gathering (skin_stand_for)
   bool skin_settling_ = false;                        // this gather left a moved rest on the CPU: the list isn't kept (it counts gathers)
   SkinStand *skin_stand_of(const DrawItem &it);
-  void skin_drop_card(SkinStand &st);
+  void skin_drop_card(SkinStand &st, bool age_only = false);
   void skin_rest_moved(SkinStand &st, const RenderMesh &r, const SkinPose &sp);
   bool items_card_skin_ = false;                      // collect_items_build makes card-skin items (set by render_deferred's gather alone)
   bool skin_ranges_off_for_test_ = false;             // a test: a rest that moves is posed on the CPU, as for a card that refuses update_skin_rest (round 519's behaviour)
@@ -2793,7 +2794,14 @@ class Editor {
   void draw_view_gizmo(const Recti &r);
   Recti view_gizmo_rect(const Recti &view) const;
   void draw_scene_overlay_bar(const Recti &r);
-  bool gizmo_update(const Recti &r);  // returns true if the gizmo owns the mouse
+  bool gizmo_update(const Recti &r, bool before_play_solve = false);  // returns true if the gizmo owns the mouse
+  bool is_pose_gizmo(const std::vector<GameObject *> &objects) const;
+  void capture_play_gizmo_release(const platform::Event &e);
+  void prepare_play_gizmo(double now);
+  void apply_play_gizmo();
+  void end_play_gizmo();
+  Recti below_view_header(const Recti &r) const;
+  void begin_scene_projection(const Recti &view);
   bool gizmo_scale_handle_hot() const;  // (round 496: the Scale tool's handle was under the mouse last frame - it wins a press over a Blockout piece's own handle)
   void draw_gizmo(const Recti &r);
   void pick(const Recti &r, int mx, int my, int mode);
@@ -5105,7 +5113,7 @@ class Editor {
   void note_recent_scene(const std::string &path);
   Recti draw_layout_guide(const Recti &area);
   std::string prefs_text_0190() const;
-  bool typed_axis_move(Vec3 axis, Vec3 &delta);
+  bool typed_axis_move(Vec3 axis, Vec3 &delta, bool released = false);
   std::vector<std::string> palette_recent_;
   std::map<std::string, std::vector<std::string>> favorites_;  // per layout
   std::string palette_query_, last_palette_command_;
@@ -5162,6 +5170,7 @@ class Editor {
   void set_window_tablet(EditorWindow *w, bool on);
   bool window_mode_command(const std::vector<std::string> &t);
   void frame_body(std::vector<platform::Event> &events);
+  void solve_frame_pose(float play_dt);
   bool any_button_down() const;
   bool key_down_any(int k) const;
   float os_units() const;
@@ -5182,6 +5191,7 @@ class Editor {
   void queue_new_window_at_mouse(WindowKind k);
   void draw_secondary_windows(double now);
   void draw_secondary_window(EditorWindow &w, double now);
+  void begin_secondary_frame(EditorWindow &w, double now);
   void update_tab_drag();
   void draw_tab_menu_windows(WindowKind k);
   std::string windows_layout();
@@ -5353,6 +5363,12 @@ class Editor {
   float fly_accel_ = 1.0f;
   /* gizmo */
   int gizmo_hot_ = -1, gizmo_axis_ = -1;
+  int play_gizmo_window_ = -1;  // an acquired IK or FK handle whose movement belongs before the common solve
+  struct PlayGizmoRelease {
+    int x = 0, y = 0, mods = 0;
+    bool vertex_snap = false, valid = false, backspace = false;
+    std::string text;
+  } play_gizmo_release_;
   Vec3 gizmo_pivot_, gizmo_start_hit_;
   Quat gizmo_orient_;
   float gizmo_size_ = 1.0f;
@@ -7342,8 +7358,9 @@ class Editor {
    * frame's array and its see-through triangles; an item whose words (instance_item_sum: placement, mesh serial,
    * materials' versions, lightmap pages) and mesh id are the row's takes a copy instead of raster_instance and the
    * baked path. The texture ids inside a copy are not asked again: a texture let go bumps card_ids_gen_ (the rows are
-   * dropped), and every 64th call gathers whole, which marks them drawn. Items that are per-frame (a highlight, vertex
-   * colours, a volume, a live texture, an axis material, a texture still waiting) are made again every frame. */
+   * dropped). Periodic rebuilds mark resources as drawn: opaque rows use their position in the gather, and rows with
+   * see-through jobs refresh together (ADR 0160). Items that are per-frame (a highlight, vertex colours, a volume, a
+   * live texture, an axis material, a texture still waiting) are made again every frame. */
   struct InstanceRows {
     struct Row {
       uint64_t key = 0;      // the item's words and its mesh's card id
@@ -7359,14 +7376,20 @@ class Editor {
       float key;
       uint32_t inst, prim;
     };
+    struct SeeSource {  // identity only, never dereferenced after packing
+      uintptr_t mesh = 0;
+      uint64_t serial = 0;
+    };
     const gpu::Raster *card = nullptr;
     bool valid = false;
-    uint64_t global = 0, ids_gen = 0, whole_call = 0;  // what every row shares; the ids' generation; the last whole gather
+    uint64_t global = 0, ids_gen = 0;  // what every row shares; the ids' generation
+    uint64_t last_gather_call = 0;     // gpu_calls_ at the last valid publication for this slot
     std::vector<Row> rows;
     std::vector<gpu::RasterInstance> inst;
     std::vector<SeeRel> see;
     std::vector<std::pair<std::weak_ptr<const Texture>, int>> deps;  // (for the whole keep made from a frame of copies)
     std::vector<gpu::SeeCorner> see_frame;  // the last frame's sorted corners, taken back after the render
+    std::vector<SeeSource> see_sources;  // one source per contributing row, in gather order, if all supported
     uint64_t see_frame_generation = 0;  // gpu_calls_ when these sorted corners were packed
     bool see_frame_ok = false;
   };
@@ -7482,7 +7505,8 @@ class Editor {
   uint64_t cage_edges_key(const Mesh &m) const;
   float cage_dot_radius() const;
   int gpu_slot(const RenderTarget &rt);
-  void gpu_forget_meshes();
+  void gpu_sweep_meshes(uint64_t budget);
+  void gpu_forget_meshes(bool meshes_swept);
   Image cam_preview_small_;  // a Rendered Camera Preview at its filters' resolution
   /* A choice from a component's or modifier's menu in the Inspector. Popup menus run at the end
    * of the frame, after draw_inspector has returned, so they record the choice here and the
