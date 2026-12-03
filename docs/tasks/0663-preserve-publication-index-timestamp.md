@@ -5,7 +5,7 @@
 - **Requirements:** Review and publication safeguards in AGENTS.md.
 - **Decisions:** No new ADR. This restores task 0570's reviewed-snapshot guarantee.
 - **Implementation:** Implementer, test engineer and independent code reviewer.
-- **PR:** Pending.
+- **PR:** [#512](https://github.com/EmilianoManaloIV/blendity/pull/512), published head `c688c7e3475ae06d91342e5414c05704ea43cf14`.
 
 ## Goal
 

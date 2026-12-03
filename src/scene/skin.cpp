@@ -339,6 +339,32 @@ static bool makes_geometry(const GameObject &owner) {
   return false;
 }
 
+static bool has_bound_weight_scalar(const float *weights, size_t count) {
+  bool any = false;
+  for (size_t i = 0; i < count && !any; i++) any = weights[i] > 0.0f && finite_bits(weights[i]);
+  return any;
+}
+
+static bool has_bound_weight(const float *weights, size_t count) {
+  constexpr size_t prefix = 4, block = 16;
+  if (count < block) return has_bound_weight_scalar(weights, count);
+  // Dense groups often match immediately. Screen the remaining sparse weights a block at a time.
+  if (has_bound_weight_scalar(weights, prefix)) return true;
+  size_t i = prefix;
+  for (; count - i >= block; i += block) {
+    unsigned candidates = 0;
+    for (size_t lane = 0; lane < block; lane++) {
+      uint32_t bits;
+      std::memcpy(&bits, weights + i + lane, sizeof(bits));
+      // Subtraction wraps +0 out of the positive finite encoding range, which includes subnormals.
+      candidates |= static_cast<unsigned>((bits - 1u) < 0x7f7fffffu);
+    }
+    // The scalar comparison decides whether subnormal candidates count in the current floating-point mode.
+    if (candidates && has_bound_weight_scalar(weights + i, block)) return true;
+  }
+  return has_bound_weight_scalar(weights + i, count - i);
+}
+
 static void bound_bones(const GameObject &owner, const Mesh &m, const ArmaturePose &pose, std::vector<int> &out) {
   out.clear();
   const bool all = makes_geometry(owner);
@@ -352,9 +378,7 @@ static void bound_bones(const GameObject &owner, const Mesh &m, const ArmaturePo
     for (const VertexGroup &g : m.vertex_groups) {
       const auto it = by_name.find(g.name);
       if (it == by_name.end()) continue;
-      bool any = false;
-      for (size_t v = 0; v < g.weights.size() && !any; v++) any = g.weights[v] > 0.0f && finite_bits(g.weights[v]);
-      if (any) out.push_back(it->second);
+      if (has_bound_weight(g.weights.data(), g.weights.size())) out.push_back(it->second);
     }
   std::sort(out.begin(), out.end());
   out.erase(std::unique(out.begin(), out.end()), out.end());

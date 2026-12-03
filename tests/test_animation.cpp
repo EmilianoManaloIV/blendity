@@ -16146,6 +16146,108 @@ static void tests_round660() {
   });
 }
 
+static void tests_round661() {
+  test("round 661: moving a bone changes the skin key exactly when its group has a positive finite weight", [] {
+    Scene scene;
+    const R469Char character = r469_build(scene, true);
+    MeshPtr mesh = r469_tube(0, 2, 3, 4, {"Head"}, [](size_t, float) { return 0.0f; }, false);
+    GameObject *object = r469_skinned(scene, "Weight Edges", character.chr, mesh, character.rig->name);
+    const SkinModifier *skin = object->get<SkinModifier>();
+    std::vector<float> &weights = mesh->vertex_groups.front().weights;
+
+    const auto compare = [&](size_t count, size_t index, uint32_t bits) {
+      weights.assign(count, 0.0f);
+      if (index < count) std::memcpy(&weights[index], &bits, sizeof(bits));
+      bool expected = false;
+      for (float w : weights) {
+        if (!(w > 0.0f) || !finite_bits(w)) continue;
+        expected = true;
+        break;
+      }
+      mesh->touch();
+      character.head->set_local_position({0, 1, 0});
+      const uint64_t before = skin->modifier_dependency_hash();
+      character.head->set_local_position({0.25f, 1, 0});
+      const uint64_t after = skin->modifier_dependency_hash();
+      const bool changed = before != after;
+      if (changed != expected || before == 0 || after == 0)
+        std::printf("    %zu weights, 0x%08x at %zu: expected dependency %d, got %d\n", count, (unsigned)bits, index, (int)expected, (int)changed);
+      CHECK(before != 0 && after != 0 && changed == expected);
+    };
+
+    compare(0, 0, 0);
+    // Read the encodings at runtime so the reference float comparison uses the active subnormal mode.
+    const volatile uint32_t encodings[] = {
+        0x00000000u, 0x80000000u, 0x3f800000u, 0xbf800000u,
+        0x00000001u, 0x007fffffu, 0x80000001u, 0x807fffffu,
+        0x00800000u, 0x80800000u, 0x7f7fffffu, 0xff7fffffu,
+        0x7f800000u, 0xff800000u, 0x7f800001u, 0x7fc00000u, 0xffc00000u};
+    const size_t sizes[] = {1, 4, 5, 15, 16, 19, 20, 21, 35, 36, 37, 48};
+    for (size_t count : sizes) {
+      const std::set<size_t> placements{0, 3, 4, 15, 16, 19, 20, 35, 36, count - 1};
+      for (size_t index : placements) {
+        if (index >= count) continue;
+        for (const volatile uint32_t &encoding : encodings) compare(count, index, encoding);
+      }
+    }
+  });
+
+  test("round 661: sparse tail weights preserve the pose, binding reuse and recovery after a raw bone rename", [] {
+    Scene scene;
+    const R469Char character = r469_build(scene, true);
+    MeshPtr mesh = r469_tube(0, 2, 3, 4, {"Head", "Spine"}, [](size_t group, float) { return group == 1 ? 1.0f : 0.0f; }, true);
+    mesh->vertex_groups.front().weights.back() = 1.0f;
+    mesh->touch();
+    GameObject *object = r469_skinned(scene, "Sparse Weight", character.chr, mesh, character.rig->name);
+    const SkinModifier *skin = object->get<SkinModifier>();
+
+    r469_pose(character);
+    const Mesh *first = object->evaluated_mesh();
+    CHECK(first && first->skin_pose && first->skin_pose->binding && r469_agrees(*object, "with one tail weight"));
+    if (!first || !first->skin_pose || !first->skin_pose->binding) return;
+    const std::vector<Vec3> first_positions = first->positions;
+    const auto binding = first->skin_pose->binding;
+    const PoseCounts before_move = pose_counts_this_thread();
+    character.head->set_local_rotation(Quat::axis_angle({0, 1, 0}, -0.7f));
+    const Mesh *moved = object->evaluated_mesh();
+    const PoseCounts motion = r469_since(before_move);
+    CHECK(moved && moved->skin_pose && moved->skin_pose->binding == binding && moved->positions != first_positions);
+    CHECK(motion.skin_bindings == 0 && motion.skin_deforms == 1 && r469_agrees(*object, "after moving the sparse bone"));
+    if (!moved) return;
+    const std::vector<Vec3> moved_positions = moved->positions;
+
+    Mesh &base = *mesh_make_mutable(object->mesh_filter()->mesh);
+    std::vector<float> &head_weights = base.vertex_groups.front().weights;
+    head_weights.back() = 0.0f;
+    head_weights[head_weights.size() - 2] = 1.0f;
+    base.touch();
+    const PoseCounts before_edit = pose_counts_this_thread();
+    const Mesh *edited = object->evaluated_mesh();
+    const PoseCounts edit = r469_since(before_edit);
+    CHECK(edited && edited->skin_pose && edited->skin_pose->binding != binding && edited->positions != moved_positions);
+    CHECK(edit.skin_keys == 1 && edit.skin_bindings == 1 && edit.skin_keys_stale == 0 && r469_agrees(*object, "after the versioned weight edit"));
+    if (!edited) return;
+    const std::vector<Vec3> edited_positions = edited->positions;
+
+    const bool verify = std::getenv("BLENDITY_RENDER_CACHE_VERIFY") != nullptr;
+    const uint64_t kept = skin->modifier_dependency_hash();
+    const PoseCounts before_checks = pose_counts_this_thread();
+    bool stable = true;
+    for (int ask = 0; ask < 64; ++ask) stable &= skin->modifier_dependency_hash() == kept;
+    const PoseCounts checks = r469_since(before_checks);
+    CHECK(stable && checks.skin_keys == (verify ? 64u : 1u) && checks.skin_keys_kept == (verify ? 0u : 63u));
+    CHECK(checks.skin_keys_stale == 0 && checks.skin_deforms == 0 && checks.skin_bindings == 0);
+
+    character.head->name = "HeadChangedWithoutAnEdit";
+    const PoseCounts before_rename = pose_counts_this_thread();
+    bool repaired = false;
+    for (int ask = 0; ask < (verify ? 1 : 64) && !repaired; ++ask) repaired = skin->modifier_dependency_hash() != kept;
+    CHECK(repaired && r469_since(before_rename).skin_keys_stale == 1);
+    const Mesh *renamed = object->evaluated_mesh();
+    CHECK(renamed && renamed->positions != edited_positions && r469_agrees(*object, "after recovery from an unversioned rename"));
+  });
+}
+
 void run_animation_tests() {
   tests_round300();
   tests_round301();
@@ -16201,4 +16303,5 @@ void run_animation_tests() {
   tests_round656();
   tests_round657();
   tests_round660();
+  tests_round661();
 }
