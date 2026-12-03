@@ -15942,6 +15942,88 @@ static void tests_round656() {
   });
 }
 
+static void tests_round657() {
+  test("round 657: dense shape keys keep mesh order and the first authored and camera weights", [] {
+    Mesh m;
+    m.positions = {Vec3(0.0f)};
+    m.shape_keys = {
+        {"Smile", {Vec3(4.0f, 0.0f, 0.0f)}},
+        {"Cheek", {Vec3(0.0f, 8.0f, 0.0f)}},
+        {"Correction", {Vec3(0.0f, 0.0f, 2.0f)}},
+        {"Cancelled", {Vec3(0.0f, 0.0f, 4.0f)}},
+        {"MissingDelta", {}},
+        {"Silent", {Vec3(1.0f, 1.0f, 1.0f)}},
+        {"Unweighted", {Vec3(1.0f, 1.0f, 1.0f)}},
+    };
+    MeshRenderer renderer;
+    renderer.shape_weights = {{"Cheek", -0.25f}, {"Smile", 0.5f}, {"Smile", 9.0f}, {"Cancelled", 0.75f},
+                              {"MissingDelta", 1.0f}, {"Silent", 0.0f}, {"Silent", 1.0f}};
+    renderer.view_weights = {{"Correction", 1.5f}, {"Smile", 0.25f}, {"Smile", 9.0f}, {"Cancelled", -0.75f},
+                             {"MissingDelta", 1.0f}, {"Silent", 0.0f}, {"Silent", 1.0f}};
+    // Both weight lists are long enough to be indexed independently.
+    for (int i = 0; i < 40; ++i) {
+      const std::string name = "Unused" + std::to_string(i);
+      m.shape_keys.push_back({name, {Vec3(1.0f, 1.0f, 1.0f)}});
+      renderer.shape_weights.emplace_back(name, 0.0f);
+      renderer.view_weights.emplace_back(name, 0.0f);
+    }
+
+    const auto expect = [&](bool view, const Vec3 &position,
+                            std::initializer_list<std::pair<const char *, float>> ordered_weights) {
+      uint64_t expected_hash = kFnvBasis;
+      for (const auto &entry : ordered_weights) {
+        uint32_t bits;
+        std::memcpy(&bits, &entry.second, sizeof(bits));
+        expected_hash = (fnv1a_str(entry.first, expected_hash) ^ bits) * kFnvPrime;
+      }
+      CHECK(shape_key_hash(m, &renderer, view) == expected_hash);
+      std::vector<Vec3> positions = m.positions;
+      apply_shape_keys(m, &renderer, positions, view);
+      CHECK(positions[0].x == position.x && positions[0].y == position.y && positions[0].z == position.z);
+    };
+    expect(false, Vec3(2.0f, -2.0f, 3.0f), {{"Smile", 0.5f}, {"Cheek", -0.25f}, {"Cancelled", 0.75f}});
+    expect(true, Vec3(3.0f, -2.0f, 3.0f), {{"Smile", 0.75f}, {"Cheek", -0.25f}, {"Correction", 1.5f}});
+
+    std::swap(m.shape_keys[0], m.shape_keys[1]);
+    expect(true, Vec3(3.0f, -2.0f, 3.0f), {{"Cheek", -0.25f}, {"Smile", 0.75f}, {"Correction", 1.5f}});
+    renderer.set_shape_weight("Smile", -0.5f);
+    renderer.view_weights.front().second = 0.5f;
+    expect(true, Vec3(-1.0f, -2.0f, 1.0f), {{"Cheek", -0.25f}, {"Smile", -0.25f}, {"Correction", 0.5f}});
+    m.shape_keys[0].name = "RenamedCheek";
+    m.shape_keys.erase(m.shape_keys.begin() + 2);
+    expect(true, Vec3(-1.0f, 0.0f, 0.0f), {{"Smile", -0.25f}});
+  });
+
+  test("round 657: a single shape key keeps its sparse weights and open edit preview", [] {
+    Mesh m;
+    m.positions = {Vec3(0.0f)};
+    m.shape_keys = {{"Blink", {Vec3(4.0f, 0.0f, 0.0f)}}};
+    MeshRenderer renderer;
+    renderer.shape_weights = {{"Blink", 0.25f}, {"Blink", 0.75f}};
+    renderer.view_weights = {{"Blink", -0.25f}};
+    const auto expect_x = [&](const MeshRenderer *mr, bool view, float want) {
+      std::vector<Vec3> positions = m.positions;
+      apply_shape_keys(m, mr, positions, view);
+      CHECK(positions[0].x == want);
+    };
+    expect_x(&renderer, false, 1.0f);
+    expect_x(&renderer, true, 0.0f);
+    CHECK(shape_key_hash(m, &renderer, true) == 0);
+
+    m.edit_basis = m.positions;
+    m.edit_shape = "Blink";
+    m.positions[0].x = 8.0f;
+    const uint64_t edit_hash = fnv1a_str("Blink");
+    CHECK(shape_key_hash(m, &renderer, true) == edit_hash);
+    expect_x(&renderer, false, 2.0f);
+    expect_x(&renderer, true, 0.0f);
+    expect_x(nullptr, false, 8.0f);
+    m.edit_show_full = true;
+    CHECK(shape_key_hash(m, &renderer, true) == (edit_hash ^ 0x51u) * kFnvPrime);
+    expect_x(&renderer, true, 8.0f);
+  });
+}
+
 void run_animation_tests() {
   tests_round300();
   tests_round301();
@@ -15995,4 +16077,5 @@ void run_animation_tests() {
   tests_round569();
   tests_round646();
   tests_round656();
+  tests_round657();
 }
