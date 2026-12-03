@@ -654,13 +654,14 @@ size_t open_edge_count(const Mesh &m) {
 
 std::vector<std::pair<uint32_t, uint32_t>> edge_ring_edges(const Mesh &m, uint32_t a, uint32_t b) {
   /* From each face beside the edge, across quads to the opposite side, until
-   * a face that isn't a quad, an open edge or the start again. */
+   * a face that isn't a quad, an open or ambiguous edge, or the start again. */
   std::vector<std::pair<uint32_t, uint32_t>> out{{a, b}};
-  const EdgeFaces ef(m);
+  const EdgeFaces ef(m, EdgeFaces::Table::MainThreadCache);
   std::unordered_set<uint64_t> seen{Mesh::edge_key(a, b)};
   const FaceList start = ef.at(a, b);
-  for (uint32_t s = 0; s < start.size() && s < 2; s++) {
-    uint32_t f = start[s], x = a, y = b;
+  if (start.size() > 2) return out;
+  for (uint32_t f : start) {
+    uint32_t x = a, y = b;
     for (size_t guard = 0; guard < m.face_count(); guard++) {
       if (m.face_size(f) != 4) break;
       const uint32_t *v = m.face_verts(f);
@@ -671,11 +672,8 @@ std::vector<std::pair<uint32_t, uint32_t>> edge_ring_edges(const Mesh &m, uint32
       if (!seen.insert(Mesh::edge_key(p, q)).second) break;
       out.push_back({p, q});
       const FaceList next = ef.at(p, q);
-      uint32_t g = UINT32_MAX;
-      for (uint32_t k = 0; k < next.size(); k++)
-        if (next[k] != f) g = next[k];
-      if (g == UINT32_MAX) break;
-      f = g;
+      if (next.size() != 2) break;
+      f = next[0] == f ? next[1] : next[0];
       x = p;
       y = q;
     }

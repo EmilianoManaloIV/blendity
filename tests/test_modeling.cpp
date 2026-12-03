@@ -2,6 +2,7 @@
 // blendity_tests: the modeling tests (task 0177: one file a subsystem; the groups keep their rounds' order).
 #include "test_common.h"
 #include "../src/core/hash.h"
+#include "../src/scene/mesh_internal.h"
 #include "../src/scene/uv_internal.h"
 #include "../src/scene/subdiv_chain.h"
 #include "../src/scene/dynamesh.h"
@@ -13169,6 +13170,137 @@ static void tests_round632() {
   }
 }
 
+namespace {
+
+constexpr uint32_t ring_columns = 5;
+
+MeshPtr edge_ring_grid() {
+  auto mesh = std::make_shared<Mesh>();
+  for (uint32_t y = 0; y < 3; y++)
+    for (uint32_t x = 0; x < ring_columns; x++) mesh->add_vert({(float)x, (float)y, 0.0f});
+  for (uint32_t y = 0; y < 2; y++)
+    for (uint32_t x = 0; x + 1 < ring_columns; x++) {
+      const uint32_t a = y * ring_columns + x;
+      mesh->add_face({a, a + ring_columns, a + ring_columns + 1, a + 1});
+    }
+  return mesh;
+}
+
+void add_ring_crossing(Mesh &mesh) {
+  /* Two grid quads already meet along the crossing. Give it five more genuine sides. */
+  for (int page = 0; page < 5; page++) {
+    const float z = 0.2f * (float)(page + 1);
+    const uint32_t lower = mesh.add_vert({3.0f, 0.0f, z});
+    const uint32_t upper = mesh.add_vert({3.0f, 1.0f, z});
+    mesh.add_face({7, 2, lower, upper});
+  }
+}
+
+std::vector<uint64_t> edge_ring_keys(const Mesh &mesh, uint32_t a, uint32_t b) {
+  std::vector<uint64_t> keys;
+  for (const auto &edge : meshops::edge_ring_edges(mesh, a, b)) keys.push_back(Mesh::edge_key(edge.first, edge.second));
+  std::sort(keys.begin(), keys.end());
+  return keys;
+}
+
+}  // namespace
+
+static void tests_round667() {
+  test("round 667 Edge Ring reaches both ends of an open quad row and keeps a loose edge alone", [] {
+    const MeshPtr mesh = edge_ring_grid();
+    const uint32_t a = mesh->add_vert({-2.0f, 0.0f, 0.0f});
+    const uint32_t b = mesh->add_vert({-1.0f, 0.0f, 0.0f});
+    mesh->loose_edges.push_back(Mesh::edge_key(a, b));
+    mesh->touch();
+
+    std::vector<uint64_t> row;
+    for (uint32_t x = 0; x < ring_columns; x++) row.push_back(Mesh::edge_key(x, ring_columns + x));
+    CHECK(edge_ring_keys(*mesh, 0, 5) == row);
+    CHECK(edge_ring_keys(*mesh, 6, 1) == row);
+    CHECK((edge_ring_keys(*mesh, a, b) == std::vector<uint64_t>{Mesh::edge_key(a, b)}));
+
+    const MeshPtr cube = primitives::cube();
+    std::vector<uint64_t> uprights;
+    for (const auto &edge : cube->edge_cache()) {
+      const Vec3 p = cube->positions[edge.first], q = cube->positions[edge.second];
+      if (p.x == q.x && p.z == q.z && p.y != q.y) uprights.push_back(Mesh::edge_key(edge.first, edge.second));
+    }
+    std::sort(uprights.begin(), uprights.end());
+    CHECK(uprights.size() == 4);
+    if (uprights.size() == 4) {
+      const uint64_t seed = uprights.front();
+      CHECK(edge_ring_keys(*cube, (uint32_t)(seed >> 32), (uint32_t)seed) == uprights);
+    }
+  });
+
+  test("round 667 Select Edge Ring includes a seven-face crossing and stops there", [] {
+    const MeshPtr mesh = edge_ring_grid();
+    add_ring_crossing(*mesh);
+    mesh->touch();
+    const std::vector<uint64_t> left{Mesh::edge_key(0, 5), Mesh::edge_key(1, 6), Mesh::edge_key(2, 7)};
+    CHECK(edge_ring_keys(*mesh, 1, 6) == left);
+    CHECK(edge_ring_keys(*mesh, 6, 1) == left);
+    CHECK((edge_ring_keys(*mesh, 2, 7) == std::vector<uint64_t>{Mesh::edge_key(2, 7)}));
+
+    Editor ed;
+    r34_open(ed);
+    GameObject *object = ed.scene().create("Edge Ring fixture");
+    object->add<MeshFilter>()->mesh = mesh;
+    object->add<MeshRenderer>();
+    ed.commit_change("Add Edge Ring fixture");
+    ed.command("select Edge Ring fixture");
+    ed.command("edit edge");
+    CHECK(ed.in_edit_mode());
+
+    ed.command("esel 1 6");
+    CHECK(ed.edge_sel_count_for_test() == 1);
+    ed.command("editop select_ring");
+    CHECK(ed.edge_sel_count_for_test() == left.size());
+    for (size_t v = 0; v < mesh->vert_count(); v++)
+      CHECK(ed.edit_vert_selected(v) == (v < 3 || (v >= 5 && v < 8)));
+
+    ed.command("esel 2 7");
+    ed.command("editop select_ring");
+    CHECK(ed.edge_sel_count_for_test() == 1);
+    for (size_t v = 0; v < mesh->vert_count(); v++) CHECK(ed.edit_vert_selected(v) == (v == 2 || v == 7));
+  });
+
+  test("round 667 Edge Ring incidence counts faces once after the stored list fills", [] {
+    const MeshPtr mesh = edge_ring_grid();
+    add_ring_crossing(*mesh);
+    const uint32_t repeated = (uint32_t)mesh->face_count();
+    mesh->add_face({2, 7, 2, 7});
+    const uint32_t a = mesh->add_vert({2.0f, 0.5f, -1.0f});
+    const uint32_t b = mesh->add_vert({2.0f, 0.5f, 2.0f});
+    mesh->add_face({2, a, 7, b});  // Both endpoints occur, but only as a diagonal.
+    mesh->touch();
+    CHECK(repeated == 13);
+
+    Mesh::VertexFaces owned;
+    meshops::build_vertex_faces(*mesh, owned);
+    const Mesh::VertexFaces &cached = mesh->vertex_faces();
+    CHECK(owned.offsets == cached.offsets && owned.faces == cached.faces);
+    CHECK(owned.faces.data() != cached.faces.data());
+    CHECK(std::count(owned.faces.begin(), owned.faces.end(), repeated) == 4);  // Once per corner in the vertex table.
+
+    const std::vector<uint32_t> stored{1, 2, 8, 9, 10, 11};
+    for (const auto source : {meshops::EdgeFaces::Table::Snapshot, meshops::EdgeFaces::Table::MainThreadCache}) {
+      const meshops::EdgeFaces edges(*mesh, source);
+      const meshops::FaceList forward = edges.at(2, 7), reverse = edges.at(7, 2);
+      CHECK(forward.size() == 8 && reverse.size() == 8);
+      CHECK(std::vector<uint32_t>(forward.begin(), forward.end()) == stored);
+      CHECK(std::vector<uint32_t>(reverse.begin(), reverse.end()) == stored);
+    }
+    const size_t before = owned.faces.size();
+    mesh->add_face({2, 7, a});
+    mesh->touch();
+    CHECK(owned.faces.size() == before);
+    CHECK(mesh->vertex_faces().faces.size() == before + 3);
+    const meshops::EdgeFaces refreshed(*mesh, meshops::EdgeFaces::Table::MainThreadCache);
+    CHECK(refreshed.at(2, 7).size() == 9);
+  });
+}
+
 void run_modeling_tests() {
   first_tests();
   edge_tool_tests();
@@ -13228,4 +13360,5 @@ void run_modeling_tests() {
   tests_round549();
   tests_round621();
   tests_round632();
+  tests_round667();
 }

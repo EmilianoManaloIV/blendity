@@ -550,19 +550,23 @@ void Mesh::forget_caches() const {
   share_.tess_version = 0;
 }
 
+void meshops::build_vertex_faces(const Mesh &m, Mesh::VertexFaces &out) {
+  const size_t nv = m.vert_count();
+  out.offsets.assign(nv + 1, 0);
+  for (uint32_t v : m.corner_verts)
+    if (v < nv) out.offsets[v + 1]++;
+  for (size_t v = 0; v < nv; v++) out.offsets[v + 1] += out.offsets[v];
+  out.faces.assign(out.offsets[nv], 0);
+  std::vector<uint32_t> fill(out.offsets.begin(), out.offsets.end() - 1);
+  for (size_t f = 0; f < m.face_count(); f++)
+    for (uint32_t c = m.face_offsets[f]; c < m.face_offsets[f + 1]; c++)
+      if (m.corner_verts[c] < nv) out.faces[fill[m.corner_verts[c]]++] = (uint32_t)f;
+}
+
 const Mesh::VertexFaces &Mesh::vertex_faces() const {
   const uint64_t topo = topology_serial();
   if (vf_topo_ == topo) return vf_;
-  const size_t nv = positions.size();
-  vf_.offsets.assign(nv + 1, 0);
-  for (uint32_t v : corner_verts)
-    if (v < nv) vf_.offsets[v + 1]++;
-  for (size_t v = 0; v < nv; v++) vf_.offsets[v + 1] += vf_.offsets[v];
-  vf_.faces.assign(vf_.offsets[nv], 0);
-  std::vector<uint32_t> fill(vf_.offsets.begin(), vf_.offsets.end() - 1);
-  for (size_t f = 0; f < face_count(); f++)
-    for (uint32_t c = face_offsets[f]; c < face_offsets[f + 1]; c++)
-      if (corner_verts[c] < nv) vf_.faces[fill[corner_verts[c]]++] = (uint32_t)f;
+  meshops::build_vertex_faces(*this, vf_);
   vf_topo_ = topo;
   return vf_;
 }
@@ -2961,7 +2965,7 @@ static int corner_in_face(const Mesh &m, size_t f, uint32_t vert) {
 }
 
 std::vector<uint32_t> edge_loop(const Mesh &m, uint32_t a, uint32_t b) {
-  EdgeFaces ef(m);
+  const EdgeFaces ef(m, EdgeFaces::Table::MainThreadCache);
   if (ef.at(a, b).empty()) return {};
   std::vector<uint32_t> nb;
   /* Next vertex after u -> v (Blender's BMW_EDGELOOP walker): through a
