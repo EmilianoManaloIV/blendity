@@ -9410,6 +9410,130 @@ static void tests_round620_gpu() {
   });
 }
 
+static void tests_round659_gpu() {
+  test("round 659: a redrawn view slot shows its new picture through overlapping views and the UI", [] {
+    r565::Rig rig;
+    if (!rig.open()) return;
+    const auto instances = rig.plain(3);
+    auto frame = rig.frame({r565::Rig::three_lights()[0]}, 0, false);
+    r565::Pic first, second, fresh;
+    frame.clear = 0xff214781u;
+    const bool first_ok = r565::draw(rig, instances, frame, first);
+    CHECK(first_ok && first.shows_objects());
+    frame.slot = 1;
+    frame.clear = 0xff82512bu;
+    const bool second_ok = r565::draw(rig, instances, frame, second);
+    CHECK(second_ok && second.shows_objects());
+    frame.slot = 2;  // Make the reference without overwriting the old picture in slot 0.
+    frame.clear = 0xff427a55u;
+    const bool can_filter = rig.g->can_draw_post();
+    if (can_filter) {
+      PostPass vignette;
+      vignette.kind = PostPass::Vignette;
+      vignette.p[0] = 1.0f;
+      vignette.p[1] = 0.95f;
+      vignette.p[2] = 1.0f;
+      vignette.p[3] = (float)rig.W / (float)rig.H;
+      frame.post.push_back(vignette);
+    } else {
+      std::printf("    camera filter unavailable on this card\n");
+    }
+    const bool fresh_ok = r565::draw(rig, instances, frame, fresh);
+    CHECK(fresh_ok && fresh.shows_objects());
+    if (!first_ok || !second_ok || !fresh_ok) return;
+    if (can_filter) {
+      r565::Pic unfiltered;
+      auto plain_frame = frame;
+      plain_frame.post.clear();
+      CHECK(r565::draw(rig, instances, plain_frame, unfiltered) && unfiltered.color != fresh.color);
+    }
+
+    constexpr int W = 256, H = 168;
+    const std::vector<gpu::Raster::PresentView> views{{0, -7, 4}, {1, 82, 27}};
+    std::vector<uint32_t> ui((size_t)W * H, 0x00ea461bu), card(ui.size());
+    for (int y = 48; y < 63; y++) std::fill_n(ui.begin() + y * W + 70, 56, 0xff56ac96u);
+    const auto expected = [&](const r565::Pic &left) {
+      std::vector<uint32_t> out(ui.size(), 0xff000000u);
+      const r565::Pic *pictures[] = {&left, &second};
+      for (const auto &v : views) {
+        for (int y = std::max(0, v.y); y < std::min(H, v.y + rig.H); y++) {
+          for (int x = std::max(0, v.x); x < std::min(W, v.x + rig.W); x++)
+            out[(size_t)y * W + x] = pictures[v.slot]->color[(size_t)(y - v.y) * rig.W + (x - v.x)];
+        }
+      }
+      for (size_t i = 0; i < ui.size(); i++)
+        if (ui[i] >> 24) out[i] = ui[i];
+      return out;
+    };
+    const auto old_window = expected(first), new_window = expected(fresh);
+    CHECK(old_window != new_window);
+    std::string err;
+    const auto compose = [&](const std::vector<uint32_t> &want) {
+      const bool ok = rig.g->compose_read(ui.data(), W, H, views, card.data(), &err);
+      if (!ok) std::printf("    compose_read failed: %s\n", err.c_str());
+      if (!ok || card != want) gpu_diff_dump("r659-compose", want, card, W);
+      CHECK(ok && card == want);
+    };
+    compose(old_window);
+    frame.slot = 0;
+    CHECK(rig.g->render_async(frame, &err));
+    compose(new_window);
+    compose(new_window);
+
+    // A reader can still ask for all three planes immediately after an asynchronous render.
+    r565::Pic read;
+    read.size();
+    CHECK(rig.g->render_async(frame, &err));
+    CHECK(rig.g->read_back(frame.slot, read.color.data(), read.depth.data(), read.ids.data(), &err) && read.same(fresh));
+  });
+
+  test("round 659: the Profiler collects completed card views even when no later render waits for them", [] {
+    r565::Rig rig;
+    if (!rig.open()) return;
+    rig.g->set_instances(rig.plain(3));
+    auto frame = rig.frame({r565::Rig::three_lights()[0]}, 0, false);
+    std::string err;
+    const bool rendered = rig.g->render(frame, &err);
+    CHECK(rendered);
+    if (!rendered) return;
+    if (rig.g->times().total == 0.0) {
+      std::printf("    no card timestamps: skipped\n");
+      return;
+    }
+    const auto before = rig.g->detail();
+    CHECK(rig.g->take_async_times().total == 0.0);  // The synchronous frame was already reported.
+    const bool queued = rig.g->render_async(frame, &err) && rig.g->render_async(frame, &err);
+    CHECK(queued);
+    if (!queued) return;
+    std::vector<uint32_t> pixels((size_t)rig.W * rig.H);
+    CHECK(rig.g->read_back(frame.slot, pixels.data(), nullptr, nullptr, &err));
+    const auto settled = rig.g->take_async_times();
+    CHECK(settled.total > 0.0);
+    CHECK(rig.g->take_async_times().total == 0.0);
+
+    const bool submitted = rig.g->render_async(frame, &err);
+    CHECK(submitted);
+    if (!submitted) return;
+    gpu::RasterTimes last;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    do {
+      last = rig.g->take_async_times();
+      if (last.total > 0.0) break;
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    } while (std::chrono::steady_clock::now() < deadline);
+
+    const auto after = rig.g->detail();
+    CHECK(after.frames == before.frames + 3 && after.frames_read == before.frames_read);
+    double total = 0.0;
+    for (int p = gpu::RasterDetail::Shadow; p <= gpu::RasterDetail::Post; p++) total += after.gpu[p] - before.gpu[p];
+    CHECK(last.total > 0.0);
+    CHECK_NEAR(settled.total + last.total, total, 1e-3);
+    CHECK_NEAR(last.total, last.shadow + last.gbuffer + last.lighting, 1e-3);
+    CHECK(rig.g->read_back(frame.slot, pixels.data(), nullptr, nullptr, &err));
+    CHECK(rig.g->take_async_times().total == 0.0);  // The readback must not collect or count that frame again.
+  });
+}
+
 void run_gpu_tests() {
   round59_tests();
   tests_round122_to_round125();
@@ -9465,4 +9589,5 @@ void run_gpu_tests() {
   tests_round564_gpu();
   tests_round616_gpu();
   tests_round620_gpu();
+  tests_round659_gpu();
 }
