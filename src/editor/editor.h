@@ -7376,6 +7376,10 @@ class Editor {
       float key;
       uint32_t inst, prim;
     };
+    struct SeeSource {  // identity only, never dereferenced after packing
+      uintptr_t mesh = 0;
+      uint64_t serial = 0;
+    };
     const gpu::Raster *card = nullptr;
     bool valid = false;
     uint64_t global = 0, ids_gen = 0;  // what every row shares; the ids' generation
@@ -7385,6 +7389,7 @@ class Editor {
     std::vector<SeeRel> see;
     std::vector<std::pair<std::weak_ptr<const Texture>, int>> deps;  // (for the whole keep made from a frame of copies)
     std::vector<gpu::SeeCorner> see_frame;  // the last frame's sorted corners, taken back after the render
+    std::vector<SeeSource> see_sources;  // one source per contributing row, in gather order, if all supported
     uint64_t see_frame_generation = 0;  // gpu_calls_ when these sorted corners were packed
     bool see_frame_ok = false;
   };
@@ -7500,7 +7505,8 @@ class Editor {
   uint64_t cage_edges_key(const Mesh &m) const;
   float cage_dot_radius() const;
   int gpu_slot(const RenderTarget &rt);
-  void gpu_forget_meshes();
+  void gpu_sweep_meshes(uint64_t budget);
+  void gpu_forget_meshes(bool meshes_swept);
   Image cam_preview_small_;  // a Rendered Camera Preview at its filters' resolution
   /* A choice from a component's or modifier's menu in the Inspector. Popup menus run at the end
    * of the frame, after draw_inspector has returned, so they record the choice here and the

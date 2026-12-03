@@ -10055,6 +10055,288 @@ static void tests_round664_gpu() {
   });
 }
 
+static void tests_round665_gpu() {
+  test("round 665: refreshing tied transparent triangles keeps identical corners and rebuilds changed corner sources", [] {
+    if (!gpu::available()) {
+      std::printf("    no Vulkan GPU: skipped\n");
+      return;
+    }
+    Editor ed;
+    vcg_scene(ed);
+    ed.clear_selection_for_test();  // A selected camera would also redraw its inset when material textures change.
+    ed.command("layout L(0:0)");
+    ed.command("overlay stats off");
+    ed.command("camera 0 3.2 1.2 0 1 0");
+    const auto pad = [&](const char *name, Vec3 colour) {
+      GameObject *g = ed.scene().create(name);
+      g->add<MeshFilter>()->mesh = vcg_pad();
+      MaterialPtr m = vcg_mat(false, (int)MaterialSurface::Transparent, 0.65f);
+      m->base_color = colour;
+      g->add<MeshRenderer>()->materials = {m};
+      g->set_local_position({0, 1, 0});
+      return g;
+    };
+    GameObject *first = pad("TieA665", {1, 0.3f, 0.1f});
+    GameObject *second = pad("TieB665", {0.1f, 0.3f, 1});
+    ed.viewport_device_for_test(2);
+    ed.set_gpu_frame_snapshot_for_test(true);
+    r34_steps(ed, 4);
+    if (const auto *card = ed.gpu_raster_for_test(); card && !card->can_draw_see_through()) {
+      std::printf("    no card see-through support: skipped\n");
+      return;
+    }
+    const auto active_card = [&]() -> const gpu::Raster * {
+      const auto *card = ed.gpu_raster_for_test();
+      CHECK(card && ed.scene_on_gpu_for_test());
+      return ed.scene_on_gpu_for_test() ? card : nullptr;
+    };
+    if (!active_card()) return;
+    const auto draw = [&] {
+      ed.scene_cache_reset_for_test();
+      r34_steps(ed, 1);
+    };
+    const auto &frame = ed.gpu_frame_snapshot_for_test();
+    const auto slot_of = [&](const GameObject *g) {
+      return (size_t)(std::find_if(frame.instances.begin(), frame.instances.end(), [&](const gpu::RasterInstance &r) {
+        return r.id == (uint32_t)g->id;
+      }) - frame.instances.begin());
+    };
+    const auto same_corners = [](const std::vector<gpu::SeeCorner> &a, const std::vector<gpu::SeeCorner> &b) {
+      return a.size() == b.size() && (a.empty() || std::memcmp(a.data(), b.data(), a.size() * sizeof(a[0])) == 0);
+    };
+    const auto check_fresh = [&] {
+      const auto cached = frame.see_through;
+      CHECK(r471_whole_differs(ed) == 0);
+      CHECK(same_corners(cached, frame.see_through));
+      // Prime the normal gather again after the forced reference; the following edit must see real reuse state.
+      invalidate_material_textures();
+      draw();
+      CHECK(same_corners(cached, frame.see_through));
+    };
+    draw();
+    check_fresh();
+    if (slot_of(first) > slot_of(second)) std::swap(first, second);
+    const size_t first_slot = slot_of(first), second_slot = slot_of(second);
+    CHECK(first_slot < second_slot && second_slot < frame.instances.size());
+    if (second_slot >= frame.instances.size()) return;
+    const auto initial = frame.see_through;
+    std::vector<size_t> early, late;
+    for (size_t i = 0; i + 2 < initial.size(); i += 3) {
+      if (initial[i].inst == first_slot) early.push_back(i);
+      if (initial[i].inst == second_slot) late.push_back(i);
+    }
+    CHECK(!early.empty() && early.size() == late.size() && initial.size() == 6 * early.size());
+    if (early.empty() || early.size() != late.size()) return;
+    bool ties_in_order = true;
+    for (size_t i = 0; i < early.size(); i++) {
+      ties_in_order &= early[i] < late[i];
+      for (size_t j = 0; j < 3; j++)
+        ties_in_order &= std::memcmp(initial[early[i] + j].p, initial[late[i] + j].p, sizeof(initial[0].p)) == 0;
+    }
+    CHECK(ties_in_order);
+
+    const FrameProfile start = ed.frame_profile_totals();
+    int cohort_draws = 0;
+    uint64_t hits = 0;
+    if (const auto *card = active_card()) hits = card->detail().see_generation_hits;
+    else return;
+    for (int i = 0; i < 64; i++) {
+      const uint64_t lists = ed.see_lists_kept_for_test(), kept = ed.see_frames_kept_for_test();
+      draw();
+      const auto *card = active_card();
+      if (!card) return;
+      const uint64_t next_hits = card->detail().see_generation_hits;
+      if (ed.see_lists_kept_for_test() == lists) {
+        cohort_draws++;
+        CHECK(ed.see_frames_kept_for_test() == kept + 1 && same_corners(initial, frame.see_through));
+        const char *mode = std::getenv("BLENDITY_CARD_SEE");
+        if (!mode || std::strcmp(mode, "resend") != 0) CHECK(next_hits == hits + 1);
+      }
+      hits = next_hits;
+    }
+    CHECK(cohort_draws == 1 && ed.frame_profile_totals().gpu_views == start.gpu_views + 64 &&
+          ed.frame_profile_totals().gpu_fallbacks == start.gpu_fallbacks);
+    // Both generation changes require fresh rows; the untextured sheets still have identical corner sources.
+    for (bool evict_ids : {false, true}) {
+      const FrameProfile before = ed.frame_profile_totals();
+      const uint64_t kept_frames = ed.see_frames_kept_for_test();
+      if (evict_ids) ed.gpu_evict_textures_for_test();
+      else invalidate_material_textures();
+      draw();
+      const FrameProfile &after = ed.frame_profile_totals();
+      const uint64_t views = after.gpu_views - before.gpu_views, built = after.instance_rows_built - before.instance_rows_built;
+      const uint64_t copied = after.instance_rows_kept - before.instance_rows_kept, packs = ed.see_frames_kept_for_test() - kept_frames;
+      std::printf("    %s invalidation: %llu card draws, %llu rows rebuilt, %llu rows copied, %llu packed lists reused\n",
+                  evict_ids ? "card ID" : "material", (unsigned long long)views, (unsigned long long)built,
+                  (unsigned long long)copied, (unsigned long long)packs);
+      CHECK(views == 1 && after.gpu_fallbacks == before.gpu_fallbacks);
+      CHECK(built >= 2 && copied == 0);
+      CHECK(packs == 1);
+      check_fresh();
+    }
+
+    // Bypass the material version. The next transparent cohort must drop exactly the earlier sheet's triangles.
+    first->get<MeshRenderer>()->materials[0]->surface = (int)MaterialSurface::Opaque;
+    size_t draws = 0;
+    while (draws < 64 && frame.see_through.size() == initial.size()) {
+      draw();
+      draws++;
+    }
+    CHECK(frame.see_through.size() == 3 * late.size() &&
+          std::all_of(frame.see_through.begin(), frame.see_through.end(), [&](const gpu::SeeCorner &c) { return c.inst == second_slot; }));
+    check_fresh();
+    first->active = false;
+    ed.mark_changed_for_test("hide the preceding row");
+    draw();
+    const size_t shifted = slot_of(second);
+    CHECK(shifted < second_slot && !frame.see_through.empty() &&
+          std::all_of(frame.see_through.begin(), frame.see_through.end(), [&](const gpu::SeeCorner &c) { return c.inst == shifted; }));
+    check_fresh();
+
+    // Identical triangle positions, depths and primitive numbers still require new UV and colour bytes.
+    Mesh &mesh = *second->get<MeshFilter>()->mesh;
+    const auto old_uv = frame.see_through;
+    for (Vec2 &uv : mesh.uvs) uv.x += 0.375f;
+    mesh.touch();
+    ed.mark_changed_for_test("edit transparent UVs");
+    draw();
+    CHECK(old_uv.size() == frame.see_through.size() && !old_uv.empty() &&
+          std::fabs(frame.see_through.front().uv[0] - old_uv.front().uv[0] - 0.375f) < 1e-5f);
+    check_fresh();
+    const auto white = frame.see_through;
+    MaterialPtr m = second->get<MeshRenderer>()->materials[0];
+    m->vertex_color = true;
+    m->touch();
+    ed.mark_changed_for_test("enable transparent vertex colour");
+    draw();
+    CHECK(!frame.vertex_colors.empty() && white.size() == frame.see_through.size() && !same_corners(white, frame.see_through));
+    check_fresh();
+    if (const auto *card = active_card(); card && card->can_highlight_faces()) {
+      ed.command("select " + second->name);
+      ed.command("edit face");
+      ed.command("fsel facing 0 1 0");
+      draw();
+      CHECK(std::any_of(frame.see_through.begin(), frame.see_through.end(), [](const gpu::SeeCorner &c) { return c.highlight != 0; }));
+      check_fresh();
+      ed.command("vsel");
+      draw();
+      CHECK(!frame.see_through.empty() &&
+            std::none_of(frame.see_through.begin(), frame.see_through.end(), [](const gpu::SeeCorner &c) { return c.highlight != 0; }));
+      check_fresh();
+    }
+    ed.viewport_device_for_test(1);
+  });
+
+  test("round 665: an asynchronous Scene releases an aged mesh before submission and a dormant view draws it again", [] {
+    if (!gpu::available()) {
+      std::printf("    no Vulkan GPU: skipped\n");
+      return;
+    }
+    struct Sweep {
+      const gpu::Raster *drawing = nullptr;
+      uint64_t frames_before = 0;
+      int age = 0, freed_at = 0, frees = 0;
+      bool before_submit = true;
+    } sweep;  // Outlives the editor and its observer.
+    Editor ed;
+    ed.init_headless(480, 360);
+    ed.set_render_cache_verify(false);  // The Scene leaves depth and IDs on the card on this path.
+    ed.command("layout L(0:0)");
+    ed.command("overlay stats off");
+    ed.command("views rtshadows off");
+    for (const char *name : {"Plane", "Cube", "Sphere", "Cylinder"})
+      if (GameObject *g = ed.scene().find_by_name(name)) g->active = false;
+    GameObject *live = r35_add(ed, "Cube", "Live665", {-0.8f, 1, 0}, Vec3(1), {0.2f, 0.7f, 1});
+    GameObject *aged = r35_add(ed, "Sphere", "Aged665", {0.8f, 1, 0}, Vec3(1), {1, 0.2f, 0.1f});
+    ed.command("camera 0 15 5 0 1 0");
+    ed.card_present_for_test(true);
+    ed.viewport_device_for_test(2);
+    ed.command("dock duplicate Scene");
+    EditorWindow *other = ed.window_for_test(1);
+    CHECK(other);
+    if (!other) return;
+    other->fb.resize(320, 240);
+    const auto draw = [&] {
+      ed.card_slots_redrawn_for_test();
+      r34_steps(ed, 1);
+    };
+    r34_steps(ed, 4);
+    draw();
+    auto *card = ed.gpu_raster_for_test();
+    if (card && !card->can_draw_overlays()) {
+      std::printf("    skipped: this card lacks the overlay pipelines needed for asynchronous Scene draws with deferred planes\n");
+      return;
+    }
+    CHECK(card && ed.card_views_for_test() == 1 && other->card_views.size() == 1);
+    if (!card || other->card_views.size() != 1) return;
+    // Read the secondary slot with an empty UI layer, keeping only the card's image.
+    const auto other_pixels = [&] {
+      const size_t n = other->fb.pixels.size();
+      std::vector<uint32_t> ui(n, 0), out(n);
+      std::string err;
+      auto *g = ed.gpu_raster_for_test();
+      const bool ok = g && other->card_views.size() == 1 &&
+                      g->compose_read(ui.data(), other->fb.width, other->fb.height, other->card_views, out.data(), &err);
+      CHECK(ok);
+      if (!ok) out.clear();
+      return out;
+    };
+    const auto reference = other_pixels();
+    const auto &active_mesh = live->get<MeshFilter>()->mesh->render_mesh();
+    const auto &old_mesh = aged->get<MeshFilter>()->mesh->render_mesh();
+    std::vector<gpu::RasterVertex> verts, expected;
+    std::vector<uint32_t> indices, expected_indices;
+    CHECK(ed.gpu_mesh_for_test(old_mesh, expected, expected_indices) && !expected.empty());
+    CHECK(ed.gpu_mesh_for_test(active_mesh, verts, indices));
+    // The synchronous fallback delivers the exact point of release on the renderer thread.
+    card->limit_mesh_retirements_for_test(0, 0);
+    card->observe_mesh_retirements_for_test([](void *ctx, gpu::MeshRetirementEvent event, size_t, uint64_t) {
+      if (event != gpu::MeshRetirementEvent::SyncFree) return;
+      auto &s = *static_cast<Sweep *>(ctx);
+      if (!s.drawing) return;
+      s.frees++;
+      s.freed_at = s.age;
+      s.before_submit = s.before_submit && s.drawing->detail().frames == s.frames_before;
+    }, &sweep);
+    const auto warm = card->detail();
+    const auto profile = ed.frame_profile_totals();
+    aged->active = false;
+    ed.mark_changed_for_test("age the hidden sphere");
+    other->dock->tabs = {WindowKind::Inspector};
+    for (int age = 1; age <= 320; age++) {
+      const auto *before = ed.gpu_raster_for_test();
+      CHECK(before);
+      if (!before) return;
+      sweep.frames_before = before->detail().frames;
+      sweep.age = age;
+      sweep.drawing = before;
+      draw();
+      sweep.drawing = nullptr;
+      if (age == 256) CHECK(!sweep.frees && ed.gpu_mesh_for_test(old_mesh, verts, indices));
+    }
+    card = ed.gpu_raster_for_test();
+    CHECK(card);
+    if (!card) return;
+    const auto cold = card->detail();
+    CHECK(cold.frames == warm.frames + 320 && cold.frames_read == warm.frames_read && ed.scene_planes_deferred_for_test());
+    CHECK(sweep.frees == 1 && sweep.freed_at > 256 && (warm.frames + sweep.freed_at) % 64 == 0 && sweep.before_submit);
+    CHECK(!ed.gpu_mesh_for_test(old_mesh, verts, indices) && ed.gpu_mesh_for_test(active_mesh, verts, indices));
+    CHECK(ed.frame_profile_totals().gpu_mesh_uploads == profile.gpu_mesh_uploads && ed.frame_profile_totals().gpu_fallbacks == profile.gpu_fallbacks);
+    other->dock->tabs = {WindowKind::Scene};
+    draw();
+    const auto hidden = other_pixels();
+    CHECK(!hidden.empty() && hidden != reference);
+    const uint64_t views_before = ed.frame_profile_totals().gpu_views;
+    aged->active = true;
+    ed.mark_changed_for_test("restore the sphere");
+    draw();
+    CHECK(ed.frame_profile_totals().gpu_views == views_before + 2 && ed.frame_profile_totals().gpu_mesh_uploads == profile.gpu_mesh_uploads + 1);
+    CHECK(other_pixels() == reference);
+    CHECK(ed.gpu_mesh_for_test(old_mesh, verts, indices) && indices == expected_indices && verts.size() == expected.size() && !expected.empty() &&
+          std::memcmp(verts.data(), expected.data(), verts.size() * sizeof(verts[0])) == 0);
+  });
+}
+
 void run_gpu_tests() {
   round59_tests();
   tests_round122_to_round125();
@@ -10113,4 +10395,5 @@ void run_gpu_tests() {
   tests_round659_gpu();
   tests_round662_gpu();
   tests_round664_gpu();
+  tests_round665_gpu();
 }

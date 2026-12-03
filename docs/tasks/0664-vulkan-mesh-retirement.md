@@ -5,7 +5,7 @@
 - **Requirements:** R-13, Q-07
 - **Decisions:** ADR 0161. Extends the lifetime work in ADR 0159.
 - **Implementation:** Planning-led Vulkan change with separate test engineer and code reviewer.
-- **PR:** Pending.
+- **PR:** [#515](https://github.com/EmilianoManaloIV/blendity/pull/515), published head `f394d1254237c75025bad7253073077633256c76`.
 
 ## Goal
 
