@@ -16903,6 +16903,186 @@ static void tests_round645() {
   });
 }
 
+static void tests_round671() {
+  test("round 671: recreating a deleted material makes its exact path assignable and keeps the new link on reopen", [] {
+    r594::Project project("r671-material-reopen");
+    const std::string name = "Recreated671", path = "Assets/Materials/" + name + ".mat";
+    const std::string scene = "Assets/Scenes/Recreated671.scene";
+    {
+      Editor ed;
+      ed.init_headless(800, 600);
+      ed.command("select Cube");
+      ed.command("newmat " + name);
+      ed.command("assignmat " + path + " 0");
+      const MaterialPtr old = material_asset(path);
+      CHECK(old && r485a::worn_by(ed, "Cube") == old);
+      ed.command("matset Roughness 0.25");
+      ed.step_frame_headless();
+      CHECK(old && old->roughness == 0.25f);
+
+      ed.command("deletemat " + path);
+      ed.step_frame_headless();
+      CHECK(!fs::exists(resolve_asset_path(path)) && !material_asset(path) && !r485a::worn_by(ed, "Cube"));
+      ed.command("newmat " + name);
+      ed.command("assignmat " + path + " 0");
+      const MaterialPtr recreated = material_asset(path);
+      CHECK(recreated && recreated != old && recreated->asset_path == path && recreated->roughness == 0.5f);
+      CHECK(recreated && r485a::worn_by(ed, "Cube") == recreated);
+      if (!recreated) return;
+      ed.step_frame_headless();
+      ed.command("undo");
+      CHECK(!r485a::worn_by(ed, "Cube"));
+      ed.command("redo");
+      CHECK(r485a::worn_by(ed, "Cube") == recreated && material_asset(path) == recreated && recreated->roughness == 0.5f);
+      ed.command("save " + scene);
+      std::string saved;
+      CHECK(fs::read_file(resolve_asset_path(scene), saved) && saved.find(" \"" + path + "\"\n") != std::string::npos);
+    }
+
+    // The scene carries fallback values. A different disk value proves a fresh open uses the file link.
+    std::string text;
+    Material on_disk;
+    CHECK(fs::read_file(resolve_asset_path(path), text) && load_material_text(text, on_disk));
+    CHECK(on_disk.roughness == 0.5f);
+    on_disk.roughness = 0.625f;
+    CHECK(fs::write_file(resolve_asset_path(path), save_material_text(on_disk)));
+    Editor next;
+    next.init_headless(800, 600);
+    next.command("open " + scene);
+    const MaterialPtr reopened = r485a::worn_by(next, "Cube");
+    CHECK(fs::normalize(next.scene().path) == fs::normalize(resolve_asset_path(scene)));
+    CHECK(reopened && reopened == material_asset(path) && reopened->asset_path == path && reopened->roughness == 0.625f);
+  });
+
+  test("round 671: Undo restores the deleted material inline without overwriting its replacement, and Redo leaves the replacement alone", [] {
+    r594::Project project("r671-material-undo");
+    Editor ed;
+    ed.init_headless(800, 600);
+    const std::string name = "Undo671", path = "Assets/Materials/" + name + ".mat";
+    ed.command("select Cube");
+    ed.command("newmat " + name);
+    ed.command("assignmat " + path + " 0");
+    const MaterialPtr old = r485a::worn_by(ed, "Cube");
+    CHECK(old && old == material_asset(path));
+    ed.command("matset Roughness 0.2");
+    ed.command("matset Roughness 0.25");
+    ed.command("matset Roughness 0.3");
+    ed.step_frame_headless();
+    CHECK(old && old->roughness == 0.3f);
+    ed.command("deletemat " + path);
+    ed.step_frame_headless();
+    CHECK(!material_asset(path) && !r485a::worn_by(ed, "Cube"));
+    ed.command("newmat " + name);
+    const MaterialPtr recreated = material_asset(path);
+    std::string replacement_bytes;
+    CHECK(fs::read_file(resolve_asset_path(path), replacement_bytes));
+    CHECK(recreated && recreated != old && recreated->roughness == 0.5f);
+
+    ed.command("undo");
+    ed.step_frame_headless();
+    const MaterialPtr restored = r485a::worn_by(ed, "Cube");
+    CHECK(restored && restored != recreated && restored->asset_path.empty() && restored->roughness == 0.3f);
+    CHECK(recreated && material_asset(path) == recreated && recreated->roughness == 0.5f);
+    ed.command("redo");
+    ed.step_frame_headless();
+    CHECK(!r485a::worn_by(ed, "Cube"));
+    CHECK(recreated && material_asset(path) == recreated && recreated->roughness == 0.5f);
+    std::string after;
+    CHECK(fs::read_file(resolve_asset_path(path), after) && after == replacement_bytes);
+  });
+
+  const auto verify_foreign_reload = [](bool through_editor) {
+    r594::Project project(through_editor ? "r671-material-reimport" : "r671-material-reload");
+    Editor ed;
+    ed.init_headless(800, 600);
+    const std::string name = "Revived671", path = "Assets/Materials/" + name + ".mat";
+    const std::string file = resolve_asset_path(path);
+    ed.command("select Cube");
+    ed.command("newmat " + name);
+    ed.command("assignmat " + path + " 0");
+    ed.command("matset Roughness 0.3");
+    ed.step_frame_headless();
+    const MaterialPtr old = r485a::worn_by(ed, "Cube");
+    CHECK(old && old->roughness == 0.3f);
+    ed.command("deletemat " + path);
+    ed.step_frame_headless();
+    CHECK(!fs::exists(file) && !material_asset(path));
+    ed.command("newmat " + name);
+    CHECK(material_asset(path));
+    // Simulate a package restoring the same file path with a foreign material.
+    CHECK(forget_material_assets(path) == 1);
+    const auto source = [](const std::string &red) {
+      return "%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n--- !u!21 &2100000\nMaterial:\n  m_Name: Revived671\n"
+             "  m_Shader: {fileID: 46, guid: 0000000000000000f000000000000000, type: 0}\n  m_SavedProperties:\n"
+             "    m_TexEnvs: []\n    m_Floats:\n    - _Metallic: 0\n    - _Glossiness: 0.5\n"
+             "    m_Colors:\n    - _Color: {r: " + red + ", g: 0.5, b: 0.5, a: 1}\n";
+    };
+    CHECK(fs::write_file(file, source("0.2")));
+    CHECK(revive_asset_paths(path) == 2);  // Both deletions at this exact path are revived.
+    const MaterialPtr revived = material_asset(path);
+    CHECK(revived && revived->foreign && revived != old);
+    if (!revived) return;
+    const uint64_t version = revived->version;
+    const std::string updated = source("0.8");
+    CHECK(fs::write_file(file, updated));
+    if (through_editor) ed.command("unity rematerials");
+    else CHECK(reload_foreign_materials(path) == 1);
+    CHECK(material_asset(path) == revived && revived->version > version);
+    const std::string current = save_material_text(*revived);
+
+    ed.command("undo");
+    ed.step_frame_headless();
+    const MaterialPtr restored = r485a::worn_by(ed, "Cube");
+    CHECK(restored && restored != revived && restored->asset_path.empty() && restored->roughness == 0.3f);
+    CHECK(material_asset(path) == revived && revived->foreign && save_material_text(*revived) == current);
+    std::string on_disk;
+    CHECK(fs::read_file(file, on_disk) && on_disk == updated);
+  };
+  test("round 671: reloading a revived Unity material keeps older Undo state separate", [=] { verify_foreign_reload(false); });
+  test("round 671: Reimport Unity Materials does not refresh older Undo copies from a revived path", [=] { verify_foreign_reload(true); });
+
+  test("round 671: a failed material write keeps the deletion and an exact recreation preserves other redirects", [] {
+    r594::Project project("r671-material-redirects");
+    Editor ed;
+    ed.init_headless(800, 600);
+    const std::string root = "Assets/Native671/", path = root + "Reuse.mat";
+    const std::string file = resolve_asset_path(path);
+    const std::string from = root + "MovedFrom.mat", to = root + "MovedTo.mat", ancestor = root + "Hidden";
+    const std::string hidden = ancestor + "/Existing.mat", hidden_new = ancestor + "/Recreated.mat";
+    Material src;
+    src.roughness = 0.25f;
+    const MaterialPtr old = create_material_asset(src, path);
+    const MaterialPtr moved = create_material_asset(src, from);
+    CHECK(old && moved && create_material_asset(src, hidden));
+    if (!old || !moved) return;
+    std::error_code ec;
+    std::filesystem::rename(std::filesystem::u8path(resolve_asset_path(from)), std::filesystem::u8path(resolve_asset_path(to)), ec);
+    CHECK(!ec && retarget_material_assets(from, to) == 1);
+    CHECK(forget_material_assets(ancestor) == 1 && !material_asset(hidden));
+    std::string old_bytes;
+    CHECK(fs::read_file(file, old_bytes));
+    ed.command("deletemat " + path);
+    CHECK(!fs::exists(file) && !material_asset(path));
+
+    // The console chooses another filename when the path exists. Use the exact-path writer to force this failure.
+    const auto blocker = std::filesystem::u8path(file);
+    const bool blocked = std::filesystem::create_directory(blocker, ec);
+    CHECK(blocked && !ec);
+    if (!blocked || ec) return;
+    src.roughness = 0.75f;
+    CHECK(!create_material_asset(src, path));
+    CHECK(std::filesystem::remove(blocker, ec) && !ec);
+    CHECK(fs::write_file(file, old_bytes) && fs::exists(file));
+    CHECK(!material_asset(path));  // The file is readable again. Only the tombstone keeps it hidden.
+
+    const MaterialPtr recreated = create_material_asset(src, path);
+    CHECK(recreated && recreated != old && material_asset(path) == recreated && recreated->roughness == 0.75f);
+    CHECK(material_asset(from) == moved && material_asset(to) == moved && moved->asset_path == to);
+    CHECK(fs::exists(resolve_asset_path(hidden)) && !material_asset(hidden));
+    CHECK(create_material_asset(src, hidden_new) && fs::exists(resolve_asset_path(hidden_new)) && !material_asset(hidden_new));
+  });
+}
+
 void run_assets_tests() {
   image_tests();
   import_and_material_tests();
@@ -17060,4 +17240,5 @@ void run_assets_tests() {
     check_published();
   });
   tests_round645();
+  tests_round671();
 }
