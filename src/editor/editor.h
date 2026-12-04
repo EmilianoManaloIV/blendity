@@ -253,6 +253,8 @@ struct FrameProfile {
   double ms_window[32] = {};  // round 436: each docked window's own drawing (WindowKind order; the views' rendering inside theirs)
   uint64_t scene_hash_reuses = 0, scene_hash_misses = 0;  // round 435 (ADR 0115): scene hashes kept while nothing changed; checks that found a change the counter missed
   uint64_t overlap_reused = 0, overlap_local = 0, overlap_background = 0;  // task 0108: checks skipped, done locally, on a worker
+  uint64_t overlap_marker_hits = 0, overlap_marker_fallbacks = 0;
+  double ms_overlap_marker_compare = 0, ms_overlap_marker_copy = 0, ms_overlap_marker_draw = 0;
   /* Task 0096: views drawn on the GPU, views the GPU was wanted for but couldn't draw (the CPU did), meshes sent to it
    * whole and updated in place, and the GPU path's time (render and read-back, inside the views' times). */
   uint64_t gpu_views = 0, gpu_fallbacks = 0, gpu_mesh_uploads = 0, gpu_mesh_updates = 0;
@@ -310,6 +312,10 @@ struct FrameProfile {
     for (int k = 0; k < 32; k++) ms_window[k] += o.ms_window[k];
     ms_render_start += o.ms_render_start, ms_render_land += o.ms_render_land;
     overlap_reused += o.overlap_reused, overlap_local += o.overlap_local, overlap_background += o.overlap_background;
+    overlap_marker_hits += o.overlap_marker_hits, overlap_marker_fallbacks += o.overlap_marker_fallbacks;
+    ms_overlap_marker_compare += o.ms_overlap_marker_compare;
+    ms_overlap_marker_copy += o.ms_overlap_marker_copy;
+    ms_overlap_marker_draw += o.ms_overlap_marker_draw;
     gpu_views += o.gpu_views, gpu_fallbacks += o.gpu_fallbacks, gpu_mesh_uploads += o.gpu_mesh_uploads, gpu_mesh_updates += o.gpu_mesh_updates;
     gpu_approximated += o.gpu_approximated, gpu_corner_uploads += o.gpu_corner_uploads, lights_culled += o.lights_culled, filters_on_card += o.filters_on_card;
     ms_gpu_instances += o.ms_gpu_instances, ms_gpu_corners += o.ms_gpu_corners, ms_gpu_see += o.ms_gpu_see, ms_gpu_render += o.ms_gpu_render;
@@ -1939,11 +1945,16 @@ class Editor {
     overlap_ = {};
     overlap_index_ = {};
     overlap_deferred_ = {};
+    overlap_marker_cache_ = {};
   }
   bool overlap_pending_for_test() const { return overlap_pending(); }
   bool overlap_panel_drawn_for_test() const { return overlap_panel_drawn_; }
   const std::vector<std::pair<uint32_t, uint32_t>> &overlap_verts_for_test() const { return overlap_.verts; }
   const std::vector<std::pair<uint64_t, uint64_t>> &overlap_edges_for_test() const { return overlap_.edges; }
+  void draw_overlap_overlay_for_test(Canvas &canvas, const Recti &view, bool force_fresh = false);
+  size_t overlap_marker_hits_for_test() const { return (size_t)(prof_total_.overlap_marker_hits + prof_.overlap_marker_hits); }
+  size_t overlap_marker_fallbacks_for_test() const { return (size_t)(prof_total_.overlap_marker_fallbacks + prof_.overlap_marker_fallbacks); }
+  size_t overlap_marker_cache_bytes_for_test() const { return overlap_marker_cache_bytes(); }
   void gpu_view_drop_for_test() { gpu_view_drop(); }  // as a GPU error does: the card set aside, everything sent again
   RasterOptions &raster_options_for_test() { return raster_opt_; }
   /* The card's copy of a render mesh the views drew, read back (empty when it isn't there). */
@@ -7696,6 +7707,27 @@ class Editor {
     std::vector<std::pair<uint32_t, uint32_t>> verts;
     std::vector<std::pair<uint64_t, uint64_t>> edges;
   } overlap_;
+  uint64_t overlap_marker_result_ = 0;  // serial of the published pair lists
+  struct OverlapMarkerKey {
+    const Scene *scene = nullptr;
+    const Mesh *mesh = nullptr;
+    const Image *target = nullptr;
+    uint64_t object = 0, result = 0, version = 0, deform = 0;
+    Mat4 world, projection;
+    Recti view, clip;
+    int window = 0, width = 0, height = 0, project_width = 0, project_height = 0, radius = 0;
+    float ui_scale = 1.0f;
+    bool operator==(const OverlapMarkerKey &other) const;
+  };
+  struct OverlapMarkerCache {
+    enum class State { Observe, Snapshot, Verify, Ready, Bypass };
+    OverlapMarkerKey key;
+    State state = State::Observe;
+    Recti patch;
+    std::unique_ptr<uint32_t[]> before, after;
+    size_t pixels = 0;
+    uint64_t seen_frame = 0;
+  } overlap_marker_cache_;
   bool overlap_show_ = true;   // dots and lines over overlapping vertices / edges while editing
   bool overlap_panel_drawn_ = false;  // intent to check even when the Scene overlay is off, reset each frame
   float overlap_eps_ = 0.0f;   // 0: 1e-5 of the mesh's size
@@ -7733,7 +7765,9 @@ class Editor {
   void overlap_start_job(uint64_t key, float eps);
   void overlap_take_job(bool wait);
   void overlap_refresh(bool wait = false);  // re-check the edited mesh when it changed (wait: for a worker's check too)
-  void draw_overlap_overlay(const Recti &view);
+  void set_overlap_show(bool show);
+  size_t overlap_marker_cache_bytes() const { return overlap_marker_cache_.pixels * sizeof(uint32_t) * 2; }
+  void draw_overlap_overlay(const Recti &view, bool force_fresh = false);
   void draw_overlap_panel(ui::Layout &lay);
   size_t overlap_select();     // select the vertices involved (Edit Mode)
   size_t overlap_merge();      // weld the overlapping vertices (doubled edges go with them)

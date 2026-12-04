@@ -828,6 +828,7 @@ void Editor::frame_body(std::vector<Event> &events) {
   ui_ms_ = (float)frame_timer.ms();
   if (window_) present_changed();
   draw_secondary_windows(now);  // (task 0187: after the main window, with its own input each)
+  if (overlap_marker_cache_.key.target && overlap_marker_cache_.seen_frame != frames_) overlap_marker_cache_ = {};
   overlap_poll();  // Harvest a running check even if its Scene tab or panel was hidden.
   if (!any_scene_drawn_ && scene_) {  // (round 479: a held handle and a Room tool's footprint stop when no window draws a Scene view any more - a tab switch; the keymap is off while they run. After the other windows: the Scene view may be in one of them)
     if (blockout_drag_.active) blockout_drag_cancel(scene_->find(blockout_drag_.piece));
@@ -919,6 +920,8 @@ Editor::PosingList Editor::posing_parts(const FrameProfile &p, const PoseCounts 
       {"render meshes posed by the skin", mc.ms_skinned},  // (round 518, ADR 0146)
       {"outlines", pc.ms_outline_shells}, {"mesh uploads", p.ms_mesh_uploads}, {"scene hashes", p.ms_hash},
       {"draw items", p.ms_collect}, {"instances", p.ms_gpu_instances}, {"overlays", p.ms_overlays}, {"rig overlay", p.ms_rig_overlay},
+      {"overlap marker compare", p.ms_overlap_marker_compare}, {"overlap marker copy", p.ms_overlap_marker_copy},
+      {"overlap marker draw", p.ms_overlap_marker_draw},
       {"puppet controls", p.ms_puppet}, {"lighting key", p.ms_lighting_key}, {"record", p.ms_record}, {"clip", pc.ms_clip_applies},
       {"anim apply", p.ms_anim_apply}, {"trails", p.ms_trails}, {"springs", pc.ms_springs}, {"undo step", p.ms_commit},
       {"scene view", p.ms_scene3d}, {"game view", p.ms_game}, {"gpu path", p.ms_gpu}, {"ui", p.ms_ui},
@@ -958,6 +961,7 @@ Editor::PosingList Editor::posing_counts(const FrameProfile &p, const PoseCounts
       {"clip serialisations", (double)p.clip_serialisations}, {"solver iterations", (double)pc.solver_iterations},
       {"scene writes by the solver", (double)pc.solver_writes},
       {"spring chains", (double)pc.spring_chains}, {"undo steps", (double)p.undo_steps}, {"view renders", (double)p.view_renders},
+      {"overlap marker hits", (double)p.overlap_marker_hits}, {"overlap marker fallbacks", (double)p.overlap_marker_fallbacks},
       {"render meshes moved in place", (double)mc.in_place}, {"moves in place refused", (double)mc.in_place_refused},
       {"corners split in place", (double)mc.in_place_split}, {"meshes settled", (double)mc.settled}, {"render meshes built whole", (double)mc.full_builds},
       {"tangents built whole", (double)mc.tangent_builds}, {"mesh copies", (double)mc.copies},
@@ -2453,6 +2457,7 @@ std::vector<Editor::MemoryAccount> Editor::memory_accounts() const {
           {"raster scratch", scratch_bytes()},
           {"view planes", planes},
           {"view pictures", pictures},
+          {"overlap marker cache", overlap_marker_cache_bytes()},
           {"shadow maps", shadows},
           {"procedural textures", procedural_texture_cache_bytes()},
           {"surface job planes", surface_job_planes_bytes()},

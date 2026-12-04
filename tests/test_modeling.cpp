@@ -13820,6 +13820,262 @@ static void tests_round675() {
   });
 }
 
+namespace r677 {
+struct Fixture {
+  Editor ed;
+  uint64_t id = 0;
+  Image target;
+
+  Fixture() {
+    ed.init_headless(640, 480);
+    ed.set_ui_scale_for_test(1.0f);
+    ed.command("layout L(0:0)");
+    ed.command("viewport device cpu");
+    ed.command("camera 0 0 9 0 0 0");
+    ed.command("overlaps show off");
+    ed.overlap_background_from_for_test(10000);
+    ed.overlap_budget_for_test(1e6);
+    auto m = std::make_shared<Mesh>();
+    for (int y = -4; y < 4; ++y) {
+      for (int x = -4; x < 4; ++x) {
+        for (int copy = 0; copy < 3; ++copy) {
+          const Vec3 p(0.75f * x, 0.75f * y, 0);
+          const uint32_t a = m->add_vert(p), b = m->add_vert(p + Vec3(0.55f, 0, 0));
+          const uint32_t c = m->add_vert(p + Vec3(0.55f, 0.55f, 0)), d = m->add_vert(p + Vec3(0, 0.55f, 0));
+          m->add_face({a, d, c, b});
+        }
+      }
+    }
+    auto *object = ed.scene().create("Overlap marker fixture");
+    id = object->id;
+    object->add<MeshFilter>()->mesh = std::move(m);
+    object->add<MeshRenderer>();
+    ed.commit_change("Create overlap marker fixture");
+    ed.step_frame_headless();
+    enter();
+  }
+
+  void enter() {
+    ed.command("select Overlap marker fixture");
+    ed.command("edit face");
+    ed.step_frame_headless();
+    ed.command("overlaps");
+    ed.command("overlaps show on");
+  }
+
+  GameObject &object() { return *ed.scene().find(id); }
+  const Mesh &mesh() { return *object().get<MeshFilter>()->mesh; }
+  Recti view() const { return ed.scene_rect_for_test(); }
+
+  Image underlay() const {
+    Image image;
+    image.resize(ed.framebuffer().width, ed.framebuffer().height);
+    for (int y = 0; y < image.height; ++y)
+      for (int x = 0; x < image.width; ++x)
+        image.row(y)[x] = 0x40315224u + (uint32_t)((x + 3 * y) & 31) * 0x01010101u;
+    return image;
+  }
+
+  Image reference(Image image, Recti r, Recti clip, const Canvas::Xform *xform = nullptr) {
+    // The #522 order is shorter-edge lines first, then the first endpoint of each vertex pair.
+    const auto vertices = meshops::overlapping_vertices_reference(mesh());
+    const auto edges = meshops::overlapping_edges_reference(mesh());
+    CHECK(!vertices.empty() && !edges.empty());
+    CHECK(ed.overlap_verts_for_test() == vertices && ed.overlap_edges_for_test() == edges);
+    const Mat4 &world = object().world_matrix();
+    Canvas canvas;
+    canvas.begin(&image);
+    canvas.set_xform(xform);
+    canvas.push_clip(clip.intersect(r));
+    const auto project = [&](uint32_t index, Vec2 &at) {
+      return ed.project_for_test(world.point(mesh().positions[index]), at);
+    };
+    const auto edge_length = [&](uint64_t packed) {
+      return length(mesh().positions[(uint32_t)packed] - mesh().positions[(uint32_t)(packed >> 32)]);
+    };
+    for (size_t i = 0; i < std::min<size_t>(edges.size(), 2000); ++i) {
+      const auto &pair = edges[i];
+      const uint64_t shorter = edge_length(pair.second) < edge_length(pair.first) ? pair.second : pair.first;
+      Vec2 a, b;
+      if (project((uint32_t)(shorter >> 32), a) && project((uint32_t)shorter, b))
+        canvas.line(r.x + a.x, r.y + a.y, r.x + b.x, r.y + b.y, Color::hex(0xFF40FF), 2.5f);
+    }
+    for (size_t i = 0; i < std::min<size_t>(vertices.size(), 4000); ++i) {
+      Vec2 point;
+      if (project(vertices[i].first, point))
+        canvas.circle(r.x + point.x, r.y + point.y, (float)ed.ui_for_test().px(5), Color::hex(0xFFE030), 2.0f);
+    }
+    return image;
+  }
+
+  const Image &draw(const Image &image, Recti r, Recti clip, bool force_fresh = false, const Canvas::Xform *xform = nullptr) {
+    target = image;
+    Canvas canvas;
+    canvas.begin(&target);
+    canvas.set_xform(xform);
+    canvas.push_clip(clip);
+    ed.draw_overlap_overlay_for_test(canvas, r, force_fresh);
+    return target;
+  }
+
+  void warm(const Image &base, const Image &expected, Recti r, Recti clip) {
+    const auto hits = ed.overlap_marker_hits_for_test();
+    for (int attempt = 0; attempt < 5 && ed.overlap_marker_hits_for_test() == hits; ++attempt)
+      CHECK(draw(base, r, clip).pixels == expected.pixels);
+    CHECK(ed.overlap_marker_hits_for_test() > hits && ed.overlap_marker_cache_bytes_for_test() > 0);
+  }
+};
+}  // namespace r677
+
+static void tests_round677() {
+  test("round 677 overlap marker hits preserve exact Canvas words and repaint a changed underlay", [] {
+    r677::Fixture f;
+    const Recti view = f.view();
+    const Recti clip{view.x + 8, view.y + 7, view.w - 16, view.h - 14};
+    Image base = f.underlay();
+    const Image first = f.reference(base, view, clip);
+    const uint32_t yellow = Color::hex(0xFFE030);
+    Image yellow_underlay = base;
+    std::fill(yellow_underlay.pixels.begin(), yellow_underlay.pixels.end(), yellow);
+    const Image yellow_drawn = f.reference(std::move(yellow_underlay), view, clip);
+    size_t equal_pixel = 0;
+    while (equal_pixel < first.pixels.size() &&
+           (first.pixels[equal_pixel] != yellow || yellow_drawn.pixels[equal_pixel] != yellow)) ++equal_pixel;
+    CHECK(equal_pixel != first.pixels.size());
+    if (equal_pixel == first.pixels.size()) return;
+    base.pixels[equal_pixel] = yellow;  // A covered seed pixel deliberately has no visible before/after difference.
+    const Image expected = f.reference(base, view, clip);
+    CHECK(expected.pixels[equal_pixel] == base.pixels[equal_pixel]);
+    bool exterior = true, partial_alpha = false;
+    for (int y = 0; y < base.height; ++y) {
+      for (int x = 0; x < base.width; ++x) {
+        const size_t i = (size_t)y * base.width + x;
+        if (!clip.contains(x, y)) exterior &= expected.pixels[i] == base.pixels[i];
+        const uint32_t alpha = expected.pixels[i] >> 24;
+        partial_alpha |= alpha > (base.pixels[i] >> 24) && alpha < 255;
+      }
+    }
+    CHECK(exterior && partial_alpha);
+    const Mesh mesh_before = f.mesh();
+    std::vector<std::pair<uint32_t, float>> planes;
+    for (int y = 0; y < view.h; ++y)
+      for (int x = 0; x < view.w; ++x)
+        planes.emplace_back(f.ed.scene_id_for_test(x, y), f.ed.scene_depth_for_test(view.x + x, view.y + y));
+    f.warm(base, expected, view, clip);
+    const auto hits = f.ed.overlap_marker_hits_for_test();
+    CHECK(f.draw(base, view, clip, true).pixels == expected.pixels && f.ed.overlap_marker_hits_for_test() == hits);
+
+    Image changed = base;
+    changed.pixels[equal_pixel] = 0x7F132743u;
+    const Image changed_expected = f.reference(changed, view, clip);
+    CHECK(changed_expected.pixels[equal_pixel] != changed.pixels[equal_pixel]);
+    const auto fallbacks = f.ed.overlap_marker_fallbacks_for_test();
+    CHECK(f.draw(changed, view, clip).pixels == changed_expected.pixels);
+    CHECK(f.ed.overlap_marker_hits_for_test() == hits && f.ed.overlap_marker_fallbacks_for_test() > fallbacks);
+    bool same_planes = true;
+    for (int y = 0; y < view.h; ++y) {
+      for (int x = 0; x < view.w; ++x) {
+        const auto &[id, depth] = planes[(size_t)y * view.w + x];
+        const float current = f.ed.scene_depth_for_test(view.x + x, view.y + y);
+        same_planes &= id == f.ed.scene_id_for_test(x, y) && std::memcmp(&depth, &current, sizeof(float)) == 0;
+      }
+    }
+    CHECK(same_planes && r461e_same(mesh_before, f.mesh()));
+  });
+
+  test("round 677 overlap markers use current geometry, clip and view and skip hidden or pending draws", [] {
+    r677::Fixture f;
+    const Image base = f.underlay();
+    const Recti view = f.view();
+    const Image initial = f.reference(base, view, view);
+    f.warm(base, initial, view, view);
+    const Canvas::Xform canvas_shift{1, 0, 0, 1, 9, 5};
+    const Image transformed = f.reference(base, view, view, &canvas_shift);
+    const auto transform_hits = f.ed.overlap_marker_hits_for_test();
+    CHECK(transformed.pixels != initial.pixels && f.draw(base, view, view, false, &canvas_shift).pixels == transformed.pixels);
+    CHECK(f.ed.overlap_marker_hits_for_test() == transform_hits);
+    const Recti clip{view.x, view.y, view.w / 2, view.h};
+    const auto old_hits = f.ed.overlap_marker_hits_for_test();
+    const Image clipped = f.reference(base, view, clip);
+    CHECK(clipped.pixels != initial.pixels && f.draw(base, view, clip).pixels == clipped.pixels);
+    CHECK(f.ed.overlap_marker_hits_for_test() == old_hits);
+
+    f.object().set_local_position({0.65f, 0.20f, 0});
+    const Image moved = f.reference(base, view, view);
+    CHECK(moved.pixels != initial.pixels && f.draw(base, view, view).pixels == moved.pixels);
+    // Give the move its own snapshot. Undoing the later extrusion must retain this position.
+    const auto undo_before_move = f.ed.undo_steps_for_test();
+    f.ed.commit_change("Move overlap marker fixture");
+    f.ed.command("camera 7 0 9 0 0 0");
+    f.ed.step_frame_headless();
+    CHECK(f.ed.undo_steps_for_test() == undo_before_move + 1);
+    const Image orbited = f.reference(base, f.view(), f.view());
+    CHECK(orbited.pixels != moved.pixels);
+    CHECK(f.draw(base, f.view(), f.view()).pixels == orbited.pixels);
+    f.ed.set_ui_scale_for_test(1.5f);
+    f.ed.step_frame_headless();
+    const Recti new_view = f.view();
+    const Image shifted = f.reference(base, new_view, new_view);
+    CHECK(shifted.pixels != orbited.pixels);
+    CHECK(f.draw(base, new_view, new_view).pixels == shifted.pixels);
+
+    const Mesh before_edit = f.mesh();
+    const auto before_pairs = f.ed.overlap_verts_for_test();
+    // Extrude all three coincident faces at tile (2, 2). Their new caps also overlap. Extruding just one
+    // leaves the old rings at the wall bases but produces no overlap on the new cap.
+    f.ed.command("fsel 162 163 164");
+    f.ed.command("editop extrude_individual");
+    f.ed.step_frame_headless();
+    f.ed.command("overlaps");
+    const Mesh after_edit = f.mesh();
+    CHECK(after_edit.face_count() == before_edit.face_count() + 12 && after_edit.vert_count() == before_edit.vert_count() + 12);
+    CHECK(f.ed.overlap_verts_for_test().size() > before_pairs.size());
+    const Image edited = f.reference(base, new_view, new_view);
+    CHECK(edited.pixels != shifted.pixels);
+    CHECK(f.draw(base, new_view, new_view).pixels == edited.pixels);
+    const auto check_history = [&](const char *action, const Mesh &expected_mesh, const Image &expected) {
+      f.ed.command(action);
+      f.ed.step_frame_headless();
+      f.ed.command("overlaps");
+      CHECK(f.object().world_matrix().point(Vec3{}) == Vec3(0.65f, 0.20f, 0));
+      CHECK(r461e_same(f.mesh(), expected_mesh));
+      CHECK(f.reference(base, f.view(), f.view()).pixels == expected.pixels);
+      CHECK(f.draw(base, f.view(), f.view()).pixels == expected.pixels);
+    };
+    check_history("undo", before_edit, shifted);
+    check_history("redo", after_edit, edited);
+
+    f.ed.command("overlaps show off");
+    const auto hidden_hits = f.ed.overlap_marker_hits_for_test();
+    CHECK(f.draw(base, f.view(), f.view()).pixels == base.pixels && f.ed.overlap_marker_hits_for_test() == hidden_hits);
+    f.ed.command("overlaps show on");
+    f.warm(base, edited, f.view(), f.view());
+    {
+      struct WorkerGate {
+        std::promise<void> signal;
+        ~WorkerGate() { signal.set_value(); }
+      } gate;
+      f.ed.overlap_worker_gate_for_test(gate.signal.get_future().share());
+      f.ed.overlap_background_from_for_test(1);
+      f.ed.overlap_forget_for_test();
+      const auto pending_hits = f.ed.overlap_marker_hits_for_test();
+      CHECK(f.draw(base, f.view(), f.view()).pixels == base.pixels && f.ed.overlap_pending_for_test());
+      CHECK(f.ed.overlap_marker_hits_for_test() == pending_hits);
+      f.ed.overlap_worker_gate_for_test({});
+    }
+    f.ed.command("overlaps");
+    f.warm(base, edited, f.view(), f.view());
+    const std::string scene_path = fs::join(test_dir(), "r677-reopen.scene");
+    CHECK(save_scene(f.ed.scene(), scene_path));
+    CHECK(f.ed.open_scene_for_test(scene_path));
+    CHECK(!f.ed.in_edit_mode() && f.ed.overlap_marker_cache_bytes_for_test() == 0);
+    f.ed.command("overlaps show off");
+    f.enter();
+    const Image reopened = f.reference(base, f.view(), f.view());
+    CHECK(f.draw(base, f.view(), f.view()).pixels == reopened.pixels);
+  });
+}
+
 void run_modeling_tests() {
   first_tests();
   edge_tool_tests();
@@ -13883,4 +14139,5 @@ void run_modeling_tests() {
   tests_round667();
   tests_round669();
   tests_round675();
+  tests_round677();
 }
