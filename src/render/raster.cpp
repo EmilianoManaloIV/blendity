@@ -2545,6 +2545,44 @@ void Renderer3D::draw_see_through(const std::vector<uint8_t> &see_through) {
   if (tris.empty()) return;
   /* Back to front (the painter's algorithm, as Unity's transparent queue). */
   std::stable_sort(tris.begin(), tris.end(), [](const FTri &a, const FTri &b) { return a.depth > b.depth; });
+  struct Coverage {
+    int x0, x1, y0, y1;
+    float inverse_area, tolerance;
+  };
+  constexpr int band_height = 8;
+  const int band_count = 1 + (H - 1) / band_height;
+  /* Keep at most eight indices per triangle on average and cap the list at 1,048,576 indices.
+   * With heavy overlap, scan the sorted triangles using the same precomputed coverage. */
+  constexpr size_t max_indices = 1u << 20;
+  const size_t index_limit = 8 * std::min(tris.size(), max_indices / 8);
+  size_t index_count = 0;
+  std::vector<Coverage> coverage;
+  coverage.reserve(tris.size());
+  for (const FTri &t : tris) {
+    const float minx = std::min({t.x[0], t.x[1], t.x[2]}), maxx = std::max({t.x[0], t.x[1], t.x[2]});
+    const float miny = std::min({t.y[0], t.y[1], t.y[2]}), maxy = std::max({t.y[0], t.y[1], t.y[2]});
+    const int x0 = pixel_in(std::floor(minx), 0, W), x1 = pixel_in(std::ceil(maxx), -1, W - 1);
+    const int y0 = pixel_in(std::floor(miny), 0, H), y1 = pixel_in(std::ceil(maxy), -1, H - 1);
+    if (x0 > x1 || y0 > y1) {
+      coverage.push_back({0, -1, 0, -1, 0.0f, 0.0f});
+      continue;
+    }
+    const float area = (t.x[1] - t.x[0]) * (t.y[2] - t.y[0]) - (t.x[2] - t.x[0]) * (t.y[1] - t.y[0]);
+    if (area <= 0.0f) {
+      coverage.push_back({0, -1, 0, -1, 0.0f, 0.0f});
+      continue;
+    }
+    const float ia = 1.0f / area;
+    /* (Round 554: the products the barycentrics are made of reach about the box's size squared; their rounding over the
+     * area is how far a barycentric can be off.) */
+    const float span_x = std::max(maxx - minx, 1.0f) + 1.0f, span_y = std::max(maxy - miny, 1.0f) + 1.0f;
+    const float tolerance = std::max(1e-6f, 8.0f * 1.1920929e-7f * span_x * span_y * ia * 4.0f);
+    coverage.push_back({x0, x1, y0, y1, ia, tolerance});
+    const size_t count = (size_t)(y1 / band_height - y0 / band_height + 1);
+    index_count = std::min(index_limit + 1, index_count + count);
+  }
+  if (index_count == 0) return;
+
   float *depth = rt_->depth.data();
   uint32_t *ids = rt_->ids.data();
   auto unpack = [](uint32_t c) { return Vec3(((c >> 16) & 255) / 255.0f, ((c >> 8) & 255) / 255.0f, (c & 255) / 255.0f); };
@@ -2554,16 +2592,14 @@ void Renderer3D::draw_see_through(const std::vector<uint8_t> &see_through) {
   };
   /* Row bands in parallel; inside a band every triangle in sorted order, so
    * blending order stays exact. */
-  JobSystem::global().parallel_for(H, 8, [&](int64_t y0, int64_t y1) {
-    for (const FTri &t : tris) {
-      float minx = std::min({t.x[0], t.x[1], t.x[2]}), maxx = std::max({t.x[0], t.x[1], t.x[2]});
-      float miny = std::min({t.y[0], t.y[1], t.y[2]}), maxy = std::max({t.y[0], t.y[1], t.y[2]});
-      int ix0 = pixel_in(std::floor(minx), 0, W), ix1 = pixel_in(std::ceil(maxx), -1, W - 1);
-      int iy0 = pixel_in(std::floor(miny), (int)y0, (int)y1), iy1 = pixel_in(std::ceil(maxy), (int)y0 - 1, (int)y1 - 1);
-      if (ix0 > ix1 || iy0 > iy1) continue;
-      const float area = (t.x[1] - t.x[0]) * (t.y[2] - t.y[0]) - (t.x[2] - t.x[0]) * (t.y[1] - t.y[0]);
-      if (area <= 0.0f) continue;
-      const float ia = 1.0f / area;
+  auto draw_rows = [&](int y0, int y1, const size_t *indices, size_t count) {
+    for (size_t i = 0; i < count; i++) {
+      const size_t index = indices ? indices[i] : i;
+      const Coverage &box = coverage[index];
+      const int iy0 = std::max(box.y0, y0), iy1 = std::min(box.y1, y1 - 1);
+      if (iy0 > iy1) continue;
+      const FTri &t = tris[index];
+      const float ia = box.inverse_area, see_tol = box.tolerance;
       const DrawItem &it = items_[t.item];
       const RenderMesh &rm = *it.mesh;
       const Mat4 &nm = normal_mats_[t.item];
@@ -2575,13 +2611,9 @@ void Renderer3D::draw_see_through(const std::vector<uint8_t> &see_through) {
       const Mat4 fog_inv = mat.volume() ? it.model.inverse() : Mat4::identity();
       const Vec3 le = fog_inv.point(eye), bmn = rm.bounds.min, bmx = rm.bounds.max;
       const bool eye_in_fog = mat.volume() && le.x > bmn.x && le.y > bmn.y && le.z > bmn.z && le.x < bmx.x && le.y < bmx.y && le.z < bmx.z;
-      /* (Round 554: the products the barycentrics are made of reach about the box's size squared; their rounding over the
-       * area is how far a barycentric can be off.) */
-      const float span_x = std::max(maxx - minx, 1.0f) + 1.0f, span_y = std::max(maxy - miny, 1.0f) + 1.0f;
-      const float see_tol = std::max(1e-6f, 8.0f * 1.1920929e-7f * span_x * span_y * ia * 4.0f);
       for (int y = iy0; y <= iy1; y++) {
         const float py = y + 0.5f;
-        for (int x = ix0; x <= ix1; x++) {
+        for (int x = box.x0; x <= box.x1; x++) {
           const float px = x + 0.5f;
           float w0 = ((t.x[1] - px) * (t.y[2] - py) - (t.x[2] - px) * (t.y[1] - py)) * ia;
           float w1 = ((t.x[2] - px) * (t.y[0] - py) - (t.x[0] - px) * (t.y[2] - py)) * ia;
@@ -2689,6 +2721,32 @@ void Renderer3D::draw_see_through(const std::vector<uint8_t> &see_through) {
           }
         }
       }
+    }
+  };
+  JobSystem &jobs = JobSystem::global();
+  if (index_count > index_limit) {
+    jobs.parallel_for(H, band_height, [&](int64_t y0, int64_t y1) { draw_rows((int)y0, (int)y1, nullptr, tris.size()); });
+    return;
+  }
+  std::vector<size_t> offsets((size_t)band_count + 1, 0);
+  for (const Coverage &box : coverage) {
+    if (box.y0 > box.y1) continue;
+    for (int band = box.y0 / band_height; band <= box.y1 / band_height; band++) offsets[(size_t)band + 1]++;
+  }
+  for (int band = 0; band < band_count; band++) offsets[(size_t)band + 1] += offsets[(size_t)band];
+  std::vector<size_t> next(offsets.begin(), offsets.end() - 1);
+  std::vector<size_t> indices(index_count);
+  for (size_t i = 0; i < coverage.size(); i++) {
+    const Coverage &box = coverage[i];
+    if (box.y0 > box.y1) continue;
+    for (int band = box.y0 / band_height; band <= box.y1 / band_height; band++) indices[next[(size_t)band]++] = i;
+  }
+  jobs.parallel_for(band_count, 1, [&](int64_t begin, int64_t end) {
+    for (int64_t band = begin; band < end; band++) {
+      const int y0 = (int)band * band_height;
+      const int y1 = y0 + std::min(band_height, H - y0);
+      const size_t start = offsets[(size_t)band], count = offsets[(size_t)band + 1] - start;
+      if (count != 0) draw_rows(y0, y1, indices.data() + start, count);
     }
   });
 }
