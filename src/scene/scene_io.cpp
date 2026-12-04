@@ -1610,10 +1610,59 @@ bool load_material_text(const std::string &text, Material &m) {
 namespace {
 struct AssetEntry {
   MaterialPtr m;
-  uint64_t saved_version = 0;
+  mutable uint64_t saved_version = 0;
 };
-std::unordered_map<std::string, AssetEntry> &asset_library() {
-  static std::unordered_map<std::string, AssetEntry> lib;
+
+class MaterialAssetLibrary {
+ public:
+  using Entries = std::unordered_map<std::string, AssetEntry>;
+  using Catalog = std::vector<std::pair<std::string, MaterialPtr>>;
+
+  const Entries &entries() const { return entries_; }
+
+  void set(const std::string &path, AssetEntry entry) {
+    auto [at, inserted] = entries_.try_emplace(path, std::move(entry));
+    if (inserted) {
+      if (at->second.m) catalog_dirty_ = true;
+      return;
+    }
+    const MaterialPtr &previous = at->second.m;
+    if (previous != entry.m || previous.owner_before(entry.m) || entry.m.owner_before(previous))
+      catalog_dirty_ = true;
+    at->second = std::move(entry);
+  }
+
+  Entries::const_iterator erase(Entries::const_iterator at) {
+    if (at->second.m) catalog_dirty_ = true;
+    return entries_.erase(at);
+  }
+
+  void clear() {
+    if (!entries_.empty()) {
+      entries_.clear();
+      catalog_dirty_ = true;
+    }
+  }
+
+  const Catalog &catalog() {
+    if (catalog_dirty_) {
+      catalog_.clear();
+      for (const auto &kv : entries_)
+        if (kv.second.m) catalog_.push_back({kv.first, kv.second.m});
+      std::sort(catalog_.begin(), catalog_.end(), [](const auto &a, const auto &b) { return a.first < b.first; });
+      catalog_dirty_ = false;
+    }
+    return catalog_;
+  }
+
+ private:
+  Entries entries_;
+  Catalog catalog_;
+  bool catalog_dirty_ = false;
+};
+
+MaterialAssetLibrary &asset_library() {
+  static MaterialAssetLibrary lib;
   return lib;
 }
 std::string asset_key(const std::string &path) {
@@ -1683,7 +1732,7 @@ void set_foreign_material_loader(ForeignMaterialLoader loader, std::function<boo
 
 static MaterialPtr load_material_asset_at(const std::string &path) {
   if (path.empty()) return nullptr;
-  auto &lib = asset_library();
+  const auto &lib = asset_library().entries();
   auto it = lib.find(path);
   if (it != lib.end()) return it->second.m;
   std::string text;
@@ -1696,7 +1745,7 @@ static MaterialPtr load_material_asset_at(const std::string &path) {
   m->name = fs::stem(path);  // Unity: the file's name is the material's name (a copied file keeps the old one inside)
   m->asset_path = path;
   m->asset_redirect_start = current_material_redirect_start(path);
-  lib[path] = {m, m->version};
+  asset_library().set(path, {m, m->version});
   return m;
 }
 
@@ -1706,7 +1755,7 @@ MaterialPtr material_asset(const std::string &path_in) {
 }
 
 void preload_material_assets(const std::vector<std::string> &paths) {
-  auto &lib = asset_library();
+  const auto &lib = asset_library().entries();
   /* Files this preload couldn't take (a Unity .mat: material_asset's foreign loader runs on the calling thread), so
    * they aren't read again every frame the window is open (review 418); material_asset still loads them as before. */
   static std::unordered_set<std::string> skipped;
@@ -1738,7 +1787,7 @@ void preload_material_assets(const std::vector<std::string> &paths) {
     }
     if (lib.find(todo[i]) == lib.end()) {
       made[i]->asset_redirect_start = current_material_redirect_start(todo[i]);
-      lib[todo[i]] = {made[i], made[i]->version};
+      asset_library().set(todo[i], {made[i], made[i]->version});
     }
   }
 }
@@ -1768,7 +1817,7 @@ MaterialPtr create_material_asset(const Material &src, const std::string &path_i
     m->asset_redirect_start = exact_deletion;
     recreated_material_paths()[path] = exact_deletion;
   }
-  asset_library()[path] = {m, m->version};
+  asset_library().set(path, {m, m->version});
   return m;
 }
 
@@ -1967,8 +2016,8 @@ void clear_texture_assets() {
 
 size_t save_dirty_material_assets() {
   size_t n = 0;
-  for (auto &kv : asset_library()) {
-    AssetEntry &e = kv.second;
+  for (const auto &kv : asset_library().entries()) {
+    const AssetEntry &e = kv.second;
     if (!e.m || e.m->version == e.saved_version) continue;
     if (e.m->foreign) continue;  // (round 371: Unity's own file stays Unity's - an edit lasts the session; Save As keeps it)
     /* Round 485 (review): a scene's copy standing in for a .mat that was missing when the scene opened (saved_version
@@ -1985,7 +2034,7 @@ size_t save_dirty_material_assets() {
 }
 
 void relink_material_assets(Scene &scene, bool take_scene_values) {
-  auto &lib = asset_library();
+  const auto &lib = asset_library().entries();
   scene.for_each([&](GameObject &g) {
     auto *mr = g.get<MeshRenderer>();
     if (!mr) return;
@@ -2003,12 +2052,12 @@ void relink_material_assets(Scene &scene, bool take_scene_values) {
         MaterialPtr loaded = load_material_asset_at(key);  // from disk if it's there
         if (!loaded) {
           if (!take_scene_values) m->asset_redirect_start = current_material_redirect_start(key);
-          lib[key] = {m, 0};  // a missing file: this copy becomes the asset (saved on the next save)
+          asset_library().set(key, {m, 0});  // a missing file: this copy becomes the asset (saved on the next save)
           continue;
         }
         it = lib.find(key);
       }
-      MaterialPtr &shared = it->second.m;
+      const MaterialPtr &shared = it->second.m;
       if (shared != m) {
         if (take_scene_values && shared->asset_redirect_start > m->asset_redirect_start) {
           // Package revival can remove a deletion redirect while a pre-deletion snapshot still exists.
@@ -2051,19 +2100,7 @@ void clear_material_assets() {
 }
 
 const std::vector<std::pair<std::string, MaterialPtr>> &loaded_material_assets() {
-  /* Rebuilt only when the library's entries changed (the editor asks every frame): an entry added,
-   * removed or pointing at another material changes this signature. */
-  static std::vector<std::pair<std::string, MaterialPtr>> out;
-  static uint64_t signature = ~0ull;
-  uint64_t sig = asset_library().size();
-  for (auto &kv : asset_library()) sig += ((uint64_t)(uintptr_t)kv.second.m.get() ^ std::hash<std::string>()(kv.first)) * 0x9E3779B97F4A7C15ull;
-  if (sig == signature) return out;
-  signature = sig;
-  out.clear();
-  for (auto &kv : asset_library())
-    if (kv.second.m) out.push_back({kv.first, kv.second.m});
-  std::sort(out.begin(), out.end(), [](const auto &a, const auto &b) { return a.first < b.first; });
-  return out;
+  return asset_library().catalog();
 }
 
 size_t retarget_material_assets(const std::string &from_in, const std::string &to_in) {
@@ -2072,7 +2109,7 @@ size_t retarget_material_assets(const std::string &from_in, const std::string &t
   auto &lib = asset_library();
   asset_redirects().push_back({from, to, ++asset_redirect_sequence});
   std::vector<std::pair<std::string, AssetEntry>> moved;
-  for (auto it = lib.begin(); it != lib.end();) {
+  for (auto it = lib.entries().begin(); it != lib.entries().end();) {
     if (path_under(it->first, from)) {
       moved.push_back({to + it->first.substr(from.size()), it->second});
       it = lib.erase(it);
@@ -2084,7 +2121,7 @@ size_t retarget_material_assets(const std::string &from_in, const std::string &t
       kv.second.m->asset_path = kv.first;
       if (fs::extension(kv.first) == ".mat") kv.second.m->name = fs::stem(kv.first);  // Unity: the file name is the name
     }
-    lib[kv.first] = kv.second;
+    lib.set(kv.first, kv.second);
   }
   return moved.size();
 }
@@ -2094,7 +2131,7 @@ size_t forget_material_assets(const std::string &path_in) {
   auto &lib = asset_library();
   asset_redirects().push_back({path, std::string(), ++asset_redirect_sequence});
   size_t n = 0;
-  for (auto it = lib.begin(); it != lib.end();) {
+  for (auto it = lib.entries().begin(); it != lib.entries().end();) {
     if (path_under(it->first, path)) {
       if (it->second.m) it->second.m->asset_path.clear();
       it = lib.erase(it);
@@ -2110,8 +2147,8 @@ size_t reload_foreign_materials(const std::string &under_in, std::vector<Materia
   const std::string under = asset_key(under_in);
   if (!foreign_loader()) return 0;
   size_t changed = 0;
-  for (auto &kv : asset_library()) {
-    AssetEntry &e = kv.second;
+  for (const auto &kv : asset_library().entries()) {
+    const AssetEntry &e = kv.second;
     if (!e.m || !(under.empty() || path_under(kv.first, under)) || (only && !only->count(kv.first))) continue;
     /* A scene's copy standing in for a file that was missing when the scene opened: once the file is there and
      * foreign, it is the file that counts, as at any open (review 485: the import's end left such a copy as it was, and

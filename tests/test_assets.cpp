@@ -17083,6 +17083,53 @@ static void tests_round671() {
   });
 }
 
+static void tests_round681_retarget_collision() {
+  test("round 681: direct material retarget replaces an occupied catalog binding without moving files", [] {
+    r594::Project project("r681-catalog-retarget-collision");
+    Editor ed;
+    ed.init_headless(800, 600);
+
+    const std::string from = "Assets/CollisionFrom", to = "Assets/CollisionTo";
+    const std::string source = from + "/Alpha.mat", target = to + "/Alpha.mat";
+    const std::string sibling = from + "Sibling/Alpha.mat", neighbor = to + "/Keep.mat";
+    Material material;
+    material.roughness = 0.25f;
+    const MaterialPtr incoming = create_material_asset(material, source);
+    material.roughness = 0.75f;
+    const MaterialPtr displaced = create_material_asset(material, target);
+    const MaterialPtr adjacent = create_material_asset(material, sibling);
+    const MaterialPtr kept = create_material_asset(material, neighbor);
+    CHECK(incoming && displaced && adjacent && kept);
+    if (!incoming || !displaced || !adjacent || !kept) return;
+
+    using Catalog = std::vector<std::pair<std::string, MaterialPtr>>;
+    const Catalog before{{source, incoming}, {sibling, adjacent}, {target, displaced}, {neighbor, kept}};
+    CHECK(loaded_material_assets() == before);
+    const std::string source_file = resolve_asset_path(source), target_file = resolve_asset_path(target);
+    std::string source_bytes, target_bytes;
+    CHECK(fs::read_file(source_file, source_bytes) && fs::read_file(target_file, target_bytes));
+    CHECK(!source_bytes.empty() && !target_bytes.empty() && source_bytes != target_bytes);
+
+    // The editor's file move rejects an occupied destination before touching catalog bindings.
+    CHECK(!ed.move_project_entry(source_file, fs::parent(target_file)));
+    CHECK(loaded_material_assets() == before);
+    CHECK(material_asset(source) == incoming && material_asset(target) == displaced);
+
+    // Direct prefix retargeting changes only bindings and redirects. The source wins a collision.
+    CHECK(retarget_material_assets(from, to) == 1);
+    const Catalog after{{sibling, adjacent}, {target, incoming}, {neighbor, kept}};
+    CHECK(loaded_material_assets() == after);
+    CHECK(material_asset(source) == incoming && material_asset(target) == incoming);
+    CHECK(incoming->asset_path == target && incoming->roughness == 0.25f && displaced->roughness == 0.75f);
+    CHECK(material_asset(sibling) == adjacent && adjacent->asset_path == sibling);
+    CHECK(material_asset(neighbor) == kept && kept->asset_path == neighbor);
+    std::string source_after, target_after;
+    CHECK(fs::read_file(source_file, source_after) && fs::read_file(target_file, target_after));
+    CHECK(source_after == source_bytes && target_after == target_bytes);
+    clear_material_assets();
+  });
+}
+
 static void tests_round673() {
   test("round 673: failed Unity directory scans do not sign the GUID index", [] {
     const std::string project = fs::join(test_dir(), "r673_guid_scan");
@@ -17135,6 +17182,155 @@ static void tests_round673() {
     r507te::clean(project);
   });
 }
+
+static void tests_round681() {
+  using Entries = std::vector<std::pair<std::string, MaterialPtr>>;
+  const auto expect_catalog = [](Entries expected) {
+    std::sort(expected.begin(), expected.end(), [](const auto &a, const auto &b) { return a.first < b.first; });
+    const auto &actual = loaded_material_assets();
+    CHECK(actual == expected);  // Ordered keys and shared instances, including same-size replacement.
+  };
+
+  test("round 681: loaded catalog follows exact pointers across asset mutations and project reopen", [=] {
+    r594::Project project("r681-material-catalog");
+    Editor ed;
+    ed.init_headless(800, 600);
+    expect_catalog({});
+
+    const std::string folder = "Assets/Catalog", dest = "Assets/MovedCatalog";
+    const std::string a = folder + "/Alpha.mat", z = folder + "/Zebra.mat", a_moved = dest + "/Alpha.mat", z_moved = dest + "/Zebra.mat";
+    const std::string outside = "Assets/Keep.mat", unloaded = "Assets/Unloaded.mat";
+    const std::string saved = "Assets/Scenes/Catalog681.scene";
+    Material src;
+    const MaterialPtr zebra = create_material_asset(src, z);
+    const MaterialPtr keep = create_material_asset(src, outside);
+    CHECK(fs::write_file(resolve_asset_path(a), save_material_text(src)));
+    CHECK(fs::write_file(resolve_asset_path(unloaded), save_material_text(src)));
+    expect_catalog({{outside, keep}, {z, zebra}});
+    const MaterialPtr alpha = material_asset(a);
+    CHECK(zebra && keep && alpha && material_asset(a) == alpha);
+    if (!zebra || !keep || !alpha) return;
+    expect_catalog({{outside, keep}, {a, alpha}, {z, zebra}});
+
+    src.roughness = 0.625f;
+    const MaterialPtr replacement = create_material_asset(src, z);  // Size and sorted keys stay the same.
+    CHECK(replacement && replacement != zebra && replacement == material_asset(z));
+    if (!replacement) return;
+    expect_catalog({{outside, keep}, {a, alpha}, {z, replacement}});
+
+    // A failed write at an already loaded key must keep its original shared instance.
+    const std::string file = resolve_asset_path(z), backup = file + ".saved";
+    CHECK(fs::move(file, backup) && fs::make_dirs(file));
+    CHECK(!create_material_asset(src, z));
+    expect_catalog({{outside, keep}, {a, alpha}, {z, replacement}});
+    std::error_code ec;
+    CHECK(std::filesystem::remove(std::filesystem::u8path(file), ec) && !ec);
+    CHECK(fs::move(backup, file));
+
+    CHECK(retarget_material_assets("Assets/Absent", "Assets/AlsoAbsent") == 0);
+    CHECK(forget_material_assets("Assets/Unknown.mat") == 0);
+    CHECK(material_asset("Assets/Missing.mat") == nullptr && material_asset(z) == replacement);
+    expect_catalog({{outside, keep}, {a, alpha}, {z, replacement}});
+
+    CHECK(fs::move(resolve_asset_path(folder), resolve_asset_path(dest)));
+    CHECK(retarget_material_assets(folder, dest) == 2);
+    CHECK(material_asset(a) == alpha && material_asset(z) == replacement);
+    CHECK(alpha->asset_path == a_moved && replacement->asset_path == z_moved);
+    expect_catalog({{outside, keep}, {a_moved, alpha}, {z_moved, replacement}});
+
+    ed.command("deletemat " + a_moved);
+    CHECK(!fs::exists(resolve_asset_path(a_moved)) && !material_asset(a_moved));
+    expect_catalog({{outside, keep}, {z_moved, replacement}});
+    const MaterialPtr recreated = create_material_asset(src, a_moved);
+    CHECK(recreated && recreated != alpha && recreated == material_asset(a_moved));
+    if (!recreated) return;
+    expect_catalog({{outside, keep}, {a_moved, recreated}, {z_moved, replacement}});
+
+    ed.command("select Cube");
+    ed.command("assignmat " + a_moved + " 0");
+    ed.command("save " + saved);
+    CHECK(r485a::worn_by(ed, "Cube") == recreated);
+    {
+      r594::Project second("r681-other-project");
+      Editor other;
+      other.init_headless(800, 600);
+      expect_catalog({});
+      const MaterialPtr other_asset = create_material_asset(src, a_moved);
+      CHECK(other_asset && other_asset != recreated);
+      expect_catalog({{a_moved, other_asset}});
+    }
+    Editor reopened;
+    reopened.init_headless(800, 600);
+    expect_catalog({});
+    CHECK(reopened.open_scene_for_test(resolve_asset_path(saved)));
+    const MaterialPtr loaded = r485a::worn_by(reopened, "Cube");
+    CHECK(loaded && loaded != recreated && loaded == material_asset(a_moved) && loaded->roughness == src.roughness);
+    expect_catalog({{a_moved, loaded}});
+    clear_material_assets();
+    expect_catalog({});
+  });
+
+  test("round 681: bulk-loaded entries and a missing-file stand-in are published before lookup", [=] {
+    r594::Project project("r681-material-preload");
+    Editor ed;
+    ed.init_headless(800, 600);
+    expect_catalog({});
+    Material src;
+    const std::string folder = "Assets/Materials/";
+    CHECK(fs::make_dirs(resolve_asset_path(folder)));
+    std::vector<std::string> paths;
+    for (int i = 7; i >= 0; --i) {
+      const std::string path = folder + "Bulk" + std::to_string(i) + ".mat";
+      CHECK(fs::write_file(resolve_asset_path(path), save_material_text(src)));
+      paths.push_back(path);
+    }
+    expect_catalog({});
+    preload_material_assets(paths);  // At least eight paths to reach the bulk publish branch.
+    const Entries preloaded = loaded_material_assets();
+    CHECK(preloaded.size() == paths.size());
+    if (preloaded.size() != paths.size()) return;
+    for (size_t i = 0; i < preloaded.size(); ++i) {
+      const auto &entry = preloaded[i];
+      CHECK(entry.first == paths[paths.size() - 1 - i] && entry.second && material_asset(entry.first) == entry.second);
+    }
+
+    const MaterialPtr stand_in = make_material("Missing File", Vec3(1.0f));
+    stand_in->asset_path = folder + "StandIn.mat";
+    GameObject *obj = ed.scene().create("Stand-in receiver");
+    obj->add<MeshRenderer>()->materials = {stand_in};
+    relink_material_assets(ed.scene(), false);
+    Entries with_stand_in = preloaded;
+    with_stand_in.emplace_back(stand_in->asset_path, stand_in);
+    CHECK(!fs::exists(resolve_asset_path(stand_in->asset_path)));
+    expect_catalog(with_stand_in);
+    CHECK(material_asset(stand_in->asset_path) == stand_in);
+  });
+
+  test("round 681: the same loaded material follows an in-place name edit and filename collision", [=] {
+    r594::Project project("r681-material-names");
+    Editor ed;
+    ed.init_headless(800, 600);
+    const std::string folder = "Assets/Materials/";
+    const std::string old_path = folder + "Original.mat";
+    const std::string occupied_path = folder + "Occupied.mat";
+    const std::string renamed_path = folder + "Occupied 1.mat";
+    Material src;
+    const MaterialPtr original = create_material_asset(src, old_path);
+    const MaterialPtr occupied = create_material_asset(src, occupied_path);
+    CHECK(original && occupied);
+    if (!original || !occupied) return;
+    expect_catalog({{old_path, original}, {occupied_path, occupied}});
+    original->name = "Occupied";
+    expect_catalog({{old_path, original}, {occupied_path, occupied}});
+    ed.step_frame_headless();
+    CHECK(!fs::exists(resolve_asset_path(old_path)));
+    CHECK(fs::exists(resolve_asset_path(occupied_path)) && fs::exists(resolve_asset_path(renamed_path)));
+    CHECK(material_asset(occupied_path) == occupied && material_asset(renamed_path) == original);
+    CHECK(original->asset_path == renamed_path && original->name == "Occupied 1");
+    expect_catalog({{occupied_path, occupied}, {renamed_path, original}});
+  });
+}
+
 
 void run_assets_tests() {
   image_tests();
@@ -17206,6 +17402,7 @@ void run_assets_tests() {
   tests_round617();
   tests_round623();
   tests_round630();
+  tests_round681_retarget_collision();
 
   test("live textures (round 636): a straight stack and identity Tile agree at seams and invalid UVs", [] {
     ProceduralTexture bricks;
@@ -17295,4 +17492,5 @@ void run_assets_tests() {
   tests_round645();
   tests_round671();
   tests_round673();
+  tests_round681();
 }
