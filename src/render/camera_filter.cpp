@@ -944,15 +944,24 @@ struct Plane {
 void downsample13(const Plane &src, Plane &dst) {
   dst.resize((src.w + 1) / 2, (src.h + 1) / 2);
   JobSystem::global().parallel_for(dst.h, 8, [&](int64_t y0, int64_t y1) {
-    for (int64_t y = y0; y < y1; y++)
+    for (int64_t y = y0; y < y1; y++) {
+      const float cy = (y + 0.5f) * 2.0f;
+      auto sample = [&](int source_x, float dy) { return src.bilinear((float)source_x, cy + dy); };
+      // Each next centre is two source pixels to the right: eight of its thirteen taps are already read.
+      Vec3 a = sample(-1, -2), b = sample(1, -2), d = sample(0, -1);
+      Vec3 f = sample(-1, 0), g = sample(1, 0), i = sample(0, 1);
+      Vec3 k = sample(-1, 2), l = sample(1, 2);
       for (int x = 0; x < dst.w; x++) {
-        const float cx = (x + 0.5f) * 2.0f, cy = (y + 0.5f) * 2.0f;
-        auto s = [&](float dx, float dy) { return src.bilinear(cx + dx, cy + dy); };
-        const Vec3 a = s(-2, -2), b = s(0, -2), c = s(2, -2), d = s(-1, -1), e = s(1, -1), f = s(-2, 0), g = s(0, 0), h = s(2, 0),
-                   i = s(-1, 1), j = s(1, 1), k = s(-2, 2), l = s(0, 2), m = s(2, 2);
+        const int right = x * 2 + 3;
+        const Vec3 c = sample(right, -2), e = sample(right - 1, -1), h = sample(right, 0),
+                   j = sample(right - 1, 1), m = sample(right, 2);
         dst.px[(size_t)y * dst.w + x] = (d + e + i + j) * 0.125f + (a + b + f + g) * 0.03125f + (b + c + g + h) * 0.03125f +
                                         (f + g + k + l) * 0.03125f + (g + h + l + m) * 0.03125f;
+        a = b, b = c, d = e;
+        f = g, g = h, i = j;
+        k = l, l = m;
       }
+    }
   });
 }
 

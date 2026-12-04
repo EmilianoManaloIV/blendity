@@ -15,7 +15,6 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdlib>
-#include <ctime>
 #include <filesystem>
 #include <set>
 #ifndef _WIN32
@@ -107,6 +106,54 @@ KeptGuidIndex &kept_guid_index() {
  * the window between the editor and a network drive is not covered. */
 constexpr int kRacySeconds = 3;
 constexpr uint64_t kRacyBytes = 32ull << 20;
+namespace sfs = std::filesystem;
+
+struct FileStamp {
+  uint64_t size = 0, changed = 0;
+  sfs::file_time_type written;
+  bool failed = false;
+};
+
+FileStamp file_stamp(const sfs::directory_entry &entry) {
+  std::error_code size_err, write_err;
+  FileStamp stamp;
+  stamp.size = (uint64_t)entry.file_size(size_err);
+  stamp.written = entry.last_write_time(write_err);
+  stamp.failed = size_err || write_err;
+#ifndef _WIN32
+  struct stat st;
+  if (::stat(entry.path().c_str(), &st) == 0) stamp.changed = (uint64_t)st.st_ctime;
+  else stamp.failed = true;
+#endif
+  return stamp;
+}
+
+struct RecentScan {
+  struct Hint {
+    std::string path;
+    FileStamp stamp;
+  };
+  std::vector<Hint> files;
+  size_t path_bytes = 0;
+  bool complete = true;
+
+  void add(std::string path, const FileStamp &stamp) {
+    // Bound staging independently of the hash budget, including empty files and long paths.
+    constexpr size_t max_paths = 16384, max_path_bytes = 1u << 20;
+    if (files.size() == max_paths || path.size() > max_path_bytes - path_bytes) {
+      complete = false;
+      return;
+    }
+    path_bytes += path.size();
+    files.push_back({std::move(path), stamp});
+  }
+};
+
+using RecentHashes = std::vector<std::pair<std::string, uint64_t>>;
+
+sfs::file_time_type recent_cutoff() {
+  return sfs::file_time_type::clock::now() - std::chrono::seconds(kRacySeconds);
+}
 
 bool index_reads(const std::string &name) {
   return fs::extension(name) == ".meta" || name == ".unity-guids" || name == ".unity-stats";
@@ -120,44 +167,69 @@ uint64_t content_hash(const std::string &path, bool &ok) {
   return h;
 }
 
-uint64_t assets_signature(const std::string &assets_dir, std::vector<std::pair<std::string, uint64_t>> *racy = nullptr, bool *keepable = nullptr) {
-  namespace sfs = std::filesystem;
+uint64_t assets_signature(const std::string &assets_dir, bool &keepable,
+                          sfs::file_time_type racy_after, RecentHashes *racy = nullptr, RecentScan *hints = nullptr) {
   uint64_t sum = 0, racy_bytes = 0;
   std::error_code ec;
-  const sfs::file_time_type racy_after = sfs::file_time_type::clock::now() - std::chrono::seconds(kRacySeconds);
-  if (keepable) *keepable = true;
-  sfs::recursive_directory_iterator it(sfs::u8path(assets_dir), sfs::directory_options::skip_permission_denied, ec), end;
+  keepable = true;
+  // A directory we cannot enumerate cannot certify the kept index.
+  sfs::recursive_directory_iterator it(sfs::u8path(assets_dir), ec), end;
   for (; !ec && it != end; it.increment(ec)) {
     if (it.depth() > 16) {
       it.disable_recursion_pending();
       continue;
     }
     std::error_code e2;
-    const std::string name = it->path().generic_u8string();
+    std::string name = it->path().generic_u8string();
     uint64_t h = 1469598103934665603ull;
     for (char c : name) h = (h ^ (unsigned char)c) * 1099511628211ull;
-    if (!it->is_directory(e2)) {  // (a folder by its name only: NTFS updates a folder's time in its parent's listing late, so it differs from one walk to the next)
-      std::error_code size_err;
-      const uint64_t size = (uint64_t)it->file_size(size_err);
-      const sfs::file_time_type written = it->last_write_time(e2);
-      const uint64_t when = (uint64_t)written.time_since_epoch().count();
-      uint64_t changed = 0;  // (POSIX: the change time too - an unpack that keeps write times still moves it; Windows' is not cheap)
-#ifndef _WIN32
-      struct stat st;
-      if (::stat(it->path().c_str(), &st) == 0) changed = (uint64_t)st.st_ctime;
-#endif
-      for (uint64_t v : {size, when, changed}) h = (h ^ v) * 1099511628211ull, h ^= h >> 29;
-      /* (Regular files only, with a size: a FIFO named x.meta would block the read, and a failed size would wrap the total.) */
-      if (racy && !size_err && written >= racy_after && it->is_regular_file(e2) && index_reads(it->path().filename().u8string())) {
-        racy_bytes += size;
-        bool ok = racy_bytes <= kRacyBytes;
-        if (ok) racy->push_back({it->path().u8string(), content_hash(it->path().u8string(), ok)});
-        if (!ok && keepable) *keepable = false;
+    const bool directory = it->is_directory(e2);
+    if (e2) keepable = false;
+    if (!directory) {  // (a folder by its name only: NTFS updates a folder's time in its parent's listing late, so it differs from one walk to the next)
+      const FileStamp stamp = file_stamp(*it);
+      const uint64_t when = (uint64_t)stamp.written.time_since_epoch().count();
+      for (uint64_t v : {stamp.size, when, stamp.changed}) h = (h ^ v) * 1099511628211ull, h ^= h >> 29;
+      const bool recent = (racy || (hints && hints->complete)) && !stamp.failed && stamp.written >= racy_after;
+      if ((stamp.failed || recent) && index_reads(it->path().filename().u8string())) {
+        // Only regular files are eligible for content reads. A FIFO named x.meta has no readable size here.
+        const bool regular = it->is_regular_file(e2);
+        if (e2 || (regular && stamp.failed)) keepable = false;
+        if (regular && recent && racy) {
+          bool ok = racy_bytes <= kRacyBytes && stamp.size <= kRacyBytes - racy_bytes;
+          if (ok) {
+            racy_bytes += stamp.size;
+            const std::string path = it->path().u8string();
+            racy->push_back({path, content_hash(path, ok)});
+          }
+          else racy_bytes = kRacyBytes + 1;
+          if (!ok) keepable = false;
+        }
+        else if (regular && recent && hints) hints->add(std::move(name), stamp);
       }
     }
     sum += h;
   }
-  return ec ? ~0ull ^ (uint64_t)std::time(nullptr) : sum;  // (a walk that failed matches nothing: the next import walks again)
+  if (ec) keepable = false;
+  return sum;
+}
+
+bool hash_recent_hints(const RecentScan &hints, RecentHashes &racy) {
+  if (!hints.complete) return false;
+  uint64_t bytes = 0;
+  for (const auto &hint : hints.files) {
+    std::error_code ec;
+    const sfs::directory_entry entry(sfs::u8path(hint.path), ec);
+    if (ec || !entry.is_regular_file(ec) || ec) return false;
+    const FileStamp current = file_stamp(entry);
+    if (current.failed || current.size != hint.stamp.size || current.written != hint.stamp.written ||
+        current.changed != hint.stamp.changed || current.size > kRacyBytes - bytes) return false;
+    bytes += current.size;
+    bool ok = false;
+    const uint64_t hash = content_hash(hint.path, ok);
+    if (!ok) return false;
+    racy.push_back({hint.path, hash});
+  }
+  return true;
 }
 
 }  // namespace
@@ -172,10 +244,20 @@ std::shared_ptr<const UnityGuidIndex> unity_guid_index_cached(const std::string 
 
 std::shared_ptr<const UnityGuidIndex> unity_guid_index_checked(const std::string &assets_dir, const std::string &project_root, bool *reused) {
   KeptGuidIndex &k = kept_guid_index();
-  std::vector<std::pair<std::string, uint64_t>> racy;
-  bool keepable = true;
-  const uint64_t sig = assets_signature(assets_dir, &racy, &keepable);  // (before the walk: a change during it makes the next check differ)
-  bool same = k.index && k.signed_ && k.root == assets_dir && k.signature == sig;
+  // A cache hit only uses the previous recent files. Check them after the metadata scan, including
+  // files that have aged past the recent window. A hash taken during the scan could miss a later edit.
+  bool same = false;
+  bool metadata_miss = false;
+  uint64_t sig = 0;
+  RecentScan hints;
+  const auto cutoff = recent_cutoff();
+  const bool check_kept = k.index && k.signed_ && k.root == assets_dir;
+  if (check_kept) {
+    bool scanned;
+    sig = assets_signature(assets_dir, scanned, cutoff, nullptr, &hints);
+    same = scanned && k.signature == sig;
+    metadata_miss = scanned && !same;
+  }
   for (const auto &r : k.racy) {  // (round 511: the files written just before the index was signed must still hold what it read)
     if (!same) break;
     bool ok = false;
@@ -183,8 +265,19 @@ std::shared_ptr<const UnityGuidIndex> unity_guid_index_checked(const std::string
   }
   if (reused) *reused = same;
   if (same) return k.at = now_seconds(), k.index;
+
+  // A definite metadata miss can sign the first enumeration, as the released scan did,
+  // after rechecking the recorded recent files. A late hash miss still takes a fresh signature.
+  // All paths use the initial age boundary, even when a recent file ages out before hashing.
+  RecentHashes racy;
+  const bool clock_reversed = check_kept && recent_cutoff() < cutoff;
+  bool keepable = !clock_reversed && metadata_miss && hash_recent_hints(hints, racy);
+  if (!keepable) {
+    racy.clear();
+    sig = assets_signature(assets_dir, keepable, cutoff, &racy);
+  }
   k.index = std::make_shared<const UnityGuidIndex>(unity_guid_index(assets_dir, project_root));
-  k.root = assets_dir, k.at = now_seconds(), k.signature = sig, k.signed_ = keepable, k.racy = std::move(racy);
+  k.root = assets_dir, k.at = now_seconds(), k.signature = sig, k.signed_ = keepable && !clock_reversed, k.racy = std::move(racy);
   return k.index;
 }
 
