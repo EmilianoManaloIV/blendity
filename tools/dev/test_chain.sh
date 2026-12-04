@@ -10,7 +10,11 @@ export FIXTURE=$(cd "$scratch" && pwd)
 cd "$FIXTURE"
 mkdir -p bin 'candidate tree/dist/windows' 'library tree/dist/windows' 'linux tree/dist/linux' 'Windows bundle/tbb/include' 'blender/lib/windows_x64/tbb/include'
 mkdir -p 'Windows bundle/tbb/lib' 'blender/lib/windows_x64/tbb/lib' 'incomplete bundle/tbb/include'
+mkdir -p 'candidate tree/tools'
 touch 'Windows bundle/tbb/lib/tbb12.lib' 'blender/lib/windows_x64/tbb/lib/tbb12.lib'
+printf '%s\n' '[["field","Known Gap"]]' > expected-baseline
+cp expected-baseline 'candidate tree/tools/widget_coverage_baseline.json'
+printf '%s\n' tools/test_coverage_map.py --check --widget-baseline > expected-coverage-argv
 export BL_W="$FIXTURE/candidate tree" BL_MAIN="$FIXTURE/library tree"
 export BL_WSL_TREE="$FIXTURE/linux tree" OUT="$FIXTURE/suite logs" BL_CHAIN_LOGS="$FIXTURE/compare logs"
 export PATH="$FIXTURE/bin:$PATH"
@@ -39,6 +43,16 @@ EOF
 cat > bin/py <<'EOF'
 #!/bin/bash
 [[ -z $MSYS2_ARG_CONV_EXCL ]] || exit 98
+if [[ $1 == tools/test_coverage_map.py ]]; then
+  printf '%s\n' "$@" >> "$FIXTURE/coverage-argv"
+  if [[ $CASE == coverage-audit ]]; then
+    echo "New uncovered widget: button 'Fixture Gap'" >&2
+    exit 32
+  fi
+fi
+if [[ $1 == tools/bench_world.py ]]; then
+  echo 'final audit reached'
+fi
 [[ $CASE != windows-suite || $1 != tools/run_suites.py ]] || exit 24
 [[ $CASE != audit || $1 != tools/hci_klm.py ]] || exit 25
 EOF
@@ -89,7 +103,7 @@ cp tests 'library tree/dist/windows/blendity_tests.exe'
 check() {
   local expected=$1 diagnostic=$2 groups=${3-mesh,mesh} rc=0
   export CASE=$expected TEST_GROUPS=$groups
-  rm -f groups
+  rm -f groups coverage-argv
   bash "$chain" > chain.log 2>&1 || rc=$?
   if [[ -z $diagnostic ]]; then
     [[ $rc == 0 ]] && grep -q '^CHAIN DONE$' chain.log || { cat chain.log; return 1; }
@@ -101,6 +115,8 @@ check() {
 }
 
 check success ''
+diff -u expected-coverage-argv coverage-argv
+cmp expected-baseline 'candidate tree/tools/widget_coverage_baseline.json'
 [[ $(wc -l < groups) == 6 ]]
 for tree in "$BL_W" "$BL_MAIN" "$BL_WSL_TREE"; do
   [[ $(grep -Fxc "$tree mesh" groups) == 1 && $(grep -Fxc "$tree editor" groups) == 1 ]]
@@ -119,6 +135,12 @@ check missing-linux-binary 'Linux test executable missing'
 check windows-suite 'Windows suites failed (rc=24' ''
 check linux-suite 'Linux suite failed (rc=26' ''
 check audit 'tools/hci_klm.py failed (rc=25'
+check coverage-audit 'tools/test_coverage_map.py failed (rc=32'
+diff -u expected-coverage-argv coverage-argv
+cmp expected-baseline 'candidate tree/tools/widget_coverage_baseline.json'
+grep -Fq "New uncovered widget: button 'Fixture Gap'" chain.log
+grep -Fq 'final audit reached' chain.log
+grep -Fq 'CHAIN FAILED' chain.log
 check no-build-mode 'w tests did not confirm its build mode'
 check wrong-library-mode 'main tests did not confirm its build mode'
 BLENDITY_LIBDIR="$FIXTURE/missing bundle" check missing-bundle 'Windows Blender libraries missing'
