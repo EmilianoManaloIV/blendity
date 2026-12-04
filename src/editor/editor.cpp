@@ -405,13 +405,17 @@ int Editor::run() {
     /* The cap holds for input too: mouse moves arriving sooner are gathered
      * into the next frame instead of each drawing one. The pacer (task 0084) keeps the waits from
      * oversleeping the frame's turn by a timer tick. */
-    if (!first && max_fps_ > 0 && !vr_running())  // (VR View: xrWaitFrame paces the frames, at the headset's rate)
+    if (!first && max_fps_ > 0 && !vr_running()) {  // (VR View: xrWaitFrame paces the frames, at the headset's rate)
       pacer_.wait_until(now + frame_wait_seconds(now, last_frame), now_seconds, [&](double s) {
         more.clear();
         poll_events_for(window_, more, s);
         events.insert(events.end(), more.begin(), more.end());
         if (s <= 0.0) std::this_thread::yield();
       });
+      // The main poll can dispatch native events to the detached Scene during the wait.
+      EditorWindow *owner = play_gizmo_window_ > 0 ? editor_window(play_gizmo_window_) : nullptr;
+      if (owner && owner->os && !owner->close) poll_events(owner->os, owner->pending, 0);
+    }
     now = now_seconds();
     first = false;
     last_frame = now;
@@ -450,6 +454,7 @@ void Editor::process_events(std::vector<Event> &events) {
   in.pmy = in.my;
   for (int b = 0; b < 3; b++) in.pressed[b] = in.released[b] = in.double_clicked[b] = false;
   in.cancelled = false;
+  if (play_gizmo_window_ == active_window_) play_gizmo_release_.valid = false;
   in.wheel_x = in.wheel_y = 0;
   in.touch_zoom = 1.0f;
   in.touch_pan_x = in.touch_pan_y = in.touch_rotate = 0.0f;
@@ -500,6 +505,7 @@ void Editor::process_events(std::vector<Event> &events) {
         break;
       }
       case EventType::MouseUp:
+        if (play_gizmo_window_ == active_window_) capture_play_gizmo_release(e);
         in.mx = e.x; in.my = e.y; in.mods = e.mods;
         if (sticky_add_ == 2 && e.button == 0) sticky_add_ = 3;  // (its release: Shift for this frame's click, then off)
         in.touch = e.pointer == Pointer::Touch, in.barrel = e.barrel;
@@ -536,6 +542,7 @@ void Editor::process_events(std::vector<Event> &events) {
         in.drop_y = e.y;
         break;
       case EventType::FocusLost:
+        if (play_gizmo_window_ == active_window_ && !play_gizmo_release_.valid) end_play_gizmo();
         std::fill(std::begin(in.key_down), std::end(in.key_down), false);
         for (bool &d : in.down) d = false;
         in.mods = 0;
@@ -584,6 +591,13 @@ void Editor::frame(std::vector<Event> &events) {
   BL_FRAME_MARK();
   trim_idle_memory();  // (task 0421)
   if (save_prefs_pending_) save_prefs();  // (asked for while another window drew: its state was in place then)
+}
+
+void Editor::solve_frame_pose(float play_dt) {
+  if (solve_constraints(*scene_)) ui_.redraw = true, edit_epoch::bump_moved();
+  if (play_dt <= 0.0f) return;
+  if (assist_on(Assist::Physics)) spring::step(*scene_, play_dt);  // hair and clothes follow the solved pose
+  else spring::tick(*scene_, play_dt);  // the Jiggle modifier also reads the clock
 }
 
 void Editor::frame_body(std::vector<Event> &events) {
@@ -653,9 +667,8 @@ void Editor::frame_body(std::vector<Event> &events) {
   /* Locomotion's legs on the moved characters (task 0127), then IK after scripts move the targets, before anything
    * draws (task 0048); unchanged inputs cost a hash per chain. */
   if (play_dt > 0.0f && assist_on(Assist::Locomotion)) locomotion::step(*scene_, play_dt, play_ground_);
-  if (solve_constraints(*scene_)) ui_.redraw = true, edit_epoch::bump_moved();  // (round 469: bones turned - a move, not a structure change)
-  if (play_dt > 0.0f && assist_on(Assist::Physics)) spring::step(*scene_, play_dt);  // (hair, ears, tails, cloth on the pose IK finished: task 0120)
-  else if (play_dt > 0.0f) spring::tick(*scene_, play_dt);  // (the simulated clock still runs: the Jiggle modifier reads it; task 0153)
+  const bool held_pose = playing_ && play_gizmo_window_ >= 0;
+  if (!held_pose) solve_frame_pose(play_dt);
   if (cam_.update(now)) ui_.redraw = true;
   update_camera_focus();
   /* Live preview: re-render the preview when anything it depends on changes
@@ -717,6 +730,7 @@ void Editor::frame_body(std::vector<Event> &events) {
   drop_slots_.clear();  // drop targets register again as the windows draw
   scene_drawn_ = false;  // set by the Scene view when it draws: drops onto it need this frame's picture
   any_scene_drawn_ = false;  // (round 479: the same, for every window's Scene view together)
+  overlap_panel_drawn_ = false;
   drop_textures_.clear();
   drop_rows_.clear();
   drop_folders_.clear();
@@ -730,6 +744,10 @@ void Editor::frame_body(std::vector<Event> &events) {
   draw_toolbar(toolbar);
   dock_area = draw_layout_guide(dock_area);  // (task 0190: the layout's first-run guide, until dismissed)
   dock_layout(dock_.get(), dock_area);
+  if (held_pose && playing_) {
+    prepare_play_gizmo(now);
+    solve_frame_pose(play_dt);
+  }
   if (toasts_on_dock_) toasts_update(dock_area);  // (task 0271: drawn over the dock last frame - its clicks are taken here, before the windows)
   dock_draw(dock_.get());
   toasts_on_dock_ = !scene_drawn_;
@@ -810,6 +828,8 @@ void Editor::frame_body(std::vector<Event> &events) {
   ui_ms_ = (float)frame_timer.ms();
   if (window_) present_changed();
   draw_secondary_windows(now);  // (task 0187: after the main window, with its own input each)
+  if (overlap_marker_cache_.key.target && overlap_marker_cache_.seen_frame != frames_) overlap_marker_cache_ = {};
+  overlap_poll();  // Harvest a running check even if its Scene tab or panel was hidden.
   if (!any_scene_drawn_ && scene_) {  // (round 479: a held handle and a Room tool's footprint stop when no window draws a Scene view any more - a tab switch; the keymap is off while they run. After the other windows: the Scene view may be in one of them)
     if (blockout_drag_.active) blockout_drag_cancel(scene_->find(blockout_drag_.piece));
     if (room_.stage > 0) room_.stage = 0, room_.typed.clear(), room_.points.clear();
@@ -900,6 +920,8 @@ Editor::PosingList Editor::posing_parts(const FrameProfile &p, const PoseCounts 
       {"render meshes posed by the skin", mc.ms_skinned},  // (round 518, ADR 0146)
       {"outlines", pc.ms_outline_shells}, {"mesh uploads", p.ms_mesh_uploads}, {"scene hashes", p.ms_hash},
       {"draw items", p.ms_collect}, {"instances", p.ms_gpu_instances}, {"overlays", p.ms_overlays}, {"rig overlay", p.ms_rig_overlay},
+      {"overlap marker compare", p.ms_overlap_marker_compare}, {"overlap marker copy", p.ms_overlap_marker_copy},
+      {"overlap marker draw", p.ms_overlap_marker_draw},
       {"puppet controls", p.ms_puppet}, {"lighting key", p.ms_lighting_key}, {"record", p.ms_record}, {"clip", pc.ms_clip_applies},
       {"anim apply", p.ms_anim_apply}, {"trails", p.ms_trails}, {"springs", pc.ms_springs}, {"undo step", p.ms_commit},
       {"scene view", p.ms_scene3d}, {"game view", p.ms_game}, {"gpu path", p.ms_gpu}, {"ui", p.ms_ui},
@@ -939,6 +961,7 @@ Editor::PosingList Editor::posing_counts(const FrameProfile &p, const PoseCounts
       {"clip serialisations", (double)p.clip_serialisations}, {"solver iterations", (double)pc.solver_iterations},
       {"scene writes by the solver", (double)pc.solver_writes},
       {"spring chains", (double)pc.spring_chains}, {"undo steps", (double)p.undo_steps}, {"view renders", (double)p.view_renders},
+      {"overlap marker hits", (double)p.overlap_marker_hits}, {"overlap marker fallbacks", (double)p.overlap_marker_fallbacks},
       {"render meshes moved in place", (double)mc.in_place}, {"moves in place refused", (double)mc.in_place_refused},
       {"corners split in place", (double)mc.in_place_split}, {"meshes settled", (double)mc.settled}, {"render meshes built whole", (double)mc.full_builds},
       {"tangents built whole", (double)mc.tangent_builds}, {"mesh copies", (double)mc.copies},
@@ -1926,7 +1949,8 @@ void Editor::dock_draw(DockNode *n) {
     return;
   }
   Recti r = n->rect;
-  int tbh = u.row_h() + u.px(4);
+  const Recti below_tabs = below_view_header(r);
+  int tbh = below_tabs.y - r.y;
   Recti bar{r.x, r.y, r.w, tbh};
   if (!draw_tab_strip(n, bar)) return;  // (a tab closed by the middle button: the leaf is drawn next frame)
   if (n->tabs.empty()) {  // (the frame no longer clears the framebuffer: paint the empty leaf's content)
@@ -1934,7 +1958,7 @@ void Editor::dock_draw(DockNode *n) {
     return;
   }
   n->active = std::max(0, std::min(n->active, (int)n->tabs.size() - 1));
-  const int sh = draw_member_strip(n, {r.x, r.y + tbh, r.w, r.h - tbh});  // (task 0235: a folded group's members)
+  const int sh = draw_member_strip(n, below_tabs);  // (task 0235: a folded group's members)
   Recti content{r.x, r.y + tbh + sh, r.w, r.h - tbh - sh};
   if (u.hovered(content) && (u.in.pressed[0] || u.in.pressed[1] || u.in.pressed[2])) focused_ = n->tabs[n->active];
   window_rects_[n->tabs[n->active]] = content;
@@ -2433,6 +2457,7 @@ std::vector<Editor::MemoryAccount> Editor::memory_accounts() const {
           {"raster scratch", scratch_bytes()},
           {"view planes", planes},
           {"view pictures", pictures},
+          {"overlap marker cache", overlap_marker_cache_bytes()},
           {"shadow maps", shadows},
           {"procedural textures", procedural_texture_cache_bytes()},
           {"surface job planes", surface_job_planes_bytes()},
@@ -5091,6 +5116,7 @@ void Editor::enter_play() {
 
 void Editor::exit_play() {
   if (!playing_) return;
+  end_play_gizmo();  // a held handle belongs to the played scene, including when Stop comes from another window
   clip_before_.clear();  // (key edits are refused in Play; nothing of it belongs to the next step)
   play_ground_ = GroundGrid();  // (Locomotion's: gathered again at the next Play)
   playing_ = false;

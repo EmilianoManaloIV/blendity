@@ -145,6 +145,7 @@ class Canvas {
   /* While above 1, line and fill_circle fade to nothing over this many pixels inside their edge instead of over one (a
    * soft brush in one pass: task 0297). */
   void set_feather(float px) { feather_ = px; }
+  bool has_plain_stroke_state() const { return !xf_on_ && !blend_max_ && finite_bits(feather_) && feather_ == 0.0f; }
 
   /* Text: y is the top of the line box. Returns the advance in pixels. */
   int text(Font &f, int x, int y, const std::string &s, uint32_t color);
