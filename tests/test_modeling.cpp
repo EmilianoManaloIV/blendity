@@ -13679,6 +13679,147 @@ static void tests_round669() {
   });
 }
 
+namespace r675 {
+struct Fixture {
+  Editor ed;
+  MeshPtr input = std::make_shared<Mesh>();
+  uint64_t id = 0;
+
+  explicit Fixture(bool overlapping = true, bool panel = false) {
+    ed.init_headless(panel ? 1366 : 960, panel ? 900 : 680);
+    if (panel) {
+      ed.command("layout Modeling & Topology");
+      ed.record_buttons_for_test(true);
+    }
+    ed.overlap_background_from_for_test(10000);
+    ed.overlap_budget_for_test(1e6);
+    for (Vec3 p : {Vec3(0, 0, 0), Vec3(1, 0, 0), Vec3(1, 0, 1), Vec3(0, 0, 1)}) input->add_vert(p);
+    input->add_face({0, 3, 2, 1});
+    if (overlapping) {
+      // Faces 0 and 1 share the location of an edge, but use different vertices.
+      for (Vec3 p : {Vec3(1, 0, 0), Vec3(2, 0, 0), Vec3(2, 0, 1), Vec3(1, 0, 1)}) input->add_vert(p);
+      input->add_face({4, 7, 6, 5});
+      const uint32_t a = input->add_vert({0.25f, 0, 0}), b = input->add_vert({0.75f, 0, 0});
+      input->add_loose_edge(a, b);  // The shorter piece of edge 0–1. Vertex 0 must stay unselected.
+      for (Vec3 p : {Vec3(4, 0, 0), Vec3(5, 0, 0), Vec3(5, 0, 1), Vec3(4, 0, 1)}) input->add_vert(p);
+      input->add_face({10, 13, 12, 11});  // An unrelated face with no overlap endpoint.
+    }
+    GameObject *object = ed.scene().create("Overlap selection fixture");
+    id = object->id;
+    object->add<MeshFilter>()->mesh = input;
+    object->add<MeshRenderer>();
+    // Commit creation before entering Edit Mode, so a pending overlap check can be tested without a setup frame.
+    const size_t before_create = ed.undo_steps_for_test();
+    ed.commit_change("Add overlap selection fixture");
+    ed.step_frame_headless();
+    CHECK(ed.undo_steps_for_test() == before_create + 1);
+    ed.command("select Overlap selection fixture");
+  }
+
+  const Mesh &mesh() { return *ed.scene().find(id)->get<MeshFilter>()->mesh; }
+
+  void select_face(bool overlapping = true) {
+    ed.command(overlapping ? "fsel 2" : "fsel 0");
+    CHECK(ed.in_edit_mode() && ed.elem_for_test() == EditElement::Face);
+    const size_t face = overlapping ? 2 : 0;
+    const auto &selection = ed.face_sel_for_test();
+    CHECK(face < selection.size() && selection[face] && std::count(selection.begin(), selection.end(), 1) == 1);
+  }
+
+  void verify(EditElement expected_mode, bool overlapping, const std::function<void()> &select) {
+    const auto vertices = meshops::overlapping_vertices_reference(mesh());
+    const auto edges = meshops::overlapping_edges_reference(mesh());
+    CHECK(vertices.size() == (overlapping ? 2 : 0) && edges.size() == (overlapping ? 2 : 0));
+    const Mesh geometry = mesh();
+    const auto undo_steps = ed.undo_steps_for_test();
+    std::vector<LogEntry> log;
+    const size_t before = Log::fetch(0, log);
+    select();
+    CHECK(!ed.overlap_pending_for_test());
+    CHECK(ed.elem_for_test() == expected_mode);
+    std::vector<uint8_t> expected(mesh().vert_count(), 0);
+    if (overlapping)
+      for (size_t v : {1, 2, 4, 7, 8, 9}) expected[v] = 1;
+    CHECK(ed.vert_sel_for_test() == expected);
+    if (expected_mode == EditElement::Edge) CHECK(ed.edge_sel_count_for_test() == 3);
+    const auto &faces = ed.face_sel_for_test();
+    CHECK(std::none_of(faces.begin(), faces.end(), [](uint8_t selected) { return selected != 0; }));
+    CHECK(ed.overlap_verts_for_test() == vertices && ed.overlap_edges_for_test() == edges);
+    log.clear();
+    Log::fetch(before, log);
+    const std::string report = overlapping
+        ? "Selected 6 vertices: 2 overlapping vertex pair(s) and the shorter edge of 2 overlapping pair(s)"
+        : "Selected 0 vertices: 0 overlapping vertex pair(s) and the shorter edge of 0 overlapping pair(s)";
+    CHECK(std::any_of(log.begin(), log.end(), [&](const LogEntry &entry) { return entry.text == report; }));
+    ed.step_frame_headless();
+    CHECK(r461e_same(mesh(), geometry));
+    CHECK(ed.undo_steps_for_test() == undo_steps);
+  }
+
+  bool panel_select_rect(Recti &button) {
+    for (int i = 0; i < 60; i++) {
+      ed.step_frame_headless();
+      Recti show, merge;
+      if (!ed.button_rect_for_test("Show (on)", show) || !ed.button_rect_for_test("Merge", merge) ||
+          !ed.button_rect_for_test("Select", button)) continue;
+      if (show.y != button.y || merge.y != button.y || show.x >= button.x || button.x >= merge.x) continue;
+      const Recti pane = ed.window_rect_for_test(WindowKind::Tools);
+      if (pane.empty()) continue;
+      if (button.x >= pane.x && button.right() <= pane.right() && button.y >= pane.y && button.bottom() <= pane.bottom()) return true;
+      const int x = pane.x + pane.w / 2, y = pane.y + pane.h / 2;
+      ed.step_frame_headless({r34_mouse(R34ET::MouseMove, x, y)});
+      auto wheel = r34_mouse(R34ET::Wheel, x, y);
+      wheel.wheel_y = button.y < pane.y ? 1.0f : -1.0f;
+      ed.step_frame_headless({wheel});
+    }
+    return false;
+  }
+};
+}  // namespace r675
+
+static void tests_round675() {
+  test("round 675 overlap Select replaces an unrelated Face Mode selection", [] {
+    r675::Fixture f;
+    f.select_face();
+    f.verify(EditElement::Vertex, true, [&] { f.ed.command("overlaps select"); });
+  });
+
+  test("round 675 overlap Select from the Modeling Tools panel replaces the Face Mode selection", [] {
+    r675::Fixture f(true, true);
+    f.select_face();
+    Recti button;
+    const bool found = f.panel_select_rect(button);
+    CHECK(found);
+    if (found) f.verify(EditElement::Vertex, true, [&] {
+      r34_click(f.ed, button.x + button.w / 2, button.y + button.h / 2);
+    });
+  });
+
+  test("round 675 overlap Select preserves Vertex and Edge Mode and clears an empty result", [] {
+    {
+      r675::Fixture f;
+      f.ed.command("edit vertex");
+      f.ed.command("vsel 10");
+      f.verify(EditElement::Vertex, true, [&] { f.ed.command("overlaps select"); });
+      f.ed.command("edit edge");
+      f.ed.command("esel 10 11");
+      f.verify(EditElement::Edge, true, [&] { f.ed.command("overlaps select"); });
+    }
+    r675::Fixture empty(false);
+    empty.select_face(false);
+    empty.verify(EditElement::Vertex, false, [&] { empty.ed.command("overlaps select"); });
+  });
+
+  test("round 675 overlap Select in Face Mode waits for the current automatic check", [] {
+    r675::Fixture f;
+    f.select_face();
+    f.ed.overlap_background_from_for_test(1);
+    // Start the ordinary nonblocking refresh without stepping a frame that could already land its result.
+    CHECK(f.ed.overlap_vert_pairs_for_test() == 0 && f.ed.overlap_pending_for_test());
+    f.verify(EditElement::Vertex, true, [&] { f.ed.command("overlaps select"); });
+  });
+}
+
 void run_modeling_tests() {
   first_tests();
   edge_tool_tests();
@@ -13741,4 +13882,5 @@ void run_modeling_tests() {
   tests_round632();
   tests_round667();
   tests_round669();
+  tests_round675();
 }

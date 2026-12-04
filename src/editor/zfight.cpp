@@ -510,6 +510,8 @@ size_t Editor::overlap_select() {
   overlap_refresh(true);  // (a worker's check waited for: the selection needs it)
   if (!edit_mode_ || !edit_object()) return 0;
   const Mesh &m = **edit_mesh_ptr();
+  // Leaving Face Mode copies face selection to vertices. Do that before replacing the vertex selection.
+  if (elem_ == EditElement::Face) set_edit_element(EditElement::Vertex);
   vert_sel_.assign(m.vert_count(), 0);
   size_t n = 0;
   auto pick = [&](uint32_t v) {
@@ -521,7 +523,6 @@ size_t Editor::overlap_select() {
     const uint64_t k = overlap_shorter(mm, p);  // the piece lying on the other edge, not the edge it lies on
     pick((uint32_t)(k >> 32)), pick((uint32_t)(k & 0xFFFFFFFF));
   }
-  if (elem_ == EditElement::Face) set_edit_element(EditElement::Vertex);
   face_sel_.assign(m.face_count(), 0);
   if (elem_ == EditElement::Edge) edges_from_verts();
   Log::info("Selected %zu vertices: %zu overlapping vertex pair(s) and the shorter edge of %zu overlapping pair(s)", n, overlap_.verts.size(),
