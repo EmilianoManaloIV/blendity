@@ -5276,10 +5276,11 @@ class Editor {
   int scaled_scene_width_for_test() const { return scene_vs_.img.width; }
   int scaled_scene_height_for_test() const { return scene_vs_.img.height; }
   uint64_t shadow_layer_renders_for_test() const { return shadow_layer_renders_; }
-  int shadow_map_size_for_test() const {
+  const ShadowMap &shadow_map_for_test() const {
     const ShadowEntry &e = shadow_cache_[0].used >= shadow_cache_[1].used ? shadow_cache_[0] : shadow_cache_[1];
-    return e.map.size;
+    return e.map;
   }
+  int shadow_map_size_for_test() const { return shadow_map_for_test().size; }
   size_t undo_steps_for_test() const { return undo_.size(); }
   size_t undo_bytes() const;
   /* Task 0421: what each subsystem holds in memory, by name and bytes (the soak prints it): the scene, the undo history,
@@ -8112,6 +8113,9 @@ class Editor {
   bool file_jobs_running() const { return save_job_ || open_job_ || import_job_ || file_export_job_ || shot_job_ || edit_doc_.loading(); }  // (the headless runner waits for these between its lines; round 508: the Editing window's picture read)
   int render_job_phase_for_test() const { return render_job_ ? render_job_->phase.load() : -1; }
   int render_shadow_size_for_test() const { return render_shadow_res_; }  // (round 412: the F12's map is the job's, not the views' cache's)
+  const AABB *render_shadow_frame_for_test() const {
+    return render_job_ && render_job_->shadow_res > 0 ? &render_job_->shadow_frame : nullptr;
+  }
   void moonray_offer_pending_for_test(bool on) { mr_offer_pending_ = on; }
   bool moonray_offer_pending_for_test() const { return mr_offer_pending_; }
   bool moonray_busy_for_test() const { return mr_task_ || mr_locate_; }

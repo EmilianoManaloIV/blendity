@@ -16248,6 +16248,283 @@ static void tests_round661() {
   });
 }
 
+static void tests_round672() {
+  test("round 672 CPU shadow buckets preserve exact depth and only rebuild a stationary layer for changed inputs", [] {
+    Editor ed;
+    ed.init_headless(900, 600);
+    ed.command("viewport device cpu");
+    ed.command("shading shaded");
+    ed.command("camera 3 2 4 0 0 0");
+    ed.set_render_cache_verify(false);
+    ed.scene().render.shadow_resolution = 256;
+    ed.scene().for_each([](GameObject &g) {
+      if (auto *mr = g.get<MeshRenderer>()) mr->cast_shadows = false;
+    });
+    const auto box = primitives::cube();
+    auto add = [&](const char *name) {
+      GameObject *g = ed.scene().create(name);
+      g->add<MeshFilter>()->mesh = box;
+      g->add<MeshRenderer>()->materials = {make_material(name, {0.7f, 0.7f, 0.7f})};
+      return g;
+    };
+    GameObject *anchor = add("Fixed shadow edge"), *mover = add("Moving shadow edge"), *inner = add("Inner shadow caster");
+    inner->set_local_scale({0.25f, 0.25f, 0.25f});
+    auto direction = [&] {
+      for (const auto &light : ed.make_lighting_for_test().lights)
+        if (light.type == RenderLight::Directional && light.shadows) return light.direction;
+      CHECK(false);
+      return Vec3(0, -1, 0);
+    };
+    auto draw_items = [&] {
+      std::vector<DrawItem> items;
+      for (const GameObject *g : {anchor, mover, inner}) {
+        const MeshRenderer *mr = g->get<MeshRenderer>();
+        if (!mr->cast_shadows) continue;
+        DrawItem it;
+        it.mesh = &box->render_mesh();
+        it.model = g->world_matrix();
+        it.materials = &mr->materials;
+        it.id = (uint32_t)g->id;
+        items.push_back(it);
+      }
+      return items;
+    };
+    auto equal_projection = [](const Mat4 &a, const Mat4 &b) {
+      return std::memcmp(a.m, b.m, sizeof(a.m)) == 0;
+    };
+    auto fixed_frame = [](Vec3 snapped_center, float bucket_radius) {
+      // The ideal center residual is sqrt(3) half-steps, with the specified floating-point slack.
+      const float root_three = std::sqrt(3.0f);
+      const Vec3 half(bucket_radius * (1.0f + root_three / 32.0f + 0.001f) / root_three);
+      return AABB{snapped_center - half, snapped_center + half};
+    };
+    auto compare_full = [&](const AABB &frame, bool require_coverage = true) {
+      const auto items = draw_items();
+      const ShadowMap &map = ed.shadow_map_for_test();
+      CHECK(map.valid() && map.size == ed.scene().render.shadow_resolution);
+      if (!map.valid()) return;
+      const Vec3 sun = direction();
+      ShadowMap full;
+      render_shadow_map(full, items, sun, frame, map.size);
+      const bool same_projection = full.valid() && equal_projection(map.view_proj, full.view_proj);
+      if (!same_projection) {
+        for (int i = 0; i < 16; ++i)
+          if (std::memcmp(&map.view_proj.m[i], &full.view_proj.m[i], sizeof(float)) != 0)
+            std::printf("    shadow projection element %d: viewport %a, reference %a\n", i,
+                        (double)map.view_proj.m[i], (double)full.view_proj.m[i]);
+      }
+      CHECK(same_projection);
+      CHECK(map.depth.size() == full.depth.size() && !full.depth.empty() &&
+            std::memcmp(map.depth.data(), full.depth.data(), full.depth.size() * sizeof(float)) == 0);
+      if (!require_coverage) return;
+      CHECK(std::any_of(full.depth.begin(), full.depth.end(), [](float d) { return d < 1.0f; }));
+      for (const auto &it : items) {
+        const AABB b = it.mesh->bounds.transformed(it.model);
+        for (int corner = 0; corner < 8; ++corner) {
+          const Vec3 p(corner & 1 ? b.max.x : b.min.x, corner & 2 ? b.max.y : b.min.y, corner & 4 ? b.max.z : b.min.z);
+          const Vec4 clip = map.view_proj * Vec4(p, 1.0f);
+          CHECK(std::fabs(clip.x) <= clip.w && std::fabs(clip.y) <= clip.w && clip.z >= 0.0f && clip.z <= clip.w);
+        }
+      }
+    };
+    auto move = [&](float x) {
+      mover->set_local_position({x, 0, 0});
+      ed.step_frame_headless();
+    };
+    auto compare_bucket = [&](int expected_x, int expected_radius) {
+      // Check the hand-derived bucket indices, then reproduce the binary32 frame from runtime bounds.
+      // A constant-folded radius can differ from the viewport's runtime pow under MSVC /fp:fast.
+      AABB bounds;
+      for (const auto &it : draw_items()) bounds.add(it.mesh->bounds.transformed(it.model));
+      const float raw_radius = std::max(0.5f, length(bounds.extent()));
+      const float exponent = std::ceil(std::log(raw_radius) / std::log(1.1f));
+      const float radius = std::pow(1.1f, exponent);
+      const float step = radius / 16.0f;
+      const Vec3 center = bounds.center();
+      const Vec3 cells(std::round(center.x / step), std::round(center.y / step), std::round(center.z / step));
+      CHECK(exponent == (float)expected_radius && cells == Vec3((float)expected_x, 0, 0));
+      compare_full(fixed_frame(cells * step, radius));
+    };
+    move(0.44f);
+    move(0.45f);
+    const auto warm_layer = ed.shadow_layer_renders_for_test();
+    CHECK(warm_layer > 0);
+    compare_bucket(3, 1);
+    const auto first_depth = ed.shadow_map_for_test().depth;
+    move(0.47f);  // the center changes from 0.225 to 0.235, still below the 0.240625 boundary
+    CHECK(ed.shadow_layer_renders_for_test() == warm_layer && ed.shadow_map_for_test().depth != first_depth);
+    compare_bucket(3, 1);
+    move(0.51f);
+    CHECK(ed.shadow_layer_renders_for_test() == warm_layer + 1);
+    compare_bucket(4, 1);
+    move(0.46f);
+    CHECK(ed.shadow_layer_renders_for_test() == warm_layer + 1);  // revisit the first static-layer entry
+    compare_bucket(3, 1);
+
+    auto changed = [&](float x) {
+      const auto before = ed.shadow_layer_renders_for_test();
+      move(x);
+      CHECK(ed.shadow_layer_renders_for_test() == before + 1);
+      compare_bucket(3, 1);
+    };
+    auto mat = anchor->get<MeshRenderer>()->materials.front();
+    mat->surface = (int)MaterialSurface::Cutout;
+    mat->touch();
+    changed(0.465f);
+    inner->get<MeshRenderer>()->cast_shadows = false;
+    changed(0.466f);
+    GameObject *sun = ed.scene().find_by_name("Directional Light");
+    CHECK(sun);
+    if (!sun) return;
+    sun->set_local_euler({48, 77, 0});
+    changed(0.467f);
+    ed.scene().render.shadow_resolution = 512;
+    changed(0.468f);
+
+    mover->set_local_scale({1.24f, 1.24f, 1.24f});
+    move(0.0f);
+    compare_bucket(0, 1);
+    const auto before_radius = ed.shadow_layer_renders_for_test();
+    mover->set_local_scale({1.28f, 1.28f, 1.28f});
+    ed.step_frame_headless();
+    CHECK(ed.shadow_layer_renders_for_test() == before_radius + 1);
+    compare_bucket(0, 2);
+
+    // At a large world offset the projection's float cancellation can no longer prove coverage.
+    // The CPU route must use the same residual-based frame the viewport used before this round.
+    const Vec3 far(3399823.0f, 0, 0);
+    anchor->set_local_position(far);
+    mover->set_local_position(far + Vec3(0.5f, 0, 0));
+    ed.command("camera 3399826 2 4 3399823 0 0");
+    ed.step_frame_headless();
+    AABB raw;
+    for (const auto &it : draw_items()) raw.add(it.mesh->bounds.transformed(it.model));
+    const Vec3 center = raw.center();
+    const float raw_radius = std::max(0.5f, length(raw.extent()));
+    const float bucket = std::pow(1.1f, std::ceil(std::log(raw_radius) / std::log(1.1f)));
+    const float step = bucket / 16.0f;
+    const Vec3 snap(std::round(center.x / step) * step, std::round(center.y / step) * step, std::round(center.z / step) * step);
+    const Vec3 legacy_half((bucket + length(snap - center)) / std::sqrt(3.0f));
+    const AABB legacy{snap - legacy_half, snap + legacy_half};
+    CHECK(!equal_projection(shadow_view_proj(direction(), legacy), shadow_view_proj(direction(), fixed_frame(snap, bucket))));
+    compare_full(legacy, false);
+  });
+
+  test("round 672 CPU shadow rejects recentered local cancellation and F12 keeps tight caster bounds", [] {
+    Editor ed;
+    ed.init_headless(900, 600);
+    ed.command("viewport device cpu");
+    ed.command("shading shaded");
+    ed.command("camera 3 2 4 0 0 0");
+    ed.set_render_cache_verify(false);
+    ed.scene().render.shadow_resolution = 256;
+    ed.scene().for_each([](GameObject &g) {
+      if (auto *mr = g.get<MeshRenderer>()) mr->cast_shadows = false;
+    });
+    GameObject *sun = ed.scene().find_by_name("Directional Light");
+    CHECK(sun);
+    if (!sun) return;
+    sun->set_local_rotation(Quat());
+    const Vec3 direction(0, 0, 1);
+
+    const auto cube = primitives::cube();
+    auto add_caster = [&](const char *name, Vec3 position, Vec3 scale) {
+      GameObject *g = ed.scene().create(name);
+      g->add<MeshFilter>()->mesh = cube;
+      g->add<MeshRenderer>();
+      g->set_local_position(position);
+      g->set_local_scale(scale);
+      return g;
+    };
+    const auto *left = add_caster("Shadow left", {-0.25f, 0, 0}, Vec3(0.5f));
+    auto *right = add_caster("Shadow right", {0.5f, 0, 0}, {1, 0.5f, 0.5f});
+    auto draw_items = [&] {
+      std::vector<DrawItem> items;
+      for (const GameObject *g : {left, static_cast<const GameObject *>(right)}) {
+        DrawItem it;
+        it.mesh = &g->get<MeshFilter>()->mesh->render_mesh();
+        it.model = g->world_matrix();
+        it.id = (uint32_t)g->id;
+        items.push_back(it);
+      }
+      return items;
+    };
+    const AABB tight{{-0.5f, -0.25f, -0.25f}, {1.0f, 0.25f, 0.25f}};
+    const float raw_radius = length(tight.extent());
+    const float bucket = std::pow(1.1f, std::ceil(std::log(raw_radius) / std::log(1.1f)));
+    const float step = bucket / 16.0f;
+    const Vec3 center(std::round(0.25f / step) * step, 0, 0);
+    const float sqrt_three = std::sqrt(3.0f);
+    const Vec3 legacy_half((bucket + std::fabs(center.x - 0.25f)) / sqrt_three);
+    const Vec3 stable_half(bucket * (1.0f + sqrt_three / 32.0f + 0.001f) / sqrt_three);
+    const AABB legacy{center - legacy_half, center + legacy_half};
+    const AABB stable{center - stable_half, center + stable_half};
+    auto same_bits = [](const ShadowMap &a, const ShadowMap &b) {
+      return a.valid() && a.size == b.size && !b.depth.empty() && a.depth.size() == b.depth.size() &&
+             std::memcmp(a.view_proj.m, b.view_proj.m, sizeof(a.view_proj.m)) == 0 &&
+             std::memcmp(a.depth.data(), b.depth.data(), b.depth.size() * sizeof(float)) == 0;
+    };
+
+    ed.step_frame_headless();
+    ShadowMap stable_reference, legacy_reference;
+    render_shadow_map(stable_reference, draw_items(), direction, stable, 256);
+    render_shadow_map(legacy_reference, draw_items(), direction, legacy, 256);
+    const ShadowMap &stable_map = ed.shadow_map_for_test();
+    CHECK(same_bits(stable_map, stable_reference));
+    CHECK(std::memcmp(stable_map.view_proj.m, legacy_reference.view_proj.m, sizeof(stable_map.view_proj.m)) != 0);
+    if (!stable_map.valid()) return;
+    // These world receivers are several texels from silhouette edges for both frames.
+    // Compare lit/shadowed coverage while allowing the projections to sample different texels at an edge.
+    for (float y : {-0.36f, -0.18f, 0.0f, 0.18f, 0.36f})
+      for (float x : {-0.65f, -0.35f, -0.10f, 0.10f, 0.45f, 0.80f, 1.15f}) {
+        const Vec3 receiver(x, y, 0.45f);
+        const bool expected_shadow = x > -0.5f && x < 1.0f && std::fabs(y) < 0.25f;
+        CHECK((stable_map.lookup(receiver, 1.0f) < 0.5f) == expected_shadow);
+        CHECK((legacy_reference.lookup(receiver, 1.0f) < 0.5f) == expected_shadow);
+      }
+
+    // Keep the world geometry fixed while large local and model terms cancel near the origin.
+    constexpr float offset = 4194356.0f;
+    auto recentered = primitives::cube();
+    for (Vec3 &p : recentered->positions) p = {offset + (p.x + 0.5f), p.y * 0.5f, p.z * 0.5f};
+    recentered->touch();
+    right->get<MeshFilter>()->mesh = recentered;
+    right->set_local_scale(Vec3(1.0f));
+    right->set_local_position({-offset, 0, 0});
+    ed.step_frame_headless();
+    const auto items = draw_items();
+    const AABB local = items[1].mesh->bounds;
+    AABB combined;
+    for (const auto &it : items) combined.add(it.mesh->bounds.transformed(it.model));
+    CHECK(local.min.x == offset && local.max.x == offset + 1.0f);
+    CHECK(combined.min.x == tight.min.x && combined.min.y == tight.min.y && combined.min.z == tight.min.z);
+    CHECK(combined.max.x == tight.max.x && combined.max.y == tight.max.y && combined.max.z == tight.max.z);
+    auto right_clip_x = [&](const AABB &frame) {
+      const Mat4 mvp = shadow_view_proj(direction, frame) * items[1].model;
+      const volatile float scaled_x = mvp.at(0, 0) * local.max.x;  // Separate binary32 multiply and add.
+      return std::fabs(scaled_x + mvp.at(0, 3));
+    };
+    const float stable_edge = right_clip_x(stable), legacy_edge = right_clip_x(legacy);
+    std::printf("    recentered right clip x: stable %.6g, legacy %.6g\n", stable_edge, legacy_edge);
+    CHECK(stable_edge > 1.0f && legacy_edge <= 1.0f);
+    render_shadow_map(legacy_reference, items, direction, legacy, 256);
+    const ShadowMap &fallback = ed.shadow_map_for_test();
+    CHECK(same_bits(fallback, legacy_reference));
+    if (fallback.valid()) CHECK(fallback.lookup({0.875f, 0.0f, 0.45f}, 1.0f) < 0.5f);
+
+    ed.scene().render.width = 64;
+    ed.scene().render.height = 48;
+    ed.set_async_jobs_for_test(true);
+    ed.command("render");
+    const AABB *f12 = ed.render_shadow_frame_for_test();
+    CHECK(f12 && ed.render_shadow_size_for_test() == 256);
+    if (f12) {
+      CHECK(f12->min.x == tight.min.x && f12->min.y == tight.min.y && f12->min.z == tight.min.z);
+      CHECK(f12->max.x == tight.max.x && f12->max.y == tight.max.y && f12->max.z == tight.max.z);
+    }
+  });
+}
+
 void run_animation_tests() {
   tests_round300();
   tests_round301();
@@ -16304,4 +16581,5 @@ void run_animation_tests() {
   tests_round657();
   tests_round660();
   tests_round661();
+  tests_round672();
 }
