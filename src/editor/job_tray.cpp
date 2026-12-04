@@ -139,7 +139,8 @@ std::vector<Editor::JobView> Editor::jobs_running() {
   }
   /* Round 412 (ADR 0105: every worker in the tray): the threads that had none. */
   if (gpu_view_opening_.valid() && gpu_view_opening_.wait_for(std::chrono::seconds(0)) != std::future_status::ready) add("Opening the GPU", -1.0f, nullptr);
-  if (overlap_job_.valid() && overlap_job_.wait_for(std::chrono::seconds(0)) != std::future_status::ready) add("Overlap check", -1.0f, nullptr);
+  if (overlap_deferred_.key || (overlap_job_.valid() && overlap_job_.wait_for(std::chrono::seconds(0)) != std::future_status::ready))
+    add("Overlap check", -1.0f, nullptr);
   if (unity_ids_job_ && unity_ids_job_->code.load() == -1000000) add("Unity: numbering the models' parts", -1.0f, nullptr);
   if (unity_lighting_job_ && unity_lighting_job_->code.load() == -1000000) add("Unity: reading its lightmaps", -1.0f, nullptr);
   if (blend_job_ && !blend_job_->done.load()) add("Blender: reading " + fs::filename(blend_job_->blend), -1.0f, nullptr);

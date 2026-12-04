@@ -2,6 +2,7 @@
 // blendity_tests: the modeling tests (task 0177: one file a subsystem; the groups keep their rounds' order).
 #include "test_common.h"
 #include "../src/core/hash.h"
+#include "../src/scene/mesh_internal.h"
 #include "../src/scene/uv_internal.h"
 #include "../src/scene/subdiv_chain.h"
 #include "../src/scene/dynamesh.h"
@@ -13034,6 +13035,193 @@ static void tests_round621() {
   });
 }
 
+namespace r668 {
+
+/* The pre-batch individual operator ran Extrude Region once for each original face ID. */
+size_t reference(Mesh &mesh, std::vector<uint8_t> &selection, float distance) {
+  selection.resize(mesh.face_count(), 0);
+  const std::vector<uint8_t> original = selection;
+  for (size_t f = 0; f < original.size(); f++) {
+    if (!original[f]) continue;
+    std::vector<uint8_t> one(mesh.face_count(), 0);
+    one[f] = 1;
+    meshops::extrude_faces(mesh, one, distance);
+  }
+  selection = original;
+  selection.resize(mesh.face_count(), 0);
+  return (size_t)std::count_if(original.begin(), original.end(), [](uint8_t selected) { return selected != 0; });
+}
+
+Mesh grid(bool curved) {
+  Mesh m;
+  for (int y = 0; y < 3; y++)
+    for (int x = 0; x < 4; x++) m.add_vert({(float)x, curved ? 0.125f * (float)(x * x + x * y) : 0.0f, (float)y});
+  for (uint32_t y = 0; y < 2; y++)
+    for (uint32_t x = 0; x < 3; x++) {
+      const uint32_t a = y * 4 + x;
+      m.add_face({a, a + 4, a + 5, a + 1});
+    }
+  return m;
+}
+
+void paint_with_vertex_attributes(Mesh &mesh) {
+  r621::paint(mesh);
+  mesh.vertex_groups.push_back({"Weighted", {}});
+  mesh.shape_keys.push_back({"Bulge", {}});
+  for (size_t f = 0; f < mesh.face_count(); f++) mesh.face_group.push_back((int32_t)f + 1);
+  for (size_t v = 0; v < mesh.vert_count(); v++) {
+    const float value = (float)(v + 1) / (float)(mesh.vert_count() + 1);
+    mesh.vertex_groups[0].weights.push_back(value);
+    mesh.sculpt_mask.push_back(1.0f - value);
+    mesh.shape_keys[0].delta.emplace_back(0.0f, value, 0.0f);
+    mesh.custom_normals.emplace_back(0.0f, 1.0f, 0.0f);
+  }
+  mesh.touch();
+}
+
+void check_mesh(const Mesh &actual, const Mesh &expected) {
+  CHECK(r461e_same(actual, expected));
+  CHECK(actual.smooth == expected.smooth && actual.smooth_angle == expected.smooth_angle && actual.seams_sharp == expected.seams_sharp);
+  CHECK(actual.sculpt_mask == expected.sculpt_mask && actual.custom_normals == expected.custom_normals);
+  CHECK(actual.vertex_groups.size() == expected.vertex_groups.size());
+  for (size_t i = 0; i < std::min(actual.vertex_groups.size(), expected.vertex_groups.size()); i++) {
+    CHECK(actual.vertex_groups[i].name == expected.vertex_groups[i].name);
+    CHECK(actual.vertex_groups[i].weights == expected.vertex_groups[i].weights);
+  }
+  CHECK(actual.shape_keys.size() == expected.shape_keys.size());
+  for (size_t i = 0; i < std::min(actual.shape_keys.size(), expected.shape_keys.size()); i++) {
+    CHECK(actual.shape_keys[i].name == expected.shape_keys[i].name);
+    CHECK(actual.shape_keys[i].delta == expected.shape_keys[i].delta);
+  }
+  CHECK(actual.active_color == expected.active_color && actual.render_color == expected.render_color);
+  CHECK(actual.color_attributes.size() == expected.color_attributes.size());
+  for (size_t i = 0; i < std::min(actual.color_attributes.size(), expected.color_attributes.size()); i++) {
+    const ColorAttribute &a = actual.color_attributes[i], &b = expected.color_attributes[i];
+    CHECK(a.name == b.name && a.domain == b.domain && a.corners == b.corners);
+    CHECK(a.rgba.size() == b.rgba.size());
+    CHECK(std::equal(a.rgba.begin(), a.rgba.end(), b.rgba.begin(), b.rgba.end(),
+                     [](Vec4 x, Vec4 y) { return x.xyz() == y.xyz() && x.w == y.w; }));
+  }
+}
+
+void check_operation(const Mesh &source, const std::vector<uint8_t> &selected, float distance, size_t walls, size_t new_vertices) {
+  Mesh expected = source, actual = source;
+  std::vector<uint8_t> expected_selection = selected, actual_selection = selected;
+  const size_t extruded = reference(expected, expected_selection, distance);
+  CHECK(extruded > 1 && expected.face_count() == source.face_count() + walls);
+  CHECK(expected.vert_count() == new_vertices);
+  CHECK(meshops::extrude_individual(actual, actual_selection, distance) == extruded);
+  check_mesh(actual, expected);
+  CHECK(actual_selection == expected_selection);
+}
+
+}  // namespace r668
+
+static void tests_round668() {
+  test("round 668 Extrude Individual keeps ordered vertices, faces, UV walls and paint on flat and curved adjacent selections", [] {
+    for (bool curved : {false, true}) {
+      Mesh m = r668::grid(curved);
+      r668::paint_with_vertex_attributes(m);
+      const std::vector<uint8_t> selected{1, 1, 0, 0, 0, 1};
+      for (float amount : {0.375f, 0.0f, -0.25f}) r668::check_operation(m, selected, amount, 12, m.vert_count() + 12);
+    }
+  });
+
+  test("round 668 Extrude Individual matches ordered single faces at a three-face edge and when an unused vertex is removed", [] {
+    Mesh m = r668::grid(true);
+    const uint32_t branch = m.add_vert({1.0f, 1.0f, 0.5f});
+    m.add_face({1, 5, branch});  // The edge from vertices 1 to 5 also belongs to quads 0 and 1.
+    const std::vector<uint8_t> selected{1, 1, 0, 0, 0, 0, 1};
+    r668::paint_with_vertex_attributes(m);
+    // There are two quad fronts and a triangle front on the non-manifold mesh.
+    r668::check_operation(m, selected, 0.375f, 11, m.vert_count() + 11);
+
+    Mesh with_unused = r668::grid(true);
+    with_unused.add_vert({9.0f, 8.0f, 7.0f});
+    with_unused.add_face({1, 5, with_unused.add_vert({1.0f, 1.0f, 0.5f})});
+    r668::paint_with_vertex_attributes(with_unused);
+    // Region extrusion compacts after its first face, before the other fronts add vertices.
+    r668::check_operation(with_unused, selected, 0.375f, 11, with_unused.vert_count() - 1 + 11);
+  });
+
+  test("round 668 Extrude Individual keeps the face selection and painted mesh through Adjust Last and Undo", [] {
+    Editor ed;
+    r34_open(ed);
+    ed.record_buttons_for_test(true);
+    ed.command("keymap Unity");
+    ed.command("autosmooth off");
+    const MeshPtr source = std::make_shared<Mesh>(r668::grid(true));
+    r621::paint(*source);
+    /* Point-layer transfer in the editor can invalidate Adjust Last. The corner paint stays on the operation. */
+    source->color_attributes.pop_back();
+    source->active_color = source->render_color = 0;
+    GameObject *object = ed.scene().create("Individual extrude fixture");
+    const uint64_t id = object->id;
+    object->add<MeshFilter>()->mesh = source;
+    object->add<MeshRenderer>();
+    ed.commit_change("Add Individual extrusion fixture");
+    ed.step_frame_headless();
+    ed.command("select Individual extrude fixture");
+    ed.command("edit face");
+    ed.command("fsel 4 1 0");
+    const std::vector<uint8_t> selected{1, 1, 0, 0, 1, 0};
+    const auto check = [&](const Mesh &expected, const std::vector<uint8_t> &faces) {
+      const GameObject *current = ed.scene().find(id);
+      const MeshFilter *filter = current ? current->get<MeshFilter>() : nullptr;
+      CHECK(filter && filter->mesh && ed.in_edit_mode());
+      if (!filter || !filter->mesh) return;
+      r668::check_mesh(*filter->mesh, expected);
+      CHECK(ed.face_sel_for_test() == faces);
+      std::vector<uint8_t> verts(expected.vert_count(), 0);
+      for (size_t f = 0; f < expected.face_count(); f++)
+        if (faces[f])
+          for (uint32_t i = 0; i < expected.face_size(f); i++) verts[expected.face_verts(f)[i]] = 1;
+      CHECK(ed.vert_sel_for_test() == verts);
+    };
+    const auto check_extruded = [&](float distance) {
+      Mesh expected = *source;
+      std::vector<uint8_t> faces = selected;
+      CHECK(r668::reference(expected, faces, distance) == 3);
+      check(expected, faces);
+    };
+    check(*source, selected);
+    ed.command("editop extrude_individual");
+    CHECK(ed.last_op_name_for_test() == "extrude_individual");
+    const float first_distance = ed.last_op_amount_for_test();
+    CHECK(first_distance != 0.0f);
+    check_extruded(first_distance);
+    ed.step_frame_headless();
+    ed.command("undo");
+    check(*source, selected);
+
+    ed.command("editop extrude_individual");
+    ed.step_frame_headless();
+    const Recti view = ed.scene_view_rect();
+    ed.step_frame_headless({r34_mouse(R34ET::MouseMove, view.x + view.w / 2, view.y + view.h / 2)});
+    CHECK(ed.last_op_valid_for_test());
+    const auto press_f9 = [&] {
+      platform::Event key;
+      key.type = R34ET::KeyDown;
+      key.key = platform::KEY_F9;
+      ed.step_frame_headless({key});
+      key.type = R34ET::KeyUp;
+      ed.step_frame_headless({key});
+    };
+    Recti distance;
+    // A new operator can leave the panel expanded. F9 toggles it, so close it before testing reopen.
+    if (ed.button_rect_for_test("lastop:Distance", distance)) {
+      press_f9();
+      CHECK(!ed.button_rect_for_test("lastop:Distance", distance));
+    }
+    press_f9();
+    CHECK(ed.last_op_valid_for_test());
+    CHECK(ed.button_rect_for_test("lastop:Distance", distance));
+    ed.command("redo amount -0.25");
+    CHECK(ed.last_op_amount_for_test() == -0.25f);
+    check_extruded(-0.25f);
+  });
+}
+
 static void tests_round632() {
   test("round 632 recalculate normals: mixed components keep exact winding and corner attributes", [] {
     Mesh m;
@@ -13169,6 +13357,328 @@ static void tests_round632() {
   }
 }
 
+namespace {
+
+constexpr uint32_t ring_columns = 5;
+
+MeshPtr edge_ring_grid() {
+  auto mesh = std::make_shared<Mesh>();
+  for (uint32_t y = 0; y < 3; y++)
+    for (uint32_t x = 0; x < ring_columns; x++) mesh->add_vert({(float)x, (float)y, 0.0f});
+  for (uint32_t y = 0; y < 2; y++)
+    for (uint32_t x = 0; x + 1 < ring_columns; x++) {
+      const uint32_t a = y * ring_columns + x;
+      mesh->add_face({a, a + ring_columns, a + ring_columns + 1, a + 1});
+    }
+  return mesh;
+}
+
+void add_ring_crossing(Mesh &mesh) {
+  /* Two grid quads already meet along the crossing. Give it five more genuine sides. */
+  for (int page = 0; page < 5; page++) {
+    const float z = 0.2f * (float)(page + 1);
+    const uint32_t lower = mesh.add_vert({3.0f, 0.0f, z});
+    const uint32_t upper = mesh.add_vert({3.0f, 1.0f, z});
+    mesh.add_face({7, 2, lower, upper});
+  }
+}
+
+std::vector<uint64_t> edge_ring_keys(const Mesh &mesh, uint32_t a, uint32_t b) {
+  std::vector<uint64_t> keys;
+  for (const auto &edge : meshops::edge_ring_edges(mesh, a, b)) keys.push_back(Mesh::edge_key(edge.first, edge.second));
+  std::sort(keys.begin(), keys.end());
+  return keys;
+}
+
+}  // namespace
+
+static void tests_round667() {
+  test("round 667 Edge Ring reaches both ends of an open quad row and keeps a loose edge alone", [] {
+    const MeshPtr mesh = edge_ring_grid();
+    const uint32_t a = mesh->add_vert({-2.0f, 0.0f, 0.0f});
+    const uint32_t b = mesh->add_vert({-1.0f, 0.0f, 0.0f});
+    mesh->loose_edges.push_back(Mesh::edge_key(a, b));
+    mesh->touch();
+
+    std::vector<uint64_t> row;
+    for (uint32_t x = 0; x < ring_columns; x++) row.push_back(Mesh::edge_key(x, ring_columns + x));
+    CHECK(edge_ring_keys(*mesh, 0, 5) == row);
+    CHECK(edge_ring_keys(*mesh, 6, 1) == row);
+    CHECK((edge_ring_keys(*mesh, a, b) == std::vector<uint64_t>{Mesh::edge_key(a, b)}));
+
+    const MeshPtr cube = primitives::cube();
+    std::vector<uint64_t> uprights;
+    for (const auto &edge : cube->edge_cache()) {
+      const Vec3 p = cube->positions[edge.first], q = cube->positions[edge.second];
+      if (p.x == q.x && p.z == q.z && p.y != q.y) uprights.push_back(Mesh::edge_key(edge.first, edge.second));
+    }
+    std::sort(uprights.begin(), uprights.end());
+    CHECK(uprights.size() == 4);
+    if (uprights.size() == 4) {
+      const uint64_t seed = uprights.front();
+      CHECK(edge_ring_keys(*cube, (uint32_t)(seed >> 32), (uint32_t)seed) == uprights);
+    }
+  });
+
+  test("round 667 Select Edge Ring includes a seven-face crossing and stops there", [] {
+    const MeshPtr mesh = edge_ring_grid();
+    add_ring_crossing(*mesh);
+    mesh->touch();
+    const std::vector<uint64_t> left{Mesh::edge_key(0, 5), Mesh::edge_key(1, 6), Mesh::edge_key(2, 7)};
+    CHECK(edge_ring_keys(*mesh, 1, 6) == left);
+    CHECK(edge_ring_keys(*mesh, 6, 1) == left);
+    CHECK((edge_ring_keys(*mesh, 2, 7) == std::vector<uint64_t>{Mesh::edge_key(2, 7)}));
+
+    Editor ed;
+    r34_open(ed);
+    GameObject *object = ed.scene().create("Edge Ring fixture");
+    object->add<MeshFilter>()->mesh = mesh;
+    object->add<MeshRenderer>();
+    ed.commit_change("Add Edge Ring fixture");
+    ed.command("select Edge Ring fixture");
+    ed.command("edit edge");
+    CHECK(ed.in_edit_mode());
+
+    ed.command("esel 1 6");
+    CHECK(ed.edge_sel_count_for_test() == 1);
+    ed.command("editop select_ring");
+    CHECK(ed.edge_sel_count_for_test() == left.size());
+    for (size_t v = 0; v < mesh->vert_count(); v++)
+      CHECK(ed.edit_vert_selected(v) == (v < 3 || (v >= 5 && v < 8)));
+
+    ed.command("esel 2 7");
+    ed.command("editop select_ring");
+    CHECK(ed.edge_sel_count_for_test() == 1);
+    for (size_t v = 0; v < mesh->vert_count(); v++) CHECK(ed.edit_vert_selected(v) == (v == 2 || v == 7));
+  });
+
+  test("round 667 Edge Ring incidence counts faces once after the stored list fills", [] {
+    const MeshPtr mesh = edge_ring_grid();
+    add_ring_crossing(*mesh);
+    const uint32_t repeated = (uint32_t)mesh->face_count();
+    mesh->add_face({2, 7, 2, 7});
+    const uint32_t a = mesh->add_vert({2.0f, 0.5f, -1.0f});
+    const uint32_t b = mesh->add_vert({2.0f, 0.5f, 2.0f});
+    mesh->add_face({2, a, 7, b});  // Both endpoints occur, but only as a diagonal.
+    mesh->touch();
+    CHECK(repeated == 13);
+
+    Mesh::VertexFaces owned;
+    meshops::build_vertex_faces(*mesh, owned);
+    const Mesh::VertexFaces &cached = mesh->vertex_faces();
+    CHECK(owned.offsets == cached.offsets && owned.faces == cached.faces);
+    CHECK(owned.faces.data() != cached.faces.data());
+    CHECK(std::count(owned.faces.begin(), owned.faces.end(), repeated) == 4);  // Once per corner in the vertex table.
+
+    const std::vector<uint32_t> stored{1, 2, 8, 9, 10, 11};
+    for (const auto source : {meshops::EdgeFaces::Table::Snapshot, meshops::EdgeFaces::Table::MainThreadCache}) {
+      const meshops::EdgeFaces edges(*mesh, source);
+      const meshops::FaceList forward = edges.at(2, 7), reverse = edges.at(7, 2);
+      CHECK(forward.size() == 8 && reverse.size() == 8);
+      CHECK(std::vector<uint32_t>(forward.begin(), forward.end()) == stored);
+      CHECK(std::vector<uint32_t>(reverse.begin(), reverse.end()) == stored);
+    }
+    const size_t before = owned.faces.size();
+    mesh->add_face({2, 7, a});
+    mesh->touch();
+    CHECK(owned.faces.size() == before);
+    CHECK(mesh->vertex_faces().faces.size() == before + 3);
+    const meshops::EdgeFaces refreshed(*mesh, meshops::EdgeFaces::Table::MainThreadCache);
+    CHECK(refreshed.at(2, 7).size() == 9);
+  });
+}
+
+static void tests_round669() {
+  test("round 669 overlap defers heavy edits until quiet, displays the latest exact pairs and keeps explicit checks immediate", [] {
+    Editor ed;
+    r34_open(ed);
+    ed.command("overlaps show on");
+    ed.command("autosmooth off");
+    ed.overlap_background_from_for_test(1);
+    ed.overlap_cpu_budget_for_test(2);
+
+    auto add_quad = [](Mesh &m, float x, float height = 0.0f) {
+      const uint32_t a = m.add_vert({x, height, 0}), b = m.add_vert({x + 1, height, 0});
+      const uint32_t c = m.add_vert({x + 1, height, 1}), d = m.add_vert({x, height, 1});
+      m.add_face({a, d, c, b});
+    };
+    auto add_cap_references = [&](Mesh &m) {
+      // Extrude compacts unreferenced vertices. Surface quads survive and meet the new cap at the default distance.
+      for (float x : {0.0f, 4.0f, 8.0f}) add_quad(m, x, 0.5f);
+    };
+    auto first = std::make_shared<Mesh>();
+    for (float x : {0.0f, 0.0f, 4.0f, 8.0f}) add_quad(*first, x);
+    add_cap_references(*first);
+    auto second = std::make_shared<Mesh>();
+    for (float x : {0.0f, 4.0f, 4.0f}) add_quad(*second, x);
+    auto add_object = [&](const char *name, const MeshPtr &mesh) {
+      GameObject *g = ed.scene().create(name);
+      g->add<MeshFilter>()->mesh = mesh;
+      g->add<MeshRenderer>();
+    };
+    add_object("Overlap edits", first);
+    add_object("Overlap other", second);
+    ed.commit_change("Add overlap fixtures");
+
+    auto frame = [&](double now) {
+      ed.set_clock_for_test(now);
+      ed.step_frame_headless();
+    };
+    auto workers = [&] { return ed.frame_profile_totals().overlap_background; };
+    auto mesh = [&](const char *name) -> const Mesh & {
+      return *ed.scene().find_by_name(name)->get<MeshFilter>()->mesh;
+    };
+    auto empty = [&] { return ed.overlap_verts_for_test().empty() && ed.overlap_edges_for_test().empty(); };
+    auto exact = [&](const Mesh &m) {
+      return ed.overlap_verts_for_test() == meshops::overlapping_vertices_reference(m) &&
+             ed.overlap_edges_for_test() == meshops::overlapping_edges_reference(m);
+    };
+    auto extrude = [&](size_t face, double now, const char *object = "Overlap edits") {
+      ed.command("fsel " + std::to_string(face));
+      const auto &selection = ed.face_sel_for_test();
+      CHECK(face < selection.size() && selection[face] && std::count(selection.begin(), selection.end(), 1) == 1);
+      const size_t verts = mesh(object).vert_count(), faces = mesh(object).face_count();
+      ed.command("editop extrude_individual");
+      frame(now);
+      CHECK(mesh(object).vert_count() == verts + 4 && mesh(object).face_count() == faces + 4);
+    };
+    auto finish_worker = [&](double now, const Mesh &m) {
+      const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+      while (ed.overlap_pending_for_test() && std::chrono::steady_clock::now() < limit) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        frame(now);
+        CHECK(empty() || exact(m));
+      }
+      CHECK(!ed.overlap_pending_for_test() && !empty() && exact(m));
+    };
+
+    ed.command("select Overlap edits");
+    ed.command("edit face");
+    const auto before_entry = workers();
+    frame(1.0);
+    const auto entered = workers();
+    CHECK(entered == before_entry + 1);  // Fresh Edit Mode starts the worker without a quiet interval.
+    finish_worker(1.0, mesh("Overlap edits"));
+
+    extrude(0, 2.000);
+    CHECK(workers() == entered && ed.overlap_pending_for_test() && empty());
+    const auto first_edit = meshops::overlapping_vertices_reference(mesh("Overlap edits"));
+    extrude(2, 2.030);
+    CHECK(workers() == entered && ed.overlap_pending_for_test() && empty());
+    const auto last_edit = meshops::overlapping_vertices_reference(mesh("Overlap edits"));
+    CHECK(!last_edit.empty() && first_edit != last_edit);
+    frame(2.050);  // Past the first edit's deadline, still before the replacement's deadline.
+    CHECK(workers() == entered && ed.overlap_pending_for_test() && empty());
+    frame(2.081);
+    CHECK(workers() == entered + 1);
+    finish_worker(2.081, mesh("Overlap edits"));
+
+    ed.command("undo");
+    frame(2.090);
+    ed.command("overlaps");
+    CHECK(ed.overlap_verts_for_test() == first_edit && exact(mesh("Overlap edits")));
+    ed.command("redo");
+    frame(2.100);
+    CHECK(ed.overlap_verts_for_test() == last_edit && exact(mesh("Overlap edits")));
+
+    const auto before_manual = workers();
+    extrude(3, 3.000);
+    CHECK(workers() == before_manual && ed.overlap_pending_for_test() && empty());
+    ed.command("overlaps");  // No clock advance or worker completion is needed for an explicit check.
+    CHECK(!ed.overlap_pending_for_test() && !empty() && exact(mesh("Overlap edits")));
+    extrude(0, 3.100);
+    ed.command("edit vertex");  // Select is tested from Vertex Mode, after queuing work with a face edit.
+    CHECK(workers() == before_manual && ed.overlap_pending_for_test() && empty());
+    ed.command("overlaps select");
+    const Mesh &selected = mesh("Overlap edits");
+    CHECK(!ed.overlap_pending_for_test() && !empty() && exact(selected));
+    std::vector<uint8_t> expected_selection(selected.vert_count(), 0);
+    for (const auto &pair : meshops::overlapping_vertices_reference(selected))
+      expected_selection[pair.first] = expected_selection[pair.second] = 1;
+    for (const auto &pair : meshops::overlapping_edges_reference(selected)) {
+      const uint64_t edge = Editor::overlap_shorter(selected, pair);
+      expected_selection[(uint32_t)(edge >> 32)] = expected_selection[(uint32_t)edge] = 1;
+    }
+    CHECK(ed.vert_sel_for_test() == expected_selection);
+
+    ed.command("edit face");
+    extrude(2, 4.000);
+    CHECK(workers() == before_manual && ed.overlap_pending_for_test() && empty());
+    ed.command("edit off");
+    ed.command("select Overlap other");
+    ed.command("edit face");
+    frame(4.010);
+    CHECK(workers() == before_manual + 1 && (empty() || exact(mesh("Overlap other"))));
+    finish_worker(4.010, mesh("Overlap other"));
+    frame(4.060);  // The request for the abandoned object must not start when its old deadline arrives.
+    CHECK(workers() == before_manual + 1 && exact(mesh("Overlap other")));
+
+    extrude(0, 5.000, "Overlap other");
+    CHECK(workers() == before_manual + 1 && ed.overlap_pending_for_test() && empty());
+    const size_t before_merge = mesh("Overlap other").vert_count();
+    CHECK(!meshops::overlapping_vertices_reference(mesh("Overlap other")).empty());
+    ed.command("overlaps merge");
+    CHECK(!ed.overlap_pending_for_test() && workers() == before_manual + 1);
+    CHECK(mesh("Overlap other").vert_count() < before_merge);
+    CHECK(meshops::overlapping_vertices_reference(mesh("Overlap other")).empty());
+
+    auto active = std::make_shared<Mesh>();
+    for (float x : {-4.0f, 0.0f, 0.0f, 4.0f, 8.0f}) add_quad(*active, x);
+    add_cap_references(*active);
+    const char *active_name = "Overlap active worker";
+    ed.command("edit off");
+    add_object(active_name, active);
+    ed.commit_change("Add active worker fixture");
+    ed.command("select Overlap active worker");
+    ed.command("edit face");
+    frame(6.000);
+    finish_worker(6.000, mesh(active_name));
+    const auto before_active = workers();
+
+    struct WorkerGate {
+      std::promise<void> signal;
+      bool released = false;
+      void release() {
+        if (!released) signal.set_value();
+        released = true;
+      }
+      ~WorkerGate() { release(); }
+    } gate;
+    ed.overlap_worker_gate_for_test(gate.signal.get_future().share());
+    extrude(1, 7.000, active_name);
+    frame(7.060);
+    CHECK(workers() == before_active + 1 && ed.overlap_pending_for_test() && empty());
+    const auto verts_a = meshops::overlapping_vertices_reference(mesh(active_name));
+    const uint64_t topology_a = mesh(active_name).topology_serial();
+    extrude(3, 7.080, active_name);
+    const auto verts_b = meshops::overlapping_vertices_reference(mesh(active_name));
+    CHECK(topology_a != mesh(active_name).topology_serial() && !verts_a.empty() && !verts_b.empty() && verts_a != verts_b);
+    CHECK(workers() == before_active + 1 && ed.overlap_pending_for_test() && empty());
+    ed.command("layout Default");
+    ed.command("window Game");
+    frame(7.140);  // B is due but A is still gated. Neither the Scene nor the overlap panel is drawn.
+    CHECK(!ed.scene_drawn_for_test() && !ed.overlap_panel_drawn_for_test());
+    CHECK(workers() == before_active + 1 && ed.overlap_pending_for_test() && empty());
+    ed.overlap_worker_gate_for_test({});
+    gate.release();
+    finish_worker(7.140, mesh(active_name));
+    CHECK(workers() == before_active + 2 && ed.overlap_verts_for_test() == verts_b);
+    CHECK(!ed.scene_drawn_for_test() && !ed.overlap_panel_drawn_for_test());
+
+    ed.command("window Modeling Tools");
+    ed.command("overlaps show off");
+    frame(8.000);
+    CHECK(!ed.scene_drawn_for_test() && ed.overlap_panel_drawn_for_test());
+    extrude(4, 8.010, active_name);
+    CHECK(ed.overlap_pending_for_test() && empty() && workers() == before_active + 2);
+    ed.command("window Inspector");  // Hide the panel while Show is off; neither consumer needs the request.
+    frame(8.020);
+    CHECK(!ed.scene_drawn_for_test() && !ed.overlap_panel_drawn_for_test() && !ed.overlap_pending_for_test());
+    frame(8.070);
+    CHECK(workers() == before_active + 2 && !ed.overlap_pending_for_test() && empty());
+  });
+}
+
 void run_modeling_tests() {
   first_tests();
   edge_tool_tests();
@@ -13226,6 +13736,9 @@ void run_modeling_tests() {
   tests_round535();
   run_vertex_paint_tests();
   tests_round549();
+  tests_round668();
   tests_round621();
   tests_round632();
+  tests_round667();
+  tests_round669();
 }
