@@ -6,6 +6,9 @@
 #include "pose_counts.h"
 
 #include <cmath>
+#include <optional>
+#include <string_view>
+#include <unordered_map>
 
 namespace bl {
 
@@ -34,6 +37,47 @@ float MeshRenderer::view_weight(const std::string &name) const {
   return 0.0f;
 }
 
+namespace {
+
+// A long Unity weight list otherwise gets searched once for every blend shape.
+class ShapeWeightLookup {
+ public:
+  ShapeWeightLookup(const MeshRenderer &renderer, size_t keys, bool view)
+      : renderer_(renderer), view_(view) {
+    index(shape_, renderer.shape_weights, keys);
+    if (view_) index(camera_, renderer.view_weights, keys);
+  }
+
+  float weight(const std::string &name) const {
+    const float base = shape_ ? find(*shape_, name) : renderer_.shape_weight(name);
+    const float angle = view_ ? (camera_ ? find(*camera_, name) : renderer_.view_weight(name)) : 0.0f;
+    return base + angle;
+  }
+
+ private:
+  using Index = std::unordered_map<std::string_view, float>;
+
+  static void index(std::optional<Index> &lookup, const std::vector<std::pair<std::string, float>> &weights,
+                    size_t keys) {
+    if (weights.size() < 12 || keys < 16 || keys < 512 / weights.size()) return;
+    Index &map = lookup.emplace();
+    map.reserve(weights.size());
+    for (const auto &entry : weights) map.emplace(entry.first, entry.second);  // first match wins
+  }
+
+  static float find(const Index &map, const std::string &name) {
+    const auto it = map.find(name);
+    return it == map.end() ? 0.0f : it->second;
+  }
+
+  const MeshRenderer &renderer_;
+  bool view_;
+  // Construct only the indexes used: even an empty map can allocate on MSVC.
+  std::optional<Index> shape_, camera_;
+};
+
+}  // namespace
+
 uint64_t shape_key_hash(const Mesh &m, const MeshRenderer *mr, bool view) {
   if (!mr || m.shape_keys.empty()) return 0;
   BL_ZONE("shape key hash");
@@ -42,8 +86,9 @@ uint64_t shape_key_hash(const Mesh &m, const MeshRenderer *mr, bool view) {
   bool any = !m.edit_shape.empty();  // (round 406: an open shape shapes the mesh even at weight 0 - the basis shows)
   for (unsigned char c : m.edit_shape) h = (h ^ c) * kFnvPrime;
   if (m.edit_show_full) h = (h ^ 0x51u) * kFnvPrime;
+  const ShapeWeightLookup weights(*mr, m.shape_keys.size(), view);
   for (const ShapeKey &k : m.shape_keys) {
-    const float w = mr->shape_weight(k.name) + (view ? mr->view_weight(k.name) : 0.0f);
+    const float w = weights.weight(k.name);
     if (w == 0.0f || k.delta.size() != m.positions.size()) continue;
     uint32_t bits;
     std::memcpy(&bits, &w, 4);
@@ -83,9 +128,10 @@ void apply_shape_keys(const Mesh &m, const MeshRenderer *mr, std::vector<Vec3> &
     timer.count = true;
   }
   if (!mr) return;
+  const ShapeWeightLookup weights(*mr, m.shape_keys.size(), view);
   for (const ShapeKey &k : m.shape_keys) {
     if (k.name == m.edit_shape) continue;  // (the open key: applied above from the positions)
-    const float w = mr->shape_weight(k.name) + (view ? mr->view_weight(k.name) : 0.0f);
+    const float w = weights.weight(k.name);
     if (w == 0.0f || k.delta.size() != positions.size()) continue;
     for (size_t i = 0; i < positions.size(); i++) positions[i] = positions[i] + k.delta[i] * w;
     timer.count = true;
