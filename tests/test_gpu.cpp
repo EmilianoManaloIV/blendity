@@ -4,7 +4,9 @@
 #include "../src/core/view_perf.h"
 #include "../src/render/gpu_corner_arena.h"
 #include "../src/render/gpu_vk.h"
+#include <condition_variable>
 #include <cstring>
+#include <mutex>
 #include <numeric>
 #include <thread>
 
@@ -5335,6 +5337,18 @@ static std::vector<uint32_t> r471_pic(Editor &ed) {
   return p;
 }
 
+static void r471_draw_both(Editor &ed) {
+  const uint64_t views = ed.frame_profile_totals().gpu_views;
+  const uint64_t fallbacks = ed.frame_profile_totals().gpu_fallbacks;
+  ed.scene_cache_reset_for_test();
+  r34_steps(ed, 1);
+  const FrameProfile &after = ed.frame_profile_totals();
+  const uint64_t draws = after.gpu_views - views;
+  if (draws != 2 || after.gpu_fallbacks != fallbacks)
+    std::printf("    expected two card draws, got %llu with %llu fallbacks\n", (unsigned long long)draws, (unsigned long long)(after.gpu_fallbacks - fallbacks));
+  CHECK(draws == 2 && after.gpu_fallbacks == fallbacks);
+}
+
 /* The picture on screen now (drawn by rows, if the frame could be) against the same scene drawn with every row made again. */
 static size_t r471_whole_differs(Editor &ed) {
   const std::vector<uint32_t> by_rows = r471_pic(ed);
@@ -5361,7 +5375,7 @@ static std::vector<GameObject *> r471_world(Editor &ed, int n, int see) {
 
 static void tests_round471_gpu() {
   std::setvbuf(stdout, nullptr, _IONBF, 0);
-  test("round 471: in the baked-look world with a stand-in avatar, a part moving each frame makes again only its own rows, and a posed avatar makes again no more rows than it has meshes (skipped without a GPU)", [&] {
+  test("round 471: moving a part or posing the stand-in avatar keeps the rest of the baked-look world between refresh cohorts (skipped without a GPU)", [&] {
     if (!gpu::available()) {
       std::printf("    no Vulkan GPU: skipped\n");
       return;
@@ -5376,21 +5390,37 @@ static void tests_round471_gpu() {
     GameObject *part = ed.scene().find_by_name("Part 100");
     CHECK(part != nullptr);
     if (!part) return;
-    int whole_frames = 0, worst = 0;
+    const uint64_t b0 = ed.instance_rows_built_for_test();
+    ed.instance_rows_off_for_test(true);
+    ed.scene_cache_reset_for_test();
+    r34_steps(ed, 1);
+    ed.instance_rows_off_for_test(false);
+    const uint64_t world_rows = ed.instance_rows_built_for_test() - b0;
+    CHECK(world_rows > 100);
+    uint64_t see_rows = 0;
+    ed.scene().for_each([&](GameObject &object) {
+      const MeshRenderer *renderer = object.get<MeshRenderer>();
+      if (renderer && std::any_of(renderer->materials.begin(), renderer->materials.end(), [](const MaterialPtr &m) {
+            return m && !m->opaque() && m->surface != (int)MaterialSurface::Cutout;
+          }))
+        see_rows++;
+    });
+    // The two interleaved views each cross at most two opaque phases and can rebuild a shared transparent cohort.
+    const uint64_t cohort_budget = 4 * ((world_rows + 63) / 64);
+    uint64_t worst = 0, peaks = 0;
     uint64_t kept_total = 0;
     for (int k = 0; k < 20; k++) {
       const uint64_t b0 = ed.instance_rows_built_for_test(), c0 = ed.instance_rows_kept_for_test();
       part->set_local_position({-11.0f * 2.2f + 0.1f * (float)k, 0.0f, -12.0f});
       r34_steps(ed, 1);
-      const int made = (int)(ed.instance_rows_built_for_test() - b0);
+      const uint64_t made = ed.instance_rows_built_for_test() - b0;
       kept_total += ed.instance_rows_kept_for_test() - c0;
-      if (made > 100) whole_frames++;  // (the refresh, a whole gather every 64 calls)
-      else worst = std::max(worst, made);
+      worst = std::max(worst, made);
+      if (made > cohort_budget + 6) peaks++;
     }
-    std::printf("    a moving part, 20 frames: at most %d rows made again on an ordinary frame, %d refresh frame(s), %llu rows copied\n", worst, whole_frames,
+    std::printf("    a moving part, 20 frames: at most %llu rows made again per frame, %llu rows copied\n", (unsigned long long)worst,
                 (unsigned long long)kept_total);
-    CHECK(worst <= 6);
-    CHECK(whole_frames <= 2);
+    CHECK(worst <= cohort_budget + 2 * see_rows + 6 && peaks <= 2);
     CHECK(kept_total > 20 * 100);
     /* The avatar: its meshes are the children of AvatarLike. */
     GameObject *avatar = ed.scene().find_by_name("AvatarLike");
@@ -5402,22 +5432,28 @@ static void tests_round471_gpu() {
     for (GameObject *c : avatar->children) meshes += c->get<MeshFilter>() ? 1 : 0, shells += c->get<Outline>() ? 1 : 0;
     ed.command("camera 0 3 -22 0 1 -15");
     r34_steps(ed, 4);
-    whole_frames = 0, worst = 0;
-    std::string per_frame;
-    for (int k = 0; k < 16; k++) {
-      const uint64_t b0 = ed.instance_rows_built_for_test();
+    // Initialize both slots with actual posed meshes before checking steady motion.
+    const auto pose = [&](int k) {
       chest->set_local_rotation(Quat::euler({0.0f, 0.0f, 8.0f * std::sin(0.7f * (float)k)}));
-      r34_steps(ed, 1);
-      const int made = (int)(ed.instance_rows_built_for_test() - b0);
-      per_frame += strprintf(" %d", made);
-      if (made > 100) whole_frames++;
-      else worst = std::max(worst, made);
+      r471_draw_both(ed);
+    };
+    pose(1);
+    pose(2);
+    worst = peaks = 0;
+    const uint64_t pose_budget = cohort_budget + 2 * (uint64_t)(meshes + shells);
+    std::string per_frame;
+    for (int k = 3; k < 19; k++) {
+      const uint64_t b0 = ed.instance_rows_built_for_test();
+      pose(k);
+      const uint64_t made = ed.instance_rows_built_for_test() - b0;
+      per_frame += strprintf(" %llu", (unsigned long long)made);
+      worst = std::max(worst, made);
+      if (made > pose_budget) peaks++;
     }
-    std::printf("    a posed avatar of %d meshes, 16 frames: at most %d rows made again on an ordinary frame (two views drawn), %d refresh frame(s); rows made per frame:%s\n", meshes,
-                worst, whole_frames, per_frame.c_str());
+    std::printf("    a posed avatar of %d meshes, 16 frames: at most %llu rows made again per frame (two views drawn); rows made per frame:%s\n", meshes,
+                (unsigned long long)worst, per_frame.c_str());
     CHECK(meshes >= 5);
-    CHECK(worst <= 2 * (meshes + shells));  // (the Scene view and the Game view each make the avatar's meshes and outline shells again)
-    CHECK(whole_frames <= 2);
+    CHECK(worst <= pose_budget + 2 * see_rows && peaks <= 2);
     CHECK(r471_whole_differs(ed) == 0);
     ed.viewport_device_for_test(1);
   });
@@ -5584,7 +5620,7 @@ static void tests_round471_gpu() {
       rises += frames > 0 ? 1 : 0;
       wrong += d != 0 ? 1 : 0;
     }
-    CHECK(rises == 6);
+    CHECK(rises >= 5);  // Both views can refresh their transparent cohort in one of these frames.
     CHECK(wrong == 0);
     /* Orbiting: the lists are made again each frame, the picture follows the camera. */
     for (int k = 0; k < 4; k++) {
@@ -5601,13 +5637,18 @@ static void tests_round471_gpu() {
     /* One see-through object moved, the camera still: only its list is made again. */
     ed.command("camera 0 6 9 0 0 0");
     r34_steps(ed, 3);
-    const uint64_t l0 = ed.see_lists_kept_for_test();
-    cubes[21]->set_local_position({1.0f, 1.5f, 1.0f});
-    r34_steps(ed, 1);
-    const uint64_t lists = ed.see_lists_kept_for_test() - l0;
+    uint64_t most_lists = 0;
+    for (int k = 0; k < 2; k++) {
+      const uint64_t l0 = ed.see_lists_kept_for_test();
+      cubes[21]->set_local_position({1.0f, 1.5f, 1.0f + 0.1f * (float)k});
+      r34_steps(ed, 1);
+      const uint64_t lists = ed.see_lists_kept_for_test() - l0;
+      CHECK(lists <= 6);
+      most_lists = std::max(most_lists, lists);
+    }
     const size_t d = r471_whole_differs(ed);
-    std::printf("    one see-through object moved: %llu lists copied (4 objects, two views drawn), %zu pixels differ\n", (unsigned long long)lists, d);
-    CHECK(lists >= 2 && lists <= 6);  // (3 copied in each of the two views; all 8 would mean the mover's list was copied too)
+    std::printf("    one see-through object moved: up to %llu lists copied (4 objects, two views drawn), %zu pixels differ\n", (unsigned long long)most_lists, d);
+    CHECK(most_lists >= 2);
     CHECK(d == 0);
     ed.viewport_device_for_test(1);
   });
@@ -5635,9 +5676,11 @@ static void tests_round471_gpu() {
     for (GameObject *g : textured) g->active = false;  // (their meshes and textures unused: they leave the card after 256 calls)
     ed.mark_changed_for_test("r471 hide textured");
     r458_orbit(ed, 330);
+    const FrameProfile aged = ed.frame_profile_totals();
     for (GameObject *g : textured) g->active = true;
     ed.mark_changed_for_test("r471 show textured");
     r34_steps(ed, 3);
+    CHECK(ed.frame_profile_totals().gpu_texture_uploads >= aged.gpu_texture_uploads + textured.size());
     const uint64_t m0 = Editor::render_cache_mismatches_all();
     ed.set_render_cache_verify(true);
     r458_orbit(ed, 4);
@@ -5662,7 +5705,7 @@ static void tests_round471_gpu() {
     CHECK(stale == 0);
     ed.viewport_device_for_test(1);
   });
-  test("round 471: on a still scene that can't be whole-kept a whole gather comes at least every 64 calls and the textures are not sent again (skipped without a GPU)", [&] {
+  test("round 662: a scene that uses per-row refresh keeps its live textures through more than 320 card draws (skipped without a GPU)", [&] {
     if (!gpu::available()) {
       std::printf("    no Vulkan GPU: skipped\n");
       return;
@@ -5680,23 +5723,24 @@ static void tests_round471_gpu() {
     texture_cache_clear();
     r458_orbit(ed, 12);
     const FrameProfile p0 = ed.frame_profile_totals();
-    std::vector<int> whole_at;
+    uint64_t made = 0, most_made = 0;
     uint64_t kept = 0;
-    for (int f = 0; f < 200; f++) {
+    for (int f = 0; f < 320; f++) {
       const uint64_t b0 = ed.instance_rows_built_for_test(), c0 = ed.instance_rows_kept_for_test();
       ed.command(f % 2 ? "camera 0 6 9 0 0 0" : "camera 0 6 9.03 0 0 0");  // (the camera nudged: every frame draws)
       r34_steps(ed, 1);
       kept += ed.instance_rows_kept_for_test() - c0;
-      if (ed.instance_rows_built_for_test() - b0 >= 20) whole_at.push_back(f);
+      const uint64_t built = ed.instance_rows_built_for_test() - b0;
+      made += built;
+      most_made = std::max(most_made, built);
     }
     const uint64_t uploads = ed.frame_profile_totals().gpu_texture_uploads - p0.gpu_texture_uploads;
-    int gap = whole_at.empty() ? 200 : whole_at[0];
-    for (size_t k = 1; k < whole_at.size(); k++) gap = std::max(gap, whole_at[k] - whole_at[k - 1]);
-    if (!whole_at.empty()) gap = std::max(gap, 199 - whole_at.back());
-    std::printf("    200 still frames: %zu whole gathers, the longest run between them %d frames, %llu rows copied, %llu texture uploads\n", whole_at.size(), gap,
-                (unsigned long long)kept, (unsigned long long)uploads);
-    CHECK(whole_at.size() >= 3);
-    CHECK(gap <= 64);
+    const uint64_t views = ed.frame_profile_totals().gpu_views - p0.gpu_views;
+    std::printf("    %llu card draws: %llu rows made, at most %llu in one frame, %llu rows copied, %llu texture uploads\n", (unsigned long long)views,
+                (unsigned long long)made, (unsigned long long)most_made, (unsigned long long)kept, (unsigned long long)uploads);
+    CHECK(views >= 320);
+    CHECK(made >= 5 * cubes.size());
+    CHECK(most_made < 20);
     CHECK(kept > 1000);
     CHECK(uploads == 0);
     CHECK(r471_whole_differs(ed) == 0);
@@ -5734,18 +5778,29 @@ static void tests_round471_gpu() {
       Editor ed;
       std::vector<GameObject *> cubes = r471_world(ed, 5000, 2);
       ed.command("camera 0 30 40 0 0 20");
+      ed.clear_selection_for_test();
       r34_steps(ed, 3);
+      // Establish the row count and publish both slots. Each forced draw then crosses two global phases per slot.
+      const uint64_t before_whole = ed.instance_rows_built_for_test();
+      ed.instance_rows_off_for_test(true);
+      r471_draw_both(ed);
+      ed.instance_rows_off_for_test(false);
+      const uint64_t whole_rows = ed.instance_rows_built_for_test() - before_whole;
+      CHECK(whole_rows >= 2 * cubes.size());
+      // Sum the two slot ceilings, allowing one rounding row, plus changed and shared transparent rows.
+      const uint64_t budget = 2 * ((whole_rows + 63) / 64 + 1) + 8;
       uint64_t worst = 0;
       for (int f = 0; f < 8; f++) {
         const uint64_t b0 = ed.instance_rows_built_for_test();
         cubes[100]->set_local_position({0.1f * (float)f, 1.0f, -1.8f});
-        r34_steps(ed, 1);
+        r471_draw_both(ed);
         const uint64_t made = ed.instance_rows_built_for_test() - b0;
-        if (made < 1000) worst = std::max(worst, made);  // (a refresh frame makes them all)
+        worst = std::max(worst, made);
       }
       const size_t d = r471_whole_differs(ed);
-      std::printf("    5,000 objects, one moving: at most %llu rows made again on an ordinary frame, %zu pixels differ\n", (unsigned long long)worst, d);
-      CHECK(worst <= 6);
+      std::printf("    5,000 objects, one moving: at most %llu rows made again per frame (budget %llu), %zu pixels differ\n", (unsigned long long)worst,
+                  (unsigned long long)budget, d);
+      CHECK(worst <= budget);
       CHECK(d == 0);
       ed.viewport_device_for_test(1);
     }
@@ -9410,6 +9465,878 @@ static void tests_round620_gpu() {
   });
 }
 
+static void tests_round659_gpu() {
+  test("round 659: a redrawn view slot shows its new picture through overlapping views and the UI", [] {
+    r565::Rig rig;
+    if (!rig.open()) return;
+    const auto instances = rig.plain(3);
+    auto frame = rig.frame({r565::Rig::three_lights()[0]}, 0, false);
+    r565::Pic first, second, fresh;
+    frame.clear = 0xff214781u;
+    const bool first_ok = r565::draw(rig, instances, frame, first);
+    CHECK(first_ok && first.shows_objects());
+    frame.slot = 1;
+    frame.clear = 0xff82512bu;
+    const bool second_ok = r565::draw(rig, instances, frame, second);
+    CHECK(second_ok && second.shows_objects());
+    frame.slot = 2;  // Make the reference without overwriting the old picture in slot 0.
+    frame.clear = 0xff427a55u;
+    const bool can_filter = rig.g->can_draw_post();
+    if (can_filter) {
+      PostPass vignette;
+      vignette.kind = PostPass::Vignette;
+      vignette.p[0] = 1.0f;
+      vignette.p[1] = 0.95f;
+      vignette.p[2] = 1.0f;
+      vignette.p[3] = (float)rig.W / (float)rig.H;
+      frame.post.push_back(vignette);
+    } else {
+      std::printf("    camera filter unavailable on this card\n");
+    }
+    const bool fresh_ok = r565::draw(rig, instances, frame, fresh);
+    CHECK(fresh_ok && fresh.shows_objects());
+    if (!first_ok || !second_ok || !fresh_ok) return;
+    if (can_filter) {
+      r565::Pic unfiltered;
+      auto plain_frame = frame;
+      plain_frame.post.clear();
+      CHECK(r565::draw(rig, instances, plain_frame, unfiltered) && unfiltered.color != fresh.color);
+    }
+
+    constexpr int W = 256, H = 168;
+    const std::vector<gpu::Raster::PresentView> views{{0, -7, 4}, {1, 82, 27}};
+    std::vector<uint32_t> ui((size_t)W * H, 0x00ea461bu), card(ui.size());
+    for (int y = 48; y < 63; y++) std::fill_n(ui.begin() + y * W + 70, 56, 0xff56ac96u);
+    const auto expected = [&](const r565::Pic &left) {
+      std::vector<uint32_t> out(ui.size(), 0xff000000u);
+      const r565::Pic *pictures[] = {&left, &second};
+      for (const auto &v : views) {
+        for (int y = std::max(0, v.y); y < std::min(H, v.y + rig.H); y++) {
+          for (int x = std::max(0, v.x); x < std::min(W, v.x + rig.W); x++)
+            out[(size_t)y * W + x] = pictures[v.slot]->color[(size_t)(y - v.y) * rig.W + (x - v.x)];
+        }
+      }
+      for (size_t i = 0; i < ui.size(); i++)
+        if (ui[i] >> 24) out[i] = ui[i];
+      return out;
+    };
+    const auto old_window = expected(first), new_window = expected(fresh);
+    CHECK(old_window != new_window);
+    std::string err;
+    const auto compose = [&](const std::vector<uint32_t> &want) {
+      const bool ok = rig.g->compose_read(ui.data(), W, H, views, card.data(), &err);
+      if (!ok) std::printf("    compose_read failed: %s\n", err.c_str());
+      if (!ok || card != want) gpu_diff_dump("r659-compose", want, card, W);
+      CHECK(ok && card == want);
+    };
+    compose(old_window);
+    frame.slot = 0;
+    CHECK(rig.g->render_async(frame, &err));
+    compose(new_window);
+    compose(new_window);
+
+    // A reader can still ask for all three planes immediately after an asynchronous render.
+    r565::Pic read;
+    read.size();
+    CHECK(rig.g->render_async(frame, &err));
+    CHECK(rig.g->read_back(frame.slot, read.color.data(), read.depth.data(), read.ids.data(), &err) && read.same(fresh));
+  });
+
+  test("round 659: the Profiler collects completed card views even when no later render waits for them", [] {
+    r565::Rig rig;
+    if (!rig.open()) return;
+    rig.g->set_instances(rig.plain(3));
+    auto frame = rig.frame({r565::Rig::three_lights()[0]}, 0, false);
+    std::string err;
+    const bool rendered = rig.g->render(frame, &err);
+    CHECK(rendered);
+    if (!rendered) return;
+    if (rig.g->times().total == 0.0) {
+      std::printf("    no card timestamps: skipped\n");
+      return;
+    }
+    const auto before = rig.g->detail();
+    CHECK(rig.g->take_async_times().total == 0.0);  // The synchronous frame was already reported.
+    const bool queued = rig.g->render_async(frame, &err) && rig.g->render_async(frame, &err);
+    CHECK(queued);
+    if (!queued) return;
+    std::vector<uint32_t> pixels((size_t)rig.W * rig.H);
+    CHECK(rig.g->read_back(frame.slot, pixels.data(), nullptr, nullptr, &err));
+    const auto settled = rig.g->take_async_times();
+    CHECK(settled.total > 0.0);
+    CHECK(rig.g->take_async_times().total == 0.0);
+
+    const bool submitted = rig.g->render_async(frame, &err);
+    CHECK(submitted);
+    if (!submitted) return;
+    gpu::RasterTimes last;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    do {
+      last = rig.g->take_async_times();
+      if (last.total > 0.0) break;
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    } while (std::chrono::steady_clock::now() < deadline);
+
+    const auto after = rig.g->detail();
+    CHECK(after.frames == before.frames + 3 && after.frames_read == before.frames_read);
+    double total = 0.0;
+    for (int p = gpu::RasterDetail::Shadow; p <= gpu::RasterDetail::Post; p++) total += after.gpu[p] - before.gpu[p];
+    CHECK(last.total > 0.0);
+    CHECK_NEAR(settled.total + last.total, total, 1e-3);
+    CHECK_NEAR(last.total, last.shadow + last.gbuffer + last.lighting, 1e-3);
+    CHECK(rig.g->read_back(frame.slot, pixels.data(), nullptr, nullptr, &err));
+    CHECK(rig.g->take_async_times().total == 0.0);  // The readback must not collect or count that frame again.
+  });
+}
+
+static void tests_round662_gpu() {
+  test("round 662: one slot visits every opaque phase and refreshes the transparent rows together (skipped without a GPU)", [] {
+    if (!gpu::available()) {
+      std::printf("    no Vulkan GPU: skipped\n");
+      return;
+    }
+    Editor ed;
+    const std::vector<GameObject *> cubes = r471_world(ed, 68, 4);
+    ed.command("layout L(0:0)");  // Just the Scene view, so one render advances one global call.
+    ed.command("overlay stats off");
+    ed.set_gpu_frame_snapshot_for_test(true);
+    r34_steps(ed, 4);
+    const gpu::Raster *card = ed.gpu_raster_for_test();
+    if (card && !card->can_draw_see_through()) {
+      std::printf("    no card see-through support: skipped\n");
+      return;
+    }
+    CHECK(ed.scene_on_gpu_for_test());
+    const auto &before = ed.gpu_frame_snapshot_for_test();
+    CHECK(before.instances.size() >= cubes.size() && !before.see_through.empty());
+    if (before.instances.size() < cubes.size() || before.see_through.empty()) return;
+
+    constexpr float new_roughness = 0.137f;
+    // A direct write leaves the version and draw-item key unchanged.
+    for (GameObject *cube : cubes) cube->get<MeshRenderer>()->materials[0]->roughness = new_roughness;
+    size_t opaque = 0, transparent = 0, opaque_frames = 0;
+    const uint64_t views_before = ed.frame_profile_totals().gpu_views;
+    for (int call = 0; call < 64; call++) {
+      ed.scene_cache_reset_for_test();
+      r34_steps(ed, 1);
+      size_t next_opaque = 0, next_transparent = 0;
+      for (const gpu::RasterInstance &row : ed.gpu_frame_snapshot_for_test().instances) {
+        if (std::fabs(row.albedo_rough[3] - new_roughness) > 1e-5f) continue;
+        if (row.surface) next_transparent++;
+        else next_opaque++;
+      }
+      CHECK(next_opaque >= opaque && next_opaque <= opaque + 2);
+      CHECK(next_transparent == 0 || next_transparent == 4);
+      CHECK(next_transparent >= transparent);
+      if (next_opaque > opaque) opaque_frames++;
+      opaque = next_opaque;
+      transparent = next_transparent;
+    }
+    CHECK(ed.frame_profile_totals().gpu_views - views_before == 64);
+    CHECK(opaque == 64 && opaque_frames >= 60 && transparent == 4);
+    const Editor::GpuFrameSnapshot scheduled = ed.gpu_frame_snapshot_for_test();
+    CHECK(r471_whole_differs(ed) == 0);
+    const Editor::GpuFrameSnapshot &whole = ed.gpu_frame_snapshot_for_test();
+    CHECK(scheduled.instances.size() == whole.instances.size());
+    CHECK(scheduled.see_through.size() == whole.see_through.size());
+    if (!whole.instances.empty() && scheduled.instances.size() == whole.instances.size())
+      CHECK(std::memcmp(scheduled.instances.data(), whole.instances.data(), whole.instances.size() * sizeof(gpu::RasterInstance)) == 0);
+    if (!whole.see_through.empty() && scheduled.see_through.size() == whole.see_through.size())
+      CHECK(std::memcmp(scheduled.see_through.data(), whole.see_through.data(), whole.see_through.size() * sizeof(gpu::SeeCorner)) == 0);
+
+    // The all-tests verifier's final assertion expects a clean process-wide mismatch count.
+    if (!std::getenv("BLENDITY_RENDER_CACHE_VERIFY")) {
+      constexpr float verify_roughness = 0.39f;
+      for (GameObject *cube : cubes) cube->get<MeshRenderer>()->materials[0]->roughness = verify_roughness;
+      const uint64_t mismatches = Editor::render_cache_mismatches_all();
+      ed.set_render_cache_verify(true);
+      ed.scene_cache_reset_for_test();
+      r34_steps(ed, 1);
+      ed.set_render_cache_verify(false);
+      CHECK(Editor::render_cache_mismatches_all() == mismatches + 1);
+      size_t verified = 0;
+      for (const gpu::RasterInstance &row : ed.gpu_frame_snapshot_for_test().instances)
+        verified += std::fabs(row.albedo_rough[3] - verify_roughness) <= 1e-5f;
+      CHECK(verified == cubes.size());
+      CHECK(r471_whole_differs(ed) == 0);
+    }
+    ed.viewport_device_for_test(1);
+  });
+
+  test("round 662: four interleaved slots keep baked sources live and a dormant slot gathers its rows again (skipped without a GPU)", [] {
+    if (!gpu::available()) {
+      std::printf("    no Vulkan GPU: skipped\n");
+      return;
+    }
+    Editor ed;
+    r35_open(ed);
+    ed.command("layout L(0:0)");
+    ed.command("overlay stats off");
+    ed.command("lighting mode manual");
+    r35_sun_mode(ed, 2);
+    GameObject *floor = r35_add(ed, "Plane", "Floor662", {0, 0, 0}, {8, 1, 8}, Vec3(0.8f));
+    std::vector<GameObject *> boxes;
+    for (int i = 0; i < 12; i++)
+      boxes.push_back(r35_add(ed, "Cube", strprintf("Box662_%d", i).c_str(), {-3.0f + (float)(i % 6), 0.5f, (float)(i / 6)}, Vec3(0.5f), Vec3(0.3f, 0.5f, 0.9f)));
+    const std::string map = fs::join(test_dir(), "r662_baked_floor.png");
+    std::vector<uint32_t> pixels(64 * 64, 0xFF6090C0u);
+    CHECK(write_png(map, pixels.data(), 64, 64, 64));
+    MaterialPtr material = floor->get<MeshRenderer>()->materials[0];
+    material->base_map.path = map;
+    material->touch();
+    r35_bake(ed);
+    ed.viewport_device_for_test(2);
+    ed.command("camera 6 4 8 0 1 0");
+    ed.set_gpu_frame_snapshot_for_test(true);
+    ed.card_present_for_test(true);
+    r34_steps(ed, 4);
+    gpu::Raster *card = ed.gpu_raster_for_test();
+    if (card && !card->can_draw_baked()) {
+      std::printf("    no card baked-light support: skipped\n");
+      return;
+    }
+    CHECK(card && ed.scene_on_gpu_for_test() && ed.card_views_for_test() == 1);
+    if (!card || !ed.scene_on_gpu_for_test()) return;
+    const auto floor_row = [&]() {
+      const auto &rows = ed.gpu_frame_snapshot_for_test().instances;
+      const auto found = std::find_if(rows.begin(), rows.end(), [&](const gpu::RasterInstance &row) { return row.id == (uint32_t)floor->id; });
+      return found == rows.end() ? gpu::RasterInstance{} : *found;
+    };
+    EditorWindow *last = nullptr;
+    for (int id = 1; id <= 3; id++) {
+      ed.command("dock duplicate Scene");
+      last = ed.window_for_test(id);
+      CHECK(last);
+      if (!last) return;
+      last->fb.resize(320, 240);
+      if (id == 1) {
+        r34_steps(ed, 4);
+        const uint64_t views = ed.frame_profile_totals().gpu_views;
+        ed.card_slots_redrawn_for_test();
+        r34_steps(ed, 1);
+        CHECK(ed.frame_profile_totals().gpu_views - views == 2);
+      }
+    }
+    r34_steps(ed, 4);
+    const auto source = floor_row();
+    CHECK(source.baked && source.lightmap >= 0 && source.corner_base >= 0 && source.tex[0] >= 0);
+    if (!source.baked || source.lightmap < 0 || source.corner_base < 0 || source.tex[0] < 0) return;
+    const size_t row_count = ed.gpu_frame_snapshot_for_test().instances.size();
+    CHECK(row_count >= 13);
+    auto scene_picture = [&]() {
+      std::vector<uint32_t> composed, scene;
+      const bool captured = ed.card_frame_for_test(composed);
+      CHECK(captured);
+      if (!captured) return scene;
+      const Recti view = ed.scene_view_rect();
+      const int width = ed.framebuffer().width;
+      for (int y = view.y; y < view.bottom(); y++) {
+        const size_t start = (size_t)y * width + view.x;
+        scene.insert(scene.end(), composed.begin() + start, composed.begin() + start + view.w);
+      }
+      return scene;
+    };
+    const std::vector<uint32_t> reference = scene_picture();
+    CHECK(!reference.empty());
+    const FrameProfile warm = ed.frame_profile_totals();
+    for (int f = 0; f < 80; f++) {
+      ed.card_slots_redrawn_for_test();
+      r34_steps(ed, 1);
+      const auto row = floor_row();
+      CHECK(row.baked && row.mesh == source.mesh && row.lightmap == source.lightmap && row.corner_base == source.corner_base && row.tex[0] == source.tex[0]);
+    }
+    const FrameProfile live = ed.frame_profile_totals();
+    CHECK(live.gpu_views - warm.gpu_views == 320 && live.gpu_fallbacks == warm.gpu_fallbacks);
+    CHECK(live.gpu_texture_uploads == warm.gpu_texture_uploads && live.gpu_corner_uploads == warm.gpu_corner_uploads && live.gpu_mesh_uploads == warm.gpu_mesh_uploads);
+    CHECK(scene_picture() == reference);
+
+    // Keep the window and its card slot, while other windows cross more than one refresh cycle.
+    last->dock->tabs = {WindowKind::Inspector};
+    for (int f = 0; f < 22; f++) {
+      ed.card_slots_redrawn_for_test();
+      r34_steps(ed, 1);
+    }
+    const FrameProfile dormant = ed.frame_profile_totals();
+    CHECK(dormant.gpu_views - live.gpu_views == 66);
+    last->dock->tabs = {WindowKind::Scene};
+    r34_steps(ed, 1);
+    const FrameProfile resumed = ed.frame_profile_totals();
+    CHECK(resumed.gpu_views - dormant.gpu_views == 1);
+    CHECK(resumed.instance_rows_built - dormant.instance_rows_built == row_count);
+    CHECK(resumed.instance_rows_kept == dormant.instance_rows_kept);
+    CHECK(resumed.gpu_texture_uploads == live.gpu_texture_uploads && resumed.gpu_corner_uploads == live.gpu_corner_uploads);
+    ed.instance_rows_off_for_test(true);
+    ed.card_slots_redrawn_for_test();
+    r34_steps(ed, 1);
+    CHECK(scene_picture() == reference);
+    ed.instance_rows_off_for_test(false);
+
+    // The last secondary Scene view supplies the snapshot each frame. All four windows draw in a stable order.
+    // Its calls alone land on a single phase modulo four. It must also refresh the phases crossed between calls.
+    constexpr float raw_roughness = 0.137f;
+    const auto refreshed_boxes = [&]() {
+      const auto &rows = ed.gpu_frame_snapshot_for_test().instances;
+      return (size_t)std::count_if(boxes.begin(), boxes.end(), [&](const GameObject *box) {
+        return std::any_of(rows.begin(), rows.end(), [&](const gpu::RasterInstance &row) {
+          return row.id == (uint32_t)box->id && row.surface == 0 && std::fabs(row.albedo_rough[3] - raw_roughness) <= 1e-5f;
+        });
+      });
+    };
+    CHECK(refreshed_boxes() == 0);
+    for (GameObject *box : boxes) box->get<MeshRenderer>()->materials[0]->roughness = raw_roughness;
+    const FrameProfile before_edits = ed.frame_profile_totals();
+    for (int f = 0; f < 16; f++) {
+      ed.card_slots_redrawn_for_test();
+      r34_steps(ed, 1);
+    }
+    const FrameProfile after_edits = ed.frame_profile_totals();
+    CHECK(after_edits.gpu_views - before_edits.gpu_views == 64);
+    CHECK(after_edits.instance_rows_kept > before_edits.instance_rows_kept);
+    CHECK(refreshed_boxes() == boxes.size());
+    ed.viewport_device_for_test(1);
+  });
+}
+
+namespace r664 {
+using Event = gpu::MeshRetirementEvent;
+
+struct ReleaseRecord {
+  Event event;
+  size_t allocations;
+  uint64_t bytes;
+  std::thread::id thread;
+};
+
+// The renderer owns the worker. Only its detached Vulkan frees are held; the render thread can still draw or reuse IDs.
+struct Trace {
+  std::mutex mutex;
+  std::condition_variable changed;
+  std::vector<ReleaseRecord> log;
+  bool hold = false, timed_out = false;
+  Event release_on = Event::PressureWait;
+
+  static void observe(void *arg, Event event, size_t count, uint64_t bytes) {
+    auto &self = *static_cast<Trace *>(arg);
+    std::unique_lock<std::mutex> lock(self.mutex);
+    self.log.push_back({event, count, bytes, std::this_thread::get_id()});
+    if (event == self.release_on || event == Event::BeforeWorkerJoin) self.hold = false;
+    self.changed.notify_all();
+    if (event == Event::BeforeWorkerFree &&
+        !self.changed.wait_for(lock, std::chrono::seconds(20), [&] { return !self.hold; })) self.timed_out = true;
+  }
+  void gate(bool closed, Event release_event = Event::PressureWait) {
+    std::lock_guard<std::mutex> lock(mutex);
+    hold = closed;
+    release_on = release_event;
+    changed.notify_all();
+  }
+  std::vector<ReleaseRecord> events(Event event) {
+    std::lock_guard<std::mutex> lock(mutex);
+    std::vector<ReleaseRecord> matches;
+    for (const ReleaseRecord &r : log)
+      if (r.event == event) matches.push_back(r);
+    return matches;
+  }
+  bool started(size_t count) {
+    std::unique_lock<std::mutex> lock(mutex);
+    return changed.wait_for(lock, std::chrono::seconds(10), [&] {
+      return (size_t)std::count_if(log.begin(), log.end(), [](const ReleaseRecord &r) { return r.event == Event::BeforeWorkerFree; }) >= count;
+    });
+  }
+};
+
+static r565::Pic picture(r565::Rig &rig, int mesh) {
+  r565::Pic out;
+  const auto instance = rig.make(mesh, {0, 0.5f, 0}, {2, 2, 2}, 37);
+  const auto frame = rig.frame({r565::Rig::three_lights()[0]}, 0, false);
+  CHECK(r565::draw(rig, {instance}, frame, out) && out.shows_objects());
+  return out;
+}
+}  // namespace r664
+
+static void tests_round664_gpu() {
+  using namespace r664;
+  using Event = gpu::MeshRetirementEvent;
+  test("round 664: a recycled mesh slot draws its new geometry while the worker still holds the old buffers", [] {
+    Trace trace;
+    r565::Rig rig, reference;
+    if (!rig.open() || !reference.open()) return;
+    const r565::Pic expected = picture(reference, reference.cube);
+    auto &g = *rig.g;
+    g.observe_mesh_retirements_for_test(Trace::observe, &trace);
+    trace.gate(true);
+    const auto frame = rig.frame({}, 0, false);
+    g.set_instances({rig.make(rig.plane, {}, {1, 1, 1}, 11)});
+    std::string err;
+    CHECK(g.render_async(frame, &err));
+    const MeshPtr floor = primitives::plane(20.0f, 1);
+    const auto &indices = floor->render_mesh().indices;
+    gpu::RasterVertex poisoned{};
+    poisoned.p[0] = 10000.0f;
+    CHECK(g.update_mesh_ranges(rig.plane, {poisoned}, {{0, 1}}, indices, {{0, 3}}, &err));
+    CHECK(g.pending_mesh_upload_count_for_test() == 2);
+    g.fail_mesh_retirement_for_test(gpu::MeshRetirementFault::Fence);
+    g.retire_unused_mesh(rig.plane);
+    CHECK(g.pending_mesh_upload_count_for_test() == 2 && trace.events(Event::BeforeWorkerFree).empty() && trace.events(Event::SyncFree).empty());
+    // The rejected retirement still owns the slot. A second request cancels both pending writes before reuse.
+    g.retire_unused_mesh(rig.plane);
+    g.retire_unused_mesh(rig.plane);
+    CHECK(g.pending_mesh_upload_count_for_test() == 0);
+    const bool started = trace.started(1);
+    CHECK(started);
+    const MeshPtr cube = primitives::cube(1.0f);
+    const RenderMesh &replacement = cube->render_mesh();
+    const int id = g.add_mesh(r519_vertices(replacement), replacement.indices, &err);
+    CHECK(id == rig.plane);
+    if (id >= 0) CHECK(picture(rig, id).same(expected));
+    CHECK(trace.events(Event::AfterWorkerFree).empty());
+    trace.gate(false);
+    g.drain_mesh_retirements();
+    const auto finished = trace.events(Event::AfterWorkerFree);
+    CHECK(finished.size() == 1 && finished[0].allocations == 2 && finished[0].bytes > 0 &&
+          finished[0].thread != std::this_thread::get_id() && !trace.timed_out);
+    if (id >= 0) CHECK(picture(rig, id).same(expected));
+  });
+
+  test("round 664: retiring a posed skin releases its palette and leaves the replacement in the same slot intact", [] {
+    Trace trace;
+    r565::Rig rig, reference;
+    if (!rig.open() || !rig.g->can_skin() || !reference.open()) return;
+    auto &g = *rig.g;
+    Scene scene;
+    const Mesh *mesh = r519_tube(scene, 8, 1.0f, 0, 4, 0);
+    CHECK(mesh && mesh->skin_pose);
+    if (!mesh || !mesh->skin_pose) return;
+    const SkinPose &pose = *mesh->skin_pose;
+    const RenderMesh &rest = pose.rest->render_mesh();
+    std::vector<uint32_t> table;
+    skin_render_vertex_table(*pose.rest, rest, table);
+    gpu::SkinWeights weights;
+    CHECK(skin_card_weights(pose, table, false, weights, nullptr));
+    std::vector<float> palette;
+    skin_card_palette(pose, palette);
+    std::string err;
+    const int id = g.add_skin(r519_vertices(rest), rest.indices, weights, &err);
+    CHECK(id >= 0);
+    if (id < 0) return;
+    CHECK(g.set_skin_palette(id, palette, &err) && r519_frame(g, {id}, 0, err));
+    double worst;
+    CHECK(r519m_card_equals_cpu(g, id, *mesh, worst));
+    const r565::Pic expected = picture(reference, reference.cube);
+    g.observe_mesh_retirements_for_test(Trace::observe, &trace);
+    trace.gate(true);
+    g.retire_unused_mesh(id);
+    CHECK(trace.started(1));
+    CHECK(g.skin_count() == 0 && g.take_skin_writes().empty() && !g.set_skin_palette(id, palette, &err));
+    const MeshPtr cube = primitives::cube(1.0f);
+    const RenderMesh &replacement = cube->render_mesh();
+    const int reused = g.add_mesh(r519_vertices(replacement), replacement.indices, &err);
+    CHECK(reused == id && !g.set_skin_palette(reused, palette, &err));
+    if (reused >= 0) CHECK(picture(rig, reused).same(expected));
+    CHECK(trace.events(Event::AfterWorkerFree).empty());
+    trace.gate(false);
+    g.drain_mesh_retirements();
+    const auto finished = trace.events(Event::AfterWorkerFree);
+    CHECK(finished.size() == 1 && finished[0].allocations == 7 && !trace.timed_out);
+    if (reused >= 0) CHECK(picture(rig, reused).same(expected));
+  });
+
+  test("round 664: queued and active mesh frees both count toward memory and allocation limits", [] {
+    Trace trace;
+    r565::Rig rig;
+    if (!rig.open()) return;
+    auto &g = *rig.g;
+    g.observe_mesh_retirements_for_test(Trace::observe, &trace);
+    std::string err;
+    const std::vector<gpu::RasterVertex> vertices(3);
+    auto add = [&] { return g.add_mesh(vertices, {0, 1, 2}, &err); };
+    const int calibration = add();
+    CHECK(calibration >= 0);
+    if (calibration < 0) return;
+    g.retire_unused_mesh(calibration);
+    g.drain_mesh_retirements();
+    const auto measured = trace.events(Event::AfterWorkerFree);
+    CHECK(measured.size() == 1 && measured[0].allocations == 2 && measured[0].bytes >= vertices.size() * sizeof(vertices[0]) + 16);
+    if (measured.size() != 1) return;
+    const uint64_t bytes = measured[0].bytes;
+    for (bool byte_bound : {false, true}) {
+      // Allow precisely two meshes through one limit. The other limit leaves room for all three.
+      g.limit_mesh_retirements_for_test(byte_bound ? 6 : 4, bytes * (byte_bound ? 2 : 3));
+      const int a = add(), b = add(), c = add();
+      CHECK(a >= 0 && b >= 0 && c >= 0);
+      if (a < 0 || b < 0 || c < 0) return;
+      const size_t freed = trace.events(Event::AfterWorkerFree).size(), sync = trace.events(Event::SyncFree).size();
+      const size_t waits = trace.events(Event::PressureWait).size();
+      trace.gate(true);
+      g.retire_unused_mesh(a);
+      CHECK(trace.started(freed + 1));
+      g.retire_unused_mesh(b);
+      CHECK(trace.events(Event::AfterWorkerFree).size() == freed && trace.events(Event::PressureWait).size() == waits);
+      g.retire_unused_mesh(c);  // The pressure event opens the gate with the first mesh active and the second queued.
+      trace.gate(false);
+      g.drain_mesh_retirements();
+      CHECK(trace.events(Event::PressureWait).size() == waits + 1);
+      const size_t worker_frees = trace.events(Event::AfterWorkerFree).size() - freed;
+      const size_t sync_frees = trace.events(Event::SyncFree).size() - sync;
+      CHECK(worker_frees >= 2 && worker_frees + sync_frees == 3 && !trace.timed_out);
+    }
+    const int fallback = add();
+    CHECK(fallback >= 0);
+    if (fallback < 0) return;
+    const size_t synchronous = trace.events(Event::SyncFree).size();
+    g.limit_mesh_retirements_for_test(0, 0);
+    g.retire_unused_mesh(fallback);
+    const auto done = trace.events(Event::SyncFree);
+    CHECK(done.size() == synchronous + 1 && done.back().allocations == 2 && done.back().bytes == bytes &&
+          done.back().thread == std::this_thread::get_id());
+    g.fail_mesh_retirement_for_test(gpu::MeshRetirementFault::IndexAllocation);
+    CHECK(add() < 0);
+    const auto partial = trace.events(Event::PartialMeshFreed);
+    CHECK(partial.size() == 1 && partial[0].allocations == 1 && partial[0].bytes >= vertices.size() * sizeof(vertices[0]));
+    CHECK(add() == fallback);
+  });
+
+  for (bool inject_oom : {false, true}) {
+    test(inject_oom ? "round 664: a device-memory allocation failure drains aged buffers and retries the mesh upload"
+                    : "round 664: the Vulkan device allocation cap counts aged buffers until they are freed", [inject_oom] {
+      Trace trace;
+      r565::Rig rig;
+      if (!rig.open()) return;
+      auto &g = *rig.g;
+      g.observe_mesh_retirements_for_test(Trace::observe, &trace);
+      if (!inject_oom) g.limit_additional_device_allocations_for_test(0);
+      trace.gate(true, Event::AllocationWait);
+      g.retire_unused_mesh(rig.plane);
+      CHECK(trace.started(1));
+      CHECK(trace.events(Event::AfterWorkerFree).empty());
+      if (inject_oom) g.fail_mesh_retirement_for_test(gpu::MeshRetirementFault::DeviceMemoryPressure);
+
+      std::vector<gpu::RasterVertex> vertices(3);
+      vertices[1].p[0] = 2.0f;
+      vertices[2].p[1] = 3.0f;
+      const std::vector<uint32_t> indices{0, 2, 1};
+      std::string err;
+      const int replacement = g.add_mesh(vertices, indices, &err);
+      const auto waits = trace.events(Event::AllocationWait);
+      const auto finished = trace.events(Event::AfterWorkerFree);
+      CHECK(replacement == rig.plane);
+      CHECK(waits.size() == 1 && waits.front().thread == std::this_thread::get_id());
+      CHECK(finished.size() == 1 && finished.front().allocations == 2 && finished.front().thread != std::this_thread::get_id());
+      trace.gate(false);
+      g.drain_mesh_retirements();
+      CHECK(!trace.timed_out);
+      if (replacement < 0) return;
+      if (!inject_oom) {
+        // The replacement owns the last two allocations. No retired allocation can satisfy another mesh.
+        CHECK(g.add_mesh(vertices, indices, &err) < 0);
+        g.limit_additional_device_allocations_for_test(1);  // Room for the readback buffer.
+      }
+      std::vector<gpu::RasterVertex> read_vertices;
+      std::vector<uint32_t> read_indices;
+      CHECK(g.read_mesh(replacement, read_vertices, read_indices, &err));
+      CHECK(read_indices == indices && read_vertices.size() == vertices.size() &&
+            std::memcmp(read_vertices.data(), vertices.data(), vertices.size() * sizeof(gpu::RasterVertex)) == 0);
+    });
+  }
+
+  test("round 664: closing the Vulkan raster joins an active mesh release before destroying its device", [] {
+    Trace trace;  // Outlives the device, so the teardown order is observable.
+    r565::Rig rig;
+    if (!rig.open()) return;
+    rig.g->observe_mesh_retirements_for_test(Trace::observe, &trace);
+    trace.gate(true);
+    rig.g->retire_unused_mesh(rig.cube);
+    CHECK(trace.started(1));
+    rig.g.reset();  // BeforeWorkerJoin releases the gate; the test never issues a manual drain.
+    std::vector<Event> order;
+    for (const ReleaseRecord &r : trace.log) order.push_back(r.event);
+    const std::vector<Event> expected{Event::BeforeWorkerFree, Event::BeforeWorkerJoin, Event::AfterWorkerFree, Event::BeforeDeviceDestroy};
+    CHECK(order == expected && !trace.timed_out);
+  });
+}
+
+static void tests_round665_gpu() {
+  test("round 665: refreshing tied transparent triangles keeps identical corners and rebuilds changed corner sources", [] {
+    if (!gpu::available()) {
+      std::printf("    no Vulkan GPU: skipped\n");
+      return;
+    }
+    Editor ed;
+    vcg_scene(ed);
+    ed.clear_selection_for_test();  // A selected camera would also redraw its inset when material textures change.
+    ed.command("layout L(0:0)");
+    ed.command("overlay stats off");
+    ed.command("camera 0 3.2 1.2 0 1 0");
+    const auto pad = [&](const char *name, Vec3 colour) {
+      GameObject *g = ed.scene().create(name);
+      g->add<MeshFilter>()->mesh = vcg_pad();
+      MaterialPtr m = vcg_mat(false, (int)MaterialSurface::Transparent, 0.65f);
+      m->base_color = colour;
+      g->add<MeshRenderer>()->materials = {m};
+      g->set_local_position({0, 1, 0});
+      return g;
+    };
+    GameObject *first = pad("TieA665", {1, 0.3f, 0.1f});
+    GameObject *second = pad("TieB665", {0.1f, 0.3f, 1});
+    ed.viewport_device_for_test(2);
+    ed.set_gpu_frame_snapshot_for_test(true);
+    r34_steps(ed, 4);
+    if (const auto *card = ed.gpu_raster_for_test(); card && !card->can_draw_see_through()) {
+      std::printf("    no card see-through support: skipped\n");
+      return;
+    }
+    const auto active_card = [&]() -> const gpu::Raster * {
+      const auto *card = ed.gpu_raster_for_test();
+      CHECK(card && ed.scene_on_gpu_for_test());
+      return ed.scene_on_gpu_for_test() ? card : nullptr;
+    };
+    if (!active_card()) return;
+    const auto draw = [&] {
+      ed.scene_cache_reset_for_test();
+      r34_steps(ed, 1);
+    };
+    const auto &frame = ed.gpu_frame_snapshot_for_test();
+    const auto slot_of = [&](const GameObject *g) {
+      return (size_t)(std::find_if(frame.instances.begin(), frame.instances.end(), [&](const gpu::RasterInstance &r) {
+        return r.id == (uint32_t)g->id;
+      }) - frame.instances.begin());
+    };
+    const auto same_corners = [](const std::vector<gpu::SeeCorner> &a, const std::vector<gpu::SeeCorner> &b) {
+      return a.size() == b.size() && (a.empty() || std::memcmp(a.data(), b.data(), a.size() * sizeof(a[0])) == 0);
+    };
+    const auto check_fresh = [&] {
+      const auto cached = frame.see_through;
+      CHECK(r471_whole_differs(ed) == 0);
+      CHECK(same_corners(cached, frame.see_through));
+      // Prime the normal gather again after the forced reference; the following edit must see real reuse state.
+      invalidate_material_textures();
+      draw();
+      CHECK(same_corners(cached, frame.see_through));
+    };
+    draw();
+    check_fresh();
+    if (slot_of(first) > slot_of(second)) std::swap(first, second);
+    const size_t first_slot = slot_of(first), second_slot = slot_of(second);
+    CHECK(first_slot < second_slot && second_slot < frame.instances.size());
+    if (second_slot >= frame.instances.size()) return;
+    const auto initial = frame.see_through;
+    std::vector<size_t> early, late;
+    for (size_t i = 0; i + 2 < initial.size(); i += 3) {
+      if (initial[i].inst == first_slot) early.push_back(i);
+      if (initial[i].inst == second_slot) late.push_back(i);
+    }
+    CHECK(!early.empty() && early.size() == late.size() && initial.size() == 6 * early.size());
+    if (early.empty() || early.size() != late.size()) return;
+    bool ties_in_order = true;
+    for (size_t i = 0; i < early.size(); i++) {
+      ties_in_order &= early[i] < late[i];
+      for (size_t j = 0; j < 3; j++)
+        ties_in_order &= std::memcmp(initial[early[i] + j].p, initial[late[i] + j].p, sizeof(initial[0].p)) == 0;
+    }
+    CHECK(ties_in_order);
+
+    const FrameProfile start = ed.frame_profile_totals();
+    int cohort_draws = 0;
+    uint64_t hits = 0;
+    if (const auto *card = active_card()) hits = card->detail().see_generation_hits;
+    else return;
+    for (int i = 0; i < 64; i++) {
+      const uint64_t lists = ed.see_lists_kept_for_test(), kept = ed.see_frames_kept_for_test();
+      draw();
+      const auto *card = active_card();
+      if (!card) return;
+      const uint64_t next_hits = card->detail().see_generation_hits;
+      if (ed.see_lists_kept_for_test() == lists) {
+        cohort_draws++;
+        CHECK(ed.see_frames_kept_for_test() == kept + 1 && same_corners(initial, frame.see_through));
+        const char *mode = std::getenv("BLENDITY_CARD_SEE");
+        if (!mode || std::strcmp(mode, "resend") != 0) CHECK(next_hits == hits + 1);
+      }
+      hits = next_hits;
+    }
+    CHECK(cohort_draws == 1 && ed.frame_profile_totals().gpu_views == start.gpu_views + 64 &&
+          ed.frame_profile_totals().gpu_fallbacks == start.gpu_fallbacks);
+    // Both generation changes require fresh rows; the untextured sheets still have identical corner sources.
+    for (bool evict_ids : {false, true}) {
+      const FrameProfile before = ed.frame_profile_totals();
+      const uint64_t kept_frames = ed.see_frames_kept_for_test();
+      if (evict_ids) ed.gpu_evict_textures_for_test();
+      else invalidate_material_textures();
+      draw();
+      const FrameProfile &after = ed.frame_profile_totals();
+      const uint64_t views = after.gpu_views - before.gpu_views, built = after.instance_rows_built - before.instance_rows_built;
+      const uint64_t copied = after.instance_rows_kept - before.instance_rows_kept, packs = ed.see_frames_kept_for_test() - kept_frames;
+      std::printf("    %s invalidation: %llu card draws, %llu rows rebuilt, %llu rows copied, %llu packed lists reused\n",
+                  evict_ids ? "card ID" : "material", (unsigned long long)views, (unsigned long long)built,
+                  (unsigned long long)copied, (unsigned long long)packs);
+      CHECK(views == 1 && after.gpu_fallbacks == before.gpu_fallbacks);
+      CHECK(built >= 2 && copied == 0);
+      CHECK(packs == 1);
+      check_fresh();
+    }
+
+    // Bypass the material version. The next transparent cohort must drop exactly the earlier sheet's triangles.
+    first->get<MeshRenderer>()->materials[0]->surface = (int)MaterialSurface::Opaque;
+    size_t draws = 0;
+    while (draws < 64 && frame.see_through.size() == initial.size()) {
+      draw();
+      draws++;
+    }
+    CHECK(frame.see_through.size() == 3 * late.size() &&
+          std::all_of(frame.see_through.begin(), frame.see_through.end(), [&](const gpu::SeeCorner &c) { return c.inst == second_slot; }));
+    check_fresh();
+    first->active = false;
+    ed.mark_changed_for_test("hide the preceding row");
+    draw();
+    const size_t shifted = slot_of(second);
+    CHECK(shifted < second_slot && !frame.see_through.empty() &&
+          std::all_of(frame.see_through.begin(), frame.see_through.end(), [&](const gpu::SeeCorner &c) { return c.inst == shifted; }));
+    check_fresh();
+
+    // Identical triangle positions, depths and primitive numbers still require new UV and colour bytes.
+    Mesh &mesh = *second->get<MeshFilter>()->mesh;
+    const auto old_uv = frame.see_through;
+    for (Vec2 &uv : mesh.uvs) uv.x += 0.375f;
+    mesh.touch();
+    ed.mark_changed_for_test("edit transparent UVs");
+    draw();
+    CHECK(old_uv.size() == frame.see_through.size() && !old_uv.empty() &&
+          std::fabs(frame.see_through.front().uv[0] - old_uv.front().uv[0] - 0.375f) < 1e-5f);
+    check_fresh();
+    const auto white = frame.see_through;
+    MaterialPtr m = second->get<MeshRenderer>()->materials[0];
+    m->vertex_color = true;
+    m->touch();
+    ed.mark_changed_for_test("enable transparent vertex colour");
+    draw();
+    CHECK(!frame.vertex_colors.empty() && white.size() == frame.see_through.size() && !same_corners(white, frame.see_through));
+    check_fresh();
+    if (const auto *card = active_card(); card && card->can_highlight_faces()) {
+      ed.command("select " + second->name);
+      ed.command("edit face");
+      ed.command("fsel facing 0 1 0");
+      draw();
+      CHECK(std::any_of(frame.see_through.begin(), frame.see_through.end(), [](const gpu::SeeCorner &c) { return c.highlight != 0; }));
+      check_fresh();
+      ed.command("vsel");
+      draw();
+      CHECK(!frame.see_through.empty() &&
+            std::none_of(frame.see_through.begin(), frame.see_through.end(), [](const gpu::SeeCorner &c) { return c.highlight != 0; }));
+      check_fresh();
+    }
+    ed.viewport_device_for_test(1);
+  });
+
+  test("round 665: an asynchronous Scene releases an aged mesh before submission and a dormant view draws it again", [] {
+    if (!gpu::available()) {
+      std::printf("    no Vulkan GPU: skipped\n");
+      return;
+    }
+    struct Sweep {
+      const gpu::Raster *drawing = nullptr;
+      uint64_t frames_before = 0;
+      int age = 0, freed_at = 0, frees = 0;
+      bool before_submit = true;
+    } sweep;  // Outlives the editor and its observer.
+    Editor ed;
+    ed.init_headless(480, 360);
+    ed.set_render_cache_verify(false);  // The Scene leaves depth and IDs on the card on this path.
+    ed.command("layout L(0:0)");
+    ed.command("overlay stats off");
+    ed.command("views rtshadows off");
+    for (const char *name : {"Plane", "Cube", "Sphere", "Cylinder"})
+      if (GameObject *g = ed.scene().find_by_name(name)) g->active = false;
+    GameObject *live = r35_add(ed, "Cube", "Live665", {-0.8f, 1, 0}, Vec3(1), {0.2f, 0.7f, 1});
+    GameObject *aged = r35_add(ed, "Sphere", "Aged665", {0.8f, 1, 0}, Vec3(1), {1, 0.2f, 0.1f});
+    ed.command("camera 0 15 5 0 1 0");
+    ed.card_present_for_test(true);
+    ed.viewport_device_for_test(2);
+    ed.command("dock duplicate Scene");
+    EditorWindow *other = ed.window_for_test(1);
+    CHECK(other);
+    if (!other) return;
+    other->fb.resize(320, 240);
+    const auto draw = [&] {
+      ed.card_slots_redrawn_for_test();
+      r34_steps(ed, 1);
+    };
+    r34_steps(ed, 4);
+    draw();
+    auto *card = ed.gpu_raster_for_test();
+    if (card && !card->can_draw_overlays()) {
+      std::printf("    skipped: this card lacks the overlay pipelines needed for asynchronous Scene draws with deferred planes\n");
+      return;
+    }
+    CHECK(card && ed.card_views_for_test() == 1 && other->card_views.size() == 1);
+    if (!card || other->card_views.size() != 1) return;
+    // Read the secondary slot with an empty UI layer, keeping only the card's image.
+    const auto other_pixels = [&] {
+      const size_t n = other->fb.pixels.size();
+      std::vector<uint32_t> ui(n, 0), out(n);
+      std::string err;
+      auto *g = ed.gpu_raster_for_test();
+      const bool ok = g && other->card_views.size() == 1 &&
+                      g->compose_read(ui.data(), other->fb.width, other->fb.height, other->card_views, out.data(), &err);
+      CHECK(ok);
+      if (!ok) out.clear();
+      return out;
+    };
+    const auto reference = other_pixels();
+    const auto &active_mesh = live->get<MeshFilter>()->mesh->render_mesh();
+    const auto &old_mesh = aged->get<MeshFilter>()->mesh->render_mesh();
+    std::vector<gpu::RasterVertex> verts, expected;
+    std::vector<uint32_t> indices, expected_indices;
+    CHECK(ed.gpu_mesh_for_test(old_mesh, expected, expected_indices) && !expected.empty());
+    CHECK(ed.gpu_mesh_for_test(active_mesh, verts, indices));
+    // The synchronous fallback delivers the exact point of release on the renderer thread.
+    card->limit_mesh_retirements_for_test(0, 0);
+    card->observe_mesh_retirements_for_test([](void *ctx, gpu::MeshRetirementEvent event, size_t, uint64_t) {
+      if (event != gpu::MeshRetirementEvent::SyncFree) return;
+      auto &s = *static_cast<Sweep *>(ctx);
+      if (!s.drawing) return;
+      s.frees++;
+      s.freed_at = s.age;
+      s.before_submit = s.before_submit && s.drawing->detail().frames == s.frames_before;
+    }, &sweep);
+    const auto warm = card->detail();
+    const auto profile = ed.frame_profile_totals();
+    aged->active = false;
+    ed.mark_changed_for_test("age the hidden sphere");
+    other->dock->tabs = {WindowKind::Inspector};
+    for (int age = 1; age <= 320; age++) {
+      const auto *before = ed.gpu_raster_for_test();
+      CHECK(before);
+      if (!before) return;
+      sweep.frames_before = before->detail().frames;
+      sweep.age = age;
+      sweep.drawing = before;
+      draw();
+      sweep.drawing = nullptr;
+      if (age == 256) CHECK(!sweep.frees && ed.gpu_mesh_for_test(old_mesh, verts, indices));
+    }
+    card = ed.gpu_raster_for_test();
+    CHECK(card);
+    if (!card) return;
+    const auto cold = card->detail();
+    CHECK(cold.frames == warm.frames + 320 && cold.frames_read == warm.frames_read && ed.scene_planes_deferred_for_test());
+    CHECK(sweep.frees == 1 && sweep.freed_at > 256 && (warm.frames + sweep.freed_at) % 64 == 0 && sweep.before_submit);
+    CHECK(!ed.gpu_mesh_for_test(old_mesh, verts, indices) && ed.gpu_mesh_for_test(active_mesh, verts, indices));
+    CHECK(ed.frame_profile_totals().gpu_mesh_uploads == profile.gpu_mesh_uploads && ed.frame_profile_totals().gpu_fallbacks == profile.gpu_fallbacks);
+    other->dock->tabs = {WindowKind::Scene};
+    draw();
+    const auto hidden = other_pixels();
+    CHECK(!hidden.empty() && hidden != reference);
+    const uint64_t views_before = ed.frame_profile_totals().gpu_views;
+    aged->active = true;
+    ed.mark_changed_for_test("restore the sphere");
+    draw();
+    CHECK(ed.frame_profile_totals().gpu_views == views_before + 2 && ed.frame_profile_totals().gpu_mesh_uploads == profile.gpu_mesh_uploads + 1);
+    CHECK(other_pixels() == reference);
+    CHECK(ed.gpu_mesh_for_test(old_mesh, verts, indices) && indices == expected_indices && verts.size() == expected.size() && !expected.empty() &&
+          std::memcmp(verts.data(), expected.data(), verts.size() * sizeof(verts[0])) == 0);
+  });
+}
+
 void run_gpu_tests() {
   round59_tests();
   tests_round122_to_round125();
@@ -9465,4 +10392,8 @@ void run_gpu_tests() {
   tests_round564_gpu();
   tests_round616_gpu();
   tests_round620_gpu();
+  tests_round659_gpu();
+  tests_round662_gpu();
+  tests_round664_gpu();
+  tests_round665_gpu();
 }

@@ -110,12 +110,14 @@ std::string Editor::prefs_text_0190() const {
 
 /* Digits typed while dragging a gizmo's axis: the move is exactly that far along it (an expression works: 2*1.5).
  * Backspace takes a digit back; with nothing typed the mouse moves it. */
-bool Editor::typed_axis_move(Vec3 axis, Vec3 &delta) {
+bool Editor::typed_axis_move(Vec3 axis, Vec3 &delta, bool released) {
   auto &in = ui_.in;
-  for (char c : in.text)
+  auto &text = released ? play_gizmo_release_.text : in.text;
+  const bool backspace = released ? play_gizmo_release_.backspace : in.key_pressed[platform::KEY_BACKSPACE];
+  for (char c : text)
     if ((c >= '0' && c <= '9') || c == '.' || c == '-' || c == '+' || c == '*' || c == '/' || c == '(' || c == ')') gizmo_typed_ += c;
-  in.text.clear();
-  if (in.key_pressed[platform::KEY_BACKSPACE] && !gizmo_typed_.empty()) gizmo_typed_.pop_back();
+  text.clear();
+  if (backspace && !gizmo_typed_.empty()) gizmo_typed_.pop_back();
   double v = 0.0;
   if (gizmo_typed_.empty() || !ui::eval_number(gizmo_typed_, v)) return false;
   delta = axis * (float)v;

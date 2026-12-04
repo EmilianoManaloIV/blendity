@@ -406,21 +406,6 @@ size_t dissolve_vertices(Mesh &m, std::vector<uint8_t> &vert_sel) {
   return n;
 }
 
-size_t extrude_individual(Mesh &m, std::vector<uint8_t> &face_sel, float distance) {
-  face_sel.resize(m.face_count(), 0);
-  std::vector<uint32_t> faces;
-  for (size_t f = 0; f < face_sel.size(); f++)
-    if (face_sel[f]) faces.push_back((uint32_t)f);
-  for (uint32_t f : faces) {
-    std::vector<uint8_t> one(m.face_count(), 0);
-    one[f] = 1;
-    extrude_faces(m, one, distance);  // face f keeps its index; walls are appended
-  }
-  face_sel.assign(m.face_count(), 0);
-  for (uint32_t f : faces) face_sel[f] = 1;
-  return faces.size();
-}
-
 void shrink_fatten(Mesh &m, const std::vector<uint8_t> &vert_sel, float distance) {
   const std::vector<Vec3> vn = vertex_normals(m);
   for (size_t v = 0; v < m.vert_count() && v < vert_sel.size(); v++)
@@ -654,13 +639,14 @@ size_t open_edge_count(const Mesh &m) {
 
 std::vector<std::pair<uint32_t, uint32_t>> edge_ring_edges(const Mesh &m, uint32_t a, uint32_t b) {
   /* From each face beside the edge, across quads to the opposite side, until
-   * a face that isn't a quad, an open edge or the start again. */
+   * a face that isn't a quad, an open or ambiguous edge, or the start again. */
   std::vector<std::pair<uint32_t, uint32_t>> out{{a, b}};
-  const EdgeFaces ef(m);
+  const EdgeFaces ef(m, EdgeFaces::Table::MainThreadCache);
   std::unordered_set<uint64_t> seen{Mesh::edge_key(a, b)};
   const FaceList start = ef.at(a, b);
-  for (uint32_t s = 0; s < start.size() && s < 2; s++) {
-    uint32_t f = start[s], x = a, y = b;
+  if (start.size() > 2) return out;
+  for (uint32_t f : start) {
+    uint32_t x = a, y = b;
     for (size_t guard = 0; guard < m.face_count(); guard++) {
       if (m.face_size(f) != 4) break;
       const uint32_t *v = m.face_verts(f);
@@ -671,11 +657,8 @@ std::vector<std::pair<uint32_t, uint32_t>> edge_ring_edges(const Mesh &m, uint32
       if (!seen.insert(Mesh::edge_key(p, q)).second) break;
       out.push_back({p, q});
       const FaceList next = ef.at(p, q);
-      uint32_t g = UINT32_MAX;
-      for (uint32_t k = 0; k < next.size(); k++)
-        if (next[k] != f) g = next[k];
-      if (g == UINT32_MAX) break;
-      f = g;
+      if (next.size() != 2) break;
+      f = next[0] == f ? next[1] : next[0];
       x = p;
       y = q;
     }

@@ -8,13 +8,20 @@ action when a test names its id or runs the console command run_action maps it t
 
     python tools/test_coverage_map.py            # the table on stdout (Markdown), empty entries first
     python tools/test_coverage_map.py --check    # exit 1 when an entry is empty (CI can run it)
-    python tools/test_coverage_map.py --check --widgets   # also when a button, field or section is driven by no test (task 0251)
+    python tools/test_coverage_map.py --check --widgets   # fail on any uncovered widget label (task 0251)
+    python tools/test_coverage_map.py --check --widget-baseline   # require the tracked widget gaps to match (ADR 0166)
 """
-import os, re, sys, collections
+import argparse
+import collections
+import json
+import os
+import re
+import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC = os.path.join(ROOT, "src", "editor")
 TESTS = os.path.join(ROOT, "tests")
+WIDGET_BASELINE = os.path.join(ROOT, "tools", "widget_coverage_baseline.json")
 
 def read(p):
     with open(p, encoding="utf-8", errors="replace") as f: return f.read()
@@ -60,9 +67,8 @@ def window_titles():
 def widgets():
     """Task 0251 (ADR 0085): the controls a test can drive by label through record_buttons - u.button(rect, "Label"),
     InspectorReflector fields br.field("Name" ...) / br.color / br.enumeration / br.text. A test covers one when it names the
-    label (click_until(ed, "Label"), button_rect_for_test("Label"), "field:Name"). Listed under kind `widget`; counted toward
-    --check only with --widgets (the baseline is mostly empty). Not scanned yet: button_grid labels and section headers (the
-    headers are not in button_rects)."""
+    label (click_until(ed, "Label"), button_rect_for_test("Label"), "field:Name"). Widget checks are enabled by
+    --widgets or --widget-baseline. The scan excludes button_grid labels and section headers."""
     out = set()
     for n in sorted(os.listdir(SRC)):
         if not n.endswith(".cpp"): continue
@@ -93,8 +99,48 @@ def test_index():
             tests[m.group(1)] = (n, body)
     return tests
 
+def read_widget_baseline():
+    with open(WIDGET_BASELINE, encoding="utf-8") as f:
+        entries = json.load(f)
+    if not isinstance(entries, list):
+        raise ValueError("expected an array of [kind, label] entries")
+    keys = set()
+    for index, entry in enumerate(entries, start=1):
+        if (not isinstance(entry, list) or len(entry) != 2 or entry[0] not in ("button", "field")
+                or not isinstance(entry[1], str) or not entry[1]):
+            raise ValueError(f"entry {index} must be [kind, label] with kind 'button' or 'field' and a nonempty label")
+        kind, label = entry
+        key = (kind, label)
+        if key in keys:
+            raise ValueError(f"duplicate widget key at entry {index}: {kind} {label!r}")
+        keys.add(key)
+    return keys
+
+def check_widget_baseline(widget_empty):
+    try:
+        known = read_widget_baseline()
+    except (OSError, ValueError) as error:
+        print(f"Invalid widget coverage baseline {WIDGET_BASELINE}: {error}", file=sys.stderr)
+        return False
+    new = widget_empty - known
+    stale = known - widget_empty
+    for kind, label in sorted(new):
+        print(f"New uncovered widget: {kind} {label!r}", file=sys.stderr)
+    for kind, label in sorted(stale):
+        print(f"Stale widget baseline entry: {kind} {label!r}", file=sys.stderr)
+    return not (new or stale)
+
 def main():
-    check = "--check" in sys.argv
+    parser = argparse.ArgumentParser(description="List the tests that cover required routes and widget labels.",
+                                     allow_abbrev=False)
+    parser.add_argument("--check", action="store_true", help="fail on uncovered required routes")
+    widget_mode = parser.add_mutually_exclusive_group()
+    widget_mode.add_argument("--widgets", action="store_true", help="with --check, fail on any uncovered widget")
+    widget_mode.add_argument("--widget-baseline", action="store_true",
+                             help="with --check, fail when uncovered widgets differ from the tracked baseline")
+    args = parser.parse_args()
+    if args.widget_baseline and not args.check:
+        parser.error("--widget-baseline requires --check")
     tests = test_index()
     rows = []  # (kind, name, [tests])
     def users(patterns):
@@ -118,12 +164,14 @@ def main():
     for verb, path in reach:
         rows.append(("reach", verb + " -> " + path.split(">")[-1], users([r"kConsoleReach"])))
     widget_rows = []
+    widget_empty = set()
     for kind, label in widgets():
         pats = [r'click_until\([^,]+,\s*"' + re.escape(label) + r'"', r'button_rect_for_test\("' + re.escape(label) + r'"', r'"field:' + re.escape(label) + r'"', r'"menu:' + re.escape(label) + r'"']
-        widget_rows.append(("widget:" + kind, label, users(pats)))
-    widgets_count = "--widgets" in sys.argv
+        test_users = users(pats)
+        widget_rows.append(("widget:" + kind, label, test_users))
+        if not test_users:
+            widget_empty.add((kind, label))
     empty = [r for r in rows if not r[2]]
-    widget_empty = [r for r in widget_rows if not r[2]]
     rows = rows + widget_rows
     print("| kind | name | tests | first test |")
     print("|---|---|---|---|")
@@ -132,8 +180,12 @@ def main():
         if len(first) > 70: first = first[:67] + "..."
         print(f"| {kind} | `{name}` | {len(ts)} | {first} |")
     print()
-    print(f"{len(rows) - len(widget_rows)} entries, {len(empty)} empty; {len(widget_rows)} widgets, {len(widget_empty)} not driven by label; {len(tests)} tests read")
-    if check and (empty or (widgets_count and widget_empty)): sys.exit(1)
+    print(f"{len(rows) - len(widget_rows)} entries, {len(empty)} empty; {len(widget_rows)} widgets, {len(widget_empty)} not driven by label; {len(tests)} tests read",
+          flush=args.widget_baseline)
+    failed = args.check and (bool(empty) or (args.widgets and bool(widget_empty)))
+    if args.widget_baseline:
+        failed = not check_widget_baseline(widget_empty) or failed
+    return int(failed)
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
