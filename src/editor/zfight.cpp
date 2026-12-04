@@ -12,6 +12,16 @@
 #include <cstring>
 #include <thread>
 
+#ifdef _WIN32
+#  ifndef NOMINMAX
+#    define NOMINMAX
+#  endif
+#  ifndef WIN32_LEAN_AND_MEAN
+#    define WIN32_LEAN_AND_MEAN
+#  endif
+#  include <windows.h>
+#endif
+
 namespace bl {
 
 size_t Editor::zfight_scan(bool scene_wide) {
@@ -244,8 +254,8 @@ uint64_t Editor::overlap_shorter(const Mesh &m, const std::pair<uint64_t, uint64
 }
 
 /* What a check's answer depends on: the topology, eps and every position (bit for bit). */
-static uint64_t overlap_key(const Mesh &m, float eps) {
-  uint64_t h = kFnvBasis ^ m.topology_serial();
+static uint64_t overlap_key(const Mesh &m, uint64_t topology, float eps) {
+  uint64_t h = kFnvBasis ^ topology;
   auto mix = [&](const void *p, size_t n) { h = mix_bytes(h, p, n); };
   mix(&eps, sizeof(eps));
   const size_t n = m.positions.size();
@@ -274,43 +284,90 @@ void Editor::overlap_take_job(bool wait) {
     idx = overlap_job_.get();
   } catch (const std::exception &e) {  // (out of memory on a huge mesh: no rings until the mesh changes, no retry each frame)
     Log::warn("The overlap check stopped: %s", e.what());
+    ui_.redraw = true;
     return;
   }
   overlap_keep(key, idx.verts, idx.edge_pairs);
   ui_.redraw = true;
   overlap_index_ = std::move(idx);  // (a base for a local check even when superseded: a drag since moved a few vertices)
-  if (key != overlap_.key) {  // (superseded: look again - a known answer, a local check from this one, or a new worker)
+  GameObject *g = edit_mode_ ? edit_object() : nullptr;
+  const MeshFilter *filter = g ? g->get<MeshFilter>() : nullptr;
+  const Mesh *m = filter ? filter->mesh.get() : nullptr;
+  if (key != overlap_.key || !m || overlap_.mesh != m || overlap_.version != m->version ||
+      overlap_.deform != m->deform_version || overlap_.obj != g->id) {
     overlap_.mesh = nullptr;
     overlap_.key = 0;
+    overlap_.verts.clear();
+    overlap_.edges.clear();
     return;
   }
   overlap_.verts = overlap_index_.verts;
   overlap_.edges = overlap_index_.edge_pairs;
 }
 
+void Editor::overlap_cancel_deferred() {
+  if (!overlap_deferred_.key) return;
+  overlap_deferred_ = {};
+  overlap_.mesh = nullptr;
+  overlap_.key = 0;
+  ui_.redraw = true;
+}
+
+void Editor::overlap_reset_edit() {
+  overlap_cancel_deferred();
+  overlap_.topology = 0;
+}
+
+void Editor::overlap_wake(double at) {
+  ui_.next_wakeup = ui_.next_wakeup > 0 ? std::min(ui_.next_wakeup, at) : at;
+}
+
+static constexpr double kOverlapPoll = 0.050;
+static constexpr double kOverlapQuiet = 0.045;  // ADR 0162: less than one worker polling interval.
+
+void Editor::overlap_poll() {
+  overlap_take_job(false);
+  if (overlap_job_.valid()) overlap_wake(ui_.time + kOverlapPoll);
+  if (!overlap_show_ && !overlap_panel_drawn_) overlap_cancel_deferred();
+  if (overlap_deferred_.key && !interacting() && !any_button_down()) overlap_refresh();
+}
+
 /* Task 0108 (ADR 0040), in order: the answer already known for this geometry; a local check after only positions moved;
  * a full check (fast and parallel); past overlap_background_from_ vertices the full check on a worker. */
 void Editor::overlap_refresh(bool wait) {
   overlap_take_job(wait);
-  if (overlap_pending()) {  // (the run loop sleeps between events: wake to take the answer)
-    const double wake = ui_.time + 0.05;
-    ui_.next_wakeup = ui_.next_wakeup > 0 ? std::min(ui_.next_wakeup, wake) : wake;
-  }
   GameObject *g = edit_mode_ ? edit_object() : nullptr;
-  const Mesh *m = g && edit_mesh_ptr() ? edit_mesh_ptr()->get() : nullptr;
+  const MeshFilter *filter = g ? g->get<MeshFilter>() : nullptr;
+  const Mesh *m = filter ? filter->mesh.get() : nullptr;
   if (!m) {
-    overlap_.mesh = nullptr, overlap_.key = 0;
+    overlap_reset_edit();
+    overlap_.mesh = nullptr;
+    overlap_.key = 0;
     overlap_.verts.clear(), overlap_.edges.clear();
     return;
   }
-  if (overlap_.mesh == m && overlap_.version == m->version && overlap_.obj == g->id) return;
+  const bool deferred = overlap_deferred_.key != 0;
+  const bool worker = overlap_job_.valid();
+  const bool observed = overlap_.obj == g->id && overlap_.topology != 0;
+  const bool same_mesh = observed && overlap_.mesh == m && overlap_.version == m->version && overlap_.deform == m->deform_version;
+  if (worker) overlap_wake(ui_.time + kOverlapPoll);  // The run loop sleeps between events.
+  if (same_mesh && !deferred) return;
+  const double now = clock_now();
+  if (same_mesh && deferred && !wait && (now < overlap_deferred_.due || worker)) {
+    if (now < overlap_deferred_.due) overlap_wake(overlap_deferred_.due);
+    return;
+  }
   ProfileScope prof{prof_.ms_overlap, {}};
+  const uint64_t topology = m->topology_serial();
+  const bool topology_changed = observed && topology != overlap_.topology;
   overlap_.mesh = m;
   overlap_.version = m->version;
+  overlap_.deform = m->deform_version;
   overlap_.obj = g->id;
+  overlap_.topology = topology;
   const float eps = meshops::overlap_eps(*m, overlap_eps_);
-  const uint64_t key = overlap_key(*m, eps);
-  if (key == overlap_.key) {  // (the same geometry in a new copy: a selection that copied the mesh)
+  const uint64_t key = overlap_key(*m, topology, eps);
+  if (key == overlap_.key && !deferred) {  // (the same geometry in a new copy: a selection that copied the mesh)
     prof_.overlap_reused++;
     return;
   }
@@ -319,6 +376,7 @@ void Editor::overlap_refresh(bool wait) {
     if (overlap_known_[i].key != key) continue;
     std::rotate(overlap_known_.begin() + (std::ptrdiff_t)i, overlap_known_.begin() + (std::ptrdiff_t)i + 1, overlap_known_.end());  // (used last: kept longest)
     overlap_.verts = overlap_known_.back().verts, overlap_.edges = overlap_known_.back().edges;
+    overlap_deferred_ = {};
     prof_.overlap_reused++;
     return;
   }
@@ -326,15 +384,30 @@ void Editor::overlap_refresh(bool wait) {
   const size_t max_moved = m->vert_count() >= overlap_background_from_ ? 4096 : std::max<size_t>(64, m->vert_count() / 8);
   if (meshops::overlap_check_local(*m, eps, overlap_index_, max_moved)) {
     overlap_.verts = overlap_index_.verts, overlap_.edges = overlap_index_.edge_pairs;
+    overlap_deferred_ = {};
     prof_.overlap_local++;
     overlap_keep(key, overlap_.verts, overlap_.edges);
     return;
   }
   overlap_.verts.clear(), overlap_.edges.clear();  // (until the new answer: never rings for the geometry before)
   if (!wait && overlap_on_worker(m->vert_count())) {
+    if (worker && overlap_job_key_ == key) {
+      overlap_deferred_ = {};
+      return;
+    }
+    if ((topology_changed || deferred) && overlap_low_cpu_budget()) {
+      if (overlap_deferred_.key != key) overlap_deferred_ = {key, now + kOverlapQuiet};
+      if (now < overlap_deferred_.due) {
+        overlap_wake(overlap_deferred_.due);
+        return;
+      }
+      if (worker) return;  // Keep the latest request while the earlier snapshot finishes.
+    }
+    overlap_deferred_ = {};
     overlap_start_job(key, eps);
     return;
   }
+  overlap_deferred_ = {};
   prof_.overlap_checks++;
   const auto t0 = std::chrono::steady_clock::now();
   meshops::overlap_check(*m, eps, overlap_index_);
@@ -347,6 +420,19 @@ void Editor::overlap_refresh(bool wait) {
  * about a frame at the rate this machine's checks have run (entering Edit Mode on a 50k-face mesh: ~25 ms). */
 bool Editor::overlap_on_worker(size_t verts) const {
   return verts >= overlap_background_from_ || overlap_ms_per_vertex_ * (double)verts > overlap_budget_ms_;
+}
+
+bool Editor::overlap_low_cpu_budget() const {
+  if (overlap_cpu_budget_override_ > 0) return overlap_cpu_budget_override_ <= 2;
+#ifdef _WIN32
+  // A process mask describes the whole budget only on single-group systems.
+  DWORD_PTR mask = 0, system = 0;
+  if (GetActiveProcessorGroupCount() == 1 && GetProcessAffinityMask(GetCurrentProcess(), &mask, &system) && mask) {
+    mask &= mask - 1;
+    return (mask & (mask - 1)) == 0;
+  }
+#endif
+  return sys::hardware_threads() <= 2;
 }
 
 /* The rate from checks big enough that their fixed costs don't swamp it, eased so one slow check doesn't swing it.
@@ -367,25 +453,26 @@ void Editor::overlap_start_job(uint64_t key, float eps) {
   (void)held->edge_cache();
   (void)held->topology_serial();
   overlap_job_key_ = key;
-  overlap_job_ = std::async(std::launch::async, [held, eps, delay = overlap_worker_delay_ms_] {
+  overlap_job_ = std::async(std::launch::async, [held, eps, delay = overlap_worker_delay_ms_, gate = overlap_worker_gate_] {
+    if (gate.valid()) gate.wait();  // (tests: hold the old snapshot until the replacement is pending)
     if (delay > 0) std::this_thread::sleep_for(std::chrono::milliseconds(delay));  // (tests)
     meshops::OverlapIndex idx;
     JobSystem::global().run_background([&] { meshops::overlap_check(*held, eps, idx); });
     return idx;
   });
   prof_.overlap_background++;
-  const double wake = ui_.time + 0.05;
-  ui_.next_wakeup = ui_.next_wakeup > 0 ? std::min(ui_.next_wakeup, wake) : wake;
+  overlap_wake(ui_.time + kOverlapPoll);
 }
 
 bool Editor::overlap_current() {
-  if (!interacting()) {
+  if (!interacting() && !any_button_down()) {
     overlap_refresh();
     return true;
   }
   GameObject *g = edit_mode_ ? edit_object() : nullptr;
-  const Mesh *m = g && edit_mesh_ptr() ? edit_mesh_ptr()->get() : nullptr;
-  return m && overlap_.mesh == m && overlap_.version == m->version && overlap_.obj == g->id;
+  const MeshFilter *filter = g ? g->get<MeshFilter>() : nullptr;
+  const Mesh *m = filter ? filter->mesh.get() : nullptr;
+  return m && overlap_.mesh == m && overlap_.version == m->version && overlap_.deform == m->deform_version && overlap_.obj == g->id;
 }
 
 /* Yellow rings on vertices lying on top of each other, magenta lines on edges that do. */
@@ -423,6 +510,8 @@ size_t Editor::overlap_select() {
   overlap_refresh(true);  // (a worker's check waited for: the selection needs it)
   if (!edit_mode_ || !edit_object()) return 0;
   const Mesh &m = **edit_mesh_ptr();
+  // Leaving Face Mode copies face selection to vertices. Do that before replacing the vertex selection.
+  if (elem_ == EditElement::Face) set_edit_element(EditElement::Vertex);
   vert_sel_.assign(m.vert_count(), 0);
   size_t n = 0;
   auto pick = [&](uint32_t v) {
@@ -434,7 +523,6 @@ size_t Editor::overlap_select() {
     const uint64_t k = overlap_shorter(mm, p);  // the piece lying on the other edge, not the edge it lies on
     pick((uint32_t)(k >> 32)), pick((uint32_t)(k & 0xFFFFFFFF));
   }
-  if (elem_ == EditElement::Face) set_edit_element(EditElement::Vertex);
   face_sel_.assign(m.face_count(), 0);
   if (elem_ == EditElement::Edge) edges_from_verts();
   Log::info("Selected %zu vertices: %zu overlapping vertex pair(s) and the shorter edge of %zu overlapping pair(s)", n, overlap_.verts.size(),
@@ -465,6 +553,7 @@ size_t Editor::overlap_merge() {
 
 void Editor::draw_overlap_panel(ui::Layout &lay) {
   auto &u = ui_;
+  overlap_panel_drawn_ = true;
   overlap_current();  // (during a drag the panel shows what was found before it)
   if (!edit_mode_ || !edit_object()) {
     u.label(lay.row(), "Edit a mesh (" + key("mode.edit_toggle") + ") to see overlapping vertices and edges.", u.theme.text_dim);
