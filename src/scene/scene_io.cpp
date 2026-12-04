@@ -1625,20 +1625,38 @@ std::string asset_key(const std::string &path) {
 /* Assets moved, renamed or deleted this session (to "" when deleted): an undo
  * can bring back a material with the old path, which must follow the file
  * rather than recreate it where it was. */
-std::vector<std::pair<std::string, std::string>> &asset_redirects() {
-  static std::vector<std::pair<std::string, std::string>> r;
+struct AssetRedirect {
+  std::string from, to;
+  uint64_t sequence;
+};
+uint64_t asset_redirect_sequence = 0;
+std::vector<AssetRedirect> &asset_redirects() {
+  static std::vector<AssetRedirect> r;
   return r;
+}
+std::unordered_map<std::string, uint64_t> &recreated_material_paths() {
+  static std::unordered_map<std::string, uint64_t> paths;
+  return paths;
+}
+uint64_t current_material_redirect_start(const std::string &key) {
+  const auto &paths = recreated_material_paths();
+  const auto it = paths.find(key);
+  return it == paths.end() ? 0 : it->second;
 }
 bool path_under(const std::string &path, const std::string &prefix) {
   return path == prefix || (path.size() > prefix.size() && path.compare(0, prefix.size(), prefix) == 0 && path[prefix.size()] == '/');
 }
-std::string follow_redirects(std::string key) {
+std::string follow_redirects(std::string key, uint64_t after = 0) {
   for (const auto &r : asset_redirects())
-    if (path_under(key, r.first)) {
-      if (r.second.empty()) return std::string();
-      key = r.second + key.substr(r.first.size());
+    if (r.sequence > after && path_under(key, r.from)) {
+      if (r.to.empty()) return std::string();
+      key = r.to + key.substr(r.from.size());
     }
   return key;
+}
+std::string current_material_path(std::string key) {
+  const uint64_t after = current_material_redirect_start(key);
+  return follow_redirects(std::move(key), after);
 }
 }  // namespace
 
@@ -1663,9 +1681,7 @@ void set_foreign_material_loader(ForeignMaterialLoader loader, std::function<boo
   foreign_probe() = std::move(is_foreign);
 }
 
-MaterialPtr material_asset(const std::string &path_in) {
-  if (path_in.empty()) return nullptr;
-  const std::string path = follow_redirects(asset_key(path_in));
+static MaterialPtr load_material_asset_at(const std::string &path) {
   if (path.empty()) return nullptr;
   auto &lib = asset_library();
   auto it = lib.find(path);
@@ -1679,8 +1695,14 @@ MaterialPtr material_asset(const std::string &path_in) {
   if (!own && !m->foreign) return nullptr;
   m->name = fs::stem(path);  // Unity: the file's name is the material's name (a copied file keeps the old one inside)
   m->asset_path = path;
+  m->asset_redirect_start = current_material_redirect_start(path);
   lib[path] = {m, m->version};
   return m;
+}
+
+MaterialPtr material_asset(const std::string &path_in) {
+  if (path_in.empty()) return nullptr;
+  return load_material_asset_at(current_material_path(asset_key(path_in)));
 }
 
 void preload_material_assets(const std::vector<std::string> &paths) {
@@ -1690,7 +1712,7 @@ void preload_material_assets(const std::vector<std::string> &paths) {
   static std::unordered_set<std::string> skipped;
   std::vector<std::string> todo;
   for (const std::string &p : paths) {
-    const std::string path = follow_redirects(asset_key(p));
+    const std::string path = current_material_path(asset_key(p));
     if (path.empty() || lib.find(path) != lib.end()) continue;
     if (skipped.count(path)) continue;
     todo.push_back(path);
@@ -1714,7 +1736,10 @@ void preload_material_assets(const std::vector<std::string> &paths) {
       skipped.insert(todo[i]);
       continue;
     }
-    if (lib.find(todo[i]) == lib.end()) lib[todo[i]] = {made[i], made[i]->version};
+    if (lib.find(todo[i]) == lib.end()) {
+      made[i]->asset_redirect_start = current_material_redirect_start(todo[i]);
+      lib[todo[i]] = {made[i], made[i]->version};
+    }
   }
 }
 
@@ -1727,6 +1752,22 @@ MaterialPtr create_material_asset(const Material &src, const std::string &path_i
   const std::string file = resolve_asset_path(path);
   fs::make_dirs(fs::parent(file));
   if (!fs::write_file(file, save_material_text(*m))) return nullptr;
+  // Only an exact deletion is superseded, and only for the new material and future path lookups.
+  // Historical copies still see the original redirect. A rename or folder redirect keeps its meaning.
+  m->asset_redirect_start = current_material_redirect_start(path);
+  uint64_t exact_deletion = 0;
+  for (const auto &r : asset_redirects()) {
+    if (r.sequence <= m->asset_redirect_start || !path_under(path, r.from)) continue;
+    if (r.from != path || !r.to.empty()) {
+      exact_deletion = 0;
+      break;
+    }
+    exact_deletion = r.sequence;
+  }
+  if (exact_deletion) {
+    m->asset_redirect_start = exact_deletion;
+    recreated_material_paths()[path] = exact_deletion;
+  }
   asset_library()[path] = {m, m->version};
   return m;
 }
@@ -1835,7 +1876,7 @@ ProceduralTexturePtr create_texture_asset(const ProceduralTexture &src, const st
   const std::string path = asset_key(path_in);
   /* A texture made again under a name that was renamed or deleted this session: that name is its own again. */
   auto &red = asset_redirects();
-  red.erase(std::remove_if(red.begin(), red.end(), [&](const std::pair<std::string, std::string> &r) { return path_under(path, r.first); }), red.end());
+  red.erase(std::remove_if(red.begin(), red.end(), [&](const AssetRedirect &r) { return path_under(path, r.from); }), red.end());
   auto t = std::make_shared<ProceduralTexture>(src);
   t->asset_path = path;
   if (t->name.empty() || t->name == "Texture") t->name = fs::stem(path);
@@ -1950,7 +1991,8 @@ void relink_material_assets(Scene &scene, bool take_scene_values) {
     if (!mr) return;
     for (MaterialPtr &m : mr->materials) {
       if (!m || m->asset_path.empty()) continue;
-      const std::string key = follow_redirects(asset_key(m->asset_path));
+      const std::string path = asset_key(m->asset_path);
+      const std::string key = take_scene_values ? follow_redirects(path, m->asset_redirect_start) : current_material_path(path);
       if (key.empty()) {  // its file was deleted: a scene material now
         m->asset_path.clear();
         continue;
@@ -1958,8 +2000,9 @@ void relink_material_assets(Scene &scene, bool take_scene_values) {
       m->asset_path = key;
       auto it = lib.find(key);
       if (it == lib.end()) {
-        MaterialPtr loaded = material_asset(key);  // from disk if it's there
+        MaterialPtr loaded = load_material_asset_at(key);  // from disk if it's there
         if (!loaded) {
+          if (!take_scene_values) m->asset_redirect_start = current_material_redirect_start(key);
           lib[key] = {m, 0};  // a missing file: this copy becomes the asset (saved on the next save)
           continue;
         }
@@ -1967,6 +2010,11 @@ void relink_material_assets(Scene &scene, bool take_scene_values) {
       }
       MaterialPtr &shared = it->second.m;
       if (shared != m) {
+        if (take_scene_values && shared->asset_redirect_start > m->asset_redirect_start) {
+          // Package revival can remove a deletion redirect while a pre-deletion snapshot still exists.
+          m->asset_path.clear();
+          continue;
+        }
         if (take_scene_values && shared->version != m->version) {
           /* An undo / redo brought back other values: the asset takes them. */
           const uint64_t v = std::max(shared->version, m->version) + 1;
@@ -1999,6 +2047,7 @@ void detach_material_assets(Scene &scene) {
 void clear_material_assets() {
   asset_library().clear();
   asset_redirects().clear();
+  recreated_material_paths().clear();
 }
 
 const std::vector<std::pair<std::string, MaterialPtr>> &loaded_material_assets() {
@@ -2021,7 +2070,7 @@ size_t retarget_material_assets(const std::string &from_in, const std::string &t
   const std::string from = asset_key(from_in), to = asset_key(to_in);
   if (from.empty() || from == to) return 0;
   auto &lib = asset_library();
-  asset_redirects().push_back({from, to});
+  asset_redirects().push_back({from, to, ++asset_redirect_sequence});
   std::vector<std::pair<std::string, AssetEntry>> moved;
   for (auto it = lib.begin(); it != lib.end();) {
     if (path_under(it->first, from)) {
@@ -2043,7 +2092,7 @@ size_t retarget_material_assets(const std::string &from_in, const std::string &t
 size_t forget_material_assets(const std::string &path_in) {
   const std::string path = asset_key(path_in);
   auto &lib = asset_library();
-  asset_redirects().push_back({path, std::string()});
+  asset_redirects().push_back({path, std::string(), ++asset_redirect_sequence});
   size_t n = 0;
   for (auto it = lib.begin(); it != lib.end();) {
     if (path_under(it->first, path)) {
@@ -2076,6 +2125,7 @@ size_t reload_foreign_materials(const std::string &under_in, std::vector<Materia
     fresh.name = fs::stem(kv.first);
     if (!foreign_loader()(text, kv.first, fresh)) continue;
     fresh.name = fs::stem(kv.first), fresh.asset_path = kv.first, fresh.foreign = true;
+    fresh.asset_redirect_start = e.m->asset_redirect_start;  // Same asset, with its values replaced by the file.
     if (reread) reread->push_back(e.m);  // historical copies can differ even when the library asset matches the file
     if (!stand_in && save_material_text(fresh) == save_material_text(*e.m)) continue;  // (read as before: nothing to tell its users)
     const uint64_t version = std::max(e.m->version, fresh.version) + 1;
@@ -2096,7 +2146,7 @@ size_t revive_asset_paths(const std::string &under_in) {
   auto &red = asset_redirects();
   const size_t before = red.size();
   red.erase(std::remove_if(red.begin(), red.end(),
-                           [&](const std::pair<std::string, std::string> &r) { return r.second.empty() && (path_under(r.first, under) || path_under(under, r.first)); }),
+                           [&](const AssetRedirect &r) { return r.to.empty() && (path_under(r.from, under) || path_under(under, r.from)); }),
             red.end());
   return before - red.size();
 }
