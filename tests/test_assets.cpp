@@ -17083,6 +17083,59 @@ static void tests_round671() {
   });
 }
 
+static void tests_round673() {
+  test("round 673: failed Unity directory scans do not sign the GUID index", [] {
+    const std::string project = fs::join(test_dir(), "r673_guid_scan");
+    const std::string assets = fs::join(project, "Assets");
+    r507te::clean(project);
+    std::shared_ptr<const UnityGuidIndex> previous;
+    bool reused = true;
+    for (int attempt = 0; attempt < 3; ++attempt) {
+      const auto result = unity_guid_index_checked(assets, project, &reused);
+      CHECK(!reused && result && result->empty() && result != previous);
+      previous = result;
+    }
+
+    fs::make_dirs(assets);
+    const std::string guid(32, 'a');
+    CHECK(fs::write_file(fs::join(assets, "A.mat.meta"), "fileFormatVersion: 2\nguid: " + guid + "\n"));
+    const auto result = unity_guid_index_checked(assets, project, &reused);
+    CHECK(!reused && result && result->count(guid) == 1);
+    CHECK(unity_guid_index_checked(assets, project, &reused) == result && reused);
+    r507te::clean(project);
+  });
+
+  test("round 673: a new package marker stays protected from a same-tick rewrite after a metadata miss", [] {
+    const std::string project = fs::join(test_dir(), "r673_guid_marker");
+    const std::string assets = fs::join(project, "Assets");
+    const std::string package = fs::join(assets, "Package");
+    const std::string marker = fs::join(package, ".unity-guids");
+    const std::string original(32, 'a'), rewritten(32, 'b');
+    const std::string suffix = "\tA.mat\tAssets/Package/A.mat\n";
+    r507te::clean(project);
+    CHECK(fs::make_dirs(package));
+    CHECK(fs::write_file(fs::join(package, "A.mat"), "test material"));
+    bool reused = true;
+    auto initial = unity_guid_index_checked(assets, project, &reused);
+    CHECK(!reused && initial->empty());
+
+    CHECK(fs::write_file(marker, original + suffix));
+    auto added = unity_guid_index_checked(assets, project, &reused);
+    CHECK(!reused && added != initial && added->count(original) == 1);
+    CHECK(unity_guid_index_checked(assets, project, &reused) == added && reused);
+    const auto path = std::filesystem::u8path(marker);
+    std::error_code ec;
+    const auto written = std::filesystem::last_write_time(path, ec);
+    CHECK(!ec);
+    CHECK(fs::write_file(marker, rewritten + suffix));
+    std::filesystem::last_write_time(path, written, ec);
+    CHECK(!ec);
+    auto updated = unity_guid_index_checked(assets, project, &reused);
+    CHECK(!reused && updated != added && updated->count(original) == 0 && updated->count(rewritten) == 1);
+    r507te::clean(project);
+  });
+}
+
 void run_assets_tests() {
   image_tests();
   import_and_material_tests();
@@ -17241,4 +17294,5 @@ void run_assets_tests() {
   });
   tests_round645();
   tests_round671();
+  tests_round673();
 }
