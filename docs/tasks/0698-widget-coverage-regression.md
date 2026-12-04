@@ -5,7 +5,7 @@
 - **Requirements:** R-14
 - **Decisions:** ADR 0166
 - **Implementation:** Project implementer for the coverage tool and local chain.
-- **PR:** Pending
+- **PR:** [#529](https://github.com/EmilianoManaloIV/blendity/pull/529) targets main and is carried by [#530](https://github.com/EmilianoManaloIV/blendity/pull/530). Reviewed head `3d96b3feceebf7ff289fbc4dbf01878401fd0e7d`.
 
 ## Goal
 

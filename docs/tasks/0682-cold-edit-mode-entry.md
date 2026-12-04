@@ -5,7 +5,7 @@
 - **Requirements:** R-05, R-07, Q-04.
 - **Decisions:** Preserve the first-entry overlap schedule in ADR 0162, edit representation, overlay and Undo semantics. Record an ADR before changing cache ownership or a mode-transition contract.
 - **Implementation:** Modeling implementer with independent test and review. Coordinate mesh and Scene files with tasks 0677 and 0680.
-- **PR:** Pending. Targets main.
+- **PR:** [#530](https://github.com/EmilianoManaloIV/blendity/pull/530) targets main. Initial reviewed head `4dfbd5a718d7be55c83af1b777c4aec1f5ee20b4`.
 
 ## Goal
 
