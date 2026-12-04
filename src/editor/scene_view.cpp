@@ -37,12 +37,21 @@ int looptools_f9_rows(const std::string &op);
 /* Scene view                                                             */
 /* ===================================================================== */
 
+Recti Editor::below_view_header(const Recti &r) const {
+  const int height = ui_.row_h() + ui_.px(4);
+  return {r.x, r.y + height, r.w, r.h - height};
+}
+
+void Editor::begin_scene_projection(const Recti &view) {
+  scene_rt_.attach(fb_, view);
+  scene_r3d_.begin(&scene_rt_, cam_.view(), cam_.proj(view.w / (float)view.h), LightingEnv(), raster_opt_);
+}
+
 void Editor::draw_scene_view(const Recti &r) {
   BL_ZONE("scene_view");
   auto &u = ui_;
-  int bh = u.row_h() + u.px(4);  // (round 509: the header's controls are a row high, on 2 px margins - the strip, and so the view under it, keep their size)
-  Recti bar{r.x, r.y, r.w, bh};
-  Recti view{r.x, r.y + bh, r.w, r.h - bh};
+  Recti view = below_view_header(r);
+  Recti bar{r.x, r.y, r.w, view.y - r.y};
   scene_rect_ = view;
   scene_drawn_ = true;
   any_scene_drawn_ = true;
@@ -67,8 +76,7 @@ void Editor::draw_scene_view(const Recti &r) {
 
   /* Gizmo math and picking need this frame's camera matrices before we
    * render, so transforms applied by a drag show up in the same frame. */
-  scene_rt_.attach(fb_, view);
-  scene_r3d_.begin(&scene_rt_, cam_.view(), cam_.proj(view.w / (float)view.h), LightingEnv(), raster_opt_);
+  begin_scene_projection(view);
   bool gizmo_busy = quick_menu_took || other_owns || toast_took;
   const uint64_t moved_before_tools = edit_epoch::transforms();
   if (!other_owns) gizmo_busy = scene_tool_updates(view, gizmo_busy);
@@ -962,9 +970,66 @@ int perf_gizmo_handle(const std::string &word) {
 
 bool Editor::gizmo_scale_handle_hot() const { return (tool_ == Tool::Scale || tool_ == Tool::Transform) && gizmo_hot_ >= H_SCALE_X && gizmo_hot_ <= H_SCALE_ALL; }
 
-bool Editor::gizmo_update(const Recti &view) {
+/* Rig controls normally identify their role. Hand-authored IK can name an ordinary object as its target or pole:
+ * check that binding on acquisition, never by walking the scene on each movement. */
+bool Editor::is_pose_gizmo(const std::vector<GameObject *> &objects) const {
+  if (origin_edit_ || gizmo_axis_ > H_ROT_VIEW) return false;
+  for (GameObject *g : objects) {
+    const RigControl *control = g->get<RigControl>();
+    if (control && (control->role == RigControl::IKTarget || control->role == RigControl::IKPole || control->role == RigControl::FK)) return true;
+    if (gizmo_axis_ >= H_ROT_X && g->get<Bone>()) return true;
+  }
+  if (!IKConstraint::live.load(std::memory_order_relaxed)) return false;
+  bool bound = false;
+  scene_->for_each([&](GameObject &bone) {
+    const IKConstraint *ik = bone.get<IKConstraint>();
+    if (bound || !ik) return;
+    for (GameObject *g : objects)
+      if ((ik->target == g->name && ik_target_of(*scene_, bone) == g) ||
+          (ik->pole == g->name && ik_pole_of(*scene_, bone) == g)) bound = true;
+  });
+  return bound;
+}
+
+void Editor::capture_play_gizmo_release(const Event &e) {
+  auto &in = ui_.in;
+  if (e.button != 0 || !in.down[0] || e.cancel || in.cancelled || play_gizmo_release_.valid) return;
+  int mods = e.mods;
+  if (in.key_down[KEY_SHIFT] || (sticky_add_ >= 2 && pointer_window_ == active_window_)) mods |= MOD_SHIFT;
+  if (in.key_down[KEY_CTRL]) mods |= MOD_CTRL;
+  const bool typed_axis = gizmo_axis_ <= H_MOVE_Z;
+  play_gizmo_release_ = {e.x, e.y, mods, in.key_down[KEY_V], true, typed_axis && in.key_pressed[KEY_BACKSPACE], {}};
+  if (typed_axis) {
+    // The drag takes the input that preceded its release. Later events still go to the UI.
+    play_gizmo_release_.text.swap(in.text);
+    in.key_pressed[KEY_BACKSPACE] = false;
+  }
+}
+
+void Editor::apply_play_gizmo() {
+  DockNode *leaf = dock_find(WindowKind::Scene);
+  if (interaction_window_ != active_window_ || drag_ != Drag::Gizmo || !leaf ||
+      leaf->active < 0 || leaf->active >= (int)leaf->tabs.size() ||
+      leaf->tabs[leaf->active] != WindowKind::Scene ||
+      (ui_.in.cancelled && !play_gizmo_release_.valid)) return end_play_gizmo();
+  // Scene belongs to the non-folding Views group: only the tab bar and Scene header precede its viewport.
+  const Recti view = below_view_header(below_view_header(leaf->rect));
+  if (view.w < 8 || view.h < 8) return end_play_gizmo();
+  if (!ui_.in.down[0] && !ui_.in.released[0]) return end_play_gizmo();
+  scene_rect_ = view;
+  begin_scene_projection(view);
+  gizmo_update(view, true);
+}
+
+bool Editor::gizmo_update(const Recti &view, bool before_play_solve) {
   auto &u = ui_;
   auto &in = u.in;
+  if (!before_play_solve && play_gizmo_window_ == active_window_) {
+    gizmo_hot_ = gizmo_axis_;
+    u.cursor = Cursor::Move;
+    if (play_gizmo_release_.valid || !in.down[0]) end_play_gizmo();
+    return true;  // already sampled before constraints and springs, including the release position
+  }
   gizmo_hot_ = -1;
   if (!show_gizmos_ || weight_paint_ || vertex_paint_ || sculpt_ || paint_ || autorig_.active || tool_ == Tool::View || pp_.active || modal_.active || xf_.active || knife_.active || draw_.active || room_.active || blockout_drag_.active || (drag_ != Drag::None && drag_ != Drag::Gizmo)) return false;
   if (puppet_control_selected()) return false;  // (round 346: a bone selected by its control is posed by the control, no gizmo over it)
@@ -973,6 +1038,10 @@ bool Editor::gizmo_update(const Recti &view) {
   GameObject *eo = edit_mode_ ? edit_object() : nullptr;
   std::vector<int> cpts;  // a curve's selected control points (task 0042)
   GameObject *co = eo ? nullptr : point_target(cpts);
+  if (before_play_solve && (eo || co || origin_edit_)) {
+    end_play_gizmo();
+    return false;
+  }
   std::vector<GameObject *> objs;
   Vec3 pivot;
   if (co) {
@@ -1003,6 +1072,11 @@ bool Editor::gizmo_update(const Recti &view) {
   }
   else {
     objs = selected_objects(true);
+    if (before_play_solve && !std::equal(objs.begin(), objs.end(), gizmo_starts_.begin(), gizmo_starts_.end(),
+                                        [](GameObject *g, const GizmoStart &start) { return g->id == start.id; })) {
+      end_play_gizmo();
+      return false;
+    }
     if (objs.empty()) return false;
     if (pivot_center_) {
       AABB b;
@@ -1224,6 +1298,11 @@ bool Editor::gizmo_update(const Recti &view) {
       gizmo_start_hit_ = ray_plane(ray, pivot, n, t) ? ray.origin + ray.dir * t : pivot;
     }
     gizmo_start_angle_ = std::atan2((float)in.my - ps.y, (float)in.mx - ps.x);
+    if (playing_ && !eo && !co && is_pose_gizmo(objs)) {
+      play_gizmo_window_ = active_window_;
+      if (!in.down[0]) end_play_gizmo();
+      return true;  // this press established the baseline; the next movement belongs before the solve
+    }
   }
 
   /* A curve's or lattice's points: each from where it started (world), written back in the object's space. */
@@ -1242,8 +1321,15 @@ bool Editor::gizmo_update(const Recti &view) {
     }
     auto vw = [&](size_t i) { return i < gizmo_vert_w_.size() ? gizmo_vert_w_[i] : 0.0f; };
     gizmo_hot_ = gizmo_axis_;
-    bool snap = snap_ || in.ctrl();
-    Ray ray = scene_r3d_.screen_ray((float)(in.mx - view.x), (float)(in.my - view.y));
+    // Hover and key events after the release still belong to the UI, but cannot change where the drag ended.
+    const bool released = before_play_solve && play_gizmo_release_.valid;
+    const int mx = released ? play_gizmo_release_.x : in.mx;
+    const int my = released ? play_gizmo_release_.y : in.my;
+    const int mods = released ? play_gizmo_release_.mods : in.mods;
+    const bool ctrl = (mods & platform::MOD_CTRL) != 0;
+    const bool vertex_snap = released ? play_gizmo_release_.vertex_snap : in.key_down[platform::KEY_V];
+    const bool snap = snap_ || ctrl;
+    Ray ray = scene_r3d_.screen_ray((float)(mx - view.x), (float)(my - view.y));
     int h = gizmo_axis_;
     const char *label = "Move";
     if (h <= H_MOVE_FREE) {
@@ -1255,7 +1341,7 @@ bool Editor::gizmo_update(const Recti &view) {
         hit = ray_plane(ray, pivot, n, t) ? ray.origin + ray.dir * t : gizmo_start_hit_;
       }
       Vec3 delta = hit - gizmo_start_hit_;
-      const bool surface = !eo && in.ctrl() && in.shift() && !origin_edit_;
+      const bool surface = !eo && ctrl && (mods & platform::MOD_SHIFT) && !origin_edit_;
       if (snap && !surface && !gizmo_vsnap_) {
         /* Snap the delta in gizmo space (Unity increment snapping). */
         Vec3 local{dot(delta, axis[0]), dot(delta, axis[1]), dot(delta, axis[2])};
@@ -1263,12 +1349,12 @@ bool Editor::gizmo_update(const Recti &view) {
         delta = axis[0] * local.x + axis[1] * local.y + axis[2] * local.z;
       }
       gizmo_snap_shown_ = false;
-      if (gizmo_vsnap_ && in.key_down[platform::KEY_V]) {
+      if (gizmo_vsnap_ && vertex_snap) {
         /* Vertex snapping (Unity's V): the anchor vertex lands on the vertex under the mouse. */
         Vec3 target;
         ScopedTimer st;
-        bool found = nearest_vertex_on_screen(view, in.mx, in.my, (float)u.px(24), false, !eo, target);
-        prefer_origin_target(view, in.mx, in.my, (float)u.px(24), false, !eo, found, target);
+        bool found = nearest_vertex_on_screen(view, mx, my, (float)u.px(24), false, !eo, target);
+        prefer_origin_target(view, mx, my, (float)u.px(24), false, !eo, found, target);
         prof_.ms_snap_pick += st.ms();
         if (found) {
           delta = target - gizmo_vsnap_anchor_;
@@ -1281,7 +1367,7 @@ bool Editor::gizmo_update(const Recti &view) {
         std::vector<GameObject *> moving;
         for (auto &s : gizmo_starts_)
           if (GameObject *g = scene_->find(s.id)) moving.push_back(g);
-        const Ray r2 = scene_r3d_.screen_ray((float)(in.mx - view.x), (float)(in.my - view.y));
+        const Ray r2 = scene_r3d_.screen_ray((float)(mx - view.x), (float)(my - view.y));
         Vec3 p, n;
         ScopedTimer st;
         const bool hit = !moving.empty() && raycast_surface({r2.origin, normalize(r2.dir)}, p, n, moving);
@@ -1297,13 +1383,13 @@ bool Editor::gizmo_update(const Recti &view) {
           gizmo_snap_point_ = p;
         }
       }
-      if (h <= H_MOVE_Z && !eo && !in.ctrl() && !gizmo_vsnap_ && !surface && !gizmo_starts_.empty()) {  // (round 479: a Blockout piece's faces land in other pieces' planes; Ctrl is the grid's here)
+      if (h <= H_MOVE_Z && !eo && !ctrl && !gizmo_vsnap_ && !surface && !gizmo_starts_.empty()) {  // (round 479: a Blockout piece's faces land in other pieces' planes; Ctrl is the grid's here)
         const GameObject *lead = scene_->find(gizmo_starts_.back().id);
         float along = dot(delta, axis[h]);
         if (lead && lead->get<BlockoutPiece>() && blockout_move_snap(view, *lead, gizmo_starts_.back().pos, axis[h], along)) delta = axis[h] * along;
         else if (lead && !lead->get<BlockoutPiece>() && blockout_gizmo_snap(axis[h], along)) delta = axis[h] * along;  // (round 501: moved Blockouts onto other Blockouts)
       }
-      if (h <= H_MOVE_Z) typed_axis_move(axis[h], delta);  // (task 0190: type 2.5 while dragging: exactly 2.5 along the axis)
+      if (h <= H_MOVE_Z) typed_axis_move(axis[h], delta, released);  // (task 0190: type 2.5 while dragging: exactly 2.5 along the axis)
       gizmo_live_delta_ = delta;
       if (eo) {
         ProfileScope prof{prof_.ms_edit_apply, {}};
@@ -1327,7 +1413,7 @@ bool Editor::gizmo_update(const Recti &view) {
       label = "Rotate";
       Vec3 ax = h == H_ROT_VIEW ? cam_.forward() : axis[h - H_ROT_X];
       /* Screen-space angle; sign derived by projecting a tiny rotation. */
-      float a = std::atan2((float)in.my - ps.y, (float)in.mx - ps.x);
+      float a = std::atan2((float)my - ps.y, (float)mx - ps.x);
       float da = a - gizmo_start_angle_;
       while (da > kPi) da -= 2 * kPi;
       while (da < -kPi) da += 2 * kPi;
@@ -1370,7 +1456,7 @@ bool Editor::gizmo_update(const Recti &view) {
       label = "Scale";
       Vec3 f(1.0f);
       if (h == H_SCALE_ALL) {
-        float k = 1.0f + (in.mx - gizmo_press_x_) / (float)u.px(110);
+        float k = 1.0f + (mx - gizmo_press_x_) / (float)u.px(110);
         f = Vec3(std::max(0.001f, k));
       }
       else {
@@ -1379,7 +1465,7 @@ bool Editor::gizmo_update(const Recti &view) {
         proj(pivot + axis[k] * size, tip);
         Vec2 sa = tip - ps;
         float len = std::max(1.0f, length(sa));
-        float along = dot(Vec2((float)(in.mx - gizmo_press_x_), (float)(in.my - gizmo_press_y_)), sa / len);
+        float along = dot(Vec2((float)(mx - gizmo_press_x_), (float)(my - gizmo_press_y_)), sa / len);
         f[k] = 1.0f + along / len;
       }
       if (snap)
@@ -1430,7 +1516,7 @@ bool Editor::gizmo_update(const Recti &view) {
       label = h <= H_MOVE_FREE ? "Move Origin" : "Rotate Origin";
     }
     mark_changed(label);
-    if (!in.down[0]) {
+    if (!before_play_solve && !in.down[0]) {
       drag_ = Drag::None;
       gizmo_axis_ = -1;
       if (autopose_.bone) autopose_end();  // (the pose keyed at the playhead: the same undo step as the drag)
@@ -1599,6 +1685,7 @@ void Editor::enter_edit_mode() {
     Log::warn("Edit Mode needs an active object with a MeshFilter");
     return;
   }
+  if (!edit_mode_ || edit_obj_ != g->id) overlap_reset_edit();
   edit_mode_ = true;
   edit_obj_ = g->id;
   show_edit_shape_full(*g);  // (round 406: a shape opened in the Inspector shows in full here)
@@ -1610,6 +1697,7 @@ void Editor::enter_edit_mode() {
 }
 
 void Editor::exit_edit_mode() {
+  overlap_reset_edit();
   edit_mode_ = false;
   edit_obj_ = 0;
   fold_edit_shape();  // (round 406: the shape being edited takes the edit)

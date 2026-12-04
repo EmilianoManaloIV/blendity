@@ -51,9 +51,15 @@ struct Counters {
 
 class Shadows {
  public:
+  struct Memory {
+    void *owner = nullptr;
+    bool (*allocate)(void *, VkMemoryRequirements, VkMemoryPropertyFlags, VkDeviceMemory &) = nullptr;
+    void (*release)(void *, VkDeviceMemory) = nullptr;
+  };
+
   ~Shadows() { destroy(); }
   /* Loads the device's ray-tracing functions; false (with why) when the device lacks them. */
-  bool init(VkDevice dev, PFN_vkGetDeviceProcAddr gdpa, const VkPhysicalDeviceMemoryProperties &mem, VkDeviceSize scratch_align, std::string *err);
+  bool init(VkDevice dev, PFN_vkGetDeviceProcAddr gdpa, Memory mem, VkDeviceSize scratch_align, std::string *err);
   void destroy();
   bool ready() const { return dev_ != VK_NULL_HANDLE; }
   /* Records the builds this frame needs into `cmd` (missing or stale bottom levels, the top level when the casters
@@ -101,10 +107,8 @@ class Shadows {
   VkDeviceSize tlas_scratch(size_t count);  // the top level's build scratch, at the size it may grow to
   bool build_blas(VkCommandBuffer cmd, const Caster &c, Accel &a, VkDeviceSize &scratch_at, std::string *err);
   bool build_tlas(VkCommandBuffer cmd, const std::vector<VkAccelerationStructureInstanceKHR> &inst, VkDeviceSize scratch_at, std::string *err);
-  uint32_t memory_type(uint32_t bits, VkMemoryPropertyFlags props) const;
-
 #  define BL_RT_FNS(X)                                                                                                     \
-    X(vkCreateBuffer) X(vkDestroyBuffer) X(vkGetBufferMemoryRequirements) X(vkAllocateMemory) X(vkFreeMemory)               \
+    X(vkCreateBuffer) X(vkDestroyBuffer) X(vkGetBufferMemoryRequirements)                                                    \
     X(vkBindBufferMemory) X(vkMapMemory) X(vkUnmapMemory) X(vkCmdPipelineBarrier) X(vkGetBufferDeviceAddressKHR)            \
     X(vkCreateAccelerationStructureKHR) X(vkDestroyAccelerationStructureKHR) X(vkGetAccelerationStructureBuildSizesKHR)     \
     X(vkCmdBuildAccelerationStructuresKHR) X(vkGetAccelerationStructureDeviceAddressKHR)
@@ -115,7 +119,7 @@ class Shadows {
 #  undef BL_RT_DECLARE
 
   VkDevice dev_ = VK_NULL_HANDLE;
-  VkPhysicalDeviceMemoryProperties mem_{};
+  Memory mem_{};
   VkDeviceSize align_ = 256;  // the scratch's alignment: the card's minimum, at least 256
   std::unordered_map<Key, Accel, KeyHash> blas_;
   Accel tlas_;
