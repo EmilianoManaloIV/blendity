@@ -169,6 +169,7 @@ Open each record for its status, amendments and superseding decisions. The numbe
 | [0159](0159-vulkan-queued-presentation.md) | Record Vulkan presentation before the deferred scene completes |
 | [0160](0160-gpu-row-refresh-cohorts.md) | Refresh opaque instance rows in cohorts and transparent rows together |
 | [0161](0161-vulkan-buffer-retirement.md) | Separate logical mesh eviction from Vulkan buffer release |
+| [0162](0162-coalesce-heavy-edit-overlap-scans.md) | Coalesce automatic heavy overlap scans after repeated edits |
 
 ## Template
 

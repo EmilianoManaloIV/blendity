@@ -730,6 +730,7 @@ void Editor::frame_body(std::vector<Event> &events) {
   drop_slots_.clear();  // drop targets register again as the windows draw
   scene_drawn_ = false;  // set by the Scene view when it draws: drops onto it need this frame's picture
   any_scene_drawn_ = false;  // (round 479: the same, for every window's Scene view together)
+  overlap_panel_drawn_ = false;
   drop_textures_.clear();
   drop_rows_.clear();
   drop_folders_.clear();
@@ -827,6 +828,7 @@ void Editor::frame_body(std::vector<Event> &events) {
   ui_ms_ = (float)frame_timer.ms();
   if (window_) present_changed();
   draw_secondary_windows(now);  // (task 0187: after the main window, with its own input each)
+  overlap_poll();  // Harvest a running check even if its Scene tab or panel was hidden.
   if (!any_scene_drawn_ && scene_) {  // (round 479: a held handle and a Room tool's footprint stop when no window draws a Scene view any more - a tab switch; the keymap is off while they run. After the other windows: the Scene view may be in one of them)
     if (blockout_drag_.active) blockout_drag_cancel(scene_->find(blockout_drag_.piece));
     if (room_.stage > 0) room_.stage = 0, room_.typed.clear(), room_.points.clear();

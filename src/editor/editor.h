@@ -1930,14 +1930,18 @@ class Editor {
   const FrameProfile &frame_profile_last_for_test() const { return prof_last_; }
   void overlap_background_from_for_test(size_t n) { overlap_background_from_ = n; }
   void overlap_worker_delay_for_test(int ms) { overlap_worker_delay_ms_ = ms; }  // (the worker sleeps first: seen pending)
+  void overlap_worker_gate_for_test(std::shared_future<void> gate) { overlap_worker_gate_ = std::move(gate); }
   void overlap_budget_for_test(double ms) { overlap_budget_ms_ = ms; }  // (a huge one: every check below the size on the main thread)
+  void overlap_cpu_budget_for_test(int cpus) { overlap_cpu_budget_override_ = cpus; }
   void overlap_learn_rate_for_test(size_t verts, double ms) { overlap_learn_rate(verts, ms); }
   void overlap_forget_for_test() {  // (no answer known: the next check is a full one, as for a mesh never checked)
     overlap_known_.clear();
     overlap_ = {};
     overlap_index_ = {};
+    overlap_deferred_ = {};
   }
   bool overlap_pending_for_test() const { return overlap_pending(); }
+  bool overlap_panel_drawn_for_test() const { return overlap_panel_drawn_; }
   const std::vector<std::pair<uint32_t, uint32_t>> &overlap_verts_for_test() const { return overlap_.verts; }
   const std::vector<std::pair<uint64_t, uint64_t>> &overlap_edges_for_test() const { return overlap_.edges; }
   void gpu_view_drop_for_test() { gpu_view_drop(); }  // as a GPU error does: the card set aside, everything sent again
@@ -7686,12 +7690,13 @@ class Editor {
   /* ---- Overlapping vertices and edges (zfight.cpp): shown live in Edit Mode ---- */
   struct OverlapCache {
     const Mesh *mesh = nullptr;
-    uint64_t version = 0, obj = 0;
+    uint64_t version = 0, deform = 0, obj = 0, topology = 0;
     uint64_t key = 0;  // what was checked (task 0108: the topology, eps and positions), 0: nothing yet
     std::vector<std::pair<uint32_t, uint32_t>> verts;
     std::vector<std::pair<uint64_t, uint64_t>> edges;
   } overlap_;
   bool overlap_show_ = true;   // dots and lines over overlapping vertices / edges while editing
+  bool overlap_panel_drawn_ = false;  // intent to check even when the Scene overlay is off, reset each frame
   float overlap_eps_ = 0.0f;   // 0: 1e-5 of the mesh's size
   /* Task 0108 (ADR 0040): results kept by what was checked (an undo, a redo or a selection that copied the mesh finds
    * its answer), the last full check's cells (a drag's release re-tests only what moved), and a worker for meshes past
@@ -7705,13 +7710,24 @@ class Editor {
   meshops::OverlapIndex overlap_index_;
   std::future<meshops::OverlapIndex> overlap_job_;
   uint64_t overlap_job_key_ = 0;
+  struct OverlapDeferred {
+    uint64_t key = 0;
+    double due = 0;
+  } overlap_deferred_;
   size_t overlap_background_from_ = 200000;
   int overlap_worker_delay_ms_ = 0;
+  std::shared_future<void> overlap_worker_gate_;
+  int overlap_cpu_budget_override_ = 0;
   double overlap_ms_per_vertex_ = 6e-4;  // a full check's time a vertex on this machine (learned; the laptop's ~5e-4)
   double overlap_budget_ms_ = 12.0;      // a full check predicted past it goes to the worker (task 0109)
   bool overlap_on_worker(size_t verts) const;
+  bool overlap_low_cpu_budget() const;
   void overlap_learn_rate(size_t verts, double ms);
-  bool overlap_pending() const { return overlap_job_.valid(); }
+  bool overlap_pending() const { return overlap_job_.valid() || overlap_deferred_.key != 0; }
+  void overlap_cancel_deferred();
+  void overlap_reset_edit();
+  void overlap_poll();
+  void overlap_wake(double at);
   void overlap_keep(uint64_t key, const std::vector<std::pair<uint32_t, uint32_t>> &verts, const std::vector<std::pair<uint64_t, uint64_t>> &edges);
   void overlap_start_job(uint64_t key, float eps);
   void overlap_take_job(bool wait);

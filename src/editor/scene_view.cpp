@@ -1685,6 +1685,7 @@ void Editor::enter_edit_mode() {
     Log::warn("Edit Mode needs an active object with a MeshFilter");
     return;
   }
+  if (!edit_mode_ || edit_obj_ != g->id) overlap_reset_edit();
   edit_mode_ = true;
   edit_obj_ = g->id;
   show_edit_shape_full(*g);  // (round 406: a shape opened in the Inspector shows in full here)
@@ -1696,6 +1697,7 @@ void Editor::enter_edit_mode() {
 }
 
 void Editor::exit_edit_mode() {
+  overlap_reset_edit();
   edit_mode_ = false;
   edit_obj_ = 0;
   fold_edit_shape();  // (round 406: the shape being edited takes the edit)

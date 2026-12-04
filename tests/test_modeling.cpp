@@ -13488,6 +13488,197 @@ static void tests_round667() {
   });
 }
 
+static void tests_round669() {
+  test("round 669 overlap defers heavy edits until quiet, displays the latest exact pairs and keeps explicit checks immediate", [] {
+    Editor ed;
+    r34_open(ed);
+    ed.command("overlaps show on");
+    ed.command("autosmooth off");
+    ed.overlap_background_from_for_test(1);
+    ed.overlap_cpu_budget_for_test(2);
+
+    auto add_quad = [](Mesh &m, float x, float height = 0.0f) {
+      const uint32_t a = m.add_vert({x, height, 0}), b = m.add_vert({x + 1, height, 0});
+      const uint32_t c = m.add_vert({x + 1, height, 1}), d = m.add_vert({x, height, 1});
+      m.add_face({a, d, c, b});
+    };
+    auto add_cap_references = [&](Mesh &m) {
+      // Extrude compacts unreferenced vertices. Surface quads survive and meet the new cap at the default distance.
+      for (float x : {0.0f, 4.0f, 8.0f}) add_quad(m, x, 0.5f);
+    };
+    auto first = std::make_shared<Mesh>();
+    for (float x : {0.0f, 0.0f, 4.0f, 8.0f}) add_quad(*first, x);
+    add_cap_references(*first);
+    auto second = std::make_shared<Mesh>();
+    for (float x : {0.0f, 4.0f, 4.0f}) add_quad(*second, x);
+    auto add_object = [&](const char *name, const MeshPtr &mesh) {
+      GameObject *g = ed.scene().create(name);
+      g->add<MeshFilter>()->mesh = mesh;
+      g->add<MeshRenderer>();
+    };
+    add_object("Overlap edits", first);
+    add_object("Overlap other", second);
+    ed.commit_change("Add overlap fixtures");
+
+    auto frame = [&](double now) {
+      ed.set_clock_for_test(now);
+      ed.step_frame_headless();
+    };
+    auto workers = [&] { return ed.frame_profile_totals().overlap_background; };
+    auto mesh = [&](const char *name) -> const Mesh & {
+      return *ed.scene().find_by_name(name)->get<MeshFilter>()->mesh;
+    };
+    auto empty = [&] { return ed.overlap_verts_for_test().empty() && ed.overlap_edges_for_test().empty(); };
+    auto exact = [&](const Mesh &m) {
+      return ed.overlap_verts_for_test() == meshops::overlapping_vertices_reference(m) &&
+             ed.overlap_edges_for_test() == meshops::overlapping_edges_reference(m);
+    };
+    auto extrude = [&](size_t face, double now, const char *object = "Overlap edits") {
+      ed.command("fsel " + std::to_string(face));
+      const auto &selection = ed.face_sel_for_test();
+      CHECK(face < selection.size() && selection[face] && std::count(selection.begin(), selection.end(), 1) == 1);
+      const size_t verts = mesh(object).vert_count(), faces = mesh(object).face_count();
+      ed.command("editop extrude_individual");
+      frame(now);
+      CHECK(mesh(object).vert_count() == verts + 4 && mesh(object).face_count() == faces + 4);
+    };
+    auto finish_worker = [&](double now, const Mesh &m) {
+      const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+      while (ed.overlap_pending_for_test() && std::chrono::steady_clock::now() < limit) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        frame(now);
+        CHECK(empty() || exact(m));
+      }
+      CHECK(!ed.overlap_pending_for_test() && !empty() && exact(m));
+    };
+
+    ed.command("select Overlap edits");
+    ed.command("edit face");
+    const auto before_entry = workers();
+    frame(1.0);
+    const auto entered = workers();
+    CHECK(entered == before_entry + 1);  // Fresh Edit Mode starts the worker without a quiet interval.
+    finish_worker(1.0, mesh("Overlap edits"));
+
+    extrude(0, 2.000);
+    CHECK(workers() == entered && ed.overlap_pending_for_test() && empty());
+    const auto first_edit = meshops::overlapping_vertices_reference(mesh("Overlap edits"));
+    extrude(2, 2.030);
+    CHECK(workers() == entered && ed.overlap_pending_for_test() && empty());
+    const auto last_edit = meshops::overlapping_vertices_reference(mesh("Overlap edits"));
+    CHECK(!last_edit.empty() && first_edit != last_edit);
+    frame(2.050);  // Past the first edit's deadline, still before the replacement's deadline.
+    CHECK(workers() == entered && ed.overlap_pending_for_test() && empty());
+    frame(2.081);
+    CHECK(workers() == entered + 1);
+    finish_worker(2.081, mesh("Overlap edits"));
+
+    ed.command("undo");
+    frame(2.090);
+    ed.command("overlaps");
+    CHECK(ed.overlap_verts_for_test() == first_edit && exact(mesh("Overlap edits")));
+    ed.command("redo");
+    frame(2.100);
+    CHECK(ed.overlap_verts_for_test() == last_edit && exact(mesh("Overlap edits")));
+
+    const auto before_manual = workers();
+    extrude(3, 3.000);
+    CHECK(workers() == before_manual && ed.overlap_pending_for_test() && empty());
+    ed.command("overlaps");  // No clock advance or worker completion is needed for an explicit check.
+    CHECK(!ed.overlap_pending_for_test() && !empty() && exact(mesh("Overlap edits")));
+    extrude(0, 3.100);
+    ed.command("edit vertex");  // Select is tested from Vertex Mode, after queuing work with a face edit.
+    CHECK(workers() == before_manual && ed.overlap_pending_for_test() && empty());
+    ed.command("overlaps select");
+    const Mesh &selected = mesh("Overlap edits");
+    CHECK(!ed.overlap_pending_for_test() && !empty() && exact(selected));
+    std::vector<uint8_t> expected_selection(selected.vert_count(), 0);
+    for (const auto &pair : meshops::overlapping_vertices_reference(selected))
+      expected_selection[pair.first] = expected_selection[pair.second] = 1;
+    for (const auto &pair : meshops::overlapping_edges_reference(selected)) {
+      const uint64_t edge = Editor::overlap_shorter(selected, pair);
+      expected_selection[(uint32_t)(edge >> 32)] = expected_selection[(uint32_t)edge] = 1;
+    }
+    CHECK(ed.vert_sel_for_test() == expected_selection);
+
+    ed.command("edit face");
+    extrude(2, 4.000);
+    CHECK(workers() == before_manual && ed.overlap_pending_for_test() && empty());
+    ed.command("edit off");
+    ed.command("select Overlap other");
+    ed.command("edit face");
+    frame(4.010);
+    CHECK(workers() == before_manual + 1 && (empty() || exact(mesh("Overlap other"))));
+    finish_worker(4.010, mesh("Overlap other"));
+    frame(4.060);  // The request for the abandoned object must not start when its old deadline arrives.
+    CHECK(workers() == before_manual + 1 && exact(mesh("Overlap other")));
+
+    extrude(0, 5.000, "Overlap other");
+    CHECK(workers() == before_manual + 1 && ed.overlap_pending_for_test() && empty());
+    const size_t before_merge = mesh("Overlap other").vert_count();
+    CHECK(!meshops::overlapping_vertices_reference(mesh("Overlap other")).empty());
+    ed.command("overlaps merge");
+    CHECK(!ed.overlap_pending_for_test() && workers() == before_manual + 1);
+    CHECK(mesh("Overlap other").vert_count() < before_merge);
+    CHECK(meshops::overlapping_vertices_reference(mesh("Overlap other")).empty());
+
+    auto active = std::make_shared<Mesh>();
+    for (float x : {-4.0f, 0.0f, 0.0f, 4.0f, 8.0f}) add_quad(*active, x);
+    add_cap_references(*active);
+    const char *active_name = "Overlap active worker";
+    ed.command("edit off");
+    add_object(active_name, active);
+    ed.commit_change("Add active worker fixture");
+    ed.command("select Overlap active worker");
+    ed.command("edit face");
+    frame(6.000);
+    finish_worker(6.000, mesh(active_name));
+    const auto before_active = workers();
+
+    struct WorkerGate {
+      std::promise<void> signal;
+      bool released = false;
+      void release() {
+        if (!released) signal.set_value();
+        released = true;
+      }
+      ~WorkerGate() { release(); }
+    } gate;
+    ed.overlap_worker_gate_for_test(gate.signal.get_future().share());
+    extrude(1, 7.000, active_name);
+    frame(7.060);
+    CHECK(workers() == before_active + 1 && ed.overlap_pending_for_test() && empty());
+    const auto verts_a = meshops::overlapping_vertices_reference(mesh(active_name));
+    const uint64_t topology_a = mesh(active_name).topology_serial();
+    extrude(3, 7.080, active_name);
+    const auto verts_b = meshops::overlapping_vertices_reference(mesh(active_name));
+    CHECK(topology_a != mesh(active_name).topology_serial() && !verts_a.empty() && !verts_b.empty() && verts_a != verts_b);
+    CHECK(workers() == before_active + 1 && ed.overlap_pending_for_test() && empty());
+    ed.command("layout Default");
+    ed.command("window Game");
+    frame(7.140);  // B is due but A is still gated. Neither the Scene nor the overlap panel is drawn.
+    CHECK(!ed.scene_drawn_for_test() && !ed.overlap_panel_drawn_for_test());
+    CHECK(workers() == before_active + 1 && ed.overlap_pending_for_test() && empty());
+    ed.overlap_worker_gate_for_test({});
+    gate.release();
+    finish_worker(7.140, mesh(active_name));
+    CHECK(workers() == before_active + 2 && ed.overlap_verts_for_test() == verts_b);
+    CHECK(!ed.scene_drawn_for_test() && !ed.overlap_panel_drawn_for_test());
+
+    ed.command("window Modeling Tools");
+    ed.command("overlaps show off");
+    frame(8.000);
+    CHECK(!ed.scene_drawn_for_test() && ed.overlap_panel_drawn_for_test());
+    extrude(4, 8.010, active_name);
+    CHECK(ed.overlap_pending_for_test() && empty() && workers() == before_active + 2);
+    ed.command("window Inspector");  // Hide the panel while Show is off; neither consumer needs the request.
+    frame(8.020);
+    CHECK(!ed.scene_drawn_for_test() && !ed.overlap_panel_drawn_for_test() && !ed.overlap_pending_for_test());
+    frame(8.070);
+    CHECK(workers() == before_active + 2 && !ed.overlap_pending_for_test() && empty());
+  });
+}
+
 void run_modeling_tests() {
   first_tests();
   edge_tool_tests();
@@ -13549,4 +13740,5 @@ void run_modeling_tests() {
   tests_round621();
   tests_round632();
   tests_round667();
+  tests_round669();
 }
