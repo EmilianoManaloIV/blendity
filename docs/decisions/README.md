@@ -170,6 +170,9 @@ Open each record for its status, amendments and superseding decisions. The numbe
 | [0160](0160-gpu-row-refresh-cohorts.md) | Refresh opaque instance rows in cohorts and transparent rows together |
 | [0161](0161-vulkan-buffer-retirement.md) | Separate logical mesh eviction from Vulkan buffer release |
 | [0162](0162-coalesce-heavy-edit-overlap-scans.md) | Coalesce automatic heavy overlap scans after repeated edits |
+| [0163](0163-overlap-marker-underlay-cache.md) | Validate the underlay before reusing overlap-marker pixels |
+| [0164](0164-material-catalog-invalidation.md) | Invalidate the loaded material catalog at binding changes |
+| [0166](0166-widget-coverage-regressions.md) | Enforce widget coverage against a recorded gap list |
 
 ## Template
 
