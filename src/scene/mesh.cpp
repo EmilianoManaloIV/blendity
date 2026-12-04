@@ -810,7 +810,6 @@ void Mesh::build_vertex_sides() const {
 
 void Mesh::corner_normals(bool flat, std::vector<Vec3> &cnormal, NormalState *keep) const {
   const size_t nf = face_count();
-  std::vector<Vec3> fnormal(nf);
   /* Each face's own work in parallel (task 0090: a 50k-face mesh follows a drag every frame); what adds faces up
    * stays in face order, so the normals are the same to the bit. */
   auto each_face = [&](auto &&fn) {
@@ -818,6 +817,17 @@ void Mesh::corner_normals(bool flat, std::vector<Vec3> &cnormal, NormalState *ke
       for (int64_t f = a; f < b; f++) fn((size_t)f);
     });
   };
+  if (flat && !keep && !custom_normals_fit()) {
+    // A full flat build can write straight to the corners when no caller needs the face normals retained.
+    cnormal.assign(corner_verts.size(), Vec3(0.0f));
+    each_face([&](size_t f) {
+      const Vec3 n = face_normal(f);
+      for (uint32_t c = face_offsets[f]; c < face_offsets[f + 1]; c++) cnormal[c] = n;
+    });
+    return;
+  }
+
+  std::vector<Vec3> fnormal(nf);
   each_face([&](size_t f) { fnormal[f] = face_normal(f); });
 
   /* Custom normals (task 0149): the vertex's own at every corner, whatever the smoothing (a zero or NaN one: the
