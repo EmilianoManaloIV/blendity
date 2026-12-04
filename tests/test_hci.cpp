@@ -1566,14 +1566,15 @@ void run_hci_tests() {
   });
 
   /* ---- Round 509 (task 0493, ADR 0145): the keyboard reaches every control ---- */
-  /* Keys by hand: one key press and the frame after it (a Shift+Tab or an Esc lands in the next frame). No mouse press. */
+  /* Tap a key. The release frame also lets the next frame process a Shift+Tab or Esc. */
   struct Kb {
     using ET = platform::EventType;
     static void key(Editor &ed, int k, int mods = 0) {
       platform::Event e = ev(ET::KeyDown, 5, 5, k);
       e.mods = mods;
       ed.step_frame_headless({e});
-      ed.step_frame_headless();
+      e.type = ET::KeyUp;
+      ed.step_frame_headless({e});
     }
     static void type(Editor &ed, const std::string &value) {
       std::vector<platform::Event> text;
@@ -1972,10 +1973,13 @@ void run_hci_tests() {
       down.mods = tab.mods = platform::MOD_ALT;
       ed.step_frame_headless({down});
       ed.step_frame_headless({tab});
+      tab.type = ET::KeyUp;
+      ed.step_frame_headless({tab});
       ed.step_frame_headless({up});
       Kb::settle(ed, 2);
       std::printf("    Alt, Tab, Alt up: focus %s\n", rect_str(Kb::focus(ed)).c_str());
       CHECK(Kb::focus(ed).empty());
+      CHECK(!ed.ui_for_test().in.key_down[platform::KEY_TAB]);
     }
     /* Alt held while the mouse drags in the Scene view (the orbit): not alone. */
     {
@@ -4426,5 +4430,38 @@ void run_hci_tests() {
     Kb::key(ed, platform::KEY_L, platform::MOD_CTRL | platform::MOD_ALT);
     CHECK(ed.quality_tier() == Editor::TierLow);
     std::remove(prefs.c_str());
+  });
+
+  /* ---- Round 674 (task 0674): an Alt chord preserves keyboard focus ---- */
+  test("round 674: Alt release preserves focus while a previously pressed key is held", [] {
+    using ET = platform::EventType;
+    Editor ed;
+    Kb::inspector(ed);
+    Recti file;
+    CHECK(ed.button_rect_for_test("menubar:File", file));
+    Kb::move_into(ed, ed.scene_view_rect());
+    platform::Event other = ev(ET::KeyDown, 5, 5, platform::KEY_F7);
+    platform::Event alt = ev(ET::KeyDown, 5, 5, platform::KEY_ALT);
+    alt.mods = platform::MOD_ALT;
+    const platform::Event release_alt = ev(ET::KeyUp, 5, 5, platform::KEY_ALT);
+    const platform::Event release_other = ev(ET::KeyUp, 5, 5, platform::KEY_F7);
+    ed.step_frame_headless({other});
+    ed.step_frame_headless({alt});
+    ed.step_frame_headless({release_alt});
+    Kb::settle(ed, 2);
+    CHECK(ed.ui_for_test().in.key_down[platform::KEY_F7]);
+    CHECK(!ed.ui_for_test().in.key_down[platform::KEY_ALT]);
+    CHECK(Kb::focus(ed).empty());
+
+    ed.step_frame_headless({release_other});
+    // Start a new gesture on a fresh panel even when testing a failing baseline.
+    Kb::key(ed, platform::KEY_ESCAPE);
+    Kb::move_into(ed, ed.scene_view_rect());
+    CHECK(!ed.ui_for_test().in.key_down[platform::KEY_F7]);
+    CHECK(!ed.ui_for_test().in.key_down[platform::KEY_ESCAPE]);
+    ed.step_frame_headless({alt});
+    ed.step_frame_headless({release_alt});
+    Kb::settle(ed, 2);
+    CHECK(Kb::on(ed, file));
   });
 }
