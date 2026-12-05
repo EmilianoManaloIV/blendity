@@ -2236,6 +2236,13 @@ Vec3 Renderer3D::light_surface(const SurfaceSample &s, const SurfacePoint &sp, V
       Vec3 L;
       float fall = 1.0f;
       if (l.type == RenderLight::Directional) L = -l.direction;
+      else if (l.type == RenderLight::Point) {
+        const Vec3 d = l.position - sp.position;
+        const float dist = length(d);
+        fall = range_falloff(l, dist);
+        if (!(fall > 0.0f)) continue;
+        L = dist > 1e-6f ? d / dist : Vec3(0, 1, 0);
+      }
       else {
         const Vec3 d = l.position - sp.position;
         const float dist = length(d);
