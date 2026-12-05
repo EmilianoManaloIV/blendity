@@ -24,20 +24,19 @@ static void collect_tree(GameObject *g, std::unordered_set<uint64_t> &out) {
   for (GameObject *c : g->children) collect_tree(c, out);
 }
 
-bool Editor::raycast_surface(const Ray &ray, Vec3 &hit, Vec3 &normal, const std::vector<GameObject *> &exclude) {
-  std::unordered_set<uint64_t> skip;
-  for (GameObject *g : exclude) collect_tree(g, skip);
+/* The nearest hit of a rendered mesh along a world-space ray. Surface snapping
+ * can exclude selected subtrees and return the normal facing the camera. */
+static bool raycast_editor_meshes(Scene &scene, const Ray &ray, Vec3 &hit, Vec3 *normal,
+                                   const std::unordered_set<uint64_t> *skip) {
   float best = 1e30f;
-  bool found = false;
-  scene_->for_each([&](GameObject &g) {
-    if (!g.active_in_hierarchy() || skip.count(g.id)) return;
+  scene.for_each([&](GameObject &g) {
+    if (!g.active_in_hierarchy() || (skip && skip->count(g.id))) return;
     auto *mr = g.get<MeshRenderer>();
     const Mesh *m = mr && mr->enabled && mr->display_as == 0 && !blockout_uses_as_piece(g) ? g.evaluated_mesh() : nullptr;
     if (!m) return;
-    const Mat4 &w = g.world_matrix();
-    const Mat4 inv = w.inverse();
-    const Ray lr{inv.point(ray.origin), inv.dir(ray.dir)};
-    const MeshTris mt = mesh_tris(*m);  // (round 520: a posed skin by its own positions - no CPU skin kernel)
+    const Mat4 inv = g.world_matrix().inverse();
+    const Ray lr{inv.point(ray.origin), inv.dir(ray.dir)};  // unnormalised: t stays a world parameter
+    const MeshTris mt = mesh_tris(*m);  // use the posed positions without a CPU skin pass
     if (ray_aabb({lr.origin, normalize(lr.dir)}, mt.bounds) < 0) return;
     for (size_t t = 0; t < mt.count(); t++) {
       Vec3 a, b, c;
@@ -45,15 +44,24 @@ bool Editor::raycast_surface(const Ray &ray, Vec3 &hit, Vec3 &normal, const std:
       const float d = ray_triangle(lr, a, b, c);
       if (d > 0 && d < best) {
         best = d;
-        found = true;
-        normal = normalize(w.inverse().transposed().dir(cross(b - a, c - a)));
+        if (normal) *normal = normalize(inv.transposed().dir(cross(b - a, c - a)));
       }
     }
   });
-  if (!found) return false;
+  if (best >= 1e30f) return false;
   hit = ray.origin + ray.dir * best;
-  if (dot(normal, ray.dir) > 0) normal = normal * -1.0f;  // the side facing the camera
+  if (normal && dot(*normal, ray.dir) > 0) *normal = *normal * -1.0f;
   return true;
+}
+
+bool Editor::raycast_scene(const Ray &ray, Vec3 &hit) {
+  return raycast_editor_meshes(*scene_, ray, hit, nullptr, nullptr);
+}
+
+bool Editor::raycast_surface(const Ray &ray, Vec3 &hit, Vec3 &normal, const std::vector<GameObject *> &exclude) {
+  std::unordered_set<uint64_t> skip;
+  for (GameObject *g : exclude) collect_tree(g, skip);
+  return raycast_editor_meshes(*scene_, ray, hit, &normal, &skip);
 }
 
 /* Where `g` (and the objects moving with it) should go so it rests on the
