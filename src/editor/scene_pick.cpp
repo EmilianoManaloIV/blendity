@@ -70,31 +70,6 @@ bool Editor::probe_group_pick(const Recti &view, int mx, int my, int mode) {
   return true;
 }
 
-/* The nearest mesh surface along a world-space ray (what the mouse points at). */
-bool Editor::raycast_scene(const Ray &ray, Vec3 &hit) {
-  float best = 1e30f;
-  scene_->for_each([&](GameObject &g) {
-    if (!g.active_in_hierarchy()) return;
-    auto *mr = g.get<MeshRenderer>();
-    const Mesh *m = mr && mr->enabled && mr->display_as == 0 && !blockout_uses_as_piece(g) ? g.evaluated_mesh() : nullptr;
-    if (!m) return;
-    const Mat4 &w = g.world_matrix();
-    const Mat4 inv = w.inverse();
-    Ray lr{inv.point(ray.origin), inv.dir(ray.dir)};  // unnormalised: t stays a world parameter
-    const MeshTris mt = mesh_tris(*m);  // (round 520: a posed skin by its own positions - no CPU skin kernel for a click)
-    if (ray_aabb({lr.origin, normalize(lr.dir)}, mt.bounds) < 0) return;
-    for (size_t t = 0; t < mt.count(); t++) {
-      Vec3 a, b, c;
-      mt.tri(t, a, b, c);
-      const float d = ray_triangle(lr, a, b, c);
-      if (d > 0 && d < best) best = d;
-    }
-  });
-  if (best >= 1e30f) return false;
-  hit = ray.origin + ray.dir * best;
-  return true;
-}
-
 /* The Camera's focus eyedropper: the next click in the Scene view sets the
  * focus distance to that point's depth in front of the camera. */
 bool Editor::focus_pick_update(const Recti &view) {

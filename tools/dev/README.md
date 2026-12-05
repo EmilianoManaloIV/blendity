@@ -39,6 +39,11 @@ Every path is a setting at the top of a script, overridable by environment varia
 | `dircompare.py` | Unity's direction maps against a Blendity bake's direction pages (the length's spread over lit texels, round 427 / 438). |
 | `check_codex_config.py` | Validates the named agent TOMLs and literal deny prefixes in the lightweight build workflow without executing the commands. |
 
+The chain runs `py tools/test_coverage_map.py --check --widget-baseline`. It fails on any uncovered required route
+or a difference from the exact widget keys in [the tracked baseline](../widget_coverage_baseline.json). When a known
+widget gains coverage or is removed, delete its entry. Review any additions to the baseline explicitly. Run
+`py tools/test_coverage_map.py --check --widgets` to fail on every uncovered widget.
+
 ## Rules the scripts assume
 - Never run Python from standard input (`py -`): it waits for input that never comes. Write a file and run it.
 - A round runs its own test groups and `editor` locally (`TEST_GROUPS`), on Windows and Linux; the whole suite is

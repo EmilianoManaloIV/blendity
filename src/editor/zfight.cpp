@@ -10,7 +10,18 @@
 #include <algorithm>
 #include <chrono>
 #include <cstring>
+#include <new>
 #include <thread>
+
+#ifdef _WIN32
+#  ifndef NOMINMAX
+#    define NOMINMAX
+#  endif
+#  ifndef WIN32_LEAN_AND_MEAN
+#    define WIN32_LEAN_AND_MEAN
+#  endif
+#  include <windows.h>
+#endif
 
 namespace bl {
 
@@ -244,8 +255,8 @@ uint64_t Editor::overlap_shorter(const Mesh &m, const std::pair<uint64_t, uint64
 }
 
 /* What a check's answer depends on: the topology, eps and every position (bit for bit). */
-static uint64_t overlap_key(const Mesh &m, float eps) {
-  uint64_t h = kFnvBasis ^ m.topology_serial();
+static uint64_t overlap_key(const Mesh &m, uint64_t topology, float eps) {
+  uint64_t h = kFnvBasis ^ topology;
   auto mix = [&](const void *p, size_t n) { h = mix_bytes(h, p, n); };
   mix(&eps, sizeof(eps));
   const size_t n = m.positions.size();
@@ -274,43 +285,92 @@ void Editor::overlap_take_job(bool wait) {
     idx = overlap_job_.get();
   } catch (const std::exception &e) {  // (out of memory on a huge mesh: no rings until the mesh changes, no retry each frame)
     Log::warn("The overlap check stopped: %s", e.what());
+    ui_.redraw = true;
     return;
   }
   overlap_keep(key, idx.verts, idx.edge_pairs);
   ui_.redraw = true;
   overlap_index_ = std::move(idx);  // (a base for a local check even when superseded: a drag since moved a few vertices)
-  if (key != overlap_.key) {  // (superseded: look again - a known answer, a local check from this one, or a new worker)
+  GameObject *g = edit_mode_ ? edit_object() : nullptr;
+  const MeshFilter *filter = g ? g->get<MeshFilter>() : nullptr;
+  const Mesh *m = filter ? filter->mesh.get() : nullptr;
+  if (key != overlap_.key || !m || overlap_.mesh != m || overlap_.version != m->version ||
+      overlap_.deform != m->deform_version || overlap_.obj != g->id) {
     overlap_.mesh = nullptr;
     overlap_.key = 0;
+    overlap_.verts.clear();
+    overlap_.edges.clear();
     return;
   }
   overlap_.verts = overlap_index_.verts;
   overlap_.edges = overlap_index_.edge_pairs;
+  ++overlap_marker_result_;
+}
+
+void Editor::overlap_cancel_deferred() {
+  if (!overlap_deferred_.key) return;
+  overlap_deferred_ = {};
+  overlap_.mesh = nullptr;
+  overlap_.key = 0;
+  ui_.redraw = true;
+}
+
+void Editor::overlap_reset_edit() {
+  overlap_cancel_deferred();
+  overlap_.topology = 0;
+  overlap_marker_cache_ = {};
+}
+
+void Editor::overlap_wake(double at) {
+  ui_.next_wakeup = ui_.next_wakeup > 0 ? std::min(ui_.next_wakeup, at) : at;
+}
+
+static constexpr double kOverlapPoll = 0.050;
+static constexpr double kOverlapQuiet = 0.045;  // ADR 0162: less than one worker polling interval.
+
+void Editor::overlap_poll() {
+  overlap_take_job(false);
+  if (overlap_job_.valid()) overlap_wake(ui_.time + kOverlapPoll);
+  if (!overlap_show_ && !overlap_panel_drawn_) overlap_cancel_deferred();
+  if (overlap_deferred_.key && !interacting() && !any_button_down()) overlap_refresh();
 }
 
 /* Task 0108 (ADR 0040), in order: the answer already known for this geometry; a local check after only positions moved;
  * a full check (fast and parallel); past overlap_background_from_ vertices the full check on a worker. */
 void Editor::overlap_refresh(bool wait) {
   overlap_take_job(wait);
-  if (overlap_pending()) {  // (the run loop sleeps between events: wake to take the answer)
-    const double wake = ui_.time + 0.05;
-    ui_.next_wakeup = ui_.next_wakeup > 0 ? std::min(ui_.next_wakeup, wake) : wake;
-  }
   GameObject *g = edit_mode_ ? edit_object() : nullptr;
-  const Mesh *m = g && edit_mesh_ptr() ? edit_mesh_ptr()->get() : nullptr;
+  const MeshFilter *filter = g ? g->get<MeshFilter>() : nullptr;
+  const Mesh *m = filter ? filter->mesh.get() : nullptr;
   if (!m) {
-    overlap_.mesh = nullptr, overlap_.key = 0;
+    overlap_reset_edit();
+    overlap_.mesh = nullptr;
+    overlap_.key = 0;
     overlap_.verts.clear(), overlap_.edges.clear();
     return;
   }
-  if (overlap_.mesh == m && overlap_.version == m->version && overlap_.obj == g->id) return;
+  const bool deferred = overlap_deferred_.key != 0;
+  const bool worker = overlap_job_.valid();
+  const bool observed = overlap_.obj == g->id && overlap_.topology != 0;
+  const bool same_mesh = observed && overlap_.mesh == m && overlap_.version == m->version && overlap_.deform == m->deform_version;
+  if (worker) overlap_wake(ui_.time + kOverlapPoll);  // The run loop sleeps between events.
+  if (same_mesh && !deferred) return;
+  const double now = clock_now();
+  if (same_mesh && deferred && !wait && (now < overlap_deferred_.due || worker)) {
+    if (now < overlap_deferred_.due) overlap_wake(overlap_deferred_.due);
+    return;
+  }
   ProfileScope prof{prof_.ms_overlap, {}};
+  const uint64_t topology = m->topology_serial();
+  const bool topology_changed = observed && topology != overlap_.topology;
   overlap_.mesh = m;
   overlap_.version = m->version;
+  overlap_.deform = m->deform_version;
   overlap_.obj = g->id;
+  overlap_.topology = topology;
   const float eps = meshops::overlap_eps(*m, overlap_eps_);
-  const uint64_t key = overlap_key(*m, eps);
-  if (key == overlap_.key) {  // (the same geometry in a new copy: a selection that copied the mesh)
+  const uint64_t key = overlap_key(*m, topology, eps);
+  if (key == overlap_.key && !deferred) {  // (the same geometry in a new copy: a selection that copied the mesh)
     prof_.overlap_reused++;
     return;
   }
@@ -319,6 +379,8 @@ void Editor::overlap_refresh(bool wait) {
     if (overlap_known_[i].key != key) continue;
     std::rotate(overlap_known_.begin() + (std::ptrdiff_t)i, overlap_known_.begin() + (std::ptrdiff_t)i + 1, overlap_known_.end());  // (used last: kept longest)
     overlap_.verts = overlap_known_.back().verts, overlap_.edges = overlap_known_.back().edges;
+    ++overlap_marker_result_;
+    overlap_deferred_ = {};
     prof_.overlap_reused++;
     return;
   }
@@ -326,20 +388,37 @@ void Editor::overlap_refresh(bool wait) {
   const size_t max_moved = m->vert_count() >= overlap_background_from_ ? 4096 : std::max<size_t>(64, m->vert_count() / 8);
   if (meshops::overlap_check_local(*m, eps, overlap_index_, max_moved)) {
     overlap_.verts = overlap_index_.verts, overlap_.edges = overlap_index_.edge_pairs;
+    ++overlap_marker_result_;
+    overlap_deferred_ = {};
     prof_.overlap_local++;
     overlap_keep(key, overlap_.verts, overlap_.edges);
     return;
   }
   overlap_.verts.clear(), overlap_.edges.clear();  // (until the new answer: never rings for the geometry before)
   if (!wait && overlap_on_worker(m->vert_count())) {
+    if (worker && overlap_job_key_ == key) {
+      overlap_deferred_ = {};
+      return;
+    }
+    if ((topology_changed || deferred) && overlap_low_cpu_budget()) {
+      if (overlap_deferred_.key != key) overlap_deferred_ = {key, now + kOverlapQuiet};
+      if (now < overlap_deferred_.due) {
+        overlap_wake(overlap_deferred_.due);
+        return;
+      }
+      if (worker) return;  // Keep the latest request while the earlier snapshot finishes.
+    }
+    overlap_deferred_ = {};
     overlap_start_job(key, eps);
     return;
   }
+  overlap_deferred_ = {};
   prof_.overlap_checks++;
   const auto t0 = std::chrono::steady_clock::now();
   meshops::overlap_check(*m, eps, overlap_index_);
   overlap_learn_rate(m->vert_count(), std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
   overlap_.verts = overlap_index_.verts, overlap_.edges = overlap_index_.edge_pairs;
+  ++overlap_marker_result_;
   overlap_keep(key, overlap_.verts, overlap_.edges);
 }
 
@@ -347,6 +426,19 @@ void Editor::overlap_refresh(bool wait) {
  * about a frame at the rate this machine's checks have run (entering Edit Mode on a 50k-face mesh: ~25 ms). */
 bool Editor::overlap_on_worker(size_t verts) const {
   return verts >= overlap_background_from_ || overlap_ms_per_vertex_ * (double)verts > overlap_budget_ms_;
+}
+
+bool Editor::overlap_low_cpu_budget() const {
+  if (overlap_cpu_budget_override_ > 0) return overlap_cpu_budget_override_ <= 2;
+#ifdef _WIN32
+  // A process mask describes the whole budget only on single-group systems.
+  DWORD_PTR mask = 0, system = 0;
+  if (GetActiveProcessorGroupCount() == 1 && GetProcessAffinityMask(GetCurrentProcess(), &mask, &system) && mask) {
+    mask &= mask - 1;
+    return (mask & (mask - 1)) == 0;
+  }
+#endif
+  return sys::hardware_threads() <= 2;
 }
 
 /* The rate from checks big enough that their fixed costs don't swamp it, eased so one slow check doesn't swing it.
@@ -367,62 +459,249 @@ void Editor::overlap_start_job(uint64_t key, float eps) {
   (void)held->edge_cache();
   (void)held->topology_serial();
   overlap_job_key_ = key;
-  overlap_job_ = std::async(std::launch::async, [held, eps, delay = overlap_worker_delay_ms_] {
+  overlap_job_ = std::async(std::launch::async, [held, eps, delay = overlap_worker_delay_ms_, gate = overlap_worker_gate_] {
+    if (gate.valid()) gate.wait();  // (tests: hold the old snapshot until the replacement is pending)
     if (delay > 0) std::this_thread::sleep_for(std::chrono::milliseconds(delay));  // (tests)
     meshops::OverlapIndex idx;
     JobSystem::global().run_background([&] { meshops::overlap_check(*held, eps, idx); });
     return idx;
   });
   prof_.overlap_background++;
-  const double wake = ui_.time + 0.05;
-  ui_.next_wakeup = ui_.next_wakeup > 0 ? std::min(ui_.next_wakeup, wake) : wake;
+  overlap_wake(ui_.time + kOverlapPoll);
 }
 
 bool Editor::overlap_current() {
-  if (!interacting()) {
+  if (!interacting() && !any_button_down()) {
     overlap_refresh();
     return true;
   }
   GameObject *g = edit_mode_ ? edit_object() : nullptr;
-  const Mesh *m = g && edit_mesh_ptr() ? edit_mesh_ptr()->get() : nullptr;
-  return m && overlap_.mesh == m && overlap_.version == m->version && overlap_.obj == g->id;
+  const MeshFilter *filter = g ? g->get<MeshFilter>() : nullptr;
+  const Mesh *m = filter ? filter->mesh.get() : nullptr;
+  return m && overlap_.mesh == m && overlap_.version == m->version && overlap_.deform == m->deform_version && overlap_.obj == g->id;
+}
+
+namespace {
+
+constexpr uint64_t overlap_marker_max_pixels = 1u << 20;
+
+uint64_t marker_area(Recti box) {
+  return (uint64_t)box.w * (uint64_t)box.h;
+}
+
+bool marker_rect_safe(Recti rect) {
+  constexpr int limit = 1'000'000;
+  return rect.x >= -limit && rect.y >= -limit && rect.w >= 0 && rect.h >= 0 &&
+         (int64_t)rect.x + rect.w <= limit && (int64_t)rect.y + rect.h <= limit;
+}
+
+struct MarkerBounds {
+  Recti clip, patch;
+  uint64_t work = 0;
+  bool valid = true;
+
+  void add(Vec2 a, Vec2 b, float padding, bool line) {
+    // Stay well within float precision and integer conversion limits. Pathological projections still use the ordinary draw.
+    for (float n : {a.x, a.y, b.x, b.y, padding})
+      if (!finite_bits(n) || std::fabs(n) > 1e6f) valid = false;
+    if (!valid) return;
+    // Include the complete AA loop envelope. Even a write equal to the old pixel must be inside this patch.
+    const int left = (int)std::floor(std::min(a.x, b.x) - padding);
+    const int top = (int)std::floor(std::min(a.y, b.y) - padding);
+    const int right = (int)std::ceil(std::max(a.x, b.x) + padding) + 1;
+    const int bottom = (int)std::ceil(std::max(a.y, b.y) + padding) + 1;
+    const Recti box = clip.intersect({left, top, right - left, bottom - top});
+    if (box.empty()) return;
+    if (patch.empty()) patch = box;
+    else {
+      const int x = std::min(patch.x, box.x), y = std::min(patch.y, box.y);
+      patch = {x, y, std::max(patch.right(), box.right()) - x, std::max(patch.bottom(), box.bottom()) - y};
+    }
+    const uint64_t stroke_work = line ? (uint64_t)std::max(box.w, box.h) * 7 : marker_area(box);
+    work = std::min(overlap_marker_max_pixels, work + stroke_work);
+  }
+};
+
+bool marker_patch_matches(Image &image, Recti rect, const uint32_t *before) {
+  const size_t bytes = (size_t)rect.w * sizeof(uint32_t);
+  for (int y = 0; y < rect.h; ++y)
+    if (std::memcmp(image.row(rect.y + y) + rect.x, before + (size_t)y * rect.w, bytes) != 0) return false;
+  return true;
+}
+
+void marker_patch_read(Image &image, Recti rect, uint32_t *pixels) {
+  const size_t bytes = (size_t)rect.w * sizeof(uint32_t);
+  for (int y = 0; y < rect.h; ++y)
+    std::memcpy(pixels + (size_t)y * rect.w, image.row(rect.y + y) + rect.x, bytes);
+}
+
+void marker_patch_write(Image &image, Recti rect, const uint32_t *pixels) {
+  const size_t bytes = (size_t)rect.w * sizeof(uint32_t);
+  for (int y = 0; y < rect.h; ++y)
+    std::memcpy(image.row(rect.y + y) + rect.x, pixels + (size_t)y * rect.w, bytes);
+}
+
+}  // namespace
+
+bool Editor::OverlapMarkerKey::operator==(const OverlapMarkerKey &o) const {
+  return scene == o.scene && mesh == o.mesh && target == o.target && object == o.object && result == o.result &&
+         version == o.version && deform == o.deform && view == o.view && clip == o.clip && window == o.window &&
+         width == o.width && height == o.height && project_width == o.project_width && project_height == o.project_height &&
+         radius == o.radius && ui_scale == o.ui_scale && std::memcmp(world.m, o.world.m, sizeof(world.m)) == 0 &&
+         std::memcmp(projection.m, o.projection.m, sizeof(projection.m)) == 0;
+}
+
+void Editor::set_overlap_show(bool show) {
+  overlap_show_ = show;
+  if (!show) overlap_marker_cache_ = {};
 }
 
 /* Yellow rings on vertices lying on top of each other, magenta lines on edges that do. */
-void Editor::draw_overlap_overlay(const Recti &view) {
-  if (!overlap_show_ || !edit_mode_) return;
-  if (!overlap_current()) return;  // a drag is changing the mesh: not re-checked every frame (290 ms on 50k faces)
+void Editor::draw_overlap_overlay(const Recti &view, bool force_fresh) {
+  auto &cache = overlap_marker_cache_;
+  if (!overlap_show_ || !edit_mode_ || !overlap_current() || (overlap_.verts.empty() && overlap_.edges.empty())) {
+    if (cache.key.target) cache = {};
+    return;  // pending or stale results still draw nothing
+  }
   GameObject *g = edit_object();
-  if (!g || (overlap_.verts.empty() && overlap_.edges.empty())) return;
+  if (!g) return;
   const Mesh &m = **edit_mesh_ptr();
   const Mat4 &w = g->world_matrix();
-  auto &u = ui_;
-  u.canvas.push_clip(view);
-  for (size_t i = 0; i < overlap_.edges.size() && i < 2000; i++)
-    for (uint64_t k : {overlap_shorter(m, overlap_.edges[i])}) {
+  Canvas &canvas = ui_.canvas;
+  const int radius = ui_.px(5);
+  auto paint = [&](MarkerBounds *bounds = nullptr) {
+    ++prof_.overlap_marker_fallbacks;
+    ProfileScope profile{prof_.ms_overlap_marker_draw, {}};
+    canvas.push_clip(view);
+    for (size_t i = 0; i < overlap_.edges.size() && i < 2000; i++) {
+      const uint64_t k = overlap_shorter(m, overlap_.edges[i]);
       Vec2 a, b;
       float za, zb;
       const uint32_t v0 = (uint32_t)(k >> 32), v1 = (uint32_t)(k & 0xFFFFFFFF);
       if (v0 >= m.vert_count() || v1 >= m.vert_count()) continue;
       if (!scene_r3d_.project(w.point(m.positions[v0]), a, za) || !scene_r3d_.project(w.point(m.positions[v1]), b, zb)) continue;
-      u.canvas.line(view.x + a.x, view.y + a.y, view.x + b.x, view.y + b.y, Color::hex(0xFF40FF), 2.5f);
+      a = {view.x + a.x, view.y + a.y};
+      b = {view.x + b.x, view.y + b.y};
+      if (bounds) bounds->add(a, b, 8.0f, true);
+      canvas.line(a.x, a.y, b.x, b.y, Color::hex(0xFF40FF), 2.5f);
     }
-  for (size_t i = 0; i < overlap_.verts.size() && i < 4000; i++) {
-    const uint32_t v = overlap_.verts[i].first;
-    if (v >= m.vert_count()) continue;
-    Vec2 s;
-    float z;
-    if (!scene_r3d_.project(w.point(m.positions[v]), s, z)) continue;
-    const float r = (float)u.px(5);
-    u.canvas.circle(view.x + s.x, view.y + s.y, r, Color::hex(0xFFE030), 2.0f);
+    for (size_t i = 0; i < overlap_.verts.size() && i < 4000; i++) {
+      const uint32_t v = overlap_.verts[i].first;
+      if (v >= m.vert_count()) continue;
+      Vec2 s;
+      float z;
+      if (!scene_r3d_.project(w.point(m.positions[v]), s, z)) continue;
+      s = {view.x + s.x, view.y + s.y};
+      if (bounds) bounds->add(s, s, (float)radius + 8.0f, false);
+      canvas.circle(s.x, s.y, (float)radius, Color::hex(0xFFE030), 2.0f);
+    }
+    canvas.pop_clip();
+  };
+
+  Image *image = canvas.target();
+  const RenderTarget *projection = scene_r3d_.target();
+  if (!image || !projection || image->width <= 0 || image->height <= 0 ||
+      (size_t)image->width > image->pixels.size() / (size_t)image->height) return;
+  if (force_fresh || !canvas.has_plain_stroke_state() || radius < 0 || !finite_bits(ui_.scale) ||
+      !marker_rect_safe(view) || !marker_rect_safe(canvas.clip())) {
+    paint();
+    return;
   }
-  u.canvas.pop_clip();
+  const Recti clip = canvas.clip().intersect(view);
+  if (!(clip == clip.intersect({0, 0, image->width, image->height}))) {
+    paint();  // keep the ordinary effective clip, even for an unsupported Canvas
+    return;
+  }
+  const OverlapMarkerKey key{scene_.get(), &m, image, g->id, overlap_marker_result_, m.version, m.deform_version,
+                             w, scene_r3d_.view_proj(), view, clip, active_window_, image->width, image->height,
+                             projection->width, projection->height, radius, ui_.scale};
+  if (!(cache.key == key)) {
+    cache = {};
+    cache.key = key;
+    cache.seen_frame = frames_;
+    paint();
+    return;
+  }
+  cache.seen_frame = frames_;
+  auto compare = [&] {
+    ProfileScope profile{prof_.ms_overlap_marker_compare, {}};
+    return marker_patch_matches(*image, cache.patch, cache.before.get());
+  };
+  auto snapshot = [&](uint32_t *pixels) {
+    ProfileScope profile{prof_.ms_overlap_marker_copy, {}};
+    marker_patch_read(*image, cache.patch, pixels);
+  };
+  using State = OverlapMarkerCache::State;
+  switch (cache.state) {
+    case State::Observe: {
+      // Only measure the coverage once the same geometry, projection and clip have drawn twice.
+      MarkerBounds bounds{clip, {}};
+      paint(&bounds);
+      const uint64_t count = marker_area(bounds.patch);
+      if (!bounds.valid || count > overlap_marker_max_pixels || count > 2 * bounds.work) cache.state = State::Bypass;
+      else if (!count) cache.state = State::Ready;  // there was no possible write
+      else {
+        cache.patch = bounds.patch;
+        cache.state = State::Snapshot;
+      }
+      return;
+    }
+    case State::Snapshot: {
+      const size_t count = (size_t)marker_area(cache.patch);
+      std::unique_ptr<uint32_t[]> before(new (std::nothrow) uint32_t[count]);
+      std::unique_ptr<uint32_t[]> after(before ? new (std::nothrow) uint32_t[count] : nullptr);
+      if (before && after) {
+        cache.pixels = count;
+        cache.before = std::move(before);
+        cache.after = std::move(after);
+        snapshot(cache.before.get());
+        cache.state = State::Verify;
+      }
+      else cache.state = State::Bypass;
+      paint();
+      return;
+    }
+    case State::Verify:
+      if (compare()) {
+        paint();
+        snapshot(cache.after.get());
+        cache.state = State::Ready;
+        return;
+      }
+      // Leave unstable inputs uncached for this identity, without another full capture on each frame.
+      cache.state = State::Bypass;
+      cache.before.reset();
+      cache.after.reset();
+      cache.pixels = 0;
+      break;
+    case State::Ready:
+      if (!cache.pixels || compare()) {
+        if (cache.pixels) {
+          ProfileScope profile{prof_.ms_overlap_marker_copy, {}};
+          marker_patch_write(*image, cache.patch, cache.after.get());
+        }
+        ++prof_.overlap_marker_hits;
+        return;
+      }
+      // Earlier overlays may have changed. Draw on the current pixels and retain the one verified pair.
+      break;
+    case State::Bypass: break;
+  }
+  paint();
+}
+
+void Editor::draw_overlap_overlay_for_test(Canvas &canvas, const Recti &view, bool force_fresh) {
+  std::swap(ui_.canvas, canvas);
+  draw_overlap_overlay(view, force_fresh);
+  std::swap(ui_.canvas, canvas);
 }
 
 size_t Editor::overlap_select() {
   overlap_refresh(true);  // (a worker's check waited for: the selection needs it)
   if (!edit_mode_ || !edit_object()) return 0;
   const Mesh &m = **edit_mesh_ptr();
+  // Leaving Face Mode copies face selection to vertices. Do that before replacing the vertex selection.
+  if (elem_ == EditElement::Face) set_edit_element(EditElement::Vertex);
   vert_sel_.assign(m.vert_count(), 0);
   size_t n = 0;
   auto pick = [&](uint32_t v) {
@@ -434,7 +713,6 @@ size_t Editor::overlap_select() {
     const uint64_t k = overlap_shorter(mm, p);  // the piece lying on the other edge, not the edge it lies on
     pick((uint32_t)(k >> 32)), pick((uint32_t)(k & 0xFFFFFFFF));
   }
-  if (elem_ == EditElement::Face) set_edit_element(EditElement::Vertex);
   face_sel_.assign(m.face_count(), 0);
   if (elem_ == EditElement::Edge) edges_from_verts();
   Log::info("Selected %zu vertices: %zu overlapping vertex pair(s) and the shorter edge of %zu overlapping pair(s)", n, overlap_.verts.size(),
@@ -465,6 +743,7 @@ size_t Editor::overlap_merge() {
 
 void Editor::draw_overlap_panel(ui::Layout &lay) {
   auto &u = ui_;
+  overlap_panel_drawn_ = true;
   overlap_current();  // (during a drag the panel shows what was found before it)
   if (!edit_mode_ || !edit_object()) {
     u.label(lay.row(), "Edit a mesh (" + key("mode.edit_toggle") + ") to see overlapping vertices and edges.", u.theme.text_dim);
@@ -476,7 +755,7 @@ void Editor::draw_overlap_panel(ui::Layout &lay) {
           overlap_.verts.empty() && overlap_.edges.empty() ? u.theme.text_dim : u.theme.text);
   Recti b = lay.row(u.row_h() + u.px(2));
   const int bw = (b.w - u.px(12)) / 3;
-  if (u.button({b.x + u.px(4), b.y, bw, b.h}, overlap_show_ ? "Show (on)" : "Show (off)", overlap_show_)) overlap_show_ = !overlap_show_;
+  if (u.button({b.x + u.px(4), b.y, bw, b.h}, overlap_show_ ? "Show (on)" : "Show (off)", overlap_show_)) set_overlap_show(!overlap_show_);
   u.tooltip("Yellow rings on vertices lying on top of each other, magenta lines on edges that run along each other.");
   if (u.button({b.x + u.px(6) + bw, b.y, bw, b.h}, "Select")) overlap_select();
   u.tooltip("Select the vertices involved (vertex mode).");

@@ -23,7 +23,7 @@ def git(repo, *args):
                             env=env_base).stdout.strip()
 
 
-def main():
+def run_fixture(same_timestamp):
     with tempfile.TemporaryDirectory(prefix="blendity-final-publish-") as tmp:
         root = Path(tmp)
         outer = root / "outer"
@@ -85,7 +85,23 @@ def main():
 
         for rel in local_paths:
             (repo / rel).unlink(missing_ok=True)
-        (repo / "src/file").write_text("reviewed snapshot\n")
+        source = repo / "src/file"
+        if same_timestamp:
+            # Model a filesystem that reports identical stats for an in-place, equal-length edit.
+            git(outer, "config", "core.trustctime", "false")
+            git(outer, "config", "core.checkStat", "minimal")
+            timestamp = 1_700_000_000
+            source.write_text("synthetic fixture\n")
+            indexed_size = source.stat().st_size
+            os.utime(source, (timestamp, timestamp))
+            git(outer, "update-index", "--force-remove", "--", "blendity/src/file")
+            git(outer, "add", "--", "blendity/src/file")
+            os.utime(index, (timestamp, timestamp))
+        source.write_text("reviewed snapshot\n")
+        if same_timestamp:
+            os.utime(source, (timestamp, timestamp))
+            assert source.stat().st_size == indexed_size
+            assert source.stat().st_mtime_ns == index.stat().st_mtime_ns
         fake_bin = root / "fake-bin"
         fake_bin.mkdir()
         git_wrapper = fake_bin / "git"
@@ -110,13 +126,17 @@ def main():
         result = subprocess.run([bash, "-c", launch], env=env, text=True, capture_output=True)
         assert result.returncode == 0, (result.stdout, result.stderr)
         assert git(outer, "branch", "--show-current") == "other"
-        assert git(remote, "show", "task/reviewed:src/file") == "reviewed snapshot"
+        published = git(remote, "show", "task/reviewed:src/file")
+        assert published == "reviewed snapshot", (same_timestamp, published)
         output_tree = set(git(remote, "ls-tree", "-r", "--name-only", "task/reviewed").splitlines())
         assert not set(local_paths) & output_tree
         assert "--head task/reviewed" in log.read_text()
         print("All three previously tracked mixed-case paths were refused individually. Their removals published cleanly.")
         print("A post-lock checkout could not change the reviewed subtree sent to the local bare remote.")
+        if same_timestamp:
+            print("The published blob includes the equal-length edit with the original index timestamp.")
 
 
 if __name__ == "__main__":
-    main()
+    run_fixture(same_timestamp=True)
+    run_fixture(same_timestamp=False)
