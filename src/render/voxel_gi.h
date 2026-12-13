@@ -121,6 +121,22 @@ struct GiSample {
 GiSample voxel_gi_gather(const VoxelGrid &g, const Rsm *rsm, const Environment &env, Vec3 p, Vec3 n, const GiParams &prm, int set,
                          float offset_voxels = 1.8f);
 
+/* One synchronous CPU atlas batch. The table is read-only while the gather jobs run. */
+class GiAtlasRays {
+ public:
+  struct Ray { float x, y, z; };
+  GiAtlasRays(int rays, size_t texels);
+  const Ray *for_set(int rays, int set) const;
+
+ private:
+  static constexpr int kSets = 16, kMaxRays = 32;
+  int rays_ = 0;
+  Ray coefficients_[kSets][kMaxRays];
+};
+
+GiSample voxel_gi_gather_atlas(const VoxelGrid &g, const Rsm *rsm, const Environment &env, Vec3 p, Vec3 n,
+                              const GiParams &prm, int set, float offset_voxels, const GiAtlasRays &rays);
+
 /* Everything the per-pixel pass needs (LightingEnv::gi). */
 struct VoxelGIFrame {
   const VoxelGrid *grid = nullptr;

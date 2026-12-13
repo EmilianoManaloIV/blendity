@@ -202,14 +202,16 @@ bool realtime_lightmap_update(RealtimeLightmaps &rl, const VoxelGrid &g, const R
     }
     else if (gpu_error) *gpu_error = err.empty() ? "the GPU gather failed" : err;
   }
-  if (!done)
+  if (!done) {
+    const GiAtlasRays rays(p.rays, end - begin);
     JobSystem::global().parallel_for((int64_t)(end - begin), 64, [&](int64_t a, int64_t b) {
       for (int64_t k = a; k < b; k++) {
         const size_t i = begin + (size_t)k;
         const LightmapTexel &t = rl.layout.texels[i];
-        store(i, voxel_gi_gather(g, rsm, env, t.position, t.normal, p, (t.x & 3) + 4 * (t.y & 3)));
+        store(i, voxel_gi_gather_atlas(g, rsm, env, t.position, t.normal, p, (t.x & 3) + 4 * (t.y & 3), 1.8f, rays));
       }
     });
+  }
   rl.texels_gathered += end - begin;
   rl.cursor = end;
   if (end < n) return false;
