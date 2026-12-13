@@ -247,7 +247,7 @@ bool oid(const std::string& s) {
 void checked_file(const Repo& r, const std::string& name) {
   require(relative_file(name), "Invalid project-relative path");
   auto p = r.root;
-  for (auto& part : fs::u8path(name)) {
+  for (const auto& part : fs::u8path(name)) {
     p /= part;
     require(!redirected(p), "Symbolic links require external handling");
     if (fs::exists(p)) require(!fs::equivalent(p,r.root/".git"),"Git metadata cannot be selected");
