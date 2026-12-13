@@ -14,6 +14,8 @@
 
 **Checked:** The Windows and WSL Linux SDK suites each passed 1,485 checks in 27 focused scenarios. Native loopback covered two-voter transfer, three-device host loss with an unconfirmed edit, trusted follower restoration and one-use admission. The disk-failure test fenced a live writer and reopened its state directly. A separate process-termination probe retained the last acknowledged vote. The Hub verifies the joined editor and physical devices.
 
+The joined editor regression now connects the two backups first so they elect a host before the provisioner joins. Once all three voters have authenticated their links and applied the published note, the test stops the elected host. It checks that a survivor restores the head and seat limit, admits a filtered guest, and publishes to the remaining replica.
+
 <!-- docs/ARCHITECTURE.md -->
 after: | `net::get`, `download`, `sha256`
 | `collab::Succession` (`core/collab_succession.cpp`) | Persists elections and snapshot-log commitments in a private `collab::Store`. The serial editor worker adapter stages project and administration data and connects trusted device identities via dedicated voter associations. | Raft elections and current-term majority commitment (task 0738, ADR 0168) |

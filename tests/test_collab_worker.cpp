@@ -311,13 +311,26 @@ void run_collab_worker_tests() {
     CHECK(reopened.enqueue({Action::Open, {"original"}, {}}));
     CHECK(collab_wait([&] { return reopened.view().project == "Original copy" && !reopened.view().restricted_copy; }));
   });
-  test("Collaboration: an enrolled backup takes over with the committed host settings", [] {
+  test("Collaboration: a surviving voter takes over with the committed host settings", [] {
     if (!PeerTransport::available()) return;
     const auto root = std::filesystem::u8path(test_dir()) / ("voters-" + new_collaboration_id());
-    auto first = std::make_unique<EditorCollaboration>(root / "first");
-    EditorCollaboration backup(root / "backup"), witness(root / "witness");
+    std::unique_ptr<EditorCollaboration> devices[] = {
+        std::make_unique<EditorCollaboration>(root / "first"),
+        std::make_unique<EditorCollaboration>(root / "backup"),
+        std::make_unique<EditorCollaboration>(root / "witness")};
+    auto &first = devices[0];
+    auto &backup = *devices[1];
+    auto &witness = *devices[2];
     const auto command = [](EditorCollaboration &device, std::vector<std::string> args) {
       return device.enqueue({Action::Authority, std::move(args), {}});
+    };
+    const auto report = [&](const char *stage) {
+      for (int i = 0; i < 3; ++i) {
+        if (!devices[i]) continue;
+        const auto view = devices[i]->view();
+        std::printf("Trusted voter %c at %s: enrolled=%d host=%d head=%s status=%s\n", 'A' + i,
+                    stage, int(view.authority_enrolled), int(view.authority_host), view.head.c_str(), view.status.c_str());
+      }
     };
     const auto fingerprint = [&](EditorCollaboration &device) {
       constexpr char prefix[] = "Device fingerprint ";
@@ -328,7 +341,7 @@ void run_collab_worker_tests() {
     };
     const auto a_id = fingerprint(*first), b_id = fingerprint(backup), c_id = fingerprint(witness);
     CHECK(valid_digest(a_id) && valid_digest(b_id) && valid_digest(c_id));
-    if (!valid_digest(a_id) || !valid_digest(b_id) || !valid_digest(c_id)) return;
+    if (!valid_digest(a_id) || !valid_digest(b_id) || !valid_digest(c_id)) { report("device identity"); return; }
     auto scene = std::make_unique<Scene>();
     scene->create("Shared rig stand-in");
     CHECK(first->enqueue({Action::Create, {"Majority room"}, std::move(scene)}));
@@ -337,7 +350,7 @@ void run_collab_worker_tests() {
     const bool enrolled = collab_wait([&] { return first->view().authority_enrolled; });
     CHECK(enrolled);
     if (!enrolled) {
-      std::printf("Trusted roster status %s\n", first->view().status.c_str());
+      report("roster enrollment");
       return;
     }
     const auto setup = (root / "trusted.blendity").u8string();
@@ -345,7 +358,7 @@ void run_collab_worker_tests() {
     std::string bytes;
     const bool exported = collab_wait([&] { return first->view().authority_export_file == setup; });
     CHECK(exported && fs::read_file(setup, bytes));
-    if (!exported || bytes.empty()) return;
+    if (!exported || bytes.empty()) { report("roster export"); return; }
     const auto digest = first->view().authority_export_digest;
     CHECK(digest == net::sha256(bytes));
     CHECK(command(backup, {"authority-load", setup, digest}));
@@ -360,7 +373,7 @@ void run_collab_worker_tests() {
     });
     CHECK(witness_loaded);
     if (!witness_loaded) {
-      std::printf("Trusted backup status: %s\n", witness.view().status.c_str());
+      report("backup enrollment");
       return;
     }
 
@@ -385,63 +398,104 @@ void run_collab_worker_tests() {
              export_invite(right, left_id, answer, answer_bytes) &&
              command(left, {"voter-approve", right_id, answer, PeerTransport::invite_digest(answer_bytes)});
     };
+    const auto elected = [&] {
+      int winner = -1;
+      bool unique = collab_wait([&] {
+        winner = -1;
+        for (int i = 0; i < 3; ++i) {
+          if (!devices[i] || !devices[i]->view().authority_host) continue;
+          if (winner >= 0) return false;
+          winner = i;
+        }
+        return winner >= 0;
+      });
+      return unique ? winner : -1;
+    };
+    const bool backup_link = link(backup, b_id, witness, c_id, "backup-witness");
+    CHECK(backup_link);
+    if (!backup_link) { report("backup voter signaling"); return; }
+    const int pair_host = elected();
+    CHECK(pair_host == 1 || pair_host == 2);
+    if (pair_host != 1 && pair_host != 2) { report("backup quorum election"); return; }
+
     const bool links = link(*first, a_id, backup, b_id, "first-backup") &&
-                       link(*first, a_id, witness, c_id, "first-witness") &&
-                       link(backup, b_id, witness, c_id, "backup-witness");
+                       link(*first, a_id, witness, c_id, "first-witness");
     CHECK(links);
     if (!links) {
-      std::printf("Trusted link status: %s / %s / %s\n", first->view().status.c_str(),
-                  backup.view().status.c_str(), witness.view().status.c_str());
+      report("voter signaling");
       return;
     }
 
-    const auto elected = [&](EditorCollaboration &device) {
-      return collab_wait([&] { return device.view().authority_host; });
-    };
+    // The approve command is asynchronous. Require the full authenticated mesh,
+    // including the edge that must carry quorum after the elected worker exits.
+    auto next_status = std::chrono::steady_clock::now();
+    const bool mesh_ready = collab_wait([&] {
+      bool ready = true;
+      for (auto &device : devices)
+        if (device->view().status.find("2 connected backup devices.") != 0) ready = false;
+      auto now = std::chrono::steady_clock::now();
+      if (!ready && now >= next_status) {
+        for (auto &device : devices) command(*device, {"voter-status"});
+        next_status = now + std::chrono::milliseconds(250);
+      }
+      return ready;
+    });
+    CHECK(mesh_ready);
+    if (!mesh_ready) { report("authenticated mesh"); return; }
+
     const auto bind = [&] {
       LanSignaling lan;
       return lan.open(false) ? lan.port() : 0;
     };
-    const bool first_host = elected(*first);
-    CHECK(first_host);
-    if (!first_host) return;
+    const int first_host = elected();
+    CHECK(first_host >= 0);
+    if (first_host < 0) { report("initial election"); return; }
+    auto &publisher = *devices[first_host];
     const auto port = bind();
     CHECK(port != 0);
     if (!port) return;
-    CHECK(first->enqueue({Action::StartHosting, {"4", std::to_string(port)}, {}}));
-    CHECK(collab_wait([&] { return first->view().hosting; }));
-    CHECK(first->enqueue({Action::SessionLimit, {"6"}, {}}));
-    CHECK(collab_wait([&] { return first->view().seats == 6; }));
+    CHECK(publisher.enqueue({Action::StartHosting, {"4", std::to_string(port)}, {}}));
+    CHECK(collab_wait([&] { return publisher.view().hosting; }));
+    CHECK(publisher.enqueue({Action::SessionLimit, {"6"}, {}}));
+    CHECK(collab_wait([&] { return publisher.view().seats == 6; }));
     const auto message = std::string("Vote accepted project note");
-    CHECK(first->enqueue({Action::Note, {"", message, first->view().head}, {}}));
-    CHECK(collab_wait([&] {
-      return first->view().project_note == message && backup.view().project_note == message &&
-             witness.view().project_note == message;
-    }));
-    const auto head = first->view().head;
-    first.reset();
-    const bool backup_host = elected(backup);
-    CHECK(backup_host);
-    if (!backup_host) {
-      std::printf("Trusted takeover status: %s / %s\n", backup.view().status.c_str(), witness.view().status.c_str());
-      return;
-    }
+    CHECK(publisher.enqueue({Action::Note, {"", message, publisher.view().head}, {}}));
+    const bool replicated = collab_wait([&] {
+      const auto head = publisher.view().head;
+      for (auto &device : devices) {
+        const auto view = device->view();
+        if (view.project_note != message || view.head != head) return false;
+      }
+      return true;
+    });
+    CHECK(replicated);
+    if (!replicated) { report("majority note replication"); return; }
+    const auto head = publisher.view().head;
+    devices[first_host].reset();
+    const int backup_host = elected();
+    CHECK(backup_host >= 0);
+    if (backup_host < 0) { report("successor election"); return; }
+    auto &successor = *devices[backup_host];
     const auto new_port = bind();
     CHECK(new_port != 0);
     if (!new_port) return;
-    CHECK(backup.enqueue({Action::StartHosting, {"4", std::to_string(new_port)}, {}}));
-    CHECK(collab_wait([&] { return backup.view().hosting && backup.view().seats == 6; }));
-    CHECK(backup.view().head == head && backup.view().project_note == message);
+    CHECK(successor.enqueue({Action::StartHosting, {"4", std::to_string(new_port)}, {}}));
+    CHECK(collab_wait([&] { return successor.view().hosting && successor.view().seats == 6; }));
+    CHECK(successor.view().head == head && successor.view().project_note == message);
     EditorCollaboration guest(root / "ordinary-guest");
-    CHECK(backup.enqueue({Action::IssueSessionInvite, {}, {}}));
-    CHECK(collab_wait([&] { return !backup.view().session_link.empty(); }));
-    CHECK(guest.enqueue({Action::JoinHosted, {backup.view().session_link, "127.0.0.1"}, {}}));
+    CHECK(successor.enqueue({Action::IssueSessionInvite, {}, {}}));
+    CHECK(collab_wait([&] { return !successor.view().session_link.empty(); }));
+    CHECK(guest.enqueue({Action::JoinHosted, {successor.view().session_link, "127.0.0.1"}, {}}));
     CHECK(collab_wait([&] {
       const auto view = guest.view();
       return view.project == "Majority room" && view.peers == 1 && view.restricted_copy && view.head != head;
     }));
-    CHECK(backup.enqueue({Action::Note, {"", "Backup host published", head}, {}}));
-    CHECK(collab_wait([&] { return witness.view().project_note == "Backup host published"; }));
+    CHECK(successor.enqueue({Action::Note, {"", "Successor host published", head}, {}}));
+    CHECK(collab_wait([&] {
+      for (auto &device : devices)
+        if (device && device->view().project_note != "Successor host published") return false;
+      return true;
+    }));
     CHECK(guest.view().project_note.empty());
   });
   test("Collaboration: closing a shared scene keeps a draft in the replica directory", [] {
