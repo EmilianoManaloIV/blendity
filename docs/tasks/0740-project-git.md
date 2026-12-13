@@ -1,6 +1,6 @@
 # 0740: Project Git operations
 
-- **Status:** approved
+- **Status:** in review
 - **Authorization:** owner approved the GitHub editor plan, Git and PRs, and safe whole-file scene resolution.
 - **Requirements:** R-01, Q-06
 - **Decisions:** ADR 0169
@@ -32,4 +32,19 @@ Keep command arguments typed. Harden Git configuration and process boundaries be
 Add a task changelog fragment and corresponding README, architecture or usability entries through the fragment workflow. Update the guide and Learn for user-facing changes.
 
 ## Outcome
-The first local checkpoint adds the NUL-delimited status decoder and exact-worktree identity check. It preserves the previous snapshot on malformed or truncated output. Focused MSVC and WSL GCC runs each passed 18 checks in three cases. The shared command runner, Git operations and joined editor verification remain open. Scratch evidence is under `D:/Blendity-agent-scratch/0740-project-github/` in `windows.log` and `linux.log`.
+The first checkpoint provided `parse_status` and `same_root` in `src/core/project_git_status.cpp`. MSVC and WSL GCC each passed 18 checks in three cases. The Windows and Linux logs are in `D:/Blendity-agent-scratch/0740-project-github/`.
+
+`src/core/project_git.h` is the UI contract. `project_git::execute` runs a fixed operation on the worker, with a snapshot bound to the canonical project, configuration, HEAD, local and remote-tracking refs, index stages, status and changed file contents. The service rechecks config before each subprocess. An ordinary repository and a linked worktree with a reciprocal registration are supported. Init refuses nested projects. Commit records the reviewed index or selected staged versions while retaining other staged files. Explicit commit/merge identity applies to that one process.
+
+Fetch updates the current branch's remote-tracking ref. Pull integrates that reviewed tip and must follow a fetch to see new GitHub changes. Branch switching and pull require the editor's saved-scene guard and a clean project. A divergent merge needs confirmation, uses Git's binary merge driver for concurrent whole-file changes, disables recorded resolution reuse and remains open for review. Resolution uses raw stage blobs, distinguishes deletion, takes the index lock and creates an optional opposite-side copy exclusively. A file/index publication failure can leave working files or a preserved copy in place; refresh and inspect before retrying. Blob previews above 8 MiB return object ID, mode and size; writing such a version is held for external Git.
+
+The installed Git runs with typed arguments, literal pathspecs, system/global configuration disabled, sanitized Git environment and a narrow allowlist for repository configuration. Standard installed paths on Windows, Linux and macOS are supported. The only enabled credential helper is the explicitly located GitHub CLI running `gh auth git-credential`; with it absent, prompting is disabled and Git can still fetch public repositories. AttachRemote requires confirmation, a matching HEAD and no existing remotes. A push addresses the reviewed commit and current branch explicitly. The publication manifest reports whether one parentless commit contains only regular files. Shallow history, grafts and replacement refs are refused.
+
+This implementation assumes another process with the user's privileges does not maliciously rewrite repository metadata between validation and Git opening it. It uses Git's native locks, configuration rechecks and stale-state rejection for ordinary concurrent activity. Unsupported config, linked metadata or assets, sparse/partial repositories, submodules, special index modes and advanced in-progress operations require external handling. Checkout additionally rejects ignored working files and trees with attributes. Metadata inspection is capped at 200,000 entries, changed-file content at 512 MiB, selected commits at 256 paths, and command output at the runner's 8 MiB limit. The service never installs a CLI. Full joined registration, editor interaction, platform builds, hosted CI and release belong to the Hub.
+
+Git's porcelain v1 with `-z` preserves literal paths; Git documents the configuration scopes and per-process overrides. The binary driver retains the local worktree file and exposes unmerged stages. Git documents fast-forward-only refusal and the limits of `--no-commit` on fast-forwards. [Status porcelain](https://git-scm.com/docs/git-status) · [Git configuration](https://git-scm.com/docs/git-config) · [Environment](https://git-scm.com/docs/git) · [Merge drivers](https://git-scm.com/docs/gitattributes) · [Merge](https://git-scm.com/docs/git-merge) · [GitHub CLI credential setup](https://cli.github.com/manual/gh_auth_setup-git)
+
+The focused runner calls `run_project_git_tests()` from `tests/test_project_git.cpp`. Tests use new scratch projects and raw local Git objects. Fetch and push reach an injected transport response, with network protocols disabled for the fixture's real Git commands. Authenticated GitHub transport and remote writes were not exercised. Evidence is under `D:/Blendity-agent-scratch/0740-engine/`.
+
+
+Independent read-only review approved the selected-commit and exact-registration revisions. The final WSL GCC run passed 151 checks in seven cases (`linux-selected.log`). Windows MSVC passed 144 checks in the preceding seven-case run (`win-final.log`); the corresponding selected-commit run records its result in `win-selected.log`. Git versions observed were 2.54.0.windows.1 and WSL 2.53.0.

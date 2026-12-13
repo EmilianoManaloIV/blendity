@@ -1,0 +1,658 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#include "project_git.h"
+#include "command_capture.h"
+#include "net.h"
+
+#include <algorithm>
+#include <cstdlib>
+#include <fstream>
+#include <mutex>
+#include <regex>
+#include <random>
+#include <cstdio>
+#include <set>
+#include <sstream>
+#include <stdexcept>
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#else
+extern char **environ;
+#endif
+
+namespace bl::project_git {
+namespace {
+namespace fs = std::filesystem;
+using Args = std::vector<std::string>;
+using Op = Operation;
+void require(bool ok, const char* message) { if (!ok) throw std::runtime_error(message); }
+std::string line(std::string s) {
+  if (!s.empty() && s.back() == '\n') s.pop_back();
+  if (!s.empty() && s.back() == '\r') s.pop_back();
+  return s;
+}
+bool redirected(const fs::path& p) {
+#ifdef _WIN32
+  auto attr = GetFileAttributesW(p.c_str());
+  if (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_REPARSE_POINT)) return true;
+#endif
+  return fs::is_symlink(fs::symlink_status(p));
+}
+std::string read(const fs::path& p, size_t limit) {
+  auto size = fs::file_size(p);
+  require(!redirected(p) && fs::is_regular_file(p) && size <= limit,
+          "Unsupported or oversized Git metadata or file");
+  std::ifstream f(p, std::ios::binary);
+  std::string result(static_cast<size_t>(size), '\0');
+  require(result.size() <= limit && bool(f.read(result.data(), result.size())) && f.peek() == EOF,
+          "File changed during inspection");
+  return result;
+}
+std::string program(const char* name, bool required = true) {
+#ifdef _WIN32
+  fs::path path = std::string(name) == "git" ? L"C:/Program Files/Git/cmd/git.exe" :
+                                               L"C:/Program Files/GitHub CLI/gh.exe";
+#else
+  fs::path path = fs::path("/usr/bin") / name;
+  if (!fs::exists(path)) path = fs::path("/opt/homebrew/bin") / name;
+  if (!fs::exists(path)) path = fs::path("/usr/local/bin") / name;
+#endif
+  if (!required && !fs::is_regular_file(path)) return {};
+  require(fs::is_regular_file(path), "Required installed Git executable is unavailable");
+  return path.generic_u8string();
+}
+Environment environment() {
+  Environment env;
+  auto inherited = [&](std::string name) {
+    std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) { return char(std::toupper(c)); });
+    if (name.find("GIT_") == 0 || name.find("GCM_") == 0 || name.find("GH_") == 0 ||
+        name.find("CURL_") == 0 || name.find("SSL_") == 0 || name.find("LD_") == 0 ||
+        name.find("DYLD_") == 0 || name.find("GITHUB_") == 0) env[name] = std::nullopt;
+  };
+#ifdef _WIN32
+  wchar_t* block = GetEnvironmentStringsW();
+  require(block != nullptr, "Cannot inspect process environment");
+  for (const wchar_t* p = block; *p; p += wcslen(p) + 1) {
+    auto n = std::wstring(p).substr(0, std::wstring(p).find(L'='));
+    std::string name;
+    for (wchar_t c : n) { if (c > 127) break; name.push_back(static_cast<char>(c)); }
+    if (name.size() == n.size()) inherited(name);
+  }
+  FreeEnvironmentStringsW(block);
+  env["PATH"] = "C:/Program Files/Git/cmd;C:/Windows/System32;C:/Windows";
+  const char* null_file = "NUL";
+#else
+  for (char** p = environ; p && *p; ++p) inherited(std::string(*p).substr(0, std::string(*p).find('=')));
+  env["PATH"] = "/usr/bin:/bin";
+  const char* null_file = "/dev/null";
+#endif
+  env["GIT_CONFIG_NOSYSTEM"] = "1";
+  env["GIT_CONFIG_GLOBAL"] = null_file;
+  env["GIT_ATTR_NOSYSTEM"] = "1";
+  env["GIT_TERMINAL_PROMPT"] = "0";
+  env["GH_PROMPT_DISABLED"] = "1";
+  env["GIT_ALLOW_PROTOCOL"] = "https";
+  env["GIT_NO_REPLACE_OBJECTS"] = "1";
+  env["GIT_OPTIONAL_LOCKS"] = "0";
+  env["LC_ALL"] = "C";
+  for (auto key : {"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy",
+                   "SSH_ASKPASS", "BASH_ENV", "ENV", "CDPATH"}) env[key] = std::nullopt;
+  return env;
+}
+bool github(const std::string& url) {
+  static const std::regex pattern(R"(^https://github\.com/[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_-][A-Za-z0-9._-]*$)");
+  return url.size() < 300 && std::regex_match(url, pattern);
+}
+bool relative_file(const std::string& name) {
+  if (name.empty() || name.find('\0') != name.npos || name.find_first_of("\\:") != name.npos) return false;
+  auto p = fs::u8path(name);
+  if (p.has_root_path() || p.generic_u8string() != name) return false;
+  for (const auto& part : p) {
+    std::string s = part.u8string();
+    std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c){ return char(std::tolower(c)); });
+    if (s.empty() || s == "." || s == ".." || s == ".git" || s == "git~1") return false;
+#ifdef _WIN32
+    if (s.back() == '.' || s.back() == ' ' || s.find_first_of("<>\"|?*") != s.npos) return false;
+    static const std::regex device(R"(^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\..*)?$)");
+    if (std::regex_match(s, device)) return false;
+#endif
+  }
+  return true;
+}
+struct Repo {
+  fs::path root, dir, common;
+  std::string origin, config;
+};
+Repo locate(const fs::path& input) {
+  require(input.is_absolute() && fs::is_directory(input), "Open an existing absolute project directory");
+  Repo r;
+  r.root = fs::canonical(input);
+  r.dir = r.root / ".git";
+  require(!redirected(r.dir), "Redirected .git is unsupported");
+  if (!fs::exists(r.dir)) return r;
+  if (fs::is_regular_file(r.dir)) {
+    auto text = line(read(r.dir, 8192));
+    require(text.rfind("gitdir: ", 0) == 0, "Unsupported worktree pointer");
+    r.dir = fs::canonical(r.root / fs::u8path(text.substr(8)));
+    require(r.dir.parent_path().filename() == "worktrees" &&
+            line(read(r.dir / "commondir", 100)) == "../.." &&
+            fs::equivalent(r.root / ".git", r.dir / fs::u8path(line(read(r.dir / "gitdir", 8192)))),
+            "Worktree registration does not match the project");
+    r.common = r.dir.parent_path().parent_path();
+  } else {
+    require(fs::is_directory(r.dir) && !fs::exists(r.dir / "commondir"), "Unsupported Git metadata directory");
+    r.common = r.dir;
+  }
+  return r;
+}
+// Accept only this small literal subset of Git's grammar. Quotes, continuations,
+// includes, custom drivers, redirects and unknown extensions fail before Git starts.
+void inspect_config(Repo& r) {
+  r.config = read(r.common / "config", 65536);
+  std::istringstream file(r.config);
+  std::string row, section;
+  static const std::regex subsection(R"git(^\[(branch|remote) "([A-Za-z0-9_./-]+)"\]$)git");
+  while (std::getline(file, row)) {
+    row = line(row);
+    auto start = row.find_first_not_of(" \t");
+    if (start == row.npos) continue;
+    row.erase(0, start);
+    require(row.find_first_of("\\\r") == row.npos && row.find('\0') == row.npos, "Unsupported Git configuration");
+    if (row.front() == '#' || row.front() == ';') continue;
+    if (row.front() == '[') {
+      std::smatch m;
+      if (row == "[core]" || row == "[user]") section = row;
+      else if (std::regex_match(row, m, subsection)) section = m[1] == "branch" ? "branch" : m[2].str();
+      else throw std::runtime_error("Repository configuration uses an unsupported section");
+      // Keep remote names distinct from our internal section names.
+      if (row.rfind("[remote ", 0) == 0) require(row == "[remote \"origin\"]", "Only origin is supported");
+      continue;
+    }
+    auto equals = row.find('=');
+    require(equals != row.npos, "Unsupported Git configuration syntax");
+    auto key = row.substr(0, equals), value = row.substr(equals + 1);
+    key.erase(key.find_last_not_of(" \t") + 1);
+    value.erase(0, value.find_first_not_of(" \t"));
+    require(value.find_first_of("\"#;") == value.npos, "Unsupported quoted Git configuration");
+    std::transform(key.begin(), key.end(), key.begin(), [](unsigned char c){ return char(std::tolower(c)); });
+    if (section == "[core]" && key == "repositoryformatversion" && value == "0") continue;
+    if (section == "[core]" && key == "bare" && value == "false") continue;
+    static const std::set<std::string> flags{"filemode","logallrefupdates","symlinks","ignorecase","precomposeunicode"};
+    if (section == "[core]" && flags.count(key) && (value == "true" || value == "false")) continue;
+    if (section == "[user]" && (key == "name" || key == "email")) continue;
+    if (section == "origin" && key == "url") { r.origin = value; continue; }
+    if (section == "origin" && key == "fetch" && value == "+refs/heads/*:refs/remotes/origin/*") continue;
+    if (section == "branch" && ((key == "remote" && value == "origin") ||
+        (key == "merge" && value.rfind("refs/heads/", 0) == 0))) continue;
+    throw std::runtime_error("Repository configuration is unsupported in the editor");
+  }
+}
+void inspect_layout(const Repo& r, const std::atomic<bool>* cancel) {
+  for (auto file : {"config.worktree","info/grafts","objects/info/alternates","objects/info/http-alternates",
+                    "info/sparse-checkout","shallow","modules","refs/replace","rebase-apply","rebase-merge",
+                    "sequencer","CHERRY_PICK_HEAD","REVERT_HEAD","BISECT_START","MERGE_AUTOSTASH"})
+    require(!fs::exists(r.common / file) && !fs::exists(r.dir / file), "Advanced Git state requires external handling");
+  size_t count = 0;
+  for (const auto& entry : fs::recursive_directory_iterator(r.common)) {
+    require(!cancel || !cancel->load(),"Operation canceled");
+    require(++count < 200000 && !redirected(entry.path()), "Redirected or oversized repository metadata");
+    require(entry.is_directory() || (entry.is_regular_file() && fs::hard_link_count(entry.path()) == 1),
+            "Linked or special Git metadata requires external handling");
+    require(entry.path().extension() != ".promisor", "Partial clones require external handling");
+  }
+}
+CommandResult installed(const Args& a, const Environment& e, const std::atomic<bool>* cancel) {
+  auto c = sys::run_captured(a, e, cancel);
+  return {c.exit_code, std::move(c.stdout_bytes), std::move(c.stderr_bytes), c.truncated};
+}
+struct Session {
+  Repo repo;
+  Runner runner;
+  const std::atomic<bool>* cancel;
+  Environment env = environment();
+  std::string git = program("git");
+  void revalidate() const {
+    require(!cancel || !cancel->load(), "Operation canceled. Refresh before retrying.");
+    auto current=locate(repo.root);
+    require(current.dir==repo.dir && current.common==repo.common, "Project repository registration changed");
+    if (!repo.common.empty()) {
+      require(read(repo.common / "config", 65536) == repo.config &&
+              !fs::exists(repo.dir / "config.worktree") &&
+              !fs::exists(repo.common / "config.worktree"),
+              "Repository configuration changed. Refresh before retrying.");
+    }
+  }
+  CommandResult call(Args args) const {
+    revalidate();
+    Args a{git, "--no-pager", "--literal-pathspecs", "-C", repo.root.u8string(),
+           "--git-dir=" + repo.dir.u8string(), "--work-tree=" + repo.root.u8string(),
+           "-c","core.hooksPath=/dev/null","-c","core.fsmonitor=false","-c","core.attributesFile=/dev/null",
+           "-c","core.excludesFile=/dev/null","-c","core.untrackedCache=false","-c","gc.auto=0",
+           "-c","maintenance.auto=false","-c","rerere.enabled=false","-c","submodule.recurse=false","-c","protocol.allow=never",
+           "-c","protocol.https.allow=always","-c","http.followRedirects=false","-c","credential.helper="};
+    a.insert(a.end(), args.begin(), args.end());
+    auto c = runner(a, env, cancel);
+    require(!c.truncated && c.exit_code >= 0, "Git interrupted or output limit reached. Refresh before retrying.");
+    return c;
+  }
+  std::string run(Args a) const {
+    auto c = call(std::move(a));
+    if (c.exit_code) throw std::runtime_error(c.err.empty() ? "Git rejected the operation" : c.err);
+    return c.out;
+  }
+};
+bool oid(const std::string& s) {
+  return s.size() == 40 && s.find_first_not_of("0123456789abcdef") == s.npos;
+}
+void checked_file(const Repo& r, const std::string& name) {
+  require(relative_file(name), "Invalid project-relative path");
+  auto p = r.root;
+  for (auto& part : fs::u8path(name)) {
+    p /= part;
+    require(!redirected(p), "Symbolic links require external handling");
+    if (fs::exists(p)) require(!fs::equivalent(p,r.root/".git"),"Git metadata cannot be selected");
+    if (fs::is_directory(p)) require(!fs::exists(p / ".git"), "Nested repositories require external handling");
+  }
+  require(!fs::exists(p) || (fs::is_regular_file(p) && fs::hard_link_count(p)==1), "Select a regular, unlinked file");
+}
+void status(Session& s, Result& result) {
+  require(same_root(s.repo.root, fs::u8path(line(s.run({"rev-parse","--show-toplevel"})))), "Wrong Git root");
+  auto head = s.call({"rev-parse","--verify","--quiet","HEAD"});
+  require(head.exit_code == 0 || head.exit_code == 1, "Cannot read HEAD");
+  if (head.exit_code == 0) {
+    result.head_oid = line(head.out);
+    require(oid(result.head_oid), "Unsupported Git object format");
+  }
+  auto branch = s.call({"symbolic-ref","--quiet","--short","HEAD"});
+  require(branch.exit_code == 0 || (branch.exit_code == 1 && !result.head_oid.empty()), "Cannot read current branch");
+  result.branch = line(branch.out);
+  result.origin_url = github(s.repo.origin) ? s.repo.origin : "";
+  auto raw = s.run({"status","--porcelain=v1","-z","--untracked-files=all","--no-renames","--ignore-submodules=all"});
+  if (!parse_status(raw, result.entries, result.error)) throw std::runtime_error(result.error);
+  auto index = s.run({"ls-files","--stage","-z"});
+  for (size_t p = 0; p < index.size();) {
+    auto end = index.find('\0',p);
+    require(end != index.npos && (index.compare(p,7,"100644 ") == 0 || index.compare(p,7,"100755 ") == 0),
+            "Submodules, symbolic links and unsupported index entries require external handling");
+    p = end + 1;
+  }
+  std::string stamp = s.repo.root.u8string() + '\0' + s.repo.config + '\0' + result.branch + '\0' +
+                      result.head_oid + '\0' + raw + '\0' + index;
+  uint64_t remaining=512*1024*1024;
+  std::vector<char> buffer(1024*1024);
+  for (const auto& e : result.entries) {
+    checked_file(s.repo, e.path);
+    auto p = s.repo.root / fs::u8path(e.path);
+    if (!fs::exists(p)) continue;
+    std::ifstream file(p,std::ios::binary);
+    require(file.is_open() && fs::file_size(p)<=remaining,"Changed files exceed 512 MiB inspection limit");
+    std::string chunks;
+    while (file) {
+      require(!s.cancel || !s.cancel->load(),"Operation canceled");
+      file.read(buffer.data(),buffer.size());
+      auto size=static_cast<size_t>(file.gcount());
+      require(size<=remaining,"Changed files exceed 512 MiB inspection limit");
+      remaining-=size;
+      if (size) chunks+=net::sha256(std::string(buffer.data(),size));
+    }
+    require(file.eof() && !file.bad(),"Could not read changed file");
+    stamp+=net::sha256(chunks);
+  }
+  if (fs::exists(s.repo.dir / "MERGE_HEAD")) stamp += read(s.repo.dir / "MERGE_HEAD", 256);
+  stamp += s.run({"for-each-ref","--format=%(refname) %(objectname)","refs/heads","refs/remotes/origin"});
+  result.snapshot = net::sha256(stamp);
+}
+bool branch_name(const std::string& b) {
+  static const std::regex name(R"(^[A-Za-z0-9_][A-Za-z0-9._/-]*$)");
+  return b.size() < 240 && std::regex_match(b, name) && b != "HEAD" && b.find("..") == b.npos;
+}
+bool writer(Op op) {
+  return op != Op::Status && op != Op::Diff && op != Op::History && op != Op::Branches &&
+         op != Op::ConflictVersions && op != Op::Manifest;
+}
+void versions(Session& s, const Request& q, Result& r) {
+  checked_file(s.repo,q.path);
+  auto data = s.run({"ls-files","-u","-z","--",q.path});
+  require(!data.empty(), "This path has no unmerged versions");
+  for (size_t p = 0; p < data.size();) {
+    auto end = data.find('\0',p);
+    require(end != data.npos, "Incomplete conflict stages");
+    auto row = data.substr(p,end-p);
+    require(row.size() > 50 && row[47] == ' ' && row[49] == '\t' && row.substr(50) == q.path &&
+            oid(row.substr(7,40)) && row[48] >= '1' && row[48] <= '3', "Invalid conflict stage");
+    Version* sides[] = {&r.base,&r.local,&r.incoming};
+    auto& v = *sides[row[48]-'1'];
+    v.oid=row.substr(7,40);
+    v.mode=row.substr(0,6);
+    auto count=line(s.run({"cat-file","-s",v.oid}));
+    require(!count.empty() && count.size()<=19 && count.find_first_not_of("0123456789")==count.npos,
+            "Invalid Git blob size");
+    v.size=std::stoull(count);
+    v.metadata_only=v.size>8*1024*1024;
+    if (!v.metadata_only) {
+      v.bytes=s.run({"cat-file","blob",v.oid});
+      require(v.bytes.size()==v.size,"Incomplete conflict version");
+    }
+    v.present = true;
+    p = end+1;
+  }
+}
+void exclusive_file(const fs::path& path, const std::string& bytes) {
+#ifdef _WIN32
+  auto* file = _wfopen(path.c_str(),L"wbx");
+#else
+  auto* file = std::fopen(path.c_str(),"wbx");
+#endif
+  require(file != nullptr, "Cannot create file exclusively. Check for an existing copy or Git lock.");
+  bool ok=std::fwrite(bytes.data(),1,bytes.size(),file)==bytes.size();
+  if (std::fclose(file)!=0 || !ok) {
+    std::error_code ec;
+    fs::remove(path,ec);
+    throw std::runtime_error("Could not finish writing the file");
+  }
+}
+struct Temporary {
+  fs::path path;
+  ~Temporary() { if (!path.empty()) {std::error_code ec; fs::remove(path,ec);} }
+};
+void replace_file(const fs::path& source,const fs::path& target) {
+#ifdef _WIN32
+  require(MoveFileExW(source.c_str(),target.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)!=0,
+          "File replacement failed. Refresh before retrying.");
+#else
+  fs::rename(source,target);
+#endif
+}
+void resolve(Session& s,const Request& q,Result& r) {
+  require(q.editor_ready && q.confirmed, "Confirm whole-file resolution after saving the scene");
+  versions(s,q,r);
+  auto& chosen=q.side==Side::Local ? r.local : q.side==Side::Incoming ? r.incoming : r.base;
+  auto& other=q.side==Side::Incoming ? r.local : r.incoming;
+  require(!chosen.metadata_only && (q.preserve_as.empty() || !other.metadata_only),
+          "Resolve versions above 8 MiB with external Git");
+  auto target=s.repo.root/fs::u8path(q.path);
+  fs::path copy;
+  if (!q.preserve_as.empty()) {
+    require(q.side!=Side::Base && other.present, "There is no opposite version to preserve");
+    checked_file(s.repo,q.preserve_as);
+    copy=s.repo.root/fs::u8path(q.preserve_as);
+    require(copy!=target && !fs::exists(copy) && fs::is_directory(copy.parent_path()) &&
+            s.run({"ls-files","-z","--",q.preserve_as}).empty(), "Choose an unused copy path");
+  }
+  auto index=s.repo.dir/"index", lock=s.repo.dir/"index.lock";
+  // Acquire Git's ordinary lock before reading the index that will be published.
+  s.revalidate();
+  exclusive_file(lock,{});
+  Temporary lock_cleanup{lock};
+  auto index_bytes=read(index,64*1024*1024);
+  std::ofstream temp_index(lock,std::ios::binary|std::ios::trunc);
+  temp_index.write(index_bytes.data(),index_bytes.size());
+  temp_index.close();
+  require(bool(temp_index),"Cannot prepare index transaction");
+  s.env["GIT_INDEX_FILE"]=lock.u8string();
+  Result locked;
+  status(s,locked);
+  require(locked.snapshot==q.snapshot, "Conflict changed. Refresh before retrying.");
+  if (chosen.present) s.run({"update-index","--add","--cacheinfo",chosen.mode,chosen.oid,q.path});
+  else s.run({"update-index","--force-remove","--",q.path});
+  Temporary replacement{};
+  if (chosen.present) {
+    auto temp=target.parent_path()/(".blendity-resolution-"+std::to_string(std::random_device{}()));
+    exclusive_file(temp,chosen.bytes);
+    replacement.path=temp;
+#ifndef _WIN32
+    if (chosen.mode=="100755") fs::permissions(temp,fs::perms::owner_exec|fs::perms::group_exec|
+                                                    fs::perms::others_exec,fs::perm_options::add);
+#endif
+  }
+  s.revalidate();
+  if (!copy.empty()) exclusive_file(copy,other.bytes);
+  try {
+    if (chosen.present) replace_file(replacement.path,target);
+    else fs::remove(target);
+    replace_file(lock,index);
+  } catch (const std::exception&) {
+    throw std::runtime_error("Resolution stopped during publication. Refresh and check the working file and any saved copy before retrying.");
+  }
+  lock_cleanup.path.clear();
+}
+void safe_checkout_tree(Session& s, const std::string& revision) {
+  auto data = s.run({"ls-tree","-r","-z",revision});
+  for (size_t p=0; p<data.size();) {
+    auto end=data.find('\0',p), tab=data.find('\t',p);
+    require(end != data.npos && tab < end && (data.compare(p,12,"100644 blob ") == 0 ||
+            data.compare(p,12,"100755 blob ") == 0), "Switch and pull support only regular files");
+    auto path = data.substr(tab+1,end-tab-1);
+    auto leaf = fs::u8path(path).filename().u8string();
+    std::transform(leaf.begin(),leaf.end(),leaf.begin(),[](unsigned char c){return char(std::tolower(c));});
+    require(relative_file(path) && leaf != ".gitattributes" && leaf != ".gitmodules",
+            "Trees with attributes, submodules or special paths require external checkout");
+    checked_file(s.repo,path);
+    p=end+1;
+  }
+}
+void clean_checkout(Session& s, const Request& q, const Result& r, const std::string& target) {
+  require(q.editor_ready && r.entries.empty() && !fs::exists(s.repo.dir/"MERGE_HEAD") && !r.head_oid.empty(),
+          "Save the scene and start from a clean working tree and index");
+  require(!fs::exists(s.repo.common/"info"/"attributes"), "Repository attributes require external checkout");
+  require(s.run({"ls-files","--others","--ignored","--exclude-standard","-z"}).empty(),
+          "Move ignored project files aside before switching or pulling in the editor");
+  auto flags=s.run({"ls-files","-v","-z"});
+  for (size_t i=0;i<flags.size();) {
+    auto end=flags.find('\0',i);
+    require(flags[i]=='H' && end!=flags.npos, "Hidden or sparse index entries require external checkout");
+    i=end+1;
+  }
+  safe_checkout_tree(s,r.head_oid);
+  safe_checkout_tree(s,target);
+}
+Args network(Session& s, const Result& r) {
+  require(github(s.repo.origin) && !r.head_oid.empty() && branch_name(r.branch),
+          "A GitHub HTTPS origin and committed local branch are required");
+  // This helper is a fixed installed program, with no repository-controlled command text.
+  auto gh=program("gh",false);
+  Args args{"-c","fetch.fsckObjects=true"};
+  if (!gh.empty()) args.insert(args.end(),{"-c","credential.helper=!'"+gh+"' auth git-credential"});
+  return args;
+}
+Args identity(const Request& q) {
+  Args args{"-c","user.useConfigOnly=true"};
+  if (q.author_name.empty() && q.author_email.empty()) return args;
+  auto valid=[](const std::string& value) {
+    return !value.empty() && value.size()<255 && value.find_first_of("<>\r\n") == value.npos &&
+           value.find('\0') == value.npos;
+  };
+  require(valid(q.author_name) && valid(q.author_email) && q.author_email.find('@')!=q.author_email.npos,
+          "Enter a name and email for the commit");
+  args.insert(args.end(),{"-c","user.name="+q.author_name,"-c","user.email="+q.author_email});
+  return args;
+}
+void commit_selected(Session& s,const Request& q,Result& r,Args args) {
+  require(!fs::exists(s.repo.dir/"MERGE_HEAD") && q.paths.size()<=256 &&
+          std::none_of(r.entries.begin(),r.entries.end(),[](const StatusEntry& e){return e.conflicted();}),
+          "Commit the full index to finish a merge, or select up to 256 staged files");
+  auto lock=s.repo.dir/"index.lock";
+  s.revalidate();
+  exclusive_file(lock,{});
+  Temporary cleanup{lock};
+  // Keep the real index byte-for-byte. Git builds the chosen tree in its lock file
+  // while ordinary Git writers are excluded by that same lock.
+  fs::copy_file(s.repo.dir/"index",lock,fs::copy_options::overwrite_existing);
+  Session partial=s;
+  partial.env["GIT_INDEX_FILE"]=lock.u8string();
+  partial.run({"read-tree",r.head_oid.empty() ? "--empty" : r.head_oid});
+  for (const auto& path:q.paths) {
+    checked_file(s.repo,path);
+    auto entry=std::find_if(r.entries.begin(),r.entries.end(),[&](const StatusEntry& e){return e.path==path;});
+    require(entry!=r.entries.end() && entry->index!='?' && entry->index!=' ',"Select staged files for this commit");
+    if (entry->index=='D') {
+      partial.run({"update-index","--force-remove","--",path});
+      continue;
+    }
+    auto data=s.run({"ls-files","--stage","-z","--",path});
+    require(data.size()==51+path.size() && data.back()=='\0' && data.substr(47,3)==" 0\t" &&
+            data.substr(50,path.size())==path && oid(data.substr(7,40)), "Selected staged version is unavailable");
+    partial.run({"update-index","--add","--cacheinfo",data.substr(0,6),data.substr(7,40),path});
+  }
+  Result current;
+  status(s,current);
+  if (current.snapshot!=q.snapshot) {
+    r.stale=true;
+    throw std::runtime_error("Staged files changed. Refresh before retrying.");
+  }
+  r.text=partial.run(std::move(args));
+}
+void perform(Session& s, const Request& q, Result& r) {
+  if (q.operation == Op::Status) return;
+  if (writer(q.operation) && (q.snapshot.empty() || q.snapshot != r.snapshot)) {
+    r.stale = true;
+    throw std::runtime_error("Project changed. Refresh and review before retrying.");
+  }
+  Args args;
+  switch (q.operation) {
+    case Op::History:
+      if (r.head_oid.empty()) return;
+      args = {"log","-50","--no-show-signature","--format=%h %ad %s","--date=short","HEAD","--"}; break;
+    case Op::Branches: args = {"for-each-ref","--format=%(refname:short)","refs/heads"}; break;
+    case Op::Manifest: {
+      require(!r.head_oid.empty(), "Commit the project before publication");
+      auto data = s.run({"ls-tree","-r","-z",r.head_oid});
+      r.initial_publish_safe=line(s.run({"rev-list","--parents","-1",r.head_oid}))==r.head_oid;
+      for (size_t p=0; p<data.size();) {
+        auto end=data.find('\0',p);
+        require(end!=data.npos, "Incomplete manifest");
+        auto tab=data.find('\t',p);
+        require(tab<end && r.tracked_paths.size()<50000,"Incomplete or oversized manifest");
+        auto path=data.substr(tab+1,end-tab-1);
+        if (!relative_file(path) || (data.compare(p,12,"100644 blob ") && data.compare(p,12,"100755 blob ")))
+          r.initial_publish_safe=false;
+        r.tracked_paths.push_back(std::move(path));
+        p=end+1;
+      }
+      return;
+    }
+    case Op::Diff:
+      checked_file(s.repo,q.path);
+      args = {"diff","--no-ext-diff","--no-textconv","--ignore-submodules=all"};
+      if (q.staged) args.push_back("--cached");
+      args.insert(args.end(),{"--",q.path}); break;
+    case Op::Stage:
+    case Op::Unstage:
+      require(!q.paths.empty(), "Select files first");
+      if (q.operation == Op::Stage) args = {"add","--"};
+      else if (r.head_oid.empty()) args = {"rm","--cached","--"};
+      else args = {"restore","--staged","--"};
+      for (const auto& name : q.paths) {
+        checked_file(s.repo,name);
+        auto entry = std::find_if(r.entries.begin(), r.entries.end(), [&](const StatusEntry& e){return e.path==name;});
+        require(entry != r.entries.end() && !entry->conflicted(), "Select a changed, non-conflicting file");
+        args.push_back(name);
+      }
+      break;
+    case Op::Commit:
+      require(!q.message.empty() && q.message.find('\0') == q.message.npos, "Enter a commit message");
+      args=identity(q);
+      args.insert(args.end(),{"commit","--no-gpg-sign","--no-verify",
+                              "--cleanup=verbatim","-m",q.message});
+      if (!q.paths.empty()) { commit_selected(s,q,r,std::move(args)); return; }
+      break;
+    case Op::CreateBranch:
+      require(branch_name(q.branch), "Invalid branch name");
+      args = {"branch","--no-track",q.branch,"HEAD"}; break;
+    case Op::AttachRemote:
+      require(q.confirmed && github(q.origin_url) && !r.head_oid.empty() && q.expected_head==r.head_oid &&
+              s.run({"remote"}).empty(), "Confirm a new GitHub HTTPS origin for this exact HEAD");
+      args = {"remote","add","origin",q.origin_url}; break;
+    case Op::Fetch:
+    case Op::Push: {
+      args = network(s,r);
+      auto ref="refs/heads/"+r.branch;
+      if (q.operation == Op::Push) {
+        require(q.confirmed, "Confirm the branch and GitHub push destination");
+        args.insert(args.end(),{"push","--no-verify","--recurse-submodules=no","--",r.origin_url,r.head_oid+":"+ref});
+      } else {
+        args.insert(args.end(),{"fetch","--no-tags","--no-recurse-submodules","--",r.origin_url,
+                                ref+":refs/remotes/origin/"+r.branch});
+      }
+      break;
+    }
+    case Op::SwitchBranch: {
+      require(branch_name(q.branch), "Select an existing local branch");
+      auto target=line(s.run({"rev-parse","--verify","refs/heads/"+q.branch+"^{commit}"}));
+      require(oid(target),"Invalid target commit");
+      clean_checkout(s,q,r,target);
+      args={"switch","--no-guess","--no-recurse-submodules",q.branch}; break;
+    }
+    case Op::PullFastForward:
+    case Op::PullMerge: {
+      require(branch_name(r.branch) && !r.origin_url.empty(), "Fetch this GitHub branch first");
+      auto target=line(s.run({"rev-parse","--verify","refs/remotes/origin/"+r.branch+"^{commit}"}));
+      require(oid(target),"Fetch this branch first");
+      clean_checkout(s,q,r,target);
+      if (q.operation == Op::PullFastForward) args={"merge","--ff-only","--no-overwrite-ignore",target};
+      else {
+        require(q.confirmed, "Confirm merging the fetched branch");
+        auto base=line(s.run({"merge-base",r.head_oid,target}));
+        require(oid(base),"Unrelated histories require external handling");
+        safe_checkout_tree(s,base);
+        // No text auto-merge of concurrent scene edits. Leave the merge open for review.
+        args=identity(q);
+        args.insert(args.end(),{"-c","merge.default=binary","merge","--no-edit","--no-commit","--no-overwrite-ignore",target});
+      }
+      break;
+    }
+    case Op::ConflictVersions: versions(s,q,r); return;
+    case Op::Resolve: resolve(s,q,r); return;
+    default: throw std::runtime_error("This operation requires external Git until its safety checks are verified");
+  }
+  if (writer(q.operation)) {
+    Result current;
+    status(s,current);
+    if (current.snapshot!=q.snapshot) {
+      r.stale=true;
+      throw std::runtime_error("Project changed during preflight. Refresh before retrying.");
+    }
+  }
+  if (q.operation==Op::PullMerge) {
+    auto merged=s.call(std::move(args));
+    if (merged.exit_code==1 && fs::exists(s.repo.dir/"MERGE_HEAD")) {
+      status(s,r);
+      require(std::any_of(r.entries.begin(),r.entries.end(),[](const StatusEntry& e){return e.conflicted();}),
+              "Merge stopped. Inspect repository state before retrying.");
+      r.text="Merge paused. Review and resolve conflicting files.";
+      return;
+    }
+    if (merged.exit_code) throw std::runtime_error(merged.err.empty() ? "Git rejected the merge" : merged.err);
+    r.text=merged.out;
+    return;
+  }
+  r.text = s.run(std::move(args));
+}
+}  // namespace
+
+Result execute(const Request& q, const std::atomic<bool>* cancel, Runner runner) {
+  static std::mutex gate;
+  std::lock_guard<std::mutex> lock(gate);
+  Result r;
+  try {
+    Session s{locate(q.root),runner ? std::move(runner) : installed,cancel};
+    if (s.repo.common.empty()) {
+      for (auto p = s.repo.root.parent_path(); !p.empty(); p = p.parent_path()) {
+        require(!fs::exists(p / ".git"), "Project is inside another repository");
+        if (p == p.parent_path()) break;
+      }
+      require(q.operation == Op::Status || q.operation == Op::Init, "Initialize this project first");
+      if (q.operation == Op::Init) s.run({"init","--template=","--initial-branch=main"});
+    } else {
+      r.has_repository = true;
+      inspect_layout(s.repo,cancel);
+      inspect_config(s.repo);
+      status(s,r);
+      perform(s,q,r);
+    }
+    r.ok = true;
+  } catch (const std::exception& e) { r.error = e.what(); }
+  return r;
+}
+
+}  // namespace bl::project_git
