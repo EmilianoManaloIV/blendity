@@ -227,13 +227,16 @@ void Editor::draw_version_control(const Recti &r) {
   Recti bar = row(0);
   bar.w /= 2;
   if (u.button(bar, "Project Git", !s.github)) s.github = false;
+  u.tooltip("Inspect changes, commits and branches in this project.");
   bar.x += bar.w;
   if (u.button(bar, "GitHub", s.github)) { s.github = true; s.pending.reset(); }
+  u.tooltip("Clone or publish a project, and browse or open GitHub pull requests.");
   u.label(row(1), display(std::filesystem::u8path(s.root).generic_u8string()), u.theme.text_dim);
   u.label(row(2), display(s.notice), u.theme.text_bright);
   u.tooltip(s.notice);
   if (s.busy()) {
     if (u.button(row(3), "Cancel operation")) s.cancel();
+    u.tooltip("Request cancellation of the current command. Check its result before retrying.");
     return;
   }
   if (s.root.empty() || s.project != project_root_) return;
@@ -248,7 +251,9 @@ void Editor::draw_version_control(const Recti &r) {
           open_scene_asked(path);
       });
     }
+    u.tooltip("Open the version saved on disk and review any unsaved editor changes first.");
     if (u.button(row(head++), "Keep editor copy for next save")) s.review_path.clear();
+    u.tooltip("Keep the current scene open so you can save it again.");
   }
   Recti body{r.x, r.y + head*h, r.w, r.h - head*h};
   if (body.h <= 0) return;
