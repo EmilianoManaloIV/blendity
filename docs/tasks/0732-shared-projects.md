@@ -1,6 +1,6 @@
 # 0732: Integrate shared projects into the editor
 
-- **Status:** implemented, integrated verification in progress
+- **Status:** in review
 - **Authorization:** owner approved the shared-project plan and requested implementation with the available weekly allowance.
 - **Requirements:** R-01, Q-05, Q-06
 - **Decisions:** ADR 0167
@@ -43,4 +43,6 @@ ADR 0167, this spec, the collaboration guide and the 0732 changelog fragment.
 
 ## Outcome
 
-The initial integration base is [PR 535](https://github.com/EmilianoManaloIV/blendity/pull/535). Focused Linux peer and store checks passed 247 assertions, including late join, three-peer conflict handling, and interrupted draft recovery. Windows transport and scene checks passed independently. The joined test suite and release checks are in progress. The mixed-platform network and constrained LAN latency criteria still require measurements.
+The initial integration base is [PR 535](https://github.com/EmilianoManaloIV/blendity/pull/535). The joined Windows editor passed all 738 collaboration checks, including repeated edits, two peers changing separate objects, stale note refusal, a byte-exact attachment, and autosave isolation. The Windows executable also rendered the Collaboration panel after publishing a fresh scene. Focused Linux peer and store checks passed 247 assertions, including late join, three-peer conflict handling, and interrupted draft recovery. Transport tests passed Windows and Linux direct connections and a forced Linux TURN connection. Independent integration review approved the candidate for draft publication.
+
+The joined Linux editor, hosted macOS and release workflows, mixed-platform network behavior, and constrained wired LAN latency are separate verification gates. Current shared scene admission covers basic native objects with bounded meshes, embedded materials, cameras, lights, and explicitly verified image files.

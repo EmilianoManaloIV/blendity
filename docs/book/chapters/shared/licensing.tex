@@ -45,8 +45,11 @@ Three kinds of third-party material are in or near the tree, each handled differ
     in \code{CREDITS.md} and listed in \code{licenses/README.md} under ``read, not copied''.
 \end{itemize}
 
-\textbf{Optional downloads} are never part of a build: Blender's prebuilt libraries (fetched by the installer or by
-Blendity itself, each under its own licence, all GPL-3-compatible), ONNX Runtime \cite{ONNXRuntime2026} and the
+\textbf{Optional build libraries} include Blender's prebuilt libraries and the MPL-2.0 libdatachannel transport
+for shared projects (\adr{0167}). A build with the transport includes its vendor notices in
+\code{licenses/libdatachannel/}. See \code{licenses/README.md} for the pinned upstream source.
+
+\textbf{Optional downloads} include ONNX Runtime \cite{ONNXRuntime2026} and the
 inbetweening network trained on the CMU motion capture database \cite{CMUmocap2026}, and MoonRay \cite{MoonRay2026}
 run as a separate program (\adr{0041}). The Live Link bridges (\code{bridges/}) are Blendity's own code under the same
 GPL-2.0-or-later and run inside Blender, Unity, Godot and Unreal as those programs' plug-in terms allow; they link no

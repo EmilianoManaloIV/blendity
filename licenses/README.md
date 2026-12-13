@@ -51,6 +51,14 @@ When `blender/lib/<platform>` exists next to this project, the build scripts lin
 
 All of these are permissive, weak-copyleft or GPL-2.0-or-later licenses that are compatible with GPL-3.0. MPL-2.0 (Eigen) only asks that changes to Eigen's own files stay available; Blendity doesn't modify them. A binary build that includes them is therefore also distributed under GPL-3.0-or-later, as Blender's is.
 
+## Shared-project networking (optional in source builds, ADR 0167)
+
+| Component | Version | Use | Notice |
+|---|---|---|---|
+| [libdatachannel](https://github.com/paullouisageneau/libdatachannel/releases/tag/v0.25.0) | 0.25.0 | WebRTC data channels for shared projects | [MPL-2.0](https://github.com/paullouisageneau/libdatachannel/blob/v0.25.0/LICENSE), bundled under `licenses/libdatachannel/` with the dependencies' notices |
+
+The [transport build guide](../docs/guides/collaboration-transport.md) points to the pinned SDK and source.
+
 ## Fetched for developers (optional, round 419, ADR 0112)
 
 A library Blender does not ship as a prebuilt package, fetched only by `packaging/fetch_blender_libs.sh ... --extras`

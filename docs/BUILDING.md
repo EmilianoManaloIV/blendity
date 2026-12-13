@@ -30,6 +30,10 @@ Linux opts in with `BLENDITY_ALLOCATOR=tbbmalloc`). Developers can add Tracy's p
 Each build produces **`Blendity`**, **`blendity_tests`** (the unit checks: the [README](../README.md#build-from-source)
 holds their count; the dependency-free build skips the library ones) and **`blendity_stress`** (the stress and
 efficiency suite).
+
+Set `BLENDITY_RTC_ROOT` to the pinned libdatachannel SDK prefix to enable shared-project networking. See the
+[transport build guide](guides/collaboration-transport.md) for Windows, Linux, and macOS setup.
+
 `py tools/run_suites.py <blendity_tests> [<another build's>]` runs every test group as its own process (both
 Windows builds in about a minute and a half). GitHub
 Actions builds and tests Windows, Linux and macOS, and runs the tests under AddressSanitizer / UBSan (in six shards at once; a pull request that changes only specs, ADRs or changelog fragments builds nothing - round 492). macOS is built
