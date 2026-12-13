@@ -217,6 +217,8 @@ struct Material {
   /* Project-relative .mat file when this is a Material asset (Unity: a material in the
    * Project window, shared by every renderer that uses it); empty for a scene material. */
   std::string asset_path;
+  // Session-only redirect cutoff for a .mat recreated after deletion. Undo copies keep the cutoff.
+  uint64_t asset_redirect_start = 0;
   /* Round 371: read from another engine's file (a Unity .mat) - never written over it; the outline its shader drew,
    * for the objects that use it. Neither is saved. */
   bool foreign = false;

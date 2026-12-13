@@ -14143,6 +14143,147 @@ static void tests_round671_point_light_range() {
   });
 }
 
+static void tests_round666_transparency_bands() {
+  struct Planes {
+    std::vector<uint32_t> color, ids;
+    std::vector<float> depth;
+  };
+  constexpr uint32_t clear = 0xFF000000u;
+  const auto render = [&](const CfScene &scene, int width, int height, const Mat4 &projection, Vec3 eye) {
+    Image image;
+    image.resize(width, height);
+    RenderTarget target;
+    target.attach(image, {0, 0, width, height});
+    LightingEnv environment;
+    environment.camera_pos = eye;
+    RasterOptions options;
+    options.shade = ShadeMode::Deferred;
+    Renderer3D renderer;
+    renderer.begin(&target, Mat4::identity(), projection, environment, options);
+    renderer.clear(clear);
+    for (const DrawItem &item : scene.items) renderer.add(item);
+    renderer.flush();
+    return Planes{std::move(image.pixels), std::move(target.ids), std::move(target.depth)};
+  };
+  const auto transparent = [](Vec3 color) {
+    MaterialPtr material = cf_unlit(color);
+    material->surface = (int)MaterialSurface::Transparent;
+    material->alpha = 0.5f;
+    return material;
+  };
+
+  test("round 666: equal-depth CPU transparency blends and picks in submission order across viewport rows", [&] {
+    constexpr int width = 64, height = 61;
+    const Recti red_rect{-4, 3, 48, 52}, blue_rect{20, 11, 40, 50}, opaque_rect{28, 26, 8, 13};
+    const auto placement = [&](Recti rect, float z) {
+      return Mat4::translate({(2 * rect.x + rect.w) / (float)width - 1.0f,
+                             1.0f - (2 * rect.y + rect.h) / (float)height, z}) *
+             Mat4::scale({rect.w / (float)width, rect.h / (float)height, 1.0f});
+    };
+    const MeshPtr quad = primitives::quad(2.0f);
+
+    for (bool blue_first : {false, true}) {
+      CfScene scene;
+      const auto add_layer = [&](bool blue) {
+        scene.add(quad, placement(blue ? blue_rect : red_rect, 0.5f), blue ? 2u : 1u,
+                  transparent(blue ? Vec3(0, 0, 1) : Vec3(1, 0, 0)));
+        scene.items.back().double_sided = true;
+      };
+      add_layer(blue_first);
+      add_layer(!blue_first);
+      scene.add(quad, placement(opaque_rect, 0.25f), 3u, cf_unlit({0, 1, 0}));
+      scene.items.back().double_sided = true;
+      scene.seal();
+      const Planes actual = render(scene, width, height, Mat4::identity(), {0, 0, -1});
+
+      // With alpha 0.5 over black, a primary reaches 128. The next layer halves it to 64.
+      std::vector<uint32_t> color(width * height, clear), ids(width * height, 0);
+      std::vector<float> depth(width * height, 1.0f);
+      for (int y = 0; y < height; y++) {
+        for (int x = 0; x < width; x++) {
+          const size_t p = (size_t)y * width + x;
+          const bool red = red_rect.contains(x, y), blue = blue_rect.contains(x, y);
+          if (opaque_rect.contains(x, y)) {
+            color[p] = 0xFF00FF00u;
+            ids[p] = 3u;
+            depth[p] = 0.25f;
+          }
+          else if (red && blue) {
+            color[p] = blue_first ? 0xFF800040u : 0xFF400080u;
+            ids[p] = blue_first ? 1u : 2u;
+          }
+          else if (red) {
+            color[p] = 0xFF800000u;
+            ids[p] = 1u;
+          }
+          else if (blue) {
+            color[p] = 0xFF000080u;
+            ids[p] = 2u;
+          }
+        }
+      }
+      CHECK(actual.color == color);
+      CHECK(actual.ids == ids);
+      CHECK(actual.depth.size() == depth.size() && std::memcmp(actual.depth.data(), depth.data(), depth.size() * sizeof(float)) == 0);
+    }
+  });
+
+  test("round 666: CPU transparency with clipping, overlapping triangles and mirrored fog agrees with independently drawn strips", [&] {
+    constexpr int width = 64, strip_height = 8;
+    constexpr uint32_t overlap_count = 24, first_overlap = 20, clipped_id = 50, opaque_id = 51;
+    CfScene scene;
+    MaterialPtr fog = make_material_preset("Fog");
+    fog->volume_density = 3.0f;
+    fog->volume_color = Vec3(0);
+    fog->volume_emission = Vec3(1);
+    fog->volume_emission_strength = 1.0f;
+    scene.add(primitives::cube(1.0f),
+              Mat4::translate({-0.5f, 0, 0.5f}) * Mat4::scale({-0.625f, 1.125f, 0.75f}), 10u, fog);
+
+    const MeshPtr clipped = r554_tri({0, 0.8125f, -0.25f}, {1.375f, -0.6875f, 0.25f}, {0.125f, -0.875f, 0.25f});
+    const MeshPtr tall = r554_tri({0, 0.9375f, 0.625f}, {1.25f, -0.75f, 0.625f}, {0.0625f, -0.9375f, 0.625f});
+    const MaterialPtr amber = transparent({1, 0.5f, 0}), blue = transparent({0, 0.25f, 1});
+    for (uint32_t i = 0; i < overlap_count; i++) {
+      scene.add(tall, Mat4::translate({0.03125f * (i % 4), 0, 0}), first_overlap + i, i % 2 ? amber : blue);
+      scene.items.back().double_sided = true;
+    }
+    scene.add(clipped, Mat4::identity(), clipped_id, amber);
+    scene.items.back().double_sided = true;
+    scene.add(primitives::quad(0.25f), Mat4::translate({0.5f, 0, 0.875f}), opaque_id, cf_unlit({0, 1, 0}));
+    scene.items.back().double_sided = true;
+    scene.seal();
+
+    const auto verify = [&](int height, Vec3 eye) {
+      const Planes full = render(scene, width, height, Mat4::identity(), eye);
+      const size_t fog_pixel = (size_t)(height / 2) * width + 16;
+      CHECK(full.color[fog_pixel] != clear);
+      CHECK(full.ids[fog_pixel] == (eye.z < 0 ? 10u : 0u));
+      CHECK(std::find(full.ids.begin(), full.ids.end(), clipped_id) != full.ids.end());
+      CHECK(std::find(full.ids.begin(), full.ids.end(), first_overlap + overlap_count - 1) != full.ids.end());
+      CHECK(std::find(full.depth.begin(), full.depth.end(), 0.875f) != full.depth.end());
+
+      // Crop projection in clip space so the same screen points keep the same world positions and depth.
+      // Each crop has only one band. Its pixels must stitch back to the full multi-band render exactly.
+      for (int first = 0; first < height; first += strip_height) {
+        Mat4 projection = Mat4::identity();
+        projection.at(1, 1) = height / (float)strip_height;
+        projection.at(1, 3) = (2 * first + strip_height - height) / (float)strip_height;
+        const Planes strip = render(scene, width, strip_height, projection, eye);
+        const size_t offset = (size_t)first * width;
+        CHECK(std::equal(strip.color.begin(), strip.color.end(), full.color.begin() + offset));
+        CHECK(std::equal(strip.ids.begin(), strip.ids.end(), full.ids.begin() + offset));
+        CHECK(std::memcmp(strip.depth.data(), full.depth.data() + offset, strip.depth.size() * sizeof(float)) == 0);
+      }
+    };
+    for (Vec3 eye : {Vec3(-0.5f, 0, -1), Vec3(-0.5f, 0, 0.5f)}) {
+      verify(64, eye);
+      // At 128 rows, the 24 tall triangles touch all 16 bands. Their 384 references alone exceed
+      // eight per triangle even if all 12 fog triangles and two clipped pieces survive setup.
+      verify(128, eye);
+    }
+  });
+}
+
 void run_render_tests() {
   colormanagement_tests();
   render_tests();
@@ -14207,4 +14348,5 @@ void run_render_tests() {
   tests_round647();
   tests_round652();
   tests_round671_point_light_range();
+  tests_round666_transparency_bands();
 }

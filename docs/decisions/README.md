@@ -165,6 +165,17 @@ Open each record for its status, amendments and superseding decisions. The numbe
 | [0155](0155-local-incremental-builds.md) | Reuse verified MSVC objects for local editor builds |
 | [0156](0156-hosted-msvc-provisioning.md) | Provision MSVC 14.51 on hosted Windows build runners |
 | [0157](0157-unity-gloss-edit.md) | A measured Unity roughness merges into each material state |
+| [0158](0158-play-pose-before-views.md) | Apply a held rig gizmo before the Play pose step |
+| [0159](0159-vulkan-queued-presentation.md) | Record Vulkan presentation before the deferred scene completes |
+| [0160](0160-gpu-row-refresh-cohorts.md) | Refresh opaque instance rows in cohorts and transparent rows together |
+| [0161](0161-vulkan-buffer-retirement.md) | Separate logical mesh eviction from Vulkan buffer release |
+| [0162](0162-coalesce-heavy-edit-overlap-scans.md) | Coalesce automatic heavy overlap scans after repeated edits |
+| [0163](0163-overlap-marker-underlay-cache.md) | Validate the underlay before reusing overlap-marker pixels |
+| [0164](0164-material-catalog-invalidation.md) | Invalidate the loaded material catalog at binding changes |
+| [0166](0166-widget-coverage-regressions.md) | Enforce widget coverage against a recorded gap list |
+| [0167](0167-shared-projects.md) | Replicate shared projects and reconcile offline changes |
+| [0168](0168-collab-host-access.md) | Separate collaboration admission, permissions and host authority |
+| [0169](0169-project-git.md) | Keep project Git and live collaboration separate |
 
 ## Template
 

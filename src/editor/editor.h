@@ -102,6 +102,11 @@
 #include "view_keeps.h"
 
 namespace bl {
+struct VersionControlState;
+namespace collab {
+class EditorCollaboration;
+struct SceneBase;
+}
 
 namespace video {
 struct Reader;  // (render/video_decode.h: round 391)
@@ -199,7 +204,7 @@ extern const char *const kSculptStrokes[5];
 Vec3 weight_color(float w);  // Blender's weight colours: blue 0, green 0.5, red 1
 
 /* (Saved layouts store a window's kind as its number: new kinds go just before Count.) */
-enum class WindowKind { Scene, Game, Hierarchy, Inspector, Project, Console, Learn, Research, Profiler, Render, UVEditor, Materials, Tools, Lighting, Textures, Rigging, Animation, Sequencer, LiveLink, Editing, MyTools, Draw, Layers, History, Board, Avatar, Count };
+enum class WindowKind { Scene, Game, Hierarchy, Inspector, Project, Console, Learn, Research, Profiler, Render, UVEditor, Materials, Tools, Lighting, Textures, Rigging, Animation, Sequencer, LiveLink, Editing, MyTools, Draw, Layers, History, Board, Avatar, VersionControl, Count };
 const char *window_title(WindowKind k);
 /* The Hierarchy's drop zones (task 0255): 1 before, 2 after, 0 into - the outer thirds and the middle of a row. */
 int hier_drop_mode(int ry, int rh);
@@ -253,6 +258,8 @@ struct FrameProfile {
   double ms_window[32] = {};  // round 436: each docked window's own drawing (WindowKind order; the views' rendering inside theirs)
   uint64_t scene_hash_reuses = 0, scene_hash_misses = 0;  // round 435 (ADR 0115): scene hashes kept while nothing changed; checks that found a change the counter missed
   uint64_t overlap_reused = 0, overlap_local = 0, overlap_background = 0;  // task 0108: checks skipped, done locally, on a worker
+  uint64_t overlap_marker_hits = 0, overlap_marker_fallbacks = 0;
+  double ms_overlap_marker_compare = 0, ms_overlap_marker_copy = 0, ms_overlap_marker_draw = 0;
   /* Task 0096: views drawn on the GPU, views the GPU was wanted for but couldn't draw (the CPU did), meshes sent to it
    * whole and updated in place, and the GPU path's time (render and read-back, inside the views' times). */
   uint64_t gpu_views = 0, gpu_fallbacks = 0, gpu_mesh_uploads = 0, gpu_mesh_updates = 0;
@@ -310,6 +317,10 @@ struct FrameProfile {
     for (int k = 0; k < 32; k++) ms_window[k] += o.ms_window[k];
     ms_render_start += o.ms_render_start, ms_render_land += o.ms_render_land;
     overlap_reused += o.overlap_reused, overlap_local += o.overlap_local, overlap_background += o.overlap_background;
+    overlap_marker_hits += o.overlap_marker_hits, overlap_marker_fallbacks += o.overlap_marker_fallbacks;
+    ms_overlap_marker_compare += o.ms_overlap_marker_compare;
+    ms_overlap_marker_copy += o.ms_overlap_marker_copy;
+    ms_overlap_marker_draw += o.ms_overlap_marker_draw;
     gpu_views += o.gpu_views, gpu_fallbacks += o.gpu_fallbacks, gpu_mesh_uploads += o.gpu_mesh_uploads, gpu_mesh_updates += o.gpu_mesh_updates;
     gpu_approximated += o.gpu_approximated, gpu_corner_uploads += o.gpu_corner_uploads, lights_culled += o.lights_culled, filters_on_card += o.filters_on_card;
     ms_gpu_instances += o.ms_gpu_instances, ms_gpu_corners += o.ms_gpu_corners, ms_gpu_see += o.ms_gpu_see, ms_gpu_render += o.ms_gpu_render;
@@ -498,6 +509,7 @@ struct EditorWindow {
   int x = 0, y = 0, monitor = 0;
   bool close = false;
   bool changed = false;  // (it had events this frame: the main window redraws after it)
+  bool frame_begun = false;  // the held Play gizmo may need this window's current input before the main window draws
   bool render_only = false, fullscreen = false, tablet = false;  // (task 0188)
   Recti saved_rect{0, 0, 0, 0};  // (headless full screen's way back)
   /* Task 0193: presented by the card (Editor::card_*). */
@@ -1113,6 +1125,7 @@ class Editor {
   bool unsaved_dialog_open_for_test() const { return dialog_ == Dialog::UnsavedChanges; }
   bool export_textures_dialog_for_test() const { return dialog_ == Dialog::ExportTextures; }  // (task 0257)
   Vec2 render_pan_for_test() const { return render_pan_; }
+  VersionControlState &version_control_for_test() { return version_control_state(); }
   bool scene_dirty_for_test() const { return scene_dirty_; }
   void clear_scene_dirty_for_test() { scene_dirty_ = false; }  // (round 479: a saved scene)
   bool playing_for_test() const { return playing_; }
@@ -1929,16 +1942,25 @@ class Editor {
   const FrameProfile &frame_profile_last_for_test() const { return prof_last_; }
   void overlap_background_from_for_test(size_t n) { overlap_background_from_ = n; }
   void overlap_worker_delay_for_test(int ms) { overlap_worker_delay_ms_ = ms; }  // (the worker sleeps first: seen pending)
+  void overlap_worker_gate_for_test(std::shared_future<void> gate) { overlap_worker_gate_ = std::move(gate); }
   void overlap_budget_for_test(double ms) { overlap_budget_ms_ = ms; }  // (a huge one: every check below the size on the main thread)
+  void overlap_cpu_budget_for_test(int cpus) { overlap_cpu_budget_override_ = cpus; }
   void overlap_learn_rate_for_test(size_t verts, double ms) { overlap_learn_rate(verts, ms); }
   void overlap_forget_for_test() {  // (no answer known: the next check is a full one, as for a mesh never checked)
     overlap_known_.clear();
     overlap_ = {};
     overlap_index_ = {};
+    overlap_deferred_ = {};
+    overlap_marker_cache_ = {};
   }
   bool overlap_pending_for_test() const { return overlap_pending(); }
+  bool overlap_panel_drawn_for_test() const { return overlap_panel_drawn_; }
   const std::vector<std::pair<uint32_t, uint32_t>> &overlap_verts_for_test() const { return overlap_.verts; }
   const std::vector<std::pair<uint64_t, uint64_t>> &overlap_edges_for_test() const { return overlap_.edges; }
+  void draw_overlap_overlay_for_test(Canvas &canvas, const Recti &view, bool force_fresh = false);
+  size_t overlap_marker_hits_for_test() const { return (size_t)(prof_total_.overlap_marker_hits + prof_.overlap_marker_hits); }
+  size_t overlap_marker_fallbacks_for_test() const { return (size_t)(prof_total_.overlap_marker_fallbacks + prof_.overlap_marker_fallbacks); }
+  size_t overlap_marker_cache_bytes_for_test() const { return overlap_marker_cache_bytes(); }
   void gpu_view_drop_for_test() { gpu_view_drop(); }  // as a GPU error does: the card set aside, everything sent again
   RasterOptions &raster_options_for_test() { return raster_opt_; }
   /* The card's copy of a render mesh the views drew, read back (empty when it isn't there). */
@@ -2588,7 +2610,7 @@ class Editor {
   int skin_kind_ = 0;                                 // the view kind collect_items_build is gathering (skin_stand_for)
   bool skin_settling_ = false;                        // this gather left a moved rest on the CPU: the list isn't kept (it counts gathers)
   SkinStand *skin_stand_of(const DrawItem &it);
-  void skin_drop_card(SkinStand &st);
+  void skin_drop_card(SkinStand &st, bool age_only = false);
   void skin_rest_moved(SkinStand &st, const RenderMesh &r, const SkinPose &sp);
   bool items_card_skin_ = false;                      // collect_items_build makes card-skin items (set by render_deferred's gather alone)
   bool skin_ranges_off_for_test_ = false;             // a test: a rest that moves is posed on the CPU, as for a card that refuses update_skin_rest (round 519's behaviour)
@@ -2793,7 +2815,14 @@ class Editor {
   void draw_view_gizmo(const Recti &r);
   Recti view_gizmo_rect(const Recti &view) const;
   void draw_scene_overlay_bar(const Recti &r);
-  bool gizmo_update(const Recti &r);  // returns true if the gizmo owns the mouse
+  bool gizmo_update(const Recti &r, bool before_play_solve = false);  // returns true if the gizmo owns the mouse
+  bool is_pose_gizmo(const std::vector<GameObject *> &objects) const;
+  void capture_play_gizmo_release(const platform::Event &e);
+  void prepare_play_gizmo(double now);
+  void apply_play_gizmo();
+  void end_play_gizmo();
+  Recti below_view_header(const Recti &r) const;
+  void begin_scene_projection(const Recti &view);
   bool gizmo_scale_handle_hot() const;  // (round 496: the Scale tool's handle was under the mouse last frame - it wins a press over a Blockout piece's own handle)
   void draw_gizmo(const Recti &r);
   void pick(const Recti &r, int mx, int my, int mode);
@@ -5105,7 +5134,7 @@ class Editor {
   void note_recent_scene(const std::string &path);
   Recti draw_layout_guide(const Recti &area);
   std::string prefs_text_0190() const;
-  bool typed_axis_move(Vec3 axis, Vec3 &delta);
+  bool typed_axis_move(Vec3 axis, Vec3 &delta, bool released = false);
   std::vector<std::string> palette_recent_;
   std::map<std::string, std::vector<std::string>> favorites_;  // per layout
   std::string palette_query_, last_palette_command_;
@@ -5162,6 +5191,7 @@ class Editor {
   void set_window_tablet(EditorWindow *w, bool on);
   bool window_mode_command(const std::vector<std::string> &t);
   void frame_body(std::vector<platform::Event> &events);
+  void solve_frame_pose(float play_dt);
   bool any_button_down() const;
   bool key_down_any(int k) const;
   float os_units() const;
@@ -5182,6 +5212,7 @@ class Editor {
   void queue_new_window_at_mouse(WindowKind k);
   void draw_secondary_windows(double now);
   void draw_secondary_window(EditorWindow &w, double now);
+  void begin_secondary_frame(EditorWindow &w, double now);
   void update_tab_drag();
   void draw_tab_menu_windows(WindowKind k);
   std::string windows_layout();
@@ -5245,6 +5276,29 @@ class Editor {
 
   /* ---- scene, selection, undo ---- */
   std::unique_ptr<Scene> scene_, stable_, play_backup_;
+  std::unique_ptr<collab::EditorCollaboration> collaboration_;
+  Scene *collab_bound_scene_ = nullptr;
+  bool collab_follow_ = false, collab_dirty_ = false;
+  std::shared_ptr<const collab::SceneBase> collab_base_;
+  uint64_t collab_edit_serial_ = 0, collab_capture_serial_ = 0;
+  uint64_t collab_initial_serial_ = 0;
+  bool collab_initial_publication_ = false;
+  bool collab_capture_failed_ = false;
+  std::string collab_note_revision_, collab_note_scene_;
+  std::string collab_project_name_, collab_invite_, collab_digest_, collab_ice_, collab_note_, collab_label_, collab_file_;
+  std::string collab_lan_address_, collab_conflict_key_, collab_resolution_;
+  std::string collab_session_link_, collab_seat_limit_ = "4", collab_join_passcode_;
+  std::string collab_advertised_address_, collab_rendezvous_url_;
+  std::string collab_session_passcode_;
+  std::string collab_permission_folder_, collab_permission_member_;
+  void collaboration_panel();
+  bool collaboration_view_only() const;
+  void collaboration_tick();
+  void draw_collaboration_annotations(const Recti &view);
+  struct CollaborationAnnotation { uint64_t object; Vec3 point; std::string text; };
+  std::vector<CollaborationAnnotation> collaboration_annotations_;
+  bool collaboration_command(const std::vector<std::string> &args, const std::string &line);
+  bool collaboration_undo();
   std::vector<uint64_t> selection_;
   uint64_t active_ = 0;
   bool scene_dirty_ = false;
@@ -5262,10 +5316,11 @@ class Editor {
   int scaled_scene_width_for_test() const { return scene_vs_.img.width; }
   int scaled_scene_height_for_test() const { return scene_vs_.img.height; }
   uint64_t shadow_layer_renders_for_test() const { return shadow_layer_renders_; }
-  int shadow_map_size_for_test() const {
+  const ShadowMap &shadow_map_for_test() const {
     const ShadowEntry &e = shadow_cache_[0].used >= shadow_cache_[1].used ? shadow_cache_[0] : shadow_cache_[1];
-    return e.map.size;
+    return e.map;
   }
+  int shadow_map_size_for_test() const { return shadow_map_for_test().size; }
   size_t undo_steps_for_test() const { return undo_.size(); }
   size_t undo_bytes() const;
   /* Task 0421: what each subsystem holds in memory, by name and bytes (the soak prints it): the scene, the undo history,
@@ -5353,6 +5408,12 @@ class Editor {
   float fly_accel_ = 1.0f;
   /* gizmo */
   int gizmo_hot_ = -1, gizmo_axis_ = -1;
+  int play_gizmo_window_ = -1;  // an acquired IK or FK handle whose movement belongs before the common solve
+  struct PlayGizmoRelease {
+    int x = 0, y = 0, mods = 0;
+    bool vertex_snap = false, valid = false, backspace = false;
+    std::string text;
+  } play_gizmo_release_;
   Vec3 gizmo_pivot_, gizmo_start_hit_;
   Quat gizmo_orient_;
   float gizmo_size_ = 1.0f;
@@ -6983,7 +7044,7 @@ class Editor {
   };
   std::unique_ptr<OpenJob> open_job_;
   void open_job_poll();
-  bool open_scene_landed(const std::string &path, std::unique_ptr<Scene> s);
+  bool open_scene_landed(const std::string &path, std::unique_ptr<Scene> s, bool shared = false);
   struct ImportJob {
     std::string path;
     bool copy_into_assets = false, preview = false, ok = false;
@@ -7342,8 +7403,9 @@ class Editor {
    * frame's array and its see-through triangles; an item whose words (instance_item_sum: placement, mesh serial,
    * materials' versions, lightmap pages) and mesh id are the row's takes a copy instead of raster_instance and the
    * baked path. The texture ids inside a copy are not asked again: a texture let go bumps card_ids_gen_ (the rows are
-   * dropped), and every 64th call gathers whole, which marks them drawn. Items that are per-frame (a highlight, vertex
-   * colours, a volume, a live texture, an axis material, a texture still waiting) are made again every frame. */
+   * dropped). Periodic rebuilds mark resources as drawn: opaque rows use their position in the gather, and rows with
+   * see-through jobs refresh together (ADR 0160). Items that are per-frame (a highlight, vertex colours, a volume, a
+   * live texture, an axis material, a texture still waiting) are made again every frame. */
   struct InstanceRows {
     struct Row {
       uint64_t key = 0;      // the item's words and its mesh's card id
@@ -7359,14 +7421,20 @@ class Editor {
       float key;
       uint32_t inst, prim;
     };
+    struct SeeSource {  // identity only, never dereferenced after packing
+      uintptr_t mesh = 0;
+      uint64_t serial = 0;
+    };
     const gpu::Raster *card = nullptr;
     bool valid = false;
-    uint64_t global = 0, ids_gen = 0, whole_call = 0;  // what every row shares; the ids' generation; the last whole gather
+    uint64_t global = 0, ids_gen = 0;  // what every row shares; the ids' generation
+    uint64_t last_gather_call = 0;     // gpu_calls_ at the last valid publication for this slot
     std::vector<Row> rows;
     std::vector<gpu::RasterInstance> inst;
     std::vector<SeeRel> see;
     std::vector<std::pair<std::weak_ptr<const Texture>, int>> deps;  // (for the whole keep made from a frame of copies)
     std::vector<gpu::SeeCorner> see_frame;  // the last frame's sorted corners, taken back after the render
+    std::vector<SeeSource> see_sources;  // one source per contributing row, in gather order, if all supported
     uint64_t see_frame_generation = 0;  // gpu_calls_ when these sorted corners were packed
     bool see_frame_ok = false;
   };
@@ -7482,7 +7550,8 @@ class Editor {
   uint64_t cage_edges_key(const Mesh &m) const;
   float cage_dot_radius() const;
   int gpu_slot(const RenderTarget &rt);
-  void gpu_forget_meshes();
+  void gpu_sweep_meshes(uint64_t budget);
+  void gpu_forget_meshes(bool meshes_swept);
   Image cam_preview_small_;  // a Rendered Camera Preview at its filters' resolution
   /* A choice from a component's or modifier's menu in the Inspector. Popup menus run at the end
    * of the frame, after draw_inspector has returned, so they record the choice here and the
@@ -7662,12 +7731,34 @@ class Editor {
   /* ---- Overlapping vertices and edges (zfight.cpp): shown live in Edit Mode ---- */
   struct OverlapCache {
     const Mesh *mesh = nullptr;
-    uint64_t version = 0, obj = 0;
+    uint64_t version = 0, deform = 0, obj = 0, topology = 0;
     uint64_t key = 0;  // what was checked (task 0108: the topology, eps and positions), 0: nothing yet
     std::vector<std::pair<uint32_t, uint32_t>> verts;
     std::vector<std::pair<uint64_t, uint64_t>> edges;
   } overlap_;
+  uint64_t overlap_marker_result_ = 0;  // serial of the published pair lists
+  struct OverlapMarkerKey {
+    const Scene *scene = nullptr;
+    const Mesh *mesh = nullptr;
+    const Image *target = nullptr;
+    uint64_t object = 0, result = 0, version = 0, deform = 0;
+    Mat4 world, projection;
+    Recti view, clip;
+    int window = 0, width = 0, height = 0, project_width = 0, project_height = 0, radius = 0;
+    float ui_scale = 1.0f;
+    bool operator==(const OverlapMarkerKey &other) const;
+  };
+  struct OverlapMarkerCache {
+    enum class State { Observe, Snapshot, Verify, Ready, Bypass };
+    OverlapMarkerKey key;
+    State state = State::Observe;
+    Recti patch;
+    std::unique_ptr<uint32_t[]> before, after;
+    size_t pixels = 0;
+    uint64_t seen_frame = 0;
+  } overlap_marker_cache_;
   bool overlap_show_ = true;   // dots and lines over overlapping vertices / edges while editing
+  bool overlap_panel_drawn_ = false;  // intent to check even when the Scene overlay is off, reset each frame
   float overlap_eps_ = 0.0f;   // 0: 1e-5 of the mesh's size
   /* Task 0108 (ADR 0040): results kept by what was checked (an undo, a redo or a selection that copied the mesh finds
    * its answer), the last full check's cells (a drag's release re-tests only what moved), and a worker for meshes past
@@ -7681,18 +7772,31 @@ class Editor {
   meshops::OverlapIndex overlap_index_;
   std::future<meshops::OverlapIndex> overlap_job_;
   uint64_t overlap_job_key_ = 0;
+  struct OverlapDeferred {
+    uint64_t key = 0;
+    double due = 0;
+  } overlap_deferred_;
   size_t overlap_background_from_ = 200000;
   int overlap_worker_delay_ms_ = 0;
+  std::shared_future<void> overlap_worker_gate_;
+  int overlap_cpu_budget_override_ = 0;
   double overlap_ms_per_vertex_ = 6e-4;  // a full check's time a vertex on this machine (learned; the laptop's ~5e-4)
   double overlap_budget_ms_ = 12.0;      // a full check predicted past it goes to the worker (task 0109)
   bool overlap_on_worker(size_t verts) const;
+  bool overlap_low_cpu_budget() const;
   void overlap_learn_rate(size_t verts, double ms);
-  bool overlap_pending() const { return overlap_job_.valid(); }
+  bool overlap_pending() const { return overlap_job_.valid() || overlap_deferred_.key != 0; }
+  void overlap_cancel_deferred();
+  void overlap_reset_edit();
+  void overlap_poll();
+  void overlap_wake(double at);
   void overlap_keep(uint64_t key, const std::vector<std::pair<uint32_t, uint32_t>> &verts, const std::vector<std::pair<uint64_t, uint64_t>> &edges);
   void overlap_start_job(uint64_t key, float eps);
   void overlap_take_job(bool wait);
   void overlap_refresh(bool wait = false);  // re-check the edited mesh when it changed (wait: for a worker's check too)
-  void draw_overlap_overlay(const Recti &view);
+  void set_overlap_show(bool show);
+  size_t overlap_marker_cache_bytes() const { return overlap_marker_cache_.pixels * sizeof(uint32_t) * 2; }
+  void draw_overlap_overlay(const Recti &view, bool force_fresh = false);
   void draw_overlap_panel(ui::Layout &lay);
   size_t overlap_select();     // select the vertices involved (Edit Mode)
   size_t overlap_merge();      // weld the overlapping vertices (doubled edges go with them)
@@ -7818,6 +7922,18 @@ class Editor {
   void jobs_end(const JobSeen &s, double now);       // (its end toast and HCI log line)
   std::string busy_label_;  // (a main-thread job about to block: shown for a frame first)
   /* The History window and the unsaved-changes prompt (task 0254, editor/history_window.cpp). */
+  std::shared_ptr<VersionControlState> version_control_;
+  VersionControlState &version_control_state();
+  void open_version_control_clone();
+  void draw_version_control(const Recti &r);
+  void draw_version_control_git(const Recti &r);
+  void draw_version_control_github(const Recti &r);
+  void version_control_poll();
+  bool version_control_save_blocked();
+  bool version_control_mutating() const;
+  bool version_control_documents_ready() const;
+  void version_control_close_documents();
+  bool collaboration_paused_for_git_ = false;
   void draw_history_window(const Recti &r);
   void history_jump(size_t steps);
   void ask_unsaved(const std::string &what, std::function<void()> then);
@@ -7859,7 +7975,7 @@ class Editor {
   int stress_kind_ = 0;
 
   /* ---- dialogs ---- */
-  enum class Dialog { None, SaveAs, OpenScene, ImportObj, About, Preferences, Export, FirstRunTier, Update, History, Libraries, MoonRay, Ai, ImportPreview, UnsavedChanges, Boolean, ExportTextures, Report, Bake, SaveSmat, HairRig, Unbake, SourceImport } dialog_ = Dialog::None;
+  enum class Dialog { None, SaveAs, OpenScene, ImportObj, About, Preferences, Export, FirstRunTier, Update, History, Libraries, MoonRay, Ai, ImportPreview, UnsavedChanges, Boolean, ExportTextures, Report, Bake, SaveSmat, HairRig, Unbake, SourceImport, Collaboration } dialog_ = Dialog::None;
   int dialog_shown_ = 0;  // which dialog has had its popup opened (task 0290: this editor's own - a file static carried one editor's open dialog into the next)
   /* Updates (task 0079, updater.cpp): the releases list asked for in the background, the build offered or picked,
    * and an installer being downloaded. */
@@ -8072,6 +8188,9 @@ class Editor {
   bool file_jobs_running() const { return save_job_ || open_job_ || import_job_ || file_export_job_ || shot_job_ || edit_doc_.loading(); }  // (the headless runner waits for these between its lines; round 508: the Editing window's picture read)
   int render_job_phase_for_test() const { return render_job_ ? render_job_->phase.load() : -1; }
   int render_shadow_size_for_test() const { return render_shadow_res_; }  // (round 412: the F12's map is the job's, not the views' cache's)
+  const AABB *render_shadow_frame_for_test() const {
+    return render_job_ && render_job_->shadow_res > 0 ? &render_job_->shadow_frame : nullptr;
+  }
   void moonray_offer_pending_for_test(bool on) { mr_offer_pending_ = on; }
   bool moonray_offer_pending_for_test() const { return mr_offer_pending_; }
   bool moonray_busy_for_test() const { return mr_task_ || mr_locate_; }
@@ -8101,6 +8220,7 @@ class Editor {
   void download_verified(const releases::Asset &a, const releases::Asset &sums, bool libraries, bool moonray = false, bool ai = false);
   static bool unpack_libraries(const std::string &archive, std::string &error);
   void restart_program();
+  static std::string editor_executable();
   void draw_libraries_settings();
   bool update_check_ = true, update_previews_ = true;  // Preferences > Updates
   double update_last_check_ = 0.0;                     // (seconds since 1970)

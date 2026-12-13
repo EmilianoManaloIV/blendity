@@ -27,6 +27,7 @@
 #include <cstring>
 #include <chrono>
 #include <ctime>
+#include <limits>
 #include <set>
 #include <thread>
 
@@ -1330,12 +1331,79 @@ static int shadow_sun(const LightingEnv &env) {
   return -1;
 }
 
+static bool shadow_model_work(const AABB &local, const Mat4 &model, double (&work)[3]) {
+  /* Bound the absolute terms in each affine world coordinate before cancellation. Using an extent of at least
+   * one also bounds coefficients formed by multiplying the matrices before the rasterizer reads the vertex. */
+  double extent[3];
+  for (int axis = 0; axis < 3; axis++) {
+    const float lo = local.min[axis], hi = local.max[axis];
+    const float affine = model.at(3, axis);
+    if (!finite_bits(affine) || affine != 0.0f || !finite_bits(lo) || !finite_bits(hi) || lo > hi) return false;
+    extent[axis] = std::max({1.0, std::fabs((double)lo), std::fabs((double)hi)});
+    if (extent[axis] > 1e18) return false;  // Do not amplify underflow in a composed coefficient with an extreme vertex.
+  }
+  if (!finite_bits(model.at(3, 3)) || model.at(3, 3) != 1.0f) return false;
+  for (int row = 0; row < 3; row++) {
+    const double magnitude = std::fabs((double)model.at(row, 3)) + std::fabs((double)model.at(row, 0)) * extent[0] +
+                             std::fabs((double)model.at(row, 1)) * extent[1] + std::fabs((double)model.at(row, 2)) * extent[2];
+    if (!finite_bits(magnitude) || magnitude > 1e30) return false;
+    work[row] = std::max(work[row], magnitude);
+  }
+  return true;
+}
+
+static bool stable_cpu_shadow_frame(const AABB &bounds, const double (&model_work)[3], Vec3 snapped_center, float radius_bucket,
+                                    Vec3 light_dir, AABB &frame) {
+  /* Each axis can move by half a step (radius / 32). Fit the whole bucket, with slack for float reconstruction. */
+  const float sqrt_three = std::sqrt(3.0f);
+  const Vec3 h(radius_bucket * (1.0f + sqrt_three / 32.0f + 0.001f) / sqrt_three);
+  const AABB candidate{snapped_center - h, snapped_center + h};
+  const Vec3 center = candidate.center();
+  const float extent = length(candidate.extent());
+  if (!finite_bits(extent)) return false;
+  const double radius = std::max(0.5f, extent);  // render_shadow_map reconstructs its sphere from this AABB.
+  double farthest_sq = 0.0;
+  for (int axis = 0; axis < 3; axis++) {
+    const float lo = bounds.min[axis], hi = bounds.max[axis];
+    if (!finite_bits(lo) || !finite_bits(hi) || lo > hi || !finite_bits(center[axis])) return false;
+    const double farthest = std::max(std::fabs((double)lo - center[axis]), std::fabs((double)hi - center[axis]));
+    farthest_sq += farthest * farthest;
+  }
+  if (farthest_sq >= radius * radius) return false;
+
+  /* Check the actual orthographic matrix too. Large offsets can lose precision in look-at or projection. The
+   * extrema of each clip coordinate over the caster box are at its corners. Allow for cancellation both in the
+   * world bounds and in the rasterizer's (view-projection * model) * local position transform. */
+  const Mat4 vp = shadow_view_proj(light_dir, candidate);
+  for (int row = 0; row < 3; row++) {
+    if (!finite_bits(vp.at(row, 3))) return false;
+    double lo = vp.at(row, 3), hi = lo;
+    double magnitude = std::fabs(lo);
+    for (int axis = 0; axis < 3; axis++) {
+      const float coeff = vp.at(row, axis);
+      if (!finite_bits(coeff)) return false;
+      const double a = (double)coeff * bounds.min[axis], b = (double)coeff * bounds.max[axis];
+      lo += std::min(a, b);
+      hi += std::max(a, b);
+      magnitude += std::max(std::fabs(a), std::fabs(b)) + std::fabs((double)coeff) * model_work[axis];
+    }
+    if (magnitude > (double)std::numeric_limits<float>::max() / 64.0) return false;
+    const double margin = 64.0 * std::numeric_limits<float>::epsilon() * std::max(1.0, magnitude);
+    const double clip_min = row == 2 ? 0.0 : -1.0;
+    if (lo <= clip_min + margin || hi >= 1.0 - margin) return false;
+  }
+  frame = candidate;
+  return true;
+}
+
 const ShadowMap *Editor::update_shadow_map(const std::vector<DrawItem> &items, const LightingEnv &env, bool frame_only) {
   const int li = shadow_sun(env);
   if (li < 0) return nullptr;
   std::vector<const DrawItem *> caster_ptrs;  // copied into `casters` only when the map is rendered
   std::vector<uint64_t> caster_keys, motion_keys;
   AABB bounds;
+  double model_work[3]{};
+  bool stable_frame = !frame_only && !final_render_;
   auto mixer = [](uint64_t &key, const void *p, size_t n) { key = mix_bytes(key, p, n); };
   /* What the map depends on: each caster's triangles (the render mesh's serial: a new one whenever it is rebuilt),
    * placement and materials' surface type and Cast Shadows (see-through surfaces cast none; a colour doesn't matter),
@@ -1352,6 +1420,7 @@ const ShadowMap *Editor::update_shadow_map(const std::vector<DrawItem> &items, c
     if (!casts) continue;
     caster_ptrs.push_back(&it);
     bounds.add(draw_bounds(it).transformed(it.model));  // (round 519: a card-skinned mesh's box moved by its palette)
+    if (stable_frame) stable_frame = !it.skin_box.valid() && shadow_model_work(it.mesh->bounds, it.model, model_work);
     if (it.mesh->serial == 0) cacheable = false;
     uint64_t ck = kFnvBasis ^ it.id;
     mixer(ck, it.model.m, sizeof(float) * 16);
@@ -1384,10 +1453,12 @@ const ShadowMap *Editor::update_shadow_map(const std::vector<DrawItem> &items, c
     const float step = rs / 16.0f;
     const Vec3 c = bounds.center();
     const Vec3 cs(std::round(c.x / step) * step, std::round(c.y / step) * step, std::round(c.z / step) * step);
-    const float rr = rs + length(cs - c);  // still holds every caster after the centre moved
-    const Vec3 h(rr / std::sqrt(3.0f));
-    frame.add(cs - h);
-    frame.add(cs + h);
+    if (!stable_frame || !stable_cpu_shadow_frame(bounds, model_work, cs, rs, dir, frame)) {
+      const float rr = rs + length(cs - c);  // still holds every caster after the centre moved
+      const Vec3 h(rr / std::sqrt(3.0f));
+      frame.add(cs - h);
+      frame.add(cs + h);
+    }
   }
   if (frame_only) {
     /* The GPU views render the map themselves from its frame (task 0096): nothing drawn here, nothing cached. */

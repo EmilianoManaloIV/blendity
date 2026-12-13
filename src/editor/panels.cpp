@@ -2571,7 +2571,8 @@ void Editor::draw_console(const Recti &r) {
     u.in.key_pressed[KEY_UP] = u.in.key_pressed[KEY_DOWN] = false;
   }
   if (done && !console_input_.empty()) {
-    console_history_.push_back(console_input_);
+    if (console_input_.find("blendity:join:") == std::string::npos)
+      console_history_.push_back(console_input_);
     console_hist_pos_ = -1;
     std::string c = console_input_;
     console_input_.clear();

@@ -95,13 +95,16 @@ Editor::SkinStand *Editor::skin_stand_of(const DrawItem &it) {
 }
 
 /* The card's copy of a stand-in let go: it goes up again, from the stand-in as it is now, the next time it is drawn. */
-void Editor::skin_drop_card(SkinStand &st) {
+void Editor::skin_drop_card(SkinStand &st, bool age_only) {
   st.sent.clear(), st.sent_mesh = -1;
   st.moved.clear(), st.card_idx.clear(), st.tris_changed = false;
   if (!st.mesh) return;
   const auto e = gpu_meshes_.find(st.mesh.get());
   if (e == gpu_meshes_.end()) return;
-  if (e->second.id >= 0 && gpu_view_) gpu_view_->remove_mesh(e->second.id);
+  if (e->second.id >= 0 && gpu_view_) {
+    if (age_only) gpu_view_->retire_unused_mesh(e->second.id);
+    else gpu_view_->remove_mesh(e->second.id);
+  }
   gpu_mesh_bytes_ -= std::min(gpu_mesh_bytes_, e->second.bytes);
   gpu_meshes_.erase(e);
   card_ids_gen_++;
@@ -248,7 +251,7 @@ void Editor::skin_prune_stands() {
     std::vector<std::unique_ptr<SkinStand>> &slots = it->second.slots;
     for (size_t i = slots.size(); i-- > 0;) {
       if (skin_builds_ - slots[i]->seen < 600) continue;
-      skin_drop_card(*slots[i]);
+      skin_drop_card(*slots[i], true);
       slots.erase(slots.begin() + (std::ptrdiff_t)i);
       dropped = true;
     }

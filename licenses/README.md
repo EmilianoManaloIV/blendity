@@ -16,6 +16,8 @@ It also compiles in a few libraries that Blender itself bundles. They are copied
 | NVIDIA OptiX's loader (`optix_stubs.h`, `optix_function_table_definition.h`) | compiled into builds with OptiX's headers - the Windows and Linux installers since task 0169 (ADR 0054; ADR 0037 before it) | BSD-3-Clause (`OptiX-BSD-3-Clause.txt`) | (NVIDIA's `optix-dev` headers, fetched at build) |
 | The OptiX kernel's PTX (`src/render/optix/optix_kernel_ptx.h`) | Blendity's own GPL kernel compiled with NVRTC against NVIDIA's OptiX device headers (their `_optix_*` intrinsic calls), committed (task 0169, ADR 0054) | GPL-2.0-or-later (Blendity's), the device headers' calls NVIDIA's | `src/render/optix_kernel.cu` |
 
+Monocypher 4.0.3 provides collaboration identity signatures. The vendored source uses the BSD-2-Clause option. [Upstream license and credits](Monocypher.md)
+
 ## Blender's prebuilt libraries (optional)
 
 When `blender/lib/<platform>` exists next to this project, the build scripts link Blender's own prebuilt libraries and copy their runtime files next to the executables. Those are the DLLs in `dist/windows`, `dist/linux/lib/*.so*` and the OpenColorIO config in `datafiles/`. Builds without that folder (or with `BLENDITY_NO_LIBS=1`) contain none of this code. Versions and licenses come from Blender's `build_files/build_environment/cmake/versions.cmake`. The license texts are copied from Blender's `release/license/`.
@@ -50,6 +52,14 @@ When `blender/lib/<platform>` exists next to this project, the build scripts lin
 | [LAME](https://lame.sourceforge.io/) | 3.100 | MP3, inside FFmpeg | LGPL-2.0-or-later |
 
 All of these are permissive, weak-copyleft or GPL-2.0-or-later licenses that are compatible with GPL-3.0. MPL-2.0 (Eigen) only asks that changes to Eigen's own files stay available; Blendity doesn't modify them. A binary build that includes them is therefore also distributed under GPL-3.0-or-later, as Blender's is.
+
+## Shared-project networking (optional in source builds, ADR 0167)
+
+| Component | Version | Use | Notice |
+|---|---|---|---|
+| [libdatachannel](https://github.com/paullouisageneau/libdatachannel/releases/tag/v0.25.0) | 0.25.0 | WebRTC data channels for shared projects | [MPL-2.0](https://github.com/paullouisageneau/libdatachannel/blob/v0.25.0/LICENSE), bundled under `licenses/libdatachannel/` with the dependencies' notices |
+
+The [transport build guide](../docs/guides/collaboration-transport.md) points to the pinned SDK and source.
 
 ## Fetched for developers (optional, round 419, ADR 0112)
 

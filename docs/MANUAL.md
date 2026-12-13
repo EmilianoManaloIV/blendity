@@ -852,6 +852,16 @@ checked both ways against Blender 5.2.
 
 > Learn: *Assets, Scenes and Files*, *Coordinate Systems and Handedness*.
 
+**Shared projects** (File > Collaboration). Host or join a shared project, work in the same scene or choose
+another published scene, and keep a local revision history for offline edits. You can share notes, attachments,
+object labels, and scene pins. See the [collaboration guide](guides/collaboration.md).
+
+**Version control** (Window > Version Control). Inspect and commit project files, switch branches and sync
+history. **File > Clone from GitHub** opens a copy in a folder you choose. When Git reports a scene conflict,
+compare the whole file versions and preserve any copy you still need. Git history and the shared session
+history are separate. See the [Version Control guide](guides/version-control.md) for Git, GitHub CLI and
+repository setup.
+
 **Updates** (Help > Check for Updates, Help > Version History; Preferences > Updates): once a day, when online,
 Blendity looks for a newer release (the 0.x ones before 1.0.0 were called pre-releases; with Preferences > Updates' previews
 on, also preview builds of single pull requests) and shows what it brings with **Install** / **Not now** / **Skip this one**. Installs are checked against the release's SHA-256

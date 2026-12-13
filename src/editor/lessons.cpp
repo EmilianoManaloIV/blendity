@@ -36,6 +36,10 @@ The same ground in one document, by stage of the work - getting around, referenc
 # Installing and sharing
 Blendity comes as an installer for each system, from the Releases page on GitHub: a setup program for Windows that installs for you alone (no administrator needed) and opens .scene files with a double-click, an AppImage for Linux (one file: make it executable and run it) and a disk image for macOS. Your work is kept apart from the program, in a project folder - BlendityProject in your home folder unless you open another - so updating or removing Blendity never touches it. A project is just a folder with Assets inside, like Unity's: copy it to another machine and open a scene in it.
 ? Why is the project kept outside the program's folder? | The program's folder belongs to the installer: an update replaces it and an uninstall removes it. Your scenes, materials and renders must survive both.
+# Coordinate work on a shared project
+Open File > Collaboration in a shared project, then open Scrum Board. Create a card for a scene that needs lighting, enter the lighting artist's name as its assignee and link the shared scene. The artist can filter by their name, open the scene from the card and move the card to Done when the lighting is finished.
+! cmd:collaboration panel | Open Collaboration
+? You move a card while an offline teammate changes its assignee. Which change survives the merge? | Both. Each field has its own project record.
 # Updates and older versions
 Once a day, when online, Blendity asks GitHub whether a newer build exists - every pull request merged into the project makes one, and version tags make the stable releases. If there is one, a window shows what it brings, with Install, Not now and Skip this one. Install downloads it, checks its SHA-256 against the release's list (a corrupted or altered download is refused), saves your scene and installs it. Help > Version History lists every build with its notes: pick an older one to go back to how Blendity was before a certain change. Preferences > Updates turns the daily check off, or limits it to stable releases.
 # With or without Blender's libraries
@@ -623,6 +627,11 @@ Blendity sits between the programs: bring an engine's or a DCC's work in, refine
 ! cmd:window Project | The Project window: an unpacked package's folder is under Assets/Imported, ready to export back
 ? You moved a chair in a .blend you brought in and exported glTF without Keep Transforms. What does Blender see? | The chair where you put it, but its vertices carry the move and its origin sits at the world's centre; Keep Transforms puts the move on the object and keeps its pivot.
 ? What does a Unity package carry back that an FBX export wouldn't? | The same GUIDs and prefabs with only your edits - scripts, Udon and VRChat's components as they were - so the project updates in place.
+# Shared projects: join a host on your network
+Open File > Collaboration and create a shared project from a simple scene. Choose Host Session, set the seat limit, and copy a private join link. On the other computer, paste the link into Join Session. The invitation is valid for one guest.
+> docs/guides/collaboration.md
+! cmd:collaboration panel | Open File > Collaboration
+? What happens if you lower the limit below the current number of participants? | Connected guests keep their seats. New joins wait until a seat opens.
 # Live Link: the world and the look
 With a bridge connected, the look follows you as you light. The world - Gradient colours, Sky, HDRI, a plain colour, its strength - and the distance fog, the render's exposure and view transform, and the render camera's Bloom, Vignette and Color Grading are all sent as you change them. Blender builds them as its world and compositor, Unity as its RenderSettings (and a URP Volume when the project uses URP), Godot as a WorldEnvironment, Unreal as a SkyLight, an Exponential Height Fog and a Post Process Volume. A camera's other filters travel as data the engines keep. Each engine's own lighting is kept: Blender's comes back when the link stops, Unity's with Blendity Look's Restore Scene Lighting. Nothing needs re-sending: change the fog in Window > Lighting and the engine's fog moves with it.
 > docs/LIVELINK.md: world, render, filters; Unity Manual: Volumes (URP); Godot Docs: Environment and post-processing; Unreal: Post Process Volume
@@ -2768,6 +2777,16 @@ A rasterizer only draws flat pictures, so Blendity (like EEVEE) draws the sides 
 ! cmd:create Camera; camera panoramic equirectangular | 1. Add a camera and make it Equirectangular (the Inspector's Projection says Panoramic now); look at the Camera Preview
 ! cmd:camera panoramic fisheye equidistant | 2. Make it a Fisheye Equidistant: the picture becomes a circle
 ! cmd:camera panoramic off | 3. Back to a normal camera
+)"},
+    {"Project Version Control", "Stage a file, review a scene conflict and share a draft on GitHub", R"(
+Open Version Control in the Window menu. Its Project Git tab uses the folder shown at the top. Save your scene before staging so that Git sees your latest changes.
+# Try it
+! cmd:window Version Control | Open the dockable Version Control panel
+Choose Refresh status. Select a changed file and compare Working diff with Staged diff. Stage selected adds that file's current changes to the index. Commit staged records the full index under your message.
+Under Branches and sync, Fetch downloads the current branch. Pull fast-forward applies that fetched branch when your history can advance directly. For a divergent history, Merge upstream asks you to confirm a merge. Review any conflicts and commit the result.
+In GitHub, check your account, enter the repository's HTTPS URL and refresh Pull requests. To propose your work, push the branch first, then review and confirm a Draft PR.
+? A scene has an incoming deletion. What happens if you use incoming? | The scene file is removed from the project. To keep the local version too, enter an unused copy path before confirming.
+? Does Fetch replace your open scene? | Fetch updates the remote branch information. Pull fast-forward, merging and switching branches can change files on disk. Review the reload prompt for your open scene.
 )"},
 };
 

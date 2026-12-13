@@ -1,0 +1,49 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#pragma once
+
+#include "../core/project_git.h"
+#include "../core/project_github.h"
+
+#include <future>
+#include <memory>
+
+namespace bl {
+
+struct VersionControlGithubState;
+
+struct VersionControlState {
+  using Apply = std::function<void(VersionControlState &)>;
+  using Work = std::function<Apply(const std::atomic<bool> *)>;
+  using Git = std::function<project_git::Result(const project_git::Request &, const std::atomic<bool> *)>;
+
+  std::string project, root, notice, branch, snapshot, head_oid, origin_url;
+  bool github = false, clone = false;
+  std::shared_ptr<VersionControlGithubState> remote;
+  std::function<void(const std::string &)> open_clone_for_test;
+  std::function<project_github::Result(const project_github::Request &, const std::atomic<bool> *)> github_execute;
+  Git git_execute = [](const project_git::Request &request, const std::atomic<bool> *cancel) {
+    return project_git::execute(request, cancel);
+  };
+
+  ~VersionControlState();
+  void start(const std::string &label, bool changes_worktree, Work work);
+  bool busy() const { return job.valid(); }
+  void poll(bool same_project);
+  void cancel() { cancelled.store(true); }
+
+  bool writing = false, repository = false, inspected = false;
+  uint64_t operation_id = 0, review_scene = 0;
+  std::string label, review_path;
+  std::atomic<bool> cancelled{false};
+  std::future<Apply> job;
+
+  std::vector<project_git::StatusEntry> entries;
+  std::optional<project_git::Request> pending;
+  std::string confirmation, selected, message, author_name, author_email, new_branch, preserve_as;
+  std::vector<std::string> details;
+  size_t page = 0, detail_page = 0;
+  bool branches_tab = false;
+  bool conflict_reviewed = false;
+};
+
+}  // namespace bl

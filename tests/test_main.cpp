@@ -79,7 +79,24 @@ void run_assets_tests();
 void run_animation_tests();
 void run_physics_tests();
 void run_editor_tests();
+void run_project_git_status_tests();
+void run_project_git_tests();
+void run_project_github_tests();
+void run_version_control_tests();
 void run_livelink_tests();
+void run_collab_session_tests();
+void run_collab_peer_tests();
+void run_collab_worker_tests();
+void run_collab_host_capacity_tests();
+void run_collab_rendezvous_tests();
+void run_collab_host_menu_tests();
+void run_collab_identity_tests();
+void run_collab_access_tests();
+void tests_collab_board();
+void run_collab_succession_tests();
+void tests_collab_store();
+void run_collab_transport_tests();
+void test_collab_scene();
 void run_input_tests();
 void run_sketch_tests();
 void run_board_tests();
@@ -94,6 +111,8 @@ void run_splats_tests();
 void run_splats_raster_tests();
 void run_blockout_opening_modifiers_tests();
 void run_runner_tests();
+void run_command_capture_tests();
+int command_capture_fixture(int argc, char **argv);
 void run_splats_trace_tests();
 void run_splats_gpu_tests();
 #if __has_include("test_source_content.cpp")
@@ -116,6 +135,21 @@ void test_source_workshop();
 #endif
 struct TestGroup { const char *name; void (*run)(); };
 static const TestGroup kTestGroups[] = {
+    {"collaboration", [] {
+       run_collab_session_tests();
+       tests_collab_store();
+       run_collab_transport_tests();
+       test_collab_scene();
+       run_collab_peer_tests();
+       run_collab_worker_tests();
+       run_collab_host_capacity_tests();
+       run_collab_rendezvous_tests();
+       run_collab_host_menu_tests();
+       run_collab_identity_tests();
+       run_collab_access_tests();
+       tests_collab_board();
+       run_collab_succession_tests();
+     }},
     {"modeling", run_modeling_tests},
     {"render", run_render_tests},
     {"lighting", run_lighting_tests},
@@ -123,7 +157,13 @@ static const TestGroup kTestGroups[] = {
     {"assets", run_assets_tests},
     {"animation", run_animation_tests},
     {"physics", run_physics_tests},
-    {"editor", run_editor_tests},
+    {"editor", [] {
+       run_project_git_status_tests();
+       run_project_git_tests();
+       run_project_github_tests();
+       run_version_control_tests();
+       run_editor_tests();
+     }},
     {"livelink", run_livelink_tests},
     {"input", run_input_tests},
     {"sketch", run_sketch_tests},
@@ -140,7 +180,7 @@ static const TestGroup kTestGroups[] = {
     {"splats_trace", run_splats_trace_tests},
     {"splats_gpu", run_splats_gpu_tests},  // (round 534: Gaussian splats in the card path tracer)
     {"blockout_opening_modifiers", run_blockout_opening_modifiers_tests},
-    {"runner", run_runner_tests},  // (round 492: this program's own options)
+    {"runner", [] { run_runner_tests(); run_command_capture_tests(); }},
 #if __has_include("test_source_content.cpp")
     {"source_content", test_source_content},
 #endif
@@ -180,6 +220,7 @@ static bool parse_groups(const std::string &list, std::vector<std::string> &name
 }
 
 int main(int argc, char **argv) {
+  if (argc > 1 && std::string(argv[1]) == "--command-capture-fixture") return command_capture_fixture(argc, argv);
   if (argc > 1 && std::string(argv[1]) == "--fake-moonray") return fake_moonray(argc, argv);
   register_builtin_components();
   research::register_features();

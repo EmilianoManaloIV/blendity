@@ -389,6 +389,12 @@ RasterMatch raster_match(const uint32_t *cpu_color, const uint32_t *cpu_ids, con
  * this card has it; another card compiles those itself, once. */
 bool warm_shaders(const std::string &dir, std::string *report);
 
+enum class MeshRetirementEvent {
+  BeforeWorkerFree, AfterWorkerFree, PressureWait, AllocationWait, BeforeWorkerJoin, BeforeDeviceDestroy, SyncFree, PartialMeshFreed
+};
+enum class MeshRetirementFault { Fence, IndexAllocation, DeviceMemoryPressure };
+using MeshRetirementObserver = void (*)(void *, MeshRetirementEvent, size_t, uint64_t);
+
 class Raster {
  public:
   static constexpr int kSlots = 4;
@@ -407,6 +413,8 @@ class Raster {
                                   std::string *error) = 0;
   /* Frees a mesh's memory; its index may be handed out again. A skin's too (remove_skin is the same call). */
   virtual void remove_mesh(int mesh) = 0;
+  virtual void retire_unused_mesh(int mesh) { remove_mesh(mesh); }
+  virtual void drain_mesh_retirements() {}
   /* Round 519 (ADR 0146): skinning on the card. add_skin makes a mesh (its id is RasterInstance::mesh's) whose vertices
    * the skin pass writes: `rest` posed by the palette last given, over `indices`. Until set_skin_palette it is the rest.
    * The pass runs once a frame, before the first pass, for each skin whose palette changed since; every view and pass of
@@ -554,6 +562,12 @@ class Raster {
   virtual RtShadowStats rt_shadow_stats() const { return {}; }
   virtual void fail_rt_shadows_for_test() {}  // (the next traced frame's build fails: the map from then on)
   virtual void fail_next_frame_for_test() {}  // (round 565: the next frame fails after it is recorded, before it reaches the card - what it recorded never runs)
+  /* Configure on the renderer thread with no pending retirements. The observer may run on either thread. */
+  virtual void observe_mesh_retirements_for_test(MeshRetirementObserver, void *) {}
+  virtual void limit_mesh_retirements_for_test(size_t, uint64_t) {}
+  virtual void limit_additional_device_allocations_for_test(size_t) {}
+  virtual void fail_mesh_retirement_for_test(MeshRetirementFault) {}
+  virtual size_t pending_mesh_upload_count_for_test() const { return 0; }
   virtual void separate_lighting_for_test(bool, bool = false) {}  // compare both filtered-camera paths on the same card
 };
 

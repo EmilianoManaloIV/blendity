@@ -7106,6 +7106,17 @@ static std::string r468a_log_since(size_t at) {
   return all;
 }
 
+// Round 660 starts each skin at a different verification phase. Observe a check before testing the ordinary fast path.
+static bool r660_finish_skin_key_cycle(GameObject &g) {
+  SkinModifier *skin = g.get<SkinModifier>();
+  const uint64_t before = pose_counts_this_thread().skin_keys;
+  for (int i = 0; i < 64; i++) {
+    skin->modifier_dependency_hash();
+    if (pose_counts_this_thread().skin_keys != before) return true;
+  }
+  return false;
+}
+
 static void tests_round468() {
   test("perf drag puppet lhand 24 36 (round 468): with AutoPosing on, the drag on the left hand's control - as the test of Puppet Posing's handles sends it by hand - moves the hand and keys the pose; the line says whether the pose prior ran", [] {
     Editor ed;
@@ -7217,13 +7228,13 @@ static void tests_round468() {
     R468Skinned a = r468_skinned(s, "A", 0.0f), b = r468_skinned(s, "B", 5.0f);
     a.tube->evaluated_mesh();
     b.tube->evaluated_mesh();
+    CHECK(r660_finish_skin_key_cycle(*a.tube) && r660_finish_skin_key_cycle(*b.tube));
     const PoseCounts p0 = pose_counts_this_thread();
     b.tube->evaluated_mesh();
     a.tube->evaluated_mesh();
     const PoseCounts idle = pose_counts_this_thread() - p0;
     std::printf("    nothing turned: %llu skin keys, %llu deforms, %llu evaluations\n", (unsigned long long)idle.skin_keys, (unsigned long long)idle.skin_deforms, (unsigned long long)idle.evaluations);
-    /* (Round 469, ADR 0124: a key answered from what was kept no longer walks the bones - it counts as skin_keys_kept;
-     * skin_keys counts the walks, none on a frame in which nothing moved.) */
+    /* A kept answer after the periodic check counts as skin_keys_kept without walking bones (ADR 0124). */
     CHECK(idle.skin_keys == 0 && idle.skin_keys_kept == 2 && idle.skin_deforms == 0 && idle.evaluations == 0);
     a.upper->set_local_rotation(Quat::axis_angle({0, 0, 1}, 0.6f));
     const PoseCounts p1 = pose_counts_this_thread();
@@ -7949,6 +7960,7 @@ static void tests_round469() {
     r469_pose(c);
     r469_all(c);
     other.tube->evaluated_mesh();
+    CHECK(r660_finish_skin_key_cycle(*c.body) && r660_finish_skin_key_cycle(*c.hair) && r660_finish_skin_key_cycle(*c.glove));
     PoseCounts p0 = pose_counts_this_thread();
     uint64_t keys[3];
     for (GameObject *g : {c.body, c.hair, c.glove}) g->evaluated_mesh(), g->evaluated_keys(keys);
@@ -8281,21 +8293,27 @@ static void tests_round469() {
     CHECK(d.skin_keys_stale == 0);
   });
 
-  test("a bone's name written past every funnel is caught (round 469): the key kept for it is checked against a fresh walk on the 64th ask and counted stale, and the mesh is right after it - a transform written next puts it right at once", [] {
+  test("a bone's name written past every funnel is caught (round 469): the key is checked within 64 asks and counted stale, and a normal transform edit updates the mesh at once", [] {
     Scene s;
     const R469Char c = r469_build(s, true);
     r469_pose(c);
     CHECK(r469_agrees(*c.hair, "start"));
     const std::vector<Vec3> before = c.hair->evaluated_mesh()->positions;
+    // Start after a verification to test the full interval, regardless of this skin's initial phase (round 660).
+    CHECK(r660_finish_skin_key_cycle(*c.hair));
     const PoseCounts p0 = pose_counts_this_thread();
     c.head->name = "HeadX";  // (no bump, no transform: nothing tells the skin)
     CHECK(c.hair->evaluated_mesh()->positions == before);  // (the kept answer: what the 'stale' count exists to show)
     SkinModifier *skin = c.hair->get<SkinModifier>();
-    for (int i = 0; i < 130; i++) skin->modifier_dependency_hash();
+    int asks = 1;  // evaluated_mesh above asked for the key once
+    while (asks < 64 && r469_since(p0).skin_keys_stale == 0) {
+      skin->modifier_dependency_hash();
+      asks++;
+    }
     const PoseCounts d = r469_since(p0);
-    std::printf("    a name assigned directly: %llu stale key(s) counted in 130 asks\n", (unsigned long long)d.skin_keys_stale);
-    CHECK(d.skin_keys_stale >= 1);
-    CHECK(r469_agrees(*c.hair, "after the 64th-ask check") && c.hair->evaluated_mesh()->positions != before);
+    std::printf("    a name assigned directly: %llu stale key(s) counted in %d asks\n", (unsigned long long)d.skin_keys_stale, asks);
+    CHECK(d.skin_keys_stale == 1);
+    CHECK(r469_agrees(*c.hair, "after the periodic check") && c.hair->evaluated_mesh()->positions != before);
     /* The same rename followed by a transform write is seen at once and counts nothing. */
     const PoseCounts p1 = pose_counts_this_thread();
     c.head->name = "Head";
@@ -8311,6 +8329,7 @@ static void tests_round469() {
       const R469Char c = r469_build(s, false);
       r469_pose(c);
       r469_all(c);
+      CHECK(r660_finish_skin_key_cycle(*c.body) && r660_finish_skin_key_cycle(*c.hair) && r660_finish_skin_key_cycle(*c.glove));
       const PoseCounts p0 = pose_counts_this_thread();
       r469_all(c);
       CHECK(r469_since(p0).skin_keys == 0 && r469_since(p0).skin_deforms == 0);
@@ -15942,6 +15961,570 @@ static void tests_round656() {
   });
 }
 
+static void tests_round657() {
+  test("round 657: dense shape keys keep mesh order and the first authored and camera weights", [] {
+    Mesh m;
+    m.positions = {Vec3(0.0f)};
+    m.shape_keys = {
+        {"Smile", {Vec3(4.0f, 0.0f, 0.0f)}},
+        {"Cheek", {Vec3(0.0f, 8.0f, 0.0f)}},
+        {"Correction", {Vec3(0.0f, 0.0f, 2.0f)}},
+        {"Cancelled", {Vec3(0.0f, 0.0f, 4.0f)}},
+        {"MissingDelta", {}},
+        {"Silent", {Vec3(1.0f, 1.0f, 1.0f)}},
+        {"Unweighted", {Vec3(1.0f, 1.0f, 1.0f)}},
+    };
+    MeshRenderer renderer;
+    renderer.shape_weights = {{"Cheek", -0.25f}, {"Smile", 0.5f}, {"Smile", 9.0f}, {"Cancelled", 0.75f},
+                              {"MissingDelta", 1.0f}, {"Silent", 0.0f}, {"Silent", 1.0f}};
+    renderer.view_weights = {{"Correction", 1.5f}, {"Smile", 0.25f}, {"Smile", 9.0f}, {"Cancelled", -0.75f},
+                             {"MissingDelta", 1.0f}, {"Silent", 0.0f}, {"Silent", 1.0f}};
+    // Both weight lists are long enough to be indexed independently.
+    for (int i = 0; i < 40; ++i) {
+      const std::string name = "Unused" + std::to_string(i);
+      m.shape_keys.push_back({name, {Vec3(1.0f, 1.0f, 1.0f)}});
+      renderer.shape_weights.emplace_back(name, 0.0f);
+      renderer.view_weights.emplace_back(name, 0.0f);
+    }
+
+    const auto expect = [&](bool view, const Vec3 &position,
+                            std::initializer_list<std::pair<const char *, float>> ordered_weights) {
+      uint64_t expected_hash = kFnvBasis;
+      for (const auto &entry : ordered_weights) {
+        uint32_t bits;
+        std::memcpy(&bits, &entry.second, sizeof(bits));
+        expected_hash = (fnv1a_str(entry.first, expected_hash) ^ bits) * kFnvPrime;
+      }
+      CHECK(shape_key_hash(m, &renderer, view) == expected_hash);
+      std::vector<Vec3> positions = m.positions;
+      apply_shape_keys(m, &renderer, positions, view);
+      CHECK(positions[0].x == position.x && positions[0].y == position.y && positions[0].z == position.z);
+    };
+    expect(false, Vec3(2.0f, -2.0f, 3.0f), {{"Smile", 0.5f}, {"Cheek", -0.25f}, {"Cancelled", 0.75f}});
+    expect(true, Vec3(3.0f, -2.0f, 3.0f), {{"Smile", 0.75f}, {"Cheek", -0.25f}, {"Correction", 1.5f}});
+
+    std::swap(m.shape_keys[0], m.shape_keys[1]);
+    expect(true, Vec3(3.0f, -2.0f, 3.0f), {{"Cheek", -0.25f}, {"Smile", 0.75f}, {"Correction", 1.5f}});
+    renderer.set_shape_weight("Smile", -0.5f);
+    renderer.view_weights.front().second = 0.5f;
+    expect(true, Vec3(-1.0f, -2.0f, 1.0f), {{"Cheek", -0.25f}, {"Smile", -0.25f}, {"Correction", 0.5f}});
+    m.shape_keys[0].name = "RenamedCheek";
+    m.shape_keys.erase(m.shape_keys.begin() + 2);
+    expect(true, Vec3(-1.0f, 0.0f, 0.0f), {{"Smile", -0.25f}});
+  });
+
+  test("round 657: a single shape key keeps its sparse weights and open edit preview", [] {
+    Mesh m;
+    m.positions = {Vec3(0.0f)};
+    m.shape_keys = {{"Blink", {Vec3(4.0f, 0.0f, 0.0f)}}};
+    MeshRenderer renderer;
+    renderer.shape_weights = {{"Blink", 0.25f}, {"Blink", 0.75f}};
+    renderer.view_weights = {{"Blink", -0.25f}};
+    const auto expect_x = [&](const MeshRenderer *mr, bool view, float want) {
+      std::vector<Vec3> positions = m.positions;
+      apply_shape_keys(m, mr, positions, view);
+      CHECK(positions[0].x == want);
+    };
+    expect_x(&renderer, false, 1.0f);
+    expect_x(&renderer, true, 0.0f);
+    CHECK(shape_key_hash(m, &renderer, true) == 0);
+
+    m.edit_basis = m.positions;
+    m.edit_shape = "Blink";
+    m.positions[0].x = 8.0f;
+    const uint64_t edit_hash = fnv1a_str("Blink");
+    CHECK(shape_key_hash(m, &renderer, true) == edit_hash);
+    expect_x(&renderer, false, 2.0f);
+    expect_x(&renderer, true, 0.0f);
+    expect_x(nullptr, false, 8.0f);
+    m.edit_show_full = true;
+    CHECK(shape_key_hash(m, &renderer, true) == (edit_hash ^ 0x51u) * kFnvPrime);
+    expect_x(&renderer, true, 8.0f);
+  });
+}
+
+static void tests_round660() {
+  test("round 660: dense skins spread verification across requests and recover a direct bone rename", [] {
+    constexpr size_t skin_count = 12;
+    constexpr int interval = 64, requests = 3 * interval;
+    const bool verify = std::getenv("BLENDITY_RENDER_CACHE_VERIFY") != nullptr;
+    Scene scene;
+    const R469Char character = r469_build(scene, true);
+    // Each skin has its own cache. The tip weights and empty dense groups make a check walk real weight arrays.
+    const MeshPtr mesh = r469_tube(0, 2, 3, 256, {"Head", "Spine", "Arm", "Tail"}, [](size_t group, float y) {
+      if (group == 0) return y > 2.95f ? 1.0f : 0.0f;
+      return group == 1 && y <= 2.95f ? 1.0f : 0.0f;
+    }, true);
+    std::array<GameObject *, skin_count> objects{};
+    std::array<SkinModifier *, skin_count> skins{};
+    for (size_t i = 0; i < skin_count; i++) {
+      objects[i] = r469_skinned(scene, "Dense Skin " + std::to_string(i), character.chr, mesh, character.rig->name);
+      skins[i] = objects[i]->get<SkinModifier>();
+    }
+    r469_pose(character);
+    std::array<uint64_t, skin_count> keys{};
+    for (size_t i = 0; i < skin_count; i++) keys[i] = skins[i]->modifier_dependency_hash();
+    CHECK(std::all_of(keys.begin(), keys.end(), [](uint64_t key) { return key != 0; }));
+
+    std::array<int, skin_count> first_check{}, last_check{}, check_count{};
+    bool valid_counts = true, gaps_in_budget = true, unchanged_keys = true;
+    const PoseCounts before = pose_counts_this_thread();
+    for (int ask = 1; ask <= requests; ask++) {
+      for (size_t i = 0; i < skin_count; i++) {
+        const PoseCounts previous = pose_counts_this_thread();
+        unchanged_keys &= skins[i]->modifier_dependency_hash() == keys[i];
+        const PoseCounts change = r469_since(previous);
+        valid_counts &= change.skin_keys + change.skin_keys_kept == 1;
+        if (change.skin_keys == 0) continue;
+        check_count[i]++;
+        if (first_check[i] == 0) first_check[i] = ask;
+        gaps_in_budget &= ask - last_check[i] <= (verify ? 1 : interval);
+        last_check[i] = ask;
+      }
+    }
+    const std::set<int> phases(first_check.begin(), first_check.end());
+    const int checks_per_skin = verify ? requests : requests / interval;
+    std::printf("    %zu phases for %zu skins, %d requests each (%s)\n", phases.size(), skin_count, requests, verify ? "explicit verify" : "ordinary");
+    CHECK(unchanged_keys && valid_counts && gaps_in_budget);
+    CHECK(phases.count(0) == 0 && phases.size() == (verify ? 1 : skin_count));
+    CHECK(std::all_of(check_count.begin(), check_count.end(), [&](int count) { return count == checks_per_skin; }));
+    CHECK(std::all_of(last_check.begin(), last_check.end(), [&](int last) { return requests - last < (verify ? 1 : interval); }));
+    const PoseCounts stable = r469_since(before);
+    CHECK(stable.skin_keys_stale == 0 && stable.skin_deforms == 0 && stable.skin_bindings == 0);
+
+    const Mesh *posed = objects.front()->evaluated_mesh();
+    CHECK(posed && posed->positions != mesh->positions);
+    if (!posed) return;
+    const std::vector<Vec3> old_positions = posed->positions;
+    character.head->name = "HeadRenamedDirectly";  // Bypass the scene change counter on purpose.
+    std::array<int, skin_count> repaired{};
+    bool stale_counts = true;
+    for (int ask = 1; ask <= (verify ? 1 : interval); ask++) {
+      for (size_t i = 0; i < skin_count; i++) {
+        if (repaired[i] != 0) continue;
+        const PoseCounts previous = pose_counts_this_thread();
+        const bool changed = skins[i]->modifier_dependency_hash() != keys[i];
+        stale_counts &= r469_since(previous).skin_keys_stale == (changed ? 1u : 0u);
+        if (changed) repaired[i] = ask;
+      }
+    }
+    const auto slowest = std::max_element(repaired.begin(), repaired.end());
+    std::printf("    slowest skin repaired in %d requests\n", *slowest);
+    CHECK(stale_counts && std::all_of(repaired.begin(), repaired.end(), [](int ask) { return ask > 0; }));
+    CHECK(r469_agrees(*objects.front(), "after the direct rename") && objects.front()->evaluated_mesh()->positions != old_positions);
+  });
+
+  test("round 660: moving a bone reuses the binding, and versioned weight edits update the pose on the first request", [] {
+    Scene scene;
+    const R469Char character = r469_build(scene, true, true);
+    r469_pose(character);
+    const Mesh *original = character.body->evaluated_mesh();
+    CHECK(original && original->skin_pose && original->skin_pose->binding);
+    if (!original || !original->skin_pose) return;
+    const std::vector<Vec3> original_positions = original->positions;
+    const auto binding = original->skin_pose->binding;
+
+    const PoseCounts before_move = pose_counts_this_thread();
+    character.spine->set_local_rotation(Quat::axis_angle({0, 0, 1}, -0.8f));
+    const Mesh *moved = character.body->evaluated_mesh();
+    const PoseCounts motion = r469_since(before_move);
+    CHECK(moved && moved->skin_pose && moved->positions != original_positions && moved->skin_pose->binding == binding);
+    CHECK(motion.skin_keys == 1 && motion.skin_deforms == 1 && motion.skin_bindings == 0 && motion.skin_keys_stale == 0);
+    CHECK(r469_agrees(*character.body, "after moving the spine"));
+    if (!moved) return;
+    const std::vector<Vec3> moved_positions = moved->positions;
+
+    Mesh &base = *mesh_make_mutable(character.body->mesh_filter()->mesh);
+    for (float &weight : base.vertex_groups[1].weights) weight *= 0.5f;
+    base.touch();
+    const PoseCounts before_weights = pose_counts_this_thread();
+    const Mesh *weighted = character.body->evaluated_mesh();
+    const PoseCounts weights = r469_since(before_weights);
+    CHECK(weighted && weighted->skin_pose && weighted->positions != moved_positions && weighted->skin_pose->binding != binding);
+    CHECK(weights.skin_keys == 1 && weights.skin_deforms == 1 && weights.skin_bindings == 1 && weights.skin_keys_stale == 0);
+    CHECK(r469_agrees(*character.body, "after editing the weights"));
+  });
+}
+
+static void tests_round661() {
+  test("round 661: moving a bone changes the skin key exactly when its group has a positive finite weight", [] {
+    Scene scene;
+    const R469Char character = r469_build(scene, true);
+    MeshPtr mesh = r469_tube(0, 2, 3, 4, {"Head"}, [](size_t, float) { return 0.0f; }, false);
+    GameObject *object = r469_skinned(scene, "Weight Edges", character.chr, mesh, character.rig->name);
+    const SkinModifier *skin = object->get<SkinModifier>();
+    std::vector<float> &weights = mesh->vertex_groups.front().weights;
+
+    const auto compare = [&](size_t count, size_t index, uint32_t bits) {
+      weights.assign(count, 0.0f);
+      if (index < count) std::memcpy(&weights[index], &bits, sizeof(bits));
+      bool expected = false;
+      for (float w : weights) {
+        if (!(w > 0.0f) || !finite_bits(w)) continue;
+        expected = true;
+        break;
+      }
+      mesh->touch();
+      character.head->set_local_position({0, 1, 0});
+      const uint64_t before = skin->modifier_dependency_hash();
+      character.head->set_local_position({0.25f, 1, 0});
+      const uint64_t after = skin->modifier_dependency_hash();
+      const bool changed = before != after;
+      if (changed != expected || before == 0 || after == 0)
+        std::printf("    %zu weights, 0x%08x at %zu: expected dependency %d, got %d\n", count, (unsigned)bits, index, (int)expected, (int)changed);
+      CHECK(before != 0 && after != 0 && changed == expected);
+    };
+
+    compare(0, 0, 0);
+    // Read the encodings at runtime so the reference float comparison uses the active subnormal mode.
+    const volatile uint32_t encodings[] = {
+        0x00000000u, 0x80000000u, 0x3f800000u, 0xbf800000u,
+        0x00000001u, 0x007fffffu, 0x80000001u, 0x807fffffu,
+        0x00800000u, 0x80800000u, 0x7f7fffffu, 0xff7fffffu,
+        0x7f800000u, 0xff800000u, 0x7f800001u, 0x7fc00000u, 0xffc00000u};
+    const size_t sizes[] = {1, 4, 5, 15, 16, 19, 20, 21, 35, 36, 37, 48};
+    for (size_t count : sizes) {
+      const std::set<size_t> placements{0, 3, 4, 15, 16, 19, 20, 35, 36, count - 1};
+      for (size_t index : placements) {
+        if (index >= count) continue;
+        for (const volatile uint32_t &encoding : encodings) compare(count, index, encoding);
+      }
+    }
+  });
+
+  test("round 661: sparse tail weights preserve the pose, binding reuse and recovery after a raw bone rename", [] {
+    Scene scene;
+    const R469Char character = r469_build(scene, true);
+    MeshPtr mesh = r469_tube(0, 2, 3, 4, {"Head", "Spine"}, [](size_t group, float) { return group == 1 ? 1.0f : 0.0f; }, true);
+    mesh->vertex_groups.front().weights.back() = 1.0f;
+    mesh->touch();
+    GameObject *object = r469_skinned(scene, "Sparse Weight", character.chr, mesh, character.rig->name);
+    const SkinModifier *skin = object->get<SkinModifier>();
+
+    r469_pose(character);
+    const Mesh *first = object->evaluated_mesh();
+    CHECK(first && first->skin_pose && first->skin_pose->binding && r469_agrees(*object, "with one tail weight"));
+    if (!first || !first->skin_pose || !first->skin_pose->binding) return;
+    const std::vector<Vec3> first_positions = first->positions;
+    const auto binding = first->skin_pose->binding;
+    const PoseCounts before_move = pose_counts_this_thread();
+    character.head->set_local_rotation(Quat::axis_angle({0, 1, 0}, -0.7f));
+    const Mesh *moved = object->evaluated_mesh();
+    const PoseCounts motion = r469_since(before_move);
+    CHECK(moved && moved->skin_pose && moved->skin_pose->binding == binding && moved->positions != first_positions);
+    CHECK(motion.skin_bindings == 0 && motion.skin_deforms == 1 && r469_agrees(*object, "after moving the sparse bone"));
+    if (!moved) return;
+    const std::vector<Vec3> moved_positions = moved->positions;
+
+    Mesh &base = *mesh_make_mutable(object->mesh_filter()->mesh);
+    std::vector<float> &head_weights = base.vertex_groups.front().weights;
+    head_weights.back() = 0.0f;
+    head_weights[head_weights.size() - 2] = 1.0f;
+    base.touch();
+    const PoseCounts before_edit = pose_counts_this_thread();
+    const Mesh *edited = object->evaluated_mesh();
+    const PoseCounts edit = r469_since(before_edit);
+    CHECK(edited && edited->skin_pose && edited->skin_pose->binding != binding && edited->positions != moved_positions);
+    CHECK(edit.skin_keys == 1 && edit.skin_bindings == 1 && edit.skin_keys_stale == 0 && r469_agrees(*object, "after the versioned weight edit"));
+    if (!edited) return;
+    const std::vector<Vec3> edited_positions = edited->positions;
+
+    const bool verify = std::getenv("BLENDITY_RENDER_CACHE_VERIFY") != nullptr;
+    const uint64_t kept = skin->modifier_dependency_hash();
+    const PoseCounts before_checks = pose_counts_this_thread();
+    bool stable = true;
+    for (int ask = 0; ask < 64; ++ask) stable &= skin->modifier_dependency_hash() == kept;
+    const PoseCounts checks = r469_since(before_checks);
+    CHECK(stable && checks.skin_keys == (verify ? 64u : 1u) && checks.skin_keys_kept == (verify ? 0u : 63u));
+    CHECK(checks.skin_keys_stale == 0 && checks.skin_deforms == 0 && checks.skin_bindings == 0);
+
+    character.head->name = "HeadChangedWithoutAnEdit";
+    const PoseCounts before_rename = pose_counts_this_thread();
+    bool repaired = false;
+    for (int ask = 0; ask < (verify ? 1 : 64) && !repaired; ++ask) repaired = skin->modifier_dependency_hash() != kept;
+    CHECK(repaired && r469_since(before_rename).skin_keys_stale == 1);
+    const Mesh *renamed = object->evaluated_mesh();
+    CHECK(renamed && renamed->positions != edited_positions && r469_agrees(*object, "after recovery from an unversioned rename"));
+  });
+}
+
+static void tests_round672() {
+  test("round 672 CPU shadow buckets preserve exact depth and only rebuild a stationary layer for changed inputs", [] {
+    Editor ed;
+    ed.init_headless(900, 600);
+    ed.command("viewport device cpu");
+    ed.command("shading shaded");
+    ed.command("camera 3 2 4 0 0 0");
+    ed.set_render_cache_verify(false);
+    ed.scene().render.shadow_resolution = 256;
+    ed.scene().for_each([](GameObject &g) {
+      if (auto *mr = g.get<MeshRenderer>()) mr->cast_shadows = false;
+    });
+    const auto box = primitives::cube();
+    auto add = [&](const char *name) {
+      GameObject *g = ed.scene().create(name);
+      g->add<MeshFilter>()->mesh = box;
+      g->add<MeshRenderer>()->materials = {make_material(name, {0.7f, 0.7f, 0.7f})};
+      return g;
+    };
+    GameObject *anchor = add("Fixed shadow edge"), *mover = add("Moving shadow edge"), *inner = add("Inner shadow caster");
+    inner->set_local_scale({0.25f, 0.25f, 0.25f});
+    auto direction = [&] {
+      for (const auto &light : ed.make_lighting_for_test().lights)
+        if (light.type == RenderLight::Directional && light.shadows) return light.direction;
+      CHECK(false);
+      return Vec3(0, -1, 0);
+    };
+    auto draw_items = [&] {
+      std::vector<DrawItem> items;
+      for (const GameObject *g : {anchor, mover, inner}) {
+        const MeshRenderer *mr = g->get<MeshRenderer>();
+        if (!mr->cast_shadows) continue;
+        DrawItem it;
+        it.mesh = &box->render_mesh();
+        it.model = g->world_matrix();
+        it.materials = &mr->materials;
+        it.id = (uint32_t)g->id;
+        items.push_back(it);
+      }
+      return items;
+    };
+    auto equal_projection = [](const Mat4 &a, const Mat4 &b) {
+      return std::memcmp(a.m, b.m, sizeof(a.m)) == 0;
+    };
+    auto fixed_frame = [](Vec3 snapped_center, float bucket_radius) {
+      // The ideal center residual is sqrt(3) half-steps, with the specified floating-point slack.
+      const float root_three = std::sqrt(3.0f);
+      const Vec3 half(bucket_radius * (1.0f + root_three / 32.0f + 0.001f) / root_three);
+      return AABB{snapped_center - half, snapped_center + half};
+    };
+    auto compare_full = [&](const AABB &frame, bool require_coverage = true) {
+      const auto items = draw_items();
+      const ShadowMap &map = ed.shadow_map_for_test();
+      CHECK(map.valid() && map.size == ed.scene().render.shadow_resolution);
+      if (!map.valid()) return;
+      const Vec3 sun = direction();
+      ShadowMap full;
+      render_shadow_map(full, items, sun, frame, map.size);
+      const bool same_projection = full.valid() && equal_projection(map.view_proj, full.view_proj);
+      if (!same_projection) {
+        for (int i = 0; i < 16; ++i)
+          if (std::memcmp(&map.view_proj.m[i], &full.view_proj.m[i], sizeof(float)) != 0)
+            std::printf("    shadow projection element %d: viewport %a, reference %a\n", i,
+                        (double)map.view_proj.m[i], (double)full.view_proj.m[i]);
+      }
+      CHECK(same_projection);
+      CHECK(map.depth.size() == full.depth.size() && !full.depth.empty() &&
+            std::memcmp(map.depth.data(), full.depth.data(), full.depth.size() * sizeof(float)) == 0);
+      if (!require_coverage) return;
+      CHECK(std::any_of(full.depth.begin(), full.depth.end(), [](float d) { return d < 1.0f; }));
+      for (const auto &it : items) {
+        const AABB b = it.mesh->bounds.transformed(it.model);
+        for (int corner = 0; corner < 8; ++corner) {
+          const Vec3 p(corner & 1 ? b.max.x : b.min.x, corner & 2 ? b.max.y : b.min.y, corner & 4 ? b.max.z : b.min.z);
+          const Vec4 clip = map.view_proj * Vec4(p, 1.0f);
+          CHECK(std::fabs(clip.x) <= clip.w && std::fabs(clip.y) <= clip.w && clip.z >= 0.0f && clip.z <= clip.w);
+        }
+      }
+    };
+    auto move = [&](float x) {
+      mover->set_local_position({x, 0, 0});
+      ed.step_frame_headless();
+    };
+    auto compare_bucket = [&](int expected_x, int expected_radius) {
+      // Check the hand-derived bucket indices, then reproduce the binary32 frame from runtime bounds.
+      // A constant-folded radius can differ from the viewport's runtime pow under MSVC /fp:fast.
+      AABB bounds;
+      for (const auto &it : draw_items()) bounds.add(it.mesh->bounds.transformed(it.model));
+      const float raw_radius = std::max(0.5f, length(bounds.extent()));
+      const float exponent = std::ceil(std::log(raw_radius) / std::log(1.1f));
+      const float radius = std::pow(1.1f, exponent);
+      const float step = radius / 16.0f;
+      const Vec3 center = bounds.center();
+      const Vec3 cells(std::round(center.x / step), std::round(center.y / step), std::round(center.z / step));
+      CHECK(exponent == (float)expected_radius && cells == Vec3((float)expected_x, 0, 0));
+      compare_full(fixed_frame(cells * step, radius));
+    };
+    move(0.44f);
+    move(0.45f);
+    const auto warm_layer = ed.shadow_layer_renders_for_test();
+    CHECK(warm_layer > 0);
+    compare_bucket(3, 1);
+    const auto first_depth = ed.shadow_map_for_test().depth;
+    move(0.47f);  // the center changes from 0.225 to 0.235, still below the 0.240625 boundary
+    CHECK(ed.shadow_layer_renders_for_test() == warm_layer && ed.shadow_map_for_test().depth != first_depth);
+    compare_bucket(3, 1);
+    move(0.51f);
+    CHECK(ed.shadow_layer_renders_for_test() == warm_layer + 1);
+    compare_bucket(4, 1);
+    move(0.46f);
+    CHECK(ed.shadow_layer_renders_for_test() == warm_layer + 1);  // revisit the first static-layer entry
+    compare_bucket(3, 1);
+
+    auto changed = [&](float x) {
+      const auto before = ed.shadow_layer_renders_for_test();
+      move(x);
+      CHECK(ed.shadow_layer_renders_for_test() == before + 1);
+      compare_bucket(3, 1);
+    };
+    auto mat = anchor->get<MeshRenderer>()->materials.front();
+    mat->surface = (int)MaterialSurface::Cutout;
+    mat->touch();
+    changed(0.465f);
+    inner->get<MeshRenderer>()->cast_shadows = false;
+    changed(0.466f);
+    GameObject *sun = ed.scene().find_by_name("Directional Light");
+    CHECK(sun);
+    if (!sun) return;
+    sun->set_local_euler({48, 77, 0});
+    changed(0.467f);
+    ed.scene().render.shadow_resolution = 512;
+    changed(0.468f);
+
+    mover->set_local_scale({1.24f, 1.24f, 1.24f});
+    move(0.0f);
+    compare_bucket(0, 1);
+    const auto before_radius = ed.shadow_layer_renders_for_test();
+    mover->set_local_scale({1.28f, 1.28f, 1.28f});
+    ed.step_frame_headless();
+    CHECK(ed.shadow_layer_renders_for_test() == before_radius + 1);
+    compare_bucket(0, 2);
+
+    // At a large world offset the projection's float cancellation can no longer prove coverage.
+    // The CPU route must use the same residual-based frame the viewport used before this round.
+    const Vec3 far(3399823.0f, 0, 0);
+    anchor->set_local_position(far);
+    mover->set_local_position(far + Vec3(0.5f, 0, 0));
+    ed.command("camera 3399826 2 4 3399823 0 0");
+    ed.step_frame_headless();
+    AABB raw;
+    for (const auto &it : draw_items()) raw.add(it.mesh->bounds.transformed(it.model));
+    const Vec3 center = raw.center();
+    const float raw_radius = std::max(0.5f, length(raw.extent()));
+    const float bucket = std::pow(1.1f, std::ceil(std::log(raw_radius) / std::log(1.1f)));
+    const float step = bucket / 16.0f;
+    const Vec3 snap(std::round(center.x / step) * step, std::round(center.y / step) * step, std::round(center.z / step) * step);
+    const Vec3 legacy_half((bucket + length(snap - center)) / std::sqrt(3.0f));
+    const AABB legacy{snap - legacy_half, snap + legacy_half};
+    CHECK(!equal_projection(shadow_view_proj(direction(), legacy), shadow_view_proj(direction(), fixed_frame(snap, bucket))));
+    compare_full(legacy, false);
+  });
+
+  test("round 672 CPU shadow rejects recentered local cancellation and F12 keeps tight caster bounds", [] {
+    Editor ed;
+    ed.init_headless(900, 600);
+    ed.command("viewport device cpu");
+    ed.command("shading shaded");
+    ed.command("camera 3 2 4 0 0 0");
+    ed.set_render_cache_verify(false);
+    ed.scene().render.shadow_resolution = 256;
+    ed.scene().for_each([](GameObject &g) {
+      if (auto *mr = g.get<MeshRenderer>()) mr->cast_shadows = false;
+    });
+    GameObject *sun = ed.scene().find_by_name("Directional Light");
+    CHECK(sun);
+    if (!sun) return;
+    sun->set_local_rotation(Quat());
+    const Vec3 direction(0, 0, 1);
+
+    const auto cube = primitives::cube();
+    auto add_caster = [&](const char *name, Vec3 position, Vec3 scale) {
+      GameObject *g = ed.scene().create(name);
+      g->add<MeshFilter>()->mesh = cube;
+      g->add<MeshRenderer>();
+      g->set_local_position(position);
+      g->set_local_scale(scale);
+      return g;
+    };
+    const auto *left = add_caster("Shadow left", {-0.25f, 0, 0}, Vec3(0.5f));
+    auto *right = add_caster("Shadow right", {0.5f, 0, 0}, {1, 0.5f, 0.5f});
+    auto draw_items = [&] {
+      std::vector<DrawItem> items;
+      for (const GameObject *g : {left, static_cast<const GameObject *>(right)}) {
+        DrawItem it;
+        it.mesh = &g->get<MeshFilter>()->mesh->render_mesh();
+        it.model = g->world_matrix();
+        it.id = (uint32_t)g->id;
+        items.push_back(it);
+      }
+      return items;
+    };
+    const AABB tight{{-0.5f, -0.25f, -0.25f}, {1.0f, 0.25f, 0.25f}};
+    const float raw_radius = length(tight.extent());
+    const float bucket = std::pow(1.1f, std::ceil(std::log(raw_radius) / std::log(1.1f)));
+    const float step = bucket / 16.0f;
+    const Vec3 center(std::round(0.25f / step) * step, 0, 0);
+    const float sqrt_three = std::sqrt(3.0f);
+    const Vec3 legacy_half((bucket + std::fabs(center.x - 0.25f)) / sqrt_three);
+    const Vec3 stable_half(bucket * (1.0f + sqrt_three / 32.0f + 0.001f) / sqrt_three);
+    const AABB legacy{center - legacy_half, center + legacy_half};
+    const AABB stable{center - stable_half, center + stable_half};
+    auto same_bits = [](const ShadowMap &a, const ShadowMap &b) {
+      return a.valid() && a.size == b.size && !b.depth.empty() && a.depth.size() == b.depth.size() &&
+             std::memcmp(a.view_proj.m, b.view_proj.m, sizeof(a.view_proj.m)) == 0 &&
+             std::memcmp(a.depth.data(), b.depth.data(), b.depth.size() * sizeof(float)) == 0;
+    };
+
+    ed.step_frame_headless();
+    ShadowMap stable_reference, legacy_reference;
+    render_shadow_map(stable_reference, draw_items(), direction, stable, 256);
+    render_shadow_map(legacy_reference, draw_items(), direction, legacy, 256);
+    const ShadowMap &stable_map = ed.shadow_map_for_test();
+    CHECK(same_bits(stable_map, stable_reference));
+    CHECK(std::memcmp(stable_map.view_proj.m, legacy_reference.view_proj.m, sizeof(stable_map.view_proj.m)) != 0);
+    if (!stable_map.valid()) return;
+    // These world receivers are several texels from silhouette edges for both frames.
+    // Compare lit/shadowed coverage while allowing the projections to sample different texels at an edge.
+    for (float y : {-0.36f, -0.18f, 0.0f, 0.18f, 0.36f})
+      for (float x : {-0.65f, -0.35f, -0.10f, 0.10f, 0.45f, 0.80f, 1.15f}) {
+        const Vec3 receiver(x, y, 0.45f);
+        const bool expected_shadow = x > -0.5f && x < 1.0f && std::fabs(y) < 0.25f;
+        CHECK((stable_map.lookup(receiver, 1.0f) < 0.5f) == expected_shadow);
+        CHECK((legacy_reference.lookup(receiver, 1.0f) < 0.5f) == expected_shadow);
+      }
+
+    // Keep the world geometry fixed while large local and model terms cancel near the origin.
+    constexpr float offset = 4194356.0f;
+    auto recentered = primitives::cube();
+    for (Vec3 &p : recentered->positions) p = {offset + (p.x + 0.5f), p.y * 0.5f, p.z * 0.5f};
+    recentered->touch();
+    right->get<MeshFilter>()->mesh = recentered;
+    right->set_local_scale(Vec3(1.0f));
+    right->set_local_position({-offset, 0, 0});
+    ed.step_frame_headless();
+    const auto items = draw_items();
+    const AABB local = items[1].mesh->bounds;
+    AABB combined;
+    for (const auto &it : items) combined.add(it.mesh->bounds.transformed(it.model));
+    CHECK(local.min.x == offset && local.max.x == offset + 1.0f);
+    CHECK(combined.min.x == tight.min.x && combined.min.y == tight.min.y && combined.min.z == tight.min.z);
+    CHECK(combined.max.x == tight.max.x && combined.max.y == tight.max.y && combined.max.z == tight.max.z);
+    auto right_clip_x = [&](const AABB &frame) {
+      const Mat4 mvp = shadow_view_proj(direction, frame) * items[1].model;
+      const volatile float scaled_x = mvp.at(0, 0) * local.max.x;  // Separate binary32 multiply and add.
+      return std::fabs(scaled_x + mvp.at(0, 3));
+    };
+    const float stable_edge = right_clip_x(stable), legacy_edge = right_clip_x(legacy);
+    std::printf("    recentered right clip x: stable %.6g, legacy %.6g\n", stable_edge, legacy_edge);
+    CHECK(stable_edge > 1.0f && legacy_edge <= 1.0f);
+    render_shadow_map(legacy_reference, items, direction, legacy, 256);
+    const ShadowMap &fallback = ed.shadow_map_for_test();
+    CHECK(same_bits(fallback, legacy_reference));
+    if (fallback.valid()) CHECK(fallback.lookup({0.875f, 0.0f, 0.45f}, 1.0f) < 0.5f);
+
+    ed.scene().render.width = 64;
+    ed.scene().render.height = 48;
+    ed.set_async_jobs_for_test(true);
+    ed.command("render");
+    const AABB *f12 = ed.render_shadow_frame_for_test();
+    CHECK(f12 && ed.render_shadow_size_for_test() == 256);
+    if (f12) {
+      CHECK(f12->min.x == tight.min.x && f12->min.y == tight.min.y && f12->min.z == tight.min.z);
+      CHECK(f12->max.x == tight.max.x && f12->max.y == tight.max.y && f12->max.z == tight.max.z);
+    }
+  });
+}
+
 void run_animation_tests() {
   tests_round300();
   tests_round301();
@@ -15995,4 +16578,8 @@ void run_animation_tests() {
   tests_round569();
   tests_round646();
   tests_round656();
+  tests_round657();
+  tests_round660();
+  tests_round661();
+  tests_round672();
 }

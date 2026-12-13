@@ -72,19 +72,24 @@ size_t Editor::reread_unity_materials(const std::string &under) {
         it = fresh.count(it->first) ? item.materials.erase(it) : std::next(it);
   visit_material_states([&](Material &m) {
     const auto it = fresh.find(m.asset_path);
-    if (it != fresh.end() && &m != it->second) m = *it->second;
+    // An older material can have the same name as the refreshed asset in an Undo state.
+    if (it != fresh.end() && &m != it->second && m.asset_redirect_start == it->second->asset_redirect_start) m = *it->second;
   });
   ui_.redraw = true;
   return changed;
 }
 
 size_t Editor::apply_measured_unity_gloss(const std::map<std::string, std::map<std::string, float>> &requests) {
-  struct Update { float provisional, measured; };
+  struct Update {
+    float provisional, measured;
+    uint64_t asset_redirect_start;
+  };
   std::unordered_map<std::string, Update> updates;
   std::set<Material *> visited;
   auto apply = [&](Material &m) {
     const auto it = updates.find(m.asset_path);
-    if (it == updates.end() || !m.foreign || !visited.insert(&m).second) return;
+    if (it == updates.end() || !m.foreign || m.asset_redirect_start != it->second.asset_redirect_start ||
+        !visited.insert(&m).second) return;
     if (m.roughness == it->second.provisional) m.roughness = it->second.measured;
     // Move every version once, including a copy with a hand-edited roughness.
     // Undo compares versions before restoring the copy's other material fields.
@@ -95,6 +100,7 @@ size_t Editor::apply_measured_unity_gloss(const std::map<std::string, std::map<s
     Update update;
     if (it == requests.end() || !material->foreign ||
         !measured_unity_roughness(path, it->second, update.provisional, update.measured)) continue;
+    update.asset_redirect_start = material->asset_redirect_start;
     updates.emplace(path, update);
     apply(*material);
   }

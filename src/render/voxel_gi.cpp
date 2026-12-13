@@ -414,8 +414,44 @@ GiParams gi_params_sanitized(GiParams p) {
   return p;
 }
 
-GiSample voxel_gi_gather(const VoxelGrid &g, const Rsm *rsm, const Environment &env, Vec3 p, Vec3 n, const GiParams &prm, int set,
-                         float offset_voxels) {
+struct HemispherePoint { float u1, rr, phi; };
+
+static inline float hemisphere_rotation(int set) {
+  return (float)(set & 15) * 2.39996323f;  // golden angle: the 16 sets interleave
+}
+
+static inline HemispherePoint hemisphere_point(int i, int N, int set, float rot) {
+  uint32_t bits = (uint32_t)i;
+  bits = (bits << 16) | (bits >> 16);
+  bits = ((bits & 0x55555555u) << 1) | ((bits & 0xAAAAAAAAu) >> 1);
+  bits = ((bits & 0x33333333u) << 2) | ((bits & 0xCCCCCCCCu) >> 2);
+  bits = ((bits & 0x0F0F0F0Fu) << 4) | ((bits & 0xF0F0F0F0u) >> 4);
+  bits = ((bits & 0x00FF00FFu) << 8) | ((bits & 0xFF00FF00u) >> 8);
+  const float u1 = ((float)i + ((float)(set & 15) + 0.5f) / 16.0f) / (float)N, u2 = (float)bits * 2.3283064365386963e-10f;
+  const float rr = std::sqrt(u1), phi = 2.0f * kPi * u2 + rot;
+  return {u1, rr, phi};
+}
+
+GiAtlasRays::GiAtlasRays(int rays, size_t texels) {
+  // Small slices take the scalar path rather than preparing every direction set for too few texels.
+  if (rays < 16 || rays > kMaxRays || texels < 2 * kSets) return;
+  rays_ = rays;
+  for (int set = 0; set < kSets; ++set) {
+    const float rot = hemisphere_rotation(set);
+    for (int i = 0; i < rays_; ++i) {
+      const auto [u1, rr, phi] = hemisphere_point(i, rays_, set, rot);
+      coefficients_[set][i] = {rr * std::cos(phi), rr * std::sin(phi), std::sqrt(std::max(0.0f, 1.0f - u1))};
+    }
+  }
+}
+
+const GiAtlasRays::Ray *GiAtlasRays::for_set(int rays, int set) const {
+  return rays_ && rays == rays_ ? coefficients_[set & (kSets - 1)] : nullptr;
+}
+
+template<bool Atlas>
+static GiSample gather(const VoxelGrid &g, const Rsm *rsm, const Environment &env, Vec3 p, Vec3 n,
+                       const GiParams &prm, int set, float offset_voxels, const GiAtlasRays::Ray *rays) {
   GiSample out;
   if (!g.valid() || !finite3(p) || !finite3(n)) return out;
   const int N = prm.rays;
@@ -424,21 +460,21 @@ GiSample voxel_gi_gather(const VoxelGrid &g, const Rsm *rsm, const Environment &
   /* Off the surface by more than a voxel's diagonal: a plane can mark the voxels on both of its sides,
    * and along a slanted normal a voxel reaches sqrt(3) voxels (the paper's figure 12). */
   const Vec3 o = p + n * ((finite_bits(offset_voxels) ? std::max(0.0f, std::min(8.0f, offset_voxels)) : 1.8f) * g.voxel);
-  const float rot = (float)(set & 15) * 2.39996323f;  // golden angle: the 16 sets interleave
+  [[maybe_unused]] const float rot = Atlas ? 0.0f : hemisphere_rotation(set);
   double all = 0, through = 0;
   Vec3 bounce(0.0f);
   const bool want_bounce = prm.bounce && rsm && rsm->valid();
   for (int i = 0; i < N; i++) {
     /* Hammersley point (i + 0.5) / N, radical inverse of i, mapped to the cosine-weighted hemisphere. */
-    uint32_t bits = (uint32_t)i;
-    bits = (bits << 16) | (bits >> 16);
-    bits = ((bits & 0x55555555u) << 1) | ((bits & 0xAAAAAAAAu) >> 1);
-    bits = ((bits & 0x33333333u) << 2) | ((bits & 0xCCCCCCCCu) >> 2);
-    bits = ((bits & 0x0F0F0F0Fu) << 4) | ((bits & 0xF0F0F0F0u) >> 4);
-    bits = ((bits & 0x00FF00FFu) << 8) | ((bits & 0xFF00FF00u) >> 8);
-    const float u1 = ((float)i + ((float)(set & 15) + 0.5f) / 16.0f) / (float)N, u2 = (float)bits * 2.3283064365386963e-10f;
-    const float rr = std::sqrt(u1), phi = 2.0f * kPi * u2 + rot;
-    const Vec3 d = normalize(tu * (rr * std::cos(phi)) + tv * (rr * std::sin(phi)) + n * std::sqrt(std::max(0.0f, 1.0f - u1)));
+    const Vec3 d = [&] {
+      if constexpr (Atlas) {
+        const auto &ray = rays[i];
+        return normalize(tu * ray.x + tv * ray.y + n * ray.z);
+      } else {
+        const auto [u1, rr, phi] = hemisphere_point(i, N, set, rot);
+        return normalize(tu * (rr * std::cos(phi)) + tv * (rr * std::sin(phi)) + n * std::sqrt(std::max(0.0f, 1.0f - u1)));
+      }
+    }();
     const Vec3 L = env.radiance(d);
     const double w = std::max(1e-6, (double)(0.2126f * L.x + 0.7152f * L.y + 0.0722f * L.z));
     all += w;
@@ -467,6 +503,18 @@ GiSample voxel_gi_gather(const VoxelGrid &g, const Rsm *rsm, const Environment &
   if (through == all) out.sky = 1.0f;  // nothing in the way: exactly today's ambient
   out.bounce = bounce * (prm.intensity / (float)N);
   return out;
+}
+
+GiSample voxel_gi_gather(const VoxelGrid &g, const Rsm *rsm, const Environment &env, Vec3 p, Vec3 n, const GiParams &prm, int set,
+                         float offset_voxels) {
+  return gather<false>(g, rsm, env, p, n, prm, set, offset_voxels, nullptr);
+}
+
+GiSample voxel_gi_gather_atlas(const VoxelGrid &g, const Rsm *rsm, const Environment &env, Vec3 p, Vec3 n,
+                              const GiParams &prm, int set, float offset_voxels, const GiAtlasRays &rays) {
+  if (const auto *row = rays.for_set(prm.rays, set))
+    return gather<true>(g, rsm, env, p, n, prm, set, offset_voxels, row);
+  return voxel_gi_gather(g, rsm, env, p, n, prm, set, offset_voxels);
 }
 
 }  // namespace bl

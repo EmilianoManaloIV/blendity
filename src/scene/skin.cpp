@@ -311,6 +311,8 @@ static bool bone_binds(const ArmatureBone &b, const Mat4 &base) {
   return b.bone->deform && std::fabs(det) > 1e-12f && finite_bits(det);
 }
 
+static constexpr uint32_t kSkinKeyCheckInterval = 64;
+
 /* What a skin's key was last computed from. Kept while the scene's structure, the mesh and the transforms under the
  * character hold: an avatar nobody touches costs a comparison, not a walk of its bones. */
 struct SkinKeep {
@@ -337,6 +339,32 @@ static bool makes_geometry(const GameObject &owner) {
   return false;
 }
 
+static bool has_bound_weight_scalar(const float *weights, size_t count) {
+  bool any = false;
+  for (size_t i = 0; i < count && !any; i++) any = weights[i] > 0.0f && finite_bits(weights[i]);
+  return any;
+}
+
+static bool has_bound_weight(const float *weights, size_t count) {
+  constexpr size_t prefix = 4, block = 16;
+  if (count < block) return has_bound_weight_scalar(weights, count);
+  // Dense groups often match immediately. Screen the remaining sparse weights a block at a time.
+  if (has_bound_weight_scalar(weights, prefix)) return true;
+  size_t i = prefix;
+  for (; count - i >= block; i += block) {
+    unsigned candidates = 0;
+    for (size_t lane = 0; lane < block; lane++) {
+      uint32_t bits;
+      std::memcpy(&bits, weights + i + lane, sizeof(bits));
+      // Subtraction wraps +0 out of the positive finite encoding range, which includes subnormals.
+      candidates |= static_cast<unsigned>((bits - 1u) < 0x7f7fffffu);
+    }
+    // The scalar comparison decides whether subnormal candidates count in the current floating-point mode.
+    if (candidates && has_bound_weight_scalar(weights + i, block)) return true;
+  }
+  return has_bound_weight_scalar(weights + i, count - i);
+}
+
 static void bound_bones(const GameObject &owner, const Mesh &m, const ArmaturePose &pose, std::vector<int> &out) {
   out.clear();
   const bool all = makes_geometry(owner);
@@ -350,9 +378,7 @@ static void bound_bones(const GameObject &owner, const Mesh &m, const ArmaturePo
     for (const VertexGroup &g : m.vertex_groups) {
       const auto it = by_name.find(g.name);
       if (it == by_name.end()) continue;
-      bool any = false;
-      for (size_t v = 0; v < g.weights.size() && !any; v++) any = g.weights[v] > 0.0f && finite_bits(g.weights[v]);
-      if (any) out.push_back(it->second);
+      if (has_bound_weight(g.weights.data(), g.weights.size())) out.push_back(it->second);
     }
   std::sort(out.begin(), out.end());
   out.erase(std::unique(out.begin(), out.end()), out.end());
@@ -400,7 +426,7 @@ uint64_t SkinModifier::modifier_dependency_hash() const {
   if (kept && !k->c && k->root->parent && skin_space(*owner, *k->root)) kept = false;  // (world space no longer needed)
   /* A kept key is checked against a fresh walk now and then (every time in the verify mode): a transform or a bone's
    * field written past every funnel shows as a counted miss and is put right, not as a stale pose for good. */
-  const bool check = kept && (verify || (++k->asks & 63u) == 0);
+  const bool check = kept && (verify || ++k->asks % kSkinKeyCheckInterval == 0);
   if (kept && !check) {
     pose_add_skin_keys_kept(1);
     return k->hash;
@@ -411,7 +437,14 @@ uint64_t SkinModifier::modifier_dependency_hash() const {
     return 0;
   }
   PoseTimer timer(PoseStat::SkinKey);  // (the keys that walked the bones; a skin with no rig costs nothing)
-  if (!k) keep.p = std::make_shared<SkinKeep>(), k = keep.p.get();
+  if (!k) {
+    // Assign phases under skin_lock. The odd stride visits every phase and spreads checks across frames that ask several times.
+    static uint32_t next_check_phase = 0;
+    keep.p = std::make_shared<SkinKeep>();
+    k = keep.p.get();
+    k->asks = next_check_phase;
+    next_check_phase = (next_check_phase + 5) % kSkinKeyCheckInterval;
+  }
   const GameObject *c = skin_space(*owner, *root);
   const std::shared_ptr<const ArmaturePose> held = armature_pose(*root, c, check);
   const ArmaturePose &pose = *held;

@@ -75,7 +75,7 @@ from the owner's `Assets/`.
 1. Open the project, confirm role discovery and read the current task. Coordinate build slots and GPU access with
    the hub before building or running a test group in scratch. [Parallel verification](METHOD.md#parallel-verification-and-evidence)
 2. `bash tools/dev/stack_check.sh` and `gh pr list`: what is open, and that each stack has one top.
-3. On Windows, run `py tools/test_coverage_map.py --check`, `py tools/sweep_commands.py --check` and
+3. On Windows, run `py tools/test_coverage_map.py --check --widget-baseline`, `py tools/sweep_commands.py --check` and
    `py tools/dev/changelog.py check`. Use `python3` for these commands in WSL. [Machine toolchains](MACHINE.md)
 4. For a new round, use the [task template](../tasks/TEMPLATE.md) and follow the
    [round procedure](METHOD.md#one-round-spec-implement-test-review-pr).

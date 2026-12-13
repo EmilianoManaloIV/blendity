@@ -159,7 +159,8 @@ endif()
 file(GLOB BLENDITY_SOURCES CONFIGURE_DEPENDS
   src/core/*.cpp src/image/*.cpp src/render/*.cpp src/scene/*.cpp src/texture/*.cpp src/editor/*.cpp src/research/*.cpp src/deps/*.cpp)
 # Blender's own bundled dependencies (extern/README.md)
-list(APPEND BLENDITY_SOURCES extern/ufbx/ufbx.c extern/sky/source/sky_hosek.cpp extern/sky/source/sky_multiple_scattering.cpp)
+list(APPEND BLENDITY_SOURCES extern/ufbx/ufbx.c extern/monocypher/monocypher.c
+  extern/monocypher/optional/monocypher-ed25519.c extern/sky/source/sky_hosek.cpp extern/sky/source/sky_multiple_scattering.cpp)
 # QuadriFlow (task 0241, ADR 0077): Blender's bundled copy, compiled when Eigen is among the libraries.
 set(BL_QUADRIFLOW_INCS "")
 if("BL_WITH_EIGEN" IN_LIST BL_LIB_DEFS)
@@ -217,7 +218,7 @@ if(BLENDITY_USE_LIBS AND UNIX AND NOT APPLE)
 endif()
 find_package(Threads REQUIRED)
 target_link_libraries(blendity_engine PUBLIC Threads::Threads)
-target_include_directories(blendity_engine PUBLIC extern/sky/include ${BL_QUADRIFLOW_INCS})
+target_include_directories(blendity_engine PUBLIC extern/sky/include ${BL_QUADRIFLOW_INCS} PRIVATE extern/monocypher)
 if(BLENDITY_USE_LIBS)
   target_compile_definitions(blendity_engine PUBLIC ${BL_LIB_DEFS})
   target_include_directories(blendity_engine SYSTEM PUBLIC ${BL_LIB_INCS})
@@ -288,6 +289,27 @@ string(MD5 BL_WORKSHOP_ROUNDS_KEY "${BL_WORKSHOP_ROUNDS}")
 set_property(SOURCE src/scene/source_content.cpp tests/test_main.cpp APPEND PROPERTY
   COMPILE_DEFINITIONS "BL_WORKSHOP_ROUNDS_${BL_WORKSHOP_ROUNDS_KEY}=1")
 target_link_libraries(blendity_tests PRIVATE blendity_engine)
+
+set(BLENDITY_RTC_ROOT "$ENV{BLENDITY_RTC_ROOT}" CACHE PATH "Optional libdatachannel 0.25.0 SDK")
+if(BLENDITY_RTC_ROOT AND NOT BLENDITY_NO_LIBS)
+  find_package(LibDataChannel 0.25.0 EXACT CONFIG REQUIRED PATHS "${BLENDITY_RTC_ROOT}" NO_DEFAULT_PATH)
+  target_compile_definitions(blendity_engine PUBLIC BL_WITH_DATACHANNEL)
+  target_link_libraries(blendity_engine PUBLIC LibDataChannel::LibDataChannel)
+  file(GLOB rtc_notices "${BLENDITY_RTC_ROOT}/share/licenses/*.txt")
+  if(NOT rtc_notices OR NOT EXISTS "${BLENDITY_RTC_ROOT}/LICENSE")
+    message(FATAL_ERROR "Missing libdatachannel SDK license notices")
+  endif()
+  foreach(program Blendity blendity_tests blendity_stress)
+    if(WIN32)
+      add_custom_command(TARGET ${program} POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "$<TARGET_FILE:LibDataChannel::LibDataChannel>" "$<TARGET_FILE_DIR:${program}>")
+    endif()
+    add_custom_command(TARGET ${program} POST_BUILD
+      COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:${program}>/licenses/libdatachannel"
+      COMMAND ${CMAKE_COMMAND} -E copy_if_different "${BLENDITY_RTC_ROOT}/LICENSE" ${rtc_notices}
+        "$<TARGET_FILE_DIR:${program}>/licenses/libdatachannel" VERBATIM)
+  endforeach()
+endif()
 
 enable_testing()
 add_test(NAME unit_tests COMMAND blendity_tests WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})  # (fixtures and docs by relative path)

@@ -20,7 +20,7 @@ fi
 
 # The build's identity (task 0079): VERSION's number, and CI's release tag (BLENDITY_BUILD) or "dev".
 IDFLAGS="-DBL_VERSION_NUMBER=$(tr -d ' \r\n' < VERSION) -DBL_BUILD=${BLENDITY_BUILD:-dev}"
-FLAGS="$IDFLAGS -Iextern/sky/include -std=c++17 -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers -pthread"
+FLAGS="$IDFLAGS -Iextern/sky/include -Iextern/monocypher -std=c++17 -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers -pthread"
 if [ "$CONFIG" = "debug" ]; then FLAGS="$FLAGS -O0 -g -DBL_DEBUG"; else FLAGS="$FLAGS -O2 -DNDEBUG"; fi
 # Extra compiler and linker flags from the environment (CI's sanitizer job: EXTRA_FLAGS="-fsanitize=address,undefined").
 FLAGS="$FLAGS ${EXTRA_FLAGS:-}"
@@ -185,18 +185,43 @@ OBJ="build/obj_${CONFIG}_$(echo "$OS" | tr '[:upper:]' '[:lower:]')$([ "$USE_LIB
 mkdir -p "$OBJ" "$OUT"
 # License texts and notices travel with the binaries (licenses/README.md).
 rm -rf "$OUT/licenses" && cp -r licenses "$OUT/licenses"
+RTC_ROOT=""
+if [ -z "${BLENDITY_NO_LIBS:-}" ] && [ -n "${BLENDITY_RTC_ROOT:-}" ]; then
+  RTC_ROOT="$(cd "$BLENDITY_RTC_ROOT" && pwd)"
+  if [ "$OS" = Darwin ]; then
+    rtc_libs=("$RTC_ROOT"/lib/libdatachannel*.dylib)
+    rtc_rpath='@executable_path/lib'
+  else
+    rtc_libs=("$RTC_ROOT"/lib/libdatachannel.so*)
+    rtc_rpath='$ORIGIN/lib'
+  fi
+  for needed in "$RTC_ROOT/include/rtc/rtc.h" "${rtc_libs[@]}" "$RTC_ROOT/LICENSE" "$RTC_ROOT"/share/licenses/*.txt; do
+    if [ ! -f "$needed" ]; then echo "[blendity] Missing RTC SDK file: $needed" >&2; exit 1; fi
+  done
+  export CPATH="$RTC_ROOT/include${CPATH:+:$CPATH}"
+  export LIBRARY_PATH="$RTC_ROOT/lib${LIBRARY_PATH:+:$LIBRARY_PATH}"
+  FLAGS="$FLAGS -DBL_WITH_DATACHANNEL"
+  LIBS="${LIBS/ -static-libstdc++ -static-libgcc/} -ldatachannel -Wl,-rpath,$rtc_rpath"
+  mkdir -p "$OUT/lib/libdatachannel-notices"
+  cp -a "${rtc_libs[@]}" "$OUT/lib/"
+  cp "$RTC_ROOT/LICENSE" "$RTC_ROOT"/share/licenses/*.txt "$OUT/lib/libdatachannel-notices/"
+fi
+# Full and dependency-free executables ship together. Preserve notices with the runtime between builds.
+if [ -d "$OUT/lib/libdatachannel-notices" ]; then
+  cp -R "$OUT/lib/libdatachannel-notices" "$OUT/licenses/libdatachannel"
+fi
 # Objects are only rebuilt when sources change, so a change of compiler flags
 # (e.g. a library's ABI defines) must start the object folder afresh.
-if [ "$(cat "$OBJ/flags.txt" 2>/dev/null)" != "$TARGET_TRIPLE $CXX $FLAGS" ]; then
+if [ "$(cat "$OBJ/flags.txt" 2>/dev/null)" != "$TARGET_TRIPLE $CXX $FLAGS $RTC_ROOT" ]; then
   rm -f "$OBJ"/*.o
-  echo "$TARGET_TRIPLE $CXX $FLAGS" > "$OBJ/flags.txt"
+  echo "$TARGET_TRIPLE $CXX $FLAGS $RTC_ROOT" > "$OBJ/flags.txt"
 fi
 
 QUADRIFLOW_SRC=""
 if [ "$USE_QUADRIFLOW" = 1 ]; then  # (the sources CMake lists: main.cpp and post-solver.cpp - a Ceres tool - are not built)
   QUADRIFLOW_SRC="$(for f in adjacent-matrix dedge hierarchy loader localsat merge-vertex optimizer parametrizer parametrizer-flip parametrizer-int parametrizer-mesh parametrizer-scale parametrizer-sing subdivide; do echo extern/quadriflow/src/$f.cpp; done) $(for f in arg_parser base color lp_base lp_skeleton random bits/windows; do echo extern/quadriflow/3rd/lemon-1.3.1/lemon/$f.cc; done)"
 fi
-LIB_SRC="$(ls src/core/*.cpp src/image/*.cpp src/render/*.cpp src/scene/*.cpp src/texture/*.cpp src/editor/*.cpp src/research/*.cpp src/deps/*.cpp 2>/dev/null) extern/ufbx/ufbx.c extern/sky/source/sky_hosek.cpp extern/sky/source/sky_multiple_scattering.cpp $PLATFORM_SRC $OPTIX_SRC $QUADRIFLOW_SRC"
+LIB_SRC="$(ls src/core/*.cpp src/image/*.cpp src/render/*.cpp src/scene/*.cpp src/texture/*.cpp src/editor/*.cpp src/research/*.cpp src/deps/*.cpp 2>/dev/null) extern/ufbx/ufbx.c extern/monocypher/monocypher.c extern/monocypher/optional/monocypher-ed25519.c extern/sky/source/sky_hosek.cpp extern/sky/source/sky_multiple_scattering.cpp $PLATFORM_SRC $OPTIX_SRC $QUADRIFLOW_SRC"
 # Blender's libc_compat: the -ffast-math math symbols newer glibc dropped that its prebuilt static codecs (FFmpeg's
 # x265) still call (Linux only; empty elsewhere).
 [ "$USE_LIBS" = 1 ] && [ "$OS" != "Darwin" ] && LIB_SRC="$LIB_SRC extern/libc_compat/libc_compat.c"
@@ -233,7 +258,7 @@ compile() {  # src -> object path (only rebuilds when the source or any header i
     case "$src" in *.mm) extra="-fobjc-arc" ;; esac
     echo "  compiling $src"
     case "$src" in
-      *.c) ${CC:-cc} -O2 -Iextern/cuew/include $CEXTRA -c "$src" -o "$obj" ;;  # ufbx is C99 (cuew too, task 0169)
+      *.c) ${CC:-cc} -O2 -Iextern/cuew/include -Iextern/monocypher $CEXTRA -c "$src" -o "$obj" ;;  # ufbx is C99 (cuew too, task 0169)
       *) $CXX $FLAGS $extra -c "$src" -o "$obj" ;;
     esac
   fi
@@ -303,7 +328,9 @@ fi
 if [ "$OS" = "Darwin" ] && { [ "$TARGET" = "app" ] || [ "$TARGET" = "all" ]; }; then
   # Wrap the editor in a minimal .app bundle so it can be double-clicked in Finder.
   APP="$OUT/Blendity.app/Contents"
-  mkdir -p "$APP/MacOS"
+  mkdir -p "$APP/MacOS" "$APP/Resources"
+  rm -rf "$APP/Resources/licenses"
+  cp -R "$OUT/licenses" "$APP/Resources/licenses"
   # Both programs of an install (task 0080): Blendity, which starts, and Blendity-full when it was built.
   for exe in Blendity Blendity-full; do [ -f "$OUT/$exe" ] && cp "$OUT/$exe" "$APP/MacOS/$exe"; done
   # Blender's libraries and the colour config beside the program inside the bundle (its rpath is

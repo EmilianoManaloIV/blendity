@@ -30,8 +30,10 @@ loss is in `PITFALLS.md`.
    blockers or majors. Fixes go in, and a second review looks at the fixes.
 5. **Verify.** The round's test groups and `editor`, on Windows (both builds) and Linux
    (set the scratch paths to the Windows, full-library Windows, and WSL-visible Linux trees first; set `win_blender_bundle` to the Windows x64 bundle containing `tbb/include` and `tbb/lib/tbb12.lib`. The default is `../blender/lib/windows_x64` relative to the full-library tree; `TAG="verify-$(date +%s)-$$" BL_W="$win_candidate" BL_MAIN="$win_libs_candidate" BL_WSL_TREE="$linux_candidate" BLENDITY_LIBDIR="$win_blender_bundle" TEST_GROUPS="modeling,editor" bash tools/dev/chain.sh`, or the same steps by hand from a worktree); the stress sections
-   for geometry changes; the audits (`tools/test_coverage_map.py --check`, `tools/sweep_commands.py --check`,
-   `py tools/dev/changelog.py check`). The whole suite, macOS and the sanitizers are CI's.
+   for geometry changes; the audits (`tools/test_coverage_map.py --check --widget-baseline`, `tools/sweep_commands.py --check`,
+   `py tools/dev/changelog.py check`). The widget gate reports new uncovered labels and stale entries in the recorded list.
+   The strict check requires complete label coverage (`tools/test_coverage_map.py --check --widgets`).
+   See [ADR 0166](../decisions/0166-widget-coverage-regressions.md). CI runs the full suite, macOS and sanitizers.
 6. **Publish.** The hub merges the stack's current top into the round's branch (build the tests again if the merge
    touched test files), commit, push `task/NNNN-slug`, open the PR against `main` with the template, run
    `bash tools/dev/stack_check.sh`, read the checks, tell the coordinating task the PR number and head.

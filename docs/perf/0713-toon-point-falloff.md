@@ -1,0 +1,21 @@
+# CPU Toon Point falloff during a dense rig drag
+
+The exact #531 stock and Toon Point candidate run the same Low Posing CPU Scene route, seven steady move samples within one 80 px IK drag and actual Undo. Both mirrored timing orders used two distinct guest cores, 8 GiB and zero swap. Each ran stock bookends around the ordinary pair and a separate enclosing-stage pair. [Task](../tasks/0713-toon-point-falloff.md) · [Combined timing receipt](D:/Blendity-agent-scratch/0713-toon-point-falloff/timing/combined-f1-r1.json)
+
+| Median paired saving per move | Forward | Reverse | Largest accepted stock-drift threshold |
+| --- | ---: | ---: | ---: |
+| Ordinary frame body | 15.89 ms | 14.03 ms | 3.18 ms |
+| Complete Scene draw | 14.57 ms | 15.90 ms | 3.22 ms |
+| Full main raster flush | 14.42 ms | 15.35 ms | 3.21 ms |
+
+Median ordinary frame-body times were 163.72 → 148.40 ms forward and 162.92 → 148.74 ms reverse. The table uses paired per-move differences. All seven candidate frames in each order still exceeded 6.944 ms. Scene contains raster flush. Each encloses the original non-Toon work as well. The separate stock census returned zero for 6,118,322 of 6,361,200 sorted Toon Point evaluations per move (96.18%) and every deferred Toon Point evaluation. [Stock census](D:/Blendity-agent-scratch/0713-toon-point-falloff/route-count/run-c2/verified.json) · [Forward guard](D:/Blendity-agent-scratch/0713-toon-point-falloff/timing/run-f1/window.log) · [Reverse guard](D:/Blendity-agent-scratch/0713-toon-point-falloff/timing/run-r1/window.log)
+
+The direct GCC fixtures matched 450 whole output planes across 90 cases, and the actual Scene capture matched all 63 reference payloads, geometry, camera, pose and Undo. Both Windows Release builds independently matched all 450 output planes across the 90 direct cases. Independent source review approved the change on #532. All joined release tests passed. [Source review](D:/Blendity-agent-scratch/0713-toon-point-falloff/independent/source-review-532.md) [Dependency-free Windows](D:/Blendity-agent-scratch/0713-toon-point-falloff/native-exact-recovery/exact-dep/verified.json) · [Optional Windows](D:/Blendity-agent-scratch/0713-toon-point-falloff/native-exact-recovery/exact-opt/verified.json) [Direct parity](D:/Blendity-agent-scratch/0713-toon-point-falloff/independent/exact-a/verified.json) · [Actual Scene parity](D:/Blendity-agent-scratch/0713-toon-point-falloff/independent/scene-a/verified.json)
+
+The clean uninstrumented Linux control clock completed all four cells. Opaque all-active Toon saved 70–119 μs per flush in all four pairs. Sorted all-active Toon included one slower pair and three faster pairs. Both unlit controls produced mixed differences. No cell had a consistent slowdown outside its measured stock drift. These are synthetic retention controls. The real drag measurements above supply the workload speed claim. [Control clock](D:/Blendity-agent-scratch/0713-toon-point-falloff/retention-controls/clock-a/receipt.json)
+
+The exact combined GCC build on #532 passed 9,951 lighting, 40,721 render and 4,440 editor checks. Tested control and candidate ran the same 995 unit cases, 26 quick editor-render rows and 39 responsiveness rows. The two-core, 8 GiB functional service completed without swap. These stress runs verify the routes and outcomes. The isolated mirrored rig measurements provide the performance evidence. [Joined Linux result](D:/Blendity-agent-scratch/0713-toon-point-falloff/joined-gcc/functional/suites-a/summary.json)
+
+The combined Windows dependency-free Release build passed 9,949 lighting, 40,706 render and 4,440 editor checks. The control and candidate completed matching editor-render and responsiveness routes, with 26 and 39 quick rows respectively. [Windows dependency-free result](D:/Blendity-agent-scratch/0713-toon-point-falloff/joined-windows/functional/run-dep-a/dep/summary.json)
+
+The combined Windows optional-library Release build passed 10,005 lighting, 40,827 render and 4,466 editor checks. Both arms completed the same 26 editor-render and 39 responsiveness rows. [Windows optional result](D:/Blendity-agent-scratch/0713-toon-point-falloff/joined-windows/functional/run-opt-a/opt/summary.json)

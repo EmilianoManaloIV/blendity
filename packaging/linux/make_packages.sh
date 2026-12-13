@@ -22,7 +22,7 @@ cp "$DIST/Blendity" "$STAGE/"
 [ -d "$DIST/lib" ] && cp -a "$DIST/lib" "$STAGE/"
 [ -d "$DIST/datafiles" ] && cp -a "$DIST/datafiles" "$STAGE/"
 [ -d "$DIST/shaders" ] && cp -a "$DIST/shaders" "$STAGE/"  # (the GPU shaders the build compiled, task 0211)
-cp -a licenses "$STAGE/licenses"
+cp -a "$DIST/licenses" "$STAGE/licenses"
 cp LICENSE "$STAGE/"
 cp docs/MANUAL.md "$STAGE/docs/"
 cp -a bridges "$STAGE/bridges"  # (the Live Link window's Install a Bridge, task 0278)

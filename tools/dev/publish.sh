@@ -39,7 +39,8 @@ if ! (set -o noclobber; : > "$lock") 2>/dev/null; then
   exit 1
 fi
 owns_lock=1
-if [ -f "$index" ]; then cp -- "$index" "$candidate"; fi
+# Keep the index mtime so Git rechecks otherwise clean files with matching timestamps.
+if [ -f "$index" ]; then cp -p -- "$index" "$candidate"; fi
 export GIT_INDEX_FILE="$candidate"
 
 if ! git diff --cached --quiet -- ':(top,icase)blendity/Assets' ':(top,icase)blendity/Renders' \

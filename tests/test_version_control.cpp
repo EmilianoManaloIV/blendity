@@ -1,0 +1,330 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#include "test_common.h"
+#include "../src/editor/version_control.h"
+#include "../src/editor/editor_collaboration.h"
+
+#include <thread>
+
+namespace {
+namespace git = bl::project_git;
+namespace gh = bl::project_github;
+
+struct Panel {
+  std::vector<git::Request> git_calls;
+  std::vector<gh::Request> github_calls;
+  const std::string repo = "https://github.com/example/scene";
+  Editor ed;
+
+  Panel() {
+    ed.init_headless(1150, 950);
+    ed.record_buttons_for_test(true);
+    auto &s = state();
+    s.git_execute = [this](const git::Request &q, const std::atomic<bool> *) {
+      git_calls.push_back(q);
+      git::Result r;
+      r.ok = r.has_repository = true;
+      r.snapshot = "reviewed-index";
+      r.branch = "topic";
+      r.origin_url = repo;
+      r.entries = {{' ', 'M', "Assets/Scene A"}, {'M', ' ', "Assets/Already staged"},
+                   {'U', 'D', "Assets/conflict.scene"}};
+      if (q.operation == git::Operation::ConflictVersions) {
+        r.base.present = true;
+        r.base.metadata_only = true;
+        r.base.size = 5368709137ULL;
+        r.base.oid = std::string(40, 'a');
+        r.base.mode = "100644";
+        r.local = {true, "ours"};
+      }
+      return r;
+    };
+    s.github_execute = [this](const gh::Request &q, const std::atomic<bool> *) {
+      github_calls.push_back(q);
+      gh::Result r;
+      r.state = gh::State::Ok;
+      r.account = "artist";
+      r.message = "OK";
+      gh::Pull pr;
+      pr.number = 12;
+      pr.title = "Lighting";
+      if (q.op == gh::Op::List || q.op == gh::Op::View) r.pulls = {pr};
+      return r;
+    };
+    ed.command(strprintf("layout L(%d:0)", static_cast<int>(WindowKind::VersionControl)));
+    settle();
+  }
+
+  VersionControlState &state() { return ed.version_control_for_test(); }
+  void settle() {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    do {
+      ed.step_frame_headless();
+      if (!state().busy()) { ed.step_frame_headless(); return; }
+      std::this_thread::yield();
+    } while (std::chrono::steady_clock::now() < deadline);
+    CHECK(!state().busy());
+  }
+  bool click(const std::string &label) {
+    Recti r;
+    const bool found = ed.button_rect_for_test(label, r);
+    CHECK(found);
+    if (!found) { std::printf("    missing button: %s\n", label.c_str()); return false; }
+    r34_click(ed, r.x + r.w/2, r.y + r.h/2);
+    settle();
+    return true;
+  }
+  bool type(const std::string &hint, const std::string &ascii, int finish_key = platform::KEY_ENTER) {
+    Recti r;
+    for (const auto &c : ed.ui_for_test().controls)
+      if (c.label == hint && std::string(c.kind) == "text") r = c.r.intersect(c.clip);
+    CHECK(r.w > 0 && r.h > 0);
+    if (r.w <= 0 || r.h <= 0) return false;
+    r34_click(ed, r.x + 2, r.y + r.h/2);
+    platform::Event key;
+    key.type = R34ET::KeyDown;
+    key.key = platform::KEY_A;
+    key.mods = platform::MOD_CTRL;
+    ed.step_frame_headless({key});
+    key.type = R34ET::KeyUp;
+    ed.step_frame_headless({key});
+    std::vector<platform::Event> events;
+    for (auto ch : ascii) {
+      platform::Event t;
+      t.type = R34ET::Text;
+      t.codepoint = static_cast<unsigned char>(ch);
+      events.push_back(t);
+    }
+    ed.step_frame_headless(events);
+    key = {};
+    key.type = R34ET::KeyDown;
+    key.key = finish_key;
+    ed.step_frame_headless({key});
+    key.type = R34ET::KeyUp;
+    ed.step_frame_headless({key});
+    return true;
+  }
+  const git::Request *last(git::Operation op) const {
+    for (auto i = git_calls.rbegin(); i != git_calls.rend(); ++i)
+      if (i->operation == op) return &*i;
+    return nullptr;
+  }
+};
+}  // namespace
+
+void run_version_control_tests() {
+  test("Version Control: selected paths, reviewed commit and confirmed sync use the bound project", [] {
+    Panel p;
+    CHECK(p.ed.window_docked_for_test(WindowKind::VersionControl));
+    auto &s = p.state();
+    if (!p.click(" M  Assets/Scene A") || !p.click("Working diff")) return;
+    auto diff = p.last(git::Operation::Diff);
+    CHECK(diff && diff->path == "Assets/Scene A" && !diff->staged);
+    if (!p.click("Stage selected") || !p.click("Cancel confirmation")) return;
+    CHECK(!p.last(git::Operation::Stage));
+    if (!p.click("Stage selected") || !p.click("Confirm operation")) return;
+    auto stage = p.last(git::Operation::Stage);
+    CHECK(stage && stage->paths == std::vector<std::string>{"Assets/Scene A"});
+    CHECK(stage && stage->root == std::filesystem::u8path(s.root) && stage->snapshot == "reviewed-index");
+    if (!p.type("Commit message", "Save lighting", platform::KEY_TAB)) return;
+    Recti commit_button;
+    CHECK(p.ed.button_rect_for_test("Commit staged", commit_button));
+    CHECK(p.ed.ui_for_test().focus_rect_for_test().y == commit_button.y);
+    platform::Event enter;
+    enter.type = R34ET::KeyDown;
+    enter.key = platform::KEY_ENTER;
+    p.ed.step_frame_headless({enter});
+    enter.type = R34ET::KeyUp;
+    p.ed.step_frame_headless({enter});
+    p.settle();
+    if (!p.click("Confirm operation")) return;
+    auto commit = p.last(git::Operation::Commit);
+    CHECK(commit && commit->message == "Save lighting" && commit->confirmed);
+    if (!p.click("Branches and sync") || !p.click("Fetch") || !p.click("Confirm operation")) return;
+    CHECK(p.last(git::Operation::Fetch));
+    p.ed.mark_changed_for_test("unsaved edit");
+    if (!p.click("Pull fast-forward") || !p.click("Confirm operation")) return;
+    CHECK(!p.last(git::Operation::PullFastForward));
+    CHECK(p.ed.scene_dirty_for_test() && !s.notice.empty());
+    p.ed.clear_scene_dirty_for_test();
+    if (!p.click("Pull fast-forward") || !p.click("Confirm operation")) return;
+    auto pull = p.last(git::Operation::PullFastForward);
+    CHECK(pull && pull->confirmed && pull->editor_ready);
+  });
+
+  test("Version Control: preview a deleted incoming side before choosing a whole conflict version", [] {
+    Panel p;
+    const auto *before = &p.ed.scene();
+    if (!p.click("UD  Assets/conflict.scene") || !p.click("Compare conflict")) return;
+    CHECK(&p.ed.scene() == before);
+    const auto &details = p.state().details;
+    CHECK(std::any_of(details.begin(), details.end(), [](const auto &line) {
+      return line.find("Base") != line.npos && line.find("5368709137") != line.npos &&
+             line.find(std::string(40, 'a')) != line.npos && line.find("100644") != line.npos;
+    }));
+    CHECK(std::any_of(details.begin(), details.end(), [](const auto &line) {
+      return line.find("Incoming") != line.npos && line.find("absent") != line.npos;
+    }));
+    if (!p.type("Optional unused path for the opposite version", "Assets/alternate.scene") ||
+        !p.click("Use incoming")) return;
+    CHECK(!p.last(git::Operation::Resolve));
+    if (!p.click("Confirm operation")) return;
+    auto resolve = p.last(git::Operation::Resolve);
+    CHECK(resolve && resolve->side == git::Side::Incoming && resolve->path == "Assets/conflict.scene" &&
+          resolve->preserve_as == "Assets/alternate.scene" && resolve->confirmed);
+    CHECK(&p.ed.scene() == before);
+  });
+
+  test("Version Control: File clone, PR details and draft submission require the reviewed GitHub request", [] {
+    Panel p;
+    if (!p.click("menubar:File") || !p.click("menu:Clone from GitHub...") || !p.click("Check GitHub account")) return;
+    const auto destination = std::filesystem::absolute(std::filesystem::u8path(test_dir()) / "clone-project").generic_u8string();
+    if (!p.type("New or empty destination folder", destination) || !p.click("Review clone")) return;
+    CHECK(p.github_calls.size() == 1 && p.github_calls.front().op == gh::Op::Account);
+    if (!p.click("Confirm GitHub action")) return;
+    CHECK(p.github_calls.back().op == gh::Op::Clone && p.github_calls.back().confirmed &&
+          p.github_calls.back().project == std::filesystem::u8path(destination) && p.github_calls.back().account == "artist");
+    std::string opened;
+    p.state().open_clone_for_test = [&](const std::string &folder) { opened = folder; };
+    if (!p.click("Open cloned project in new editor")) return;
+    CHECK(std::filesystem::u8path(opened) == std::filesystem::u8path(destination));
+    if (!p.click("Pull requests") || !p.click("Refresh pull requests") || !p.click("#12  Lighting")) return;
+    CHECK(p.github_calls.back().op == gh::Op::View && p.github_calls.back().number == 12);
+    if (!p.click("Draft PR") || !p.type("Pushed head branch", "topic") ||
+        !p.type("Pull request title", "Review lighting") || !p.click("Review draft pull request")) return;
+    CHECK(p.github_calls.back().op == gh::Op::View);
+    if (!p.click("Confirm GitHub action")) return;
+    const auto &draft = p.github_calls.back();
+    CHECK(draft.op == gh::Op::Draft && draft.repo_url == p.repo && draft.account == "artist");
+    CHECK(draft.confirmed && draft.base == "main" && draft.branch == "topic" && draft.title == "Review lighting");
+  });
+
+  test("Version Control: private creation, setting origin and push have separate confirmations", [] {
+    const std::string commit(40, 'a');
+    std::string origin;
+    bool safe_manifest = false;
+    Panel p;
+    auto &s = p.state();
+    s.git_execute = [&](const git::Request &q, const std::atomic<bool> *) {
+      p.git_calls.push_back(q);
+      if (q.operation == git::Operation::AttachRemote) origin = q.origin_url;
+      git::Result r;
+      r.ok = r.has_repository = true;
+      r.snapshot = "publish-index";
+      if (q.operation == git::Operation::Manifest) r.initial_publish_safe = safe_manifest;
+      r.head_oid = commit;
+      r.origin_url = origin;
+      r.branch = "topic";
+      return r;
+    };
+    s.github_execute = [&](const gh::Request &q, const std::atomic<bool> *) {
+      p.github_calls.push_back(q);
+      gh::Result r;
+      r.state = gh::State::Ok;
+      r.account = "artist";
+      r.commit = commit;
+      r.files = {"Assets/Lighting.scene"};
+      if (q.op == gh::Op::CreatePrivate) r.state = gh::State::PushRequired;
+      return r;
+    };
+    if (!p.click("Refresh status") || !p.click("GitHub") || !p.click("Check GitHub account") ||
+        !p.click("Publish") || !p.type("GitHub repository HTTPS URL", p.repo) ||
+        !p.click("Review files for private repository")) return;
+    CHECK(p.github_calls.back().op == gh::Op::PreparePublish && !p.last(git::Operation::Push));
+    CHECK(p.last(git::Operation::Manifest));
+    CHECK(s.notice.find("parentless") != std::string::npos);
+    Recti confirm;
+    CHECK(!p.ed.button_rect_for_test("Confirm GitHub action", confirm));
+    safe_manifest = true;
+    if (!p.click("Review files for private repository") || !p.click("Confirm GitHub action")) return;
+    const auto &create = p.github_calls.back();
+    CHECK(create.op == gh::Op::CreatePrivate && create.commit == commit && create.repo_url == p.repo && create.confirmed);
+    if (!p.click("Review setting origin")) return;
+    CHECK(!p.last(git::Operation::AttachRemote) && !p.last(git::Operation::Push));
+    if (!p.click("Confirm operation")) return;
+    const auto bind = p.last(git::Operation::AttachRemote);
+    CHECK(bind && bind->origin_url == p.repo && bind->expected_head == commit && bind->confirmed);
+    if (!p.click("Push branch")) return;
+    CHECK(!p.last(git::Operation::Push));
+    if (!p.click("Confirm operation")) return;
+    const auto push = p.last(git::Operation::Push);
+    CHECK(push && push->confirmed && push->snapshot == "publish-index");
+  });
+
+  test("Version Control: a scene cannot be saved while Git is staging project files", [] {
+    Panel p;
+    if (!p.click(" M  Assets/Scene A") || !p.click("Stage selected")) return;
+    std::promise<void> resume;
+    auto release = resume.get_future().share();
+    auto normal = p.state().git_execute;
+    p.state().git_execute = [normal, release](const git::Request &q, const std::atomic<bool> *cancel) {
+      if (q.operation == git::Operation::Stage) release.wait();
+      return normal(q, cancel);
+    };
+    Recti confirm;
+    const bool found = p.ed.button_rect_for_test("Confirm operation", confirm);
+    CHECK(found);
+    if (!found) return;
+    r34_click(p.ed, confirm.x + confirm.w/2, confirm.y + confirm.h/2);
+    CHECK(p.state().busy());
+    auto path = fs::join(p.state().root, "vc-stage-" + std::to_string(test_run_stamp()) + ".scene");
+    p.ed.command("save " + path);
+    CHECK(!fs::exists(path));
+    resume.set_value();
+    p.settle();
+    p.ed.command("save " + path);
+    CHECK(fs::exists(path));
+  });
+
+  test("Version Control: idle collaboration pauses for checkout and accepts jobs again after release", [] {
+    const auto root = std::filesystem::u8path(test_dir()) / ("vc-collaboration-" + std::to_string(test_run_stamp()));
+    collab::EditorCollaboration worker(root / "replica", root / "identity");
+    auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    bool paused = false;
+    while (!(paused = worker.pause_for_checkout()) && std::chrono::steady_clock::now() < deadline)
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    CHECK(paused);
+    if (!paused) return;
+    CHECK(!worker.enqueue({collab::Action::Open, {}, {}}));
+    worker.resume_after_checkout();
+    CHECK(worker.enqueue({collab::Action::Open, {}, {}}));
+  });
+
+  test("Version Control: a changed scene on disk reloads only after confirmation", [] {
+    Panel p;
+    const auto path = fs::join(p.state().root, "vc-reload.scene");
+    auto original = p.ed.scene().name;
+    auto incoming = p.ed.scene().clone();
+    incoming->name = "Updated on disk";
+    CHECK(save_scene(p.ed.scene(), path));
+    p.ed.scene().path = path;
+    p.ed.clear_scene_dirty_for_test();
+    auto regular = p.state().git_execute;
+    p.state().git_execute = [&](const git::Request &q, const std::atomic<bool> *cancel) {
+      if (q.operation == git::Operation::PullFastForward) save_scene(*incoming, path);
+      return regular(q, cancel);
+    };
+    if (!p.click("Branches and sync") || !p.click("Pull fast-forward") || !p.click("Confirm operation")) return;
+    CHECK(p.ed.scene().name == original && p.state().review_path == path);
+    if (!p.click("Reload Scene from Disk")) return;
+    CHECK(p.ed.scene().name == "Updated on disk");
+    CHECK(p.state().review_path.empty());
+  });
+
+  test("Version Control: a completed old-project result cannot change the current panel", [] {
+    Panel p;
+    // Step the normal editor tick with the panel hidden and a result from another project.
+    p.ed.command("layout L(0:0)");
+    auto &old = p.state();
+    bool applied = false;
+    old.start("Read old history", false, [&](const std::atomic<bool> *) {
+      return [&](VersionControlState &) { applied = true; };
+    });
+    CHECK(old.busy());
+    if (!old.busy()) return;
+    old.job.wait();
+    old.project = fs::join(test_dir(), "previous-project");
+    p.ed.step_frame_headless();
+    CHECK(!applied && !p.state().busy());
+    CHECK(p.state().project != fs::join(test_dir(), "previous-project"));
+  });
+}

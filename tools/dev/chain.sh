@@ -175,7 +175,7 @@ echo "--- audits"
 for audit in test_coverage_map.py hci_consistency_audit.py hci_klm.py unity_meta.py make_books.py \
     test_sweep_commands.py sweep_commands.py test_perf_suite.py bench_world.py; do
   case "$audit" in
-    test_coverage_map.py) args=(--check --widgets) ;;
+    test_coverage_map.py) args=(--check --widget-baseline) ;;
     make_books.py) args=(--check-cited) ;;
     bench_world.py) args=(--self-test) ;;
     test_*) args=() ;;

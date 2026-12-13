@@ -75,9 +75,10 @@ bool best_split(const std::vector<Prim> &prims, int lo, int hi, Vec3 cmin, Vec3 
     }
     /* A long node split across its length is favoured, as the paper's regularisation does. */
     const float kr = max_ext / len;
+    Bucket l;
     for (int s = 1; s < kBuckets; s++) {
-      Bucket l, r;
-      for (int k = 0; k < s; k++) l.add(b[k]);
+      l.add(b[s - 1]);
+      Bucket r;
       for (int k = s; k < kBuckets; k++) r.add(b[k]);
       if (!l.any || !r.any) continue;
       const float c = kr * (l.cost() + r.cost());

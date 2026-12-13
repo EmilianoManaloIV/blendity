@@ -60,6 +60,20 @@ files come in through the installed Blender (\code{blender path} names it); the 
 brings a scene over. \textbf{Unreal:} the bridge sends a level through its FBX exporter with each actor's place and
 Blueprint class.
 
+\section{Shared projects}
+File $>$ Collaboration opens or creates a local copy of a shared project. Invite peers on the local network or
+through an authenticated offer and answer. Each peer keeps a revision history and can edit offline. Connected
+participants can work in the same scene or choose a different published scene. Use Shared Notes and Labels
+for project notes, scene notes, attachments, object labels, and pins. The host can resolve conflicting offline
+changes in Resolve Conflicts. See \code{docs/guides/collaboration.md}.
+
+\section{Version control}
+\menu{Window > Version Control} shows the Git state of the open project. Save scene edits before switching
+branches or pulling changes, and review the files in a commit before sharing them. \menu{File > Clone from
+GitHub} starts a separate project copy. In a scene file conflict, choose the version to keep and save the
+other as a separate copy if you still need it. Git history and the live collaboration revision history are
+separate. The workflow and prerequisites are described in \code{docs/guides/version-control.md}.
+
 \section{Live Link}
 Live Link sends the scene to Blender, Unity, Godot or Unreal \emph{as you work}: objects, transforms, meshes (a drag in
 Edit Mode streams while it happens), materials, textures by their pixels, lights, cameras, a rig's poses and skins,

@@ -1125,15 +1125,15 @@ void Editor::focus_menu_bar() {
   ui_.focus_request(ui_.id("File"), 0);
 }
 
-/* Alt pressed and let go with no mouse button and no other key between (Alt+drag is the Scene view's orbit, Alt+key a
- * shortcut) focuses the menu bar. Called once a frame. */
+/* Alt pressed and let go alone focuses the menu bar. A key already held when Alt goes down counts as other input,
+ * as do keys and mouse gestures during the Alt press. Called once a frame. */
 void Editor::alt_alone_poll() {
   const auto &in = ui_.in;
   const bool down = in.key_down[platform::KEY_ALT];
   const bool fresh = in.key_pressed[platform::KEY_ALT] && !alt_was_down_;  // (auto-repeat is not a new press)
   bool other = in.down[0] || in.down[1] || in.down[2] || in.pressed[0] || in.pressed[1] || in.pressed[2] || in.released[0] || in.released[1] || in.released[2];
-  for (int key = 1; key < platform::KEY_COUNT; key++)
-    if (key != platform::KEY_ALT && in.key_pressed[key]) other = true;
+  for (int key = 1; !other && key < platform::KEY_COUNT; key++)
+    if (key != platform::KEY_ALT && (in.key_pressed[key] || in.key_down[key])) other = true;
   if (in.wheel_x != 0 || in.wheel_y != 0 || in.ctrl() || in.shift()) other = true;  // (Alt+wheel, Ctrl+Alt, Shift+Alt: not Alt alone)
   if (fresh) alt_clean_ = true;
   if (other) alt_clean_ = false;

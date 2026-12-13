@@ -20,7 +20,7 @@ find "$APP/Contents/Resources/bridges" -name __pycache__ -prune -exec rm -rf {} 
 mkdir -p "$APP/Contents/Resources/bridges/unreal/BlendityLiveLink/Resources"
 cp tests/fixtures/livelink_stream.bin "$APP/Contents/Resources/bridges/unreal/BlendityLiveLink/Resources/"
 rm -rf "$APP/Contents/Resources/licenses"
-cp -R licenses "$APP/Contents/Resources/licenses"
+cp -R dist/macos/licenses "$APP/Contents/Resources/licenses"
 cp LICENSE "$APP/Contents/Resources/"
 plist="$APP/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" "$plist"

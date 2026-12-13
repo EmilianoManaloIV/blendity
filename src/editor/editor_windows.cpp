@@ -239,6 +239,7 @@ void Editor::move_to_main(WindowKind k, int source) {
 
 /* A window that is closing: its tabs back into the main dock, its OS window gone. */
 void Editor::close_window(EditorWindow &w) {
+  if (play_gizmo_window_ == w.id) end_play_gizmo();
   std::vector<WindowKind> tabs;
   collect_tabs(w.dock.get(), tabs);
   if (gpu_view_ && w.card_win >= 0) gpu_view_->detach_window(w.card_win);  // (its swapchain before its window: task 0193)
@@ -462,10 +463,10 @@ void Editor::draw_secondary_windows(double now) {
   follow_tablet_posture();
 }
 
-void Editor::draw_secondary_window(EditorWindow &w, double now) {
+void Editor::begin_secondary_frame(EditorWindow &w, double now) {
   std::vector<Event> events;
   events.swap(w.pending);  // (gathered by the run loop: polling here could paint the main window inside this frame)
-  const bool had_events = !events.empty();
+  w.changed = !events.empty();
   scene_hovered_ = false;  // (the Scene view sets it again where it draws)
   for (size_t i = 0; i < events.size();) {
     const EventType t = events[i].type;
@@ -485,9 +486,45 @@ void Editor::draw_secondary_window(EditorWindow &w, double now) {
     if (fw > 0 && fh > 0 && (fw != fb_.width || fh != fb_.height)) fb_.resize(fw, fh);
   }
   ui_.begin_frame(&fb_, now);
-  begin_card_frame();  // (task 0193)
   scene_drawn_ = false;  // (task 0232: this window's Scene view sets it where it draws)
   if (cam_.update(now)) ui_.redraw = true;  // (this window's camera glides on its own)
+  w.frame_begun = true;
+}
+
+void Editor::prepare_play_gizmo(double now) {
+  if (play_gizmo_window_ < 0) return;
+  if (play_gizmo_window_ == 0) return apply_play_gizmo();  // main dock layout is already current
+  EditorWindow *w = editor_window(play_gizmo_window_);
+  if (!w || w->close) return end_play_gizmo();
+  swap_window_state(*w);
+  begin_secondary_frame(*w, now);
+  if (w->close) end_play_gizmo();
+  else if (play_gizmo_window_ == active_window_) {
+    dock_layout(dock_.get(), {0, 0, fb_.width, fb_.height});
+    apply_play_gizmo();
+  }
+  swap_window_state(*w);
+}
+
+void Editor::end_play_gizmo() {
+  if (play_gizmo_window_ < 0) return;
+  if (play_gizmo_window_ == active_window_) {
+    if (drag_ == Drag::Gizmo) drag_ = Drag::None;
+  }
+  else {
+    // While a secondary window draws, its saved view holds the main window's drag.
+    EditorWindow *owner = editor_window(play_gizmo_window_ ? play_gizmo_window_ : active_window_);
+    if (owner && owner->view && owner->view->drag == (int)Drag::Gizmo) owner->view->drag = (int)Drag::None;
+  }
+  if (interaction_window_ == play_gizmo_window_) interaction_window_ = -1;
+  play_gizmo_window_ = gizmo_axis_ = -1;
+  play_gizmo_release_.valid = false;
+}
+
+void Editor::draw_secondary_window(EditorWindow &w, double now) {
+  if (!w.frame_begun) begin_secondary_frame(w, now);
+  w.frame_begun = false;
+  begin_card_frame();  // (task 0193)
   const Recti area{0, 0, fb_.width, fb_.height};
   ui_.canvas.fill_rect(area, ui_.theme.border);
   if (w.fullscreen && ui_.in.key_pressed[KEY_ESCAPE]) {
@@ -511,7 +548,6 @@ void Editor::draw_secondary_window(EditorWindow &w, double now) {
   draw_command_palette();
   take_favorite_request();
   ui_.end_frame();
-  w.changed = had_events;
   if (!dock_->split && dock_->tabs.empty()) w.close = true;
   if (!window_) return;
   set_cursor(window_, ui_.cursor);

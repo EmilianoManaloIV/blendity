@@ -10,6 +10,8 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <memory>
+#include <new>
 
 namespace bl {
 
@@ -944,15 +946,24 @@ struct Plane {
 void downsample13(const Plane &src, Plane &dst) {
   dst.resize((src.w + 1) / 2, (src.h + 1) / 2);
   JobSystem::global().parallel_for(dst.h, 8, [&](int64_t y0, int64_t y1) {
-    for (int64_t y = y0; y < y1; y++)
+    for (int64_t y = y0; y < y1; y++) {
+      const float cy = (y + 0.5f) * 2.0f;
+      auto sample = [&](int source_x, float dy) { return src.bilinear((float)source_x, cy + dy); };
+      // Each next centre is two source pixels to the right: eight of its thirteen taps are already read.
+      Vec3 a = sample(-1, -2), b = sample(1, -2), d = sample(0, -1);
+      Vec3 f = sample(-1, 0), g = sample(1, 0), i = sample(0, 1);
+      Vec3 k = sample(-1, 2), l = sample(1, 2);
       for (int x = 0; x < dst.w; x++) {
-        const float cx = (x + 0.5f) * 2.0f, cy = (y + 0.5f) * 2.0f;
-        auto s = [&](float dx, float dy) { return src.bilinear(cx + dx, cy + dy); };
-        const Vec3 a = s(-2, -2), b = s(0, -2), c = s(2, -2), d = s(-1, -1), e = s(1, -1), f = s(-2, 0), g = s(0, 0), h = s(2, 0),
-                   i = s(-1, 1), j = s(1, 1), k = s(-2, 2), l = s(0, 2), m = s(2, 2);
+        const int right = x * 2 + 3;
+        const Vec3 c = sample(right, -2), e = sample(right - 1, -1), h = sample(right, 0),
+                   j = sample(right - 1, 1), m = sample(right, 2);
         dst.px[(size_t)y * dst.w + x] = (d + e + i + j) * 0.125f + (a + b + f + g) * 0.03125f + (b + c + g + h) * 0.03125f +
                                         (f + g + k + l) * 0.03125f + (g + h + l + m) * 0.03125f;
+        a = b, b = c, d = e;
+        f = g, g = h, i = j;
+        k = l, l = m;
       }
+    }
   });
 }
 
@@ -964,6 +975,39 @@ Vec3 tent_up(const Plane &src, int x, int y, float scale_x, float scale_y) {
   return (src.bilinear(fx - 0.5f, fy - 0.5f) + src.bilinear(fx + 0.5f, fy - 0.5f) + src.bilinear(fx - 0.5f, fy + 0.5f) +
           src.bilinear(fx + 0.5f, fy + 0.5f)) *
          0.25f;
+}
+
+struct BilinearAxis {
+  int first, second;
+  float first_weight, second_weight;
+};
+struct TentAxis {
+  BilinearAxis minus, plus;
+};
+
+void prepare_tent_axis(TentAxis &out, int index, float scale, int extent) {
+  const float centre = (index + 0.5f) * scale;
+  // Match tent_up's half-texel offset, then Plane::bilinear's separate subtraction before floor.
+  auto tap = [extent](BilinearAxis &axis, float pixel) {
+    pixel -= 0.5f;
+    const int base = (int)std::floor(pixel);
+    const float t = pixel - base;
+    axis.first = std::clamp(base, 0, extent - 1);
+    axis.second = std::clamp(base + 1, 0, extent - 1);
+    axis.first_weight = 1 - t;
+    axis.second_weight = t;
+  };
+  tap(out.minus, centre - 0.5f);
+  tap(out.plus, centre + 0.5f);
+}
+
+Vec3 tent_up(const Plane &src, const TentAxis &x, const TentAxis &y) {
+  auto bilinear = [&](const BilinearAxis &u, const BilinearAxis &v) {
+    const Vec3 *r0 = src.px.data() + (size_t)v.first * src.w, *r1 = src.px.data() + (size_t)v.second * src.w;
+    return (r0[u.first] * u.first_weight + r0[u.second] * u.second_weight) * v.first_weight +
+           (r1[u.first] * u.first_weight + r1[u.second] * u.second_weight) * v.second_weight;
+  };
+  return (bilinear(x.minus, y.minus) + bilinear(x.plus, y.minus) + bilinear(x.minus, y.plus) + bilinear(x.plus, y.plus)) * 0.25f;
 }
 
 }  // namespace
@@ -1072,17 +1116,36 @@ void apply_bloom(RenderTarget &rt, const BloomParams &p) {
   mips.resize(levels);
   for (size_t lv = 1; lv < levels; lv++) downsample13(mips[lv - 1], mips[lv]);
   /* 3. Back up the pyramid: each level mixes in the (tent-filtered) level below by Scatter. */
+  // Both axes share one bounded allocation. Workers only read the current level's prepared taps.
+  constexpr int max_axes = (64 * 1024 - 1) / sizeof(TentAxis);
+  const int axis_count = std::min(bw + bh, max_axes);
+  std::unique_ptr<TentAxis[]> coordinates(new (std::nothrow) TentAxis[axis_count]);
   for (int lv = (int)mips.size() - 2; lv >= 0; lv--) {
     const Plane &low = mips[(size_t)lv + 1];
     Plane &high = mips[(size_t)lv];
     const float sx = (float)low.w / high.w, sy = (float)low.h / high.h;
     up.resize((size_t)high.w * high.h);
+    const TentAxis *table = nullptr;
+    if (coordinates && high.w + high.h <= axis_count) {
+      for (int x = 0; x < high.w; x++) prepare_tent_axis(coordinates[x], x, sx, low.w);
+      for (int y = 0; y < high.h; y++) prepare_tent_axis(coordinates[high.w + y], y, sy, low.h);
+      table = coordinates.get();
+    }
     JobSystem::global().parallel_for(high.h, 8, [&](int64_t y0, int64_t y1) {
-      for (int64_t y = y0; y < y1; y++)
-        for (int x = 0; x < high.w; x++) {
-          const size_t i = (size_t)y * high.w + x;
-          up[i] = high.px[i] + (tent_up(low, x, (int)y, sx, sy) - high.px[i]) * scatter;
+      for (int64_t y = y0; y < y1; y++) {
+        if (table) {
+          const TentAxis &row = table[high.w + y];
+          for (int x = 0; x < high.w; x++) {
+            const size_t i = (size_t)y * high.w + x;
+            up[i] = high.px[i] + (tent_up(low, table[x], row) - high.px[i]) * scatter;
+          }
+        } else {
+          for (int x = 0; x < high.w; x++) {
+            const size_t i = (size_t)y * high.w + x;
+            up[i] = high.px[i] + (tent_up(low, x, (int)y, sx, sy) - high.px[i]) * scatter;
+          }
         }
+      }
     });
     high.px.swap(up);
   }

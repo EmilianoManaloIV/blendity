@@ -86,6 +86,13 @@ jobs:
       - name: Prepare the MSVC 14.51 x64 toolset
         shell: pwsh
         run: ./tools/dev/hosted_msvc.ps1 -Mode Prepare
+      - name: Stage the pinned collaboration SDK
+        shell: pwsh
+        run: |
+          $sdk = Join-Path $env:RUNNER_TEMP "blendity-rtc"
+          py -3 packaging/fetch_collab_sdk.py $sdk
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "BLENDITY_RTC_ROOT=$sdk" >> $env:GITHUB_ENV
       - name: Build (MSVC, no CMake needed)
         shell: cmd
         # Task 0169 (ADR 0054): NVIDIA's OptiX host headers fetched at a pinned tag; the kernel's PTX is committed.
@@ -99,6 +106,7 @@ jobs:
           overwrite: true  # (a re-run of failed jobs uploads the name again)
           path: |
             dist/windows/*.exe
+            dist/windows/datachannel.dll
             dist/windows/licenses
       - name: Headless screenshot
         run: dist\windows\Blendity.exe --headless-screenshot screenshot-windows.png
@@ -126,6 +134,10 @@ jobs:
           status=${PIPESTATUS[0]}
           grep -E '^\[FAIL\]|^  FAIL |runtime error|ERROR: AddressSanitizer' tests.log | head -50 | sed 's/^ */::error::/'
           echo "::notice::windows: $(grep -cE '^\[( ok |FAIL)\]' tests.log) tests"
+          if [ "$status" = 0 ] && ! grep -qF '[ ok ] Collaboration sends approved ordered binary messages both ways' tests.log; then
+            echo "::error::The collaboration transport test did not run"
+            status=1
+          fi
           exit $status
 
   windows-stress:
@@ -195,6 +207,10 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install compiler, X11 headers and ccache
         run: bash tools/ci/install_ubuntu_packages.sh g++ libx11-dev libxi-dev fonts-dejavu-core ccache
+      - name: Build the pinned collaboration SDK
+        run: |
+          bash packaging/build_collab_sdk.sh "$RUNNER_TEMP/blendity-rtc"
+          echo "BLENDITY_RTC_ROOT=$RUNNER_TEMP/blendity-rtc" >> "$GITHUB_ENV"
       # The compiler cache (round 492, ADR 0133): a pull request keeps one (its first run's; later runs read it and
       # save nothing new), main one per state of the sources - few and small, so the caches of release.yml and
       # moonray.yml are not pushed out of the repository's room. The same three steps in macos-build, sanitizers-build.
@@ -222,6 +238,7 @@ jobs:
             dist/linux/Blendity
             dist/linux/blendity_stress
             dist/linux/blendity_tests
+            dist/linux/lib/libdatachannel.so*
             dist/linux/licenses
       - name: Headless screenshot
         run: ./dist/linux/Blendity --headless-screenshot screenshot-linux.png
@@ -252,7 +269,13 @@ jobs:
           status=${PIPESTATUS[0]}
           grep -E '^\[FAIL\]|^  FAIL |runtime error|ERROR: AddressSanitizer' tests.log | head -50 | sed 's/^ */::error::/'
           echo "::notice::linux: $(grep -cE '^\[( ok |FAIL)\]' tests.log) tests"
+          if [ "$status" = 0 ] && ! grep -qF '[ ok ] Collaboration sends approved ordered binary messages both ways' tests.log; then
+            echo "::error::The collaboration transport test did not run"
+            status=1
+          fi
           exit $status
+      - name: Public collaboration through a local HTTPS rendezvous
+        run: python3 -B tests/test_collab_rendezvous.py --editor dist/linux/blendity_tests
       - name: The shard table holds every group the built runner lists (round 492)
         run: python3 tools/dev/test_shards.py --check --binary dist/linux/blendity_tests
       - name: The books' reference list agrees with itself (task 0386; no TeX needed, no drift check - ADR 0104)
@@ -338,6 +361,10 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install ccache
         run: brew install ccache
+      - name: Build the pinned collaboration SDK
+        run: |
+          bash packaging/build_collab_sdk.sh "$RUNNER_TEMP/blendity-rtc"
+          echo "BLENDITY_RTC_ROOT=$RUNNER_TEMP/blendity-rtc" >> "$GITHUB_ENV"
       - uses: actions/cache@v4
         with:
           path: .ccache
@@ -364,6 +391,7 @@ jobs:
             dist/macos/Blendity
             dist/macos/blendity_stress
             dist/macos/blendity_tests
+            dist/macos/lib/libdatachannel*.dylib
             dist/macos/licenses
       - name: Headless screenshot
         run: ./dist/macos/Blendity --headless-screenshot screenshot-macos.png
@@ -392,6 +420,10 @@ jobs:
           status=${PIPESTATUS[0]}
           grep -E '^\[FAIL\]|^  FAIL |runtime error|ERROR: AddressSanitizer' tests.log | head -50 | sed 's/^ */::error::/'
           echo "::notice::macos: $(grep -cE '^\[( ok |FAIL)\]' tests.log) tests"
+          if [ "$status" = 0 ] && ! grep -qF '[ ok ] Collaboration sends approved ordered binary messages both ways' tests.log; then
+            echo "::error::The collaboration transport test did not run"
+            status=1
+          fi
           exit $status
 
   macos-stress:
@@ -472,6 +504,7 @@ jobs:
           restore-keys: ccache-sanitizers-main-
       - name: Build the tests with sanitizers
         env:
+          BLENDITY_NO_LIBS: "1"
           EXTRA_FLAGS: -O1 -fsanitize=address,undefined,float-cast-overflow -fno-omit-frame-pointer
           CXX: ccache g++
           CC: ccache gcc

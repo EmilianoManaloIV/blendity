@@ -3,6 +3,8 @@
 #include "../scene/unity_scene.h"
 #include "../scene/budget.h"
 #include "editor.h"
+#include "editor_collaboration.h"
+#include "../core/collab_project.h"
 #include "../scene/blockout_piece_stack.h"  // (round 514)
 #include "../scene/pointcloud_object.h"     // (round 530: Create > Point Cloud)
 #include "../core/profiling.h"
@@ -82,6 +84,8 @@ Editor::Editor() = default;
 static Editor *g_eval_hook_owner = nullptr;  // (round 413: the editor GameObject::slow_eval_hook reaches)
 
 Editor::~Editor() {
+  version_control_.reset();
+  collaboration_.reset();
   livelink_remove_discovery();  // (task 0274: the bridges stop finding a Blendity that is gone)
   eval_jobs_.clear();      // (round 413: the workers joined before the scene goes, and before the hook they may read)
   blockout_jobs_.clear();  // (round 477: the Blockout builds the same)
@@ -148,7 +152,9 @@ std::string Editor::scene_in_args(int argc, char **argv) {
 void Editor::resolve_project_paths(const std::string &near) {
   std::vector<std::string> starts = {fs::executable_dir(), fs::current_dir()};
   if (!near.empty()) starts.insert(starts.begin(), fs::parent(near));  // (a .scene opened from Explorer: its project)
-  if (const char *env = std::getenv("BLENDITY_PROJECT")) project_root_ = env;  // tests: a scratch project
+  if (project_root_.empty()) {
+    if (const char *env = std::getenv("BLENDITY_PROJECT")) project_root_ = env;  // tests: a scratch project
+  }
   if (project_root_.empty()) project_root_ = find_project_root(starts);
   if (project_root_.empty()) project_root_ = fs::join(fs::home_dir(), "BlendityProject");
   project_root_ = fs::normalize(project_root_);
@@ -184,6 +190,15 @@ bool Editor::init(int argc, char **argv) {
   cam_preview_pt_.set_background_gpu_open(true);
   final_pt_.set_background_gpu_open(true);
   std::string scene_arg = scene_in_args(argc, argv), layout_arg;  // (a double-clicked .scene: task 0076)
+  for (int i = 1; i < argc; ++i) {
+    if (std::string(argv[i]) != "--project") continue;
+    if (++i >= argc || !fs::is_dir(argv[i])) {
+      Log::error("--project requires an existing project directory");
+      return false;
+    }
+    project_root_ = argv[i];
+    break;
+  }
   resolve_project_paths(scene_arg);
   load_prefs();
   brushes_load();  // (round 540: each brush's size, strength and colour, beside the preferences)
@@ -393,10 +408,12 @@ int Editor::run() {
     else if (ui_.next_wakeup > 0) timeout = std::max(1, (int)((ui_.next_wakeup - now) * 1000.0) + 1);
     if (ui_.redraw || first) timeout = 0;
     if (!windows_.empty()) timeout = std::min(timeout, 50);  // (X11 and Cocoa wake for the main window's events only)
+    if (collaboration_) timeout = std::min(timeout, 40);
     poll_events(window_, events, timeout);
     gather_window_events();
     now = now_seconds();
     bool need = first || !events.empty() || ui_.redraw || continuous || (ui_.next_wakeup > 0 && now >= ui_.next_wakeup);
+    if (collaboration_ && collaboration_->changed()) need = true;
     for (auto &w : windows_) need = need || !w->pending.empty() || w->ui.redraw || (w->ui.next_wakeup > 0 && now >= w->ui.next_wakeup);
     /* Pick up log lines written from other threads/systems. */
     std::vector<LogEntry> tmp;
@@ -405,13 +422,17 @@ int Editor::run() {
     /* The cap holds for input too: mouse moves arriving sooner are gathered
      * into the next frame instead of each drawing one. The pacer (task 0084) keeps the waits from
      * oversleeping the frame's turn by a timer tick. */
-    if (!first && max_fps_ > 0 && !vr_running())  // (VR View: xrWaitFrame paces the frames, at the headset's rate)
+    if (!first && max_fps_ > 0 && !vr_running()) {  // (VR View: xrWaitFrame paces the frames, at the headset's rate)
       pacer_.wait_until(now + frame_wait_seconds(now, last_frame), now_seconds, [&](double s) {
         more.clear();
         poll_events_for(window_, more, s);
         events.insert(events.end(), more.begin(), more.end());
         if (s <= 0.0) std::this_thread::yield();
       });
+      // The main poll can dispatch native events to the detached Scene during the wait.
+      EditorWindow *owner = play_gizmo_window_ > 0 ? editor_window(play_gizmo_window_) : nullptr;
+      if (owner && owner->os && !owner->close) poll_events(owner->os, owner->pending, 0);
+    }
     now = now_seconds();
     first = false;
     last_frame = now;
@@ -422,10 +443,26 @@ int Editor::run() {
 }
 
 void Editor::request_close() {
+  if ((version_control_mutating() || scene_dirty_) && version_control_save_blocked()) return;
   save_job_wait();  // (round 413: a save in flight is whole before the close's own)
   if (board_dirty_) board_save();  // (task 0299: a change in the last second is kept)
   if (paper_dirty_) paper_save();  // (round 324)
   if (playing_) exit_play();  // (task 0254: first, so the auto-save runs on the scene Play restores - the edits made before Play - not on Play's discarded state)
+  if (collab_follow_ && collab_bound_scene_ == scene_.get()) {
+    if (!collaboration_view_only() && (scene_dirty_ || collab_dirty_ || collab_capture_serial_ || pending_change_)) {
+      const std::string dir = fs::join(project_root_, ".blendity-collaboration/recovery");
+      const std::string path = fs::join(dir, collab::new_collaboration_id() + ".scene");
+      fold_edit_shape();
+      fs::make_dirs(dir);
+      if (!save_scene(*scene_, path)) {
+        Log::error("Could not keep the shared scene draft. Use Save As before closing.");
+        return;
+      }
+      Log::info("Saved shared scene recovery copy to %s", path.c_str());
+    }
+    running_ = false;
+    return;
+  }
   if (scene_dirty_) {
     std::string path = scene_->path.empty() ? fs::join(assets_dir_, "Scenes/" + scene_->name + ".scene") : scene_->path;
     /* Unity asks; we auto-save to avoid data loss (and keep a backup). */
@@ -450,6 +487,7 @@ void Editor::process_events(std::vector<Event> &events) {
   in.pmy = in.my;
   for (int b = 0; b < 3; b++) in.pressed[b] = in.released[b] = in.double_clicked[b] = false;
   in.cancelled = false;
+  if (play_gizmo_window_ == active_window_) play_gizmo_release_.valid = false;
   in.wheel_x = in.wheel_y = 0;
   in.touch_zoom = 1.0f;
   in.touch_pan_x = in.touch_pan_y = in.touch_rotate = 0.0f;
@@ -500,6 +538,7 @@ void Editor::process_events(std::vector<Event> &events) {
         break;
       }
       case EventType::MouseUp:
+        if (play_gizmo_window_ == active_window_) capture_play_gizmo_release(e);
         in.mx = e.x; in.my = e.y; in.mods = e.mods;
         if (sticky_add_ == 2 && e.button == 0) sticky_add_ = 3;  // (its release: Shift for this frame's click, then off)
         in.touch = e.pointer == Pointer::Touch, in.barrel = e.barrel;
@@ -536,6 +575,7 @@ void Editor::process_events(std::vector<Event> &events) {
         in.drop_y = e.y;
         break;
       case EventType::FocusLost:
+        if (play_gizmo_window_ == active_window_ && !play_gizmo_release_.valid) end_play_gizmo();
         std::fill(std::begin(in.key_down), std::end(in.key_down), false);
         for (bool &d : in.down) d = false;
         in.mods = 0;
@@ -586,6 +626,13 @@ void Editor::frame(std::vector<Event> &events) {
   if (save_prefs_pending_) save_prefs();  // (asked for while another window drew: its state was in place then)
 }
 
+void Editor::solve_frame_pose(float play_dt) {
+  if (solve_constraints(*scene_)) ui_.redraw = true, edit_epoch::bump_moved();
+  if (play_dt <= 0.0f) return;
+  if (assist_on(Assist::Physics)) spring::step(*scene_, play_dt);  // hair and clothes follow the solved pose
+  else spring::tick(*scene_, play_dt);  // the Jiggle modifier also reads the clock
+}
+
 void Editor::frame_body(std::vector<Event> &events) {
   /* The system asked for the window to be painted, or it changed: present all of it (what it showed may be gone). */
   for (const Event &e : events)
@@ -599,7 +646,9 @@ void Editor::frame_body(std::vector<Event> &events) {
   hash_frame_++;  // (round 435: the kept scene hash is checked once in so many frames)
   brush_banks_sync();  // (round 540: the backstop - a brush index changed by a path that did not sync; never mid-dab)
   pick_part_spot_watch();  // (round 571: a selection changed some other way ends a pair of clicks on a window's frame - here, not in the Scene view, so a hidden Scene tab does not keep the pair)
+  version_control_poll();
   process_events(events);
+  if (collaboration_) collaboration_tick();
   sync_skin_pose_off();  // (round 520: before anything evaluates this frame)
   upload_bytes_frame_ = 0;
   mesh_bytes_frame_ = 0, mesh_queue_ = 0, mesh_ms_frame_ = 0;  // (round 458: this frame's mesh uploads and what its views leave waiting)
@@ -653,9 +702,8 @@ void Editor::frame_body(std::vector<Event> &events) {
   /* Locomotion's legs on the moved characters (task 0127), then IK after scripts move the targets, before anything
    * draws (task 0048); unchanged inputs cost a hash per chain. */
   if (play_dt > 0.0f && assist_on(Assist::Locomotion)) locomotion::step(*scene_, play_dt, play_ground_);
-  if (solve_constraints(*scene_)) ui_.redraw = true, edit_epoch::bump_moved();  // (round 469: bones turned - a move, not a structure change)
-  if (play_dt > 0.0f && assist_on(Assist::Physics)) spring::step(*scene_, play_dt);  // (hair, ears, tails, cloth on the pose IK finished: task 0120)
-  else if (play_dt > 0.0f) spring::tick(*scene_, play_dt);  // (the simulated clock still runs: the Jiggle modifier reads it; task 0153)
+  const bool held_pose = playing_ && play_gizmo_window_ >= 0;
+  if (!held_pose) solve_frame_pose(play_dt);
   if (cam_.update(now)) ui_.redraw = true;
   update_camera_focus();
   /* Live preview: re-render the preview when anything it depends on changes
@@ -717,6 +765,7 @@ void Editor::frame_body(std::vector<Event> &events) {
   drop_slots_.clear();  // drop targets register again as the windows draw
   scene_drawn_ = false;  // set by the Scene view when it draws: drops onto it need this frame's picture
   any_scene_drawn_ = false;  // (round 479: the same, for every window's Scene view together)
+  overlap_panel_drawn_ = false;
   drop_textures_.clear();
   drop_rows_.clear();
   drop_folders_.clear();
@@ -730,6 +779,10 @@ void Editor::frame_body(std::vector<Event> &events) {
   draw_toolbar(toolbar);
   dock_area = draw_layout_guide(dock_area);  // (task 0190: the layout's first-run guide, until dismissed)
   dock_layout(dock_.get(), dock_area);
+  if (held_pose && playing_) {
+    prepare_play_gizmo(now);
+    solve_frame_pose(play_dt);
+  }
   if (toasts_on_dock_) toasts_update(dock_area);  // (task 0271: drawn over the dock last frame - its clicks are taken here, before the windows)
   dock_draw(dock_.get());
   toasts_on_dock_ = !scene_drawn_;
@@ -810,6 +863,8 @@ void Editor::frame_body(std::vector<Event> &events) {
   ui_ms_ = (float)frame_timer.ms();
   if (window_) present_changed();
   draw_secondary_windows(now);  // (task 0187: after the main window, with its own input each)
+  if (overlap_marker_cache_.key.target && overlap_marker_cache_.seen_frame != frames_) overlap_marker_cache_ = {};
+  overlap_poll();  // Harvest a running check even if its Scene tab or panel was hidden.
   if (!any_scene_drawn_ && scene_) {  // (round 479: a held handle and a Room tool's footprint stop when no window draws a Scene view any more - a tab switch; the keymap is off while they run. After the other windows: the Scene view may be in one of them)
     if (blockout_drag_.active) blockout_drag_cancel(scene_->find(blockout_drag_.piece));
     if (room_.stage > 0) room_.stage = 0, room_.typed.clear(), room_.points.clear();
@@ -900,6 +955,8 @@ Editor::PosingList Editor::posing_parts(const FrameProfile &p, const PoseCounts 
       {"render meshes posed by the skin", mc.ms_skinned},  // (round 518, ADR 0146)
       {"outlines", pc.ms_outline_shells}, {"mesh uploads", p.ms_mesh_uploads}, {"scene hashes", p.ms_hash},
       {"draw items", p.ms_collect}, {"instances", p.ms_gpu_instances}, {"overlays", p.ms_overlays}, {"rig overlay", p.ms_rig_overlay},
+      {"overlap marker compare", p.ms_overlap_marker_compare}, {"overlap marker copy", p.ms_overlap_marker_copy},
+      {"overlap marker draw", p.ms_overlap_marker_draw},
       {"puppet controls", p.ms_puppet}, {"lighting key", p.ms_lighting_key}, {"record", p.ms_record}, {"clip", pc.ms_clip_applies},
       {"anim apply", p.ms_anim_apply}, {"trails", p.ms_trails}, {"springs", pc.ms_springs}, {"undo step", p.ms_commit},
       {"scene view", p.ms_scene3d}, {"game view", p.ms_game}, {"gpu path", p.ms_gpu}, {"ui", p.ms_ui},
@@ -939,6 +996,7 @@ Editor::PosingList Editor::posing_counts(const FrameProfile &p, const PoseCounts
       {"clip serialisations", (double)p.clip_serialisations}, {"solver iterations", (double)pc.solver_iterations},
       {"scene writes by the solver", (double)pc.solver_writes},
       {"spring chains", (double)pc.spring_chains}, {"undo steps", (double)p.undo_steps}, {"view renders", (double)p.view_renders},
+      {"overlap marker hits", (double)p.overlap_marker_hits}, {"overlap marker fallbacks", (double)p.overlap_marker_fallbacks},
       {"render meshes moved in place", (double)mc.in_place}, {"moves in place refused", (double)mc.in_place_refused},
       {"corners split in place", (double)mc.in_place_split}, {"meshes settled", (double)mc.settled}, {"render meshes built whole", (double)mc.full_builds},
       {"tangents built whole", (double)mc.tangent_builds}, {"mesh copies", (double)mc.copies},
@@ -1083,6 +1141,8 @@ void Editor::draw_menubar(const Recti &r) {
     auto &u = ui_;
     if (u.menu_item("New Scene", key("file.new").c_str())) new_scene_asked();
     if (u.menu_item("Open Scene...", key("file.open").c_str())) open_scene_dialog_asked();
+    if (u.menu_item("Clone from GitHub...")) open_version_control_clone();
+    if (u.menu_item("Collaboration...")) dialog_ = Dialog::Collaboration;
     if (!recent_scenes_.empty())
       u.submenu("Open Recent", u.px(320), [this] {
         for (const std::string &p : std::vector<std::string>(recent_scenes_))
@@ -1926,7 +1986,8 @@ void Editor::dock_draw(DockNode *n) {
     return;
   }
   Recti r = n->rect;
-  int tbh = u.row_h() + u.px(4);
+  const Recti below_tabs = below_view_header(r);
+  int tbh = below_tabs.y - r.y;
   Recti bar{r.x, r.y, r.w, tbh};
   if (!draw_tab_strip(n, bar)) return;  // (a tab closed by the middle button: the leaf is drawn next frame)
   if (n->tabs.empty()) {  // (the frame no longer clears the framebuffer: paint the empty leaf's content)
@@ -1934,7 +1995,7 @@ void Editor::dock_draw(DockNode *n) {
     return;
   }
   n->active = std::max(0, std::min(n->active, (int)n->tabs.size() - 1));
-  const int sh = draw_member_strip(n, {r.x, r.y + tbh, r.w, r.h - tbh});  // (task 0235: a folded group's members)
+  const int sh = draw_member_strip(n, below_tabs);  // (task 0235: a folded group's members)
   Recti content{r.x, r.y + tbh + sh, r.w, r.h - tbh - sh};
   if (u.hovered(content) && (u.in.pressed[0] || u.in.pressed[1] || u.in.pressed[2])) focused_ = n->tabs[n->active];
   window_rects_[n->tabs[n->active]] = content;
@@ -1977,6 +2038,7 @@ void Editor::draw_window_kind(WindowKind k, const Recti &r) {
     case WindowKind::MyTools: draw_my_tools_window(r); break;  // (task 0231)
     case WindowKind::Draw: draw_draw_window(r); break;  // (task 0233)
     case WindowKind::Layers: draw_layers_window(r); break;  // (task 0234)
+    case WindowKind::VersionControl: draw_version_control(r); break;
     case WindowKind::History: draw_history_window(r); break;  // (task 0254)
     case WindowKind::Board: draw_board_window(r); break;  // (task 0299)
     case WindowKind::Avatar: draw_avatar_window(r); break;  // (round 356)
@@ -2337,6 +2399,8 @@ void Editor::commit_undo() {
     stable_ = scene_->clone();
   }
   pending_change_ = false;
+  if (collab_follow_) ++collab_edit_serial_;
+  if (collab_follow_ && collab_bound_scene_ == scene_.get()) collab_dirty_ = true;
   ProfileScope assets_scope{prof_.ms_commit_assets, {}};
   paint_flush_images();  // (task 0245: the Paint layers' PNGs before their textures' texts)
   const size_t clips_saved = save_dirty_clip_assets();
@@ -2433,6 +2497,7 @@ std::vector<Editor::MemoryAccount> Editor::memory_accounts() const {
           {"raster scratch", scratch_bytes()},
           {"view planes", planes},
           {"view pictures", pictures},
+          {"overlap marker cache", overlap_marker_cache_bytes()},
           {"shadow maps", shadows},
           {"procedural textures", procedural_texture_cache_bytes()},
           {"surface job planes", surface_job_planes_bytes()},
@@ -2460,6 +2525,7 @@ size_t Editor::undo_bytes() const {
 
 void Editor::undo() {
   if (playing_) return;
+  if (collaboration_undo()) return;
   if (sketch_xf_valid()) return sketch_xf_cancel();  // (re-check 389: Ctrl+Z mid-transform is Esc - the drawing as it was, no step undone)
   sketch_xf_drop();
   obj_last_end();  // (task 0266: the Adjust Last panel is the newest step's)
@@ -2581,6 +2647,10 @@ void Editor::new_scene() {
 }
 
 bool Editor::open_scene(const std::string &path) {
+  if (version_control_mutating()) {
+    refuse("Wait for Version Control before opening a scene.", {}, {});
+    return false;
+  }
   save_job_wait();  // (round 413: a save in flight is whole before the scene goes)
   if (!jobs_async()) {
     auto s = std::make_unique<Scene>();
@@ -2620,7 +2690,7 @@ void Editor::open_job_poll() {
   open_scene_landed(job->path, std::move(job->scene));
 }
 
-bool Editor::open_scene_landed(const std::string &path, std::unique_ptr<Scene> s) {
+bool Editor::open_scene_landed(const std::string &path, std::unique_ptr<Scene> s, bool shared) {
   save_job_wait();  // (round 413: a save started while the file loaded lands on the scene it was of)
   blockout_jobs_.clear();  // (round 477: a Blockout's build is its scene's)
   blockout_piece_stack_cache_clear();  // (round 514: the pieces' evaluated stacks are the scene's too)
@@ -2646,19 +2716,21 @@ bool Editor::open_scene_landed(const std::string &path, std::unique_ptr<Scene> s
   scene_ = std::move(s);
   autopose_.locks.clear(), autopose_.bone = 0, autopose_.body = body::Body();  // (another scene's ids)
   mesh_owner_shown_.clear();  // (round 469: the same - this scene is seen for the first time)
-  relink_material_assets(*scene_, false);  // slots naming a .mat use the asset file
-  poll_unity_gloss();  // (round 485: its Unity materials' gloss maps not measured yet go to the worker - at once in a headless run)
+  if (!shared) {
+    relink_material_assets(*scene_, false);  // slots naming a .mat use the asset file
+    poll_unity_gloss();  // (round 485: its Unity materials' gloss maps not measured yet go to the worker - at once in a headless run)
+  }
   load_lighting_data();  // <scene folder>/<scene name>/: its lightmaps, if baked
   stable_ = scene_->clone();
   undo_.clear();
   redo_.clear();
   clear_selection();
   scene_dirty_ = false;
-  note_recent_scene(path);
+  if (!shared) note_recent_scene(path);
   Log::info("Opened %s (%zu objects)", fs::filename(path).c_str(), scene_->object_count());
   /* Round 459 (review): a scene saved from a Unity scene before round 459 kept Lights Gamma on whatever its project says;
    * said once here, the saved value left as it is. */
-  if (const int linear = scene_->unity.file.empty() ? -1 : unity_lights_linear_intensity(scene_->unity.file); linear >= 0 && (linear == 0) != scene_->unity.lights_gamma)
+  if (const int linear = shared || scene_->unity.file.empty() ? -1 : unity_lights_linear_intensity(scene_->unity.file); linear >= 0 && (linear == 0) != scene_->unity.lights_gamma)
     Log::warn("Lights Gamma is %s but %s's Unity project takes light intensity %s: `unity lightsgamma %s` to light it as Unity does", scene_->unity.lights_gamma ? "on" : "off",
               fs::filename(scene_->unity.file).c_str(), linear ? "linear" : "in gamma", linear ? "off" : "on");
   if (livelink_discovery_) livelink_write_discovery();  // (task 0274: the bridges show the scene open now)
@@ -2666,6 +2738,12 @@ bool Editor::open_scene_landed(const std::string &path, std::unique_ptr<Scene> s
 }
 
 void Editor::save_scene_cmd(bool save_as) {
+  if (version_control_save_blocked()) { after_save_ = nullptr; return; }
+  if (collaboration_view_only()) {
+    after_save_ = nullptr;
+    refuse("This shared scene has View access.", {}, {});
+    return;
+  }
   fold_edit_shape();  // (round 406: a file holds the basis and the keys, never a shape half folded)
   blockout_jobs_wait();  // (round 477: a Blockout's file holds the mesh its pieces make now - also what a script changed since the last frame)
   sketch_xf_settle();  // (review 389: a save keeps a transform first, as Photoshop's)
@@ -2680,19 +2758,35 @@ void Editor::save_scene_cmd(bool save_as) {
     return;
   }
   commit_undo();  // an edit this frame: its vertex groups mended before they are written
+  const bool shared = collab_follow_ && collab_bound_scene_ == scene_.get();
+  if (shared && !save_as && !after_save_) {
+    collaboration_tick();
+    return;
+  }
   if (save_as || scene_->path.empty()) {
-    defer([this] {
+    defer([this, shared] {
+      if (version_control_save_blocked()) { after_save_ = nullptr; return; }
       const std::string dir = scene_->path.empty() ? fs::join(assets_dir_, "Scenes") : fs::parent(scene_->path);
       fs::make_dirs(dir);
       std::string path;
-      switch (pick_save_path("Save Scene As", fs::join(dir, scene_->name + ".scene"), {{"Blendity Scene", {".scene"}}}, path)) {
+      const std::string default_name = shared ? "Shared scene copy" : scene_->name;
+      switch (pick_save_path("Save Scene As", fs::join(dir, default_name + ".scene"), {{"Blendity Scene", {".scene"}}}, path)) {
         case PathPick::Cancelled: after_save_ = nullptr; return;  // (task 0254: an action waiting on this save is dropped)
         case PathPick::Unavailable:
           after_save_ = nullptr;
           dialog_ = Dialog::SaveAs;  // our own name prompt, saving into Assets/Scenes
-          dialog_text_ = scene_->name;
+          dialog_text_ = default_name;
           return;
         case PathPick::Chosen: break;
+      }
+      if (shared) {
+        const auto snapshot = scene_->clone();
+        if (save_scene(*snapshot, path)) run_after_save();
+        else {
+          after_save_ = nullptr;
+          Log::error("Could not write %s", path.c_str());
+        }
+        return;
       }
       scene_->name = fs::stem(path);
       scene_->path = path;
@@ -3554,6 +3648,10 @@ std::string Editor::export_path_for(const ExportOptions &o, const std::string &p
 }
 
 std::string Editor::export_model(const ExportOptions &o, const std::string &path_in) {
+  if (collaboration_view_only()) {
+    refuse("This shared scene has View access.", {}, {});
+    return {};
+  }
   eye_test_off();  // (round 360: the eye test's pose isn't written)
   const std::vector<GameObject *> objects = export_candidates(o);
   const std::string path = export_path_for(o, path_in);
@@ -5091,6 +5189,7 @@ void Editor::enter_play() {
 
 void Editor::exit_play() {
   if (!playing_) return;
+  end_play_gizmo();  // a held handle belongs to the played scene, including when Stop comes from another window
   clip_before_.clear();  // (key edits are refused in Play; nothing of it belongs to the next step)
   play_ground_ = GroundGrid();  // (Locomotion's: gathered again at the next Play)
   playing_ = false;
@@ -5128,7 +5227,7 @@ void Editor::draw_dialogs() {
   ui::Id id = u.id("dialog") ^ (uint64_t)dialog_;
   const bool wide = dialog_ == Dialog::Preferences || dialog_ == Dialog::Update || dialog_ == Dialog::History || dialog_ == Dialog::Libraries ||
                     dialog_ == Dialog::MoonRay || dialog_ == Dialog::Ai;
-  int w = u.px(dialog_ == Dialog::About ? 460 : wide || dialog_ == Dialog::Report || dialog_ == Dialog::SourceImport ? 640 : dialog_ == Dialog::ImportPreview ? 560 : dialog_ == Dialog::FirstRunTier ? 600 : 420);
+  int w = u.px(dialog_ == Dialog::About ? 460 : wide || dialog_ == Dialog::Report || dialog_ == Dialog::SourceImport || dialog_ == Dialog::Collaboration ? 640 : dialog_ == Dialog::ImportPreview ? 560 : dialog_ == Dialog::FirstRunTier ? 600 : 420);
   Recti anchor{fb_.width / 2 - w / 2, fb_.height / 4, w, 0};
   if (!u.popup_open(id)) {
     if (dialog_shown_ == (int)dialog_) {  // was open and got closed by a click outside
@@ -5160,6 +5259,9 @@ void Editor::draw_dialogs() {
       dialog_ = Dialog::None;
     };
     switch (dialog_) {
+      case Dialog::Collaboration:
+        collaboration_panel();
+        break;
       case Dialog::SaveAs: {
         title("Save Scene As");
         Recti r = u.popup_row(u.row_h() + u.px(8));
@@ -5173,6 +5275,19 @@ void Editor::draw_dialogs() {
         bool ok = u.button({b.right() - u.px(180), b.y + u.px(4), u.px(80), b.h - u.px(8)}, "Save") || done;
         if (u.button({b.right() - u.px(92), b.y + u.px(4), u.px(80), b.h - u.px(8)}, "Cancel")) close();
         if (ok && !dialog_text_.empty()) {
+          if (version_control_save_blocked()) { after_save_ = nullptr; break; }
+          if (collab_follow_ && collab_bound_scene_ == scene_.get()) {
+            if (dialog_text_ == "." || dialog_text_ == ".." ||
+                dialog_text_.find_first_of("/\\:*?\"<>|") != std::string::npos) {
+              Log::warn("Enter a file name without path separators");
+              break;
+            }
+            const std::string path = fs::join(assets_dir_, "Scenes/" + dialog_text_ + ".scene");
+            const auto snapshot = scene_->clone();
+            if (save_scene(*snapshot, path)) close();
+            else Log::error("Could not write %s", path.c_str());
+            break;
+          }
           scene_->name = dialog_text_;
           scene_->path = fs::join(assets_dir_, "Scenes/" + dialog_text_ + ".scene");
           close();

@@ -148,8 +148,8 @@ struct FaceBuilder {
 };
 
 
-/* Faces around an edge (up to 6 stored; n counts them all, so non-manifold
- * edges are still recognised). */
+/* The total distinct incidence classifies the edge. Only the stored faces
+ * participate in iteration. */
 struct FaceList {
   uint32_t f[6];
   uint32_t n = 0;
@@ -160,27 +160,29 @@ struct FaceList {
   const uint32_t *end() const { return f + std::min<uint32_t>(n, 6); }
 };
 
+void build_vertex_faces(const Mesh &m, Mesh::VertexFaces &out);
+
 /* Edge -> faces through a vertex -> face table (CSR, built with a counting
  * sort). BMesh walks radial loop cycles for this; with Blender's array layout
  * it is built on demand. The first version used an unordered_map keyed by
  * edge: the stress test measured 0.9 s for an edge loop on a 1M-face grid. */
 class EdgeFaces {
  public:
-  explicit EdgeFaces(const Mesh &m) : m_(m) {
-    off_.assign(m.vert_count() + 1, 0);
-    for (uint32_t v : m.corner_verts) off_[v + 1]++;
-    for (size_t i = 0; i < m.vert_count(); i++) off_[i + 1] += off_[i];
-    faces_.resize(m.corner_count());
-    std::vector<uint32_t> cur(off_.begin(), off_.end() - 1);
-    for (size_t f = 0; f < m.face_count(); f++)
-      for (uint32_t c = m.face_offsets[f]; c < m.face_offsets[f + 1]; c++) faces_[cur[m.corner_verts[c]]++] = (uint32_t)f;
+  /* A cached query must finish on the main thread before topology changes. */
+  enum class Table { Snapshot, MainThreadCache };
+  explicit EdgeFaces(const Mesh &m, Table source = Table::Snapshot) : m_(m) {
+    if (source == Table::MainThreadCache) cache_ = &m.vertex_faces();
+    else build_vertex_faces(m, snapshot_);
   }
   FaceList at(uint32_t a, uint32_t b) const {
     FaceList out;
     if (a >= m_.vert_count()) return out;
-    for (uint32_t k = off_[a]; k < off_[a + 1]; k++) {
-      uint32_t f = faces_[k];
-      if (out.n && out.f[std::min<uint32_t>(out.n, 6) - 1] == f) continue;  // vertex used twice by one face
+    const Mesh::VertexFaces &vf = table();
+    uint32_t last_face = UINT32_MAX;
+    for (uint32_t k = vf.offsets[a]; k < vf.offsets[a + 1]; k++) {
+      const uint32_t f = vf.faces[k];
+      if (f == last_face) continue;  // multiple corners of a face are consecutive in the table
+      last_face = f;
       const uint32_t *v = m_.face_verts(f);
       uint32_t n = m_.face_size(f);
       bool hit = false;
@@ -195,8 +197,9 @@ class EdgeFaces {
   /* Vertices sharing an edge with v. */
   void neighbors(uint32_t v, std::vector<uint32_t> &out) const {
     out.clear();
-    for (uint32_t k = off_[v]; k < off_[v + 1]; k++) {
-      const uint32_t f = faces_[k], *fv = m_.face_verts(f), n = m_.face_size(f);
+    const Mesh::VertexFaces &vf = table();
+    for (uint32_t k = vf.offsets[v]; k < vf.offsets[v + 1]; k++) {
+      const uint32_t f = vf.faces[k], *fv = m_.face_verts(f), n = m_.face_size(f);
       for (uint32_t i = 0; i < n; i++)
         if (fv[i] == v)
           for (uint32_t w : {fv[(i + 1) % n], fv[(i + n - 1) % n]})
@@ -205,8 +208,10 @@ class EdgeFaces {
   }
 
  private:
+  const Mesh::VertexFaces &table() const { return cache_ ? *cache_ : snapshot_; }
   const Mesh &m_;
-  std::vector<uint32_t> off_, faces_;
+  Mesh::VertexFaces snapshot_;
+  const Mesh::VertexFaces *cache_ = nullptr;
 };
 
 /* Shared with mesh_tools.cpp. */
