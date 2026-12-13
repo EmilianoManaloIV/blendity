@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "editor_collaboration.h"
+#include "../core/collab_admission.h"
 
 #include "../core/collab_peers.h"
 #include "../core/collab_transport.h"
@@ -7,6 +8,7 @@
 #include "../scene/collab_scene.h"
 
 #include <algorithm>
+#include <charconv>
 #include <fstream>
 #include <set>
 
@@ -16,6 +18,20 @@ namespace {
 constexpr size_t attachment_limit = 8 * 1024 * 1024;
 constexpr size_t note_limit = 256 * 1024;
 constexpr unsigned frame_window = 8;
+constexpr std::string_view join_prefix = "blendity:join:";
+constexpr std::string_view lan_session_prefix = "BL0736";
+constexpr auto join_timeout = std::chrono::seconds(60);
+
+bool parse_number(std::string_view input, unsigned &result) {
+  if (input.empty()) return false;
+  const auto end = input.data() + input.size();
+  const auto parsed = std::from_chars(input.data(), end, result);
+  return parsed.ec == std::errc{} && parsed.ptr == end;
+}
+
+bool same_endpoint(const LanAddress &a, const LanAddress &b) {
+  return a.port == b.port && a.ipv4 == b.ipv4;
+}
 constexpr const char *asset_prefix = "assets/files/";
 
 bool portable_asset_name(const std::string &name) {
@@ -93,6 +109,10 @@ struct Connection {
   std::string peer;
   PeerState state = PeerState::idle;
   unsigned unacknowledged = 0, acknowledgements = 0;
+  bool protected_join = false, proof_sent = false;
+  LanAddress signaling;
+  HostAdmission::Clock::time_point expires{}, last_signal{};
+  std::string offer_digest, answer_digest, reply;
 };
 
 class Worker {
@@ -119,10 +139,19 @@ private:
   bool admit_asset(const std::string &relative);
   void choose_conflict(const std::vector<std::string> &args);
   TransportOptions transport_options(const std::string &servers);
+  void start_lan_session(const std::string &limit, const std::string &port, const std::string &ice);
+  void join_lan_session(const std::string &link, const std::string &address, const std::string &ice);
+  bool handle_session_signal(const LanAddress &sender, std::string_view message);
+  void send_session_signal(Connection &connection, HostAdmission::Clock::time_point now);
+  bool authenticate(Connection &connection, HostAdmission::Clock::time_point now, bool &ready);
 
   PeerProject session_;
   std::filesystem::path asset_root_;
   LanSignaling lan_;
+  HostAdmission admission_;
+  std::string session_link_, hosted_ice_, join_session_, join_code_, join_ice_;
+  LanAddress join_target_;
+  HostAdmission::Clock::time_point join_expires_{}, join_retry_{};
   LanAddress lan_remote_;
   std::string lan_invite_, lan_sent_;
   bool lan_advertise_ = false;
@@ -338,6 +367,151 @@ void Worker::choose_conflict(const std::vector<std::string> &args) {
   else status_ = error;
 }
 
+void Worker::start_lan_session(const std::string &limit, const std::string &port, const std::string &ice) {
+  unsigned capacity = 0, listen = 0;
+  if (session_.project().id().empty() || !connections_.empty() || admission_.active() ||
+      !parse_number(limit, capacity) || (!port.empty() && !parse_number(port, listen)) || listen > 65535 ||
+      !admission_.start(AccessMode::InviteOnly, capacity)) {
+    status_ = "Open a shared copy and choose a limit between 2 and 8";
+    return;
+  }
+  if (!lan_.open(true, static_cast<unsigned short>(listen))) {
+    admission_.stop();
+    status_ = "Could not open the local hosting port";
+    return;
+  }
+  session_.set_guest_limit(capacity - 1);
+  session_.host();
+  hosted_ice_ = ice;
+  status_ = "Hosting an Invite Only session";
+}
+
+void Worker::join_lan_session(const std::string &link, const std::string &address, const std::string &ice) {
+  const size_t session_at = join_prefix.size();
+  const size_t code_at = session_at + 65;
+  const size_t port_at = code_at + 65;
+  unsigned port = 0;
+  if (admission_.active() || !connections_.empty() || link.size() < port_at + 1 ||
+      link.size() > port_at + 5 || link.compare(0, session_at, join_prefix) != 0 ||
+      link[code_at - 1] != ':' || link[port_at - 1] != ':' ||
+      !valid_join_code(std::string_view(link).substr(session_at, 64)) ||
+      !valid_join_code(std::string_view(link).substr(code_at, 64)) ||
+      !parse_number(std::string_view(link).substr(port_at), port) || port == 0 || port > 65535) {
+    status_ = "Enter a valid session link or disconnect from the current host";
+    return;
+  }
+  if (!lan_.open(false)) {
+    status_ = "Could not open the local join port";
+    return;
+  }
+  lan_advertise_ = false;
+  join_session_ = link.substr(session_at, 64);
+  join_code_ = link.substr(code_at, 64);
+  join_target_ = {address.empty() ? "255.255.255.255" : address, static_cast<unsigned short>(port)};
+  join_ice_ = ice;
+  join_expires_ = HostAdmission::Clock::now() + join_timeout;
+  join_retry_ = {};
+  status_ = "Looking for the invited host";
+}
+
+bool Worker::handle_session_signal(const LanAddress &sender, std::string_view message) {
+  if (message.size() < lan_session_prefix.size() + 65 || message.substr(0, lan_session_prefix.size()) != lan_session_prefix)
+    return false;
+  const char kind = message[lan_session_prefix.size()];
+  const auto host = message.substr(lan_session_prefix.size() + 1, 64);
+  const auto payload = message.substr(lan_session_prefix.size() + 65);
+  if (admission_.active()) {
+    if (host != admission_.session()) return true;
+    auto found = std::find_if(connections_.begin(), connections_.end(), [&](const Connection &c) {
+      return c.protected_join && !c.incoming && same_endpoint(c.signaling, sender);
+    });
+    if (kind == '?' && payload.empty() && found == connections_.end()) {
+      if (!admission_.has_room(connections_.size())) return true;
+      auto transport = std::make_unique<PeerTransport>();
+      if (!transport->host(transport_options(hosted_ice_))) return true;
+      connections_.push_back({std::move(transport)});
+      auto &pending = connections_.back();
+      pending.protected_join = true;
+      pending.signaling = sender;
+      pending.expires = HostAdmission::Clock::now() + join_timeout;
+    }
+    else if (kind == 'A' && found != connections_.end() && found->peer.empty() &&
+             found->answer_digest.empty() && !found->offer_digest.empty() && !payload.empty()) {
+      std::string answer(payload);
+      const auto digest = PeerTransport::invite_digest(answer);
+      if (found->transport->approve_answer(answer, digest)) found->answer_digest = digest;
+    }
+    return true;
+  }
+  if (join_session_.empty() || host != join_session_ || kind != 'O' || payload.empty() || !connections_.empty()) return true;
+  if (join_target_.ipv4 != "255.255.255.255" && join_target_.ipv4 != sender.ipv4) return true;
+  if (join_target_.port != sender.port) return true;
+  std::string offer(payload);
+  const std::string digest = PeerTransport::invite_digest(offer);
+  auto transport = std::make_unique<PeerTransport>();
+  if (!transport->join(offer, digest, transport_options(join_ice_))) return true;
+  connections_.push_back({std::move(transport), true});
+  auto &pending = connections_.back();
+  pending.protected_join = true;
+  pending.signaling = sender;
+  pending.offer_digest = digest;
+  pending.expires = join_expires_;
+  status_ = "Connecting to the invited host";
+  return true;
+}
+
+void Worker::send_session_signal(Connection &connection, HostAdmission::Clock::time_point now) {
+  if (!connection.protected_join || !connection.peer.empty() ||
+      now - connection.last_signal < std::chrono::seconds(1)) return;
+  const std::string description = connection.transport->local_invite();
+  if (description.empty()) return;
+  const bool guest = connection.incoming;
+  if (!guest && !connection.answer_digest.empty()) return;
+  const auto &id = guest ? join_session_ : admission_.session();
+  const std::string packet = std::string(lan_session_prefix) + (guest ? 'A' : 'O') + id + description;
+  if (!lan_.send_invite(connection.signaling, packet)) return;
+  connection.last_signal = now;
+  auto &digest = guest ? connection.answer_digest : connection.offer_digest;
+  digest = PeerTransport::invite_digest(description);
+}
+
+bool Worker::authenticate(Connection &connection, HostAdmission::Clock::time_point now, bool &ready) {
+  ready = false;
+  auto &transport = *connection.transport;
+  if (connection.offer_digest.empty() || connection.answer_digest.empty()) return true;
+  if (connection.incoming) {
+    if (!connection.proof_sent) {
+      const auto proof = admission_proof(join_code_, join_session_, connection.offer_digest, connection.answer_digest, false);
+      const SendResult sent = transport.send("BL6G" + proof);
+      connection.proof_sent = sent == SendResult::sent;
+      return connection.proof_sent || sent == SendResult::busy;
+    }
+    std::string frame;
+    if (!transport.receive(frame)) return true;
+    const auto proof = admission_proof(join_code_, join_session_, connection.offer_digest, connection.answer_digest, true);
+    ready = frame.compare(0, 4, "BL6H") == 0 && proof_matches(proof, std::string_view(frame).substr(4));
+    return ready;
+  }
+  if (connection.reply.empty()) {
+    std::string frame;
+    if (!transport.receive(frame)) return true;
+    AdmissionRole role = AdmissionRole::Viewer;
+    std::string proof;
+    if (frame.compare(0, 4, "BL6G") != 0 ||
+        !admission_.authenticate(std::string_view(frame).substr(4), connection.offer_digest,
+                                 connection.answer_digest, now, proof, role) ||
+        role != AdmissionRole::Editor) {
+      transport.send("BL6N");
+      connection.expires = std::min(connection.expires, now + std::chrono::milliseconds(250));
+      return true;
+    }
+    connection.reply = "BL6H" + proof;
+  }
+  const auto sent = transport.send(connection.reply);
+  ready = sent == SendResult::sent;
+  return ready || sent == SendResult::busy;
+}
+
 void Worker::process(EditorJob job) {
   const auto arg = [&](size_t index) -> std::string { return index < job.args.size() ? job.args[index] : std::string(); };
   if (!open(job.action == Action::Create)) return;
@@ -387,6 +561,7 @@ void Worker::process(EditorJob job) {
       }
       break;
     case Action::Offer: {
+      if (admission_.active() || !join_session_.empty()) break;
       if (project.id().empty() || session_.role() == Role::Guest || connections_.size() >= 3) {
         status_ = "Open a project copy to make an invite. Up to three guests can join.";
         break;
@@ -406,6 +581,7 @@ void Worker::process(EditorJob job) {
       break;
     }
     case Action::Join: {
+      if (admission_.active() || !join_session_.empty()) break;
       if (!connections_.empty()) {
         status_ = "Disconnect before joining another host";
         break;
@@ -420,6 +596,7 @@ void Worker::process(EditorJob job) {
       break;
     }
     case Action::Approve: {
+      if (admission_.active() || !join_session_.empty()) break;
       auto it = std::find_if(connections_.begin(), connections_.end(),
                              [](const Connection &c) { return c.peer.empty() && !c.incoming; });
       if (it == connections_.end() || !it->transport->approve_answer(arg(0), arg(1)))
@@ -428,6 +605,42 @@ void Worker::process(EditorJob job) {
       break;
     }
     case Action::Offline: close(); status_ = "Working offline"; break;
+    case Action::StartHosting: start_lan_session(arg(0), arg(1), arg(2)); break;
+    case Action::SessionLimit: {
+      unsigned limit = 0;
+      if (!admission_.active() || !parse_number(arg(0), limit) || !admission_.set_limit(limit)) {
+        status_ = "Choose a limit between 2 and 8";
+        break;
+      }
+      session_.set_guest_limit(limit - 1);
+      size_t count = std::count_if(connections_.begin(), connections_.end(), [](const Connection &c) {
+        return !c.peer.empty();
+      });
+      for (auto &connection : connections_) {
+        if (!connection.peer.empty()) continue;
+        if (count + 1 >= limit) connection.expires = HostAdmission::Clock::now();
+        else ++count;
+      }
+      status_ = "Session limit updated";
+      break;
+    }
+    case Action::IssueSessionInvite: {
+      const auto code = admission_.issue_invite(HostAdmission::Clock::now());
+      if (code.empty()) {
+        status_ = "Could not create another session invite";
+        break;
+      }
+      session_link_ = std::string(join_prefix) + admission_.session() + ":" + code + ":" +
+                      std::to_string(lan_.port());
+      status_ = "Private join link created";
+      break;
+    }
+    case Action::RevokeSessionInvites:
+      admission_.revoke_invites();
+      session_link_.clear();
+      status_ = "Pending invitations revoked";
+      break;
+    case Action::JoinHosted: join_lan_session(arg(0), arg(1), arg(2)); break;
     case Action::Note: {
       if (arg(1).size() > note_limit || (!arg(0).empty() && !collaboration_id(arg(0)))) {
         status_ = "The note is too large or has no target scene";
@@ -464,10 +677,12 @@ void Worker::process(EditorJob job) {
     case Action::ShareAsset: share_asset(arg(0)); break;
     case Action::InstallAssets: install_assets(); break;
     case Action::LanListen:
+      if (admission_.active() || !join_session_.empty()) break;
       lan_advertise_ = lan_.open(true);
       status_ = lan_advertise_ ? "LAN discovery enabled while this panel is hosting" : "LAN discovery could not start";
       break;
     case Action::LanFind: {
+      if (admission_.active() || !join_session_.empty()) break;
       lan_advertise_ = false;
       lan_remote_ = {};
       const LanAddress target{arg(0).empty() ? "255.255.255.255" : arg(0), LanSignaling::discovery_port};
@@ -490,12 +705,30 @@ void Worker::process(EditorJob job) {
 
 bool Worker::network() {
   bool changed = false;
+  const auto now = HostAdmission::Clock::now();
+  if (!join_session_.empty() && connections_.empty()) {
+    if (now >= join_expires_) {
+      join_session_.clear();
+      join_code_.clear();
+      status_ = "Join timed out. Check the link and the host address.";
+      changed = true;
+    }
+    else if (now >= join_retry_) {
+      lan_.send_invite(join_target_, std::string(lan_session_prefix) + '?' + join_session_);
+      join_retry_ = now + std::chrono::seconds(1);
+    }
+  }
   if (lan_.port()) {
     LanAddress sender;
     std::string invite;
     for (int i = 0; i < 8; ++i) {
       const auto event = lan_.poll(sender, invite);
       if (event == LanEvent::none) break;
+      if (event == LanEvent::invite && handle_session_signal(sender, invite)) {
+        changed = true;
+        continue;
+      }
+      if (admission_.active() || !join_session_.empty()) continue;
       if (event == LanEvent::requested && lan_advertise_) {
         if (!lan_remote_.port || (lan_remote_.ipv4 == sender.ipv4 && lan_remote_.port == sender.port)) {
           lan_remote_ = sender;
@@ -518,7 +751,8 @@ bool Worker::network() {
     auto &connection = *it;
     auto &transport = *connection.transport;
     const auto state = transport.state();
-    if (lan_remote_.port && connection.peer.empty()) {
+    send_session_signal(connection, now);
+    if (!connection.protected_join && lan_remote_.port && connection.peer.empty()) {
       const std::string invite = transport.local_invite();
       if (!invite.empty() && invite != lan_sent_ && lan_.send_invite(lan_remote_, invite)) lan_sent_ = invite;
     }
@@ -526,11 +760,27 @@ bool Worker::network() {
       changed = true;
       connection.state = state;
     }
-    bool ok = state != PeerState::closed && state != PeerState::failed;
+    const bool expired = connection.protected_join && connection.peer.empty() && now >= connection.expires;
+    bool ok = state != PeerState::closed && state != PeerState::failed && !expired;
+    if (ok && state == PeerState::connected) {
+      if (connection.peer.empty() && connection.protected_join) {
+        bool ready = false;
+        ok = authenticate(connection, now, ready);
+        if (ok && !ready) {
+          ++it;
+          continue;
+        }
+      }
+    }
     if (ok && state == PeerState::connected) {
       if (connection.peer.empty()) {
         connection.peer = transport.peer_id();
         ok = session_.add(connection.peer, connection.incoming);
+        if (connection.protected_join && connection.incoming) {
+          join_session_.clear();
+          join_code_.clear();
+        }
+        if (connection.protected_join && ok) status_ = "Session connected";
         lan_remote_ = {};
         lan_sent_.clear();
         changed = true;
@@ -569,6 +819,11 @@ bool Worker::network() {
       ok = ok && session_.connected(connection.peer);
     }
     if (!ok) {
+      const bool rejected = connection.protected_join && connection.peer.empty();
+      if (rejected && connection.incoming) {
+        join_session_.clear();
+        join_code_.clear();
+      }
       if (!connection.peer.empty()) session_.remove(connection.peer);
       else {
         lan_remote_ = {};
@@ -576,7 +831,8 @@ bool Worker::network() {
       }
       transport.close();
       it = connections_.erase(it);
-      status_ = session_.status().empty() ? "Peer connection closed" : session_.status();
+      status_ = rejected ? "Session join could not be verified" :
+                           session_.status().empty() ? "Peer connection closed" : session_.status();
       changed = true;
     }
     else ++it;
@@ -596,6 +852,9 @@ EditorView Worker::view() {
   result.note = record_value(records, note_key(scene_)).value_or("");
   result.project_note = record_value(records, note_key({})).value_or("");
   result.lan_invite = lan_invite_;
+  result.hosting = admission_.active();
+  result.seats = result.hosting ? admission_.limit() : 0;
+  result.session_link = session_link_;
   result.labels = under(records, "labels/" + scene_ + "/");
   result.pins = under(records, "pins/" + scene_ + "/");
   result.attachments = under(records, "docs/names/");
@@ -616,6 +875,10 @@ EditorView Worker::view() {
   for (auto &connection : connections_) {
     if (!connection.peer.empty()) {
       ++result.peers;
+      continue;
+    }
+    if (connection.protected_join) {
+      ++result.pending_joins;
       continue;
     }
     result.invite = connection.transport->local_invite();
@@ -674,6 +937,12 @@ SceneLanding Worker::refresh() {
 
 void Worker::close() {
   lan_.close();
+  admission_.stop();
+  session_.set_guest_limit(3);
+  session_link_.clear();
+  join_session_.clear();
+  join_code_.clear();
+  join_target_ = {};
   lan_remote_ = {};
   lan_invite_.clear();
   lan_sent_.clear();

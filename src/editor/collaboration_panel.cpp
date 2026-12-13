@@ -174,18 +174,20 @@ bool Editor::collaboration_command(const std::vector<std::string> &args, const s
       collab_initial_serial_ = collab_edit_serial_;
     }
   }
-  else if (operation == "open" || operation == "scene" || operation == "join") {
+  else if (operation == "open" || operation == "scene" || operation == "join" || operation == "join-session") {
     if (pending_change_ || (!collab_base_ && scene_dirty_) || collab_dirty_ || collab_capture_serial_) {
       Log::warn("Save the current scene before switching to a shared copy");
       return true;
     }
     const bool queued = operation == "open" ? send(Action::Open) : operation == "scene" ?
-        send(Action::ChooseScene, {arg(2)}) : send(Action::Join, {arg(2), arg(3), arg(4)});
+        send(Action::ChooseScene, {arg(2)}) :
+        send(operation == "join" ? Action::Join : Action::JoinHosted, {arg(2), arg(3), arg(4)});
     if (queued) {
       collab_follow_ = true;
       collab_initial_publication_ = false;
     }
   }
+  else if (operation == "host-session") send(Action::StartHosting, {arg(2), "", arg(3)});
   else if (operation == "offer") send(Action::Offer, {arg(2)});
   else if (operation == "approve") send(Action::Approve, {arg(2), arg(3)});
   else if (operation == "offline") send(Action::Offline);
@@ -235,15 +237,21 @@ void Editor::collaboration_panel() {
     if (u.menu_item(text)) collaboration_command(args, line);
   };
   label("Shared Project");
+  const auto join_section = [&] {
+    field("collab_session_link", "Private session link", collab_session_link_);
+    field("collab_lan_address", "Host IPv4 address (optional)", collab_lan_address_);
+    action("Join Session", {"collaboration", "join-session", collab_session_link_, collab_lan_address_, collab_ice_});
+  };
   if (!collaboration_) {
     label("Open a project copy or create one from this scene.", true);
     field("collab_name", "Shared project name", collab_project_name_);
     action("Create Shared Project", {"collaboration", "create"}, "collaboration create " + collab_project_name_);
     action("Open Local Shared Copy", {"collaboration", "open"});
+    join_section();
     field("collab_offer", "Host offer", collab_invite_);
     field("collab_digest", "Confirmed sender digest", collab_digest_);
     field("collab_ice", "Optional STUN or TURN address", collab_ice_);
-    field("collab_lan_address", "Local host IPv4 address, or leave blank", collab_lan_address_);
+    field("collab_legacy_lan_address", "Local host IPv4 address, or leave blank", collab_lan_address_);
     action("Find Local Host", {"collaboration", "discover", collab_lan_address_});
     action("Join Shared Project", {"collaboration", "join", collab_invite_, collab_digest_, collab_ice_});
     return;
@@ -264,6 +272,24 @@ void Editor::collaboration_panel() {
     field("collab_name", "Shared project name", collab_project_name_);
     action("Create Shared Project", {"collaboration", "create"}, "collaboration create " + collab_project_name_);
   }
+  if (view.hosting) {
+    label(std::to_string(view.peers + 1) + " of " + std::to_string(view.seats) + " seats used");
+    if (view.pending_joins) label(std::to_string(view.pending_joins) + " pending joins", true);
+    field("collab_seats", "Participant limit (2–8)", collab_seat_limit_);
+    if (u.menu_item("Apply Participant Limit")) send(Action::SessionLimit, {collab_seat_limit_});
+    if (u.menu_item("Create Private Join Link")) send(Action::IssueSessionInvite);
+    if (!view.session_link.empty() && u.menu_item("Copy Private Join Link") && window_)
+      set_clipboard(window_, view.session_link);
+    if (u.menu_item("Revoke Pending Invitations")) send(Action::RevokeSessionInvites);
+  }
+  else if (view.role == "Offline") {
+    if (!view.project.empty()) {
+      field("collab_seats", "Participant limit (2–8)", collab_seat_limit_);
+      action("Host Session", {"collaboration", "host-session", collab_seat_limit_, collab_ice_});
+    }
+    join_section();
+  }
+  if (!view.hosting) {
   field("collab_ice", "Optional STUN or TURN address", collab_ice_);
   action("Create Peer Invite", {"collaboration", "offer", collab_ice_});
   u.submenu("Local Network", u.px(480), [&] {
@@ -279,6 +305,7 @@ void Editor::collaboration_panel() {
   if (!view.invite.empty()) {
     if (u.menu_item("Copy Offer or Answer") && window_) set_clipboard(window_, view.invite);
     if (u.menu_item("Copy Invite Digest") && window_) set_clipboard(window_, view.digest);
+  }
   }
   action("Work Offline", {"collaboration", "offline"});
   if (view.project.empty()) return;

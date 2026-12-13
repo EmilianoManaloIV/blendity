@@ -623,6 +623,11 @@ Blendity sits between the programs: bring an engine's or a DCC's work in, refine
 ! cmd:window Project | The Project window: an unpacked package's folder is under Assets/Imported, ready to export back
 ? You moved a chair in a .blend you brought in and exported glTF without Keep Transforms. What does Blender see? | The chair where you put it, but its vertices carry the move and its origin sits at the world's centre; Keep Transforms puts the move on the object and keeps its pivot.
 ? What does a Unity package carry back that an FBX export wouldn't? | The same GUIDs and prefabs with only your edits - scripts, Udon and VRChat's components as they were - so the project updates in place.
+# Shared projects: join a host on your network
+Open File > Collaboration and create a shared project from a simple scene. Choose Host Session, set the seat limit, and copy a private join link. On the other computer, paste the link into Join Session. The invitation is valid for one guest.
+> docs/guides/collaboration.md
+! cmd:collaboration panel | Open File > Collaboration
+? What happens if you lower the limit below the current number of participants? | Connected guests keep their seats. New joins wait until a seat opens.
 # Live Link: the world and the look
 With a bridge connected, the look follows you as you light. The world - Gradient colours, Sky, HDRI, a plain colour, its strength - and the distance fog, the render's exposure and view transform, and the render camera's Bloom, Vignette and Color Grading are all sent as you change them. Blender builds them as its world and compositor, Unity as its RenderSettings (and a URP Volume when the project uses URP), Godot as a WorldEnvironment, Unreal as a SkyLight, an Exponential Height Fog and a Post Process Volume. A camera's other filters travel as data the engines keep. Each engine's own lighting is kept: Blender's comes back when the link stops, Unity's with Blendity Look's Restore Scene Lighting. Nothing needs re-sending: change the fog in Window > Lighting and the engine's fog moves with it.
 > docs/LIVELINK.md: world, render, filters; Unity Manual: Volumes (URP); Godot Docs: Environment and post-processing; Unreal: Post Process Volume

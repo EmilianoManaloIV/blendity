@@ -39,6 +39,7 @@ public:
   Project &project() { return project_; }
   Role role() const { return role_; }
   void host();
+  void set_guest_limit(size_t limit) { guest_limit_ = limit; }
   void offline();
   bool connected(const std::string &id) const { return peers_.count(id) != 0; }
   bool add(const std::string &id, bool remote_is_host);
@@ -91,6 +92,7 @@ private:
   Role role_ = Role::Offline;
   std::string host_, status_;
   std::map<std::string, Peer> peers_;
+  size_t guest_limit_ = 3;
   LeaseAuthority leases_;
   std::optional<Pending> pending_;
   std::optional<MergeResult> conflict_;

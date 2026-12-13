@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "test_common.h"
 #include "../src/core/collab_project.h"
+#include "../src/core/collab_admission.h"
 #include "../src/core/collab_transport.h"
 #include "../src/editor/editor_collaboration.h"
 
@@ -32,6 +33,75 @@ void run_collab_worker_tests() {
     CHECK(has("Create Shared Project"));
     CHECK(has("Open Local Shared Copy"));
     CHECK(has("Join Shared Project"));
+    CHECK(has("Join Session"));
+  });
+  test("Collaboration: private codes expire, can be revoked and bind to one connection", [] {
+    HostAdmission host;
+    const auto now = HostAdmission::Clock::now();
+    CHECK(!host.start(AccessMode::InviteOnly, 9));
+    CHECK(host.start(AccessMode::InviteOnly, 8));
+    CHECK(host.has_room(6) && !host.has_room(7));
+    CHECK(host.set_limit(2) && !host.has_room(1));
+    const std::string offer(64, 'a'), answer(64, 'b'), other(64, 'c');
+    const auto code = host.issue_invite(now);
+    const auto proof = admission_proof(code, host.session(), offer, answer, false);
+    std::string response;
+    AdmissionRole role = AdmissionRole::Viewer;
+    CHECK(valid_join_code(code));
+    CHECK(!host.authenticate(proof, offer, other, now, response, role));
+    CHECK(host.authenticate(proof, offer, answer, now, response, role));
+    CHECK(role == AdmissionRole::Editor);
+    CHECK(proof_matches(admission_proof(code, host.session(), offer, answer, true), response));
+    CHECK(!host.authenticate(proof, offer, answer, now, response, role));
+    const auto expiring = host.issue_invite(now);
+    const auto late = now + std::chrono::hours(24);
+    CHECK(!host.authenticate(admission_proof(expiring, host.session(), offer, answer, false),
+                             offer, answer, late, response, role));
+    const auto revoked = host.issue_invite(late);
+    host.revoke_invites();
+    CHECK(!host.authenticate(admission_proof(revoked, host.session(), offer, answer, false),
+                             offer, answer, late, response, role));
+  });
+  test("Collaboration: a pasted private LAN link connects two workers without manual offers", [] {
+    if (!PeerTransport::available()) return;
+    unsigned short port = 0;
+    {
+      LanSignaling probe;
+      if (probe.open(false)) port = probe.port();
+    }
+    CHECK(port != 0);
+    if (!port) return;
+    const auto root = std::filesystem::u8path(test_dir()) / ("lan-" + new_collaboration_id());
+    EditorCollaboration host(root / "host"), guest(root / "guest"), rejected(root / "rejected");
+    auto scene = std::make_unique<Scene>();
+    scene->name = "Private scene";
+    scene->create("Private object");
+    CHECK(host.enqueue({Action::Create, {"Private room"}, std::move(scene)}));
+    CHECK(host.enqueue({Action::StartHosting, {"2", std::to_string(port)}, {}}));
+    CHECK(host.enqueue({Action::IssueSessionInvite, {}, {}}));
+    const bool ready = collab_wait([&] { return !host.view().session_link.empty(); });
+    CHECK(ready);
+    if (!ready) return;
+    const std::string link = host.view().session_link;
+    auto bad = link;
+    const size_t code = std::string("blendity:join:").size() + 65;
+    bad[code] = bad[code] == '0' ? '1' : '0';
+    CHECK(rejected.enqueue({Action::JoinHosted, {bad, "127.0.0.1"}, {}}));
+    CHECK(collab_wait([&] {
+      const auto view = rejected.view();
+      return view.status == "Session join could not be verified" && host.view().pending_joins == 0;
+    }));
+    CHECK(rejected.view().head.empty() && rejected.view().project.empty());
+    CHECK(guest.enqueue({Action::JoinHosted, {link, "127.0.0.1"}, {}}));
+    const bool joined = collab_wait([&] {
+      const auto view = guest.view();
+      return view.peers == 1 && view.scenes.size() == 1 && view.project == "Private room";
+    });
+    CHECK(joined);
+    if (!joined) return;
+    CHECK(host.view().seats == 2 && host.view().peers == 1);
+    auto landing = guest.take_scene();
+    CHECK(landing.scene && landing.scene->object_count() == 1);
   });
   test("Collaboration: closing a shared scene keeps a draft in the replica directory", [] {
     const std::string root = fs::join(test_dir(), "collab-close-" + new_collaboration_id());

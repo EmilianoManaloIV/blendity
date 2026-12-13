@@ -5285,6 +5285,7 @@ class Editor {
   std::string collab_note_revision_, collab_note_scene_;
   std::string collab_project_name_, collab_invite_, collab_digest_, collab_ice_, collab_note_, collab_label_, collab_file_;
   std::string collab_lan_address_, collab_conflict_key_, collab_resolution_;
+  std::string collab_session_link_, collab_seat_limit_ = "4";
   void collaboration_panel();
   void collaboration_tick();
   void draw_collaboration_annotations(const Recti &view);

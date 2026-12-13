@@ -166,7 +166,7 @@ void PeerProject::offline() {
 }
 
 bool PeerProject::add(const std::string &id, bool remote_is_host) {
-  if (id.empty() || id.size() > 128 || peers_.size() >= 3 || peers_.count(id)) return false;
+  if (id.empty() || id.size() > 128 || peers_.size() >= guest_limit_ || peers_.count(id)) return false;
   if (remote_is_host) {
     if (role_ == Role::Host || !peers_.empty()) return false;
     host_ = id;

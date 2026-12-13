@@ -14,7 +14,8 @@ namespace bl::collab {
 
 enum class Action {
   Open, Create, AddScene, Capture, ChooseScene, Offer, Join, Approve, Offline, Note,
-  Label, Pin, Attachment, SaveAttachment, ShareAsset, InstallAssets, Resolve, Undo, LanListen, LanFind
+  Label, Pin, Attachment, SaveAttachment, ShareAsset, InstallAssets, Resolve, Undo, LanListen, LanFind,
+  StartHosting, SessionLimit, IssueSessionInvite, RevokeSessionInvites, JoinHosted
 };
 
 struct SceneBase {
@@ -43,6 +44,9 @@ struct EditorView {
   std::map<std::string, uint64_t> object_ids;
   std::map<std::string, ConflictText> conflicts;
   size_t peers = 0;
+  size_t seats = 0, pending_joins = 0;
+  bool hosting = false;
+  std::string session_link;
   size_t assets = 0;
   uint64_t capture_serial = 0;
   std::shared_ptr<const SceneBase> capture_base;
