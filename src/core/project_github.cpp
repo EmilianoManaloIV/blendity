@@ -396,6 +396,25 @@ Result pulls(Session &s, const Request &q, const Repo &r) {
   return result;
 }
 
+bool hex_oid(std::string_view oid, size_t length) {
+  return oid.size() == length && std::all_of(oid.begin(), oid.end(), [](char c) {
+    return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+  });
+}
+
+bool initial_commit(const Output &object, size_t oid_length) {
+  // History walkers honor shallow boundaries. Read the stored commit's headers instead.
+  if (!good(object)) return false;
+  const std::string_view raw(object.out);
+  const auto end = raw.find("\n\n");
+  if (end == raw.npos) return false;
+  const auto headers = raw.substr(0, end);
+  const auto tree_end = headers.find('\n');
+  if (tree_end != 5 + oid_length || headers.substr(0, 5) != "tree " ||
+      !hex_oid(headers.substr(5, oid_length), oid_length)) return false;
+  return headers.find('\0') == headers.npos && headers.find("\nparent ") == headers.npos &&
+         headers.substr(tree_end, 8) == "\nauthor " && headers.find("\ncommitter ") != headers.npos;
+}
 Result publish_head(Session &session, const Request &q) {
   const auto &root = q.project;
   if (!exact_root(session, root)) return fail(State::Invalid, "Choose the top level of the project checkout.");
@@ -405,9 +424,11 @@ Result publish_head(Session &session, const Request &q) {
   auto head = local_git(session, root, {"rev-parse", "--verify", "HEAD^{commit}"});
   auto oid = single_line(head.out);
   if (!good(head) || (oid.size() != 40 && oid.size() != 64) ||
-      !std::all_of(oid.begin(), oid.end(), [](char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'); }))
+      !hex_oid(oid, oid.size()))
     return fail(State::Invalid, "Commit the initial files before publishing.");
-  Result result = fail(State::Ok, "Review the committed files and their history before publishing.");
+  if (!initial_commit(local_git(session, root, {"cat-file", "commit", oid}), oid.size()))
+    return fail(State::Invalid, "Initial publication requires a single parentless commit.");
+  Result result = fail(State::Ok, "Review the files in the initial commit before publishing.");
   result.commit = std::move(oid);
   return result;
 }
@@ -415,23 +436,31 @@ Result publish_head(Session &session, const Request &q) {
 Result prepare(Session &session, const Request &q) {
   auto result = publish_head(session, q);
   if (result.state != State::Ok) return result;
-  auto tree = local_git(session, q.project, {"ls-tree", "-r", "-z", "--name-only", result.commit});
+  auto tree = local_git(session, q.project, {"ls-tree", "-r", "-z", result.commit});
   if (!good(tree)) return fail(State::Failed, "Could not read the complete committed file list.");
   size_t pos = 0;
   while (pos < tree.out.size()) {
     const auto end = tree.out.find('\0', pos);
     if (end == std::string::npos || pos == end || result.files.size() >= 20000)
       return fail(State::Failed, "The committed file list is incomplete or exceeds the review limit.");
-    result.files.push_back(tree.out.substr(pos, end - pos));
+    const std::string_view record(tree.out.data() + pos, end - pos);
+    constexpr size_t oid_start = 12; // "100644 blob " or "100755 blob "
+    const auto tab = record.find('\t');
+    if ((record.substr(0, oid_start) != "100644 blob " && record.substr(0, oid_start) != "100755 blob ") ||
+        tab != oid_start + result.commit.size() || tab + 1 >= record.size() ||
+        !hex_oid(record.substr(oid_start, result.commit.size()), result.commit.size()))
+      return fail(State::Invalid, "Initial publication supports only regular files.");
+    result.files.emplace_back(record.substr(tab + 1));
     pos = end + 1;
   }
+  if (result.files.empty()) return fail(State::Invalid, "Commit at least one regular file before publishing.");
   return result;
 }
 
 Result create_private(Session &session, const Request &q, const Repo &r) {
   if (!q.confirmed || q.commit.empty())
     return fail(State::Invalid, "Confirm the private repository and reviewed commit first.");
-  auto reviewed = publish_head(session, q);
+  auto reviewed = prepare(session, q);
   if (reviewed.state != State::Ok) return reviewed;
   if (q.commit != reviewed.commit) return fail(State::Invalid, "HEAD changed. Review the committed files again.");
   std::vector<std::string> args{"repo", "create", r.owner + "/" + r.name, "--private"};
@@ -443,7 +472,7 @@ Result create_private(Session &session, const Request &q, const Repo &r) {
   auto actual = good(created) ? parse_repo(single_line(created.out)) : std::nullopt;
   if (!actual || !same_ascii_text(actual->owner, r.owner) || !same_ascii_text(actual->name, r.name))
     return fail(State::VerifyRemote, "Check this exact repository on GitHub before retrying. No files were pushed.");
-  return fail(State::PushRequired, "Private repository created. Confirm a separate push of the reviewed commit and its history.");
+  return fail(State::PushRequired, "Private repository created. Confirm a separate push of the reviewed initial commit.");
 }
 
 } // namespace

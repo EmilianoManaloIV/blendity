@@ -11,10 +11,22 @@ bool has(const Args &args, const std::string &word) {
   return std::find(args.begin(), args.end(), word) != args.end();
 }
 
+std::string git_commit(const std::string &parents = {}, size_t oid_size = 40) {
+  return "tree " + std::string(oid_size, 'b') + "\n" + parents +
+         "author Artist <artist@example.test> 1 +0000\ncommitter Artist <artist@example.test> 1 +0000\n\n"
+         "Initial scene\nparent appears in the commit message\n";
+}
+
+std::string git_entry(const std::string &mode_and_type, const std::string &path, size_t oid_size = 40) {
+  return mode_and_type + " " + std::string(oid_size, 'c') + '\t' + path + '\0';
+}
+
 struct GithubFixture {
   disk::path root;
   std::string actor = "artist";
   std::string head = std::string(40, 'a');
+  Output commit_object{0, git_commit()};
+  Output manifest{0, git_entry("100644 blob", "Scenes/first.scene")};
   std::string remote;
   std::string origin = "https://github.com/artist/scene.git\n";
   std::string repo_identity = R"({"full_name":"artist/scene","node_id":"R_abc"})";
@@ -38,6 +50,9 @@ struct GithubFixture {
         return actor.empty() ? Output{1, "FAKE_PRIVATE_DIAGNOSTIC"} : Output{0, actor + "\n"};
       if (has(args, "--show-toplevel")) return {0, root.u8string() + "\n"};
       if (has(args, "rev-parse") && has(args, "HEAD^{commit}")) return {0, head + "\n"};
+      if (has(args, "cat-file") && has(args, "commit") && has(args, head)) return commit_object;
+      if (has(args, "ls-tree") && has(args, "-r") && has(args, "-z") && has(args, head) &&
+          !has(args, "--name-only")) return manifest;
       if (has(args, "get-url")) return origin.empty() ? Output{2, {}} : Output{0, origin};
       if (has(args, "remote")) return {0, remote};
       if (has(args, "repos/artist/scene"))
@@ -136,9 +151,14 @@ void run_project_github_tests() {
     CHECK(f.count("create") == 1 && f.count("--private") == 1);
     CHECK(f.count("--push") == 0 && f.count("push") == 0);
     q.commit = f.head = std::string(64, 'c');
+    f.commit_object.out = git_commit({}, 64);
+    f.manifest.out = git_entry("100644 blob", "scene", 64);
+    CHECK(f.run(f.request(Op::PreparePublish)).state == State::Ok);
     CHECK(f.run(q).state == State::Invalid);
     CHECK(f.count("create") == 1);
     q.commit = f.head = std::string(40, 'a');
+    f.commit_object.out = git_commit();
+    f.manifest.out = git_entry("100644 blob", "scene");
     f.respond = [](const Args &) -> Output { return {0, "https://github.com/other/scene\n"}; };
     CHECK(f.run(q).state == State::VerifyRemote);
     f.respond = [](const Args &) -> Output { return {403, "FAKE_PRIVATE_DIAGNOSTIC"}; };
@@ -167,23 +187,57 @@ void run_project_github_tests() {
     CHECK(f.calls.empty());
   });
   test("GitHub publishing previews every tracked path in the selected commit", [] {
-    using namespace std::string_literals;
     GithubFixture f("preview");
     auto q = f.request(Op::PreparePublish);
     f.installed = false; // Local preview remains available without GitHub CLI.
     q.confirmed = false;
     q.commit.clear();
-    f.respond = [](const Args &args) -> Output {
-      if (has(args, "ls-tree") && has(args, "-z"))
-        return {0, "Scenes/first.scene\0Scenes/second scene.scene\0"s};
-      return {1, {}};
-    };
+    f.manifest.out += git_entry("100755 blob", "Scenes/second scene.scene");
     auto result = f.run(q);
     CHECK(result.state == State::Ok && result.commit == f.head);
     CHECK(result.files == Args({"Scenes/first.scene", "Scenes/second scene.scene"}));
     CHECK(f.count("create") == 0 && f.count("push") == 0);
-    f.respond = [](const Args &) -> Output { return {0, "scene\0"s, true}; };
+    f.manifest.truncated = true;
     CHECK(f.run(q).state != State::Ok);
+  });
+
+  test("GitHub publishing requires a root commit even at a shallow history boundary", [] {
+    GithubFixture f("shallow-publish");
+    f.commit_object.out = git_commit("parent " + std::string(40, 'd') + "\n");
+    f.respond = [&](const Args &args) -> Output {
+      // A shallow boundary hides the parent from a revision walk. Its raw commit still records it.
+      if (has(args, "rev-list")) return {0, f.head + "\n"};
+      if (has(args, "create")) return {0, "https://github.com/artist/scene\n"};
+      return {1, {}};
+    };
+    for (const auto op : {Op::PreparePublish, Op::CreatePrivate}) {
+      auto result = f.run(f.request(op));
+      CHECK(result.state == State::Invalid || result.state == State::Failed);
+      CHECK(result.files.empty());
+    }
+    CHECK(f.count("create") == 0);
+  });
+
+  test("GitHub publish preview and creation both require a complete regular file manifest", [] {
+    using namespace std::string_literals;
+    GithubFixture f("publish-files");
+    const auto regular = git_entry("100644 blob", "valid.scene");
+    const std::vector<Output> unsupported = {
+        {0, regular + git_entry("120000 blob", "linked.scene")},
+        {0, regular + git_entry("160000 commit", "subproject")},
+        {0, {}}, {0, regular + "broken record\0"s},
+        {0, regular + git_entry("100644 blob", "")},
+        {0, regular + "100644 blob invalid\tpath\0"s},
+        {0, regular.substr(0, regular.size() - 1)}, {0, regular, true}};
+    for (const auto &manifest : unsupported) {
+      f.manifest = manifest;
+      for (const auto op : {Op::PreparePublish, Op::CreatePrivate}) {
+        auto result = f.run(f.request(op));
+        CHECK(result.state == State::Invalid || result.state == State::Failed);
+        CHECK(result.files.empty());
+      }
+    }
+    CHECK(f.count("create") == 0);
   });
 
   test("GitHub clones into an empty destination with isolated HTTPS credentials", [] {
