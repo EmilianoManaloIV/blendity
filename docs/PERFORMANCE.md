@@ -4740,3 +4740,83 @@ Task 0652 records [visible Lighting and World field checks](perf/0652-lighting-i
 ## Round 674: Pass 38 coverage consolidation
 
 The [inventory reconciliation](tasks/0656-inventory-consolidation.md) records the signed inputs, counts and reproduction command for the [tool register](perf/0630-inventory.tsv).
+
+## Round 657: blend-shape lookup during posing
+
+Shinano inside SideRail ran 57 spring chains during every movement of the matched IK and FK drags. The indexed scratch build saved about 1.6–2.0 ms of mean editor work per movement. Some editor intervals still exceeded 16.67 ms. See [task 0657](tasks/0657-ik-fk-frame-budget.md) for the fixture, two alternating comparisons per gesture and their limits.
+
+## Round 658: Play frame order during a rig drag
+
+The ordinary editor loop presented 600 sampled movement frames with physics active. Cadence exceeded 16.67 ms in 5 of 120 intervals for Shinano alone and 120 of 480 in SideRail. See [task 0658](tasks/0658-play-pose-order.md) for the fixture and native same-frame check.
+
+## Round 659: Vulkan presentation during a physics-enabled pose
+
+Queued Vulkan presentation reduced SideRail's mean editor work from 18.47 to 11.42 ms for IK and from 16.92 to 11.65 ms for FK. The worst intervals were 22.31 and 22.90 ms. Each movement stepped springs once and processed 57 chains. See [task 0659](tasks/0659-vulkan-queued-presentation.md) for the alternating comparison and all four fixture and gesture results.
+
+## Round 660: staggered skin-key verification during posing
+
+SideRail FK's worst movement interval fell from 19.79 to 14.34 ms, with all 120 timed moves within budget. SideRail IK's worst fell from 23.67 to 16.82 ms, with one miss out of 120. See [task 0660](tasks/0660-stagger-skin-key-verification.md) for standalone Shinano measurements, first-move timings, and cache correctness checks.
+
+## Round 661 — sparse skin-weight verification
+
+The skin-key membership scan uses a block screen on sparse vertex groups. Cache verification still visits the same groups on the same schedule. Across four 120-movement IK and FK cases on Shinano and SideRail, per-case skin-key p95 fell from 2.25–2.42 ms to 1.07–1.21 ms. The control missed two 16.67 ms deadlines and the optimized scan met all 480. Longer expiry cases are tracked separately.
+
+## Round 662 — refresh kept Vulkan rows in cohorts
+
+Refresh stable opaque rows across held movements. Transparent rows still refresh together to avoid frequent re-sorting and repacking. In 120-movement SideRail runs the peak row count fell from 360 to 75 in IK and 77 in FK. With the optimized weight scan, peak host GPU work fell from 4.38 to 4.08 ms in IK and from 4.32 to 3.95 ms in FK. The joined short replay met all 480 deadlines.
+
+## Round 664 — retire aged Vulkan mesh allocations off the editor thread
+
+An age sweep invalidates its card mesh IDs together. The worker spaces physical mesh-batch frees across frames, so the driver can make progress on graphics work between them. Count and byte limits cover pending and actively freeing allocations. Memory pressure drains the queue without the pacing pause. The production replay met all eight retirement intervals and all release and following-frame deadlines. Two of the 4,800 movements exceeded 16.67 ms before retirement began. Q-07 remains open.
+
+## Round 665 — avoid repeat transparency packing and a fresh scene fence
+
+Fresh transparency jobs prove whether the previous corner packing can serve the refreshed rows. On SideRail, scheduled refreshes previously sorted 24,419 triangles and packed 73,257 corners even when Vulkan kept the existing GPU upload. The scheduled transparency stage fell from a median 1.87–1.91 ms to 0.41–0.46 ms on the measured SideRail runs. Due ordinary meshes below the memory budget retire before an eligible asynchronous Scene submission. All SideRail expiry and following intervals met 16.67 ms in the joined runs. Q-07 remains open for the remaining intervals.
+
+## Round 666 — reuse CPU transparency bounds across row bands
+
+The CPU transparent pass keeps the stable blend order when visiting bands. It builds only bounded band references and retains a sorted scan for heavy overlap. At 1280 × 720 on the constrained two-core CPU viewport, the 16,384-triangle blended fixture's frame p95 fell from 14.93–16.92 ms to 11.17–13.58 ms. Dense headless work remains above the 6.94 ms target for 144 FPS.
+
+## Round 669: automatic overlap checks on two cores
+
+On the pinned WSL fixture with 5,000 selected faces, 8 GiB and zero swap, repeat-redraw p95 fell from 62.88 to 30.93 ms across both executable orders. The candidate deferred fresh automatic work until a quiet interval and eliminated previous-worker overlap with the measured repeat. The isolated idle control showed the added feedback cost. See [task 0669](tasks/0669-overlap-edit-tail.md) for the matched redraw, readiness, and completion measurements.
+
+## Round 672: stationary CPU viewport shadow reuse
+
+In the generated dense playback fixture on two pinned WSL cores, 8 GiB and zero swap, the stable shadow frame eliminated 30 stationary redraws per trial. The map still drew the moving caster at each pose. The separate crossing probe measured a mean 19.37 ms reduction within a bucket, a mean 2.81 ms reduction at center-only changes, and a mean 2.73 ms increase at combined center and radius changes. Dense frames still exceeded the 6.944 ms work budget. See [task 0672](tasks/0672-stable-cpu-shadow-frame.md) for the timing, coverage, and isolated controls.
+
+## Round 673: Unity GUID-index reuse
+
+In the constrained native WSL import fixture, unchanged index medians fell from 1.50 to 1.30 ms at 100 objects, 10.95 to 8.10 ms at 1,000 and 22.55 to 15.65 ms at 10,000. The saved results matched exactly. First-index overhead and first whole-import costs varied by size. See [task 0673](tasks/0673-reuse-unity-metadata-hashes.md) for the paired results and validation boundaries.
+
+## Round 677: warmed overlap markers on two cores
+
+On the 1,000-face fixture, the warmed framed Scene p95 fell from 8.39–11.29 ms to 1.10–1.19 ms with two pinned cores, an 8 GiB ceiling and no swap. The editor compares the actual underlay before replaying the pixel patch, and keeps the normal draw as the fallback. See [task 0677](tasks/0677-overlap-marker-reuse.md) for the small and offscreen controls, cache lifetime and exact output comparison.
+
+## Round 681: stable loaded material catalogs
+
+In the paired 10,000-material test, the median steady frame fell from 0.82–0.88 ms to 0.44 ms after removing the repeated catalog signature. The single-entry control changed by 0.003–0.006 ms. Rebuilding after an actual addition cost more in both instrumented orders. The exact saved scenes and ordered keys matched at all three sizes. [Task 0681](tasks/0681-material-catalog-frame-hashing.md)
+
+## Round 682: Dense flat-mesh Edit Mode entry
+
+On the two-core, 8 GiB, zero-swap CPU fixture, the 500k-face sphere's command and first frame took 334.53–337.00 ms on stock and 244.95–247.66 ms with direct corner-normal writes. Its first flat mesh build fell from 124.42–130.41 ms to 70.89–71.78 ms. The 50k control's 5.52 ms gain and 3.39 ms slowdown fell within the two stock runs' 11.38 ms spread. See [task 0682](tasks/0682-cold-edit-mode-entry.md) for the paired clocks and exact display, geometry and overlap evidence.
+
+## Round 684: CPU Bloom on fresh Game frames
+
+The Low-tier World fixture at 524 × 257 fell from 77.66–77.69 ms to 70.54–70.84 ms median Game work. At 782 × 383, World fell from 121.72–123.37 ms to 114.80–115.17 ms and the small scene fell from 51.43–52.15 ms to 45.81–45.95 ms. These are forced Game redraws on two cores. The held Game medians changed by at most 0.012 ms. See [task 0684](tasks/0684-cpu-game-frame-attribution.md) for the paired controls and exact pixel, depth, ID and HDR evidence.
+
+## Round 697 CPU realtime lightmap gather
+
+Matched two-core Linux trials saved 2.25–4.68 ms per 16,384-texel batch including coefficient preparation. Dense full-slice headless Editor frame medians improved by 5.147 and 1.417 ms across the two orders, beyond 0.741 ms of stock drift. Every full slice still exceeded 6.944 ms. [Measurements and controls](perf/0697-realtime-lightmap-ray-coefficients.md)
+
+## Round 711 LightTree split prefix
+
+With two CPU cores, 8 GiB and zero swap, Rendered Camera Preview's seven steady rig-drag frame bodies were 5.2–6.7% faster on the 14,988-emitter fixture. LightTree rebuild time fell by 137–154 ms in total across the seven moves. All seven frames still missed a 144 FPS deadline. Fixed-sample visual output matched exactly.
+
+## Round 713 Toon Point falloff
+
+On the two-core, 8 GiB CPU Scene rig drag, median paired frame-body savings were 15.89 ms forward and 14.03 ms reverse across seven steady move samples. The candidate medians were about 148 ms per move. All seven moves in each order still exceeded the 144 FPS frame budget. Output matched exactly, including the transparent Toon cases.
+
+## Round 715 CPU Bloom tent coordinates
+
+In mirrored two-core, 8 GiB CPU runs, median redraw frame-body times fell by 8.24 and 7.93 ms in Game-only and 11.08 and 11.97 ms in split Scene and Game, beyond matched stock drift in both orders. Candidate medians were about 68 ms and 88–89 ms, respectively. Filters-off frame-body changes stayed within stock drift. The default split held frame was 0.104 ms slower in reverse against 0.093 ms of stock drift.

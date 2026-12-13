@@ -1,4 +1,6 @@
-# Handoff: Blendity at 1.0.0
+# Blendity handoff
+
+For the 1.1.0 release, see the [release task](../tasks/0743-release-1.1.0.md), the [changelog](../../CHANGELOG.md), and the guides for [collaboration](../guides/collaboration.md) and [version control](../guides/version-control.md). The original 1.0.0 handoff follows.
 
 Written 2026-11-18, the day Blendity ships as 1.0.0. The project was built in about six weeks (2026-10-05 to
 2026-11-18) by one owner working with Claude Code sessions: 574 rounds of work in 28 passes, each round a spec, a
