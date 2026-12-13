@@ -305,7 +305,7 @@ void run_version_control_tests() {
     };
     if (!p.click("Branches and sync") || !p.click("Pull fast-forward") || !p.click("Confirm operation")) return;
     CHECK(p.ed.scene().name == original && p.state().review_path == path);
-    if (!p.click("Reload scene from disk")) return;
+    if (!p.click("Reload Scene from Disk")) return;
     CHECK(p.ed.scene().name == "Updated on disk");
     CHECK(p.state().review_path.empty());
   });

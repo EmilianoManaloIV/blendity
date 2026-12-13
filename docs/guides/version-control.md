@@ -25,7 +25,7 @@ Select an unmerged file and choose **Compare conflict**. The panel shows the com
 
 Choose **Use base**, **Use local** or **Use incoming** and confirm. Choosing an absent version accepts deletion. To keep the opposite version alongside a local or incoming choice, enter a new project-relative filename in an existing directory. Review that copy separately when staging the resolved merge. After resolving every conflicted path, commit the staged merge result.
 
-If Git may have changed the open scene on disk, choose **Reload scene from disk** to open it through the normal scene loader. **Keep editor copy for next save** keeps the current scene in memory and permits a later save to write it back. If a reload would discard subsequent edits, the editor prompts about those edits.
+If Git may have changed the open scene on disk, choose **Reload Scene from Disk** to open it through the normal scene loader. **Keep Editor Copy for Next Save** keeps the current scene in memory and permits a later save to write it back. If a reload would discard subsequent edits, the editor prompts about those edits.
 
 ## Publish and review on GitHub
 

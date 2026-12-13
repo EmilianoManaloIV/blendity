@@ -235,7 +235,7 @@ void Editor::draw_version_control(const Recti &r) {
   u.label(row(2), display(s.notice), u.theme.text_bright);
   u.tooltip(s.notice);
   if (s.busy()) {
-    if (u.button(row(3), "Cancel operation")) s.cancel();
+    if (u.button(row(3), "Cancel Operation")) s.cancel();
     u.tooltip("Request cancellation of the current command. Check its result before retrying.");
     return;
   }
@@ -243,7 +243,7 @@ void Editor::draw_version_control(const Recti &r) {
   int head = 3;
   if (!s.review_path.empty()) {
     u.label(row(head++), "Git may have changed " + display(fs::filename(s.review_path)), u.theme.text_bright);
-    if (u.button(row(head++), "Reload scene from disk")) {
+    if (u.button(row(head++), "Reload Scene from Disk")) {
       const auto path = s.review_path;
       if (!fs::exists(path)) s.notice = "The scene was deleted on disk. Keep the editor copy to save it again.";
       else defer([this, path, scene = s.review_scene] {
@@ -252,7 +252,7 @@ void Editor::draw_version_control(const Recti &r) {
       });
     }
     u.tooltip("Open the version saved on disk and review any unsaved editor changes first.");
-    if (u.button(row(head++), "Keep editor copy for next save")) s.review_path.clear();
+    if (u.button(row(head++), "Keep Editor Copy for Next Save")) s.review_path.clear();
     u.tooltip("Keep the current scene open so you can save it again.");
   }
   Recti body{r.x, r.y + head*h, r.w, r.h - head*h};
