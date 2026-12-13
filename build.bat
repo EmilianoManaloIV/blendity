@@ -150,7 +150,7 @@ set LIBDEFS=%LIBDEFS% /DIMATH_DLL /DOPENEXR_DLL /DMANIFOLD_PAR=1 /DJPH_SHARED_LI
 :libs_done
 set "USE_RTC=0"
 if not "%BLENDITY_NO_LIBS%"=="1" if defined BLENDITY_RTC_ROOT (
-  for %%f in (include\rtc\rtc.h lib\datachannel.lib bin\datachannel.dll LICENSE share\licenses\OpenSSL.txt) do if not exist "%BLENDITY_RTC_ROOT%\%%f" (
+  for %%f in (include\rtc\rtc.h lib\datachannel.lib bin\datachannel.dll LICENSE share\licenses\OpenSSL.txt share\licenses\plog.txt) do if not exist "%BLENDITY_RTC_ROOT%\%%f" (
     echo [blendity] Incomplete libdatachannel SDK: missing %%f
     exit /b 1
   )
@@ -424,6 +424,10 @@ if exist dist\windows\embree4.dll if not exist dist\windows\sycl*.dll (
 exit /b 0
 
 :deploy_rtc
+rem The upstream SDK uses the shared MSVC runtime even without the Blender libraries.
+if "%USE_LIBS%"=="0" if defined VCToolsRedistDir (
+  for /d %%c in ("%VCToolsRedistDir%x64\Microsoft.VC*.CRT") do for %%f in ("%%c\*.dll") do call :deploy_file "%%f"
+)
 if defined _BLENDITY_INCREMENTAL_PLAN (
   echo dll^|"%BLENDITY_RTC_ROOT%\bin\datachannel.dll"
 ) else (

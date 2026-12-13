@@ -13,6 +13,12 @@ URL = f"https://github.com/paullouisageneau/libdatachannel/releases/download/v0.
 SHA256 = "9b7b0bc1446af329290adccde2bc17034991b09ec23321e64115ac8fd9330e52"
 
 
+# The upstream Windows archive omits the license for its pinned plog submodule.
+PLOG_COMMIT = "94899e0b926ac1b0f4750bfbd495167b4a6ae9ef"
+PLOG_LICENSE = f"https://raw.githubusercontent.com/SergiusTheBest/plog/{PLOG_COMMIT}/LICENSE"
+PLOG_SHA256 = "e4d01796524cbc13b1571a1f0914823c6a23b316ba039e7014f47a4eef7fd4c3"
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("destination", type=Path, help="new SDK prefix for BLENDITY_RTC_ROOT")
@@ -34,6 +40,11 @@ def main():
                          "LICENSE", "share/licenses/OpenSSL.txt"):
             if not (root / required).is_file():
                 raise ValueError(f"missing SDK file: {required}")
+        with urllib.request.urlopen(PLOG_LICENSE, timeout=30) as response:
+            notice = response.read(8192)
+        if hashlib.sha256(notice).hexdigest() != PLOG_SHA256:
+            raise ValueError("plog license SHA-256 mismatch")
+        (root / "share/licenses/plog.txt").write_bytes(notice)
         root.rename(dest)
     print(dest)
 
