@@ -36,17 +36,28 @@ std::string key_for_object(const collab::EditorView &view, uint64_t id) {
 }  // namespace
 
 void Editor::collaboration_tick() {
-  const bool changed = collaboration_->changed();
-  collaboration_->acknowledge();
+  const bool changed = collaboration_->acknowledge();
   if (!collab_follow_) return;
   if (collab_bound_scene_ && collab_bound_scene_ != scene_.get()) {
     collab_follow_ = false;
     collab_dirty_ = false;
+    collab_capture_failed_ = false;
+    collab_capture_serial_ = 0;
+    collab_base_.reset();
     collaboration_annotations_.clear();
     return;
   }
   if (changed) {
     const auto view = collaboration_->view();
+    if (collab_capture_serial_ && view.capture_serial == collab_capture_serial_) {
+      collab_capture_failed_ = !view.capture_ok;
+      if (view.capture_ok && view.capture_base) collab_base_ = view.capture_base;
+      if (view.capture_ok && collab_capture_serial_ == collab_edit_serial_) {
+        collab_dirty_ = false;
+        scene_dirty_ = false;
+      }
+      collab_capture_serial_ = 0;
+    }
     collaboration_annotations_.clear();
     for (const auto &label : view.labels) {
       const auto it = view.object_ids.find(label.first);
@@ -70,21 +81,32 @@ void Editor::collaboration_tick() {
     }
   }
   if (interacting() || playing_ || pending_change_ || file_jobs_running() || render_job_) return;
-  if (collab_dirty_ && scene_) {
+  if (collab_dirty_ && scene_ && collab_base_) {
+    if (collab_capture_serial_ || collab_capture_failed_) return;
     const auto view = collaboration_->view();
-    if (view.busy || view.scene.empty()) return;
-    if (collaboration_->enqueue({collab::Action::Capture, {view.scene}, scene_->clone()})) collab_dirty_ = false;
+    if (view.busy) return;
+    if (collaboration_->enqueue({collab::Action::Capture, {collab_base_->scene}, scene_->clone(),
+                                 collab_base_, collab_edit_serial_}))
+      collab_capture_serial_ = collab_edit_serial_;
     return;
   }
-  if (auto next = collaboration_->take_scene()) {
+  if (!collab_base_ && scene_dirty_ &&
+      (!collab_initial_publication_ || collab_initial_serial_ != collab_edit_serial_)) return;
+  auto next = collaboration_->take_scene();
+  if (next.scene) {
     const auto selected = selection_;
     const uint64_t active = active_;
-    open_scene_landed({}, std::move(next), true);
+    const bool restore_edit_mode = edit_mode_ && collab_base_ && next.base &&
+                                   collab_base_->scene == next.base->scene;
+    open_scene_landed({}, std::move(next.scene), true);
     collab_bound_scene_ = scene_.get();
+    collab_base_ = std::move(next.base);
+    collab_initial_publication_ = false;
     // A remote scene update keeps the local selection if its objects still exist.
     selection_ = selected;
     active_ = active;
     prune_selection();
+    if (restore_edit_mode && active_) enter_edit_mode();
     edit_epoch::bump();
     ui_.redraw = true;
   }
@@ -116,6 +138,10 @@ void Editor::draw_collaboration_annotations(const Recti &view) {
 
 bool Editor::collaboration_undo() {
   if (!collaboration_ || !collab_follow_ || collab_bound_scene_ != scene_.get() || interacting()) return false;
+  if (collab_dirty_ || collab_capture_serial_) {
+    Log::warn("Finish the local shared edit before undoing a published change");
+    return true;
+  }
   if (!collaboration_->enqueue({collab::Action::Undo, {}, {}})) Log::warn("Collaboration is still processing an edit");
   return true;
 }
@@ -132,35 +158,41 @@ bool Editor::collaboration_command(const std::vector<std::string> &args, const s
     collaboration_ = std::make_unique<collab::EditorCollaboration>(
         std::filesystem::u8path(fs::join(project_root_, ".blendity-collaboration")));
   const auto send = [&](Action action, std::vector<std::string> values = {}, std::unique_ptr<Scene> snapshot = {}) {
-    if (!collaboration_->enqueue({action, std::move(values), std::move(snapshot)}))
+    const bool queued = collaboration_->enqueue({action, std::move(values), std::move(snapshot)});
+    if (!queued)
       Log::warn("Collaboration is still processing your changes");
     ui_.redraw = true;
+    return queued;
   };
   if (operation == "create" || operation == "addscene") {
-    if (!scene_ || playing_ || interacting()) return true;
+    if (!scene_ || playing_ || interacting() || pending_change_ || collab_dirty_ || collab_capture_serial_) return true;
     auto snapshot = scene_->clone();
     const std::string name = command_text(line, 2);
-    collab_follow_ = true;
-    collab_bound_scene_ = scene_.get();
-    send(operation == "create" ? Action::Create : Action::AddScene, {name},
-         std::move(snapshot));
+    if (send(operation == "create" ? Action::Create : Action::AddScene, {name}, std::move(snapshot))) {
+      collab_follow_ = true;
+      collab_initial_publication_ = !collab_base_;
+      collab_initial_serial_ = collab_edit_serial_;
+    }
   }
   else if (operation == "open" || operation == "scene" || operation == "join") {
-    if (scene_dirty_ && (!collab_follow_ || collab_dirty_)) {
+    if (pending_change_ || (!collab_base_ && scene_dirty_) || collab_dirty_ || collab_capture_serial_) {
       Log::warn("Save the current scene before switching to a shared copy");
       return true;
     }
-    collab_follow_ = true;
-    collab_bound_scene_ = nullptr;
-    if (operation == "open") send(Action::Open);
-    if (operation == "scene") send(Action::ChooseScene, {arg(2)});
-    if (operation == "join") send(Action::Join, {arg(2), arg(3), arg(4)});
+    const bool queued = operation == "open" ? send(Action::Open) : operation == "scene" ?
+        send(Action::ChooseScene, {arg(2)}) : send(Action::Join, {arg(2), arg(3), arg(4)});
+    if (queued) {
+      collab_follow_ = true;
+      collab_initial_publication_ = false;
+    }
   }
   else if (operation == "offer") send(Action::Offer, {arg(2)});
   else if (operation == "approve") send(Action::Approve, {arg(2), arg(3)});
   else if (operation == "offline") send(Action::Offline);
-  else if (operation == "note")
-    send(Action::Note, {arg(2) == "project" ? "" : collaboration_->view().scene, command_text(line, 3)});
+  else if (operation == "note") {
+    const auto view = collaboration_->view();
+    send(Action::Note, {arg(2) == "project" ? "" : view.scene, command_text(line, 3), view.head});
+  }
   else if (operation == "label") send(Action::Label, {key_for_object(collaboration_->view(), active_), command_text(line, 2)});
   else if (operation == "pin") {
     std::string target = key_for_object(collaboration_->view(), active_);
@@ -224,6 +256,10 @@ void Editor::collaboration_panel() {
   label((view.project.empty() ? "Local copy" : view.project) + "  ·  " + view.role + "  ·  " +
         std::to_string(view.peers) + (view.peers == 1 ? " peer" : " peers"));
   if (!view.status.empty()) label(abbreviated(view.status), true);
+  if (collab_capture_failed_) {
+    label("Local edit is still open. Save As keeps a separate copy.", true);
+    if (u.menu_item("Retry Publishing Local Edit")) collab_capture_failed_ = false;
+  }
   if (view.project.empty()) {
     field("collab_name", "Shared project name", collab_project_name_);
     action("Create Shared Project", {"collaboration", "create"}, "collaboration create " + collab_project_name_);
@@ -262,10 +298,22 @@ void Editor::collaboration_panel() {
     const auto current = view.labels.find(object);
     if (current != view.labels.end()) label(abbreviated(current->second));
     field("collab_note", "Note, label or pinned comment", collab_note_);
-    if (u.menu_item("Load Project Note")) collab_note_ = view.project_note;
-    if (u.menu_item("Save Project Note")) send(Action::Note, {"", collab_note_});
-    if (u.menu_item("Load Scene Note")) collab_note_ = view.note;
-    if (u.menu_item("Save Scene Note") && !view.scene.empty()) send(Action::Note, {view.scene, collab_note_});
+    if (u.menu_item("Load Project Note")) {
+      collab_note_ = view.project_note;
+      collab_note_scene_.clear();
+      collab_note_revision_ = view.head;
+    }
+    if (u.menu_item("Save Project Note"))
+      send(Action::Note, {"", collab_note_, collab_note_scene_.empty() && !collab_note_revision_.empty()
+                                              ? collab_note_revision_ : view.head});
+    if (u.menu_item("Load Scene Note") && !view.scene.empty()) {
+      collab_note_ = view.note;
+      collab_note_scene_ = view.scene;
+      collab_note_revision_ = view.head;
+    }
+    if (u.menu_item("Save Scene Note") && !view.scene.empty())
+      send(Action::Note, {view.scene, collab_note_, collab_note_scene_ == view.scene && !collab_note_revision_.empty()
+                                                    ? collab_note_revision_ : view.head});
     if (u.menu_item("Label Selected Object", nullptr, false, !object.empty())) send(Action::Label, {object, collab_note_});
     if (u.menu_item("Add Scene Pin") && !view.scene.empty()) {
       const std::string target = object.empty() ? strprintf("@%.9g,%.9g,%.9g", cam_.pivot.x, cam_.pivot.y, cam_.pivot.z) : object;

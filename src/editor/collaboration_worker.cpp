@@ -3,6 +3,7 @@
 
 #include "../core/collab_peers.h"
 #include "../core/collab_transport.h"
+#include "../core/core.h"
 #include "../scene/collab_scene.h"
 
 #include <algorithm>
@@ -14,6 +15,7 @@ namespace {
 
 constexpr size_t attachment_limit = 8 * 1024 * 1024;
 constexpr size_t note_limit = 256 * 1024;
+constexpr unsigned frame_window = 8;
 constexpr const char *asset_prefix = "assets/files/";
 
 bool portable_asset_name(const std::string &name) {
@@ -90,6 +92,7 @@ struct Connection {
   bool incoming = false;
   std::string peer;
   PeerState state = PeerState::idle;
+  unsigned unacknowledged = 0, acknowledgements = 0;
 };
 
 class Worker {
@@ -99,12 +102,13 @@ public:
   void process(EditorJob job);
   bool network();
   EditorView view();
-  std::unique_ptr<Scene> refresh();
+  SceneLanding refresh();
   void close();
 
 private:
   bool open(bool create);
-  void publish_scene(const std::string &scene, std::unique_ptr<Scene> snapshot);
+  bool publish_scene(const std::string &scene, std::unique_ptr<Scene> snapshot, const SceneBase *base,
+                     std::shared_ptr<const SceneBase> *captured_base = nullptr);
   void submit(Edit edit);
   void set(const std::string &key, std::optional<std::string> value);
   void attach(const std::string &file);
@@ -112,6 +116,7 @@ private:
   void share_asset(const std::string &name);
   void install_assets();
   std::optional<std::filesystem::path> asset_path(const std::string &name, bool make_dirs) const;
+  bool admit_asset(const std::string &relative);
   void choose_conflict(const std::vector<std::string> &args);
   TransportOptions transport_options(const std::string &servers);
 
@@ -128,6 +133,9 @@ private:
   std::optional<Edit> last_edit_;
   std::map<std::string, Value> choices_;
   std::pair<std::string, std::string> conflict_heads_;
+  uint64_t capture_serial_ = 0, pending_capture_ = 0;
+  std::shared_ptr<const SceneBase> capture_base_, pending_capture_base_;
+  bool capture_ok_ = false;
   bool opened_ = false, choose_ = false;
 };
 
@@ -135,7 +143,7 @@ bool Worker::open(bool create) {
   auto &project = session_.project();
   if (!opened_) {
     std::string error;
-    if (!project.open(error)) {
+    if (!session_.open(error)) {
       status_ = error;
       return false;
     }
@@ -161,37 +169,50 @@ void Worker::set(const std::string &key, std::optional<std::string> value) {
   if (before != value) submit({{{key, std::move(before), std::move(value)}}});
 }
 
-void Worker::publish_scene(const std::string &scene, std::unique_ptr<Scene> snapshot) {
+bool Worker::publish_scene(const std::string &scene, std::unique_ptr<Scene> snapshot, const SceneBase *visible,
+                           std::shared_ptr<const SceneBase> *captured_base) {
   if (!snapshot || !collaboration_id(scene) || session_.project().id().empty() || session_.editing()) {
     status_ = "The scene is waiting for a writable project copy";
-    return;
+    return false;
   }
   const std::string name = snapshot->name.empty() ? "Untitled" : snapshot->name;
   const auto &all = session_.project().records();
-  const RecordMap base = scene_records(all, scene);
-  const RecordMap &visible = scene == scene_ && !shown_.empty() ? shown_ : base;
+  const RecordMap empty;
+  const RecordMap &base = visible ? visible->records : empty;
   RecordMap captured;
   std::string error;
-  collab_scene::Ids mapping = ids_[scene];
-  if (!collab_scene::encode(std::move(snapshot), visible, mapping, captured, error)) {
+  collab_scene::Ids mapping = visible ? visible->ids : collab_scene::Ids{};
+  if (!collab_scene::encode(std::move(snapshot), base, mapping, captured, error)) {
     status_ = error;
-    return;
+    return false;
   }
-  Edit edit = record_difference(visible, captured);
+  Scene verified;
+  auto verified_ids = mapping;
+  if (!collab_scene::apply_remote(captured, verified_ids, verified, error,
+                                  [this](const std::string &path) { return admit_asset(path); })) {
+    status_ = "Scene could not be shared: " + error;
+    return false;
+  }
+  Edit edit = record_difference(base, captured);
   const std::string prefix = scene_prefix(scene);
   for (auto &change : edit.changes) change.key.insert(0, prefix);
-  const auto old_name = record_value(all, prefix + "name");
+  const Value old_name = visible ? Value{visible->name} : Value{};
   if (old_name != name) edit.changes.push_back({prefix + "name", old_name, name});
-  if (edit.changes.empty()) return;
-  if (!session_.submit(edit, error)) {
+  edit.changes.erase(std::remove_if(edit.changes.begin(), edit.changes.end(), [&](const Change &change) {
+    return record_value(all, change.key) == change.after;
+  }), edit.changes.end());
+  if (!edit.changes.empty() && !session_.submit(edit, error)) {
     status_ = error;
-    return;
+    return false;
   }
+  if (captured_base)
+    *captured_base = std::make_shared<SceneBase>(SceneBase{scene, name, std::move(captured), mapping});
+  if (edit.changes.empty()) return true;
   last_edit_ = std::move(edit);
   ids_[scene] = std::move(mapping);
-  scene_ = scene;
-  shown_ = std::move(captured);
+  if (!visible) scene_ = scene;
   status_ = session_.editing() ? "Waiting for the host to commit the scene" : "Scene published";
+  return true;
 }
 
 TransportOptions Worker::transport_options(const std::string &servers) {
@@ -241,6 +262,25 @@ std::optional<std::filesystem::path> Worker::asset_path(const std::string &name,
   const auto status = std::filesystem::symlink_status(target, ec);
   if (std::filesystem::is_symlink(status) || std::filesystem::is_directory(status)) return {};
   return target;
+}
+
+bool Worker::admit_asset(const std::string &relative) {
+  if (relative.compare(0, 7, "Assets/") != 0) return false;
+  const std::string name = relative.substr(7);
+  if (!portable_asset_name(name)) return false;
+  auto extension = std::filesystem::u8path(name).extension().u8string();
+  for (char &c : extension) if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+  // Material and procedural assets can have dependencies outside the verified file.
+  static const std::set<std::string> image_formats{
+      ".png", ".jpg", ".jpeg", ".webp", ".bmp", ".exr", ".hdr", ".tga", ".tif", ".tiff", ".dds"};
+  if (!image_formats.count(extension)) return false;
+  const auto &records = session_.project().records();
+  const auto approved = records.find(asset_prefix + name);
+  if (approved == records.end()) return false;
+  const auto path = asset_path(name, false);
+  if (!path) return false;
+  const auto bytes = read_local_file(*path, attachment_limit);
+  return bytes && *bytes == approved->second;
 }
 
 void Worker::share_asset(const std::string &name) {
@@ -314,15 +354,32 @@ void Worker::process(EditorJob job) {
         status_ = error;
         break;
       }
-      publish_scene(new_collaboration_id(), std::move(job.scene));
-      choose_ = true;
+      choose_ = publish_scene(new_collaboration_id(), std::move(job.scene), nullptr);
       break;
     }
     case Action::AddScene:
-      publish_scene(new_collaboration_id(), std::move(job.scene));
-      choose_ = true;
+      if (publish_scene(new_collaboration_id(), std::move(job.scene), nullptr)) choose_ = true;
       break;
-    case Action::Capture: publish_scene(arg(0), std::move(job.scene)); break;
+    case Action::Capture: {
+      if (!job.base || job.base->scene != arg(0)) {
+        capture_serial_ = job.serial;
+        capture_base_.reset();
+        capture_ok_ = false;
+        break;
+      }
+      std::shared_ptr<const SceneBase> captured;
+      const bool ok = publish_scene(arg(0), std::move(job.scene), job.base.get(), &captured);
+      if (ok && session_.editing()) {
+        pending_capture_ = job.serial;
+        pending_capture_base_ = std::move(captured);
+      }
+      else {
+        capture_serial_ = job.serial;
+        capture_base_ = std::move(captured);
+        capture_ok_ = ok;
+      }
+      break;
+    }
     case Action::ChooseScene:
       if (collaboration_id(arg(0)) && record_value(project.records(), scene_prefix(arg(0)) + "name")) {
         scene_ = arg(0);
@@ -371,10 +428,27 @@ void Worker::process(EditorJob job) {
       break;
     }
     case Action::Offline: close(); status_ = "Working offline"; break;
-    case Action::Note:
-      if (arg(1).size() <= note_limit && (arg(0).empty() || collaboration_id(arg(0)))) set(note_key(arg(0)), arg(1));
-      else status_ = "The note is too large or has no target scene";
+    case Action::Note: {
+      if (arg(1).size() > note_limit || (!arg(0).empty() && !collaboration_id(arg(0)))) {
+        status_ = "The note is too large or has no target scene";
+        break;
+      }
+      const std::string key = note_key(arg(0));
+      Revision base;
+      std::string error;
+      if (!project.store().read_revision(arg(2), base, error)) {
+        status_ = "Load the current note before saving";
+        break;
+      }
+      const Value before = record_value(base.records, key);
+      if (record_value(project.records(), key) == Value{arg(1)}) break;
+      if (record_value(project.records(), key) != before) {
+        status_ = "Note changed elsewhere. Copy your text before reloading the note.";
+        break;
+      }
+      submit({{{key, before, arg(1)}}});
       break;
+    }
     case Action::Label:
       if (collaboration_id(scene_) && valid_record_key(arg(0)) && arg(0).find('/') == std::string::npos && arg(1).size() <= 256)
         set("labels/" + scene_ + "/" + arg(0), arg(1).empty() ? Value{} : Value{arg(1)});
@@ -423,8 +497,12 @@ bool Worker::network() {
       const auto event = lan_.poll(sender, invite);
       if (event == LanEvent::none) break;
       if (event == LanEvent::requested && lan_advertise_) {
-        lan_remote_ = sender;
-        lan_sent_.clear();
+        if (!lan_remote_.port || (lan_remote_.ipv4 == sender.ipv4 && lan_remote_.port == sender.port)) {
+          lan_remote_ = sender;
+          const bool pending_invite = std::any_of(connections_.begin(), connections_.end(),
+                                                  [](const Connection &c) { return c.peer.empty(); });
+          if (!pending_invite) process({Action::Offer, {}, {}});
+        }
       }
       if (event == LanEvent::invite) {
         if (lan_remote_.ipv4 != sender.ipv4 || lan_remote_.port != sender.port) lan_sent_.clear();
@@ -453,16 +531,36 @@ bool Worker::network() {
       if (connection.peer.empty()) {
         connection.peer = transport.peer_id();
         ok = session_.add(connection.peer, connection.incoming);
+        lan_remote_ = {};
+        lan_sent_.clear();
         changed = true;
       }
       std::string frame;
-      for (int i = 0; ok && i < 16 && transport.receive(frame); ++i)
-        ok = session_.receive(connection.peer, frame), changed = true;
-      for (int i = 0; ok && i < 16; ++i) {
+      for (unsigned i = 0; ok && i < 2 * frame_window && transport.receive(frame); ++i) {
+        if (frame.size() == 1) {
+          const auto count = static_cast<unsigned char>(frame.front());
+          ok = count != 0 && count <= connection.unacknowledged;
+          if (ok) connection.unacknowledged -= count;
+        }
+        else {
+          ok = connection.acknowledgements < frame_window && session_.receive(connection.peer, frame);
+          if (ok) ++connection.acknowledgements;
+          changed = true;
+        }
+      }
+      if (ok && connection.acknowledgements) {
+        const auto result = transport.send(std::string(1, static_cast<char>(connection.acknowledgements)));
+        if (result == SendResult::sent) connection.acknowledgements = 0;
+        ok = result == SendResult::sent || result == SendResult::busy;
+      }
+      while (ok && connection.unacknowledged < frame_window) {
         frame = session_.next(connection.peer);
         if (frame.empty()) break;
         const auto result = transport.send(frame);
-        if (result == SendResult::sent) session_.sent(connection.peer);
+        if (result == SendResult::sent) {
+          ++connection.unacknowledged;
+          session_.sent(connection.peer);
+        }
         else {
           if (result != SendResult::busy) ok = false;
           break;
@@ -472,6 +570,10 @@ bool Worker::network() {
     }
     if (!ok) {
       if (!connection.peer.empty()) session_.remove(connection.peer);
+      else {
+        lan_remote_ = {};
+        lan_sent_.clear();
+      }
       transport.close();
       it = connections_.erase(it);
       status_ = session_.status().empty() ? "Peer connection closed" : session_.status();
@@ -503,6 +605,9 @@ EditorView Worker::view() {
   auto ids = ids_.find(scene_);
   if (ids != ids_.end()) result.object_ids = ids->second;
   result.busy = session_.editing();
+  result.capture_serial = capture_serial_;
+  result.capture_base = capture_base_;
+  result.capture_ok = capture_ok_;
   for (auto it = records.lower_bound("scenes/"); it != records.end() && it->first.compare(0, 7, "scenes/") == 0; ++it) {
     const size_t slash = it->first.find('/', 7);
     if (slash != std::string::npos && it->first.compare(slash, std::string::npos, "/name") == 0)
@@ -533,8 +638,15 @@ EditorView Worker::view() {
   return result;
 }
 
-std::unique_ptr<Scene> Worker::refresh() {
+SceneLanding Worker::refresh() {
   auto &project = session_.project();
+  if (pending_capture_ && !session_.editing()) {
+    capture_serial_ = pending_capture_;
+    pending_capture_ = 0;
+    capture_ok_ = session_.conflict() == nullptr;
+    capture_base_ = capture_ok_ ? std::move(pending_capture_base_) : nullptr;
+    pending_capture_base_.reset();
+  }
   if (project.head().empty() || session_.editing() || (!choose_ && shown_head_ == project.head())) return {};
   shown_head_ = project.head();
   if (scene_.empty()) {
@@ -543,25 +655,21 @@ std::unique_ptr<Scene> Worker::refresh() {
     scene_ = scenes.begin()->first;
     choose_ = true;
   }
-  const RecordMap next = scene_records(project.records(), scene_);
+  RecordMap next = scene_records(project.records(), scene_);
   if (next.empty() || (!choose_ && next == shown_)) return {};
   choose_ = false;
   auto scene = std::make_unique<Scene>();
   std::string error;
-  const auto admitted = [&](const std::string &relative) {
-    const std::string name = relative.compare(0, 7, "Assets/") == 0 ? relative.substr(7) : relative;
-    const auto approved = record_value(project.records(), asset_prefix + name);
-    const auto path = asset_path(name, false);
-    return approved && path && read_local_file(*path, attachment_limit) == approved;
-  };
-  if (!collab_scene::apply_remote(next, ids_[scene_], *scene, error, admitted)) {
+  if (!collab_scene::apply_remote(next, ids_[scene_], *scene, error,
+                                  [this](const std::string &path) { return admit_asset(path); })) {
     status_ = error;
     return {};
   }
   scene->name = record_value(project.records(), scene_prefix(scene_) + "name").value_or("Shared scene");
   scene->path.clear();  // Replicas never write an incoming scene over a local file.
   shown_ = next;
-  return scene;
+  auto base = std::make_shared<SceneBase>(SceneBase{scene_, scene->name, std::move(next), ids_[scene_]});
+  return {std::move(scene), std::move(base)};
 }
 
 void Worker::close() {
@@ -601,9 +709,9 @@ EditorView EditorCollaboration::view() {
   return view_;
 }
 
-std::unique_ptr<Scene> EditorCollaboration::take_scene() {
+SceneLanding EditorCollaboration::take_scene() {
   std::lock_guard<std::mutex> lock(mutex_);
-  return std::move(scene_);
+  return std::move(landing_);
 }
 
 void EditorCollaboration::run(std::filesystem::path replica) {
@@ -629,12 +737,12 @@ void EditorCollaboration::run(std::filesystem::path replica) {
     if (stop) break;
     changed = worker.network() || changed;
     if (!changed) continue;
-    auto scene = worker.refresh();
+    auto landing = worker.refresh();
     auto view = worker.view();
     {
       std::lock_guard<std::mutex> lock(mutex_);
       view_ = std::move(view);
-      if (scene) scene_ = std::move(scene);
+      if (landing.scene) landing_ = std::move(landing);
     }
     changed_.store(true, std::memory_order_release);
   }

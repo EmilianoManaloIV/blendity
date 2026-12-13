@@ -1,6 +1,6 @@
 # 0732: Integrate shared projects into the editor
 
-- **Status:** approved for dispatch
+- **Status:** implemented, integrated verification in progress
 - **Authorization:** owner approved the shared-project plan and requested implementation with the available weekly allowance.
 - **Requirements:** R-01, Q-05, Q-06
 - **Decisions:** ADR 0167
@@ -43,4 +43,4 @@ ADR 0167, this spec, the collaboration guide and the 0732 changelog fragment.
 
 ## Outcome
 
-Pending implementation and independent verification. The initial integration base is [PR 535](https://github.com/EmilianoManaloIV/blendity/pull/535).
+The initial integration base is [PR 535](https://github.com/EmilianoManaloIV/blendity/pull/535). Focused Linux peer and store checks passed 247 assertions, including late join, three-peer conflict handling, and interrupted draft recovery. Windows transport and scene checks passed independently. The joined test suite and release checks are in progress. The mixed-platform network and constrained LAN latency criteria still require measurements.

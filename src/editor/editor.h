@@ -104,6 +104,7 @@
 namespace bl {
 namespace collab {
 class EditorCollaboration;
+struct SceneBase;
 }
 
 namespace video {
@@ -5276,6 +5277,12 @@ class Editor {
   std::unique_ptr<collab::EditorCollaboration> collaboration_;
   Scene *collab_bound_scene_ = nullptr;
   bool collab_follow_ = false, collab_dirty_ = false;
+  std::shared_ptr<const collab::SceneBase> collab_base_;
+  uint64_t collab_edit_serial_ = 0, collab_capture_serial_ = 0;
+  uint64_t collab_initial_serial_ = 0;
+  bool collab_initial_publication_ = false;
+  bool collab_capture_failed_ = false;
+  std::string collab_note_revision_, collab_note_scene_;
   std::string collab_project_name_, collab_invite_, collab_digest_, collab_ice_, collab_note_, collab_label_, collab_file_;
   std::string collab_lan_address_, collab_conflict_key_, collab_resolution_;
   void collaboration_panel();

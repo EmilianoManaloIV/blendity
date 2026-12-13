@@ -46,10 +46,11 @@ through OBJ, FBX, glTF, STL, PLY and USD, verified both ways against Blender 5.2
 same computer as it changes (chapter~\ref{ch:bridges}).
 
 \section{The network}
-Two uses, both optional and both the user's choice: a once-a-day check of GitHub's releases for a newer build
-(\code{src/core/releases.cpp}; Preferences $>$ Updates), and Live Link's TCP server on 127.0.0.1 (no other computer can
-connect; it is one way out). There is no telemetry and no cloud; the only learned model in the product is the optional,
-local AI inbetweening download (\adr{0046}).
+Blendity can check GitHub for a newer build (\code{src/core/releases.cpp}; Preferences $>$ Updates), stream to
+local bridges through Live Link on 127.0.0.1, and host or join an explicitly invited shared project.
+Shared projects use authenticated WebRTC data channels, with optional relays, and keep their revision history on
+peer computers (\adr{0167}). There is no telemetry. The learned model for AI inbetweening is an optional local
+download (\adr{0046}).
 
 \section{The programs it follows}
 The context has a second ring: the programs whose ideas the editor reproduces, each credited in chapter~\ref{ch:licensing}

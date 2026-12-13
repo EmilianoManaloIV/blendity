@@ -4,6 +4,7 @@
 #include "../scene/budget.h"
 #include "editor.h"
 #include "editor_collaboration.h"
+#include "../core/collab_project.h"
 #include "../scene/blockout_piece_stack.h"  // (round 514)
 #include "../scene/pointcloud_object.h"     // (round 530: Create > Point Cloud)
 #include "../core/profiling.h"
@@ -434,6 +435,21 @@ void Editor::request_close() {
   if (board_dirty_) board_save();  // (task 0299: a change in the last second is kept)
   if (paper_dirty_) paper_save();  // (round 324)
   if (playing_) exit_play();  // (task 0254: first, so the auto-save runs on the scene Play restores - the edits made before Play - not on Play's discarded state)
+  if (collab_follow_ && collab_bound_scene_ == scene_.get()) {
+    if (scene_dirty_ || collab_dirty_ || collab_capture_serial_ || pending_change_) {
+      const std::string dir = fs::join(project_root_, ".blendity-collaboration/recovery");
+      const std::string path = fs::join(dir, collab::new_collaboration_id() + ".scene");
+      fold_edit_shape();
+      fs::make_dirs(dir);
+      if (!save_scene(*scene_, path)) {
+        Log::error("Could not keep the shared scene draft. Use Save As before closing.");
+        return;
+      }
+      Log::info("Saved shared scene recovery copy to %s", path.c_str());
+    }
+    running_ = false;
+    return;
+  }
   if (scene_dirty_) {
     std::string path = scene_->path.empty() ? fs::join(assets_dir_, "Scenes/" + scene_->name + ".scene") : scene_->path;
     /* Unity asks; we auto-save to avoid data loss (and keep a backup). */
@@ -2367,7 +2383,8 @@ void Editor::commit_undo() {
     stable_ = scene_->clone();
   }
   pending_change_ = false;
-  if (collaboration_ && collab_follow_ && collab_bound_scene_ == scene_.get()) collab_dirty_ = true;
+  if (collab_follow_) ++collab_edit_serial_;
+  if (collab_follow_ && collab_bound_scene_ == scene_.get()) collab_dirty_ = true;
   ProfileScope assets_scope{prof_.ms_commit_assets, {}};
   paint_flush_images();  // (task 0245: the Paint layers' PNGs before their textures' texts)
   const size_t clips_saved = save_dirty_clip_assets();
@@ -2715,19 +2732,34 @@ void Editor::save_scene_cmd(bool save_as) {
     return;
   }
   commit_undo();  // an edit this frame: its vertex groups mended before they are written
+  const bool shared = collab_follow_ && collab_bound_scene_ == scene_.get();
+  if (shared && !save_as && !after_save_) {
+    collaboration_tick();
+    return;
+  }
   if (save_as || scene_->path.empty()) {
-    defer([this] {
+    defer([this, shared] {
       const std::string dir = scene_->path.empty() ? fs::join(assets_dir_, "Scenes") : fs::parent(scene_->path);
       fs::make_dirs(dir);
       std::string path;
-      switch (pick_save_path("Save Scene As", fs::join(dir, scene_->name + ".scene"), {{"Blendity Scene", {".scene"}}}, path)) {
+      const std::string default_name = shared ? "Shared scene copy" : scene_->name;
+      switch (pick_save_path("Save Scene As", fs::join(dir, default_name + ".scene"), {{"Blendity Scene", {".scene"}}}, path)) {
         case PathPick::Cancelled: after_save_ = nullptr; return;  // (task 0254: an action waiting on this save is dropped)
         case PathPick::Unavailable:
           after_save_ = nullptr;
           dialog_ = Dialog::SaveAs;  // our own name prompt, saving into Assets/Scenes
-          dialog_text_ = scene_->name;
+          dialog_text_ = default_name;
           return;
         case PathPick::Chosen: break;
+      }
+      if (shared) {
+        const auto snapshot = scene_->clone();
+        if (save_scene(*snapshot, path)) run_after_save();
+        else {
+          after_save_ = nullptr;
+          Log::error("Could not write %s", path.c_str());
+        }
+        return;
       }
       scene_->name = fs::stem(path);
       scene_->path = path;
@@ -5212,6 +5244,18 @@ void Editor::draw_dialogs() {
         bool ok = u.button({b.right() - u.px(180), b.y + u.px(4), u.px(80), b.h - u.px(8)}, "Save") || done;
         if (u.button({b.right() - u.px(92), b.y + u.px(4), u.px(80), b.h - u.px(8)}, "Cancel")) close();
         if (ok && !dialog_text_.empty()) {
+          if (collab_follow_ && collab_bound_scene_ == scene_.get()) {
+            if (dialog_text_ == "." || dialog_text_ == ".." ||
+                dialog_text_.find_first_of("/\\:*?\"<>|") != std::string::npos) {
+              Log::warn("Enter a file name without path separators");
+              break;
+            }
+            const std::string path = fs::join(assets_dir_, "Scenes/" + dialog_text_ + ".scene");
+            const auto snapshot = scene_->clone();
+            if (save_scene(*snapshot, path)) close();
+            else Log::error("Could not write %s", path.c_str());
+            break;
+          }
           scene_->name = dialog_text_;
           scene_->path = fs::join(assets_dir_, "Scenes/" + dialog_text_ + ".scene");
           close();
