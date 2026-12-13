@@ -54,7 +54,8 @@ def create_fixture(tree, stock):
     worker.parent.mkdir(parents=True)
     shutil.copy2(ROOT / "tools/dev/incremental_windows.py", worker)
     for name in ("extern/ufbx/ufbx.c", "extern/sky/source/sky_hosek.cpp",
-                 "extern/sky/source/sky_multiple_scattering.cpp"):
+                 "extern/sky/source/sky_multiple_scattering.cpp", "extern/monocypher/monocypher.c",
+                 "extern/monocypher/optional/monocypher-ed25519.c"):
         put(tree, name, "")
     put(tree, "VERSION", "1.0.0\n")
     put(tree, "licenses/notice.txt", "fixture notice\n")
@@ -188,7 +189,7 @@ class Fixture:
 
     def cold_and_warm(self):
         clean = self.clean("00-stock")
-        package = self.build("01-empty-from-other-directory", (9, 2), cwd=self.work)
+        package = self.build("01-empty-from-other-directory", (11, 2), cwd=self.work)
         self.matches_stock_objects()
         for target in EXES:
             self.expect(clean, "1 1 1 0 0 0", target)
@@ -313,8 +314,8 @@ int registration = set_extra();
         (self.tree / "src/core/added.cpp").unlink()
         self.expect(self.build("31-remove-source"), "17 16 1 0 0 5")
         self.environment["CL"] += " /DFIXTURE_BIAS=9"
-        self.expect(self.build("32-compile-options", (9, 2)), "17 16 10 0 0 5")
-        self.expect(self.build("33-build-identity", (9, 2), BLENDITY_BUILD="fixture"),
+        self.expect(self.build("32-compile-options", (11, 2)), "17 16 10 0 0 5")
+        self.expect(self.build("33-build-identity", (11, 2), BLENDITY_BUILD="fixture"),
                     "17 16 10 0 0 5")
         previous = self.manifest.read_bytes()
         self.manifest.write_bytes(b"invalid json")
@@ -331,7 +332,7 @@ int registration = set_extra();
         (libs / "tbb/include").mkdir(parents=True)
         (libs / "tbb/lib").mkdir()
         archive = libs / "tbb/lib/tbb12.lib"
-        for value, counts in ((7, (9, 2)), (9, (0, 2))):
+        for value, counts in ((7, (11, 2)), (9, (0, 2))):
             put(self.tree, "archive.cpp", f"int from_archive() {{ return {value}; }}\n")
             self.finish(self.launch(f"40-archive-cl-{value}",
                                     ["cl", "/nologo", "/c", "/O2", "/MD", "archive.cpp"],

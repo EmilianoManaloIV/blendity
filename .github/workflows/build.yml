@@ -274,6 +274,8 @@ jobs:
             status=1
           fi
           exit $status
+      - name: Public collaboration through a local HTTPS rendezvous
+        run: python3 -B tests/test_collab_rendezvous.py --editor dist/linux/blendity_tests
       - name: The shard table holds every group the built runner lists (round 492)
         run: python3 tools/dev/test_shards.py --check --binary dist/linux/blendity_tests
       - name: The books' reference list agrees with itself (task 0386; no TeX needed, no drift check - ADR 0104)

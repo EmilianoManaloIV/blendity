@@ -36,6 +36,10 @@ The same ground in one document, by stage of the work - getting around, referenc
 # Installing and sharing
 Blendity comes as an installer for each system, from the Releases page on GitHub: a setup program for Windows that installs for you alone (no administrator needed) and opens .scene files with a double-click, an AppImage for Linux (one file: make it executable and run it) and a disk image for macOS. Your work is kept apart from the program, in a project folder - BlendityProject in your home folder unless you open another - so updating or removing Blendity never touches it. A project is just a folder with Assets inside, like Unity's: copy it to another machine and open a scene in it.
 ? Why is the project kept outside the program's folder? | The program's folder belongs to the installer: an update replaces it and an uninstall removes it. Your scenes, materials and renders must survive both.
+# Coordinate work on a shared project
+Open File > Collaboration in a shared project, then open Scrum Board. Create a card for a scene that needs lighting, enter the lighting artist's name as its assignee and link the shared scene. The artist can filter by their name, open the scene from the card and move the card to Done when the lighting is finished.
+! cmd:collaboration panel | Open Collaboration
+? You move a card while an offline teammate changes its assignee. Which change survives the merge? | Both. Each field has its own project record.
 # Updates and older versions
 Once a day, when online, Blendity asks GitHub whether a newer build exists - every pull request merged into the project makes one, and version tags make the stable releases. If there is one, a window shows what it brings, with Install, Not now and Skip this one. Install downloads it, checks its SHA-256 against the release's list (a corrupted or altered download is refused), saves your scene and installs it. Help > Version History lists every build with its notes: pick an older one to go back to how Blendity was before a certain change. Preferences > Updates turns the daily check off, or limits it to stable releases.
 # With or without Blender's libraries

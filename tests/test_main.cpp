@@ -83,6 +83,13 @@ void run_livelink_tests();
 void run_collab_session_tests();
 void run_collab_peer_tests();
 void run_collab_worker_tests();
+void run_collab_host_capacity_tests();
+void run_collab_rendezvous_tests();
+void run_collab_host_menu_tests();
+void run_collab_identity_tests();
+void run_collab_access_tests();
+void tests_collab_board();
+void run_collab_succession_tests();
 void tests_collab_store();
 void run_collab_transport_tests();
 void test_collab_scene();
@@ -129,6 +136,13 @@ static const TestGroup kTestGroups[] = {
        test_collab_scene();
        run_collab_peer_tests();
        run_collab_worker_tests();
+       run_collab_host_capacity_tests();
+       run_collab_rendezvous_tests();
+       run_collab_host_menu_tests();
+       run_collab_identity_tests();
+       run_collab_access_tests();
+       tests_collab_board();
+       run_collab_succession_tests();
      }},
     {"modeling", run_modeling_tests},
     {"render", run_render_tests},

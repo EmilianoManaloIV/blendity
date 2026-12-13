@@ -29,6 +29,106 @@ bool settle(bl::collab::PeerProject &host, bl::collab::PeerProject &first, bl::c
 
 void run_collab_peer_tests() {
   using namespace bl::collab;
+  test("Collaboration: a trusted host exposes only a majority-accepted edit", [] {
+    const auto root = std::filesystem::u8path(test_dir()) / ("authority-" + new_collaboration_id());
+    PeerProject host(root / "host"), guest(root / "guest"), unused(root / "unused");
+    std::string error;
+    CHECK(host.open(error) && guest.open(error));
+    CHECK(host.project().create(new_collaboration_id(), "Trusted project", error));
+    host.host();
+    CHECK(host.add("first", false) && guest.add("host", true) && settle(host, guest, unused));
+    const auto initial = host.project().head();
+    Revision proposal;
+    CHECK(host.defer_commits([&](const Revision &next, std::string &) {
+      proposal = next;
+      return true;
+    }));
+    CHECK(guest.submit({{{"notes/majority.md", {}, "Pending change"}}}, error));
+    CHECK(settle(host, guest, unused));
+    CHECK(host.editing() && guest.editing() && proposal.parents == std::vector<std::string>{initial});
+    CHECK(host.project().head() == initial && guest.project().head() == initial);
+    CHECK(!host.activate_committed(proposal.id, error));
+    CHECK(host.project().store().import_revision(proposal, error));
+    CHECK(host.activate_committed(proposal.id, error) && settle(host, guest, unused));
+    CHECK(!host.editing() && !guest.editing());
+    CHECK(host.project().head() == proposal.id && guest.project().head() == proposal.id);
+    CHECK(record_value(guest.project().records(), "notes/majority.md") == std::string("Pending change"));
+    CHECK(host.submit({{{"notes/other.md", {}, "Staged draft"}}}, error));
+    host.abandon_deferred();
+    CHECK(host.publication_failed());
+    host.offline();
+    CHECK(!host.submit({{{"notes/offline.md", {}, "Offline minority"}}}, error));
+    CHECK(!record_value(host.project().records(), "notes/offline.md"));
+  });
+  test("Collaboration: a dropped filtered bootstrap leaves the original copy active", [] {
+    const auto root = std::filesystem::u8path(test_dir()) / ("view-drop-" + new_collaboration_id());
+    PeerProject guest(root);
+    std::string error;
+    const auto original = new_collaboration_id();
+    CHECK(guest.open(error) && guest.project().create(original, "Original project", error));
+    const auto original_head = guest.project().head();
+    const auto view = new_collaboration_id();
+    CHECK(guest.add("host", true, {}, true));
+    MessageChunks incoming;
+    CHECK(incoming.queue({MessageKind::Hello, {view, std::string(64, 'a')}}));
+    CHECK(guest.receive("host", incoming.next()));
+    CHECK(guest.project().id() == original && guest.project().head() == original_head);
+    CHECK(!guest.submit({{{"notes/local.md", {}, "local only"}}}, error));
+    guest.remove("host");
+    CHECK(guest.select_original(error));
+    CHECK(guest.project().id() == original && guest.project().head() == original_head);
+    PeerProject reopened(root);
+    CHECK(reopened.open(error) && reopened.project().id() == original);
+  });
+  test("Collaboration: a filtered guest can only fetch revisions from its own feed", [] {
+    const auto root = std::filesystem::u8path(test_dir()) / ("filtered-" + new_collaboration_id());
+    PeerProject host(root / "host"), viewer(root / "viewer"), unused(root / "unused");
+    std::string error;
+    CHECK(host.open(error) && viewer.open(error));
+    CHECK(host.project().create(new_collaboration_id(), "Canonical project", error));
+    CHECK(host.submit({{{"notes/hidden.md", {}, "private bytes"}}}, error));
+    const std::string canonical = host.project().head();
+    const std::string identity = new_collaboration_id();
+    std::map<std::string, Revision> revisions;
+    std::string tip;
+    bool current = true;
+    auto feed = std::make_shared<GuestFeed>();
+    feed->current = [&] { return current; };
+    feed->refresh = [&](std::string &project, std::string &head) {
+      RecordMap records{{"project/id", identity}, {"project/name", "Exposed view"}};
+      if (const auto note = record_value(host.project().records(), "notes/visible.md"))
+        records["notes/visible.md"] = *note;
+      if (tip.empty() || revisions.at(tip).records != records) {
+        Revision revision;
+        if (!tip.empty()) revision.parents.push_back(tip);
+        revision.records = std::move(records);
+        revision.id = revision_id(revision.parents, revision.records);
+        tip = revision.id;
+        revisions.emplace(tip, std::move(revision));
+      }
+      project = identity;
+      head = tip;
+      return true;
+    };
+    feed->find = [&](const std::string &id) -> const Revision * {
+      const auto it = revisions.find(id);
+      return it == revisions.end() ? nullptr : &it->second;
+    };
+    host.host();
+    CHECK(host.add("first", false, feed) && viewer.add("host", true));
+    CHECK(settle(host, viewer, unused));
+    CHECK(viewer.project().id() == identity && viewer.project().head() == tip);
+    CHECK(!record_value(viewer.project().records(), "notes/hidden.md"));
+    CHECK(host.submit({{{"notes/visible.md", {}, "visible"}}}, error));
+    CHECK(settle(host, viewer, unused));
+    CHECK(record_value(viewer.project().records(), "notes/visible.md") == "visible");
+    MessageChunks unexpected;
+    CHECK(unexpected.queue({MessageKind::Want, {canonical}}));
+    CHECK(!host.receive("first", unexpected.next()));
+    CHECK(host.next("first").empty());
+    current = false;
+    CHECK(!host.connected("first") && host.next("first").empty());
+  });
   test("Collaboration: chunked messages reassemble in order and reject offset changes", [] {
     MessageChunks send, receive, invalid;
     const std::string payload(150000, 'q');

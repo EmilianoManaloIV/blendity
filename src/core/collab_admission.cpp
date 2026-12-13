@@ -113,7 +113,7 @@ void HostAdmission::expire(Clock::time_point now) {
 
 std::string HostAdmission::issue_invite(Clock::time_point now) {
   expire(now);
-  if (!active() || mode_ != AccessMode::InviteOnly || invites_.size() >= 32) return {};
+  if (!active() || invites_.size() >= 32) return {};
   std::string code = random_join_code();
   if (code.empty() || !invites_.emplace(code, now + std::chrono::hours(24)).second) return {};
   return code;
@@ -134,13 +134,14 @@ bool HostAdmission::authenticate(std::string_view proof, std::string_view offer,
   reply.clear();
   if (!active() || !valid_join_code(offer) || !valid_join_code(answer)) return false;
   expire(now);
-  if (mode_ == AccessMode::Public) {
-    if (!proof.empty()) return false;
+  if (mode_ == AccessMode::Public && proof.empty()) {
+    // The caller must deliver public offers through the authenticated HTTPS mailbox.
+    reply = admission_proof(session_, session_, offer, answer, true);
     role = AdmissionRole::Viewer;
     return true;
   }
-  if (mode_ == AccessMode::Passcode) {
-    if (!proof_matches(admission_proof(passcode_, session_, offer, answer, false), proof)) return false;
+  if (mode_ == AccessMode::Passcode &&
+      proof_matches(admission_proof(passcode_, session_, offer, answer, false), proof)) {
     reply = admission_proof(passcode_, session_, offer, answer, true);
     role = AdmissionRole::Viewer;
     return true;

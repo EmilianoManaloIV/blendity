@@ -38,6 +38,20 @@ template<class F> bool checked(std::string &error, F fn) {
 void check_id(const std::string &id) {
   require(id.size() == 64 && id.find_first_not_of("0123456789abcdef") == id.npos, "Invalid revision or blob hash");
 }
+Path store_absolute_path(const Path &path) {
+#ifdef _WIN32
+  const auto &input = path.native();
+  if (input.compare(0, 4, L"\\\\?\\") == 0) return path;
+  const auto full = (path.is_absolute() ? path : fs::absolute(path)).lexically_normal().make_preferred().native();
+  // Native publishing adds a content hash to the local path. Use the extended
+  // form so a nested View does not depend on the machine's MAX_PATH setting.
+  if (full.compare(0, 2, L"\\\\") == 0) return Path(L"\\\\?\\UNC\\" + full.substr(2));
+  return Path(L"\\\\?\\" + full);
+#else
+  return fs::absolute(path);
+#endif
+}
+
 void sync_dir(const Path &path) {
 #ifndef _WIN32
   int fd = ::open(path.c_str(), O_RDONLY | O_DIRECTORY);
@@ -395,7 +409,7 @@ bool Store::open(std::string &error) {
   opened_ = false;
   return checked(error, [&] {
     require(!root_.empty(), "Missing store directory");
-    root_ = fs::absolute(root_);
+    root_ = store_absolute_path(root_);
     create_store_root(root_);
     Writer lock(root_);
     fs::create_directories(root_ / "blobs");

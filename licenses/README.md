@@ -16,6 +16,8 @@ It also compiles in a few libraries that Blender itself bundles. They are copied
 | NVIDIA OptiX's loader (`optix_stubs.h`, `optix_function_table_definition.h`) | compiled into builds with OptiX's headers - the Windows and Linux installers since task 0169 (ADR 0054; ADR 0037 before it) | BSD-3-Clause (`OptiX-BSD-3-Clause.txt`) | (NVIDIA's `optix-dev` headers, fetched at build) |
 | The OptiX kernel's PTX (`src/render/optix/optix_kernel_ptx.h`) | Blendity's own GPL kernel compiled with NVRTC against NVIDIA's OptiX device headers (their `_optix_*` intrinsic calls), committed (task 0169, ADR 0054) | GPL-2.0-or-later (Blendity's), the device headers' calls NVIDIA's | `src/render/optix_kernel.cu` |
 
+Monocypher 4.0.3 provides collaboration identity signatures. The vendored source uses the BSD-2-Clause option. [Upstream license and credits](Monocypher.md)
+
 ## Blender's prebuilt libraries (optional)
 
 When `blender/lib/<platform>` exists next to this project, the build scripts link Blender's own prebuilt libraries and copy their runtime files next to the executables. Those are the DLLs in `dist/windows`, `dist/linux/lib/*.so*` and the OpenColorIO config in `datafiles/`. Builds without that folder (or with `BLENDITY_NO_LIBS=1`) contain none of this code. Versions and licenses come from Blender's `build_files/build_environment/cmake/versions.cmake`. The license texts are copied from Blender's `release/license/`.

@@ -19,6 +19,19 @@ bool advance(Store &replica, const Revision &revision, std::string &error) {
 } // namespace
 
 void tests_collab_store() {
+  test("collab store: a deeply nested replica publishes and reopens exact bytes", [] {
+    Path root = scratch("nested");
+    for (const char segment : {'a', 'b', 'c', 'd', 'e'}) root /= std::string(60, segment);
+    CHECK(root.native().size() > 260);
+    const RecordMap records{{"scene/notes", std::string("review\0note", 11)}};
+    Store first(root);
+    std::string error;
+    Revision written, reopened;
+    CHECK(first.open(error) && first.commit(records, written, error));
+    Store second(root);
+    CHECK(second.open(error) && second.head() == written.id);
+    CHECK(second.read_revision(written.id, reopened, error) && reopened.records == records);
+  });
   test("collab store: exchange exact binary snapshots and fast-forward across two offline restarts", [] {
     auto dir = scratch("exchange");
     Store a(dir / "a"), b(dir / "b");

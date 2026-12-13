@@ -16,4 +16,5 @@ Not from Blender's tree:
 
 | Folder | From | What for |
 |---|---|---|
+| monocypher/ | [Monocypher 4.0.3 release](https://monocypher.org/download/) | Ed25519 participant identity signatures for collaboration |
 | `onnxruntime/` | Microsoft's ONNX Runtime 1.31.0 release, `include/` (MIT, `../licenses/onnxruntime-MIT.txt`) | the C API's headers only: AI inbetweening loads ONNX Runtime at run time from its optional download (task 0129, ADR 0046); nothing links against it |

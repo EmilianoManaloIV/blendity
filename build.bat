@@ -200,7 +200,7 @@ set /p BL_VERSION_NUMBER=<VERSION
 if "%BLENDITY_BUILD%"=="" set BLENDITY_BUILD=dev
 set LIBDEFS=%LIBDEFS% /DBL_VERSION_NUMBER=%BL_VERSION_NUMBER% /DBL_BUILD=%BLENDITY_BUILD%
 rem /bigobj (round 512): the largest test files are near the 65,536-section limit of an object file.
-set COMMON=/nologo /Iextern\sky\include /std:c++17 /EHsc /W3 /MP /utf-8 /bigobj /D_CRT_SECURE_NO_WARNINGS /DNOMINMAX /permissive- /Zc:__cplusplus %LIBDEFS% %LIBINC%
+set COMMON=/nologo /Iextern\sky\include /Iextern\monocypher /std:c++17 /EHsc /W3 /MP /utf-8 /bigobj /D_CRT_SECURE_NO_WARNINGS /DNOMINMAX /permissive- /Zc:__cplusplus %LIBDEFS% %LIBINC%
 rem Blender's libraries use the DLL runtime (/MD); the dependency-free build
 rem stays a single static executable (/MT).
 set CRT=/MT
@@ -221,6 +221,8 @@ set SRCRSP=%OBJ%\sources.rsp
   )
   rem Blender's own bundled dependencies (see extern\README.md)
   echo extern\ufbx\ufbx.c
+  echo extern\monocypher\monocypher.c
+  echo extern\monocypher\optional\monocypher-ed25519.c
   echo extern\sky\source\sky_hosek.cpp
   echo extern\sky\source\sky_multiple_scattering.cpp
   if "%USE_OPTIX%"=="1" echo extern\cuew\src\cuew.c

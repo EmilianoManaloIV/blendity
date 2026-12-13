@@ -5285,8 +5285,12 @@ class Editor {
   std::string collab_note_revision_, collab_note_scene_;
   std::string collab_project_name_, collab_invite_, collab_digest_, collab_ice_, collab_note_, collab_label_, collab_file_;
   std::string collab_lan_address_, collab_conflict_key_, collab_resolution_;
-  std::string collab_session_link_, collab_seat_limit_ = "4";
+  std::string collab_session_link_, collab_seat_limit_ = "4", collab_join_passcode_;
+  std::string collab_advertised_address_, collab_rendezvous_url_;
+  std::string collab_session_passcode_;
+  std::string collab_permission_folder_, collab_permission_member_;
   void collaboration_panel();
+  bool collaboration_view_only() const;
   void collaboration_tick();
   void draw_collaboration_annotations(const Recti &view);
   struct CollaborationAnnotation { uint64_t object; Vec3 point; std::string text; };

@@ -30,7 +30,7 @@ public:
   bool rotate_passcode();
   bool authenticate(std::string_view proof, std::string_view offer, std::string_view answer,
                     Clock::time_point now, std::string &reply, AdmissionRole &role);
-  bool has_room(size_t guests_and_pending) const { return guests_and_pending + 1 < limit_; }
+  bool has_room(size_t guests_and_pending) const { return guests_and_pending < limit_ - 1; }
   bool active() const { return !session_.empty(); }
   AccessMode mode() const { return mode_; }
   size_t limit() const { return limit_; }

@@ -436,7 +436,7 @@ void Editor::request_close() {
   if (paper_dirty_) paper_save();  // (round 324)
   if (playing_) exit_play();  // (task 0254: first, so the auto-save runs on the scene Play restores - the edits made before Play - not on Play's discarded state)
   if (collab_follow_ && collab_bound_scene_ == scene_.get()) {
-    if (scene_dirty_ || collab_dirty_ || collab_capture_serial_ || pending_change_) {
+    if (!collaboration_view_only() && (scene_dirty_ || collab_dirty_ || collab_capture_serial_ || pending_change_)) {
       const std::string dir = fs::join(project_root_, ".blendity-collaboration/recovery");
       const std::string path = fs::join(dir, collab::new_collaboration_id() + ".scene");
       fold_edit_shape();
@@ -2718,6 +2718,11 @@ bool Editor::open_scene_landed(const std::string &path, std::unique_ptr<Scene> s
 }
 
 void Editor::save_scene_cmd(bool save_as) {
+  if (collaboration_view_only()) {
+    after_save_ = nullptr;
+    refuse("This shared scene has View access.", {}, {});
+    return;
+  }
   fold_edit_shape();  // (round 406: a file holds the basis and the keys, never a shape half folded)
   blockout_jobs_wait();  // (round 477: a Blockout's file holds the mesh its pieces make now - also what a script changed since the last frame)
   sketch_xf_settle();  // (review 389: a save keeps a transform first, as Photoshop's)
@@ -3621,6 +3626,10 @@ std::string Editor::export_path_for(const ExportOptions &o, const std::string &p
 }
 
 std::string Editor::export_model(const ExportOptions &o, const std::string &path_in) {
+  if (collaboration_view_only()) {
+    refuse("This shared scene has View access.", {}, {});
+    return {};
+  }
   eye_test_off();  // (round 360: the eye test's pose isn't written)
   const std::vector<GameObject *> objects = export_candidates(o);
   const std::string path = export_path_for(o, path_in);

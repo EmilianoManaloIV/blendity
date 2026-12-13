@@ -2,6 +2,8 @@
 #include "test_common.h"
 #include "../src/core/collab_project.h"
 #include "../src/core/collab_admission.h"
+#include "../src/core/net.h"
+#include "../src/core/collab_wire.h"
 #include "../src/core/collab_transport.h"
 #include "../src/editor/editor_collaboration.h"
 
@@ -103,6 +105,331 @@ void run_collab_worker_tests() {
     auto landing = guest.take_scene();
     CHECK(landing.scene && landing.scene->object_count() == 1);
   });
+  test("Collaboration: a public mailbox association defaults to View", [] {
+    HostAdmission room;
+    const auto now = HostAdmission::Clock::now();
+    CHECK(room.start(AccessMode::Public, 4));
+    const std::string offer(64, 'c'), answer(64, 'd');
+    AdmissionRole role = AdmissionRole::Editor;
+    std::string response;
+    CHECK(!room.authenticate(std::string(64, 'x'), offer, answer, now, response, role));
+    CHECK(room.authenticate("", offer, answer, now, response, role));
+    CHECK(role == AdmissionRole::Viewer);
+    CHECK(proof_matches(response, admission_proof(room.session(), room.session(), offer, answer, true)));
+    CHECK(!proof_matches(response, admission_proof(room.session(), room.session(), answer, offer, true)));
+  });
+  test("Collaboration: a passcode room can issue a private editor invitation", [] {
+    HostAdmission room;
+    const auto now = HostAdmission::Clock::now();
+    CHECK(room.start(AccessMode::Passcode, 4));
+    const auto invite = room.issue_invite(now);
+    const std::string offer(64, '1'), answer(64, '2');
+    AdmissionRole role = AdmissionRole::Viewer;
+    std::string response;
+    CHECK(valid_join_code(invite) && invite != room.passcode());
+    const auto editor_proof = admission_proof(invite, room.session(), offer, answer, false);
+    CHECK(room.authenticate(editor_proof, offer, answer, now, response, role));
+    CHECK(role == AdmissionRole::Editor);
+    CHECK(!room.authenticate(editor_proof, offer, answer, now, response, role));
+    const auto viewer_proof = admission_proof(room.passcode(), room.session(), offer, answer, false);
+    CHECK(room.authenticate(viewer_proof, offer, answer, now, response, role));
+    CHECK(role == AdmissionRole::Viewer);
+  });
+  test("Collaboration: editors use a public HTTPS room to establish a filtered peer link", [] {
+    const char *origin = std::getenv("BLENDITY_TEST_RENDEZVOUS_ORIGIN");
+    if (!origin) return;
+    const bool rtc = PeerTransport::available();
+    CHECK(rtc);
+    if (!rtc) return;
+    unsigned short port = 0;
+    {
+      LanSignaling probe;
+      if (probe.open(false)) port = probe.port();
+    }
+    CHECK(port != 0);
+    if (!port) return;
+    const auto root = std::filesystem::u8path(test_dir()) / ("public-" + new_collaboration_id());
+    EditorCollaboration host(root / "host"), guest(root / "guest");
+    auto scene = std::make_unique<Scene>();
+    scene->create("Public display object");
+    CHECK(host.enqueue({Action::Create, {"Public review"}, std::move(scene)}));
+    CHECK(host.enqueue({Action::StartHosting, {"2", std::to_string(port), "", "", origin, "public"}, {}}));
+    const bool hosted = collab_wait([&] { return host.view().status == "Internet join links are ready"; });
+    CHECK(hosted);
+    if (!hosted) return;
+    CHECK(host.enqueue({Action::IssueSessionInvite, {}, {}}));
+    CHECK(collab_wait([&] { return !host.view().session_link.empty(); }));
+    const auto view = host.view();
+    CHECK(view.session_link.find(":public:") != std::string::npos && view.session_passcode.empty());
+    CHECK(guest.enqueue({Action::JoinHosted, {view.session_link, "", ""}, {}}));
+    const bool landed = collab_wait([&] {
+      const auto remote = guest.view();
+      return remote.project == "Public review" && remote.restricted_copy && remote.object_ids.size() == 1;
+    });
+    CHECK(landed);
+    if (!landed) return;
+    CHECK(host.view().peers == 1 && guest.view().head != host.view().head);
+  });
+  test("Collaboration: passcode guests receive only the permitted view", [] {
+    if (!PeerTransport::available()) return;
+    unsigned short port = 0;
+    {
+      LanSignaling probe;
+      if (probe.open(false)) port = probe.port();
+    }
+    CHECK(port != 0);
+    if (!port) return;
+    const auto root = std::filesystem::u8path(test_dir()) / ("passcode-" + new_collaboration_id());
+    EditorCollaboration host(root / "host");
+    auto scene = std::make_unique<Scene>();
+    scene->name = "Review scene";
+    const auto visible_id = scene->create("Visible prop")->id;
+    const auto hidden_id = scene->create("Internal prop")->id;
+    CHECK(host.enqueue({Action::Create, {"Review room"}, std::move(scene)}));
+    CHECK(host.enqueue({Action::StartHosting, {"2", std::to_string(port), "", "", "", "passcode"}, {}}));
+    std::string hidden_key, visible_key;
+    const bool host_ready = collab_wait([&] {
+      const auto view = host.view();
+      for (const auto &[key, id] : view.object_ids) {
+        if (id == hidden_id) hidden_key = key;
+        if (id == visible_id) visible_key = key;
+      }
+      return view.hosting && !hidden_key.empty() && !visible_key.empty() && !view.session_passcode.empty();
+    });
+    CHECK(host_ready);
+    if (!host_ready) return;
+
+    CHECK(host.enqueue({Action::Permission, {"role", "viewer", "object", hidden_key, "0"}, {}}));
+    CHECK(host.enqueue({Action::Permission, {"role", "viewer", "object", visible_key, "3"}, {}}));
+    CHECK(host.enqueue({Action::IssueSessionInvite, {}, {}}));
+    CHECK(collab_wait([&] { return !host.view().session_link.empty(); }));
+    const auto hosted = host.view();
+    CHECK(hosted.session_link.find(":passcode:") != std::string::npos);
+    CHECK(hosted.session_link.find(hosted.session_passcode) == std::string::npos);
+    CHECK(hosted.permissions.size() == 2);
+
+    auto wrong = hosted.session_passcode;
+    wrong.front() = wrong.front() == '0' ? '1' : '0';
+    EditorCollaboration rejected(root / "reject");
+    CHECK(rejected.enqueue({Action::JoinHosted, {hosted.session_link, "127.0.0.1", "", wrong}, {}}));
+    CHECK(collab_wait([&] {
+      return rejected.view().status == "Session join could not be verified" && host.view().pending_joins == 0;
+    }));
+    CHECK(rejected.view().head.empty() && host.view().peers == 0);
+
+    {
+      EditorCollaboration guest(root / "guest");
+      auto original_scene = std::make_unique<Scene>();
+      original_scene->create("Keep this local scene");
+      CHECK(guest.enqueue({Action::Create, {"Original copy"}, std::move(original_scene)}));
+      CHECK(collab_wait([&] { return guest.view().project == "Original copy"; }));
+      const auto original = guest.take_scene();
+      CHECK(original.base != nullptr);
+      if (!original.base) return;
+      CHECK(guest.enqueue({Action::JoinHosted, {hosted.session_link, "127.0.0.1", "", hosted.session_passcode}, {}}));
+      const bool ready = collab_wait([&] {
+        const auto view = guest.view();
+        return view.peers == 1 && view.object_ids.size() == 1 && view.restricted_copy;
+      });
+      CHECK(ready);
+      if (!ready) return;
+      const auto copy = guest.view();
+      CHECK(copy.project == "Review room" && !copy.board_can_edit && copy.head != host.view().head);
+      auto landing = guest.take_scene();
+      CHECK(landing.scene && landing.base && landing.scene->object_count() == 1);
+      if (!landing.scene || !landing.base || !copy.object_ids.count(visible_key)) return;
+      auto *prop = landing.scene->find(copy.object_ids.at(visible_key));
+      CHECK(prop != nullptr);
+      if (!prop) return;
+      auto stale_base = std::make_shared<SceneBase>(*landing.base);
+      stale_base->project = original.base->project;
+      auto stale_scene = landing.scene->clone();
+      stale_scene->find(prop->id)->set_local_position({97, 0, 0});
+      CHECK(guest.enqueue({Action::Capture, {stale_base->scene}, std::move(stale_scene), stale_base, 6}));
+      CHECK(collab_wait([&] { return guest.view().capture_serial == 6 && !guest.view().capture_ok; }));
+      prop->set_local_position({3, 0, 0});
+      CHECK(guest.enqueue({Action::Capture, {landing.base->scene}, std::move(landing.scene), landing.base, 7}));
+      const bool captured = collab_wait([&] { return guest.view().capture_serial == 7 && guest.view().capture_ok; });
+      if (!captured) {
+        const auto guest_state = guest.view();
+        std::printf("Scoped capture serial %llu, busy %d, guest status %s, host status %s\n",
+                    static_cast<unsigned long long>(guest_state.capture_serial), guest_state.busy,
+                    guest_state.status.c_str(), host.view().status.c_str());
+      }
+      CHECK(captured);
+      auto changed = host.take_scene();
+      CHECK(changed.scene && changed.scene->find(visible_id) &&
+            changed.scene->find(visible_id)->local().position.x == 3 && changed.scene->find(hidden_id));
+      CHECK(guest.enqueue({Action::Note, {"", "Guest must not write", copy.head}, {}}));
+      CHECK(collab_wait([&] { return guest.view().status == "This shared copy has View access"; }));
+      CHECK(host.view().project_note.empty());
+    }
+    CHECK(collab_wait([&] { return host.view().peers == 0; }));
+    CHECK(host.enqueue({Action::Permission, {"role", "viewer", "object", visible_key, "2"}, {}}));
+    CHECK(collab_wait([&] {
+      const auto rules = host.view().permissions;
+      return std::any_of(rules.begin(), rules.end(), [](const auto &rule) { return rule.second == "2"; });
+    }));
+    EditorCollaboration reopened(root / "guest");
+    CHECK(reopened.enqueue({Action::Open, {}, {}}));
+    CHECK(collab_wait([&] { return reopened.view().project == "Review room" && reopened.view().restricted_copy; }));
+    const auto earlier_head = reopened.view().head;
+    CHECK(!earlier_head.empty());
+    CHECK(reopened.enqueue({Action::JoinHosted, {hosted.session_link, "127.0.0.1", "", hosted.session_passcode}, {}}));
+    CHECK(collab_wait([&] {
+      const auto view = reopened.view();
+      return view.peers == 1 && view.object_ids.size() == 1 && !view.head.empty() && view.head != earlier_head;
+    }));
+    auto filtered = reopened.take_scene();
+    const auto displayed = reopened.view().object_ids;
+    if (filtered.scene && filtered.base && displayed.count(visible_key)) {
+      auto *prop = filtered.scene->find(displayed.at(visible_key));
+      CHECK(prop && prop->local().position.x == 3);
+      if (prop) {
+        prop->set_local_position({99, 0, 0});
+        CHECK(reopened.enqueue({Action::Capture, {filtered.base->scene}, std::move(filtered.scene), filtered.base, 8}));
+        CHECK(collab_wait([&] { return reopened.view().capture_serial == 8 && !reopened.view().capture_ok; }));
+      }
+    }
+    else CHECK(false);
+    CHECK(reopened.enqueue({Action::Offline, {}, {}}));
+    CHECK(collab_wait([&] { return reopened.view().role == "Offline"; }));
+    CHECK(reopened.enqueue({Action::Open, {"original"}, {}}));
+    CHECK(collab_wait([&] { return reopened.view().project == "Original copy" && !reopened.view().restricted_copy; }));
+  });
+  test("Collaboration: an enrolled backup takes over with the committed host settings", [] {
+    if (!PeerTransport::available()) return;
+    const auto root = std::filesystem::u8path(test_dir()) / ("voters-" + new_collaboration_id());
+    auto first = std::make_unique<EditorCollaboration>(root / "first");
+    EditorCollaboration backup(root / "backup"), witness(root / "witness");
+    const auto command = [](EditorCollaboration &device, std::vector<std::string> args) {
+      return device.enqueue({Action::Authority, std::move(args), {}});
+    };
+    const auto fingerprint = [&](EditorCollaboration &device) {
+      constexpr char prefix[] = "Device fingerprint ";
+      if (!command(device, {"authority-id"}) || !collab_wait([&] {
+            return device.view().status.compare(0, sizeof(prefix) - 1, prefix) == 0;
+          })) return std::string();
+      return device.view().status.substr(sizeof(prefix) - 1);
+    };
+    const auto a_id = fingerprint(*first), b_id = fingerprint(backup), c_id = fingerprint(witness);
+    CHECK(valid_digest(a_id) && valid_digest(b_id) && valid_digest(c_id));
+    if (!valid_digest(a_id) || !valid_digest(b_id) || !valid_digest(c_id)) return;
+    auto scene = std::make_unique<Scene>();
+    scene->create("Shared rig stand-in");
+    CHECK(first->enqueue({Action::Create, {"Majority room"}, std::move(scene)}));
+    CHECK(collab_wait([&] { return first->view().scenes.size() == 1; }));
+    CHECK(command(*first, {"authority-create", b_id, c_id}));
+    const bool enrolled = collab_wait([&] { return first->view().authority_enrolled; });
+    CHECK(enrolled);
+    if (!enrolled) {
+      std::printf("Trusted roster status %s\n", first->view().status.c_str());
+      return;
+    }
+    const auto setup = (root / "trusted.blendity").u8string();
+    CHECK(command(*first, {"authority-export", setup}));
+    std::string bytes;
+    const bool exported = collab_wait([&] { return first->view().authority_export_file == setup; });
+    CHECK(exported && fs::read_file(setup, bytes));
+    if (!exported || bytes.empty()) return;
+    const auto digest = first->view().authority_export_digest;
+    CHECK(digest == net::sha256(bytes));
+    CHECK(command(backup, {"authority-load", setup, digest}));
+    auto unrelated = std::make_unique<Scene>();
+    unrelated->create("No new root");
+    CHECK(backup.enqueue({Action::Create, {"Must not create"}, std::move(unrelated)}));
+    CHECK(collab_wait([&] { return backup.view().authority_enrolled && backup.view().project == "Majority room"; }));
+    CHECK(backup.view().project != "Must not create");
+    CHECK(command(witness, {"authority-load", setup, digest}));
+    const bool witness_loaded = collab_wait([&] {
+      return witness.view().authority_enrolled && witness.view().project == "Majority room";
+    });
+    CHECK(witness_loaded);
+    if (!witness_loaded) {
+      std::printf("Trusted backup status: %s\n", witness.view().status.c_str());
+      return;
+    }
+
+    const auto link = [&](EditorCollaboration &left, const std::string &left_id,
+                          EditorCollaboration &right, const std::string &right_id, const std::string &name) {
+      const auto path = root / name;
+      const auto offer = (path.u8string() + "-offer"), answer = (path.u8string() + "-answer");
+      if (!command(left, {"voter-offer", right_id})) return false;
+      const auto export_invite = [&](EditorCollaboration &device, const std::string &who, const std::string &file,
+                                     std::string &description) {
+        for (int step = 0; step < 100; ++step) {
+          if (device.view().authority_export_file == file)
+            return fs::read_file(file, description) && !description.empty();
+          command(device, {"voter-export", who, file});
+          std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        }
+        return false;
+      };
+      std::string offer_bytes, answer_bytes;
+      return export_invite(left, right_id, offer, offer_bytes) &&
+             command(right, {"voter-join", left_id, offer, PeerTransport::invite_digest(offer_bytes)}) &&
+             export_invite(right, left_id, answer, answer_bytes) &&
+             command(left, {"voter-approve", right_id, answer, PeerTransport::invite_digest(answer_bytes)});
+    };
+    const bool links = link(*first, a_id, backup, b_id, "first-backup") &&
+                       link(*first, a_id, witness, c_id, "first-witness") &&
+                       link(backup, b_id, witness, c_id, "backup-witness");
+    CHECK(links);
+    if (!links) {
+      std::printf("Trusted link status: %s / %s / %s\n", first->view().status.c_str(),
+                  backup.view().status.c_str(), witness.view().status.c_str());
+      return;
+    }
+
+    const auto elected = [&](EditorCollaboration &device) {
+      return collab_wait([&] { return device.view().authority_host; });
+    };
+    const auto bind = [&] {
+      LanSignaling lan;
+      return lan.open(false) ? lan.port() : 0;
+    };
+    const bool first_host = elected(*first);
+    CHECK(first_host);
+    if (!first_host) return;
+    const auto port = bind();
+    CHECK(port != 0);
+    if (!port) return;
+    CHECK(first->enqueue({Action::StartHosting, {"4", std::to_string(port)}, {}}));
+    CHECK(collab_wait([&] { return first->view().hosting; }));
+    CHECK(first->enqueue({Action::SessionLimit, {"6"}, {}}));
+    CHECK(collab_wait([&] { return first->view().seats == 6; }));
+    const auto message = std::string("Vote accepted project note");
+    CHECK(first->enqueue({Action::Note, {"", message, first->view().head}, {}}));
+    CHECK(collab_wait([&] {
+      return first->view().project_note == message && backup.view().project_note == message &&
+             witness.view().project_note == message;
+    }));
+    const auto head = first->view().head;
+    first.reset();
+    const bool backup_host = elected(backup);
+    CHECK(backup_host);
+    if (!backup_host) {
+      std::printf("Trusted takeover status: %s / %s\n", backup.view().status.c_str(), witness.view().status.c_str());
+      return;
+    }
+    const auto new_port = bind();
+    CHECK(new_port != 0);
+    if (!new_port) return;
+    CHECK(backup.enqueue({Action::StartHosting, {"4", std::to_string(new_port)}, {}}));
+    CHECK(collab_wait([&] { return backup.view().hosting && backup.view().seats == 6; }));
+    CHECK(backup.view().head == head && backup.view().project_note == message);
+    EditorCollaboration guest(root / "ordinary-guest");
+    CHECK(backup.enqueue({Action::IssueSessionInvite, {}, {}}));
+    CHECK(collab_wait([&] { return !backup.view().session_link.empty(); }));
+    CHECK(guest.enqueue({Action::JoinHosted, {backup.view().session_link, "127.0.0.1"}, {}}));
+    CHECK(collab_wait([&] {
+      const auto view = guest.view();
+      return view.project == "Majority room" && view.peers == 1 && view.restricted_copy && view.head != head;
+    }));
+    CHECK(backup.enqueue({Action::Note, {"", "Backup host published", head}, {}}));
+    CHECK(collab_wait([&] { return witness.view().project_note == "Backup host published"; }));
+    CHECK(guest.view().project_note.empty());
+  });
   test("Collaboration: closing a shared scene keeps a draft in the replica directory", [] {
     const std::string root = fs::join(test_dir(), "collab-close-" + new_collaboration_id());
     const char *project_env = std::getenv("BLENDITY_PROJECT");
@@ -195,6 +522,22 @@ void run_collab_worker_tests() {
     CHECK(host.enqueue({Action::Note, {"", "Stale notes", old_note_base}, {}}));
     CHECK(collab_wait([&] { return host.view().status.find("Note changed elsewhere") != std::string::npos; }));
     CHECK(host.view().project_note == "Guest notes");
+    const auto card = new_collaboration_id();
+    CHECK(host.enqueue({Action::Board, {"create", card, "title", "Review lighting", host.view().head}, {}}));
+    const bool card_received = collab_wait([&] {
+      const auto view = guest.view();
+      return view.board.size() == 1 && view.board.front().id == card && view.board.front().title == "Review lighting";
+    });
+    CHECK(card_received);
+    if (card_received) {
+      CHECK(guest.enqueue({Action::Board, {"set", card, "column", "in-progress", guest.view().head}, {}}));
+      CHECK(collab_wait([&] {
+        const auto canonical = host.view();
+        const auto remote = guest.view();
+        return canonical.head == remote.head && canonical.board.size() == 1 && remote.board.size() == 1 &&
+               canonical.board.front().column == "in-progress" && remote.board.front().column == "in-progress";
+      }));
+    }
     const std::string payload(2 * 1024 * 1024, '\0');
     const auto source = (root / "shared.bin").u8string();
     const auto copy = (root / "download.bin").u8string();

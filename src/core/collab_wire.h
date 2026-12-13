@@ -11,7 +11,7 @@ namespace bl::collab {
 
 enum class MessageKind : unsigned char {
   Hello = 1, Tip, Want, Revision, Lock, Granted, Release, Propose, Refused, Renew, Goodbye, Commit,
-  WantParents, Parents
+  WantParents, Parents, ScopedPropose
 };
 
 struct Message {

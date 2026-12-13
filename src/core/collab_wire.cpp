@@ -8,7 +8,7 @@
 namespace bl::collab {
 namespace {
 
-constexpr std::array<unsigned char, 14> field_counts{{2, 1, 1, 1, 1, 2, 1, 2, 1, 1, 0, 3, 1, 2}};
+constexpr std::array<unsigned char, 15> field_counts{{2, 1, 1, 1, 1, 2, 1, 2, 1, 1, 0, 3, 1, 2, 3}};
 constexpr uint32_t max_records = 65536;
 constexpr size_t revision_envelope = 9;
 constexpr const char *message_magic = "BCP2";
@@ -59,7 +59,8 @@ private:
 
 size_t field_limit(MessageKind kind, unsigned index) {
   if (kind == MessageKind::Revision) return max_wire_bytes - revision_envelope;
-  if ((kind == MessageKind::Propose && index == 1) || (kind == MessageKind::Commit && index == 2))
+  if ((kind == MessageKind::Propose && index == 1) ||
+      ((kind == MessageKind::Commit || kind == MessageKind::ScopedPropose) && index == 2))
     return max_edit_bytes;
   if (kind == MessageKind::Lock || (kind == MessageKind::Granted && index == 1)) return 128 * 385;
   return 128;
