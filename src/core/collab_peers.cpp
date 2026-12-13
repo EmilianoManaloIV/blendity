@@ -227,9 +227,11 @@ bool PeerProject::add(const std::string &id, bool remote_is_host, std::shared_pt
 }
 
 void PeerProject::remove(const std::string &id) {
-  peers_.erase(id);
+  // Going offline can pass the key from the map entry being removed.
+  const bool was_host = id == host_;
   leases_.disconnect(id);
-  if (id != host_) return;
+  peers_.erase(id);
+  if (!was_host) return;
   host_.clear();
   role_ = Role::Offline;
   status_ = "Host left. Continue offline or host this copy.";

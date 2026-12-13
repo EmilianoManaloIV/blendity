@@ -9,8 +9,9 @@
 
 namespace {
 
-bool collab_wait(const std::function<bool()> &condition) {
-  const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+bool collab_wait(const std::function<bool()> &condition,
+                 std::chrono::seconds timeout = std::chrono::seconds(10)) {
+  const auto end = std::chrono::steady_clock::now() + timeout;
   do {
     if (condition()) return true;
     std::this_thread::sleep_for(std::chrono::milliseconds(10));
@@ -276,10 +277,23 @@ void run_collab_worker_tests() {
     const auto earlier_head = reopened.view().head;
     CHECK(!earlier_head.empty());
     CHECK(reopened.enqueue({Action::JoinHosted, {hosted.session_link, "127.0.0.1", "", hosted.session_passcode}, {}}));
-    CHECK(collab_wait([&] {
+    // This crosses native ICE negotiation and a durable import into a new
+    // filtered store. The editor gives the join itself one minute.
+    const bool reconnected = collab_wait([&] {
       const auto view = reopened.view();
       return view.peers == 1 && view.object_ids.size() == 1 && !view.head.empty() && view.head != earlier_head;
-    }));
+    }, std::chrono::seconds(65));
+    if (!reconnected) {
+      const auto guest_state = reopened.view();
+      const auto host_state = host.view();
+      std::printf("Permission reconnect guest status %s, peers %zu, objects %zu, fresh head %d; "
+                  "host status %s, peers %zu, pending joins %zu\n",
+                  guest_state.status.c_str(), guest_state.peers, guest_state.object_ids.size(),
+                  !guest_state.head.empty() && guest_state.head != earlier_head,
+                  host_state.status.c_str(), host_state.peers, host_state.pending_joins);
+    }
+    CHECK(reconnected);
+    if (!reconnected) return;
     auto filtered = reopened.take_scene();
     const auto displayed = reopened.view().object_ids;
     if (filtered.scene && filtered.base && displayed.count(visible_key)) {
