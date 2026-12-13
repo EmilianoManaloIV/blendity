@@ -1,6 +1,6 @@
 # 0742: Version Control panel and scene conflicts
 
-- **Status:** approved
+- **Status:** in review
 - **Authorization:** owner approved the GitHub editor plan, Git and PRs, and safe whole-file scene resolution.
 - **Requirements:** R-01, Q-06
 - **Decisions:** ADR 0169
@@ -32,4 +32,10 @@ Keep Git history and live collaboration independent. Do not exchange or activate
 Add a task changelog fragment and corresponding README, architecture or usability entries through the fragment workflow. Update the guide and Learn for user-facing changes.
 
 ## Outcome
-Pending implementation and verification.
+The Window menu opens the dockable Version Control panel. File → Clone from GitHub opens the clone form and can launch the cloned project in a separate editor. The panel drives the exact-project Git service and GitHub service from one background worker. Users confirm the selected paths, branch or remote destination before changes. Private publication reviews one parentless commit with regular files, creates the private repository, attaches origin and pushes in separate steps. See the [user guide](../guides/version-control.md).
+
+The local implementation is in `src/editor/version_control.cpp`, `version_control_github.cpp` and `version_control.h`. The first-release conflict comparison shows bounded text excerpts or size, mode and object ID for large blobs. Checkout refuses unsaved work and active collaboration, closes saved Board/Paper documents with confirmation, and holds scene saves until the user chooses how to handle the on-disk version. GitHub CLI manages browser login, and explicit draft creation uses the confirmed branches. [Git index stages](https://git-scm.com/docs/git-merge#_true_merge) · [GitHub CLI browser login](https://cli.github.com/manual/gh_auth_login) · [GitHub CLI draft pull requests](https://cli.github.com/manual/gh_pr_create)
+
+Independent tests in `tests/test_version_control.cpp::run_version_control_tests` drive the editor with injected local services. They cover staging, keyboard commit, sync, conflict metadata and deletion, save/reload, clone/open, private creation and origin attachment, draft PRs, collaboration pause and stale project responses. The read-only reviewer approved after the implementers fixed three findings involving scene and document writes, persistent collaboration state and large-blob metadata.
+
+Focused MSVC 14.51 syntax checks used the sibling 0740/0741 headers. A scratch executable exercised the extracted worker lifecycle methods and passed off-thread execution, exclusive requests, stale-result rejection, current-result delivery, cancellation and root revalidation. See `D:/Blendity-agent-scratch/0742-version-control-ui/worker-smoke.log` and `syntax.log`. Joined Windows/Linux editor runs and hosted CI are Hub gates. No live GitHub write was exercised by this lane.

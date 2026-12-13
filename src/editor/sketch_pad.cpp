@@ -720,6 +720,8 @@ bool Editor::draw_tab_command(const std::vector<std::string> &t) {
 bool Editor::sketch_in_world() const { return draw_source_ != 2; }
 
 bool Editor::draw_source_command(const std::string &w) {
+  if (w == "paper" && version_control_mutating())
+    return Log::warn("Paper: wait for Version Control"), true;
   if (w != "scene" && w != "game" && w != "paper") {
     Log::info("usage: draw source scene|game|paper");
     return true;

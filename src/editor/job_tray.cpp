@@ -5,6 +5,7 @@
 // time it has run and an estimate left, and one Cancel that reaches the job's own flag (Nielsen H1: visibility of
 // system status; H3: user control). A job's end raises an Info toast with its time, so it is seen from anywhere.
 #include "editor.h"
+#include "version_control.h"
 
 #include "../core/core.h"
 
@@ -79,6 +80,11 @@ std::vector<Editor::JobView> Editor::jobs_running() {
     j.label = label, j.progress = progress, j.cancellable = cancel != nullptr, j.cancel = std::move(cancel), j.cancelled = cancelled;
     jobs.push_back(std::move(j));
   };
+  if (version_control_ && version_control_->busy()) {
+    const auto state = version_control_;
+    const auto id = state->operation_id;
+    add(state->label, -1.0f, [state, id] { if (state->operation_id == id) state->cancel(); }, state->cancelled.load());
+  }
   /* Review 354: a waiting export first, so the tray's buttons reach it - Cancel drops it, Export Now writes it at once. */
   for (const ExportWait &w : export_waits_) {
     const std::string label = w.label;

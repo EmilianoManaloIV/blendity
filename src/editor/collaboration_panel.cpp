@@ -159,6 +159,10 @@ bool Editor::collaboration_command(const std::vector<std::string> &args, const s
     dialog_ = Dialog::Collaboration;
     return true;
   }
+  if (version_control_mutating()) {
+    Log::warn("Wait for Version Control before starting collaboration work.");
+    return true;
+  }
   if (!collaboration_)
     collaboration_ = std::make_unique<collab::EditorCollaboration>(
         std::filesystem::u8path(fs::join(project_root_, ".blendity-collaboration")),

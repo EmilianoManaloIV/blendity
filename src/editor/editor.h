@@ -102,6 +102,7 @@
 #include "view_keeps.h"
 
 namespace bl {
+struct VersionControlState;
 namespace collab {
 class EditorCollaboration;
 struct SceneBase;
@@ -203,7 +204,7 @@ extern const char *const kSculptStrokes[5];
 Vec3 weight_color(float w);  // Blender's weight colours: blue 0, green 0.5, red 1
 
 /* (Saved layouts store a window's kind as its number: new kinds go just before Count.) */
-enum class WindowKind { Scene, Game, Hierarchy, Inspector, Project, Console, Learn, Research, Profiler, Render, UVEditor, Materials, Tools, Lighting, Textures, Rigging, Animation, Sequencer, LiveLink, Editing, MyTools, Draw, Layers, History, Board, Avatar, Count };
+enum class WindowKind { Scene, Game, Hierarchy, Inspector, Project, Console, Learn, Research, Profiler, Render, UVEditor, Materials, Tools, Lighting, Textures, Rigging, Animation, Sequencer, LiveLink, Editing, MyTools, Draw, Layers, History, Board, Avatar, VersionControl, Count };
 const char *window_title(WindowKind k);
 /* The Hierarchy's drop zones (task 0255): 1 before, 2 after, 0 into - the outer thirds and the middle of a row. */
 int hier_drop_mode(int ry, int rh);
@@ -1124,6 +1125,7 @@ class Editor {
   bool unsaved_dialog_open_for_test() const { return dialog_ == Dialog::UnsavedChanges; }
   bool export_textures_dialog_for_test() const { return dialog_ == Dialog::ExportTextures; }  // (task 0257)
   Vec2 render_pan_for_test() const { return render_pan_; }
+  VersionControlState &version_control_for_test() { return version_control_state(); }
   bool scene_dirty_for_test() const { return scene_dirty_; }
   void clear_scene_dirty_for_test() { scene_dirty_ = false; }  // (round 479: a saved scene)
   bool playing_for_test() const { return playing_; }
@@ -7920,6 +7922,18 @@ class Editor {
   void jobs_end(const JobSeen &s, double now);       // (its end toast and HCI log line)
   std::string busy_label_;  // (a main-thread job about to block: shown for a frame first)
   /* The History window and the unsaved-changes prompt (task 0254, editor/history_window.cpp). */
+  std::shared_ptr<VersionControlState> version_control_;
+  VersionControlState &version_control_state();
+  void open_version_control_clone();
+  void draw_version_control(const Recti &r);
+  void draw_version_control_git(const Recti &r);
+  void draw_version_control_github(const Recti &r);
+  void version_control_poll();
+  bool version_control_save_blocked();
+  bool version_control_mutating() const;
+  bool version_control_documents_ready() const;
+  void version_control_close_documents();
+  bool collaboration_paused_for_git_ = false;
   void draw_history_window(const Recti &r);
   void history_jump(size_t steps);
   void ask_unsaved(const std::string &what, std::function<void()> then);
@@ -8206,6 +8220,7 @@ class Editor {
   void download_verified(const releases::Asset &a, const releases::Asset &sums, bool libraries, bool moonray = false, bool ai = false);
   static bool unpack_libraries(const std::string &archive, std::string &error);
   void restart_program();
+  static std::string editor_executable();
   void draw_libraries_settings();
   bool update_check_ = true, update_previews_ = true;  // Preferences > Updates
   double update_last_check_ = 0.0;                     // (seconds since 1970)

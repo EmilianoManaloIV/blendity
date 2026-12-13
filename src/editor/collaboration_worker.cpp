@@ -1771,10 +1771,29 @@ EditorCollaboration::~EditorCollaboration() {
 
 bool EditorCollaboration::enqueue(EditorJob job) {
   std::lock_guard<std::mutex> lock(mutex_);
-  if (jobs_.size() == 16) return false;
+  if (paused_for_checkout_ || jobs_.size() == 16) return false;
   jobs_.push_back(std::move(job));
   wake_.notify_one();
   return true;
+}
+
+// Hold both enqueue and the network tick while Git replaces files. A completed discovery
+// query may be paused. A bound replica, a network session, or any pending edit stays live.
+bool EditorCollaboration::pause_for_checkout() {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (processing_ || !jobs_.empty() || paused_for_checkout_ || !view_.head.empty() ||
+      view_.authority_enrolled || view_.busy || view_.hosting || view_.peers || view_.pending_joins ||
+      !view_.invite.empty() || !view_.session_link.empty()) return false;
+  paused_for_checkout_ = true;
+  return true;
+}
+
+void EditorCollaboration::resume_after_checkout() {
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    paused_for_checkout_ = false;
+  }
+  wake_.notify_one();
 }
 
 EditorView EditorCollaboration::view() {
@@ -1794,7 +1813,10 @@ void EditorCollaboration::run(std::filesystem::path replica, std::filesystem::pa
     bool stop = false;
     {
       std::unique_lock<std::mutex> lock(mutex_);
-      wake_.wait_for(lock, std::chrono::milliseconds(25), [&] { return stop_ || !jobs_.empty(); });
+      processing_ = false;
+      wake_.wait_for(lock, std::chrono::milliseconds(25), [&] { return stop_ || !jobs_.empty() || paused_for_checkout_; });
+      wake_.wait(lock, [&] { return stop_ || !paused_for_checkout_; });
+      processing_ = true;
       jobs.swap(jobs_);
       stop = stop_;
     }

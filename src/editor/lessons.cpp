@@ -2778,6 +2778,16 @@ A rasterizer only draws flat pictures, so Blendity (like EEVEE) draws the sides 
 ! cmd:camera panoramic fisheye equidistant | 2. Make it a Fisheye Equidistant: the picture becomes a circle
 ! cmd:camera panoramic off | 3. Back to a normal camera
 )"},
+    {"Project Version Control", "Stage a file, review a scene conflict and share a draft on GitHub", R"(
+Open Version Control in the Window menu. Its Project Git tab uses the folder shown at the top. Save your scene before staging so that Git sees your latest changes.
+# Try it
+! cmd:window Version Control | Open the dockable Version Control panel
+Choose Refresh status. Select a changed file and compare Working diff with Staged diff. Stage selected adds that file's current changes to the index. Commit staged records the full index under your message.
+Under Branches and sync, Fetch downloads the current branch. Pull fast-forward applies that fetched branch when your history can advance directly. For a divergent history, Merge upstream asks you to confirm a merge. Review any conflicts and commit the result.
+In GitHub, check your account, enter the repository's HTTPS URL and refresh Pull requests. To propose your work, push the branch first, then review and confirm a Draft PR.
+? A scene has an incoming deletion. What happens if you use incoming? | The scene file is removed from the project. To keep the local version too, enter an unused copy path before confirming.
+? Does Fetch replace your open scene? | Fetch updates the remote branch information. Pull fast-forward, merging and switching branches can change files on disk. Review the reload prompt for your open scene.
+)"},
 };
 
 int lesson_count() { return (int)(sizeof(kLessons) / sizeof(kLessons[0])); }

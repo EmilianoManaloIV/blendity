@@ -660,6 +660,20 @@ void Editor::board_layout_rows() {
 
 /* ---- changes, undo and the file ---- */
 
+bool Editor::version_control_documents_ready() const {
+  return !board_dirty_ && !paper_dirty_ && !board_drag_ && !board_job_.phase && board_rows_.empty() &&
+         !(sketch_on_paper() && (sketch_.stroking || sketch_.erasing || sketch_xf_.on ||
+                                 !sketch_pen_.empty() || !sketch_vec_drag_.empty()));
+}
+
+void Editor::version_control_close_documents() {
+  if (!board_file_.empty()) board_new("Board");
+  if (!paper_name_.empty()) {
+    if (sketch_on_paper()) draw_source_command("scene");
+    paper_reset({});
+  }
+}
+
 /* Before a change: the items as they were go on the undo stack. */
 void Editor::board_begin_change() {
   board_undo_.push_back(board_.items);
@@ -719,6 +733,7 @@ void Editor::board_frame_tick() {
 }
 
 bool Editor::board_save() {
+  if (version_control_mutating()) return false;
   if (assets_dir_.empty()) return false;
   if (board_file_.empty()) {
     fs::make_dirs(board_dir());
@@ -747,6 +762,7 @@ std::string Editor::board_clean_name(std::string name) const {
 }
 
 void Editor::board_new(const std::string &name) {
+  if (version_control_mutating()) return;
   if (board_dirty_) board_save();
   board_ = Board{};
   board_.name = board_clean_name(name);
@@ -759,6 +775,7 @@ void Editor::board_new(const std::string &name) {
 }
 
 bool Editor::board_open(const std::string &name) {
+  if (version_control_mutating()) return false;
   const std::string path = fs::extension(name) == ".board" && fs::exists(name) ? name : fs::join(board_dir(), board_clean_name(name) + ".board");
   std::string text, err;
   Board b;
@@ -1309,6 +1326,10 @@ bool Editor::board_marquee_meets(const BoardItem &it, Vec2 lo, Vec2 hi) const {
 /* ---- the window ---- */
 
 void Editor::draw_board_window(const Recti &r) {
+  if (version_control_mutating()) {
+    ui_.label(r, "Waiting for Version Control");
+    return;
+  }
   auto &u = ui_;
   board_open_last();
   const int bh = u.row_h() + u.px(6);
@@ -1408,6 +1429,7 @@ bool Editor::board_asset_drag_over() const {
  * delete|duplicate|front|back|fit|frame|zoom <f>|in|out|undo|redo  (positions in board units; items by their place, 0 the
  * bottom). While a drag is under way only list runs (the drag holds the items). */
 bool Editor::board_command(const std::vector<std::string> &t) {
+  if (version_control_mutating()) return Log::warn("Board: wait for Version Control"), true;
   const std::string v = t.size() > 1 ? to_lower(t[1]) : "list";
   board_open_last();
   if (board_drag_ && v != "list") {

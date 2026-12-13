@@ -432,15 +432,22 @@ bool Editor::unpack_libraries(const std::string &archive, std::string &error) {
 
 /* This program again, with the arguments it started with (it hands over to the full build if it can). An AppImage
  * starts as itself (this folder is its mount, gone when this process ends). */
-void Editor::restart_program() {
-  std::vector<std::string> args = launch::status().args;
-  if (args.empty()) return;
+std::string Editor::editor_executable() {
+  const auto &args = launch::status().args;
+  if (args.empty()) return {};
   std::string self = fs::join(fs::executable_dir(), fs::filename(args[0]));
 #ifdef _WIN32
   if (to_lower(fs::extension(self)) != ".exe") self += ".exe";
 #else
   if (const char *appimage = std::getenv("APPIMAGE"); appimage && *appimage) self = appimage;
 #endif
+  return self;
+}
+
+void Editor::restart_program() {
+  auto args = launch::status().args;
+  const std::string self = editor_executable();
+  if (self.empty()) return;
   args[0] = self;
   if (!sys::start_program(args)) return Log::error("couldn't start %s again", self.c_str());
   request_close();

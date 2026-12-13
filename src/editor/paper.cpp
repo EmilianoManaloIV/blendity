@@ -108,6 +108,7 @@ void Editor::paper_frame_tick() {
 }
 
 bool Editor::paper_save() {
+  if (version_control_mutating()) return false;
   if (assets_dir_.empty() || paper_name_.empty()) return false;
   fs::make_dirs(paper_dir());
   const std::string path = paper_path(paper_name_);
@@ -150,6 +151,7 @@ std::string Editor::paper_free_name(const std::string &base) const {
 }
 
 void Editor::paper_new(const std::string &name) {
+  if (version_control_mutating()) return;
   sketch_xf_settle();  // (re-check 389: kept on the paper it began on)
   sketch_vec_pick(0);  // (review 390: a Pen path too)
   if (paper_dirty_) paper_save();
@@ -172,6 +174,7 @@ std::string Editor::paper_take_in(const std::string &path) {
 }
 
 bool Editor::paper_open(const std::string &name) {
+  if (version_control_mutating()) return false;
   const bool by_path = fs::extension(name) == ".paper" && fs::exists(name);
   const bool is_open = !paper_name_.empty() && (by_path ? to_lower(fs::normalize(name)) == to_lower(fs::normalize(paper_path(paper_name_))) : board_clean_name(name) == paper_name_);
   if (is_open) return true;  // (the open one: as it is, its unsaved edits and history kept - reviews 324, 326)
@@ -293,6 +296,7 @@ std::vector<std::string> Editor::paper_names() const {
 
 /* paper new [name]|open <name>|rename <name>|duplicate|delete|list|save|undo|redo */
 bool Editor::paper_command(const std::vector<std::string> &t) {
+  if (version_control_mutating()) return Log::warn("Paper: wait for Version Control"), true;
   const std::string v = t.size() > 1 ? to_lower(t[1]) : "list";
   const std::string rest = t.size() > 2 ? join_words(t, 2) : "";
   if (v == "new") paper_new(rest), draw_source_command("paper");  // (round 388: the pad shows it, as New Paper's tooltip says; the source change drops the selection)

@@ -84,6 +84,7 @@ Editor::Editor() = default;
 static Editor *g_eval_hook_owner = nullptr;  // (round 413: the editor GameObject::slow_eval_hook reaches)
 
 Editor::~Editor() {
+  version_control_.reset();
   collaboration_.reset();
   livelink_remove_discovery();  // (task 0274: the bridges stop finding a Blendity that is gone)
   eval_jobs_.clear();      // (round 413: the workers joined before the scene goes, and before the hook they may read)
@@ -151,7 +152,9 @@ std::string Editor::scene_in_args(int argc, char **argv) {
 void Editor::resolve_project_paths(const std::string &near) {
   std::vector<std::string> starts = {fs::executable_dir(), fs::current_dir()};
   if (!near.empty()) starts.insert(starts.begin(), fs::parent(near));  // (a .scene opened from Explorer: its project)
-  if (const char *env = std::getenv("BLENDITY_PROJECT")) project_root_ = env;  // tests: a scratch project
+  if (project_root_.empty()) {
+    if (const char *env = std::getenv("BLENDITY_PROJECT")) project_root_ = env;  // tests: a scratch project
+  }
   if (project_root_.empty()) project_root_ = find_project_root(starts);
   if (project_root_.empty()) project_root_ = fs::join(fs::home_dir(), "BlendityProject");
   project_root_ = fs::normalize(project_root_);
@@ -187,6 +190,15 @@ bool Editor::init(int argc, char **argv) {
   cam_preview_pt_.set_background_gpu_open(true);
   final_pt_.set_background_gpu_open(true);
   std::string scene_arg = scene_in_args(argc, argv), layout_arg;  // (a double-clicked .scene: task 0076)
+  for (int i = 1; i < argc; ++i) {
+    if (std::string(argv[i]) != "--project") continue;
+    if (++i >= argc || !fs::is_dir(argv[i])) {
+      Log::error("--project requires an existing project directory");
+      return false;
+    }
+    project_root_ = argv[i];
+    break;
+  }
   resolve_project_paths(scene_arg);
   load_prefs();
   brushes_load();  // (round 540: each brush's size, strength and colour, beside the preferences)
@@ -431,6 +443,7 @@ int Editor::run() {
 }
 
 void Editor::request_close() {
+  if ((version_control_mutating() || scene_dirty_) && version_control_save_blocked()) return;
   save_job_wait();  // (round 413: a save in flight is whole before the close's own)
   if (board_dirty_) board_save();  // (task 0299: a change in the last second is kept)
   if (paper_dirty_) paper_save();  // (round 324)
@@ -633,6 +646,7 @@ void Editor::frame_body(std::vector<Event> &events) {
   hash_frame_++;  // (round 435: the kept scene hash is checked once in so many frames)
   brush_banks_sync();  // (round 540: the backstop - a brush index changed by a path that did not sync; never mid-dab)
   pick_part_spot_watch();  // (round 571: a selection changed some other way ends a pair of clicks on a window's frame - here, not in the Scene view, so a hidden Scene tab does not keep the pair)
+  version_control_poll();
   process_events(events);
   if (collaboration_) collaboration_tick();
   sync_skin_pose_off();  // (round 520: before anything evaluates this frame)
@@ -1127,6 +1141,7 @@ void Editor::draw_menubar(const Recti &r) {
     auto &u = ui_;
     if (u.menu_item("New Scene", key("file.new").c_str())) new_scene_asked();
     if (u.menu_item("Open Scene...", key("file.open").c_str())) open_scene_dialog_asked();
+    if (u.menu_item("Clone from GitHub...")) open_version_control_clone();
     if (u.menu_item("Collaboration...")) dialog_ = Dialog::Collaboration;
     if (!recent_scenes_.empty())
       u.submenu("Open Recent", u.px(320), [this] {
@@ -2023,6 +2038,7 @@ void Editor::draw_window_kind(WindowKind k, const Recti &r) {
     case WindowKind::MyTools: draw_my_tools_window(r); break;  // (task 0231)
     case WindowKind::Draw: draw_draw_window(r); break;  // (task 0233)
     case WindowKind::Layers: draw_layers_window(r); break;  // (task 0234)
+    case WindowKind::VersionControl: draw_version_control(r); break;
     case WindowKind::History: draw_history_window(r); break;  // (task 0254)
     case WindowKind::Board: draw_board_window(r); break;  // (task 0299)
     case WindowKind::Avatar: draw_avatar_window(r); break;  // (round 356)
@@ -2631,6 +2647,10 @@ void Editor::new_scene() {
 }
 
 bool Editor::open_scene(const std::string &path) {
+  if (version_control_mutating()) {
+    refuse("Wait for Version Control before opening a scene.", {}, {});
+    return false;
+  }
   save_job_wait();  // (round 413: a save in flight is whole before the scene goes)
   if (!jobs_async()) {
     auto s = std::make_unique<Scene>();
@@ -2718,6 +2738,7 @@ bool Editor::open_scene_landed(const std::string &path, std::unique_ptr<Scene> s
 }
 
 void Editor::save_scene_cmd(bool save_as) {
+  if (version_control_save_blocked()) { after_save_ = nullptr; return; }
   if (collaboration_view_only()) {
     after_save_ = nullptr;
     refuse("This shared scene has View access.", {}, {});
@@ -2744,6 +2765,7 @@ void Editor::save_scene_cmd(bool save_as) {
   }
   if (save_as || scene_->path.empty()) {
     defer([this, shared] {
+      if (version_control_save_blocked()) { after_save_ = nullptr; return; }
       const std::string dir = scene_->path.empty() ? fs::join(assets_dir_, "Scenes") : fs::parent(scene_->path);
       fs::make_dirs(dir);
       std::string path;
@@ -5253,6 +5275,7 @@ void Editor::draw_dialogs() {
         bool ok = u.button({b.right() - u.px(180), b.y + u.px(4), u.px(80), b.h - u.px(8)}, "Save") || done;
         if (u.button({b.right() - u.px(92), b.y + u.px(4), u.px(80), b.h - u.px(8)}, "Cancel")) close();
         if (ok && !dialog_text_.empty()) {
+          if (version_control_save_blocked()) { after_save_ = nullptr; break; }
           if (collab_follow_ && collab_bound_scene_ == scene_.get()) {
             if (dialog_text_ == "." || dialog_text_ == ".." ||
                 dialog_text_.find_first_of("/\\:*?\"<>|") != std::string::npos) {

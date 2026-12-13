@@ -75,6 +75,8 @@ public:
   explicit EditorCollaboration(std::filesystem::path replica, std::filesystem::path identity = {});
   ~EditorCollaboration();
   bool enqueue(EditorJob job);
+  bool pause_for_checkout();
+  void resume_after_checkout();
   bool changed() const { return changed_.load(std::memory_order_acquire); }
   EditorView view();
   BoardDraft &board_draft() { return board_draft_; }
@@ -88,6 +90,7 @@ private:
   std::mutex mutex_;
   std::condition_variable wake_;
   bool stop_ = false;
+  bool processing_ = true, paused_for_checkout_ = false;
   std::deque<EditorJob> jobs_;
   EditorView view_;
   BoardDraft board_draft_;
