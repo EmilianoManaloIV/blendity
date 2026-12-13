@@ -294,7 +294,14 @@ void Editor::draw_version_control_git(const Recti &r) {
   };
   const auto label = [&](const std::string &text) { u.label(row(), text, u.theme.text); };
   const auto button = [&](const char *text, bool enabled = true, const char *why = "") {
-    return u.button_enabled(row(), text, enabled, why);
+    const bool clicked = u.button_enabled(row(), text, enabled, why);
+    if (enabled) {
+      const std::string_view action(text);
+      if (action == "Refresh status") u.tooltip("Read the current branch, index and project files again.");
+      else if (action == "Initialize project repository") u.tooltip("Start a local history in this folder and ignore generated output.");
+      else u.tooltip("Applies only to the open project's Git checkout. Changes to the checkout require confirmation.");
+    }
+    return clicked;
   };
   const auto field = [&](const char *id, std::string &value, const char *hint) {
     u.text_field(u.id(id), row(), value, nullptr, hint);
@@ -386,6 +393,7 @@ void Editor::draw_version_control_git(const Recti &r) {
         s.conflict_reviewed = false;
         s.preserve_as.clear();
       }
+      u.tooltip("Inspect " + display(entry.path));
     }
     if (first && button("Previous files")) --s.page;
     if (end < s.entries.size() && button("More files")) ++s.page;

@@ -170,7 +170,11 @@ void Editor::draw_version_control_github(const Recti &r) {
   auto sid = u.id("vc-github-scroll") ^ static_cast<ui::Id>(g.page);
   const int off = u.begin_scroll(sid, r, g.height);
   ui::Layout lay{{r.x + u.px(4), r.y, std::max(1, r.w - u.px(22)), r.h}, r.y - off, 0, u.row_h(), u.px(2)};
-  const auto button = [&](const char *label) { return u.button(lay.row(), label); };
+  const auto button = [&](const char *label) {
+    const bool clicked = u.button(lay.row(), label);
+    u.tooltip("Uses the selected GitHub.com repository and account. Publishing requires confirmation.");
+    return clicked;
+  };
   const auto finish = [&] {
     g.height = lay.y + off - r.y;
     u.end_scroll();
@@ -206,9 +210,13 @@ void Editor::draw_version_control_github(const Recti &r) {
 
   const std::vector<std::string> pages{"Pull requests", "Draft PR", "Clone", "Publish"};
   const auto cells = u.button_cells(lay, pages);
-  for (size_t i = 0; i < pages.size(); ++i)
+  const char *page_help[] = {"Inspect pull request files, commits and checks.", "Review a draft for your pushed branch.",
+                             "Open a GitHub project in a separate editor.", "Review project files before private publication."};
+  for (size_t i = 0; i < pages.size(); ++i) {
     if (u.button(cells[i], pages[i], static_cast<size_t>(g.page) == i))
       g.page = static_cast<GithubPage>(i);
+    u.tooltip(page_help[i]);
+  }
   gh::Request req;
   req.project = std::filesystem::u8path(s.root);
   req.account = g.account;
@@ -330,6 +338,7 @@ void Editor::draw_version_control_github(const Recti &r) {
           req.number = pr.number;
           run_request(s, req, "Loading pull request");
         }
+        u.tooltip("Inspect " + label);
       }
     }
     break;
