@@ -108,6 +108,8 @@ void run_splats_tests();
 void run_splats_raster_tests();
 void run_blockout_opening_modifiers_tests();
 void run_runner_tests();
+void run_command_capture_tests();
+int command_capture_fixture(int argc, char **argv);
 void run_splats_trace_tests();
 void run_splats_gpu_tests();
 #if __has_include("test_source_content.cpp")
@@ -169,7 +171,7 @@ static const TestGroup kTestGroups[] = {
     {"splats_trace", run_splats_trace_tests},
     {"splats_gpu", run_splats_gpu_tests},  // (round 534: Gaussian splats in the card path tracer)
     {"blockout_opening_modifiers", run_blockout_opening_modifiers_tests},
-    {"runner", run_runner_tests},  // (round 492: this program's own options)
+    {"runner", [] { run_runner_tests(); run_command_capture_tests(); }},
 #if __has_include("test_source_content.cpp")
     {"source_content", test_source_content},
 #endif
@@ -209,6 +211,7 @@ static bool parse_groups(const std::string &list, std::vector<std::string> &name
 }
 
 int main(int argc, char **argv) {
+  if (argc > 1 && std::string(argv[1]) == "--command-capture-fixture") return command_capture_fixture(argc, argv);
   if (argc > 1 && std::string(argv[1]) == "--fake-moonray") return fake_moonray(argc, argv);
   register_builtin_components();
   research::register_features();
