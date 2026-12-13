@@ -11,6 +11,8 @@ using Op = pg::Operation;
 struct Scratch {
   disk::path root;
   std::vector<std::string> network;
+  std::string setup_git;
+  pg::Environment setup_env;
 
   explicit Scratch(const char *name) {
     root = disk::absolute(disk::u8path(test_dir())) /
@@ -36,13 +38,18 @@ struct Scratch {
   }
   pg::Result run(const pg::Request &q) {
     return pg::execute(q, nullptr, [&](const auto &argv, pg::Environment env, const auto *cancel) {
+      env["GIT_ALLOW_PROTOCOL"] = "";
+      // Use the same Git installation and configuration boundary for both repository writers.
+      if (setup_git.empty()) {
+        setup_git = argv.front();
+        setup_env = env;
+      }
       for (const std::string action : {"fetch", "push"}) {
         if (std::find(argv.begin(), argv.end(), action) != argv.end()) {
           network.push_back(action);
           return pg::CommandResult{action == "fetch" ? 0 : 1, {}, action == "push" ? "rejected" : "", false};
         }
       }
-      env["GIT_ALLOW_PROTOCOL"] = "";
       auto r = bl::sys::run_captured(argv, env, cancel);
       return pg::CommandResult{r.exit_code, r.stdout_bytes, r.stderr_bytes, r.truncated};
     });
@@ -73,17 +80,17 @@ struct Scratch {
     return saved.ok;
   }
   bool git(std::vector<std::string> args) const {
-    std::vector<std::string> a{bl::sys::find_executable("git"), "-C", root.u8string(),
+    std::vector<std::string> a{setup_git, "-C", root.u8string(),
+                               "-c", "gc.auto=0", "-c", "maintenance.auto=false",
                                "-c", "core.hooksPath=" + (root / ".git" / "no-hooks").u8string(),
                                "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid"};
     a.insert(a.end(), args.begin(), args.end());
-#ifdef _WIN32
-    const char *empty_config = "NUL";
-#else
-    const char *empty_config = "/dev/null";
-#endif
-    auto r = bl::sys::run_captured(a, {{"GIT_CONFIG_GLOBAL", empty_config}, {"GIT_CONFIG_NOSYSTEM", "1"},
-                                       {"GIT_ALLOW_PROTOCOL", ""}});
+    auto r = bl::sys::run_captured(a, setup_env);
+    if (r.exit_code != 0) {
+      auto message = r.stderr_bytes.substr(0, r.stderr_bytes.find_first_of("\r\n"));
+      for (char &c : message) if (static_cast<unsigned char>(c) < 32 || c == 127) c = ' ';
+      std::printf("  fixture git %s exited %d: %.240s\n", args.front().c_str(), r.exit_code, message.c_str());
+    }
     CHECK(r.exit_code == 0);
     return r.exit_code == 0;
   }
@@ -220,7 +227,10 @@ void run_project_git_tests() {
     s.put("scene.txt", "next scene\n");
     s.git({"add", "--", "scene.txt"});
     s.git({"commit", "-m", "next scene"});
-    auto tip = s.status().head_oid;
+    auto next = s.status();
+    CHECK(next.ok && !next.head_oid.empty());
+    if (!next.ok || next.head_oid.empty()) return;
+    auto tip = next.head_oid;
     s.git({"checkout", base.branch});
     auto change = s.request(Op::SwitchBranch, s.status());
     change.branch = "next-scene";
@@ -240,7 +250,7 @@ void run_project_git_tests() {
     bind.origin_url = "https://github.com/artist/scratch.git";
     bind.expected_head = base.head_oid;
     CHECK(s.run(bind).ok);
-    s.git({"update-ref", "refs/remotes/origin/" + base.branch, tip});
+    if (!s.git({"update-ref", "refs/remotes/origin/" + base.branch, "refs/heads/next-scene"})) return;
     auto ff = s.request(Op::PullFastForward, s.status());
     ff.branch = base.branch;
     ff.editor_ready = false;
@@ -259,7 +269,6 @@ void run_project_git_tests() {
     s.put("scene.txt", incoming);
     s.git({"add", "--", "scene.txt"});
     s.git({"commit", "-m", "incoming scene"});
-    auto tip = s.status().head_oid;
     s.git({"checkout", base.branch});
     s.put("scene.txt", local);
     CHECK(s.stage({"scene.txt"}).ok && s.commit("local scene").ok);
@@ -269,7 +278,7 @@ void run_project_git_tests() {
     bind.expected_head = state.head_oid;
     CHECK(s.run(bind).ok);
 
-    s.git({"update-ref", "refs/remotes/origin/" + base.branch, tip});
+    if (!s.git({"update-ref", "refs/remotes/origin/" + base.branch, "refs/heads/other"})) return;
     auto merge = s.request(Op::PullFastForward, s.status());
     merge.branch = base.branch;
     CHECK(!s.run(merge).ok);

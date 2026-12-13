@@ -10,6 +10,8 @@
 
 **Checked:** Focused scratch repositories cover initial commits, literal filenames, stage and unstage, linked worktrees, refusal of custom configuration, branch changes, merge conflicts and intercepted GitHub transport. The Hub owns joined editor builds and hosted checks.
 
+The fast-forward and divergent-merge fixtures use the service's Git installation and environment for setup and report the failing Git subcommand on error.
+
 <!-- README -->
 after: MikuMikuDance characters; **Live Link** to Blender, Unity, Godot and Unreal.
 Project Git tracks staged and working files and exposes whole-file conflict versions.
