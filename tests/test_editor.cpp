@@ -8055,7 +8055,7 @@ static void tests_round411() {
     /* The sweep's lists: every console verb (sorted, unique), the keymap actions, the windows. */
     const std::vector<std::string> &verbs = console_command_names();
     CHECK(verbs.size() > 200 && std::is_sorted(verbs.begin(), verbs.end()) && std::adjacent_find(verbs.begin(), verbs.end()) == verbs.end());
-    CHECK(std::find(verbs.begin(), verbs.end(), "perf") != verbs.end() && shortcut_actions().size() > 100 && (int)WindowKind::Count == 26);
+    CHECK(std::find(verbs.begin(), verbs.end(), "perf") != verbs.end() && shortcut_actions().size() > 100 && (int)WindowKind::Count == 27);
   });
 }
 
