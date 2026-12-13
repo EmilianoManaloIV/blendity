@@ -80,6 +80,9 @@ void run_animation_tests();
 void run_physics_tests();
 void run_editor_tests();
 void run_livelink_tests();
+void run_collab_session_tests();
+void run_collab_peer_tests();
+void run_collab_worker_tests();
 void run_input_tests();
 void run_sketch_tests();
 void run_board_tests();
@@ -116,6 +119,7 @@ void test_source_workshop();
 #endif
 struct TestGroup { const char *name; void (*run)(); };
 static const TestGroup kTestGroups[] = {
+    {"collaboration", [] { run_collab_session_tests(); run_collab_peer_tests(); run_collab_worker_tests(); }},
     {"modeling", run_modeling_tests},
     {"render", run_render_tests},
     {"lighting", run_lighting_tests},

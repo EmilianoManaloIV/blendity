@@ -102,6 +102,9 @@
 #include "view_keeps.h"
 
 namespace bl {
+namespace collab {
+class EditorCollaboration;
+}
 
 namespace video {
 struct Reader;  // (render/video_decode.h: round 391)
@@ -5270,6 +5273,18 @@ class Editor {
 
   /* ---- scene, selection, undo ---- */
   std::unique_ptr<Scene> scene_, stable_, play_backup_;
+  std::unique_ptr<collab::EditorCollaboration> collaboration_;
+  Scene *collab_bound_scene_ = nullptr;
+  bool collab_follow_ = false, collab_dirty_ = false;
+  std::string collab_project_name_, collab_invite_, collab_digest_, collab_ice_, collab_note_, collab_label_, collab_file_;
+  std::string collab_lan_address_, collab_conflict_key_, collab_resolution_;
+  void collaboration_panel();
+  void collaboration_tick();
+  void draw_collaboration_annotations(const Recti &view);
+  struct CollaborationAnnotation { uint64_t object; Vec3 point; std::string text; };
+  std::vector<CollaborationAnnotation> collaboration_annotations_;
+  bool collaboration_command(const std::vector<std::string> &args, const std::string &line);
+  bool collaboration_undo();
   std::vector<uint64_t> selection_;
   uint64_t active_ = 0;
   bool scene_dirty_ = false;
@@ -7015,7 +7030,7 @@ class Editor {
   };
   std::unique_ptr<OpenJob> open_job_;
   void open_job_poll();
-  bool open_scene_landed(const std::string &path, std::unique_ptr<Scene> s);
+  bool open_scene_landed(const std::string &path, std::unique_ptr<Scene> s, bool shared = false);
   struct ImportJob {
     std::string path;
     bool copy_into_assets = false, preview = false, ok = false;
@@ -7934,7 +7949,7 @@ class Editor {
   int stress_kind_ = 0;
 
   /* ---- dialogs ---- */
-  enum class Dialog { None, SaveAs, OpenScene, ImportObj, About, Preferences, Export, FirstRunTier, Update, History, Libraries, MoonRay, Ai, ImportPreview, UnsavedChanges, Boolean, ExportTextures, Report, Bake, SaveSmat, HairRig, Unbake, SourceImport } dialog_ = Dialog::None;
+  enum class Dialog { None, SaveAs, OpenScene, ImportObj, About, Preferences, Export, FirstRunTier, Update, History, Libraries, MoonRay, Ai, ImportPreview, UnsavedChanges, Boolean, ExportTextures, Report, Bake, SaveSmat, HairRig, Unbake, SourceImport, Collaboration } dialog_ = Dialog::None;
   int dialog_shown_ = 0;  // which dialog has had its popup opened (task 0290: this editor's own - a file static carried one editor's open dialog into the next)
   /* Updates (task 0079, updater.cpp): the releases list asked for in the background, the build offered or picked,
    * and an installer being downloaded. */

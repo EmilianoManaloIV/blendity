@@ -3,6 +3,7 @@
 #include "../scene/unity_scene.h"
 #include "../scene/budget.h"
 #include "editor.h"
+#include "editor_collaboration.h"
 #include "../scene/blockout_piece_stack.h"  // (round 514)
 #include "../scene/pointcloud_object.h"     // (round 530: Create > Point Cloud)
 #include "../core/profiling.h"
@@ -82,6 +83,7 @@ Editor::Editor() = default;
 static Editor *g_eval_hook_owner = nullptr;  // (round 413: the editor GameObject::slow_eval_hook reaches)
 
 Editor::~Editor() {
+  collaboration_.reset();
   livelink_remove_discovery();  // (task 0274: the bridges stop finding a Blendity that is gone)
   eval_jobs_.clear();      // (round 413: the workers joined before the scene goes, and before the hook they may read)
   blockout_jobs_.clear();  // (round 477: the Blockout builds the same)
@@ -393,10 +395,12 @@ int Editor::run() {
     else if (ui_.next_wakeup > 0) timeout = std::max(1, (int)((ui_.next_wakeup - now) * 1000.0) + 1);
     if (ui_.redraw || first) timeout = 0;
     if (!windows_.empty()) timeout = std::min(timeout, 50);  // (X11 and Cocoa wake for the main window's events only)
+    if (collaboration_) timeout = std::min(timeout, 40);
     poll_events(window_, events, timeout);
     gather_window_events();
     now = now_seconds();
     bool need = first || !events.empty() || ui_.redraw || continuous || (ui_.next_wakeup > 0 && now >= ui_.next_wakeup);
+    if (collaboration_ && collaboration_->changed()) need = true;
     for (auto &w : windows_) need = need || !w->pending.empty() || w->ui.redraw || (w->ui.next_wakeup > 0 && now >= w->ui.next_wakeup);
     /* Pick up log lines written from other threads/systems. */
     std::vector<LogEntry> tmp;
@@ -614,6 +618,7 @@ void Editor::frame_body(std::vector<Event> &events) {
   brush_banks_sync();  // (round 540: the backstop - a brush index changed by a path that did not sync; never mid-dab)
   pick_part_spot_watch();  // (round 571: a selection changed some other way ends a pair of clicks on a window's frame - here, not in the Scene view, so a hidden Scene tab does not keep the pair)
   process_events(events);
+  if (collaboration_) collaboration_tick();
   sync_skin_pose_off();  // (round 520: before anything evaluates this frame)
   upload_bytes_frame_ = 0;
   mesh_bytes_frame_ = 0, mesh_queue_ = 0, mesh_ms_frame_ = 0;  // (round 458: this frame's mesh uploads and what its views leave waiting)
@@ -1106,6 +1111,7 @@ void Editor::draw_menubar(const Recti &r) {
     auto &u = ui_;
     if (u.menu_item("New Scene", key("file.new").c_str())) new_scene_asked();
     if (u.menu_item("Open Scene...", key("file.open").c_str())) open_scene_dialog_asked();
+    if (u.menu_item("Collaboration...")) dialog_ = Dialog::Collaboration;
     if (!recent_scenes_.empty())
       u.submenu("Open Recent", u.px(320), [this] {
         for (const std::string &p : std::vector<std::string>(recent_scenes_))
@@ -2361,6 +2367,7 @@ void Editor::commit_undo() {
     stable_ = scene_->clone();
   }
   pending_change_ = false;
+  if (collaboration_ && collab_follow_ && collab_bound_scene_ == scene_.get()) collab_dirty_ = true;
   ProfileScope assets_scope{prof_.ms_commit_assets, {}};
   paint_flush_images();  // (task 0245: the Paint layers' PNGs before their textures' texts)
   const size_t clips_saved = save_dirty_clip_assets();
@@ -2485,6 +2492,7 @@ size_t Editor::undo_bytes() const {
 
 void Editor::undo() {
   if (playing_) return;
+  if (collaboration_undo()) return;
   if (sketch_xf_valid()) return sketch_xf_cancel();  // (re-check 389: Ctrl+Z mid-transform is Esc - the drawing as it was, no step undone)
   sketch_xf_drop();
   obj_last_end();  // (task 0266: the Adjust Last panel is the newest step's)
@@ -2645,7 +2653,7 @@ void Editor::open_job_poll() {
   open_scene_landed(job->path, std::move(job->scene));
 }
 
-bool Editor::open_scene_landed(const std::string &path, std::unique_ptr<Scene> s) {
+bool Editor::open_scene_landed(const std::string &path, std::unique_ptr<Scene> s, bool shared) {
   save_job_wait();  // (round 413: a save started while the file loaded lands on the scene it was of)
   blockout_jobs_.clear();  // (round 477: a Blockout's build is its scene's)
   blockout_piece_stack_cache_clear();  // (round 514: the pieces' evaluated stacks are the scene's too)
@@ -2671,19 +2679,21 @@ bool Editor::open_scene_landed(const std::string &path, std::unique_ptr<Scene> s
   scene_ = std::move(s);
   autopose_.locks.clear(), autopose_.bone = 0, autopose_.body = body::Body();  // (another scene's ids)
   mesh_owner_shown_.clear();  // (round 469: the same - this scene is seen for the first time)
-  relink_material_assets(*scene_, false);  // slots naming a .mat use the asset file
-  poll_unity_gloss();  // (round 485: its Unity materials' gloss maps not measured yet go to the worker - at once in a headless run)
+  if (!shared) {
+    relink_material_assets(*scene_, false);  // slots naming a .mat use the asset file
+    poll_unity_gloss();  // (round 485: its Unity materials' gloss maps not measured yet go to the worker - at once in a headless run)
+  }
   load_lighting_data();  // <scene folder>/<scene name>/: its lightmaps, if baked
   stable_ = scene_->clone();
   undo_.clear();
   redo_.clear();
   clear_selection();
   scene_dirty_ = false;
-  note_recent_scene(path);
+  if (!shared) note_recent_scene(path);
   Log::info("Opened %s (%zu objects)", fs::filename(path).c_str(), scene_->object_count());
   /* Round 459 (review): a scene saved from a Unity scene before round 459 kept Lights Gamma on whatever its project says;
    * said once here, the saved value left as it is. */
-  if (const int linear = scene_->unity.file.empty() ? -1 : unity_lights_linear_intensity(scene_->unity.file); linear >= 0 && (linear == 0) != scene_->unity.lights_gamma)
+  if (const int linear = shared || scene_->unity.file.empty() ? -1 : unity_lights_linear_intensity(scene_->unity.file); linear >= 0 && (linear == 0) != scene_->unity.lights_gamma)
     Log::warn("Lights Gamma is %s but %s's Unity project takes light intensity %s: `unity lightsgamma %s` to light it as Unity does", scene_->unity.lights_gamma ? "on" : "off",
               fs::filename(scene_->unity.file).c_str(), linear ? "linear" : "in gamma", linear ? "off" : "on");
   if (livelink_discovery_) livelink_write_discovery();  // (task 0274: the bridges show the scene open now)
@@ -5154,7 +5164,7 @@ void Editor::draw_dialogs() {
   ui::Id id = u.id("dialog") ^ (uint64_t)dialog_;
   const bool wide = dialog_ == Dialog::Preferences || dialog_ == Dialog::Update || dialog_ == Dialog::History || dialog_ == Dialog::Libraries ||
                     dialog_ == Dialog::MoonRay || dialog_ == Dialog::Ai;
-  int w = u.px(dialog_ == Dialog::About ? 460 : wide || dialog_ == Dialog::Report || dialog_ == Dialog::SourceImport ? 640 : dialog_ == Dialog::ImportPreview ? 560 : dialog_ == Dialog::FirstRunTier ? 600 : 420);
+  int w = u.px(dialog_ == Dialog::About ? 460 : wide || dialog_ == Dialog::Report || dialog_ == Dialog::SourceImport || dialog_ == Dialog::Collaboration ? 640 : dialog_ == Dialog::ImportPreview ? 560 : dialog_ == Dialog::FirstRunTier ? 600 : 420);
   Recti anchor{fb_.width / 2 - w / 2, fb_.height / 4, w, 0};
   if (!u.popup_open(id)) {
     if (dialog_shown_ == (int)dialog_) {  // was open and got closed by a click outside
@@ -5186,6 +5196,9 @@ void Editor::draw_dialogs() {
       dialog_ = Dialog::None;
     };
     switch (dialog_) {
+      case Dialog::Collaboration:
+        collaboration_panel();
+        break;
       case Dialog::SaveAs: {
         title("Save Scene As");
         Recti r = u.popup_row(u.row_h() + u.px(8));

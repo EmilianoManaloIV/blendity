@@ -163,6 +163,7 @@ void Editor::draw_scene_view(const Recti &r) {
   const bool piloting = piloted_camera() != nullptr;
   if (!piloting) {
     draw_scene_icons(view);
+    if (collaboration_ && collab_follow_) draw_collaboration_annotations(view);
     if (show_origins_) draw_origins(view);
     if (show_footprints_) draw_footprint_frames(view);
     draw_guides(view);
