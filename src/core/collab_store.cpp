@@ -25,6 +25,7 @@ namespace fs = std::filesystem;
 using Path = fs::path;
 constexpr size_t snapshot_limit = 256u << 20, manifest_limit = 16u << 20;
 constexpr size_t key_limit = 4096, record_limit = 100000, history_limit = 100000;
+constexpr size_t draft_limit = (32u << 20) + 64;
 
 void require(bool valid, const char *why) {
   if (!valid) throw std::runtime_error(why);
@@ -421,6 +422,37 @@ bool Store::commit(const RecordMap &records, Revision &out, std::string &error) 
 }
 bool Store::read_revision(const std::string &id, Revision &out, std::string &error) const {
   return checked(error, [&] { require(opened_, "Open store first"); out = read(root_, id); });
+}
+bool Store::read_parents(const std::string &id, std::vector<std::string> &out, std::string &error,
+                         const std::string &project) const {
+  return checked(error, [&] {
+    require(opened_, "Open store first");
+    auto entry = manifest(root_, id);
+    if (!project.empty()) {
+      const auto project_id = entry.hashes.find("project/id");
+      require(project_id != entry.hashes.end() && project_id->second == net::sha256(project),
+              "Revision belongs to another project");
+    }
+    out = std::move(entry.parents);
+  });
+}
+bool Store::read_draft(std::string &bytes, std::string &error) const {
+  return checked(error, [&] {
+    require(opened_, "Open store first");
+    const Path draft = root_ / "EDIT_DRAFT";
+    bytes = fs::exists(draft) ? load_file(draft, draft_limit) : std::string{};
+  });
+}
+bool Store::write_draft(const std::string &bytes, const std::string &expected, std::string &error) {
+  return checked(error, [&] {
+    require(opened_ && bytes.size() <= draft_limit, "Guest draft is unavailable or oversized");
+    Writer lock(root_);
+    require(disk_head(root_) == head_, "Store head changed; reopen");
+    const Path draft = root_ / "EDIT_DRAFT";
+    require((fs::exists(draft) ? load_file(draft, draft_limit) : std::string{}) == expected,
+            "Guest draft changed; reopen this project copy");
+    publish(draft, bytes);
+  });
 }
 bool Store::import_revision(const Revision &revision, std::string &error) {
   return checked(error, [&] {

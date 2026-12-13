@@ -35,6 +35,7 @@ class PeerProject {
 public:
   explicit PeerProject(std::filesystem::path root) : project_(std::move(root)) {}
 
+  bool open(std::string &error);
   Project &project() { return project_; }
   Role role() const { return role_; }
   void host();
@@ -55,27 +56,35 @@ public:
 
 private:
   struct Peer {
-    struct BufferedRevision { Revision revision; size_t bytes; };
+    struct Fetch {
+      std::string id;
+      std::optional<std::vector<std::string>> parents;
+      size_t next = 0;
+    };
     MessageChunks wire;
     bool ready = false;
     std::string project, tip;
-    std::set<std::string> requested;
-    std::map<std::string, BufferedRevision> waiting;
-    size_t waiting_bytes = 0;
+    std::vector<Fetch> fetch;
+    std::set<std::string> fetch_path;
+    size_t discovered = 0;
   };
   struct Pending {
     Edit edit;
-    std::string base, scope;
+    std::string base, scope, journal;
     uint64_t token = 0;
   };
 
   bool handle(const std::string &id, Peer &peer, const Message &message);
+  bool accept_parents(Peer &peer, const std::string &id, const std::string &bytes);
   bool accept_revision(Peer &peer, const std::string &bytes);
+  bool fetch_revision(Peer &peer, const std::string &id);
+  bool fetch_next(Peer &peer);
   bool sync(Peer &peer);
-  bool want(Peer &peer, const std::string &revision);
   bool commit(const Edit &edit, std::string &error);
   bool apply_commit(Peer &peer, const Message &message);
   void publish(const Message &message);
+  void refresh_pending();
+  bool clear_pending();
   void recover_pending();
 
   Project project_;
@@ -85,6 +94,7 @@ private:
   LeaseAuthority leases_;
   std::optional<Pending> pending_;
   std::optional<MergeResult> conflict_;
+  bool draft_conflict_ = false;
 };
 
 }  // namespace bl::collab

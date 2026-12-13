@@ -136,7 +136,7 @@ bool Project::create(const std::string &id, const std::string &name, std::string
   return store_.commit({{project_key, id}, {"project/name", name}}, revision, error) && adopt(std::move(revision), error);
 }
 
-bool Project::apply(const Edit &edit, std::string &error) {
+bool Project::prepare_edit(const Edit &edit, RecordMap &out, std::string &error) const {
   if (project_id_.empty() || !matches_before(edit, [this](const std::string &key) { return record_value(records_, key); }))
     return fail(error, "Edit no longer matches the committed project");
   RecordMap next = records_;
@@ -145,6 +145,16 @@ bool Project::apply(const Edit &edit, std::string &error) {
     if (change.after) next[change.key] = *change.after;
     else next.erase(change.key);
   }
+  if (!revision_fits(1, next)) return fail(error, "Shared snapshot exceeds 64 MiB or 65,536 records");
+  out = std::move(next);
+  return true;
+}
+
+bool Project::apply(const Edit &edit, std::string &error, const std::string &expected) {
+  RecordMap next;
+  if (!prepare_edit(edit, next, error)) return false;
+  if (!expected.empty() && revision_id({store_.head()}, next) != expected)
+    return fail(error, "Peer's edit does not match its declared revision");
   Revision revision;
   return store_.commit(next, revision, error) && adopt(std::move(revision), error);
 }
@@ -161,9 +171,9 @@ bool Project::contains(const std::string &local, const std::string &ancestor, st
     if (item == ancestor) return true;
     if (!visited.insert(item).second) continue;
     if (visited.size() > 10000) return fail(error, "Revision history exceeds the session limit");
-    Revision revision;
-    if (!store_.read_revision(item, revision, error)) return false;
-    pending.insert(pending.end(), revision.parents.begin(), revision.parents.end());
+    std::vector<std::string> parents;
+    if (!store_.read_parents(item, parents, error)) return false;
+    pending.insert(pending.end(), parents.begin(), parents.end());
   }
   return false;
 }
@@ -219,7 +229,24 @@ bool Project::resolve(const MergeResult &preview, const std::map<std::string, Va
         records.emplace(record.first, std::move(record.second));
       }
     }
+    if (!revision_fits(2, records)) return fail(error, "Merged snapshot exceeds 64 MiB or 65,536 records");
     return store_.reconcile(preview.local, preview.remote, records, result, error) && adopt(std::move(result), error);
+  }
+
+  // A fast-forward always keeps the already-validated imported revision.
+  const bool divergent = preview.base != preview.local && preview.base != preview.remote;
+  if (divergent) {
+    if (choices.empty()) {
+      if (!revision_fits(2, preview.records)) return fail(error, "Merged snapshot exceeds 64 MiB or 65,536 records");
+    }
+    else {
+      RecordMap resolved = preview.records;
+      for (const auto &entry : choices) {
+        if (entry.second) resolved[entry.first] = *entry.second;
+        else resolved.erase(entry.first);
+      }
+      if (!revision_fits(2, resolved)) return fail(error, "Merged snapshot exceeds 64 MiB or 65,536 records");
+    }
   }
   return store_.resolve(preview, choices, result, error) && adopt(std::move(result), error);
 }

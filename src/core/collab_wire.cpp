@@ -8,9 +8,10 @@
 namespace bl::collab {
 namespace {
 
-constexpr std::array<unsigned char, 12> field_counts{{2, 1, 1, 1, 1, 2, 1, 2, 1, 1, 0, 3}};
+constexpr std::array<unsigned char, 14> field_counts{{2, 1, 1, 1, 1, 2, 1, 2, 1, 1, 0, 3, 1, 2}};
 constexpr uint32_t max_records = 65536;
-constexpr const char *message_magic = "BCP1";
+constexpr size_t revision_envelope = 9;
+constexpr const char *message_magic = "BCP2";
 constexpr const char *revision_magic = "BCR1";
 
 void put_int(std::string &out, uint32_t size) {
@@ -57,7 +58,7 @@ private:
 };
 
 size_t field_limit(MessageKind kind, unsigned index) {
-  if (kind == MessageKind::Revision) return max_wire_bytes - 9;
+  if (kind == MessageKind::Revision) return max_wire_bytes - revision_envelope;
   if ((kind == MessageKind::Propose && index == 1) || (kind == MessageKind::Commit && index == 2))
     return max_edit_bytes;
   if (kind == MessageKind::Lock || (kind == MessageKind::Granted && index == 1)) return 128 * 385;
@@ -101,8 +102,21 @@ bool decode_message(const std::string &bytes, Message &out) {
   return true;
 }
 
+bool revision_fits(size_t parent_count, const RecordMap &records) {
+  if (parent_count > 2 || records.size() > max_records) return false;
+  // Outer message, revision magic, ID, both counts, then length-prefixed fields.
+  size_t remaining = max_wire_bytes - revision_envelope - 4 - (4 + 64) - 8 - parent_count * (4 + 64);
+  for (const auto &entry : records) {
+    if (!valid_record_key(entry.first) || 8 + entry.first.size() > remaining) return false;
+    remaining -= 8 + entry.first.size();
+    if (entry.second.size() > remaining) return false;
+    remaining -= entry.second.size();
+  }
+  return true;
+}
+
 bool encode_revision(const Revision &revision, std::string &out) {
-  if (!valid_digest(revision.id) || revision.parents.size() > 2 || revision.records.size() > max_records) return false;
+  if (!valid_digest(revision.id) || !revision_fits(revision.parents.size(), revision.records)) return false;
   std::string bytes = revision_magic;
   put_field(bytes, revision.id);
   put_int(bytes, static_cast<uint32_t>(revision.parents.size()));

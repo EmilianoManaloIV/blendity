@@ -14,7 +14,8 @@ public:
 
   bool open(std::string &error);
   bool create(const std::string &id, const std::string &name, std::string &error);
-  bool apply(const Edit &edit, std::string &error);
+  bool apply(const Edit &edit, std::string &error, const std::string &expected = {});
+  bool prepare_edit(const Edit &edit, RecordMap &out, std::string &error) const;
   bool integrate(const std::string &remote, MergeResult &preview, std::string &error);
   bool resolve(const MergeResult &preview, const std::map<std::string, Value> &choices, std::string &error);
   bool contains(const std::string &local, const std::string &ancestor, std::string &error) const;

@@ -35,6 +35,8 @@ class Store {
   const std::string &head() const { return head_; }
   bool commit(const RecordMap &records, Revision &out, std::string &error);
   bool read_revision(const std::string &id, Revision &out, std::string &error) const;
+  bool read_parents(const std::string &id, std::vector<std::string> &out, std::string &error,
+                    const std::string &project = {}) const;
   // Parent-first import leaves the local head unchanged.
   bool import_revision(const Revision &revision, std::string &error);
   // Preview against current head. resolve rechecks the preview and publishes atomically.
@@ -45,6 +47,10 @@ class Store {
   // Publish the full result of a domain-specific reconciliation against two known tips.
   bool reconcile(const std::string &expected_local, const std::string &remote, const RecordMap &records,
                  Revision &out, std::string &error);
+
+  // The guest journal is a separate atomically replaced record, not a published revision.
+  bool read_draft(std::string &bytes, std::string &error) const;
+  bool write_draft(const std::string &bytes, const std::string &expected, std::string &error);
 
  private:
   std::filesystem::path root_;

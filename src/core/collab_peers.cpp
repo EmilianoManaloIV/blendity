@@ -9,6 +9,7 @@ namespace {
 
 constexpr size_t chunk_header = 8;
 constexpr size_t pending_limit = max_wire_bytes * 2;
+constexpr size_t ancestry_limit = 10000;
 constexpr char project_key[] = "project/id";
 
 void write_size(std::string &frame, size_t value) {
@@ -142,6 +143,22 @@ void PeerProject::host() {
   }
 }
 
+bool PeerProject::open(std::string &error) {
+  std::string journal;
+  if (!project_.open(error) || !project_.store().read_draft(journal, error)) return false;
+  if (journal.empty()) return true;
+  const std::string base = journal.substr(0, 64);
+  Edit edit;
+  if (!valid_digest(base) || !decode_edit(journal.substr(64), edit)) {
+    error = "Local collaboration draft is damaged; keep the project copy for recovery";
+    return false;
+  }
+  std::string scope = scope_for(edit);
+  pending_ = Pending{std::move(edit), base, std::move(scope), std::move(journal), 0};
+  recover_pending();
+  return true;
+}
+
 void PeerProject::offline() {
   while (!peers_.empty()) remove(peers_.begin()->first);
   role_ = Role::Offline;
@@ -170,27 +187,49 @@ void PeerProject::remove(const std::string &id) {
   recover_pending();
 }
 
-void PeerProject::recover_pending() {
-  if (!pending_) return;
+bool PeerProject::clear_pending() {
   std::string error;
-  if (project_.apply(pending_->edit, error)) {
-    pending_.reset();
-    return;
+  if (!project_.store().write_draft({}, pending_->journal, error)) {
+    status_ = "Could not clear the saved local edit: " + error;
+    return false;
   }
+  pending_.reset();
+  return true;
+}
+
+void PeerProject::refresh_pending() {
+  if (!pending_ || conflict_) return;
+  if (std::all_of(pending_->edit.changes.begin(), pending_->edit.changes.end(), [&](const Change &change) {
+        return record_value(project_.records(), change.key) == change.after;
+      }) && clear_pending()) status_ = "Edit committed";
+}
+
+void PeerProject::recover_pending() {
+  refresh_pending();
+  if (!pending_ || conflict_) return;
+  std::string error;
   Revision base;
   if (project_.store().read_revision(pending_->base, base, error) &&
       matches_before(pending_->edit, [&](const std::string &key) { return record_value(base.records, key); })) {
+    // The draft retains its original parent even when the current values still
+    // match the edit. A published resolution can then recognize this exact draft.
     Revision draft;
     draft.parents = {base.id};
     draft.records = apply_to(std::move(base.records), pending_->edit);
     draft.id = revision_id(draft.parents, draft.records);
     MergeResult preview;
-    if (!draft.id.empty() && project_.store().import_revision(draft, error) && project_.integrate(draft.id, preview, error)) {
-      if (!preview.conflicts.empty()) conflict_ = std::move(preview);
-      pending_.reset();
+    if (!draft.id.empty() && revision_fits(1, draft.records) &&
+        project_.store().import_revision(draft, error) && project_.integrate(draft.id, preview, error)) {
+      if (!preview.conflicts.empty()) {
+        draft_conflict_ = true;
+        conflict_ = std::move(preview);
+        status_ = "Resolve conflicts to recover your local edit";
+      }
+      else if (clear_pending()) status_ = "Local edit recovered";
       return;
     }
   }
+  if (error.empty()) error = "The saved edit does not match its base or exceeds the snapshot limit";
   status_ = "Your uncommitted edit is waiting for recovery: " + error;
 }
 
@@ -220,19 +259,15 @@ void PeerProject::publish(const Message &message) {
   for (const std::string &id : stalled) remove(id);
 }
 
-bool PeerProject::want(Peer &peer, const std::string &id) {
-  if (!valid_digest(id)) return false;
-  if (peer.requested.count(id)) return true;
-  if (peer.requested.size() >= 128 || !peer.wire.queue({MessageKind::Want, {id}})) return false;
-  peer.requested.insert(id);
-  return true;
-}
-
 bool PeerProject::sync(Peer &peer) {
-  if (peer.tip.empty() || peer.tip == project_.head() || conflict_) return true;
+  if (!peer.fetch.empty() || peer.tip.empty() || conflict_) return true;
+  if (peer.tip == project_.head()) {
+    if (pending_ && pending_->token) refresh_pending();
+    return true;
+  }
   Revision remote;
   std::string error;
-  if (!project_.store().read_revision(peer.tip, remote, error)) return want(peer, peer.tip);
+  if (!project_.store().read_revision(peer.tip, remote, error)) return fetch_revision(peer, peer.tip);
   if (role_ == Role::Guest && !project_.contains(remote.id, project_.head(), error)) return error.empty();
   const std::string before = project_.head();
   MergeResult preview;
@@ -246,42 +281,62 @@ bool PeerProject::sync(Peer &peer) {
   }
   else {
     status_ = "Project synced";
+    if (pending_ && pending_->token) refresh_pending();
     if (role_ == Role::Host && before != project_.head()) publish({MessageKind::Tip, {project_.head()}});
   }
   return true;
 }
 
+bool PeerProject::fetch_revision(Peer &peer, const std::string &id) {
+  if (!valid_digest(id) || peer.discovered == ancestry_limit || !peer.fetch_path.insert(id).second ||
+      !peer.wire.queue({MessageKind::WantParents, {id}})) return false;
+  ++peer.discovered;
+  peer.fetch.push_back({id, {}, 0});
+  return true;
+}
+
+bool PeerProject::fetch_next(Peer &peer) {
+  if (peer.fetch.empty()) {
+    peer.discovered = 0;
+    return sync(peer);
+  }
+  auto &fetch = peer.fetch.back();
+  for (; fetch.next < fetch.parents->size();) {
+    const std::string &id = (*fetch.parents)[fetch.next++];
+    std::vector<std::string> known;
+    std::string error;
+    if (!project_.store().read_parents(id, known, error, peer.project)) return fetch_revision(peer, id);
+  }
+  return peer.wire.queue({MessageKind::Want, {fetch.id}});
+}
+
+bool PeerProject::accept_parents(Peer &peer, const std::string &id, const std::string &bytes) {
+  if (peer.fetch.empty() || peer.fetch.back().parents || peer.fetch.back().id != id ||
+      (bytes.size() != 0 && bytes.size() != 64 && bytes.size() != 128)) return false;
+  std::vector<std::string> parents;
+  for (size_t n = 0; n < bytes.size(); n += 64) {
+    std::string parent = bytes.substr(n, 64);
+    if (!valid_digest(parent) || peer.fetch_path.count(parent) ||
+        (!parents.empty() && parents.front() == parent)) return false;
+    parents.push_back(std::move(parent));
+  }
+  peer.fetch.back().parents = std::move(parents);
+  return fetch_next(peer);
+}
+
 bool PeerProject::accept_revision(Peer &peer, const std::string &bytes) {
+  if (peer.fetch.empty() || !peer.fetch.back().parents) return false;
+  const auto &fetch = peer.fetch.back();
   Revision revision;
-  if (!decode_revision(bytes, revision) || !peer.requested.erase(revision.id) ||
-      record_value(revision.records, project_key) != peer.project ||
-      revision_id(revision.parents, revision.records) != revision.id ||
-      bytes.size() > pending_limit - peer.waiting_bytes || peer.waiting.size() >= 128) return false;
-  const std::string id = revision.id;
-  peer.waiting.emplace(id, Peer::BufferedRevision{std::move(revision), bytes.size()});
-  peer.waiting_bytes += bytes.size();
-  bool imported = false;
-  do {
-    imported = false;
-    for (auto it = peer.waiting.begin(); it != peer.waiting.end();) {
-      bool complete = true;
-      std::string error;
-      for (const std::string &parent : it->second.revision.parents) {
-        Revision found;
-        if (project_.store().read_revision(parent, found, error)) continue;
-        complete = false;
-        if (!peer.waiting.count(parent) && !want(peer, parent)) return false;
-      }
-      if (!complete) {
-        ++it;
-        continue;
-      }
-      if (!project_.store().import_revision(it->second.revision, error)) return false;
-      peer.waiting_bytes -= it->second.bytes;
-      it = peer.waiting.erase(it);
-      imported = true;
-    }
-  } while (imported && !peer.waiting.empty());
+  if (!decode_revision(bytes, revision) || revision.id != fetch.id || revision.parents != *fetch.parents ||
+      fetch.next != fetch.parents->size() || record_value(revision.records, project_key) != peer.project) return false;
+  std::string error;
+  // Import verifies the complete hash and that every parent is present.
+  if (!project_.store().import_revision(revision, error)) return false;
+  peer.fetch_path.erase(fetch.id);
+  peer.fetch.pop_back();
+  if (!peer.fetch.empty()) return fetch_next(peer);
+  peer.discovered = 0;
   return sync(peer);
 }
 
@@ -304,20 +359,11 @@ bool PeerProject::apply_commit(Peer &peer, const Message &message) {
   peer.tip = f[1];
   if (project_.head() != f[0]) return sync(peer);
   Edit edit;
-  if (!decode_edit(f[2], edit) ||
-      !matches_before(edit, [&](const std::string &key) { return record_value(project_.records(), key); })) return false;
-  Revision revision{f[1], {f[0]}, apply_to(project_.records(), edit)};
-  if (record_value(revision.records, project_key) != peer.project ||
-      revision_id(revision.parents, revision.records) != revision.id) return false;
+  if (!decode_edit(f[2], edit) || conflict_) return false;
   std::string error;
-  if (!project_.store().import_revision(revision, error) || !sync(peer)) return false;
-  if (pending_ &&
-      std::all_of(pending_->edit.changes.begin(), pending_->edit.changes.end(), [&](const Change &change) {
-        return record_value(project_.records(), change.key) == change.after;
-      })) {
-    pending_.reset();
-    status_ = "Edit committed";
-  }
+  if (!project_.apply(edit, error, f[1])) return false;
+  status_ = "Project synced";
+  if (pending_ && pending_->token) refresh_pending();
   return true;
 }
 
@@ -340,12 +386,25 @@ bool PeerProject::submit(Edit edit, std::string &error) {
     return ok;
   }
   auto it = peers_.find(host_);
-  if (it == peers_.end() || !it->second.ready || project_.id().empty() ||
-      !it->second.wire.queue({MessageKind::Lock, {scope}})) {
+  if (it == peers_.end() || !it->second.ready || project_.id().empty()) {
     error = "Waiting for the shared project to connect";
     return false;
   }
-  pending_ = Pending{std::move(edit), project_.head(), scope, 0};
+  std::string encoded;
+  if (!encode_edit(edit, encoded)) {
+    error = "Edit exceeds the collaboration limit or contains invalid records";
+    return false;
+  }
+  RecordMap validated;
+  if (!project_.prepare_edit(edit, validated, error)) return false;
+  std::string journal = project_.head() + encoded;
+  if (!project_.store().write_draft(journal, {}, error)) return false;
+  pending_ = Pending{std::move(edit), project_.head(), scope, std::move(journal), 0};
+  if (!it->second.wire.queue({MessageKind::Lock, {scope}})) {
+    const std::string disconnected = host_;
+    remove(disconnected);
+    return true;
+  }
   status_ = "Waiting for the host to commit the edit";
   return true;
 }
@@ -354,7 +413,20 @@ bool PeerProject::resolve(const std::map<std::string, Value> &choices, std::stri
   if (!conflict_ || !project_.resolve(*conflict_, choices, error)) return false;
   conflict_.reset();
   status_ = "Conflict resolution saved";
+  if (draft_conflict_) {
+    draft_conflict_ = false;
+    clear_pending();
+  }
   publish({MessageKind::Tip, {project_.head()}});
+  // Other peers could have announced tips while the first conflict held the head.
+  std::vector<std::string> ready;
+  for (const auto &entry : peers_)
+    if (entry.second.ready) ready.push_back(entry.first);
+  for (const auto &id : ready) {
+    if (conflict_) break;
+    auto peer = peers_.find(id);
+    if (peer != peers_.end() && !sync(peer->second)) remove(id);
+  }
   return true;
 }
 
@@ -380,6 +452,14 @@ bool PeerProject::handle(const std::string &id, Peer &peer, const Message &messa
       if (!valid_digest(f[0])) return false;
       peer.tip = f[0];
       return sync(peer);
+    case MessageKind::WantParents: {
+      std::vector<std::string> parents;
+      std::string error, packed;
+      if (!valid_digest(f[0]) || !project_.store().read_parents(f[0], parents, error, peer.project)) return false;
+      for (const auto &parent : parents) packed += parent;
+      return peer.wire.queue({MessageKind::Parents, {f[0], std::move(packed)}});
+    }
+    case MessageKind::Parents: return accept_parents(peer, f[0], f[1]);
     case MessageKind::Want: {
       Revision revision;
       std::string error, bytes;
