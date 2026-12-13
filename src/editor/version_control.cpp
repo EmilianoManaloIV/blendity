@@ -229,7 +229,7 @@ void Editor::draw_version_control(const Recti &r) {
   if (u.button(bar, "Project Git", !s.github)) s.github = false;
   bar.x += bar.w;
   if (u.button(bar, "GitHub", s.github)) { s.github = true; s.pending.reset(); }
-  u.label(row(1), display(s.root), u.theme.text_dim);
+  u.label(row(1), display(std::filesystem::u8path(s.root).generic_u8string()), u.theme.text_dim);
   u.label(row(2), display(s.notice), u.theme.text_bright);
   u.tooltip(s.notice);
   if (s.busy()) {

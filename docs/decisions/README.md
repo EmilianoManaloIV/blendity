@@ -173,6 +173,9 @@ Open each record for its status, amendments and superseding decisions. The numbe
 | [0163](0163-overlap-marker-underlay-cache.md) | Validate the underlay before reusing overlap-marker pixels |
 | [0164](0164-material-catalog-invalidation.md) | Invalidate the loaded material catalog at binding changes |
 | [0166](0166-widget-coverage-regressions.md) | Enforce widget coverage against a recorded gap list |
+| [0167](0167-shared-projects.md) | Replicate shared projects and reconcile offline changes |
+| [0168](0168-collab-host-access.md) | Separate collaboration admission, permissions and host authority |
+| [0169](0169-project-git.md) | Keep project Git and live collaboration separate |
 
 ## Template
 

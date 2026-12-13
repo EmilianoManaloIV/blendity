@@ -80,6 +80,9 @@ void run_animation_tests();
 void run_physics_tests();
 void run_editor_tests();
 void run_project_git_status_tests();
+void run_project_git_tests();
+void run_project_github_tests();
+void run_version_control_tests();
 void run_livelink_tests();
 void run_collab_session_tests();
 void run_collab_peer_tests();
@@ -154,7 +157,13 @@ static const TestGroup kTestGroups[] = {
     {"assets", run_assets_tests},
     {"animation", run_animation_tests},
     {"physics", run_physics_tests},
-    {"editor", [] { run_project_git_status_tests(); run_editor_tests(); }},
+    {"editor", [] {
+       run_project_git_status_tests();
+       run_project_git_tests();
+       run_project_github_tests();
+       run_version_control_tests();
+       run_editor_tests();
+     }},
     {"livelink", run_livelink_tests},
     {"input", run_input_tests},
     {"sketch", run_sketch_tests},
