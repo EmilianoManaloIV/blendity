@@ -148,6 +148,18 @@ call :lib openxr           BL_WITH_OPENXR      "openxr\include"                 
 rem ABI settings the libraries were built with (blender\build_files\build_environment\cmake).
 set LIBDEFS=%LIBDEFS% /DIMATH_DLL /DOPENEXR_DLL /DMANIFOLD_PAR=1 /DJPH_SHARED_LIBRARY /DJPH_FLOATING_POINT_EXCEPTIONS_ENABLED /DJPH_DOUBLE_PRECISION /DJPH_CROSS_PLATFORM_DETERMINISTIC /DJPH_USE_CPU_COMPUTE /DJPH_OBJECT_STREAM /DJPH_USE_SSE4_1 /DJPH_USE_SSE4_2
 :libs_done
+set "USE_RTC=0"
+if not "%BLENDITY_NO_LIBS%"=="1" if defined BLENDITY_RTC_ROOT (
+  for %%f in (include\rtc\rtc.h lib\datachannel.lib bin\datachannel.dll LICENSE share\licenses\OpenSSL.txt) do if not exist "%BLENDITY_RTC_ROOT%\%%f" (
+    echo [blendity] Incomplete libdatachannel SDK: missing %%f
+    exit /b 1
+  )
+  set "USE_RTC=1"
+  set LIBDEFS=!LIBDEFS! /DBL_WITH_DATACHANNEL
+  set LIBINC=!LIBINC! /I"%BLENDITY_RTC_ROOT%\include"
+  set LIBLINK=!LIBLINK! "%BLENDITY_RTC_ROOT%\lib\datachannel.lib"
+  echo [blendity] Collaboration enabled with libdatachannel in "%BLENDITY_RTC_ROOT%"
+)
 
 rem --- NVIDIA OptiX (task 0169, ADR 0054; ADR 0037 before it) --------------------------------------------
 rem The kernel's PTX is committed (src\render\optix\optix_kernel_ptx.h, written by tools\optix_ptx_embed.bat), so a
@@ -233,6 +245,7 @@ if "%BLENDITY_PDB%"=="1" if /i not "%CONFIG%"=="debug" set LINKFLAGS=!LINKFLAGS!
 if /i "%CONFIG%"=="debug" set LINKFLAGS=/link /DEBUG user32.lib gdi32.lib shell32.lib comdlg32.lib ole32.lib winhttp.lib ws2_32.lib %LIBLINK%
 if defined _BLENDITY_INCREMENTAL_PLAN goto incremental_plan
 if "%USE_LIBS%"=="1" call :deploy_dlls
+  if "%USE_RTC%"=="1" (call :deploy_rtc || exit /b 1)
 
 if /i "%TARGET%"=="all" goto all
 if /i "%TARGET%"=="app" goto app
@@ -253,6 +266,7 @@ rem Record the existing source, linker and deployment choices for the local buil
 )
 > "%OBJ%\deploy.txt" (
   if "%USE_LIBS%"=="1" call :deploy_dlls
+  if "%USE_RTC%"=="1" (call :deploy_rtc || exit /b 1)
 )
 py -3 "%~dp0tools\dev\incremental_windows.py" --resolve
 exit /b %errorlevel%
@@ -406,6 +420,21 @@ if exist dist\windows\embree4.dll if not exist dist\windows\sycl*.dll (
   echo [blendity] WARNING: embree4.dll needs dpcpp's SYCL runtime ^(sycl*.dll and the ur_ / xptifw DLLs^) and dist\windows has none.
   if not exist "%L%\dpcpp\bin\sycl*.dll" echo [blendity]          "%L%\dpcpp\bin" has none either: fetch Blender's dpcpp library.
   echo [blendity]          Without them the programs here exit at once, without a word.
+)
+exit /b 0
+
+:deploy_rtc
+if defined _BLENDITY_INCREMENTAL_PLAN (
+  echo dll^|"%BLENDITY_RTC_ROOT%\bin\datachannel.dll"
+) else (
+  copy /y "%BLENDITY_RTC_ROOT%\bin\datachannel.dll" dist\windows\ >nul || exit /b 1
+)
+if defined _BLENDITY_INCREMENTAL_PLAN (
+  echo rtc-notices^|"%BLENDITY_RTC_ROOT%"
+) else (
+  if not exist dist\windows\licenses\libdatachannel mkdir dist\windows\licenses\libdatachannel
+  copy /y "%BLENDITY_RTC_ROOT%\LICENSE" dist\windows\licenses\libdatachannel\ >nul || exit /b 1
+  copy /y "%BLENDITY_RTC_ROOT%\share\licenses\*.txt" dist\windows\licenses\libdatachannel\ >nul || exit /b 1
 )
 exit /b 0
 

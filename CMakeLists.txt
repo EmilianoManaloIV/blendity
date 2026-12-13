@@ -289,6 +289,27 @@ set_property(SOURCE src/scene/source_content.cpp tests/test_main.cpp APPEND PROP
   COMPILE_DEFINITIONS "BL_WORKSHOP_ROUNDS_${BL_WORKSHOP_ROUNDS_KEY}=1")
 target_link_libraries(blendity_tests PRIVATE blendity_engine)
 
+set(BLENDITY_RTC_ROOT "$ENV{BLENDITY_RTC_ROOT}" CACHE PATH "Optional libdatachannel 0.25.0 SDK")
+if(BLENDITY_RTC_ROOT AND NOT BLENDITY_NO_LIBS)
+  find_package(LibDataChannel 0.25.0 EXACT CONFIG REQUIRED PATHS "${BLENDITY_RTC_ROOT}" NO_DEFAULT_PATH)
+  target_compile_definitions(blendity_engine PUBLIC BL_WITH_DATACHANNEL)
+  target_link_libraries(blendity_engine PUBLIC LibDataChannel::LibDataChannel)
+  file(GLOB rtc_notices "${BLENDITY_RTC_ROOT}/share/licenses/*.txt")
+  if(NOT rtc_notices OR NOT EXISTS "${BLENDITY_RTC_ROOT}/LICENSE")
+    message(FATAL_ERROR "Missing libdatachannel SDK license notices")
+  endif()
+  foreach(program Blendity blendity_tests blendity_stress)
+    if(WIN32)
+      add_custom_command(TARGET ${program} POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "$<TARGET_FILE:LibDataChannel::LibDataChannel>" "$<TARGET_FILE_DIR:${program}>")
+    endif()
+    add_custom_command(TARGET ${program} POST_BUILD
+      COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:${program}>/licenses/libdatachannel"
+      COMMAND ${CMAKE_COMMAND} -E copy_if_different "${BLENDITY_RTC_ROOT}/LICENSE" ${rtc_notices}
+        "$<TARGET_FILE_DIR:${program}>/licenses/libdatachannel" VERBATIM)
+  endforeach()
+endif()
+
 enable_testing()
 add_test(NAME unit_tests COMMAND blendity_tests WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})  # (fixtures and docs by relative path)
 add_test(NAME stress_quick COMMAND blendity_stress --quick --out ${CMAKE_BINARY_DIR}/stress_results

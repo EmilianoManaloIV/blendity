@@ -185,11 +185,36 @@ OBJ="build/obj_${CONFIG}_$(echo "$OS" | tr '[:upper:]' '[:lower:]')$([ "$USE_LIB
 mkdir -p "$OBJ" "$OUT"
 # License texts and notices travel with the binaries (licenses/README.md).
 rm -rf "$OUT/licenses" && cp -r licenses "$OUT/licenses"
+RTC_ROOT=""
+if [ -z "${BLENDITY_NO_LIBS:-}" ] && [ -n "${BLENDITY_RTC_ROOT:-}" ]; then
+  RTC_ROOT="$(cd "$BLENDITY_RTC_ROOT" && pwd)"
+  if [ "$OS" = Darwin ]; then
+    rtc_libs=("$RTC_ROOT"/lib/libdatachannel*.dylib)
+    rtc_rpath='@executable_path/lib'
+  else
+    rtc_libs=("$RTC_ROOT"/lib/libdatachannel.so*)
+    rtc_rpath='$ORIGIN/lib'
+  fi
+  for needed in "$RTC_ROOT/include/rtc/rtc.h" "${rtc_libs[@]}" "$RTC_ROOT/LICENSE" "$RTC_ROOT"/share/licenses/*.txt; do
+    if [ ! -f "$needed" ]; then echo "[blendity] Missing RTC SDK file: $needed" >&2; exit 1; fi
+  done
+  export CPATH="$RTC_ROOT/include${CPATH:+:$CPATH}"
+  export LIBRARY_PATH="$RTC_ROOT/lib${LIBRARY_PATH:+:$LIBRARY_PATH}"
+  FLAGS="$FLAGS -DBL_WITH_DATACHANNEL"
+  LIBS="${LIBS/ -static-libstdc++ -static-libgcc/} -ldatachannel -Wl,-rpath,$rtc_rpath"
+  mkdir -p "$OUT/lib/libdatachannel-notices"
+  cp -a "${rtc_libs[@]}" "$OUT/lib/"
+  cp "$RTC_ROOT/LICENSE" "$RTC_ROOT"/share/licenses/*.txt "$OUT/lib/libdatachannel-notices/"
+fi
+# Full and dependency-free executables ship together. Preserve notices with the runtime between builds.
+if [ -d "$OUT/lib/libdatachannel-notices" ]; then
+  cp -R "$OUT/lib/libdatachannel-notices" "$OUT/licenses/libdatachannel"
+fi
 # Objects are only rebuilt when sources change, so a change of compiler flags
 # (e.g. a library's ABI defines) must start the object folder afresh.
-if [ "$(cat "$OBJ/flags.txt" 2>/dev/null)" != "$TARGET_TRIPLE $CXX $FLAGS" ]; then
+if [ "$(cat "$OBJ/flags.txt" 2>/dev/null)" != "$TARGET_TRIPLE $CXX $FLAGS $RTC_ROOT" ]; then
   rm -f "$OBJ"/*.o
-  echo "$TARGET_TRIPLE $CXX $FLAGS" > "$OBJ/flags.txt"
+  echo "$TARGET_TRIPLE $CXX $FLAGS $RTC_ROOT" > "$OBJ/flags.txt"
 fi
 
 QUADRIFLOW_SRC=""
@@ -303,7 +328,9 @@ fi
 if [ "$OS" = "Darwin" ] && { [ "$TARGET" = "app" ] || [ "$TARGET" = "all" ]; }; then
   # Wrap the editor in a minimal .app bundle so it can be double-clicked in Finder.
   APP="$OUT/Blendity.app/Contents"
-  mkdir -p "$APP/MacOS"
+  mkdir -p "$APP/MacOS" "$APP/Resources"
+  rm -rf "$APP/Resources/licenses"
+  cp -R "$OUT/licenses" "$APP/Resources/licenses"
   # Both programs of an install (task 0080): Blendity, which starts, and Blendity-full when it was built.
   for exe in Blendity Blendity-full; do [ -f "$OUT/$exe" ] && cp "$OUT/$exe" "$APP/MacOS/$exe"; done
   # Blender's libraries and the colour config beside the program inside the bundle (its rpath is

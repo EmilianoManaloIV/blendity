@@ -606,6 +606,10 @@ def runtime_files(work):
         path = Path(raw.strip('"'))
         if kind == 'dll':
             dlls[path.name.lower()] = path
+        elif kind == 'rtc-notices':
+            target = Path('licenses/libdatachannel')
+            layout[(target / 'LICENSE').as_posix()] = path / 'LICENSE'
+            add_tree(layout, path / 'share/licenses', target)
         elif kind == 'ocio':
             add_tree(layout, path, Path('datafiles/colormanagement'))
         else:
