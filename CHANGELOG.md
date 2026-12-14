@@ -1,6 +1,430 @@
 # Changelog
 
+## Blendity 1.1.0
+
+- Collaborate on shared scenes, notes, labels and a Scrum board. Hosts can set a participant limit and use access rules. See the [collaboration guide](docs/guides/collaboration.md) for connection, permission and trusted host succession requirements.
+- Use the Version Control panel to stage and commit project files, resolve whole-file conflicts, clone GitHub projects and open draft pull requests. See the [version control guide](docs/guides/version-control.md) for Git and GitHub CLI setup and supported workflows.
+- See the round entries below for modeling, rendering and usability improvements and their verification.
+
 One entry per round of requests, newest first: what was asked, what changed, and how it was checked. Earlier rounds are summarised from their commits. Entries for rounds whose pass is not yet written up live in `changelog.d/` and are folded in by the pass write-up (ADR 0123).
+
+## 2026-12-13 (round 742): A Version Control panel for project work
+
+**Asked:** Manage project history, resolve whole-file scene conflicts and work with GitHub pull requests inside the editor.
+
+**Added (task 0742, ADR 0169)**
+
+- Dock Version Control from Window or start a clone from File. Inspect both index and working-tree changes, stage paths, commit, switch branches and sync with GitHub.
+- Compare three conflict stages and preserve a second copy under an unused filename. Review a changed open scene before reloading or saving over it.
+- Check the GitHub account, review committed files for private publication and inspect or create draft pull requests. Learn includes a Version Control exercise.
+
+**Checked:** See the verification evidence in the task spec.
+
+## 2026-12-13 (round 741): GitHub project service
+
+**Asked:** Clone projects, publish reviewed files privately, and inspect or draft pull requests from Blendity.
+
+**Added (task 0741, ADR 0169)**
+
+- Use the active GitHub CLI account for GitHub.com HTTPS operations. Browser sign-in runs in the user's terminal.
+- Clone into a new or empty project directory. Review the regular files in a single parentless commit, confirm the repository, then create the private destination for a separate push.
+- Show pull request descriptions, commits, changed files and check states. Draft creation verifies a pushed branch and recovers the matching open request after an uncertain response.
+
+**Checked:** Ten focused cases passed all 113 checks on Windows and Linux. The installed Windows tools cloned a public repository and loaded live PR details. Private creation and draft submission were exercised with fixtures.
+
+## 2026-12-13 (round 740): Git operations for the open project
+
+**Asked:** Inspect and commit project changes, work on branches, and resolve conflicting scene versions as whole files.
+
+**Added (task 0740, ADR 0169)**
+
+- Bind operations to the exact open worktree. Refresh and compare staged and working files before changing the index, branch or remote.
+- Fetch the current branch, fast-forward to a reviewed fetched tip, or explicitly start a local merge. Preserve another conflict version only at an unused project path.
+- Require confirmation and a verified GitHub HTTPS destination for attaching an origin or pushing. The commit identity can be supplied for one operation.
+
+**Checked:** Focused scratch repositories cover initial commits, literal filenames, stage and unstage, linked worktrees, refusal of custom configuration, branch changes, merge conflicts and intercepted GitHub transport. The Hub owns joined editor builds and hosted checks.
+
+The fast-forward and divergent-merge fixtures use the service's Git installation and environment for setup and report the failing Git subcommand on error.
+
+## 2026-12-13 (round 739): A Scrum board for shared projects
+
+**Asked:** Track project work inside Blendity and reconcile card edits after working offline.
+
+**Added (task 0739, ADR 0168)**
+
+- Browse cards by workflow column, filter by sprint and assignee, and open a card's linked shared scene.
+- Store each card field separately so edits to different fields can merge through the project's revision history.
+
+**Checked:** Eleven focused cases passed all 159 checks on Windows and Linux, including real widget input, field drafts, offline conflicts, stable ordering and restart recovery. Joined editor and access checks belong to the Hub.
+
+## 2026-12-13 (round 738): Elect a trusted collaboration host
+
+**Asked:** Recover shared hosting after a device leaves while protecting committed project data and access settings.
+
+**Changed (task 0738, ADR 0168)**
+
+- Added a worker-side coordinator for a fixed set of trusted voting devices. A majority elects a host and acknowledges its log entries. Each entry identifies a full project and administration snapshot. The host can transfer leadership to a caught-up nominee, and committed state can rank or temporarily exclude nominees within the provisioned roster.
+
+- Added a bound voter-channel codec, verified project-history transfer and restoration, and operation receipts for majority-acknowledged writes and fresh administration reads. Election timing takes both log freshness and successor rank into account.
+
+- Added dedicated voter associations over PeerTransport. Both sides prove possession of the Ed25519 keys pinned for the provisioned roster before exchanging private frames. A new nomination first reaches an eligible backup. A failed replica or a higher-ranked voter without quorum cannot indefinitely suppress the surviving majority.
+
+- Added the serial editor-worker actor for explicit backup enrollment and recovery, signed voter-link exchange, deferred project and administration commits, and one-use fresh admission checks. Trusted backups install verified committed snapshots locally while the host activates revisions through the majority gate.
+
+**Checked:** The Windows and WSL Linux SDK suites each passed 1,485 checks in 27 focused scenarios. Native loopback covered two-voter transfer, three-device host loss with an unconfirmed edit, trusted follower restoration and one-use admission. The disk-failure test fenced a live writer and reopened its state directly. A separate process-termination probe retained the last acknowledged vote. The Hub verifies the joined editor and physical devices.
+
+The joined editor regression now connects the two backups first so they elect a host before the provisioner joins. Once all three voters have authenticated their links and applied the published note, the test stops the elected host. It checks that a survivor restores the head and seat limit, admits a filtered guest, and publishes to the remaining replica.
+
+## 2026-12-13 (round 737): Filter collaboration replicas by participant
+
+**Asked:** Let the host control which shared folders and scene objects a participant can view, read or change.
+
+**Changed (task 0737, ADR 0168)**
+
+- Resolve role and named rules against the host's folder and object hierarchies. Check each affected resource before accepting an edit. Changing a rule or a participant's role invalidates earlier access sessions.
+- Generate a separate revision history for each restricted connection. Rebuild visible scene objects and renderable surfaces from admitted scene data. Withhold opaque scenes, unclassified files, authoring layers and geometry shared with a Hidden object.
+- Advertise eligible in-place transforms to each participant. Recheck the current display revision, authoritative parent chain and rights on all descendants before returning a transform edit for the host to publish.
+
+**Checked:** All 444 focused checks across 12 cases passed on Windows and Linux, including decoding filtered geometry, scanning revision bytes, withholding old mesh history after its ownership changes, and publishing an authorized batch through the project store and reopening it. Task 0737 records joined verification separately.
+
+## 2026-12-13 (round 736): Host and join shared projects
+
+**Asked:** Make peer joining simpler and let the host control participant capacity.
+
+**Changed (task 0736, ADR 0168)**
+
+- Add one-time private links, nearby passcode rooms and a host-set participant limit of two to eight.
+- Use HTTPS rendezvous for public internet links. Establish the encrypted peer connection before sharing project data.
+- Use signed device identity for named participants and a separate local store for refreshed filtered views.
+
+**Checked:** See the task for platform builds, test evidence and outstanding acceptance gates.
+
+## 2026-12-12 (round 735): Shared scene records preserve native scene data
+
+**Asked:** Share independent scene edits while retaining native project compatibility and shared mesh and material references.
+
+**Changed (task 0735, ADR 0167)**
+
+- Encode detached scene snapshots into separate object, transform, material and mesh records. The receiving editor can keep its local object IDs when reconstructing parents and the active camera.
+- Preserve unsupported graphs and layout changes as a whole-scene record. Peer display validates native counts, resource references, component types and display settings before installing a revision.
+
+**Checked:** The dedicated MSVC suite passed 88 checks against the native serializer, including byte-exact binary geometry, shared resources, reference remapping, conflict scope, atomic rejection and file admission. Independent review approved the corrected adapter. Hub owns the joined editor, Store and transport checks.
+
+## 2026-12-12 (round 734): Connect approved project peers
+
+**Asked:** Exchange bounded reliable messages directly on a LAN and over the internet.
+
+**Changed (task 0734, ADR 0167)**
+
+- Added optional libdatachannel transport with authenticated offer and answer digests, ordered binary messages, LAN discovery and direct invitation delivery, configurable ICE servers and TURN relay policy. The optional SDK can be packaged alongside the application. Builds without it report the feature unavailable.
+
+**Checked:** Two peers exchanged binary messages in both directions on Windows and Linux. Linux also exercised a local coturn relay. Tampered offers, incorrect answer approvals, duplicate approvals and oversized sends were rejected. Discovery returned the guest and host addresses without admitting either peer.
+
+## 2026-12-12 (round 733): Durable offline project revisions
+
+**Asked:** Keep independent project edits and recover each original when collaborators change the same value.
+
+**Added (task 0733, ADR 0167)**
+
+- Store exact record bytes in SHA-256 addressed blobs and retain parent-linked revisions. A local merge previews independent edits, reconciles disjoint Markdown lines in notes and docs, and records explicit choices for conflicting values.
+
+**Checked:** See the focused storage workflows and verification evidence in task 0733.
+
+## 2026-12-12 (round 732): Share Blendity projects with peers
+
+**Asked:** Let collaborators work in the same project with real-time scene updates, offline editing and in-app conflict resolution.
+
+**Changed (task 0732, ADR 0167)**
+
+- Add shared-project copies, peer sessions, scene and document revisions, and offline conflict resolution.
+
+**Checked:** Focused lease, message, replica and store checks passed. See the task for integrated build and test evidence.
+
+## 2026-12-12 (round 715): Reuse CPU Bloom tent coordinates
+
+**Asked:** Reduce CPU Bloom redraw time in the Game view and when Scene and Game share the window.
+
+**Changed (task 0715)**
+
+- Prepare the clamped sample addresses and weights once per axis at each eligible pyramid level using a table below 64 KiB. Use the original sampler for levels that exceed the bound or if allocation fails.
+
+**Checked:** Six GCC runs matched the direct outputs and the real Game and split captures matched all 68 raw checkpoints. Both MSVC Release configurations matched the production RGB planes and packed output within flavor, including forced allocation failure. The original dependency-free fixture-local one-ULP difference is recorded in the task. The combined GCC build passed 55,112 lighting, render and editor checks and completed 26 quick editor-render and 39 responsiveness rows.
+
+Combined Windows Release passed 55,095 dependency-free and 55,118 optional-library CPU checks per arm, with matching quick rows and raster and CPU path-traced F12 coverage.
+
+## 2026-12-04 (round 713): Skip out-of-range Toon Point light normalization
+
+**Asked:** Reduce CPU Scene draw time during dense rig editing.
+
+**Changed (task 0713, ADR 0020 and ADR 0118)**
+
+- Reuse the Toon Point light distance for range falloff. Skip direction normalization when the point contributes no light. Preserve the range curves and the order of contributing lights.
+
+**Checked:** GCC and both MSVC Release configurations matched 450 complete planes in 90 direct cases per flavor. The real Scene drag matched all 63 output payloads, pose, camera and Undo. In-range and unlit controls showed no repeatable slowdown outside stock drift. The combined Linux build passed 55,112 checks across lighting, render and editor, and completed the quick editor rendering and responsiveness sections. Windows dependency-free and optional builds passed 55,095 and 55,298 checks, respectively, with matching quick stress coverage.
+
+## 2026-12-04 (round 711): Reuse the LightTree split prefix
+
+**Asked:** Reduce CPU lighting rebuild time during a dense Rendered Camera Preview rig drag.
+
+**Changed (task 0711, ADR 0121)**
+
+- Carry the existing ascending left-bucket fold from one split to the next. Preserve the right-bucket order, split score and first-winner tie rule.
+
+**Checked:** GCC and both MSVC Release flavors matched all eight direct tree and sampling fixtures. The fixed Camera capture matched 22 visible checkpoints and eight moves. Ordinary Linux F12 and Bake exports matched the baseline and passed the emitter and tree sensitivity controls. Both Linux builds passed 9,951 lighting, 40,721 render and 4,440 editor checks. Quick editor-render and responsiveness completed, with the same six previously over-budget operations in both arms. The dependency-free and optional Windows builds passed all named lighting, render and editor checks. In the two mirrored CPU Camera timing orders, the candidate saved 133–172 ms across seven steady frame bodies. Each move still missed the 144 FPS deadline.
+
+## 2026-12-04 (round 698): Fail the local chain on new widget coverage gaps
+
+**Asked:** Restore the local release verification chain and catch new widgets that lack a test by label.
+
+**Changed (task 0698, ADR 0166)**
+
+- Record the 173 uncovered widget keys from PR #528. The chain still requires coverage for every required route and reports new and stale widget gaps by kind and label. The standalone strict check still fails on every uncovered widget.
+
+**Checked:** On the PR #528 source, both the ordinary and baseline-aware checks passed with zero uncovered required routes out of 398. Strict mode reported all 173 uncovered widget keys out of 210 and exited 1. All three modes printed the same inventory.
+
+## 2026-12-12 (round 697): Reuse ray coefficients in CPU realtime lightmap gathers
+
+**Asked:** Reduce CPU work during a realtime lightmap update while preserving the gathered light, sky and published atlas.
+
+**Changed (task 0697)**
+
+- Prepare the hemisphere coefficients once per CPU batch with at least 32 texels. Its workers share up to 6 KiB of immutable coefficients until that batch finishes.
+
+**Checked:** On #528 Linux, matched ordinary releases produced identical direct and dense Editor outputs. Joined #531 Linux and dependency-free Windows passed the affected groups and quick stress. On #534 Linux and both Windows flavors, the direct and dense comparisons matched. Each Windows arm passed its affected groups (55,095 dependency-free and 55,118 optional). All Windows quick sections completed. The original Windows aggregate gates rejected unequal elapsed-time flags in Filters. The offline CPU functional comparison passed for both flavors and preserved those flags and the original exits. Joined Linux groups and stress passed.
+
+## 2026-12-04 (round 692): Share the editor mesh raycast
+
+**Asked:** Reuse the editor's nearest surface search for camera focus, light aim, sketch depth, and surface snapping.
+
+**Changed (task 0692)**
+
+- Route the editor callers through one posed-mesh traversal while preserving each route's exclusions. Reuse the hit object's inverse transform when finding the snap normal.
+
+**Checked:** Exact Linux and Windows #528 fixtures preserve hit points, normals, camera focus and aim, surface drop, saved placement and Undo. On the combined #530 Linux build, matched editor, modeling, animation and VR suites passed in both arms. Paired editor fuzz passed 1,500 frames per Linux arm with no crashes, stale pictures or missed changes. Both joined Windows configurations passed their named suites, exact R5 and paired editor fuzz. Dependency-free modeling assertion totals differed by two with identical ordered pass cases. No latency claim.
+
+## 2026-12-04 (round 684): Reduce CPU Bloom sampling work
+
+**Asked:** Speed up fresh CPU Game frames while preserving the display and camera output.
+
+**Changed (task 0684)**
+
+- Reuse the eight overlapping bilinear samples between neighboring output pixels in each CPU Bloom downsample row. Each output still combines the same samples in the original order.
+
+**Checked:** With two pinned cores, an 8 GiB ceiling and zero swap, the forced Low-tier World Game median fell from about 78 ms to 71 ms in both run orders. HDR, color, depth and picking buffers matched exactly. Both native Windows variants and the affected Linux groups passed on the isolated candidate.
+
+## 2026-12-04 (round 682): Speed up dense flat-mesh Edit Mode entry
+
+**Asked:** Reduce the first Edit Mode response on a dense flat mesh while preserving selection, shading, overlap feedback and Undo.
+
+**Changed (task 0682)**
+
+- Calculate each face normal once and write it directly to the final corners for full flat meshes without custom normals or retained normal state.
+
+**Checked:** The 500k-face sphere entered Edit Mode 86.88–92.05 ms faster across the two ordinary Linux orders on two cores and 8 GiB. The 50k timings were mixed. Both sizes mapped to exact saved scenes, color, depth, picking IDs and ordered overlap pairs in the separate proof, including the real Tab, face click and Undo sequence.
+
+## 2026-12-04 (round 681): Reuse the loaded material catalog until bindings change
+
+**Asked:** Reduce editor frame work in projects with many loaded materials while preserving material renames and asset identity.
+
+**Changed (task 0681, ADR 0164)**
+
+- Reuse the sorted material list between changes to its keys or shared bindings. Run the existing material-name synchronization on every frame.
+
+**Checked:** On two cores with an 8 GiB ceiling and no swap, the median steady frame for 10,000 loaded materials fell from 0.82–0.88 ms to 0.44 ms. The ordered catalog and saved scene matched. See [task 0681](../docs/tasks/0681-material-catalog-frame-hashing.md) for changed-frame and platform verification.
+
+## 2026-12-04 (round 677): Reuse Scene overlap markers on a stable view
+
+**Asked:** Reduce the cost of showing overlap markers on dense meshes while keeping their appearance and current results.
+
+**Changed (task 0677, ADR 0163)**
+
+- Reuse the composited marker pixels when the current marker inputs and underlying Scene pixels match. Draw normally when they change.
+
+**Checked:** The framed 1,000-face fixture fell from 8.39–11.29 ms to 1.10–1.19 ms p95 across both run orders on two cores. The saved mesh, overlap counts and comparable Scene pixels matched. The focused and affected suites passed on Windows and Linux.
+
+## 2026-12-03 (round 675): Preserve Select Overlaps results from Face Mode
+
+**Asked:** Select the actual overlap endpoints when Select Overlaps starts in Face Mode.
+
+**Fixed (task 0675, ADR 0040)**
+
+- Switch to Vertex Mode before installing the exact overlap selection. Preserve the shorter-edge rule and the reported count.
+
+**Checked:** Stock WSL fails the expected selection assertion. The candidate passed 70 focused and 32,989 modeling checks on WSL and dependency-free Windows. The checks include the real panel button, an empty result, and a pending automatic check. WSL passed 4,447 editor checks and dependency-free Windows passed 4,469. On the combined stack, Windows with optional libraries and Linux passed both focused groups and their modeling and editor suites. The paired editor stress runs reported no crashes, stale pictures, or missed changes.
+
+## 2026-12-03 (round 674): Preserve keyboard focus when Alt is released in a chord
+
+**Asked:** Preserve the current focus on Alt release when another key is already held.
+
+**Changed (task 0674)**
+
+- Track held keys as well as new key presses during the Alt gesture. A later Alt-only gesture can still focus the menu.
+
+**Checked:** The focused regression passed on Windows and WSL Linux. The dependency-free Windows build passed 2,217 HCI and 4,468 editor checks. The Windows build with optional libraries passed 2,220 HCI and 4,481 editor checks. WSL Linux passed 2,215 HCI and 4,447 editor checks.
+
+## 2026-12-03 (round 673): Reuse Unity metadata checks on immediate reimport
+
+**Asked:** Reduce repeated GUID metadata reads during unchanged Unity reimports while continuing to detect same-tick edits.
+
+**Changed (task 0673)**
+
+- Verify previously retained metadata once at the end of a kept-index lookup. Preserve the opening age boundary and fall back to a fresh signature when the current scan cannot safely sign the index.
+- A complete metadata miss can reuse its enumeration after rechecking the observed recent files. A backwards clock or incomplete scan prevents signing until a later reliable check.
+
+**Checked:** Four complete 10,000-object cold and warm saves matched exactly. Warm import medians fell at 100, 1,000 and 10,000 objects, with 429.90 to 398.80 ms at 10,000. The first index phase took longer at each scale. The first 1,000-object whole import rose from 77.90 to 85.05 ms in this fixture. The focused same-tick and package-marker tests passed on both native Windows variants and Linux.
+
+## 2026-12-03 (round 672): Reuse the stationary CPU viewport shadow map during motion
+
+**Asked:** Reduce repeated shadow work on two-core systems during dense playback.
+
+**Changed (task 0672, ADR 0026)**
+
+- Keep the CPU viewport's stationary shadow layer reusable within the same fitted center and radius buckets when the inputs match. Continue drawing moving casters at the current pose. Use the exact fit when the stable frame cannot safely cover the scene.
+
+**Checked:** In paired 30-frame dense traces, stationary rebuilds fell from 30 to zero in both orders. Editor work p95 fell from 148.09 to 115.46 ms and from 144.60 to 123.76 ms. Bucket crossings still rebuild as needed. In the separate crossing trace, simultaneous center and radius changes averaged 2.73 ms more editor work. Focused comparisons exercised exact composed depth, recentered coordinates, receiver coverage, and tight final-render bounds. Both combined Windows variants and Linux passed the affected suites. The paired Linux editor stress runs reported no crashes, stale pictures, or missed changes.
+
+## 2026-12-03 (round 671): Restore exact-path assignment for recreated materials
+
+**Asked:** Assign a new material immediately after recreating a deleted material at the same filename.
+
+**Fixed (task 0671)**
+
+- Make the new asset available after its file is written successfully. Older Undo and Redo snapshots can still restore their inline material while leaving the new file and its shared state intact, including after a Unity material refresh.
+
+**Checked:** Reproduced the failed assignment on Windows and Linux stock. The candidate passed 62 focused checks on each build. Modeling the earlier deletion in a snapshot verifies the restored inline material, exact-path lookup and the current on-disk and shared materials. Standalone Windows and Linux asset and editor groups passed.
+
+## 2026-12-03 (round 669): Coalesce heavy automatic overlap checks after edits
+
+**Asked:** Reduce repeat-edit redraw stalls on two-core systems while preserving exact overlap feedback and explicit tools.
+
+**Changed (task 0669, ADR 0162)**
+
+- Give an automatic heavy overlap check a short quiet interval after topology changes. Keep the latest geometry request and reject stale worker results. Count, Select, and Merge still wait for current results when invoked.
+
+**Checked:** In the two-core 5,000-face paired trace, repeat-redraw p95 fell from 62.88 to 30.93 ms and the publication frame fell from 8.95 to 7.78 ms. The candidate added about 49 ms to isolated feedback when the previous worker had already drained. The saved mesh blocks matched. A separate warmed Redo reused its result without launching or recomputing an overlap check. Focused exact-pair checks passed on both Windows build variants and WSL. The paired quick editor stress runs reported zero crashes, stale pictures, or changes missed by the counter over 1,500 fuzzed frames each.
+
+## 2026-12-03 (round 668): Batch Extrude Individual mesh construction
+
+**Asked:** Remove repeated region scans when extruding many selected faces.
+
+**Changed (task 0668)**
+
+- Construct independent extrusions in original face order and share wall construction with Extrude Region. Use the Region-per-face path when selected geometry may need intermediate compaction or specialized wedge handling.
+
+**Checked:** All 229 focused checks passed on Windows with and without the optional libraries and on WSL Linux. Extruding 5,000 quads took 7.9–8.1 ms versus 501–537 ms in the matched two-core profile. The default overlap scan can still delay the repeated redraw. The saved mesh payload matched exactly in the six-run overlap diagnostic.
+
+## 2026-12-03 (round 667): Stop Edge Ring at ambiguous crossings
+
+**Asked:** Fix Edge Ring handling on high-incidence topology and reuse the established adjacency construction.
+
+**Changed (task 0667)**
+
+- Keep total distinct face incidence separate from bounded iteration. Stop ring traversal at an ambiguous edge. Build vertex-to-face tables with shared code and reuse the main-thread cache for Edge Loop and Edge Ring.
+
+**Checked:** All 75 focused checks passed on Windows with and without the optional libraries and on WSL Linux. On a 65,536-face grid, warm traversal fell from 0.687–0.711 ms to about 0.009 ms after building the reusable adjacency table. Cold traversal rose from 1.105–1.117 ms to 1.574–1.580 ms.
+
+## 2026-12-03 (round 666): Reduce CPU transparency work across row bands
+
+**Asked:** Lower frame work on a two-core machine with limited graphics and 8 GiB of RAM.
+
+**Changed (task 0666)**
+
+- Compute clipped triangle bounds and barycentric constants once, then traverse each band's ordered references. Use the same sorted traversal with bounded scratch memory when overlap makes binning expensive.
+
+**Checked:** The large blended fixture's transparent pass fell from 8.70–9.47 ms to 5.46–5.82 ms in the matched timing window. The heavy-overlap fallback kept exact output in the fixed-input tests and stable median pass time in both timing orders.
+
+## 2026-12-03 (round 665): Reduce transparency refresh and mesh expiry stalls
+
+**Asked:** Keep SideRail IK and FK responsive when the viewport refreshes transparent rows or retires aged meshes.
+
+**Changed (task 0665)**
+
+- Keep sorted transparency corners when fresh jobs reproduce the previous triangle order and the same instance offsets and vertex data. Rebuild the pack for unsupported inputs and keep the forced reference gather independent.
+- Retire unused ordinary meshes before the eligible asynchronous Scene submission. The age sweep can settle earlier work while leaving the current scene to submit normally.
+
+**Checked:** Native Vulkan passed 449 focused checks for exact packed corners, pixels and mesh lifetime. Release app and tests built on Windows and Ubuntu WSL. GPU, editor and animation groups passed in all three local configurations. Two joined replays accepted all 9,600 movements with one spring step per movement. Eleven SideRail intervals outside expiry missed 16.67 ms.
+
+## 2026-12-03 (round 664): Release aged Vulkan mesh buffers on a worker
+
+**Asked:** Avoid freeing a batch of mesh and skin allocations on the editor thread during a sustained rig gesture.
+
+**Changed (task 0664, ADR 0161)**
+
+- Retire ordinary meshes and skin stand buffers from their existing age sweeps. Keep pending upload cancellation, descriptor and RT bookkeeping, and numeric slot reuse with the renderer. Pace the physical releases, bypass the pause for a drain, and join the bounded worker before device destruction.
+
+**Checked:** The joined native Windows Vulkan build passed 65 focused retirement checks for pending writes, mesh identity, skin buffers, count and byte limits, allocation retry, and teardown ordering. GPU, editor and animation groups passed on Windows with Blender libraries and on dependency-free Windows and Ubuntu WSL.
+
+## 2026-12-03 (round 663): Preserve the publication index timestamp
+
+**Asked:** Ensure the publisher captures reviewed edits made within Git's index timestamp interval.
+
+**Changed (task 0663)**
+
+- Preserve the timestamp of the locked index when copying it to the publisher's private index. Cover equal-length, same-timestamp edits and the existing post-lock checkout with local bare remotes.
+
+**Checked:** The original publisher reproduced the stale blob on Windows Git Bash and Ubuntu WSL. The corrected publisher passed twice per platform with fresh ordinary and fixed-timestamp fixtures. Bash syntax and branch cleanup checks passed on both platforms.
+
+## 2026-12-03 (round 662): Spread opaque Vulkan instance refreshes over held movements
+
+**Asked:** Avoid refreshing all of SideRail's stable instance rows in a single frame while a rig moves.
+
+**Changed (task 0662, ADR 0160)**
+
+- Refresh opaque rows in positional cohorts and keep transparent rows on a shared phase. Each slot accounts for the calls that elapsed since its last valid gather. Keep full rebuilds on invalidation and exact comparison in explicit verify mode.
+
+**Checked:** GPU and editor tests passed on native Windows with Blender libraries and on dependency-free Windows and Ubuntu WSL. Native tests verified four interleaved slots, packed resources beyond 320 draws, dormant-slot recovery, exact pixel parity, and zero stale pictures in explicit verification.
+
+## 2026-12-03 (round 661): Search sparse skin weight groups faster
+
+**Asked:** Keep periodic skin-cache verification within the held-pose frame budget on dense humanoids.
+
+**Changed (task 0661, ADR 0124)**
+
+- Inspect sparse weight groups in blocks after the first weights. Confirm candidates with the existing positive-finite comparison so the active floating-point mode still decides subnormal weights.
+
+**Checked:** The ordinary and explicit verification tests passed on Windows with Blender libraries and on dependency-free Windows and Ubuntu WSL. The animation and editor groups passed in all three configurations.
+
+## 2026-12-03 (round 660): Spread periodic skin-cache checks across posing frames
+
+**Asked:** Reduce brief stalls while dragging a physics-enabled rig.
+
+**Changed (task 0660, ADR 0124)**
+- Start skin dependency checks at different phases. Each cache still checks within 64 kept requests and repeats every 64.
+- Keep immediate invalidation for ordinary mesh and bone edits and retain the explicit every-request verification mode.
+
+**Checked:** Across 480 measured physics-enabled IK/FK movements, missed deadlines fell from 18 to 2. Both FK gestures met the 16.67 ms budget on every move. One IK interval exceeded the budget in each scene.
+
+## 2026-12-03 (round 659): Queue Vulkan presentation behind scene rendering
+
+**Asked:** Reduce delays while posing a physics-enabled rig on the Vulkan viewport.
+
+**Changed (task 0659, ADR 0159)**
+- Record presentation in its independently retired command buffer while the scene render is still on the graphics queue.
+- Keep the dependency from scene writes to presentation reads and the retirement rules for host access.
+
+**Checked:** In SideRail with physics active, missed 16.67 ms deadlines fell from 133 of 240 movements to 18. Standalone Shinano met the budget on all 120 IK movements and missed it on 6 of 120 FK movements.
+
+## 2026-12-03 (round 658): Play views follow the current rig drag
+
+**Asked:** Show the current IK or FK movement in Play while the posed rig drives its springs.
+
+**Changed (task 0658, ADR 0158)**
+- Sample the held Scene gizmo after scene update and locomotion. Solve the constraints and step springs before drawing any view of that pose.
+- Use the interaction window's input and viewport for the held gesture, including a detached Scene window.
+- Include detached input received during frame pacing, preserve the release position and snapping state, and cancel a captured Win32 drag if Windows transfers capture.
+
+**Checked:** The focused runs verified current-frame IK and FK, one spring step, and current rendered pose in docked and detached views. Native Win32 tests covered capture transfer and input dispatched during frame pacing. The 16.67 ms target remains open in the dense rigs.
+
+## 2026-12-02 (round 657): Faster blend-shape lookup while posing dense rigs
+
+**Asked:** Keep IK and FK posing responsive on a dense humanoid with physics running.
+
+**Changed (task 0657)**
+
+- Hash and apply blend shapes with a per-call index when a renderer has many weights. Keep the mesh's shape order, the first weight for a repeated name, and the same authored and view-dependent weight sum.
+- Keep direct lookup for short lists and use the current weights for each evaluation, including during animation and mesh edits.
+
+**Checked:** The scratch candidate and original produced identical geometry at three checkpoints with 40 keys. In two alternating physics-enabled SideRail pairs, average editor work fell from 14.32 to 12.28 ms for IK and from 14.62 to 13.00 ms for FK. Slow frames remain. The production build passed 13,182 checks on Windows and 13,090 on Linux, and the Linux quick posing stress section completed.
 
 ## 2026-11-27 (round 674): Join verified texture and lighting controls
 

@@ -17,6 +17,8 @@ design and source code. A built-in **Learn** tab teaches each part with short in
 
 ## Download
 
+See [what changed in Blendity 1.1.0](CHANGELOG.md#blendity-110).
+
 Blendity is free. You don't need Blender or anything else: the installer brings everything it uses.
 
 | Your computer | Download |
@@ -35,9 +37,12 @@ in **[docs/INSTALL.md](docs/INSTALL.md)**. Every version is on the
   stairs, arches and columns; SketchUp-style drawing and Push/Pull.
 - **Model** with Blender's Edit Mode tools (extrude, inset, bevel, loop cut, knife), a modifier stack, and
   **sculpt** with brushes, DynaMesh and Dyntopo.
+  On two-core systems, heavy automatic overlap checks after large edits wait briefly for the geometry to settle (round 669).
+  Select Overlaps in Face Mode switches to Vertex Mode and selects the reported endpoints (round 675).
 - **Unwrap and texture**: a UV Editor, Principled and toon materials, layered procedural textures, painting on the
   model, face-corner paint that survives mesh editing, and texture baking.
   Textures cards follow paint Undo and Redo (round 639).
+  Recreated materials can be assigned at the original path immediately after they are saved (round 671).
 - **Light and render**: a realtime rasterizer and a path tracer on the CPU or a Vulkan graphics card, baked
   lightmaps and probes, Gaussian splats (PLY, SPZ, glTF).
   The console reports unavailable camera view transforms and keeps the current view (round 657).
@@ -46,6 +51,7 @@ in **[docs/INSTALL.md](docs/INSTALL.md)**. Every version is on the
   The built-in CPU ray tracer uses less memory when preparing large splat clouds (round 629).
   The Lighting window shows the active update mode first and reveals the full bake counts on hover.
   Selecting Low releases oversized shadow planes in CPU viewports (round 631).
+  CPU viewport shadows reuse stationary depth while a moving caster stays within the same fitted bucket (round 672).
   Find and apply Low, Medium or High Viewport Quality from the command palette.
   The World HDRI picker can use a generated UV Grid or Color Grid to light the scene.
   A procedural texture selected for the World updates its sky and lighting when the texture changes.
@@ -53,10 +59,17 @@ in **[docs/INSTALL.md](docs/INSTALL.md)**. Every version is on the
 - **Rig and animate**: bones, IK, automatic weights, a dopesheet and curves, a Sequencer, walk cycles, spring bones.
 - **Work with other tools**: import and export OBJ, FBX, glTF, STL, PLY and USD; Unity packages and scenes, VRM and
   MikuMikuDance characters; **Live Link** to Blender, Unity, Godot and Unreal.
+  Invited peers can edit shared scenes and notes with recoverable local revisions.
+  Participant-specific replicas can withhold hidden objects and shared geometry.
+  A shared Scrum board tracks assignments, sprints and linked scenes.
+  Project Git tracks staged and working files and exposes whole-file conflict versions.
+  GitHub project operations support HTTPS cloning, private repository creation and draft pull requests.
+  Shared projects support private join links, nearby passcode rooms, optional HTTPS rendezvous and a host-set participant limit.
   - **Steam Workshop**: [import installed characters and maps](docs/guides/workshop.md) from loose files or VPKs.
   Pose classic SFM characters with their bones and materials.
   Import classic BSP maps with terrain, brush models and placed props.
   Half-Life: Alyx and CS2 characters retain supported skins, materials and textures.
+  Immediate Unity reimport reuses metadata checks after verifying the current asset index (round 673).
   Their compiled maps bring in world geometry and placed props.
 
 The full list, stage by stage, is in **[docs/FEATURES.md](docs/FEATURES.md)**.
@@ -67,12 +80,14 @@ The full list, stage by stage, is in **[docs/FEATURES.md](docs/FEATURES.md)**.
 2. Press **F1** for the **Learn** tab, or pick a stage from the **Layout** dropdown (top right).
 3. **Alt+drag** orbits, the **wheel** zooms, **W / E / R** move, rotate and scale, **Tab** enters Edit Mode,
    **Ctrl+P** plays, and **Ctrl+K** finds any command by name.
+   Press and release **Alt** by itself to focus the menu bar. Alt chords preserve the current keyboard focus.
    4. In Preferences, press **Tab** or **Shift+Tab** to move between controls. The field you are editing stays in view when settings change the layout.
 
 ## Learn more
 
 - **[The manual](docs/MANUAL.md)** - the work stage by stage, with examples.
 - **The Learn tab** (F1) - interactive lessons with Try-it buttons.
+- **Version Control** — inspect and commit project changes, resolve scene conflicts, and review GitHub pull requests in a dockable panel. [Guide](docs/guides/version-control.md)
 - **The books** (PDF, attached to every release): [User Guide](https://github.com/EmilianoManaloIV/blendity/releases/latest/download/Blendity-User-Guide.pdf) and
   [Architecture and Engineering](https://github.com/EmilianoManaloIV/blendity/releases/latest/download/Blendity-Architecture.pdf), each ending with the full reference list.
 - **For developers:** [ARCHITECTURE.md](docs/ARCHITECTURE.md), [decisions/](docs/decisions/) (ADRs),
