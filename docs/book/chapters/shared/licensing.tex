@@ -56,8 +56,8 @@ GPL-2.0-or-later and run inside Blender, Unity, Godot and Unreal as those progra
 code of Blendity's into them.
 
 \section{Compatible with an AI-assisted project}
-The code is written with Anthropic's Claude through Claude Code \cite{ClaudeCode2026} from task specifications and
-decision records a person approves, and every change is reviewed by a person before it lands
+Emiliano Manalo directs the project. Claude Code \cite{ClaudeCode2026} assisted through 1.0.0.
+OpenAI Codex assisted with code, tests, reviews and documentation for 1.1.0
 (\code{docs/AI\_DISCLOSURE.md}). Three things make that compatible with the GPL and with reuse by others:
 \begin{enumerate}
   \item \textbf{The outputs are the user's.} Under Anthropic's terms \cite{AnthropicTerms2026} the model's outputs belong
@@ -69,9 +69,9 @@ decision records a person approves, and every change is reviewed by a person bef
     the code's comments, in the Learn tab and in \code{research/FEATURES.md}; where code is copied, its licence rides
     along; where a program's design is followed, it is credited. A reader can tell, for every piece, what was borrowed
     and under what terms.
-  \item \textbf{The AI is a tool at build time, not in the product.} The editor runs no model except the optional,
-    local AI inbetweening download; there is no telemetry and no cloud, and the one request it makes on its own is the
-    optional daily check of GitHub's releases. A user of the GPL program depends on no service.
+  \item \textbf{Development and runtime.} Optional AI Inbetweening runs locally after download.
+    Blendity collects no usage telemetry. Update checks contact GitHub. Collaboration and Git operations
+    can share project content with peers and remote services. See \code{docs/PRIVACY.md}.
 \end{enumerate}
 
 \section{Due credit}

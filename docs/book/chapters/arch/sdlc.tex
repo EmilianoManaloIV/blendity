@@ -9,7 +9,7 @@ practised, with every artifact named by its path, so that someone can repeat it 
   \item \textbf{The user} (Emiliano Manalo) decides what Blendity is for, which features it gets and in what order,
     approves each specification and decision record before code is written, reviews every pull request on GitHub and
     merges it, and decides when a release is cut. Nothing lands without that review (C-05, \adr{0006}).
-  \item \textbf{The main session} (Claude through Claude Code \cite{ClaudeCode2026}) plans: it reads
+  \item \textbf{The main session} (Claude Code through 1.0.0 \cite{ClaudeCode2026}, then OpenAI Codex) plans: it reads
     \code{docs/requirements.md}, \code{docs/ARCHITECTURE.md} and the decision records, writes the task spec and any
     ADR, implements the hard, cross-cutting or geometric work itself, runs the suites and the audits, writes the
     documentation and opens the pull request.
@@ -53,7 +53,7 @@ practised, with every artifact named by its path, so that someone can repeat it 
   \item \textbf{Publish.} A subtree commit of \code{blendity/} is pushed to a branch \code{task/NNNN-slug} and a pull
     request opened on \code{main} with the template (\code{.github/pull\_request\_template.md}): the task, what changed,
     the tests with their counts, the review's verdict, the documentation boxes. Commits end with the model's
-    \code{Co-Authored-By} trailer; pull requests say they were generated with Claude Code. A round's PR is stacked on the
+    \code{Co-Authored-By} trailer; pull requests identify the assistant and its role. A round's PR is stacked on the
     previous round's branch when the rounds depend on each other, and the body says which PRs a merge also merges;
     parallel passes' changelog and README changes travel as fragments (below).
   \item \textbf{CI.} \code{build.yml} builds Windows, Linux and macOS, runs the unit tests and a quick stress pass, takes
@@ -129,8 +129,7 @@ whole suite is CI's, and a change is done when its groups passed locally and the
 request (chapter~\ref{ch:build}).
 
 \section{AI disclosure}
-\code{docs/AI\_DISCLOSURE.md} states, for anyone reading, using or building on the project: the direction is human; the
-code is written with Claude from approved specs under the standards above; every commit says so; numbers are measured,
-not guessed, and where something was not tried the record says so; there is no telemetry, no cloud, and no AI at run
-time except the optional local inbetweening download; what Blendity makes is the user's. Chapter~\ref{ch:licensing}
+\code{docs/AI\_DISCLOSURE.md} describes human direction and the work of Claude Code and OpenAI Codex.
+The editor collects no usage telemetry. Optional AI Inbetweening runs locally after download.
+\code{docs/PRIVACY.md} covers GitHub requests, peer connections and shared project data. Chapter~\ref{ch:licensing}
 sets out why that is compatible with the GPL.
