@@ -53,7 +53,7 @@ jobs:
             stable=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
             [[ "$stable" == "v$version" ]] || { echo "::error::VERSION differs from latest stable"; exit 1; }
             tag="$stable"  # Keep release=false. Only upload workflow artifacts for review.
-          elif [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+          elif [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/tags/v* ]]; then
             tag="$GITHUB_REF_NAME" version="${GITHUB_REF_NAME#v}" release=true
           elif [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/heads/main ]]; then
             pr=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" --jq '.[0].number // empty' || true)

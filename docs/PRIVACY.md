@@ -3,7 +3,7 @@
 Blendity stores ordinary scene edits on your computer and does not collect usage telemetry. The features below can open connections. Remote services can see your network address and request times.
 
 ## Updates and downloads
-Preferences > Updates controls the daily GitHub release check. Downloading an installer, optional libraries or AI Inbetweening files contacts the download host. AI Inbetweening runs locally after download. See [AI disclosure](AI_DISCLOSURE.md).
+Preferences > Updates controls daily version checks. Even with those off, missing libraries and MoonRay can trigger separate GitHub availability checks before download. Choose Never ask in each offer to stop its reminders. Downloading an installer, optional libraries or AI Inbetweening files contacts the download host. AI Inbetweening runs locally after download. See [AI disclosure](AI_DISCLOSURE.md).
 
 ## Shared projects
 Nearby discovery can advertise the session name on the LAN. Internet connections exchange connection descriptions through the configured signaling service. Peers can learn network addresses. STUN helps discover addresses and TURN can relay encrypted traffic. Treat invite links and passcodes as credentials.

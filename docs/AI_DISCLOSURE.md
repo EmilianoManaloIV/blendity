@@ -27,7 +27,7 @@ trained on CMU motion-capture data. Inference runs locally. Preview the proposed
 to apply it. The Blockout modifier stack uses geometric operations.
 
 ## Privacy and network access
-Blendity does not collect usage telemetry. The optional update check contacts GitHub. Hosting a session,
+Blendity does not collect usage telemetry. Version checks and separate offers for missing libraries and MoonRay can contact GitHub. Hosting a session,
 joining a project or publishing through Git can share content and identifying information.
 See [Privacy and network access](PRIVACY.md) for destinations, local records and controls.
 
