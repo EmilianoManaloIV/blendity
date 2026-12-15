@@ -32,3 +32,5 @@ Privacy, AI disclosure, Learn, both manuals, README fragment and release notes.
 
 ## Outcome
 GitHub reported runner capacity failure for job 152572420996 before test execution. The Hub requested a retry. Release verification belongs in the PR and release records.
+
+After a second capacity failure on jobs 152880842370 and 152881283231, use the [macOS 15 ARM64 runner](https://github.com/actions/runner-images/blob/main/images/macos/macos-15-arm64-Readme.md) for compilation, unit tests, stress and release packaging. Verify the native architecture and keep the existing smoke gates.
