@@ -3,7 +3,7 @@
 - **Status:** in review
 - **Authorization:** owner assignment through the Hub, exact base 20823d51.
 - **Requirements:** 0745 criteria 1 and 2.
-- **Decisions:** ADR 0138 and ADR 0170.
+- **Decisions:** [ADR 0138](../decisions/0138-modifiers-on-a-blockout-piece.md).
 - **Implementation:** planning task traces the connected geometry path with independent testing and review.
 - **PR:** local evidence only.
 
@@ -42,4 +42,4 @@ Exact engine revision 20823d51053fb833997b393e5cfe8d6ea5f8f1b2. The Windows depe
 - No production change. Task 0745 remains open for authored corner transfer. Crisp/full-library output, stress and Linux were not run in this assignment. The final normal-suite source differs from the tested diagnostic executable only by removal of the isolated failing fixture; no second compilation was requested after the Hub reclaimed its slot.
 - Independent code review approved the verification-only handoff and identified the frozen-cache qualification above. The reviewer checked the fixture, patch applicability, runtime receipts and source boundary without a new build.
 
-The joined Windows suite then rebuilt the normal dependency-free test binary with the reciprocal-reference case and passed 979 checks. The diagnostic patch is checked in separately and remains outside routine execution.
+The joined Windows suite then rebuilt the normal dependency-free test binary with the reciprocal-reference case and passed 979 checks. The diagnostic patch applies to the 0817 milestone and remains outside routine execution. [Task 0820](0820-field-surface.md) adds a passing regression for the verified Field box subset on the integrated branch.

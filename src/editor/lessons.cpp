@@ -2492,7 +2492,7 @@ A Blockout takes modifiers like any mesh object, and they stay live: the pieces 
 # Apply, Bake to Mesh and picking
 - Apply and Apply All are refused on a Blockout - its mesh is made again from the pieces, so what Apply wrote would be gone at the next rebuild. The refusal offers Bake to Mesh; the baked object keeps the stack, live over the baked mesh, and Apply works there. Unbake keeps the stack too.
 - The handles, the outlines and the Draw Piece tool keep working on the pieces whatever the stack does. A click on a face selects the piece that made it while the modifiers only move points (Displace, Smooth, Cast) - the drawn, moved face is the one that counts; with a modifier that changes the faces (Bevel, Mirror, Array, Subdivision) a click selects the Blockout and the status says why - pick the piece in the Hierarchy or by its outline.
-- There is no modifier on a single piece: a piece is numbers, not a mesh.
+- To change one piece before it joins the Blockout, select it and use its own Modifiers section. See "Modifiers on a piece".
 ? A Blockout has a Mirror modifier and you drag a door along a wall. What do the two halves show during the drag? | Both follow the door together, one step behind its wire: each build of the pieces lands, the Mirror runs over it on a worker, and the mirrored result replaces the last one - the unmirrored mesh is never shown in between.
 ? You press Apply on the Bevel of a live Blockout. What happens, and how do you make the bevel permanent? | It is refused: the mesh is rebuilt from the pieces, so an applied bevel would vanish at the next rebuild. The message offers Bake to Mesh - the baked object is an ordinary mesh with the Bevel still on it, and Apply works there.
 ? With a Subdivision Surface on a Blockout you click a wall in the Scene view. What is selected? | The Blockout, and the status says the modifiers change the faces: the drawn faces are no longer the pieces' own, so no piece can be named from them. Select the piece in the Hierarchy or click its outline; its handles still work.
@@ -2511,12 +2511,12 @@ A Blockout piece can carry modifiers of its own. They run on that piece's shape 
 - It runs on the build's background worker, and the result is kept: moving or turning the piece takes it from there and runs nothing; changing one of its numbers or a modifier's field runs the stack once.
 - Order: each piece's stack first, then the pieces are combined, then the Blockout's own modifiers (if it has any) run over the combined result.
 - A piece with a stack is built as a mesh: slower and less exact than its numbers, and its Blend radius is not used - nor that of the pieces it touches (a mesh piece turns off the rounding of its cluster; the status says so). Flat faces it makes still merge with its neighbours' in one plane, and its curved faces shade smooth.
-- A stack that leaves no closed solid (Decimate to a sliver, a Screw part way round) is not used: the piece is built from its numbers and the status says why.
+- If a stack leaves no closed solid, the status names the failing piece. A failed rebuild keeps the last valid mesh.
 
 # What a piece takes
 - Every modifier that changes a mesh by itself: Bevel, Array, Mirror, Solidify, Subdivision Surface, Displace, Decimate, Triangulate, Weld, Wireframe, Screw, Cast, Simple Deform, Smooth.
-- Not: modifiers that read another object (Boolean - on a Blockout use a Subtract piece; Curve, Lattice, Mesh Deform, Armature, Normal Transfer) or only change shading (Smooth Normals). They are off in a piece's Add Modifier list, with the reason.
-- Not on a room or an Intersect piece yet: their section says so, and a stack put there by the console does nothing (the Blockout's status names the piece). A door or window takes one in its own way: "Modifiers on a door or window".
+- Array's Fit Curve mode can use an authored scene Curve. Boolean, Curve, Lattice, Mesh Deform, Armature, Normal Transfer and Smooth Normals remain unavailable in a piece's Add Modifier list. Use a Subtract piece for a cut.
+- Rooms, Intersect pieces and architectural presets have their own stacks. For openings, see "Modifiers on a door or window".
 - Apply is refused on a piece: Bake the Blockout to Mesh to keep the result as a mesh. Bake and Unbake keep every piece's modifiers.
 
 ? You put an Array of 10 on one column and then drag that column across the room. Does the Array run again on every frame? | No: the stack's result is kept by the piece's numbers and modifiers, not by its place - moving or turning the piece takes the kept mesh, and only changing a number or a modifier runs the stack again.

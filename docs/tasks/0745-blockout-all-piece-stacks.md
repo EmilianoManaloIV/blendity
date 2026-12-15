@@ -1,9 +1,9 @@
 # 0745: Apply modifier stacks to every Blockout piece
 
-- **Status:** approved
+- **Status:** in review
 - **Authorization:** owner approved the native in-process Unity and VRChat plan.
 - **Requirements:** owner-approved plan and project engineering standards.
-- **Decisions:** ADR 0170.
+- **Decisions:** [ADR 0138](../decisions/0138-modifiers-on-a-blockout-piece.md) and [ADR 0176](../decisions/0176-field-surface.md).
 - **Implementation:** independent implementation, test and review, coordinated by the Hub.
 - **PR:** pending verified integration.
 

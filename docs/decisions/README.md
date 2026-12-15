@@ -177,6 +177,8 @@ Open each record for its status, amendments and superseding decisions. The numbe
 | [0168](0168-collab-host-access.md) | Separate collaboration admission, permissions and host authority |
 | [0169](0169-project-git.md) | Keep project Git and live collaboration separate |
 
+| [0176](0176-field-surface.md) | Transfer attributes only on proven Field surfaces |
+
 ## Template
 
 ```markdown

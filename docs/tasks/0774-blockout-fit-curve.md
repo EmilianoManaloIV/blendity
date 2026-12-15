@@ -3,7 +3,7 @@
 - **Status:** in review
 - **Authorization:** owner priority for modifier stacks on architectural pieces and the Hub's reference-dependent modifier assignment.
 - **Requirements:** native Unity plan's standalone Blockout fixes and R-02.
-- **Decisions:** ADR 0138 and ADR 0170.
+- **Decisions:** [ADR 0138](../decisions/0138-modifiers-on-a-blockout-piece.md).
 - **Implementation:** coordinated implementation and independent verification.
 - **PR:** pending verified integration.
 
