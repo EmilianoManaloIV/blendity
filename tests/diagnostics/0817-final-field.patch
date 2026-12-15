@@ -1,0 +1,95 @@
+diff --git a/tests/test_blockout_piece_modifiers.cpp b/tests/test_blockout_piece_modifiers.cpp
+index 095b0f9e..c2575c2c 100644
+--- a/tests/test_blockout_piece_modifiers.cpp
++++ b/tests/test_blockout_piece_modifiers.cpp
+@@ -2525,6 +2525,90 @@ void tests_round514_engineer() {
+     }
+   });
+
++  test("blockout piece modifiers: assembled Field mesh assigns each owner's material and preserves authored corner attributes", [] {
++    blockout_piece_stack_cache_clear();
++    Scene scene;
++    auto *source = scene.create("Painted source");
++    const MeshPtr source_mesh = primitives::cube(2.0f);
++    const Vec2 authored_uv(17.0f, 31.0f);
++    const Vec4 authored_color(0.2f, 0.4f, 0.6f, 0.8f);
++    source_mesh->uvs.assign(source_mesh->corner_verts.size(), authored_uv);
++    source_mesh->color_attributes.push_back(source_mesh->make_color("Paint", ColorAttribute::Domain::Corner, authored_color));
++    source_mesh->active_color = source_mesh->render_color = 0;
++    source->add<MeshFilter>()->mesh = source_mesh;
++
++    auto *owner = scene.create("Blockout");
++    auto *blockout = owner->add<Blockout>();
++    blockout->method = (int)blockout::Path::Field;
++    blockout->cell = 0.25f;
++    blockout->texture_scale = 2.0f;
++    blockout->material[kClassSolid] = "Fallback.mat";
++    auto *painted = scene.create("Painted piece", owner);
++    auto *painted_piece = painted->add<BlockoutPiece>();
++    painted_piece->shape = (int)blockout::Shape::Mesh;
++    painted_piece->mesh_object = source->name;
++    painted_piece->material[kClassSolid] = "Override.mat";
++    painted_piece->texture_offset_u = 2.0f;
++    painted_piece->texture_offset_v = 3.0f;
++    painted->add<TriangulateModifier>();
++    auto *plain = scene.create("Plain piece", owner);
++    plain->set_local_position(Vec3(4, 0, 0));
++    plain->add<BlockoutPiece>();
++
++    std::vector<blockout::Piece> pieces;
++    blockout::Settings settings;
++    BlockoutSnapshotNotes notes;
++    blockout_snapshot(*owner, pieces, settings, &notes);
++    CHECK(pieces.size() == 2 && notes.refused.empty() && notes.surface.stacks.size() == 1);
++    if (pieces.size() != 2 || notes.surface.stacks.size() != 1) return;
++    std::string refusal;
++    blockout_piece_stacks_apply(pieces, notes.surface, &refusal);
++    const size_t index = notes.surface.stacks.front().index;
++    CHECK(refusal.empty() && index < pieces.size());
++    if (!refusal.empty() || index >= pieces.size()) return;
++    CHECK(blockout_piece_stacked(notes.surface, index, pieces[index]));
++    CHECK(pieces[index].id == painted->id && pieces[index].mesh);
++    if (!pieces[index].mesh) return;
++    const Mesh &stacked = *pieces[index].mesh;
++    CHECK(stacked.has_uvs() && stacked.render_colors() && stacked.render_colors()->corners == stacked.corner_verts);
++    CHECK(std::all_of(stacked.uvs.begin(), stacked.uvs.end(), [&](Vec2 uv) { return uv.x == authored_uv.x && uv.y == authored_uv.y; }));
++
++    Mesh final_mesh;
++    blockout::Faces faces;
++    blockout::Report report;
++    CHECK(blockout::build(pieces, settings, final_mesh, &faces, &report));
++    CHECK(report.skipped.empty());
++    CHECK(final_mesh.face_count() > 0 && final_mesh.face_count() == faces.piece.size());
++    if (!final_mesh.face_count() || final_mesh.face_count() != faces.piece.size()) return;
++    const auto slots = blockout_finish_mesh(final_mesh, faces, pieces, notes.surface);
++    CHECK(final_mesh.has_uvs());
++    if (!final_mesh.has_uvs()) return;
++    const ColorAttribute *paint = final_mesh.render_colors();
++    bool painted_faces = false, plain_faces = false, correct_slots = true;
++    bool authored_uvs_preserved = true, authored_colors_preserved = paint && paint->name == "Paint" &&
++        paint->domain == ColorAttribute::Domain::Corner && paint->corners == final_mesh.corner_verts;
++    for (size_t f = 0; f < final_mesh.face_count(); ++f) {
++      const bool from_painted = faces.piece[f] == painted->id;
++      painted_faces = painted_faces || from_painted;
++      plain_faces = plain_faces || faces.piece[f] == plain->id;
++      const int slot = final_mesh.material_of(f);
++      correct_slots = correct_slots && (from_painted || faces.piece[f] == plain->id) && slot >= 0 &&
++          (size_t)slot < slots.size() && slots[(size_t)slot] == (from_painted ? "Override.mat" : "Fallback.mat");
++      if (!from_painted) continue;
++      for (uint32_t c = final_mesh.face_offsets[f]; c < final_mesh.face_offsets[f + 1]; ++c) {
++        const Vec2 uv = final_mesh.uvs[c];
++        authored_uvs_preserved = authored_uvs_preserved && uv.x == authored_uv.x && uv.y == authored_uv.y;
++        if (!authored_colors_preserved) continue;
++        const Vec4 color = paint->rgba[c];
++        authored_colors_preserved = color.x == authored_color.x && color.y == authored_color.y &&
++            color.z == authored_color.z && color.w == authored_color.w;
++      }
++    }
++    CHECK(painted_faces && plain_faces && correct_slots);
++    CHECK(authored_uvs_preserved);  // Task 0745 requires the original UVs to reach the final mesh.
++    CHECK(authored_colors_preserved);
++  });
++
+   test("blockout piece modifiers: a bevelled cylinder column shades smooth by angle - every face of its stacked mesh is marked smooth, a plain box's are not", [] {
+     blockout_piece_stack_cache_clear();
+     Editor ed;

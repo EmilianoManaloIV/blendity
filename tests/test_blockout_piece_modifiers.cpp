@@ -2463,6 +2463,68 @@ void tests_round514_engineer() {
     CHECK(reason.find("Screw") != std::string::npos);
   });
 
+  test("blockout piece modifiers: reciprocal Fit Curve references use authored lengths and keep the last mesh after a target loses its curve", [] {
+    blockout_piece_stack_cache_clear();
+    Editor ed;
+    ed.init_headless(900, 600);
+    r514e_empty(ed);
+    auto *owner = r514e_hand(ed);
+    auto *blockout = owner->get<Blockout>();
+    blockout->method = (int)blockout::Path::Field;
+    blockout->cell = 0.25f;
+    auto *a = r514e_piece(ed, *owner, "Curve A", 0, 0, Vec3(0));
+    auto *b = r514e_piece(ed, *owner, "Curve B", 0, 0, Vec3(0, 0, 4));
+    auto *curve_a = a->add<Curve>();
+    auto *curve_b = b->add<Curve>();
+    curve_a->type = curve_b->type = 2;
+    curve_a->points = {{Vec3(0), 0, 1}, {Vec3(6.5f, 0, 0), 0, 1}};
+    curve_b->points = {{Vec3(0), 0, 1}, {Vec3(9.5f, 0, 0), 0, 1}};
+    for (auto *piece : {a, b}) {
+      auto *array = piece->add<ArrayModifier>();
+      array->fit_type = 2;
+      array->curve = piece == a ? b->name : a->name;
+      array->relative_offset = Vec3(0);
+      array->constant_offset = Vec3(3, 0, 0);
+    }
+    r514e_land(ed, *owner);
+    CHECK(blockout->state.status.stack_failures.empty());
+    CHECK_NEAR(r514_bounds(*owner).max.x, 6.5f, 0.25f);
+
+    std::vector<blockout::Piece> frozen;
+    blockout::Settings settings;
+    BlockoutSnapshotNotes notes;
+    blockout_snapshot(*owner, frozen, settings, &notes);
+    CHECK(frozen.size() == 2 && notes.surface.stacks.size() == 2);
+    if (frozen.size() != 2 || notes.surface.stacks.size() != 2) return;
+    for (const auto &stack : notes.surface.stacks) {
+      CHECK(stack.reference_refusal.empty() && stack.modifiers.size() == 1);
+      if (stack.modifiers.size() != 1) return;
+      const auto *capture = dynamic_cast<const ArrayModifier *>(stack.modifiers.front().get());
+      CHECK(capture && !capture->owner && capture->fit_type == 1 && capture->curve.empty());
+      if (capture) CHECK_NEAR(capture->fit_length, stack.authored_owner == a->id ? 9.5f : 6.5f, 1e-5f);
+    }
+
+    curve_b->points.back().position.x = 12.5f;
+    r514e_land(ed, *owner);
+    CHECK(blockout->state.status.stack_failures.empty());
+    CHECK_NEAR(r514_bounds(*owner).max.x, 9.5f, 0.25f);
+    const MeshPtr previous = owner->get<MeshFilter>()->mesh;
+    b->remove_component(curve_b);
+    r514e_land(ed, *owner);
+    CHECK(owner->get<MeshFilter>()->mesh == previous);
+    const auto &failed = blockout->state.status.stack_failures;
+    CHECK(failed.size() == 1);
+    if (failed.size() == 1) CHECK(failed[0].id == a->id && failed[0].why.find("target has no Curve") != std::string::npos);
+
+    std::string refusal;
+    blockout_piece_stacks_apply(frozen, notes.surface, &refusal);
+    CHECK(refusal.empty());
+    for (const auto &piece : frozen) {
+      CHECK(piece.mesh != nullptr);
+      if (piece.mesh) CHECK_NEAR(piece.mesh->bounds().max.x, piece.id == a->id ? 6.5f : 3.5f, 1e-5f);
+    }
+  });
+
   test("blockout piece modifiers: a bevelled cylinder column shades smooth by angle - every face of its stacked mesh is marked smooth, a plain box's are not", [] {
     blockout_piece_stack_cache_clear();
     Editor ed;
