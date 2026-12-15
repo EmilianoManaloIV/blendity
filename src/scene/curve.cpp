@@ -254,11 +254,16 @@ void CurveModifier::modify(Mesh &m) const {
 
 /* --------------------------------------------------------- Array: Fit Curve */
 
+float sample_curve_length(const Curve &c, Mat4 relative) {
+  relative.m[12] = relative.m[13] = relative.m[14] = 0.0f;
+  return sample_curve(c, relative).total();
+}
+
 float array_curve_length(const ArrayModifier &a) {
   const Curve *cv = nullptr;
   const GameObject *t = curve_target(a, a.curve, &cv);
   if (!t) return 0.0f;
-  return sample_curve(*cv, a.owner->world_matrix().inverse() * t->world_matrix()).total();
+  return sample_curve_length(*cv, a.owner->world_matrix().inverse() * t->world_matrix());
 }
 
 uint64_t ArrayModifier::modifier_dependency_hash() const { return fit_type == 2 && mode == 0 ? curve_dependency(*this, curve, true) : 0; }

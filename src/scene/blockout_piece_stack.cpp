@@ -5,6 +5,7 @@
 #include "blockout_piece_stack.h"
 
 #include "blockout_object.h"
+#include "curve.h"
 #include "scene.h"
 
 #include "../core/core.h"
@@ -14,6 +15,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstring>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -38,11 +40,44 @@ bool taken(const char *type) {
   return false;
 }
 
-/* Why this one modifier does nothing on a piece although its kind is taken ("" when it runs): an Array that fits a curve reads the curve
- * object, which a piece's clone has no scene to find (round 514's review). */
+/* Opening repeats take a separate placement path. Mesh stacks can snapshot Fit Curve. */
 std::string instance_refusal(const Component &c) {
-  if (const auto *a = dynamic_cast<const ArrayModifier *>(&c))
-    if (a->fit_type == 2) return "its Array fits a curve, which a piece's own shape cannot read - use Fixed Count or Fit Length";
+  const auto *array = dynamic_cast<const ArrayModifier *>(&c);
+  const auto *piece = array && array->owner ? array->owner->get<BlockoutPiece>() : nullptr;
+  if (array && array->fit_type == 2 && piece && piece->opening != 0)
+    return "its Array fits a curve, which opening repeats cannot read - use Fixed Count or Fit Length";
+  return "";
+}
+
+const ArrayModifier *fit_curve_array(const Component &c) {
+  const auto *array = dynamic_cast<const ArrayModifier *>(&c);
+  return array && array->mode == 0 && array->fit_type == 2 ? array : nullptr;
+}
+
+const GameObject *fit_curve_target(const ArrayModifier &a) {
+  return a.owner && a.owner->scene && !a.curve.empty() ? a.owner->scene->find_by_name(a.curve) : nullptr;
+}
+
+bool finite_fit_matrix(const Mat4 &m) {
+  return std::all_of(std::begin(m.m), std::end(m.m), [](float value) { return finite_bits(value); });
+}
+
+std::string snapshot_fit_length(const ArrayModifier &a, float &length) {
+  const auto *target = fit_curve_target(a);
+  if (!target) return "its Array Fit Curve target is missing";
+  if (target == a.owner) return "its Array Fit Curve cannot reference the piece itself";
+  const Curve *curve = target->get<Curve>();
+  if (!curve) return "its Array Fit Curve target has no Curve";
+  const Mat4 owner = a.owner->world_matrix(), source = target->world_matrix();
+  const float determinant = dot(cross(owner.column(0), owner.column(1)), owner.column(2));
+  if (!finite_fit_matrix(owner) || !finite_fit_matrix(source) || !finite_bits(determinant) ||
+      std::fabs(determinant) < 1e-30f)
+    return "its Array Fit Curve has an invalid relative transform";
+  const Mat4 relative = owner.inverse() * source;
+  if (!std::all_of(relative.m, relative.m + 12, [](float value) { return finite_bits(value); }))
+    return "its Array Fit Curve has an invalid relative transform";
+  length = sample_curve_length(*curve, relative);
+  if (!finite_bits(length) || !(length > 0.0f)) return "its Array Fit Curve target has no usable length";
   return "";
 }
 
@@ -313,6 +348,11 @@ std::string run_compound_modifier(const Component &component, std::vector<Mesh> 
 Entry evaluate(const blockout::Piece &numbers, const BlockoutSurface::Stack &st) {
   Entry e;
   if (cached(st.key, e)) return e;
+  if (!st.reference_refusal.empty()) {
+    e.why = st.reference_refusal;
+    keep(st.key, e);
+    return e;
+  }
   std::vector<const Component *> stack;
   for (const auto &c : st.modifiers) stack.push_back(c.get());
   if (numbers.room) {
@@ -406,8 +446,8 @@ bool evaluate_preset(const std::vector<blockout::Piece> &pieces, const BlockoutS
 
   std::vector<Mesh> meshes;
   meshes.reserve(out.size());
-  std::string failure;
-  for (size_t i = first; i < end; ++i) {
+  std::string failure = surface.stacks[first].reference_refusal;
+  for (size_t i = first; i < end && failure.empty(); ++i) {
     const auto &st = surface.stacks[i];
     const auto &piece = pieces[st.index];
     Mesh &mesh = meshes.emplace_back();
@@ -656,7 +696,10 @@ size_t blockout_opening_copies(const GameObject &opening, const Mat4 &at, size_t
       q.id = blockout_copy_id(q.id, k);
       if (surface) {
         for (const BlockoutSurface::Stack &st : surface->stacks)
-          if (st.index == i) stacked.push_back({pieces.size(), st.key, st.modifiers});  // (the same key: the copies share one evaluation)
+          if (st.index == i) {
+            stacked.push_back(st);  // (the same key: the copies share one evaluation)
+            stacked.back().index = pieces.size();
+          }
         if (own) {
           BlockoutSurface::Piece sp = surface->pieces[i];
           sp.id = q.id;
@@ -686,15 +729,24 @@ bool blockout_piece_stack_live(const GameObject &piece) {
   return !stack.empty();
 }
 
-/* What the stack is, as a number: each taken modifier's type and fields, in order. With the piece's numbers it keys the evaluated
- * mesh - never the piece's place, so moving or turning the piece keeps it. 0: no live stack. */
+static uint64_t modifier_key(const std::vector<const Component *> &stack) {
+  if (stack.empty()) return 0;
+  uint64_t h = kFnvBasis;
+  for (const Component *c : stack) {
+    h = (h ^ hash_component(const_cast<Component &>(*c))) * kFnvPrime;  // (hash_component reads only)
+    if (const auto *array = fit_curve_array(*c)) {
+      const auto *target = fit_curve_target(*array);
+      h = hash_mix(hash_mix(h, target ? target->id : 0), array->modifier_dependency_hash());
+    }
+  }
+  return h ? h : 1;
+}
+
+/* Taken modifier types, fields and authored reference dependencies, in stack order. */
 uint64_t blockout_piece_stack_hash(const GameObject &piece) {
   std::vector<const Component *> stack;
   blockout_piece_stack(piece, stack);
-  if (stack.empty()) return 0;
-  uint64_t h = kFnvBasis;
-  for (const Component *c : stack) h = (h ^ hash_component(const_cast<Component &>(*c))) * kFnvPrime;  // (hash_component reads only)
-  return h ? h : 1;
+  return modifier_key(stack);
 }
 
 /* The stack run over a piece's shape (a closed mesh in the piece's space), top to bottom, as an object's stack runs (vertex groups
@@ -704,27 +756,45 @@ void blockout_piece_stack_run(const std::vector<const Component *> &stack, Mesh 
   m.touch();
 }
 
-/* The evaluated mesh's key for a piece as it is now (0: no live stack). */
-static uint64_t piece_key(const GameObject &piece, const blockout::Piece &numbers) {
-  const uint64_t stack_key = blockout_piece_stack_hash(piece);
-  return stack_key ? (numbers_key(numbers) ^ stack_key) * kFnvPrime : 0;
-}
-
 void blockout_piece_stack_note(const GameObject &piece, const blockout::Piece &numbers, size_t index, BlockoutSurface &surface,
                               const Mat4 *operand_to_piece) {
-  const uint64_t key = piece_key(piece, numbers);
-  if (!key) return;
   BlockoutSurface::Stack st;
   st.index = index;
-  st.key = key;
+  st.authored_owner = piece.id;
+  if (operand_to_piece && !surface.stacks.empty() && surface.stacks.back().authored_owner == piece.id) {
+    const auto &previous = surface.stacks.back();
+    st.modifier_key = previous.modifier_key;
+    st.modifiers = previous.modifiers;
+    st.reference_refusal = previous.reference_refusal;
+  } else {
+    std::vector<const Component *> stack;
+    blockout_piece_stack(piece, stack);
+    st.modifier_key = modifier_key(stack);
+    if (!st.modifier_key) return;
+    for (const Component *c : stack) {
+      std::unique_ptr<Component> snapshot(c->clone());
+      if (const auto *array = fit_curve_array(*c); array && st.reference_refusal.empty()) {
+        auto &local = static_cast<ArrayModifier &>(*snapshot);
+        float length = 0.0f;
+        st.reference_refusal = snapshot_fit_length(*array, length);
+        if (st.reference_refusal.empty()) {
+          local.fit_type = 1;
+          local.fit_length = length;
+          local.curve.clear();
+          st.modifier_key = mix_f(st.modifier_key, length);
+        } else {
+          st.modifier_key = hash_mix(st.modifier_key, fnv1a(st.reference_refusal.data(), st.reference_refusal.size()));
+        }
+      }
+      st.modifiers.emplace_back(std::move(snapshot));
+    }
+  }
+  st.key = (numbers_key(numbers) ^ st.modifier_key) * kFnvPrime;
   if (operand_to_piece) {
     st.reframe = true;
     st.operand_to_piece = *operand_to_piece;
     st.key = mix_bytes(hash_mix(st.key, numbers.id >> 44), operand_to_piece->m, sizeof(operand_to_piece->m));
   }
-  std::vector<const Component *> stack;
-  blockout_piece_stack(piece, stack);
-  for (const Component *c : stack) st.modifiers.push_back(std::shared_ptr<const Component>(c->clone()));
   surface.stacks.push_back(std::move(st));
 }
 
@@ -834,8 +904,7 @@ void blockout_piece_stack_status(const GameObject &blockout, std::vector<std::pa
       lines.push_back({"'" + g->name + "': its modifiers do nothing - " + why, true});
       continue;
     }
-    /* A modifier that is on but does nothing on a piece (a kind a piece does not take, put there by the console or Copy to Selected; an
-     * Array that fits a curve): said, so nothing on the piece is silently dead. */
+    // Report unsupported modifiers and the distinct Fit Curve limit on opening repeats.
     for (const auto &c : g->components) {
       if (!c->is_modifier() || !c->enabled) continue;
       const std::string no = taken(c->type_name()) ? instance_refusal(*c) : blockout_piece_modifier_refusal(c->type_name());

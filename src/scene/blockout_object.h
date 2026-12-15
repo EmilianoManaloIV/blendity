@@ -90,6 +90,8 @@ struct BlockoutSurface {
     std::vector<std::shared_ptr<const Component>> modifiers;
     Mat4 operand_to_piece = Mat4::identity();
     bool reframe = false;
+    uint64_t authored_owner = 0, modifier_key = 0;
+    std::string reference_refusal;
   };
   std::vector<Stack> stacks;
 };

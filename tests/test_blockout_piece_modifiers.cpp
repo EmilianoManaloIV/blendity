@@ -1986,7 +1986,7 @@ void tests_round514_engineer() {
     }
   });
 
-  test("blockout piece modifiers: an Array that fits a curve and a Boolean put on a piece by the console are named in the status as doing nothing", [] {
+  test("blockout piece modifiers: Array Fit Curve snapshots its length and invalidates reused geometry on curve edits", [] {
     blockout_piece_stack_cache_clear();
     Editor ed;
     ed.init_headless(900, 600);
@@ -1994,22 +1994,142 @@ void tests_round514_engineer() {
     CHECK(box != nullptr);
     if (!box) return;
     GameObject *bo = blockout_of_piece(*box);
-    ed.command("select " + box->name);
-    ed.command("component ArrayModifier");
-    box->get<ArrayModifier>()->fit_type = 2;
-    ed.command("component BooleanModifier");
+    CHECK(bo != nullptr);
+    if (!bo) return;
+    const std::string box_name = box->name, bo_name = bo->name;
+    auto *curve_obj = ed.scene().create("LengthCurve");
+    auto *curve = curve_obj->add<Curve>();
+    curve->type = 2;
+    curve->points = {{Vec3(0, 0, 0), 0, 1}, {Vec3(9.5f, 0, 0), 0, 1}};
+    auto *array = box->add<ArrayModifier>();
+    array->fit_type = 2;
+    array->curve = curve_obj->name;
+    array->relative_offset = Vec3(0);
+    array->constant_offset = Vec3(3, 0, 0);
+    auto *ordinary = ed.scene().create("OrdinaryArray")->add<ArrayModifier>();
+    ordinary->fit_type = array->fit_type;
+    ordinary->curve = array->curve;
+    ordinary->relative_offset = array->relative_offset;
+    ordinary->constant_offset = array->constant_offset;
+    const auto check_ordinary_copies = [&] {
+      Mesh triangle;
+      triangle.positions = {Vec3(0, 0, 0), Vec3(1, 0, 0), Vec3(0, 1, 0)};
+      triangle.add_face({0, 1, 2});
+      ordinary->modify(triangle);
+      CHECK(triangle.positions.size() == 9);
+      CHECK(triangle.bounds().max.x == 7.0f);
+    };
+    check_ordinary_copies();
+    r514e_land(ed, *bo);
+    CHECK(std::fabs(r514_bounds(*bo).max.x - 7.0f) < 0.15f);
+    CHECK(array->fit_type == 2 && array->curve == "LengthCurve");
+
+    std::vector<blockout::Piece> frozen, fresh;
+    blockout::Settings settings;
+    BlockoutSnapshotNotes snapshot, current;
+    blockout_snapshot(*bo, frozen, settings, &snapshot);
+    CHECK(snapshot.surface.stacks.size() == 1);
+    if (snapshot.surface.stacks.size() != 1) return;
+    const auto *capture = dynamic_cast<const ArrayModifier *>(snapshot.surface.stacks[0].modifiers[0].get());
+    CHECK(capture && capture->owner == nullptr && capture->fit_type == 1 && capture->fit_length == 9.5f && capture->curve.empty());
+    const uint64_t old_hash = blockout_snapshot_hash(frozen, settings, &snapshot);
+
+    curve_obj->set_local_position(Vec3(134217728.0f, 0, 0));  // a 9.5-unit segment rounds to 16 at this translation
+    check_ordinary_copies();
+    blockout_snapshot(*bo, fresh, settings, &current);
+    CHECK(blockout_snapshot_hash(fresh, settings, &current) == old_hash);  // translation does not change length
+    r514e_land(ed, *bo);
+    CHECK(std::fabs(r514_bounds(*bo).max.x - 7.0f) < 0.15f);
+    curve->points[1].position.x = 12.5f;
+    blockout_snapshot(*bo, fresh, settings, &current);
+    CHECK(blockout_snapshot_hash(fresh, settings, &current) != old_hash);
+    r514e_land(ed, *bo);
+    CHECK(std::fabs(r514_bounds(*bo).max.x - 10.0f) < 0.15f);
+    curve_obj->set_local_scale(Vec3(2, 1, 1));
+    r514e_land(ed, *bo);
+    CHECK(std::fabs(r514_bounds(*bo).max.x - 22.0f) < 0.15f);
+    std::string failure;
+    blockout_piece_stacks_apply(frozen, snapshot.surface, &failure);
+    CHECK(failure.empty() && frozen[0].mesh && std::fabs(frozen[0].mesh->bounds().max.x - 7.0f) < 1e-5f);
+
+    ed.mark_changed_for_test("valid Fit Curve reference");
+    r514_settle(ed);
+    const MeshPtr prior = bo->get<MeshFilter>()->mesh;
+    array->curve = box_name;
+    ed.mark_changed_for_test("self Fit Curve reference");
+    r514e_land(ed, *bo);
+    CHECK(bo->get<MeshFilter>()->mesh == prior);
+    const auto &refused = bo->get<Blockout>()->state.status.stack_failures;
+    CHECK(refused.size() == 1 && refused[0].id == box->id && refused[0].why.find("piece itself") != std::string::npos);
+    ed.command("undo");
     ed.command("blockout wait");
-    CHECK(!blockout_piece_stack_live(*box));
+    bo = ed.scene().find_by_name(bo_name);
+    box = ed.scene().find_by_name(box_name);
+    CHECK(bo && box && box->get<ArrayModifier>() && box->get<ArrayModifier>()->curve == "LengthCurve");
+    CHECK(bo && std::fabs(r514_bounds(*bo).max.x - 22.0f) < 0.15f);
+  });
+
+  test("blockout piece modifiers: missing Fit Curve is refused under its owner while Boolean remains unsupported", [] {
+    blockout_piece_stack_cache_clear();
+    Editor ed;
+    ed.init_headless(900, 600);
+    GameObject *box = r514_box(ed);
+    CHECK(box != nullptr);
+    if (!box) return;
+    GameObject *bo = blockout_of_piece(*box);
+    CHECK(bo != nullptr);
+    if (!bo) return;
+    const MeshPtr prior = bo->get<MeshFilter>()->mesh;
+    auto *array = box->add<ArrayModifier>();
+    array->fit_type = 2;
+    box->add<BooleanModifier>();
+    r514e_land(ed, *bo);
+    CHECK(blockout_piece_stack_live(*box));
     std::vector<std::pair<std::string, bool>> lines;
-    if (bo) blockout_piece_stack_status(*bo, lines);
-    bool array = false, boolean = false;
+    blockout_piece_stack_status(*bo, lines);
+    bool fit = false, boolean = false;
     for (const auto &l : lines) {
-      std::printf("    status: %s\n", l.first.c_str());
-      array = array || l.first.find("its Array does nothing on a piece") != std::string::npos;
+      fit = fit || (l.second && l.first.find("Fit Curve target is missing") != std::string::npos &&
+                    l.first.find("the last mesh stays") != std::string::npos);
       boolean = boolean || l.first.find("its Boolean does nothing on a piece") != std::string::npos;
     }
-    CHECK(array && boolean);
-    CHECK(bo && r514_numbers_build(*bo));
+    CHECK(fit && boolean);
+    CHECK(bo->get<MeshFilter>()->mesh == prior);
+  });
+
+  test("blockout piece modifiers: generated architectural operands share the same detached Fit Curve capture", [] {
+    blockout_piece_stack_cache_clear();
+    Scene scene;
+    auto *owner = scene.create("Blockout");
+    owner->add<Blockout>();
+    auto *rail = scene.create("Railing", owner);
+    auto *piece = rail->add<BlockoutPiece>();
+    blockout_preset_defaults(*piece, kPresetRailing);
+    auto *array = rail->add<ArrayModifier>();
+    array->fit_type = 2;
+    array->curve = "Path";
+    array->relative_offset = Vec3(0);
+    array->constant_offset = Vec3(8, 0, 0);
+    auto *source = scene.create("Path");
+    auto *curve = source->add<Curve>();
+    curve->type = 2;
+    curve->points = {{Vec3(0, 0, 0), 0, 1}, {Vec3(16.5f, 0, 0), 0, 1}};
+    std::vector<blockout::Piece> pieces;
+    blockout::Settings settings;
+    BlockoutSnapshotNotes notes;
+    blockout_snapshot(*owner, pieces, settings, &notes);
+    CHECK(notes.surface.stacks.size() > 1 && notes.surface.stacks.size() == pieces.size());
+    if (notes.surface.stacks.size() < 2) return;
+    const auto &first = notes.surface.stacks.front();
+    const auto *capture = dynamic_cast<const ArrayModifier *>(first.modifiers.front().get());
+    CHECK(capture && capture->fit_type == 1 && capture->fit_length == 16.5f);
+    for (const auto &st : notes.surface.stacks)
+      CHECK(st.modifiers.front() == first.modifiers.front() && st.authored_owner == rail->id);
+    scene.destroy(source);
+    std::string failure;
+    blockout_piece_stacks_apply(pieces, notes.surface, &failure);
+    CHECK(failure.empty());
+    for (const auto &p : pieces) CHECK(p.shape == blockout::Shape::Mesh && p.mesh != nullptr);
   });
 
   test("blockout piece modifiers: a click on an Array copy whose top merged with an earlier piece's, and on a bevelled face, selects the stacked piece (the owners are named from the meshes the build used)", [] {

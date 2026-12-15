@@ -30,8 +30,8 @@ std::string blockout_piece_stack_refusal(const BlockoutPiece &bp);
  * reshape its hole: its repeats are left out (they place its copies). */
 void blockout_piece_stack(const GameObject &piece, std::vector<const Component *> &out);
 bool blockout_piece_stack_live(const GameObject &piece);
-/* The stack as a number (types and fields, in order) - with the piece's numbers, the key of its evaluated mesh; never its place.
- * 0: no live stack. */
+/* The stack as a number (types, fields and authored reference dependencies, in order). With the piece's numbers, it
+ * keys the evaluated mesh. 0: no live stack. */
 uint64_t blockout_piece_stack_hash(const GameObject &piece);
 /* The stack run over the piece's shape (a closed mesh in the piece's space), top to bottom. */
 void blockout_piece_stack_run(const std::vector<const Component *> &stack, Mesh &m);
