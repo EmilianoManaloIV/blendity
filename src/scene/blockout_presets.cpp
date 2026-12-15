@@ -543,6 +543,8 @@ bool blockout_preset_pieces(const BlockoutPiece &bp, uint64_t owner, const Mat4 
 }
 
 int blockout_preset_face_class(const blockout::Piece &piece, uint32_t side) {
+  if (piece.stacked_material && side >= blockout::kSidePresetMaterial &&
+      side < blockout::kSidePresetMaterial + kBlockoutClasses) return (int)(side - blockout::kSidePresetMaterial);
   const int kind = (int)((piece.id >> 48) & 0x3F);
   const uint32_t tops = (uint32_t)((piece.id >> 44) & 0xF);
   return kind == kPresetRoof && side < tops ? kClassRoof : kClassSolid;

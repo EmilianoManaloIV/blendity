@@ -1068,17 +1068,26 @@ bool collect_window(const BlockoutPiece &bp, uint64_t id, const Mat4 &m, std::ve
 void collect_preset(const GameObject &g, const BlockoutPiece &bp, const Mat4 &m, std::vector<blockout::Piece> &pieces, BlockoutSnapshotNotes *notes, float grid_cell) {
   std::vector<blockout::Piece> made;
   std::vector<std::string> said;
-  const bool built = blockout_preset_pieces(bp, g.id, m, made, grid_cell, &said);
+  const bool stacked = notes && blockout_piece_stack_live(g);
+  const Mat4 frame = stacked ? Mat4::identity() : m;
+  const bool built = blockout_preset_pieces(bp, g.id, frame, made, grid_cell, &said);
   if (!built) {
     if (notes) notes->refused.push_back({g.id, said.empty() ? "its numbers make nothing" : said[0]});
     return;
   }
   if (notes)
     for (const std::string &line : said) notes->swing_cuts.push_back(std::string(kBlockoutPresetNames[std::min(kBlockoutPresets - 1, std::max(0, bp.preset))]) + " '" + g.name + "': " + line);
+  const size_t first_stack = notes ? notes->surface.stacks.size() : 0;
   for (blockout::Piece &p : made) {
-    if (notes) notes->surface.pieces.push_back(surface_of(bp, p.id));
+    if (notes) {
+      notes->surface.pieces.push_back(surface_of(bp, p.id));
+      const Mat4 operand_to_piece = p.to_blockout;
+      if (stacked) p.to_blockout = m * operand_to_piece;
+      blockout_piece_stack_note(g, p, pieces.size(), notes->surface, stacked ? &operand_to_piece : nullptr);
+    }
     pieces.push_back(std::move(p));
   }
+  if (notes) blockout_preset_stack_keys(notes->surface, first_stack);
 }
 
 /* A styled door or window whose size is past what the pieces are held to (kBlockoutMaxSize: the numbers are finite, so the plain hole the kernel gets for a style it cannot

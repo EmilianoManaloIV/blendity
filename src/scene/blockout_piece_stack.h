@@ -18,6 +18,7 @@ struct BlockoutSurface;
 struct Mesh;
 namespace blockout {
 struct Piece;
+struct Skipped;
 }
 
 /* Why a piece does not take this kind of modifier ("" when it does): it reads another object, or only changes shading. */
@@ -37,11 +38,15 @@ void blockout_piece_stack_run(const std::vector<const Component *> &stack, Mesh 
 
 /* The snapshot's part (main thread): when `piece`'s object carries a live stack, its note - `index` its place in the snapshot's piece
  * list, the key of the evaluated mesh (the kernel piece's numbers and the stack), clones of the modifiers - goes into `surface`. */
-void blockout_piece_stack_note(const GameObject &piece, const blockout::Piece &numbers, size_t index, BlockoutSurface &surface);
+void blockout_piece_stack_note(const GameObject &piece, const blockout::Piece &numbers, size_t index, BlockoutSurface &surface,
+                              const Mat4 *operand_to_piece = nullptr);
+/* Make each evaluated operand depend on every input of a preset's shared Offset Array. */
+void blockout_preset_stack_keys(BlockoutSurface &surface, size_t first);
 /* The build's part (its worker): each noted piece becomes a mesh piece - its shape from its numbers, then its stack - taken from a
  * cache by key when it was evaluated before (a moved piece keeps its key). A piece whose shape or stack gives no mesh is left as its
  * numbers. Returns how many stacks were evaluated (not taken from the cache). */
-size_t blockout_piece_stacks_apply(std::vector<blockout::Piece> &pieces, const BlockoutSurface &surface);
+size_t blockout_piece_stacks_apply(std::vector<blockout::Piece> &pieces, const BlockoutSurface &surface,
+                                  std::string *structured_failure = nullptr, std::vector<blockout::Skipped> *failures = nullptr);
 /* The picking's part (main thread): the noted pieces made mesh pieces from the cache only, never evaluating - so the faces' owners are
  * named from the meshes the build used. Whether the piece at `index` of a snapshot, `piece` as the build used it, is its stack's mesh (its faces shade
  * smooth by angle; not when the stack was refused). */

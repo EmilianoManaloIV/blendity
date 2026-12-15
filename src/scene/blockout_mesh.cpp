@@ -219,7 +219,7 @@ const char *mesh_solid(const Piece &p, const double m[12], Solid &s) {
       if (mirrored) std::swap(t[1], t[2]);
       s.face_verts.insert(s.face_verts.end(), {t[0], t[1], t[2]});
       s.face_offsets.push_back((uint32_t)s.face_verts.size());
-      s.face_side.push_back((uint32_t)f);
+      s.face_side.push_back(p.stacked_material ? kSidePresetMaterial + (uint32_t)std::max(0, mesh.material_of(f)) : (uint32_t)f);
     }
   }
   if (s.face_count() == 0) return "its mesh has no faces";

@@ -5,6 +5,7 @@
 
 #include "../src/scene/blockout_object.h"
 #include "../src/scene/blockout_piece_stack.h"
+#include "../src/scene/raycast.h"
 
 #include <cstring>
 #include <functional>
@@ -198,7 +199,7 @@ void tests_round514() {
 
   /* (Round 546 changed this on purpose, ADR 0150: a door or window takes a stack now - its Array and Mirror repeat it, the rest reshape its
    * hole - so the door and window rows went from both tests below; tests/test_blockout_opening_modifiers.cpp checks what it does.) */
-  test("blockout piece modifiers: a room and an Intersect piece take no stack and say why; a Bevel put on one by the console stays on it, inert", [] {
+  test("blockout piece modifiers: room and Intersect stacks preserve shell, air and trim roles", [] {
     Editor ed;
     ed.init_headless(1500, 1400);
     GameObject *box = r514_box(ed);
@@ -206,22 +207,41 @@ void tests_round514() {
     if (!box) return;
     BlockoutPiece *bp = box->get<BlockoutPiece>();
     CHECK(blockout_piece_stack_refusal(*bp).empty());
-    struct Kind {
-      const char *what;
-      std::function<void(BlockoutPiece &)> set;
-    };
-    const std::vector<Kind> kinds = {{"room", [](BlockoutPiece &p) { p.room = true; }}, {"intersect", [](BlockoutPiece &p) { p.operation = 2; }}};
     ed.command("select " + box->name);
     ed.command("component BevelModifier");
     CHECK(r514_count(*box, "BevelModifier") == 1);
-    for (const Kind &k : kinds) {
+    for (bool room_piece : {true, false}) {
       const BlockoutPiece keep = *bp;
-      k.set(*bp);
-      const std::string why = blockout_piece_stack_refusal(*bp);
-      std::printf("    %s: %s\n", k.what, why.c_str());
-      CHECK(!why.empty());
-      CHECK(!blockout_piece_stack_live(*box));  // (the Bevel is there, inert)
-      CHECK(blockout_piece_stack_hash(*box) == 0);
+      bp->room = room_piece;
+      bp->operation = room_piece ? (int)blockout::Op::Add : (int)blockout::Op::Intersect;
+      CHECK(blockout_piece_stack_refusal(*bp).empty());
+      CHECK(blockout_piece_stack_live(*box));
+      CHECK(blockout_piece_stack_hash(*box) != 0);
+      std::vector<blockout::Piece> pieces{bp->to_piece(box->id, Mat4::identity())};
+      BlockoutSurface surface;
+      blockout_piece_stack_note(*box, pieces[0], 0, surface);
+      blockout_piece_stacks_apply(pieces, surface);
+      CHECK(blockout_piece_stacked(surface, 0, pieces[0]));
+      if (bp->room) {
+        const auto &room = pieces[0].room_stack;
+        CHECK(room && room->parts.size() == 2);
+        if (room && room->parts.size() == 2) CHECK(!room->parts[0].air && room->parts[1].air);
+      } else {
+        CHECK(pieces[0].stacked_intersect && pieces[0].op == blockout::Op::Intersect);
+        blockout::Piece stock;
+        stock.id = box->id + 100;
+        stock.size = Vec3(4.0f);
+        pieces.insert(pieces.begin(), stock);
+      }
+      blockout::Settings settings;
+      settings.path = blockout::Path::Field;
+      Mesh built;
+      blockout::Faces faces;
+      blockout::Report report;
+      CHECK(blockout::build(pieces, settings, built, &faces, &report));
+      CHECK(report.skipped.empty());
+      CHECK(built.face_count() != 0);
+      CHECK(std::find(faces.piece.begin(), faces.piece.end(), box->id) != faces.piece.end());
       *bp = keep;
     }
     CHECK(blockout_piece_stack_live(*box));
@@ -1028,7 +1048,7 @@ void tests_round514_engineer_b() {
     }
   });
 
-  test("blockout piece modifiers: a stack put by the console on a room or an Intersect piece does nothing, the mesh is the numbers' build, and `blockout info` names the piece and says why", [] {
+  test("blockout piece modifiers: room and Intersect stacks are reported as active", [] {
     Editor ed;
     ed.init_headless(900, 600);
     GameObject *box = r514_box(ed);
@@ -1039,23 +1059,16 @@ void tests_round514_engineer_b() {
     ed.select_for_test(box->id, false);
     ed.command("component BevelModifier");
     ed.command("component ArrayModifier");
-    struct Kind {
-      const char *what, *why;
-      std::function<void(BlockoutPiece &)> set;
-    };
-    const std::vector<Kind> kinds = {{"room", "a room's walls", [](BlockoutPiece &p) { p.room = true; }},
-                                     {"intersect", "Intersect piece", [](BlockoutPiece &p) { p.operation = 2; }}};  // (round 546: doors and windows take a stack)
-    for (const Kind &k : kinds) {
+    for (bool room_piece : {true, false}) {
       const BlockoutPiece keep = *bp;
-      k.set(*bp);
+      bp->room = room_piece;
+      bp->operation = room_piece ? (int)blockout::Op::Add : (int)blockout::Op::Intersect;
       ed.command("blockout wait");
-      CHECK(r514_numbers_build(*bo));  // (inert: built from its numbers, bit for bit)
       const size_t mark = r514e_mark();
       ed.command("blockout info");
       const std::string log = r514e_log_since(mark);
-      std::printf("    %s -> %s", k.what, log.find("do nothing") != std::string::npos ? log.substr(log.find("'")).c_str() : "(no line)\n");
-      CHECK(log.find("'" + box->name + "': its modifiers do nothing") != std::string::npos && log.find(k.why) != std::string::npos);
-      CHECK(log.find("is built as a mesh") == std::string::npos);
+      CHECK(log.find("'" + box->name + "': its modifiers do nothing") == std::string::npos);
+      CHECK(log.find("is built as a mesh") != std::string::npos);
       *bp = keep;
     }
     ed.command("blockout wait");
@@ -1836,7 +1849,7 @@ void tests_round514_engineer() {
   tests_round514_engineer_b();
   tests_round514_engineer_c();
 
-  test("blockout piece modifiers: a stack that leaves no solid (Decimate to two flat faces) leaves the piece as its numbers and the status says why; on the grid a Wireframe thinner than the cell is warned of", [] {
+  test("blockout piece modifiers: Decimate without a solid retains previous geometry and reports the failure; thin Wireframe is warned on the grid", [] {
     blockout_piece_stack_cache_clear();
     Editor ed;
     ed.init_headless(900, 600);
@@ -1854,7 +1867,7 @@ void tests_round514_engineer() {
     std::vector<std::pair<std::string, bool>> lines;
     if (bo) blockout_piece_stack_status(*bo, lines);
     bool said = false;
-    for (const auto &l : lines) said = said || (l.second && l.first.find(box->name) != std::string::npos && l.first.find("built from its numbers") != std::string::npos);
+    for (const auto &l : lines) said = said || (l.second && l.first.find(box->name) != std::string::npos && l.first.find("the last mesh stays") != std::string::npos);
     for (const auto &l : lines) std::printf("    status: %s\n", l.first.c_str());
     if (decimates) CHECK(said);
     box->get<DecimateModifier>()->enabled = false;
@@ -1899,7 +1912,7 @@ void tests_round514_engineer() {
         if (l.first.find(what) != std::string::npos) return true;
       return false;
     };
-    CHECK(said("built from its numbers"));
+    CHECK(said("the last mesh stays"));
     const uint64_t e0 = blockout_piece_stack_evaluations();
     for (int k = 1; k <= 4; k++) {  // (moves of the refused piece: the refusal is kept, nothing runs again)
       box->set_local_position(Vec3(0.3f * (float)k, 0.0f, 0.0f));
@@ -1908,11 +1921,11 @@ void tests_round514_engineer() {
     CHECK(blockout_piece_stack_evaluations() == e0);
     ed.command("undo");
     ed.command("blockout wait");
-    CHECK(!said("built from its numbers"));  // (the Bevel alone again: no stale refusal)
+    CHECK(!said("the last mesh stays"));  // (the Bevel alone again: no stale refusal)
     CHECK(said("built as a mesh"));
   });
 
-  test("blockout piece modifiers: Copy to Selected copies a piece's Bevel to the other selected pieces by real clicks, and names a room it cannot take", [] {
+  test("blockout piece modifiers: Copy to Selected copies a Bevel to a room and another piece", [] {
     blockout_piece_stack_cache_clear();
     Editor ed;
     ed.init_headless(1500, 1400);
@@ -1948,9 +1961,9 @@ void tests_round514_engineer() {
     r514_settle(ed, 2);
     const size_t mark = r514e_mark();
     CHECK(r514_click_key(ed, "menu:Copy to Selected"));
-    CHECK(r514e_log_since(mark).find("not to '" + room->name + "'") != std::string::npos);  // (the room is named)
+    CHECK(r514e_log_since(mark).find("not to '" + room->name + "'") == std::string::npos);
     CHECK(r514_count(*a, "BevelModifier") == 1);     // (a piece takes it)
-    CHECK(r514_count(*room, "BevelModifier") == 0);  // (a room does not: named in the log)
+    CHECK(r514_count(*room, "BevelModifier") == 1);
   });
 
   test("blockout piece modifiers: touching Array copies and a Mirror of a centred piece build on the exact path as one closed solid, not on the grid", [] {
@@ -2030,7 +2043,7 @@ void tests_round514_engineer() {
     CHECK(r514e_click_world(ed, {-1.9f, 0.4f, 0.0f}) == left);  // (on the chamfer between Left's top and its -x side)
   });
 
-  test("blockout piece modifiers: a convex shape's corners are part of its stack's key, its hull is the closed shape a modifier meets, and a preset piece takes no stack (it says why)", [] {
+  test("blockout piece modifiers: a convex shape's corners are part of its stack key and preset contributions receive stacks", [] {
     blockout_piece_stack_cache_clear();
     Editor ed;
     ed.init_headless(900, 600);
@@ -2058,12 +2071,23 @@ void tests_round514_engineer() {
     std::vector<blockout::Piece> pieces{cube};
     CHECK(blockout_piece_stacks_apply(pieces, a) == 1);
     CHECK(pieces[0].shape == blockout::Shape::Mesh && pieces[0].mesh && pieces[0].mesh->face_count() > 6);  // (bevelled: more faces than the cube)
-    /* A preset piece: the stack is refused by name, as a room's is. */
     BlockoutPiece *bp = box->get<BlockoutPiece>();
     bp->preset = 1;
     CHECK(bp->is_preset());
-    CHECK(!blockout_piece_stack_refusal(*bp).empty());
-    CHECK(!blockout_piece_stack_live(*box));
+    CHECK(blockout_piece_stack_refusal(*bp).empty());
+    CHECK(blockout_piece_stack_live(*box));
+    GameObject *owner = blockout_of_piece(*box);
+    CHECK(owner != nullptr);
+    if (!owner) return;
+    for (int preset = kPresetColumn; preset < kBlockoutPresets; ++preset) {
+      blockout_preset_defaults(*bp, preset);
+      BlockoutSnapshotNotes notes;
+      blockout::Settings settings;
+      blockout_snapshot(*owner, pieces, settings, &notes);
+      CHECK(!pieces.empty());
+      CHECK(pieces.size() == notes.surface.stacks.size());
+      for (const auto &piece : pieces) CHECK(blockout_piece_owner(piece.id) == box->id);
+    }
   });
 
   test("blockout piece modifiers: a mesh piece whose stack is refused (a Screw part way round leaves it open) stays flat - only a stack's mesh that landed shades smooth", [] {
@@ -2093,6 +2117,230 @@ void tests_round514_engineer() {
     std::printf("    refused %d; %zu of %zu faces smooth\n", (int)refused, smooth, m ? m->face_count() : 0);
     CHECK(refused);
     CHECK(m && m->face_count() > 0 && smooth == 0);  // (the source's cube, flat)
+  });
+
+  test("blockout piece modifiers: stacked mesh cleanup carries UVs and corner colours with triangulated corners", [] {
+    blockout_piece_stack_cache_clear();
+    auto mesh = primitives::cube(2.0f);
+    mesh->uvs.resize(mesh->corner_verts.size(), Vec2(0.25f, 0.75f));
+    mesh->color_attributes.push_back(mesh->make_color("Paint", ColorAttribute::Domain::Corner, Vec4(0.2f, 0.4f, 0.6f, 0.8f)));
+    mesh->active_color = mesh->render_color = 0;
+    blockout::Piece piece;
+    piece.shape = blockout::Shape::Mesh;
+    piece.mesh = mesh;
+    piece.mesh_key = 17;
+    BlockoutSurface surface;
+    BlockoutSurface::Stack stack;
+    stack.key = 137;
+    stack.modifiers.push_back(std::make_shared<TriangulateModifier>());
+    surface.stacks.push_back(std::move(stack));
+    std::vector<blockout::Piece> pieces{piece};
+    CHECK(blockout_piece_stacks_apply(pieces, surface) == 1);
+    CHECK(blockout_piece_stacked(surface, 0, pieces[0]));
+    const Mesh &result = *pieces[0].mesh;
+    CHECK(result.face_count() > mesh->face_count());
+    CHECK(result.has_uvs());
+    const ColorAttribute *paint = result.render_colors();
+    CHECK(paint && paint->domain == ColorAttribute::Domain::Corner && paint->corners == result.corner_verts);
+    if (paint) for (const auto &c : paint->rgba) CHECK(std::fabs(c.w - 0.8f) < 1e-6f);
+  });
+
+  test("blockout piece modifiers: relative Array repeats every railing operand at the current full preset extent", [] {
+    blockout_piece_stack_cache_clear();
+    Editor ed;
+    ed.init_headless(900, 600);
+    GameObject *rail = r514_box(ed);
+    CHECK(rail != nullptr);
+    if (!rail) return;
+    GameObject *owner = blockout_of_piece(*rail);
+    CHECK(owner != nullptr);
+    if (!owner) return;
+    blockout_preset_defaults(*rail->get<BlockoutPiece>(), kPresetRailing);
+    auto *first = rail->add<ArrayModifier>();
+    first->count = 2;
+    first->relative_offset = Vec3(0);
+    first->constant_offset = Vec3(10, 0, 0);
+    auto *relative = rail->add<ArrayModifier>();
+    relative->count = 2;
+    relative->relative_offset = Vec3(1, 0, 0);
+    relative->constant_offset = Vec3(1, 0, 0);
+    std::vector<blockout::Piece> pieces;
+    blockout::Settings settings;
+    BlockoutSnapshotNotes notes;
+    blockout_snapshot(*owner, pieces, settings, &notes);
+    CHECK(pieces.size() > 2 && notes.surface.stacks.size() == pieces.size());
+    if (pieces.size() <= 2 || notes.surface.stacks.size() != pieces.size()) return;
+    std::vector<AABB> operands(pieces.size());
+    AABB original;
+    for (size_t i = 0; i < pieces.size(); ++i) {
+      Mesh mesh;
+      CHECK(blockout::piece_shape_mesh(pieces[i], mesh));
+      for (const Vec3 &v : mesh.positions) {
+        const Vec3 positioned = notes.surface.stacks[i].operand_to_piece.point(v);
+        operands[i].add(positioned);
+        original.add(positioned);
+      }
+    }
+    // The first Array expands the full bounds by 10 before the second measures them.
+    const float expected_extension = 10.0f + ((original.max.x - original.min.x) + 10.0f + 1.0f);
+    std::string failure;
+    CHECK(blockout_piece_stacks_apply(pieces, notes.surface, &failure) == pieces.size());
+    CHECK(failure.empty());
+    for (size_t i = 0; i < pieces.size(); ++i) {
+      CHECK(blockout_piece_stacked(notes.surface, i, pieces[i]));
+      if (!pieces[i].mesh) continue;
+      AABB repeated;
+      for (const Vec3 &v : pieces[i].mesh->positions) repeated.add(notes.surface.stacks[i].operand_to_piece.point(v));
+      CHECK(std::fabs(repeated.min.x - operands[i].min.x) < 1e-4f);
+      CHECK(std::fabs(repeated.max.x - operands[i].max.x - expected_extension) < 1e-4f);
+      CHECK(blockout_piece_owner(pieces[i].id) == rail->id);
+    }
+    const uint64_t first_key = notes.surface.stacks.front().key;
+    rail->set_local_scale(Vec3(0.00001f));
+    blockout_snapshot(*owner, pieces, settings, &notes);
+    CHECK(!notes.surface.stacks.empty() && notes.surface.stacks.front().key == first_key);
+    CHECK(blockout_piece_stacks_apply(pieces, notes.surface, &failure) == 0);
+    CHECK(failure.empty());
+    relative->merge = true;
+    blockout_snapshot(*owner, pieces, settings, &notes);
+    blockout_piece_stacks_apply(pieces, notes.surface, &failure);
+    CHECK(failure.find("cannot merge vertices across Blockout operands") != std::string::npos);
+    for (size_t i = 0; i < pieces.size(); ++i) CHECK(!blockout_piece_stacked(notes.surface, i, pieces[i]));
+  });
+
+  test("blockout piece modifiers: repeated room shell and air keep the second cavity centred and enclosed", [] {
+    blockout_piece_stack_cache_clear();
+    blockout::Piece piece;
+    piece.id = 11;
+    piece.room = true;
+    piece.size = Vec3(4);
+    BlockoutSurface surface;
+    BlockoutSurface::Stack stack;
+    stack.key = 142;
+    auto array = std::make_shared<ArrayModifier>();
+    array->count = 2;
+    array->relative_offset = Vec3(2, 0, 0);
+    stack.modifiers.push_back(array);
+    surface.stacks.push_back(std::move(stack));
+    std::vector<blockout::Piece> pieces{piece};
+    std::string failure;
+    CHECK(blockout_piece_stacks_apply(pieces, surface, &failure) == 1);
+    CHECK(failure.empty());
+    const auto &room = pieces[0].room_stack;
+    CHECK(room && room->parts.size() == 2);
+    if (!room || room->parts.size() != 2) return;
+    constexpr float step = 8.8f;
+    CHECK(std::fabs(room->parts[0].mesh->bounds().max.x - (step + 2.2f)) < 1e-5f);
+    CHECK(std::fabs(room->parts[1].mesh->bounds().max.x - (step + 2.0f)) < 1e-5f);
+    blockout::Settings settings;
+    settings.cell = 0.05f;
+    settings.path = blockout::Path::Field;
+    auto built = std::make_shared<Mesh>();
+    CHECK(blockout::build(pieces, settings, *built));
+    Scene scene;
+    auto *g = scene.create("Repeated room");
+    g->add<MeshFilter>()->mesh = built;
+    g->add<MeshRenderer>();
+    for (float centre : {0.0f, step})
+      for (float direction : {-1.0f, 1.0f}) {
+        SceneHit hit;
+        CHECK(scene_raycast(scene, Vec3(centre, 0.1f, 0.1f), Vec3(direction, 0, 0), 2.5f, hit));
+        CHECK(std::fabs(hit.distance - 2.0f) < 0.08f);
+      }
+  });
+
+  test("blockout piece modifiers: a refused compound Array is reported once under its logical owner", [] {
+    blockout_piece_stack_cache_clear();
+    Editor ed;
+    ed.init_headless(900, 600);
+    r514e_empty(ed);
+    auto *owner = r514e_hand(ed);
+    auto *rail = r514e_piece(ed, *owner, "Grouped railing", 0, 0, Vec3(0));
+    blockout_preset_defaults(*rail->get<BlockoutPiece>(), kPresetRailing);
+    auto *array = rail->add<ArrayModifier>();
+    array->count = 2;
+    array->merge = true;
+    array->relative_offset = Vec3(2, 0, 0);
+    auto *blockout = owner->get<Blockout>();
+    CHECK(blockout->state.faces_mesh == nullptr);
+    r514e_land(ed, *owner);
+    const auto check_status = [&](const char *result) {
+      const auto &failures = blockout->state.status.stack_failures;
+      CHECK(failures.size() == 1);
+      if (failures.size() == 1) CHECK(failures.front().id == rail->id);
+      std::vector<std::pair<std::string, bool>> lines;
+      blockout_piece_stack_status(*owner, lines);
+      CHECK(std::any_of(lines.begin(), lines.end(), [&](const auto &line) {
+        return line.second && line.first.find("'Grouped railing'") != std::string::npos &&
+               line.first.find("cannot merge vertices across Blockout operands") != std::string::npos &&
+               line.first.find(result) != std::string::npos;
+      }));
+    };
+    check_status("built from its numbers");
+    array->merge = false;
+    r514e_land(ed, *owner);
+    CHECK(blockout->state.status.stack_failures.empty());
+    const MeshPtr previous = owner->get<MeshFilter>()->mesh;
+    CHECK(previous && previous->face_count() > 0);
+    array->merge = true;
+    r514e_land(ed, *owner);
+    CHECK(owner->get<MeshFilter>()->mesh == previous);
+    check_status("the last mesh stays");
+  });
+
+  test("blockout piece modifiers: a first build cannot land a partial preset when the kernel skips a modified operand", [] {
+    blockout_piece_stack_cache_clear();
+    Editor ed;
+    ed.init_headless(900, 600);
+    r514e_empty(ed);
+    auto *owner = r514e_hand(ed);
+    auto *rail = r514e_piece(ed, *owner, "Far railing", 0, 0, Vec3(10000000, 0, 0));
+    blockout_preset_defaults(*rail->get<BlockoutPiece>(), kPresetRailing);
+    rail->add<TriangulateModifier>();
+    const auto *blockout = owner->get<Blockout>();
+    CHECK(blockout->state.faces_mesh == nullptr);
+    r514e_land(ed, *owner);
+    CHECK(blockout->state.faces_mesh == nullptr);
+    CHECK(owner->get<MeshFilter>()->mesh->face_count() == 0);
+    CHECK(blockout->state.status.refusal.find("modified piece") != std::string::npos);
+    const auto &failures = blockout->state.status.stack_failures;
+    CHECK(failures.size() == 1 && failures[0].id == rail->id);
+    std::vector<std::pair<std::string, bool>> lines;
+    blockout_piece_stack_status(*owner, lines);
+    CHECK(std::any_of(lines.begin(), lines.end(), [](const auto &line) {
+      return line.second && line.first.find("'Far railing'") != std::string::npos &&
+             line.first.find("the build was refused") != std::string::npos;
+    }));
+  });
+
+  test("blockout piece modifiers: a failed primitive stack retains the previously landed bevel", [] {
+    blockout_piece_stack_cache_clear();
+    Editor ed;
+    ed.init_headless(900, 600);
+    GameObject *piece = r514_box(ed);
+    CHECK(piece != nullptr);
+    if (!piece) return;
+    GameObject *owner = blockout_of_piece(*piece);
+    CHECK(owner != nullptr);
+    if (!owner) return;
+    ed.select_for_test(piece->id, false);
+    ed.command("component BevelModifier");
+    ed.command("blockout wait");
+    auto *filter = owner->get<MeshFilter>();
+    CHECK(filter && filter->mesh && filter->mesh->face_count() > 6);
+    if (!filter || !filter->mesh) return;
+    const MeshPtr before = filter->mesh;
+    ed.command("component ScrewModifier");
+    auto *screw = piece->get<ScrewModifier>();
+    CHECK(screw != nullptr);
+    if (!screw) return;
+    screw->angle = 90.0f;
+    screw->steps = 4;
+    screw->merge = false;
+    ed.command("blockout wait");
+    CHECK(filter->mesh == before);
+    const auto &reason = owner->get<Blockout>()->state.status.refusal;
+    CHECK(reason.find("Screw") != std::string::npos);
   });
 
   test("blockout piece modifiers: a bevelled cylinder column shades smooth by angle - every face of its stacked mesh is marked smooth, a plain box's are not", [] {
