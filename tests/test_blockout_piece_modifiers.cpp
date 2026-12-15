@@ -2550,10 +2550,344 @@ void tests_round514_engineer() {
   });
 }
 
+struct R820FieldScene {
+  Scene scene;
+  MeshPtr source = primitives::cube(2.0f);
+  GameObject *owner = scene.create("Blockout");
+  GameObject *painted = scene.create("Painted piece", owner);
+  GameObject *plain = scene.create("Plain piece", owner);
+  BlockoutPiece *painted_piece = painted->add<BlockoutPiece>();
+
+  R820FieldScene() {
+    blockout_piece_stack_cache_clear();
+    GameObject *source_object = scene.create("Painted source");
+    source_object->add<MeshFilter>()->mesh = source;
+    auto *blockout = owner->add<Blockout>();
+    blockout->method = (int)blockout::Path::Field;
+    blockout->cell = 0.25f;
+    blockout->texture_scale = 2.0f;
+    blockout->material[kClassSolid] = "Fallback.mat";
+    painted_piece->shape = (int)blockout::Shape::Mesh;
+    painted_piece->mesh_object = source_object->name;
+    painted_piece->material[kClassSolid] = "Override.mat";
+    painted_piece->texture_offset_u = 2.0f;
+    painted_piece->texture_offset_v = 3.0f;
+    painted->add<TriangulateModifier>();
+    plain->set_local_position(Vec3(4, 0, 0));
+    auto *plain_piece = plain->add<BlockoutPiece>();
+    plain_piece->texture_offset_u = 0.25f;
+    plain_piece->texture_offset_v = -0.5f;
+    plain_piece->texture_rotation = 90.0f;
+
+    source->color_attributes.push_back(source->make_color("Paint", ColorAttribute::Domain::Corner, Vec4()));
+    source->active_color = source->render_color = 0;
+    for (size_t f = 0; f < source->face_count(); ++f) {
+      const int side = side_of(*source, f);
+      for (uint32_t c = source->face_offsets[f]; c < source->face_offsets[f + 1]; ++c) {
+        const Vec3 p = source->positions[source->corner_verts[c]];
+        source->uvs[c] = uv_of(side, p);
+        source->color_attributes[0].rgba[c] = color_of(side, p);
+      }
+    }
+    source->touch();
+  }
+
+  static int side_of(const Mesh &mesh, size_t f) {
+    const Vec3 normal = mesh.face_normal(f);
+    for (int axis = 0; axis < 3; ++axis)
+      if (std::fabs(normal[axis]) > 0.99f) return 2 * axis + (normal[axis] > 0.0f);
+    return -1;
+  }
+
+  static Vec2 uv_of(int side, Vec3 p) {
+    return Vec2(17.0f + 4.0f * side + p.x + 2.0f * p.y, 31.0f + 2.0f * side + p.z - p.y);
+  }
+
+  static Vec4 color_of(int side, Vec3 p) {
+    return Vec4((side + 1) * 0.125f, (p.x + p.z + 2.0f) * 0.125f, (p.y + 1.0f) * 0.25f, 0.75f);
+  }
+
+  struct Result {
+    Mesh mesh, projected;
+    blockout::Faces faces;
+    blockout::Report report;
+    BlockoutSnapshotNotes notes;
+    std::vector<std::string> slots;
+  };
+
+  bool build(Result &out, blockout::Cache *cache = nullptr) const {
+    std::vector<blockout::Piece> pieces;
+    blockout::Settings settings;
+    blockout_snapshot(*owner, pieces, settings, &out.notes);
+    std::string refusal;
+    blockout_piece_stacks_apply(pieces, out.notes.surface, &refusal);
+    CHECK(refusal.empty());
+    if (!refusal.empty()) return false;
+    for (const auto &stack : out.notes.surface.stacks) {
+      CHECK(stack.index < pieces.size());
+      if (stack.index >= pieces.size()) return false;
+      const auto &piece = pieces[stack.index];
+      CHECK(blockout_piece_stacked(out.notes.surface, stack.index, piece));
+      CHECK(piece.mesh && piece.mesh->face_count() == 12 && piece.mesh->has_uvs());
+      if (piece.mesh) CHECK((piece.mesh->render_colors() != nullptr) == (source->render_colors() != nullptr));
+    }
+    if (!blockout::build(pieces, settings, out.mesh, &out.faces, &out.report, cache)) return false;
+    CHECK(out.report.skipped.empty());
+    CHECK(out.mesh.face_count() > 0 && out.faces.piece.size() == out.mesh.face_count());
+    if (!out.mesh.face_count() || out.faces.piece.size() != out.mesh.face_count()) return false;
+
+    out.projected = out.mesh;
+    out.slots = blockout_finish_mesh(out.mesh, out.faces, pieces, out.notes.surface);
+    for (auto &piece : pieces) {
+      if (!piece.mesh) continue;
+      auto bare = std::make_shared<Mesh>(*piece.mesh);
+      bare->uvs.clear();
+      bare->color_attributes.clear();
+      bare->active_color = bare->render_color = -1;
+      piece.mesh = std::move(bare);
+    }
+    const auto projected_slots = blockout_finish_mesh(out.projected, out.faces, pieces, out.notes.surface);
+    CHECK(out.slots == projected_slots && out.mesh.face_material == out.projected.face_material);
+    CHECK(out.mesh.has_uvs() && out.projected.has_uvs());
+    return out.mesh.has_uvs() && out.projected.has_uvs();
+  }
+
+  unsigned check_materials(const Result &out) const {
+    unsigned owners = 0;
+    for (size_t f = 0; f < out.mesh.face_count(); ++f) {
+      const bool from_paint = out.faces.piece[f] == painted->id, from_plain = out.faces.piece[f] == plain->id;
+      const int slot = out.mesh.material_of(f);
+      CHECK((from_paint || from_plain) && slot >= 0 && (size_t)slot < out.slots.size());
+      if (slot < 0 || (size_t)slot >= out.slots.size()) continue;
+      CHECK(out.slots[(size_t)slot] == (from_paint ? "Override.mat" : "Fallback.mat"));
+      if (from_paint) owners |= 1u;
+      if (from_plain) owners |= 2u;
+    }
+    return owners;
+  }
+
+  void check_charts(const Result &out, int projected_side = -1, int white_side = -1) const {
+    const ColorAttribute *paint = out.mesh.render_colors();
+    if (source->render_colors()) {
+      CHECK(paint && paint->name == "Paint" && paint->domain == ColorAttribute::Domain::Corner &&
+            paint->corners == out.mesh.corner_verts);
+    }
+    else CHECK(paint == nullptr);
+    unsigned seen = 0;
+    bool checked_plain_projection = false;
+    for (size_t f = 0; f < out.mesh.face_count(); ++f) {
+      const bool authored = out.faces.piece[f] == painted->id;
+      const int side = side_of(out.mesh, f);
+      if (authored) {
+        CHECK(side >= 0);
+        if (side >= 0) seen |= 1u << side;
+      }
+      for (uint32_t c = out.mesh.face_offsets[f]; c < out.mesh.face_offsets[f + 1]; ++c) {
+        const Vec3 p = out.mesh.positions[out.mesh.corner_verts[c]];
+        const Vec2 expected_uv = authored && side >= 0 && side != projected_side ? uv_of(side, p) : out.projected.uvs[c];
+        CHECK_NEAR(out.mesh.uvs[c].x, expected_uv.x, 1e-5);
+        CHECK_NEAR(out.mesh.uvs[c].y, expected_uv.y, 1e-5);
+        if (!authored && side == 1) {
+          // On +X, 90 degrees rotates (-z, y) into (-y, -z) before the tile offsets.
+          CHECK_NEAR(out.mesh.uvs[c].x, -p.y / 2.0f + 0.25f, 1e-5);
+          CHECK_NEAR(out.mesh.uvs[c].y, -p.z / 2.0f - 0.5f, 1e-5);
+          checked_plain_projection = true;
+        }
+        if (paint) {
+          const Vec4 expected_color = authored && side != white_side ? color_of(side, p) : Vec4(1, 1, 1, 1);
+          for (int k = 0; k < 4; ++k) CHECK_NEAR(paint->rgba[c][k], expected_color[k], 1e-5);
+        }
+      }
+    }
+    CHECK(seen == 63 && checked_plain_projection);
+  }
+
+  static void check_projection(const Result &out) {
+    CHECK(out.mesh.render_colors() == nullptr);
+    for (size_t c = 0; c < out.mesh.uvs.size(); ++c) {
+      CHECK(out.mesh.uvs[c].x == out.projected.uvs[c].x);
+      CHECK(out.mesh.uvs[c].y == out.projected.uvs[c].y);
+    }
+  }
+};
+
+void tests_round820() {
+  test("blockout piece modifiers: Field surface retains each triangulated box side's affine UV and paint", [] {
+    R820FieldScene fixture;
+    blockout::Cache cache;
+    R820FieldScene::Result fresh, cached;
+    const bool first_built = fixture.build(fresh, &cache);
+    CHECK(first_built);
+    if (!first_built) return;
+    CHECK(fresh.notes.refused.empty() && fresh.notes.surface.stacks.size() == 1);
+    CHECK(fixture.check_materials(fresh) == 3);
+    CHECK(fresh.report.clusters.size() == 2);
+    fixture.check_charts(fresh);
+    const bool rebuilt = fixture.build(cached, &cache);
+    CHECK(rebuilt);
+    if (!rebuilt) return;
+    CHECK(cached.report.cached == 2);
+    CHECK(fixture.check_materials(cached) == 3);
+    fixture.check_charts(cached);
+  });
+
+  test("blockout piece modifiers: Field surface keeps the constant authored UV and paint beside a plain box", [] {
+    R820FieldScene fixture;
+    const Vec2 uv(17.0f, 31.0f);
+    const Vec4 rgba(0.2f, 0.4f, 0.6f, 0.8f);
+    std::fill(fixture.source->uvs.begin(), fixture.source->uvs.end(), uv);
+    auto &source_paint = fixture.source->color_attributes[0].rgba;
+    std::fill(source_paint.begin(), source_paint.end(), rgba);
+    fixture.source->touch();
+    R820FieldScene::Result out;
+    const bool built = fixture.build(out);
+    CHECK(built);
+    if (!built) return;
+    CHECK(fixture.check_materials(out) == 3);
+    const ColorAttribute *paint = out.mesh.render_colors();
+    CHECK(paint && paint->name == "Paint");
+    for (size_t f = 0; f < out.mesh.face_count(); ++f) {
+      if (out.faces.piece[f] != fixture.painted->id) continue;
+      for (uint32_t c = out.mesh.face_offsets[f]; c < out.mesh.face_offsets[f + 1]; ++c) {
+        CHECK(out.mesh.uvs[c].x == uv.x && out.mesh.uvs[c].y == uv.y);
+        if (paint)
+          for (int k = 0; k < 4; ++k) CHECK(paint->rgba[c][k] == rgba[k]);
+      }
+    }
+  });
+
+  test("blockout piece modifiers: Field surface falls back only for a channel whose triangles disagree", [] {
+    R820FieldScene fixture;
+    meshops::triangulate(*fixture.source);
+    Mesh &mesh = *fixture.source;
+    auto split_corner = [&](int side) -> uint32_t {
+      // A repeated vertex among triangles on one side sits on the original quad's diagonal.
+      std::set<uint32_t> seen;
+      for (size_t f = 0; f < mesh.face_count(); ++f) {
+        if (R820FieldScene::side_of(mesh, f) != side) continue;
+        for (uint32_t c = mesh.face_offsets[f]; c < mesh.face_offsets[f + 1]; ++c)
+          if (!seen.insert(mesh.corner_verts[c]).second) return c;
+      }
+      return UINT32_MAX;
+    };
+    const uint32_t uv_corner = split_corner(0), color_corner = split_corner(1);
+    CHECK(uv_corner != UINT32_MAX && color_corner != UINT32_MAX);
+    if (uv_corner == UINT32_MAX || color_corner == UINT32_MAX) return;
+    mesh.uvs[uv_corner].x += 10.0f;
+    mesh.color_attributes[0].rgba[color_corner].x += 0.125f;
+    mesh.touch();
+    R820FieldScene::Result out;
+    const bool built = fixture.build(out);
+    CHECK(built);
+    if (!built) return;
+    CHECK(fixture.check_materials(out) == 3);
+    fixture.check_charts(out, 0, 1);
+  });
+
+  test("blockout piece modifiers: Field surface keeps valid UVs when the render paint has stale corners", [] {
+    R820FieldScene fixture;
+    auto &paint = fixture.source->color_attributes[0];
+    paint.corners[0] = (paint.corners[0] + 1) % 8;
+    CHECK(fixture.source->render_colors() == nullptr);
+    fixture.source->touch();
+    R820FieldScene::Result out;
+    const bool built = fixture.build(out);
+    CHECK(built);
+    if (!built) return;
+    CHECK(fixture.check_materials(out) == 3);
+    fixture.check_charts(out);
+  });
+
+  test("blockout piece modifiers: Field surface projects a continuous but non-affine UV chart", [] {
+    R820FieldScene fixture;
+    Mesh &mesh = *fixture.source;
+    size_t face = 0;
+    while (face < mesh.face_count() && R820FieldScene::side_of(mesh, face) != 0) ++face;
+    CHECK(face < mesh.face_count() && mesh.face_size(face) == 4);
+    if (face >= mesh.face_count() || mesh.face_size(face) != 4) return;
+    // The modifier copies both occurrences of a shared corner from this quad.
+    mesh.uvs[mesh.face_offsets[face]].x += 1.0f;
+    mesh.touch();
+    R820FieldScene::Result out;
+    const bool built = fixture.build(out);
+    CHECK(built);
+    if (!built) return;
+    CHECK(fixture.check_materials(out) == 3);
+    fixture.check_charts(out, 0);
+  });
+
+  test("blockout piece modifiers: Field surface keeps both UV charts when the boxes use different render paint names", [] {
+    R820FieldScene fixture;
+    auto second = primitives::cube(2.0f);
+    const Vec2 second_uv(83.0f, 13.0f);
+    std::fill(second->uvs.begin(), second->uvs.end(), second_uv);
+    second->color_attributes.push_back(second->make_color("Other paint", ColorAttribute::Domain::Corner, Vec4(0, 0, 0, 1)));
+    second->active_color = second->render_color = 0;
+    fixture.scene.create("Second mesh source")->add<MeshFilter>()->mesh = second;
+    auto *plain_piece = fixture.plain->get<BlockoutPiece>();
+    plain_piece->shape = (int)blockout::Shape::Mesh;
+    plain_piece->mesh_object = "Second mesh source";
+    // Only the first box has a Triangulate modifier. The second contributes six quads.
+    CHECK(second->face_count() == 6 && second->corner_count() == 24);
+    R820FieldScene::Result out;
+    const bool built = fixture.build(out);
+    CHECK(built);
+    if (!built) return;
+    CHECK(out.notes.refused.empty() && out.notes.surface.stacks.size() == 1 && out.report.clusters.size() == 2);
+    CHECK(fixture.check_materials(out) == 3);
+    CHECK(out.mesh.render_colors() == nullptr);
+    for (size_t f = 0; f < out.mesh.face_count(); ++f) {
+      const bool first = out.faces.piece[f] == fixture.painted->id;
+      const int side = R820FieldScene::side_of(out.mesh, f);
+      CHECK(side >= 0);
+      for (uint32_t c = out.mesh.face_offsets[f]; c < out.mesh.face_offsets[f + 1]; ++c) {
+        const Vec3 p = out.mesh.positions[out.mesh.corner_verts[c]];
+        const Vec2 uv = first ? R820FieldScene::uv_of(side, p) : second_uv;
+        CHECK_NEAR(out.mesh.uvs[c].x, uv.x, 1e-5);
+        CHECK_NEAR(out.mesh.uvs[c].y, uv.y, 1e-5);
+      }
+    }
+  });
+
+
+  test("blockout piece modifiers: Field surface keeps projection on joined and turned operands", [] {
+    for (const bool joined : {true, false}) {
+      R820FieldScene fixture;
+      if (joined) fixture.plain->set_local_position(Vec3(1.5f, 0.5f, 0.25f));
+      else fixture.painted->set_local_rotation(Quat::euler(Vec3(0, 30, 0)));
+      R820FieldScene::Result out;
+      const bool built = fixture.build(out);
+      CHECK(built);
+      if (!built) continue;
+      CHECK(out.notes.refused.empty());
+      CHECK(out.report.clusters.size() == (joined ? 1u : 2u));
+      CHECK(fixture.check_materials(out) == 3);
+      fixture.check_projection(out);
+    }
+  });
+
+  test("blockout piece modifiers: Field surface reports a missing mesh reference and keeps the plain piece projected", [] {
+    R820FieldScene fixture;
+    fixture.painted_piece->mesh_object = "Missing source";
+    R820FieldScene::Result out;
+    const bool built = fixture.build(out);
+    CHECK(built);
+    if (!built) return;
+    CHECK(out.notes.refused.size() == 1);
+    if (out.notes.refused.size() == 1) {
+      CHECK(out.notes.refused[0].first == fixture.painted->id);
+      CHECK(out.notes.refused[0].second.find("Missing source") != std::string::npos);
+    }
+    CHECK(fixture.check_materials(out) == 2);
+    fixture.check_projection(out);
+  });
+}
+
 }  // namespace
 
 void run_blockout_piece_modifiers_tests() {
   r514_shapes();
   tests_round514();
   tests_round514_engineer();
+  tests_round820();
 }

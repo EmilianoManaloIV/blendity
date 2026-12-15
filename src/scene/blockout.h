@@ -127,6 +127,8 @@ struct Faces {
   std::vector<uint64_t> piece;
   std::vector<uint32_t> side;
   std::vector<uint8_t> flat;
+  struct FieldOperand { size_t piece, first, count; };  // snapshot index and output faces of an isolated Add mesh
+  std::vector<FieldOperand> field_operands;
 };
 
 struct ClusterReport {

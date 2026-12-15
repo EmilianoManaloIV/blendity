@@ -1111,6 +1111,7 @@ struct ClusterResult {
   std::vector<uint32_t> face_side;
   std::vector<uint8_t> face_flat;
   ClusterReport rep;
+  bool isolated_field_mesh = false;
 };
 
 bool same_piece(const Piece &a, const Piece &b) {
@@ -1545,6 +1546,9 @@ void run_job(Job &job, std::vector<Solid> &solids, const std::vector<Solid> &tri
     if (st.path != Path::Crisp && std::any_of(c.solids.begin(), c.solids.end(), [](const Solid &s) { return s.blend > 0.0; })) fresh = c.solids;
     finish_cluster(c);
     if (!build_cluster(c, fresh, st, *res, cancel, job.why)) return;
+    res->isolated_field_mesh = c.solids.size() == 1 && c.solids.front().mesh && c.solids.front().closed &&
+                               c.solids.front().role == Role::Add && res->rep.path == Path::Field &&
+                               !res->rep.filled && !res->rep.unresolved;
     res->rep.pieces = (uint32_t)job.pieces.size();
     res->pieces = job.pieces;
     res->settings = st;
@@ -1817,6 +1821,8 @@ bool build(const std::vector<Piece> &pieces, const Settings &settings, Mesh &out
     mesh.positions.insert(mesh.positions.end(), r.positions.begin(), r.positions.end());
     for (uint32_t v : r.corner_verts) mesh.corner_verts.push_back(base + v);
     for (size_t f = 1; f < r.face_offsets.size(); f++) mesh.face_offsets.push_back(corner_base + r.face_offsets[f]);
+    if (faces && r.isolated_field_mesh && !r.face_piece.empty())
+      named.field_operands.push_back({piece_of[job.solids.front()], named.piece.size(), r.face_piece.size()});
     for (size_t f = 0; f < r.face_piece.size(); f++) named.piece.push_back(r.pieces[r.face_piece[f]].id), named.side.push_back(r.face_side[f]);
     named.flat.insert(named.flat.end(), r.face_flat.begin(), r.face_flat.end());
     ClusterReport cr = r.rep;

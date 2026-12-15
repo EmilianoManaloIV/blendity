@@ -80,6 +80,7 @@ struct BlockoutSurface {
     uint64_t id = 0;
     std::string materials[kBlockoutClasses];  // the piece's own (empty: the Blockout's)
     float offset_u = 0.0f, offset_v = 0.0f, rotation = 0.0f;
+    bool mesh_reference = false;
   };
   std::vector<Piece> pieces;
   /* Round 514 (ADR 0138): the pieces that carry a modifier stack - their place in the snapshot's piece list, the key of the evaluated
