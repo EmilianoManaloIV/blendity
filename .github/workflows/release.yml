@@ -20,6 +20,11 @@ on:
   pull_request:
     paths: ['packaging/**', '.github/workflows/release.yml', 'tools/dev/hosted_msvc.*', 'VERSION', 'build.bat', 'build.sh', 'CMakeLists.txt']
   workflow_dispatch:
+    inputs:
+      stable_artifacts:
+        description: Build artifacts with the existing stable version for manual verification
+        type: boolean
+        default: false
 
 # Read-only by default: a pull request's build.bat / build.sh run with this token. Only the release job writes.
 permissions:
@@ -40,10 +45,15 @@ jobs:
       - id: m
         env:
           GH_TOKEN: ${{ github.token }}
+          STABLE_ARTIFACTS: ${{ inputs.stable_artifacts }}
         run: |
           version=$(tr -d ' \r\n' < VERSION)
           tag=dev release=false pr=
-          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$STABLE_ARTIFACTS" == true ]]; then
+            stable=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+            [[ "$stable" == "v$version" ]] || { echo "::error::VERSION differs from latest stable"; exit 1; }
+            tag="$stable"  # Keep release=false. Only upload workflow artifacts for review.
+          elif [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/tags/v* ]]; then
             tag="$GITHUB_REF_NAME" version="${GITHUB_REF_NAME#v}" release=true
           elif [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/heads/main ]]; then
             pr=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" --jq '.[0].number // empty' || true)
@@ -241,7 +251,7 @@ jobs:
 
   macos:
     needs: meta
-    runs-on: macos-latest
+    runs-on: macos-15
     env:
       VERSION: ${{ needs.meta.outputs.version }}
       BLENDITY_BUILD: ${{ needs.meta.outputs.tag }}

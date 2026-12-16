@@ -40,6 +40,17 @@ constexpr uint32_t kSideInner = 0xFFFFu;
 /* A room is two solids: its air (the piece's shape; sides as above - they are the room's inside) and its shell (the
  * air grown by the wall, floor and ceiling; its sides are the room's outside, numbered kSideShell + the side). */
 constexpr uint32_t kSideShell = 0x10000u;
+constexpr uint32_t kSideRoomClass = 0x20000000u;
+constexpr uint32_t kSidePresetMaterial = 0x21000000u;
+
+struct RoomStackPart {
+  std::shared_ptr<const Mesh> mesh;
+  bool air = false;
+};
+struct RoomStack {
+  std::vector<RoomStackPart> parts;
+  bool bare = false;
+};
 
 /* One piece. Shapes are centred on the piece's origin, Y up; `to_blockout` places it (any rotation, uneven scale,
  * mirror or shear). A cylinder and a sphere are the faceted solids primitives::cylinder and uv_sphere make. */
@@ -69,6 +80,9 @@ struct Piece {
    * asked for); a closed one that is inside out is turned round. */
   std::shared_ptr<const Mesh> mesh;
   uint64_t mesh_key = 0;
+  bool stacked_intersect = false;  // a closed mesh produced by an Intersect piece's modifier stack
+  bool stacked_material = false;  // architectural surface class stored in each mesh face's material slot
+  std::shared_ptr<const RoomStack> room_stack;
   std::vector<Vec3> points;  // convex: its corners (4 to 64, finite, with volume; not a room; Blend is not read)
   float blend = 0.0f;     // the Blend radius, in the Blockout's units: the join with what the piece touches is rounded by it (ADR 0130)
   Mat4 to_blockout;        // piece space -> the Blockout's space
@@ -113,6 +127,8 @@ struct Faces {
   std::vector<uint64_t> piece;
   std::vector<uint32_t> side;
   std::vector<uint8_t> flat;
+  struct FieldOperand { size_t piece, first, count; };  // snapshot index and output faces of an isolated Add mesh
+  std::vector<FieldOperand> field_operands;
 };
 
 struct ClusterReport {
@@ -151,6 +167,7 @@ struct Report {
   std::vector<ClusterReport> clusters;  // in the order their faces lie in the mesh
   std::vector<Skipped> skipped;         // pieces that could not be used
   std::vector<Skipped> notes;           // pieces that were used but give nothing of their own (a room without any thickness)
+  std::vector<Skipped> stack_failures;  // modifier refusals reported by logical piece owner
   size_t built = 0, cached = 0;         // clusters built by this call, and taken from the cache
   size_t faces_in = 0, faces_out = 0, cells = 0, filled = 0, unresolved = 0;  // sums over the clusters built
   float cell = 0.0f;                    // the largest cell a field cluster used
@@ -217,5 +234,6 @@ bool build(const std::vector<Piece> &pieces, const Settings &settings, Mesh &out
  * of them; stairs, an arch and an outline are their convex parts united by a build of the piece alone; a mesh piece is its mesh.
  * False when the numbers make no shape. */
 bool piece_shape_mesh(const Piece &piece, Mesh &out);
+bool room_stack_shapes(const Piece &piece, std::vector<Mesh> &parts, std::vector<bool> &air, bool &bare);
 
 }  // namespace bl::blockout

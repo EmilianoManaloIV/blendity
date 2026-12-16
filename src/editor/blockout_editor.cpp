@@ -42,6 +42,7 @@ BlockoutStatus make_status(const blockout::Report &r, size_t piece_count, bool o
   };
   for (const blockout::Skipped &k : r.skipped) add_named(blockout_id_generated(k.id) ? s.notes : s.skipped, k);
   for (const blockout::Skipped &k : r.notes) add_named(s.notes, k);
+  s.stack_failures = r.stack_failures;
   s.used = s.pieces > s.skipped.size() ? s.pieces - s.skipped.size() : 0;
   s.clusters = r.clusters.size();
   for (const blockout::ClusterReport &c : r.clusters) {
@@ -55,6 +56,30 @@ BlockoutStatus make_status(const blockout::Report &r, size_t piece_count, bool o
   s.ms = r.ms_total;
   if (!ok) s.refusal = r.why.empty() ? std::string("the build was refused") : r.why;
   return s;
+}
+
+bool build_with_stacks(std::vector<blockout::Piece> &pieces, const blockout::Settings &settings, const BlockoutSurface &surface,
+                       Mesh &mesh, blockout::Faces &faces, blockout::Report &report, blockout::Cache *cache,
+                       const std::atomic<bool> *cancel, bool have_previous_mesh) {
+  std::vector<blockout::Skipped> failures;
+  std::string refusal;
+  blockout_piece_stacks_apply(pieces, surface, have_previous_mesh ? &refusal : nullptr, &failures);
+  const bool built = refusal.empty() && blockout::build(pieces, settings, mesh, &faces, &report, cache, cancel);
+  if (!refusal.empty()) report.why = std::move(refusal);
+  report.stack_failures = std::move(failures);
+  if (!built) return false;
+  for (const blockout::Skipped &skipped : report.skipped) {
+    for (const auto &stack : surface.stacks) {
+      if (stack.index >= pieces.size()) continue;
+      const auto &piece = pieces[stack.index];
+      if (piece.id != skipped.id || !blockout_piece_stacked(surface, stack.index, piece)) continue;
+      const auto owner = blockout_piece_owner(piece.id);
+      report.stack_failures.push_back({owner, skipped.why});
+      report.why = strprintf("modified piece %llu: %s", (unsigned long long)owner, skipped.why.c_str());
+      return false;
+    }
+  }
+  return true;
 }
 
 }  // namespace
@@ -116,12 +141,12 @@ void Editor::blockout_unwant(uint64_t obj) {
 void Editor::blockout_request(GameObject &g, Blockout &b, std::vector<blockout::Piece> &&pieces, const blockout::Settings &settings, uint64_t hash, BlockoutSurface &&surface) {
   if (!jobs_async() || JobSystem::in_background()) {
     blockout_main_builds_++;
-    blockout_piece_stacks_apply(pieces, surface);  // (round 514: as on the worker)
     MeshPtr mesh = std::make_shared<Mesh>();
     blockout::Faces faces;
     blockout::Report report;
     if (!b.state.cache) b.state.cache = std::make_unique<blockout::Cache>();
-    const bool ok = blockout::build(pieces, settings, *mesh, &faces, &report, b.state.cache.get());
+    const bool ok = build_with_stacks(pieces, settings, surface, *mesh, faces, report, b.state.cache.get(), nullptr,
+                                      b.state.faces_mesh != nullptr);
     std::vector<std::string> slots;
     if (ok) slots = blockout_finish_mesh(*mesh, faces, pieces, surface);
     blockout_land(g, b, hash, blockout_user_piece_count(pieces), mesh, std::move(faces), report, ok, std::move(slots));
@@ -146,12 +171,13 @@ void Editor::blockout_start(GameObject &g, Blockout &b, std::vector<blockout::Pi
   if (!job->cache) job->cache = std::make_unique<blockout::Cache>();
   BlockoutJob *raw = job.get();
   const int delay_ms = blockout_delay_ms_for_test_;  // (round 502: a test standing in for a slow build)
-  raw->thread = std::thread([raw, delay_ms] {
+  const bool have_previous_mesh = b.state.faces_mesh != nullptr;
+  raw->thread = std::thread([raw, delay_ms, have_previous_mesh] {
     if (delay_ms > 0) std::this_thread::sleep_for(std::chrono::milliseconds(delay_ms));
-    JobSystem::global().run_background([raw] {
-      blockout_piece_stacks_apply(raw->pieces, raw->surface);  // (round 514: a piece's modifier stack makes it a mesh piece, here on the worker)
+    JobSystem::global().run_background([raw, have_previous_mesh] {
       MeshPtr mesh = std::make_shared<Mesh>();
-      raw->ok = blockout::build(raw->pieces, raw->settings, *mesh, &raw->faces, &raw->report, raw->cache.get(), &raw->cancel);
+      raw->ok = build_with_stacks(raw->pieces, raw->settings, raw->surface, *mesh, raw->faces, raw->report, raw->cache.get(),
+                                  &raw->cancel, have_previous_mesh);
       if (!raw->ok) return;
       raw->slots = blockout_finish_mesh(*mesh, raw->faces, raw->pieces, raw->surface);  // (round 482: slots, UVs and shading on the worker too)
       raw->mesh = std::move(mesh);
@@ -202,7 +228,7 @@ void Editor::blockout_land(GameObject &g, Blockout &b, uint64_t hash, size_t pie
     if (!mf->mesh) mf->mesh = std::make_shared<Mesh>();
     s.status.faces = mf->mesh->face_count();
     if (s.status.refusal != s.logged_why) {
-      Log::warn("Blockout '%s': %s - the last mesh stays", g.name.c_str(), s.status.refusal.c_str());
+      Log::warn("Blockout '%s': %s - %s", g.name.c_str(), s.status.refusal.c_str(), s.faces_mesh ? "the last mesh stays" : "the build was refused");
       s.logged_why = s.status.refusal;
     }
   }
@@ -1879,7 +1905,7 @@ std::vector<std::pair<std::string, bool>> Editor::blockout_status_lines(const Ga
   }
   blockout_window_fit_lines(b, lines);
   for (const std::string &c : b.state.swing_cuts) lines.push_back({c, true});  // (a preset's notes about the grid; round 499's swing-cut lines are gone with the cut: ADR 0136)
-  if (!s.refusal.empty()) lines.push_back({"Refused: " + s.refusal + " - the last mesh stays", true});
+  if (!s.refusal.empty()) lines.push_back({"Refused: " + s.refusal + (b.state.faces_mesh ? " - the last mesh stays" : " - the build was refused"), true});
   if (s.unresolved)
     lines.push_back({strprintf("%zu places could not be resolved (two corners in one cell): lower Field Cell", s.unresolved), true});
   if (s.blend_regions) lines.push_back({strprintf("%zu blends meshed in boxes of their own", s.blend_regions), false});

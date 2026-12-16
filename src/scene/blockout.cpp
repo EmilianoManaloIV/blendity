@@ -752,13 +752,14 @@ const char *make_parts(const Piece &p, std::vector<Solid> &out, bool &bare) {
  * room with no thickness anywhere (it has no matter of its own; its air still clears Merge rooms). */
 /* A mesh as a piece: one solid, never a room, never rounded. */
 const char *make_mesh(const Piece &p, std::vector<Solid> &out) {
-  if (p.op == Op::Intersect) return "an Intersect piece has to be one convex shape";
+  if (p.op == Op::Intersect && !p.stacked_intersect) return "an Intersect piece has to be one convex shape";
   double m[12], stretch[3], thick[3];
   Solid s;
   if (!placement(p, m, s.inv, stretch, thick)) return "its matrix flattens it";
   if (const char *problem = mesh_solid(p, m, s)) return problem;
+  if (p.op == Op::Intersect && !s.closed) return "its modified Intersect surface is open";
   s.scale_min = std::min(stretch[0], std::min(stretch[1], stretch[2]));
-  s.role = p.op == Op::Subtract ? Role::Subtract : Role::Add;
+  s.role = p.op == Op::Subtract ? Role::Subtract : p.op == Op::Intersect ? Role::Intersect : Role::Add;
   s.subtract = p.op == Op::Subtract;
   out.push_back(std::move(s));
   return nullptr;
@@ -789,6 +790,28 @@ const char *make_convex(const Piece &p, std::vector<Solid> &out) {
 const char *make_solids(const Piece &p, std::vector<Solid> &out, bool &bare) {
   bare = false;
   if (!finite_piece(p)) return "a number of it is not finite";
+  if (p.room_stack) {
+    bare = p.room_stack->bare;
+    double m[12], stretch[3], thick[3], inv[12];
+    if (!placement(p, m, inv, stretch, thick)) return "its matrix flattens it";
+    for (const RoomStackPart &part : p.room_stack->parts) {
+      Piece input = p;
+      input.mesh = part.mesh;
+      Solid solid;
+      std::memcpy(solid.inv, inv, sizeof(solid.inv));
+      if (const char *problem = mesh_solid(input, m, solid)) return problem;
+      if (!solid.closed) return "its modified room surface is open";
+      for (uint32_t &face : solid.face_side) {
+        const int cls = part.mesh->material_of(face);
+        face = kSideRoomClass + (cls >= 0 && cls <= (int)SideClass::Cut ? (uint32_t)cls : (uint32_t)SideClass::Wall);
+      }
+      solid.scale_min = std::min(stretch[0], std::min(stretch[1], stretch[2]));
+      solid.role = part.air ? Role::Air : p.keep_walls ? Role::KeepShell : Role::MergeShell;
+      solid.subtract = part.air;
+      out.push_back(std::move(solid));
+    }
+    return nullptr;
+  }
   if (p.shape == Shape::Mesh) return make_mesh(p, out);
   if (p.shape == Shape::Convex) return make_convex(p, out);
   if (p.shape != Shape::Box && p.shape != Shape::Cylinder && p.shape != Shape::Sphere) return make_parts(p, out, bare);
@@ -1088,13 +1111,16 @@ struct ClusterResult {
   std::vector<uint32_t> face_side;
   std::vector<uint8_t> face_flat;
   ClusterReport rep;
+  bool isolated_field_mesh = false;
 };
 
 bool same_piece(const Piece &a, const Piece &b) {
   return a.id == b.id && a.shape == b.shape && a.op == b.op && a.segments == b.segments && a.rings == b.rings &&
          std::memcmp(&a.size, &b.size, sizeof(Vec3)) == 0 && std::memcmp(&a.radius, &b.radius, 4) == 0 && std::memcmp(&a.height, &b.height, 4) == 0 &&
          std::memcmp(&a.blend, &b.blend, 4) == 0 && std::memcmp(a.to_blockout.m, b.to_blockout.m, sizeof(a.to_blockout.m)) == 0 &&
-         a.room == b.room && a.keep_walls == b.keep_walls && a.open_top == b.open_top && std::memcmp(&a.wall, &b.wall, 4) == 0 &&
+         a.room == b.room && a.keep_walls == b.keep_walls && a.open_top == b.open_top && a.stacked_intersect == b.stacked_intersect &&
+         a.stacked_material == b.stacked_material &&
+         std::memcmp(&a.wall, &b.wall, 4) == 0 &&
          std::memcmp(&a.floor, &b.floor, 4) == 0 && std::memcmp(&a.ceiling, &b.ceiling, 4) == 0 && a.steps == b.steps && a.fill_under == b.fill_under && a.mesh_key == b.mesh_key && !a.mesh == !b.mesh &&
          std::memcmp(&a.inner_radius, &b.inner_radius, 4) == 0 && std::memcmp(&a.angle, &b.angle, 4) == 0 && a.outline.size() == b.outline.size() &&
          (a.outline.empty() || std::memcmp(a.outline.data(), b.outline.data(), a.outline.size() * sizeof(Vec2)) == 0) && a.points.size() == b.points.size() &&
@@ -1115,10 +1141,11 @@ uint64_t cluster_hash(const std::vector<Piece> &pieces, const Settings &st) {
     h = hash_mix(h, ((uint64_t)p.shape << 8) | (uint64_t)p.op);
     h = hash_mix(h, ((uint64_t)(uint32_t)p.segments << 32) | (uint32_t)p.rings);
     for (float f : {p.size.x, p.size.y, p.size.z, p.radius, p.height, p.blend, p.wall, p.floor, p.ceiling}) h = mix_float(h, f);
-    h = hash_mix(h, (p.room ? 1u : 0u) | (p.keep_walls ? 2u : 0u) | (p.open_top ? 4u : 0u) | (p.fill_under ? 8u : 0u));
+    h = hash_mix(h, (p.room ? 1u : 0u) | (p.keep_walls ? 2u : 0u) | (p.open_top ? 4u : 0u) | (p.fill_under ? 8u : 0u) |
+                        (p.stacked_intersect ? 16u : 0u) | (p.stacked_material ? 32u : 0u));
     h = hash_mix(h, ((uint64_t)(uint32_t)p.steps << 32) | (uint32_t)p.outline.size());
     for (float f : {p.inner_radius, p.angle}) h = mix_float(h, f);
-    h = hash_mix(h, p.mesh ? p.mesh_key : 0x6e6f6d657368ull);
+    h = hash_mix(h, p.mesh || p.room_stack ? p.mesh_key : 0x6e6f6d657368ull);
     for (const Vec2 &q : p.outline) h = mix_float(mix_float(h, q.x), q.y);
     if (!p.points.empty()) h = mix_bytes(hash_mix(h, p.points.size()), p.points.data(), p.points.size() * sizeof(Vec3));
     h = mix_bytes(h, p.to_blockout.m, sizeof(p.to_blockout.m));
@@ -1519,6 +1546,9 @@ void run_job(Job &job, std::vector<Solid> &solids, const std::vector<Solid> &tri
     if (st.path != Path::Crisp && std::any_of(c.solids.begin(), c.solids.end(), [](const Solid &s) { return s.blend > 0.0; })) fresh = c.solids;
     finish_cluster(c);
     if (!build_cluster(c, fresh, st, *res, cancel, job.why)) return;
+    res->isolated_field_mesh = c.solids.size() == 1 && c.solids.front().mesh && c.solids.front().closed &&
+                               c.solids.front().role == Role::Add && res->rep.path == Path::Field &&
+                               !res->rep.filled && !res->rep.unresolved;
     res->rep.pieces = (uint32_t)job.pieces.size();
     res->pieces = job.pieces;
     res->settings = st;
@@ -1571,6 +1601,8 @@ std::vector<Vec3> convex_edges(const std::vector<Vec3> &points) {
 }
 
 SideClass side_class(const Piece &piece, uint32_t side) {
+  if (piece.room_stack && side >= kSideRoomClass && side <= kSideRoomClass + (uint32_t)SideClass::Cut)
+    return (SideClass)(side - kSideRoomClass);
   const bool never_room = piece.shape == Shape::Stairs || piece.shape == Shape::Arch || piece.shape == Shape::Mesh || piece.shape == Shape::Convex;
   if (!piece.room || never_room) return piece.op == Op::Add ? SideClass::Outside : SideClass::Cut;
   if (side >= kSideShell) return SideClass::Outside;
@@ -1789,6 +1821,8 @@ bool build(const std::vector<Piece> &pieces, const Settings &settings, Mesh &out
     mesh.positions.insert(mesh.positions.end(), r.positions.begin(), r.positions.end());
     for (uint32_t v : r.corner_verts) mesh.corner_verts.push_back(base + v);
     for (size_t f = 1; f < r.face_offsets.size(); f++) mesh.face_offsets.push_back(corner_base + r.face_offsets[f]);
+    if (faces && r.isolated_field_mesh && !r.face_piece.empty())
+      named.field_operands.push_back({piece_of[job.solids.front()], named.piece.size(), r.face_piece.size()});
     for (size_t f = 0; f < r.face_piece.size(); f++) named.piece.push_back(r.pieces[r.face_piece[f]].id), named.side.push_back(r.face_side[f]);
     named.flat.insert(named.flat.end(), r.face_flat.begin(), r.face_flat.end());
     ClusterReport cr = r.rep;
@@ -1825,6 +1859,28 @@ bool build(const std::vector<Piece> &pieces, const Settings &settings, Mesh &out
 }
 
 /* Round 514 (ADR 0138): a piece's own shape as a mesh, for the modifier stack it carries. */
+bool room_stack_shapes(const Piece &piece, std::vector<Mesh> &parts, std::vector<bool> &air, bool &bare) {
+  Piece source = piece;
+  source.to_blockout.m[12] = source.to_blockout.m[13] = source.to_blockout.m[14] = 0.0f;
+  std::vector<Solid> solids;
+  if (!piece.room || piece.room_stack || make_solids(source, solids, bare) || solids.empty()) return false;
+  const Mat4 inverse = source.to_blockout.inverse();
+  const bool mirrored = dot(piece.to_blockout.column(0), cross(piece.to_blockout.column(1), piece.to_blockout.column(2))) < 0.0f;
+  for (const Solid &s : solids) {
+    Mesh &m = parts.emplace_back();
+    air.push_back(s.role == Role::Air);
+    for (const V3 &v : s.verts) m.positions.push_back(inverse.point(Vec3((float)v.x, (float)v.y, (float)v.z)));
+    m.face_offsets.assign(s.face_offsets.begin(), s.face_offsets.end());
+    m.corner_verts.assign(s.face_verts.begin(), s.face_verts.end());
+    for (size_t f = 0; f < m.face_count(); ++f) {
+      if (mirrored) std::reverse(m.corner_verts.begin() + m.face_offsets[f], m.corner_verts.begin() + m.face_offsets[f + 1]);
+      m.face_material.push_back((int)side_class(piece, s.side_base + s.face_side[f]));
+    }
+    m.touch();
+  }
+  return true;
+}
+
 bool piece_shape_mesh(const Piece &piece, Mesh &out) {
   out = Mesh();
   if (piece.shape == Shape::Mesh) {  // (its geometry only: the source's caches may be filled on the main thread meanwhile)
@@ -1832,6 +1888,11 @@ bool piece_shape_mesh(const Piece &piece, Mesh &out) {
     out.positions = piece.mesh->positions;
     out.face_offsets = piece.mesh->face_offsets;
     out.corner_verts = piece.mesh->corner_verts;
+    out.uvs = piece.mesh->uvs;
+    out.face_material = piece.mesh->face_material;
+    out.color_attributes = piece.mesh->color_attributes;
+    out.active_color = piece.mesh->active_color;
+    out.render_color = piece.mesh->render_color;
     out.touch();
     return true;
   }

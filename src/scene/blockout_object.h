@@ -80,6 +80,7 @@ struct BlockoutSurface {
     uint64_t id = 0;
     std::string materials[kBlockoutClasses];  // the piece's own (empty: the Blockout's)
     float offset_u = 0.0f, offset_v = 0.0f, rotation = 0.0f;
+    bool mesh_reference = false;
   };
   std::vector<Piece> pieces;
   /* Round 514 (ADR 0138): the pieces that carry a modifier stack - their place in the snapshot's piece list, the key of the evaluated
@@ -88,6 +89,10 @@ struct BlockoutSurface {
     size_t index = 0;
     uint64_t key = 0;
     std::vector<std::shared_ptr<const Component>> modifiers;
+    Mat4 operand_to_piece = Mat4::identity();
+    bool reframe = false;
+    uint64_t authored_owner = 0, modifier_key = 0;
+    std::string reference_refusal;
   };
   std::vector<Stack> stacks;
 };
@@ -119,6 +124,7 @@ struct BlockoutStatus {
   size_t used = 0;              // ... of them built
   std::vector<std::pair<uint64_t, std::string>> skipped;  // piece id and why
   std::vector<std::pair<uint64_t, std::string>> notes;    // pieces built that give nothing of their own (a room without thickness)
+  std::vector<blockout::Skipped> stack_failures;          // modifier refusals from the build that landed
   size_t refused = 0;           // mesh pieces the snapshot left out before the kernel saw them (counted in `pieces`, named in `skipped`)
   size_t clusters = 0, faces = 0, unresolved = 0;
   size_t blend_regions = 0, seam_retries = 0, blend_below = 0;  // round 481: blends meshed in boxes of their own, the seam's retries, pieces whose radius is below the detail

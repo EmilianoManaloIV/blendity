@@ -1068,17 +1068,26 @@ bool collect_window(const BlockoutPiece &bp, uint64_t id, const Mat4 &m, std::ve
 void collect_preset(const GameObject &g, const BlockoutPiece &bp, const Mat4 &m, std::vector<blockout::Piece> &pieces, BlockoutSnapshotNotes *notes, float grid_cell) {
   std::vector<blockout::Piece> made;
   std::vector<std::string> said;
-  const bool built = blockout_preset_pieces(bp, g.id, m, made, grid_cell, &said);
+  const bool stacked = notes && blockout_piece_stack_live(g);
+  const Mat4 frame = stacked ? Mat4::identity() : m;
+  const bool built = blockout_preset_pieces(bp, g.id, frame, made, grid_cell, &said);
   if (!built) {
     if (notes) notes->refused.push_back({g.id, said.empty() ? "its numbers make nothing" : said[0]});
     return;
   }
   if (notes)
     for (const std::string &line : said) notes->swing_cuts.push_back(std::string(kBlockoutPresetNames[std::min(kBlockoutPresets - 1, std::max(0, bp.preset))]) + " '" + g.name + "': " + line);
+  const size_t first_stack = notes ? notes->surface.stacks.size() : 0;
   for (blockout::Piece &p : made) {
-    if (notes) notes->surface.pieces.push_back(surface_of(bp, p.id));
+    if (notes) {
+      notes->surface.pieces.push_back(surface_of(bp, p.id));
+      const Mat4 operand_to_piece = p.to_blockout;
+      if (stacked) p.to_blockout = m * operand_to_piece;
+      blockout_piece_stack_note(g, p, pieces.size(), notes->surface, stacked ? &operand_to_piece : nullptr);
+    }
     pieces.push_back(std::move(p));
   }
+  if (notes) blockout_preset_stack_keys(notes->surface, first_stack);
 }
 
 /* A styled door or window whose size is past what the pieces are held to (kBlockoutMaxSize: the numbers are finite, so the plain hole the kernel gets for a style it cannot
@@ -1130,7 +1139,10 @@ void collect(const GameObject &g, const Mat4 &to_here, std::vector<blockout::Pie
         if (notes) blockout_piece_stack_note(*c, p, pieces.size(), notes->surface);  // (round 514: a stack on the piece, run on the build's worker)
         pieces.push_back(std::move(p));
         if (source && notes) notes->sources.push_back(source->id);
-        if (notes) notes->surface.pieces.push_back(surface_of(*bp, c->id));  // (round 482: what the faces of this piece are given besides their shape)
+        if (notes) {
+          notes->surface.pieces.push_back(surface_of(*bp, c->id));
+          notes->surface.pieces.back().mesh_reference = source != nullptr;
+        }
         if (bp->opening != 0) blockout_opening_copies(*c, m, first, pieces, notes ? &notes->surface : nullptr);  // (round 546)
       }
     }
@@ -1618,6 +1630,192 @@ void project_face(Mesh &mesh, size_t f, double scale, const BlockoutSurface::Pie
   }
 }
 
+// Each source rectangle owns four corner samples per channel. Its two triangles may
+// disappear into one Field face only when they describe the same affine chart.
+struct BoxChannel {
+  Vec4 samples[4];
+  unsigned seen = 0;
+  bool valid = true;
+
+  void record(int corner, Vec4 value) {
+    for (int i = 0; i < 4; ++i)
+      if (!finite_bits(value[i]) || ((seen & (1u << corner)) && samples[corner][i] != value[i])) valid = false;
+    samples[corner] = value;
+    seen |= 1u << corner;
+  }
+
+  bool affine() const {
+    if (!valid || seen != 15) return false;
+    for (int i = 0; i < 4; ++i) {
+      const double a = samples[0][i], b = samples[1][i], c = samples[2][i], d = samples[3][i];
+      // Two float significands span at most 53 bits here, so neither sum can hide a seam by rounding.
+      double largest = 0, smallest = std::numeric_limits<double>::max();
+      for (double x : {a, b, c, d}) {
+        largest = std::max(largest, std::fabs(x));
+        if (x != 0) smallest = std::min(smallest, std::fabs(x));
+      }
+      if (largest / double(1u << 27) > smallest || a + d != b + c) return false;
+    }
+    return true;
+  }
+
+  Vec4 at(double u, double v) const {
+    Vec4 result;
+    for (int i = 0; i < 4; ++i) {
+      const double bottom = (1 - u) * samples[0][i] + u * samples[1][i];
+      const double top = (1 - u) * samples[2][i] + u * samples[3][i];
+      result[i] = (float)((1 - v) * bottom + v * top);
+    }
+    return result;
+  }
+};
+
+struct BoxSide {
+  BoxChannel uv, paint;
+  unsigned masks[2] = {};
+  int count = 0;
+
+  bool complete() const {
+    if (count == 1) return masks[0] == 15;
+    if (count != 2 || (masks[0] | masks[1]) != 15) return false;
+    const unsigned shared = masks[0] & masks[1];
+    return shared == 6 || shared == 9;  // the triangles share a diagonal
+  }
+};
+
+struct FieldBox {
+  Vec3 lo, hi;
+  BoxSide sides[6];
+  const ColorAttribute *color = nullptr;
+
+  int side_of(const Vec3 *points, size_t n) const {
+    int found = -1;
+    for (int side = 0; side < 6; ++side) {
+      const int a = side / 2;
+      const float plane = (side % 2 ? hi : lo)[a];
+      bool on = true;
+      for (size_t i = 0; i < n && on; ++i) on = points[i][a] == plane;
+      if (!on) continue;
+      if (found >= 0) return -1;
+      found = side;
+    }
+    return found;
+  }
+
+  bool read_face(const Mesh &m, size_t f, const Vec3 *positions) {
+    const size_t n = m.face_size(f);
+    if (n != 3 && n != 4) return false;
+    Vec3 p[4];
+    const uint32_t start = m.face_offsets[f];
+    for (size_t i = 0; i < n; ++i) {
+      const uint32_t v = m.corner_verts[start + i];
+      if (v >= 8) return false;
+      p[i] = positions[v];
+    }
+    const int side = side_of(p, n);
+    if (side < 0 || sides[side].count == 2) return false;
+    BoxSide &chart = sides[side];
+    const int u = (side / 2 + 1) % 3, v = (side / 2 + 2) % 3;
+    unsigned mask = 0;
+    int corners[4];
+    for (size_t i = 0; i < n; ++i) {
+      if ((p[i][u] != lo[u] && p[i][u] != hi[u]) || (p[i][v] != lo[v] && p[i][v] != hi[v])) return false;
+      const int k = (p[i][u] == hi[u]) + 2 * (p[i][v] == hi[v]);
+      if (mask & (1u << k)) return false;
+      mask |= 1u << k;
+      corners[i] = k;
+      if (m.has_uvs()) chart.uv.record(k, Vec4(m.uvs[start + i].x, m.uvs[start + i].y, 0, 0));
+      if (color) chart.paint.record(k, color->rgba[start + i]);
+    }
+    if (n == 4 && ((corners[0] ^ corners[2]) != 3 || (corners[1] ^ corners[3]) != 3)) return false;
+    chart.masks[chart.count++] = mask;
+    return true;
+  }
+
+  bool read(const blockout::Piece &piece) {
+    if (!piece.mesh) return false;
+    const Mesh &m = *piece.mesh;
+    if (m.positions.size() != 8 || m.face_count() < 6 || m.face_count() > 12) return false;
+    color = m.render_colors();
+    if (color && color->domain != ColorAttribute::Domain::Corner) color = nullptr;
+    if (!color && !m.has_uvs()) return false;
+    Vec3 points[8];
+    for (int i = 0; i < 8; ++i) {
+      for (int a = 0; a < 3; ++a) {
+        const Mat4 &t = piece.to_blockout;
+        const Vec3 p = m.positions[i];
+        const double placed = (double)t.at(a, 0) * p.x + (double)t.at(a, 1) * p.y +
+                              (double)t.at(a, 2) * p.z + t.at(a, 3);
+        const float x = (float)placed;
+        if (!finite_bits(x) || (double)x != placed) return false;
+        points[i][a] = x;
+        lo[a] = i ? std::min(lo[a], x) : x;
+        hi[a] = i ? std::max(hi[a], x) : x;
+      }
+    }
+    for (int a = 0; a < 3; ++a)
+      if (lo[a] == hi[a]) return false;
+    for (size_t f = 0; f < m.face_count(); ++f)
+      if (!read_face(m, f, points)) return false;
+    return std::all_of(std::begin(sides), std::end(sides), [](const BoxSide &s) { return s.complete(); });
+  }
+
+  void transfer(Mesh &m, size_t f, bool allow_color, std::vector<Vec3> &points) const {
+    points.clear();
+    for (uint32_t c = m.face_offsets[f]; c < m.face_offsets[f + 1]; ++c) {
+      const Vec3 p = m.positions[m.corner_verts[c]];
+      for (int a = 0; a < 3; ++a)
+        if (!(p[a] >= lo[a] && p[a] <= hi[a])) return;
+      points.push_back(p);
+    }
+    const int side = side_of(points.data(), points.size());
+    if (side < 0) return;
+    const BoxSide &chart = sides[side];
+    const bool uv = chart.uv.affine(), paint = allow_color && color && chart.paint.affine();
+    if (!uv && !paint) return;
+    if (paint && m.render_color < 0) {
+      m.color_attributes.push_back(m.make_color(color->name, ColorAttribute::Domain::Corner, Vec4(1, 1, 1, 1)));
+      m.active_color = m.render_color = (int)m.color_attributes.size() - 1;
+    }
+    const int a = (side / 2 + 1) % 3, b = (side / 2 + 2) % 3;
+    for (size_t i = 0; i < points.size(); ++i) {
+      const double u = ((double)points[i][a] - lo[a]) / ((double)hi[a] - lo[a]);
+      const double v = ((double)points[i][b] - lo[b]) / ((double)hi[b] - lo[b]);
+      const size_t c = m.face_offsets[f] + i;
+      if (uv) {
+        const Vec4 value = chart.uv.at(u, v);
+        m.uvs[c] = Vec2(value.x, value.y);
+      }
+      if (paint) m.color_attributes[(size_t)m.render_color].rgba[c] = chart.paint.at(u, v);
+    }
+  }
+};
+
+void transfer_field_boxes(Mesh &mesh, const blockout::Faces &faces, const std::vector<blockout::Piece> &pieces,
+                          const BlockoutSurface &surface) {
+  if (surface.pieces.size() != pieces.size() || faces.flat.size() != mesh.face_count()) return;
+  struct Source { FieldBox box; blockout::Faces::FieldOperand range; };
+  std::vector<Source> sources;
+  const std::string *color_name = nullptr;
+  bool allow_color = mesh.color_attributes.empty();
+  for (const auto &r : faces.field_operands) {
+    if (r.piece >= pieces.size() || r.first > mesh.face_count() || r.count > mesh.face_count() - r.first) continue;
+    const auto &sp = surface.pieces[r.piece];
+    if (!sp.mesh_reference || sp.id != pieces[r.piece].id) continue;
+    Source s{{}, r};
+    if (!s.box.read(pieces[r.piece])) continue;
+    if (s.box.color) {
+      if (color_name && *color_name != s.box.color->name) allow_color = false;
+      color_name = &s.box.color->name;
+    }
+    sources.push_back(std::move(s));
+  }
+  std::vector<Vec3> points;
+  for (const Source &s : sources)
+    for (size_t f = s.range.first; f < s.range.first + s.range.count; ++f)
+      if (faces.flat[f] && faces.piece[f] == pieces[s.range.piece].id) s.box.transfer(mesh, f, allow_color, points);
+}
+
 /* Whether a face on this side of the piece is one of a curved surface (a cylinder's side, a sphere, an arch's two curves): those shade smooth. */
 bool curved_side(const blockout::Piece &p, uint32_t side) {
   if (side == blockout::kSideBlend) return false;
@@ -1655,6 +1853,7 @@ std::vector<std::string> blockout_finish_mesh(Mesh &mesh, const blockout::Faces 
     used[face_candidate[f]] = 1;
     project_face(mesh, f, scale, sp);
   }
+  if (named) transfer_field_boxes(mesh, faces, pieces, surface);
   auto path_of = [&](size_t cand) -> const std::string & {
     if (cand < (size_t)kBlockoutClasses) return surface.materials[cand];
     return surface.pieces[cand / kBlockoutClasses - 1].materials[cand % kBlockoutClasses];

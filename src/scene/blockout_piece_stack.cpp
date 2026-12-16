@@ -5,6 +5,7 @@
 #include "blockout_piece_stack.h"
 
 #include "blockout_object.h"
+#include "curve.h"
 #include "scene.h"
 
 #include "../core/core.h"
@@ -14,6 +15,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstring>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -38,11 +40,44 @@ bool taken(const char *type) {
   return false;
 }
 
-/* Why this one modifier does nothing on a piece although its kind is taken ("" when it runs): an Array that fits a curve reads the curve
- * object, which a piece's clone has no scene to find (round 514's review). */
+/* Opening repeats take a separate placement path. Mesh stacks can snapshot Fit Curve. */
 std::string instance_refusal(const Component &c) {
-  if (const auto *a = dynamic_cast<const ArrayModifier *>(&c))
-    if (a->fit_type == 2) return "its Array fits a curve, which a piece's own shape cannot read - use Fixed Count or Fit Length";
+  const auto *array = dynamic_cast<const ArrayModifier *>(&c);
+  const auto *piece = array && array->owner ? array->owner->get<BlockoutPiece>() : nullptr;
+  if (array && array->fit_type == 2 && piece && piece->opening != 0)
+    return "its Array fits a curve, which opening repeats cannot read - use Fixed Count or Fit Length";
+  return "";
+}
+
+const ArrayModifier *fit_curve_array(const Component &c) {
+  const auto *array = dynamic_cast<const ArrayModifier *>(&c);
+  return array && array->mode == 0 && array->fit_type == 2 ? array : nullptr;
+}
+
+const GameObject *fit_curve_target(const ArrayModifier &a) {
+  return a.owner && a.owner->scene && !a.curve.empty() ? a.owner->scene->find_by_name(a.curve) : nullptr;
+}
+
+bool finite_fit_matrix(const Mat4 &m) {
+  return std::all_of(std::begin(m.m), std::end(m.m), [](float value) { return finite_bits(value); });
+}
+
+std::string snapshot_fit_length(const ArrayModifier &a, float &length) {
+  const auto *target = fit_curve_target(a);
+  if (!target) return "its Array Fit Curve target is missing";
+  if (target == a.owner) return "its Array Fit Curve cannot reference the piece itself";
+  const Curve *curve = target->get<Curve>();
+  if (!curve) return "its Array Fit Curve target has no Curve";
+  const Mat4 owner = a.owner->world_matrix(), source = target->world_matrix();
+  const float determinant = dot(cross(owner.column(0), owner.column(1)), owner.column(2));
+  if (!finite_fit_matrix(owner) || !finite_fit_matrix(source) || !finite_bits(determinant) ||
+      std::fabs(determinant) < 1e-30f)
+    return "its Array Fit Curve has an invalid relative transform";
+  const Mat4 relative = owner.inverse() * source;
+  if (!std::all_of(relative.m, relative.m + 12, [](float value) { return finite_bits(value); }))
+    return "its Array Fit Curve has an invalid relative transform";
+  length = sample_curve_length(*curve, relative);
+  if (!finite_bits(length) || !(length > 0.0f)) return "its Array Fit Curve target has no usable length";
   return "";
 }
 
@@ -60,6 +95,12 @@ uint64_t numbers_key(const blockout::Piece &p) {
   h = (h ^ ((uint64_t)(uint32_t)p.segments | (uint64_t)(uint32_t)p.rings << 20 | (uint64_t)(uint32_t)p.steps << 40 | (uint64_t)p.fill_under << 63)) * kFnvPrime;
   for (const Vec2 &q : p.outline) h = mix_f(mix_f(h, q.x), q.y);
   for (const Vec3 &q : p.points) h = mix_f(mix_f(mix_f(h, q.x), q.y), q.z);  // (a convex piece's corners, round 500)
+  if (p.room) {
+    h = hash_mix(h, 1u | (p.open_top ? 2u : 0u) | (p.keep_walls ? 4u : 0u));
+    h = mix_f(mix_f(mix_f(h, p.wall), p.floor), p.ceiling);
+    for (int c = 0; c < 3; ++c)
+      for (int r = 0; r < 3; ++r) h = mix_f(h, p.to_blockout.m[c * 4 + r]);
+  }
   return (h ^ p.mesh_key) * kFnvPrime;
 }
 
@@ -72,6 +113,7 @@ uint64_t numbers_key(const blockout::Piece &p) {
 struct Entry {
   uint64_t used = 0;
   std::shared_ptr<const Mesh> mesh;  // (nullptr: refused, `why` says why)
+  std::shared_ptr<const blockout::RoomStack> room;
   std::string why;
 };
 struct StackCache {
@@ -79,10 +121,20 @@ struct StackCache {
   std::unordered_map<uint64_t, Entry> entries;
   uint64_t clock = 0;
   size_t bytes = 0;
-  std::unordered_map<uint64_t, std::pair<uint64_t, std::string>> refused;  // piece id -> (the key it was refused for, why): shown only while it is the piece's key
 };
 
-size_t mesh_bytes(const Mesh &m) { return m.positions.size() * sizeof(Vec3) + (m.corner_verts.size() + m.face_offsets.size()) * sizeof(uint32_t); }
+size_t mesh_bytes(const Mesh &m) {
+  size_t out = m.positions.size() * sizeof(Vec3) + (m.corner_verts.size() + m.face_offsets.size() + m.face_material.size()) * sizeof(uint32_t);
+  out += m.uvs.size() * sizeof(Vec2);
+  for (const ColorAttribute &c : m.color_attributes) out += c.rgba.size() * sizeof(Vec4) + c.corners.size() * sizeof(uint32_t);
+  return out;
+}
+size_t entry_bytes(const Entry &e) {
+  size_t out = e.mesh ? mesh_bytes(*e.mesh) : 0;
+  if (e.room)
+    for (const auto &part : e.room->parts) out += mesh_bytes(*part.mesh);
+  return out;
+}
 StackCache &cache() {
   static StackCache c;
   return c;
@@ -103,7 +155,7 @@ void make_room(StackCache &c, size_t add) {
       ++it;
       continue;
     }
-    c.bytes -= it->second.mesh ? mesh_bytes(*it->second.mesh) : 0;
+    c.bytes -= entry_bytes(it->second);
     it = c.entries.erase(it);
   }
 }
@@ -122,22 +174,15 @@ bool cached(uint64_t key, Entry &out) {
 void keep(uint64_t key, const Entry &e) {
   StackCache &c = cache();
   std::lock_guard<std::mutex> hold(c.lock);
-  const size_t add = e.mesh ? mesh_bytes(*e.mesh) : 0;
+  const size_t add = entry_bytes(e);
   if (add > kCacheBytes) return;  // (one mesh larger than the whole cache is used, not kept)
   auto it = c.entries.find(key);
-  if (it != c.entries.end()) c.bytes -= it->second.mesh ? mesh_bytes(*it->second.mesh) : 0, c.entries.erase(it);
+  if (it != c.entries.end()) c.bytes -= entry_bytes(it->second), c.entries.erase(it);
   make_room(c, add);
   Entry &slot = c.entries[key];
   slot = e;
   slot.used = ++c.clock;
   c.bytes += add;
-}
-
-void note_refusal(uint64_t piece, uint64_t key, const std::string &why) {
-  StackCache &c = cache();
-  std::lock_guard<std::mutex> hold(c.lock);
-  if (why.empty()) c.refused.erase(piece);
-  else c.refused[piece] = {key, why};
 }
 
 /* Points at the same place made one, and pairs of faces that lie exactly on each other the opposite way round dropped (an Array's
@@ -151,10 +196,14 @@ struct PointHash {
 };
 
 void tidy(Mesh &m) {
+  std::vector<size_t> valid_colors;
+  for (size_t i = 0; i < m.color_attributes.size(); ++i)
+    if (m.color_fits(m.color_attributes[i])) valid_colors.push_back(i);
   std::unordered_map<PointBits, uint32_t, PointHash> at;
   at.reserve(m.positions.size());
   std::vector<uint32_t> remap(m.positions.size());
   std::vector<Vec3> kept;
+  std::vector<uint32_t> point_sources;
   for (size_t i = 0; i < m.positions.size(); i++) {
     /* -0 and 0 are one point (a Mirror through a point at 0): the sign of a zero is cleared on its bits, which no float mode
      * can fold away as it may `x + 0.0f` under /fp:fast. */
@@ -172,16 +221,30 @@ void tidy(Mesh &m) {
     remap[i] = (uint32_t)kept.size();
     at.emplace(key, remap[i]);
     kept.push_back(v);
+    point_sources.push_back((uint32_t)i);
   }
   std::vector<std::vector<uint32_t>> faces;
+  std::vector<std::vector<uint32_t>> corner_sources;
+  std::vector<size_t> face_sources;
   for (size_t f = 0; f + 1 < m.face_offsets.size(); f++) {
     std::vector<uint32_t> face;
+    std::vector<uint32_t> corners;
     for (uint32_t c = m.face_offsets[f]; c < m.face_offsets[f + 1]; c++) {
       const uint32_t v = remap[m.corner_verts[c]];
-      if (face.empty() || face.back() != v) face.push_back(v);
+      if (face.empty() || face.back() != v) {
+        face.push_back(v);
+        corners.push_back(c);
+      }
     }
-    while (face.size() > 1 && face.front() == face.back()) face.pop_back();
-    if (face.size() >= 3) faces.push_back(std::move(face));
+    if (face.size() > 1 && face.front() == face.back()) {
+      face.pop_back();
+      corners.pop_back();
+    }
+    if (face.size() >= 3) {
+      faces.push_back(std::move(face));
+      corner_sources.push_back(std::move(corners));
+      face_sources.push_back(f);
+    }
   }
   /* A face and the same corners the other way round: both go. Keyed by the corners from the smallest, read forward. */
   auto canonical = [](std::vector<uint32_t> f) {
@@ -207,17 +270,40 @@ void tidy(Mesh &m) {
   /* Only the points a kept face uses, in their first order (a dropped pair's points go with it: they would widen the bounds `unusable` reads;
    * the order is kept so a mesh with nothing to tidy comes out as the modifiers made it). */
   Mesh out;
+  out.active_color = m.active_color;
+  out.render_color = m.render_color;
+  for (const ColorAttribute &c : m.color_attributes) out.color_attributes.push_back({c.name, c.domain, {}, {}});
   std::vector<uint32_t> renum(kept.size(), UINT32_MAX);
   for (size_t i = 0; i < faces.size(); i++)
     if (!drop[i])
       for (uint32_t v : faces[i]) renum[v] = 0;
   for (size_t v = 0; v < kept.size(); v++)
-    if (renum[v] == 0) renum[v] = (uint32_t)out.positions.size(), out.positions.push_back(kept[v]);
+    if (renum[v] == 0) {
+      renum[v] = (uint32_t)out.positions.size();
+      out.positions.push_back(kept[v]);
+      for (size_t a : valid_colors) {
+        const auto &src = m.color_attributes[a];
+        if (src.domain == ColorAttribute::Domain::Point)
+          out.color_attributes[a].rgba.push_back(src.rgba[point_sources[v]]);
+      }
+    }
   for (size_t i = 0; i < faces.size(); i++) {
     if (drop[i]) continue;
     for (uint32_t v : faces[i]) out.corner_verts.push_back(renum[v]);
     out.face_offsets.push_back((uint32_t)out.corner_verts.size());
+    if (!m.face_material.empty()) out.face_material.push_back(m.material_of(face_sources[i]));
+    if (m.has_uvs())
+      for (uint32_t c : corner_sources[i]) out.uvs.push_back(m.uvs[c]);
+    for (size_t a : valid_colors) {
+      const auto &src = m.color_attributes[a];
+      if (src.domain != ColorAttribute::Domain::Corner) continue;
+      auto &dst = out.color_attributes[a];
+      for (uint32_t c : corner_sources[i]) dst.rgba.push_back(src.rgba[c]);
+    }
   }
+  for (auto &c : out.color_attributes)
+    if (c.domain == ColorAttribute::Domain::Corner && c.rgba.size() == out.corner_verts.size()) c.corners = out.corner_verts;
+  out.prune_colors();
   out.touch();
   m = std::move(out);
 }
@@ -255,26 +341,148 @@ std::string unusable(const Mesh &m) {
   return "";
 }
 
+std::string run_compound_modifier(const Component &component, std::vector<Mesh> &meshes);
+
 /* A noted piece's stack: from the cache (its mesh or why it gave none), else its shape and its stack, kept either way. The piece's
  * refusal note follows what this build used, so the status never says what an earlier stack did (round 514's review). */
 Entry evaluate(const blockout::Piece &numbers, const BlockoutSurface::Stack &st) {
   Entry e;
   if (cached(st.key, e)) return e;
+  if (!st.reference_refusal.empty()) {
+    e.why = st.reference_refusal;
+    keep(st.key, e);
+    return e;
+  }
+  std::vector<const Component *> stack;
+  for (const auto &c : st.modifiers) stack.push_back(c.get());
+  if (numbers.room) {
+    auto room = std::make_shared<blockout::RoomStack>();
+    std::vector<Mesh> parts;
+    std::vector<bool> air;
+    if (!blockout::room_stack_shapes(numbers, parts, air, room->bare)) {
+      e.why = "its room shell or air could not be made from its numbers";
+    } else {
+      for (const Component *modifier : stack) {
+        e.why = run_compound_modifier(*modifier, parts);
+        if (!e.why.empty()) break;
+      }
+      for (size_t i = 0; i < parts.size(); ++i) {
+        if (!e.why.empty()) break;
+        tidy(parts[i]);
+        e.why = unusable(parts[i]);
+        if (!e.why.empty()) break;
+        room->parts.push_back({std::make_shared<Mesh>(std::move(parts[i])), air[i]});
+      }
+      if (e.why.empty()) e.room = std::move(room);
+    }
+    g_evaluations.fetch_add(1, std::memory_order_relaxed);
+    keep(st.key, e);
+    return e;
+  }
   auto m = std::make_shared<Mesh>();
   if (!blockout::piece_shape_mesh(numbers, *m)) {
     e.why = "its shape could not be made from its numbers";
     keep(st.key, e);
     return e;
   }
-  std::vector<const Component *> stack;
-  for (const auto &c : st.modifiers) stack.push_back(c.get());
+  if (st.reframe) {
+    for (Vec3 &v : m->positions) v = st.operand_to_piece.point(v);
+    m->face_material.resize(m->face_count());
+    for (size_t f = 0; f < m->face_count(); ++f) m->face_material[f] = blockout_preset_face_class(numbers, (uint32_t)f);
+  }
   blockout_piece_stack_run(stack, *m);
+  if (st.reframe) {
+    const Mat4 inverse = st.operand_to_piece.inverse();
+    for (Vec3 &v : m->positions) v = inverse.point(v);
+  }
   g_evaluations.fetch_add(1, std::memory_order_relaxed);
   tidy(*m);
   e.why = unusable(*m);
   if (e.why.empty()) e.mesh = m;
   keep(st.key, e);
   return e;
+}
+
+bool preset_offset_stack(const BlockoutSurface::Stack &st) {
+  if (!st.reframe) return false;
+  return std::any_of(st.modifiers.begin(), st.modifiers.end(), [](const auto &modifier) {
+    const auto *array = dynamic_cast<const ArrayModifier *>(modifier.get());
+    return array && array->mode != 1;
+  });
+}
+
+/* Shell, air and architectural parts use the same step, measured in the logical piece's current coordinates. */
+std::string run_compound_modifier(const Component &component, std::vector<Mesh> &meshes) {
+  const auto *array = dynamic_cast<const ArrayModifier *>(&component);
+  if (!array || array->mode == 1) {
+    for (Mesh &mesh : meshes) run_modifier(component, mesh);
+    return {};
+  }
+  if (array->merge && meshes.size() > 1) return "its Offset Array cannot merge vertices across Blockout operands";
+  AABB bounds;
+  for (const Mesh &mesh : meshes)
+    for (const Vec3 &v : mesh.positions) {
+      if (!finite_bits(v.x) || !finite_bits(v.y) || !finite_bits(v.z)) return "its Offset Array input is not finite";
+      bounds.add(v);
+    }
+  if (!bounds.valid()) return "its Offset Array has no input bounds";
+  const Vec3 extent = bounds.max - bounds.min;
+  ArrayModifier absolute = *array;
+  absolute.relative_offset = Vec3(0);
+  for (int axis = 0; axis < 3; ++axis) {
+    absolute.constant_offset[axis] += array->relative_offset[axis] * extent[axis];
+    if (!finite_bits(absolute.constant_offset[axis])) return "its Offset Array has no finite placement step";
+  }
+  for (Mesh &mesh : meshes) run_modifier(absolute, mesh);
+  return {};
+}
+
+bool evaluate_preset(const std::vector<blockout::Piece> &pieces, const BlockoutSurface &surface,
+                     size_t first, size_t end, std::vector<Entry> &out) {
+  out.resize(end - first);
+  bool complete = true;
+  for (size_t i = first; i < end; ++i) complete = cached(surface.stacks[i].key, out[i - first]) && complete;
+  if (complete) return false;
+
+  std::vector<Mesh> meshes;
+  meshes.reserve(out.size());
+  std::string failure = surface.stacks[first].reference_refusal;
+  for (size_t i = first; i < end && failure.empty(); ++i) {
+    const auto &st = surface.stacks[i];
+    const auto &piece = pieces[st.index];
+    Mesh &mesh = meshes.emplace_back();
+    if (!blockout::piece_shape_mesh(piece, mesh)) {
+      failure = "an architectural operand could not be made from its numbers";
+      break;
+    }
+    for (Vec3 &v : mesh.positions) v = st.operand_to_piece.point(v);
+    mesh.touch();
+    mesh.face_material.resize(mesh.face_count());
+    for (size_t f = 0; f < mesh.face_count(); ++f) mesh.face_material[f] = blockout_preset_face_class(piece, (uint32_t)f);
+  }
+  if (failure.empty())
+    for (const auto &modifier : surface.stacks[first].modifiers) {
+      failure = run_compound_modifier(*modifier, meshes);
+      if (!failure.empty()) break;
+    }
+  if (failure.empty())
+    for (size_t i = first; i < end; ++i) {
+      Mesh &mesh = meshes[i - first];
+      const Mat4 inverse = surface.stacks[i].operand_to_piece.inverse();
+      for (Vec3 &v : mesh.positions) v = inverse.point(v);
+      tidy(mesh);
+      failure = unusable(mesh);
+      if (!failure.empty()) break;
+    }
+  for (size_t i = first; i < end; ++i) {
+    Entry e;
+    e.why = failure;
+    if (failure.empty()) e.mesh = std::make_shared<Mesh>(std::move(meshes[i - first]));
+    out[i - first] = e;
+    keep(surface.stacks[i].key, e);
+  }
+  g_evaluations.fetch_add(end - first, std::memory_order_relaxed);
+  return true;
 }
 
 std::string short_name(const char *type) {
@@ -298,6 +506,8 @@ void as_mesh_piece(blockout::Piece &p, const BlockoutSurface::Stack &st, std::sh
   p.shape = blockout::Shape::Mesh;
   p.mesh = std::move(m);
   p.mesh_key = st.key;
+  p.stacked_intersect = p.op == blockout::Op::Intersect;
+  p.stacked_material = st.reframe;
   p.blend = 0.0f;
 }
 
@@ -311,13 +521,7 @@ std::string blockout_piece_modifier_refusal(const char *type) {
   return "it reads another object, which a piece's own shape cannot follow";
 }
 
-/* Why this piece takes no stack at all ("" when it does): a room, a door or window, an Intersect piece (ADR 0138 decision 4). */
-std::string blockout_piece_stack_refusal(const BlockoutPiece &bp) {
-  if (bp.is_room()) return "a room's walls, floor and ceiling come from its numbers";
-  if (bp.is_preset()) return "a preset (a column, beam, railing, roof or stair) is several shapes made from its numbers";  // (round 500's presets are collected apart: a stack would never run)
-  if (bp.operation == 2) return "an Intersect piece with a stack is not built yet";
-  return "";
-}
+std::string blockout_piece_stack_refusal(const BlockoutPiece &) { return ""; }
 
 /* ---- Round 546: an opening's repeats (ADR 0150) ---- */
 
@@ -492,7 +696,10 @@ size_t blockout_opening_copies(const GameObject &opening, const Mat4 &at, size_t
       q.id = blockout_copy_id(q.id, k);
       if (surface) {
         for (const BlockoutSurface::Stack &st : surface->stacks)
-          if (st.index == i) stacked.push_back({pieces.size(), st.key, st.modifiers});  // (the same key: the copies share one evaluation)
+          if (st.index == i) {
+            stacked.push_back(st);  // (the same key: the copies share one evaluation)
+            stacked.back().index = pieces.size();
+          }
         if (own) {
           BlockoutSurface::Piece sp = surface->pieces[i];
           sp.id = q.id;
@@ -522,15 +729,24 @@ bool blockout_piece_stack_live(const GameObject &piece) {
   return !stack.empty();
 }
 
-/* What the stack is, as a number: each taken modifier's type and fields, in order. With the piece's numbers it keys the evaluated
- * mesh - never the piece's place, so moving or turning the piece keeps it. 0: no live stack. */
+static uint64_t modifier_key(const std::vector<const Component *> &stack) {
+  if (stack.empty()) return 0;
+  uint64_t h = kFnvBasis;
+  for (const Component *c : stack) {
+    h = (h ^ hash_component(const_cast<Component &>(*c))) * kFnvPrime;  // (hash_component reads only)
+    if (const auto *array = fit_curve_array(*c)) {
+      const auto *target = fit_curve_target(*array);
+      h = hash_mix(hash_mix(h, target ? target->id : 0), array->modifier_dependency_hash());
+    }
+  }
+  return h ? h : 1;
+}
+
+/* Taken modifier types, fields and authored reference dependencies, in stack order. */
 uint64_t blockout_piece_stack_hash(const GameObject &piece) {
   std::vector<const Component *> stack;
   blockout_piece_stack(piece, stack);
-  if (stack.empty()) return 0;
-  uint64_t h = kFnvBasis;
-  for (const Component *c : stack) h = (h ^ hash_component(const_cast<Component &>(*c))) * kFnvPrime;  // (hash_component reads only)
-  return h ? h : 1;
+  return modifier_key(stack);
 }
 
 /* The stack run over a piece's shape (a closed mesh in the piece's space), top to bottom, as an object's stack runs (vertex groups
@@ -540,34 +756,99 @@ void blockout_piece_stack_run(const std::vector<const Component *> &stack, Mesh 
   m.touch();
 }
 
-/* The evaluated mesh's key for a piece as it is now (0: no live stack). */
-static uint64_t piece_key(const GameObject &piece, const blockout::Piece &numbers) {
-  const uint64_t stack_key = blockout_piece_stack_hash(piece);
-  return stack_key ? (numbers_key(numbers) ^ stack_key) * kFnvPrime : 0;
-}
-
-void blockout_piece_stack_note(const GameObject &piece, const blockout::Piece &numbers, size_t index, BlockoutSurface &surface) {
-  const uint64_t key = piece_key(piece, numbers);
-  if (!key) return;
+void blockout_piece_stack_note(const GameObject &piece, const blockout::Piece &numbers, size_t index, BlockoutSurface &surface,
+                              const Mat4 *operand_to_piece) {
   BlockoutSurface::Stack st;
   st.index = index;
-  st.key = key;
-  std::vector<const Component *> stack;
-  blockout_piece_stack(piece, stack);
-  for (const Component *c : stack) st.modifiers.push_back(std::shared_ptr<const Component>(c->clone()));
+  st.authored_owner = piece.id;
+  if (operand_to_piece && !surface.stacks.empty() && surface.stacks.back().authored_owner == piece.id) {
+    const auto &previous = surface.stacks.back();
+    st.modifier_key = previous.modifier_key;
+    st.modifiers = previous.modifiers;
+    st.reference_refusal = previous.reference_refusal;
+  } else {
+    std::vector<const Component *> stack;
+    blockout_piece_stack(piece, stack);
+    st.modifier_key = modifier_key(stack);
+    if (!st.modifier_key) return;
+    for (const Component *c : stack) {
+      std::unique_ptr<Component> snapshot(c->clone());
+      if (const auto *array = fit_curve_array(*c); array && st.reference_refusal.empty()) {
+        auto &local = static_cast<ArrayModifier &>(*snapshot);
+        float length = 0.0f;
+        st.reference_refusal = snapshot_fit_length(*array, length);
+        if (st.reference_refusal.empty()) {
+          local.fit_type = 1;
+          local.fit_length = length;
+          local.curve.clear();
+          st.modifier_key = mix_f(st.modifier_key, length);
+        } else {
+          st.modifier_key = hash_mix(st.modifier_key, fnv1a(st.reference_refusal.data(), st.reference_refusal.size()));
+        }
+      }
+      st.modifiers.emplace_back(std::move(snapshot));
+    }
+  }
+  st.key = (numbers_key(numbers) ^ st.modifier_key) * kFnvPrime;
+  if (operand_to_piece) {
+    st.reframe = true;
+    st.operand_to_piece = *operand_to_piece;
+    st.key = mix_bytes(hash_mix(st.key, numbers.id >> 44), operand_to_piece->m, sizeof(operand_to_piece->m));
+  }
   surface.stacks.push_back(std::move(st));
 }
 
-size_t blockout_piece_stacks_apply(std::vector<blockout::Piece> &pieces, const BlockoutSurface &surface) {
+void blockout_preset_stack_keys(BlockoutSurface &surface, size_t first) {
+  if (first >= surface.stacks.size() || !preset_offset_stack(surface.stacks[first])) return;
+  uint64_t group = hash_mix(kFnvBasis, surface.stacks.size() - first);
+  for (size_t i = first; i < surface.stacks.size(); ++i) group = hash_mix(group, surface.stacks[i].key);
+  for (size_t i = first; i < surface.stacks.size(); ++i) surface.stacks[i].key = hash_mix(surface.stacks[i].key, group);
+}
+
+size_t blockout_piece_stacks_apply(std::vector<blockout::Piece> &pieces, const BlockoutSurface &surface,
+                                  std::string *structured_failure, std::vector<blockout::Skipped> *failures) {
   size_t evaluated = 0;
-  for (const BlockoutSurface::Stack &st : surface.stacks) {
-    if (st.index >= pieces.size()) continue;
+  const auto apply = [&](const BlockoutSurface::Stack &st, const Entry &e) {
     blockout::Piece &p = pieces[st.index];
-    const uint64_t before = g_evaluations.load(std::memory_order_relaxed);
-    const Entry e = evaluate(p, st);
-    evaluated += g_evaluations.load(std::memory_order_relaxed) != before;
-    note_refusal(p.id, st.key, e.why);
+    if (!e.why.empty() && (failures || (structured_failure && structured_failure->empty()))) {
+      const auto owner = blockout_piece_owner(p.id);
+      std::string names;
+      for (const auto &mod : st.modifiers) names += (names.empty() ? "" : ", ") + short_name(mod->type_name());
+      const std::string reason = e.why + " (" + names + ")";
+      if (structured_failure && structured_failure->empty())
+        *structured_failure = strprintf("piece %llu %s", (unsigned long long)owner, reason.c_str());
+      if (failures && std::none_of(failures->begin(), failures->end(), [&](const blockout::Skipped &entry) {
+            return entry.id == owner;
+          })) failures->push_back({owner, reason});
+    }
     if (e.mesh) as_mesh_piece(p, st, e.mesh);
+    if (e.room) p.room_stack = e.room, p.mesh_key = st.key;
+  };
+  for (size_t first = 0; first < surface.stacks.size();) {
+    const auto &st = surface.stacks[first];
+    if (st.index >= pieces.size()) {
+      ++first;
+      continue;
+    }
+    if (!preset_offset_stack(st)) {
+      const uint64_t before = g_evaluations.load(std::memory_order_relaxed);
+      const Entry e = evaluate(pieces[st.index], st);
+      evaluated += g_evaluations.load(std::memory_order_relaxed) != before;
+      apply(st, e);
+      ++first;
+      continue;
+    }
+    const auto owner = blockout_piece_owner(pieces[st.index].id);
+    size_t end = first + 1;
+    while (end < surface.stacks.size()) {
+      const auto &next = surface.stacks[end];
+      if (!next.reframe || next.index >= pieces.size() || blockout_piece_owner(pieces[next.index].id) != owner) break;
+      ++end;
+    }
+    std::vector<Entry> group;
+    if (evaluate_preset(pieces, surface, first, end, group)) evaluated += end - first;
+    for (size_t i = first; i < end; ++i) apply(surface.stacks[i], group[i - first]);
+    first = end;
   }
   return evaluated;
 }
@@ -578,12 +859,15 @@ void blockout_piece_stacks_cached(std::vector<blockout::Piece> &pieces, const Bl
   for (const BlockoutSurface::Stack &st : surface.stacks) {
     if (st.index >= pieces.size()) continue;
     Entry e;
-    if (cached(st.key, e) && e.mesh) as_mesh_piece(pieces[st.index], st, e.mesh);
+    if (!cached(st.key, e)) continue;
+    blockout::Piece &p = pieces[st.index];
+    if (e.mesh) as_mesh_piece(p, st, e.mesh);
+    if (e.room) p.room_stack = e.room, p.mesh_key = st.key;
   }
 }
 
 bool blockout_piece_stacked(const BlockoutSurface &surface, size_t index, const blockout::Piece &piece) {
-  if (piece.shape != blockout::Shape::Mesh) return false;
+  if (piece.shape != blockout::Shape::Mesh && !piece.room_stack) return false;
   for (const BlockoutSurface::Stack &st : surface.stacks)
     if (st.index == index) return piece.mesh_key == st.key;  // (the stack's mesh landed; a refused stack leaves the piece's own key)
   return false;
@@ -606,12 +890,6 @@ void blockout_piece_stack_status(const GameObject &blockout, std::vector<std::pa
   blockout_piece_objects(blockout, pieces);
   size_t stacked = 0;
   std::string first;
-  std::unordered_map<uint64_t, std::pair<uint64_t, std::string>> bad;
-  {
-    StackCache &c = cache();
-    std::lock_guard<std::mutex> hold(c.lock);
-    bad = c.refused;
-  }
   const Blockout *b = blockout.get<Blockout>();
   const blockout::Settings st = b ? b->settings() : blockout::Settings();
   const bool grid = st.path == blockout::Path::Field || (st.path == blockout::Path::Auto && !blockout::crisp_available());
@@ -626,19 +904,22 @@ void blockout_piece_stack_status(const GameObject &blockout, std::vector<std::pa
       lines.push_back({"'" + g->name + "': its modifiers do nothing - " + why, true});
       continue;
     }
-    /* A modifier that is on but does nothing on a piece (a kind a piece does not take, put there by the console or Copy to Selected; an
-     * Array that fits a curve): said, so nothing on the piece is silently dead. */
+    // Report unsupported modifiers and the distinct Fit Curve limit on opening repeats.
     for (const auto &c : g->components) {
       if (!c->is_modifier() || !c->enabled) continue;
       const std::string no = taken(c->type_name()) ? instance_refusal(*c) : blockout_piece_modifier_refusal(c->type_name());
       if (!no.empty()) lines.push_back({"'" + g->name + "': its " + short_name(c->type_name()) + " does nothing on a piece - " + no, true});
     }
     if (!blockout_piece_stack_live(*g)) continue;
-    const auto no = bad.find(g->id);
-    /* Only while it is the stack the piece has now: an undo back to a good stack lands the mesh it had without a build to clear it. */
-    if (no != bad.end() && no->second.first == piece_key(*g, bp->to_piece(g->id, Mat4::identity()))) {
-      lines.push_back({"'" + g->name + "': " + no->second.second + " - it is built from its numbers", true});
-      continue;  // (not also "built as a mesh")
+    if (b) {
+      const auto &bad = b->state.status.stack_failures;
+      const auto no = std::find_if(bad.begin(), bad.end(), [&](const blockout::Skipped &entry) { return entry.id == g->id; });
+      if (no != bad.end()) {
+        const char *result = b->state.status.refusal.empty() ? " - it is built from its numbers" :
+                             b->state.faces_mesh ? " - the last mesh stays" : " - the build was refused";
+        lines.push_back({"'" + g->name + "': " + no->why + result, true});
+        continue;
+      }
     }
     if (grid)  // (ADR 0138: on the grid a piece is as coarse as the cell - a wire or shell thinner than it can go)
       for (const auto &c : g->components) {
@@ -664,7 +945,6 @@ void blockout_piece_stack_cache_clear() {
   StackCache &c = cache();
   std::lock_guard<std::mutex> hold(c.lock);
   c.entries.clear();
-  c.refused.clear();
   c.bytes = 0;
 }
 

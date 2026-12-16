@@ -7,8 +7,8 @@ what the machine did and what a person did.
 - **The direction is human.** Emiliano Manalo decides what Blendity is for, which features it gets and in what order,
   reviews the work on GitHub and merges every pull request. Nothing lands without that review.
 - **AI assists with development.** Anthropic's Claude through Claude Code helped build Blendity through 1.0.0.
-  New work continues
-  with OpenAI Codex under the engineering standards in [AGENTS.md](../AGENTS.md). The owner approves task specs
+  OpenAI Codex assisted with the 1.1.0 implementation, tests, reviews, documentation and Blockout updates
+  under the engineering standards in [AGENTS.md](../AGENTS.md). The owner approves task specs
   and architectural decisions before implementation. Separate workers test from the spec and review the change
   before publication. The round's record reports the findings and their resolution.
 - **Attribution follows the work.** Preserve historical `Co-Authored-By: Claude ...` trailers and
@@ -20,15 +20,16 @@ what the machine did and what a person did.
   README come from runs on the machines named there. Where something was not tried (a pen on hardware, a
   particular GPU), the task's record says so.
 
-## What is and isn't in the program
-- **No telemetry.** Blendity sends nothing about you or your work anywhere. The one network use the editor makes on
-  its own is an optional, once-a-day check for a newer release on GitHub (Preferences > Updates, off by one switch).
-- **No AI at run time, except where it says so.** The editor's tools - modeling, sketching, rendering, rigging,
-  physics - are ordinary code. The one learned model is **AI Inbetweening** (task 0130): an optional download
-  (ONNX Runtime and a small network Blendity trained on CMU motion-capture data), offered only when you turn the
-  switch on, running locally on your machine, showing its result as a ghost you apply or discard. It never changes a
-  scene on its own. No other feature calls a model, local or remote.
-- **No cloud.** Scenes, assets, renders and preferences stay on your disk.
+## AI in the editor
+The development assistants described above run outside Blendity. The editor does not submit your scenes or
+prompts to Claude or Codex. **AI Inbetweening** offers a separate download of ONNX Runtime and a model
+trained on CMU motion-capture data. Inference runs locally. Preview the proposed motion and choose whether
+to apply it. The Blockout modifier stack uses geometric operations.
+
+## Privacy and network access
+Blendity does not collect usage telemetry. Version checks and separate offers for missing libraries and MoonRay can contact GitHub. Hosting a session,
+joining a project or publishing through Git can share content and identifying information.
+See [Privacy and network access](PRIVACY.md) for destinations, local records and controls.
 
 ## Using what Blendity makes
 Models, textures, renders and animations you make in Blendity are yours. The program's source is GPL-2.0-or-later

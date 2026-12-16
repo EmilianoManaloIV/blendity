@@ -31,6 +31,9 @@ struct CurvePath {
  * finite are skipped; fewer than two distinct points give an invalid path. */
 CurvePath sample_curve(const Curve &c, const Mat4 &xf, Vec3 up = Vec3(0, 1, 0));
 
+/* Fit Curve measures length using the relative linear transform. Translation would only lose sample precision. */
+float sample_curve_length(const Curve &c, Mat4 relative);
+
 /* Array's Fit Curve: the length of its curve in the array's own space (0 without one). */
 float array_curve_length(const ArrayModifier &a);
 
