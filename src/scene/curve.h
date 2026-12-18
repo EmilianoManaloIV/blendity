@@ -13,6 +13,7 @@
 namespace bl {
 
 struct Curve;
+struct Mesh;
 struct ArrayModifier;
 
 struct CurvePath {
@@ -30,6 +31,10 @@ struct CurvePath {
  * direction the first normal leans to (the frame then follows the curve without twisting). Points that aren't
  * finite are skipped; fewer than two distinct points give an invalid path. */
 CurvePath sample_curve(const Curve &c, const Mat4 &xf, Vec3 up = Vec3(0, 1, 0));
+
+/* Curve modifier frames and deformation, also used by detached Blockout snapshots. */
+CurvePath curve_deform_path(const Curve &curve, const Mat4 &relative, int axis);
+void deform_along_curve(Mesh &mesh, const CurvePath &path, int axis);
 
 /* Fit Curve measures length using the relative linear transform. Translation would only lose sample precision. */
 float sample_curve_length(const Curve &c, Mat4 relative);

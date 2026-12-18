@@ -21,7 +21,7 @@ struct Piece;
 struct Skipped;
 }
 
-/* Why a piece does not take this kind of modifier ("" when it does): it reads another object, or only changes shading. */
+/* Unsupported references or shading-only modifiers give a reason. Curve uses a detached path (ADR 0177). */
 std::string blockout_piece_modifier_refusal(const char *type);
 /* Why this piece takes no stack at all ("" when it does): a room, a preset, an Intersect piece. (A door or window takes one since
  * round 546: its Array and Mirror repeat it - blockout_opening_placements - and the rest reshape its hole.) */
@@ -39,7 +39,7 @@ void blockout_piece_stack_run(const std::vector<const Component *> &stack, Mesh 
 /* The snapshot's part (main thread): when `piece`'s object carries a live stack, its note - `index` its place in the snapshot's piece
  * list, the key of the evaluated mesh (the kernel piece's numbers and the stack), clones of the modifiers - goes into `surface`. */
 void blockout_piece_stack_note(const GameObject &piece, const blockout::Piece &numbers, size_t index, BlockoutSurface &surface,
-                              const Mat4 *operand_to_piece = nullptr);
+                              const Mat4 *operand_to_piece = nullptr, const Mat4 *cutter_to_opening = nullptr);
 /* Make each evaluated operand depend on every input of a preset's shared Offset Array. */
 void blockout_preset_stack_keys(BlockoutSurface &surface, size_t first);
 /* The build's part (its worker): each noted piece becomes a mesh piece - its shape from its numbers, then its stack - taken from a
@@ -90,6 +90,8 @@ inline size_t blockout_copy_of(uint64_t id) { return (id >> 63) ? (size_t)((id >
 size_t blockout_opening_copies(const GameObject &opening, const Mat4 &at, size_t first, std::vector<blockout::Piece> &pieces, BlockoutSurface *surface);
 /* The stacks evaluated since the start (any Blockout, any thread). */
 uint64_t blockout_piece_stack_evaluations();
+/* Paths sampled on worker cache misses, including refused paths. */
+uint64_t blockout_piece_curve_samples();
 /* The cache of evaluated meshes: emptied (a new or opened scene), its size now (entries and bytes of points and corners), its caps. */
 void blockout_piece_stack_cache_clear();
 void blockout_piece_stack_cache_size(size_t &entries, size_t &bytes);

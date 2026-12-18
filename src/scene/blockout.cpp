@@ -1890,6 +1890,7 @@ bool piece_shape_mesh(const Piece &piece, Mesh &out) {
     out.corner_verts = piece.mesh->corner_verts;
     out.uvs = piece.mesh->uvs;
     out.face_material = piece.mesh->face_material;
+    out.vertex_groups = piece.mesh->vertex_groups;
     out.color_attributes = piece.mesh->color_attributes;
     out.active_color = piece.mesh->active_color;
     out.render_color = piece.mesh->render_color;

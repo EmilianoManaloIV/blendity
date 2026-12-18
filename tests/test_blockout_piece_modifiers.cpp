@@ -186,11 +186,12 @@ void tests_round514() {
     CHECK(again && r514_count(*again, "BevelModifier") == 0);
   });
 
-  test("blockout piece modifiers: which modifiers a piece takes - Bevel, Array, Mirror, Subdivision yes; Boolean, Curve, Lattice, Armature, Smooth Normals no, each with a reason", [] {
+  test("blockout piece modifiers: Bevel, Array, Mirror, Subdivision and Curve are offered; Boolean, Lattice, Armature and Smooth Normals each have a refusal reason", [] {
+    // ADR 0177 replaces Curve's original refusal with a detached reference.
     for (const char *t : {"BevelModifier", "ArrayModifier", "MirrorModifier", "SolidifyModifier", "SubdivisionSurface", "DisplaceModifier", "DecimateModifier",
-                          "TriangulateModifier", "WeldModifier", "WireframeModifier", "ScrewModifier", "CastModifier", "SimpleDeformModifier", "SmoothModifier"})
+                          "TriangulateModifier", "WeldModifier", "WireframeModifier", "ScrewModifier", "CastModifier", "SimpleDeformModifier", "SmoothModifier", "CurveModifier"})
       CHECK(blockout_piece_modifier_refusal(t).empty());
-    for (const char *t : {"BooleanModifier", "CurveModifier", "LatticeModifier", "MeshDeformModifier", "SkinModifier", "NormalTransferModifier", "SmoothNormalsModifier"}) {
+    for (const char *t : {"BooleanModifier", "LatticeModifier", "MeshDeformModifier", "SkinModifier", "NormalTransferModifier", "SmoothNormalsModifier"}) {
       const std::string why = blockout_piece_modifier_refusal(t);
       std::printf("    %s: %s\n", t, why.c_str());
       CHECK(!why.empty());
@@ -1028,7 +1029,8 @@ void tests_round514_engineer_b() {
     CHECK(box != nullptr);
     if (!box) return;
     ed.select_for_test(box->id, false);
-    const char *const refused[][2] = {{"Boolean", "BooleanModifier"},   {"Curve", "CurveModifier"},          {"Lattice", "LatticeModifier"},
+    // Curve moved to the enabled menu cases because its path is captured for the worker.
+    const char *const refused[][2] = {{"Boolean", "BooleanModifier"}, {"Lattice", "LatticeModifier"},
                                       {"Mesh Deform", "MeshDeformModifier"}, {"Armature (Skin)", "SkinModifier"}, {"Smooth Normals", "SmoothNormalsModifier"},
                                       {"Normal Transfer", "NormalTransferModifier"}};
     for (const auto &r : refused) {
@@ -1041,11 +1043,12 @@ void tests_round514_engineer_b() {
       CHECK(!blockout_piece_modifier_refusal(r[1]).empty());
     }
     size_t want = 0;
-    for (const char *label : {"Weld", "Array", "Mirror", "Decimate"}) {
+    for (const char *label : {"Weld", "Array", "Mirror", "Decimate", "Curve"}) {
       CHECK(r514_click_key(ed, "Add Modifier"));
       CHECK(r514_click_key(ed, std::string("menu:") + label));
       CHECK(r514e_modifiers(*box) == ++want);
     }
+    CHECK(box->get<CurveModifier>() != nullptr);
   });
 
   test("blockout piece modifiers: room and Intersect stacks are reported as active", [] {
@@ -2883,6 +2886,337 @@ void tests_round820() {
   });
 }
 
+Curve *r830_bent_path(GameObject &path) {
+  auto *curve = path.add<Curve>();
+  curve->type = 2;
+  curve->points = {{Vec3(0), 0, 1}, {Vec3(1, 0, 0), 10, 1.1f}, {Vec3(9, 0, 4), 20, 1.25f}};
+  return curve;
+}
+
+bool r830_same_points(const Mesh &a, const Mesh &b, const Mat4 &a_to_b = Mat4::identity()) {
+  if (a.vert_count() != b.vert_count()) return false;
+  std::vector<bool> matched(b.vert_count(), false);
+  for (const Vec3 &v : a.positions) {
+    const Vec3 p = a_to_b.point(v);
+    size_t i = 0;
+    while (i < b.vert_count() && (matched[i] || !(length(p - b.positions[i]) < 1e-4f))) ++i;
+    if (i == b.vert_count()) return false;
+    matched[i] = true;
+  }
+  return true;
+}
+
+void tests_round830() {
+  test("blockout piece modifiers: Curve bends an Array along the chosen axis in ordinary stack order", [] {
+    blockout_piece_stack_cache_clear();
+    Scene scene;
+    auto *owner = scene.create("Blockout");
+    owner->add<Blockout>();
+    auto *path = scene.create("Bending path");
+    path->set_local_position(Vec3(3, 1, 2));
+    r830_bent_path(*path);
+    Mesh array_first;
+
+    for (int scenario = 0; scenario < 3; ++scenario) {
+      const bool bend_first = scenario == 1;
+      const int axis = scenario == 2 ? 2 : 0;
+      auto *piece = scene.create("Box", owner);
+      auto *shape = piece->add<BlockoutPiece>();
+      // Keep the asymmetric source and Array step fixed while changing the deform axis.
+      shape->size = Vec3(6.0f, 0.8f, 0.8f);
+      piece->set_local_position(Vec3(3, 1, 2));
+      piece->set_local_rotation(Quat::euler(Vec3(0, 15, 0)));
+
+      auto *ordinary = scene.create("Ordinary mesh");
+      ordinary->set_local(piece->local());
+      const auto add_array = [](GameObject &obj) {
+        auto *array = obj.add<ArrayModifier>();
+        array->count = 2;
+        array->relative_offset = Vec3(0);
+        array->constant_offset = Vec3(8.0f, 0, 0);
+      };
+      for (GameObject *obj : {piece, ordinary}) {
+        if (!bend_first) add_array(*obj);
+        auto *bend = obj->add<CurveModifier>();
+        bend->object = path->name;
+        bend->deform_axis = axis;
+        if (bend_first) add_array(*obj);
+      }
+
+      BlockoutSnapshotNotes notes;
+      blockout::Settings settings;
+      std::vector<blockout::Piece> pieces;
+      blockout_snapshot(*owner, pieces, settings, &notes);
+      CHECK(pieces.size() == 1 && notes.surface.stacks.size() == 1);
+      if (pieces.size() != 1) return;
+      Mesh stock;
+      CHECK(blockout::piece_shape_mesh(pieces.front(), stock));
+      ordinary->add<MeshFilter>()->mesh = std::make_shared<Mesh>(stock);
+      const Mesh *reference = ordinary->evaluated_mesh();
+      std::string refusal;
+      blockout_piece_stacks_apply(pieces, notes.surface, &refusal);
+      const auto &bent = pieces.front().mesh;
+      CHECK(refusal.empty() && bent && reference);
+      if (!bent || !reference) return;
+      CHECK(bent->vert_count() == 2 * stock.vert_count() && r514_open_edges(*bent) == 0);
+      CHECK(r830_same_points(*bent, *reference));
+      if (scenario == 0) {
+        CHECK(bent->bounds().max.z > stock.bounds().max.z + 2.0f);
+        array_first = *bent;
+      } else {
+        CHECK(!r830_same_points(*bent, array_first));
+      }
+      scene.destroy(piece);
+      scene.destroy(ordinary);
+    }
+  });
+
+  test("blockout piece modifiers: Curve uses vertex group weights from a referenced mesh", [] {
+    Scene scene;
+    auto *owner = scene.create("Blockout");
+    owner->add<Blockout>();
+    auto *source = scene.create("Mesh source");
+    auto box = primitives::cube(2.0f);
+    std::vector<float> weights;
+    for (const Vec3 &v : box->positions) weights.push_back(v.x < 0.0f ? 0.0f : 0.5f);
+    box->vertex_groups.push_back({"Bend here", weights});
+    source->add<MeshFilter>()->mesh = box;
+
+    auto *path = scene.create("Offset path");
+    auto *curve = path->add<Curve>();
+    curve->type = 2;
+    curve->points = {{Vec3(0, 0, 2), 0, 1}, {Vec3(4, 0, 2), 0, 1}};
+    auto *piece = scene.create("Weighted box", owner);
+    auto *shape = piece->add<BlockoutPiece>();
+    shape->shape = (int)blockout::Shape::Mesh;
+    shape->mesh_object = source->name;
+    auto *bend = piece->add<CurveModifier>();
+    bend->object = path->name;
+    bend->vertex_group = "Bend here";
+
+    BlockoutSnapshotNotes notes;
+    blockout::Settings settings;
+    std::vector<blockout::Piece> pieces;
+    blockout_snapshot(*owner, pieces, settings, &notes);
+    std::string refusal;
+    blockout_piece_stacks_apply(pieces, notes.surface, &refusal);
+    CHECK(refusal.empty() && pieces.size() == 1 && pieces.front().mesh);
+    if (pieces.size() != 1 || !pieces.front().mesh) return;
+    Mesh expected = *box;
+    for (size_t i = 0; i < expected.vert_count(); ++i) expected.positions[i].z += 2.0f * weights[i];
+    CHECK(r830_same_points(*pieces.front().mesh, expected));
+    CHECK(!r830_same_points(*box, expected));
+  });
+
+  test("blockout piece modifiers: Curve snapshots survive deleted paths and fresh translation and point edits rebuild geometry", [] {
+    Scene scene;
+    auto *owner = scene.create("Blockout");
+    owner->add<Blockout>();
+    auto *piece = scene.create("Box", owner);
+    piece->add<BlockoutPiece>()->size = Vec3(6, 1, 1);
+    auto *path = scene.create("Path");
+    auto *curve = r830_bent_path(*path);
+    auto *bend = piece->add<CurveModifier>();
+    bend->object = path->name;
+
+    BlockoutSnapshotNotes frozen_notes;
+    blockout::Settings frozen_settings;
+    std::vector<blockout::Piece> frozen;
+    blockout_snapshot(*owner, frozen, frozen_settings, &frozen_notes);
+    const uint64_t original_key = blockout_snapshot_hash(frozen, frozen_settings, &frozen_notes);
+    BlockoutSnapshotNotes original_notes;
+    std::vector<blockout::Piece> original;
+    blockout_snapshot(*owner, original, frozen_settings, &original_notes);
+    blockout_piece_stack_cache_clear();
+    std::string refusal;
+    blockout_piece_stacks_apply(original, original_notes.surface, &refusal);
+    CHECK(refusal.empty() && original.size() == 1 && original.front().mesh);
+    if (original.size() != 1 || !original.front().mesh) return;
+
+    path->set_local_position(Vec3(0, 0, 3));
+    BlockoutSnapshotNotes moved_notes;
+    blockout::Settings moved_settings;
+    std::vector<blockout::Piece> moved;
+    blockout_snapshot(*owner, moved, moved_settings, &moved_notes);
+    const uint64_t moved_key = blockout_snapshot_hash(moved, moved_settings, &moved_notes);
+    CHECK(moved_key != original_key);
+    blockout_piece_stacks_apply(moved, moved_notes.surface, &refusal);
+    CHECK(refusal.empty() && moved.size() == 1 && moved.front().mesh);
+    if (moved.size() != 1 || !moved.front().mesh) return;
+    CHECK(r830_same_points(*original.front().mesh, *moved.front().mesh, Mat4::translate(Vec3(0, 0, 3))));
+
+    // Reflect the final point across Z without changing either straight segment's length.
+    curve->points.back().position.z = -4.0f;
+    BlockoutSnapshotNotes edited_notes;
+    blockout::Settings edited_settings;
+    std::vector<blockout::Piece> edited;
+    blockout_snapshot(*owner, edited, edited_settings, &edited_notes);
+    CHECK(blockout_snapshot_hash(edited, edited_settings, &edited_notes) != moved_key);
+    blockout_piece_stacks_apply(edited, edited_notes.surface, &refusal);
+    CHECK(refusal.empty() && edited.size() == 1 && edited.front().mesh);
+    if (edited.size() == 1 && edited.front().mesh) CHECK(!r830_same_points(*edited.front().mesh, *moved.front().mesh));
+
+    scene.destroy(path);
+    blockout_piece_stack_cache_clear();  // Force the old snapshot to evaluate after losing its scene reference.
+    CHECK(blockout_piece_stacks_apply(frozen, frozen_notes.surface, &refusal) == 1);
+    CHECK(refusal.empty() && frozen.size() == 1 && frozen.front().mesh);
+    if (frozen.size() == 1 && frozen.front().mesh) CHECK(r514e_bits(*frozen.front().mesh, *original.front().mesh));
+
+    bend->enabled = false;
+    BlockoutSnapshotNotes inactive_notes;
+    blockout::Settings inactive_settings;
+    std::vector<blockout::Piece> inactive;
+    blockout_snapshot(*owner, inactive, inactive_settings, &inactive_notes);
+    CHECK(inactive_notes.surface.stacks.empty() && inactive_notes.refused.empty());
+    CHECK(inactive.size() == 1 && inactive.front().shape == blockout::Shape::Box && !inactive.front().mesh);
+  });
+
+  test("blockout piece modifiers: invalid Curve references retain the last landed shape and Undo restores the reference", [] {
+    blockout_piece_stack_cache_clear();
+    Editor ed;
+    ed.init_headless(900, 600);
+    auto *piece = r514_box(ed);
+    CHECK(piece != nullptr);
+    if (!piece) return;
+    auto *owner = blockout_of_piece(*piece);
+    CHECK(owner != nullptr);
+    if (!owner) return;
+    const std::string piece_name = piece->name, owner_name = owner->name;
+    piece->get<BlockoutPiece>()->size = Vec3(6, 1, 1);
+    auto *path = ed.scene().create("Bend Path");
+    path->set_local_position(piece->world_matrix().point(Vec3(0)));
+    r830_bent_path(*path);
+    auto *wrong = ed.scene().create("No Curve here");
+    wrong->add<MeshFilter>()->mesh = primitives::cube(1.0f);
+    auto *unusable = ed.scene().create("Zero length path");
+    auto *zero = unusable->add<Curve>();
+    zero->type = 2;
+    zero->points = {{Vec3(0), 0, 1}, {Vec3(0), 0, 1}};
+    auto *bend = piece->add<CurveModifier>();
+    bend->object = path->name;
+    r514e_land(ed, *owner);
+    CHECK(owner->get<Blockout>()->state.status.refusal.empty());
+    const MeshPtr landed = owner->get<MeshFilter>()->mesh;
+    CHECK(landed && landed->face_count() > 0 && !r514_numbers_build(*owner));
+    if (!landed || landed->face_count() == 0) return;
+    ed.mark_changed_for_test("Valid Curve reference");
+    r514_settle(ed);
+
+    const std::pair<std::string, const char *> failures[] = {{"Unknown target", "missing"}, {wrong->name, "has no Curve"},
+                                                           {unusable->name, "no usable length"}, {piece_name, "piece itself"}};
+    for (const auto &failure : failures) {
+      bend->object = failure.first;
+      r514e_land(ed, *owner);
+      CHECK(owner->get<MeshFilter>()->mesh == landed);
+      const auto &status = owner->get<Blockout>()->state.status.stack_failures;
+      CHECK(status.size() == 1);
+      if (status.size() == 1) {
+        CHECK(status.front().id == piece->id);
+        CHECK(status.front().why.find("Curve") != std::string::npos);
+        CHECK(status.front().why.find(failure.second) != std::string::npos);
+      }
+    }
+    ed.mark_changed_for_test("Invalid Curve reference");
+    ed.command("undo");
+    owner = ed.scene().find_by_name(owner_name);
+    piece = ed.scene().find_by_name(piece_name);
+    CHECK(owner && piece && piece->get<CurveModifier>() && piece->get<CurveModifier>()->object == "Bend Path");
+    if (!owner) return;
+    r514e_land(ed, *owner);
+    CHECK(owner->get<Blockout>()->state.status.stack_failures.empty());
+    CHECK(r514_mesh(*owner) && r514e_bits(*r514_mesh(*owner), *landed));
+  });
+
+  test("blockout piece modifiers: Curve bends railing posts and rails in their shared piece space", [] {
+    Scene scene;
+    auto *owner = scene.create("Blockout");
+    owner->add<Blockout>();
+    auto *rail = scene.create("Railing", owner);
+    auto *shape = rail->add<BlockoutPiece>();
+    blockout_preset_defaults(*shape, kPresetRailing);
+    auto *path = scene.create("Rail path");
+    r830_bent_path(*path);
+    auto *bend = rail->add<CurveModifier>();
+    bend->object = path->name;
+    auto *ordinary = scene.create("Undeformed railing operand");
+    auto *ordinary_curve = ordinary->add<CurveModifier>();
+    ordinary_curve->object = path->name;
+
+    std::vector<blockout::Piece> pieces;
+    BlockoutSnapshotNotes notes;
+    blockout::Settings settings;
+    blockout_piece_stack_cache_clear();
+    const uint64_t samples = blockout_piece_curve_samples();
+    blockout_snapshot(*owner, pieces, settings, &notes);
+    CHECK(blockout_piece_curve_samples() == samples);
+    CHECK(pieces.size() > 2 && notes.surface.stacks.size() == pieces.size());
+    const auto inputs = pieces;
+    std::string refusal;
+    blockout_piece_stacks_apply(pieces, notes.surface, &refusal);
+    CHECK(refusal.empty());
+    CHECK(blockout_piece_curve_samples() == samples + 1);
+    auto replay = inputs;
+    CHECK(blockout_piece_stacks_apply(replay, notes.surface, &refusal) == 0);
+    CHECK(blockout_piece_curve_samples() == samples + 1);
+    size_t changed = 0;
+    for (size_t i = 0; i < pieces.size(); ++i) {
+      Mesh stock;
+      CHECK(blockout::piece_shape_mesh(inputs[i], stock));
+      for (Vec3 &v : stock.positions) v = inputs[i].to_blockout.point(v);
+      Mesh expected = stock;
+      run_modifier(*ordinary_curve, expected);
+      changed += !r830_same_points(stock, expected);
+      CHECK(pieces[i].mesh && r514_open_edges(*pieces[i].mesh) == 0);
+      if (pieces[i].mesh) CHECK(r830_same_points(*pieces[i].mesh, expected, pieces[i].to_blockout));
+    }
+    CHECK(changed > 1);
+  });
+
+  test("blockout piece modifiers: Curve bends the raised cutter of a window before Array repeats it", [] {
+    Scene scene;
+    auto *owner = scene.create("Blockout");
+    owner->add<Blockout>();
+    auto *window = scene.create("Window", owner);
+    auto *opening = window->add<BlockoutPiece>();
+    opening->opening = 2;
+    opening->width = 1.0f;
+    opening->sill = 1.0f;
+    opening->head = 2.0f;
+    opening->depth = 0.4f;
+    auto *path = scene.create("Twisted path");
+    auto *curve = path->add<Curve>();
+    curve->type = 2;
+    curve->points = {{Vec3(0), 90, 1}, {Vec3(5, 0, 0), 90, 1}};
+    auto *repeat = window->add<ArrayModifier>();
+    repeat->count = 2;
+    repeat->relative_offset = Vec3(0);
+    repeat->constant_offset = Vec3(4, 0, 0);
+    window->add<CurveModifier>()->object = path->name;
+
+    std::vector<blockout::Piece> pieces;
+    blockout::Settings settings;
+    BlockoutSnapshotNotes notes;
+    blockout_snapshot(*owner, pieces, settings, &notes);
+    CHECK(pieces.size() == 2 && notes.surface.stacks.size() == 2);
+    if (pieces.size() != 2) return;
+    std::string refusal;
+    blockout_piece_stacks_apply(pieces, notes.surface, &refusal);
+    CHECK(refusal.empty());
+    for (size_t i = 0; i < pieces.size(); ++i) {
+      const auto &cutter = pieces[i];
+      CHECK(cutter.op == blockout::Op::Subtract && blockout_copy_of(cutter.id) == i);
+      CHECK(cutter.mesh && r514_open_edges(*cutter.mesh) == 0);
+      if (!cutter.mesh) continue;
+      AABB bounds;
+      for (const Vec3 &v : cutter.mesh->positions) bounds.add(cutter.to_blockout.point(v));
+      const Vec3 center = (bounds.min + bounds.max) * 0.5f;
+      CHECK_NEAR(center.x, 4.0f * (float)i, 1e-4f);
+      CHECK_NEAR(center.y, 0.0f, 1e-4f);
+      CHECK_NEAR(center.z, 1.5f, 1e-4f);
+    }
+  });
+}
+
 }  // namespace
 
 void run_blockout_piece_modifiers_tests() {
@@ -2890,4 +3224,5 @@ void run_blockout_piece_modifiers_tests() {
   tests_round514();
   tests_round514_engineer();
   tests_round820();
+  tests_round830();
 }

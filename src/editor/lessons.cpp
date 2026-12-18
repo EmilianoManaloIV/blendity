@@ -2508,20 +2508,23 @@ A Blockout piece can carry modifiers of its own. They run on that piece's shape 
 
 # How it works
 - The stack runs on the piece's own shape, in its own axes: a Mirror mirrors across the piece's planes, an Array steps along its X, Y and Z. Turn the piece and the whole row turns with it.
-- It runs on the build's background worker, and the result is kept: moving or turning the piece takes it from there and runs nothing; changing one of its numbers or a modifier's field runs the stack once.
+- The build worker reuses a result while the piece's numbers, modifier settings and referenced inputs stay the same. Moving a piece relative to its Curve can change the bend.
 - Order: each piece's stack first, then the pieces are combined, then the Blockout's own modifiers (if it has any) run over the combined result.
 - A piece with a stack is built as a mesh: slower and less exact than its numbers, and its Blend radius is not used - nor that of the pieces it touches (a mesh piece turns off the rounding of its cluster; the status says so). Flat faces it makes still merge with its neighbours' in one plane, and its curved faces shade smooth.
 - If a stack leaves no closed solid, the status names the failing piece. A failed rebuild keeps the last valid mesh.
 
 # What a piece takes
 - Every modifier that changes a mesh by itself: Bevel, Array, Mirror, Solidify, Subdivision Surface, Displace, Decimate, Triangulate, Weld, Wireframe, Screw, Cast, Simple Deform, Smooth.
-- Array's Fit Curve mode can use an authored scene Curve. Boolean, Curve, Lattice, Mesh Deform, Armature, Normal Transfer and Smooth Normals remain unavailable in a piece's Add Modifier list. Use a Subtract piece for a cut.
+- Create a path with GameObject > Curve. Select the piece, choose Add Modifier > Deform > Curve, set Object to that path and choose Deform Axis. The piece's origin follows the start of the path. Add subdivisions above Curve for a smoother bend.
+- For a row of solids, put Array above Curve and choose the same path for Fit Curve and Curve. Opening repeats use Fixed Count or Fit Length. They repeat the bent cutter, and Mirror assumes a symmetric opening. Separate frames and door leaves keep their own transforms.
+- Boolean, Lattice, Mesh Deform, Armature, Normal Transfer and Smooth Normals remain unavailable. Use a Subtract piece for a cut.
 - Rooms, Intersect pieces and architectural presets have their own stacks. For openings, see "Modifiers on a door or window".
 - Apply is refused on a piece: Bake the Blockout to Mesh to keep the result as a mesh. Bake and Unbake keep every piece's modifiers.
 
 ? You put an Array of 10 on one column and then drag that column across the room. Does the Array run again on every frame? | No: the stack's result is kept by the piece's numbers and modifiers, not by its place - moving or turning the piece takes the kept mesh, and only changing a number or a modifier runs the stack again.
 ? The Blockout has a Mirror of its own and one column carries a Bevel. Which runs first? | The column's Bevel, on the column's shape; then the pieces are combined; then the Blockout's Mirror mirrors the whole result - bevelled column included.
-? Why is the Boolean modifier off for a piece? | A Boolean reads another object, and a piece's shape is made from its numbers alone; on a Blockout the same cut is a Subtract piece - exact and live.
+? What makes a row turn along the path? | Array's Fit Curve sets the count. Curve below it bends the copies.
+? Why is the Boolean modifier off for a piece? | The Blockout already combines the solids. Use a Subtract piece for a live cut.
 )"},
     {"Modifiers on a door or window", "An Array of windows along a wall from one, a Mirror across a facade, a bevelled hole", R"(
 A door or window piece takes modifiers too, in two ways. An Array or a Mirror repeats the whole opening - each copy a hole with its frame, glass and a door's leaf - while every other modifier reshapes the hole itself. Width, Head and Sill stay one opening's size.

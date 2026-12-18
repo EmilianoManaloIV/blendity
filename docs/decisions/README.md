@@ -178,6 +178,7 @@ Open each record for its status, amendments and superseding decisions. The numbe
 | [0169](0169-project-git.md) | Keep project Git and live collaboration separate |
 
 | [0176](0176-field-surface.md) | Transfer attributes only on proven Field surfaces |
+| [0177](0177-blockout-curve.md) | Capture Curve deformation in piece space |
 
 ## Template
 
