@@ -231,15 +231,24 @@ void CurveModifier::modify(Mesh &m) const {
   const Curve *cv = nullptr;
   const GameObject *t = curve_target(*this, object, &cv);
   if (!t) return;
-  const int k = std::max(0, std::min(deform_axis, 5)), ax = k % 3;
+  deform_along_curve(m, curve_deform_path(*cv, owner->world_matrix().inverse() * t->world_matrix(), deform_axis), deform_axis);
+}
+
+static int normal_axis(int ax) { return ax == 1 ? 2 : 1; }
+
+CurvePath curve_deform_path(const Curve &curve, const Mat4 &relative, int axis) {
+  Vec3 up(0.0f);
+  up[normal_axis(std::clamp(axis, 0, 5) % 3)] = 1.0f;
+  return sample_curve(curve, relative, up);
+}
+
+void deform_along_curve(Mesh &m, const CurvePath &path, int axis) {
+  const int k = std::clamp(axis, 0, 5), ax = k % 3;
   const float sign = k >= 3 ? -1.0f : 1.0f;
   /* The mesh's coordinate along `up_axis` goes along the curve's normal, `side_axis` along tangent x normal, so a
    * straight curve along the deform axis leaves the mesh as it is. */
-  const int up_axis = ax == 1 ? 2 : 1, side_axis = 3 - ax - up_axis;
+  const int up_axis = normal_axis(ax), side_axis = 3 - ax - up_axis;
   const float side_sign = (ax == 2 ? -1.0f : 1.0f) * sign;
-  Vec3 up(0.0f);
-  up[up_axis] = 1.0f;
-  const CurvePath path = sample_curve(*cv, owner->world_matrix().inverse() * t->world_matrix(), up);
   if (!path.valid()) return;
   for (Vec3 &v : m.positions) {
     if (!finite_bits(v.x) || !finite_bits(v.y) || !finite_bits(v.z)) continue;

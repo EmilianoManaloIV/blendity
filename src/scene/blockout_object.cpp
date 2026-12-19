@@ -1046,10 +1046,10 @@ BlockoutSurface::Piece surface_of(const BlockoutPiece &bp, uint64_t id) {
 }
 
 /* A styled window: its made pieces, each with the window's surface notes. False: the window is built plain. */
-bool collect_window(const BlockoutPiece &bp, uint64_t id, const Mat4 &m, std::vector<blockout::Piece> &pieces, BlockoutSnapshotNotes *notes, float grid_cell) {
+bool collect_window(const BlockoutPiece &bp, uint64_t id, std::vector<blockout::Piece> &pieces, BlockoutSnapshotNotes *notes, float grid_cell) {
   std::vector<blockout::Piece> made;
   BlockoutWindowFit fit;
-  const bool built = blockout_window_pieces(bp, id, m, made, grid_cell, &fit);
+  const bool built = blockout_window_pieces(bp, id, Mat4::identity(), made, grid_cell, &fit);
   if (notes && (fit.coarse || fit.plain)) notes->window_fits.push_back(fit);
   if (!built) return false;
   const bool ring = bp.is_styled_door() && bp.style == kDoorRevolving;  // (round 547: the Solid and Glass materials are the frame's and the glass's objects', except a ring's)
@@ -1119,10 +1119,14 @@ void collect(const GameObject &g, const Mat4 &to_here, std::vector<blockout::Pie
       continue;
     }
     const size_t first = pieces.size();  // (round 546: an opening's pieces from here on are copied for each of its placements)
-    if (bp && bp->enabled && bp->is_styled_opening() && collect_window(*bp, c->id, m, pieces, notes, grid_cell)) {
-      for (size_t i = first; notes && i < pieces.size(); i++)  // (round 546: the reshaping modifiers on the one hole round 547 makes - a Revolving door's drum)
-        if (const int part = window_part(pieces[i].id) & ~kPartDoorFlag; part == kPartHole || (part == kPartDrum && pieces[i].shape == blockout::Shape::Cylinder))
-          blockout_piece_stack_note(*c, pieces[i], i, notes->surface);  // (a Revolving door's drum: the cylinder, not its entry box - one evaluation, no seam between two)
+    if (bp && bp->enabled && bp->is_styled_opening() && collect_window(*bp, c->id, pieces, notes, grid_cell)) {
+      for (size_t i = first; i < pieces.size(); i++) {
+        const Mat4 cutter = pieces[i].to_blockout;
+        pieces[i].to_blockout = m * cutter;
+        const int part = window_part(pieces[i].id) & ~kPartDoorFlag;
+        if (notes && (part == kPartHole || (part == kPartDrum && pieces[i].shape == blockout::Shape::Cylinder)))
+          blockout_piece_stack_note(*c, pieces[i], i, notes->surface, nullptr, &cutter);
+      }
       blockout_opening_copies(*c, m, first, pieces, notes ? &notes->surface : nullptr);
       collect(*c, m, pieces, notes, grid_cell);
       continue;
@@ -1136,7 +1140,10 @@ void collect(const GameObject &g, const Mat4 &to_here, std::vector<blockout::Pie
         if (notes) notes->refused.push_back({c->id, why});
       }
       else {
-        if (notes) blockout_piece_stack_note(*c, p, pieces.size(), notes->surface);  // (round 514: a stack on the piece, run on the build's worker)
+        if (notes) {
+          const Mat4 cutter = bp->shape_offset();
+          blockout_piece_stack_note(*c, p, pieces.size(), notes->surface, nullptr, bp->opening ? &cutter : nullptr);
+        }
         pieces.push_back(std::move(p));
         if (source && notes) notes->sources.push_back(source->id);
         if (notes) {

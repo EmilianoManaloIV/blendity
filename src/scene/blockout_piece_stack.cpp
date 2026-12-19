@@ -29,10 +29,10 @@ namespace bl {
 
 namespace {
 
-/* The modifiers that change a mesh by themselves (ADR 0138 decision 4). */
+/* Local modifiers and detached Curve inputs (ADR 0138, ADR 0177). */
 const char *const kPieceTakes[] = {"BevelModifier",       "ArrayModifier",      "MirrorModifier",     "SolidifyModifier", "SubdivisionSurface",
                                    "DisplaceModifier",    "DecimateModifier",   "TriangulateModifier", "WeldModifier",     "WireframeModifier",
-                                   "ScrewModifier",       "CastModifier",       "SimpleDeformModifier", "SmoothModifier"};
+                                   "ScrewModifier",       "CastModifier",       "SimpleDeformModifier", "SmoothModifier", "CurveModifier"};
 
 bool taken(const char *type) {
   for (const char *t : kPieceTakes)
@@ -62,24 +62,108 @@ bool finite_fit_matrix(const Mat4 &m) {
   return std::all_of(std::begin(m.m), std::end(m.m), [](float value) { return finite_bits(value); });
 }
 
-std::string snapshot_fit_length(const ArrayModifier &a, float &length) {
-  const auto *target = fit_curve_target(a);
-  if (!target) return "its Array Fit Curve target is missing";
-  if (target == a.owner) return "its Array Fit Curve cannot reference the piece itself";
-  const Curve *curve = target->get<Curve>();
-  if (!curve) return "its Array Fit Curve target has no Curve";
-  const Mat4 owner = a.owner->world_matrix(), source = target->world_matrix();
+const char *curve_input(const Component &c, const GameObject *target, const Curve *&curve, Mat4 &relative) {
+  if (!target) return " target is missing";
+  if (target == c.owner) return " cannot reference the piece itself";
+  curve = target->get<Curve>();
+  if (!curve) return " target has no Curve";
+  const Mat4 owner = c.owner->world_matrix(), source = target->world_matrix();
   const float determinant = dot(cross(owner.column(0), owner.column(1)), owner.column(2));
   if (!finite_fit_matrix(owner) || !finite_fit_matrix(source) || !finite_bits(determinant) ||
       std::fabs(determinant) < 1e-30f)
-    return "its Array Fit Curve has an invalid relative transform";
-  const Mat4 relative = owner.inverse() * source;
+    return " has an invalid relative transform";
+  relative = owner.inverse() * source;
   if (!std::all_of(relative.m, relative.m + 12, [](float value) { return finite_bits(value); }))
-    return "its Array Fit Curve has an invalid relative transform";
+    return " has an invalid relative transform";
+  return nullptr;
+}
+
+std::string snapshot_fit_length(const ArrayModifier &a, float &length) {
+  const Curve *curve = nullptr;
+  Mat4 relative;
+  if (const char *why = curve_input(a, fit_curve_target(a), curve, relative)) return std::string("its Array Fit Curve") + why;
   length = sample_curve_length(*curve, relative);
   if (!finite_bits(length) || !(length > 0.0f)) return "its Array Fit Curve target has no usable length";
   return "";
 }
+
+const GameObject *deform_target(const CurveModifier &c) {
+  return c.owner && c.owner->scene && !c.object.empty() ? c.owner->scene->find_by_name(c.object) : nullptr;
+}
+
+/* Keep run_modifier's vertex-group handling, but never query the scene on a worker. */
+struct PieceCurve final : CurveModifier {
+  Curve curve;
+  Mat4 relative = Mat4::identity();
+  bool cutter = false;
+  Mat4 to_opening = Mat4::identity();
+  explicit PieceCurve(const CurveModifier &c) : CurveModifier(c) { owner = nullptr; }
+  std::unique_ptr<Component> clone() const override { return std::make_unique<PieceCurve>(*this); }
+};
+
+struct SampledBend final : CurveModifier {
+  CurvePath path;
+  bool cutter;
+  Mat4 to_opening;
+  explicit SampledBend(const PieceCurve &c)
+      : CurveModifier(c), path(curve_deform_path(c.curve, c.relative, c.deform_axis)), cutter(c.cutter), to_opening(c.to_opening) {}
+  std::unique_ptr<Component> clone() const override { return std::make_unique<SampledBend>(*this); }
+  void modify(Mesh &mesh) const override {
+    // Only Curve changes frames. Other opening modifiers still act around the cutter's own centre.
+    if (cutter)
+      for (Vec3 &v : mesh.positions) v = to_opening.point(v);
+    deform_along_curve(mesh, path, deform_axis);
+    if (cutter) {
+      const Mat4 back = to_opening.inverse();
+      for (Vec3 &v : mesh.positions) v = back.point(v);
+    }
+  }
+};
+
+std::string capture_path(const CurveModifier &c, PieceCurve &snapshot) {
+  const Curve *curve = nullptr;
+  Mat4 relative;
+  if (const char *why = curve_input(c, deform_target(c), curve, relative)) return std::string("its Curve modifier") + why;
+  if (!finite_fit_matrix(relative)) return "its Curve modifier has an invalid relative transform";
+  snapshot.curve = *curve;
+  snapshot.curve.owner = nullptr;
+  snapshot.relative = relative;
+  return {};
+}
+
+/* Worker-local. Preset operands share their modifier pointers. Release potentially large samples
+ * when the next stack starts, without mutating the snapshot or retaining paths in the mesh cache. */
+std::atomic<uint64_t> g_curve_samples{0};
+struct WorkerStack {
+  const BlockoutSurface::Stack *source = nullptr;
+  std::vector<const Component *> stack;
+  std::vector<std::unique_ptr<SampledBend>> bends;
+  std::string failure;
+
+  const std::string &prepare(const BlockoutSurface::Stack &st) {
+    if (source && st.modifiers == source->modifiers) return failure;
+    source = &st;
+    stack.clear();
+    bends.clear();
+    failure = st.reference_refusal;
+    if (!failure.empty()) return failure;
+    for (const auto &modifier : st.modifiers) {
+      if (const auto *bend = dynamic_cast<const PieceCurve *>(modifier.get())) {
+        auto sampled = std::make_unique<SampledBend>(*bend);
+        g_curve_samples.fetch_add(1, std::memory_order_relaxed);
+        if (!sampled->path.valid()) {
+          failure = "its Curve modifier target has no usable length";
+          break;
+        }
+        stack.push_back(sampled.get());
+        bends.push_back(std::move(sampled));
+      } else {
+        stack.push_back(modifier.get());
+      }
+    }
+    return failure;
+  }
+};
 
 uint64_t mix_f(uint64_t h, float f) {
   uint32_t bits = 0;
@@ -345,16 +429,15 @@ std::string run_compound_modifier(const Component &component, std::vector<Mesh> 
 
 /* A noted piece's stack: from the cache (its mesh or why it gave none), else its shape and its stack, kept either way. The piece's
  * refusal note follows what this build used, so the status never says what an earlier stack did (round 514's review). */
-Entry evaluate(const blockout::Piece &numbers, const BlockoutSurface::Stack &st) {
+Entry evaluate(const blockout::Piece &numbers, const BlockoutSurface::Stack &st, WorkerStack &worker) {
   Entry e;
   if (cached(st.key, e)) return e;
-  if (!st.reference_refusal.empty()) {
-    e.why = st.reference_refusal;
+  e.why = worker.prepare(st);
+  if (!e.why.empty()) {
     keep(st.key, e);
     return e;
   }
-  std::vector<const Component *> stack;
-  for (const auto &c : st.modifiers) stack.push_back(c.get());
+  const auto &stack = worker.stack;
   if (numbers.room) {
     auto room = std::make_shared<blockout::RoomStack>();
     std::vector<Mesh> parts;
@@ -438,7 +521,7 @@ std::string run_compound_modifier(const Component &component, std::vector<Mesh> 
 }
 
 bool evaluate_preset(const std::vector<blockout::Piece> &pieces, const BlockoutSurface &surface,
-                     size_t first, size_t end, std::vector<Entry> &out) {
+                     size_t first, size_t end, std::vector<Entry> &out, WorkerStack &worker) {
   out.resize(end - first);
   bool complete = true;
   for (size_t i = first; i < end; ++i) complete = cached(surface.stacks[i].key, out[i - first]) && complete;
@@ -446,7 +529,7 @@ bool evaluate_preset(const std::vector<blockout::Piece> &pieces, const BlockoutS
 
   std::vector<Mesh> meshes;
   meshes.reserve(out.size());
-  std::string failure = surface.stacks[first].reference_refusal;
+  std::string failure = worker.prepare(surface.stacks[first]);
   for (size_t i = first; i < end && failure.empty(); ++i) {
     const auto &st = surface.stacks[i];
     const auto &piece = pieces[st.index];
@@ -461,7 +544,7 @@ bool evaluate_preset(const std::vector<blockout::Piece> &pieces, const BlockoutS
     for (size_t f = 0; f < mesh.face_count(); ++f) mesh.face_material[f] = blockout_preset_face_class(piece, (uint32_t)f);
   }
   if (failure.empty())
-    for (const auto &modifier : surface.stacks[first].modifiers) {
+    for (const auto *modifier : worker.stack) {
       failure = run_compound_modifier(*modifier, meshes);
       if (!failure.empty()) break;
     }
@@ -533,7 +616,7 @@ uint64_t blockout_modifiers_hash(const GameObject &g) {
 }
 
 bool blockout_opening_repeat(const Component &c) {
-  if (const auto *a = dynamic_cast<const ArrayModifier *>(&c)) return a->fit_type != 2;  // (fitted to a curve: refused, as on any piece)
+  if (const auto *a = dynamic_cast<const ArrayModifier *>(&c)) return a->fit_type != 2;  // Fit Curve cannot place opening repeats.
   return dynamic_cast<const MirrorModifier *>(&c) != nullptr;
 }
 
@@ -737,6 +820,9 @@ static uint64_t modifier_key(const std::vector<const Component *> &stack) {
     if (const auto *array = fit_curve_array(*c)) {
       const auto *target = fit_curve_target(*array);
       h = hash_mix(hash_mix(h, target ? target->id : 0), array->modifier_dependency_hash());
+    } else if (const auto *bend = dynamic_cast<const CurveModifier *>(c)) {
+      const auto *target = deform_target(*bend);
+      h = hash_mix(hash_mix(h, target ? target->id : 0), bend->modifier_dependency_hash());
     }
   }
   return h ? h : 1;
@@ -757,7 +843,7 @@ void blockout_piece_stack_run(const std::vector<const Component *> &stack, Mesh 
 }
 
 void blockout_piece_stack_note(const GameObject &piece, const blockout::Piece &numbers, size_t index, BlockoutSurface &surface,
-                              const Mat4 *operand_to_piece) {
+                              const Mat4 *operand_to_piece, const Mat4 *cutter_to_opening) {
   BlockoutSurface::Stack st;
   st.index = index;
   st.authored_owner = piece.id;
@@ -772,6 +858,21 @@ void blockout_piece_stack_note(const GameObject &piece, const blockout::Piece &n
     st.modifier_key = modifier_key(stack);
     if (!st.modifier_key) return;
     for (const Component *c : stack) {
+      if (const auto *bend = dynamic_cast<const CurveModifier *>(c)) {
+        auto local = std::make_shared<PieceCurve>(*bend);
+        if (cutter_to_opening) {
+          local->cutter = true;
+          local->to_opening = *cutter_to_opening;
+          st.modifier_key = mix_bytes(st.modifier_key, cutter_to_opening->m, sizeof(cutter_to_opening->m));
+        }
+        if (st.reference_refusal.empty()) {
+          st.reference_refusal = capture_path(*bend, *local);
+          if (!st.reference_refusal.empty())
+            st.modifier_key = hash_mix(st.modifier_key, fnv1a(st.reference_refusal.data(), st.reference_refusal.size()));
+        }
+        st.modifiers.emplace_back(std::move(local));
+        continue;
+      }
       std::unique_ptr<Component> snapshot(c->clone());
       if (const auto *array = fit_curve_array(*c); array && st.reference_refusal.empty()) {
         auto &local = static_cast<ArrayModifier &>(*snapshot);
@@ -824,6 +925,7 @@ size_t blockout_piece_stacks_apply(std::vector<blockout::Piece> &pieces, const B
     if (e.mesh) as_mesh_piece(p, st, e.mesh);
     if (e.room) p.room_stack = e.room, p.mesh_key = st.key;
   };
+  WorkerStack worker;
   for (size_t first = 0; first < surface.stacks.size();) {
     const auto &st = surface.stacks[first];
     if (st.index >= pieces.size()) {
@@ -832,7 +934,7 @@ size_t blockout_piece_stacks_apply(std::vector<blockout::Piece> &pieces, const B
     }
     if (!preset_offset_stack(st)) {
       const uint64_t before = g_evaluations.load(std::memory_order_relaxed);
-      const Entry e = evaluate(pieces[st.index], st);
+      const Entry e = evaluate(pieces[st.index], st, worker);
       evaluated += g_evaluations.load(std::memory_order_relaxed) != before;
       apply(st, e);
       ++first;
@@ -846,7 +948,7 @@ size_t blockout_piece_stacks_apply(std::vector<blockout::Piece> &pieces, const B
       ++end;
     }
     std::vector<Entry> group;
-    if (evaluate_preset(pieces, surface, first, end, group)) evaluated += end - first;
+    if (evaluate_preset(pieces, surface, first, end, group, worker)) evaluated += end - first;
     for (size_t i = first; i < end; ++i) apply(surface.stacks[i], group[i - first]);
     first = end;
   }
@@ -940,6 +1042,7 @@ void blockout_piece_stack_status(const GameObject &blockout, std::vector<std::pa
 }
 
 uint64_t blockout_piece_stack_evaluations() { return g_evaluations.load(std::memory_order_relaxed); }
+uint64_t blockout_piece_curve_samples() { return g_curve_samples.load(std::memory_order_relaxed); }
 
 void blockout_piece_stack_cache_clear() {
   StackCache &c = cache();
