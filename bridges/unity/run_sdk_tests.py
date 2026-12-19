@@ -16,6 +16,7 @@ import os
 import shutil
 import subprocess
 import sys
+from run_replay_tests import replay_passed
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.normpath(os.path.join(HERE, "..", ".."))
@@ -77,6 +78,10 @@ def copy_project(src, dst):
 
 def run_project(unity, work, name, method):
     proj = os.path.join(work, name)
+    if not os.path.isfile(os.path.join(proj, DONE)):
+        raise SystemExit("SDK replay requires the completed scratch copy: " + proj)
+    with open(os.path.join(proj, ".blendity-smoke-project"), "a"):
+        pass
     report = os.path.join(work, name + "_sdk.json")
     if os.path.exists(report):
         os.remove(report)
@@ -92,7 +97,7 @@ def run_project(unity, work, name, method):
     i = text.find("<test-run")
     summary = text[i:text.find(">", i) + 1] if i >= 0 else "no results"
     data = json.loads(read(report)) if os.path.exists(report) else {"passed": False, "exception": "no report"}
-    return r.returncode, data, t.returncode, summary
+    return r.returncode, data, t.returncode or int(not replay_passed(results)), summary
 
 
 def main(argv):

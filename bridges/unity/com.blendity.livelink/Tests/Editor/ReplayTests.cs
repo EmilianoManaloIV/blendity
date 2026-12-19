@@ -4,15 +4,34 @@
 // applier and checks the scene it leaves. The session: Blendity's sample scene, a toon cube "Box", a rig of two bones;
 // then the Box moved to (1, 2, 3), its material recoloured, one vertex moved, a bone turned 30 degrees, the Sphere
 // deleted, Play and Stop.
+using System.Collections;
+using System.Collections.Generic;
 using System.IO;
+using System.Linq;
+using System.Text;
 using NUnit.Framework;
 using UnityEditor;
+using UnityEditor.SceneManagement;
 using UnityEngine;
+using UnityEngine.SceneManagement;
+using UnityEngine.TestTools;
 
 namespace Blendity.LiveLink.Tests
 {
     public class ReplayTests
     {
+        const string MeshFolder = "Assets/Blendity Live Link/Meshes/";
+        string wavePath;
+        Scene testScene;
+        Scene originalScene;
+        string scenePath;
+        string manualMeshPath;
+
+        static string ProjectFile(string relativePath)
+        {
+            return Path.Combine(Application.dataPath, "..", relativePath);
+        }
+
         static string FixturePath()
         {
             var pkg = UnityEditor.PackageManager.PackageInfo.FindForAssembly(typeof(LiveLinkApplier).Assembly);
@@ -21,12 +40,227 @@ namespace Blendity.LiveLink.Tests
             return Path.GetFullPath(Path.Combine(pkg.resolvedPath, "..", "..", "..", "tests", "fixtures", "livelink_stream.bin"));
         }
 
-        [TearDown]
-        public void RemoveTheLinkedObjects()
+        [SetUp]
+        public void OpenScratchScene()
         {
-            var root = GameObject.Find(LiveLinkApplier.RootName);
-            if (root != null)
-                Object.DestroyImmediate(root);
+            if (!File.Exists(ProjectFile(".blendity-smoke-project")))
+                Assert.Ignore("Use a disposable Unity project marked with .blendity-smoke-project.");
+            Assert.IsNull(GameObject.Find(LiveLinkApplier.RootName), "Start with no existing linked hierarchy.");
+            originalScene = SceneManager.GetActiveScene();
+            testScene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive);
+            Assert.IsTrue(SceneManager.SetActiveScene(testScene));
+        }
+
+        [TearDown]
+        public void CloseScratchScene()
+        {
+            if (originalScene.IsValid() && originalScene.isLoaded)
+                SceneManager.SetActiveScene(originalScene);
+            if (testScene.IsValid() && testScene.isLoaded)
+                EditorSceneManager.CloseScene(testScene, true);
+            if (!string.IsNullOrEmpty(scenePath))
+                AssetDatabase.DeleteAsset(scenePath);
+            if (!string.IsNullOrEmpty(manualMeshPath))
+                AssetDatabase.DeleteAsset(manualMeshPath);
+            if (wavePath != null && AssetDatabase.LoadAssetAtPath<AnimationClip>(wavePath) != null)
+                AssetDatabase.DeleteAsset(wavePath);
+            originalScene = default;
+            testScene = default;
+            scenePath = null;
+            manualMeshPath = null;
+            wavePath = null;
+        }
+
+        void SaveAndReopen()
+        {
+            scenePath = AssetDatabase.GenerateUniqueAssetPath("Assets/BlendityMeshReplay.unity");
+            Assert.IsTrue(EditorSceneManager.SaveScene(testScene, scenePath));
+            Assert.IsTrue(EditorSceneManager.CloseScene(testScene, true));
+            testScene = EditorSceneManager.OpenScene(scenePath, OpenSceneMode.Additive);
+            Assert.IsTrue(SceneManager.SetActiveScene(testScene));
+        }
+
+        static string MeshGuid(Mesh mesh)
+        {
+            Assert.NotNull(mesh);
+            Assert.IsTrue(EditorUtility.IsPersistent(mesh));
+            var path = AssetDatabase.GetAssetPath(mesh);
+            StringAssert.StartsWith(MeshFolder, path);
+            StringAssert.EndsWith(".asset", path);
+            Assert.AreEqual(mesh, AssetDatabase.LoadMainAssetAtPath(path));
+            var guid = AssetDatabase.AssetPathToGUID(path);
+            Assert.IsNotEmpty(guid);
+            return guid;
+        }
+
+        static string[] LodMeshGuids(GameObject go)
+        {
+            return go.GetComponent<LODGroup>().GetLODs().Select(lod =>
+                MeshGuid(lod.renderers[0].GetComponent<MeshFilter>().sharedMesh)).ToArray();
+        }
+
+        static LiveLinkMessage MeshFor(LiveLinkMessage source, long id)
+        {
+            var json = new Dictionary<string, object>(source.Json) { ["id"] = (double)id };
+            return new LiveLinkMessage { Json = json, Bin = source.Bin };
+        }
+
+        static void Apply(LiveLinkApplier applier, string json, byte[] bytes = null)
+        {
+            var stream = new LiveLinkStream();
+            var header = Encoding.UTF8.GetBytes(json + "\n");
+            stream.Feed(header, header.Length);
+            if (bytes != null)
+                stream.Feed(bytes, bytes.Length);
+            applier.Apply(stream.Next());
+        }
+
+        static void MakeObject(LiveLinkApplier applier, int id, string name)
+        {
+            Apply(applier, "{\"t\":\"object\",\"id\":" + id + ",\"name\":\"" + name +
+                "\",\"kind\":\"mesh\",\"active\":true,\"materials\":[1,2]}");
+        }
+
+        static byte[] TwoSubmeshes()
+        {
+            const string document = @"{""asset"":{""version"":""2.0""},""buffers"":[{""byteLength"":84}],
+                ""bufferViews"":[{""buffer"":0,""byteOffset"":0,""byteLength"":72},
+                                  {""buffer"":0,""byteOffset"":72,""byteLength"":6},
+                                  {""buffer"":0,""byteOffset"":78,""byteLength"":6}],
+                ""accessors"":[{""bufferView"":0,""componentType"":5126,""count"":3,""type"":""VEC3""},
+                               {""bufferView"":0,""byteOffset"":36,""componentType"":5126,""count"":3,""type"":""VEC3""},
+                               {""bufferView"":1,""componentType"":5123,""count"":3,""type"":""SCALAR""},
+                               {""bufferView"":2,""componentType"":5123,""count"":3,""type"":""SCALAR""}],
+                ""meshes"":[{""primitives"":[{""attributes"":{""POSITION"":0},""indices"":2,""extras"":{""slot"":0}},
+                                           {""attributes"":{""POSITION"":1},""indices"":3,""extras"":{""slot"":1}}]}]}";
+            var json = Encoding.UTF8.GetBytes(document.PadRight((document.Length + 3) & ~3));
+            using (var stream = new MemoryStream())
+            using (var writer = new BinaryWriter(stream))
+            {
+                writer.Write(0x46546C67u);
+                writer.Write(2u);
+                writer.Write(28 + json.Length + 84);
+                writer.Write(json.Length);
+                writer.Write(0x4E4F534Au);
+                writer.Write(json);
+                writer.Write(84);
+                writer.Write(0x004E4942u);
+                foreach (var p in new float[] { 0, 0, 0, 1, 0, 0, 0, 1, 0, 2, 0, 0, 3, 0, 0, 2, 1, 0 })
+                    writer.Write(p);
+                foreach (var i in new ushort[] { 0, 1, 2, 0, 1, 2 })
+                    writer.Write(i);
+                return stream.ToArray();
+            }
+        }
+
+        static void ApplyMesh(LiveLinkApplier applier, int id, int level = 0)
+        {
+            var bin = TwoSubmeshes();
+            var description = level == 0 ? "\"t\":\"mesh\"" : "\"t\":\"lodmesh\",\"level\":" + level;
+            Apply(applier, "{" + description + ",\"id\":" + id +
+                ",\"topology\":42,\"verts\":6,\"bin\":" + bin.Length + "}", bin);
+        }
+
+        static void Deform(LiveLinkApplier applier, int id, float y)
+        {
+            var bytes = new byte[6 * 12];
+            float[] x = { 0, 1, 0, 2, 3, 2 };
+            for (int i = 0; i < x.Length; ++i)
+            {
+                System.BitConverter.GetBytes(x[i]).CopyTo(bytes, i * 12);
+                System.BitConverter.GetBytes(y + (i % 3 == 2 ? 1f : 0f)).CopyTo(bytes, i * 12 + 4);
+            }
+            Apply(applier, "{\"t\":\"deform\",\"id\":" + id +
+                ",\"topology\":42,\"verts\":6,\"bin\":" + bytes.Length + "}", bytes);
+        }
+
+        [Test]
+        public void SameNamesAndRemotePathsKeepSeparateAssetsAndLeaveReplacedMeshesAlone()
+        {
+            var applier = new LiveLinkApplier();
+            const string remoteName = "../../BlendityManualReplay";
+            MakeObject(applier, 71, remoteName);
+            MakeObject(applier, 72, remoteName);
+            ApplyMesh(applier, 71);
+            ApplyMesh(applier, 72);
+            var go = applier.Objects[71];
+            var filter = go.GetComponent<MeshFilter>();
+            var ownedGuid = MeshGuid(filter.sharedMesh);
+            Assert.AreNotEqual(ownedGuid, MeshGuid(applier.Objects[72].GetComponent<MeshFilter>().sharedMesh));
+            Apply(applier, "{\"t\":\"lod\",\"id\":71,\"screen\":[0.5,0.25],\"ratio\":[1,0.5],\"cull\":false}");
+            ApplyMesh(applier, 71, 1);
+            var lodGuids = LodMeshGuids(go);
+            ApplyMesh(applier, 71, 1);
+            CollectionAssert.AreEqual(lodGuids, LodMeshGuids(go));
+            Apply(applier, "{\"t\":\"lod\",\"id\":71,\"screen\":[]}");
+            Assert.IsNull(go.GetComponent<LODGroup>());
+            Assert.NotNull(AssetDatabase.LoadAssetAtPath<Mesh>(AssetDatabase.GUIDToAssetPath(lodGuids[1])));
+
+            var manual = Object.Instantiate(filter.sharedMesh);
+            manualMeshPath = AssetDatabase.GenerateUniqueAssetPath("Assets/BlendityManualReplay.asset");
+            AssetDatabase.CreateAsset(manual, manualMeshPath);
+            var manualVertices = manual.vertices;
+            var manualBytes = File.ReadAllBytes(ProjectFile(manualMeshPath));
+            var manualGuid = AssetDatabase.AssetPathToGUID(manualMeshPath);
+            filter.sharedMesh = manual;
+            manual.name = "An unrelated unsaved edit";
+            EditorUtility.SetDirty(manual);
+            Deform(applier, 71, 3f);
+            CollectionAssert.AreEqual(manualVertices, manual.vertices);
+            ApplyMesh(applier, 71);
+            Assert.AreEqual(ownedGuid, MeshGuid(filter.sharedMesh));
+            applier.FlushMeshAssets();
+            Assert.AreEqual(manual, AssetDatabase.LoadAssetAtPath<Mesh>(manualMeshPath));
+            Assert.AreEqual(manualGuid, AssetDatabase.AssetPathToGUID(manualMeshPath));
+            CollectionAssert.AreEqual(manualVertices, manual.vertices);
+            CollectionAssert.AreEqual(manualBytes, File.ReadAllBytes(ProjectFile(manualMeshPath)),
+                "A scoped flush leaves unrelated dirty assets on disk alone.");
+
+            Apply(applier, "{\"t\":\"delete\",\"id\":71}");
+            Assert.IsTrue(go == null);
+            Assert.NotNull(AssetDatabase.LoadAssetAtPath<Mesh>(AssetDatabase.GUIDToAssetPath(ownedGuid)));
+        }
+
+        [UnityTest]
+        public IEnumerator VertexEditsStayLiveAndSaveTogetherWithColliderAndSubmeshes()
+        {
+            var applier = new LiveLinkApplier();
+            MakeObject(applier, 73, "Replay collider");
+            ApplyMesh(applier, 73);
+            Apply(applier, "{\"t\":\"collider\",\"id\":73,\"shape\":\"mesh\"}");
+            var mesh = applier.Objects[73].GetComponent<MeshFilter>().sharedMesh;
+            var guid = MeshGuid(mesh);
+            var path = ProjectFile(AssetDatabase.GUIDToAssetPath(guid));
+            applier.FlushMeshAssets();
+            var onDisk = File.ReadAllBytes(path);
+            for (int y = 1; y <= 3; ++y)
+            {
+                Deform(applier, 73, y);
+                Assert.AreEqual((float)y, mesh.vertices[0].y);
+                CollectionAssert.AreEqual(onDisk, File.ReadAllBytes(path), "A streamed vertex update does not save immediately.");
+            }
+            var deadline = EditorApplication.timeSinceStartup + 10;
+            while (File.ReadAllBytes(path).SequenceEqual(onDisk) && EditorApplication.timeSinceStartup < deadline)
+            {
+                yield return null;
+                applier.Settle();
+            }
+            CollectionAssert.AreNotEqual(onDisk, File.ReadAllBytes(path), "Settling writes the updated vertices.");
+            var settled = File.ReadAllBytes(path);
+            Deform(applier, 73, 4f);
+            CollectionAssert.AreEqual(settled, File.ReadAllBytes(path));
+            applier.FlushMeshAssets();
+            CollectionAssert.AreNotEqual(settled, File.ReadAllBytes(path), "The disconnect flush writes an unsettled edit.");
+            SaveAndReopen();
+            var go = GameObject.Find("Replay collider");
+            var saved = go.GetComponent<MeshFilter>().sharedMesh;
+            Assert.AreEqual(guid, MeshGuid(saved));
+            Assert.AreEqual(4f, saved.vertices[0].y);
+            Assert.AreEqual(5f, saved.vertices[5].y);
+            Assert.AreEqual(2, saved.subMeshCount);
+            CollectionAssert.AreEqual(new[] { 0, 2, 1 }, saved.GetTriangles(0));
+            CollectionAssert.AreEqual(new[] { 3, 5, 4 }, saved.GetTriangles(1));
+            Assert.AreEqual(saved, go.GetComponentInChildren<MeshCollider>().sharedMesh);
         }
 
         static object Member(object o, string name) { return o.GetType().GetField(name).GetValue(o); }
@@ -68,23 +302,37 @@ namespace Blendity.LiveLink.Tests
             string path = FixturePath();
             if (!File.Exists(path))
                 Assert.Ignore("No recorded session at " + path + " (add the package from the Blendity repository)");
+            // The preceding real SDK run may already own the recorded clip's ordinary path.
+            wavePath = LiveLinkApplier.ClipFolder + "/livelink_wave_" + System.Guid.NewGuid().ToString("N") + ".anim";
             var data = File.ReadAllBytes(path);
             var s = new LiveLinkStream();
             s.Feed(data, data.Length);
             var a = new LiveLinkApplier();
             int n = 0;
-            long armId = 0;
+            long armId = 0, boxId = 0;
             byte[] armMesh = null, armPosed = null;  // (round 378: the Arm at rest, and posed as Blendity deformed it for the recorder)
+            LiveLinkMessage armMeshMessage = null;
+            LiveLinkMessage boxMeshMessage = null;
             for (var m = s.Next(); m != null; m = s.Next(), n++)
             {
                 if (m.Type == "object" && m.Json.GetString("name") == "Arm")
                     armId = m.Json.GetId("id");
+                if (m.Type == "object" && m.Json.GetString("name") == "Box")
+                    boxId = m.Json.GetId("id");
                 if (m.Type == "mesh" && armId != 0 && m.Json.GetId("id") == armId)
+                {
                     armMesh = m.Bin;
+                    armMeshMessage = m;
+                }
                 if (m.Type == "deform" && armId != 0 && m.Json.GetId("id") == armId)
                     armPosed = m.Bin;
+                if (m.Type == "mesh" && boxId != 0 && m.Json.GetId("id") == boxId)
+                    boxMeshMessage = m;
+                if (m.Type == "clip")
+                    m.Json["asset"] = Path.GetFileName(wavePath);
                 a.Apply(m);
             }
+            a.FlushMeshAssets();
             Assert.Greater(n, 20);
             Assert.AreEqual(0, s.PendingBytes);
             var box = GameObject.Find("Box");
@@ -92,6 +340,9 @@ namespace Blendity.LiveLink.Tests
             Assert.That(Vector3.Distance(box.transform.localPosition, new Vector3(1, 2, 3)), Is.LessThan(1e-5f));
             var mesh = box.GetComponent<MeshFilter>().sharedMesh;
             Assert.AreEqual(36, mesh.triangles.Length);  // (12 triangles)
+            var boxGuid = MeshGuid(mesh);
+            var boxVertices = mesh.vertices;
+            var boxTriangles = mesh.triangles;
             var mat = box.GetComponent<MeshRenderer>().sharedMaterial;
             Assert.AreEqual("Cel", mat.name);
             // Round 377: the Base Map from its PNG bytes (a 4x4 checker), the colour made gamma.
@@ -109,6 +360,9 @@ namespace Blendity.LiveLink.Tests
             Assert.AreEqual(1, arm.sharedMesh.blendShapeCount);
             Assert.That(arm.GetBlendShapeWeight(0), Is.EqualTo(25f).Within(1e-3f));
             Assert.AreEqual(arm.sharedMesh.vertexCount, arm.sharedMesh.boneWeights.Length);
+            var armGuid = MeshGuid(arm.sharedMesh);
+            var armBinds = arm.sharedMesh.bindposes;
+            var armWeights = arm.sharedMesh.boneWeights;
             // ...and Unity's skinning puts every vertex where Blendity's did (the turned bone, the smile at 25).
             var rest = GlbReader.ReadMesh(armMesh);
             var baked = new Mesh();
@@ -135,6 +389,8 @@ namespace Blendity.LiveLink.Tests
             Assert.AreEqual(crate.GetComponent<MeshRenderer>(), lods[0].renderers[0]);
             Assert.AreEqual("Crate_LOD2", lods[2].renderers[0].name);
             Assert.NotNull(lods[2].renderers[0].GetComponent<MeshFilter>().sharedMesh);
+            var crateGuids = LodMeshGuids(crate);
+            CollectionAssert.AllItemsAreUnique(crateGuids);
             Assert.That(lods[0].screenRelativeTransitionHeight, Is.EqualTo(0.5f).Within(1e-5f));
             Assert.That(lods[1].screenRelativeTransitionHeight, Is.EqualTo(0.25f).Within(1e-5f));
             Assert.That(lods[2].screenRelativeTransitionHeight, Is.EqualTo(0f).Within(1e-5f));
@@ -172,7 +428,7 @@ namespace Blendity.LiveLink.Tests
             var upper = GameObject.Find("Upper").transform;
             AnimationClip wave;
             Assert.IsTrue(a.Clips.TryGetValue(rig.GetComponent<BlendityLink>().Id, out wave) && wave != null);
-            Assert.AreEqual(LiveLinkApplier.ClipFolder + "/livelink_wave.anim", AssetDatabase.GetAssetPath(wave));
+            Assert.AreEqual(wavePath, AssetDatabase.GetAssetPath(wave));
             Vector3 wantP = upper.localPosition;
             Quaternion wantR = upper.localRotation;
             upper.localPosition = Vector3.zero;
@@ -190,12 +446,22 @@ namespace Blendity.LiveLink.Tests
             Assert.That(Vector3.Distance(upper.localPosition, Vector3.Lerp(t30, t31, 0.25f)), Is.LessThan(1e-5f));
             // A second session (a reconnect) keeps the one asset.
             var again = new LiveLinkApplier();
+            var waveGuid = AssetDatabase.AssetPathToGUID(wavePath);
+            Assert.IsNotEmpty(waveGuid);
             var s2 = new LiveLinkStream();
             s2.Feed(data, data.Length);
             for (var m = s2.Next(); m != null; m = s2.Next())
+            {
+                if (m.Type == "clip")
+                    m.Json["asset"] = Path.GetFileName(wavePath);
                 again.Apply(m);
-            Assert.AreEqual(1, AssetDatabase.FindAssets("t:AnimationClip", new[] { LiveLinkApplier.ClipFolder }).Length);
-            AssetDatabase.DeleteAsset(LiveLinkApplier.ClipFolder + "/livelink_wave.anim");  // (only the test's own: never the folder)
+            }
+            again.FlushMeshAssets();
+            Assert.AreEqual(boxGuid, MeshGuid(box.GetComponent<MeshFilter>().sharedMesh));
+            Assert.AreEqual(armGuid, MeshGuid(arm.sharedMesh));
+            CollectionAssert.AreEqual(crateGuids, LodMeshGuids(crate));
+            var replayedWave = again.Clips[rig.GetComponent<BlendityLink>().Id];
+            Assert.AreEqual(waveGuid, AssetDatabase.AssetPathToGUID(AssetDatabase.GetAssetPath(replayedWave)));
             // Round 376: the look - a gradient with fog 5-40 m, half a stop up, Bloom 0.8 and a Vignette.
             Assert.IsTrue(RenderSettings.fog);
             Assert.AreEqual(UnityEngine.Rendering.AmbientMode.Trilight, RenderSettings.ambientMode);
@@ -219,7 +485,32 @@ namespace Blendity.LiveLink.Tests
             Assert.That(color.postExposure.value, Is.EqualTo(0.5f).Within(1e-5f));
             Debug.Log("Blendity Live Link: the URP Volume checked (Bloom, exposure)");
 #endif
-            Object.DestroyImmediate(GameObject.Find(LiveLinkApplier.RootName));
+            SaveAndReopen();
+            var savedBox = GameObject.Find("Box").GetComponent<MeshFilter>().sharedMesh;
+            Assert.AreEqual(boxGuid, MeshGuid(savedBox));
+            CollectionAssert.AreEqual(boxVertices, savedBox.vertices);
+            CollectionAssert.AreEqual(boxTriangles, savedBox.triangles);
+            var savedArm = GameObject.Find("Arm").GetComponent<SkinnedMeshRenderer>();
+            Assert.AreEqual(armGuid, MeshGuid(savedArm.sharedMesh));
+            CollectionAssert.AreEqual(armBinds, savedArm.sharedMesh.bindposes);
+            CollectionAssert.AreEqual(armWeights, savedArm.sharedMesh.boneWeights);
+            Assert.AreEqual("Upper", savedArm.bones[1].name);
+            Assert.AreEqual("Smile", savedArm.sharedMesh.GetBlendShapeName(0));
+            Assert.That(savedArm.GetBlendShapeWeight(0), Is.EqualTo(25f).Within(1e-3f));
+            CollectionAssert.AreEqual(crateGuids, LodMeshGuids(GameObject.Find("Crate")));
+            Assert.NotNull(boxMeshMessage);
+            var reopened = new LiveLinkApplier();
+            reopened.Apply(boxMeshMessage);
+            Assert.AreEqual(boxGuid, MeshGuid(GameObject.Find("Box").GetComponent<MeshFilter>().sharedMesh));
+            var armObject = savedArm.gameObject;
+            reopened.Apply(MeshFor(boxMeshMessage, armId));
+            Assert.IsNull(armObject.GetComponent<SkinnedMeshRenderer>());
+            Assert.AreEqual(armGuid, MeshGuid(armObject.GetComponent<MeshFilter>().sharedMesh));
+            Assert.NotNull(armMeshMessage);
+            reopened.Apply(armMeshMessage);
+            Assert.IsNull(armObject.GetComponent<MeshFilter>());
+            Assert.AreEqual(armGuid, MeshGuid(armObject.GetComponent<SkinnedMeshRenderer>().sharedMesh));
+            reopened.FlushMeshAssets();
         }
     }
 }

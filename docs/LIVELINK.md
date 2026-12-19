@@ -1,5 +1,10 @@
 # Live Link: blendity-livelink/1
 
+Unity bridge 1.1.1 saves received geometry as native Unity mesh assets under
+`Assets/Blendity Live Link/Meshes/`. The receiver tracks one asset GUID per linked object and LOD
+in the saved scene. Full mesh messages update that asset and vertex changes are saved after settling.
+The wire format is unchanged. See [Unity mesh files](../bridges/unity/README.md#find-your-mesh-files).
+
 Live Link sends the scene open in Blendity to other programs on the same computer as it changes: a bridge in
 Blender, Unity, Godot or Unreal connects, gets the whole scene, and then every change as it happens. It is one way:
 Blendity is the source, and nothing a client sends is read but its hello. Start it with Window > Live Link or the console:

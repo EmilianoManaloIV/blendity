@@ -11,9 +11,23 @@ import os
 import shutil
 import subprocess
 import sys
+import xml.etree.ElementTree as ET
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PACKAGE = os.path.join(HERE, "com.blendity.livelink").replace("\\", "/")
+
+
+def replay_passed(path):
+    try:
+        root = ET.parse(path).getroot()
+    except (ET.ParseError, OSError):
+        return False
+    cases = list(root.iter("test-case"))
+    required = {"RecordedSessionLeavesTheScene",
+                "VertexEditsStayLiveAndSaveTogetherWithColliderAndSubmeshes",
+                "SameNamesAndRemotePathsKeepSeparateAssetsAndLeaveReplacedMeshesAlone"}
+    return (root.get("result") == "Passed" and required <= {c.get("name") for c in cases}
+            and all(c.get("result") == "Passed" for c in cases))
 
 
 def run(unity, work, base_manifest):
@@ -22,9 +36,13 @@ def run(unity, work, base_manifest):
     results = {}
     for name, urp in (("u376b", False), ("u376u", True)):
         proj = os.path.join(work, name)
+        marker = os.path.join(proj, ".blendity-smoke-project")
+        if os.path.exists(proj) and not os.path.isfile(marker):
+            raise SystemExit("Use a fresh scratch directory for replay tests: " + proj)
         if not os.path.isdir(os.path.join(proj, "ProjectSettings")):
-            shutil.rmtree(proj, ignore_errors=True)
-            subprocess.run([unity, "-batchmode", "-nographics", "-createProject", proj, "-quit", "-logFile", os.path.join(work, name + "_create.log")], check=False)
+            subprocess.run([unity, "-batchmode", "-nographics", "-createProject", proj, "-quit", "-logFile", os.path.join(work, name + "_create.log")], check=True)
+            with open(marker, "a"):
+                pass
         stubs = os.path.join(proj, "Assets", "VrcStubs")
         shutil.rmtree(stubs, ignore_errors=True)
         if os.path.exists(stubs + ".meta"):
@@ -44,12 +62,13 @@ def run(unity, work, base_manifest):
                             "-testFilter", "Blendity.LiveLink.Tests.ReplayTests", "-testResults", out, "-logFile", os.path.join(work, name + "_test.log")], check=False)
         text = open(out, encoding="utf-8").read() if os.path.exists(out) else ""
         i = text.find("<test-run")
-        results[name] = (r.returncode, text[i:i + 400] if i >= 0 else "no results")
+        results[name] = (r.returncode or int(not replay_passed(out)), text[i:i + 400] if i >= 0 else "no results")
     for k, v in results.items():
         print(k, "exit", v[0], v[1])
+    return int(any(v[0] for v in results.values()))
 
 
 if __name__ == "__main__":
     if len(sys.argv) < 3:
         raise SystemExit(__doc__)
-    run(sys.argv[1], sys.argv[2], sys.argv[3] if len(sys.argv) > 3 else None)
+    sys.exit(run(sys.argv[1], sys.argv[2], sys.argv[3] if len(sys.argv) > 3 else None))

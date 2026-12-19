@@ -18,5 +18,19 @@ namespace Blendity.LiveLink
         public string Kind = "empty";
         [Tooltip("The armature object this bone belongs to (0: not a bone).")]
         public long BoneOf;
+        [SerializeField, HideInInspector]
+        string[] meshAssetGuids;
+
+        public string MeshAssetGuid(int level)
+        {
+            return meshAssetGuids != null && level < meshAssetGuids.Length ? meshAssetGuids[level] : null;
+        }
+
+        public void SetMeshAssetGuid(int level, string guid)
+        {
+            if (meshAssetGuids == null || level >= meshAssetGuids.Length)
+                System.Array.Resize(ref meshAssetGuids, level + 1);
+            meshAssetGuids[level] = guid;
+        }
     }
 }

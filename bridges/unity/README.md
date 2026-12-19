@@ -14,6 +14,17 @@ Unity 2022.3 LTS or newer.
   Add package from disk with `bridges/unity/com.blendity.livelink/package.json`. Every file has its `.meta`
   (`tools/unity_meta.py`), as an immutable package needs.
 
+## Find your mesh files
+
+Connect Live Link and look in **Assets > Blendity Live Link > Meshes** in Unity's Project window.
+Each linked mesh gets a Unity `.asset` file named by object ID and level of detail (LOD 0 is the main mesh).
+Static meshes, skinned meshes and meshes with blend shapes use the same folder. Save the scene to keep
+the links across restarts. Reconnecting updates those files in place.
+
+Live vertex changes save after half a second of inactivity, on scene save or on disconnect.
+Duplicate a mesh asset if you want a frozen copy. Removing a linked object or LOD leaves its files
+in the project. Moving a file outside the mesh folder makes the next full update create a new file.
+
 ## Use
 
 Nothing to do: with Auto Connect on (Window > Blendity Live Link; on by default) it connects whenever Blendity's Live

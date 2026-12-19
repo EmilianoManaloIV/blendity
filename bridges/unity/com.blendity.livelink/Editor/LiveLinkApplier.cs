@@ -21,6 +21,7 @@ namespace Blendity.LiveLink
         readonly Dictionary<long, int[]> slots = new Dictionary<long, int[]>();
         readonly Dictionary<long, GlbMesh> meshes = new Dictionary<long, GlbMesh>();
         readonly Dictionary<long, string> topology = new Dictionary<long, string>();
+        readonly Dictionary<long, Mesh> appliedMeshes = new Dictionary<long, Mesh>();
         readonly Dictionary<int, Material> materials = new Dictionary<int, Material>();
         readonly Dictionary<int, string> toonFields = new Dictionary<int, string>();
         readonly Dictionary<string, Texture2D> textures = new Dictionary<string, Texture2D>();
@@ -216,7 +217,10 @@ namespace Blendity.LiveLink
         {
             GameObject go;
             if (Objects.TryGetValue(id, out go) && go != null)
+            {
                 Destroy(go);
+                MeshSceneChanged(root.gameObject);
+            }
             Objects.Remove(id);
             SetParentId(id, 0);
             children[0].Remove(id);
@@ -224,6 +228,7 @@ namespace Blendity.LiveLink
             slots.Remove(id);
             meshes.Remove(id);
             topology.Remove(id);
+            appliedMeshes.Remove(id);
             shapeWeights.Remove(id);
             lodScreens.Remove(id);
             lodCull.Remove(id);
@@ -240,7 +245,7 @@ namespace Blendity.LiveLink
         {
             if (child.GetComponent<BlendityPart>() != null)
             {
-                DestroyPart(child.gameObject);
+                Object.DestroyImmediate(child.gameObject);
                 return;
             }
             child.SetParent(root, true);
@@ -248,12 +253,6 @@ namespace Blendity.LiveLink
 
         void Destroy(GameObject go)
         {
-            var mf = go.GetComponent<MeshFilter>();
-            if (mf != null && mf.sharedMesh != null)
-                Object.DestroyImmediate(mf.sharedMesh);
-            var smr = go.GetComponent<SkinnedMeshRenderer>();
-            if (smr && smr.sharedMesh != null)
-                Object.DestroyImmediate(smr.sharedMesh);  // (review 378: a skinned mesh's too)
             var kids = new List<Transform>();
             foreach (Transform child in go.transform)
                 kids.Add(child);
@@ -272,22 +271,25 @@ namespace Blendity.LiveLink
                 return;  // (a mesh for an object already gone)
             var gm = GlbReader.ReadMesh(bin);
             var mesh = BuildMesh(gm, go.name);
-            meshes[id] = gm;
-            if (Skin(go, j, gm, mesh))  // (round 378: a skinned or keyed mesh: a SkinnedMeshRenderer on the bones Live Link sent)
+            bool skinned = Skin(go, j, gm, mesh);
+            if (!skinned)
             {
-                topology[id] = j.GetNumber("topology").ToString("R") + "/" + j.GetNumber("verts");
-                AssignMaterials(id);
-                ApplyWeights(id);
-                AvatarsAgain(id);  // (round 381: its visemes or blink on an avatar)
-                return;
+                var ownedMesh = StoreMesh(go, 0, mesh);
+                var filter = Unskin(go);
+                filter.sharedMesh = ownedMesh;
+                UnityEditor.PrefabUtility.RecordPrefabInstancePropertyModifications(filter);
             }
-            var mf = Unskin(go);  // (review 378: a rig no more - its MeshFilter and MeshRenderer back)
-            if (mf.sharedMesh != null)
-                Object.DestroyImmediate(mf.sharedMesh);
-            mf.sharedMesh = mesh;
+            meshes[id] = gm;
+            appliedMeshes[id] = OwnMesh(go);
             topology[id] = j.GetNumber("topology").ToString("R") + "/" + j.GetNumber("verts");
             AssignMaterials(id);
-            ColliderAgain(id);  // (round 380: a Mesh or Convex collider is the mesh's)
+            ColliderAgain(id);
+            MeshSceneChanged(go);
+            if (skinned)
+            {
+                ApplyWeights(id);
+                AvatarsAgain(id);  // (round 381: its visemes or blink on an avatar)
+            }
         }
 
         static Mesh BuildMesh(GlbMesh gm, string name)
@@ -335,6 +337,7 @@ namespace Blendity.LiveLink
             }
             for (int t = 0; shapes != null && t < shapes.Count && t < gm.Targets.Count; t++)
                 mesh.AddBlendShapeFrame(System.Convert.ToString(shapes[t]), 100f, ToVectors(gm.Targets[t]), null, null);
+            var ownedMesh = StoreMesh(go, 0, mesh);
             var mf = go.GetComponent<MeshFilter>();
             if (mf != null)
                 Object.DestroyImmediate(mf);
@@ -344,12 +347,11 @@ namespace Blendity.LiveLink
             var smr = go.GetComponent<SkinnedMeshRenderer>();
             if (!smr)  // (not ??: a destroyed Unity object isn't null to it)
                 smr = go.AddComponent<SkinnedMeshRenderer>();
-            if (smr.sharedMesh != null)
-                Object.DestroyImmediate(smr.sharedMesh);
-            smr.sharedMesh = mesh;
+            smr.sharedMesh = ownedMesh;
             smr.bones = bones;
             smr.rootBone = jn > 0 ? bones[0] : go.transform;
             smr.updateWhenOffscreen = true;
+            UnityEditor.PrefabUtility.RecordPrefabInstancePropertyModifications(smr);
             return true;
         }
 
@@ -377,17 +379,13 @@ namespace Blendity.LiveLink
             return weights;
         }
 
-        /* A mesh that is no longer a rig: its SkinnedMeshRenderer (and the mesh it held) gives way to a MeshFilter and a
+        /* A mesh that is no longer a rig: its SkinnedMeshRenderer gives way to a MeshFilter and a
          * MeshRenderer again. */
         static MeshFilter Unskin(GameObject go)
         {
             var smr = go.GetComponent<SkinnedMeshRenderer>();
             if (smr)
-            {
-                if (smr.sharedMesh != null)
-                    Object.DestroyImmediate(smr.sharedMesh);
                 Object.DestroyImmediate(smr);
-            }
             var mf = go.GetComponent<MeshFilter>();
             if (!mf)
                 mf = go.AddComponent<MeshFilter>();
@@ -438,13 +436,16 @@ namespace Blendity.LiveLink
                 return;  // (a newer mesh is on its way; a deform follows it)
             if (go.GetComponent<SkinnedMeshRenderer>() != null)
                 return;  // (round 378: it skins itself on its bones)
+            var mesh = OwnMesh(go);
+            if (!mesh || !appliedMeshes.TryGetValue(id, out var applied) || mesh != applied || mesh.vertexCount != gm.VertexCount)
+                return;
             var into = new float[gm.Positions.Length];
             if (!GlbReader.Deform(gm, bin, into))
                 return;
-            var mesh = go.GetComponent<MeshFilter>().sharedMesh;
             mesh.vertices = ToVectors(into);
             mesh.normals = ToVectors(GlbReader.SmoothNormals(gm, into));  // (not RecalculateNormals: UV seams stay smooth)
             mesh.RecalculateBounds();
+            MeshChanged(mesh);
             ColliderDeformed(id);  // (review 380: a Mesh or Convex collider cooked again once it stands still)
         }
 
