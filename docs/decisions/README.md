@@ -179,6 +179,7 @@ Open each record for its status, amendments and superseding decisions. The numbe
 
 | [0176](0176-field-surface.md) | Transfer attributes only on proven Field surfaces |
 | [0177](0177-blockout-curve.md) | Capture Curve deformation in piece space |
+| [0178](0178-live-link-mesh-assets.md) | Persist Unity Live Link meshes as project assets |
 
 ## Template
 

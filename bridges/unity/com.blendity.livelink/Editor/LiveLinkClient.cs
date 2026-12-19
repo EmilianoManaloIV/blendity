@@ -59,6 +59,8 @@ namespace Blendity.LiveLink
         {
             AssemblyReloadEvents.beforeAssemblyReload += BeforeReload;
             EditorApplication.update += Watch;
+            EditorApplication.quitting += () => Disconnect();
+            EditorSceneManager.sceneSaving += (scene, path) => Applier?.FlushMeshAssets();
             EditorSceneManager.sceneOpened += (scene, mode) => SceneChanged();
             EditorSceneManager.newSceneCreated += (scene, setup, mode) => SceneChanged();
             int port = SessionState.GetInt(ReconnectKey, 0);
@@ -195,6 +197,7 @@ namespace Blendity.LiveLink
             pending = null;
             net = null;
             Status = why;
+            Applier?.FlushMeshAssets();
         }
 
         /// <summary>Disconnect pressed: no auto-connect until Connect.</summary>
@@ -220,7 +223,7 @@ namespace Blendity.LiveLink
         }
 
         /// <summary>Applies whole messages, reading more only when none is buffered, until the budget is spent; then what
-        /// waits for the stream to go quiet (round 380: a deformed mesh's collider).</summary>
+        /// waits for meshes to settle (asset writes and collider cooking).</summary>
         static void Pump()
         {
             PumpMessages();

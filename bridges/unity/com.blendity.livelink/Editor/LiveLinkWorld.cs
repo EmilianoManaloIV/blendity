@@ -4,6 +4,8 @@
 // Sphere, Capsule or Mesh Collider. The bridge's children carry a BlendityPart, so a rename or the user's own children
 // and colliders never confuse them (review 380).
 using System.Collections.Generic;
+using UnityEditor;
+using UnityEditor.SceneManagement;
 using UnityEngine;
 
 namespace Blendity.LiveLink
@@ -12,10 +14,72 @@ namespace Blendity.LiveLink
     {
         const int MaxLevels = 4;  // (Blendity's LODGroupComponent::kMax)
         const double ColliderSettle = 0.5;  // (seconds a deforming mesh stands still before its Mesh or Convex collider is cooked again)
+        const double MeshSettle = 0.5;
+        const string MeshFolder = "Assets/Blendity Live Link/Meshes";
+        readonly Dictionary<Mesh, double> meshStale = new Dictionary<Mesh, double>();
         readonly Dictionary<long, List<float>> lodScreens = new Dictionary<long, List<float>>();
         readonly Dictionary<long, bool> lodCull = new Dictionary<long, bool>();
         readonly Dictionary<long, Dictionary<string, object>> colliderMsgs = new Dictionary<long, Dictionary<string, object>>();
         readonly Dictionary<long, double> colliderStale = new Dictionary<long, double>();  // (a deformed mesh's collider: when it was last deformed)
+
+        // The scene's GUID for this slot is the ownership record. A renderer can reference any mesh.
+        Mesh StoreMesh(GameObject go, int level, Mesh mesh)
+        {
+            try
+            {
+                var link = go.GetComponent<BlendityLink>();
+                string guid = link.MeshAssetGuid(level);
+                string path = string.IsNullOrEmpty(guid) ? "" : AssetDatabase.GUIDToAssetPath(guid);
+                var owned = path.StartsWith(MeshFolder + "/", System.StringComparison.Ordinal) &&
+                            path.EndsWith(".asset", System.StringComparison.OrdinalIgnoreCase)
+                    ? AssetDatabase.LoadMainAssetAtPath(path) as Mesh
+                    : null;
+                if (owned)
+                {
+                    EditorUtility.CopySerialized(mesh, owned);
+                    MeshChanged(owned);
+                    return owned;
+                }
+
+                EnsureAssetFolder("Assets", "Blendity Live Link");
+                EnsureAssetFolder("Assets/Blendity Live Link", "Meshes");
+                path = AssetDatabase.GenerateUniqueAssetPath(MeshFolder + "/Mesh " + link.Id + " LOD " + level + ".asset");
+                AssetDatabase.CreateAsset(mesh, path);
+                guid = AssetDatabase.AssetPathToGUID(path);
+                if (string.IsNullOrEmpty(guid) || AssetDatabase.LoadMainAssetAtPath(path) != mesh)
+                    throw new System.IO.IOException("Live Link could not create a mesh asset at " + path);
+                link.SetMeshAssetGuid(level, guid);
+                EditorUtility.SetDirty(link);
+                PrefabUtility.RecordPrefabInstancePropertyModifications(link);
+                return mesh;
+            }
+            finally
+            {
+                if (mesh && !EditorUtility.IsPersistent(mesh))
+                    Object.DestroyImmediate(mesh);
+            }
+        }
+
+        static void EnsureAssetFolder(string parent, string name)
+        {
+            string path = parent + "/" + name;
+            if (AssetDatabase.IsValidFolder(path))
+                return;
+            string guid = AssetDatabase.CreateFolder(parent, name);
+            if (AssetDatabase.GUIDToAssetPath(guid) != path)
+                throw new System.IO.IOException("Live Link could not create the mesh folder " + path);
+        }
+
+        static void MeshSceneChanged(GameObject go)
+        {
+            if (!Application.isPlaying && go.scene.IsValid())
+                EditorSceneManager.MarkSceneDirty(go.scene);
+        }
+
+        void MeshChanged(Mesh mesh)
+        {
+            meshStale[mesh] = EditorApplication.timeSinceStartup;
+        }
 
         // ------------------------------------------------------------ LODs
 
@@ -31,6 +95,7 @@ namespace Blendity.LiveLink
             lodScreens[id] = screens;
             lodCull[id] = j.GetBool("cull");
             TrimLevels(go, screens.Count);
+            MeshSceneChanged(go);
             if (!HasGroup(id))
             {
                 var group = go.GetComponent<LODGroup>();
@@ -54,16 +119,16 @@ namespace Blendity.LiveLink
             int level = (int)j.GetNumber("level");
             GameObject go;
             List<float> screens;
-            if (!Objects.TryGetValue(id, out go) || go == null || level < 1)
+            if (!Objects.TryGetValue(id, out go) || go == null || level < 1 || level >= MaxLevels)
                 return;
             if (!lodScreens.TryGetValue(id, out screens) || level >= screens.Count)
                 return;  // (a level the group no longer has: built before it shrank or went - review 380)
-            var levelGo = LevelObject(go, level);
-            var mf = levelGo.GetComponent<MeshFilter>();
-            if (mf.sharedMesh != null)
-                Object.DestroyImmediate(mf.sharedMesh);
-            mf.sharedMesh = BuildMesh(GlbReader.ReadMesh(bin), go.name + "_LOD" + level);
+            var mesh = StoreMesh(go, level, BuildMesh(GlbReader.ReadMesh(bin), go.name + "_LOD" + level));
+            var mf = LevelObject(go, level).GetComponent<MeshFilter>();
+            mf.sharedMesh = mesh;
+            PrefabUtility.RecordPrefabInstancePropertyModifications(mf);
             SetLods(id, go);
+            MeshSceneChanged(go);
         }
 
         static BlendityPart Part(GameObject go, string role, int number)
@@ -94,16 +159,8 @@ namespace Blendity.LiveLink
             {
                 var p = Part(go, BlendityPart.Level, level);
                 if (p != null)
-                    DestroyPart(p.gameObject);
+                    Object.DestroyImmediate(p.gameObject);
             }
-        }
-
-        static void DestroyPart(GameObject partGo)
-        {
-            var mf = partGo.GetComponent<MeshFilter>();
-            if (mf && mf.sharedMesh)
-                Object.DestroyImmediate(mf.sharedMesh);
-            Object.DestroyImmediate(partGo);
         }
 
         /* The group's levels: level 0 the object's own renderer, the others its level children wearing its materials and
@@ -239,19 +296,48 @@ namespace Blendity.LiveLink
         {
             Dictionary<string, object> j;
             if (colliderMsgs.TryGetValue(id, out j) && (j.GetString("shape") == "mesh" || j.GetString("shape") == "convex"))
-                colliderStale[id] = UnityEditor.EditorApplication.timeSinceStartup;
+                colliderStale[id] = EditorApplication.timeSinceStartup;
         }
 
-        /// <summary>After a batch of messages: the colliders of meshes that stopped deforming cooked again.</summary>
-        public void Settle()
+        /// <summary>Apply deferred saves and collision cooking after the affected mesh settles.</summary>
+        public void Settle() { Settle(false); }
+
+        /// <summary>Finish pending mesh writes and collision cooking before disconnect or scene save.</summary>
+        public void FlushMeshAssets() { Settle(true); }
+
+        void Settle(bool flush)
         {
-            double now = UnityEditor.EditorApplication.timeSinceStartup;
-            var due = new List<long>();
-            foreach (var kv in colliderStale)
-                if (now - kv.Value >= ColliderSettle)
-                    due.Add(kv.Key);
-            foreach (long id in due)
-                ColliderAgain(id);
+            double now = EditorApplication.timeSinceStartup;
+            if (meshStale.Count != 0)
+            {
+                var due = new List<Mesh>();
+                foreach (var kv in meshStale)
+                    if (flush || now - kv.Value >= MeshSettle)
+                        due.Add(kv.Key);
+                foreach (var mesh in due)
+                {
+                    if (mesh && EditorUtility.IsPersistent(mesh))
+                    {
+                        EditorUtility.SetDirty(mesh);
+                        AssetDatabase.SaveAssetIfDirty(mesh);
+                    }
+                    meshStale.Remove(mesh);
+                }
+            }
+            if (colliderStale.Count != 0)
+            {
+                var due = new List<long>();
+                foreach (var kv in colliderStale)
+                    if (flush || now - kv.Value >= ColliderSettle)
+                        due.Add(kv.Key);
+                foreach (long id in due)
+                {
+                    colliderStale.Remove(id);
+                    if (Objects.TryGetValue(id, out var go) && go &&
+                        appliedMeshes.TryGetValue(id, out var mesh) && mesh && OwnMesh(go) == mesh)
+                        ColliderAgain(id);
+                }
+            }
         }
 
         static Mesh OwnMesh(GameObject go)
