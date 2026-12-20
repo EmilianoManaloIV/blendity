@@ -8045,7 +8045,11 @@ static void tests_round455() {
     std::printf("    the Inspector: %s, Add Probe %d\n", has("shown:Probes: 3") ? "\"Probes: 3\"" : "no count", (int)has("Add Probe"));
     CHECK(has("shown:Probes: 3") && has("Add Probe") && has("Select All"));
     size_t rows = 0;
-    for (const std::string &l : labels) rows += l.find("Position") != std::string::npos || l.find("field:P0") != std::string::npos;
+    // The object's Transform also records its Position field (0851). Exclude only
+    // that control. Probe positions must still be absent, including numbered rows.
+    CHECK(has("transform:Position") && has("label:Position"));
+    for (const std::string &l : labels)
+      if (l != "transform:Position" && l != "label:Position") rows += l.find("Position") != std::string::npos || l.find("field:P0") != std::string::npos;
     CHECK(rows == 0);  // (no row a probe)
     /* Undo restores the probes. */
     pg->positions.push_back(Vec3(9, 9, 9));

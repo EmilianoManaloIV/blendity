@@ -57,3 +57,9 @@ The five new [editor tests](../../tests/test_editor.cpp) use the selector `Inspe
 A single-object scrub could affect Undo before release. The corrected tests/test_editor.cpp Light case exercises cancellation, recording, Redo and a completed change. The five Inspector cases passed.
 
 Independent source review approved the corrected changes. See [0849](0849-personal-guidance.md#joined-verification) for the platform totals, test order and stress results.
+
+### PR #547 lighting regression
+
+Run 50613752919 reported the same round 455 assertion in Windows, Linux, macOS and Linux sanitizer shard 1. Transform now records both its Position label and field. Require both exact keys and continue rejecting other Position entries and the first probe field.
+
+On Windows the original light probe group test failed one of ten checks. The corrected test passed all eleven and the five Inspector (0851) cases passed all 59 checks. Independent review confirmed the two recorded keys against src/editor/panels.cpp. Hosted verification remains pending.
