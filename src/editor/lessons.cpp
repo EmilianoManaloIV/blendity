@@ -38,6 +38,7 @@ Blendity comes as an installer for each system, from the Releases page on GitHub
 ? Why is the project kept outside the program's folder? | The program's folder belongs to the installer: an update replaces it and an uninstall removes it. Your scenes, materials and renders must survive both.
 # Project folders and recovery
 File > New Project starts in an empty folder. File > Save Project saves the active scene and its edited assets. Keep Blendity.project and Assets together. File > Open Project reopens the last saved scene. File > Projects and Recovery lists ten-minute recovery copies. Open one, check it, then Save Project to keep it separately.
+In Blendity Hub, pin project folders you open often. Forget removes a bookmark and keeps your files. Check for Updates looks for new builds. Changelog opens Version History so you can read the release notes before installing.
 File > Set Up GitHub opens repository setup. Preview the ignore rules and the remote before confirming. In Version Control, open History and select a commit to inspect its parents and branches.
 # Coordinate work on a shared project
 Open File > Collaboration in a shared project, then open Scrum Board. Create a card for a scene that needs lighting, enter the lighting artist's name as its assignee and link the shared scene. The artist can filter by their name, open the scene from the card and move the card to Done when the lighting is finished.
@@ -1227,6 +1228,8 @@ A texture is a flat image, but a mesh is a surface in 3D. UV mapping gives every
 | Unwrap | U in the UV Editor / Unwrap button | U > Unwrap | done in the DCC tool
 | Smart UV Project | Smart UV button | U > Smart UV Project | Generate Lightmap UVs (similar idea)
 | Pack islands | Pack button | UV > Pack Islands | Lightmap packing
+# Choose a packing method
+Use Quick Pack to keep artwork upright. Compact Pack compares several row widths and keeps the largest scale. Press F9 after packing and change Method to compare the results from the same starting UVs.
 # Seams and islands
 A closed surface such as a sphere can't lie flat without cutting it. Seams are the cuts. Faces connected without crossing a seam form one island, and each island is flattened on its own. A cylinder needs one vertical seam plus the two cap rings: then the side unrolls into a rectangle and the caps become discs.
 # How Unwrap works (LSCM)
@@ -1851,6 +1854,7 @@ SketchUp and UModeler build models by drawing: a rectangle drawn on a face split
 ! cmd:create Plane; texture uvgrid; edit face; draw rectangle | A checker-textured Plane: draw a rectangle on it, then press P and pull - the squares stay the same size on the walls
 ! cmd:select Sphere; selectadd Cube; boolean difference modifier | Cut the Sphere out of the Cube as a live Boolean modifier
 ! cmd:create Shape: Box; edit face; ngon on | A Box in Edit Mode with N-gon Mode on
+Click a flat region to select it as one face. Mark its visible outline as sharp and as a UV seam together when the shading break and texture cut should match. Use separate marks when they differ. Turn N-gon Mode off to select individual triangles.
 ? You draw a circle across the teapot's round body. Where does it go, and what happens if half of it hangs past the teapot's side? | Onto the surface: on a curved patch Draw projects the shape - each point lands where the view sees the surface, and the mesh is cut along it, so the circle's faces lie on the body, selected for Push/Pull. Hanging past the side, part of it misses the surface (or wraps behind what you see), so the projection is refused and the shape is drawn flat as before; the log says why (task 0437).
 ? View or Closest: which do I want? | View (the default) puts the shape where you see it, as if it were thrown at the surface from the camera - what you drew is what you get on screen. Closest puts each point at the nearest place on the surface, so the shape keeps its size around a bend you look at from the side. Tab switches while you draw; the hint line says which.
 ! cmd:create Teapot; edit face; drawproject view; draw circle | Draw a circle onto the Teapot's body (click its centre and its rim on the body; Tab before the second click projects to the closest point), then press P

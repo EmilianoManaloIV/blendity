@@ -185,6 +185,9 @@ Open each record for its status, amendments and superseding decisions. The numbe
 | [0181](0181-network-window.md) | Local network collaboration window |
 | [0182](0182-project-recovery.md) | Whole projects and incremental recovery |
 | [0183](0183-live-link-lightmaps.md) | Unity Live Link baked lightmaps |
+| [0184](0184-project-hub.md) | Local project bookmarks |
+| [0185](0185-uv-packing.md) | UV shelf packing choices |
+| [0186](0186-ngon-selection.md) | N-gon selection follows the Edit cage |
 
 
 ## Template
