@@ -334,6 +334,7 @@ bool texture_ref_is_procedural(const TextureRef &t);  // a .ptex output: its col
 /* Procedural textures, from Cycles' SVM nodes (intern/cycles/kernel/svm). */
 float perlin_noise(Vec3 p);                       // gradient noise in [-1, 1]
 float fbm_noise(Vec3 p, int octaves, float roughness);  // Blender "Noise Texture" (detail, roughness)
+float coherent_fbm_noise(Vec3 p, int octaves, float roughness);  // same samples, reuses integer corners across nearby points
 float checker(Vec3 p);                            // 0 or 1
 
 }  // namespace bl

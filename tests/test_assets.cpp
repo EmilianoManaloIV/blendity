@@ -4390,6 +4390,31 @@ static void tests_round230() {
 
 /* Round 327 (task 0307): the texture presets by theme, and Blender's Mapping on every generator. */
 static void tests_round327() {
+  test("Procedural finishes (0842): six editable recipes make different pictures", [] {
+    std::set<std::vector<uint8_t>> pictures;
+    for (const char *name : {"Kiln Brick", "Glazed Subway", "Awning Canvas", "Ripple Silk", "Basalt", "Rose Quartz"}) {
+      ProceduralTexture t;
+      CHECK(apply_texture_preset(t, name));
+      CHECK(t.layers.size() == 2);
+      TexPlanes pl;
+      t.evaluate(pl, nullptr, 64);
+      auto rgba = t.output(0, pl).rgba8;
+      CHECK(rgba.size() == 64 * 64 * 4 && pictures.insert(rgba).second);
+    }
+    CHECK(texture_preset_field_misses() == 0);
+  });
+  test("Procedural finishes (0842): coherent noise follows the scalar reference across hits, boundaries and evictions", [] {
+    float worst = 0;
+    for (int detail : {1, 4, 8, 9})
+      for (int k : {0, -1, 0, 17, 0})
+        for (int i = -64; i <= 64; ++i) {
+          const float d = i / 8192.0f;
+          const Vec3 p(k + d, 1.0f - d, d * 2.0f - 0.1f);
+          float delta = std::fabs(coherent_fbm_noise(p, detail, 0.55f) - fbm_noise(p, detail, 0.55f));
+          worst = finite_bits(delta) ? std::max(worst, delta) : 1.0f;
+        }
+    CHECK(worst < 2e-6f);
+  });
   test("texture presets by theme: every preset in a theme of the menu's list, none twice, the old fifteen still there; each builds and evaluates at 64 px with a picture of its own", [] {
     std::set<std::string> themes(texture_preset_themes().begin(), texture_preset_themes().end()), names, used;
     bool ok = true;

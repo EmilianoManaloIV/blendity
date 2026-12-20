@@ -40,7 +40,7 @@ inline Vec3 fin3(Vec3 c, Vec3 d) { return {fin(c.x, d.x), fin(c.y, d.y), fin(c.z
 inline float periodic_fbm(float u, float v, float scale, int octaves, float roughness, uint32_t seed) {
   const float a = u * 2.0f * kPi, b = v * 2.0f * kPi, r = std::max(0.1f, std::min(1000.0f, scale)) / (2.0f * kPi);
   const Vec3 p{std::cos(a) * r + (float)(seed % 977) * 0.731f, std::sin(a) * r + std::cos(b) * r, std::sin(b) * r + (float)(seed % 311) * 0.173f};
-  return fbm_noise(p, cnt(octaves, 1, 8), clampf(roughness, 0.0f, 1.0f)) * 0.5f + 0.5f;
+  return coherent_fbm_noise(p, cnt(octaves, 1, 8), clampf(roughness, 0.0f, 1.0f)) * 0.5f + 0.5f;
 }
 
 

@@ -1009,6 +1009,9 @@ const std::vector<TexturePreset> &texture_presets() {
       {"Anime Rock", "Nature", true},      {"Anime Water", "Nature", true},      {"Sky", "Sky & Weather", false},
       {"Clouds", "Sky & Weather", false},  {"Anime Sky", "Sky & Weather", true}, {"Anime Clouds", "Sky & Weather", true},
       {"Brushed Metal", "Metal & Fabric", false}, {"Rust", "Metal & Fabric", false}, {"Fabric Weave", "Metal & Fabric", false},
+      {"Kiln Brick", "Architecture", false}, {"Glazed Subway", "Architecture", false},
+      {"Awning Canvas", "Metal & Fabric", false}, {"Ripple Silk", "Metal & Fabric", false},
+      {"Basalt", "Stone", false},          {"Rose Quartz", "Stone", false},
       {"Marble", "Stone", false},          {"Granite", "Stone", false},
   };
   return presets;
@@ -1081,6 +1084,43 @@ bool themed_texture_preset(ProceduralTexture &t, const std::string &preset) {
     return n;
   };
   const int mul = (int)LayerBlend::Multiply, over = (int)LayerBlend::Overlay, normal = (int)LayerBlend::Normal;
+  if (preset == "kiln brick" || preset == "glazed subway") {
+    const bool glaze = preset == "glazed subway";
+    t.physical_size = glaze ? 1.2f : 2.0f;
+    TextureLayer *b = t.add("Brick");
+    set_num(b, "Rows", glaze ? 12 : 16);
+    set_num(b, "Columns", glaze ? 4 : 8);
+    set_num(b, "Mortar", glaze ? 0.025f : 0.08f);
+    set_num(b, "Color Jitter", glaze ? 0.04f : 0.4f);
+    set_col(b, "Color", glaze ? 0x47AFA1 : 0x952F14);
+    set_col(b, "Mortar Color", glaze ? 0xE5EAE4 : 0x372F2B);
+    noise(glaze ? 6 : 45, 0xFFFFFF, mul, glaze ? 0.08f : 0.35f, TargetAlbedo);
+    return true;
+  }
+  if (preset == "awning canvas" || preset == "ripple silk") {
+    const bool silk = preset == "ripple silk";
+    t.physical_size = silk ? 0.5f : 1.0f;
+    TextureLayer *w = t.add("Wave");
+    set_num(w, "Bands", silk ? 14 : 5);
+    set_num(w, "Direction", silk ? 2 : 1);
+    set_num(w, "Distortion", silk ? 0.7f : 0);
+    set_col(w, "Color", silk ? 0xBD90C9 : 0xF7EBCC);
+    set_col(w, "Color 2", silk ? 0x21143A : 0x0A2E56);
+    noise(90, 0xFFFFFF, mul, silk ? 0.06f : 0.25f, TargetAlbedo | TargetHeight);
+    return true;
+  }
+  if (preset == "basalt" || preset == "rose quartz") {
+    const bool rose = preset == "rose quartz";
+    t.physical_size = rose ? 0.6f : 2.0f;
+    TextureLayer *p = t.add("Perlin Noise");
+    set_num(p, "Scale", rose ? 5 : 16);
+    set_num(p, "Turbulence", rose);
+    set_num(p, "Distortion", rose ? 1.3f : 0.3f);
+    set_col(p, "Color", rose ? 0xFFEDE0 : 0x505762);
+    set_col(p, "Color 2", rose ? 0xB95065 : 0x07090D);
+    noise(65, 0xFFFFFF, mul, rose ? 0.12f : 0.5f, TargetAlbedo | TargetHeight);
+    return true;
+  }
   if (preset == "gradient") return t.add("Gradient"), true;
   if (preset == "perlin noise") return t.add("Perlin Noise"), true;  // (round 328)
   if (preset == "stripes") return t.add("Stripes"), true;
