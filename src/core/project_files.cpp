@@ -167,6 +167,23 @@ bool reserve_scene(const std::string &folder, const std::string &name, std::stri
   return error = "Cannot create a new file under Assets/Scenes.", false;
 } catch (const std::exception &e) { error = e.what(); return false; }
 
+bool remember_bookmark(const std::string &file, const std::string &root) try {
+  if (root.size() > 32768 || !disk::u8path(root).is_absolute()) return false;
+  const auto path = disk::absolute(disk::u8path(file));
+  const auto status = disk::symlink_status(path);
+  if (disk::exists(status)) {
+    if (!disk::is_regular_file(status)) return false;
+    std::string previous;
+    if (!fs::read_prefix(file, root.size() + 1, previous)) return false;
+    if (previous == root) {
+      disk::last_write_time(path, disk::file_time_type::clock::now());
+      return true;
+    }
+  }
+  publish(path, root);
+  return true;
+} catch (...) { return false; }
+
 bool replace_scene(const std::string &path, const std::string &bytes) try {
   auto file = disk::absolute(disk::u8path(path));
   if (bytes.empty() || !disk::is_regular_file(disk::symlink_status(file))) return false;

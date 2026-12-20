@@ -17870,6 +17870,56 @@ static void tests_task0658_play_pose() {
 }
 
 static void tests_project_hub_0837() {
+  test("0837: interactive launch options show the Hub, scenes and automated checks keep their views", [] {
+    auto check = [](std::vector<std::string> args, bool show, bool remember) {
+      std::vector<char *> argv;
+      for (auto &arg : args) argv.push_back(arg.data());
+      const int argc = (int)argv.size();
+      const auto route = Editor::project_startup(argc, argv.data(), Editor::scene_in_args(argc, argv.data()));
+      CHECK(route.show_hub == show);
+      CHECK(route.remember == remember);
+    };
+    check({"Blendity"}, true, true);
+    check({"Blendity", "--scale", "1.5"}, true, true);
+    check({"Blendity", "--layout", "Default"}, true, true);
+    check({"Blendity", "--libs"}, true, true);
+    check({"Blendity", "--project", "P"}, true, true);
+    check({"Blendity", "--project", "P", "--scene", "S.scene"}, false, true);
+    check({"Blendity", "--scene", "S.scene"}, false, false);
+    check({"Blendity", "--libs", "S.scene"}, false, false);
+    check({"Blendity", "S.scene", "--project-home"}, true, true);
+    check({"Blendity", "--startup-check", "--project", "P"}, false, false);
+    check({"Blendity", "--project", "P", "--windowed-check", "out.png", "--project-home"}, false, false);
+  });
+
+  test("0837: reopening touches an intact bookmark and atomically repairs a damaged one without losing its pin", [] {
+    namespace disk = std::filesystem;
+    const auto dir = test_run_dir(test_dir(), test_run_stamp(), 8371);
+    CHECK(fs::make_dirs(dir));
+    const auto file = fs::join(dir, "record.path"), pin = file + ".pin";
+    const auto path = disk::u8path(file);
+    const auto project = fs::normalize(dir);
+    CHECK(project_files::remember_bookmark(file, project));
+    CHECK(fs::write_file(pin, "1"));
+    std::string bytes;
+    CHECK(fs::read_file(file, bytes) && bytes == project);
+    const auto old = disk::file_time_type::clock::now() - std::chrono::hours(24);
+    disk::last_write_time(path, old);
+    const auto link = path.parent_path() / "previous";
+    std::error_code ec;
+    disk::create_hard_link(path, link, ec);
+    const bool linked = !ec;
+    CHECK(project_files::remember_bookmark(file, project));
+    CHECK(disk::last_write_time(path) > old);
+    if (linked) CHECK(disk::equivalent(path, link));
+    CHECK(fs::write_file(file, "broken"));
+    CHECK(project_files::remember_bookmark(file, project));
+    if (linked) CHECK(fs::read_file(link.u8string(), bytes) && bytes == "broken");
+    CHECK(fs::read_file(file, bytes) && bytes == project);
+    CHECK(fs::read_file(pin, bytes) && bytes == "1");
+    CHECK(!project_files::remember_bookmark(file, "relative"));
+    CHECK(fs::read_file(file, bytes) && bytes == project);
+  });
   test("0837: Blendity Hub pins by full path, refuses a missing folder and forgets without deleting", [] {
     const auto root = test_run_dir(test_dir(), test_run_stamp(), 837);
     const auto prefs = fs::join(root, "prefs.txt");

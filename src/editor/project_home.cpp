@@ -56,7 +56,7 @@ void Editor::remember_project(const std::string &root) {
   if (!std::filesystem::u8path(path).is_absolute()) return;
   const auto dir = bookmark_dir(prefs_path_);
   const auto file = fs::join(dir, net::sha256(path) + ".path");
-  if (!fs::make_dirs(dir) || !fs::write_file(file, path)) Log::warn("Could not remember the project in Blendity Hub.");
+  if (!fs::make_dirs(dir) || !project_files::remember_bookmark(file, path)) Log::warn("Could not remember the project in Blendity Hub.");
 }
 
 void Editor::load_bookmarks() {

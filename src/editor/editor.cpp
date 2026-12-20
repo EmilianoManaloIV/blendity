@@ -145,10 +145,23 @@ std::string Editor::scene_in_args(int argc, char **argv) {
   for (int i = 1; i < argc; i++) {
     const std::string a = argv[i], before = i > 1 ? argv[i - 1] : "";
     if (before == "--scene") return fs::normalize(a);
-    const bool option_value = before.rfind("--", 0) == 0;
+    const bool option_value = before.rfind("--", 0) == 0 && before != "--libs" && before != "--no-libs" &&
+                              before != "--project-home";
     if (to_lower(fs::extension(a)) == ".scene" && !option_value) return fs::normalize(a);
   }
   return "";
+}
+
+Editor::ProjectStartup Editor::project_startup(int argc, char **argv, const std::string &scene) {
+  bool explicit_hub = false, explicit_project = false;
+  for (int i = 1; i < argc; ++i) {
+    const std::string arg = argv[i];
+    if (arg == "--startup-check" || arg == "--windowed-check" || arg == "--headless-screenshot") return {false, false};
+    if (arg == "--project-home") explicit_hub = true;
+    if (arg == "--project") explicit_project = true;
+  }
+  const bool show = explicit_hub || scene.empty();
+  return {show, show || explicit_project};
 }
 
 void Editor::resolve_project_paths(const std::string &near) {
@@ -193,9 +206,7 @@ bool Editor::init(int argc, char **argv) {
   final_pt_.set_background_gpu_open(true);
   std::string scene_arg = scene_in_args(argc, argv), layout_arg;  // (a double-clicked .scene: task 0076)
   for (int i = 1; i < argc; ++i) {
-    if (std::string(argv[i]) == "--project-home") project_home_pending_ = true;
     if (std::string(argv[i]) != "--project") continue;
-    project_home_pending_ = true;
     if (++i >= argc || !fs::is_dir(argv[i])) {
       Log::error("--project requires an existing project directory");
       return false;
@@ -228,8 +239,9 @@ bool Editor::init(int argc, char **argv) {
     std::vector<Event> none;
     frame(none);
   });
-  if (argc == 1) project_home_pending_ = true;
-  if (project_home_pending_) remember_project(project_root_);
+  const auto startup = project_startup(argc, argv, scene_arg);
+  project_home_pending_ = startup.show_hub;
+  if (startup.remember) remember_project(project_root_);
   if (!layout_arg.empty()) dock_reset(layout_arg);
   if (!dock_) dock_reset("Default");
   if (layout_arg.empty()) restore_windows(windows_pref_);  // (the windows of the last session, task 0187)

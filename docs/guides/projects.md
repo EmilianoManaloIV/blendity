@@ -2,7 +2,7 @@
 
 ## Blendity Hub
 
-Launch Blendity without arguments or choose **File > Projects and Recovery**. The Hub appears inside the editor after any first-run prompts. **Continue** returns to the current project. **Open** starts a separate editor for another project. Hover over a shortened path to see the full location.
+Launch Blendity without a scene or choose **File > Projects and Recovery**. The Hub appears inside the editor after any first-run prompts. **Continue** returns to the current project. **Open** starts a separate editor for another project. Hover over a shortened path to see the full location.
 
 Use **Pin** to keep a project above recent folders. **Forget** removes only the local bookmark. Reopening that project adds it again. If you moved a folder, choose **Open Project** at the new location and forget the old path. Reopen the Hub to refresh changes from other editors.
 

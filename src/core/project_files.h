@@ -13,6 +13,8 @@ bool remember(const std::string &folder, const std::string &scene, std::string &
 std::string entry(const std::string &folder);
 bool inside_assets(const std::string &folder, const std::string &scene);
 bool reserve_scene(const std::string &folder, const std::string &name, std::string &path, std::string &error);
+// Refresh only the timestamp of an intact bookmark. Publish new or damaged records atomically.
+bool remember_bookmark(const std::string &file, const std::string &root);
 bool replace_scene(const std::string &path, const std::string &bytes);
 bool checkpoint(const std::string &folder, const std::string &label, const std::string &bytes, std::string &error);
 std::vector<std::string> history(const std::string &folder);

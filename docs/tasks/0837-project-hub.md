@@ -14,7 +14,7 @@ Reopen projects by path and see release information from one startup surface.
 Extend Projects and Recovery with local project bookmarks, pinning, removal and release history. Keep separate editor launches and the current updater. No file migration or installation policy changes.
 
 ## Likely files
-- src/editor/project_home.cpp, editor.cpp, editor.h, updater.cpp
+- src/editor/project_home.cpp, editor.cpp, editor.h, updater.cpp and src/core/project_files.cpp and header
 - tests/test_editor.cpp
 
 ## Acceptance criteria
@@ -32,4 +32,4 @@ Concurrent editors, unavailable disks, duplicate folder names, scratch preferenc
 Project guide, changelog fragment and ADR 0184. Hub owns Learn.
 
 ## Outcome
-Editor::init and Editor::draw_project_home provide startup and menu access. Editor::load_bookmarks reads local paths and pins. Editor::update_command opens Version History. tests_project_hub_0837 covers two roots, missing paths, persistence, removal and the release dialog. Joined platform verification, interactive launches and independent review pending.
+Editor::init and Editor::draw_project_home provide startup and menu access. Editor::load_bookmarks reads local paths and pins. Editor::update_command opens Version History. tests_project_hub_0837 covers two roots, missing paths, persistence, removal and the release dialog. Review follow-up covers Editor::project_startup with scale, layout, library, project, explicit scene and automated check arguments. project_files::remember_bookmark updates only the timestamp for verified records and uses the existing publish helper for new or damaged files. Tests check timestamps, pin preservation and file identity where hard links are supported. Joined platform verification, interactive launches and follow-up review pending.

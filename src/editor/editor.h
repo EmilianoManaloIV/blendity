@@ -4933,6 +4933,8 @@ class Editor {
   public:
   static std::string find_project_root(const std::vector<std::string> &starts);
   static std::string scene_in_args(int argc, char **argv);
+  struct ProjectStartup { bool show_hub, remember; };
+  static ProjectStartup project_startup(int argc, char **argv, const std::string &scene);
 
   private:
   std::string scene_display_name() const;
