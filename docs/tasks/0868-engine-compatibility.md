@@ -34,7 +34,7 @@ Coordinate mirroring, engine units, inactive parts, stale geometry, untrusted me
 - changelog.d/0868-engine-compatibility.md and engine bridge guides.
 
 ## Outcome
-Pending. Sources are the round 380 fixtures in tests/test_livelink.cpp, src/editor/livelink.cpp and the ColliderPart contract in src/scene/colliders.h (0871).
+Windows diagnostic build 85ab9adf passed all 43 targeted checks including both modifier settings on GLB export. Sources are the round 380 fixtures in tests/test_livelink.cpp, src/editor/livelink.cpp and the ColliderPart contract in src/scene/colliders.h (0871).
 
 ### Replay results on Windows
 

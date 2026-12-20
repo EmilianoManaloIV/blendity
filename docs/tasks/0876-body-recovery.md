@@ -40,4 +40,4 @@ Jolt availability, contact identity, frame-rate differences and overconstrained 
 - The autophysics editor fixture checks exact serialized source bytes at ghost display and after one Undo. The existing ragdoll editor fixture covers event controls, simulation, Apply and Undo.
 
 ## Outcome
-Independent static review approved the revised leg in 0bcf0ec7. Run the two 0876 cases and both editor cases cited above. This isolated integration carries only body tests and documentation. No measured foot, flight or Jolt outcome yet.
+Independent static review approved the revised leg in 0bcf0ec7. Run the two 0876 cases and both editor cases cited above. This isolated integration carries only body tests and documentation. Windows diagnostic build 85ab9adf passed 436 checks with Jolt. Peak horizontal slide measured 0.000006 m on level ground and 0.000007 m on the 18 cm step. The reopened impact case peaked at 0.086291 m displacement and ended at 0.000216 m residual. Separate editor controls remain pending.

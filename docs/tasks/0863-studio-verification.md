@@ -34,7 +34,7 @@ A fixture name or recorded label alone does not prove visible pixels. Headless c
 - Record execution scope and pending checks here and in the changelog fragment.
 
 ## Outcome
-Pending joined verification and independent review.
+Independent source review approved the matrix. The Windows diagnostic build 85ab9adf passed all 253 targeted checks. This covers simulated input, not physical monitor or touch behavior.
 
 ### Joined verification checklist
 
