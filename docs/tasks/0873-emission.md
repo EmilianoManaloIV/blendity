@@ -1,0 +1,41 @@
+# 0873: Emission from a textured panel
+
+- **Status:** approved for dispatch
+- **Authorization:** owner-approved Studio matrix 42-46 via Hub, b515c74b
+- **Requirements:** R-05, R-10
+- **Decisions:** ADR 0121, ADR 0134
+- **Implementation:** assigned worker
+- **PR:** Hub integration pending
+
+## Goal
+Make a textured emitter predictable on a neutral receiving surface and invalidate obsolete lighting after edits.
+
+## Scope
+- Include linear material evaluation, power, world area, occlusion, bake participation, interactive paths and cache keys.
+- Exclude changes to tone mapping or fabricated parity between estimators.
+
+## Likely files
+- src/editor/lighting.cpp, src/render/pathtracer.cpp, src/render/lightmapper.cpp and tests/test_lighting.cpp.
+
+## Acceptance criteria
+1. Use a dark background and neutral receiver. Compare known pre-display linear values. Set thresholds before implementation. Exact color products within 0.00001 per channel, numerical zero within 0.00001, doubled strength within 1 percent with the same samples. For integrated fixed-seed lighting compare against the area integral within 5 percent. A fully blocking opaque wall admits at most 1 percent. Movement farther away reduces illumination. Larger world area increases it.
+2. Keep self emission, indirect light and bake flags distinct. Check black texels, channel tint and matching cache invalidation. Report interactive limitations separately from CPU, GPU and baked results.
+3. Existing lighting, render and editor checks remain clean.
+
+## Tests and checks to run
+- Hub runs filter 0873 and relevant groups on Windows and Linux, available GPU controls, editor stress and full CI. Report unsupported paths explicitly.
+
+## Risks and edge cases
+- Scene-linear values differ from encoded texture bytes and final display. Sampling distributions affect noise. A disabled estimator cannot prove parity. Avoid additional heavy per-frame texture work.
+
+## Documentation to update
+- Lighting guidance and changelog.d/0873-emission.md.
+
+## Outcome
+Independent source review approved. Runtime results pending Hub verification.
+
+The [material resolver](../../src/scene/material.cpp) loads image colors as sRGB unless Non-Color is set. [Surface evaluation](../../src/render/shading.cpp) multiplies linear color, strength and map per channel. The [light sampler](../../src/render/pathtracer.cpp) instead multiplied scalar luminances and used the smallest mip. The [box filter](../../src/image/image.cpp) drops the last odd column at half size. A 3 by 1 image whose only bright texel is at its right edge could therefore lose its only explicit emitter. The estimator now weights the full linear RGB mean by tint and caches immutable texture identities weakly. Light selection remains a power estimate, not a spatial map distribution. World area uses transformed triangle edges.
+
+The [bake](../../src/render/lightmapper.cpp) suppresses emission on a private copy for excluded GI flags. It integrates visibility, cosine and solid-angle density with MIS when a gather ray can also see the emitter. The [editor key](../../src/editor/lighting.cpp) already included world transforms, geometry, strength and GI flags. It now includes emitting map references, file modification times, procedural sources and paint, UV mapping and color space. This does not watch for a silent external replacement that preserves timestamps or bypasses editor invalidation.
+
+[Tests](../../tests/test_lighting.cpp) use a 1 m square at height 1 m above a small neutral receiver. An independent 128 by 128 midpoint integral predicts incident irradiance divided by pi. Compare zero and one bounce for double counting. The optional GPU case checks actual gathered texels, with the explicit emitter samples still on CPU. A CPU path trace checks strength, tint and occlusion. An interactive Preview Lighting test changes the emitting map after refinement. The [raster view](../../src/editor/render_view.cpp) can display the preview or saved data. Its sun-driven voxel bounce alone is not a mesh-light estimator. Hardware raster, final GPU path tracing and interactive realtime GI parity are unverified.

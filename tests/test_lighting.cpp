@@ -12833,7 +12833,171 @@ static void tests_round673() {
   });
 }
 
+namespace {
+std::string panel0873(const char *name, const std::vector<uint32_t> &pixels) {
+  const std::string path = fs::join(test_dir(), std::string("panel0873_") + name + ".png");
+  CHECK(write_png(path, pixels.data(), (int)pixels.size(), 1, (int)pixels.size()));
+  return path;
+}
+
+Vec3 floor0873(const LightingData &data, uint64_t id) {
+  const auto found = data.entries.find(id);
+  CHECK(found != data.entries.end());
+  if (found == data.entries.end()) return {};
+  const auto &entry = found->second;
+  if ((size_t)entry.page >= data.pages.size() || entry.tri_uv.empty()) return {};
+  Vec3 mean(0);
+  for (auto uv : entry.tri_uv) mean += data.pages[entry.page].sample(uv);
+  return mean / (float)entry.tri_uv.size();
+}
+
+void tests_emission0873() {
+  test("0873 emission: retain odd bright edges, tint before luminance, decode sRGB once", [] {
+    Material m;
+    m.emission_strength = 3;
+    m.emission = {1, 0.5f, 0};
+    m.emission_map.path = panel0873("edge", {0xff000000, 0xff000000, 0xff0080ff});
+    CHECK_NEAR(PathTracer::emitter_luminance(m), 0.2126f + 0.7152f * 0.5f * 0.2158605f, 1e-5f);
+    m.emission_map.non_color = true;
+    m.touch();
+    CHECK_NEAR(PathTracer::emitter_luminance(m), 0.2126f + 0.7152f * 0.5f * 128 / 255, 1e-5f);
+    m.emission = {0, 0, 1};
+    CHECK(PathTracer::emitter_luminance(m) == 0);
+    m.emission_map.path = panel0873("dark", {0xff000000});
+    m.touch();
+    m.emission = Vec3(1);
+    CHECK(PathTracer::emitter_luminance(m) == 0);
+  });
+
+  test("0873 emission: linear panel over a neutral receiver, area, distance, occlusion, MIS and bake flags", [] {
+    MeshPtr panel = primitives::plane(1, 1), floor = primitives::plane(0.1f, 1), wall = primitives::plane(2, 1);
+    auto lamp = make_material("Panel", Vec3(0));
+    lamp->emission = {0.5f, 1, 1};
+    lamp->emission_map.path = panel0873("amber", {0xff0080ff});
+    auto diffuse = make_material("Neutral", Vec3(0.5f));
+    auto black = make_material("Blocker", Vec3(0));
+    Environment env;
+    env.mode = Environment::Color;
+    env.color = Vec3(0);
+    // Independent midpoint quadrature for parallel unit squares, unit distance, at receiver center.
+    double view = 0;
+    for (int y = 0; y < 128; ++y)
+      for (int x = 0; x < 128; ++x) {
+        const double u = (x + 0.5) / 128 - 0.5, v = (y + 0.5) / 128 - 0.5;
+        const double d2 = 1 + u * u + v * v;
+        view += 1 / (kPi * 128 * 128 * d2 * d2);
+      }
+    auto compute = [&](float strength, float height, float scale, bool blocked, int bounces, int flags, int device = -1) {
+      lamp->emission_strength = strength;
+      lamp->gi_flags = flags;
+      lamp->touch();
+      std::vector<BakeObject> objs = {
+          bake_object(1, floor, Mat4::identity(), {diffuse}),
+          bake_object(2, panel, Mat4::trs({0,height,0}, Quat(), Vec3(scale)), {lamp})};
+      objs.back().want_lightmap = false;
+      if (blocked) {
+        objs.push_back(bake_object(3, wall, Mat4::translate({0,0.5f,0}), {black}));
+        objs.back().want_lightmap = false;
+      }
+      BakeSettings bs;
+      bs.indirect_samples = 512;
+      bs.texels_per_unit = 8;
+      bs.bounces = bounces;
+      bs.denoise = bs.directional = false;
+      bs.backface_tolerance = 0;
+      bs.gpu_device = device;
+      Lightmapper lm;
+      lm.begin(objs, {}, env, bs);
+      while (!lm.step(1e9)) {}
+      if (device >= 0) CHECK(lm.gpu_texels() > 0);
+      const Vec3 value = floor0873(lm.take_result(), 1);
+      std::printf("    0873 bake strength %.1f height %.1f scale %.1f blocked %d bounces %d flags %d GPU %d RGB %.6f %.6f %.6f\n",
+                  strength, height, scale, (int)blocked, bounces, flags, device, value.x, value.y, value.z);
+      return value;
+    };
+    const Vec3 one = compute(2, 1, 1, false, 0, -1);
+    CHECK(std::fabs(one.x - view) < 0.05 * view && std::fabs(one.y - view * 0.431721) < 0.05 * view * 0.431721 && one.z < 1e-5f);
+    CHECK(length(compute(0, 1, 1, false, 0, -1)) < 1e-5f);
+    CHECK(length(compute(4, 1, 1, false, 0, -1) - one * 2) < 0.02f * length(one));
+    CHECK(compute(2, 2, 1, false, 0, -1).x < 0.5f * one.x);
+    CHECK(compute(2, 1, 2, false, 0, -1).x > 1.5f * one.x);
+    CHECK(compute(2, 1, 1, true, 0, -1).x < 0.01f * one.x);
+    CHECK(length(compute(2, 1, 1, false, 1, 1)) < 1e-5f);
+    CHECK(length(compute(2, 1, 1, false, 1, 2) - one) < 0.05f * length(one));
+    if (gpu::available()) CHECK(length(compute(2, 1, 1, false, 1, 2, 0) - one) < 0.05f * length(one));
+    else std::printf("    0873 GPU gather unavailable\n");
+
+    auto trace = [&](float strength, bool blocked) {
+      lamp->emission_strength = strength;
+      lamp->touch();
+      std::vector<MaterialPtr> a{diffuse}, b{lamp}, c{black};
+      std::vector<PTObject> objects{{&floor->render_mesh_tangents(), Mat4::identity(), &a},
+                                    {&panel->render_mesh_tangents(), Mat4::translate({0,1,0}), &b}};
+      if (blocked) objects.push_back({&wall->render_mesh_tangents(), Mat4::translate({0,0.5f,0}), &c});
+      PathTracer pt;
+      PTSettings cfg;
+      cfg.max_bounces = 0;
+      cfg.denoise = false;
+      pt.set_settings(cfg);
+      pt.build(objects, {}, env);
+      Vec3 total(0);
+      uint32_t seed = 873;
+      uint64_t rays = 0;
+      for (int i = 0; i < 4096; ++i) total += pt.incoming_radiance({{0,0.1f,0}, {0,-1,0}}, seed, rays);
+      return total / 4096.0f;
+    };
+    const Vec3 cpu = trace(2, false);
+    CHECK(cpu.x > cpu.y && cpu.y > 0.001f && cpu.z < 1e-5f);
+    CHECK(length(trace(4, false) - cpu * 2) < 0.02f * length(cpu));
+    CHECK(length(trace(2, true)) < 0.01f * length(cpu));
+  });
+
+  test("0873 emission: Preview Lighting replaces a changed emitter and the bake key covers texture controls", [] {
+    Editor ed;
+    r35_open(ed);
+    ed.scene().environment.color = Vec3(0);
+    ed.scene().find_by_name("Directional Light")->active = false;
+    auto *floor = r35_add(ed, "Plane", "Receiver", {}, Vec3(0.02f), Vec3(0.5f));
+    auto *panel = r35_add(ed, "Plane", "Panel", {0,1,0}, Vec3(0.1f), Vec3(0));
+    panel->set_local_euler({180,0,0});
+    auto m = panel->mesh_renderer()->materials.front();
+    m->emission_strength = 2;
+    m->emission_map.path = panel0873("preview", {0xff0000ff});
+    m->touch();
+    ed.scene().lighting.bounces = 0;
+    ed.commit_change("Test panel");
+    r36_cmd(ed, "lighting mode manual");
+    ed.command("lighting preview on");
+    auto key = [&] { return ed.lightmap_scene_key_for_test(); };
+    const uint64_t original = key();
+    auto refine = [&] {
+      for (int i = 0; i < 40; i++) {
+        ed.step_frame_headless();
+        if (ed.preview_samples_for_test() == 256 && !ed.preview_running_for_test() && ed.preview_data_for_test().scene_key == key()) break;
+      }
+      CHECK(ed.preview_data_for_test().scene_key == key() && ed.preview_samples_for_test() == 256);
+      return floor0873(ed.preview_data_for_test(), floor->id);
+    };
+    const Vec3 red = refine();
+    CHECK(red.x > 0.01f && red.y < 1e-5f);
+    m->offset.x = 0.25f;
+    CHECK(key() != original);
+    m->offset.x = 0;
+    m->emission_map.non_color = true;
+    CHECK(key() != original);
+    m->emission_map.non_color = false;
+    CHECK(key() == original);
+    m->emission_map.path = panel0873("green", {0xff00ff00});
+    m->touch();
+    CHECK(key() != original);
+    const Vec3 green = refine();
+    CHECK(green.y > 0.01f && green.x < 1e-5f);
+  });
+}
+}  // namespace
+
 void run_lighting_tests() {
+  tests_emission0873();
   round35_tests();
   round36_tests();
   round37_tests();

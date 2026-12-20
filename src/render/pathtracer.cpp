@@ -1034,12 +1034,36 @@ void PathTracer::retro_affine_uv(uint32_t object, uint32_t prim, Vec2 s, Surface
 }
 
 namespace {
-/* Round 439: a texture's mean luminance - its last mip level, the box-filtered mean in linear space; 1 without one. */
-float texture_mean_luminance(const TexturePtr &t) {
-  if (!t || t->levels.empty()) return 1.0f;
-  const Vec4 c = t->fetch((int)t->levels.size() - 1, 0, 0, TexWrap::Repeat);
-  const float l = 0.2126f * c.x + 0.7152f * c.y + 0.0722f * c.z;
-  return l >= 0.0f && l < 1e30f ? l : 1.0f;
+/* 0873: use the mean of the linear RGB products. The final mip can omit the last column of
+ * odd-sized images or quantize small emitters to black. In a direct-only bake that can remove
+ * the only source of light. Cache once per immutable texture, without retaining its pixels. */
+Vec3 emitter_mean(const TexturePtr &t) {
+  if (!t || t->levels.empty()) return Vec3(1.0f);
+  const auto &base = t->levels.front();
+  if (base.w <= 0 || base.h <= 0) return Vec3(1.0f);
+  struct Mean {
+    std::weak_ptr<const Texture> image;
+    Vec3 rgb;
+  };
+  static std::mutex mutex;
+  static std::unordered_map<const Texture *, Mean> cache;
+  {
+    std::lock_guard<std::mutex> lock(mutex);
+    auto it = cache.find(t.get());
+    if (it != cache.end() && it->second.image.lock() == t) return it->second.rgb;
+  }
+  double sum[3] = {};
+  for (int y = 0; y < base.h; y++)
+    for (int x = 0; x < base.w; x++) {
+      const Vec3 rgb = t->fetch(0, x, y, TexWrap::Repeat).xyz();
+      for (int i = 0; i < 3; i++) if (rgb[i] > 0 && rgb[i] < 1e30f) sum[i] += rgb[i];
+    }
+  const double count = (double)base.w * base.h;
+  Vec3 mean((float)(sum[0] / count), (float)(sum[1] / count), (float)(sum[2] / count));
+  std::lock_guard<std::mutex> lock(mutex);
+  if (cache.size() >= 1024) cache.clear();
+  cache[t.get()] = {t, mean};
+  return mean;
 }
 }  // namespace
 
@@ -1049,8 +1073,9 @@ float texture_mean_luminance(const TexturePtr &t) {
  * bake takes it as an emitter too (SideRail's exit sign). */
 float PathTracer::emitter_luminance(const Material &m) {
   float lum = 0.0f;
-  if (m.emission_strength > 0.0f) lum += luminance(m.emission) * m.emission_strength * (m.emission_map.empty() ? 1.0f : texture_mean_luminance(m.textures().emission));
-  if (m.unlit) lum += luminance(m.base_color) * (m.base_map.empty() || m.procedural ? 1.0f : texture_mean_luminance(m.textures().base));
+  if (m.emission_strength > 0.0f)
+    lum += luminance(m.emission * (m.emission_map.empty() ? Vec3(1) : emitter_mean(m.textures().emission))) * m.emission_strength;
+  if (m.unlit) lum += luminance(m.base_color * (m.base_map.empty() || m.procedural ? Vec3(1) : emitter_mean(m.textures().base)));
   return lum > 0.0f && lum < 1e30f ? lum : 0.0f;
 }
 

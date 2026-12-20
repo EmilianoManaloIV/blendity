@@ -75,6 +75,28 @@ uint64_t Editor::lightmap_scene_key() {
   auto mixf = [&](const float *p, size_t n) {
     for (size_t i = 0; i < n; i++) h = mix_float(h, p[i]);
   };
+  // 0873: Preview and Generate must agree when an emitter changes its map, color space or UV mapping.
+  std::unordered_map<std::string, uint64_t> sources;
+  auto emitter_map = [&](const TextureRef &ref) {
+    if (ref.empty()) return;
+    h = mix_bytes(h, ref.path.data(), ref.path.size());
+    mix(ref.non_color);
+    auto inserted = sources.emplace(ref.path, 0);
+    auto &key = inserted.first->second;
+    if (inserted.second) {
+      std::string asset;
+      int channel = 0;
+      if (split_texture_ref(ref.path, asset, channel)) {
+        if (auto t = texture_asset(asset)) {
+          key = procedural_texture_cache_hash(*t);
+          key = world_paint_hash(t->layers, std::max(t->width, t->height), key);
+        }
+      }
+      else if (ref.path.rfind("generated:", 0) != 0)
+        key = (uint64_t)texture_file_mtime(resolve_asset_path(ref.path));
+    }
+    mix(key);
+  };
   scene_->for_each([&](GameObject &g) {
     if (!g.active_in_hierarchy()) return;
     const auto *mr = g.mesh_renderer();
@@ -94,6 +116,19 @@ uint64_t Editor::lightmap_scene_key() {
           mixf(&mp->emission_strength, 1);
           mix((uint64_t)(int64_t)mp->gi_flags);  // (round 439: Unity's Global Illumination decides whether the emission bakes)
           mixf(&mp->metallic, 1);
+          const bool glow = mp->emission_strength > 0 && mp->emission_bakes() && !mp->emission_map.empty();
+          if (glow || mp->unlit) {
+            mix(0x873u);
+            mix(mp->unlit);
+            mix(glow);
+            mix(mp->mapping);
+            mix(mp->wrap);
+            mix(mp->filter);
+            mixf(&mp->tiling.x, 3);
+            mixf(&mp->offset.x, 3);
+            if (glow) emitter_map(mp->emission_map);
+            if (mp->unlit) emitter_map(mp->base_map);
+          }
         }
     }
     if (auto *l = g.light()) {
