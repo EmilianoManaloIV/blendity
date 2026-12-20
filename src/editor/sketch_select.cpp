@@ -225,7 +225,16 @@ bool Editor::sketch_select_update(const Recti &view, Vec2 px) {
     return u.redraw = true, true;
   }
   if (!sketch_select_tool_) return false;
-  if (sketch_sel_drag_.empty() && !(in.pressed[0] && sketch_view_.hovered)) return false;
+  if (!sketch_sel_drag_.empty() && sketch_sel_view_ != sketch_view_.kind) return false;
+  if (sketch_sel_drag_.empty()) {
+    if (!in.pressed[0] || !sketch_view_.hovered) return false;
+    if (!in.down[0]) {  // A click entirely within this frame has no drag points.
+      u.consume_click();
+      sketch_sel_.clear();
+      return u.redraw = true, true;
+    }
+    sketch_sel_view_ = sketch_view_.kind;
+  }
   u.consume_click();
   u.redraw = true;
   if (in.down[0]) {
@@ -268,11 +277,11 @@ void Editor::draw_sketch_select_items() {
 /* The selection's outline over the view: marching ants (dark and light dashes). */
 void Editor::sketch_draw_selection(const Recti &view) {
   std::vector<Vec2> px;  // (the drag under way while it is, else the selection)
-  if (sketch_sel_drag_.size() >= 2 && sketch_select_tool_ == 1) {
+  if (sketch_sel_drag_.size() >= 2 && sketch_select_tool_ == 1 && sketch_sel_view_ == sketch_view_.kind) {
     const Vec2 a = sketch_sel_drag_.front(), b = sketch_sel_drag_.back();
     px = {a, {b.x, a.y}, b, {a.x, b.y}};
   }
-  else if (sketch_sel_drag_.size() >= 2) px = sketch_sel_drag_;
+  else if (sketch_sel_drag_.size() >= 2 && sketch_sel_view_ == sketch_view_.kind) px = sketch_sel_drag_;
   else
     for (Vec2 p : sketch_sel_) px.push_back(sketch_to_px(view, p));
   if (px.size() < 2) return;

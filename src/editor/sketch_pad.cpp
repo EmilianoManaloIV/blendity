@@ -171,8 +171,16 @@ void Editor::pad_finish_input(bool keep_ink) {
     sketch_pen_drag_ = false;
   }
   if (sketch_xf_.view_kind == 2) sketch_xf_.drag = -1;
-  if (sketch_pad_only_ || sketch_on_paper()) sketch_sel_drag_.clear();
+  if (sketch_sel_view_ == 2) sketch_sel_drag_.clear();
   auto &g = sketch_;
+  if (!keep_ink && g.view_kind == 2 && g.drag_handle >= 0) {
+    // A lost guide drag must not be released against a new sketch. Only
+    // vanishing points are document data. Other guides are transient.
+    if (g.pad_vp >= 0 && g.pad_vp < 3 && g.pad_vp_scene == scene_->serial)
+      sketch_doc().vp[g.pad_vp] = g.pad_vp_before;
+    g.drag_handle = g.view_kind = -1;
+    ui_.redraw = true;
+  }
   if (g.view_kind != 2 || (!g.stroking && !g.erasing)) return;
   if (g.stroking && keep_ink) sketch_stroke_end(sketch_view_.view);
   g.stroking = false;
@@ -777,7 +785,15 @@ void Editor::draw_pad_sketch(bool navigating) {
 /* Keep the target visible as the pointer moves between the pad and Layers. */
 void Editor::draw_pad_hint(const Recti &view, bool game, bool hovered) {
   auto &u = ui_;
-  const Recti foot{view.x + u.px(8), view.bottom() - u.row_h() - u.px(4), view.w - u.px(16), u.row_h()};
+  Recti foot{view.x + u.px(8), view.bottom() - u.row_h() - u.px(4), view.w - u.px(16), u.row_h()};
+  // The palette can be moved against either bottom corner. Keep both the
+  // label and its tooltip out of its buttons, including on short pads.
+  if (draw_palette_shown_ && !pad_ui_hidden_ && !foot.intersect(draw_palette_rect_).empty()) {
+    const int left = draw_palette_rect_.x - foot.x - u.px(4);
+    const int right = foot.right() - draw_palette_rect_.right() - u.px(4);
+    if (right > left) foot.x = draw_palette_rect_.right() + u.px(4);
+    foot.w = std::max(left, right);
+  }
   const uint32_t col = draw_source_ == 2 && draw_paper_ != draw_paper_named("dark") ? Color::hex(0x000000, 140) : Color::hex(0xFFFFFF, 150);
   if (pad_ui_hidden_ && clock_now() < pad_hint_until_) {
     u.label({view.x, view.y + u.px(6), view.w, u.row_h()}, "Tab: show the tools", col, ui::Align::Center);

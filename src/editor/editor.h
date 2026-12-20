@@ -6173,6 +6173,9 @@ class Editor {
     int french = 0;
     int symmetry = 0, radial = 8;  // 0 none, 1 X, 2 Y, 3 XY, 4 radial
     int drag_handle = -1;
+    int pad_vp = -1;
+    Vec2 pad_vp_before{};
+    uint64_t pad_vp_scene = 0;
     bool flat = false;  // (task 0224: a failed camera solve left the dragged points; they stay until the camera moves)
     bool overlay = true;  // (task 0226: the selected meshes' edges drawn to draw against)
     bool place3d = false;  // (task 0233: a picture-plane stroke lands on a depth canvas in the scene)
@@ -6551,6 +6554,7 @@ class Editor {
   void sketch_artboard_command(const std::vector<std::string> &t);
   void sketch_svg_command(const std::vector<std::string> &t);
   void sketch_svg_import(const std::string &path);
+  int sketch_sel_view_ = -1;
   std::vector<Vec2> sketch_sel_drag_;  // (the drag under way, view pixels)
   std::unordered_map<int, std::vector<uint8_t>> sketch_clip_covs_;  // (each base's coverage, this picture: a layer or a group)
   bool sketch_clips_onto(int i) const;

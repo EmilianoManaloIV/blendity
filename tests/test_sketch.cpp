@@ -3722,7 +3722,10 @@ static void tests_drawing_context_0857() {
     if (i <= 0 || (size_t)i >= doc.layers.size()) return;
     const std::string layer = std::to_string(i + 1) + ". " + doc.layers[(size_t)i].name;
     CHECK(ed.button_rect_for_test("layers:active:Scene sketch:" + layer, info));
+    ed.brush_pref_for_test("draw_palette", "0 10000 1");
+    r.step();
     CHECK(ed.button_rect_for_test("draw:context:Scene camera | Ink | " + layer, info));
+    CHECK(ed.draw_palette_shown_for_test() && info.intersect(ed.draw_palette_rect_for_test()).empty());
     const int x = (int)r.mid().x, y = (int)r.mid().y;
     r.step({pen_ev(EventType::MouseMove, x - 120, y, 0.25f)});
     r.step({pen_ev(EventType::MouseDown, x - 120, y, 0.25f)});
@@ -3820,6 +3823,43 @@ static void tests_drawing_context_0857() {
     CHECK(doc.strokes.size() == 1);
     r.stroke({{(float)x - 40, (float)y - 40}, {(float)x + 40, (float)y + 40}});
     CHECK(doc.strokes.size() == 2);
+  });
+
+  test("0857: switching source restores a dragged vanishing point. Shared overlay selection belongs to its starting view", [] {
+    PadRig r;
+    auto &ed = r.ed;
+    ed.dock_reset_for_test("H(0.56,L(21:0),L(0:0))");
+    ed.command("sketchguide perspective 1");
+    ed.command("sketchguide follow off");
+    ed.command("sketchguide vp 0 0.5 0.5");
+    for (int k = 0; k < 3; ++k) r.step();
+    const auto pad = ed.pad_rect_for_test();
+    const int x = pad.x + pad.h / 2, y = pad.y + pad.h / 2;
+    const Vec2 original = ed.sketch_for_test().vp[0];
+    const auto depth = ed.undo_steps_for_test();
+    r.step({pen_ev(EventType::MouseMove, x, y)});
+    r.step({pen_ev(EventType::MouseDown, x, y)});
+    r.step({pen_ev(EventType::MouseMove, x + 80, y + 40)});
+    CHECK(length(ed.sketch_for_test().vp[0] - original) > 0.01f);
+    ed.command("draw source paper");
+    const int paper_depth = ed.paper_undo_depth_for_test();
+    r.step({pen_ev(EventType::MouseUp, x + 80, y + 40)});
+    CHECK(length(ed.sketch_for_test().vp[0] - original) < 1e-6f);
+    CHECK(ed.undo_steps_for_test() == depth && ed.paper_undo_depth_for_test() == paper_depth);
+    ed.command("draw source scene");
+    ed.command("sketchguide perspective off");
+    ed.command("sketch on");  // Explicit legacy Scene overlay alongside Draw.
+    ed.sketch_select_tool_for_test(1);
+    r.step();
+    const auto view = ed.scene_rect_for_test();
+    CHECK(view.w > 200);
+    r.step({pen_ev(EventType::MouseDown, x, y)});
+    r.step({pen_ev(EventType::MouseMove, x+30, y+40)});
+    r.step({pen_ev(EventType::MouseMove, view.x+150, view.y+150)});
+    r.step({pen_ev(EventType::MouseUp, view.x+150, view.y+150)});
+    CHECK(ed.sketch_selection_for_test().empty());
+    r.stroke({{(float)x, (float)y}, {(float)x+60, (float)y+60}});
+    CHECK(ed.sketch_selection_for_test().size() == 4);
   });
 
   test("0857: a hidden pad drops unfinished ink, Editing Undo never removes a finished stroke", [] {
