@@ -59,3 +59,16 @@ Check the reported worker count against the plan and match Markdown rows to the 
 Set the thread limit within available concurrency. A report with a different actual count or missing CSV evidence is incomplete. Exit 2 also covers unmatched_rows, where the section, header, label and occurrence have no corresponding usable positive baseline value. Review new or renamed rows and zero-valued baselines separately. The auditor flags known correctness counters before timing deduplication. Check other counters manually.
 
 Native checks also report problem counts in narrative notes. Require review for positive counts in Markdown or the console log, including two-digit counts. An explicit zero alone is not a failure.
+
+## Windows geometry and editor checks at 44891412
+
+The full-library Windows run used four threads and fresh projects. The reviewed executable SHA-256 was 1b9401f6de336b784858af88a62f842e399e61028454d05fe5467bda178454da. The first six registered sections completed in full mode.
+
+| Section | Observed result |
+| --- | --- |
+| editor_ui, editor_render, editor_fuzz | All completed. The fuzz run sent 10,621 events over 6,000 frames with no crash, stale image or missed change. |
+| pushpull | 26,620 operations, zero problems and 394 results with new overlaps. |
+| modifiers_ngon | 11,540 operations and 510 shapes, zero problems. Bind took 511 ms against a 200 ms target. Deformation took 2.50 ms against 5 ms. |
+| curved | 5,032 operations, six zero-area findings and 67 results with new overlaps. Four involved recess, one bevel and one merge. Of 236 projected draws, 82 were refused, with no reported problems or overlaps. |
+
+The aggregate problem and overlap counts match [rounds 584 and 621](../../CHANGELOG.md). Equal totals do not prove identical individual cases. The bind target miss is open for comparison. These results cover the initial sections only.
