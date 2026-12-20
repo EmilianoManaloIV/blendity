@@ -41,8 +41,12 @@ bool FBlendityLinkReplayTest::RunTest(const FString&)
 	S.feed(Data.GetData(), Data.Num());
 	blendity_link::Message M;
 	int32 N = 0;
+	int64 CrateId = 0;
+	blendity_link::Message CrateMesh;
 	while (S.next(M))
 	{
+		if (M.type == "object" && M.json["name"].string() == "Crate") CrateId = M.json["id"].id();
+		if (M.type == "mesh" && M.json["id"].id() == CrateId) CrateMesh = M;
 		Applier.Apply(M);
 		N++;
 	}
@@ -76,6 +80,64 @@ bool FBlendityLinkReplayTest::RunTest(const FString&)
 		const FKBoxElem* Box2 = Body && Body->AggGeom.BoxElems.Num() == 1 ? &Body->AggGeom.BoxElems[0] : nullptr;
 		TestTrue(TEXT("the Crate's box collider"), Box2 && FMath::IsNearlyEqual(Box2->Z, 200.0, 1e-3) && FMath::IsNearlyEqual(Box2->X, 100.0, 1e-3) &&
 		                                             Box2->Center.Equals(FVector(0, 10, 0), 1e-3));
+		if (Body && TestTrue(TEXT("Crate wire ID"), CrateId > 0))
+		{
+			// 0868: the two uprights leave a gap. The upper bar turns local Z into +Y in Unreal.
+			const std::string Left = R"({"part":"18446744073709551615","shape":"box","center":[-1,1,0],"size":[0.2,2,0.4],"rotation":[0,0,0,1],"radius":0,"height":0})";
+			const std::string Right = R"({"part":"2","shape":"box","center":[1,1,0],"size":[0.2,2,0.4],"rotation":[0,0,0,1],"radius":0,"height":0})";
+			const std::string Top = R"({"part":"3","shape":"box","center":[0,2.2,0],"size":[0.2,2,0.4],"rotation":[0,0,0.70710678,0.70710678],"radius":0,"height":0})";
+			const std::string Door = Left + "," + Right + "," + Top;
+			auto Deliver = [&](FBlendityLinkApplier& Target, const std::string& Type, const std::string& Fields) {
+				blendity_link::Message Packet;
+				Packet.type = Type;
+				const std::string Text = "{\"id\":" + std::to_string(CrateId) + "," + Fields + "}";
+				if (TestTrue(TEXT("parse fixture"), blendity_link::parse_json(Text.data(), Text.size(), Packet.json)))
+				{
+					Target.Apply(Packet);
+					Target.Flush();
+				}
+			};
+			auto Snapshot = [&](const std::string& Parts) {
+				Deliver(Applier, "collider", "\"shape\":\"none\",\"parts\":[" + Parts + "]");
+			};
+			FKSphereElem Manual(5.f);
+			Manual.SetName(FName(TEXT("Manual")));
+			Manual.Center = FVector(400, 400, 400);
+			Body->AggGeom.SphereElems.Add(Manual);
+			for (int32 Pass = 0; Pass < 2; ++Pass)
+			{
+				Snapshot(Door);
+				const auto& Boxes = Body->AggGeom.BoxElems;
+				TestTrue(TEXT("replay replaces the whole crate with an open doorway"), Boxes.Num() == 3 &&
+					Boxes[0].GetName() == FName(TEXT("BlendityLink:18446744073709551615")) &&
+					Boxes[0].Center.Equals(FVector(0, 100, 100), 0.001) && Boxes[1].Center.Equals(FVector(0, -100, 100), 0.001) &&
+					FMath::Abs(Boxes[0].X - 40.f) < 0.001f && FMath::Abs(Boxes[0].Y - 20.f) < 0.001f &&
+					FMath::Abs(Boxes[0].Z - 200.f) < 0.001f && Boxes[2].Rotation.RotateVector(FVector::UpVector).Equals(FVector::RightVector, 0.001));
+			}
+			const std::string Tube = R"({"part":"2","shape":"capsule","center":[2,1,0],"size":[0,0,0],"rotation":[0,0,0.70710678,0.70710678],"radius":0.2,"height":2})";
+			const std::string Ball = R"({"part":"4","shape":"sphere","center":[0,1,0],"size":[0,0,0],"rotation":[0,0,0,1],"radius":0.3,"height":0})";
+			Snapshot(Tube + "," + Ball);
+			const auto& Tubes = Body->AggGeom.SphylElems;
+			TestTrue(TEXT("edit and remove parts"), Body->AggGeom.BoxElems.Num() == 0 && Tubes.Num() == 1 &&
+				Tubes[0].GetName() == FName(TEXT("BlendityLink:2")) && Tubes[0].Center.Equals(FVector(0, -200, 100), 0.001) &&
+				FMath::Abs(Tubes[0].Length - 160.f) < 0.001f && Tubes[0].Rotation.RotateVector(FVector::UpVector).Equals(FVector::RightVector, 0.001) &&
+				Body->AggGeom.SphereElems.Num() == 2 && FMath::Abs(Body->AggGeom.SphereElems[1].Radius - 30.f) < 0.001f);
+			Snapshot(Left + "," + Left);
+			TestTrue(TEXT("invalid snapshot clears all generated primitives"), Body->AggGeom.BoxElems.Num() == 0 &&
+				Body->AggGeom.SphylElems.Num() == 0 && Body->AggGeom.SphereElems.Num() == 1);
+			Snapshot(Door);
+			FBlendityLinkApplier Reconnected(World);
+			Deliver(Reconnected, "object", R"("name":"Crate","kind":"mesh","hasCollider":false,"position":[0,0,0],"rotation":[0,0,0,1],"scale":[1,1,1])");
+			TestTrue(TEXT("offline removal keeps manual collision"), Body->AggGeom.BoxElems.Num() == 0 &&
+				Body->AggGeom.SphereElems.Num() == 1 && Body->AggGeom.SphereElems[0].GetName() == FName(TEXT("Manual")));
+			Reconnected.Apply(CrateMesh);
+			Reconnected.Flush();
+			UStaticMesh* Updated = Crate->GetStaticMeshComponent()->GetStaticMesh().Get();
+			UBodySetup* Rebuilt = Updated ? Updated->GetBodySetup() : nullptr;
+			TestTrue(TEXT("full mesh sync retains the manual sphere"), Updated != Mesh && Rebuilt &&
+				Rebuilt->AggGeom.BoxElems.Num() == 0 && Rebuilt->AggGeom.SphereElems.Num() == 1 &&
+				Rebuilt->AggGeom.SphereElems[0].GetName() == FName(TEXT("Manual")));
+		}
 	}
 	/* Round 376: the look - fog from 5 m, half a stop up, Bloom 0.8 and a Vignette 0.3. */
 	if (AExponentialHeightFog* Fg = Cast<AExponentialHeightFog>(Applier.GetFog()))

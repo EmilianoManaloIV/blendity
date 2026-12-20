@@ -73,3 +73,9 @@ The dock tab's **Send to Blendity** (or **Send Selected**) writes the level as a
 
 It goes into the inbox Blendity's Live Link names, and Blendity imports it within a second. Without Blendity
 running, it goes to `Saved/Blendity`, to drop on Blendity. Live Link's own actors are never sent back.
+
+## Compound collision replay (0868)
+
+Live Link applies a complete snapshot of up to 64 boxes, spheres and capsules to the generated transient mesh. The [shape names](https://dev.epicgames.com/documentation/en-us/unreal-engine/API/Runtime/Engine/FKShapeElem) beginning with `BlendityLink:` are reserved for the bridge. IDs stay decimal strings. Wire positions in metres map to Unreal centimetres (100z, -100x, 100y). Capsules use the cylinder length after subtracting both caps. A malformed compound, a removal or an explicit negative presence flag retires the generated collision.
+
+Keep permanent gameplay edits on separate components. The bridge retains unrelated primitive shapes across ordinary collision refreshes and static mesh rebuilds. Live actors and meshes remain transient. Replacing the actor or switching to a deforming mesh can discard edits made inside its transient body. The replay test exercises the body setup in the editor. It does not certify packaged gameplay physics or asset export.

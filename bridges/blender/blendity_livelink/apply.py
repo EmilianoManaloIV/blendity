@@ -60,6 +60,46 @@ def _output(node, kind):
     return node.outputs[0]
 
 
+def _compound_valid(parts):
+    """An entire snapshot in wire coordinates. Keep uint64 IDs as decimal strings."""
+    def scalar(x):
+        return type(x) in (int, float) and -1e6 <= x <= 1e6
+
+    def vector(v, n):
+        return isinstance(v, list) and len(v) == n and all(scalar(x) for x in v)
+
+    if not isinstance(parts, list) or not 1 <= len(parts) <= 64:
+        return False
+    seen = set()
+    for part in parts:
+        if not isinstance(part, dict):
+            return False
+        key = part.get("part")
+        if (not isinstance(key, str) or not 1 <= len(key) <= 20 or key[0] == "0" or not key.isascii()
+                or not key.isdecimal() or int(key) >= 1 << 64 or key in seen):
+            return False
+        seen.add(key)
+        q, size = part.get("rotation"), part.get("size")
+        r, h = part.get("radius"), part.get("height")
+        if (not vector(part.get("center"), 3) or not vector(size, 3) or not vector(q, 4)
+                or abs(sum(c * c for c in q) - 1) > 0.0002 or not scalar(r) or not scalar(h) or min(r, h) < 0):
+            return False
+        shape = part.get("shape")
+        if shape == "box":
+            if min(size) < 0.002:
+                return False
+        elif shape not in ("sphere", "capsule") or r < 0.001 or (shape == "capsule" and h <= 2 * r):
+            return False
+    return True
+
+
+def _collider_preview(child, collection):
+    # Actual linked objects can themselves carry collider JSON, including on reconnect.
+    return (child.type == "EMPTY" and child.get("blendity_collider") == True
+            and "blendity_id" not in child and child.name in collection.objects
+            and child.empty_display_type in ("CUBE", "SPHERE") and child.hide_render)
+
+
 class Applier:
     def __init__(self, scene):
         self.scene = scene
@@ -185,6 +225,8 @@ class Applier:
         if obj is None:
             obj = self._new_object(oid, msg)
             self.objects[oid] = obj
+        if msg.get("hasCollider") is False:
+            self.on_collider({"id": oid, "shape": "none"}, b"")
         if msg.get("name") and obj.name != msg["name"]:
             obj.name = msg["name"]
         self.active[oid] = bool(msg.get("active", True))
@@ -634,11 +676,18 @@ class Applier:
         obj = self._get(int(msg["id"]))
         if obj is None:
             return
-        for child in [c for c in obj.children if c.get("blendity_collider")]:
+        for child in [c for c in obj.children if _collider_preview(c, self.collection)]:
             _drop_object(child)
         shape = str(msg.get("shape", "none"))
-        if shape == "none":
-            obj.pop("blendity_collider", None)
+        if shape == "none" or "parts" in msg:
+            parts = msg.get("parts") if msg.get("shape") == "none" else None
+            if _compound_valid(parts):
+                # Metadata only. Preserve the same glTF-space convention as the single collider property.
+                obj["blendity_collider"] = json.dumps({"shape": "none", "parts": [
+                    {k: p[k] for k in ("part", "shape", "center", "size", "rotation", "radius", "height")}
+                    for p in parts]})
+            else:
+                obj.pop("blendity_collider", None)
             return
         obj["blendity_collider"] = json.dumps({k: msg[k] for k in ("shape", "center", "size", "radius", "height") if k in msg})
         if shape not in ("box", "sphere"):
@@ -653,7 +702,7 @@ class Applier:
         empty.parent = obj
 
     def _drop_kit(self, obj):
-        for child in [c for c in obj.children if c.get("blendity_lod_level") or c.get("blendity_collider")]:
+        for child in [c for c in obj.children if c.get("blendity_lod_level") or _collider_preview(c, self.collection)]:
             _drop_object(child)
 
     def restore_look(self):

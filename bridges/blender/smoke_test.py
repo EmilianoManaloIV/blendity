@@ -40,7 +40,10 @@ def main():
     ap = apply.Applier(bpy.context.scene)
     n = 0
     arm_id, arm_posed, arm_mesh = None, b"", None  # (round 378: the Arm's vertices as Blendity posed them for the recorder)
+    crate_msg = None
     for msg, att in s.messages():
+        if msg.get("t") == "object" and msg.get("name") == "Crate":
+            crate_msg = msg
         if msg.get("t") == "object" and msg.get("name") == "Arm":
             arm_id = msg["id"]
         if msg.get("t") == "deform" and msg.get("id") == arm_id:
@@ -149,6 +152,36 @@ def main():
     crate_box = next((c for c in crate.children if c.get("blendity_collider")), None)
     check(crate_box is not None and crate_box.empty_display_type == "CUBE" and (crate_box.scale - Vector((0.5, 0.5, 1.0))).length < 1e-5
           and (crate_box.location - Vector((-0.1, 0.0, 0.0))).length < 1e-5, "the crate's box collider")
+
+    # 0868. Wire-space metadata replaces the old wire empty. A child's own JSON is not a preview marker.
+    manual = bpy.data.objects.new("Hand made", None)
+    col.objects.link(manual)
+    manual.parent = crate
+    manual["blendity_collider"] = '{"shape":"sphere"}'
+    left = dict(part="18446744073709551615", shape="box", center=[-1, 1, 0], size=[0.2, 2, 0.4],
+                rotation=[0, 0, 0, 1], radius=0, height=0)
+    right = dict(left, part="2", center=[1, 1, 0])
+    top = dict(left, part="3", center=[0, 2.2, 0], rotation=[0, 0, 0.70710678, 0.70710678])
+    packet = dict(t="collider", id=crate["blendity_id"], shape="none", parts=[left, right, top])
+    for _ in range(2):
+        ap.apply(packet)
+        check(json.loads(crate["blendity_collider"]) == {"shape": "none", "parts": packet["parts"]}, "door snapshot")
+        check(len(crate.children) == 3 and manual.parent == crate, "only wire empty retired")
+    again = apply.Applier(bpy.context.scene)
+    again.apply(dict(packet, parts=[dict(right, center=[2, 1, 0])]))
+    parts = json.loads(crate["blendity_collider"])["parts"]
+    check(len(parts) == 1 and parts[0]["part"] == "2" and parts[0]["center"] == [2, 1, 0], "part edit and removal")
+    for invalid in ([left, left], [dict(left, size=[0, 1, 1])], [dict(left, rotation=[0]*4)],
+                    [dict(left, part=str(i + 1)) for i in range(65)]):
+        again.apply(packet)
+        again.apply(dict(packet, parts=invalid))
+        check("blendity_collider" not in crate, "malformed snapshot left a stale or partial body")
+    again.apply(packet)
+    again.apply(dict(packet, parts=[]))
+    check("blendity_collider" not in crate, "empty snapshot clears")
+    again.apply(packet)
+    again.apply(dict(crate_msg, hasCollider=False))
+    check("blendity_collider" not in crate and manual.parent == crate and len(crate.children) == 3, "offline removal")
 
     # Round 379: the rig's "Wave" an Action with a slot for Upper; at frame 30 its curves give Upper as Blendity posed it.
     wave = next((a for a in bpy.data.actions if a.get("blendity_clip") == "Wave"), None)

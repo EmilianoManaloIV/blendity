@@ -160,6 +160,7 @@ void FBlendityLinkApplier::OnObject(const blendity_link::Json& J)
 		Seen->Add(Id);
 	const FString Kind(UTF8_TO_TCHAR(J["kind"].string().c_str()));
 	AActor* A = Alive(Id);
+	const bool bHadActor = A != nullptr;
 	const FString* Was = Kinds.Find(Id);
 	if (A && (!Was || *Was != Kind))
 	{
@@ -173,6 +174,12 @@ void FBlendityLinkApplier::OnObject(const blendity_link::Json& J)
 			return;
 		Objects.Add(Id, A);
 		Kinds.Add(Id, Kind);
+	}
+	// An absent key is an older server. An explicit false retires even an adopted body's old shapes.
+	if (!J["hasCollider"].boolean(true) && Kind == TEXT("mesh") && (ColliderMsgs.Contains(Id) || bHadActor))
+	{
+		ColliderMsgs.Add(Id, blendity_link::Json{});
+		DirtyCollision.Add(Id);
 	}
 	A->SetActorLabel(UTF8_TO_TCHAR(J["name"].string().c_str()));
 	A->SetActorHiddenInGame(!J["active"].boolean(true));
@@ -359,6 +366,17 @@ void FBlendityLinkApplier::OnMesh(const blendity_link::Json& J, const TArray<uin
 	Rebuild(Id);
 }
 
+static bool IsLinkBody(UStaticMesh* Mesh, int64 Id)
+{
+	return Mesh && Mesh->HasAnyFlags(RF_Transient) && Mesh->GetOuter() == GetTransientPackage() &&
+		Mesh->GetName().StartsWith(FString::Printf(TEXT("BlendityBody_%lld_Mesh"), Id));
+}
+
+static bool IsLinkPrimitive(const FKShapeElem& Elem)
+{
+	return Elem.GetName().ToString().StartsWith(TEXT("BlendityLink:"));
+}
+
 /* Round 380: the actor's static mesh made from its description and, with an LOD Group whose levels have all come, those
  * levels as its LODs; its collider as the body's simple collision. */
 void FBlendityLinkApplier::Rebuild(int64 Id)
@@ -376,7 +394,7 @@ void FBlendityLinkApplier::Rebuild(int64 Id)
 		Levels.Add((*More)[L].Get());
 	if (Levels.Num() < N)
 		Levels.SetNum(1);  // (a level still on its way: the mesh alone until it comes)
-	UStaticMesh* Mesh = NewObject<UStaticMesh>(GetTransientPackage(), MakeUniqueObjectName(GetTransientPackage(), UStaticMesh::StaticClass(), FName(*A->GetActorLabel())), RF_Transient);
+	UStaticMesh* Mesh = NewObject<UStaticMesh>(GetTransientPackage(), MakeUniqueObjectName(GetTransientPackage(), UStaticMesh::StaticClass(), FName(*FString::Printf(TEXT("BlendityBody_%lld_Mesh"), Id))), RF_Transient);
 	for (int32 S = 0; S < (int32)G->sections.size(); S++)
 		Mesh->GetStaticMaterials().Add(FStaticMaterial());
 	UStaticMesh::FBuildMeshDescriptionsParams Params;
@@ -387,12 +405,104 @@ void FBlendityLinkApplier::Rebuild(int64 Id)
 	Mesh->BuildFromMeshDescriptions(Levels, Params);
 	for (int32 L = 1; L < Levels.Num() && Mesh->GetRenderData(); L++)  // (LOD L from where the object stands Blendity's screen[L-1])
 		Mesh->GetRenderData()->ScreenSize[L].Default = (float)(*Lod)["screen"][L - 1].number(0);
+	// A full sync rebuilds the transient mesh. Carry over manual simple shapes on that same actor.
+	UStaticMesh* Previous = A->GetStaticMeshComponent()->GetStaticMesh().Get();
+	if (IsLinkBody(Previous, Id) && Previous->GetBodySetup())
+	{
+		if (!Mesh->GetBodySetup()) Mesh->CreateBodySetup();
+		auto& To = Mesh->GetBodySetup()->AggGeom;
+		const auto& From = Previous->GetBodySetup()->AggGeom;
+		auto CopyManual = [](auto& Out, const auto& In) {
+			for (const auto& Elem : In)
+				if (!IsLinkPrimitive(Elem)) Out.Add(Elem);
+		};
+		CopyManual(To.BoxElems, From.BoxElems);
+		CopyManual(To.SphereElems, From.SphereElems);
+		CopyManual(To.SphylElems, From.SphylElems);
+		CopyManual(To.ConvexElems, From.ConvexElems);
+	}
 	ApplyCollision(Id, Mesh);
 	DirtyMesh.Remove(Id);
 	DirtyCollision.Remove(Id);
 	A->GetStaticMeshComponent()->SetStaticMesh(Mesh);
 	A->GetStaticMeshComponent()->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
 	AssignMaterials(Id);
+}
+
+// Validate before applying any part. A malformed replacement retires the prior snapshot.
+static bool ValidCompound(const blendity_link::Json& Parts)
+{
+	if (!Parts.size() || Parts.size() > 64)
+		return false;
+	TSet<FString> SeenIds;
+	auto Scalar = [](const blendity_link::Json& V) {
+		return V.type == blendity_link::Json::Num && FMath::Abs(V.num) <= 1.e6;
+	};
+	auto VectorOf = [&](const blendity_link::Json& V, size_t N) {
+		if (V.size() != N) return false;
+		for (const auto& X : V.arr)
+			if (!Scalar(X)) return false;
+		return true;
+	};
+	for (const auto& P : Parts.arr)
+	{
+		const std::string& Key = P["part"].string();
+		if (Key.empty() || Key.size() > 20 || Key[0] == '0' || Key.find_first_not_of("0123456789") != std::string::npos ||
+			(Key.size() == 20 && Key > "18446744073709551615"))
+			return false;
+		const FString Token(UTF8_TO_TCHAR(Key.c_str()));
+		if (SeenIds.Contains(Token)) return false;
+		SeenIds.Add(Token);
+		if (!VectorOf(P["center"], 3) || !VectorOf(P["size"], 3) || !VectorOf(P["rotation"], 4) ||
+			!Scalar(P["radius"]) || !Scalar(P["height"]) || P["radius"].num < 0 || P["height"].num < 0)
+			return false;
+		double Norm = 0;
+		for (const auto& X : P["rotation"].arr) Norm += X.num * X.num;
+		if (FMath::Abs(Norm - 1.) > 0.0002) return false;
+		const auto& Kind = P["shape"].string();
+		if (Kind == "box")
+		{
+			for (const auto& X : P["size"].arr)
+				if (X.num < 0.002) return false;
+		}
+		else if ((Kind != "sphere" && Kind != "capsule") || P["radius"].num < 0.001 ||
+			(Kind == "capsule" && P["height"].num <= 2 * P["radius"].num))
+			return false;
+	}
+	return true;
+}
+
+static void AddLinkPrimitive(UBodySetup& Body, const blendity_link::Json& Part, FName Name)
+{
+	const std::string& Shape = Part["shape"].string();
+	const FVector Center = Vec(blendity_link::position_to_unreal(Part["center"]));
+	const FVector Size = Vec(blendity_link::scale_to_unreal(Part["size"])) * 100.0;
+	const double Radius = Part["radius"].number(0.5) * 100.0, Height = Part["height"].number(2.0) * 100.0;
+	const auto R = blendity_link::rotation_to_unreal(Part["rotation"]);
+	const FRotator Turn = FQuat(R.x, R.y, R.z, R.w).GetNormalized().Rotator();
+	if (Shape == "box")
+	{
+		FKBoxElem Box((float)Size.X, (float)Size.Y, (float)Size.Z);
+		Box.SetName(Name);
+		Box.Center = Center;
+		Box.Rotation = Turn;
+		Body.AggGeom.BoxElems.Add(Box);
+	}
+	else if (Shape == "sphere")
+	{
+		FKSphereElem Sphere((float)Radius);
+		Sphere.SetName(Name);
+		Sphere.Center = Center;
+		Body.AggGeom.SphereElems.Add(Sphere);
+	}
+	else if (Shape == "capsule")
+	{
+		FKSphylElem Capsule((float)Radius, (float)FMath::Max(0.0, Height - 2.0 * Radius));
+		Capsule.SetName(Name);
+		Capsule.Center = Center;
+		Capsule.Rotation = Turn;
+		Body.AggGeom.SphylElems.Add(Capsule);
+	}
 }
 
 /* The collider as the body's simple collision: a box, sphere or capsule (Unreal's sphyl, up Z as Blendity's is up Y) at
@@ -403,46 +513,35 @@ void FBlendityLinkApplier::ApplyCollision(int64 Id, UStaticMesh* Mesh) const
 	if (!C)
 		return;
 	const FString Shape = FString(UTF8_TO_TCHAR((*C)["shape"].string().c_str()));
-	Mesh->CreateBodySetup();
+	if (!Mesh->GetBodySetup()) Mesh->CreateBodySetup();
 	UBodySetup* Body = Mesh->GetBodySetup();
-	Body->AggGeom.EmptyElements();
-	Body->CollisionTraceFlag = CTF_UseDefault;
+	// This transient mesh belongs to the actor. Keep hand-added primitives and other components.
+	Body->AggGeom.BoxElems.RemoveAll(IsLinkPrimitive);
+	Body->AggGeom.SphereElems.RemoveAll(IsLinkPrimitive);
+	Body->AggGeom.SphylElems.RemoveAll(IsLinkPrimitive);
+	Body->AggGeom.ConvexElems.RemoveAll(IsLinkPrimitive);
+	const FName Single(TEXT("BlendityLink:Single"));
 	if (Shape == TEXT("none"))
 	{
-		Body->InvalidatePhysicsData();
-		Body->CreatePhysicsMeshes();
-		return;
-	}
-	const FVector Center = Vec(blendity_link::position_to_unreal((*C)["center"]));
-	const FVector Size = Vec(blendity_link::scale_to_unreal((*C)["size"])) * 100.0;
-	const double Radius = (*C)["radius"].number(0.5) * 100.0, Height = (*C)["height"].number(2.0) * 100.0;
-	if (Shape == TEXT("box"))
-	{
-		FKBoxElem Box((float)Size.X, (float)Size.Y, (float)Size.Z);
-		Box.Center = Center;
-		Body->AggGeom.BoxElems.Add(Box);
-	}
-	else if (Shape == TEXT("sphere"))
-	{
-		FKSphereElem Sphere((float)Radius);
-		Sphere.Center = Center;
-		Body->AggGeom.SphereElems.Add(Sphere);
-	}
-	else if (Shape == TEXT("capsule"))
-	{
-		FKSphylElem Capsule((float)Radius, (float)FMath::Max(0.0, Height - 2.0 * Radius));
-		Capsule.Center = Center;
-		Body->AggGeom.SphylElems.Add(Capsule);
+		const auto& Parts = (*C)["parts"];
+		if (ValidCompound(Parts))
+			for (const auto& Part : Parts.arr)
+				AddLinkPrimitive(*Body, Part, FName(*FString::Printf(TEXT("BlendityLink:%s"), UTF8_TO_TCHAR(Part["part"].string().c_str()))));
 	}
 	else if (Shape == TEXT("convex"))
 	{
 		FKConvexElem Hull;
+		Hull.SetName(Single);
 		for (const blendity_link::Vec3& P : Meshes.FindChecked(Id).positions)
 			Hull.VertexData.Add(Vec(P));
 		Hull.UpdateElemBox();
 		Body->AggGeom.ConvexElems.Add(Hull);
 	}
+	else
+		AddLinkPrimitive(*Body, *C, Single);
 	Body->CollisionTraceFlag = Shape == TEXT("mesh") ? CTF_UseComplexAsSimple : CTF_UseDefault;
+	if (Shape == TEXT("none") || Shape.IsEmpty())
+		Body->CollisionTraceFlag = CTF_UseSimpleAndComplex;  // Avoid a project-wide complex-as-simple substitute.
 	Body->InvalidatePhysicsData();
 	Body->CreatePhysicsMeshes();
 }
@@ -477,7 +576,10 @@ void FBlendityLinkApplier::UpdateCollision(int64 Id)
 {
 	AStaticMeshActor* A = Cast<AStaticMeshActor>(Alive(Id));
 	UStaticMesh* Mesh = A ? A->GetStaticMeshComponent()->GetStaticMesh().Get() : nullptr;
-	if (!Mesh || !Meshes.Contains(Id))
+	if (!IsLinkBody(Mesh, Id))
+		return;
+	const auto* Current = ColliderMsgs.Find(Id);
+	if (Current && (*Current)["shape"].string() == "convex" && !Meshes.Contains(Id))
 		return;
 	ApplyCollision(Id, Mesh);
 	A->GetStaticMeshComponent()->RecreatePhysicsState();
@@ -503,7 +605,11 @@ void FBlendityLinkApplier::OnLodMesh(const blendity_link::Json& J, const TArray<
 void FBlendityLinkApplier::OnCollider(const blendity_link::Json& J)
 {
 	const int64 Id = J["id"].id();
-	ColliderMsgs.Add(Id, J);
+	// Only a none envelope can carry parts. Do not fall back to a single blocking primitive.
+	if (J.has("parts") && J["shape"].string() != "none")
+		ColliderMsgs.Add(Id, blendity_link::Json{});
+	else
+		ColliderMsgs.Add(Id, J);
 	DirtyCollision.Add(Id);
 }
 

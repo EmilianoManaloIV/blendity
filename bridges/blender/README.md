@@ -64,3 +64,9 @@ blender -b --factory-startup --python-exit-code 1 -P bridges/blender/smoke_test.
 `live_session_test.py` follows a running Blendity: Blendity's suite runs it with `BLENDITY_TEST_BRIDGE` (see
 [LIVELINK.md](../../docs/LIVELINK.md#testing-a-bridge-live-round-318)). Run on 2026-10-29: LIVE OK, the longest tick
 4.3 ms while a 32,514-vertex mesh deformed.
+
+## Compound collision metadata (0868)
+
+A doorway arrives as one JSON property named `blendity_collider` on the linked object. Read the parts list even though the legacy shape says none. Each entry keeps its decimal part ID, local centre, full size, XYZW rotation, radius and total height in Live Link coordinates (metres, glTF Y up). To convert into Blender space use (x, -z, y) for positions, (x, z, y) for dimensions and (w, x, -z, y) for quaternions.
+
+This is metadata only. No compound rigid bodies or preview objects are created. The next valid snapshot replaces the whole property. A malformed compound, removal or explicit negative presence flag clears it. The smoke test exercises reconnect and preserves unrelated children. The reserved custom property is managed by the bridge.
