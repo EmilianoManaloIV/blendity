@@ -294,10 +294,11 @@ namespace Blendity.LiveLink
         {
             long id = j.GetId("id");
             bool compound = j.ContainsKey("parts");
-            if (compound && !ValidCompound(j)) return;
             GameObject go;
             if (!Objects.TryGetValue(id, out go) || go == null) return;
             RetireColliders(go, id);
+            // A malformed authoritative snapshot retires stale collision, never a partial body.
+            if (compound && !ValidCompound(j)) return;
             string shape = j.GetString("shape");
             if (!compound && (shape == "none" || shape == "")) return;
             colliderMsgs[id] = j;

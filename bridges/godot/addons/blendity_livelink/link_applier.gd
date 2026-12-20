@@ -816,9 +816,14 @@ func _retire_colliders(n: Node, id: int) -> void:
 		var legacy := not body.has_meta("blendity_generated")
 		for c in body.get_children():
 			if c is CollisionShape3D and (legacy or c.has_meta("blendity_collider_id")):
-				c.free()
+				if c.get_child_count() > 0 or c.get_script() != null:
+					c.shape = null
+					if c.has_meta("blendity_collider_id"):
+						c.remove_meta("blendity_collider_id")
+				else:
+					c.free()
 				legacy = false
-		if body.get_child_count() == 0:
+		if body.get_child_count() == 0 and body.get_script() == null:
 			body.free()
 		else:
 			body.remove_meta(PART)  # keep manually added children
@@ -881,9 +886,12 @@ func _on_collider(j: Dictionary) -> void:
 	var id := int(j.get("id", 0))
 	var compound := j.has("parts")
 	var n := _alive(id)
-	if n == null or (compound and not _valid_compound(j)):
+	if n == null:
 		return
 	_retire_colliders(n, id)
+	# A malformed snapshot leaves no stale or partial generated body.
+	if compound and not _valid_compound(j):
+		return
 	var parts: Array = j["parts"] if compound else [j]
 	var body := StaticBody3D.new()
 	body.name = COLLIDER_NAME

@@ -65,16 +65,22 @@ func _compound_replay() -> void:
 	check(first.get_meta("blendity_collider_id") == left["part"] and first.position == Vector3(-1, 1, 0), "exact part id and local offset")
 	check((first.shape as BoxShape3D).size.is_equal_approx(Vector3(0.2, 2, 0.4)), "door jamb size")
 	check((second.quaternion * Vector3.BACK).is_equal_approx(Vector3.RIGHT), "door jamb rotation")
-	var invalid := packet.duplicate(true)
-	invalid.parts[1]["part"] = left["part"]
-	a.apply(invalid, empty)
-	invalid = packet.duplicate(true)
-	invalid.parts[2]["rotation"] = [0, 0, 0, 0]
-	a.apply(invalid, empty)
-	check(is_instance_valid(first) and body.get_child_count() == 3, "reject invalid batches before replacing collision")
+	var nested := Node3D.new()
+	first.add_child(nested)
 	var added := CollisionShape3D.new()
 	added.shape = SphereShape3D.new()
 	body.add_child(added)
+	var invalid := packet.duplicate(true)
+	invalid.parts[1]["part"] = left["part"]
+	a.apply(invalid, empty)
+	check(Applier._part(door, "collider") == null and is_instance_valid(added), "duplicate IDs clear stale shapes")
+	check(is_instance_valid(nested) and nested.get_parent() == first and first.shape == null, "keep manual children of generated shapes")
+	a.apply(packet, empty)
+	invalid = packet.duplicate(true)
+	invalid.parts[2]["rotation"] = [0, 0, 0, 0]
+	a.apply(invalid, empty)
+	check(Applier._part(door, "collider") == null, "invalid rotation clears whole batch")
+	a.apply(packet, empty)
 	var edit := right.duplicate(true)
 	edit["center"] = [2, 1, 0]
 	a.apply({"t": "collider", "id": 868, "shape": "none", "parts": [edit]}, empty)

@@ -243,11 +243,15 @@ namespace Blendity.LiveLink.Tests
             Assert.AreEqual(Vector3.zero, first.GetComponent<BoxCollider>().center);
             Assert.Less(Vector3.Distance(ids["2"].transform.localRotation * Vector3.forward, Vector3.left), 0.001f);
             Assert.AreEqual(new Vector3(0, 2, 0), ids["3"].transform.localPosition);
-            Apply(a, header + left + "," + left + "]}");
-            Apply(a, snapshot.Replace("[0,0,0,1]", "[0,0,0,0]"));
-            Apply(a, snapshot.Replace("\"box\"", "\"mesh\""));
-            Assert.AreEqual(3, go.GetComponentsInChildren<BoxCollider>().Length);
             var added = first.gameObject.AddComponent<SphereCollider>();
+            foreach (string invalid in new[] { header + left + "," + left + "]}", snapshot.Replace("[0,0,0,1]", "[0,0,0,0]"),
+                snapshot.Replace("\"box\"", "\"mesh\""), header + "]}" })
+            {
+                Apply(a, invalid);
+                Assert.AreEqual(0, go.GetComponentsInChildren<BoxCollider>().Length);
+                Assert.IsTrue(added != null && manual != null);
+                Apply(a, snapshot);
+            }
             Apply(a, header + right.Replace("[1,1,0]", "[2,1,0]") + "]}");
             var one = go.GetComponentsInChildren<BlendityPart>().Single();
             Assert.AreEqual("2", one.ColliderId);
