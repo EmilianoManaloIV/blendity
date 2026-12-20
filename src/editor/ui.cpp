@@ -1321,7 +1321,9 @@ bool Context::float_field(Id i, const Recti &r, float &v, float speed, float mn,
   const float shown = preview ? clampf(scrub_preview_, mn, mx) : v;
   std::string s = strprintf(std::fabs(shown) >= 1000.0f && std::fabs(shown) < 1e9f && std::strcmp(fmt, "%.3g") == 0 ? "%.7g" : fmt, shown);
   canvas.push_clip(r.shrink(px(1)));
-  canvas.text(font, r.x + px(4), r.y + (r.h - font.line_height()) / 2, s, theme.text);
+  // A narrow numeric field may need the padding to show all four digits.
+  const int inset = std::max(px(1), std::min(px(4), r.w - px(1) - font.text_width(s)));
+  canvas.text(font, r.x + inset, r.y + (r.h - font.line_height()) / 2, s, theme.text);
   canvas.pop_clip();
   if (clicked) begin_edit(i, strprintf("%g", v), true);
   return changed;
@@ -1347,26 +1349,31 @@ bool Context::drag_label(Id i, const Recti &r, const std::string &text, float &v
 }
 
 /* The axis letter's column and the gap between the three (round 509: vec3_min_width and vec3_field agree on them). */
-static int vec3_label_pad(const Context &u) { return u.px(4); }
+static int vec3_axis_width(Context &u) {
+  int width = std::min(26, u.px(20));
+  for (const char *n : {"X", "Y", "Z"}) width = std::max(width, u.font.text_width(n) + u.px(4));
+  return width;
+}
 static int vec3_gap(const Context &u) { return u.px(3); }
 
 int Context::vec3_min_width() {
-  int letter = 0;
-  for (const char *n : {"X", "Y", "Z"}) letter = std::max(letter, font.text_width(n));
-  return 3 * (letter + vec3_label_pad(*this) + font.text_width("0000") + px(6)) + 2 * vec3_gap(*this);  // (the field's text starts 4 px in)
+  return 3 * (vec3_axis_width(*this) + font.text_width("0000") + px(6)) + 2 * vec3_gap(*this);
 }
 
 bool Context::vec3_field(Id i, const Recti &r, Vec3 &v, float speed, NumberUnit unit) {
   bool changed = false;
-  /* Narrower than four digits each (a wide font in Tablet Mode's side pane): the letters and the fields close up. */
-  const bool tight = r.w < vec3_min_width();
-  int gap = tight ? px(1) : vec3_gap(*this);
-  int cw = (r.w - 2 * gap) / 3;
+  // Partition the row rather than expanding any hit box into its neighbour. Below
+  // the preferred width, spend the gaps first and keep room for the numeric input.
+  const int target = vec3_axis_width(*this), digits = font.text_width("0000");
+  const int gap = r.w < 3 * (target + digits + px(6)) + 2 * vec3_gap(*this) ? px(1) : vec3_gap(*this);
+  const int cw = (r.w - 2 * gap) / 3;
+  if (cw < 2) return false;
   const char *names[3] = {"X", "Y", "Z"};
   uint32_t cols[3] = {theme.axis_x, theme.axis_y, theme.axis_z};
   for (int k = 0; k < 3; k++) {
     Recti c{r.x + k * (cw + gap), r.y, cw, r.h};
-    int lw = font.text_width(names[k]) + (tight ? px(1) : vec3_label_pad(*this));
+    const int letter = font.text_width(names[k]) + px(1);
+    const int lw = std::min(cw / 2, std::max(letter, std::min(target, cw - digits - 2 * px(1))));
     Id ki = i * 31 + k + 1;
     changed |= drag_label(ki ^ 0x55, {c.x, c.y, lw, c.h}, names[k], v[k], speed, Color::mix(theme.text, cols[k], 0.35f));
     changed |= float_field(ki, {c.x + lw, c.y, c.w - lw, c.h}, v[k], speed, -1e30f, 1e30f, "%.3g", unit);

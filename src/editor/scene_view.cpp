@@ -2999,16 +2999,18 @@ void Editor::draw_game_view(const Recti &r) {
     int cur = -1;
     for (size_t i = 0; i < cams.size(); i++) {
       const bool by_rule = cams[i] == shown && cams[i]->id != scene_->active_camera && !render_camera_override_;
-      names.push_back(cams[i]->name + (by_rule ? "  (by name)" : ""));
+      names.push_back("#" + std::to_string(cams[i]->id) + " " + cams[i]->name + (by_rule ? "  (by name)" : ""));
       if (cams[i] == shown) cur = (int)i;
     }
     for (auto &n : names) opts.push_back(n.c_str());
     if (opts.empty()) opts.push_back("No cameras");
     int pick = std::max(0, cur);
-    if (u.combo(u.id("game_camera"), {bar.x + u.px(6), bar.y + u.px(2), cam_w, h}, pick, opts.data(), (int)opts.size()) && !cams.empty() &&
+    const Recti camera_field{bar.x + u.px(6), bar.y + u.px(2), cam_w, h};
+    if (u.record_buttons && cur >= 0) u.button_rects["game:camera:" + names[(size_t)cur]] = camera_field;
+    if (u.combo(u.id("game_camera"), camera_field, pick, opts.data(), (int)opts.size()) && !cams.empty() &&
         pick >= 0 && pick < (int)cams.size() && cams[(size_t)pick]->id != scene_->active_camera)
       set_active_camera(cams[(size_t)pick]);
-    u.tooltip(std::string(cam_w < u.px(60) && cur >= 0 ? "Camera: " + cams[(size_t)cur]->name + "\n" : "") +
+    u.tooltip(std::string(cur >= 0 ? "Camera: " + cams[(size_t)cur]->name + " #" + std::to_string(cams[(size_t)cur]->id) + "\n" : "") +
               "The camera this view shows: the scene's Active Camera (Blender: the scene camera; Unity: MainCamera).\n"
               "Without one, \"Main Camera\" by name, else the first camera.");
   }

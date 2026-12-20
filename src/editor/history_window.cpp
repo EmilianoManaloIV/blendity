@@ -47,11 +47,41 @@ void Editor::draw_history_window(const Recti &r) {
   ui::Layout lay{{r.x, r.y + u.px(4), r.w, r.h - u.px(8)}, r.y + u.px(4)};
   lay.row_h = u.row_h();
   const int rh = u.row_h() + u.px(2);
-  if (undo_.empty() && redo_.empty()) {
+  const auto target = undo_target();
+  const std::string destination = target == UndoTarget::Image ? "Editing" : target == UndoTarget::Board ? "Board" :
+                                  target == UndoTarget::Paper ? "Paper" : "Scene";
+  const std::string binding = key("edit.undo");
+  const Recti header = lay.row(rh);
+  u.label(header.shrink(u.px(1)), "Undo: " + destination + (binding.empty() ? "" : " (" + binding + ")"), u.theme.text_bright);
+  u.tooltip("The pointer chooses the shortcut's history. The scene list and image buttons always use their own histories.");
+  if (u.record_buttons) u.button_rects["history:target:" + destination] = header;
+  // The image's history is independent, even before the first scene edit.
+  if (edit_doc_.is_open()) {
+    const Recti head = lay.row(rh);
+    u.label(head, "Editing: " + edit_doc_.label(), u.theme.text_bright);
     const Recti row = lay.row(rh);
-    u.label({row.x + u.px(8), row.y, row.w - u.px(16), row.h}, "No steps yet: every change lands here, and a click goes back to it.", u.theme.text_dim);
+    const int pad = u.px(4), bw = std::min(u.px(70), (row.w - 3 * pad) / 2);
+    const Recti back{row.x + pad, row.y, bw, row.h}, forward{back.right() + pad, row.y, bw, row.h};
+    if (u.button_enabled(back, "Undo", edit_doc_.can_undo(), "Nothing to undo in the Editing window.")) edit_doc_.undo();
+    if (u.button_enabled(forward, "Redo", edit_doc_.can_redo(), "Nothing to redo in the Editing window.")) edit_doc_.redo();
+    if (u.record_buttons) {
+      u.button_rects["history:image:undo"] = back;
+      u.button_rects["history:image:redo"] = forward;
+    }
+    if (forward.right() + pad < row.right())
+      u.label({forward.right() + pad, row.y, row.right() - forward.right() - pad, row.h},
+              strprintf("%zu back, %zu forward", edit_doc_.undo_count(), edit_doc_.redo_count()), u.theme.text_dim);
+  }
+  if (undo_.empty() && redo_.empty()) {
+    u.label(lay.row(rh), "Scene: no steps yet.", u.theme.text_dim);
     return;
   }
+  u.label(lay.row(rh), "Scene history", u.theme.text_bright);
+  Recti list{r.x, lay.y, r.w, r.bottom() - lay.y};
+  if (list.empty()) return;
+  const int height = (int)(1 + undo_.size() + redo_.size()) * (rh + lay.spacing);
+  lay.y -= u.begin_scroll(u.id("history_steps"), list, height);
+  if (height > list.h) lay.area.w -= u.px(10);
   /* The steps taken, oldest first; a row is the state after that step; the last is where we are. */
   const size_t n = undo_.size();
   size_t jump = (size_t)-1;  // (a click's target: taken after the rows are drawn, so no row reads a state that is gone)
@@ -72,24 +102,12 @@ void Editor::draw_history_window(const Recti &r) {
     history_row(u, row, s.label, false, true, strprintf("history:redo:%zu", j));
     if (u.hovered(row) && u.in.pressed[0]) jump = n + j + 1;
   }
+  u.end_scroll();
   if (jump != (size_t)-1) {
     u.consume_click();
     history_jump(jump);
     return;  // (the rows are drawn again next frame, from the new state)
   }
-  if (!edit_doc_.is_open()) return;
-  /* The Editing window's own stack: a second list, so a Ctrl+Z over that window is seen for what it undoes. */
-  lay.row(u.px(8));
-  const Recti head = lay.row(rh);
-  u.label({head.x + u.px(8), head.y, head.w - u.px(16), head.h}, "Editing: " + edit_doc_.label(), u.theme.text_bright);
-  const Recti row = lay.row(rh);
-  const int bw = u.px(70);
-  u.label({row.x + u.px(8), row.y, row.w - 2 * bw - u.px(24), row.h},
-          strprintf("%zu step%s back, %zu forward (%s over the Editing window)", edit_doc_.undo_count(), edit_doc_.undo_count() == 1 ? "" : "s",
-                    edit_doc_.redo_count(), key("edit.undo").c_str()),
-          u.theme.text_dim);
-  if (u.button_enabled({row.right() - 2 * bw - u.px(12), row.y, bw, row.h}, "Undo", edit_doc_.can_undo(), "Nothing to undo in the Editing window.")) edit_doc_.undo();
-  if (u.button_enabled({row.right() - bw - u.px(8), row.y, bw, row.h}, "Redo", edit_doc_.can_redo(), "Nothing to redo in the Editing window.")) edit_doc_.redo();
 }
 
 /* ---- unsaved changes ---- */

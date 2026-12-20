@@ -6428,6 +6428,8 @@ class Editor {
   void board_add_image_dialog();
   bool board_asset_drag_over() const;
   bool board_command(const std::vector<std::string> &t);
+  enum class UndoTarget { Scene, Image, Board, Paper };
+  UndoTarget undo_target();  // One pointer routing rule for shortcuts and History.
   int window_action(const std::string &id);
   int pad_window_ = 0;       // (the OS window the pad last drew in: its keys are that window's)
   bool pad_busy() const;

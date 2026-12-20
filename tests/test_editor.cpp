@@ -18410,6 +18410,128 @@ static void tests_project_recovery_0835() {
   });
 }
 
+static void tests_selection_0854() {
+  struct Input {
+    static void settle(Editor &ed) { for (int i = 0; i < 3; ++i) ed.step_frame_headless(); }
+    static void click(Editor &ed, int x, int y) {
+      using T = platform::EventType;
+      for (auto type : {T::MouseMove, T::MouseDown, T::MouseUp}) ed.step_frame_headless({mouse_ev(type, x, y)});
+      settle(ed);
+    }
+    static bool click(Editor &ed, const std::string &name) {
+      Recti r;
+      if (!ed.button_rect_for_test(name, r) || r.empty()) return false;
+      click(ed, r.x + r.w / 2, r.y + r.h / 2);
+      return true;
+    }
+    static void key(Editor &ed, int k, int mods = 0) {
+      auto event = key_ev(k, mods);
+      ed.step_frame_headless({event});
+      event.type = platform::EventType::KeyUp;
+      ed.step_frame_headless({event});
+      settle(ed);
+    }
+    static void move(Editor &ed, WindowKind target) {
+      const Recti r = ed.window_rect_for_test(target);
+      CHECK(!r.empty());
+      ed.step_frame_headless({mouse_ev(platform::EventType::MouseMove, r.x + r.w / 2, r.y + r.h / 2)});
+      settle(ed);
+    }
+  };
+  test("0854: the nearer namesake is picked, the Hierarchy reaches the other and navigation keeps selection", [] {
+    Editor ed;
+    ed.init_headless(1740, 820);
+    ed.record_buttons_for_test(true);
+    ed.dock_reset_for_test("H(0.180,L(2:0),L(0:0))");
+    ed.command("create Cube");
+    auto *far = ed.active_object_for_test();
+    ed.command("create Cube");
+    auto *nearer = ed.active_object_for_test();
+    CHECK(far && nearer && far != nearer);
+    if (!far || !nearer || far == nearer) return;
+    far->name = nearer->name = "Twin";
+    far->set_world_position({0, 0.5f, 2});
+    nearer->set_world_position({0, 0.5f, -2});
+    const auto front = std::to_string(nearer->id), back = std::to_string(far->id);
+    ed.clear_selection_for_test();
+    ed.command("camera 0 0 8 0 0.5 0");
+    Input::settle(ed);
+    int x = 0, y = 0;
+    CHECK(ed.project_to_window(nearer->world_position(), x, y));
+    const auto depth = ed.undo_steps_for_test();
+    Input::click(ed, x, y);
+    Recti hit;
+    CHECK(ed.active_object_for_test() == nearer && ed.focused_window_for_test() == (int)WindowKind::Scene);
+    CHECK(ed.button_rect_for_test("hierarchy:active:#" + front, hit) && ed.button_rect_for_test("scene:active:#" + front, hit));
+    CHECK(Input::click(ed, "hierarchy:id:" + back));
+    CHECK(ed.active_object_for_test() == far && ed.focused_window_for_test() == (int)WindowKind::Hierarchy);
+    CHECK(ed.button_rect_for_test("hierarchy:active:#" + back, hit) && ed.button_rect_for_test("scene:active:#" + back, hit));
+    Input::key(ed, platform::KEY_DOWN);
+    CHECK(ed.active_object_for_test() == nearer);
+    Input::move(ed, WindowKind::Scene);
+    const float dist = ed.scene_camera_for_test().distance;
+    auto wheel = mouse_ev(platform::EventType::Wheel, x, y);
+    wheel.wheel_y = 1;
+    ed.step_frame_headless({wheel});
+    CHECK(ed.scene_camera_for_test().distance < dist && ed.active_object_for_test() == nearer);
+    CHECK(ed.undo_steps_for_test() == depth);
+  });
+  test("0854: Game chooses a same-named camera by identity and preserves object selection", [] {
+    Editor ed;
+    ed.init_headless(1200, 740);
+    ed.record_buttons_for_test(true);
+    ed.command("select Cube");
+    auto *object = ed.active_object_for_test();
+    auto *a = ed.scene().create("Shot");
+    auto *b = ed.scene().create("Shot");
+    b->name = a->name = "Shot";
+    a->add<Camera>();
+    b->add<Camera>();
+    const auto first = "#" + std::to_string(a->id) + " Shot";
+    const auto second = "#" + std::to_string(b->id) + " Shot";
+    ed.scene().active_camera = a->id;
+    ed.command("window Game");
+    Input::settle(ed);
+    CHECK(Input::click(ed, "game:camera:" + first));
+    CHECK(Input::click(ed, "menu:" + second));
+    GameObject *owner = nullptr;
+    Recti r;
+    CHECK(ed.main_camera_for_test(&owner) && owner == b && ed.scene().active_camera == b->id);
+    CHECK(ed.button_rect_for_test("game:camera:" + second, r));
+    CHECK(ed.focused_window_for_test() == (int)WindowKind::Game && object && ed.active_object_for_test() == object);
+  });
+  test("0854: History keeps image Undo on an empty scene stack and names the pointer's shortcut target", [] {
+    Editor ed;
+    ed.init_headless(1440, 820);
+    ed.record_buttons_for_test(true);
+    ed.dock_reset_for_test("H(0.660,L(19:0),L(23:0))");
+    const auto png = fs::join(test_dir(), "0854-image.png");
+    std::vector<uint32_t> pixels(40 * 30, 0xFF808080u);
+    CHECK(write_png(png, pixels.data(), 40, 30, 40));
+    ed.command("develop open " + png);
+    ed.command("develop set Exposure.Exposure 1");
+    Input::settle(ed);
+    auto &image = ed.edit_doc_for_test();
+    CHECK(ed.undo_steps_for_test() == 0 && image.can_undo());
+    CHECK(Input::click(ed, "history:image:undo"));
+    CHECK(image.can_redo() && ed.undo_steps_for_test() == 0);
+    CHECK(Input::click(ed, "history:image:redo"));
+    const auto count = image.undo_count();
+    ed.mark_changed_for_test("Scene only");
+    Input::move(ed, WindowKind::Editing);
+    Recti r;
+    CHECK(ed.button_rect_for_test("history:target:Editing", r));
+    Input::key(ed, platform::KEY_Z, platform::MOD_CTRL);
+    CHECK(image.undo_count() + 1 == count && ed.undo_steps_for_test() == 1);
+    Input::move(ed, WindowKind::History);
+    CHECK(ed.button_rect_for_test("history:target:Scene", r));
+    Input::key(ed, platform::KEY_Z, platform::MOD_CTRL);
+    CHECK(image.undo_count() + 1 == count && ed.undo_steps_for_test() == 0);
+    CHECK(Input::click(ed, "history:image:redo"));
+    CHECK(image.undo_count() == count && ed.history_rows_for_test().future.size() == 1);
+  });
+}
+
 static void tests_guidance_0849() {
   test("0849: personal guidance changes independently, follows detached windows, survives restart and resets alone", [] {
     const auto dir = test_run_dir(test_dir(), test_run_stamp(), 8491);
@@ -19066,5 +19188,6 @@ void run_editor_tests() {
   tests_project_recovery_0835();
   tests_project_hub_0837();
   tests_guidance_0849();
+  tests_selection_0854();
   coverage_tests();
 }

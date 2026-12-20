@@ -4635,6 +4635,57 @@ void run_hci_tests() {
     }
   });
 
+  test("0854: X Y Z scrub to the last pixel, then the adjacent number takes the first pixel", [] {
+    for (float scale : {1.0f, 1.5f}) {
+      Editor ed;
+      Fix::open(ed, 1024, 640, scale);
+      auto &u = const_cast<ui::Context &>(ed.ui_for_test());
+      Image img;
+      img.resize(640, 180);
+      const Recti row{8, 10, u.vec3_min_width(), u.row_h()};
+      const auto id = u.id("axis-boundary");
+      Vec3 v{1, 2, 3};
+      double t = 0.0;
+      auto draw = [&](int x, int state) {
+        u.in = {};
+        u.in.mx = x;
+        u.in.my = row.y + row.h / 2;
+        u.in.pressed[0] = state == 1;
+        u.in.down[0] = state == 1 || state == 2;
+        u.in.released[0] = state == 3;
+        u.in.key_pressed[platform::KEY_ESCAPE] = state == 4;
+        u.begin_frame(&img, t += 0.01);
+        u.vec3_field(id, row, v, 0.1f);
+        u.end_frame();
+      };
+      draw(0, 0);
+      std::vector<Recti> letters, numbers;
+      for (const auto &c : u.controls) {
+        if (std::string(c.kind) == "draglabel") letters.push_back(c.r);
+        if (std::string(c.kind) == "number") numbers.push_back(c.r);
+      }
+      CHECK(letters.size() == 3 && numbers.size() == 3);
+      if (letters.size() != 3 || numbers.size() != 3) continue;
+      for (int axis = 0; axis < 3; ++axis) {
+        const Recti a = letters[axis], b = numbers[axis];
+        CHECK(a.w >= target_limit(scale) && a.h >= target_limit(scale));
+        CHECK(a.right() == b.x && b.w >= u.font.text_width("0000") && b.right() <= row.right());
+        if (axis) CHECK(numbers[axis - 1].right() <= a.x);
+        const Vec3 prior = v;
+        draw(a.right() - 1, 1);
+        draw(a.right() + 11, 2);
+        draw(a.right() + 11, 3);
+        for (int k = 0; k < 3; ++k) CHECK(k == axis ? v[k] > prior[k] : v[k] == prior[k]);
+        CHECK(!u.wants_keyboard());
+        draw(b.x, 1);
+        draw(b.x, 3);
+        CHECK(u.wants_keyboard() && u.editing(id * 31 + axis + 1));
+        draw(b.x, 4);
+        CHECK(!u.wants_keyboard());
+      }
+    }
+  });
+
   test("0852: stable topic IDs and a focused panel beat the pointer with no selection", [] {
     for (int i = 0; i < lesson_count(); ++i) {
       CHECK(lesson(i).id && *lesson(i).id);

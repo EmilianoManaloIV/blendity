@@ -399,7 +399,7 @@ void Editor::draw_statusbar_hint(const Recti &r) {
     const std::string label = undo_.back().label;
     if (u.record_buttons) u.button_rects["status:Undo"] = undo_r;
     if (u.button(undo_r, "Undo")) undo();
-    u.tooltip("Undo " + label + " (" + key("edit.undo") + ").");
+    u.tooltip("Undo the last scene step: " + label + ". Open History to check the shortcut target.");
     const std::string last = "Last: " + label;
     const int lw = std::min(u.font.text_width(last), r.w / 4);
     const Recti last_r{undo_r.right() + u.px(6), r.y, lw, r.h};

@@ -201,7 +201,22 @@ void Editor::draw_hierarchy(const Recti &r) {
       }
     }
     else {
-      u.label({x, row.y, row.right() - x, rh}, g->name, on ? (sel ? u.theme.text_bright : u.theme.text) : u.theme.text_dim);
+      const bool active = sel && active_ == g->id;
+      if (active) u.canvas.fill_rect({row.x, row.y, u.px(3), rh}, u.theme.text_bright);
+      const int room = std::max(0, row.right() - x);
+      const std::string tag = active || hot ? "#" + std::to_string(g->id) : "";
+      const int badge = tag.empty() ? 0 : u.font.text_width(tag) + u.px(8);
+      const int reserved = room >= badge + u.px(24) ? badge : 0;
+      u.label({x, row.y, room - reserved, rh}, g->name, on ? (sel ? u.theme.text_bright : u.theme.text) : u.theme.text_dim);
+      if (reserved) u.label({row.right() - reserved, row.y, reserved, rh}, tag, u.theme.text_bright, ui::Align::Center);
+      if (hot) {
+        u.note_widget(row);
+        u.tooltip(tag + " " + g->name + (active ? " (active)" : sel ? " (selected)" : ""));
+      }
+      if (u.record_buttons) {
+        u.button_rects["hierarchy:id:" + std::to_string(g->id)] = row;
+        if (active && reserved) u.button_rects["hierarchy:active:" + tag] = {row.right() - reserved, row.y, reserved, rh};
+      }
     }
     if (hot) {
       hovered_row = true;
