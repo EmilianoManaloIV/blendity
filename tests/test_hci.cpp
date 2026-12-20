@@ -124,8 +124,7 @@ void check_controls(const ui::Context &u, Sweep &sw, const std::string &config, 
      * name, so the distinct counts are of names, not of controls. */
     const bool own_label = !c.label.empty() && std::string(c.kind) != "combo";
     const std::string name = it != key_of_rect.end() ? it->second : own_label ? c.label : std::string(c.kind);
-    /* A scrub handle (the X, Y, Z letters of a vector field, 10 px wide) is the second way into a number field that is itself the
-     * full target beside it: reported as its own kind, "small-handle", and not asserted - widening it takes a field's room (round 510). */
+    /* Keep narrow axis handles separate for comparison with the 0846 baseline. */
     if (std::min(c.r.w, c.r.h) < limit) add(std::string(c.kind) == "draglabel" ? "small-handle" : "small", name, strprintf("%dx%d px", c.r.w, c.r.h));
     /* Round 510: the widgets drawn by hand (mark_widget, text_area, drag_label, curve_field, color_ramp) are in the record, judged
      * for size and cover like the rest, and counted in the table; the keyboard cannot reach them yet, which is printed per
@@ -265,6 +264,18 @@ const std::vector<Scenario> &scenarios() {
       {"command palette", {}, platform::KEY_K, platform::MOD_CTRL},
   };
   return list;
+}
+
+struct SweepDisplay { int w, h; const char *theme; float scale; };
+
+std::vector<SweepDisplay> sweep_displays(bool full) {
+  if (!full) return {{1366, 768, "Dark", 1.0f}};
+  std::vector<SweepDisplay> displays;
+  for (float scale : {1.0f, 1.5f})
+    for (const char *theme : {"Dark", "Light"})
+      for (auto size : {std::make_pair(1920, 1080), std::make_pair(1366, 768), std::make_pair(1024, 640)})
+        displays.push_back({size.first, size.second, theme, scale});
+  return displays;
 }
 
 void sweep_config(Sweep &sw, int w, int h, const char *theme, float scale, bool shots, const std::string &shot_dir) {
@@ -971,17 +982,9 @@ void run_hci_tests() {
     const std::string shot_dir = env_or("BLENDITY_SWEEP_SHOTS", "");
     if (!shot_dir.empty()) fs::make_dirs(shot_dir);
     Sweep sw;
-    struct Config { int w, h; const char *theme; float scale; };
-    std::vector<Config> configs = {{1366, 768, "Dark", 1.0f}};
-    if (full) {  // (three sizes x two themes x two UI scales)
-      configs.clear();
-      const std::vector<std::pair<int, int>> sizes = {{1920, 1080}, {1366, 768}, {1024, 640}};
-      for (float scale : {1.0f, 1.5f})
-        for (const char *theme : {"Dark", "Light"})
-          for (const auto &size : sizes) configs.push_back({size.first, size.second, theme, scale});
-    }
+    const auto configs = sweep_displays(full);
     const ScopedTimer t;
-    for (const Config &c : configs) {
+    for (const auto &c : configs) {
       const std::string folder = strprintf("%dx%d_%s_x%g", c.w, c.h, c.theme, c.scale);
       if (!shot_dir.empty()) fs::make_dirs(fs::join(shot_dir, folder));
       sweep_config(sw, c.w, c.h, c.theme, c.scale, !shot_dir.empty(), fs::join(shot_dir, folder));
@@ -4759,6 +4762,72 @@ void run_hci_tests() {
     CHECK(ed.undo_steps_for_test() == steps && ed.last_palette_command_for_test().empty());
     CHECK(!ed.active_object_for_test() && !job->cancel.load());
     ed.set_package_job_for_test(nullptr);
+  });
+
+  test("0863: keyboard focus, disabled action, pointer recovery and panel contrast on all sweep displays", [] {
+    using namespace platform;
+    const std::string why = "No mesh selected. Select a mesh in the Hierarchy.";
+    const std::string action = "palette:Unwrap (LSCM)";
+    std::set<std::string> seen;
+    for (const auto &c : sweep_displays(true)) {
+      const auto display = strprintf("%dx%d %s x%g", c.w, c.h, c.theme, c.scale);
+      std::printf("    0863 %s\n", display.c_str());
+      seen.insert(display);
+      Editor ed;
+      setup_editor(ed, c.w, c.h, c.theme, c.scale);
+      const auto &u = ed.ui_for_test();
+      CHECK(ed.theme_name_for_test() == c.theme && u.scale == c.scale);
+      CHECK(ui::contrast_ratio(u.theme.text, u.theme.panel) >= 4.5);
+      CHECK(ui::contrast_ratio(u.theme.text_dim, u.theme.panel) >= 4.5);
+      const Recti screen{0, 0, c.w, c.h};
+      // Check the actual Inspector allocation alongside 0854's isolated boundary drags.
+      ed.command("select Cube");
+      Kb::settle(ed);
+      Recti position{};
+      CHECK(ed.button_rect_for_test("transform:Position", position) && inside(position, screen));
+      std::vector<Recti> axes, numbers;
+      for (const auto &control : u.controls) {
+        if (control.layer || !inside(control.r, position)) continue;
+        if (std::string(control.kind) == "draglabel") axes.push_back(control.r);
+        if (std::string(control.kind) == "number") numbers.push_back(control.r);
+      }
+      CHECK(axes.size() == 3 && numbers.size() == 3);
+      if (axes.size() == 3 && numbers.size() == 3)
+        for (int i = 0; i < 3; ++i) {
+          CHECK(std::min(axes[i].w, axes[i].h) >= target_limit(c.scale));
+          CHECK(axes[i].right() == numbers[i].x && numbers[i].w >= ed.text_width_for_test("0000"));
+        }
+      ed.command("favorite Unwrap (LSCM)");
+      ed.clear_selection_for_test();
+      Kb::settle(ed);
+      const auto steps = ed.undo_steps_for_test();
+      Kb::key(ed, KEY_Q, MOD_SHIFT);
+      Kb::key(ed, KEY_TAB);
+      const auto focus = Kb::focus(ed);
+      CHECK(focus.w > 0 && focus.h > 0 && inside(focus, screen));
+      CHECK(u.tooltip_text_for_test() == why);
+      Kb::key(ed, KEY_ENTER);
+      CHECK(u.any_popup_open() && ed.last_palette_command_for_test().empty());
+      Kb::key(ed, KEY_ESCAPE);
+      CHECK(!u.any_popup_open() && ed.undo_steps_for_test() == steps);
+
+      Kb::key(ed, KEY_F3);
+      Kb::type(ed, "unwrap");
+      Kb::settle(ed, 1);
+      Recti row{}, footer{};
+      CHECK(ed.button_rect_for_test(action, row) && inside(row, screen) && row.h >= target_limit(c.scale));
+      CHECK(ed.button_rect_for_test("palette:" + why, footer) && inside(footer, screen) && footer.y >= row.bottom());
+      click_key(ed, action, false);
+      CHECK(u.any_popup_open() && ed.last_palette_command_for_test().empty() && ed.undo_steps_for_test() == steps);
+      ed.command("select Cube");
+      Kb::settle(ed, 1);
+      CHECK(ed.button_rect_for_test(action, row) && !ed.button_rect_for_test("palette:" + why, footer));
+      click_key(ed, action, false);
+      Kb::settle(ed, 1);
+      CHECK(!u.any_popup_open() && ed.last_palette_command_for_test() == "uv unwrap");
+      CHECK(ed.undo_steps_for_test() == steps + 1 && ed.undo_label_for_test(0) == "UV: unwrap");
+    }
+    CHECK(seen.size() == 12);
   });
 
   test("0850: typing in a palette field keeps editor shortcuts from dispatching", [] {

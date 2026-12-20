@@ -1,0 +1,46 @@
+# 0863: Repeat Studio usability and accessibility checks
+
+- **Status:** approved for dispatch
+- **Authorization:** owner-approved 1.2.1 plan, Hub assignment after 0846 through 0862
+- **Requirements:** R-01, R-07, R-08
+- **Decisions:** ADR 0145, 0191
+- **Implementation:** independent verification worker, Hub owns joined execution
+- **PR:** pending Hub integration
+
+## Goal
+Check that users can find a prerequisite, recover from a missing selection and complete an action across all twelve display settings.
+
+## Scope
+- In scope are the 0846 sweep settings, keyboard focus, pointer activation, contrast, cancellation, recovery and destination disclosure evidence.
+- Outside scope are changes to product behavior, live publishing and native builds by this worker.
+
+## Likely files
+- tests/test_hci.cpp and changelog.d/0863-studio-verification.md
+
+## Acceptance criteria
+1. Use the same three window sizes, two scales and two themes as the full sweep. Record each combination exercised.
+2. Verify that keyboard focus stays in view, an unavailable action explains how to recover, both inputs respect the disabled state, and Escape leaves history unchanged.
+3. Correct the selection and dispatch exactly once by pointer. Check visible target bounds and theme text contrast.
+4. Compare the joined sweep to the frozen baseline. Track recovery and sharing disclosure checks separately from matrix coverage.
+
+## Tests and checks to run
+- Hub runs the 0863 filter and full HCI sweep on Windows and Linux plus 0860 through 0862 fixtures and editor stress.
+- Check the changelog fragment and diff locally.
+
+## Risks and edge cases
+A fixture name or recorded label alone does not prove visible pixels. Headless controls do not measure real assistive technology or multiple monitors.
+
+## Documentation to update
+- Record execution scope and pending checks here and in the changelog fragment.
+
+## Outcome
+Pending joined verification and independent review.
+
+### Joined verification checklist
+
+- Run the hci group with BLENDITY_TEST_FILTER=0863. Require twelve distinct settings and no failures. The Inspector Position row uses the actual layout. The separate 0854 test exercises the last scrub pixel and first numeric pixel on an isolated field. Contrast covers normal and dim text on panels only. The command test uses Quick Favorites and the palette. It corrects selection by command.
+- Repeat hci with BLENDITY_TEST_FILTER=the live sweep, BLENDITY_SWEEP=full and BLENDITY_SWEEP_OUT set to a fresh scratch JSON path. Compare findings by kind and distinct key with [0846](0846-studio.md). The baseline had 2,188 screens and 14,214 observations of three narrow handles. Report dropped screens, controls without keyboard stops and remaining narrow handles independently. The full sweep records several categories without asserting them.
+- Run the 0860 filter in tests/test_editor.cpp for dirty cancellation, separate recovery saves and export review. Run 0861 in tests/test_version_control.cpp and tests/test_livelink.cpp for staged file disclosure, branch destination and reconnect. Run 0862 in tests/test_input.cpp for restored shortcuts and detached tools. These fixtures use their own sizes. They do not establish twelve-setting coverage of all destinations.
+- Compare Windows and Linux results at the same integrated revision. Record native keyboard and pointer behavior, visual clipping, physical touch and detached monitor findings separately. The 528 static inventory records are a coverage guide, not a count of successful interactions.
+
+The source diff passed whitespace validation. Repository changelog validation at base 2384b619 stopped on the 0868 heading. The Hub has been notified.
