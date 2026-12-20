@@ -51,3 +51,24 @@ Offline checks passed with `py -3 -B tools/test_studio_pairs.py` (five cases). N
 
 ### Review follow-up
 Reject a receipt copied from another slot or produced with a conflicting command. Verify each pass has its own resolved project directory and native scratch marker. Keep runs at the original absolute paths during audit.
+
+### First Windows comparison
+
+The Hub used MSVC 14.51, Blender libraries and RTC, optimized without LTCG on a Ryzen 9 5900XT with four requested threads. The AA AB BA AB BA AA schedule compared db082145 and 85ab9adf. Twelve fresh passes completed with no competing build or test process logged. The independent audit reproduced both pixel hashes and 1,280,208 different pixels between display modes. Raw receipts are in C:/blab/hub-timed-0864/first with the lock log C:/blab/hub0864first.log.
+
+| Operation | Baseline median ms | Candidate median ms | Candidate p95 ms | Largest absolute AA delta ms |
+|---|---:|---:|---:|---:|
+| bricks_live | 306.138 | 322.641 | 330.343 | 0.613 |
+| bricks_image | 140.338 | 143.193 | 147.105 | 3.327 |
+| obj_decode | 36.154 | 35.693 | 36.510 | 1.886 |
+| extrude_frame | 30.144 | 31.118 | 32.512 | 3.659 |
+| first_open | 25.727 | 27.270 | 28.103 | 2.291 |
+| adjust_frame | 21.980 | 22.676 | 23.351 | 2.627 |
+| warm_open | 21.185 | 22.255 | 22.617 | 2.102 |
+| compact | 2.854 | 2.926 | 3.003 | 0.149 |
+| standard | 2.910 | 2.887 | 3.031 | 0.267 |
+| quick | 0.962 | 1.013 | 1.044 | 0.234 |
+| draw_release | 0.736 | 0.702 | 0.808 | 0.115 |
+| draw_move | 0.625 | 0.630 | 0.699 | 0.120 |
+
+Live Bricks was slower in every comparison, by 11.672 to 17.048 ms versus a maximum control spread of 0.613 ms. The pooled median rose 5.39 percent. Median process CPU rose from 1195.31 to 1289.06 ms. Peak process memory rose from 70,037,504 to 70,115,328 bytes. The image-only comparison did not consistently exceed control variation. The other operations also lacked consistent separation. No direct cause was established. The texture and raster source paths did not change between these revisions. Repeat with matching object order before attributing this to a particular implementation.
