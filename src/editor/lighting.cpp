@@ -68,13 +68,25 @@ static uint64_t world_paint_hash(const TextureLayerList &layers, int size, uint6
 
 /* What the baked lighting depends on: the contributing objects (shape, place, material colours),
  * the Baked and Mixed lights, the world and the lighting settings. Different from the bake's = out of date. */
-uint64_t Editor::lightmap_scene_key() {
+uint64_t Editor::lightmap_scene_key(bool probe_capture) {
   bool directional_sun = false;
   uint64_t h = kFnvBasisLegacy;  // (saved with every bake: a new value would mark them all out of date)
   auto mix = [&](uint64_t v) { h = hash_mix(h, v); };
   auto mixf = [&](const float *p, size_t n) {
     for (size_t i = 0; i < n; i++) h = mix_float(h, p[i]);
   };
+  // Standalone probe captures trace all lights and surface maps. Keep their transient
+  // inputs separate from the persisted lightmap key and from viewport-only redraws.
+  std::unordered_map<const Material *, uint64_t> probe_materials;
+  if (probe_capture) {
+    mix(material_textures_generation());
+    mix(unity_lights_gamma());
+    for (const auto &cloud : scene_splat_views(*scene_)) {
+      mix(cloud.uid);
+      mix(cloud.key);
+      mixf(cloud.model.m, 16);
+    }
+  }
   // 0873: Preview and Generate must agree when an emitter changes its map, color space or UV mapping.
   std::unordered_map<std::string, uint64_t> sources;
   auto emitter_map = [&](const TextureRef &ref) {
@@ -111,6 +123,11 @@ uint64_t Editor::lightmap_scene_key() {
       if (reads_colours) mix(0x9e3779b9u ^ m->version);  // (only then: the keys saved with bakes before stay valid)
       for (const MaterialPtr &mp : mr->materials)
         if (mp) {
+          if (probe_capture) {
+            auto entry = probe_materials.emplace(mp.get(), 0);
+            if (entry.second) entry.first->second = hash_reflect([&](Reflector &r) { mp->reflect(r); });
+            mix(entry.first->second);
+          }
           mixf(&mp->base_color.x, 3);
           mixf(&mp->emission.x, 3);
           mixf(&mp->emission_strength, 1);
@@ -133,7 +150,7 @@ uint64_t Editor::lightmap_scene_key() {
     }
     if (auto *l = g.light()) {
       if (l->enabled && l->type == 0) directional_sun = true;
-      if (!l->enabled || l->mode == 0) return;
+      if (!l->enabled || (!probe_capture && l->mode == 0)) return;
       mix(g.id);
       mix(hash_component(*l));
       mixf(g.world_matrix().m, 16);
@@ -608,7 +625,7 @@ void Editor::bake_start(uint64_t probe_only) {
   job->gpu = bake_gpu_;
   part(2);
   job->probe_only = probe_only;
-  job->key = lightmap_scene_key();
+  job->key = lightmap_scene_key(probe_only != 0);
   if (!probe_only) bake_key_ = job->key;
   job->probe_box_ok = probe_volume_box(job->probe_box);
   job->group_points = probe_group_points();  // (round 455, ADR 0119: hand-placed probes replace the grid)
@@ -945,7 +962,7 @@ void Editor::bake_job_land(BakeJob &j) {
     auto *probe = g ? g->get<ReflectionProbeComponent>() : nullptr;
     auto found = j.probe_bakes.find(j.probe_only);
     if (!j.cancel.load() && !j.discard && probe && probe->enabled && probe->mode != 2 && g->active_in_hierarchy() &&
-        found != j.probe_bakes.end() && j.key == lightmap_scene_key() &&
+        found != j.probe_bakes.end() && j.key == lightmap_scene_key(true) &&
         length(g->world_position() - found->second.capture_eye) < 1e-5f &&
         std::clamp(probe->resolution, 16, 512) == found->second.size &&
         std::max(0.01f, probe->near_clip) == found->second.capture_near && std::max(1.0f, probe->far_clip) == found->second.capture_far) {

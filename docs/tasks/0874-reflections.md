@@ -20,7 +20,8 @@ Create and inspect room probes and real-time planar reflectors with predictable 
 ## Acceptance criteria
 1. Directly create, select, inspect, refresh, save and reload. Check Undo/Redo and movement. Probe status is tied to actual stored lighting.
 2. Bound planar work by resolution and count. Clip behind the plane, exclude its surface and avoid recursive captures. Verify camera and reflected subject motion, floor, mirror, offscreen and facing planes in Scene and Game.
-3. Preserve requested options on unsupported paths. Existing probe-only, disabled and mixed paths remain measurable and separate.
+3. Reject a standalone capture when a realtime light or a lit surface map changes before landing. Keep the previous cube and the normal lightmap key.
+4. Preserve requested options on unsupported paths. Existing probe-only, disabled and mixed paths remain measurable and separate.
 
 ## Tests and checks to run
 - Hub runs filter 0874, lighting, render, editor, Live Link groups and stress. Record capture counts, peak memory and timings per quality with disabled, probe, planar and mixed configurations where available. Compare adjacent rooms and rough/polished objects.
@@ -32,7 +33,7 @@ Create and inspect room probes and real-time planar reflectors with predictable 
 - ADR 0197, lighting guidance and changelog.d/0874-reflections.md.
 
 ## Outcome
-Independent static review approved through test blob d7c9cdd4. See the [guide](../guides/lighting.md#reflections) and [ADR](../decisions/0197-reflections.md).
+Independent static review approved through test blob d7c9cdd4. Follow-up review found that standalone captures use real-time lights and lit materials omitted from the lightmap key. The probe-only comparison now includes these fields, texture generation and splat placements. New cases change the sun and the floor map before landing. Follow-up review and execution pending. See the [guide](../guides/lighting.md#reflections) and [ADR](../decisions/0197-reflections.md).
 
 - [Creation](../../src/editor/editor.cpp), [settings](../../src/scene/scene.cpp) and the [Inspector](../../src/editor/panels.cpp) support both objects. [Probe storage](../../src/render/reflection_probe.cpp) retains the original cube prefix with an optional checksummed pose table. [Refresh](../../src/editor/light_volume_bake_ui.cpp) and [landing](../../src/editor/lighting.cpp) guard current ownership and capture inputs. The status check does not detect arbitrary room changes. Existing [Live Link](../../src/editor/livelink.cpp) settings remain separate.
 - [Deferred views](../../src/editor/render_view.cpp) use per-camera visible IDs, a mirrored camera and an oblique near plane. The capture bypasses planar rendering. An eligible but fully occluded object can still select CPU drawing. Measure that case separately.

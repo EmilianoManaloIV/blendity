@@ -6885,7 +6885,7 @@ class Editor {
   uint64_t lightmap_paint_version_ = 0, lightmap_paint_hash_ = 0;
   std::string lighting_dir() const;
   uint64_t lightmap_hash_of(const GameObject &g, const Mesh &m);
-  uint64_t lightmap_scene_key();
+  uint64_t lightmap_scene_key(bool probe_capture = false);
   bool lighting_out_of_date();
   /* Whether Realtime GI has live work to do (task 0017): not when a current bake holds every light that
    * bounces. `why` says which case it is, for the Lighting window. */

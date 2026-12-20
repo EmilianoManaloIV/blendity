@@ -4,6 +4,7 @@
 
 **Changed (task 0874)**
 - Create a Reflection Probe from Light, inspect all six stored faces and refresh just that probe.
+- Keep the previous capture if a real-time light or surface map changes during refresh.
 - Create a Planar Reflection for an opaque mirror or floor. Deferred Scene and Game views each update up to two visible surfaces at the chosen quality.
 
 **Checked:** Four focused fixtures cover editing, persistence, probe selection and view-dependent captures. See task 0874 for execution status.

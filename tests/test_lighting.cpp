@@ -13032,7 +13032,9 @@ static void tests_reflections0874() {
     Editor ed;
     r35_open(ed);
     r36_cmd(ed, "lighting mode manual");
-    r35_add(ed, "Plane", "Static floor", {}, Vec3(1), Vec3(0.3f));
+    auto *floor = r35_add(ed, "Plane", "Static floor", {}, Vec3(1), Vec3(0.3f));
+    auto *sun = ed.scene().find_by_name("Directional Light")->get<Light>();
+    sun->mode = 0;
     auto *left = ed.scene().create("Left");
     auto *right = ed.scene().create("Right");
     for (auto *g : {left,right}) {
@@ -13056,6 +13058,20 @@ static void tests_reflections0874() {
     refresh(right);
     CHECK(bakes.size() == 2 && bakes.count(right->id) && bakes.at(left->id).faces[0].data() == prior);
     CHECK(ed.lighting_data_for_test().empty());
+    // Neither edit invalidates ordinary lightmaps. Both affect a path-traced probe.
+    const auto key = ed.lightmap_scene_key_for_test();
+    ed.refresh_probe_for_test(left->id);
+    sun->intensity += 1.0f;
+    ed.step_frame_headless();
+    CHECK(!ed.baking_for_test() && bakes.at(left->id).faces[0].data() == prior);
+    CHECK(ed.lightmap_scene_key_for_test() == key);
+    ed.refresh_probe_for_test(left->id);
+    auto material = floor->mesh_renderer()->materials.front();
+    material->base_map.path = panel0873("room", {0xff0000ff});
+    material->touch();
+    ed.step_frame_headless();
+    CHECK(!ed.baking_for_test() && bakes.at(left->id).faces[0].data() == prior);
+    CHECK(ed.lightmap_scene_key_for_test() == key);
     ed.refresh_probe_for_test(left->id);
     left->set_world_position({-2,1,0});
     ed.step_frame_headless();
