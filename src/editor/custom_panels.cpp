@@ -60,7 +60,9 @@ bool Editor::panel_new(const std::string &name) {
 bool Editor::panel_delete(const std::string &name) {
   CustomPanel *p = panel_find(name);
   if (!p) return false;
-  panels_.erase(panels_.begin() + (p - panels_.data()));
+  const int index = (int)(p - panels_.data());
+  if (index < panel_active_) --panel_active_;
+  panels_.erase(panels_.begin() + index);
   panel_active_ = std::max(0, std::min(panel_active_, (int)panels_.size() - 1));
   panel_ctx_name_.clear();
   panel_renaming_ = false;
@@ -141,10 +143,29 @@ void Editor::draw_my_tools_window(const Recti &r) {
   const int th = u.row_h() + u.px(6);
   int x = r.x + u.px(4);
   const std::vector<std::string> names = panel_names();  // (a tab's menu edits the list while the tabs draw)
-  for (size_t i = 0; i < names.size(); i++) {
-    const int w = u.font.text_width(names[i]) + u.px(18);
+  const int count = (int)names.size();
+  panel_active_ = std::clamp(panel_active_, 0, std::max(0, count - 1));
+  const int gap = u.px(4), add = u.px(26);
+  int room = std::max(0, r.right() - x - add - gap);
+  int remaining = room;
+  for (const auto &name : names) remaining -= u.font.text_width(name) + u.px(18) + gap;
+  const bool compact = remaining < 0;
+  if (compact && count > 1) {
+    const int step = std::min(add + gap, room / 3);
+    for (const int dir : {-1, 1}) {
+      if (u.button({x, r.y + u.px(3), std::max(0, step - gap), th - u.px(6)}, dir < 0 ? "<" : ">"))
+        panel_active_ = (panel_active_ + dir + count) % count;
+      u.tooltip(dir < 0 ? "Previous panel" : "Next panel");
+      x += step;
+      room -= step;
+    }
+  }
+  for (int i = 0; i < count; i++) {
+    if (compact && i != panel_active_) continue;
+    const int w = compact ? std::max(0, room - gap) : u.font.text_width(names[i]) + u.px(18);
     const Recti tr{x, r.y + u.px(3), w, th - u.px(6)};
-    if (u.button(tr, names[i], (int)i == panel_active_)) panel_active_ = (int)i;
+    if (u.button(tr, names[i], i == panel_active_)) panel_active_ = i;
+    u.tooltip(strprintf("%d of %d: ", i + 1, count) + names[i] + "\nRight-click to rename or delete this panel.");
     if (u.hovered(tr) && in.pressed[1]) {  // (the tab's menu: rename, delete)
       panel_ctx_name_ = names[i];
       panel_renaming_ = false;
@@ -192,7 +213,6 @@ void Editor::draw_my_tools_window(const Recti &r) {
             "Your own buttons. Press + for a panel, then right-click any menu row or palette row > Add to My Tools.", u.theme.text_dim);
     return;
   }
-  panel_active_ = std::max(0, std::min(panel_active_, (int)panels_.size() - 1));
   draw_panel_grid(body, panels_[(size_t)panel_active_]);
 }
 
@@ -209,30 +229,34 @@ void Editor::draw_panel_grid(const Recti &body, const CustomPanel &panel) {
   auto &in = u.in;
   const std::string panel_name = panel.name;
   const std::vector<std::string> entries = panel.entries;
-  ui::Id sid = u.id("panel_scroll");
-  const int off = u.begin_scroll(sid, body, panel_content_h_);
+
   const int per = std::max(1, (body.w - u.px(12)) / u.px(120));
   const int bw = (body.w - u.px(12) - u.px(4) * (per + 1)) / per, bh = u.row_h() + u.px(6);
+  const int rows = ((int)entries.size() + per - 1) / per;
+  const int off = u.begin_scroll(u.id(("panel_scroll:" + panel_name).c_str()), body, u.px(12) + rows * (bh + u.px(4)));
   int y = body.y + u.px(6) - off;
   std::string run;  // (the button pressed, run after the grid is drawn)
   for (size_t i = 0; i < entries.size(); i += (size_t)per) {
     for (size_t k = i; k < std::min(entries.size(), i + (size_t)per); k++) {
       const Recti br{body.x + u.px(6) + u.px(4) + (int)(k - i) * (bw + u.px(4)), y, bw, bh};
       const std::string &entry = entries[k];
-      if (u.button(br, entry)) run = entry;
       const PaletteEntry *e = palette_find(entry);
+      const auto state = e ? palette_availability(*e) : ActionAvailability{};
+      if (u.button_enabled(br, entry, state.enabled(), state.explanation().c_str())) run = entry;
+      const std::string chord = e && !e->action.empty() ? shortcut_text(e->action) : "";
       const std::string help = e ? (e->help.empty() ? e->category + ": " + e->name : e->help) : "Console: " + entry;
-      u.tooltip(help + "\nRight-click: remove from the panel, or a shortcut");
+      u.tooltip((chord.empty() ? "" : chord + "  ") + help + "\nRight-click: remove from the panel, or a shortcut");
       if (u.hovered(br) && in.pressed[1]) {
+        panel_btn_owner_ = panel_name;
         panel_btn_ctx_ = entry;
         u.open_popup(u.id("panel_btn_ctx"), {in.mx, in.my, 0, 0});
       }
     }
     y += bh + u.px(4);
   }
-  panel_content_h_ = y + off - body.y + u.px(6);
   u.end_scroll();
   u.popup(u.id("panel_btn_ctx"), u.px(220), [this, panel_name] {
+    if (panel_name != panel_btn_owner_) return;
     auto &u = ui_;
     u.menu_label(panel_btn_ctx_);
     if (u.menu_item("Remove from " + panel_name)) panel_remove(panel_name, panel_btn_ctx_);
@@ -612,10 +636,9 @@ void Editor::ui_file_apply(const std::string &text) {
 
 /* A layout-only import can come from somebody else's UI file. Check the dock grammar before
  * calling the trusted preferences parser. No key bindings, actions or panel commands are loaded. */
-static bool valid_shared_dock(const std::string &layout) {
+static bool valid_shared_dock(const std::string &layout, std::set<int> &tabs) {
   if (layout.empty() || layout.size() > 4096 || layout.find_first_not_of("HVL(),:.0123456789") != std::string::npos) return false;
   std::istringstream input(layout);
-  std::set<int> tabs;
   auto node = [&](auto &read, int depth) -> bool {
     if (depth > (int)WindowKind::Count) return false;
     int kind = input.get();
@@ -680,7 +703,14 @@ void Editor::ui_file_command(const std::vector<std::string> &t, const std::strin
       layout = row.substr(7);
       break;
     }
-    if (!valid_shared_dock(layout)) return Log::warn("Load Layout Only: missing or invalid layout. The current arrangement is unchanged.");
+    std::set<int> tabs;
+    if (!valid_shared_dock(layout, tabs)) return Log::warn("Load Layout Only: missing or invalid layout. The current arrangement is unchanged.");
+    // dock_reset cannot remove the last tab. Avoid duplicating a detached singleton.
+    if (std::none_of(tabs.begin(), tabs.end(), [this](int id) {
+          const auto k = (WindowKind)id;
+          return k != WindowKind::Research && (can_duplicate(k) || !dock_find_elsewhere(k, nullptr));
+        }))
+      return Log::warn("Load Layout Only: no available main tab. Return a detached tab or choose another layout.");
     dock_reset(layout);
     save_prefs();
     return Log::info("Loaded the main window layout. Your settings and tools are unchanged.");

@@ -888,6 +888,7 @@ class Editor {
     return c ? collider_wire(g, *c) : nullptr;
   }
   void set_monitors_for_test(const std::vector<platform::Monitor> &m) { test_monitors_ = m; }
+  void restore_preferences_windows_for_test() { restore_windows(windows_pref_); }
   std::string windows_layout_for_test() { return windows_layout(); }
   void restore_windows_for_test(const std::string &s) { restore_windows(s); }
   Recti render_picture_rect_for_test() const { return render_picture_rect_; }
@@ -5160,7 +5161,8 @@ class Editor {
     std::string id, label, command;  // user.<n>; the command's name; the console line
   };
   std::vector<CustomPanel> panels_;
-  int panel_active_ = 0, panel_content_h_ = 0;
+  int panel_active_ = 0;
+  std::string panel_btn_owner_;
   bool panel_naming_ = false, panel_renaming_ = false;
   std::string panel_ctx_name_, panel_new_name_, panel_rename_text_, panel_btn_ctx_;
   std::vector<UserAction> user_actions_;

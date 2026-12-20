@@ -5802,6 +5802,7 @@ void Editor::draw_dialogs() {
 /* ===================================================================== */
 
 void Editor::load_prefs() {
+  std::string active_panel;
   guidance_ = {};
   apply_guidance();
   std::string text;
@@ -5858,6 +5859,7 @@ void Editor::load_prefs() {
     else if (k == "palette_recent") palette_recent_ = split_list(v, ';');
     else if (k == "favorites") load_favorites_pref(v);
     else if (k == "wheel") load_wheel_pref(v);  // (task 0230)
+    else if (k == "active_panel") active_panel = pref_unescape(v);
     else if (k == "panel") load_panel_pref(v);  // (task 0231)
     else if (k == "useraction") load_user_action_pref(v);
     else if (k == "lesson") lesson_ = std::atoi(v.c_str());
@@ -5940,6 +5942,7 @@ void Editor::load_prefs() {
   if (had_fps) max_fps_ = saved_fps;  // the frame cap as last chosen (preferences from before the tiers too)
   if (threads > 0) set_cpu_threads(threads);
   fix_user_layout_pointers();
+  if (auto *panel = panel_find(active_panel)) panel_active_ = (int)(panel - panels_.data());
   parse_keymap_overrides(keymap_text);  // also builds the keymap from the preset
   apply_guidance();
 }
@@ -6018,6 +6021,7 @@ void Editor::save_prefs() {
   s += wheel_prefs_text();       // (task 0230)
   s += user_actions_prefs_text();  // (task 0231)
   s += panels_prefs_text();
+  if ((size_t)panel_active_ < panels_.size()) s += "active_panel=" + pref_escape(panels_[(size_t)panel_active_].name) + "\n";
   s += prefs_text_0190();
   fs::write_file(prefs_path_, s);
   brushes_save();  // (round 540: beside prefs.txt)
