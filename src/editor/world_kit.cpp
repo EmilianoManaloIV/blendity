@@ -330,6 +330,34 @@ void Editor::add_collider_item(GameObject &g, const Mesh &m, const ExportItem &i
   const ColliderComponent *c = g.get<ColliderComponent>();
   /* (review 363: with its LODs exported, the collider follows LOD0's name - Unreal's UCX_ names the render mesh) */
   const std::string object = exports_lods(g, o) ? lod_export_name(g.name, 0) : g.name;
+  if (!o.collider_names) return;
+  std::vector<ColliderPart> parts;
+  if (compound_parts(g, parts)) {
+    const Mat4 world = it.world;  // Appending can relocate the owner.
+    int index = 0;
+    for (const auto &p : parts) {
+      ColliderComponent local;
+      local.shape = p.shape;
+      local.center = Vec3(0, 0, 0);
+      local.size = p.size;
+      local.radius = p.radius;
+      local.height = p.height;
+      auto mesh = collider_mesh(local, m);
+      if (!mesh) continue;
+      ExportItem item;
+      item.name = o.collider_names == 2 ? "UCX_" + object + strprintf("_%02d", index++) :
+          collider_export_name(o.collider_names, p.shape, object + "_part_" + std::to_string(p.id));
+      if (item.name.empty()) continue;
+      for (Vec3 &v : mesh->positions) v = p.rotation.rotate(v) + p.center;
+      mesh->touch();
+      keep.push_back(mesh);
+      item.mesh = mesh.get();
+      item.world = world;
+      item.outline = item.collider = true;
+      items.push_back(item);
+    }
+    return;
+  }
   const std::string name = c && c->enabled ? collider_export_name(o.collider_names, c->shape, object) : "";
   if (name.empty()) return;
   std::shared_ptr<Mesh> shape = collider_mesh(*c, m);

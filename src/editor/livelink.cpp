@@ -11,6 +11,7 @@
 #include "../render/shading.h"
 #include "../scene/animation.h"
 #include "../scene/export.h"
+#include "../scene/colliders.h"
 #include "../scene/lod.h"
 #include "../scene/humanoid.h"
 #include "../scene/spring_bones.h"
@@ -186,6 +187,10 @@ const ColliderComponent *live_collider(const GameObject &g) {
   const ColliderComponent *c = g.get<ColliderComponent>();
   return c && c->enabled ? c : nullptr;
 }
+bool collider_present(const GameObject &g) {
+  const auto *group = g.get<CompoundColliderComponent>();
+  return live_collider(g) || (group && group->enabled);
+}
 std::string collider_message(const GameObject &g) {
   const ColliderComponent *c = live_collider(g);
   JsonWriter w;
@@ -193,6 +198,21 @@ std::string collider_message(const GameObject &g) {
   if (c) {
     const float center[3] = {-c->center.x, c->center.y, c->center.z}, size[3] = {c->size.x, c->size.y, c->size.z};
     w.key("center").nums(center, 3).key("size").nums(size, 3).key("radius").num(c->radius).key("height").num(c->height);
+  } else {
+    // A legacy receiver clears its previous single collider via "none".
+    std::vector<ColliderPart> parts;
+    if (compound_parts(g, parts)) {
+      w.key("parts").arr();
+      for (const auto &p : parts) {
+        const auto &q = p.rotation;
+        const float center[] = {-p.center.x, p.center.y, p.center.z}, size[] = {p.size.x, p.size.y, p.size.z};
+        const float rotation[] = {q.x, -q.y, -q.z, q.w};
+        w.obj().key("part").str(std::to_string(p.id)).key("shape").str(kColliderShapes[p.shape])
+            .key("center").nums(center, 3).key("size").nums(size, 3).key("rotation").nums(rotation, 4)
+            .key("radius").num(p.radius).key("height").num(p.height).end();
+      }
+      w.end();
+    }
   }
   w.end();
   return w.out;
@@ -1397,7 +1417,7 @@ Sent Link::Impl::capture(GameObject &g) {
 void Link::Impl::send_object(const std::vector<int> &to, bool all, GameObject &g, const Sent &s) {
   JsonWriter w;
   w.obj().key("t").str("object").key("id").integer((int64_t)g.id).key("name").str(s.name).key("parent").integer((int64_t)s.parent);
-  w.key("kind").str(s.kind).key("active").boolean(s.active);
+  w.key("kind").str(s.kind).key("active").boolean(s.active).key("hasCollider").boolean(collider_present(g));
   if (s.armature) w.key("bone_of").integer((int64_t)s.armature);
   if (s.is_static) w.key("static").boolean(true);  // (round 381)
   write_trs(w, s.trs);
@@ -1582,7 +1602,7 @@ void Link::Impl::sync(Scene &scene, const std::vector<int> &fresh) {
     s.mesh = stamp_of(m);
     send_mesh(fresh, false, g, s, m);  // (round 378: a rig at rest with its skin; its weights after)
     if (s.rig) send_weights(g, rig_of(g), s, fresh, false);
-    if (live_collider(g)) send_collider(fresh, false, g, s);  // (round 380)
+    if (collider_present(g)) send_collider(fresh, false, g, s);  // (round 380)
     if (live_volume(g)) send_light_volume(fresh, false, g, s);  // (round 397)
     if (live_probe(g)) send_reflection_probe(fresh, false, g, s);  // (round 401)
     if (has_avatar_components(g)) send_avatar_components(fresh, false, g, s);  // (round 402)
@@ -1777,7 +1797,7 @@ void Link::Impl::forget_avatar(Scene &scene, uint64_t id, const AvatarSent &as) 
 void Link::Impl::send_collider(const std::vector<int> &to, bool all, GameObject &g, Sent &s) {
   JsonWriter w;
   w.out = collider_message(g);
-  const uint64_t h = live_collider(g) ? std::hash<std::string>()(w.out) | 1 : 0;
+  const uint64_t h = collider_present(g) ? std::hash<std::string>()(w.out) | 1 : 0;
   if (all || server.ready_clients().empty()) s.collider = h;
   send(to, all, w, ckey(g.id, kCollider));
   stats.colliders++;
@@ -1887,9 +1907,9 @@ void Link::Impl::send_lod_levels(const std::vector<int> &to, bool all, GameObjec
 /* A collider or an LOD Group added, changed or taken off; an LOD Group's levels again once its mesh has stood still
  * kLodSettle seconds after changing. */
 void Link::Impl::compare_kit(GameObject &g, Sent &s) {
-  if (live_collider(g) || s.collider) {
+  if (collider_present(g) || s.collider) {
     const std::string m = collider_message(g);
-    const uint64_t h = live_collider(g) ? std::hash<std::string>()(m) | 1 : 0;
+    const uint64_t h = collider_present(g) ? std::hash<std::string>()(m) | 1 : 0;
     if (h != s.collider) send_collider({}, true, g, s);
   }
   if (live_volume(g) || s.light_volume) {  // (round 397)

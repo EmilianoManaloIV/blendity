@@ -2,6 +2,7 @@
 // blendity_tests: Live Link (task 0172, ADR 0055) - the server, the protocol, the editor's link - with a real client
 // on 127.0.0.1, as a bridge would connect.
 #include "test_common.h"
+#include "../src/scene/colliders.h"
 #include "../src/scene/snapshot.h"
 #include "../src/scene/animation.h"
 #include "../src/scene/spring_bones.h"
@@ -1757,6 +1758,72 @@ static void tests_round379() {
 }
 
 static void tests_round380() {
+  test("0868: compound doorway snapshots replace parts, reconnect and clear without a legacy hull", [] {
+    Editor ed;
+    ed.init_headless(800, 600);
+    GameObject *g = make_cube(ed, "Portal");
+    CHECK(g != nullptr);
+    if (!g) return;
+    auto *f = g->mesh_filter();
+    auto m = f->mesh = std::make_shared<Mesh>();
+    const Vec2 outline[] = {{-1.5f, 0}, {-1, 0}, {-1, 2}, {1, 2}, {1, 0}, {1.5f, 0}, {1.5f, 2.5f}, {-1.5f, 2.5f}};
+    for (float z : {-0.25f, 0.25f})
+      for (auto p : outline) m->add_vert({p.x, p.y, z});
+    m->add_face({7, 6, 5, 4, 3, 2, 1, 0});
+    m->add_face({8, 9, 10, 11, 12, 13, 14, 15});
+    for (uint32_t a = 0; a < 8; a++) {
+      const uint32_t b = (a + 1) % 8;
+      m->add_face({a, b, b + 8, a + 8});
+    }
+    std::string error;
+    ColliderFit fit;
+    CHECK(!preview_compound(*g, 2, 0, fit, error));
+    CHECK(preview_compound(*g, 3, 0, fit, error) && !fit.sampled);
+    CHECK(fit.parts.size() == 3);
+    if (fit.parts.size() != 3) return;
+    CHECK(apply_compound(*g, fit, error));
+    CHECK(ed.livelink_start(0));
+    ed.livelink_for_test()->set_interval_for_test(0);
+    net::LineClient client;
+    auto sync = [&](net::LineClient &peer, size_t n) {
+      CHECK(peer.connect(ed.livelink_for_test()->port()));
+      auto messages = until(ed, peer, "sync_end");
+      for (const auto &m : drain(ed, peer)) messages.push_back(m);
+      const auto *msg = last_for(messages, "collider", g->id);
+      CHECK(msg && msg->j["shape"].str == "none" && msg->j["parts"].size() == n);
+      if (msg && msg->j["parts"].size() == n)
+        for (size_t k = 0; k < n; ++k) {
+          const auto &j = msg->j["parts"][k];
+          CHECK(j["part"].str == std::to_string(fit.parts[k].id));
+          CHECK(std::abs(j["center"][0].number() + fit.parts[k].center.x) < 1e-5);
+          CHECK(j["rotation"].size() == 4);
+        }
+    };
+    sync(client, 3);
+    CHECK(count_of(drain(ed, client), "collider") == 0);
+    auto *group = g->get<CompoundColliderComponent>();
+    CHECK(group != nullptr);
+    if (!group) return;
+    fit.previous = group->data;
+    fit.parts.pop_back();
+    fit.parts[0].center.x += 0.125f;
+    CHECK(apply_compound(*g, fit, error));
+    const auto changed = drain(ed, client);
+    const auto *parts = last_for(changed, "collider", g->id);
+    CHECK(parts && parts->j["parts"].size() == 2);
+    net::LineClient again;
+    sync(again, 2);
+    group->enabled = false;
+    const auto off = drain(ed, again);
+    const auto *clear = last_for(off, "collider", g->id);
+    CHECK(clear && clear->j["shape"].str == "none" && !clear->j["parts"].size());
+    net::LineClient retired;
+    CHECK(retired.connect(ed.livelink_for_test()->port()));
+    const auto snapshot = until(ed, retired, "sync_end");
+    const auto *owner = last_for(snapshot, "object", g->id);
+    CHECK(owner && owner->j["hasCollider"].type == Json::Bool && !owner->j["hasCollider"].b);
+  });
+
   test("Live Link's LODs and colliders (round 380): a collider and an LOD Group go at the sync, the levels past 0 as lodmesh; a collider changed or taken off sends it again (\"none\"); the ratios changed send the group and its levels; the mesh edited sends its levels once it has stood still half a second", [] {
     Editor ed;
     ed.init_headless(800, 600);
