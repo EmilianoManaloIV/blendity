@@ -9,7 +9,7 @@
 
 <!-- README -->
 after: - **The Learn tab**
-- [Motion Library](docs/guides/motion-library.md) ? Use Motion Layer in Sequencer to add an upper-body gesture to a walk, fade it and bake a separate clip before IK.
+- [Motion Library](docs/guides/motion-library.md) — Use Motion Layer in Sequencer to add an upper-body gesture to a walk, fade it and bake a separate clip before IK.
 
 <!-- docs/USABILITY.md -->
 after: | Nothing could be animated.

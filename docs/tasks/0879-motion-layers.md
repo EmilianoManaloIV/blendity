@@ -21,7 +21,7 @@ Optional layers in the existing Sequencer and sampler before IK. Preserve unlaye
 ## Acceptance criteria
 1. Expose upper, lower and custom masks, mute, solo, reorder, weights, fades and override or additive relative to rest.
 2. Preserve the base root and excluded tracks. Old sequences retain the old sampler. Serialize optional settings and reopen without loss.
-3. Exercise Undo, Redo, saved data and baked samples against source movement on two rigs.
+3. Exercise Undo, Redo, saved data and baked samples against source movement on two rigs. Verify solo and order with two competing overlays and test fade-out at a trimmed edge.
 
 ## Tests and checks to run
 Hub runs BLENDITY_TEST_FILTER=0879, animation, assets and editor groups on Windows and Linux, full CI under ADR 0134 and editor stress. Use scratch data only.

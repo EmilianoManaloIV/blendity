@@ -9,7 +9,7 @@
 
 <!-- README -->
 after: - **The Learn tab**
-- [Motion Library](docs/guides/motion-library.md) ? Preview on a neutral or selected skeleton, check mapping and save to a separate clip.
+- [Motion Library](docs/guides/motion-library.md) — Preview on a neutral or selected skeleton, check mapping and save to a separate clip.
 
 <!-- docs/USABILITY.md -->
 after: | Nothing could be animated.

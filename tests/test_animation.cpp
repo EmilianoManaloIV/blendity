@@ -16891,6 +16891,28 @@ static void tests_animation_0879() {
       const Vec3 axis(1,0,0);
       CHECK(length(hand->local().rotation.rotate(axis)-expected.rotate(axis))<1e-3f);
       CHECK(length(foot->world_position()-feet)<1e-5f);
+      // A second overlay restores the original wrist. Solo and order must affect the sampled pose.
+      Sequence stack=restored;
+      stack.tracks.push_back(base.tracks.front());
+      stack.tracks.back().items.front().name="Reset wrist";
+      stack.tracks.back().layer.mask=1;
+      sample(stack,9);
+      CHECK(length(hand->local().rotation.rotate(axis)-expected.rotate(axis))<1e-3f);
+      stack.tracks[1].layer.solo=false;
+      sample(stack,9);
+      CHECK(length(hand->local().rotation.rotate(axis)-old.rotate(axis))<1e-3f);
+      std::swap(stack.tracks[1],stack.tracks[2]);
+      sample(stack,9);
+      CHECK(length(hand->local().rotation.rotate(axis)-expected.rotate(axis))<1e-3f);
+      // At frame nine, six frames remain of a twelve-frame fade on a half-weight layer.
+      stack.tracks[2].items.front().trim_out=15;
+      stack.tracks[2].layer.fade_in=0;
+      sample(stack,9);
+      CHECK(length(hand->local().rotation.rotate(axis)-expected.rotate(axis))<1e-3f);
+      sample(base,15);
+      const auto at_end=hand->local().rotation;
+      sample(stack,15);
+      CHECK(length(hand->local().rotation.rotate(axis)-at_end.rotate(axis))<1e-3f);
       layer.mute=true;
       sample(combined,9);
       CHECK(length(hand->local().rotation.rotate(axis)-old.rotate(axis))<1e-4f);
