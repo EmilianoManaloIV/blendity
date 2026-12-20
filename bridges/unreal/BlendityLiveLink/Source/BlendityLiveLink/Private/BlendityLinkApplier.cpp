@@ -523,9 +523,9 @@ void FBlendityLinkApplier::ApplyCollision(int64 Id, UStaticMesh* Mesh) const
 	const FName Single(TEXT("BlendityLink:Single"));
 	if (Shape == TEXT("none"))
 	{
-		const auto& Parts = (*C)["parts"];
-		if (ValidCompound(Parts))
-			for (const auto& Part : Parts.arr)
+		const auto& ColliderParts = (*C)["parts"];
+		if (ValidCompound(ColliderParts))
+			for (const auto& Part : ColliderParts.arr)
 				AddLinkPrimitive(*Body, Part, FName(*FString::Printf(TEXT("BlendityLink:%s"), UTF8_TO_TCHAR(Part["part"].string().c_str()))));
 	}
 	else if (Shape == TEXT("convex"))

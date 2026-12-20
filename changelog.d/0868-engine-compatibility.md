@@ -1,6 +1,9 @@
-## Compound collision in engine bridges
+## 2026-12-20 (round 868): Keep doorways open across engine bridges
 
-Live Link sends the individual collision shapes of a fitted doorway. Updated
-receivers can replace the parts when the fit changes and clear them when the
-fit is removed. Older receivers see no single shape across the opening.
-Blender stores the parts as metadata.
+**Asked:** Preserve fitted collision shapes across export, edits and reconnects.
+
+**Changed (task 0868)**
+- Live Link sends individual collision parts to Unity, Godot and Unreal. Blender keeps the compound as metadata. Older receivers see no single shape across the opening.
+- Export skips the compound when the exported mesh differs from the fit. To include shapes fitted after modifiers, enable Apply Modifiers.
+
+**Checked:** Blender 5.2 replay passed with 70 messages and 23 objects. Unity replay requires an active Editor license. See the task record for additional platform checks.
