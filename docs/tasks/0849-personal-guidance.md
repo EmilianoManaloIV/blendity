@@ -35,7 +35,7 @@ Make help, viewport text and spacing independently adjustable across projects an
 - Learn, changelog.d/0849-personal-guidance.md including README and usability entries, and this spec.
 
 ## Outcome
-Implemented in the assigned checkout. Runtime results and independent review are pending Hub verification.
+Implemented in the assigned checkout.
 
 ## Source references
 - ADR 0191 and src/editor/editor.cpp (load_prefs, save_prefs, apply_ui_scale) keep four personal fields with existing per-user preferences. src/editor/workspaces.cpp (apply_guidance, draw_guidance_settings) refreshes existing detached contexts and applies reflow after the frame. See src/editor/editor_windows.cpp (init_window_ui) for new windows.
@@ -52,3 +52,9 @@ Implemented in the assigned checkout. Runtime results and independent review are
 5. In a separate scratch profile, use full Load with a trusted file. Verify its bindings and tools import as before and personal guidance survives.
 
 The combined run exposed a second layout transition. Reserve the renderer folder row while locating MoonRay or running its task. Opening Preferences must not move a guidance toggle between press and release. Repeat the first click in a fresh process on Linux and Windows. See src/editor/moonray_ui.cpp and tests/test_editor.cpp.
+
+### Joined verification
+
+The original 1024 by 640 assistant regression caught two switches below the screen. Moving guidance below Assistants fixed that on both platforms. Reserving the renderer row also fixed a Linux first-click failure. Three fresh runs per platform passed 49 checks each. Load Layout Only preserves shortcuts and tools. Physical multi-monitor testing remains open.
+
+Independent source review approved the corrected changes. The final HCI and editor groups passed 2,591 and 5,353 checks on Windows with libraries, 2,586 and 5,357 on Linux without them. The input, Blockout and modeling groups passed before the Preferences row adjustments. Windows quick editor stress reported 1,500 frames, 2,674 events, zero stale frames and zero missed changes. The sweep retained three narrow axis handles. See tests/test_hci.cpp, tests/test_editor.cpp and stress/stress_main.cpp.

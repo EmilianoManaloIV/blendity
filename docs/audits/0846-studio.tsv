@@ -1,10 +1,10 @@
 id	label	owner	routes	state	tests	missing
 action:anim.key	Set Key (every track, at the playhead)	src/editor/keymap.cpp:135	rebindable CTX_GLOBAL; preset examples: S, Shift+I, Shift+K	Animation / Set Key (every track, at the playhead)	tests/test_animation.cpp:12873	effective chord, focus and postcondition
-action:anim.next_key	Next Key	src/editor/keymap.cpp:138	rebindable CTX_GLOBAL; preset examples: ., Up	Animation / Next Key	tests/test_editor.cpp:5566	effective chord, focus and postcondition
-action:anim.play	Play / Pause the Clip	src/editor/keymap.cpp:136	rebindable CTX_GLOBAL; no literal binding found	Animation / Play / Pause the Clip	tests/test_editor.cpp:2737 (shared)	effective chord, focus and postcondition
-action:anim.prev_key	Previous Key	src/editor/keymap.cpp:137	rebindable CTX_GLOBAL; preset examples: ,, Down	Animation / Previous Key	tests/test_editor.cpp:5566	effective chord, focus and postcondition
-action:anim.record	Record (keys from edits)	src/editor/keymap.cpp:139	rebindable CTX_GLOBAL; preset examples: Ctrl+Shift+K	Animation / Record (keys from edits)	tests/test_editor.cpp:5566	effective chord, focus and postcondition
-action:assets.refresh	Refresh Assets	src/editor/keymap.cpp:124	rebindable CTX_GLOBAL; preset examples: Ctrl+R	Edit / Refresh Assets	tests/test_editor.cpp:1702	effective chord, focus and postcondition
+action:anim.next_key	Next Key	src/editor/keymap.cpp:138	rebindable CTX_GLOBAL; preset examples: ., Up	Animation / Next Key	tests/test_editor.cpp:5567	effective chord, focus and postcondition
+action:anim.play	Play / Pause the Clip	src/editor/keymap.cpp:136	rebindable CTX_GLOBAL; no literal binding found	Animation / Play / Pause the Clip	tests/test_editor.cpp:2738 (shared)	effective chord, focus and postcondition
+action:anim.prev_key	Previous Key	src/editor/keymap.cpp:137	rebindable CTX_GLOBAL; preset examples: ,, Down	Animation / Previous Key	tests/test_editor.cpp:5567	effective chord, focus and postcondition
+action:anim.record	Record (keys from edits)	src/editor/keymap.cpp:139	rebindable CTX_GLOBAL; preset examples: Ctrl+Shift+K	Animation / Record (keys from edits)	tests/test_editor.cpp:5567	effective chord, focus and postcondition
+action:assets.refresh	Refresh Assets	src/editor/keymap.cpp:124	rebindable CTX_GLOBAL; preset examples: Ctrl+R	Edit / Refresh Assets	tests/test_editor.cpp:1703	effective chord, focus and postcondition
 action:board.back	Board: Send to Back	src/editor/keymap.cpp:243	rebindable CTX_BOARD; preset examples: Ctrl+[	Board / Board: Send to Back	tests/test_board.cpp:211	effective chord, focus and postcondition
 action:board.delete	Board: Delete	src/editor/keymap.cpp:236	rebindable CTX_BOARD; preset examples: Backspace, Delete	Board / Board: Delete	tests/test_board.cpp:211	effective chord, focus and postcondition
 action:board.duplicate	Board: Duplicate	src/editor/keymap.cpp:237	rebindable CTX_BOARD; preset examples: Ctrl+D	Board / Board: Duplicate	tests/test_board.cpp:211	effective chord, focus and postcondition
@@ -15,21 +15,21 @@ action:board.paste	Board: Paste Image	src/editor/keymap.cpp:239	rebindable CTX_B
 action:board.select_all	Board: Select All	src/editor/keymap.cpp:238	rebindable CTX_BOARD; preset examples: Ctrl+A	Board / Board: Select All	tests/test_board.cpp:211	effective chord, focus and postcondition
 action:board.zoom_in	Board: Zoom In	src/editor/keymap.cpp:234	rebindable CTX_BOARD; preset examples: Ctrl+=, Ctrl+Shift+=	Board / Board: Zoom In	tests/test_board.cpp:211	effective chord, focus and postcondition
 action:board.zoom_out	Board: Zoom Out	src/editor/keymap.cpp:235	rebindable CTX_BOARD; preset examples: Ctrl+-	Board / Board: Zoom Out	tests/test_board.cpp:211	effective chord, focus and postcondition
-action:brush.erase	Eraser On / Off (Sculpt: Carve)	src/editor/keymap.cpp:175	rebindable CTX_SCENE; preset examples: E	Brushes / Eraser On / Off (Sculpt: Carve)	tests/test_editor.cpp:7378	effective chord, focus and postcondition
-action:brush.larger	Brush Larger	src/editor/keymap.cpp:174	rebindable CTX_SCENE; preset examples: ]	Brushes / Brush Larger	tests/test_editor.cpp:7378	effective chord, focus and postcondition
-action:brush.smaller	Brush Smaller	src/editor/keymap.cpp:173	rebindable CTX_SCENE; preset examples: [	Brushes / Brush Smaller	tests/test_editor.cpp:7378	effective chord, focus and postcondition
-action:draw.arc	Draw Arc	src/editor/keymap.cpp:216	rebindable CTX_SCENE; preset examples: A	Draw / Draw Arc	tests/test_editor.cpp:1702	effective chord, focus and postcondition
+action:brush.erase	Eraser On / Off (Sculpt: Carve)	src/editor/keymap.cpp:175	rebindable CTX_SCENE; preset examples: E	Brushes / Eraser On / Off (Sculpt: Carve)	tests/test_editor.cpp:7379	effective chord, focus and postcondition
+action:brush.larger	Brush Larger	src/editor/keymap.cpp:174	rebindable CTX_SCENE; preset examples: ]	Brushes / Brush Larger	tests/test_editor.cpp:7379	effective chord, focus and postcondition
+action:brush.smaller	Brush Smaller	src/editor/keymap.cpp:173	rebindable CTX_SCENE; preset examples: [	Brushes / Brush Smaller	tests/test_editor.cpp:7379	effective chord, focus and postcondition
+action:draw.arc	Draw Arc	src/editor/keymap.cpp:216	rebindable CTX_SCENE; preset examples: A	Draw / Draw Arc	tests/test_editor.cpp:1703	effective chord, focus and postcondition
 action:draw.brush	Draw Tab: the Last Brush	src/editor/keymap.cpp:222	rebindable CTX_DRAW; preset examples: B	Draw / Draw Tab: the Last Brush	tests/test_sketch.cpp:2087	effective chord, focus and postcondition
-action:draw.circle	Draw Circle	src/editor/keymap.cpp:215	rebindable CTX_SCENE; preset examples: C	Draw / Draw Circle	tests/test_editor.cpp:87	effective chord, focus and postcondition
+action:draw.circle	Draw Circle	src/editor/keymap.cpp:215	rebindable CTX_SCENE; preset examples: C	Draw / Draw Circle	tests/test_editor.cpp:88	effective chord, focus and postcondition
 action:draw.eraser	Draw Tab: Eraser	src/editor/keymap.cpp:223	rebindable CTX_DRAW; preset examples: E	Draw / Draw Tab: Eraser	tests/test_sketch.cpp:2087	effective chord, focus and postcondition
 action:draw.fainter	Draw Tab: Brush Fainter	src/editor/keymap.cpp:226	rebindable CTX_DRAW; preset examples: Shift+[	Draw / Draw Tab: Brush Fainter	tests/test_sketch.cpp:2087	effective chord, focus and postcondition
 action:draw.fit	Draw Tab: Fit to the Tab	src/editor/keymap.cpp:220	rebindable CTX_DRAW; preset examples: Ctrl+0, Home	Draw / Draw Tab: Fit to the Tab	tests/test_sketch.cpp:1936	effective chord, focus and postcondition
 action:draw.flip	Draw Tab: Flip Canvas	src/editor/keymap.cpp:221	rebindable CTX_DRAW; no literal binding found	Draw / Draw Tab: Flip Canvas	tests/test_sketch.cpp:1861	effective chord, focus and postcondition
 action:draw.hide_ui	Draw Tab: Hide the Tools	src/editor/keymap.cpp:219	rebindable CTX_DRAW; preset examples: Tab	Draw / Draw Tab: Hide the Tools	tests/test_sketch.cpp:1936	effective chord, focus and postcondition
 action:draw.larger	Draw Tab: Brush Larger	src/editor/keymap.cpp:225	rebindable CTX_DRAW; preset examples: ]	Draw / Draw Tab: Brush Larger	tests/test_sketch.cpp:2087	effective chord, focus and postcondition
-action:draw.polygon	Draw Polygon	src/editor/keymap.cpp:217	rebindable CTX_SCENE; preset examples: Shift+P	Draw / Draw Polygon	tests/test_editor.cpp:1702	effective chord, focus and postcondition
-action:draw.polyline	Draw Polyline / Line	src/editor/keymap.cpp:213	rebindable CTX_SCENE; preset examples: L	Draw / Draw Polyline / Line	tests/test_editor.cpp:1702	effective chord, focus and postcondition
-action:draw.rectangle	Draw Rectangle	src/editor/keymap.cpp:214	rebindable CTX_SCENE; preset examples: R	Draw / Draw Rectangle	tests/test_editor.cpp:87	effective chord, focus and postcondition
+action:draw.polygon	Draw Polygon	src/editor/keymap.cpp:217	rebindable CTX_SCENE; preset examples: Shift+P	Draw / Draw Polygon	tests/test_editor.cpp:1703	effective chord, focus and postcondition
+action:draw.polyline	Draw Polyline / Line	src/editor/keymap.cpp:213	rebindable CTX_SCENE; preset examples: L	Draw / Draw Polyline / Line	tests/test_editor.cpp:1703	effective chord, focus and postcondition
+action:draw.rectangle	Draw Rectangle	src/editor/keymap.cpp:214	rebindable CTX_SCENE; preset examples: R	Draw / Draw Rectangle	tests/test_editor.cpp:88	effective chord, focus and postcondition
 action:draw.sketch	Open Draw Tab	src/editor/keymap.cpp:218	rebindable CTX_SCENE; no literal binding found	Draw / Open Draw Tab	tests/test_sketch.cpp:282	effective chord, focus and postcondition
 action:draw.smaller	Draw Tab: Brush Smaller	src/editor/keymap.cpp:224	rebindable CTX_DRAW; preset examples: [	Draw / Draw Tab: Brush Smaller	tests/test_sketch.cpp:2087	effective chord, focus and postcondition
 action:draw.stronger	Draw Tab: Brush Stronger	src/editor/keymap.cpp:227	rebindable CTX_DRAW; preset examples: Shift+]	Draw / Draw Tab: Brush Stronger	tests/test_sketch.cpp:2087	effective chord, focus and postcondition
@@ -40,109 +40,109 @@ action:draw.zoom_actual	Draw Tab: Zoom 100%	src/editor/keymap.cpp:230	rebindable
 action:draw.zoom_in	Draw Tab: Zoom In	src/editor/keymap.cpp:228	rebindable CTX_DRAW; preset examples: Ctrl+=, Ctrl+Shift+=	Draw / Draw Tab: Zoom In	tests/test_sketch.cpp:2723	effective chord, focus and postcondition
 action:draw.zoom_out	Draw Tab: Zoom Out	src/editor/keymap.cpp:229	rebindable CTX_DRAW; preset examples: Ctrl+-	Draw / Draw Tab: Zoom Out	tests/test_sketch.cpp:2723	effective chord, focus and postcondition
 action:edit.adjust_last	Adjust Last Operation	src/editor/keymap.cpp:123	rebindable CTX_SCENE; preset examples: Ctrl+F9, F9	Edit / Adjust Last Operation	tests/test_blockout_openings.cpp:1099	effective chord, focus and postcondition
-action:edit.delete	Delete	src/editor/keymap.cpp:121	rebindable CTX_SCENE; preset examples: Backspace, Delete, E, X	Edit / Delete	tests/test_editor.cpp:87	effective chord, focus and postcondition
-action:edit.duplicate	Duplicate	src/editor/keymap.cpp:118	rebindable CTX_GLOBAL; preset examples: Ctrl+D, Ctrl+V, Ctrl+W, Shift+D	Edit / Duplicate	tests/test_editor.cpp:1702	effective chord, focus and postcondition
-action:edit.favorites	Quick Favorites	src/editor/keymap.cpp:115	rebindable CTX_GLOBAL; preset examples: Shift+Q	Edit / Quick Favorites	tests/test_editor.cpp:6848	effective chord, focus and postcondition
-action:edit.palette	Command Palette	src/editor/keymap.cpp:114	rebindable CTX_GLOBAL; preset examples: Ctrl+K, F3	Edit / Command Palette	tests/test_editor.cpp:5202	effective chord, focus and postcondition
-action:edit.redo	Redo	src/editor/keymap.cpp:117	rebindable CTX_GLOBAL; preset examples: Ctrl+Shift+Z, Ctrl+Y, Shift+Z	focused history including Board, Paper and Editing	tests/test_editor.cpp:87	effective chord, focus and postcondition
-action:edit.rename	Rename	src/editor/keymap.cpp:122	rebindable CTX_SCENE; preset examples: F2	Edit / Rename	tests/test_editor.cpp:1702	effective chord, focus and postcondition
+action:edit.delete	Delete	src/editor/keymap.cpp:121	rebindable CTX_SCENE; preset examples: Backspace, Delete, E, X	Edit / Delete	tests/test_editor.cpp:88	effective chord, focus and postcondition
+action:edit.duplicate	Duplicate	src/editor/keymap.cpp:118	rebindable CTX_GLOBAL; preset examples: Ctrl+D, Ctrl+V, Ctrl+W, Shift+D	Edit / Duplicate	tests/test_editor.cpp:1703	effective chord, focus and postcondition
+action:edit.favorites	Quick Favorites	src/editor/keymap.cpp:115	rebindable CTX_GLOBAL; preset examples: Shift+Q	Edit / Quick Favorites	tests/test_editor.cpp:6849	effective chord, focus and postcondition
+action:edit.palette	Command Palette	src/editor/keymap.cpp:114	rebindable CTX_GLOBAL; preset examples: Ctrl+K, F3	Edit / Command Palette	tests/test_editor.cpp:5203	effective chord, focus and postcondition
+action:edit.redo	Redo	src/editor/keymap.cpp:117	rebindable CTX_GLOBAL; preset examples: Ctrl+Shift+Z, Ctrl+Y, Shift+Z	focused history including Board, Paper and Editing	tests/test_editor.cpp:88	effective chord, focus and postcondition
+action:edit.rename	Rename	src/editor/keymap.cpp:122	rebindable CTX_SCENE; preset examples: F2	Edit / Rename	tests/test_editor.cpp:1703	effective chord, focus and postcondition
 action:edit.select_all	Select All	src/editor/keymap.cpp:119	rebindable CTX_GLOBAL; preset examples: A, Ctrl+A	Edit / Select All	tests/test_assets.cpp:13065	effective chord, focus and postcondition
-action:edit.select_none	Deselect All	src/editor/keymap.cpp:120	rebindable CTX_GLOBAL; preset examples: Alt+A, Ctrl+D, Ctrl+Shift+A, Ctrl+T	Edit / Deselect All	tests/test_editor.cpp:1702	effective chord, focus and postcondition
-action:edit.undo	Undo	src/editor/keymap.cpp:113	rebindable CTX_GLOBAL; preset examples: Ctrl+Z, Z	focused history including Board, Paper and Editing	tests/test_editor.cpp:87	effective chord, focus and postcondition
-action:file.new	New Scene	src/editor/keymap.cpp:111	rebindable CTX_GLOBAL; preset examples: Ctrl+N	File / New Scene	tests/test_editor.cpp:1702	effective chord, focus and postcondition
-action:file.open	Open Scene	src/editor/keymap.cpp:112	rebindable CTX_GLOBAL; preset examples: Ctrl+O	File / Open Scene	tests/test_editor.cpp:1702	effective chord, focus and postcondition
+action:edit.select_none	Deselect All	src/editor/keymap.cpp:120	rebindable CTX_GLOBAL; preset examples: Alt+A, Ctrl+D, Ctrl+Shift+A, Ctrl+T	Edit / Deselect All	tests/test_editor.cpp:1703	effective chord, focus and postcondition
+action:edit.undo	Undo	src/editor/keymap.cpp:113	rebindable CTX_GLOBAL; preset examples: Ctrl+Z, Z	focused history including Board, Paper and Editing	tests/test_editor.cpp:88	effective chord, focus and postcondition
+action:file.new	New Scene	src/editor/keymap.cpp:111	rebindable CTX_GLOBAL; preset examples: Ctrl+N	File / New Scene	tests/test_editor.cpp:1703	effective chord, focus and postcondition
+action:file.open	Open Scene	src/editor/keymap.cpp:112	rebindable CTX_GLOBAL; preset examples: Ctrl+O	File / Open Scene	tests/test_editor.cpp:1703	effective chord, focus and postcondition
 action:file.save	Save Scene	src/editor/keymap.cpp:109	rebindable CTX_GLOBAL; preset examples: Ctrl+S	File / Save Scene	tests/test_assets.cpp:9969	effective chord, focus and postcondition
-action:file.save_as	Save Scene As	src/editor/keymap.cpp:110	rebindable CTX_GLOBAL; preset examples: Ctrl+Shift+S	File / Save Scene As	tests/test_editor.cpp:1702	effective chord, focus and postcondition
-action:lighting.update	Update Lighting	src/editor/keymap.cpp:150	rebindable CTX_GLOBAL; preset examples: Ctrl+Shift+L	Lighting / Update Lighting	tests/test_editor.cpp:1702	effective chord, focus and postcondition
+action:file.save_as	Save Scene As	src/editor/keymap.cpp:110	rebindable CTX_GLOBAL; preset examples: Ctrl+Shift+S	File / Save Scene As	tests/test_editor.cpp:1703	effective chord, focus and postcondition
+action:lighting.update	Update Lighting	src/editor/keymap.cpp:150	rebindable CTX_GLOBAL; preset examples: Ctrl+Shift+L	Lighting / Update Lighting	tests/test_editor.cpp:1703	effective chord, focus and postcondition
 action:menu.wheel	The Wheel	src/editor/keymap.cpp:116	rebindable CTX_GLOBAL; preset examples: Shift+Space, Space	Edit / The Wheel	tests/test_input.cpp:837	effective chord, focus and postcondition
-action:mesh.bevel	Bevel	src/editor/keymap.cpp:184	rebindable CTX_EDIT; preset examples: Ctrl+B, Ctrl+Shift+C	Mesh / Bevel	tests/test_editor.cpp:87	effective chord, focus and postcondition
-action:mesh.bridge	Bridge	src/editor/keymap.cpp:185	rebindable CTX_EDIT; preset examples: Ctrl+Shift+B	Mesh / Bridge	tests/test_editor.cpp:1702	effective chord, focus and postcondition
-action:mesh.circularize	To Circle	src/editor/keymap.cpp:201	rebindable CTX_SCENE_EDIT; no literal binding found	Mesh / To Circle	tests/test_editor.cpp:1702	effective chord, focus and postcondition
-action:mesh.connect	Connect	src/editor/keymap.cpp:195	rebindable CTX_SCENE_EDIT; preset examples: Ctrl+Shift+E, J	Mesh / Connect	tests/test_editor.cpp:1702	effective chord, focus and postcondition
-action:mesh.curve_loops	Curve Edge Loops Between Selected	src/editor/keymap.cpp:203	rebindable CTX_SCENE_EDIT; no literal binding found	Mesh / Curve Edge Loops Between Selected	tests/test_editor.cpp:1702	effective chord, focus and postcondition
-action:mesh.dissolve	Dissolve	src/editor/keymap.cpp:188	rebindable CTX_EDIT; preset examples: Ctrl+X	Mesh / Dissolve	tests/test_editor.cpp:1702	effective chord, focus and postcondition
-action:mesh.duplicate	Duplicate Elements	src/editor/keymap.cpp:204	rebindable CTX_SCENE_EDIT; preset examples: Ctrl+D, Ctrl+V, Shift+D	Mesh / Duplicate Elements	tests/test_editor.cpp:1702	effective chord, focus and postcondition
-action:mesh.extrude	Extrude	src/editor/keymap.cpp:182	rebindable CTX_EDIT; preset examples: Ctrl+E, E, Shift+E	Mesh / Extrude	tests/test_editor.cpp:87	effective chord, focus and postcondition
-action:mesh.fill	Make Face	src/editor/keymap.cpp:191	rebindable CTX_EDIT; preset examples: Alt+F, F	Mesh / Make Face	tests/test_editor.cpp:1702	effective chord, focus and postcondition
-action:mesh.flatten_loops	Flatten	src/editor/keymap.cpp:202	rebindable CTX_SCENE_EDIT; no literal binding found	Mesh / Flatten	tests/test_editor.cpp:1702	effective chord, focus and postcondition
-action:mesh.inset	Inset	src/editor/keymap.cpp:183	rebindable CTX_EDIT; preset examples: Ctrl+I, F, I, Shift+I	Mesh / Inset	tests/test_editor.cpp:1702	effective chord, focus and postcondition
-action:mesh.knife	Knife / Line	src/editor/keymap.cpp:187	rebindable CTX_SCENE_EDIT; preset examples: Alt+C, Ctrl+Shift+X, K	Mesh / Knife / Line	tests/test_editor.cpp:1702	effective chord, focus and postcondition
-action:mesh.loop_cut	Loop Cut	src/editor/keymap.cpp:186	rebindable CTX_SCENE_EDIT; preset examples: Ctrl+R	Mesh / Loop Cut	tests/test_editor.cpp:1702	effective chord, focus and postcondition
-action:mesh.merge_center	Merge at Center	src/editor/keymap.cpp:192	rebindable CTX_SCENE_EDIT; preset examples: Alt+M, Ctrl+Alt+C, Ctrl+M, M	Mesh / Merge at Center	tests/test_editor.cpp:87	effective chord, focus and postcondition
-action:mesh.merge_distance	Merge by Distance	src/editor/keymap.cpp:194	rebindable CTX_SCENE_EDIT; preset examples: Alt+M	Mesh / Merge by Distance	tests/test_editor.cpp:1702	effective chord, focus and postcondition
-action:mesh.proportional	Proportional Editing	src/editor/keymap.cpp:205	rebindable CTX_SCENE_EDIT; preset examples: B, O	Mesh / Proportional Editing	tests/test_editor.cpp:87	effective chord, focus and postcondition
-action:mesh.push_pull	Push/Pull	src/editor/keymap.cpp:180	rebindable CTX_SCENE_EDIT; preset examples: P	Mesh / Push/Pull	tests/test_editor.cpp:87	effective chord, focus and postcondition
-action:mesh.push_through	Push Through	src/editor/keymap.cpp:181	rebindable CTX_SCENE_EDIT; preset examples: Alt+P	Mesh / Push Through	tests/test_editor.cpp:1702	effective chord, focus and postcondition
-action:mesh.recalc_normals	Recalculate Normals	src/editor/keymap.cpp:196	rebindable CTX_SCENE_EDIT; preset examples: Shift+N	Mesh / Recalculate Normals	tests/test_editor.cpp:1702	effective chord, focus and postcondition
-action:mesh.relax_loops	Relax Edge Loops	src/editor/keymap.cpp:199	rebindable CTX_SCENE_EDIT; no literal binding found	Mesh / Relax Edge Loops	tests/test_editor.cpp:1702	effective chord, focus and postcondition
-action:mesh.shrink_fatten	Shrink / Fatten	src/editor/keymap.cpp:197	rebindable CTX_SCENE_EDIT; preset examples: Alt+S	Mesh / Shrink / Fatten	tests/test_editor.cpp:1702	effective chord, focus and postcondition
-action:mesh.space_loops	Space Edge Loops Evenly	src/editor/keymap.cpp:200	rebindable CTX_SCENE_EDIT; no literal binding found	Mesh / Space Edge Loops Evenly	tests/test_editor.cpp:1702	effective chord, focus and postcondition
-action:mesh.to_sphere	To Sphere	src/editor/keymap.cpp:198	rebindable CTX_SCENE_EDIT; preset examples: Shift+Alt+S	Mesh / To Sphere	tests/test_editor.cpp:1702	effective chord, focus and postcondition
-action:mesh.triangulate	Triangulate	src/editor/keymap.cpp:189	rebindable CTX_EDIT; preset examples: Ctrl+T	Mesh / Triangulate	tests/test_editor.cpp:1702	effective chord, focus and postcondition
-action:mesh.tris_to_quads	Tris to Quads	src/editor/keymap.cpp:190	rebindable CTX_SCENE_EDIT; preset examples: Alt+J	Mesh / Tris to Quads	tests/test_editor.cpp:1702	effective chord, focus and postcondition
-action:mode.edge	Edge Select Mode	src/editor/keymap.cpp:177	rebindable CTX_SCENE_EDIT; preset examples: 2, F10	Modes / Edge Select Mode	tests/test_editor.cpp:1702	effective chord, focus and postcondition
-action:mode.edit_toggle	Edit Mode On / Off	src/editor/keymap.cpp:168	rebindable CTX_SCENE; preset examples: F8, Tab	Modes / Edit Mode On / Off	tests/test_editor.cpp:87	effective chord, focus and postcondition
-action:mode.face	Face Select Mode	src/editor/keymap.cpp:178	rebindable CTX_SCENE_EDIT; preset examples: 3, 4, F11	Modes / Face Select Mode	tests/test_editor.cpp:87	effective chord, focus and postcondition
-action:mode.paint_toggle	Paint Mode On / Off	src/editor/keymap.cpp:170	rebindable CTX_SCENE; preset examples: B	Modes / Paint Mode On / Off	tests/test_editor.cpp:7378	effective chord, focus and postcondition
-action:mode.sculpt_toggle	Sculpt Mode On / Off	src/editor/keymap.cpp:169	rebindable CTX_SCENE; no literal binding found	Modes / Sculpt Mode On / Off	tests/test_editor.cpp:7378	effective chord, focus and postcondition
-action:mode.vertex	Vertex Select Mode	src/editor/keymap.cpp:176	rebindable CTX_SCENE_EDIT; preset examples: 1, F9	Modes / Vertex Select Mode	tests/test_editor.cpp:87	effective chord, focus and postcondition
-action:object.create_empty	Create Empty	src/editor/keymap.cpp:127	rebindable CTX_GLOBAL; preset examples: Ctrl+Shift+N	Object / Create Empty	tests/test_editor.cpp:1702	effective chord, focus and postcondition
-action:object.create_empty_child	Create Empty Child	src/editor/keymap.cpp:128	rebindable CTX_GLOBAL; preset examples: Alt+Shift+N	Object / Create Empty Child	tests/test_editor.cpp:1702	effective chord, focus and postcondition
-action:object.drop_to_floor	Drop to Floor	src/editor/keymap.cpp:166	rebindable CTX_SCENE; preset examples: End	Object / Drop to Floor	tests/test_editor.cpp:595	effective chord, focus and postcondition
-action:object.join	Join Objects	src/editor/keymap.cpp:126	rebindable CTX_GLOBAL; preset examples: Ctrl+J	Object / Join Objects	tests/test_editor.cpp:1702	effective chord, focus and postcondition
-action:object.move_to_view	Move to View	src/editor/keymap.cpp:129	rebindable CTX_GLOBAL; preset examples: Ctrl+Alt+F	Object / Move to View	tests/test_editor.cpp:1702	effective chord, focus and postcondition
+action:mesh.bevel	Bevel	src/editor/keymap.cpp:184	rebindable CTX_EDIT; preset examples: Ctrl+B, Ctrl+Shift+C	Mesh / Bevel	tests/test_editor.cpp:88	effective chord, focus and postcondition
+action:mesh.bridge	Bridge	src/editor/keymap.cpp:185	rebindable CTX_EDIT; preset examples: Ctrl+Shift+B	Mesh / Bridge	tests/test_editor.cpp:1703	effective chord, focus and postcondition
+action:mesh.circularize	To Circle	src/editor/keymap.cpp:201	rebindable CTX_SCENE_EDIT; no literal binding found	Mesh / To Circle	tests/test_editor.cpp:1703	effective chord, focus and postcondition
+action:mesh.connect	Connect	src/editor/keymap.cpp:195	rebindable CTX_SCENE_EDIT; preset examples: Ctrl+Shift+E, J	Mesh / Connect	tests/test_editor.cpp:1703	effective chord, focus and postcondition
+action:mesh.curve_loops	Curve Edge Loops Between Selected	src/editor/keymap.cpp:203	rebindable CTX_SCENE_EDIT; no literal binding found	Mesh / Curve Edge Loops Between Selected	tests/test_editor.cpp:1703	effective chord, focus and postcondition
+action:mesh.dissolve	Dissolve	src/editor/keymap.cpp:188	rebindable CTX_EDIT; preset examples: Ctrl+X	Mesh / Dissolve	tests/test_editor.cpp:1703	effective chord, focus and postcondition
+action:mesh.duplicate	Duplicate Elements	src/editor/keymap.cpp:204	rebindable CTX_SCENE_EDIT; preset examples: Ctrl+D, Ctrl+V, Shift+D	Mesh / Duplicate Elements	tests/test_editor.cpp:1703	effective chord, focus and postcondition
+action:mesh.extrude	Extrude	src/editor/keymap.cpp:182	rebindable CTX_EDIT; preset examples: Ctrl+E, E, Shift+E	Mesh / Extrude	tests/test_editor.cpp:88	effective chord, focus and postcondition
+action:mesh.fill	Make Face	src/editor/keymap.cpp:191	rebindable CTX_EDIT; preset examples: Alt+F, F	Mesh / Make Face	tests/test_editor.cpp:1703	effective chord, focus and postcondition
+action:mesh.flatten_loops	Flatten	src/editor/keymap.cpp:202	rebindable CTX_SCENE_EDIT; no literal binding found	Mesh / Flatten	tests/test_editor.cpp:1703	effective chord, focus and postcondition
+action:mesh.inset	Inset	src/editor/keymap.cpp:183	rebindable CTX_EDIT; preset examples: Ctrl+I, F, I, Shift+I	Mesh / Inset	tests/test_editor.cpp:1703	effective chord, focus and postcondition
+action:mesh.knife	Knife / Line	src/editor/keymap.cpp:187	rebindable CTX_SCENE_EDIT; preset examples: Alt+C, Ctrl+Shift+X, K	Mesh / Knife / Line	tests/test_editor.cpp:1703	effective chord, focus and postcondition
+action:mesh.loop_cut	Loop Cut	src/editor/keymap.cpp:186	rebindable CTX_SCENE_EDIT; preset examples: Ctrl+R	Mesh / Loop Cut	tests/test_editor.cpp:1703	effective chord, focus and postcondition
+action:mesh.merge_center	Merge at Center	src/editor/keymap.cpp:192	rebindable CTX_SCENE_EDIT; preset examples: Alt+M, Ctrl+Alt+C, Ctrl+M, M	Mesh / Merge at Center	tests/test_editor.cpp:88	effective chord, focus and postcondition
+action:mesh.merge_distance	Merge by Distance	src/editor/keymap.cpp:194	rebindable CTX_SCENE_EDIT; preset examples: Alt+M	Mesh / Merge by Distance	tests/test_editor.cpp:1703	effective chord, focus and postcondition
+action:mesh.proportional	Proportional Editing	src/editor/keymap.cpp:205	rebindable CTX_SCENE_EDIT; preset examples: B, O	Mesh / Proportional Editing	tests/test_editor.cpp:88	effective chord, focus and postcondition
+action:mesh.push_pull	Push/Pull	src/editor/keymap.cpp:180	rebindable CTX_SCENE_EDIT; preset examples: P	Mesh / Push/Pull	tests/test_editor.cpp:88	effective chord, focus and postcondition
+action:mesh.push_through	Push Through	src/editor/keymap.cpp:181	rebindable CTX_SCENE_EDIT; preset examples: Alt+P	Mesh / Push Through	tests/test_editor.cpp:1703	effective chord, focus and postcondition
+action:mesh.recalc_normals	Recalculate Normals	src/editor/keymap.cpp:196	rebindable CTX_SCENE_EDIT; preset examples: Shift+N	Mesh / Recalculate Normals	tests/test_editor.cpp:1703	effective chord, focus and postcondition
+action:mesh.relax_loops	Relax Edge Loops	src/editor/keymap.cpp:199	rebindable CTX_SCENE_EDIT; no literal binding found	Mesh / Relax Edge Loops	tests/test_editor.cpp:1703	effective chord, focus and postcondition
+action:mesh.shrink_fatten	Shrink / Fatten	src/editor/keymap.cpp:197	rebindable CTX_SCENE_EDIT; preset examples: Alt+S	Mesh / Shrink / Fatten	tests/test_editor.cpp:1703	effective chord, focus and postcondition
+action:mesh.space_loops	Space Edge Loops Evenly	src/editor/keymap.cpp:200	rebindable CTX_SCENE_EDIT; no literal binding found	Mesh / Space Edge Loops Evenly	tests/test_editor.cpp:1703	effective chord, focus and postcondition
+action:mesh.to_sphere	To Sphere	src/editor/keymap.cpp:198	rebindable CTX_SCENE_EDIT; preset examples: Shift+Alt+S	Mesh / To Sphere	tests/test_editor.cpp:1703	effective chord, focus and postcondition
+action:mesh.triangulate	Triangulate	src/editor/keymap.cpp:189	rebindable CTX_EDIT; preset examples: Ctrl+T	Mesh / Triangulate	tests/test_editor.cpp:1703	effective chord, focus and postcondition
+action:mesh.tris_to_quads	Tris to Quads	src/editor/keymap.cpp:190	rebindable CTX_SCENE_EDIT; preset examples: Alt+J	Mesh / Tris to Quads	tests/test_editor.cpp:1703	effective chord, focus and postcondition
+action:mode.edge	Edge Select Mode	src/editor/keymap.cpp:177	rebindable CTX_SCENE_EDIT; preset examples: 2, F10	Modes / Edge Select Mode	tests/test_editor.cpp:1703	effective chord, focus and postcondition
+action:mode.edit_toggle	Edit Mode On / Off	src/editor/keymap.cpp:168	rebindable CTX_SCENE; preset examples: F8, Tab	Modes / Edit Mode On / Off	tests/test_editor.cpp:88	effective chord, focus and postcondition
+action:mode.face	Face Select Mode	src/editor/keymap.cpp:178	rebindable CTX_SCENE_EDIT; preset examples: 3, 4, F11	Modes / Face Select Mode	tests/test_editor.cpp:88	effective chord, focus and postcondition
+action:mode.paint_toggle	Paint Mode On / Off	src/editor/keymap.cpp:170	rebindable CTX_SCENE; preset examples: B	Modes / Paint Mode On / Off	tests/test_editor.cpp:7379	effective chord, focus and postcondition
+action:mode.sculpt_toggle	Sculpt Mode On / Off	src/editor/keymap.cpp:169	rebindable CTX_SCENE; no literal binding found	Modes / Sculpt Mode On / Off	tests/test_editor.cpp:7379	effective chord, focus and postcondition
+action:mode.vertex	Vertex Select Mode	src/editor/keymap.cpp:176	rebindable CTX_SCENE_EDIT; preset examples: 1, F9	Modes / Vertex Select Mode	tests/test_editor.cpp:88	effective chord, focus and postcondition
+action:object.create_empty	Create Empty	src/editor/keymap.cpp:127	rebindable CTX_GLOBAL; preset examples: Ctrl+Shift+N	Object / Create Empty	tests/test_editor.cpp:1703	effective chord, focus and postcondition
+action:object.create_empty_child	Create Empty Child	src/editor/keymap.cpp:128	rebindable CTX_GLOBAL; preset examples: Alt+Shift+N	Object / Create Empty Child	tests/test_editor.cpp:1703	effective chord, focus and postcondition
+action:object.drop_to_floor	Drop to Floor	src/editor/keymap.cpp:166	rebindable CTX_SCENE; preset examples: End	Object / Drop to Floor	tests/test_editor.cpp:596	effective chord, focus and postcondition
+action:object.join	Join Objects	src/editor/keymap.cpp:126	rebindable CTX_GLOBAL; preset examples: Ctrl+J	Object / Join Objects	tests/test_editor.cpp:1703	effective chord, focus and postcondition
+action:object.move_to_view	Move to View	src/editor/keymap.cpp:129	rebindable CTX_GLOBAL; preset examples: Ctrl+Alt+F	Object / Move to View	tests/test_editor.cpp:1703	effective chord, focus and postcondition
 action:play.pause	Pause	src/editor/keymap.cpp:132	rebindable CTX_GLOBAL; preset examples: Ctrl+Shift+P	Play / Pause	tests/test_blockout_leaf.cpp:986	effective chord, focus and postcondition
 action:play.step	Step	src/editor/keymap.cpp:133	rebindable CTX_GLOBAL; preset examples: Ctrl+Alt+P	Play / Step	tests/test_blockout_leaf.cpp:986	effective chord, focus and postcondition
-action:play.toggle	Play / Stop	src/editor/keymap.cpp:131	rebindable CTX_GLOBAL; preset examples: Alt+P, Ctrl+P	Play / Play / Stop	tests/test_editor.cpp:595	effective chord, focus and postcondition
-action:points.toggle_closed	Toggle Closed (Curve)	src/editor/keymap.cpp:193	rebindable CTX_SCENE; preset examples: Alt+C	Curve / Toggle Closed (Curve)	tests/test_editor.cpp:1702	effective chord, focus and postcondition
+action:play.toggle	Play / Stop	src/editor/keymap.cpp:131	rebindable CTX_GLOBAL; preset examples: Alt+P, Ctrl+P	Play / Play / Stop	tests/test_editor.cpp:596	effective chord, focus and postcondition
+action:points.toggle_closed	Toggle Closed (Curve)	src/editor/keymap.cpp:193	rebindable CTX_SCENE; preset examples: Alt+C	Curve / Toggle Closed (Curve)	tests/test_editor.cpp:1703	effective chord, focus and postcondition
 action:pose.align	Align to Transform Orientation	src/editor/keymap.cpp:146	rebindable CTX_SCENE; no literal binding found	Animation / Align to Transform Orientation	tests/test_animation.cpp:12117	effective chord, focus and postcondition
 action:pose.copy	Copy Pose	src/editor/keymap.cpp:143	rebindable CTX_SCENE; preset examples: Ctrl+C	Animation / Copy Pose	tests/test_animation.cpp:12088	effective chord, focus and postcondition
 action:pose.paste	Paste Pose	src/editor/keymap.cpp:144	rebindable CTX_SCENE; preset examples: Ctrl+V	Animation / Paste Pose	tests/test_animation.cpp:12088	effective chord, focus and postcondition
 action:pose.paste_flipped	Paste Pose Flipped	src/editor/keymap.cpp:145	rebindable CTX_SCENE; preset examples: Ctrl+Shift+V	Animation / Paste Pose Flipped	tests/test_animation.cpp:12088	effective chord, focus and postcondition
 action:pose.rotation_convert	Convert Rotation (Euler / Quaternion)	src/editor/keymap.cpp:142	rebindable CTX_SCENE; preset examples: Ctrl+R	Animation / Convert Rotation (Euler / Quaternion)	tests/test_animation.cpp:11937	effective chord, focus and postcondition
-action:render.animation	Render Animation	src/editor/keymap.cpp:247	rebindable CTX_GLOBAL; preset examples: Ctrl+F12	Render / Render Animation	tests/test_editor.cpp:1702	effective chord, focus and postcondition
-action:render.image	Render Image	src/editor/keymap.cpp:245	rebindable CTX_GLOBAL; preset examples: F12	Render / Render Image	tests/test_editor.cpp:1702	effective chord, focus and postcondition
-action:render.screenshot	Screenshot	src/editor/keymap.cpp:246	rebindable CTX_GLOBAL; preset examples: Shift+F12	Render / Screenshot	tests/test_editor.cpp:1702	effective chord, focus and postcondition
-action:select.invert	Invert Selection	src/editor/keymap.cpp:209	rebindable CTX_EDIT; preset examples: Ctrl+I, Ctrl+Shift+I	Select / Invert Selection	tests/test_editor.cpp:1702	effective chord, focus and postcondition
-action:select.less	Select Less	src/editor/keymap.cpp:211	rebindable CTX_EDIT; preset examples: Ctrl+-, Shift+,	Select / Select Less	tests/test_editor.cpp:1702	effective chord, focus and postcondition
-action:select.linked	Select Linked	src/editor/keymap.cpp:207	rebindable CTX_EDIT; preset examples: Ctrl+L	Select / Select Linked	tests/test_editor.cpp:1702	effective chord, focus and postcondition
-action:select.linked_pick	Select Linked under the Mouse	src/editor/keymap.cpp:208	rebindable CTX_SCENE_EDIT; preset examples: L	Select / Select Linked under the Mouse	tests/test_editor.cpp:1702	effective chord, focus and postcondition
-action:select.more	Select More	src/editor/keymap.cpp:210	rebindable CTX_EDIT; preset examples: Ctrl+=, Shift+.	Select / Select More	tests/test_editor.cpp:1702	effective chord, focus and postcondition
+action:render.animation	Render Animation	src/editor/keymap.cpp:247	rebindable CTX_GLOBAL; preset examples: Ctrl+F12	Render / Render Animation	tests/test_editor.cpp:1703	effective chord, focus and postcondition
+action:render.image	Render Image	src/editor/keymap.cpp:245	rebindable CTX_GLOBAL; preset examples: F12	Render / Render Image	tests/test_editor.cpp:1703	effective chord, focus and postcondition
+action:render.screenshot	Screenshot	src/editor/keymap.cpp:246	rebindable CTX_GLOBAL; preset examples: Shift+F12	Render / Screenshot	tests/test_editor.cpp:1703	effective chord, focus and postcondition
+action:select.invert	Invert Selection	src/editor/keymap.cpp:209	rebindable CTX_EDIT; preset examples: Ctrl+I, Ctrl+Shift+I	Select / Invert Selection	tests/test_editor.cpp:1703	effective chord, focus and postcondition
+action:select.less	Select Less	src/editor/keymap.cpp:211	rebindable CTX_EDIT; preset examples: Ctrl+-, Shift+,	Select / Select Less	tests/test_editor.cpp:1703	effective chord, focus and postcondition
+action:select.linked	Select Linked	src/editor/keymap.cpp:207	rebindable CTX_EDIT; preset examples: Ctrl+L	Select / Select Linked	tests/test_editor.cpp:1703	effective chord, focus and postcondition
+action:select.linked_pick	Select Linked under the Mouse	src/editor/keymap.cpp:208	rebindable CTX_SCENE_EDIT; preset examples: L	Select / Select Linked under the Mouse	tests/test_editor.cpp:1703	effective chord, focus and postcondition
+action:select.more	Select More	src/editor/keymap.cpp:210	rebindable CTX_EDIT; preset examples: Ctrl+=, Shift+.	Select / Select More	tests/test_editor.cpp:1703	effective chord, focus and postcondition
 action:seq.add_edit	Add Edit at the Playhead (the Sequencer)	src/editor/keymap.cpp:147	rebindable CTX_GLOBAL; preset examples: Alt+B	Sequencer / Add Edit at the Playhead (the Sequencer)	tests/test_assets.cpp:7865	effective chord, focus and postcondition
 action:seq.ripple	Ripple Delete (the Sequencer)	src/editor/keymap.cpp:148	rebindable CTX_GLOBAL; preset examples: Shift+Delete	Sequencer / Ripple Delete (the Sequencer)	tests/test_assets.cpp:7865	effective chord, focus and postcondition
-action:tool.move	Move Tool	src/editor/keymap.cpp:153	rebindable CTX_SCENE; preset examples: M, Shift+Space, V, W	Tools / Move Tool	tests/test_editor.cpp:87	effective chord, focus and postcondition
-action:tool.room	Draw Piece Tool On / Off (Blockout)	src/editor/keymap.cpp:171	rebindable CTX_SCENE; preset examples: Shift+R	Tools / Draw Piece Tool On / Off (Blockout)	tests/test_blockout.cpp:6060	effective chord, focus and postcondition
-action:tool.rotate	Rotate Tool	src/editor/keymap.cpp:154	rebindable CTX_SCENE; preset examples: E, Q	Tools / Rotate Tool	tests/test_editor.cpp:1702	effective chord, focus and postcondition
-action:tool.scale	Scale Tool	src/editor/keymap.cpp:155	rebindable CTX_SCENE; preset examples: R, S, T	Tools / Scale Tool	tests/test_editor.cpp:87	effective chord, focus and postcondition
-action:tool.transform	Transform Tool	src/editor/keymap.cpp:156	rebindable CTX_SCENE; preset examples: Y	Tools / Transform Tool	tests/test_editor.cpp:1702	effective chord, focus and postcondition
-action:tool.view	View Tool (pan)	src/editor/keymap.cpp:152	rebindable CTX_SCENE; preset examples: H, Q, Space	Tools / View Tool (pan)	tests/test_editor.cpp:1702	effective chord, focus and postcondition
-action:transform.grab	Grab (move with the mouse)	src/editor/keymap.cpp:157	rebindable CTX_SCENE; preset examples: G	Tools / Grab (move with the mouse)	tests/test_editor.cpp:87	effective chord, focus and postcondition
-action:transform.rotate	Rotate with the mouse	src/editor/keymap.cpp:158	rebindable CTX_SCENE; preset examples: R	Tools / Rotate with the mouse	tests/test_editor.cpp:87	effective chord, focus and postcondition
-action:transform.scale	Scale with the mouse	src/editor/keymap.cpp:159	rebindable CTX_SCENE; preset examples: S	Tools / Scale with the mouse	tests/test_editor.cpp:87	effective chord, focus and postcondition
+action:tool.move	Move Tool	src/editor/keymap.cpp:153	rebindable CTX_SCENE; preset examples: M, Shift+Space, V, W	Tools / Move Tool	tests/test_editor.cpp:88	effective chord, focus and postcondition
+action:tool.room	Draw Piece Tool On / Off (Blockout)	src/editor/keymap.cpp:171	rebindable CTX_SCENE; preset examples: Shift+R	Tools / Draw Piece Tool On / Off (Blockout)	tests/test_blockout.cpp:6091	effective chord, focus and postcondition
+action:tool.rotate	Rotate Tool	src/editor/keymap.cpp:154	rebindable CTX_SCENE; preset examples: E, Q	Tools / Rotate Tool	tests/test_editor.cpp:1703	effective chord, focus and postcondition
+action:tool.scale	Scale Tool	src/editor/keymap.cpp:155	rebindable CTX_SCENE; preset examples: R, S, T	Tools / Scale Tool	tests/test_editor.cpp:88	effective chord, focus and postcondition
+action:tool.transform	Transform Tool	src/editor/keymap.cpp:156	rebindable CTX_SCENE; preset examples: Y	Tools / Transform Tool	tests/test_editor.cpp:1703	effective chord, focus and postcondition
+action:tool.view	View Tool (pan)	src/editor/keymap.cpp:152	rebindable CTX_SCENE; preset examples: H, Q, Space	Tools / View Tool (pan)	tests/test_editor.cpp:1703	effective chord, focus and postcondition
+action:transform.grab	Grab (move with the mouse)	src/editor/keymap.cpp:157	rebindable CTX_SCENE; preset examples: G	Tools / Grab (move with the mouse)	tests/test_editor.cpp:88	effective chord, focus and postcondition
+action:transform.rotate	Rotate with the mouse	src/editor/keymap.cpp:158	rebindable CTX_SCENE; preset examples: R	Tools / Rotate with the mouse	tests/test_editor.cpp:88	effective chord, focus and postcondition
+action:transform.scale	Scale with the mouse	src/editor/keymap.cpp:159	rebindable CTX_SCENE; preset examples: S	Tools / Scale with the mouse	tests/test_editor.cpp:88	effective chord, focus and postcondition
 action:ui.focus_window	Focus Next Window's Controls	src/editor/keymap.cpp:260	rebindable CTX_GLOBAL; preset examples: F6, Shift+F6	Windows / Focus Next Window's Controls	tests/test_hci.cpp:1884	effective chord, focus and postcondition
 action:ui.menu_bar	Focus the Menu Bar	src/editor/keymap.cpp:261	rebindable CTX_GLOBAL; preset examples: F10	Windows / Focus the Menu Bar	tests/test_hci.cpp:1884	effective chord, focus and postcondition
-action:view.active_camera	Set Active Camera (the selected one)	src/editor/keymap.cpp:161	rebindable CTX_SCENE; preset examples: Ctrl+0	View / Set Active Camera (the selected one)	tests/test_editor.cpp:1702	effective chord, focus and postcondition
-action:view.frame	Frame Selected	src/editor/keymap.cpp:160	rebindable CTX_SCENE; preset examples: ., F, Shift+Z, Z	View / Frame Selected	tests/test_editor.cpp:87	effective chord, focus and postcondition
-action:view.front	Front View	src/editor/keymap.cpp:163	rebindable CTX_SCENE; preset examples: Alt+H	View / Front View	tests/test_editor.cpp:1702	effective chord, focus and postcondition
-action:view.perspective	Perspective View	src/editor/keymap.cpp:162	rebindable CTX_SCENE; preset examples: Alt+G	View / Perspective View	tests/test_editor.cpp:1702	effective chord, focus and postcondition
-action:view.side	Side View	src/editor/keymap.cpp:165	rebindable CTX_SCENE; preset examples: Alt+K	View / Side View	tests/test_editor.cpp:1702	effective chord, focus and postcondition
-action:view.top	Top View	src/editor/keymap.cpp:164	rebindable CTX_SCENE; preset examples: Alt+J	View / Top View	tests/test_editor.cpp:595	effective chord, focus and postcondition
-action:window.console	Console	src/editor/keymap.cpp:255	rebindable CTX_GLOBAL; preset examples: Ctrl+6	Windows / Console	tests/test_editor.cpp:2737 (shared)	effective chord, focus and postcondition
-action:window.game	Game Window	src/editor/keymap.cpp:251	rebindable CTX_GLOBAL; preset examples: Ctrl+2	Windows / Game Window	tests/test_editor.cpp:2737 (shared)	effective chord, focus and postcondition
-action:window.hierarchy	Hierarchy	src/editor/keymap.cpp:253	rebindable CTX_GLOBAL; preset examples: Ctrl+4	Windows / Hierarchy	tests/test_editor.cpp:5253	effective chord, focus and postcondition
-action:window.history	History	src/editor/keymap.cpp:259	rebindable CTX_GLOBAL; no literal binding found	Windows / History	tests/test_editor.cpp:2737 (shared)	effective chord, focus and postcondition
-action:window.inspector	Inspector	src/editor/keymap.cpp:252	rebindable CTX_GLOBAL; preset examples: Ctrl+3	Windows / Inspector	tests/test_editor.cpp:2737 (shared)	effective chord, focus and postcondition
-action:window.learn	Learn Window	src/editor/keymap.cpp:249	rebindable CTX_GLOBAL; preset examples: F1	Windows / Learn Window	tests/test_editor.cpp:1702	effective chord, focus and postcondition
-action:window.profiler	Profiler	src/editor/keymap.cpp:256	rebindable CTX_GLOBAL; preset examples: Ctrl+7	Windows / Profiler	tests/test_editor.cpp:2737 (shared)	effective chord, focus and postcondition
-action:window.project	Project	src/editor/keymap.cpp:254	rebindable CTX_GLOBAL; preset examples: Ctrl+5	Windows / Project	tests/test_editor.cpp:2737 (shared)	effective chord, focus and postcondition
-action:window.render	Render Window	src/editor/keymap.cpp:248	rebindable CTX_GLOBAL; preset examples: F11	Windows / Render Window	tests/test_editor.cpp:1702	effective chord, focus and postcondition
-action:window.research	References (Learn)	src/editor/keymap.cpp:257	rebindable CTX_GLOBAL; preset examples: Ctrl+8	Windows / References (Learn)	tests/test_editor.cpp:2737 (shared)	effective chord, focus and postcondition
-action:window.scene	Scene Window	src/editor/keymap.cpp:250	rebindable CTX_GLOBAL; preset examples: Ctrl+1	Windows / Scene Window	tests/test_editor.cpp:2737 (shared)	effective chord, focus and postcondition
-action:window.uv	UV Editor	src/editor/keymap.cpp:258	rebindable CTX_GLOBAL; preset examples: Ctrl+9	Windows / UV Editor	tests/test_editor.cpp:2737 (shared)	effective chord, focus and postcondition
+action:view.active_camera	Set Active Camera (the selected one)	src/editor/keymap.cpp:161	rebindable CTX_SCENE; preset examples: Ctrl+0	View / Set Active Camera (the selected one)	tests/test_editor.cpp:1703	effective chord, focus and postcondition
+action:view.frame	Frame Selected	src/editor/keymap.cpp:160	rebindable CTX_SCENE; preset examples: ., F, Shift+Z, Z	View / Frame Selected	tests/test_editor.cpp:88	effective chord, focus and postcondition
+action:view.front	Front View	src/editor/keymap.cpp:163	rebindable CTX_SCENE; preset examples: Alt+H	View / Front View	tests/test_editor.cpp:1703	effective chord, focus and postcondition
+action:view.perspective	Perspective View	src/editor/keymap.cpp:162	rebindable CTX_SCENE; preset examples: Alt+G	View / Perspective View	tests/test_editor.cpp:1703	effective chord, focus and postcondition
+action:view.side	Side View	src/editor/keymap.cpp:165	rebindable CTX_SCENE; preset examples: Alt+K	View / Side View	tests/test_editor.cpp:1703	effective chord, focus and postcondition
+action:view.top	Top View	src/editor/keymap.cpp:164	rebindable CTX_SCENE; preset examples: Alt+J	View / Top View	tests/test_editor.cpp:596	effective chord, focus and postcondition
+action:window.console	Console	src/editor/keymap.cpp:255	rebindable CTX_GLOBAL; preset examples: Ctrl+6	Windows / Console	tests/test_editor.cpp:2738 (shared)	effective chord, focus and postcondition
+action:window.game	Game Window	src/editor/keymap.cpp:251	rebindable CTX_GLOBAL; preset examples: Ctrl+2	Windows / Game Window	tests/test_editor.cpp:2738 (shared)	effective chord, focus and postcondition
+action:window.hierarchy	Hierarchy	src/editor/keymap.cpp:253	rebindable CTX_GLOBAL; preset examples: Ctrl+4	Windows / Hierarchy	tests/test_editor.cpp:5254	effective chord, focus and postcondition
+action:window.history	History	src/editor/keymap.cpp:259	rebindable CTX_GLOBAL; no literal binding found	Windows / History	tests/test_editor.cpp:2738 (shared)	effective chord, focus and postcondition
+action:window.inspector	Inspector	src/editor/keymap.cpp:252	rebindable CTX_GLOBAL; preset examples: Ctrl+3	Windows / Inspector	tests/test_editor.cpp:2738 (shared)	effective chord, focus and postcondition
+action:window.learn	Learn Window	src/editor/keymap.cpp:249	rebindable CTX_GLOBAL; preset examples: F1	Windows / Learn Window	tests/test_blockout.cpp:5763	effective chord, focus and postcondition
+action:window.profiler	Profiler	src/editor/keymap.cpp:256	rebindable CTX_GLOBAL; preset examples: Ctrl+7	Windows / Profiler	tests/test_editor.cpp:2738 (shared)	effective chord, focus and postcondition
+action:window.project	Project	src/editor/keymap.cpp:254	rebindable CTX_GLOBAL; preset examples: Ctrl+5	Windows / Project	tests/test_editor.cpp:2738 (shared)	effective chord, focus and postcondition
+action:window.render	Render Window	src/editor/keymap.cpp:248	rebindable CTX_GLOBAL; preset examples: F11	Windows / Render Window	tests/test_editor.cpp:1703	effective chord, focus and postcondition
+action:window.research	References (Learn)	src/editor/keymap.cpp:257	rebindable CTX_GLOBAL; preset examples: Ctrl+8	Windows / References (Learn)	tests/test_editor.cpp:2738 (shared)	effective chord, focus and postcondition
+action:window.scene	Scene Window	src/editor/keymap.cpp:250	rebindable CTX_GLOBAL; preset examples: Ctrl+1	Windows / Scene Window	tests/test_editor.cpp:2738 (shared)	effective chord, focus and postcondition
+action:window.uv	UV Editor	src/editor/keymap.cpp:258	rebindable CTX_GLOBAL; preset examples: Ctrl+9	Windows / UV Editor	tests/test_editor.cpp:2738 (shared)	effective chord, focus and postcondition
 command:activecamera	activecamera	src/editor/editor_commands.cpp:2483	Console; help catalogue	scene objects and components	tests/test_render.cpp:5535	arguments, refusal and state change
 command:ai	ai	src/editor/editor_commands.cpp:1320	Console; help catalogue	editor preferences, tools and docks	tests/test_animation.cpp:4935	arguments, refusal and state change
 command:aimlight	aimlight	src/editor/editor_commands.cpp:1691	Console; help catalogue	scene objects and components	tests/test_modeling.cpp:1901	arguments, refusal and state change
-command:alignview	alignview	src/editor/editor_commands.cpp:1685	Console; help catalogue	viewport and camera controls	tests/test_editor.cpp:1786	arguments, refusal and state change
+command:alignview	alignview	src/editor/editor_commands.cpp:1685	Console; help catalogue	viewport and camera controls	tests/test_editor.cpp:1787	arguments, refusal and state change
 command:alltools	alltools	src/editor/editor_commands.cpp:1257	Console; help catalogue	editor preferences, tools and docks	tests/test_animation.cpp:1817	arguments, refusal and state change
 command:anim	anim	src/editor/editor_commands.cpp:1351	Console; help catalogue	rig, skin and animation	tests/test_animation.cpp:3008	arguments, refusal and state change
 command:animemat	animemat	src/editor/editor_commands.cpp:1398	Console; help catalogue	materials, textures and paint	tests/test_assets.cpp:4017	arguments, refusal and state change
@@ -155,9 +155,9 @@ command:autorig	autorig	src/editor/editor_commands.cpp:1373	Console; help catalo
 command:autosmooth	autosmooth	src/editor/editor_commands.cpp:1945	Console; help catalogue	mesh topology, selection or attributes	tests/test_modeling.cpp:3758	arguments, refusal and state change
 command:avatar	avatar	src/editor/editor_commands.cpp:1338	Console; help catalogue	rig, skin and animation	tests/test_assets.cpp:6193	arguments, refusal and state change
 command:bake	bake	src/editor/editor_commands.cpp:2220	Console; help catalogue	render, light and output jobs	tests/test_assets.cpp:7614	arguments, refusal and state change
-command:bakedialog	bakedialog	src/editor/editor_commands.cpp:1278	Console; help catalogue	render, light and output jobs	tests/test_editor.cpp:6467	arguments, refusal and state change
-command:baketex	baketex	src/editor/editor_commands.cpp:1674	Console; help catalogue	render, light and output jobs	tests/test_editor.cpp:8015	arguments, refusal and state change
-command:bench	bench	src/editor/editor_commands.cpp:2506	Console; help catalogue	diagnostics and console	tests/test_editor.cpp:1786	arguments, refusal and state change
+command:bakedialog	bakedialog	src/editor/editor_commands.cpp:1278	Console; help catalogue	render, light and output jobs	tests/test_editor.cpp:6468	arguments, refusal and state change
+command:baketex	baketex	src/editor/editor_commands.cpp:1674	Console; help catalogue	render, light and output jobs	tests/test_editor.cpp:8016	arguments, refusal and state change
+command:bench	bench	src/editor/editor_commands.cpp:2506	Console; help catalogue	diagnostics and console	tests/test_editor.cpp:1787	arguments, refusal and state change
 command:benchscene	benchscene	src/editor/editor_commands.cpp:1359	Console; help catalogue	project and scene files	tests/test_animation.cpp:5411	arguments, refusal and state change
 command:bevelprofile	bevelprofile	src/editor/editor_commands.cpp:1707	Console; help catalogue	mesh topology, selection or attributes	tests/test_modeling.cpp:5100	arguments, refusal and state change
 command:blender	blender	src/editor/editor_commands.cpp:1146	Console; absent from help catalogue	external connections and devices	tests/test_assets.cpp:12417	arguments, refusal and state change
@@ -165,12 +165,12 @@ command:blockout	blockout	src/editor/editor_commands.cpp:1433	Console; help cata
 command:board	board	src/editor/editor_commands.cpp:1121	Console; help catalogue	drawing, paper and reference board	tests/test_board.cpp:117	arguments, refusal and state change
 command:body	body	src/editor/editor_commands.cpp:1298	Console; help catalogue	rig, skin and animation	tests/test_animation.cpp:6430	arguments, refusal and state change
 command:bone	bone	src/editor/editor_commands.cpp:1378	Console; help catalogue	rig, skin and animation	tests/test_animation.cpp:470	arguments, refusal and state change
-command:boolean	boolean	src/editor/editor_commands.cpp:1883	Console; help catalogue	mesh topology, selection or attributes	tests/test_editor.cpp:5391	arguments, refusal and state change
+command:boolean	boolean	src/editor/editor_commands.cpp:1883	Console; help catalogue	mesh topology, selection or attributes	tests/test_editor.cpp:5392	arguments, refusal and state change
 command:brush	brush	src/editor/editor_commands.cpp:1488	Console; help catalogue	materials, textures and paint	tests/test_sculpt.cpp:2774	arguments, refusal and state change
 command:budget	budget	src/editor/editor_commands.cpp:1336	Console; help catalogue	diagnostics and console	tests/test_assets.cpp:6031	arguments, refusal and state change
 command:camera	camera	src/editor/editor_commands.cpp:156	Console; help catalogue	scene objects and components	tests/test_animation.cpp:741	arguments, refusal and state change
 command:camerapreview	camerapreview	src/editor/editor_commands.cpp:2051	Console; help catalogue	viewport and camera controls	tests/test_gpu.cpp:73	arguments, refusal and state change
-command:clear	clear	src/editor/editor_commands.cpp:1572	Console; help catalogue	diagnostics and console	tests/test_editor.cpp:1786	arguments, refusal and state change
+command:clear	clear	src/editor/editor_commands.cpp:1572	Console; help catalogue	diagnostics and console	tests/test_editor.cpp:1787	arguments, refusal and state change
 command:clearguides	clearguides	src/editor/editor_commands.cpp:1833	Console; help catalogue	viewport and camera controls	tests/test_modeling.cpp:2901	arguments, refusal and state change
 command:collaboration	collaboration	src/editor/editor_commands.cpp:1014	Console; absent from help catalogue	external connections and devices	tests/test_collab_host_menu.cpp:141	arguments, refusal and state change
 command:colorattr	colorattr	src/editor/editor_commands.cpp:1500	Console; help catalogue	mesh topology, selection or attributes	tests/test_vertex_paint.cpp:776	arguments, refusal and state change
@@ -181,61 +181,61 @@ command:customnormals	customnormals	src/editor/editor_commands.cpp:1404	Console;
 command:delete	delete	src/editor/editor_commands.cpp:1588	Console; help catalogue	scene objects and components	tests/test_animation.cpp:123	arguments, refusal and state change
 command:deleteasset	deleteasset	src/editor/editor_commands.cpp:1844	Console; help catalogue	asset and material files	tests/test_assets.cpp:14728	arguments, refusal and state change
 command:deletemat	deletemat	src/editor/editor_commands.cpp:1735	Console; help catalogue	asset and material files	tests/test_assets.cpp:16932	arguments, refusal and state change
-command:develop	develop	src/editor/editor_commands.cpp:1213	Console; help catalogue	materials, textures and paint	tests/test_editor.cpp:2199	arguments, refusal and state change
+command:develop	develop	src/editor/editor_commands.cpp:1213	Console; help catalogue	materials, textures and paint	tests/test_editor.cpp:2200	arguments, refusal and state change
 command:device	device	src/editor/editor_commands.cpp:2035	Console; help catalogue	render, light and output jobs	tests/test_animation.cpp:1275	arguments, refusal and state change
-command:dock	dock	src/editor/editor_commands.cpp:1201	Console; help catalogue	editor preferences, tools and docks	tests/test_blockout.cpp:7189	arguments, refusal and state change
+command:dock	dock	src/editor/editor_commands.cpp:1201	Console; help catalogue	editor preferences, tools and docks	tests/test_blockout.cpp:7220	arguments, refusal and state change
 command:draw	draw	src/editor/editor_commands.cpp:1123	Console; help catalogue	viewport and camera controls	tests/test_board.cpp:502	arguments, refusal and state change
 command:drawfillet	drawfillet	src/editor/editor_commands.cpp:1676	Console; help catalogue	mesh topology, selection or attributes	tests/test_modeling.cpp:2342	arguments, refusal and state change
 command:drawmode	drawmode	src/editor/editor_commands.cpp:1768	Console; help catalogue	viewport and camera controls	tests/test_modeling.cpp:2831	arguments, refusal and state change
-command:drawpoint	drawpoint	src/editor/editor_commands.cpp:1864	Console; help catalogue	mesh topology, selection or attributes	tests/test_editor.cpp:169	arguments, refusal and state change
-command:drawproject	drawproject	src/editor/editor_commands.cpp:1677	Console; help catalogue	mesh topology, selection or attributes	tests/test_editor.cpp:9872	arguments, refusal and state change
-command:droponsurface	droponsurface	src/editor/editor_commands.cpp:1686	Console; help catalogue	scene objects and components	tests/test_editor.cpp:1786	arguments, refusal and state change
+command:drawpoint	drawpoint	src/editor/editor_commands.cpp:1864	Console; help catalogue	mesh topology, selection or attributes	tests/test_editor.cpp:170	arguments, refusal and state change
+command:drawproject	drawproject	src/editor/editor_commands.cpp:1677	Console; help catalogue	mesh topology, selection or attributes	tests/test_editor.cpp:9873	arguments, refusal and state change
+command:droponsurface	droponsurface	src/editor/editor_commands.cpp:1686	Console; help catalogue	scene objects and components	tests/test_editor.cpp:1787	arguments, refusal and state change
 command:duplicate	duplicate	src/editor/editor_commands.cpp:1951	Console; help catalogue	scene objects and components	tests/test_assets.cpp:11919	arguments, refusal and state change
 command:edit	edit	src/editor/editor_commands.cpp:1628	Console; help catalogue	mesh topology, selection or attributes	tests/test_animation.cpp:14324	arguments, refusal and state change
-command:editop	editop	src/editor/editor_commands.cpp:2014	Console; help catalogue	mesh topology, selection or attributes	tests/test_editor.cpp:313	arguments, refusal and state change
-command:edittool	edittool	src/editor/editor_commands.cpp:2013	Console; help catalogue	mesh topology, selection or attributes	tests/test_editor.cpp:1953	arguments, refusal and state change
+command:editop	editop	src/editor/editor_commands.cpp:2014	Console; help catalogue	mesh topology, selection or attributes	tests/test_editor.cpp:314	arguments, refusal and state change
+command:edittool	edittool	src/editor/editor_commands.cpp:2013	Console; help catalogue	mesh topology, selection or attributes	tests/test_editor.cpp:1954	arguments, refusal and state change
 command:engine	engine	src/editor/editor_commands.cpp:2173	Console; help catalogue	render, light and output jobs	tests/test_animation.cpp:4057	arguments, refusal and state change
-command:esel	esel	src/editor/editor_commands.cpp:1902	Console; help catalogue	mesh topology, selection or attributes	tests/test_editor.cpp:15192	arguments, refusal and state change
+command:esel	esel	src/editor/editor_commands.cpp:1902	Console; help catalogue	mesh topology, selection or attributes	tests/test_editor.cpp:15193	arguments, refusal and state change
 command:export	export	src/editor/editor_commands.cpp:1141	Console; help catalogue	project and scene files	tests/test_assets.cpp:5217	arguments, refusal and state change
-command:exportoptions	exportoptions	src/editor/editor_commands.cpp:1871	Console; help catalogue	project and scene files	tests/test_editor.cpp:1786	arguments, refusal and state change
+command:exportoptions	exportoptions	src/editor/editor_commands.cpp:1871	Console; help catalogue	project and scene files	tests/test_editor.cpp:1787	arguments, refusal and state change
 command:facemat	facemat	src/editor/editor_commands.cpp:1855	Console; help catalogue	materials, textures and paint	tests/test_modeling.cpp:2797	arguments, refusal and state change
 command:facenormals	facenormals	src/editor/editor_commands.cpp:1415	Console; help catalogue	materials, textures and paint	tests/test_render.cpp:9763	arguments, refusal and state change
-command:favorite	favorite	src/editor/editor_commands.cpp:1196	Console; help catalogue	editor preferences, tools and docks	tests/test_editor.cpp:2836	arguments, refusal and state change
-command:feel	feel	src/editor/editor_commands.cpp:1342	Console; help catalogue	editor preferences, tools and docks	tests/test_editor.cpp:595	arguments, refusal and state change
+command:favorite	favorite	src/editor/editor_commands.cpp:1196	Console; help catalogue	editor preferences, tools and docks	tests/test_editor.cpp:2837	arguments, refusal and state change
+command:feel	feel	src/editor/editor_commands.cpp:1342	Console; help catalogue	editor preferences, tools and docks	tests/test_editor.cpp:596	arguments, refusal and state change
 command:filter	filter	src/editor/editor_commands.cpp:2315	Console; help catalogue	materials, textures and paint	tests/test_animation.cpp:3906	arguments, refusal and state change
 command:filters	filters	src/editor/editor_commands.cpp:2500	Console; help catalogue	materials, textures and paint	tests/test_render.cpp:2064	arguments, refusal and state change
 command:fk	fk	src/editor/editor_commands.cpp:1377	Console; help catalogue	rig, skin and animation	tests/test_animation.cpp:4403	arguments, refusal and state change
 command:flatten	flatten	src/editor/editor_commands.cpp:1390	Console; help catalogue	mesh topology, selection or attributes	tests/test_render.cpp:11685	arguments, refusal and state change
 command:focus	focus	src/editor/editor_commands.cpp:1931	Console; help catalogue	editor preferences, tools and docks	tests/test_animation.cpp:5701	arguments, refusal and state change
 command:fps	fps	src/editor/editor_commands.cpp:1803	Console; help catalogue	editor preferences, tools and docks	tests/test_modeling.cpp:2961	arguments, refusal and state change
-command:fsel	fsel	src/editor/editor_commands.cpp:2088	Console; help catalogue	mesh topology, selection or attributes	tests/test_editor.cpp:313	arguments, refusal and state change
+command:fsel	fsel	src/editor/editor_commands.cpp:2088	Console; help catalogue	mesh topology, selection or attributes	tests/test_editor.cpp:314	arguments, refusal and state change
 command:gpu	gpu	src/editor/editor_commands.cpp:1018	Console; help catalogue	render, light and output jobs	tests/test_gpu.cpp:2112	arguments, refusal and state change
 command:guide	guide	src/editor/editor_commands.cpp:1827	Console; help catalogue	viewport and camera controls	tests/test_modeling.cpp:2901	arguments, refusal and state change
-command:guides	guides	src/editor/editor_commands.cpp:2428	Console; help catalogue	viewport and camera controls	tests/test_editor.cpp:1483	arguments, refusal and state change
-command:guidesfromedges	guidesfromedges	src/editor/editor_commands.cpp:1837	Console; help catalogue	viewport and camera controls	tests/test_editor.cpp:1786	arguments, refusal and state change
-command:hair	hair	src/editor/editor_commands.cpp:1408	Console; help catalogue	rig, skin and animation	tests/test_editor.cpp:6060	arguments, refusal and state change
+command:guides	guides	src/editor/editor_commands.cpp:2428	Console; help catalogue	viewport and camera controls	tests/test_editor.cpp:1484	arguments, refusal and state change
+command:guidesfromedges	guidesfromedges	src/editor/editor_commands.cpp:1837	Console; help catalogue	viewport and camera controls	tests/test_editor.cpp:1787	arguments, refusal and state change
+command:hair	hair	src/editor/editor_commands.cpp:1408	Console; help catalogue	rig, skin and animation	tests/test_editor.cpp:6061	arguments, refusal and state change
 command:help	help	src/editor/editor_commands.cpp:1527	Console; help catalogue	diagnostics and console	tests/test_assets.cpp:8520	arguments, refusal and state change
 command:hs	hs	src/editor/editor_commands.cpp:1712	Console; help catalogue	mesh topology, selection or attributes	tests/test_modeling.cpp:5007	arguments, refusal and state change
 command:ik	ik	src/editor/editor_commands.cpp:1377	Console; help catalogue	rig, skin and animation	tests/test_animation.cpp:741	arguments, refusal and state change
 command:import	import	src/editor/editor_commands.cpp:1142	Console; help catalogue	project and scene files	tests/test_assets.cpp:2388	arguments, refusal and state change
 command:insetmode	insetmode	src/editor/editor_commands.cpp:2008	Console; help catalogue	mesh topology, selection or attributes	tests/test_modeling.cpp:3160	arguments, refusal and state change
-command:inspector	inspector	src/editor/editor_commands.cpp:1161	Console; help catalogue	editor preferences, tools and docks	tests/test_editor.cpp:2926	arguments, refusal and state change
+command:inspector	inspector	src/editor/editor_commands.cpp:1161	Console; help catalogue	editor preferences, tools and docks	tests/test_editor.cpp:2927	arguments, refusal and state change
 command:jobs	jobs	src/editor/editor_commands.cpp:1454	Console; help catalogue	render, light and output jobs	tests/test_blockout.cpp:3665	arguments, refusal and state change
 command:join	join	src/editor/editor_commands.cpp:1673	Console; help catalogue	mesh topology, selection or attributes	tests/test_assets.cpp:8486	arguments, refusal and state change
 command:keymap	keymap	src/editor/editor_commands.cpp:1974	Console; help catalogue	editor preferences, tools and docks	tests/test_animation.cpp:1705	arguments, refusal and state change
 command:layout	layout	src/editor/editor_commands.cpp:1226	Console; help catalogue	editor preferences, tools and docks	tests/test_animation.cpp:1382	arguments, refusal and state change
-command:layoutguide	layoutguide	src/editor/editor_commands.cpp:1108	Console; help catalogue	editor preferences, tools and docks	tests/test_editor.cpp:3487	arguments, refusal and state change
+command:layoutguide	layoutguide	src/editor/editor_commands.cpp:1108	Console; help catalogue	editor preferences, tools and docks	tests/test_editor.cpp:3488	arguments, refusal and state change
 command:lesson	lesson	src/editor/editor_commands.cpp:1614	Console; help catalogue	editor preferences, tools and docks	tests/test_animation.cpp:1905	arguments, refusal and state change
 command:libs	libs	src/editor/editor_commands.cpp:2152	Console; help catalogue	editor preferences, tools and docks	tests/test_assets.cpp:8437	arguments, refusal and state change
 command:lighting	lighting	src/editor/editor_commands.cpp:2228	Console; help catalogue	render, light and output jobs	tests/test_assets.cpp:7614	arguments, refusal and state change
 command:livelink	livelink	src/editor/editor_commands.cpp:1147	Console; help catalogue	external connections and devices	tests/test_assets.cpp:12269	arguments, refusal and state change
-command:loopcuts	loopcuts	src/editor/editor_commands.cpp:2137	Console; help catalogue	mesh topology, selection or attributes	tests/test_editor.cpp:1786	arguments, refusal and state change
+command:loopcuts	loopcuts	src/editor/editor_commands.cpp:2137	Console; help catalogue	mesh topology, selection or attributes	tests/test_editor.cpp:1787	arguments, refusal and state change
 command:manual	manual	src/editor/editor_commands.cpp:1369	Console; help catalogue	external manual in browser	external browser (not driven)	arguments, refusal and state change
 command:matdelete	matdelete	src/editor/editor_commands.cpp:1274	Console; help catalogue	asset and material files	tests/test_animation.cpp:2176	arguments, refusal and state change
 command:material	material	src/editor/editor_commands.cpp:2021	Console; help catalogue	materials, textures and paint	tests/test_assets.cpp:3702	arguments, refusal and state change
 command:matset	matset	src/editor/editor_commands.cpp:1386	Console; help catalogue	materials, textures and paint	tests/test_assets.cpp:3627	arguments, refusal and state change
 command:meshdeform	meshdeform	src/editor/editor_commands.cpp:1514	Console; help catalogue	mesh topology, selection or attributes	tests/test_modeling.cpp:6449	arguments, refusal and state change
-command:meshmaps	meshmaps	src/editor/editor_commands.cpp:1484	Console; help catalogue	materials, textures and paint	tests/test_editor.cpp:3534	arguments, refusal and state change
+command:meshmaps	meshmaps	src/editor/editor_commands.cpp:1484	Console; help catalogue	materials, textures and paint	tests/test_editor.cpp:3535	arguments, refusal and state change
 command:meshop	meshop	src/editor/editor_commands.cpp:1675	Console; help catalogue	mesh topology, selection or attributes	tests/test_assets.cpp:2163	arguments, refusal and state change
 command:mkfolder	mkfolder	src/editor/editor_commands.cpp:1838	Console; help catalogue	asset and material files	tests/test_modeling.cpp:2711	arguments, refusal and state change
 command:moonray	moonray	src/editor/editor_commands.cpp:1297	Console; help catalogue	render, light and output jobs	tests/test_render.cpp:8810	arguments, refusal and state change
@@ -245,7 +245,7 @@ command:navbuttons	navbuttons	src/editor/editor_commands.cpp:1181	Console; help 
 command:new	new	src/editor/editor_commands.cpp:152	Console; help catalogue	project and scene files	tests/test_assets.cpp:8520	arguments, refusal and state change
 command:newmat	newmat	src/editor/editor_commands.cpp:1698	Console; help catalogue	asset and material files	tests/test_animation.cpp:1487	arguments, refusal and state change
 command:newscene	newscene	src/editor/editor_commands.cpp:1826	Console; help catalogue	project and scene files	tests/test_animation.cpp:2927	arguments, refusal and state change
-command:newslotmat	newslotmat	src/editor/editor_commands.cpp:1845	Console; help catalogue	materials, textures and paint	tests/test_editor.cpp:5851	arguments, refusal and state change
+command:newslotmat	newslotmat	src/editor/editor_commands.cpp:1845	Console; help catalogue	materials, textures and paint	tests/test_editor.cpp:5852	arguments, refusal and state change
 command:newtex	newtex	src/editor/editor_commands.cpp:2342	Console; help catalogue	asset and material files	tests/test_assets.cpp:292	arguments, refusal and state change
 command:ngon	ngon	src/editor/editor_commands.cpp:2020	Console; help catalogue	mesh topology, selection or attributes	tests/test_gpu.cpp:616	arguments, refusal and state change
 command:open	open	src/editor/editor_commands.cpp:154	Console; help catalogue	project and scene files	tests/test_assets.cpp:8520	arguments, refusal and state change
@@ -253,8 +253,8 @@ command:origin	origin	src/editor/editor_commands.cpp:2069	Console; help catalogu
 command:overlaps	overlaps	src/editor/editor_commands.cpp:1724	Console; help catalogue	mesh topology, selection or attributes	tests/test_modeling.cpp:4841	arguments, refusal and state change
 command:overlay	overlay	src/editor/editor_commands.cpp:1382	Console; help catalogue	viewport and camera controls	tests/test_animation.cpp:5268	arguments, refusal and state change
 command:paint	paint	src/editor/editor_commands.cpp:1429	Console; help catalogue	materials, textures and paint	tests/test_assets.cpp:16738	arguments, refusal and state change
-command:palette	palette	src/editor/editor_commands.cpp:1196	Console; help catalogue	editor preferences, tools and docks	tests/test_editor.cpp:2737	arguments, refusal and state change
-command:panel	panel	src/editor/editor_commands.cpp:1132	Console; help catalogue	editor preferences, tools and docks	tests/test_input.cpp:1163	arguments, refusal and state change
+command:palette	palette	src/editor/editor_commands.cpp:1196	Console; help catalogue	editor preferences, tools and docks	tests/test_editor.cpp:2738	arguments, refusal and state change
+command:panel	panel	src/editor/editor_commands.cpp:1132	Console; help catalogue	editor preferences, tools and docks	tests/test_editor.cpp:18497	arguments, refusal and state change
 command:paper	paper	src/editor/editor_commands.cpp:1122	Console; help catalogue	drawing, paper and reference board	tests/test_assets.cpp:7865	arguments, refusal and state change
 command:perf	perf	src/editor/editor_commands.cpp:1029	Console; help catalogue	diagnostics and console	tests/test_animation.cpp:7121	arguments, refusal and state change
 command:pickfocus	pickfocus	src/editor/editor_commands.cpp:1639	Console; help catalogue	viewport and camera controls	tests/test_render.cpp:946	arguments, refusal and state change
@@ -264,88 +264,88 @@ command:pointcloud	pointcloud	src/editor/editor_commands.cpp:1437	Console; help 
 command:points	points	src/editor/editor_commands.cpp:2482	Console; help catalogue	mesh topology, selection or attributes	tests/test_animation.cpp:1784	arguments, refusal and state change
 command:pose	pose	src/editor/editor_commands.cpp:1355	Console; help catalogue	rig, skin and animation	tests/test_animation.cpp:12016	arguments, refusal and state change
 command:position	position	src/editor/editor_commands.cpp:1925	Console; help catalogue	scene objects and components	tests/test_assets.cpp:5560	arguments, refusal and state change
-command:preferences	preferences	src/editor/editor_commands.cpp:1825	Console; help catalogue	editor preferences, tools and docks	tests/test_editor.cpp:5710	arguments, refusal and state change
-command:preview	preview	src/editor/editor_commands.cpp:2034	Console; help catalogue	viewport and camera controls	tests/test_editor.cpp:5507	arguments, refusal and state change
+command:preferences	preferences	src/editor/editor_commands.cpp:1825	Console; help catalogue	editor preferences, tools and docks	tests/test_editor.cpp:5711	arguments, refusal and state change
+command:preview	preview	src/editor/editor_commands.cpp:2034	Console; help catalogue	viewport and camera controls	tests/test_editor.cpp:5508	arguments, refusal and state change
 command:probes	probes	src/editor/editor_commands.cpp:2215	Console; help catalogue	render, light and output jobs	tests/test_lighting.cpp:3393	arguments, refusal and state change
-command:proportional	proportional	src/editor/editor_commands.cpp:2141	Console; help catalogue	mesh topology, selection or attributes	tests/test_editor.cpp:1786	arguments, refusal and state change
+command:proportional	proportional	src/editor/editor_commands.cpp:2141	Console; help catalogue	mesh topology, selection or attributes	tests/test_editor.cpp:1787	arguments, refusal and state change
 command:pushpull	pushpull	src/editor/editor_commands.cpp:1708	Console; help catalogue	mesh topology, selection or attributes	tests/test_modeling.cpp:4951	arguments, refusal and state change
 command:quality	quality	src/editor/editor_commands.cpp:1810	Console; help catalogue	viewport and camera controls	tests/test_animation.cpp:1034	arguments, refusal and state change
 command:quickmenu	quickmenu	src/editor/editor_commands.cpp:1128	Console; help catalogue	editor preferences, tools and docks	tests/test_input.cpp:624	arguments, refusal and state change
-command:raster	raster	src/editor/editor_commands.cpp:1779	Console; help catalogue	viewport and camera controls	tests/test_editor.cpp:1786	arguments, refusal and state change
+command:raster	raster	src/editor/editor_commands.cpp:1779	Console; help catalogue	viewport and camera controls	tests/test_editor.cpp:1787	arguments, refusal and state change
 command:redo	redo	src/editor/editor_commands.cpp:2111	Console; help catalogue	undo stack	tests/test_animation.cpp:3038	arguments, refusal and state change
 command:redraw	redraw	src/editor/editor_commands.cpp:1809	Console; help catalogue	viewport and camera controls	tests/test_animation.cpp:11258	arguments, refusal and state change
-command:references	references	src/editor/editor_commands.cpp:1615	Console; help catalogue	editor preferences, tools and docks	tests/test_editor.cpp:1786	arguments, refusal and state change
+command:references	references	src/editor/editor_commands.cpp:1615	Console; help catalogue	editor preferences, tools and docks	tests/test_editor.cpp:1787	arguments, refusal and state change
 command:refimage	refimage	src/editor/editor_commands.cpp:1261	Console; help catalogue	editor preferences, tools and docks	tests/test_animation.cpp:1885	arguments, refusal and state change
 command:removeslot	removeslot	src/editor/editor_commands.cpp:1753	Console; help catalogue	materials, textures and paint	tests/test_modeling.cpp:1918	arguments, refusal and state change
 command:removeunusedslots	removeunusedslots	src/editor/editor_commands.cpp:1756	Console; help catalogue	materials, textures and paint	tests/test_modeling.cpp:1918	arguments, refusal and state change
 command:renameasset	renameasset	src/editor/editor_commands.cpp:1843	Console; help catalogue	asset and material files	tests/test_animation.cpp:3038	arguments, refusal and state change
 command:render	render	src/editor/editor_commands.cpp:2208	Console; help catalogue	render, light and output jobs	tests/test_animation.cpp:1034	arguments, refusal and state change
 command:renderanim	renderanim	src/editor/editor_commands.cpp:1341	Console; help catalogue	render, light and output jobs	tests/test_animation.cpp:4057	arguments, refusal and state change
-command:rendersequence	rendersequence	src/editor/editor_commands.cpp:2003	Console; help catalogue	render, light and output jobs	tests/test_editor.cpp:7924	arguments, refusal and state change
-command:report	report	src/editor/editor_commands.cpp:1284	Console; help catalogue	diagnostics and console	tests/test_editor.cpp:6746	arguments, refusal and state change
+command:rendersequence	rendersequence	src/editor/editor_commands.cpp:2003	Console; help catalogue	render, light and output jobs	tests/test_editor.cpp:7925	arguments, refusal and state change
+command:report	report	src/editor/editor_commands.cpp:1284	Console; help catalogue	diagnostics and console	tests/test_editor.cpp:6747	arguments, refusal and state change
 command:research	research	src/editor/editor_commands.cpp:1615	Console; help catalogue	editor preferences, tools and docks	tests/test_render.cpp:6606	arguments, refusal and state change
 command:rig	rig	src/editor/editor_commands.cpp:1378	Console; help catalogue	rig, skin and animation	tests/test_animation.cpp:741	arguments, refusal and state change
 command:rotate	rotate	src/editor/editor_commands.cpp:157	Console; help catalogue	scene objects and components	tests/test_assets.cpp:8520	arguments, refusal and state change
-command:samples	samples	src/editor/editor_commands.cpp:2178	Console; help catalogue	render, light and output jobs	tests/test_editor.cpp:1786	arguments, refusal and state change
+command:samples	samples	src/editor/editor_commands.cpp:2178	Console; help catalogue	render, light and output jobs	tests/test_editor.cpp:1787	arguments, refusal and state change
 command:save	save	src/editor/editor_commands.cpp:153	Console; help catalogue	project and scene files	tests/test_assets.cpp:8520	arguments, refusal and state change
 command:saverender	saverender	src/editor/editor_commands.cpp:2227	Console; help catalogue	render, light and output jobs	tests/test_assets.cpp:8520	arguments, refusal and state change
 command:scale	scale	src/editor/editor_commands.cpp:157	Console; help catalogue	scene objects and components	tests/test_assets.cpp:8520	arguments, refusal and state change
-command:scatter	scatter	src/editor/editor_commands.cpp:1464	Console; help catalogue	scene objects and components	tests/test_editor.cpp:4656	arguments, refusal and state change
-command:screenshot	screenshot	src/editor/editor_commands.cpp:1613	Console; help catalogue	render, light and output jobs	tests/test_editor.cpp:1786	arguments, refusal and state change
+command:scatter	scatter	src/editor/editor_commands.cpp:1464	Console; help catalogue	scene objects and components	tests/test_editor.cpp:4657	arguments, refusal and state change
+command:screenshot	screenshot	src/editor/editor_commands.cpp:1613	Console; help catalogue	render, light and output jobs	tests/test_editor.cpp:1787	arguments, refusal and state change
 command:sculpt	sculpt	src/editor/editor_commands.cpp:1492	Console; help catalogue	sculpt and brush	tests/test_assets.cpp:5909	arguments, refusal and state change
-command:seam	seam	src/editor/editor_commands.cpp:2192	Console; help catalogue	mesh topology, selection or attributes	tests/test_editor.cpp:1786	arguments, refusal and state change
+command:seam	seam	src/editor/editor_commands.cpp:2192	Console; help catalogue	mesh topology, selection or attributes	tests/test_editor.cpp:1787	arguments, refusal and state change
 command:select	select	src/editor/editor_commands.cpp:1584	Console; help catalogue	scene selection	tests/test_animation.cpp:123	arguments, refusal and state change
 command:selectadd	selectadd	src/editor/editor_commands.cpp:1878	Console; help catalogue	scene selection	tests/test_animation.cpp:12117	arguments, refusal and state change
 command:selectall	selectall	src/editor/editor_commands.cpp:2187	Console; help catalogue	scene selection	tests/test_assets.cpp:10066	arguments, refusal and state change
 command:separate	separate	src/editor/editor_commands.cpp:1898	Console; help catalogue	mesh topology, selection or attributes	tests/test_assets.cpp:6786	arguments, refusal and state change
 command:seq	seq	src/editor/editor_commands.cpp:1347	Console; help catalogue	sequencer	tests/test_animation.cpp:3499	arguments, refusal and state change
 command:set	set	src/editor/editor_commands.cpp:2064	Console; help catalogue	scene objects and components	tests/test_animation.cpp:266	arguments, refusal and state change
-command:set_extrude_individual	set_extrude_individual	src/editor/editor_commands.cpp:1950	Console; help catalogue	mesh topology, selection or attributes	tests/test_editor.cpp:313	arguments, refusal and state change
+command:set_extrude_individual	set_extrude_individual	src/editor/editor_commands.cpp:1950	Console; help catalogue	mesh topology, selection or attributes	tests/test_editor.cpp:314	arguments, refusal and state change
 command:settex	settex	src/editor/editor_commands.cpp:2394	Console; help catalogue	materials, textures and paint	tests/test_assets.cpp:292	arguments, refusal and state change
 command:shading	shading	src/editor/editor_commands.cpp:2305	Console; help catalogue	viewport and camera controls	tests/test_animation.cpp:14928	arguments, refusal and state change
 command:shape	shape	src/editor/editor_commands.cpp:1339	Console; help catalogue	scene objects and components	tests/test_assets.cpp:2163	arguments, refusal and state change
 command:shortcut	shortcut	src/editor/editor_commands.cpp:1136	Console; help catalogue	editor preferences, tools and docks	tests/test_hci.cpp:4379	arguments, refusal and state change
 command:sketch	sketch	src/editor/sketch_tool.cpp:599	Console; help catalogue	drawing, paper and reference board	tests/test_board.cpp:502	arguments, refusal and state change
 command:sketchbuild	sketchbuild	src/editor/sketch_build.cpp:500	Console; help catalogue	drawing, paper and reference board	tests/test_sketch.cpp:560	arguments, refusal and state change
-command:sketchcanvas	sketchcanvas	src/editor/sketch_canvas.cpp:530	Console; help catalogue	drawing, paper and reference board	tests/test_editor.cpp:6294	arguments, refusal and state change
+command:sketchcanvas	sketchcanvas	src/editor/sketch_canvas.cpp:530	Console; help catalogue	drawing, paper and reference board	tests/test_editor.cpp:6295	arguments, refusal and state change
 command:sketchcircle	sketchcircle	src/editor/sketch_canvas.cpp:474	Console; help catalogue	drawing, paper and reference board	tests/test_hci.cpp:564 (shared)	arguments, refusal and state change
-command:sketchguide	sketchguide	src/editor/sketch_tool.cpp:603	Console; help catalogue	drawing, paper and reference board	tests/test_editor.cpp:6294	arguments, refusal and state change
+command:sketchguide	sketchguide	src/editor/sketch_tool.cpp:603	Console; help catalogue	drawing, paper and reference board	tests/test_editor.cpp:6295	arguments, refusal and state change
 command:sketchlift	sketchlift	src/editor/sketch_refine.cpp:606	Console; help catalogue	drawing, paper and reference board	tests/test_sketch.cpp:933	arguments, refusal and state change
 command:sketchline	sketchline	src/editor/sketch_canvas.cpp:474	Console; help catalogue	drawing, paper and reference board	tests/test_sketch.cpp:1063	arguments, refusal and state change
 command:sketchproject	sketchproject	src/editor/sketch_refine.cpp:606	Console; help catalogue	drawing, paper and reference board	tests/test_sketch.cpp:808	arguments, refusal and state change
-command:sketchstroke	sketchstroke	src/editor/sketch_tool.cpp:600	Console; help catalogue	drawing, paper and reference board	tests/test_editor.cpp:6294	arguments, refusal and state change
+command:sketchstroke	sketchstroke	src/editor/sketch_tool.cpp:600	Console; help catalogue	drawing, paper and reference board	tests/test_editor.cpp:6295	arguments, refusal and state change
 command:sketchtrace	sketchtrace	src/editor/sketch_refine.cpp:606	Console; help catalogue	drawing, paper and reference board	tests/test_sketch.cpp:808	arguments, refusal and state change
 command:skin	skin	src/editor/editor_commands.cpp:1378	Console; help catalogue	rig, skin and animation	tests/test_animation.cpp:470	arguments, refusal and state change
-command:smat	smat	src/editor/editor_commands.cpp:1472	Console; help catalogue	asset and material files	tests/test_editor.cpp:3874	arguments, refusal and state change
-command:smooth	smooth	src/editor/editor_commands.cpp:1602	Console; help catalogue	mesh topology, selection or attributes	tests/test_editor.cpp:1786	arguments, refusal and state change
-command:snap	snap	src/editor/editor_commands.cpp:155	Console; help catalogue	viewport and camera controls	tests/test_editor.cpp:16121	arguments, refusal and state change
+command:smat	smat	src/editor/editor_commands.cpp:1472	Console; help catalogue	asset and material files	tests/test_editor.cpp:3875	arguments, refusal and state change
+command:smooth	smooth	src/editor/editor_commands.cpp:1602	Console; help catalogue	mesh topology, selection or attributes	tests/test_editor.cpp:1787	arguments, refusal and state change
+command:snap	snap	src/editor/editor_commands.cpp:155	Console; help catalogue	viewport and camera controls	tests/test_editor.cpp:16122	arguments, refusal and state change
 command:splat	splat	src/editor/editor_commands.cpp:1449	Console; help catalogue	scene objects and components	tests/test_splats_raster.cpp:466	arguments, refusal and state change
 command:spring	spring	src/editor/editor_commands.cpp:1299	Console; help catalogue	rig, skin and animation	tests/test_assets.cpp:6001	arguments, refusal and state change
-command:stats	stats	src/editor/editor_commands.cpp:1603	Console; help catalogue	viewport and camera controls	tests/test_editor.cpp:1786	arguments, refusal and state change
+command:stats	stats	src/editor/editor_commands.cpp:1603	Console; help catalogue	viewport and camera controls	tests/test_editor.cpp:1787	arguments, refusal and state change
 command:stop	stop	src/editor/editor_commands.cpp:1612	Console; help catalogue	Play session	tests/test_animation.cpp:799	arguments, refusal and state change
 command:stress	stress	src/editor/editor_commands.cpp:1583	Console; help catalogue	diagnostics and console	tests/test_animation.cpp:1065	arguments, refusal and state change
-command:strokeobj	strokeobj	src/editor/editor_commands.cpp:1468	Console; help catalogue	scene objects and components	tests/test_editor.cpp:4535	arguments, refusal and state change
+command:strokeobj	strokeobj	src/editor/editor_commands.cpp:1468	Console; help catalogue	scene objects and components	tests/test_editor.cpp:4536	arguments, refusal and state change
 command:subdivide	subdivide	src/editor/editor_commands.cpp:1589	Console; help catalogue	mesh topology, selection or attributes	tests/test_assets.cpp:5846	arguments, refusal and state change
 command:surface	surface	src/editor/editor_commands.cpp:1480	Console; help catalogue	materials, textures and paint	tests/test_assets.cpp:16738	arguments, refusal and state change
-command:surfacealign	surfacealign	src/editor/editor_commands.cpp:1690	Console; help catalogue	scene objects and components	tests/test_editor.cpp:1786	arguments, refusal and state change
+command:surfacealign	surfacealign	src/editor/editor_commands.cpp:1690	Console; help catalogue	scene objects and components	tests/test_editor.cpp:1787	arguments, refusal and state change
 command:tabletmode	tabletmode	src/editor/editor_commands.cpp:1171	Console; help catalogue	editor preferences, tools and docks	tests/test_input.cpp:677	arguments, refusal and state change
-command:tabs	tabs	src/editor/editor_commands.cpp:1245	Console; help catalogue	editor preferences, tools and docks	tests/test_editor.cpp:3404	arguments, refusal and state change
+command:tabs	tabs	src/editor/editor_commands.cpp:1245	Console; help catalogue	editor preferences, tools and docks	tests/test_editor.cpp:3405	arguments, refusal and state change
 command:texdelete	texdelete	src/editor/editor_commands.cpp:1274	Console; help catalogue	asset and material files	tests/test_animation.cpp:1563	arguments, refusal and state change
 command:texlayer	texlayer	src/editor/editor_commands.cpp:2373	Console; help catalogue	materials, textures and paint	tests/test_assets.cpp:292	arguments, refusal and state change
-command:texlist	texlist	src/editor/editor_commands.cpp:2361	Console; help catalogue	asset and material files	tests/test_editor.cpp:1786	arguments, refusal and state change
-command:texture	texture	src/editor/editor_commands.cpp:2181	Console; help catalogue	materials, textures and paint	tests/test_editor.cpp:1786	arguments, refusal and state change
-command:theme	theme	src/editor/editor_commands.cpp:1289	Console; help catalogue	editor preferences, tools and docks	tests/test_editor.cpp:927	arguments, refusal and state change
-command:threads	threads	src/editor/editor_commands.cpp:1824	Console; help catalogue	render, light and output jobs	tests/test_editor.cpp:1786	arguments, refusal and state change
-command:toast	toast	src/editor/editor_commands.cpp:1458	Console; help catalogue	diagnostics and console	tests/test_editor.cpp:4888	arguments, refusal and state change
+command:texlist	texlist	src/editor/editor_commands.cpp:2361	Console; help catalogue	asset and material files	tests/test_editor.cpp:1787	arguments, refusal and state change
+command:texture	texture	src/editor/editor_commands.cpp:2181	Console; help catalogue	materials, textures and paint	tests/test_editor.cpp:1787	arguments, refusal and state change
+command:theme	theme	src/editor/editor_commands.cpp:1289	Console; help catalogue	editor preferences, tools and docks	tests/test_editor.cpp:928	arguments, refusal and state change
+command:threads	threads	src/editor/editor_commands.cpp:1824	Console; help catalogue	render, light and output jobs	tests/test_editor.cpp:1787	arguments, refusal and state change
+command:toast	toast	src/editor/editor_commands.cpp:1458	Console; help catalogue	diagnostics and console	tests/test_editor.cpp:4889	arguments, refusal and state change
 command:tool	tool	src/editor/editor_commands.cpp:1621	Console; help catalogue	viewport and camera controls	tests/test_animation.cpp:332	arguments, refusal and state change
 command:toonstyle	toonstyle	src/editor/editor_commands.cpp:1423	Console; help catalogue	materials, textures and paint	tests/test_render.cpp:9277	arguments, refusal and state change
 command:ui	ui	src/editor/editor_commands.cpp:1157	Console; help catalogue	editor preferences, tools and docks	tests/test_assets.cpp:8520	arguments, refusal and state change
 command:undo	undo	src/editor/editor_commands.cpp:2341	Console; help catalogue	undo stack	tests/test_animation.cpp:332	arguments, refusal and state change
 command:unity	unity	src/editor/editor_commands.cpp:1301	Console; help catalogue	project and scene files	tests/test_assets.cpp:11775	arguments, refusal and state change
 command:update	update	src/editor/editor_commands.cpp:1296	Console; help catalogue	editor preferences, tools and docks	tests/test_assets.cpp:8378	arguments, refusal and state change
-command:uv	uv	src/editor/editor_commands.cpp:1217	Console; help catalogue	UV selection and coordinates	tests/test_editor.cpp:252	arguments, refusal and state change
-command:uvsel	uvsel	src/editor/editor_commands.cpp:1952	Console; help catalogue	UV selection and coordinates	tests/test_editor.cpp:252	arguments, refusal and state change
-command:uvxf	uvxf	src/editor/editor_commands.cpp:1961	Console; help catalogue	UV selection and coordinates	tests/test_editor.cpp:252	arguments, refusal and state change
+command:uv	uv	src/editor/editor_commands.cpp:1217	Console; help catalogue	UV selection and coordinates	tests/test_editor.cpp:253	arguments, refusal and state change
+command:uvsel	uvsel	src/editor/editor_commands.cpp:1952	Console; help catalogue	UV selection and coordinates	tests/test_editor.cpp:253	arguments, refusal and state change
+command:uvxf	uvxf	src/editor/editor_commands.cpp:1961	Console; help catalogue	UV selection and coordinates	tests/test_editor.cpp:253	arguments, refusal and state change
 command:vgroup	vgroup	src/editor/editor_commands.cpp:1509	Console; help catalogue	mesh topology, selection or attributes	tests/test_animation.cpp:1338	arguments, refusal and state change
 command:viewport	viewport	src/editor/editor_commands.cpp:1022	Console; help catalogue	viewport and camera controls	tests/test_animation.cpp:16252	arguments, refusal and state change
 command:views	views	src/editor/editor_commands.cpp:1788	Console; help catalogue	viewport and camera controls	tests/test_gpu.cpp:6732	arguments, refusal and state change
@@ -360,13 +360,13 @@ command:vpcolor	vpcolor	src/editor/editor_commands.cpp:1496	Console; help catalo
 command:vpset	vpset	src/editor/editor_commands.cpp:1496	Console; help catalogue	materials, textures and paint	tests/test_vertex_paint.cpp:1752	arguments, refusal and state change
 command:vpstroke	vpstroke	src/editor/editor_commands.cpp:1496	Console; help catalogue	materials, textures and paint	tests/test_vertex_paint.cpp:2383	arguments, refusal and state change
 command:vr	vr	src/editor/editor_commands.cpp:1205	Console; help catalogue	external connections and devices	tests/test_vr.cpp:191	arguments, refusal and state change
-command:vsel	vsel	src/editor/editor_commands.cpp:1913	Console; help catalogue	mesh topology, selection or attributes	tests/test_blockout.cpp:9660	arguments, refusal and state change
+command:vsel	vsel	src/editor/editor_commands.cpp:1913	Console; help catalogue	mesh topology, selection or attributes	tests/test_blockout.cpp:9691	arguments, refusal and state change
 command:walk	walk	src/editor/editor_commands.cpp:1340	Console; help catalogue	rig, skin and animation	tests/test_animation.cpp:5059	arguments, refusal and state change
 command:weightpaint	weightpaint	src/editor/editor_commands.cpp:1504	Console; help catalogue	rig, skin and animation	tests/test_animation.cpp:1356	arguments, refusal and state change
-command:wheel	wheel	src/editor/editor_commands.cpp:1128	Console; help catalogue	editor preferences, tools and docks	tests/test_editor.cpp:6060	arguments, refusal and state change
-command:where	where	src/editor/editor_commands.cpp:1241	Console; help catalogue	diagnostics and console	tests/test_editor.cpp:3487	arguments, refusal and state change
+command:wheel	wheel	src/editor/editor_commands.cpp:1128	Console; help catalogue	editor preferences, tools and docks	tests/test_editor.cpp:6061	arguments, refusal and state change
+command:where	where	src/editor/editor_commands.cpp:1241	Console; help catalogue	diagnostics and console	tests/test_editor.cpp:3488	arguments, refusal and state change
 command:window	window	src/editor/editor_commands.cpp:1200	Console; help catalogue	editor preferences, tools and docks	tests/test_animation.cpp:1284	arguments, refusal and state change
-command:world	world	src/editor/editor_commands.cpp:2167	Console; help catalogue	project and scene files	tests/test_editor.cpp:1786	arguments, refusal and state change
+command:world	world	src/editor/editor_commands.cpp:2167	Console; help catalogue	project and scene files	tests/test_editor.cpp:1787	arguments, refusal and state change
 command:wpautomask	wpautomask	src/editor/editor_commands.cpp:1505	Console; help catalogue	rig, skin and animation	tests/test_weight_paint.cpp:129	arguments, refusal and state change
 command:wpbrush	wpbrush	src/editor/editor_commands.cpp:1504	Console; help catalogue	rig, skin and animation	tests/test_animation.cpp:1394	arguments, refusal and state change
 command:wpclean	wpclean	src/editor/editor_commands.cpp:1505	Console; help catalogue	rig, skin and animation	tests/test_modeling.cpp:6853	arguments, refusal and state change
@@ -375,154 +375,154 @@ command:wpfront	wpfront	src/editor/editor_commands.cpp:1504	Console; help catalo
 command:wpmirror	wpmirror	src/editor/editor_commands.cpp:1504	Console; help catalogue	rig, skin and animation	tests/test_modeling.cpp:6829	arguments, refusal and state change
 command:wpnormalize	wpnormalize	src/editor/editor_commands.cpp:1504	Console; help catalogue	rig, skin and animation	tests/test_modeling.cpp:6853	arguments, refusal and state change
 command:wpstroke	wpstroke	src/editor/editor_commands.cpp:1504	Console; help catalogue	rig, skin and animation	tests/test_animation.cpp:1394	arguments, refusal and state change
-command:zfight	zfight	src/editor/editor_commands.cpp:1965	Console; help catalogue	mesh topology, selection or attributes	tests/test_editor.cpp:199	arguments, refusal and state change
-detached:Animation	Animation	src/editor/editor_windows.cpp:424	tab drag; Move to New Window; Move to Main Window	singleton moved; tracks, keys and timeline	tests/test_editor.cpp:2579 (shared)	per-kind native focus, monitor scale, close and restore
-detached:Avatar	Avatar	src/editor/editor_windows.cpp:424	tab drag; Move to New Window; Move to Main Window	singleton moved; avatar validation and export	tests/test_editor.cpp:2579 (shared)	per-kind native focus, monitor scale, close and restore
-detached:Board	Board	src/editor/editor_windows.cpp:424	tab drag; Move to New Window; Move to Main Window	singleton moved; references and local undo	tests/test_editor.cpp:2579 (shared)	per-kind native focus, monitor scale, close and restore
-detached:Console	Console	src/editor/editor_windows.cpp:424	tab drag; Move to New Window; Move to Main Window	singleton moved; log, history and commands	tests/test_editor.cpp:2579 (shared)	per-kind native focus, monitor scale, close and restore
-detached:Draw	Draw	src/editor/editor_windows.cpp:424	tab drag; Move to New Window; Move to Main Window	singleton moved; paper, strokes and canvas	tests/test_editor.cpp:2579 (shared)	per-kind native focus, monitor scale, close and restore
-detached:Editing	Editing	src/editor/editor_windows.cpp:424	tab drag; Move to New Window; Move to Main Window	singleton moved; image document and local undo	tests/test_editor.cpp:2579 (shared)	per-kind native focus, monitor scale, close and restore
-detached:Game	Game	src/editor/editor_windows.cpp:424	tab drag; Move to New Window; Move to Main Window; Duplicate into New Window; Render Only	independent view; camera output and Play input	tests/test_editor.cpp:2579 (shared)	per-kind native focus, monitor scale, close and restore
-detached:Hierarchy	Hierarchy	src/editor/editor_windows.cpp:424	tab drag; Move to New Window; Move to Main Window	singleton moved; scene tree, selection, parenting	tests/test_editor.cpp:2579 (shared)	per-kind native focus, monitor scale, close and restore
-detached:History	History	src/editor/editor_windows.cpp:424	tab drag; Move to New Window; Move to Main Window	singleton moved; scene and image undo positions	tests/test_editor.cpp:2579 (shared)	per-kind native focus, monitor scale, close and restore
-detached:Inspector	Inspector	src/editor/editor_windows.cpp:424	tab drag; Move to New Window; Move to Main Window; Duplicate into New Window	independent view; selection, pinned object and component fields	tests/test_editor.cpp:2579 (shared)	per-kind native focus, monitor scale, close and restore
-detached:Layers	Layers	src/editor/editor_windows.cpp:424	tab drag; Move to New Window; Move to Main Window	singleton moved; drawing layers and visibility	tests/test_editor.cpp:2579 (shared)	per-kind native focus, monitor scale, close and restore
-detached:Learn	Learn	src/editor/editor_windows.cpp:424	tab drag; Move to New Window; Move to Main Window	singleton moved; lessons, references and try-it actions	tests/test_editor.cpp:2579 (shared)	per-kind native focus, monitor scale, close and restore
-detached:Lighting	Lighting	src/editor/editor_windows.cpp:424	tab drag; Move to New Window; Move to Main Window	singleton moved; lighting settings and bake jobs	tests/test_editor.cpp:2579 (shared)	per-kind native focus, monitor scale, close and restore
-detached:LiveLink	Live Link	src/editor/editor_windows.cpp:424	tab drag; Move to New Window; Move to Main Window	singleton moved; external bridge session	tests/test_editor.cpp:2579 (shared)	per-kind native focus, monitor scale, close and restore
-detached:Materials	Materials	src/editor/editor_windows.cpp:424	tab drag; Move to New Window; Move to Main Window	singleton moved; material slots and assets	tests/test_editor.cpp:2579 (shared)	per-kind native focus, monitor scale, close and restore
-detached:MyTools	My Tools	src/editor/editor_windows.cpp:424	tab drag; Move to New Window; Move to Main Window	singleton moved; custom panels and commands	tests/test_editor.cpp:2579 (shared)	per-kind native focus, monitor scale, close and restore
-detached:Network	Network	src/editor/editor_windows.cpp:424	tab drag; Move to New Window; Move to Main Window	singleton moved; session and peers	tests/test_editor.cpp:2579 (shared)	per-kind native focus, monitor scale, close and restore
-detached:Profiler	Profiler	src/editor/editor_windows.cpp:424	tab drag; Move to New Window; Move to Main Window	singleton moved; frame and resource measurements	tests/test_editor.cpp:2579 (shared)	per-kind native focus, monitor scale, close and restore
-detached:Project	Project	src/editor/editor_windows.cpp:424	tab drag; Move to New Window; Move to Main Window	singleton moved; asset tree, imports and files	tests/test_editor.cpp:2579 (shared)	per-kind native focus, monitor scale, close and restore
-detached:Render	Render	src/editor/editor_windows.cpp:424	tab drag; Move to New Window; Move to Main Window; Render Only	singleton moved; render jobs and output	tests/test_editor.cpp:2579 (shared)	per-kind native focus, monitor scale, close and restore
-detached:Rigging	Rigging	src/editor/editor_windows.cpp:424	tab drag; Move to New Window; Move to Main Window	singleton moved; armature and pose	tests/test_editor.cpp:2579 (shared)	per-kind native focus, monitor scale, close and restore
-detached:Scene	Scene	src/editor/editor_windows.cpp:424	tab drag; Move to New Window; Move to Main Window; Duplicate into New Window	independent view; viewport, selection and scene edits	tests/test_editor.cpp:2579 (shared)	per-kind native focus, monitor scale, close and restore
-detached:Sequencer	Sequencer	src/editor/editor_windows.cpp:424	tab drag; Move to New Window; Move to Main Window	singleton moved; tracks, cuts and playback	tests/test_editor.cpp:2579 (shared)	per-kind native focus, monitor scale, close and restore
-detached:Textures	Textures	src/editor/editor_windows.cpp:424	tab drag; Move to New Window; Move to Main Window	singleton moved; image assets and layers	tests/test_editor.cpp:2579 (shared)	per-kind native focus, monitor scale, close and restore
-detached:Tools	Modeling Tools	src/editor/editor_windows.cpp:424	tab drag; Move to New Window; Move to Main Window	singleton moved; tool modes and mesh edits	tests/test_editor.cpp:2579 (shared)	per-kind native focus, monitor scale, close and restore
-detached:UVEditor	UV Editor	src/editor/editor_windows.cpp:424	tab drag; Move to New Window; Move to Main Window	singleton moved; UV selection and coordinates	tests/test_editor.cpp:2579 (shared)	per-kind native focus, monitor scale, close and restore
-detached:VersionControl	Version Control	src/editor/editor_windows.cpp:424	tab drag; Move to New Window; Move to Main Window	singleton moved; project checkout and GitHub operations	tests/test_editor.cpp:2579 (shared)	per-kind native focus, monitor scale, close and restore
-dialog:About	About	src/editor/editor.cpp:5601	About Blendity via src/editor/editor.cpp:1618	build information	tests/test_hci.cpp:309 (shared)	valid setup, accept, cancel and focus return
-dialog:Ai	Ai	src/editor/editor.cpp:5470	AI tools via src/editor/ai_ui.cpp:419	AI settings	tests/test_hci.cpp:309 (shared)	valid setup, accept, cancel and focus return
-dialog:Bake	Bake	src/editor/editor.cpp:5454	Bake or bakedialog via src/editor/editor.cpp:1375, src/editor/editor.cpp:1379, src/editor/editor_commands.cpp:1280	baking settings and jobs	tests/test_hci.cpp:309 (shared)	valid setup, accept, cancel and focus return
-dialog:Boolean	Boolean	src/editor/editor.cpp:5515	Boolean tool via src/editor/editor.cpp:1452	operand order and mesh	tests/test_hci.cpp:309 (shared)	valid setup, accept, cancel and focus return
-dialog:Collaboration	Collaboration	src/editor/editor.cpp:5350	File > Collaboration via src/editor/collaboration_panel.cpp:160, src/editor/editor.cpp:1176	collaboration setup	tests/test_hci.cpp:309 (shared)	valid setup, accept, cancel and focus return
-dialog:DeleteLayout	DeleteLayout	src/editor/workspaces.cpp:144	Delete Layout	saved layouts	tests/test_animation.cpp:1861 (shared)	confirm, cancel and focus
-dialog:Export	Export	src/editor/editor.cpp:5419	Export scene via src/editor/editor.cpp:3927	scene export and output files	tests/test_hci.cpp:309 (shared)	valid setup, accept, cancel and focus return
+command:zfight	zfight	src/editor/editor_commands.cpp:1965	Console; help catalogue	mesh topology, selection or attributes	tests/test_editor.cpp:200	arguments, refusal and state change
+detached:Animation	Animation	src/editor/editor_windows.cpp:424	tab drag; Move to New Window; Move to Main Window	singleton moved; tracks, keys and timeline	tests/test_editor.cpp:2580 (shared)	per-kind native focus, monitor scale, close and restore
+detached:Avatar	Avatar	src/editor/editor_windows.cpp:424	tab drag; Move to New Window; Move to Main Window	singleton moved; avatar validation and export	tests/test_editor.cpp:2580 (shared)	per-kind native focus, monitor scale, close and restore
+detached:Board	Board	src/editor/editor_windows.cpp:424	tab drag; Move to New Window; Move to Main Window	singleton moved; references and local undo	tests/test_editor.cpp:2580 (shared)	per-kind native focus, monitor scale, close and restore
+detached:Console	Console	src/editor/editor_windows.cpp:424	tab drag; Move to New Window; Move to Main Window	singleton moved; log, history and commands	tests/test_editor.cpp:2580 (shared)	per-kind native focus, monitor scale, close and restore
+detached:Draw	Draw	src/editor/editor_windows.cpp:424	tab drag; Move to New Window; Move to Main Window	singleton moved; paper, strokes and canvas	tests/test_editor.cpp:2580 (shared)	per-kind native focus, monitor scale, close and restore
+detached:Editing	Editing	src/editor/editor_windows.cpp:424	tab drag; Move to New Window; Move to Main Window	singleton moved; image document and local undo	tests/test_editor.cpp:2580 (shared)	per-kind native focus, monitor scale, close and restore
+detached:Game	Game	src/editor/editor_windows.cpp:424	tab drag; Move to New Window; Move to Main Window; Duplicate into New Window; Render Only	independent view; camera output and Play input	tests/test_editor.cpp:2580 (shared)	per-kind native focus, monitor scale, close and restore
+detached:Hierarchy	Hierarchy	src/editor/editor_windows.cpp:424	tab drag; Move to New Window; Move to Main Window	singleton moved; scene tree, selection, parenting	tests/test_editor.cpp:2580 (shared)	per-kind native focus, monitor scale, close and restore
+detached:History	History	src/editor/editor_windows.cpp:424	tab drag; Move to New Window; Move to Main Window	singleton moved; scene and image undo positions	tests/test_editor.cpp:2580 (shared)	per-kind native focus, monitor scale, close and restore
+detached:Inspector	Inspector	src/editor/editor_windows.cpp:424	tab drag; Move to New Window; Move to Main Window; Duplicate into New Window	independent view; selection, pinned object and component fields	tests/test_editor.cpp:2580 (shared)	per-kind native focus, monitor scale, close and restore
+detached:Layers	Layers	src/editor/editor_windows.cpp:424	tab drag; Move to New Window; Move to Main Window	singleton moved; drawing layers and visibility	tests/test_editor.cpp:2580 (shared)	per-kind native focus, monitor scale, close and restore
+detached:Learn	Learn	src/editor/editor_windows.cpp:424	tab drag; Move to New Window; Move to Main Window	singleton moved; lessons, references and try-it actions	tests/test_editor.cpp:2580 (shared)	per-kind native focus, monitor scale, close and restore
+detached:Lighting	Lighting	src/editor/editor_windows.cpp:424	tab drag; Move to New Window; Move to Main Window	singleton moved; lighting settings and bake jobs	tests/test_editor.cpp:2580 (shared)	per-kind native focus, monitor scale, close and restore
+detached:LiveLink	Live Link	src/editor/editor_windows.cpp:424	tab drag; Move to New Window; Move to Main Window	singleton moved; external bridge session	tests/test_editor.cpp:2580 (shared)	per-kind native focus, monitor scale, close and restore
+detached:Materials	Materials	src/editor/editor_windows.cpp:424	tab drag; Move to New Window; Move to Main Window	singleton moved; material slots and assets	tests/test_editor.cpp:2580 (shared)	per-kind native focus, monitor scale, close and restore
+detached:MyTools	My Tools	src/editor/editor_windows.cpp:424	tab drag; Move to New Window; Move to Main Window	singleton moved; custom panels and commands	tests/test_editor.cpp:2580 (shared)	per-kind native focus, monitor scale, close and restore
+detached:Network	Network	src/editor/editor_windows.cpp:424	tab drag; Move to New Window; Move to Main Window	singleton moved; session and peers	tests/test_editor.cpp:2580 (shared)	per-kind native focus, monitor scale, close and restore
+detached:Profiler	Profiler	src/editor/editor_windows.cpp:424	tab drag; Move to New Window; Move to Main Window	singleton moved; frame and resource measurements	tests/test_editor.cpp:2580 (shared)	per-kind native focus, monitor scale, close and restore
+detached:Project	Project	src/editor/editor_windows.cpp:424	tab drag; Move to New Window; Move to Main Window	singleton moved; asset tree, imports and files	tests/test_editor.cpp:2580 (shared)	per-kind native focus, monitor scale, close and restore
+detached:Render	Render	src/editor/editor_windows.cpp:424	tab drag; Move to New Window; Move to Main Window; Render Only	singleton moved; render jobs and output	tests/test_editor.cpp:2580 (shared)	per-kind native focus, monitor scale, close and restore
+detached:Rigging	Rigging	src/editor/editor_windows.cpp:424	tab drag; Move to New Window; Move to Main Window	singleton moved; armature and pose	tests/test_editor.cpp:2580 (shared)	per-kind native focus, monitor scale, close and restore
+detached:Scene	Scene	src/editor/editor_windows.cpp:424	tab drag; Move to New Window; Move to Main Window; Duplicate into New Window	independent view; viewport, selection and scene edits	tests/test_editor.cpp:2580 (shared)	per-kind native focus, monitor scale, close and restore
+detached:Sequencer	Sequencer	src/editor/editor_windows.cpp:424	tab drag; Move to New Window; Move to Main Window	singleton moved; tracks, cuts and playback	tests/test_editor.cpp:2580 (shared)	per-kind native focus, monitor scale, close and restore
+detached:Textures	Textures	src/editor/editor_windows.cpp:424	tab drag; Move to New Window; Move to Main Window	singleton moved; image assets and layers	tests/test_editor.cpp:2580 (shared)	per-kind native focus, monitor scale, close and restore
+detached:Tools	Modeling Tools	src/editor/editor_windows.cpp:424	tab drag; Move to New Window; Move to Main Window	singleton moved; tool modes and mesh edits	tests/test_editor.cpp:2580 (shared)	per-kind native focus, monitor scale, close and restore
+detached:UVEditor	UV Editor	src/editor/editor_windows.cpp:424	tab drag; Move to New Window; Move to Main Window	singleton moved; UV selection and coordinates	tests/test_editor.cpp:2580 (shared)	per-kind native focus, monitor scale, close and restore
+detached:VersionControl	Version Control	src/editor/editor_windows.cpp:424	tab drag; Move to New Window; Move to Main Window	singleton moved; project checkout and GitHub operations	tests/test_editor.cpp:2580 (shared)	per-kind native focus, monitor scale, close and restore
+dialog:About	About	src/editor/editor.cpp:5608	About Blendity via src/editor/editor.cpp:1620	build information	tests/test_hci.cpp:309 (shared)	valid setup, accept, cancel and focus return
+dialog:Ai	Ai	src/editor/editor.cpp:5477	AI tools via src/editor/ai_ui.cpp:419	AI settings	tests/test_hci.cpp:309 (shared)	valid setup, accept, cancel and focus return
+dialog:Bake	Bake	src/editor/editor.cpp:5461	Bake or bakedialog via src/editor/editor.cpp:1377, src/editor/editor.cpp:1381, src/editor/editor_commands.cpp:1280	baking settings and jobs	tests/test_hci.cpp:309 (shared)	valid setup, accept, cancel and focus return
+dialog:Boolean	Boolean	src/editor/editor.cpp:5522	Boolean tool via src/editor/editor.cpp:1454	operand order and mesh	tests/test_hci.cpp:309 (shared)	valid setup, accept, cancel and focus return
+dialog:Collaboration	Collaboration	src/editor/editor.cpp:5357	File > Collaboration via src/editor/collaboration_panel.cpp:160, src/editor/editor.cpp:1178	collaboration setup	tests/test_hci.cpp:309 (shared)	valid setup, accept, cancel and focus return
+dialog:DeleteLayout	DeleteLayout	src/editor/workspaces.cpp:189	Delete Layout	saved layouts	tests/test_animation.cpp:1861 (shared)	confirm, cancel and focus
+dialog:Export	Export	src/editor/editor.cpp:5426	Export scene via src/editor/editor.cpp:3934	scene export and output files	tests/test_hci.cpp:309 (shared)	valid setup, accept, cancel and focus return
 dialog:ExportBoard	ExportBoard	src/editor/board_window.cpp:479	Board export	board image file	tests/test_board.cpp:594 (shared)	confirm, cancel and focus
-dialog:ExportTextures	ExportTextures	src/editor/editor.cpp:5474	Export textures via src/editor/texture_window.cpp:399	texture output	tests/test_hci.cpp:309 (shared)	valid setup, accept, cancel and focus return
-dialog:FirstRunTier	FirstRunTier	src/editor/editor.cpp:5462	Welcome via src/editor/editor.cpp:1601, src/editor/editor.cpp:5711	first-run quality settings	tests/test_hci.cpp:309 (shared)	valid setup, accept, cancel and focus return
-dialog:HairRig	HairRig	src/editor/editor.cpp:5450	Rig Hair from Mesh via src/editor/editor_commands.cpp:1409, src/editor/rigging_window.cpp:161	hair chains and skin	tests/test_hci.cpp:309 (shared)	valid setup, accept, cancel and focus return
-dialog:History	History	src/editor/editor.cpp:5443	Changelog via src/editor/project_home.cpp:171, src/editor/updater.cpp:486	version history	tests/test_hci.cpp:309 (shared)	valid setup, accept, cancel and focus return
-dialog:ImportObj	ImportObj	src/editor/editor.cpp:5391	Import fallback via src/editor/editor.cpp:2951	asset import	tests/test_hci.cpp:309 (shared)	valid setup, accept, cancel and focus return
-dialog:ImportPreview	ImportPreview	src/editor/editor.cpp:5415	Import asset via src/editor/assets.cpp:980	import options and preview	tests/test_hci.cpp:309 (shared)	valid setup, accept, cancel and focus return
-dialog:Libraries	Libraries	src/editor/editor.cpp:5439	Libraries via src/editor/updater.cpp:371	optional runtime libraries	tests/test_hci.cpp:309 (shared)	valid setup, accept, cancel and focus return
-dialog:MoonRay	MoonRay	src/editor/editor.cpp:5466	MoonRay setup via src/editor/moonray_ui.cpp:91, src/editor/moonray_ui.cpp:105	MoonRay setup	tests/test_hci.cpp:309 (shared)	valid setup, accept, cancel and focus return
-dialog:OpenScene	OpenScene	src/editor/editor.cpp:5390	Open Scene fallback via src/editor/editor.cpp:2965	scene replacement	tests/test_hci.cpp:309 (shared)	valid setup, accept, cancel and focus return
-dialog:Preferences	Preferences	src/editor/editor.cpp:5621	Preferences or console via src/editor/editor.cpp:1254, src/editor/editor_commands.cpp:1825	user settings	tests/test_hci.cpp:309 (shared)	valid setup, accept, cancel and focus return
-dialog:ProjectHome	ProjectHome	src/editor/editor.cpp:5353	startup or File > Projects and Recovery via src/editor/project_home.cpp:148	project selection and recovery	tests/test_hci.cpp:309 (shared)	valid setup, accept, cancel and focus return
-dialog:Report	Report	src/editor/editor.cpp:5458	Show report via src/editor/ui_pickers.cpp:109	report files	tests/test_hci.cpp:309 (shared)	valid setup, accept, cancel and focus return
-dialog:SaveAs	SaveAs	src/editor/editor.cpp:5357	Save Scene As fallback via src/editor/editor.cpp:2858	scene path and save	tests/test_hci.cpp:309 (shared)	valid setup, accept, cancel and focus return
-dialog:SaveLayout	SaveLayout	src/editor/workspaces.cpp:144	Save Layout	named layout	tests/test_animation.cpp:1861 (shared)	confirm, cancel and focus
-dialog:SaveSmat	SaveSmat	src/editor/editor.cpp:5510	Save smart material via src/editor/surface_ui.cpp:139	smart material file	tests/test_hci.cpp:309 (shared)	valid setup, accept, cancel and focus return
-dialog:SourceImport	SourceImport	src/editor/editor.cpp:5411	Import Source via src/editor/source_import_picker.cpp:15	Source asset input	tests/test_hci.cpp:309 (shared)	valid setup, accept, cancel and focus return
-dialog:Unbake	Unbake	src/editor/editor.cpp:5556	Unbake edited mesh via src/editor/blockout_editor.cpp:1817	baked mesh replacement	tests/test_hci.cpp:309 (shared)	valid setup, accept, cancel and focus return
-dialog:UnsavedChanges	UnsavedChanges	src/editor/editor.cpp:5578	Replace dirty scene via src/editor/history_window.cpp:107	dirty scene and pending action	tests/test_hci.cpp:309 (shared)	valid setup, accept, cancel and focus return
-dialog:Update	Update	src/editor/editor.cpp:5432	Update check via src/editor/updater.cpp:96	release selection	tests/test_hci.cpp:309 (shared)	valid setup, accept, cancel and focus return
-hub:Clone	Clone from GitHub...	src/editor/project_home.cpp:184	startup or File > Projects and Recovery > Clone from GitHub...	clone destination	tests/test_editor.cpp:18138 (shared)	conditional visibility and outcome
-hub:Close	Close	src/editor/project_home.cpp:200	startup or File > Projects and Recovery > Close	dialog visibility	tests/test_editor.cpp:18138 (shared)	conditional visibility and outcome
-hub:Forget	Forget	src/editor/project_home.cpp:113	startup or File > Projects and Recovery > Forget	recent list	tests/test_editor.cpp:18089 (shared)	conditional visibility and outcome
-hub:History	Changelog	src/editor/project_home.cpp:169	startup or File > Projects and Recovery > Changelog	release history	tests/test_editor.cpp:18138 (shared)	conditional visibility and outcome
-hub:New	New Project...	src/editor/project_home.cpp:180	startup or File > Projects and Recovery > New Project...	new project files	tests/test_editor.cpp:18138 (shared)	conditional visibility and outcome
-hub:Next	Next	src/editor/project_home.cpp:93	startup or File > Projects and Recovery > Next	bookmark page	tests/test_editor.cpp:18059 (shared)	conditional visibility and outcome
-hub:Older	Browse older copies...	src/editor/project_home.cpp:194	startup or File > Projects and Recovery > Browse older copies...	recovery picker	tests/test_editor.cpp:18294 (shared)	conditional visibility and outcome
-hub:Open	Open Project...	src/editor/project_home.cpp:181	startup or File > Projects and Recovery > Open Project...	project root	tests/test_editor.cpp:18138 (shared)	conditional visibility and outcome
-hub:OpenBookmark	Continue / Open	src/editor/project_home.cpp:110	startup or File > Projects and Recovery > Continue / Open	current or bookmarked project	tests/test_editor.cpp:18089 (shared)	conditional visibility and outcome
-hub:Pin	Pin / Unpin	src/editor/project_home.cpp:112	startup or File > Projects and Recovery > Pin / Unpin	bookmark order	tests/test_editor.cpp:18089 (shared)	conditional visibility and outcome
-hub:Previous	Previous	src/editor/project_home.cpp:91	startup or File > Projects and Recovery > Previous	bookmark page	tests/test_editor.cpp:18059 (shared)	conditional visibility and outcome
-hub:Recovery	Recovery copy	src/editor/project_home.cpp:189	startup or File > Projects and Recovery > Recovery copy	recovered scene	tests/test_editor.cpp:18294 (shared)	conditional visibility and outcome
-hub:Save	Save Project	src/editor/project_home.cpp:182	startup or File > Projects and Recovery > Save Project	project files	tests/test_editor.cpp:18138 (shared)	conditional visibility and outcome
-hub:Setup	Set Up GitHub...	src/editor/project_home.cpp:183	startup or File > Projects and Recovery > Set Up GitHub...	repository setup	tests/test_editor.cpp:18138 (shared)	conditional visibility and outcome
-hub:Updates	Check for Updates	src/editor/project_home.cpp:166	startup or File > Projects and Recovery > Check for Updates	release metadata	tests/test_editor.cpp:18138 (shared)	conditional visibility and outcome
-palette:applymods	Apply Modifiers	src/editor/command_palette.cpp:43	palette > applymods	Mesh / scene objects and components	tests/test_editor.cpp:2737 (shared)	name collision and activation
-palette:bake start	Generate Lighting	src/editor/command_palette.cpp:35	palette > bake start	Lighting / render, light and output jobs	tests/test_editor.cpp:2737 (shared)	name collision and activation
-palette:bakedialog maps	Bake Mesh Maps...	src/editor/command_palette.cpp:46	palette > bakedialog maps	Texturing / render, light and output jobs	tests/test_editor.cpp:2737 (shared)	name collision and activation
-palette:bakedialog textures	Bake Textures...	src/editor/command_palette.cpp:47	palette > bakedialog textures	Texturing / render, light and output jobs	tests/test_editor.cpp:2737 (shared)	name collision and activation
-palette:develop look	Use as Camera Look	src/editor/command_palette.cpp:37	palette > develop look	Editing / materials, textures and paint	tests/test_editor.cpp:2737 (shared)	name collision and activation
-palette:develop open render	Develop the Last Render	src/editor/command_palette.cpp:36	palette > develop open render	Editing / materials, textures and paint	tests/test_editor.cpp:2737 (shared)	name collision and activation
-palette:dock bringback	Bring Windows Back	src/editor/command_palette.cpp:52	palette > dock bringback	Windows / editor preferences, tools and docks	tests/test_editor.cpp:2737 (shared)	name collision and activation
-palette:hair dialog	Rig Hair from Mesh	src/editor/command_palette.cpp:24	palette > hair dialog	Rigging / rig, skin and animation	tests/test_editor.cpp:2737 (shared)	name collision and activation
-palette:livelink start	Start Live Link	src/editor/command_palette.cpp:38	palette > livelink start	Live Link / external connections and devices	tests/test_editor.cpp:2737 (shared)	name collision and activation
-palette:manual	Manual	src/editor/command_palette.cpp:49	palette > manual	Help / external manual in browser	tests/test_editor.cpp:2737 (shared)	name collision and activation
-palette:newmat	New Material Asset	src/editor/command_palette.cpp:44	palette > newmat	Materials / asset and material files	tests/test_editor.cpp:2737 (shared)	name collision and activation
-palette:preferences	Preferences	src/editor/command_palette.cpp:48	palette > preferences	Edit / editor preferences, tools and docks	tests/test_editor.cpp:2737 (shared)	name collision and activation
-palette:preview	Render Preview	src/editor/command_palette.cpp:33	palette > preview	Render / viewport and camera controls	tests/test_editor.cpp:2737 (shared)	name collision and activation
-palette:quality high	High Viewport Quality	src/editor/command_palette.cpp:58	palette > quality high	Performance / viewport and camera controls	tests/test_editor.cpp:2737 (shared)	name collision and activation
-palette:quality low	Low Viewport Quality	src/editor/command_palette.cpp:56	palette > quality low	Performance / viewport and camera controls	tests/test_editor.cpp:2737 (shared)	name collision and activation
-palette:quality medium	Medium Viewport Quality	src/editor/command_palette.cpp:57	palette > quality medium	Performance / viewport and camera controls	tests/test_editor.cpp:2737 (shared)	name collision and activation
-palette:references	References	src/editor/command_palette.cpp:50	palette > references	Help / editor preferences, tools and docks	tests/test_editor.cpp:2737 (shared)	name collision and activation
-palette:report stats	Scene Statistics	src/editor/command_palette.cpp:51	palette > report stats	Help / diagnostics and console	tests/test_editor.cpp:2737 (shared)	name collision and activation
-palette:report uv report	UV Report	src/editor/command_palette.cpp:32	palette > report uv report	UV / diagnostics and console	tests/test_editor.cpp:2737 (shared)	name collision and activation
-palette:rig autoik	Auto IK on Selected Skeleton	src/editor/command_palette.cpp:27	palette > rig autoik	Rigging / rig, skin and animation	tests/test_editor.cpp:2737 (shared)	name collision and activation
-palette:rig humanoid	Humanoid Rig	src/editor/command_palette.cpp:25	palette > rig humanoid	Rigging / rig, skin and animation	tests/test_editor.cpp:2737 (shared)	name collision and activation
-palette:rig quadruped	Quadruped Rig	src/editor/command_palette.cpp:26	palette > rig quadruped	Rigging / rig, skin and animation	tests/test_editor.cpp:2737 (shared)	name collision and activation
-palette:saverender	Save Render	src/editor/command_palette.cpp:34	palette > saverender	Render / render, light and output jobs	tests/test_editor.cpp:2737 (shared)	name collision and activation
-palette:separate loose	Separate Loose Parts	src/editor/command_palette.cpp:42	palette > separate loose	Mesh / mesh topology, selection or attributes	tests/test_editor.cpp:2737 (shared)	name collision and activation
-palette:smooth	Smooth	src/editor/command_palette.cpp:41	palette > smooth	Mesh / mesh topology, selection or attributes	tests/test_editor.cpp:2737 (shared)	name collision and activation
-palette:subdivide	Subdivide	src/editor/command_palette.cpp:40	palette > subdivide	Mesh / mesh topology, selection or attributes	tests/test_editor.cpp:2737 (shared)	name collision and activation
-palette:surface new	New Surface	src/editor/command_palette.cpp:45	palette > surface new	Texturing / materials, textures and paint	tests/test_editor.cpp:2737 (shared)	name collision and activation
-palette:uv pack	Pack Islands	src/editor/command_palette.cpp:31	palette > uv pack	UV / UV selection and coordinates	tests/test_editor.cpp:2737 (shared)	name collision and activation
-palette:uv parts	Part Unwrap	src/editor/command_palette.cpp:30	palette > uv parts	UV / UV selection and coordinates	tests/test_editor.cpp:2737 (shared)	name collision and activation
-palette:uv smart	Smart UV Project	src/editor/command_palette.cpp:29	palette > uv smart	UV / UV selection and coordinates	tests/test_editor.cpp:2737 (shared)	name collision and activation
-palette:uv unwrap	Unwrap (LSCM)	src/editor/command_palette.cpp:28	palette > uv unwrap	UV / UV selection and coordinates	tests/test_editor.cpp:2737 (shared)	name collision and activation
-palette:window Live Link	Install a Bridge...	src/editor/command_palette.cpp:39	palette > window Live Link	Live Link / editor preferences, tools and docks	tests/test_editor.cpp:2737 (shared)	name collision and activation
-picker:board_window/open_path/Add_Image_to_the_Board	Add Image to the Board	src/editor/board_window.cpp:1416	native open_path	Add Image to the Board path	tests/test_editor.cpp:6746 (shared)	OS picker, cancellation and target change
-picker:board_window/save_path/Export_the_Board	Export the Board	src/editor/board_window.cpp:523	native save_path	Export the Board path	tests/test_editor.cpp:6746 (shared)	OS picker, cancellation and target change
-picker:editing_window/open_path/Open_in_Editing	Open in Editing	src/editor/editing_window.cpp:122	native open_path	Open in Editing path	tests/test_editor.cpp:6746 (shared)	OS picker, cancellation and target change
-picker:editing_window/save_path/Export_Edited_Image	Export Edited Image	src/editor/editing_window.cpp:145	native save_path	Export Edited Image path	tests/test_editor.cpp:6746 (shared)	OS picker, cancellation and target change
-picker:editor/open_path/Import_Model_or_Motion	Import Model or Motion	src/editor/editor.cpp:2949	native open_path	Import Model or Motion path	tests/test_editor.cpp:6746 (shared)	OS picker, cancellation and target change
-picker:editor/open_path/Open_Scene	Open Scene	src/editor/editor.cpp:2962	native open_path	Open Scene path	tests/test_editor.cpp:6746 (shared)	OS picker, cancellation and target change
-picker:editor/open_path/Reference_Image	Reference Image	src/editor/editor.cpp:1292	native open_path	Reference Image path	tests/test_editor.cpp:6746 (shared)	OS picker, cancellation and target change
-picker:editor/save_path/Export	Export	src/editor/editor.cpp:3946	native save_path	Export path	tests/test_editor.cpp:6746 (shared)	OS picker, cancellation and target change
-picker:editor/save_path/Save_Scene_As	Save Scene As	src/editor/editor.cpp:2854	native save_path	Save Scene As path	tests/test_editor.cpp:6746 (shared)	OS picker, cancellation and target change
-picker:editor/save_path/Save_Screenshot	Save Screenshot	src/editor/editor.cpp:4100	native save_path	Save Screenshot path	tests/test_editor.cpp:6746 (shared)	OS picker, cancellation and target change
-picker:livelink_install/folder/bridge_location	bridge location	src/editor/livelink_install.cpp:272	native folder	bridge location path	tests/test_editor.cpp:6746 (shared)	OS picker, cancellation and target change
-picker:project_home/folder/Choose_an_empty_project_folder_/_Open_Project	Choose an empty project folder / Open Project	src/editor/project_home.cpp:15	native folder	Choose an empty project folder / Open Project path	tests/test_editor.cpp:6746 (shared)	OS picker, cancellation and target change
-picker:project_home/open_path/Recovery_copies	Recovery copies	src/editor/project_home.cpp:197	native open_path	Recovery copies path	tests/test_editor.cpp:6746 (shared)	OS picker, cancellation and target change
-picker:render_view/save_path/Save_Render	Save Render	src/editor/render_view.cpp:2964	native save_path	Save Render path	tests/test_editor.cpp:6746 (shared)	OS picker, cancellation and target change
-picker:source_import_picker/folder/Add_a_Source_Content_Root_/_Choose_a_Workshop_Folder	Add a Source Content Root / Choose a Workshop Folder	src/editor/source_import_picker.cpp:158	native folder	Add a Source Content Root / Choose a Workshop Folder path	tests/test_editor.cpp:6746 (shared)	OS picker, cancellation and target change
-picker:source_import_picker/open_path/Add_a_VPK_/_Choose_a_Source_Model,_Map_or_VPK	Add a VPK / Choose a Source Model, Map or VPK	src/editor/source_import_picker.cpp:159	native open_path	Add a VPK / Choose a Source Model, Map or VPK path	tests/test_editor.cpp:6746 (shared)	OS picker, cancellation and target change
-picker:ui_pickers/folder/image_or_path_field	image or path field	src/editor/ui_pickers.cpp:78	native folder	image or path field path	tests/test_editor.cpp:6746 (shared)	OS picker, cancellation and target change
-picker:ui_pickers/open_path/image_or_path_field	image or path field	src/editor/ui_pickers.cpp:52	native open_path	image or path field path	tests/test_editor.cpp:6746 (shared)	OS picker, cancellation and target change
-picker:ui_pickers/open_path/image_or_path_field/browse	image or path field	src/editor/ui_pickers.cpp:80	native open_path	image or path field path	tests/test_editor.cpp:6746 (shared)	OS picker, cancellation and target change
-picker:ui_pickers/save_path/image_or_path_field	image or path field	src/editor/ui_pickers.cpp:79	native save_path	image or path field path	tests/test_editor.cpp:6746 (shared)	OS picker, cancellation and target change
-picker:unity_package_ui/open_path/Import_Unity_Package	Import Unity Package	src/editor/unity_package_ui.cpp:199	native open_path	Import Unity Package path	tests/test_editor.cpp:6746 (shared)	OS picker, cancellation and target change
-picker:version_control_github/folder/Choose_an_empty_destination_folder	Choose an empty destination folder	src/editor/version_control_github.cpp:242	native folder	Choose an empty destination folder path	tests/test_editor.cpp:6746 (shared)	OS picker, cancellation and target change
-window:Animation	Animation	src/editor/modules.cpp:36 / src/editor/animation_window.cpp:1524	Window; palette	tracks, keys and timeline	tests/test_editor.cpp:1786	actual focus, input and outcome
+dialog:ExportTextures	ExportTextures	src/editor/editor.cpp:5481	Export textures via src/editor/texture_window.cpp:399	texture output	tests/test_hci.cpp:309 (shared)	valid setup, accept, cancel and focus return
+dialog:FirstRunTier	FirstRunTier	src/editor/editor.cpp:5469	Welcome via src/editor/editor.cpp:1603, src/editor/editor.cpp:5721	first-run quality settings	tests/test_hci.cpp:309 (shared)	valid setup, accept, cancel and focus return
+dialog:HairRig	HairRig	src/editor/editor.cpp:5457	Rig Hair from Mesh via src/editor/editor_commands.cpp:1409, src/editor/rigging_window.cpp:161	hair chains and skin	tests/test_hci.cpp:309 (shared)	valid setup, accept, cancel and focus return
+dialog:History	History	src/editor/editor.cpp:5450	Changelog via src/editor/project_home.cpp:171, src/editor/updater.cpp:486	version history	tests/test_hci.cpp:309 (shared)	valid setup, accept, cancel and focus return
+dialog:ImportObj	ImportObj	src/editor/editor.cpp:5398	Import fallback via src/editor/editor.cpp:2954	asset import	tests/test_hci.cpp:309 (shared)	valid setup, accept, cancel and focus return
+dialog:ImportPreview	ImportPreview	src/editor/editor.cpp:5422	Import asset via src/editor/assets.cpp:980	import options and preview	tests/test_hci.cpp:309 (shared)	valid setup, accept, cancel and focus return
+dialog:Libraries	Libraries	src/editor/editor.cpp:5446	Libraries via src/editor/updater.cpp:371	optional runtime libraries	tests/test_hci.cpp:309 (shared)	valid setup, accept, cancel and focus return
+dialog:MoonRay	MoonRay	src/editor/editor.cpp:5473	MoonRay setup via src/editor/moonray_ui.cpp:91, src/editor/moonray_ui.cpp:105	MoonRay setup	tests/test_hci.cpp:309 (shared)	valid setup, accept, cancel and focus return
+dialog:OpenScene	OpenScene	src/editor/editor.cpp:5397	Open Scene fallback via src/editor/editor.cpp:2968	scene replacement	tests/test_hci.cpp:309 (shared)	valid setup, accept, cancel and focus return
+dialog:Preferences	Preferences	src/editor/editor.cpp:5628	Preferences or console via src/editor/editor.cpp:1256, src/editor/editor_commands.cpp:1825	user settings	tests/test_hci.cpp:309 (shared)	valid setup, accept, cancel and focus return
+dialog:ProjectHome	ProjectHome	src/editor/editor.cpp:5360	startup or File > Projects and Recovery via src/editor/project_home.cpp:148	project selection and recovery	tests/test_hci.cpp:309 (shared)	valid setup, accept, cancel and focus return
+dialog:Report	Report	src/editor/editor.cpp:5465	Show report via src/editor/ui_pickers.cpp:109	report files	tests/test_hci.cpp:309 (shared)	valid setup, accept, cancel and focus return
+dialog:SaveAs	SaveAs	src/editor/editor.cpp:5364	Save Scene As fallback via src/editor/editor.cpp:2861	scene path and save	tests/test_hci.cpp:309 (shared)	valid setup, accept, cancel and focus return
+dialog:SaveLayout	SaveLayout	src/editor/workspaces.cpp:189	Save Layout	named layout	tests/test_animation.cpp:1861 (shared)	confirm, cancel and focus
+dialog:SaveSmat	SaveSmat	src/editor/editor.cpp:5517	Save smart material via src/editor/surface_ui.cpp:139	smart material file	tests/test_hci.cpp:309 (shared)	valid setup, accept, cancel and focus return
+dialog:SourceImport	SourceImport	src/editor/editor.cpp:5418	Import Source via src/editor/source_import_picker.cpp:15	Source asset input	tests/test_hci.cpp:309 (shared)	valid setup, accept, cancel and focus return
+dialog:Unbake	Unbake	src/editor/editor.cpp:5563	Unbake edited mesh via src/editor/blockout_editor.cpp:1817	baked mesh replacement	tests/test_hci.cpp:309 (shared)	valid setup, accept, cancel and focus return
+dialog:UnsavedChanges	UnsavedChanges	src/editor/editor.cpp:5585	Replace dirty scene via src/editor/history_window.cpp:107	dirty scene and pending action	tests/test_hci.cpp:309 (shared)	valid setup, accept, cancel and focus return
+dialog:Update	Update	src/editor/editor.cpp:5439	Update check via src/editor/updater.cpp:96	release selection	tests/test_hci.cpp:309 (shared)	valid setup, accept, cancel and focus return
+hub:Clone	Clone from GitHub...	src/editor/project_home.cpp:184	startup or File > Projects and Recovery > Clone from GitHub...	clone destination	tests/test_editor.cpp:18139 (shared)	conditional visibility and outcome
+hub:Close	Close	src/editor/project_home.cpp:200	startup or File > Projects and Recovery > Close	dialog visibility	tests/test_editor.cpp:18139 (shared)	conditional visibility and outcome
+hub:Forget	Forget	src/editor/project_home.cpp:113	startup or File > Projects and Recovery > Forget	recent list	tests/test_editor.cpp:18090 (shared)	conditional visibility and outcome
+hub:History	Changelog	src/editor/project_home.cpp:169	startup or File > Projects and Recovery > Changelog	release history	tests/test_editor.cpp:18139 (shared)	conditional visibility and outcome
+hub:New	New Project...	src/editor/project_home.cpp:180	startup or File > Projects and Recovery > New Project...	new project files	tests/test_editor.cpp:18139 (shared)	conditional visibility and outcome
+hub:Next	Next	src/editor/project_home.cpp:93	startup or File > Projects and Recovery > Next	bookmark page	tests/test_editor.cpp:18060 (shared)	conditional visibility and outcome
+hub:Older	Browse older copies...	src/editor/project_home.cpp:194	startup or File > Projects and Recovery > Browse older copies...	recovery picker	tests/test_editor.cpp:18295 (shared)	conditional visibility and outcome
+hub:Open	Open Project...	src/editor/project_home.cpp:181	startup or File > Projects and Recovery > Open Project...	project root	tests/test_editor.cpp:18139 (shared)	conditional visibility and outcome
+hub:OpenBookmark	Continue / Open	src/editor/project_home.cpp:110	startup or File > Projects and Recovery > Continue / Open	current or bookmarked project	tests/test_editor.cpp:18090 (shared)	conditional visibility and outcome
+hub:Pin	Pin / Unpin	src/editor/project_home.cpp:112	startup or File > Projects and Recovery > Pin / Unpin	bookmark order	tests/test_editor.cpp:18090 (shared)	conditional visibility and outcome
+hub:Previous	Previous	src/editor/project_home.cpp:91	startup or File > Projects and Recovery > Previous	bookmark page	tests/test_editor.cpp:18060 (shared)	conditional visibility and outcome
+hub:Recovery	Recovery copy	src/editor/project_home.cpp:189	startup or File > Projects and Recovery > Recovery copy	recovered scene	tests/test_editor.cpp:18295 (shared)	conditional visibility and outcome
+hub:Save	Save Project	src/editor/project_home.cpp:182	startup or File > Projects and Recovery > Save Project	project files	tests/test_editor.cpp:18139 (shared)	conditional visibility and outcome
+hub:Setup	Set Up GitHub...	src/editor/project_home.cpp:183	startup or File > Projects and Recovery > Set Up GitHub...	repository setup	tests/test_editor.cpp:18139 (shared)	conditional visibility and outcome
+hub:Updates	Check for Updates	src/editor/project_home.cpp:166	startup or File > Projects and Recovery > Check for Updates	release metadata	tests/test_editor.cpp:18139 (shared)	conditional visibility and outcome
+palette:applymods	Apply Modifiers	src/editor/command_palette.cpp:43	palette > applymods	Mesh / scene objects and components	tests/test_editor.cpp:2738 (shared)	name collision and activation
+palette:bake start	Generate Lighting	src/editor/command_palette.cpp:35	palette > bake start	Lighting / render, light and output jobs	tests/test_editor.cpp:2738 (shared)	name collision and activation
+palette:bakedialog maps	Bake Mesh Maps...	src/editor/command_palette.cpp:46	palette > bakedialog maps	Texturing / render, light and output jobs	tests/test_editor.cpp:2738 (shared)	name collision and activation
+palette:bakedialog textures	Bake Textures...	src/editor/command_palette.cpp:47	palette > bakedialog textures	Texturing / render, light and output jobs	tests/test_editor.cpp:2738 (shared)	name collision and activation
+palette:develop look	Use as Camera Look	src/editor/command_palette.cpp:37	palette > develop look	Editing / materials, textures and paint	tests/test_editor.cpp:2738 (shared)	name collision and activation
+palette:develop open render	Develop the Last Render	src/editor/command_palette.cpp:36	palette > develop open render	Editing / materials, textures and paint	tests/test_editor.cpp:2738 (shared)	name collision and activation
+palette:dock bringback	Bring Windows Back	src/editor/command_palette.cpp:52	palette > dock bringback	Windows / editor preferences, tools and docks	tests/test_editor.cpp:2738 (shared)	name collision and activation
+palette:hair dialog	Rig Hair from Mesh	src/editor/command_palette.cpp:24	palette > hair dialog	Rigging / rig, skin and animation	tests/test_editor.cpp:2738 (shared)	name collision and activation
+palette:livelink start	Start Live Link	src/editor/command_palette.cpp:38	palette > livelink start	Live Link / external connections and devices	tests/test_editor.cpp:2738 (shared)	name collision and activation
+palette:manual	Manual	src/editor/command_palette.cpp:49	palette > manual	Help / external manual in browser	tests/test_editor.cpp:2738 (shared)	name collision and activation
+palette:newmat	New Material Asset	src/editor/command_palette.cpp:44	palette > newmat	Materials / asset and material files	tests/test_editor.cpp:2738 (shared)	name collision and activation
+palette:preferences	Preferences	src/editor/command_palette.cpp:48	palette > preferences	Edit / editor preferences, tools and docks	tests/test_editor.cpp:2738 (shared)	name collision and activation
+palette:preview	Render Preview	src/editor/command_palette.cpp:33	palette > preview	Render / viewport and camera controls	tests/test_editor.cpp:2738 (shared)	name collision and activation
+palette:quality high	High Viewport Quality	src/editor/command_palette.cpp:58	palette > quality high	Performance / viewport and camera controls	tests/test_editor.cpp:2738 (shared)	name collision and activation
+palette:quality low	Low Viewport Quality	src/editor/command_palette.cpp:56	palette > quality low	Performance / viewport and camera controls	tests/test_editor.cpp:2738 (shared)	name collision and activation
+palette:quality medium	Medium Viewport Quality	src/editor/command_palette.cpp:57	palette > quality medium	Performance / viewport and camera controls	tests/test_editor.cpp:2738 (shared)	name collision and activation
+palette:references	References	src/editor/command_palette.cpp:50	palette > references	Help / editor preferences, tools and docks	tests/test_editor.cpp:2738 (shared)	name collision and activation
+palette:report stats	Scene Statistics	src/editor/command_palette.cpp:51	palette > report stats	Help / diagnostics and console	tests/test_editor.cpp:2738 (shared)	name collision and activation
+palette:report uv report	UV Report	src/editor/command_palette.cpp:32	palette > report uv report	UV / diagnostics and console	tests/test_editor.cpp:2738 (shared)	name collision and activation
+palette:rig autoik	Auto IK on Selected Skeleton	src/editor/command_palette.cpp:27	palette > rig autoik	Rigging / rig, skin and animation	tests/test_editor.cpp:2738 (shared)	name collision and activation
+palette:rig humanoid	Humanoid Rig	src/editor/command_palette.cpp:25	palette > rig humanoid	Rigging / rig, skin and animation	tests/test_editor.cpp:2738 (shared)	name collision and activation
+palette:rig quadruped	Quadruped Rig	src/editor/command_palette.cpp:26	palette > rig quadruped	Rigging / rig, skin and animation	tests/test_editor.cpp:2738 (shared)	name collision and activation
+palette:saverender	Save Render	src/editor/command_palette.cpp:34	palette > saverender	Render / render, light and output jobs	tests/test_editor.cpp:2738 (shared)	name collision and activation
+palette:separate loose	Separate Loose Parts	src/editor/command_palette.cpp:42	palette > separate loose	Mesh / mesh topology, selection or attributes	tests/test_editor.cpp:2738 (shared)	name collision and activation
+palette:smooth	Smooth	src/editor/command_palette.cpp:41	palette > smooth	Mesh / mesh topology, selection or attributes	tests/test_editor.cpp:2738 (shared)	name collision and activation
+palette:subdivide	Subdivide	src/editor/command_palette.cpp:40	palette > subdivide	Mesh / mesh topology, selection or attributes	tests/test_editor.cpp:2738 (shared)	name collision and activation
+palette:surface new	New Surface	src/editor/command_palette.cpp:45	palette > surface new	Texturing / materials, textures and paint	tests/test_editor.cpp:2738 (shared)	name collision and activation
+palette:uv pack	Pack Islands	src/editor/command_palette.cpp:31	palette > uv pack	UV / UV selection and coordinates	tests/test_editor.cpp:2738 (shared)	name collision and activation
+palette:uv parts	Part Unwrap	src/editor/command_palette.cpp:30	palette > uv parts	UV / UV selection and coordinates	tests/test_editor.cpp:2738 (shared)	name collision and activation
+palette:uv smart	Smart UV Project	src/editor/command_palette.cpp:29	palette > uv smart	UV / UV selection and coordinates	tests/test_editor.cpp:2738 (shared)	name collision and activation
+palette:uv unwrap	Unwrap (LSCM)	src/editor/command_palette.cpp:28	palette > uv unwrap	UV / UV selection and coordinates	tests/test_editor.cpp:2738 (shared)	name collision and activation
+palette:window Live Link	Install a Bridge...	src/editor/command_palette.cpp:39	palette > window Live Link	Live Link / editor preferences, tools and docks	tests/test_editor.cpp:2738 (shared)	name collision and activation
+picker:board_window/open_path/Add_Image_to_the_Board	Add Image to the Board	src/editor/board_window.cpp:1416	native open_path	Add Image to the Board path	tests/test_editor.cpp:6747 (shared)	OS picker, cancellation and target change
+picker:board_window/save_path/Export_the_Board	Export the Board	src/editor/board_window.cpp:523	native save_path	Export the Board path	tests/test_editor.cpp:6747 (shared)	OS picker, cancellation and target change
+picker:editing_window/open_path/Open_in_Editing	Open in Editing	src/editor/editing_window.cpp:122	native open_path	Open in Editing path	tests/test_editor.cpp:6747 (shared)	OS picker, cancellation and target change
+picker:editing_window/save_path/Export_Edited_Image	Export Edited Image	src/editor/editing_window.cpp:145	native save_path	Export Edited Image path	tests/test_editor.cpp:6747 (shared)	OS picker, cancellation and target change
+picker:editor/open_path/Import_Model_or_Motion	Import Model or Motion	src/editor/editor.cpp:2952	native open_path	Import Model or Motion path	tests/test_editor.cpp:6747 (shared)	OS picker, cancellation and target change
+picker:editor/open_path/Open_Scene	Open Scene	src/editor/editor.cpp:2965	native open_path	Open Scene path	tests/test_editor.cpp:6747 (shared)	OS picker, cancellation and target change
+picker:editor/open_path/Reference_Image	Reference Image	src/editor/editor.cpp:1294	native open_path	Reference Image path	tests/test_editor.cpp:6747 (shared)	OS picker, cancellation and target change
+picker:editor/save_path/Export	Export	src/editor/editor.cpp:3953	native save_path	Export path	tests/test_editor.cpp:6747 (shared)	OS picker, cancellation and target change
+picker:editor/save_path/Save_Scene_As	Save Scene As	src/editor/editor.cpp:2857	native save_path	Save Scene As path	tests/test_editor.cpp:6747 (shared)	OS picker, cancellation and target change
+picker:editor/save_path/Save_Screenshot	Save Screenshot	src/editor/editor.cpp:4107	native save_path	Save Screenshot path	tests/test_editor.cpp:6747 (shared)	OS picker, cancellation and target change
+picker:livelink_install/folder/bridge_location	bridge location	src/editor/livelink_install.cpp:272	native folder	bridge location path	tests/test_editor.cpp:6747 (shared)	OS picker, cancellation and target change
+picker:project_home/folder/Choose_an_empty_project_folder_/_Open_Project	Choose an empty project folder / Open Project	src/editor/project_home.cpp:15	native folder	Choose an empty project folder / Open Project path	tests/test_editor.cpp:6747 (shared)	OS picker, cancellation and target change
+picker:project_home/open_path/Recovery_copies	Recovery copies	src/editor/project_home.cpp:197	native open_path	Recovery copies path	tests/test_editor.cpp:6747 (shared)	OS picker, cancellation and target change
+picker:render_view/save_path/Save_Render	Save Render	src/editor/render_view.cpp:2964	native save_path	Save Render path	tests/test_editor.cpp:6747 (shared)	OS picker, cancellation and target change
+picker:source_import_picker/folder/Add_a_Source_Content_Root_/_Choose_a_Workshop_Folder	Add a Source Content Root / Choose a Workshop Folder	src/editor/source_import_picker.cpp:158	native folder	Add a Source Content Root / Choose a Workshop Folder path	tests/test_editor.cpp:6747 (shared)	OS picker, cancellation and target change
+picker:source_import_picker/open_path/Add_a_VPK_/_Choose_a_Source_Model,_Map_or_VPK	Add a VPK / Choose a Source Model, Map or VPK	src/editor/source_import_picker.cpp:159	native open_path	Add a VPK / Choose a Source Model, Map or VPK path	tests/test_editor.cpp:6747 (shared)	OS picker, cancellation and target change
+picker:ui_pickers/folder/image_or_path_field	image or path field	src/editor/ui_pickers.cpp:78	native folder	image or path field path	tests/test_editor.cpp:6747 (shared)	OS picker, cancellation and target change
+picker:ui_pickers/open_path/image_or_path_field	image or path field	src/editor/ui_pickers.cpp:52	native open_path	image or path field path	tests/test_editor.cpp:6747 (shared)	OS picker, cancellation and target change
+picker:ui_pickers/open_path/image_or_path_field/browse	image or path field	src/editor/ui_pickers.cpp:80	native open_path	image or path field path	tests/test_editor.cpp:6747 (shared)	OS picker, cancellation and target change
+picker:ui_pickers/save_path/image_or_path_field	image or path field	src/editor/ui_pickers.cpp:79	native save_path	image or path field path	tests/test_editor.cpp:6747 (shared)	OS picker, cancellation and target change
+picker:unity_package_ui/open_path/Import_Unity_Package	Import Unity Package	src/editor/unity_package_ui.cpp:199	native open_path	Import Unity Package path	tests/test_editor.cpp:6747 (shared)	OS picker, cancellation and target change
+picker:version_control_github/folder/Choose_an_empty_destination_folder	Choose an empty destination folder	src/editor/version_control_github.cpp:242	native folder	Choose an empty destination folder path	tests/test_editor.cpp:6747 (shared)	OS picker, cancellation and target change
+window:Animation	Animation	src/editor/modules.cpp:36 / src/editor/animation_window.cpp:1524	Window; palette	tracks, keys and timeline	tests/test_editor.cpp:1787	actual focus, input and outcome
 window:Avatar	Avatar	src/editor/modules.cpp:45 / src/editor/avatar_ui.cpp:161	Window; palette	avatar validation and export	tests/test_livelink.cpp:1985	actual focus, input and outcome
 window:Board	Board	src/editor/modules.cpp:44 / src/editor/board_window.cpp:1328	Window; palette	references and local undo	tests/test_board.cpp:97	actual focus, input and outcome
-window:Console	Console	src/editor/modules.cpp:25 / src/editor/panels.cpp:2506	Window; palette; window.console	log, history and commands	tests/test_render.cpp:6606	actual focus, input and outcome
+window:Console	Console	src/editor/modules.cpp:25 / src/editor/panels.cpp:2644	Window; palette; window.console	log, history and commands	tests/test_render.cpp:6606	actual focus, input and outcome
 window:Draw	Draw	src/editor/modules.cpp:41 / src/editor/sketch_pad.cpp:607	Window; palette	paper, strokes and canvas	tests/test_board.cpp:97	actual focus, input and outcome
-window:Editing	Editing	src/editor/modules.cpp:39 / src/editor/editing_window.cpp:605	Window; palette	image document and local undo	tests/test_editor.cpp:14877	actual focus, input and outcome
+window:Editing	Editing	src/editor/modules.cpp:39 / src/editor/editing_window.cpp:605	Window; palette	image document and local undo	tests/test_editor.cpp:14878	actual focus, input and outcome
 window:Game	Game	src/editor/modules.cpp:21 / src/editor/scene_view.cpp:2968	Window; palette; window.game	camera output and Play input	tests/test_animation.cpp:11200	actual focus, input and outcome
 window:Hierarchy	Hierarchy	src/editor/modules.cpp:22 / src/editor/panels.cpp:44	Window; palette; window.hierarchy	scene tree, selection, parenting	tests/test_animation.cpp:8733	actual focus, input and outcome
-window:History	History	src/editor/modules.cpp:43 / src/editor/history_window.cpp:45	Window; palette; window.history	scene and image undo positions	tests/test_editor.cpp:5152	actual focus, input and outcome
-window:Inspector	Inspector	src/editor/modules.cpp:23 / src/editor/panels.cpp:1648	Window; palette; window.inspector	selection, pinned object and component fields	tests/test_animation.cpp:2087	actual focus, input and outcome
-window:Layers	Layers	src/editor/modules.cpp:42 / src/editor/sketch_layers.cpp:247	Window; palette	drawing layers and visibility	tests/test_editor.cpp:3391	actual focus, input and outcome
-window:Learn	Learn	src/editor/modules.cpp:26 / src/editor/learn.cpp:55	Window; palette; window.learn	lessons, references and try-it actions	tests/test_editor.cpp:1786	actual focus, input and outcome
-window:Lighting	Lighting	src/editor/modules.cpp:33 / src/editor/panels.cpp:2795	Window; palette	lighting settings and bake jobs	tests/test_animation.cpp:1861	actual focus, input and outcome
-window:LiveLink	Live Link	src/editor/modules.cpp:38 / src/editor/livelink_window.cpp:174	Window; palette	external bridge session	tests/test_editor.cpp:6848	actual focus, input and outcome
+window:History	History	src/editor/modules.cpp:43 / src/editor/history_window.cpp:45	Window; palette; window.history	scene and image undo positions	tests/test_editor.cpp:5153	actual focus, input and outcome
+window:Inspector	Inspector	src/editor/modules.cpp:23 / src/editor/panels.cpp:1685	Window; palette; window.inspector	selection, pinned object and component fields	tests/test_animation.cpp:2087	actual focus, input and outcome
+window:Layers	Layers	src/editor/modules.cpp:42 / src/editor/sketch_layers.cpp:247	Window; palette	drawing layers and visibility	tests/test_editor.cpp:3392	actual focus, input and outcome
+window:Learn	Learn	src/editor/modules.cpp:26 / src/editor/learn.cpp:55	Window; palette; window.learn	lessons, references and try-it actions	tests/test_blockout.cpp:5763	actual focus, input and outcome
+window:Lighting	Lighting	src/editor/modules.cpp:33 / src/editor/panels.cpp:2954	Window; palette	lighting settings and bake jobs	tests/test_animation.cpp:1861	actual focus, input and outcome
+window:LiveLink	Live Link	src/editor/modules.cpp:38 / src/editor/livelink_window.cpp:174	Window; palette	external bridge session	tests/test_editor.cpp:6849	actual focus, input and outcome
 window:Materials	Materials	src/editor/modules.cpp:31 / src/editor/material_window.cpp:183	Window; palette	material slots and assets	tests/test_animation.cpp:1487	actual focus, input and outcome
 window:MyTools	My Tools	src/editor/modules.cpp:40 / src/editor/custom_panels.cpp:137	Window; palette	custom panels and commands	tests/test_input.cpp:1268	actual focus, input and outcome
 window:Network	Network	src/editor/modules.cpp:47 / src/editor/collaboration_panel.cpp:237	Window; palette	session and peers	tests/test_collab_host_menu.cpp:230	actual focus, input and outcome
-window:Profiler	Profiler	src/editor/modules.cpp:28 / src/editor/panels.cpp:2668	Window; palette; window.profiler	frame and resource measurements	tests/test_editor.cpp:1197	actual focus, input and outcome
+window:Profiler	Profiler	src/editor/modules.cpp:28 / src/editor/panels.cpp:2827	Window; palette; window.profiler	frame and resource measurements	tests/test_editor.cpp:1198	actual focus, input and outcome
 window:Project	Project	src/editor/modules.cpp:24 / src/editor/project_window.cpp:371	Window; palette; window.project	asset tree, imports and files	tests/test_assets.cpp:12711	actual focus, input and outcome
-window:Render	Render	src/editor/modules.cpp:29 / src/editor/panels.cpp:2923	Window; palette; window.render	render jobs and output	tests/test_editor.cpp:1702	actual focus, input and outcome
+window:Render	Render	src/editor/modules.cpp:29 / src/editor/panels.cpp:3082	Window; palette; window.render	render jobs and output	tests/test_editor.cpp:1703	actual focus, input and outcome
 window:Research	Research	src/editor/modules.cpp:27	retired; dock_open redirects to Learn references	reserved dock slot 7	tests/test_hci.cpp:281 (shared)	old layout migration
 window:Rigging	Rigging	src/editor/modules.cpp:35 / src/editor/rigging_window.cpp:109	Window; palette	armature and pose	tests/test_animation.cpp:1284	actual focus, input and outcome
 window:Scene	Scene	src/editor/modules.cpp:20 / src/editor/scene_view.cpp:51	Window; palette; window.scene	viewport, selection and scene edits	tests/test_animation.cpp:1817	actual focus, input and outcome
-window:Sequencer	Sequencer	src/editor/modules.cpp:37 / src/editor/sequencer_window.cpp:715	Window; palette	tracks, cuts and playback	tests/test_editor.cpp:1786	actual focus, input and outcome
+window:Sequencer	Sequencer	src/editor/modules.cpp:37 / src/editor/sequencer_window.cpp:715	Window; palette	tracks, cuts and playback	tests/test_editor.cpp:1787	actual focus, input and outcome
 window:Textures	Textures	src/editor/modules.cpp:34 / src/editor/texture_window.cpp:352	Window; palette	image assets and layers	tests/test_animation.cpp:1817	actual focus, input and outcome
 window:Tools	Modeling Tools	src/editor/modules.cpp:32 / src/editor/tools_window.cpp:48	Window; palette	tool modes and mesh edits	tests/test_blockout_openings.cpp:490	actual focus, input and outcome
 window:UVEditor	UV Editor	src/editor/modules.cpp:30 / src/editor/uv_editor.cpp:225	Window; palette; window.uv	UV selection and coordinates	tests/test_animation.cpp:1817	actual focus, input and outcome

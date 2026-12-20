@@ -35,7 +35,7 @@ Open the relevant lesson from the user's bound Learn command or the question mar
 - Learn and changelog.d/0852-context-help.md with README and usability guidance.
 
 ## Outcome
-Implementation ready for joined verification. Source checks compared the existing ordered titles with HEAD at e21a83de, found 65 unchanged positions and 65 distinct identifiers, and confirmed the 33 keys used in panel and tool mappings resolve. All 27 active window kinds have a route. Retired Research remains outside the mapping. No native build, runtime or independent approval is claimed here.
+Source checks compared the existing ordered titles with HEAD at e21a83de, found 65 unchanged positions and 65 distinct identifiers, and confirmed the 33 keys used in panel and tool mappings resolve. All 27 active window kinds have a route. Retired Research remains outside the mapping.
 
 ## Source references
 - src/editor/learn.h (Lesson::id), src/editor/lessons.cpp (kLessons and lesson_index) and src/editor/learn.cpp (draw_learn). Lesson indices and progress remain as before. Only the topic resolver uses the new identifiers.
@@ -49,3 +49,9 @@ Implementation ready for joined verification. Source checks compared the existin
 2. Place keyboard focus on an Inspector button with F6, move the pointer to Scene and press the bound Learn key. Check the objects lesson. With no selection, point at UV Editor and press it again for UV Mapping. Repeat with a detached UV Editor. Check that typing in a text field does not open Learn.
 3. With a job visible, Brief tooltips on and Status hints off, tab to a disabled Unwrap in Quick Favorites without hovering it. Check the reason and next step. Leave the pointer over unrelated help for a second and verify the explanation remains. Open Learn and check UV Mapping without a command, undo or cancellation. Recheck the existing task 0270 Sculpting question mark route.
 4. Run the 0852: filter in blockout and hci, followed by those groups, input and editor. Report the exact joined revision, results and any outstanding platform checks.
+
+### Joined verification
+
+The HCI and Blockout tests exercised focused help, the remapped shortcut and drag completion. The keyboard explanation stays visible while the pointer rests on another widget.
+
+Independent source review approved the corrected changes. See [0849](0849-personal-guidance.md#joined-verification) for the platform totals, test order and stress results.

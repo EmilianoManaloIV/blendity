@@ -1,6 +1,6 @@
 # 0851: Inspector field search, resets and numeric edits
 
-- **Status:** approved for implementation
+- **Status:** in review
 - **Authorization:** Owner-approved Inspector and numeric controls assignment through the Hub
 - **Requirements:** R-01, R-07, Q-03, Q-04, Q-05
 - **Decisions:** ADR 0123, ADR 0145. Reuse the existing Inspector and number evaluator.
@@ -51,3 +51,9 @@ Prior behavior audited in src/editor/panels.cpp (InspectorReflector::field_menu,
 Reused the [number expression evaluator](../../src/editor/ui.cpp), [component registry](../../src/scene/scene.cpp), [field reset and selection replay](../../src/editor/panels.cpp) and [editor Undo boundary](../../src/editor/editor.cpp). The [UI context](../../src/editor/ui.h) follows its window, so the search needs no new editor state or preference file. Search intentionally excludes separately drawn editing tools, modifier panels and material assets. Reflected controls still respect their component's visibility rules.
 
 The five new [editor tests](../../tests/test_editor.cpp) use the selector `Inspector (0851)`. The [existing evaluator tests](../../tests/test_modeling.cpp) remain regression controls. The Hub owns native compilation, execution and independent review. No build or editor launch was performed in this task checkout.
+
+### Joined verification
+
+A single-object scrub could affect Undo before release. The corrected tests/test_editor.cpp Light case exercises cancellation, recording, Redo and a completed change. The five Inspector cases passed.
+
+Independent source review approved the corrected changes. See [0849](0849-personal-guidance.md#joined-verification) for the platform totals, test order and stress results.

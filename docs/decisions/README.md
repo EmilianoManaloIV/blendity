@@ -194,6 +194,7 @@ Open each record for its status, amendments and superseding decisions. The numbe
 | [0190](0190-blockout-handles.md) | Piece-local secondary dimensions |
 | [0191](0191-shared-controls.md) | Shared controls and personal preferences |
 | [0192](0192-action-availability.md) | Action owners explain availability across editor surfaces |
+| [0193](0193-console-actions.md) | Session actions and authoritative job outcomes |
 
 
 ## Template
