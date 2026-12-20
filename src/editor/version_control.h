@@ -18,6 +18,11 @@ struct VersionControlState {
 
   std::string project, root, notice, branch, snapshot, head_oid, origin_url;
   bool github = false, clone = false;
+  bool setup = false, history_tab = false, history_loaded = false, history_limited = false;
+  std::string setup_url, history_selection;
+  std::vector<std::string> setup_preview;
+  std::vector<project_git::HistoryCommit> history;
+  size_t history_page = 0;
   std::shared_ptr<VersionControlGithubState> remote;
   std::function<void(const std::string &)> open_clone_for_test;
   std::function<project_github::Result(const project_github::Request &, const std::atomic<bool> *)> github_execute;

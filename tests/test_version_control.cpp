@@ -327,4 +327,58 @@ void run_version_control_tests() {
     CHECK(!applied && !p.state().busy());
     CHECK(p.state().project != fs::join(test_dir(), "previous-project"));
   });
+
+  test("Version Control: selecting a history row follows its commit across refreshes", [] {
+    Panel p;
+    git::HistoryCommit recent, older;
+    recent.oid = std::string(40, 'a');
+    recent.subject = "Lighting";
+    older.oid = std::string(40, 'b');
+    older.subject = "Base scene";
+    recent.parents = {older.oid};
+    std::vector<git::HistoryCommit> rows{recent, older};
+    p.state().git_execute = [&](const git::Request &q, const std::atomic<bool> *) {
+      p.git_calls.push_back(q);
+      git::Result result;
+      result.ok = true;
+      result.history = rows;
+      return result;
+    };
+    if (!p.click("History") || !p.click("bbbbbbbbbbbb  Base scene")) return;
+    CHECK(p.state().history_selection == older.oid);
+    rows = {older};
+    if (!p.click("Refresh history")) return;
+    CHECK(p.state().history_selection == older.oid);
+    rows.clear();
+    if (!p.click("Refresh history")) return;
+    CHECK(p.state().history_loaded && p.state().history_selection.empty());
+    CHECK(p.github_calls.empty() && !p.last(git::Operation::Fetch));
+  });
+
+  test("Version Control: repository setup previews local changes before confirmation", [] {
+    Panel p;
+    auto normal = p.state().git_execute;
+    p.state().git_execute = [&](const git::Request &q, const std::atomic<bool> *cancel) {
+      auto result = normal(q, cancel);
+      result.has_repository = false;
+      result.origin_url.clear();
+      if (q.operation == git::Operation::PreviewSetup) {
+        result.snapshot = "reviewed-setup";
+        result.text = "/.blendity-recovery/";
+      }
+      return result;
+    };
+    if (!p.click("Refresh status") || !p.click("Initialize project repository") ||
+        !p.type("https://github.com/owner/repository", p.repo) ||
+        !p.click("Preview repository setup")) return;
+    const auto &lines = p.state().setup_preview;
+    CHECK(std::find(lines.begin(), lines.end(), "/.blendity-recovery/") != lines.end());
+    CHECK(!p.last(git::Operation::ApplySetup));
+    if (!p.click("Cancel confirmation")) return;
+    CHECK(!p.last(git::Operation::ApplySetup));
+    if (!p.click("Preview repository setup") || !p.click("Confirm operation")) return;
+    auto apply = p.last(git::Operation::ApplySetup);
+    CHECK(apply && apply->confirmed && apply->origin_url == p.repo && apply->snapshot == "reviewed-setup");
+    CHECK(p.github_calls.empty() && !p.last(git::Operation::Push));
+  });
 }

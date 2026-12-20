@@ -30,7 +30,8 @@ std::string display(std::string_view value) {
 }
 
 bool reads_only(Op op) {
-  return op == Op::Status || op == Op::History || op == Op::Diff || op == Op::Branches || op == Op::ConflictVersions;
+  return op == Op::Status || op == Op::History || op == Op::Diff || op == Op::Branches ||
+         op == Op::ConflictVersions || op == Op::HistoryGraph || op == Op::PreviewSetup;
 }
 bool writes_tree(Op op) {
   return op == Op::PullFastForward || op == Op::PullMerge || op == Op::SwitchBranch ||
@@ -46,6 +47,10 @@ void accept_status(State &s, Result result) {
   s.origin_url = std::move(result.origin_url);
   s.head_oid = std::move(result.head_oid);
   s.conflict_reviewed = false;
+  s.history_loaded = false;
+  s.history.clear();
+  s.history_selection.clear();
+  s.history_page = 0;
   s.page = std::min(s.page, s.entries.empty() ? size_t(0) : (s.entries.size() - 1) / 12);
   const auto selected = std::find_if(s.entries.begin(), s.entries.end(), [&](const auto &e) { return e.path == s.selected; });
   if (selected == s.entries.end()) s.selected.clear();
@@ -62,6 +67,91 @@ std::vector<std::string> text_rows(std::string_view value) {
   }
   if (!value.empty()) rows.push_back("More output is available in Git.");
   return rows;
+}
+
+constexpr size_t history_page_size = 12;
+
+std::string ref_labels(const project_git::HistoryCommit &commit) {
+  std::string labels;
+  for (const auto &ref : commit.refs) labels += (labels.empty() ? "" : ", ") + display(ref);
+  return labels;
+}
+
+std::vector<std::string> history_details(const State &s) {
+  for (const auto &commit : s.history) {
+    if (commit.oid != s.history_selection) continue;
+    std::vector<std::string> lines{"Commit " + commit.oid, "Author " + display(commit.author), "Date " + display(commit.date)};
+    if (commit.parents.empty()) lines.emplace_back("Root commit");
+    for (const auto &parent : commit.parents) lines.push_back("Parent " + parent);
+    if (!commit.refs.empty()) lines.push_back("Refs " + ref_labels(commit));
+    auto message = text_rows(commit.message);
+    lines.insert(lines.end(), message.begin(), message.end());
+    return lines;
+  }
+  return {};
+}
+
+void draw_history_graph(ui::Context &u, State &s, Recti first_row, int row_step) {
+  const size_t first = s.history_page * history_page_size;
+  const size_t end = std::min(first + history_page_size, s.history.size());
+  const int graph_width = std::max(1, std::min(u.px(116), first_row.w / 3));
+  const uint32_t colors[]{Color::hex(0x71b7ff), Color::hex(0x67ca91), Color::hex(0xf2ad65),
+                          Color::hex(0xdba0fb), Color::hex(0xf684aa), Color::hex(0x68d7df)};
+  std::vector<std::string> lanes;
+  const auto lane_for = [&](const std::string &oid) {
+    auto lane = std::find(lanes.begin(), lanes.end(), oid);
+    if (lane != lanes.end()) return static_cast<size_t>(lane - lanes.begin());
+    lane = std::find(lanes.begin(), lanes.end(), std::string{});
+    if (lane == lanes.end()) { lanes.push_back(oid); return lanes.size() - 1; }
+    *lane = oid;
+    return static_cast<size_t>(lane - lanes.begin());
+  };
+  const auto x = [&](size_t lane) { return first_row.x + u.px(8) + static_cast<int>(lane) * u.px(10); };
+  std::map<std::string, size_t> positions;
+  for (size_t i = 0; i < s.history.size(); ++i) positions.emplace(s.history[i].oid, i);
+  for (size_t i = 0; i < end; ++i) {
+    const auto &commit = s.history[i];
+    const auto incoming = lanes;
+    const auto lane = lane_for(commit.oid);
+    lanes[lane].clear();
+    std::vector<size_t> outgoing;
+    std::vector<size_t> boundary;
+    for (const auto &parent : commit.parents) {
+      const auto parent_position = positions.find(parent);
+      if (parent_position != positions.end() && parent_position->second > i) outgoing.push_back(lane_for(parent));
+      else { boundary.push_back(lane_for(parent)); }
+    }
+    for (auto n : boundary) lanes[n].clear();
+    if (i < first) continue;
+    Recti row = first_row;
+    row.y += static_cast<int>(i - first) * row_step;
+    const int mid = row.y + row_step / 2;
+    u.canvas.push_clip({row.x, row.y, graph_width, row_step});
+    for (size_t n = 0; n < incoming.size(); ++n) {
+      if (incoming[n].empty()) continue;
+      u.canvas.line(x(n), row.y, x(n), n == lane ? mid : row.y + row_step, colors[n % 6], u.px(2));
+    }
+    for (auto parent : outgoing)
+      u.canvas.line(x(lane), mid, x(parent), row.y + row_step, colors[parent % 6], u.px(2));
+    for (auto parent : boundary)
+      u.canvas.line(x(lane), mid, x(parent), row.y + row_step - u.px(3), colors[parent % 6], u.px(2));
+    u.canvas.fill_circle(x(lane), mid, u.px(commit.parents.size() > 1 ? 5 : 4), colors[lane % 6]);
+    u.canvas.pop_clip();
+    row.x += graph_width;
+    row.w = std::max(1, row.w - graph_width);
+    const auto refs = ref_labels(commit);
+    const auto clipped = [&](size_t n) { return x(n) + u.px(5) >= first_row.x + graph_width; };
+    bool overflow = clipped(lane) || std::any_of(outgoing.begin(), outgoing.end(), clipped) ||
+                    std::any_of(boundary.begin(), boundary.end(), clipped);
+    for (size_t n = 0; !overflow && n < incoming.size(); ++n)
+      overflow = !incoming[n].empty() && clipped(n);
+    const auto title = commit.oid.substr(0, 12) + (overflow ? "  [more lanes]  " : "  ") +
+                       (refs.empty() ? "" : "[" + refs + "]  ") + display(commit.subject);
+    u.push_id(commit.oid.c_str());
+    if (u.button(row, title, commit.oid == s.history_selection)) s.history_selection = commit.oid;
+    u.tooltip(title);
+    u.pop_id();
+  }
 }
 
 std::vector<std::string> version_rows(const Result &result) {
@@ -116,17 +206,47 @@ void run_git(State &s, Request request, std::string label) {
     if (result.ok && op != Op::Status)
       lines = op == Op::ConflictVersions ? version_rows(result) : text_rows(result.text);
     result.base = result.local = result.incoming = {};
-    return [result = std::move(result), fresh = std::move(fresh), op, label, same_scene, lines = std::move(lines)](State &s) mutable {
+    return [result = std::move(result), fresh = std::move(fresh), request, op, label, same_scene,
+            lines = std::move(lines)](State &s) mutable {
       if (same_scene) s.review_path.clear();
       s.notice = result.ok ? label + " complete." : result.error;
       if (op == Op::Status) { accept_status(s, std::move(result)); return; }
+      if (op == Op::PreviewSetup) {
+        if (!result.ok) return;
+        s.setup_preview = std::move(lines);
+        s.confirmation = result.has_repository ? "Set up this project's repository" : "Initialize this project's repository";
+        if (!request.origin_url.empty()) s.setup_preview.push_back("Set origin to " + request.origin_url);
+        s.setup_preview.push_back("Local setup only. Review and commit files before a separate push.");
+        auto apply = request;
+        apply.snapshot = std::move(result.snapshot);
+        apply.operation = Op::ApplySetup;
+        s.pending = std::move(apply);
+        return;
+      }
+      if (op == Op::HistoryGraph) {
+        s.history_loaded = result.ok;
+        s.history_limited = result.history_limited;
+        s.history = result.ok ? std::move(result.history) : std::vector<project_git::HistoryCommit>{};
+        s.history_page = 0;
+        const auto selected = std::find_if(s.history.begin(), s.history.end(), [&](const auto &commit) {
+          return commit.oid == s.history_selection;
+        });
+        if (selected == s.history.end()) s.history_selection.clear();
+        else s.history_page = static_cast<size_t>(selected - s.history.begin()) / history_page_size;
+        return;
+      }
       if (!reads_only(op)) {
         s.snapshot.clear();
         s.conflict_reviewed = false;
+        s.history_loaded = false;
+        s.history.clear();
+        s.history_selection.clear();
+        s.history_page = 0;
         if (op == Op::Commit && result.ok) s.message.clear();
         if (fresh) accept_status(s, std::move(*fresh));
       }
       if (op == Op::ConflictVersions) s.conflict_reviewed = result.ok;
+      if (op == Op::ApplySetup && result.ok) { s.setup = false; s.setup_url.clear(); }
       s.details = std::move(lines);
       s.detail_page = 0;
     };
@@ -215,6 +335,7 @@ bool Editor::version_control_save_blocked() {
 void Editor::open_version_control_clone() {
   auto &s = version_control_state();
   s.github = s.clone = true;
+  s.setup = false;
   s.pending.reset();
   dock_open(WindowKind::VersionControl);
 }
@@ -225,12 +346,22 @@ void Editor::draw_version_control(const Recti &r) {
   const int h = u.row_h() + u.px(3);
   auto row = [&](int i) { return Recti{r.x + u.px(4), r.y + i*h, r.w - u.px(8), h - u.px(2)}; };
   Recti bar = row(0);
-  bar.w /= 2;
-  if (u.button(bar, "Project Git", !s.github)) s.github = false;
+  bar.w /= 3;
+  if (u.button(bar, "Project Git", !s.github && !s.setup)) {
+    if (s.setup) s.pending.reset();
+    s.github = s.setup = false;
+  }
   u.tooltip("Inspect changes, commits and branches in this project.");
   bar.x += bar.w;
-  if (u.button(bar, "GitHub", s.github)) { s.github = true; s.pending.reset(); }
+  if (u.button(bar, "GitHub", s.github)) { s.github = true; s.setup = false; s.pending.reset(); }
   u.tooltip("Clone or publish a project, and browse or open GitHub pull requests.");
+  bar.x += bar.w;
+  if (u.button(bar, "Repository Setup", s.setup)) {
+    if (!s.setup) s.pending.reset();
+    s.setup = true;
+    s.github = false;
+  }
+  u.tooltip("Initialize project history or link an existing GitHub repository.");
   u.label(row(1), display(std::filesystem::u8path(s.root).generic_u8string()), u.theme.text_dim);
   u.label(row(2), display(s.notice), u.theme.text_bright);
   u.tooltip(s.notice);
@@ -281,11 +412,18 @@ void Editor::draw_version_control_git(const Recti &r) {
     return;
   }
   const int h = u.row_h() + u.px(4);
+  const auto commit_details = s.history_tab ? history_details(s) : std::vector<std::string>{};
   int rows = 6;
   if (s.repository) rows += s.branches_tab ? 9 : 13 + static_cast<int>(std::min<size_t>(12, s.entries.size()));
   rows += static_cast<int>(std::min<size_t>(12, s.details.size())) + 2;
-  if (s.pending) rows = 5;
-  const int offset = u.begin_scroll(u.id(s.pending ? "vcs_confirm" : s.branches_tab ? "vcs_sync" : "vcs_files"), r, rows*h);
+  if (s.setup) rows = 8;
+  if (s.history_tab && !s.setup) {
+    const auto drawn = std::min(history_page_size, s.history.size() - std::min(s.history.size(), s.history_page * history_page_size));
+    rows = 8 + static_cast<int>(drawn + commit_details.size());
+  }
+  if (s.pending) rows = s.pending->operation == Op::ApplySetup ? 5 + static_cast<int>(s.setup_preview.size()) : 5;
+  const int offset = u.begin_scroll(u.id(s.pending ? "vcs_confirm" : s.setup ? "vcs_setup" : s.history_tab ? "vcs_history" :
+                                        s.branches_tab ? "vcs_sync" : "vcs_files"), r, rows*h);
   int y = r.y - offset;
   auto row = [&] {
     Recti cell{r.x + u.px(4), y, std::max(1, r.w - u.px(20)), h - u.px(3)};
@@ -319,6 +457,9 @@ void Editor::draw_version_control_git(const Recti &r) {
   };
   if (s.pending) {
     label(s.confirmation);
+    if (s.pending->operation == Op::ApplySetup) {
+      for (const auto &entry : s.setup_preview) { label(entry); u.tooltip(entry); }
+    }
     if (writes_tree(s.pending->operation) && (!board_file_.empty() || !paper_name_.empty()))
       label("Closes saved Board and Paper documents; reopen after checkout.");
     u.tooltip(s.confirmation);
@@ -355,13 +496,47 @@ void Editor::draw_version_control_git(const Recti &r) {
     u.end_scroll();
     return;
   }
+  if (s.setup) {
+    label(s.repository ? "This project has a Git repository." : "Start Git history for this project.");
+    if (s.origin_url.empty()) {
+      label("Existing GitHub repository URL (optional)");
+      field("vcs_setup_url", s.setup_url, "https://github.com/owner/repository");
+    } else {
+      label("Origin: " + display(s.origin_url));
+    }
+    if (button("Preview repository setup")) {
+      auto request = make(Op::PreviewSetup);
+      if (s.origin_url.empty()) request.origin_url = s.setup_url;
+      run_git(s, std::move(request), "Preview repository setup");
+    }
+    u.end_scroll();
+    return;
+  }
   if (button("Refresh status")) run_git(s, make(Op::Status), "Refresh status");
   if (!s.repository) {
-    if (button("Initialize project repository")) queue(make(Op::Init), "Initialize project repository");
+    if (button("Initialize project repository")) s.setup = true;
     u.end_scroll();
     return;
   }
   label("Branch: " + display(s.branch));
+  if (s.history_tab) {
+    if (button("Changed files")) { s.history_tab = false; s.branches_tab = false; }
+    if (button("Refresh history")) run_git(s, make(Op::HistoryGraph), "Refresh history");
+    if (!s.history_loaded) label("Refresh history to load the commit graph.");
+    else if (s.history.empty()) label("No commits yet.");
+    else {
+      const size_t first = s.history_page * history_page_size;
+      const auto count = std::min(history_page_size, s.history.size() - first);
+      draw_history_graph(u, s, row(), h);
+      y += static_cast<int>(count - 1) * h;
+      if (first && button("Newer commits")) --s.history_page;
+      if (first + count < s.history.size() && button("Older commits")) ++s.history_page;
+      if (s.history_limited) label("Recent history only. Older commits or refs are available in Git.");
+      for (const auto &entry : commit_details) { label(entry); u.tooltip(entry); }
+    }
+    u.end_scroll();
+    return;
+  }
   if (button(s.branches_tab ? "Changed files" : "Branches and sync")) {
     s.branches_tab = !s.branches_tab;
     s.details.clear();
@@ -432,7 +607,10 @@ void Editor::draw_version_control_git(const Recti &r) {
     field("vcs_email", s.author_email, "Commit author email (optional)");
     field("vcs_commit", s.message, "Commit message");
     action("Commit staged", Op::Commit, !s.message.empty(), "Enter a commit message.");
-    action("History", Op::History);
+  }
+  if (button("History")) {
+    s.history_tab = true;
+    run_git(s, make(Op::HistoryGraph), "Refresh history");
   }
   const auto start = std::min(s.detail_page * 12, s.details.size());
   for (size_t i = start; i < std::min(start + 12, s.details.size()); ++i) {

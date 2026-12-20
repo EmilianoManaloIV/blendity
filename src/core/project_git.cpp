@@ -103,7 +103,16 @@ bool github(const std::string& url) {
   static const std::regex pattern(R"(^https://github\.com/[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_-][A-Za-z0-9._-]*$)");
   return url.size() < 300 && std::regex_match(url, pattern);
 }
+// This fixed exclusion also applies to repositories with a custom ignore file.
+constexpr char exclude_recovery[] = ":(top,exclude,icase,literal).blendity-recovery";
+bool recovery_path(std::string_view path) {
+  auto root = path.substr(0,path.find('/'));
+  constexpr std::string_view reserved = ".blendity-recovery";
+  return root.size()==reserved.size() && std::equal(root.begin(),root.end(),reserved.begin(),
+      [](unsigned char a,char b){ return std::tolower(a)==b; });
+}
 bool relative_file(const std::string& name) {
+  if (recovery_path(name)) return false;
   if (name.empty() || name.find('\0') != name.npos || name.find_first_of("\\:") != name.npos) return false;
   auto p = fs::u8path(name);
   if (p.has_root_path() || p.generic_u8string() != name) return false;
@@ -255,6 +264,19 @@ void checked_file(const Repo& r, const std::string& name) {
   }
   require(!fs::exists(p) || (fs::is_regular_file(p) && fs::hard_link_count(p)==1), "Select a regular, unlinked file");
 }
+std::string checked_index(Session& s) {
+  auto index = s.run({"ls-files","--stage","-z"});
+  for (size_t p = 0; p < index.size();) {
+    auto end = index.find('\0',p);
+    require(end != index.npos && (index.compare(p,7,"100644 ") == 0 || index.compare(p,7,"100755 ") == 0),
+            "Submodules, symbolic links and unsupported index entries require external handling");
+    auto tab = index.find('\t',p);
+    require(tab < end && !recovery_path(std::string_view(index).substr(tab+1,end-tab-1)),
+            "Tracked recovery files require external Git handling");
+    p = end + 1;
+  }
+  return index;
+}
 void status(Session& s, Result& result) {
   require(same_root(s.repo.root, fs::u8path(line(s.run({"rev-parse","--show-toplevel"})))), "Wrong Git root");
   auto head = s.call({"rev-parse","--verify","--quiet","HEAD"});
@@ -267,15 +289,10 @@ void status(Session& s, Result& result) {
   require(branch.exit_code == 0 || (branch.exit_code == 1 && !result.head_oid.empty()), "Cannot read current branch");
   result.branch = line(branch.out);
   result.origin_url = github(s.repo.origin) ? s.repo.origin : "";
-  auto raw = s.run({"status","--porcelain=v1","-z","--untracked-files=all","--no-renames","--ignore-submodules=all"});
+  auto raw = s.run({"--no-literal-pathspecs","status","--porcelain=v1","-z","--untracked-files=all",
+                    "--no-renames","--ignore-submodules=all","--",exclude_recovery});
   if (!parse_status(raw, result.entries, result.error)) throw std::runtime_error(result.error);
-  auto index = s.run({"ls-files","--stage","-z"});
-  for (size_t p = 0; p < index.size();) {
-    auto end = index.find('\0',p);
-    require(end != index.npos && (index.compare(p,7,"100644 ") == 0 || index.compare(p,7,"100755 ") == 0),
-            "Submodules, symbolic links and unsupported index entries require external handling");
-    p = end + 1;
-  }
+  auto index = checked_index(s);
   std::string stamp = s.repo.root.u8string() + '\0' + s.repo.config + '\0' + result.branch + '\0' +
                       result.head_oid + '\0' + raw + '\0' + index;
   uint64_t remaining=512*1024*1024;
@@ -308,7 +325,7 @@ bool branch_name(const std::string& b) {
 }
 bool writer(Op op) {
   return op != Op::Status && op != Op::Diff && op != Op::History && op != Op::Branches &&
-         op != Op::ConflictVersions && op != Op::Manifest;
+         op != Op::ConflictVersions && op != Op::Manifest && op != Op::HistoryGraph && op != Op::PreviewSetup;
 }
 void versions(Session& s, const Request& q, Result& r) {
   checked_file(s.repo,q.path);
@@ -349,6 +366,102 @@ void exclusive_file(const fs::path& path, const std::string& bytes) {
     std::error_code ec;
     fs::remove(path,ec);
     throw std::runtime_error("Could not finish writing the file");
+  }
+}
+
+constexpr char project_ignore[] =
+    "/.blendity-recovery/\n"
+    "/.blendity-collaboration/\n"
+    "/.blendity-enrollment-*/\n"
+    ".blendity-export-*/\n"
+    "/.blendity-source-import-*/\n"
+    "/Library/\n";
+
+void setup(Session& s, const Request& q, Result& r) {
+  require(q.origin_url.empty() || github(q.origin_url), "Enter a GitHub.com HTTPS repository URL");
+  if (!q.origin_url.empty() && r.has_repository)
+    require(s.run({"remote"}).empty(), "This project already has a remote. Setup keeps its remote unchanged.");
+  const auto path = s.repo.root / ".gitignore";
+  require(!redirected(path), "A redirected .gitignore requires external handling");
+  r.keep_gitignore = fs::exists(path);
+  require(!r.keep_gitignore || fs::is_regular_file(path), "An existing .gitignore must be a regular file");
+  r.snapshot = net::sha256(s.repo.root.generic_u8string() + '\0' + r.snapshot + '\0' +
+                           (r.keep_gitignore ? "keep" : project_ignore) + '\0' + q.origin_url);
+  if (q.operation == Op::PreviewSetup) {
+    r.text = r.keep_gitignore ? "Keep the existing .gitignore unchanged." : project_ignore;
+    return;
+  }
+  if (!q.confirmed || q.snapshot.empty() || q.snapshot != r.snapshot) {
+    r.stale = q.confirmed;
+    throw std::runtime_error("Review the current setup before confirming");
+  }
+  if (!r.has_repository) {
+    s.run({"init","--template=","--initial-branch=main"});
+    s.repo = locate(s.repo.root);
+    inspect_config(s.repo);
+  }
+  s.revalidate();
+  if (!r.keep_gitignore) exclusive_file(path, project_ignore);
+  if (!q.origin_url.empty()) s.run({"remote","add","origin",q.origin_url});
+  r.has_repository = true;
+}
+
+void history_graph(Session& s, Result& r) {
+  const Args head_args{"rev-parse","--verify","--quiet","HEAD"};
+  const Args ref_args{"for-each-ref","--format=%(objectname) %(refname)","refs/heads","refs/remotes/origin"};
+  const auto head = s.call(head_args);
+  require(head.exit_code == 0 || head.exit_code == 1, "Cannot read history HEAD");
+  r.head_oid = line(head.out);
+  require(r.head_oid.empty() || oid(r.head_oid), "Unsupported Git object format");
+  auto raw_refs = s.run(ref_args);
+  std::map<std::string, Args> refs;
+  if (!r.head_oid.empty()) refs[r.head_oid].push_back("HEAD");
+  std::istringstream rows(raw_refs);
+  std::string row;
+  size_t count = 0;
+  while (std::getline(rows, row)) {
+    require(row.size() > 41 && row[40] == ' ' && oid(row.substr(0,40)), "Invalid history ref");
+    if (++count > 128) { r.history_limited = true; break; }
+    const bool local = row.compare(41,11,"refs/heads/") == 0;
+    refs[row.substr(0,40)].push_back(row.substr(local ? 52 : 54));
+  }
+  if (refs.empty()) return;
+  Args args{"log","--topo-order","-65","--no-show-signature","--no-decorate","-z",
+            "--format=tformat:%H%x00%P%x00%an%x00%aI%x00%s%x00%B"};
+  for (const auto& ref : refs) args.push_back(ref.first);
+  args.push_back("--");
+  const auto data = s.run(std::move(args));
+  size_t pos = 0;
+  const auto field = [&] {
+    auto end = data.find('\0',pos);
+    require(end != data.npos, "Incomplete history record");
+    auto value = data.substr(pos,end-pos);
+    pos = end+1;
+    return value;
+  };
+  while (pos < data.size() && r.history.size() < 64) {
+    HistoryCommit commit;
+    commit.oid = field();
+    require(oid(commit.oid), "Invalid history commit");
+    std::istringstream parents(field());
+    std::string parent;
+    while (parents >> parent) {
+      require(oid(parent) && commit.parents.size() < 128, "Invalid or oversized history parent list");
+      commit.parents.push_back(std::move(parent));
+    }
+    commit.author = field();
+    commit.date = field();
+    commit.subject = field();
+    commit.message = field();
+    if (auto found = refs.find(commit.oid); found != refs.end()) commit.refs = std::move(found->second);
+    r.history.push_back(std::move(commit));
+  }
+  r.history_limited |= pos < data.size();
+  const auto current = s.call(head_args);
+  if (current.exit_code != head.exit_code || current.out != head.out || s.run(ref_args) != raw_refs) {
+    r.history.clear();
+    r.stale = true;
+    throw std::runtime_error("History changed while loading. Refresh history to try again.");
   }
 }
 struct Temporary {
@@ -435,7 +548,8 @@ void clean_checkout(Session& s, const Request& q, const Result& r, const std::st
   require(q.editor_ready && r.entries.empty() && !fs::exists(s.repo.dir/"MERGE_HEAD") && !r.head_oid.empty(),
           "Save the scene and start from a clean working tree and index");
   require(!fs::exists(s.repo.common/"info"/"attributes"), "Repository attributes require external checkout");
-  require(s.run({"ls-files","--others","--ignored","--exclude-standard","-z"}).empty(),
+  require(s.run({"--no-literal-pathspecs","ls-files","--others","--ignored","--exclude-standard",
+                 "-z","--",exclude_recovery}).empty(),
           "Move ignored project files aside before switching or pulling in the editor");
   auto flags=s.run({"ls-files","-v","-z"});
   for (size_t i=0;i<flags.size();) {
@@ -500,6 +614,7 @@ void commit_selected(Session& s,const Request& q,Result& r,Args args) {
     r.stale=true;
     throw std::runtime_error("Staged files changed. Refresh before retrying.");
   }
+  checked_index(partial);
   r.text=partial.run(std::move(args));
 }
 void perform(Session& s, const Request& q, Result& r) {
@@ -581,7 +696,7 @@ void perform(Session& s, const Request& q, Result& r) {
       auto target=line(s.run({"rev-parse","--verify","refs/heads/"+q.branch+"^{commit}"}));
       require(oid(target),"Invalid target commit");
       clean_checkout(s,q,r,target);
-      args={"switch","--no-guess","--no-recurse-submodules",q.branch}; break;
+      args={"switch","--no-guess","--no-overwrite-ignore","--no-recurse-submodules",q.branch}; break;
     }
     case Op::PullFastForward:
     case Op::PullMerge: {
@@ -641,14 +756,20 @@ Result execute(const Request& q, const std::atomic<bool>* cancel, Runner runner)
         require(!fs::exists(p / ".git"), "Project is inside another repository");
         if (p == p.parent_path()) break;
       }
-      require(q.operation == Op::Status || q.operation == Op::Init, "Initialize this project first");
+      require(q.operation == Op::Status || q.operation == Op::Init || q.operation == Op::PreviewSetup ||
+              q.operation == Op::ApplySetup, "Initialize this project first");
       if (q.operation == Op::Init) s.run({"init","--template=","--initial-branch=main"});
+      if (q.operation == Op::PreviewSetup || q.operation == Op::ApplySetup) setup(s,q,r);
     } else {
       r.has_repository = true;
       inspect_layout(s.repo,cancel);
       inspect_config(s.repo);
-      status(s,r);
-      perform(s,q,r);
+      if (q.operation == Op::HistoryGraph) history_graph(s,r);
+      else {
+        status(s,r);
+        if (q.operation == Op::PreviewSetup || q.operation == Op::ApplySetup) setup(s,q,r);
+        else perform(s,q,r);
+      }
     }
     r.ok = true;
   } catch (const std::exception& e) { r.error = e.what(); }

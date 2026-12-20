@@ -128,6 +128,7 @@ void review_origin(VersionControlState &s, const std::string &url, const std::st
       bind.origin_url = url;
       bind.expected_head = commit;
       current.github = false;
+      current.setup = current.history_tab = false;
       current.branches_tab = true;
       current.confirmation = "Set origin to " + url + " for commit " + commit;
       current.pending = std::move(bind);
