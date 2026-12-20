@@ -2243,7 +2243,7 @@ bool Context::menu_item(const std::string &text, const char *shortcut, bool chec
   }
   last_widget_ = r;
   last_hovered_ = hot;
-  if (!enabled && hot && in.pressed[0]) menu_press_refused_ = true;
+  if (!enabled && hot && (in.pressed[0] || in.down[0])) menu_press_refused_ = true;
   if (explains) {
     reason_key_ = rect_key(r);
     reason_text_ = why;

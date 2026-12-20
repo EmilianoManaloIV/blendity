@@ -4540,7 +4540,8 @@ void run_hci_tests() {
         u.in.touch = true;
         u.in.mx = unavailable.x + 10;
         u.in.my = unavailable.y + 8;
-        u.in.down[0] = u.in.pressed[0] = pointer == 1;
+        u.in.pressed[0] = pointer == 1;
+        u.in.down[0] = pointer == 1 || pointer == 3;
         u.in.released[0] = pointer == 2;
       }
       u.begin_frame(&img, 0.0);
@@ -4582,6 +4583,15 @@ void run_hci_tests() {
     enabled = true;
     frame(0, 2);
     CHECK(!rejected && u.popup_open(menu) && !u.has_focus());
+    frame(0, 1);
+    enabled = false;
+    frame(0, 3);  // Eligibility is lost mid-gesture, even though release finds the command enabled.
+    enabled = true;
+    frame(0, 2);
+    CHECK(!rejected && u.popup_open(menu));
+    frame(0, 1);
+    frame(0, 2);
+    CHECK(rejected == 1 && !u.popup_open(menu));
   });
 
   test("0850: disabled and cancelled presses do not survive release, for mouse and touch", [] {
