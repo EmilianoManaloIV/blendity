@@ -221,6 +221,57 @@ namespace Blendity.LiveLink.Tests
             Assert.NotNull(AssetDatabase.LoadAssetAtPath<Mesh>(AssetDatabase.GUIDToAssetPath(ownedGuid)));
         }
 
+        [Test]
+        public void CompoundDoorwayReplaysAndRetiresOnlyOwnedCollision()
+        {
+            var a = new LiveLinkApplier();
+            MakeObject(a, 868, "Compound doorway");
+            var go = GameObject.Find("Compound doorway");
+            var manual = go.AddComponent<SphereCollider>();
+            const string header = "{\"t\":\"collider\",\"id\":868,\"shape\":\"none\",\"parts\":[";
+            const string left = "{\"part\":\"18446744073709551615\",\"shape\":\"box\",\"center\":[-1,1,0],\"size\":[0.2,2,0.4],\"rotation\":[0,0,0,1],\"radius\":0,\"height\":0}";
+            const string right = "{\"part\":\"2\",\"shape\":\"box\",\"center\":[1,1,0],\"size\":[0.2,2,0.4],\"rotation\":[0,0.70710678,0,0.70710678],\"radius\":0,\"height\":0}";
+            const string top = "{\"part\":\"3\",\"shape\":\"box\",\"center\":[0,2,0],\"size\":[2,0.2,0.4],\"rotation\":[0,0,0,1],\"radius\":0,\"height\":0}";
+            const string snapshot = header + left + "," + right + "," + top + "]}";
+            Apply(a, snapshot);
+            Apply(a, snapshot);
+            var ids = go.GetComponentsInChildren<BlendityPart>().ToDictionary(m => m.ColliderId);
+            Assert.AreEqual(3, ids.Count);
+            var first = ids["18446744073709551615"];
+            Assert.AreEqual(new Vector3(1, 1, 0), first.transform.localPosition);
+            Assert.AreEqual(new Vector3(0.2f, 2, 0.4f), first.GetComponent<BoxCollider>().size);
+            Assert.AreEqual(Vector3.zero, first.GetComponent<BoxCollider>().center);
+            Assert.Less(Vector3.Distance(ids["2"].transform.localRotation * Vector3.forward, Vector3.left), 0.001f);
+            Assert.AreEqual(new Vector3(0, 2, 0), ids["3"].transform.localPosition);
+            Apply(a, header + left + "," + left + "]}");
+            Apply(a, snapshot.Replace("[0,0,0,1]", "[0,0,0,0]"));
+            Apply(a, snapshot.Replace("\"box\"", "\"mesh\""));
+            Assert.AreEqual(3, go.GetComponentsInChildren<BoxCollider>().Length);
+            var added = first.gameObject.AddComponent<SphereCollider>();
+            Apply(a, header + right.Replace("[1,1,0]", "[2,1,0]") + "]}");
+            var one = go.GetComponentsInChildren<BlendityPart>().Single();
+            Assert.AreEqual("2", one.ColliderId);
+            Assert.AreEqual(new Vector3(-2, 1, 0), one.transform.localPosition);
+            Assert.IsTrue(added != null && manual != null);
+            Apply(a, "{\"t\":\"collider\",\"id\":868,\"shape\":\"none\"}");
+            Assert.AreEqual(0, go.GetComponentsInChildren<BoxCollider>().Length);
+            Apply(a, snapshot);
+            var again = new LiveLinkApplier();
+            MakeObject(again, 868, "Compound doorway"); // old peer without presence bit
+            Assert.AreEqual(3, go.GetComponentsInChildren<BoxCollider>().Length);
+            Apply(again, "{\"t\":\"object\",\"id\":868,\"kind\":\"mesh\",\"hasCollider\":false}");
+            Assert.AreEqual(0, go.GetComponentsInChildren<BlendityPart>().Length);
+            Assert.AreEqual(0, go.GetComponentsInChildren<BoxCollider>().Length);
+            Assert.IsTrue(added != null && manual != null);
+            Apply(again, "{\"t\":\"collider\",\"id\":868,\"shape\":\"box\"}");
+            var single = go.GetComponentsInChildren<BlendityPart>().Single();
+            Object.DestroyImmediate(single.GeneratedCollider);
+            var replacement = single.gameObject.AddComponent<BoxCollider>();
+            Apply(again, "{\"t\":\"collider\",\"id\":868,\"shape\":\"none\"}");
+            Assert.IsTrue(replacement != null);
+            Assert.AreEqual(0, go.GetComponentsInChildren<BlendityPart>().Length);
+        }
+
         [UnityTest]
         public IEnumerator VertexEditsStayLiveAndSaveTogetherWithColliderAndSubmeshes()
         {

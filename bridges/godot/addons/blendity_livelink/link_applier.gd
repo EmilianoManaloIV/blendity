@@ -169,6 +169,8 @@ func _on_object(j: Dictionary) -> void:
 		n = _create(id, kind)
 		objects[id] = n
 		kinds[id] = kind
+	if j.get("hasCollider") is bool and not j["hasCollider"]:
+		_retire_colliders(n, id)
 	n.name = str(j.get("name", "Object")).validate_node_name()
 	n.visible = bool(j.get("active", true))
 	parents[id] = int(j.get("parent", 0))
@@ -804,29 +806,106 @@ func _lod_materials(id: int) -> void:
 				c.set_surface_override_material(s, n.get_surface_override_material(s))
 
 
-## A collider: a StaticBody3D child with a CollisionShape3D - a box, sphere or capsule at its centre, or the mesh's
-## convex hull or triangles; none for "none".
+## Retire only shapes created by this bridge. Legacy holders had one generated shape.
+func _retire_colliders(n: Node, id: int) -> void:
+	collider_msgs.erase(id)
+	collider_stale.erase(id)
+	for body in n.get_children():
+		if body.get_meta(PART, "") != "collider" or not body is StaticBody3D:
+			continue
+		var legacy := not body.has_meta("blendity_generated")
+		for c in body.get_children():
+			if c is CollisionShape3D and (legacy or c.has_meta("blendity_collider_id")):
+				c.free()
+				legacy = false
+		if body.get_child_count() == 0:
+			body.free()
+		else:
+			body.remove_meta(PART)  # keep manually added children
+
+
+static func _bounded_number(v) -> bool:
+	return (v is float or v is int) and absf(float(v)) <= 1e6
+
+
+static func _part_vector(values, count: int) -> bool:
+	if not values is Array or values.size() != count:
+		return false
+	for v in values:
+		if not _bounded_number(v):
+			return false
+	return true
+
+
+static func _valid_compound(j: Dictionary) -> bool:
+	var parts = j["parts"]
+	if not j.get("shape") is String or j.shape != "none" or not parts is Array or parts.is_empty() or parts.size() > 64:
+		return false
+	var ids := {}
+	for p in parts:
+		if not p is Dictionary or not p.get("part") is String or not p.get("shape") is String:
+			return false
+		var key: String = p.part
+		if key.is_empty() or key.length() > 20 or key[0] == "0" or ids.has(key):
+			return false
+		if key.length() == 20 and key > "18446744073709551615":
+			return false
+		for i in key.length():
+			if key.unicode_at(i) < 48 or key.unicode_at(i) > 57:
+				return false
+		ids[key] = true
+		if not _part_vector(p.get("center"), 3) or not _part_vector(p.get("size"), 3) or not _part_vector(p.get("rotation"), 4):
+			return false
+		var q = p.rotation
+		if absf(Quaternion(q[0], q[1], q[2], q[3]).length_squared() - 1.0) > 0.0002:
+			return false
+		if not _bounded_number(p.get("radius")) or not _bounded_number(p.get("height")) or p.radius < 0 or p.height < 0:
+			return false
+		match p.shape:
+			"box":
+				for axis in p["size"]:
+					if axis < 0.002:
+						return false
+			"sphere":
+				if p.radius < 0.001:
+					return false
+			"capsule":
+				if p.radius < 0.001 or p.height <= 2.0 * p.radius:
+					return false
+			_:
+				return false
+	return true
+
+
 func _on_collider(j: Dictionary) -> void:
 	var id := int(j.get("id", 0))
-	collider_msgs[id] = j
-	collider_stale.erase(id)
+	var compound := j.has("parts")
 	var n := _alive(id)
-	if n == null:
+	if n == null or (compound and not _valid_compound(j)):
 		return
-	var old := _part(n, "collider")
-	if old != null:
-		n.remove_child(old)
-		old.free()
-	var shape := _collider_shape(n, j)
-	if shape == null:
-		return
+	_retire_colliders(n, id)
+	var parts: Array = j["parts"] if compound else [j]
 	var body := StaticBody3D.new()
 	body.name = COLLIDER_NAME
 	body.set_meta(PART, "collider")
-	var cs := CollisionShape3D.new()
-	cs.shape = shape
-	cs.position = _vec(j.get("center"), Vector3.ZERO)
-	body.add_child(cs)
+	body.set_meta("blendity_generated", true)
+	for p in parts:
+		var shape := _collider_shape(n, p)
+		if shape == null:
+			body.free()
+			# Single mesh snapshots can arrive before their mesh.
+			if j.get("shape") in ["mesh", "convex"]:
+				collider_msgs[id] = j
+			return
+		var cs := CollisionShape3D.new()
+		cs.shape = shape
+		cs.position = _vec(p.get("center"), Vector3.ZERO)
+		cs.set_meta("blendity_collider_id", p["part"] if compound else "")
+		if compound:
+			cs.name = "Part_" + p["part"]
+			cs.quaternion = _quat(p["rotation"])
+		body.add_child(cs)
+	collider_msgs[id] = j
 	n.add_child(body)
 	_own_tree(body)
 

@@ -232,29 +232,99 @@ namespace Blendity.LiveLink
             probe.farClipPlane = (float)j.GetNumber("far", 1000);
         }
 
+        void RetireColliders(GameObject go, long id)
+        {
+            colliderMsgs.Remove(id);
+            colliderStale.Remove(id);
+            for (int i = go.transform.childCount - 1; i >= 0; --i)
+            {
+                var marker = go.transform.GetChild(i).GetComponent<BlendityPart>();
+                if (!marker || marker.Role != BlendityPart.ColliderRole) continue;
+                var holder = marker.gameObject;
+                var owned = marker.GeneratedCollider;
+                // Migrate pre-compound holders, which only carried the role.
+                if (!owned && string.IsNullOrEmpty(marker.ColliderId)) owned = holder.GetComponent<Collider>();
+                if (owned && owned.gameObject == holder) Object.DestroyImmediate(owned);
+                if (holder.transform.childCount == 0 && holder.GetComponents<Component>().Length == 2)
+                    Object.DestroyImmediate(holder);
+                else Object.DestroyImmediate(marker); // preserve manual additions
+            }
+        }
+
+        static bool ColliderVector(Dictionary<string, object> p, string key, int count)
+        {
+            var a = p.GetList(key);
+            if (a.Count != count) return false;
+            foreach (var v in a)
+                if (!(v is double) || !(System.Math.Abs((double)v) <= 1e6)) return false;
+            return true;
+        }
+
+        static bool ValidCompound(Dictionary<string, object> j)
+        {
+            var parts = j.GetList("parts");
+            if (j.GetString("shape") != "none" || parts.Count < 1 || parts.Count > 64) return false;
+            var ids = new HashSet<string>();
+            foreach (var value in parts)
+            {
+                var p = value as Dictionary<string, object>;
+                string id = p.GetString("part");
+                ulong number;
+                if (id.Length < 1 || id.Length > 20 || !ulong.TryParse(id, out number) || number == 0 ||
+                    number.ToString(System.Globalization.CultureInfo.InvariantCulture) != id || !ids.Add(id) ||
+                    !ColliderVector(p, "center", 3) || !ColliderVector(p, "size", 3) || !ColliderVector(p, "rotation", 4))
+                    return false;
+                var q = Rotation(p.GetFloats("rotation"));
+                var size = p.GetFloats("size");
+                double r = p.GetNumber("radius", -1), h = p.GetNumber("height", -1);
+                if (Mathf.Abs(Quaternion.Dot(q, q) - 1) > 0.0002f || !(r >= 0 && r <= 1e6 && h >= 0 && h <= 1e6))
+                    return false;
+                switch (p.GetString("shape"))
+                {
+                    case "box": if (Mathf.Min(size[0], size[1], size[2]) < 0.002f) return false; break;
+                    case "sphere": if (r < 0.001) return false; break;
+                    case "capsule": if (r < 0.001 || h <= 2 * r) return false; break;
+                    default: return false;
+                }
+            }
+            return true;
+        }
+
         void OnCollider(Dictionary<string, object> j)
         {
             long id = j.GetId("id");
+            bool compound = j.ContainsKey("parts");
+            if (compound && !ValidCompound(j)) return;
             GameObject go;
-            colliderMsgs[id] = j;
-            colliderStale.Remove(id);
-            if (!Objects.TryGetValue(id, out go) || go == null)
-                return;
-            var old = Part(go, BlendityPart.ColliderRole, 0);
-            if (old != null)
-                Object.DestroyImmediate(old.gameObject);
+            if (!Objects.TryGetValue(id, out go) || go == null) return;
+            RetireColliders(go, id);
             string shape = j.GetString("shape");
-            if (shape == "none" || shape == "")
-                return;
-            var holder = new GameObject("Blendity Collider", typeof(BlendityPart));
-            holder.GetComponent<BlendityPart>().Role = BlendityPart.ColliderRole;
-            holder.transform.SetParent(go.transform, false);
-            AddCollider(holder, go, shape, j);
+            if (!compound && (shape == "none" || shape == "")) return;
+            colliderMsgs[id] = j;
+            if (!compound) MakeCollider(go, j, false);
+            else foreach (Dictionary<string, object> part in j.GetList("parts")) MakeCollider(go, part, true);
         }
 
-        static void AddCollider(GameObject holder, GameObject go, string shape, Dictionary<string, object> j)
+        static void MakeCollider(GameObject go, Dictionary<string, object> p, bool compound)
         {
-            var center = Position(j.GetFloats("center", 0, 0, 0));
+            string id = compound ? p.GetString("part") : "single";
+            var holder = new GameObject(compound ? "Blendity Collider " + id : "Blendity Collider", typeof(BlendityPart));
+            var marker = holder.GetComponent<BlendityPart>();
+            marker.Role = BlendityPart.ColliderRole;
+            marker.ColliderId = id;
+            holder.transform.SetParent(go.transform, false);
+            if (compound)
+            {
+                holder.transform.localPosition = Position(p.GetFloats("center"));
+                holder.transform.localRotation = Rotation(p.GetFloats("rotation")).normalized;
+            }
+            AddCollider(holder, go, p.GetString("shape"), p, compound);
+            marker.GeneratedCollider = holder.GetComponent<Collider>();
+        }
+
+        static void AddCollider(GameObject holder, GameObject go, string shape, Dictionary<string, object> j, bool compound)
+        {
+            var center = compound ? Vector3.zero : Position(j.GetFloats("center", 0, 0, 0));
             if (shape == "box")
             {
                 var box = holder.AddComponent<BoxCollider>();

@@ -144,6 +144,9 @@ namespace Blendity.LiveLink
                 go = Create(id, j, kind);
                 Objects[id] = go;
             }
+            // Older senders omit this key. Only an explicit false retires offline edits.
+            if (!j.GetBool("hasCollider", true))
+                RetireColliders(go, id);
             go.name = j.GetString("name", go.name);
             go.SetActive(j.GetBool("active", true));
             SetParentId(id, j.GetId("parent"));
