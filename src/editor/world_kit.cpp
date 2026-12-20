@@ -69,15 +69,23 @@ const Mesh *Editor::collider_wire(const GameObject &g, const ColliderComponent &
 void Editor::draw_compound_tools(GameObject &g, ui::Layout &lay) {
   auto &u = ui_;
   auto &fit = compound_preview_;
+  // The wires are baked into Scene pictures and can also be reused as recorded overlays.
+  auto invalidate_wires = [&] {
+    overlay_keep_.valid = false;
+    scene_cache_.key = 0;
+    for (auto &entry : window_caches_) entry.second.scene.key = 0;
+    u.redraw = true;
+  };
   auto clear = [&] {
+    // The Inspector may run after Scene. An unrelated edit must not discard that frame's picture.
+    if (!fit.parts.empty()) invalidate_wires();
+    if (compound_remove_ || !compound_status_.empty()) u.redraw = true;
     fit = {};
     compound_remove_ = false;
     compound_index_ = 1;
     compound_status_.clear();
     compound_owner_ = g.id;
     compound_revision_ = notice_revision_;
-    scene_cache_.key = 0;
-    u.redraw = true;
   };
   if (compound_owner_ != g.id || compound_revision_ != notice_revision_) clear();
   auto *saved = g.get<CompoundColliderComponent>();
@@ -110,7 +118,11 @@ void Editor::draw_compound_tools(GameObject &g, ui::Layout &lay) {
     if (u.button(lay.row(), "Preview Colliders")) {
       clear();
       preview_compound(g, compound_limit_, compound_padding_, fit, compound_status_);
-      if (!fit.parts.empty()) compound_angles_ = fit.parts.front().rotation.to_euler();
+      if (!fit.parts.empty()) {
+        compound_angles_ = fit.parts.front().rotation.to_euler();
+        invalidate_wires();
+      }
+      u.redraw = true;  // also show a refusal
       return;
     }
     u.tooltip("Use closed shells on a static mesh. Inspect green saved shapes and amber preview wires in the Scene.");
@@ -123,6 +135,7 @@ void Editor::draw_compound_tools(GameObject &g, ui::Layout &lay) {
         if (u.button(lay.row(), "Confirm Remove Compound")) {
           g.remove_component(saved);
           mark_changed("Remove Compound Colliders");
+          invalidate_wires();
           clear();
           return;
         }
@@ -185,8 +198,7 @@ void Editor::draw_compound_tools(GameObject &g, ui::Layout &lay) {
   if (changed) {
     compound_status_.clear();
     p.manual = true;
-    scene_cache_.key = 0;
-    u.redraw = true;
+    invalidate_wires();
   }
   if (u.button(lay.row(), saved ? "Replace Compound" : "Apply Compound")) {
     if (apply_compound(g, fit, compound_status_)) {

@@ -24,8 +24,10 @@ Preview and apply editable collision primitives that follow a static object's ev
 2. Keep manual edits on replacement. Never silently bridge an opening when over budget. Reject stale, degenerate and unsupported fits safely.
 3. Commit as one Undo. Check cancellation, Redo, reload, negative and nonuniform scales, disconnected geometry and modifier changes. Old single colliders retain their previous behavior.
 4. Check doorway clearance, posts, lintel and straight, L and U flights in Play. Existing tests and stress cases remain clean.
+5. Inspector housekeeping with no preview must preserve the just-rendered Scene picture and allow idle frames to reuse it. Refresh Scene images and retained overlay records when preview wires change, are discarded or become saved wires, and when saved wires are removed.
 
 ## Tests and checks to run
+- Repeat the 0871 Inspector fixture and the render group, including the split Scene/Game Low quality shadow case, console movement and ShowWireframe. Confirm the first moved frame has a Scene image and subsequent idle frames cost no renders. Check preview, cancel, Apply and removal with retained overlays.
 - Hub runs the 0871 filter and physics, editor, blockout, asset and bridge groups on Windows and Linux, with Jolt and without libraries, then full CI per ADR 0134.
 - Hub runs editor, modifiers_ngon and curved stress. Inspect scene wires and legacy bridge payloads.
 
@@ -37,6 +39,8 @@ Small gaps, ambiguous surfaces, reflected transforms, cost bounds, stale evaluat
 
 ## Outcome
 Source prepared. Independent static reviews checked the fit, ownership and fallback paths. Review led to refusal of overlapping shell bounds and removal of idle invalidation after manual edits. Hub build and runtime evidence pending.
+
+At a3ec6f29 the Windows lightweight group run (build/run-a3ec/groups.log, lines 1494, 1518 and 2039) failed two idle render checks and the split-view Scene picture check. The Auto Colliders Inspector cleared the Scene cache on every edit revision, even with no preview. A focused correction and regression are pending joined verification.
 
 ## Using Auto Colliders
 Select one static mesh outside Play and Edit Mode. In the Inspector below Add Component, set Auto Colliders > Part limit (1 to 64) and Padding (0 to 1 local units). Preview Colliders draws amber wires. Inspect all openings, especially after padding. Check the shape count and the number of uncovered vertices among up to 512 sampled vertices. This estimate cannot guarantee continuous coverage or free passage. Edit a part's Center, Angles in degrees and Size, or Radius and total Height. Apply Compound or Replace Compound installs the set as one change. Cancel Preview discards the draft. Saved wires are green.

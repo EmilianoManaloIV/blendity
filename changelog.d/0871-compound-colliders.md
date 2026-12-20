@@ -5,6 +5,7 @@
 **Changed (task 0871)**
 - In the Inspector, Auto Colliders previews boxes, spheres and capsules, with a part limit, padding, wire outlines and sampled coverage. Check narrow openings before applying a sampled fit.
 - Edit individual parts and apply the compound in one Undo step. A refit preserves matching manual changes. If the budget is too low, the fit stops without merging across empty space.
+- The Inspector keeps the current Scene image after unrelated edits and refreshes collision outlines when previews change.
 
 **Checked:** Added physics and editor fixtures for doorways, tread support, saved overrides and Undo. See task 0871 for verification status.
 

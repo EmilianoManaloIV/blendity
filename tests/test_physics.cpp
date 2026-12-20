@@ -201,6 +201,8 @@ static void physics_tests() {
   test("0871: Inspector preview cancellation, Apply, one Undo, Redo and explicit removal", [] {
     Editor ed;
     ed.init_headless(1360, 2100);
+    ed.viewport_device_for_test(1);
+    ed.set_render_cache_verify(false);
     ed.command("create Cube");
     ed.record_buttons_for_test(true);
     ed.step_frame_headless();
@@ -220,6 +222,14 @@ static void physics_tests() {
       if (found) r34_click(ed, r.x + r.w / 2, r.y + r.h / 2);
       ed.step_frame_headless();
     };
+    // An Inspector revision with no draft must leave the updated Scene image ready in the same frame.
+    r34_steps(ed, 3);
+    ed.command("position 0.08 0.5 0");
+    ed.step_frame_headless();
+    CHECK(ed.scene_layer_image_for_test());
+    const auto moved = r34_totals(ed);
+    r34_steps(ed, 2);
+    CHECK((r34_totals(ed) - moved).renders == 0);
     const auto before = ed.undo_depth_for_test();
     click("Preview Colliders");
     click("Cancel Preview");
