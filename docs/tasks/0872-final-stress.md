@@ -72,3 +72,9 @@ The full-library Windows run used four threads and fresh projects. The reviewed 
 | curved | 5,032 operations, six zero-area findings and 67 results with new overlaps. Four involved recess, one bevel and one merge. Of 236 projected draws, 82 were refused, with no reported problems or overlaps. |
 
 The aggregate problem and overlap counts match [rounds 584 and 621](../../CHANGELOG.md). Equal totals do not prove identical individual cases. The bind target miss is open for comparison. These results cover the initial sections only.
+
+## Receipt parsing follow-up
+
+The Windows audit of 44891412 rejected three full runs. In curved/run.log line 158 the completion marker follows one space from buffered console output. In modifiers_ngon and unity_export the native writer includes two leading spaces in several row labels. Preserve those spaces when matching Markdown to CSV. The timing comparison separately uses trimmed labels.
+
+Accept horizontal indentation before complete progress markers only. Retain checks on marker names, pairing, ordering and duplicates. Compare each native table row with its CSV counterpart including indentation, quoted cells, numeric values and multiplicity. Exercise the observed formats and negative controls with synthetic receipts, then have the Hub audit the unchanged run directory again. A recovered receipt must still expose nonzero counters for review.

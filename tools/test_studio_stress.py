@@ -93,6 +93,41 @@ class StressTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "CSV missing"):
             stress.inspect(folder, self.plan)
 
+    def test_buffered_space_before_completion_preserves_marker_checks(self):
+        self.plan["sections"] = ["curved"]
+        folder = self.make("curved", ["curved"], "## Tiles\n| Item | ms |\n|---|---|\n| Draw | 10 |\n")
+        path = folder / "run.log"
+        start, done = path.read_text().splitlines()
+        path.write_text(f"{start}\n {done}\n -> projected draw: refused\n")
+        self.assertEqual(stress.inspect(folder, self.plan)["executed"], ["curved"])
+        for bad in (f"{start}\n note: {done}", f"{start}\n {done} extra", f"{start}\n {done}\n {done}",
+                    f"{start}\n {done}\n {done} extra", f" {done}\n{start}", f"{start}\n {done.replace('curved', 'other')}"):
+            with self.subTest(log=bad), self.assertRaisesRegex(ValueError, "progress markers"):
+                path.write_text(bad)
+                stress.inspect(folder, self.plan)
+
+    def test_indented_subrows_match_native_csv_exactly(self):
+        self.plan["sections"] = ["unity_export", "modifiers_ngon"]
+        title = "Unity export (round 504)"
+        text = (f"## {title}\n| import part | objects | ms |\n|---|---|---|\n"
+                "|   make_objects | 100 | 0.1 |\n|   make_objects | 1000 | 1.0 |\n")
+        rows = f"{title},  make_objects,100,0.1\n{title},  make_objects,1000,1.0\n"
+        folder = self.make("unity_export", ["unity_export"], text, rows)
+        self.assertFalse(stress.inspect(folder, self.plan)["review_lines"])
+        for bad in (rows.replace("  make_objects", "make_objects", 1), rows.replace("0.1", "0.2"),
+                    rows.splitlines()[0] + "\n"):
+            with self.subTest(rows=bad), self.assertRaisesRegex(ValueError, "CSV missing"):
+                (folder / "report_0000.csv").write_text("section,values...\n" + bad)
+                stress.inspect(folder, self.plan)
+
+        title = "Modifiers, n-gon tools and shapes on odd meshes"
+        text = (f"## {title}\n| mesh | ops | problems | max ms |\n|---|---|---|---|\n"
+                '|   then each deform | 1 | 0 | 2.50 |\n|   retry, "full" | 1 | 2 | 3.50 |\n')
+        rows = f'{title},  then each deform,1,0,2.50\n{title},"  retry, ""full""",1,2,3.50\n'
+        folder = self.make("modifiers_ngon", ["modifiers_ngon"], text, rows)
+        self.assertEqual(stress.inspect(folder, self.plan)["review_lines"],
+                         [f'{title} /   retry, "full": problems = 2'])
+
     def test_missing_skipped_and_misdirected(self):
         folder = self.make("raster", ["raster"], "## Draw\nNo display: nothing measured.\n")
         result = stress.audit(self.root, self.plan, self.baseline)

@@ -82,6 +82,27 @@ def run(folder, plan):
         raise ValueError(f"{folder}: stress failed or binary changed")
 
 
+def receipt_tables(text):
+    # Report::row surrounds each cell with exactly one space. Removing more
+    # loses indentation in labels such as Unity's "  make_objects". Keep
+    # perf_suite's trimmed table keys separate for baseline comparisons.
+    tables = {}
+    title = None
+    for line in text.splitlines():
+        if line.startswith(("## ", "### ")):
+            title = line.lstrip("#").strip()
+            rows = tables.setdefault(title, [])
+        elif title and line.startswith("|---"):
+            if not rows:
+                raise ValueError(f"missing Markdown header: {title}")
+            rows[-1] = perf_suite.HEADER + rows[-1]
+        elif title and line.startswith("|"):
+            if not (line.startswith("| ") and line.endswith(" |")):
+                raise ValueError(f"malformed Markdown row: {title}")
+            rows.append(line[2:-2].split(" | "))
+    return tables
+
+
 def check_rows(tables, csv_lines):
     # Report::row writes the title verbatim, then quotes only cells containing
     # commas or quotes. The operations survey also emits CSV-only detail rows.
@@ -102,7 +123,7 @@ def check_rows(tables, csv_lines):
                 if len(row) != len(head):
                     alerts.append(f"column count differs: {title} / {row[0]}")
                 for column, value in zip(head, row):
-                    if column.lower() in COUNTERS and not re.fullmatch(r"0+(?:\.0+)?", value):
+                    if column.strip().lower() in COUNTERS and not re.fullmatch(r"0+(?:\.0+)?", value.strip()):
                         alerts.append(f"{title} / {row[0]}: {column} = {value}")
     if not checked:
         alerts.append("no measured Markdown rows")
@@ -117,7 +138,16 @@ def inspect(folder, plan):
             or project.resolve() != project):
         raise ValueError("inconsistent or failed run")
     log = (folder / "run.log").read_text(encoding="utf-8", errors="replace")
-    marks = re.findall(r"^\[stress\] (\w+) (started|done) at [0-9]+\.[0-9]+ s$", log, re.M)
+    # stdout and stderr share the log. Buffered stdout can leave a space
+    # before the unbuffered progress message, even when the run completed.
+    marks = []
+    for line in log.splitlines():
+        line = line.lstrip(" \t")
+        if line.startswith("[stress]"):
+            match = re.fullmatch(r"\[stress\] (\w+) (started|done) at [0-9]+\.[0-9]+ s", line)
+            if not match:
+                raise ValueError("malformed progress markers")
+            marks.append(match.groups())
     names = [name for name, event in marks if event == "started"]
     if (folder.name not in names or len(set(names)) != len(names)
             or any(n not in plan["sections"] or folder.name not in n for n in names)
@@ -137,7 +167,7 @@ def inspect(folder, plan):
         raise ValueError("missing CSV header")
     alerts = [i for i, line in enumerate(text.splitlines(), 1) if ALERT.search(line)]
     alerts += [f"run.log:{i}" for i, line in enumerate(log.splitlines(), 1) if ALERT.search(line)]
-    alerts.extend(check_rows(perf_suite.read_tables(str(latest)), lines[1:]))
+    alerts.extend(check_rows(receipt_tables(text), lines[1:]))
     return dict(executed=names, review_lines=alerts, evidence={p.name: digest(p) for p in
                 (latest, csv, folder / "run.log", folder / "exit.json")})
 
