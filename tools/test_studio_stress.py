@@ -106,6 +106,30 @@ class StressTests(unittest.TestCase):
                 path.write_text(bad)
                 stress.inspect(folder, self.plan)
 
+    def test_linux_completion_inside_a_buffered_report_note(self):
+        self.plan["sections"] = ["curved"]
+        tail = ("d draw: Utah teapot, view (0.00 -0.71 -0.71), radius 8%, closest: "
+                "the cut can't follow the surface between two points")
+        text = ("## Curved surfaces\n| mesh | problems |\n|---|---|\n| sphere | 2 |\n"
+                f"\n> projecte{tail}\n")
+        folder = self.make("curved", ["curved"], text, "Curved surfaces,sphere,2\n")
+        path = folder / "run.log"
+        start, done = "[stress] curved started at 0.0 s", "[stress] curved done at 5.5 s"
+        split = f"  -> projecte{done}\n{tail}\n"
+        path.write_text(start + "\n" + split)
+        receipt = stress.inspect(folder, self.plan)
+        self.assertEqual(receipt["executed"], ["curved"])
+        self.assertEqual(receipt["review_lines"], ["Curved surfaces / sphere: problems = 2"])
+        for bad in (split.replace("Utah", "Other"), split.replace(tail, ""), split.replace("  -> ", "  :> "),
+                    split.replace("5.5", "5x5"), split.replace(done, done + done), split + split,
+                    split + done, split + split.replace("5.5", "5x5")):
+            with self.subTest(log=bad), self.assertRaisesRegex(ValueError, "progress markers"):
+                path.write_text(start + "\n" + bad)
+                stress.inspect(folder, self.plan)
+        path.write_text(split.replace(done, start) + done)
+        with self.assertRaisesRegex(ValueError, "progress markers"):
+            stress.inspect(folder, self.plan)
+
     def test_indented_subrows_match_native_csv_exactly(self):
         self.plan["sections"] = ["unity_export", "modifiers_ngon"]
         title = "Unity export (round 504)"

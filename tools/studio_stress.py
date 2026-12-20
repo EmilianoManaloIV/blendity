@@ -138,24 +138,31 @@ def inspect(folder, plan):
             or project.resolve() != project):
         raise ValueError("inconsistent or failed run")
     log = (folder / "run.log").read_text(encoding="utf-8", errors="replace")
-    # stdout and stderr share the log. Buffered stdout can leave a space
-    # before the unbuffered progress message, even when the run completed.
+    latest = folder / "latest.md"
+    text = latest.read_text(encoding="utf-8")
+    log_lines, report_lines = log.splitlines(), text.splitlines()
     marks = []
-    for line in log.splitlines():
-        line = line.lstrip(" \t")
-        if line.startswith("[stress]"):
-            match = re.fullmatch(r"\[stress\] (\w+) (started|done) at [0-9]+\.[0-9]+ s", line)
-            if not match:
-                raise ValueError("malformed progress markers")
-            marks.append(match.groups())
+    for i, line in enumerate(log_lines):
+        prefix, marker, rest = line.partition("[stress]")
+        if not marker:
+            continue
+        match = re.fullmatch(r" (\w+) (started|done) at [0-9]+\.[0-9]+ s", rest)
+        if not match:
+            raise ValueError("malformed progress markers")
+        # stderr can interrupt buffered stdout mid-note. Require both pieces
+        # to reproduce Report::note's Markdown text before accepting the marker.
+        if prefix.strip(" \t"):
+            continuation = log_lines[i + 1] if i + 1 < len(log_lines) else ""
+            note = "> " + prefix.removeprefix("  -> ") + continuation
+            if match[2] != "done" or not prefix.startswith("  -> ") or not continuation or note not in report_lines:
+                raise ValueError("inconsistent progress markers inside console output")
+        marks.append(match.groups())
     names = [name for name, event in marks if event == "started"]
     if (folder.name not in names or len(set(names)) != len(names)
             or any(n not in plan["sections"] or folder.name not in n for n in names)
             or marks != [(name, event) for name in names for event in ("started", "done")]):
         raise ValueError("missing or inconsistent progress markers")
     reports = list(folder.glob("report_*.md"))
-    latest = folder / "latest.md"
-    text = latest.read_text(encoding="utf-8")
     if [s.strip() for s in re.findall(r"^Threads: (.*)$", text, re.M)] != [str(plan["threads"])]:
         raise ValueError("reported thread count differs from plan")
     if (len(reports) != 1 or digest(latest) != digest(reports[0]) or not re.search(r"^Mode: full *$", text, re.M)
@@ -165,8 +172,8 @@ def inspect(folder, plan):
     lines = csv.read_text(encoding="utf-8").splitlines()
     if not lines or lines[0] != "section,values...":
         raise ValueError("missing CSV header")
-    alerts = [i for i, line in enumerate(text.splitlines(), 1) if ALERT.search(line)]
-    alerts += [f"run.log:{i}" for i, line in enumerate(log.splitlines(), 1) if ALERT.search(line)]
+    alerts = [i for i, line in enumerate(report_lines, 1) if ALERT.search(line)]
+    alerts += [f"run.log:{i}" for i, line in enumerate(log_lines, 1) if ALERT.search(line)]
     alerts.extend(check_rows(receipt_tables(text), lines[1:]))
     return dict(executed=names, review_lines=alerts, evidence={p.name: digest(p) for p in
                 (latest, csv, folder / "run.log", folder / "exit.json")})
