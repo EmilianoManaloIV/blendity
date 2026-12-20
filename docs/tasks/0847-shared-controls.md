@@ -1,6 +1,6 @@
 # 0847: Consistent button layout and keyboard help
 
-- **Status:** approved
+- **Status:** in review
 - **Authorization:** Owner-approved 1.2.1 shared controls pass
 - **Requirements:** R-07, R-08
 - **Decisions:** ADR 0191
@@ -32,4 +32,6 @@ Zero-sized cells, old layouts, concurrent popups, disabled-to-enabled transition
 Record shared behavior in changelog.d/0847-shared-controls.md and ADR 0191.
 
 ## Outcome
-Pending the joined checks. Compare tests/test_hci.cpp and tools/hci_sweep.py with the 0846 baseline.
+The independent reviewer approved the shared button changes. The pixel tests in tests/test_hci.cpp exercised enabled and disabled states at both scales, clipping, blocked input and exact UTF-8 truncation against the previous implementation. The full live sweep matched the 0846 baseline with three existing narrow axis handles. Separate detached-window and physical touch checks are still open.
+
+The Windows full-library and Linux dependency-free builds included the editor, tests and stress executable. The HCI, input and editor groups passed 2,411 / 283 / 5,197 checks on Windows and 2,406 / 283 / 5,193 on Linux. Windows quick editor stress completed 1,500 frames and 2,674 events with zero stale pictures, missed changes or crashes. Reproduce with the three groups and the editor section in stress/stress_main.cpp. No real-device latency or speedup claim.
