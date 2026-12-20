@@ -47,20 +47,36 @@ ExportOptions export_defaults(int format) {
   return o;
 }
 
+std::string export_loss_summary(const ExportOptions &o) {
+  switch ((ExportFormat)o.format) {
+    case ExportFormat::OBJ: return o.materials ? "Static mesh, separate MTL. No rig or animation." : "Static mesh. No materials, rig or animation.";
+    case ExportFormat::USD: return "Text USD. No maps, rig or animation.";
+    case ExportFormat::STL: return "Triangles only. No UVs, materials or rig.";
+    case ExportFormat::PLY: return "Static mesh. No PBR materials or rig.";
+    case ExportFormat::FBX:
+      return o.skins ? "Object parents flattened. Phong materials." : "Posed mesh. No rig or animation.";
+    case ExportFormat::GLTF:
+    case ExportFormat::GLB:
+      return std::string(o.format == (int)ExportFormat::GLTF ? "Separate BIN. " : "GLB. ") +
+             (o.skins ? "Object parents flattened." : "Posed mesh. No rig or animation.");
+    default: return "Choose a supported format.";
+  }
+}
+
 void ExportOptions::reflect(Reflector &r) {
   static const char *kUp[] = {"Y Up", "Z Up (Blender)"};
   const ExportFormat f = (ExportFormat)format;
   r.enumeration("Format", format, kFormatNames, (int)ExportFormat::Count);
-  r.help("The file type. Every one of these opens in Blender (File > Import) and in Unity.");
+  r.help("Choose a file type. Check the limits below before exporting.");
   r.field("Selected Only", selection_only);
   r.help("Only the selected objects and their children (Blender: Limit to > Selected Only).");
   r.field("Apply Modifiers", apply_modifiers);
+  r.help("Export the meshes as the modifier stack makes them (Blender: Apply Modifiers).");
   if (f == ExportFormat::GLB || f == ExportFormat::GLTF || f == ExportFormat::FBX) {  // (FBX: round 352)
     r.field("Armatures and Animation", skins);
     r.help("Skinned meshes go at rest with their skeleton, their weights and their rig's clip, so Unity, Unreal and Blender\n"
            "import a character that still moves (Blender: Armature, Skinning, Animation). Off: the mesh as posed now.");
   }
-  r.help("Export the meshes as the modifier stack makes them (Blender: Apply Modifiers).");
   if (f == ExportFormat::GLB || f == ExportFormat::GLTF || f == ExportFormat::FBX) {
     r.field("LOD Levels", lods);
     r.help("An LOD Group's levels written as <name>_LOD0, _LOD1...: Unity's model import builds its LOD Group from them\n"
@@ -647,14 +663,27 @@ void export_obj_mtl(const std::vector<ExportItem> &items, const std::string &mtl
   mtl = "# Blendity materials\n";
   std::unordered_map<const Material *, std::string> written;
   std::unordered_map<std::string, int> used_names;
+  auto unique_name = [&](const std::string &base) {
+    int &suffix = used_names[base];
+    if (!suffix) {
+      suffix = 1;
+      return base;
+    }
+    std::string next;
+    do {
+      next = base + "_" + std::to_string(suffix++);
+    } while (!used_names.emplace(next, 1).second);
+    return next;
+  };
+  std::string default_name;
   auto mtl_name = [&](const MaterialPtr &mp) {
-    if (!mp) return std::string("Default");
+    if (!mp) return default_name;
     auto it = written.find(mp.get());
     if (it != written.end()) return it->second;
     std::string name = mp->name.empty() ? "Material" : mp->name;
     for (char &ch : name)
       if (ch == ' ') ch = '_';
-    if (used_names[name]++) name += "_" + std::to_string(used_names[name] - 1);
+    name = unique_name(name);
     written[mp.get()] = name;
     /* Phong terms the way Blender's OBJ exporter maps Principled BSDF. */
     const Material &m = *mp;
@@ -722,7 +751,8 @@ void export_obj_mtl(const std::vector<ExportItem> &items, const std::string &mtl
         if (name_of.count(slot)) continue;
         const MaterialPtr &mp = slot_material(p, slot);
         if (!mp && !wrote_default) {
-          mtl += "\nnewmtl Default\nKd 0.8 0.8 0.8\nd 1\nillum 2\n";
+          default_name = unique_name("Default");
+          mtl += "\nnewmtl " + default_name + "\nKd 0.8 0.8 0.8\nd 1\nillum 2\n";
           wrote_default = true;
         }
         name_of[slot] = mtl_name(mp);

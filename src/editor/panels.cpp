@@ -3424,6 +3424,11 @@ void Editor::draw_export_options() {
     o.keep_transforms = before.keep_transforms;  // (review 375: GLB and glTF both keep it)
     export_opts_ = o;
   }
+  const auto warning = export_loss_summary(export_opts_);
+  const auto row = lay.row();
+  u.label(row, warning, u.theme.warning);
+  u.mark_widget(row);
+  u.tooltip(warning);
   export_panel_h_ = lay.y - area.y + u.px(2);
 }
 

@@ -17461,7 +17461,132 @@ static void tests_round681() {
 }
 
 
+static void tests_interchange_0867() {
+  test("0867 model exchange: asymmetric wedge, signed axes, split UVs, hard edge and PBR slots", [] {
+    const std::string dir = fs::join(test_dir(), "exchange 0867");
+    fs::make_dirs(dir);
+    Mesh m;
+    m.positions = {{0.25f, -0.5f, 0.75f}, {2.25f, -0.5f, 0.75f}, {0.25f, 1, 0.75f}, {0.25f, -0.5f, 1.5f}};
+    const uint32_t faces[2][3] = {{0, 1, 2}, {1, 0, 3}};
+    const Vec2 uv[2][3] = {{{0, 0}, {0.5f, 0}, {0, 1}}, {{1, 1}, {0.5f, 1}, {1, 0}}};
+    for (int i = 0; i < 2; i++) m.add_face(faces[i], 3, uv[i], i);
+    m.face_smooth = {0, 1};
+    m.sync_attributes();
+    m.touch();
+    ExportItem item;
+    item.name = "Wedge";
+    item.mesh = &m;
+    item.world = Mat4::identity();
+    item.materials = {make_material("Copper", Vec3(0.75f, 0.25f, 0.125f)), make_material("Chalk", Vec3(0.875f))};
+    item.materials[0]->metallic = 0.875f;
+    item.materials[0]->roughness = 0.25f;
+    item.materials[1]->metallic = 0.0f;
+    item.materials[1]->roughness = 0.75f;
+    const std::string image = fs::join(dir, "grain test.png");
+    const uint32_t pixel = 0xff804020;
+    CHECK(write_png(image, &pixel, 1, 1, 1));
+    for (auto fmt : {ExportFormat::OBJ, ExportFormat::USD, ExportFormat::FBX, ExportFormat::GLTF, ExportFormat::GLB}) {
+      for (int z = 0; z <= (fmt == ExportFormat::OBJ || fmt == ExportFormat::USD ? 1 : 0); z++) {
+        ExportOptions o = export_defaults((int)fmt);
+        o.up_axis = z;
+        o.scale = z ? 2.0f : 1.0f;
+        item.materials[0]->base_map.path = fmt == ExportFormat::OBJ ? image : "";
+        const std::string path = fs::join(dir, std::string(z ? "z" : "y") + export_format_extension(o.format));
+        std::printf("    %s\n", path.c_str());
+        CHECK(!export_loss_summary(o).empty());
+        CHECK(export_file(path, {item}, o));
+        if (fmt == ExportFormat::OBJ) {
+          std::string raw;
+          CHECK(fs::read_file(path, raw));
+          CHECK(raw.find(z ? "\nv -0.5 -1.5 -1\n" : "\nv -0.25 -0.5 0.75\n") != std::string::npos);
+        }
+        ImportResult result;
+        CHECK(import_model(path, result));
+        std::vector<Mat4> world(result.nodes.size());
+        int count[2] = {};
+        for (size_t i = 0; i < result.nodes.size(); ++i) {
+          const ImportedNode &node = result.nodes[i];
+          const Mat4 local = Mat4::trs(node.position, node.rotation, node.scale);
+          world[i] = node.parent >= 0 && node.parent < (int)i ? world[node.parent] * local : local;
+          if (!node.mesh) continue;
+          const Mesh &read = *node.mesh;
+          CHECK(node.name == "Wedge" && node.materials.size() == 2 && read.has_uvs());
+          for (size_t f = 0; f < read.face_count(); f++) {
+            const int slot = read.material_of(f);
+            CHECK(slot >= 0 && slot < 2 && read.face_size(f) == 3);
+            if (slot < 0 || slot >= 2 || !read.has_uvs() || (size_t)slot >= node.materials.size()) continue;
+            ++count[slot];
+            const MaterialPtr &mat = node.materials[slot], &src = item.materials[slot];
+            CHECK(mat && mat->name == src->name);
+            if (mat && fmt != ExportFormat::FBX) {
+              CHECK(std::fabs(mat->metallic - src->metallic) < 1e-4f && std::fabs(mat->roughness - src->roughness) < 1e-4f);
+              if (fmt == ExportFormat::OBJ && slot == 0) CHECK(fs::normalize(mat->base_map.path) == fs::normalize(image));
+            }
+            CHECK(dot(read.face_normal(f), m.face_normal(slot)) >= 0.9999f);
+            if (fmt == ExportFormat::OBJ) CHECK(read.smooth_of(f) == (slot == 1));
+            for (uint32_t c = read.face_offsets[f]; c < read.face_offsets[f + 1]; c++) {
+              const Vec3 point = world[i].point(read.positions[read.corner_verts[c]]);
+              bool found = false;
+              for (int k = 0; k < 3; k++)
+                if (length(point - m.positions[faces[slot][k]] * o.scale) < 1e-4f &&
+                    std::fabs(read.uvs[c].x - uv[slot][k].x) < 1e-4f && std::fabs(read.uvs[c].y - uv[slot][k].y) < 1e-4f)
+                  found = true;
+              CHECK(found);
+            }
+          }
+        }
+        CHECK(count[0] == 1 && count[1] == 1);
+      }
+    }
+  });
+  test("0867 model exchange: material name suffixes cannot alias existing OBJ slots", [] {
+    MeshPtr cube = primitives::cube();
+    ExportItem item;
+    item.mesh = cube.get();
+    item.name = "Names";
+    item.world = Mat4::identity();
+    for (const char *name : {"A", "A", "A_1", "Default"}) item.materials.push_back(make_material(name, Vec3(0.5f)));
+    item.materials.push_back(nullptr);
+    cube->face_material.resize(cube->face_count());
+    for (size_t f = 0; f < cube->face_count(); f++) cube->face_material[f] = (int)(f % 5);
+    std::string obj, mtl;
+    export_obj_mtl({item}, "names.mtl", obj, mtl, export_defaults((int)ExportFormat::OBJ));
+    for (const char *name : {"A", "A_1", "A_1_1", "Default", "Default_1"}) {
+      CHECK(mtl.find(std::string("\nnewmtl ") + name + "\n") != std::string::npos);
+      CHECK(obj.find(std::string("\nusemtl ") + name + "\n") != std::string::npos);
+    }
+  });
+  test("0867 model exchange: two-joint hierarchy, bind translations, weights and timed animation", [] {
+    MeshPtr cube;
+    const ExportItem body = r352_rigged(cube, Mat4::identity());
+    const std::string dir = fs::join(test_dir(), "rig0867");
+    fs::make_dirs(dir);
+    for (auto fmt : {ExportFormat::FBX, ExportFormat::GLTF, ExportFormat::GLB}) {
+      const std::string path = fs::join(dir, std::string("bend") + export_format_extension((int)fmt));
+      CHECK(export_file(path, {body}, export_defaults((int)fmt)));
+      const R352Rig rig = r352_read(path);
+      CHECK(rig.ok && rig.skins == 1 && rig.bones.size() == 2 && rig.group_sum.size() == 2);
+      if (rig.bones.size() == 2) {
+        CHECK(rig.bones[0].first == "Child" && length(rig.bones[0].second) < 1e-4f);
+        CHECK(rig.bones[1].first == "Root" && length(rig.bones[1].second - Vec3(0, -0.5f, 0)) < 1e-4f);
+      }
+      for (const auto &group : rig.group_sum) CHECK(std::fabs(group.second - 4.0f) < 1e-4f);
+      CHECK(std::fabs(std::fabs(rig.child_turn) - 90.0f) < 0.5f && std::fabs(rig.up_weight - 1.0f) < 1e-4f);
+      ImportResult result;
+      CHECK(import_model(path, result));
+      bool linked = false, timed = false;
+      for (const auto &node : result.nodes)
+        if (node.name == "Child" && node.parent >= 0 && (size_t)node.parent < result.nodes.size())
+          linked = result.nodes[node.parent].name == "Root";
+      for (const auto &clip : result.clips)
+        if (clip.frame_rate > 0 && std::fabs(clip.length / clip.frame_rate - 2.0f / 24) < 0.001f) timed = true;
+      CHECK(linked && timed);
+    }
+  });
+}
+
 void run_assets_tests() {
+  tests_interchange_0867();
   image_tests();
   import_and_material_tests();
   file_tests();

@@ -195,6 +195,9 @@ bool import_obj_file(const std::string &path, ImportResult &out) {
   std::unordered_map<std::string, MaterialPtr> mtl;
   std::vector<Vec3> v;
   std::vector<Vec2> vt;
+  // OBJ does not declare an axis. Only undo our writer's explicit first-line conversion.
+  constexpr char tag[] = "# Exported by Blendity (right-handed, Z up)";
+  const bool z_up = text.compare(0, sizeof(tag) - 1, tag) == 0 && text.find_first_of("\r\n") == sizeof(tag) - 1;
   ImportedNode *node = nullptr;
   /* Round 417: the global-to-local vertex map as a flat table (UINT32_MAX: not yet in this node) with the entries it
    * set listed, so a new node clears only those; the integers parsed in place (it was a hash map looked up and a
@@ -270,7 +273,7 @@ bool import_obj_file(const std::string &path, ImportResult &out) {
       q = read_float(q + 2, le, x.x);
       q = read_float(q, le, x.y);
       read_float(q, le, x.z);
-      v.push_back({-x.x, x.y, x.z});  // right-handed -> left-handed (mirror X)
+      v.push_back(z_up ? Vec3(-x.x, x.z, -x.y) : Vec3(-x.x, x.y, x.z));
     }
     else if (q[0] == 'v' && q + 2 < le && q[1] == 't') {
       Vec2 t;
@@ -333,7 +336,13 @@ bool import_obj_file(const std::string &path, ImportResult &out) {
     else if (q[0] == 's' && q + 1 < le && (q[1] == ' ' || q[1] == '\t')) {
       std::string a = rest_of_line(q + 2, le);
       smooth = !(a == "off" || a == "0");
-      if (node) node->mesh->smooth = smooth;
+      if (node) {
+        Mesh &m = *node->mesh;
+        // Preserve earlier faces when an OBJ changes smoothing partway through an object.
+        if (m.smooth != smooth && m.face_count() && m.face_smooth.empty())
+          m.face_smooth.assign(m.face_count(), m.smooth ? 1 : 0);
+        m.smooth = smooth;
+      }
     }
     else if (le - q > 6 && !std::strncmp(q, "usemtl", 6)) {
       inherit_mat = false;

@@ -1605,6 +1605,11 @@ bool import_usda_file(const std::string &path, ImportResult &out) {
           for (double f : usda_numbers(it->second))
             if (f >= 0 && f < (double)face_slot.size()) face_slot[(size_t)f] = slot;
         }
+      // A complete material partition needs no synthetic unbound slot before the first subset.
+      if (!slots.front() && slots.size() > 1 && std::find(face_slot.begin(), face_slot.end(), 0) == face_slot.end()) {
+        slots.erase(slots.begin());
+        for (int &slot : face_slot) --slot;
+      }
       size_t at_corner = 0;
       std::vector<uint32_t> fv;
       std::vector<Vec2> fuv;

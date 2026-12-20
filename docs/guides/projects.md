@@ -39,3 +39,17 @@ For an unsaved local scene, Blendity checks for changes every ten minutes and ke
 Recovery copies contain scene data. Files such as external textures, source models and baked lightmaps still need to be present. Keep a separate backup of the project. A crash before the first checkpoint can lose unsaved work.
 
 See [task 0835](../tasks/0835-project-recovery.md) and [ADR 0182](../decisions/0182-project-recovery.md).
+
+## Choosing a model export
+
+Keep a native scene for later edits. In the export options, check **Selected Only**, **Apply Modifiers**, **Scale** and the loss warning. Use a separate folder so companion files stay with the model. Check the file type again if you change the extension.
+
+| Format | What to check at the destination |
+| --- | --- |
+| OBJ | Static geometry. Keep the MTL and images together. Check the up axis manually in other tools. Blendity recognizes its own Z-up header. Removing the header restores the Y-up assumption. Smoothing on/off can vary per face. Numbered smoothing groups and authored corner normals can change. |
+| FBX | Y up. Check materials against the original because the writer uses Phong. Enable Armatures and Animation for a rig. Check texture paths or embed supported images in binary FBX. Object parent links are flattened. |
+| GLB / glTF | Y up. Keep the BIN and external images beside a separate glTF file. Enable Keep Transforms for individual pivots. Objects remain at the top level. Shear and mirrored transforms can be baked. Check imported joints, shape keys and clip timing. |
+| Text USD | Check the stage up axis. Expect static meshes and simple preview material values. This exporter omits image maps and skeletal animation. A receiving tool can recompute normals. |
+| STL / PLY | Use STL for triangles only. PLY also supports selected vertex attributes. Neither carries the editable material graph or a rig. |
+
+For Blender, match **Up Axis** when using OBJ. For Unity, Unreal and Godot the **Colliders** choice names exported meshes for a particular importer. Verify the resulting shapes in the target editor. Mesh names alone cannot guarantee collision behavior. Check that one metre at scale 1 has the expected size, that the model faces the intended direction, and that both sides of each UV seam still use the right image. See [the interchange checks](../tasks/0867-model-interchange.md).
