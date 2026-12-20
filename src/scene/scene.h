@@ -782,6 +782,13 @@ struct PlayerController : ComponentBase<PlayerController> {
   void update(PlayContext &ctx) override;
 };
 
+// Automatic local primitives (ADR 0196). Only the specialized Inspector edits this versioned record.
+struct CompoundColliderComponent : ComponentBase<CompoundColliderComponent> {
+  static constexpr const char *kName = "CompoundCollider";
+  std::string data;
+  void reflect(Reflector &r) override { if (!r.inspector()) r.text("Parts", data); }
+};
+
 /* Unity's Box / Sphere / Capsule / Mesh Collider in one (round 362, task 0339): the object's physics shape, apart from
  * its mesh - Jolt's in Play, a green wire in the Scene view, a collider mesh in exports (scene/colliders.h). Without
  * one, a rigid body takes its mesh's hull and a still mesh its triangles, as before. */

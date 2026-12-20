@@ -269,6 +269,8 @@ void register_builtin_components() {
                             "VRC Light Volumes' Light Volume (red.sim.lightvolumes); Unity's Light Probe Group; Blender's Irradiance Volume");
   reg<ReflectionProbeComponent>("Rendering", "Unity's Reflection Probe: a cubemap of the room baked here, which the metal and glass in its box reflect - Generate Lighting bakes it, or Unity's own bake comes with Unity's lightmaps (round 401).",
                                 "Unity's Reflection Probe; Blender's Reflection Cubemap light probe");
+  reg<CompoundColliderComponent>("Physics", "Fit multiple editable primitives to a static mesh. Inspect the preview before applying.",
+                                 "Rigid Body > Collisions > Compound Parent");
   reg<ColliderComponent>("Physics", "The object's collision shape: Box, Sphere, Capsule, Convex or its Mesh - Jolt's in Play, written into exports for Unity, Unreal and Godot (round 362).",
                          "Unity's Box / Sphere / Capsule / Mesh Collider; Blender's Rigid Body > Collisions > Shape");
   reg<Rigidbody>("Physics", "Gravity, bounciness and simple sphere collisions in Play mode.",

@@ -7,6 +7,12 @@
 
 #include <algorithm>
 #include <cmath>
+#include <map>
+#include <set>
+#include <cstring>
+#include <sstream>
+#include <iomanip>
+#include <locale>
 
 namespace bl {
 
@@ -63,4 +69,403 @@ std::string collider_export_name(int engine, int shape, const std::string &objec
   return "";
 }
 
+// ADR 0196. Fit disconnected closed shells separately. Exact axis cuts retain narrow
+// architectural openings. Other shapes get a bounded, explicitly sampled approximation.
+namespace {
+bool bounded(Vec3 v) { return std::fabs(v.x) <= 1e6f && std::fabs(v.y) <= 1e6f && std::fabs(v.z) <= 1e6f; }
+bool valid_part(const ColliderPart &p) {
+  const Quat q = p.rotation;
+  const float norm = q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w;
+  if (!p.id || !bounded(p.center) || !bounded(p.size) || !(std::fabs(norm - 1) < 1e-4f) ||
+      !(p.radius >= 0 && p.radius <= 1e6f && p.height >= 0 && p.height <= 1e6f))
+    return false;
+  if (p.shape == 0) return std::min({p.size.x, p.size.y, p.size.z}) >= 0.002f;
+  return p.radius >= 0.001f && (p.shape == 1 || (p.shape == 2 && p.height > 2 * p.radius));
+}
+void mix_word(uint64_t &key, uint32_t n) { key = (key ^ n) * 1099511628211ull; }
+void mix_point(uint64_t &key, Vec3 v) {
+  for (float n : {v.x, v.y, v.z}) {
+    uint32_t bits = 0;
+    if (n != 0) std::memcpy(&bits, &n, sizeof(bits));
+    mix_word(key, bits);
+  }
+}
+uint64_t fingerprint(const Mesh &m) {
+  if (m.positions.empty() || m.positions.size() > 65536 || m.face_offsets.size() < 5 || m.face_offsets.size() > 65537 ||
+      m.corner_verts.size() > 262144 || m.face_offsets.front() || m.face_offsets.back() != m.corner_verts.size())
+    return 0;
+  uint64_t key = 14695981039346656037ull;
+  mix_word(key, (uint32_t)m.positions.size());
+  for (auto v : m.positions) {
+    if (!bounded(v)) return 0;
+    mix_point(key, v);
+  }
+  for (size_t f = 0; f < m.face_count(); f++) {
+    const auto a = m.face_offsets[f], b = m.face_offsets[f + 1];
+    if (b < a + 3 || b - a > 256 || b > m.corner_verts.size()) return 0;
+    mix_word(key, b - a);
+  }
+  for (auto i : m.corner_verts) {
+    if (i >= m.positions.size()) return 0;
+    mix_word(key, i);
+  }
+  return key;
+}
+std::string encode_fit(const ColliderFit &fit) {
+  std::ostringstream out;
+  out.imbue(std::locale::classic());
+  out << std::setprecision(9) << "cc1 " << fit.source << ' ' << fit.limit << ' ' << fit.padding << ' ' << fit.sampled << ' ' << fit.parts.size();
+  for (const auto &p : fit.parts) {
+    out << ' ' << p.id << ' ' << p.manual << ' ' << p.shape;
+    for (auto a : {p.center, p.size}) out << ' ' << a.x << ' ' << a.y << ' ' << a.z;
+    out << ' ' << p.rotation.x << ' ' << p.rotation.y << ' ' << p.rotation.z << ' ' << p.rotation.w << ' ' << p.radius << ' ' << p.height;
+  }
+  return out.str();
+}
+bool decode_fit(const std::string &data, ColliderFit &fit) {
+  if (data.size() > 32768) return false;
+  std::istringstream in(data);
+  in.imbue(std::locale::classic());
+  std::string tag;
+  int count = 0;
+  if (!(in >> tag >> fit.source >> fit.limit >> fit.padding >> fit.sampled >> count) || tag != "cc1" || !fit.source || count < 1 ||
+      count > fit.limit || fit.limit > kCompoundLimit || !(fit.padding >= 0 && fit.padding <= 1))
+    return false;
+  std::set<uint64_t> ids;
+  fit.parts.resize((size_t)count);
+  for (auto &p : fit.parts) {
+    in >> p.id >> p.manual >> p.shape;
+    for (auto a : {&p.center, &p.size}) in >> a->x >> a->y >> a->z;
+    in >> p.rotation.x >> p.rotation.y >> p.rotation.z >> p.rotation.w >> p.radius >> p.height;
+    if (!in || !valid_part(p) || !ids.insert(p.id).second) return false;
+  }
+  in >> std::ws;
+  return in.eof();
+}
+
+struct CutTriangle {
+  Vec3 a, b, c;
+};
+bool fit_shell(const Mesh &m, const std::vector<size_t> &faces, ColliderFit &fit, int64_t &work, std::string &error) {
+  std::vector<Vec3> points;
+  std::vector<CutTriangle> tris;
+  AABB bounds;
+  bool aligned = true;
+  for (size_t f : faces) {
+    std::vector<uint32_t> local;
+    meshops::triangulate_face_local(m, f, local);
+    const uint32_t *v = m.face_verts(f);
+    for (size_t k = 0; k + 2 < local.size(); k += 3) {
+      CutTriangle t{m.positions[v[local[k]]], m.positions[v[local[k + 1]]], m.positions[v[local[k + 2]]]};
+      const Vec3 n = cross(t.b - t.a, t.c - t.a);
+      if (!(length_sq(n) > 1e-20f)) return false;
+      if ((n.x != 0) + (n.y != 0) + (n.z != 0) != 1) aligned = false;
+      tris.push_back(t);
+    }
+    for (auto k = m.face_offsets[f]; k < m.face_offsets[f + 1]; ++k) {
+      Vec3 p = m.positions[m.corner_verts[k]];
+      points.push_back(p);
+      bounds.add(p);
+    }
+  }
+  const Vec3 span = bounds.max - bounds.min;
+  if (std::min({span.x, span.y, span.z}) < 0.002f) return false;
+  auto add = [&](Vec3 low, Vec3 high, int shape, int axis) {
+    ColliderPart p;
+    p.shape = shape;
+    p.id = 14695981039346656037ull;
+    mix_point(p.id, low);
+    mix_point(p.id, high);
+    mix_word(p.id, (uint32_t)shape);
+    p.center = (low + high) * 0.5f;
+    p.size = high - low + Vec3(2 * fit.padding);
+    if (shape) {
+      p.radius = p.size[(axis + 1) % 3] * 0.5f;
+      p.height = p.size[axis];
+      if (axis == 0) p.rotation = Quat::euler({0, 0, -90});
+      if (axis == 2) p.rotation = Quat::euler({90, 0, 0});
+    }
+    if ((int)fit.parts.size() >= fit.limit) {
+      error = "Part limit reached. Raise it or split the mesh. Merging could close an opening.";
+      return false;
+    }
+    if (!valid_part(p)) return false;
+    for (const auto &existing : fit.parts)
+      if (existing.id == p.id) return false;
+    fit.parts.push_back(p);
+    return true;
+  };
+  // Only classify a round shell if the vertices and the face interiors agree.
+  if (!aligned && tris.size() >= 32) {
+    const int axis = span.x > span.y && span.x > span.z ? 0 : span.z > span.y ? 2 : 1;
+    const float r = span[(axis + 1) % 3] * 0.5f, half = std::max(0.f, span[axis] * 0.5f - r);
+    auto radius = [&](Vec3 v) {
+      v = v - bounds.center();
+      v[axis] -= std::clamp(v[axis], -half, half);
+      return length(v);
+    };
+    bool round = std::fabs(span[(axis + 2) % 3] - 2 * r) < 0.001f * r;
+    for (auto v : points)
+      if (std::fabs(radius(v) - r) > 0.002f * r) round = false;
+    for (const auto &t : tris)
+      if (radius((t.a + t.b + t.c) / 3) < 0.90f * r) round = false;
+    if (round) return add(bounds.min, bounds.max, half < 0.001f * r ? 1 : 2, axis);
+  }
+  std::vector<float> cuts[3];
+  int n[3];
+  for (int a = 0; a < 3; a++) {
+    auto &v = cuts[a];
+    if (aligned) {
+      for (auto p : points) v.push_back(p[a]);
+      std::sort(v.begin(), v.end());
+      v.erase(std::unique(v.begin(), v.end()), v.end());
+      if (v.size() > 129) return false;
+    } else {
+      fit.sampled = true;
+      for (int j = 0; j <= 8; j++) v.push_back(bounds.min[a] + span[a] * (j / 8.f));
+    }
+    n[a] = (int)v.size() - 1;
+  }
+  const int nx = n[0], ny = n[1], nz = n[2];
+  work -= (int64_t)ny * nz * ((int64_t)tris.size() + nx);
+  if (work < 0) {
+    error = "Fit too complex. Split the mesh first.";
+    return false;
+  }
+  std::vector<unsigned char> filled((size_t)nx * ny * nz);
+  auto cell = [&](int x, int y, int z) -> unsigned char & { return filled[(z * ny + y) * nx + x]; };
+  std::vector<double> hits;
+  for (int z = 0; z < nz; z++)
+    for (int y = 0; y < ny; y++) {
+      hits.clear();
+      const double py = (double(cuts[1][y]) + cuts[1][y + 1]) * 0.5;
+      const double pz = (double(cuts[2][z]) + cuts[2][z + 1]) * 0.5;
+      // Half-open YZ projection assigns hits on a shared diagonal to exactly one triangle.
+      for (auto t : tris) {
+        auto side = [&](Vec3 a, Vec3 b) { return (a.y - py) * (b.z - pz) - (a.z - pz) * (b.y - py); };
+        double a = side(t.b, t.c), b = side(t.c, t.a), c = side(t.a, t.b), d = a + b + c;
+        if (!d) continue;
+        if (d < 0) {
+          std::swap(t.b, t.c);
+          a = -a;
+          b = -b;
+          c = -c;
+          std::swap(b, c);
+          d = -d;
+        }
+        auto inside = [](double area, Vec3 u, Vec3 v) { return area > 0 || (area == 0 && (u.y < v.y || (u.y == v.y && u.z < v.z))); };
+        if (inside(a, t.b, t.c) && inside(b, t.c, t.a) && inside(c, t.a, t.b)) hits.push_back((a * t.a.x + b * t.b.x + c * t.c.x) / d);
+      }
+      if (hits.size() % 2) return false;
+      std::sort(hits.begin(), hits.end());
+      size_t k = 0;
+      for (int x = 0; x < nx; x++) {
+        const double px = (double(cuts[0][x]) + cuts[0][x + 1]) * 0.5;
+        while (k < hits.size() && hits[k] <= px) ++k;
+        cell(x, y, z) = (unsigned char)(k % 2);
+      }
+    }
+  // Grow only solid rectangular runs. No coalescing through empty cells at the budget boundary.
+  const auto before = fit.parts.size();
+  for (int y = 0; y < ny; y++)
+    for (int z = 0; z < nz; z++)
+      for (int x = 0; x < nx; x++) {
+        if (!cell(x, y, z)) continue;
+        int x1 = x + 1, y1 = y + 1, z1 = z + 1;
+        while (x1 < nx && cell(x1, y, z)) ++x1;
+        auto row = [&](int j, int k) {
+          for (int i = x; i < x1; i++)
+            if (!cell(i, j, k)) return false;
+          return true;
+        };
+        while (z1 < nz && row(y, z1)) ++z1;
+        while (y1 < ny) {
+          int k = z;
+          while (k < z1 && row(y1, k)) ++k;
+          if (k < z1) break;
+          ++y1;
+        }
+        for (int j = y; j < y1; j++)
+          for (int k = z; k < z1; k++)
+            for (int i = x; i < x1; i++) cell(i, j, k) = 0;
+        if (!add({cuts[0][x], cuts[1][y], cuts[2][z]}, {cuts[0][x1], cuts[1][y1], cuts[2][z1]}, 0, 1)) return false;
+      }
+  return fit.parts.size() > before;
+}
+}  // namespace
+bool collider_contains(const ColliderPart &p, Vec3 local) {
+  Vec3 q = p.rotation.conjugate().rotate(local - p.center);
+  if (!p.shape) {
+    for (int axis = 0; axis < 3; axis++)
+      if (std::fabs(q[axis]) > p.size[axis] * 0.5f + 1e-5f) return false;
+    return true;
+  }
+  if (p.shape == 2) {
+    const float half = std::max(0.f, p.height * 0.5f - p.radius);
+    q.y -= std::clamp(q.y, -half, half);
+  }
+  return length(q) <= p.radius + 1e-5f;
+}
+
+bool collider_world_part(const Mat4 &matrix, const ColliderPart &local, ColliderPart &world) {
+  if (!valid_part(local)) return false;
+  Vec3 axes[3], scale;
+  for (int i = 0; i < 3; i++) {
+    Vec3 unit;
+    unit[i] = 1;
+    axes[i] = matrix.dir(local.rotation.rotate(unit));
+    scale[i] = length(axes[i]);
+    if (!(scale[i] > 1e-6f)) return false;
+    axes[i] = axes[i] / scale[i];
+    for (int j = 0; j < i; j++)
+      if (!(std::fabs(dot(axes[i], axes[j])) < 1e-4f)) return false;
+  }
+  if (dot(cross(axes[0], axes[1]), axes[2]) < 0) axes[2] = -axes[2];
+  world = local;
+  world.rotation = quat_from_axes(axes[0], axes[1], axes[2]);
+  world.center = matrix.point(local.center);
+  world.size = local.size * scale;
+  // An anisotropically scaled sphere is an ellipsoid. Keep the triangle fallback
+  // instead of expanding a primitive across a gap.
+  if (local.shape) {
+    if (std::max({scale.x, scale.y, scale.z}) > 1.0001f * std::min({scale.x, scale.y, scale.z})) return false;
+    world.radius *= scale.x;
+    world.height *= scale.y;
+  }
+  return valid_part(world);
+}
+
+static bool eligible(const GameObject &g) {
+  const auto *rb = g.get<Rigidbody>();
+  return !g.get<ColliderComponent>() && (!rb || !rb->enabled);
+}
+
+bool compound_parts(const GameObject &g, std::vector<ColliderPart> &out) {
+  out.clear();
+  const auto *c = g.get<CompoundColliderComponent>();
+  if (!c || !c->enabled || !eligible(g)) return false;
+  ColliderFit fit;
+  if (!decode_fit(c->data, fit)) return false;
+  auto *m = g.evaluated_mesh();
+  if (!m || g.evaluation_pending(0) || fingerprint(*m) != fit.source) return false;
+  ColliderPart world;
+  for (const auto &p : fit.parts)
+    if (!collider_world_part(g.world_matrix(), p, world)) return false;
+  out = std::move(fit.parts);
+  return true;
+}
+
+bool preview_compound(const GameObject &g, int limit, float padding, ColliderFit &preview, std::string &error) {
+  preview = {};
+  error = "Select a static mesh without a single Collider.";
+  if (!eligible(g)) return false;
+  error = "Choose 1 to 64 parts and padding between 0 and 1.";
+  if (limit < 1 || limit > kCompoundLimit || !(padding >= 0 && padding <= 1)) return false;
+  auto *c = g.get<CompoundColliderComponent>();
+  ColliderFit previous;
+  error = "Enable the compound or remove invalid saved parts first.";
+  if (c && (!c->enabled || (!c->data.empty() && !decode_fit(c->data, previous)))) return false;
+  const auto *m = g.evaluated_mesh();
+  error = "Wait for modifiers to finish or select a mesh.";
+  if (!m || g.evaluation_pending(0)) return false;
+  ColliderFit fit;
+  fit.owner = g.id;
+  fit.mesh_uid = m->uid.v;
+  fit.mesh_version = m->version;
+  fit.source = fingerprint(*m);
+  fit.previous = c ? c->data : "";
+  fit.limit = limit;
+  fit.padding = padding;
+  error = "Use a smaller closed mesh with nondegenerate faces.";
+  if (!fit.source) return false;
+  // Closed, consistently oriented edges. Group faces by shared topology,
+  // not proximity, so two nearby posts never weld together.
+  struct Edge {
+    size_t face;
+    uint32_t start;
+    bool paired = false;
+  };
+  std::map<std::pair<uint32_t, uint32_t>, Edge> edges;
+  std::vector<size_t> parent(m->face_count());
+  auto root = [&](size_t f) {
+    while (parent[f] != f) {
+      parent[f] = parent[parent[f]];
+      f = parent[f];
+    }
+    return f;
+  };
+  for (size_t f = 0; f < m->face_count(); ++f) {
+    parent[f] = f;
+    auto begin = m->face_offsets[f], end = m->face_offsets[f + 1];
+    for (auto i = begin; i < end; i++) {
+      auto a = m->corner_verts[i], b = m->corner_verts[i + 1 == end ? begin : i + 1];
+      if (a == b) return false;
+      auto edge = edges.emplace(std::make_pair(std::min(a, b), std::max(a, b)), Edge{f, a});
+      if (!edge.second) {
+        auto &other = edge.first->second;
+        if (other.paired || other.start == a) return false;
+        other.paired = true;
+        parent[root(f)] = root(other.face);
+      }
+    }
+  }
+  for (const auto &kv : edges)
+    if (!kv.second.paired) return false;
+  std::map<size_t, std::vector<size_t>> shells;
+  for (size_t f = 0; f < m->face_count(); f++) shells[root(f)].push_back(f);
+  int64_t work = 8000000;
+  std::vector<AABB> occupied;
+  for (const auto &shell : shells) {
+    // An inner shell may be a void. Never silently turn it into a second solid.
+    AABB box;
+    for (auto f : shell.second)
+      for (auto j = m->face_offsets[f]; j < m->face_offsets[f + 1]; ++j) box.add(m->positions[m->corner_verts[j]]);
+    for (const auto &b : occupied) {
+      const Vec3 overlap = vmin(box.max, b.max) - vmax(box.min, b.min);
+      if (std::min({overlap.x, overlap.y, overlap.z}) > 0) {
+        error = "Shell bounds overlap. Split the mesh or use Mesh collision to retain cavities.";
+        return false;
+      }
+    }
+    occupied.push_back(box);
+    if (!fit_shell(*m, shell.second, fit, work, error)) return false;
+  }
+  for (const auto &p : previous.parts)
+    if (p.manual) {
+      auto where = std::find_if(fit.parts.begin(), fit.parts.end(), [&](const ColliderPart &candidate) { return candidate.id == p.id; });
+      if (where == fit.parts.end()) {
+        error = "A manual part lost its source. Undo the geometry change or explicitly remove the component.";
+        return false;
+      }
+      *where = p;
+    }
+  ColliderPart world;
+  error = "Apply scale first. Sheared, tiny or stretched round parts cannot be represented.";
+  for (const auto &p : fit.parts)
+    if (!collider_world_part(g.world_matrix(), p, world)) return false;
+  preview = std::move(fit);
+  error.clear();
+  return true;
+}
+
+bool apply_compound(GameObject &g, const ColliderFit &fit, std::string &error) {
+  auto *c = g.get<CompoundColliderComponent>();
+  error = "The preview changed. Preview again.";
+  if (!eligible(g) || fit.owner != g.id || !fit.source || fit.parts.empty() || fit.parts.size() > kCompoundLimit || (c && !c->enabled) ||
+      (c ? c->data : "") != fit.previous)
+    return false;
+  const auto *m = g.evaluated_mesh();
+  if (!m || g.evaluation_pending(0) || m->uid.v != fit.mesh_uid || m->version != fit.mesh_version || fingerprint(*m) != fit.source) return false;
+  std::string data = encode_fit(fit);
+  ColliderFit check;
+  error = "Check positive dimensions, scale and orientation. Avoid shear.";
+  if (!decode_fit(data, check)) return false;
+  ColliderPart world;
+  for (const auto &p : check.parts)
+    if (!collider_world_part(g.world_matrix(), p, world)) return false;
+  if (!c) c = g.add<CompoundColliderComponent>();
+  c->data = std::move(data);
+  error.clear();
+  return true;
+}
 }  // namespace bl

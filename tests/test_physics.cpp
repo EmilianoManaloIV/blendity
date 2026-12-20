@@ -3,7 +3,239 @@
 #include "test_common.h"
 #include "../src/scene/humanoid.h"
 
+namespace {
+void fit_box(Mesh &m, Vec3 center, Vec3 size) {
+  const auto box = primitives::cube(1.f);
+  const auto start = (uint32_t)m.positions.size();
+  for (auto v : box->positions) m.add_vert(v * size + center);
+  for (size_t i = 0; i < box->face_count(); i++) {
+    const auto *v = box->face_verts(i);
+    m.add_face({start + v[0], start + v[1], start + v[2], start + v[3]});
+  }
+}
+GameObject *fit_door(Scene &s) {
+  auto *g = s.create("Door");
+  auto m = std::make_shared<Mesh>();
+  fit_box(*m, {-1.25f, 1, 0}, {0.5f, 2, 0.5f});
+  fit_box(*m, {1.25f, 1, 0}, {0.5f, 2, 0.5f});
+  fit_box(*m, {0, 2.25f, 0}, {3, 0.5f, 0.5f});
+  // Deliberately no MeshRenderer. A triangle fallback cannot pass the Jolt controls.
+  g->add<MeshFilter>()->mesh = m;
+  return g;
+}
+GameObject *fit_probe(Scene &s, Vec3 p, bool moving) {
+  auto *g = s.create("Probe");
+  auto *rb = g->add<Rigidbody>();
+  rb->use_gravity = !moving;
+  rb->bounciness = 0;
+  if (moving) rb->velocity = {0, 0, 4};
+  auto *col = g->add<ColliderComponent>();
+  col->fit = false;
+  col->size = Vec3(0.2f);
+  g->set_local_position(p);
+  return g;
+}
+void step_fit_scene(Scene &s) {
+  PlayContext ctx;
+  s.start(ctx);
+  CHECK(s.physics != nullptr);
+  ctx.dt = 1.f / 60.f;
+  for (int i = 0; i < 90; i++) s.update(ctx);
+}
+}  // namespace
+
 static void physics_tests() {
+  test("0871: a connected doorway keeps the opening, and a tapered mesh flags sampled coverage", [] {
+    Scene s;
+    auto *g = s.create("Connected");
+    auto *f = g->add<MeshFilter>();
+    auto m = f->mesh = std::make_shared<Mesh>();
+    const Vec2 outline[] = {{-1.5f, 0}, {-1, 0}, {-1, 2}, {1, 2}, {1, 0}, {1.5f, 0}, {1.5f, 2.5f}, {-1.5f, 2.5f}};
+    for (float z : {-0.25f, 0.25f})
+      for (auto p : outline) m->add_vert({p.x, p.y, z});
+    m->add_face({7, 6, 5, 4, 3, 2, 1, 0});
+    m->add_face({8, 9, 10, 11, 12, 13, 14, 15});
+    for (uint32_t a = 0; a < 8; a++) {
+      const uint32_t b = (a + 1) % 8;
+      m->add_face({a, b, b + 8, a + 8});
+    }
+    std::string error;
+    ColliderFit fit;
+    CHECK(!preview_compound(*g, 2, 0, fit, error));
+    CHECK(preview_compound(*g, 3, 0, fit, error) && !fit.sampled);
+    CHECK(fit.parts.size() == 3);
+    auto hit = [&](Vec3 v) {
+      for (const auto &p : fit.parts)
+        if (collider_contains(p, v)) return true;
+      return false;
+    };
+    CHECK(hit({1.25f, 1, 0}) && hit({-1.25f, 1, 0}) && hit({0, 2.25f, 0}));
+    CHECK(!hit({0, 1, 0}) && !hit({0.99f, 1.99f, 0}));
+    f->mesh = primitives::cube();
+    for (auto &v : f->mesh->positions)
+      if (v.y > 0) v.x *= 0.6f;
+    CHECK(preview_compound(*g, 32, 0, fit, error) && fit.sampled && fit.parts.size() > 1);
+  });
+  test("0871: separate posts and lintel, part budget, mirrored nonuniform scale, manual overrides and reload", [] {
+    Scene s;
+    auto *g = fit_door(s);
+    ColliderFit fit;
+    std::string error;
+    CHECK(!preview_compound(*g, 2, 0, fit, error));
+    CHECK(fit.parts.empty() && error.find("opening") != std::string::npos);
+    CHECK(preview_compound(*g, 3, 0, fit, error));
+    CHECK(fit.parts.size() == 3 && !fit.sampled && !g->get<CompoundColliderComponent>());
+    if (fit.parts.size() != 3) return;
+    g->set_local_scale({-2, 1, 3});
+    ColliderPart world;
+    CHECK(collider_world_part(g->world_matrix(), fit.parts[0], world));
+    CHECK_NEAR(world.center.x, 2.5f, 1e-5f);
+    CHECK_NEAR(world.size.z, 1.5f, 1e-5f);
+    for (const auto &p : fit.parts) CHECK(!collider_contains(p, {0, 1, 0}));
+    auto &first = fit.parts[0];
+    first.manual = true;
+    first.size.y = 1.9f;
+    const uint64_t manual = first.id;
+    first.rotation = Quat::euler({0, 45, 0});
+    CHECK(!apply_compound(*g, fit, error));  // shear
+    first.rotation = Quat::euler({0, 90, 0});
+    CHECK(apply_compound(*g, fit, error));
+    CHECK(!apply_compound(*g, fit, error));  // stale base
+    CHECK(preview_compound(*g, 3, 0.05f, fit, error));
+    if (fit.parts.size() != 3) return;
+    CHECK(fit.parts[0].id == manual && fit.parts[0].manual);
+    CHECK_NEAR(fit.parts[0].size.y, 1.9f, 1e-5f);
+    CHECK_NEAR(fit.parts[1].size.y, 2.1f, 1e-5f);
+    CHECK(apply_compound(*g, fit, error));
+    Scene back;
+    CHECK(load_scene_text(save_scene_text(s), back, error));
+    auto *door = back.find(g->id);
+    std::vector<ColliderPart> parts;
+    CHECK(door && compound_parts(*door, parts));
+    CHECK(parts.size() == 3 && parts[0].manual && parts[0].id == manual);
+    if (door && door->get<CompoundColliderComponent>()) {
+      door->get<CompoundColliderComponent>()->data += " trailing";
+      CHECK(!compound_parts(*door, parts) && parts.empty());
+    }
+  });
+  test("0871: round shapes, invalid shells, fallback, modifier count and single Collider precedence", [] {
+    Scene s;
+    auto *g = s.create("Shell");
+    auto *f = g->add<MeshFilter>();
+    std::string error;
+    ColliderFit fit;
+    f->mesh = std::make_shared<Mesh>();
+    fit_box(*f->mesh, {}, Vec3(4));
+    fit_box(*f->mesh, {}, Vec3(2));
+    CHECK(!preview_compound(*g, 32, 0, fit, error) && error.find("cavities") != std::string::npos);
+    f->mesh = primitives::plane(2, 1);
+    CHECK(!preview_compound(*g, 32, 0, fit, error));
+    f->mesh = primitives::cube();
+    f->mesh->positions[0] = f->mesh->positions[1];
+    CHECK(!preview_compound(*g, 32, 0, fit, error));
+    f->mesh = primitives::uv_sphere(1, 16, 8);
+    CHECK(preview_compound(*g, 1, 0, fit, error));
+    CHECK(fit.parts.size() == 1 && fit.parts[0].shape == 1);
+    ColliderComponent cap;
+    cap.shape = 2;
+    cap.radius = 0.5f;
+    cap.height = 3;
+    f->mesh = collider_mesh(cap, *f->mesh);
+    CHECK(preview_compound(*g, 1, 0, fit, error));
+    CHECK(fit.parts.size() == 1 && fit.parts[0].shape == 2);
+    f->mesh = primitives::cube();
+    auto *array = g->add<ArrayModifier>();
+    array->relative_offset = {2, 0, 0};
+    array->count = 2;
+    CHECK(preview_compound(*g, 3, 0, fit, error) && fit.parts.size() == 2);
+    CHECK(apply_compound(*g, fit, error));
+    CHECK(preview_compound(*g, 3, 0, fit, error));
+    array->count = 3;
+    std::vector<ColliderPart> parts;
+    CHECK(!compound_parts(*g, parts));
+    CHECK(!apply_compound(*g, fit, error));
+    CHECK(preview_compound(*g, 3, 0, fit, error) && fit.parts.size() == 3);
+    CHECK(apply_compound(*g, fit, error));
+    auto *legacy = g->add<ColliderComponent>();
+    legacy->shape = 1;
+    CHECK(!preview_compound(*g, 8, 0, fit, error));
+    CHECK(!compound_parts(*g, parts) && legacy->shape == 1);
+  });
+  test("0871: Play passes the opening and collides with both posts and the lintel", [] {
+    if (!physics_jolt_available()) return;
+    Scene s;
+    auto *g = fit_door(s);
+    ColliderFit fit;
+    std::string error;
+    CHECK(preview_compound(*g, 3, 0, fit, error) && apply_compound(*g, fit, error));
+    auto *pass = fit_probe(s, {0, 1, -2}, true);
+    auto *left = fit_probe(s, {-1.25f, 1, -2}, true);
+    auto *right = fit_probe(s, {1.25f, 1, -2}, true);
+    auto *top = fit_probe(s, {0, 2.25f, -2}, true);
+    step_fit_scene(s);
+    CHECK(pass->world_position().z > 1);
+    for (auto *p : {left, right, top}) CHECK(p->world_position().z < 0 && p->world_position().z > -0.6f);
+  });
+  test("0871: straight, L and U climbs have successive tread support in Play", [] {
+    for (int turn = 0; turn < 3; turn++) {
+      Scene s;
+      auto *g = s.create("Steps");
+      auto m = std::make_shared<Mesh>();
+      g->add<MeshFilter>()->mesh = m;
+      std::vector<GameObject *> feet;
+      for (int i = 0; i < 9; i++) {
+        const int x = !turn ? 0 : turn == 1 ? std::max(0, i - 3) : std::clamp(i - 3, 0, 2);
+        const int z = !turn ? i : turn == 1 ? std::min(i, 3) : std::min(i, 3) - std::max(i - 5, 0);
+        const float h = (i + 1) * 0.1875f;
+        fit_box(*m, {(float)x, h / 2, (float)z}, {1, h, 1});
+        feet.push_back(fit_probe(s, {(float)x, h + 0.5f, (float)z}, false));
+      }
+      std::string error;
+      ColliderFit fit;
+      CHECK(preview_compound(*g, 9, 0, fit, error) && apply_compound(*g, fit, error));
+      if (!physics_jolt_available()) continue;
+      step_fit_scene(s);
+      for (int i = 0; i < 9; i++) CHECK_NEAR(feet[(size_t)i]->world_position().y, (i + 1) * 0.1875f + 0.1f, 0.03f);
+    }
+  });
+  test("0871: Inspector preview cancellation, Apply, one Undo, Redo and explicit removal", [] {
+    Editor ed;
+    ed.init_headless(1360, 2100);
+    ed.command("create Cube");
+    ed.record_buttons_for_test(true);
+    ed.step_frame_headless();
+    auto *g = ed.active_object_for_test();
+    CHECK(g);
+    if (!g) return;
+    const auto id = g->id;
+    auto installed = [&] {
+      auto *o = ed.scene().find(id);
+      return o && o->get<CompoundColliderComponent>();
+    };
+    auto click = [&](const char *label) {
+      ed.step_frame_headless();
+      Recti r;
+      bool found = ed.button_rect_for_test(label, r);
+      CHECK(found);
+      if (found) r34_click(ed, r.x + r.w / 2, r.y + r.h / 2);
+      ed.step_frame_headless();
+    };
+    const auto before = ed.undo_depth_for_test();
+    click("Preview Colliders");
+    click("Cancel Preview");
+    CHECK(!installed() && ed.undo_depth_for_test() == before);
+    click("Preview Colliders");
+    click("Apply Compound");
+    CHECK(installed() && ed.undo_depth_for_test() == before + 1);
+    ed.command("undo");
+    CHECK(!installed());
+    ed.command("redo");
+    CHECK(installed());
+    click("Remove Compound...");
+    click("Confirm Remove Compound");
+    CHECK(!installed());
+  });
+
   test("physics: Jolt drops a box onto a plane and it comes to rest", [] {
     if (!physics_jolt_available()) return;
     Scene s;

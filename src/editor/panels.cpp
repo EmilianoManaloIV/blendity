@@ -2625,6 +2625,13 @@ void Editor::draw_inspector(const Recti &r) {
     }
     (void)add_id;
   });
+  if ((g->mesh_filter() || g->get<CompoundColliderComponent>()) &&
+      section("Auto Colliders", "AutoColliders", nullptr, Icon::Gear,
+              "Preview collision shapes on the evaluated mesh. Check openings before applying.", nullptr)) {
+    if (multi.size() > 1 || edit_mode_ || playing_) u.label(lay.row(), "Select one object outside Edit Mode and Play.");
+    else draw_compound_tools(*g, lay);
+  }
+
   lay.space(u.px(30));
   u.pop_id();
   last_content_h = lay.y + off - r.y;

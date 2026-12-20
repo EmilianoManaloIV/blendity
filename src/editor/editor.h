@@ -14,6 +14,7 @@
 //   Status bar     Status bar             space_statusbar
 //   Docking        Screen areas           screen (area split / join)
 #pragma once
+#include "../scene/colliders.h"
 
 #include "../research/sketch_lift.h"
 #include <cstdlib>
@@ -4440,6 +4441,15 @@ class Editor {
   const Scene *skin_off_scene_ = nullptr;
   uint64_t skin_off_ids_[2] = {0, 0};
   void draw_colliders();
+  void draw_compound_tools(GameObject &g, ui::Layout &lay);
+  ColliderFit compound_preview_;
+  uint64_t compound_owner_ = 0, compound_revision_ = 0;
+  std::string compound_status_;
+  int compound_limit_ = 32, compound_index_ = 1;
+  float compound_padding_ = 0;
+  bool compound_remove_ = false;
+  Vec3 compound_angles_;
+
   void draw_light_volumes();  // (round 397)
   void budget_light_volume_rows(ui::Context &u, ui::Layout &lay, const BudgetCounts &c);
   void budget_list();  // (round 399)

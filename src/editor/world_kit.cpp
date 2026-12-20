@@ -65,16 +65,191 @@ const Mesh *Editor::collider_wire(const GameObject &g, const ColliderComponent &
   return w.mesh.get();
 }
 
+// ADR 0196. Preview is editor state only. The component is written once on Apply.
+void Editor::draw_compound_tools(GameObject &g, ui::Layout &lay) {
+  auto &u = ui_;
+  auto &fit = compound_preview_;
+  auto clear = [&] {
+    fit = {};
+    compound_remove_ = false;
+    compound_index_ = 1;
+    compound_status_.clear();
+    compound_owner_ = g.id;
+    compound_revision_ = notice_revision_;
+    scene_cache_.key = 0;
+    u.redraw = true;
+  };
+  if (compound_owner_ != g.id || compound_revision_ != notice_revision_) clear();
+  auto *saved = g.get<CompoundColliderComponent>();
+  if (!saved && g.get<ColliderComponent>()) {
+    u.label(lay.row(), "Single Collider kept. Remove it first.");
+    u.tooltip("Auto Colliders never replaces your single Collider.");
+    return;
+  }
+  auto field = [&](const char *label) {
+    auto r = lay.row();
+    int width = std::min(u.px(105), r.w / 2);
+    u.label({r.x, r.y, width, r.h}, label);
+    return Recti{r.x + width, r.y, r.w - width, r.h};
+  };
+  auto message = [&](const std::string &s) {
+    u.label(lay.row(), s);
+    u.tooltip(s);
+  };
+  if (!compound_status_.empty()) message(compound_status_);
+  if (fit.parts.empty()) {
+    if (saved) {
+      std::vector<ColliderPart> current;
+      if (compound_parts(g, current))
+        message(strprintf("%d collision parts saved", (int)current.size()));
+      else
+        message("No active fit. Enable or refit. Rendered meshes can use triangle collision in Play.");
+    }
+    u.int_field(u.id("auto_limit"), field("Part limit"), compound_limit_, 1, kCompoundLimit);
+    u.float_field(u.id("auto_pad"), field("Padding"), compound_padding_, 0.005f, 0, 1);
+    if (u.button(lay.row(), "Preview Colliders")) {
+      clear();
+      preview_compound(g, compound_limit_, compound_padding_, fit, compound_status_);
+      if (!fit.parts.empty()) compound_angles_ = fit.parts.front().rotation.to_euler();
+      return;
+    }
+    u.tooltip("Use closed shells on a static mesh. Inspect green saved shapes and amber preview wires in the Scene.");
+    if (saved) {
+      if (!compound_remove_) {
+        if (u.button(lay.row(), "Remove Compound...")) compound_remove_ = true;
+      } else {
+        message("Remove all fitted and manual parts?");
+        if (u.button(lay.row(), "Confirm Remove Compound")) {
+          g.remove_component(saved);
+          mark_changed("Remove Compound Colliders");
+          clear();
+          return;
+        }
+        if (u.button(lay.row(), "Keep Compound")) clear();
+      }
+    }
+    return;
+  }
+  auto *mesh = g.evaluated_mesh();
+  if (!mesh || mesh->uid.v != fit.mesh_uid || mesh->version != fit.mesh_version || g.evaluation_pending(0)) {
+    clear();
+    compound_status_ = "Mesh changed. Preview again.";
+    return;
+  }
+  if (fit.sampled) message("Approximate 8-cell fit. Check thin walls and openings.");
+  if (fit.padding > 0) message("Padding can close gaps. Check passages.");
+  int covered = 0;
+  const size_t stride = std::max<size_t>(1, (mesh->positions.size() + 511) / 512);
+  int samples = 0;
+  for (size_t i = 0; i < mesh->positions.size(); i += stride) {
+    ++samples;
+    for (const auto &p : fit.parts)
+      if (collider_contains(p, mesh->positions[i])) {
+        ++covered;
+        break;
+      }
+  }
+  message(strprintf("%d shapes / %d limit. %d of %d sampled vertices uncovered.", (int)fit.parts.size(), fit.limit, samples - covered, samples));
+  const int old = compound_index_;
+  u.int_field(u.id("auto_part"), field("Part"), compound_index_, 1, (int)fit.parts.size());
+  compound_index_ = std::clamp(compound_index_, 1, (int)fit.parts.size());
+  auto &p = fit.parts[(size_t)compound_index_ - 1];
+  if (old != compound_index_) compound_angles_ = p.rotation.to_euler();
+  u.push_id(p.id);
+  const char *names[] = {"Box", "Sphere", "Capsule"};
+  message(std::string(names[p.shape]) + (p.manual ? " (manual override)" : " (automatic)"));
+  auto vector = [&](const char *label, Vec3 &value, float low, float high, float speed) {
+    auto r = field(label);
+    bool changed = false;
+    for (int i = 0; i < 3; i++) {
+      Recti cell{r.x + i * r.w / 3, r.y, r.w / 3 - u.px(2), r.h};
+      changed |= u.float_field(u.id(std::string(label) + char('x' + i)), cell, value[i], speed, low, high);
+    }
+    return changed;
+  };
+  bool changed = vector("Center", p.center, -1e5f, 1e5f, 0.01f);
+  if (vector("Angles (deg)", compound_angles_, -3600, 3600, 1.f)) {
+    p.rotation = Quat::euler(compound_angles_);
+    changed = true;
+  }
+  if (!p.shape)
+    changed |= vector("Size", p.size, 0.002f, 1e5f, 0.01f);
+  else {
+    changed |= u.float_field(u.id("auto_radius"), field("Radius"), p.radius, 0.01f, 0.001f, 1e5f);
+    if (p.shape == 2) changed |= u.float_field(u.id("auto_height"), field("Height"), p.height, 0.01f, 0.002f, 1e5f);
+  }
+  u.pop_id();
+  if (changed) {
+    compound_status_.clear();
+    p.manual = true;
+    scene_cache_.key = 0;
+    u.redraw = true;
+  }
+  if (u.button(lay.row(), saved ? "Replace Compound" : "Apply Compound")) {
+    if (apply_compound(g, fit, compound_status_)) {
+      mark_changed("Apply Compound Colliders");
+      clear();
+    }
+    return;
+  }
+  if (u.button(lay.row(), "Cancel Preview")) clear();
+}
+
 /* Each collider as a green wire (Unity's colour for them), over the mesh. */
 void Editor::draw_colliders() {
   scene_->for_each([&](GameObject &g) {
+    const auto &fit = compound_preview_;
+    const bool preview = g.id == fit.owner && !fit.parts.empty() && notice_revision_ == compound_revision_ && is_selected(g.id) && !playing_;
+    if ((preview || g.get<CompoundColliderComponent>()) && g.active_in_hierarchy()) {
+      const auto *mesh = g.evaluated_mesh();
+      const bool current = preview && mesh && !g.evaluation_pending(0) && mesh->uid.v == fit.mesh_uid && mesh->version == fit.mesh_version;
+      std::vector<ColliderPart> saved;
+      if (!current) compound_parts(g, saved);
+      const auto &parts = current ? fit.parts : saved;
+      for (const auto &p : parts) {
+        const auto color = Color::hex(current ? 0xFFBD4D : 0x7CFC6C, 230);
+        auto pt = [&](Vec3 v) { return g.world_matrix().point(p.center + p.rotation.rotate(v)); };
+        auto edge = [&](Vec3 a, Vec3 b) { scene_r3d_.line(pt(a), pt(b), color, true, 3e-4f); };
+        if (!p.shape) {
+          for (int i = 0; i < 8; i++) {
+            auto corner = [&](int j) { return p.size * Vec3(j & 1 ? 0.5f : -0.5f, j & 2 ? 0.5f : -0.5f, j & 4 ? 0.5f : -0.5f); };
+            for (int bit : {1, 2, 4})
+              if (!(i & bit)) edge(corner(i), corner(i | bit));
+          }
+        } else {
+          const float half = p.shape == 2 ? std::max(0.f, p.height * 0.5f - p.radius) : 0.f;
+          for (int a = 0; a < 3; a++) {
+            for (int sign : {-1, 1}) {
+              if (a == 1 && !half && sign < 0) continue;
+              auto arc = [&](int i) {
+                const float t = kPi * i / 16;
+                Vec3 v;
+                v[a] = std::cos(t) * p.radius;
+                if (a == 1) {
+                  v = {std::cos(t) * p.radius, sign * half, std::sin(t) * p.radius};
+                } else
+                  v.y = sign * (half + std::sin(t) * p.radius);
+                return v;
+              };
+              for (int i = 0; i < (a == 1 ? 32 : 16); i++) edge(arc(i), arc(i + 1));
+              if (a != 1 && half) {
+                Vec3 v;
+                v[a] = sign * p.radius;
+                edge(v + Vec3(0, half, 0), v - Vec3(0, half, 0));
+              }
+            }
+          }
+        }
+      }
+    }
     const ColliderComponent *c = g.get<ColliderComponent>();
     if (!c || !c->enabled || !g.active_in_hierarchy() || c->shape == (int)ColliderShape::Mesh) return;
     const Mesh *shape = collider_wire(g, *c);
     if (!shape) return;
     const Mat4 &w = g.world_matrix();
     const uint32_t col = Color::hex(0x7CFC6C, is_selected(g.id) ? 255 : 160);
-    for (const auto &e : shape->edge_cache()) scene_r3d_.line(w.point(shape->positions[e.first]), w.point(shape->positions[e.second]), col, true, 3e-4f);
+    for (const auto &e : shape->edge_cache())
+      scene_r3d_.line(w.point(shape->positions[e.first]), w.point(shape->positions[e.second]), col, true, 3e-4f);
   });
 }
 

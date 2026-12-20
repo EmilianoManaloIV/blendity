@@ -6,6 +6,7 @@
 // Without Jolt, Scene::update falls back to Blendity's sphere physics.
 // Theory: GEA Vol. II ch. 14 "Collision and Rigid Body Dynamics".
 #include "physics.h"
+#include "colliders.h"
 #include "blockout_object.h"
 
 #include "scene.h"
@@ -32,6 +33,7 @@
 #  include <Jolt/Physics/Collision/Shape/SphereShape.h>
 #  include <Jolt/Physics/Collision/Shape/ConvexHullShape.h>
 #  include <Jolt/Physics/Collision/Shape/MeshShape.h>
+#  include <Jolt/Physics/Collision/Shape/StaticCompoundShape.h>
 #  include <Jolt/Physics/PhysicsSettings.h>
 #  include <Jolt/Physics/PhysicsSystem.h>
 #  include <Jolt/RegisterTypes.h>
@@ -64,6 +66,31 @@ JPH::RefConst<JPH::Shape> collider_shape(const ColliderComponent &c, const Mesh 
   if (off.LengthSq() < 1e-12f) return r.Get();
   ShapeSettings::ShapeResult moved = RotatedTranslatedShapeSettings(off, JPH::Quat::sIdentity(), r.Get()).Create();
   return moved.IsValid() && !moved.HasError() ? moved.Get() : r.Get();
+}
+
+// One static body. Derive proper axes from transformed basis vectors, including mirrored parents.
+JPH::RefConst<JPH::Shape> fitted_shape(const GameObject &g) {
+  std::vector<ColliderPart> parts;
+  if (!compound_parts(g, parts)) return nullptr;
+  JPH::StaticCompoundShapeSettings compound;
+  for (const auto &local : parts) {
+    ColliderPart p;
+    if (!collider_world_part(g.world_matrix(), local, p)) return nullptr;
+    JPH::ShapeSettings::ShapeResult shape;
+    if (!p.shape)
+      shape = JPH::BoxShapeSettings(JPH::Vec3(p.size.x * 0.5f, p.size.y * 0.5f, p.size.z * 0.5f), 0.f).Create();
+    else if (p.shape == 1)
+      shape = JPH::SphereShapeSettings(p.radius).Create();
+    else
+      shape = JPH::CapsuleShapeSettings(0.5f * p.height - p.radius, p.radius).Create();
+    if (!shape.IsValid() || shape.HasError()) return nullptr;
+    auto v = p.center - g.world_position();
+    auto q = p.rotation;
+    compound.AddShape(JPH::Vec3(v.x, v.y, v.z), JPH::Quat(q.x, q.y, q.z, q.w), shape.Get().GetPtr());
+  }
+  auto result = compound.Create();
+  if (!result.IsValid() || result.HasError()) return nullptr;
+  return result.Get();
 }
 
 }  // namespace
@@ -198,6 +225,13 @@ std::shared_ptr<PhysicsWorld> physics_create(Scene &scene) {
       if (!own) return;
       const Vec3 p = g.world_position();
       BodyCreationSettings bcs(own, RVec3(p.x, p.y, p.z), to_jolt(g.world_rotation()), EMotionType::Static, Layers::kStatic);
+      bcs.mFriction = 0.5f;
+      BodyID id = bi.CreateAndAddBody(bcs, EActivation::DontActivate);
+      if (!id.IsInvalid()) w->statics.push_back(id);
+    }
+    else if (auto compound = fitted_shape(g)) {
+      const Vec3 p = g.world_position();
+      BodyCreationSettings bcs(compound, RVec3(p.x, p.y, p.z), JPH::Quat::sIdentity(), EMotionType::Static, Layers::kStatic);
       bcs.mFriction = 0.5f;
       BodyID id = bi.CreateAndAddBody(bcs, EActivation::DontActivate);
       if (!id.IsInvalid()) w->statics.push_back(id);
