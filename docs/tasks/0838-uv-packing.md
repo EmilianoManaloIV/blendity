@@ -1,11 +1,11 @@
 # 0838: UV packing choices
 
-- **Status:** approved for dispatch
+- **Status:** in review
 - **Authorization:** owner request for faster UVs and more efficient packing methods via Hub
 - **Requirements:** R-04
 - **Decisions:** ADR 0185
 - **Implementation:** UV packing worker with Hub integration and review
-- **PR:** pending
+- **PR:** [#544](https://github.com/EmilianoManaloIV/blendity/pull/544)
 
 ## Goal
 Give artists a quick orientation-preserving pack and a denser search without changing existing workflows.
@@ -18,7 +18,7 @@ Scene uv, editor uv_editor and adjust_last, tests/test_modeling and focused benc
 
 ## Acceptance criteria
 1. Quick preserves orientation. Compact keeps the legacy candidate and matches or improves its scale.
-2. Check spacing, 0?1 bounds, masked faces, deterministic replay and a measured coverage improvement.
+2. Check spacing, 0 to 1 bounds, masked faces, deterministic replay and a measured coverage improvement.
 3. Compare actual pack timings on synthetic geometry. Keep existing tests passing.
 
 ## Tests and checks to run
@@ -33,7 +33,7 @@ UV packing guide and changelog fragment.
 ## Outcome
 MSVC 19.51 x64 /O2, Windows, dependency-free. The two tests at the end of tests/test_modeling.cpp
 passed 98 checks in an extracted runner. Syntax checks passed for both changed editor files and the modeling suite.
-Joined suites, editor interaction and independent review are assigned to the Hub.
+Independent review approved. Modeling passed 36,316 checks on Windows with libraries and 33,993 each on reduced Windows and Linux builds. The live interface sweep passed on all three builds. The focused tests do not time the F9 controls.
 
 ### Focused benchmark
 

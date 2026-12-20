@@ -5,7 +5,7 @@
 - **Requirements:** R-01, R-07
 - **Decisions:** ADR 0180
 - **Implementation:** Dedicated workstream, separate test engineer and independent review. Hub joins shared files.
-- **PR:** pending
+- **PR:** [#544](https://github.com/EmilianoManaloIV/blendity/pull/544)
 
 ## Goal
 Make GitHub linking discoverable when starting a project and draw an interactive branch graph with local and remote refs, merge parents and commit details.

@@ -5,7 +5,7 @@
 - **Requirements:** R-01, R-07
 - **Decisions:** ADR 0182
 - **Implementation:** Dedicated workstream, separate test engineer and independent review. Hub joins shared files.
-- **PR:** pending
+- **PR:** [#544](https://github.com/EmilianoManaloIV/blendity/pull/544)
 
 ## Goal
 Create, open and save project folders with a manifest, assets, settings and scenes, remember the active scene and expose GitHub setup on entry. Keep incremental recovery points every ten minutes.

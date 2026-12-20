@@ -5,7 +5,7 @@
 - **Requirements:** R-02, R-07, R-08
 - **Decisions:** ADR 0179
 - **Implementation:** Dedicated workstream, separate test engineer and independent review. Hub joins shared files.
-- **PR:** pending
+- **PR:** [#544](https://github.com/EmilianoManaloIV/blendity/pull/544)
 
 ## Goal
 Give L stairs separate run, width, rise and landing controls with visible Scene handles. Add at least two new adjustable architectural presets such as a portico and a pergola.

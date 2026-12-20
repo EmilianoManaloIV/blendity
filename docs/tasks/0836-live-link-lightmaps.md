@@ -5,7 +5,7 @@
 - **Requirements:** R-05, R-06, R-11
 - **Decisions:** ADR 0183
 - **Implementation:** Dedicated workstream, separate test engineer and independent review. Hub joins shared files.
-- **PR:** pending
+- **PR:** [#544](https://github.com/EmilianoManaloIV/blendity/pull/544)
 
 ## Goal
 Transfer completed Blendity lightmap bakes and their matching renderer UVs to Unity, apply them automatically and persist them under Assets/Blendity Live Link/Lightmaps.

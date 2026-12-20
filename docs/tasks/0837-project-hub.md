@@ -5,7 +5,7 @@
 - **Requirements:** R-01, R-07
 - **Decisions:** ADR 0184
 - **Implementation:** Assigned editor worker, Hub verification and independent review
-- **PR:** pending
+- **PR:** [#544](https://github.com/EmilianoManaloIV/blendity/pull/544)
 
 ## Goal
 Reopen projects by path and see release information from one startup surface.
@@ -32,4 +32,4 @@ Concurrent editors, unavailable disks, duplicate folder names, scratch preferenc
 Project guide, changelog fragment and ADR 0184. Hub owns Learn.
 
 ## Outcome
-Editor::init and Editor::draw_project_home provide startup and menu access. Editor::load_bookmarks reads local paths and pins. Editor::update_command opens Version History. tests_project_hub_0837 covers two roots, missing paths, persistence, removal and the release dialog. Review follow-up covers Editor::project_startup with scale, layout, library, project, explicit scene and automated check arguments. project_files::remember_bookmark updates only the timestamp for verified records and uses the existing publish helper for new or damaged files. Tests check timestamps, pin preservation and file identity where hard links are supported. Joined platform verification, interactive launches and follow-up review pending.
+Editor::init and Editor::draw_project_home provide startup and menu access. Editor::load_bookmarks reads local paths and pins. Editor::update_command opens Version History. tests_project_hub_0837 covers two roots, missing paths, persistence, removal and the release dialog. Review follow-up covers Editor::project_startup with scale, layout, library, project, explicit scene and automated check arguments. project_files::remember_bookmark updates only the timestamp for verified records and uses the existing publish helper for new or damaged files. Tests check timestamps, pin preservation and file identity where hard links are supported. Independent review approved both fixes. The editor suite passed on Windows with RTC (5,153 checks), without optional libraries (5,139) and Linux (5,159). The mouse tests include Next and Previous across four projects. The update dialog test uses an injected release. Actual GitHub installation and external editor launches were outside this fixture.

@@ -1,11 +1,11 @@
 # 0839: N-gon selection and edge marks
 
-- **Status:** approved for dispatch
+- **Status:** in review
 - **Authorization:** Owner request via Hub for hidden triangulation, whole flat face selection and quicker hard-edge and UV marking.
 - **Requirements:** R-02, R-03, R-04
 - **Decisions:** ADR 0186
 - **Implementation:** 0839 worker, Hub verification and publication
-- **PR:** pending
+- **PR:** [#544](https://github.com/EmilianoManaloIV/blendity/pull/544)
 
 ## Goal
 Keep triangulation invisible during selection and make flat regions usable as a single selection for modeling and UV work.
@@ -32,7 +32,7 @@ Preserve material boundaries, explicit edge selection, Undo and changed geometry
 ADR 0186 and changelog.d/0839-ngon-selection.md with README entry.
 
 ## Outcome
-The Edit cage and face gestures now use the same region map. Separate Individual preferences start off for N-gon mode. Mesh > UV and the UV Editor expose Mark Sharp + Seam and Clear Sharp + Seam. Four modeling tests cover the cage, box, region inset, selection transitions, marks, Undo, materials and deformation. Static changelog, HCI and coverage checks passed during implementation. Joined native tests, device checks, independent review and CI remain with the Hub.
+The Edit cage and face gestures now use the same region map. Separate Individual preferences start off for N-gon mode. Mesh > UV and the UV Editor expose Mark Sharp + Seam and Clear Sharp + Seam. Six modeling tests cover the cage, box, region inset, selection transitions, marks, Undo, materials and deformation. Static changelog, HCI and coverage checks passed during implementation. The joined modeling group passed on Windows with libraries (36,316), reduced Windows and Linux (33,993 each). Independent review approved the fixed region and selection scope. Quick stress compared with aa738323 found zero problems in 7,902 odd-mesh operations and 10,622 Push/Pulls on both versions. The 220 Push/Pull overlap cases stayed unchanged.
 
 ## Review follow-up
 Require all corners to agree with the first face's plane, prevent transitive wrapping of curved surfaces, and rebuild hidden edges from the accepted groups. Normalize Edge selections before editing and after Select Coplanar. Add cylinder, shallow fold and Dissolve regressions.
