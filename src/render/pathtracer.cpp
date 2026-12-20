@@ -1075,7 +1075,13 @@ float PathTracer::emitter_luminance(const Material &m) {
   float lum = 0.0f;
   if (m.emission_strength > 0.0f)
     lum += luminance(m.emission * (m.emission_map.empty() ? Vec3(1) : emitter_mean(m.textures().emission))) * m.emission_strength;
-  if (m.unlit) lum += luminance(m.base_color * (m.base_map.empty() || m.procedural ? Vec3(1) : emitter_mean(m.textures().base)));
+  if (m.unlit) {
+    // Checker and Noise interpolate two colors in shading.cpp. Use their midpoint for
+    // selection so a black first color cannot exclude a bright pattern from direct lighting.
+    if (m.procedural == (int)Procedural::Checker || m.procedural == (int)Procedural::Noise)
+      lum += luminance((m.base_color + m.procedural_color2) * 0.5f);
+    else lum += luminance(m.base_color * (m.base_map.empty() || m.procedural ? Vec3(1) : emitter_mean(m.textures().base)));
+  }
   return lum > 0.0f && lum < 1e30f ? lum : 0.0f;
 }
 

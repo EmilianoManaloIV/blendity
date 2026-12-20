@@ -144,7 +144,14 @@ uint64_t Editor::lightmap_scene_key(bool probe_capture) {
             mixf(&mp->tiling.x, 3);
             mixf(&mp->offset.x, 3);
             if (glow) emitter_map(mp->emission_map);
-            if (mp->unlit) emitter_map(mp->base_map);
+            if (mp->unlit) {
+              if (mp->procedural) mix(mp->procedural);
+              if (mp->procedural == (int)Procedural::Checker || mp->procedural == (int)Procedural::Noise) {
+                mixf(&mp->procedural_color2.x, 3);
+                mixf(&mp->procedural_scale, 1);
+              }
+              else if (!mp->procedural) emitter_map(mp->base_map);
+            }
           }
         }
     }

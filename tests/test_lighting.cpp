@@ -12869,6 +12869,30 @@ void tests_emission0873() {
     CHECK(PathTracer::emitter_luminance(m) == 0);
   });
 
+  test("0873 emission: unlit patterns retain a bright second color and track pattern edits", [] {
+    Editor ed;
+    r35_open(ed);
+    auto *panel = r35_add(ed, "Plane", "Unlit pattern", {}, Vec3(1), Vec3(0));
+    auto m = panel->mesh_renderer()->materials.front();
+    m->unlit = true;
+    m->emission_strength = 0;
+    for (auto pattern : {Procedural::Checker, Procedural::Noise}) {
+      m->procedural = (int)pattern;
+      m->procedural_color2 = Vec3(1);
+      m->touch();
+      CHECK_NEAR(PathTracer::emitter_luminance(*m), 0.5f, 1e-5f);
+      const auto bright = ed.lightmap_scene_key_for_test();
+      m->procedural_scale += 1;
+      m->touch();
+      const auto scaled = ed.lightmap_scene_key_for_test();
+      CHECK(scaled != bright);
+      m->procedural_color2 = Vec3(0);
+      m->touch();
+      CHECK(PathTracer::emitter_luminance(*m) == 0);
+      CHECK(ed.lightmap_scene_key_for_test() != scaled);
+    }
+  });
+
   test("0873 emission: linear panel over a neutral receiver, area, distance, occlusion, MIS and bake flags", [] {
     MeshPtr panel = primitives::plane(1, 1), floor = primitives::plane(0.1f, 1), wall = primitives::plane(2, 1);
     auto lamp = make_material("Panel", Vec3(0));

@@ -20,7 +20,8 @@ Make a textured emitter predictable on a neutral receiving surface and invalidat
 ## Acceptance criteria
 1. Use a dark background and neutral receiver. Compare known pre-display linear values. Set thresholds before implementation. Exact color products within 0.00001 per channel, numerical zero within 0.00001, doubled strength within 1 percent with the same samples. For integrated fixed-seed lighting compare against the area integral within 5 percent. A fully blocking opaque wall admits at most 1 percent. Movement farther away reduces illumination. Larger world area increases it.
 2. Keep self emission, indirect light and bake flags distinct. Check black texels, channel tint and matching cache invalidation. Report interactive limitations separately from CPU, GPU and baked results.
-3. Existing lighting, render and editor checks remain clean.
+3. Unlit Checker and Noise materials with black Base Color and white Color 2 retain a nonzero power estimate of 0.5 within 0.00001. Color 2 and pattern scale edits invalidate the bake.
+4. Existing lighting, render and editor checks remain clean.
 
 ## Tests and checks to run
 - Hub runs filter 0873 and relevant groups on Windows and Linux, available GPU controls, editor stress and full CI. Report unsupported paths explicitly.
@@ -32,7 +33,7 @@ Make a textured emitter predictable on a neutral receiving surface and invalidat
 - Lighting guidance and changelog.d/0873-emission.md.
 
 ## Outcome
-Independent source review approved. Runtime results pending Hub verification.
+Independent source review approved the initial change. Follow-up review found that an unlit pattern could lose its second color entirely during light selection. Use both endpoints for an estimated mean and track the pattern settings. Follow-up review and runtime results pending Hub verification.
 
 The [material resolver](../../src/scene/material.cpp) loads image colors as sRGB unless Non-Color is set. [Surface evaluation](../../src/render/shading.cpp) multiplies linear color, strength and map per channel. The [light sampler](../../src/render/pathtracer.cpp) instead multiplied scalar luminances and used the smallest mip. The [box filter](../../src/image/image.cpp) drops the last odd column at half size. A 3 by 1 image whose only bright texel is at its right edge could therefore lose its only explicit emitter. The estimator now weights the full linear RGB mean by tint and caches immutable texture identities weakly. Light selection remains a power estimate, not a spatial map distribution. World area uses transformed triangle edges.
 

@@ -4,6 +4,7 @@
 
 **Changed (task 0873)**
 - Pick mesh lights using the mean linear color multiplied by each emission channel. A bright outer pixel in an odd-sized image can now contribute even when the smallest mip level is black.
+- Unlit Checker and Noise materials can cast light even when only their second color is bright.
 - Preview and saved lighting keys include the emitting texture, color space and mapping settings.
 
 **Checked:** Added a dark-room panel fixture with separate CPU paths, a conditional GPU gather and interactive preview checks. See task 0873 for execution status.
