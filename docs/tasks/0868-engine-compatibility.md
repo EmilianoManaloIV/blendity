@@ -35,3 +35,11 @@ Coordinate mirroring, engine units, inactive parts, stale geometry, untrusted me
 
 ## Outcome
 Pending. Sources are the round 380 fixtures in tests/test_livelink.cpp, src/editor/livelink.cpp and the ColliderPart contract in src/scene/colliders.h (0871).
+
+### Replay results on Windows
+
+- Blender 5.2.2 loaded 70 messages and 23 objects with [the headless smoke test](../../bridges/blender/smoke_test.py). It stores compound metadata only.
+- Godot 4.7.2 passed 51 checks in [the headless replay](../../bridges/godot/smoke_test.gd), including repeat, exact ID, offset, rotation, invalid input, manual children, replacement and reconnect. The recorded stream contained 70 messages.
+- Unreal 5.8.4 compiled the plugin after the local variable shadowing fix in 27811229. Blendity.LiveLink.Replay passed without warnings under null RHI. This is an editor replay. Test packaged gameplay separately.
+- [The standalone Unity reader](../../bridges/unity/ReplayCheck/ReplayCheck.cs) read all 70 messages. Both Unity 6000.6.7f1 and 2022.3.22f1 reported no valid headless license before running the editor tests. Collider application in Unity remains unverified.
+- The Windows native 4a426bf3 Live Link doorway case passed 32 checks. Check the later export mesh matching fix on the integrated candidate. Cross-engine live sessions and independent reopen checks remain open.

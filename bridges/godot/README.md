@@ -55,3 +55,7 @@ beside each script; they are kept in the repository and the package, and `.godot
 
 `smoke_test.gd` replays the recorded session (`tests/fixtures/livelink_stream.bin`); `auto_connect_test.gd` connects to
 `tools/livelink_fake_server.py`, a stand-in Live Link, through the discovery file, and again after it restarts.
+
+## Compound collision
+
+Use **Auto Colliders** on a static mesh in Blendity. Preview the opening, then apply the fit. The bridge creates individual collision shapes under the generated static body. It replaces the set when the fit changes and clears the generated shapes if the fit becomes stale. Keep your own collision shapes separate. Test passage through the opening and contact at each edge in the running scene.

@@ -109,3 +109,7 @@ and scales come across as the same numbers.
 - Without Unity: `ReplayCheck/ReplayCheck.cs` runs the package's framing, JSON and glTF reading on the same session
   with any C# compiler (its header has the command); `ReplayCheck.exe --live <python> <repository's blendity folder>`
   finds the stand-in Live Link (`tools/livelink_fake_server.py`) through the discovery file twice, as the package does.
+
+## Compound collision
+
+Use **Auto Colliders** on a static mesh in Blendity. Preview the fit and check the opening before applying it. Live Link creates one marked child per part under the linked object. Changing or removing the fit replaces those generated children. Keep hand-authored collision on separate objects. A receiver without compound support can show no collision. Verify the opening and the solid edges in Play Mode.
