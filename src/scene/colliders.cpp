@@ -340,7 +340,7 @@ static bool eligible(const GameObject &g) {
   return !g.get<ColliderComponent>() && (!rb || !rb->enabled);
 }
 
-bool compound_parts(const GameObject &g, std::vector<ColliderPart> &out) {
+bool compound_parts(const GameObject &g, std::vector<ColliderPart> &out, const Mesh *export_mesh) {
   out.clear();
   const auto *c = g.get<CompoundColliderComponent>();
   if (!c || !c->enabled || !eligible(g)) return false;
@@ -348,6 +348,7 @@ bool compound_parts(const GameObject &g, std::vector<ColliderPart> &out) {
   if (!decode_fit(c->data, fit)) return false;
   auto *m = g.evaluated_mesh();
   if (!m || g.evaluation_pending(0) || fingerprint(*m) != fit.source) return false;
+  if (export_mesh && export_mesh != m && fingerprint(*export_mesh) != fit.source) return false;
   ColliderPart world;
   for (const auto &p : fit.parts)
     if (!collider_world_part(g.world_matrix(), p, world)) return false;

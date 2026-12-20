@@ -332,7 +332,7 @@ void Editor::add_collider_item(GameObject &g, const Mesh &m, const ExportItem &i
   const std::string object = exports_lods(g, o) ? lod_export_name(g.name, 0) : g.name;
   if (!o.collider_names) return;
   std::vector<ColliderPart> parts;
-  if (compound_parts(g, parts)) {
+  if (compound_parts(g, parts, &m)) {
     const Mat4 world = it.world;  // Appending can relocate the owner.
     int index = 0;
     for (const auto &p : parts) {

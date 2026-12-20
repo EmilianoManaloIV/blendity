@@ -38,7 +38,8 @@ struct ColliderFit {
   float padding = 0;
   bool sampled = false;
 };
-bool compound_parts(const GameObject &g, std::vector<ColliderPart> &out);
+// Export may use a different mesh when modifiers are disabled. Only emit a matching fit.
+bool compound_parts(const GameObject &g, std::vector<ColliderPart> &out, const Mesh *export_mesh = nullptr);
 bool preview_compound(const GameObject &g, int limit, float padding, ColliderFit &preview, std::string &error);
 bool apply_compound(GameObject &g, const ColliderFit &preview, std::string &error);
 bool collider_contains(const ColliderPart &p, Vec3 local);

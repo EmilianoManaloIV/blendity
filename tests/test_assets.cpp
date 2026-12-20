@@ -7692,6 +7692,39 @@ static void tests_round362() {
     CHECK(collider_export_name(2, 4, "Wall").empty() && collider_export_name(2, 0, "Wall") == "UCX_Wall_00" && collider_export_name(3, 0, "Wall") == "Wall-convcolonly" &&
           collider_export_name(3, 4, "Wall") == "Wall-colonly" && collider_export_name(1, 0, "Wall") == "Wall_Collider" && collider_export_name(1, 4, "Wall") == "Wall_MeshCollider");
   });
+  test("0868: export only includes the compound fitted to the exported mesh", [] {
+    Editor ed;
+    ed.init_headless(1200, 900);
+    ed.command("create Cube");
+    GameObject *g = ed.active_object_for_test();
+    CHECK(g != nullptr);
+    if (!g) return;
+    g->name = "Wall";
+    auto *array = g->add<ArrayModifier>();
+    array->relative_offset = {2, 0, 0};
+    array->count = 2;
+    ColliderFit fit;
+    std::string error;
+    CHECK(preview_compound(*g, 3, 0, fit, error) && fit.parts.size() == 2);
+    CHECK(apply_compound(*g, fit, error));
+    ed.select_for_test(g->id, false);
+    ExportOptions options = export_defaults((int)ExportFormat::GLB);
+    options.selection_only = true;
+    options.collider_names = 2;
+    for (bool apply : {true, false}) {
+      options.apply_modifiers = apply;
+      const auto path = fs::join(test_dir(), apply ? "0868-array.glb" : "0868-base.glb");
+      ed.export_model_for_test(options, path);
+      std::string glb;
+      CHECK(fs::read_file(path, glb));
+      const Json j = r351_glb_json(glb);
+      std::set<std::string> names;
+      for (size_t i = 0; i < j["nodes"].size(); ++i) names.insert(j["nodes"][i]["name"].str);
+      CHECK(names.count("Wall") == 1);
+      CHECK(names.count("UCX_Wall_00") == (size_t)apply);
+      CHECK(names.count("UCX_Wall_01") == (size_t)apply);
+    }
+  });
   test("Colliders (round 362): an export with colliders=unreal, godot or unity writes the collider as a mesh named for the engine; without, none", [] {
     Editor ed;
     ed.init_headless(1200, 900);
