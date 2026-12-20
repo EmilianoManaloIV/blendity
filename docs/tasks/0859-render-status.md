@@ -5,7 +5,7 @@
 - **Requirements:** [R-05 and R-10 through R-12](../requirements.md)
 - **Decisions:** [ADR 0106](../decisions/0106-renders-and-bakes-on-workers.md), ADR 0140, 0123 and 0134
 - **Implementation:** implementer in isolated studio checkout at d2931eb9
-- **PR:** Hub integration pending
+- **PR:** [#548](https://github.com/EmilianoManaloIV/blendity/pull/548)
 
 ## Goal
 Identify the active camera, output and progress. Keep the most recent valid result identifiable when the next operation stops or becomes obsolete.

@@ -5,7 +5,7 @@
 - **Requirements:** R-14, R-15
 - **Decisions:** ADR 0187, ADR 0191, ADR 0192
 - **Implementation:** assigned editor worker with independent review and verification through Hub
-- **PR:** pending Hub integration
+- **PR:** [#548](https://github.com/EmilianoManaloIV/blendity/pull/548)
 
 ## Goal
 Identify which drawing surface, layer and input mode will receive an edit, distinguish reference and image work from drawing, and prevent accidental strokes outside Draw.

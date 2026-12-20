@@ -5,7 +5,7 @@
 - **Requirements:** R-02, R-03, R-08
 - **Decisions:** ADR 0191, ADR 0192. Reuse existing handle geometry and command owners.
 - **Implementation:** Assigned editor worker with joined checks through Hub
-- **PR:** Pending Hub integration
+- **PR:** [#548](https://github.com/EmilianoManaloIV/blendity/pull/548)
 
 ## Goal
 Read the dimension a Blockout handle controls before moving it and choose between coincident handles. Understand the prerequisites for modeling operations.

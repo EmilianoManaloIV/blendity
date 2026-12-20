@@ -5,7 +5,7 @@
 - **Requirements:** R-04
 - **Decisions:** ADR 0017, 0038, 0164, 0185, 0189
 - **Implementation:** assigned editor and CPU texture worker, independent review and joined checks via Hub
-- **PR:** pending Hub integration
+- **PR:** [#548](https://github.com/EmilianoManaloIV/blendity/pull/548)
 
 ## Goal
 Show which material slot a selection assignment will change before the click. Keep local work usable after an online failure. Investigate close-up Brick cost without changing the finished image.

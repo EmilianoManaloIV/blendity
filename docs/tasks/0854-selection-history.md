@@ -5,7 +5,7 @@
 - **Requirements:** R-01, R-07, R-08, U-03
 - **Decisions:** ADR 0085, ADR 0191, ADR 0192
 - **Implementation:** assigned editor worker. Hub handles independent review and joined execution.
-- **PR:** pending Hub integration
+- **PR:** [#548](https://github.com/EmilianoManaloIV/blendity/pull/548)
 
 ## Goal
 Make the current object and camera easy to distinguish, including when names repeat. Show which history receives Undo. Enlarge the three small X, Y and Z interaction areas recorded in 0846 without overlapping nearby fields.

@@ -5,7 +5,7 @@
 - **Requirements:** R-01, R-02, R-03, R-08
 - **Decisions:** ADR 0196
 - **Implementation:** assigned worker with Hub verification and independent review
-- **PR:** pending Hub integration
+- **PR:** [#548](https://github.com/EmilianoManaloIV/blendity/pull/548)
 
 ## Goal
 Preview and apply editable collision primitives that follow a static object's evaluated form without closing openings to meet a shape budget.

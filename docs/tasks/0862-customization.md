@@ -5,7 +5,7 @@
 - **Requirements:** R-01, R-07, R-14, U-03, U-07
 - **Decisions:** ADR 0056, ADR 0069, ADR 0073, ADR 0191, ADR 0192
 - **Implementation:** assigned worker with joined verification and independent review through the Hub
-- **PR:** pending Hub integration
+- **PR:** [#548](https://github.com/EmilianoManaloIV/blendity/pull/548)
 
 ## Goal
 Identify the target of a custom control, keep personal tools reachable and preserve customized workspaces across restarts and legacy layout imports.

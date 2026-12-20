@@ -5,7 +5,7 @@
 - **Requirements:** R-04
 - **Decisions:** ADR 0189 and ADR 0195
 - **Implementation:** project implementer
-- **PR:** Hub integration
+- **PR:** [#548](https://github.com/EmilianoManaloIV/blendity/pull/548)
 
 ## Goal
 Choose an available native PNG resolution without guessing transfer size or changing an existing import.

@@ -5,7 +5,7 @@
 - **Requirements:** R-13
 - **Decisions:** ADR 0199, 0029, 0030, 0103
 - **Implementation:** project implementer
-- **PR:** Hub integration
+- **PR:** [#548](https://github.com/EmilianoManaloIV/blendity/pull/548)
 
 ## Goal
 Find original ready-to-use moves and inspect licensing, size and installation state.

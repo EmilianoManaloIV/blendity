@@ -5,7 +5,7 @@
 - **Requirements:** R-05, R-10
 - **Decisions:** ADR 0121, ADR 0134
 - **Implementation:** assigned worker
-- **PR:** Hub integration pending
+- **PR:** [#548](https://github.com/EmilianoManaloIV/blendity/pull/548)
 
 ## Goal
 Make a textured emitter predictable on a neutral receiving surface and invalidate obsolete lighting after edits.

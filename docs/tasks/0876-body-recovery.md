@@ -5,7 +5,7 @@
 - **Requirements:** R-13
 - **Decisions:** ADR 0198
 - **Implementation:** assigned worker, independent review and joined verification through the Hub
-- **PR:** pending Hub integration
+- **PR:** [#548](https://github.com/EmilianoManaloIV/blendity/pull/548)
 
 ## Goal
 Measure contacts and body recovery without modifying the original clip.

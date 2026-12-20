@@ -19,7 +19,7 @@ COUNTERS = {"problems", "new overlaps", "doubles after drawing", "size errors", 
             "missed frames", "stale frames", "mismatches", "failures"}
 ALERT = re.compile(r"\b(?:skip(?:ped)?|unavailable|unsupported|failed|failure|error|mismatch|"
                    r"[1-9]\d* problems?|problems in all rows: [1-9]\d*|"
-                   r"no display|nothing measured|no devices?|no gpu|not available|could not)\b", re.I)
+                   r"not started|not met|not built|no display|nothing measured|no devices?|no gpu|not available|could not)\b", re.I)
 
 
 def registry(source):
@@ -206,6 +206,8 @@ def measurement_tables(tables):
 
 
 def duration_scale(column):
+    if column.lower() in {"budget ms", "target ms"}:
+        return None
     # Require a unit token, never a possessive or a rate denominator.
     units = list(re.finditer(r"(?:^|[\s(\[])(ms|s)\b", column, re.I))
     if len(units) != 1 or re.search(r"(?:/|\bper)\s*\(?\s*$", column[:units[0].start(1)], re.I):
@@ -224,6 +226,14 @@ def comparison_tables(path):
             mask = {i for i, column in enumerate(head) if i and perf_suite.time_column(column)
                     and re.search(r"\b(?:ms|s)\b", column, re.I) and duration_scale(column) is None}
             for row in body:
+                if "NOT STARTED" in row:
+                    continue  # Still recorded in the receipt's review lines.
+                if (head[3:4] == ["CG ms"] and len(row) == 4
+                        and re.fullmatch(r"Smart UV torus \(subdiv \d+\)", row[0])):
+                    # stress_main appends Smart Project timings to the LSCM grid.
+                    output.extend([perf_suite.HEADER + head[:3] + ["Smart UV Project ms"],
+                                   row, perf_suite.HEADER + head])
+                    continue
                 output.append(["" if i in mask and v != "OVER" else v for i, v in enumerate(row)] if mask else row)
     return result
 

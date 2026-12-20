@@ -5,7 +5,7 @@
 - **Requirements:** R-07, R-08, R-13
 - **Decisions:** ADR 0191 and ADR 0045
 - **Implementation:** project implementer
-- **PR:** Hub integration
+- **PR:** [#548](https://github.com/EmilianoManaloIV/blendity/pull/548)
 
 ## Goal
 Make it easy to check which character, bone, clip and frame an edit affects. Explain how to recover when an assistant cannot run.

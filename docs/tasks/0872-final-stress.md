@@ -5,7 +5,7 @@
 - **Requirements:** Q-01 through Q-07, B-06
 - **Decisions:** ADR 0056, 0105, 0123, 0134
 - **Implementation:** evidence tooling, coordinated execution through Hub
-- **PR:** pending Hub integration
+- **PR:** [#548](https://github.com/EmilianoManaloIV/blendity/pull/548)
 
 ## Goal
 Account for every section registered by the reviewed build and prioritize measured bottlenecks without treating missing hardware or a skipped route as passing.
@@ -33,7 +33,7 @@ The default suite omits named workloads. A zero exit can still mean unsupported 
 Include tool and performance entries in changelog.d/0872-final-stress.md.
 
 ## Outcome
-Pending verification.
+All 134 section receipts verified at native revision 44891412. Both audits require review. All 30 Studio tooling tests passed.
 
 ### Execution and interpretation
 
@@ -81,3 +81,11 @@ The Windows audit of 44891412 rejected three full runs. In curved/run.log line 1
 Accept horizontal indentation before complete progress markers. Retain checks on marker names, pairing, ordering and duplicates. Compare each native table row with its CSV counterpart including indentation, quoted cells, numeric values and multiplicity. Exercise the observed formats and negative controls with synthetic receipts, then have the Hub audit the unchanged run directory again. A recovered receipt must still expose nonzero counters for review.
 
 The Linux curved log at 44891412 lines 153–154 has a complete stderr completion marker inside a buffered stdout note. Accept this form only when joining the prefix and next line reproduces a native note from the same Markdown report exactly (line 287 here). Reject embedded starts, unrelated text, changed continuations and malformed or duplicate markers. Keep the original logs, line numbers and hashes.
+
+### Full survey
+
+See the [cross-platform survey and matched controls](../perf/0872-studio.md). All 67 registered sections ran on each configuration. The corrected checker verified the original reports without changing native inputs. Both audits require review for unsupported routes, unmatched rows and findings. The audit exit code remains 2.
+
+### Timing interpretation
+
+Exclude fixed target and budget columns and unstarted workloads from measurement comparisons. Retain the source lines for missed starts and unmet targets. Label the short Smart UV torus rows with the operation the runner actually measures. Verify with synthetic reports and repeat the audit against all original files.

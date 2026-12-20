@@ -5,7 +5,7 @@
 - **Requirements:** R-07, R-09, Q-03
 - **Decisions:** ADR 0123, ADR 0169 and ADRs 0191 through 0200
 - **Implementation:** Hub, with independent verification
-- **PR:** [#547](https://github.com/EmilianoManaloIV/blendity/pull/547) carries the first set of changes.
+- **PR:** [#548](https://github.com/EmilianoManaloIV/blendity/pull/548) includes [#547](https://github.com/EmilianoManaloIV/blendity/pull/547).
 
 ## Goal
 Publish one verified set of programs, bridges, installers, guides and checksums after owner review.
@@ -66,3 +66,5 @@ The final widget and GPU test changes at 44891412 rebuilt the material provider 
 At 60c8cff6 the full-library Windows build passed 135,464 checks and the reduced build passed 126,945. Ubuntu reported 126,973 checks and four failed assertions in one spring-bone test. That topic is on hold by owner request. It remains an open failure. No assertion or suite was disabled. The remaining groups, including collaboration, passed. The 44891412 delta and its verification are listed above.
 
 The group selection was render, hci, physics, editor, livelink, collaboration, modeling, lighting, assets, animation, input, sketch, blockout, blockout_modifiers and board. The earlier [PR #547](https://github.com/EmilianoManaloIV/blendity/pull/547) passed 23 hosted checks at 408c3976. Those results cover only the earlier stack.
+
+At c2619574, draft #548 passed 19 hosted checks. [Linux shard 5](https://github.com/EmilianoManaloIV/blendity/actions/runs/50635028835/job/156246848783) and [sanitizer shard 5](https://github.com/EmilianoManaloIV/blendity/actions/runs/50635028835/job/156254006050) reported the same four deferred assertions. Both aggregate jobs also failed. The test remains enabled. The [stress survey](../perf/0872-studio.md) records coverage and remaining acceptance gaps separately.

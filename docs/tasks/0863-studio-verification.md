@@ -5,7 +5,7 @@
 - **Requirements:** R-01, R-07, R-08
 - **Decisions:** ADR 0145, 0191
 - **Implementation:** independent verification worker, Hub owns joined execution
-- **PR:** pending Hub integration
+- **PR:** [#548](https://github.com/EmilianoManaloIV/blendity/pull/548)
 
 ## Goal
 Check that users can find a prerequisite, recover from a missing selection and complete an action across all twelve display settings.

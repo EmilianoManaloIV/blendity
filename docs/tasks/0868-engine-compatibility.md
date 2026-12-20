@@ -5,7 +5,7 @@
 - **Requirements:** R-06, R-08
 - **Decisions:** ADR 0196 and existing Live Link protocol
 - **Implementation:** hub integration across the bridge and geometry teams
-- **PR:** pending
+- **PR:** [#548](https://github.com/EmilianoManaloIV/blendity/pull/548)
 
 ## Goal
 Keep openings usable when sending multiple collision primitives to an engine.

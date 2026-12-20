@@ -5,7 +5,7 @@
 - **Requirements:** R-04
 - **Decisions:** ADR 0189 and ADR 0195
 - **Implementation:** project implementer
-- **PR:** Hub integration
+- **PR:** [#548](https://github.com/EmilianoManaloIV/blendity/pull/548)
 
 ## Goal
 Search a named provider deliberately. Save Poly Haven PBR materials and separately identified Commons images only with source evidence.

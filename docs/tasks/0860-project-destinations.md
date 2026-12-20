@@ -5,7 +5,7 @@
 - **Requirements:** [R-06](../requirements.md) and the [project workflow](../guides/projects.md)
 - **Decisions:** ADR 0123 and 0134. No format or persistence redesign.
 - **Implementation:** project implementer
-- **PR:** Hub integration
+- **PR:** [#548](https://github.com/EmilianoManaloIV/blendity/pull/548)
 
 ## Goal
 See where a project, scene or model will go and when existing data may change. Cancel safely, recover a working copy and reopen the intended project.

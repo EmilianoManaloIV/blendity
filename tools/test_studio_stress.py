@@ -38,6 +38,20 @@ class StressTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 stress.registry(text)
 
+    def test_only_actual_timings_and_smart_uv_header(self):
+        self.baseline.write_text(
+            "## UV\n| case | faces | islands | CG ms | Eigen ms |\n|---|---|---|---|---|\n"
+            "| Smart UV torus (subdiv 2) | 20 | 2 | 3 |\n| grid | 24 | 1 | 6 | 7 |\n"
+            "## Modes\n| case | ms | budget ms | target ms | result |\n|---|---|---|---|---|\n"
+            "| Paint | 1 | 25 | 30 | NOT STARTED |\n| Move | 40 | 25 | 30 | NOT MET |\n")
+        tables = stress.comparison_tables(self.baseline)
+        uv = list(stress.perf_suite.keyed_rows(tables["UV"]))
+        self.assertEqual([k[0][3] for k in uv], ["Smart UV Project ms", "CG ms"])
+        modes = list(stress.perf_suite.keyed_rows(tables["Modes"]).values())
+        self.assertEqual([r[1] for r in modes], [["Move", "40", "", "", "NOT MET"]])
+        for message in ("NOT STARTED", "NOT MET", "not built"):
+            self.assertRegex(message, stress.ALERT)
+
     def test_overlap_deduplicated_and_ranked_in_milliseconds(self):
         tiles = "## Tiles\n| Item | ms |\n|---|---|\n| Draw | 10 |\n"
         self.make("raster_tiles", ["raster_tiles"], tiles)

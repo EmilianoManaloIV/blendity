@@ -5,7 +5,7 @@
 - **Requirements:** [R-06](../requirements.md)
 - **Decisions:** [ADR 0194](../decisions/0194-model-interchange.md), ADR 0123 and 0134
 - **Implementation:** assigned implementer
-- **PR:** Hub integration pending
+- **PR:** [#548](https://github.com/EmilianoManaloIV/blendity/pull/548)
 
 ## Goal
 Predict which features a model export will preserve. Catch axis, scale and appearance changes with a small asymmetric reference.

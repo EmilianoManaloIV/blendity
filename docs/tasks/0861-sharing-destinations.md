@@ -5,7 +5,7 @@
 - **Requirements:** R-01, R-07, Q-05, Q-06
 - **Decisions:** ADRs 0055, 0168, 0169, 0181 and 0191
 - **Implementation:** project implementer
-- **PR:** Hub integration
+- **PR:** [#548](https://github.com/EmilianoManaloIV/blendity/pull/548)
 
 ## Goal
 See which project, peer or repository an operation affects, and what can be changed, before committing to it.

@@ -5,7 +5,7 @@
 - **Requirements:** R-01 through R-06, Q-01, Q-04, Q-05
 - **Decisions:** ADR 0056, ADR 0123
 - **Implementation:** Assigned benchmark implementer, independent verification through the Hub
-- **PR:** Pending Hub integration
+- **PR:** [#547](https://github.com/EmilianoManaloIV/blendity/pull/547) and [#548](https://github.com/EmilianoManaloIV/blendity/pull/548)
 
 ## Goal
 Identify expensive operations in project entry, direct editing, drawing, packing, import and procedural previews with reproducible work sizes and correctness checks.

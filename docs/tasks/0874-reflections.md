@@ -5,7 +5,7 @@
 - **Requirements:** R-05, R-10
 - **Decisions:** ADR 0197 and ADR 0134
 - **Implementation:** assigned worker
-- **PR:** Hub integration pending
+- **PR:** [#548](https://github.com/EmilianoManaloIV/blendity/pull/548)
 
 ## Goal
 Create and inspect room probes and real-time planar reflectors with predictable cost and safe fallback.

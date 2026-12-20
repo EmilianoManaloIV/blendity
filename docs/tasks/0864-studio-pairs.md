@@ -5,7 +5,7 @@
 - **Requirements:** Q-04, Q-06
 - **Decisions:** ADR 0056, 0105, 0123
 - **Implementation:** benchmark tooling, independent verification through Hub
-- **PR:** pending Hub integration
+- **PR:** [#548](https://github.com/EmilianoManaloIV/blendity/pull/548)
 
 ## Goal
 Identify slow operations and distinguish measured candidate changes from baseline variation.
