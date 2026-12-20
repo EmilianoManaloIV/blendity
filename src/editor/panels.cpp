@@ -410,6 +410,8 @@ struct FieldEdit {
   Vec3 v_old, v_new;
   std::string s_new;
   std::string expr;    // typed text, empty when dragged / picked
+  ui::NumberUnit unit = ui::NumberUnit::Scalar;
+  bool all_axes = false;
   int component = -1;  // vec3: which axis was edited (-1: unknown / all)
 };
 
@@ -423,8 +425,10 @@ struct ApplyEditReflector : Reflector {
   bool match(const char *n, FieldEdit::Kind k) const { return e.kind == k && e.name == n; }
   float eval(float current, float fallback) const {
     double d;
-    if (!e.expr.empty() && ui::eval_number(e.expr, d, current, index, count)) return (float)d;
-    return fallback;
+    if (e.expr.empty()) return fallback;
+    if (!ui::eval_number(e.expr, d, current, index, count, e.unit)) return current;
+    const double limit = e.kind == FieldEdit::Vec ? 1e30 : double(FLT_MAX);
+    return (float)std::max(-limit, std::min(limit, d));
   }
   void field(const char *n, float &v, float, float mn, float mx) override {
     if (!match(n, FieldEdit::Float)) return;
@@ -433,7 +437,8 @@ struct ApplyEditReflector : Reflector {
   }
   void field(const char *n, int &v, int mn, int mx) override {
     if (!match(n, FieldEdit::Int)) return;
-    v = std::max(mn, std::min(mx, (int)std::lround(eval(use_old ? e.f_old : (float)v, (float)e.i_new))));
+    const float value = eval(use_old ? e.f_old : (float)v, (float)e.i_new);
+    v = value <= (float)mn ? mn : value >= (float)mx ? mx : (int)std::lround(value);
     applied = true;
   }
   void field(const char *n, bool &v) override {
@@ -443,7 +448,7 @@ struct ApplyEditReflector : Reflector {
     if (!match(n, FieldEdit::Vec)) return;
     Vec3 cur = use_old ? e.v_old : v;
     for (int k = 0; k < 3; k++)
-      if (e.component < 0 ? e.v_new[k] != e.v_old[k] : k == e.component) v[k] = eval(cur[k], e.v_new[k]);
+      if (e.all_axes || (e.component < 0 ? e.v_new[k] != e.v_old[k] : k == e.component)) v[k] = eval(cur[k], e.v_new[k]);
     applied = true;
   }
   void color(const char *n, Vec3 &v) override {
@@ -529,6 +534,19 @@ const FieldDefaults &material_defaults() {
   return d;
 }
 
+// Use the same registry as Reset Component, once per type. References and
+// strings never enter the default maps, so a field reset cannot replace assets.
+static const FieldDefaults &component_defaults(const char *type) {
+  static std::unordered_map<std::string, FieldDefaults> cache;
+  auto entry = cache.try_emplace(type);
+  if (entry.second)
+    if (auto fresh = create_component(type)) {
+      DefaultsReader reader(entry.first->second);
+      fresh->reflect(reader);
+    }
+  return entry.first->second;
+}
+
 struct InspectorReflector : Reflector {
   Editor &ed;
   ui::Context &u;
@@ -545,7 +563,19 @@ struct InspectorReflector : Reflector {
   int limit = -1, seen = 0, hidden = 0;
   bool last_skipped = false;
   bool inspector() const override { return true; }  // (round 406)
-  bool skip() {
+  bool multiple_objects = false;
+  const char *search_title = nullptr;
+  std::string query;
+  bool matching = false;
+  bool skip(const char *name) {
+    if (search_title) {
+      last_skipped = !query.empty() && to_lower(name).find(query) == std::string::npos;
+      if (!last_skipped && !matching) {
+        u.label(lay.row(), search_title, u.theme.text_bright);
+        matching = true;
+      }
+      return last_skipped;
+    }
     last_skipped = limit >= 0 && ++seen > limit;
     seen += limit < 0;  // (counted either way: Show less needs to know there were more than seven)
     hidden += last_skipped;
@@ -645,13 +675,13 @@ struct InspectorReflector : Reflector {
       ed.anim_key_property(anim_obj, prop, axes);
     }
     if (u.hovered(label) && u.in.pressed[1]) u.open_popup(rid, {u.in.mx, u.in.my, 0, 0});
-    const bool differs = def && (!(*def == v) || (mixed && mixed->count(n)));  // (the others selected may differ)
+    const bool differs = def && (!(*def == v) || multiple_objects || (mixed && mixed->count(n)));  // (the others selected may differ)
     Editor *edp = &ed;
     GameObject *obj = keyable ? anim_obj : nullptr;
     const bool has_def = def != nullptr, on_key = state == 2;
     u.popup(rid, u.px(170), [edp, rid, differs, has_def, obj, prop, axes, on_key] {
       if (has_def && edp->ui_.menu_item("Reset to Default", nullptr, false, differs)) edp->field_reset_ = rid, edp->field_reset_frame_ = edp->ui_.frame_number();
-      if (has_def) edp->ui_.tooltip("The value a new one starts with (Blender: Backspace over a field). Toon Style's reset picks Classic, with its settings.");
+      if (has_def) edp->ui_.tooltip("Restore the value a new instance starts with.");
       if (!obj) return;
       if (edp->ui_.menu_item("Insert Keyframe", "I")) edp->anim_key_property(obj, prop, axes);
       edp->ui_.tooltip("A key of this field at the playhead in the open clip (Blender: I over a field).");
@@ -673,15 +703,15 @@ struct InspectorReflector : Reflector {
    * it (and an expression at the clamp still reaches them), so the edit is recorded anyway. */
   bool mixed_commit(const char *n, FieldEdit::Kind k, float v) {
     std::string expr;
-    if (!mixed || !mixed->count(n) || !u.number_committed(fid(n), &expr)) return false;
+    if ((!multiple_objects && (!mixed || !mixed->count(n))) || !u.number_committed(fid(n), &expr)) return false;
     FieldEdit &e = record(k, n);
     e.f_old = e.f_new = v;
-    e.i_new = (int)std::lround(v);
+    if (k == FieldEdit::Int) e.i_new = v >= (float)INT32_MAX ? INT32_MAX : (int)std::lround(v);
     e.expr = expr;
     return true;
   }
   void field(const char *n, float &v, float speed, float mn, float mx) override {
-    if (skip()) return;
+    if (skip(n)) return;
     Recti row = lay.row();
     float old = v;
     if (u.record_buttons) u.button_rects["field:" + record_prefix + n] = field_rect(row);  // (task 0251: found by label, as the int field is)
@@ -697,6 +727,7 @@ struct InspectorReflector : Reflector {
     }
     else ch = mixed_commit(n, FieldEdit::Float, v);
     if (field_menu(n, label_rect(row), defaults ? &defaults->f : nullptr, v)) {
+      v = clampf(v, mn, mx);
       FieldEdit &e = record(FieldEdit::Float, n);
       e.f_old = old;
       e.f_new = v;
@@ -705,7 +736,7 @@ struct InspectorReflector : Reflector {
     changed |= ch;
   }
   void field(const char *n, int &v, int mn, int mx) override {
-    if (skip()) return;
+    if (skip(n)) return;
     Recti row = lay.row();
     u.label(label_rect(row), n);
     int old = v;
@@ -721,6 +752,7 @@ struct InspectorReflector : Reflector {
     }
     else ch = mixed_commit(n, FieldEdit::Int, (float)v);
     if (field_menu(n, label_rect(row), defaults ? &defaults->i : nullptr, v)) {
+      v = std::max(mn, std::min(mx, v));
       FieldEdit &e = record(FieldEdit::Int, n);
       e.f_old = (float)old;
       e.i_new = v;
@@ -731,7 +763,7 @@ struct InspectorReflector : Reflector {
   /* Sample counts: type any number, halve / double it, or pick a power of two
    * (16, 32, 64 ... like Cycles' presets). Noise falls as 1/sqrt(samples). */
   void samples(const char *n, int &v, int mn, int mx) override {
-    if (skip()) return;
+    if (skip(n)) return;
     Recti row = lay.row();
     u.label(label_rect(row), n);
     Recti f = field_rect(row);
@@ -759,8 +791,9 @@ struct InspectorReflector : Reflector {
     }
     else if (u.combo(cid, cr, sel, presets, 17)) { v = 1 << sel; ch = true; }
     u.tooltip("Power-of-two presets: each step doubles the samples.");
+    ch |= field_menu(n, label_rect(row), defaults ? &defaults->i : nullptr, v);
     v = std::max(mn, std::min(mx, v));
-    if (ch && v != old) {
+    if ((ch && (v != old || multiple_objects)) || (multiple_objects && u.number_committed(fid(n)))) {
       FieldEdit &e = record(FieldEdit::Int, n);
       e.f_old = (float)old;
       e.i_new = v;
@@ -769,7 +802,7 @@ struct InspectorReflector : Reflector {
     }
   }
   void field(const char *n, bool &v) override {
-    if (skip()) return;
+    if (skip(n)) return;
     Recti row = lay.row();
     /* Round 559: a box is small, so a name longer than the label column ("Front Faces Only" at 1024 x 1.5) takes the
      * room it needs and the box moves after it, rather than the name ending in "...". */
@@ -794,7 +827,7 @@ struct InspectorReflector : Reflector {
     }
   }
   void field(const char *n, Vec3 &v) override {
-    if (skip()) return;
+    if (skip(n)) return;
     Recti row = lay.row();
     /* The fields first: beside a short label they may start inside the label's column, and the label - its right-click
      * menu, its key diamond, I to key it - must end where they begin. */
@@ -803,7 +836,7 @@ struct InspectorReflector : Reflector {
     if (f.y == row.y) lr.w = std::max(0, std::min(lr.w, f.x - lr.x - u.px(4)));
     u.label(lr, n);
     Vec3 old = v;
-    if (u.vec3_field(fid(n), f, v, 0.05f)) {
+    if (u.vec3_field(fid(n), f, v, 0.05f) || (multiple_objects && u.number_committed(fid(n)))) {
       FieldEdit &e = record(FieldEdit::Vec, n);
       e.v_old = old;
       e.v_new = v;
@@ -812,13 +845,14 @@ struct InspectorReflector : Reflector {
     }
     if (field_menu(n, lr, defaults ? &defaults->v : nullptr, v, 3)) {
       FieldEdit &e = record(FieldEdit::Vec, n);
+      e.all_axes = true;
       e.v_old = old;
       e.v_new = v;
       changed = true;
     }
   }
   void color(const char *n, Vec3 &v) override {
-    if (skip()) return;
+    if (skip(n)) return;
     Recti row = lay.row();
     if (u.record_buttons) u.button_rects["field:" + record_prefix + n] = field_rect(row);  // (task 0251: found by label, as the int field is)
     u.label(label_rect(row), n);
@@ -829,21 +863,22 @@ struct InspectorReflector : Reflector {
     dash_if_mixed(n, field_rect(row));
   }
   void color_alpha(const char *n, Vec3 &v, const char *alpha_name, float &a) override {
-    if (skip()) return;
+    if (skip(n)) return;
     Recti row = lay.row();
     u.label(label_rect(row), n);
     const Vec3 old_rgb = v;
     const float old_a = a;
     bool ch = u.color_field(fid(n), field_rect(row), v, &a);
-    if (field_menu(n, label_rect(row), defaults ? &defaults->c : nullptr, v, 3)) {  // (the colour and its alpha, as a new one has them)
+    const bool reset = field_menu(n, label_rect(row), defaults ? &defaults->c : nullptr, v, 3);
+    if (reset) {  // (the colour and its alpha, as a new one has them)
       const auto da = defaults->f.find(alpha_name);
       if (da != defaults->f.end()) a = da->second;
       ch = true;
     }
     if (ch) {
       /* Recorded as the two fields they are saved as, so multi-object editing works too. */
-      if (v != old_rgb) record(FieldEdit::Color, n).v_new = v;
-      if (a != old_a) {
+      if (v != old_rgb || (reset && multiple_objects)) record(FieldEdit::Color, n).v_new = v;
+      if (a != old_a || (reset && multiple_objects && defaults->f.count(alpha_name))) {
         FieldEdit &e = record(FieldEdit::Float, alpha_name);
         e.f_old = old_a;
         e.f_new = a;
@@ -855,7 +890,7 @@ struct InspectorReflector : Reflector {
   int last_interp = 1;  // (round 329: a ramp's Interpolation, read just before it, for its preview)
   /* Round 329: Blender's ColorRamp - the bar, then the picked stop's position and colour. */
   void ramp(const char *n, std::vector<RampStop> &stops) override {
-    if (skip()) return;
+    if (skip(n)) return;
     static std::unordered_map<ui::Id, int> picked;
     int &sel = picked[fid(n)];
     std::vector<RampStop> st = stops;
@@ -887,7 +922,7 @@ struct InspectorReflector : Reflector {
   }
   /* Round 329: a curve in a square box. */
   void curve(const char *n, std::vector<Vec2> &pts) override {
-    if (skip()) return;
+    if (skip(n)) return;
     static std::unordered_map<ui::Id, int> picked;
     std::vector<Vec2> p = pts;
     Recti row = lay.row(u.row_h() * 5);
@@ -903,7 +938,7 @@ struct InspectorReflector : Reflector {
   }
   void enumeration(const char *n, int &v, const char *const *opts, int count) override {
     if (std::string(n) == "Interpolation") last_interp = v;
-    if (skip()) return;
+    if (skip(n)) return;
     Recti row = lay.row();
     if (dim) {  // (a field with no effect now: its value shown, not editable; the help says why)
       const Recti f = enum_rect(row, n, opts, count);  // (round 559: placed as the editable one is, so greying it moves nothing)
@@ -925,7 +960,7 @@ struct InspectorReflector : Reflector {
   /* An axis material's part: a button with the material's name that opens the material picker, and a clear button.
    * The pick lands at the end of the frame (the popup), through Editor::set_material_ref. */
   void material_ref(const char *n, std::string &v) override {
-    if (skip()) return;
+    if (skip(n)) return;
     if (!material) {
       text(n, v);
       return;
@@ -952,7 +987,7 @@ struct InspectorReflector : Reflector {
     }
   }
   void text(const char *n, std::string &v) override {
-    if (skip()) return;
+    if (skip(n)) return;
     Recti row = lay.row();
     u.label(label_rect(row), n);
     if (group_field(n, row, v)) return;
@@ -1003,7 +1038,7 @@ struct InspectorReflector : Reflector {
   }
   /* Unity's object field: type the name, or drag the object here from the Hierarchy (of the field's type). */
   void object(const char *n, std::string &v, const char *type) override {
-    if (skip()) return;
+    if (skip(n)) return;
     Recti row = lay.row();
     u.label(label_rect(row), n);
     if (!ed.object_field(n, field_rect(row), v, type, owner)) return;
@@ -1012,7 +1047,7 @@ struct InspectorReflector : Reflector {
   }
   /* An asset field: the file dragged here from the Project window, or picked. */
   void asset(const char *n, std::string &p, const char *ext, const char *kind) override {
-    if (skip()) return;
+    if (skip(n)) return;
     Recti row = lay.row();
     u.label(label_rect(row), n);
     if (!ed.asset_field(n, field_rect(row), p, ext, kind)) return;
@@ -1020,6 +1055,7 @@ struct InspectorReflector : Reflector {
     changed = true;
   }
   void mesh(const char *n, MeshPtr &m) override {
+    if (search_title && skip(n)) return;
     last_skipped = false;
     Recti row = lay.row();
     u.label(label_rect(row), n);
@@ -1046,7 +1082,8 @@ struct InspectorReflector : Reflector {
   std::vector<bool> groups_open;
   std::string group_key(const char *n) const { return "grp_" + (material ? std::to_string((uintptr_t)material) : std::string()) + n; }
   bool group(const char *n, bool open_by_default) override {
-    if (skip()) {  // (a group past the essentials: closed, its fields counted as hidden)
+    if (search_title) return true;  // Inspect closed groups without changing their saved state.
+    if (skip(n)) {  // (a group past the essentials: closed, its fields counted as hidden)
       groups_open.push_back(false);
       return false;
     }
@@ -1068,7 +1105,7 @@ struct InspectorReflector : Reflector {
   /* Texture slot: thumbnail + name; click for a picker (Unity's object field /
    * Blender's image browse menu). Popup results arrive on the next frame. */
   void texture(const char *n, TextureRef &t) override {
-    if (skip()) return;
+    if (skip(n)) return;
     static std::unordered_map<ui::Id, TextureRef> results;
     ui::Id pid = u.id(n) ^ 0x7E7E7ull;
     auto res = results.find(pid);
@@ -1734,11 +1771,30 @@ void Editor::draw_inspector(const Recti &r) {
   const bool any_open = inspector_any_open(g);
   if (u.button({pb.x - fold_w - u.px(4), pb.y, fold_w, pb.h}, any_open ? "Fold" : "Unfold")) inspector_fold_all(g, !any_open);
   u.tooltip("Fold every component to its header line (the Transform stays), or open them all; the folds are kept in the preferences.");
+  const ui::Id query_id = u.id("find_properties");
+  if (ui_.inspector_find) {
+    Recti search = lay.row();
+    const int close = u.font.text_width("Clear") + u.px(16);
+    const Recti input{search.x, search.y, std::max(1, search.w - close - u.px(4)), search.h};
+    if (u.record_buttons) u.button_rects["inspector:search"] = input;
+    u.text_field(query_id, input, ui_.inspector_query, nullptr, "Find properties");
+    u.tooltip("Filter Transform and component properties by name. Clear restores your sections.");
+    const Recti clear{search.right() - close, search.y, close, search.h};
+    if (u.record_buttons) u.button_rects["inspector:clear"] = clear;
+    if (u.button(clear, "Clear")) {
+      ui_.inspector_find = false;
+      ui_.inspector_query.clear();
+      u.scroll_to(sid, 0);
+    }
+  }
+  const std::string query = to_lower(ui_.inspector_query);
+  const bool searching = !query.empty();
+  bool any_match = false;
   /* Unity-style multi-object editing: every selected object, in selection order. */
   std::vector<GameObject *> multi;
   for (uint64_t id : selection_)
     if (GameObject *o = scene_->find(id)) multi.push_back(o);
-  if (g != active_object()) multi = {g};  // (pinned: this Inspector edits its object, not the selection; task 0232)
+  if (inspector_lock_ || g != active_object()) multi = {g};  // (pinned: this Inspector edits its object, not the selection; task 0232)
   if (multi.size() > 1) {
     u.label(lay.row(), strprintf("%zu objects selected: edits apply to all of them", multi.size()), u.theme.text_dim);
     u.tooltip("Type +=1, -=1, *=2 or /=2 to change each object relative to its own value,\n"
@@ -1779,41 +1835,82 @@ void Editor::draw_inspector(const Recti &r) {
   };
 
   /* Transform (always first, like Unity) */
-  if (section("Transform", "Transform", nullptr, Icon::Move,
+  const bool match_transform = std::string("transform").find(query) != std::string::npos;
+  auto matches = [&](const char *name) { return match_transform || to_lower(name).find(query) != std::string::npos; };
+  if ((searching && (matches("Position") || matches("Rotation") || matches("Scale"))) ||
+      (!searching && section("Transform", "Transform", nullptr, Icon::Move,
               "Position / Rotation / Scale relative to the parent.\nBlender: Object Properties > Transform (Location, Rotation, Scale).\nTheory: FoCG ch. 7, GEA Vol. I ch. 5.3.",
-              [this, gid = g->id] {
+              [this, gid = g->id, query_id, sid] {
                 if (ui_.menu_item("Reset"))
                   if (GameObject *o = scene_->find(gid)) {  // by id: the object may be gone by the end of the frame
                     o->set_local(Transform());
                     mark_changed("Reset Transform");
                   }
-              })) {
+                if (ui_.menu_item("Find Properties")) {
+                  ui_.inspector_find = true;
+                  ui_.scroll_to(sid, 0);
+                  ui_.begin_edit(query_id, ui_.inspector_query, true);
+                  ui_.redraw = true;
+                }
+              }))) {
+    if (searching) u.label(lay.row(), "Transform", u.theme.text_bright);
+    any_match = true;
     InspectorReflector ir(*this, u, lay);
-    Transform t = g->local();
-    const Vec3 pos_before = t.position, euler_before = t.euler_hint, scale_before = t.scale;
-    Recti row = lay.row();
-    u.label(ir.label_rect(row), "Position");
-    bool ch = u.vec3_field(u.id("pos"), ir.vec3_rect(row, "Position"), t.position, 0.05f);
-    u.tooltip("Local position. Unity is Y-up left-handed; Blender is Z-up right-handed.");
-    row = lay.row();
-    u.label(ir.label_rect(row), "Rotation");
-    Vec3 e = t.euler_hint;
-    bool rch = u.vec3_field(u.id("rot"), ir.vec3_rect(row, "Rotation"), e, 0.5f);
-    u.tooltip("Euler angles in degrees, applied Z, X, then Y (Unity order).\nStored internally as a quaternion (GEA Vol. I 5.4).");
-    row = lay.row();
-    u.label(ir.label_rect(row), "Scale");
-    ch |= u.vec3_field(u.id("scl"), ir.vec3_rect(row, "Scale"), t.scale, 0.01f);
-    if (ch) {
-      g->set_local_position(t.position);
-      g->set_local_scale(t.scale);
-      mark_changed("Transform");
-    }
-    if (rch) {
-      g->set_local_euler(e);
-      mark_changed("Rotate");
-    }
+    ir.multiple_objects = multi.size() > 1;
+    static const std::unordered_map<std::string, Vec3> defaults{
+        {"Position", Transform{}.position}, {"Rotation", Transform{}.euler_hint}, {"Scale", Transform{}.scale}};
+    auto edit = [&](const char *name, const char *key, Vec3 value, float speed, ui::NumberUnit unit, const char *tip) {
+      if (!matches(name)) return;
+      Recti row = lay.row();
+      const Recti field = ir.vec3_rect(row, name);
+      Recti label = ir.label_rect(row);
+      if (field.y == row.y) label.w = std::max(0, std::min(label.w, field.x - label.x - u.px(4)));
+      u.label(label, name);
+      if (u.record_buttons) u.button_rects[std::string("transform:") + name] = field;
+      FieldEdit fe;
+      fe.kind = FieldEdit::Vec;
+      fe.name = name;
+      fe.unit = unit;
+      fe.v_old = value;
+      u.defer_scrubs = ir.multiple_objects;
+      bool changed = u.vec3_field(u.id(key), field, value, speed, unit);
+      u.defer_scrubs = false;
+      u.tooltip(tip);
+      const bool typed = u.number_committed(u.id(key), &fe.expr, &fe.component);
+      fe.all_axes = ir.field_menu(name, label, &defaults, value, 3);
+      if (!changed && !fe.all_axes && !(typed && ir.multiple_objects)) return;
+      fe.v_new = value;
+      bool applied = false;
+      auto apply = [&](GameObject *obj, int index) {
+        const auto &local = obj->local();
+        const Vec3 old = unit == ui::NumberUnit::Metres ? local.position :
+                         unit == ui::NumberUnit::Degrees ? local.euler_hint : local.scale;
+        Vec3 next = old;
+        ApplyEditReflector replay(fe, index, (int)multi.size(), false);
+        replay.field(name, next);
+        if (old == next) return;
+        if (unit == ui::NumberUnit::Metres) obj->set_local_position(next);
+        else if (unit == ui::NumberUnit::Degrees) obj->set_local_euler(next);
+        else obj->set_local_scale(next);
+        applied = true;
+      };
+      if (ir.multiple_objects) {
+        for (size_t i = 0; i < multi.size(); ++i) apply(multi[i], (int)i);
+      } else {
+        fe.expr.clear();  // the widget already evaluated the single value, including R()
+        apply(g, 0);
+      }
+      if (applied) mark_changed(ir.multiple_objects ? "Transform (multiple objects)" : "Transform");
+    };
+    edit("Position", "pos", g->local().position, 0.05f, ui::NumberUnit::Metres,
+         "Local position in metres. Try +=25cm, 1ft + 2in or 5mm. Alt drags finely, Shift faster.");
+    edit("Rotation", "rot", g->local().euler_hint, 0.5f, ui::NumberUnit::Degrees,
+         "Euler angles in degrees, applied Z, X, then Y. Try 90deg or 1.57rad.");
+    edit("Scale", "scl", g->local().scale, 0.01f, ui::NumberUnit::Scalar,
+         "Local scale. Right-click a property name to reset it. Escape cancels a numeric edit.");
     /* Set Origin (Blender: Object > Set Origin): pick where the pivot goes. */
-    if (g->get<MeshFilter>()) {
+    if (!searching && g->get<MeshFilter>()) {
+      Recti row;
       row = lay.row(u.row_h() + u.px(2));
       Recti fr = ir.field_rect(row);
       int bw = u.font.text_width("Apply") + u.px(16);
@@ -1850,33 +1947,6 @@ void Editor::draw_inspector(const Recti &r) {
         origin_hover_ = origin_hover_ || u.hovered(row);
         u.tooltip("The world position the origin moves to. Expressions work, e.g. \"+=1\".");
       }
-    }
-    /* Multi-object editing (Unity): the edited axis goes to every selected
-     * object; typed expressions are evaluated per object ("+=1", L(0,10)). */
-    if ((ch || rch) && multi.size() > 1) {
-      Transform t0 = g->local();
-      auto make = [&](const char *name, ui::Id id, Vec3 old, Vec3 now) {
-        FieldEdit fe;
-        fe.kind = FieldEdit::Vec;
-        fe.name = name;
-        fe.v_old = old;
-        fe.v_new = now;
-        u.number_committed(id, &fe.expr, &fe.component);
-        return fe;
-      };
-      FieldEdit fp = make("Position", u.id("pos"), pos_before, t.position), fr = make("Rotation", u.id("rot"), euler_before, e),
-                fs = make("Scale", u.id("scl"), scale_before, t.scale);
-      for (size_t i = 0; i < multi.size(); i++) {
-        GameObject *o = multi[i];
-        bool self = o == g;
-        if (self && fp.expr.empty() && fr.expr.empty() && fs.expr.empty()) continue;  // already set
-        Transform ot = self ? t0 : o->local();
-        Vec3 p = self ? pos_before : ot.position, r = self ? euler_before : ot.euler_hint, s = self ? scale_before : ot.scale;
-        if (fp.v_old != fp.v_new) { ApplyEditReflector a(fp, (int)i, (int)multi.size(), false); a.field("Position", p); o->set_local_position(p); }
-        if (fs.v_old != fs.v_new) { ApplyEditReflector a(fs, (int)i, (int)multi.size(), false); a.field("Scale", s); o->set_local_scale(s); }
-        if (fr.v_old != fr.v_new) { ApplyEditReflector a(fr, (int)i, (int)multi.size(), false); a.field("Rotation", r); o->set_local_euler(r); }
-      }
-      mark_changed("Transform (multiple objects)");
     }
   }
 
@@ -1923,7 +1993,7 @@ void Editor::draw_inspector(const Recti &r) {
     u.push_id((uint64_t)ci + 1000);
     bool en = c->enabled;
     size_t idx = ci;
-    bool open = section(c->type_name(), std::string(c->type_name()) + std::to_string(ci), &en, icon, tip, [this, gid = g->id, c, idx] {
+    bool open = searching || section(c->type_name(), std::string(c->type_name()) + std::to_string(ci), &en, icon, tip, [this, gid = g->id, c, idx] {
       auto choose = [&](int act) {
         inspector_action_ = {gid, c, act, ui_.frame_number()};
         ui_.redraw = true;
@@ -1935,7 +2005,12 @@ void Editor::draw_inspector(const Recti &r) {
     if (en != c->enabled) c->enabled = en;
     if (open) {
       InspectorReflector ir(*this, u, lay);
-      ir.limit = essentials_limit(c->type_name());
+      ir.defaults = &component_defaults(c->type_name());
+      ir.multiple_objects = multi.size() > 1;
+      if (searching) {
+        ir.search_title = c->type_name();
+        if (to_lower(ir.search_title).find(query) == std::string::npos) ir.query = query;
+      } else ir.limit = essentials_limit(c->type_name());
       ir.anim_obj = first_of_its_type(*g, c) ? g : nullptr, ir.anim_prefix = std::string(c->type_name()) + ".";  // (round 335: its fields keyable - a second of a type isn't: a track names the first)
       ir.owner = g;
       BlockoutPiece *edited_piece = dynamic_cast<BlockoutPiece *>(c);
@@ -1947,9 +2022,11 @@ void Editor::draw_inspector(const Recti &r) {
         if (GameObject *fg = scene_->find(f9_piece))
           if (BlockoutPiece *fp = fg->get<BlockoutPiece>()) f9_before = hash_component(*fp);
       const int style_before = edited_piece ? edited_piece->style : 0, opening_before = edited_piece ? edited_piece->opening : 2;
+      u.defer_scrubs = ir.multiple_objects;
       c->reflect(ir);
+      u.defer_scrubs = false;
       if (edited_piece && ir.changed) blockout_piece_edited(*edited_piece, style_before, opening_before);  // (round 498: a Round window is a circle; round 499: a door keeps its style, Door <-> Window starts at Opening Only; the same undo step)
-      draw_show_more(lay, c->type_name(), ir.hidden, ir.seen);
+      if (!searching) draw_show_more(lay, c->type_name(), ir.hidden, ir.seen);
       if (ir.changed) {
         mark_changed(std::string("Edit ") + c->type_name());
         if (ir.anim_obj) anim_record_fields(g, ir.anim_prefix, ir.edits);
@@ -1982,6 +2059,11 @@ void Editor::draw_inspector(const Recti &r) {
         GameObject *fg = scene_->find(f9_piece);
         BlockoutPiece *fp = fg ? fg->get<BlockoutPiece>() : nullptr;
         if (fp && hash_component(*fp) != f9_before) refresh_blockout_last();
+      }
+      if (searching) {
+        any_match |= ir.matching;
+        u.pop_id();
+        continue;
       }
       if (auto *vs = dynamic_cast<ViewAngleShapes *>(c)) draw_view_shapes_extras(*g, *vs, lay);  // (round 339)
       if (auto *pg = dynamic_cast<LightProbeGroupComponent *>(c)) draw_probe_group_extras(*g, *pg, lay);  // (round 455)
@@ -2152,6 +2234,15 @@ void Editor::draw_inspector(const Recti &r) {
   if (move_up > 0) {
     std::swap(g->components[move_up], g->components[move_up - 1]);
     mark_changed("Reorder Components");
+  }
+
+  if (searching) {
+    if (!any_match) u.label(lay.row(), "No matching properties", u.theme.text_dim);
+    lay.space(u.px(30));
+    u.pop_id();
+    last_content_h = lay.y + off - r.y;
+    u.end_scroll();
+    return;
   }
 
   /* The modifier stack (Blender's Modifier Properties): applied top to

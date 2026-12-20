@@ -137,6 +137,8 @@ void Context::begin_frame(Image *target, double now) {
   redraw = false;
   next_wakeup = 0;
   id_stack_.clear();
+  cancel_scrub_ = scrub_id_ && active_ == scrub_id_ && in.key_pressed[KEY_ESCAPE];
+  if (cancel_scrub_) in.key_pressed[KEY_ESCAPE] = false;
   focus_capture_keys();  // (before the popups' Esc below: a focused control takes it first)
   /* Escape or a click outside closes popups; the click is consumed. */
   if (!popups_.empty()) {
@@ -1052,6 +1054,7 @@ void Context::begin_edit(Id i, const std::string &text, bool select_all) {
 namespace {
 struct Calc {
   const char *p;
+  NumberUnit unit = NumberUnit::Scalar;
   double current = 0;
   int index = 0, count = 1;
   bool ok = true;
@@ -1130,8 +1133,26 @@ struct Calc {
     }
     char *end;
     double v = std::strtod(p, &end);
-    if (end == p) ok = false;
+    if (end == p) { ok = false; return 0; }
     p = end;
+    // A suffix qualifies only the literal on its left. Relative expressions still
+    // evaluate from each selected object's unconverted local value.
+    ws();
+    if (std::isalpha((unsigned char)*p)) {
+      std::string suffix;
+      while (std::isalpha((unsigned char)*p)) suffix += (char)std::tolower((unsigned char)*p++);
+      if (unit == NumberUnit::Metres) {
+        if (suffix == "mm") return v / 1000;
+        if (suffix == "cm") return v / 100;
+        if (suffix == "m") return v;
+        if (suffix == "in") return v * 0.0254;
+        if (suffix == "ft") return v * 0.3048;
+      } else if (unit == NumberUnit::Degrees) {
+        if (suffix == "deg") return v;
+        if (suffix == "rad") return v * 180 / 3.14159265358979323846;
+      }
+      ok = false;
+    }
     return v;
   }
   double unary() {
@@ -1171,8 +1192,8 @@ struct Calc {
 };
 }  // namespace
 
-bool eval_number(const std::string &s, double &out, double current, int index, int count) {
-  Calc c{s.c_str()};
+bool eval_number(const std::string &s, double &out, double current, int index, int count, NumberUnit unit) {
+  Calc c{s.c_str(), unit};
   c.current = current;
   c.index = index;
   c.count = std::max(1, count);
@@ -1198,6 +1219,7 @@ bool eval_number(const std::string &s, double &out, double current, int index, i
     case '/': v = v != 0 ? current / v : current; break;
     default: break;
   }
+  if (!std::isfinite(v)) return false;
   out = v;
   return true;
 }
@@ -1209,24 +1231,34 @@ bool Context::scrub(Id i, const Recti &r, float &v, float speed, float mn, float
   if (hot && in.pressed[0] && active_ == 0) {
     active_ = i;
     dragging_value_ = false;
-    drag_start_value_ = v;
+    scrub_id_ = i;
+    scrub_preview_ = drag_start_value_ = v;
     drag_press_x_ = in.mx;
   }
   bool changed = false;
   if (active_ == i) {
     cursor = Cursor::ResizeH;
+    if (cancel_scrub_ && scrub_id_ == i) {
+      active_ = scrub_id_ = 0;
+      dragging_value_ = false;
+      if (defer_scrubs || v == drag_start_value_) return false;
+      v = drag_start_value_;
+      return true;
+    }
     const bool finger = touch_scroll && in.touch;
     if (!finger && std::abs(in.mx - drag_press_x_) > px(3)) dragging_value_ = true;
     if (finger && in.down[0] && finger_sideways(drag_press_x_)) dragging_value_ = finger_widget_drag_ = true;  // (task 0215)
     if (dragging_value_) {
       float mod = in.shift() ? 4.0f : (in.alt() ? 0.25f : 1.0f);
       float nv = clampf(drag_start_value_ + (in.mx - drag_press_x_) * speed * mod, mn, mx);
-      if (nv != v) {
+      scrub_preview_ = nv;
+      if ((!defer_scrubs || in.released[0]) && nv != v) {
         v = nv;
         changed = true;
       }
     }
     if (in.released[0]) {
+      scrub_id_ = 0;
       if (!dragging_value_ && clicked) *clicked = true;
       active_ = 0;
     }
@@ -1234,7 +1266,7 @@ bool Context::scrub(Id i, const Recti &r, float &v, float speed, float mn, float
   return changed;
 }
 
-bool Context::float_field(Id i, const Recti &r, float &v, float speed, float mn, float mx, const char *fmt) {
+bool Context::float_field(Id i, const Recti &r, float &v, float speed, float mn, float mx, const char *fmt, NumberUnit unit) {
   last_widget_ = r;
   last_hovered_ = hovered(r);
   record_control("number", r, "", true);
@@ -1245,10 +1277,11 @@ bool Context::float_field(Id i, const Recti &r, float &v, float speed, float mn,
     if (res == 2 || res == 3) {
       edit_id_ = 0;
       double d;
-      tab_to(before, i);
-      if (res == 2 && eval_number(edit_buf_, d, v)) {
+      if (res == 3) in.key_pressed[KEY_ESCAPE] = false;
+      else tab_to(before, i);
+      if (res == 2 && eval_number(edit_buf_, d, v, 0, 1, unit)) {
         commit_ = {i, edit_buf_, -1, frame_};
-        float nv = clampf((float)d, mn, mx);
+        float nv = (float)std::max(double(mn), std::min(double(mx), d));
         bool changed = nv != v;
         v = nv;
         return changed;
@@ -1260,7 +1293,10 @@ bool Context::float_field(Id i, const Recti &r, float &v, float speed, float mn,
   bool changed = scrub(i, r, v, speed, mn, mx, &clicked);
   frame(r, theme.field, last_hovered_ || active_ == i ? theme.field_hover : theme.field_border, px(3));
   /* %.3g would show 2000 as "2e+03": large values get their digits. */
-  std::string s = strprintf(std::fabs(v) >= 1000.0f && std::fabs(v) < 1e9f && std::strcmp(fmt, "%.3g") == 0 ? "%.7g" : fmt, v);
+  const bool preview = defer_scrubs && dragging_value_ && active_ == scrub_id_ &&
+                       (active_ == i || active_ == (i ^ 0x55) || active_ == (i ^ 0xAB));
+  const float shown = preview ? clampf(scrub_preview_, mn, mx) : v;
+  std::string s = strprintf(std::fabs(shown) >= 1000.0f && std::fabs(shown) < 1e9f && std::strcmp(fmt, "%.3g") == 0 ? "%.7g" : fmt, shown);
   canvas.push_clip(r.shrink(px(1)));
   canvas.text(font, r.x + px(4), r.y + (r.h - font.line_height()) / 2, s, theme.text);
   canvas.pop_clip();
@@ -1271,12 +1307,13 @@ bool Context::float_field(Id i, const Recti &r, float &v, float speed, float mn,
 bool Context::int_field(Id i, const Recti &r, int &v, int mn, int mx) {
   float f = (float)v;
   bool changed = float_field(i, r, f, 0.1f, (float)mn, (float)mx, "%.0f");
-  int nv = (int)std::lround(f);
+  if (!changed) return false;
+  int nv = f <= (float)mn ? mn : f >= (float)mx ? mx : (int)std::lround(f);
   if (nv != v) {
     v = std::max(mn, std::min(mx, nv));
     return true;
   }
-  return changed && false;
+  return false;
 }
 
 bool Context::drag_label(Id i, const Recti &r, const std::string &text, float &v, float speed, uint32_t color) {
@@ -1296,7 +1333,7 @@ int Context::vec3_min_width() {
   return 3 * (letter + vec3_label_pad(*this) + font.text_width("0000") + px(6)) + 2 * vec3_gap(*this);  // (the field's text starts 4 px in)
 }
 
-bool Context::vec3_field(Id i, const Recti &r, Vec3 &v, float speed) {
+bool Context::vec3_field(Id i, const Recti &r, Vec3 &v, float speed, NumberUnit unit) {
   bool changed = false;
   /* Narrower than four digits each (a wide font in Tablet Mode's side pane): the letters and the fields close up. */
   const bool tight = r.w < vec3_min_width();
@@ -1309,7 +1346,7 @@ bool Context::vec3_field(Id i, const Recti &r, Vec3 &v, float speed) {
     int lw = font.text_width(names[k]) + (tight ? px(1) : vec3_label_pad(*this));
     Id ki = i * 31 + k + 1;
     changed |= drag_label(ki ^ 0x55, {c.x, c.y, lw, c.h}, names[k], v[k], speed, Color::mix(theme.text, cols[k], 0.35f));
-    changed |= float_field(ki, {c.x + lw, c.y, c.w - lw, c.h}, v[k], speed);
+    changed |= float_field(ki, {c.x + lw, c.y, c.w - lw, c.h}, v[k], speed, -1e30f, 1e30f, "%.3g", unit);
     if (commit_.frame == frame_ && commit_.id == ki) commit_ = {i, commit_.expr, k, frame_};  // report as the vec3 field
   }
   return changed;

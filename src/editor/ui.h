@@ -140,6 +140,7 @@ inline constexpr const char *kComboHeading = "\001";
 inline constexpr const char *kComboSeparator = "\002";
 
 enum class Align { Left, Center, Right };
+enum class NumberUnit { Scalar, Metres, Degrees };
 
 /* Simple vertical layout used by Inspector-like panels. */
 struct Layout {
@@ -173,6 +174,9 @@ class Context {
   bool record_buttons = false;
   /* A menu row right-clicked this frame (task 0189: Quick Favorites takes its command by the row's text). */
   std::string favorite_request;
+  // Transient property filter. Each editor window owns its UI context.
+  bool inspector_find = false;
+  std::string inspector_query;
   std::unordered_map<std::string, Recti> button_rects;
   /* Tests (round 505, the HCI survey): every button, field, checkbox, dropdown, slider, colour, foldout and menu row
    * drawn this frame (and, since round 510, the hand-drawn text_area, drag_label, curve_field, color_ramp and mark_widget: kinds textarea, draglabel, curve, ramp and mark, with no Tab stop), in drawing order - its kind, rectangle, layer
@@ -275,11 +279,13 @@ class Context {
   bool text_field(Id i, const Recti &r, std::string &s, bool *committed = nullptr, const char *placeholder = nullptr);
   /* Unity-style number field: drag to scrub, click to type. */
   bool float_field(Id i, const Recti &r, float &v, float speed = 0.05f, float mn = -1e30f, float mx = 1e30f,
-                   const char *fmt = "%.3g");
+                   const char *fmt = "%.3g", NumberUnit unit = NumberUnit::Scalar);
   bool int_field(Id i, const Recti &r, int &v, int mn = INT32_MIN, int mx = INT32_MAX);
   /* A label that scrubs a value when dragged (Unity's prefix labels). */
   bool drag_label(Id i, const Recti &r, const std::string &text, float &v, float speed, uint32_t color = 0);
-  bool vec3_field(Id i, const Recti &r, Vec3 &v, float speed = 0.05f);
+  bool vec3_field(Id i, const Recti &r, Vec3 &v, float speed = 0.05f, NumberUnit unit = NumberUnit::Scalar);
+  // Mixed Inspector scrubs preview the value in the field and apply only on release.
+  bool defer_scrubs = false;
   int vec3_min_width();  // (round 509: the narrowest vec3_field that gives each of X, Y, Z room for four digits)
   /* True when number field i (or vec3 field i, component set) was committed
    * by typing this frame; expr is the text, so multi-object editing can
@@ -441,6 +447,9 @@ class Context {
   bool edit_select_all_ = false;
   bool edit_seen_ = false;
   bool dragging_value_ = false;
+  Id scrub_id_ = 0;
+  bool cancel_scrub_ = false;
+  float scrub_preview_ = 0;
   uint64_t frame_ = 0;
   Id order_last_ = 0;      // last stop drawn this frame in the walk's layer (Tab order)
   bool focus_next_ = false;  // Tab: the next stop drawn takes the focus (a field starts editing)
@@ -537,6 +546,7 @@ class Context {
 
 /* Evaluates number-field input: "2*3+1", "sqrt(2)", "+=1" / "*=2" (relative to
  * current), Unity's L(a,b) / R(a,b) across `count` selected objects (this one is `index`). */
-bool eval_number(const std::string &s, double &out, double current = 0, int index = 0, int count = 1);
+bool eval_number(const std::string &s, double &out, double current = 0, int index = 0, int count = 1,
+                 NumberUnit unit = NumberUnit::Scalar);
 
 }  // namespace bl::ui

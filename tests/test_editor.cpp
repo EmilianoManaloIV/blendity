@@ -18548,7 +18548,175 @@ static void tests_guidance_0849() {
   });
 }
 
+/* Inspector properties (0851). The query is opened from the Transform menu,
+ * the same temporary filter the person sees in each Inspector window. */
+static void tests_inspector_fields_0851() {
+  using ET = platform::EventType;
+  using Unit = ui::NumberUnit;
+  test("Inspector (0851): lengths and angles use local units and reject incompatible suffixes", [] {
+    double d = 0;
+    CHECK(ui::eval_number("1ft + 2in + 25mm + 3cm", d, 0, 0, 1, Unit::Metres));
+    CHECK_NEAR(d, 0.4106, 1e-8);
+    CHECK(ui::eval_number("+=L(1m, 200cm)", d, 4, 1, 3, Unit::Metres));
+    CHECK_NEAR(d, 5.5, 1e-8);
+    CHECK(ui::eval_number("1rad + 90 deg", d, 0, 0, 1, Unit::Degrees));
+    CHECK_NEAR(d, 147.2957795, 1e-6);
+    CHECK(!ui::eval_number("5cm", d));
+    CHECK(!ui::eval_number("2m", d, 0, 0, 1, Unit::Degrees));
+    CHECK(!ui::eval_number("9deg", d, 0, 0, 1, Unit::Metres));
+    CHECK(!ui::eval_number("1cm +", d, 0, 0, 1, Unit::Metres));
+    CHECK(!ui::eval_number("1cm2", d, 0, 0, 1, Unit::Metres));
+    CHECK(ui::eval_number("sqrt(9)*2", d) && d == 6);
+  });
+  test("Inspector (0851): precision, bounds and Escape during a scrub or typed entry", [] {
+    ui::Context u;
+    Image img;
+    img.resize(200, 60);
+    float v = 2;
+    auto frame = [&](ui::Input input) {
+      u.in = input;
+      u.begin_frame(&img, 0);
+      u.float_field(123, {0, 0, 150, 30}, v, 0.5f, -4, 8);
+      u.end_frame();
+    };
+    ui::Input press{};
+    press.mx = press.my = 10;
+    press.pressed[0] = press.down[0] = true;
+    frame(press);
+    auto move = press;
+    move.pressed[0] = false;
+    move.mx = 18;
+    move.mods = platform::MOD_ALT;
+    frame(move);
+    CHECK_NEAR(v, 3, 1e-6);
+    move.mods = platform::MOD_SHIFT;
+    frame(move);
+    CHECK_NEAR(v, 8, 1e-6);
+    move.mods = 0;
+    move.key_pressed[platform::KEY_ESCAPE] = true;
+    frame(move);
+    CHECK(v == 2 && !u.any_active() && !u.in.key_pressed[platform::KEY_ESCAPE]);
+    auto release = move;
+    release.key_pressed[platform::KEY_ESCAPE] = false;
+    release.down[0] = false;
+    release.released[0] = true;
+    frame(release);
+    CHECK(v == 2 && !u.any_editing());
+    u.begin_edit(123, "2", true);
+    ui::Input input{};
+    input.text = "7";
+    frame(input);
+    input.text.clear();
+    input.key_pressed[platform::KEY_ESCAPE] = true;
+    frame(input);
+    CHECK(v == 2 && !u.any_editing() && !u.in.key_pressed[platform::KEY_ESCAPE]);
+    u.defer_scrubs = true;
+    frame(press);
+    move.key_pressed[platform::KEY_ESCAPE] = false;
+    frame(move);
+    CHECK(v == 2);
+    frame(release);
+    CHECK(v == 6);
+  });
+  auto click = [](Editor &ed, Recti r, int button = 0) {
+    if (r.w < 1 || r.h < 1) return false;
+    const int x = r.x + r.w / 2, y = r.y + r.h / 2;
+    ed.step_frame_headless({mouse_ev(ET::MouseMove, x, y)});
+    ed.step_frame_headless({mouse_ev(ET::MouseDown, x, y, button)});
+    ed.step_frame_headless({mouse_ev(ET::MouseUp, x, y, button)});
+    ed.step_frame_headless();
+    return true;
+  };
+  auto rect = [](Editor &ed, const char *key) {
+    Recti r{};
+    if (!ed.button_rect_for_test(key, r)) return Recti{0, 0, 0, 0};
+    return r;
+  };
+  auto enter = [](Editor &ed, const char *text) {
+    ed.step_frame_headless(typed(text));
+    ed.step_frame_headless({key_ev(platform::KEY_ENTER)});
+    auto up = key_ev(platform::KEY_ENTER);
+    up.type = ET::KeyUp;
+    ed.step_frame_headless({up});
+  };
+  test("Inspector (0851): search folded properties, edit a bounded value, reset just it and restore folds", [&] {
+    Editor ed;
+    ed.init_headless(1600, 1000);
+    ed.record_buttons_for_test(true);
+    ed.set_essentials_for_test(true);
+    auto *g = ed.scene().create("Lamp 851");
+    auto *light = g->add<Light>();
+    light->bounce_intensity = 2.5f;
+    light->intensity = 3;
+    const auto id = g->id;
+    ed.select_for_test(id, false);
+    ed.mark_changed_for_test("Lamp");
+    ed.step_frame_headless();
+    CHECK(click(ed, rect(ed, "Fold")));
+    CHECK(rect(ed, "field:Intensity").w == 0);
+    CHECK(click(ed, ed.inspector_menu_rect_for_test("Transform")));
+    CHECK(click(ed, rect(ed, "menu:Find Properties")));
+    CHECK(rect(ed, "inspector:search").w > 0);
+    enter(ed, "inDIRECT");
+    CHECK(rect(ed, "field:Intensity").w == 0);
+    CHECK(rect(ed, "transform:Position").w == 0);
+    CHECK(click(ed, rect(ed, "field:Indirect Multiplier")));
+    enter(ed, "999");
+    CHECK(light->bounce_intensity == 8);
+    CHECK(click(ed, rect(ed, "label:Indirect Multiplier"), 1));
+    CHECK(click(ed, rect(ed, "menu:Reset to Default")));
+    ed.step_frame_headless();
+    CHECK(light->bounce_intensity == Light{}.bounce_intensity && light->intensity == 3);
+    ed.command("undo");
+    auto *restored = ed.scene().find(id);
+    CHECK(restored && restored->get<Light>() && restored->get<Light>()->bounce_intensity == 8);
+    ed.step_frame_headless();
+    CHECK(click(ed, rect(ed, "inspector:clear")));
+    CHECK(rect(ed, "field:Intensity").w == 0);
+    CHECK(rect(ed, "transform:Position").w > 0);
+  });
+  test("Inspector (0851): mixed values, relative units, one Undo and pinned reset preserve the other object", [&] {
+    Editor ed;
+    ed.init_headless(1600, 1000);
+    ed.record_buttons_for_test(true);
+    auto *a = ed.scene().create("A851");
+    auto *b = ed.scene().create("B851");
+    a->set_local_position({4, 5, 6});
+    b->set_local_position({1, 2, 3});
+    const auto aid = a->id, bid = b->id;
+    ed.select_for_test(aid, false);
+    ed.select_for_test(bid, true);
+    ed.mark_changed_for_test("Pair");
+    ed.step_frame_headless();
+    auto type_x = [&](const char *text) {
+      auto x = rect(ed, "transform:Position");
+      x.x += x.w / 5;
+      x.w /= 7;
+      CHECK(click(ed, x));
+      enter(ed, text);
+    };
+    type_x("100cm");
+    CHECK(a->local().position == Vec3(1, 5, 6) && b->local().position == Vec3(1, 2, 3));
+    ed.command("undo");
+    a = ed.scene().find(aid);
+    b = ed.scene().find(bid);
+    CHECK(a && b);
+    if (!a || !b) return;
+    CHECK(a->local().position == Vec3(4, 5, 6) && b->local().position == Vec3(1, 2, 3));
+    ed.step_frame_headless();
+    type_x("+=25cm");
+    CHECK(a->local().position == Vec3(4.25f, 5, 6) && b->local().position == Vec3(1.25f, 2, 3));
+    ed.command("inspector lock");
+    ed.step_frame_headless();
+    CHECK(click(ed, rect(ed, "label:Position"), 1));
+    CHECK(click(ed, rect(ed, "menu:Reset to Default")));
+    ed.step_frame_headless();
+    CHECK(a->local().position == Vec3(4.25f, 5, 6) && b->local().position == Vec3(0, 0, 0));
+  });
+}
+
 void run_editor_tests() {
+  tests_inspector_fields_0851();
   round15_tests();
   round28_tests();
   tests_round84();
