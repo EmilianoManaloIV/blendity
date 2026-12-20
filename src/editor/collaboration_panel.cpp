@@ -238,6 +238,21 @@ void Editor::draw_network(Recti r) {
   auto &u = ui_;
   const int pad = u.px(6);
   const int width = std::max(1, r.w - 2 * pad - u.px(12));
+  const bool available = collab::PeerTransport::available();
+  const bool busy = version_control_mutating();
+  const auto view = available && !busy && collaboration_ ? collaboration_->network_view() : collab::NetworkView{};
+  const bool offline = view.role.empty() || view.role == "Offline";
+  const bool active = !offline || view.hosting || view.peers || view.pending_joins || view.joining;
+  // A departing peer can shrink the scroll area between mouse-down and mouse-up.
+  if (active) {
+    if (u.button({r.x + pad, r.y + pad, width, u.row_h()}, "Disconnect"))
+      collaboration_command({"collaboration", "offline"}, "");
+    u.tooltip("Leave the network session and keep the local copy.");
+    const int header = pad + u.row_h();
+    r.y += header;
+    r.h = std::max(0, r.h - header);
+    if (!r.h) return;
+  }
   const int offset = u.begin_scroll(u.id("network_scroll"), r, network_content_height_);
   int height = pad;
   const auto row = [&]() {
@@ -260,19 +275,16 @@ void Editor::draw_network(Recti r) {
     u.tooltip(hint);
     return clicked;
   };
-  if (!collab::PeerTransport::available()) {
+  if (!available) {
     message("LAN collaboration is unavailable in this build. Open a build with WebRTC support.");
-  } else if (version_control_mutating()) {
+  } else if (busy) {
     message("Wait for Version Control to finish before changing the network session.");
   } else {
-    const auto view = collaboration_ ? collaboration_->network_view() : collab::NetworkView{};
-    const bool offline = view.role.empty() || view.role == "Offline";
     message(view.role.empty() ? "Offline" : view.role);
     if (!view.status.empty()) message(view.status);
-    if (!offline || view.hosting || view.peers || view.pending_joins || view.joining) {
+    if (active) {
       message("Connected peers: " + std::to_string(view.peers));
       for (const auto &peer : view.connected_peers) message(peer);
-      if (action("Disconnect", "Leave the network session and keep the local copy.")) command({"collaboration", "offline"});
     }
     if (view.hosting) {
       if (action("Create Session Link", "Generate a join link for this session."))

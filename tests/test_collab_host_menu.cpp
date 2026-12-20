@@ -341,10 +341,19 @@ void run_collab_host_menu_tests() {
     CHECK(collaboration_reports(*host, "Host", ", 1 peers, scene "));
     CHECK(collaboration_reports(*guest, "Guest", ", 1 peers, scene "));
 
+    const Recti host_disconnect = network_control(*host, "Disconnect");
+    CHECK(host_disconnect.w > 0);
+    const int x = host_disconnect.x + host_disconnect.w / 2;
+    const int y = host_disconnect.y + host_disconnect.h / 2;
+    host->step_frame_headless({r34_mouse(R34ET::MouseMove, x, y)});
+    host->step_frame_headless({r34_mouse(R34ET::MouseDown, x, y)});
     CHECK(click_network_control(*guest, "Disconnect"));
     CHECK(wait_for_editor(*guest, [&] { return network_control(*guest, "Refresh Nearby Sessions").w > 0; }));
     CHECK(network_control(*guest, "Host on LAN").w == 0);
-    CHECK(click_network_control(*host, "Disconnect"));
+    CHECK(wait_for_editor(*host, [&] { return collaboration_reports(*host, "Host", ", 0 peers, scene "); }));
+    host->step_frame_headless();
+    CHECK(network_control(*host, "Disconnect").y == host_disconnect.y);
+    host->step_frame_headless({r34_mouse(R34ET::MouseUp, x, y)});
     CHECK(wait_for_editor(*host, [&] { return network_control(*host, "Host on LAN").w > 0; }));
   });
 }

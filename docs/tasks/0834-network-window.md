@@ -5,7 +5,7 @@
 - **Requirements:** R-01, R-07
 - **Decisions:** ADR 0181
 - **Implementation:** Dedicated workstream, separate test engineer and independent review. Hub joins shared files.
-- **PR:** pending
+- **PR:** [#544](https://github.com/EmilianoManaloIV/blendity/pull/544)
 
 ## Goal
 Host, discover and join LAN sessions and see connected peers in a dedicated dockable Network window directly from Window, without using a submenu.
@@ -32,3 +32,5 @@ ADR 0181, Learn, user instructions and changelog.d/0834-network-window.md with t
 
 ## Outcome
 Window > Network opens a resizable dock backed by the existing collaboration worker. See [the collaboration guide](../guides/collaboration.md) and tests/test_collab_host_menu.cpp. The focused Windows run passed 34 checks with RTC, including two editors discovering, connecting with a passcode, closing and reopening the window without disconnecting, and explicitly disconnecting. The two instances shared one computer. Separate machines and the system clipboard were not exercised.
+
+A departing peer could move Disconnect between mouse-down and mouse-up. The button now sits above the scroll area. The two-editor test holds the host button, disconnects the guest, waits until the host reports zero peers and releases at the original position. The Windows RTC collaboration suite passed 3,136 checks. Linux and Windows without RTC each passed 2,486 checks. Independent review approved the fixed header and cross-frame regression.
