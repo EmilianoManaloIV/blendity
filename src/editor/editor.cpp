@@ -228,6 +228,8 @@ bool Editor::init(int argc, char **argv) {
     std::vector<Event> none;
     frame(none);
   });
+  if (argc == 1) project_home_pending_ = true;
+  if (project_home_pending_) remember_project(project_root_);
   if (!layout_arg.empty()) dock_reset(layout_arg);
   if (!dock_) dock_reset("Default");
   if (layout_arg.empty()) restore_windows(windows_pref_);  // (the windows of the last session, task 0187)
@@ -5302,7 +5304,7 @@ void Editor::draw_dialogs() {
         collaboration_panel();
         break;
       case Dialog::ProjectHome:
-        title("Projects and Recovery");
+        title("Blendity Hub    /    Projects and Recovery");
         draw_project_home();
         break;
       case Dialog::SaveAs: {

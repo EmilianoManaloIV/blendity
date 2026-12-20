@@ -56,7 +56,8 @@ void Editor::poll_updates() {
   const std::shared_ptr<UpdateCheck> job = std::move(upd_.check);
   const bool manual = upd_.manual, updates = upd_.want_updates;
   upd_.manual = upd_.want_updates = false;
-  if (st == UpdateCheck::Failed) {
+  upd_.check_failed = st == UpdateCheck::Failed;
+  if (upd_.check_failed) {
     (manual ? Log::warn : Log::info)("Updates: couldn't check (%s)", job->error.c_str());
     return;
   }

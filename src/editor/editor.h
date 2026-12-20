@@ -2217,6 +2217,14 @@ class Editor {
     prefs_path_ = path;
     prefs_for_test_ = true;
   }
+  void remember_project_for_test(const std::string &root) { remember_project(root); }
+  const std::string &hub_message_for_test() const { return hub_message_; }
+  void project_home_for_test() { project_home(); }
+  size_t bookmark_count_for_test() const { return bookmarks_.size(); }
+  std::string first_pin_for_test() const {
+    return bookmarks_.empty() || !bookmarks_.front().pinned ? "" : bookmarks_.front().path;
+  }
+  bool history_open_for_test() const { return dialog_ == Dialog::History; }
   void save_prefs_for_test() { save_prefs(); }
   const std::string &prefs_path_for_test() const { return prefs_path_; }  // (round 556: where this editor reads its preferences)
   void dock_reset_for_test(const std::string &preset) { dock_reset(preset); }
@@ -5278,6 +5286,17 @@ class Editor {
   double recovery_due_ = -1;
   std::future<std::string> recovery_job_;
   std::vector<std::string> recovery_files_;
+  struct ProjectBookmark {
+    std::string path, file;
+    bool pinned;
+    int64_t opened;
+  };
+  std::vector<ProjectBookmark> bookmarks_;
+  size_t bookmark_page_ = 0;
+  std::string hub_message_;
+  void remember_project(const std::string &root);
+  void load_bookmarks();
+  void draw_bookmarks();
   bool project_home_pending_ = false;
   void project_recovery_tick(double now);
   void project_home();
@@ -8010,6 +8029,7 @@ class Editor {
     std::string file, path, error;
   };
   struct UpdateState {
+    bool check_failed = false;
     std::shared_ptr<UpdateCheck> check;
     std::shared_ptr<UpdateDownload> download;
     std::vector<releases::Release> list;

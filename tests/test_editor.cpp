@@ -17869,6 +17869,61 @@ static void tests_task0658_play_pose() {
   });
 }
 
+static void tests_project_hub_0837() {
+  test("0837: Blendity Hub pins by full path, refuses a missing folder and forgets without deleting", [] {
+    const auto root = test_run_dir(test_dir(), test_run_stamp(), 837);
+    const auto prefs = fs::join(root, "prefs.txt");
+    const auto a = fs::join(root, "First/Studio"), b = fs::join(root, "Second/Studio");
+    CHECK(fs::make_dirs(fs::join(a, "Assets")));
+    CHECK(fs::make_dirs(fs::join(b, "Assets")));
+    auto click = [](Editor &ed, const char *key) {
+      ed.step_frame_headless();
+      ed.step_frame_headless();
+      Recti rect;
+      if (!ed.button_rect_for_test(key, rect)) return false;
+      r34_click(ed, rect.x + rect.w / 2, rect.y + rect.h / 2);
+      return true;
+    };
+    {
+      Editor ed;
+      ed.init_headless(1200, 800);
+      ed.prefs_for_test(prefs);
+      ed.record_buttons_for_test(true);
+      ed.remember_project_for_test(a);
+      ed.remember_project_for_test(a);
+      ed.project_home_for_test();
+      CHECK(ed.bookmark_count_for_test() == 1);
+      CHECK(click(ed, "Pin"));
+      CHECK(ed.first_pin_for_test() == fs::normalize(a));
+      ed.remember_project_for_test(b);
+    }
+    Editor ed;
+    ed.init_headless(1200, 800);
+    ed.prefs_for_test(prefs);
+    ed.record_buttons_for_test(true);
+    ed.show_update_for_test(R"([{"tag_name":"v9.0","body":"Release notes"}])", "v9.0");
+    ed.project_home_for_test();
+    CHECK(ed.bookmark_count_for_test() == 2);
+    CHECK(ed.first_pin_for_test() == fs::normalize(a));
+    const auto moved = fs::join(root, "Moved");
+    CHECK(fs::move(b, moved));
+    CHECK(click(ed, "Open"));
+    CHECK(ed.hub_message_for_test().find("unavailable") != std::string::npos);
+    CHECK(click(ed, "Forget"));
+    CHECK(ed.bookmark_count_for_test() == 1);
+    CHECK(click(ed, "Unpin"));
+    CHECK(ed.first_pin_for_test().empty());
+    CHECK(click(ed, "Forget"));
+    CHECK(ed.bookmark_count_for_test() == 0);
+    CHECK(fs::is_dir(fs::join(a, "Assets")));
+    CHECK(fs::is_dir(fs::join(moved, "Assets")));
+    Recti check;
+    CHECK(ed.button_rect_for_test("Check for Updates", check));
+    CHECK(click(ed, "Changelog"));
+    CHECK(ed.history_open_for_test());
+  });
+}
+
 static void tests_project_recovery_0835() {
   namespace pf = bl::project_files;
   namespace disk = std::filesystem;
@@ -18270,5 +18325,6 @@ void run_editor_tests() {
   tests_round671_scene_raster();
   tests_task0658_play_pose();
   tests_project_recovery_0835();
+  tests_project_hub_0837();
   coverage_tests();
 }

@@ -1,5 +1,13 @@
 # Work in a Blendity project
 
+## Blendity Hub
+
+Launch Blendity without arguments or choose **File > Projects and Recovery**. The Hub appears inside the editor after any first-run prompts. **Continue** returns to the current project. **Open** starts a separate editor for another project. Hover over a shortened path to see the full location.
+
+Use **Pin** to keep a project above recent folders. **Forget** removes only the local bookmark. Reopening that project adds it again. If you moved a folder, choose **Open Project** at the new location and forget the old path. Reopen the Hub to refresh changes from other editors.
+
+The installed version appears beside the latest check result. **Check for Updates** contacts GitHub. **Changelog** opens Version History with release notes for your platform, fetching them if necessary. Unlisted builds have no automatic version comparison. Select a version to read its notes before deciding whether to install it.
+
 ## Start or reopen a project
 
 Choose **File > New Project** and pick an empty folder. Blendity starts a separate editor there and offers GitHub setup. The current editor stays open. For an existing project, use **File > Open Project** and select the folder containing Assets. From a terminal, pass the folder with `Blendity --project "<folder>"`.

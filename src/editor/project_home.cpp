@@ -3,6 +3,10 @@
 #include "version_control.h"
 #include "../core/project_files.h"
 #include "../core/jobs.h"
+#include "../core/net.h"
+
+#include <algorithm>
+#include <filesystem>
 
 namespace bl {
 void Editor::choose_project(bool create) {
@@ -41,7 +45,104 @@ void Editor::save_project() {
   save_scene_to(path);
 }
 
+// One file per project so a second editor never saves a stale copy of the entire list.
+static std::string bookmark_dir(const std::string &prefs) {
+  return fs::join(fs::parent(prefs), "project-bookmarks");
+}
+
+void Editor::remember_project(const std::string &root) {
+  if (prefs_path_.empty() || (headless_ && !prefs_for_test_) || !fs::is_dir(fs::join(root, "Assets"))) return;
+  const auto path = fs::normalize(root);
+  if (!std::filesystem::u8path(path).is_absolute()) return;
+  const auto dir = bookmark_dir(prefs_path_);
+  const auto file = fs::join(dir, net::sha256(path) + ".path");
+  if (!fs::make_dirs(dir) || !fs::write_file(file, path)) Log::warn("Could not remember the project in Blendity Hub.");
+}
+
+void Editor::load_bookmarks() {
+  bookmarks_.clear();
+  if (prefs_path_.empty() || (headless_ && !prefs_for_test_)) return;
+  const auto dir = bookmark_dir(prefs_path_);
+  for (const auto &entry : fs::list(dir)) {
+    if (entry.is_dir || entry.size > 32768 || fs::extension(entry.name) != ".path") continue;
+    const auto file = fs::join(dir, entry.name);
+    std::string path;
+    if (!fs::read_prefix(file, 32769, path) || entry.name != net::sha256(path) + ".path" ||
+        path.find('\0') != path.npos || !std::filesystem::u8path(path).is_absolute()) continue;
+    bookmarks_.push_back({path, file, fs::exists(file + ".pin"), entry.mtime});
+  }
+  std::sort(bookmarks_.begin(), bookmarks_.end(), [](const ProjectBookmark &a, const ProjectBookmark &b) {
+    if (a.pinned != b.pinned) return a.pinned;
+    if (a.opened != b.opened) return a.opened > b.opened;
+    return a.path < b.path;
+  });
+}
+
+void Editor::draw_bookmarks() {
+  auto &u = ui_;
+  const int pad = u.px(8), h = u.row_h();
+  const size_t count = bookmarks_.size(), page_size = 3;
+  const size_t pages = count ? (count - 1) / page_size + 1 : 1;
+  bookmark_page_ = std::min(bookmark_page_, pages - 1);
+  Recti top = u.popup_row();
+  u.label({top.x + pad, top.y, top.w - u.px(180), h},
+          strprintf("Projects   %d     /     Pinned first, then recent", (int)count), u.theme.text_bright);
+  if (pages > 1) {
+    if (u.button({top.right() - u.px(172), top.y, u.px(80), h}, "Previous"))
+      bookmark_page_ = (bookmark_page_ + pages - 1) % pages;
+    if (u.button({top.right() - u.px(88), top.y, u.px(80), h}, "Next"))
+      bookmark_page_ = (bookmark_page_ + 1) % pages;
+  }
+  const size_t start = bookmark_page_ * page_size;
+  for (size_t i = start; i < count && i < start + page_size; ++i) {
+    const auto &b = bookmarks_[i];
+    Recti row = u.popup_row(2 * h + u.px(4));
+    u.canvas.fill_rect(row, i % 2 ? u.theme.field : u.theme.well);
+    Recti name{row.x + pad, row.y + u.px(2), row.w - u.px(248), h};
+    u.label(name, fs::filename(b.path), b.pinned ? u.theme.text_bright : u.theme.text);
+    name.y += h;
+    u.label(name, b.path, u.theme.text_dim);
+    u.mark_widget(name);
+    u.tooltip(b.path);
+    u.push_id(b.file.c_str());
+    const int y = row.y + (row.h - h) / 2;
+    const bool current = b.path == project_root_;
+    bool open = u.button({row.right() - u.px(230), y, u.px(80), h}, current ? "Continue" : "Open", current);
+    u.tooltip(current ? "Continue in this editor." : "Open in a separate editor.");
+    bool pin = u.button({row.right() - u.px(146), y, u.px(64), h}, b.pinned ? "Unpin" : "Pin", b.pinned);
+    bool forget = u.button({row.right() - u.px(78), y, u.px(70), h}, "Forget");
+    u.tooltip("Remove this bookmark. All project files stay in place.");
+    u.pop_id();
+    if (open) {
+      if (current) {
+        u.close_popups();
+        dialog_ = Dialog::None;
+      } else if (!fs::is_dir(fs::join(b.path, "Assets"))) {
+        hub_message_ = "Folder unavailable. Check the drive or use Open Project to locate it.";
+      } else if (headless_ || editor_executable().empty() ||
+                 !sys::start_program({editor_executable(), "--project", b.path})) {
+        hub_message_ = "Could not open the project in another editor.";
+      } else hub_message_ = "Opening in a separate editor...";
+      return;
+    }
+    if (!pin && !forget) continue;
+    const auto marker = b.file + ".pin";
+    bool ok = true;
+    if (forget || b.pinned) {
+      if (fs::exists(marker)) ok = fs::remove_file(marker);
+      if (ok && forget) ok = fs::remove_file(b.file);
+    } else ok = fs::write_file(marker, "1");
+    hub_message_ = ok ? "" : "Could not change this bookmark. Check preference folder permissions.";
+    if (pin && !b.pinned) bookmark_page_ = 0;
+    load_bookmarks();
+    return;
+  }
+}
+
 void Editor::project_home() {
+  hub_message_.clear();
+  bookmark_page_ = 0;
+  load_bookmarks();
   project_home_pending_ = false;
   recovery_files_ = project_files::history(project_root_);
   dialog_ = Dialog::ProjectHome;
@@ -55,7 +156,27 @@ void Editor::draw_project_home() {
     dialog_ = Dialog::None;
     return true;
   };
-  u.label(u.popup_row(), project_root_, u.theme.text_dim);
+  Recti builds = u.popup_row();
+  const auto status = upd_.check ? "Checking..." : upd_.check_failed ? "Check failed" :
+                      upd_.list.empty() ? "No release data" : !update_release(releases::build_tag()) ? "Build unlisted" :
+                      upd_.offer.empty() ? "No newer build found" :
+                      "Available: " + upd_.offer;
+  u.label({builds.x + u.px(8), builds.y, builds.w - u.px(292), builds.h},
+          "Blendity " + releases::build_label() + "    " + status);
+  if (u.button({builds.right() - u.px(278), builds.y, u.px(152), builds.h}, "Check for Updates") && !headless_)
+    start_update_check(true);
+  u.tooltip("Ask GitHub for available builds and release notes.");
+  if (u.button({builds.right() - u.px(122), builds.y, u.px(114), builds.h}, "Changelog")) {
+    u.close_popups();
+    if (headless_ && upd_.list.empty()) dialog_ = Dialog::History;
+    else update_command({"update", "history"});
+    return;
+  }
+  u.tooltip("View Version History and release notes. Loads from GitHub if needed.");
+  draw_bookmarks();
+  if (dialog_ != Dialog::ProjectHome) return;
+  if (!hub_message_.empty()) u.label(u.popup_row(), hub_message_, u.theme.text_bright);
+  u.label(u.popup_row(), "Current project    " + project_root_, u.theme.text_dim);
   if (action("New Project...")) return choose_project(true);
   if (action("Open Project...")) return choose_project(false);
   if (action("Save Project")) return save_project();
