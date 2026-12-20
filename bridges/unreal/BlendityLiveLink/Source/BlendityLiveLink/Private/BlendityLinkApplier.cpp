@@ -605,8 +605,16 @@ void FBlendityLinkApplier::OnLodMesh(const blendity_link::Json& J, const TArray<
 void FBlendityLinkApplier::OnCollider(const blendity_link::Json& J)
 {
 	const int64 Id = J["id"].id();
-	// Only a none envelope can carry parts. Do not fall back to a single blocking primitive.
-	if (J.has("parts") && J["shape"].string() != "none")
+	// Json::has treats null as absent. Even a null parts field marks a compound
+	// snapshot, so a mixed envelope must never fall back to a single primitive.
+	bool bHasParts = false;
+	for (const auto& Field : J.obj)
+		if (Field.first == "parts")
+		{
+			bHasParts = true;
+			break;
+		}
+	if (bHasParts && J["shape"].string() != "none")
 		ColliderMsgs.Add(Id, blendity_link::Json{});
 	else
 		ColliderMsgs.Add(Id, J);

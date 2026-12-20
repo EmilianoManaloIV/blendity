@@ -126,6 +126,10 @@ bool FBlendityLinkReplayTest::RunTest(const FString&)
 			TestTrue(TEXT("invalid snapshot clears all generated primitives"), Body->AggGeom.BoxElems.Num() == 0 &&
 				Body->AggGeom.SphylElems.Num() == 0 && Body->AggGeom.SphereElems.Num() == 1);
 			Snapshot(Door);
+			Deliver(Applier, "collider", R"("shape":"box","center":[0,1,0],"size":[3,2,1],"parts":null)");
+			TestTrue(TEXT("null parts retire the doorway without a blocking box"), Body->AggGeom.BoxElems.Num() == 0 &&
+				Body->AggGeom.SphereElems.Num() == 1 && Body->AggGeom.SphereElems[0].GetName() == FName(TEXT("Manual")));
+			Snapshot(Door);
 			FBlendityLinkApplier Reconnected(World);
 			Deliver(Reconnected, "object", R"("name":"Crate","kind":"mesh","hasCollider":false,"position":[0,0,0],"rotation":[0,0,0,1],"scale":[1,1,1])");
 			TestTrue(TEXT("offline removal keeps manual collision"), Body->AggGeom.BoxElems.Num() == 0 &&
