@@ -7,7 +7,7 @@
 - Keep the previous capture if a real-time light or surface map changes during refresh.
 - Create a Planar Reflection for an opaque mirror or floor. Deferred Scene and Game views each update up to two visible surfaces at the chosen quality.
 
-**Checked:** Four focused fixtures cover editing, persistence, probe selection and view-dependent captures. See task 0874 for execution status.
+**Checked:** Four lighting fixtures cover editing, persistence, probe selection and view-dependent captures. A separate Vulkan check covers CPU drawing for a visible mirror and the return to GPU drawing when disabled. See task 0874 for execution status.
 
 <!-- README -->
 after:   On two-core systems, heavy automatic overlap checks after large edits wait briefly for the geometry to settle (round 669).

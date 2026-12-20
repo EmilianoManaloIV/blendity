@@ -10337,6 +10337,46 @@ static void tests_round665_gpu() {
   });
 }
 
+static void tests_reflections0874_gpu() {
+  test("0874 reflection: a planar floor switches the Scene to CPU and back without changing the requested GPU", [] {
+    if (!gpu::available()) {
+      std::printf("    no Vulkan GPU: skipped\n");
+      return;
+    }
+    Editor ed;
+    r35_open(ed);
+    ed.command("shading shaded");
+    auto *floor = r35_add(ed, "Plane", "Mirror floor", {}, Vec3(1), Vec3(0.4f));
+    floor->mesh_renderer()->materials.front()->double_sided = true;
+    auto *plane = floor->add<PlanarReflection>();
+    plane->quality = 0;
+    plane->enabled = false;
+    r35_add(ed, "Cube", "Subject", {0,1,0}, Vec3(1), {1,0,0});
+    ed.commit_change("Set up mirror floor");
+    ed.viewport_device_for_test(2);
+    // A planar candidate bypasses the GPU eligibility check, so the fallback
+    // counter alone cannot distinguish the two paths. Read the actual Scene view.
+    auto check_view = [&](bool active) {
+      CHECK(r555_card_settle(ed) > 0);
+      const auto stats = ed.planar_stats_for_test(false);
+      const bool card = ed.scene_on_gpu_for_test();
+      std::printf("    0874 floor %s, Scene %s, captures %d, edge %d, requested %d (%s)\n",
+                  active ? "on" : "off", card ? "GPU" : "CPU", stats.captures, stats.max_edge,
+                  ed.viewport_device(), ed.gpu_view_status().c_str());
+      CHECK(ed.viewport_device() == 2 && plane->quality == 0 && plane->enabled == active);
+      CHECK(card == !active);
+      CHECK(stats.captures == (active ? 1 : 0));
+      if (active) CHECK(stats.max_edge == 96 && stats.pixels > 0);
+    };
+    check_view(false);
+    for (bool active : {true, false}) {
+      plane->enabled = active;
+      ed.mark_changed_for_test(active ? "Enable floor reflection" : "Disable floor reflection");
+      check_view(active);
+    }
+  });
+}
+
 void run_gpu_tests() {
   round59_tests();
   tests_round122_to_round125();
@@ -10396,4 +10436,5 @@ void run_gpu_tests() {
   tests_round662_gpu();
   tests_round664_gpu();
   tests_round665_gpu();
+  tests_reflections0874_gpu();
 }

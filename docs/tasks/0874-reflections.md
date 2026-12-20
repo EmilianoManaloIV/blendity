@@ -16,15 +16,18 @@ Create and inspect room probes and real-time planar reflectors with predictable 
 
 ## Likely files
 - src/scene/scene.h and scene.cpp, src/editor/render_view.cpp, panels.cpp, world_kit.cpp and light_volume_bake_ui.cpp, src/render/raster.cpp and relevant tests.
+- tests/test_gpu.cpp for the deferred Scene viewport device transition.
 
 ## Acceptance criteria
 1. Directly create, select, inspect, refresh, save and reload. Check Undo/Redo and movement. Probe status is tied to actual stored lighting.
 2. Bound planar work by resolution and count. Clip behind the plane, exclude its surface and avoid recursive captures. Verify camera and reflected subject motion, floor, mirror, offscreen and facing planes in Scene and Game.
 3. Reject a standalone capture when a realtime light or a lit surface map changes before landing. Keep the previous cube and the normal lightmap key.
 4. Preserve requested options on unsupported paths. Existing probe-only, disabled and mixed paths remain measurable and separate.
+5. On Vulkan hardware, request GPU drawing once. Verify a shaded Scene uses the card before enabling a visible planar floor, switches to CPU drawing with one nonempty capture at the selected quality, then resumes card drawing when disabled. Check the requested device throughout. Record an unavailable card as skipped.
 
 ## Tests and checks to run
 - Hub runs filter 0874, lighting, render, editor, Live Link groups and stress. Record capture counts, peak memory and timings per quality with disabled, probe, planar and mixed configurations where available. Compare adjacent rooms and rough/polished objects.
+- In the GPU slot run `BLENDITY_TEST_FILTER=0874` with `--group gpu`. Require a named device and three transitions reported as GPU, CPU and GPU. A skip leaves the hardware check pending. Read the Scene backend directly because planar views bypass the generic refusal counter. This fixture does not test final path tracing or Live Link.
 
 ## Risks and edge cases
 - A reflected view flips handedness. Degenerate scales, grazing views, overlap, hidden meshes, unsupported devices and stale data must fall back safely.
