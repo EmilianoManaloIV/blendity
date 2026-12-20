@@ -72,3 +72,50 @@ The Hub used MSVC 14.51, Blender libraries and RTC, optimized without LTCG on a 
 | draw_move | 0.625 | 0.630 | 0.699 | 0.120 |
 
 Live Bricks was slower in every comparison, by 11.672 to 17.048 ms versus a maximum control spread of 0.613 ms. The pooled median rose 5.39 percent. Median process CPU rose from 1195.31 to 1289.06 ms. Peak process memory rose from 70,037,504 to 70,115,328 bytes. The image-only comparison did not consistently exceed control variation. The other operations also lacked consistent separation. No direct cause was established. The texture and raster source paths did not change between these revisions. Repeat with matching object order before attributing this to a particular implementation.
+
+## Reviewed comparison at 44891412
+
+On the same 5900XT, the baseline was db082145. Windows used MSVC 14.51 with Blender libraries and RTC, without LTCG. Ubuntu under WSL used GCC with release optimization and no optional libraries. Each platform ran twelve fresh passes at four threads in the same reserved window. Both used AA, AB, BA, AB, BA, AA. The second Windows layout experiment kept the earlier candidate 85ab9adf and put the hot objects first in both links.
+
+All three runs matched the required work, adjustment, Undo and UV evidence. Within each platform the two display hashes were stable across passes and revisions. The counts of pixels differing between Image and Live were 1,280,208 on Windows and 1,280,203 on Ubuntu. This comparison does not establish cross-platform pixel identity.
+
+The largest Windows baseline-only spread for Live Bricks was 39.91 ms. Its four paired deltas were -65.25, +0.98, +12.97 and +13.65 ms. The reordered experiment had medians of 524.06 and 516.90 ms with a control spread of 28.51 ms. The earlier 5.39 percent slowdown did not consistently reproduce. The two runs have different absolute costs, so the data cannot isolate code layout as the cause. No operation was slower in all four pairs beyond control variation. Retain the earlier finding and avoid a speed claim.
+
+The following rows rank candidate wall medians. A and B are baseline and candidate. Times are milliseconds. CPU columns show candidate median caller and whole-process CPU time. Peak is the largest cumulative process peak in bytes, including work before the row. With twelve candidate samples p95 is the largest sample.
+
+### Windows
+
+| Operation | Median A | Median B | p95 B | Max AA | Caller CPU | Process CPU | Peak B |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| bricks_live | 511.339 | 523.642 | 528.254 | 39.914 | 507.813 | 2046.875 | 70021120 |
+| bricks_image | 216.073 | 223.507 | 227.550 | 12.331 | 218.750 | 875.000 | 61689856 |
+| extrude_frame | 39.092 | 37.199 | 37.859 | 2.074 | 31.250 | 140.625 | 184954880 |
+| obj_decode | 35.801 | 35.952 | 36.510 | 1.173 | 0.000 | 0.000 | 16744448 |
+| first_open | 32.679 | 32.705 | 32.849 | 0.949 | 31.250 | 101.563 | 80281600 |
+| adjust_frame | 29.558 | 28.536 | 30.007 | 4.345 | 31.250 | 132.813 | 191422464 |
+| warm_open | 27.205 | 27.201 | 27.463 | 0.468 | 31.250 | 78.125 | 105271296 |
+| standard | 3.507 | 3.023 | 3.134 | 0.842 | 7.813 | 7.813 | 18468864 |
+| compact | 2.938 | 2.901 | 3.127 | 0.123 | 0.000 | 0.000 | 18604032 |
+| quick | 1.049 | 0.989 | 1.151 | 0.253 | 0.000 | 0.000 | 18518016 |
+| draw_release | 0.993 | 0.984 | 1.011 | 0.072 | 0.000 | 0.000 | 61587456 |
+| draw_move | 0.905 | 0.873 | 0.965 | 0.023 | 0.000 | 0.000 | 61485056 |
+
+
+### Ubuntu under WSL
+
+| Operation | Median A | Median B | p95 B | Max AA | Caller CPU | Process CPU | Peak B |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| bricks_live | 278.917 | 276.434 | 305.771 | 0.618 | 275.535 | 1099.445 | 61562880 |
+| bricks_image | 123.190 | 123.906 | 132.545 | 1.420 | 123.758 | 493.537 | 53108736 |
+| extrude_frame | 60.218 | 60.280 | 62.629 | 10.000 | 58.858 | 188.252 | 174882816 |
+| adjust_frame | 43.887 | 43.246 | 44.314 | 1.496 | 41.637 | 163.103 | 208961536 |
+| first_open | 39.344 | 38.731 | 43.693 | 7.347 | 37.513 | 72.786 | 71565312 |
+| warm_open | 30.650 | 28.612 | 34.035 | 3.906 | 27.689 | 57.383 | 93200384 |
+| standard | 3.223 | 3.196 | 3.455 | 0.202 | 3.201 | 3.203 | 50630656 |
+| compact | 2.584 | 2.612 | 2.832 | 0.150 | 2.613 | 2.615 | 50630656 |
+| obj_decode | 2.124 | 2.166 | 2.539 | 0.403 | 2.170 | 2.174 | 50630656 |
+| quick | 1.028 | 1.029 | 1.076 | 0.122 | 1.030 | 1.032 | 50630656 |
+| draw_move | 0.784 | 0.786 | 0.971 | 0.005 | 0.758 | 0.972 | 56725504 |
+| draw_release | 0.835 | 0.778 | 0.966 | 0.058 | 0.779 | 0.942 | 57044992 |
+
+Independent review recomputed the control thresholds and comparisons for all 36 rows. None showed consistent improvement or regression outside control variation. On Ubuntu the Live Bricks slowest sample rose from 282.00 to 305.77 ms, despite the slightly lower median. The largest process peaks over all routes rose from 191,197,184 to 191,422,464 bytes on Windows and from 208,433,152 to 208,961,536 on Ubuntu. These routes do not cover sustained idle CPU or repeated large-list opening.
