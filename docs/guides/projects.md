@@ -16,6 +16,14 @@ Choose **File > Save Project** to write the current scene and its edited assets.
 
 Keep the entire folder together when copying it. `Blendity.project` stores the entry scene as a relative path. Models, materials, textures, animation clips, scene files and bake data stay in their usual folders. Save external dependencies inside the project before moving it. Personal editor preferences stay on this computer. A legacy folder with Assets gains the manifest when you save a scene inside Assets.
 
+## Check a destination
+
+If the Hub reports an unavailable entry scene, restore the missing file at the listed location and reopen the project. Blendity leaves the project entry unchanged while you look for it. Opening another local scene or saving a new one under Assets can change that entry.
+
+Hover over a folder in Project to see its full path. If Search hides all results, clear the query. If the folder is missing, use the parent folder or restore it. In the built-in Save As dialog, check the scene path, then choose **Save**. If the file exists, choose **Replace** or **Cancel**.
+
+Import Preview identifies the receiving scene and Assets directory. Hover over the title for the source file. Reimporting can update companion files. In Export, check the suggested path. When the editor asks you to review a destination, **Write Files** permits replacement of matching files, including companion materials, binary data and exported textures. Choose a fresh folder to keep the previous set. **Cancel** leaves those files alone.
+
 ## Connect a team
 
 Use **File > Set Up GitHub** to preview the ignore file and repository settings. [Version Control](version-control.md) explains commits, branches, clones and publishing. Review any existing ignore file yourself and include `/.blendity-recovery/`. Use **Window > Network** for a [nearby live session](collaboration.md).

@@ -141,6 +141,9 @@ void Editor::draw_bookmarks() {
 
 void Editor::project_home() {
   hub_message_.clear();
+  hub_save_hint_ = project_files::inside_assets(project_root_, scene_->path)
+                ? "Updates the current scene and edited assets.\n" + scene_->path
+                : "Creates a separate scene file with a free name under\n" + fs::join(assets_dir_, "Scenes");
   bookmark_page_ = 0;
   load_bookmarks();
   project_home_pending_ = false;
@@ -177,19 +180,31 @@ void Editor::draw_project_home() {
   if (dialog_ != Dialog::ProjectHome) return;
   if (!hub_message_.empty()) u.label(u.popup_row(), hub_message_, u.theme.text_bright);
   u.label(u.popup_row(), "Current project    " + project_root_, u.theme.text_dim);
+  u.tooltip(project_root_);
+  if (!unavailable_entry_.empty()) {
+    const std::string note = "Scene unavailable: " + unavailable_entry_;
+    u.label(u.popup_row(), note, u.theme.warning);
+    u.tooltip(note + "\nRestore the missing scene and reopen this project, or open a different scene.");
+    u.label(u.popup_row(), "Save Project will change the entry scene. Restore the file first to keep it.", u.theme.warning);
+  }
   if (action("New Project...")) return choose_project(true);
+  u.tooltip("Choose an empty folder. A new editor opens there and the current scene stays open.");
   if (action("Open Project...")) return choose_project(false);
+  u.tooltip("Choose a folder containing Assets. A separate editor opens its last local scene.");
   if (action("Save Project")) return save_project();
+  u.tooltip(hub_save_hint_);
   if (action("Set Up GitHub...")) return project_github_setup();
   if (action("Clone from GitHub...")) return open_version_control_clone();
   u.label(u.popup_row(), "Recovery copies (UTC)  -  changed scenes every 10 minutes", u.theme.text_dim);
   if (recovery_files_.empty()) u.label(u.popup_row(), "No recovery copies yet.");
+  else u.label(u.popup_row(), "Open an unsaved copy. Save Project keeps it in a new file.", u.theme.text_dim);
   for (size_t i = 0; i < recovery_files_.size() && i < 4; ++i) {
     auto path = recovery_files_[i];
     if (action(fs::filename(path))) {
       defer([this, path] { open_scene_asked(path); });
       return;
     }
+    u.tooltip(path);
   }
   if (recovery_files_.size() > 4 && action("Browse older copies..."))
     defer([this] {

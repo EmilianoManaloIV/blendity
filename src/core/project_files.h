@@ -10,7 +10,8 @@ constexpr int retained = 24;
 // A project is a folder. The relative entry scene is the only thing the manifest needs to locate.
 bool create(const std::string &folder, std::string &error);
 bool remember(const std::string &folder, const std::string &scene, std::string &error);
-std::string entry(const std::string &folder);
+// An unavailable recorded scene is distinct from a new project. The reported name is for display only.
+std::string entry(const std::string &folder, std::string *unavailable = nullptr);
 bool inside_assets(const std::string &folder, const std::string &scene);
 bool reserve_scene(const std::string &folder, const std::string &name, std::string &path, std::string &error);
 // Refresh only the timestamp of an intact bookmark. Publish new or damaged records atomically.

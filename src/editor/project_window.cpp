@@ -374,6 +374,7 @@ void Editor::draw_project(const Recti &r) {
   if (u.hovered(r) && (in.pressed[0] || in.pressed[1])) focused_ = WindowKind::Project;
   if (u.time - project_listed_ > 2.0) {
     project_entries_ = fs::list(project_dir_);
+    project_folder_missing_ = project_entries_.empty() && !fs::is_dir(project_dir_);
     project_dir_cache_.clear();
     project_listed_ = u.time;
   }
@@ -412,6 +413,7 @@ void Editor::draw_project(const Recti &r) {
     Recti pr{x, bar.y, w, bar.h};
     bool hot = u.hovered(pr);
     u.label(pr, parts[i], hot ? u.theme.text_bright : u.theme.text, ui::Align::Center);
+    u.tooltip(acc);
     if (hot && in.pressed[0]) {
       project_dir_ = acc;
       project_listed_ = -100;
@@ -608,8 +610,11 @@ void Editor::draw_project(const Recti &r) {
     row_clicked = row_clicked || (hot && (in.pressed[0] || in.pressed[1]));
   }
   if (shown.empty()) {
-    u.label({right.x, right.y + rh, right.w, rh}, "This folder is empty. Right-click or + to create a folder or material.", u.theme.text_dim,
-            ui::Align::Center);
+    const std::string note = project_folder_missing_ ? "Folder unavailable. Open its parent or restore the folder." :
+                             !f.empty() ? "No matching files. Clear Search to show this folder." :
+                                          "This folder is empty. Right-click or + to create a folder or material.";
+    u.label({right.x, right.y + rh, right.w, rh}, note, project_folder_missing_ ? u.theme.warning : u.theme.text_dim, ui::Align::Center);
+    u.tooltip(note + "\n" + project_dir_);
   }
   u.end_scroll();
   /* Empty space: the current folder is the drop target, and right-click creates. */

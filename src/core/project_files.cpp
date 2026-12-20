@@ -203,12 +203,17 @@ bool remember(const std::string &folder, const std::string &scene, std::string &
   return true;
 } catch (const std::exception &e) { error = e.what(); return false; }
 
-std::string entry(const std::string &folder) try {
+std::string entry(const std::string &folder, std::string *unavailable) try {
+  if (unavailable) unavailable->clear();
   auto root = disk::absolute(disk::u8path(folder)).lexically_normal();
   auto data = header(root / manifest);
+  if (unavailable && !data.empty() && data != signature) *unavailable = "Invalid entry in Blendity.project";
   if (data.size() <= sizeof(signature) || data.back() != '\n') return {};
   Path rel = disk::u8path(data.substr(sizeof(signature)-1, data.size()-sizeof(signature)));
-  if (!safe_relative(rel) || relative_scene(root, root / rel) != rel.generic_u8string()) return {};
+  if (!safe_relative(rel)) return {};
+  if (unavailable) *unavailable = rel.generic_u8string();
+  if (relative_scene(root, root / rel) != rel.generic_u8string()) return {};
+  if (unavailable) unavailable->clear();
   return (root / rel).generic_u8string();
 } catch (...) { return {}; }
 

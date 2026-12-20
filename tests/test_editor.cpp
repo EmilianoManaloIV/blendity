@@ -19203,6 +19203,172 @@ struct RenderStatusTests {
       ed.last_bake_times_.gpu_texels = 0;
       ed.step_frame_headless();
       CHECK(shown(ed, "900 CPU / 0 GPU"));
+struct ProjectDestinationTests {
+  struct Scratch {
+    const std::string old = asset_root();
+    const std::string base = test_run_dir(test_dir(), test_run_stamp(), 860);
+    ~Scratch() { set_asset_root(old); }
+    std::string create(const std::string &folder) {
+      std::string root = fs::join(base, folder), error;
+      CHECK(project_files::create(root, error));
+      return root;
+    }
+  };
+
+  static void setup(Editor &ed, const std::string &root) {
+    ed.project_root_ = root;
+    ed.init_headless(1280, 880);
+    ed.record_buttons_for_test(true);
+    ed.set_async_jobs_for_test(false);
+  }
+
+  static bool click(Editor &ed, const char *key) {
+    r34_steps(ed, 3);
+    Recti rect;
+    if (!ed.button_rect_for_test(key, rect)) return false;
+    r34_click(ed, rect.x + rect.w / 2, rect.y + rect.h / 2);
+    return true;
+  }
+
+  static void run() {
+    test("0860: same project and scene names under different parents reopen independently, including a missing entry", [] {
+      Scratch scratch;
+      const auto a = scratch.create("First/Studio"), b = scratch.create("Second/Studio");
+      std::string error;
+      CHECK(!project_files::create(a, error));
+      for (const auto &folder : {a, b}) {
+        Editor ed;
+        setup(ed, folder);
+        ed.scene().name = "Shot";
+        ed.scene().path.clear();
+        ed.scene().create(folder == a ? "Only A" : "Only B");
+        ed.save_project_for_test();
+        CHECK(fs::filename(project_files::entry(folder)) == "Shot.scene");
+      }
+      for (const auto &folder : {b, a}) {
+        Editor ed;
+        setup(ed, folder);
+        ed.open_startup_scene("");
+        CHECK(ed.scene().find_by_name(folder == a ? "Only A" : "Only B"));
+        CHECK(!ed.scene().find_by_name(folder == a ? "Only B" : "Only A"));
+      }
+      const auto file = project_files::entry(a), manifest = fs::join(a, "Blendity.project");
+      std::string before, after, scene;
+      CHECK(fs::read_file(manifest, before) && fs::read_file(file, scene));
+      fs::remove_file(file);
+      {
+        Editor ed;
+        setup(ed, a);
+        ed.scene_ = std::make_unique<Scene>();
+        ed.open_startup_scene("");
+        CHECK(ed.scene().path.empty() && ed.project_home_pending_);
+        CHECK(ed.unavailable_entry_ == "Assets/Scenes/Shot.scene");
+        CHECK(!fs::exists(fs::join(a, "Assets/Scenes/SampleScene.scene")));
+        CHECK(fs::read_file(manifest, after) && after == before);
+      }
+      CHECK(fs::write_file(file, scene));
+      Editor restored;
+      setup(restored, a);
+      restored.open_startup_scene("");
+      CHECK(restored.scene().find_by_name("Only A") && restored.unavailable_entry_.empty());
+    });
+
+    test("0860: fallback Save As blur and Cancel leave existing and untitled destinations untouched", [] {
+      Scratch scratch;
+      const auto root = scratch.create("Save");
+      Editor ed;
+      setup(ed, root);
+      ed.command("create Cube");
+      ed.scene().path.clear();
+      ed.scene().name = "Before";
+      const auto path = fs::join(root, "Assets/Scenes/Before.scene");
+      ed.save_scene_cmd(true);
+      CHECK(click(ed, "Cancel"));  // Mouse down blurs the focused text field before the release.
+      CHECK(!fs::exists(path) && ed.scene().path.empty() && ed.scene_dirty_for_test());
+      CHECK(fs::write_file(path, "preserve"));
+      ed.save_scene_cmd(true);
+      CHECK(click(ed, "Save"));
+      CHECK(ed.dialog_ == Editor::Dialog::SaveAs && ed.save_replace_path_ == fs::join(ed.assets_dir_, "Scenes/Before.scene"));
+      CHECK(click(ed, "Cancel"));
+      std::string bytes;
+      CHECK(fs::read_file(path, bytes) && bytes == "preserve");
+      CHECK(ed.scene().path.empty() && ed.scene_dirty_for_test());
+      ed.save_scene_cmd(true);
+      CHECK(click(ed, "Save") && click(ed, "Replace"));
+      CHECK(fs::read_file(path, bytes) && bytes != "preserve");
+      CHECK(!ed.scene_dirty_for_test() && fs::filename(project_files::entry(root)) == "Before.scene");
+    });
+
+    test("0860: two recovery revisions, cancel while dirty, then save the earlier snapshot separately", [] {
+      Scratch scratch;
+      const auto root = scratch.create("History");
+      Editor ed;
+      setup(ed, root);
+      ed.save_project_for_test();
+      const auto original = project_files::entry(root);
+      std::string before, after;
+      CHECK(fs::read_file(original, before));
+      ed.project_recovery_tick_for_test(0);
+      ed.command("create Cube");
+      ed.project_recovery_tick_for_test(600);
+      const auto versions = project_files::history(root);
+      CHECK(versions.size() == 1);
+      if (versions.size() != 1) return;
+      const auto first = versions.front();
+      const auto count = ed.scene().object_count();
+      ed.command("create Sphere");
+      ed.project_recovery_tick_for_test(1200);
+      CHECK(project_files::history(root).size() == 2);
+      ed.open_scene_asked(first);
+      CHECK(click(ed, "unsaved:Cancel"));
+      CHECK(ed.scene_dirty_for_test() && ed.scene().object_count() == count + 1);
+      CHECK(project_files::entry(root) == original);
+      ed.open_scene_asked(first);
+      CHECK(click(ed, "unsaved:Don't Save"));
+      CHECK(ed.scene_dirty_for_test() && ed.scene().path.empty() && ed.scene().object_count() == count);
+      ed.save_project_for_test();
+      CHECK(!project_files::entry(root).empty() && project_files::entry(root) != original);
+      CHECK(fs::read_file(original, after) && after == before);
+      CHECK(project_files::history(root).size() == 2);
+    });
+
+    test("0860: export review preserves OBJ and MTL on cancel, then import preview cancellation keeps the other project clean", [] {
+      Scratch scratch;
+      const auto a = scratch.create("Source"), b = scratch.create("Destination");
+      const auto model = fs::join(a, "Transfer.obj"), material = fs::join(a, "Transfer.mtl");
+      CHECK(fs::write_file(model, "old model") && fs::write_file(material, "old material"));
+      std::string bytes, exported;
+      {
+        Editor ed;
+        setup(ed, a);
+        ed.scene().name = "Transfer";
+        ed.export_dir_ = a;
+        ed.export_opts_ = export_defaults((int)ExportFormat::OBJ);
+        ed.export_opts_.selection_only = false;
+        ed.export_opts_.materials = true;
+        ed.export_with_dialog();
+        CHECK(ed.dialog_ == Editor::Dialog::ConfirmExport && fs::normalize(ed.export_review_path_) == fs::normalize(model));
+        CHECK(click(ed, "Cancel"));
+        CHECK(fs::read_file(model, bytes) && bytes == "old model");
+        CHECK(fs::read_file(material, bytes) && bytes == "old material");
+        ed.export_with_dialog();
+        CHECK(click(ed, "Write Files"));
+        r34_steps(ed, 3);
+        CHECK(fs::read_file(model, exported) && exported != "old model");
+        CHECK(fs::read_file(material, bytes) && bytes != "old material");
+      }
+      Editor ed;
+      setup(ed, b);
+      const auto count = ed.scene().object_count();
+      const auto copy = fs::join(b, "Assets/Meshes/Transfer.obj");
+      CHECK(ed.begin_import_preview_for_test(model));
+      CHECK(click(ed, "ipv:Cancel"));
+      CHECK(!fs::exists(copy) && ed.scene().object_count() == count && !ed.scene_dirty_for_test());
+      CHECK(ed.begin_import_preview_for_test(model));
+      CHECK(click(ed, "ipv:Import"));
+      r34_steps(ed, 5);
+      CHECK(ed.scene().object_count() > count && fs::exists(copy));
+      CHECK(fs::read_file(model, bytes) && bytes == exported);
     });
   }
 };
@@ -19211,6 +19377,7 @@ struct RenderStatusTests {
 void run_editor_tests() {
   bl::NoticeTests::run();
   bl::RenderStatusTests::run();
+  bl::ProjectDestinationTests::run();
   tests_inspector_fields_0851();
   round15_tests();
   round28_tests();

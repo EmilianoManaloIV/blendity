@@ -842,6 +842,7 @@ std::string trim_overwrite_word(const std::string &s);
 class Editor {
   friend struct NoticeTests;
   friend struct RenderStatusTests;
+  friend struct ProjectDestinationTests;
   // ADR 0193. Only numeric references and fixed catalogue entries survive the originating frame.
   struct NoticeRef {
     uint64_t project = 0, scene = 0, target = 0, revision = 0, mesh = 0, version = 0, deform = 0;
@@ -4272,6 +4273,7 @@ class Editor {
   void restore_state(UndoState s, std::vector<UndoState> &into, const char *verb);  // (what undo and redo share)
   void new_scene();
   bool open_scene(const std::string &path);
+  void prepare_scene_save();
   void save_scene_cmd(bool save_as);
   void save_scene_to(const std::string &path);  // (round 367: the console's save / open / rotate / scale / help)
   void open_scene_cmd(const std::string &path);
@@ -4508,6 +4510,8 @@ class Editor {
   };
   std::vector<Deferred> deferred_;
   ExportOptions export_opts_;
+  std::string export_review_path_, save_replace_path_;
+  uint64_t file_choice_scene_ = 0;
   std::string export_dir_;  // the folder the last export went to
   std::string import_dir_;  // the folder the last import came from
   void draw_export_options();  // panels.cpp
@@ -5362,7 +5366,8 @@ class Editor {
   };
   std::vector<ProjectBookmark> bookmarks_;
   size_t bookmark_page_ = 0;
-  std::string hub_message_;
+  std::string hub_message_, unavailable_entry_, hub_save_hint_;
+  void open_startup_scene(std::string scene_arg);
   void remember_project(const std::string &root);
   void load_bookmarks();
   void draw_bookmarks();
@@ -7992,6 +7997,7 @@ class Editor {
    * draws every frame and a directory listing is a system call per folder. */
   std::unordered_map<std::string, std::vector<DirEntry>> project_dir_cache_;
   double project_listed_ = -100;
+  bool project_folder_missing_ = false;
   std::string project_selected_;
   MultiSelect<std::string> project_multi_;  // task 0053
   std::vector<std::string> project_delete_many_;
@@ -8111,7 +8117,7 @@ class Editor {
   int stress_kind_ = 0;
 
   /* ---- dialogs ---- */
-  enum class Dialog { None, SaveAs, OpenScene, ImportObj, About, Preferences, Export, FirstRunTier, Update, History, Libraries, MoonRay, Ai, ImportPreview, UnsavedChanges, Boolean, ExportTextures, Report, Bake, SaveSmat, HairRig, Unbake, SourceImport, Collaboration, ProjectHome } dialog_ = Dialog::None;
+  enum class Dialog { None, SaveAs, OpenScene, ImportObj, About, Preferences, Export, FirstRunTier, Update, History, Libraries, MoonRay, Ai, ImportPreview, UnsavedChanges, Boolean, ExportTextures, Report, Bake, SaveSmat, HairRig, Unbake, SourceImport, Collaboration, ProjectHome, ConfirmExport } dialog_ = Dialog::None;
   int dialog_shown_ = 0;  // which dialog has had its popup opened (task 0290: this editor's own - a file static carried one editor's open dialog into the next)
   /* Updates (task 0079, updater.cpp): the releases list asked for in the background, the build offered or picked,
    * and an installer being downloaded. */

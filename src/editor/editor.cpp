@@ -246,18 +246,7 @@ bool Editor::init(int argc, char **argv) {
   if (!dock_) dock_reset("Default");
   if (layout_arg.empty()) restore_windows(windows_pref_);  // (the windows of the last session, task 0187)
   scene_ = std::make_unique<Scene>();
-  std::string sample = fs::join(assets_dir_, "Scenes/SampleScene.scene");
-  if (scene_arg.empty()) scene_arg = project_files::entry(project_root_);
-  if (!scene_arg.empty()) open_scene(scene_arg);
-  else if (fs::exists(sample)) open_scene(sample);
-  else {
-    build_starter_scene(*scene_);
-    scene_->path = sample;
-    if (save_scene(*scene_, sample) && fs::exists(fs::join(project_root_, "Blendity.project"))) {
-      std::string error;
-      if (!project_files::remember(project_root_, sample, error)) Log::warn("%s", error.c_str());
-    }
-  }
+  open_startup_scene(scene_arg);
   stable_ = scene_->clone();
   Log::info("Welcome to Blendity %s - Blender's modeling core inside a Unity-style editor.", kVersion);
   livelink_autostart();  // (task 0274: the bridges connect by themselves)
@@ -268,6 +257,30 @@ bool Editor::init(int argc, char **argv) {
   Log::info("New here? Open the Learn tab (F1).");
   Log::info("UI font: %s | worker threads: %d", ui_.font.source().c_str(), JobSystem::global().thread_count());
   return true;
+}
+
+void Editor::open_startup_scene(std::string scene_arg) {
+  std::string sample = fs::join(assets_dir_, "Scenes/SampleScene.scene");
+  unavailable_entry_.clear();
+  if (scene_arg.empty()) scene_arg = project_files::entry(project_root_, &unavailable_entry_);
+  if (!unavailable_entry_.empty()) {
+    // Opening or saving SampleScene would make it the new entry, losing the path needed for recovery.
+    build_starter_scene(*scene_);
+    scene_->path.clear();
+    project_home_pending_ = true;
+    Log::warn("Project scene unavailable: %s. Restore it or open another scene. Started an unsaved scene.", unavailable_entry_.c_str());
+    return;
+  }
+  if (!scene_arg.empty()) open_scene(scene_arg);
+  else if (fs::exists(sample)) open_scene(sample);
+  else {
+    build_starter_scene(*scene_);
+    scene_->path = sample;
+    if (save_scene(*scene_, sample) && fs::exists(fs::join(project_root_, "Blendity.project"))) {
+      std::string error;
+      if (!project_files::remember(project_root_, sample, error)) Log::warn("%s", error.c_str());
+    }
+  }
 }
 
 void Editor::init_headless(int width, int height) {
@@ -2811,6 +2824,7 @@ bool Editor::open_scene_landed(const std::string &path, std::unique_ptr<Scene> s
     if (fs::exists(fs::join(project_root_, "Blendity.project")) && project_files::inside_assets(project_root_, path)) {
       std::string error;
       if (!project_files::remember(project_root_, path, error)) Log::warn("%s", error.c_str());
+      else unavailable_entry_.clear();
     }
   }
   if (recovered) Log::info("Recovered an unsaved copy. Use Save Project to keep it as a new scene.");
@@ -2824,13 +2838,7 @@ bool Editor::open_scene_landed(const std::string &path, std::unique_ptr<Scene> s
   return true;
 }
 
-void Editor::save_scene_cmd(bool save_as) {
-  if (version_control_save_blocked()) { after_save_ = nullptr; return; }
-  if (collaboration_view_only()) {
-    after_save_ = nullptr;
-    refuse("This shared scene has View access.", {}, {});
-    return;
-  }
+void Editor::prepare_scene_save() {
   fold_edit_shape();  // (round 406: a file holds the basis and the keys, never a shape half folded)
   blockout_jobs_wait();  // (round 477: a Blockout's file holds the mesh its pieces make now - also what a script changed since the last frame)
   sketch_xf_settle();  // (review 389: a save keeps a transform first, as Photoshop's)
@@ -2839,34 +2847,46 @@ void Editor::save_scene_cmd(bool save_as) {
   seq_set_preview(false);
   save_dirty_clip_assets();
   save_dirty_sequence_assets();
+  commit_undo();
+}
+
+void Editor::save_scene_cmd(bool save_as) {
+  if (version_control_save_blocked()) { after_save_ = nullptr; return; }
+  if (collaboration_view_only()) {
+    after_save_ = nullptr;
+    refuse("This shared scene has View access.", {}, {});
+    return;
+  }
   if (playing_) {
     after_save_ = nullptr;  // (task 0254: nothing waits on a save that did not happen)
     refuse("Cannot save while in Play mode (Unity has the same rule). Press Stop first.", "stop", "Stop Play");
     return;
   }
-  commit_undo();  // an edit this frame: its vertex groups mended before they are written
   const bool shared = collab_follow_ && collab_bound_scene_ == scene_.get();
   if (shared && !save_as && !after_save_) {
+    prepare_scene_save();
     collaboration_tick();
     return;
   }
   if (save_as || scene_->path.empty()) {
-    defer([this, shared] {
-      if (version_control_save_blocked()) { after_save_ = nullptr; return; }
+    defer([this, shared, ident = scene_ident_] {
+      if (ident != scene_ident_ || playing_ || version_control_save_blocked()) { after_save_ = nullptr; return; }
       const std::string dir = scene_->path.empty() ? fs::join(assets_dir_, "Scenes") : fs::parent(scene_->path);
-      fs::make_dirs(dir);
       std::string path;
       const std::string default_name = shared ? "Shared scene copy" : scene_->name;
       switch (pick_save_path("Save Scene As", fs::join(dir, default_name + ".scene"), {{"Blendity Scene", {".scene"}}}, path)) {
         case PathPick::Cancelled: after_save_ = nullptr; return;  // (task 0254: an action waiting on this save is dropped)
         case PathPick::Unavailable:
           after_save_ = nullptr;
+          save_replace_path_.clear();
+          file_choice_scene_ = scene_ident_;
           dialog_ = Dialog::SaveAs;  // our own name prompt, saving into Assets/Scenes
           dialog_text_ = default_name;
           return;
         case PathPick::Chosen: break;
       }
       if (shared) {
+        prepare_scene_save();
         const auto snapshot = scene_->clone();
         if (save_scene(*snapshot, path)) run_after_save();
         else {
@@ -2881,6 +2901,7 @@ void Editor::save_scene_cmd(bool save_as) {
     });
     return;
   }
+  prepare_scene_save();
   save_job_start();  // (round 413: a clone of the scene serialized and written on a worker; what follows a save runs when it lands)
 }
 
@@ -2940,6 +2961,7 @@ void Editor::save_landed(const std::string &path) {
   if (project_files::inside_assets(project_root_, path)) {
     std::string error;
     if (!project_files::remember(project_root_, path, error)) Log::warn("%s", error.c_str());
+    else unavailable_entry_.clear();
   }
   run_after_save();  // (task 0254: New or Open that waited for this save)
 }
@@ -3958,22 +3980,17 @@ static std::vector<platform::FileFilter> export_filters() {
 }
 
 void Editor::export_with_dialog() {
-  GameObject *a = active_object();
-  std::string base = export_opts_.selection_only && a ? a->name : scene_->name;
-  for (char &c : base)
-    if (c == '/' || c == '\\' || c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|') c = '_';
-  const std::string dir = export_dir_.empty() ? fs::join(assets_dir_, "Exports") : export_dir_;
-  fs::make_dirs(dir);
+  const std::string proposed = export_path_for(export_opts_, "");
   std::string path;
   int filter = export_opts_.format;
-  switch (pick_save_path("Export", fs::join(dir, base + export_format_extension(filter)), export_filters(), path, &filter)) {
-    case PathPick::Cancelled: return;
-    case PathPick::Unavailable: export_model(export_opts_); return;
-    case PathPick::Chosen: break;
-  }
+  const auto choice = pick_save_path("Export", proposed, export_filters(), path, &filter);
+  if (choice == PathPick::Cancelled) return;
+  if (choice == PathPick::Unavailable) path = proposed;
+  if (path.empty()) return;
+  if (fs::extension(path).empty()) path += export_format_extension(filter);
   /* The format follows the file name the user typed, else the filter they picked. */
   int f = export_format_from_extension(fs::extension(path));
-  if (f < 0) f = filter;
+  if (f < 0) return Log::warn("Export: choose a supported model file extension.");
   if (f != export_opts_.format) {
     ExportOptions o = export_defaults(f);
     o.selection_only = export_opts_.selection_only;
@@ -3981,6 +3998,15 @@ void Editor::export_with_dialog() {
     o.scale = export_opts_.scale;
     o.keep_transforms = export_opts_.keep_transforms;  // (review 375: GLB and glTF both keep it)
     export_opts_ = o;
+  }
+  // The native picker can ask about the model itself but not about its sidecar files.
+  if (choice == PathPick::Unavailable || fs::exists(path) || f == (int)ExportFormat::GLTF ||
+      f == (int)ExportFormat::FBX || (f == (int)ExportFormat::OBJ && export_opts_.materials)) {
+    export_review_path_ = path;
+    file_choice_scene_ = scene_ident_;
+    dialog_ = Dialog::ConfirmExport;
+    ui_.redraw = true;
+    return;
   }
   export_model(export_opts_, path);
 }
@@ -5383,28 +5409,50 @@ void Editor::draw_dialogs() {
         u.label({r.x + u.px(10), r.y, u.px(80), r.h}, "Name");
         bool done = false;
         ui::Id fid = u.id("saveas_name");
-        u.text_field(fid, {r.x + u.px(90), r.y + u.px(3), r.w - u.px(100), r.h - u.px(6)}, dialog_text_, &done);
-        Recti hint = u.popup_row();
-        u.label({hint.x + u.px(10), hint.y, hint.w - u.px(20), hint.h}, "Saved to Assets/Scenes/<name>.scene", u.theme.text_dim);
+        const bool enter = u.in.key_pressed[platform::KEY_ENTER];
+        if (u.text_field(fid, {r.x + u.px(90), r.y + u.px(3), r.w - u.px(100), r.h - u.px(6)}, dialog_text_, &done))
+          save_replace_path_.clear();
+        const bool valid = !dialog_text_.empty() && dialog_text_ != "." && dialog_text_ != ".." &&
+                           dialog_text_.find_first_of("/\\:*?\"<>|\r\n") == std::string::npos;
+        const std::string path = valid ? fs::join(assets_dir_, "Scenes/" + dialog_text_ + ".scene") : "";
+        const bool replace = valid && path == save_replace_path_;
+        const std::string consequence = !valid ? "Enter a scene name without path separators." :
+                                        replace ? "Replace the existing scene file?" : "Save in this project's Scenes folder";
+        u.label(u.popup_row(), consequence, replace ? u.theme.warning : u.theme.text_dim);
+        u.label(u.popup_row(), path, u.theme.text_dim);
+        if (valid) u.tooltip(path);
         Recti b = u.popup_row(u.row_h() + u.px(10));
-        bool ok = u.button({b.right() - u.px(180), b.y + u.px(4), u.px(80), b.h - u.px(8)}, "Save") || done;
-        if (u.button({b.right() - u.px(92), b.y + u.px(4), u.px(80), b.h - u.px(8)}, "Cancel")) close();
-        if (ok && !dialog_text_.empty()) {
-          if (version_control_save_blocked()) { after_save_ = nullptr; break; }
+        // A text field commits on blur (including a press on Cancel) and Tab. Neither submits this form.
+        const bool ok = u.button_enabled({b.right() - u.px(180), b.y + u.px(4), u.px(80), b.h - u.px(8)}, replace ? "Replace" : "Save",
+                                         valid, "Enter a scene name without path separators.") || (done && enter && !replace);
+        if (u.button({b.right() - u.px(92), b.y + u.px(4), u.px(80), b.h - u.px(8)}, "Cancel")) {
+          close();
+          break;
+        }
+        if (ok && valid) {
+          if (version_control_save_blocked() || playing_ || scene_ident_ != file_choice_scene_ || collaboration_view_only()) {
+            close();
+            Log::warn("Save As cancelled: check the active scene and write access.");
+            break;
+          }
+          if (fs::exists(path) && !replace) {
+            save_replace_path_ = path;
+            u.redraw = true;
+            break;
+          }
+          if (!fs::make_dirs(fs::parent(path))) {
+            Log::warn("Cannot create the Scenes folder.");
+            break;
+          }
           if (collab_follow_ && collab_bound_scene_ == scene_.get()) {
-            if (dialog_text_ == "." || dialog_text_ == ".." ||
-                dialog_text_.find_first_of("/\\:*?\"<>|") != std::string::npos) {
-              Log::warn("Enter a file name without path separators");
-              break;
-            }
-            const std::string path = fs::join(assets_dir_, "Scenes/" + dialog_text_ + ".scene");
+            prepare_scene_save();
             const auto snapshot = scene_->clone();
             if (save_scene(*snapshot, path)) close();
             else Log::error("Could not write %s", path.c_str());
             break;
           }
           scene_->name = dialog_text_;
-          scene_->path = fs::join(assets_dir_, "Scenes/" + dialog_text_ + ".scene");
+          scene_->path = path;
           close();
           save_scene_cmd(false);
         }
@@ -5439,11 +5487,35 @@ void Editor::draw_dialogs() {
         draw_import_preview_dialog(close);
         break;
       }
+      case Dialog::ConfirmExport: {
+        title("Review export destination");
+        auto line = [&](const std::string &text) {
+          u.label(u.popup_row(), text, u.theme.text);
+          u.tooltip(text);
+        };
+        line(export_review_path_);
+        const auto format = (ExportFormat)export_opts_.format;
+        if (format == ExportFormat::GLTF || (format == ExportFormat::OBJ && export_opts_.materials))
+          line("Also writes " + fs::stem(export_review_path_) + (format == ExportFormat::GLTF ? ".bin" : ".mtl"));
+        line("Matching files, including exported textures, can be replaced.");
+        Recti b = u.popup_row(u.row_h() + u.px(10));
+        if (u.button({b.right() - u.px(200), b.y + u.px(4), u.px(100), b.h - u.px(8)}, "Write Files")) {
+          close();
+          defer([this, path = export_review_path_, o = export_opts_, ident = file_choice_scene_] {
+            if (ident != scene_ident_) return Log::warn("Export cancelled because the scene changed.");
+            export_model(o, path);
+          });
+        }
+        else if (u.button({b.right() - u.px(92), b.y + u.px(4), u.px(80), b.h - u.px(8)}, "Cancel")) close();
+        break;
+      }
       case Dialog::Export: {
         title("Export");
         draw_export_options();
         Recti hint = u.popup_row();
-        u.label({hint.x + u.px(10), hint.y, hint.w - u.px(20), hint.h}, "Next, choose where to save it.", u.theme.text_dim);
+        const std::string suggested = "Suggested: " + export_path_for(export_opts_, "");
+        u.label({hint.x + u.px(10), hint.y, hint.w - u.px(20), hint.h}, suggested, u.theme.text_dim);
+        u.tooltip(suggested);
         Recti b = u.popup_row(u.row_h() + u.px(10));
         if (u.button({b.right() - u.px(200), b.y + u.px(4), u.px(100), b.h - u.px(8)}, "Export...")) {
           close();
@@ -5601,6 +5673,9 @@ void Editor::draw_dialogs() {
       case Dialog::UnsavedChanges: {  // (task 0254: Save / Don't Save / Cancel before the scene is replaced)
         const std::string t = "Save changes to " + scene_->name + "?";
         title(t.c_str());
+        const std::string destination = scene_->path.empty() ? "Save opens Save As. Cancel keeps this scene." : "Save replaces " + scene_->path;
+        u.label(u.popup_row(), destination, u.theme.text_dim);
+        u.tooltip(destination);
         Recti r = u.popup_row();
         u.label({r.x + u.px(12), r.y, r.w - u.px(20), r.h}, unsaved_what_ + " would lose the changes since the last save.", u.theme.text_dim);
         Recti b = u.popup_row(u.row_h() + u.px(10));

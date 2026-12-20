@@ -1078,6 +1078,7 @@ void Editor::draw_import_preview_dialog(const std::function<void()> &close) {
   {
     Recti r = u.popup_row(u.row_h() + u.px(6));
     u.label({r.x + u.px(10), r.y, r.w, r.h}, "Import " + fs::filename(pv.path), u.theme.text_bright);
+    u.tooltip(pv.path);
     u.canvas.hline(r.x, r.right(), r.bottom() - 1, u.theme.separator);
   }
   draw_ipv_picture();
@@ -1085,6 +1086,10 @@ void Editor::draw_import_preview_dialog(const std::function<void()> &close) {
     const Recti r = u.popup_row();
     u.label({r.x + u.px(10), r.y, r.w - u.px(20), r.h}, text, color);
   };
+  const std::string destination = "Add to " + scene_->name + "  /  " + assets_dir_;
+  line(destination, u.theme.text_dim);
+  u.tooltip(destination + "\nModel copies go in Meshes, maps in Textures, materials in Materials and clips in Animations."
+                          "\nReimport can update companion files. Cancel leaves the scene and files unchanged.");
   line(pv.result.summary, u.theme.text);
   for (size_t i = 0; i < pv.result.notes.size() && i < 5; i++) line(pv.result.notes[i], u.theme.text_dim);
   if (pv.result.notes.size() > 5) {  // (task 0271: all of them here, on request - not only in the Console after the import)
