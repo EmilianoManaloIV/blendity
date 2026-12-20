@@ -1,6 +1,6 @@
 # 0878: Audition a motion without touching the scene
 
-- **Status:** approved for dispatch
+- **Status:** in review
 - **Authorization:** owner-approved Studio pass assigned by Hub on b515c74b
 - **Requirements:** R-13
 - **Decisions:** ADR 0199, 0029, 0030, 0103

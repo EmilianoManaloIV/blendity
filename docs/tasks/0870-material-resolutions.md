@@ -1,6 +1,6 @@
 # 0870: Inspect native texture sizes before saving
 
-- **Status:** approved for dispatch
+- **Status:** in review
 - **Authorization:** owner-approved studio pass assigned by Hub on 0af31dcc
 - **Requirements:** R-04
 - **Decisions:** ADR 0189 and ADR 0195

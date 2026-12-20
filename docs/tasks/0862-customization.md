@@ -1,6 +1,6 @@
 # 0862: Customization and workspace continuity
 
-- **Status:** approved for implementation
+- **Status:** in review
 - **Authorization:** Hub assignment under the owner-approved Studio plan
 - **Requirements:** R-01, R-07, R-14, U-03, U-07
 - **Decisions:** ADR 0056, ADR 0069, ADR 0073, ADR 0191, ADR 0192

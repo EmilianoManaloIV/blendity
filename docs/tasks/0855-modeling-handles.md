@@ -1,6 +1,6 @@
 # 0855: Modeling guidance and Blockout dimensions
 
-- **Status:** approved for implementation
+- **Status:** in review
 - **Authorization:** Owner-approved Modeling, Tools, modifiers and Blockout plan via Hub
 - **Requirements:** R-02, R-03, R-08
 - **Decisions:** ADR 0191, ADR 0192. Reuse existing handle geometry and command owners.

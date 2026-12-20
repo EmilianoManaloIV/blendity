@@ -54,3 +54,9 @@ The broader Windows runs reported four failures each in 131,937 and 124,116 chec
 [Blender interchange](0867-model-interchange.md) and [bridge replay](0868-engine-compatibility.md) record independent receiver checks and their limits. The two Unity Editor versions lacked a usable headless license. No external live session is implied by replay.
 
 Both draft manuals compiled with twelve captured screenshots before the version fold. The architecture draft has 70 pages and the user guide has 81. The release requires a new render and package verification after the fold. The 23 Studio tool tests, 235-verb command inventory and 38-fragment dry run passed. The owner merges the reviewed work before release tagging.
+
+### Candidate retest
+
+The combined layout and Inspector fixes at 60c8cff6 passed 513 display checks, 631 focus and layout checks, 59 checks for 0851, 87 for 0854, 81 render-cache checks and 24 split-view checks on each of the three builds. The 0871 cases passed 97 checks on full Windows and 61 on each reduced build. The [sweep results](0863-studio-verification.md) include the Linux follow-up.
+
+The final widget and GPU test changes at 44891412 rebuilt the material provider and all three affected test sources. The assets and editor groups passed 9,692 checks on Windows with libraries, 9,623 on reduced Windows and 9,647 on Ubuntu. The separate 0860, 0869 and 0870 filters passed 60, 24 and 44 checks per build. The [hardware notes](0874-reflections.md) cover the card-specific fixture. The unchanged widget baseline audit passed with 400 required entries and no empty entries. Of 220 statically recognized controls, 169 remain without label-driven evidence.

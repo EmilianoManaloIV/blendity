@@ -1,6 +1,6 @@
 # 0871: Fit compound colliders to evaluated geometry
 
-- **Status:** approved for implementation
+- **Status:** in review
 - **Authorization:** Hub assignment under the owner-approved Studio plan
 - **Requirements:** R-01, R-02, R-03, R-08
 - **Decisions:** ADR 0196

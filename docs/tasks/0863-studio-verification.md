@@ -1,6 +1,6 @@
 # 0863: Repeat Studio usability and accessibility checks
 
-- **Status:** approved for dispatch
+- **Status:** in review
 - **Authorization:** owner-approved 1.2.1 plan, Hub assignment after 0846 through 0862
 - **Requirements:** R-01, R-07, R-08
 - **Decisions:** ADR 0145, 0191

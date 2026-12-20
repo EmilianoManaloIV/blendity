@@ -1,6 +1,6 @@
 # 0861: Sharing destinations and permissions
 
-- **Status:** approved for dispatch
+- **Status:** in review
 - **Authorization:** owner-approved usability pass, Hub assignment on bf1ec7ae
 - **Requirements:** R-01, R-07, Q-05, Q-06
 - **Decisions:** ADRs 0055, 0168, 0169, 0181 and 0191

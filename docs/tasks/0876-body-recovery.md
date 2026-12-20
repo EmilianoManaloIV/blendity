@@ -1,6 +1,6 @@
 # 0876: Body physics and recovery
 
-- **Status:** approved for implementation
+- **Status:** in review
 - **Authorization:** owner-approved Studio plan through the Hub
 - **Requirements:** R-13
 - **Decisions:** ADR 0198

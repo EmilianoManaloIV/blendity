@@ -1,6 +1,6 @@
 # 0867: Model interchange conventions and loss warnings
 
-- **Status:** approved for dispatch
+- **Status:** in review
 - **Authorization:** owner-approved studio plan via Hub, base 0af31dcc
 - **Requirements:** [R-06](../requirements.md)
 - **Decisions:** [ADR 0194](../decisions/0194-model-interchange.md), ADR 0123 and 0134

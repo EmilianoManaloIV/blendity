@@ -1,6 +1,6 @@
 # 0864: Paired Studio regression measurements
 
-- **Status:** approved for dispatch
+- **Status:** in review
 - **Authorization:** owner-approved Studio 1.2.1 plan, assigned by Hub
 - **Requirements:** Q-04, Q-06
 - **Decisions:** ADR 0056, 0105, 0123

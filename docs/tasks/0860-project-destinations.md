@@ -1,6 +1,6 @@
 # 0860: Project destinations, recovery and file exchange
 
-- **Status:** approved for dispatch
+- **Status:** in review
 - **Authorization:** Hub assignment for the approved studio pass, base bf1ec7ae
 - **Requirements:** [R-06](../requirements.md) and the [project workflow](../guides/projects.md)
 - **Decisions:** ADR 0123 and 0134. No format or persistence redesign.

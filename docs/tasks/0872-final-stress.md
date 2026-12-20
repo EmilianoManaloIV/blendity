@@ -1,6 +1,6 @@
 # 0872: Final registered stress coverage
 
-- **Status:** approved for dispatch
+- **Status:** in review
 - **Authorization:** owner-approved Studio 1.2.1 plan, assigned by Hub
 - **Requirements:** Q-01 through Q-07, B-06
 - **Decisions:** ADR 0056, 0105, 0123, 0134

@@ -1,6 +1,6 @@
 # 0873: Emission from a textured panel
 
-- **Status:** approved for dispatch
+- **Status:** in review
 - **Authorization:** owner-approved Studio matrix 42-46 via Hub, b515c74b
 - **Requirements:** R-05, R-10
 - **Decisions:** ADR 0121, ADR 0134

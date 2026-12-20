@@ -1,6 +1,6 @@
 # 0856: Material destinations and close-up Brick normals
 
-- **Status:** ready for joined verification
+- **Status:** in review
 - **Authorization:** Owner-approved Studio plan via Hub, R-04 UV Editor, Materials and Textures
 - **Requirements:** R-04
 - **Decisions:** ADR 0017, 0038, 0164, 0185, 0189

@@ -1,6 +1,6 @@
 # 0874: Probe controls and planar reflections
 
-- **Status:** approved for dispatch
+- **Status:** in review
 - **Authorization:** owner-approved Studio matrix 42-46 via Hub, b515c74b
 - **Requirements:** R-05, R-10
 - **Decisions:** ADR 0197 and ADR 0134

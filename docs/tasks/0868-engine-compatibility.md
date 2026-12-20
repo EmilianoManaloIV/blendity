@@ -1,6 +1,6 @@
 # 0868: Preserve compound collision across engine bridges
 
-- **Status:** approved for dispatch
+- **Status:** in review
 - **Authorization:** owner-approved 1.2.1 implementation matrix
 - **Requirements:** R-06, R-08
 - **Decisions:** ADR 0196 and existing Live Link protocol

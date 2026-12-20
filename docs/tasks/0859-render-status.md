@@ -1,6 +1,6 @@
 # 0859: Lighting and render result identity
 
-- **Status:** approved for dispatch
+- **Status:** in review
 - **Authorization:** owner-approved studio plan via Hub, Lighting, Render and Profiler
 - **Requirements:** [R-05 and R-10 through R-12](../requirements.md)
 - **Decisions:** [ADR 0106](../decisions/0106-renders-and-bakes-on-workers.md), ADR 0140, 0123 and 0134

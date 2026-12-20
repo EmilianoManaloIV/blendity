@@ -1,6 +1,6 @@
 # 0879: Mask and bake Sequencer motion
 
-- **Status:** approved for dispatch
+- **Status:** in review
 - **Authorization:** owner-approved Studio pass assigned by Hub on b515c74b
 - **Requirements:** R-13
 - **Decisions:** ADR 0200, 0029, 0030, 0103

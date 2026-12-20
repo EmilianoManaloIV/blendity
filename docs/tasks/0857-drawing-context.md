@@ -1,6 +1,6 @@
 # 0857: Drawing context and input boundaries
 
-- **Status:** approved for implementation
+- **Status:** in review
 - **Authorization:** Hub assignment under the owner-approved Studio plan
 - **Requirements:** R-14, R-15
 - **Decisions:** ADR 0187, ADR 0191, ADR 0192

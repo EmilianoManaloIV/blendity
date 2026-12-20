@@ -1,6 +1,6 @@
 # 0858: Visible rig, clip and playback targets
 
-- **Status:** approved for dispatch
+- **Status:** in review
 - **Authorization:** owner-approved usability pass, Hub assignment 0858 on d2931eb9
 - **Requirements:** R-07, R-08, R-13
 - **Decisions:** ADR 0191 and ADR 0045
