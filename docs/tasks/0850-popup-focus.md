@@ -37,6 +37,12 @@ Record behavior, test status and limits in the task and `changelog.d/0850-popup-
 ## Outcome
 The five `0850:` cases in `tests/test_hci.cpp` cover a differently named opener, a vanished opener, menu-to-dialog transfer, Tab in both directions, arrows, Enter, Space, Escape, pointer cancellation and disabled-state changes. The editor cases use `action:edit.palette` with `action:edit.duplicate` while typing and `action:edit.favorites` with `palette:uv unwrap`. `Context::begin_frame` clears a prior reason. `Context::button_enabled` already cancels an interrupted press under 0847. `Context::menu_item` accepts an explicit explanation, preserves a refused press through release and keeps ordinary disabled rows outside keyboard traversal. `Context::focus_enter_popup` and `restore_opener` retain the invoking stop for a keyboard-owned popup. The pointer relinquishes that return destination.
 
-Task 0849 supplies the brief-help check for multiline warnings in `tests/test_editor.cpp`. Its optional status hint is independent of popup reasons. This task does not change shortcut bindings or make the two-Escape sequence in the colour picker a one-key close. Touch here means a simulated toolkit tap or cancellation. Hardware, native runs, the combined preferences checks, stress, independent review and CI remain with the Hub.
+Task 0849 supplies the brief-help check for multiline warnings in `tests/test_editor.cpp`. Its optional status hint is independent of popup reasons. This task does not change shortcut bindings or make the two-Escape sequence in the colour picker a one-key close. Touch here means a simulated toolkit tap or cancellation.
 
 Static checks on 2026-12-20 found all ten changelog fragments applicable, zero label and consistency findings and the existing six Console references at baseline. The staged diff passed whitespace checks.
+
+### Joined verification
+
+Review found a press could survive an unavailable frame. The updated mouse and simulated touch cases in tests/test_hci.cpp cover refusal and the next successful click. Physical touch remains unverified.
+
+Independent source review approved the corrected changes. See [0849](0849-personal-guidance.md#joined-verification) for the platform totals, test order and stress results.
