@@ -1228,9 +1228,17 @@ void Editor::draw_menubar(const Recti &r) {
     u.menu_separator();
     if (u.menu_item("Exit", "Alt+F4")) request_close();
   });
-  u.popup(u.id("Edit"), u.px(270), [this, has_sel] {
+  // Menu labels also identify keyboard stops and Quick Favorites. Fit the font without renaming the rows.
+  auto menu_width = [&](const char *menu, int minimum, const char *label) {
+    if (!u.popup_open(u.id(menu))) return u.px(minimum);
+    // Allow for the check icon, text padding, a possible scrollbar and both one-pixel borders.
+    const int margin = std::max(u.px(40), u.font.line_height() + u.px(24)) + 2;
+    return std::min(u.canvas.width(), std::max(u.px(minimum), u.font.text_width(label) + margin));
+  };
+  static constexpr char transform_keys[] = "Blender Transform Keys (R rotate, S scale, T Scale tool)";
+  u.popup(u.id("Edit"), menu_width("Edit", 270, transform_keys), [this, has_sel] {
     auto &u = ui_;
-    if (u.menu_item("Blender Transform Keys (R rotate, S scale, T Scale tool)", nullptr, blender_keys_)) {
+    if (u.menu_item(transform_keys, nullptr, blender_keys_)) {
       blender_keys_ = !blender_keys_;
       rebuild_keymap();
       save_prefs();
@@ -1614,11 +1622,12 @@ void Editor::draw_menubar(const Recti &r) {
       }
     });
   });
-  u.popup(u.id("Help"), u.px(260), [this] {
+  static constexpr char welcome[] = "Welcome: Where Are You Coming From...";
+  u.popup(u.id("Help"), menu_width("Help", 260, welcome), [this] {
     auto &u = ui_;
     if (u.menu_item("Learn Blendity", key("window.learn").c_str(), false, true, Icon::Book)) open_hint_lesson();
     if (u.menu_item("Keyboard Shortcuts")) { dock_open(WindowKind::Learn); lesson_ = 2; }
-    if (u.menu_item("Welcome: Where Are You Coming From...")) dialog_ = Dialog::FirstRunTier, welcome_low_ = false;  // (task 0261)
+    if (u.menu_item(welcome)) dialog_ = Dialog::FirstRunTier, welcome_low_ = false;  // (task 0261)
     u.tooltip("The first-run question again: Unity, Unreal, Blender or Photoshop & Substance keys, in one go.");
     if (u.menu_item("Open Manual")) open_manual();
     if (u.menu_item("Reset Guides", nullptr, false, !guides_seen_.empty() || !guide_uses_.empty())) {

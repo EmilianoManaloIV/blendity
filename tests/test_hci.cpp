@@ -4764,6 +4764,36 @@ void run_hci_tests() {
     ed.set_package_job_for_test(nullptr);
   });
 
+  test("0863: Edit and Help keep complete transform and welcome labels on all sweep displays", [] {
+    for (const auto &c : sweep_displays(true)) {
+      Editor ed;
+      setup_editor(ed, c.w, c.h, c.theme, c.scale);
+      ed.command("layout Default");
+      ed.command("select Cube");
+      ed.step_frame_headless();
+      auto check_row = [&](const std::string &label, size_t menus) {
+        r34_steps(ed, 2);
+        const auto &u = ed.ui_for_test();
+        const auto &popups = u.popup_rects();
+        CHECK(popups.size() == menus);
+        for (const auto &p : popups) CHECK(inside(p, {0, 0, c.w, c.h}));
+        Recti r;
+        const bool found = ed.button_rect_for_test("menu:" + label, r);
+        CHECK(found && !popups.empty() && inside(r, popups.front()));
+        if (found) CHECK(ed.text_width_for_test(label) <= r.w - u.px(30));
+      };
+      const std::string transform = "Blender Transform Keys (R rotate, S scale, T Scale tool)";
+      click_key(ed, "menubar:Edit", false);
+      check_row(transform, 1);
+      click_key(ed, "submenu:Editor Feel", true);
+      check_row(transform, 2);
+      close_all(ed);
+      close_all(ed);
+      click_key(ed, "menubar:Help", false);
+      check_row("Welcome: Where Are You Coming From...", 1);
+    }
+  });
+
   test("0863: keyboard focus, disabled action, pointer recovery and panel contrast on all sweep displays", [] {
     using namespace platform;
     const std::string why = "No mesh selected. Select a mesh in the Hierarchy.";

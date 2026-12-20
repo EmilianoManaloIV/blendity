@@ -12,16 +12,18 @@ Check that users can find a prerequisite, recover from a missing selection and c
 
 ## Scope
 - In scope are the 0846 sweep settings, keyboard focus, pointer activation, contrast, cancellation, recovery and destination disclosure evidence.
-- Outside scope are changes to product behavior, live publishing and native builds by this worker.
+- The Hub also assigned a focused correction for clipped Edit and Help menu rows in the Linux sweep. Keep the original labels, tooltips and keyboard actions. Size the two menus from the active font.
+- Outside scope are command behavior changes, live publishing and native builds by this worker.
 
 ## Likely files
-- tests/test_hci.cpp and changelog.d/0863-studio-verification.md
+- src/editor/editor.cpp, tests/test_hci.cpp and changelog.d/0863-studio-verification.md
 
 ## Acceptance criteria
 1. Use the same three window sizes, two scales and two themes as the full sweep. Record each combination exercised.
 2. Verify that keyboard focus stays in view, an unavailable action explains how to recover, both inputs respect the disabled state, and Escape leaves history unchanged.
 3. Correct the selection and dispatch exactly once by pointer. Check visible target bounds and theme text contrast.
 4. Compare the joined sweep to the frozen baseline. Track recovery and sharing disclosure checks separately from matrix coverage.
+5. Open Edit, its Editor Feel submenu and Help on all twelve displays. Both Blender Transform Keys and Welcome must fit inside their menu rows with the usual icon and text margins. Keep the complete captions and the submenu visible.
 
 ## Tests and checks to run
 - Hub runs the 0863 filter and full HCI sweep on Windows and Linux plus 0860 through 0862 fixtures and editor stress.
@@ -48,3 +50,7 @@ The source diff passed whitespace validation. Repository changelog validation at
 The joined static inventory contains 530 IDs. Comparing by ID preserved the 528 baseline entries and added dialog:ConfirmExport and picker:motion_browser/open_path/Review_Local_Pack. All four tools/test_studio_inventory.py tests passed. Keep the historical TSV unchanged.
 
 The first Windows sweep on 85ab9adf reached 2,212 screens in twelve configurations versus 2,188 at baseline. No narrow-handle observations remained. The only two findings concerned missing help for Remove Compound in the 1920 by 1080 Light and Dark views. Added help on removal, confirmation, cancellation and preview actions. Recheck the same settings after integration.
+
+### Linux menu follow-up
+
+The Ubuntu receipt `~/joinb3343341/sweep-a3ec.json` recorded 36 clipped rows. The Blender Transform Keys label exceeded 238 pixels at scale 1 and 358 at 1.5, both in Edit and with Editor Feel open. Welcome exceeded 228 and 343 pixels respectively. Repeat the 0863 filter and full sweep on both systems. Require zero clipped observations for these three screens. Joined rerun pending.
