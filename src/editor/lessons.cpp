@@ -36,6 +36,9 @@ The same ground in one document, by stage of the work - getting around, referenc
 # Installing and sharing
 Blendity comes as an installer for each system, from the Releases page on GitHub: a setup program for Windows that installs for you alone (no administrator needed) and opens .scene files with a double-click, an AppImage for Linux (one file: make it executable and run it) and a disk image for macOS. Your work is kept apart from the program, in a project folder - BlendityProject in your home folder unless you open another - so updating or removing Blendity never touches it. A project is just a folder with Assets inside, like Unity's: copy it to another machine and open a scene in it.
 ? Why is the project kept outside the program's folder? | The program's folder belongs to the installer: an update replaces it and an uninstall removes it. Your scenes, materials and renders must survive both.
+# Project folders and recovery
+File > New Project starts in an empty folder. File > Save Project saves the active scene and its edited assets. Keep Blendity.project and Assets together. File > Open Project reopens the last saved scene. File > Projects and Recovery lists ten-minute recovery copies. Open one, check it, then Save Project to keep it separately.
+File > Set Up GitHub opens repository setup. Preview the ignore rules and the remote before confirming. In Version Control, open History and select a commit to inspect its parents and branches.
 # Coordinate work on a shared project
 Open File > Collaboration in a shared project, then open Scrum Board. Create a card for a scene that needs lighting, enter the lighting artist's name as its assignee and link the shared scene. The artist can filter by their name, open the scene from the card and move the card to Done when the lighting is finished.
 ! cmd:collaboration panel | Open Collaboration
@@ -628,11 +631,13 @@ Blendity sits between the programs: bring an engine's or a DCC's work in, refine
 ? You moved a chair in a .blend you brought in and exported glTF without Keep Transforms. What does Blender see? | The chair where you put it, but its vertices carry the move and its origin sits at the world's centre; Keep Transforms puts the move on the object and keeps its pivot.
 ? What does a Unity package carry back that an FBX export wouldn't? | The same GUIDs and prefabs with only your edits - scripts, Udon and VRChat's components as they were - so the project updates in place.
 # Shared projects: join a host on your network
+Open Window > Network. Use Host on LAN on one computer. On another, choose Refresh Nearby Sessions, select the host and Connect. Use Disconnect to leave.
 Open File > Collaboration and create a shared project from a simple scene. Choose Host Session, set the seat limit, and copy a private join link. On the other computer, paste the link into Join Session. The invitation is valid for one guest.
 > docs/guides/collaboration.md
 ! cmd:collaboration panel | Open File > Collaboration
 ? What happens if you lower the limit below the current number of participants? | Connected guests keep their seats. New joins wait until a seat opens.
 # Live Link: the world and the look
+Bake the lighting in Blendity with Unity Live Link connected. Check the receiving renderer's lightmap assignment and save the Unity scene to retain it. Keep Unity's own bake output separate.
 With a bridge connected, the look follows you as you light. The world - Gradient colours, Sky, HDRI, a plain colour, its strength - and the distance fog, the render's exposure and view transform, and the render camera's Bloom, Vignette and Color Grading are all sent as you change them. Blender builds them as its world and compositor, Unity as its RenderSettings (and a URP Volume when the project uses URP), Godot as a WorldEnvironment, Unreal as a SkyLight, an Exponential Height Fog and a Post Process Volume. A camera's other filters travel as data the engines keep. Each engine's own lighting is kept: Blender's comes back when the link stops, Unity's with Blendity Look's Restore Scene Lighting. Nothing needs re-sending: change the fog in Window > Lighting and the engine's fog moves with it.
 > docs/LIVELINK.md: world, render, filters; Unity Manual: Volumes (URP); Godot Docs: Environment and post-processing; Unreal: Post Process Volume
 ! cmd:window Lighting | Window > Lighting: the world and fog Live Link sends as you change them
@@ -2324,6 +2329,7 @@ A room is a Blockout piece whose shape is its air - what you walk in - and which
 ! cmd:blockout add box intersect 3 10 10 | An Intersect piece keeps only what is inside it: the whole building is cut to this box
 ! cmd:blockout set walls keep | The selected room keeps all its walls even inside another room (Walls: Keep walls)
 # Rooms
+For a turning staircase, choose L stairs. Drag the run, width and landing handles, then change the turn direction in the Inspector. Use a Portico for rows of posts with a roof or a Pergola for spaced rafters.
 - Merge with neighbours (the default): every room's air clears the walls of the rooms it overlaps. Keep walls: only the room's own air clears its walls, so it stands as a closed box inside a bigger room.
 - Add pieces stay solid inside a room - a column from floor to ceiling is one piece with both. A room cannot be carved out of a solid Add block; a Subtract piece does that.
 - A room's Operation is ignored (greyed in the Inspector, its help says why). A room with no thickness at all only clears the rooms it overlaps, and the status line says so.

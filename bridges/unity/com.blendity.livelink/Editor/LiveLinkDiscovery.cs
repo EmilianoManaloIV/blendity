@@ -18,7 +18,7 @@ namespace Blendity.LiveLink
     public static class LiveLinkDiscovery
     {
         public const string Protocol = "blendity-livelink/1";
-        public const string BridgeVersion = "1.1";
+        public const string BridgeVersion = "1.2.0";
 
         public static string FilePath()
         {
@@ -53,7 +53,7 @@ namespace Blendity.LiveLink
         public static byte[] Hello(string app)
         {
             string esc = app.Replace("\\", "\\\\").Replace("\"", "\\\"");
-            return Encoding.UTF8.GetBytes("{\"t\":\"client\",\"app\":\"" + esc + "\",\"bridge\":\"" + BridgeVersion + "\",\"caps\":[\"skins\"]}\n");  // (round 378: it skins)
+            return Encoding.UTF8.GetBytes("{\"t\":\"client\",\"app\":\"" + esc + "\",\"bridge\":\"" + BridgeVersion + "\",\"caps\":[\"skins\",\"lightmaps\"]}\n");  // (round 378: it skins)
         }
     }
 }

@@ -35,7 +35,16 @@ namespace Blendity.LiveLink
             var go = GameObject.Find(RootName) ?? new GameObject(RootName);
             root = go.transform;
             foreach (var link in go.GetComponentsInChildren<BlendityLink>(true))
+            {
                 Objects[link.Id] = link.gameObject;  // (from an earlier session: the next sync updates them)
+                if (!link.BakedPage || link.BakedDirectLights == null) continue;
+                foreach (var lamp in link.BakedDirectLights)
+                {
+                    if (!lamp) continue;
+                    lightUsers.TryGetValue(lamp, out int count);
+                    lightUsers[lamp] = count + 1;
+                }
+            }
         }
 
         public void Apply(LiveLinkMessage m)
@@ -47,13 +56,16 @@ namespace Blendity.LiveLink
             var j = m.Json;
             switch (t)
             {
-                case "sync": seen = new HashSet<long>(); Playing = j.GetBool("playing"); EnsureSceneDescriptor(); break;
+                case "sync": ResetLightmaps(); seen = new HashSet<long>(); Playing = j.GetBool("playing"); EnsureSceneDescriptor(); break;
                 case "sync_end": EndSync(); break;
                 case "play": Playing = j.GetBool("playing"); break;
                 case "object": OnObject(j); break;
                 case "transform": OnTransform(j); break;
                 case "pose": OnPose(j); break;
                 case "delete": Remove(j.GetId("id")); break;
+                case "lightmap": ReadPage(j, m.Bin); break;
+                case "lightmapdrop": DropPage(j.GetString("page")); break;
+                case "lightmapbind": BindPage(j); break;
                 case "mesh": OnMesh(j, m.Bin); break;
                 case "deform": OnDeform(j, m.Bin); break;
                 case "material": OnMaterial(j); break;
@@ -218,9 +230,11 @@ namespace Blendity.LiveLink
             GameObject go;
             if (Objects.TryGetValue(id, out go) && go != null)
             {
+                ClearPage(go);
                 Destroy(go);
                 MeshSceneChanged(root.gameObject);
             }
+            bindings.Remove(id);
             Objects.Remove(id);
             SetParentId(id, 0);
             children[0].Remove(id);
@@ -269,7 +283,20 @@ namespace Blendity.LiveLink
             GameObject go;
             if (!Objects.TryGetValue(id, out go) || go == null || (go.GetComponent<MeshFilter>() == null && go.GetComponent<SkinnedMeshRenderer>() == null))
                 return;  // (a mesh for an object already gone)
+            string page = j.GetString("lightmap");
+            bool baked = page.Length != 0;
+            if (baked)
+            {
+                if (!ExpectsPage(id, page, j.GetString("binding"))) return;
+                bindings.Remove(id);
+                // Supplemental GLBs rewrite the persistent mesh. Reject a foreign slot before
+                // decoding or writing anything, even if the renderer changed since the bind.
+                if (!SupportsDirect(page) || !CanInstall(go, pages[page], false)) return;
+            }
             var gm = GlbReader.ReadMesh(bin);
+            if (baked && !ValidChart(gm)) return;
+            ClearPage(go);
+
             var mesh = BuildMesh(gm, go.name);
             bool skinned = Skin(go, j, gm, mesh);
             if (!skinned)
@@ -281,6 +308,7 @@ namespace Blendity.LiveLink
             }
             meshes[id] = gm;
             appliedMeshes[id] = OwnMesh(go);
+            if (baked && !skinned) ApplyPage(go, appliedMeshes[id], page);
             topology[id] = j.GetNumber("topology").ToString("R") + "/" + j.GetNumber("verts");
             AssignMaterials(id);
             ColliderAgain(id);
@@ -303,6 +331,13 @@ namespace Blendity.LiveLink
             for (int i = 0; i < uv.Length; i++)
                 uv[i] = new Vector2(gm.Uvs[i * 2], gm.Uvs[i * 2 + 1]);
             mesh.uv = uv;
+            if (gm.LightmapUvs.Count == uv.Length * 2)
+            {
+                var chart = new Vector2[uv.Length];
+                for (int i = 0; i < uv.Length; i++)
+                    chart[i] = new Vector2(gm.LightmapUvs[2 * i], gm.LightmapUvs[2 * i + 1]);
+                mesh.uv2 = chart;
+            }
             mesh.subMeshCount = gm.Submeshes.Count;
             for (int i = 0; i < gm.Submeshes.Count; i++)
                 mesh.SetTriangles(gm.Submeshes[i], i);
@@ -442,6 +477,8 @@ namespace Blendity.LiveLink
             var into = new float[gm.Positions.Length];
             if (!GlbReader.Deform(gm, bin, into))
                 return;
+            bindings.Remove(id);
+            ClearPage(go);
             mesh.vertices = ToVectors(into);
             mesh.normals = ToVectors(GlbReader.SmoothNormals(gm, into));  // (not RecalculateNormals: UV seams stay smooth)
             mesh.RecalculateBounds();

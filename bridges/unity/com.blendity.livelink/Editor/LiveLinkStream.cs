@@ -58,7 +58,10 @@ namespace Blendity.LiveLink
             var json = MiniJson.Parse(Encoding.UTF8.GetString(buf, start, nl - start)) as Dictionary<string, object>;
             if (json == null)
                 throw new FormatException("a Live Link line that isn't a JSON object");
-            int need = (int)json.GetNumber("bin", 0);
+            double length = json.GetNumber("bin", 0);
+            if (json.GetString("t") == "lightmap" && !(length > 0 && length <= 2048 * 2048 * 12 && length == (int)length))
+                throw new FormatException("Invalid Live Link lightmap size");
+            int need = (int)length;
             if (end - (nl + 1) < need)
                 return null;
             var bin = new byte[need];

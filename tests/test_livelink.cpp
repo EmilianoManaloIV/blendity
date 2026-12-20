@@ -614,6 +614,119 @@ static void livelink_tests() {
 }
 
 static void livelink_fixture_tests() {
+  test("livelink: completed HDR bakes reach capable peers and invalidate on movement or clear (0836)", [] {
+    Editor ed;
+    r35_open(ed);
+    auto *box = r35_add(ed, "Cube", "BakeTarget", {}, Vec3(1), Vec3(0.8f));
+    auto *sun = ed.scene().find_by_name("Directional Light")->get<Light>();
+    sun->intensity = 16;
+    r35_sun_mode(ed, 2);
+    CHECK(ed.livelink_start(0));
+    if (!ed.livelink_for_test()) return;
+    ed.livelink_for_test()->set_interval_for_test(0);
+    net::LineClient legacy, unity;
+    CHECK(legacy.connect(ed.livelink_for_test()->port()) && unity.connect(ed.livelink_for_test()->port()));
+    CHECK(unity.send(R"({"t":"client","app":"Unity","caps":["lightmaps"]})"));
+    auto sync = until(ed, unity, "sync_end");
+    auto pending = drain(ed, unity);
+    sync.insert(sync.end(), pending.begin(), pending.end());
+    CHECK(count_of(sync, "sync_end") == 1);
+    const char *dir = std::getenv("BLENDITY_BAKE_REPLAY_DIR");
+    auto save = [&](const std::string &name, const std::string &bytes) {
+      if (dir && *dir) CHECK(fs::write_file(fs::join(dir, name), bytes));
+    };
+    auto record = [&](const std::string &name, const std::vector<Message> &messages) {
+      std::string bytes;
+      for (const auto &m : messages) bytes += m.line + "\n" + m.bin;
+      save(name + ".bin", bytes);
+    };
+    record("sync", sync);
+    auto baked = [&](const std::string &name) {
+      r35_bake(ed);
+      auto messages = drain(ed, unity);
+      record(name, messages);
+      const auto &ld = ed.lighting_data_for_test();
+      CHECK(ld.entries.count(box->id) == 1);
+      if (!ld.entries.count(box->id)) return;
+      const auto &entry = ld.entries.at(box->id);
+      const auto &page = ld.pages.at(entry.page);
+      std::string pixels(reinterpret_cast<const char *>(page.texels.data()), page.texels.size() * sizeof(Vec3));
+      CHECK(std::any_of(page.texels.begin(), page.texels.end(), [](Vec3 c) { return c.x > 1; }));
+      save(name + ".rgb", pixels);
+      const auto &rm = box->evaluated_mesh(0)->render_mesh();
+      CHECK(entry.tri_uv.size() == rm.indices.size());
+      if (entry.tri_uv.size() != rm.indices.size()) return;
+      std::string corners;
+      for (size_t i = 0; i < rm.indices.size(); ++i) {
+        auto p = rm.positions[rm.indices[i]];
+        auto uv = entry.tri_uv[i];
+        float row[] = {p.x, p.y, p.z, uv.x, uv.y};
+        corners.append(reinterpret_cast<const char *>(row), sizeof(row));
+      }
+      save(name + ".corners", corners);
+      std::string key, token, mesh_key, mesh_token;
+      for (const auto &m : messages) {
+        if (m.type() == "lightmap" && m.bin == pixels && m.j["width"].number() == page.width &&
+            m.j["height"].number() == page.height) key = m.j["page"].str;
+        if (m.j["id"].number() != double(box->id)) continue;
+        if (m.type() == "lightmapbind" && m.j["page"].str == key) token = m.j["binding"].str;
+        if (m.type() == "mesh" && !m.j["lightmap"].str.empty()) {
+          mesh_key = m.j["lightmap"].str;
+          mesh_token = m.j["binding"].str;
+          CHECK(glb_json(m.bin)["meshes"][0]["primitives"][0]["attributes"]["TEXCOORD_1"].type == Json::Num);
+        }
+      }
+      CHECK(!key.empty() && key == mesh_key && !token.empty() && token == mesh_token);
+      auto old = drain(ed, legacy);
+      CHECK(!count_of(old, "lightmap") && !count_of(old, "lightmapbind"));
+      for (const auto &m : old) CHECK(m.j["lightmap"].str.empty());
+    };
+    baked("first");
+    sun->intensity = 32;
+    ed.commit_change("brighter sun");
+    baked("rebake");
+    unity.close();
+    CHECK(unity.connect(ed.livelink_for_test()->port()));
+    // Deliberately delay the capability hello until the base scene has arrived.
+    auto reconnect = until(ed, unity, "sync_end");
+    CHECK(count_of(reconnect, "sync_end") == 1);
+    CHECK(unity.send(R"({"t":"client","app":"Unity","caps":["lightmaps"]})"));
+    const auto &lighting = ed.lighting_data_for_test();
+    if (!lighting.entries.count(box->id)) return;  // checked by baked("rebake")
+    const auto &page = lighting.pages.at(lighting.entries.at(box->id).page);
+    const std::string expected(reinterpret_cast<const char *>(page.texels.data()), page.texels.size() * sizeof(Vec3));
+    auto has_chart = [&] {
+      std::string key, token;
+      for (const Message &m : reconnect) {
+        if (m.type() == "lightmap" && m.bin == expected) key = m.j["page"].str;
+        if (key.empty() || m.j["id"].number() != double(box->id)) continue;
+        if (m.type() == "lightmapbind") token = m.j["page"].str == key ? m.j["binding"].str : "";
+        if (m.type() == "mesh" && !token.empty() && m.j["binding"].str == token && m.j["lightmap"].str == key)
+          return glb_json(m.bin)["meshes"][0]["primitives"][0]["attributes"]["TEXCOORD_1"].type == Json::Num;
+      }
+      return false;
+    };
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (std::chrono::steady_clock::now() < deadline && !(count_of(reconnect, "sync_end") && has_chart())) {
+      pending = drain(ed, unity, 1, 20);
+      reconnect.insert(reconnect.end(), pending.begin(), pending.end());
+    }
+    CHECK(has_chart());
+    record("reconnect", reconnect);
+    auto cleared = [&](const char *name) {
+      auto messages = drain(ed, unity);
+      record(name, messages);
+      CHECK(std::any_of(messages.begin(), messages.end(), [&](const Message &m) {
+        return m.type() == "lightmapbind" && m.j["id"].number() == double(box->id) && m.j["page"].str.empty();
+      }));
+    };
+    box->set_local_position({2, 0, 0});
+    ed.commit_change("move baked renderer");
+    cleared("stale");
+    baked("moved");
+    ed.command("bake clear");
+    cleared("clear");
+  });
   test("livelink: the recorded session (tests/fixtures/livelink_stream.bin, the bridges' smoke tests replay it) is what the link sends now", [] {
     const Session s = record_session();
     const std::vector<std::string> now = outline(s.ms);
