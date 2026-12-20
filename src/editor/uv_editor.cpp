@@ -254,6 +254,14 @@ void Editor::draw_uv_editor(const Recti &r) {
   std::vector<const B *> more;  // (task 0255: a narrow window folds the rest into a menu instead of dropping them)
   /* Task 0293: narrower than the bar's two halves, the right-hand half (Parts, materials, background, Stretch) gets a row
    * of its own below, and the tools fold into More only for More's own room. */
+  // Resolve against the current target both in the bar and when More draws later.
+  auto availability = [this](std::string_view op) -> ActionAvailability {
+    auto state = unwrap_availability();
+    if (!state.enabled()) return state;
+    if (!edit_mode_ && (op == "mark_seam" || op == "clear_seam" || op == "mark_sharp_seam" || op == "clear_sharp_seam"))
+      return {"Seams need Edit Mode.", "Enter Edit Mode and select edges or faces.", "uv"};
+    return state;
+  };
   const bool narrow = r.w < u.px(780);
   const int fold = narrow ? bar.right() - u.font.text_width("More") - u.px(20) : bar.right() - u.px(470) - u.px(48);
   for (const B &b : buttons) {
@@ -262,7 +270,7 @@ void Editor::draw_uv_editor(const Recti &r) {
       more.push_back(&b);
       continue;
     }
-    const auto state = std::string_view(b.op) == "unwrap" ? unwrap_availability() : ActionAvailability{};
+    const auto state = availability(b.op);
     if (u.button_enabled({x, y, w, h}, b.label, state.enabled(), state.explanation().c_str())) uv_op(b.op);
     u.note_lesson(state.lesson);
     u.tooltip(b.tip);
@@ -273,9 +281,9 @@ void Editor::draw_uv_editor(const Recti &r) {
     const ui::Id more_id = u.id("uv_more");
     if (u.button({x, y, mw, h}, "More")) u.open_popup(more_id, {x, y, mw, h});
     u.tooltip(strprintf("%zu more tool%s the bar has no room for.", more.size(), more.size() == 1 ? "" : "s"));
-    u.popup(more_id, u.px(220), [this, more] {
+    u.popup(more_id, u.px(220), [this, more, availability] {
       for (const B *b : more) {
-        const auto state = std::string_view(b->op) == "unwrap" ? unwrap_availability() : ActionAvailability{};
+        const auto state = availability(b->op);
         if (ui_.menu_item(b->label, nullptr, false, state.enabled(), ui::Icon::None, state.explanation().c_str()))
           uv_op(b->op);
         ui_.note_lesson(state.lesson);

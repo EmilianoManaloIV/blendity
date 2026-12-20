@@ -802,6 +802,110 @@ static std::vector<float> r53_row(const MaterialPtr &mat, float dist, int size =
 }
 
 static void round53_tests() {
+  test("0856: Brick normals agree across a tile boundary with or without a unit mask", [] {
+    ProceduralTexture t;
+    apply_texture_preset(t, "Bricks");
+    t.width = 128;
+    t.height = 64;
+    const auto fast = r53_eval(t);
+    // The first layer sees a mask of one. Its presence must not change a neighboring height.
+    t.layers.front()->use_mask = true;
+    const auto full = r53_eval(t);
+    size_t mismatches = 0, slopes = 0;
+    for (int y = -4; y < 69; ++y)
+      for (int x = -8; x < 137; ++x) {
+        const float u = (x + 0.25f) / 128, v = (y + 0.75f) / 64;
+        const auto h = full.live->at(u, v).height;
+        const auto central = full.live->normal(u, v);
+        slopes += central.z < 0.99f;
+        mismatches += !(central == fast.live->normal(u, v));
+        mismatches += !(full.live->normal(u, v, &h) == fast.live->normal(u, v, &h));
+      }
+    CHECK(slopes > 0 && mismatches == 0);
+  });
+
+  test("0856: Textures assigns Slot 0 without replacing later slots or editing their shared material", [] {
+    Editor ed;
+    ed.init_headless(1250, 820);
+    ed.command("layout L(14:0)");
+    ed.command("select Cube");
+    auto *cube = ed.selected_object();
+    CHECK(cube && cube->mesh_renderer());
+    if (!cube || !cube->mesh_renderer()) return;
+    const auto id = cube->id;
+    auto *other = ed.scene().create("Trim 856");
+    auto trim = make_material("Trim", Vec3(0.3f));
+    other->add<MeshRenderer>()->materials = {trim};
+    cube->mesh_renderer()->materials = {trim, trim};
+    const auto other_id = other->id;
+    ed.select_for_test(other_id, true);
+    auto t = ed.new_texture_asset_for_test("Bricks");
+    CHECK(t);
+    if (!t) return;
+    t->width = t->height = 64;
+    t->touch();
+    other->mesh_renderer()->materials = {nullptr, trim};
+    ed.mark_changed_for_test("Set up slots");
+    r34_steps(ed, 3);
+    const auto before = ed.undo_depth_for_test();
+    const auto r = ed.texture_ui_rect_for_test("assign");
+    CHECK(!r.empty());
+    if (r.empty()) return;
+    r34_click(ed, r.x + r.w / 2, r.y + r.h / 2);
+    r34_steps(ed, 2);
+    for (auto *g : {cube, other}) {
+      const auto &slots = g->mesh_renderer()->materials;
+      CHECK(slots.size() == 2 && slots[1] == trim && trim->base_map.empty());
+      CHECK(!slots.empty() && slots[0] && slots[0]->base_map.path == t->asset_path + "#albedo");
+    }
+    CHECK(ed.undo_depth_for_test() == before + 1);
+    ed.command("undo");
+    const auto &a = ed.scene().find(id)->mesh_renderer()->materials;
+    const auto &b = ed.scene().find(other_id)->mesh_renderer()->materials;
+    CHECK(a.size() == 2 && a[0] && a[0]->base_map.empty() && a[1] && a[1]->name == "Trim");
+    CHECK(b.size() == 2 && !b[0] && b[1] && b[1]->name == "Trim");
+  });
+
+  test("0856: assigning an emissive surface updates only the chosen slot with the same base texture", [] {
+    Editor ed;
+    ed.init_headless(960, 640);
+    ed.command("select Cube");
+    auto *cube = ed.selected_object();
+    CHECK(cube && cube->mesh_renderer());
+    if (!cube || !cube->mesh_renderer()) return;
+    auto t = ed.new_texture_asset_for_test("");
+    CHECK(t);
+    if (!t) return;
+    t->surface = true;
+    t->live_shading = false;
+    t->width = t->height = 64;
+    auto *fill = t->add("Fill");
+    CHECK(fill);
+    if (!fill) return;
+    fill->targets |= TargetEmission;
+    t->touch();
+    // Start from a settled surface. No separate layer edit should trigger a global update.
+    TexPlanes planes;
+    t->evaluate(planes);
+    procedural_texture_cache_store(t->asset_path, procedural_texture_cache_build(*t, procedural_texture_cache_hash(*t), planes, {}));
+    auto custom = make_material("Custom", Vec3(0.5f));
+    custom->base_map.path = t->asset_path + "#albedo";
+    custom->emission_map.path = "Assets/Custom856.png";
+    custom->emission_strength = 0.25f;
+    auto dark = make_material("Dark", Vec3(0.5f));
+    dark->base_map.path = custom->base_map.path;
+    ed.scene().create("Other 856")->add<MeshRenderer>()->materials = {dark};
+    auto &slots = cube->mesh_renderer()->materials;
+    slots = {nullptr, custom};
+    ed.mark_changed_for_test("Set up emission");
+    r34_steps(ed, 2);
+    ed.assign_texture_asset_for_test(t->asset_path);
+    r34_steps(ed, 2);
+    CHECK(slots.size() == 2 && slots[0] && slots[0]->emission_map.path == t->asset_path + "#emission" && slots[1] == custom);
+    CHECK(custom->emission_map.path == "Assets/Custom856.png" && custom->emission_strength == 0.25f);
+    CHECK(dark->emission_map.empty());
+  });
+
   test("live textures: a point evaluation equals the planes at every texel centre, for every layer type", [] {
     int bad_types = 0;
     for (const TextureLayerInfo &info : texture_layer_infos()) {

@@ -3510,18 +3510,25 @@ void Editor::assign_texture_asset_to_selection(const std::string &asset_path) {
   else Log::warn("Select objects with a MeshRenderer first");
 }
 
+bool surface_stack_writes_emission(const ProceduralTexture &pt);  // (surface_ui.cpp, also used by paint.cpp)
+
 void Editor::assign_texture_asset(GameObject *g, const std::string &asset_path) {
   ProceduralTexturePtr pt = texture_asset(asset_path);
   if (!pt || !g) return;
   {
     auto *mr = g->get<MeshRenderer>();
     if (!mr) return;
-    if (mr->materials.empty() || !mr->materials[0]) mr->materials = {make_material(pt->name, Vec3(1.0f))};
-    else if (!mr->materials[0]->asset_path.empty()) {  // a .mat asset is shared: this object gets its own copy
-      auto copy = std::make_shared<Material>(*mr->materials[0]);
-      copy->asset_path.clear();
-      copy->name = pt->name;
-      mr->materials[0] = copy;
+    // Slot zero may be empty, or share its inline material with another slot or object.
+    if (mr->materials.empty()) mr->materials.resize(1);
+    auto &first = mr->materials.front();
+    if (!first) first = make_material(pt->name, Vec3(1.0f));
+    else if (!first->asset_path.empty() || first.use_count() > 1) {
+      auto copy = std::make_shared<Material>(*first);
+      if (!copy->asset_path.empty()) {
+        copy->asset_path.clear();
+        copy->name = pt->name;
+      }
+      first = std::move(copy);
     }
     Material &m = *mr->materials[0];
     m.base_map = TextureRef{asset_path + "#albedo", false};
@@ -3532,8 +3539,14 @@ void Editor::assign_texture_asset(GameObject *g, const std::string &asset_path) 
       m.metallic_map = TextureRef{asset_path + "#metallic", true};
       m.metallic = 1.0f;  // (the map multiplies the value: at 0 it would do nothing)
       m.wrap = (int)TexWrap::Extend;  // (charts near the atlas edge don't pick up the opposite side, as the baked material)
+      // An assignment is local. Only surface layer changes propagate to every linked material.
+      const bool writes = surface_stack_writes_emission(*pt);
+      const bool linked = m.emission_map.path.rfind(asset_path + "#", 0) == 0;
+      if (writes != linked) {
+        m.emission_map = writes ? TextureRef{asset_path + "#emission", false} : TextureRef{};
+        if (writes) m.emission_strength = std::max(m.emission_strength, 1.0f);
+      }
     }
-    if (pt->surface) surface_sync_emission(*pt);  // (the emission map only when a layer writes emission: an emission map makes the object a light)
     m.base_color = Vec3(1.0f);
     m.procedural = 0;
     const float tile = 1.0f / std::max(0.01f, pt->physical_size);

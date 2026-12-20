@@ -676,10 +676,10 @@ void Editor::draw_project(const Recti &r) {
     const bool in_assets = path_inside(sel, assets_dir_) && sel != assets_dir_;
     if (ext == ".scene" && u.menu_item("Open Scene")) open_scene(sel);
     if (model_extension_supported(ext) && u.menu_item("Import into Scene")) import_obj_file(sel);
-    if (ext == ".mat" && u.menu_item("Assign to Selection", nullptr, false, !selection_.empty()))
+    if (ext == ".mat" && u.menu_item("Assign to Slot 0", nullptr, false, !selection_.empty()))
       if (MaterialPtr m = material_asset(make_asset_relative(sel)))
         for (GameObject *g : selected_objects(false)) assign_material(g, 0, m);
-    if (ext == ".ptex" && u.menu_item("Assign to Selection", nullptr, false, !selection_.empty())) assign_texture_asset_to_selection(make_asset_relative(sel));
+    if (ext == ".ptex" && u.menu_item("Assign to Slot 0", nullptr, false, !selection_.empty())) assign_texture_asset_to_selection(make_asset_relative(sel));
     if (ext == ".mat" && u.menu_item("Edit in Materials Window")) edit_material_asset(sel);
     u.menu_separator();
     if (u.menu_item("Create Folder", nullptr, false, true, Icon::Folder)) {

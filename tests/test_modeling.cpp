@@ -917,6 +917,41 @@ static void edge_tool_tests() {
     ed.command("uv mark_seam");
     CHECK(ed.scene().find(cube->id)->get<MeshFilter>()->mesh->seams.size() == 2);
   });
+  test("0856: UV toolbar explains Edit Mode, marks and clears a seam and keeps it through packing", [] {
+    Editor ed;
+    ed.init_headless(2600, 640);
+    ed.record_buttons_for_test(true);
+    ed.command("layout L(10:0)");
+    ed.command("create Cube");
+    r34_steps(ed, 2);
+    CHECK(ed.button_disabled_why_for_test("Mark Seam").find("Edit Mode") != std::string::npos);
+    auto *g = ed.selected_object();
+    CHECK(g && g->mesh_filter() && g->mesh_filter()->mesh);
+    if (!g || !g->mesh_filter() || !g->mesh_filter()->mesh) return;
+    const auto *v = g->mesh_filter()->mesh->face_verts(0);
+    const uint32_t a = v[0], b = v[1];
+    ed.command(strprintf("esel %u %u", a, b));
+    r34_steps(ed, 2);
+    auto click = [&](const char *label) {
+      Recti r;
+      if (!ed.button_rect_for_test(label, r) || r.empty()) return false;
+      r34_click(ed, r.x + r.w / 2, r.y + r.h / 2);
+      r34_steps(ed, 2);
+      return true;
+    };
+    CHECK(click("Mark Seam") && g->mesh_filter()->mesh->is_seam(a, b));
+    CHECK(click("Clear Seam") && !g->mesh_filter()->mesh->is_seam(a, b));
+    CHECK(click("Mark Seam"));
+    CHECK(click("Unwrap"));
+    for (const char *label : {"Pack", "Quick Pack", "Compact Pack"}) {
+      CHECK(click(label));
+      const auto &m = *g->mesh_filter()->mesh;
+      CHECK(m.is_seam(a, b) && m.uvs.size() == m.corner_count());
+      bool inside = !m.uvs.empty();
+      for (auto uv : m.uvs) inside &= uv.x >= -1e-4f && uv.x <= 1.0001f && uv.y >= -1e-4f && uv.y <= 1.0001f;
+      CHECK(inside);
+    }
+  });
   test("shading: smooth per face, hard at flat faces, sharp edges and (optionally) seams", [&] {
     auto normals_at = [](const Mesh &m, uint32_t v) {
       /* The distinct render normals of vertex v. */

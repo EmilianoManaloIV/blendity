@@ -415,10 +415,17 @@ void Editor::draw_textures_window(const Recti &r) {
     }
     u.tooltip("The images' size in texels.");
     x = sr.right() + u.px(6);
+    const int slot_width = u.font.text_width("Slot 0") + u.px(12);
+    // Keep Edit, Delete and the search reachable when the row is tight.
+    const bool compact_assign = x + slot_width + u.px(150 + 60 + 80 + 60 + 36) > bar.right();
+    if (!compact_assign) {
+      u.label({x, bar.y, slot_width, bh}, "Slot 0", u.theme.text_dim);
+      x += slot_width;
+    }
     const Recti ab{x, bar.y + u.px(3), u.px(150), bh - u.px(6)};
     texture_ui_rects_["assign"] = ab;
-    if (u.button(ab, "Assign to Selection", false)) assign_texture_asset_to_selection(texture_selected_->asset_path);
-    u.tooltip("The selected objects' first material gets this texture's albedo, normal and roughness, tiled by its physical size.");
+    if (u.button(ab, compact_assign ? "Assign to Slot 0" : "Assign to Selection", false)) assign_texture_asset_to_selection(texture_selected_->asset_path);
+    u.tooltip("Apply this texture to Slot 0 (Element 0) on selected renderers. Other slots stay unchanged.");
     x = ab.right() + u.px(6);
     const Recti eb{x, bar.y + u.px(3), u.px(60), bh - u.px(6)};
     texture_ui_rects_["edit"] = eb;
@@ -508,9 +515,9 @@ void Editor::draw_textures_window(const Recti &r) {
       u.open_popup(u.id("tex_ctx"), {in.mx, in.my, 0, 0});
     }
   }
-  u.popup(u.id("tex_ctx"), u.px(200), [this] {
+  u.popup(u.id("tex_ctx"), u.px(240), [this] {
     if (!texture_selected_) return;
-    if (ui_.menu_item("Assign to Selection")) assign_texture_asset_to_selection(texture_selected_->asset_path);
+    if (ui_.menu_item("Assign to Slot 0")) assign_texture_asset_to_selection(texture_selected_->asset_path);
     ui_.menu_separator();
     if (delete_menu_item(texture_multi_.items.size(), "Delete Texture...", "Textures")) request_texture_delete();
   });

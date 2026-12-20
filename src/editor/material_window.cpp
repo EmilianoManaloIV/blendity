@@ -229,17 +229,19 @@ void Editor::draw_materials_window(const Recti &r) {
   const bool of_type_fits = bar.w >= u.px(330);
   const Recti tb{bar.x + u.px(162), bar.y + u.px(3), of_type_fits ? u.px(90) : 0, bh - u.px(6)};
   if (of_type_fits) draw_material_of_type(tb);
-  const int right_buttons = bar.w > u.px(640) ? u.px(258) : (material_selected_ && bar.w > u.px(480)) ? u.px(102) : 0;
+  const int slot_width = u.font.text_width("Slot 0") + u.px(12);
+  const int right_buttons = bar.w > u.px(640) ? u.px(258) + slot_width : (material_selected_ && bar.w > u.px(480)) ? u.px(102) : 0;
   if (material_selected_ && bar.w > u.px(480)) {  // (task 0186: the UV Editor on this material's faces)
     if (u.button({bar.right() - u.px(96), bar.y + u.px(3), u.px(90), bh - u.px(6)}, "Edit UVs")) uv_edit_material(material_selected_);
     u.tooltip("The UV Editor on the selected object's faces of this material (the others dimmed).");
   }
   if (bar.w > u.px(640)) {  // (task 0257: Assign to Selection as a button, not only the right-click item)
+    u.label({bar.right() - u.px(252) - slot_width, bar.y, slot_width, bh}, "Slot 0", u.theme.text_dim);
     const bool can = material_selected_ && !selection_.empty();
     if (u.button_enabled({bar.right() - u.px(96) - u.px(156), bar.y + u.px(3), u.px(150), bh - u.px(6)}, "Assign to Selection", can,
                          material_selected_ ? "Select an object to assign it to." : "Select a material first."))
       for (GameObject *g : selected_objects(false)) assign_material(g, 0, material_selected_);
-    u.tooltip("Put the selected material on the selected objects' first slot (also: right-click the tile).");
+    u.tooltip("Replace Slot 0 (Element 0) on selected meshes. Other slots stay unchanged.");
   }
   int search_x = (of_type_fits ? tb.right() : bar.x + u.px(156)) + u.px(6);
   // Do not make an existing filter impossible to clear when the inspector opens.
@@ -325,7 +327,7 @@ void Editor::draw_materials_window(const Recti &r) {
   u.popup(u.id("mat_ctx"), u.px(230), [this, selm] {
     auto &u = ui_;
     if (!selm) return;
-    if (u.menu_item("Assign to Selection", nullptr, false, !selection_.empty()))
+    if (u.menu_item("Assign to Slot 0", nullptr, false, !selection_.empty()))
       for (GameObject *g : selected_objects(false)) assign_material(g, 0, selm);
     if (selm->asset_path.empty() && u.menu_item("Save as Material Asset")) material_selected_ = new_material_asset(selm, true);
     if (u.menu_item("Duplicate as Asset")) {

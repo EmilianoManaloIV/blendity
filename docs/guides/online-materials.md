@@ -3,7 +3,7 @@
 1. Open **Window > Materials > Online**. On narrow panes the search and Online controls move to a second row. Widen the pane if that row cannot fit.
 2. Enter a keyword such as **wood** or **paving stones** and click **Search**. Leave it empty for popular materials. **Previous** and **Next** browse six results at a time.
 3. Check the preview and package size, then click **Download**. When the import finishes, Materials selects the local asset. Downloads never change your scene automatically.
-4. Select a mesh with UVs and choose **Assign to Selection** in Materials, or right-click the material tile to assign it. Drag the tile onto a face in Edit Mode for a smaller change. Undo reverses assignment. The downloaded files stay in your project.
+4. Select a mesh with UVs and choose **Assign to Selection** beside **Slot 0** in Materials. You can also right-click the tile and choose **Assign to Slot 0**. This changes the first slot on each selected mesh. To change another slot, drag the tile to that element in the Inspector. Drag the tile onto a face in Edit Mode for a smaller change. Undo reverses assignment. The downloaded files stay in your project.
 
 Each download gets a new folder under `Assets/ambientCG_<id>`. Keep the folder together when sharing a project. It holds the ordinary `.mat`, PNG maps and `Source.txt` with the asset page, license, package link and archive SHA-256. Repeating a download uses a numbered folder. Existing imports work offline.
 

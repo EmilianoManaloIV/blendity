@@ -340,6 +340,7 @@ void Editor::draw_online_materials(const Recti &r) {
     y += h+pad;
   }
   u.label({x,y,w,h}, s.message);
+  u.tooltip(s.message);  // Keep a clipped failure readable in a narrow dock.
   y += h+pad;
   if (y >= r.bottom() || w < u.px(140)) return;
   const int cols = std::max(1, (w-u.px(14))/u.px(160));
@@ -366,7 +367,7 @@ void Editor::draw_online_materials(const Recti &r) {
     if (u.button_enabled({left,pic.bottom()+h+pad,cell-pad,h}, label, t.bytes && !s.task.valid(),
                          t.bytes ? "Wait for the current request." : "Requires a public 1K PNG file up to 40 MiB."))
       start(0, t.id);
-    u.tooltip("Save maps, material and credit to Assets. Assign to Selection separately.");
+    u.tooltip("Save maps, material and credit to Assets. Assign to Slot 0 separately.");
     u.pop_id();
   }
   u.end_scroll();

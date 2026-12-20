@@ -34,6 +34,57 @@ const std::string archive0843 = "https://acg-download.struffelproductions.com/fi
 }  // namespace
 
 void tests_online_materials() {
+  test("0856: offline errors leave local Slot 0 assignment usable and a downloaded material waits for assignment", [] {
+    Editor ed;
+    ed.init_headless(1280, 800);
+    ed.record_buttons_for_test(true);
+    ed.command("layout L(11:0)");
+    ed.command("select Cube");
+    auto *cube = ed.selected_object();
+    CHECK(cube && cube->mesh_renderer());
+    if (!cube || !cube->mesh_renderer()) return;
+    const auto id = cube->id;
+    auto trim = make_material("Trim", Vec3(0.5f));
+    cube->mesh_renderer()->materials = {nullptr, trim};
+    ed.mark_changed_for_test("Set up material slots");
+    r34_steps(ed, 2);
+    const auto project = fs::parent(ed.assets_dir_for_test());
+    auto offline = [](const std::string &, size_t) { return online::Reply{}; };
+    const auto search = online::search("stone", 0, offline);
+    const auto failed = online::download("Wood099", project, offline);
+    CHECK(search.tiles.empty() && search.message.find("internet") != std::string::npos);
+    CHECK(failed.material.empty() && failed.message.find("internet") != std::string::npos);
+    auto click = [&](const char *key) {
+      Recti r;
+      if (!ed.button_rect_for_test(key, r) || r.empty()) return false;
+      r34_click(ed, r.x + r.w / 2, r.y + r.h / 2);
+      r34_steps(ed, 2);
+      return true;
+    };
+    CHECK(click("New Material Asset"));
+    const auto local = ed.material_selected_for_test();
+    auto &slots = cube->mesh_renderer()->materials;
+    CHECK(local && !slots.front());
+    bool shows_slot = false;
+    for (const auto &tip : ed.ui_for_test().tooltip_texts) shows_slot |= tip.second.find("Slot 0") != std::string::npos;
+    CHECK(shows_slot && click("Assign to Selection"));
+    CHECK(slots.size() == 2 && slots[0] == local && slots[1] == trim);
+    const auto zip = package0843({{"Wood099_1K-PNG_Color.png", solid(1024)}});
+    const auto saved = online::download("Wood099", project, [&](const std::string &url, size_t) -> online::Reply {
+      if (url == archive0843) return {200, zip};
+      return {302, {}, archive0843};
+    });
+    CHECK(!saved.material.empty() && slots.front() == local);
+    if (saved.material.empty() || !local) return;
+    ed.command("assignmat " + saved.material);
+    ed.step_frame_headless();
+    CHECK(slots.size() == 2 && slots.front() && slots.front()->asset_path == saved.material && slots.back() == trim);
+    ed.command("undo");
+    const auto &back = ed.scene().find(id)->mesh_renderer()->materials;
+    CHECK(back.size() == 2 && back.front() && back.front()->asset_path == local->asset_path && back.back() && back.back()->name == "Trim");
+    CHECK(fs::exists(fs::join(project, saved.material)));
+  });
+
   test("Online materials (0843): opening and leaving the catalog works offline", [] {
     Editor ed;
     ed.init_headless(1600, 1200);
