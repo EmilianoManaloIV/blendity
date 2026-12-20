@@ -381,6 +381,8 @@ Layout > UV Unwrapping puts the **UV Editor** (Ctrl+9) beside the Scene view.
 
 ## 6. Materials and textures
 
+**Find a material.** Choose **Window > Materials > Online**, select a provider and search. Use **Inspect Files** where available to check native sizes and credit. Download saves a local copy. Select a mesh with UVs and choose **Assign to Selection** to change its first slot. Openverse downloads are individual images. See [providers, privacy and memory limits](guides/online-materials.md).
+
 **GameObject > New Surface** gives the selected object a surface. A layer's menu (its button at the right of the
 layer's row) applies a **Mask Preset**, clears the mask, groups the layer with the one below, and saves a Group as
 a **smart material** (the shelf lists it). **Bake Mesh Maps...** and **Bake Textures...** open a dialog with the
@@ -585,6 +587,8 @@ textures for stylized games.
 
 ## 7. Lighting and rendering
 
+**Update one room.** With Baked GI enabled and a contributing mesh, select a probe outside Play and choose **Refresh This Probe**. Save the scene after the capture finishes. For a mirror that follows the camera, see the [lighting guide](guides/lighting.md). Planar previews use the CPU and do not change the final render.
+
 **Lights:** Directional, Point, Spot and Area, with an optional colour temperature in kelvin. **Aim at Point** turns a
 light to shine at the surface you click.
 
@@ -730,6 +734,8 @@ turbulence, gusts) blows every chain by its own Wind. Bake writes the swing into
 
 ## 9. Animation
 
+**Try a walk and a wave.** Choose **Motion Library** in Animation. Preview Walking Loop and Friendly Wave on the same character and save separate clips. Put each clip on its own Sequencer track with the same **Object**. Select the wave and choose **Motion Layer > Upper Body** to keep the walk underneath. See [motion preview, masks and baking](guides/motion-library.md).
+
 **Puppet Posing.** Turn on AutoPosing (the Animation window) and the selected character's hands, feet, head and hips
 get controls in the Scene view - rings round the wrists, boxes under the feet, a ring above the head and one round the
 hips (left blue, right red, the middle yellow; the Armature's Puppet Control Size sizes them), shown with just the mesh
@@ -810,6 +816,8 @@ clip, blend seconds) jump to a clip in Play, blending from the pose of the momen
 ---
 
 ## 10. Files: import and export
+
+**Keep a doorway open.** In the Inspector, use **Auto Colliders** and **Preview Colliders** on a static mesh. Check that the amber outlines leave room to pass. Adjust individual parts before applying the compound. Enable **Apply Modifiers** when exporting a fit made on modified geometry. Older Live Link receivers may show no collision. Test passage in the destination engine before shipping.
 
 **Live Link** sends the scene to Blender, Unity, Godot or Unreal as you work. It starts with Blendity (Preferences >
 Live Link) and writes where it listens, so a bridge connects by itself - and again after you restart Blendity. To put a

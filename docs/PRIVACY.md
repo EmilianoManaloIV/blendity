@@ -9,7 +9,9 @@ The project's hidden `.blendity-recovery` directory can contain up to 24 recent 
 
 ## Online materials
 
-In Window > Materials > Online, Search and page changes send your search terms and page request to ambientCG. Preview images and selected downloads come from its image and download hosts. Leave private names out of searches. These requests disclose your network address. Scene contents and local project paths stay on your device. Download saves maps, a material and a source record to the project. Local imports remain usable offline. See the [online materials guide](guides/online-materials.md).
+In **Window > Materials > Online**, opening the panel makes no request. Search sends your terms and page to ambientCG or Openverse when you choose one of those providers. Poly Haven supplies a catalog that Blendity filters locally. Previews, file inspection and downloads can contact the selected provider, its media hosts and Wikimedia Commons. These services can see your network address and requested files. Search terms can appear in the local curl command line. Leave private information out of searches. The editor keeps scene contents and project paths local. Downloads save maps or images and a source record in the project. See the [online materials guide](guides/online-materials.md).
+
+The [Motion Library](guides/motion-library.md) previews built-in motions and local packs offline. **Open Mixamo** opens an external website in your browser. Review its terms and privacy notice before signing in or downloading a motion.
 
 ## Updates and downloads
 The Hub's **Check for Updates** asks GitHub for release information. **Changelog** may request release notes if they are not loaded yet.

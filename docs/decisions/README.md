@@ -198,6 +198,10 @@ Open each record for its status, amendments and superseding decisions. The numbe
 | [0194](0194-model-interchange.md) | Model interchange |
 | [0195](0195-material-providers.md) | Material providers |
 | [0196](0196-compound-colliders.md) | Compound colliders |
+| [0197](0197-reflections.md) | Planar reflections and baked room probes |
+| [0198](0198-motion-validation.md) | Body contacts, flight and recovery |
+| [0199](0199-motion-library.md) | Local motion library and isolated auditions |
+| [0200](0200-motion-layers.md) | Masked sequence tracks |
 
 
 ## Template
