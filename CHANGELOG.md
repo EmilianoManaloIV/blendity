@@ -1,5 +1,160 @@
 # Changelog
 
+## Blendity 1.2.0
+
+- Pin projects, check for updates and read release notes in the Hub. Save a project and recover recent scene edits from ten-minute checkpoints. See [projects and recovery](docs/guides/projects.md).
+- Preview ignored files during GitHub setup and follow the branch graph in Version Control. Open Window > Network to find nearby collaborators.
+- Adjust both L-stair flights, place porticos and pergolas, and work on flat regions in N-gon Mode. [Architectural presets](docs/guides/blockout-architecture.md) include placement examples.
+- Choose Quick Pack or Compact Pack and mark sharp edges and UV seams together. See [UV packing](docs/guides/uv-packing.md).
+- Reinstall the [Unity Live Link bridge](bridges/unity/README.md#bring-in-baked-lighting) to keep linked meshes and compatible baked lighting in the Unity project.
+
+## 2026-12-19 (round 839): N-gon selection and hard edges
+
+**Asked:** Hide triangulation during selection, handle a flat selection as a face and simplify hard edges for UV work.
+
+**Changed (task 0839, ADR 0186)**
+- The Edit cage hides flat internal edges even when selected. Click a face or box its dot to select the entire same-material region. Inset, Extrude and Push/Pull start in region mode with separate Individual switches.
+- Under Mesh > UV, Mark Sharp + Seam and Clear Sharp + Seam change both flags in one step. Separate Sharp and Seam actions remain available. Turn N-gon mode off to edit internal diagonals.
+
+**Checked:** See task 0839 for verification status.
+
+## 2026-12-19 (round 838): Quick and Compact UV packing
+
+**Asked:** Improve UV performance and offer more efficient packing choices.
+
+**Changed (task 0838, ADR 0185)**
+- Quick Pack leaves islands upright. Compact Pack compares nine row widths to use more of the tile.
+  Change Method in Adjust Last to compare them from the same UVs.
+- Pack reuses convex hull storage across islands and avoids two extra passes over tall islands.
+
+**Checked:** 98 focused Windows checks and a CPU benchmark of fragmented and curved islands. See task 0838.
+
+## 2026-12-19 (round 837): Blendity Hub
+
+**Asked:** Organize project folders and see updates and release notes together.
+
+**Added:** Blendity Hub lists pinned and recent project paths at startup and in Projects and Recovery. Open a project separately, forget its bookmark, check for updates or read the changelog.
+
+**Checked:** Task 0837 records the bookmark and release dialog fixtures and verification status.
+
+## 2026-12-19 (round 836): Unity Live Link applies completed lightmaps
+
+**Asked:** Send Blendity bakes to Unity automatically and keep the lightmaps in a dedicated folder.
+
+**Changed (task 0836, ADR 0183)**
+- Unity Live Link 1.2.0 stores HDR colour pages in `Assets/Blendity Live Link/Lightmaps/` and
+  applies them to matching linked meshes using the baked UV2 charts.
+- Rebakes reuse identical files. Clearing the bake clears the linked assignments and keeps the files.
+
+**Checked:** See task 0836 for the bake and Unity replay checks.
+
+## 2026-12-19 (round 835): Project folders and recovery
+
+**Asked:** Save and reopen whole projects and recover edits after a crash.
+
+**Changed (task 0835, ADR 0182)**
+- File offers project creation, opening, saving and GitHub setup. Blendity.project keeps the entry scene relative to the folder.
+- Projects and Recovery opens unsaved copies from up to 24 rotating ten-minute scene checkpoints.
+
+**Checked:** See task 0835 for the project and recovery checks.
+
+## 2026-12-19 (round 834): A Network window for nearby collaborators
+
+**Asked:** Give people on the same network a directly accessible collaboration window.
+
+**Changed (task 0834, ADR 0181)**
+- Window > Network opens a dockable panel for hosting, finding sessions, connecting and seeing connected peers. Closing its tab keeps the current session active.
+- Trusted backup links preserve the turn of pending replication messages when status updates arrive faster than the link drains. Acknowledgments go out as soon as the worker consumes a frame (task 0738).
+
+**Checked:** See tasks 0738 and 0834 for focused verification and limitations.
+
+## 2026-12-19 (round 833): Project repository setup and branch graph
+
+**Asked:** Make GitHub project setup easier to find and show how the project's recent commits connect.
+
+**Changed (task 0833, ADR 0180)**
+- Repository setup previews a local initialization, optional GitHub origin and suggested project `.gitignore` before confirmation. Existing ignore files are preserved.
+- History shows local and fetched branch tips, parent edges and selectable commit details in the Version Control dock.
+
+**Checked:** See task 0833 for focused verification and limitations.
+
+## 2026-12-19 (round 832): Fit L stairs and add canopies
+
+**Asked:** Give Blockout pieces more architectural dimensions and Scene handles.
+
+**Changed (task 0832, ADR 0179)**
+- Drag the runs, width, total height and landing of an L stair. Choose its turn direction. Older stairs keep their linked runs until separated.
+- Add a Portico with two rows of posts or a Pergola with adjustable rafters. Both are individual pieces with Inspector, Adjust Last Operation and console controls.
+
+**Checked:** See task 0832 for verification status.
+
+## 2026-12-19 (round 831): Unity Live Link saves mesh files
+
+**Asked:** Make received meshes available in the Unity project's Assets folder.
+
+**Changed (task 0831, ADR 0178)**
+- Unity bridge 1.1.1 stores a native mesh asset per object and LOD in `Assets/Blendity Live Link/Meshes/`.
+  Reconnecting to a saved scene reuses the assets. Removing an object keeps its files.
+
+**Checked:** See task 0831 for the Unity bridge checks and limitations.
+
+## 2026-12-18 (round 830): Bend Blockout pieces along a Curve
+
+**Asked:** Let Blockout objects follow curves as a modifier.
+
+**Changed (task 0830, ADR 0177)**
+- Choose Curve under Deform on a piece and pick a Curve object. The modifier bends existing vertices in stack order. For solids, Array with Fit Curve above it can place a row along the same path.
+- The worker samples a detached path in piece space. An unusable reference reports a failure and keeps the last valid mesh.
+- Mesh pieces retain vertex group weights when the stack runs. On doors and windows, Curve bends the cutter about the opening origin before repeats. The separate frame and leaf keep their own transforms.
+
+**Checked:** Six groups passed on Windows with and without libraries and on Linux. Quick stress built 160 piece cases and 30 opening cases with zero problems. Piece overlaps held at two without libraries and four with libraries. Opening overlaps stayed at zero. The modifiers_ngon sweep reported zero problems in 7,902 operations.
+
+## 2026-12-15 (round 829): Explain privacy and AI assistance
+
+**Asked:** Update disclosures and rebuild the existing stable downloads with the Blockout changes.
+
+**Changed:** Document local inference, update requests, peer disclosure and Git history in Learn and the manuals. Add an explicit artifact build for the current stable version.
+
+**Checked:** See task 0829 and PR 541 for the build and verification record.
+
+## 2026-12-15 (round 820): Keep authored box surfaces in native Blockouts
+
+**Asked:** Preserve UVs and corner colour during Field assembly while respecting seams and material classes.
+
+**Fixed (task 0820, ADR 0176):** An isolated referenced rectangular mesh with a proven affine chart on a side carries that side's UVs and render corner paint to the finished mesh. A triangle seam inside a merged side leaves that channel on its default. Adjacent sides can have distinct charts.
+
+**Checked:** See task 0820 for the assembled Field fixture and fallback controls.
+
+## 2026-12-15 (round 817): Verify Blockout references and field assembly
+
+**Asked:** Trace referenced modifier inputs and authored surface attributes through native Blockout assembly.
+
+**Checked (task 0817):** The Windows dependency-free reciprocal Fit Curve fixture passed 19 checks, including retention after losing the target Curve. A separate Field reproduction assigned both owner materials correctly and lost authored UVs and corner paint. Its two failing checks are recorded in the task receipt. Production geometry is unchanged.
+
+## 2026-12-15 (round 774): Fit Blockout piece Arrays to scene curves
+
+**Asked:** Support reference-dependent modifiers on architectural Blockout pieces.
+
+**Changed (task 0774, ADR 0138):** Offset Array Fit Curve samples the referenced curve at snapshot time and carries a detached length to the build. Standalone and Blockout Arrays now calculate the same length even for curves far from the origin. Curve changes invalidate evaluated geometry. An invalid reference identifies the source piece and keeps its previous mesh.
+
+**Checked:** See task 0774 for standalone native verification.
+
+## 2026-12-15 (round 745): Evaluate stacks on room and architecture pieces
+
+**Asked:** Let Blockout architecture use modifier stacks.
+
+**Changed (task 0745, ADR 0138):** Evaluate editable stacks for rooms, Intersect pieces, and the nine architectural presets. Preserve generated room roles, space relative Array copies from complete compound bounds, and keep prior geometry when a tested stack build fails. The task spec records the remaining reference and assembled attribute work.
+
+**Checked:** The Windows and Linux dependency-free piece stack groups each passed 833 checks.
+
+## 2026-12-13 (round 744): Credit Codex in both manuals
+
+**Asked:** Credit OpenAI Codex for its contribution to Blendity's documentation.
+
+**Changed (task 0744):** The Architecture and User Guide title pages add OpenAI Codex alongside Emiliano Manalo and Claude Code. The shared colophon records each assistant's role under the owner's direction.
+
+**Checked:** Both manuals compiled. Their title pages and colophons were inspected. The citation audit and independent review passed.
+
 ## Blendity 1.1.0
 
 - Collaborate on shared scenes, notes, labels and a Scrum board. Hosts can set a participant limit and use access rules. See the [collaboration guide](docs/guides/collaboration.md) for connection, permission and trusted host succession requirements.

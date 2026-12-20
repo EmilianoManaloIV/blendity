@@ -17,7 +17,7 @@ design and source code. A built-in **Learn** tab teaches each part with short in
 
 ## Download
 
-See [what changed in Blendity 1.1.0](CHANGELOG.md#blendity-110).
+See [what changed in Blendity 1.2.0](CHANGELOG.md#blendity-120).
 
 Blendity is free. You don't need Blender or anything else: the installer brings everything it uses.
 
@@ -35,13 +35,18 @@ in **[docs/INSTALL.md](docs/INSTALL.md)**. Every version is on the
 
 - **Block out** rooms and buildings: Blockout pieces that add to or cut one mesh, rooms, styled doors and windows,
   stairs, arches and columns; SketchUp-style drawing and Push/Pull.
+  Isolated referenced mesh boxes can keep authored side UVs and corner paint on the Field path.
+  Bend individual Blockout pieces along a path with the Curve modifier.
+  [Fit L stairs, porticos and pergolas](docs/guides/blockout-architecture.md) with Scene handles and numeric controls.
 - **Model** with Blender's Edit Mode tools (extrude, inset, bevel, loop cut, knife), a modifier stack, and
   **sculpt** with brushes, DynaMesh and Dyntopo.
+  In **N-gon Mode**, click a flat face or box its dot. Use **Mesh > UV > Mark Sharp + Seam** to harden and cut the visible edges together, or **Clear Sharp + Seam** to remove both marks.
   On two-core systems, heavy automatic overlap checks after large edits wait briefly for the geometry to settle (round 669).
   Select Overlaps in Face Mode switches to Vertex Mode and selects the reported endpoints (round 675).
 - **Unwrap and texture**: a UV Editor, Principled and toon materials, layered procedural textures, painting on the
   model, face-corner paint that survives mesh editing, and texture baking.
   Textures cards follow paint Undo and Redo (round 639).
+  [Quick and Compact UV packing](docs/guides/uv-packing.md) preserve orientation or try several row widths.
   Recreated materials can be assigned at the original path immediately after they are saved (round 671).
 - **Light and render**: a realtime rasterizer and a path tracer on the CPU or a Vulkan graphics card, baked
   lightmaps and probes, Gaussian splats (PLY, SPZ, glTF).
@@ -59,12 +64,17 @@ in **[docs/INSTALL.md](docs/INSTALL.md)**. Every version is on the
 - **Rig and animate**: bones, IK, automatic weights, a dopesheet and curves, a Sequencer, walk cycles, spring bones.
 - **Work with other tools**: import and export OBJ, FBX, glTF, STL, PLY and USD; Unity packages and scenes, VRM and
   MikuMikuDance characters; **Live Link** to Blender, Unity, Godot and Unreal.
+  Unity saves linked meshes under `Assets/Blendity Live Link/Meshes/`.
+  Unity Live Link applies completed Blendity lightmaps from `Assets/Blendity Live Link/Lightmaps/`.
   Invited peers can edit shared scenes and notes with recoverable local revisions.
   Participant-specific replicas can withhold hidden objects and shared geometry.
   A shared Scrum board tracks assignments, sprints and linked scenes.
   Project Git tracks staged and working files and exposes whole-file conflict versions.
+  [Project folders and recovery](docs/guides/projects.md) keep the active scene with its assets and offer ten-minute recovery copies.
+  [Blendity Hub](docs/guides/projects.md) lists pinned projects, recent folders, available updates and release notes.
   GitHub project operations support HTTPS cloning, private repository creation and draft pull requests.
   Shared projects support private join links, nearby passcode rooms, optional HTTPS rendezvous and a host-set participant limit.
+  Open Window > Network to host, discover and join sessions on the same LAN and see connected peers.
   - **Steam Workshop**: [import installed characters and maps](docs/guides/workshop.md) from loose files or VPKs.
   Pose classic SFM characters with their bones and materials.
   Import classic BSP maps with terrain, brush models and placed props.
@@ -88,6 +98,7 @@ The full list, stage by stage, is in **[docs/FEATURES.md](docs/FEATURES.md)**.
 - **[The manual](docs/MANUAL.md)** - the work stage by stage, with examples.
 - **The Learn tab** (F1) - interactive lessons with Try-it buttons.
 - **Version Control** — inspect and commit project changes, resolve scene conflicts, and review GitHub pull requests in a dockable panel. [Guide](docs/guides/version-control.md)
+Repository setup previews the project's `.gitignore`, and History shows branch and merge edges with selectable commit details.
 - **The books** (PDF, attached to every release): [User Guide](https://github.com/EmilianoManaloIV/blendity/releases/latest/download/Blendity-User-Guide.pdf) and
   [Architecture and Engineering](https://github.com/EmilianoManaloIV/blendity/releases/latest/download/Blendity-Architecture.pdf), each ending with the full reference list.
 - **For developers:** [ARCHITECTURE.md](docs/ARCHITECTURE.md), [decisions/](docs/decisions/) (ADRs),
@@ -110,7 +121,7 @@ Blender's prebuilt libraries (faster rendering, denoising, video export), CMake 
 **[docs/BUILDING.md](docs/BUILDING.md)**.
 
 <!-- The unit-check count: the pass write-up updates this one line (tools/dev/changelog.py fold --checks). -->
-Each build is tested: `blendity_tests` (142372 unit checks in 3975 tests with Blender's libraries), on Windows, Linux and
+Each build is tested: `blendity_tests` (153700 unit checks in 4227 tests with Blender's libraries), on Windows, Linux and
 macOS by GitHub Actions.
 
 ## License
@@ -122,3 +133,4 @@ because they include libraries under other compatible licences; the details are 
 
 Anthropic's Claude Code helped build Blendity through 1.0.0. Development continues with OpenAI Codex under the owner's direction and review. The program
 itself runs no AI except an optional, local download. See [docs/AI_DISCLOSURE.md](docs/AI_DISCLOSURE.md).
+[Privacy and network access](docs/PRIVACY.md) explains update checks, peer connections and GitHub transfers.
