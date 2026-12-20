@@ -255,6 +255,11 @@ void Editor::draw_network(Recti r) {
   const auto command = [&](std::vector<std::string> args, const std::string &line = "") {
     collaboration_command(args, line);
   };
+  const auto action = [&](const std::string &label, const char *hint, bool selected = false) {
+    const bool clicked = u.button(row(), label, selected);
+    u.tooltip(hint);
+    return clicked;
+  };
   if (!collab::PeerTransport::available()) {
     message("LAN collaboration is unavailable in this build. Open a build with WebRTC support.");
   } else if (version_control_mutating()) {
@@ -267,10 +272,10 @@ void Editor::draw_network(Recti r) {
     if (!offline || view.hosting || view.peers || view.pending_joins || view.joining) {
       message("Connected peers: " + std::to_string(view.peers));
       for (const auto &peer : view.connected_peers) message(peer);
-      if (u.button(row(), "Disconnect")) command({"collaboration", "offline"});
+      if (action("Disconnect", "Leave the network session and keep the local copy.")) command({"collaboration", "offline"});
     }
     if (view.hosting) {
-      if (u.button(row(), "Create Session Link"))
+      if (action("Create Session Link", "Generate a join link for this session."))
         if (!collaboration_->enqueue({collab::Action::IssueSessionInvite, {}, {}}))
           Log::warn("Collaboration queue is full");
       // A private editor invite can also be issued from the Collaboration dialog.
@@ -279,26 +284,26 @@ void Editor::draw_network(Recti r) {
       const bool matching_link = session_end != std::string::npos &&
           (view.public_host ? view.session_link.compare(session_end, 8, ":public:") == 0 :
            view.session_passcode.empty() || view.session_link.compare(session_end, 10, ":passcode:") == 0);
-      if (matching_link && u.button(row(), "Copy Session Link") && u.clipboard_set)
+      if (matching_link && action("Copy Session Link", "Copy this session's join link to the clipboard.") && u.clipboard_set)
         u.clipboard_set(view.session_link);
-      if (!view.session_passcode.empty() && u.button(row(), "Copy Host Passcode") && u.clipboard_set)
+      if (!view.session_passcode.empty() && action("Copy Host Passcode", "Copy the passcode to share separately with participants.") && u.clipboard_set)
         u.clipboard_set(view.session_passcode);
     } else if (offline && !view.joining) {
       if (view.project.empty()) {
         field("network_name", "Shared project name", collab_project_name_);
-        if (u.button(row(), "Create Shared Project"))
+        if (action("Create Shared Project", "Start a shared project using the name above."))
           command({"collaboration", "create"}, "collaboration create " + collab_project_name_);
-        if (u.button(row(), "Open Local Shared Copy")) command({"collaboration", "open"});
+        if (action("Open Local Shared Copy", "Reopen the shared project stored on this computer.")) command({"collaboration", "open"});
       } else if (!view.restricted_copy && (!view.authority_enrolled || view.authority_host)) {
         if (!view.authority_enrolled) field("network_seats", "Participant limit (2-8)", collab_seat_limit_);
-        if (u.button(row(), "Host on LAN"))
+        if (action("Host on LAN", "Offer this project on the local network with a passcode."))
           command({"collaboration", "host-session", collab_seat_limit_, "", "", "", "passcode"});
       }
       field("network_address", "Host IPv4 address (optional)", collab_lan_address_);
-      if (u.button(row(), "Refresh Nearby Sessions")) command({"collaboration", "browse", collab_lan_address_});
+      if (action("Refresh Nearby Sessions", "Look for hosts on this network or at the address above.")) command({"collaboration", "browse", collab_lan_address_});
       for (const auto &[link, name] : view.nearby_sessions) {
         u.push_id(u.id(link.c_str()));
-        if (u.button(row(), name, collab_session_link_ == link)) {
+        if (action(name, "Select this session and fill in its join link.", collab_session_link_ == link)) {
           collab_session_link_ = link;
           collab_join_passcode_.clear();
         }
@@ -309,7 +314,7 @@ void Editor::draw_network(Recti r) {
         field("network_code", "Host passcode", collab_join_passcode_);
       if (pending_change_ || (!collab_base_ && scene_dirty_) || collab_dirty_ || collab_capture_serial_)
         message("Save the current scene before connecting.");
-      else if (!collab_session_link_.empty() && u.button(row(), "Connect"))
+      else if (!collab_session_link_.empty() && action("Connect", "Join the selected host using the link and any required passcode."))
         command({"collaboration", "join-session", collab_session_link_, collab_lan_address_, "", collab_join_passcode_});
     }
   }

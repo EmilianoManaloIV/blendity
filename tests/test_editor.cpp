@@ -18000,8 +18000,44 @@ static void tests_project_recovery_0835() {
     CHECK(!fs::exists(initial.front()));
   });
 
+#ifndef _WIN32
+  test("0835: a project alias preserves scene and recovery identity without accepting linked project contents", [] {
+    const auto parent = disk::absolute(disk::u8path(test_run_dir(test_dir(), test_run_stamp(), 835)));
+    const auto root = parent / "Project", alias = parent / "Alias";
+    std::string error, scene;
+    CHECK(pf::create(root.u8string(), error));
+    disk::create_directory_symlink(root, alias);
+    CHECK(pf::reserve_scene(root.u8string(), "First", scene, error));
+    const auto picked = alias / "Assets" / "Scenes" / "First.scene";
+    CHECK(pf::remember(root.u8string(), picked.u8string(), error));
+    CHECK(disk::u8path(pf::entry(alias.u8string())) == picked);
+    CHECK(pf::inside_assets(alias.u8string(), scene));
+    disk::create_directory_symlink(root / "Assets" / "Scenes", root / "Assets" / "Linked");
+    CHECK(!pf::inside_assets(root.u8string(), (alias / "Assets" / "Linked" / "First.scene").u8string()));
+    CHECK(pf::checkpoint(root.u8string(), "First", "copy", error));
+    const auto copies = pf::history(alias.u8string());
+    CHECK(copies.size() == 1);
+    if (copies.empty()) return;
+    CHECK(pf::recovery_path(root.u8string(), copies.front()));
+    const auto other = parent / "Other";
+    disk::create_directory(other);
+    disk::create_directory_symlink(root / ".blendity-recovery", other / ".blendity-recovery");
+    const auto linked = other / ".blendity-recovery" / disk::u8path(copies.front()).filename();
+    CHECK(!pf::recovery_path(root.u8string(), linked.u8string()));
+    CHECK(!pf::recovery_path(other.u8string(), linked.u8string()));
+  });
+#endif
+
   test("0835: ten minutes of dirty authoring creates a recovery scene while idle and Play preserve saved scenes", [] {
-    const auto root = disk::absolute(disk::u8path(test_run_dir(test_dir(), test_run_stamp(), 835))).generic_u8string();
+    auto project = disk::absolute(disk::u8path(test_run_dir(test_dir(), test_run_stamp(), 835)));
+#ifndef _WIN32
+    // Reproduce the macOS temp folder alias even on Linux. The editor normalizes
+    // its root while the caller opens files using the original spelling.
+    disk::create_directories(project / "Real");
+    disk::create_directory_symlink(project / "Real", project / "Alias");
+    project /= "Alias";
+#endif
+    const auto root = project.generic_u8string();
     const auto first = fs::join(root, "Assets/Scenes/First.scene");
     const auto second = fs::join(root, "Assets/Scenes/Second.scene");
     struct RestoreProject {

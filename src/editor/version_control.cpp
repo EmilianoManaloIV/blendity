@@ -356,7 +356,8 @@ void Editor::draw_version_control(const Recti &r) {
   if (u.button(bar, "GitHub", s.github)) { s.github = true; s.setup = false; s.pending.reset(); }
   u.tooltip("Clone or publish a project, and browse or open GitHub pull requests.");
   bar.x += bar.w;
-  if (u.button(bar, "Repository Setup", s.setup)) {
+  const bool compact = bar.w < u.font.text_width("Repository Setup") + u.px(8);
+  if (u.button(bar, compact ? "Setup" : "Repository Setup", s.setup)) {
     if (!s.setup) s.pending.reset();
     s.setup = true;
     s.github = false;

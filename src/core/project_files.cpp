@@ -94,10 +94,18 @@ void publish(const Path &path, const std::string &bytes) {
 }
 
 std::string relative_scene(const Path &root, const Path &scene) {
-  const auto rel = disk::absolute(scene).lexically_normal().lexically_relative(root);
-  if (!safe_relative(rel) || *rel.begin() != "Assets" || to_lower(rel.extension().u8string()) != ".scene") return {};
-  if (!disk::is_regular_file(root / rel) || disk::canonical(root / rel) != disk::canonical(root) / rel) return {};
-  return rel.generic_u8string();
+  const auto file = disk::absolute(scene).lexically_normal();
+  if (to_lower(file.extension().u8string()) != ".scene") return {};
+  // The editor resolves the project root, but a picker may retain its alias
+  // (e.g. /var on macOS). Keep the path below the root literal to detect links.
+  const auto project = disk::canonical(root);
+  for (auto dir = file.parent_path(); dir.has_relative_path(); dir = dir.parent_path()) {
+    if (dir.filename() != "Assets" || disk::canonical(dir.parent_path()) != project) continue;
+    const auto rel = file.lexically_relative(dir.parent_path());
+    if (!safe_relative(rel) || !disk::is_regular_file(file) || disk::canonical(scene) != project / rel) return {};
+    return rel.generic_u8string();
+  }
+  return {};
 }
 
 bool valid_snapshot(const Path &path) {
@@ -183,14 +191,15 @@ std::string entry(const std::string &folder) try {
   auto data = header(root / manifest);
   if (data.size() <= sizeof(signature) || data.back() != '\n') return {};
   Path rel = disk::u8path(data.substr(sizeof(signature)-1, data.size()-sizeof(signature)));
-  if (!safe_relative(rel) || relative_scene(root, root / rel).empty()) return {};
+  if (!safe_relative(rel) || relative_scene(root, root / rel) != rel.generic_u8string()) return {};
   return (root / rel).generic_u8string();
 } catch (...) { return {}; }
 
 bool recovery_path(const std::string &folder, const std::string &path) try {
-  auto dir = disk::absolute(disk::u8path(folder)) / recovery;
   auto p = disk::absolute(disk::u8path(path));
-  return p.parent_path().lexically_normal() == dir.lexically_normal() && real_dir(dir) && valid_snapshot(p);
+  const auto dir = p.parent_path().lexically_normal();
+  return dir.filename() == recovery && real_dir(dir) &&
+         disk::canonical(p.parent_path()) == disk::canonical(disk::u8path(folder)) / recovery && valid_snapshot(p);
 } catch (...) { return false; }
 
 std::vector<std::string> history(const std::string &folder) try {
