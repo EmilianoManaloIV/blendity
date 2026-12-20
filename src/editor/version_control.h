@@ -35,6 +35,7 @@ struct VersionControlState {
   bool busy() const { return job.valid(); }
   void poll(bool same_project);
   void cancel() { cancelled.store(true); }
+  void leave_github_review();
 
   bool writing = false, repository = false, inspected = false;
   uint64_t operation_id = 0, review_scene = 0;
@@ -45,7 +46,8 @@ struct VersionControlState {
   std::vector<project_git::StatusEntry> entries;
   std::optional<project_git::Request> pending;
   std::string confirmation, selected, message, author_name, author_email, new_branch, preserve_as;
-  std::vector<std::string> details;
+  std::vector<std::string> details, commit_files;
+  size_t commit_page = 0;
   size_t page = 0, detail_page = 0;
   bool branches_tab = false;
   bool conflict_reviewed = false;

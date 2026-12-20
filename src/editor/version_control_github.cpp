@@ -12,6 +12,7 @@ namespace gh = project_github;
 enum class GithubPage { Pulls, Draft, Clone, Publish };
 
 struct VersionControlGithubState {
+  size_t review_generation = 0;
   GithubPage page = GithubPage::Pulls;
   std::string account, url, destination, base = "main", head, title, body;
   std::string listed_url;
@@ -52,7 +53,7 @@ bool separate_clone_folder(const gh::Request &request, const std::string &projec
 void run_request(VersionControlState &s, gh::Request request, const char *label) {
   const auto root = s.root;
   auto execute = s.github_execute;
-  s.start(label, false, [request, root, execute, git = s.git_execute](const std::atomic<bool> *cancel) -> VersionControlState::Apply {
+  s.start(label, false, [request, root, execute, git = s.git_execute, generation = s.remote->review_generation](const std::atomic<bool> *cancel) -> VersionControlState::Apply {
     gh::Result result;
     if (request.op == gh::Op::Clone && !separate_clone_folder(request, root))
       result.message = "Choose an absolute destination outside the active project.";
@@ -68,8 +69,9 @@ void run_request(VersionControlState &s, gh::Request request, const char *label)
         result.message = reviewed.ok ? "Initial publication requires one parentless commit containing only regular files." : reviewed.error;
       }
     }
-    return [request, result = std::move(result)](VersionControlState &current) mutable {
+    return [request, generation, result = std::move(result)](VersionControlState &current) mutable {
       auto &g = *current.remote;
+      if (request.op == gh::Op::PreparePublish && (generation != g.review_generation || !current.github)) return;
       current.notice = result.message;
       if (request.op == gh::Op::Account) {
         if (g.account != result.account) {
@@ -161,6 +163,14 @@ void field(ui::Context &u, ui::Layout &lay, const char *label, std::string &valu
 }
 }  // namespace
 
+void VersionControlState::leave_github_review() {
+  if (!remote) return;
+  ++remote->review_generation;
+  remote->pending.reset();
+  remote->publish_files.clear();
+  remote->file_page = 0;
+}
+
 void Editor::draw_version_control_github(const Recti &r) {
   auto &s = *version_control_;
   if (!s.remote) s.remote = std::make_shared<VersionControlGithubState>();
@@ -204,7 +214,7 @@ void Editor::draw_version_control_github(const Recti &r) {
     if (button("Confirm GitHub action")) {
       g.pending.reset();
       run_request(s, req, "GitHub");
-    } else if (button("Back to editing")) g.pending.reset();
+    } else if (button("Back to editing")) s.leave_github_review();
     finish();
     return;
   }

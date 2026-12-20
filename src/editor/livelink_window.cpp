@@ -192,11 +192,17 @@ void Editor::draw_livelink_window(const Recti &r) {
   if (u.record_buttons) u.button_rects["livelink:autostart"] = ab;
   if (u.checkbox(ab, livelink_autostart_)) save_prefs();
   u.label({ab.right() + u.px(6), row.y, u.px(160), row.h}, "Start with Blendity", u.theme.text_dim);
+  const std::string source = scene_ && !scene_->path.empty() ? fs::filename(scene_->path) : "Unsaved scene";
+  const Recti scope = lay.row();
+  u.label(scope, source + "  |  One way to local bridges", u.theme.text_bright);
+  u.tooltip("Project " + project_root_ + "\nScene " + (scene_ && !scene_->path.empty() ? scene_->path : source) +
+            "\nLive Link sends the current scene to connected apps on this computer. It grants no project editing access.");
+  if (u.record_buttons) u.button_rects["livelink:source:" + source] = scope;
   if (!livelink_error_.empty()) u.label(lay.row(), "Couldn't start: " + livelink_error_, u.theme.accent);
   lay.space(u.px(4));
   draw_bridge_install(lay);  // (task 0278)
   lay.space(u.px(4));
-  if (!on) {
+  if (!livelink_ || !livelink_->running()) {
     u.label(lay.row(), "Off. Start it, and the bridges (Blender, Unity, Godot, Unreal) connect by themselves.", u.theme.text_dim);
     u.label(lay.row(), "The protocol is docs/LIVELINK.md: one way, lines of JSON and glTF binaries.", u.theme.text_dim);
     return;
@@ -209,6 +215,7 @@ void Editor::draw_livelink_window(const Recti &r) {
     const Recti cr = lay.row();
     if (u.record_buttons) u.button_rects["livelink:client " + c] = cr;
     u.label({cr.x + u.px(12), cr.y, cr.w - u.px(12), cr.h}, "Connected: " + c);
+    u.tooltip("Receiving this scene on this computer: " + c);
   }
   if (livelink_discovery_) {
     const Recti dr = lay.row();

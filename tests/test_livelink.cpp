@@ -2594,6 +2594,34 @@ static void tests_round639_live_paint() {
 }
 
 void run_livelink_tests() {
+  test("0861: Live Link reports the current bridge only and reconnects after Stop", [] {
+    Editor ed;
+    ed.init_headless(1300, 880);
+    ed.record_buttons_for_test(true);
+    ed.command("window Live Link");
+    ed.livelink_stop();
+    ed.step_frame_headless();
+    Recti row;
+    const auto name = ed.scene().path.empty() ? std::string("Unsaved scene") : fs::filename(ed.scene().path);
+    CHECK(ed.button_rect_for_test("livelink:source:" + name, row));
+    for (const std::string app : {"First", "Second"}) {
+      const bool started = ed.livelink_start(0);
+      CHECK(started);
+      if (!started) return;
+      net::LineClient client;
+      const bool ready = client.connect(ed.livelink_for_test()->port()) &&
+                         client.send("{\"t\":\"client\",\"app\":\"" + app + "\"}");
+      CHECK(ready);
+      if (!ready) return;
+      CHECK(count_of(until(ed, client, "sync_end"), "sync_end") == 1);
+      for (int i = 0; i < 80 && !ed.button_rect_for_test("livelink:client " + app, row); ++i) ed.step_frame_headless();
+      CHECK(ed.button_rect_for_test("livelink:client " + app, row));
+      if (app == "Second") CHECK(!ed.button_rect_for_test("livelink:client First", row));
+      CHECK(ed.button_rect_for_test("livelink:start", row));
+      r34_click(ed, row.x + row.w / 2, row.y + row.h / 2);
+      CHECK(!ed.livelink_for_test()->running() && !ed.button_rect_for_test("livelink:client " + app, row));
+    }
+  });
   livelink_tests();
   livelink_fixture_tests();
   tests_round267();

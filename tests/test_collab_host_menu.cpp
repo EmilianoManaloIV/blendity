@@ -345,6 +345,22 @@ void run_collab_host_menu_tests() {
     CHECK(joined);
     if (!joined) return;
 
+    Recti scope;
+    CHECK(wait_for_editor(*guest, [&] {
+      return guest->button_rect_for_test("network:project:" + room, scope) &&
+             guest->button_rect_for_test("network:access:Filtered view. Only granted transforms can be edited.", scope);
+    }));
+    for (const auto &help : guest->ui_for_test().tooltip_texts) {
+      CHECK(help.second.find(passcode) == std::string::npos);
+      CHECK(help.second.find(link) == std::string::npos);
+    }
+    guest->command("collaboration panel");
+    guest->step_frame_headless();
+    CHECK(hover_collaboration_submenu(*guest, "Shared Notes and Labels"));
+    CHECK(click_collaboration_row(*guest, "menu:Save Project Note"));
+    CHECK(guest->button_rect_for_test("menu:Save Project Note", scope));  // A disabled row does not dispatch or close.
+    guest->ui_mut_for_test().close_popups();
+    guest->step_frame_headless();
     CHECK(close_network_tab(*host));
     guest->step_frame_headless();
     Recti disconnect_button;
@@ -368,6 +384,8 @@ void run_collab_host_menu_tests() {
     CHECK(click_network_control(*guest, "Disconnect"));
     CHECK(wait_for_editor(*guest, [&] { return network_control(*guest, "Refresh Nearby Sessions").w > 0; }));
     CHECK(network_control(*guest, "Host on LAN").w == 0);
+    CHECK(guest->button_rect_for_test("network:access:Filtered copy. Reconnect to request edits.", scope));
+    CHECK(!guest->button_rect_for_test("network:access:Filtered view. Only granted transforms can be edited.", scope));
     CHECK(wait_for_editor(*host, [&] { return collaboration_reports(*host, "Host", ", 0 peers, scene "); }));
     host->step_frame_headless();
     CHECK(network_control(*host, "Disconnect").y == host_disconnect.y);

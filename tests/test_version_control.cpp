@@ -3,6 +3,7 @@
 #include "../src/editor/version_control.h"
 #include "../src/editor/editor_collaboration.h"
 
+#include <algorithm>
 #include <thread>
 
 namespace {
@@ -112,6 +113,29 @@ struct Panel {
 }  // namespace
 
 void run_version_control_tests() {
+  test("0861: review identifies staged versions, hovering and cancelling do not commit or push", [] {
+    Panel p;
+    auto &s = p.state();
+    s.entries = {{'M', 'M', "Assets/Both"}, {' ', 'M', "Assets/Local only"}, {'?', '?', "Assets/New"},
+                 {'R', ' ', "Assets/New name", "Assets/Old name"}};
+    s.message = "Local review";
+    p.settle();
+    if (!p.click("Commit staged")) return;
+    Recti row;
+    CHECK(s.commit_files.size() == 2);
+    CHECK(p.ed.button_rect_for_test("vcs:staged:M  Assets/Both", row));
+    CHECK(p.ed.button_rect_for_test("vcs:staged:R  Assets/New name (from Assets/Old name)", row));
+    CHECK(!p.ed.button_rect_for_test("vcs:staged:?  Assets/New", row));
+    if (!p.click("Cancel confirmation") || !p.click("Branches and sync") || !p.click("Push branch")) return;
+    CHECK(s.pending && s.confirmation.find("topic to " + p.repo) != std::string::npos);
+    if (!p.ed.button_rect_for_test("Confirm operation", row)) { CHECK(false); return; }
+    p.ed.step_frame_headless({r34_mouse(R34ET::MouseMove, row.x + 5, row.y + 5)});
+    r34_steps(p.ed, 4);
+    CHECK(s.pending && !p.last(git::Operation::Push));
+    if (!p.click("Cancel confirmation")) return;
+    CHECK(!s.pending && !p.last(git::Operation::Commit) && !p.last(git::Operation::Push));
+  });
+
   test("Version Control: selected paths, reviewed commit and confirmed sync use the bound project", [] {
     Panel p;
     CHECK(p.ed.window_docked_for_test(WindowKind::VersionControl));
@@ -235,6 +259,11 @@ void run_version_control_tests() {
     Recti confirm;
     CHECK(!p.ed.button_rect_for_test("Confirm GitHub action", confirm));
     safe_manifest = true;
+    if (!p.click("Review files for private repository") || !p.click("Back to editing")) return;
+    CHECK(!p.ed.button_rect_for_test("Confirm GitHub action", confirm));
+    if (!p.click("Review files for private repository") || !p.click("Project Git") || !p.click("GitHub")) return;
+    CHECK(!p.ed.button_rect_for_test("Confirm GitHub action", confirm));
+    CHECK(std::none_of(p.github_calls.begin(), p.github_calls.end(), [](const auto &req) { return req.op == gh::Op::CreatePrivate; }));
     if (!p.click("Review files for private repository") || !p.click("Confirm GitHub action")) return;
     const auto &create = p.github_calls.back();
     CHECK(create.op == gh::Op::CreatePrivate && create.commit == commit && create.repo_url == p.repo && create.confirmed);
