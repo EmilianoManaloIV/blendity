@@ -268,14 +268,18 @@ void Editor::draw_online_materials(const Recti &r) {
     s.message = s.cancel && result.material.empty() ? "Canceled." : result.message;
     if (!result.material.empty() && s.root == project_root_) {
       invalidate_project_listing();
-      material_selected_ = material_asset(result.material);
-      if (material_selected_) {
-        material_search_.clear();
-        online_materials_open_ = false;
-        u.redraw = true;
-        return;
+      // Returning to the catalog may consume a completed save after the user left it.
+      // Refresh the listing, but never replace a newer selection after cancellation.
+      if (!s.cancel) {
+        material_selected_ = material_asset(result.material);
+        if (material_selected_) {
+          material_search_.clear();
+          online_materials_open_ = false;
+          u.redraw = true;
+          return;
+        }
+        s.message = "Saved, but cannot open material.";
       }
-      s.message = "Saved, but cannot open material.";
     } else if (!s.cancel && result.material.empty() && s.root.empty()) {
       s.page = std::move(result);
     }
