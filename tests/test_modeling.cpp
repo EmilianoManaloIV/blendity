@@ -14076,6 +14076,70 @@ static void tests_round677() {
   });
 }
 
+static void tests_round838() {
+  using uvops::PackMethod;
+  test("UV packing (0838): Compact recovers a wasted shelf without shrinking the gaps", [] {
+    Mesh source;
+    for (int f = 0; f < 3; ++f) {
+      for (Vec2 p : {Vec2(0, 0), Vec2(1, 0), Vec2(1, 1), Vec2(0, 1)}) {
+        source.corner_verts.push_back((uint32_t)source.positions.size());
+        source.positions.push_back({p.x + 2 * f, p.y, 0});
+        source.uvs.push_back(p);
+      }
+      source.face_offsets.push_back((uint32_t)source.uvs.size());
+    }
+    Mesh standard = source, compact = source;
+    uvops::pack_islands(standard, nullptr);
+    uvops::pack_islands(compact, nullptr, 0.02f, true, PackMethod::Compact);
+    CHECK(uv_area_total(compact) > 1.8f * uv_area_total(standard));
+    for (PackMethod method : {PackMethod::Standard, PackMethod::Quick, PackMethod::Compact}) {
+      Mesh a = source, b = source;
+      uvops::pack_islands(a, nullptr, 0.02f, true, method);
+      uvops::pack_islands(b, nullptr, 0.02f, true, method);
+      Vec2 lo[3], hi[3];
+      for (int i = 0; i < 3; ++i) {
+        lo[i] = {1, 1};
+        hi[i] = {0, 0};
+        for (int k = 4 * i; k < 4 * i + 4; ++k) {
+          Vec2 p = a.uvs[k];
+          CHECK(p.x >= 0 && p.x <= 1 && p.y >= 0 && p.y <= 1);
+          CHECK(p.x == b.uvs[k].x && p.y == b.uvs[k].y);
+          lo[i] = {std::min(lo[i].x, p.x), std::min(lo[i].y, p.y)};
+          hi[i] = {std::max(hi[i].x, p.x), std::max(hi[i].y, p.y)};
+        }
+        for (int j = 0; j < i; ++j) {
+          float gap = std::max({lo[i].x - hi[j].x, lo[j].x - hi[i].x, lo[i].y - hi[j].y, lo[j].y - hi[i].y});
+          CHECK(gap > 0.018f);
+        }
+      }
+    }
+  });
+  test("UV packing (0838): Quick keeps a tilted tall island upright and respects the mask", [] {
+    Mesh source;
+    source.positions = {{0, 0, 0}, {1, 0, 0}, {0, 1, 0}, {1, 1, 0}};
+    source.face_offsets = {0, 3, 6};
+    source.corner_verts = {0, 1, 2, 2, 1, 3};
+    source.uvs = {{0, 0}, {1, 0.25f}, {-1, 4}, {-1, 4}, {1, 0.25f}, {0, 4.25f}};
+    const uvops::Mask mask{1, 0};
+    for (PackMethod method : {PackMethod::Quick, PackMethod::Compact}) {
+      Mesh m = source;
+      uvops::pack_islands(m, &mask, 0.02f, true, method);
+      for (int i = 3; i < 6; ++i)
+        CHECK(m.uvs[i].x == source.uvs[i].x && m.uvs[i].y == source.uvs[i].y);
+      if (method == PackMethod::Quick) {
+        Vec2 u = m.uvs[1] - m.uvs[0], v = m.uvs[2] - m.uvs[0];
+        CHECK(u.x > 0 && v.y > 0);
+        CHECK_NEAR(u.y, 0.25f * u.x, 1e-6f);
+        CHECK_NEAR(v.y, 4 * u.x, 1e-6f);
+        CHECK_NEAR(v.x, -u.x, 1e-6f);
+      }
+    }
+    source.uvs.assign(6, Vec2(0, 0));
+    uvops::pack_islands(source, nullptr, 0, true, PackMethod::Compact);
+    for (Vec2 p : source.uvs) CHECK(std::isfinite(p.x) && std::isfinite(p.y));
+  });
+}
+
 void run_modeling_tests() {
   first_tests();
   edge_tool_tests();
@@ -14140,4 +14204,5 @@ void run_modeling_tests() {
   tests_round669();
   tests_round675();
   tests_round677();
+  tests_round838();
 }

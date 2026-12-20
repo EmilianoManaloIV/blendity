@@ -52,11 +52,13 @@ void Editor::record_primitive_last(GameObject *g, const std::string &kind) {
 }
 
 void Editor::record_uv_last(uint64_t obj, const std::string &op, MeshPtr before, const std::vector<uint8_t> *mask) {
-  if (op != "unwrap" && op != "smart" && op != "pack") return;
+  const bool pack = op == "pack" || op == "pack_quick" || op == "pack_compact";
+  if (op != "unwrap" && op != "smart" && !pack) return;
   ObjLastOp o;
-  o.kind = "uv", o.what = op, o.obj = obj, o.before = std::move(before);
+  o.kind = "uv", o.what = pack ? "pack" : op, o.obj = obj, o.before = std::move(before);
   o.a = 0.02f;   // margin
   o.b = 66.0f;   // Smart UV's angle limit
+  o.m = op == "pack_quick" ? 1 : op == "pack_compact" ? 2 : 0;
   o.flag = true; // Pack's rotation
   if (mask) o.mask = *mask, o.has_mask = true;
   o.serial = obj_last_serial_now();
@@ -129,7 +131,7 @@ void Editor::obj_last_rerun() {
     const float margin = std::max(0.0f, std::min(0.25f, o.a));
     if (o.what == "unwrap") uvops::unwrap_lscm(m, pm, margin);
     else if (o.what == "smart") uvops::smart_project(m, pm, std::max(1.0f, std::min(89.0f, o.b)), margin);
-    else uvops::pack_islands(m, pm, margin, o.flag);
+    else uvops::pack_islands(m, pm, margin, o.flag, static_cast<uvops::PackMethod>(o.m));
     m.touch();
     return amend_last_step();
   }
@@ -288,7 +290,11 @@ void Editor::draw_obj_last_panel(const Recti &view) {
     title = o.what == "unwrap" ? "Unwrap" : o.what == "smart" ? "Smart UV Project" : "Pack Islands";
     if (o.what == "smart") rows.push_back({"Angle Limit", &o.b, nullptr, nullptr, 0.5f, 1.0f, 89.0f, 0, 0});
     rows.push_back({"Margin", &o.a, nullptr, nullptr, 0.002f, 0.0f, 0.25f, 0, 0});
-    if (o.what == "pack") rows.push_back({"Rotate", nullptr, nullptr, &o.flag, 0, 0, 0, 0, 0});
+    if (o.what == "pack") {
+      static const char *const methods[] = {"Standard", "Quick", "Compact"};
+      rows.push_back({"Method", nullptr, &o.m, nullptr, 0, 0, 0, 0, 2, methods});
+      if (o.m != 1) rows.push_back({"Rotate", nullptr, nullptr, &o.flag, 0, 0, 0, 0, 0});
+    }
   }
   else if (o.kind == "blockout") {  // (round 479: the piece just made; n 0 box, wedge or stairs, 1 cylinder, 2 sphere, 3 door or window, 4 outline, 5 arch, 6 mesh)
     title = "Blockout " + o.what;

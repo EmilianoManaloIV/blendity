@@ -68,7 +68,8 @@ void Editor::uv_op(const std::string &op) {
   if (blockout_refuses_edit_mode(g)) return;  // (round 477: UVs written into a Blockout's mesh would go at its next rebuild)
   /* Task 0266: Adjust Last runs an operator with numbers again from this - a detached copy, not a share of the live mesh
    * (a share would make the operator copy it, and whatever holds the mesh would see the old one). */
-  const MeshPtr uv_before = op == "unwrap" || op == "smart" || op == "pack" ? mesh_copy_bare(**mp) : nullptr;
+  const bool pack = op == "pack" || op == "pack_quick" || op == "pack_compact";
+  const MeshPtr uv_before = op == "unwrap" || op == "smart" || pack ? mesh_copy_bare(**mp) : nullptr;
   Mesh &m = *mesh_make_mutable(*mp);
   /* Operate on the selected faces in Edit Mode (Blender behaviour), else on everything; only the UV Editor's
    * material slots (task 0186). */
@@ -108,7 +109,11 @@ void Editor::uv_op(const std::string &op) {
     uvops::project_view(m, pm, cam_.proj(aspect) * cam_.view() * g->world_matrix());
   }
   else if (op == "reset") uvops::reset(m, pm);
-  else if (op == "pack") uvops::pack_islands(m, pm);
+  else if (pack) {
+    const auto method = op == "pack_quick" ? uvops::PackMethod::Quick :
+                        op == "pack_compact" ? uvops::PackMethod::Compact : uvops::PackMethod::Standard;
+    uvops::pack_islands(m, pm, 0.02f, true, method);
+  }
   else if (op == "average") uvops::average_island_scale(m, pm);
   else if (op == "mark_seam" || op == "clear_seam") {
     if (!edit_mode_) {
@@ -234,6 +239,8 @@ void Editor::draw_uv_editor(const Recti &r) {
       {"View", "view", "Project From View: UVs = what the Scene camera sees."},
       {"Reset", "reset", "Reset: every face fills the 0-1 square."},
       {"Pack", "pack", "Pack Islands into 0-1 with margin and rotation."},
+      {"Quick Pack", "pack_quick", "Pack UV islands without rotating them. Skips fitting a rotated box."},
+      {"Compact Pack", "pack_compact", "Try multiple row widths and keep the largest island scale."},
       {"Avg Scale", "average", "Average Islands Scale: equal texel density."},
       {"Mark Seam", "mark_seam", "Mark the edges between selected vertices as seams (Edit Mode).\nBlender: Edge > Mark Seam."},
       {"Clear Seam", "clear_seam", "Clear seams between selected vertices."},
