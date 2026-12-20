@@ -6267,6 +6267,9 @@ static void tests_round306() {
     const bool listed = draw_menu("Canvas", strprintf("%d: %s", on_ground, ground_name.c_str()));
     std::printf("    the ground canvas picked from the list %d: active %d\n", (int)listed, ed.sketch_for_test().active_canvas);
     CHECK(listed && ed.sketch_for_test().active_canvas == on_ground);
+    /* Lift needs flat lines. Draw starts with 3D placement, so turn that off on the pad. */
+    if (ed.sketch_place3d_for_test()) CHECK(click("draw:More") && click("menu:Place in 3D"));
+    CHECK(!ed.sketch_place3d_for_test());
     /* Lift: a corner's three axis lines on the picture, labelled by 3-point perspective, become a Scaffold. */
     ed.command("sketchcanvas view");
     ed.command("sketchguide symmetry none");
