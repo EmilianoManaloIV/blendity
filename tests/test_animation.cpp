@@ -16525,7 +16525,160 @@ static void tests_round672() {
   });
 }
 
+static void tests_animation_0858() {
+  auto has = [](Editor &ed, const std::string &prefix, const std::string &part = "") {
+    for (const auto &kv : ed.ui_for_test().button_rects)
+      if (kv.first.rfind(prefix, 0) == 0 && kv.first.find(part) != std::string::npos && !kv.second.empty()) return true;
+    return false;
+  };
+  test("0858: Rigging and Avatar identify a namesake bone and an incomplete rig cannot generate keys", [=] {
+    Editor ed;
+    ed.init_headless(1700, 960);
+    ed.record_buttons_for_test(true);
+    auto *arm = ed.scene().create("Rig858");
+    arm->add<Armature>();
+    auto *bone = ed.scene().create("Twin858", arm);
+    bone->add<Bone>();
+    ed.scene().create("Twin858")->add<Bone>();
+    ed.mark_changed_for_test("Incomplete rig");
+    ed.select_for_test(bone->id, false);
+    ed.command("assist on walk");
+    ed.command("assist on physics");
+    ed.command("assist on footsteps");
+    ed.dock_reset_for_test("H(0.500,L(15:0),L(25:0))");
+    r34_steps(ed, 4);
+    const std::string who = "#" + std::to_string(arm->id) + " Rig858";
+    const std::string which = "Bone #" + std::to_string(bone->id) + " Twin858";
+    CHECK(has(ed, "rig:context:Rig " + who) && has(ed, "avatar:context:Avatar " + who));
+    CHECK(has(ed, "rig:context:" + which) && has(ed, "avatar:context:" + which));
+    CHECK(ed.button_disabled_why_for_test("Generate into the Clip").find("legs") != std::string::npos);
+    CHECK(ed.button_disabled_why_for_test("Walk Along Path").find("curve") != std::string::npos);
+    ed.command("create Curve: Path");
+    r34_steps(ed, 3);  // Footsteps takes the selected curve as its path.
+    ed.select_for_test(bone->id, false);
+    r34_steps(ed, 3);
+    CHECK(ed.button_disabled_why_for_test("Walk Along Path").find("legs") != std::string::npos);
+    ed.dock_reset_for_test("L(16:0)");
+    r34_steps(ed, 4);
+    const auto depth = ed.undo_steps_for_test();
+    Recti walk;
+    CHECK(ed.button_rect_for_test("Walk Cycle", walk));
+    CHECK(ed.button_disabled_why_for_test("Walk Cycle").find("legs") != std::string::npos);
+    CHECK(ed.button_disabled_why_for_test("Contacts").find("Clip") != std::string::npos);
+    if (!walk.empty()) r34_click(ed, walk.x + walk.w / 2, walk.y + walk.h / 2);
+    CHECK(!ed.anim_clip_for_test() && ed.undo_steps_for_test() == depth);
+    ed.command("assist off walk");
+    ed.command("assist off footsteps");
+    ed.command("assist off physics");
+    r34_steps(ed, 2);
+    CHECK(!has(ed, "Walk Cycle") && !has(ed, "Contacts"));
+    ed.command("assist on physics");  // Restore the process-wide armature display default.
+  });
+
+  test("0858: key one bone, preview, scrub, play, stop and undo without changing its sibling track", [=] {
+    Editor ed;
+    ed.init_headless(1500, 900);
+    ed.record_buttons_for_test(true);
+    ed.set_clock_for_test(100.0);
+    ed.dock_reset_for_test("L(16:0)");
+    auto *rig = ed.scene().create("Pose858");
+    rig->add<Armature>();
+    auto *hand = ed.scene().create("Hand858", rig);
+    hand->add<Bone>();
+    ed.scene().create("Other858", rig)->add<Bone>();
+    ed.mark_changed_for_test("Two bones");
+    ed.command("select Pose858");
+    ed.command("anim new Pose858");
+    ed.command("anim key Other858 Position 1 60 7");
+    ed.command("anim key Hand858 Position 0 0 0");
+    ed.command("anim key Hand858 Position 0 60 6");
+    ed.command("select Hand858");
+    r34_steps(ed, 4);
+    auto clip = ed.anim_clip_for_test();
+    CHECK(clip && clip->tracks.size() == 2);
+    if (!clip) return;
+    const auto before = save_clip_text(*clip);
+    AnimationClip expected = *clip;
+    expected.track("Hand858", "Position", 0).set_key(10, 4);
+    const auto depth = ed.undo_steps_for_test();
+    ed.command("anim key Hand858 Position 0 10 4");
+    ed.command("anim frame 10");
+    r34_steps(ed, 2);
+    const auto keyed = save_clip_text(*clip);
+    CHECK(ed.undo_steps_for_test() == depth + 1 && keyed != before && keyed == save_clip_text(expected));
+    CHECK(has(ed, "anim:context:Frame 10", "Clip " + clip->name + "  Root #" + std::to_string(rig->id)));
+    CHECK(has(ed, "anim:context:Frame 10", "Bone #" + std::to_string(hand->id) + " Hand858"));
+    Recti play, ruler;
+    const bool ready = ed.button_rect_for_test("anim:Play", play) && ed.button_rect_for_test("anim_ruler", ruler);
+    CHECK(ready);
+    if (!ready) return;
+    r34_click(ed, play.x + play.w / 2, play.y + play.h / 2);
+    CHECK(ed.anim_for_test().playing && ed.anim_preview_for_test());
+    CHECK_NEAR(hand->local().position.x, 4.0f, 1e-4f);
+    ed.set_clock_for_test(100.25);
+    r34_steps(ed, 2);
+    CHECK(has(ed, "anim:context:Frame 25  Playing"));
+    const int x = ruler.x + ruler.w / 2;
+    const float frame = std::round(ed.anim_frame_at_for_test(x));
+    r34_click(ed, x, ruler.y + ruler.h / 2);
+    CHECK(ed.anim_frame_for_test() == frame && ed.anim_for_test().playing);
+    ed.command("anim stop");
+    ed.command("anim preview off");
+    r34_steps(ed, 2);
+    CHECK(!ed.anim_for_test().playing && !ed.anim_preview_for_test() && !ed.anim_record_for_test());
+    CHECK_NEAR(hand->local().position.x, 0.0f, 1e-4f);
+    CHECK(save_clip_text(*clip) == keyed && ed.undo_steps_for_test() == depth + 1);
+    ed.command("undo");
+    r34_steps(ed, 2);
+    clip = ed.anim_clip_for_test();
+    CHECK(clip && save_clip_text(*clip) == before);
+  });
+
+  test("0858: zooming the clip leaves Sequencer ticks and scrub positions in sequence frames", [=] {
+    Editor ed;
+    ed.init_headless(1600, 1050);
+    ed.record_buttons_for_test(true);
+    ed.dock_reset_for_test("V(0.500,L(16:0),L(17:0))");
+    ed.command("select Cube");
+    ed.command("anim new Timing858");
+    ed.command("anim key . Position 0 60 3");
+    ed.command("seq new Sequence858");
+    const auto clip = ed.anim_clip_for_test();
+    const auto seq = ed.seq_for_test_sequence();
+    CHECK(clip && seq);
+    if (!clip || !seq) return;
+    ed.command("seq add \"" + clip->asset_path + "\" 0 12 Cube");
+    ed.command("anim frame 17");
+    ed.command("seq frame 3");
+    r34_steps(ed, 4);
+    const auto clip_text = save_clip_text(*clip), seq_text = save_sequence_text(*seq);
+    const auto depth = ed.undo_steps_for_test();
+    Recti anim, seqr;
+    const bool ready = ed.button_rect_for_test("anim_ruler", anim) && ed.button_rect_for_test("seq_ruler", seqr);
+    CHECK(ready);
+    if (!ready) return;
+    CHECK(has(ed, "seq:context:Frame 3", "Clip " + clip->asset_path + "  Target Cube"));
+    auto wheel = r34_mouse(R34ET::Wheel, anim.x + anim.w / 2, anim.y + anim.h / 2);
+    wheel.wheel_y = 1.0f;
+    ed.step_frame_headless({r34_mouse(R34ET::MouseMove, wheel.x, wheel.y)});
+    ed.step_frame_headless({wheel});
+    r34_steps(ed, 2);
+    CHECK(ed.anim_for_test().view_start > 0);
+    Recti tick;
+    const bool drawn = ed.button_rect_for_test("seq:tick:30", tick);
+    CHECK(drawn);
+    if (!drawn) return;
+    CHECK(tick.x == seqr.x + (int)std::lround(30.0f / (std::max(60.0f, seq->end_frame()) * 1.15f) * seqr.w));
+    r34_click(ed, tick.x, tick.y + tick.h / 2);
+    r34_steps(ed, 2);
+    CHECK(ed.seq_for_test().frame == 30 && ed.anim_frame_for_test() == 17);
+    CHECK(has(ed, "seq:context:Frame 30") && has(ed, "anim:context:Frame 17"));
+    CHECK(save_clip_text(*clip) == clip_text && save_sequence_text(*seq) == seq_text && ed.undo_steps_for_test() == depth);
+  });
+}
+
 void run_animation_tests() {
+  tests_animation_0858();
   tests_round300();
   tests_round301();
   tests_round302();

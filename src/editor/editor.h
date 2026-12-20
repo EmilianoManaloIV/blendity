@@ -3617,7 +3617,7 @@ class Editor {
   void anim_sheet_input(const AnimationClip &clip, const Recti &ruler, const Recti &sheet, int row_h, float end);
   void anim_end_drag(const AnimationClip &clip, const Recti &sheet, int row_h, float end);
   void draw_animation_window(const Recti &r);
-  void draw_anim_ruler(const Recti &ruler, const Recti &sheet, float end);
+  void draw_anim_ruler(const Recti &ruler, const Recti &sheet, float end, bool sequence = false);
   void anim_pick_curve(int track, bool add);
   /* Task 0069: the dopesheet's rows (a vector property's axes grouped) and selecting keys by row or box. */
   struct AnimRow {

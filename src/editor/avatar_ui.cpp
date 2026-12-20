@@ -2,6 +2,7 @@
 // The VRChat avatar kit (round 356, task 0333): Create Visemes, the shape keys' problems, the avatar's checklist - the
 // mixing and the checks are scene/visemes'.
 #include "editor.h"
+#include "animation_context.h"
 
 #include "../scene/visemes.h"
 #include "../core/core.h"
@@ -168,7 +169,9 @@ void Editor::draw_avatar_window(const Recti &r) {
   ui::Layout lay{{r.x + u.px(6), r.y, r.w - u.px(18), r.h}, r.y + u.px(6) - off};
   lay.row_h = u.row_h();
   GameObject *root = puppet_rig_of(active_object());
-  u.label(lay.row(), root ? "Avatar: " + root->name : std::string("Select the avatar (its mesh, root or a bone)"), u.theme.text_bright);
+  animation_context::label(u, lay.row(), "avatar", root ? "Avatar " + animation_context::object(*root) : "Select the avatar (its mesh, root or a bone)");
+  if (GameObject *g = active_object(); g && g->get<Bone>())
+    animation_context::label(u, lay.row(), "avatar", "Bone " + animation_context::object(*g));
   draw_fix_model_section(lay, root);  // (round 357: CATS' tab starts with Fix Model)
   draw_model_options_section(lay, root);  // (round 358)
   draw_pose_shape_section(lay, root);

@@ -4,6 +4,7 @@
 // drag a bar to move it, its ends to trim it; overlaps crossfade), the selected bar's settings, and the triggers that
 // jump to a clip in Play. Preview poses the scene without an undo step, as the Animation window's.
 #include "editor.h"
+#include "animation_context.h"
 
 #include "../scene/sequence.h"
 #include "../scene/scene.h"
@@ -361,17 +362,19 @@ void Editor::draw_seq_toolbar(const Recti &bar, GameObject *root) {
   SeqBarFlow flow(u, bar);
   int &x = flow.x;
   const int bh = flow.step - u.px(6);
-  auto button = [&](int w, const char *label, bool on, const char *tip) {
+  auto button = [&](int w, const char *label, bool on, const char *tip, const char *why = nullptr) {
     flow.need(w + u.px(3));
     const Recti b{x, flow.y, w, bh};
     x += w + u.px(3);
-    const bool hit = u.button(b, label, on);
+    const bool hit = u.button_enabled(b, label, !why, why, on);
     u.tooltip(tip);
     return hit;
   };
-  if (button(u.px(64), "Preview", seqr_.preview, "Shows the sequence at the playhead on the scene; turning it off puts the scene back.")) seq_set_preview(!seqr_.preview);
+  SequencePtr s = seq_sequence();
+  const char *why = playing_ ? "Stop scene Play first." : !s ? "Choose or create a sequence first." : nullptr;
+  if (button(u.px(64), "Preview", seqr_.preview, "Shows the sequence at the playhead on the scene; turning it off puts the scene back.", seqr_.preview ? nullptr : why)) seq_set_preview(!seqr_.preview);
   if (button(u.px(26), "|<", false, "First frame")) seq_set_frame(0.0f);
-  if (button(u.px(30), seqr_.playing ? "||" : ">", seqr_.playing, "Play the sequence in the Scene view (Preview)")) {
+  if (button(u.px(30), seqr_.playing ? "||" : ">", seqr_.playing, "Play the sequence in the Scene view (Preview). Click again to pause.", seqr_.playing ? nullptr : why)) {
     seqr_.playing = !seqr_.playing;
     if (seqr_.playing) seq_set_preview(true), seqr_.play_from = seqr_.frame, seqr_.play_clock = now_seconds();
   }
@@ -380,7 +383,6 @@ void Editor::draw_seq_toolbar(const Recti &bar, GameObject *root) {
   if (u.int_field(u.id("seq_frame"), {x, flow.y, u.px(56), bh}, fr, 0, 1000000)) seq_set_frame((float)fr);
   x += u.px(60);
   /* The sequence menu (the scene's sequence): the sequence assets, then Create New Sequence. */
-  SequencePtr s = seq_sequence();
   std::vector<std::string> names{"(no sequence)"};
   const std::vector<std::string> &paths = seq_paths();
   int cur = 0;
@@ -399,7 +401,7 @@ void Editor::draw_seq_toolbar(const Recti &bar, GameObject *root) {
     else seq_pick(root, pick ? paths[(size_t)pick - 1] : "");
   }
   x += cw + u.px(4);
-  if (button(u.px(76), "Add Track", false, "A new track on top: its clips win over the ones below for the numbers they animate.") && s)
+  if (button(u.px(76), "Add Track", false, "A new track on top: its clips win over the ones below for the numbers they animate.", why) && s)
     seq_edit("Add Track", [](Sequence &q) {
       q.tracks.emplace_back();
       q.tracks.back().name = "Track " + std::to_string(q.tracks.size());
@@ -742,7 +744,15 @@ void Editor::draw_sequencer_window(const Recti &r) {
   const Recti details{body.x, lanes.bottom(), body.w, det_h}, triggers{body.x, details.bottom(), body.w, trig_h};
   const float end = std::max(60.0f, s->end_frame()) * 1.15f;
   u.canvas.fill_rect({body.x, body.y, body.w, row_h}, u.theme.strip);
-  draw_anim_ruler(ruler, lanes, end);
+  std::string context = "Sequence " + s->name;
+  if (const SeqInstance *item = seq_selected(*s)) {
+    context += "  Selected " + item->name;
+    if (!item->clip.empty()) context += "  Clip " + item->clip;
+    if (!item->target.empty()) context += "  Target " + item->target;
+  }
+  animation_context::label(u, {body.x + u.px(4), ruler.y, list_w - u.px(8), row_h}, "seq",
+                           animation_context::playhead(seqr_.frame, seqr_.playing, seqr_.preview) + "  " + context, context + "\n" + s->asset_path);
+  draw_anim_ruler(ruler, lanes, end, true);
   draw_seq_lanes(*s, list, lanes, lane_h, end);
   int from = 0, to = 0;
   if (stack_drag_end("tracks", from, to)) seq_move_track(from, to);

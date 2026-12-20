@@ -3,6 +3,7 @@
 // Inspector's MeshFilter section (which keeps modeling). Blender spreads these over Object Data, Pose Mode and the
 // Weight Paint mode's tool settings; Unity has none of it built in.
 #include "editor.h"
+#include "animation_context.h"
 
 #include "../scene/scene.h"
 
@@ -123,9 +124,10 @@ void Editor::draw_rigging_window(const Recti &r) {
   if (mf && !mf->mesh) mf = nullptr;
   Bone *bone = a ? a->get<Bone>() : nullptr;
   {
-    const std::string who = std::string(root ? "Skeleton: " + root->name : "No skeleton selected") +
-                            (mf ? "   Mesh: " + mesh_obj->name : std::string("   (select a mesh to skin or paint)"));
-    u.label(lay.row(), who, u.theme.text_bright);
+    animation_context::label(u, lay.row(), "rig", root ? "Rig " + animation_context::object(*root) : "Select a rig or a skinned mesh");
+    if (bone) animation_context::label(u, lay.row(), "rig", "Bone " + animation_context::object(*a));
+    if (mf) animation_context::label(u, lay.row(), "rig", "Mesh " + animation_context::object(*mesh_obj));
+    else if (!bone) u.label(lay.row(), "Select a mesh to skin or paint.", u.theme.text_dim);
   }
   auto section = [&](const char *title) {
     lay.space(u.px(4));
