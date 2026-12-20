@@ -2033,13 +2033,16 @@ void run_hci_tests() {
     Kb::move_into(ed, content);
     Kb::key(ed, platform::KEY_F6);
     CHECK(Kb::tab_to(ed, add) >= 0);
-    Kb::key(ed, platform::KEY_TAB);
     Kb::move_into(ed, scene);  // (over the Scene view, where Tab is Edit Mode)
+    CHECK(Kb::on(ed, add()) && !ed.ui_for_test().wants_keyboard());
     Kb::key(ed, platform::KEY_TAB);
     std::printf("    a control focused, pointer over the Scene view, Tab: Edit Mode %d, focus %s\n", (int)ed.in_edit_mode(), rect_str(Kb::focus(ed)).c_str());
     CHECK(!ed.in_edit_mode());
-    CHECK(!Kb::focus(ed).empty());
-    /* ...but a shortcut that is not one of the six keys does: Ctrl+K opens the palette. */
+    CHECK(!Kb::focus(ed).empty() && !Kb::on(ed, add()));
+    // Auto Colliders follows Add Component. A number field reached by Tab owns the keyboard while editing.
+    Kb::key(ed, platform::KEY_TAB, platform::MOD_SHIFT);
+    CHECK(!add().empty() && Kb::on(ed, add()) && !ed.ui_for_test().wants_keyboard());
+    /* With a button focused, Ctrl+K still opens the palette. */
     CHECK(ed.popup_count_for_test() == 0);
     Kb::key(ed, platform::KEY_K, platform::MOD_CTRL);
     std::printf("    Ctrl+K with a control focused: %zu popups\n", ed.popup_count_for_test());
