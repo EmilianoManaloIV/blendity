@@ -14229,6 +14229,44 @@ static void tests_round839() {
       }
     CHECK(cap == 2);
   });
+  test("N-gon mode (0839): half-degree neighbors cannot wrap the selection around a cylinder", [] {
+    Editor ed;
+    ed.init_headless(1000, 680);
+    ed.command("select Cube");
+    GameObject *g = ed.selected_object();
+    CHECK(g && g->get<MeshFilter>());
+    if (!g || !g->get<MeshFilter>()) return;
+    g->get<MeshFilter>()->mesh = primitives::cylinder(1.0f, 2.0f, 720);
+    ed.command("ngon on");
+    ed.command("fsel 0");
+    CHECK(ed.edit_face_selected(0));
+    for (size_t f = 1; f < 722; ++f) CHECK(!ed.edit_face_selected(f));
+    CHECK(ed.cage_edge_for_test(2, 3) != 0);
+  });
+  test("N-gon mode (0839): Select Coplanar then Dissolve never includes a hidden diagonal", [&] {
+    Editor ed;
+    const bool ok = setup(ed);
+    CHECK(ok);
+    if (!ok) return;
+    ed.command("ngon on");
+    ed.command("esel 0 1 1 2 2 3 3 0");
+    ed.command("editop select_coplanar");
+    CHECK(ed.edge_sel_count_for_test() == 4);
+    ed.command("editop dissolve");
+    CHECK(ed.selected_object()->get<MeshFilter>()->mesh->face_count() == 2);
+    auto bend = [&](float height) {
+      Mesh &m = *mesh_make_mutable(ed.selected_object()->get<MeshFilter>()->mesh);
+      m.positions[3].y = height;
+      ++m.deform_version;
+    };
+    bend(0.005f);
+    ed.command("esel 0 2");
+    CHECK(ed.edge_sel_count_for_test() == 1);
+    bend(0);
+    ed.command("editop dissolve");
+    CHECK(ed.edge_sel_count_for_test() == 0);
+    CHECK(ed.selected_object()->get<MeshFilter>()->mesh->face_count() == 2);
+  });
   test("N-gon mode (0839): material boundaries and deformed creases remain edges", [&] {
     Editor ed;
     const bool ok = setup(ed);

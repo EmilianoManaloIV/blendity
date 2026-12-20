@@ -2006,9 +2006,10 @@ void Editor::begin_redoable_op(const std::string &op, GameObject &g, MeshPtr &mp
   ProfileScope prof{prof_.ms_edit_op, {}};  // (run_last_op's own scope counts only the re-runs)
   note_edit_selection_before();
   const Mesh &m = *mp;
-  /* In edge mode the tools read exactly the selected edges. */
-  const std::unordered_set<uint64_t> edges = edge_sel_;
+  /* Normalize before copying the operator input. A deformation can have
+   * hidden a previously selectable edge since the last gesture. */
   const size_t nsel = edit_selection_faces(m);
+  const std::unordered_set<uint64_t> edges = edge_sel_;
   if (needs_selected_faces(op) && !nsel) {
     Log::warn("Select faces first (press 3 for face mode)");
     return;
@@ -2182,6 +2183,7 @@ void Editor::select_coplanar_op(const Mesh &m) {
     return;
   }
   const size_t added = meshops::select_coplanar(m, face_sel_);
+  if (ngon_mode_ && elem_ == EditElement::Edge) ngon_cache(m);
   if (elem_ == EditElement::Face) sync_vert_face_selection(true);
   else
     for (size_t f = 0; f < m.face_count(); f++) {
@@ -2190,9 +2192,13 @@ void Editor::select_coplanar_op(const Mesh &m) {
       const uint32_t ns = m.face_size(f);
       for (uint32_t k = 0; k < ns; k++) {
         vert_sel_[fv[k]] = 1;
-        if (elem_ == EditElement::Edge) edge_sel_.insert(Mesh::edge_key(fv[k], fv[(k + 1) % ns]));
+        if (elem_ == EditElement::Edge) {
+          const uint64_t key = Mesh::edge_key(fv[k], fv[(k + 1) % ns]);
+          if (!ngon_mode_ || !ngon_hidden_.count(key)) edge_sel_.insert(key);
+        }
       }
     }
+  if (ngon_mode_ && elem_ == EditElement::Edge) verts_from_edges();
   Log::info("Select Coplanar: %zu face%s added", added, added == 1 ? "" : "s");
   return;
 }
@@ -2281,10 +2287,11 @@ void Editor::edit_op_rest(const std::string &op, GameObject &g_ref, MeshPtr &mp)
         if (*p) ed.auto_smooth_after(p->get(), before);
     }
   } auto_smooth{*this, shallow_before(m)};
-  /* In edge mode the tools read exactly the selected edges. */
+  /* Normalize before copying the operator input. A deformation can have
+   * hidden a previously selectable edge since the last gesture. */
+  const size_t nsel = edit_selection_faces(m);
   const std::unordered_set<uint64_t> edges = edge_sel_;
   meshops::EdgeSelectionScope scope(elem_ == EditElement::Edge ? &edges : nullptr);
-  const size_t nsel = edit_selection_faces(m);
   if (op == "dissolve" || op == "connect" || op == "collapse") {
     size_t n = op == "dissolve" ? meshops::dissolve_edges(m, vert_sel_)
                : op == "connect" ? meshops::connect_vertices(m, vert_sel_)

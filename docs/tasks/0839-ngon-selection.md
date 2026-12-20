@@ -33,3 +33,6 @@ ADR 0186 and changelog.d/0839-ngon-selection.md with README entry.
 
 ## Outcome
 The Edit cage and face gestures now use the same region map. Separate Individual preferences start off for N-gon mode. Mesh > UV and the UV Editor expose Mark Sharp + Seam and Clear Sharp + Seam. Four modeling tests cover the cage, box, region inset, selection transitions, marks, Undo, materials and deformation. Static changelog, HCI and coverage checks passed during implementation. Joined native tests, device checks, independent review and CI remain with the Hub.
+
+## Review follow-up
+Require all corners to agree with the first face's plane, prevent transitive wrapping of curved surfaces, and rebuild hidden edges from the accepted groups. Normalize Edge selections before editing and after Select Coplanar. Add cylinder, shallow fold and Dissolve regressions.

@@ -21,7 +21,8 @@ void Editor::ngon_cache(const Mesh &m) {
   ngon_cache_deform_ = m.deform_version;
   ngon_cache_mesh_ = &m;
   ngon_cache_version_ = m.version;
-  ngon_hidden_ = meshops::coplanar_edges(m, kNgonAngle);
+  const auto candidates = meshops::coplanar_edges(m, kNgonAngle);
+  ngon_hidden_.clear();
   /* Regions: faces joined across hidden edges. */
   ngon_region_.assign(m.face_count(), -1);
   ngon_region_center_.clear();
@@ -31,6 +32,21 @@ void Editor::ngon_cache(const Mesh &m) {
       faces_of[Mesh::edge_key(m.face_verts(f)[k], m.face_verts(f)[(k + 1) % m.face_size(f)])].push_back((uint32_t)f);
   for (size_t f0 = 0; f0 < m.face_count(); f0++) {
     if (ngon_region_[f0] >= 0) continue;
+    // The lowest face index fixes the plane for the whole component. Local
+    // normal comparisons alone can walk all the way around a fine cylinder.
+    const Vec3 normal = m.face_normal(f0), origin = m.positions[m.face_verts(f0)[0]];
+    float extent = 0;
+    for (uint32_t i = 1; i < m.face_size(f0); ++i)
+      extent = std::max(extent, length(m.positions[m.face_verts(f0)[i]] - origin));
+    const float tolerance = 1e-6f * extent;
+    const float min_dot = std::cos(kNgonAngle * kDeg2Rad);
+    auto on_plane = [&](size_t f) {
+      if (!(dot(normal, m.face_normal(f)) >= min_dot)) return false;
+      for (uint32_t i = 0; i < m.face_size(f); ++i)
+        if (!(std::fabs(dot(normal, m.positions[m.face_verts(f)[i]] - origin)) <= tolerance)) return false;
+      return true;
+    };
+    const bool planar = on_plane(f0);
     const int r = (int)ngon_region_center_.size();
     std::vector<uint32_t> stack = {(uint32_t)f0};
     ngon_region_[f0] = r;
@@ -45,15 +61,19 @@ void Editor::ngon_cache(const Mesh &m) {
       area += a;
       for (uint32_t k = 0; k < m.face_size(f); k++) {
         const uint64_t key = Mesh::edge_key(m.face_verts(f)[k], m.face_verts(f)[(k + 1) % m.face_size(f)]);
-        if (!ngon_hidden_.count(key)) continue;
+        if (!planar || !candidates.count(key)) continue;
         for (uint32_t g : faces_of[key])
-          if (ngon_region_[g] < 0) {
+          if (ngon_region_[g] < 0 && on_plane(g)) {
             ngon_region_[g] = r;
             stack.push_back(g);
           }
       }
     }
     ngon_region_center_.push_back(c / area);
+  }
+  for (uint64_t key : candidates) {
+    const auto &faces = faces_of.at(key);
+    if (ngon_region_[faces[0]] == ngon_region_[faces[1]]) ngon_hidden_.insert(key);
   }
 }
 
