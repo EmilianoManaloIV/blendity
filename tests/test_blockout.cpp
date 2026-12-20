@@ -5760,6 +5760,37 @@ static void tests_round479_handles() {
     CHECK(ed.undo_depth_for_test() == depth);
   });
 
+  test("0852: the remapped Learn key preserves a live Blockout handle until release or cancel", [] {
+    for (bool cancel : {false, true}) {
+      Editor ed;
+      auto *box = r479_piece_scene(ed, kR479Camera, 0, {0, 0, 0}, {2, 2, 2});
+      ed.command("keymap bind window.learn F7");
+      CHECK(ed.shortcut_text_for_test("window.learn") == "F7");
+      const size_t depth = ed.undo_depth_for_test();
+      int hx = 0, hy = 0, tx = 0, ty = 0;
+      CHECK(ed.blockout_handle_pixel_for_test("+x", hx, hy) && ed.project_to_window({2.0f, 0.0f, 0.0f}, tx, ty));
+      r479_press(ed, hx, hy);
+      r479_move(ed, tx, ty);
+      CHECK(ed.blockout_dragging_for_test());
+      const float size = box->get<BlockoutPiece>()->size.x;
+      CHECK(size > 2.5f);
+      ed.step_frame_headless({r477_key(platform::KEY_F7)});
+      ed.step_frame_headless({r477_key(platform::KEY_F7, false)});
+      CHECK(ed.blockout_dragging_for_test() && box->get<BlockoutPiece>()->size.x == size);
+      CHECK(ed.lesson_for_test() == lesson_index("blockout"));
+      CHECK(ed.ui_for_test().tooltip_text_for_test().find("Blockout") != std::string::npos);
+      if (cancel) {
+        ed.step_frame_headless({r477_key(platform::KEY_ESCAPE)});
+        ed.step_frame_headless({r477_key(platform::KEY_ESCAPE, false)});
+      }
+      r479_release(ed, tx, ty);
+      CHECK(!ed.blockout_dragging_for_test());
+      CHECK(ed.focused_window_for_test() == (int)WindowKind::Learn);
+      CHECK(box->get<BlockoutPiece>()->size.x == (cancel ? 2.0f : size));
+      CHECK(ed.undo_depth_for_test() == depth + (cancel ? 0 : 1));
+    }
+  });
+
   test("blockout handles: Esc and the right button put the piece back byte for byte and leave no undo step", [] {
     for (int how = 0; how < 2; how++) {
       Editor ed;

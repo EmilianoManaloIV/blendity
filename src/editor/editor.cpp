@@ -1598,7 +1598,7 @@ void Editor::draw_menubar(const Recti &r) {
   });
   u.popup(u.id("Help"), u.px(260), [this] {
     auto &u = ui_;
-    if (u.menu_item("Learn Blendity", key("window.learn").c_str(), false, true, Icon::Book)) dock_open(WindowKind::Learn);
+    if (u.menu_item("Learn Blendity", key("window.learn").c_str(), false, true, Icon::Book)) open_hint_lesson();
     if (u.menu_item("Keyboard Shortcuts")) { dock_open(WindowKind::Learn); lesson_ = 2; }
     if (u.menu_item("Welcome: Where Are You Coming From...")) dialog_ = Dialog::FirstRunTier, welcome_low_ = false;  // (task 0261)
     u.tooltip("The first-run question again: Unity, Unreal, Blender or Photoshop & Substance keys, in one go.");
@@ -1775,7 +1775,7 @@ void Editor::draw_toolbar(const Recti &r) {
     u.mark_widget(lr);
     u.tooltip("Learn: lessons for every tool, with things to try.");
   }
-  if (hot && u.in.pressed[0]) dock_open(WindowKind::Learn);
+  if (hot && u.in.pressed[0]) open_hint_lesson();
   if (playing_) u.canvas.fill_rect({r.x, r.bottom() - u.px(2), r.w, u.px(2)}, u.theme.focus);
   draw_layout_dialogs();  // Save / Delete Layout (task 0055)
 }

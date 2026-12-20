@@ -18,6 +18,10 @@ namespace bl {
 static const Lesson kLessons[] = {
     {"Welcome to Blendity", "How this editor and this tab work", R"(
 Blendity is Blender's modeling core rebuilt inside a Unity-style editor. You navigate, select and organise the scene the way Unity does. The data underneath (meshes, modifiers, edit-mode operators) follows Blender's design and source code.
+# Help for the current task
+Use the Learn Window shortcut shown under Help > Learn Blendity. It follows the control you reached by keyboard, then the active tool or panel. The status bar's question mark opens the same help. During a Blockout resize you can read a short explanation while holding the handle. Release or cancel to see the full lesson.
+Tab to an unavailable Unwrap command to see what it needs. Its explanation stays beside the control even when a job fills the status bar.
+# Reading a lesson
 Each lesson connects three layers so you can move between the two programs and understand both:
 - The Unity concept you can see on screen (a window, tool or shortcut).
 - The equivalent Blender concept, plus the folder in Blender's C/C++ source where it lives (the blender folder next to this project).
@@ -53,7 +57,7 @@ An install holds two programs: Blendity, which uses only its own code and always
 ! cmd:manual | Open the manual
 ! layout:Learning | Use the Learning layout (Learn tab beside the Scene)
 ! lesson:1 | Next: the editor layout
-)"},
+)", "welcome"},
     {"The Editor Layout", "Unity windows and Blender editors", R"(
 Unity and Blender both split one window into panels. Unity calls them windows and docks them with tabs. Blender calls them editors inside screen areas, and you split or join areas by dragging their corners. Both programs let you save arrangements: Unity Layouts, Blender Workspaces.
 | Unity window | Blender editor | What it does
@@ -160,7 +164,7 @@ Reference & Planning has GameObject > Reference Image...: a picture to model fro
 ! cmd:alltools on | Show All Tools
 ! layout:Default | Back to Default (everything)
 ? A tool you need isn't in the menu in this layout. What do you do? | Its key and its console command still work; or Window > Layouts > Show All Tools; or switch to the layout of that stage.
-)"},
+)", "layout"},
     {"Navigating the Scene View", "Unity controls vs Blender controls (shortcut sheet)", R"(
 Both programs describe the viewport camera as a pivot point, an orientation and a distance. Navigation changes these three values. Blender stores them in RegionView3D as ofs, viewquat and dist. Unity's SceneView has pivot, rotation and size. Blendity uses Unity's mouse mapping.
 | Action | Unity / Blendity | Blender
@@ -182,7 +186,7 @@ The camera position is pivot - forward x distance. The view matrix is built with
 ? Why does clicking the Y cone of the Scene Gizmo give an orthographic top view? | Looking straight down an axis is used for precise alignment, and parallel projection keeps sizes comparable. Blender does the same with Auto Perspective when you press Numpad 7.
 ! tool:View | Select the View (hand) tool
 ! frame | Frame the selection (F)
-)"},
+)", "navigation"},
     {"GameObjects, Components and Objects", "Two ways to build a thing in a scene", R"(
 In Unity everything in a scene is a GameObject. A GameObject is an empty container with a Transform. Behaviour comes from the components you add: a MeshFilter holds geometry, a MeshRenderer draws it, a Light emits light, a Rigidbody falls.
 Blender uses a fixed structure instead. An Object has a transform and exactly one data-block that decides its type (Mesh, Camera, Light, Curve...). Extra behaviour is attached through modifiers, constraints and physics settings.
@@ -209,7 +213,7 @@ Some fields name another object: a Boolean's or a Lattice's Object, a Curve modi
 Each object field says what it takes, as Unity's do: a skin's Armature reads None (Armature) until you drop an armature on it, then Armature (Armature); a Lattice modifier's Object takes only a Lattice, a Boolean's only a mesh. Drag an object of the wrong kind over a field and it turns red; let go and nothing changes (the Console says why). The small target at the field's right (Unity's object picker) lists None and every object of that kind in the scene. Fields that hold a file work the same way with the Project window: drag a clip (.anim) onto an Animation's Clip, or a .seq onto a Sequencer's Sequence; the picker lists the project's files of that kind. A press on a file row that turns into a drag doesn't select the file, so the Inspector stays where it was.
 ? A Skin's Armature field turns red as you drag the Cube over it. Why? | The field takes objects with an Armature component; the Cube has none, so the drop would be refused.
 ! cmd:create Armature; create Cube; component SkinModifier | A Cube with a Skin modifier: drag the Armature from the Hierarchy onto its Armature field
-)"},
+)", "objects"},
     {"Hierarchy, Parenting and the Scene Graph", "Local vs world space", R"(
 The Hierarchy (Blender: Outliner) shows the scene graph: a tree in which every child is positioned relative to its parent. A child's world matrix is the parent's world matrix multiplied by the child's local matrix, applied recursively up to the root.
 - Unity: drag one object onto another in the Hierarchy to parent it. Drag it onto empty space to unparent it.
@@ -223,7 +227,7 @@ Each GameObject caches its world matrix with a dirty flag. When you edit a trans
 @ blender/source/blender/editors/space_outliner
 ? You parent a cube at world position (2,0,0) to an empty at (1,0,0). What is the cube's local position? | (1,0,0). The world position stays (2,0,0), so the local offset from the parent is 2 - 1 = 1 on X.
 ! window:Hierarchy | Show the Hierarchy
-)"},
+)", "hierarchy"},
     {"Move, Rotate, Scale", "Transform tools and gizmos", R"(
 | Tool | Unity / Blendity | Blender
 | View / Hand | Q | (navigate with the middle mouse button)
@@ -251,7 +255,7 @@ Every object rotates and scales around its origin, the point its Transform posit
 ! tool:Move | Move tool (W)
 ! tool:Rotate | Rotate tool (E)
 ! tool:Transform | Transform tool (Y)
-)"},
+)", "transform"},
     {"Coordinate Systems and Handedness", "Y-up left-handed vs Z-up right-handed", R"(
 | | Unity / Blendity | Blender
 | Up axis | +Y | +Z
@@ -265,7 +269,7 @@ Why reverse the order? Mirroring one axis turns a clockwise loop of vertices int
 > [GEA1] 5.2 Points and Vectors (left- vs right-handed coordinate systems)
 @ blender/source/blender/io/wavefront_obj  (axis conversion options)
 ? A model exported from Blender appears inside-out in another tool. What are the two likely causes? | Flipped normals (fix with Mesh > Flip Normals, or Blender Alt+N > Flip), or a handedness conversion that mirrored an axis without reversing the face winding.
-)"},
+)", "coordinates"},
     {"Meshes: Vertices, Edges, Faces", "How the two programs store geometry", R"(
 A polygon mesh is a list of vertex positions plus faces that index into it (FoCG 12.1 "indexed meshes"). Blendity stores meshes exactly like modern Blender does:
 - positions[] - one point per vertex
@@ -285,7 +289,7 @@ Flat shading uses one normal per face. Smooth shading averages the normals of th
 @ blender/source/blender/blenkernel/intern/mesh_normals.cc
 ? A cube has 8 vertices, 12 edges and 6 faces. Check Euler's formula V - E + F. | 8 - 12 + 6 = 2. That holds for any closed mesh with no holes, and extruding or insetting keeps it true.
 ! create:Cube | Create a Cube and read its stats in the Inspector
-)"},
+)", "meshes"},
     {"Edit Mode: Modeling Like Blender", "Vertices, faces, extrude and inset", R"(
 Unity has no built-in mesh modeling; the ProBuilder package adds it. Blendity gives you Blender's Edit Mode inside the Unity-style Scene view:
 | Action | Blendity | Blender
@@ -325,7 +329,7 @@ The editor's colours are a theme: Preferences > Theme, or the console's theme co
 ? Why do the themes keep red, green and blue for the X, Y and Z axes? | Every 3D program uses them; a theme may change their shade, but changing their meaning would mislead.
 ! cmd:theme Emiliano Light | Switch to Emiliano Light
 ! cmd:theme Dark | Back to Dark
-)"},
+)", "edit"},
     {"Modifiers vs Components", "Non-destructive editing and Catmull-Clark", R"(
 Blender's modifier stack changes a mesh on the fly without touching the original: Subdivision Surface, Mirror, Smooth... Each modifier feeds the next. Unity has no modifier stack. Any procedural change is done by a script component.
 Blendity combines the two ideas: modifiers are components, shown together in the Inspector's Modifiers panel as Blender's stack. Add Modifier lists them by Blender's groups: Edit (Weld), Generate (Array, Bevel, Boolean, Decimate, Mirror, Screw, Solidify, Subdivision Surface, Triangulate, Wireframe) and Deform (Cast, Curve, Displace, Lattice, Mesh Deform, Simple Deform, Smooth). They run from the top down, and the result is cached until the mesh or a setting changes. Each header has Blender's three toggles: Edit Mode (draw the result while you edit the cage), Viewport and Render. Its menu applies, duplicates, copies to the other selected objects or moves the modifier. Apply bakes one modifier into the mesh, like Blender's Ctrl+A; Apply All bakes the whole stack.
@@ -967,7 +971,7 @@ Two habits from Blender 5.3: pressing the Animation window's ruler while the cli
 ? Why is a bone's world motion pasted onto an object with keys on every frame? | The object's parent may move or turn differently, so the world matrix is made local to that parent frame by frame; only a key on each frame reproduces it exactly.
 ? Paste Pose Flipped at Influence 0: what happens? | The pose that is already there is mirrored (Blender blends first, then flips), so a centre bone or one side's own pose is flipped in place.
 ? You press the ruler while the clip plays and then Esc. Where does playback go on from? | From the frame you scrubbed to - release and Esc both start it again there; a clip that was not playing stays stopped.
-)"},
+)", "components"},
     {"Cameras and Projection", "Scene camera, Game camera, FOV and clipping", R"(
 The Scene view has its own editor camera. The Game view renders through the Camera component, preferring the object named Main Camera. In Blender, the viewport is the editor camera and the scene's active camera is the one you look through with Numpad 0.
 | Setting | Unity | Blender
@@ -996,7 +1000,7 @@ Perspective projection stores depth non-linearly (FoCG 8.4). Most precision sits
 > [GEA2] 11.2 Lights, Camera, Action!
 ? Why does setting Near to 0.0001 make distant surfaces flicker? | Depth precision is spread non-linearly between the near and far planes. A very small near value leaves almost no precision far away, so surfaces at similar depths fight (z-fighting).
 ! window:Game | Show the Game view
-)"},
+)", "cameras"},
     {"Overlays: See the Mesh, Hide the Rig", "The Scene view's overlay layers", R"(
 A rigged character in the Scene view is its mesh under a thicket of bones, control shapes, icons and outlines.
 The Overlays menu in the Scene view's bar (Blender: the Overlays popover; Unity: the Gizmos menu) turns each layer
@@ -1012,7 +1016,7 @@ remembered between sessions.
 overlay list prints each layer's state; overlay <layer> on|off sets one and overlay all on|off the lot - the same
 names as the menu: bones, controls, icons, points, origins, footprints, outline, grid, gizmos, stats.
 ? You want to see a character's skin while dragging its IK targets. Which layers do you turn off? | Bones (and perhaps Selection Outline); Rig Controls stay on, so the IK handles are still drawn and can be dragged.
-)"},
+)", "overlays"},
     {"How This Editor Renders", "A software rasterizer you can read", R"(
 Unity and Blender draw with the GPU: Unity's render pipelines, and Blender's EEVEE or Workbench through its draw manager (Cycles is a path tracer). Blendity has no GPU dependency, so it implements the classic pipeline on the CPU, in src/render/raster.cpp:
 - Vertex stage: transform positions to clip space and light each vertex.
@@ -1029,7 +1033,7 @@ Open the Profiler window to toggle each optimisation and watch the cost change.
 @ blender/source/blender/gpu/intern/gpu_select.cc  (Blender's GPU-based selection)
 ? Why sort triangles into tiles before rasterizing in parallel? | Each tile has its own pixels and depth values, so threads never write the same memory. No locks are needed, and each tile's data stays in the CPU cache.
 ! window:Profiler | Open the Profiler
-)"},
+)", "renderer"},
     {"Lights and Materials", "Diffuse, specular and ambient", R"(
 Blendity's MeshRenderer uses the classic shading model: Lambertian diffuse, a Blinn-Phong highlight, and a sky/ground hemisphere ambient term. Unity's Standard and URP Lit shaders, and Blender's Principled BSDF, are physically based extensions of the same ideas. They add energy conservation, a metallic workflow and microfacet roughness.
 | Concept | Unity | Blender
@@ -1056,7 +1060,7 @@ A spot light lights a cone along its forward axis and fades between the inner an
 @ blender/intern/cycles/kernel/light/spot.h, blender/intern/cycles/kernel/light/area.h
 @ blender/intern/cycles/kernel/svm/blackbody.h
 ! cmd:create Spot Light; set Light.UseColorTemperature 1; set Light.Temperature 2700 | Add a warm spot light above the scene
-)"},
+)", "materials"},
     {"Play Mode and the Game Loop", "Update, physics and why changes revert", R"(
 Press Play (Ctrl+P). Blendity copies the scene and starts the game loop. Every frame it updates the components (Rotator, Oscillator, PlayerController) and then steps physics (Rigidbody). Press Stop to restore the copy, so edits made while playing are lost. That matches Unity's behaviour, and it surprises everyone the first time.
 Blender has had no game engine since 2.80; the UPBGE fork continues it. The closest built-in idea is animation playback (Space), and rigid body simulations (Bullet) bake over the timeline.
@@ -1073,7 +1077,7 @@ Each frame measures elapsed time, clamps it so one hitch can't break the simulat
 ? You move an object during Play mode and press Stop. Where does it go? | Back to where it was before Play. The editor restores the scene copy taken when Play started.
 ! component:Rigidbody | Add a Rigidbody to the selection
 ! play | Press Play
-)"},
+)", "play"},
     {"Assets, Scenes and Files", "The Project window and file formats", R"(
 Unity projects are folders: every file in Assets/ is an asset, and scenes are text (YAML) files. Blender keeps everything in a single .blend file: meshes, materials, scenes, even UI layout. Other files are linked in or appended.
 | Concept | Unity | Blender | Blendity
@@ -1112,7 +1116,7 @@ Bridges connect by themselves: while Live Link listens (it starts with Blendity 
 ? You restart Blendity and its port changes because 40100 is taken. Do the bridges need the new port typed? | No. Blendity writes the port it got into ~/.blendity/livelink.json, and every bridge with Auto Connect on reads that file every 2 seconds while it is not connected.
 ? Does a bridge's hello let Unity change your Blendity scene? | No. The hello only names the program in the Live Link window; the link stays one way and nothing else a client sends is read.
 ! window:Live Link | Open the Live Link window (Install a Bridge is in it)
-)"},
+)", "assets"},
     {"Undo, Selection and Memory", "Snapshots and copy-on-write", R"(
 Unity records undo per object (Undo.RecordObject). Blender's global undo stores snapshots of the whole file ("memfile undo") and only writes the parts that changed. Edit Mode has its own mesh undo.
 Blendity takes a snapshot of the scene graph after each completed action: a gizmo drag, an Inspector edit, an operator. Mesh data is not copied. Snapshots share meshes through reference counting, and a mesh is cloned only when you are about to modify a shared one (copy-on-write). Blender does the same with "implicit sharing", so an undo step costs memory only for what actually changed.
@@ -1123,7 +1127,7 @@ Blendity takes a snapshot of the scene graph after each completed action: a gizm
 ? You extrude three faces of a 50k-face mesh. How many times is the mesh copied, and where does the Profiler show what the operator itself cost? | Once: the mesh before the operator is the undo step's own pointer, which nothing writes, and the operator works on one copy of it (task 0165). The Profiler's "Edit Mode: operator / mesh writes / overlap check" row shows the operator's own time - the rest of the frame is the render meshes rebuilt and the views redrawn.
 ? You extrude three faces and undo. What is selected afterwards? | The three faces you extruded: undo gives back the mesh and the Edit Mode selection it had before the operator, as Blender does; redo gives back the extruded faces' selection (task 0167).
 ? Select More on a big mesh: which views draw again, and why does the shadow map stay? | Only the Scene view, whose cage shows the selection. A selection operator changes the selection and nothing else - the mesh is not copied, so the shadow map and the Game view see the same mesh and keep their pictures (task 0166). With the views on the card, the card tints the selected faces itself from a bit per triangle.
-)"},
+)", "undo"},
     {"Performance and Stress Testing", "Finding limits and efficiencies", R"(
 Every engine has a profiler: Unity's Profiler window, and Blender's statistics overlay and --debug timings. Blendity has a Profiler window and a separate headless program, blendity_stress, that pushes each subsystem until it breaks a time budget. It then writes a report to stress/results/.
 - Triangles per frame until the renderer exceeds 16.7 ms (60 FPS)
@@ -1171,7 +1175,7 @@ In Edit Mode, yellow rings mark vertices lying on top of each other and magenta 
 ? You undo an extrude on a big mesh. Why are the rings back at once? | The geometry is the same as before the extrude, and the answer for it was kept: nothing is checked again.
 ? Why does a drag's release cost almost nothing to check? | Only the moved vertices and the edges at them are binned and tested again; every other pair is kept from the last check.
 ? Why can Between frames be longer than the frame itself? | The loop waits for the next frame's turn under the cap. Blendity's frame pacer keeps that wait from running long (Windows rounds plain waits up to 15.6 ms), so at a 60 fps cap the frames start 16.7 ms apart unless a frame itself takes longer.
-)"},
+)", "performance"},
     {"References", "The papers behind Blendity's features", R"(
 Some of Blendity's features come straight from research papers. Each one is listed here with the feature it became and where to find it, so you can read the original next to the code. The code cites the same papers in its comments.
 # Modeling
@@ -1219,7 +1223,7 @@ Some of Blendity's features come straight from research papers. Each one is list
 - Noise in materials and procedural textures (gradient noise and its fractal sums).
 > Perlin, K. (2002) Improving noise. SIGGRAPH '02.
 > [FoCG] 11.5 Procedural 3D Textures
-)"},
+)", "references"},
     {"UV Mapping", "Seams, unwrapping and the UV Editor", R"(
 A texture is a flat image, but a mesh is a surface in 3D. UV mapping gives every face corner a 2D coordinate (u, v) inside the image. Blender stores UVs per face corner, so two faces that share a vertex can still use different parts of the texture. Unity stores UVs per vertex (Mesh.uv), so the importer splits a vertex wherever its UVs differ. Blendity keeps Blender's per-corner layout and splits only in the render cache.
 | Task | Blendity | Blender | Unity
@@ -1258,7 +1262,7 @@ Smart UV Project needs no seams but cuts a curved surface into many small island
 A mesh with several materials usually has a texture for each, and each texture needs its own 0-1 square. The UV Editor's Material picker (or Materials > Edit UVs, or uv material <name>) edits only that material's faces: Unwrap, Pack and the transforms leave the other materials' UVs alone, and those faces are drawn as a faint outline (uv others hide hides them). Blender gets the same by selecting one material's faces in Edit Mode before opening the UV Editor.
 ? You pack the UVs with only the Trim material chosen. What happens to the Paint material's islands? | Nothing: Pack fills 0-1 with Trim's islands only, and Paint's keep their own layout in their own texture's square.
 ! cmd:window UV Editor; uv material all | The UV Editor on every material again
-)"},
+)", "uv"},
     {"Materials and Textures", "Principled BSDF behind a Unity Material", R"(
 A Unity Material picks a shader (Standard or URP Lit) and fills its slots: Base Map, Metallic, Smoothness, Normal Map, Emission. A Blender material is a node graph, usually one Principled BSDF node with Image Texture nodes plugged in. Blendity shows a Unity-style Material in the Inspector and evaluates Blender's Principled BSDF underneath.
 | Blendity field | Blender Principled BSDF | Unity Standard / Lit
@@ -1377,7 +1381,7 @@ Procedural textures, axis materials and Box mapping are computed by Blendity's s
 ? Why can't a Mirror modifier be baked in place? | The images go on the base mesh's UVs, and the mirrored half shares them: it would repeat the base's images. Apply the modifier first, or export with Bake Textures, which bakes what it exports.
 ? Why is a normal map stored as Non-Color? | Its RGB values are vector components, not colours. Converting them from sRGB would bend every normal.
 ! cmd:select Sphere; texture colorgrid | Put a Color Grid texture on the Sphere
-)"},
+)", "textures"},
     {"Render Engines", "Rasterized (EEVEE-like) vs Path Traced (Cycles-like)", R"(
 Blender has two main engines: EEVEE rasterizes triangles in real time; Cycles traces light paths and converges to a physically based image. Unity's equivalents are the URP/HDRP rasterizer and HDRP's path tracer. Blendity has both, running on the CPU.
 | Scene view mode | Blendity | Blender | Unity
@@ -1412,7 +1416,7 @@ MoonRay is DreamWorks' production renderer, made open source in 2023 (Apache-2.0
 ! cmd:engine moonray; render; window Render | Render the Main Camera in MoonRay (the path tracer renders it when MoonRay isn't installed)
 ? Why does Blendity run MoonRay as a separate program instead of building it in? | MoonRay needs a dozen libraries Blender doesn't ship, builds only on Linux and macOS, and is large. As its own program it stays optional: nothing changes for anyone who doesn't download it.
 ? A point light looks brighter near the floor in MoonRay than in the path tracer. Why? | MoonRay's lights fall off physically, with the square of the distance; Blendity's follow Unity's Range curve. The two are matched at one metre, so closer surfaces get more light in MoonRay.
-)"},
+)", "engines"},
     {"Light, Sky and Tone Mapping", "World settings, HDRIs and view transforms", R"(
 Everything not covered by a light comes from the environment: Blender's World, Unity's Lighting window (Environment). Blendity's World settings live in the Render window.
 | Source | Blendity | Blender | Unity
@@ -1445,7 +1449,7 @@ The physical sky has a sun, and since round 542 it lights the scene when no Dire
 ! cmd:set World.SunLightsScene false | Sun Lights Scene off: the look before Blender 5.3, the sky's ambient alone
 ! cmd:set World.SunLightsScene true; set World.SunIntensity 2 | The sky's sun back, twice as strong
 ! cmd:set World.SunElevation 15; set World.SunRotation 90 | Place the sun 15 degrees above the positive X horizon. An enabled Directional Light takes precedence over both angles.
-)"},
+)", "lighting"},
     {"Editing: Develop a Render", "Exposure, white balance, curves and crops without touching the file", R"(
 # Developing a picture
 A render rarely leaves as it came out: a little more light, a warmer white, a curve that lifts the shadows, a crop. Window > Editing (or the Editing layout) does that last pass inside Blendity. Open the Render window's last render with Render, or any image with Open... (or drop it on the window). Add Adjustment puts a step on the stack; the stack runs top to bottom, and every step can be turned off with its box, moved with ^ and v, or removed. Before / After draws a line across the picture: the source on its left, the result on its right; drag it.
@@ -1478,7 +1482,7 @@ Use as Camera Look gives the Main Camera the stack's look as camera filters, so 
 ? You apply an edit to a brick texture, then change the bricks' rows. Does the edit stay? | The edit's layer stays on top, but it holds the picture made from the old bricks. Edit the texture again (it opens the new bricks' colour with your adjustments) and Apply.
 ? Your stack has Exposure, Clarity and a masked Shadows. What does Use as Camera Look give the camera? | A Color Grading with the exposure. Clarity and the masked Shadows are left out and named in the Console.
 ! cmd:develop look | Give the Main Camera this stack's look
-)"},
+)", "develop"},
     {"Baked and Realtime Lighting", "Lightmaps, light modes, probe volumes and voxel GI", R"(
 Light that bounces between surfaces is either baked ahead of time with the path tracer, or computed live by Realtime GI. Baked light costs about 1 ms a frame to show; live GI costs time whenever a view re-renders. The Lighting window (Window > Rendering > Lighting) holds both, as in Unity.
 | Piece | Blendity | Unity | Blender
@@ -1607,7 +1611,7 @@ Since round 485 a Unity material keeps what its .mat says in the places round 48
 ? A wall's mask map is polished in its scratches (alpha 0.9) and dusty elsewhere (alpha 0.1), half and half, with Smoothness Scale 1. What roughness does the wall get, and what is lost? | 0.5 everywhere: 1 minus the alpha's mean. The contrast between scratches and dust is lost until a texture slot can name a channel.
 ? You typed a new Roughness on a Unity material, then chose Reimport Unity Materials. Where did your number go, and why is there nothing to undo? | It was replaced by the value read from the .mat: Blendity never writes a Unity material's file, so reading it again shows the file's values, as a restart would - and reading a file is not an edit.
 ! cmd:unity rematerials | Read every Unity material again from its file; the Console says how many changed and whether gloss maps are being measured
-)"},
+)", "bake"},
     {"Advanced Modeling Tools", "Edge loops, loop cuts and generative modifiers", R"(
 Edge mode (press 2) selects edges. An edge loop is a chain of edges running straight through 4-way vertices, around a cylinder or across a grid. Loops are how modellers add detail: you cut a new loop exactly where a bend needs geometry.
 | Tool | Blendity | Blender | ProBuilder
@@ -1631,7 +1635,7 @@ They stack with SubdivisionSurface: Mirror, then Solidify, then Subdivision is a
 ? Why does an edge loop stop at the top of a UV sphere? | The pole vertex has many edges (one per segment), so there's no single straight continuation.
 ! cmd:select Plane; edit edge | Edit the Plane in edge mode
 ! cmd:select Cube; component MirrorModifier | Add a MirrorModifier to the Cube
-)"},
+)", "modeling"},
     {"Libraries and Performance", "Blender's external libraries, and making the CPU go fast", R"(
 Blender doesn't write everything itself. It builds on about 40 external libraries: ray tracing, denoising, colour science and image formats. Blendity uses the same prebuilt set when it finds a blender/lib folder next to the project. Without it, every feature falls back to Blendity's own dependency-free code. Type libs in the Console to see which backends are active.
 | Library | Used for in Blendity | Used in Blender for | Fallback
@@ -1667,7 +1671,7 @@ The job system splits loops across every core: tiles in the rasterizer, rows whe
 ? Why can a faster algorithm make a scene slower? | Overhead. OpenSubdiv is built for animated meshes and GPUs, and on small one-off subdivisions Blendity's direct Catmull-Clark is about 3x faster. Measure at the sizes you actually use.
 ! cmd:libs | List the active libraries in the Console
 ! cmd:select Cube; component DecimateModifier | Add a Decimate modifier (meshoptimizer) to the Cube
-)"},
+)", "libraries"},
     {"Bevel, Bridge and Push Through", "Edge tools, joining faces, and adjusting the last operation", R"(
 Blender's edge tools change topology rather than just moving vertices. Each one is an operator: it reads the selection, rebuilds part of the mesh, and leaves the new geometry selected so you can keep working.
 | Tool | Blendity | Blender | ProBuilder / Unity
@@ -1701,7 +1705,7 @@ After an operator runs, a panel at the bottom left of the Scene view shows its s
 ? Why does a hole through a cube change Euler's formula? | V - E + F = 2 - 2g, where g is the number of holes (the genus). A cube with a tunnel has g = 1, so V - E + F = 0.
 ! cmd:select Cube; edit edge all; editop bevel | Bevel every edge of the Cube
 ! cmd:select Cube; edit face; fsel facing 0 0 -1; editop inset; editop push_through | Inset the Cube's front face and push it through
-)"},
+)", "bevel"},
     {"Rendering on the GPU", "Vulkan, ray tracing hardware and combined CPU + GPU rendering", R"(
 A path tracer does the same small job millions of times: follow one ray, bounce it, add up the light. A GPU runs tens of thousands of these at once, so the same render finishes many times faster. Cycles has a backend for each vendor (CUDA and OptiX for NVIDIA, HIP for AMD, oneAPI for Intel, Metal for Apple). Blendity uses one portable API, Vulkan, which every one of those GPUs supports.
 | | Blendity | Blender (Cycles) | Unity (HDRP)
@@ -1828,7 +1832,7 @@ Two more things the editor used to redo every frame are kept now. The card is se
 ? You orbit 50,000 plain cubes. Which work is left each frame? | The camera's: the view matrices, the card's passes and what depends on the eye - the instance list itself is kept.
 ? Why is the card's id of each texture part of what makes the kept list valid? | The list holds the ids; a texture that landed since, or a mesh sent again under another id, would leave the list pointing at the old ones - so the ids are asked for again, and a changed answer builds the list again.
 ! cmd:viewport device gpu; benchscene cubes10k; window Profiler | Orbit 10,000 cubes: the Profiler's "instance arrays kept / gathered" row counts the frames that kept their list
-)"},
+)", "gpu"},
     {"Points, Lines, N-gons and Booleans", "Building from a vertex, SketchUp faces, combining solids", R"(
 Blender can start a model from a single vertex. Ctrl+E (Blender's E) on a vertex grows an edge: a "wire" or loose edge that no face uses yet. Ctrl+E on that edge grows a face. Blendity keeps those wire edges in the mesh (Mesh::loose_edges), saves them, and lets the Screw modifier sweep them into a solid.
 @ blender/source/blender/bmesh/operators/bmo_extrude.cc
@@ -1866,7 +1870,7 @@ Meshes that were drawn on, imported or cut with Booleans can carry doubled verti
 ! cmd:create Cube; edit vertex; editop solve_mesh | Solve Mesh on a Cube (nothing to fix: the toast says so); then F9 for the Weld Distance and the Merge Angle
 ? You select half of a model and run Solve Mesh. A doubled vertex on the other half is left. Why, and how do you clean everything? | It works inside the selection only, so a seam you split on purpose elsewhere stays split. Deselect everything and run it again: with nothing selected it cleans the whole mesh.
 ? Solve Mesh finds two flat faces side by side but doesn't merge them into one. What stops it? | Flat faces merge only where the texture is continuous: if the UVs jump across the shared edge (a seam), the edge is marked as a seam or sharp, or the faces use different materials, merging would break the look, so the edge stays (task 0438).
-)"},
+)", "drawing"},
     {"Drawing in Perspective", "SketchBook's guides over the scene, and the model built from the construction lines", R"(
 A drawing pad on a desktop, or the pen on a 2-in-1: Blendity draws the way a perspective drawing is constructed, and the construction lines are the model's. Nothing is guessed from the drawing: a solid is made when you ask, from the strokes that fix it, and stays yours to move, cut and pull.
 # Rulers and guides
@@ -1903,7 +1907,7 @@ A picture-plane layer remembers the camera it was first drawn in and fades as yo
 # Lifting a scaffold
 A whole scaffold drawn on the picture plane under the 3-point guide - a box, a cylinder beside it, their lines - lifts in one command (sketchlift): lines meeting at their ends share a point, a line drawn toward a vanishing point runs along that axis, and the depths are solved from that with the junction nearest the middle at the pivot distance. The result is a Scaffold wire object to build from, never a mesh. Lines toward no vanishing point, and parts tied to nothing, land where the gauge puts them.
 ? You drew a whole box-and-cylinder scaffold on the picture plane under the 3-point guide. How does it get into the scene? | sketchlift: lines meeting at their ends share a point, a line drawn toward a vanishing point runs along that axis, and the depths are solved from that with the junction nearest the middle at the pivot distance - a Scaffold wire object to build from with the Draw tools (task 0227).
-)"},
+)", "perspective"},
     {"Customizing the Editor", "The Wheel, panels anywhere, a shortcut for anything, UI files", R"(
 Unity gives you layouts; Blender gives you workspaces and a keymap editor. Blendity has both and three more handles: the Wheel, docking into any window (or a second screen), and a UI file that saves the whole arrangement.
 # The Wheel
@@ -1941,7 +1945,7 @@ Preferences > UI file writes the layouts, shortcuts and panels to one file to sh
 ? I export my rigged character for Unity and it arrives stiff. | Export to FBX or glTF (.glb): a mesh with a Skin modifier goes at rest with its skeleton, its weights and its rig's clip (the export option Armatures and Animation), its shape keys as blend shapes. OBJ, STL, PLY and USD write the mesh as posed.
 ! cmd:create Cube; create Armature; export fbx all Exports/Learn Rig.fbx | A cube bound to an armature (automatic weights) exported to FBX: Unity, Blender and Unreal read its skeleton and weights
 ? Can I make a surface without the Console? | Yes: GameObject > New Surface (or the Textures window's New > Surface on the Selected Object). A layer's menu gives the mask presets, Group with the Layer Below and Save as Smart Material; Bake Mesh Maps... opens a dialog with the size and samples.
-)"},
+)", "customize"},
     {"Sculpting", "Brushes, masks, polygroups, and four ways to add resolution", R"(
 Sculpting is modelling by touch: a brush moves the vertices under it, falling off to the edge of its disc. ZBrush's pillars are here - brushes, masks, polygroups, Dynamic Subdivision, DynaMesh, ZRemesher (QuadriFlow) and Sculptris Pro (Dyntopo).
 # Try it
@@ -1963,7 +1967,7 @@ The pipeline order: sculpt > remesh > unwrap > bake mesh maps > paint. A remesh 
 > [GEA2] ch. 10 The Rendering Engine - why a game wants the retopologized quads, not the sculpt
 @ source/blender/editors/sculpt_paint (Blender's sculpt mode, Dyntopo and the remeshers)
 ? Why remesh before painting? | The paint lives in the UVs' texels; a remesh makes a new mesh with new UVs, so the paint would have nothing to sit on. Sculpt, remesh, unwrap, bake, then paint.
-)"},
+)", "sculpt"},
     {"Painting the Surface", "Mesh maps, the layer stack, the brush, smart materials, export", R"(
 Substance Painter's pipeline: bake the mesh maps, build a stack whose masks read them, paint on top, drop smart materials on, export the texture set as the engine wants it.
 # Try it
@@ -1984,7 +1988,7 @@ Substance Painter's pipeline: bake the mesh maps, build a stack whose masks read
 > [GEA2] ch. 10.6 Materials, textures and shaders in the rendering pipeline
 @ source/blender/editors/sculpt_paint/paint_image_proj.cc (Blender's Project Paint)
 ? The paint shows on the wrong side of a thin plate. | It should not: every texel is projected through the camera and depth-tested against what the view shows, so the far side is left alone. If it does, the plate is thinner than the depth tolerance - zoom in and paint again.
-)"},
+)", "paint"},
     {"The Hand-painted Look", "Light painted into the texture, a brush that behaves like paint", R"(
 Blizzard's and Riot's textures carry their light in the colour: a value pass first, the light baked or painted, then brushwork on top, and a shader that does not relight it.
 # Try it
@@ -2004,7 +2008,7 @@ Blizzard's and Riot's textures carry their light in the colour: a value pass fir
 > [GEA2] ch. 10.1 Foundations of Depth-Buffered Triangle Rasterization - the unlit path
 @ source/blender/editors/sculpt_paint (Blender's texture paint brushes)
 ? Why does the engine wash out my painted light? | A lit material adds its own light on top. Set the material's Shading Model to Hand-painted: it shows the texture as it is, and the glTF carries KHR_materials_unlit so the engine does the same.
-)"},
+)", "hand-painted"},
     {"Stylized Environments", "Strokes as geometry, foliage and scatter, a painted sky and fog", R"(
 A Ghibli-styled scene is cards with painted alphas whose normals are faked so a bush reads as one volume, props scattered by hand, a painted sky and fog carrying the palette.
 # Try it
@@ -2022,7 +2026,7 @@ A Ghibli-styled scene is cards with painted alphas whose normals are faked so a 
 > [GEA2] ch. 10.4 Visual Effects and Overlays - particle and card systems, fog as a post effect
 @ source/blender/editors/gpencil (Blender's Grease Pencil strokes)
 ? Why fake the normals on foliage cards? | Each card is flat, so lit on its own it reads as a flat sprite; pointing every card's normal away from the bush's centre makes the light fall over the bush as over one sphere - the trick every hand-painted game uses.
-)"},
+)", "stylized"},
     {"Drawing like SketchBook", "The Draw tab as a sketchbook: one toolbar, a canvas you turn, brushes and the puck", R"(
 The Draw tab works the way SketchBook Pro does: the drawing fills the tab, one slim toolbar runs along the top, the canvas zooms, pans, turns and flips under the pen, and the brushes float beside it with the puck for their size and opacity. The strokes stay lines - Lift and Build from Sketch still work on them.
 # The canvas
@@ -2043,7 +2047,7 @@ Space tapped over the pad, or the pen held still on it for half a second, opens 
 ? You want your references beside the drawing while you draw. How, and where do they live? | The Board (Window > Board, or the Drawing with References layout, which puts it beside the pad): drop images from the system, paste a screenshot with Ctrl+V or drag them from the Project window; move, scale and turn them by their handles. It keeps itself in Assets/Boards a second after each change and opens again next time; images from outside the project are copied into Assets/Textures/References.
 ? Your pen display has a dial. How do you make it zoom the canvas - or change the brush's size instead? | Leave the dial on its default key pair (Ctrl- / Ctrl+): over the pad it zooms about the pen. Or set it to the mouse wheel in the tablet's driver and pick More > Wheel / Dial > Brush Size (or Turn the Canvas, or Brush Opacity); Ctrl with it still zooms. The express keys' Photoshop shortcuts work too: B, E, [ ], Ctrl+0 to fit, Space held to pan.
 ? With the pen in hand and no keyboard, how do you switch to the Eraser and back? | Hold the pen still on the pad for half a second: the Wheel opens with the Eraser on it; flick toward it and lift. Do the same for the brush you were drawing with.
-)"},
+)", "sketch"},
     {"Papers", "Drawing on pages of your own, not in the scene", R"(
 The Draw tab's Paper source is a page of its own: a paper, kept in Assets/Papers. What you draw there isn't in the scene - the Scene and Game views show nothing of it and take no pen while the pad is on Paper, and a paper's perspective guide never turns a camera. Keep as many papers as you like; each has its own undo and saves itself a second after a change.
 # Papers
@@ -2060,7 +2064,7 @@ A reference board can hold your papers beside your images: Boards > New Paper He
 ! cmd:layout Drawing with References | The pad and the board side by side
 ! cmd:board newpaper | A new paper on the board
 ? You keep a character's references and three sketches of it. How do you get them in one place, and send the whole sheet to a friend? | Put the images and the papers on one board (Boards > Add Paper, or New Paper Here, or drag a .paper from the Project window); each paper shows its drawing. Then Boards > Export... > Format: PDF (or PNG) > Export...: one picture of the whole board, written in the background.
-)"},
+)", "papers"},
     {"Blender's Shader Nodes in the Textures Window", "The texture stack with Blender's node ideas: presets by theme, Mapping", R"(
 A Blendity texture is a stack of layers, not a node graph: each layer is what one or a few of Blender's shader nodes do, in the order they are stacked. A generator is a texture node (Noise, Voronoi, Wave, Checker, Brick, Gradient), a filter a converter (Color Ramp, Levels, Hue / Saturation, Invert), and a layer's Blend is a Mix node's mode.
 # Presets by theme
@@ -2087,7 +2091,7 @@ A layer's Blend has Blender's Mix modes - Darken, Lighten, Difference, Soft Ligh
 ? In Blender you would run a Noise Texture into a ColorRamp set to Constant to get three hard tones. Here? | Add a Color Ramp layer above the noise; click the bar where you want a third tone (a stop of the ramp's colour there), pick each stop's colour under the bar, and set Interpolation to Constant. Input: Height reads the noise below.
 ? You want cracked dry mud: dark lines where cells meet, lighter in the middle of each. Which layer and settings? | A Voronoi layer with Feature: Distance to Edge - 0 on the borders between cells (Edge Color there), rising toward each cell's middle (Color); Cells sets how many. For tiles with straighter sides use F1 with Distance: Manhattan (diamonds) or Chebyshev (squares) - Distance to Edge always measures straight, as Blender's does.
 ? In Blender you would put a Mapping node between Texture Coordinate and a Noise Texture to make the noise twice as fine and turned. Where is that here, and why might Scale 1.5 come out as 2? | In the Noise layer's Mapping group: Map Scale U and V 2, Map Rotation as you like. With Seamless on, the scale is a whole number of repeats (and the turn a quarter turn), so the tile's edges still meet - 1.5 would leave a seam where the tile repeats. Turn Seamless off for a one-off picture.
-)"},
+)", "nodes"},
     {"Fog with a Volume Material", "Surface Type Volume (Fog): a mesh's inside as fog, Blender's Principled Volume", R"(
 In Blender, fog is a Principled Volume plugged into a material's Volume output: the mesh bounds a medium that light scatters in. In Blendity it is a Surface Type: **Volume (Fog)** hides the mesh's surface and fills its inside. A box around a room is a foggy room; a sphere is a cloud. The mesh must be closed - a fog on a mesh with holes says so above its fields.
 # The fields
@@ -2099,7 +2103,7 @@ F12 with Path Tracing draws the fog truly: light scattered inside it, its soft s
 ? You want light shafts from a window into a dusty room. What do you make, and how do you see the shafts? | A box filling the room with a Volume (Fog) material: a low Fog Density (0.05-0.2), Fog Anisotropy around 0.6 so the light scatters forward, and a sun through the window. The shafts are lighting, so render with Path Tracing (F12) - the views show only the haze.
 ? Above your fog's fields: "This mesh is open", with 4 open edges. What went wrong and what do you do? | The fog is on an open mesh - a Plane, or a box with a face deleted - so a ray that enters never meets the far side. Use a closed mesh: Make Faces (Close Holes) in the Tools window fills the holes, and Select Non-Manifold finds them.
 ? Blender lets one material have both a glass surface and smoke inside. How do you do that here? | With two meshes: the glass shell with a Glass material, and a slightly smaller copy inside it with a Volume (Fog) material such as the Smoke preset. A material here is either a surface or a fog.
-)"},
+)", "volume"},
     {"Working Faster with Textures and Materials", "Reset to Default, Add Layer's search, the preview up to a layer", R"(
 The Textures and Materials windows have a few habits from Blender and Substance that save time.
 # Reset to Default
@@ -2115,7 +2119,7 @@ The Materials window's Of Type... makes a material from a preset, grouped: Basic
 ? You pushed a Voronoi's Randomness to 1 and its Cells to 40 and don't remember what they were. How do you get them back without undoing everything since? | Right-click each field's name and choose Reset to Default: each goes back to a new Voronoi's value, the other edits stay.
 ? A stack of six layers looks wrong and you suspect the third. How do you see what the stack looks like up to it? | Alt+click the third layer's name: the preview shows the first three only (a line over it says "Up to ..."). Alt+click it again to see all six.
 ? A Levels layer is on but nothing changes, and its row says "Writes nothing". What now? | Every Writes switch of it is off, so it changes no output: open the layer and tick Writes Albedo, Writes Roughness or whichever it should change.
-)"},
+)", "texture-tools"},
     {"Flatten to the Camera (the 2D Look)", "Camera Flatten: depth squashed toward the camera, shaded as modelled", R"(
 Anime games such as Guilty Gear Xrd look drawn partly because their characters are flattened toward the camera: the depth along the view is squashed about a point in the body or the head, so perspective no longer swells the nose or a hand reaching toward you. The picture is the shape an artist would draw, and the lighting stays as modelled.
 # Camera Flatten
@@ -2131,7 +2135,7 @@ The Game view, F12 and Camera Preview show the flattened shape; the Scene view k
 ? With Amount at 1 the lighting still looks round. Why isn't it flat too? | Only where things are drawn changes: the shading reads the true shape's normals, so the light and the toon bands stay as modelled - that is what keeps the 2D look from looking like a cardboard cut-out.
 ? A character punches at the camera and the fist should swell as in a drawn action shot. What do you set? | A Camera Flatten on the arm (or the fist's mesh) with Amount below 0 - -0.5 keeps half again the depth toward the camera - or Mode Focal Length with a short lens such as 14 mm; the Scene view keeps the true arm.
 ? The face and the body are one skinned mesh and you want the face flatter than the body. Can you? | Not with one mesh: a Camera Flatten reaches whole meshes. Split the face into its own mesh object below the root and give it its own Camera Flatten with a higher Amount - a child's own one wins.
-)"},
+)", "flatten"},
     {"Shapes by the Camera's Angle", "View Angle Shapes: shape keys that come in as the camera turns, as a 2D artist corrects each view", R"(
 A drawn character is corrected for every view: in profile the mouth slides to the side of the face, from below the chin shortens, the hair's silhouette changes. Guilty Gear Xrd does it in 3D with shape keys that come in by the camera's angle - View Angle Shapes does the same.
 # A row a correction
@@ -2149,7 +2153,7 @@ The Game view, Camera Preview and F12 show it; the Scene view keeps the model as
 For a correction no shape key covers - a jaw that reads too narrow in one shot - put a Lattice round the head, tick Align to Camera and give the head a Lattice modifier naming it. In the camera views the box turns to face the camera, so its X points move the silhouette left and right on screen and its Y points up and down, whatever way the camera looks; the Scene view keeps the model, and the box's own rotation doesn't count (its place and size do) - edit the points watching the Game view. Key the points to keep the correction to one shot.
 ! cmd:create Lattice; set Lattice.AlignToCamera 1 | A Lattice facing the camera in the camera views
 ? With Align to Camera on, why doesn't the lattice change anything in the Scene view? | It shapes what the camera sees: out of the camera views it moves nothing, so the model you edit stays true.
-)"},
+)", "shapes"},
     {"Animating Any Property", "Insert Keyframe on any field, materials and visibility, Record and Add Property", R"(
 Almost everything in the Inspector can be animated: the Transform, a light's intensity and colour, a camera's focus, a modifier's amount, a material slot's Base Color, Roughness or Emission, shape keys, and whether the object is shown (Active).
 # Keying a field
@@ -2163,7 +2167,7 @@ The Animation window's Add Property lists everything by group - Object, Transfor
 ? You want a lamp to flicker: its Intensity going up and down over two seconds. How? | Select the lamp (or its root), make a clip in the Animation window, then at a few frames right-click Intensity in the Light component and Insert Keyframe after setting a value - or turn Record on and just drag Intensity at each frame.
 ? A door should vanish at frame 40 and come back at 80. Which property? | Active (Add Property > Object > Active, on the door - not on the clip's root itself): key it on (1) before, off (0) at 40 and on at 80; its keys are Constant, so it switches rather than fades.
 ? You animated the roughness of a material and another object changed too. Why? | The two share the material asset: an animated material is the material itself. Give the object its own (the slot's New Material) before animating it.
-)"},
+)", "animation"},
     {"The Books and the References", "Two PDFs, one reference list, and what the licence means", R"(
 Blendity has two books, written once (round 409), in the repository's docs/ folder and attached to every release on GitHub (not inside an installed Blendity): Blendity-Architecture.pdf, how the software works - its layers, one frame and one edit, the scene and the renderers, the bridges, the agentic development lifecycle with its diagrams and artifacts, how it is built, tested and released - and Blendity-User-Guide.pdf, the editor stage by stage for an artist coming from Unity, Blender, Maya, 3ds Max, SketchUp, Unreal or Adobe's tools. Each release attaches both. The manual (docs/MANUAL.md), the architecture notes and this tab stay the living record: where they and the books disagree, the files are newer.
 # One reference list, generated
@@ -2185,7 +2189,7 @@ Emiliano Manalo directs Blendity. Anthropic's Claude Code assisted through 1.0.0
 ! cmd:manual | Open the manual (the books are in the repository's docs/ and on the Releases page)
 ! lesson:18 | The References lesson: the papers behind the features
 ! cmd:libs | Which of Blender's libraries this build uses, each with its licence in licenses/README.md
-)"},
+)", "books"},
     {"Where the Time Goes", "The frame, the jobs, the badge, and the suite that measures them", R"(
 Blendity promises one thing about speed before any other (ADR 0105, round 411): while a job runs - a bake, a render, a remesh, an import - no editor frame takes more than 50 milliseconds, and the views keep their last picture. An operation that can't be split (a Boolean, a save) may take one frame of at most 100 milliseconds; anything longer runs on a worker, listed in the job tray with its progress, time left and Cancel. Unity's editor makes the same promise with its background importers and progress bars; Blender shows a job's progress in its status bar.
 # Reading the frame
@@ -2309,7 +2313,7 @@ Specks (round 486): a speck is a small round spot that one bake has and the next
 ? Round 484 measured a world whose bake had more specks at 2048 samples than at 1024. How can more samples make a bake worse? | The samples did not: the filter's trust in them did. It scaled the measured noise down with the sample count, so at 2048 samples a texel lit by two lucky rays looked even steadier than at 1024 and was left alone. The scale is right only for light that many samples share.
 ! cmd:lighting variancescale on; bake | 14. Bake with rounds 465 to 485's reading of the noise, wait for it, then save and measure as in steps 2-5
 ! cmd:lighting variancescale auto | 15. Back to the reading by the samples that carry the light (the default)
-)"},
+)", "profiling"},
     {"Blockout: pieces that build one mesh", "Boxes, cylinders and spheres that add or cut, and one mesh that follows them", R"(
 A Blockout is a room, a wall, a building made the way a level designer blocks one out: not by editing a mesh but by placing pieces - boxes, cylinders, spheres - that add to the shape or cut from it. The Blockout object carries the result, one closed mesh; the pieces are the objects below it and the only thing you edit. Move, turn, scale or resize a piece, switch it off, delete it, drag it under another parent: the mesh is made again from the pieces, on a worker, so the editor never waits for it.
 # Try it
@@ -2326,7 +2330,7 @@ A Blockout is a room, a wall, a building made the way a level designer blocks on
 ? A Blockout has a box and a cylinder cutting a hole. You drag the cylinder with the Move gizmo. Does the Scene view's mesh follow every frame of the drag? | It follows as builds land: each frame the pieces change, the mesh is asked for again on a worker, the build that is running finishes and is shown, then the newest state is built - so the mesh is one build behind the piece, never half done. The wire of the piece follows the cursor at once.
 ? Why does Edit Mode refuse a Blockout instead of turning it into an ordinary mesh? | The pieces are the document and the mesh is derived from them: converting would drop the pieces, and any edit made to the mesh would be overwritten by the next rebuild. Move or resize the pieces; a later round adds Bake to Mesh for when you want an ordinary mesh.
 @ source/blender/modifiers/intern/MOD_boolean.cc (Blender's Boolean modifier with a Collection of operands)
-)"},
+)", "blockout"},
     {"Rooms: air, walls, doors and windows", "A piece that is a room, rooms that merge or keep their walls, openings and Intersect", R"(
 A room is a Blockout piece whose shape is its air - what you walk in - and which brings its own walls, floor and ceiling. Put two rooms so their air overlaps and they become one connected space: the wall between them is gone exactly where the air is shared. Doors and windows are cuts with a sill and a head height that sit on a wall. Everything is still derived: change a thickness or move a room and the mesh is made again.
 # Try it
@@ -2349,7 +2353,7 @@ For a turning staircase, choose L stairs. Drag the run, width and landing handle
 ? You add a column (an Add box) from floor to ceiling in a room. Is it cut away with the room's air? | No. The air removes room walls only, so the column stays and is one solid with the floor and the ceiling; there is no face where it meets them.
 ? A door's Sill is 0 and its Head 2.1. What does the wall look like? | A door-shaped opening from the floor up: two jambs and a head, with no step. A window with a sill leaves wall below it, so it has four faces and no hole in the wall's faces.
 @ source/blender/modifiers/intern/MOD_boolean.cc (Union, Difference and Intersect: what a room's walls and an Intersect piece are built from)
-)"},
+)", "rooms"},
     {"Dragging rooms out", "Handles on a piece's faces, snapping to the other pieces, the Room tool, and F9", R"(
 Typing sizes is exact but slow. A selected Blockout piece shows a small square on each face: pull one and that face moves while the opposite face stays where it was, the way a box is stretched in SketchUp or UModeler. The Room tool goes further: you drag the footprint of a room on the ground or on a face, move the mouse up for its height, click, and the room is there - with its walls, floor and ceiling, in the active Blockout.
 # Try it
@@ -2374,7 +2378,7 @@ Typing sizes is exact but slow. A selected Blockout piece shows a small square o
 ? You drag a box's +X handle 1 m outward while holding Shift. How does the box change? | Both opposite faces move: the box grows 2 m in X about its centre and its position stays, where an ordinary drag grows it 1 m and shifts the position by half a metre so the other face stays.
 ? Why does dragging a handle on a piece scaled 2 times in X change its size by half the distance the face travels? | A handle moves the face under the mouse in the world; the size is in the piece's own units, which are twice as long here, so the size changes by the distance divided by the scale.
 ? Two boxes stand side by side with a 2 cm gap. You drag the facing handle toward the other box. What happens near the other face? | Within a few pixels it snaps onto the other face's plane, so the two faces are flush and the result has no face between them. Holding Ctrl turns that off.
-)"},
+)", "room-drag"},
     {"Ramps, stairs, arches and odd-shaped rooms", "Wedge, stairs, arch, an outline pulled up, any mesh as a piece, and the Draw Piece tool's Outline shapes", R"(
 A piece is not only a box, a cylinder or a sphere. A wedge is a ramp, stairs are a flight of steps, an arch is a ring cut into blocks, an outline is any closed figure in the floor plan pulled up into a wall of matter - an L-shaped room, a corridor with a bend - and any closed mesh of the scene can be a piece too. Each is an Add, a Subtract or an Intersect piece; a wedge and an outline can also be a room, with walls of an even thickness all the way round.
 # Try it
@@ -2396,7 +2400,7 @@ A piece is not only a box, a cylinder or a sphere. A wedge is a ramp, stairs are
 ? Two parts of an outline's cut lie in one plane, for instance the top of an L. How many faces does the top have in the result? | One: faces of a piece's parts that lie in one plane are one face, so the top of an L is one region, not one for each convex part.
 ? Why are stairs, an arch and a concave outline refused as Intersect pieces? | Intersect keeps what is inside every Intersect piece, which needs one convex shape; these are several convex solids, so the status names the piece and says why.
 ? A mesh piece's object is selected in the Hierarchy but not drawn. Where is it? | It is the Blockout's piece: the mesh is part of the Blockout's result while the piece is on, and shows as the piece's wire when it is selected; deleting or disabling the piece draws it again.
-)"},
+)", "stairs"},
     {"Drawing pieces on faces", "A Subtract box, a ramp, stairs or an arch drawn straight onto a face of a Blockout", R"(
 The Draw Piece (Room) tool (Shift+R, or Modeling Tools > Create > Blockout) draws a footprint on the ground or on any face and pulls it into a piece. Drawn on a face of a Blockout, the piece becomes a piece of that Blockout - whatever is selected - so a pocket, a window recess or a buttress is made where you look at it, as with SketchUp's rectangle and Push/Pull.
 # Piece and Operation
@@ -2420,7 +2424,7 @@ The Draw Piece (Room) tool (Shift+R, or Modeling Tools > Create > Blockout) draw
 ? You drag a rectangle 4 m by 2 m for Stairs and they climb the wrong way. What are the two ways to fix it? | While drawing, press R: each press turns the direction a quarter round the surface's normal, and the next stairs start that way. Afterwards, F9's Turn row or the Inspector's Turn 90 button turns the stairs in their footprint (a 4 by 2 flight becomes 2 by 4 in the same box).
 ? Why does a cutting arch come out filled while an arch that adds is a ring? | A Subtract arch is meant as an arched opening, so its inner radius is 0 and everything under the curve is cut; an arch that adds is the ring of blocks itself. The Inspector's Inner Radius changes either afterwards.
 ? You chose Wedge in the Shape dropdown and then Cylinder. What does the tool draw now? | A cylinder: a shape names its footprint - a wedge, stairs and an arch are drawn over a rectangle, a cylinder from a circle - so the last choice is the one drawn.
-)"},
+)", "piece-draw"},
     {"Rounding joins: the Blend radius", "A piece's Blend Radius melts it into what it touches: a rounded fillet or a rounded rim", R"(
 Joins in a Blockout are crisp by default. Give a piece a Blend Radius and it melts into what it touches, like a metaball made of primitives: everything the blend does not reach stays exactly what it was - flat walls, square corners, the same vertices - and only the join is rounded.
 # What the radius does
@@ -2440,7 +2444,7 @@ Joins in a Blockout are crisp by default. Give a piece a Blend Radius and it mel
 ? You give a piece a Blend Radius and look at a flat wall of the building far from it. What has changed there? | Nothing: the blend is meshed in a box of its own round the blended piece and stitched to the rest, so a face away from the box has the same corners as before. (A flat face that runs through the box is cut along it into two faces of one plane.)
 ? Field Cell is 0.1 m, you set a Blend Radius of 2 mm and the join stays sharp. Why? | The blend's grid is never finer than a thirty-second of Field Cell - 3 mm here - and a radius below that is no blend: the piece is built unblended and the status says so. Raise the radius or lower Field Cell; the Blend Detail does not change this.
 ? Why does a room's wall not round into its floor with a Blend Radius? | Rooms and Intersect pieces are not blended: the Blend Radius belongs to the Add and Subtract box, cylinder and sphere pieces, so a room has no such field.
-)"},
+)", "blend-radius"},
     {"Materials, baking and export of a Blockout", "A material for each class of face, textures at one real-world size, Bake to Mesh and Unbake, lightmaps and export", R"(
 A Blockout's faces take their materials by what they are - a floor, a wall, a ceiling, the outside of a shell, a cut - and its textures run at one real-world size over every piece, so they do not slide when a piece moves. When the shape is right, Bake to Mesh turns the Blockout into an ordinary mesh you can edit, and Unbake brings the pieces back.
 # A material for each class of face
@@ -2471,7 +2475,7 @@ A Blockout's faces take their materials by what they are - a floor, a wall, a ce
 ? You move a room 3 m along X in a Blockout with a textured wall in another room. What happens to the other room's texture? | Nothing: a face that kept its corners keeps its texture coordinates bit for bit, because they depend only on the face's own positions, the Texture Scale and its piece's offset.
 ? You Bake to Mesh, edit the faces in Edit Mode and then run blockout unbake. What happens? | It asks first: the mesh was edited since the bake and Unbake builds it again from the pieces, so the edits are lost. Cancel keeps the baked mesh; blockout unbake force skips the question.
 ? Two rooms stand side by side and one door's piece has its own Cut Material. Which faces change? | Only the faces that door cut: a piece's override changes its own faces, and the Blockout's Cut Material still covers every other cut.
-)"},
+)", "blockout-materials"},
     {"Snapping and joining Blockouts", "Lay one Blockout's wall flush against another's, and join the ones that touch into a single mesh", R"(
 Two Blockouts are two objects with two meshes, so their walls are not merged where they meet. Moving one against the other snaps its faces and corners to the other's, and when they touch the Inspector offers Join Blockouts: the pieces of both live under one Blockout, each in the place it stood in the world, and the walls they share become one wall.
 # Try it
@@ -2490,7 +2494,7 @@ Two Blockouts are two objects with two meshes, so their walls are not merged whe
 ? You press Join Blockouts and the second Blockout was turned 30 degrees. Do its pieces move? | No: each piece keeps its place in the world - its numbers and its turn are written for the new parent, so the pieces' boxes are where they were. What can change is what the build makes where the pieces overlap: the other Blockout's Subtract pieces and room air now come after the active one's pieces and cut it.
 ? Why does a Blockout dragged next to another stop at a wall without Ctrl, and slide past with it? | The snap puts a corner in the other's plane when it is within a few pixels; Ctrl turns that snap off for the drag (the grid's step takes over).
 ? Two Blockouts stand a metre apart. What does blockout join do? | With both selected it joins them anyway and says they do not touch; with only one selected it refuses, because no Blockout touches it.
-)"},
+)", "blockout-snap"},
     {"Modifiers on a Blockout", "Bevel a whole building, mirror half a plan, array a bay: a modifier stack that follows the pieces", R"(
 A Blockout takes modifiers like any mesh object, and they stay live: the pieces build the mesh, the modifiers run over what the pieces built, and when a piece moves both happen again - on background workers, so a drag does not wait for them. You still edit only the pieces; the modifiers are what is drawn, lit, collided with and exported.
 # Try it
@@ -2512,7 +2516,7 @@ A Blockout takes modifiers like any mesh object, and they stay live: the pieces 
 ? A Blockout has a Mirror modifier and you drag a door along a wall. What do the two halves show during the drag? | Both follow the door together, one step behind its wire: each build of the pieces lands, the Mirror runs over it on a worker, and the mirrored result replaces the last one - the unmirrored mesh is never shown in between.
 ? You press Apply on the Bevel of a live Blockout. What happens, and how do you make the bevel permanent? | It is refused: the mesh is rebuilt from the pieces, so an applied bevel would vanish at the next rebuild. The message offers Bake to Mesh - the baked object is an ordinary mesh with the Bevel still on it, and Apply works there.
 ? With a Subdivision Surface on a Blockout you click a wall in the Scene view. What is selected? | The Blockout, and the status says the modifiers change the faces: the drawn faces are no longer the pieces' own, so no piece can be named from them. Select the piece in the Hierarchy or click its outline; its handles still work.
-)"},
+)", "blockout-modifiers"},
     {"Modifiers on a piece", "Bevel just the arches, an Array of ten columns from one, a Mirror on one wing: a stack on a single Blockout piece", R"(
 A Blockout piece can carry modifiers of its own. They run on that piece's shape - before it is added to or cut from the rest - so one column can be bevelled, repeated or mirrored while every other piece stays exact. Select the piece and use its Inspector's Modifiers section, as on any object.
 
@@ -2541,7 +2545,7 @@ A Blockout piece can carry modifiers of its own. They run on that piece's shape 
 ? The Blockout has a Mirror of its own and one column carries a Bevel. Which runs first? | The column's Bevel, on the column's shape; then the pieces are combined; then the Blockout's Mirror mirrors the whole result - bevelled column included.
 ? What makes a row turn along the path? | Array's Fit Curve sets the count. Curve below it bends the copies.
 ? Why is the Boolean modifier off for a piece? | The Blockout already combines the solids. Use a Subtract piece for a live cut.
-)"},
+)", "piece-modifiers"},
     {"Modifiers on a door or window", "An Array of windows along a wall from one, a Mirror across a facade, a bevelled hole", R"(
 A door or window piece takes modifiers too, in two ways. An Array or a Mirror repeats the whole opening - each copy a hole with its frame, glass and a door's leaf - while every other modifier reshapes the hole itself. Width, Head and Sill stay one opening's size.
 
@@ -2561,7 +2565,7 @@ A door or window piece takes modifiers too, in two ways. An Array or a Mirror re
 ? A window has an Array of 4. You make it wider with its Width handle. What happens to the other three? | They become wider too: every copy is the same window, placed by the Array; and since the Array's step is in multiples of the window's size, they also move apart.
 ? You put a Bevel on a window that has an Array. Is one hole bevelled, or all of them? | All of them: the Bevel reshapes the hole, and the Array then repeats the whole window - bevelled hole and all.
 ? A window has a Mirror X and nothing else. How many holes does it cut? | One: the Mirror mirrors across the window's own middle, so the copy lands on the window and is cut once. After an Array, the Mirror adds the copies' images on the other side.
-)"},
+)", "opening-modifiers"},
     {"Building rooms with Blockout", "From an empty scene to a lit interior: two rooms, a door, a window, a rounded column, materials and Bake to Mesh", R"(
 This lesson is the whole path in one sitting, with the other Blockout lessons as its chapters: you make a Blockout, make two materials, drag out two rooms side by side and give each its floor and walls, cut a door between them and a window in an outer wall, stand a column in one room with a rounded foot and bake the result to an ordinary mesh. At every step the mesh is built again from the pieces, so you can go back and change any number. It starts best from File > New Scene: each Try-it works on what the one before it left selected (a piece you draw is selected, and the commands that follow act on its Blockout), so a Blockout left over from another lesson would take the rooms in.
 
@@ -2595,7 +2599,7 @@ This lesson is the whole path in one sitting, with the other Blockout lessons as
 ? You want the door to open on a corridor 1 m wide, not on the second room. Which piece do you change, and does the mesh need anything done by hand? | The door's own piece: its Width, Head and Sill (or the room it stands in). The mesh is derived from the pieces, so it is built again as soon as a number changes; nothing is edited on the mesh itself.
 ? Why is the column's Blend radius a number on the column and not on the room? | A Blend radius belongs to the Add and Subtract box, cylinder and sphere pieces: the column melts into what it touches. A room is not blended, so the corner where its wall meets its floor stays crisp.
 ? After Bake to Mesh you move a room's piece. Does the mesh follow? | No: the baked object is an ordinary mesh and no Blockout builds it any more; the pieces under the disabled "Blockout Pieces" child are kept so that Unbake can bring the Blockout back and build the mesh from them again.
-)"},
+)", "building"},
     {"Windows with a style", "Single, double, arched, fixed, grid and round windows: a frame, bars, a sill board and a pane, made from numbers", R"(
 A window in a Blockout does not have to be a bare hole. Give it a Style and the window gets a frame, glazing bars, a sill board and a thin pane, all made from the window's own numbers. The window stays one piece - one set of handles, one undo step to change it - and its frame and its glass are two objects of their own under it, so each takes modifiers: Bevel the frame, turn the glass into muntins with a Wireframe. A style is a preset of numbers, not a mesh asset.
 
@@ -2640,7 +2644,7 @@ A window in a Blockout does not have to be a bare hole. Give it a Style and the 
 ? You give the Blockout a Glass Material and one window its own. Which panes take which? | The window's own: a piece's override wins over the Blockout's for the classes it makes, and every other window's panes take the Blockout's.
 ? You put a Bevel on a window's Frame and then make the window wider. What happens to the Bevel? | It stays: the Frame is an object of its own, and a change of the window's numbers only gives it a new mesh. The Bevel is on the object, so it runs on the new mesh.
 ? Why are the frame and the glass objects and not faces of the wall? | A wall's faces cannot take a modifier. As objects they take a stack like any mesh, they export as their own nodes, and the grid that meshes the wall has only a plain hole to show.
-)"},
+)", "windows"},
     {"Doors with a style", "Single, double, sliding, arched and revolving doors: a frame and a leaf that can be swung or slid, made from numbers", R"(
 A door in a Blockout does not have to be a bare hole either. Give it a Style and the door gets a frame and a leaf - or, for a revolving door, only the blocked-out space - all made from the door's own numbers. The door stays one piece: one set of handles, one undo step to change it. It is a blockout, not a finished door: the leaf is one flat box, so that you can give it a material and texture it later. The frame and the leaf are not in the Blockout's mesh - each is an object of its own under the door (the leaf with its pivot at the hinge, so opening the door is turning that object, not building the wall again) - so each takes modifiers: Solidify or Bevel the leaf, Bevel the frame.
 # The styles
@@ -2693,7 +2697,7 @@ A door in a Blockout does not have to be a bare hole either. Give it a Style and
 ? You turn a door's leaf with the Rotate tool by 45 degrees. What does the door's Open Amount say? | 0.5: the editor writes the angle back to the door in the same undo step, so the Inspector shows the angle you swung it to; one Undo returns the leaf and the number together.
 ? You draw a door with Draw Piece on the outside face of a room's wall. Which way does it open, and what does the Door Style dropdown change? | Outwards, towards where you stood: a door faces the side of the wall it was drawn on, and its leaf swings that way. The dropdown is the style the next door is made with - Opening Only gives the plain doorway; any other gives the frame and the leaf object at once.
 ? You delete a door's leaf in the Hierarchy. What happens to the door? | Its Leaf goes off (the other leaf of a Double goes too), in the same undo step as the deletion; turn Leaf on to make the leaves again.
-)"},
+)", "doors"},
     {"Architectural pieces", "A column, pilaster, beam, railing, roof, stairs with a landing, spiral stairs and an arcade: each one piece made from numbers", R"(
 Walls and floors are not all a building has. The Blockout has nine architectural pieces - a Column, a Pilaster, a Beam, a Railing, a Roof, Stairs L, Stairs U, Spiral Stairs and an Arcade - and each is ONE piece: one object in the Hierarchy, one set of handles, one undo step to change it. Its numbers make its solids, as a window's style makes a frame. They are blockout shapes, not finished architecture: no fluting, mouldings or dormers. Every one stands on its origin (the middle of its footprint, at its bottom), with +Y up.
 # Where to make one
@@ -2727,7 +2731,7 @@ L and U stairs have five handles. Drag the lower run, upper run, flight width, l
 ? You set a Roof's Pitch to 45 degrees and then type a Ridge Height. What happens to the Pitch? | It follows: Ridge Height is not a separate number but the Pitch worked out for the roof's sizes, and typing it sets the Pitch from it (the ridge's rise over the half span, a Hip's over the nearer half side, a Shed's over the whole span).
 ? Why does a Column's Taper stop at 0.05, and a Spiral's steps at 170 degrees each? | A shaft that narrows to nothing has no top to stand a capital on, and a step is one convex block: turned more than half a circle it would not be convex. The numbers are held to what can be built, so the mesh stays closed and valid.
 ? You scale a Railing to twice its length. Does it have twice the posts? | Its Length doubles and its Post Spacing stays, so yes: about twice as many posts at the same spacing. Its Rail Height and the posts' and rails' sizes scale with the other axes.
-)"},
+)", "architecture"},
     {"Where a Posing Frame Goes", "The Profiler's Posing block, what the editor keeps between frames, and what still costs", R"(
 Dragging an IK handle, scrubbing a clip or playing it on a skinned avatar asks the editor for a new pose every frame, and a pose is not one cost: the constraints are solved, every mesh skinned to the moved bones is deformed again, shape keys and outlines follow, the changed meshes go to the card, and the windows draw. This lesson shows how to place a slow frame, what the editor keeps from one frame to the next so a small pose change stays small, and what a pose of the whole body still costs.
 # The Posing block
@@ -2757,7 +2761,7 @@ Moving one hand's IK target moves the two or three meshes the arm carries; turni
 ! cmd:perf pick chest | 2. Select the chest bone of its rig
 ! cmd:tool rotate | 3. Choose the Rotate tool
 ! cmd:perf drag gizmo rz 60 frames 20 | 4. Turn the chest 60 pixels as a real drag; when it ends, the Console's "perf drag counts" line says how many meshes a drag frame moved in place and how many it built whole
-)"},
+)", "posing"},
     {"LoopTools: Loops to Circles, Curves and Planes", "Relax, Space, Circle, Flatten and Curve, built in as in Blender 5.3", R"(
 LoopTools was a Blender add-on for twenty years; Blender 5.3 made its loop tools part of Edit Mode (Mesh > Transform), and Blendity has the same five in the Mesh menu's Deform group. Each works on loops: the edges whose two ends are selected. A vertex where three selected edges meet splits the loops there. In Unity, ProBuilder has none of them; a modeller would write each as an editor script.
 @ source/blender/bmesh/operators/bmo_relax_edge_loops.cc, bmo_space_edge_loops_evenly.cc, bmo_circularize.cc, bmo_flatten.cc, bmo_curve_edge_loops_between_selected.cc
@@ -2782,7 +2786,7 @@ Relax, Space and Curve fit a natural cubic spline through the loop: a curve made
 ? Why does Smooth Vertices shrink a ring, and Relax not? | Smooth moves each vertex toward its neighbours' average, which is inside a curved ring, so every pass makes it smaller. Relax moves a vertex toward the spline through its neighbours, which runs through them, so the ring keeps its size.
 ? You run To Circle with Interior Fit on a star-shaped loop. Do the star's tips or its notches move? | The tips. Interior Fit only moves vertices toward the centre, so the circle passes through the innermost ones and the tips are pulled in to it.
 ? Flatten with Lock Z on: what happens to a vertex that needed to move up? | It keeps its Z. A locked axis is the object's own axis no vertex may move along, so the plane is reached only along X and Y - or not at all, for a plane facing up.
-)"},
+)", "looptools"},
     {"Panoramic Cameras", "A camera that sees all around, as Blender's Panorama Type", R"(
 A normal camera maps a flat window onto the scene, so it can never see more than about 170 degrees. A panoramic camera lays every direction around it onto the picture instead: an Equirectangular camera draws the whole sphere like a world map, a Fisheye a circle, a Central Cylindrical the wall of a cylinder, a Mirror Ball the reflection in a chrome ball. Blender's Cycles has always had them; EEVEE got them in 5.3, and Blendity's rasterizer, Game view, Camera Preview and path tracer show them too.
 # Try it
@@ -2797,7 +2801,7 @@ A rasterizer only draws flat pictures, so Blendity (like EEVEE) draws the sides 
 ! cmd:create Camera; camera panoramic equirectangular | 1. Add a camera and make it Equirectangular (the Inspector's Projection says Panoramic now); look at the Camera Preview
 ! cmd:camera panoramic fisheye equidistant | 2. Make it a Fisheye Equidistant: the picture becomes a circle
 ! cmd:camera panoramic off | 3. Back to a normal camera
-)"},
+)", "panorama"},
     {"Project Version Control", "Stage a file, review a scene conflict and share a draft on GitHub", R"(
 Open Version Control in the Window menu. Its Project Git tab uses the folder shown at the top. Save your scene before staging so that Git sees your latest changes.
 # Try it
@@ -2807,8 +2811,14 @@ Under Branches and sync, Fetch downloads the current branch. Pull fast-forward a
 In GitHub, check your account, enter the repository's HTTPS URL and refresh Pull requests. To propose your work, push the branch first, then review and confirm a Draft PR.
 ? A scene has an incoming deletion. What happens if you use incoming? | The scene file is removed from the project. To keep the local version too, enter an unused copy path before confirming.
 ? Does Fetch replace your open scene? | Fetch updates the remote branch information. Pull fast-forward, merging and switching branches can change files on disk. Review the reload prompt for your open scene.
-)"},
+)", "version-control"},
 };
+
+int lesson_index(std::string_view id) {
+  for (int i = 0; i < lesson_count(); ++i)
+    if (id == kLessons[i].id) return i;
+  return -1;
+}
 
 int lesson_count() { return (int)(sizeof(kLessons) / sizeof(kLessons[0])); }
 const Lesson &lesson(int i) {

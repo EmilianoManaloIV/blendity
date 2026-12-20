@@ -991,7 +991,7 @@ bool Editor::run_action(const std::string &id) {
   else if (id == "render.screenshot") screenshot_dialog();
   else if (id == "render.animation") ranim_.active ? stop_render_animation() : (void)start_render_animation_from_fields();
   else if (id == "window.render") dock_open(WindowKind::Render);
-  else if (id == "window.learn") dock_open(WindowKind::Learn);
+  else if (id == "window.learn") open_hint_lesson();
   else if (id == "window.history") dock_open(WindowKind::History);
   else if (id == "ui.focus_window") focus_window_step(((action_mods_ >= 0 ? action_mods_ : in.mods) & platform::MOD_SHIFT) ? -1 : 1);  // (round 548: Shift as F6 went down)
   else if (id == "ui.menu_bar") focus_menu_bar();
@@ -1030,6 +1030,22 @@ void Editor::handle_shortcuts() {
   if (tool_running) ui_.focus_release();  // (round 509: a tool started with a control focused - Enter, Esc and Space are the tool's from here)
   if (!tool_running && !qm_.open && capturing_binding_.empty()) alt_alone_poll();
   else alt_clean_ = false, alt_was_down_ = in.key_down[platform::KEY_ALT];  // (Alt+wheel in a modal, a key being bound: not "Alt alone")
+  // Scene and Learn may share a dock. Preserve the Scene's release and cancel path until the handle is up.
+  if (blockout_drag_.active && !ui_.wants_keyboard() && dialog_ == Dialog::None && !qm_.open &&
+      capturing_binding_.empty() && action_pressed("window.learn"))
+    open_hint_lesson();
+  if (handle_help_window_ == active_window_) {
+    if (blockout_drag_.active) {
+      const std::string move = blockout_drag_.planar ? "Move a Blockout point in its plane." :
+                                                       "Resize a Blockout piece along its side. Shift moves both sides.";
+      ui_.keyboard_help({scene_rect_.x + ui_.px(8), scene_rect_.y + ui_.row_h(), 1, 1},
+                        move + " Ctrl bypasses snapping.\nRelease to finish or press Esc to cancel. Learn opens afterwards.");
+    }
+    else {
+      handle_help_window_ = -1;
+      dock_open(WindowKind::Learn);
+    }
+  }
   if (ui_.wants_keyboard() || dialog_ != Dialog::None || tool_running) return;  // a running operator (or a gizmo drag's typed number) takes the keys
   if (qm_.open) return;  // (the Wheel's keys: 1-8, letters, Esc - task 0230)
   if (!capturing_binding_.empty()) return;  // Preferences is waiting for a key to bind

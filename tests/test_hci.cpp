@@ -4635,6 +4635,81 @@ void run_hci_tests() {
     }
   });
 
+  test("0852: stable topic IDs and a focused panel beat the pointer with no selection", [] {
+    for (int i = 0; i < lesson_count(); ++i) {
+      CHECK(lesson(i).id && *lesson(i).id);
+      CHECK(lesson_index(lesson(i).id) == i);
+    }
+    CHECK(lesson_index("missing") == -1);
+    Editor ed;
+    Kb::inspector(ed);
+    ed.command("keymap bind window.learn F7");
+    Kb::move_into(ed, ed.window_rect_for_test(WindowKind::Inspector));
+    Kb::key(ed, platform::KEY_F6);
+    CHECK(!Kb::focus(ed).empty() && !ed.ui_for_test().wants_keyboard());
+    Kb::move_into(ed, ed.window_rect_for_test(WindowKind::Scene));
+    Kb::key(ed, platform::KEY_F7);
+    CHECK(ed.lesson_for_test() == lesson_index("objects"));
+    ed.clear_selection_for_test();
+    ed.command("window UV Editor");
+    Kb::settle(ed);
+    const Recti uv = ed.window_rect_for_test(WindowKind::UVEditor);
+    CHECK(!uv.empty());
+    Kb::move_into(ed, uv);
+    Kb::key(ed, platform::KEY_F7);
+    CHECK(ed.lesson_for_test() == lesson_index("uv") && !ed.active_object_for_test());
+  });
+
+  test("0852: an unrelated hover timer cannot replace the focused reason in either draw order", [] {
+    for (bool first : {true, false}) {
+      ui::Context u;
+      u.brief_tips = true;
+      Image image;
+      image.resize(520, 210);
+      const Recti disabled{10, 10, 200, 26};
+      u.focus_first_in(disabled);
+      for (double t : {1.0, 2.0, 3.0}) {
+        u.in.mx = 295;
+        u.in.my = 20;
+        u.begin_frame(&image, t);
+        auto hover = [&] {
+          u.button({280, 10, 110, 26}, "Other");
+          u.tooltip("Ordinary help.");
+        };
+        if (!first) hover();
+        u.button_enabled(disabled, "Unwrap", false, "Select a mesh.\nTry the Hierarchy.");
+        if (first) hover();
+        u.end_frame();
+      }
+      CHECK(u.tooltip_text_for_test() == "Select a mesh.\nTry the Hierarchy.");
+    }
+  });
+
+  test("0852: busy job tray and hidden hints leave focused reasons and their Learn shortcut available", [] {
+    Editor ed;
+    Fix::open(ed, 1024, 640, 1.0f);
+    ed.command("ui guidance hints off");
+    ed.command("ui guidance brief on");
+    ed.command("keymap bind window.learn F7");
+    ed.command("favorite Unwrap (LSCM)");
+    ed.clear_selection_for_test();
+    auto job = std::make_shared<Editor::PackageJob>();
+    job->path = "A long package name for the occupied status bar.unitypackage";
+    ed.set_package_job_for_test(job);  // Deterministic tray occupancy without a worker.
+    Kb::settle(ed);
+    const auto steps = ed.undo_steps_for_test();
+    Kb::key(ed, platform::KEY_Q, platform::MOD_SHIFT);
+    Kb::key(ed, platform::KEY_TAB);
+    Recti r;
+    CHECK(ed.button_rect_for_test("job:tray", r) && !ed.button_rect_for_test("status:hint", r));
+    CHECK(ed.ui_for_test().tooltip_text_for_test() == "No mesh selected. Select a mesh in the Hierarchy.");
+    Kb::key(ed, platform::KEY_F7);
+    CHECK(ed.lesson_for_test() == lesson_index("uv") && !ed.ui_for_test().any_popup_open());
+    CHECK(ed.undo_steps_for_test() == steps && ed.last_palette_command_for_test().empty());
+    CHECK(!ed.active_object_for_test() && !job->cancel.load());
+    ed.set_package_job_for_test(nullptr);
+  });
+
   test("0850: typing in a palette field keeps editor shortcuts from dispatching", [] {
     Editor ed;
     ed.init_headless(1200, 800);

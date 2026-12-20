@@ -252,6 +252,9 @@ class Context {
     return s;
   }
   bool has_focus() const { return focus_id_ != 0; }
+  void note_lesson(const std::string &topic);  // after the control that owns this topic
+  const char *focused_lesson() const;
+  void keyboard_help(const Recti &anchor, const std::string &text);
   /* The focus let go, and any on its way (a modal tool began: Enter, Esc and Space are the tool's). */
   void focus_release() {
     focus_id_ = focus_request_ = 0;
@@ -527,6 +530,10 @@ class Context {
   double hover_start_ = 0;
   std::string tooltip_text_;
   Recti tooltip_anchor_;
+  bool keyboard_tip_ = false;
+  Id lesson_stop_ = 0;
+  uint64_t lesson_frame_ = 0;
+  std::string lesson_topic_;
   Recti last_widget_;
   bool last_hovered_ = false;
   uint64_t reason_key_ = 0;  // (task 0252: the disabled button whose reason is its tooltip; the general tooltip after it waits)

@@ -57,10 +57,10 @@ void Editor::uv_report_log() {
 
 ActionAvailability Editor::unwrap_availability() {
   GameObject *g = nullptr;
-  if (!uv_target(&g)) return {"No mesh selected.", "Select a mesh in the Hierarchy.", "UV Mapping"};
+  if (!uv_target(&g)) return {"No mesh selected.", "Select a mesh in the Hierarchy.", "uv"};
   if (g->get<Blockout>() || g->get<BlockoutPiece>())
-    return {"Blockout regenerates UVs.", "Select an editable mesh.", "UV Mapping"};
-  return {};
+    return {"Blockout regenerates UVs.", "Select an editable mesh.", "uv"};
+  return {"", "", "uv"};
 }
 
 void Editor::uv_op(const std::string &op) {
@@ -264,6 +264,7 @@ void Editor::draw_uv_editor(const Recti &r) {
     }
     const auto state = std::string_view(b.op) == "unwrap" ? unwrap_availability() : ActionAvailability{};
     if (u.button_enabled({x, y, w, h}, b.label, state.enabled(), state.explanation().c_str())) uv_op(b.op);
+    u.note_lesson(state.lesson);
     u.tooltip(b.tip);
     x += w + u.px(3);
   }
@@ -277,6 +278,7 @@ void Editor::draw_uv_editor(const Recti &r) {
         const auto state = std::string_view(b->op) == "unwrap" ? unwrap_availability() : ActionAvailability{};
         if (ui_.menu_item(b->label, nullptr, false, state.enabled(), ui::Icon::None, state.explanation().c_str()))
           uv_op(b->op);
+        ui_.note_lesson(state.lesson);
       }
     });
   }

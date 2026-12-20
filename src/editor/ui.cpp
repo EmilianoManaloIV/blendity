@@ -132,6 +132,7 @@ void Context::begin_frame(Image *target, double now) {
   overlays_.clear();
   current_layer_ = 0;
   tooltip_text_.clear();
+  keyboard_tip_ = false;
   last_hovered_ = false;
   edit_seen_ = false;
   redraw = false;
@@ -514,7 +515,8 @@ bool Context::button_enabled(const Recti &r, const std::string &label, bool enab
   const bool cut = paint_button(r, label, icon, theme.strip, theme.text_dim);
   note_widget(r);  // (the reason is this widget's tooltip; the caller's general tooltip waits until it is enabled)
   reason_key_ = rect_key(r), reason_text_ = why && *why ? why : (cut ? label : "");
-  if (focus && tooltip_text_.empty() && (cut || !reason_text_.empty())) {
+  if (focus && (cut || !reason_text_.empty())) {
+    keyboard_tip_ = true;
     tooltip_text_ = reason_text_;
     if (cut && label != reason_text_) tooltip_text_ = reason_text_.empty() ? label : label + "\n" + reason_text_;
     tooltip_anchor_ = r;
@@ -691,10 +693,30 @@ bool Context::foldout(const Recti &r, const std::string &text, bool &open, Icon 
   return open;
 }
 
+void Context::note_lesson(const std::string &topic) {
+  if (!focus_id_ || focus_layer_ != current_layer_ || rect_key(focus_rect_) != rect_key(last_widget_)) return;
+  lesson_stop_ = focus_id_;
+  lesson_frame_ = frame_;
+  lesson_topic_ = topic;
+}
+
+const char *Context::focused_lesson() const {
+  // Popup bodies run after shortcut dispatch. Their focused stop was drawn one frame earlier.
+  if (!focus_id_ || lesson_stop_ != focus_id_ || lesson_topic_.empty()) return nullptr;
+  if (focus_layer_ > 0 && (size_t)focus_layer_ > popups_.size()) return nullptr;
+  return (lesson_frame_ == frame_ || (focus_layer_ > 0 && lesson_frame_ + 1 == frame_)) ? lesson_topic_.c_str() : nullptr;
+}
+
+void Context::keyboard_help(const Recti &anchor, const std::string &text) {
+  keyboard_tip_ = true;
+  tooltip_text_ = text;
+  tooltip_anchor_ = anchor;
+}
+
 void Context::tooltip(const std::string &text) {
   if (record_buttons && !text.empty())  // (task 0293: the sweep asks which controls explain themselves)
     tooltip_texts[std::to_string(last_widget_.x) + "," + std::to_string(last_widget_.y) + "," + std::to_string(last_widget_.w) + "," + std::to_string(last_widget_.h)] = text;
-  if (!last_hovered_ || active_ != 0 || text.empty()) return;
+  if (keyboard_tip_ || !last_hovered_ || active_ != 0 || text.empty()) return;
   if (reason_key_ != 0 && rect_key(last_widget_) == reason_key_ && text != reason_text_) return;  // (a disabled button: its reason, not its help)
   /* An elided button (task 0293): its whole label first, then what the caller says - one tooltip, one timer. */
   const bool elided = elided_key_ != 0 && rect_key(last_widget_) == elided_key_;
@@ -755,8 +777,9 @@ void Context::draw_tooltip() {
   for (auto &l : lines) w = std::max(w, font.text_width(l));
   int lh = font.line_height();
   Recti r{in.mx + px(12), in.my + px(18), w + px(12), (int)lines.size() * lh + px(8)};
-  if (r.right() > canvas.width()) r.x = canvas.width() - r.w - px(2);
-  if (r.bottom() > canvas.height()) r.y = in.my - r.h - px(6);
+  if (keyboard_tip_) r.x = tooltip_anchor_.x, r.y = tooltip_anchor_.bottom() + px(6);
+  if (r.right() > canvas.width()) r.x = std::max(0, canvas.width() - r.w - px(2));
+  if (r.bottom() > canvas.height()) r.y = std::max(0, (keyboard_tip_ ? tooltip_anchor_.y : in.my) - r.h - px(6));
   canvas.push_clip({0, 0, canvas.width(), canvas.height()});
   canvas.fill_rect({r.x + 2, r.y + 2, r.w, r.h}, Color::hex(0x000000, 90));
   frame(r, theme.tooltip, theme.tooltip_border, px(3));
@@ -2284,7 +2307,8 @@ bool Context::menu_item(const std::string &text, const char *shortcut, bool chec
   if (explains) {
     reason_key_ = rect_key(r);
     reason_text_ = why;
-    if (focus || (hot && in.pressed[0])) tooltip_text_ = why, tooltip_anchor_ = r;
+    if (focus) keyboard_help(r, why);
+    else if (hot && in.pressed[0]) tooltip_text_ = why, tooltip_anchor_ = r;
     tooltip(reason_text_);
   }
   if (hot && enabled && in.pressed[1]) favorite_request = text;  // (right-click: "add to Quick Favorites", task 0189)

@@ -5196,6 +5196,7 @@ class Editor {
     const char *name;
     bool (*when)(const Editor &);
     std::string (*text)(const Editor &);
+    const char *topic = nullptr;  // Scene help. Pointer-only and background rows have no override.
   };
   const std::vector<HintRow> &hint_rows() const;
   const HintRow &hint_row_now() const;
@@ -5207,7 +5208,8 @@ class Editor {
   std::string op_keys(const EditOpInfo &o) const;
   Recti uv_rect_;  // (the UV editor as last drawn: its hint row)
   void draw_statusbar_hint(const Recti &r);
-  int hint_lesson() const;   // (task 0270: the Learn lesson for the hint row under way)
+  int hint_lesson();  // 0852: focused control, panel and tool context
+  int handle_help_window_ = -1;  // reveal Learn when this window finishes the resize
   void open_hint_lesson();
   void draw_statusbar_log(const Recti &r);
   std::string favorites_prefs_text() const;
