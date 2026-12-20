@@ -537,6 +537,12 @@ Result acquire(const Tile &t, size_t choice, const std::string &project, const G
   }
   return publish((image ? "Commons_" : "PolyHaven_")+t.id,project,maps,credit,image,cancel);
 }
+
+std::string source_page_button(ui::Context &u, const Tile &tile, int x, int y, int width) {
+  const bool clicked = u.button({x, y, width, u.row_h()}, "Source Page");
+  u.tooltip(tile.source);
+  return clicked ? tile.source : std::string{};
+}
 }  // namespace bl::online
 
 namespace bl {
@@ -679,8 +685,8 @@ void Editor::draw_online_materials(const Recti &r) {
     u.push_id(t.id.c_str());
     if (s.provider) {
       u.label({left,top,cell-pad,h},s.provider==1 ? "Poly Haven PBR" : "Commons image");
-      if (u.button({left,top+h,cell-pad,h},"Source Page")) fs::open_external(t.source);
-      u.tooltip(t.source);
+      const auto destination = online::source_page_button(u, t, left, top + h, cell - pad);
+      if (!destination.empty()) fs::open_external(destination);
       u.label({left,top+h*2,cell-pad,h},t.title.empty()?t.id:t.title);
       u.tooltip(t.title.empty()?t.id:t.title);
     } else if (t.pixels.empty()) u.label(pic,"No preview");

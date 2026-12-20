@@ -25,6 +25,7 @@ See where a project, scene or model will go and when existing data may change. C
 4. A representative export can be imported into a scratch project without side effects on the source.
 
 ## Tests and checks to run
+- Exercise Write Files by its recorded label in the export confirmation. Use the actual pointer click and verify both OBJ and MTL bytes change. Preserve the Cancel checks. Keep the test registration visible to the coverage map (ADR 0166).
 - Hub runs BLENDITY_TEST_FILTER=0860, affected editor and asset groups on Windows and Linux, full CI per ADR 0134.
 - Editor stress and the existing file exchange checks. No mesh algorithm changes.
 

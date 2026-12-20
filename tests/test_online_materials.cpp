@@ -146,6 +146,40 @@ void tests_online_materials() {
     CHECK(fs::read_file(fs::join(root,reopened.base_map.path),bytes) && decode_image_own(bytes,raster,error));
     CHECK(raster.rgba8.size()==2048*256*4);
   });
+  test("0869: Source Page shows the catalog destination and selects it only on release, offline", [] {
+    auto page = online::browse(online::Provider::Haven, "stone", 0, [](const std::string &, size_t) -> online::Reply {
+      return {200, R"({"stone_1":{"type":1}})"};
+    });
+    CHECK(page.tiles.size() == 1);
+    if (page.tiles.size() != 1) return;
+    Editor ed;
+    ed.init_headless(960, 640);
+    ed.record_buttons_for_test(true);
+    auto &u = ed.ui_mut_for_test();
+    Image image;
+    image.resize(320, 120);
+    Recti row{};
+    double now = 0;
+    auto draw = [&](bool press, bool release) {
+      u.in = {};
+      u.in.mx = row.x + row.w / 2;
+      u.in.my = row.y + row.h / 2;
+      u.in.pressed[0] = u.in.down[0] = press;
+      u.in.released[0] = release;
+      u.begin_frame(&image, now += 0.01);
+      auto destination = online::source_page_button(u, page.tiles.front(), 10, 10, 200);
+      u.end_frame();
+      return destination;  // stop before the operating system opens a browser
+    };
+    CHECK(draw(false, false).empty());
+    CHECK(ed.button_rect_for_test("Source Page", row) && !row.empty());
+    if (row.empty()) return;
+    const std::string expected = "https://polyhaven.com/a/stone_1";
+    CHECK(u.tooltip_texts.size() == 1 && u.tooltip_texts.begin()->second == expected);
+    CHECK(draw(true, false).empty());
+    CHECK(draw(false, true) == expected);
+    CHECK(draw(false, false).empty());
+  });
   test("0869: Poly Haven restricts file hosts, binds GL data and saves offline credit", [] {
     using namespace online;
     auto root = fs::join(test_dir(),"haven0869");

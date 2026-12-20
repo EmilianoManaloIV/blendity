@@ -5,7 +5,7 @@
 **Changed (task 0869, ADR 0195)**
 - Window > Materials > Online now offers Poly Haven PBR textures and separate Openverse image discovery alongside ambientCG. A Commons image requires matching source and CC0 evidence. Uncertain results stay links.
 
-**Checked:** Provider metadata inspected. Offline fixture execution is tracked in task 0869.
+**Checked:** Provider metadata inspected. The offline Source Page fixture checks the tooltip and selected destination without launching a browser. Offline fixture execution is tracked in task 0869.
 
 <!-- README -->
 after: Recreated materials can be assigned at the original path immediately after they are saved (round 671).

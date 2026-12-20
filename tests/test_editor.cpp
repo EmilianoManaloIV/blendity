@@ -19337,48 +19337,58 @@ struct ProjectDestinationTests {
       CHECK(project_files::history(root).size() == 2);
     });
 
-    test("0860: export review preserves OBJ and MTL on cancel, then import preview cancellation keeps the other project clean", [] {
-      Scratch scratch;
-      const auto a = scratch.create("Source"), b = scratch.create("Destination");
-      const auto model = fs::join(a, "Transfer.obj"), material = fs::join(a, "Transfer.mtl");
-      CHECK(fs::write_file(model, "old model") && fs::write_file(material, "old material"));
-      std::string bytes, exported;
-      {
-        Editor ed;
-        setup(ed, a);
-        ed.scene().name = "Transfer";
-        ed.export_dir_ = a;
-        ed.export_opts_ = export_defaults((int)ExportFormat::OBJ);
-        ed.export_opts_.selection_only = false;
-        ed.export_opts_.materials = true;
-        ed.export_with_dialog();
-        CHECK(ed.dialog_ == Editor::Dialog::ConfirmExport && fs::normalize(ed.export_review_path_) == fs::normalize(model));
-        CHECK(click(ed, "Cancel"));
-        CHECK(!ed.dialog_open_for_test() && !ed.ui_for_test().any_popup_open());
-        CHECK(fs::read_file(model, bytes) && bytes == "old model");
-        CHECK(fs::read_file(material, bytes) && bytes == "old material");
-        ed.export_with_dialog();
-        CHECK(click(ed, "Write Files"));
-        r34_steps(ed, 3);
-        CHECK(fs::read_file(model, exported) && exported != "old model");
-        CHECK(fs::read_file(material, bytes) && bytes != "old material");
-      }
-      Editor ed;
-      setup(ed, b);
-      const auto count = ed.scene().object_count();
-      const auto copy = fs::join(b, "Assets/Meshes/Transfer.obj");
-      CHECK(ed.begin_import_preview_for_test(model));
-      CHECK(click(ed, "ipv:Cancel"));
-      CHECK(!ed.dialog_open_for_test() && !ed.import_preview_open_for_test());
-      CHECK(!fs::exists(copy) && ed.scene().object_count() == count && !ed.scene_dirty_for_test());
-      CHECK(ed.begin_import_preview_for_test(model));
-      CHECK(click(ed, "ipv:Import"));
-      r34_steps(ed, 5);
-      CHECK(ed.scene().object_count() > count && fs::exists(copy));
-      CHECK(fs::read_file(model, bytes) && bytes == exported);
-    });
+    register_exchange();
   }
+
+  static void register_exchange();
 };
+
+void ProjectDestinationTests::register_exchange() {
+  test("0860: export review preserves OBJ and MTL on cancel, then import preview cancellation keeps the other project clean", [] {
+    Scratch scratch;
+    const auto a = scratch.create("Source"), b = scratch.create("Destination");
+    const auto model = fs::join(a, "Transfer.obj"), material = fs::join(a, "Transfer.mtl");
+    CHECK(fs::write_file(model, "old model") && fs::write_file(material, "old material"));
+    std::string bytes, exported;
+    {
+      Editor ed;
+      setup(ed, a);
+      ed.scene().name = "Transfer";
+      ed.export_dir_ = a;
+      ed.export_opts_ = export_defaults((int)ExportFormat::OBJ);
+      ed.export_opts_.selection_only = false;
+      ed.export_opts_.materials = true;
+      ed.export_with_dialog();
+      CHECK(ed.dialog_ == Editor::Dialog::ConfirmExport && fs::normalize(ed.export_review_path_) == fs::normalize(model));
+      CHECK(click(ed, "Cancel"));
+      CHECK(!ed.dialog_open_for_test() && !ed.ui_for_test().any_popup_open());
+      CHECK(fs::read_file(model, bytes) && bytes == "old model");
+      CHECK(fs::read_file(material, bytes) && bytes == "old material");
+      ed.export_with_dialog();
+      r34_steps(ed, 3);
+      Recti write;
+      CHECK(ed.button_rect_for_test("Write Files", write) && !write.empty());
+      if (write.empty()) return;
+      r34_click(ed, write.x + write.w / 2, write.y + write.h / 2);
+      r34_steps(ed, 3);
+      CHECK(fs::read_file(model, exported) && exported != "old model");
+      CHECK(fs::read_file(material, bytes) && bytes != "old material");
+    }
+    Editor ed;
+    setup(ed, b);
+    const auto count = ed.scene().object_count();
+    const auto copy = fs::join(b, "Assets/Meshes/Transfer.obj");
+    CHECK(ed.begin_import_preview_for_test(model));
+    CHECK(click(ed, "ipv:Cancel"));
+    CHECK(!ed.dialog_open_for_test() && !ed.import_preview_open_for_test());
+    CHECK(!fs::exists(copy) && ed.scene().object_count() == count && !ed.scene_dirty_for_test());
+    CHECK(ed.begin_import_preview_for_test(model));
+    CHECK(click(ed, "ipv:Import"));
+    r34_steps(ed, 5);
+    CHECK(ed.scene().object_count() > count && fs::exists(copy));
+    CHECK(fs::read_file(model, bytes) && bytes == exported);
+  });
+}
 }  // namespace bl
 
 void run_editor_tests() {
