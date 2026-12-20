@@ -234,7 +234,7 @@ void run_collab_host_menu_tests() {
     ed.command("layout H(0.92,L(0:0),L(27:0))");
     r34_steps(ed,3);
     Recti tab = ed.dock_leaf_rect_for_test(WindowKind::Network);
-    const auto &ui = ed.ui_for_test();
+    auto &ui = const_cast<ui::Context &>(ed.ui_for_test());
     const int required = ui.font.text_width("Open Local Shared Copy") + ui.px(8) + 2*ui.px(6) + ui.px(12);
     std::printf("    Network width %d, text and gutters require %d\n",tab.w,required);
     CHECK(tab.w > 1440*0.08f && tab.w >= required);
