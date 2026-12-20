@@ -806,6 +806,8 @@ void Editor::draw_anim_toolbar(const Recti &bar, GameObject *root) {
   if (u.int_field(u.id("anim_frame"), {x, y, u.px(56), bh}, fr, 0, 100000)) anim_set_frame((float)fr);
   draw_puppet_menu();
   x += u.px(60);
+  group(u.px(148));
+  if (button(u.px(144), "Motion Library", false, "Browse offline moves or review a local motion pack.")) open_motion_library();
   /* The clip menu: the clip assets, then Create New Clip. */
   if (!root) return finish_anim_toolbar(rows);
   group(u.px(154 + 99 + 39));  // (the clip, Add Property, Fit)
@@ -1539,6 +1541,7 @@ void Editor::draw_animation_window(const Recti &r) {
   auto &u = ui_;
   auto &in = u.in;
   if (u.hovered(r) && in.pressed[0]) focused_ = WindowKind::Animation;
+  if (motion_browser_) return draw_motion_library(r);
   GameObject *root = anim_root();
   const int bh = (u.row_h() + u.px(6)) * std::max(1, anim_bar_rows_);  // (round 324: as many rows as the toolbar wrapped to)
   const Recti bar{r.x, r.y, r.w, bh};

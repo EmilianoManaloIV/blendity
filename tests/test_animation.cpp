@@ -4,6 +4,7 @@
 #include "../src/scene/puppet.h"
 #include "../src/scene/humanoid.h"
 #include "../src/scene/motion_check.h"
+#include "../src/scene/motion_library.h"
 #include "../src/scene/ragdoll.h"
 #include "../src/scene/skin_render.h"  // (round 518: Mesh::skin_pose)
 #include "../src/scene/unity_anim.h"
@@ -16680,7 +16681,64 @@ static void tests_animation_0858() {
   });
 }
 
+static void tests_animation_0877() {
+  test("0877: offline walk and gesture filter by name category source and duration, install reviewed local data once", [] {
+    auto all = motions::starters();
+    CHECK(all.size()==2);
+    if (all.size()!=2) return;
+    CHECK(motions::matches(all[0],"walk locomotion Blendity 1.00s"));
+    CHECK(motions::matches(all[1],"UPPER GESTURE 1.50s") && !motions::matches(all[0],"gesture"));
+    for (auto &item : all) {
+      auto packet = motions::packet(item);
+      CHECK(item.bundled && item.license=="CC0-1.0" && item.bytes==packet.size());
+      motions::Move copy;
+      CHECK(motions::parse(packet,copy) && motions::packet(copy)==packet);
+      CHECK(!motions::parse(packet+"1 0 0 nan\n",copy));
+      CHECK(!motions::parse(packet+"0 0 1 12\n0 0 1 13\n",copy));
+      CHECK(!motions::parse(packet+"99 1 1 0\n",copy));
+      CHECK(!motions::parse(std::string(65537,'x'),copy));
+    }
+    const std::string root = fs::join(test_dir(),"local0877");
+    fs::make_dirs(fs::join(root,"Assets"));
+    auto m = all[1];
+    std::string status;
+    m.name = "../escape";
+    CHECK(!motions::install(root,motions::packet(m),status));
+    m.name = "Sample gesture";
+    m.license = "unknown";
+    CHECK(!motions::install(root,motions::packet(m),status));
+    m.license = "CC0-1.0";
+    CHECK(motions::install(root,motions::packet(m),status));
+    CHECK(!motions::install(root,motions::packet(m),status));
+    auto library = motions::installed(root);
+    CHECK(library.size()==3 && !library.back().bundled && library.back().name==m.name);
+  });
+  test("0877: open and close Motion Library without assigning a clip or changing the scene", [] {
+    Editor ed;
+    ed.init_headless(1480,900);
+    ed.record_buttons_for_test(true);
+    ed.dock_reset_for_test("L(16:0)");
+    ed.command("select Cube");
+    r34_steps(ed,3);
+    const auto before = save_scene_text(ed.scene());
+    const auto depth = ed.undo_steps_for_test();
+    auto click = [&](const char *name) {
+      Recti r;
+      if (!ed.button_rect_for_test(name,r) || r.empty()) return false;
+      r34_click(ed,r.x+r.w/2,r.y+r.h/2);
+      r34_steps(ed,3);
+      return true;
+    };
+    CHECK(click("Motion Library"));
+    Recti link;
+    CHECK(ed.button_rect_for_test("Open Mixamo",link));
+    CHECK(click("Back to Animation"));
+    CHECK(save_scene_text(ed.scene())==before && ed.undo_steps_for_test()==depth);
+  });
+}
+
 void run_animation_tests() {
+  tests_animation_0877();
   tests_animation_0858();
   tests_round300();
   tests_round301();
