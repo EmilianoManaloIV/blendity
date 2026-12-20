@@ -3306,22 +3306,36 @@ static void tests_round477_te() {
     const size_t npieces = r477_all_pieces(*bo).size();
     const std::string path = te_scene_path(ed, "r477te_save.scene");
     fs::remove_file(path);
+    const size_t mark = r477_mark();
     ed.command("save " + path);
-    for (int i = 0; i < 400 && (!fs::exists(path) || ed.save_job_running_for_test()); i++) ed.step_frame_headless();  // (the file is there before the save job has written all of it)
+    // The reserved name can exist before the worker publishes any bytes.
+    for (int i = 0; i < 400 && ed.save_job_running_for_test(); i++) ed.step_frame_headless();
     r477_settle(ed, 3);
-    CHECK(fs::exists(path));
     ed.hold_blockout_landing_for_test(false);
     ed.command("blockout wait");
     CHECK(r477_matches(ed));
+    std::string bytes;
+    const bool saved = !ed.save_job_running_for_test() && fs::read_file(path,bytes) && !bytes.empty();
+    CHECK(saved);
+    if (!saved) {
+      std::printf("    Incomplete Blockout save at %s: %s\n",path.c_str(),r477_log_since(mark).c_str());
+      return;
+    }
     ed.command("newscene");
-    CHECK(ed.open_scene_for_test(path));
-    for (int i = 0; i < 400 && !r477_find(ed); i++) ed.step_frame_headless();
+    const bool opened = ed.open_scene_for_test(path);
+    CHECK(opened);
+    for (int i = 0; opened && i < 400 && !r477_find(ed); i++) ed.step_frame_headless();
     GameObject *loaded = r477_find(ed);
     CHECK(loaded && r477_all_pieces(*loaded).size() == npieces);
+    if (!loaded) {
+      std::printf("    Missing Blockout after reopening %zu bytes: %s\n",bytes.size(),r477_log_since(mark).c_str());
+      return;
+    }
     r477_settle(ed, 3);
     ed.command("blockout wait");
     loaded = r477_find(ed);
     CHECK(loaded && te_matches(loaded) && !ed.scene_dirty_for_test() && !ed.blockout_jobs_running_for_test());
+    if (!loaded) return;
     GameObject *door = r477_all_pieces(*loaded).empty() ? nullptr : r477_all_pieces(*loaded).back();
     CHECK(door && std::fabs(door->local().position.z - moved.z) < 1e-5f);
   });
