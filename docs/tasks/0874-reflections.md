@@ -42,3 +42,9 @@ Independent static review approved through test blob d7c9cdd4. Follow-up review 
 - [Deferred views](../../src/editor/render_view.cpp) use per-camera visible IDs, a mirrored camera and an oblique near plane. The capture bypasses planar rendering. An eligible but fully occluded object can still select CPU drawing. Measure that case separately.
 - Four [fixtures](../../tests/test_lighting.cpp) under 0874 reflection cover object history and reload, targeted capture and stale rejection, adjacent rough and polished samples, and independent moving views. The last prints capture count, edge, pixels, peak target bytes and capture/draw time. Peak target bytes exclude main HDR, renderer scratch and other process memory.
 - Hub execution pending. No local build, runtime or timing claims. Check process peak, animated character motion, hardware fallback and Live Link separately. Water coverage is an opaque, reduced-strength floor only.
+
+### Hardware check
+
+On Windows at 44891412, the RTX 4070 SUPER passed the 13-check reflection probe invalidation case and the 13-check planar fallback case. The Scene started on Vulkan, switched to CPU with one 96-pixel planar capture and returned to Vulkan after disabling the floor. The requested GPU device stayed selected through all three frames.
+
+The two-view lighting case passed 34 assertions with CPU requested and another 34 with GPU requested. At tier 2 the Scene and Game captures reached a 384-pixel edge and the reported peak target size was 2,752,512 bytes. The highest process working sets observed by polling were 79,093,760 bytes with CPU requested and 477,741,056 bytes with GPU requested. The separate probe run reached 1,922,015,232 bytes and the fallback run reached 361,304,064 bytes. These are host memory observations from functional checks during other work. They do not isolate graphics memory or establish timing improvements.
