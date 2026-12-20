@@ -117,6 +117,7 @@ void Editor::draw_compound_tools(GameObject &g, ui::Layout &lay) {
     if (saved) {
       if (!compound_remove_) {
         if (u.button(lay.row(), "Remove Compound...")) compound_remove_ = true;
+        u.tooltip("Review removal of all fitted shapes and your manual adjustments.");
       } else {
         message("Remove all fitted and manual parts?");
         if (u.button(lay.row(), "Confirm Remove Compound")) {
@@ -125,7 +126,9 @@ void Editor::draw_compound_tools(GameObject &g, ui::Layout &lay) {
           clear();
           return;
         }
+        u.tooltip("Remove every part from this object. Undo restores the set.");
         if (u.button(lay.row(), "Keep Compound")) clear();
+        u.tooltip("Cancel removal and keep every collision shape.");
       }
     }
     return;
@@ -192,7 +195,9 @@ void Editor::draw_compound_tools(GameObject &g, ui::Layout &lay) {
     }
     return;
   }
+  u.tooltip("Save the previewed collision shapes on this object in one Undo step.");
   if (u.button(lay.row(), "Cancel Preview")) clear();
+  u.tooltip("Discard this preview and keep the saved collision shapes.");
 }
 
 /* Each collider as a green wire (Unity's colour for them), over the mesh. */

@@ -46,3 +46,5 @@ Pending joined verification and independent review.
 The source diff passed whitespace validation. Repository changelog validation at base 2384b619 stopped on the 0868 heading. The Hub has been notified.
 
 The joined static inventory contains 530 IDs. Comparing by ID preserved the 528 baseline entries and added dialog:ConfirmExport and picker:motion_browser/open_path/Review_Local_Pack. All four tools/test_studio_inventory.py tests passed. Keep the historical TSV unchanged.
+
+The first Windows sweep on 85ab9adf reached 2,212 screens in twelve configurations versus 2,188 at baseline. No narrow-handle observations remained. The only two findings concerned missing help for Remove Compound in the 1920 by 1080 Light and Dark views. Added help on removal, confirmation, cancellation and preview actions. Recheck the same settings after integration.
