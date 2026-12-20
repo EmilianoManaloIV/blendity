@@ -1,6 +1,6 @@
 # Blendity handoff
 
-The [1.2.0 release task](../tasks/0840-release-1.2.0.md) tracks the candidate and its publication checks. See the [project Hub and recovery guide](../guides/projects.md), [UV packing methods](../guides/uv-packing.md), [architectural presets](../guides/blockout-architecture.md) and [Unity lighting setup](../../bridges/unity/README.md#bring-in-baked-lighting). Verify the published tag before treating the candidate as stable.
+The [1.2.0 release task](../tasks/0840-release-1.2.0.md) tracks [the merged features](https://github.com/EmilianoManaloIV/blendity/pull/544) and publication checks. The [1.2.0 overview](../../CHANGELOG.md#blendity-120) summarizes this release. See the [project Hub and recovery guide](../guides/projects.md), [UV packing methods](../guides/uv-packing.md), [architectural presets](../guides/blockout-architecture.md) and [Unity lighting setup](../../bridges/unity/README.md#bring-in-baked-lighting). Verify the published tag before treating the candidate as stable.
 
 For the 1.1.0 release, see the [release task](../tasks/0743-release-1.1.0.md), the [changelog](../../CHANGELOG.md), and the guides for [collaboration](../guides/collaboration.md) and [version control](../guides/version-control.md). The original 1.0.0 handoff follows.
 
