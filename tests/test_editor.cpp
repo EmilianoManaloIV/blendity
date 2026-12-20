@@ -18675,6 +18675,72 @@ static void tests_inspector_fields_0851() {
     CHECK(rect(ed, "field:Intensity").w == 0);
     CHECK(rect(ed, "transform:Position").w > 0);
   });
+  test("Inspector (0851): cancelling a single Light scrub leaves Undo, Redo and animation intact", [&] {
+    Editor ed;
+    ed.init_headless(1600, 1000);
+    ed.record_buttons_for_test(true);
+    auto *g = ed.scene().create("Lamp 851");
+    const auto id = g->id;
+    g->add<Light>()->intensity = 3;
+    ed.select_for_test(id, false);
+    ed.mark_changed_for_test("Lamp");
+    ed.step_frame_headless();
+    ed.command("anim new");
+    ed.step_frame_headless();
+    ed.scene().find(id)->get<Light>()->intensity = 5;
+    ed.mark_changed_for_test("Later intensity");
+    ed.step_frame_headless();
+    ed.command("undo");
+    ed.step_frame_headless();
+    ed.command("anim record on");
+    ed.command("anim frame 12");
+    ed.step_frame_headless();
+    ed.clear_scene_dirty_for_test();
+    const auto depth = ed.undo_depth_for_test();
+    const auto redo = ed.redo_label_for_test();
+    CHECK(depth > 0 && !redo.empty() && ed.anim_record_for_test());
+    const auto r = rect(ed, "field:Intensity");
+    CHECK(r.w > 0 && r.h > 0);
+    if (r.w <= 0 || r.h <= 0) return;
+    const int x = r.x + r.w / 2, y = r.y + r.h / 2;
+    auto drag = [&] {
+      ed.step_frame_headless({mouse_ev(ET::MouseMove, x, y)});
+      ed.step_frame_headless({mouse_ev(ET::MouseDown, x, y, 0)});
+      ed.step_frame_headless({mouse_ev(ET::MouseMove, x + 24, y)});
+    };
+    auto release = [&] {
+      ed.step_frame_headless({mouse_ev(ET::MouseUp, x + 24, y, 0)});
+      ed.step_frame_headless();
+    };
+    auto unchanged = [&] {
+      CHECK(ed.scene().find(id)->get<Light>()->intensity == 3);
+      CHECK(!ed.scene_dirty_for_test());
+      CHECK(ed.undo_depth_for_test() == depth && ed.redo_label_for_test() == redo);
+      const auto clip = ed.anim_clip_for_test();
+      CHECK(clip && !clip->find("", "Light.Intensity", 0));
+    };
+    drag();
+    unchanged();
+    ed.step_frame_headless({key_ev(platform::KEY_ESCAPE)});
+    auto up = key_ev(platform::KEY_ESCAPE);
+    up.type = ET::KeyUp;
+    ed.step_frame_headless({up});
+    release();
+    unchanged();
+    // Positive control: the same gesture, this time released, keys one edit.
+    CHECK(ed.anim_record_for_test());
+    drag();
+    release();
+    const auto clip = ed.anim_clip_for_test();
+    const auto *track = clip ? clip->find("", "Light.Intensity", 0) : nullptr;
+    CHECK(track && track->keys.size() == 1 && track->keys[0].frame == 12 && track->keys[0].value > 3);
+    CHECK(ed.undo_depth_for_test() == depth + 1 && ed.redo_label_for_test().empty());
+    ed.command("undo");
+    ed.step_frame_headless();
+    const auto restored = ed.anim_clip_for_test();
+    CHECK(restored && !restored->find("", "Light.Intensity", 0));
+    CHECK(ed.scene().find(id)->get<Light>()->intensity == 3);
+  });
   test("Inspector (0851): mixed values, relative units, one Undo and pinned reset preserve the other object", [&] {
     Editor ed;
     ed.init_headless(1600, 1000);

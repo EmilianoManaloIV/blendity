@@ -24,7 +24,7 @@ Find an object's properties without losing section preferences, restore a known 
 1. Case-insensitive search matches transform fields and component properties, including properties beyond the Essentials limit. Clearing restores prior folds.
 2. Reset only properties with known construction defaults. Respect the Inspector's pinned object and the selection.
 3. Continue arithmetic, relative expressions and per-object evaluation. Local Position accepts lengths and Rotation accepts angles. Refuse incompatible units or invalid expressions. Preserve field bounds and the existing division-by-zero convention.
-4. Alt permits fine movement and Shift faster movement. Escape cancels numeric input. Mixed-value edits must preserve unaffected coordinates and one Undo restores completed changes.
+4. Alt permits fine movement and Shift faster movement. Escape cancels numeric input without changing the scene, Undo, Redo or recorded animation. Mixed-value edits must preserve unaffected coordinates and one Undo restores completed changes.
 5. Keep the normal Inspector layout stable with search closed.
 
 ## Tests and checks to run
@@ -44,10 +44,10 @@ Prior behavior audited in src/editor/panels.cpp (InspectorReflector::field_menu,
 1. Select an object. In the Transform section's menu choose **Find Properties**. Type part of the component name to see its reflected fields, or part of a property name to see matching rows. Search opens the view into folded groups and past the Essentials limit. Clear restores the usual sections. The text is local to this window and lasts only for the session.
 2. Right-click a supported property label and choose **Reset to Default**. Resetting a transform property resets all three axes of that row. Component fields use the registered component's construction values. Asset references, custom buttons and text have no automatic reset. Menus for the whole component and modifier stack retain their existing behavior.
 3. Click a number to type. In Position, use m, cm, mm, ft or in after a number. For instance, `+=25cm` moves each selected object's local coordinate by 0.25. In Rotation, use deg or rad. Type `1rad + 30deg` or use the existing `deg(pi/2)` expression. Bare numbers stay in local metres or degrees. The suffix applies to the numeric literal immediately before it. These are conversions, not dimensional analysis. Scale has no implicit units.
-4. Drag a number or its axis label. Alt gives quarter speed and Shift gives four times the normal speed. Escape cancels. Multi-object number drags preview in the field and apply on release. Pin limits edits to the pinned object. Undo restores the completed edit.
+4. Drag a number or its axis label. Alt gives quarter speed and Shift gives four times the normal speed. Escape cancels. Transform and reflected component number drags preview in the field and apply on release. Pin limits edits to the pinned object. Undo restores the completed edit.
 
 ### Implementation and evidence
 
 Reused the [number expression evaluator](../../src/editor/ui.cpp), [component registry](../../src/scene/scene.cpp), [field reset and selection replay](../../src/editor/panels.cpp) and [editor Undo boundary](../../src/editor/editor.cpp). The [UI context](../../src/editor/ui.h) follows its window, so the search needs no new editor state or preference file. Search intentionally excludes separately drawn editing tools, modifier panels and material assets. Reflected controls still respect their component's visibility rules.
 
-The four new [editor tests](../../tests/test_editor.cpp) use the selector `Inspector (0851)`. The [existing evaluator tests](../../tests/test_modeling.cpp) remain regression controls. The Hub owns native compilation, execution and independent review. No build or editor launch was performed in this task checkout.
+The five new [editor tests](../../tests/test_editor.cpp) use the selector `Inspector (0851)`. The [existing evaluator tests](../../tests/test_modeling.cpp) remain regression controls. The Hub owns native compilation, execution and independent review. No build or editor launch was performed in this task checkout.

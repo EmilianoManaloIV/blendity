@@ -1872,7 +1872,7 @@ void Editor::draw_inspector(const Recti &r) {
       fe.name = name;
       fe.unit = unit;
       fe.v_old = value;
-      u.defer_scrubs = ir.multiple_objects;
+      u.defer_scrubs = true;  // (0851: a preview must not dirty the scene, clear Redo or key animation)
       bool changed = u.vec3_field(u.id(key), field, value, speed, unit);
       u.defer_scrubs = false;
       u.tooltip(tip);
@@ -2022,7 +2022,7 @@ void Editor::draw_inspector(const Recti &r) {
         if (GameObject *fg = scene_->find(f9_piece))
           if (BlockoutPiece *fp = fg->get<BlockoutPiece>()) f9_before = hash_component(*fp);
       const int style_before = edited_piece ? edited_piece->style : 0, opening_before = edited_piece ? edited_piece->opening : 2;
-      u.defer_scrubs = ir.multiple_objects;
+      u.defer_scrubs = true;  // (0851: a preview must not dirty the scene, clear Redo or key animation)
       c->reflect(ir);
       u.defer_scrubs = false;
       if (edited_piece && ir.changed) blockout_piece_edited(*edited_piece, style_before, opening_before);  // (round 498: a Round window is a circle; round 499: a door keeps its style, Door <-> Window starts at Opening Only; the same undo step)

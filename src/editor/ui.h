@@ -284,7 +284,7 @@ class Context {
   /* A label that scrubs a value when dragged (Unity's prefix labels). */
   bool drag_label(Id i, const Recti &r, const std::string &text, float &v, float speed, uint32_t color = 0);
   bool vec3_field(Id i, const Recti &r, Vec3 &v, float speed = 0.05f, NumberUnit unit = NumberUnit::Scalar);
-  // Mixed Inspector scrubs preview the value in the field and apply only on release.
+  // Inspector scrubs preview the value in the field and apply only on release.
   bool defer_scrubs = false;
   int vec3_min_width();  // (round 509: the narrowest vec3_field that gives each of X, Y, Z room for four digits)
   /* True when number field i (or vec3 field i, component set) was committed

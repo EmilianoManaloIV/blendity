@@ -5,9 +5,9 @@
 **Changed (task 0851)**
 - In the Inspector, open the Transform menu and choose Find Properties. Type part of a component or property name. Clear returns to the existing folds.
 - Right-click a Transform or supported component field label and choose Reset to Default.
-- Position accepts local lengths such as +=25cm and 1ft + 2in. Rotation accepts degrees and radians. Escape cancels numeric input. Alt slows a drag and Shift speeds it up.
+- Position accepts local lengths such as +=25cm and 1ft + 2in. Rotation accepts degrees and radians. Transform and component numbers preview while dragging and apply on release. Escape cancels numeric input. Alt slows a drag and Shift speeds it up.
 
-**Checked:** Four focused cases cover search, reset, bounds, expressions, precision, Escape, pinning, mixed selection and Undo. See task 0851 for execution status. No geometry operator changes.
+**Checked:** Five focused cases cover search, reset, bounds, expressions, precision, Escape, pinning, mixed selection, Undo, Redo and animation recording. See task 0851 for execution status. No geometry operator changes.
 
 <!-- README -->
 after:   On two-core systems, heavy automatic overlap checks after large edits wait briefly for the geometry to settle (round 669).
