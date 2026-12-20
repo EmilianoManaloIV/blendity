@@ -57,7 +57,10 @@ class Inventory(unittest.TestCase):
         self.assertEqual(cases | {"SaveLayout", "DeleteLayout", "ExportBoard"}, self.names("dialog"))
         self.assertNotIn("texture_window", self.rows["dialog:Export"][3])
         self.assertIn("texture_window", self.rows["dialog:ExportTextures"][3])
-        self.assertEqual(len(self.names("picker")), 22)
+        self.assertIn("dialog:ConfirmExport", self.rows)
+        self.assertIn("tests/test_editor.cpp", self.rows["dialog:ConfirmExport"][5])
+        self.assertIn("motion_browser/open_path/Review_Local_Pack", self.names("picker"))
+        self.assertEqual(len(self.names("picker")), 23)
         self.assertIn("Choose a Source Model, Map or VPK", audit.render(self.rows))
         self.assertEqual(self.names("hub"), set("Previous Next OpenBookmark Pin Forget New Open Save Setup Clone "
                                                 "Recovery Older Close History Updates".split()))

@@ -44,3 +44,5 @@ Pending joined verification and independent review.
 - Compare Windows and Linux results at the same integrated revision. Record native keyboard and pointer behavior, visual clipping, physical touch and detached monitor findings separately. The 528 static inventory records are a coverage guide, not a count of successful interactions.
 
 The source diff passed whitespace validation. Repository changelog validation at base 2384b619 stopped on the 0868 heading. The Hub has been notified.
+
+The joined static inventory contains 530 IDs. Comparing by ID preserved the 528 baseline entries and added dialog:ConfirmExport and picker:motion_browser/open_path/Review_Local_Pack. All four tools/test_studio_inventory.py tests passed. Keep the historical TSV unchanged.

@@ -62,6 +62,7 @@ WINDOWS = {
 DIALOGS = {
     "SaveAs": "scene path and save", "OpenScene": "scene replacement", "ImportObj": "asset import",
     "About": "build information", "Preferences": "user settings", "Export": "scene export and output files",
+    "ConfirmExport": "confirmed model and sidecar destinations",
     "FirstRunTier": "first-run quality settings", "Update": "release selection", "History": "version history",
     "Libraries": "optional runtime libraries", "MoonRay": "MoonRay setup", "Ai": "AI settings",
     "ImportPreview": "import options and preview", "UnsavedChanges": "dirty scene and pending action",
@@ -151,11 +152,13 @@ def inventory():
             if match[1] != "None":
                 triggers.setdefault(match[1], []).append(location("src/editor/" + file, text, match.start()))
 
+    tests["dialog:ConfirmExport"] = fixture("editor", "0860: export review preserves")
+
     def dialog_row(name, state):
         owner = loc("editor.cpp", "case Dialog::" + name + ":")
         input_hint = {
             "SaveAs": "Save Scene As fallback", "ImportObj": "Import fallback", "OpenScene": "Open Scene fallback",
-            "Export": "Export scene", "About": "About Blendity", "Preferences": "Preferences or console",
+            "ConfirmExport": "Review export destinations", "Export": "Export scene", "About": "About Blendity", "Preferences": "Preferences or console",
             "FirstRunTier": "Welcome", "History": "Changelog", "Update": "Update check", "Libraries": "Libraries",
             "MoonRay": "MoonRay setup", "Ai": "AI tools", "ImportPreview": "Import asset",
             "UnsavedChanges": "Replace dirty scene", "Boolean": "Boolean tool", "ExportTextures": "Export textures",
