@@ -19135,6 +19135,20 @@ struct RenderStatusTests {
       ed.render_job_finish();
       CHECK(!ed.render_has_result_ && !ed.rendering_);
       CHECK(ed.last_completed_render_ == "Previous");
+      // The worker completed its final pass but the editor has not polled it yet.
+      ed.render_source_ = "Preview 16x16 - East";
+      ed.rendering_ = true;
+      ed.render_job_ = std::make_unique<Editor::RenderJob>();
+      auto &finished = *ed.render_job_;
+      finished.preview = finished.traced = true;
+      finished.samples = finished.target = 8;
+      finished.img.resize(16, 16);
+      finished.device = "CPU";
+      finished.done.store(true);
+      CHECK(ed.render_job_wait("0859 late Stop"));
+      CHECK(ed.render_has_result_ && !ed.render_partial_);
+      CHECK(ed.last_completed_render_ == "Preview 16x16 - East - CPU");
+      CHECK(ed.render_status_.find("stopped") == std::string::npos);
     });
 
     test("0859: replacement supersedes cancelled probes, and cancellation after staging preserves the accepted bake", [] {

@@ -2857,7 +2857,9 @@ void Editor::render_job_finish() {
   render_img_serial_ = j->img_serial;
   render_linear_ = std::move(j->linear);
   render_alpha_lin_ = std::move(j->alpha);
-  const bool stopped = j->stop.load();
+  // Waiting for a previous render requests Stop even when its final pass already resolved.
+  // After join, count the merged samples rather than treating the request as the outcome.
+  const bool stopped = j->stop.load() && j->samples < j->target;
   render_has_result_ = !render_img_.pixels.empty() && (!j->traced || j->samples > 0);
   // Raster jobs finish the whole image even when a synchronous save had to wait.
   render_partial_ = j->traced && stopped;
