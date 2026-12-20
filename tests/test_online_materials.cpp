@@ -34,6 +34,91 @@ const std::string archive0843 = "https://acg-download.struffelproductions.com/fi
 }  // namespace
 
 void tests_online_materials() {
+  test("0869: Poly Haven restricts file hosts, binds GL data and saves offline credit", [] {
+    using namespace online;
+    auto root = fs::join(test_dir(),"haven0869");
+    fs::make_dirs(fs::join(root,"Assets"));
+    auto png = solid(1024,512);
+    std::string host = "https://dl.polyhaven.org";
+    int files = 0;
+    auto get = [&](const std::string &url,size_t) -> Reply {
+      if (url == "https://api.polyhaven.com/assets?t=textures")
+        return {200,R"({"stone_1":{"type":1,"tags":["Slab"]},"../bad":{"type":1}})"};
+      if (url == "https://api.polyhaven.com/files/stone_1") {
+        std::string manifest;
+        for (auto m : {"Diffuse","Rough","nor_gl"}) {
+          std::string key = m;
+          std::string role = key=="Diffuse" ? "diff" : to_lower(key);
+          if (!manifest.empty()) manifest += ",";
+          manifest += "\""+key+"\":{\"1k\":{\"png\":{\"size\":"+std::to_string(png.size())+
+                      ",\"url\":\""+host+"/file/ph-assets/Textures/png/1k/stone_1/stone_1_"+role+"_1k.png\"}}}";
+        }
+        return {200,"{"+manifest+"}"};
+      }
+      ++files;
+      return {200,png};
+    };
+    auto page = browse(Provider::Haven,"slab",0,get);
+    CHECK(page.tiles.size()==1 && files==0);
+    if (page.tiles.empty()) return;
+    auto checked = inspect(page.tiles.front(),get);
+    CHECK(checked.tiles.size()==1 && checked.tiles.front().bytes==png.size()*3);
+    if (checked.tiles.empty()) return;
+    auto &t = checked.tiles.front();
+    std::atomic<bool> stop{true};
+    CHECK(acquire(t,0,root,get,&stop).material.empty() && files==0);
+    auto saved = acquire(t,0,root,get);
+    CHECK(!saved.material.empty() && files==3);
+    if (saved.material.empty()) return;
+    std::string data;
+    auto path = fs::join(root,saved.material);
+    Material material;
+    CHECK(fs::read_file(path,data) && load_material_text(data,material));
+    CHECK(!material.base_map.non_color && material.normal_map.non_color && material.roughness_map.non_color);
+    CHECK(fs::read_file(fs::join(fs::parent(path),"Source.txt"),data) && data.find("Poly Haven")!=data.npos &&
+          data.find("1024x512")!=data.npos && data.find(net::sha256(png))!=data.npos);
+    host = "https://invalid.example";
+    CHECK(acquire(t,0,root,get).material.empty() && files==3);
+    CHECK(browse(Provider::Haven,"",0,[](const std::string &,size_t) -> Reply { return {429}; }).tiles.empty());
+  });
+  test("0869: Openverse requires a matching Commons original and license before saving a standalone image", [] {
+    using namespace online;
+    auto root = fs::join(test_dir(),"commons0869");
+    fs::make_dirs(fs::join(root,"Assets"));
+    auto png = solid(256,128);
+    const std::string original = "https://upload.wikimedia.org/wikipedia/commons/a/ab/Tile.png";
+    std::string license = "CC-BY", url = original;
+    int files = 0;
+    auto get = [&](const std::string &address,size_t) -> Reply {
+      if (address.find("https://api.openverse.org/")==0)
+        return {200,R"({"results":[{"source":"wikimedia","foreign_landing_url":"https://commons.wikimedia.org/w/index.php?curid=123","url":"https://upload.wikimedia.org/wikipedia/commons/a/ab/Tile.png","license":"cc0","license_version":"1.0","license_url":"https://creativecommons.org/publicdomain/zero/1.0/"}]})"};
+      if (address.find("https://commons.wikimedia.org/w/api.php?")==0)
+        return {200,R"({"query":{"pages":[{"pageid":123,"imageinfo":[{"mime":"image/png","url":")"+url+
+                    R"(","width":256,"height":128,"size":)"+std::to_string(png.size())+
+                    R"(,"extmetadata":{"LicenseShortName":{"value":")"+license+
+                    R"("},"LicenseUrl":{"value":"https://creativecommons.org/publicdomain/zero/1.0/"}}}]}]}})"};
+      CHECK(address==original);
+      ++files;
+      return {200,png};
+    };
+    auto page = browse(Provider::Commons,"tile",0,get);
+    CHECK(page.tiles.size()==1);
+    if (page.tiles.empty()) return;
+    auto t = page.tiles.front();
+    auto link = inspect(t,get);
+    CHECK(link.tiles.size()==1 && link.tiles[0].offers.empty() && files==0);
+    license = "CC0";
+    auto verified = inspect(t,get);
+    CHECK(verified.tiles.size()==1 && verified.tiles[0].offers.size()==1);
+    if (verified.tiles.empty()) return;
+    url += ".jpg";
+    CHECK(acquire(verified.tiles[0],0,root,get).image.empty() && files==0);
+    url = original;
+    auto result = acquire(verified.tiles[0],0,root,get);
+    CHECK(!result.image.empty() && result.material.empty() && files==1);
+    CHECK(fs::exists(fs::join(root,result.image)));
+    CHECK(!fs::exists(fs::join(root,"Assets/Commons_123/Commons_123.mat")));
+  });
   test("0856: offline errors leave local Slot 0 assignment usable and a downloaded material waits for assignment", [] {
     Editor ed;
     ed.init_headless(1280, 800);

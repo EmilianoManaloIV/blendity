@@ -18,3 +18,13 @@ An unavailable preview does not prevent a supported download. If a search fails,
 Opening Online makes no request. Search and page navigation send the query and page to the [ambientCG public API](https://docs.ambientcg.com/api/v3/assets/) and fetch thumbnail IDs from its media host. Download requests the chosen package from ambientCG and its download host. These services can see your IP address. Search terms appear in the local curl command line. Keep private information out of searches. No project files, account tokens or scene data are sent.
 
 [ambientCG licenses the previews and files under CC0 1.0](https://docs.ambientcg.com/license/), including commercial use. Credit is optional. For example, **Wood099 from ambientCG.com, CC0 1.0 Universal**.
+
+## Choosing a source
+
+The provider menu changes the next search without sending a request. **Materials** returns to local assets. Searches and source checks use HTTPS on a worker. A provider limit stops the request. Wait before trying again.
+
+- **ambientCG** has thumbnail previews and public PNG packages.
+- **Poly Haven** fetches its texture catalog for local keyword filtering. **Inspect files** asks for the selected material's file list. **Download** checks that list again and saves supported diffuse, OpenGL normal, roughness and optional metalness maps with Poly Haven credit. [Poly Haven API terms and credit](https://polyhaven.com/our-api).
+- **Openverse images** sends the query to Openverse for Wikimedia Commons PNGs. **Inspect files** asks Commons for the original file, dimensions and license. Only matching CC0 1.0 images can be saved. The image stays separate under Assets/Commons_ with its source record. No material is created. A link-only result cannot be downloaded here. Read the original page before reuse, especially for people, logos or other third-party rights. [Openverse terms](https://docs.openverse.org/terms_of_service.html) and [Commons file information](https://www.mediawiki.org/wiki/API:Imageinfo).
+
+**Source page** opens the named provider in your browser. The selected provider, its download host and any upstream source you check can see your IP address and requested identifiers. Poly Haven and Commons results display source names in place of ambientCG thumbnails.

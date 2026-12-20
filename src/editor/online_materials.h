@@ -7,10 +7,25 @@
 #include <cstdint>
 
 namespace bl::online {
+enum class Provider { Ambient, Haven, Commons };
+struct File {
+  std::string role, url;
+  size_t bytes = 0;
+};
+struct Variant {
+  unsigned side = 0;
+  size_t bytes = 0;
+  std::vector<File> files;
+};
 struct Tile {
   std::string id;
   std::vector<uint32_t> pixels;
   size_t bytes = 0;
+  Provider provider = Provider::Ambient;
+  std::string source, original, title;
+  unsigned width = 0, height = 0;
+  std::vector<Variant> offers;
+  bool inspected = false;
 };
 struct Reply {
   int status = 0;
@@ -21,7 +36,12 @@ struct Result {
   std::string message, material;
   std::vector<Tile> tiles;
   bool more = false;
+  std::string image;
 };
+Result browse(Provider provider, const std::string &query, int offset, const Get &get);
+Result inspect(Tile tile, const Get &get);
+Result acquire(const Tile &tile, size_t choice, const std::string &project, const Get &get,
+               const std::atomic<bool> *cancel = nullptr);
 Result search(const std::string &query, int offset, const Get &get);
 Result download(const std::string &id, const std::string &project, const Get &get,
                 const std::atomic<bool> *cancel = nullptr);
