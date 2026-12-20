@@ -4,7 +4,7 @@
 
 **Added (task 0866):** A headless CPU benchmark with isolated scratch projects, work counts, wall and CPU times, process memory peaks and fixture checks.
 
-**Checked:** Three Windows passes yielded 93 samples. Live Bricks took a median 317 ms against 141 ms for the image close-up. See task 0866 for conditions and limits. Six offline tests passed, including rejection of repeated or drifting mode references and unchanged adjustments. No production or geometry changes.
+**Checked:** Three Windows passes yielded 93 samples. Live Bricks took a median 307 ms against 144 ms for the image close-up. See task 0866 for conditions and limits. Six offline tests passed, including rejection of repeated or drifting mode references and unchanged adjustments. No production or geometry changes.
 
 <!-- docs/PERFORMANCE.md -->
 after: # Performance, limits and efficiencies
