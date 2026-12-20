@@ -16783,7 +16783,12 @@ static void tests_animation_0878() {
       CHECK(a.target && a.target!=root && a.target->id==root->id);
       if (!a.target) continue;
       CHECK(a.mapping.find("Hips = ")!=a.mapping.npos);
-      auto hip = humanoid::map(*a.scene,*a.target).part[humanoid::Hips];
+      const auto posed = humanoid::map(*a.scene,*a.target);
+      auto hip = posed.part[humanoid::Hips];
+      for (int leg : {humanoid::LUpperLeg, humanoid::RUpperLeg}) {
+        auto *thigh = posed.part[leg];
+        CHECK(thigh && thigh->world_rotation().rotate({0,1,0}).y < -0.8f);
+      }
       CHECK(hip);
       if (!hip) continue;
       const auto origin = hip->local().position;

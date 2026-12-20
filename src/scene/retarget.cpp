@@ -135,7 +135,13 @@ void save_pose(GameObject &root, std::vector<Saved> &out) {
 /* Every bone under `root` put in its rest: the humanoid map measures a rig as it stands, and a rig posed by a clip
  * would measure as that pose - Mecanim reads the avatar's configured T pose the same way. */
 void to_rest(GameObject &root) {
-  if (root.get<Bone>()) root.set_local(rest_of(root));
+  if (root.get<Bone>()) {
+    Transform t = rest_of(root);
+    // apply_clip preserves unkeyed axes from the Euler hint, including the
+    // downward-facing rest turn of a thigh with only a swing channel.
+    t.euler_hint = t.rotation.to_euler();
+    root.set_local(t);
+  }
   for (GameObject *c : root.children) to_rest(*c);
 }
 Transform upright_rest(const GameObject &armature) {
