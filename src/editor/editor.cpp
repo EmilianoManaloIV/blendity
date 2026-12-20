@@ -1978,6 +1978,39 @@ void Editor::dock_layout(DockNode *n, const Recti &r) {
   int sp = ui_.px(3);
   if (!n->vertical) {
     int wa = (int)((r.w - sp) * n->ratio);
+    // These panels already stack their longest actions one per row. Reserve
+    // a whole label, button padding and the panel's gutters when space permits.
+    // Zero means unconstrained, so ordinary splits keep their exact geometry.
+    auto minimum = [&](auto &measure, const DockNode *node) -> int {
+      if (node->split) {
+        const int a = measure(measure, node->a.get()), b = measure(measure, node->b.get());
+        if (node->vertical || !(a || b)) return std::max(a, b);
+        return (a ? a : ui_.px(60)) + sp + (b ? b : ui_.px(60));
+      }
+      if (node->active < 0 || node->active >= int(node->tabs.size())) return 0;
+      const auto width = [&](const char *label) { return ui_.font.text_width(label) + ui_.px(8); };
+      switch (node->tabs[node->active]) {
+        case WindowKind::Rigging: return width("Anime Face Normals (Ellipsoid)") + ui_.px(18) + 2 * ui_.px(4);
+        case WindowKind::Avatar:
+          return std::max({width("Delete Zero Weight Bones"), width("Separate by Material"), width("Separate Loose Parts"),
+                           width("Separate by Shape Keys")}) + ui_.px(18) + 2 * ui_.px(4);
+        case WindowKind::Lighting:
+          return std::max(width("Generate Lighting"), width("Clear Baked Data")) + ui_.px(20) + ui_.px(8) + ui_.font.line_height();
+        case WindowKind::Network:
+          return std::max({width("Create Shared Project"), width("Open Local Shared Copy"), width("Refresh Nearby Sessions")}) +
+                 2 * ui_.px(6) + ui_.px(12);
+        case WindowKind::VersionControl: return width("Initialize project repository") + ui_.px(20);
+        default: return 0;
+      }
+    };
+    const int left = minimum(minimum, n->a.get()), right = minimum(minimum, n->b.get());
+    const int room = r.w - sp;
+    // Never collapse a neighbour or modify the saved ratio. A very small
+    // window without room for both keeps the user's original divider.
+    if (room >= (left ? left : ui_.px(60)) + (right ? right : ui_.px(60))) {
+      if (left) wa = std::max(wa, left);
+      if (right) wa = std::min(wa, room - right);
+    }
     dock_layout(n->a.get(), {r.x, r.y, wa, r.h});
     dock_layout(n->b.get(), {r.x + wa + sp, r.y, r.w - wa - sp, r.h});
   }
