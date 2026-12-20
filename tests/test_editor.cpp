@@ -19203,6 +19203,9 @@ struct RenderStatusTests {
       ed.last_bake_times_.gpu_texels = 0;
       ed.step_frame_headless();
       CHECK(shown(ed, "900 CPU / 0 GPU"));
+    });
+  }
+};
 struct ProjectDestinationTests {
   struct Scratch {
     const std::string old = asset_root();

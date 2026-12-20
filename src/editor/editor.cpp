@@ -3991,7 +3991,8 @@ void Editor::export_with_dialog() {
   /* The format follows the file name the user typed, else the filter they picked. */
   int f = export_format_from_extension(fs::extension(path));
   if (f < 0) return Log::warn("Export: choose a supported model file extension.");
-  if (f != export_opts_.format) {
+  const bool changed = f != export_opts_.format;
+  if (changed) {
     ExportOptions o = export_defaults(f);
     o.selection_only = export_opts_.selection_only;
     o.apply_modifiers = export_opts_.apply_modifiers;
@@ -4000,7 +4001,7 @@ void Editor::export_with_dialog() {
     export_opts_ = o;
   }
   // The native picker can ask about the model itself but not about its sidecar files.
-  if (choice == PathPick::Unavailable || fs::exists(path) || f == (int)ExportFormat::GLTF ||
+  if (changed || choice == PathPick::Unavailable || fs::exists(path) || f == (int)ExportFormat::GLTF ||
       f == (int)ExportFormat::FBX || (f == (int)ExportFormat::OBJ && export_opts_.materials)) {
     export_review_path_ = path;
     file_choice_scene_ = scene_ident_;
@@ -5494,6 +5495,7 @@ void Editor::draw_dialogs() {
           u.tooltip(text);
         };
         line(export_review_path_);
+        line(export_loss_summary(export_opts_));
         const auto format = (ExportFormat)export_opts_.format;
         if (format == ExportFormat::GLTF || (format == ExportFormat::OBJ && export_opts_.materials))
           line("Also writes " + fs::stem(export_review_path_) + (format == ExportFormat::GLTF ? ".bin" : ".mtl"));

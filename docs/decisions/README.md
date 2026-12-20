@@ -195,6 +195,9 @@ Open each record for its status, amendments and superseding decisions. The numbe
 | [0191](0191-shared-controls.md) | Shared controls and personal preferences |
 | [0192](0192-action-availability.md) | Action owners explain availability across editor surfaces |
 | [0193](0193-console-actions.md) | Session actions and authoritative job outcomes |
+| [0194](0194-model-interchange.md) | Model interchange |
+| [0195](0195-material-providers.md) | Material providers |
+| [0196](0196-compound-colliders.md) | Compound colliders |
 
 
 ## Template
