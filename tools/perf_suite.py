@@ -44,15 +44,16 @@ def read_tables(path):
     tables, title, rows = {}, None, []
     if not os.path.exists(path):
         return tables
-    for line in open(path, encoding="utf-8", errors="replace"):
-        if line.startswith("## ") or line.startswith("### "):  # (a stress report's "## ", the baseline's "### ")
-            if title:
-                tables[title] = rows
-            title, rows = line.lstrip("#").strip(), []
-        elif line.startswith("|---") and title and rows:
-            rows[-1] = HEADER + rows[-1]  # (the row above was this table's header)
-        elif line.startswith("|") and title:
-            rows.append([c.strip() for c in line.strip().strip("|").split("|")])
+    with open(path, encoding="utf-8", errors="replace") as report:
+        for line in report:
+            if line.startswith("## ") or line.startswith("### "):  # (a stress report's "## ", the baseline's "### ")
+                if title:
+                    tables[title] = rows
+                title, rows = line.lstrip("#").strip(), []
+            elif line.startswith("|---") and title and rows:
+                rows[-1] = HEADER + rows[-1]  # (the row above was this table's header)
+            elif line.startswith("|") and title:
+                rows.append([c.strip() for c in line.strip().strip("|").split("|")])
     if title:
         tables[title] = rows
     return tables

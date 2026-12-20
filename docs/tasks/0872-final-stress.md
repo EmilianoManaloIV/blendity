@@ -1,0 +1,54 @@
+# 0872: Final registered stress coverage
+
+- **Status:** approved for dispatch
+- **Authorization:** owner-approved Studio 1.2.1 plan, assigned by Hub
+- **Requirements:** Q-01 through Q-07, B-06
+- **Decisions:** ADR 0056, 0105, 0123, 0134
+- **Implementation:** evidence tooling, coordinated execution through Hub
+- **PR:** pending Hub integration
+
+## Goal
+Account for every section registered by the reviewed build and prioritize measured bottlenecks without treating missing hardware or a skipped route as passing.
+
+## Scope
+- Use the [stress registry](../../stress/stress_main.cpp), full reports and fresh temporary projects per requested section after independent review.
+- Exclude source changes to the native runner, quick-mode substitutes and automatic release approval.
+
+## Likely files
+- tools/studio_stress.py and tools/test_studio_stress.py
+
+## Acceptance criteria
+1. Derive the inventory from the exact reviewed source. Include named-only and windowed cases. Check complete start and finish markers for each requested name despite substring selection.
+2. Require external scratch, full mode, distinct projects, source and executable identity, retained raw logs, Markdown and CSV. Preserve failures and surface skipped and unsupported paths separately.
+3. Use existing comparison rules and rank slow rows in common units with source locations. Check geometry and other correctness counters independently. Report gaps, triage each issue and rerun affected cases and the final suite after fixes.
+
+## Tests and checks to run
+Synthetic registry and receipt checks, including damaged and incomplete runs. Hub runs the final Windows and Linux suites after review, with GPU and display windows reserved separately. Compare against matching hardware and settings and retain affected unit groups and full CI evidence.
+
+## Risks and edge cases
+The default suite omits named workloads. A zero exit can still mean unsupported hardware or failed correctness counters. Some runtime reports contain several sections. Avoid counting overlapping invocations twice.
+
+## Documentation to update
+Include tool and performance entries in changelog.d/0872-final-stress.md.
+
+## Outcome
+Pending verification.
+
+### Execution and interpretation
+
+The [offline inventory](../../tools/studio_stress.py) found 67 unique names at 397de2fb. The [native entry point](../../stress/stress_main.cpp) uses substring matching, includes extra opt-in sections and sets the project and trash under its own temporary directory. The runner assigns each requested name a new directory and temporary root. Run the commands below only from the clean reviewed revision with a matching release build in a reserved window. Use a different root per platform, revision and repeat. The executable digest and source revision identify the inputs. The operator supplies the build and review evidence.
+
+```text
+py -3 -B tools/studio_stress.py NEW_DIRECTORY list
+py -3 -B tools/studio_stress.py NEW_DIRECTORY prepare STRESS_EXE --review "review and clean build log paths" --threads 4
+py -3 -B tools/studio_stress.py NEW_DIRECTORY run all
+py -3 -B tools/studio_stress.py NEW_DIRECTORY audit MATCHING_BASELINE.md
+```
+
+For split device windows, replace `all` with one or more registered names in each batch. Include all names across the batches. Reserve GPU time for overlapping selectors too. Existing output directories are refused. After interruptions, retain the entire directory and schedule a fresh final run. Record every unsupported device or display with its reason and next verification environment.
+
+Keep plan.json, per-name exit.json, run.log, Markdown and CSV files and the JSON audit output. The latter ranks reported milliseconds and seconds converted to milliseconds, preserving section, table, row, occurrence and column. Repeated table titles in substring runs favor the longer selector. Compare totals to totals and frame columns to frames. Group by workflow frequency before deciding what to optimize. Map every proposed fix to a profile, output comparison and [controlled rerun](0864-studio-pairs.md). Compare CPU and process peaks using that protocol. The stress tables alone lack uniform CPU and memory counters.
+
+Exit 2 indicates missing or inconsistent evidence or lines flagged for manual review. Inspect the raw logs and tables for actual failures, unsupported routes, invalid geometry, missed frames and counters even when no keyword matches. Exit 1 indicates new budget or regression findings under [the existing comparison rules](../../tools/perf_suite.py). Exit 0 describes report checks only. Require independent review of coverage, output parity and correctness before drawing a release conclusion.
+
+Offline checks passed with `py -3 -B tools/test_studio_stress.py` (four cases) and `py -3 -B tools/test_perf_suite.py`. The table reader now closes each report after parsing. No native run or ranking is claimed.

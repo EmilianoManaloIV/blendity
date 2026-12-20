@@ -1,0 +1,15 @@
+## 2026-12-20 (round 872): Registered stress coverage
+
+**Asked:** Account for every stress workload on the reviewed release build.
+
+**Added (task 0872):** Read the native registry, isolate requested sections and check the raw progress markers and reports. Rank timing rows and preserve budget and regression findings.
+
+**Checked:** Offline fixtures cover overlapping section selectors, missing reports, skipped hardware and rejected quick runs. Full native evidence is pending.
+
+<!-- tools/README.md -->
+after: | `perf_suite.py`
+| `studio_stress.py` | [Full registered stress coverage](../docs/tasks/0872-final-stress.md) and offline report checks | `py tools/studio_stress.py DIRECTORY list` |
+
+<!-- docs/PERFORMANCE.md -->
+after: # Performance, limits and efficiencies
+[Final stress coverage](tasks/0872-final-stress.md) inventories named sections and retains incomplete evidence and review flags.
