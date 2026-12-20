@@ -841,6 +841,7 @@ std::string trim_overwrite_word(const std::string &s);
 
 class Editor {
   friend struct NoticeTests;
+  friend struct RenderStatusTests;
   // ADR 0193. Only numeric references and fixed catalogue entries survive the originating frame.
   struct NoticeRef {
     uint64_t project = 0, scene = 0, target = 0, revision = 0, mesh = 0, version = 0, deform = 0;
@@ -7005,7 +7006,7 @@ class Editor {
     std::map<uint64_t, ReflectionProbeBake> probe_bakes;
     std::map<uint64_t, TexturePtr> probe_maps;  // (round 428: each bake's map with its prefiltered levels, made on the worker)
     /* What the tray and the Lighting window read while it runs. */
-    std::atomic<int> phase{0};  // 0 the lightmaps, 1 the probe volume, 2 the volumes, 3 the reflection probes, 4 done, 5 the pages going to the card (round 508)
+    std::atomic<int> phase{0};  // 0 the lightmaps, 1 the probe volume, 2 the volumes, 3 the reflection probes, 4 done, 5 the pages going to the card, 6 saving
     double phase_ms[5] = {-1, -1, -1, -1, -1};  // (round 421: the lightmaps, the probes, the Light Volumes, the reflection probes, saving; -1 not reached)
     double lightmap_finish_ms = 0;         // (the lightmaps' filter and dilation, inside phase 0)
     size_t lightmap_texels = 0;
@@ -7426,6 +7427,12 @@ class Editor {
     }
   };
   std::unique_ptr<RenderJob> render_job_;
+  // Captured at snapshot time. The scene camera and settings may change before this picture arrives.
+  std::string render_source_, last_completed_render_;
+  bool render_partial_ = false;
+  static void render_size(const RenderSettings &rs, const Camera *cam, bool preview, int &w, int &h);
+  static std::string render_source_name(const GameObject *owner);
+  float render_progress();  // negative when the job has no measurable fraction
   uint64_t render_img_serial_ = 0;  // (the published picture render_img_ holds)
   int render_shadow_res_ = 0;        // (the last F12's shadow map resolution; a test's)
   std::unique_ptr<RenderJob> render_snapshot(bool preview, bool traced, int w, int h, const Mat4 &v, const Mat4 &p, Vec3 eye, GameObject *owner, Camera *cam);

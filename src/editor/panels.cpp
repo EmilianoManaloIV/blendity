@@ -2810,7 +2810,7 @@ void Editor::draw_profiler_gpu(const FrameProfile &fp, const std::function<void(
   }
   if (!views_on_card && !rendering_ && !cam_preview_rendered_) return;
   if (views_on_card) draw_profiler_gpu_views(fp, stat);
-  if (rendering_) draw_profiler_gpu_tracer(strprintf("%s render", key("render.image").c_str()).c_str(), render_stats(), render_time_ * 1000.0, "the render so far", stat);  // (round 412: the worker's published copy)
+  if (rendering_ && render_job_ && render_job_->traced) draw_profiler_gpu_tracer(strprintf("%s render", key("render.image").c_str()).c_str(), render_stats(), render_time_ * 1000.0, "the render so far", stat);  // (round 412: the worker's published copy)
   if (cam_preview_rendered_) draw_profiler_gpu_tracer("Camera Preview", cam_preview_pt_.stats(), frame_ms_, "the frame", stat);
 }
 
@@ -2952,6 +2952,18 @@ void Editor::draw_profiler(const Recti &r) {
   stat("Tangents / edge tables built", strprintf("%llu (%.1f ms) / %llu (%.1f ms)", (unsigned long long)mc.tangent_builds, mc.ms_tangents,
                                                    (unsigned long long)mc.edge_builds, mc.ms_edges));
   draw_profiler_posing(stat);
+  lay.space(u.px(6));
+  u.label(lay.row(), "Last completed lighting bake (this session)", u.theme.text_bright);
+  const BakeTimes &bake = last_bake_times_;
+  if (bake.total_ms > 0 || bake.texels) {
+    stat("Worker elapsed", strprintf("%.1f ms", bake.total_ms), "Time on the bake worker, including waits and saving. Device times may overlap.");
+    stat("Apply on editor thread", strprintf("%.1f ms", bake.land_ms));
+    const std::string split = strprintf("%zu CPU / %zu GPU", bake.texels - std::min(bake.texels, bake.gpu_texels), bake.gpu_texels);
+    const std::string tip = "Lightmap texels processed by each path. " + split +
+                            (bake.gpu_cards.empty() ? "" : "\n" + bake.gpu_cards);
+    stat("Lightmap texels", split, tip.c_str());
+  }
+  else u.label(lay.row(), "No completed bake yet", u.theme.text_dim);
 
   lay.space(u.px(6));
   draw_performance_settings(&lay);
@@ -2990,6 +3002,13 @@ void Editor::draw_profiler(const Recti &r) {
  * Unity: Lighting window + Recorder)                                     */
 /* ===================================================================== */
 
+// A clipped camera name or output path is still available in full on hover.
+static void output_row(ui::Context &u, ui::Layout &lay, const std::string &text) {
+  const Recti r = lay.row();
+  u.label(r, text, u.theme.text_dim);
+  u.tooltip(text);
+}
+
 /* Unity's Lighting window (Window > Rendering > Lighting): Generate Lighting, the baked data, and the
  * settings it bakes with (task 0012). */
 void Editor::draw_lighting_window(const Recti &r) {
@@ -3013,7 +3032,8 @@ void Editor::draw_lighting_window(const Recti &r) {
   else if (u.button_enabled(gen_r, "Generate Lighting", !playing_ && scene_->lighting.baked_gi && !unity_lighting_job_,
                             playing_ ? "Not while playing: stop Play first." : unity_lighting_job_ ? "Not while Unity reads its lightmaps." : "Baked Global Illumination is off (the Lightmapping Settings below).", false, Icon::Lightbulb))
     bake_start();
-  u.tooltip("Bakes the Baked and Mixed lights, the sky and their bounces into lightmaps for objects marked\n"
+  if (baking_) u.tooltip("Stop this bake and keep the existing lightmaps. Finished Light Volumes and Reflection Probes can still apply.");
+  else u.tooltip("Bakes the Baked and Mixed lights, the sky and their bounces into lightmaps for objects marked\n"
             "Contribute GI (MeshRenderer). Saved next to the scene, in a folder with the scene's name.");
   if (u.button_enabled(clear_r, "Clear Baked Data", !lighting_data_.empty() || !probes_.empty(), "Nothing baked.", false, Icon::Close)) bake_clear();
   u.tooltip("Removes the lightmaps (to the trash) and goes back to realtime ambient light.");
@@ -3064,7 +3084,14 @@ void Editor::draw_lighting_window(const Recti &r) {
             u.theme.text_dim);
     u.tooltip(status);
   }
-  if (!bake_status_.empty()) u.label(lay.row(), bake_status_, baking_ ? u.theme.accent : u.theme.text_dim);
+  const std::string dir = lighting_dir();
+  output_row(u, lay, dir.empty() ? "Bake output: save the scene to keep it" : "Bake output: " + dir);
+  output_row(u, lay, strprintf("Current data: %zu lightmaps, %zu probes", lighting_data_.pages.size(), probes_.probe_count()));
+  if (baking_ && bake_job_ && bake_job_->phase.load() == 5)
+    u.label(lay.row(), strprintf("Uploading lightmaps to GPU (%.0f%%)", 100.0f * bake_job_->progress.load()), u.theme.accent);
+  else if (baking_ && bake_job_ && bake_job_->phase.load() == 4)
+    u.label(lay.row(), "Waiting to apply baked lighting", u.theme.accent);
+  else if (!bake_status_.empty()) u.label(lay.row(), bake_status_, baking_ ? u.theme.accent : u.theme.text_dim);
   if (!baking_ && lighting_out_of_date())
     u.label(lay.row(), lighting_manual() ? "Lighting out of date: the last lighting stays up until Generate Lighting (moved objects keep their maps)."
                                          : "Lighting out of date: objects changed since the bake keep realtime ambient.",
@@ -3136,14 +3163,22 @@ void Editor::draw_render_window(const Recti &r) {
   Recti b = lay.row(u.row_h() + u.px(8));
   int bw = (b.w - u.px(12)) / 4;
   if (u.button({b.x, b.y, bw, b.h}, rendering_ && !render_preview_ ? "Restart" : "Render", false, Icon::Camera)) start_final_render();  // (F12 renders in Play too: no reason to refuse here)
-  u.tooltip("Render Image (" + key("render.image") + ") from the Main Camera. Blender: Render > Render Image.");
+  u.tooltip("Render Image (" + key("render.image") + ") from the camera shown below. If none is enabled, Render uses the Scene view.");
   if (u.button({b.x + bw + u.px(4), b.y, bw, b.h}, "Preview", render_preview_ && render_has_result_, Icon::Eye)) start_final_render(true);
   u.tooltip(strprintf("A quick look before rendering: %d%% of the resolution, %d samples (Preview settings below).\n"
                       "Turn on Live Preview to update it whenever the scene changes.",
                       scene_->render.preview_percent, scene_->render.preview_samples));
   if (u.button_enabled({b.x + 2 * (bw + u.px(4)), b.y, bw, b.h}, "Stop", rendering_, "Nothing is rendering.", false, Icon::Pause) && rendering_) render_stop();
   if (u.button_enabled({b.x + 3 * (bw + u.px(4)), b.y, bw, b.h}, "Save...", render_has_result_ && render_img_.width > 0, ("Nothing rendered yet: Render first (" + key("render.image") + ").").c_str(), false, Icon::File)) defer([this] { save_render(); });
-  u.tooltip("Saves to Renders/ in the chosen File Format.");
+  u.tooltip("Choose a file to save the displayed image. The suggested folder is Renders/.");
+  GameObject *active = nullptr;
+  int image_w, image_h;
+  render_size(scene_->render, main_camera(*scene_, &active), false, image_w, image_h);
+  output_row(u, lay, "Next camera: " + render_source_name(active));
+  output_row(u, lay, strprintf("Full render: %dx%d - Save to Renders/ or choose a folder", image_w, image_h));
+  if (rendering_ && !render_prefetch_) output_row(u, lay, "Running: " + render_source_);
+  else if (render_has_result_ && render_partial_) output_row(u, lay, "Partial image: " + render_source_);
+  output_row(u, lay, last_completed_render_.empty() ? "Last completed: none" : "Last completed: " + last_completed_render_);
   {
     /* Camera sequence: a shot list rendered one camera after another. */
     const std::vector<GameObject *> cams = sequence_cameras();
@@ -3167,12 +3202,11 @@ void Editor::draw_render_window(const Recti &r) {
     }
   }
   if (!render_status_.empty()) {
-    for (const std::string &part : {render_status_})
-      u.label(lay.row(), part, rendering_ ? u.theme.accent : u.theme.text_dim);
+    u.label(lay.row(), render_status_, rendering_ ? u.theme.accent : u.theme.text_dim);
+    u.tooltip(render_status_);
   }
-  if (rendering_) {
+  if (const float t = render_progress(); t >= 0.0f) {
     Recti pr = lay.row(u.px(6));
-    float t = std::min(1.0f, render_samples() / (float)std::max(1, scene_->render.samples));
     u.canvas.fill_round_rect(pr, u.px(3), u.theme.well);
     u.canvas.fill_round_rect({pr.x, pr.y, (int)(pr.w * t), pr.h}, u.px(3), u.theme.accent);
     u.redraw = true;
@@ -3325,7 +3359,8 @@ void Editor::draw_render_image(const Recti &right, int margin) {
     for (int x = right.x; x < right.right(); x += u.px(16))
       u.canvas.fill_rect({x, y, u.px(16), u.px(16)}, ((x - right.x) / u.px(16) + (y - right.y) / u.px(16)) & 1 ? Color::hex(0x2A2A2A) : Color::hex(0x303030));
   if (!render_has_result_ || render_img_.width == 0) {
-    u.label(right, "Press Render (" + key("render.image") + ") to render the Main Camera, or Preview for a quick look", u.theme.text_dim, ui::Align::Center);
+    u.label(right, rendering_ ? "Waiting for the first image" : "Press Render (" + key("render.image") + ") or Preview for a quick look",
+            u.theme.text_dim, ui::Align::Center);
     u.canvas.pop_clip();
     return;
   }

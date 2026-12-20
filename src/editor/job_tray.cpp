@@ -126,7 +126,9 @@ std::vector<Editor::JobView> Editor::jobs_running() {
   if (file_export_job_) add("Writing " + fs::filename(file_export_job_->path), -1.0f, nullptr);
   if (baking_ && bake_job_) {  // (round 412: one job through its phases - the lightmaps with their progress, then the probes, volumes and reflection probes)
     const int phase = bake_job_->phase.load();
-    add(phase == 0 ? "Baking lighting" : phase == 1 ? "Baking probes" : phase == 2 ? "Baking Light Volumes" : phase == 5 ? "Sending the bake to the card" : "Baking reflection probes", bake_job_->progress.load(),
+    add(phase == 0 ? "Baking lighting" : phase == 1 ? "Baking probes" : phase == 2 ? "Baking Light Volumes" :
+        phase == 4 ? "Applying lighting" : phase == 5 ? "Sending the bake to the card" : phase == 6 ? "Saving lightmaps" : "Baking reflection probes",
+        phase == 4 ? -1.0f : bake_job_->progress.load(),
         [this] { bake_cancel(); }, bake_job_->cancel.load());
     /* Round 564: one job from the first phase to the landing. Followed by its label, each phase was a job of its own that "ended"
      * when the next began - so a bake whose lightmaps took a second said "Baking lighting done" in a toast while its probes were
@@ -134,14 +136,10 @@ std::vector<Editor::JobView> Editor::jobs_running() {
     jobs.back().key = kBakeJobKey;
   }
   if (rendering_ && mr_job_) {
-    const float p = mr_job_->progress.load();
-    add("MoonRay", p > 0.0f ? p : -1.0f, [this] { mr_job_->cancel.store(true); }, mr_job_->cancel.load());
+    add("MoonRay", render_progress(), [this] { mr_job_->cancel.store(true); }, mr_job_->cancel.load());
   }
   else if (rendering_ && !ranim_.active && !seq_.active) {  // (an animation or a sequence is one job below, not a Render a frame)
-    const RenderSettings &rs = scene_->render;
-    const int target = std::max(1, render_preview_ ? rs.preview_samples : rs.samples);
-    const bool traced = render_job_ && render_job_->traced;
-    add(render_preview_ ? "Preview render" : "Render", traced ? std::min(1.0f, (float)render_samples() / (float)target) : -1.0f, [this] { render_stop(); });
+    add(render_preview_ ? "Preview render" : "Render", render_progress(), [this] { render_stop(); });
   }
   /* Round 412 (ADR 0105: every worker in the tray): the threads that had none. */
   if (gpu_view_opening_.valid() && gpu_view_opening_.wait_for(std::chrono::seconds(0)) != std::future_status::ready) add("Opening the GPU", -1.0f, nullptr);

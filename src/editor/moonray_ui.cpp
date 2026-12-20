@@ -368,6 +368,8 @@ void Editor::step_moonray_render() {
     Log::error("%s", render_status_.c_str());
     return moonray_frame_failed();
   }
+  render_partial_ = false;
+  last_completed_render_ = render_source_ + " - MoonRay";
   render_status_ = strprintf("MoonRay %dx%d, %.1f s", mr_frame_.width, mr_frame_.height, render_time_);
   Log::info("Render finished: %s", render_status_.c_str());
 }
@@ -390,6 +392,7 @@ bool Editor::show_moonray_image(const Bitmap &bm) {
     }
   }
   render_img_.resize(f.width, f.height);
+  render_has_result_ = true;
   display::encode_span(render_linear_.data(), render_img_.pixels.data(), n, f.view_transform, f.exposure);
   if (f.transparent) {
     for (size_t i = 0; i < n; i++) {

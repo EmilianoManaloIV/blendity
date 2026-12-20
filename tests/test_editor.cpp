@@ -19074,10 +19074,130 @@ struct NoticeTests {
     });
   }
 };
+struct RenderStatusTests {
+  static bool shown(Editor &ed, const std::string &part) {
+    for (const auto &tip : ed.ui_.tooltip_texts)
+      if (tip.second.find(part) != std::string::npos) return true;
+    return false;
+  }
+
+  static void run() {
+    test("0859: Render keeps the completed camera and image size when the active camera changes", [] {
+      Editor ed;
+      ed.init_headless(1400, 900);
+      ed.record_buttons_for_test(true);
+      GameObject *a = ed.scene().create("East");
+      Camera *cam = a->add<Camera>();
+      cam->aspect_mode = 1;
+      cam->sensor_width = cam->sensor_height = 20;
+      ed.scene().active_camera = a->id;
+      auto &rs = ed.scene().render;
+      rs.engine = 0;
+      rs.width = 160;
+      rs.height = 90;
+      rs.percent = 100;
+      rs.preview_percent = 50;
+      ed.start_final_render(true, false);
+      CHECK(ed.render_has_result_ && ed.render_img_.width == 80 && ed.render_img_.height == 80);
+      CHECK(ed.last_completed_render_.find("Preview 80x80 - East (#") == 0);
+      CHECK(ed.last_completed_render_.find("CPU raster") != std::string::npos);
+      a->name = "West";
+      ed.command("window Render");
+      ed.step_frame_headless();
+      CHECK(shown(ed, "Next camera: West (#"));
+      CHECK(shown(ed, "Full render: 160x160"));
+      CHECK(shown(ed, "Last completed: Preview 80x80 - East"));
+      CHECK(Editor::render_source_name(nullptr) == "Scene view");
+    });
+
+    test("0859: preview progress uses the worker target and a stopped zero-sample job exposes no image", [] {
+      Editor ed;
+      ed.init_headless(640, 360);
+      ed.scene().render.samples = 256;
+      ed.scene().render.preview_samples = 64;
+      ed.rendering_ = ed.render_preview_ = true;
+      ed.last_completed_render_ = "Previous";
+      ed.render_job_ = std::make_unique<Editor::RenderJob>();
+      auto &j = *ed.render_job_;
+      CHECK(ed.render_progress() < 0.0f);
+      j.preview = j.traced = true;
+      j.samples = 2;
+      j.target = 8;
+      CHECK(ed.render_progress() == 0.25f);
+      bool listed = false;
+      for (const auto &job : ed.jobs_for_test())
+        if (job.label == "Preview render") listed = job.progress == 0.25f;
+      CHECK(listed);
+      j.samples = 0;
+      j.img.resize(16, 16);
+      j.stop.store(true);
+      j.done.store(true);
+      ed.render_job_finish();
+      CHECK(!ed.render_has_result_ && !ed.rendering_);
+      CHECK(ed.last_completed_render_ == "Previous");
+    });
+
+    test("0859: replacement supersedes cancelled probes, and cancellation after staging preserves the accepted bake", [] {
+      Editor ed;
+      r35_open(ed);
+      ed.scene().path.clear();
+      r35_add(ed, "Plane", "Floor", {0, 0, 0}, {1, 1, 1}, Vec3(0.8f));
+      r35_sun_mode(ed, 2);
+      r35_bake(ed);
+      CHECK(!ed.lighting_data_.pages.empty());
+      if (ed.lighting_data_.pages.empty()) return;
+      const auto pixels = ed.lighting_data_.pages.front().texels;
+      const auto key = ed.lighting_data_.scene_key;
+      const auto ms = ed.last_bake_times_.total_ms;
+      // Stop after the worker finished, before the next poll. Inject completed standalone results
+      // into that snapshot to make the otherwise narrow late-completion window deterministic.
+      ed.bake_start();
+      CHECK(ed.bake_job_ && ed.bake_job_->done.load());
+      if (!ed.bake_job_ || !ed.bake_job_->done.load()) return;
+      ed.bake_job_->volume_bakes[859].res[0] = 4;
+      ed.bake_job_->probe_bakes[859].size = 16;
+      ed.bake_cancel();
+      ed.bake_start();
+      CHECK(ed.bake_job_ && ed.baking_ && ed.bake_job_->done.load());
+      CHECK(!ed.light_volume_bakes_.count(859) && !ed.reflection_probe_bakes_.count(859));
+      if (!ed.bake_job_ || !ed.bake_job_->done.load()) return;
+      const std::string staging = fs::join(test_dir(), "0859-cancel.baking");
+      CHECK(!fs::exists(staging));
+      if (fs::exists(staging)) return;
+      fs::make_dirs(staging);
+      CHECK(fs::exists(staging));
+      ed.bake_job_->saved_tmp = staging;
+      ed.bake_job_->lighting.scene_key = key + 1;
+      ed.bake_job_->lighting.pages.clear();
+      ed.bake_job_->ms = ms + 1;
+      ed.bake_cancel();
+      ed.step_bake();
+      CHECK(!ed.bake_job_ && !ed.baking_ && !fs::exists(staging));
+      CHECK(ed.bake_status_ == "Baking cancelled");
+      CHECK(ed.lighting_data_.scene_key == key && !ed.lighting_data_.pages.empty() && ed.lighting_data_.pages.front().texels == pixels);
+      CHECK(ed.last_bake_times_.total_ms == ms);
+    });
+
+    test("0859: Profiler reports the last bake's CPU and GPU texels separately", [] {
+      Editor ed;
+      ed.init_headless(1400, 900);
+      ed.record_buttons_for_test(true);
+      ed.last_bake_times_.texels = 900;
+      ed.last_bake_times_.gpu_texels = 700;
+      ed.command("window Profiler");
+      ed.step_frame_headless();
+      CHECK(shown(ed, "200 CPU / 700 GPU"));
+      ed.last_bake_times_.gpu_texels = 0;
+      ed.step_frame_headless();
+      CHECK(shown(ed, "900 CPU / 0 GPU"));
+    });
+  }
+};
 }  // namespace bl
 
 void run_editor_tests() {
   bl::NoticeTests::run();
+  bl::RenderStatusTests::run();
   tests_inspector_fields_0851();
   round15_tests();
   round28_tests();

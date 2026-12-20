@@ -2744,15 +2744,13 @@ void Editor::start_final_render(bool preview, bool open_window) {
   mr_job_.reset();  // (a MoonRay render under way stops: this render replaces it)
   mr_waiting_render_ = false;
   const RenderSettings &rs = scene_->render;
-  const int pct = preview ? std::max(1, rs.percent * rs.preview_percent / 100) : rs.percent;
-  int w = std::max(16, rs.width * pct / 100), h = std::max(16, rs.height * pct / 100);
   render_preview_ = preview;
   live_preview_hash_ = live_preview_hash();
   live_preview_time_ = now_seconds();
   GameObject *owner = nullptr;
   Camera *cam = main_camera(*scene_, &owner);
-  /* A camera with its own aspect ratio keeps the width and sets the height. */
-  if (cam) h = std::max(16, (int)std::lround(w / cam->image_aspect(w / (float)h)));
+  int w, h;
+  render_size(rs, cam, preview, w, h);
   Mat4 v, p;
   camera_for_render(v, p, w / (float)h);
   Vec3 eye = owner ? owner->world_position() : cam_.position();
@@ -2761,7 +2759,9 @@ void Editor::start_final_render(bool preview, bool open_window) {
   render_alpha_lin_.clear();
   render_transparent_ = rs.transparent;
   render_start_ = now_seconds();
-  render_has_result_ = true;
+  render_partial_ = true;
+  render_has_result_ = false;  // An allocated buffer isn't a picture. Enable Save when pixels arrive.
+  render_source_ = strprintf("%s %dx%d - ", preview ? "Preview" : "Render", w, h) + render_source_name(owner);
   if (open_window) dock_open(WindowKind::Render);
   render_filters_ = camera_filters(cam ? owner : nullptr);
   render_filtered_ = !render_filters_.empty();
@@ -2829,6 +2829,7 @@ void Editor::render_job_poll() {
     std::lock_guard<std::mutex> lock(j->mutex);
     if (j->img_serial != render_img_serial_) {
       render_img_.pixels = j->img.pixels;
+      render_has_result_ = j->samples > 0;
       render_img_serial_ = j->img_serial;
       ui_.redraw = true;
     }
@@ -2857,6 +2858,11 @@ void Editor::render_job_finish() {
   render_linear_ = std::move(j->linear);
   render_alpha_lin_ = std::move(j->alpha);
   const bool stopped = j->stop.load();
+  render_has_result_ = !render_img_.pixels.empty() && (!j->traced || j->samples > 0);
+  // Raster jobs finish the whole image even when a synchronous save had to wait.
+  render_partial_ = j->traced && stopped;
+  if (render_has_result_ && !render_partial_)
+    last_completed_render_ = render_source_ + " - " + (j->traced ? j->device : "CPU raster");
   rendering_ = false;
   if (!j->traced) {
     render_time_ = j->ms / 1000.0;
@@ -2899,6 +2905,28 @@ PTStats Editor::render_stats() {
   if (!render_job_) return final_pt_.stats();
   std::lock_guard<std::mutex> lock(render_job_->mutex);
   return render_job_->stats;
+}
+
+void Editor::render_size(const RenderSettings &rs, const Camera *cam, bool preview, int &w, int &h) {
+  const int pct = preview ? std::max(1, rs.percent * rs.preview_percent / 100) : rs.percent;
+  w = std::max(16, rs.width * pct / 100);
+  h = std::max(16, rs.height * pct / 100);
+  /* A camera with its own aspect ratio keeps the width and sets the height. */
+  if (cam) h = std::max(16, (int)std::lround(w / cam->image_aspect(w / (float)h)));
+}
+
+std::string Editor::render_source_name(const GameObject *owner) {
+  return owner ? owner->name + strprintf(" (#%llu)", (unsigned long long)owner->id) : "Scene view";
+}
+
+float Editor::render_progress() {
+  if (render_prefetch_ || !rendering_) return -1.0f;
+  if (mr_job_) {
+    const float p = mr_job_->progress.load();
+    return p > 0.0f ? std::min(1.0f, p) : -1.0f;
+  }
+  if (!render_job_ || !render_job_->traced) return -1.0f;
+  return std::min(1.0f, (float)render_samples() / std::max(1, render_job_->target));
 }
 
 int Editor::render_samples() {

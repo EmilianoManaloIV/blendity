@@ -505,12 +505,6 @@ void Editor::bake_start() {
     return;
   }
   lighting_move_poll(true);  // (the last landing's files first: the bake's folder is the same one)
-  if (bake_job_) {  // (a cancelled bake still finishing its slice: waited for, its finished probes kept)
-    std::unique_ptr<BakeJob> old = std::move(bake_job_);
-    old->cancel.store(true);
-    if (old->thread.joinable()) old->thread.join();
-    bake_job_land(*old);
-  }
   /* Round 412 (ADR 0106): the scene as the bake reads it - the meshes copied, the lights, the world, the probes' box,
    * the Light Volumes' grids and the Reflection Probes' places - gathered here; the worker bakes it all. */
   auto job = std::make_unique<BakeJob>();
@@ -527,6 +521,13 @@ void Editor::bake_start() {
   part(0);
   /* Round 362 (the comparison's finding 10): nothing marked had baked "0 objects" without a word of why. */
   if (job->objects.empty()) return bake_refuse_empty();
+  if (bake_job_) {  // A replacement supersedes the entire previous snapshot, including any completed probes.
+    bake_job_->discard = true;
+    std::unique_ptr<BakeJob> old = std::move(bake_job_);
+    old->cancel.store(true);
+    if (old->thread.joinable()) old->thread.join();
+    bake_job_land(*old);
+  }
   if (preview_running_) {  // the real bake replaces the preview
     preview_baker_.cancel();
     preview_running_ = false;
@@ -725,6 +726,8 @@ void Editor::bake_job_run(BakeJob &j) {
   if (!j.cancel.load() && !j.save_dir.empty()) {
     /* Written into a folder beside the scene's (<name>.baking) and moved over when the bake lands, so a save on the
      * main thread meanwhile never writes the same files, and a Save As meanwhile leaves nothing in the old folder. */
+    j.progress.store(-1.0f);
+    j.phase.store(6);
     say("Saving the lightmaps...");
     std::string err;
     j.saved_tmp = j.save_dir + ".baking";
@@ -789,7 +792,7 @@ void Editor::step_bake() {
   if (!jobs_async() && !j->done.load(std::memory_order_acquire) && j->thread.joinable()) j->thread.join();
   {
     std::lock_guard<std::mutex> lock(j->mutex);
-    if (!j->status.empty() && baking_) bake_status_ = j->status;
+    if (baking_ && !j->discard && j->scene_ident == scene_ident_ && !j->status.empty()) bake_status_ = j->status;
   }
   if (!j->done.load(std::memory_order_acquire)) return;
   if (render_job_holds_lighting()) return;  // (lands next frame: an F12 render on a worker reads the lightmaps it would replace)
@@ -942,6 +945,8 @@ void Editor::bake_job_land(BakeJob &j) {
     }
   if (volumes_changed) livelink_light_volume_bakes_changed();
   if (cancelled) {
+    // Stop can arrive after the worker finished staging, including during GPU page upload.
+    if (!j.saved_tmp.empty()) std::filesystem::remove_all(std::filesystem::u8path(j.saved_tmp), ec);
     baking_ = false;
     ui_.redraw = true;
     return;
