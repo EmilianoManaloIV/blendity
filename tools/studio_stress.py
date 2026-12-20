@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Inventory, run or audit reviewed full stress sections. Only 'run' starts native programs."""
 import argparse
+from collections import Counter
 import json
 import math
 import os
@@ -14,6 +15,8 @@ import perf_suite
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "stress/stress_main.cpp"
+COUNTERS = {"problems", "new overlaps", "doubles after drawing", "size errors", "bad weights",
+            "missed frames", "stale frames", "mismatches", "failures"}
 ALERT = re.compile(r"\b(?:skip(?:ped)?|unavailable|unsupported|failed|failure|error|mismatch|"
                    r"no display|nothing measured|no devices?|no gpu|not available|could not)\b", re.I)
 
@@ -78,6 +81,33 @@ def run(folder, plan):
         raise ValueError(f"{folder}: stress failed or binary changed")
 
 
+def check_rows(tables, csv_lines):
+    # Report::row writes the title verbatim, then quotes only cells containing
+    # commas or quotes. The operations survey also emits CSV-only detail rows.
+    def cell(value):
+        return '"' + value.replace('"', '""') + '"' if ',' in value or '"' in value else value
+
+    available = Counter(csv_lines)
+    alerts = []
+    checked = 0
+    for title, rows in tables.items():
+        for head, body in perf_suite.split_tables(rows):
+            for row in body:
+                expected = title + "," + ",".join(map(cell, row))
+                if not available[expected]:
+                    raise ValueError(f"CSV missing Markdown row: {title} / {row[0]}")
+                available[expected] -= 1
+                checked += 1
+                if len(row) != len(head):
+                    alerts.append(f"column count differs: {title} / {row[0]}")
+                for column, value in zip(head, row):
+                    if column.lower() in COUNTERS and not re.fullmatch(r"0+(?:\.0+)?", value):
+                        alerts.append(f"{title} / {row[0]}: {column} = {value}")
+    if not checked:
+        alerts.append("no measured Markdown rows")
+    return alerts
+
+
 def inspect(folder, plan):
     receipt = json.loads((folder / "exit.json").read_text(encoding="utf-8"))
     project = folder / "temp/blendity_stress/project"
@@ -95,16 +125,18 @@ def inspect(folder, plan):
     reports = list(folder.glob("report_*.md"))
     latest = folder / "latest.md"
     text = latest.read_text(encoding="utf-8")
+    if [s.strip() for s in re.findall(r"^Threads: (.*)$", text, re.M)] != [str(plan["threads"])]:
+        raise ValueError("reported thread count differs from plan")
     if (len(reports) != 1 or digest(latest) != digest(reports[0]) or not re.search(r"^Mode: full *$", text, re.M)
             or not re.search(r"\nTotal run time: [0-9]+\.[0-9]+ s\s*\Z", text) or "\n## " not in text):
         raise ValueError("incomplete or quick report")
     csv = reports[0].with_suffix(".csv")
-    if not csv.read_text(encoding="utf-8").startswith("section,values...\n"):
+    lines = csv.read_text(encoding="utf-8").splitlines()
+    if not lines or lines[0] != "section,values...":
         raise ValueError("missing CSV header")
     alerts = [i for i, line in enumerate(text.splitlines(), 1) if ALERT.search(line)]
     alerts += [f"run.log:{i}" for i, line in enumerate(log.splitlines(), 1) if ALERT.search(line)]
-    if len(csv.read_text(encoding="utf-8").splitlines()) < 2:
-        alerts.append("no CSV rows")
+    alerts.extend(check_rows(perf_suite.read_tables(str(latest)), lines[1:]))
     return dict(executed=names, review_lines=alerts, evidence={p.name: digest(p) for p in
                 (latest, csv, folder / "run.log", folder / "exit.json")})
 
@@ -114,7 +146,7 @@ def audit(root, plan, baseline):
     if not base:
         raise ValueError("provide a populated baseline")
     result = dict(plan=plan, baseline=str(baseline), baseline_sha256=digest(baseline),
-                  incomplete={}, receipts={}, findings=[], slow_rows=[])
+                  incomplete={}, receipts={}, findings=[], slow_rows=[], unmatched_rows=[])
     # Prefer the most specific report when --only also ran other names.
     seen = set()
     for name in sorted(plan["sections"], key=len, reverse=True):
@@ -132,11 +164,17 @@ def audit(root, plan, baseline):
         for finding in perf_suite.compare(tables, base):
             result["findings"].append([name, *finding])
         for title, rows in tables.items():
+            reference = perf_suite.keyed_rows(base.get(title, []))
             for (head, label, occurrence), (_, row) in perf_suite.keyed_rows(rows).items():
-                for column, cell in zip(head[1:], row[1:]):
+                found = reference.get((head, label, occurrence))
+                measurable = comparable = False
+                for i, (column, cell) in enumerate(zip(head[1:], row[1:]), 1):
                     value = perf_suite.numeric(cell)
                     if value is None or not math.isfinite(value) or value < 0 or not perf_suite.time_column(column):
                         continue
+                    measurable = True
+                    if found and i < len(found[1]) and (perf_suite.numeric(found[1][i]) or 0) > 0:
+                        comparable = True
                     if re.search(r"\bms\b", column, re.I):
                         ms = value
                     elif re.search(r"\bs\b", column):
@@ -145,6 +183,9 @@ def audit(root, plan, baseline):
                         continue
                     result["slow_rows"].append(dict(ms=ms, section=name, table=title, row=label,
                                                     occurrence=occurrence, column=column))
+                if measurable and not comparable:
+                    result["unmatched_rows"].append(dict(section=name, table=title, row=label,
+                                                         occurrence=occurrence, header=head))
     result["slow_rows"].sort(key=lambda row: -row["ms"])
     return result
 
@@ -182,7 +223,7 @@ if __name__ == "__main__":
         else:
             result = audit(args.root, plan, args.baseline)
             print(json.dumps(result, indent=2))
-            if result["incomplete"] or any(v["review_lines"] for v in result["receipts"].values()):
+            if result["incomplete"] or result["unmatched_rows"] or any(v["review_lines"] for v in result["receipts"].values()):
                 raise SystemExit(2)
             if perf_suite.failing([f[1:] for f in result["findings"]]):
                 raise SystemExit(1)

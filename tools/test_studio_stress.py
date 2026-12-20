@@ -17,7 +17,7 @@ class StressTests(unittest.TestCase):
         self.baseline = self.root / "base.md"
         self.baseline.write_text("### Tiles\n| Item | ms |\n|---|---|\n| Draw | 5 |\n")
 
-    def make(self, name, names, text):
+    def make(self, name, names, text, rows="Tiles,Draw,10\n", threads=4):
         folder = self.root / name
         project = folder / "temp/blendity_stress/project"
         project.mkdir(parents=True)
@@ -26,9 +26,9 @@ class StressTests(unittest.TestCase):
         (folder / "run.log").write_text("".join(f"[stress] {n} {mark} at 1.0 s\n"
                     for n in names for mark in ("started", "done")))
         for filename in ("latest.md", "report_0000.md"):
-            (folder / filename).write_text("# Blendity stress test report\nMode: full  \n" + text +
+            (folder / filename).write_text(f"# Blendity stress test report\nThreads: {threads}  \nMode: full  \n" + text +
                                           "\n---\nTotal run time: 2.0 s\n")
-        (folder / "report_0000.csv").write_text("section,values...\nTiles,Draw,10\n")
+        (folder / "report_0000.csv").write_text("section,values...\n" + rows)
         return folder
 
     def test_registry_includes_named_windows_and_rejects_unknown_syntax(self):
@@ -41,11 +41,41 @@ class StressTests(unittest.TestCase):
     def test_overlap_deduplicated_and_ranked_in_milliseconds(self):
         tiles = "## Tiles\n| Item | ms |\n|---|---|\n| Draw | 10 |\n"
         self.make("raster_tiles", ["raster_tiles"], tiles)
-        self.make("raster", self.plan["sections"], tiles + "## Main\n| Item | total s |\n|---|---|\n| Load | 1 |\n")
+        self.make("raster", self.plan["sections"], tiles + "## Main\n| Item | total s |\n|---|---|\n| Load | 1 |\n",
+                  "Tiles,Draw,10\nMain,Load,1\n")
         report = stress.audit(self.root, self.plan, self.baseline)
         self.assertFalse(report["incomplete"])
         self.assertEqual([r["ms"] for r in report["slow_rows"]], [1000, 10])
         self.assertEqual(len(report["findings"]), 1)
+        self.assertEqual([r["row"] for r in report["unmatched_rows"]], ["Load"])
+
+    def test_unrelated_baseline_and_geometry_errors_require_review(self):
+        text = "## Mesh\n| Item | ms | problems | new overlaps |\n|---|---|---|---|\n| Cut | 10 | 9 | 0 |\n"
+        for name in self.plan["sections"]:
+            self.make(name, [name], text, "Mesh,Cut,10,9,0\n")
+        report = stress.audit(self.root, self.plan, self.baseline)
+        self.assertFalse(report["incomplete"])
+        self.assertEqual(len(report["unmatched_rows"]), 2)
+        for receipt in report["receipts"].values():
+            self.assertEqual(receipt["review_lines"], ["Mesh / Cut: problems = 9"])
+
+    def test_wrong_worker_count_or_unrelated_csv(self):
+        text = "## Tiles\n| Item | ms |\n|---|---|\n| Draw | 10 |\n"
+        folder = self.make("raster", ["raster"], text, threads=17)
+        with self.assertRaisesRegex(ValueError, "thread count"):
+            stress.inspect(folder, self.plan)
+        folder = self.make("raster_tiles", ["raster_tiles"], text, "Other,Draw,10\n")
+        with self.assertRaisesRegex(ValueError, "CSV missing"):
+            stress.inspect(folder, self.plan)
+
+    def test_quoted_cells_and_csv_only_survey_rows(self):
+        text = '## Tools, all\n| Name | ms |\n|---|---|\n| A, "B" | 3 |\n'
+        rows = 'Tools, all,"A, ""B""",3\nTools, all,Hidden,1\n'
+        folder = self.make("raster", ["raster"], text, rows)
+        self.assertFalse(stress.inspect(folder, self.plan)["review_lines"])
+        folder = self.make("raster_tiles", ["raster_tiles"], text + '| A, "B" | 3 |\n', rows)
+        with self.assertRaisesRegex(ValueError, "CSV missing"):
+            stress.inspect(folder, self.plan)
 
     def test_missing_skipped_and_misdirected(self):
         folder = self.make("raster", ["raster"], "## Draw\nNo display: nothing measured.\n")

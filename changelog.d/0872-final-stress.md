@@ -4,7 +4,7 @@
 
 **Added (task 0872):** Read the native registry, isolate requested sections and check the raw progress markers and reports. Rank timing rows and preserve budget and regression findings.
 
-**Checked:** Offline fixtures cover overlapping section selectors, missing reports, skipped hardware and rejected quick runs. Full native evidence is pending.
+**Checked:** Offline fixtures cover overlapping selectors, missing reports, skipped hardware, quick runs, mismatched CSV rows and thread counts, unmatched timings and geometry problems. Full native evidence is pending.
 
 <!-- tools/README.md -->
 after: | `perf_suite.py`
