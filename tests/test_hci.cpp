@@ -4464,4 +4464,90 @@ void run_hci_tests() {
     Kb::settle(ed, 2);
     CHECK(Kb::on(ed, file));
   });
+
+  test("0847: enabled and disabled icon buttons reserve the same pixels and keep narrow labels inside the button", [] {
+    const std::string word = "Update Lighting";
+    for (float scale : {1.0f, 1.5f}) {
+      ui::Context u;
+      u.scale = scale;
+      // Only the layout should affect this comparison. The normal theme intentionally uses different ink and backgrounds.
+      u.theme.text_dim = u.theme.text_bright;
+      u.theme.strip = u.theme.button;
+      const int fit = u.font.text_width(word) + u.px(8);
+      auto draw = [&](int width, bool enabled, ui::Icon icon, bool clipped) {
+        Image img;
+        img.resize(512, 100);
+        const Recti r{40, 20, width, u.px(32)};
+        u.begin_frame(&img, 0.0);
+        u.canvas.fill_rect({0, 0, 512, 100}, 0xFF010203u);
+        if (clipped) u.canvas.push_clip(r);
+        u.button_enabled(r, word, enabled, "Requires a light.", false, icon);
+        if (clipped) u.canvas.pop_clip();
+        u.end_frame();
+        return img.pixels;
+      };
+      for (bool enabled : {false, true}) {
+        const auto icon = ui::Icon::Lightbulb;
+        CHECK(draw(fit, enabled, icon, false) == draw(fit, enabled, ui::Icon::None, false));
+        CHECK(draw(fit + u.px(48), enabled, icon, false) != draw(fit + u.px(48), enabled, ui::Icon::None, false));
+        for (int w : {u.px(10), fit / 2, fit, fit + u.px(48)}) {
+          const auto pixels = draw(w, enabled, icon, false);
+          CHECK(pixels == draw(w, enabled, icon, true));
+          CHECK(pixels == draw(w, !enabled, icon, false));
+        }
+      }
+    }
+  });
+
+  test("0847: focus explains an elided disabled button and neither Enter nor a click activates it", [] {
+    ui::Context u;
+    Image img;
+    img.resize(480, 150);
+    const Recti r{30, 30, 72, 26};
+    const std::string label = "Update Lighting";
+    const char *why = "Requires a light.";
+    double t = 0;
+    auto draw = [&](bool enabled) {
+      t += 0.1;
+      u.begin_frame(&img, t);
+      bool hit = u.button_enabled(r, label, enabled, why, false, ui::Icon::Lightbulb);
+      u.end_frame();
+      return hit;
+    };
+    CHECK(!draw(false));
+    u.focus_first_in({0, 0, 480, 150});
+    CHECK(!draw(false));
+    CHECK(u.focus_rect_for_test().w == r.w);
+    const auto tip = u.tooltip_text_for_test();
+    CHECK(tip.find(label) != std::string::npos && tip.find(why) != std::string::npos);
+    u.in.key_pressed[platform::KEY_ENTER] = true;
+    CHECK(!draw(false));
+    CHECK(!u.in.key_pressed[platform::KEY_ENTER]);
+    u.in.key_pressed[platform::KEY_ENTER] = true;
+    CHECK(draw(true));
+    u.in.mx = r.x + 5;
+    u.in.my = r.y + 5;
+    u.in.pressed[0] = true;
+    CHECK(!draw(false));
+    CHECK(!u.in.pressed[0]);
+    u.in.released[0] = true;
+    CHECK(!draw(false));
+  });
+
+  test("0847: elision preserves the previous whole UTF-8 prefixes at every available width", [] {
+    ui::Context u;
+    const std::string label = "A  \xC3\xA9 \xE7\x8C\xAB  \xF0\x9F\x8C\x90  Light  ";
+    // db082145, Context::elide. Keep the slow oracle independent of the new glyph scan.
+    auto previous = [&](int room) {
+      std::string s = label;
+      if (u.font.text_width(s) <= room) return s;
+      while (!s.empty() && u.font.text_width(s + "...") > room) {
+        while (!s.empty() && ((unsigned char)s.back() & 0xC0) == 0x80) s.pop_back();
+        if (!s.empty()) s.pop_back();
+      }
+      while (!s.empty() && s.back() == ' ') s.pop_back();
+      return s.empty() ? std::string() : s + "...";
+    };
+    for (int w = -1; w <= u.font.text_width(label) + 1; ++w) CHECK(u.elide(label, w) == previous(w));
+  });
 }
