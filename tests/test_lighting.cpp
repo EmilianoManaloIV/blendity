@@ -12852,11 +12852,13 @@ Vec3 floor0873(const LightingData &data, uint64_t id) {
 }
 
 void tests_emission0873() {
+  // write_png takes packed 0xAARRGGBB, unlike the byte order in a decoded RGBA buffer.
+  constexpr uint32_t amber_pixel = 0xffff8000u, red_pixel = 0xffff0000u;
   test("0873 emission: retain odd bright edges, tint before luminance, decode sRGB once", [] {
     Material m;
     m.emission_strength = 3;
     m.emission = {1, 0.5f, 0};
-    m.emission_map.path = panel0873("edge", {0xff000000, 0xff000000, 0xff0080ff});
+    m.emission_map.path = panel0873("edge", {0xff000000, 0xff000000, amber_pixel});
     CHECK_NEAR(PathTracer::emitter_luminance(m), 0.2126f + 0.7152f * 0.5f * 0.2158605f, 1e-5f);
     m.emission_map.non_color = true;
     m.touch();
@@ -12897,7 +12899,7 @@ void tests_emission0873() {
     MeshPtr panel = primitives::plane(1, 1), floor = primitives::plane(0.1f, 1), wall = primitives::plane(2, 1);
     auto lamp = make_material("Panel", Vec3(0));
     lamp->emission = {0.5f, 1, 1};
-    lamp->emission_map.path = panel0873("amber", {0xff0080ff});
+    lamp->emission_map.path = panel0873("amber", {amber_pixel});
     auto diffuse = make_material("Neutral", Vec3(0.5f));
     auto black = make_material("Blocker", Vec3(0));
     Environment env;
@@ -12986,7 +12988,7 @@ void tests_emission0873() {
     panel->set_local_euler({180,0,0});
     auto m = panel->mesh_renderer()->materials.front();
     m->emission_strength = 2;
-    m->emission_map.path = panel0873("preview", {0xff0000ff});
+    m->emission_map.path = panel0873("preview", {red_pixel});
     m->touch();
     ed.scene().lighting.bounces = 0;
     ed.commit_change("Test panel");
