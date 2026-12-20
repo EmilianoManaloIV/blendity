@@ -18409,6 +18409,145 @@ static void tests_project_recovery_0835() {
   });
 }
 
+static void tests_guidance_0849() {
+  test("0849: personal guidance changes independently, follows detached windows, survives restart and resets alone", [] {
+    const auto dir = test_run_dir(test_dir(), test_run_stamp(), 8491);
+    CHECK(fs::make_dirs(dir));
+    const auto path = fs::join(dir, "prefs.txt");
+    CHECK(fs::write_file(path, "workspace=Default\ntheme=Light\n"));
+    {
+      Editor ed;
+      ed.init_headless(1800, 960);
+      ed.prefs_for_test(path);
+      ed.load_prefs_for_test();
+      ed.record_buttons_for_test(true);
+      ed.command("layout Default");
+      ed.command("keymap bind view.frame Shift+F");
+      const auto &u = ed.ui_for_test();
+      const int height = u.row_h();
+      const float scale = u.scale;
+      const int other = ed.open_window_for_test(WindowKind::Profiler, 800, 600);
+      CHECK(other > 0);
+      if (other <= 0) return;
+      auto present = [&](const char *key) {
+        Recti rect;
+        return ed.button_rect_for_test(key, rect);
+      };
+      auto settle = [&] { for (int i = 0; i < 3; ++i) ed.step_frame_headless(); };
+      settle();
+      CHECK(!u.brief_tips && !u.roomy_rows && present("status:hint") && present("overlay:Persp"));
+      ed.command("preferences");
+      settle();
+      auto click = [&](const char *key) {
+        Recti rect;
+        if (!ed.button_rect_for_test(key, rect)) return false;
+        r34_click(ed, rect.x + rect.w / 2, rect.y + rect.h / 2);
+        settle();
+        return true;
+      };
+      CHECK(click("pref:Brief tooltips"));
+      CHECK(u.brief_tips && present("status:hint") && present("overlay:Persp") && u.row_h() == height);
+      CHECK(click("pref:Status hints"));
+      CHECK(!present("status:hint") && present("status:?") && present("overlay:Persp"));
+      CHECK(click("pref:Viewport labels"));
+      CHECK(!present("overlay:Persp") && present("overlay:Edit Mode"));
+      CHECK(click("pref:Roomier rows"));
+      CHECK(u.row_h() > height && u.scale == scale);
+      const auto *w = ed.window_for_test(other);
+      CHECK(w && w->ui.roomy_rows && w->ui.brief_tips);
+      ed.close_dialog_for_test();
+      settle();
+      ed.command("layout Tall");
+      CHECK(u.roomy_rows && u.brief_tips);
+      ed.command("layout Default");
+      ed.save_prefs_for_test();
+    }
+    Editor ed;
+    ed.init_headless(1800, 960);
+    ed.prefs_for_test(path);
+    ed.load_prefs_for_test();
+    ed.record_buttons_for_test(true);
+    ed.step_frame_headless();
+    Recti r;
+    const auto &u = ed.ui_for_test();
+    CHECK(u.brief_tips && u.roomy_rows && !ed.button_rect_for_test("status:hint", r) && !ed.button_rect_for_test("overlay:Persp", r));
+    const int id = ed.open_window_for_test(WindowKind::Game, 800, 600);
+    auto *other = ed.window_for_test(id);
+    CHECK(other && other->ui.brief_tips && other->ui.roomy_rows);
+    ed.step_frame_headless();
+    const auto keys = ed.shortcut_text_for_test("view.frame");
+    CHECK(keys == "Shift+F");
+    const auto saved = ed.ui_file_text_for_test();
+    ed.command("preferences");
+    for (int i = 0; i < 3; ++i) ed.step_frame_headless();
+    const bool reset = ed.button_rect_for_test("Reset Guidance", r);
+    CHECK(reset);
+    if (reset) r34_click(ed, r.x + r.w / 2, r.y + r.h / 2);
+    for (int i = 0; i < 3; ++i) ed.step_frame_headless();
+    CHECK(!u.brief_tips && !u.roomy_rows && ed.button_rect_for_test("status:hint", r) && ed.button_rect_for_test("overlay:Persp", r));
+    CHECK(other && !other->ui.brief_tips && !other->ui.roomy_rows);
+    CHECK(ed.theme_name_for_test() == "Light" && ed.shortcut_text_for_test("view.frame") == keys);
+    CHECK(ed.ui_file_text_for_test() == saved);
+  });
+
+  test("0849: layout-only import ignores foreign shortcuts, tools, scale and personal choices and refuses a broken dock", [] {
+    Editor ed;
+    ed.init_headless(1280, 720);
+    ed.command("keymap bind view.frame Shift+F");
+    ed.command("panel add Mine Create Cube");
+    ed.command("favorite Smart UV Project");
+    ed.command("ui guidance brief on");
+    ed.command("ui guidance roomy on");
+    const auto file = fs::join(test_dir(), "0849 borrowed.blendity-ui");
+    const auto before = ed.ui_file_text_for_test();
+    CHECK(before.find("panel=Mine|") != std::string::npos && before.find("brief_tips=") == std::string::npos);
+    for (const char *bad : {"H(bad,L(0:0),L(1:0))", "L(99:0)", "L(0:2)", "L(0,0:0)", "L(0:0)junk", "L(999999999999999:0)"}) {
+      CHECK(fs::write_file(file, std::string("layout=") + bad + "\n"));
+      ed.command("ui layout " + file);
+      CHECK(ed.ui_file_text_for_test() == before);
+    }
+    const std::string layout = "H(0.500,L(0:0),L(1:0))";
+    CHECK(fs::write_file(file, "layout=" + layout + "\r\nkeymap_preset=Blender\nkeymap=\nui_scale=2\nfavorites=Default|Undo\n"
+                               "panel=Foreign|Delete\nuseraction=user.2|Replace|delete\nbrief_tips=0\nroomy_rows=0\n"));
+    const auto old = ed.dock_serialize_for_test();
+    ed.command("ui layout " + file);
+    CHECK(ed.dock_serialize_for_test() == layout);
+    auto expected = before;
+    const auto offset = expected.find("layout=" + old);
+    CHECK(offset != std::string::npos);
+    if (offset != std::string::npos) expected.replace(offset + 7, old.size(), layout);
+    CHECK(ed.ui_file_text_for_test() == expected);
+    ed.command("ui load blender");
+    CHECK(ed.ui_for_test().brief_tips && ed.ui_for_test().roomy_rows);
+    ed.command("ui guidance reset");
+    CHECK(!ed.ui_for_test().brief_tips && !ed.ui_for_test().roomy_rows);
+  });
+
+  test("0849: brief tooltips keep full multiline disabled reasons and elided labels", [] {
+    auto tip = [](bool brief, bool disabled, int width, const char *help = "Bake lighting.\nUses the current scene.") {
+      ui::Context u;
+      u.brief_tips = brief;
+      Image image;
+      image.resize(500, 200);
+      u.in.mx = 16;
+      u.in.my = 18;
+      for (double now : {1.0, 2.0, 3.0}) {
+        u.begin_frame(&image, now);
+        u.button_enabled({10, 10, width, 26}, "Update Lighting", !disabled, "Missing lights.\nAdd a light first.");
+        u.tooltip(help);
+        u.end_frame();
+      }
+      return u.tooltip_text_for_test();
+    };
+    CHECK(tip(false, false, 200) == "Bake lighting.\nUses the current scene.");
+    CHECK(tip(true, false, 200) == "Bake lighting.");
+    CHECK(tip(true, false, 200, "Bake the\nactive scene.\nExtra detail.") == "Bake the\nactive scene.");
+    CHECK(tip(true, true, 200) == "Missing lights.\nAdd a light first.");
+    CHECK(tip(true, true, 48) == "Update Lighting\nMissing lights.\nAdd a light first.");
+    CHECK(tip(true, false, 48).find("Update Lighting") == 0);
+  });
+}
+
 void run_editor_tests() {
   round15_tests();
   round28_tests();
@@ -18534,5 +18673,6 @@ void run_editor_tests() {
   tests_task0658_play_pose();
   tests_project_recovery_0835();
   tests_project_hub_0837();
+  tests_guidance_0849();
   coverage_tests();
 }

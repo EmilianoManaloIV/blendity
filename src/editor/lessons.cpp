@@ -1916,6 +1916,10 @@ Drag any tab onto another window to dock it, or past the editor's edge to float 
 # A shortcut for anything
 Right-click a menu item: Assign Shortcut... takes the next key you press. From the console: shortcut <chord> <command>.
 ! cmd:shortcut list | List the shortcuts
+# Guidance and spacing
+In Edit > Preferences, try Brief tooltips, Status hints, Viewport labels and Roomier rows. Changes appear immediately and follow you across projects. Brief tips keep the opening explanation of ordinary help. Disabled controls still explain why. The question mark still opens Learn when hints are off. Viewport labels controls the extra Persp or Iso text in the Scene toolbar. You can still click the view gizmo to switch projection. Roomier rows adds space without changing UI Scale.
+! cmd:preferences | Open Preferences and try Roomier rows. Reset Guidance restores these four defaults.
+? How do I borrow a layout and keep my shortcuts and tools? | In Preferences, enter the UI file path and choose Load Layout Only. It takes just the main window arrangement. Load imports the complete UI configuration, including shortcuts and tools.
 # UI files and modules
 Preferences > UI file writes the layouts, shortcuts and panels to one file to share or restore; Window > Modules hides the windows you do not use, and each stage's layout shows its own tools first.
 > [GEA1] ch. 10 Tools for Debugging and Development - the tools pipeline; the editor is the first tool

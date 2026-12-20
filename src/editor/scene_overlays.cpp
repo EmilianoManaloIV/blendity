@@ -38,6 +38,7 @@ void Editor::draw_scene_overlay_bar(const Recti &bar) {
       fit = f;
       break;
     }
+  if (!guidance_.labels) fit.label = false;  // The clickable projection control on the gizmo stays available.
   static const char *modes[] = {"Wireframe", "Solid", "Shaded", "Shaded Wireframe"};
   int m = (int)shading_;
   if (u.combo(u.id("shading"), {x, y, fit.combo, h}, m, modes, 4)) shading_ = (Shading)m;

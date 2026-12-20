@@ -4961,6 +4961,11 @@ class Editor {
   ui::Context ui_;
   float dpi_ = 1.0f;
   float ui_scale_pref_ = 0.0f;  // 0 = follow OS DPI
+  struct Guidance {
+    bool brief = false, hints = true, labels = true, roomy = false;
+  } guidance_;
+  void apply_guidance();
+  void draw_guidance_settings();
   float rig_control_scale_ = 1.0f;  // Preferences > Rig Control Size: every control's wire and pick distance, times this (task 0156)
   double frame_start_ = 0;
   float frame_ms_ = 0, ui_ms_ = 0;

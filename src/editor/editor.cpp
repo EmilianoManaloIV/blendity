@@ -625,6 +625,8 @@ void Editor::process_events(std::vector<Event> &events) {
 void Editor::apply_ui_scale() {
   float s = (ui_scale_pref_ > 0 ? ui_scale_pref_ : std::max(1.0f, dpi_)) * (tablet_ ? 1.5f : 1.0f);  // (Tablet: bigger targets, task 0188)
   ui_.scale = s;
+  ui_.brief_tips = guidance_.brief;
+  ui_.roomy_rows = guidance_.roomy;
   ui_.touch_scroll = tablet_;  // (Tablet: a finger scrolls lists, task 0215)
   if (ui_.font.source().empty()) ui_.font.load_system_ui_font(13.0f * s);
   else ui_.font.set_pixel_height(13.0f * s);
@@ -5656,6 +5658,7 @@ void Editor::draw_dialogs() {
         if (u.checkbox(gb, guides)) command(guides ? "layoutguide on" : "layoutguide off");
         u.label({gb.right() + u.px(6), rg.y, u.px(260), rg.h}, "Show each layout's purpose and first steps");
         u.tooltip("The strip under a layout's tabs saying what the layout is for, until Got it; Window > Layouts > Reset Guides shows them again.");
+        draw_guidance_settings();
         draw_libraries_settings();
         draw_moonray_settings();
         draw_ffmpeg_settings();  // (task 0288)
@@ -5703,6 +5706,8 @@ void Editor::draw_dialogs() {
 /* ===================================================================== */
 
 void Editor::load_prefs() {
+  guidance_ = {};
+  apply_guidance();
   std::string text;
   rebuild_keymap();
   if (!fs::read_file(prefs_path_, text)) {
@@ -5732,7 +5737,11 @@ void Editor::load_prefs() {
     if (ai_pref(k, v)) continue;
     if (livelink_pref(k, v)) continue;
     if (sketch_brush_pref(k, v)) continue;  // (task 0297)
-    if (k == "ui_scale") ui_scale_pref_ = (float)std::atof(v.c_str());
+    if (k == "brief_tips") guidance_.brief = v == "1";
+    else if (k == "status_hints") guidance_.hints = v != "0";
+    else if (k == "viewport_labels") guidance_.labels = v != "0";
+    else if (k == "roomy_rows") guidance_.roomy = v == "1";
+    else if (k == "ui_scale") ui_scale_pref_ = (float)std::atof(v.c_str());
     else if (k == "rig_control_scale") rig_control_scale_ = std::max(0.1f, std::min(5.0f, (float)std::atof(v.c_str())));
     else if (k == "theme") set_theme(v, false);
     else if (k == "layout" && !v.empty()) dock_reset(v);
@@ -5836,6 +5845,7 @@ void Editor::load_prefs() {
   if (threads > 0) set_cpu_threads(threads);
   fix_user_layout_pointers();
   parse_keymap_overrides(keymap_text);  // also builds the keymap from the preset
+  apply_guidance();
 }
 
 /* A component section's fold key: its type name and index (or the modifier stack's) - not the Project tree's folders,
@@ -5887,6 +5897,8 @@ void Editor::save_prefs() {
   s += "overlays_off=" + overlays_off + "\n";
   s += strprintf("workspace=%s\nfocus=%u\nalltools=%d\nfeel=%s\ntheme=%s\n", workspace_.c_str(), (unsigned)focus_, show_all_tools_ ? 1 : 0,
                  kEditorFeels[(int)nav_style_], theme_name_.c_str());
+  s += strprintf("brief_tips=%d\nstatus_hints=%d\nviewport_labels=%d\nroomy_rows=%d\n",
+                 (int)guidance_.brief, (int)guidance_.hints, (int)guidance_.labels, (int)guidance_.roomy);
   s += hci_prefs_text();  // (task 0235)
   s += sketch_brush_prefs_text();  // (task 0297)
   s += "ffmpeg=" + ffmpeg_path_ + "\n";

@@ -164,6 +164,7 @@ class Context {
   Canvas canvas;
   Input in;
   float scale = 1.0f;
+  bool brief_tips = false, roomy_rows = false;  // Personal presentation only (0849).
   double time = 0.0;
   platform::Cursor cursor = platform::Cursor::Arrow;
   /* Set by widgets that need another frame right away (popup results, layout). */
@@ -197,7 +198,7 @@ class Context {
   void end_frame();
 
   int px(float v) const { return (int)std::lround(v * scale); }
-  int row_h() const { return font.line_height() + px(6); }
+  int row_h() const { return font.line_height() + px(roomy_rows ? 8 : 6); }
 
   /* --- IDs --- */
   Id id(const char *label) const;

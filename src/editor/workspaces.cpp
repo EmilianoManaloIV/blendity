@@ -77,6 +77,51 @@ std::vector<std::string> Editor::workspace_names() const {
   return out;
 }
 
+/* These choices follow the person, including in existing detached windows. They are deliberately
+ * absent from the workspace and the portable UI file. */
+void Editor::apply_guidance() {
+  auto apply = [this](ui::Context &u) {
+    u.brief_tips = guidance_.brief;
+    u.roomy_rows = guidance_.roomy;
+    u.redraw = true;
+  };
+  apply(ui_);
+  for (auto &w : windows_) apply(w->ui);
+}
+
+void Editor::draw_guidance_settings() {
+  auto &u = ui_;
+  Guidance next = guidance_;
+  const int pad = u.px(12), gap = u.px(8);
+  auto row = [&]() {
+    Recti r = u.popup_row(u.row_h() + u.px(4));
+    return Recti{r.x + pad, r.y + u.px(2), r.w - 2 * pad, u.row_h()};
+  };
+  const Recti heading = row();
+  const int reset = u.px(150);
+  u.label({heading.x, heading.y, heading.w - reset - gap, heading.h}, "Guidance and spacing", u.theme.text_bright);
+  if (u.button({heading.right() - reset, heading.y, reset, heading.h}, "Reset Guidance")) next = {};
+  u.tooltip("Restore full tips, status hints, viewport labels and standard spacing. Keep your other settings.");
+  auto choice = [&](Recti r, bool right, const char *label, bool &value, const char *help) {
+    r.w = (r.w - gap) / 2;
+    if (right) r.x += r.w + gap;
+    u.toggle_row(r, label, value);
+    u.note_widget(r);
+    u.tooltip(help);
+    if (u.record_buttons) u.button_rects[std::string("pref:") + label] = r;
+  };
+  const Recti first = row(), second = row();
+  choice(first, false, "Brief tooltips", next.brief, "Hide extra detail after the opening explanation.\nCut-off names and disabled reasons stay complete.");
+  choice(first, true, "Status hints", next.hints, "Show tool instructions beside the question mark. Undo and messages stay visible.");
+  choice(second, false, "Viewport labels", next.labels, "Show Persp or Iso in the Scene toolbar when space permits. The view gizmo stays interactive.");
+  choice(second, true, "Roomier rows", next.roomy, "Add vertical space to control rows without changing text size or UI Scale.");
+  if (next.brief == guidance_.brief && next.hints == guidance_.hints && next.labels == guidance_.labels && next.roomy == guidance_.roomy) return;
+  guidance_ = next;
+  // Reflow after this popup has finished drawing. Never move the next target during a press.
+  defer([this] { apply_guidance(); });
+  save_prefs();
+}
+
 bool Editor::apply_workspace(const std::string &name) {
   const Workspace *w = find_workspace(name);
   if (!w) return false;

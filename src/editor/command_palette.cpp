@@ -419,6 +419,8 @@ void Editor::draw_statusbar_hint(const Recti &r) {
     x = qr.right() + u.px(6);
   }
   const int w = r.right() - x;
+  if (!guidance_.hints) return;
+  if (u.record_buttons && w > u.px(40)) u.button_rects["status:hint"] = {x, r.y, w, r.h};
   if (w > u.px(40)) u.canvas.text_ellipsis(u.font, x, r.y + (r.h - u.font.line_height()) / 2, w, statusbar_hint(), u.theme.text_dim);
 }
 

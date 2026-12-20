@@ -683,7 +683,20 @@ void Context::tooltip(const std::string &text) {
   if (reason_key_ != 0 && rect_key(last_widget_) == reason_key_ && text != reason_text_) return;  // (a disabled button: its reason, not its help)
   /* An elided button (task 0293): its whole label first, then what the caller says - one tooltip, one timer. */
   const bool elided = elided_key_ != 0 && rect_key(last_widget_) == elided_key_;
-  const std::string shown = elided && text != elided_label_ ? elided_label_ + "\n" + text : text;
+  // Brief help stops at an author's line break. Never abbreviate the original label or a disabled reason.
+  const bool reason = reason_key_ && rect_key(last_widget_) == reason_key_;
+  size_t end = std::string::npos;
+  if (brief_tips && !reason && !elided) {
+    // Older help uses manual wrapping inside sentences. Keep those lines together.
+    for (size_t i = text.find('\n'); i != std::string::npos; i = text.find('\n', i + 1)) {
+      if (i && (text[i - 1] == '.' || text[i - 1] == '?' || text[i - 1] == '!')) {
+        end = i;
+        break;
+      }
+    }
+  }
+  const std::string shown = elided && text != elided_label_ ? elided_label_ + "\n" + text :
+                            end != std::string::npos && end > 0 ? text.substr(0, end) : text;
   Id key = elided ? rect_key(last_widget_) ^ 0x5BD1E995ull : rect_key(last_widget_) ^ (id(shown) << 1);
   if (key != hover_id_) {
     hover_id_ = key;
