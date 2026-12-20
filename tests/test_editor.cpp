@@ -19324,8 +19324,10 @@ struct ProjectDestinationTests {
       CHECK(project_files::history(root).size() == 2);
       ed.open_scene_asked(first);
       CHECK(click(ed, "unsaved:Cancel"));
+      CHECK(!ed.dialog_open_for_test() && !ed.ui_for_test().any_popup_open());
       CHECK(ed.scene_dirty_for_test() && ed.scene().object_count() == count + 1);
       CHECK(project_files::entry(root) == original);
+      // Reopen immediately, without a dialog-free frame to clear the last request.
       ed.open_scene_asked(first);
       CHECK(click(ed, "unsaved:Don't Save"));
       CHECK(ed.scene_dirty_for_test() && ed.scene().path.empty() && ed.scene().object_count() == count);
@@ -19352,6 +19354,7 @@ struct ProjectDestinationTests {
         ed.export_with_dialog();
         CHECK(ed.dialog_ == Editor::Dialog::ConfirmExport && fs::normalize(ed.export_review_path_) == fs::normalize(model));
         CHECK(click(ed, "Cancel"));
+        CHECK(!ed.dialog_open_for_test() && !ed.ui_for_test().any_popup_open());
         CHECK(fs::read_file(model, bytes) && bytes == "old model");
         CHECK(fs::read_file(material, bytes) && bytes == "old material");
         ed.export_with_dialog();
@@ -19366,6 +19369,7 @@ struct ProjectDestinationTests {
       const auto copy = fs::join(b, "Assets/Meshes/Transfer.obj");
       CHECK(ed.begin_import_preview_for_test(model));
       CHECK(click(ed, "ipv:Cancel"));
+      CHECK(!ed.dialog_open_for_test() && !ed.import_preview_open_for_test());
       CHECK(!fs::exists(copy) && ed.scene().object_count() == count && !ed.scene_dirty_for_test());
       CHECK(ed.begin_import_preview_for_test(model));
       CHECK(click(ed, "ipv:Import"));

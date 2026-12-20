@@ -5,6 +5,7 @@
 **Changed (task 0860)**
 - If the project's entry scene is missing, the Hub shows the lost path and starts with an unsaved scene. Restore the file and reopen the project to resume.
 - The built-in Save As dialog shows the destination. Click Replace to update an existing scene. Clicking Cancel with the name field focused no longer submits the save.
+- Cancelling a dialog allows an immediate retry, including recovery, export review and import preview.
 - Check the destination in Import Preview and review replacement risks for exported model files, including OBJ materials and glTF binary files. Project separates missing folders from empty searches.
 
 **Checked:** Four editor fixtures cover separate project roots, reopening, Save As, recovery and model exchange. See task 0860 for execution status.

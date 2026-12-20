@@ -44,3 +44,6 @@ The [Import Preview](../../src/editor/assets.cpp) names the receiving scene and 
 Four editor fixtures exercise distinct projects sharing names, missing entry restoration, Save As blur and replacement, two checkpoints and a recovered copy, and OBJ plus MTL through file review and import preview. They run in headless scratch roots and exercise the startup scene selection code directly. Platform pickers and launching another process require manual verification.
 
 Independent source review approved staged tree 2adb6250. Changelog applicability, whitespace and both HCI audits passed. The coverage map reported 400 entries with none empty. Hub owns execution, combined checks and publication.
+
+### Immediate retry after Cancel
+The Windows run at 4a426bf3 reported 12 failures across the recovery and export fixtures. Both retried a cancelled dialog before an intervening frame. Check that explicit close allows an immediate fresh request, while clicking outside still dismisses a popup. Verify the original scene bytes, exported model and sidecar, and preview cancellation before the successful import. Repeat the 0860 filter on the joined build.

@@ -5412,6 +5412,9 @@ void Editor::draw_dialogs() {
     };
     auto close = [&] {
       u.close_popups();
+      // An explicit close ends this request. A fresh request for the same
+      // dialog before the next frame must not look like an outside click.
+      dialog_shown_ = 0;
       dialog_ = Dialog::None;
     };
     switch (dialog_) {
