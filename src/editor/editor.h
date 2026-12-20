@@ -5490,6 +5490,7 @@ class Editor {
 
   /* ---- Live Link (task 0172) ---- */
   std::unique_ptr<livelink::Link> livelink_;
+  int livelink_content_h_ = 0;
   int livelink_port_ = livelink::kDefaultPort;
   std::string livelink_error_;
   std::string livelink_note_;        // (a fallback port said in the window)

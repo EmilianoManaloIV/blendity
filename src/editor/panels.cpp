@@ -1972,8 +1972,10 @@ void Editor::draw_inspector(const Recti &r) {
       if (!edit_mode_) {
         row = lay.row(u.row_h() + u.px(2));
         /* Round 509: the whole row (the field's column left it 22 px at 1.5x in the narrowest Inspector). */
-        if (u.button({row.x + u.px(4), row.y, row.w - u.px(8), row.h}, origin_edit_ ? "Done Editing Origin (Esc)" : "Edit Origin with Handles...", origin_edit_, Icon::Move))
-          origin_edit_ = !origin_edit_;
+        const Recti handles{row.x + u.px(4), row.y, row.w - u.px(8), row.h};
+        const char *caption = origin_edit_ ? "Done Editing Origin (Esc)" : "Edit Origin with Handles...";
+        if (u.font.text_width(caption) + 2 * u.px(4) > handles.w) caption = origin_edit_ ? "Done (Esc)" : "Edit Origin";
+        if (u.button(handles, caption, origin_edit_, Icon::Move)) origin_edit_ = !origin_edit_;
         u.tooltip("Move or rotate only the origin with the gizmo (the mesh stays put), or click a vertex,\n"
                   "an edge (its midpoint) or a face (its centre) in the Scene view to snap the origin there.\n"
                   "Blender: Options > Affect Only > Origins.");
@@ -3199,16 +3201,16 @@ void Editor::draw_render_window(const Recti &r) {
   int off = u.begin_scroll(u.id("render_settings"), left, content_h);
   ui::Layout lay{{left.x + u.px(8), left.y, left.w - u.px(20), left.h}, left.y + u.px(8) - off};
   lay.row_h = u.row_h();
-  Recti b = lay.row(u.row_h() + u.px(8));
-  int bw = (b.w - u.px(12)) / 4;
-  if (u.button({b.x, b.y, bw, b.h}, rendering_ && !render_preview_ ? "Restart" : "Render", false, Icon::Camera)) start_final_render();  // (F12 renders in Play too: no reason to refuse here)
+  // Reserve space for Restart even before rendering so the controls stay in place.
+  const auto cells = u.button_cells(lay, {"Restart", "Preview", "Stop", "Save..."}, u.row_h() + u.px(8));
+  if (u.button(cells[0], rendering_ && !render_preview_ ? "Restart" : "Render", false, Icon::Camera)) start_final_render();  // (F12 renders in Play too: no reason to refuse here)
   u.tooltip("Render Image (" + key("render.image") + ") from the camera shown below. If none is enabled, Render uses the Scene view.");
-  if (u.button({b.x + bw + u.px(4), b.y, bw, b.h}, "Preview", render_preview_ && render_has_result_, Icon::Eye)) start_final_render(true);
+  if (u.button(cells[1], "Preview", render_preview_ && render_has_result_, Icon::Eye)) start_final_render(true);
   u.tooltip(strprintf("A quick look before rendering: %d%% of the resolution, %d samples (Preview settings below).\n"
                       "Turn on Live Preview to update it whenever the scene changes.",
                       scene_->render.preview_percent, scene_->render.preview_samples));
-  if (u.button_enabled({b.x + 2 * (bw + u.px(4)), b.y, bw, b.h}, "Stop", rendering_, "Nothing is rendering.", false, Icon::Pause) && rendering_) render_stop();
-  if (u.button_enabled({b.x + 3 * (bw + u.px(4)), b.y, bw, b.h}, "Save...", render_has_result_ && render_img_.width > 0, ("Nothing rendered yet: Render first (" + key("render.image") + ").").c_str(), false, Icon::File)) defer([this] { save_render(); });
+  if (u.button_enabled(cells[2], "Stop", rendering_, "Nothing is rendering.", false, Icon::Pause) && rendering_) render_stop();
+  if (u.button_enabled(cells[3], "Save...", render_has_result_ && render_img_.width > 0, ("Nothing rendered yet: Render first (" + key("render.image") + ").").c_str(), false, Icon::File)) defer([this] { save_render(); });
   u.tooltip("Choose a file to save the displayed image. The suggested folder is Renders/.");
   GameObject *active = nullptr;
   int image_w, image_h;
@@ -3222,13 +3224,17 @@ void Editor::draw_render_window(const Recti &r) {
     /* Camera sequence: a shot list rendered one camera after another. */
     const std::vector<GameObject *> cams = sequence_cameras();
     Recti sr = lay.row(u.row_h() + u.px(6));
-    if (seq_.active) {
-      if (u.button(sr, strprintf("Stop Camera Sequence (%zu / %zu)", std::min(seq_.index + 1, seq_.cams.size()), seq_.cams.size()), true, Icon::Pause))
-        stop_render_sequence();
+    const std::string count = seq_.active ? strprintf("%zu / %zu", std::min(seq_.index + 1, seq_.cams.size()), seq_.cams.size())
+                                          : strprintf("%zu camera%s", cams.size(), cams.size() == 1 ? "" : "s");
+    const std::string action = seq_.active ? "Stop" : "Render";
+    std::string caption = action + " Camera Sequence (" + count + ")";
+    if (u.font.text_width(caption) + 2 * u.px(4) > sr.w) caption = action + " Sequence (" + count + ")";
+    if (u.font.text_width(caption) + 2 * u.px(4) > sr.w) caption = action + " Sequence";
+    if (u.button(sr, caption, seq_.active, seq_.active ? Icon::Pause : Icon::Camera)) {
+      if (seq_.active) stop_render_sequence();
+      else start_render_sequence(seq_folder_.empty() ? std::string() : fs::join(project_root_, seq_folder_));
     }
-    else if (u.button(sr, strprintf("Render Camera Sequence (%zu camera%s)", cams.size(), cams.size() == 1 ? "" : "s"), false, Icon::Camera))
-      start_render_sequence(seq_folder_.empty() ? std::string() : fs::join(project_root_, seq_folder_));
-    u.tooltip("Render the scene from every camera with Render in Sequence on (Camera Inspector), in Sequence Order,\n"
+    u.tooltip(count + "\nRender the scene from every camera with Render in Sequence on (Camera Inspector), in Sequence Order,\n"
               "each saved as NN_<camera>.<format> with these settings, in the Sequence Folder (or Renders/<scene>_sequence_<time>).");
     path_picker_row(lay, "Sequence Folder", "render:seqfolder", seq_folder_, PickKind::Folder, {}, [this](const std::string &p) { seq_folder_ = p; });  // (task 0288)
     u.tooltip("Where Render Camera Sequence saves (a relative folder is inside the project); empty: Renders/<scene>_sequence_<time>.");

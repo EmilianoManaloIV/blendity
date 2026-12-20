@@ -5,6 +5,7 @@
 **Changed (task 0863)**
 - Edit and Help fit the complete Blender Transform Keys and Welcome labels to the current font.
 - Check the Inspector's axis handles, panel text contrast, keyboard focus and disabled command explanation at three window sizes, two scales and two themes. Verify that cancelling leaves Undo alone and selecting a mesh enables a single pointer action.
+- Narrow docks keep origin and camera sequence actions readable, wrap Editing and Render buttons and let you scroll through Live Link controls.
 
 **Checked:** The joined Windows and Linux runs, full sweep comparison and editor stress remain pending.
 

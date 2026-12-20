@@ -4864,6 +4864,42 @@ void run_hci_tests() {
     CHECK(seen.size() == 12);
   });
 
+  test("0863: narrow docks keep origin, editing, rendering and bridge button captions whole", [] {
+    for (const char *theme : {"Dark", "Light"}) {
+      Editor ed;
+      setup_editor(ed, 1024, 640, theme, 1.5f);
+      ed.command("layout Default");
+      ed.command("select Cube");
+      Kb::settle(ed);
+      const auto origin = Fix::named(ed, "Edit Origin");
+      CHECK(!origin.empty() && Fix::whole(ed, origin));
+      ed.command("origin edit on");
+      Kb::settle(ed);
+      const auto done = Fix::named(ed, "Done");
+      CHECK(done.find("(Esc)") != std::string::npos && Fix::whole(ed, done));
+      Kb::key(ed, platform::KEY_ESCAPE);
+      Kb::settle(ed);
+      CHECK(Fix::named(ed, "Edit Origin") == origin);
+
+      auto open = [&](const char *window) {
+        ed.command("layout Default");
+        ed.command(std::string("window ") + window);
+        Kb::settle(ed);
+      };
+      open("Editing");
+      for (const char *key : {"Open...", "Render", "Export...", "Save"}) CHECK(Fix::whole(ed, key));
+      open("Live Link");
+      for (const char *key : {"Blender", "Unity Project...", "Godot Project...", "Unreal Project..."}) CHECK(Fix::whole(ed, key));
+      open("Render");
+      for (const char *key : {"Render", "Preview", "Stop", "Save..."}) CHECK(Fix::whole(ed, key));
+      ed.command("layout Lighting & Rendering");
+      Kb::settle(ed);
+      auto sequence = Fix::named(ed, "Render Camera Sequence");
+      if (sequence.empty()) sequence = Fix::named(ed, "Render Sequence");
+      CHECK(!sequence.empty() && Fix::whole(ed, sequence));
+    }
+  });
+
   test("0850: typing in a palette field keeps editor shortcuts from dispatching", [] {
     Editor ed;
     ed.init_headless(1200, 800);

@@ -11,6 +11,7 @@
 #include "../core/json.h"
 #include "../core/releases.h"
 
+#include <algorithm>
 #include <cstdlib>
 #include <ctime>
 
@@ -173,14 +174,22 @@ void Editor::draw_livelink_settings() {
 
 void Editor::draw_livelink_window(const Recti &r) {
   auto &u = ui_;
-  ui::Layout lay{{r.x + u.px(10), r.y, r.w - u.px(20), r.h}, r.y + u.px(8)};
+  const int off = u.begin_scroll(u.id("livelink_panel"), r, livelink_content_h_);
+  // At 1.5x the narrowest side dock needs all but the scrollbar for the project names.
+  const int inset = r.w < u.px(140) ? 0 : u.px(10);
+  ui::Layout lay{{r.x + inset, r.y, std::max(0, r.w - inset - u.px(10)), r.h}, r.y + u.px(8) - off};
+  auto finish = [&] {
+    livelink_content_h_ = lay.y + off - r.y + u.px(8);
+    u.end_scroll();
+  };
   lay.row_h = u.row_h();
   const bool on = livelink_ && livelink_->running();
   Recti row = lay.row();
   u.label({row.x, row.y, u.px(40), row.h}, "Port", u.theme.text_dim);
-  if (u.int_field(u.id("ll_port"), {row.x + u.px(44), row.y, u.px(90), row.h}, livelink_port_, 0, 65535)) save_prefs();
+  if (u.int_field(u.id("ll_port"), {row.x + u.px(44), row.y, std::clamp(row.w - u.px(44), 0, u.px(90)), row.h}, livelink_port_, 0, 65535)) save_prefs();
   u.tooltip("The TCP port on 127.0.0.1 the bridges connect to (0: any free one). Only this computer can connect.");
-  const Recti sb{row.x + u.px(142), row.y, u.px(90), row.h};
+  const bool wrap_start = row.w < u.px(232);
+  const Recti sb = wrap_start ? lay.row() : Recti{row.x + u.px(142), row.y, u.px(90), row.h};
   if (u.record_buttons) u.button_rects["livelink:start"] = sb;
   const bool hit = u.button(sb, on ? "Stop" : "Start");
   u.tooltip(on ? "Stop listening: the bridges lose the link (they wait and connect again when it starts)." : "Listen on the port: the bridges in Blender, Unity, Godot and Unreal connect by themselves.");
@@ -188,10 +197,14 @@ void Editor::draw_livelink_window(const Recti &r) {
     if (on) livelink_stop();
     else livelink_start(livelink_port_);
   }
-  const Recti ab{sb.right() + u.px(10), row.y + u.px(2), row.h - u.px(4), row.h - u.px(4)};
+  const Recti auto_row = wrap_start || row.w < u.px(430) ? lay.row() :
+                         Recti{sb.right() + u.px(10), row.y, row.right() - sb.right() - u.px(10), row.h};
+  const Recti ab{auto_row.x, auto_row.y + u.px(2), row.h - u.px(4), row.h - u.px(4)};
   if (u.record_buttons) u.button_rects["livelink:autostart"] = ab;
   if (u.checkbox(ab, livelink_autostart_)) save_prefs();
-  u.label({ab.right() + u.px(6), row.y, u.px(160), row.h}, "Start with Blendity", u.theme.text_dim);
+  u.tooltip("Start Live Link automatically when Blendity opens.");
+  const int room = std::max(0, auto_row.right() - ab.right() - u.px(6));
+  u.label({ab.right() + u.px(6), auto_row.y, room, row.h}, u.font.text_width("Start with Blendity") <= room ? "Start with Blendity" : "Auto-start", u.theme.text_dim);
   const std::string source = scene_ && !scene_->path.empty() ? fs::filename(scene_->path) : "Unsaved scene";
   const Recti scope = lay.row();
   u.label(scope, source + "  |  One way to local bridges", u.theme.text_bright);
@@ -205,6 +218,7 @@ void Editor::draw_livelink_window(const Recti &r) {
   if (!livelink_ || !livelink_->running()) {
     u.label(lay.row(), "Off. Start it, and the bridges (Blender, Unity, Godot, Unreal) connect by themselves.", u.theme.text_dim);
     u.label(lay.row(), "The protocol is docs/LIVELINK.md: one way, lines of JSON and glTF binaries.", u.theme.text_dim);
+    finish();
     return;
   }
   const livelink::Stats &s = livelink_->stats();
@@ -236,6 +250,7 @@ void Editor::draw_livelink_window(const Recti &r) {
                                 : strprintf("%llu sent", (unsigned long long)s.clips));
   stat("Replaced before sending", strprintf("%llu", (unsigned long long)n.coalesced));
   stat("Comparing the scene", strprintf("%.2f ms (most %.2f)", s.tick_ms, s.tick_ms_max));
+  finish();
 }
 
 }  // namespace bl

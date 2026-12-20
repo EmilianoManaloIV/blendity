@@ -14,6 +14,7 @@ Check that users can find a prerequisite, recover from a missing selection and c
 - In scope are the 0846 sweep settings, keyboard focus, pointer activation, contrast, cancellation, recovery and destination disclosure evidence.
 - The Hub also assigned a focused correction for clipped Edit and Help menu rows in the Linux sweep. Keep the original labels, tooltips and keyboard actions. Size the two menus from the active font.
 - Outside scope are command behavior changes, live publishing and native builds by this worker.
+- Include the Linux label corrections below.
 
 ## Likely files
 - src/editor/editor.cpp, tests/test_hci.cpp and changelog.d/0863-studio-verification.md
@@ -54,3 +55,10 @@ The first Windows sweep on 85ab9adf reached 2,212 screens in twelve configuratio
 ### Linux menu follow-up
 
 The Ubuntu receipt `~/joinb3343341/sweep-a3ec.json` recorded 36 clipped rows. The Blender Transform Keys label exceeded 238 pixels at scale 1 and 358 at 1.5, both in Edit and with Editor Feel open. Welcome exceeded 228 and 343 pixels respectively. Repeat the 0863 filter and full sweep on both systems. Require zero clipped observations for these three screens. Joined rerun pending.
+## Linux label follow-up
+
+The Ubuntu a3ec6f29 sweep (joinb3343341/sweep-a3ec.json) recorded 202 elided captions. Edit Origin with Handles accounted for 176. The other 26 covered Render, Editing and Live Link at 1024 by 640 with scale 1.5 in both themes.
+
+- Preserve the actions and their help. Keep full origin and sequence captions when they fit, with shorter descriptive text in narrow panes. Preserve the visible Escape hint during origin editing.
+- Wrap Render and Editing controls according to measured font widths. Give bridge project names enough room and keep the Live Link controls accessible in a narrow dock.
+- Exercise the affected controls in the HCI tests. Repeat the full Linux and Windows sweeps, compare the same twelve settings and check existing keyboard and pointer paths. Hub verification pending.

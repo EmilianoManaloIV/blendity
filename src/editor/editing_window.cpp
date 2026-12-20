@@ -548,19 +548,16 @@ void Editor::draw_edit_panel(const Recti &left) {
   ui::Layout lay{{left.x + u.px(8), left.y, left.w - u.px(20), left.h}, left.y + u.px(8) - off};
   lay.row_h = u.row_h();
   const int top = lay.y;
-  Recti b = lay.row(u.row_h() + u.px(6));
-  const int cols = b.w >= u.px(340) ? 4 : 2;  // (task 0293: two by two in a narrow pane, the labels whole)
-  const Recti b2 = cols == 2 ? lay.row(u.row_h() + u.px(6)) : b;
-  const int bw = (b.w - u.px(4) * (cols - 1)) / cols;
-  auto cell = [&](int i) { return Recti{b.x + (i % cols) * (bw + u.px(4)), (i < cols ? b : b2).y, bw, b.h}; };
-  if (u.button(cell(0), "Open...", false, ui::Icon::Folder)) defer([this] { edit_open_dialog(); });
+  const int max_cols = lay.area.w >= u.px(340) ? 4 : 2;
+  const auto cells = u.button_cells(lay, {"Open...", "Render", "Export...", "Save"}, u.row_h() + u.px(6), max_cols);
+  if (u.button(cells[0], "Open...", false, ui::Icon::Folder)) defer([this] { edit_open_dialog(); });
   u.tooltip("Open an image (PNG, JPEG, TGA, BMP, HDR, EXR) or a saved .edit. Dropping an image here opens it too.");
-  if (u.button(cell(1), "Render", false, ui::Icon::Camera)) edit_open_render();
+  if (u.button(cells[1], "Render", false, ui::Icon::Camera)) edit_open_render();
   u.tooltip("Open the Render window's last render: its light, shown through the render's view transform.");
   const bool open = edit_doc_.is_open();
-  if (u.button_enabled(cell(2), "Export...", open, "Nothing open: Open an image or Render first.", false, ui::Icon::File) && open) defer([this] { edit_export_dialog(); });
+  if (u.button_enabled(cells[2], "Export...", open, "Nothing open: Open an image or Render first.", false, ui::Icon::File) && open) defer([this] { edit_export_dialog(); });
   u.tooltip("Write the result as PNG / JPEG (through the view) or EXR / HDR (linear light).");
-  if (u.button_enabled(cell(3), "Save", open, "Nothing open: Open an image or Render first.", false, ui::Icon::Check) && open) edit_save("");
+  if (u.button_enabled(cells[3], "Save", open, "Nothing open: Open an image or Render first.", false, ui::Icon::Check) && open) edit_save("");
   u.tooltip("Save the adjustments as an .edit file beside the image (the image itself is never changed).");
   if (open) {
     Recti row = lay.row();
