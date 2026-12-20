@@ -2,10 +2,18 @@
 #include "test_common.h"
 #include "../src/core/collab_identity.h"
 #include "../src/editor/collab_authority_session.h"
+#include "../src/editor/collab_voter_queue.h"
+#include <deque>
 
 namespace {
 using namespace bl::collab;
 using Path = std::filesystem::path;
+
+// Only the kind byte matters to the outbound queue. Vary payload sizes to
+// distinguish each replacement and check accounting independently of the wire codec.
+std::string queued_frame(char kind, size_t payload) {
+  return std::string(68, '\0') + kind + std::string(payload, 'x');
+}
 
 AuthorityDevice device(const std::string &name) {
   const auto seed = std::string(32, name.front());
@@ -108,6 +116,56 @@ struct AuthorityFixture {
 } // namespace
 
 void run_collab_authority_session_tests() {
+  test("collab authority: one send per heartbeat still delivers fresh append and status frames", [] {
+    using namespace bl::collab::voter_queue;
+    std::deque<std::string> queue;
+    size_t bytes = 0;
+    for (size_t tick = 0; tick < 8; ++tick) {
+      const auto status = queued_frame(tick % 2 ? 'Q' : 'S', tick);
+      const auto append = queued_frame('A', 20 - tick);
+      CHECK(enqueue(queue, bytes, status));
+      CHECK(enqueue(queue, bytes, append));
+      CHECK(queue.size() == 2);
+      if (queue.size() != 2) return;
+      // Moving every replacement to the back would always send status first.
+      CHECK(queue.front() == (tick % 2 ? append : status));
+      CHECK(queue.back() == (tick % 2 ? status : append));
+      CHECK(bytes == status.size() + append.size());
+      bytes -= queue.front().size();
+      queue.pop_front();
+    }
+  });
+  test("collab authority: queued replacements retain their slots and obey the shared byte budget", [] {
+    using namespace bl::collab::voter_queue;
+    std::deque<std::string> queue;
+    const auto status = queued_frame('S', 3), recovery = queued_frame('Q', 5);
+    const auto append = queued_frame('A', 4), reply = queued_frame('a', 2);
+    const auto vote = queued_frame('V', 1);
+    const size_t other_peers = queue_budget - recovery.size() - append.size() - reply.size()
+                               - (max_queued_per_peer - 3) * vote.size();
+    size_t bytes = other_peers;
+    CHECK(enqueue(queue, bytes, status));
+    CHECK(enqueue(queue, bytes, append));
+    CHECK(enqueue(queue, bytes, reply));
+    for (size_t i = 3; i < max_queued_per_peer; ++i) CHECK(enqueue(queue, bytes, vote));
+    CHECK(bytes == queue_budget - 2);
+    CHECK(enqueue(queue, bytes, recovery));
+    CHECK(bytes == queue_budget);
+    CHECK(enqueue(queue, bytes, queued_frame('a', 1)));
+    CHECK(bytes == queue_budget - 1);
+    CHECK(enqueue(queue, bytes, queued_frame('A', 5)));
+    CHECK(bytes == queue_budget);
+    CHECK(queue.size() == max_queued_per_peer);
+    if (queue.size() != max_queued_per_peer) return;
+    CHECK(queue[0] == recovery && queue[1] == queued_frame('A', 5) && queue[2] == queued_frame('a', 1));
+    CHECK(!enqueue(queue, bytes, vote));
+    // No room for a larger append. Drop the obsolete append as well.
+    CHECK(enqueue(queue, bytes, queued_frame('A', 6)));
+    CHECK(bytes == queue_budget - queued_frame('A', 5).size());
+    std::deque<std::string> expected{recovery, queued_frame('a', 1)};
+    expected.insert(expected.end(), max_queued_per_peer - 3, vote);
+    CHECK(queue == expected);
+  });
   test("collab authority: pinned enrollment can retry malformed bootstrap and export identical genesis after reopen", [] {
     AuthorityFixture f("enrollment", {"A", "B"});
     auto &a = *f.actors["A"], &b = *f.actors["B"];

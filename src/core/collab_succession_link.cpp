@@ -203,6 +203,14 @@ bool VoterLink::approve_answer(const std::string &answer, const std::string &dig
   return true;
 }
 void VoterLink::close() { used_ = true; protocol_.close(); transport_.close(); }
+void VoterLink::flush() {
+  protocol_.flush([&](const std::string &s) { return transport_.send(s); });
+}
+SendResult VoterLink::send(const std::string &frame) {
+  auto result = protocol_.send(frame);
+  if (result == SendResult::sent) flush();  // Submit now, retaining busy packets for poll.
+  return result;
+}
 VoterEvent VoterLink::poll() {
   auto state = transport_.state();
   if (state == PeerState::failed || state == PeerState::closed) protocol_.close();
@@ -216,9 +224,11 @@ VoterEvent VoterLink::poll() {
     while (transport_.receive(bytes)) {
       if (!protocol_.receive(bytes)) { close(); break; }
     }
-    protocol_.flush([&](const std::string &s) { return transport_.send(s); });
+    flush();
   }
   auto event = protocol_.poll();
+  // Consumption queues the final ACK. Avoid another idle worker interval.
+  if (event.kind == VoterEventKind::frame) flush();
   if (event.kind == VoterEventKind::disconnected) transport_.close();
   return event;
 }
