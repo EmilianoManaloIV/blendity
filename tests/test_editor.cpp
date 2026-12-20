@@ -5740,7 +5740,7 @@ static void tests_round308() {
         const int top = pane.y + 28;
         if (pane.w <= 0 || (r.y >= top && r.bottom() <= pane.bottom())) return true;
         platform::Event w;
-        w.type = ET::Wheel, w.x = pane.x + pane.w / 2, w.y = pane.y + pane.h / 2, w.wheel_y = r.y < top ? 1.0f : -1.0f;
+        w.type = ET::Wheel, w.x = pane.x + (kind == WindowKind::Render ? std::min(100, pane.w / 5) : pane.w / 2), w.y = pane.y + pane.h / 2, w.wheel_y = r.y < top ? 1.0f : -1.0f;
         ed.step_frame_headless({mouse_ev(ET::MouseMove, w.x, w.y)});
         ed.step_frame_headless({w});
       }
@@ -19088,8 +19088,7 @@ struct RenderStatusTests {
       ed.record_buttons_for_test(true);
       GameObject *a = ed.scene().create("East");
       Camera *cam = a->add<Camera>();
-      cam->aspect_mode = 1;
-      cam->sensor_width = cam->sensor_height = 20;
+      cam->aspect_mode = 6;  // 1:1. The Sensor mode reapplies the selected film preset.
       ed.scene().active_camera = a->id;
       auto &rs = ed.scene().render;
       rs.engine = 0;
