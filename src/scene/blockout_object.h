@@ -286,7 +286,7 @@ struct BlockoutPiece : ComponentBase<BlockoutPiece> {
   float overhang = 0.3f;                // Roof: how far the roof's base reaches past the walls it covers on every side
   float thickness = 0.0f;               // Roof: the thickness of the sheet, straight down; 0: a solid roof
   float total_height = 3.0f;            // Stairs L / U, Spiral: the height the last step reaches
-  float second_run = 0.0f;            // Stairs L: zero follows Length for existing scenes
+  float second_run = 0.0f;            // Stairs L/U: zero follows Length for existing scenes
   float landing_extra = 0.0f;         // Extra travel in the turn direction before flight two
   bool turn_left = false;
   float stair_width = 1.0f;             // Stairs L / U: the flights' and the landing's width
@@ -496,11 +496,14 @@ GameObject *blockout_of_piece(const GameObject &piece);
 
 /* A handle on a piece: a place on one of its faces and the way it pulls, both in the piece's own space. */
 struct BlockoutHandle {
-  enum Kind { BoxFace, CylRadius, CylCap, SphereRadius, Thickness, OpenWidth, OpenHead, OpenSill, OutlinePoint, OutlineAdd, Blend, Preset };
+  enum Kind { BoxFace, CylRadius, CylCap, SphereRadius, Thickness, OpenWidth, OpenHead, OpenSill, OutlinePoint, OutlineAdd, Blend, Preset, Dimension };
   Kind kind = BoxFace;
   int axis = 0;     // the own axis a box face or a cylinder's cap stands on (a Preset's: 0 length / width along X, 1 its top, 2 across / along Z, 3 its radius, 4 upper run, 5 flight width, 6 landing extension); an outline's point, or (OutlineAdd) the segment's first point
   Vec3 at, dir;     // where it is, and the unit way out
   std::string name; // what the console calls it: "+x" "-x" "+y" "-y" "+z" "-z", "top", "bottom", "side", "radius", "wall", "width", "head", "sill", "blend" (a radius outside the face that looks at the viewer)
+  // Secondary length settings. The drag owns a component snapshot, never a pointer into the live scene.
+  float BlockoutPiece::*field = nullptr;
+  float factor = 1, minimum = 0, maximum = 200, automatic = 0;
 };
 
 /* An outline's point handle moves in the piece's XZ plane (its `dir` is the plane's normal, Y); the "+" between two points adds a point. */

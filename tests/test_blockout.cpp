@@ -8809,7 +8809,7 @@ static void tests_round480_editor_handles() {
     bp->radius = 2.0f, bp->inner_radius = 1.0f, bp->height = 1.0f;
     std::vector<BlockoutHandle> hs;
     blockout_handles(*bp, Vec3(0.0f, 0.0f, 10.0f), nullptr, hs);
-    CHECK(hs.size() == 3 && blockout_handle_named(hs, "radius") && blockout_handle_named(hs, "+z") && blockout_handle_named(hs, "-z"));
+    CHECK(hs.size() == 4 && blockout_handle_named(hs, "inner") && blockout_handle_named(hs, "radius") && blockout_handle_named(hs, "+z") && blockout_handle_named(hs, "-z"));
     const BlockoutHandle *radius = blockout_handle_named(hs, "radius"), *back = blockout_handle_named(hs, "-z");
     BlockoutPiece after;
     if (radius) {
@@ -26962,13 +26962,77 @@ bool r832_reopen(Editor &ed, const char *file, const std::string &contents, uint
 }
 
 void tests_round832_architecture() {
-  test("Architectural Blockout (0832): five distinct L-stair Scene handles change only their own dimensions with one Undo", [] {
+  test("Blockout dimensions (0845): secondary handles resize from the drag snapshot and clamp", [] {
+    auto probe = [](const BlockoutPiece &before, const char *key, float BlockoutPiece::*field, float factor = 1) {
+      std::vector<BlockoutHandle> hs;
+      RoomGrowth growth{0.2,0.2,0.2,0.2};
+      blockout_handles(before, {1,2,3}, &growth, hs);
+      const auto *h = blockout_handle_named(hs,key);
+      CHECK(h && h->field == field);
+      if (!h) return;
+      BlockoutPiece p;
+      const Vec3 moved = blockout_handle_apply(p,before,*h,0.01f,false,2);
+      const float expected = before.*field == 0 && field == &BlockoutPiece::arch_rise ? before.span/2 : before.*field;
+      CHECK_NEAR(p.*field,expected+factor*0.01f,1e-5f);
+      CHECK(length(moved) == 0);
+      blockout_handle_apply(p,before,*h,-1000,false,2);
+      CHECK(p.*field >= 0 && p.*field <= expected);
+      blockout_handle_apply(p,before,*h,0,false,2);
+      CHECK(p.*field == before.*field);
+    };
+    BlockoutPiece p;
+    for (int k : {kPresetColumn,kPresetPilaster}) {
+      blockout_preset_defaults(p,k);
+      probe(p,"baseheight",&BlockoutPiece::base_height);
+      probe(p,"capitalheight",&BlockoutPiece::capital_height);
+      probe(p,"basewidth",&BlockoutPiece::base_width,2);
+      probe(p,"capitalwidth",&BlockoutPiece::capital_width,2);
+    }
+    for (int k : {kPresetPortico,kPresetPergola}) {
+      blockout_preset_defaults(p,k);
+      probe(p,"postsize",&BlockoutPiece::post_size);
+      probe(p,"thickness",&BlockoutPiece::thickness);
+    }
+    blockout_preset_defaults(p,kPresetArcade);
+    probe(p,"span",&BlockoutPiece::span,2.0f/p.count);
+    probe(p,"columnwidth",&BlockoutPiece::column_width,2.0f/(p.count+1));
+    probe(p,"archrise",&BlockoutPiece::arch_rise);
+    probe(p,"archthickness",&BlockoutPiece::arch_thickness);
+    blockout_preset_defaults(p,kPresetRoof);
+    probe(p,"overhang",&BlockoutPiece::overhang);
+    probe(p,"thickness",&BlockoutPiece::thickness);
+    blockout_preset_defaults(p,kPresetRailing);
+    probe(p,"postsize",&BlockoutPiece::post_size,2);
+    probe(p,"railsize",&BlockoutPiece::rail_size,2);
+    probe(p,"spacing",&BlockoutPiece::post_spacing);
+    blockout_preset_defaults(p,kPresetSpiral);
+    probe(p,"inner",&BlockoutPiece::inner_radius);
+    BlockoutPiece q;
+    q.shape = 5;
+    probe(q,"inner",&BlockoutPiece::inner_radius);
+    q.shape = 0;
+    q.room = true;
+    probe(q,"floor",&BlockoutPiece::floor,2);
+    probe(q,"ceiling",&BlockoutPiece::ceiling,2);
+    q.room = false;
+    q.style = 1;
+    for (int kind : {1,2}) {
+      q.opening = kind;
+      probe(q,"depth",&BlockoutPiece::depth,2);
+      probe(q,"framewidth",&BlockoutPiece::frame_width);
+      probe(q,"framedepth",&BlockoutPiece::frame_depth,2);
+    }
+  });
+
+  for (bool u : {false,true}) {
+  test(u ? "Architectural Blockout (0845): five independent U-stair handles with Undo" :
+           "Architectural Blockout (0832): five distinct L-stair Scene handles change only their own dimensions with one Undo", [u] {
     for (bool left : {false, true}) {
       Editor ed;
       // Both runs begin linked. Pulling either run should leave the other at 2 m.
-      const R500Scene s = r500_make(ed, left ? "stairs l 1 3 2 8 0 0.5 1" : "stairs l 1 3 2 8 0 0.5 0", 2, 0.04f, 1600, 1000);
+      const R500Scene s = r500_make(ed, u ? (left ? "stairs u 1 3 2 8 0 0.5 1" : "stairs u 1 3 2 8 0 0.5 0") : (left ? "stairs l 1 3 2 8 0 0.5 1" : "stairs l 1 3 2 8 0 0.5 0"), 2, 0.04f, 1600, 1000);
       BlockoutPiece *stair = s.piece ? s.piece->get<BlockoutPiece>() : nullptr;
-      CHECK(stair && stair->preset == kPresetStairsL);
+      CHECK(stair && stair->preset == (u ? kPresetStairsU : kPresetStairsL));
       if (!stair) continue;
       const uint64_t bo_id = s.bo->id, id = s.piece->id;
       // Keep an authored stack entry while isolating the preset geometry for the mesh checks.
@@ -26992,10 +27056,10 @@ void tests_round832_architecture() {
       };
       // Endpoints are 0.5 m past the visible tread, side or landing reference.
       const Drag drags[] = {{"+z", {0, 1.5f, 2.5f}, &BlockoutPiece::length, 2.5f},
-                            {"upper", {3.5f * sign, 3, 2.5f}, &BlockoutPiece::second_run, 2.5f},
+                            {"upper", u ? Vec3(sign, 3, -0.5f) : Vec3(3.5f * sign, 3, 2.5f), &BlockoutPiece::second_run, 2.5f},
                             {"width", {-sign, 0.75f, 1}, &BlockoutPiece::stair_width, 2},
-                            {"top", {3 * sign, 3.5f, 3}, &BlockoutPiece::total_height, 3.5f},
-                            {"landing", {1.5f * sign, 1.5f, 3}, &BlockoutPiece::landing_extra, 1}};
+                            {"top", u ? Vec3(sign, 3.5f, 0.25f) : Vec3(3 * sign, 3.5f, 3), &BlockoutPiece::total_height, 3.5f},
+                            {"landing", u ? Vec3(0.5f * sign, 1.5f, 4) : Vec3(1.5f * sign, 1.5f, 3), &BlockoutPiece::landing_extra, 1}};
       auto current_hash = [&] {
         const GameObject *bo = ed.scene().find(bo_id);
         const Mesh *mesh = bo ? r495_mesh(*bo) : nullptr;
@@ -27050,11 +27114,12 @@ void tests_round832_architecture() {
     }
   });
 
-  test("Architectural Blockout (0832): Inspector and console fit either turn, and new and older stair scenes reopen", [] {
+  test(u ? "Architectural Blockout (0845): U-stair reach, landing, inspector, save and reopen" :
+           "Architectural Blockout (0832): Inspector and console fit either turn, and new and older stair scenes reopen", [u] {
     Editor ed;
-    const R500Scene s = r500_make(ed, "stairs l 1 3 2 8", 2, 0.04f, 1600, 1000);
+    const R500Scene s = r500_make(ed, u ? "stairs u 1 3 2 8" : "stairs l 1 3 2 8", 2, 0.04f, 1600, 1000);
     BlockoutPiece *stair = s.piece ? s.piece->get<BlockoutPiece>() : nullptr;
-    CHECK(stair && stair->preset == 6);
+    CHECK(stair && stair->preset == (u ? 7 : 6));
     if (!stair) return;
     const uint64_t id = s.piece->id, bo_id = s.bo->id;
     const BlockoutPiece defaults = *stair;
@@ -27095,7 +27160,16 @@ void tests_round832_architecture() {
       CHECK(t500_in(s, 0, 1.35f, 1.9f));                 // Lower run and foot stayed put.
       CHECK(t500_in(s, direction * 0.75f, 1.4f, 2.5f));  // The extra landing is level.
       CHECK(!t500_in(s, direction * 0.75f, 1.65f, 2.5f));
-      CHECK(t500_in(s, direction * 3.8f, 2.9f, 2.5f));   // Upper flight reaches past the old 2 m run.
+      if (u) {
+        CHECK(t500_in(s, direction, 2.9f, -0.8f));
+        CHECK(!t500_in(s, -direction, 2.9f, -0.8f));
+        CHECK(t500_in(s, 0, 1.4f, 3.3f));
+        Vec3 lo,hi;
+        CHECK(blockout_preset_bounds(*stair,lo,hi));
+        CHECK_NEAR(lo.z,-1,0.001f);
+        CHECK_NEAR(hi.z,3.5f,0.001f);
+      }
+      else CHECK(t500_in(s, direction * 3.8f, 2.9f, 2.5f));   // Upper flight reaches past the old 2 m run.
       CHECK(!t500_in(s, -direction * 3.8f, 2.9f, 2.5f));
       CHECK_NEAR(r500_top(*s.bo), 3.0f, 0.05f);
       r832_check_owned_mesh(*s.bo, id);
@@ -27116,6 +27190,7 @@ void tests_round832_architecture() {
     }
   });
 
+  }
   test("Architectural Blockout (0832): Portico has a solid roof, Pergola has open rafters, and canopy limits refuse without partial pieces", [] {
     for (int kind : {kPresetPortico, kPresetPergola}) {
       const bool open = kind == kPresetPergola;

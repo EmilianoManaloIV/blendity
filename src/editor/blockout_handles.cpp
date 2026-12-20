@@ -66,6 +66,10 @@ std::string handle_text(const BlockoutHandle &h, const BlockoutPiece &p) {
     case BlockoutHandle::OpenHead: v = p.head; break;
     case BlockoutHandle::OpenSill: v = p.sill; break;
     case BlockoutHandle::Blend: v = p.blend; break;
+    case BlockoutHandle::Dimension:
+      if (h.field) v = p.*h.field;
+      if (v == 0) v = h.automatic;
+      break;
     case BlockoutHandle::Preset: v = blockout_preset_handle_number(p, h.axis); break;  // (round 500: the number the handle changes, not the box's size)
     case BlockoutHandle::OutlinePoint:
     case BlockoutHandle::OutlineAdd: {
@@ -74,7 +78,7 @@ std::string handle_text(const BlockoutHandle &h, const BlockoutPiece &p) {
       break;
     }
   }
-  if (h.kind == BlockoutHandle::Preset && p.preset == kPresetStairsL) {
+  if (h.kind == BlockoutHandle::Preset && (p.preset == kPresetStairsL || p.preset == kPresetStairsU)) {
     const char *label = h.axis == 1 ? "Total Height" : h.axis == 2 ? "Lower Run" : h.axis == 4 ? "Second Run" :
                         h.axis == 5 ? "Flight Width" : "Landing Extra";
     return strprintf("%s  %.3f m", label, v);
@@ -82,7 +86,8 @@ std::string handle_text(const BlockoutHandle &h, const BlockoutPiece &p) {
   return strprintf("%s  %.3f m", h.name.c_str(), v);
 }
 
-bool same_numbers(const BlockoutPiece &a, const BlockoutPiece &b) {
+bool same_numbers(const BlockoutPiece &a, const BlockoutPiece &b, const BlockoutHandle &h) {
+  if (h.field && a.*h.field != b.*h.field) return false;
   if (a.outline.size() != b.outline.size()) return false;
   for (size_t i = 0; i < a.outline.size(); i++)
     if (a.outline[i].x != b.outline[i].x || a.outline[i].y != b.outline[i].y) return false;
@@ -437,7 +442,7 @@ void Editor::blockout_handle_command(const std::vector<std::string> &t) {
   BlockoutDrag d;
   if (!blockout_handle_begin(*g, *h, d)) return Log::warn("blockout handle: the piece is flat or not finite");
   blockout_handle_move(*g, d, metres, t.size() > 4 && to_lower(t[4]) == "both");
-  const bool changed = !same_numbers(d.before, *bp) || g->local().position.x != d.local0.position.x || g->local().position.y != d.local0.position.y ||
+  const bool changed = !same_numbers(d.before, *bp, d.handle) || g->local().position.x != d.local0.position.x || g->local().position.y != d.local0.position.y ||
                        g->local().position.z != d.local0.position.z;
   if (!changed) return;  // (no undo step for nothing)
   mark_changed("Resize Blockout Piece");

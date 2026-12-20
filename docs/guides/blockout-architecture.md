@@ -71,3 +71,15 @@ than 6.4 m of length. If the piece cannot fit, check Blockout status,
 increase the dimensions or reduce the count or thickness. In Field
 mode, reduce Field Cell for thin members. Keep each dimension at or
 below 200 m.
+
+## Adjust the other pieces
+
+Select a piece in the Scene with a transform tool active. Hover a square for its dimension. Drag it, hold Ctrl to bypass snapping, or type a precise value in the Inspector. Undo restores the entire gesture. Turn the camera if a handle points straight at you.
+
+- On U stairs, drag the lower run, upper return, width, height and landing independently. Landing Extra adds depth beyond the turn. Turn Left switches the return side. A Second Run of zero links both lengths until you drag either run. Try `blockout add stairs u 1 3 2 8 3 0.5 1` for a mirrored three-metre return.
+- On columns and pilasters, adjust the plinth and capital width and height. On beams use both ends, sides and the top. On porticos and pergolas resize the posts and roof members.
+- On arcades resize the clear span, column width, arch rise and ring. On roofs adjust the eaves and thickness. On railings change the maximum spacing, posts and rails. Outlined railings use the first segment for sizing. Corner newels follow rail size.
+- Use the inner radius on arches and spiral stairs. Resize door and window depth and the frames of styles that have them. Rooms add shell controls. An open top has no ceiling handle and a sphere has one wall thickness.
+- Boxes, wedges and straight stairs retain their six face handles. Cylinders use caps and radius. Edit outlines by dragging or inserting corners. Use the object's transform or source mesh for a referenced mesh. Counts, angles and styles stay in the Inspector.
+
+For exact console edits use `blockout handle upper 0.25`, `blockout handle postsize 0.02` or `blockout handle framewidth 0.01` on the matching piece. These distances move handles. Symmetric widths change on both sides.
