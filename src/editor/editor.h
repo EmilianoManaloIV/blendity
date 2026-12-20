@@ -122,6 +122,13 @@ struct KeyChord {
   int mods = 0;
   bool operator==(const KeyChord &o) const { return key == o.key && mods == o.mods; }
 };
+// ADR 0192. Recompute at dispatch. Empty reason means available.
+struct ActionAvailability {
+  std::string reason, next_step, lesson;
+  bool enabled() const { return reason.empty(); }
+  std::string explanation() const { return enabled() ? std::string() : reason + " " + next_step; }
+};
+
 /* One command the palette finds (task 0189): a keymap action (`action`) or a console line (`command`). */
 struct PaletteEntry {
   std::string name, category, help, command, action;
@@ -5163,7 +5170,8 @@ class Editor {
   std::vector<std::string> palette_recent_;
   std::map<std::string, std::vector<std::string>> favorites_;  // per layout
   std::string palette_query_, last_palette_command_;
-  int palette_sel_ = 0;
+  int palette_sel_ = 0, palette_first_ = 0;
+  ActionAvailability palette_availability(const PaletteEntry &entry);
   const std::vector<PaletteEntry> &palette_entries();
   const PaletteEntry *palette_find(const std::string &name);
   const PaletteEntry *palette_find_built(const std::string &name) const;
@@ -7675,6 +7683,7 @@ class Editor {
 
   /* ---- UV editor (uv_editor.cpp) ---- */
   MeshPtr *uv_target(GameObject **owner);
+  ActionAvailability unwrap_availability();
   void uv_op(const std::string &op);
   std::vector<uint8_t> uv_sel_;  // per corner
   float uv_zoom_ = 1.0f;

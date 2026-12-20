@@ -2769,6 +2769,123 @@ static void tests_round205() {
     CHECK(ed.window_count_for_test() == 1);
   });
 
+  test("command palette (0848): all matches remain reachable by arrows, paging and wheel after row 14", [] {
+    using namespace platform;
+    const auto path = fs::join(test_dir(), "0848-palette.txt");
+    std::string prefs = "workspace=Default\nkeymap_preset=Unity\n";
+    // Inject an isolated searchable subset through the real user shortcut preferences.
+    for (int i = 1; i <= 40; ++i) {
+      const auto n = std::to_string(i);
+      prefs += "useraction=user." + n + "|ProbeRows " + n + (i <= 15 ? " SetFifteen" : "") +
+               (i <= 14 ? " SetFourteen" : "") + (i == 1 ? " SetSingle" : "") + "|select Probe" + n + "\n";
+    }
+    CHECK(fs::write_file(path, prefs));
+    Editor ed;
+    ed.init_headless(1200, 800);
+    ed.prefs_for_test(path);
+    ed.load_prefs_for_test();
+    ed.record_buttons_for_test(true);
+    auto open = [&](const std::string &query) {
+      ed.step_frame_headless({key_ev(KEY_F3)});
+      ed.step_frame_headless(typed(query));
+      ed.step_frame_headless();
+    };
+    Recti row;
+    auto drawn = [&](const std::string &text) { return ed.button_rect_for_test("palette:" + text, row); };
+    open("ProbeRows");
+    CHECK(drawn("1-14 of 40 matches"));
+    for (int i = 0; i < 13; ++i) ed.step_frame_headless({key_ev(KEY_DOWN)});
+    CHECK(drawn("1-14 of 40 matches"));
+    ed.step_frame_headless({key_ev(KEY_DOWN)});
+    CHECK(drawn("2-15 of 40 matches"));
+    ed.step_frame_headless({key_ev(KEY_UP)});
+    ed.step_frame_headless(typed(" SetFourteen"));
+    CHECK(drawn("1-14 of 14 matches"));
+    ed.step_frame_headless(typed(" SetSingle"));
+    CHECK(drawn("1-1 of 1 match"));
+    ed.step_frame_headless(typed(" missing"));
+    CHECK(drawn("0 matches"));
+    ed.step_frame_headless({key_ev(KEY_DOWN)});
+    ed.step_frame_headless({key_ev(KEY_ENTER)});
+    CHECK(ed.last_palette_command_for_test().empty() && ed.ui_for_test().any_popup_open());
+    ed.step_frame_headless({key_ev(KEY_ESCAPE)});
+    open("SetFifteen");
+    CHECK(drawn("1-14 of 15 matches"));
+    ed.step_frame_headless({key_ev(KEY_PAGE_DOWN)});
+    ed.step_frame_headless({key_ev(KEY_DOWN)});
+    CHECK(drawn("2-15 of 15 matches") && drawn("ProbeRows 15 SetFifteen"));
+    ed.step_frame_headless({key_ev(KEY_ENTER)});
+    CHECK(ed.last_palette_command_for_test() == "action user.15");
+    CHECK(!ed.ui_for_test().any_popup_open());
+    open("ProbeRows");
+    CHECK(drawn("1-14 of 40 matches"));
+    if (!drawn("1-14 of 40 matches")) return;
+    const int x = row.x + 20, y = row.y + row.h / 2;
+    auto wheel = mouse_ev(EventType::Wheel, x, y);
+    wheel.wheel_y = -40;
+    ed.step_frame_headless({mouse_ev(EventType::MouseMove, x, y), wheel});
+    CHECK(drawn("27-40 of 40 matches") && drawn("ProbeRows 40"));
+    if (!drawn("ProbeRows 40")) return;
+    const int last = row.y + row.h / 2;
+    ed.step_frame_headless({mouse_ev(EventType::MouseDown, x, last)});
+    ed.step_frame_headless({mouse_ev(EventType::MouseUp, x, last)});
+    CHECK(ed.last_palette_command_for_test() == "action user.40");
+    CHECK(ed.palette_names_for_test("").front() == "ProbeRows 40");
+  });
+
+  test("command palette (0848): unavailable Unwrap explains the selection and dispatches once after correction", [] {
+    using namespace platform;
+    Editor ed;
+    ed.init_headless(1200, 800);
+    ed.record_buttons_for_test(true);
+    ed.command("favorite Unwrap (LSCM)");
+    ed.command("select Cube");
+    ed.step_frame_headless({key_ev(KEY_F3)});
+    ed.step_frame_headless(typed("unwrap"));
+    ed.step_frame_headless();
+    const auto previous = ed.palette_names_for_test("");
+    const auto steps = ed.undo_steps_for_test();
+    auto *cube = ed.scene().find_by_name("Cube");
+    CHECK(cube && cube->get<MeshFilter>() && cube->get<MeshFilter>()->mesh);
+    if (!cube || !cube->get<MeshFilter>() || !cube->get<MeshFilter>()->mesh) return;
+    const auto version = cube->get<MeshFilter>()->mesh->version;
+    ed.clear_selection_for_test();  // Change the target after drawing an available result.
+    ed.step_frame_headless({key_ev(KEY_ENTER)});
+    Recti row;
+    CHECK(ed.button_rect_for_test("palette:No mesh selected. Select a mesh in the Hierarchy.", row));
+    CHECK(ed.button_rect_for_test("palette:Unwrap (LSCM)", row));
+    const int x = row.x + 20, y = row.y + row.h / 2;
+    ed.step_frame_headless({mouse_ev(EventType::MouseDown, x, y)});
+    ed.step_frame_headless({mouse_ev(EventType::MouseUp, x, y)});
+    CHECK(ed.ui_for_test().any_popup_open() && ed.last_palette_command_for_test().empty());
+    CHECK(ed.palette_names_for_test("") == previous && ed.undo_steps_for_test() == steps);
+    CHECK(cube->get<MeshFilter>()->mesh->version == version);
+    ed.command("select Cube");
+    ed.step_frame_headless({key_ev(KEY_ENTER)});
+    ed.step_frame_headless();
+    CHECK(!ed.ui_for_test().any_popup_open() && ed.last_palette_command_for_test() == "uv unwrap");
+    CHECK(ed.undo_steps_for_test() == steps + 1 && ed.undo_label_for_test(0) == "UV: unwrap");
+    CHECK(ed.palette_names_for_test("").front() == "Unwrap (LSCM)");
+    CHECK(ed.favorites_for_test() == std::vector<std::string>{"Unwrap (LSCM)"});
+  });
+
+  test("command palette (0848): UV toolbar and command dispatch share the same selection prerequisite", [] {
+    Editor ed;
+    ed.init_headless(1200, 800);
+    ed.record_buttons_for_test(true);
+    ed.command("layout UV Unwrapping");
+    ed.clear_selection_for_test();
+    ed.step_frame_headless();
+    ed.step_frame_headless();
+    const auto &reasons = ed.ui_for_test().disabled_reasons;
+    CHECK(reasons.count("Unwrap") && reasons.at("Unwrap") == "No mesh selected. Select a mesh in the Hierarchy.");
+    ed.command("palette run unwrap");
+    CHECK(ed.last_palette_command_for_test().empty());
+    ed.command("select Cube");
+    ed.step_frame_headless();
+    CHECK(!reasons.count("Unwrap"));
+  });
+
   test("Quick Favorites: favorite adds a command for this layout, Shift+Q lists it, it runs from there, and the preferences keep it; the status bar says what the mouse does and offers Undo; Add Component lists what was added last; the splitter's grab zone is 8 pixels", [] {
     Editor ed;
     ed.init_headless(1200, 800);
