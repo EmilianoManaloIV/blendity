@@ -844,6 +844,68 @@ static void tests_round137_to_round140() {
     solve_constraints(r.s);
     return foot;
   };
+  test("0876: planted contacts on level ground and a step with a free ballistic interval", [&] {
+    for (float rise : {0.0f, 0.18f}) {
+      R136Body r;
+      // A pre-bent, unweighted leg reaches the floor. A straight single link cannot
+      // keep its tip on a fixed contact when the solve moves the hips vertically.
+      auto link = [&](GameObject *parent, const char *name, float y, float angle) {
+        auto *g = r.s.create(name, parent);
+        g->set_local_position({0, y, 0});
+        g->set_local_rotation(Quat::euler({0, 0, angle}));
+        auto *bone = g->add<Bone>();
+        bone->length = 0.75f;
+        bone->set_rest(g->local());
+        return g;
+      };
+      const float bend = std::acos(2.0f / 3) * kRad2Deg;
+      auto *thigh = link(r.lower, "Thigh", 1, 180 - bend);
+      auto *shin = link(thigh, "Shin", 0.75f, 2 * bend);
+      auto *foot = r.s.create("Foot", r.rig);
+      shin->add<IKConstraint>()->target = "Foot";
+      solve_constraints(r.s);
+      CHECK(length(body::bone_tip(*shin) - foot->world_position()) < 0.002f);
+      const auto body_model = body::build(r.s, *r.rig, 75.0f);
+      AnimationClip clip = r138_jump(r, false);
+      for (auto &contact : clip.contacts) contact.bone = "Shin";
+      auto &height = clip.track("", "Position", 1);
+      for (int f = 6; f <= 30; f++) {
+        const float y = f >= 25 ? 0.0f : f <= 15 ? (f - 5) / 10.0f : (25 - f) / 10.0f;
+        height.set_key(float(f), y + rise * std::min(f - 5, 20) / 20, AnimLinear);
+      }
+      const std::string source = save_clip_text(clip);
+      body::FlightResult result;
+      std::string error;
+      const bool ok = body::autophysics(r.s, *r.rig, clip, body_model, body::AutoPhysicsSettings(), result, error);
+      CHECK(ok && result.com_after.size() == 31);
+      CHECK(source == save_clip_text(clip));
+      if (!ok || result.com_after.size() != 31) continue;
+      AnimationClip back;
+      const auto saved = save_clip_text(result.corrected);
+      CHECK(load_clip_text(saved, back) && back.contacts.size() == 2);
+      if (back.contacts.size() != 2) continue;
+      CHECK(back.contacts[0].to == 5 && back.contacts[1].from == 25);
+      const auto com = body::com_trajectory(r.s, *r.rig, back, body_model, 0, 30, 31);
+      CHECK(com.size() == 31);
+      if (com.size() != 31) continue;
+      const float mid = 0.5f * (com[6].y + com[24].y) + 0.5f * 9.81f * 0.3f * 0.3f;
+      float slide = 0, vertical = 0;
+      int planted = 0;
+      body::for_each_frame(r.s, *r.rig, back, 0, 30, [&](int f) {
+        if (f > 5 && f < 25) return;
+        planted++;
+        for (Vec3 point : {foot->world_position(), body::bone_tip(*shin)}) {
+          const Vec3 d = point - Vec3(0, f >= 25 ? rise : 0, 0);
+          CHECK(std::isfinite(length(d)));
+          slide = std::max(slide, length(Vec3(d.x, 0, d.z)));
+          vertical = std::max(vertical, std::fabs(d.y));
+        }
+      });
+      std::printf("    step %.2f m: slide %.6f m vertical %.6f m apex error %.6f m\n", rise, slide, vertical, std::fabs(com[15].y - mid));
+      CHECK(planted == 12 && slide <= 0.002f && vertical <= (rise ? 0.005f : 0.002f));
+      CHECK(std::fabs(com[15].y - mid) <= 0.02f);
+    }
+  });
   test("autophysics: a jump keyed in straight lines comes back possible - a parabola in the air, the foot held on the ground, the clip as keyed realises it", [&] {
     R136Body r;
     GameObject *foot = r138_rig(r);
@@ -944,16 +1006,19 @@ static void tests_round137_to_round140() {
       while (ed.body_solving_for_test() && std::chrono::steady_clock::now() - t0 < std::chrono::seconds(60)) ed.step_frame_headless(), n++;
       return n;
     };
+    const auto before_ghost = save_clip_text(*clip);
     ed.command("body physics show");
     const bool started = ed.body_solving_for_test(), keeps_drawing = ed.wants_continuous_redraw_for_test();
     const int frames = run_until_solved();
     const bool shown = ed.body_ghost_for_test() && clip->find("Lower", "Position", 1) == nullptr;  // (shown only: nothing written yet)
+    CHECK(save_clip_text(*clip) == before_ghost);
     ed.command("body physics apply");
     const AnimTrack *hips = clip->find("Lower", "Position", 1);
     const float y15 = hips ? hips->sample(15.0f) : 0.0f;
     ed.command("undo");
     AnimationClipPtr after_undo = ed.anim_clip_for_test();
     const bool undone = after_undo && after_undo->find("Lower", "Position", 1) == nullptr;
+    CHECK(after_undo && save_clip_text(*after_undo) == before_ghost);
     /* Edited while it solves: the result is for the clip as it was, and isn't shown. */
     ed.command("body physics show");
     if (after_undo) {
@@ -980,6 +1045,51 @@ static void tests_round137_to_round140() {
     for (int f = 0; f <= 60; f++) clip.track("Lower/Upper", "Rotation", 2).set_key((float)f, f <= 30 ? 2.0f * f : 60.0f, AnimLinear);
     return clip;
   };
+  test("0876: motor release, impulse, recovery and joint limits after clip reopen", [&] {
+    if (!ragdoll::available()) return (void)std::printf("    skipped (Jolt required)\n");
+    R136Body r;
+    const auto b = body::build(r.s, *r.rig, 75.0f);
+    AnimationClip target;
+    target.length = 90;
+    target.frame_rate = 30;
+    for (int f = 0; f <= 90; f++) target.track("Lower/Upper", "Rotation", 2).set_key(float(f), 15.0f, AnimLinear);
+    using E = AnimationClip::RagdollEvent;
+    auto hit = target;
+    hit.ragdoll = {{E::MotorsOff, 10, "", Vec3(0.0f)}, {E::Impulse, 10, "Upper", Vec3(20, 0, 0)}, {E::MotorsOn, 14, "", Vec3(0.0f)}};
+    auto run = [&](const AnimationClip &clip) {
+      std::vector<Vec3> tip;
+      const auto source = save_clip_text(clip);
+      body::FlightResult out;
+      std::string error;
+      const bool ok = ragdoll::simulate(r.s, *r.rig, clip, b, ragdoll::Settings(), out, error);
+      CHECK(ok && source == save_clip_text(clip));
+      if (!ok) return tip;
+      AnimationClip back;
+      const bool loaded = load_clip_text(save_clip_text(out.corrected), back);
+      CHECK(loaded);
+      if (!loaded) return tip;
+      float swing = 0, twist = 0;
+      body::for_each_frame(r.s, *r.rig, back, 0, 90, [&](int) {
+        const Quat q = r.upper->local().rotation;
+        CHECK(std::fabs(q.x*q.x + q.y*q.y + q.z*q.z + q.w*q.w - 1) <= 0.001f);
+        swing = std::max(swing, std::acos(std::max(-1.0f, std::min(1.0f, q.rotate(Vec3(0, 1, 0)).y))) * kRad2Deg);
+        twist = std::max(twist, 2 * std::atan2(std::fabs(q.y), std::fabs(q.w)) * kRad2Deg);
+        tip.push_back(body::bone_tip(*r.upper));
+        CHECK(std::isfinite(length(tip.back())));
+      });
+      std::printf("    swing %.4f degrees twist %.4f degrees\n", swing, twist);
+      CHECK(swing <= 65 && twist <= 45);
+      return tip;
+    };
+    const auto baseline = run(target), response = run(hit);
+    CHECK(baseline.size() == 91 && response.size() == 91);
+    if (baseline.size() != 91 || response.size() != 91) return;
+    float peak = 0;
+    for (int f = 10; f <= 30; f++) peak = std::max(peak, length(response[f] - baseline[f]));
+    const float residual = length(response[90] - baseline[90]), drift = length(response[90] - response[89]);
+    std::printf("    peak %.6f m residual %.6f m final step %.6f m\n", peak, residual, drift);
+    CHECK(peak > 0.001f && residual < peak && drift <= 0.02f);
+  });
   test("ragdoll: at full strength the motors follow the clip within a few degrees; limp from frame 15 it falls and comes to rest on the ground", [&] {
     if (!ragdoll::available()) return (void)std::printf("    skipped (Jolt: Blender's libraries)\n");
     R136Body r;
