@@ -192,6 +192,7 @@ Open each record for its status, amendments and superseding decisions. The numbe
 | [0188](0188-procedural-finishes.md) | Procedural finishes and close-up shading |
 | [0189](0189-online-materials.md) | Online materials from ambientCG |
 | [0190](0190-blockout-handles.md) | Piece-local secondary dimensions |
+| [0191](0191-shared-controls.md) | Shared controls and personal preferences |
 
 
 ## Template

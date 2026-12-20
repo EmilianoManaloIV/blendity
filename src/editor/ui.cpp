@@ -492,25 +492,19 @@ bool Context::button_enabled(const Recti &r, const std::string &label, bool enab
     return button(r, label, selected, icon);
   }
   disabled_reasons[label] = why ? why : "";
+  // If availability changed during the gesture, a later release cannot finish the old press.
+  if (active_ == (id(label) ^ (rect_key(r) * 0x9E3779B97F4A7C15ull))) active_ = 0;
   if (record_buttons) button_rects[label] = r;
   record_control("button", r, label, true);
   const int focus = focus_stop(stop_id(id(label) ^ 0xB7), r);  // (it takes the focus, so its reason can be read - but is never pressed)
-  frame(r, theme.strip, theme.border, px(3));
-  const int iw = icon != Icon::None ? font.line_height() - px(4) : 0;
-  const std::string shown = elide(label, r.w - px(8) - (iw ? iw + px(4) : 0));  // (task 0293: cut with "...", not drawn past the button)
-  const int tw = font.text_width(shown);
-  int x = r.x + std::max(px(4), (r.w - tw - (iw ? iw + px(4) : 0)) / 2);
-  if (iw) {
-    draw_icon(icon, {x, r.y + px(3), iw, iw}, theme.text_dim);
-    x += iw + px(4);
-  }
-  canvas.push_clip(r);
-  canvas.text(font, x, r.y + (r.h - font.line_height()) / 2, shown, theme.text_dim);
-  canvas.pop_clip();
-  if (shown != label) elided_key_ = rect_key(r), elided_label_ = label;  // (its whole label before its reason)
+  const bool cut = paint_button(r, label, icon, theme.strip, theme.text_dim);
   note_widget(r);  // (the reason is this widget's tooltip; the caller's general tooltip waits until it is enabled)
-  reason_key_ = rect_key(r), reason_text_ = why ? why : "";
-  if (focus && !reason_text_.empty() && tooltip_text_.empty()) tooltip_text_ = reason_text_, tooltip_anchor_ = r;
+  reason_key_ = rect_key(r), reason_text_ = why && *why ? why : (cut ? label : "");
+  if (focus && tooltip_text_.empty() && (cut || !reason_text_.empty())) {
+    tooltip_text_ = reason_text_;
+    if (cut && label != reason_text_) tooltip_text_ = reason_text_.empty() ? label : label + "\n" + reason_text_;
+    tooltip_anchor_ = r;
+  }
   if (hovered(r)) {
     if (!reason_text_.empty()) tooltip(reason_text_);
     if (in.pressed[0]) consume_click();  // (the click goes nowhere: the reason is the answer)
@@ -523,52 +517,60 @@ bool Context::button(const Recti &r, const std::string &text, bool selected, Ico
   record_control("button", r, text, true);
   Id i = id(text) ^ (rect_key(r) * 0x9E3779B97F4A7C15ull);
   bool hot = hovered(r);
-  bool clicked = focus_stop(stop_id(id(text) ^ 0xB7), r) == kActivated;  // (Space or Enter on the focused button: a click)
+  const int focus = focus_stop(stop_id(id(text) ^ 0xB7), r);
+  bool clicked = focus == kActivated;
   if (hot && in.pressed[0]) active_ = i;
   if (active_ == i && in.released[0]) {
     clicked = hot;
     active_ = 0;
   }
   uint32_t bg = selected || (active_ == i && hot) ? theme.button_active : (hot ? theme.button_hover : theme.button);
-  frame(r, bg, theme.border, px(3));
-  int iw = icon != Icon::None ? r.h - px(6) : 0;
-  int room = r.w - px(8) - (iw ? iw + px(4) : 0);
-  /* Round 509: a word that fits the button only without its icon keeps the word - the icon goes. */
-  if (iw && !text.empty() && font.text_width(text) > room && font.text_width(text) <= r.w - px(8)) iw = 0, room = r.w - px(8);
-  const std::string shown = elide(text, room);  // (task 0293: a label too long for its button ends in "...", not mid-letter)
-  int tw = font.text_width(shown);
-  int total = tw + (iw ? iw + (shown.empty() ? 0 : px(4)) : 0);
-  int x = r.x + std::max(px(4), (r.w - total) / 2);
-  if (iw) {
-    draw_icon(icon, {x, r.y + px(3), iw, iw}, theme.text_bright);
-    x += iw + px(4);
-  }
-  if (!shown.empty()) {
-    canvas.push_clip(r);
-    canvas.text(font, x, r.y + (r.h - font.line_height()) / 2, shown, theme.text_bright);
-    canvas.pop_clip();
-  }
+  const bool cut = paint_button(r, text, icon, bg, theme.text_bright);
   last_widget_ = r;
   last_hovered_ = hot;
-  if (shown == text) {
-    if (elided_key_ == rect_key(r)) elided_key_ = 0, elided_label_.clear();  // (this button's label fits: nothing to prepend)
-    return clicked;
+  if (cut) {
+    if (focus && tooltip_text_.empty()) tooltip_text_ = text, tooltip_anchor_ = r;
+    tooltip(text);
   }
-  elided_key_ = rect_key(r), elided_label_ = text;  // (its whole label shows as a tooltip, before the caller's own)
-  tooltip(text);
   return clicked;
+}
+
+/* Keep the caption stationary across availability changes. Fit the word before its optional icon. */
+bool Context::paint_button(const Recti &r, const std::string &text, Icon icon, uint32_t fill, uint32_t ink) {
+  const int pad = px(4), inset = px(3), line = font.line_height();
+  const int room = std::max(0, r.w - 2 * pad);
+  const std::string shown = elide(text, room);
+  const int width = font.text_width(shown);
+  const int side = icon == Icon::None ? 0 : std::max(0, std::min({room, r.h - 2 * inset, line}));
+  const int advance = shown.empty() ? side : (side && width + side + pad <= room ? side + pad : 0);
+  const int x = r.x + std::max(pad, (r.w - advance - width) / 2);
+  if (r.w > 0 && r.h > 0) {
+    canvas.push_clip(r);
+    frame(r, fill, theme.border, inset);
+    if (advance) draw_icon(icon, {x, r.y + (r.h - side) / 2, side, side}, ink);
+    if (!shown.empty()) canvas.text(font, x + advance, r.y + (r.h - line) / 2, shown, ink);
+    canvas.pop_clip();
+  }
+  if (shown != text) elided_key_ = rect_key(r), elided_label_ = text;
+  else if (elided_key_ == rect_key(r)) elided_key_ = 0, elided_label_.clear();
+  return shown != text;
 }
 
 /* `text` cut to fit `room` pixels with "..." at its end; as it is when it fits (task 0293). */
 std::string Context::elide(const std::string &text, int room) {
   if (text.empty() || font.text_width(text) <= room) return text;
-  std::string s = text;
-  while (!s.empty() && font.text_width(s + "...") > room) {
-    while (!s.empty() && ((unsigned char)s.back() & 0xC0) == 0x80) s.pop_back();  // (a UTF-8 character whole: its continuation bytes...)
-    if (!s.empty()) s.pop_back();  // (...then its first byte, or one ASCII character)
+  // Match Font::text_width, including its float addition order. Scan once instead of
+  // measuring every progressively shorter prefix of a long path or command.
+  const char *begin = text.data(), *p = begin, *end = begin + text.size(), *fit = begin;
+  const float dot = font.glyph('.').advance;
+  float width = 0;
+  while (p < end) {
+    width += font.glyph(utf8_next(p, end)).advance;
+    if (std::ceil(width + dot + dot + dot) > room) break;
+    fit = p;
   }
-  while (!s.empty() && s.back() == ' ') s.pop_back();
-  return s.empty() ? std::string() : s + "...";
+  while (fit > begin && fit[-1] == ' ') --fit;
+  return fit == begin ? std::string() : text.substr(0, fit - begin) + "...";
 }
 
 std::vector<Recti> Context::button_cells(Layout &lay, const std::vector<std::string> &labels, int row_height, int max_per_row, int extra) {
@@ -603,8 +605,8 @@ bool Context::icon_button(const Recti &r, Icon icon, bool selected, const char *
   }
   if (selected) frame(r, theme.button_active, 0, px(3));
   else if (hot) frame(r, theme.button_hover, 0, px(3));
-  int s = std::min(r.w, r.h) - px(6);
-  draw_icon(icon, {r.x + (r.w - s) / 2, r.y + (r.h - s) / 2, s, s}, selected ? theme.text_bright : theme.text);
+  const int s = std::min(r.w, r.h) - 2 * px(3);
+  if (s > 0) draw_icon(icon, {r.x + (r.w - s) / 2, r.y + (r.h - s) / 2, s, s}, selected ? theme.text_bright : theme.text);
   last_widget_ = r;
   last_hovered_ = hot;
   if (tip) tooltip(tip);

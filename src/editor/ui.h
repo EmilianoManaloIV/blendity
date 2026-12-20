@@ -467,6 +467,7 @@ class Context {
   bool watch_seen_ = false;
   int watch_offset_ = 0;
   void focus_ring(const Recti &r);
+  bool paint_button(const Recti &r, const std::string &label, Icon icon, uint32_t fill, uint32_t ink);
   Recti popup_scrollbar_thumb(const Recti &r, int content_h, int scroll_max, int scroll) const;  // (round 560)
   void popup_scrollbar_drag(size_t k, const Recti &r, int content_h, int scroll_max);
   void popup_scrollbar_draw(Id popup, const Recti &r, int content_h, int scroll_max, int scroll);
