@@ -141,6 +141,7 @@ std::vector<const PaletteEntry *> Editor::palette_matches(const std::string &que
 }
 
 ActionAvailability Editor::palette_availability(const PaletteEntry &e) {
+  if (e.command == "applymods") return apply_modifiers_availability();
   return e.command == "uv unwrap" ? unwrap_availability() : ActionAvailability{};
 }
 

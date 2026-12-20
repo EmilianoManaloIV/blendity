@@ -17,6 +17,8 @@ namespace bl {
 
 namespace {
 
+constexpr ui::Id kHandleMenu = 0x424c48414e444c45ull;  // Independent of the Scene tab's drawing ID stack.
+
 bool finite3(Vec3 v) { return finite_bits(v.x) && finite_bits(v.y) && finite_bits(v.z); }
 
 /* The place of a plane square to the handle's line (metres from `origin` along `dir`) where another piece of the Blockout has a face
@@ -71,8 +73,9 @@ std::string handle_text(const BlockoutHandle &h, const BlockoutPiece &p) {
       if (v == 0) v = h.automatic;
       break;
     case BlockoutHandle::Preset: v = blockout_preset_handle_number(p, h.axis); break;  // (round 500: the number the handle changes, not the box's size)
-    case BlockoutHandle::OutlinePoint:
-    case BlockoutHandle::OutlineAdd: {
+    case BlockoutHandle::OutlineAdd:
+      return strprintf("Insert %s  %.3f, %.3f m", h.name.c_str(), h.at.x, h.at.z);
+    case BlockoutHandle::OutlinePoint: {
       const size_t i = (size_t)std::max(0, h.axis);
       if (i < p.outline.size()) return strprintf("%s  %.3f, %.3f m", h.name.c_str(), p.outline[i].x, p.outline[i].y);
       break;
@@ -83,7 +86,19 @@ std::string handle_text(const BlockoutHandle &h, const BlockoutPiece &p) {
                         h.axis == 5 ? "Flight Width" : "Landing Extra";
     return strprintf("%s  %.3f m", label, v);
   }
-  return strprintf("%s  %.3f m", h.name.c_str(), v);
+  // Use the editable value, in the same units as Inspector and the drag.
+  // A shell's thickness is in Blockout space even on a scaled piece.
+  std::string label = h.name;
+  if (h.kind == BlockoutHandle::BoxFace) label = std::string(h.axis == 0 ? "Width " : h.axis == 1 ? "Height " : "Depth ") + h.name;
+  if (h.kind == BlockoutHandle::OpenWidth) label = "Opening width " + h.name;
+  if (h.kind == BlockoutHandle::CylCap) label = "Height " + h.name;
+  if (h.kind == BlockoutHandle::CylRadius) label = "Radius";
+  if (h.kind == BlockoutHandle::Thickness) label = "Wall thickness";
+  if (h.name == "floor") label = "Floor thickness";
+  if (h.name == "ceiling") label = "Ceiling thickness";
+  if (h.name == "framewidth") label = "Frame width";
+  if (h.name == "framedepth") label = "Frame depth";
+  return strprintf("%s  %.3f m", label.c_str(), v);
 }
 
 bool same_numbers(const BlockoutPiece &a, const BlockoutPiece &b, const BlockoutHandle &h) {
@@ -138,20 +153,28 @@ void Editor::blockout_handle_view(const GameObject &g, std::vector<BlockoutHandl
             out.end());
 }
 
-int Editor::blockout_handle_hot(const Recti &view, const GameObject &g, const std::vector<BlockoutHandle> &hs) {
-  if (!scene_hovered_) return -1;
+int Editor::blockout_handle_hot(const Recti &view, const GameObject &g, const std::vector<BlockoutHandle> &hs, std::vector<std::string> &hits) {
+  hits.clear();
+  if (!scene_hovered_ || ui_.any_popup_open()) return -1;
   const auto &in = ui_.in;
   const Mat4 w = g.world_matrix();
   int hot = -1;
-  float best = (float)ui_.px(7);
+  const float radius = (float)ui_.px(7);
+  float best = radius;
+  int chosen = -1;
+  const auto &pick = handle_choice_;
+  const bool same = pick.window == active_window_ && pick.scene == scene_->serial && pick.piece == g.id;
   for (size_t i = 0; i < hs.size(); i++) {
     Vec2 s;
     float z;
     if (!scene_r3d_.project(w.point(hs[i].at), s, z)) continue;
     const float d = std::hypot((float)view.x + s.x - (float)in.mx, (float)view.y + s.y - (float)in.my);
+    if (!(d <= radius)) continue;
+    hits.push_back(hs[i].name);
+    if (same && pick.selected == hs[i].name) chosen = (int)i;
     if (d <= best) best = d, hot = (int)i;
   }
-  return hot;
+  return chosen >= 0 ? chosen : hot;
 }
 
 /* The drag's start: the piece as it is, and the handle's line in the world. False when the piece is flat or not finite. */
@@ -308,7 +331,14 @@ bool Editor::blockout_drag_update(const Recti &view) {
   }
   ui_.cursor = platform::Cursor::Move;
   ui_.redraw = true;
-  if (!in.down[0]) blockout_drag_ = BlockoutDrag{};  // (the step commits once the button is up)
+  if (!in.down[0]) {
+    if (!d.armed && !d.moved && d.hits.size() > 1 && g == blockout_handle_target() && in.released[0]) {
+      handle_choice_ = {scene_->serial, g->id, active_window_, std::move(d.hits), {}};
+      in.released[0] = false;  // Do not activate a row with the release that opened it.
+      ui_.open_popup(kHandleMenu, {in.mx, in.my, 0, 0});
+    }
+    blockout_drag_ = BlockoutDrag{};
+  }
   return true;
 }
 
@@ -343,14 +373,34 @@ bool Editor::blockout_handles_update(const Recti &view) {
   auto &in = u.in;
   if (blockout_drag_.active && blockout_drag_update(view)) return true;
   GameObject *g = blockout_handle_target();
+  auto &pick = handle_choice_;
+  if (pick.window == active_window_ && (!g || pick.scene != scene_->serial || pick.piece != g->id ||
+      in.key_pressed[platform::KEY_ESCAPE] || (pick.selected.empty() && !u.popup_open(kHandleMenu)))) {
+    if (u.popup_open(kHandleMenu)) u.close_popup(kHandleMenu);
+    pick = {};
+  }
   if (!g) return false;
   std::vector<BlockoutHandle> hs;
   blockout_handle_view(*g, hs);
-  const int hot = blockout_handle_hot(view, *g, hs);
+  std::vector<std::string> hits;
+  const int hot = blockout_handle_hot(view, *g, hs, hits);
+  const bool chosen = hot >= 0 && pick.window == active_window_ && pick.selected == hs[(size_t)hot].name;
+  if (in.pressed[0] && !u.any_popup_open() && pick.window == active_window_) pick = {};
   if (hot < 0 || !in.pressed[0] || in.alt() || u.any_active()) return hot >= 0;
   if (gizmo_scale_handle_hot()) return true;  // (round 496: the Scale tool's handle and a piece's own under the cursor: the Scale handle takes the press)
   BlockoutDrag d;
   if (!blockout_handle_begin(*g, hs[(size_t)hot], d)) return true;
+  d.was_dirty = scene_dirty_;
+  if (!chosen && hits.size() > 1) {
+    // Inserting a point edits on press, so choose first in that case.
+    if (d.handle.kind == BlockoutHandle::OutlineAdd) {
+      pick = {scene_->serial, g->id, active_window_, std::move(hits), {}};
+      u.open_popup(kHandleMenu, {in.mx, in.my, 0, 0});
+      in.pressed[0] = false;
+      return true;
+    }
+    d.hits = std::move(hits);
+  }
   const Ray ray = scene_r3d_.screen_ray((float)(in.mx - view.x), (float)(in.my - view.y));
   if (blockout_handle_planar(d.handle)) {
     /* An outline's point: taken where it is; a "+" first adds the point (the click is one undo step) and then drags it. */
@@ -375,8 +425,7 @@ bool Editor::blockout_handles_update(const Recti &view) {
   }
   d.active = true;
   d.press_px = Vec2((float)in.mx, (float)in.my);
-  d.was_dirty = scene_dirty_;
-  d.text = handle_text(d.handle, d.before);
+  d.text = handle_text(d.handle, *g->get<BlockoutPiece>());
   blockout_drag_ = d;
   in.pressed[0] = false;  // (taken: the gizmo and the selection do not see it)
   return true;
@@ -391,11 +440,33 @@ void Editor::draw_blockout_handles(const Recti &view) {
   blockout_handle_view(*g, hs, !blockout_drag_.active);  // (the one in hand is drawn whichever way the camera looks)
   const Mat4 w = g->world_matrix();
   int hot = -1;
+  std::vector<std::string> hits;
+  const auto &pick = handle_choice_;
+  if (u.popup_open(kHandleMenu) && pick.window == active_window_ && pick.scene == scene_->serial && pick.piece == g->id) {
+    std::vector<std::pair<std::string, std::string>> rows;
+    int width = u.px(190);
+    for (const auto &name : pick.hits)
+      if (const auto *h = blockout_handle_named(hs, name)) {
+        rows.emplace_back(name, handle_text(*h, *g->get<BlockoutPiece>()));
+        width = std::max(width, u.font.text_width(rows.back().second) + u.px(62));
+      }
+    if (rows.size() < 2) u.close_popup(kHandleMenu);
+    else u.popup(kHandleMenu, width, [this, rows = std::move(rows)] {
+      for (const auto &row : rows) {
+        if (ui_.menu_item(row.second)) {
+          handle_choice_.selected = row.first;
+          ui_.redraw = true;
+          break;
+        }
+        ui_.tooltip("Choose this dimension, then drag the handle in the Scene.");
+      }
+    });
+  }
   if (blockout_drag_.active) {
     for (size_t i = 0; i < hs.size(); i++)
       if (hs[i].name == blockout_drag_.handle.name) hot = (int)i;
   }
-  else hot = blockout_handle_hot(view, *g, hs);
+  else hot = blockout_handle_hot(view, *g, hs, hits);
   u.canvas.push_clip(view);
   for (size_t i = 0; i < hs.size(); i++) {
     Vec2 s;
@@ -411,11 +482,17 @@ void Editor::draw_blockout_handles(const Recti &view) {
     u.canvas.fill_rect({(int)(x - r), (int)(y - r), (int)(2 * r), (int)(2 * r)}, over ? Color::hex(0xFFFFFF) : wall ? Color::hex(0xF4BC02) : add ? Color::hex(0x7BD88F) : blend ? Color::hex(0xE58AF2) : Color::hex(0x5AA9FF));
     if (blend) u.canvas.fill_rect({(int)(x - r + 3), (int)(y - r + 3), (int)(2 * r - 6), (int)(2 * r - 6)}, Color::hex(0x101010));  // (a ring: the radius, not a face)
     if (u.record_buttons) u.button_rects["blockout_handle:" + hs[i].name] = Recti{(int)x - 5, (int)y - 5, 10, 10};  // (tests)
-    if (!blockout_drag_.active || !over) continue;
-    const std::string text = blockout_drag_.text + (blockout_drag_.snapped ? "  (snapped)" : "");
-    const int tw = u.font.text_width(text) + u.px(12);
-    const Recti box{(int)x + u.px(12), (int)y + u.px(10), tw, u.row_h()};
-    u.canvas.fill_round_rect(box, u.px(3), Color::hex(0x202020, 230));
+    if (!over || view.w < u.px(24) || view.h < u.row_h()) continue;
+    std::string text = blockout_drag_.active ? blockout_drag_.text : handle_text(hs[i], *g->get<BlockoutPiece>());
+    if (blockout_drag_.active && blockout_drag_.snapped) text += "  (snapped)";
+    if (!blockout_drag_.active && hits.size() > 1)
+      text += pick.window == active_window_ && pick.selected == hs[i].name ? "  - drag" : "  - click to choose";
+    const int tw = std::min(view.w, u.font.text_width(text) + u.px(12));
+    const int bx = (int)x + u.px(12) + tw <= view.right() ? (int)x + u.px(12) : (int)x - u.px(12) - tw;
+    const int by = (int)y + u.px(10) + u.row_h() <= view.bottom() ? (int)y + u.px(10) : (int)y - u.px(10) - u.row_h();
+    const Recti box{std::clamp(bx, view.x, view.right() - tw), std::clamp(by, view.y, view.bottom() - u.row_h()), tw, u.row_h()};
+    if (u.record_buttons) u.button_rects["blockout_dimension:" + text] = box;
+    u.frame(box, u.theme.tooltip, u.theme.tooltip_border, u.px(3));
     u.label(box, text, u.theme.text_bright, ui::Align::Center);
   }
   u.canvas.pop_clip();

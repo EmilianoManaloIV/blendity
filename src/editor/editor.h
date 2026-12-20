@@ -4760,7 +4760,14 @@ class Editor {
   void blockout_apply_scale_command(const std::vector<std::string> &t);  // (round 496: blockout applyscale [size])
   bool blockout_refuses_edit_mode(const GameObject *g);
   /* Round 479 (task 0455; editor/blockout_handles.cpp, blockout_tool.cpp): handles on the active piece, the Room tool. */
+  struct HandleChoice {
+    uint64_t scene = 0, piece = 0;
+    int window = 0;
+    std::vector<std::string> hits;
+    std::string selected;
+  } handle_choice_;
   struct BlockoutDrag {
+    std::vector<std::string> hits;  // A click can offer alternatives. A drag takes the nearest immediately.
     bool active = false;
     uint64_t piece = 0;
     BlockoutHandle handle;
@@ -4815,7 +4822,7 @@ class Editor {
   void blockout_turn_command(const std::vector<std::string> &t);  // (`blockout turn [quarters]`)
   GameObject *blockout_handle_target();  // the active piece that shows handles (nullptr: none)
   void blockout_handle_view(const GameObject &g, std::vector<BlockoutHandle> &out, bool visible_only = true);  // its handles as the camera sees them now
-  int blockout_handle_hot(const Recti &view, const GameObject &g, const std::vector<BlockoutHandle> &hs);  // the handle under the mouse (-1 none)
+  int blockout_handle_hot(const Recti &view, const GameObject &g, const std::vector<BlockoutHandle> &hs, std::vector<std::string> &hits);  // the handle under the mouse (-1 none)
   bool blockout_handle_begin(GameObject &g, const BlockoutHandle &h, BlockoutDrag &d);
   void blockout_handle_move(GameObject &g, const BlockoutDrag &d, float metres, bool both);
   float blockout_snap_t(const Recti &view, const GameObject &g, float raw);
@@ -4867,7 +4874,9 @@ class Editor {
     std::string label, tip;
     bool enabled;
     std::function<void()> fn;
+    bool explain = false;
   };
+  ActionAvailability apply_modifiers_availability(const GameObject *inspected = nullptr) const;
   void button_grid(ui::Layout &lay, const std::vector<GridButton> &bs, int per);
   bool project_to_view(const Recti &view, Vec3 p, Vec2 &s);  // a world point to the view's pixels; false behind the camera
   uint64_t focus_pick_cam_ = 0;  // a Camera waiting for its focus point, or a Light for its target (eyedroppers)

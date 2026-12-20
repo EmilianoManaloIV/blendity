@@ -1699,6 +1699,16 @@ void Editor::inspector_fold_all(GameObject *g, bool open) {
   ui_.redraw = true;
 }
 
+// Same prerequisites in the popup and at the later component copy. A
+// Blockout operand can own a modifier stack without owning a MeshFilter.
+static std::string modifier_copy_refusal(GameObject &target, const char *type) {
+  if (auto *piece = target.get<BlockoutPiece>()) {
+    const std::string kind = blockout_piece_modifier_refusal(type);
+    return kind.empty() ? blockout_piece_stack_refusal(*piece) : kind;
+  }
+  return target.get<MeshFilter>() ? "" : "Select another mesh or a supported Blockout piece.";
+}
+
 void Editor::draw_inspector(const Recti &r) {
   auto &u = ui_;
   inspector_menu_rects_.clear();
@@ -2150,7 +2160,11 @@ void Editor::draw_inspector(const Recti &r) {
           const std::vector<Recti> cells = u.button_cells(lay, {a, b ? b : ""}, u.row_h() + u.px(2));
           if (u.button(cells[0], a)) mesh_op(opa);
           u.tooltip(ta);
-          if (b && u.button(cells[1], b)) mesh_op(opb);
+          if (b && !std::strcmp(opb, "apply_modifiers")) {
+            const auto apply = apply_modifiers_availability(g);
+            if (u.button_enabled(cells[1], b, apply.enabled(), apply.explanation().c_str())) mesh_op(opb);
+          }
+          else if (b && u.button(cells[1], b)) mesh_op(opb);
           if (b) u.tooltip(tb);
         };
         two("Subdivide", "subdivide", "Catmull-Clark subdivision (each face -> quads).\nBlender: Subdivision Surface / Subdivide Smooth.",
@@ -2298,7 +2312,10 @@ void Editor::draw_inspector(const Recti &r) {
                       "Bake to Mesh first (the modifiers stay on the baked mesh)",
                "blockout bake", "Bake to Mesh");
       };
-      if (u.button({ab2.right() + u.px(4), ar2.y, half, ar2.h}, "Apply All", false, Icon::Check) && !mods.empty()) {
+      // A live Blockout stack has an existing refusal that offers Bake to Mesh.
+      const auto apply = on_blockout && !mods.empty() ? ActionAvailability{} : apply_modifiers_availability(g);
+      if (u.button_enabled({ab2.right() + u.px(4), ar2.y, half, ar2.h}, "Apply All", apply.enabled(),
+                           apply.explanation().c_str(), false, Icon::Check)) {
         if (on_blockout) refuse_apply_on_blockout("Apply All");
         else apply_all = true;
       }
@@ -2412,7 +2429,7 @@ void Editor::draw_inspector(const Recti &r) {
         if (u.record_buttons) u.button_rects["mod_head" + std::to_string(k)] = tr;  // (tests)
         if (const ComponentInfo *info = find_component_info(c->type_name())) u.tooltip(info->help + "\nBlender: " + info->blender);
         const size_t kk = k;
-        u.popup(mid, u.px(210), [this, gid = g->id, c, kk, nmods = mods.size()] {
+        u.popup(mid, u.px(210), [this, gid = g->id, c, kk, nmods = mods.size(), type = std::string(c->type_name())] {
           auto &u = ui_;
           auto choose = [&](Act a) {
             inspector_action_ = {gid, c, (int)a, u.frame_number()};
@@ -2421,7 +2438,15 @@ void Editor::draw_inspector(const Recti &r) {
           if (u.menu_item("Apply")) choose(Apply);
           u.tooltip("Bake this modifier into the mesh and remove it (Blender: Apply).");
           if (u.menu_item("Duplicate")) choose(Duplicate);
-          if (u.menu_item("Copy to Selected", nullptr, false, selection_.size() > 1)) choose(CopyToSelected);
+          std::string why = "Select the source and another mesh or supported Blockout piece.";
+          if (selection_.size() > 1 && is_selected(gid)) {
+            for (GameObject *target : selected_objects(false)) {
+              if (target->id == gid) continue;
+              why = modifier_copy_refusal(*target, type.c_str());
+              if (why.empty()) break;
+            }
+          }
+          if (u.menu_item("Copy to Selected", nullptr, false, why.empty(), Icon::None, why.c_str())) choose(CopyToSelected);
           u.menu_separator();
           if (u.menu_item("Move Up", nullptr, false, kk > 0)) choose(Up);
           if (u.menu_item("Move Down", nullptr, false, kk + 1 < nmods)) choose(Down);
@@ -2517,13 +2542,12 @@ void Editor::draw_inspector(const Recti &r) {
             break;
           }
           case CopyToSelected: {
+            if (selection_.size() < 2 || !is_selected(g->id)) break;
             int n = 0;
             const char *type = g->components[act_ci]->type_name();
             for (GameObject *o : selected_objects(false)) {
-              const BlockoutPiece *to_piece = o->get<BlockoutPiece>();  // (round 514: a piece takes a stack too - one that cannot is skipped and named)
-              if (o == g || (!o->get<MeshFilter>() && !to_piece)) continue;
-              const std::string kind_no = to_piece ? blockout_piece_modifier_refusal(type) : std::string();
-              const std::string no = !to_piece ? std::string() : !kind_no.empty() ? kind_no : blockout_piece_stack_refusal(*to_piece);
+              if (o == g || (!o->get<MeshFilter>() && !o->get<BlockoutPiece>())) continue;
+              const std::string no = modifier_copy_refusal(*o, type);
               if (!no.empty()) {
                 Log::warn("Copy to Selected: not to '%s' - %s", o->name.c_str(), no.c_str());
                 continue;
@@ -2532,7 +2556,7 @@ void Editor::draw_inspector(const Recti &r) {
               n++;
             }
             Log::info("Copied %s to %d object(s)", g->components[act_ci]->type_name(), n);
-            mark_changed("Copy Modifier to Selected");
+            if (n) mark_changed("Copy Modifier to Selected");
             break;
           }
           case Up: if (pos > 0) move_to(pos - 1); mark_changed("Move Modifier"); break;
@@ -3453,8 +3477,8 @@ void Editor::draw_edit_tools(ui::Layout &lay) {
         const int nw = (nr.w - u.px(16)) / 3;
         if (u.button({nr.x + u.px(4), nr.y, nw * 2 + u.px(4), nr.h}, ngon_mode_ ? "N-gon Mode: On" : "N-gon Mode: Off", ngon_mode_, Icon::Face))
           set_ngon_mode(!ngon_mode_);
-        u.tooltip("SketchUp-style faces: a flat region of faces acts as one face (inner edges hidden,\n"
-                  "one click selects it all, Push/Pull moves it all).");
+        u.tooltip(ngon_mode_ ? "Connected flat faces with the same material act as one face. Turn this off to edit inner edges."
+                             : "Group connected flat faces for selection and Push/Pull. The mesh and material boundaries stay intact.");
         if (u.button({nr.x + u.px(12) + 2 * nw, nr.y, nw, nr.h}, knife_.active ? std::string("Knife (on)") : with_key("Knife", "mesh.knife"), knife_.active))
           edit_tool("knife");
         u.tooltip("Split a face along a line between two points on its edges or corners.\nSketchUp: Line tool. Blender: Knife (K).");

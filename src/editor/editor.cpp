@@ -1514,7 +1514,9 @@ void Editor::draw_menubar(const Recti &r) {
     u.tooltip("Bevels with several segments, pulled circles and other curved results turn on Auto Smooth by themselves\n"
               "(only on meshes not shaded per face).");
     if (u.menu_item("Shade Flat", nullptr, false, has_sel)) mesh_op("shade_flat");
-    if (u.menu_item("Apply Modifiers", nullptr, false, has_sel)) mesh_op("apply_modifiers");
+    const auto apply_stack = apply_modifiers_availability();
+    if (u.menu_item("Apply Modifiers", nullptr, false, apply_stack.enabled(), ui::Icon::None, apply_stack.explanation().c_str()))
+      mesh_op("apply_modifiers");
     if (u.menu_item("Reset XForm (Apply Rotation & Scale)", nullptr, false, has_sel)) mesh_op("apply_transform");
     u.tooltip("Bake the rotation and scale into the mesh; the object keeps its place (UModeler: Reset XForm. Blender: Ctrl+A).");
     u.submenu("Mirror", u.px(170), [this, has_sel] {
