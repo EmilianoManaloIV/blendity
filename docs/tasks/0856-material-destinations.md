@@ -20,13 +20,13 @@ Show which material slot a selection assignment will change before the click. Ke
 - tests/test_online_materials.cpp, test_modeling.cpp and test_render.cpp
 
 ## Acceptance criteria
-1. Identify the first material slot before assigning through Materials or Textures. Preserve other slots and Undo. Building or rebuilding surface images must leave material links alone. Only an edit that changes whether the stack writes emission should add or remove automatic emission links. Keep custom emission maps and strengths intact.
+1. Identify the first material slot before assigning through Materials or Textures. Preserve other slots and Undo. Building or rebuilding surface images must leave material links alone. Only an edit that changes whether the stack writes emission should add or remove automatic emission links. Keep custom emission maps and strengths intact. Automatic links use strength 1 for a previously dark material and restore 0 on unlink. Preserve non-default strengths on assignment and either transition.
 2. Exercise seam marking, unwrap and packing. Download is separate from assignment. An offline request fails without changing the scene or blocking local choices.
 3. Compare neighboring height evaluations to full color samples, including wrapping and fallback cases. Require matching image and live display SHA-256 and 1,280,208 different pixels against the strengthened [0866 baseline](0866-studio-baseline.md#reference-for-0856).
 4. Compare both orders and stock variation in a quiet window. Retain an optimization only for repeatable gains exceeding variation. No approximate output on motion, cancellation or export.
 
 ## Tests and checks to run
-- In the 0856 assets case, exercise both a warm cache and a first load with no cached images. Let the worker finish and verify a custom map on another slot and an unlit material using the same base remain unchanged. Assign Slot 0, then explicitly switch the emitting layer off and on. Confirm automatic links follow both edits while the custom map survives. Joined rerun pending.
+- In the 0856 assets case, exercise both a warm cache and a first load with no cached images. Let the worker finish and verify a custom map on another slot and an unlit material using the same base remain unchanged. Assign Slot 0, then explicitly switch the emitting layer off and on. Confirm automatic links follow both edits while the custom map survives. Include strength 0.25 without a map and strength 3 on an automatic map. Undo both toggles, redo both, and check the stack and materials by object ID after each change. Joined rerun pending.
 - Hub runs the 0856 cases and affected modeling, render, assets and editor groups on Windows and Linux, editor stress and CI per ADR 0134. Use the fake online transport in routine checks.
 - Run the [0866 benchmark](../../tools/bench/0866-studio.cpp) on controlled Windows builds with the same object bank and the approved pixel reference.
 

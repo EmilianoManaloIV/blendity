@@ -906,7 +906,17 @@ static void round53_tests() {
     custom->emission_strength = 0.25f;
     auto dark = make_material("Dark", Vec3(0.5f));
     dark->base_map.path = custom->base_map.path;
-    ed.scene().create("Other 856")->add<MeshRenderer>()->materials = {dark};
+    const std::string emission = t->asset_path + "#emission";
+    auto dim = make_material("Dim", Vec3(0.5f));
+    dim->base_map.path = custom->base_map.path;
+    dim->emission_strength = 0.25f;
+    auto adjusted = make_material("Adjusted", Vec3(0.5f));
+    adjusted->base_map.path = custom->base_map.path;
+    adjusted->emission_map.path = emission;
+    adjusted->emission_strength = 3.0f;
+    auto *other = ed.scene().create("Other 856");
+    other->add<MeshRenderer>()->materials = {dark, dim, adjusted};
+    const auto cube_id = cube->id, other_id = other->id;
     auto &slots = cube->mesh_renderer()->materials;
     slots = {nullptr, custom};
     ed.mark_changed_for_test("Set up emission");
@@ -918,17 +928,53 @@ static void round53_tests() {
     CHECK(slots.size() == 2 && slots[0] && slots[0]->emission_map.path == t->asset_path + "#emission" && slots[1] == custom);
     CHECK(custom->emission_map.path == "Assets/Custom856.png" && custom->emission_strength == 0.25f);
     CHECK(dark->emission_map.empty());
-    if (slots.size() != 2 || !slots[0]) return;
+    CHECK(dim->emission_map.empty() && dim->emission_strength == 0.25f);
+    CHECK(adjusted->emission_map.path == emission && adjusted->emission_strength == 3.0f);
 
+    // Undo and Redo replace the scene. Resolve every slot again, including the previously unlinked users.
+    auto check_state = [&](bool writes, bool linked_others) {
+      settle();
+      auto *a = ed.scene().find(cube_id);
+      auto *b = ed.scene().find(other_id);
+      CHECK(a && a->mesh_renderer() && b && b->mesh_renderer());
+      if (!a || !a->mesh_renderer() || !b || !b->mesh_renderer()) return;
+      const auto &first = a->mesh_renderer()->materials;
+      const auto &rest = b->mesh_renderer()->materials;
+      CHECK(first.size() == 2 && rest.size() == 3);
+      if (first.size() != 2 || rest.size() != 3) return;
+      CHECK(t->layers.size() == 1 && bool(t->layers[0]->targets & TargetEmission) == writes);
+      auto check_slot = [](const MaterialPtr &m, const std::string &path, float strength) {
+        CHECK(m && m->emission_map.path == path && m->emission_strength == strength);
+      };
+      check_slot(first[0], writes ? emission : "", writes ? 1.0f : 0.0f);
+      check_slot(first[1], "Assets/Custom856.png", 0.25f);
+      check_slot(rest[0], linked_others ? emission : "", linked_others ? 1.0f : 0.0f);
+      check_slot(rest[1], linked_others ? emission : "", 0.25f);
+      check_slot(rest[2], writes ? emission : "", 3.0f);
+    };
     ed.command("surface set L0 Writes Emission 0");
-    settle();
-    CHECK(slots[0]->emission_map.empty() && slots[0]->emission_strength == 0.0f && dark->emission_map.empty());
-    CHECK(custom->emission_map.path == "Assets/Custom856.png" && custom->emission_strength == 0.25f);
+    check_state(false, false);
     ed.command("surface set L0 Writes Emission 1");
-    settle();
-    CHECK(slots[0]->emission_map.path == t->asset_path + "#emission" && slots[0]->emission_strength >= 1.0f);
-    CHECK(dark->emission_map.path == t->asset_path + "#emission" && slots[1] == custom);
-    CHECK(custom->emission_map.path == "Assets/Custom856.png" && custom->emission_strength == 0.25f);
+    check_state(true, true);
+    ed.command("undo");
+    check_state(false, false);
+    ed.command("undo");
+    check_state(true, false);  // the original assignment only affected Slot 0
+    ed.command("redo");
+    check_state(false, false);
+    ed.command("redo");
+    check_state(true, true);
+
+    // Explicit assignment to an existing material shares the same default-strength rule.
+    auto *current = ed.scene().find(cube_id);
+    if (!current || !current->mesh_renderer() || current->mesh_renderer()->materials.empty()) return;
+    auto &target = current->mesh_renderer()->materials[0];
+    target = make_material("Dim target", Vec3(0.5f));
+    target->emission_strength = 0.25f;
+    ed.select_for_test(cube_id, false);
+    ed.assign_texture_asset_for_test(t->asset_path);
+    r34_steps(ed, 2);
+    CHECK(target && target->emission_map.path == emission && target->emission_strength == 0.25f);
   });
 
   test("live textures: a point evaluation equals the planes at every texel centre, for every layer type", [] {

@@ -68,6 +68,13 @@ static bool stack_writes_emission(const TextureLayerList &ls) {
   return false;
 }
 
+void Editor::surface_set_emission_link(Material &m, const std::string &asset_path, bool writes) {
+  m.emission_map = writes ? TextureRef{asset_path + "#emission", false} : TextureRef{};
+  // Only switch between the two automatic defaults. Keep an artist's multiplier in either direction.
+  if (writes && m.emission_strength == 0.0f) m.emission_strength = 1.0f;
+  else if (!writes && m.emission_strength == 1.0f) m.emission_strength = 0.0f;
+}
+
 void Editor::surface_sync_emission(const ProceduralTexture &pt) {
   if (pt.asset_path.empty()) return;
   const bool writes = stack_writes_emission(pt.layers);
@@ -81,8 +88,7 @@ void Editor::surface_sync_emission(const ProceduralTexture &pt) {
       const bool has = m->emission_map.path == prefix + "emission";
       if (!has && !m->emission_map.empty()) continue;  // an independently authored map
       if (writes == has) continue;
-      m->emission_map = writes ? TextureRef{pt.asset_path + "#emission", false} : TextureRef{};
-      m->emission_strength = writes ? std::max(m->emission_strength, 1.0f) : 0.0f;
+      surface_set_emission_link(*m, pt.asset_path, writes);
       m->touch();
     }
   }

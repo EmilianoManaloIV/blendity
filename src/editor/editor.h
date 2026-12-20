@@ -6037,6 +6037,7 @@ class Editor {
   int surface_active_layer_ = 0;  // the layer the rect evaluation starts from (surface layer <i>)
   ProceduralTexturePtr surface_of(GameObject *g, std::string *why) const;
   bool surface_load_maps(GameObject *g, ProceduralTexture &pt, std::string *why, bool step = true);
+  static void surface_set_emission_link(Material &m, const std::string &asset_path, bool writes);
   void surface_sync_emission(const ProceduralTexture &pt);  // the materials using the surface gain or lose its emission map as its layers write emission
   bool surface_new(const std::string &name);
   /* Task 0273: a layer's operations from the Textures window's layer menu, on that texture (the console's work on the

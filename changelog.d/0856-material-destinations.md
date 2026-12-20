@@ -3,7 +3,7 @@
 **Asked:** Make assignment destinations clear and check UV, material and close-up texture workflows.
 
 **Changed (task 0856)**
-- Materials and Textures show Slot 0 before assignment. A texture applied to an empty first slot or a shared material preserves the other slots. Loading surface images leaves emission links alone. Editing the emission channel preserves custom maps on other materials.
+- Materials and Textures show Slot 0 before assignment. A texture applied to an empty first slot or a shared material preserves the other slots. Loading surface images leaves emission links alone. Editing the emission channel preserves custom maps on other materials and keeps non-default emission strengths.
 - UV tools explain when a mesh or Edit Mode is required. Hover over a clipped online catalog error to read it.
 
 **Checked:** Focused cases cover UV seams and packing, assignment and Undo, offline and simulated online replies, and live Brick normals. The Brick shortcut preserved pixels but missed the speed criterion and was removed. See task 0856 for verification status.
