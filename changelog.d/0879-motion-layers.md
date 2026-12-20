@@ -4,6 +4,7 @@
 
 **Changed (task 0879, ADR 0200)**
 - Use Motion Layer in Sequencer to add an upper-body gesture to a walk, fade it and bake a separate clip before IK.
+- Keep layers active when the previous frame puts the feet above the hips.
 
 **Checked:** Task 0879 records the controls and verification status.
 

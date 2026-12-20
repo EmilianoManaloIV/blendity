@@ -34,3 +34,6 @@ docs/guides/motion-library.md and changelog.d/0879-motion-layers.md. Hub maintai
 
 ## Outcome
 Reviewed after adding a valid humanoid, unique name and separate base requirement. See src/editor/sequencer_window.cpp (Motion Layer), src/scene/sequence.cpp (overlay, sample_sequence and bake_motion_layers) and tests/test_animation.cpp (tests_animation_0879). Independent source review approved. Native execution and platform verification remain with the Hub.
+
+### Review regression
+Use the same upright rest mapping in the track menu, sampler and bake. Start playback and baking from an inverted pose and compare wrist rotation to the expected overlay. Sampling and baking must preserve the prior pose and its subtree transform version until the result is applied.

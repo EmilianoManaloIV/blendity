@@ -236,7 +236,8 @@ bool audition(const Move &move, const Scene *source, uint64_t target, bool in_pl
     return false;
   }
   a.clip.name = move.name;
-  const auto map = humanoid::map(*a.scene,*const_cast<GameObject *>(arm));
+  const auto map = humanoid::rest_map(*a.scene,*const_cast<GameObject *>(arm));
+  if (!map.valid()) { message=map.problem; return false; }
   std::set<GameObject *> seen;
   for (int i=0; i<humanoid::kParts; ++i) {
     auto *g = map.part[i];

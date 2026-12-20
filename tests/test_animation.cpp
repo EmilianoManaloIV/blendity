@@ -16750,6 +16750,22 @@ static void tests_animation_0877() {
 }
 
 static void tests_animation_0878() {
+  test("0878: audition maps the same bones after an inverted frame and retains the selected pose", [] {
+    Scene scene;
+    auto *arm = motions::mannequin(scene, "Acrobat");
+    const auto move = motions::starters().front();
+    motions::Audition upright, inverted;
+    std::string message;
+    CHECK(motions::audition(move, &scene, arm->id, false, upright, message));
+    arm->set_local_euler({0, 0, 180});
+    CHECK(!humanoid::map(scene, *arm).valid());
+    const auto before = save_scene_text(scene);
+    CHECK(motions::audition(move, &scene, arm->id, false, inverted, message));
+    CHECK(inverted.target && inverted.mapping == upright.mapping && inverted.links.size() == upright.links.size());
+    CHECK(save_clip_text(inverted.clip) == save_clip_text(upright.clip));
+    CHECK(save_scene_text(scene) == before);
+  });
+
   test("0878: neutral and two selected humanoids sample travel, in-place and missing rigs in isolation", [] {
     auto moves = motions::starters();
     Scene s;
@@ -16920,8 +16936,22 @@ static void tests_animation_0879() {
       layer.mask=2;
       sample(combined,9);
       CHECK(length(hand->local().rotation.rotate(axis)-old.rotate(axis))<1e-4f);
+      // The previous frame can put both feet above the hips. Compare the same
+      // wrist sample and bake before applying either one to the inverted rig.
+      map.part[humanoid::Hips]->set_local_euler({0,0,180});
+      CHECK(!humanoid::map(scene,*arm).valid());
+      CHECK(length(expected.rotate(axis)-old.rotate(axis))>0.01f);
+      const auto inverted=save_scene_text(scene);
+      const auto version=arm->below_version;
+      AnimValues sampled;
+      sample_sequence(restored,9,sampled,&scene);
+      CHECK(arm->below_version==version && save_scene_text(scene)==inverted);
       AnimationClip baked;
       CHECK(bake_motion_layers(restored,scene,*arm,baked,message));
+      CHECK(arm->below_version==version && save_scene_text(scene)==inverted);
+      apply_anim_values(sampled,arm);
+      CHECK(length(hand->local().rotation.rotate(axis)-expected.rotate(axis))<1e-3f);
+      sample(base,9);
       std::string path,bytes;
       CHECK(motions::save_new_clip(project,baked,path) && path!=a && path!=b);
       AnimationClip copy;
@@ -16966,6 +16996,8 @@ static void tests_animation_0879() {
     auto get=[&] {return ed.seq_for_test_sequence();};
     auto mask=[&](int i) {auto s=get(); return s && s->tracks.size()==2 ? s->tracks[i].layer.mask : -1;};
     const auto depth=ed.undo_steps_for_test();
+    root->set_local_euler({0,0,180});
+    CHECK(!humanoid::map(ed.scene(),*root).valid());
     CHECK(click("Motion Layer") && click("menu:Upper Body"));
     CHECK(mask(1)==1 && ed.undo_steps_for_test()==depth+1);
     ed.command("undo");

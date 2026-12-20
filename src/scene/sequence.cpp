@@ -512,7 +512,7 @@ static void overlay(const MotionLayer &layer, float weight, const AnimValues &po
   if (!root) return;
   auto *arm = body::find_armature(*root);
   if (!arm) return;
-  const auto rig = humanoid::map(scene,*const_cast<GameObject *>(arm));
+  const auto rig = humanoid::rest_map(scene,*const_cast<GameObject *>(arm));
   if (!rig.valid()) return;
   const uint64_t salt = root->id * 0x9E3779B97F4A7C15ull;
   for (int part=humanoid::Spine;part<humanoid::kParts;++part) {

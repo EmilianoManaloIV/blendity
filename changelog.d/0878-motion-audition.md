@@ -4,6 +4,7 @@
 
 **Changed (task 0878, ADR 0199)**
 - Preview on a neutral or selected skeleton, check mapping and save to a separate clip.
+- Audition uses the rig's rest pose for mapping even when the character is upside down.
 
 **Checked:** Task 0878 records the controls and verification status.
 

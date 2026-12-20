@@ -34,3 +34,6 @@ docs/guides/motion-library.md and changelog.d/0878-motion-audition.md. Hub maint
 
 ## Outcome
 Reviewed with the audition and exclusive output path in src/scene/motion_library.cpp (audition and save_new_clip), src/editor/motion_browser.cpp and tests/test_animation.cpp (tests_animation_0878). Independent source review approved. Native execution and platform verification remain with the Hub.
+
+### Review regression
+Map the selected rig from its upright bone rest transforms even if its previous frame was inverted. Compare the selected role report and retargeted keys against the same rig upright. Preserve the source pose and reject invalid mappings with a reason.

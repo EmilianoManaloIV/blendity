@@ -438,7 +438,7 @@ void Editor::draw_seq_toolbar(const Recti &bar, GameObject *root) {
     std::string problem;
     if (!arm) problem="Set Object to a named humanoid.";
     else {
-      auto map=humanoid::map(*scene_,*const_cast<GameObject *>(arm));
+      auto map=humanoid::rest_map(*scene_,*const_cast<GameObject *>(arm));
       if (!map.valid()) problem=map.problem;
       int named=0;
       scene_->for_each([&](GameObject &g){ if (g.name==target->name) ++named; });
