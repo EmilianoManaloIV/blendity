@@ -47,4 +47,7 @@ The plan uses AA, AB, BA, AB, BA, AA with A the baseline. Each entry in a pair s
 
 Pair deltas use candidate minus baseline within each pair of pass medians. Control spread is the largest absolute AA difference. The four paired passes per side supply pooled medians, nearest-rank p95, maximum and CPU and memory summaries. With fewer than 20 samples the p95 is the maximum. Inspect all slowdowns alongside control spread and existing budgets. A median growth above 20% is a triage flag. Rank by cost per operation and qualify frequency separately. Keep prior fixed-order figures descriptive.
 
-Offline checks passed with `py -3 -B tools/test_studio_pairs.py` (three cases). No native comparison or timing claim yet.
+Offline checks passed with `py -3 -B tools/test_studio_pairs.py` (five cases). No native comparison or timing claim yet.
+
+### Review follow-up
+Reject a receipt copied from another slot or produced with a conflicting command. Verify each pass has its own resolved project directory and native scratch marker. Keep runs at the original absolute paths during audit.

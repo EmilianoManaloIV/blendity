@@ -4,7 +4,7 @@
 
 **Added (task 0864):** Alternate run order, compare work and output evidence, and rank operations by median cost with slow samples, CPU and memory.
 
-**Checked:** Synthetic receipts cover reversed pairs, output drift and missing or inconsistent evidence. Native comparisons await the reserved window.
+**Checked:** Synthetic receipts cover reversed pairs, output drift, copied slot commands, conflicting worker counts and missing project directories or markers. Native comparisons await the reserved window.
 
 <!-- tools/README.md -->
 after: | `perf_suite.py`

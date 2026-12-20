@@ -21,8 +21,19 @@ def slots():
             yield f"{i}-{pair}-{j}", role
 
 
+def command(folder, role, plan):
+    spec = plan[role]
+    return [str(RUNNER), spec["probe"], str(folder), "--passes", "1",
+            "--source", spec["source"], "--threads", str(plan["threads"])]
+
+
 def read_pass(folder, role, plan):
     receipt = json.loads((folder / "results.json").read_text(encoding="utf-8"))
+    if receipt.get("command") != command(folder, role, plan):
+        raise ValueError(f"{folder}: command differs from planned slot")
+    project, marker = folder / "0/project", folder / "0/.studio-0866"
+    if not project.is_dir() or project.resolve() != project or not marker.is_file() or marker.is_symlink():
+        raise ValueError(f"{folder}: missing or redirected scratch project or marker")
     if (receipt["engine_source"] != plan[role]["source"] or receipt["sha256"] != plan[role]["sha256"]
             or receipt["probe"] != plan[role]["probe"] or receipt["threads"] != plan["threads"] or receipt["runner_sha256"] != plan["runner_sha256"]
             or not receipt["system"] or len(receipt["runs"]) != len(bench.EXPECTED)):
@@ -104,10 +115,8 @@ def collect(root, args):
     (root / "plan.json").write_text(json.dumps(plan, indent=2), encoding="utf-8")
     reference = None
     for slot, role in slots():
-        spec = plan[role]
         folder = root / slot
-        subprocess.run([sys.executable, "-B", str(RUNNER), spec["probe"], str(folder),
-                        "--passes", "1", "--source", spec["source"], "--threads", str(args.threads)], check=True)
+        subprocess.run([sys.executable, "-B", *command(folder, role, plan)], check=True)
         system, _, proof = read_pass(folder, role, plan)
         if reference is None:
             reference = system, proof

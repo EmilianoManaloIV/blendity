@@ -13,15 +13,18 @@ class ComparisonTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name)
+        self.root = Path(tmp.name).resolve()
         plan = dict(pairs=pairs.PAIRS, threads=4, settings="fixture", runner_sha256=pairs.bench.digest(pairs.RUNNER))
         for role in "AB":
             plan[role] = dict(source=role.lower()*40, sha256=role.lower()*64, probe=role)
         (self.root / "plan.json").write_text(json.dumps(plan))
         for slot, role in pairs.slots():
             folder = self.root / slot
-            (folder / "0").mkdir(parents=True)
+            (folder / "0/project").mkdir(parents=True)
+            (folder / "0/.studio-0866").touch()
             receipt = dict(engine_source=plan[role]["source"], sha256=plan[role]["sha256"], system="fixture",
+                           command=[str(pairs.RUNNER), role, str(folder), "--passes", "1",
+                                    "--source", plan[role]["source"], "--threads", "4"],
                            probe=role, threads=4, runner_sha256=plan["runner_sha256"], runs=[])
             for route in pairs.bench.EXPECTED:
                 log = samples(route) + PROOF.get(route, "")
@@ -46,6 +49,27 @@ class ComparisonTests(unittest.TestCase):
         self.assertEqual(draw["pair_delta_ms"], [1]*4)
         self.assertEqual(draw["control_delta_ms"], [0, 0])
         self.assertTrue(draw["all_pairs_slower_outside_controls"])
+
+    def test_stale_slot_or_conflicting_command(self):
+        path = self.root / "2-BA-0/results.json"
+        receipt = json.loads(path.read_text())
+        for index, value in ((2, str(self.root / "1-AB-1")), (4, "2"), (6, "a"*40), (8, "1")):
+            argv = receipt["command"].copy()
+            argv[index] = value
+            path.write_text(json.dumps(dict(receipt, command=argv)))
+            with self.assertRaisesRegex(ValueError, "planned slot"):
+                pairs.audit(self.root)
+
+    def test_require_scratch_marker_and_project(self):
+        trial = self.root / "1-AB-1/0"
+        marker = trial / ".studio-0866"
+        marker.unlink()
+        with self.assertRaisesRegex(ValueError, "scratch"):
+            pairs.audit(self.root)
+        marker.touch()
+        (trial / "project").rmdir()
+        with self.assertRaisesRegex(ValueError, "scratch"):
+            pairs.audit(self.root)
 
     def test_changed_coverage_and_truncated_logs(self):
         path = self.root / "2-BA-0" / "0" / "uv.log"
