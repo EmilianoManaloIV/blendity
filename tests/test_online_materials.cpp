@@ -34,6 +34,69 @@ const std::string archive0843 = "https://acg-download.struffelproductions.com/fi
 }  // namespace
 
 void tests_online_materials() {
+  test("0870: native package choices reject mismatches and cancellation and reopen offline without replacing a file", [] {
+    using namespace online;
+    CHECK(!fits_memory(8192,1,1024ull*1024*1024));
+    CHECK(!fits_memory(4096,100,64ull*1024*1024));
+    CHECK(fits_memory(8192,120*1024*1024,16ull*1024*1024*1024));
+    CHECK(!fits_memory(16384,1,UINT64_MAX) && !fits_memory(1024,0,UINT64_MAX));
+    const auto root = fs::join(test_dir(),"native0870");
+    const auto assets = fs::join(root,"Assets");
+    fs::make_dirs(assets);
+    const auto png = solid(2048,256);
+    std::string zip = package0843({{"Wood099_2K-PNG_Color.png",png},{"Wood099_2K-PNG_NormalGL.png",png}});
+    const auto original = zip;
+    const std::string file = "Wood099_2K-PNG.zip";
+    const auto archive = archive0843.substr(0,archive0843.rfind('/')+1)+file;
+    std::atomic<bool> stop{false};
+    bool cancel = false;
+    auto get = [&](const std::string &url,size_t) -> Reply {
+      if (url.find("https://ambientcg.com/api/")==0)
+        return {200,R"({"assets":[{"id":"Wood099","downloads":[{"size":)"+std::to_string(zip.size())+
+              R"(,"url":"https://ambientcg.com/get?file=Wood099_2K-PNG.zip"},{"size":42,"url":"https://ambientcg.com/get?file=Wood099_1K-PNG.zip"},{"size":123,"url":"https://elsewhere.example/Wood099_4K-PNG.zip"},{"size":999999999,"url":"https://ambientcg.com/get?file=Wood099_8K-PNG.zip"}]}]})"};
+      if (url == archive) { if (cancel) stop = true; return {200,zip}; }
+      CHECK(url=="https://ambientcg.com/get?file="+file);
+      return {302,{},archive};
+    };
+    auto r = search("wood",0,get);
+    CHECK(r.tiles.size()==1 && r.tiles[0].offers.size()==2);
+    if (r.tiles.empty() || r.tiles[0].offers.size()!=2) return;
+    const auto &tile = r.tiles[0];
+    CHECK(tile.offers[0].side==1024 && tile.offers[1].side==2048 && tile.offers[1].bytes==zip.size());
+    const auto before = fs::list(assets).size();
+    cancel = true;
+    CHECK(acquire(tile,1,root,get,&stop).material.empty() && stop.load());
+    cancel = false;
+    stop = false;
+    zip.pop_back();
+    CHECK(acquire(tile,1,root,get).material.empty());
+    zip = original;
+    zip[0] ^= 1;
+    CHECK(acquire(tile,1,root,get).material.empty());
+    zip = package0843({{"Wood099_2K-PNG_Color.png",png},{"Wood099_2K-PNG_NormalGL.png",solid(2048,128)}});
+    auto revised = tile;
+    revised.offers[1].bytes = zip.size();
+    CHECK(acquire(revised,1,root,get).material.empty());
+    CHECK(fs::list(assets).size()==before);
+    zip = original;
+    auto saved = acquire(tile,1,root,get);
+    CHECK(!saved.material.empty());
+    if (saved.material.empty()) return;
+    std::string persisted, after, credit;
+    auto path = fs::join(root,saved.material);
+    CHECK(fs::read_file(path,persisted));
+    auto again = acquire(tile,1,root,get);
+    CHECK(!again.material.empty() && again.material!=saved.material);
+    Material reopened;
+    CHECK(fs::read_file(path,after) && after==persisted && load_material_text(after,reopened));
+    CHECK(!reopened.base_map.non_color && reopened.normal_map.non_color);
+    CHECK(fs::read_file(fs::join(fs::parent(path),"Source.txt"),credit));
+    CHECK(credit.find("native 2048x256")!=credit.npos && credit.find(file)!=credit.npos);
+    Bitmap raster;
+    std::string bytes,error;
+    CHECK(fs::read_file(fs::join(root,reopened.base_map.path),bytes) && decode_image_own(bytes,raster,error));
+    CHECK(raster.rgba8.size()==2048*256*4);
+  });
   test("0869: Poly Haven restricts file hosts, binds GL data and saves offline credit", [] {
     using namespace online;
     auto root = fs::join(test_dir(),"haven0869");

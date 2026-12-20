@@ -26,6 +26,7 @@ struct Tile {
   unsigned width = 0, height = 0;
   std::vector<Variant> offers;
   bool inspected = false;
+  int choice = 0;
 };
 struct Reply {
   int status = 0;
@@ -38,6 +39,7 @@ struct Result {
   bool more = false;
   std::string image;
 };
+bool fits_memory(unsigned side, size_t bytes, uint64_t available);
 Result browse(Provider provider, const std::string &query, int offset, const Get &get);
 Result inspect(Tile tile, const Get &get);
 Result acquire(const Tile &tile, size_t choice, const std::string &project, const Get &get,

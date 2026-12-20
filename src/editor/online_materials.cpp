@@ -16,18 +16,66 @@
 #include <future>
 #include <cmath>
 #include <mutex>
+#if defined(_WIN32)
+#  ifndef NOMINMAX
+#    define NOMINMAX
+#  endif
+#  include <windows.h>
+#elif defined(__linux__)
+#  include <fstream>
+#endif
 
 namespace bl::online {
+// Budget the peak single-map decoder, compressed inputs and hash copies. Leave half free.
+bool fits_memory(unsigned side, size_t bytes, uint64_t available) {
+  if (!side || side > 8192 || !bytes || bytes > 192ull*1024*1024) return false;
+  return 56ull*side*side + 5ull*bytes <= available/2;
+}
 namespace {
-constexpr size_t mib = 1024 * 1024, package_limit = 40 * mib;
+uint64_t headroom() {
+#if defined(_WIN32)
+  MEMORYSTATUSEX m{};
+  m.dwLength = sizeof(m);
+  if (GlobalMemoryStatusEx(&m)) return std::min(m.ullAvailPhys,m.ullAvailPageFile);
+#elif defined(__linux__)
+  // Unified cgroups can give this process much less RAM than /proc/meminfo reports.
+  uint64_t max_bytes = UINT64_MAX;
+  std::ifstream membership("/proc/self/cgroup");
+  std::string line;
+  while (std::getline(membership,line)) {
+    if (line.find("0::/")!=0 || line.find("..")!=line.npos) continue;
+    std::filesystem::path dir = "/sys/fs/cgroup"+line.substr(3);
+    while (dir != "/sys/fs" && dir.has_parent_path() && dir!=dir.parent_path()) {
+      uint64_t limit, current;
+      if (std::ifstream(dir/"memory.max") >> limit && std::ifstream(dir/"memory.current") >> current)
+        max_bytes = std::min(max_bytes,limit>current ? limit-current : uint64_t(0));
+      dir = dir.parent_path();
+    }
+  }
+  std::ifstream mem("/proc/meminfo");
+  std::string field;
+  uint64_t kb;
+  while (mem >> field >> kb) {
+    if (field == "MemAvailable:") return std::min(kb*1024,max_bytes);
+    mem.ignore(1024,'\n');
+  }
+#endif
+  const uint64_t total = sys::physical_memory_bytes(), used = sys::working_set_bytes();
+  return total > used ? std::min<uint64_t>((total-used)/4,1024ull*1024*1024) : 0;
+}
+constexpr size_t mib = 1024 * 1024;
+constexpr unsigned sizes[] = {1024,2048,4096,8192};
+size_t transfer_limit(unsigned side) { return (side==1024 ? 40 : side==2048 ? 96 : 192)*mib; }
+size_t map_limit(unsigned side) { return (side==1024 ? 10 : side==2048 ? 36 : 96)*mib; }
 constexpr char letters[] = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
 constexpr char media[] = "https://acg-media.struffelproductions.com/file/ambientCG-Web/media/thumbnail/128-PNG/";
 constexpr char cdn[] = "https://acg-download.struffelproductions.com/file/ambientCG-Web/download/";
 bool valid_id(const std::string &id) {
   return !id.empty() && id.size() <= 64 && id.find_first_not_of(letters) == std::string::npos;
 }
-std::string package(const std::string &id) { return id + "_1K-PNG.zip"; }
-std::string url(const std::string &id) { return "https://ambientcg.com/get?file=" + package(id); }
+std::string stem(const std::string &id, unsigned side) { return id+"_"+std::to_string(side/1024)+"K-PNG"; }
+std::string package(const std::string &id, unsigned side) { return stem(id,side)+".zip"; }
+std::string url(const std::string &id, unsigned side) { return "https://ambientcg.com/get?file=" + package(id,side); }
 
 Reply request(const std::string &address, size_t limit, const std::atomic<bool> &stop) {
 #ifdef _WIN32
@@ -75,10 +123,10 @@ uint32_t be(const std::string &s, size_t p) {
 
 // Check dimensions, framing and decompressed size before using the general image decoder.
 // Strip ancillary chunks so profiles and metadata cannot trigger other parsers on later loads.
-bool png(std::string &s, unsigned side, Bitmap &image) {
+bool png(std::string &s, unsigned side, Bitmap &image, bool preview = false) {
   if (s.size() < 45 || s.compare(0, 8, "\x89PNG\r\n\x1a\n") || s.compare(12, 4, "IHDR")) return false;
   const auto width = be(s,16), height = be(s,20);
-  if (!width || !height || std::max(width,height) != side || (side == 128 && width != height)) return false;
+  if (!width || !height || std::max(width,height) != side || (preview && width != height)) return false;
   std::string clean = s.substr(0, 8);
   std::vector<uint8_t> compressed, raw;
   for (size_t p = 8; p + 12 <= s.size();) {
@@ -107,9 +155,9 @@ bool png(std::string &s, unsigned side, Bitmap &image) {
 }
 
 using Maps = std::map<std::string, std::string>;
-bool extract(const std::string &s, const std::string &id, Maps &maps) {
+bool extract(const std::string &s, const std::string &id, unsigned side, Maps &maps) {
   // Single disk ZIP, bounded central directory. Only exact known members ever leave memory.
-  if (s.size() < 22 || s.size() > package_limit) return false;
+  if (s.size() < 22 || s.size() > transfer_limit(side)) return false;
   auto word = [&](size_t p) { return uint32_t(uint8_t(s[p])) | (uint32_t(uint8_t(s[p+1])) << 8); };
   auto dword = [&](size_t p) { return word(p) | (word(p+2) << 16); };
   size_t end = s.rfind("PK\x05\x06");
@@ -117,15 +165,17 @@ bool extract(const std::string &s, const std::string &id, Maps &maps) {
       dword(end+4) || word(end+8) != word(end+10) || word(end+10) > 128) return false;
   size_t start = dword(end+16), p = start;
   if (start > end || dword(end+12) != end-start) return false;
+  unsigned width = 0, height = 0;
+  size_t total = 0;
   for (unsigned i = 0; i < word(end+10); ++i) {
     if (p+46 > end || dword(p) != 0x02014b50) return false;
     size_t name = word(p+28), next = p+46+name+word(p+30)+word(p+32);
     if (next > end) return false;
     for (std::string key : {"Color", "NormalGL", "Roughness", "Metalness"}) {
-      auto expected = id + "_1K-PNG_" + key + ".png";
+      auto expected = stem(id,side) + "_" + key + ".png";
       if (s.compare(p+46, name, expected)) continue;
       size_t local = dword(p+42), packed = dword(p+20), size = dword(p+24);
-      if (maps.count(key) || word(p+8)&1 || size > 10*mib || local > start || local+30 > start ||
+      if (maps.count(key) || word(p+8)&1 || size > map_limit(side) || (total+=size)>transfer_limit(side) || local > start || local+30 > start ||
           dword(local) != 0x04034b50 || word(local+8) != word(p+10) || word(local+26) != name ||
           s.compare(local+30, name, expected)) return false;
       size_t data = local+30+name+word(local+28);
@@ -139,7 +189,9 @@ bool extract(const std::string &s, const std::string &id, Maps &maps) {
         bytes.assign(expanded.begin(), expanded.end());
       } else return false;
       Bitmap image;
-      if (crc32(bytes) != dword(p+16) || !png(bytes, 1024, image)) return false;
+      if (crc32(bytes) != dword(p+16) || !png(bytes,side,image)) return false;
+      if (!width) { width = be(bytes,16); height = be(bytes,20); }
+      if (width != be(bytes,16) || height != be(bytes,20)) return false;
     }
     p = next;
   }
@@ -165,15 +217,24 @@ Result search(const std::string &query, int offset, const Get &get) {
     Tile tile;
     tile.id = item["id"].str;
     if (!valid_id(tile.id)) continue;
-    for (const auto &file : item["downloads"].arr) {
-      double size = file["size"].number();
-      if (file["url"].str == url(tile.id) && size > 0 && size <= package_limit) tile.bytes = size_t(size);
+    tile.inspected = true;
+    tile.source = "https://ambientcg.com/a/"+tile.id;
+    const auto ram = headroom();
+    for (unsigned side : sizes) {
+      for (const auto &file : item["downloads"].arr) {
+        double size = file["size"].number();
+        if (file["url"].str != url(tile.id,side)) continue;
+        if (size > 0 && size <= transfer_limit(side) && size == std::floor(size) && fits_memory(side,size_t(size),ram))
+          tile.offers.push_back({side,size_t(size),{}});
+        break;
+      }
     }
+    if (!tile.offers.empty()) tile.bytes = tile.offers.front().bytes;
     std::string thumb = media + tile.id + ".png";
     if (item["thumbnails"]["128-PNG"].str == thumb) {
       auto r = get(thumb, mib);
       Bitmap image;
-      if (r.status == 200 && r.body.size() <= mib && png(r.body, 128, image)) {
+      if (r.status == 200 && r.body.size() <= mib && png(r.body, 128, image,true)) {
         const auto &b = image.rgba8;
         for (size_t i = 0; i < b.size(); i += 4)
           tile.pixels.push_back(0xff000000u | (b[i]<<16) | (b[i+1]<<8) | b[i+2]);
@@ -187,23 +248,33 @@ Result search(const std::string &query, int offset, const Get &get) {
 
 static Result publish(const std::string &, const std::string &, const Maps &, std::string &, bool, const std::atomic<bool> *);
 
-Result download(const std::string &id, const std::string &project, const Get &get, const std::atomic<bool> *cancel) {
-  if (!valid_id(id) || project.empty()) return {"Invalid material or project."};
-  auto first = get(url(id), 64*1024);
-  const std::string prefix = cdn + id + "_", suffix = "/" + package(id);
+static Result ambient(const std::string &id, unsigned side, size_t bytes, const std::string &project,
+                      const Get &get, const std::atomic<bool> *cancel) {
+  if (!valid_id(id) || project.empty() || std::find(std::begin(sizes),std::end(sizes),side)==std::end(sizes) ||
+      bytes>transfer_limit(side)) return {"Invalid material or project."};
+  if (!fits_memory(side,bytes ? bytes : transfer_limit(side),headroom())) return {"Insufficient memory. Choose a smaller file."};
+  if (cancel && cancel->load()) return {"Canceled."};
+  auto first = get(url(id,side), 64*1024);
+  const std::string prefix = cdn + id + "_", suffix = "/" + package(id,side);
   const auto &to = first.redirect;
   if (first.status != 302 || to.size() <= prefix.size()+suffix.size() || to.size() > 512 ||
       to.compare(0, prefix.size(), prefix) || to.compare(to.size()-suffix.size(), suffix.size(), suffix) ||
       to.substr(prefix.size(), to.size()-prefix.size()-suffix.size()).find_first_not_of(std::string(letters)+"-_") != std::string::npos)
     return {"Download unavailable. Check internet and curl."};
-  auto archive = get(to, package_limit);
-  if (archive.status != 200) return {"Download failed or exceeded 40 MiB."};
+  if (cancel && cancel->load()) return {"Canceled."};
+  auto archive = get(to, bytes ? bytes : transfer_limit(side));
+  if (archive.status != 200 || (bytes && archive.body.size()!=bytes)) return {"Download failed or size changed. Search again."};
+  if (!fits_memory(side,archive.body.size(),headroom())) return {"Insufficient memory. Choose a smaller file."};
   Maps maps;
-  if (!extract(archive.body, id, maps)) return {"Unsupported or damaged 1K PNG package."};
+  if (!extract(archive.body,id,side,maps)) return {"Unsupported or damaged PNG package or mismatched dimensions."};
 
   std::string credit = id + " from ambientCG.com\nhttps://ambientcg.com/a/" + id +
-                       "\n" + url(id) + "\nArchive SHA-256 " + net::sha256(archive.body) + "\n";
+                       "\n" + url(id,side) + "\nArchive SHA-256 " + net::sha256(archive.body) + "\n";
   return publish("ambientCG_" + id, project, maps, credit, false, cancel);
+}
+
+Result download(const std::string &id, const std::string &project, const Get &get, const std::atomic<bool> *cancel) {
+  return ambient(id,1024,0,project,get,cancel);
 }
 
 static Result publish(const std::string &base, const std::string &project, const Maps &maps, std::string &credit,
@@ -376,22 +447,24 @@ Result inspect(Tile t, const Get &get) {
     t.source = "https://polyhaven.com/a/"+t.id;
     auto res = get(std::string(haven)+"files/"+t.id,mib);
     if (!metadata(res,mib,doc)) return {failure(res)};
-    const unsigned side = 1024;
-    const std::string k = "1k";
-    Variant v;
-    v.side = side;
-    struct Role { const char *name, *suffix, *map; };
-    for (auto role : {Role{"Diffuse","diff","Color"}, Role{"nor_gl","nor_gl","NormalGL"},
-                      Role{"Rough","rough","Roughness"}, Role{"Metal","metal","Metalness"}}) {
-      const auto &file = doc[role.name][k.c_str()]["png"];
-      if (file.type == Json::Null && std::string(role.name)=="Metal") continue;
-      auto path = "https://dl.polyhaven.org/file/ph-assets/Textures/png/"+k+"/"+t.id+"/"+t.id+"_"+role.suffix+"_"+k+".png";
-      if (file["url"].str != path || !whole(file["size"].number(),10*mib)) { v.files.clear(); break; }
-      auto bytes = size_t(file["size"].number());
-      v.bytes += bytes;
-      v.files.push_back({role.map,path,bytes});
+    const auto ram = headroom();
+    for (unsigned side : sizes) {
+      const std::string k = std::to_string(side/1024)+"k";
+      Variant v;
+      v.side = side;
+      struct Role { const char *name, *suffix, *map; };
+      for (auto role : {Role{"Diffuse","diff","Color"}, Role{"nor_gl","nor_gl","NormalGL"},
+                        Role{"Rough","rough","Roughness"}, Role{"Metal","metal","Metalness"}}) {
+        const auto &file = doc[role.name][k.c_str()]["png"];
+        if (file.type == Json::Null && std::string(role.name)=="Metal") continue;
+        auto path = "https://dl.polyhaven.org/file/ph-assets/Textures/png/"+k+"/"+t.id+"/"+t.id+"_"+role.suffix+"_"+k+".png";
+        if (file["url"].str != path || !whole(file["size"].number(),map_limit(side))) { v.files.clear(); break; }
+        auto bytes = size_t(file["size"].number());
+        v.bytes += bytes;
+        v.files.push_back({role.map,path,bytes});
+      }
+      if (!v.files.empty() && v.bytes <= transfer_limit(side) && fits_memory(side,v.bytes,ram)) t.offers.push_back(std::move(v));
     }
-    if (!v.files.empty() && v.bytes <= package_limit) t.offers.push_back(std::move(v));
   } else {
     t.source = commons+t.id;
     if (!original_png(t.original)) return {"Unverified. Open the source page only."};
@@ -409,7 +482,7 @@ Result inspect(Tile t, const Get &get) {
       t.width = unsigned(file["width"].number());
       t.height = unsigned(file["height"].number());
       auto bytes = size_t(file["size"].number());
-      t.offers.push_back({std::max(t.width,t.height),bytes,{{"Color",t.original,bytes}}});
+      if (fits_memory(std::max(t.width,t.height),bytes,headroom())) t.offers.push_back({std::max(t.width,t.height),bytes,{{"Color",t.original,bytes}}});
     }
   }
   if (!t.offers.empty()) t.bytes = t.offers.front().bytes;
@@ -422,8 +495,10 @@ Result inspect(Tile t, const Get &get) {
 Result acquire(const Tile &t, size_t choice, const std::string &project, const Get &get, const std::atomic<bool> *cancel) {
   auto stopped = [&] { return cancel && cancel->load(); };
   if (project.empty() || stopped()) return {"Canceled."};
-  if (t.provider == Provider::Ambient) return download(t.id,project,get,cancel);
   if (!t.inspected || choice >= t.offers.size()) return {"Inspect this result first."};
+  const auto &offer = t.offers[choice];
+  if (!fits_memory(offer.side,offer.bytes,headroom())) return {"Insufficient memory. Choose a smaller file."};
+  if (t.provider == Provider::Ambient) return ambient(t.id,offer.side,offer.bytes,project,get,cancel);
   auto current = inspect(t,get);
   if (current.tiles.empty()) return current;
   const auto &verified = current.tiles.front();
@@ -440,6 +515,7 @@ Result acquire(const Tile &t, size_t choice, const std::string &project, const G
     const auto &f = v.files[i];
     if (f.url != previous.files[i].url || f.bytes != previous.files[i].bytes) return {"Files changed. Search again."};
     if (stopped()) return {"Canceled."};
+    if (!fits_memory(v.side,v.bytes,headroom())) return {"Insufficient memory. Choose a smaller file."};
     auto reply = get(f.url,f.bytes);
     if (reply.status != 200) return {failure(reply)};
     if (reply.body.size() != f.bytes) return {"Transfer size changed. Search again."};
@@ -476,7 +552,7 @@ void Editor::draw_online_materials(const Recti &r) {
   auto &u = ui_;
   if (s.task.valid() && s.task.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready) {
     auto result = s.task.get();
-    s.message = s.cancel && result.material.empty() ? "Canceled." : result.message;
+    s.message = s.cancel && result.material.empty() && result.image.empty() ? "Canceled." : result.message;
     if (s.inspecting >= 0) {
       if (!s.cancel && size_t(s.inspecting)<s.page.tiles.size() && result.tiles.size()==1)
         s.page.tiles[s.inspecting] = std::move(result.tiles.front());
@@ -556,7 +632,7 @@ void Editor::draw_online_materials(const Recti &r) {
           };
           if (inspect) return online::inspect(tile,get);
           return tile.id.empty() ? online::browse(online::Provider(provider),query,offset,get)
-                                 : online::acquire(tile,0,root,get,stop);
+                                 : online::acquire(tile,size_t(tile.choice),root,get,stop);
         } catch (...) { return {"Could not process material data."}; }
       });
     } catch (...) { s.message = "Could not start worker."; }
@@ -582,7 +658,7 @@ void Editor::draw_online_materials(const Recti &r) {
   if (y >= r.bottom() || w < u.px(140)) return;
   const int cols = std::max(1, (w-u.px(14))/u.px(160));
   const int cell = std::max(1,(w-u.px(14))/cols);
-  const int side = s.provider ? 3*h : std::min(cell-pad, u.px(128)), row = side+2*h+3*pad;
+  const int side = s.provider ? 3*h : std::min(cell-pad, u.px(128)), row = side+4*h+3*pad;
   Recti grid{x,y,w,r.bottom()-y};
   int scroll = u.begin_scroll(u.id("online_results"), grid, ((int(s.page.tiles.size())+cols-1)/cols)*row);
   for (int i = 0; i < int(s.page.tiles.size()); ++i) {
@@ -594,7 +670,7 @@ void Editor::draw_online_materials(const Recti &r) {
     u.push_id(t.id.c_str());
     if (s.provider) {
       u.label({left,top,cell-pad,h},s.provider==1 ? "Poly Haven PBR" : "Commons image");
-      if (u.button({left,top+h,cell-pad,h},"Source page")) fs::open_external(t.source);
+      if (u.button({left,top+h,cell-pad,h},"Source Page")) fs::open_external(t.source);
       u.tooltip(t.source);
       u.label({left,top+h*2,cell-pad,h},t.title.empty()?t.id:t.title);
       u.tooltip(t.title.empty()?t.id:t.title);
@@ -609,15 +685,42 @@ void Editor::draw_online_materials(const Recti &r) {
     u.tooltip(t.id);
     if (s.provider && !t.inspected) {
       bool available = s.provider == 1 || !t.original.empty();
-      if (u.button_enabled({left,pic.bottom()+h+pad,cell-pad,h},available ? "Inspect files" : "Link only",
+      if (u.button_enabled({left,pic.bottom()+h+pad,cell-pad,h},available ? "Inspect Files" : "Link Only",
                            available && !s.task.valid(),available ? "Wait for the current request." : "Unverified source."))
         start(0,i,true);
+      u.tooltip("Check the selected source for matching CC0 terms and supported PNG files.");
       u.pop_id();
       continue;
     }
-    auto label = t.bytes ? strprintf("Download %.1f MiB", double(t.bytes)/1048576) : std::string(s.provider ? "Link only" : "No 1K PNG");
-    if (u.button_enabled({left,pic.bottom()+h+pad,cell-pad,h}, label, t.bytes && !s.task.valid(),
-                         t.bytes ? "Wait for the current request." : "Requires a public 1K PNG file up to 40 MiB."))
+    Recti size_row{left,pic.bottom()+h,cell-pad,h};
+    if (t.offers.empty()) {
+      u.label(size_row,"Size unknown");
+      size_row.y += h;
+      u.button_enabled(size_row,s.provider ? "Link Only" : "Unavailable",false,
+                       "No supported, size-verified PNG fits the transfer and memory limits.");
+      u.tooltip("Review the source or try a different result.");
+      u.pop_id();
+      continue;
+    }
+    std::vector<std::string> labels;
+    for (const auto &offer : t.offers)
+      labels.push_back(t.width ? strprintf("Native %u x %u",t.width,t.height) :
+                                 strprintf("Native %uK PNG",offer.side/1024));
+    std::vector<const char *> options;
+    for (const auto &text : labels) options.push_back(text.c_str());
+    t.choice = std::clamp(t.choice,0,int(t.offers.size())-1);
+    if (options.size()>1 && !s.task.valid())
+      u.combo(u.id("resolution"),size_row,t.choice,options.data(),int(options.size()));
+    else u.label(size_row,labels[t.choice]);
+    t.choice = std::clamp(t.choice,0,int(t.offers.size())-1);
+    const auto &offer = t.offers[t.choice];
+    const std::string dims = t.width ? "No resizing." : strprintf("Long edge %u px. Other edge unknown.",offer.side);
+    u.tooltip(labels[t.choice]+"\n"+dims+"\n"+std::to_string(offer.bytes)+" bytes");
+    size_row.y += h;
+    u.label(size_row,t.width ? "CC0 1.0 image" : strprintf("%u px / other ?",offer.side));
+    u.tooltip(dims+" Exact dimensions are saved in Source.txt.");
+    auto label = strprintf("Download %.2f MiB",double(offer.bytes)/1048576);
+    if (u.button_enabled({left,pic.bottom()+3*h+pad,cell-pad,h},label,!s.task.valid(),"Wait for the current request."))
       start(0,i);
     u.tooltip(s.provider==2 ? "Save a source-verified CC0 image and credit to Assets. No material is created." :
                               "Save maps, material and credit to Assets. Assign to Slot 0 separately.");
