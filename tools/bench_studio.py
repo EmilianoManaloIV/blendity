@@ -7,6 +7,7 @@ import math
 import os
 from pathlib import Path
 import platform
+import re
 import statistics
 import subprocess
 import sys
@@ -38,7 +39,34 @@ def parse(route, log, code):
     if (code or markers != [("0866-pass," + route, len(rows))] or
             [(r["name"], r["work"]) for r in rows] != EXPECTED[route]):
         raise ValueError(f"{route} failed or incomplete, see raw log (exit {code})")
+    proof = [line for line in log.splitlines() if line.startswith(("0866-edit,", "0866-pixels,"))]
+    if route == "project":
+        if len(proof) != 1 or not re.fullmatch(r"0866-edit,[0-9]+,[0-9]+,1", proof[0]):
+            raise ValueError("missing adjustment or single-Undo evidence")
+        _, moved, total, _ = proof[0].split(",")
+        if not 0 < int(moved) <= int(total):
+            raise ValueError("invalid adjustment")
+        rows[-1].update(moved_vertices=int(moved), vertices=int(total), undo_steps=1)
+    elif route == "shade":
+        if len(proof) != 1 or not re.fullmatch(r"0866-pixels,[0-9a-f]{64},[0-9a-f]{64},[0-9]+", proof[0]):
+            raise ValueError("missing or malformed close-up evidence")
+        _, image, live, changed = proof[0].split(",")
+        if image == live or not 0 < int(changed) <= 1920 * 1080:
+            raise ValueError("invalid live versus image evidence")
+        for row in rows:
+            row["pixel_sha256"] = image if row["name"] == "bricks_image" else live
+            row["different_pixels"] = int(changed)
+    elif proof:
+        raise ValueError("unexpected correctness evidence")
     return rows
+
+
+def compare_pixels(rows, expected):
+    actual = dict(bricks_image=rows[0]["pixel_sha256"], bricks_live=rows[-1]["pixel_sha256"],
+                  different_pixels=rows[0]["different_pixels"])
+    if expected is not None and expected != actual:
+        raise ValueError("close-up differs from reference")
+    return actual
 
 
 def make_grid(path):
@@ -61,6 +89,7 @@ def main():
     cli.add_argument("probe", type=Path)
     cli.add_argument("output", type=Path, help="new scratch directory, outside the checkout")
     cli.add_argument("--source", required=True, help="full commit of the linked engine")
+    cli.add_argument("--reference", type=Path, help="approved baseline results.json for exact display checks")
     cli.add_argument("--passes", type=int, default=3)
     cli.add_argument("--threads", type=int, default=4)
     args = cli.parse_args()
@@ -68,9 +97,15 @@ def main():
     root = args.output.resolve()
     if args.passes < 1 or args.threads < 1 or Path(__file__).resolve().parents[1] in (root, *root.parents):
         cli.error("provide positive counts and an external scratch directory")
+    reference = None
+    if args.reference:
+        reference = json.loads(args.reference.read_text(encoding="utf-8"))["pixels"]
+        if not isinstance(reference, dict):
+            cli.error("reference lacks pixel hashes")
     root.mkdir()
     receipt = dict(command=sys.argv, engine_source=args.source, system=platform.platform(),
-                   probe=str(exe), sha256=digest(exe), threads=args.threads, runs=[])
+                   probe=str(exe), sha256=digest(exe), threads=args.threads, runs=[],
+                   runner_sha256=digest(Path(__file__)))
     for trial in range(args.passes):
         run = root / str(trial)
         run.mkdir()
@@ -89,6 +124,9 @@ def main():
                                     cwd=run, env=env, timeout=180)
             (run / (route + ".log")).write_bytes(result.stdout)
             rows = parse(route, result.stdout.decode("utf-8", "replace"), result.returncode)
+            if route == "shade":
+                reference = compare_pixels(rows, reference)
+                receipt["pixels"] = reference
             receipt["runs"].append(dict(trial=trial, route=route, rows=rows))
             if route == "seed":
                 make_grid(run / "project" / "grid.obj")

@@ -2,6 +2,7 @@
 // CPU workloads for task 0866. Run via tools/bench_studio.py.
 #include "../../src/editor/editor.h"
 #include "../../src/core/project_files.h"
+#include "../../src/core/net.h"
 #include "../../src/scene/import.h"
 #include "../../src/scene/uv.h"
 #include "../../src/texture/procedural_texture.h"
@@ -83,11 +84,11 @@ void seed(const std::string &root) {
   require(save_scene(ed.scene(), file) && project_files::remember(root, file, error), "save project entry");
 }
 
-size_t sphere_faces(Editor &ed) {
+const Mesh &sphere_mesh(Editor &ed) {
   auto *sphere = ed.scene().find_by_name("Big Sphere");
   auto *filter = sphere ? sphere->get<MeshFilter>() : nullptr;
   require(filter && filter->mesh, "no sphere in loaded scene");
-  return filter->mesh->face_count();
+  return *filter->mesh;
 }
 
 void project(const std::string &root) {
@@ -104,7 +105,7 @@ void project(const std::string &root) {
       require(!file.empty() && ed.open_scene_for_test(file), "open entry");
       ed.step_frame_headless();
     });
-    require(sphere_faces(ed) == 256 * 196, "sphere topology");
+    require(sphere_mesh(ed).face_count() == 256 * 196, "sphere topology");
   }
   // tests/test_editor.cpp::tests_round185, including redraw and Undo.
   ed.command("select Big Sphere");
@@ -112,17 +113,31 @@ void project(const std::string &root) {
   for (int i = 0; i < 3; ++i) ed.step_frame_headless();
   ed.command("fsel 100 101 102");
   ed.step_frame_headless();
-  const auto before = sphere_faces(ed);
+  const Mesh *source = &sphere_mesh(ed);  // tests_round185 requires Undo to restore this exact mesh.
+  const auto before = source->face_count();
+  const auto original = source->positions;
   sample("extrude_frame", 3, [&] { ed.command("editop extrude"); ed.step_frame_headless(); });
-  const auto after = sphere_faces(ed);
+  const auto after = sphere_mesh(ed).face_count();
   require(after > before && ed.last_op_valid_for_test(), "extrude");
   ed.step_frame_headless();
+  const auto extruded = sphere_mesh(ed).positions;
+  const auto corners = sphere_mesh(ed).corner_verts;
+  const auto offsets = sphere_mesh(ed).face_offsets;
   sample("adjust_frame", 3, [&] { ed.command("redo amount 0.3"); ed.step_frame_headless(); });
-  require(sphere_faces(ed) == after && ed.last_op_valid_for_test(), "adjustment");
+  const auto &adjusted = sphere_mesh(ed);
+  require(adjusted.face_count() == after && ed.last_op_valid_for_test() &&
+          adjusted.corner_verts == corners && adjusted.face_offsets == offsets &&
+          adjusted.positions.size() == extruded.size(), "adjustment topology");
+  size_t moved = 0;
+  for (size_t i = 0; i < extruded.size(); ++i)
+    if (!(adjusted.positions[i] == extruded[i])) ++moved;
+  require(moved > 0, "adjustment changed no positions");
   ed.step_frame_headless();
   ed.command("undo");
-  if (sphere_faces(ed) != before) ed.command("undo");
-  require(sphere_faces(ed) == before && !ed.frame_profile_totals().gpu_views, "undo or CPU path");
+  const auto &restored = sphere_mesh(ed);
+  require(&restored == source && restored.face_count() == before && restored.positions == original &&
+          !ed.frame_profile_totals().gpu_views, "single Undo or CPU path");
+  std::printf("0866-edit,%zu,%zu,1\n", moved, extruded.size());
 }
 
 void drawing() {
@@ -206,6 +221,7 @@ void shading() {
   auto nmap = std::make_shared<Texture>();
   nmap->build(t.output(1, pl), false);
   auto quad = primitives::quad(2.0f);
+  std::vector<uint32_t> images[2];
   for (int mode = 0; mode < 2; mode++) {
     /* The material's resolved maps set by hand (no asset file in the stress project). */
     MaterialPtr m = make_material("bricks", Vec3(1.0f));
@@ -239,7 +255,9 @@ void shading() {
       r.flush();
     };
     frame();
-    auto reference = fb.pixels;
+    auto &reference = images[mode];
+    reference = fb.pixels;
+    require(reference.size() == 1920 * 1080, "unexpected target size");
     require(std::any_of(reference.begin(), reference.end(), [&](uint32_t p) { return p != reference.front(); }),
             "uniform close-up");
     for (int i = 0; i < 3; ++i) {
@@ -247,6 +265,15 @@ void shading() {
       require(fb.pixels == reference, "close-up changed after warmup");
     }
   }
+  // Hash after both timing loops to keep reference work out of the samples.
+  size_t different = 0;
+  for (size_t i = 0; i < images[0].size(); ++i)
+    if (images[0][i] != images[1][i]) ++different;
+  require(different > 0, "live and image close-ups are identical");
+  auto hash = [](const std::vector<uint32_t> &pixels) {
+    return net::sha256(std::string(reinterpret_cast<const char *>(pixels.data()), pixels.size() * sizeof(uint32_t)));
+  };
+  std::printf("0866-pixels,%s,%s,%zu\n", hash(images[0]).c_str(), hash(images[1]).c_str(), different);
 }
 
 void import_grid(const std::string &root) {

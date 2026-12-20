@@ -4,13 +4,22 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from bench_studio import EXPECTED, make_grid, parse
+from bench_studio import EXPECTED, compare_pixels, make_grid, parse
+
+
+IMAGE = "a" * 64
+LIVE = "b" * 64
+PROOF = {"project": "0866-edit,5,50000,1\n", "shade": f"0866-pixels,{IMAGE},{LIVE},4200\n"}
+
+
+def samples(route):
+    return "".join(f"0866,{name},{work},1,0,2,4096\n" for name, work in EXPECTED[route])
 
 
 class StudioTests(unittest.TestCase):
     def test_each_route_has_exact_counts_and_a_final_success_marker(self):
         for route, expected in EXPECTED.items():
-            log = "".join(f"0866,{name},{work},1,0,2,4096\n" for name, work in expected)
+            log = samples(route) + PROOF.get(route, "")
             marker = "0866-pass," + route + "\n"
             self.assertEqual(len(parse(route, log + marker, 0)), len(expected))
             for bad in (log, log + marker * 2, log + "0866-pass,unknown\n"):
@@ -27,6 +36,29 @@ class StudioTests(unittest.TestCase):
                     row.replace(",2,", ",-1,") + end):
             with self.assertRaises(ValueError):
                 parse("import", bad, 0)
+
+    def test_adjustment_moves_vertices_and_one_undo_restores_source(self):
+        proof = PROOF["project"]
+        for bad in ("", proof * 2, proof.replace(",5,", ",0,"), proof.replace(",1", ",2"),
+                    proof.replace("50000", "4")):
+            with self.assertRaises(ValueError):
+                parse("project", samples("project") + bad + "0866-pass,project\n", 0)
+
+    def test_close_up_catches_disabled_live_path_and_inconsistent_pixels(self):
+        proof = PROOF["shade"]
+        for bad in ("", proof * 2, proof.replace(LIVE, IMAGE), proof.replace(IMAGE, "xx"),
+                    proof.replace("4200", "0"), proof.replace("4200", "2073601")):
+            with self.assertRaises(ValueError):
+                parse("shade", samples("shade") + bad + "0866-pass,shade\n", 0)
+
+    def test_compare_detects_drift_in_either_mode_and_different_pixel_count(self):
+        log = samples("shade") + PROOF["shade"] + "0866-pass,shade\n"
+        rows = parse("shade", log, 0)
+        baseline = compare_pixels(rows, None)
+        self.assertEqual(compare_pixels(rows, baseline), baseline)
+        for old, new in ((IMAGE, "c" * 64), (LIVE, "d" * 64), ("4200", "4201")):
+            with self.assertRaises(ValueError):
+                compare_pixels(parse("shade", log.replace(old, new), 0), baseline)
 
     def test_grid_has_two_triangles_per_cell_and_valid_indices(self):
         with tempfile.TemporaryDirectory() as tmp:
