@@ -27464,6 +27464,8 @@ void tests_round855() {
       r477_settle(ed, 2);
       Recti r;
       CHECK(ed.button_rect_for_test("menu:Wall thickness  0.000 m", r));
+      int px = 0, py = 0;
+      CHECK(ed.blockout_handle_pixel_for_test("wall", px, py) && px == x && py == y);
       CHECK(ed.undo_depth_for_test() == depth);
       CHECK(bp->wall == 0 && bp->size[axis] == 2);
     };

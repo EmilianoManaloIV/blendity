@@ -162,6 +162,10 @@ int Editor::blockout_handle_hot(const Recti &view, const GameObject &g, const st
   const float radius = (float)ui_.px(7);
   float best = radius;
   int chosen = -1;
+  // Point and + hit radii often overlap on dense outlines. A direct hit
+  // on + needs a choice only when its center shares a pixel.
+  std::vector<std::pair<int, int>> centers;
+  std::pair<int, int> nearest{};
   const auto &pick = handle_choice_;
   const bool same = pick.window == active_window_ && pick.scene == scene_->serial && pick.piece == g.id;
   for (size_t i = 0; i < hs.size(); i++) {
@@ -170,9 +174,17 @@ int Editor::blockout_handle_hot(const Recti &view, const GameObject &g, const st
     if (!scene_r3d_.project(w.point(hs[i].at), s, z)) continue;
     const float d = std::hypot((float)view.x + s.x - (float)in.mx, (float)view.y + s.y - (float)in.my);
     if (!(d <= radius)) continue;
+    const std::pair<int, int> pixel{(int)(view.x + s.x), (int)(view.y + s.y)};
+    centers.push_back(pixel);
     hits.push_back(hs[i].name);
     if (same && pick.selected == hs[i].name) chosen = (int)i;
-    if (d <= best) best = d, hot = (int)i;
+    if (d <= best) best = d, hot = (int)i, nearest = pixel;
+  }
+  if (hits.size() > 1 && hot >= 0 && hs[(size_t)hot].kind == BlockoutHandle::OutlineAdd) {
+    size_t count = 0;
+    for (size_t i = 0; i < hits.size(); ++i)
+      if (centers[i] == nearest) hits[count++] = hits[i];
+    hits.resize(count);
   }
   return chosen >= 0 ? chosen : hot;
 }
@@ -390,6 +402,9 @@ bool Editor::blockout_handles_update(const Recti &view) {
   if (gizmo_scale_handle_hot()) return true;  // (round 496: the Scale tool's handle and a piece's own under the cursor: the Scale handle takes the press)
   BlockoutDrag d;
   if (!blockout_handle_begin(*g, hs[(size_t)hot], d)) return true;
+  // The Scene also consumes double_clicked independently of pressed.
+  // A quick second click on the same handle must not frame the selection.
+  in.double_clicked[0] = false;
   d.was_dirty = scene_dirty_;
   if (!chosen && hits.size() > 1) {
     // Inserting a point edits on press, so choose first in that case.
