@@ -153,7 +153,7 @@ int Editor::draw_breadcrumb(int x, int y, int h, int limit) {
   for (int i = 0; i < 3; i++) {
     const Recti br{x, y, u.font.text_width(parts[i]) + u.px(14), h};
     if (u.button(br, parts[i])) u.open_popup(ids[i], {br.x, br.bottom(), br.w, 0});
-    u.tooltip(i == 0 ? "The layout: a stage of the work, its windows and tools (Window > Layouts)" : i == 1 ? "The mode: Object, Edit, Weight Paint or Sketch" : "The tool (Q W E R T)");
+    u.tooltip(i == 0 ? "The layout: a stage of the work, its windows and tools (Window > Layouts)" : i == 1 ? "The mode: Object, Sculpt, Edit or Weight Paint" : "The tool (Q W E R T)");
     if (u.record_buttons) u.button_rects[i == 0 ? "crumb_layout" : i == 1 ? "crumb_mode" : "crumb_tool"] = br;
     x = br.right();
     if (i < 2) u.label({x, y, sep, h}, ">", u.theme.text_dim, ui::Align::Center), x += sep;
@@ -164,11 +164,15 @@ int Editor::draw_breadcrumb(int x, int y, int h, int limit) {
   });
   u.popup(ids[1], u.px(160), [this] {
     const std::string m = mode_name();
-    if (ui_.menu_item("Object", nullptr, m == "Object")) run_console_command("sketch off"), run_console_command("weightpaint off"), run_console_command("sculpt off"), run_console_command("edit off");
+    if (ui_.menu_item("Object", nullptr, m == "Object")) {
+      if (!sketch_pad_only_) run_console_command("sketch off");
+      run_console_command("weightpaint off");
+      run_console_command("sculpt off");
+      run_console_command("edit off");
+    }
     if (ui_.menu_item("Sculpt", nullptr, m == "Sculpt")) run_console_command("sculpt on");
     if (ui_.menu_item("Edit", nullptr, m == "Edit")) run_console_command("edit");
     if (ui_.menu_item("Weight Paint", nullptr, m == "Weight Paint")) run_console_command("weightpaint on");
-    if (ui_.menu_item("Sketch", nullptr, m == "Sketch")) run_console_command("sketch on");
   });
   u.popup(ids[2], u.px(160), [this] {
     for (int i = 0; i < 5; i++)

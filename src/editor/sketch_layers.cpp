@@ -101,9 +101,11 @@ void Editor::sketch_draw_layer(int i, const std::vector<size_t> &strokes, const 
   Image &c = sketch_comp_[0];
   if (!direct) sketch_composite_clear(c, view);
   Image *frame = direct ? nullptr : ui_.canvas.swap_target(&c);
+  float layer_fade = -1.0f;
   for (size_t k : strokes) {
     const SketchStroke &st = s.strokes[k];
-    const float fade = st.canvas == 0 ? sketch_layer_fade(l) : 1.0f;
+    if (!st.canvas && layer_fade < 0.0f) layer_fade = sketch_layer_fade(l);
+    const float fade = st.canvas == 0 ? layer_fade : 1.0f;
     const float alpha = direct ? l.opacity * fade : fade;
     if (alpha <= 0.0f) continue;
     const uint32_t a = (uint32_t)std::lround(((st.color >> 24) & 255) * alpha);

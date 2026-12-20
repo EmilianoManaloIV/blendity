@@ -215,7 +215,7 @@ const std::vector<ShortcutAction> &shortcut_actions() {
       {"draw.circle", "Draw Circle", "Draw", CTX_SCENE},
       {"draw.arc", "Draw Arc", "Draw", CTX_SCENE},
       {"draw.polygon", "Draw Polygon", "Draw", CTX_SCENE},
-      {"draw.sketch", "Sketch (pen)", "Draw", CTX_SCENE},
+      {"draw.sketch", "Open Draw Tab", "Draw", CTX_SCENE},
       {"draw.hide_ui", "Draw Tab: Hide the Tools", "Draw", CTX_DRAW},  // (round 319: SketchBook's Tab)
       {"draw.fit", "Draw Tab: Fit to the Tab", "Draw", CTX_DRAW},
       {"draw.flip", "Draw Tab: Flip Canvas", "Draw", CTX_DRAW},
@@ -816,7 +816,8 @@ int Editor::window_action(const std::string &id) {
   const bool board = id.compare(0, 6, "board.") == 0;
   if (board && board_drag_) return 1;  // (a drag holds the items: the key is held, doing nothing - review 322)
   if (!board && id != "draw.hide_ui" && pad_busy()) return 1;  // (a stroke under way: its view and brush stay; the key is held)
-  run_console_command(it->second);
+  if (id == "draw.brush" || id == "draw.eraser") draw_pad_pick(id == "draw.eraser");
+  else run_console_command(it->second);
   return 1;
 }
 
@@ -977,7 +978,10 @@ bool Editor::run_action(const std::string &id) {
   else if (id == "select.invert") edit_tool("select_invert");
   else if (id == "select.more") edit_tool("select_more");
   else if (id == "select.less") edit_tool("select_less");
-  else if (id == "draw.sketch") sketch_.active ? sketch_end() : sketch_begin();  // (task 0223)
+  else if (id == "draw.sketch") {
+    if (sketch_.active && !sketch_pad_only_) sketch_end();  // Explicit legacy overlay.
+    else dock_open(WindowKind::Draw);
+  }
   else if (starts_with(id, "draw.")) {
     const std::string shape = id.substr(5);
     for (int k = 0; k < kDrawShapeCount; k++)

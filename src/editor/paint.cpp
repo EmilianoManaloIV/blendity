@@ -157,7 +157,7 @@ bool Editor::set_paint(bool on) {
   if (edit_mode_) exit_edit_mode();
   if (weight_paint_) set_weight_paint(false);
   if (sculpt_) set_sculpt(false);
-  if (sketch_.active) sketch_end();
+  if (sketch_.active && !sketch_pad_only_) sketch_end();
   commit_undo();
   paint_ = true, paint_obj_ = g->id, paint_scene_ = scene_.get(), paint_layer_ = -1;
   paint_surface_ = pt;
