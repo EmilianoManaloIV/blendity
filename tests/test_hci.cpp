@@ -4785,6 +4785,8 @@ void run_hci_tests() {
       Kb::settle(ed);
       Recti position{};
       CHECK(ed.button_rect_for_test("transform:Position", position) && inside(position, screen));
+      Recti title{};
+      CHECK(ed.button_rect_for_test("label:Position", title) && !title.empty());
       std::vector<Recti> axes, numbers;
       for (const auto &control : u.controls) {
         if (control.layer || !inside(control.r, position)) continue;
@@ -4794,6 +4796,8 @@ void run_hci_tests() {
       CHECK(axes.size() == 3 && numbers.size() == 3);
       if (axes.size() == 3 && numbers.size() == 3)
         for (int i = 0; i < 3; ++i) {
+          CHECK(title.intersect(axes[i]).empty() && title.intersect(numbers[i]).empty());
+          if (i) CHECK(numbers[i - 1].bottom() <= axes[i].y || numbers[i - 1].right() <= axes[i].x);
           CHECK(std::min(axes[i].w, axes[i].h) >= target_limit(c.scale));
           CHECK(axes[i].right() == numbers[i].x && numbers[i].w >= ed.text_width_for_test("0000"));
         }

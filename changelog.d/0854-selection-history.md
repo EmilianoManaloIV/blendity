@@ -4,7 +4,7 @@
 
 **Changed (task 0854, ADR 0191)**
 - Scene and Hierarchy share the active object's number. Game lists camera numbers so duplicate names can be distinguished.
-- X, Y and Z drag labels get more room. The numeric fields alongside them keep separate click areas.
+- X, Y and Z drag labels get more room. In narrow Inspectors, X can sit beside the title with Y and Z below. The numeric fields alongside them keep separate click areas.
 - History names the shortcut destination. Its image controls stay available before the first scene edit and above a scrollable scene list.
 
 **Checked:** Task 0854 records source checks and joined verification instructions.

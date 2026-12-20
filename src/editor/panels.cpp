@@ -616,13 +616,32 @@ struct InspectorReflector : Reflector {
    * "Position" leaves them 145); only when even that is too narrow on a row of their own under it, at the full width
    * (Tablet Mode's side pane: the label column takes 165 px of 196). A row of its own makes the panel taller, so it is
    * the last resort - every control under it moves down a row. */
-  Recti vec3_rect(const Recti &row, const char *label) {
-    if (field_rect(row).w >= u.vec3_min_width()) return field_rect(row);
+  struct VectorRow {
+    Recti title, fields, first;
+    Recti bounds() const {
+      return first.empty() ? fields : Recti{fields.x, first.y, fields.w, fields.bottom() - first.y};
+    }
+  };
+  VectorRow vec3_rect(const Recti &row, const char *label) {
+    VectorRow v{label_rect(row), field_rect(row), {}};
+    if (v.fields.w >= u.vec3_min_width()) return v;
     const int after_word = u.px(4) + u.font.text_width(label) + u.px(8);
     const Recti beside{row.x + after_word, row.y, row.w - after_word - u.px(6), row.h};
-    if (beside.w >= u.vec3_min_width()) return beside;
+    if (beside.w >= u.vec3_min_width()) {
+      v.fields = beside;
+      v.title.w = std::max(0, std::min(v.title.w, beside.x - v.title.x - u.px(4)));
+      return v;
+    }
     const Recti own = lay.row();
-    return {own.x + u.px(2), own.y, own.w - u.px(4), own.h};
+    v.fields = {own.x + u.px(2), own.y, own.w - u.px(4), own.h};
+    // Wide digits can crowd out the scrub handles even on a full row. Put X
+    // beside the title without adding a third row.
+    if (v.fields.w < u.vec3_compact_width(3) && v.fields.w >= u.vec3_compact_width(2)) {
+      const int width = std::max(u.vec3_compact_width(1), std::min((v.fields.w - u.px(1)) / 2, v.fields.right() - beside.x));
+      v.first = {v.fields.right() - width, row.y, width, row.h};
+      v.title.w = std::max(0, std::min(v.title.w, v.first.x - v.title.x - u.px(4)));
+    }
+    return v;
   }
   /* Round 559: where an enumeration's dropdown goes, so its longest word shows whole - as vec3_rect places three numbers:
    * in the field column when it holds it; else starting right after the label's word; only when even that is too narrow
@@ -848,12 +867,11 @@ struct InspectorReflector : Reflector {
     Recti row = lay.row();
     /* The fields first: beside a short label they may start inside the label's column, and the label - its right-click
      * menu, its key diamond, I to key it - must end where they begin. */
-    const Recti f = vec3_rect(row, n);
-    Recti lr = label_rect(row);
-    if (f.y == row.y) lr.w = std::max(0, std::min(lr.w, f.x - lr.x - u.px(4)));
+    const auto cells = vec3_rect(row, n);
+    const Recti lr = cells.title;
     u.label(lr, n);
     Vec3 old = v;
-    if (u.vec3_field(fid(n), f, v, 0.05f) || (multiple_objects && u.number_committed(fid(n)))) {
+    if (u.vec3_field(fid(n), cells.fields, v, 0.05f, ui::NumberUnit::Scalar, cells.first) || (multiple_objects && u.number_committed(fid(n)))) {
       FieldEdit &e = record(FieldEdit::Vec, n);
       e.v_old = old;
       e.v_new = v;
@@ -1889,18 +1907,17 @@ void Editor::draw_inspector(const Recti &r) {
     auto edit = [&](const char *name, const char *key, Vec3 value, float speed, ui::NumberUnit unit, const char *tip) {
       if (!matches(name)) return;
       Recti row = lay.row();
-      const Recti field = ir.vec3_rect(row, name);
-      Recti label = ir.label_rect(row);
-      if (field.y == row.y) label.w = std::max(0, std::min(label.w, field.x - label.x - u.px(4)));
+      const auto cells = ir.vec3_rect(row, name);
+      const Recti label = cells.title;
       u.label(label, name);
-      if (u.record_buttons) u.button_rects[std::string("transform:") + name] = field;
+      if (u.record_buttons) u.button_rects[std::string("transform:") + name] = cells.bounds();
       FieldEdit fe;
       fe.kind = FieldEdit::Vec;
       fe.name = name;
       fe.unit = unit;
       fe.v_old = value;
       u.defer_scrubs = true;  // (0851: a preview must not dirty the scene, clear Redo or key animation)
-      bool changed = u.vec3_field(u.id(key), field, value, speed, unit);
+      bool changed = u.vec3_field(u.id(key), cells.fields, value, speed, unit, cells.first);
       u.defer_scrubs = false;
       u.tooltip(tip);
       const bool typed = u.number_committed(u.id(key), &fe.expr, &fe.component);
@@ -1969,8 +1986,9 @@ void Editor::draw_inspector(const Recti &r) {
       }
       if (origin_mode_ == 5) {
         row = lay.row();
-        u.label(ir.label_rect(row), "  Point (world)");
-        u.vec3_field(u.id("origin_pt"), ir.vec3_rect(row, "  Point (world)"), origin_target_, 0.05f);
+        const auto cells = ir.vec3_rect(row, "  Point (world)");
+        u.label(cells.title, "  Point (world)");
+        u.vec3_field(u.id("origin_pt"), cells.fields, origin_target_, 0.05f, ui::NumberUnit::Scalar, cells.first);
         origin_hover_ = origin_hover_ || u.hovered(row);
         u.tooltip("The world position the origin moves to. Expressions work, e.g. \"+=1\".");
       }

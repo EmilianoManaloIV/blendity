@@ -1360,20 +1360,25 @@ int Context::vec3_min_width() {
   return 3 * (vec3_axis_width(*this) + font.text_width("0000") + px(6)) + 2 * vec3_gap(*this);
 }
 
-bool Context::vec3_field(Id i, const Recti &r, Vec3 &v, float speed, NumberUnit unit) {
+int Context::vec3_compact_width(int axes) {
+  return axes * (vec3_axis_width(*this) + font.text_width("0000") + 2 * px(1)) + (axes - 1) * px(1);
+}
+
+bool Context::vec3_field(Id i, const Recti &r, Vec3 &v, float speed, NumberUnit unit, Recti first_axis) {
   bool changed = false;
   // Partition the row rather than expanding any hit box into its neighbour. Below
   // the preferred width, spend the gaps first and keep room for the numeric input.
   const int target = vec3_axis_width(*this), digits = font.text_width("0000");
-  const int gap = r.w < 3 * (target + digits + px(6)) + 2 * vec3_gap(*this) ? px(1) : vec3_gap(*this);
-  const int cw = (r.w - 2 * gap) / 3;
+  const int start = first_axis.empty() ? 0 : 1, count = 3 - start;
+  const int gap = r.w < count * (target + digits + px(6)) + (count - 1) * vec3_gap(*this) ? px(1) : vec3_gap(*this);
+  const int cw = (r.w - (count - 1) * gap) / count;
   if (cw < 2) return false;
   const char *names[3] = {"X", "Y", "Z"};
   uint32_t cols[3] = {theme.axis_x, theme.axis_y, theme.axis_z};
   for (int k = 0; k < 3; k++) {
-    Recti c{r.x + k * (cw + gap), r.y, cw, r.h};
+    const Recti c = k < start ? first_axis : Recti{r.x + (k - start) * (cw + gap), r.y, cw, r.h};
     const int letter = font.text_width(names[k]) + px(1);
-    const int lw = std::min(cw / 2, std::max(letter, std::min(target, cw - digits - 2 * px(1))));
+    const int lw = std::min(c.w / 2, std::max(letter, std::min(target, c.w - digits - 2 * px(1))));
     Id ki = i * 31 + k + 1;
     changed |= drag_label(ki ^ 0x55, {c.x, c.y, lw, c.h}, names[k], v[k], speed, Color::mix(theme.text, cols[k], 0.35f));
     changed |= float_field(ki, {c.x + lw, c.y, c.w - lw, c.h}, v[k], speed, -1e30f, 1e30f, "%.3g", unit);
