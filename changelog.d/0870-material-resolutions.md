@@ -4,6 +4,7 @@
 
 **Changed (task 0870, ADR 0195)**
 - Materials > Online lists supported native PNG sizes within transfer and memory limits. Saved credit records exact image dimensions and color roles. A mismatched map set fails before import.
+- Grayscale and RGB PNG images keep their transparent color when saved offline.
 
 **Checked:** See task 0870 for offline fixture coverage and joined verification status.
 

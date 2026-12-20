@@ -34,6 +34,55 @@ const std::string archive0843 = "https://acg-download.struffelproductions.com/fi
 }  // namespace
 
 void tests_online_materials() {
+  test("0870: Commons grayscale and RGB transparency keys survive offline reopen", [] {
+    using namespace online;
+    const auto root = fs::join(test_dir(), "transparent0870");
+    fs::make_dirs(fs::join(root, "Assets"));
+    Tile tile;
+    tile.provider = Provider::Commons;
+    tile.id = "456";
+    tile.original = "https://upload.wikimedia.org/wikipedia/commons/a/ab/Tile.png";
+    auto be32 = [](uint32_t n) {
+      return std::string{char(n >> 24), char(n >> 16), char(n >> 8), char(n)};
+    };
+    auto chunk = [&](const std::string &tag, const std::string &data) {
+      return be32(uint32_t(data.size())) + tag + data + be32(crc32(tag + data));
+    };
+    std::string png;
+    auto get = [&](const std::string &address, size_t) -> Reply {
+      if (address == tile.original) return {200, png};
+      return {200, R"({"query":{"pages":[{"pageid":456,"imageinfo":[{"mime":"image/png","url":")" + tile.original +
+                   R"(","width":2,"height":1,"size":)" + std::to_string(png.size()) +
+                   R"(,"extmetadata":{"LicenseShortName":{"value":"CC0"},"LicenseUrl":{"value":"https://creativecommons.org/publicdomain/zero/1.0/"}}}]}]}})"};
+    };
+    auto save = [&]() {
+      const auto checked = inspect(tile, get);
+      CHECK(checked.tiles.size() == 1 && checked.tiles[0].offers.size() == 1);
+      if (checked.tiles.empty()) return std::string();
+      return acquire(checked.tiles[0], 0, root, get).image;
+    };
+    for (bool rgb : {false, true}) {
+      const auto header = "\x89PNG\r\n\x1a\n" + chunk("IHDR", be32(2) + be32(1) + std::string{8, char(rgb ? 2 : 0), 0, 0, 0});
+      const auto key = chunk("tRNS", rgb ? std::string{0, 1, 0, 2, 0, 3} : std::string{0, 1});
+      // Deflated unfiltered row: [1,2] grayscale or [1,2,3] and [4,5,6] RGB.
+      const auto pixels = chunk("IDAT", rgb ? std::string("\x78\x9c\x63\x60\x64\x62\x66\x61\x65\x03\x00\x00\x3f\x00\x16", 15)
+                                            : std::string("\x78\x9c\x63\x60\x64\x02\x00\x00\x07\x00\x04", 11));
+      const auto end = chunk("IEND", "");
+      png = header + key + pixels + end;
+      const auto image = save();
+      Bitmap raster;
+      std::string bytes, error;
+      CHECK(!image.empty() && fs::read_file(fs::join(root, image), bytes) && decode_image_own(bytes, raster, error));
+      CHECK(raster.rgba8.size() == 8 && raster.rgba8[3] == 0 && raster.rgba8[7] == 255);
+      png = header + key + key + pixels + end;
+      CHECK(save().empty());
+      png = header + pixels + key + end;
+      CHECK(save().empty());
+      png = header + chunk("tRNS", "x") + pixels + end;
+      CHECK(save().empty());
+    }
+  });
+
   test("0870: native package choices reject mismatches and cancellation and reopen offline without replacing a file", [] {
     using namespace online;
     CHECK(!fits_memory(8192,1,1024ull*1024*1024));

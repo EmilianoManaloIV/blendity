@@ -122,13 +122,14 @@ uint32_t be(const std::string &s, size_t p) {
 }
 
 // Check dimensions, framing and decompressed size before using the general image decoder.
-// Strip ancillary chunks so profiles and metadata cannot trigger other parsers on later loads.
+// Strip profiles and metadata. Grayscale and RGB transparency keys are pixel data.
 bool png(std::string &s, unsigned side, Bitmap &image, bool preview = false) {
   if (s.size() < 45 || s.compare(0, 8, "\x89PNG\r\n\x1a\n") || s.compare(12, 4, "IHDR")) return false;
   const auto width = be(s,16), height = be(s,20);
   if (!width || !height || std::max(width,height) != side || (preview && width != height)) return false;
   std::string clean = s.substr(0, 8);
   std::vector<uint8_t> compressed, raw;
+  bool transparency = false, started = false;
   for (size_t p = 8; p + 12 <= s.size();) {
     size_t n = be(s, p);
     if (n > s.size()-p-12 || crc32(s.substr(p+4, n+4)) != be(s, p+8+n)) return false;
@@ -137,7 +138,15 @@ bool png(std::string &s, unsigned side, Bitmap &image, bool preview = false) {
       if (p != 8 || n != 13 ||
           (s[24] != 8 && s[24] != 16) || (s[25] != 0 && s[25] != 2 && s[25] != 4 && s[25] != 6) ||
           s[26] || s[27] || s[28]) return false;
+    } else if (tag == "tRNS") {
+      if (transparency || started || !((s[25] == 0 && n == 2) || (s[25] == 2 && n == 6))) return false;
+      if (s[24] == 8)
+        for (size_t i = 0; i < n; i += 2)
+          if (s[p+8+i] != 0) return false;
+      transparency = true;
+      clean.append(s, p, n+12);
     } else if (tag == "IDAT") {
+      started = true;
       compressed.insert(compressed.end(), s.begin()+p+8, s.begin()+p+8+n);
     } else if (tag == "IEND") {
       if (n || p+12 != s.size() || compressed.empty() ||

@@ -37,3 +37,5 @@ Implementation in [online_materials.cpp](../../src/editor/online_materials.cpp) 
 [ambientCG v3 metadata](https://ambientcg.com/api/v3/assets?type=material&q=Wood099&limit=1&offset=0&include=downloads,thumbnails) supplied package sizes and variant names. [Poly Haven file metadata](https://api.polyhaven.com/files/concrete_floor_01) supplied per-map sizes and variant names. The importer labels an unknown short edge before decoding. [Offline tests](../../tests/test_online_materials.cpp) reopen both a material and texture by path and check exact prior bytes after another save.
 
 Hub restart fixture: save two different variants in a scratch project. Quit and reopen with network unavailable. Inspect both .mat assets, maps and Source.txt. Compare their hashes to the first session. No provider action or scene assignment should occur on reopen. Process restart, native execution and final review pending.
+### Review regression
+Keep PNG transparency keys on native grayscale and truecolor images. Reopen a saved Commons image and check both keyed and opaque pixels. Reject malformed or repeated transparency chunks before publishing a file.
