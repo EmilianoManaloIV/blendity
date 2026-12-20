@@ -1070,8 +1070,8 @@ void Editor::draw_blockout_style_rows(ui::Layout &lay) {
     if (u.record_buttons) u.button_rects["tools:architecture"] = pick;
     blockout_architecture_ = std::min(kBlockoutPresets - 2, std::max(0, blockout_architecture_));
     u.combo(u.id("tools_architecture"), pick, blockout_architecture_, kBlockoutPresetNames + 1, kBlockoutPresets - 1);
-    u.tooltip("Column, Pilaster, Beam, Railing, Roof, Stairs L, Stairs U, Spiral Stairs or Arcade: one piece with numbers (Inspector, Adjust Last Operation, handles). GameObject > Blockout has them too.\n"
-              "Console: blockout add column|pilaster|beam|railing|roof|stairs l|stairs u|stairs spiral|arcade [numbers].");
+    u.tooltip("Column, Pilaster, Beam, Railing, Roof, Stairs L, Stairs U, Spiral Stairs, Arcade, Portico or Pergola: one piece with numbers (Inspector, Adjust Last Operation, handles). GameObject > Blockout has them too.\n"
+              "Console: blockout add column|pilaster|beam|railing|roof|stairs l|stairs u|stairs spiral|arcade|portico|pergola [numbers].");
     if (u.record_buttons) u.button_rects["tools:architecture_add"] = add;
     if (u.button(add, "Add")) {
       const std::string kind = std::string("Blockout Piece: ") + (blockout_architecture_ == kPresetSpiral - 1 ? "Stairs Spiral" : kBlockoutPresetNames[blockout_architecture_ + 1]);

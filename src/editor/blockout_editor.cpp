@@ -811,7 +811,9 @@ void Editor::blockout_menu_items(bool child) {
                               {"Stairs L", "Stairs L", "Two flights of stairs with a landing, turning a quarter."},
                               {"Stairs U", "Stairs U", "Two flights of stairs with a landing, turning back."},
                               {"Spiral Stairs", "Stairs Spiral", "Steps turning round a post."},
-                              {"Arcade", "Arcade", "Arches on columns along a line."}}) {
+                              {"Arcade", "Arcade", "Arches on columns along a line."},
+                              {"Portico", "Portico", "A solid canopy on two rows of square posts."},
+                              {"Pergola", "Pergola", "Open rafters spanning beams on four posts."}}) {
       if (u.menu_item(e.label, nullptr, false, true, ui::Icon::Plus)) create_object(std::string("Blockout Piece: ") + e.kind);
       u.tooltip(e.tip);
     }
@@ -2360,7 +2362,7 @@ bool Editor::blockout_preset_command(const std::vector<std::string> &t) {
   for (GameObject *g : selected_objects(false))
     if (BlockoutPiece *bp = g->get<BlockoutPiece>(); bp && bp->is_preset() && blockout_of_piece(*g)) presets.push_back(bp);
   if (presets.empty()) {
-    Log::warn("blockout set %s: select a preset piece first (blockout add column|pilaster|beam|railing|roof|stairs l|stairs u|stairs spiral|arcade)", key.c_str());
+    Log::warn("blockout set %s: select a preset piece first (blockout add column|pilaster|beam|railing|roof|stairs l|stairs u|stairs spiral|arcade|portico|pergola)", key.c_str());
     return true;
   }
   bool any_ok = false, changed = false;
@@ -2373,6 +2375,7 @@ bool Editor::blockout_preset_command(const std::vector<std::string> &t) {
               before.capital_width != bp->capital_width || before.taper != bp->taper || before.length != bp->length || before.post_spacing != bp->post_spacing ||
               before.post_size != bp->post_size || before.rail_size != bp->rail_size || before.rail_height != bp->rail_height || before.bottom_rail != bp->bottom_rail ||
               before.roof_style != bp->roof_style || before.span != bp->span || before.pitch != bp->pitch || before.overhang != bp->overhang || before.thickness != bp->thickness ||
+              before.second_run != bp->second_run || before.landing_extra != bp->landing_extra || before.turn_left != bp->turn_left ||
               before.total_height != bp->total_height || before.stair_width != bp->stair_width || before.turn != bp->turn || before.column_width != bp->column_width ||
               before.arch_thickness != bp->arch_thickness || before.count != bp->count || before.radius != bp->radius || before.height != bp->height || before.segments != bp->segments ||
               before.steps != bp->steps || before.fill_under != bp->fill_under || before.inner_radius != bp->inner_radius || before.arch_rise != bp->arch_rise || before.depth != bp->depth;

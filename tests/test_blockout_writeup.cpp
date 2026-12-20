@@ -377,7 +377,7 @@ void tests_round503() {
       CHECK(bo && bo->children.size() == 400);
       if (!bo) return;
       const R503Kinds k = r503_kinds(ed, *bo);
-      CHECK(k.pieces == 400 && k.window_styles.size() == 7 && k.door_styles.size() >= 4 && k.presets.size() == 9 && k.modified == 1);
+      CHECK(k.pieces == 400 && k.window_styles.size() == 7 && k.door_styles.size() >= 4 && k.presets.size() == 11 && k.modified == 1);
       hash[run] = r503_snapshot_hash(*bo);
     }
     CHECK(hash[0] == hash[1] && hash[0] != 0);

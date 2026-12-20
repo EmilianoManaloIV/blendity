@@ -224,6 +224,8 @@ void Interior::architecture() {
   preset("Preset Stairs U", kPresetStairsU, Vec3(x0 + 14.0f, 0.0f, z2), {1.0f, 3.0f, 2.0f, 8.0f});
   preset("Preset Spiral", kPresetSpiral, Vec3(x0 + 1.0f, 0.0f, z3), {1.0f, 0.1f, 3.0f, 16.0f, 270.0f});
   preset("Preset Arcade", kPresetArcade, Vec3(x0 + 10.0f, 0.0f, z3), {4.0f, 2.5f, 3.0f});
+  preset("Preset Portico", kPresetPortico, Vec3(x0 + 5.0f, 0.0f, z3), {3.0f, 2.6f, 2.0f, 0.2f, 0.2f, 3.0f});
+  preset("Preset Pergola", kPresetPergola, Vec3(x0 + 14.5f, 0.0f, z3), {3.0f, 2.6f, 2.0f, 0.2f, 0.2f, 5.0f});
 }
 
 /* Columns along the colonnade up to the piece count asked for (none when the interior already has that many). */

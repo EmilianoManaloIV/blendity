@@ -18215,10 +18215,10 @@ static void tests_round483_te() {
      * and the two arch heads; 12 padding columns + the blended one up to 100. (Round 483's review moved the Keep Room behind the back
      * room, gave the corner rooms their windows and added the Keep Door: before it these were 34, 17 and 16.) Round 503 turned ten of the 12 padding
      * columns into the pass's pieces (nine architectural presets and a box with a Bevel; the windows and doors only took styles, their counts are the same), so
-     * the plain columns are 2 + the blended one: 3, not 13. */
+     * round 832 replaces the final two padding columns with a Portico and a Pergola. Only the blended column remains. */
     CHECK(box_rooms == 25 && cyl_rooms == 1 && outline_rooms == 1);
     CHECK(keep == 1 && merge == 26);
-    CHECK(doors == 35 && windows == 19 && stairs == 1 && arches == 3 && columns == 3 && blended == 1);
+    CHECK(doors == 35 && windows == 19 && stairs == 1 && arches == 3 && columns == 1 && blended == 1);
     CHECK(r483te_count(ed, false) == 1);
     /* The 400-piece one is the same plus columns: 400 under the one Blockout. */
     Editor big;
@@ -26160,6 +26160,8 @@ bool t500_pull(Editor &ed, GameObject &piece, const char *handle, float metres) 
   Vec3 at(mx, hi.y, mz), dir(0, 1, 0);
   if (h == "+x" || h == "side") at = Vec3(hi.x, my, mz), dir = Vec3(1, 0, 0);
   if (h == "+z") at = Vec3(mx, my, hi.z), dir = Vec3(0, 0, 1);
+  // Stairs L now puts its height handle on the upper tread's far corner.
+  if (h == "top" && bp.preset == kPresetStairsL) at = Vec3(bp.turn_left ? lo.x : hi.x, hi.y, hi.z);
   const float ext = std::max(hi.x - lo.x, std::max(hi.y - lo.y, hi.z - lo.z));
   const Vec3 centre = piece.world_matrix().point(Vec3(mx, my, mz));
   bool framed = false;
@@ -26930,6 +26932,241 @@ static void tests_round655_overlaps() {
   });
 }
 
+namespace {
+
+void r832_check_owned_mesh(const GameObject &bo, uint64_t owner) {
+  const Mesh *mesh = r495_mesh(bo);
+  CHECK(mesh && mesh->face_count() > 0);
+  if (!mesh || mesh->face_count() == 0) return;
+  const std::string why = r498_judge(bo);
+  if (!why.empty()) std::printf("    Blockout mesh: %s\n", why.c_str());
+  CHECK(why.empty());
+  const auto &owners = bo.get<Blockout>()->state.faces.piece;
+  CHECK(std::all_of(owners.begin(), owners.end(), [owner](uint64_t id) { return blockout_piece_owner(id) == owner; }));
+}
+
+bool r832_same_stair(const BlockoutPiece &a, const BlockoutPiece &b) {
+  return a.preset == b.preset && a.length == b.length && a.second_run == b.second_run && a.landing_extra == b.landing_extra &&
+         a.stair_width == b.stair_width && a.total_height == b.total_height && a.steps == b.steps && a.turn_left == b.turn_left && a.fill_under == b.fill_under;
+}
+
+bool r832_reopen(Editor &ed, const char *file, const std::string &contents, uint64_t id) {
+  const std::string path = te_scene_path(ed, file);
+  if (!fs::write_file(path, contents)) return false;
+  ed.command("newscene");
+  const bool started = ed.open_scene_for_test(path);
+  for (int i = 0; started && i < 400 && !ed.scene().find(id); ++i) ed.step_frame_headless();
+  r495_built(ed);
+  fs::remove_file(path);
+  return started && ed.scene().find(id);
+}
+
+void tests_round832_architecture() {
+  test("Architectural Blockout (0832): five distinct L-stair Scene handles change only their own dimensions with one Undo", [] {
+    for (bool left : {false, true}) {
+      Editor ed;
+      // Both runs begin linked. Pulling either run should leave the other at 2 m.
+      const R500Scene s = r500_make(ed, left ? "stairs l 1 3 2 8 0 0.5 1" : "stairs l 1 3 2 8 0 0.5 0", 2, 0.04f, 1600, 1000);
+      BlockoutPiece *stair = s.piece ? s.piece->get<BlockoutPiece>() : nullptr;
+      CHECK(stair && stair->preset == kPresetStairsL);
+      if (!stair) continue;
+      const uint64_t bo_id = s.bo->id, id = s.piece->id;
+      // Keep an authored stack entry while isolating the preset geometry for the mesh checks.
+      BevelModifier *bevel = s.piece->add<BevelModifier>();
+      bevel->width = 0.067f;
+      bevel->enabled = false;
+      ed.mark_changed_for_test("L stair with a saved bevel");
+      r495_built(ed);
+      const BlockoutPiece before = *stair;
+      const Mesh *initial = r495_mesh(*s.bo);
+      CHECK(initial && initial->face_count() > 0);
+      if (!initial || initial->face_count() == 0) continue;
+      const uint64_t initial_hash = blockout_mesh_hash(*initial);
+      const Vec3 foot = s.piece->world_position();
+      const float sign = left ? -1.0f : 1.0f;
+      struct Drag {
+        const char *handle;
+        Vec3 destination;
+        float BlockoutPiece::*field;
+        float expected;
+      };
+      // Endpoints are 0.5 m past the visible tread, side or landing reference.
+      const Drag drags[] = {{"+z", {0, 1.5f, 2.5f}, &BlockoutPiece::length, 2.5f},
+                            {"upper", {3.5f * sign, 3, 2.5f}, &BlockoutPiece::second_run, 2.5f},
+                            {"width", {-sign, 0.75f, 1}, &BlockoutPiece::stair_width, 2},
+                            {"top", {3 * sign, 3.5f, 3}, &BlockoutPiece::total_height, 3.5f},
+                            {"landing", {1.5f * sign, 1.5f, 3}, &BlockoutPiece::landing_extra, 1}};
+      auto current_hash = [&] {
+        const GameObject *bo = ed.scene().find(bo_id);
+        const Mesh *mesh = bo ? r495_mesh(*bo) : nullptr;
+        return mesh && mesh->face_count() ? blockout_mesh_hash(*mesh) : uint64_t(0);
+      };
+      for (const Drag &drag : drags) {
+        GameObject *piece = ed.scene().find(id);
+        CHECK(piece);
+        if (!piece) break;
+        ed.select_for_test(id, false);
+        ed.command("camera 35 25 13 0 1.5 1.5");
+        r477_settle(ed, 3);
+        std::set<std::pair<int, int>> pixels;
+        for (const Drag &visible : drags) {
+          int x = 0, y = 0;
+          CHECK(ed.blockout_handle_pixel_for_test(visible.handle, x, y) && pixels.emplace(x, y).second);
+        }
+        const size_t depth = ed.undo_depth_for_test();
+        const bool pulled = r479_pull(ed, drag.handle, piece->world_matrix().point(drag.destination), platform::MOD_CTRL);
+        if (!pulled) std::printf("    Could not drag %s on the %s stair\n", drag.handle, left ? "left" : "right");
+        CHECK(pulled);
+        if (!pulled) break;
+        r495_built(ed);
+        const BlockoutPiece after = *piece->get<BlockoutPiece>();
+        CHECK_NEAR(after.*drag.field, drag.expected, 0.13f);
+        BlockoutPiece expected = before;
+        expected.*drag.field = after.*drag.field;
+        if (drag.field == &BlockoutPiece::length) expected.second_run = before.length;
+        CHECK(r832_same_stair(after, expected));
+        CHECK_NEAR(length(piece->world_position() - foot), 0.0f, 1e-6f);
+        CHECK(ed.undo_depth_for_test() == depth + 1);
+        const GameObject *bo = ed.scene().find(bo_id);
+        CHECK(bo);
+        if (bo) r832_check_owned_mesh(*bo, id);
+        const uint64_t edited_hash = current_hash();
+        CHECK(edited_hash && edited_hash != initial_hash);
+        ed.command("undo");
+        r495_built(ed);
+        GameObject *undone = ed.scene().find(id);
+        CHECK(undone && undone->get<BlockoutPiece>() && r832_same_stair(*undone->get<BlockoutPiece>(), before));
+        CHECK(current_hash() == initial_hash && ed.undo_depth_for_test() == depth);
+        ed.command("redo");
+        r495_built(ed);
+        GameObject *redone = ed.scene().find(id);
+        CHECK(redone && redone->get<BlockoutPiece>() && r832_same_stair(*redone->get<BlockoutPiece>(), after));
+        const BevelModifier *stack = redone ? redone->get<BevelModifier>() : nullptr;
+        CHECK(stack && stack->width == 0.067f && !stack->enabled);
+        CHECK(current_hash() == edited_hash);
+        ed.command("undo");
+        r495_built(ed);
+      }
+    }
+  });
+
+  test("Architectural Blockout (0832): Inspector and console fit either turn, and new and older stair scenes reopen", [] {
+    Editor ed;
+    const R500Scene s = r500_make(ed, "stairs l 1 3 2 8", 2, 0.04f, 1600, 1000);
+    BlockoutPiece *stair = s.piece ? s.piece->get<BlockoutPiece>() : nullptr;
+    CHECK(stair && stair->preset == 6);
+    if (!stair) return;
+    const uint64_t id = s.piece->id, bo_id = s.bo->id;
+    const BlockoutPiece defaults = *stair;
+    const Mesh *original = r495_mesh(*s.bo);
+    CHECK(original && original->face_count() > 0);
+    if (!original || original->face_count() == 0) return;
+    const uint64_t original_hash = blockout_mesh_hash(*original);
+    R478Probe inspector;
+    stair->reflect(inspector);
+    for (const char *name : {"Length", "Second Run", "Flight Width", "Total Height", "Landing Extra", "Turn Left"}) CHECK(inspector.find(name));
+    const std::set<std::string> new_keys = {"Second_Run", "Landing_Extra", "Turn_Left"};
+    std::set<std::string> removed;
+    std::ostringstream legacy;
+    std::istringstream saved(save_scene_text(ed.scene()));
+    for (std::string line; std::getline(saved, line);) {
+      std::istringstream row(line);
+      std::string key;
+      row >> key;
+      if (new_keys.count(key)) removed.insert(key);
+      else legacy << line << '\n';
+    }
+    CHECK(removed == new_keys);
+    ed.command("window Inspector");
+    ed.record_buttons_for_test(true);
+    ed.select_for_test(id, false);
+    r477_settle(ed, 4);
+    const size_t depth = ed.undo_depth_for_test();
+    CHECK(r479_type(ed, "field:Second Run", "3"));
+    r495_built(ed);
+    CHECK(stair->second_run == 3.0f && stair->length == defaults.length && ed.undo_depth_for_test() == depth + 1);
+    ed.command("blockout set landingextra 0.5");
+    CHECK(stair->landing_extra == 0.5f);
+    for (bool left : {false, true}) {
+      ed.command(left ? "blockout set turnleft on" : "blockout set turnleft off");
+      r495_built(ed);
+      const float direction = left ? -1.0f : 1.0f;
+      CHECK(stair->turn_left == left);
+      CHECK(t500_in(s, 0, 1.35f, 1.9f));                 // Lower run and foot stayed put.
+      CHECK(t500_in(s, direction * 0.75f, 1.4f, 2.5f));  // The extra landing is level.
+      CHECK(!t500_in(s, direction * 0.75f, 1.65f, 2.5f));
+      CHECK(t500_in(s, direction * 3.8f, 2.9f, 2.5f));   // Upper flight reaches past the old 2 m run.
+      CHECK(!t500_in(s, -direction * 3.8f, 2.9f, 2.5f));
+      CHECK_NEAR(r500_top(*s.bo), 3.0f, 0.05f);
+      r832_check_owned_mesh(*s.bo, id);
+    }
+    const BlockoutPiece edited = *stair;
+    const Mesh *mesh_after = r495_mesh(*s.bo);
+    CHECK(mesh_after && mesh_after->face_count() > 0);
+    if (!mesh_after || mesh_after->face_count() == 0) return;
+    const uint64_t edited_hash = blockout_mesh_hash(*mesh_after);
+    const std::string round_trip = save_scene_text(ed.scene());
+    for (bool old : {false, true}) {
+      CHECK(r832_reopen(ed, old ? "r832-legacy.scene" : "r832-edited.scene", old ? legacy.str() : round_trip, id));
+      const GameObject *piece = ed.scene().find(id), *bo = ed.scene().find(bo_id);
+      const BlockoutPiece *bp = piece ? piece->get<BlockoutPiece>() : nullptr;
+      const Mesh *mesh = bo ? r495_mesh(*bo) : nullptr;
+      CHECK(bp && r832_same_stair(*bp, old ? defaults : edited));
+      CHECK(mesh && blockout_mesh_hash(*mesh) == (old ? original_hash : edited_hash));
+    }
+  });
+
+  test("Architectural Blockout (0832): Portico has a solid roof, Pergola has open rafters, and canopy limits refuse without partial pieces", [] {
+    for (int kind : {kPresetPortico, kPresetPergola}) {
+      const bool open = kind == kPresetPergola;
+      Editor ed;
+      const R500Scene s = r500_make(ed, open ? "pergola" : "portico", 2, 0.04f);
+      const BlockoutPiece *preset = s.piece ? s.piece->get<BlockoutPiece>() : nullptr;
+      CHECK(preset && preset->preset == kind);
+      if (!preset) continue;
+      CHECK(preset->length == 6 && preset->height == 3 && preset->depth == 3 && preset->count == (open ? 9 : 4));
+      BlockoutPiece sizes = *preset;
+      R478Probe inspector;
+      sizes.reflect(inspector);
+      for (const char *field : {"Length", "Height", "Depth", "Post Size", "Thickness", "Count"}) CHECK(inspector.find(field));
+      CHECK(t500_in(s, -2.85f, 1, -1.35f));  // A corner post reaches the ground.
+      CHECK(!t500_in(s, 0, 1, 0));
+      CHECK(t500_in(s, 0, 2.9f, 0));         // Both have material at the middle rafter line.
+      CHECK(t500_in(s, 0.36f, 2.9f, 0) == !open);
+      r832_check_owned_mesh(*s.bo, s.piece->id);
+      ed.command("blockout set height 3.5");
+      r495_built(ed);
+      CHECK(preset->height == 3.5f);
+      CHECK_NEAR(r500_top(*s.bo), 3.5f, 0.05f);
+
+      for (int count : {2, 64}) {
+        // Lengths are roomy at both count boundaries, including the 200 m maximum.
+        sizes.length = count == 2 ? 6.0f : 200.0f;
+        sizes.count = count;
+        std::vector<blockout::Piece> parts;
+        CHECK(blockout_preset_pieces(sizes, s.piece->id, Mat4::identity(), parts, 0.0f, nullptr));
+        CHECK(parts.size() == size_t(open ? 6 + count : 1 + 2 * count));
+      }
+      const std::vector<BlockoutPiece> invalid = [&] {
+        std::vector<BlockoutPiece> cases(3, sizes);
+        cases[0].length = 1.0f;  // 64 members cannot fit in one metre.
+        cases[1].length = 201.0f;
+        cases[2].depth = std::numeric_limits<float>::infinity();
+        return cases;
+      }();
+      for (const BlockoutPiece &bad : invalid) {
+        std::vector<blockout::Piece> parts(1);  // Refusal must leave an earlier piece intact.
+        parts.front().id = 83;
+        std::vector<std::string> notes;
+        CHECK(!blockout_preset_pieces(bad, s.piece->id, Mat4::identity(), parts, 0.0f, &notes));
+        CHECK(parts.size() == 1 && parts.front().id == 83 && !notes.empty());
+      }
+    }
+  });
+}
+
+}  // namespace
+
 void run_blockout_tests() {
   tests_round476();
   tests_round476_engineer();
@@ -26984,4 +27221,5 @@ void run_blockout_tests() {
   tests_round503();
   tests_round547();
   tests_round655_overlaps();
+  tests_round832_architecture();
 }

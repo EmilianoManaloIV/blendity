@@ -356,7 +356,14 @@ void Editor::draw_obj_last_panel(const Recti &view) {
         f("Length", &p.length, 0.01f, mn, mx), f("Span", &p.span, 0.01f, mn, mx), f("Pitch", &p.pitch, 0.5f, 0.0f, 85.0f), f("Overhang", &p.overhang, 0.01f, 0.0f, mx);
         f("Thickness", &p.thickness, 0.01f, 0.0f, mx);
       }
+      if (k == kPresetPortico || k == kPresetPergola) {
+        f("Length", &p.length, 0.01f, mn, 200), f("Height", &p.height, 0.01f, mn, 200), f("Depth", &p.depth, 0.01f, mn, 200);
+        f("Post Size", &p.post_size, 0.005f, mn, 200), f("Thickness", &p.thickness, 0.01f, mn, 200), i("Count", &p.count, 2, 64);
+      }
       if (stairs) f("Flight Width", &p.stair_width, 0.01f, mn, mx), f("Total Height", &p.total_height, 0.01f, mn, mx), f("Length", &p.length, 0.01f, mn, mx);
+      if (k == kPresetStairsL) {
+        f("Second Run", &p.second_run, 0.01f, 0, 200), f("Landing Extra", &p.landing_extra, 0.01f, 0, 200), b("Turn Left", &p.turn_left);
+      }
       if (k == kPresetSpiral) f("Radius", &p.radius, 0.01f, mn, mx), f("Inner Radius", &p.inner_radius, 0.01f, 0.0f, mx), f("Total Height", &p.total_height, 0.01f, mn, mx), f("Turn", &p.turn, 1.0f, -1440.0f, 1440.0f);
       if (stairs || k == kPresetSpiral) i("Steps", &p.steps, 1, 256), b("Fill Under", &p.fill_under);
       if (k == kPresetArcade) {
