@@ -227,6 +227,19 @@ void run_collab_host_menu_tests() {
     CHECK(read && bl::collab::record_value(head.records, "notes/project.md") == message);
   });
 
+  test("Dock sizing (0844): clicking the minimum-width divider preserves the saved split", [] {
+    CollaborationMenuSandbox sandbox;
+    Editor ed;
+    init_network_editor(ed, fs::join(test_dir(), "network-width"));
+    ed.command("layout H(0.92,L(0:0),L(27:0))");
+    r34_steps(ed,3);
+    Recti tab = ed.dock_leaf_rect_for_test(WindowKind::Network);
+    CHECK(tab.w >= 160);
+    const auto saved = ed.windows_layout_for_test();
+    r34_click(ed,tab.x-2,tab.y+tab.h/2);
+    CHECK(ed.windows_layout_for_test() == saved);
+  });
+
   test("Network window (0834): Window opens the dock directly, the splitter resizes it, and the tab reopens", [] {
     CollaborationMenuSandbox sandbox;
     Editor ed;

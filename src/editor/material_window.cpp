@@ -262,7 +262,9 @@ void Editor::draw_materials_window(const Recti &r) {
   /* Grid of previews on top, the selected material's editor below. */
   const bool editing = material_selected_ != nullptr;
   const int available = r.bottom() - bar.bottom();
-  const int grid_h = editing ? std::max(u.px(120), available * 2 / 5) : available;
+  if (available < 1) return;
+  const int reserve = std::min(available / 2, u.row_h()+1);
+  const int grid_h = editing ? std::min(available-reserve, std::max(u.px(120), available * 2 / 5)) : available;
   Recti grid{r.x, bar.bottom(), r.w, grid_h};
   const int tile = u.px(84), pad = u.px(6);
   const int cols = std::max(1, (grid.w - pad) / (tile + pad));
@@ -380,6 +382,7 @@ void Editor::draw_materials_window(const Recti &r) {
   if (!editing) return;
   /* The material's own inspector, outside any object. */
   Recti ed{r.x, grid.bottom() + 1, r.w, r.bottom() - grid.bottom() - 1};
+  if (ed.h < 1 || ed.w <= u.px(18)) return;
   u.canvas.hline(ed.x, ed.right(), ed.y - 1, u.theme.border);
   ui::Id eid = u.id("mat_edit_scroll");
   static int content_h = 0;

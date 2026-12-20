@@ -2038,8 +2038,13 @@ void Editor::dock_draw(DockNode *n) {
     u.canvas.fill_rect(sr, u.theme.border);  // (the frame no longer clears the whole framebuffer)
     if ((hot && !u.any_active()) || split_drag_ == n) u.cursor = n->vertical ? Cursor::ResizeV : Cursor::ResizeH;
     if (split_drag_ == n) {
-      float t = n->vertical ? (u.in.my - n->rect.y) / (float)n->rect.h : (u.in.mx - n->rect.x) / (float)n->rect.w;
-      n->ratio = clampf(t, 0.06f, 0.94f);
+      // A minimum tab width may temporarily displace this divider. Persist only an actual drag.
+      const bool moved = n->vertical ? u.in.my != u.in.pmy : u.in.mx != u.in.pmx;
+      const int extent = n->vertical ? n->rect.h : n->rect.w;
+      if (!u.in.pressed[0] && moved && extent > 0) {
+        const float t = (n->vertical ? u.in.my - n->rect.y : u.in.mx - n->rect.x) / (float)extent;
+        n->ratio = clampf(t, 0.06f, 0.94f);
+      }
       if (!u.in.down[0]) split_drag_ = nullptr;
       u.redraw = true;
     }
