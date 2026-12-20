@@ -4571,6 +4571,10 @@ class Editor {
    * the Recycle Bin. Returns the slots emptied. */
   size_t delete_material(const MaterialPtr &m);
   std::string material_search_;
+  struct OnlineMaterials;
+  std::shared_ptr<OnlineMaterials> online_materials_;
+  bool online_materials_open_ = false;
+  void draw_online_materials(const Recti &r);
   /* ---- Object snapping and camera piloting (object_snap.cpp) ---- */
   bool surface_align_ = false;  // surface snap also turns the object's up to the normal
   uint64_t pilot_cam_ = 0;      // the camera the Scene view is flying

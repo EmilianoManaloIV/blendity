@@ -185,6 +185,7 @@ void Editor::draw_materials_window(const Recti &r) {
   auto &in = u.in;
   if (u.hovered(r) && in.pressed[0]) focused_ = WindowKind::Materials;
   expire_field_reset();
+  if (online_materials_open_) return draw_online_materials(r);
   /* Everything: the scene's materials and the asset files (assets first). */
   struct Entry {
     MaterialPtr m;
@@ -240,7 +241,12 @@ void Editor::draw_materials_window(const Recti &r) {
       for (GameObject *g : selected_objects(false)) assign_material(g, 0, material_selected_);
     u.tooltip("Put the selected material on the selected objects' first slot (also: right-click the tile).");
   }
-  const int search_x = (of_type_fits ? tb.right() : bar.x + u.px(156)) + u.px(6);
+  int search_x = (of_type_fits ? tb.right() : bar.x + u.px(156)) + u.px(6);
+  if (bar.right() - right_buttons - search_x >= u.px(76)) {
+    if (u.button({search_x, bar.y + u.px(3), u.px(70), bh - u.px(6)}, "Online")) online_materials_open_ = true;
+    u.tooltip("Browse CC0 textures. Search and paging fetch previews. Download saves a local copy.");
+    search_x += u.px(76);
+  }
   const Recti sf{search_x, bar.y + u.px(4), std::max(0, std::min(u.px(200), bar.right() - right_buttons - search_x - u.px(6))), bh - u.px(8)};
   u.text_field(u.id("mat_search"), sf, material_search_, nullptr, "Search materials");
   if (!f.empty() && list.size() < all)  // say that the search hides some
