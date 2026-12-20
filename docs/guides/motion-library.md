@@ -23,3 +23,11 @@ CC0-1.0
 ```
 
 See [the role order](../../src/scene/humanoid.h). The packet has a 64 KiB limit, 1 to 900 frames, up to 30 meters of travel in either direction and 1 to 2048 distinct keys. Use ASCII labels up to 64 characters, CC0-1.0 and angles between -180 and 180. A packet cannot contain file links or scripts.
+
+## Audition a move
+
+Click a move to see a neutral skeleton. Select a character and choose **Selected Rig** to try it on a copy. The preview shows mapped joints and links. Hover the target to see the map, including missing parts. For a misidentified handle, return to Animation, select the correct bone and choose **Puppet > Handle Bones** for that role, then **Use the Selected Bone**. That existing command changes the armature. Audition again to check the correction.
+
+**Play Motion** and **Pause Motion** control only this preview. Drag the frame slider to pause and scrub. The speed slider changes playback alone. Toggle looping and choose between **With Travel** and **In Place**. The latter suppresses forward hip travel. **Save New Clip** writes a new clip for the selected rig under Assets/Animations without assigning it. The saved clip retains its native rate. **Cancel Audition** discards the preview and leaves previously saved assets alone.
+
+The skeleton is a simplified pose view. It does not simulate final skinning, controllers, IK or physics. Optional unmapped parts are skipped. If a rig lacks required parts, correct it before saving.

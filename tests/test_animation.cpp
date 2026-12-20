@@ -16737,7 +16737,68 @@ static void tests_animation_0877() {
   });
 }
 
+static void tests_animation_0878() {
+  test("0878: neutral and two selected humanoids sample travel, in-place and missing rigs in isolation", [] {
+    auto moves = motions::starters();
+    Scene s;
+    auto *tall = motions::mannequin(s,"Tall");
+    auto *shorter = motions::mannequin(s,"Short");
+    shorter->set_local_scale({0.75f,0.75f,0.75f});
+    auto *empty = s.create("Empty");
+    const auto before = save_scene_text(s);
+    motions::Audition a;
+    std::string msg;
+    CHECK(!motions::audition(moves[0],&s,empty->id,false,a,msg) && !a.target && !msg.empty());
+    CHECK(motions::audition(moves[1],nullptr,0,false,a,msg) && a.target && !a.links.empty());
+    for (auto *root : {tall,shorter}) {
+      CHECK(motions::audition(moves[0],&s,root->id,false,a,msg));
+      CHECK(a.target && a.target!=root && a.target->id==root->id);
+      if (!a.target) continue;
+      CHECK(a.mapping.find("Hips = ")!=a.mapping.npos);
+      auto hip = humanoid::map(*a.scene,*a.target).part[humanoid::Hips];
+      CHECK(hip);
+      if (!hip) continue;
+      const auto origin = hip->local().position;
+      apply_clip(a.clip,*a.target,30);
+      CHECK(length(hip->local().position-origin)>0.25f);
+      CHECK(motions::audition(moves[0],&s,root->id,true,a,msg));
+      if (!a.target) continue;
+      hip = humanoid::map(*a.scene,*a.target).part[humanoid::Hips];
+      CHECK(hip);
+      if (!hip) continue;
+      const auto place = hip->local().position;
+      apply_clip(a.clip,*a.target,30);
+      CHECK(length(hip->local().position-place)<1e-4f);
+      CHECK(save_scene_text(s)==before);
+    }
+  });
+  test("0878: pause, loop, switch travel and cancel leave the editor and Undo unchanged", [] {
+    Editor ed;
+    ed.init_headless(1480,1050);
+    ed.record_buttons_for_test(true);
+    ed.dock_reset_for_test("L(16:0)");
+    auto *rig = motions::mannequin(ed.scene(),"Audition");
+    ed.mark_changed_for_test("Set up rig");
+    ed.select_for_test(rig->id,false);
+    r34_steps(ed,3);
+    const auto before = save_scene_text(ed.scene());
+    const auto depth = ed.undo_steps_for_test();
+    auto click = [&](const char *name) {
+      Recti r;
+      if (!ed.button_rect_for_test(name,r) || r.empty()) return false;
+      r34_click(ed,r.x+r.w/2,r.y+r.h/2);
+      r34_steps(ed,3);
+      return true;
+    };
+    CHECK(click("Motion Library") && click("Walking Loop / Locomotion / Blendity") && click("Selected Rig"));
+    CHECK(click("Play Motion") && click("Pause Motion") && click("Loop On") && click("With Travel"));
+    CHECK(click("Cancel Audition") && click("Back to Animation"));
+    CHECK(save_scene_text(ed.scene())==before && ed.undo_steps_for_test()==depth && !ed.anim_clip_for_test());
+  });
+}
+
 void run_animation_tests() {
+  tests_animation_0878();
   tests_animation_0877();
   tests_animation_0858();
   tests_round300();

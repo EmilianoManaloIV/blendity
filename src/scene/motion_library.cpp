@@ -2,6 +2,8 @@
 // Motion data only. No extracted paths, references or runtime scripts (ADR 0199).
 #include "motion_library.h"
 #include "humanoid.h"
+#include "body_physics.h"
+#include "retarget.h"
 #include "../core/core.h"
 #include "../core/net.h"
 #include <algorithm>
@@ -153,5 +155,132 @@ bool install(const std::string &project, const std::string &data, std::string &m
   }
   message="Installed "+m.name+" under Assets/Motions.";
   return true;
+}
+GameObject *mannequin(Scene &s, const std::string &name) {
+  auto *arm = s.create(name);
+  arm->add<Armature>();
+  auto bone = [&](GameObject *parent, const std::string &part, Vec3 offset, float length, float angle=0) {
+    auto *g = s.create("mixamorig:"+part,parent);
+    g->set_local_position(offset);
+    g->set_local_rotation(Quat::euler({0,0,angle}));
+    auto *b = g->add<Bone>();
+    b->length = length;
+    b->set_rest(g->local());
+    return g;
+  };
+  auto *hips = bone(arm,"Hips",{0,1,0},0.1f);
+  auto *spine = bone(hips,"Spine",{0,0.1f,0},0.2f);
+  auto *chest = bone(spine,"Spine2",{0,0.2f,0},0.2f);
+  auto *neck = bone(chest,"Neck",{0,0.2f,0},0.1f);
+  bone(neck,"Head",{0,0.1f,0},0.2f);
+  for (int sign : {-1,1}) {
+    const std::string side = sign>0 ? "Left" : "Right";
+    auto *sh = bone(chest,side+"Shoulder",{sign*0.05f,0.15f,0},0.12f,sign*90.f);
+    auto *upper = bone(sh,side+"Arm",{0,0.12f,0},0.28f);
+    auto *lower = bone(upper,side+"ForeArm",{0,0.28f,0},0.25f);
+    bone(lower,side+"Hand",{0,0.25f,0},0.08f);
+    auto *leg = bone(hips,side+"UpLeg",{sign*0.10f,0,0},0.45f,180);
+    auto *shin = bone(leg,side+"Leg",{0,0.45f,0},0.43f);
+    auto *foot = bone(shin,side+"Foot",{0,0.43f,0},0.12f);
+    foot->set_local_rotation(Quat::euler({90,0,0}));
+    foot->get<Bone>()->set_rest(foot->local());
+    bone(foot,side+"ToeBase",{0,0.12f,0},0.06f);
+  }
+  return arm;
+}
+
+bool audition(const Move &move, const Scene *source, uint64_t target, bool in_place, Audition &out, std::string &message) {
+  out = {};
+  Move checked;
+  message = "Invalid motion packet.";
+  if (!parse(packet(move),checked)) return false;
+  Audition a;
+  a.scene = source ? source->clone() : std::make_unique<Scene>();
+  a.target = source ? a.scene->find(target) : mannequin(*a.scene,"Neutral");
+  auto *arm = a.target ? body::find_armature(*a.target) : nullptr;
+  message = "Select a humanoid armature or audition the neutral rig.";
+  if (!arm) return false;
+  auto *origin = mannequin(*a.scene,"Library Source");
+  auto from = humanoid::map(*a.scene,*origin);
+  if (!from.valid()) { message=from.problem; return false; }
+  AnimationClip src;
+  src.name = move.name;
+  src.frame_rate = 30;
+  src.length = float(move.frames);
+  for (const auto &key : move.keys) {
+    auto *joint = from.part[key.part];
+    if (!joint) { message="Missing source role: "+std::string(humanoid::kPartNames[key.part]); return false; }
+    const auto rest = joint->get<Bone>()->rest_rotation.to_euler();
+    src.track(anim_path(*origin,*joint),"Rotation",key.axis).set_key(float(key.frame),rest[key.axis]+key.degrees);
+  }
+  if (move.travel && !in_place && from.part[humanoid::Hips]) {
+    auto &track = src.track(anim_path(*origin,*from.part[humanoid::Hips]),"Position",2);
+    track.set_key(0,0,AnimLinear);
+    track.set_key(src.length,move.travel,AnimLinear);
+  }
+  RetargetResult result;
+  if (!retarget_clip(*a.scene,src,*origin,*a.target,a.clip,result)) {
+    if (!result.notes.empty()) message=result.notes.front();
+    return false;
+  }
+  a.clip.name = move.name;
+  const auto map = humanoid::map(*a.scene,*const_cast<GameObject *>(arm));
+  std::set<GameObject *> seen;
+  for (int i=0; i<humanoid::kParts; ++i) {
+    auto *g = map.part[i];
+    if (!g) {
+      a.mapping += std::string(humanoid::kPartNames[i])+" missing\n";
+      continue;
+    }
+    const auto path = anim_path(*a.target,*g);
+    if (anim_target(*a.target,path)!=g || !seen.insert(g).second || path.find_first_of("\r\n\t")!=path.npos) {
+      message="Ambiguous bone mapping. Rename or remap the bones first.";
+      return false;
+    }
+    a.mapping += std::string(humanoid::kPartNames[i])+" = "+g->name+"\n";
+    if (g->parent) a.links.emplace_back(g->parent,g);
+  }
+  if (a.links.empty()) { message="No mapped bones."; return false; }
+  apply_clip(a.clip,*a.target,0);
+  AABB bounds;
+  for (auto &link : a.links) bounds.add(link.second->world_position());
+  a.center = bounds.center();
+  a.scale = std::max(0.01f,length(bounds.max-bounds.min));
+  message = std::to_string(result.parts)+" mapped parts";
+  if (!result.notes.empty()) message += " / "+result.notes.front();
+  out = std::move(a);
+  return true;
+}
+
+bool save_new_clip(const std::string &project, const AnimationClip &clip, std::string &path) {
+  path.clear();
+  if (project.empty() || clip.tracks.empty()) return false;
+  std::error_code ec;
+  auto root = disk::canonical(disk::u8path(project),ec);
+  if (ec) return false;
+  const auto assets = root/"Assets", dir = assets/"Animations";
+  if (disk::canonical(assets,ec)!=assets || ec) return false;
+  disk::create_directory(dir,ec);
+  if (ec || disk::canonical(dir,ec)!=dir || ec) return false;
+  const auto bytes = save_clip_text(clip);
+  const auto base = label(clip.name) ? clip.name : "Motion";
+  for (int i=0; i<1000; ++i) {
+    auto name = "Motion "+base+(i ? " "+std::to_string(i) : "")+".anim";
+    auto file = dir/disk::u8path(name);
+#ifdef _WIN32
+    FILE *out = _wfopen(file.c_str(),L"wbx");
+#else
+    FILE *out = std::fopen(file.c_str(),"wbx");
+#endif
+    if (!out) {
+      if (!disk::exists(file,ec) || ec) return false;
+      continue;
+    }
+    const bool ok = std::fwrite(bytes.data(),1,bytes.size(),out)==bytes.size();
+    if (std::fclose(out)!=0 || !ok) { disk::remove(file,ec); return false; }
+    path = "Assets/Animations/"+name;
+    return true;
+  }
+  return false;
 }
 }  // namespace bl::motions
