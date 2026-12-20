@@ -58,15 +58,27 @@ bool parse(const std::string &data, Move &result) {
     if (!s.empty() && s.back()=='\r') s.pop_back();
     return label(s);
   };
+  // Keep each numeric row independent so a truncated key cannot borrow the next key's part.
+  auto numbers = [](const std::string &row, auto &...fields) {
+    std::istringstream values(row);
+    values.imbue(std::locale::classic());
+    auto read = [&](auto &field) {
+      if (!(values >> field)) return false;
+      const int c = values.peek();
+      return c == std::char_traits<char>::eof() || c == ' ' || c == '\t' || c == '\r';
+    };
+    return (read(fields) && ...) && (values >> std::ws).eof();
+  };
   Move m;
-  std::string tag;
+  std::string tag, row;
   if (!line(tag) || tag!="blendity_move 1" || !line(m.name) || !line(m.category) || !line(m.source) ||
-      !line(m.license) || m.license!="CC0-1.0" || !(in>>m.frames>>m.travel) || m.frames<1 || m.frames>900 ||
+      !line(m.license) || m.license!="CC0-1.0" || !std::getline(in,row) ||
+      !numbers(row,m.frames,m.travel) || m.frames<1 || m.frames>900 ||
       !(std::fabs(m.travel)<=30)) return false;
   std::set<std::tuple<int,int,int>> used;
-  while (in>>std::ws && !in.eof()) {
+  while (std::getline(in,row)) {
     Key k;
-    if (!(in>>k.part>>k.axis>>k.frame>>k.degrees) || k.part<0 || k.part>=humanoid::kParts ||
+    if (!numbers(row,k.part,k.axis,k.frame,k.degrees) || k.part<0 || k.part>=humanoid::kParts ||
         k.axis<0 || k.axis>2 || k.frame<0 || k.frame>m.frames || !(std::fabs(k.degrees)<=180) ||
         m.keys.size()>=2048 || !used.emplace(k.part,k.axis,k.frame).second) return false;
     m.keys.push_back(k);

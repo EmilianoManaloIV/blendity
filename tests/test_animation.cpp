@@ -16713,6 +16713,18 @@ static void tests_animation_0877() {
     auto library = motions::installed(root);
     CHECK(library.size()==3 && !library.back().bundled && library.back().name==m.name);
   });
+  test("0877: local packets keep duration and key rows separate and preserve the last valid move on failure", [] {
+    const std::string header = "blendity_move 1\r\nWrist turn\r\nGesture\r\nExample\r\nCC0-1.0\r\n";
+    motions::Move parsed;
+    CHECK(motions::parse(header+"30 0\r\n12\t2 0 -15\r\n12 2 30 0",parsed));
+    CHECK(parsed.keys.size()==2 && parsed.keys.front().degrees==-15);
+    const auto before = motions::packet(parsed);
+    for (const char *bad : {"30\n0 12 2 0 15\n", "30 0\n12 2 0\n15 12 2 30 0\n",
+                            "30 0\n12 2 0 15 12 2 30 0\n", "30 0\n12 2 0-15\n"}) {
+      CHECK(!motions::parse(header+bad,parsed));
+      CHECK(motions::packet(parsed)==before);
+    }
+  });
   test("0877: open and close Motion Library without assigning a clip or changing the scene", [] {
     Editor ed;
     ed.init_headless(1480,900);

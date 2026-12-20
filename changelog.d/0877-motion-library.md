@@ -4,12 +4,13 @@
 
 **Changed (task 0877, ADR 0199)**
 - Find an original walk or a wave, review local motion packets and open Mixamo in your browser.
+- Reject incomplete or combined key rows during local motion review.
 
 **Checked:** Task 0877 records the controls and verification status.
 
 <!-- README -->
 after: - **The Learn tab**
-- [Motion Library](docs/guides/motion-library.md) ? Find an original walk or a wave, review local motion packets and open Mixamo in your browser.
+- [Motion Library](docs/guides/motion-library.md) — Find an original walk or a wave, review local motion packets and open Mixamo in your browser.
 
 <!-- docs/USABILITY.md -->
 after: | Nothing could be animated.

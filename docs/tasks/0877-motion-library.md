@@ -21,7 +21,7 @@ Offline starter walk and upper-body gesture. Explicit local bounded data-only pa
 ## Acceptance criteria
 1. Filter by name, category, source and duration without network access.
 2. Report original content source, license, size and installed status. Import only bounded documented packets without executable or external content.
-3. Refuse damaged, unsupported and duplicate packs without rewriting existing files.
+3. Refuse damaged, unsupported and duplicate packs without rewriting existing files. Require one duration row and one complete key per subsequent row. Accept LF and CRLF with an optional final newline.
 
 ## Tests and checks to run
 Hub runs BLENDITY_TEST_FILTER=0877, animation, assets and editor groups on Windows and Linux, full CI under ADR 0134 and editor stress. Use scratch data only.
