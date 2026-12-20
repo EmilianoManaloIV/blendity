@@ -112,7 +112,7 @@ def check_rows(tables, csv_lines):
     available = Counter(csv_lines)
     alerts = []
     checked = 0
-    for title, rows in tables.items():
+    for title, rows in measurement_tables(tables).items():
         for head, body in perf_suite.split_tables(rows):
             for row in body:
                 expected = title + "," + ",".join(map(cell, row))
@@ -172,8 +172,57 @@ def inspect(folder, plan):
                 (latest, csv, folder / "run.log", folder / "exit.json")})
 
 
+def measurement_tables(tables):
+    # stress_main appends these measurements to the operator table without
+    # a new header. Keep raw cell text intact for exact CSV verification.
+    title = "Vertex groups through every Edit Mode operator"
+    if title not in tables:
+        return tables
+    output = []
+    for head, body in perf_suite.split_tables(tables[title]):
+        output.append(perf_suite.HEADER + head)
+        for row in body:
+            if not row[0].endswith("(ms)") and row[-2:] != ["-", "-"]:
+                output.append(row)
+                continue
+            if (head != ["mesh", "ops", "size errors", "bad weights", "moved weights"]
+                    or row[3:] != ["-", "-"] or not all(re.fullmatch(r"\d+\.\d+", v) for v in row[1:3])):
+                raise ValueError(f"ambiguous vertex group timing: {row}")
+            if re.fullmatch(r"Weight Paint on \d+ vertices: a dab / a stroke's press and release \(ms\)", row[0]):
+                units = ["dab ms", "press and release ms"]
+            elif re.fullmatch(r"Subdivision of \d+ vertices: no groups / two groups carried \(ms\)", row[0]):
+                units = ["no groups ms", "two groups carried ms"]
+            else:
+                raise ValueError(f"unknown vertex group timing: {row}")
+            output.extend([perf_suite.HEADER + ["operation", *units, "-", "-"], row, perf_suite.HEADER + head])
+    return {**tables, title: output}
+
+
+def duration_scale(column):
+    # Require a unit token, never a possessive or a rate denominator.
+    units = list(re.finditer(r"(?:^|[\s(\[])(ms|s)\b", column, re.I))
+    if len(units) != 1 or re.search(r"(?:/|\bper)\s*\(?\s*$", column[:units[0].start(1)], re.I):
+        return None
+    return 1 if units[0].group(1).lower() == "ms" else 1000
+
+
+def comparison_tables(path):
+    # The shared comparator also checks frames and memory. Mask only its
+    # spurious duration matches so they cannot hide a later true timing.
+    result = {}
+    for title, rows in measurement_tables(perf_suite.read_tables(str(path))).items():
+        output = result[title] = []
+        for head, body in perf_suite.split_tables(rows):
+            output.append(perf_suite.HEADER + head)
+            mask = {i for i, column in enumerate(head) if i and perf_suite.time_column(column)
+                    and re.search(r"\b(?:ms|s)\b", column, re.I) and duration_scale(column) is None}
+            for row in body:
+                output.append(["" if i in mask and v != "OVER" else v for i, v in enumerate(row)] if mask else row)
+    return result
+
+
 def audit(root, plan, baseline):
-    base = perf_suite.read_tables(str(baseline))
+    base = comparison_tables(baseline)
     if not base:
         raise ValueError("provide a populated baseline")
     result = dict(plan=plan, baseline=str(baseline), baseline_sha256=digest(baseline),
@@ -184,11 +233,11 @@ def audit(root, plan, baseline):
         folder = root / name
         try:
             receipt = inspect(folder, plan)
+            tables = comparison_tables(folder / "latest.md")
         except (OSError, ValueError) as exc:
             result["incomplete"][name] = str(exc)
             continue
         result["receipts"][name] = receipt
-        tables = perf_suite.read_tables(str(folder / "latest.md"))
         if len(receipt["executed"]) > 1:
             tables = {title: rows for title, rows in tables.items() if title not in seen}
         seen.update(tables)
@@ -206,12 +255,10 @@ def audit(root, plan, baseline):
                     measurable = True
                     if found and i < len(found[1]) and (perf_suite.numeric(found[1][i]) or 0) > 0:
                         comparable = True
-                    if re.search(r"\bms\b", column, re.I):
-                        ms = value
-                    elif re.search(r"\bs\b", column):
-                        ms = 1000 * value
-                    else:
+                    scale = duration_scale(column)
+                    if scale is None:
                         continue
+                    ms = scale * value
                     result["slow_rows"].append(dict(ms=ms, section=name, table=title, row=label,
                                                     occurrence=occurrence, column=column))
                 if measurable and not comparable:

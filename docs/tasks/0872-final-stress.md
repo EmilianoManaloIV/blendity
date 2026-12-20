@@ -15,12 +15,13 @@ Account for every section registered by the reviewed build and prioritize measur
 - Exclude source changes to the native runner, quick-mode substitutes and automatic release approval.
 
 ## Likely files
-- tools/studio_stress.py and tools/test_studio_stress.py
+- tools/studio_stress.py, tools/test_studio_stress.py and tools/test_studio_stress_timing.py
 
 ## Acceptance criteria
 1. Derive the inventory from the exact reviewed source. Include named-only and windowed cases. Check complete start and finish markers for each requested name despite substring selection.
 2. Require external scratch, full mode, distinct projects, source and executable identity, retained raw logs, Markdown and CSV. Preserve failures and surface skipped and unsupported paths separately.
 3. Use existing comparison rules and rank slow rows in common units with source locations. Check geometry and other correctness counters independently. Report gaps, triage each issue and rerun affected cases and the final suite after fixes.
+4. Rank only unambiguous milliseconds or seconds. Exclude possessive labels, rates and counts. Treat the two vertex group timing rows appended under the operator checks as pairs of durations only when their native labels and shape match. Reject ambiguous variants and retain genuine counter findings, including Line Art budget misses.
 
 ## Tests and checks to run
 Synthetic registry and receipt checks, including damaged and incomplete runs. Hub runs the final Windows and Linux suites after review, with GPU and display windows reserved separately. Compare against matching hardware and settings and retain affected unit groups and full CI evidence.
