@@ -5,6 +5,8 @@
 #include "test_common.h"
 #include "test_panoramic.h"
 #include "../src/core/view_perf.h"
+#include "../src/core/project_files.h"
+#include "../src/editor/version_control.h"
 #include "../src/core/allocator.h"
 #include "../src/render/canvas.h"
 #include "../src/render/colormanagement.h"
@@ -8055,7 +8057,7 @@ static void tests_round411() {
     /* The sweep's lists: every console verb (sorted, unique), the keymap actions, the windows. */
     const std::vector<std::string> &verbs = console_command_names();
     CHECK(verbs.size() > 200 && std::is_sorted(verbs.begin(), verbs.end()) && std::adjacent_find(verbs.begin(), verbs.end()) == verbs.end());
-    CHECK(std::find(verbs.begin(), verbs.end(), "perf") != verbs.end() && shortcut_actions().size() > 100 && (int)WindowKind::Count == 27);
+    CHECK(std::find(verbs.begin(), verbs.end(), "perf") != verbs.end() && shortcut_actions().size() > 100 && (int)WindowKind::Count == 28);
   });
 }
 
@@ -17867,6 +17869,247 @@ static void tests_task0658_play_pose() {
   });
 }
 
+static void tests_project_recovery_0835() {
+  namespace pf = bl::project_files;
+  namespace disk = std::filesystem;
+  test("0835: the Projects and Recovery window offers New, Open, Save and GitHub setup", [] {
+    Editor ed;
+    ed.init_headless(1200, 800);
+    ed.record_buttons_for_test(true);
+    auto click = [&](const char *key) {
+      ed.step_frame_headless();
+      Recti button;
+      if (!ed.button_rect_for_test(key, button)) return false;
+      r34_click(ed, button.x + button.w / 2, button.y + button.h / 2);
+      return true;
+    };
+    CHECK(click("menubar:File"));
+    CHECK(click("menu:Projects and Recovery..."));
+    ed.step_frame_headless();
+    Recti button;
+    CHECK(ed.button_rect_for_test("menu:Close", button));
+    CHECK(ed.button_rect_for_test("menu:New Project...", button));
+    CHECK(ed.button_rect_for_test("menu:Open Project...", button));
+    CHECK(ed.button_rect_for_test("menu:Save Project", button));
+    CHECK(click("menu:Set Up GitHub..."));
+    CHECK(ed.version_control_for_test().setup);
+  });
+  test("0835: moving a multi-scene project preserves its active scene and refuses paths outside Assets", [] {
+    const auto parent = disk::u8path(test_run_dir(test_dir(), test_run_stamp(), 835));
+    const auto root = parent / "Original", moved = parent / "Moved";
+    const auto scenes = root / "Assets" / "Scenes";
+    std::string error, data;
+    CHECK(pf::create(root.u8string(), error));
+    CHECK(disk::is_directory(scenes));
+    CHECK(fs::write_file((scenes / "First.scene").u8string(), "first"));
+    CHECK(fs::write_file((scenes / "Second.scene").u8string(), "second"));
+    CHECK(pf::remember(root.u8string(), (scenes / "First.scene").u8string(), error));
+    CHECK(pf::remember(root.u8string(), (scenes / "Second.scene").u8string(), error));
+    CHECK(!pf::create(root.u8string(), error));
+    const auto outside = parent / "Private.scene";
+    CHECK(fs::write_file(outside.u8string(), "private"));
+    CHECK(!pf::remember(root.u8string(), outside.u8string(), error));
+    std::error_code ec;
+    disk::rename(root, moved, ec);
+    CHECK(!ec);
+    if (ec) return;
+    const auto active = moved / "Assets" / "Scenes" / "Second.scene";
+    CHECK(disk::u8path(pf::entry(moved.u8string())) == disk::absolute(active));
+    CHECK(fs::read_file((active.parent_path() / "First.scene").u8string(), data) && data == "first");
+    const auto manifest = (moved / "Blendity.project").u8string();
+    CHECK(fs::read_file(manifest, data));
+    const auto pos = data.find("Assets/Scenes/Second.scene");
+    CHECK(pos != data.npos);
+    if (pos == data.npos) return;
+    data.replace(pos, sizeof("Assets/Scenes/Second.scene") - 1, "../Private.scene");
+    CHECK(fs::write_file(manifest, data));
+    CHECK(pf::entry(moved.u8string()).empty());
+  });
+
+  test("0835: reserving the same scene name twice keeps both files and an empty replacement preserves saved bytes", [] {
+    const auto root = test_run_dir(test_dir(), test_run_stamp(), 835);
+    std::string first, second, error, data;
+    CHECK(pf::create(root, error));
+    CHECK(pf::reserve_scene(root, "Drawing", first, error));
+    CHECK(pf::reserve_scene(root, "Drawing", second, error));
+    CHECK(!first.empty() && !second.empty() && first != second);
+    CHECK(pf::inside_assets(root, first) && pf::inside_assets(root, second));
+    CHECK(pf::replace_scene(first, "previous saved scene"));
+    CHECK(!pf::replace_scene(first, ""));
+#ifndef _WIN32
+    using P = disk::perms;
+    const auto file = disk::u8path(first);
+    const auto private_mode = P::owner_read | P::owner_write;
+    disk::permissions(file, private_mode);
+    CHECK(pf::replace_scene(first, "previous saved scene"));
+    CHECK((disk::status(file).permissions() & P::all) == private_mode);
+    disk::permissions(file, P::owner_read);
+    CHECK(!pf::replace_scene(first, "unexpected change"));
+    disk::permissions(file, private_mode);
+#endif
+    CHECK(fs::read_file(first, data) && data == "previous saved scene");
+    CHECK(fs::read_file(second, data) && data.empty());
+  });
+
+  test("0835: a linked Scenes folder cannot reserve a scene in another folder", [] {
+    const auto parent = disk::absolute(disk::u8path(test_run_dir(test_dir(), test_run_stamp(), 835)));
+    const auto root = parent / "Project", outside = parent / "Other";
+    const auto scenes = root / "Assets" / "Scenes";
+    CHECK(fs::make_dirs(scenes.parent_path().u8string()));
+    CHECK(fs::make_dirs(outside.u8string()));
+    std::error_code ec;
+    disk::create_directory_symlink(outside, scenes, ec);
+#ifdef _WIN32
+    if (ec.value() == 1314) {
+      std::printf("    Skipped linked Scenes fixture: Windows symlink privilege unavailable.\n");
+      return;
+    }
+#endif
+    CHECK(!ec);
+    if (ec) return;
+    std::string path, error;
+    CHECK(!pf::reserve_scene(root.u8string(), "Drawing", path, error));
+    CHECK(disk::is_empty(outside));
+  });
+
+  test("0835: interrupted and repeated checkpoints preserve the last good copy and retain 24 finished versions", [] {
+    const auto root = test_run_dir(test_dir(), test_run_stamp(), 835);
+    std::string error, data;
+    CHECK(pf::create(root, error));
+    CHECK(pf::checkpoint(root, "First", "0", error));
+    const auto initial = pf::history(root);
+    CHECK(initial.size() == 1);
+    if (initial.size() != 1) return;
+    const auto dir = disk::u8path(initial.front()).parent_path();
+    CHECK(dir.parent_path() == disk::absolute(disk::u8path(root)));
+    CHECK(dir.filename() != "Assets");
+    const auto partial = (dir / ".pending-interrupted").u8string();
+    CHECK(fs::write_file(partial, "partial"));
+    CHECK(!pf::recovery_path(root, partial));
+    CHECK(pf::checkpoint(root, "First", "0", error));
+    CHECK(pf::history(root) == initial);
+    CHECK(fs::read_file(initial.front(), data) && data == "0");
+    for (int i = 1; i <= 26; ++i)
+      CHECK(pf::checkpoint(root, "First", std::to_string(i), error));
+    const auto kept = pf::history(root);
+    CHECK(kept.size() == 24);
+    for (size_t i = 0; i < kept.size(); ++i) {
+      CHECK(pf::recovery_path(root, kept[i]));
+      CHECK(fs::read_file(kept[i], data) && data == std::to_string(26 - int(i)));
+    }
+    CHECK(!fs::exists(initial.front()));
+  });
+
+  test("0835: ten minutes of dirty authoring creates a recovery scene while idle and Play preserve saved scenes", [] {
+    const auto root = disk::absolute(disk::u8path(test_run_dir(test_dir(), test_run_stamp(), 835))).generic_u8string();
+    const auto first = fs::join(root, "Assets/Scenes/First.scene");
+    const auto second = fs::join(root, "Assets/Scenes/Second.scene");
+    struct RestoreProject {
+      std::string project, assets;
+      ~RestoreProject() {
+        if (project.empty()) clear_env("BLENDITY_PROJECT");
+        else set_env("BLENDITY_PROJECT", project);
+        set_asset_root(assets);
+      }
+    } restore{std::getenv("BLENDITY_PROJECT") ? std::getenv("BLENDITY_PROJECT") : "", asset_root()};
+    set_env("BLENDITY_PROJECT", root);
+    // Start with a legacy project lacking a manifest.
+    CHECK(fs::make_dirs(fs::parent(first)));
+    const auto settings = fs::join(root, "ProjectSettings/Editor.txt");
+    CHECK(fs::make_dirs(fs::parent(settings)));
+    CHECK(fs::write_file(settings, "keep legacy settings"));
+    Editor ed;
+    ed.init_headless(640, 400);
+    ed.set_async_jobs_for_test(false);
+    CHECK(save_scene(ed.scene(), first));
+    ed.open_scene_asked(first);
+    ed.save_project_for_test();
+    CHECK(disk::u8path(pf::entry(root)) == disk::u8path(first));
+    std::string sibling, saved, current, error;
+    CHECK(fs::read_file(first, sibling));
+    ed.command("create Cube");
+    ed.command("save Second");
+    ed.save_project_for_test();
+    CHECK(disk::u8path(pf::entry(root)) == disk::u8path(second));
+    CHECK(fs::read_file(second, saved));
+    const auto saved_count = ed.scene().object_count();
+    ed.open_scene_asked(first);
+    CHECK(disk::u8path(pf::entry(root)) == disk::u8path(first));
+    ed.open_scene_asked(second);
+    CHECK(disk::u8path(pf::entry(root)) == disk::u8path(second));
+    CHECK(ed.scene().object_count() == saved_count);
+    const std::string material_rel = "Assets/RecoveryWitness.mat";
+    const auto material_file = fs::join(root, material_rel);
+    Material disk_material;
+    disk_material.roughness = 0.875f;
+    const auto material_bytes = save_material_text(disk_material);
+    CHECK(fs::write_file(material_file, material_bytes));
+    auto witness_slot = [&]() -> MeshRenderer * {
+      const auto sphere = by_name(ed.scene(), "Sphere");
+      return sphere ? sphere->get<MeshRenderer>() : nullptr;
+    };
+    auto renderer = witness_slot();
+    CHECK(renderer);
+    if (!renderer) return;
+    auto inline_material = std::make_shared<Material>();
+    inline_material->asset_path = material_rel;
+    inline_material->roughness = 0.125f;
+    renderer->materials = {inline_material};
+    ed.project_recovery_tick_for_test(10);
+    ed.command("create Cube");
+    ed.project_recovery_tick_for_test(609);
+    CHECK(pf::history(root).empty());
+    ed.project_recovery_tick_for_test(610);
+    const auto points = pf::history(root);
+    CHECK(points.size() == 1);
+    if (points.size() != 1) return;
+    Scene snapshot;
+    CHECK(load_scene(points.front(), snapshot, error));
+    CHECK(snapshot.object_count() == saved_count + 1);
+    ed.project_recovery_tick_for_test(1210);
+    CHECK(pf::history(root) == points);
+    ed.command("create Cube");
+    ed.command("play");
+    CHECK(ed.playing_for_test());
+    ed.project_recovery_tick_for_test(1810);
+    CHECK(pf::history(root) == points);
+    ed.command("stop");
+    ed.record_buttons_for_test(true);
+    ed.open_scene_asked(points.front());
+    CHECK(ed.unsaved_dialog_open_for_test());
+    CHECK(ed.scene().object_count() == saved_count + 2);
+    ed.step_frame_headless();
+    const auto &buttons = ed.ui_for_test().button_rects;
+    auto discard = buttons.find("unsaved:Don't Save");
+    CHECK(discard != buttons.end());
+    if (discard == buttons.end()) return;
+    const auto button = discard->second;
+    r34_click(ed, button.x + button.w / 2, button.y + button.h / 2);
+    CHECK(ed.scene_dirty_for_test() && ed.scene().path.empty());
+    CHECK(ed.scene().object_count() == snapshot.object_count());
+    CHECK(ed.undo_steps_for_test() == 0);
+    renderer = witness_slot();
+    CHECK(renderer && renderer->materials.size() == 1 && renderer->materials.front());
+    if (!renderer || renderer->materials.size() != 1 || !renderer->materials.front()) return;
+    CHECK(renderer->materials.front()->asset_path.empty());
+    CHECK_NEAR(renderer->materials.front()->roughness, 0.125f, 1e-5f);
+    ed.command("create Cube");
+    ed.step_frame_headless();
+    ed.command("undo");
+    CHECK(ed.scene().object_count() == snapshot.object_count());
+    CHECK(disk::u8path(pf::entry(root)) == disk::u8path(second));
+    ed.save_project_for_test();
+    const auto recovered = pf::entry(root);
+    CHECK(!recovered.empty() && disk::u8path(recovered) != disk::u8path(second));
+    Scene reopened;
+    CHECK(load_scene(recovered, reopened, error) && reopened.object_count() == snapshot.object_count());
+    CHECK(fs::read_file(first, current) && current == sibling);
+    CHECK(fs::read_file(second, current) && current == saved);
+    CHECK(fs::read_file(settings, current) && current == "keep legacy settings");
+    CHECK(fs::read_file(material_file, current) && current == material_bytes);
+  });
+}
+
 void run_editor_tests() {
   round15_tests();
   round28_tests();
@@ -17990,5 +18233,6 @@ void run_editor_tests() {
   tests_round657_view_transform();
   tests_round671_scene_raster();
   tests_task0658_play_pose();
+  tests_project_recovery_0835();
   coverage_tests();
 }

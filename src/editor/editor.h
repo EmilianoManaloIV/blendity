@@ -1127,6 +1127,8 @@ class Editor {
   Vec2 render_pan_for_test() const { return render_pan_; }
   VersionControlState &version_control_for_test() { return version_control_state(); }
   bool scene_dirty_for_test() const { return scene_dirty_; }
+  void project_recovery_tick_for_test(double now) { project_recovery_tick(now); }
+  void save_project_for_test() { save_project(); }
   void clear_scene_dirty_for_test() { scene_dirty_ = false; }  // (round 479: a saved scene)
   bool playing_for_test() const { return playing_; }
   void request_close_for_test() { request_close(); }
@@ -5273,6 +5275,16 @@ class Editor {
 
   /* ---- project ---- */
   std::string project_root_, assets_dir_, papers_dir_, prefs_path_, screenshots_dir_;
+  double recovery_due_ = -1;
+  std::future<std::string> recovery_job_;
+  std::vector<std::string> recovery_files_;
+  bool project_home_pending_ = false;
+  void project_recovery_tick(double now);
+  void project_home();
+  void draw_project_home();
+  void choose_project(bool create);
+  void project_github_setup();
+  void save_project();
 
   /* ---- scene, selection, undo ---- */
   std::unique_ptr<Scene> scene_, stable_, play_backup_;
@@ -7977,7 +7989,7 @@ class Editor {
   int stress_kind_ = 0;
 
   /* ---- dialogs ---- */
-  enum class Dialog { None, SaveAs, OpenScene, ImportObj, About, Preferences, Export, FirstRunTier, Update, History, Libraries, MoonRay, Ai, ImportPreview, UnsavedChanges, Boolean, ExportTextures, Report, Bake, SaveSmat, HairRig, Unbake, SourceImport, Collaboration } dialog_ = Dialog::None;
+  enum class Dialog { None, SaveAs, OpenScene, ImportObj, About, Preferences, Export, FirstRunTier, Update, History, Libraries, MoonRay, Ai, ImportPreview, UnsavedChanges, Boolean, ExportTextures, Report, Bake, SaveSmat, HairRig, Unbake, SourceImport, Collaboration, ProjectHome } dialog_ = Dialog::None;
   int dialog_shown_ = 0;  // which dialog has had its popup opened (task 0290: this editor's own - a file static carried one editor's open dialog into the next)
   /* Updates (task 0079, updater.cpp): the releases list asked for in the background, the build offered or picked,
    * and an installer being downloaded. */

@@ -3,6 +3,7 @@
 #include "../scene/unity_scene.h"
 #include "../scene/budget.h"
 #include "editor.h"
+#include "../core/project_files.h"
 #include "editor_collaboration.h"
 #include "../core/collab_project.h"
 #include "../scene/blockout_piece_stack.h"  // (round 514)
@@ -92,6 +93,7 @@ Editor::~Editor() {
   blockout_publish_piece_sources({});  // (round 480: no object of a scene that is going is a Blockout's piece)
   if (g_eval_hook_owner == this) g_eval_hook_owner = nullptr, GameObject::slow_eval_hook = nullptr;
   save_job_wait();         // (a save in flight finishes - its file is whole)
+  if (recovery_job_.valid()) recovery_job_.wait();
   mesh_job_.reset();
   open_job_.reset();
   import_job_.reset();
@@ -191,13 +193,14 @@ bool Editor::init(int argc, char **argv) {
   final_pt_.set_background_gpu_open(true);
   std::string scene_arg = scene_in_args(argc, argv), layout_arg;  // (a double-clicked .scene: task 0076)
   for (int i = 1; i < argc; ++i) {
+    if (std::string(argv[i]) == "--project-home") project_home_pending_ = true;
     if (std::string(argv[i]) != "--project") continue;
+    project_home_pending_ = true;
     if (++i >= argc || !fs::is_dir(argv[i])) {
       Log::error("--project requires an existing project directory");
       return false;
     }
     project_root_ = argv[i];
-    break;
   }
   resolve_project_paths(scene_arg);
   load_prefs();
@@ -230,12 +233,16 @@ bool Editor::init(int argc, char **argv) {
   if (layout_arg.empty()) restore_windows(windows_pref_);  // (the windows of the last session, task 0187)
   scene_ = std::make_unique<Scene>();
   std::string sample = fs::join(assets_dir_, "Scenes/SampleScene.scene");
+  if (scene_arg.empty()) scene_arg = project_files::entry(project_root_);
   if (!scene_arg.empty()) open_scene(scene_arg);
   else if (fs::exists(sample)) open_scene(sample);
   else {
     build_starter_scene(*scene_);
     scene_->path = sample;
-    save_scene(*scene_, sample);
+    if (save_scene(*scene_, sample) && fs::exists(fs::join(project_root_, "Blendity.project"))) {
+      std::string error;
+      if (!project_files::remember(project_root_, sample, error)) Log::warn("%s", error.c_str());
+    }
   }
   stable_ = scene_->clone();
   Log::info("Welcome to Blendity %s - Blender's modeling core inside a Unity-style editor.", kVersion);
@@ -409,9 +416,11 @@ int Editor::run() {
     if (ui_.redraw || first) timeout = 0;
     if (!windows_.empty()) timeout = std::min(timeout, 50);  // (X11 and Cocoa wake for the main window's events only)
     if (collaboration_) timeout = std::min(timeout, 40);
+    if (scene_dirty_) timeout = std::min(timeout, 1000);
     poll_events(window_, events, timeout);
     gather_window_events();
     now = now_seconds();
+    project_recovery_tick(now);
     bool need = first || !events.empty() || ui_.redraw || continuous || (ui_.next_wakeup > 0 && now >= ui_.next_wakeup);
     if (collaboration_ && collaboration_->changed()) need = true;
     for (auto &w : windows_) need = need || !w->pending.empty() || w->ui.redraw || (w->ui.next_wakeup > 0 && now >= w->ui.next_wakeup);
@@ -1139,6 +1148,11 @@ void Editor::draw_menubar(const Recti &r) {
   auto has_sel = !selection_.empty();
   u.popup(u.id("File"), u.px(260), [this, has_sel] {
     auto &u = ui_;
+    if (u.menu_item("Projects and Recovery...")) project_home();
+    if (u.menu_item("New Project...")) choose_project(true);
+    if (u.menu_item("Open Project...")) choose_project(false);
+    if (u.menu_item("Save Project")) save_project();
+    if (u.menu_item("Set Up GitHub...")) project_github_setup();
     if (u.menu_item("New Scene", key("file.new").c_str())) new_scene_asked();
     if (u.menu_item("Open Scene...", key("file.open").c_str())) open_scene_dialog_asked();
     if (u.menu_item("Clone from GitHub...")) open_version_control_clone();
@@ -2715,6 +2729,14 @@ bool Editor::open_scene_landed(const std::string &path, std::unique_ptr<Scene> s
   if (edit_mode_) exit_edit_mode();
   render_job_wait("the scene opened");  // (round 412)
   scene_ = std::move(s);
+  const bool recovered = !shared && project_files::recovery_path(project_root_, path);
+  if (recovered) {
+    scene_->path.clear();
+    scene_->for_each([](GameObject &g) {
+      if (auto *mr = g.get<MeshRenderer>())
+        for (auto &mat : mr->materials) if (mat) mat->asset_path.clear();
+    });
+  }
   autopose_.locks.clear(), autopose_.bone = 0, autopose_.body = body::Body();  // (another scene's ids)
   mesh_owner_shown_.clear();  // (round 469: the same - this scene is seen for the first time)
   if (!shared) {
@@ -2726,8 +2748,15 @@ bool Editor::open_scene_landed(const std::string &path, std::unique_ptr<Scene> s
   undo_.clear();
   redo_.clear();
   clear_selection();
-  scene_dirty_ = false;
-  if (!shared) note_recent_scene(path);
+  scene_dirty_ = recovered;
+  if (!shared && !recovered) {
+    note_recent_scene(path);
+    if (fs::exists(fs::join(project_root_, "Blendity.project")) && project_files::inside_assets(project_root_, path)) {
+      std::string error;
+      if (!project_files::remember(project_root_, path, error)) Log::warn("%s", error.c_str());
+    }
+  }
+  if (recovered) Log::info("Recovered an unsaved copy. Use Save Project to keep it as a new scene.");
   Log::info("Opened %s (%zu objects)", fs::filename(path).c_str(), scene_->object_count());
   /* Round 459 (review): a scene saved from a Unity scene before round 459 kept Lights Gamma on whatever its project says;
    * said once here, the saved value left as it is. */
@@ -2808,8 +2837,12 @@ void Editor::save_job_start() {
   job->clone = scene_->clone();
   scene_dirty_ = false;
   SaveJob *raw = job.get();
-  auto run = [raw] {
-    JobSystem::global().run_background([raw] { raw->ok = save_scene(*raw->clone, raw->path); });
+  auto run = [raw, root = project_root_] {
+    JobSystem::global().run_background([&] {
+      if (project_files::inside_assets(root, raw->path))
+        raw->ok = project_files::replace_scene(raw->path, scene_file_bytes(*raw->clone));
+      else raw->ok = save_scene(*raw->clone, raw->path);
+    });
     raw->done.store(true, std::memory_order_release);
   };
   save_job_ = std::move(job);
@@ -2847,6 +2880,10 @@ void Editor::save_landed(const std::string &path) {
   save_dirty_texture_assets();  // a texture edited since the last undo step goes to its .ptex too
   Log::info("Saved %s", path.c_str());
   save_lighting_data();  // a bake made before the scene had a file, or before Save As
+  if (project_files::inside_assets(project_root_, path)) {
+    std::string error;
+    if (!project_files::remember(project_root_, path, error)) Log::warn("%s", error.c_str());
+  }
   run_after_save();  // (task 0254: New or Open that waited for this save)
 }
 
@@ -5219,6 +5256,7 @@ static void scan_files(const std::string &dir, const std::string &ext, std::vect
 }
 
 void Editor::draw_dialogs() {
+  if (project_home_pending_ && dialog_ == Dialog::None && !headless_) project_home();
   if (ipv_.open && dialog_ != Dialog::ImportPreview && busy_label_.empty()) finish_import_preview(false);  // (the preview clicked away: as Cancel, task 0152)
   if (dialog_ == Dialog::None) {
     dialog_shown_ = 0;
@@ -5227,7 +5265,7 @@ void Editor::draw_dialogs() {
   auto &u = ui_;
   ui::Id id = u.id("dialog") ^ (uint64_t)dialog_;
   const bool wide = dialog_ == Dialog::Preferences || dialog_ == Dialog::Update || dialog_ == Dialog::History || dialog_ == Dialog::Libraries ||
-                    dialog_ == Dialog::MoonRay || dialog_ == Dialog::Ai;
+                    dialog_ == Dialog::MoonRay || dialog_ == Dialog::Ai || dialog_ == Dialog::ProjectHome;
   int w = u.px(dialog_ == Dialog::About ? 460 : wide || dialog_ == Dialog::Report || dialog_ == Dialog::SourceImport || dialog_ == Dialog::Collaboration ? 640 : dialog_ == Dialog::ImportPreview ? 560 : dialog_ == Dialog::FirstRunTier ? 600 : 420);
   Recti anchor{fb_.width / 2 - w / 2, fb_.height / 4, w, 0};
   if (!u.popup_open(id)) {
@@ -5262,6 +5300,10 @@ void Editor::draw_dialogs() {
     switch (dialog_) {
       case Dialog::Collaboration:
         collaboration_panel();
+        break;
+      case Dialog::ProjectHome:
+        title("Projects and Recovery");
+        draw_project_home();
         break;
       case Dialog::SaveAs: {
         title("Save Scene As");

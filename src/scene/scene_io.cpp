@@ -2196,7 +2196,7 @@ bool scene_compression_available() {
 #endif
 }
 
-bool save_scene(const Scene &scene, const std::string &path) {
+std::string scene_file_bytes(const Scene &scene) {
   std::string text = save_scene_text(scene);
 #ifdef BL_WITH_ZSTD
   if (scene.compress) {
@@ -2205,11 +2205,15 @@ bool save_scene(const Scene &scene, const std::string &path) {
     size_t n = ZSTD_compress(packed.data(), packed.size(), text.data(), text.size(), 3);
     if (!ZSTD_isError(n)) {
       packed.resize(n);
-      return fs::write_file(path, packed);
+      return packed;
     }
   }
 #endif
-  return fs::write_file(path, text);
+  return text;
+}
+
+bool save_scene(const Scene &scene, const std::string &path) {
+  return fs::write_file(path, scene_file_bytes(scene));
 }
 
 static bool read_scene_file(const std::string &path, std::string &text, bool &compressed, std::string &error) {

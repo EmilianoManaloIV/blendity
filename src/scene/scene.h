@@ -2206,6 +2206,7 @@ bool load_scene_text(const std::string &text, Scene &scene, std::string &error);
 std::string save_paper_text(const Sketch &sk, float aspect, uint32_t color);
 bool load_paper_text(const std::string &text, Sketch &sk, float &aspect, uint32_t &color);
 bool save_scene(const Scene &scene, const std::string &path);
+std::string scene_file_bytes(const Scene &scene);
 bool load_scene(const std::string &path, Scene &scene, std::string &error);
 /* Zstandard scene compression is compiled in (Blender's zstd library). */
 bool scene_compression_available();

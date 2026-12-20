@@ -1,0 +1,25 @@
+# Work in a Blendity project
+
+## Start or reopen a project
+
+Choose **File > New Project** and pick an empty folder. Blendity starts a separate editor there and offers GitHub setup. The current editor stays open. For an existing project, use **File > Open Project** and select the folder containing Assets. From a terminal, pass the folder with `Blendity --project "<folder>"`.
+
+Choose **File > Save Project** to write the current scene and its edited assets. Blendity gives an untitled, external or recovered scene its own name under `Assets/Scenes`. Use **Save As** to choose a particular name. Other saved scenes remain in the folder. The project remembers the last local scene opened or saved under Assets. An explicit scene at launch takes priority.
+
+Keep the entire folder together when copying it. `Blendity.project` stores the entry scene as a relative path. Models, materials, textures, animation clips, scene files and bake data stay in their usual folders. Save external dependencies inside the project before moving it. Personal editor preferences stay on this computer. A legacy folder with Assets gains the manifest when you save a scene inside Assets.
+
+## Connect a team
+
+Use **File > Set Up GitHub** to preview the ignore file and repository settings. [Version Control](version-control.md) explains commits, branches, clones and publishing. Review any existing ignore file yourself and include `/.blendity-recovery/`. Use **Window > Network** for a [nearby live session](collaboration.md).
+
+## Recover interrupted edits
+
+For an unsaved local scene, Blendity checks for changes every ten minutes and keeps up to 24 different scene snapshots per project under `.blendity-recovery`. It waits for authoring mode during Play, previews, shared editing and active edits. A pending write never replaces an earlier checkpoint. If the disk is full, check the Console and save manually.
+
+1. Open **File > Projects and Recovery** and choose a timestamp in UTC. Browse older copies if necessary.
+2. Save any current work when prompted. Check the recovered scene before proceeding. It opens as an unsaved copy with its captured materials detached from shared files.
+3. Choose **Save Project** to keep it separately. Open the earlier scene if you want to compare the two.
+
+Recovery copies contain scene data. Files such as external textures, source models and baked lightmaps still need to be present. Keep a separate backup of the project. A crash before the first checkpoint can lose unsaved work.
+
+See [task 0835](../tasks/0835-project-recovery.md) and [ADR 0182](../decisions/0182-project-recovery.md).
