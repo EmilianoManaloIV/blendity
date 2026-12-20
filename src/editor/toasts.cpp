@@ -234,6 +234,7 @@ bool Editor::toasts_update(const Recti &) {
       toast_rects_.clear();
       return true;
     }
+    console_actions_ = false;  // A click on the message requests the original log entry.
     dock_open(WindowKind::Console);
     return true;
   }

@@ -18830,6 +18830,11 @@ struct NoticeTests {
       CHECK(!ed.scene().lighting.realtime_gi);
       CHECK(click("Log"));
       CHECK(!ed.console_actions_);
+      CHECK(click("Actions"));
+      CHECK(ed.console_actions_);
+      Log::warn("Console route 0853");
+      CHECK(click("toast:Console route 0853"));
+      CHECK(!ed.console_actions_);
     });
     test("Console actions (0853): deferred commands refuse replaced and deleted targets, changed projects, edits and revoked grants", [] {
       Editor ed;
