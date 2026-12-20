@@ -5663,11 +5663,11 @@ void Editor::draw_dialogs() {
         if (u.checkbox(gb, guides)) command(guides ? "layoutguide on" : "layoutguide off");
         u.label({gb.right() + u.px(6), rg.y, u.px(260), rg.h}, "Show each layout's purpose and first steps");
         u.tooltip("The strip under a layout's tabs saying what the layout is for, until Got it; Window > Layouts > Reset Guides shows them again.");
-        draw_guidance_settings();
         draw_libraries_settings();
         draw_moonray_settings();
         draw_ffmpeg_settings();  // (task 0288)
         draw_assist_settings();
+        draw_guidance_settings();
         draw_performance_settings(nullptr);
         draw_keymap_settings();
         draw_wheel_settings();  // (task 0230)

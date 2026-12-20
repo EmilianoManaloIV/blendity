@@ -18446,6 +18446,9 @@ static void tests_guidance_0849() {
         settle();
         return true;
       };
+      Recti layout_only;
+      CHECK(ed.button_rect_for_test("Load Layout Only", layout_only));
+      CHECK(layout_only.w >= ed.text_width_for_test("Load Layout Only") + u.px(8));
       CHECK(click("pref:Brief tooltips"));
       CHECK(u.brief_tips && present("status:hint") && present("overlay:Persp") && u.row_h() == height);
       CHECK(click("pref:Status hints"));
