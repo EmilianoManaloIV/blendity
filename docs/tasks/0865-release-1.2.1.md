@@ -29,3 +29,28 @@ docs/MANUAL.md, docs/PRIVACY.md, docs/AI_DISCLOSURE.md, docs/decisions/README.md
 
 ## Outcome
 Pending. The latest verified release name is v1.2.0. The integration branch remains a development build.
+
+## Integrated verification
+
+The Windows and Linux checks below used a3ec6f29. They precede the fixes to Inspector caching, keyboard focus and narrow layouts. A row counts assertions for that filter, including conditional checks available on that build. A passing row does not establish complete platform support.
+
+| Task and filter | Windows with libraries | Windows reduced | Linux reduced |
+| --- | ---: | ---: | ---: |
+| 0856 material links | 134 | 134 | 134 |
+| 0860 destinations | 60 | 60 | 60 |
+| 0863 interaction | 253 | 253 | 247 of 253 |
+| 0868 engine contracts | 43 | 43 | 43 |
+| 0870 native sizes | 44 | 44 | 44 |
+| 0873 emission | 49 | 46 | 46 |
+| 0874 reflections | 66 | 66 | 66 |
+| 0876 body recovery | 436 | 64 | 64 |
+| 0878 audition | 34 | 34 | 34 |
+| 0879 layers | 193 | 193 | 193 |
+
+Both Windows sweeps recorded 2,212 screens over twelve configurations and zero findings. The Linux sweep completed 2,200 screens. Its export contained 36 clipped captions, 202 shortened captions and 2,142 undersized handles. The six failed assertions were the three axis scrub targets in both themes at 1024 by 640 and scale 1.5. See [the display audit](0863-studio-verification.md).
+
+The broader Windows runs reported four failures each in 131,937 and 124,116 checks respectively. The Inspector cleared a just-rendered image on unrelated edits, affecting two console redraws and the Low quality split-view shadow case. The remaining fixture expected a keyboard shortcut from a button after focus had moved to a numeric field. At d78d0ee7, the reduced Windows build passed 61 Auto Collider, 81 render cache and 24 split-view checks. The focus fixture was corrected separately.
+
+[Blender interchange](0867-model-interchange.md) and [bridge replay](0868-engine-compatibility.md) record independent receiver checks and their limits. The two Unity Editor versions lacked a usable headless license. No external live session is implied by replay.
+
+Both draft manuals compiled with twelve captured screenshots before the version fold. The architecture draft has 70 pages and the user guide has 81. The release requires a new render and package verification after the fold. The 23 Studio tool tests, 235-verb command inventory and 38-fragment dry run passed. The owner merges the reviewed work before release tagging.
