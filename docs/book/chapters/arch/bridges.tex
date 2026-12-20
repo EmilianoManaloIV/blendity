@@ -30,6 +30,19 @@ bridges also send to Blendity: a snapshot folder into the inbox the discovery fi
 \code{tools/livelink\_fake\_server.py} serves a recorded session for a bridge's tests, and \code{livelink\_dump.py} is
 the reading loop in fifty lines of Python.
 
+\subsection*{Compound snapshots}
+A doorway needs empty space between its collision shapes. The fitter in \code{colliders.cpp}
+(\adr{0196}) partitions orthogonal shells at coordinate cuts and uses a bounded $8^3$ grid for
+sampled fits. It can miss thin features. The editor discards a preview whose evaluated mesh has changed.
+A file export also checks the geometry selected by the modifier option against the fit.
+
+The Live Link sender uses the existing collider message with \code{shape} set to \code{none} and a
+\code{parts} array. Legacy readers can clear an old single shape. Each part carries a decimal string
+identifier, local centre, rotation and dimensions. A replacement snapshot retires previously generated
+parts while preserving manual work. The object's \code{hasCollider} flag handles removal during a
+disconnect. Blender retains compound metadata. Engine replay tests exercise repeated delivery, changed
+parts and removal independently of a live connection.
+
 \section{File formats}
 Export shares one preparation step and a writer per format (\code{src/scene/export.cpp}): OBJ + MTL, FBX 7.4 as a
 record tree with Blender's binary encoding \cite{FBXBlender2026} and an ASCII one, glTF 2.0 (\code{.glb} or

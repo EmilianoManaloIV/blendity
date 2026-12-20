@@ -7,6 +7,12 @@ or Trash; references to a moved or renamed material, texture or clip keep workin
 (\code{.scene}); \key{Ctrl+S} saves, \ui{New} or \ui{Open} asks ``Save changes?'' first; the Console's \code{save},
 \code{open} and \code{new} do the same.
 
+If the Hub reports a missing entry scene, restore the file at the displayed path and reopen the project.
+Opening or saving a different scene under \code{Assets} can change the entry. To recover unsaved work,
+choose \menu{File > Projects and Recovery} and inspect a UTC timestamp. The recovered scene opens as
+an unsaved copy. Choose \ui{Save Project} to keep it separately. Back up the whole project because
+recovery snapshots still depend on external models, textures and baked lightmaps.
+
 \section{Import}
 \menu{File > Import Model} (or drop files on the window): OBJ + MTL, FBX, glTF, STL, PLY and USD text, with their
 materials and textures and, for rigged files, their skeletons, skins, bind poses, shape keys and animations
@@ -36,7 +42,30 @@ Transforms). glTF and FBX carry a rig, its skin, its clip and the shape keys (vi
 Unity, VRChat and Unreal); textures go with the file (procedural, painted and generated maps as PNGs, embedded in a
 \code{.glb}); \ui{Lightmap UVs} adds a second UV set; \ui{Colliders} and \ui{LOD Levels} are named for Unity, Unreal or
 Godot; \ui{Bake Textures} turns procedural materials into images; an export asked for while a remesh or a bind still
-works on what it writes waits for it. Every format was checked both ways against Blender 5.2.
+works on what it writes waits for it. Check the loss warning and the destination before choosing \ui{Write Files}.
+That action can replace companion files. Use a fresh folder and keep a native scene for later edits.
+
+\begin{itemize}
+  \item Keep an OBJ beside its MTL and images. Match the up axis on import. Blendity reads its own Z-up
+    header. Check the shading at smooth and flat boundaries.
+  \item For FBX, enable armatures and animation for a rig and check materials after import. The writer
+    uses Phong. For separate glTF files keep the BIN and external images. Check individual pivots with
+    \ui{Keep Transforms}. Both exporters can flatten the object hierarchy.
+  \item Text USD carries static meshes and simple material values. STL carries triangles and PLY can
+    also carry selected vertex attributes. Save the rig and editable materials separately.
+\end{itemize}
+
+\subsection*{Keeping a doorway open}
+Select a static mesh outside Play and Edit Mode. Under \ui{Auto Colliders} in the Inspector, set the
+part limit and padding, then choose \ui{Preview Colliders}. Look through the doorway from both sides.
+The amber outlines should follow the jambs and lintel. A sampled vertex count cannot prove passage.
+If the fit runs out of parts, increase the limit or simplify the mesh. Adjust individual shapes and choose
+\ui{Apply Compound}. The saved outlines turn green. Undo reverses the whole change.
+
+Use \ui{Apply Modifiers} when exporting collision fitted to a modified mesh. A different export mesh
+can omit the fit. Check the receiving editor's collider settings and test passage through the opening.
+Live Link sends the parts to Unity, Godot and Unreal. Blender stores metadata. Older bridges may
+show no collision for the compound.
 
 \section{Unity projects, VRChat, Godot, Blender, Unreal}
 \textbf{Unity:} \menu{File > Import Unity Package\ldots} unpacks a \code{.unitypackage} into
@@ -73,6 +102,10 @@ branches or pulling changes, and review the files in a commit before sharing the
 GitHub} starts a separate project copy. In a scene file conflict, choose the version to keep and save the
 other as a separate copy if you still need it. Git history and the live collaboration revision history are
 separate. The workflow and prerequisites are described in \code{docs/guides/version-control.md}.
+
+Before committing, compare the branch and project with the staged file versions, including renames.
+Push sends committed history. For a live session, check the access shown in Network and Collaboration.
+The Live Link window identifies the open scene and connected bridges separately.
 
 \section{Live Link}
 Live Link sends the scene to Blender, Unity, Godot or Unreal \emph{as you work}: objects, transforms, meshes (a drag in
