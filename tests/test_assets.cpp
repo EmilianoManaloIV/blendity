@@ -977,6 +977,54 @@ static void round53_tests() {
     CHECK(target && target->emission_map.path == emission && target->emission_strength == 0.25f);
   });
 
+  test("0856: Slot 0 reassignment follows only the previous base texture's exact emission output", [] {
+    Editor ed;
+    ed.init_headless(960, 640);
+    ed.command("select Cube");
+    auto *cube = ed.selected_object();
+    CHECK(cube && cube->mesh_renderer());
+    if (!cube || !cube->mesh_renderer()) return;
+    auto a = ed.new_texture_asset_for_test("");
+    auto b = ed.new_texture_asset_for_test("");
+    auto matte = ed.new_texture_asset_for_test("");
+    auto plain = ed.new_texture_asset_for_test("");
+    CHECK(a && b && matte && plain);
+    if (!a || !b || !matte || !plain) return;
+    for (auto &t : {a, b, matte}) {
+      t->surface = true;
+      t->live_shading = false;
+      t->width = t->height = 64;
+      auto *fill = t->add("Fill");
+      CHECK(fill);
+      if (!fill) return;
+      if (t != matte) fill->targets |= TargetEmission;
+      t->touch();
+    }
+    auto &slots = cube->mesh_renderer()->materials;
+    slots = {make_material("Target", Vec3(0.5f))};
+    auto assign = [&](const ProceduralTexturePtr &t, const std::string &expected, float strength) {
+      ed.assign_texture_asset_for_test(t->asset_path);
+      CHECK(slots[0]->base_map.path == t->asset_path + "#albedo");
+      CHECK(slots[0]->emission_map.path == expected && slots[0]->emission_strength == strength);
+    };
+    assign(a, a->asset_path + "#emission", 1.0f);
+    slots[0]->emission_strength = 3.0f;
+    assign(b, b->asset_path + "#emission", 3.0f);
+    assign(matte, "", 3.0f);
+    slots[0]->emission_strength = 0.0f;
+    assign(a, a->asset_path + "#emission", 1.0f);
+    assign(matte, "", 0.0f);
+    assign(b, b->asset_path + "#emission", 1.0f);
+    assign(plain, "", 0.0f);
+
+    for (const auto &path : {std::string("Assets/Custom856.png"), b->asset_path + "#emission", matte->asset_path + "#height"}) {
+      slots[0]->emission_map.path = path;
+      slots[0]->emission_strength = 0.25f;
+      assign(a, path, 0.25f);
+      assign(matte, path, 0.25f);
+    }
+  });
+
   test("live textures: a point evaluation equals the planes at every texel centre, for every layer type", [] {
     int bad_types = 0;
     for (const TextureLayerInfo &info : texture_layer_infos()) {

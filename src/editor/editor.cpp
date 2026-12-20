@@ -3559,6 +3559,15 @@ void Editor::assign_texture_asset(GameObject *g, const std::string &asset_path) 
       first = std::move(copy);
     }
     Material &m = *mr->materials[0];
+    // Determine ownership before replacing the base. Other channels and independent maps belong to the artist.
+    std::string old_asset;
+    int output = 0;
+    const bool linked = split_texture_ref(m.base_map.path, old_asset, output) && m.emission_map.path == old_asset + "#emission";
+    if (linked || m.emission_map.empty()) {
+      const bool writes = pt->surface && surface_stack_writes_emission(*pt);
+      if (writes != linked) surface_set_emission_link(m, asset_path, writes);
+      else if (writes) m.emission_map.path = asset_path + "#emission";  // retain the current strength
+    }
     m.base_map = TextureRef{asset_path + "#albedo", false};
     /* Only the maps the texture gives (its Normal / Roughness Map switches): the others are left empty. */
     m.normal_map = pt->use_normal ? TextureRef{asset_path + "#normal", true} : TextureRef{};
@@ -3567,10 +3576,6 @@ void Editor::assign_texture_asset(GameObject *g, const std::string &asset_path) 
       m.metallic_map = TextureRef{asset_path + "#metallic", true};
       m.metallic = 1.0f;  // (the map multiplies the value: at 0 it would do nothing)
       m.wrap = (int)TexWrap::Extend;  // (charts near the atlas edge don't pick up the opposite side, as the baked material)
-      // An assignment is local. Only surface layer changes propagate to every linked material.
-      const bool writes = surface_stack_writes_emission(*pt);
-      const bool linked = m.emission_map.path.rfind(asset_path + "#", 0) == 0;
-      if (writes != linked) surface_set_emission_link(m, asset_path, writes);
     }
     m.base_color = Vec3(1.0f);
     m.procedural = 0;
