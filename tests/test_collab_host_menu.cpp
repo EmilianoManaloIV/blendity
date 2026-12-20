@@ -234,10 +234,13 @@ void run_collab_host_menu_tests() {
     ed.command("layout H(0.92,L(0:0),L(27:0))");
     r34_steps(ed,3);
     Recti tab = ed.dock_leaf_rect_for_test(WindowKind::Network);
-    CHECK(tab.w >= 160);
-    const auto saved = ed.windows_layout_for_test();
+    const auto &ui = ed.ui_for_test();
+    const int required = ui.font.text_width("Open Local Shared Copy") + ui.px(8) + 2*ui.px(6) + ui.px(12);
+    std::printf("    Network width %d, text and gutters require %d\n",tab.w,required);
+    CHECK(tab.w > 1440*0.08f && tab.w >= required);
+    const auto saved = ed.dock_serialize_for_test();
     r34_click(ed,tab.x-2,tab.y+tab.h/2);
-    CHECK(ed.windows_layout_for_test() == saved);
+    CHECK(ed.dock_serialize_for_test() == saved);
   });
 
   test("Network window (0834): Window opens the dock directly, the splitter resizes it, and the tab reopens", [] {
