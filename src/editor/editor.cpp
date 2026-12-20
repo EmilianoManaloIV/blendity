@@ -2329,6 +2329,7 @@ void Editor::prune_selection() {
 /* ===================================================================== */
 
 void Editor::mark_changed(const std::string &label) {
+  ++notice_revision_;
   eye_test_off();  // (round 360: the eye test's pose isn't an edit - kept out of the step)
   scene_dirty_ = true;
   edit_epoch::bump();  // (round 435, ADR 0115: whatever was edited, the views' scene hash walks again)
@@ -3194,6 +3195,7 @@ bool Editor::mesh_job_start(GameObject &g, const std::string &label, std::functi
     return false;
   }
   auto job = std::make_unique<MeshOpJob>();
+  job->origin = notice_context(&g);
   job->obj = g.id;
   job->mesh_uid = mf->mesh->uid.v;
   job->version = mf->mesh->version, job->deform_version = mf->mesh->deform_version;
@@ -3236,6 +3238,8 @@ void Editor::mesh_job_poll() {
     else if ((edit_mode_ && edit_obj_ == g->id) || playing_) drop = "the object is in Edit Mode or Play";
   }
   if (!drop.empty()) {
+    remember_notice(job->origin, job->cancel.load() ? NoticeEnd::Cancelled :
+                    !job->ok ? NoticeEnd::Failed : NoticeEnd::Superseded, "Mesh operation");
     if (drop == "cancelled") Log::info("%s: cancelled - nothing kept", job->label.c_str());
     else Log::warn("%s: %s - nothing kept", job->label.c_str(), drop.c_str());
     ui_.redraw = true;
@@ -3246,6 +3250,7 @@ void Editor::mesh_job_poll() {
   mf->mesh = job->result;
   if (job->landed) job->landed(*g);
   mark_changed(job->label);
+  remember_notice(job->origin, NoticeEnd::Applied, "Mesh operation");
   ui_.redraw = true;
 }
 

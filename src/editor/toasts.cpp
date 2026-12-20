@@ -4,20 +4,158 @@
 // (Nielsen H9: help the user recognise, diagnose and recover). The log line stays, so the Console and the tests reading
 // the log see nothing new. The HCI study's instrument writes the same events to a file when BLENDITY_HCI_LOG names one.
 #include "editor.h"
+#include "editor_collaboration.h"
 
 #include "../core/core.h"
 
 #include <algorithm>
 #include <cstdlib>
 #include <fstream>
+#include <string_view>
 
 namespace bl {
 
-void Editor::toast(LogLevel level, const std::string &text, const std::string &fix_cmd, const std::string &fix_label) {
+// ADR 0193. Never reconstruct a command from a log line. Only these literals can
+// reach the dispatcher. The history itself retains no argument supplied by a user.
+namespace {
+struct Remedy { const char *command, *title; };
+constexpr Remedy remedies[] = {
+    {"stop", "Stop Play"}, {"play", "Stop Play"}, {"set Lighting.RealtimeGI true", "Turn Realtime GI on"},
+    {"lighting markstatic", "Mark static meshes"}, {"surface new", "Create a surface"}, {"surface maps", "Load mesh maps"},
+    {"paint on", "Enter Paint Mode"}, {"uv unwrap", "Unwrap the mesh"}, {"applymods", "Apply modifiers"},
+    {"blockout bake", "Bake to mesh"}, {"bakedialog maps", "Open Bake Mesh Maps"},
+    {"window Animation", "Open Animation"}, {"window Textures", "Open Textures"}, {"window Rigging", "Open Rigging"},
+    {"window Lighting", "Open Lighting"}, {"window Project", "Open Project"}, {"window Render", "Open Render"},
+    {"window Modeling Tools", "Open Modeling Tools"}, {"preferences", "Open Preferences"},
+    {"anim record on", "Turn Record on"}, {"autopose on", "Turn AutoPosing on"}, {"pose copy", "Copy pose"},
+    {"assist on physics", "Enable physics tools"}, {"assist on walk", "Enable Walk Cycle"},
+    {"assist on footsteps", "Enable Footsteps"}, {"assist on locomotion", "Enable Locomotion"},
+    {"assist on ai", "Enable AI Inbetweening"}, {"ai install", "Install AI Inbetweening"},
+    {"update libs", "Get Blender's libraries"}, {"update libson", "Use Blender's libraries"},
+    {"unity lightmaps", "Use Unity's lightmaps"},
+    {"meshmaps cancel", "Cancel Mesh Maps"}, {"sculpt remesh cancel", "Cancel Quad Remesh"},
+    {"jobs cancel Bake Textures", "Cancel Bake Textures"}, {"ai finetune stop", "Stop fitting"},
+    {"jobs cancel mesh", "Cancel mesh operation"}};
+}  // namespace
+
+Editor::NoticeRef Editor::notice_context(GameObject *g) const {
+  NoticeRef r;
+  r.project = std::hash<std::string>{}(project_root_);
+  r.scene = scene_ ? scene_->serial : 0;
+  r.revision = notice_revision_;
+  r.playing = playing_;
+  r.edit = edit_mode_;
+  r.structure = edit_epoch::structure();
+  r.writable = !collaboration_view_only() && !version_control_mutating();
+  if (collab_follow_) {
+    if (!collab_base_ || collab_bound_scene_ != scene_.get()) r.writable = false;
+    else {
+      const auto network = collaboration_->network_view();
+      r.writable &= network.project == collab_base_->project && !network.restricted_copy &&
+                    (!network.authority_enrolled || network.authority_host);
+      r.project ^= std::hash<std::string>{}(collab_base_->project);
+    }
+  }
+  for (auto id : selection_) r.selection = (r.selection ^ id) * 1099511628211ull;
+  if (g) {
+    r.target = g->id;
+    r.pose = g->transform_version;
+    const auto *mf = g->mesh_filter();
+    if (mf && mf->mesh) {
+      r.mesh = mf->mesh->uid.v;
+      r.version = mf->mesh->version;
+      r.deform = mf->mesh->deform_version;
+    }
+  }
+  return r;
+}
+
+uint64_t Editor::remember_notice(NoticeRef ref, NoticeEnd end, const char *title, const char *action) {
+  if (notices_.size() >= 64) notices_.erase(notices_.begin());
+  notices_.push_back({++notice_serial_, ref, end, title, action});
+  return notice_serial_;
+}
+
+// Job labels can recur between two frames. Give each actual worker its own
+// identity, independent of its address and of the tray's phase labels.
+uint64_t Editor::notice_job(const std::string &cmd, bool capture) {
+  auto token = [this, capture](auto &job) -> uint64_t {
+    if (!job || job->done.load() || job->cancel.load()) return 0;
+    if (capture && !job->notice_id) job->notice_id = ++notice_serial_;
+    return job->notice_id;
+  };
+  if (cmd == "meshmaps cancel") return token(meshmaps_job_);
+  if (cmd == "jobs cancel Bake Textures") return token(texbake_job_);
+  if (cmd == "jobs cancel mesh") return token(mesh_job_);
+  if (cmd == "sculpt remesh cancel") return token(sculpt_remesh_);
+  if (cmd == "ai finetune stop") return token(ai_.tune);
+  return 0;
+}
+
+uint64_t Editor::remember_action(const std::string &cmd) {
+  if (cmd.empty()) return 0;
+  const bool mesh_cancel = mesh_job_ && cmd == "jobs cancel " + mesh_job_->label;
+  for (const Remedy &r : remedies) {
+    if (cmd != r.command && !(mesh_cancel && std::string_view(r.command) == "jobs cancel mesh")) continue;
+    NoticeRef ref = notice_context(active_object());
+    ref.job = notice_job(r.command, true);
+    if ((cmd.find("cancel") != std::string::npos || cmd == "ai finetune stop") && !ref.job) return 0;
+    return remember_notice(ref, NoticeEnd::Action, r.title, r.command);
+  }
+  return 0;
+}
+
+Editor::Notice *Editor::notice_find(uint64_t id) {
+  if (id)
+    for (auto &n : notices_)
+      if (n.id == id) return &n;
+  return nullptr;
+}
+
+bool Editor::notice_ready(const Notice &n) {
+  if (!n.command || !scene_) return false;
+  const auto &r = n.ref;
+  GameObject *g = active_object();
+  const auto now = notice_context(g);
+  if (!r.scene || r.project != now.project || r.scene != now.scene || !r.writable || !now.writable ||
+      r.playing != now.playing || r.edit != now.edit || r.target != now.target || r.selection != now.selection ||
+      (r.target && scene_->find(r.target) != g)) return false;
+  const std::string_view cmd(n.command);
+  // Play updates the pose every frame. Stop targets the Play session, not the moving mesh.
+  if (cmd == "stop" || cmd == "play") return playing_;
+  if (r.revision != now.revision || r.mesh != now.mesh || r.version != now.version || r.pose != now.pose ||
+      r.deform != now.deform) return false;
+  if (r.job) return notice_job(n.command) == r.job;
+  if (r.target && !r.mesh && r.structure != now.structure) return false;
+  if (cmd == "set Lighting.RealtimeGI true") return !scene_->lighting.realtime_gi;
+  if (cmd == "surface new") return g && r.mesh && !surface_of(g, nullptr);
+  if (cmd == "uv unwrap") return g && r.mesh && unwrap_availability().enabled();
+  if (cmd == "applymods" || cmd == "surface maps" || cmd == "bakedialog maps") return g && r.mesh;
+  return true;
+}
+
+void Editor::notice_request(uint64_t id) {
+  defer([this, id] {
+    auto *n = notice_find(id);
+    if (!n || !notice_ready(*n)) {
+      if (n) n->command = nullptr;
+      Log::warn("This action expired. Check the current selection and try from the original control.");
+      return;
+    }
+    std::string cmd = n->command;
+    n->command = nullptr;  // Consume before calling an owner that may itself post notices.
+    if (cmd == "jobs cancel mesh") cmd = "jobs cancel " + mesh_job_->label;
+    hci_log("fix\t" + cmd);
+    command(cmd);
+  });
+}
+
+void Editor::toast(LogLevel level, const std::string &text, const std::string &fix_cmd, const std::string &fix_label, uint64_t notice) {
+  if (!notice) notice = remember_action(fix_cmd);
   for (Toast &t : toasts_)
     if (t.text == text) {  // (the same message again: one toast, a count)
       t.count++, t.born = clock_now();
-      if (t.fix_cmd.empty()) t.fix_cmd = fix_cmd, t.fix_label = fix_label;
+      t.notice = notice, t.fix_cmd = notice ? fix_cmd : "", t.fix_label = notice ? fix_label : "";
       return;
     }
   if (level == LogLevel::Info && toasts_.size() >= 3) {  // (an Info toast never pushes out a warning or an error: the oldest Info goes, or none)
@@ -26,16 +164,16 @@ void Editor::toast(LogLevel level, const std::string &text, const std::string &f
     toasts_.erase(std::next(victim).base());
   }
   Toast t;
-  t.text = text, t.fix_cmd = fix_cmd, t.fix_label = fix_label, t.level = level, t.born = clock_now();
+  t.text = text, t.notice = notice, t.fix_cmd = notice ? fix_cmd : "", t.fix_label = notice ? fix_label : "", t.level = level, t.born = clock_now();
   toasts_.insert(toasts_.begin(), t);
   while (toasts_.size() > 3) toasts_.pop_back();
-  hci_log("toast\t" + text + (fix_cmd.empty() ? "" : "\tfix: " + fix_cmd));
+  hci_log("toast\t" + text + (t.fix_cmd.empty() ? "" : "\tfix: " + t.fix_cmd));
   ui_.redraw = true;
 }
 
 /* A refusal that knows its remedy: the warning is logged as before, and the toast it becomes gets the Fix button. */
 void Editor::refuse(const std::string &text, const std::string &fix_cmd, const std::string &fix_label) {
-  refuse_pending_.push_back({text, fix_cmd, fix_label});
+  refuse_pending_.push_back({text, fix_cmd, fix_label, remember_action(fix_cmd)});
   Log::warn("%s", text.c_str());
 }
 
@@ -51,7 +189,7 @@ void Editor::toasts_poll() {
     if (e.level == LogLevel::Info) continue;
     const auto fix = std::find_if(refuse_pending_.begin(), refuse_pending_.end(), [&](const PendingFix &f) { return f.text == e.text; });
     if (fix == refuse_pending_.end()) toast(e.level, e.text);
-    else toast(e.level, e.text, fix->cmd, fix->label), refuse_pending_.erase(fix);
+    else toast(e.level, e.text, fix->notice ? fix->cmd : "", fix->label, fix->notice), refuse_pending_.erase(fix);
   }
   refuse_pending_.clear();  // (a refusal whose line was filtered or cleared keeps no fix for a later line)
   toast_seen_ = log_.size();
@@ -76,12 +214,11 @@ bool Editor::toasts_update(const Recti &) {
     if (it != toasts_.end()) it->born = clock_now() - 0.5;  // (the timer waits while the pointer is on it: 2.5 s left once it leaves)
     if (!u.in.pressed[0]) continue;
     u.consume_click();
-    if (!tr.fix_cmd.empty() && u.hovered(tr.fix)) {
-      hci_log("fix\t" + tr.fix_cmd);
-      const std::string cmd = tr.fix_cmd;
+    if (tr.notice && u.hovered(tr.fix)) {
+      if (it == toasts_.end() || it->notice != tr.notice) return true;
+      notice_request(tr.notice);
       if (it != toasts_.end()) toasts_.erase(it);
       toast_rects_.clear();
-      defer([this, cmd] { command(cmd); });
       return true;
     }
     dock_open(WindowKind::Console);
@@ -100,7 +237,9 @@ void Editor::draw_toasts(const Recti &view) {
     Toast &t = toasts_[i];
     std::string text = t.text;
     if (t.count > 1) text += strprintf("  x%d", t.count);
-    const int bw = t.fix_cmd.empty() ? 0 : u.font.text_width("Fix: " + t.fix_label) + u.px(28);
+    auto *action = notice_find(t.notice);
+    if (action && !notice_ready(*action)) action->command = nullptr;
+    const int bw = !action || !action->command ? 0 : u.font.text_width("Fix: " + t.fix_label) + u.px(28);
     const int w = std::min(view.w - u.px(40), u.font.text_width(text) + 2 * pad + lh + (bw ? bw + gap : 0));
     const Recti r{view.x + (view.w - w) / 2, y, w, tablet_ ? std::max(lh + 2 * pad, u.px(34)) : lh + 2 * pad};  // (task 0270: 7 mm in Tablet Mode)
     const uint32_t accent = t.level == LogLevel::Error ? u.theme.error : t.level == LogLevel::Warning ? u.theme.warning : u.theme.accent;
@@ -111,7 +250,7 @@ void Editor::draw_toasts(const Recti &view) {
     const Recti tr{r.x + pad + lh, r.y, std::max(0, w - 2 * pad - lh - (bw ? bw + gap : 0)), r.h};
     u.canvas.text_ellipsis(u.font, tr.x, tr.y + (tr.h - lh) / 2, tr.w, text, u.theme.text_bright);
     ToastRects rects;
-    rects.frame = r, rects.text = tr, rects.key = t.text, rects.fix_cmd = t.fix_cmd;
+    rects.frame = r, rects.text = tr, rects.key = t.text, rects.notice = bw ? t.notice : 0;
     if (u.record_buttons) u.button_rects["toast:" + t.text] = r;  // (for the tests: a toast hovered or clicked by its text)
     if (bw) {
       const Recti fb{r.right() - pad - bw, r.y + u.px(3), bw, r.h - u.px(6)};

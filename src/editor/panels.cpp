@@ -2594,6 +2594,49 @@ void Editor::draw_inspector(const Recti &r) {
 /* Console                                                                */
 /* ===================================================================== */
 
+void Editor::draw_notices(const Recti &list) {
+  auto &u = ui_;
+  const int rh = u.row_h() + u.px(4), count = (int)notices_.size();
+  if (!count) {
+    u.label(list, "No recent actions or jobs", u.theme.text_dim, ui::Align::Center);
+    return;
+  }
+  const int off = u.begin_scroll(u.id("console_actions"), list, rh * count);
+  for (int i = off / rh; i < count && i * rh - off < list.h; ++i) {
+    Notice &n = notices_[count - i - 1];
+    Recti row{list.x + u.px(4), list.y + i * rh - off + u.px(2), std::max(0, list.w - u.px(24)), u.row_h()};
+    const bool action = n.end == NoticeEnd::Action;
+    const bool ready = action && notice_ready(n);
+    if (action && !ready) n.command = nullptr;  // A stale capability never revives.
+    const char *state = "";
+    switch (n.end) {
+      case NoticeEnd::Action: state = ready ? "Available" : "Closed"; break;
+      case NoticeEnd::Applied: state = "Applied"; break;
+      case NoticeEnd::Cancelled: state = "Cancelled"; break;
+      case NoticeEnd::Failed: state = "Failed"; break;
+      case NoticeEnd::Superseded: state = "Superseded"; break;
+      case NoticeEnd::CancelRequested: state = "Cancel requested"; break;
+      case NoticeEnd::Ended: state = "Ended"; break;
+    }
+    if (ready) {
+      const int width = std::min(row.w, u.font.text_width("Run") + u.px(22));
+      u.push_id(n.id);  // A newly arrived row must never receive a press made on its predecessor.
+      const Recti button{row.right() - width, row.y, width, row.h};
+      if (u.record_buttons) u.button_rects["notice:" + std::to_string(n.id)] = button;
+      if (u.button(button, "Run")) notice_request(n.id);
+      u.tooltip(n.title);
+      u.pop_id();
+      row.w = std::max(0, row.w - width - u.px(6));
+    }
+    std::string line = std::string(n.title) + " - " + state;
+    if (n.ref.target) line += "  #" + std::to_string(n.ref.target);
+    u.label(row, line, n.end == NoticeEnd::Failed ? u.theme.error : u.theme.text);
+    u.tooltip(line + (action && !ready ? ". Check the current selection and try from the original control." :
+                      n.end == NoticeEnd::Ended ? ". See the log for details." : ""));
+  }
+  u.end_scroll();
+}
+
 void Editor::draw_console(const Recti &r) {
   auto &u = ui_;
   auto &in = u.in;
@@ -2601,57 +2644,78 @@ void Editor::draw_console(const Recti &r) {
   Recti bar{r.x, r.y, r.w, bh};
   u.canvas.fill_rect(bar, u.theme.bar);
   int h = u.row_h(), x = bar.x + u.px(6), y = bar.y + u.px(4);
-  if (u.button({x, y, u.px(56), h}, "Clear")) Log::clear();
+  if (u.button({x, y, u.px(56), h}, "Clear")) {
+    if (console_actions_) notices_.clear();
+    else Log::clear();
+  }
   x += u.px(60);
-  if (u.button({x, y, u.px(72), h}, "Collapse", collapse_)) collapse_ = !collapse_;
-  u.tooltip("Merge identical consecutive messages (Unity console).");
-  size_t ni = 0, nw = 0, ne = 0;
-  for (auto &e : log_) (e.level == LogLevel::Info ? ni : e.level == LogLevel::Warning ? nw : ne)++;
-  int bw = u.px(64);
-  int rx = bar.right() - bw * 3 - u.px(12);
-  if (u.button({rx, y, bw, h}, std::to_string(ni), show_info_, Icon::Info)) show_info_ = !show_info_;
-  if (u.button({rx + bw + u.px(2), y, bw, h}, std::to_string(nw), show_warn_, Icon::Warning)) show_warn_ = !show_warn_;
-  if (u.button({rx + 2 * (bw + u.px(2)), y, bw, h}, std::to_string(ne), show_error_, Icon::Error)) show_error_ = !show_error_;
+  const int actions = u.font.text_width("Actions") + u.px(18);
+  if (u.button({x, y, actions, h}, console_actions_ ? "Log" : "Actions", console_actions_)) {
+    console_actions_ = !console_actions_;
+    u.scroll_to(u.id("console_actions"), 0);
+  }
+  u.tooltip(console_actions_ ? "Show the Console log." : "Show recent actions and job outcomes in this session.");
+  x += actions + u.px(4);
+  if (!console_actions_) {
+    if (u.button({x, y, u.px(72), h}, "Collapse", collapse_)) collapse_ = !collapse_;
+    u.tooltip("Merge identical consecutive messages (Unity console).");
+    x += u.px(76);
+    size_t ni = 0, nw = 0, ne = 0;
+    for (auto &e : log_) (e.level == LogLevel::Info ? ni : e.level == LogLevel::Warning ? nw : ne)++;
+    const int bw = std::max(u.px(32), std::min(u.px(64), (bar.right() - x - u.px(12)) / 3));
+    if (bar.right() - x < 3 * bw + u.px(12)) {
+      y += bh;
+      bar.h += bh;
+      u.canvas.fill_rect({bar.x, bar.y + bh, bar.w, bh}, u.theme.bar);
+    }
+    int rx = bar.right() - bw * 3 - u.px(12);
+    if (u.button({rx, y, bw, h}, std::to_string(ni), show_info_, Icon::Info)) show_info_ = !show_info_;
+    if (u.button({rx + bw + u.px(2), y, bw, h}, std::to_string(nw), show_warn_, Icon::Warning)) show_warn_ = !show_warn_;
+    if (u.button({rx + 2 * (bw + u.px(2)), y, bw, h}, std::to_string(ne), show_error_, Icon::Error)) show_error_ = !show_error_;
+  }
 
   /* Command line (Blender has a Python console; this is a tiny command shell). */
   int ch = u.row_h() + u.px(6);
   Recti cmd{r.x + u.px(4), r.bottom() - ch + u.px(2), r.w - u.px(8), ch - u.px(4)};
-  Recti list{r.x, bar.bottom(), r.w, r.h - bh - ch};
-  struct Line { const LogEntry *e; int count; };
-  std::vector<Line> lines;
-  for (auto &e : log_) {
-    if ((e.level == LogLevel::Info && !show_info_) || (e.level == LogLevel::Warning && !show_warn_) || (e.level == LogLevel::Error && !show_error_)) continue;
-    if (collapse_ && !lines.empty() && lines.back().e->text == e.text && lines.back().e->level == e.level) { lines.back().count++; continue; }
-    lines.push_back({&e, 1});
-  }
-  int rh = u.row_h();
-  ui::Id sid = u.id("console_scroll");
-  int content = (int)lines.size() * rh;
-  static size_t last_count = 0;
-  if (lines.size() != last_count && console_autoscroll_) u.scroll_to(sid, std::max(0, content - list.h));
-  last_count = lines.size();
-  int off = u.begin_scroll(sid, list, content);
-  console_autoscroll_ = off >= content - list.h - rh;
-  int first = std::max(0, off / rh), last = std::min((int)lines.size(), (off + list.h) / rh + 2);
-  for (int i = first; i < last; i++) {
-    Recti row{list.x, list.y + i * rh - off, list.w, rh};
-    const LogEntry &e = *lines[i].e;
-    if (console_sel_ == i) u.canvas.fill_rect(row, u.theme.selection);
-    else if (i % 2) u.canvas.fill_rect(row, u.theme.stripe);
-    Icon ic = e.level == LogLevel::Error ? Icon::Error : (e.level == LogLevel::Warning ? Icon::Warning : Icon::Info);
-    uint32_t col = e.level == LogLevel::Error ? u.theme.error : (e.level == LogLevel::Warning ? u.theme.warning : u.theme.text_dim);
-    int a = u.font.line_height() - u.px(4);
-    u.draw_icon(ic, {row.x + u.px(6), row.y + (rh - a) / 2, a, a}, col);
-    std::string ts = strprintf("[%02d:%02d] ", (int)(e.time / 60) % 60, (int)e.time % 60);
-    u.label({row.x + u.px(12) + a, row.y, row.w - a - u.px(60), rh}, ts + e.text, e.level == LogLevel::Info ? u.theme.text : col);
-    if (lines[i].count > 1) u.label({row.x, row.y, row.w - u.px(10), rh}, std::to_string(lines[i].count), u.theme.text_dim, ui::Align::Right);
-    if (u.hovered(row) && in.pressed[0]) console_sel_ = i;
-    if (u.hovered(row) && in.double_clicked[0] && u.clipboard_set) {
-      u.clipboard_set(e.text);
-      Log::info("Copied message to clipboard");
+  Recti list{r.x, bar.bottom(), r.w, std::max(0, r.h - bar.h - ch)};
+  if (console_actions_) draw_notices(list);
+  else {
+    struct Line { const LogEntry *e; int count; };
+    std::vector<Line> lines;
+    for (auto &e : log_) {
+      if ((e.level == LogLevel::Info && !show_info_) || (e.level == LogLevel::Warning && !show_warn_) || (e.level == LogLevel::Error && !show_error_)) continue;
+      if (collapse_ && !lines.empty() && lines.back().e->text == e.text && lines.back().e->level == e.level) { lines.back().count++; continue; }
+      lines.push_back({&e, 1});
     }
+    int rh = u.row_h();
+    ui::Id sid = u.id("console_scroll");
+    int content = (int)lines.size() * rh;
+    static size_t last_count = 0;
+    if (lines.size() != last_count && console_autoscroll_) u.scroll_to(sid, std::max(0, content - list.h));
+    last_count = lines.size();
+    int off = u.begin_scroll(sid, list, content);
+    console_autoscroll_ = off >= content - list.h - rh;
+    int first = std::max(0, off / rh), last = std::min((int)lines.size(), (off + list.h) / rh + 2);
+    for (int i = first; i < last; i++) {
+      Recti row{list.x, list.y + i * rh - off, list.w, rh};
+      const LogEntry &e = *lines[i].e;
+      if (console_sel_ == i) u.canvas.fill_rect(row, u.theme.selection);
+      else if (i % 2) u.canvas.fill_rect(row, u.theme.stripe);
+      Icon ic = e.level == LogLevel::Error ? Icon::Error : (e.level == LogLevel::Warning ? Icon::Warning : Icon::Info);
+      uint32_t col = e.level == LogLevel::Error ? u.theme.error : (e.level == LogLevel::Warning ? u.theme.warning : u.theme.text_dim);
+      int a = u.font.line_height() - u.px(4);
+      u.draw_icon(ic, {row.x + u.px(6), row.y + (rh - a) / 2, a, a}, col);
+      std::string ts = strprintf("[%02d:%02d] ", (int)(e.time / 60) % 60, (int)e.time % 60);
+      u.label({row.x + u.px(12) + a, row.y, row.w - a - u.px(60), rh}, ts + e.text, e.level == LogLevel::Info ? u.theme.text : col);
+      if (lines[i].count > 1) u.label({row.x, row.y, row.w - u.px(10), rh}, std::to_string(lines[i].count), u.theme.text_dim, ui::Align::Right);
+      if (u.hovered(row) && in.pressed[0]) console_sel_ = i;
+      if (u.hovered(row) && in.double_clicked[0] && u.clipboard_set) {
+        u.clipboard_set(e.text);
+        Log::info("Copied message to clipboard");
+      }
+    }
+    u.end_scroll();
   }
-  u.end_scroll();
   u.canvas.hline(r.x, r.right(), cmd.y - u.px(2), u.theme.border);
   bool done = false;
   ui::Id cid = u.id("console_cmd");

@@ -7,6 +7,7 @@
 #include "../src/core/view_perf.h"
 #include "../src/core/project_files.h"
 #include "../src/editor/version_control.h"
+#include "../src/editor/editor_collaboration.h"
 #include "../src/core/allocator.h"
 #include "../src/render/canvas.h"
 #include "../src/render/colormanagement.h"
@@ -18781,7 +18782,148 @@ static void tests_inspector_fields_0851() {
   });
 }
 
+namespace bl {
+// Invoke the actual deferred callback after changing its inputs. No unrelated
+// editor work runs while a test temporarily substitutes a project or grant.
+struct NoticeTests {
+  using End = Editor::NoticeEnd;
+  static void run() {
+    test("Console actions (0853): a real refusal outlives its toast and runs once from Console", [] {
+      Editor ed;
+      ed.init_headless(1600, 1000);
+      ed.record_buttons_for_test(true);
+      ed.set_clock_for_test(10);
+      ed.command("select Cube");
+      ed.command("window Console");
+      ed.step_frame_headless();
+      ed.command("set Lighting.RealtimeGI false");
+      ed.run_action_for_test("lighting.update");
+      ed.step_frame_headless();
+      const auto it = std::find_if(ed.notices_.begin(), ed.notices_.end(), [](const auto &n) {
+        return n.command && std::string(n.command) == "set Lighting.RealtimeGI true";
+      });
+      CHECK(it != ed.notices_.end());
+      if (it == ed.notices_.end()) return;
+      const auto id = it->id;
+      ed.set_clock_for_test(16);
+      ed.step_frame_headless();
+      for (const auto &t : ed.toasts_) CHECK(t.notice != id);
+      auto click = [&](const std::string &key) {
+        ed.step_frame_headless();
+        Recti r;
+        if (!ed.button_rect_for_test(key, r)) return false;
+        const int x = r.x + r.w / 2, y = r.y + r.h / 2;
+        ed.step_frame_headless({mouse_ev(platform::EventType::MouseMove, x, y)});
+        ed.step_frame_headless({mouse_ev(platform::EventType::MouseDown, x, y, 0)});
+        ed.step_frame_headless({mouse_ev(platform::EventType::MouseUp, x, y, 0)});
+        ed.step_frame_headless();
+        return true;
+      };
+      CHECK(click("Actions"));
+      CHECK(ed.console_actions_);
+      CHECK(click("notice:" + std::to_string(id)));
+      CHECK(ed.scene().lighting.realtime_gi);
+      CHECK(ed.notice_find(id) && !ed.notice_find(id)->command);
+      ed.scene().lighting.realtime_gi = false;
+      ed.notice_request(id);
+      ed.step_frame_headless();
+      CHECK(!ed.scene().lighting.realtime_gi);
+      CHECK(click("Log"));
+      CHECK(!ed.console_actions_);
+    });
+    test("Console actions (0853): deferred commands refuse replaced and deleted targets, changed projects, edits and revoked grants", [] {
+      Editor ed;
+      ed.init_headless(1280, 800);
+      ed.command("select Cube");
+      auto *g = ed.active_object();
+      CHECK(g && g->mesh_filter() && g->mesh_filter()->mesh);
+      if (!g || !g->mesh_filter() || !g->mesh_filter()->mesh) return;
+      ed.scene().lighting.realtime_gi = false;
+      auto refuse = [&](auto invalidate) {
+        const uint64_t id = ed.remember_action("set Lighting.RealtimeGI true");
+        CHECK(id && ed.notice_ready(*ed.notice_find(id)));
+        ed.notice_request(id);
+        auto call = std::move(ed.deferred_.back().fn);
+        ed.deferred_.pop_back();
+        invalidate();
+        CHECK(!ed.notice_ready(*ed.notice_find(id)));
+        call();
+        CHECK(!ed.scene().lighting.realtime_gi && !ed.notice_find(id)->command);
+      };
+      refuse([&] { g->mesh_filter()->mesh = std::make_shared<Mesh>(*g->mesh_filter()->mesh); });
+      refuse([&] { g->mesh_filter()->mesh->touch(); });
+      refuse([&] { ed.mark_changed("Edit"); });
+      const auto root = ed.project_root_;
+      refuse([&] { ed.project_root_ += "-another"; });
+      ed.project_root_ = root;
+      refuse([&] {
+        auto grant = std::make_shared<collab::SceneBase>();
+        grant->restricted = true;
+        ed.collab_base_ = grant;
+        ed.collab_bound_scene_ = ed.scene_.get();
+      });
+      ed.collab_base_.reset();
+      ed.collab_bound_scene_ = nullptr;
+      refuse([&] { ed.scene().destroy(g); });
+    });
+    test("Console actions (0853): only fixed actions survive, cancelled jobs cannot be retargeted and history is bounded", [] {
+      Editor ed;
+      ed.init_headless(1280, 800);
+      CHECK(!ed.remember_action("open private/path"));
+      CHECK(!ed.remember_action("window Console; delete"));
+      ed.meshmaps_job_ = std::make_unique<Editor::MeshMapsJob>();
+      const auto id = ed.remember_action("meshmaps cancel");
+      CHECK(id && ed.notice_ready(*ed.notice_find(id)));
+      ed.notice_request(id);
+      ed.meshmaps_job_ = std::make_unique<Editor::MeshMapsJob>();
+      auto call = std::move(ed.deferred_.back().fn);
+      ed.deferred_.pop_back();
+      call();
+      CHECK(!ed.meshmaps_job_->cancel.load());
+      ed.meshmaps_job_.reset();
+      for (int i = 0; i < 65; ++i) ed.remember_action("window Project");
+      CHECK(!ed.notice_find(id) && ed.notices_.size() == 64);
+      Editor::JobSeen s;
+      s.label = s.key = "Saving private/path";
+      ed.jobs_end(s, 0);
+      CHECK(ed.notices_.back().end == End::Ended && !ed.notices_.back().command);
+      CHECK(std::string(ed.notices_.back().title) == "Save");
+    });
+    test("Console actions (0853): the mesh owner reports applied, cancelled, failed and superseded results", [] {
+      Editor ed;
+      ed.init_headless(1280, 800);
+      ed.command("select Cube");
+      auto *g = ed.active_object();
+      CHECK(g && g->mesh_filter() && g->mesh_filter()->mesh);
+      if (!g || !g->mesh_filter() || !g->mesh_filter()->mesh) return;
+      for (auto outcome : {End::Cancelled, End::Failed, End::Superseded, End::Applied}) {
+        const auto before = g->mesh_filter()->mesh;
+        auto job = std::make_unique<Editor::MeshOpJob>();
+        job->origin = ed.notice_context(g);
+        job->obj = g->id;
+        job->mesh_uid = before->uid.v;
+        job->version = before->version + (outcome == End::Superseded);
+        job->deform_version = before->deform_version;
+        job->result = std::make_shared<Mesh>(*before);
+        job->label = "Subdivide";
+        job->ok = outcome != End::Failed;
+        job->cancel.store(outcome == End::Cancelled);
+        job->done.store(true);
+        ed.mesh_job_ = std::move(job);
+        ed.mesh_job_poll();
+        CHECK(!ed.mesh_job_ && !ed.notices_.empty());
+        if (ed.notices_.empty()) return;
+        const auto &n = ed.notices_.back();
+        CHECK(n.end == outcome && n.ref.target == g->id && n.ref.mesh == before->uid.v && !n.command);
+        CHECK((before != g->mesh_filter()->mesh) == (outcome == End::Applied));
+      }
+    });
+  }
+};
+}  // namespace bl
+
 void run_editor_tests() {
+  bl::NoticeTests::run();
   tests_inspector_fields_0851();
   round15_tests();
   round28_tests();

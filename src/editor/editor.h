@@ -840,6 +840,33 @@ std::string apply_render_components(const std::string &spec, LightingEnv &env, s
 std::string trim_overwrite_word(const std::string &s);
 
 class Editor {
+  friend struct NoticeTests;
+  // ADR 0193. Only numeric references and fixed catalogue entries survive the originating frame.
+  struct NoticeRef {
+    uint64_t project = 0, scene = 0, target = 0, revision = 0, mesh = 0, version = 0, deform = 0;
+    uint64_t selection = 0, job = 0, pose = 0, structure = 0;
+    bool playing = false, edit = false, writable = false;
+  };
+  enum class NoticeEnd { Action, Applied, Cancelled, Failed, Superseded, CancelRequested, Ended };
+  struct Notice {
+    uint64_t id;
+    NoticeRef ref;
+    NoticeEnd end;
+    const char *title;
+    const char *command;
+  };
+  std::vector<Notice> notices_;
+  uint64_t notice_serial_ = 0, notice_revision_ = 0;
+  bool console_actions_ = false;
+  NoticeRef notice_context(GameObject *target) const;
+  uint64_t remember_notice(NoticeRef ref, NoticeEnd end, const char *title, const char *action = nullptr);
+  uint64_t remember_action(const std::string &cmd);
+  uint64_t notice_job(const std::string &cmd, bool capture = false);
+  Notice *notice_find(uint64_t id);
+  bool notice_ready(const Notice &notice);
+  void notice_request(uint64_t id);
+  void draw_notices(const Recti &list);
+
  public:
   Editor();
   ~Editor();
@@ -995,6 +1022,7 @@ class Editor {
     LogLevel level = LogLevel::Warning;
     double born = 0.0;  // the clock when it appeared (pushed forward while hovered, so it waits)
     int count = 1;
+    uint64_t notice = 0;
   };
   const std::vector<Toast> &toasts_for_test() const { return toasts_; }  // (task 0252)
   void clear_toasts_for_test() { toasts_.clear(); }
@@ -3019,6 +3047,7 @@ class Editor {
   };
   /* Fine-tuning on the character's clips (task 0131): on a worker, with progress and Stop. */
   struct AiTune {
+    uint64_t notice_id = 0;
     std::atomic<bool> done{false}, cancel{false};
     std::atomic<int> progress{0}, total{0};
     std::shared_ptr<ai::Runtime> rt;
@@ -5642,6 +5671,7 @@ class Editor {
   /* Task 0241: Quad Remesh (ADR 0077) on a worker - the mesh copied, QuadriFlow run, the result one ordinary step when it
    * arrives and the mesh is still the one it started from. */
   struct RemeshJob {
+    uint64_t notice_id = 0;
     std::thread thread;
     std::atomic<bool> done{false}, cancel{false};
     bool ok = false;
@@ -5661,6 +5691,7 @@ class Editor {
   std::unique_ptr<RemeshJob> sculpt_remesh_;
   /* Task 0243: mesh maps baked on a worker (ADR 0079), the Remesh job's shape. */
   struct MeshMapsJob {
+    uint64_t notice_id = 0;
     std::thread thread;
     std::atomic<bool> done{false}, cancel{false};
     std::atomic<float> progress{0.0f};  // (rows done over the size: task 0253)
@@ -7024,6 +7055,7 @@ class Editor {
   /* Round 412: Bake Textures on a worker (editor.cpp): the mesh copied bare, the materials copied and resolved, the
    * images written by the worker, the material and the UVs landed by texbake_poll when the mesh is still the one baked. */
   struct TexBakeJob {
+    uint64_t notice_id = 0;
     uint64_t obj = 0, mesh_uid = 0, version = 0, deform_version = 0;
     std::shared_ptr<Mesh> input;
     Mat4 model;
@@ -7047,6 +7079,8 @@ class Editor {
    * copy of its object (GameObject::slow_eval_hook) and adopted; a save serializes a clone of the scene; an open parses
    * on a worker and swaps in one frame; an import reads the file on a worker; an export writes on one. ---- */
   struct MeshOpJob {
+    uint64_t notice_id = 0;
+    NoticeRef origin;
     uint64_t obj = 0, mesh_uid = 0, version = 0, deform_version = 0;
     std::shared_ptr<Mesh> input, result;
     std::string label, why;
@@ -7969,9 +8003,10 @@ class Editor {
   double toast_last_ = 0.0;
   struct PendingFix {
     std::string text, cmd, label;
+    uint64_t notice = 0;
   };
   std::vector<PendingFix> refuse_pending_;  // (this frame's refusals: each matching log line gets its fix; cleared after the poll)
-  void toast(LogLevel level, const std::string &text, const std::string &fix_cmd = "", const std::string &fix_label = "");
+  void toast(LogLevel level, const std::string &text, const std::string &fix_cmd = "", const std::string &fix_label = "", uint64_t notice = 0);
   void refuse(const std::string &text, const std::string &fix_cmd, const std::string &fix_label);
   void toasts_poll();
   bool toasts_update(const Recti &view);  // (the clicks, before the view's own: a toast's text opens the Console, its Fix runs)
@@ -7990,6 +8025,8 @@ class Editor {
     bool cancelled = false, alive = true;
     std::string key;             // (round 564: JobView::key, or the label)
     double label_started = 0.0;  // (when the label it has now was first seen: the tray's time and estimate are the phase's)
+    NoticeRef origin;
+    bool owner_reports = false;
   };
   std::vector<JobSeen> jobs_seen_;
   void jobs_note_cancelled(const std::string &key);  // (round 564: a cancel made past the tray, before the job leaves it)
@@ -8019,7 +8056,8 @@ class Editor {
   std::string unsaved_what_;
   struct ToastRects {
     Recti frame, text, fix;
-    std::string fix_cmd, key;  // (key: the toast's text - the poll may have inserted a toast since the draw)
+    uint64_t notice = 0;
+    std::string key;  // (key: the toast's text - the poll may have inserted a toast since the draw)
   };
   std::vector<ToastRects> toast_rects_;  // (laid out by the last draw, read by the next update)
   /* The HCI study's instrument (BLENDITY_HCI_LOG=<file>): toasts, fixes clicked, hint changes, undo labels, layouts. */

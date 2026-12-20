@@ -193,7 +193,14 @@ void Editor::jobs_poll() {
       if (seen->label != j.label) seen->label = j.label, seen->label_started = now, hci_log("job\tphase " + j.label);  // (round 564: the same job, its next phase)
       continue;
     }
-    jobs_seen_.push_back({j.label, now, false, true, job_key(j), now});
+    jobs_seen_.push_back({j.label, now, j.cancelled, true, job_key(j), now, {}, false});
+    auto &s = jobs_seen_.back();
+    s.owner_reports = mesh_job_ && j.label == mesh_job_->label;
+    // A background job need not belong to the current selection.
+    const uint64_t target = j.label == "Mesh Maps" && meshmaps_job_ ? meshmaps_job_->obj :
+                            j.label == "Quad Remesh" && sculpt_remesh_ ? sculpt_remesh_->obj :
+                            j.label == "Bake Textures" && texbake_job_ ? texbake_job_->obj : 0;
+    s.origin = s.owner_reports ? mesh_job_->origin : notice_context(target ? scene_->find(target) : nullptr);
     hci_log("job\tstart " + job_key(j));
     if (!j.key.empty()) hci_log("job\tphase " + j.label);  // (its first phase)
   }
@@ -211,6 +218,18 @@ void Editor::jobs_poll() {
 /* A job that has left the tray: an Info toast saying how long it took or that it was cancelled, and the HCI log's line. */
 void Editor::jobs_end(const JobSeen &s, double now) {
   const double secs = now - s.started;
+  // A tray disappearance alone cannot establish whether a result was applied.
+  // Do not copy arbitrary labels (paths, object names) into the session history.
+  if (!s.owner_reports && s.label != "Preview render") {
+    const char *name = "Background job";
+    for (const char *safe : {"Mesh Maps", "Bake Textures", "Quad Remesh", "Generate Lighting", "Rendering animation",
+                             "Encoding video", "Rendering camera sequence", "AI Inbetween", "Checking for updates"})
+      if (s.key == safe) name = safe;
+    if (s.key.rfind("Saving ", 0) == 0) name = "Save";
+    if (s.key.rfind("Reading ", 0) == 0) name = "Import";
+    if (s.key.rfind("Writing ", 0) == 0) name = "Export";
+    remember_notice(s.origin, s.cancelled ? NoticeEnd::CancelRequested : NoticeEnd::Ended, name);
+  }
   const char *end = s.cancelled ? "cancelled" : "done";
   /* A toast for a cancel, or for a job that ran a second or more; never for the Live Preview's renders. */
   const bool worth_a_toast = s.cancelled || (secs >= 1.0 && s.label != "Preview render");
@@ -253,7 +272,11 @@ int Editor::draw_job_tray(int right_x, int y, int h, const std::vector<JobView> 
     all += k.label + (k.progress >= 0.0f ? strprintf("  %d%%", (int)(clamp01(k.progress) * 100.0f)) : std::string("  (no progress to show)")) + "  " +
            mmss(k.started > 0.0 ? now - k.started : 0.0);
   }
-  u.tooltip(all);
+  u.tooltip(all + "\nOpen Actions in Console to review recent jobs.");
+  if (u.hovered(bar) && u.in.pressed[0]) {
+    u.consume_click();
+    defer([this] { console_actions_ = true; dock_open(WindowKind::Console); });
+  }
   if (u.record_buttons) u.button_rects["job:tray"] = bar;
   if (bw) {
     const Recti cb{bar.right() + u.px(6), y, bw, h};
