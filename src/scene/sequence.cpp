@@ -5,6 +5,8 @@
 #include "sequence.h"
 
 #include "material.h"
+#include "body_physics.h"
+#include "humanoid.h"
 
 #include "../core/core.h"
 #include "../platform/platform.h"
@@ -74,6 +76,9 @@ std::string save_sequence_text(const Sequence &s) {
   os << "blendity_seq 1\nname " << s.name << "\nrate " << s.frame_rate << "\n";
   for (const SeqTrack &t : s.tracks) {
     os << "track " << t.name << "\n";
+    const auto &l = t.layer;
+    if (l.mask) os << "layer " << l.mask << " " << l.custom << " " << l.additive << " " << l.mute << " "
+                   << l.solo << " " << l.weight << " " << l.fade_in << " " << l.fade_out << "\n";
     for (const SeqInstance &i : t.items) {
       if (i.kind != (int)SeqKind::Clip) {  // (round 364: an older reader skips the line)
         os << "card " << i.kind << " " << i.start << " " << i.trim_in << " " << i.trim_out;
@@ -125,6 +130,14 @@ bool load_sequence_text(const std::string &text, Sequence &s) {
       bar_read = false;
       s.tracks.emplace_back();
       std::getline(ls >> std::ws, s.tracks.back().name);
+    }
+    else if (word == "layer") {
+      if (s.tracks.empty() || s.tracks.back().layer.mask || !s.tracks.back().items.empty()) return false;
+      auto &l = s.tracks.back().layer;
+      if (!(ls >> l.mask >> l.custom >> l.additive >> l.mute >> l.solo >> l.weight >> l.fade_in >> l.fade_out) ||
+          l.mask < 1 || l.mask > 3 || l.custom >= (1u << humanoid::kParts) || (l.custom & 1u) ||
+          !finite_all({l.weight,l.fade_in,l.fade_out}) || l.weight<0 || l.weight>1 ||
+          l.fade_in<0 || l.fade_out<0 || l.fade_in>3600 || l.fade_out>3600) return false;
     }
     else if (word == "clip" && !s.tracks.empty()) {
       bar_read = false;
@@ -484,13 +497,126 @@ std::string sequence_camera_at(const Sequence &s, float frame) {
   return i ? i->media : std::string();
 }
 
-void sample_sequence(const Sequence &s, float frame, AnimValues &out, const Scene *scene) {
-  static thread_local AnimValues va, vb;  // (kept warm: no allocation a frame)
-  static thread_local std::vector<std::pair<const SeqInstance *, const SeqInstance *>> pairs;
-  for (const SeqTrack &t : s.tracks) {
-    covering(t, frame, pairs);
-    for (const auto &[a, b] : pairs) sample_pair(a, b, frame, out, scene, va, vb);
+static float layer_gain(const MotionLayer &l, const SeqInstance &bar, float frame) {
+  const float at = frame-bar.start;
+  const float remaining = bar.duration(clip_asset(bar.clip).get())-at;
+  return l.weight*std::clamp(std::min(l.fade_in>0 ? at/l.fade_in : 1.f,
+                                      l.fade_out>0 ? remaining/l.fade_out : 1.f),0.f,1.f);
+}
+
+// Mix complete local rotations only. No overlay can introduce new channels, root travel
+// or a sticky arm pose beyond a bar. In particular, no value depends on last frame's solve.
+static void overlay(const MotionLayer &layer, float weight, const AnimValues &pose, AnimValues &base, const Scene &scene) {
+  if (!(weight>0) || pose.values.empty()) return;
+  auto *root = pose.values.front().target;
+  if (!root) return;
+  auto *arm = body::find_armature(*root);
+  if (!arm) return;
+  const auto rig = humanoid::map(scene,*const_cast<GameObject *>(arm));
+  if (!rig.valid()) return;
+  const uint64_t salt = root->id * 0x9E3779B97F4A7C15ull;
+  for (int part=humanoid::Spine;part<humanoid::kParts;++part) {
+    auto *bone = rig.part[part];
+    const bool upper = part<humanoid::LUpperLeg;
+    if (!bone || bone==root || bone==rig.part[humanoid::Hips] ||
+        !(layer.mask==1 ? upper : layer.mask==2 ? !upper : (layer.custom & (1u<<part))!=0)) continue;
+    const auto *joint = bone->get<Bone>();
+    if (!joint) continue;
+    const auto path = anim_path(*root,*bone);
+    if (path.empty() || anim_target(*root,path)!=bone) continue;
+    Vec3 current, next;
+    uint64_t keys[3];
+    bool complete = true;
+    for (int i=0;i<3;++i) {
+      keys[i] = anim_value_key(path,"Rotation",i)^salt;
+      const float *a = base.get(keys[i]), *b = pose.get(keys[i]);
+      if (!a || !b) { complete=false; break; }
+      current[i]=*a;
+      next[i]=*b;
+    }
+    if (!complete) continue;
+    const auto original = Quat::euler(current);
+    Quat goal = Quat::euler(next);
+    if (layer.additive) goal = normalize(original*joint->rest_rotation.conjugate()*goal);
+    const auto mixed = slerp(original,goal,weight).to_euler();
+    for (auto &value : base.values) {
+      if (value.target!=root || value.track->property!="Rotation" || value.track->path!=path) continue;
+      const int axis = value.track->axis;
+      if (axis>=0 && axis<3 && keys[axis]==value.key)
+        value.value=blend_anim_value("Rotation",current[axis],mixed[axis],1);
+    }
   }
+}
+
+void sample_sequence(const Sequence &s, float frame, AnimValues &out, const Scene *scene) {
+  static thread_local AnimValues va, vb, pose, combined;
+  static thread_local std::vector<std::pair<const SeqInstance *, const SeqInstance *>> pairs;
+  bool layered = false, solo = false;
+  for (const auto &t : s.tracks) if (t.layer.mask) {
+    layered = true;
+    solo |= t.layer.solo && !t.layer.mute;
+  }
+  auto &base = layered ? combined : out;
+  if (layered) base.clear();
+  for (const SeqTrack &t : s.tracks) {
+    if (t.layer.mask) continue;
+    covering(t, frame, pairs);
+    for (const auto &[a, b] : pairs) sample_pair(a, b, frame, base, scene, va, vb);
+  }
+  if (!layered) return;
+  if (scene) for (const SeqTrack &t : s.tracks) {
+    const auto &l = t.layer;
+    if (!l.mask || l.mute || (solo && !l.solo) || !(l.weight>0)) continue;
+    covering(t,frame,pairs);
+    for (const auto &[a,b] : pairs) {
+      pose.clear();
+      sample_pair(a,b,frame,pose,scene,va,vb);
+      const float gain = std::max(layer_gain(l,*b,frame),a ? layer_gain(l,*a,frame) : 0.f);
+      overlay(l,gain,pose,base,*scene);
+    }
+  }
+  for (const auto &v : base.values) out.set_key(v.key,v.track,v.value,v.target);
+}
+
+bool bake_motion_layers(const Sequence &s, const Scene &scene, const GameObject &target, AnimationClip &out, std::string &error) {
+  error = "Choose a named character with a continuous base clip starting at frame zero.";
+  if (target.name.empty() || scene.find_by_name(target.name)!=&target || !body::find_armature(target)) return false;
+  float end = 0;
+  for (const auto &t : s.tracks) if (!t.layer.mask)
+    for (const auto &i : t.items) if (i.kind==(int)SeqKind::Clip && i.target==target.name)
+      end = std::max(end,i.start+i.duration(clip_asset(i.clip).get()));
+  if (!(end>0)) return false;
+  if (end>1800) { error="Bake at most 1800 frames at once."; return false; }
+  AnimationClip clip;
+  clip.name="Layer Bake";
+  clip.length=end;
+  clip.frame_rate=s.frame_rate;
+  clip.loop=false;
+  AnimValues samples;
+  for (int f=0;f<int(std::ceil(end));++f) {
+    samples.clear();
+    sample_sequence(s,float(f),samples,&scene);
+    size_t count = 0;
+    for (const auto &v : samples.values) {
+      if (v.target!=&target) continue;
+      const auto &t = *v.track;
+      if (t.property!="Position" && t.property!="Rotation" && t.property!="Scale") {
+        error="Bake supports Euler transform channels only.";
+        return false;
+      }
+      if (t.axis<0 || t.axis>2 || !anim_target(*v.target,t.path) || !std::isfinite(v.value)) return false;
+      auto &dst = clip.track(t.path,t.property,t.axis);
+      if (dst.keys.size()!=size_t(f) || ++count>512) return false;
+      float value=v.value;
+      if (t.property=="Rotation" && !dst.keys.empty())
+        value=blend_anim_value(t.property,dst.keys.back().value,value,1);
+      dst.set_key(float(f),value,AnimLinear);
+    }
+    if (!count || count!=clip.tracks.size()) return false;
+  }
+  out=std::move(clip);
+  error.clear();
+  return true;
 }
 
 /* One object's bar at `frame` on a track, or two crossfading. */
@@ -573,7 +699,7 @@ bool scene_sequence_drives(const Scene &scene, const GameObject &g) {
   if (!s) return false;
   for (const SeqTrack &t : s->tracks)
     for (const SeqInstance &i : t.items)
-      if (i.target == g.name) return true;
+      if (!t.layer.mask && i.target == g.name) return true;
   return false;
 }
 

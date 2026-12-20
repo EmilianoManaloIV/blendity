@@ -5,6 +5,9 @@
 // jump to a clip in Play. Preview poses the scene without an undo step, as the Animation window's.
 #include "editor.h"
 #include "animation_context.h"
+#include "../scene/humanoid.h"
+#include "../scene/body_physics.h"
+#include "../scene/motion_library.h"
 
 #include "../scene/sequence.h"
 #include "../scene/scene.h"
@@ -349,6 +352,8 @@ void seq_bar_items(ui::Context &u, SeqBarFlow &f) {  // (the advances the drawn 
   f.need(u.px(80) + u.px(4));  // (the sequence menu takes what is left of its row, up to 160 px)
   f.x += std::max(1, std::min(u.px(160), f.right - f.x)) + u.px(4);
   f.need(u.px(76) + u.px(3));
+  f.x += u.px(76) + u.px(3);
+  f.need(u.px(120) + u.px(3));
 }
 int seq_toolbar_height(ui::Context &u, int width) {
   SeqBarFlow f(u, {0, 0, width, 0});
@@ -406,6 +411,121 @@ void Editor::draw_seq_toolbar(const Recti &bar, GameObject *root) {
       q.tracks.emplace_back();
       q.tracks.back().name = "Track " + std::to_string(q.tracks.size());
     });
+  int track=0;
+  auto *selected = s ? seq_selected(*s,&track) : nullptr;
+  const char *reason = why ? why : !selected || selected->kind!=(int)SeqKind::Clip ? "Select an animation bar first." :
+                       collaboration_view_only() ? "This shared scene is read-only." : nullptr;
+  const int width=u.px(120);
+  flow.need(width+u.px(3));
+  const Recti anchor{x,flow.y,width,bh};
+  if (button(width,"Motion Layer",s && selected && s->tracks[track].layer.mask,
+             "Edit this track's motion mask and mix. Other bars on it share these settings.",reason))
+    u.open_popup(u.id("seq_layer"),anchor);
+  u.popup(u.id("seq_layer"),u.px(304),[this] {
+    auto &ui=ui_;
+    auto current=seq_sequence();
+    int ti=0;
+    auto *bar=current ? seq_selected(*current,&ti) : nullptr;
+    if (!bar || bar->kind!=(int)SeqKind::Clip || playing_ || collaboration_view_only()) {
+      ui.close_popups();
+      return;
+    }
+    const std::string bar_name=bar->name;
+    const auto &track=current->tracks[ti];
+    auto layer=track.layer;
+    auto *target=bar->target.empty() ? nullptr : scene_->find_by_name(bar->target);
+    auto *arm = target ? body::find_armature(*target) : nullptr;
+    std::string problem;
+    if (!arm) problem="Set Object to a named humanoid.";
+    else {
+      auto map=humanoid::map(*scene_,*const_cast<GameObject *>(arm));
+      if (!map.valid()) problem=map.problem;
+      int named=0;
+      scene_->for_each([&](GameObject &g){ if (g.name==target->name) ++named; });
+      if (named!=1) problem="Use a unique target name.";
+    }
+    for (const auto &entry:track.items)
+      if (entry.kind==(int)SeqKind::Clip && entry.target!=bar->target) problem="Keep one named humanoid per motion layer.";
+    bool base=false;
+    for (const auto &other:current->tracks) if (&other!=&track && !other.layer.mask)
+      for (const auto &i:other.items)
+        if (i.kind==(int)SeqKind::Clip && i.target==bar->target) base=true;
+    if (problem.empty() && !base) problem="Keep a separate base track for this character.";
+    const bool supported=problem.empty();
+    ui.label(ui.popup_row(),track.name+" / "+(target ? target->name : "Set Object first"));
+    ui.tooltip("Changes apply to all clip bars on this track. Keep the walk on a separate base track.");
+    const std::string note=supported ? "Both clips need matching XYZ Euler tracks." : problem;
+    ui.label(ui.popup_row(),note);
+    ui.tooltip(note);
+    auto store=[&](const char *label) {
+      seq_edit(label,[&](Sequence &q){q.tracks[ti].layer=layer;});
+    };
+    if (ui.menu_item("Base Track",nullptr,!layer.mask)) {
+      layer={};
+      store("Base Track");
+      return;
+    }
+    for (int mask=1;mask<=3;++mask) {
+      const char *label=mask==1?"Upper Body":mask==2?"Lower Body":"Custom Mask";
+      if (ui.menu_item(label,nullptr,layer.mask==mask,supported,ui::Icon::None,problem.c_str())) {
+        layer.mask=mask;
+        store("Motion Mask");
+        return;
+      }
+      ui.tooltip(supported?"Only keyed bone rotations. Travel and hips always come from the base.":
+                           "Assign every clip on this track to the same named humanoid.");
+    }
+    if (!layer.mask) return;
+    if (layer.mask==3) {
+      ui.submenu("Custom Bones",ui.px(220),[this,bar_name] {
+        auto q=seq_sequence();
+        int index=0;
+        auto *i=q ? seq_selected(*q,&index) : nullptr;
+        if (!i || i->name!=bar_name || playing_ || collaboration_view_only()) return;
+        const auto &l=q->tracks[index].layer;
+        for (int role=humanoid::Spine;role<humanoid::kParts;++role) {
+          const auto bit=1u<<role;
+          if (ui_.menu_item(humanoid::kPartNames[role],nullptr,(l.custom&bit)!=0)) {
+            seq_edit("Custom Motion Mask",[&](Sequence &s){s.tracks[index].layer.custom^=bit;});
+            return;
+          }
+        }
+      });
+      ui.tooltip("Include individual body parts. Hips stay with the base.");
+    }
+    auto toggle=[&](const char *name,bool &flag,const char *hint) {
+      if (ui.menu_item(name,nullptr,flag)) { flag=!flag; store(name); return true; }
+      ui.tooltip(hint);
+      return false;
+    };
+    if (toggle("Additive",layer.additive,"Apply the turn from rest to the base pose. Off uses override.") ||
+        toggle("Mute",layer.mute,"Ignore this motion layer.") ||
+        toggle("Solo",layer.solo,"Keep the base and only soloed motion layers.")) return;
+    auto field=[&](const char *name,float &value,float limit) {
+      auto row=ui.popup_row();
+      ui.label({row.x,row.y,row.w/2,row.h},name);
+      if (ui.float_field(ui.id(name),{row.x+row.w/2,row.y,row.w/2,row.h},value,limit==1?0.01f:1.f,0,limit)) {
+        store(name);
+        return true;
+      }
+      ui.tooltip(limit==1?"Influence from 0 to 1.":"Sequence frames from the clip edge.");
+      return false;
+    };
+    if (field("Layer Weight",layer.weight,1) || field("Fade In",layer.fade_in,3600) || field("Fade Out",layer.fade_out,3600)) return;
+    if (ui.menu_item("Bake New Clip",nullptr,false,supported && !version_control_mutating(),ui::Icon::None,
+                     supported ? "Wait for the project operation." : problem.c_str())) {
+      AnimationClip result;
+      std::string error,path;
+      if (!bake_motion_layers(*current,*scene_,*target,result,error)) Log::warn("%s",error.c_str());
+      else if (!motions::save_new_clip(project_root_,result,path)) Log::warn("Could not write a new animation asset.");
+      else {
+        anim_clip_paths_listed_=-100;
+        invalidate_project_listing();
+        Log::info("Baked %s before IK. The sequence is unchanged.",path.c_str());
+      }
+    }
+    ui.tooltip("Sample one character before IK into Assets/Animations. No existing asset changes.");
+  });
 }
 
 /* The sequence menu's choice: the scene's sequence, or none (""). */

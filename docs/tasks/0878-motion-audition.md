@@ -33,4 +33,4 @@ Ambiguous paths, incomplete skeletons, stale previews, empty clips, foreign meta
 docs/guides/motion-library.md and changelog.d/0878-motion-audition.md. Hub maintains shared indexes.
 
 ## Outcome
-Pending independent review and Hub execution.
+Reviewed with the audition and exclusive output path in src/scene/motion_library.cpp (audition and save_new_clip), src/editor/motion_browser.cpp and tests/test_animation.cpp (tests_animation_0878). Independent source review approved. Native execution and platform verification remain with the Hub.

@@ -33,4 +33,4 @@ Ambiguous paths, incomplete skeletons, stale previews, empty clips, foreign meta
 docs/guides/motion-library.md and changelog.d/0877-motion-library.md. Hub maintains shared indexes.
 
 ## Outcome
-Pending independent review and Hub execution.
+Reviewed at 4dbfbe99. See src/scene/motion_library.cpp (parse, matches and install), src/editor/motion_browser.cpp and tests/test_animation.cpp (tests_animation_0877). Independent source review approved. Native execution and platform verification remain with the Hub.

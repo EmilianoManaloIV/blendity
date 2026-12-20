@@ -16797,7 +16797,157 @@ static void tests_animation_0878() {
   });
 }
 
+static void tests_animation_0879() {
+  test("0879: combine walk and gesture on two humanoids, preserve hips and planted feet, bake without touching sources", [] {
+    Editor ed;
+    ed.init_headless(1400,960);
+    auto &scene=ed.scene();
+    auto moves=motions::starters();
+    const auto project=fs::parent(ed.assets_dir_for_test());
+    auto *first=motions::mannequin(scene,"CharacterA");
+    auto *second=motions::mannequin(scene,"CharacterB");
+    second->set_local_position({3,0,0});
+    second->set_local_scale({1.25f,1.25f,1.25f});
+    for (auto *arm : {first,second}) {
+      auto map=humanoid::map(scene,*arm);
+      const auto *foot=map.part[humanoid::LFoot];
+      const auto *hand=map.part[humanoid::RHand];
+      CHECK(foot && hand);
+      if (!foot || !hand) return;
+      const auto hand_path=anim_path(*arm,*hand);
+      std::string a,b,message;
+      motions::Audition walk,wave;
+      CHECK(motions::audition(moves[0],&scene,arm->id,false,walk,message));
+      CHECK(motions::audition(moves[1],&scene,arm->id,false,wave,message));
+      CHECK(motions::save_new_clip(project,walk.clip,a) && motions::save_new_clip(project,wave.clip,b));
+      if (a.empty() || b.empty()) return;
+      auto source=clip_asset(a), gesture=clip_asset(b);
+      CHECK(source && gesture);
+      if (!source || !gesture) return;
+      const auto before=save_clip_text(*source), wave_before=save_clip_text(*gesture);
+      Sequence base;
+      base.frame_rate=30;
+      base.tracks.resize(1);
+      SeqInstance bar;
+      bar.clip=a;
+      bar.name="Walk";
+      bar.target=arm->name;
+      base.tracks.front().items.push_back(bar);
+      CHECK(save_sequence_text(base).find("\nlayer ")==std::string::npos);
+      Sequence combined=base;
+      bar.name="Wave";
+      bar.clip=b;
+      combined.tracks.emplace_back();
+      combined.tracks[1].items.push_back(bar);
+      combined.tracks[1].layer.mask=1;
+      auto sample=[&](const Sequence &s,float f) {
+        AnimValues vals;
+        sample_sequence(s,f,vals,&scene);
+        apply_anim_values(vals,arm);
+      };
+      float peak=0;
+      for (int frame=0;frame<30;++frame) {
+        sample(base,float(frame));
+        const auto f=foot->world_position(), h=hand->world_position();
+        const auto hips=map.part[humanoid::Hips]->world_position();
+        sample(combined,float(frame));
+        CHECK(length(foot->world_position()-f)<1e-5f);
+        CHECK(length(map.part[humanoid::Hips]->world_position()-hips)<1e-5f);
+        peak=std::max(peak,length(hand->world_position()-h));
+      }
+      CHECK(peak>0.01f);
+      auto &layer=combined.tracks[1].layer;
+      layer.mask=3;
+      layer.custom=1u<<humanoid::RHand;
+      layer.additive=true;
+      layer.weight=0.5f;
+      layer.fade_in=18;
+      layer.fade_out=12;
+      layer.solo=true;
+      const auto text=save_sequence_text(combined);
+      Sequence restored;
+      CHECK(load_sequence_text(text,restored) && save_sequence_text(restored)==text);
+      CHECK(!load_sequence_text("blendity_seq 1\ntrack Test\nlayer 3 1 0 0 0 1 0 0\n",restored));
+      CHECK(load_sequence_text(text,restored));
+      sample(base,9);
+      const auto old=hand->local().rotation;
+      const auto feet=foot->world_position();
+      apply_clip(*gesture,*arm,9);
+      const auto goal=hand->local().rotation;
+      const auto expected=slerp(old,normalize(old*hand->get<Bone>()->rest_rotation.conjugate()*goal),0.25f);
+      sample(restored,9);
+      const Vec3 axis(1,0,0);
+      CHECK(length(hand->local().rotation.rotate(axis)-expected.rotate(axis))<1e-3f);
+      CHECK(length(foot->world_position()-feet)<1e-5f);
+      layer.mute=true;
+      sample(combined,9);
+      CHECK(length(hand->local().rotation.rotate(axis)-old.rotate(axis))<1e-4f);
+      layer.mute=false;
+      layer.mask=2;
+      sample(combined,9);
+      CHECK(length(hand->local().rotation.rotate(axis)-old.rotate(axis))<1e-4f);
+      AnimationClip baked;
+      CHECK(bake_motion_layers(restored,scene,*arm,baked,message));
+      std::string path,bytes;
+      CHECK(motions::save_new_clip(project,baked,path) && path!=a && path!=b);
+      AnimationClip copy;
+      CHECK(fs::read_file(fs::join(project,path),bytes) && load_clip_text(bytes,copy));
+      CHECK(copy.find(hand_path,"Rotation",2)!=nullptr);
+      apply_clip(copy,*arm,9);
+      CHECK(length(hand->local().rotation.rotate(axis)-expected.rotate(axis))<1e-3f);
+      CHECK(length(foot->world_position()-feet)<1e-5f);
+      CHECK(save_clip_text(*source)==before && save_clip_text(*gesture)==wave_before);
+    }
+  });
+
+  test("0879: use the selected track menu, reorder layers and restore settings by undo and redo", [] {
+    Editor ed;
+    ed.init_headless(1520,960);
+    ed.record_buttons_for_test(true);
+    ed.dock_reset_for_test("L(17:0)");
+    auto *root=motions::mannequin(ed.scene(),"LayerRig");
+    ed.mark_changed_for_test("Set up layer rig");
+    ed.select_for_test(root->id,false);
+    ed.command("seq new LayerTest");
+    auto moves=motions::starters();
+    for (int i=0;i<2;++i) {
+      motions::Audition a;
+      std::string message,path;
+      CHECK(motions::audition(moves[i],&ed.scene(),root->id,false,a,message));
+      CHECK(motions::save_new_clip(fs::parent(ed.assets_dir_for_test()),a.clip,path));
+      if (path.empty()) return;
+      ed.command("seq add \""+path+"\" "+std::to_string(i)+" 0 LayerRig");
+    }
+    r34_steps(ed,3);
+    auto seq=ed.seq_for_test_sequence();
+    CHECK(seq && seq->tracks.size()==2 && seq->tracks[1].items.size()==1);
+    if (!seq || seq->tracks.size()!=2) return;
+    auto click=[&](const char *label) {
+      Recti box;
+      if (!ed.button_rect_for_test(label,box) || box.empty()) return false;
+      r34_click(ed,box.x+box.w/2,box.y+box.h/2);
+      r34_steps(ed,3);
+      return true;
+    };
+    auto get=[&] {return ed.seq_for_test_sequence();};
+    auto mask=[&](int i) {auto s=get(); return s && s->tracks.size()==2 ? s->tracks[i].layer.mask : -1;};
+    const auto depth=ed.undo_steps_for_test();
+    CHECK(click("Motion Layer") && click("menu:Upper Body"));
+    CHECK(mask(1)==1 && ed.undo_steps_for_test()==depth+1);
+    ed.command("undo");
+    r34_steps(ed,2);
+    CHECK(mask(1)==0);
+    ed.command("redo");
+    r34_steps(ed,2);
+    CHECK(mask(1)==1);
+    ed.command("seq trackmove 1 0");
+    r34_steps(ed,2);
+    CHECK(mask(0)==1 && mask(1)==0);
+  });
+}
+
 void run_animation_tests() {
+  tests_animation_0879();
   tests_animation_0878();
   tests_animation_0877();
   tests_animation_0858();
