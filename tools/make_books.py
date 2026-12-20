@@ -169,13 +169,16 @@ def lessons():
     """[(title, [ref lines], [source lines])] from lessons.cpp's lesson table."""
     text = read(LESSONS)
     out = []
-    for m in re.finditer(r'\{"([^"]+)", "([^"]*)", R"\((.*?)\)"\}', text, re.S):
+    # The final field is the stable topic ID. Keep it outside the lesson body.
+    row = r'^\s*\{"([^"]+)", "([^"]*)", R"\((.*?)\)"(?:, "[^"]+")?\}'
+    for m in re.finditer(row, text, re.S | re.M):
         title, body = m.group(1), m.group(3)
         refs = [l[2:].strip() for l in body.splitlines() if l.startswith("> ")]
         srcs = [l[2:].strip() for l in body.splitlines() if l.startswith("@ ")]
         out.append((title, refs, srcs))
-    if len(out) < 40:
-        sys.exit(f"make_books: only {len(out)} lessons parsed from lessons.cpp (the table's form changed?)")
+    expected = len(re.findall(r'^\s*\{"', text, re.M))
+    if len(out) < 40 or len(out) != expected:
+        sys.exit(f"make_books: only {len(out)} of {expected} lessons parsed from lessons.cpp (the table's form changed?)")
     return out
 
 
