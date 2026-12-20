@@ -331,6 +331,8 @@ void run_collab_host_menu_tests() {
 
     CHECK(close_network_tab(*host));
     guest->step_frame_headless();
+    Recti disconnect_button;
+    CHECK(guest->button_rect_for_test("Disconnect", disconnect_button) && disconnect_button.w > 0);
     CHECK(network_control(*guest, "Disconnect").w > 0);
     const bool reopened = open_network_from_window_menu(*host);
     CHECK(reopened);

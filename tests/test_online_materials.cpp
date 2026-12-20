@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "test_common.h"
+#include <thread>
+#include <chrono>
+#include <cstdlib>
 #include "../src/editor/online_materials.h"
 #include "../src/scene/unity_package.h"
 
@@ -47,8 +50,51 @@ void tests_online_materials() {
     Recti bounds;
     CHECK(click("Online"));
     CHECK(ed.button_rect_for_test("Search", bounds));
+    CHECK(ed.button_rect_for_test("Materials", bounds) && bounds.w > 0);
     CHECK(click("Materials"));
     CHECK(ed.button_rect_for_test("Online", bounds));
+  });
+  // Explicit manual smoke only. Normal local runs and CI must never contact a provider.
+  const char *live = std::getenv("BLENDITY_TEST_AMBIENTCG");
+  if (live && std::string(live) == "download") test("AmbientCG live download (0843)", [] {
+    Editor ed;
+    ed.init_headless(1440, 960);
+    ed.record_buttons_for_test(true);
+    ed.command("layout L(11:0)");
+    r34_steps(ed,3);
+    auto click = [&](const char *prefix) {
+      Recti target{};
+      for (const auto &c : ed.ui_for_test().controls) {
+        if (c.label.find(prefix) != 0) continue;
+        target = c.r.intersect(c.clip);
+        if (target.w > 0 && target.h > 0) break;
+      }
+      if (target.w <= 0 || target.h <= 0) return false;
+      r34_click(ed,target.x+target.w/2,target.y+target.h/2);
+      r34_steps(ed,2);
+      return true;
+    };
+    CHECK(click("Online"));
+    CHECK(click("Search"));
+    using Clock = std::chrono::steady_clock;
+    auto wait = [&](auto ready) {
+      const auto end = Clock::now()+std::chrono::seconds(90);
+      do {
+        std::this_thread::sleep_for(std::chrono::milliseconds(80));
+        ed.step_frame_headless();
+        if (ready()) return true;
+        Recti r;
+        if (!ed.button_rect_for_test("Cancel",r)) break;
+      } while (Clock::now()<end);
+      return false;
+    };
+    const bool requested = wait([&] { return click("Download "); });
+    CHECK(requested);
+    if (!requested) return;
+    CHECK(wait([&] { return ed.material_selected_for_test() != nullptr; }));
+    auto mat = ed.material_selected_for_test();
+    CHECK(mat && !mat->base_map.path.empty() && mat->name.find("ambientCG_") == 0);
+    if (mat) std::printf("Selected %s with %s\n", mat->name.c_str(),mat->base_map.path.c_str());
   });
   test("Online materials (0843): escaped search, CC0 preview and a foreign thumbnail refused", [] {
     int calls = 0;

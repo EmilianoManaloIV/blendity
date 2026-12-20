@@ -27014,6 +27014,22 @@ void tests_round832_architecture() {
     q.room = true;
     probe(q,"floor",&BlockoutPiece::floor,2);
     probe(q,"ceiling",&BlockoutPiece::ceiling,2);
+    q.shape = 3;
+    const auto wedge = q.to_piece(1, Mat4::scale(Vec3(1,2,1)));
+    RoomGrowth shell;
+    CHECK(blockout_room_growth(wedge,shell));
+    std::vector<BlockoutHandle> hs;
+    blockout_handles(q, {1,2,3}, &shell, hs);
+    const auto *ceiling = blockout_handle_named(hs,"ceiling");
+    CHECK(ceiling);
+    if (ceiling) {
+      const float conversion = std::sqrt(0.625f);
+      CHECK_NEAR(dot(ceiling->at,ceiling->dir),q.ceiling*conversion,1e-5f);
+      BlockoutPiece changed;
+      blockout_handle_apply(changed,q,*ceiling,conversion,false,1.58f);
+      CHECK_NEAR(changed.ceiling,q.ceiling+1,1e-5f);
+    }
+    q.shape = 0;
     q.room = false;
     q.style = 1;
     for (int kind : {1,2}) {
