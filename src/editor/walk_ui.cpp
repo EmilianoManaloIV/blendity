@@ -83,6 +83,7 @@ void Editor::draw_walk_section(ui::Layout &lay) {
   if (!r.valid()) {
     const Recti row = lay.row(u.row_h() + u.px(2));
     u.button_enabled({row.x + u.px(4), row.y, row.w - u.px(8), row.h}, "Generate into the Clip", false, r.problem.c_str());
+    u.tooltip(r.problem);
     u.label(lay.row(), "Walk Cycle: " + r.problem, u.theme.text_dim);
     u.tooltip(r.problem);
     return;

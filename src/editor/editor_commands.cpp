@@ -1345,7 +1345,7 @@ void Editor::run_console_command(const std::string &line) {
     return;
   }
   if (c == "seq") {
-    seq_command(t);
+    seq_command(t.size() > 1 && t[1] == "add" ? split_quoted(line) : t);  // numbered clip assets contain spaces
     return;
   }
   if (c == "anim") {

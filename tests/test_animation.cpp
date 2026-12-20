@@ -16648,6 +16648,9 @@ static void tests_animation_0858() {
     CHECK(clip && seq);
     if (!clip || !seq) return;
     ed.command("seq add \"" + clip->asset_path + "\" 0 12 Cube");
+    CHECK(!seq->tracks.empty() && seq->tracks[0].items.size() == 1 &&
+          seq->tracks[0].items[0].clip == clip->asset_path && seq->tracks[0].items[0].target == "Cube" &&
+          seq->tracks[0].items[0].name == ed.seq_for_test().selected_name);
     ed.command("anim frame 17");
     ed.command("seq frame 3");
     r34_steps(ed, 4);
