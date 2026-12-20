@@ -18476,6 +18476,22 @@ static void tests_selection_0854() {
     CHECK(ed.scene_camera_for_test().distance < dist && ed.active_object_for_test() == nearer);
     CHECK(ed.undo_steps_for_test() == depth);
   });
+  test("0854: the full active object ID stays left of the Hierarchy scrollbar", [] {
+    Editor ed;
+    ed.init_headless(1480, 700);
+    ed.record_buttons_for_test(true);
+    ed.dock_reset_for_test("H(0.220,L(2:0),L(0:0))");
+    const auto id = ed.scene().create("A very long object name beside its fully visible number")->id;
+    for (int i = 0; i < 120; ++i) ed.scene().create("Filler");
+    Input::settle(ed);
+    CHECK(Input::click(ed, "hierarchy:id:" + std::to_string(id)));
+    const Recti body = ed.hierarchy_body_for_test();
+    const auto tag = "#" + std::to_string(id);
+    Recti badge;
+    CHECK(ed.button_rect_for_test("hierarchy:active:" + tag, badge));
+    CHECK(badge.w >= ed.text_width_for_test(tag) + ed.ui_for_test().px(8));
+    CHECK(badge.right() == body.right() - ed.ui_for_test().px(10));
+  });
   test("0854: Game chooses a same-named camera by identity and preserves object selection", [] {
     Editor ed;
     ed.init_headless(1200, 740);
