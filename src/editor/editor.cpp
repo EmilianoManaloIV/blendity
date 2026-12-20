@@ -1331,6 +1331,8 @@ void Editor::draw_menubar(const Recti &r) {
         if (ui_.menu_item("Point Light", nullptr, false, true, Icon::Light)) create_object("Point Light");
         if (ui_.menu_item("Spot Light", nullptr, false, true, Icon::Light)) create_object("Spot Light");
         if (ui_.menu_item("Area Light", nullptr, false, true, Icon::Light)) create_object("Area Light");
+        if (ui_.menu_item("Reflection Probe", nullptr, false, true, Icon::Light)) create_object("Reflection Probe");
+        if (ui_.menu_item("Planar Reflection", nullptr, false, true, Icon::Light)) create_object("Planar Reflection");
         if (ui_.menu_item("Light Probe Group", nullptr, false, true, Icon::Light)) create_object("Light Probe Group");
       });
       if (u.menu_item("Camera", nullptr, false, true, Icon::Camera)) create_object("Camera");
@@ -4577,7 +4579,7 @@ void Editor::nest_armature(GameObject *armature, GameObject *mesh) {
 /* The kind as create knows it, matched without case ("sphere", "point light"); "" when there's none. */
 std::string Editor::known_create_kind(const std::string &kind) {
   static const char *const kKinds[] = {"Empty", "Cube", "Sphere", "Icosphere", "Quad Sphere", "Cylinder", "Capsule", "Cone", "Torus", "Plane", "Quad", "Teapot",
-                                       "Directional Light", "Point Light", "Spot Light", "Area Light", "Light Probe Group", "Camera", "Armature", "Lattice",
+                                       "Directional Light", "Point Light", "Spot Light", "Area Light", "Light Probe Group", "Reflection Probe", "Planar Reflection", "Camera", "Armature", "Lattice",
                                        "Blockout", "Point Cloud", "Gaussian Splats", "Test Splats"};
   for (const char *k : kKinds)
     if (to_lower(kind) == to_lower(k)) return k;
@@ -4635,6 +4637,22 @@ GameObject *Editor::create_object(const std::string &kind, bool as_child) {
     select(bone->id);
     mark_changed("Create Armature");
     return root;
+  }
+  if (kind == "Reflection Probe" || kind == "Planar Reflection") {
+    GameObject *g = scene_->create(unique_object_name(kind), parent);
+    if (kind == "Reflection Probe") g->add<ReflectionProbeComponent>();
+    else {
+      g->add<MeshFilter>()->mesh = primitives::plane(2.0f, 1);
+      auto mat = make_material("Mirror", Vec3(0.18f));
+      mat->double_sided = true;
+      g->add<MeshRenderer>()->materials = {mat};
+      g->add<PlanarReflection>();
+    }
+    if (!parent) g->set_world_position(cam_.pivot);
+    else expanded_.insert(parent->id);
+    select(g->id);
+    mark_changed("Create " + kind);
+    return g;
   }
   if (kind == "Light Probe Group") {
     /* Unity's GameObject > Light > Light Probe Group: eight probes at a 1 m cube's corners, where the view is looking. */

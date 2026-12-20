@@ -2093,6 +2093,20 @@ void Editor::draw_inspector(const Recti &r) {
         continue;
       }
       if (auto *vs = dynamic_cast<ViewAngleShapes *>(c)) draw_view_shapes_extras(*g, *vs, lay);  // (round 339)
+      if (auto *rp = dynamic_cast<ReflectionProbeComponent *>(c)) {
+        if (multi.size() == 1) draw_reflection_settings(*g, *rp, lay);
+        else u.label(lay.row(), "Select one probe to refresh it.");
+      }
+      if (dynamic_cast<PlanarReflection *>(c)) {
+        u.label(lay.row(), "Flat opaque XZ mesh. CPU deferred views.");
+        u.tooltip("Rotate the object for a wall mirror. At most two visible surfaces per view. Other paths keep ordinary shading.");
+        for (int pane = 0; pane < 2; ++pane) {
+          const auto &st = planar_stats_[pane];
+          u.label(lay.row(), strprintf("%s: %d captures, %d px, %.2f ms", pane ? "Game" : "Scene", st.captures, st.max_edge, st.ms));
+          u.tooltip(strprintf("Last deferred draw. %zu visible pixels. Peak capture target %.2f MiB, excluding renderer scratch.",
+                              st.pixels, st.peak_target_bytes / 1048576.0));
+        }
+      }
       if (auto *pg = dynamic_cast<LightProbeGroupComponent *>(c)) draw_probe_group_extras(*g, *pg, lay);  // (round 455)
       if (dynamic_cast<Armature *>(c)) draw_puppet_controls_extras(*g, lay);  // (round 347: the analysis' problems)
       if (auto *bo = dynamic_cast<Blockout *>(c)) draw_blockout_extras(*g, *bo, lay);  // (round 477: its status lines)
@@ -4225,8 +4239,44 @@ bool Editor::object_field_picked(ui::Id id, std::string &v) {
   return true;
 }
 
-/* Round 339: View Angle Shapes' live line - where the Game camera is as its reference sees it and what the rows give
- * there - and a row added at that angle. */
+// Stored cube preview and a refresh scoped to this Inspector's owner.
+void Editor::draw_reflection_settings(GameObject &g, ReflectionProbeComponent &probe, ui::Layout &lay) {
+  auto &u = ui_;
+  const Vec3 pos = g.world_position();
+  u.label(lay.row(), strprintf("Capture at %.2f, %.2f, %.2f m", pos.x, pos.y, pos.z));
+  const auto found = reflection_probe_bakes_.find(g.id);
+  if (found == reflection_probe_bakes_.end()) u.label(lay.row(), "No stored capture.");
+  else {
+    const auto &b = found->second;
+    const bool stale = b.has_capture && (length(b.capture_eye - pos) >= 1e-5f || std::clamp(probe.resolution, 16, 512) != b.size ||
+        std::max(0.01f, probe.near_clip) != b.capture_near || std::max(1.0f, probe.far_clip) != b.capture_far);
+    const char *status = stale ? "Capture settings changed" : b.from_unity ? "Unity capture" :
+                         b.has_capture ? "Capture settings match" : "Capture origin unknown";
+    u.label(lay.row(), strprintf("%s (%d px)", status, b.size), stale ? u.theme.warning : u.theme.text);
+    u.tooltip("Only position, resolution and clipping are compared. Refresh after changing the room, materials or lights.");
+    const auto labels = lay.row();
+    u.label(labels, "Faces: +X  -X  +Y  -Y  +Z  -Z");
+    const int side = std::max(1, std::min(lay.row_h * 2, labels.w / 6));
+    const auto row = lay.row(side);
+    for (int f = 0; f < 6; ++f) {
+      if (b.size <= 0 || b.faces[f].size() != (size_t)b.size * b.size) continue;
+      for (int y = 0; y < side; ++y)
+        for (int x = 0; x < side; ++x) {
+          Vec3 color = b.faces[f][(size_t)(y * b.size / side) * b.size + x * b.size / side];
+          u.canvas.fill_rect({row.x + f * side + x, row.y + y, 1, 1}, to_display_pixel(color, ViewTransform::Standard, 0));
+        }
+    }
+  }
+  if (probe.resolution > 512) u.label(lay.row(), "Native capture capped at 512 px.", u.theme.warning);
+  std::string reason;
+  if (!g.active_in_hierarchy() || !probe.enabled) reason = "Enable this probe and its object first.";
+  else if (probe.mode == 2) reason = "Custom uses its own cubemap.";
+  else if (!scene_->lighting.baked_gi) reason = "Enable Baked Global Illumination first.";
+  else if (baking_ || unity_lighting_job_ || playing_) reason = "Stop Play or wait for lighting to finish.";
+  if (u.button_enabled(lay.row(), "Refresh This Probe", reason.empty(), reason.c_str())) bake_start(g.id);
+  u.tooltip("Path trace only this probe using Contribute GI geometry. Save the scene to keep it. Other captures and lightmaps stay unchanged.");
+}
+
 /* Round 455 (ADR 0119): a Light Probe Group's Inspector - a count (not a row a probe) and the buttons that change it; the
  * probes themselves are moved in the Scene view (click one, drag the gizmo). */
 void Editor::draw_probe_group_extras(GameObject &g, LightProbeGroupComponent &pg, ui::Layout &lay) {
@@ -4257,6 +4307,8 @@ void Editor::draw_probe_group_extras(GameObject &g, LightProbeGroupComponent &pg
   u.label({row.x + u.px(4), row.y, row.w - u.px(8), row.h}, note, u.theme.text_dim);
 }
 
+/* Round 339: View Angle Shapes' live line - where the Game camera is as its reference sees it and what the rows give
+ * there - and a row added at that angle. */
 void Editor::draw_view_shapes_extras(GameObject &g, ViewAngleShapes &vs, ui::Layout &lay) {
   auto &u = ui_;
   GameObject *cam_obj = nullptr;

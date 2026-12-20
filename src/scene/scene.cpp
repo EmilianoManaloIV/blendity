@@ -267,6 +267,8 @@ void register_builtin_components() {
                          "Unity's Animator; Blender's NLA on the armature");
   reg<LightVolumeComponent>("Rendering", "A VRC Light Volume: VRChat's baked-lighting box - its object's scale is the box - sent to Unity as red.sim.lightvolumes' Light Volume; Unity bakes it, or Blendity (round 397).",
                             "VRC Light Volumes' Light Volume (red.sim.lightvolumes); Unity's Light Probe Group; Blender's Irradiance Volume");
+  reg<PlanarReflection>("Rendering", "Real-time reflection on a flat, opaque local XZ surface in the deferred views.",
+                        "Planar reflection");
   reg<ReflectionProbeComponent>("Rendering", "Unity's Reflection Probe: a cubemap of the room baked here, which the metal and glass in its box reflect - Generate Lighting bakes it, or Unity's own bake comes with Unity's lightmaps (round 401).",
                                 "Unity's Reflection Probe; Blender's Reflection Cubemap light probe");
   reg<CompoundColliderComponent>("Physics", "Fit multiple editable primitives to a static mesh. Inspect the preview before applying.",
@@ -732,6 +734,14 @@ void Light::reflect(Reflector &r) {
     r.help("In Unity with VRC Light Volumes: a Point Light Volume as well - VRChat worlds light by it on PC and Quest alike,\n"
            "128 at once (round 397). Directional lights have none; an area light's size there is its object's scale (the package's).");
   }
+}
+
+void PlanarReflection::reflect(Reflector &r) {
+  static const char *quality_names[] = {"Low (96 px)", "Medium (192 px)", "High (384 px)"};
+  r.enumeration("Quality", quality, quality_names, 3);
+  r.help("Longest capture edge. Scene and Game each draw up to two visible planes on the CPU. Other planes keep their material.");
+  r.field("Reflection Strength", strength, 0.01f, 0.0f, 1.0f);
+  r.help("Use 1 for a mirror. Reduce for a polished floor or still water on an opaque mesh. Rotate the object to tilt the plane.");
 }
 
 void ReflectionProbeComponent::reflect(Reflector &r) {

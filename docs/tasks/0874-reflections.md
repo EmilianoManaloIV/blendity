@@ -1,0 +1,40 @@
+# 0874: Probe controls and planar reflections
+
+- **Status:** approved for dispatch
+- **Authorization:** owner-approved Studio matrix 42-46 via Hub, b515c74b
+- **Requirements:** R-05, R-10
+- **Decisions:** ADR 0197 and ADR 0134
+- **Implementation:** assigned worker
+- **PR:** Hub integration pending
+
+## Goal
+Create and inspect room probes and real-time planar reflectors with predictable cost and safe fallback.
+
+## Scope
+- Include probe creation, influence bounds and capture, targeted refresh and stale status, visible planar views, Undo and serialization.
+- Preserve existing baked probes and Live Link support. No new external renderer integration.
+
+## Likely files
+- src/scene/scene.h and scene.cpp, src/editor/render_view.cpp, panels.cpp, world_kit.cpp and light_volume_bake_ui.cpp, src/render/raster.cpp and relevant tests.
+
+## Acceptance criteria
+1. Directly create, select, inspect, refresh, save and reload. Check Undo/Redo and movement. Probe status is tied to actual stored lighting.
+2. Bound planar work by resolution and count. Clip behind the plane, exclude its surface and avoid recursive captures. Verify camera and reflected subject motion, floor, mirror, offscreen and facing planes in Scene and Game.
+3. Preserve requested options on unsupported paths. Existing probe-only, disabled and mixed paths remain measurable and separate.
+
+## Tests and checks to run
+- Hub runs filter 0874, lighting, render, editor, Live Link groups and stress. Record capture counts, peak memory and timings per quality with disabled, probe, planar and mixed configurations where available. Compare adjacent rooms and rough/polished objects.
+
+## Risks and edge cases
+- A reflected view flips handedness. Degenerate scales, grazing views, overlap, hidden meshes, unsupported devices and stale data must fall back safely.
+
+## Documentation to update
+- ADR 0197, lighting guidance and changelog.d/0874-reflections.md.
+
+## Outcome
+Independent static review approved through test blob d7c9cdd4. See the [guide](../guides/lighting.md#reflections) and [ADR](../decisions/0197-reflections.md).
+
+- [Creation](../../src/editor/editor.cpp), [settings](../../src/scene/scene.cpp) and the [Inspector](../../src/editor/panels.cpp) support both objects. [Probe storage](../../src/render/reflection_probe.cpp) retains the original cube prefix with an optional checksummed pose table. [Refresh](../../src/editor/light_volume_bake_ui.cpp) and [landing](../../src/editor/lighting.cpp) guard current ownership and capture inputs. The status check does not detect arbitrary room changes. Existing [Live Link](../../src/editor/livelink.cpp) settings remain separate.
+- [Deferred views](../../src/editor/render_view.cpp) use per-camera visible IDs, a mirrored camera and an oblique near plane. The capture bypasses planar rendering. An eligible but fully occluded object can still select CPU drawing. Measure that case separately.
+- Four [fixtures](../../tests/test_lighting.cpp) under 0874 reflection cover object history and reload, targeted capture and stale rejection, adjacent rough and polished samples, and independent moving views. The last prints capture count, edge, pixels, peak target bytes and capture/draw time. Peak target bytes exclude main HDR, renderer scratch and other process memory.
+- Hub execution pending. No local build, runtime or timing claims. Check process peak, animated character motion, hardware fallback and Live Link separately. Water coverage is an opaque, reduced-strength floor only.

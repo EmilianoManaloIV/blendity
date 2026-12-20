@@ -1645,6 +1645,17 @@ class Editor {
   std::vector<Vec3> probe_group_points_for_test() { return probe_group_points(); }  // (round 455)
   std::map<uint64_t, LightVolumeSH> &light_volume_bakes_for_test() { return light_volume_bakes_; }  // (round 398)
   const LightVolumeFrame *light_volume_frame_for_test() { return light_volume_frame(); }  // (round 443)
+  struct PlanarStats {
+    int captures = 0, max_edge = 0;
+    size_t pixels = 0, peak_target_bytes = 0;
+    double ms = 0;
+  };
+  const PlanarStats &planar_stats_for_test(bool game) const { return planar_stats_[game ? 1 : 0]; }
+  void planar_view_for_test(RenderTarget &rt, const Mat4 &v, const Mat4 &p, Vec3 eye, bool game) {
+    Renderer3D r;
+    render_deferred(r, rt, v, p, eye, game, true, nullptr);
+  }
+  void refresh_probe_for_test(uint64_t id) { bake_start(id); }
   std::map<uint64_t, ReflectionProbeBake> &reflection_probe_bakes_for_test() { return reflection_probe_bakes_; }  // (round 401)
   LightingEnv make_lighting_for_test() { return make_lighting(cam_.position(), true, true); }
   bool unity_lights_gamma() const { return scene_->unity.gamma_lights(); }  // (re-check 401: one rule for the views and the bakes)
@@ -6918,7 +6929,7 @@ class Editor {
   uint64_t ood_key_ = 0;            // lighting_out_of_date(), recomputed only when this changes
   bool ood_ = false;
   std::unordered_map<uint64_t, uint64_t> lm_mesh_hash_;  // RenderMesh::serial -> lightmap_mesh_hash
-  void bake_start();
+  void bake_start(uint64_t probe_only = 0);
   void bake_cancel(bool discard = false);  // discard (round 412): a scene going or Clear Baked Data - nothing of the job lands, not even the probes it finished
   void bake_clear();
   void step_bake();
@@ -7013,6 +7024,7 @@ class Editor {
       int size = 128;
       float near_clip = 0.3f, far_clip = 1000.0f;
     };
+    uint64_t probe_only = 0;
     std::vector<Probe> probes;
     int probe_samples = 16;
     /* The results (the main thread's, after `done`); the worker writes them to `save_dir` (the scene's lighting folder
@@ -7282,6 +7294,9 @@ class Editor {
   std::map<uint64_t, LightVolumeSH> light_volume_bakes_;
   /* Round 401: the reflection probes' bakes (Unity's read back or Blendity's), their equirect maps for the renderers (made
    * once per bake), the file beside the lightmaps. */
+  std::vector<uint64_t> planar_ids_;
+  PlanarStats planar_stats_[2];
+  void draw_reflection_settings(GameObject &g, ReflectionProbeComponent &probe, ui::Layout &lay);
   std::map<uint64_t, ReflectionProbeBake> reflection_probe_bakes_;
   std::map<uint64_t, std::pair<const ReflectionProbeBake *, TexturePtr>> reflection_probe_maps_;
   bool reflection_probe_bakes_dirty_ = false;

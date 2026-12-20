@@ -229,6 +229,21 @@ bool save_reflection_probe_bakes(const std::string &path, const std::map<uint64_
     out.append((const char *)&crc, 8);
     out += data;
   }
+  // The v1 reader stops after the last cube. Keep that prefix unchanged and append
+  // a checked table of native capture origins for the inspector after a reload.
+  std::string poses;
+  for (const auto &[id, b] : bakes)
+    if (b.has_capture) {
+      poses.append((const char *)&id, 8);
+      float data[] = {b.capture_eye.x, b.capture_eye.y, b.capture_eye.z, b.capture_near, b.capture_far};
+      poses.append((const char *)data, sizeof(data));
+    }
+  if (!poses.empty()) {
+    out.append("POSE0874", 8);
+    const uint64_t crc = hash_bytes(poses.data(), poses.size());
+    out.append((const char *)&crc, 8);
+    out += poses;
+  }
   return fs::write_file(path, out) || (error = "can't write " + path, false);
 }
 
@@ -261,6 +276,29 @@ bool load_reflection_probe_bakes(const std::string &path, std::map<uint64_t, Ref
     std::string why;
     if (!b.valid(why)) return error = why, false;
     bakes[id] = std::move(b);
+  }
+  if (at < in.size()) {
+    if (in.size() - at < 16 || std::memcmp(in.data() + at, "POSE0874", 8) || (in.size() - at - 16) % 28)
+      return error = "invalid probe pose table", false;
+    uint64_t crc;
+    std::memcpy(&crc, in.data() + at + 8, 8);
+    at += 16;
+    if (hash_bytes(in.data() + at, in.size() - at) != crc) return error = "probe pose checksum mismatch", false;
+    for (; at < in.size(); at += 28) {
+      uint64_t id;
+      float data[5];
+      std::memcpy(&id, in.data() + at, 8);
+      std::memcpy(data, in.data() + at + 8, 20);
+      auto it = bakes.find(id);
+      if (it == bakes.end() || it->second.has_capture) return error = "invalid probe pose ID", false;
+      auto &b = it->second;
+      b.capture_eye = {data[0], data[1], data[2]};
+      b.capture_near = data[3];
+      b.capture_far = data[4];
+      if (!finite3(b.capture_eye) || !std::isfinite(b.capture_near) || !std::isfinite(b.capture_far))
+        return error = "invalid probe pose", false;
+      b.has_capture = true;
+    }
   }
   return true;
 }

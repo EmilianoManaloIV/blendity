@@ -527,7 +527,7 @@ void Editor::lighting_variancescale_command(const std::string &word) {
   Log::warn("lighting variancescale: say auto, on or off - it stays %s", variance_scale_name(bake_variance_scale_));
 }
 
-void Editor::bake_start() {
+void Editor::bake_start(uint64_t probe_only) {
   if (baking_) return;
   if (unity_lighting_job_) return refuse("Generate Lighting: not while Unity reads its lightmaps for this scene (they'd land in the middle of the bake)", "", "");  // (review 400)
   if (playing_) {
@@ -607,15 +607,18 @@ void Editor::bake_start() {
   s.gpu_device = bake_gpu_;
   job->gpu = bake_gpu_;
   part(2);
-  job->key = bake_key_ = lightmap_scene_key();
+  job->probe_only = probe_only;
+  job->key = lightmap_scene_key();
+  if (!probe_only) bake_key_ = job->key;
   job->probe_box_ok = probe_volume_box(job->probe_box);
   job->group_points = probe_group_points();  // (round 455, ADR 0119: hand-placed probes replace the grid)
   if (!job->group_points.empty() && job->probe_box_ok) Log::info("Generate Lighting: Light Probe Groups bake the probes; the Probe Volume component is ignored");
   job->probe_min_spacing = ls.probe_min_spacing, job->probe_max_spacing = ls.probe_max_spacing;
   job->indirect_samples = ls.indirect_samples, job->bounces = ls.bounces, job->indirect_intensity = ls.indirect_intensity;
   part(3);
-  bake_gather_volumes(*job);
+  if (!probe_only) bake_gather_volumes(*job);
   bake_gather_reflection_probes(*job);
+  if (probe_only && job->probes.empty()) return refuse("Select an enabled native Reflection Probe.", "", "");
   part(4);
   last_bake_start_ms_ = start_t.ms();
   Log::info("Generate Lighting: started in %.0f ms (the scene gathered %.0f, the world %.0f, the device %.0f, keys %.0f, volumes and probes %.0f)",
@@ -626,7 +629,7 @@ void Editor::bake_start() {
   BakeJob *raw = job.get();
   bake_job_ = std::move(job);
   baking_ = true;
-  bake_status_ = "Baking: laying out the lightmaps...";
+  bake_status_ = probe_only ? "Refreshing reflection probe..." : "Baking: laying out the lightmaps...";
   auto run = [this, raw] {
     JobSystem::global().run_background([this, raw] { bake_job_run(*raw); });
     raw->done.store(true, std::memory_order_release);
@@ -655,6 +658,13 @@ void Editor::bake_job_run(BakeJob &j) {
     j.status = text;
   };
   j.world_texture.finish(j.env);
+  if (j.probe_only) {
+    // A standalone refresh path traces one cube without mutating the current lightmaps.
+    j.phase.store(3);
+    bake_reflection_probes_on_worker(j);
+    j.ms = whole.ms();
+    return;
+  }
   baker_.begin(j.objects, j.lights, j.env, j.settings);
   Log::info("Generate Lighting: %zu objects, %zu texels", j.objects.size(), baker_.texel_count());
   while (!j.cancel.load(std::memory_order_relaxed)) {
@@ -930,6 +940,25 @@ void Editor::lighting_move_poll(bool wait) {
 /* The results into the scene: the lightmaps and the probe volume (not when cancelled), the Light Volumes and the
  * Reflection Probes it finished (kept even then - review 401), the stale volume bakes dropped (review 398); saved. */
 void Editor::bake_job_land(BakeJob &j) {
+  if (j.probe_only) {
+    auto *g = scene_ && j.scene_ident == scene_ident_ ? scene_->find(j.probe_only) : nullptr;
+    auto *probe = g ? g->get<ReflectionProbeComponent>() : nullptr;
+    auto found = j.probe_bakes.find(j.probe_only);
+    if (!j.cancel.load() && !j.discard && probe && probe->enabled && probe->mode != 2 && g->active_in_hierarchy() &&
+        found != j.probe_bakes.end() && j.key == lightmap_scene_key() &&
+        length(g->world_position() - found->second.capture_eye) < 1e-5f &&
+        std::clamp(probe->resolution, 16, 512) == found->second.size &&
+        std::max(0.01f, probe->near_clip) == found->second.capture_near && std::max(1.0f, probe->far_clip) == found->second.capture_far) {
+      reflection_probe_bakes_[g->id] = std::move(found->second);
+      land_reflection_probe_maps(j.probe_maps);
+      lighting_gen_++;
+      bake_status_ = "Reflection probe refreshed. Save to keep the capture.";
+    }
+    else bake_status_ = "Reflection probe refresh cancelled or out of date. Previous capture kept.";
+    baking_ = false;
+    ui_.redraw = true;
+    return;
+  }
   ScopedTimer land_t;  // (round 421: the frame that lands a bake, timed - with its phases, said once it has landed)
   struct LandTimer {
     Editor &ed;

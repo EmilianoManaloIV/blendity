@@ -12996,7 +12996,211 @@ void tests_emission0873() {
 }
 }  // namespace
 
+static void tests_reflections0874() {
+  test("0874 reflection: direct creation, selection, Undo, Redo and component reload", [] {
+    Editor ed;
+    ed.init_headless(900, 600);
+    for (const char *kind : {"Reflection Probe", "Planar Reflection"}) {
+      ed.command(std::string("create ") + kind);
+      auto *g = ed.selected_object();
+      CHECK(g && g->name == kind);
+      if (!g) return;
+      const uint64_t id = g->id;
+      ed.step_frame_headless();
+      ed.command("undo");
+      CHECK(!ed.scene().find(id));
+      ed.command("redo");
+      CHECK(ed.scene().find(id) && ed.scene().find(id)->name == kind);
+    }
+    auto *obj = ed.scene().find_by_name("Planar Reflection");
+    auto *mirror = obj ? obj->get<PlanarReflection>() : nullptr;
+    CHECK(mirror && obj->mesh_filter());
+    if (!mirror) return;
+    mirror->quality = 2;
+    mirror->strength = 0.375f;
+    Scene loaded;
+    std::string err;
+    CHECK(load_scene_text(save_scene_text(ed.scene()), loaded, err));
+    auto *back = loaded.find(obj->id);
+    auto *probe = loaded.find_by_name("Reflection Probe");
+    CHECK(probe && probe->get<ReflectionProbeComponent>());
+    CHECK(back && back->get<PlanarReflection>() && back->get<PlanarReflection>()->quality == 2 &&
+          back->get<PlanarReflection>()->strength == 0.375f);
+  });
+
+  test("0874 reflection: targeted probe capture, stale landing refusal and stored capture position", [] {
+    Editor ed;
+    r35_open(ed);
+    r36_cmd(ed, "lighting mode manual");
+    r35_add(ed, "Plane", "Static floor", {}, Vec3(1), Vec3(0.3f));
+    auto *left = ed.scene().create("Left");
+    auto *right = ed.scene().create("Right");
+    for (auto *g : {left,right}) {
+      auto *probe = g->add<ReflectionProbeComponent>();
+      probe->resolution = 16;
+      probe->box_size = {3,3,3};
+      g->set_world_position({g == left ? -1.f : 1.f,1,0});
+    }
+    ed.commit_change("Set up rooms");
+    auto &bakes = ed.reflection_probe_bakes_for_test();
+    auto refresh = [&](GameObject *g) {
+      ed.refresh_probe_for_test(g->id);
+      CHECK(ed.baking_for_test());
+      for (int i = 0; i < 20 && ed.baking_for_test(); ++i) ed.step_frame_headless();
+      CHECK(!ed.baking_for_test());
+    };
+    refresh(left);
+    CHECK(bakes.size() == 1 && bakes.count(left->id));
+    if (!bakes.count(left->id)) return;
+    const auto *prior = bakes.at(left->id).faces[0].data();
+    refresh(right);
+    CHECK(bakes.size() == 2 && bakes.count(right->id) && bakes.at(left->id).faces[0].data() == prior);
+    CHECK(ed.lighting_data_for_test().empty());
+    ed.refresh_probe_for_test(left->id);
+    left->set_world_position({-2,1,0});
+    ed.step_frame_headless();
+    CHECK(bakes.at(left->id).capture_eye.x == -1 && bakes.at(left->id).faces[0].data() == prior);
+    refresh(left);
+    const std::string file = fs::join(test_dir(), "Probes0874.bin");
+    std::map<uint64_t, ReflectionProbeBake> loaded;
+    std::string err;
+    CHECK(save_reflection_probe_bakes(file, bakes, err) && load_reflection_probe_bakes(file, loaded, err));
+    CHECK(loaded.size() == 2 && loaded.at(left->id).has_capture && loaded.at(left->id).capture_eye.x == -2);
+    std::string bytes;
+    CHECK(fs::read_file(file, bytes));
+    if (!bytes.empty()) {
+      bytes.back() ^= 1;
+      CHECK(fs::write_file(file, bytes) && !load_reflection_probe_bakes(file, loaded, err));
+    }
+  });
+
+  test("0874 reflection: polished and rough samples in adjacent probe boxes with a blend region", [] {
+    std::vector<RenderProbe> rooms(2);
+    for (int i = 0; i < 2; i++) {
+      ReflectionProbeBake b;
+      b.size = 16;
+      for (int f = 0; f < 6; f++) b.faces[f].assign(256, f == 0 ? (i ? Vec3(0,0,1) : Vec3(1,0,0)) : Vec3(0));
+      auto &p = rooms[i];
+      p.map = reflection_probe_texture(b);
+      p.position = {i ? 1.f : -1.f,0,0};
+      p.box_min = p.position - Vec3(1);
+      p.box_max = p.position + Vec3(1);
+      p.blend = 0.5f;
+      p.importance = 2 - i;
+    }
+    auto sample = [&](float x, float roughness) {
+      Vec3 pos(x,0,0), color(0);
+      int idx[2];
+      float w[2];
+      const int n = reflection_probe_weights(rooms, pos, idx, w);
+      for (int i = 0; i < n; ++i) color += reflection_probe_specular(rooms[idx[i]], pos, {1,0,0}, roughness) * w[i];
+      return color;
+    };
+    const Vec3 a = sample(-1, 0), b = sample(1, 0), c = sample(0.25f, 0);
+    CHECK(a.x > 0.9f && a.z < 1e-5f && b.z > 0.9f && b.x < 1e-5f);
+    CHECK(length(c - (a + b) * 0.5f) < 1e-4f);
+    CHECK(sample(-1, 1).x < a.x * 0.9f && sample(1, 1).z < b.z * 0.9f);
+  });
+
+  test("0874 reflection: two independent views, moving subject, oblique clip, tiers and disabled fallback", [] {
+    Editor ed;
+    r35_open(ed);
+    ed.scene().environment.color = Vec3(0);
+    ed.scene().find_by_name("Directional Light")->active = false;
+    ed.scene().render.shadows = false;
+    auto *mirror = r35_add(ed, "Plane", "Mirror", {}, Vec3(0.4f), Vec3(0));
+    mirror->set_local_euler({-90,0,0});
+    mirror->mesh_renderer()->materials.front()->double_sided = true;
+    auto *plane = mirror->add<PlanarReflection>();
+    auto glowing = [&](const char *name, Vec3 at, Vec3 color) {
+      auto *obj = r35_add(ed, "Cube", name, at, Vec3(0.35f), Vec3(0));
+      auto m = obj->mesh_renderer()->materials.front();
+      m->emission = color;
+      m->emission_strength = 2;
+      m->touch();
+      return obj;
+    };
+    auto *subject = glowing("Subject", {0.75f,0,-1}, {1,0,0});
+    glowing("Behind mirror", {0,0,0.5f}, {0,1,0});
+    ed.commit_change("Set up mirror");
+    Image image;
+    image.resize(384, 256);
+    RenderTarget rt;
+    rt.attach(image, {0,0,384,256});
+    rt.want_hdr = true;
+    auto draw = [&](bool game, Vec3 eye, Vec3 focus) {
+      const Mat4 v = Mat4::look_at(eye, focus, {0,1,0});
+      const Mat4 p = Mat4::perspective(kPi / 3, 1.5f, 0.05f, 100);
+      ScopedTimer timer;
+      ed.planar_view_for_test(rt, v, p, eye, game);
+      const auto stats = ed.planar_stats_for_test(game);
+      std::printf("    0874 view %s tier %d captures %d edge %d pixels %zu peak target bytes %zu capture %.3f ms draw %.3f ms\n",
+                  game ? "Game" : "Scene", plane->quality, stats.captures, stats.max_edge, stats.pixels,
+                  stats.peak_target_bytes, stats.ms, timer.ms());
+      return stats;
+    };
+    auto reflected_center = [&] {
+      size_t red = 0, green = 0;
+      double x = 0;
+      for (size_t i = 0; i < rt.ids.size() && i < rt.hdr.size(); i++)
+        if (rt.ids[i] == mirror->id) {
+          const Vec3 c = rt.hdr[i];
+          if (c.x > 1 && c.y < 0.1f) { ++red; x += i % 384; }
+          if (c.y > 1 && c.x < 0.1f) ++green;
+        }
+      CHECK(red > 20 && green == 0);
+      return red ? x / red : -1.0;
+    };
+    const Vec3 eye(0,0,-3);
+    plane->enabled = false;
+    CHECK(draw(false, eye, {}).captures == 0);
+    plane->enabled = true;
+    for (int tier = 0; tier < 3; ++tier) {
+      plane->quality = tier;
+      auto stats = draw(false, eye, {});
+      CHECK(stats.captures == 1 && stats.max_edge == (96 << tier) && stats.pixels > 1000);
+      CHECK(stats.peak_target_bytes <= (size_t)384 * 384 * 32);
+      CHECK(reflected_center() > 192);
+    }
+    auto *probe = ed.scene().create("Room");
+    probe->add<ReflectionProbeComponent>();
+    auto &stored = ed.reflection_probe_bakes_for_test()[probe->id];
+    stored.size = 16;
+    for (auto &face : stored.faces) face.assign(256, Vec3(0.04f));
+    ed.reflection_probe_bakes_changed();
+    plane->enabled = false;
+    CHECK(draw(false, eye, {}).captures == 0);
+    plane->enabled = true;
+    for (int tier = 0; tier < 3; ++tier) {
+      plane->quality = tier;
+      CHECK(draw(false, eye, {}).captures == 1);
+      CHECK(reflected_center() > 192);
+    }
+    auto *occluder = r35_add(ed, "Cube", "Cover", {0,0,-1.5f}, {6,6,0.1f}, Vec3(0));
+    CHECK(draw(false, eye, {}).captures == 0);
+    occluder->active = false;
+    subject->set_local_position({-0.75f,0,-1});
+    CHECK(draw(true, eye, {}).captures == 1);
+    const double moved = reflected_center();
+    CHECK(moved > 0 && moved < 192);
+    CHECK(draw(true, {0.35f,0,-3}, {0.35f,0,0}).captures == 1);
+    CHECK(reflected_center() < moved - 5);
+    CHECK(draw(false, eye, {0,0,-5}).captures == 0);
+    CHECK(ed.planar_stats_for_test(true).captures == 1);
+    mirror->set_local_euler({});
+    mirror->set_local_position({0,-0.5f,0});
+    plane->strength = 0.35f;
+    CHECK(draw(false, {0,2,-3}, {0,-0.5f,0}).captures == 1);
+    auto *opposite = r35_add(ed, "Plane", "Facing", {0,2,0}, Vec3(0.4f), Vec3(0));
+    opposite->set_local_euler({180,0,0});
+    opposite->add<PlanarReflection>();
+    ed.commit_change("Facing mirrors");
+    CHECK(draw(true, {0,0.7f,-1.5f}, {0,0.7f,1}).captures == 2);
+  });
+}
+
 void run_lighting_tests() {
+  tests_reflections0874();
   tests_emission0873();
   round35_tests();
   round36_tests();

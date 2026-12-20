@@ -1061,6 +1061,7 @@ uint64_t Editor::object_render_hash(GameObject &g, bool memo) {
   auto mix = [&](const void *p, size_t n) { h = mix_bytes(h, p, n); };  // 8 bytes a step: it runs for every view, every frame
   /* One pass over the components: a virtual call each instead of a dynamic_cast per type. */
   MeshRenderer *mr = nullptr;
+  const PlanarReflection *plane = nullptr;
   Light *l = nullptr;
   ProbeVolume *pv = nullptr;
   Component *outline = nullptr, *flatten = nullptr, *vshapes = nullptr;
@@ -1076,6 +1077,7 @@ uint64_t Editor::object_render_hash(GameObject &g, bool memo) {
       case Component::RenderRole::CameraFlatten: if (!flatten) flatten = c.get(); break;
       case Component::RenderRole::ViewShapes: if (!vshapes) vshapes = c.get(); break;
       case Component::RenderRole::Bone: bone = true; break;
+      case Component::RenderRole::Planar: if (!plane) plane = static_cast<const PlanarReflection *>(c.get()); break;
       case Component::RenderRole::ProbeGroup: if (!pgroup) pgroup = static_cast<const LightProbeGroupComponent *>(c.get()); break;
       case Component::RenderRole::MeshRenderer: if (!mr) mr = static_cast<MeshRenderer *>(c.get()); break;
       case Component::RenderRole::Light: if (!l) l = static_cast<Light *>(c.get()); break;
@@ -1193,6 +1195,11 @@ uint64_t Editor::object_render_hash(GameObject &g, bool memo) {
     const uint64_t ph = hash_component(*pv) ^ (uint64_t)pv->enabled << 63;
     mix(&ph, 8);
   }
+  if (plane && plane->enabled && mr && mr->enabled && plane->strength > 0) {
+    planar_ids_.push_back(g.id);
+    mix(&plane->quality, sizeof(plane->quality));
+    mix(&plane->strength, sizeof(plane->strength));
+  }
   if (pgroup) {  // (round 455: a group on an object that also draws a mesh or a light; the world matrix is hashed above)
     const uint64_t key = pgroup->content_key() ^ (uint64_t)pgroup->enabled << 63 ^ (uint64_t)g.active_in_hierarchy() << 62;
     mix(&key, 8);
@@ -1245,6 +1252,7 @@ bool Editor::scene_hash_volatile() const {
 }
 
 uint64_t Editor::scene_render_hash_walk(bool memo) {
+  planar_ids_.clear();
   ProfileScope prof{prof_.ms_hash, {}};
   prof_.scene_hashes++;
   uint64_t h = kFnvBasis;
@@ -1539,6 +1547,122 @@ const ShadowMap *Editor::update_shadow_map(const std::vector<DrawItem> &items, c
   return shadow_for_view(e.map, true);
 }
 
+namespace {
+// ADR 0197. Pick the two most visible opaque planes from this view's actual ID buffer.
+// Draw directly through Renderer3D: a reflected draw cannot dispatch another reflection.
+struct MirrorView {
+  uint32_t id;
+  int edge;
+  float strength;
+  Vec3 center, normal;
+  size_t visible = 0;
+};
+
+bool mirror_candidate(const DrawItem &it, const Mat4 &vp, const PlanarReflection &plane, MirrorView &out) {
+  if (!it.mesh || it.skin || !it.id || !std::isfinite(plane.strength) || plane.strength <= 0) return false;
+  if (it.materials) for (const auto &mat : *it.materials) if (mat && !mat->opaque()) return false;
+  const AABB box = it.mesh->bounds;
+  if (!box.valid() || box.max.y - box.min.y > 1e-5f) return false;
+  const Vec3 n = normalize(cross(it.model.dir({0,0,1}), it.model.dir({1,0,0})));
+  if (!(length_sq(n) > 0.99f)) return false;
+  // Conservatively reject off-screen quads before deciding whether to switch to CPU capture.
+  const Mat4 mvp = vp * it.model;
+  unsigned outside = 63;
+  for (int k = 0; k < 4; ++k) {
+    const Vec4 a = mvp * Vec4(k & 1 ? box.max.x : box.min.x, box.center().y, k & 2 ? box.max.z : box.min.z, 1);
+    outside &= (a.x < -a.w ? 1 : 0) | (a.x > a.w ? 2 : 0) | (a.y < -a.w ? 4 : 0) |
+               (a.y > a.w ? 8 : 0) | (a.z < 0 ? 16 : 0) | (a.z > a.w ? 32 : 0);
+  }
+  if (outside) return false;
+  out = {it.id, 96 << std::clamp(plane.quality, 0, 2), saturate(plane.strength), it.model.point(box.center()), n};
+  return true;
+}
+
+void draw_mirrors(std::map<uint32_t, MirrorView> &planes, RenderTarget &rt, const Mat4 &v, const Mat4 &p, Vec3 eye,
+                  const std::vector<DrawItem> &items, const LightingEnv &env, const RasterOptions &opt, Editor::PlanarStats &stats) {
+  if (!rt.color || rt.width <= 0 || rt.height <= 0 || rt.ids.size() != (size_t)rt.width * rt.height) return;
+  ScopedTimer timer;
+  for (uint32_t id : rt.ids) {
+    auto it = planes.find(id);
+    if (it != planes.end()) ++it->second.visible;
+  }
+  for (int pass = 0; pass < 2; ++pass) {
+    MirrorView *best = nullptr;
+    for (auto &entry : planes)
+      if (entry.second.visible && (!best || entry.second.visible > best->visible)) best = &entry.second;
+    if (!best) break;
+    const MirrorView surface = *best;
+    best->visible = 0;
+    Vec3 n = surface.normal;
+    const Vec3 center = surface.center;
+    if (dot(n, eye - center) < 0) n = -n;
+    if (!(dot(n, eye - center) > 0.001f)) continue;
+    Mat4 reflect;
+    for (int i = 0; i < 3; i++) {
+      for (int j = 0; j < 3; j++) reflect.at(i, j) -= 2 * n[i] * n[j];
+      reflect.at(i, 3) = 2 * n[i] * dot(n, center);
+    }
+    // Restore handedness for backface culling. Undo the horizontal flip when reading the capture.
+    const Mat4 flip = Mat4::scale({-1,1,1});
+    const Mat4 view = flip * v * reflect;
+    Mat4 proj = flip * p * flip;
+    // Oblique near plane for the rasterizer's 0..w depth convention. Map the furthest
+    // retained clip corner to w, clipping triangles across the surface instead of whole objects.
+    const Mat4 inv = (proj * view).inverse();
+    const float d = dot(n, center) + 0.0005f;
+    float far = 0;
+    for (int k = 0; k < 4; ++k) {
+      const Vec4 q = inv * Vec4(k & 1 ? 1 : -1, k & 2 ? 1 : -1, 1, 1);
+      far = std::max(far, dot(n, q.xyz()) - d * q.w);
+    }
+    if (!(far > 1e-6f) || !std::isfinite(far)) continue;
+    const Mat4 camera = view.inverse();
+    for (int i = 0; i < 4; ++i)
+      proj.at(2, i) = (dot(n, {camera.at(0,i), camera.at(1,i), camera.at(2,i)}) - d * camera.at(3,i)) / far;
+    const float scale = std::min(1.f, (float)surface.edge / std::max(rt.width, rt.height));
+    const int w = std::max(1, (int)std::lround(rt.width * scale)), h = std::max(1, (int)std::lround(rt.height * scale));
+    Image image;
+    image.resize(w, h);
+    RenderTarget capture;
+    capture.attach(image, {0,0,w,h});
+    capture.want_hdr = true;
+    Renderer3D renderer;
+    LightingEnv reflected = env;
+    reflected.camera_pos = reflect.point(eye);
+    renderer.begin(&capture, view, proj, reflected, opt);
+    if (env.environment) renderer.clear_environment(inv, *env.environment, env.view_transform, env.exposure);
+    else renderer.clear(0xff000000u);
+    for (const auto &it : items) if (!planes.count(it.id)) renderer.add(it);
+    renderer.flush();
+    ++stats.captures;
+    stats.max_edge = std::max(stats.max_edge, std::max(w, h));
+    stats.peak_target_bytes = std::max(stats.peak_target_bytes, capture.plane_bytes() + image.pixels.capacity() * sizeof(uint32_t));
+    for (int y = 0; y < rt.height; ++y)
+      for (int x = 0; x < rt.width; ++x) {
+        const size_t index = (size_t)y * rt.width + x;
+        if (rt.ids[index] != surface.id) continue;
+        const int u = w - 1 - (int)((2LL*x + 1) * w / (2LL*rt.width)), t = (int)((2LL*y + 1) * h / (2LL*rt.height));
+        const size_t k = (size_t)t * w + u;
+        uint32_t &dst = rt.color[(size_t)y * rt.stride + x];
+        if (rt.hdr[index].x >= 0 && capture.hdr[k].x >= 0) {
+          rt.hdr[index] = lerp(rt.hdr[index], capture.hdr[k], surface.strength);
+          dst = to_display_pixel(rt.hdr[index], env.view_transform, env.exposure);
+        }
+        else if (rt.hdr[index].x >= 0) {
+          const uint32_t src = image.pixels[k];
+          uint32_t mixed = 0xff000000u;
+          for (int shift : {0,8,16})
+            mixed |= (uint32_t)std::lround(((dst >> shift) & 255) * (1 - surface.strength) + ((src >> shift) & 255) * surface.strength) << shift;
+          dst = mixed;
+          rt.hdr[index] = Vec3(-1,0,0);
+        }
+        ++stats.pixels;
+      }
+  }
+  stats.ms = timer.ms();
+}
+}  // namespace
+
 void Editor::render_deferred(Renderer3D &r3d, RenderTarget &rt, const Mat4 &v, const Mat4 &p, Vec3 eye, bool game,
                              bool scene_lights, const Camera *cam, const FilterStack *filters) {
   BL_ZONE("render_deferred");
@@ -1584,9 +1708,21 @@ void Editor::render_deferred(Renderer3D &r3d, RenderTarget &rt, const Mat4 &v, c
   outline_view_.on = false;
   lod_view_.on = false;
   flatten_view_.on = false;
-  if (!light_cull_off_for_test_) prof_.lights_culled += cull_lights_to_view(env, p * v);  // (round 415, ADR 0109: lights that can't reach the view left out of its loops)
+  auto &mirror_stats = planar_stats_[game ? 1 : 0];
+  mirror_stats = {};
+  std::map<uint32_t, MirrorView> mirrors;
+  if (!planar_ids_.empty() && !render_clear_override_on_) {
+    std::set<uint64_t> ids(planar_ids_.begin(), planar_ids_.end());
+    for (const auto &item : items) if (ids.count(item.id)) {
+      auto *owner = scene_->find(item.id);
+      auto *plane = owner ? owner->get<PlanarReflection>() : nullptr;
+      MirrorView candidate{};
+      if (plane && plane->enabled && mirror_candidate(item, p * v, *plane, candidate)) mirrors.emplace(item.id, candidate);
+    }
+  }
+  if (mirrors.empty() && !light_cull_off_for_test_) prof_.lights_culled += cull_lights_to_view(env, p * v);  // (round 415, ADR 0109: lights that can't reach the view left out of its loops)
   /* Task 0096: a view the GPU will draw renders its own shadow map; the CPU only fits its frame. */
-  const bool gpu_maybe = gpu_view_may_draw(rt, env, items, filters);
+  const bool gpu_maybe = mirrors.empty() && gpu_view_may_draw(rt, env, items, filters);
   /* Round 519: what the CPU reads - its shadow map, voxel GI, its raster - needs the posed render meshes; the card's own gather
    * needs none of them. (A view the card won't draw, or that fails below, turns its card-skin items into the posed ones here.) */
   std::vector<DrawItem> cpu_items;
@@ -1658,6 +1794,8 @@ void Editor::render_deferred(Renderer3D &r3d, RenderTarget &rt, const Mat4 &v, c
   RasterOptions opt = raster_opt_;
   opt.shade = ShadeMode::Deferred;
   if (filters) filters->apply_raster(opt);
+  const bool want_hdr = rt.want_hdr;
+  if (!mirrors.empty()) rt.want_hdr = true;
   r3d.begin(&rt, v, p, env, opt);  // (also for the GPU: the overlays drawn next go through it)
   if (gpu_maybe && gpu_view_draw(rt, v, p, eye, env, *use, cam, scene_lights, filters, opt)) {
     size_t tris = 0;
@@ -1682,6 +1820,10 @@ void Editor::render_deferred(Renderer3D &r3d, RenderTarget &rt, const Mat4 &v, c
   for (const DrawItem &it : *use) r3d.add(it);
   scene_splats_prepare(*scene_, r3d, rt, v, p, env.view_transform, env.exposure);  // (round 532: blended in by flush())
   r3d.flush();
+  if (!mirrors.empty()) {
+    draw_mirrors(mirrors, rt, v, p, eye, *use, env, opt, mirror_stats);
+    rt.want_hdr = want_hdr;
+  }
 }
 
 /* A picture drawn over black and over white -> straight colour and alpha, in place of the white one (task 0035):
