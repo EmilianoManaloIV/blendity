@@ -2458,7 +2458,12 @@ void Editor::commit_undo() {
   s.label = pending_label_;
   s.edit_sel = std::move(edit_sel_before_);
   edit_sel_before_ = EditSelection{};
-  s.textures = std::move(texture_before_);
+  // The layer edit owns its material changes. Cache misses and late worker results never change links.
+  for (auto &edit : texture_before_) {
+    auto pt = texture_asset(edit.path);
+    if (pt && pt->surface && edit.wrote_emission != surface_stack_writes_emission(*pt)) surface_sync_emission(*pt);
+    s.textures.emplace_back(std::move(edit.path), std::move(edit.text));
+  }
   texture_before_.clear();
   s.clips = std::move(clip_before_);
   clip_before_.clear();
@@ -3003,8 +3008,8 @@ void Editor::open_scene_dialog() {
 void Editor::note_texture_edit(ProceduralTexture &t) {
   if (t.asset_path.empty()) return;
   for (const auto &kv : texture_before_)
-    if (kv.first == t.asset_path) return;  // the text before the first edit since the last undo step
-  texture_before_.push_back({t.asset_path, save_texture_text(t)});
+    if (kv.path == t.asset_path) return;  // the text before the first edit since the last undo step
+  texture_before_.push_back({t.asset_path, save_texture_text(t), t.surface && surface_stack_writes_emission(t)});
 }
 
 void Editor::restore_texture_texts(const std::vector<std::pair<std::string, std::string>> &texts, std::vector<std::pair<std::string, std::string>> *current) {
@@ -3534,8 +3539,6 @@ void Editor::assign_texture_asset_to_selection(const std::string &asset_path) {
   if (n) mark_changed("Assign Texture " + pt->name);
   else Log::warn("Select objects with a MeshRenderer first");
 }
-
-bool surface_stack_writes_emission(const ProceduralTexture &pt);  // (surface_ui.cpp, also used by paint.cpp)
 
 void Editor::assign_texture_asset(GameObject *g, const std::string &asset_path) {
   ProceduralTexturePtr pt = texture_asset(asset_path);

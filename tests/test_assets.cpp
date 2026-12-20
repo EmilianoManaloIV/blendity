@@ -873,21 +873,33 @@ static void round53_tests() {
     auto *cube = ed.selected_object();
     CHECK(cube && cube->mesh_renderer());
     if (!cube || !cube->mesh_renderer()) return;
-    auto t = ed.new_texture_asset_for_test("");
-    CHECK(t);
-    if (!t) return;
-    t->surface = true;
-    t->live_shading = false;
-    t->width = t->height = 64;
-    auto *fill = t->add("Fill");
+    ProceduralTexture src;
+    src.surface = true;
+    src.live_shading = false;
+    src.width = src.height = 64;
+    auto *fill = src.add("Fill");
     CHECK(fill);
     if (!fill) return;
     fill->targets |= TargetEmission;
-    t->touch();
-    // Start from a settled surface. No separate layer edit should trigger a global update.
-    TexPlanes planes;
-    t->evaluate(planes);
-    procedural_texture_cache_store(t->asset_path, procedural_texture_cache_build(*t, procedural_texture_cache_hash(*t), planes, {}));
+    // A fresh path without spaces so the surface set command can address it on repeated runs.
+    const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+    auto t = create_texture_asset(src, "Assets/Textures/Emission856_" + std::to_string(stamp) + ".ptex");
+    CHECK(t);
+    if (!t) return;
+    procedural_texture_cache_forget(t->asset_path);
+    procedural_texture_set_async(t->asset_path, true);
+    auto settle = [&] {
+      bool ran = false;
+      for (int i = 0; i < 4000 && (i < 3 || ed.surface_busy_for_test()); ++i) {
+        ed.step_frame_headless();
+        if (ed.surface_busy_for_test()) {
+          ran = true;
+          std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+      }
+      CHECK(!ed.surface_busy_for_test() && procedural_texture_cached(t->asset_path, procedural_texture_cache_hash(*t)));
+      return ran;
+    };
     auto custom = make_material("Custom", Vec3(0.5f));
     custom->base_map.path = t->asset_path + "#albedo";
     custom->emission_map.path = "Assets/Custom856.png";
@@ -898,12 +910,25 @@ static void round53_tests() {
     auto &slots = cube->mesh_renderer()->materials;
     slots = {nullptr, custom};
     ed.mark_changed_for_test("Set up emission");
-    r34_steps(ed, 2);
+    const bool ran = settle();
+    CHECK(ran && !slots[0] && slots[1] == custom && dark->emission_map.empty());
+    CHECK(custom->emission_map.path == "Assets/Custom856.png" && custom->emission_strength == 0.25f);
     ed.assign_texture_asset_for_test(t->asset_path);
     r34_steps(ed, 2);
     CHECK(slots.size() == 2 && slots[0] && slots[0]->emission_map.path == t->asset_path + "#emission" && slots[1] == custom);
     CHECK(custom->emission_map.path == "Assets/Custom856.png" && custom->emission_strength == 0.25f);
     CHECK(dark->emission_map.empty());
+    if (slots.size() != 2 || !slots[0]) return;
+
+    ed.command("surface set L0 Writes Emission 0");
+    settle();
+    CHECK(slots[0]->emission_map.empty() && slots[0]->emission_strength == 0.0f && dark->emission_map.empty());
+    CHECK(custom->emission_map.path == "Assets/Custom856.png" && custom->emission_strength == 0.25f);
+    ed.command("surface set L0 Writes Emission 1");
+    settle();
+    CHECK(slots[0]->emission_map.path == t->asset_path + "#emission" && slots[0]->emission_strength >= 1.0f);
+    CHECK(dark->emission_map.path == t->asset_path + "#emission" && slots[1] == custom);
+    CHECK(custom->emission_map.path == "Assets/Custom856.png" && custom->emission_strength == 0.25f);
   });
 
   test("live textures: a point evaluation equals the planes at every texel centre, for every layer type", [] {

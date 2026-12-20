@@ -78,10 +78,11 @@ void Editor::surface_sync_emission(const ProceduralTexture &pt) {
     if (!mr) continue;
     for (MaterialPtr &m : mr->materials) {
       if (!m || m->base_map.path.compare(0, prefix.size(), prefix) != 0) continue;
-      const bool has = m->emission_map.path.compare(0, prefix.size(), prefix) == 0;
+      const bool has = m->emission_map.path == prefix + "emission";
+      if (!has && !m->emission_map.empty()) continue;  // an independently authored map
       if (writes == has) continue;
       m->emission_map = writes ? TextureRef{pt.asset_path + "#emission", false} : TextureRef{};
-      if (writes) m->emission_strength = std::max(m->emission_strength, 1.0f);
+      m->emission_strength = writes ? std::max(m->emission_strength, 1.0f) : 0.0f;
       m->touch();
     }
   }
@@ -342,7 +343,6 @@ void Editor::surface_poll() {
     if (!job->cancel.load(std::memory_order_relaxed) && job->source == texture_asset(job->path)) {
       procedural_texture_cache_store(job->path, job->built);
       procedural_texture_cache_trim();  // (task 0421: over its budget, the least recently used images only the cache holds go)
-      surface_sync_emission(job->copy);  // (a layer started or stopped writing emission since the material was assigned)
       invalidate_material_textures();
       ui_.redraw = true;
     }

@@ -256,7 +256,7 @@ void Editor::delete_texture_asset(const ProceduralTexturePtr &dt) {
   if (texture_selected_ == dt) texture_selected_ = nullptr;
   if (texture_delete_ == dt) texture_delete_ = nullptr;
   /* An undo past this point must not write the deleted texture's text into a new one of the same name. */
-  texture_before_.erase(std::remove_if(texture_before_.begin(), texture_before_.end(), [&](const auto &kv) { return kv.first == dt->asset_path; }),
+  texture_before_.erase(std::remove_if(texture_before_.begin(), texture_before_.end(), [&](const auto &kv) { return kv.path == dt->asset_path; }),
                         texture_before_.end());
   for (UndoState &st : undo_) st.textures.erase(std::remove_if(st.textures.begin(), st.textures.end(), [&](const auto &kv) { return kv.first == dt->asset_path; }), st.textures.end());
   for (UndoState &st : redo_) st.textures.erase(std::remove_if(st.textures.begin(), st.textures.end(), [&](const auto &kv) { return kv.first == dt->asset_path; }), st.textures.end());

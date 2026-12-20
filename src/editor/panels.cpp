@@ -3804,6 +3804,7 @@ void Editor::draw_edit_tools(ui::Layout &lay) {
 /* A material's fields anywhere (the Materials window, a .mat's inspector). */
 bool Editor::draw_texture_fields(ui::Layout &lay, const ProceduralTexturePtr &t) {
   if (!t) return false;
+  const bool wrote_emission = t->surface && surface_stack_writes_emission(*t);
   const std::string before = save_texture_text(*t);  // (small: the undo step keeps it if a field changes)
   const float size_before = t->physical_size;
   InspectorReflector ir(*this, ui_, lay);
@@ -3812,8 +3813,8 @@ bool Editor::draw_texture_fields(ui::Layout &lay, const ProceduralTexturePtr &t)
   if (ir.changed) {
     if (t->physical_size != size_before) retile_texture_users(t->asset_path, size_before, t->physical_size);  // (task 0072)
     bool noted = false;
-    for (const auto &kv : texture_before_) noted = noted || kv.first == t->asset_path;
-    if (!noted && !t->asset_path.empty()) texture_before_.push_back({t->asset_path, before});
+    for (const auto &kv : texture_before_) noted = noted || kv.path == t->asset_path;
+    if (!noted && !t->asset_path.empty()) texture_before_.push_back({t->asset_path, before, wrote_emission});
     if (ui_.in.down[0]) {
       /* A drag: the objects using the texture follow every frame (task 0031), its images evaluated at 256 at
        * most until the release brings back the set size. */

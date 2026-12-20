@@ -103,6 +103,8 @@
 #include "view_keeps.h"
 
 namespace bl {
+
+bool surface_stack_writes_emission(const ProceduralTexture &pt);
 struct VersionControlState;
 namespace collab {
 class EditorCollaboration;
@@ -3889,7 +3891,11 @@ class Editor {
    * carries those texts (UndoState::textures), so undo and redo restore them. */
   void note_texture_edit(ProceduralTexture &t);
   void restore_texture_texts(const std::vector<std::pair<std::string, std::string>> &texts, std::vector<std::pair<std::string, std::string>> *current);
-  std::vector<std::pair<std::string, std::string>> texture_before_;  // since the last undo step: path -> text
+  struct PendingTextureEdit {
+    std::string path, text;
+    bool wrote_emission;
+  };
+  std::vector<PendingTextureEdit> texture_before_;  // first state since the last undo step
   /* Render Camera Sequence: every camera marked In Sequence, one after another, each saved. */
   uint64_t render_camera_override_ = 0;  // the camera renders use instead of the Main Camera
   struct RenderSequence {
@@ -5965,7 +5971,6 @@ class Editor {
   void smat_command(const std::vector<std::string> &t);
   bool smat_apply(const std::string &name_or_path, ProceduralTexturePtr onto = nullptr);
   void export_textures_command(const std::vector<std::string> &t);
-  friend bool surface_stack_writes_emission(const ProceduralTexture &pt);
   int paint_tiles_x_ = 0, paint_tiles_y_ = 0, paint_rows_y0_ = 0, paint_rows_y1_ = 0, paint_dab_rows_y0_ = 0, paint_dab_rows_y1_ = 0;
   bool paint_depth_grows_ = true;  // the view's depth grows with distance (set per dab from the planes)
   int paint_last_fill_ = -1;       // the last fill's triangles (-1: refused before painting; tests)
