@@ -60,3 +60,9 @@ Both draft manuals compiled with twelve captured screenshots before the version 
 The combined layout and Inspector fixes at 60c8cff6 passed 513 display checks, 631 focus and layout checks, 59 checks for 0851, 87 for 0854, 81 render-cache checks and 24 split-view checks on each of the three builds. The 0871 cases passed 97 checks on full Windows and 61 on each reduced build. The [sweep results](0863-studio-verification.md) include the Linux follow-up.
 
 The final widget and GPU test changes at 44891412 rebuilt the material provider and all three affected test sources. The assets and editor groups passed 9,692 checks on Windows with libraries, 9,623 on reduced Windows and 9,647 on Ubuntu. The separate 0860, 0869 and 0870 filters passed 60, 24 and 44 checks per build. The [hardware notes](0874-reflections.md) cover the card-specific fixture. The unchanged widget baseline audit passed with 400 required entries and no empty entries. Of 220 statically recognized controls, 169 remain without label-driven evidence.
+
+### Broader regression suites
+
+At 60c8cff6 the full-library Windows build passed 135,464 checks and the reduced build passed 126,945. Ubuntu reported 126,973 checks and four failed assertions in one spring-bone test. That topic is on hold by owner request. It remains an open failure. No assertion or suite was disabled. The remaining groups, including collaboration, passed. The 44891412 delta and its verification are listed above.
+
+The group selection was render, hci, physics, editor, livelink, collaboration, modeling, lighting, assets, animation, input, sketch, blockout, blockout_modifiers and board. The earlier [PR #547](https://github.com/EmilianoManaloIV/blendity/pull/547) passed 23 hosted checks at 408c3976. Those results cover only the earlier stack.
