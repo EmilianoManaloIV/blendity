@@ -21,7 +21,7 @@
 #ifdef BL_VERSION_NUMBER
 #  define BL_VERSION BL_STR(BL_VERSION_NUMBER)
 #else
-#  define BL_VERSION "1.1.0"
+#  define BL_VERSION "1.2.0"
 #endif
 
 namespace bl::releases {
