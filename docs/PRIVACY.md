@@ -7,6 +7,10 @@ Blendity Hub stores project folder paths, pins and last-opened times in local pr
 
 The project's hidden `.blendity-recovery` directory can contain up to 24 recent scene snapshots, including unsaved changes. Copying the entire folder or syncing it through another service can transfer these files too. Repository Setup proposes an ignore rule for new repositories. Check existing ignore files before sharing.
 
+## Online materials
+
+In Window > Materials > Online, Search and page changes send your search terms and page request to ambientCG. Preview images and selected downloads come from its image and download hosts. Leave private names out of searches. These requests disclose your network address. Scene contents and local project paths stay on your device. Download saves maps, a material and a source record to the project. Local imports remain usable offline. See the [online materials guide](guides/online-materials.md).
+
 ## Updates and downloads
 The Hub's **Check for Updates** asks GitHub for release information. **Changelog** may request release notes if they are not loaded yet.
 

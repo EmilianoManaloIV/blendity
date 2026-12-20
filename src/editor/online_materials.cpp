@@ -253,6 +253,12 @@ struct Editor::OnlineMaterials {
   ~OnlineMaterials() { cancel = true; }  // future joins before cancel is destroyed
 };
 
+bool Editor::downloading_material() const {
+  const auto &s = online_materials_;
+  return s && !s->root.empty() && s->task.valid() &&
+         s->task.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready;
+}
+
 void Editor::draw_online_materials(const Recti &r) {
   if (!online_materials_) online_materials_ = std::make_shared<OnlineMaterials>();
   auto &s = *online_materials_;
@@ -296,6 +302,10 @@ void Editor::draw_online_materials(const Recti &r) {
       s.root.clear();
       s.message = "Loading previews...";
     } else {
+      if (version_control_mutating()) {
+        s.message = "Wait for the project file operation to finish.";
+        return;
+      }
       s.root = project_root_;
       s.message = "Downloading " + id + "...";
     }

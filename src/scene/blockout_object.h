@@ -332,6 +332,7 @@ float blockout_floor_below_origin(const BlockoutPiece &p);
  * False: not a room, or a matrix that flattens it. */
 struct RoomGrowth {
   double x = 0, z = 0, down = 0, up = 0;
+  double roof_local_per_metre = 0, floor_local_per_metre = 0;
 };
 bool blockout_room_growth(const blockout::Piece &p, RoomGrowth &out);
 

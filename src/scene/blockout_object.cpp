@@ -745,6 +745,17 @@ bool blockout_room_growth(const blockout::Piece &p, RoomGrowth &out) {
   }
   const double facet = p.shape == blockout::Shape::Cylinder ? std::cos(3.141592653589793 / (double)std::max(3, std::min(256, p.segments))) : 1.0;
   out = {wall / (tx * facet), wall / (tz * facet), floor / ty, ceiling / ty};
+  // Thickness is measured perpendicular to the plane in Blockout space. Include shear
+  // and non-uniform scale in the inverse-transpose just as the wedge builder does.
+  out.floor_local_per_metre = out.roof_local_per_metre = 1.0 / ty;
+  if (p.shape == blockout::Shape::Wedge) {
+    const double h = std::fabs(p.size.y), depth = std::fabs(p.size.z), len = std::hypot(h,depth);
+    if (len > 0) {
+      double n[3];
+      for (int i = 0; i < 3; ++i) n[i] = (depth*ca[i] + h*ab[i])/len;
+      out.roof_local_per_metre = length(n)/det;
+    }
+  }
   return true;
 }
 
@@ -1537,15 +1548,16 @@ void blockout_handles(const BlockoutPiece &p, Vec3 toward, const RoomGrowth *gro
     Vec3 lo, hi;
     blockout_piece_bounds(p, lo, hi);
     const float x = (lo.x + hi.x)*0.5f + (hi.x-lo.x)*0.2f, z = (lo.z + hi.z)*0.5f;
-    dimension(out, "floor", &BP::floor, {x,lo.y-(float)growth->down,z}, {0,-1,0}, 1, 0, 1000);
+    dimension(out, "floor", &BP::floor, {x,lo.y-(float)growth->down,z}, {0,-1,0}, growth->floor_local_per_metre > 0 ? (float)(1/growth->floor_local_per_metre) : -1, 0, 1000);
     if (!p.open_top) {
       Vec3 normal(0,1,0);
       if (shape == 3) {
         const float len = std::hypot(hi.y,hi.z);
         if (len > 0) normal = Vec3(0,hi.z/len,hi.y/len);
       }
-      const float offset = (float)growth->up;
-      dimension(out, "ceiling", &BP::ceiling, Vec3(x,shape == 3 ? 0 : hi.y,z)+normal*offset, normal, 1, 0, 1000);
+      const float local = (float)growth->roof_local_per_metre;
+      const float offset = local > 0 ? p.ceiling*local : (float)growth->up;
+      dimension(out, "ceiling", &BP::ceiling, Vec3(x,shape == 3 ? 0 : hi.y,z)+normal*offset, normal, local > 0 ? 1/local : -1, 0, 1000);
     }
     if (shape == 6) out.push_back(make_handle(H::Thickness, 0, {hi.x+(float)growth->x,0,z}, {1,0,0}, "wall"));
   }
@@ -1723,10 +1735,10 @@ Vec3 blockout_handle_apply(BlockoutPiece &p, const BlockoutPiece &before, const 
     case BlockoutHandle::Dimension: {
       if (!h.field || delta == 0) return Vec3(0.0f);
       const float was = before.*h.field;
-      const bool shell = h.field == &BP::floor || h.field == &BP::ceiling;
+      const bool shell = (h.field == &BP::floor || h.field == &BP::ceiling) && h.factor < 0;
       const float scale = shell && finite_bits(to_blockout_scale) ? to_blockout_scale : 1;
       const float start = was == 0 ? h.automatic : was;
-      p.*h.field = std::clamp(start + h.factor * delta * scale, h.minimum, h.maximum);
+      p.*h.field = std::clamp(start + std::fabs(h.factor) * delta * scale, h.minimum, h.maximum);
       return Vec3(0.0f);
     }
     case BlockoutHandle::Preset: return preset_handle_apply(p, before, h, delta, both);

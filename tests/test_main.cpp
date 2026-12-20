@@ -76,6 +76,7 @@ void run_render_tests();
 void run_lighting_tests();
 void run_gpu_tests();
 void run_assets_tests();
+void tests_online_materials();
 void run_animation_tests();
 void run_physics_tests();
 void run_editor_tests();
@@ -154,7 +155,7 @@ static const TestGroup kTestGroups[] = {
     {"render", run_render_tests},
     {"lighting", run_lighting_tests},
     {"gpu", run_gpu_tests},
-    {"assets", run_assets_tests},
+    {"assets", [] { run_assets_tests(); tests_online_materials(); }},
     {"animation", run_animation_tests},
     {"physics", run_physics_tests},
     {"editor", [] {

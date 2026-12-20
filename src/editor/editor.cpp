@@ -788,6 +788,9 @@ void Editor::frame_body(std::vector<Event> &events) {
   drop_slots_.clear();  // drop targets register again as the windows draw
   scene_drawn_ = false;  // set by the Scene view when it draws: drops onto it need this frame's picture
   any_scene_drawn_ = false;  // (round 479: the same, for every window's Scene view together)
+  // The Draw tab may have closed while a navigation key was held. Only a visible drawing
+  // surface can request more frames for that key.
+  if (sketch_pad_only_) sketch_keynav_ = false;
   overlap_panel_drawn_ = false;
   drop_textures_.clear();
   drop_rows_.clear();

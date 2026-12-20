@@ -242,7 +242,7 @@ void Editor::draw_materials_window(const Recti &r) {
     u.tooltip("Put the selected material on the selected objects' first slot (also: right-click the tile).");
   }
   int search_x = (of_type_fits ? tb.right() : bar.x + u.px(156)) + u.px(6);
-  if (bar.right() - right_buttons - search_x >= u.px(76)) {
+  if (bar.right() - right_buttons - search_x >= u.px(160)) {
     if (u.button({search_x, bar.y + u.px(3), u.px(70), bh - u.px(6)}, "Online")) online_materials_open_ = true;
     u.tooltip("Browse CC0 textures. Search and paging fetch previews. Download saves a local copy.");
     search_x += u.px(76);

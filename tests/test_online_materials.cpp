@@ -24,7 +24,7 @@ std::string package0843(const std::vector<std::pair<std::string,std::string>> &f
     index += "PK\x01\x02" + le(20) + header + le(0,10) + le(body.size(),4) + name;
     body += "PK\x03\x04" + header + name + data;
   }
-  return body + "PK\x05\x06" + le(0,4) + le(files.size()) + le(files.size()) +
+  return body + index + "PK\x05\x06" + le(0,4) + le(files.size()) + le(files.size()) +
          le(index.size(),4) + le(body.size(),4) + le(0);
 }
 const std::string archive0843 = "https://acg-download.struffelproductions.com/file/ambientCG-Web/download/Wood099_5jRbQ1OF/Wood099_1K-PNG.zip";
