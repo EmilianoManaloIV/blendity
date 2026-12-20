@@ -17920,20 +17920,54 @@ static void tests_project_hub_0837() {
     CHECK(!project_files::remember_bookmark(file, "relative"));
     CHECK(fs::read_file(file, bytes) && bytes == project);
   });
-  test("0837: Blendity Hub pins by full path, refuses a missing folder and forgets without deleting", [] {
+  auto click_until = [](Editor &ed, const char *key) {
+    ed.step_frame_headless();
+    for (int attempt = 0; attempt < 4; ++attempt) {
+      ed.step_frame_headless();
+      Recti rect;
+      if (!ed.button_rect_for_test(key, rect)) continue;
+      r34_click(ed, rect.x + rect.w / 2, rect.y + rect.h / 2);
+      return true;
+    }
+    return false;
+  };
+
+  test("0837: Blendity Hub Next and Previous move between project pages", [click_until] {
+    const auto root = test_run_dir(test_dir(), test_run_stamp(), 8372);
+    Editor ed;
+    ed.init_headless(1200, 800);
+    ed.prefs_for_test(fs::join(root, "prefs.txt"));
+    ed.record_buttons_for_test(true);
+    for (int i = 0; i < 4; ++i) {
+      const auto project = fs::join(root, "Project " + std::to_string(i));
+      CHECK(fs::make_dirs(fs::join(project, "Assets")));
+      ed.remember_project_for_test(project);
+      if (i != 0) continue;
+      ed.project_home_for_test();
+      CHECK(click_until(ed, "Pin"));
+      CHECK(ed.first_pin_for_test() == fs::normalize(project));
+    }
+    ed.project_home_for_test();
+    CHECK(ed.bookmark_count_for_test() == 4);
+    ed.step_frame_headless();
+    Recti button;
+    CHECK(ed.button_rect_for_test("Unpin", button));
+    CHECK(click_until(ed, "Next"));
+    ed.step_frame_headless();
+    CHECK(!ed.button_rect_for_test("Unpin", button));
+    CHECK(ed.button_rect_for_test("Pin", button));
+    CHECK(click_until(ed, "Previous"));
+    ed.step_frame_headless();
+    CHECK(ed.button_rect_for_test("Unpin", button));
+    CHECK(ed.bookmark_count_for_test() == 4);
+  });
+
+  test("0837: Blendity Hub pins by full path, refuses a missing folder and forgets without deleting", [click_until] {
     const auto root = test_run_dir(test_dir(), test_run_stamp(), 837);
     const auto prefs = fs::join(root, "prefs.txt");
     const auto a = fs::join(root, "First/Studio"), b = fs::join(root, "Second/Studio");
     CHECK(fs::make_dirs(fs::join(a, "Assets")));
     CHECK(fs::make_dirs(fs::join(b, "Assets")));
-    auto click = [](Editor &ed, const char *key) {
-      ed.step_frame_headless();
-      ed.step_frame_headless();
-      Recti rect;
-      if (!ed.button_rect_for_test(key, rect)) return false;
-      r34_click(ed, rect.x + rect.w / 2, rect.y + rect.h / 2);
-      return true;
-    };
     {
       Editor ed;
       ed.init_headless(1200, 800);
@@ -17943,7 +17977,7 @@ static void tests_project_hub_0837() {
       ed.remember_project_for_test(a);
       ed.project_home_for_test();
       CHECK(ed.bookmark_count_for_test() == 1);
-      CHECK(click(ed, "Pin"));
+      CHECK(click_until(ed, "Pin"));
       CHECK(ed.first_pin_for_test() == fs::normalize(a));
       ed.remember_project_for_test(b);
     }
@@ -17957,19 +17991,19 @@ static void tests_project_hub_0837() {
     CHECK(ed.first_pin_for_test() == fs::normalize(a));
     const auto moved = fs::join(root, "Moved");
     CHECK(fs::move(b, moved));
-    CHECK(click(ed, "Open"));
+    CHECK(click_until(ed, "Open"));
     CHECK(ed.hub_message_for_test().find("unavailable") != std::string::npos);
-    CHECK(click(ed, "Forget"));
+    CHECK(click_until(ed, "Forget"));
     CHECK(ed.bookmark_count_for_test() == 1);
-    CHECK(click(ed, "Unpin"));
+    CHECK(click_until(ed, "Unpin"));
     CHECK(ed.first_pin_for_test().empty());
-    CHECK(click(ed, "Forget"));
+    CHECK(click_until(ed, "Forget"));
     CHECK(ed.bookmark_count_for_test() == 0);
     CHECK(fs::is_dir(fs::join(a, "Assets")));
     CHECK(fs::is_dir(fs::join(moved, "Assets")));
     Recti check;
     CHECK(ed.button_rect_for_test("Check for Updates", check));
-    CHECK(click(ed, "Changelog"));
+    CHECK(click_until(ed, "Changelog"));
     CHECK(ed.history_open_for_test());
   });
 }
