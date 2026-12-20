@@ -666,6 +666,9 @@ A clip on an object's Animation component goes to the engines baked - each anima
 ! cmd:window Animation | The Animation window: a key set here sends its clip to the engines again
 ? You moved a key in the Animation window while Godot is connected. What changes there? | The Animation in the root's AnimationPlayer "blendity" library is made again from the new baked frames.
 ? Does Unity play the clip by itself? | No - Live Link keeps posing the objects; the clip is an asset for an Animator or a Timeline.
+# Keep a doorway open
+Select a static mesh outside Play and Edit Mode. In the Inspector under Auto Colliders, choose Preview Colliders. Look through the opening from both sides. If amber outlines narrow the doorway, reduce Padding or adjust the parts. Increase Part limit if the frame needs more shapes.
+Apply Compound saves the set in one Undo step. Verify passage in Play and in the receiving engine. Use Apply Modifiers on export if you fitted the modified mesh. Live Link sends the parts to Unity, Godot and Unreal. Blender keeps compound metadata.
 # Live Link: levels of detail and colliders
 A world's LOD Groups and Colliders reach the engines while you work. Unity gets an LOD Group (the object's renderer, then <name>_LOD1, _LOD2...) and Box, Sphere, Capsule or Mesh Colliders; Godot levels switched by visibility range and a StaticBody3D with the matching shape; Unreal the static mesh's own LODs and simple collision; Blender keeps both for export. The levels are decimated on a worker, and while you sculpt or edit they wait until the mesh has stood still for half a second. Change a collider's size and the engine's follows at once.
 > docs/LIVELINK.md: collider, lod and lodmesh
@@ -1286,9 +1289,12 @@ In Unity a material is a file in the Project window that many objects share; cha
 @ blender/intern/cycles/kernel/svm/checker.h, noise.h
 # Getting textures in
 Drag images onto the window: they're copied to Assets/Textures and, if an object is selected, assigned to its material. Drag an .obj or .fbx and its materials and textures come with it (OBJ uses the .mtl file; FBX is read with ufbx, a library Blender itself bundles).
+# Find and assign a material
+Open Window > Materials > Online. Choose ambientCG or Poly Haven and search for wood. Search sends your terms to ambientCG. Poly Haven filters its downloaded catalogue locally. Keep private names out of searches. On Poly Haven, choose Inspect Files. Pick an available PNG size and check the transfer size before you choose Download. Keep Source.txt with the maps.
+Select a mesh with UVs. Check Slot 0 before you choose Assign to Selection. To change a different slot, drag the material tile to that slot in the Inspector. Undo reverses the assignment and keeps the local files.
+Openverse images finds individual pictures. Inspect Files checks the original on Wikimedia Commons. Only matching CC0 PNGs can be saved here. Check the source page before reuse.
 # How big is a tile?
 In Textures > New try Kiln Brick, Glazed Subway, Awning Canvas, Ripple Silk, Basalt or Rose Quartz. Edit the first layer for the pattern and the second for grain.
-In Window > Materials > Online, search ambientCG for wood or paving. Search sends your terms to the provider. Preview the result and choose Download for a local 1K PNG material with a source record. Select a mesh and use Assign to Selection. Undo removes the assignment and keeps the files.
 A procedural texture knows its real size: Physical Size is the metres one tile covers (bricks 2 m, a wood floor 2 m). A material using it tiles by its inverse, so 2 m is Tiling 0.5: one tile every two metres whatever the object's size, as SketchUp's textures keep their size. Change Physical Size and every material in the scene using that texture follows, in one undo step. A material whose Tiling you set by hand keeps it: Blendity sees that it no longer matches the old size.
 ? A Bricks texture of Physical Size 2 m is changed to 4 m. What Tiling do the materials using it get? | 0.25: one tile every 4 metres.
 ! cmd:newtex BigBricks Bricks; create Cube; settex BigBricks PhysicalSize 4 | Make a brick texture and set its tile to 4 m (put it on the Cube from the Textures window to see it)
@@ -1497,6 +1503,8 @@ Tick Contribute GI on everything that never moves, make the sun Mixed (or Baked)
 An emissive object is a light in a bake, not just a bright surface: each texel samples the emitter's surface directly (task 0157), one point a ray, the way the path tracer samples lights, and the hemisphere rays that happen to hit it are weighted down so nothing counts twice. Before, a 10 cm lamp was found only by chance - one hemisphere ray in sixty - and the floor under it came out as a scatter of blocks. Preview Lighting bakes at half the density now, with 32 rays first; a small emitter's glow shows its shape at 80 texels per metre.
 ? A tiny bright bulb lit the floor in blocks. What changed? | The texel samples the bulb's surface directly instead of waiting for a hemisphere ray to hit it; the two estimates are weighted so the light isn't counted twice.
 ? The glow under a small lamp looks soft but coarse. Which setting? | Lightmap Resolution: 80 texels per metre shows a small emitter's shape; 40 is Unity's default for the room.
+# Check the light reaching the floor
+Put a panel over a neutral floor in a dark room. Set Emission, Emission Strength and Emission Map on the panel. Mark both meshes Contribute GI, enable Baked Global Illumination and choose Preview Lighting. Move the panel farther away and compare the patch of light on the floor. Choose Generate Lighting to keep the maps.
 # Realtime lightmaps, and why GI can look blocky
 Contribute GI objects get realtime lightmaps (Realtime Resolution, 2 texels per metre as in Unity): voxel GI lights them a slice at a time when the lighting changes, so moving the camera traces nothing and they look the same from any distance. Other objects are traced at a quarter (or half) of the screen's pixels and smoothed; zoomed out, an object is only a few of those cells tall, so they can look blocky. Contribute GI or GI Resolution = Half fixes that; a bake has no blocks at all.
 > Thiedemann, Henrich, Grosch & Müller (2011) Voxel-based Global Illumination. I3D.
@@ -1537,6 +1545,10 @@ A lightmap holds how much light reached each texel, not where it came from - so 
 A direction page holds more than which way the light came from: its length says how much the bumps lean. Round 438 matched it to Unity's own direction maps. On SideRail, the share of each texel's light that came from one lamp or the sun had a median of 0.744, while Unity's maps had a median length of 0.117 - Unity keeps a direction short unless one light clearly dominates. Blendity now saves the share raised to the power 7.25 (0.744 becomes 0.117, and 0.949, the 90th percentile, becomes 0.684 against Unity's 0.715). A wall right under a lamp still shows its bricks strongly; a corridor lit half by bounced light shows them faintly, as in Unity, instead of about six times too strongly.
 ? Two texels: one lit only by a lamp, one where the lamp gives 74 % of the light and bounces the rest. How long are their saved directions? | The first stays at full length (1 raised to any power is 1). The second is 0.744 raised to 7.25, about 0.12 - it leans only a little, as Unity's maps do where a lamp doesn't dominate.
 ! cmd:set Lighting.DirectionalMode 1; bake | Bake with directions, then compare a bumpy wall under a lamp with one in bounced light
+# Refresh one room
+Create a Light > Reflection Probe at the capture point and fit its box to the room. Enable Baked Global Illumination and mark at least one mesh Contribute GI. Outside Play, select the enabled probe and choose Refresh This Probe. Inspect the six faces and save the scene. Refresh after moving furniture even if the capture settings still match.
+# Preview a flat mirror
+Create a Light > Planar Reflection. Rotate the supplied plane 90 degrees about X for a wall mirror. Lower Reflection Strength for a polished floor. Move the camera in a deferred Scene or Game view. Each view previews up to two planes on the CPU. Final renders and Live Link omit this preview pass.
 # Reflection probes: rough metal blurs as in Unity
 A reflection probe's picture of the room is stored with blurrier copies beside it, one per roughness step. Each copy is the reflection a surface of that roughness would see - a GGX highlight lobe wide, the shape Unity's and Blender's shaders use - not just a smaller image, and Blendity reads them by roughness exactly as Unity does (rough 0.5 picks the fourth copy). So polished metal shows a sharp room, brushed metal a soft one, and the same material looks the same here and in VRChat.
 ? A polished floor reflects the room sharply but a rough wall's reflection looks blocky. What is it reading? | A blurrier copy of the probe chosen by its roughness. Each copy is a GGX lobe's blur at that roughness; a blocky look means the probe's Resolution is low for the room - raise it on the Reflection Probe and Generate Lighting again.
@@ -2156,6 +2168,12 @@ For a correction no shape key covers - a jaw that reads too narrow in one shot -
 )", "shapes"},
     {"Animating Any Property", "Insert Keyframe on any field, materials and visibility, Record and Add Property", R"(
 Almost everything in the Inspector can be animated: the Transform, a light's intensity and colour, a camera's focus, a modifier's amount, a material slot's Base Color, Roughness or Emission, shape keys, and whether the object is shown (Active).
+# Try a motion on your character
+Open Window > Animation > Motion Library and choose Walking Loop. Start on the neutral skeleton, then select a character and choose Selected Rig. Hover over the target name to check the bone map. If a wrist moves the wrong hand, return to Animation, correct Puppet > Handle Bones and try again.
+Drag the frame slider to scrub. Toggle With Travel to walk in place. Save New Clip writes a separate file under Assets/Animations. Repeat with Friendly Wave on the same character. Cancel Audition leaves the scene and saved clips alone.
+# Wave while walking
+In Window > Sequencer, drag the walk and wave onto separate tracks. Set Object on both bars to the same uniquely named character. Select the wave bar and choose Motion Layer > Upper Body. Scrub through the overlap and watch the feet follow the walk.
+Set Fade In and Fade Out in sequence frames. Lower Layer Weight for a smaller wave. For individual joints, select Custom Mask and reopen Motion Layer to choose Custom Bones. Both clips need all three rotation axes on each affected bone. Bake New Clip saves the combined motion before IK and leaves the original clips intact.
 # Keying a field
 With a clip on the object's root (the Animation window's clip menu makes one), right-click a field's name and pick Insert Keyframe - or press I over it, as in Blender. A diamond after the name marks a field that is animated; it is filled on a frame that has a key.
 ! cmd:select Sphere; anim new SphereLook | A clip on the Sphere
