@@ -1,5 +1,6 @@
 # Performance, limits and efficiencies
 ## UV projection and island costs (round 644)
+[UV packing methods](tasks/0838-uv-packing.md#outcome) compares CPU times and tile coverage on two synthetic meshes.
 Cylinder and Sphere Projection removed 36,480 allocations on a selection of 36,480 quads. [The UV survey](perf/0626-uv.md) reports traversal, unwrap, packing and editing costs on connected and fragmented meshes.
 ## Post-1.0.0 full-size Windows survey (round 585)
 
