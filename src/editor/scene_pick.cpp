@@ -500,11 +500,10 @@ void Editor::edit_pick(const Recti &view, int mx, int my, int mode) {
       }
     if (bf >= 0 && ngon_mode_) {
       /* N-gon mode: the whole flat region is one face (SketchUp). */
-      std::vector<uint8_t> region;
-      meshops::coplanar_region(m, (size_t)bf, kNgonAngle, region);
+      ngon_cache(m);
       const uint8_t to = mode == SEL_TOGGLE ? !face_sel_[bf] : 1;
-      for (size_t f = 0; f < region.size(); f++)
-        if (region[f]) face_sel_[f] = to;
+      for (size_t f = 0; f < m.face_count(); f++)
+        if (ngon_region_[f] == ngon_region_[bf]) face_sel_[f] = to;
     }
     else if (bf >= 0) face_sel_[bf] = mode == SEL_TOGGLE ? !face_sel_[bf] : 1;
     sync_vert_face_selection(true);
@@ -539,7 +538,14 @@ void Editor::edit_box_select(const Recti &view, Recti box, int mode) {
     sync_vert_face_selection(false);
   }
   else {
-    for (size_t f = 0; f < m.face_count(); f++)
+    if (ngon_mode_) {
+      ngon_cache(m);
+      std::vector<uint8_t> hit(ngon_region_center_.size());
+      for (size_t r = 0; r < hit.size(); r++) hit[r] = visible_in_box(ngon_region_center_[r]);
+      for (size_t f = 0; f < m.face_count(); f++)
+        if (hit[ngon_region_[f]]) face_sel_[f] = mode == SEL_TOGGLE ? !face_sel_[f] : 1;
+    }
+    else for (size_t f = 0; f < m.face_count(); f++)
       if (visible_in_box(m.face_center(f))) face_sel_[f] = 1;
     sync_vert_face_selection(true);
   }
@@ -554,7 +560,9 @@ bool Editor::edit_pick_edge(const Recti &view, int mx, int my, uint32_t &a, uint
   Vec2 mp((float)(mx - view.x), (float)(my - view.y));
   float bd = (float)ui_.px(10);
   bool found = false;
+  if (ngon_mode_) ngon_cache(m);
   for (auto &e : m.edge_cache()) {
+    if (ngon_mode_ && ngon_hidden_.count(Mesh::edge_key(e.first, e.second))) continue;
     Vec2 s0, s1;
     float z0, z1;
     if (!scene_r3d_.project(w.point(m.positions[e.first]), s0, z0) || !scene_r3d_.project(w.point(m.positions[e.second]), s1, z1)) continue;

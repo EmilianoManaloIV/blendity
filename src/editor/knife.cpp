@@ -15,7 +15,10 @@
 namespace bl {
 
 void Editor::ngon_cache(const Mesh &m) {
-  if (ngon_cache_mesh_ == &m && ngon_cache_version_ == m.version) return;
+  if (ngon_cache_mesh_ == &m && ngon_cache_uid_ == m.uid.v && ngon_cache_version_ == m.version &&
+      ngon_cache_deform_ == m.deform_version) return;
+  ngon_cache_uid_ = m.uid.v;
+  ngon_cache_deform_ = m.deform_version;
   ngon_cache_mesh_ = &m;
   ngon_cache_version_ = m.version;
   ngon_hidden_ = meshops::coplanar_edges(m, kNgonAngle);
@@ -54,6 +57,31 @@ void Editor::ngon_cache(const Mesh &m) {
   }
 }
 
+/* Keep ordinary and grouped tool preferences separate. Region tools start together
+ * in N-gon mode and an explicit Individual choice still works. */
+void Editor::set_ngon_mode(bool enabled) {
+  if (enabled == ngon_mode_) return;
+  ngon_mode_ = enabled;
+  std::swap(inset_individual_, ngon_inset_individual_);
+  std::swap(extrude_individual_, ngon_extrude_individual_);
+  std::swap(pp_individual_, ngon_pp_individual_);
+  if (!enabled || !edit_mode_ || !edit_object()) return;
+  if (elem_ == EditElement::Face) expand_ngon_faces(**edit_mesh_ptr());
+  if (elem_ == EditElement::Edge) verts_from_edges();
+}
+
+/* Expand only selection gestures. An operator's new cap can be coplanar with
+ * its rim, so operator output and Undo masks must remain exact. */
+void Editor::expand_ngon_faces(const Mesh &m) {
+  ngon_cache(m);
+  face_sel_.resize(m.face_count(), 0);
+  std::vector<uint8_t> selected(ngon_region_center_.size());
+  for (size_t f = 0; f < m.face_count(); f++)
+    if (face_sel_[f]) selected[ngon_region_[f]] = 1;
+  for (size_t f = 0; f < m.face_count(); f++) face_sel_[f] = selected[ngon_region_[f]];
+  sync_vert_face_selection(true);
+}
+
 /* Where a click would put a line's end: a vertex (Endpoint), an edge's middle
  * (Midpoint) or anywhere along an edge (On Edge). Hidden points don't count. */
 Editor::KnifePoint Editor::knife_hit(const Recti &view, int mx, int my) {
@@ -63,6 +91,7 @@ Editor::KnifePoint Editor::knife_hit(const Recti &view, int mx, int my) {
   if (!g) return best;
   const Mesh &m = **edit_mesh_ptr();
   const Mat4 &w = g->world_matrix();
+  if (ngon_mode_) ngon_cache(m);
   const Vec2 mouse((float)(mx - view.x), (float)(my - view.y));
   auto screen = [&](Vec3 p, Vec2 &s, float &z) { return scene_r3d_.project(w.point(p), s, z); };
   auto visible = [&](Vec2 s, float z) { return z <= scene_rt_.depth_at((int)s.x, (int)s.y) + 2e-3f; };

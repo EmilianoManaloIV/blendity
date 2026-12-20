@@ -2279,6 +2279,12 @@ class Editor {
   }
   Recti scene_rect_for_test() const { return scene_rect_; }
   std::string shortcut_for_test(const std::string &id) const { return shortcut_text(id); }
+  uint32_t cage_edge_for_test(uint32_t a, uint32_t b) {
+    const Mesh &m = **edit_mesh_ptr();
+    if (ngon_mode_) ngon_cache(m);
+    return cage_edge_color(m, a, b);
+  }
+  void edit_box_for_test(Recti box) { edit_box_select(scene_rect_, box, SEL_REPLACE); }
   size_t edge_sel_count_for_test() const { return edge_sel_.size(); }
   bool screen_of_for_test(Vec3 world, int &x, int &y) {  // where the Scene view last drew a world point
     Vec2 s;
@@ -6047,7 +6053,11 @@ class Editor {
   std::vector<int> ngon_region_;
   std::vector<Vec3> ngon_region_center_;
   const Mesh *ngon_cache_mesh_ = nullptr;
-  uint64_t ngon_cache_version_ = 0;
+  uint64_t ngon_cache_version_ = 0, ngon_cache_uid_ = 0, ngon_cache_deform_ = 0;
+  bool ngon_inset_individual_ = false, ngon_extrude_individual_ = false, ngon_pp_individual_ = false;
+  void set_ngon_mode(bool enabled);
+  void expand_ngon_faces(const Mesh &m);
+  size_t mark_selected_edges(Mesh &m, bool sharp, bool seam, bool mark);
   void ngon_cache(const Mesh &m);
   struct KnifePoint {
     bool ok = false;

@@ -2668,7 +2668,7 @@ static bool changed_runs(const std::vector<T> &now, const std::vector<T> &before
 uint64_t Editor::cage_edges_key(const Mesh &m) const {
   uint64_t h = kFnvBasis;
   auto mix = [&](const void *p, size_t n) { h = mix_bytes(h, p, n); };
-  const uint64_t head[5] = {m.uid.v, m.topology_serial(), (uint64_t)elem_, ngon_mode_ ? m.version : 0, ngon_mode_ ? m.deform_version : 0};
+  const uint64_t head[6] = {m.uid.v, m.topology_serial(), (uint64_t)elem_, (uint64_t)ngon_mode_, ngon_mode_ ? m.version : 0, ngon_mode_ ? m.deform_version : 0};
   mix(head, sizeof(head));
   mix(vert_sel_.data(), vert_sel_.size());
   uint64_t es = edge_sel_.size();  // order-free: the set's iteration order isn't stable

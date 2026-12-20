@@ -1421,7 +1421,7 @@ void Editor::draw_menubar(const Recti &r) {
       if (u.menu_item("Select All", key("edit.select_all").c_str())) edit_select_all(true);
       if (elem_ == EditElement::Face && u.menu_item("Auto Fuse on Contact", nullptr, auto_fuse_)) auto_fuse_ = !auto_fuse_;
       if (u.menu_item("Proportional Editing", key("mesh.proportional").c_str(), proportional_)) proportional_ = !proportional_;
-      if (u.menu_item("N-gon Mode (SketchUp)", nullptr, ngon_mode_)) ngon_mode_ = !ngon_mode_;
+      if (u.menu_item("N-gon Mode (SketchUp)", nullptr, ngon_mode_)) set_ngon_mode(!ngon_mode_);
       u.tooltip("A flat region of faces acts as one face: its inner edges hide and a click selects all of it.\n"
                 + std::string("Merge Coplanar turns those regions into real n-gons; the Knife (") + key("mesh.knife") + ") splits them again.");
       if (u.menu_item("Adjust Last Operation", key("edit.adjust_last").c_str(), last_op_open_)) run_action("edit.adjust_last");  // (task 0266: as F9, the object panel too)
@@ -1530,6 +1530,12 @@ void Editor::draw_menubar(const Recti &r) {
       if (u.menu_item("Pack Islands")) uv_op("pack");
       if (u.menu_item("Average Islands Scale")) uv_op("average");
       u.menu_separator();
+      if (u.menu_item("Mark Sharp + Seam", nullptr, false, edit_mode_)) uv_op("mark_sharp_seam");
+      u.tooltip("Harden the selected edges and cut UVs along them. N-gon mode skips hidden edges.");
+      if (u.menu_item("Clear Sharp + Seam", nullptr, false, edit_mode_)) uv_op("clear_sharp_seam");
+      u.tooltip("Remove both marks from the selected edges. N-gon mode skips hidden edges.");
+      if (u.menu_item("Mark Sharp", nullptr, false, edit_mode_)) mesh_op("mark_sharp");
+      if (u.menu_item("Clear Sharp", nullptr, false, edit_mode_)) mesh_op("clear_sharp");
       if (u.menu_item("Mark Seam", nullptr, false, edit_mode_)) uv_op("mark_seam");
       if (u.menu_item("Clear Seam", nullptr, false, edit_mode_)) uv_op("clear_seam");
       if (u.menu_item("Seams from Sharp Edges")) uv_op("seams_from_sharp");
@@ -4952,9 +4958,7 @@ void Editor::mesh_op(const std::string &op) {
     }
     else if (op == "mark_sharp" || op == "clear_sharp") {
       if (!edit_mode_ || g->id != edit_obj_) continue;
-      std::vector<std::pair<uint32_t, uint32_t>> edges(m.edge_cache().begin(), m.edge_cache().end());
-      for (auto &e : edges)
-        if (edge_is_selected(e.first, e.second)) m.set_sharp(e.first, e.second, op == "mark_sharp");
+      mark_selected_edges(m, true, false, op == "mark_sharp");
     }
     else if (starts_with(op, "research:")) {
       if (!research::apply(op.substr(9), m)) continue;

@@ -14140,6 +14140,116 @@ static void tests_round838() {
   });
 }
 
+static void tests_round839() {
+  auto setup = [](Editor &ed) {
+    ed.init_headless(1000, 680);
+    ed.command("select Cube");
+    GameObject *g = ed.selected_object();
+    if (!g || !g->get<MeshFilter>()) return false;
+    auto m = std::make_shared<Mesh>();
+    m->add_vert({-1, 0, -1});
+    m->add_vert({-1, 0, 1});
+    m->add_vert({1, 0, 1});
+    m->add_vert({1, 0, -1});
+    m->add_face({0, 1, 2});
+    m->add_face({0, 2, 3});
+    m->touch();
+    g->get<MeshFilter>()->mesh = m;
+    ed.command("fsel 0");
+    ed.step_frame_headless();
+    return true;
+  };
+  test("N-gon mode (0839): a selected flat pair hides its diagonal and box selection follows the one face dot", [&] {
+    Editor ed;
+    const bool ok = setup(ed);
+    CHECK(ok);
+    if (!ok) return;
+    CHECK(ed.edit_face_selected(0) && !ed.edit_face_selected(1));
+    CHECK(ed.cage_edge_for_test(0, 2) != 0);
+    ed.command("ngon on");
+    CHECK(ed.edit_face_selected(0) && ed.edit_face_selected(1));
+    CHECK(ed.cage_edge_for_test(0, 2) == 0 && ed.cage_edge_for_test(0, 1) != 0);
+    ed.command("fsel");
+    ed.step_frame_headless();
+    int x = 0, y = 0;
+    CHECK(ed.screen_of_for_test(ed.selected_object()->world_position(), x, y));
+    ed.edit_box_for_test({x - 3, y - 3, 7, 7});
+    CHECK(ed.edit_face_selected(0) && ed.edit_face_selected(1));
+    ed.command("edit edge");
+    CHECK(ed.edge_sel_count_for_test() == 4);
+    ed.command("esel 0 2");
+    CHECK(ed.edge_sel_count_for_test() == 0);
+    ed.command("esel 0 1 1 2 2 3 3 0");
+    ed.command("edit face");
+    CHECK(ed.edit_face_selected(0) && ed.edit_face_selected(1));
+    ed.command("ngon off");
+    ed.command("fsel 1");
+    CHECK(!ed.edit_face_selected(0) && ed.edit_face_selected(1));
+    CHECK(ed.cage_edge_for_test(0, 2) != 0);
+  });
+  test("N-gon mode (0839): mark and clear hard edges and seams together or independently without cutting the diagonal", [&] {
+    Editor ed;
+    const bool ok = setup(ed);
+    CHECK(ok);
+    if (!ok) return;
+    auto mesh = [&]() -> const Mesh & { return *ed.selected_object()->get<MeshFilter>()->mesh; };
+    ed.command("ngon on");
+    ed.command("fsel 1");
+    ed.command("edittool mark_sharp_seam");
+    ed.step_frame_headless();
+    CHECK(mesh().seams.size() == 4 && mesh().seams == mesh().sharp_edges);
+    CHECK(!mesh().is_seam(0, 2) && mesh().face_count() == 2);
+    ed.command("edittool clear_seam");
+    CHECK(mesh().seams.empty() && mesh().sharp_edges.size() == 4);
+    ed.command("edittool mark_seam");
+    ed.command("edittool clear_sharp");
+    CHECK(mesh().sharp_edges.empty() && mesh().seams.size() == 4);
+    ed.command("edittool mark_sharp");
+    CHECK(mesh().sharp_edges == mesh().seams);
+    ed.step_frame_headless();
+    ed.command("edittool clear_sharp_seam");
+    CHECK(mesh().sharp_edges.empty() && mesh().seams.empty());
+    ed.command("undo");
+    CHECK(mesh().seams.size() == 4 && mesh().seams == mesh().sharp_edges);
+  });
+  test("N-gon mode (0839): Inset makes a single rim around the selected pair", [&] {
+    Editor ed;
+    const bool ok = setup(ed);
+    CHECK(ok);
+    if (!ok) return;
+    ed.command("ngon on");
+    ed.command("edittool inset");
+    const Mesh &m = *ed.selected_object()->get<MeshFilter>()->mesh;
+    CHECK(m.face_count() == 6 && m.vert_count() == 8);
+    size_t cap = 0;
+    for (size_t f = 0; f < m.face_count(); ++f)
+      if (ed.edit_face_selected(f)) {
+        CHECK(m.face_size(f) == 3);
+        ++cap;
+      }
+    CHECK(cap == 2);
+  });
+  test("N-gon mode (0839): material boundaries and deformed creases remain edges", [&] {
+    Editor ed;
+    const bool ok = setup(ed);
+    CHECK(ok);
+    if (!ok) return;
+    ed.command("ngon on");
+    Mesh &m = *mesh_make_mutable(ed.selected_object()->get<MeshFilter>()->mesh);
+    m.face_material = {0, 1};
+    m.touch();
+    ed.command("fsel 0");
+    CHECK(ed.edit_face_selected(0) && !ed.edit_face_selected(1));
+    CHECK(ed.cage_edge_for_test(0, 2) != 0);
+    m.face_material.clear();
+    m.touch();
+    CHECK(ed.cage_edge_for_test(0, 2) == 0);
+    m.positions[3].y = 1;
+    ++m.deform_version;
+    CHECK(ed.cage_edge_for_test(0, 2) != 0);
+  });
+}
+
 void run_modeling_tests() {
   first_tests();
   edge_tool_tests();
@@ -14205,4 +14315,5 @@ void run_modeling_tests() {
   tests_round675();
   tests_round677();
   tests_round838();
+  tests_round839();
 }

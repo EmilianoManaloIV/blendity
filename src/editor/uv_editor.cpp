@@ -115,21 +115,15 @@ void Editor::uv_op(const std::string &op) {
     uvops::pack_islands(m, pm, 0.02f, true, method);
   }
   else if (op == "average") uvops::average_island_scale(m, pm);
-  else if (op == "mark_seam" || op == "clear_seam") {
+  else if (op == "mark_seam" || op == "clear_seam" || op == "mark_sharp_seam" || op == "clear_sharp_seam") {
     if (!edit_mode_) {
-      Log::warn("Mark Seam works on selected edges in Edit Mode (Tab, then select vertices along the cut)");
+      Log::warn("Enter Edit Mode and select the edges or faces to mark or clear");
       return;
     }
-    /* The selected edges themselves: in edge mode two opposite sides of a quad
-     * are two seams, not the four edges between their corners. */
-    int n = 0;
-    std::vector<std::pair<uint32_t, uint32_t>> edges(m.edge_cache().begin(), m.edge_cache().end());
-    for (auto &e : edges)
-      if (edge_is_selected(e.first, e.second)) {
-        m.set_seam(e.first, e.second, op == "mark_seam");
-        n++;
-      }
-    Log::info("%s %d seam edge(s)", op == "mark_seam" ? "Marked" : "Cleared", n);
+    const bool both = op == "mark_sharp_seam" || op == "clear_sharp_seam";
+    const bool mark = op == "mark_seam" || op == "mark_sharp_seam";
+    const size_t n = mark_selected_edges(m, both, true, mark);
+    Log::info("%s %zu %s edge(s)", mark ? "Marked" : "Cleared", n, both ? "sharp + seam" : "seam");
   }
   else if (op == "seams_from_sharp" || op == "seams_from_sharp_unwrap") {
     /* Blender: Select Sharp Edges (30 degrees by default) then Mark Seam. In Edit
@@ -242,8 +236,10 @@ void Editor::draw_uv_editor(const Recti &r) {
       {"Quick Pack", "pack_quick", "Pack UV islands without rotating them. Skips fitting a rotated box."},
       {"Compact Pack", "pack_compact", "Try multiple row widths and keep the largest island scale."},
       {"Avg Scale", "average", "Average Islands Scale: equal texel density."},
-      {"Mark Seam", "mark_seam", "Mark the edges between selected vertices as seams (Edit Mode).\nBlender: Edge > Mark Seam."},
-      {"Clear Seam", "clear_seam", "Clear seams between selected vertices."},
+      {"Mark Seam", "mark_seam", "Mark selected edges or face edges as UV seams. N-gon mode skips hidden edges.\nBlender: Edge > Mark Seam."},
+      {"Clear Seam", "clear_seam", "Clear seams on selected edges or face edges."},
+      {"Mark Sharp + Seam", "mark_sharp_seam", "Make selected edges hard and cut UVs along them."},
+      {"Clear Sharp + Seam", "clear_sharp_seam", "Remove both sharp and UV seam marks from selected edges."},
       {"Seams from Sharp", "seams_from_sharp_unwrap", "Mark a seam on every sharp edge (faces meeting at more than the Seam Angle, or marked sharp),\n"
        "then unwrap. Blender: Select Sharp Edges, Mark Seam, Unwrap."}};
   std::vector<const B *> more;  // (task 0255: a narrow window folds the rest into a menu instead of dropping them)
