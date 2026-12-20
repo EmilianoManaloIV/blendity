@@ -441,21 +441,23 @@ bool landing_stairs(Maker &mk, const BlockoutPiece &bp, bool u_turn, std::vector
    * landing and, in a U, into the first flight's side. */
   const float step = run / (float)n, dip = 0.25f * half / (float)n, up2 = half - dip, high2 = half + dip, side_in = std::min(0.1f * w, 0.05f);
   mk.stairs(Vec3(w, half, run), n, fill, Mat4::translate(Vec3(0.0f, 0.5f * half, 0.5f * run)));
+  if (!all_finite({bp.second_run, bp.landing_extra})) return why->push_back("a landing dimension is not finite"), false;
+  const float upper = bp.second_run == 0.0f ? run : clamp_size(bp.second_run);
+  const float extra = std::max(0.0f, bp.landing_extra);
+  if (upper > kBig || extra > kBig) return why->push_back("its size is over 200 m"), false;
+  const float sign = bp.turn_left ? -1.0f : 1.0f;
   if (!u_turn) {
-    if (!all_finite({bp.second_run, bp.landing_extra})) return why->push_back("a landing dimension is not finite"), false;
-    const float upper = bp.second_run == 0.0f ? run : clamp_size(bp.second_run);
-    const float extra = std::max(0.0f, bp.landing_extra);
-    if (upper > kBig || extra > kBig) return why->push_back("its size is over 200 m"), false;
-    const float sign = bp.turn_left ? -1.0f : 1.0f;
     const float corner = 0.5f * w + extra;
     const float extent = corner + (fill ? upper : 0.5f * upper / (float)n);
     mk.box(bp.turn_left ? -extent : -0.5f * w, bp.turn_left ? 0.5f * w : extent, 0.0f, half, run - step, run + w);
     mk.stairs(Vec3(w, high2, upper), n, fill, Mat4::translate(Vec3(sign * (corner + 0.5f * upper), up2 + 0.5f * high2, run + 0.5f * w)) * rot_y(sign * 1.5707963f));
     return true;
   }
-  mk.box(-0.5f * w, 1.5f * w, 0.0f, half, run - step, run + w);
-  if (fill) mk.box(0.5f * w - side_in, 1.5f * w, 0.0f, half, 0.0f, run);
-  mk.stairs(Vec3(w, high2, run), n, fill, Mat4::translate(Vec3(w, up2 + 0.5f * high2, 0.5f * run)) * rot_y(3.14159265f));
+  // The return runs back from the same spring line. A deeper landing grows behind both flights.
+  const float x = sign * w, end = run - upper;
+  mk.box(std::min(0.0f, x) - 0.5f * w, std::max(0.0f, x) + 0.5f * w, 0.0f, half, run - step, run + w + extra);
+  if (fill) mk.box(x - 0.5f * w - (sign > 0 ? side_in : 0), x + 0.5f * w + (sign < 0 ? side_in : 0), 0.0f, half, end, run);
+  mk.stairs(Vec3(w, high2, upper), n, fill, Mat4::translate(Vec3(x, up2 + 0.5f * high2, run - 0.5f * upper)) * rot_y(3.14159265f));
   return true;
 }
 
@@ -606,9 +608,9 @@ void blockout_preset_defaults(BlockoutPiece &p, int preset) {
       p.count = preset == kPresetPortico ? 4 : 9;
       break;
     case kPresetStairsL:
+    case kPresetStairsU:
       p.second_run = p.landing_extra = 0.0f, p.turn_left = false;
-      [[fallthrough]];
-    case kPresetStairsU: p.stair_width = 1.0f, p.total_height = 3.0f, p.length = 2.0f, p.steps = 8, p.fill_under = true; break;
+      p.stair_width = 1.0f, p.total_height = 3.0f, p.length = 2.0f, p.steps = 8, p.fill_under = true; break;
     case kPresetSpiral: p.radius = 1.0f, p.inner_radius = 0.1f, p.total_height = 3.0f, p.steps = 16, p.turn = 270.0f, p.fill_under = true; break;
     case kPresetArcade: p.count = 4, p.span = 2.5f, p.column_width = 0.4f, p.height = 3.0f, p.arch_rise = 0.0f, p.depth = 0.5f, p.arch_thickness = 0.3f, p.segments = 24; break;
     default: break;
@@ -629,10 +631,9 @@ void blockout_preset_numbers(BlockoutPiece &p, const std::vector<float> &n) {
       if (n.size() > 5 && finite_bits(n[5])) p.count = (int)std::lround(clamp_num(n[5], 2, 64));
       break;
     case kPresetStairsL:
+    case kPresetStairsU:
       at(4, p.second_run), at(5, p.landing_extra);
       if (n.size() > 6) p.turn_left = n[6] != 0;
-      [[fallthrough]];
-    case kPresetStairsU:
       at(0, p.stair_width), at(1, p.total_height), at(2, p.length);
       if (n.size() > 3 && finite_bits(n[3])) p.steps = clamp_count((int)std::lround(std::min(1e6f, std::max(-1e6f, n[3]))));
       break;
@@ -705,6 +706,11 @@ bool blockout_preset_bounds(const BlockoutPiece &p, Vec3 &lo, Vec3 &hi) {
         const float reach = 0.5f * w + s(std::max(0.0f, p.landing_extra)) + (p.second_run == 0 ? run : s(p.second_run));
         hi.x = p.turn_left ? 0.5f * w : reach;
         if (p.turn_left) lo.x = -reach;
+      }
+      else {
+        if (p.turn_left) lo.x = -1.5f * w, hi.x = 0.5f * w;
+        if (p.second_run != 0) lo.z = std::min(0.0f, run - s(p.second_run));
+        hi.z += std::max(0.0f, finite_bits(p.landing_extra) ? p.landing_extra : 0.0f);
       }
       break;
     }
@@ -779,9 +785,9 @@ const SetKey kSetKeys[] = {
     {"overhang", 'p', &BlockoutPiece::overhang, nullptr, nullptr, 0.0f, kBlockoutMaxSize, bit(kPresetRoof)},
     {"thickness", 'p', &BlockoutPiece::thickness, nullptr, nullptr, 0.0f, kBlockoutMaxSize, bit(kPresetRoof) | kCanopies},
     {"totalheight", 'f', &BlockoutPiece::total_height, nullptr, nullptr, kBlockoutMinSize, kBlockoutMaxSize, kStairsLU | bit(kPresetSpiral)},
-    {"secondrun", 'f', &BlockoutPiece::second_run, nullptr, nullptr, 0, kBlockoutMaxSize, bit(kPresetStairsL)},
-    {"landingextra", 'f', &BlockoutPiece::landing_extra, nullptr, nullptr, 0, kBlockoutMaxSize, bit(kPresetStairsL)},
-    {"turnleft", 'b', nullptr, nullptr, &BlockoutPiece::turn_left, 0, 1, bit(kPresetStairsL)},
+    {"secondrun", 'f', &BlockoutPiece::second_run, nullptr, nullptr, 0, kBlockoutMaxSize, kStairsLU},
+    {"landingextra", 'f', &BlockoutPiece::landing_extra, nullptr, nullptr, 0, kBlockoutMaxSize, kStairsLU},
+    {"turnleft", 'b', nullptr, nullptr, &BlockoutPiece::turn_left, 0, 1, kStairsLU},
     {"flightwidth", 'f', &BlockoutPiece::stair_width, nullptr, nullptr, kBlockoutMinSize, kBlockoutMaxSize, kStairsLU},
     {"steps", 'i', nullptr, &BlockoutPiece::steps, nullptr, 1, 256, kStairsLU | bit(kPresetSpiral)},
     {"fill", 'b', nullptr, nullptr, &BlockoutPiece::fill_under, 0, 1, kStairsLU | bit(kPresetSpiral)},

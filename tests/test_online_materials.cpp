@@ -1,0 +1,158 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#include "test_common.h"
+#include <thread>
+#include <chrono>
+#include <cstdlib>
+#include "../src/editor/online_materials.h"
+#include "../src/scene/unity_package.h"
+
+namespace {
+std::string solid(unsigned side, unsigned height = 0) {
+  if (!height) height = side;
+  std::vector<uint32_t> pixels(side*height, 0xff442211u);
+  return encode_png(pixels.data(), int(side), int(height), int(side));
+}
+
+// Build a real, stored ZIP without relying on a test machine's zip tools.
+std::string package0843(const std::vector<std::pair<std::string,std::string>> &files) {
+  auto le = [](size_t v, int n = 2) {
+    std::string s;
+    while (n--) { s += char(v & 255); v >>= 8; }
+    return s;
+  };
+  std::string body, index;
+  for (const auto &[name, data] : files) {
+    auto header = le(20) + le(0,8) + le(crc32(data),4) + le(data.size(),4) + le(data.size(),4) +
+                  le(name.size()) + le(0);
+    index += "PK\x01\x02" + le(20) + header + le(0,10) + le(body.size(),4) + name;
+    body += "PK\x03\x04" + header + name + data;
+  }
+  return body + index + "PK\x05\x06" + le(0,4) + le(files.size()) + le(files.size()) +
+         le(index.size(),4) + le(body.size(),4) + le(0);
+}
+const std::string archive0843 = "https://acg-download.struffelproductions.com/file/ambientCG-Web/download/Wood099_5jRbQ1OF/Wood099_1K-PNG.zip";
+}  // namespace
+
+void tests_online_materials() {
+  test("Online materials (0843): opening and leaving the catalog works offline", [] {
+    Editor ed;
+    ed.init_headless(1600, 1200);
+    ed.record_buttons_for_test(true);
+    ed.command("window Materials");
+    r34_steps(ed, 3);
+    auto click = [&](const std::string &key) {
+      Recti b;
+      if (!ed.button_rect_for_test(key, b)) return false;
+      r34_click(ed, b.x+b.w/2, b.y+b.h/2);
+      r34_steps(ed, 2);
+      return true;
+    };
+    Recti bounds;
+    CHECK(click("Online"));
+    CHECK(ed.button_rect_for_test("Search", bounds));
+    CHECK(ed.button_rect_for_test("Materials", bounds) && bounds.w > 0);
+    CHECK(click("Materials"));
+    CHECK(ed.button_rect_for_test("Online", bounds));
+  });
+  // Explicit manual smoke only. Normal local runs and CI must never contact a provider.
+  const char *live = std::getenv("BLENDITY_TEST_AMBIENTCG");
+  if (live && std::string(live) == "download") test("AmbientCG live download (0843)", [] {
+    Editor ed;
+    ed.init_headless(1440, 960);
+    ed.record_buttons_for_test(true);
+    ed.command("layout L(11:0)");
+    r34_steps(ed,3);
+    auto click = [&](const char *prefix) {
+      Recti target{};
+      for (const auto &c : ed.ui_for_test().controls) {
+        if (c.label.find(prefix) != 0) continue;
+        target = c.r.intersect(c.clip);
+        if (target.w > 0 && target.h > 0) break;
+      }
+      if (target.w <= 0 || target.h <= 0) return false;
+      r34_click(ed,target.x+target.w/2,target.y+target.h/2);
+      r34_steps(ed,2);
+      return true;
+    };
+    CHECK(click("Online"));
+    CHECK(click("Search"));
+    using Clock = std::chrono::steady_clock;
+    auto wait = [&](auto ready) {
+      const auto end = Clock::now()+std::chrono::seconds(90);
+      do {
+        std::this_thread::sleep_for(std::chrono::milliseconds(80));
+        ed.step_frame_headless();
+        if (ready()) return true;
+        Recti r;
+        if (!ed.button_rect_for_test("Cancel",r)) break;
+      } while (Clock::now()<end);
+      return false;
+    };
+    const bool requested = wait([&] { return click("Download "); });
+    CHECK(requested);
+    if (!requested) return;
+    CHECK(wait([&] { return ed.material_selected_for_test() != nullptr; }));
+    auto mat = ed.material_selected_for_test();
+    CHECK(mat && !mat->base_map.path.empty() && mat->name.find("ambientCG_") == 0);
+    if (mat) std::printf("Selected %s with %s\n", mat->name.c_str(),mat->base_map.path.c_str());
+  });
+  test("Online materials (0843): escaped search, CC0 preview and a foreign thumbnail refused", [] {
+    int calls = 0;
+    auto result = online::search("clay & sand", 6, [&](const std::string &url, size_t) -> online::Reply {
+      if (++calls == 1) {
+        CHECK(url.find("q=clay%20%26%20sand&limit=6&offset=6") != std::string::npos);
+        return {200, R"({"totalResults":22,"assets":[
+          {"id":"Wood099","downloads":[{"size":1024,"url":"https://ambientcg.com/get?file=Wood099_1K-PNG.zip"}],
+           "thumbnails":{"128-PNG":"https://acg-media.struffelproductions.com/file/ambientCG-Web/media/thumbnail/128-PNG/Wood099.png"}},
+          {"id":"Wood098","thumbnails":{"128-PNG":"https://example.org/Wood098.png"}},{"id":"../bad"}]})"};
+      }
+      CHECK(url == "https://acg-media.struffelproductions.com/file/ambientCG-Web/media/thumbnail/128-PNG/Wood099.png");
+      return {200, solid(128)};
+    });
+    CHECK(calls == 2 && result.more && result.tiles.size() == 2);
+    if (result.tiles.size() != 2) return;
+    CHECK(result.tiles[0].bytes == 1024 && result.tiles[0].pixels.size() == 128*128);
+    CHECK(!result.tiles[0].pixels.empty() && result.tiles[0].pixels.front() == 0xff442211u);
+    CHECK(result.tiles[1].pixels.empty() && !result.tiles[1].bytes);
+  });
+  test("Online materials (0843): maps and credit persist in a fresh project folder without overwrites", [] {
+    std::string root = fs::join(test_dir(), "catalog0843");
+    fs::make_dirs(fs::join(root, "Assets/ambientCG_Wood099"));
+    auto old = fs::join(root,"Assets/ambientCG_Wood099/Color.png");
+    CHECK(fs::write_file(old,"keep"));
+    auto png = solid(1024,512);
+    auto zip = package0843({{"Wood099_1K-PNG_Color.png",png},{"Wood099_1K-PNG_NormalGL.png",png},
+                            {"Wood099_1K-PNG_Roughness.png",png},{"Wood099_1K-PNG_Metalness.png",png},
+                            {"../escape.txt","bad"},{"other.blend","unused"}});
+    auto get = [&](const std::string &address, size_t) -> online::Reply {
+      if (address == archive0843) return {200,zip};
+      CHECK(address == "https://ambientcg.com/get?file=Wood099_1K-PNG.zip");
+      return {302,{},archive0843};
+    };
+    auto result = online::download("Wood099",root,get);
+    CHECK(!result.material.empty());
+    if (result.material.empty()) return;
+    std::string text;
+    CHECK(fs::read_file(old,text) && text == "keep");
+    CHECK(fs::read_file(fs::join(root,result.material),text));
+    Material mat;
+    CHECK(load_material_text(text,mat));
+    CHECK(!mat.base_map.non_color && !mat.base_map.path.empty() && mat.normal_map.non_color);
+    CHECK(mat.roughness_map.non_color && mat.roughness == 1 && mat.metallic_map.non_color && mat.metallic == 1);
+    auto folder = fs::parent(fs::join(root,result.material));
+    CHECK(fs::exists(fs::join(root,mat.normal_map.path)));
+    CHECK(fs::read_file(fs::join(folder,"Source.txt"),text) && text.find(net::sha256(zip)) != std::string::npos);
+    CHECK(!fs::exists(fs::join(folder,"other.blend")) && !fs::exists(fs::join(root,"Assets/escape.txt")));
+    zip = package0843({{"Wood099_1K-PNG_Color.png",solid(128)}});
+    CHECK(online::download("Wood099",root,get).material.empty());
+    zip.resize(8);
+    CHECK(online::download("Wood099",root,get).material.empty());
+    int calls = 0;
+    auto bad = [&](const std::string &, size_t) -> online::Reply {
+      ++calls;
+      return {302,{},archive0843 + "/../../bad"};
+    };
+    CHECK(online::download("Wood099",root,bad).material.empty() && calls == 1);
+    CHECK(online::download("../Wood099",root,bad).material.empty() && calls == 1);
+  });
+}

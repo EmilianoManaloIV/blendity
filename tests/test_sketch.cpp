@@ -3652,7 +3652,60 @@ static void tests_round389() {
   });
 }
 
+static void tests_draw_tab_0841() {
+  test("Draw tab (0841): Canvas, Layers and Erase work in the pad and Ink restores the last brush", [] {
+    PadRig r;
+    CHECK(r.ed.sketch_active_for_test() && !r.ed.sketch_world_input_for_test());
+    CHECK(r.click("draw:Canvas") && r.click("menu:Game Camera") && r.ed.draw_source_for_test() == 1);
+    CHECK(r.click("draw:Canvas") && r.click("menu:Scene Camera") && r.ed.draw_source_for_test() == 0);
+    const Sketch &s = r.ed.sketch_for_test();
+    const size_t layers = s.layers.size();
+    CHECK(layers > 0);
+    if (!layers) return;
+    const std::string first = "menu:1. " + s.layers.front().name;
+    CHECK(r.click("draw:Layers") && r.click("menu:New Layer"));
+    CHECK(s.layers.size() == layers + 1 && s.active_layer == (int)layers);
+    CHECK(r.click("draw:Layers") && r.click(first) && s.active_layer == 0);
+    r.ed.command("sketch place flat");
+    r.ed.command("sketch brush Marker");
+    r.ed.sketch_select_tool_for_test(1);
+    CHECK(r.click("draw:Erase") && r.ed.sketch_brush_for_test() == 6);
+    CHECK(r.click("draw:Ink") && r.ed.sketch_brush_for_test() == 4);
+    const Vec2 c = r.mid();
+    r.stroke(line_pts({c.x - 120, c.y}, {c.x + 120, c.y}, 16));
+    CHECK(s.strokes.size() == 1 && s.strokes.front().brush == 4);
+    const size_t cap = r.ed.stroke_capacity_for_test();
+    r.step();
+    CHECK(cap >= 2 && r.ed.stroke_capacity_for_test() == cap);
+    CHECK(r.click("draw:Erase"));
+    r.stroke(line_pts({c.x, c.y - 32}, {c.x, c.y + 32}, 8));
+    CHECK(s.strokes.size() == 2);
+    CHECK(r.ed.run_action_for_test("draw.brush") && r.ed.sketch_brush_for_test() == 4);
+  });
+  test("Draw tab (0841): Scene pointer stays independent, explicit overlay remains available to scripts", [] {
+    PadRig r;
+    r.ed.command("window Scene");
+    for (int k = 0; k < 4; ++k) r.step();
+    const Recti scene = r.ed.scene_rect_for_test();
+    CHECK(scene.w > 320 && scene.h > 220);
+    const auto line = line_pts({100, 130}, {280, 150}, 12);
+    const Sketch &s = r.ed.sketch_for_test();
+    pen_stroke(r.ed, line);
+    CHECK(s.strokes.empty());
+    r.ed.command("sketch on");
+    CHECK(r.ed.sketch_world_input_for_test());
+    pen_stroke(r.ed, line);
+    CHECK(s.strokes.size() == 1);
+    r.ed.command("sketch off");
+    CHECK(r.ed.run_action_for_test("draw.sketch"));
+    for (int k = 0; k < 4; ++k) r.step();
+    CHECK(r.ed.window_rect_for_test(WindowKind::Draw).w > 0);
+    CHECK(r.ed.sketch_active_for_test() && !r.ed.sketch_world_input_for_test());
+  });
+}
+
 void run_sketch_tests() {
+  tests_draw_tab_0841();
   tests_round243();
   tests_round244();
   tests_round245();

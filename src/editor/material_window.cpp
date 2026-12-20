@@ -185,6 +185,7 @@ void Editor::draw_materials_window(const Recti &r) {
   auto &in = u.in;
   if (u.hovered(r) && in.pressed[0]) focused_ = WindowKind::Materials;
   expire_field_reset();
+  if (online_materials_open_) return draw_online_materials(r);
   /* Everything: the scene's materials and the asset files (assets first). */
   struct Entry {
     MaterialPtr m;
@@ -240,15 +241,30 @@ void Editor::draw_materials_window(const Recti &r) {
       for (GameObject *g : selected_objects(false)) assign_material(g, 0, material_selected_);
     u.tooltip("Put the selected material on the selected objects' first slot (also: right-click the tile).");
   }
-  const int search_x = (of_type_fits ? tb.right() : bar.x + u.px(156)) + u.px(6);
-  const Recti sf{search_x, bar.y + u.px(4), std::max(0, std::min(u.px(200), bar.right() - right_buttons - search_x - u.px(6))), bh - u.px(8)};
+  int search_x = (of_type_fits ? tb.right() : bar.x + u.px(156)) + u.px(6);
+  // Do not make an existing filter impossible to clear when the inspector opens.
+  if (bar.right() - right_buttons - search_x < u.px(160) && r.h > 3*bh) {
+    bar.y += bh;
+    u.canvas.fill_rect(bar, u.theme.bar);
+    search_x = bar.x + u.px(6);
+  }
+  const int end_x = bar.right() - (bar.y == r.y ? right_buttons : 0);
+  if (end_x - search_x >= u.px(132)) {
+    if (u.button({search_x, bar.y + u.px(3), u.px(70), bh - u.px(6)}, "Online")) online_materials_open_ = true;
+    u.tooltip("Browse CC0 textures. Search and paging fetch previews. Download saves a local copy.");
+    search_x += u.px(76);
+  }
+  const Recti sf{search_x, bar.y + u.px(4), std::max(0, std::min(u.px(200), end_x - search_x - u.px(6))), bh - u.px(8)};
   u.text_field(u.id("mat_search"), sf, material_search_, nullptr, "Search materials");
   if (!f.empty() && list.size() < all)  // say that the search hides some
-    u.label({sf.right() + u.px(8), bar.y, std::max(0, bar.right() - sf.right() - u.px(12)), bh},
+    u.label({sf.right() + u.px(8), bar.y, std::max(0, end_x - sf.right() - u.px(12)), bh},
             strprintf("Showing %zu of %zu (search)", list.size(), all), u.theme.text_dim);
   /* Grid of previews on top, the selected material's editor below. */
   const bool editing = material_selected_ != nullptr;
-  const int grid_h = editing ? std::max(u.px(120), (r.h - bh) * 2 / 5) : r.h - bh;
+  const int available = r.bottom() - bar.bottom();
+  if (available < 1) return;
+  const int reserve = std::min(available / 2, u.row_h()+1);
+  const int grid_h = editing ? std::min(available-reserve, std::max(u.px(120), available * 2 / 5)) : available;
   Recti grid{r.x, bar.bottom(), r.w, grid_h};
   const int tile = u.px(84), pad = u.px(6);
   const int cols = std::max(1, (grid.w - pad) / (tile + pad));
@@ -366,6 +382,7 @@ void Editor::draw_materials_window(const Recti &r) {
   if (!editing) return;
   /* The material's own inspector, outside any object. */
   Recti ed{r.x, grid.bottom() + 1, r.w, r.bottom() - grid.bottom() - 1};
+  if (ed.h < 1 || ed.w <= u.px(18)) return;
   u.canvas.hline(ed.x, ed.right(), ed.y - 1, u.theme.border);
   ui::Id eid = u.id("mat_edit_scroll");
   static int content_h = 0;

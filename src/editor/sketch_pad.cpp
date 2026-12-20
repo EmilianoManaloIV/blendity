@@ -340,8 +340,8 @@ void Editor::draw_pad_toolbar(const Recti &bar) {
   const int y = bar.y + u.px(3);
   /* Each group's controls' widths: put() places them by these, and the folding sums the same numbers. */
   std::vector<int> W[6] = {{u.px(54), u.px(54)}, {u.px(70), u.px(34), u.px(96)}, {u.px(58), u.px(64), u.px(60)},
-                           {u.px(118), u.px(112)}, {u.px(132), u.px(128)}, {u.px(70)}};
-  const int prio[6] = {3, 0, 1, 2, 2, 3};  // (the higher folds first; each folded group is in More)
+                           {u.px(118), u.px(112)}, {u.px(132), u.px(128)}, {u.px(52), u.px(60), u.px(74), u.px(70)}};
+  const int prio[6] = {4, 0, 2, 3, 2, 1};  // (the higher folds first; each folded group is in More)
   const int w_zoom = u.px(58);
   int w_more = u.px(70);
   bool show[6] = {true, true, true, true, true, true}, show_zoom = true;
@@ -355,7 +355,7 @@ void Editor::draw_pad_toolbar(const Recti &bar) {
     for (int k = 0; k < 6; k++) t += show[k] ? group_w(k) + sep : 0;
     return t;
   };
-  for (int p = 3; p >= 1 && total() > bar.w; p--)
+  for (int p = 4; p >= 1 && total() > bar.w; p--)
     for (int k = 0; k < 6; k++)
       if (prio[k] == p) show[k] = false;
   if (total() > bar.w) show_zoom = false;  // (More > Fit to the Tab, and Home, still fit)
@@ -395,6 +395,21 @@ void Editor::draw_pad_toolbar(const Recti &bar) {
     draw_pad_brush_group(brush, color, size);
     end_group();
   }
+  if (show[5]) {
+    const bool painting = sketch_.active && !sketch_select_tool_ && !sketch_vec_tool_ && !sketch_xf_.on;
+    const bool erase = sketch_brush_cur().kind != 0;
+    if (u.button(put(W[5][0], "draw:Ink"), "Ink", painting && !erase)) draw_pad_pick(false);
+    u.tooltip(with_key("Return to the last drawing brush", "draw.brush") + ".");
+    if (u.button(put(W[5][1], "draw:Erase"), "Erase", painting && erase)) draw_pad_pick(true);
+    u.tooltip(with_key("Cut strokes on visible, unlocked layers", "draw.eraser") + ".");
+    const Recti source = put(W[5][2], "draw:Canvas");
+    if (u.button(source, "Canvas")) u.open_popup(u.id("pad_sources"), {source.x, source.bottom(), 0, 0});
+    u.tooltip("Draw over the Scene camera, Game camera or a separate sheet of paper.");
+    const Recti layers = put(W[5][3], "draw:Layers");
+    if (u.button(layers, "Layers")) u.open_popup(u.id("pad_layers"), {layers.x, layers.bottom(), 0, 0});
+    u.tooltip("Add or switch layers here, or open the full stack for blending and masks.");
+    end_group();
+  }
   if (show[2]) {
     static const char *const kG[] = {"Ruler", "Ellipse", "Curve"};
     static const char *const kKeys[] = {"draw:Ruler", "draw:Ellipse", "draw:Curve"};
@@ -428,10 +443,7 @@ void Editor::draw_pad_toolbar(const Recti &bar) {
               "Freehand leaves it as drawn, and the perspective guide doesn't pull it.");
     end_group();
   }
-  if (show[5]) {
-    if (u.button(put(W[5][0], "draw:Layers"), "Layers", false, ui::Icon::Menu)) run_console_command("window Layers");  // (task 0234)
-    u.tooltip("The Layers panel: the sketch's layers with their opacity and blend, reordered by dragging.");
-  }
+
   /* At the right: the zoom (a click fits) and More. */
   const Recti more{bar.right() - gap * 2 - w_more, y, w_more, h};
   const Recti zoom{more.x - gap - w_zoom, y, w_zoom, h};
@@ -441,6 +453,8 @@ void Editor::draw_pad_toolbar(const Recti &bar) {
   u.tooltip("Everything else: the picture's source and the paper, the pen, the guides, Build, Place in 3D, the pad's view\n"
             "(fit, turn, flip) and hiding the tools.");
   u.canvas.pop_clip();
+  u.popup(u.id("pad_sources"), u.px(200), [this] { draw_pad_sources(); });
+  u.popup(u.id("pad_layers"), u.px(240), [this] { draw_pad_layers(); });
   u.popup(u.id("draw_more_menu"), u.px(250), [this] { draw_pad_more_menu(); });
 }
 
@@ -477,6 +491,44 @@ void Editor::draw_pad_brush_group(const Recti &brush, const Recti &color, const 
   u.tooltip("The pen's width, in the picture's pixels at 100% (zoomed in, a stroke is wider on screen).");
 }
 
+void Editor::draw_pad_pick(bool erase) {
+  if (playing_ || pad_busy()) return;
+  if (!sketch_.active) sketch_begin(true);
+  sketch_xf_settle();
+  sketch_vec_pick(0);
+  sketch_select_tool_ = 0;
+  sketch_sel_drag_.clear();
+  run_console_command(erase ? "sketch brush Eraser" : "sketch brush last");
+}
+
+void Editor::draw_pad_sources() {
+  static const char *const kS[] = {"Scene Camera", "Game Camera", "Paper"};
+  static const char *const kW[] = {"scene", "game", "paper"};
+  for (int k = 0; k < 3; k++)
+    if (ui_.menu_item(kS[k], nullptr, draw_source_ == k)) run_console_command(std::string("draw source ") + kW[k]);
+}
+
+void Editor::draw_pad_layers() {
+  auto &u = ui_;
+  if (u.menu_item("New Layer", nullptr, false, !playing_ && !pad_busy())) {
+    sketch_vec_pick(0);
+    run_console_command("sketch layer add");
+    return;
+  }
+  if (u.menu_item("Open Layers Panel")) run_console_command("window Layers");
+  u.menu_separator();
+  const Sketch &s = sketch_doc();
+  for (int i = (int)s.layers.size() - 1; i >= 0; --i) {
+    const SketchLayer &layer = s.layers[(size_t)i];
+    const std::string label = std::to_string(i + 1) + ". " + layer.name;
+    if (u.menu_item(label, nullptr, i == s.active_layer, !playing_ && !pad_busy() && !layer.is_group)) {
+      sketch_vec_pick(0);
+      run_console_command("sketch layer " + std::to_string(i));
+      return;
+    }
+  }
+}
+
 /* More: what isn't drawing - the source and paper, the pen, the guides, Build, Place in 3D, the pad's view, the tools. */
 void Editor::draw_pad_more_menu() {
   auto &u = ui_;
@@ -490,10 +542,7 @@ void Editor::draw_pad_more_menu() {
   u.tooltip("When the pen lifts, a wobbly line is made straight, an arch an arc (the active layer's); Freehand leaves it.");
   u.menu_separator();
   u.submenu("Source", u.px(200), [this] {
-    static const char *const kS[] = {"Scene Camera", "Game Camera", "Paper"};
-    static const char *const kW[] = {"scene", "game", "paper"};
-    for (int k = 0; k < 3; k++)
-      if (ui_.menu_item(kS[k], nullptr, draw_source_ == k)) run_console_command(std::string("draw source ") + kW[k]);
+    draw_pad_sources();
   });
   u.tooltip("Whose picture the pad shows: the Scene view's camera (the keyboard moves it), the Game camera, or a paper -\n"
             "a page of its own, saved in Assets/Papers, that nothing in the scene shows.");
@@ -537,9 +586,10 @@ void Editor::draw_pad_more_menu() {
   u.menu_separator();
   if (u.menu_item("Hide the Tools", "Tab", pad_ui_hidden_)) run_console_command("draw tools toggle");
   u.tooltip("Only the drawing: Tab (or Esc) over the pad brings the tools back.");
-  if (u.menu_item("Layers", nullptr, false)) run_console_command("window Layers");
-  if (u.menu_item("Draw Tool", nullptr, sketch_.active)) sketch_.active ? sketch_end() : sketch_begin();
-  u.tooltip("The Sketch tool: the pen's pressure is the width, its eraser end erases, Ctrl keeps a stroke freehand. Esc ends.");
+  u.submenu("Layers", u.px(240), [this] { draw_pad_layers(); });
+  if (u.menu_item("Ink", key("draw.brush").c_str())) draw_pad_pick(false);
+  if (u.menu_item("Erase", key("draw.eraser").c_str())) draw_pad_pick(true);
+  u.tooltip("Cut strokes on visible, unlocked layers.");
 }
 
 uint32_t Editor::draw_paper_named(const std::string &name) const {
@@ -573,9 +623,9 @@ void Editor::draw_draw_window(const Recti &r) {
     pad_space_ = 0;  // (Space let go while the tab was away: no Wheel now)
     if (pad_ui_hidden_) pad_hint_until_ = clock_now() + 2.0;  // (the tools still hidden: say how to bring them back)
   }
-  if (reopened && !playing_) {  // (the pen draws, in 3D)
-    sketch_.place3d = true;
-    if (!sketch_.active) sketch_begin();
+  if (reopened && !playing_) {
+    if (!sketch_pad_only_) sketch_.place3d = true;  // Keep the pad's placement choice across tab changes.
+    if (!sketch_.active) sketch_begin(true);
   }
   pad_rect_ = view;
   pad_window_ = active_window_;
@@ -676,7 +726,11 @@ void Editor::draw_pad_sketch(bool navigating) {
     const Vec2 q = pad_from_screen().map({(float)mx, (float)my});
     u.in.mx = (int)std::lround(q.x), u.in.my = (int)std::lround(q.y);
   }
-  if (!playing_ && !navigating) sketch_update(pic);  // (a running or paused game: its edits would be dropped on Stop, as the Game view's)
+  // A visible pad beside a model must not take Esc or Enter from the model.
+  const bool captured = pad_busy() || !sketch_sel_drag_.empty() || !sketch_vec_drag_.empty() ||
+                        sketch_pen_drag_ || (sketch_xf_.on && sketch_xf_.drag >= 0);
+  if (!playing_ && !navigating && (!sketch_pad_only_ || sketch_view_.hovered || captured)) sketch_update(pic);  // (a running or paused game: its edits would be dropped on Stop, as the Game view's)
+  else if (sketch_pad_only_) sketch_keynav_ = false;
   u.in.mx = mx, u.in.my = my;
   const Canvas::Xform m = pad_to_screen();
   if (mapped) u.canvas.set_xform(&m);
@@ -695,7 +749,7 @@ void Editor::draw_pad_hint(const Recti &view, bool game, bool hovered) {
   }
   if (!sketch_.active || !hovered || pad_ui_hidden_) return;
   const char *hint = game || draw_source_ == 2  // (the keys move only the Scene camera)
-                         ? "Wheel: zoom   Middle-drag / Space+drag: pan   Shift: turn   Home: fit   Tab: hide the tools   Esc: stop drawing"
+                         ? "Wheel: zoom   Middle-drag / Space+drag: pan   Shift: turn   Home: fit   Tab: hide the tools   B / E: brush / eraser"
                          : "Wheel: zoom   Middle/Space-drag: pan   Shift: turn   Home: fit   Arrows, A D: orbit   W S: dolly   B / E: brush / eraser   Tab: tools";
   u.label(foot, hint, col);
 }
@@ -714,10 +768,8 @@ bool Editor::draw_tab_command(const std::vector<std::string> &t) {
   return false;
 }
 
-/* Paper is a page of its own (round 324): while it is the Draw tab's source, the Scene and Game views neither show the
- * sketch nor take the pen - the pad is a drawing beside the world, not on it. The strokes keep their place in the Scene
- * camera's picture, so a camera source shows them again. */
-bool Editor::sketch_in_world() const { return draw_source_ != 2; }
+/* Only the legacy overlay uses the world views. Paper always stays on the pad. */
+bool Editor::sketch_in_world() const { return !sketch_pad_only_ && draw_source_ != 2; }
 
 bool Editor::draw_source_command(const std::string &w) {
   if (w == "paper" && version_control_mutating())

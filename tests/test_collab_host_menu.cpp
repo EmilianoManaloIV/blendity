@@ -227,6 +227,22 @@ void run_collab_host_menu_tests() {
     CHECK(read && bl::collab::record_value(head.records, "notes/project.md") == message);
   });
 
+  test("Dock sizing (0844): clicking the minimum-width divider preserves the saved split", [] {
+    CollaborationMenuSandbox sandbox;
+    Editor ed;
+    init_network_editor(ed, fs::join(test_dir(), "network-width"));
+    ed.command("layout H(0.92,L(0:0),L(27:0))");
+    r34_steps(ed,3);
+    Recti tab = ed.dock_leaf_rect_for_test(WindowKind::Network);
+    auto &ui = const_cast<ui::Context &>(ed.ui_for_test());
+    const int required = ui.font.text_width("Open Local Shared Copy") + ui.px(8) + 2*ui.px(6) + ui.px(12);
+    std::printf("    Network width %d, text and gutters require %d\n",tab.w,required);
+    CHECK(tab.w > 1440*0.08f && tab.w >= required);
+    const auto saved = ed.dock_serialize_for_test();
+    r34_click(ed,tab.x-2,tab.y+tab.h/2);
+    CHECK(ed.dock_serialize_for_test() == saved);
+  });
+
   test("Network window (0834): Window opens the dock directly, the splitter resizes it, and the tab reopens", [] {
     CollaborationMenuSandbox sandbox;
     Editor ed;
@@ -331,6 +347,8 @@ void run_collab_host_menu_tests() {
 
     CHECK(close_network_tab(*host));
     guest->step_frame_headless();
+    Recti disconnect_button;
+    CHECK(guest->button_rect_for_test("Disconnect", disconnect_button) && disconnect_button.w > 0);
     CHECK(network_control(*guest, "Disconnect").w > 0);
     const bool reopened = open_network_from_window_menu(*host);
     CHECK(reopened);

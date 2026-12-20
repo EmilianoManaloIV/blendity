@@ -18,14 +18,16 @@ Vec2 Editor::sketch_to_canvas(const Recti &view, Vec2 px) const {
   return {(px.x - view.x) / h, (px.y - view.y) / h};
 }
 
-void Editor::sketch_begin() {
+void Editor::sketch_begin(bool pad_only) {
   if (playing_) return;
+  sketch_pad_only_ = pad_only;
   sketch_.active = true;
   sketch_.stroking = sketch_.erasing = false;
   sketch_.drag_handle = -1;
   if (sketch_doc().layers.empty()) sketch_doc().layers.push_back(SketchLayer{});
+  if (pad_only) return;
   Log::info("Sketch: draw with the pen or the mouse (the pen's pressure is the width, its eraser erases; Ctrl keeps a stroke "
-            "freehand). Draw > Guides for a ruler, an ellipse, a French curve, symmetry or perspective. Esc ends.");
+            "freehand). Draw tab > More > Guides for a ruler, an ellipse, a French curve, symmetry or perspective. Esc ends.");
 }
 
 void Editor::sketch_end() {
@@ -359,26 +361,37 @@ void Editor::sketch_draw_stroke(const Recti &view, const SketchStroke &st, uint3
   const Sketch &s = sketch_doc();
   const float px1 = (float)u.px(1.0f) * sketch_zoom();  // (round 319: a stroke's width is the picture's)
   if (st.canvas && s.canvas_at(st.canvas)) {
-    std::vector<Vec2> sa, sb;
+    auto &sa = stroke_starts_;
+    auto &sb = stroke_ends_;
     sketch_stroke_segments(view, st, sa, sb);
     float mean_w = 0.0f;
     for (const SketchPoint &p : st.pts) mean_w += p.w;
     mean_w /= (float)std::max<size_t>(1, st.pts.size());
     /* The segments joined back into polylines where they meet (a see-through stroke is composited once a run). */
-    std::vector<Vec2> run;
+    auto &run = stroke_pixels_;
+    run.clear();
+    auto paint_run = [&] {
+      stroke_pressures_.assign(run.size(), mean_w);
+      sketch_paint_stroke(run, stroke_pressures_, color, st.width * px1, st);
+    };
     for (size_t i = 0; i < sa.size(); i++) {
       if (!run.empty() && length(run.back() - sa[i]) > 0.5f) {
-        sketch_paint_stroke(run, std::vector<float>(run.size(), mean_w), color, st.width * px1, st);
+        paint_run();
         run.clear();
       }
       if (run.empty()) run.push_back(sa[i]);
       run.push_back(sb[i]);
     }
-    if (!run.empty()) sketch_paint_stroke(run, std::vector<float>(run.size(), mean_w), color, st.width * px1, st);
+    if (!run.empty()) paint_run();
     return;
   }
-  std::vector<Vec2> pts;
-  std::vector<float> w;
+  // Serial scratch only. Reproject every stroke, including after camera or canvas edits.
+  auto &pts = stroke_pixels_;
+  auto &w = stroke_pressures_;
+  pts.clear();
+  w.clear();
+  pts.reserve(st.pts.size());
+  w.reserve(st.pts.size());
   for (const SketchPoint &p : st.pts) pts.push_back(sketch_to_px(view, {p.x, p.y})), w.push_back(p.w);
   if (st.filled && pts.size() >= 3) return u.canvas.fill_polygon(pts.data(), (int)pts.size(), color);  // (round 388: a Fill)
   if (st.fill && pts.size() >= 3) u.canvas.fill_polygon(pts.data(), (int)pts.size(), sketch_fill_shown(st, color));  // (round 390: under its line)
@@ -400,6 +413,7 @@ bool Editor::sketch_update(const Recti &view) {
   if (in.key_pressed[KEY_ESCAPE] && !u.wants_keyboard() && sketch_pen_.empty()) {  // (round 390: Esc ends a Pen path first)
     if (g.stroking) sketch_stroke_end(view);
     sketch_end();
+    if (sketch_pad_only_) sketch_begin(true);  // Return to free drawing in this tab.
     in.key_pressed[KEY_ESCAPE] = false;
     return true;
   }

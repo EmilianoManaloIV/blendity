@@ -367,7 +367,7 @@ void Editor::draw_obj_last_panel(const Recti &view) {
         f("Post Size", &p.post_size, 0.005f, mn, 200), f("Thickness", &p.thickness, 0.01f, mn, 200), i("Count", &p.count, 2, 64);
       }
       if (stairs) f("Flight Width", &p.stair_width, 0.01f, mn, mx), f("Total Height", &p.total_height, 0.01f, mn, mx), f("Length", &p.length, 0.01f, mn, mx);
-      if (k == kPresetStairsL) {
+      if (stairs) {
         f("Second Run", &p.second_run, 0.01f, 0, 200), f("Landing Extra", &p.landing_extra, 0.01f, 0, 200), b("Turn Left", &p.turn_left);
       }
       if (k == kPresetSpiral) f("Radius", &p.radius, 0.01f, mn, mx), f("Inner Radius", &p.inner_radius, 0.01f, 0.0f, mx), f("Total Height", &p.total_height, 0.01f, mn, mx), f("Turn", &p.turn, 1.0f, -1440.0f, 1440.0f);

@@ -287,7 +287,7 @@ static void reflect_preset_rows(Reflector &r, BlockoutPiece &p, bool all) {
     r.field("Length", p.length, 0.01f, kBlockoutMinSize, 10000.0f);
     r.help(k == kPresetRailing ? "The run of the railing along X, in metres, when it has no outline (with one, it runs along each side of the outline)."
            : k == kPresetRoof  ? "The roof's length along X - the way the ridge runs - not counting the overhang."
-                               : k == kPresetStairsL ? "Lower run along Z. The upper flight follows it when Second Run is zero." : "How long each flight runs, in metres.");
+                               : stairs ? "Lower run along Z. The upper flight follows it when Second Run is zero." : "How long each flight runs, in metres.");
   }
   if (all || k == kPresetRailing) {
     r.field("Post Spacing", p.post_spacing, 0.01f, kBlockoutMinSize, 10000.0f);
@@ -330,11 +330,11 @@ static void reflect_preset_rows(Reflector &r, BlockoutPiece &p, bool all) {
     r.field("Flight Width", p.stair_width, 0.01f, kBlockoutMinSize, 10000.0f);
     r.help("The width of the flights and the landing.");
   }
-  if (all || k == kPresetStairsL) {
+  if (all || stairs) {
     r.field("Second Run", p.second_run, 0.01f, 0.0f, 200.0f);
     r.help("Upper flight length. Zero follows Length. Drag either run to separate the two.");
     r.field("Landing Extra", p.landing_extra, 0.01f, 0.0f, 200.0f);
-    r.help("Extra distance along the turn before the upper flight starts. Zero gives a square landing.");
+    r.help(k == kPresetStairsU ? "Extra depth beyond the two flights, along local Z." : "Extra distance along the turn before the upper flight starts. Zero gives a square landing.");
     r.field("Turn Left", p.turn_left);
     r.help("Turn toward local -X instead of +X.");
   }
@@ -745,6 +745,17 @@ bool blockout_room_growth(const blockout::Piece &p, RoomGrowth &out) {
   }
   const double facet = p.shape == blockout::Shape::Cylinder ? std::cos(3.141592653589793 / (double)std::max(3, std::min(256, p.segments))) : 1.0;
   out = {wall / (tx * facet), wall / (tz * facet), floor / ty, ceiling / ty};
+  // Thickness is measured perpendicular to the plane in Blockout space. Include shear
+  // and non-uniform scale in the inverse-transpose just as the wedge builder does.
+  out.floor_local_per_metre = out.roof_local_per_metre = 1.0 / ty;
+  if (p.shape == blockout::Shape::Wedge) {
+    const double h = std::fabs(p.size.y), depth = std::fabs(p.size.z), len = std::hypot(h,depth);
+    if (len > 0) {
+      double n[3];
+      for (int i = 0; i < 3; ++i) n[i] = (depth*ca[i] + h*ab[i])/len;
+      out.roof_local_per_metre = length(n)/det;
+    }
+  }
   return true;
 }
 
@@ -808,7 +819,7 @@ constexpr float kDrumMax = 100.0f;        // (a Revolving drum's largest radius:
 constexpr float kEntryShare = 1.6f;       // (the entries through a Revolving door's ring are at most this many drum radii wide: eight tenths of its diameter)
 constexpr float kLeafShare = 0.6f;  // (a leaf in the frame is at most this much of the frame's depth, so that it and its hinge stay inside the frame's slab)
 
-bool window_shape(const BlockoutPiece &bp, WindowShape &s) {
+bool window_shape(const BlockoutPiece &bp, WindowShape &s, float *max_width = nullptr) {
   const bool door = bp.is_styled_door();
   if (!door && !bp.is_styled_window()) return false;
   /* Only the numbers the style reads must be finite: a NaN Drum Radius on a Single door is read by nothing and does not turn it into the plain hole. A window reads the
@@ -859,12 +870,14 @@ bool window_shape(const BlockoutPiece &bp, WindowShape &s) {
   /* Frame and bars together never take more than seven tenths of either side: a light is always left (a frame wider than half the window is held to it). A door's
    * frame is its two jambs and its head: one frame's width up, none at the bottom. */
   const float across = 2.0f + (float)(s.nx - 1) * bar_ratio, up = (door ? 1.0f : 2.0f) + (float)(s.ny - 1) * bar_ratio;
-  fw = std::min(fw, std::min(0.7f * s.w / across, 0.7f * s.h / up));
+  float limit = std::min(0.7f * s.w / across, 0.7f * s.h / up);
   if (s.arched) {
     s.rise = bp.arch_rise > 0.0f ? bp.arch_rise : 0.5f * s.w;
     s.rise = std::min(s.h, std::max(kBlockoutMinSize, s.rise));
-    fw = std::min(fw, 0.45f * s.rise);
+    limit = std::min(limit, 0.45f * s.rise);
   }
+  if (max_width) *max_width = limit;
+  fw = std::min(fw, limit);
   s.fw = std::max(1e-3f, fw), s.bw = s.fw * bar_ratio;
   /* A swung leaf is at most as thick as the frame is wide: its outer face then stays half a leaf inside the reveal's plane (x = +-Width / 2) at any angle, where a thicker one
    * lay on it or past it near Open Amount 1 (the door sweep's seed 1830). */
@@ -1361,6 +1374,79 @@ void add_blend_handle(const BlockoutPiece &p, Vec3 toward, std::vector<BlockoutH
 
 }  // namespace
 
+// A dimension can grow from one edge or symmetrically. Keep the field and limits on the handle
+// so the hint, console and pointer gesture use exactly the same parameter.
+using BP = BlockoutPiece;
+static void dimension(std::vector<BlockoutHandle> &out, const char *name, float BP::*field, Vec3 at, Vec3 dir,
+                      float factor = 1, float minimum = kBlockoutMinSize, float maximum = 200, float automatic = 0) {
+  if (!(maximum >= minimum) || !finite_bits(at.x) || !finite_bits(at.y) || !finite_bits(at.z)) return;
+  auto h = make_handle(BlockoutHandle::Dimension, 0, at, dir, name);
+  h.field = field, h.factor = factor, h.minimum = minimum, h.maximum = maximum, h.automatic = automatic;
+  out.push_back(h);
+}
+
+static void detail_handles(const BP &p, Vec3 lo, Vec3 hi, std::vector<BlockoutHandle> &out) {
+  const Vec3 mid = (lo + hi) * 0.5f;
+  const float mn = kBlockoutMinSize;
+  switch (p.preset) {
+    case kPresetColumn:
+    case kPresetPilaster: {
+      const float r = std::fabs(p.radius);
+      const float base = std::max(r, 0.5f * p.base_width), cap = std::max(r, 0.5f * p.capital_width);
+      dimension(out, "basewidth", &BP::base_width, {base, 0.5f * p.base_height, mid.z}, {1,0,0}, 2, 2*r);
+      dimension(out, "capitalwidth", &BP::capital_width, {cap, hi.y - 0.5f*p.capital_height, mid.z}, {1,0,0}, 2, 2*r);
+      dimension(out, "baseheight", &BP::base_height, {-base, p.base_height, mid.z}, {0,1,0}, 1, 0, 0.9f*hi.y - p.capital_height);
+      dimension(out, "capitalheight", &BP::capital_height, {-cap, hi.y - p.capital_height, mid.z}, {0,-1,0}, 1, 0, 0.9f*hi.y - p.base_height);
+      break;
+    }
+    case kPresetRailing: {
+      const bool loop = p.outline.size() >= 3;
+      const float x = loop ? p.outline.front().x : -0.5f*p.length, z = loop ? p.outline.front().y : 0;
+      Vec3 a(x,0,z), b = loop ? Vec3(p.outline[1].x,0,p.outline[1].y) : Vec3(-x,0,0);
+      const float len = length(b-a);
+      if (!(len > mn)) break;
+      const Vec3 along = (b-a)*(1.0f/len), side(-along.z,0,along.x);
+      const int spaces = (int)std::clamp(std::ceil(len/std::max(mn,p.post_spacing)), 1.0f, 255.0f);
+      if (!loop || spaces > 1) {
+        Vec3 at = loop ? a + along*(len/spaces) : a;
+        dimension(out, "postsize", &BP::post_size, at + Vec3(0,mid.y*0.5f,0) + side*(0.5f*p.post_size), side, 2);
+      }
+      dimension(out, "railsize", &BP::rail_size, (a+b)*0.5f + Vec3(0,p.rail_height,0) + side*(p.rail_size*0.5f), side, 2);
+      dimension(out, "spacing", &BP::post_spacing, a+along*p.post_spacing, along);
+      break;
+    }
+    case kPresetRoof:
+      dimension(out, "overhang", &BP::overhang, {hi.x, 0, hi.z}, {1,0,0}, 1, 0, 200-mn);
+      dimension(out, "thickness", &BP::thickness, {lo.x, p.thickness, hi.z}, {0,1,0}, 1, p.pitch > 0.0001f ? 0 : mn);
+      break;
+    case kPresetPortico:
+    case kPresetPergola: {
+      const bool open = p.preset == kPresetPergola;
+      const int n = std::max(2,std::min(64,p.count));
+      const float post_limit = std::min(hi.z, open ? hi.x : 2*hi.x/n);
+      const float t_limit = open ? std::min(hi.y/1.5f, 2*hi.x/n) : hi.y;
+      dimension(out, "postsize", &BP::post_size, {lo.x+p.post_size, mid.y, hi.z}, {1,0,0}, 1, mn, post_limit-mn);
+      dimension(out, "thickness", &BP::thickness, {hi.x, hi.y-p.thickness, hi.z}, {0,-1,0}, 1, mn, t_limit-mn);
+      break;
+    }
+    case kPresetSpiral:
+      dimension(out, "inner", &BP::inner_radius, {p.inner_radius, 0, 0}, {1,0,0}, 1, 0, 0.95f*hi.x);
+      break;
+    case kPresetArcade: {
+      const float n = (float)std::max(1, std::min(256,p.count));
+      const float rise = p.arch_rise > 0 ? p.arch_rise : 0.5f*p.span;
+      const float x = lo.x + p.column_width + 0.5f*p.span;
+      dimension(out, "span", &BP::span, {hi.x, mid.y, 0}, {1,0,0}, 2/n, mn, (200-(n+1)*p.column_width)/n);
+      dimension(out, "columnwidth", &BP::column_width, {lo.x, mid.y, 0}, {-1,0,0}, 2/(n+1), mn, (200-n*p.span)/(n+1));
+      dimension(out, "archrise", &BP::arch_rise, {x, p.height+rise, hi.z}, {0,1,0}, 1, mn, 200, rise);
+      const float ratio = 0.5f*std::max(mn,p.span)/std::max(mn,rise);
+      dimension(out, "archthickness", &BP::arch_thickness, {x, p.height+rise+std::min(p.arch_thickness,0.99f*p.column_width)/ratio, lo.z},
+                {0,1,0}, ratio, mn, 0.99f*p.column_width);
+      break;
+    }
+  }
+}
+
 /* A preset's handles (round 500): its box's top, and the faces along X and Z or the radius that its main sizes are - what each does is blockout_handle_apply's preset case. */
 static void preset_handles(const BlockoutPiece &p, std::vector<BlockoutHandle> &out) {
   using H = BlockoutHandle;
@@ -1369,6 +1455,17 @@ static void preset_handles(const BlockoutPiece &p, std::vector<BlockoutHandle> &
   const float mx = 0.5f * (lo.x + hi.x), mz = 0.5f * (lo.z + hi.z), my = 0.5f * (lo.y + hi.y);
   auto add = [&](int axis, Vec3 at, Vec3 dir, const char *name) { out.push_back(make_handle(H::Preset, axis, at, dir, name)); };
   const int k = p.preset;
+  if (k == kPresetStairsU) {
+    const float sign = p.turn_left ? -1.0f : 1.0f;
+    const float w = 0.5f * (hi.x - lo.x), run = std::fabs(p.length), x = sign * w;
+    const float end = run - blockout_preset_handle_number(p, 4);
+    add(1, {x, hi.y, end + 0.25f * w}, {0, 1, 0}, "top");
+    add(2, {0, my, run}, {0, 0, 1}, "+z");
+    add(4, {x, hi.y, end}, {0, 0, -1}, "upper");
+    add(5, {-sign * w * 0.5f, my * 0.5f, run * 0.5f}, {-sign, 0, 0}, "width");
+    add(6, {mx, my, hi.z}, {0, 0, 1}, "landing");
+    return;
+  }
   if (k == kPresetStairsL) {
     const float sign = p.turn_left ? -1.0f : 1.0f;
     const float end = p.turn_left ? lo.x : hi.x;
@@ -1383,6 +1480,7 @@ static void preset_handles(const BlockoutPiece &p, std::vector<BlockoutHandle> &
     return;
   }
   add(1, {mx, hi.y, mz}, {0, 1, 0}, "top");
+  detail_handles(p, lo, hi, out);
   if (p.outline.size() >= 3 && (k == kPresetRailing || k == kPresetRoof)) return;  // (an outline's sides are its corners', not Length and Span, which it does not read: only the top)
   if (k == kPresetColumn || k == kPresetPilaster || k == kPresetSpiral) add(3, {hi.x, my, mz}, {1, 0, 0}, "side");
   const bool canopy = k == kPresetPortico || k == kPresetPergola;
@@ -1394,12 +1492,11 @@ static void preset_handles(const BlockoutPiece &p, std::vector<BlockoutHandle> &
     add(2, {mx, my, hi.z}, {0, 0, 1}, "+z");
     add(2, {mx, my, lo.z}, {0, 0, -1}, "-z");
   }
-  if (k == kPresetStairsU) add(2, {mx, my, hi.z}, {0, 0, 1}, "+z");
 }
 
 float blockout_preset_handle_number(const BlockoutPiece &p, int axis) {
   const int k = p.preset;
-  if (k == kPresetStairsL) {
+  if (k == kPresetStairsL || k == kPresetStairsU) {
     if (axis == 4) {
       const float run = p.second_run == 0 ? p.length : p.second_run;
       return finite_bits(run) ? std::min(200.0f, std::fabs(run)) : 0.0f;
@@ -1434,16 +1531,42 @@ void blockout_handles(const BlockoutPiece &p, Vec3 toward, const RoomGrowth *gro
     out.push_back(make_handle(H::OpenWidth, 0, {-w, mid, 0.0f}, {-1, 0, 0}, "-x"));
     out.push_back(make_handle(H::OpenHead, 1, {0.0f, head, 0.0f}, {0, 1, 0}, "head"));
     out.push_back(make_handle(H::OpenSill, 1, {0.0f, sill, 0.0f}, {0, -1, 0}, "sill"));
+    dimension(out, "depth", &BP::depth, {0,mid,p.depth*0.5f}, {0,0,1}, 2, kBlockoutMinSize, 1000);
+    if (p.is_styled_window() || (p.is_styled_door() && p.style != kDoorRevolving)) {
+      WindowShape frame;
+      float limit = 0;
+      if (!window_shape(p, frame, &limit)) return;
+      dimension(out, "framewidth", &BP::frame_width, {-w+frame.fw, mid, frame.fd*0.5f}, {1,0,0}, 1, kBlockoutMinSize, limit);
+      dimension(out, "framedepth", &BP::frame_depth, {w, head, frame.fd*0.5f}, {0,0,1}, 2, kBlockoutMinSize, p.depth);
+    }
     return;
   }
   if (p.is_preset()) return preset_handles(p, out);
   const int shape = std::min(7, std::max(0, p.shape));
   const bool room = p.is_room() && growth;
+  if (room && shape != 2) {
+    Vec3 lo, hi;
+    blockout_piece_bounds(p, lo, hi);
+    const float x = (lo.x + hi.x)*0.5f + (hi.x-lo.x)*0.2f, z = (lo.z + hi.z)*0.5f;
+    dimension(out, "floor", &BP::floor, {x,lo.y-(float)growth->down,z}, {0,-1,0}, growth->floor_local_per_metre > 0 ? (float)(1/growth->floor_local_per_metre) : -1, 0, 1000);
+    if (!p.open_top) {
+      Vec3 normal(0,1,0);
+      if (shape == 3) {
+        const float len = std::hypot(hi.y,hi.z);
+        if (len > 0) normal = Vec3(0,hi.z/len,hi.y/len);
+      }
+      const float local = (float)growth->roof_local_per_metre;
+      const float offset = local > 0 ? p.ceiling*local : (float)growth->up;
+      dimension(out, "ceiling", &BP::ceiling, Vec3(x,shape == 3 ? 0 : hi.y,z)+normal*offset, normal, local > 0 ? 1/local : -1, 0, 1000);
+    }
+    if (shape == 6) out.push_back(make_handle(H::Thickness, 0, {hi.x+(float)growth->x,0,z}, {1,0,0}, "wall"));
+  }
   if (shape == 7) return;  // (a mesh piece is placed with its object, not stretched)
   if (shape == 5) {
     /* An arch: its outer radius at the top of the ring, its depth by the two faces along Z. */
     const float r = std::fabs(finite_or(p.radius, 0.0f)), hh = std::fabs(finite_or(p.height, 0.0f)) * 0.5f;
     const float mid = 0.5f * (r + std::min(r, std::fabs(finite_or(p.inner_radius, 0.0f))));
+    dimension(out, "inner", &BP::inner_radius, {0,p.inner_radius,hh}, {0,1,0}, 1, 0, r-kBlockoutMinSize);
     out.push_back(make_handle(H::CylRadius, 0, {0.0f, r, 0.0f}, {0, 1, 0}, "radius"));
     out.push_back(make_handle(H::CylCap, 2, {0.0f, mid, hh}, {0, 0, 1}, "+z"));
     out.push_back(make_handle(H::CylCap, 2, {0.0f, mid, -hh}, {0, 0, -1}, "-z"));
@@ -1511,6 +1634,10 @@ void blockout_handles(const BlockoutPiece &p, Vec3 toward, const RoomGrowth *gro
   const float l = length(d);
   d = l > 1e-6f && finite_bits(l) ? d * (1.0f / l) : Vec3(1.0f, 0.0f, 0.0f);
   out.push_back(make_handle(H::SphereRadius, 0, d * r, d, "radius"));
+  if (room) {
+    const Vec3 ext((float)growth->x*d.x, (float)growth->up*d.y, (float)growth->z*d.z);
+    out.push_back(make_handle(H::Thickness, 0, -d*r-ext, -d, "wall"));
+  }
   add_blend_handle(p, toward, out);
 }
 
@@ -1518,8 +1645,8 @@ void blockout_handles(const BlockoutPiece &p, Vec3 toward, const RoomGrowth *gro
  * span (the opposite face stays, so the origin moves half way; with `both` they move together); "side" its radius. Returns the origin's move. */
 static Vec3 preset_handle_apply(BlockoutPiece &p, const BlockoutPiece &before, const BlockoutHandle &h, float delta, bool both) {
   const int k = before.preset;
-  auto grown = [&](float was, float d) { return std::min(kBlockoutMaxSize, std::max(kBlockoutMinSize, std::fabs(was) + d)); };
-  if (k == kPresetStairsL && h.axis != 1) {
+  auto grown = [&](float was, float d) { return std::min(200.0f, std::max(kBlockoutMinSize, std::fabs(was) + d)); };
+  if ((k == kPresetStairsL || k == kPresetStairsU) && h.axis != 1) {
     // The foot stays fixed. Only the width grows about its centre.
     const float upper = blockout_preset_handle_number(before, 4);
     if (h.axis == 2) {
@@ -1605,6 +1732,15 @@ Vec3 blockout_handle_apply(BlockoutPiece &p, const BlockoutPiece &before, const 
     case BlockoutHandle::OpenSill:
       p.sill = std::min(before.head - kBlockoutMinSize, std::max(0.0f, before.sill - delta));  // (the handle points down)
       return Vec3(0.0f);
+    case BlockoutHandle::Dimension: {
+      if (!h.field || delta == 0) return Vec3(0.0f);
+      const float was = before.*h.field;
+      const bool shell = (h.field == &BP::floor || h.field == &BP::ceiling) && h.factor < 0;
+      const float scale = shell && finite_bits(to_blockout_scale) ? to_blockout_scale : 1;
+      const float start = was == 0 ? h.automatic : was;
+      p.*h.field = std::clamp(start + std::fabs(h.factor) * delta * scale, h.minimum, h.maximum);
+      return Vec3(0.0f);
+    }
     case BlockoutHandle::Preset: return preset_handle_apply(p, before, h, delta, both);
     case BlockoutHandle::OutlinePoint:  // (these move in a plane: blockout_outline_move / _insert)
     case BlockoutHandle::OutlineAdd:
@@ -2450,7 +2586,13 @@ bool blockout_piece_scale(BlockoutPiece &p, Vec3 f) {
         if (p.second_run != 0) grow(p.second_run, f.x);
         if (p.landing_extra != 0) grow(p.landing_extra, f.x);
         [[fallthrough]];
-      case kPresetStairsU: grow(p.stair_width, xz), grow(p.total_height, f.y), grow(p.length, f.z); break;  // (the second flight's width runs along Z: the width follows the farther of X and Z)
+      case kPresetStairsU:
+        if (p.preset == kPresetStairsU) {
+          if (p.second_run != 0) grow(p.second_run, f.z);
+          p.landing_extra = std::clamp((p.stair_width+p.landing_extra)*f.z - p.stair_width*f.x, 0.0f, 200.0f);
+        }
+        grow(p.stair_width, p.preset == kPresetStairsU ? f.x : xz), grow(p.total_height, f.y), grow(p.length, f.z);
+        break;
       case kPresetSpiral: grow(p.radius, xz), grow(p.inner_radius, xz), grow(p.total_height, f.y); break;
       case kPresetArcade:
         if (p.arch_rise == 0.0f && f.y != f.x && finite_bits(p.span)) p.arch_rise = std::min(kBlockoutMaxSize, std::max(kBlockoutMinSize, 0.5f * std::fabs(p.span) * f.y));

@@ -804,26 +804,66 @@ static inline float grad(uint32_t h, float x, float y, float z) {
 
 static inline float fade(float t) { return t * t * t * (t * (t * 6.0f - 15.0f) + 10.0f); }
 
-float perlin_noise(Vec3 p) {
+/* ADR 0188: the hash depends only on integer coordinates. Neighbouring points
+ * still have distinct offsets, gradients and interpolated results. */
+struct PerlinCell {
+  uint32_t x, y, z, corner[8];
+  bool valid;
+};
+
+static void update_cell(PerlinCell &c, uint32_t x, uint32_t y, uint32_t z) {
+  if (c.valid && c.x == x && c.y == y && c.z == z) return;
+  c = {x, y, z,
+       {hash3(x, y, z), hash3(x + 1, y, z), hash3(x, y + 1, z), hash3(x + 1, y + 1, z),
+        hash3(x, y, z + 1), hash3(x + 1, y, z + 1), hash3(x, y + 1, z + 1), hash3(x + 1, y + 1, z + 1)}, true};
+}
+
+/* Keep the gradient call boundary on MSVC. With /fp:fast, inlining the smaller
+ * cached lookup changes interpolation rounding in close-up normals. */
+#ifdef _MSC_VER
+__declspec(noinline)
+#endif
+static float cell_grad(uint32_t h, float x, float y, float z) { return grad(h, x, y, z); }
+
+template<bool coherent>
+static float perlin_sample(Vec3 p, PerlinCell *cell) {
   float fx = std::floor(p.x), fy = std::floor(p.y), fz = std::floor(p.z);
   int X = (int)fx, Y = (int)fy, Z = (int)fz;
   float x = p.x - fx, y = p.y - fy, z = p.z - fz;
   float u = fade(x), v = fade(y), w = fade(z);
-  auto g = [&](int i, int j, int k) { return grad(hash3((uint32_t)(X + i), (uint32_t)(Y + j), (uint32_t)(Z + k)), x - i, y - j, z - k); };
+  auto hash = [&](int i, int j, int k) { return hash3((uint32_t)X + i, (uint32_t)Y + j, (uint32_t)Z + k); };
+  if constexpr (coherent) update_cell(*cell, X, Y, Z);
+  auto g = [&](int i, int j, int k) {
+    const uint32_t h = coherent ? cell->corner[i + 2 * j + 4 * k] : hash(i, j, k);
+    return coherent ? cell_grad(h, x - i, y - j, z - k) : grad(h, x - i, y - j, z - k);
+  };
   float r = lerpf(lerpf(lerpf(g(0, 0, 0), g(1, 0, 0), u), lerpf(g(0, 1, 0), g(1, 1, 0), u), v),
                   lerpf(lerpf(g(0, 0, 1), g(1, 0, 1), u), lerpf(g(0, 1, 1), g(1, 1, 1), u), v), w);
   return r * 0.982f;  // keep within [-1, 1] like Cycles' noise_scale3
 }
 
-float fbm_noise(Vec3 p, int octaves, float roughness) {
+float perlin_noise(Vec3 p) { return perlin_sample<false>(p, nullptr); }
+
+template<bool coherent>
+static float fbm_sample(Vec3 p, int octaves, float roughness, PerlinCell *cells) {
   float sum = 0, amp = 1, maxamp = 0;
   for (int i = 0; i < octaves; i++) {
-    sum += perlin_noise(p) * amp;
+    sum += perlin_sample<coherent>(p, coherent ? cells + i : nullptr) * amp;
     maxamp += amp;
     amp *= roughness;
     p = p * 2.0f;
   }
   return sum / std::max(maxamp, 1e-6f);
+}
+
+float fbm_noise(Vec3 p, int octaves, float roughness) {
+  return fbm_sample<false>(p, octaves, roughness, nullptr);
+}
+
+float coherent_fbm_noise(Vec3 p, int octaves, float roughness) {
+  static thread_local PerlinCell cells[8] = {};
+  if (octaves > 8) return fbm_noise(p, octaves, roughness);
+  return fbm_sample<true>(p, octaves, roughness, cells);
 }
 
 float checker(Vec3 p) {

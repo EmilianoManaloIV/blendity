@@ -82,7 +82,7 @@ const std::vector<std::pair<const char *, std::vector<DefaultSlice>>> &default_s
           {"Flat", "sketch place flat", {}},
           {"Redo", "Redo", {}},
           {"Palette", "Command Palette", {}}}},
-        {"Stop Sketching", "Sketch (pen)", {}}}},
+        {"Stop Sketching", "sketch off", {}}}},
       {"draw",  // (round 321: the Draw tab's own - SketchBook's marking menu: brushes, guides, the pad's view)
        {{"Pencil", "sketch brush Pencil", {}},
         {"Inker", "sketch brush Inker", {}},

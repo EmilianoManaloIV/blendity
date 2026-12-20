@@ -345,34 +345,50 @@ void Editor::draw_version_control(const Recti &r) {
   auto &u = ui_;
   const int h = u.row_h() + u.px(3);
   auto row = [&](int i) { return Recti{r.x + u.px(4), r.y + i*h, r.w - u.px(8), h - u.px(2)}; };
-  Recti bar = row(0);
-  bar.w /= 3;
-  if (u.button(bar, "Project Git", !s.github && !s.setup)) {
+  // Share spare space after reserving each label's measured width. At the
+  // narrowest sizes keep the project tab on its own row above GitHub and Setup.
+  const auto need = [&](const char *text) { return u.font.text_width(text) + u.px(8); };
+  Recti project = row(0);
+  const int git = need("Project Git"), github = need("GitHub"), setup = need("Setup");
+  const bool compact = project.w < git + github + need("Repository Setup");
+  const int last = compact ? setup : need("Repository Setup");
+  const bool split = project.w < git + github + last;
+  const bool stack = project.w < github + last;
+  const int tabs = stack ? 3 : split ? 2 : 1;
+  Recti remote = row(split ? 1 : 0), settings = row(tabs - 1);
+  if (!stack) {
+    const int spare = (project.w - github - last - (split ? 0 : git)) / (split ? 2 : 3);
+    if (!split) {
+      project.w = git + spare;
+      remote.x = project.right();
+    }
+    remote.w = github + spare;
+    settings.w = settings.right() - remote.right();
+    settings.x = remote.right();
+  }
+  if (u.button(project, "Project Git", !s.github && !s.setup)) {
     if (s.setup) s.pending.reset();
     s.github = s.setup = false;
   }
   u.tooltip("Inspect changes, commits and branches in this project.");
-  bar.x += bar.w;
-  if (u.button(bar, "GitHub", s.github)) { s.github = true; s.setup = false; s.pending.reset(); }
+  if (u.button(remote, "GitHub", s.github)) { s.github = true; s.setup = false; s.pending.reset(); }
   u.tooltip("Clone or publish a project, and browse or open GitHub pull requests.");
-  bar.x += bar.w;
-  const bool compact = bar.w < u.font.text_width("Repository Setup") + u.px(8);
-  if (u.button(bar, compact ? "Setup" : "Repository Setup", s.setup)) {
+  if (u.button(settings, compact ? "Setup" : "Repository Setup", s.setup)) {
     if (!s.setup) s.pending.reset();
     s.setup = true;
     s.github = false;
   }
   u.tooltip("Initialize project history or link an existing GitHub repository.");
-  u.label(row(1), display(std::filesystem::u8path(s.root).generic_u8string()), u.theme.text_dim);
-  u.label(row(2), display(s.notice), u.theme.text_bright);
+  u.label(row(tabs), display(std::filesystem::u8path(s.root).generic_u8string()), u.theme.text_dim);
+  u.label(row(tabs + 1), display(s.notice), u.theme.text_bright);
   u.tooltip(s.notice);
   if (s.busy()) {
-    if (u.button(row(3), "Cancel Operation")) s.cancel();
+    if (u.button(row(tabs + 2), "Cancel Operation")) s.cancel();
     u.tooltip("Request cancellation of the current command. Check its result before retrying.");
     return;
   }
   if (s.root.empty() || s.project != project_root_) return;
-  int head = 3;
+  int head = tabs + 2;
   if (!s.review_path.empty()) {
     u.label(row(head++), "Git may have changed " + display(fs::filename(s.review_path)), u.theme.text_bright);
     if (u.button(row(head++), "Reload Scene from Disk")) {

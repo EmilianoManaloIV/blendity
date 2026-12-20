@@ -86,7 +86,7 @@ works:
 | One finger drags a list or panel | scrolls it (sideways still moves sliders and numbers) | as the mouse |
 | The pen | selects, moves, draws, paints, as the mouse | the same |
 | The pen's side button held while dragging | orbits; Shift pans, Ctrl zooms | the same |
-| The pen in the **Draw tab** (Window > Draw) or over the Game view | draws in that view's perspective; the arrows, A / D, W / S orbit and dolly the Scene camera and Shift+arrows pan while the pen is up (Q / E too in the Scene view; over the pad E is the Eraser, round 320); Place in 3D puts each stroke in the scene at the depth under the pen (task 0233). Its toolbar (round 319, SketchBook Pro's order): Undo, Redo, Brush (Pen Color, Steadiness, Canvas, Lift, Clear), the color with its opacity, Size, Ruler, Ellipse, Curve, Symmetry, Perspective, Steady Stroke, Predictive Stroke, Layers, the zoom (click: fit) and More (Source: Scene Camera / Game Camera / Paper, Paper Color, Pen, Guides, Build, Place in 3D, Fit, Zoom, Turn, Flip Canvas, Hide the Tools). The wheel zooms about the pointer, a middle-drag or Space+drag pans, Shift with either turns (Ctrl: 15 degree steps), two fingers pinch and twist, Home or a double middle-click fits, a tap of Space opens the Wheel; Tab hides the tools (Tab or Esc brings them back). The brush palette (round 320; the toolbar's Brush shows and hides it): the puck - drag sideways for the size, up and down for the opacity - and a tile a brush (Pencil, Pen, Inker, Felt Pen, Marker, Airbrush, Eraser, Stroke Eraser; double-click for Brush Properties: Size, Opacity, Edge, Pressure, Min Size, Steadiness; Duplicate, Reset). Over the pad: B the last brush, E the Eraser (it cuts what it crosses; the pen's eraser end too), [ ] the size, Shift+[ ] the opacity, B held and dragged the puck at the pen. Space tapped over the pad, or the pen held still on it half a second, opens the Wheel's draw set (Pencil, Inker, Marker, Eraser, Ruler, Fit, Hide Tools, More; round 321). Over the pad, Photoshop's view keys: Ctrl+= / Ctrl+- zoom about the pen, Ctrl+1 is 100%, Ctrl+0 fits; 4 / 6 turn the canvas, 5 sets it upright; More > Wheel / Dial makes the wheel zoom, size the brush, turn the canvas or fade the brush (Ctrl+wheel always zooms; round 323) | the same |
+| The pen in the **Draw tab** (Window > Draw) | Choose **Canvas** for the Scene Camera, Game Camera or Paper. The arrows, A / D and W / S orbit and dolly the Scene camera and Shift+arrows pan while the pen is up. Place in 3D puts each stroke at the depth under the pen. The toolbar includes Undo, Redo, Brush, color, Size, Ink, Erase, Canvas, Layers, Ruler, Ellipse, Curve, Symmetry, Perspective, Steady Stroke, Predictive Stroke, the zoom (click: fit) and More (Source: Scene Camera / Game Camera / Paper, Paper Color, Pen, Guides, Build, Place in 3D, Fit, Zoom, Turn, Flip Canvas, Hide the Tools). The wheel zooms about the pointer, a middle-drag or Space+drag pans, Shift with either turns (Ctrl: 15 degree steps), two fingers pinch and twist, Home or a double middle-click fits, a tap of Space opens the Wheel; Tab hides the tools (Tab or Esc brings them back). The brush palette (round 320; the toolbar's Brush shows and hides it): the puck - drag sideways for the size, up and down for the opacity - and a tile a brush (Pencil, Pen, Inker, Felt Pen, Marker, Airbrush, Eraser, Stroke Eraser; double-click for Brush Properties: Size, Opacity, Edge, Pressure, Min Size, Steadiness; Duplicate, Reset). Over the pad: B the last brush, E the Eraser (it cuts what it crosses; the pen's eraser end too), [ ] the size, Shift+[ ] the opacity, B held and dragged the puck at the pen. Space tapped over the pad, or the pen held still on it half a second, opens the Wheel's draw set (Pencil, Inker, Marker, Eraser, Ruler, Fit, Hide Tools, More; round 321). Over the pad, Photoshop's view keys: Ctrl+= / Ctrl+- zoom about the pen, Ctrl+1 is 100%, Ctrl+0 fits; 4 / 6 turn the canvas, 5 sets it upright; More > Wheel / Dial makes the wheel zoom, size the brush, turn the canvas or fade the brush (Ctrl+wheel always zooms; round 323) | the same |
 | The pen in **Sculpt Mode** (Modeling Tools > Sculpt; `sculpt on`) | drags a brush over the mesh: Draw raises along the normal (Alt carves), Shift smooths keeping the volume, Grab pulls what is under the first dab; the pen's pressure drives the strength or the size (Pressure); only the vertices in the circle move; a stroke is one undo step (task 0236) | the same with the mouse |
 | The pen with the **brush set** (the Sculpt section; the Wheel's Brushes and Symmetry rings; `sculpt brush|symmetry|lazy|alpha|stroke`) | ten brushes (Clay Buildup, Inflate, Flatten, Scrape, Pinch, Crease, Snake Hook join Draw, Smooth, Grab); Mirror X / Y / Z and Radial apply each dab at its instances, summed where they overlap; Lazy Mouse steadies the stroke; an image alpha shapes the dab, turned to the stroke; Dots, Drag Dot, Drag Rect, Freehand and Spray lay the dabs down (task 0237) | the same with the mouse |
 | The pen with **Ctrl in Sculpt Mode** (the Sculpt section's mask and group rows; the Wheel's Masks ring; `sculpt mask|group|hide|show`) | paints the mask that holds the surface (Ctrl+Alt takes it away; off the model a click inverts, a drag masks a rectangle); Ctrl+Shift on a face shows its polygroup alone, off the model shows all; hidden faces leave the picture, the id plane and the brush (task 0238) | the same with the mouse |
@@ -94,7 +94,7 @@ works:
 | **DynaMesh** (the Sculpt section's Resolution, Smooth and button; `sculpt dynamesh [res] [smooth]`; the Wheel's Brushes ring) | rebuilds the mesh as a closed shell of even quads at the resolution, overlaps merged and inner walls gone, the mask kept, one undo step (task 0240) | the same with the mouse |
 | **Quad Remesh** (the Sculpt section's Target Faces and button; `sculpt remesh [faces] ...`) | QuadriFlow on a worker: quads that follow the form at about the count, the mask kept, one undo step when it lands; Esc cancels (task 0241) | the same with the mouse |
 | The pen with **Dyntopo** on (the Sculpt section's Dyntopo and Detail; `sculpt dyntopo on|off|<detail>`; the Wheel's Size ring) | tessellates under the brush as it moves: edges longer than Detail x the radius split, shorter than two fifths collapsed, then the brush moves; one undo step a stroke holding the mesh (task 0242) | the same with the mouse |
-| The pen in the **Layers window** (Window > Layers; the Draw tab's Layers button) | a press on a row picks the layer, a drag on its name reorders, the eye hides (Alt: solo), the lock keeps the pen and the eraser off it, the slider is the layer's opacity (two overlapping strokes stay one tone), the combo its blend mode; held still on a row it opens the Wheel's layers set (task 0234) | the same, with double-click to rename and right-click for the row's menu |
+| The pen in the **Layers window** (Window > Layers; Draw tab > Layers > Open Layers Panel) | a press on a row picks the layer, a drag on its name reorders, the eye hides (Alt: solo), the lock keeps the pen and the eraser off it, the slider is the layer's opacity (two overlapping strokes stay one tone), the combo its blend mode; held still on a row it opens the Wheel's layers set (task 0234) | the same, with double-click to rename and right-click for the row's menu |
 | The pen's side button clicked, or the pen or a finger held still half a second | the Wheel: flick or tap Undo, Delete, Extrude, Face... (Space opens it with a keyboard; right-click any menu row > Add to the Wheel puts a command on it) | the same |
 | Drag the Scene Gizmo / its hand / its magnifier | orbits / pans / zooms | the gizmo orbits (the hand and magnifier show with Preferences > Pen and touch > Navigation buttons: Always) |
 
@@ -243,27 +243,27 @@ UModeler and Plasticity: **Follow** (sweep a face along a path), **Spin / Lathe*
 **Snapping.** Hold Ctrl for grid snapping; drawing snaps to the faces' own axes and to parallel and perpendicular
 edges; X / Y / Z lay construction lines while drawing.
 
-**Drawing in perspective, building from the construction.** For a drawing pad or a pen: **Draw > Sketch (pen)** draws
-over the Scene view with SketchBook's aids under **Draw > Guides** - a ruler, an ellipse (its minor axis shown), French
+**Drawing in perspective, building from the construction.** Open **Window > Draw** and choose
+**Canvas > Scene Camera**. The [Draw tab](guides/drawing.md) has drawing aids under **More > Guides** - a ruler, an ellipse (its minor axis shown), French
 curves, symmetry, and 1-, 2- and 3-point perspective with draggable vanishing points. The pen's pressure is the width,
 its eraser erases, Ctrl keeps a stroke freehand. When the pen lifts the stroke is corrected to what it meant: split at
 its corners, each piece a line, an arc, an ellipse or a curve, pulled vertical, horizontal or onto a vanishing line,
 its ends joined to other strokes' (an arch is two lines and an arc). The 3-point guide *is* the camera: orbit and its
 points move; drag a point and the camera turns to put it there. A **canvas** can be a plane in the scene - the ground,
 a face, a wall through a point (`sketchcanvas ground|face|plane`) - and a stroke on it is corrected in the plane's
-metres and sits in the scene from every view; a line along the plane's axis becomes a construction line. **Draw >
+metres and sits in the scene from every view; a line along the plane's axis becomes a construction line. **More > Build >
 Build from Sketch** makes solids from the strokes that fix them, 3-Sweep's way: a box from three lines at a corner,
 a cylinder or cone from two circles (or a circle and a line), a sweep from two circles and a path, a face from a
-closed outline and its Push/Pull from a line along its normal - boxes and cylinders with their numbers in F9. **Draw >
+closed outline and its Push/Pull from a line along its normal - boxes and cylinders with their numbers in F9. **More > Build >
 Sketch over the Model** keeps the drawing true from its view (a layer fades as you orbit away; Back to the Layer's
 View), projects a stroke onto the face under it and traces it into a cut or a curve, and shows the model's edges to
 draw against. `sketchlift` lifts a whole scaffold drawn under the 3-point guide into a wire object to build from.
 
 **Example: a box from a drawing**
-1. Draw > Sketch (pen); `sketchcanvas ground`. Draw two lines from one point along the red and the blue axis (they
+1. Open Window > Draw and select More > Pen > Canvas > The Ground. Draw two lines from one point along the red and the blue axis (they
    snap along the axes and become construction lines).
 2. `sketchcanvas plane z 0 0 0` (a wall through the origin) and draw the upright from the same corner.
-3. Draw > Build from Sketch > Box: the box stands on the three lines; F9 corrects its lengths.
+3. More > Build > Build from Sketch > Box: the box stands on the three lines; F9 corrects its lengths.
 
 **Example: a doorway in a wall**
 1. GameObject > Shapes (Parametric) > Box; in the Inspector make it 4 x 3 x 0.2.
@@ -1108,7 +1108,7 @@ your results so they can be read back and the slow ones improved first.
 
 Every tool can be driven from the Console's command line (type `help`), which is also how scripts and the tests drive
 the editor. None needs it any more: since round 310 every verb an artist uses has a menu item, a button or a field
-(Mesh > Draw for the sketch pen, Puppet > Contacts and Ragdoll Events, the Render window's range, Preferences' paths). A few that are handy by hand:
+(Window > Draw for the sketch pen, Puppet > Contacts and Ragdoll Events, the Render window's range, Preferences' paths). A few that are handy by hand:
 
 | Command | Does |
 |---|---|
@@ -1125,7 +1125,7 @@ the editor. None needs it any more: since round 310 every verb an artist uses ha
 | `paint brush bristle`, `paint wet 0.5`, `paint bakelight key 1 1 0.5` | a bristle tip, wet mixing, the light baked into a layer to paint over |
 | `strokeobj on`, `strokeobj grass 40 0.25 1`, `scatter Rock`, `set world.Fog 1` | cards and ribbons as geometry, grass on the ground, rocks scattered by density, distance fog |
 | `libs` | which of Blender's libraries this build uses |
-| `sketch on`, `sketchguide perspective 3`, `sketchcanvas ground` | the Sketch tool, its guides and canvases |
+| `sketch on`, `sketchguide perspective 3`, `sketchcanvas ground` | the legacy Scene and Game pen overlay, its guides and canvases |
 | `sketchbuild box`, `sketchtrace edge`, `sketchlift` | solids, cuts and a scaffold from the construction lines |
 | `sculpt on`, `sculpt brush clay`, `sculpt dynamesh 128`, `sculpt remesh 2000`, `sculpt dyntopo on` | Sculpt Mode, a brush, the remeshers, Sculptris Pro |
 | `meshmaps 1024 16`, `surface new`, `surface mask preset 1 edgewear`, `paint on`, `smat apply Worn Steel`, `export textures unity Exports/Crate` | the paint pipeline from the bake to the texture set |

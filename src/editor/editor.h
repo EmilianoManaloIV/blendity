@@ -872,6 +872,8 @@ class Editor {
   bool guide_seen_for_test(const std::string &ws) const { return guides_seen_.count(ws) > 0; }
   std::string gizmo_typed_for_test() const { return gizmo_typed_; }
   int gizmo_hot_for_test() const { return gizmo_hot_; }
+  bool sketch_world_input_for_test() const { return sketch_.active && sketch_in_world(); }
+  size_t stroke_capacity_for_test() const { return stroke_pixels_.capacity(); }
   bool sketch_active_for_test() const { return sketch_.active; }
   const Sketch &sketch_for_test() const { return scene_->sketch; }
   const Sketch &paper_for_test() const { return paper_; }  // (round 324: the open paper)
@@ -4569,6 +4571,11 @@ class Editor {
    * the Recycle Bin. Returns the slots emptied. */
   size_t delete_material(const MaterialPtr &m);
   std::string material_search_;
+  struct OnlineMaterials;
+  std::shared_ptr<OnlineMaterials> online_materials_;
+  bool online_materials_open_ = false;
+  bool downloading_material() const;
+  void draw_online_materials(const Recti &r);
   /* ---- Object snapping and camera piloting (object_snap.cpp) ---- */
   bool surface_align_ = false;  // surface snap also turns the object's up to the normal
   uint64_t pilot_cam_ = 0;      // the camera the Scene view is flying
@@ -5679,7 +5686,7 @@ class Editor {
   int sculpt_hide_group_ = 0;
   void draw_paint_extras(ui::Layout &lay);
   void draw_sketch_pen_menu();  // (task 0286)
-  void draw_sketch_guides_items();  // (round 318: Mesh > Draw > Guides and the Draw tab's Guides)
+  void draw_sketch_guides_items();  // (round 318: the Draw tab's Guides)
   void draw_sketch_build_items();  // (round 318: Build from Sketch, Sketch over the Model)
   void draw_light_aim_point(ui::Layout &lay, GameObject &g);  // (task 0287)
   void draw_guide_by_numbers(ui::Layout &lay);
@@ -6533,7 +6540,13 @@ class Editor {
   void sketch_layer_op(const std::string &op, int i);
   Vec2 sketch_to_px(const Recti &view, Vec2 n) const;
   Vec2 sketch_to_canvas(const Recti &view, Vec2 px) const;
-  void sketch_begin();
+  bool sketch_pad_only_ = false;
+  void sketch_begin(bool pad_only = false);
+  void draw_pad_pick(bool erase);
+  void draw_pad_sources();
+  void draw_pad_layers();
+  std::vector<Vec2> stroke_pixels_, stroke_starts_, stroke_ends_;
+  std::vector<float> stroke_pressures_;
   void sketch_end();
   void sketch_guide_defaults(const Recti &view);
   std::vector<Vec2> sketch_handles() const;
@@ -8231,7 +8244,7 @@ class Editor {
   bool open_job_running_for_test() const { return open_job_ && !open_job_->done.load(); }
   bool import_job_running_for_test() const { return import_job_ && !import_job_->done.load(); }
   bool file_export_running_for_test() const { return file_export_job_ && !file_export_job_->done.load(); }
-  bool file_jobs_running() const { return save_job_ || open_job_ || import_job_ || file_export_job_ || shot_job_ || edit_doc_.loading(); }  // (the headless runner waits for these between its lines; round 508: the Editing window's picture read)
+  bool file_jobs_running() const { return downloading_material() || save_job_ || open_job_ || import_job_ || file_export_job_ || shot_job_ || edit_doc_.loading(); }  // (the headless runner waits for these between its lines; round 508: the Editing window's picture read)
   int render_job_phase_for_test() const { return render_job_ ? render_job_->phase.load() : -1; }
   int render_shadow_size_for_test() const { return render_shadow_res_; }  // (round 412: the F12's map is the job's, not the views' cache's)
   const AABB *render_shadow_frame_for_test() const {

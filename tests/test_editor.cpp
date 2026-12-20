@@ -5885,14 +5885,14 @@ struct ConsoleReach {
   const char *verb, *setup, *path;
 };
 static const ConsoleReach kConsoleReach[] = {
-    {"sketch color", "layout Default", "menubar:Mesh>submenu:Draw>submenu:Pen Color>menu:Red"},
-    {"sketch steady", "layout Default", "menubar:Mesh>submenu:Draw>submenu:Steadiness>menu:Strong"},
-    {"sketch clear", "layout Default", "menubar:Mesh>submenu:Draw>menu:Clear the Sketch"},
-    {"sketchguide french", "layout Default", "menubar:Mesh>submenu:Draw>submenu:Guides>submenu:French Curve Shape>menu:Spiral"},
-    {"sketchguide symmetry radial", "layout Default", "menubar:Mesh>submenu:Draw>submenu:Guides>submenu:Radial Copies>menu:6 copies"},
-    {"sketchguide follow", "layout Default", "menubar:Mesh>submenu:Draw>submenu:Guides>menu:Perspective Follows the Camera"},
-    {"sketchcanvas", "layout Default", "menubar:Mesh>submenu:Draw>submenu:Canvas>menu:The Ground"},
-    {"sketchlift", "layout Default", "menubar:Mesh>submenu:Draw>menu:Lift the Sketch to 3D"},
+    {"sketch color", "layout Default", "menubar:Window>menu:Draw>open:draw:More>submenu:Pen>submenu:Pen Color>menu:Red"},
+    {"sketch steady", "layout Default", "menubar:Window>menu:Draw>open:draw:More>submenu:Pen>submenu:Steadiness>menu:Strong"},
+    {"sketch clear", "layout Default", "menubar:Window>menu:Draw>open:draw:More>submenu:Pen>menu:Clear the Sketch"},
+    {"sketchguide french", "layout Default", "menubar:Window>menu:Draw>open:draw:More>submenu:Guides>submenu:French Curve Shape>menu:Spiral"},
+    {"sketchguide symmetry radial", "layout Default", "menubar:Window>menu:Draw>open:draw:More>submenu:Guides>submenu:Radial Copies>menu:6 copies"},
+    {"sketchguide follow", "layout Default", "menubar:Window>menu:Draw>open:draw:More>submenu:Guides>menu:Perspective Follows the Camera"},
+    {"sketchcanvas", "layout Default", "menubar:Window>menu:Draw>open:draw:More>submenu:Pen>submenu:Canvas>menu:The Ground"},
+    {"sketchlift", "layout Default", "menubar:Window>menu:Draw>open:draw:More>submenu:Pen>menu:Lift the Sketch to 3D"},
     {"animemat", "layout Default;select Cube", "menubar:GameObject>submenu:Anime Look>menu:Rock"},
     {"surface new", "layout Texturing;select Cube", "menubar:GameObject>menu:New Surface"},
     {"refimage", "layout Reference & Planning", "menubar:GameObject>submenu:Reference Image>submenu:Side>menu:Browse..."},
@@ -6174,7 +6174,7 @@ static void tests_round310() {
 }
 
 static void tests_round306() {
-  test("stylized and sketch verbs without the console (task 0286): the Draw menu's Pen Color, Steadiness, French Curve Shape, Radial Copies, Perspective Follows the Camera, Canvas, Lift and Clear; GameObject > Anime Look; Strokes' New Stroke Object, canopy centre fields and Grass; Scatter's Seed - all by real clicks", [] {
+  test("stylized and sketch verbs without the console (task 0286): Window > Draw > More for Pen Color, Steadiness, French Curve Shape, Radial Copies, Perspective Follows the Camera, Canvas, Lift and Clear; GameObject > Anime Look; Strokes' New Stroke Object, canopy centre fields and Grass; Scatter's Seed - all by real clicks", [] {
     Editor ed;
     ed.init_headless(1400, 900);
     ed.record_buttons_for_test(true);
@@ -6229,8 +6229,10 @@ static void tests_round306() {
       }
       return std::printf("    (no '%s' in the Tools pane)\n", key.c_str()), false;
     };
-    auto draw_menu = [&](const char *sub, const std::string &item) {  // Mesh > Draw > sub > item (sub null: an item of Draw)
-      if (!click("menubar:Mesh") || !hover("submenu:Draw")) return false;
+    const bool opened_draw = click("menubar:Window") && click("menu:Draw");
+    CHECK(opened_draw && ed.in_main_dock_for_test(WindowKind::Draw));
+    auto draw_menu = [&](const char *sub, const std::string &item) {  // Draw > More > Pen, optionally through its submenu
+      if (!click("draw:More") || !hover("submenu:Pen")) return false;
       if (sub && !hover(std::string("submenu:") + sub)) return false;
       return click("menu:" + item);
     };
@@ -6242,14 +6244,14 @@ static void tests_round306() {
     std::printf("    Steadiness > Strong clicked %d: tether %.0f px\n", (int)steady, ed.sketch_tether_for_test());
     CHECK(steady && std::fabs(ed.sketch_tether_for_test() - 50.0f) < 0.5f);
     /* The guides. */
-    const bool spiral = click("menubar:Mesh") && hover("submenu:Draw") && hover("submenu:Guides") && hover("submenu:French Curve Shape") && click("menu:Spiral");
+    const bool spiral = click("draw:More") && hover("submenu:Guides") && hover("submenu:French Curve Shape") && click("menu:Spiral");
     std::printf("    Guides > French Curve Shape > Spiral clicked %d: french %d\n", (int)spiral, ed.sketch_french_for_test());
     CHECK(spiral && ed.sketch_french_for_test() == 2);
-    const bool radial = click("menubar:Mesh") && hover("submenu:Draw") && hover("submenu:Guides") && hover("submenu:Radial Copies") && click("menu:6 copies");
+    const bool radial = click("draw:More") && hover("submenu:Guides") && hover("submenu:Radial Copies") && click("menu:6 copies");
     std::printf("    Guides > Radial Copies > 6 clicked %d: symmetry %d, copies %d\n", (int)radial, ed.sketch_symmetry_for_test(), ed.sketch_radial_for_test());
     CHECK(radial && ed.sketch_symmetry_for_test() == 4 && ed.sketch_radial_for_test() == 6);
     const bool was_follow = ed.sketch_for_test().follow_camera;
-    const bool follow = click("menubar:Mesh") && hover("submenu:Draw") && hover("submenu:Guides") && click("menu:Perspective Follows the Camera");
+    const bool follow = click("draw:More") && hover("submenu:Guides") && click("menu:Perspective Follows the Camera");
     std::printf("    Perspective Follows the Camera clicked %d: %d -> %d\n", (int)follow, (int)was_follow, (int)ed.sketch_for_test().follow_camera);
     CHECK(follow && ed.sketch_for_test().follow_camera != was_follow);
     /* The canvases. */
@@ -6265,6 +6267,9 @@ static void tests_round306() {
     const bool listed = draw_menu("Canvas", strprintf("%d: %s", on_ground, ground_name.c_str()));
     std::printf("    the ground canvas picked from the list %d: active %d\n", (int)listed, ed.sketch_for_test().active_canvas);
     CHECK(listed && ed.sketch_for_test().active_canvas == on_ground);
+    /* Lift needs flat lines. Draw starts with 3D placement, so turn that off on the pad. */
+    if (ed.sketch_place3d_for_test()) CHECK(click("draw:More") && click("menu:Place in 3D"));
+    CHECK(!ed.sketch_place3d_for_test());
     /* Lift: a corner's three axis lines on the picture, labelled by 3-point perspective, become a Scaffold. */
     ed.command("sketchcanvas view");
     ed.command("sketchguide symmetry none");
@@ -6296,6 +6301,8 @@ static void tests_round306() {
     ed.command("undo");
     std::printf("    Clear the Sketch clicked %d: %zu -> %zu strokes, %zu after Undo\n", (int)clear, before_clear, after_clear, ed.sketch_for_test().strokes.size());
     CHECK(clear && after_clear == 0 && ed.sketch_for_test().strokes.size() == before_clear);
+    /* Return to the Scene tab for the mesh, stroke-object and scatter tools. */
+    CHECK(click("menubar:Window") && click("menu:Scene"));
     /* GameObject > Anime Look. */
     cube = ed.scene().find_by_name("Cube");  // (Undo rebuilt the scene)
     CHECK(cube != nullptr);

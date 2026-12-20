@@ -788,6 +788,9 @@ void Editor::frame_body(std::vector<Event> &events) {
   drop_slots_.clear();  // drop targets register again as the windows draw
   scene_drawn_ = false;  // set by the Scene view when it draws: drops onto it need this frame's picture
   any_scene_drawn_ = false;  // (round 479: the same, for every window's Scene view together)
+  // The Draw tab may have closed while a navigation key was held. Only a visible drawing
+  // surface can request more frames for that key.
+  if (sketch_pad_only_) sketch_keynav_ = false;
   overlap_panel_drawn_ = false;
   drop_textures_.clear();
   drop_rows_.clear();
@@ -1485,16 +1488,6 @@ void Editor::draw_menubar(const Recti &r) {
     u.submenu("Draw", u.px(200), [this] {
       for (int k = 0; k < kDrawShapeCount; k++)
         if (ui_.menu_item(kDrawShapes[k], nullptr, draw_.active && draw_.shape == k)) draw_begin(k);
-      ui_.menu_separator();
-      if (ui_.menu_item("Sketch (pen)", nullptr, sketch_.active)) sketch_.active ? sketch_end() : sketch_begin();
-      ui_.tooltip("Draw with the pen over the Scene view: its pressure is the width, its eraser erases, Ctrl keeps a stroke\n"
-                  "freehand. Strokes are corrected to lines, arcs, ellipses and curves as the pen lifts (SketchBook's predictive stroke).");
-      draw_sketch_pen_menu();  // (task 0286: the pen's colour, steadiness, the canvases, Clear, Lift to 3D)
-      ui_.submenu("Guides", ui_.px(240), [this] { draw_sketch_guides_items(); });  // (round 318: the Draw tab's Guides too)
-      ui_.tooltip("SketchBook's rulers and guides: a stroke follows the ruler, the ellipse or the French curve; symmetry mirrors\n"
-                  "it; perspective snaps it to the lines through the nearest vanishing point (drag the points and the horizon) -\n"
-                  "not a freehand stroke (Ctrl held, or a layer set to Freehand).");
-      draw_sketch_build_items();  // (tasks 0225, 0226; round 318: the Draw tab's Build too)
     });
     u.tooltip("Draw a polyline, rectangle, circle, arc or polygon onto the mesh (or the ground) with snapping.\n"
               "With nothing selected it starts a new mesh. UModeler / SketchUp drawing tools.");
@@ -1985,6 +1978,39 @@ void Editor::dock_layout(DockNode *n, const Recti &r) {
   int sp = ui_.px(3);
   if (!n->vertical) {
     int wa = (int)((r.w - sp) * n->ratio);
+    // These panels already stack their longest actions one per row. Reserve
+    // a whole label, button padding and the panel's gutters when space permits.
+    // Zero means unconstrained, so ordinary splits keep their exact geometry.
+    auto minimum = [&](auto &measure, const DockNode *node) -> int {
+      if (node->split) {
+        const int a = measure(measure, node->a.get()), b = measure(measure, node->b.get());
+        if (node->vertical || !(a || b)) return std::max(a, b);
+        return (a ? a : ui_.px(60)) + sp + (b ? b : ui_.px(60));
+      }
+      if (node->active < 0 || node->active >= int(node->tabs.size())) return 0;
+      const auto width = [&](const char *label) { return ui_.font.text_width(label) + ui_.px(8); };
+      switch (node->tabs[node->active]) {
+        case WindowKind::Rigging: return width("Anime Face Normals (Ellipsoid)") + ui_.px(18) + 2 * ui_.px(4);
+        case WindowKind::Avatar:
+          return std::max({width("Delete Zero Weight Bones"), width("Separate by Material"), width("Separate Loose Parts"),
+                           width("Separate by Shape Keys")}) + ui_.px(18) + 2 * ui_.px(4);
+        case WindowKind::Lighting:
+          return std::max(width("Generate Lighting"), width("Clear Baked Data")) + ui_.px(20) + ui_.px(8) + ui_.font.line_height();
+        case WindowKind::Network:
+          return std::max({width("Create Shared Project"), width("Open Local Shared Copy"), width("Refresh Nearby Sessions")}) +
+                 2 * ui_.px(6) + ui_.px(12);
+        case WindowKind::VersionControl: return width("Initialize project repository") + ui_.px(20);
+        default: return 0;
+      }
+    };
+    const int left = minimum(minimum, n->a.get()), right = minimum(minimum, n->b.get());
+    const int room = r.w - sp;
+    // Never collapse a neighbour or modify the saved ratio. A very small
+    // window without room for both keeps the user's original divider.
+    if (room >= (left ? left : ui_.px(60)) + (right ? right : ui_.px(60))) {
+      if (left) wa = std::max(wa, left);
+      if (right) wa = std::min(wa, room - right);
+    }
     dock_layout(n->a.get(), {r.x, r.y, wa, r.h});
     dock_layout(n->b.get(), {r.x + wa + sp, r.y, r.w - wa - sp, r.h});
   }
@@ -2012,8 +2038,13 @@ void Editor::dock_draw(DockNode *n) {
     u.canvas.fill_rect(sr, u.theme.border);  // (the frame no longer clears the whole framebuffer)
     if ((hot && !u.any_active()) || split_drag_ == n) u.cursor = n->vertical ? Cursor::ResizeV : Cursor::ResizeH;
     if (split_drag_ == n) {
-      float t = n->vertical ? (u.in.my - n->rect.y) / (float)n->rect.h : (u.in.mx - n->rect.x) / (float)n->rect.w;
-      n->ratio = clampf(t, 0.06f, 0.94f);
+      // A minimum tab width may temporarily displace this divider. Persist only an actual drag.
+      const bool moved = n->vertical ? u.in.my != u.in.pmy : u.in.mx != u.in.pmx;
+      const int extent = n->vertical ? n->rect.h : n->rect.w;
+      if (!u.in.pressed[0] && moved && extent > 0) {
+        const float t = (n->vertical ? u.in.my - n->rect.y : u.in.mx - n->rect.x) / (float)extent;
+        n->ratio = clampf(t, 0.06f, 0.94f);
+      }
       if (!u.in.down[0]) split_drag_ = nullptr;
       u.redraw = true;
     }
@@ -4415,7 +4446,7 @@ void Editor::draw_sketch_guides_items() {
   ui_.tooltip("The perspective guide and the camera as one: turning the view moves the vanishing points, dragging a point turns the view.");
 }
 
-/* Build from Sketch and Sketch over the Model: Mesh > Draw's, and the Draw tab's Build menu (round 318). */
+/* Build from Sketch and Sketch over the Model: the Draw tab's Build menu (round 318). */
 void Editor::draw_sketch_build_items() {
   ui_.submenu("Build from Sketch", ui_.px(220), [this] {  // (task 0225)
     static const char *const kBuild[][2] = {{"Box (three lines at a corner)", "box"}, {"Cylinder (two circles)", "cylinder"}, {"Cone (a circle and a line)", "cone"},
