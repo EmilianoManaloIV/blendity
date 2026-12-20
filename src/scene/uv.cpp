@@ -459,10 +459,9 @@ void detail::lscm_chart(Mesh &m, const std::vector<uint32_t> &faces, const std::
 
 namespace {
 
-std::vector<Vec2> convex_hull(std::vector<Vec2> p) {
+void convex_hull(std::vector<Vec2> &p, std::vector<Vec2> &h) {
   std::sort(p.begin(), p.end(), [](Vec2 a, Vec2 b) { return a.x < b.x || (a.x == b.x && a.y < b.y); });
-  if (p.size() < 3) return p;
-  std::vector<Vec2> h(p.size() * 2);
+  h.resize(p.size() * 2);
   size_t k = 0;
   auto crs = [](Vec2 o, Vec2 a, Vec2 b) { return (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x); };
   for (size_t i = 0; i < p.size(); i++) {
@@ -474,7 +473,6 @@ std::vector<Vec2> convex_hull(std::vector<Vec2> p) {
     h[k++] = p[i - 1];
   }
   h.resize(k - 1);
-  return h;
 }
 
 }  // namespace
@@ -715,7 +713,7 @@ void reset(Mesh &m, const Mask *mask) {
   m.touch();
 }
 
-void pack_islands(Mesh &m, const Mask *mask, float margin, bool rotate) {
+void pack_islands(Mesh &m, const Mask *mask, float margin, bool rotate, PackMethod method) {
   ensure_uvs(m);
   auto islands = island_faces(m, mask, false);
   if (islands.empty()) return;
@@ -724,6 +722,9 @@ void pack_islands(Mesh &m, const Mask *mask, float margin, bool rotate) {
     float w, h;
   };
   std::vector<Box> boxes;
+  boxes.reserve(islands.size());
+  std::vector<Vec2> pts, hull;
+  const bool quick = method == PackMethod::Quick;
   auto each_corner = [&](size_t island, auto visit) {
     for (uint32_t f : islands[island])
       for (uint32_t c = m.face_offsets[f]; c < m.face_offsets[f + 1]; c++) visit(c);
@@ -731,10 +732,11 @@ void pack_islands(Mesh &m, const Mask *mask, float margin, bool rotate) {
   for (size_t i = 0; i < islands.size(); i++) {
     /* Rotate to the minimum-area bounding box (rotating calipers on the hull). */
     float best_angle = 0;
-    if (rotate) {
-      std::vector<Vec2> pts;
+    if (rotate && !quick) {
+      pts.clear();
       each_corner(i, [&](uint32_t c) { pts.push_back(m.uvs[c]); });
-      std::vector<Vec2> hull = pts.size() >= 3 ? convex_hull(pts) : std::vector<Vec2>();
+      hull.clear();
+      if (pts.size() >= 3) convex_hull(pts, hull);
       float best = 1e30f;
       for (size_t k = 0; k < hull.size(); k++) {
         Vec2 e = hull[(k + 1) % hull.size()] - hull[k];
@@ -759,30 +761,26 @@ void pack_islands(Mesh &m, const Mask *mask, float margin, bool rotate) {
       hi = {std::max(hi.x, q.x), std::max(hi.y, q.y)};
     });
     /* Taller-than-wide islands lie down (better shelf packing). */
-    if (hi.y - lo.y > hi.x - lo.x) {
-      each_corner(i, [&](uint32_t c) { m.uvs[c] = {m.uvs[c].y, -m.uvs[c].x}; });
-      lo = {1e30f, 1e30f};
-      hi = {-1e30f, -1e30f};
-      each_corner(i, [&](uint32_t c) {
-        lo = {std::min(lo.x, m.uvs[c].x), std::min(lo.y, m.uvs[c].y)};
-        hi = {std::max(hi.x, m.uvs[c].x), std::max(hi.y, m.uvs[c].y)};
-      });
+    if (!quick && hi.y - lo.y > hi.x - lo.x) {
+      const Vec2 old_lo = lo;
+      lo = {old_lo.y, -hi.x};
+      hi = {hi.y, -old_lo.x};
+      each_corner(i, [&](uint32_t c) { m.uvs[c] = Vec2(m.uvs[c].y, -m.uvs[c].x) - lo; });
+    } else {
+      each_corner(i, [&](uint32_t c) { m.uvs[c] = m.uvs[c] - lo; });
     }
-    each_corner(i, [&](uint32_t c) { m.uvs[c] = m.uvs[c] - lo; });
     boxes.push_back({i, std::max(hi.x - lo.x, 1e-9f), std::max(hi.y - lo.y, 1e-9f)});
   }
   std::sort(boxes.begin(), boxes.end(), [](const Box &a, const Box &b) { return a.h > b.h; });
   /* Shelf packing; margins depend on the final scale, so pack twice. */
   std::vector<Vec2> pos(boxes.size());
-  float scale = 1.0f;
-  for (int pass = 0; pass < 2; pass++) {
-    float pad = pass == 0 ? 0.0f : margin / scale;
+  auto layout = [&](float pad, float width_factor, std::vector<Vec2> &positions) {
     float area = 0, maxw = 0;
     for (auto &b : boxes) {
       area += (b.w + pad) * (b.h + pad);
       maxw = std::max(maxw, b.w + pad);
     }
-    float width = std::max(maxw, std::sqrt(area) * 1.05f);
+    float width = std::max(maxw, std::sqrt(area) * width_factor);
     float x = 0, y = 0, shelf_h = 0, used_w = 0;
     for (size_t i = 0; i < boxes.size(); i++) {
       if (x + boxes[i].w + pad > width && x > 0) {
@@ -790,13 +788,26 @@ void pack_islands(Mesh &m, const Mask *mask, float margin, bool rotate) {
         x = 0;
         shelf_h = 0;
       }
-      pos[i] = {x + pad * 0.5f, y + pad * 0.5f};
+      positions[i] = {x + pad * 0.5f, y + pad * 0.5f};
       x += boxes[i].w + pad;
       shelf_h = std::max(shelf_h, boxes[i].h + pad);
       used_w = std::max(used_w, x);
     }
     float side = std::max(used_w, y + shelf_h);
-    scale = (1.0f - margin) / std::max(side, 1e-9f);
+    return (1.0f - margin) / std::max(side, 1e-9f);
+  };
+  const float pad = margin / layout(0, 1.05f, pos);
+  float scale = layout(pad, 1.05f, pos);
+  if (method == PackMethod::Compact && boxes.size() > 1) {
+    // Use the same padding throughout. Increasing scale also increases the final gaps.
+    std::vector<Vec2> trial(pos.size());
+    for (float width : {0.9f, 0.95f, 1.0f, 1.1f, 1.15f, 1.2f, 1.3f, 1.4f}) {
+      const float candidate = layout(pad, width, trial);
+      if (candidate > scale) {
+        pos.swap(trial);
+        scale = candidate;
+      }
+    }
   }
   for (size_t i = 0; i < boxes.size(); i++)
     each_corner(boxes[i].island, [&](uint32_t c) { m.uvs[c] = (m.uvs[c] + pos[i]) * scale + Vec2(margin * 0.5f, margin * 0.5f); });

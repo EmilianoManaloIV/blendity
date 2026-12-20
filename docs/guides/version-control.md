@@ -5,13 +5,18 @@ Open **Window → Version Control**. The path at the top identifies the project 
 ## Clone or start a project
 
 - **File → Clone from GitHub** opens the clone form. Enter the repository's GitHub.com HTTPS URL and an absolute path to a new or empty folder outside the current project. Review the destination before confirming. After cloning, choose **Open cloned project in new editor** to work in that folder.
-- To start history for the open project, choose **Project Git → Initialize project repository**. Git actions apply to an exact project worktree. Opening a subdirectory of an unrelated repository does not give the panel a writable target.
+- To start history for the open project, choose **Repository Setup** in Version Control. Leave the URL blank for local history. To link a repository that already exists on GitHub.com, enter its HTTPS URL. **Preview repository setup** shows which local changes will be made. **Confirm operation** initializes Git if needed, adds a project `.gitignore` if the file is absent, and records the requested origin if the project has none. Setup leaves existing remotes and ignore files intact and preserves the separate push confirmation.
+- The suggested `.gitignore` leaves `Blendity.project` and `Assets/` visible to Git. It excludes generated caches, local recovery files and private collaboration data. If setup retains your existing `.gitignore`, check its patterns and the file list before staging. Git actions apply to the exact project worktree. A subdirectory of an unrelated repository requires a different project location.
 
 ## Review and commit
 
 Save your scene, then choose **Refresh status**. Each changed path has two columns. The first shows its state in the index, the second shows changes in the working tree. For example, `MM` means a file has both staged and unstaged modifications. `??` identifies an untracked file. [Git status format](https://git-scm.com/docs/git-status#_short_format)
 
-Select a file. **Working diff** compares its working copy with the index. **Staged diff** compares the index with the last commit. Use **Stage selected** or **Unstage selected**, then confirm. Repeat for the files you want to include. Enter a message and choose **Commit staged** to review and commit the full index. When Git requests an identity, enter both author fields before retrying. **History** shows recent commits.
+Select a file. **Working diff** compares its working copy with the index. **Staged diff** compares the index with the last commit. Use **Stage selected** or **Unstage selected**, then confirm. Repeat for the files you want to include. Enter a message and choose **Commit staged** to review and commit the full index. When Git requests an identity, enter both author fields before retrying.
+
+## Inspect the branch graph
+
+Open **History** to see recent commits from local branches, fetched origin refs and the current HEAD. Colored lanes connect commits to their parents, including the multiple parents of a merge. Select a row to read its full commit ID, parent IDs, author, date and message. Use **Older commits** and **Newer commits** to move through the loaded window. **Refresh history** reads local Git again. Use **Fetch** separately to update the remote-tracking refs. The graph shows up to 64 commits and 128 refs. Git has the older history.
 
 ## Branches and sync
 

@@ -3,6 +3,7 @@
 #include "../scene/unity_scene.h"
 #include "../scene/budget.h"
 #include "editor.h"
+#include "../core/project_files.h"
 #include "editor_collaboration.h"
 #include "../core/collab_project.h"
 #include "../scene/blockout_piece_stack.h"  // (round 514)
@@ -92,6 +93,7 @@ Editor::~Editor() {
   blockout_publish_piece_sources({});  // (round 480: no object of a scene that is going is a Blockout's piece)
   if (g_eval_hook_owner == this) g_eval_hook_owner = nullptr, GameObject::slow_eval_hook = nullptr;
   save_job_wait();         // (a save in flight finishes - its file is whole)
+  if (recovery_job_.valid()) recovery_job_.wait();
   mesh_job_.reset();
   open_job_.reset();
   import_job_.reset();
@@ -143,10 +145,23 @@ std::string Editor::scene_in_args(int argc, char **argv) {
   for (int i = 1; i < argc; i++) {
     const std::string a = argv[i], before = i > 1 ? argv[i - 1] : "";
     if (before == "--scene") return fs::normalize(a);
-    const bool option_value = before.rfind("--", 0) == 0;
+    const bool option_value = before.rfind("--", 0) == 0 && before != "--libs" && before != "--no-libs" &&
+                              before != "--project-home";
     if (to_lower(fs::extension(a)) == ".scene" && !option_value) return fs::normalize(a);
   }
   return "";
+}
+
+Editor::ProjectStartup Editor::project_startup(int argc, char **argv, const std::string &scene) {
+  bool explicit_hub = false, explicit_project = false;
+  for (int i = 1; i < argc; ++i) {
+    const std::string arg = argv[i];
+    if (arg == "--startup-check" || arg == "--windowed-check" || arg == "--headless-screenshot") return {false, false};
+    if (arg == "--project-home") explicit_hub = true;
+    if (arg == "--project") explicit_project = true;
+  }
+  const bool show = explicit_hub || scene.empty();
+  return {show, show || explicit_project};
 }
 
 void Editor::resolve_project_paths(const std::string &near) {
@@ -197,7 +212,6 @@ bool Editor::init(int argc, char **argv) {
       return false;
     }
     project_root_ = argv[i];
-    break;
   }
   resolve_project_paths(scene_arg);
   load_prefs();
@@ -225,17 +239,24 @@ bool Editor::init(int argc, char **argv) {
     std::vector<Event> none;
     frame(none);
   });
+  const auto startup = project_startup(argc, argv, scene_arg);
+  project_home_pending_ = startup.show_hub;
+  if (startup.remember) remember_project(project_root_);
   if (!layout_arg.empty()) dock_reset(layout_arg);
   if (!dock_) dock_reset("Default");
   if (layout_arg.empty()) restore_windows(windows_pref_);  // (the windows of the last session, task 0187)
   scene_ = std::make_unique<Scene>();
   std::string sample = fs::join(assets_dir_, "Scenes/SampleScene.scene");
+  if (scene_arg.empty()) scene_arg = project_files::entry(project_root_);
   if (!scene_arg.empty()) open_scene(scene_arg);
   else if (fs::exists(sample)) open_scene(sample);
   else {
     build_starter_scene(*scene_);
     scene_->path = sample;
-    save_scene(*scene_, sample);
+    if (save_scene(*scene_, sample) && fs::exists(fs::join(project_root_, "Blendity.project"))) {
+      std::string error;
+      if (!project_files::remember(project_root_, sample, error)) Log::warn("%s", error.c_str());
+    }
   }
   stable_ = scene_->clone();
   Log::info("Welcome to Blendity %s - Blender's modeling core inside a Unity-style editor.", kVersion);
@@ -409,9 +430,11 @@ int Editor::run() {
     if (ui_.redraw || first) timeout = 0;
     if (!windows_.empty()) timeout = std::min(timeout, 50);  // (X11 and Cocoa wake for the main window's events only)
     if (collaboration_) timeout = std::min(timeout, 40);
+    if (scene_dirty_) timeout = std::min(timeout, 1000);
     poll_events(window_, events, timeout);
     gather_window_events();
     now = now_seconds();
+    project_recovery_tick(now);
     bool need = first || !events.empty() || ui_.redraw || continuous || (ui_.next_wakeup > 0 && now >= ui_.next_wakeup);
     if (collaboration_ && collaboration_->changed()) need = true;
     for (auto &w : windows_) need = need || !w->pending.empty() || w->ui.redraw || (w->ui.next_wakeup > 0 && now >= w->ui.next_wakeup);
@@ -1139,6 +1162,11 @@ void Editor::draw_menubar(const Recti &r) {
   auto has_sel = !selection_.empty();
   u.popup(u.id("File"), u.px(260), [this, has_sel] {
     auto &u = ui_;
+    if (u.menu_item("Projects and Recovery...")) project_home();
+    if (u.menu_item("New Project...")) choose_project(true);
+    if (u.menu_item("Open Project...")) choose_project(false);
+    if (u.menu_item("Save Project")) save_project();
+    if (u.menu_item("Set Up GitHub...")) project_github_setup();
     if (u.menu_item("New Scene", key("file.new").c_str())) new_scene_asked();
     if (u.menu_item("Open Scene...", key("file.open").c_str())) open_scene_dialog_asked();
     if (u.menu_item("Clone from GitHub...")) open_version_control_clone();
@@ -1405,7 +1433,7 @@ void Editor::draw_menubar(const Recti &r) {
       if (u.menu_item("Select All", key("edit.select_all").c_str())) edit_select_all(true);
       if (elem_ == EditElement::Face && u.menu_item("Auto Fuse on Contact", nullptr, auto_fuse_)) auto_fuse_ = !auto_fuse_;
       if (u.menu_item("Proportional Editing", key("mesh.proportional").c_str(), proportional_)) proportional_ = !proportional_;
-      if (u.menu_item("N-gon Mode (SketchUp)", nullptr, ngon_mode_)) ngon_mode_ = !ngon_mode_;
+      if (u.menu_item("N-gon Mode (SketchUp)", nullptr, ngon_mode_)) set_ngon_mode(!ngon_mode_);
       u.tooltip("A flat region of faces acts as one face: its inner edges hide and a click selects all of it.\n"
                 + std::string("Merge Coplanar turns those regions into real n-gons; the Knife (") + key("mesh.knife") + ") splits them again.");
       if (u.menu_item("Adjust Last Operation", key("edit.adjust_last").c_str(), last_op_open_)) run_action("edit.adjust_last");  // (task 0266: as F9, the object panel too)
@@ -1514,6 +1542,12 @@ void Editor::draw_menubar(const Recti &r) {
       if (u.menu_item("Pack Islands")) uv_op("pack");
       if (u.menu_item("Average Islands Scale")) uv_op("average");
       u.menu_separator();
+      if (u.menu_item("Mark Sharp + Seam", nullptr, false, edit_mode_)) uv_op("mark_sharp_seam");
+      u.tooltip("Harden the selected edges and cut UVs along them. N-gon mode skips hidden edges.");
+      if (u.menu_item("Clear Sharp + Seam", nullptr, false, edit_mode_)) uv_op("clear_sharp_seam");
+      u.tooltip("Remove both marks from the selected edges. N-gon mode skips hidden edges.");
+      if (u.menu_item("Mark Sharp", nullptr, false, edit_mode_)) mesh_op("mark_sharp");
+      if (u.menu_item("Clear Sharp", nullptr, false, edit_mode_)) mesh_op("clear_sharp");
       if (u.menu_item("Mark Seam", nullptr, false, edit_mode_)) uv_op("mark_seam");
       if (u.menu_item("Clear Seam", nullptr, false, edit_mode_)) uv_op("clear_seam");
       if (u.menu_item("Seams from Sharp Edges")) uv_op("seams_from_sharp");
@@ -2038,6 +2072,7 @@ void Editor::draw_window_kind(WindowKind k, const Recti &r) {
     case WindowKind::MyTools: draw_my_tools_window(r); break;  // (task 0231)
     case WindowKind::Draw: draw_draw_window(r); break;  // (task 0233)
     case WindowKind::Layers: draw_layers_window(r); break;  // (task 0234)
+    case WindowKind::Network: draw_network(r); break;
     case WindowKind::VersionControl: draw_version_control(r); break;
     case WindowKind::History: draw_history_window(r); break;  // (task 0254)
     case WindowKind::Board: draw_board_window(r); break;  // (task 0299)
@@ -2714,6 +2749,14 @@ bool Editor::open_scene_landed(const std::string &path, std::unique_ptr<Scene> s
   if (edit_mode_) exit_edit_mode();
   render_job_wait("the scene opened");  // (round 412)
   scene_ = std::move(s);
+  const bool recovered = !shared && project_files::recovery_path(project_root_, path);
+  if (recovered) {
+    scene_->path.clear();
+    scene_->for_each([](GameObject &g) {
+      if (auto *mr = g.get<MeshRenderer>())
+        for (auto &mat : mr->materials) if (mat) mat->asset_path.clear();
+    });
+  }
   autopose_.locks.clear(), autopose_.bone = 0, autopose_.body = body::Body();  // (another scene's ids)
   mesh_owner_shown_.clear();  // (round 469: the same - this scene is seen for the first time)
   if (!shared) {
@@ -2725,8 +2768,15 @@ bool Editor::open_scene_landed(const std::string &path, std::unique_ptr<Scene> s
   undo_.clear();
   redo_.clear();
   clear_selection();
-  scene_dirty_ = false;
-  if (!shared) note_recent_scene(path);
+  scene_dirty_ = recovered;
+  if (!shared && !recovered) {
+    note_recent_scene(path);
+    if (fs::exists(fs::join(project_root_, "Blendity.project")) && project_files::inside_assets(project_root_, path)) {
+      std::string error;
+      if (!project_files::remember(project_root_, path, error)) Log::warn("%s", error.c_str());
+    }
+  }
+  if (recovered) Log::info("Recovered an unsaved copy. Use Save Project to keep it as a new scene.");
   Log::info("Opened %s (%zu objects)", fs::filename(path).c_str(), scene_->object_count());
   /* Round 459 (review): a scene saved from a Unity scene before round 459 kept Lights Gamma on whatever its project says;
    * said once here, the saved value left as it is. */
@@ -2807,8 +2857,12 @@ void Editor::save_job_start() {
   job->clone = scene_->clone();
   scene_dirty_ = false;
   SaveJob *raw = job.get();
-  auto run = [raw] {
-    JobSystem::global().run_background([raw] { raw->ok = save_scene(*raw->clone, raw->path); });
+  auto run = [raw, root = project_root_] {
+    JobSystem::global().run_background([&] {
+      if (project_files::inside_assets(root, raw->path))
+        raw->ok = project_files::replace_scene(raw->path, scene_file_bytes(*raw->clone));
+      else raw->ok = save_scene(*raw->clone, raw->path);
+    });
     raw->done.store(true, std::memory_order_release);
   };
   save_job_ = std::move(job);
@@ -2846,6 +2900,10 @@ void Editor::save_landed(const std::string &path) {
   save_dirty_texture_assets();  // a texture edited since the last undo step goes to its .ptex too
   Log::info("Saved %s", path.c_str());
   save_lighting_data();  // a bake made before the scene had a file, or before Save As
+  if (project_files::inside_assets(project_root_, path)) {
+    std::string error;
+    if (!project_files::remember(project_root_, path, error)) Log::warn("%s", error.c_str());
+  }
   run_after_save();  // (task 0254: New or Open that waited for this save)
 }
 
@@ -4912,9 +4970,7 @@ void Editor::mesh_op(const std::string &op) {
     }
     else if (op == "mark_sharp" || op == "clear_sharp") {
       if (!edit_mode_ || g->id != edit_obj_) continue;
-      std::vector<std::pair<uint32_t, uint32_t>> edges(m.edge_cache().begin(), m.edge_cache().end());
-      for (auto &e : edges)
-        if (edge_is_selected(e.first, e.second)) m.set_sharp(e.first, e.second, op == "mark_sharp");
+      mark_selected_edges(m, true, false, op == "mark_sharp");
     }
     else if (starts_with(op, "research:")) {
       if (!research::apply(op.substr(9), m)) continue;
@@ -5218,6 +5274,7 @@ static void scan_files(const std::string &dir, const std::string &ext, std::vect
 }
 
 void Editor::draw_dialogs() {
+  if (project_home_pending_ && dialog_ == Dialog::None && !headless_) project_home();
   if (ipv_.open && dialog_ != Dialog::ImportPreview && busy_label_.empty()) finish_import_preview(false);  // (the preview clicked away: as Cancel, task 0152)
   if (dialog_ == Dialog::None) {
     dialog_shown_ = 0;
@@ -5226,7 +5283,7 @@ void Editor::draw_dialogs() {
   auto &u = ui_;
   ui::Id id = u.id("dialog") ^ (uint64_t)dialog_;
   const bool wide = dialog_ == Dialog::Preferences || dialog_ == Dialog::Update || dialog_ == Dialog::History || dialog_ == Dialog::Libraries ||
-                    dialog_ == Dialog::MoonRay || dialog_ == Dialog::Ai;
+                    dialog_ == Dialog::MoonRay || dialog_ == Dialog::Ai || dialog_ == Dialog::ProjectHome;
   int w = u.px(dialog_ == Dialog::About ? 460 : wide || dialog_ == Dialog::Report || dialog_ == Dialog::SourceImport || dialog_ == Dialog::Collaboration ? 640 : dialog_ == Dialog::ImportPreview ? 560 : dialog_ == Dialog::FirstRunTier ? 600 : 420);
   Recti anchor{fb_.width / 2 - w / 2, fb_.height / 4, w, 0};
   if (!u.popup_open(id)) {
@@ -5261,6 +5318,10 @@ void Editor::draw_dialogs() {
     switch (dialog_) {
       case Dialog::Collaboration:
         collaboration_panel();
+        break;
+      case Dialog::ProjectHome:
+        title("Blendity Hub    /    Projects and Recovery");
+        draw_project_home();
         break;
       case Dialog::SaveAs: {
         title("Save Scene As");

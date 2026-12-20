@@ -1,0 +1,422 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Task 0836. Page bytes, binding and GLB arrive on one ordered stream;
+// only the matching mesh completion can consume a binding.
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Security.Cryptography;
+using UnityEditor;
+using UnityEditor.SceneManagement;
+using UnityEngine;
+using UnityEngine.SceneManagement;
+
+namespace Blendity.LiveLink
+{
+    public sealed partial class LiveLinkApplier
+    {
+        const string LightmapFolder = "Assets/Blendity Live Link/Lightmaps";
+        // Never compact the global array: native and additive-scene indices must remain unchanged.
+        // Only a trailing, unreferenced slot appended by this bridge can be released.
+        static readonly Dictionary<int, Texture2D> appended = new Dictionary<int, Texture2D>();
+        readonly Dictionary<string, Texture2D> pages = new Dictionary<string, Texture2D>();
+        readonly Dictionary<long, (string page, string token)> bindings = new Dictionary<long, (string, string)>();
+
+        readonly Dictionary<string, long[]> directLights = new Dictionary<string, long[]>();
+        readonly Dictionary<BlendityLink, int> lightUsers = new Dictionary<BlendityLink, int>();
+
+        void DropPage(string key)
+        {
+            pages.Remove(key);
+            directLights.Remove(key);
+        }
+
+        static bool LinkedOutput(LightBakingOutput output)
+        {
+            return output.isBaked && output.lightmapBakeType == LightmapBakeType.Mixed &&
+                output.mixedLightingMode == MixedLightingMode.Subtractive &&
+                output.occlusionMaskChannel == -1 && output.probeOcclusionLightIndex == -1;
+        }
+
+        static bool CanMix(BlendityLink link)
+        {
+            if (!link || link.Kind != "light") return false;
+            var light = link.GetComponent<Light>();
+            if (!light) return false;
+            var output = light.bakingOutput;
+            return !output.isBaked || (link.UsesLinkedBake && LinkedOutput(output));
+        }
+
+        static bool SupportsMixedPipeline()
+        {
+            var pipeline = UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline;
+            return !pipeline || pipeline.GetType().Name == "UniversalRenderPipelineAsset";
+        }
+
+        static bool SupportsSavedDirect(BlendityLink[] sources)
+        {
+            if (sources == null) return false;
+            if (sources.Length == 0) return true;
+            if (!SupportsMixedPipeline()) return false;
+            foreach (var source in sources)
+                if (!CanMix(source)) return false;
+            return true;
+        }
+
+        bool SupportsDirect(string page)
+        {
+            if (directLights[page].Length == 0) return true;
+            if (!SupportsMixedPipeline()) return false;
+            foreach (long id in directLights[page])
+                if (Objects.TryGetValue(id, out var go) && go && !CanMix(go.GetComponent<BlendityLink>())) return false;
+            return true;
+        }
+
+        // Mixed Subtractive excludes direct light from lightmapped surfaces only. Leave
+        // Light.enabled, intensity, masks, user bake settings and unlinked lights untouched.
+        static void SetDirectBake(BlendityLink link, bool apply)
+        {
+            if (!link || link.Kind != "light") return;
+            var light = link.GetComponent<Light>();
+            if (!light) return;
+            var output = light.bakingOutput;
+            if (apply)
+            {
+                if (!CanMix(link) || LinkedOutput(output)) return;
+                if (!link.UsesLinkedBake)
+                {
+                    link.OriginalBakeType = output.lightmapBakeType;
+                    link.OriginalMixedMode = output.mixedLightingMode;
+                    link.OriginalMaskChannel = output.occlusionMaskChannel;
+                    link.OriginalProbeIndex = output.probeOcclusionLightIndex;
+                }
+                light.bakingOutput = new LightBakingOutput {
+                    isBaked = true, lightmapBakeType = LightmapBakeType.Mixed,
+                    mixedLightingMode = MixedLightingMode.Subtractive,
+                    occlusionMaskChannel = -1, probeOcclusionLightIndex = -1
+                };
+            }
+            else
+            {
+                if (!link.UsesLinkedBake) return;
+                if (LinkedOutput(output))
+                    light.bakingOutput = new LightBakingOutput {
+                        isBaked = false, lightmapBakeType = link.OriginalBakeType,
+                        mixedLightingMode = link.OriginalMixedMode,
+                        occlusionMaskChannel = link.OriginalMaskChannel, probeOcclusionLightIndex = link.OriginalProbeIndex
+                    };
+            }
+            link.UsesLinkedBake = apply;
+            EditorUtility.SetDirty(light);
+            EditorUtility.SetDirty(link);
+            PrefabUtility.RecordPrefabInstancePropertyModifications(light);
+            PrefabUtility.RecordPrefabInstancePropertyModifications(link);
+            MeshSceneChanged(link.gameObject);
+        }
+
+        void ResetLightmaps()
+        {
+            pages.Clear();
+            directLights.Clear();
+            lightUsers.Clear();
+            foreach (var go in Objects.Values)
+                if (go) SetDirectBake(go.GetComponent<BlendityLink>(), false);
+            bindings.Clear();
+            foreach (var go in Objects.Values)
+                if (go) ClearPage(go);
+        }
+
+        void BindPage(Dictionary<string, object> j)
+        {
+            long id = j.GetId("id");
+            bindings.Remove(id);
+            if (!Objects.TryGetValue(id, out var go) || !go) return;
+            ClearPage(go);
+            string page = j.GetString("page"), token = j.GetString("binding");
+            if (page.Length > 0 && token.Length > 0 && pages.ContainsKey(page))
+                bindings[id] = (page, token);
+        }
+
+        bool ExpectsPage(long id, string page, string token)
+        {
+            return bindings.TryGetValue(id, out var expected) && expected.page == page &&
+                   expected.token == token && pages.TryGetValue(page, out var asset) && asset;
+        }
+
+        static bool ValidChart(GlbMesh gm)
+        {
+            if (gm.VertexCount == 0 || gm.LightmapUvs.Count != gm.VertexCount * 2) return false;
+            foreach (float value in gm.LightmapUvs)
+                if (!(value >= 0 && value <= 1)) return false;
+            return true;
+        }
+
+        void ReadPage(Dictionary<string, object> j, byte[] bytes)
+        {
+            string key = j.GetString("page");
+            double w = j.GetNumber("width"), h = j.GetNumber("height");
+            if (key.Length == 0 || key.Length > 20 || !(w >= 1 && w <= 2048 && h >= 1 && h <= 2048) ||
+                w != (int)w || h != (int)h || bytes == null || bytes.Length != w * h * 12)
+                throw new FormatException("Invalid Live Link lightmap dimensions");
+            DropPage(key);
+            var ids = new HashSet<long>();
+            foreach (var item in j.GetList("directLights"))
+                if (item is double id && id > 0 && id == (long)id) ids.Add((long)id);
+            var direct = new long[ids.Count];
+            ids.CopyTo(direct);
+            directLights[key] = direct;
+            // Native Lightmap::sample and Unity texture memory both address row zero at v = 0.
+            // Preserve linear radiance above one. Alpha is one, never an RGBM multiplier.
+            var rgba = new byte[bytes.Length / 12 * 16];
+            for (int i = 0, k = 0; i < bytes.Length; i += 12, k += 16)
+            {
+                for (int jx = i; jx < i + 12; jx += 4)
+                {
+                    float channel = BitConverter.ToSingle(bytes, jx);
+                    if (float.IsNaN(channel) || float.IsInfinity(channel))
+                        throw new FormatException("Non-finite Live Link lightmap texel");
+                }
+                Buffer.BlockCopy(bytes, i, rgba, k, 12);
+                rgba[k + 14] = 128;
+                rgba[k + 15] = 63;
+            }
+            // Content-addressed assets can be shared across renderers and saved scenes.
+            // Even a file with the expected name is never overwritten.
+            string digest;
+            using (var sha = SHA256.Create())
+                digest = BitConverter.ToString(sha.ComputeHash(bytes)).Replace("-", "");
+            EnsureAssetFolder("Assets", "Blendity Live Link");
+            EnsureAssetFolder("Assets/Blendity Live Link", "Lightmaps");
+            string stem = "Lightmap " + (int)w + "x" + (int)h + " " + digest;
+            string path = LightmapFolder + "/" + stem + ".asset";
+            var texture = AssetDatabase.LoadMainAssetAtPath(path) as Texture2D;
+            if (texture && texture.isReadable && texture.width == w && texture.height == h &&
+                texture.format == TextureFormat.RGBAFloat && texture.wrapMode == TextureWrapMode.Clamp &&
+                texture.filterMode == FilterMode.Bilinear && SamePixels(texture.GetRawTextureData(), rgba))
+            {
+                pages[key] = texture;
+                return;
+            }
+            if (File.Exists(path) || Directory.Exists(path) || AssetDatabase.GenerateUniqueAssetPath(path) != path)
+            {
+                DropPage(key);
+                Debug.LogWarning("Live Link kept an existing file at " + path + ". Move it before reconnecting to import this page.");
+                return;
+            }
+            texture = new Texture2D((int)w, (int)h, TextureFormat.RGBAFloat, false, true)
+            {
+                name = stem, wrapMode = TextureWrapMode.Clamp, filterMode = FilterMode.Bilinear
+            };
+            try
+            {
+                texture.LoadRawTextureData(rgba);
+                texture.Apply(false, false);
+                AssetDatabase.CreateAsset(texture, path);
+                if (AssetDatabase.LoadMainAssetAtPath(path) != texture)
+                    throw new IOException("Could not store " + path);
+                pages[key] = texture;
+            }
+            finally
+            {
+                if (texture && !EditorUtility.IsPersistent(texture)) UnityEngine.Object.DestroyImmediate(texture);
+            }
+        }
+
+        static bool SamePixels(byte[] a, byte[] b)
+        {
+            if (a.Length != b.Length) return false;
+            for (int i = 0; i < a.Length; i++) if (a[i] != b[i]) return false;
+            return true;
+        }
+
+        void ClearPage(GameObject go)
+        {
+            var link = go.GetComponent<BlendityLink>();
+            if (!link || (!link.BakedPage && !link.BakedMesh)) return;
+            var renderer = go.GetComponent<MeshRenderer>();
+            var maps = LightmapSettings.lightmaps;
+            if (renderer && link.BakedPage && (uint)renderer.lightmapIndex < maps.Length &&
+                LightmapSettings.lightmapsMode == LightmapsMode.NonDirectional &&
+                maps[renderer.lightmapIndex]?.lightmapColor == link.BakedPage &&
+                !maps[renderer.lightmapIndex].lightmapDir && !maps[renderer.lightmapIndex].shadowMask &&
+                renderer.lightmapScaleOffset == new Vector4(1, 1, 0, 0))
+            {
+                renderer.lightmapIndex = -1;
+                renderer.lightmapScaleOffset = new Vector4(1, 1, 0, 0);
+                EditorUtility.SetDirty(renderer);
+            }
+            // Batch global lookups across all objects sharing a page.
+            if (!trimQueued)
+            {
+                trimQueued = true;
+                EditorApplication.delayCall += TrimUnusedPages;
+            }
+            if (link.BakedDirectLights != null)
+                foreach (var source in link.BakedDirectLights)
+                {
+                    if (!source || !lightUsers.TryGetValue(source, out int count)) continue;
+                    if (count > 1) lightUsers[source] = count - 1;
+                    else
+                    {
+                        lightUsers.Remove(source);
+                        SetDirectBake(source, false);
+                    }
+                }
+            link.BakedDirectLights = null;
+            link.BakedGeometry = null;
+            link.BakedPage = null;
+            link.BakedMesh = null;
+            EditorUtility.SetDirty(link);
+            PrefabUtility.RecordPrefabInstancePropertyModifications(link);
+            MeshSceneChanged(go);
+        }
+
+        static bool trimQueued;
+        static void TrimUnusedPages()
+        {
+            trimQueued = false;
+            var maps = LightmapSettings.lightmaps;
+            int length = maps.Length;
+            if (length == 0 || !appended.ContainsKey(length - 1)) return;
+            var used = new HashSet<int>();
+            foreach (var renderer in UnityEngine.Object.FindObjectsOfType<Renderer>(true)) used.Add(renderer.lightmapIndex);
+            foreach (var terrain in UnityEngine.Object.FindObjectsOfType<Terrain>(true)) used.Add(terrain.lightmapIndex);
+            while (length > 0 && !used.Contains(length - 1) && appended.TryGetValue(length - 1, out var page) && page)
+            {
+                var map = maps[length - 1];
+                if (map == null || map.lightmapColor != page || map.lightmapDir || map.shadowMask) break;
+                appended.Remove(--length);
+            }
+            if (length == maps.Length) return;
+            Array.Resize(ref maps, length);
+            LightmapSettings.lightmaps = maps;
+        }
+
+        void ApplyPage(GameObject go, Mesh mesh, string page)
+        {
+            var link = go.GetComponent<BlendityLink>();
+            if (!link || !mesh || !Install(go, pages[page])) return;
+            link.BakedPage = pages[page];
+            link.BakedMesh = mesh;
+            link.BakedGeometry = GeometrySignature(mesh);
+            link.BakedTransform = go.transform.localToWorldMatrix;
+            var sources = new List<BlendityLink>();
+            foreach (long id in directLights[page])
+            {
+                if (!Objects.TryGetValue(id, out var lamp) || !lamp) continue;
+                var source = lamp.GetComponent<BlendityLink>();
+                if (!source || source.Kind != "light") continue;
+                lightUsers.TryGetValue(source, out int count);
+                lightUsers[source] = count + 1;
+                sources.Add(source);
+                SetDirectBake(source, true);
+            }
+            link.BakedDirectLights = sources.ToArray();
+            EditorUtility.SetDirty(link);
+            PrefabUtility.RecordPrefabInstancePropertyModifications(link);
+            MeshSceneChanged(go);
+        }
+
+        // A linked Mesh asset is updated in place. A scene opened later can therefore reference
+        // the same asset GUID with entirely different vertices or lightmap charts.
+        static string GeometrySignature(Mesh mesh)
+        {
+            using (var hash = SHA256.Create())
+            using (var stream = new CryptoStream(Stream.Null, hash, CryptoStreamMode.Write))
+            using (var buffered = new BufferedStream(stream, 65536))
+            using (var writer = new BinaryWriter(buffered))
+            {
+                writer.Write(mesh.vertexCount);
+                foreach (var p in mesh.vertices) { writer.Write(p.x); writer.Write(p.y); writer.Write(p.z); }
+                foreach (var uv in mesh.uv2) { writer.Write(uv.x); writer.Write(uv.y); }
+                writer.Write(mesh.subMeshCount);
+                for (int i = 0; i < mesh.subMeshCount; i++)
+                {
+                    var triangles = mesh.GetTriangles(i);
+                    writer.Write(triangles.Length);
+                    foreach (int index in triangles) writer.Write(index);
+                }
+                writer.Flush();
+                stream.FlushFinalBlock();
+                return Convert.ToBase64String(hash.Hash);
+            }
+        }
+
+        static bool CanInstall(GameObject go, Texture2D page, bool restoring)
+        {
+            var renderer = go.GetComponent<MeshRenderer>();
+            if (!renderer || !page) return false;
+            if (trimQueued)
+            {
+                EditorApplication.delayCall -= TrimUnusedPages;
+                TrimUnusedPages();
+            }
+            var maps = LightmapSettings.lightmaps;
+            // Do not displace a Unity bake or reinterpret another scene's directional slots.
+            int current = renderer.lightmapIndex;
+            if ((uint)current < maps.Length && (!restoring || maps[current]?.lightmapColor != page ||
+                maps[current].lightmapDir || maps[current].shadowMask)) return false;
+            if (maps.Length != 0 && LightmapSettings.lightmapsMode != LightmapsMode.NonDirectional)
+            {
+                Debug.LogWarning("Live Link kept Unity's directional lighting. Use a separate non-directional scene.", go);
+                return false;
+            }
+            return maps.Length < 65534 || Array.Exists(maps, m => m != null && m.lightmapColor == page && !m.lightmapDir && !m.shadowMask);
+        }
+
+        static bool Install(GameObject go, Texture2D page)
+        {
+            if (!CanInstall(go, page, true)) return false;
+            var renderer = go.GetComponent<MeshRenderer>();
+            var maps = LightmapSettings.lightmaps;
+            int slot = Array.FindIndex(maps, m => m != null && m.lightmapColor == page && !m.lightmapDir && !m.shadowMask);
+            if (slot < 0)
+            {
+                if (maps.Length >= 65534) return false;
+                slot = maps.Length;
+                Array.Resize(ref maps, slot + 1);
+                maps[slot] = new LightmapData { lightmapColor = page };
+                if (slot == 0) LightmapSettings.lightmapsMode = LightmapsMode.NonDirectional;
+                LightmapSettings.lightmaps = maps;
+                appended[slot] = page;
+            }
+            renderer.lightmapScaleOffset = new Vector4(1, 1, 0, 0);
+            renderer.lightmapIndex = slot;
+            return true;
+        }
+
+        [InitializeOnLoadMethod]
+        static void WatchBakedScenes()
+        {
+            EditorSceneManager.sceneOpened += (scene, mode) =>
+            {
+                if (mode == OpenSceneMode.Single) appended.Clear();
+                RestorePages(scene);
+            };
+            EditorApplication.delayCall += () =>
+            {
+                for (int i = 0; i < SceneManager.sceneCount; i++)
+                    RestorePages(SceneManager.GetSceneAt(i));
+            };
+        }
+
+        static void RestorePages(Scene scene)
+        {
+            if (!scene.IsValid() || !scene.isLoaded) return;
+            var active = new HashSet<BlendityLink>();
+            var lamps = new List<BlendityLink>();
+            foreach (var rootObject in scene.GetRootGameObjects())
+                foreach (var link in rootObject.GetComponentsInChildren<BlendityLink>(true))
+                {
+                    if (link.Kind == "light") lamps.Add(link);
+                    if (!link.BakedPage || !link.BakedMesh || link.BakedTransform != link.transform.localToWorldMatrix) continue;
+                    var filter = link.GetComponent<MeshFilter>();
+                    if (filter && filter.sharedMesh == link.BakedMesh && link.BakedMesh.isReadable &&
+                        link.BakedMesh.HasVertexAttribute(UnityEngine.Rendering.VertexAttribute.TexCoord1) &&
+                        link.BakedGeometry == GeometrySignature(link.BakedMesh) &&
+                        SupportsSavedDirect(link.BakedDirectLights) && Install(link.gameObject, link.BakedPage))
+                        active.UnionWith(link.BakedDirectLights);
+                }
+            foreach (var lamp in lamps) SetDirectBake(lamp, active.Contains(lamp));
+        }
+    }
+}

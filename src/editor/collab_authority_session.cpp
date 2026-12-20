@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "collab_authority_session.h"
+#include "collab_voter_queue.h"
 #include "../core/collab_identity.h"
 #include "../core/collab_project.h"
 #include "../core/collab_succession_codec.h"
@@ -131,11 +132,6 @@ struct BootstrapCheck {
     return archive->open(error);
   }
 };
-constexpr size_t queue_budget = 2 * succession_wire::packet_limit;
-constexpr size_t max_queued_per_peer = 16;
-char message_kind(const std::string &s) { return s.size() >= 69 ? s[68] : 0; }
-bool status(char k) { return k == 'S' || k == 'Q'; }
-bool retryable(char k) { return status(k) || k == 'A' || k == 'a' || k == 'W' || k == 'B'; }
 } // namespace
 
 struct AuthoritySession::Impl {
@@ -232,25 +228,7 @@ struct AuthoritySession::Impl {
     auto it = links.find(to);
     if (it == links.end() || !it->second.ready || it->second.failed) return;
     auto &peer = it->second;
-    const auto kind = message_kind(s);
-    if ((kind == 'W' || kind == 'B') && std::find(peer.queue.begin(), peer.queue.end(), s) != peer.queue.end()) return;
-    // Append and status heartbeats supersede their queued predecessors. Keep a
-    // busy transmission inside the link and retry the queue front on later ticks.
-    if (status(kind) || kind == 'A' || kind == 'a') {
-      for (auto q = peer.queue.begin(); q != peer.queue.end(); ++q) {
-        auto old = message_kind(*q);
-        if (old != kind && !(status(old) && status(kind))) continue;
-        queued_bytes -= q->size();
-        peer.queue.erase(q);
-        break;
-      }
-    }
-    if (s.size() > queue_budget - queued_bytes || peer.queue.size() >= max_queued_per_peer) {
-      if (!retryable(kind)) peer.failed = true;
-      return;
-    }
-    peer.queue.push_back(s);
-    queued_bytes += s.size();
+    if (!voter_queue::enqueue(peer.queue, queued_bytes, s)) peer.failed = true;
   }
   void drop(const std::string &peer) {
     auto it = links.find(peer);

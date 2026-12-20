@@ -25,6 +25,34 @@ Live vertex changes save after half a second of inactivity, on scene save or on 
 Duplicate a mesh asset if you want a frozen copy. Removing a linked object or LOD leaves its files
 in the project. Moving a file outside the mesh folder makes the next full update create a new file.
 
+## Bring in baked lighting
+
+With Live Link 1.2.0 connected, turn on **Contribute GI** for a mesh in Blendity, then use
+**Generate Lighting** in the Lighting window. Unity applies the finished bake automatically.
+Find the HDR texture assets in **Assets > Blendity Live Link > Lightmaps**. The corresponding
+mesh assets carry the baked charts in UV2. Save the Unity scene to keep these links on reopen.
+
+Rebaking creates files for changed pixels and reuses identical pages. Old files stay available to
+other scenes. Moving or changing an object in Blendity drops its stale lightmap. Generate Lighting
+again to update it. Clearing baked lighting in Blendity removes the linked assignments.
+
+This transfers the colour pages of a completed Blendity bake to matching static base meshes.
+Use pages up to 2048 x 2048 and a Unity scene with no bake or non-directional lightmaps.
+A directional Unity bake or another lightmap on the same renderer takes precedence.
+The bridge refuses an occupied page filename if its contents differ. Move that file and reconnect.
+
+For a linked light whose direct contribution is in the bake, the editor uses Unity's
+[Mixed Subtractive mode](https://docs.unity3d.com/2022.3/Documentation/Manual/LightMode-Mixed-Subtractive.html).
+The linked light stays enabled for dynamic receivers. Unity uses the page on static lightmapped surfaces.
+Use the Built-in pipeline or URP with a shader that supports this mode. Keep independently baked
+receivers that need realtime light from the same sun in a separate scene. Unity applies the mixed
+mode to the whole light, including its interaction with other lightmapped surfaces.
+The bridge leaves native bake results on existing lights alone. Clearing the last assignment
+restores the previous output of each affected linked light. HDRP direct-light pages are skipped.
+
+Preview lighting, skins, lower LODs, directional data and shadow masks are outside this transfer.
+The editor restores links on scene open. Player builds and shader-specific appearance need separate checks.
+
 ## Use
 
 Nothing to do: with Auto Connect on (Window > Blendity Live Link; on by default) it connects whenever Blendity's Live

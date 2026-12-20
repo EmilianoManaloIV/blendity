@@ -2017,7 +2017,7 @@ void Editor::run_console_command(const std::string &line) {
     else if (op == "dimensions") edit_dimensions_command(t);  // editop dimensions <x> <y> <z> [global|local]; "-" keeps an axis
     else edit_op(op);
   }
-  else if (c == "ngon") ngon_mode_ = to_lower(arg(1, ngon_mode_ ? "off" : "on")) == "on";  // ngon [on|off]: SketchUp-style faces
+  else if (c == "ngon") set_ngon_mode(to_lower(arg(1, ngon_mode_ ? "off" : "on")) == "on");  // ngon [on|off]: SketchUp-style faces
   else if (c == "material") {
     /* material <Solid|Transparent|Cutout|Glass|Frosted Glass|Metal|Emissive|Unlit|Toon|Fog|Smoke|Mist>: new material on the selection. */
     std::string preset = line.size() > 9 ? line.substr(9) : "Solid";
@@ -2104,7 +2104,8 @@ void Editor::run_console_command(const std::string &line) {
           size_t f = std::strtoull(t[i].c_str(), nullptr, 10);
           if (f < face_sel_.size()) face_sel_[f] = 1;
         }
-      sync_vert_face_selection(true);
+      if (ngon_mode_) expand_ngon_faces(m);
+      else sync_vert_face_selection(true);
     }
   }
   else if (c == "redo" && t.size() == 1) redo();  // no arguments: redo the last undo (Ctrl+Y)
@@ -2199,6 +2200,8 @@ void Editor::run_console_command(const std::string &line) {
         if (v < vert_sel_.size()) vert_sel_[v] = 1;
       }
       (void)g;
+      elem_ = EditElement::Vertex;
+      sync_vert_face_selection(false);
       uv_op("mark_seam");
     }
   }

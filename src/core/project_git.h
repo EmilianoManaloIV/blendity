@@ -13,7 +13,8 @@ namespace bl::project_git {
 
 enum class Operation { Status, History, Branches, Diff, Init, Stage, Unstage, Commit,
                        Fetch, Push, CreateBranch, SwitchBranch, PullFastForward,
-                       PullMerge, ConflictVersions, Resolve, Manifest, AttachRemote, BindOrigin = AttachRemote };
+                       PullMerge, ConflictVersions, Resolve, Manifest, AttachRemote, BindOrigin = AttachRemote,
+                       HistoryGraph, PreviewSetup, ApplySetup };
 enum class Side { Base, Local, Incoming };
 
 struct Request {
@@ -37,12 +38,20 @@ struct Version {
   uint64_t size = 0;
   bool metadata_only = false;
 };
+
+struct HistoryCommit {
+  std::string oid, author, date, subject, message;
+  std::vector<std::string> parents, refs;
+};
 struct Result {
   bool ok = false, stale = false, has_repository = false;
   std::string error, snapshot, branch, text, head_oid, origin_url;
   std::vector<std::string> tracked_paths;  // Manifest returns paths in head_oid.
   bool initial_publish_safe = false;  // Manifest verified one parentless commit and regular files.
   std::vector<StatusEntry> entries;
+  std::vector<HistoryCommit> history;
+  bool history_limited = false;
+  bool keep_gitignore = false;  // PreviewSetup preserves an existing .gitignore verbatim.
   Version base, local, incoming;
 };
 

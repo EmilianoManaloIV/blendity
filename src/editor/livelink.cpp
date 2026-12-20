@@ -6,6 +6,7 @@
 #include "../core/json.h"
 #include "../image/image.h"
 #include "../render/canvas.h"
+#include "../render/lightmapper.h"
 #include "../render/light_volume_bake.h"
 #include "../render/shading.h"
 #include "../scene/animation.h"
@@ -757,6 +758,8 @@ bool rel_close(const Mat4 &a, const Mat4 &b) {
 struct MeshJob {
   uint64_t id = 0;
   std::shared_ptr<Mesh> mesh;
+  std::vector<Vec2> baked_uv;
+  std::string page, binding;
   std::string name;
   MeshStamp stamp;
   std::shared_ptr<SkinJoints> joints;      // (round 378: a rig's skeleton, read on the main thread; its weights made on the worker)
@@ -768,7 +771,7 @@ struct MeshJob {
   bool broadcast = false;
   int level = 0;         // (round 380: an LOD level past 0 - the mesh decimated to `ratio` on the worker, sent as `lodmesh`)
   float ratio = 1.0f;
-  uint64_t queue_key() const { return level ? (id << 3 | (uint64_t)level) | (1ull << 63) : id; }
+  uint64_t queue_key() const { return !binding.empty() ? id | (1ull << 62) : level ? (id << 3 | (uint64_t)level) | (1ull << 63) : id; }
 };
 
 /* Round 380: a copy of `m` at `ratio` of its triangles (the copy itself where this build can't decimate). */
@@ -988,6 +991,17 @@ struct Link::Impl {
   void send_look(Scene &scene, const std::vector<int> &to, bool all);
   void send_deform(GameObject &g, const Mesh &m, const std::vector<int> *only = nullptr);
   /* Round 378: skins. */
+  struct Baked {
+    MeshStamp stamp;
+    uint64_t mesh_hash = 0, serial = 0;
+    bool bound = false;
+  };
+  std::unordered_map<uint64_t, Baked> baked;
+  std::unordered_map<int, bool> bake_caps;
+  std::vector<int> bake_clients;
+  std::unordered_map<uint64_t, bool> bake_pages;
+  uint64_t binding_serial = 0;
+  void lightmaps(Scene &scene, const LightingData *data);
   std::unordered_map<int, int> skin_caps;  // (a client's hello said "skins": it takes a rig's skin and needs no deforms of it)
   bool skins(int client);
   std::vector<int> deform_clients();
@@ -1232,9 +1246,11 @@ void Link::Impl::worker_loop() {
     o.triangulate = false;
     ExportItem item;
     item.name = job.name, item.mesh = job.mesh.get(), item.world = Mat4::identity(), item.skin = job.skin, item.shape_weights = job.shape_weights;
+    if (!job.binding.empty()) item.baked_uv = &job.baked_uv;
     const std::string glb = export_gltf({item}, o, true, "", nullptr);
     JsonWriter w;
     w.obj().key("t").str(job.level ? "lodmesh" : "mesh").key("id").integer((int64_t)job.id).key("topology").integer((int64_t)job.stamp.topology);
+    if (!job.binding.empty()) w.key("lightmap").str(job.page).key("binding").str(job.binding);
     if (job.level) w.key("level").integer(job.level);
     w.key("verts").integer((int64_t)job.mesh->positions.size());
     if (job.rig && job.skin) {  // (round 378: the joints are these objects - the bones Live Link already sends)
@@ -1276,7 +1292,12 @@ void Link::Impl::queue_mesh(MeshJob job) {
       pending.emplace(key, std::move(job));
     }
     else {
-      merge_targets(job, it->second);
+      // Reposition a replacement bake behind any ordinary mesh already queued for this object.
+      if (!job.binding.empty()) {
+        order.erase(std::remove(order.begin(), order.end(), key), order.end());
+        order.push_back(key);
+      }
+      else merge_targets(job, it->second);
       it->second = std::move(job);
     }
   }
@@ -2028,6 +2049,10 @@ bool Link::start(int port, std::string *error) {
 void Link::stop() {
   d_->stop_worker();
   d_->server.stop();
+  d_->bake_caps.clear();
+  d_->baked.clear();
+  d_->bake_pages.clear();
+  d_->bake_clients.clear();
   d_->sent.clear();
 }
 
@@ -2077,7 +2102,109 @@ void Link::wait_meshes_for_test() {
   d_->ccv.wait(lk, [&] { return d_->clip_order.empty() && d_->clip_busy == 0; });
 }
 
-void Link::tick(Scene &scene, bool playing, double now_s) {
+// Only peers opting in get the additional GLB. A late hello (after initial sync) also gets a full bake.
+// Page serials identify immutable published pixels. Each binding fences asynchronous mesh completions,
+// even when an object moves away and back onto the same page.
+void Link::Impl::lightmaps(Scene &scene, const LightingData *data) {
+  std::vector<int> clients;
+  for (int c : server.ready_clients()) {
+    auto it = bake_caps.find(c);
+    if (it == bake_caps.end()) {
+      const std::string h = server.client_hello(c);
+      if (h.empty()) continue;
+      JsonParser p{h.data(), h.data() + h.size()};
+      const Json j = p.value();
+      bool accepts = false;
+      for (const auto &cap : j["caps"].arr) if (cap.str == "lightmaps") accepts = true;
+      it = bake_caps.emplace(c, accepts).first;
+    }
+    if (it->second) clients.push_back(c);
+  }
+  const bool refresh = clients != bake_clients;
+  bake_clients = clients;
+  if (clients.empty()) {
+    baked.clear();
+    bake_pages.clear();
+    return;
+  }
+  // Retire only the page references. The bridge keeps assets already saved in other scenes.
+  for (auto it = bake_pages.begin(); it != bake_pages.end();) {
+    const auto serial = it->first;
+    if (!data || std::none_of(data->pages.begin(), data->pages.end(), [serial](const Lightmap &p) { return serial == p.serial; })) {
+      JsonWriter w;
+      w.obj().key("t").str("lightmapdrop").key("page").str(std::to_string(serial)).end();
+      server.send_to(clients, false, w.out);
+      it = bake_pages.erase(it);
+    }
+    else ++it;
+  }
+  if (refresh) bake_pages.clear();
+  auto bind = [&](uint64_t id, const std::string &page, const std::string &binding) {
+    JsonWriter w;
+    w.obj().key("t").str("lightmapbind").key("id").integer((int64_t)id).key("page").str(page).key("binding").str(binding).end();
+    server.send_to(clients, false, w.out);
+  };
+  for (auto it = baked.begin(); it != baked.end();) {
+    if (!data || !data->entries.count(it->first)) {
+      if (it->second.bound) bind(it->first, "", "");
+      it = baked.erase(it);
+    }
+    else ++it;
+  }
+  if (!data) return;
+  for (const auto &[id, entry] : data->entries) {
+    Baked &state = baked[id];
+    auto s = sent.find(id);
+    GameObject *g = scene.find(id);
+    const Mesh *m = g && s != sent.end() && s->second.is_static && !s->second.rig && s->second.kind == "mesh"
+        ? g->evaluated_mesh(0) : nullptr;
+    const Lightmap *page = (size_t)entry.page < data->pages.size() ? &data->pages[entry.page] : nullptr;
+    const bool changed = m && !(state.stamp == stamp_of(m));
+    if (changed) {
+      state.stamp = stamp_of(m);
+      state.mesh_hash = lightmap_mesh_hash(*m);
+    }
+    if (!m || !page || !m->edit_basis.empty() || !m->face_count() || page->width <= 0 || page->height <= 0 ||
+        page->width > 2048 || page->height > 2048 || page->texels.size() != (size_t)page->width * page->height ||
+        entry.tri_uv.empty() || entry.tri_uv.size() > (4u << 20) ||
+        lightmap_placed_hash(state.mesh_hash, g->world_matrix()) != entry.hash) {
+      if (state.bound) bind(id, "", "");
+      state.bound = false;
+      continue;
+    }
+    if (!refresh && !changed && state.bound && state.serial == page->serial) continue;
+    const std::string key = std::to_string(page->serial);
+    if (bake_pages.emplace(page->serial, true).second) {
+      JsonWriter w;
+      w.obj().key("t").str("lightmap").key("page").str(key).key("width").integer(page->width).key("height").integer(page->height);
+      // Classify by the completed bake, including subtractive and shadowmask overflow, not live inspector settings.
+      w.key("directLights").arr();
+      for (const auto &[light, mode] : data->light_modes)
+        if (mode == 2 || mode == 3) w.integer((int64_t)light);
+      w.end().key("mixedLights").arr();
+      for (const auto &[light, mode] : data->light_modes)
+        if (mode == 1 || (mode >= 4 && mode <= 7)) w.integer((int64_t)light);
+      w.end().end();
+      static_assert(sizeof(Vec3) == 12, "linear RGB32F");
+      server.send_to(clients, false, w.out, std::string((const char *)page->texels.data(), page->texels.size() * sizeof(Vec3)));
+    }
+    MeshJob job;
+    job.id = id;
+    job.name = g->name;
+    job.mesh = std::make_shared<Mesh>(*m);
+    job.stamp = state.stamp;
+    job.clients = clients;
+    job.page = key;
+    job.binding = std::to_string(++binding_serial);
+    job.baked_uv = entry.tri_uv;
+    bind(id, key, job.binding);
+    queue_mesh(std::move(job));
+    state.serial = page->serial;
+    state.bound = true;
+  }
+}
+
+void Link::tick(Scene &scene, bool playing, double now_s, const LightingData *lighting) {
   if (!d_->server.running()) return;
   const std::vector<int> fresh = d_->server.take_new_clients();
   const bool any = !d_->server.ready_clients().empty();
@@ -2089,8 +2216,10 @@ void Link::tick(Scene &scene, bool playing, double now_s) {
   }
   d_->playing = playing;
   if (any) d_->finished_meshes(scene);
-  if (any && now_s - d_->last_compare >= d_->interval) d_->compare(scene, now_s);
+  const bool compare = any && now_s - d_->last_compare >= d_->interval;
+  if (compare) d_->compare(scene, now_s);
   if (!fresh.empty()) d_->sync(scene, fresh);
+  if (compare || !fresh.empty()) d_->lightmaps(scene, lighting);
 }
 
 }  // namespace bl::livelink

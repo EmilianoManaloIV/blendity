@@ -89,7 +89,17 @@ publish_tag() {
   # What changed since the previous tag (GitHub's own summary of the merged PRs), before the install guide - the part
   # Blendity's update dialog shows.
   gh api "repos/$REPO/releases/generate-notes" -f tag_name="$TAG" --jq .body > "$work/changes.md" || : > "$work/changes.md"
-  { echo "$lead"; echo; cat "$work/changes.md"; echo; cat packaging/install-notes.md; } > "$work/notes.md"
+  {
+    echo "$lead"
+    echo
+    if [[ -f "packaging/changes-$VERSION.md" ]]; then
+      cat "packaging/changes-$VERSION.md"
+      echo
+    fi
+    cat "$work/changes.md"
+    echo
+    cat packaging/install-notes.md
+  } > "$work/notes.md"
   gh release create "$TAG" --repo "$REPO" "${flags[@]}" --title "$title" --notes-file "$work/notes.md" "$out"/*
   [[ "$VERSION" == *-* ]] || copy_linux_folder
 }

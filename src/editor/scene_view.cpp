@@ -16,6 +16,7 @@
 #include "../core/jobs.h"
 
 #include <algorithm>
+#include <iterator>
 #include <map>
 #include <array>
 #include <unordered_map>
@@ -1819,8 +1820,9 @@ void Editor::sync_vert_face_selection(bool from_faces) {
 /* An Edit Mode cage edge's colour: selected, a seam, or plain; 0 when N-gon mode hides it (inside a flat region). */
 uint32_t Editor::cage_edge_color(const Mesh &m, uint32_t a, uint32_t b) const {
   const bool s = edge_is_selected(a, b);
-  if (ngon_mode_ && !s && ngon_hidden_.count(Mesh::edge_key(a, b))) return 0;
+  if (ngon_mode_ && ngon_hidden_.count(Mesh::edge_key(a, b))) return 0;
   const bool seam = !m.seams.empty() && m.is_seam(a, b);
+  if (!s && !seam && m.is_sharp(a, b)) return Color::hex(0x39B8EC);
   return s ? Color::hex(0xFFA733) : (seam ? Color::hex(0xFF3030) : Color::hex(0x0A0A0A, 220));
 }
 
@@ -1833,13 +1835,46 @@ bool Editor::edge_is_selected(uint32_t a, uint32_t b) const {
   return a < vert_sel_.size() && b < vert_sel_.size() && vert_sel_[a] && vert_sel_[b];
 }
 
+/* Face marks come from face loops, never incidental edges connecting
+ * selected vertices across an unselected gap. Merge sorted keys in bulk. */
+size_t Editor::mark_selected_edges(Mesh &m, bool sharp, bool seam, bool mark) {
+  if (ngon_mode_) ngon_cache(m);
+  std::vector<uint64_t> keys;
+  auto add = [&](uint32_t a, uint32_t b) {
+    const uint64_t key = Mesh::edge_key(a, b);
+    if (!ngon_mode_ || !ngon_hidden_.count(key)) keys.push_back(key);
+  };
+  if (elem_ == EditElement::Face) {
+    for (size_t f = 0; f < m.face_count() && f < face_sel_.size(); ++f) {
+      if (!face_sel_[f]) continue;
+      const uint32_t *v = m.face_verts(f), n = m.face_size(f);
+      for (uint32_t k = 0; k < n; ++k) add(v[k], v[(k + 1) % n]);
+    }
+  }
+  else for (auto &e : m.edge_cache())
+    if (edge_is_selected(e.first, e.second)) add(e.first, e.second);
+  std::sort(keys.begin(), keys.end());
+  keys.erase(std::unique(keys.begin(), keys.end()), keys.end());
+  auto update = [&](std::vector<uint64_t> &flags) {
+    std::vector<uint64_t> out;
+    if (mark) std::set_union(flags.begin(), flags.end(), keys.begin(), keys.end(), std::back_inserter(out));
+    else std::set_difference(flags.begin(), flags.end(), keys.begin(), keys.end(), std::back_inserter(out));
+    flags.swap(out);
+  };
+  if (sharp) update(m.sharp_edges);
+  if (seam) update(m.seams);
+  return keys.size();
+}
+
 void Editor::edges_from_verts() {
   edge_sel_.clear();
   if (!edit_object()) return;
   const Mesh &m = **edit_mesh_ptr();
+  if (ngon_mode_) ngon_cache(m);
   edge_sel_.reserve(m.edge_cache().size());  // (task 0208: no rehashing as it fills)
   for (auto &e : m.edge_cache())
-    if (e.first < vert_sel_.size() && e.second < vert_sel_.size() && vert_sel_[e.first] && vert_sel_[e.second])
+    if (e.first < vert_sel_.size() && e.second < vert_sel_.size() && vert_sel_[e.first] && vert_sel_[e.second] &&
+        !(ngon_mode_ && ngon_hidden_.count(Mesh::edge_key(e.first, e.second))))
       edge_sel_.insert(Mesh::edge_key(e.first, e.second));
 }
 
@@ -1848,6 +1883,10 @@ void Editor::verts_from_edges() {
   const Mesh &m = **edit_mesh_ptr();
   vert_sel_.assign(m.vert_count(), 0);
   face_sel_.assign(m.face_count(), 0);
+  if (ngon_mode_) {
+    ngon_cache(m);
+    for (uint64_t key : ngon_hidden_) edge_sel_.erase(key);
+  }
   for (auto &e : m.edge_cache())
     if (edge_sel_.count(Mesh::edge_key(e.first, e.second))) vert_sel_[e.first] = vert_sel_[e.second] = 1;
   /* A face is selected when all of its edges are (Blender's edge-mode flush). */
@@ -1910,6 +1949,7 @@ void Editor::edit_op(const std::string &op_in) {
   }
   if (selection_only_op(op)) {
     select_op(op, *g, *mp);
+    if (ngon_mode_ && elem_ == EditElement::Face) expand_ngon_faces(*mp);
     return;
   }
   edit_op_rest(op, *g, mp);
@@ -1966,9 +2006,10 @@ void Editor::begin_redoable_op(const std::string &op, GameObject &g, MeshPtr &mp
   ProfileScope prof{prof_.ms_edit_op, {}};  // (run_last_op's own scope counts only the re-runs)
   note_edit_selection_before();
   const Mesh &m = *mp;
-  /* In edge mode the tools read exactly the selected edges. */
-  const std::unordered_set<uint64_t> edges = edge_sel_;
+  /* Normalize before copying the operator input. A deformation can have
+   * hidden a previously selectable edge since the last gesture. */
   const size_t nsel = edit_selection_faces(m);
+  const std::unordered_set<uint64_t> edges = edge_sel_;
   if (needs_selected_faces(op) && !nsel) {
     Log::warn("Select faces first (press 3 for face mode)");
     return;
@@ -2142,6 +2183,7 @@ void Editor::select_coplanar_op(const Mesh &m) {
     return;
   }
   const size_t added = meshops::select_coplanar(m, face_sel_);
+  if (ngon_mode_ && elem_ == EditElement::Edge) ngon_cache(m);
   if (elem_ == EditElement::Face) sync_vert_face_selection(true);
   else
     for (size_t f = 0; f < m.face_count(); f++) {
@@ -2150,9 +2192,13 @@ void Editor::select_coplanar_op(const Mesh &m) {
       const uint32_t ns = m.face_size(f);
       for (uint32_t k = 0; k < ns; k++) {
         vert_sel_[fv[k]] = 1;
-        if (elem_ == EditElement::Edge) edge_sel_.insert(Mesh::edge_key(fv[k], fv[(k + 1) % ns]));
+        if (elem_ == EditElement::Edge) {
+          const uint64_t key = Mesh::edge_key(fv[k], fv[(k + 1) % ns]);
+          if (!ngon_mode_ || !ngon_hidden_.count(key)) edge_sel_.insert(key);
+        }
       }
     }
+  if (ngon_mode_ && elem_ == EditElement::Edge) verts_from_edges();
   Log::info("Select Coplanar: %zu face%s added", added, added == 1 ? "" : "s");
   return;
 }
@@ -2241,10 +2287,11 @@ void Editor::edit_op_rest(const std::string &op, GameObject &g_ref, MeshPtr &mp)
         if (*p) ed.auto_smooth_after(p->get(), before);
     }
   } auto_smooth{*this, shallow_before(m)};
-  /* In edge mode the tools read exactly the selected edges. */
+  /* Normalize before copying the operator input. A deformation can have
+   * hidden a previously selectable edge since the last gesture. */
+  const size_t nsel = edit_selection_faces(m);
   const std::unordered_set<uint64_t> edges = edge_sel_;
   meshops::EdgeSelectionScope scope(elem_ == EditElement::Edge ? &edges : nullptr);
-  const size_t nsel = edit_selection_faces(m);
   if (op == "dissolve" || op == "connect" || op == "collapse") {
     size_t n = op == "dissolve" ? meshops::dissolve_edges(m, vert_sel_)
                : op == "connect" ? meshops::connect_vertices(m, vert_sel_)
@@ -2561,7 +2608,7 @@ int edit_op_group(const std::string &op) {
                                 "delete_loose", "solve_mesh", "tris_to_quads", "triangulate_faces", "recalc_normals", "flip_faces"};
   static const char *deform[] = {"smooth", "shrink_fatten", "to_sphere", "randomize",
                                   "relax_loops", "space_loops", "circularize", "flatten_loops", "curve_loops"};  // LoopTools (round 537)
-  static const char *shading[] = {"shade_smooth", "shade_flat", "mark_sharp", "clear_sharp", "mark_seam", "clear_seam", "seams_from_sharp"};
+  static const char *shading[] = {"shade_smooth", "shade_flat", "mark_sharp", "clear_sharp", "mark_seam", "clear_seam", "mark_sharp_seam", "clear_sharp_seam", "seams_from_sharp"};
   for (const char *o : create)
     if (op == o) return 1;
   for (const char *o : cut)
@@ -2579,6 +2626,7 @@ int edit_op_group(const std::string &op) {
 
 const std::vector<EditOpPair> &edit_op_pairs() {
   static const std::vector<EditOpPair> p = {
+      {"mark_sharp_seam", "clear_sharp_seam", "Mark", "Clear", "Both"},
       {"mark_seam", "clear_seam", "Mark", "Clear", "Seam"},
       {"mark_sharp", "clear_sharp", "Mark", "Clear", "Sharp"},
       {"shade_smooth", "shade_flat", "Smooth", "Flat", "Shade"},
@@ -2606,8 +2654,10 @@ const std::vector<EditOpInfo> &edit_op_table() {
       {"subdivide_edges", "Subdivide", "", "Split the selected edges into equal parts. Blender: Subdivide.", E},
       {"dissolve", "Dissolve", "mesh.dissolve", "Remove the selected edges, merging the faces on both sides. Blender: Dissolve Edges.", E},
       {"collapse", "Collapse", "", "Merge each selected edge (or connected group) into one vertex at its centre. Blender: Collapse.", E},
-      {"mark_seam", "Mark Seam", "", "UV unwrapping cuts the mesh along these edges. Blender: Mark Seam.", E},
-      {"clear_seam", "Clear Seam", "", "Remove UV seams from the selected edges.", E},
+      {"mark_sharp_seam", "Mark Sharp + Seam", "", "Mark hard edges and UV seams together. N-gon mode skips hidden edges.", E | F},
+      {"clear_sharp_seam", "Clear Sharp + Seam", "", "Clear both sharp and seam marks. N-gon mode skips hidden edges.", E | F},
+      {"mark_seam", "Mark Seam", "", "UV unwrapping cuts the mesh along these edges. Blender: Mark Seam.", E | F},
+      {"clear_seam", "Clear Seam", "", "Remove UV seams from the selected edges.", E | F},
       {"spin", "Spin / Lathe", "", "Turn the selected edges (or vertices) round the object's axis into a surface of revolution.\n"
        "UModeler: Lathe. Blender: Spin.", V | E},
       {"follow", "Follow", "", "Sweep the selected face along a path (UModeler: Follow; SketchUp: Follow Me): wire edges drawn from it\n"
@@ -2627,8 +2677,8 @@ const std::vector<EditOpInfo> &edit_op_table() {
        "UModeler: Slice. Blender: Bisect.", ALL},
       {"select_sharp", "Select Sharp Edges", "", "Select the edges whose faces meet at more than the Sharp Angle (and edges marked sharp).\n"
        "Blender: Select > Select Sharp Edges.", ALL},
-      {"mark_sharp", "Mark Sharp", "", "Smooth shading stops at these edges (a hard edge). Blender: Edge > Mark Sharp.", E},
-      {"clear_sharp", "Clear Sharp", "", "Let smooth shading run across the selected edges again.", E},
+      {"mark_sharp", "Mark Sharp", "", "Smooth shading stops at these edges (a hard edge). Blender: Edge > Mark Sharp.", E | F},
+      {"clear_sharp", "Clear Sharp", "", "Let smooth shading run across the selected edges again.", E | F},
       {"edge_split", "Edge Split", "", "Disconnect the faces along the selected edges (hard edges, or to pull pieces apart). Blender: Edge Split.", E},
       {"select_ring", "Select Edge Ring", "", "Extend the selected edges across their quads (the rungs of a ladder). Blender: Ctrl+Alt+click.", E},
       {"push_pull", "Push/Pull", "mesh.push_pull", "Move the selected faces along their normal like SketchUp: sides stretch into coplanar\nneighbours, pushing to the far side makes a hole, pulling onto a face joins it.\nMove the mouse or type a distance, click to confirm, Esc to cancel.", F},
@@ -2733,7 +2783,7 @@ void Editor::edit_tool(const std::string &op) {
   else if (op == "grid" || op == "pipe" || op == "array" || op == "taper" || op == "recess") modal_begin(op);  // the drag helper
   else if (op == "origin_to_selection") set_origin(6);
   else if (op == "knife") knife_begin();
-  else if (op == "mark_seam" || op == "clear_seam" || op == "seams_from_sharp") uv_op(op);
+  else if (op == "mark_seam" || op == "clear_seam" || op == "mark_sharp_seam" || op == "clear_sharp_seam" || op == "seams_from_sharp") uv_op(op);
   else if (op == "mark_sharp" || op == "clear_sharp" || op == "shade_smooth" || op == "shade_flat") mesh_op(op);
   else edit_op(op);
 }
@@ -2741,7 +2791,28 @@ void Editor::edit_tool(const std::string &op) {
 void Editor::set_edit_element(EditElement e) {
   EditElement old = elem_;
   elem_ = e;
-  if (e == EditElement::Face) sync_vert_face_selection(false);
+  if (e == EditElement::Face) {
+    if (ngon_mode_ && old == EditElement::Edge && edit_object()) {
+      // A complete visible outline selects the region, including interior fan vertices.
+      const Mesh &m = **edit_mesh_ptr();
+      ngon_cache(m);
+      std::vector<uint8_t> state(ngon_region_center_.size(), 0);
+      for (size_t f = 0; f < m.face_count(); ++f) {
+        const uint32_t *v = m.face_verts(f), n = m.face_size(f);
+        for (uint32_t k = 0; k < n; ++k) {
+          uint64_t key = Mesh::edge_key(v[k], v[(k + 1) % n]);
+          if (!ngon_hidden_.count(key)) state[ngon_region_[f]] |= edge_sel_.count(key) ? 1 : 2;
+        }
+      }
+      face_sel_.resize(m.face_count());
+      for (size_t f = 0; f < m.face_count(); ++f) face_sel_[f] = state[ngon_region_[f]] == 1;
+      sync_vert_face_selection(true);
+    }
+    else {
+      sync_vert_face_selection(false);
+      if (ngon_mode_ && edit_object()) expand_ngon_faces(**edit_mesh_ptr());
+    }
+  }
   else if (old == EditElement::Face) sync_vert_face_selection(true);
   if (e == EditElement::Edge && old != EditElement::Edge) edges_from_verts();  // from here on edges are kept themselves
 }
@@ -2769,7 +2840,8 @@ void Editor::edit_select_loop(const Recti &view, int mx, int my, bool add) {
         n++;
       }
     }
-    sync_vert_face_selection(true);
+    if (ngon_mode_) expand_ngon_faces(m);
+    else sync_vert_face_selection(true);
     Log::info("Face loop: %zu faces", n);
     return;
   }

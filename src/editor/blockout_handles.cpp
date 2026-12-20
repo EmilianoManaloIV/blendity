@@ -74,6 +74,11 @@ std::string handle_text(const BlockoutHandle &h, const BlockoutPiece &p) {
       break;
     }
   }
+  if (h.kind == BlockoutHandle::Preset && p.preset == kPresetStairsL) {
+    const char *label = h.axis == 1 ? "Total Height" : h.axis == 2 ? "Lower Run" : h.axis == 4 ? "Second Run" :
+                        h.axis == 5 ? "Flight Width" : "Landing Extra";
+    return strprintf("%s  %.3f m", label, v);
+  }
   return strprintf("%s  %.3f m", h.name.c_str(), v);
 }
 
@@ -83,6 +88,7 @@ bool same_numbers(const BlockoutPiece &a, const BlockoutPiece &b) {
     if (a.outline[i].x != b.outline[i].x || a.outline[i].y != b.outline[i].y) return false;
   return a.size.x == b.size.x && a.size.y == b.size.y && a.size.z == b.size.z && a.radius == b.radius && a.height == b.height && a.wall == b.wall &&
          a.blend == b.blend && a.width == b.width && a.head == b.head && a.sill == b.sill && a.length == b.length && a.span == b.span && a.pitch == b.pitch &&
+         a.second_run == b.second_run && a.landing_extra == b.landing_extra && a.stair_width == b.stair_width &&
          a.total_height == b.total_height && a.rail_height == b.rail_height && a.depth == b.depth && a.inner_radius == b.inner_radius;
 }
 
@@ -416,7 +422,8 @@ void Editor::blockout_handle_command(const std::vector<std::string> &t) {
   BlockoutPiece *bp = g ? g->get<BlockoutPiece>() : nullptr;
   if (!bp || !blockout_of_piece(*g)) return Log::warn("blockout handle <side> <metres>: select a Blockout piece first");
   const std::string usage = "blockout handle <side> <metres> [both] - sides: +x -x +y -y +z -z (a box, a room), top bottom side (a cylinder), radius (a sphere), "
-                            "wall (a room), blend (a box, cylinder or sphere's Blend radius), width head sill (a door or window), +z -z (an arch's depth), top bottom (an outline's height)";
+                            "wall (a room), blend (a box, cylinder or sphere's Blend radius), width head sill (a door or window), +z -z (an arch's depth), top bottom (an outline's height), "
+                            "top +z upper width landing (Stairs L), top +x -x +z -z (Portico or Pergola)";
   if (t.size() < 4) return Log::warn("%s", usage.c_str());
   const std::string num = t[3];
   const bool is_number = !num.empty() && (std::isdigit((unsigned char)num[0]) || num[0] == '-' || num[0] == '.' || num[0] == '+');

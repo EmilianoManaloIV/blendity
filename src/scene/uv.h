@@ -37,7 +37,9 @@ void project_view(Mesh &m, const Mask *mask, const Mat4 &object_to_clip);
 /* Reset: every face covers the whole 0-1 square (Blender: UV > Reset). */
 void reset(Mesh &m, const Mask *mask);
 /* Pack islands into 0-1 (Blender: Pack Islands, shelf + rotation). */
-void pack_islands(Mesh &m, const Mask *mask, float margin = 0.02f, bool rotate = true);
+enum class PackMethod { Standard, Quick, Compact };
+void pack_islands(Mesh &m, const Mask *mask, float margin = 0.02f, bool rotate = true,
+                  PackMethod method = PackMethod::Standard);
 /* Scale islands so texel density matches across the mesh. */
 void average_island_scale(Mesh &m, const Mask *mask);
 /* Mark or clear seams on edges whose two vertices are selected. */

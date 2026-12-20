@@ -272,11 +272,22 @@ static void reflect_preset_rows(Reflector &r, BlockoutPiece &p, bool all) {
     r.field("Taper", p.taper, 0.01f, 0.05f, 2.0f);
     r.help("The shaft's width at its top as a share of its width at the bottom: 1 is straight, 0.8 narrows by a fifth. Held to 0.05 .. 2.");
   }
+  if (!all && (k == kPresetPortico || k == kPresetPergola)) {
+    // The file already stores these fields for the railing, roof and arcade.
+    r.field("Length", p.length, 0.01f, kBlockoutMinSize, 200.0f);
+    r.help("Outside length along X.");
+    r.field("Post Size", p.post_size, 0.005f, kBlockoutMinSize, 200.0f);
+    r.help("Side of each square post. Leave space between neighbouring posts.");
+    r.field("Thickness", p.thickness, 0.01f, kBlockoutMinSize, 200.0f);
+    r.help(k == kPresetPortico ? "Thickness of the continuous roof." : "Beam depth and square rafter size.");
+    r.field("Count", p.count, 2, 64);
+    r.help(k == kPresetPortico ? "Posts in each row." : "Rafters across the two beams.");
+  }
   if (all || k == kPresetRailing || k == kPresetRoof || stairs) {
     r.field("Length", p.length, 0.01f, kBlockoutMinSize, 10000.0f);
     r.help(k == kPresetRailing ? "The run of the railing along X, in metres, when it has no outline (with one, it runs along each side of the outline)."
            : k == kPresetRoof  ? "The roof's length along X - the way the ridge runs - not counting the overhang."
-                               : "How long each flight runs, in metres.");
+                               : k == kPresetStairsL ? "Lower run along Z. The upper flight follows it when Second Run is zero." : "How long each flight runs, in metres.");
   }
   if (all || k == kPresetRailing) {
     r.field("Post Spacing", p.post_spacing, 0.01f, kBlockoutMinSize, 10000.0f);
@@ -319,6 +330,14 @@ static void reflect_preset_rows(Reflector &r, BlockoutPiece &p, bool all) {
     r.field("Flight Width", p.stair_width, 0.01f, kBlockoutMinSize, 10000.0f);
     r.help("The width of the flights and the landing.");
   }
+  if (all || k == kPresetStairsL) {
+    r.field("Second Run", p.second_run, 0.01f, 0.0f, 200.0f);
+    r.help("Upper flight length. Zero follows Length. Drag either run to separate the two.");
+    r.field("Landing Extra", p.landing_extra, 0.01f, 0.0f, 200.0f);
+    r.help("Extra distance along the turn before the upper flight starts. Zero gives a square landing.");
+    r.field("Turn Left", p.turn_left);
+    r.help("Turn toward local -X instead of +X.");
+  }
   if (all || k == kPresetSpiral) {
     r.field("Turn", p.turn, 1.0f, -1440.0f, 1440.0f);
     r.help("How far the steps turn round the post, in degrees (negative: the other way; at most 170 degrees a step).");
@@ -349,7 +368,7 @@ void BlockoutPiece::reflect(Reflector &r) {
   const auto preset_is = [&](std::initializer_list<int> kinds) { for (int v : kinds) if (pk == v) return true; return false; };
   if (all || !is_opening) {
     r.enumeration("Preset", preset, kBlockoutPresetNames, kBlockoutPresets);
-    r.help("An architectural piece that is one object whose numbers make its solids: a Column, Pilaster, Beam, Railing, Roof, Stairs with a landing (L or U), Spiral Stairs or Arcade. None: an ordinary shape. "
+    r.help("An architectural piece that is one object whose numbers make its solids: a Column, Pilaster, Beam, Railing, Roof, Stairs with a landing (L or U), Spiral Stairs, Arcade, Portico or Pergola. None: an ordinary shape. "
            "Changing it keeps the numbers the new preset shares with the old one (Radius, Height, Steps ...): the other rows start at what they were.");
   }
   if (all || (!is_opening && !pre)) {  // (an opening is a box that cuts: its shape and operation are not its to choose)
@@ -389,9 +408,9 @@ void BlockoutPiece::reflect(Reflector &r) {
     r.enumeration("Opening", opening, kBlockoutOpeningNames, 3);
     r.help("A door or a window: a box that cuts through the wall it stands in, sized by Width, Head and Sill. None: an ordinary piece.");
   }
-  if (!all && pk == kPresetArcade) {
+  if (!all && preset_is({kPresetArcade, kPresetPortico, kPresetPergola})) {
     r.field("Depth", depth, 0.01f, kBlockoutMinSize, 1000.0f);
-    r.help("How deep the arcade is, along Z: the columns' and the arches' depth.");
+    r.help(pk != kPresetArcade ? "Outside depth along Z." : "How deep the arcade is, along Z: the columns' and the arches' depth.");
   }
   if (all || is_opening) {
     r.field("Width", width, 0.01f, 0.0f, 1000.0f);
@@ -418,9 +437,9 @@ void BlockoutPiece::reflect(Reflector &r) {
     if (pre) r.help(pk == kPresetSpiral ? "The steps' outer radius." : "The shaft's half-width at the bottom of the shaft (a round shaft's radius, a square one's half side).");
     else if (k == 5) r.help("The arch's outer radius.");
   }
-  if (shaped && (all || (!pre && (k == 1 || k == 5 || k == 6)) || preset_is({kPresetColumn, kPresetPilaster, kPresetArcade}))) {
+  if (shaped && (all || (!pre && (k == 1 || k == 5 || k == 6)) || preset_is({kPresetColumn, kPresetPilaster, kPresetArcade, kPresetPortico, kPresetPergola}))) {
     r.field("Height", height, 0.01f, 0.0001f, 10000.0f);
-    if (pre) r.help(pk == kPresetArcade ? "How tall the columns are, up to where the arches spring." : "The whole height of the column, plinth and capital included.");
+    if (pre) r.help(preset_is({kPresetPortico, kPresetPergola}) ? "Overall canopy height from the ground." : pk == kPresetArcade ? "How tall the columns are, up to where the arches spring." : "The whole height of the column, plinth and capital included.");
     else if (k == 5) r.help("How deep the arch is, along Z.");
     else if (k == 6) r.help("How far the outline is pulled up, along Y.");
   }
@@ -1350,26 +1369,50 @@ static void preset_handles(const BlockoutPiece &p, std::vector<BlockoutHandle> &
   const float mx = 0.5f * (lo.x + hi.x), mz = 0.5f * (lo.z + hi.z), my = 0.5f * (lo.y + hi.y);
   auto add = [&](int axis, Vec3 at, Vec3 dir, const char *name) { out.push_back(make_handle(H::Preset, axis, at, dir, name)); };
   const int k = p.preset;
+  if (k == kPresetStairsL) {
+    const float sign = p.turn_left ? -1.0f : 1.0f;
+    const float end = p.turn_left ? lo.x : hi.x;
+    const float half = p.turn_left ? hi.x : -lo.x;
+    const float start = end - sign * blockout_preset_handle_number(p, 4);
+    const float run = hi.z - 2 * half;
+    add(1, {end, hi.y, hi.z}, {0, 1, 0}, "top");
+    add(2, {0, my, run}, {0, 0, 1}, "+z");
+    add(4, {end, hi.y, hi.z - half}, {sign, 0, 0}, "upper");
+    add(5, {-sign * half, my * 0.5f, run * 0.5f}, {-sign, 0, 0}, "width");
+    add(6, {start, my, hi.z}, {sign, 0, 0}, "landing");
+    return;
+  }
   add(1, {mx, hi.y, mz}, {0, 1, 0}, "top");
   if (p.outline.size() >= 3 && (k == kPresetRailing || k == kPresetRoof)) return;  // (an outline's sides are its corners', not Length and Span, which it does not read: only the top)
   if (k == kPresetColumn || k == kPresetPilaster || k == kPresetSpiral) add(3, {hi.x, my, mz}, {1, 0, 0}, "side");
-  if (k == kPresetBeam || k == kPresetRailing || k == kPresetRoof) {
+  const bool canopy = k == kPresetPortico || k == kPresetPergola;
+  if (canopy || k == kPresetBeam || k == kPresetRailing || k == kPresetRoof) {
     add(0, {hi.x, my, mz}, {1, 0, 0}, "+x");
     add(0, {lo.x, my, mz}, {-1, 0, 0}, "-x");
   }
-  if (k == kPresetBeam || k == kPresetRoof || k == kPresetArcade) {
+  if (canopy || k == kPresetBeam || k == kPresetRoof || k == kPresetArcade) {
     add(2, {mx, my, hi.z}, {0, 0, 1}, "+z");
     add(2, {mx, my, lo.z}, {0, 0, -1}, "-z");
   }
-  if (k == kPresetStairsL || k == kPresetStairsU) add(2, {mx, my, hi.z}, {0, 0, 1}, "+z");
+  if (k == kPresetStairsU) add(2, {mx, my, hi.z}, {0, 0, 1}, "+z");
 }
 
 float blockout_preset_handle_number(const BlockoutPiece &p, int axis) {
   const int k = p.preset;
+  if (k == kPresetStairsL) {
+    if (axis == 4) {
+      const float run = p.second_run == 0 ? p.length : p.second_run;
+      return finite_bits(run) ? std::min(200.0f, std::fabs(run)) : 0.0f;
+    }
+    if (axis == 5) return p.stair_width;
+    if (axis == 6) return p.landing_extra;
+  }
   if (axis == 1) {
     switch (k) {
       case kPresetColumn:
       case kPresetPilaster:
+      case kPresetPortico:
+      case kPresetPergola:
       case kPresetArcade: return p.height;
       case kPresetBeam: return p.size.y;
       case kPresetRailing: return p.rail_height;
@@ -1379,7 +1422,7 @@ float blockout_preset_handle_number(const BlockoutPiece &p, int axis) {
   }
   if (axis == 3) return p.radius;
   if (axis == 0) return k == kPresetBeam ? p.size.x : p.length;
-  return k == kPresetBeam ? p.size.z : k == kPresetRoof ? p.span : k == kPresetArcade ? p.depth : p.length;
+  return k == kPresetBeam ? p.size.z : k == kPresetRoof ? p.span : (k == kPresetArcade || k == kPresetPortico || k == kPresetPergola) ? p.depth : p.length;
 }
 
 void blockout_handles(const BlockoutPiece &p, Vec3 toward, const RoomGrowth *growth, std::vector<BlockoutHandle> &out) {
@@ -1476,10 +1519,24 @@ void blockout_handles(const BlockoutPiece &p, Vec3 toward, const RoomGrowth *gro
 static Vec3 preset_handle_apply(BlockoutPiece &p, const BlockoutPiece &before, const BlockoutHandle &h, float delta, bool both) {
   const int k = before.preset;
   auto grown = [&](float was, float d) { return std::min(kBlockoutMaxSize, std::max(kBlockoutMinSize, std::fabs(was) + d)); };
+  if (k == kPresetStairsL && h.axis != 1) {
+    // The foot stays fixed. Only the width grows about its centre.
+    const float upper = blockout_preset_handle_number(before, 4);
+    if (h.axis == 2) {
+      p.length = grown(before.length, delta);
+      if (before.second_run == 0 && p.length != before.length) p.second_run = upper;
+    }
+    if (h.axis == 4 && delta != 0) p.second_run = grown(upper, delta);
+    if (h.axis == 5) p.stair_width = grown(before.stair_width, 2 * delta);
+    if (h.axis == 6) p.landing_extra = std::min(200.0f, std::max(0.0f, before.landing_extra + delta));
+    return Vec3(0.0f);
+  }
   if (h.axis == 1) {
     switch (k) {
       case kPresetColumn:
       case kPresetPilaster:
+      case kPresetPortico:
+      case kPresetPergola:
       case kPresetArcade: p.height = grown(before.height, delta); break;
       case kPresetBeam: p.size.y = grown(before.size.y, delta); break;
       case kPresetRailing: p.rail_height = grown(before.rail_height, delta); break;
@@ -1499,7 +1556,7 @@ static Vec3 preset_handle_apply(BlockoutPiece &p, const BlockoutPiece &before, c
   if (h.axis == 0) field = k == kPresetBeam ? &p.size.x : &p.length, was = k == kPresetBeam ? before.size.x : before.length;
   else if (k == kPresetBeam) field = &p.size.z, was = before.size.z;
   else if (k == kPresetRoof) field = &p.span, was = before.span;
-  else if (k == kPresetArcade) field = &p.depth, was = before.depth;
+  else if (k == kPresetArcade || k == kPresetPortico || k == kPresetPergola) field = &p.depth, was = before.depth;
   else field = &p.length, was = before.length;  // (stairs: the run, from the start the piece's origin stands on)
   const float now = grown(was, step);
   *field = now;
@@ -2384,7 +2441,15 @@ bool blockout_piece_scale(BlockoutPiece &p, Vec3 f) {
         if (f.y != f.z && finite_bits(p.pitch))
           p.pitch = std::min(85.0f, std::max(0.0f, std::atan(std::tan(std::min(85.0f, std::max(0.0f, p.pitch)) * 3.14159265f / 180.0f) * f.y / std::max(1e-6f, f.z)) * 180.0f / 3.14159265f));
         break;
+      case kPresetPortico:
+      case kPresetPergola:
+        grow(p.length, f.x), grow(p.depth, f.z), grow(p.height, f.y), grow(p.post_size, xz), grow(p.thickness, f.y);
+        break;
       case kPresetStairsL:
+        if (p.second_run == 0 && f.x != f.z) p.second_run = p.length;
+        if (p.second_run != 0) grow(p.second_run, f.x);
+        if (p.landing_extra != 0) grow(p.landing_extra, f.x);
+        [[fallthrough]];
       case kPresetStairsU: grow(p.stair_width, xz), grow(p.total_height, f.y), grow(p.length, f.z); break;  // (the second flight's width runs along Z: the width follows the farther of X and Z)
       case kPresetSpiral: grow(p.radius, xz), grow(p.inner_radius, xz), grow(p.total_height, f.y); break;
       case kPresetArcade:

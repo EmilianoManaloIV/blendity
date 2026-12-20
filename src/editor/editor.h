@@ -204,7 +204,7 @@ extern const char *const kSculptStrokes[5];
 Vec3 weight_color(float w);  // Blender's weight colours: blue 0, green 0.5, red 1
 
 /* (Saved layouts store a window's kind as its number: new kinds go just before Count.) */
-enum class WindowKind { Scene, Game, Hierarchy, Inspector, Project, Console, Learn, Research, Profiler, Render, UVEditor, Materials, Tools, Lighting, Textures, Rigging, Animation, Sequencer, LiveLink, Editing, MyTools, Draw, Layers, History, Board, Avatar, VersionControl, Count };
+enum class WindowKind { Scene, Game, Hierarchy, Inspector, Project, Console, Learn, Research, Profiler, Render, UVEditor, Materials, Tools, Lighting, Textures, Rigging, Animation, Sequencer, LiveLink, Editing, MyTools, Draw, Layers, History, Board, Avatar, VersionControl, Network, Count };
 const char *window_title(WindowKind k);
 /* The Hierarchy's drop zones (task 0255): 1 before, 2 after, 0 into - the outer thirds and the middle of a row. */
 int hier_drop_mode(int ry, int rh);
@@ -1127,6 +1127,8 @@ class Editor {
   Vec2 render_pan_for_test() const { return render_pan_; }
   VersionControlState &version_control_for_test() { return version_control_state(); }
   bool scene_dirty_for_test() const { return scene_dirty_; }
+  void project_recovery_tick_for_test(double now) { project_recovery_tick(now); }
+  void save_project_for_test() { save_project(); }
   void clear_scene_dirty_for_test() { scene_dirty_ = false; }  // (round 479: a saved scene)
   bool playing_for_test() const { return playing_; }
   void request_close_for_test() { request_close(); }
@@ -2215,6 +2217,14 @@ class Editor {
     prefs_path_ = path;
     prefs_for_test_ = true;
   }
+  void remember_project_for_test(const std::string &root) { remember_project(root); }
+  const std::string &hub_message_for_test() const { return hub_message_; }
+  void project_home_for_test() { project_home(); }
+  size_t bookmark_count_for_test() const { return bookmarks_.size(); }
+  std::string first_pin_for_test() const {
+    return bookmarks_.empty() || !bookmarks_.front().pinned ? "" : bookmarks_.front().path;
+  }
+  bool history_open_for_test() const { return dialog_ == Dialog::History; }
   void save_prefs_for_test() { save_prefs(); }
   const std::string &prefs_path_for_test() const { return prefs_path_; }  // (round 556: where this editor reads its preferences)
   void dock_reset_for_test(const std::string &preset) { dock_reset(preset); }
@@ -2269,6 +2279,12 @@ class Editor {
   }
   Recti scene_rect_for_test() const { return scene_rect_; }
   std::string shortcut_for_test(const std::string &id) const { return shortcut_text(id); }
+  uint32_t cage_edge_for_test(uint32_t a, uint32_t b) {
+    const Mesh &m = **edit_mesh_ptr();
+    if (ngon_mode_) ngon_cache(m);
+    return cage_edge_color(m, a, b);
+  }
+  void edit_box_for_test(Recti box) { edit_box_select(scene_rect_, box, SEL_REPLACE); }
   size_t edge_sel_count_for_test() const { return edge_sel_.size(); }
   bool screen_of_for_test(Vec3 world, int &x, int &y) {  // where the Scene view last drew a world point
     Vec2 s;
@@ -4917,6 +4933,8 @@ class Editor {
   public:
   static std::string find_project_root(const std::vector<std::string> &starts);
   static std::string scene_in_args(int argc, char **argv);
+  struct ProjectStartup { bool show_hub, remember; };
+  static ProjectStartup project_startup(int argc, char **argv, const std::string &scene);
 
   private:
   std::string scene_display_name() const;
@@ -5273,6 +5291,27 @@ class Editor {
 
   /* ---- project ---- */
   std::string project_root_, assets_dir_, papers_dir_, prefs_path_, screenshots_dir_;
+  double recovery_due_ = -1;
+  std::future<std::string> recovery_job_;
+  std::vector<std::string> recovery_files_;
+  struct ProjectBookmark {
+    std::string path, file;
+    bool pinned;
+    int64_t opened;
+  };
+  std::vector<ProjectBookmark> bookmarks_;
+  size_t bookmark_page_ = 0;
+  std::string hub_message_;
+  void remember_project(const std::string &root);
+  void load_bookmarks();
+  void draw_bookmarks();
+  bool project_home_pending_ = false;
+  void project_recovery_tick(double now);
+  void project_home();
+  void draw_project_home();
+  void choose_project(bool create);
+  void project_github_setup();
+  void save_project();
 
   /* ---- scene, selection, undo ---- */
   std::unique_ptr<Scene> scene_, stable_, play_backup_;
@@ -5291,6 +5330,8 @@ class Editor {
   std::string collab_advertised_address_, collab_rendezvous_url_;
   std::string collab_session_passcode_;
   std::string collab_permission_folder_, collab_permission_member_;
+  int network_content_height_ = 0;
+  void draw_network(Recti r);
   void collaboration_panel();
   bool collaboration_view_only() const;
   void collaboration_tick();
@@ -6014,7 +6055,11 @@ class Editor {
   std::vector<int> ngon_region_;
   std::vector<Vec3> ngon_region_center_;
   const Mesh *ngon_cache_mesh_ = nullptr;
-  uint64_t ngon_cache_version_ = 0;
+  uint64_t ngon_cache_version_ = 0, ngon_cache_uid_ = 0, ngon_cache_deform_ = 0;
+  bool ngon_inset_individual_ = false, ngon_extrude_individual_ = false, ngon_pp_individual_ = false;
+  void set_ngon_mode(bool enabled);
+  void expand_ngon_faces(const Mesh &m);
+  size_t mark_selected_edges(Mesh &m, bool sharp, bool seam, bool mark);
   void ngon_cache(const Mesh &m);
   struct KnifePoint {
     bool ok = false;
@@ -7975,7 +8020,7 @@ class Editor {
   int stress_kind_ = 0;
 
   /* ---- dialogs ---- */
-  enum class Dialog { None, SaveAs, OpenScene, ImportObj, About, Preferences, Export, FirstRunTier, Update, History, Libraries, MoonRay, Ai, ImportPreview, UnsavedChanges, Boolean, ExportTextures, Report, Bake, SaveSmat, HairRig, Unbake, SourceImport, Collaboration } dialog_ = Dialog::None;
+  enum class Dialog { None, SaveAs, OpenScene, ImportObj, About, Preferences, Export, FirstRunTier, Update, History, Libraries, MoonRay, Ai, ImportPreview, UnsavedChanges, Boolean, ExportTextures, Report, Bake, SaveSmat, HairRig, Unbake, SourceImport, Collaboration, ProjectHome } dialog_ = Dialog::None;
   int dialog_shown_ = 0;  // which dialog has had its popup opened (task 0290: this editor's own - a file static carried one editor's open dialog into the next)
   /* Updates (task 0079, updater.cpp): the releases list asked for in the background, the build offered or picked,
    * and an installer being downloaded. */
@@ -7996,6 +8041,7 @@ class Editor {
     std::string file, path, error;
   };
   struct UpdateState {
+    bool check_failed = false;
     std::shared_ptr<UpdateCheck> check;
     std::shared_ptr<UpdateDownload> download;
     std::vector<releases::Release> list;

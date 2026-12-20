@@ -65,6 +65,7 @@ struct ExportItem {
   std::vector<float> shape_weights;  // (round 351) per shape key of `mesh` (the basis, keys unapplied): its weight now
   bool outline = false;              // (review 353) an Outline's shell: no lightmap UVs (no engine lightmaps it)
   bool collider = false;             // (round 362) a Collider's mesh: no textures baked, not in the budget's counts
+  const std::vector<Vec2> *baked_uv = nullptr;  // Live Link GLB only, in source render-triangle order
 };
 
 enum class ExportFormat { OBJ = 0, FBX, GLB, GLTF, STL, PLY, USD, Count };

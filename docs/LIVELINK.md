@@ -1,9 +1,9 @@
 # Live Link: blendity-livelink/1
 
-Unity bridge 1.1.1 saves received geometry as native Unity mesh assets under
+Unity bridge 1.2.0 saves received geometry as native Unity mesh assets under
 `Assets/Blendity Live Link/Meshes/`. The receiver tracks one asset GUID per linked object and LOD
 in the saved scene. Full mesh messages update that asset and vertex changes are saved after settling.
-The wire format is unchanged. See [Unity mesh files](../bridges/unity/README.md#find-your-mesh-files).
+See [Unity mesh files](../bridges/unity/README.md#find-your-mesh-files).
 
 Live Link sends the scene open in Blendity to other programs on the same computer as it changes: a bridge in
 Blender, Unity, Godot or Unreal connects, gets the whole scene, and then every change as it happens. It is one way:
@@ -33,7 +33,7 @@ bridge with Auto Connect on reads it every 2 seconds while not connected and con
 Decisions: [ADR 0086](decisions/0086-livelink-discovery.md). `tools/livelink_fake_server.py` is a stand-in that
 serves the recorded session and writes the file, for a bridge's tests.
 
-A bridge may send one line first, its **hello**: `{"t":"client","app":"Unity 6000.0","bridge":"1.1","caps":["skins"]}`
+A bridge may send one line first, its **hello**: `{"t":"client","app":"Unity 6000.0","bridge":"1.2.0","caps":["skins","lightmaps"]}`
 (`caps` since round 378: "skins" - it skins a rig's mesh itself, so Blendity sends it no deforms of one). Blendity's
 Live Link window lists the client by it. Nothing else a client sends is read.
 
@@ -388,3 +388,26 @@ set up, with no error:
 ```
 py tools/livelink_dump.py [port]
 ```
+
+## Completed lightmaps (task 0836, Unity bridge 1.2.0)
+
+A client advertising `lightmaps` receives these messages after sync and after a completed bake.
+A late hello works too. Page and binding IDs are decimal strings scoped to the current connection.
+A new sync resets the mapping.
+
+- `lightmap` carries `page`, integer `width` and `height` (1 to 2048) and exactly 12 bytes per texel.
+  `directLights` lists object IDs with direct light in the page (baked and subtractive).
+  `mixedLights` lists baked-indirect and shadowmask IDs, whose direct lighting remains realtime.
+  The Unity editor sets the linked direct lights' [baking output](https://docs.unity3d.com/2022.3/Documentation/ScriptReference/Light-bakingOutput.html)
+  to Mixed Subtractive while a successful assignment uses them. It preserves the previous output
+  for restoration and leaves realtime direct lighting available to dynamic receivers.
+  Rows run from v = 0 to v = 1. Each texel is little-endian linear float32 RGB, with no exposure or gamma step.
+- `lightmapbind` names the object `id`, its `page` and a fresh `binding`. An empty page removes the assignment.
+  A subsequent `mesh` with matching `id`, `lightmap` (the page ID) and `binding` carries the exact baked triangles
+  and `TEXCOORD_1`. The GLB uses the usual flipped V coordinate. Unity reverses it on import.
+  The chart already includes atlas placement, so renderer scale and offset are (1, 1, 0, 0).
+  Pending mesh work from another binding cannot restore a cleared page.
+- `lightmapdrop` retires a `page` ID when the bake is replaced or removed. Saved files stay on disk.
+
+The sender checks each contributing object's evaluated mesh and world transform against the bake hash.
+The bridge accepts up to 4,194,304 chart corners per object. See [Unity's setup and limits](../bridges/unity/README.md#bring-in-baked-lighting).

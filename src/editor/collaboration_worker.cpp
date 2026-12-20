@@ -1636,6 +1636,7 @@ EditorView Worker::view() {
   result.session_link = session_link_;
   result.session_passcode = admission_.passcode();
   result.nearby_sessions = nearby_sessions_;
+  result.joining = !join_session_.empty();
   result.labels = under(records, "labels/" + scene_ + "/");
   result.pins = under(records, "pins/" + scene_ + "/");
   result.attachments = under(records, "docs/names/");
@@ -1656,6 +1657,8 @@ EditorView Worker::view() {
   for (auto &connection : connections_) {
     if (!connection.peer.empty()) {
       ++result.peers;
+      result.connected_peers.push_back(connection.incoming ? "Host " + connection.peer.substr(0, 8) :
+          "Guest " + (connection.principal.empty() ? connection.peer : connection.principal).substr(0, 8));
       if (!connection.principal.empty())
         result.participants.emplace(connection.principal, "Guest " + connection.principal.substr(0, 8));
       continue;
@@ -1794,6 +1797,11 @@ void EditorCollaboration::resume_after_checkout() {
     paused_for_checkout_ = false;
   }
   wake_.notify_one();
+}
+
+NetworkView EditorCollaboration::network_view() {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return view_;
 }
 
 EditorView EditorCollaboration::view() {

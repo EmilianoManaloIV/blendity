@@ -36,6 +36,10 @@ The same ground in one document, by stage of the work - getting around, referenc
 # Installing and sharing
 Blendity comes as an installer for each system, from the Releases page on GitHub: a setup program for Windows that installs for you alone (no administrator needed) and opens .scene files with a double-click, an AppImage for Linux (one file: make it executable and run it) and a disk image for macOS. Your work is kept apart from the program, in a project folder - BlendityProject in your home folder unless you open another - so updating or removing Blendity never touches it. A project is just a folder with Assets inside, like Unity's: copy it to another machine and open a scene in it.
 ? Why is the project kept outside the program's folder? | The program's folder belongs to the installer: an update replaces it and an uninstall removes it. Your scenes, materials and renders must survive both.
+# Project folders and recovery
+File > New Project starts in an empty folder. File > Save Project saves the active scene and its edited assets. Keep Blendity.project and Assets together. File > Open Project reopens the last saved scene. File > Projects and Recovery lists ten-minute recovery copies. Open one, check it, then Save Project to keep it separately.
+In Blendity Hub, pin project folders you open often. Forget removes a bookmark and keeps your files. Check for Updates looks for new builds. Changelog opens Version History so you can read the release notes before installing.
+File > Set Up GitHub opens repository setup. Preview the ignore rules and the remote before confirming. In Version Control, open History and select a commit to inspect its parents and branches.
 # Coordinate work on a shared project
 Open File > Collaboration in a shared project, then open Scrum Board. Create a card for a scene that needs lighting, enter the lighting artist's name as its assignee and link the shared scene. The artist can filter by their name, open the scene from the card and move the card to Done when the lighting is finished.
 ! cmd:collaboration panel | Open Collaboration
@@ -628,11 +632,13 @@ Blendity sits between the programs: bring an engine's or a DCC's work in, refine
 ? You moved a chair in a .blend you brought in and exported glTF without Keep Transforms. What does Blender see? | The chair where you put it, but its vertices carry the move and its origin sits at the world's centre; Keep Transforms puts the move on the object and keeps its pivot.
 ? What does a Unity package carry back that an FBX export wouldn't? | The same GUIDs and prefabs with only your edits - scripts, Udon and VRChat's components as they were - so the project updates in place.
 # Shared projects: join a host on your network
+Open Window > Network. Use Host on LAN on one computer. On another, choose Refresh Nearby Sessions, select the host and Connect. Use Disconnect to leave.
 Open File > Collaboration and create a shared project from a simple scene. Choose Host Session, set the seat limit, and copy a private join link. On the other computer, paste the link into Join Session. The invitation is valid for one guest.
 > docs/guides/collaboration.md
 ! cmd:collaboration panel | Open File > Collaboration
 ? What happens if you lower the limit below the current number of participants? | Connected guests keep their seats. New joins wait until a seat opens.
 # Live Link: the world and the look
+Bake the lighting in Blendity with Unity Live Link connected. Check the receiving renderer's lightmap assignment and save the Unity scene to retain it. Keep Unity's own bake output separate.
 With a bridge connected, the look follows you as you light. The world - Gradient colours, Sky, HDRI, a plain colour, its strength - and the distance fog, the render's exposure and view transform, and the render camera's Bloom, Vignette and Color Grading are all sent as you change them. Blender builds them as its world and compositor, Unity as its RenderSettings (and a URP Volume when the project uses URP), Godot as a WorldEnvironment, Unreal as a SkyLight, an Exponential Height Fog and a Post Process Volume. A camera's other filters travel as data the engines keep. Each engine's own lighting is kept: Blender's comes back when the link stops, Unity's with Blendity Look's Restore Scene Lighting. Nothing needs re-sending: change the fog in Window > Lighting and the engine's fog moves with it.
 > docs/LIVELINK.md: world, render, filters; Unity Manual: Volumes (URP); Godot Docs: Environment and post-processing; Unreal: Post Process Volume
 ! cmd:window Lighting | Window > Lighting: the world and fog Live Link sends as you change them
@@ -1222,6 +1228,8 @@ A texture is a flat image, but a mesh is a surface in 3D. UV mapping gives every
 | Unwrap | U in the UV Editor / Unwrap button | U > Unwrap | done in the DCC tool
 | Smart UV Project | Smart UV button | U > Smart UV Project | Generate Lightmap UVs (similar idea)
 | Pack islands | Pack button | UV > Pack Islands | Lightmap packing
+# Choose a packing method
+Use Quick Pack to keep artwork upright. Compact Pack compares several row widths and keeps the largest scale. Press F9 after packing and change Method to compare the results from the same starting UVs.
 # Seams and islands
 A closed surface such as a sphere can't lie flat without cutting it. Seams are the cuts. Faces connected without crossing a seam form one island, and each island is flattened on its own. A cylinder needs one vertical seam plus the two cap rings: then the side unrolls into a rectangle and the caps become discs.
 # How Unwrap works (LSCM)
@@ -1846,6 +1854,7 @@ SketchUp and UModeler build models by drawing: a rectangle drawn on a face split
 ! cmd:create Plane; texture uvgrid; edit face; draw rectangle | A checker-textured Plane: draw a rectangle on it, then press P and pull - the squares stay the same size on the walls
 ! cmd:select Sphere; selectadd Cube; boolean difference modifier | Cut the Sphere out of the Cube as a live Boolean modifier
 ! cmd:create Shape: Box; edit face; ngon on | A Box in Edit Mode with N-gon Mode on
+Click a flat region to select it as one face. Mark its visible outline as sharp and as a UV seam together when the shading break and texture cut should match. Use separate marks when they differ. Turn N-gon Mode off to select individual triangles.
 ? You draw a circle across the teapot's round body. Where does it go, and what happens if half of it hangs past the teapot's side? | Onto the surface: on a curved patch Draw projects the shape - each point lands where the view sees the surface, and the mesh is cut along it, so the circle's faces lie on the body, selected for Push/Pull. Hanging past the side, part of it misses the surface (or wraps behind what you see), so the projection is refused and the shape is drawn flat as before; the log says why (task 0437).
 ? View or Closest: which do I want? | View (the default) puts the shape where you see it, as if it were thrown at the surface from the camera - what you drew is what you get on screen. Closest puts each point at the nearest place on the surface, so the shape keeps its size around a bend you look at from the side. Tab switches while you draw; the hint line says which.
 ! cmd:create Teapot; edit face; drawproject view; draw circle | Draw a circle onto the Teapot's body (click its centre and its rim on the body; Tab before the second click projects to the closest point), then press P
@@ -2162,7 +2171,7 @@ Every paper, book, manual, standard and library used anywhere in Blendity is in 
 # What the licence means
 The source is GPL-2.0-or-later, the same as Blender's; the executables are GPL-3.0-or-later, because they combine that source with Apache-2.0 libraries (Embree, OpenImageDenoise, MikkTSpace, the sky evaluation ported from Cycles) and Apache-2.0 combines with GPL version 3, not version 2 alone - Blender's own situation. Code copied from Blender's tree keeps its licence in licenses/; code ported from it keeps the origin's notice in its header (src/render/sky.cpp); ideas read from other programs (lilToon's lighting formulas, the CATS plugin's tools, Cascadeur's physics) are credited, with no code in the tree. The scenes, meshes, textures and renders you make are yours: the GPL covers the program, not its output.
 # Written with an AI, under a person's review
-Emiliano Manalo directs Blendity. Anthropic's Claude Code assisted through 1.0.0 and OpenAI Codex assisted with 1.1.0, including code, tests and manuals. Copyright belongs to Emiliano Manalo and contributors. Commit trailers credit the development tools. Optional AI Inbetweening downloads a model and runs it locally. Blendity collects no usage telemetry. Preferences > Updates controls daily version checks. Even with those off, missing libraries and MoonRay can trigger separate GitHub availability checks before download. Choose Never ask in each offer to stop its reminders. Collaboration shares permitted project data with peers. Git pushes transfer commits and author details to the remote. See docs/AI_DISCLOSURE.md and docs/PRIVACY.md.
+Emiliano Manalo directs Blendity. Anthropic's Claude Code assisted through 1.0.0 and OpenAI Codex assisted with 1.1.0 and 1.2.0, including code, tests and manuals. Copyright belongs to Emiliano Manalo and contributors. Commit trailers credit the development tools. Optional AI Inbetweening downloads a model and runs it locally. Blendity collects no usage telemetry. Preferences > Updates controls daily version checks. Even with those off, missing libraries and MoonRay can trigger separate GitHub availability checks before download. Choose Never ask in each offer to stop its reminders. Collaboration shares permitted project data with peers. Git pushes transfer commits and author details to the remote. See docs/AI_DISCLOSURE.md and docs/PRIVACY.md.
 > [GEA1] 1.6 Tools and the Asset Pipeline - why an editor documents its pipeline and its sources
 ? A paper you read became a feature. Where must its citation go so the books pick it up? | In a lesson's "> " line or research/FEATURES.md's row (and in the code's comment for the reader): tools/make_books.py --bib reads the lesson lines and the tracker into refs.bib, and --check fails until a chapter or an index cites the new entry.
 ? Why are the executables GPL-3.0-or-later when the source says GPL-2.0-or-later? | The executables combine the source with Apache-2.0 libraries and the Cycles sky port, and Apache-2.0 is compatible with GPL 3 but not with GPL 2 alone; the "or later" clause lets the combination go out under version 3, as Blender's binaries do.
@@ -2324,6 +2333,7 @@ A room is a Blockout piece whose shape is its air - what you walk in - and which
 ! cmd:blockout add box intersect 3 10 10 | An Intersect piece keeps only what is inside it: the whole building is cut to this box
 ! cmd:blockout set walls keep | The selected room keeps all its walls even inside another room (Walls: Keep walls)
 # Rooms
+For a turning staircase, choose L stairs. Drag the run, width and landing handles, then change the turn direction in the Inspector. Use a Portico for rows of posts with a roof or a Pergola for spaced rafters.
 - Merge with neighbours (the default): every room's air clears the walls of the rooms it overlaps. Keep walls: only the room's own air clears its walls, so it stands as a closed box inside a bigger room.
 - Add pieces stay solid inside a room - a column from floor to ceiling is one piece with both. A room cannot be carved out of a solid Add block; a Subtract piece does that.
 - A room's Operation is ignored (greyed in the Inspector, its help says why). A room with no thickness at all only clears the rooms it overlaps, and the status line says so.

@@ -54,10 +54,11 @@ class VoterLink {
   bool join(const std::string &offer, const std::string &approved_digest, const TransportOptions &options = {});
   bool approve_answer(const std::string &answer, const std::string &approved_digest);
   std::string local_invite();
-  SendResult send(const std::string &frame) { return protocol_.send(frame); }
+  SendResult send(const std::string &frame);
   VoterEvent poll();
   void close();
  private:
+  void flush();
   PeerTransport transport_;
   VoterLinkProtocol protocol_;
   std::string offer_, answer_, local_;

@@ -257,6 +257,8 @@ struct Prepared {
   std::shared_ptr<const ExportSkin> skin;  // (task 0268)
   std::vector<float> shape_weights;  // (round 351) per mesh.shape_keys
   std::vector<Vec2> uv2;             // (round 353) per corner of `mesh`: the lightmap UVs, when asked for
+  const std::vector<Vec2> *baked_uv = nullptr;
+  const RenderMesh *baked = nullptr;
   Mesh mesh;                  // output space and scale, winding reversed (its shape keys' offsets turned likewise)
   std::vector<Vec3> normals;  // per corner, output space
   std::vector<MaterialPtr> materials;
@@ -475,6 +477,15 @@ std::vector<Prepared> prepare(const std::vector<ExportItem> &items, const Export
       }
     /* (Round 417: an STL writes each triangle's own normal - the split normals, a third of its export, aren't needed.) */
     if (o.format != (int)ExportFormat::STL) p.normals = split_normals(m);
+    // Live Link bakes use source triangulation, including its diagonal on a warped quad.
+    if (it.baked_uv && !open_shape && !o.triangulate && det > 0) {
+      const auto &rm = src.render_mesh();
+      if (rm.tri_corner.size() == it.baked_uv->size() && rm.tri_face.size() * 3 == rm.tri_corner.size()) {
+        p.baked = &rm;
+        p.baked_uv = it.baked_uv;
+        if (!m.has_uvs()) m.uvs.assign(m.corner_verts.size(), Vec2());
+      }
+    }
     if (o.lightmap_uvs && !it.outline) p.uv2 = lightmap_uvs(m, true, kLightmapRes, kLightmapPadding);  // (round 353: on the mesh as written, its corners)
     if (!p.uv2.empty() && !(o.uvs && m.has_uvs()))
       Log::info("Export: %s has no UVs - its lightmap UVs go as its first set (UV0), so its textures follow them", p.name.c_str());
@@ -538,7 +549,7 @@ struct SplitVerts {
   std::vector<uint32_t> src;  // each vertex's index in the mesh (task 0268: its joints and weights)
   bool ids = false;
   std::unordered_map<SplitKey, uint32_t, SplitKeyHash> index;
-  uint32_t add(const Prepared &p, uint32_t corner, bool normals, bool uvs) {
+  uint32_t add(const Prepared &p, uint32_t corner, bool normals, bool uvs, const Vec2 *chart = nullptr) {
     SplitKey k;
     std::memset(&k, 0, sizeof(k));
     k.v = p.mesh.corner_verts[corner];
@@ -550,8 +561,8 @@ struct SplitVerts {
       const Vec2 t = p.mesh.uvs[corner];
       k.t[0] = t.x, k.t[1] = t.y;
     }
-    const bool second = p.uv2.size() == p.mesh.corner_verts.size();
-    if (second) k.t2[0] = p.uv2[corner].x, k.t2[1] = p.uv2[corner].y;
+    if (!chart && p.uv2.size() == p.mesh.corner_verts.size()) chart = &p.uv2[corner];
+    if (chart) k.t2[0] = chart->x, k.t2[1] = chart->y;
     Vec4 colour(1, 1, 1, 1);
     if (ca) colour = finite_colour(ca->domain == ColorAttribute::Domain::Point ? ca->rgba[k.v] : ca->rgba[corner]);
     if (ca) k.c[0] = colour.x, k.c[1] = colour.y, k.c[2] = colour.z, k.c[3] = colour.w;
@@ -561,7 +572,7 @@ struct SplitVerts {
     pos.push_back(p.mesh.positions[k.v]);
     if (normals) nrm.push_back(p.normals[corner]);
     if (uvs) uv.push_back(p.mesh.uvs[corner]);
-    if (second) uv2.push_back(p.uv2[corner]);
+    if (chart) uv2.push_back(*chart);
     if (ca) col.push_back(colour);
     if (ids) vid.push_back((float)k.v);
     src.push_back(k.v);
@@ -1935,7 +1946,19 @@ std::string export_gltf(const std::vector<ExportItem> &items, const ExportOption
       sv.ids = o.vertex_ids;
       sv.ca = m.render_colors();  // (task 0525)
       std::vector<uint32_t> idx;
-      for (size_t f = 0; f < m.face_count(); f++) {
+      if (p.baked) {
+        for (size_t t = 0; t < p.baked->tri_face.size(); t++) {
+          const size_t f = p.baked->tri_face[t];
+          if (m.material_of(f) != slot) continue;
+          // prepare reversed each polygon. Mirror its corner addresses and reverse triangle winding once.
+          for (size_t k : {0u, 2u, 1u}) {
+            const size_t i = 3 * t + k;
+            const uint32_t c = m.face_offsets[f] + (m.face_offsets[f + 1] - 1 - p.baked->tri_corner[i]);
+            idx.push_back(sv.add(p, c, o.normals, uv, &(*p.baked_uv)[i]));
+          }
+        }
+      }
+      else for (size_t f = 0; f < m.face_count(); f++) {
         if (m.material_of(f) != slot) continue;
         meshops::triangulate_face_local(m, f, local);
         for (uint32_t l : local) idx.push_back(sv.add(p, m.face_offsets[f] + l, o.normals, uv));

@@ -13,7 +13,7 @@
 
 namespace bl {
 
-const char *const kBlockoutPresetNames[kBlockoutPresets] = {"None", "Column", "Pilaster", "Beam", "Railing", "Roof", "Stairs L", "Stairs U", "Spiral Stairs", "Arcade"};
+const char *const kBlockoutPresetNames[kBlockoutPresets] = {"None", "Column", "Pilaster", "Beam", "Railing", "Roof", "Stairs L", "Stairs U", "Spiral Stairs", "Arcade", "Portico", "Pergola"};
 const char *const kBlockoutRoofStyleNames[kBlockoutRoofStyles] = {"Gable", "Hip", "Shed"};
 
 namespace {
@@ -36,6 +36,8 @@ int blockout_preset_from_words(const std::vector<std::string> &words, size_t fir
   if (w == "beam" || w == "lintel") return one(kPresetBeam);
   if (w == "railing" || w == "balustrade") return one(kPresetRailing);
   if (w == "roof") return one(kPresetRoof);
+  if (w == "portico") return one(kPresetPortico);
+  if (w == "pergola") return one(kPresetPergola);
   if (w == "arcade") return one(kPresetArcade);
   if (w == "spiral") return used = next == "stairs" ? 2 : 1, kPresetSpiral;
   if ((w == "stairs" || w == "stair") && (next == "l" || next == "u" || next == "spiral")) return used = 2, next == "l" ? kPresetStairsL : next == "u" ? kPresetStairsU : kPresetSpiral;
@@ -440,13 +442,50 @@ bool landing_stairs(Maker &mk, const BlockoutPiece &bp, bool u_turn, std::vector
   const float step = run / (float)n, dip = 0.25f * half / (float)n, up2 = half - dip, high2 = half + dip, side_in = std::min(0.1f * w, 0.05f);
   mk.stairs(Vec3(w, half, run), n, fill, Mat4::translate(Vec3(0.0f, 0.5f * half, 0.5f * run)));
   if (!u_turn) {
-    mk.box(-0.5f * w, 0.5f * w + (fill ? run : 0.5f * step), 0.0f, half, run - step, run + w);  // (the landing, and with Fill Under the mass under flight 2 in one box)
-    mk.stairs(Vec3(w, high2, run), n, fill, Mat4::translate(Vec3(0.5f * w + 0.5f * run, up2 + 0.5f * high2, run + 0.5f * w)) * rot_y(1.5707963f));
+    if (!all_finite({bp.second_run, bp.landing_extra})) return why->push_back("a landing dimension is not finite"), false;
+    const float upper = bp.second_run == 0.0f ? run : clamp_size(bp.second_run);
+    const float extra = std::max(0.0f, bp.landing_extra);
+    if (upper > kBig || extra > kBig) return why->push_back("its size is over 200 m"), false;
+    const float sign = bp.turn_left ? -1.0f : 1.0f;
+    const float corner = 0.5f * w + extra;
+    const float extent = corner + (fill ? upper : 0.5f * upper / (float)n);
+    mk.box(bp.turn_left ? -extent : -0.5f * w, bp.turn_left ? 0.5f * w : extent, 0.0f, half, run - step, run + w);
+    mk.stairs(Vec3(w, high2, upper), n, fill, Mat4::translate(Vec3(sign * (corner + 0.5f * upper), up2 + 0.5f * high2, run + 0.5f * w)) * rot_y(sign * 1.5707963f));
     return true;
   }
   mk.box(-0.5f * w, 1.5f * w, 0.0f, half, run - step, run + w);
   if (fill) mk.box(0.5f * w - side_in, 1.5f * w, 0.0f, half, 0.0f, run);
   mk.stairs(Vec3(w, high2, run), n, fill, Mat4::translate(Vec3(w, up2 + 0.5f * high2, 0.5f * run)) * rot_y(3.14159265f));
+  return true;
+}
+
+/* Portico: two rows of posts under a continuous cap. Pergola: four
+ * posts under two beams carrying spaced rafters. Each joint overlaps
+ * by half a member to keep the union connected on the solid path. */
+bool canopy(Maker &mk, const BlockoutPiece &p, Held &held, std::vector<std::string> *why) {
+  if (!all_finite({p.length, p.depth, p.height, p.post_size, p.thickness}))
+    return why->push_back("a canopy dimension is not finite"), false;
+  const float x = 0.5f * clamp_size(p.length), z = 0.5f * clamp_size(p.depth), h = clamp_size(p.height);
+  const float post = held.hold(clamp_size(p.post_size)), t = held.hold(clamp_size(p.thickness));
+  const bool open = p.preset == kPresetPergola;
+  const int count = std::min(64, std::max(2, p.count));
+  if (x > kBig / 2 || z > kBig / 2 || h > kBig) return why->push_back("its size is over 200 m"), false;
+  if (post >= z || post >= x || (open ? t : post) * count >= 2 * x || (open ? 1.5f : 1.0f) * t >= h)
+    return why->push_back("reduce Post Size, Thickness or Count to leave clear space"), false;
+  const float beam = h - (open ? 1.5f : 1.0f) * t;
+  const int columns = open ? 2 : count;
+  for (float side : {-z, z - post}) {
+    for (int i = 0; i < columns; ++i) {
+      const float left = -x + (2 * x - post) * ((float)i / (columns - 1));
+      mk.box(left, left + post, 0, beam + 0.5f * t, side, side + post);
+    }
+    if (open) mk.box(-x, x, beam, beam + t, side, side + post);
+  }
+  if (!open) mk.box(-x, x, beam, h, -z, z);
+  else for (int i = 0; i < count; ++i) {
+    const float left = -x + (2 * x - t) * ((float)i / (count - 1));
+    mk.box(left, left + t, h - t, h, -z, z);
+  }
   return true;
 }
 
@@ -528,6 +567,8 @@ bool blockout_preset_pieces(const BlockoutPiece &bp, uint64_t owner, const Mat4 
     case kPresetStairsL: ok = landing_stairs(mk, bp, false, &why); break;
     case kPresetStairsU: ok = landing_stairs(mk, bp, true, &why); break;
     case kPresetSpiral: ok = spiral_pieces(mk, bp, &why); break;
+    case kPresetPortico:
+    case kPresetPergola: ok = canopy(mk, bp, held, &why); break;
     case kPresetArcade: ok = arcade_pieces(mk, bp, held, &why); break;
     default: break;
   }
@@ -537,7 +578,7 @@ bool blockout_preset_pieces(const BlockoutPiece &bp, uint64_t owner, const Mat4 
     if (why.size() == notes_first) why.push_back("its numbers make nothing");
     return false;
   }
-  const char *what = bp.preset == kPresetRailing ? "posts and rails" : bp.preset == kPresetRoof ? "sheets" : bp.preset == kPresetArcade ? "columns and arches" : "plinth and capital";
+  const char *what = bp.preset == kPresetPortico || bp.preset == kPresetPergola ? "canopy members" : bp.preset == kPresetRailing ? "posts and rails" : bp.preset == kPresetRoof ? "sheets" : bp.preset == kPresetArcade ? "columns and arches" : "plinth and capital";
   held.say(what, &why);
   return true;
 }
@@ -559,7 +600,14 @@ void blockout_preset_defaults(BlockoutPiece &p, int preset) {
     case kPresetBeam: p.size = {4.0f, 0.3f, 0.3f}; break;
     case kPresetRailing: p.length = 5.0f, p.rail_height = 1.0f, p.post_spacing = 1.0f, p.post_size = 0.08f, p.rail_size = 0.05f, p.bottom_rail = true; break;
     case kPresetRoof: p.length = 6.0f, p.span = 4.0f, p.pitch = 30.0f, p.overhang = 0.3f, p.thickness = 0.0f, p.roof_style = kRoofGable; break;
+    case kPresetPortico:
+    case kPresetPergola:
+      p.length = 6.0f, p.height = 3.0f, p.depth = 3.0f, p.post_size = 0.3f, p.thickness = 0.2f;
+      p.count = preset == kPresetPortico ? 4 : 9;
+      break;
     case kPresetStairsL:
+      p.second_run = p.landing_extra = 0.0f, p.turn_left = false;
+      [[fallthrough]];
     case kPresetStairsU: p.stair_width = 1.0f, p.total_height = 3.0f, p.length = 2.0f, p.steps = 8, p.fill_under = true; break;
     case kPresetSpiral: p.radius = 1.0f, p.inner_radius = 0.1f, p.total_height = 3.0f, p.steps = 16, p.turn = 270.0f, p.fill_under = true; break;
     case kPresetArcade: p.count = 4, p.span = 2.5f, p.column_width = 0.4f, p.height = 3.0f, p.arch_rise = 0.0f, p.depth = 0.5f, p.arch_thickness = 0.3f, p.segments = 24; break;
@@ -575,7 +623,15 @@ void blockout_preset_numbers(BlockoutPiece &p, const std::vector<float> &n) {
     case kPresetBeam: at(0, p.size.x), at(1, p.size.y), at(2, p.size.z); break;
     case kPresetRailing: at(0, p.length), at(1, p.rail_height); break;
     case kPresetRoof: at(0, p.length), at(1, p.span), at(2, p.pitch); break;
+    case kPresetPortico:
+    case kPresetPergola:
+      at(0, p.length), at(1, p.height), at(2, p.depth), at(3, p.post_size), at(4, p.thickness);
+      if (n.size() > 5 && finite_bits(n[5])) p.count = (int)std::lround(clamp_num(n[5], 2, 64));
+      break;
     case kPresetStairsL:
+      at(4, p.second_run), at(5, p.landing_extra);
+      if (n.size() > 6) p.turn_left = n[6] != 0;
+      [[fallthrough]];
     case kPresetStairsU:
       at(0, p.stair_width), at(1, p.total_height), at(2, p.length);
       if (n.size() > 3 && finite_bits(n[3])) p.steps = clamp_count((int)std::lround(std::min(1e6f, std::max(-1e6f, n[3]))));
@@ -635,11 +691,21 @@ bool blockout_preset_bounds(const BlockoutPiece &p, Vec3 &lo, Vec3 &hi) {
       else lo = Vec3(-a, 0.0f, -b), hi = Vec3(a, s(blockout_roof_ridge(p)) + s(p.thickness), b);
       break;
     }
+    case kPresetPortico:
+    case kPresetPergola:
+      lo = Vec3(-0.5f * s(p.length), 0, -0.5f * s(p.depth));
+      hi = Vec3(-lo.x, s(p.height), -lo.z);
+      break;
     case kPresetStairsL:
     case kPresetStairsU: {
       const float w = s(p.stair_width), run = s(p.length);
       lo = Vec3(-0.5f * w, 0.0f, 0.0f);
-      hi = p.preset == kPresetStairsU ? Vec3(1.5f * w, s(p.total_height), run + w) : Vec3(0.5f * w + run, s(p.total_height), run + w);
+      hi = Vec3(1.5f * w, s(p.total_height), run + w);
+      if (p.preset == kPresetStairsL) {
+        const float reach = 0.5f * w + s(std::max(0.0f, p.landing_extra)) + (p.second_run == 0 ? run : s(p.second_run));
+        hi.x = p.turn_left ? 0.5f * w : reach;
+        if (p.turn_left) lo.x = -reach;
+      }
       break;
     }
     case kPresetSpiral: {
@@ -689,11 +755,12 @@ struct SetKey {
 
 constexpr unsigned bit(int preset) { return 1u << preset; }
 constexpr unsigned kColumns = bit(kPresetColumn) | bit(kPresetPilaster);
+constexpr unsigned kCanopies = bit(kPresetPortico) | bit(kPresetPergola);
 constexpr unsigned kStairsLU = bit(kPresetStairsL) | bit(kPresetStairsU);
 
 const SetKey kSetKeys[] = {
     {"radius", 'f', &BlockoutPiece::radius, nullptr, nullptr, kBlockoutMinSize, kBlockoutMaxSize, kColumns | bit(kPresetSpiral)},
-    {"height", 'f', &BlockoutPiece::height, nullptr, nullptr, kBlockoutMinSize, kBlockoutMaxSize, kColumns | bit(kPresetArcade)},
+    {"height", 'f', &BlockoutPiece::height, nullptr, nullptr, kBlockoutMinSize, kBlockoutMaxSize, kColumns | bit(kPresetArcade) | kCanopies},
     {"segments", 'i', nullptr, &BlockoutPiece::segments, nullptr, 3, 256, bit(kPresetColumn) | bit(kPresetArcade)},
     {"shaft", 'b', nullptr, nullptr, &BlockoutPiece::square, 0, 1, bit(kPresetColumn)},
     {"baseheight", 'f', &BlockoutPiece::base_height, nullptr, nullptr, 0.0f, kBlockoutMaxSize, kColumns},
@@ -701,27 +768,30 @@ const SetKey kSetKeys[] = {
     {"basewidth", 'f', &BlockoutPiece::base_width, nullptr, nullptr, kBlockoutMinSize, kBlockoutMaxSize, kColumns},
     {"capitalwidth", 'f', &BlockoutPiece::capital_width, nullptr, nullptr, kBlockoutMinSize, kBlockoutMaxSize, kColumns},
     {"taper", 'p', &BlockoutPiece::taper, nullptr, nullptr, 0.05f, 2.0f, kColumns},
-    {"length", 'f', &BlockoutPiece::length, nullptr, nullptr, kBlockoutMinSize, kBlockoutMaxSize, bit(kPresetRailing) | bit(kPresetRoof) | kStairsLU},
+    {"length", 'f', &BlockoutPiece::length, nullptr, nullptr, kBlockoutMinSize, kBlockoutMaxSize, bit(kPresetRailing) | bit(kPresetRoof) | kStairsLU | kCanopies},
     {"spacing", 'f', &BlockoutPiece::post_spacing, nullptr, nullptr, kBlockoutMinSize, kBlockoutMaxSize, bit(kPresetRailing)},
-    {"postsize", 'f', &BlockoutPiece::post_size, nullptr, nullptr, kBlockoutMinSize, kBlockoutMaxSize, bit(kPresetRailing)},
+    {"postsize", 'f', &BlockoutPiece::post_size, nullptr, nullptr, kBlockoutMinSize, kBlockoutMaxSize, bit(kPresetRailing) | kCanopies},
     {"railsize", 'f', &BlockoutPiece::rail_size, nullptr, nullptr, kBlockoutMinSize, kBlockoutMaxSize, bit(kPresetRailing)},
     {"railheight", 'f', &BlockoutPiece::rail_height, nullptr, nullptr, kBlockoutMinSize, kBlockoutMaxSize, bit(kPresetRailing)},
     {"bottomrail", 'b', nullptr, nullptr, &BlockoutPiece::bottom_rail, 0, 1, bit(kPresetRailing)},
     {"span", 'f', &BlockoutPiece::span, nullptr, nullptr, kBlockoutMinSize, kBlockoutMaxSize, bit(kPresetRoof) | bit(kPresetArcade)},
     {"pitch", 'p', &BlockoutPiece::pitch, nullptr, nullptr, 0.0f, 85.0f, bit(kPresetRoof)},
     {"overhang", 'p', &BlockoutPiece::overhang, nullptr, nullptr, 0.0f, kBlockoutMaxSize, bit(kPresetRoof)},
-    {"thickness", 'p', &BlockoutPiece::thickness, nullptr, nullptr, 0.0f, kBlockoutMaxSize, bit(kPresetRoof)},
+    {"thickness", 'p', &BlockoutPiece::thickness, nullptr, nullptr, 0.0f, kBlockoutMaxSize, bit(kPresetRoof) | kCanopies},
     {"totalheight", 'f', &BlockoutPiece::total_height, nullptr, nullptr, kBlockoutMinSize, kBlockoutMaxSize, kStairsLU | bit(kPresetSpiral)},
+    {"secondrun", 'f', &BlockoutPiece::second_run, nullptr, nullptr, 0, kBlockoutMaxSize, bit(kPresetStairsL)},
+    {"landingextra", 'f', &BlockoutPiece::landing_extra, nullptr, nullptr, 0, kBlockoutMaxSize, bit(kPresetStairsL)},
+    {"turnleft", 'b', nullptr, nullptr, &BlockoutPiece::turn_left, 0, 1, bit(kPresetStairsL)},
     {"flightwidth", 'f', &BlockoutPiece::stair_width, nullptr, nullptr, kBlockoutMinSize, kBlockoutMaxSize, kStairsLU},
     {"steps", 'i', nullptr, &BlockoutPiece::steps, nullptr, 1, 256, kStairsLU | bit(kPresetSpiral)},
     {"fill", 'b', nullptr, nullptr, &BlockoutPiece::fill_under, 0, 1, kStairsLU | bit(kPresetSpiral)},
     {"innerradius", 'f', &BlockoutPiece::inner_radius, nullptr, nullptr, 0.0f, kBlockoutMaxSize, bit(kPresetSpiral)},
     {"turn", 'p', &BlockoutPiece::turn, nullptr, nullptr, -1440.0f, 1440.0f, bit(kPresetSpiral)},
-    {"count", 'i', nullptr, &BlockoutPiece::count, nullptr, 1, 256, bit(kPresetArcade)},
+    {"count", 'i', nullptr, &BlockoutPiece::count, nullptr, 1, 256, bit(kPresetArcade) | kCanopies},
     {"columnwidth", 'f', &BlockoutPiece::column_width, nullptr, nullptr, kBlockoutMinSize, kBlockoutMaxSize, bit(kPresetArcade)},
     {"archrise", 'p', &BlockoutPiece::arch_rise, nullptr, nullptr, 0.0f, kBlockoutMaxSize, bit(kPresetArcade)},
     {"archthickness", 'f', &BlockoutPiece::arch_thickness, nullptr, nullptr, kBlockoutMinSize, kBlockoutMaxSize, bit(kPresetArcade)},
-    {"depth", 'f', &BlockoutPiece::depth, nullptr, nullptr, kBlockoutMinSize, kBlockoutMaxSize, bit(kPresetArcade)},
+    {"depth", 'f', &BlockoutPiece::depth, nullptr, nullptr, kBlockoutMinSize, kBlockoutMaxSize, bit(kPresetArcade) | kCanopies},
 };
 
 bool number_word(const std::string &w, float &out) {
@@ -736,7 +806,7 @@ bool number_word(const std::string &w, float &out) {
 
 const char *blockout_preset_set_words() {
   return "shaft round|square | baseheight|capitalheight|basewidth|capitalwidth <m> | taper <share> | length <m> | spacing|postsize|railsize|railheight <m> | bottomrail on|off | "
-         "roofstyle gable|hip|shed | pitch <degrees> | ridge <m> | overhang|thickness <m> | span <m> | totalheight <m> | flightwidth <m> | steps <n> | fill on|off | innerradius <m> | "
+         "roofstyle gable|hip|shed | pitch <degrees> | ridge <m> | overhang|thickness <m> | span <m> | totalheight <m> | flightwidth|secondrun|landingextra <m> | turnleft on|off | steps <n> | fill on|off | innerradius <m> | "
          "turn <degrees> | count <n> | columnwidth|archrise|archthickness|depth <m> | radius|height <m> | segments <n>";
 }
 
@@ -771,6 +841,8 @@ bool blockout_preset_set(BlockoutPiece &p, const std::string &key, const std::ve
     }
     float v = 0.0f;
     if (values.empty() || !number_word(values[0], v)) return true;
+    if (reads(kCanopies) && k == "count") v = clamp_num(v, 2, 64);
+    if (reads(kCanopies) && k == "thickness") v = std::max(kBlockoutMinSize, v);
     if (s.kind == 'i') p.*s.i = (int)std::lround(std::min(s.hi, std::max(s.lo, v)));
     else p.*s.f = std::min(s.hi, std::max(s.lo, v));
     ok = true;

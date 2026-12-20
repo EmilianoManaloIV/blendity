@@ -48,8 +48,8 @@ const char *blockout_style_words(int opening);
 
 /* Round 500 (task 0484): architectural presets. A preset piece is ONE piece (one object, one set of handles, one undo step) whose numbers the snapshot makes into kernel
  * pieces (blockout_preset_pieces), as a styled window's are. It is no opening and no room. Round 500 adds Roof, the class of a roof's top faces, after Leaf. */
-enum BlockoutPreset { kPresetNone = 0, kPresetColumn, kPresetPilaster, kPresetBeam, kPresetRailing, kPresetRoof, kPresetStairsL, kPresetStairsU, kPresetSpiral, kPresetArcade };
-constexpr int kBlockoutPresets = 10;
+enum BlockoutPreset { kPresetNone = 0, kPresetColumn, kPresetPilaster, kPresetBeam, kPresetRailing, kPresetRoof, kPresetStairsL, kPresetStairsU, kPresetSpiral, kPresetArcade, kPresetPortico, kPresetPergola };
+constexpr int kBlockoutPresets = kPresetPergola + 1;
 extern const char *const kBlockoutPresetNames[kBlockoutPresets];
 enum BlockoutRoofStyle { kRoofGable = 0, kRoofHip, kRoofShed };
 constexpr int kBlockoutRoofStyles = 3;
@@ -286,6 +286,9 @@ struct BlockoutPiece : ComponentBase<BlockoutPiece> {
   float overhang = 0.3f;                // Roof: how far the roof's base reaches past the walls it covers on every side
   float thickness = 0.0f;               // Roof: the thickness of the sheet, straight down; 0: a solid roof
   float total_height = 3.0f;            // Stairs L / U, Spiral: the height the last step reaches
+  float second_run = 0.0f;            // Stairs L: zero follows Length for existing scenes
+  float landing_extra = 0.0f;         // Extra travel in the turn direction before flight two
+  bool turn_left = false;
   float stair_width = 1.0f;             // Stairs L / U: the flights' and the landing's width
   float turn = 270.0f;                  // Spiral: how far the steps turn, degrees (negative: the other way; held to 1440 and to 170 a step)
   float column_width = 0.4f, arch_thickness = 0.3f;  // Arcade (its Arch Rise is the window's field: 0 is a half circle); the ring's width at the springing
@@ -495,7 +498,7 @@ GameObject *blockout_of_piece(const GameObject &piece);
 struct BlockoutHandle {
   enum Kind { BoxFace, CylRadius, CylCap, SphereRadius, Thickness, OpenWidth, OpenHead, OpenSill, OutlinePoint, OutlineAdd, Blend, Preset };
   Kind kind = BoxFace;
-  int axis = 0;     // the own axis a box face or a cylinder's cap stands on (a Preset's: 0 length / width along X, 1 its top, 2 across / along Z, 3 its radius); an outline's point, or (OutlineAdd) the segment's first point
+  int axis = 0;     // the own axis a box face or a cylinder's cap stands on (a Preset's: 0 length / width along X, 1 its top, 2 across / along Z, 3 its radius, 4 upper run, 5 flight width, 6 landing extension); an outline's point, or (OutlineAdd) the segment's first point
   Vec3 at, dir;     // where it is, and the unit way out
   std::string name; // what the console calls it: "+x" "-x" "+y" "-y" "+z" "-z", "top", "bottom", "side", "radius", "wall", "width", "head", "sill", "blend" (a radius outside the face that looks at the viewer)
 };

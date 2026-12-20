@@ -3276,7 +3276,7 @@ void Editor::draw_edit_tools(ui::Layout &lay) {
         Recti nr = lay.row(u.row_h() + u.px(2));
         const int nw = (nr.w - u.px(16)) / 3;
         if (u.button({nr.x + u.px(4), nr.y, nw * 2 + u.px(4), nr.h}, ngon_mode_ ? "N-gon Mode: On" : "N-gon Mode: Off", ngon_mode_, Icon::Face))
-          ngon_mode_ = !ngon_mode_;
+          set_ngon_mode(!ngon_mode_);
         u.tooltip("SketchUp-style faces: a flat region of faces acts as one face (inner edges hidden,\n"
                   "one click selects it all, Push/Pull moves it all).");
         if (u.button({nr.x + u.px(12) + 2 * nw, nr.y, nw, nr.h}, knife_.active ? std::string("Knife (on)") : with_key("Knife", "mesh.knife"), knife_.active))

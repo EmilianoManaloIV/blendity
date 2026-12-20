@@ -13,6 +13,7 @@ namespace Blendity.LiveLink
     {
         public float[] Positions;   // x, y, z per vertex (Unity's axes)
         public float[] Normals;     // x, y, z per vertex
+        public readonly List<float> LightmapUvs = new List<float>();
         public float[] Uvs;         // u, v per vertex
         public int[] VertexOf;      // each vertex's mesh vertex (what a deform's positions are indexed by)
         public int[] NormalGroup;   // vertices that share a mesh vertex and had the same normal: one smooth normal
@@ -104,6 +105,16 @@ namespace Blendity.LiveLink
             int verts = p.Length / 3;
             float[] nm = at.Get("NORMAL") != null ? Floats(doc, bin, (int)at.GetNumber("NORMAL"), out n) : new float[verts * 3];
             float[] t = at.Get("TEXCOORD_0") != null ? Floats(doc, bin, (int)at.GetNumber("TEXCOORD_0"), out n) : new float[verts * 2];
+            if (at.Get("TEXCOORD_1") != null)
+            {
+                var chart = Floats(doc, bin, (int)at.GetNumber("TEXCOORD_1"), out n);
+                if (chart.Length != verts * 2) throw new FormatException("Invalid lightmap UV count");
+                for (int i = 0; i < chart.Length; i += 2)
+                {
+                    mesh.LightmapUvs.Add(chart[i]);
+                    mesh.LightmapUvs.Add(1f - chart[i + 1]);
+                }
+            }
             float[] v = at.Get("_VERT") != null ? Floats(doc, bin, (int)at.GetNumber("_VERT"), out n) : null;
             ReadSkinAndTargets(doc, bin, prim, at, mesh, verts);
             for (int i = 0; i < verts; i++)

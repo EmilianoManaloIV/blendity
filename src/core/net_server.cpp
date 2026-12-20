@@ -193,6 +193,7 @@ struct Client {
   uint64_t head = 0, tail = 0, barrier = 0;
   std::unordered_map<uint64_t, uint64_t> where;
   bool ready = false;  // (guarded by the server's mutex)
+  std::chrono::steady_clock::time_point poll_hello{};  // sender only
   std::string first;   // the client's first line, read by its thread (task 0274); `hello` holds it once whole
   bool first_done = false;
   std::string hello;   // (guarded by m)
@@ -243,13 +244,24 @@ void Server::Impl::accept_loop() {
   }
 }
 
-/* The next message for the client, or false when it should stop (closed, the server stopping). Between messages
- * every 100 ms it checks that the peer is still there. */
+/* Poll on sender startup and the first outgoing wake. After that, keep polling for a late
+ * hello even with a permanently busy outgoing queue. A legacy client can stay silent, so
+ * limit these nonblocking probes rather than polling the socket for every object. */
 bool Server::Impl::take_next(Client &c, Msg &out) {
+  using Clock = std::chrono::steady_clock;
   for (;;) {
     std::unique_lock<std::mutex> lk(c.m);
     c.cv.wait_for(lk, std::chrono::milliseconds(100), [&] { return (!c.q.empty() && !paused) || !c.alive || stopping; });
     if (!c.alive || stopping) return false;
+    if (c.q.empty() || paused || (!c.first_done && Clock::now() >= c.poll_hello)) {
+      lk.unlock();
+      const bool was_done = c.first_done;
+      if (peer_closed(c.s, c.first, c.first_done)) return false;
+      c.poll_hello = Clock::now() + std::chrono::milliseconds(10);
+      lk.lock();
+      if (!c.alive || stopping) return false;
+      if (c.first_done && !was_done) c.hello = c.first;
+    }
     if (!c.q.empty() && !paused) {
       out = std::move(c.q.front());
       c.q.pop_front();
@@ -257,19 +269,17 @@ bool Server::Impl::take_next(Client &c, Msg &out) {
       c.queued -= out.data->size();
       return true;
     }
-    lk.unlock();
-    const bool was_done = c.first_done;
-    if (peer_closed(c.s, c.first, c.first_done)) return false;
-    if (c.first_done && !was_done) {
-      std::lock_guard<std::mutex> hk(c.m);
-      c.hello = c.first;
-    }
   }
 }
 
 void Server::Impl::sender(const std::shared_ptr<Client> &c) {
   Msg msg;
-  while (take_next(*c, msg)) {
+  const bool closed = peer_closed(c->s, c->first, c->first_done);
+  if (c->first_done) {
+    std::lock_guard<std::mutex> hk(c->m);
+    c->hello = c->first;
+  }
+  while (!closed && take_next(*c, msg)) {
     if (!send_all(c->s, *msg.data, [&] { return c->alive && !stopping; })) break;
     messages++;
     bytes += msg.data->size();

@@ -14076,6 +14076,218 @@ static void tests_round677() {
   });
 }
 
+static void tests_round838() {
+  using uvops::PackMethod;
+  test("UV packing (0838): Compact recovers a wasted shelf without shrinking the gaps", [] {
+    Mesh source;
+    for (int f = 0; f < 3; ++f) {
+      for (Vec2 p : {Vec2(0, 0), Vec2(1, 0), Vec2(1, 1), Vec2(0, 1)}) {
+        source.corner_verts.push_back((uint32_t)source.positions.size());
+        source.positions.push_back({p.x + 2 * f, p.y, 0});
+        source.uvs.push_back(p);
+      }
+      source.face_offsets.push_back((uint32_t)source.uvs.size());
+    }
+    Mesh standard = source, compact = source;
+    uvops::pack_islands(standard, nullptr);
+    uvops::pack_islands(compact, nullptr, 0.02f, true, PackMethod::Compact);
+    CHECK(uv_area_total(compact) > 1.8f * uv_area_total(standard));
+    for (PackMethod method : {PackMethod::Standard, PackMethod::Quick, PackMethod::Compact}) {
+      Mesh a = source, b = source;
+      uvops::pack_islands(a, nullptr, 0.02f, true, method);
+      uvops::pack_islands(b, nullptr, 0.02f, true, method);
+      Vec2 lo[3], hi[3];
+      for (int i = 0; i < 3; ++i) {
+        lo[i] = {1, 1};
+        hi[i] = {0, 0};
+        for (int k = 4 * i; k < 4 * i + 4; ++k) {
+          Vec2 p = a.uvs[k];
+          CHECK(p.x >= 0 && p.x <= 1 && p.y >= 0 && p.y <= 1);
+          CHECK(p.x == b.uvs[k].x && p.y == b.uvs[k].y);
+          lo[i] = {std::min(lo[i].x, p.x), std::min(lo[i].y, p.y)};
+          hi[i] = {std::max(hi[i].x, p.x), std::max(hi[i].y, p.y)};
+        }
+        for (int j = 0; j < i; ++j) {
+          float gap = std::max({lo[i].x - hi[j].x, lo[j].x - hi[i].x, lo[i].y - hi[j].y, lo[j].y - hi[i].y});
+          CHECK(gap > 0.018f);
+        }
+      }
+    }
+  });
+  test("UV packing (0838): Quick keeps a tilted tall island upright and respects the mask", [] {
+    Mesh source;
+    source.positions = {{0, 0, 0}, {1, 0, 0}, {0, 1, 0}, {1, 1, 0}};
+    source.face_offsets = {0, 3, 6};
+    source.corner_verts = {0, 1, 2, 2, 1, 3};
+    source.uvs = {{0, 0}, {1, 0.25f}, {-1, 4}, {-1, 4}, {1, 0.25f}, {0, 4.25f}};
+    const uvops::Mask mask{1, 0};
+    for (PackMethod method : {PackMethod::Quick, PackMethod::Compact}) {
+      Mesh m = source;
+      uvops::pack_islands(m, &mask, 0.02f, true, method);
+      for (int i = 3; i < 6; ++i)
+        CHECK(m.uvs[i].x == source.uvs[i].x && m.uvs[i].y == source.uvs[i].y);
+      if (method == PackMethod::Quick) {
+        Vec2 u = m.uvs[1] - m.uvs[0], v = m.uvs[2] - m.uvs[0];
+        CHECK(u.x > 0 && v.y > 0);
+        CHECK_NEAR(u.y, 0.25f * u.x, 1e-6f);
+        CHECK_NEAR(v.y, 4 * u.x, 1e-6f);
+        CHECK_NEAR(v.x, -u.x, 1e-6f);
+      }
+    }
+    source.uvs.assign(6, Vec2(0, 0));
+    uvops::pack_islands(source, nullptr, 0, true, PackMethod::Compact);
+    for (Vec2 p : source.uvs) CHECK(std::isfinite(p.x) && std::isfinite(p.y));
+  });
+}
+
+static void tests_round839() {
+  auto setup = [](Editor &ed) {
+    ed.init_headless(1000, 680);
+    ed.command("select Cube");
+    GameObject *g = ed.selected_object();
+    if (!g || !g->get<MeshFilter>()) return false;
+    auto m = std::make_shared<Mesh>();
+    m->add_vert({-1, 0, -1});
+    m->add_vert({-1, 0, 1});
+    m->add_vert({1, 0, 1});
+    m->add_vert({1, 0, -1});
+    m->add_face({0, 1, 2});
+    m->add_face({0, 2, 3});
+    m->touch();
+    g->get<MeshFilter>()->mesh = m;
+    ed.command("fsel 0");
+    ed.step_frame_headless();
+    return true;
+  };
+  test("N-gon mode (0839): a selected flat pair hides its diagonal and box selection follows the one face dot", [&] {
+    Editor ed;
+    const bool ok = setup(ed);
+    CHECK(ok);
+    if (!ok) return;
+    CHECK(ed.edit_face_selected(0) && !ed.edit_face_selected(1));
+    CHECK(ed.cage_edge_for_test(0, 2) != 0);
+    ed.command("ngon on");
+    CHECK(ed.edit_face_selected(0) && ed.edit_face_selected(1));
+    CHECK(ed.cage_edge_for_test(0, 2) == 0 && ed.cage_edge_for_test(0, 1) != 0);
+    ed.command("fsel");
+    ed.step_frame_headless();
+    int x = 0, y = 0;
+    CHECK(ed.screen_of_for_test(ed.selected_object()->world_position(), x, y));
+    ed.edit_box_for_test({x - 3, y - 3, 7, 7});
+    CHECK(ed.edit_face_selected(0) && ed.edit_face_selected(1));
+    ed.command("edit edge");
+    CHECK(ed.edge_sel_count_for_test() == 4);
+    ed.command("esel 0 2");
+    CHECK(ed.edge_sel_count_for_test() == 0);
+    ed.command("esel 0 1 1 2 2 3 3 0");
+    ed.command("edit face");
+    CHECK(ed.edit_face_selected(0) && ed.edit_face_selected(1));
+    ed.command("ngon off");
+    ed.command("fsel 1");
+    CHECK(!ed.edit_face_selected(0) && ed.edit_face_selected(1));
+    CHECK(ed.cage_edge_for_test(0, 2) != 0);
+  });
+  test("N-gon mode (0839): mark and clear hard edges and seams together or independently without cutting the diagonal", [&] {
+    Editor ed;
+    const bool ok = setup(ed);
+    CHECK(ok);
+    if (!ok) return;
+    auto mesh = [&]() -> const Mesh & { return *ed.selected_object()->get<MeshFilter>()->mesh; };
+    ed.command("ngon on");
+    ed.command("fsel 1");
+    ed.command("edittool mark_sharp_seam");
+    ed.step_frame_headless();
+    CHECK(mesh().seams.size() == 4 && mesh().seams == mesh().sharp_edges);
+    CHECK(!mesh().is_seam(0, 2) && mesh().face_count() == 2);
+    ed.command("edittool clear_seam");
+    CHECK(mesh().seams.empty() && mesh().sharp_edges.size() == 4);
+    ed.command("edittool mark_seam");
+    ed.command("edittool clear_sharp");
+    CHECK(mesh().sharp_edges.empty() && mesh().seams.size() == 4);
+    ed.command("edittool mark_sharp");
+    CHECK(mesh().sharp_edges == mesh().seams);
+    ed.step_frame_headless();
+    ed.command("edittool clear_sharp_seam");
+    CHECK(mesh().sharp_edges.empty() && mesh().seams.empty());
+    ed.command("undo");
+    CHECK(mesh().seams.size() == 4 && mesh().seams == mesh().sharp_edges);
+  });
+  test("N-gon mode (0839): Inset makes a single rim around the selected pair", [&] {
+    Editor ed;
+    const bool ok = setup(ed);
+    CHECK(ok);
+    if (!ok) return;
+    ed.command("ngon on");
+    ed.command("edittool inset");
+    const Mesh &m = *ed.selected_object()->get<MeshFilter>()->mesh;
+    CHECK(m.face_count() == 6 && m.vert_count() == 8);
+    size_t cap = 0;
+    for (size_t f = 0; f < m.face_count(); ++f)
+      if (ed.edit_face_selected(f)) {
+        CHECK(m.face_size(f) == 3);
+        ++cap;
+      }
+    CHECK(cap == 2);
+  });
+  test("N-gon mode (0839): half-degree neighbors cannot wrap the selection around a cylinder", [] {
+    Editor ed;
+    ed.init_headless(1000, 680);
+    ed.command("select Cube");
+    GameObject *g = ed.selected_object();
+    CHECK(g && g->get<MeshFilter>());
+    if (!g || !g->get<MeshFilter>()) return;
+    g->get<MeshFilter>()->mesh = primitives::cylinder(1.0f, 2.0f, 720);
+    ed.command("ngon on");
+    ed.command("fsel 0");
+    CHECK(ed.edit_face_selected(0));
+    for (size_t f = 1; f < 722; ++f) CHECK(!ed.edit_face_selected(f));
+    CHECK(ed.cage_edge_for_test(2, 3) != 0);
+  });
+  test("N-gon mode (0839): Select Coplanar then Dissolve never includes a hidden diagonal", [&] {
+    Editor ed;
+    const bool ok = setup(ed);
+    CHECK(ok);
+    if (!ok) return;
+    ed.command("ngon on");
+    ed.command("esel 0 1 1 2 2 3 3 0");
+    ed.command("editop select_coplanar");
+    CHECK(ed.edge_sel_count_for_test() == 4);
+    ed.command("editop dissolve");
+    CHECK(ed.selected_object()->get<MeshFilter>()->mesh->face_count() == 2);
+    auto bend = [&](float height) {
+      Mesh &m = *mesh_make_mutable(ed.selected_object()->get<MeshFilter>()->mesh);
+      m.positions[3].y = height;
+      ++m.deform_version;
+    };
+    bend(0.005f);
+    ed.command("esel 0 2");
+    CHECK(ed.edge_sel_count_for_test() == 1);
+    bend(0);
+    ed.command("editop dissolve");
+    CHECK(ed.edge_sel_count_for_test() == 0);
+    CHECK(ed.selected_object()->get<MeshFilter>()->mesh->face_count() == 2);
+  });
+  test("N-gon mode (0839): material boundaries and deformed creases remain edges", [&] {
+    Editor ed;
+    const bool ok = setup(ed);
+    CHECK(ok);
+    if (!ok) return;
+    ed.command("ngon on");
+    Mesh &m = *mesh_make_mutable(ed.selected_object()->get<MeshFilter>()->mesh);
+    m.face_material = {0, 1};
+    m.touch();
+    ed.command("fsel 0");
+    CHECK(ed.edit_face_selected(0) && !ed.edit_face_selected(1));
+    CHECK(ed.cage_edge_for_test(0, 2) != 0);
+    m.face_material.clear();
+    m.touch();
+    CHECK(ed.cage_edge_for_test(0, 2) == 0);
+    m.positions[3].y = 1;
+    ++m.deform_version;
+    CHECK(ed.cage_edge_for_test(0, 2) != 0);
+  });
+}
+
 void run_modeling_tests() {
   first_tests();
   edge_tool_tests();
@@ -14140,4 +14352,6 @@ void run_modeling_tests() {
   tests_round669();
   tests_round675();
   tests_round677();
+  tests_round838();
+  tests_round839();
 }

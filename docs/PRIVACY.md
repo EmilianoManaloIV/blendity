@@ -2,7 +2,14 @@
 
 Blendity stores ordinary scene edits on your computer and does not collect usage telemetry. The features below can open connections. Remote services can see your network address and request times.
 
+## Projects and recovery
+Blendity Hub stores project folder paths, pins and last-opened times in local preferences. **Forget** removes the bookmark. It leaves the project and its backups on disk. Avoid sharing screenshots of the Hub if paths contain private names.
+
+The project's hidden `.blendity-recovery` directory can contain up to 24 recent scene snapshots, including unsaved changes. Copying the entire folder or syncing it through another service can transfer these files too. Repository Setup proposes an ignore rule for new repositories. Check existing ignore files before sharing.
+
 ## Updates and downloads
+The Hub's **Check for Updates** asks GitHub for release information. **Changelog** may request release notes if they are not loaded yet.
+
 Preferences > Updates controls daily version checks. Even with those off, missing libraries and MoonRay can trigger separate GitHub availability checks before download. Choose Never ask in each offer to stop its reminders. Downloading an installer, optional libraries or AI Inbetweening files contacts the download host. AI Inbetweening runs locally after download. See [AI disclosure](AI_DISCLOSURE.md).
 
 ## Shared projects

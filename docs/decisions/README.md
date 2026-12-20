@@ -180,6 +180,15 @@ Open each record for its status, amendments and superseding decisions. The numbe
 | [0176](0176-field-surface.md) | Transfer attributes only on proven Field surfaces |
 | [0177](0177-blockout-curve.md) | Capture Curve deformation in piece space |
 | [0178](0178-live-link-mesh-assets.md) | Persist Unity Live Link meshes as project assets |
+| [0179](0179-blockout-architecture.md) | Architectural Blockout tools |
+| [0180](0180-project-git-graph.md) | Version history and GitHub setup |
+| [0181](0181-network-window.md) | Local network collaboration window |
+| [0182](0182-project-recovery.md) | Whole projects and incremental recovery |
+| [0183](0183-live-link-lightmaps.md) | Unity Live Link baked lightmaps |
+| [0184](0184-project-hub.md) | Local project bookmarks |
+| [0185](0185-uv-packing.md) | UV shelf packing choices |
+| [0186](0186-ngon-selection.md) | N-gon selection follows the Edit cage |
+
 
 ## Template
 

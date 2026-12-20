@@ -391,4 +391,82 @@ void run_project_git_tests() {
     CHECK((s.network == std::vector<std::string>{"fetch", "push"}));
     CHECK(s.status().head_oid == state.head_oid);
   });
+
+  test("Project Git shows empty history and both parents of a locally merged branch", [] {
+    Scratch s("graph-merge");
+    CHECK(s.run(s.request(Op::Init)).ok);
+    auto empty = s.run(s.request(Op::HistoryGraph));
+    CHECK(empty.ok && empty.history.empty());
+    if (!s.git({"commit", "--allow-empty", "-m", "Root scene"})) return;
+    auto base = s.status();
+    if (!s.git({"checkout", "-b", "lighting"}) ||
+        !s.git({"commit", "--allow-empty", "-m", "Light study", "-m", "Evening pass"})) return;
+    auto topic = s.status().head_oid;
+    if (!s.git({"update-ref", "refs/remotes/origin/lighting", topic}) ||
+        !s.git({"checkout", base.branch}) ||
+        !s.git({"merge", "--no-ff", "-m", "Merge lighting", "lighting"})) return;
+    auto merged = s.status().head_oid;
+    auto graph = s.run(s.request(Op::HistoryGraph));
+    CHECK(graph.ok && graph.history.size() == 3 && graph.head_oid == merged);
+    if (graph.history.size() != 3) return;
+    const auto &tip = graph.history[0], &side = graph.history[1], &root = graph.history[2];
+    CHECK((tip.oid == merged && tip.parents == std::vector<std::string>{base.head_oid, topic}));
+    CHECK(std::find(tip.refs.begin(), tip.refs.end(), base.branch) != tip.refs.end());
+    CHECK(side.oid == topic && side.parents == std::vector<std::string>{base.head_oid});
+    CHECK(side.subject == "Light study" && side.message.find("Evening pass") != std::string::npos);
+    CHECK(side.author == "Fixture" && !side.date.empty());
+    for (const auto *ref : {"lighting", "origin/lighting"})
+      CHECK(std::find(side.refs.begin(), side.refs.end(), ref) != side.refs.end());
+    CHECK(root.oid == base.head_oid && root.parents.empty() && s.network.empty());
+  });
+
+  test("Project Git requires a current setup preview and preserves an artist's ignore file and origin", [] {
+    Scratch s("setup-review");
+    auto preview = s.request(Op::PreviewSetup);
+    preview.origin_url = "https://example.invalid/artist/project";
+    CHECK(!s.run(preview).ok);
+    preview.origin_url = "https://github.com/artist/project";
+    auto plan = s.run(preview);
+    CHECK(plan.ok && !plan.keep_gitignore && !plan.snapshot.empty());
+    auto apply = preview;
+    apply.operation = Op::ApplySetup;
+    apply.snapshot = plan.snapshot;
+    apply.confirmed = false;
+    CHECK(!s.run(apply).ok);
+    CHECK(!disk::exists(s.root / ".git") && !disk::exists(s.root / ".gitignore"));
+    const std::string custom = "# local rules\r\n*.tmp";
+    s.put(".gitignore", custom);
+    apply.confirmed = true;
+    auto stale = s.run(apply);
+    CHECK(!stale.ok && stale.stale && !disk::exists(s.root / ".git"));
+    plan = s.run(preview);
+    CHECK(plan.ok && plan.keep_gitignore);
+    apply.snapshot = plan.snapshot;
+    CHECK(s.run(apply).ok && s.read(".gitignore") == custom);
+    CHECK(s.status().origin_url == preview.origin_url);
+    preview.origin_url = "https://github.com/artist/another";
+    CHECK(!s.run(preview).ok);
+    CHECK(s.status().origin_url == apply.origin_url && s.network.empty());
+  });
+
+  test("Project Git installs the previewed rules and keeps authored project files visible", [] {
+    Scratch s("setup-ignore");
+    auto preview = s.run(s.request(Op::PreviewSetup));
+    CHECK(preview.ok && !preview.text.empty());
+    auto apply = s.request(Op::ApplySetup, preview);
+    CHECK(s.run(apply).ok);
+    CHECK(s.read(".gitignore") == preview.text);
+    disk::create_directory(s.root / ".blendity-recovery");
+    disk::create_directory(s.root / "Assets");
+    disk::create_directory(s.root / "Assets/.blendity-export-123");
+    s.put("Assets/.blendity-export-123/level.scene", "temporary export");
+    s.put(".blendity-recovery/autosave.scene", "recovery");
+    s.put("Assets/level.scene", "authored");
+    s.put("Blendity.project", "metadata");
+    auto status = s.status();
+    CHECK(status.ok && status.head_oid.empty() && status.origin_url.empty());
+    CHECK(entry(status, "Assets/level.scene", '?', '?') && entry(status, "Blendity.project", '?', '?'));
+    CHECK(!entry(status, "Assets/.blendity-export-123/level.scene", '?', '?'));
+    CHECK(!entry(status, ".blendity-recovery/autosave.scene", '?', '?') && s.network.empty());
+  });
 }

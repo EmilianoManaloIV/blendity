@@ -2,7 +2,7 @@
 \label{ch:install}
 
 Blendity is free. You don't need Blender or anything else: the installer brings everything Blendity uses. Version
-1.1.0 adds project collaboration and editor version control. Release details and known limitations are listed in the
+1.2.0 adds the project Hub, recovery copies and new tools for architecture and UV editing. Release details and known limitations are listed in the
 changelog. Save your work often.
 
 \section{Download}
@@ -47,9 +47,14 @@ then double-click it. If nothing happens, download the plain folder (\code{blend
 \begin{itemize}
   \item The welcome asks \textbf{where you come from} (Unity, Unreal, Blender, Photoshop \& Substance) and sets the keys and
     the editor feel together; Help $>$ Welcome asks again, and chapter~\ref{ch:comingfrom} explains each choice.
-  \item Your work is saved in a \textbf{project folder}: \code{BlendityProject} in your home folder unless you open
-    another. A project is just a folder with \code{Assets} inside, like Unity's; copy it to another machine and open a
-    scene in it. The program's folder belongs to the installer; your scenes, materials and renders never live there.
+  \item In the \textbf{project Hub}, create a project in an empty folder or open a folder containing
+    \code{Assets}. Pin projects you use often. Check the release notes before updating.
+  \item Use \textbf{File $>$ Save Project}. Keep the whole folder together when moving it.
+    The \code{Blendity.project} file records the active scene. Textures and other dependencies must travel with it.
+  \item During local editing, Blendity keeps up to 24 distinct scene snapshots at ten-minute intervals.
+    Open a recovery copy, inspect it and save it separately. Keep backups of external assets.
+  \item Use \textbf{File $>$ Set Up GitHub} to preview ignored files and connect a repository.
+    Use \textbf{Window $>$ Network} to find sessions on the local network.
   \item Press \key{F1} for the \textbf{Learn tab}: short interactive lessons for each part of Blendity, with Try-it
     buttons that drive the editor while you watch (chapter~\ref{ch:learn}).
   \item \textbf{Updates:} once a day, when online, Blendity asks GitHub whether a newer build exists and shows what it

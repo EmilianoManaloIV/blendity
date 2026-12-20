@@ -21,6 +21,19 @@ namespace Blendity.LiveLink
         [SerializeField, HideInInspector]
         string[] meshAssetGuids;
 
+        // The renderer index is scene-global and transient. Persist the pair, never a slot number.
+        [HideInInspector] public Texture2D BakedPage;
+        [HideInInspector] public Mesh BakedMesh;
+        [HideInInspector] public Matrix4x4 BakedTransform;
+        [HideInInspector] public string BakedGeometry;
+        [HideInInspector] public BlendityLink[] BakedDirectLights;
+        // Unity may rebuild Light.bakingOutput on scene load. Keep the original non-baked
+        // state separately so disconnect/reopen followed by a clear restores the same light.
+        [HideInInspector] public bool UsesLinkedBake;
+        [HideInInspector] public LightmapBakeType OriginalBakeType;
+        [HideInInspector] public MixedLightingMode OriginalMixedMode;
+        [HideInInspector] public int OriginalMaskChannel, OriginalProbeIndex;
+
         public string MeshAssetGuid(int level)
         {
             return meshAssetGuids != null && level < meshAssetGuids.Length ? meshAssetGuids[level] : null;

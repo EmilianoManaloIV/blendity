@@ -30,7 +30,10 @@ control; during a bevel the wheel sets the segments, or \key{]} / \key{[} withou
 \key{Esc} or a right-click cancels leaving no undo step; then \textbf{Adjust Last Operation} (\key{F9}) changes the
 values afterwards as the same step and remembers them as the tool's defaults. A hint bar at the bottom of the Scene
 view lists the keys while any of them runs. \textbf{Proportional editing} (\key{O}) moves nearby vertices with a falloff.
-\textbf{N-gon Mode} treats each flat region as one face, as SketchUp does. Shift+drag a gizmo handle extrudes first.
+\textbf{N-gon Mode} groups flat neighbours of the same material. Click a region or box its face dot to
+select it. The cage hides internal diagonals while the stored triangles stay intact. Switch the mode off
+to pick those edges individually. Region tools work on the selection together. Shift+drag a gizmo handle
+extrudes first.
 
 \textbf{Modifiers} stack non-destructively, top to bottom, as in Blender: Array (with Fit Length / Fit Curve), Bevel,
 Boolean, Decimate, Mirror, Screw, Solidify, Subdivision Surface \cite{Catmull1978Recursively}, Triangulate,
@@ -78,6 +81,11 @@ Layout $>$ UV Unwrapping puts the \textbf{UV Editor} (\key{Ctrl+9}) beside the S
   \item In the UV Editor move, rotate and scale islands with the gizmo (\key{W} / \key{E} / \key{R}); \ui{Pack} fits them in
     the square; \ui{Avg Scale} evens them; the \ui{Stretch} overlay shows where a texture would distort; \ui{Sync} sets
     Edit Mode's faces from the UV selection. After Unwrap, Smart UV or Pack, \key{F9} changes the margin.
+  \item To match a hard shading break to a texture cut, choose \ui{Mesh $>$ UV $>$ Mark Sharp + Seam}.
+    Use \ui{Clear Sharp + Seam} to remove both. Separate controls let you change only the shading or only the seam.
+  \item Choose \ui{Quick Pack} for artwork that should stay upright or \ui{Compact Pack} to try more row
+    widths. On narrow panels open \ui{More}. Press \key{F9} and change \ui{Method} to compare layouts
+    from the same starting UVs.
 \end{enumerate}
 
 \begin{figure}[H]
