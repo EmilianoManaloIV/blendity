@@ -56,7 +56,19 @@ Editor::NoticeRef Editor::notice_context(GameObject *g) const {
       r.project ^= std::hash<std::string>{}(collab_base_->project);
     }
   }
-  for (auto id : selection_) r.selection = (r.selection ^ id) * 1099511628211ull;
+  auto mix = [&](uint64_t value) { r.selection = (r.selection ^ value) * 1099511628211ull; };
+  // Apply Modifiers and Bake to Mesh may operate on more than the active object.
+  for (auto id : selection_) {
+    mix(id);
+    const GameObject *other = !playing_ && scene_ ? scene_->find(id) : nullptr;
+    if (!other || other == g) continue;
+    mix(other->transform_version);
+    if (const auto *filter = other->mesh_filter(); filter && filter->mesh) {
+      mix(filter->mesh->uid.v);
+      mix(filter->mesh->version);
+      mix(filter->mesh->deform_version);
+    }
+  }
   if (g) {
     r.target = g->id;
     r.pose = g->transform_version;
@@ -128,6 +140,7 @@ bool Editor::notice_ready(const Notice &n) {
   if (r.job) return notice_job(n.command) == r.job;
   if (r.target && !r.mesh && r.structure != now.structure) return false;
   if (cmd == "set Lighting.RealtimeGI true") return !scene_->lighting.realtime_gi;
+  if (cmd == "blockout bake") return g && (g->get<Blockout>() || g->get<BlockoutPiece>());
   if (cmd == "surface new") return g && r.mesh && !surface_of(g, nullptr);
   if (cmd == "uv unwrap") return g && r.mesh && unwrap_availability().enabled();
   if (cmd == "applymods" || cmd == "surface maps" || cmd == "bakedialog maps") return g && r.mesh;

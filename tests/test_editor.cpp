@@ -18864,6 +18864,14 @@ struct NoticeTests {
       });
       ed.collab_base_.reset();
       ed.collab_bound_scene_ = nullptr;
+      auto *other = ed.scene().create("Other");
+      auto *mf = other->add<MeshFilter>();
+      mf->mesh = std::make_shared<Mesh>(*g->mesh_filter()->mesh);
+      ed.select_for_test(other->id, false);
+      ed.select_for_test(g->id, true);
+      CHECK(ed.active_object() == g);
+      refuse([&] { mf->mesh = std::make_shared<Mesh>(*mf->mesh); });
+      ed.select_for_test(g->id, false);
       refuse([&] { ed.scene().destroy(g); });
     });
     test("Console actions (0853): only fixed actions survive, cancelled jobs cannot be retargeted and history is bounded", [] {

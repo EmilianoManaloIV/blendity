@@ -200,7 +200,13 @@ void Editor::jobs_poll() {
     const uint64_t target = j.label == "Mesh Maps" && meshmaps_job_ ? meshmaps_job_->obj :
                             j.label == "Quad Remesh" && sculpt_remesh_ ? sculpt_remesh_->obj :
                             j.label == "Bake Textures" && texbake_job_ ? texbake_job_->obj : 0;
-    s.origin = s.owner_reports ? mesh_job_->origin : notice_context(target ? scene_->find(target) : nullptr);
+    if (s.owner_reports) s.origin = mesh_job_->origin;
+    else if (target) s.origin = notice_context(scene_->find(target));
+    else {  // Do not traverse a potentially large selection for every unrelated tray item.
+      s.origin.project = std::hash<std::string>{}(project_root_);
+      s.origin.scene = scene_ ? scene_->serial : 0;
+      s.origin.revision = notice_revision_;
+    }
     hci_log("job\tstart " + job_key(j));
     if (!j.key.empty()) hci_log("job\tphase " + j.label);  // (its first phase)
   }
@@ -230,7 +236,7 @@ void Editor::jobs_end(const JobSeen &s, double now) {
     if (s.key.rfind("Writing ", 0) == 0) name = "Export";
     remember_notice(s.origin, s.cancelled ? NoticeEnd::CancelRequested : NoticeEnd::Ended, name);
   }
-  const char *end = s.cancelled ? "cancelled" : "done";
+  const char *end = s.cancelled ? "cancelled" : s.owner_reports ? "ended" : "done";
   /* A toast for a cancel, or for a job that ran a second or more; never for the Live Preview's renders. */
   const bool worth_a_toast = s.cancelled || (secs >= 1.0 && s.label != "Preview render");
   if (worth_a_toast) toast(LogLevel::Info, strprintf("%s %s in %.1f s", s.key.c_str(), end, secs));  // (round 564: the job's name, not its last phase's)

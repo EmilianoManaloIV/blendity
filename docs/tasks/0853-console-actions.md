@@ -35,7 +35,7 @@ Identical text on different targets, partial tray observations, replacement with
 - ADR 0193 and the README and usability entries in the task fragment. Hub owns decision index.
 
 ## Outcome
-Implemented in the assigned checkout. Execution, independent review and joined checks remain with the Hub.
+Implemented in the assigned checkout. Whitespace checks and the changelog check passed (13 applicable fragments). Execution, independent review and joined checks remain with the Hub.
 
 ## Using Console actions
 Open Window > Console > Actions or click a running job's progress bar. The newest item is first. Run uses the existing command and any normal confirmation. Closed means that the action has expired or was already used. Check your selection and access, then try the original control. Log returns to the ordinary Console. Clear in Actions discards the session list. Closing a notification does not clear the list.
@@ -43,6 +43,6 @@ Open Window > Console > Actions or click a running job's progress bar. The newes
 The list holds at most 64 entries. It stores fixed descriptions, never private arguments. A Unity re-open involving a file path requires reopening from the original controls. Mesh operations show the actual result. Ended means only that the tray stopped tracking a job. Check the normal log for its details.
 
 ## Source evidence
-- src/editor/toasts.cpp implements remember_action, notice_ready and notice_request. The literal catalogue excludes path commands. The deferred callback looks up its session ID and repeats validation before dispatch.
+- src/editor/toasts.cpp implements remember_action, notice_ready and notice_request. The literal catalogue excludes path commands. The deferred callback looks up its session ID and repeats validation before dispatch. Selection identity includes secondary mesh versions. A pinned Inspector cannot offer a Blockout bake for another selected object (panels.cpp, refuse_apply_on_blockout).
 - src/editor/editor.cpp records the source in mesh_job_start and the terminal result in mesh_job_poll. src/editor/job_tray.cpp records other observed endings in jobs_end.
 - src/editor/panels.cpp draws the session list in draw_console and draw_notices. tests/test_editor.cpp NoticeTests covers the UI, reference invalidation and terminal owner branch. Job completion fixtures supply deterministic worker output at the production poll boundary.

@@ -2269,6 +2269,10 @@ void Editor::draw_inspector(const Recti &r) {
       const bool on_blockout = g->get<Blockout>() != nullptr || mod_piece;  // (a piece's stack runs at every build too: Apply is refused there as well)
       bool apply_all = false;  // (run after the rows are drawn: it takes the modifiers off the list the rows walk - round 502's test engineer: a crash when the last component was a modifier)
       auto refuse_apply_on_blockout = [this, g, mod_piece](const std::string &what) {
+        // The pinned Inspector can show a different Blockout. The command acts on
+        // the selection, so never attach it to a refusal about an unselected owner.
+        if (g != active_object())
+          return refuse(what + ": select the pinned Blockout before using Bake to Mesh.", "", "");
         if (mod_piece)
           return refuse(what + ": '" + g->name + "' is a Blockout piece - it has no mesh of its own, its modifiers run over its shape at every build. "
                                "Bake the Blockout to Mesh to keep the result as a mesh (the pieces keep their modifiers)",
