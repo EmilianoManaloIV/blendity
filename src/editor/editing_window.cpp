@@ -366,10 +366,20 @@ void Editor::draw_editing_canvas(const Recti &r) {
   draw_edit_mask_overlay(dst, r);
   edit_mask_input(dst, r);
   u.canvas.rect_outline({dst.x - 1, dst.y - 1, dst.w + 2, dst.h + 2}, Color::hex(0x101010));
-  u.label({r.x + u.px(8), r.bottom() - u.row_h() - u.px(4), r.w - u.px(16), u.row_h()},
-          strprintf("%s  |  %d x %d%s  |  %.0f%%  |  %.1f ms  |  wheel zoom, middle-drag pan, double-click fit", edit_doc_.label().c_str(), iw, ih,
+  const Recti status{r.x + u.px(8), r.bottom() - u.row_h() - u.px(4), r.w - u.px(16), u.row_h()};
+  std::string mode = edit_split_ >= 0 ? "Compare" : "Adjust";
+  if (edit_mask_on_picture()) {
+    const auto &parts = edit_doc_.stack()[(size_t)edit_mask_step_].mask;
+    if (edit_mask_part_ >= 0 && (size_t)edit_mask_part_ < parts.size())
+      mode = parts[(size_t)edit_mask_part_].kind == edit::MaskKind::Painted ? (edit_brush_erase_ ? "Erase mask" : "Paint mask") : "Mask";
+  }
+  const std::string target = mode + " | " + edit_doc_.label();
+  if (u.record_buttons) u.button_rects["editing:context:" + target] = status;
+  u.label(status,
+          strprintf("%s  |  %d x %d%s  |  %.0f%%  |  %.1f ms  |  wheel zoom, middle-drag pan, double-click fit", target.c_str(), iw, ih,
                     edit_shown_scale_ < 1.0f ? strprintf(" (a %d x %d preview)", edit_after_w_, edit_after_h_).c_str() : "", sc * 100.0f, edit_shown_ms_),
           u.theme.text_dim);
+  u.tooltip(target + "\nUndo over Editing affects the image only.");
   if (!loading.empty()) u.label({r.x + u.px(8), r.y + u.px(4), r.w - u.px(16), u.row_h()}, loading, u.theme.text_bright);  // (the old picture stays until the new one lands)
   u.canvas.pop_clip();
 }

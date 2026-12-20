@@ -1376,7 +1376,14 @@ void Editor::draw_board_toolbar(const Recti &bar) {
   const bool room = zoom.x >= x + gap;  // (a narrow board: the zoom button goes first - Home still fits)
   const std::string state = board_.name + (board_job_.phase ? "  (exporting...)" : board_dirty_ ? "  (unsaved)" : board_file_.empty() ? "" : "  (saved)");
   const int lw = (room ? zoom.x : bar.right()) - x - gap * 2;
-  if (lw > u.px(24)) u.label({x + gap * 2, y, lw, h}, state, u.theme.text_dim);
+  if (lw > u.px(24)) {
+    const Recti status{x + gap * 2, y, lw, h};
+    const std::string action = board_sel_.empty() ? "Select" : std::to_string(board_sel_.size()) + " selected";
+    const std::string detail = state + " | " + action + " | Board Undo";
+    u.label(status, detail, u.theme.text);
+    u.tooltip(detail + "\nArrange references here. Use Draw for ink.");
+    if (u.record_buttons) u.button_rects["board:context:" + action] = status;
+  }
   u.popup(u.id("board_menu"), u.px(220), [this] { draw_board_menu(); });
   draw_board_export_dialog();
   if (!room) return;

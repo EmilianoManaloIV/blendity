@@ -813,6 +813,7 @@ void Editor::frame_body(std::vector<Event> &events) {
   }
   if (toasts_on_dock_) toasts_update(dock_area);  // (task 0271: drawn over the dock last frame - its clicks are taken here, before the windows)
   dock_draw(dock_.get());
+  pad_retire_hidden();
   toasts_on_dock_ = !scene_drawn_;
   if (toasts_on_dock_) draw_toasts(dock_area);  // (in Play or a layout without the Scene view, a refusal and its Fix still show)
   if (sculpt_stroking_ && !scene_drawn_) sculpt_end_stroke();  // (task 0236: the Scene view stopped drawing mid-stroke - a tab switch: the stroke ends as it is)

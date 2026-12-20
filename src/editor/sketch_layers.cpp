@@ -385,7 +385,13 @@ void Editor::draw_layer_name(int i, const Recti &name, const Recti &thumb, int t
     return;
   }
   const std::string marks = std::string(l.clip ? "  [clip]" : "") + (l.mask.on ? (l.mask.enabled ? "  [mask]" : "  [mask off]") : "");  // (round 388)
-  u.label(name, l.name + marks, active ? u.theme.text_bright : u.theme.text);
+  const std::string entry = active ? std::to_string(i + 1) + ". " + l.name : l.name;
+  u.label(name, entry + marks, active ? u.theme.text_bright : u.theme.text);
+  if (active) {
+    const std::string target = sketch_on_paper() ? "Paper" : "Scene sketch";
+    u.tooltip(target + " | Active layer " + entry + marks);
+    if (u.record_buttons) u.button_rects["layers:active:" + target + ":" + entry] = name;
+  }
   if (u.hovered(name) && in.double_clicked[0]) layers_rename_ = i, layers_rename_text_ = l.name;
   else if ((u.hovered(name) || u.hovered(thumb)) && in.pressed[0]) s.active_layer = i;
   if (u.record_buttons) u.button_rects["layer_row" + std::to_string(i)] = name;

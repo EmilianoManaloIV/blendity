@@ -449,7 +449,7 @@ bool Editor::sketch_update(const Recti &view) {
           Log::warn("Sketch: no camera looks that way (the points stay a flat guide; sketchguide follow off keeps them so)");
       }
     }
-    else sketch_move_handle(g.drag_handle, sketch_to_canvas(view, px));
+    else if (g.view_kind != 2 || sketch_view_.hovered) sketch_move_handle(g.drag_handle, sketch_to_canvas(view, px));
     u.redraw = true;
     return true;
   }

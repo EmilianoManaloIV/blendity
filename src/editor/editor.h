@@ -6442,6 +6442,8 @@ class Editor {
   int window_action(const std::string &id);
   int pad_window_ = 0;       // (the OS window the pad last drew in: its keys are that window's)
   bool pad_busy() const;
+  void pad_retire_hidden();
+  void pad_finish_input(bool keep_ink);
   bool pad_hold_opens_wheel() const;
   int pad_wheel_mode_ = 0;  // (task 0303: what the wheel - a pen display's dial - does over the pad: 0 zoom, 1 size, 2 turn, 3 opacity)
   void pad_wheel(float notches, Vec2 at, bool ctrl);
