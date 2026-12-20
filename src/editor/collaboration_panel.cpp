@@ -2,6 +2,7 @@
 #include "editor.h"
 #include "editor_collaboration.h"
 #include "../core/edit_epoch.h"
+#include "../core/collab_transport.h"
 
 #include <algorithm>
 #include <cmath>
@@ -231,6 +232,90 @@ bool Editor::collaboration_command(const std::vector<std::string> &args, const s
   }
   else Log::info("collaboration [panel|create|open|addscene|scene|offer|join|approve|offline|listen|discover|note|label|pin|sharefile|savefile|resolve|undo|status]");
   return true;
+}
+
+void Editor::draw_network(Recti r) {
+  auto &u = ui_;
+  const int pad = u.px(6);
+  const int width = std::max(1, r.w - 2 * pad - u.px(12));
+  const int offset = u.begin_scroll(u.id("network_scroll"), r, network_content_height_);
+  int height = pad;
+  const auto row = [&]() {
+    Recti rect{r.x + pad, r.y - offset + height, width, u.row_h()};
+    height += rect.h + u.px(3);
+    return rect;
+  };
+  const auto message = [&](const std::string &value) {
+    for (const auto &line : u.wrap_lines(value, width))
+      u.label(row(), value.substr(line.first, line.second - line.first));
+  };
+  const auto field = [&](const char *id, const char *hint, std::string &value) {
+    u.text_field(u.id(id), row(), value, nullptr, hint);
+  };
+  const auto command = [&](std::vector<std::string> args, const std::string &line = "") {
+    collaboration_command(args, line);
+  };
+  if (!collab::PeerTransport::available()) {
+    message("LAN collaboration is unavailable in this build. Open a build with WebRTC support.");
+  } else if (version_control_mutating()) {
+    message("Wait for Version Control to finish before changing the network session.");
+  } else {
+    const auto view = collaboration_ ? collaboration_->network_view() : collab::NetworkView{};
+    const bool offline = view.role.empty() || view.role == "Offline";
+    message(view.role.empty() ? "Offline" : view.role);
+    if (!view.status.empty()) message(view.status);
+    if (!offline || view.hosting || view.peers || view.pending_joins || view.joining) {
+      message("Connected peers: " + std::to_string(view.peers));
+      for (const auto &peer : view.connected_peers) message(peer);
+      if (u.button(row(), "Disconnect")) command({"collaboration", "offline"});
+    }
+    if (view.hosting) {
+      if (u.button(row(), "Create Session Link"))
+        if (!collaboration_->enqueue({collab::Action::IssueSessionInvite, {}, {}}))
+          Log::warn("Collaboration queue is full");
+      // A private editor invite can also be issued from the Collaboration dialog.
+      // Only offer the link for this host mode, checking the code before the port and route.
+      const auto session_end = view.session_link.find(':', sizeof("blendity:join:") - 1);
+      const bool matching_link = session_end != std::string::npos &&
+          (view.public_host ? view.session_link.compare(session_end, 8, ":public:") == 0 :
+           view.session_passcode.empty() || view.session_link.compare(session_end, 10, ":passcode:") == 0);
+      if (matching_link && u.button(row(), "Copy Session Link") && u.clipboard_set)
+        u.clipboard_set(view.session_link);
+      if (!view.session_passcode.empty() && u.button(row(), "Copy Host Passcode") && u.clipboard_set)
+        u.clipboard_set(view.session_passcode);
+    } else if (offline && !view.joining) {
+      if (view.project.empty()) {
+        field("network_name", "Shared project name", collab_project_name_);
+        if (u.button(row(), "Create Shared Project"))
+          command({"collaboration", "create"}, "collaboration create " + collab_project_name_);
+        if (u.button(row(), "Open Local Shared Copy")) command({"collaboration", "open"});
+      } else if (!view.restricted_copy && (!view.authority_enrolled || view.authority_host)) {
+        if (!view.authority_enrolled) field("network_seats", "Participant limit (2-8)", collab_seat_limit_);
+        if (u.button(row(), "Host on LAN"))
+          command({"collaboration", "host-session", collab_seat_limit_, "", "", "", "passcode"});
+      }
+      field("network_address", "Host IPv4 address (optional)", collab_lan_address_);
+      if (u.button(row(), "Refresh Nearby Sessions")) command({"collaboration", "browse", collab_lan_address_});
+      for (const auto &[link, name] : view.nearby_sessions) {
+        u.push_id(u.id(link.c_str()));
+        if (u.button(row(), name, collab_session_link_ == link)) {
+          collab_session_link_ = link;
+          collab_join_passcode_.clear();
+        }
+        u.pop_id();
+      }
+      field("network_link", "Session link", collab_session_link_);
+      if (collab_session_link_.find(":passcode:") != std::string::npos)
+        field("network_code", "Host passcode", collab_join_passcode_);
+      if (pending_change_ || (!collab_base_ && scene_dirty_) || collab_dirty_ || collab_capture_serial_)
+        message("Save the current scene before connecting.");
+      else if (!collab_session_link_.empty() && u.button(row(), "Connect"))
+        command({"collaboration", "join-session", collab_session_link_, collab_lan_address_, "", collab_join_passcode_});
+    }
+  }
+  u.end_scroll();
+  if (network_content_height_ != height + pad) u.redraw = true;
+  network_content_height_ = height + pad;
 }
 
 void Editor::collaboration_panel() {

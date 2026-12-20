@@ -40,24 +40,28 @@ struct SceneLanding {
   std::shared_ptr<const SceneBase> base;
 };
 
-struct EditorView {
+struct NetworkView {
+  std::string status, role, project, session_link, session_passcode;
+  std::map<std::string, std::string> nearby_sessions;
+  std::vector<std::string> connected_peers;
+  size_t peers = 0, pending_joins = 0;
+  bool hosting = false, public_host = false, joining = false, restricted_copy = false;
+  bool authority_enrolled = false, authority_host = false;
+};
+
+struct EditorView : NetworkView {
   struct ConflictText { std::string base, local, remote; };
-  std::string status, role, project, scene, invite, digest, lan_invite, note, project_note, head;
+  std::string scene, invite, digest, lan_invite, note, project_note, head;
   std::map<std::string, std::string> scenes, labels, pins, attachments;
   std::map<std::string, uint64_t> object_ids;
   std::map<std::string, ConflictText> conflicts;
   std::map<std::string, std::string> participants, permissions;
   BoardCards board;
   bool board_can_edit = true;
-  bool restricted_copy = false;
-  size_t peers = 0;
-  size_t seats = 0, pending_joins = 0;
-  bool hosting = false, public_host = false;
-  std::string session_link, session_passcode;
-  std::map<std::string, std::string> nearby_sessions;
+  size_t seats = 0;
   std::string device_fingerprint, authority_export_file, authority_export_digest;
   std::vector<std::string> voters;
-  bool authority_enrolled = false, authority_host = false;
+
   size_t assets = 0;
   uint64_t capture_serial = 0;
   std::shared_ptr<const SceneBase> capture_base;
@@ -79,6 +83,7 @@ public:
   void resume_after_checkout();
   bool changed() const { return changed_.load(std::memory_order_acquire); }
   EditorView view();
+  NetworkView network_view();
   BoardDraft &board_draft() { return board_draft_; }
   SceneLanding take_scene();
   bool acknowledge() { return changed_.exchange(false, std::memory_order_acq_rel); }

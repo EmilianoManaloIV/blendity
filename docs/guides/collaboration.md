@@ -1,5 +1,7 @@
 # Shared projects
 
+Open **Window > Network** to collaborate on the same LAN. Create or open a shared project, choose **Host on LAN**, and share the passcode using **Copy Host Passcode**. Guests choose **Refresh Nearby Sessions**, select the session, enter the passcode and choose **Connect**. If discovery is blocked, the host can create and copy a session link for guests to paste alongside the host IPv4 address. The window shows connected peers. Closing its tab keeps the session running. Choose **Disconnect** to leave or stop hosting.
+
 Open **File → Collaboration** on a local project copy. Give the shared project a name and choose **Create Shared Project** to publish the current scene. Blendity keeps the shared revision history in `.blendity-collaboration` under this project folder. To return to it later, choose **Open Local Shared Copy**.
 
 On the same network, choose a participant limit from two to eight and select **Host Session**. Choose **Create Private Join Link**, then **Copy Private Join Link**. Send the link privately. Your guest pastes it into **Join Session** and waits for the scene to open. If the network blocks broadcast traffic, enter the host's LAN IPv4 address alongside the link. A private link is valid for one admission and expires after 24 hours or when the session ends.

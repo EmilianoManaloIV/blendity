@@ -2038,6 +2038,7 @@ void Editor::draw_window_kind(WindowKind k, const Recti &r) {
     case WindowKind::MyTools: draw_my_tools_window(r); break;  // (task 0231)
     case WindowKind::Draw: draw_draw_window(r); break;  // (task 0233)
     case WindowKind::Layers: draw_layers_window(r); break;  // (task 0234)
+    case WindowKind::Network: draw_network(r); break;
     case WindowKind::VersionControl: draw_version_control(r); break;
     case WindowKind::History: draw_history_window(r); break;  // (task 0254)
     case WindowKind::Board: draw_board_window(r); break;  // (task 0299)
