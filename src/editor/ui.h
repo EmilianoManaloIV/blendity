@@ -344,7 +344,7 @@ class Context {
   }
   /* Rows inside popups/menus. */
   bool menu_item(const std::string &label, const char *shortcut = nullptr, bool checked = false, bool enabled = true,
-                 Icon icon = Icon::None);
+                 Icon icon = Icon::None, const char *why = nullptr);
   bool submenu(const std::string &label, int width, std::function<void()> body);
   void menu_separator();
   void menu_label(const std::string &text);
@@ -390,6 +390,7 @@ class Context {
  private:
   struct Popup {
     Id id = 0;
+    Id opener = 0;  // keyboard stop to restore on close, independent of popup identity
     Recti anchor;
     Recti rect;
     bool submenu = false;
@@ -475,6 +476,9 @@ class Context {
   bool popup_bar_drag_ = false;  // (round 560: a popup's scrollbar is being dragged)
   bool in_list_popup() const { return current_layer_ > 0 && current_layer_ <= (int)popups_.size() && popups_[(size_t)current_layer_ - 1].list; }
   Id stop_id(Id base);
+  Id activated_button_ = 0, returning_focus_ = 0;
+  bool menu_press_refused_ = false;
+  void restore_opener(size_t layer);
   void menu_escape();
   void menu_arrows(bool submenu_row);
   void combo_keys(Id i, const char *const *options, int count);

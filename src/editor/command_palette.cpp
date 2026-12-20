@@ -264,11 +264,11 @@ void Editor::draw_command_palette() {
       if (!e) continue;
       const std::string keys = e->action.empty() ? std::string() : shortcut_text(e->action);
       const auto state = palette_availability(*e);
-      if (u.menu_item(e->name, keys.empty() ? nullptr : keys.c_str(), false, state.enabled())) {
+      if (u.menu_item(e->name, keys.empty() ? nullptr : keys.c_str(), false, state.enabled(), ui::Icon::None,
+                      state.explanation().c_str())) {
         palette_run(*e);
         return;
       }
-      if (!state.enabled()) u.tooltip(state.explanation());
       if (!u.hovered(u.last_widget()) || !u.in.pressed[1]) continue;
       toggle_favorite(e->name);
       u.favorite_request.clear();  // (this right-click removed it: not added back)

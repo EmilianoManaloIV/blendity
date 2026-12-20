@@ -4465,6 +4465,201 @@ void run_hci_tests() {
     CHECK(Kb::on(ed, file));
   });
 
+  test("0850: a keyboard popup returns to the invoking button after Enter or Escape", [] {
+    using namespace platform;
+    ui::Context u;
+    Image img;
+    img.resize(480, 280);
+    const Recti opener{20, 20, 180, 30};
+    const auto dialog = u.id("unrelated popup id");
+    Recti first{}, second{};
+    int opens = 0, runs = 0;
+    bool show = true;
+    auto frame = [&](int key = 0, int mods = 0) {
+      u.in = {};
+      if (key) u.in.key_pressed[key] = true, u.in.key_mods[key] = mods;
+      u.begin_frame(&img, 0.0);
+      if (show && u.button(opener, "Actions")) {
+        ++opens;
+        u.open_popup(dialog, opener);
+      }
+      u.button({240, 20, 160, 30}, "Outside");
+      u.popup(dialog, 240, [&] {
+        if (u.menu_item("First")) ++runs;
+        first = u.last_widget();
+        if (u.menu_item("Second")) ++runs;
+        second = u.last_widget();
+      });
+      u.end_frame();
+    };
+    auto press = [&](int key, int mods = 0) { frame(key, mods); frame(); };
+    auto on = [&](Recti r) {
+      const auto f = u.focus_rect_for_test();
+      return f.w > 0 && f.x == r.x && f.y == r.y && f.w == r.w && f.h == r.h;
+    };
+    u.focus_first_in(opener);
+    frame();
+    CHECK(on(opener));
+    press(KEY_ENTER);
+    CHECK(opens == 1 && runs == 0 && on(first));
+    press(KEY_TAB, MOD_SHIFT);
+    CHECK(on(second));
+    press(KEY_TAB);
+    CHECK(on(first));
+    press(KEY_DOWN);
+    CHECK(on(second));
+    press(KEY_UP);
+    CHECK(on(first));
+    press(KEY_ENTER);
+    CHECK(runs == 1 && opens == 1 && !u.any_popup_open() && on(opener));
+    press(KEY_SPACE);
+    press(KEY_ESCAPE);
+    CHECK(runs == 1 && opens == 2 && !u.any_popup_open() && on(opener));
+    press(KEY_ENTER);
+    show = false;
+    press(KEY_ESCAPE);
+    frame();
+    CHECK(!u.has_focus() && !u.any_popup_open() && opens == 3 && runs == 1);
+  });
+
+  test("0850: a menu can hand focus to a dialog without dispatching through the unavailable choice", [] {
+    using namespace platform;
+    ui::Context u;
+    Image img;
+    img.resize(480, 280);
+    const Recti opener{20, 20, 180, 30};
+    const auto menu = u.id("tools"), dialog = u.id("confirmation");
+    const char *why = "No selection.\nSelect a mesh.";
+    int rejected = 0, accepted = 0;
+    bool pending = false, enabled = false;
+    Recti unavailable{}, confirm{};
+    auto frame = [&](int key = 0, int pointer = 0) {
+      u.in = {};
+      if (key) u.in.key_pressed[key] = true;
+      if (pointer) {
+        u.in.touch = true;
+        u.in.mx = unavailable.x + 10;
+        u.in.my = unavailable.y + 8;
+        u.in.down[0] = u.in.pressed[0] = pointer == 1;
+        u.in.released[0] = pointer == 2;
+      }
+      u.begin_frame(&img, 0.0);
+      if (u.button(opener, "Actions")) u.open_popup(menu, opener);
+      u.popup(menu, 240, [&] {
+        if (u.menu_item("Unwrap", nullptr, false, enabled, ui::Icon::None, why)) ++rejected;
+        unavailable = u.last_widget();
+        if (u.menu_item("Next")) pending = true;
+      });
+      if (pending) {
+        pending = false;
+        u.open_popup(dialog, opener);
+      }
+      u.popup(dialog, 240, [&] {
+        confirm = u.popup_row();
+        if (u.button(confirm, "Confirm")) { ++accepted; u.close_popups(); }
+      });
+      u.end_frame();
+    };
+    u.focus_first_in(opener);
+    frame();
+    frame(KEY_ENTER);
+    frame();
+    CHECK(u.tooltip_text_for_test() == why);
+    frame(KEY_ENTER);
+    CHECK(!rejected && u.popup_open(menu) && u.tooltip_text_for_test() == why);
+    frame(KEY_DOWN);
+    frame(KEY_ENTER);
+    frame();
+    frame();
+    CHECK(u.popup_open(dialog) && u.focus_rect().w == confirm.w && !accepted);
+    frame(KEY_ENTER);
+    frame();
+    CHECK(!u.any_popup_open() && accepted == 1 && u.focus_rect().y == opener.y);
+    frame(KEY_ENTER);
+    frame();
+    frame(0, 1);
+    CHECK(u.tooltip_text_for_test() == why);
+    enabled = true;
+    frame(0, 2);
+    CHECK(!rejected && u.popup_open(menu) && !u.has_focus());
+  });
+
+  test("0850: disabled and cancelled presses do not survive release, for mouse and touch", [] {
+    for (bool touch : {false, true}) {
+      ui::Context u;
+      Image img;
+      img.resize(400, 160);
+      const Recti r{24, 20, 220, 36};
+      int hits = 0;
+      double time = 0;
+      auto draw = [&](bool enabled, bool press, bool held, bool release, bool cancelled = false) {
+        u.in = {};
+        u.in.mx = r.x + 10;
+        u.in.my = r.y + 10;
+        u.in.touch = touch;
+        u.in.pressed[0] = press;
+        u.in.down[0] = held;
+        u.in.released[0] = release;
+        u.in.cancelled = cancelled;
+        u.begin_frame(&img, time += 0.6);
+        if (enabled ? u.button(r, "Run") : u.button_enabled(r, "Run", false, "No selection.\nSelect a mesh.")) ++hits;
+        u.tooltip("Run the current tool.");
+        u.end_frame();
+      };
+      draw(true, true, true, false);
+      CHECK(u.any_active());
+      draw(false, false, true, false);
+      CHECK(!u.any_active());
+      draw(false, false, true, false);
+      CHECK(u.tooltip_text_for_test() == "No selection.\nSelect a mesh.");
+      draw(true, false, false, true);
+      draw(true, false, false, false);
+      CHECK(hits == 0 && u.tooltip_text_for_test() == "Run the current tool.");
+      draw(true, true, true, false);
+      draw(true, false, false, true, true);
+      CHECK(hits == 0);
+      draw(true, true, true, false);
+      draw(true, false, false, true);
+      draw(true, false, false, false);
+      CHECK(hits == 1 && !u.has_focus());
+    }
+  });
+
+  test("0850: typing in a palette field keeps editor shortcuts from dispatching", [] {
+    Editor ed;
+    ed.init_headless(1200, 800);
+    ed.command("select Cube");
+    Kb::settle(ed);
+    const auto steps = ed.undo_steps_for_test();
+    const auto *cube = ed.active_object_for_test();
+    CHECK(cube);
+    Kb::key(ed, platform::KEY_F3);
+    Kb::type(ed, "cube");
+    CHECK(ed.ui_for_test().wants_keyboard());
+    Kb::key(ed, platform::KEY_D, platform::MOD_CTRL);
+    CHECK(ed.ui_for_test().wants_keyboard() && ed.ui_for_test().any_popup_open());
+    Kb::key(ed, platform::KEY_ESCAPE);
+    CHECK(!ed.ui_for_test().any_popup_open() && ed.active_object_for_test() == cube);
+    CHECK(ed.undo_steps_for_test() == steps && ed.last_palette_command_for_test().empty());
+  });
+
+  test("0850: keyboard users can read an unavailable Quick Favorite without firing it", [] {
+    Editor ed;
+    ed.init_headless(1200, 800);
+    ed.command("favorite Unwrap (LSCM)");
+    ed.clear_selection_for_test();
+    Kb::settle(ed);
+    const auto steps = ed.undo_steps_for_test();
+    Kb::key(ed, platform::KEY_Q, platform::MOD_SHIFT);
+    Kb::key(ed, platform::KEY_TAB);
+    CHECK(ed.ui_for_test().tooltip_text_for_test() == "No mesh selected. Select a mesh in the Hierarchy.");
+    Kb::key(ed, platform::KEY_ENTER);
+    CHECK(ed.ui_for_test().any_popup_open() && ed.last_palette_command_for_test().empty());
+    CHECK(ed.undo_steps_for_test() == steps);
+    Kb::key(ed, platform::KEY_ESCAPE);
+    CHECK(!ed.ui_for_test().any_popup_open());
+  });
+
   test("0847: enabled and disabled icon buttons reserve the same pixels and keep narrow labels inside the button", [] {
     const std::string word = "Update Lighting";
     for (float scale : {1.0f, 1.5f}) {

@@ -119,6 +119,11 @@ void Context::begin_frame(Image *target, double now) {
   if (!in.down[0] && !in.released[0]) touch_candidate_ = touch_scroll_id_ = 0, finger_widget_drag_ = false;  // (task 0215)
   if (in.pressed[0]) touch_scrolled_ = finger_widget_drag_ = false, finger_press_y_ = in.my;
   if (popups_.empty() || (!in.down[0] && !in.released[0])) popup_bar_drag_ = false;  // (round 560: a drag whose popup closed, or whose release went unseen, ends)
+  reason_key_ = 0;
+  reason_text_.clear();
+  activated_button_ = 0;
+  if (returning_focus_ != focus_request_) returning_focus_ = 0;
+  if (in.pressed[0] || (!in.down[0] && !in.released[0])) menu_press_refused_ = false;
   canvas.begin(target);
   frame_++;
   order_last_ = 0;
@@ -213,6 +218,8 @@ void Context::focus_capture_keys() {
     focus_request_ = 0;
     focus_next_ = focus_wrap_back_ = focus_area_pending_ = false;
     reveal_id_ = 0;
+    returning_focus_ = 0;
+    for (auto &p : popups_) p.opener = 0;  // pointer input takes over from the keyboard
   }
   focus_start_id_ = focus_id_;
   pending_at_start_ = focus_request_ != 0 || focus_area_pending_;
@@ -417,6 +424,10 @@ void Context::focus_request(Id i, int layer) {
 }
 
 void Context::focus_enter_popup() {
+  if (!popups_.empty() && focus_id_ && focus_layer_ == (int)popups_.size() - 1)
+    popups_.back().opener = focus_id_;
+  // The parent's last stop must not be the first child's reverse-Tab target.
+  order_last_ = walk_first_ = walk_last_ = 0;
   focus_next_ = true;
   pending_layer_ = walk_layer_ = (int)popups_.size();  // (now: the window's stops drawn after this must not take it)
   focus_id_ = 0;
@@ -440,7 +451,8 @@ void Context::menu_escape() {
     focus_id_ = 0;
     return;
   }
-  const Id opener = popups_[(size_t)layer - 1].id;  // (a submenu's or a top menu's id is its opener's)
+  const Popup &popup = popups_[(size_t)layer - 1];
+  const Id opener = popup.opener ? popup.opener : popup.id;
   popups_.resize((size_t)layer - 1);
   focus_request(opener, layer - 1);
 }
@@ -519,6 +531,7 @@ bool Context::button(const Recti &r, const std::string &text, bool selected, Ico
   bool hot = hovered(r);
   const int focus = focus_stop(stop_id(id(text) ^ 0xB7), r);
   bool clicked = focus == kActivated;
+  if (clicked) activated_button_ = focus_id_;
   if (hot && in.pressed[0]) active_ = i;
   if (active_ == i && in.released[0]) {
     clicked = hot;
@@ -2006,6 +2019,20 @@ void Context::open_popup(Id i, const Recti &anchor, bool submenu_of_top) {
    * (opened after the popup() call, e.g. a right-click on empty space). */
   p.declared = true;
   popups_.push_back(p);
+  // A regular button can use a different ID for its popup. Combos keep focus
+  // on their field, and the menu bar and colour picker enter explicitly.
+  // A menu choice can replace the menu with a dialog on the next frame.
+  // Transfer its return target instead of leaving focus behind that dialog.
+  if (returning_focus_ && !submenu_of_top && (focus_request_ == returning_focus_ || focus_id_ == returning_focus_)) {
+    popups_.back().opener = returning_focus_;
+    returning_focus_ = 0;
+    focus_release();
+    focus_enter_popup();
+  }
+  else if (activated_button_ && activated_button_ == focus_id_) {
+    activated_button_ = 0;
+    focus_enter_popup();
+  }
   redraw = true;
 }
 
@@ -2015,7 +2042,15 @@ bool Context::popup_open(Id i) const {
   return false;
 }
 
+void Context::restore_opener(size_t layer) {
+  if (layer >= popups_.size() || !popups_[layer].opener || popups_[layer].list) return;
+  focus_release();
+  returning_focus_ = popups_[layer].opener;
+  focus_request(returning_focus_, (int)layer);
+}
+
 void Context::close_popups() {
+  restore_opener(0);
   popups_.clear();
   popup_rects_prev_.clear();
   redraw = true;
@@ -2024,6 +2059,7 @@ void Context::close_popups() {
 void Context::close_popup(Id i) {
   for (size_t k = 0; k < popups_.size(); k++)
     if (popups_[k].id == i) {
+      restore_opener(k);
       popups_.resize(k);
       redraw = true;
       return;
@@ -2179,10 +2215,13 @@ void Context::draw_popups() {
   if (popups_.empty()) popup_rects_prev_.clear();
 }
 
-bool Context::menu_item(const std::string &text, const char *shortcut, bool checked, bool enabled, Icon icon) {
+bool Context::menu_item(const std::string &text, const char *shortcut, bool checked, bool enabled, Icon icon, const char *why) {
   Recti r = popup_row();
   if (record_buttons) button_rects["menu:" + text] = r;  // (tests click a menu row by its text)
-  const bool stop = enabled && !in_list_popup();  // (a combo's list keeps its highlight in the combo; a disabled row is skipped)
+  // An explicit reason is keyboard-readable. Plain unavailable rows still
+  // skip the walk, and combo lists keep the highlight in their field.
+  const bool explains = !enabled && why && *why;
+  const bool stop = (enabled || explains) && !in_list_popup();
   record_control("menu", r, text, stop);
   if (record_buttons) menu_shortcuts[text] = shortcut ? shortcut : "";
   bool hot = hovered(r);
@@ -2204,10 +2243,18 @@ bool Context::menu_item(const std::string &text, const char *shortcut, bool chec
   }
   last_widget_ = r;
   last_hovered_ = hot;
+  if (!enabled && hot && in.pressed[0]) menu_press_refused_ = true;
+  if (explains) {
+    reason_key_ = rect_key(r);
+    reason_text_ = why;
+    if (focus || (hot && in.pressed[0])) tooltip_text_ = why, tooltip_anchor_ = r;
+    tooltip(reason_text_);
+  }
   if (hot && enabled && in.pressed[1]) favorite_request = text;  // (right-click: "add to Quick Favorites", task 0189)
-  if (enabled && ((hot && in.released[0]) || focus == kActivated)) {
+  if (enabled && ((hot && in.released[0] && !menu_press_refused_) || focus == kActivated)) {
     /* A dropdown inside a dialog closes alone; anything else closes every popup. */
     if (current_layer_ > 0 && current_layer_ - 1 < (int)popups_.size() && popups_[current_layer_ - 1].dropdown) {
+      restore_opener((size_t)current_layer_ - 1);
       popups_.resize(current_layer_ - 1);
       redraw = true;
     }

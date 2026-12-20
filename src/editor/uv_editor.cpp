@@ -275,8 +275,8 @@ void Editor::draw_uv_editor(const Recti &r) {
     u.popup(more_id, u.px(220), [this, more] {
       for (const B *b : more) {
         const auto state = std::string_view(b->op) == "unwrap" ? unwrap_availability() : ActionAvailability{};
-        if (ui_.menu_item(b->label, nullptr, false, state.enabled())) uv_op(b->op);
-        if (!state.enabled()) ui_.tooltip(state.explanation());
+        if (ui_.menu_item(b->label, nullptr, false, state.enabled(), ui::Icon::None, state.explanation().c_str()))
+          uv_op(b->op);
       }
     });
   }
