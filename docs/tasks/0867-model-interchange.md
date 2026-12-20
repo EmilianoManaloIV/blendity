@@ -43,10 +43,10 @@ These are local writer/reader checks. Winding and geometric normals do not prove
 
 ## Independent reopen in Blender 5.2.2
 
-A separate factory-startup Blender process imported the ten files written by the dependency-free Windows tests at d78d0ee7 (179 checks, zero failures). The seven wedge imports used the native FBX, glTF, OBJ and USD readers. Set OBJ forward to -Z with Y up, or +Y with Z up. Both OBJ files resolved the adjacent grain test.png.
+A separate factory-startup Blender process imported the ten files written by the dependency-free Windows tests at d78d0ee7 (179 checks, zero failures). The seven wedge imports used the native FBX, glTF, OBJ and USD readers. Set OBJ forward to -Z with Y up, or +Y with Z up. Both OBJ files resolved the adjacent grain test.png. Blender read the same 1 by 1 image with RGBA bytes 128, 64, 32 and 255.
 
-- The five unit-scale files agreed on four world corners. Blender bounds were X [-2.25, -0.25], Y [-1.5, -0.75] and Z [-0.5, 1]. The two Z-up files doubled these coordinates. The triangle normals were -Y and +Z. All preserved the same six corner UVs including the split edge.
+- The five unit-scale files agreed on four world corners. Blender bounds were X [-2.25, -0.25], Y [-1.5, -0.75] and Z [-0.5, 1]. The two Z-up files doubled these coordinates. The triangle normals were -Y and +Z. All seven imports matched on the six world-corner and UV pairs after scale normalization, including the split edge.
 - Copper and Chalk retained roughness 0.25 and 0.75. Copper metallic was 0.875 except in FBX, where Blender read 0. Check the target shader after transfer.
-- For glTF and GLB, turn off Guess Original Bind Pose. With guessing on, the displayed rest heads had an additional -0.5 m offset. With it off, all three rig imports agreed on Root at Z -0.5 and Child at 0. FBX used eight vertices and glTF split them into 24. Each carried one unit weight. The evaluated mesh had the same eight unique world positions at rest, 45 degrees and 90 degrees across formats. At 24 fps, FBX used frames 1 to 3 and glTF used 0 to 2.
+- For glTF and GLB, turn off Guess Original Bind Pose. With the default import settings, the displayed rest heads had an additional -0.5 m offset. With it off, all three rig imports agreed on Root at Z -0.5 and Child at 0. FBX used eight vertices and glTF split them into 24. Each carried one unit weight. The evaluated mesh had the same eight unique world positions at rest, 45 degrees and 90 degrees across formats. At 24 fps, FBX used frames 1 to 3 and glTF used 0 to 2.
 
 This covers the supplied fixtures in one external reader. Other importers, custom normals and arbitrary interpolation remain separate checks.
