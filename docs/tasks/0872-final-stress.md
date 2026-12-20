@@ -51,9 +51,11 @@ Keep plan.json, per-name exit.json, run.log, Markdown and CSV files and the JSON
 
 Exit 2 indicates missing or inconsistent evidence or lines flagged for manual review. Inspect the raw logs and tables for actual failures, unsupported routes, invalid geometry, missed frames and counters even when no keyword matches. Exit 1 indicates new budget or regression findings under [the existing comparison rules](../../tools/perf_suite.py). Exit 0 describes report checks only. Require independent review of coverage, output parity and correctness before drawing a release conclusion.
 
-Offline checks passed with `py -3 -B tools/test_studio_stress.py` (seven cases) and `py -3 -B tools/test_perf_suite.py`. The table reader now closes each report after parsing. No native run or ranking is claimed.
+Offline checks passed with `py -3 -B tools/test_studio_stress.py` (eight cases) and `py -3 -B tools/test_perf_suite.py`. The table reader now closes each report after parsing. No native run or ranking is claimed.
 
 ### Review follow-up
 Check the reported worker count against the plan and match Markdown rows to the native CSV. Surface unmatched timing rows and nonzero geometry counters separately, including findings from repeated sections before deduplication. Preserve extra CSV-only operations from the native survey.
 
 Set the thread limit within available concurrency. A report with a different actual count or missing CSV evidence is incomplete. Exit 2 also covers unmatched_rows, where the section, header, label and occurrence have no corresponding usable positive baseline value. Review new or renamed rows and zero-valued baselines separately. The auditor flags known correctness counters before timing deduplication. Check other counters manually.
+
+Native checks also report problem counts in narrative notes. Require review for positive counts in Markdown or the console log, including two-digit counts. An explicit zero alone is not a failure.

@@ -59,6 +59,22 @@ class StressTests(unittest.TestCase):
         for receipt in report["receipts"].values():
             self.assertEqual(receipt["review_lines"], ["Mesh / Cut: problems = 9"])
 
+    def test_note_only_problem_counts_in_both_outputs(self):
+        text = "## Tiles\n| Item | ms |\n|---|---|\n| Draw | 10 |\n"
+        folder = self.make("raster", ["raster"], text)
+        outputs = [folder / name for name in ("latest.md", "report_0000.md", "run.log")]
+        originals = [p.read_text() for p in outputs]
+        for count in (0, 3, 10):
+            note = f"Odd settings: 100 runs, {count} problems."
+            for path, original in zip(outputs, originals):
+                if path.suffix == ".md":
+                    path.write_text(original.replace("\n---", f"\n> {note}\n---"))
+                else:
+                    path.write_text(original + f"  -> {note}\n")
+            lines = stress.inspect(folder, self.plan)["review_lines"]
+            self.assertEqual(len(lines), 2 if count else 0)
+            self.assertEqual(bool(stress.ALERT.search(f"LoopTools problems in all rows: {count} (must stay 0).")), bool(count))
+
     def test_wrong_worker_count_or_unrelated_csv(self):
         text = "## Tiles\n| Item | ms |\n|---|---|\n| Draw | 10 |\n"
         folder = self.make("raster", ["raster"], text, threads=17)

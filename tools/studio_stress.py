@@ -18,6 +18,7 @@ SOURCE = ROOT / "stress/stress_main.cpp"
 COUNTERS = {"problems", "new overlaps", "doubles after drawing", "size errors", "bad weights",
             "missed frames", "stale frames", "mismatches", "failures"}
 ALERT = re.compile(r"\b(?:skip(?:ped)?|unavailable|unsupported|failed|failure|error|mismatch|"
+                   r"[1-9]\d* problems?|problems in all rows: [1-9]\d*|"
                    r"no display|nothing measured|no devices?|no gpu|not available|could not)\b", re.I)
 
 
