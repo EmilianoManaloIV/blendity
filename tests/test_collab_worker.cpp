@@ -414,6 +414,22 @@ void run_collab_worker_tests() {
     const bool backup_link = link(backup, b_id, witness, c_id, "backup-witness");
     CHECK(backup_link);
     if (!backup_link) { report("backup voter signaling"); return; }
+    // Signaling finishes before the authenticated channel opens. Observe both
+    // ends before starting the election deadline, just as for the full mesh.
+    auto next_pair_status = std::chrono::steady_clock::now();
+    const bool pair_ready = collab_wait([&] {
+      if (backup.view().status.find("1 connected backup devices.") == 0 &&
+          witness.view().status.find("1 connected backup devices.") == 0) return true;
+      auto now = std::chrono::steady_clock::now();
+      if (now >= next_pair_status) {
+        command(backup, {"voter-status"});
+        command(witness, {"voter-status"});
+        next_pair_status = now + std::chrono::milliseconds(250);
+      }
+      return false;
+    });
+    CHECK(pair_ready);
+    if (!pair_ready) { report("authenticated backup pair"); return; }
     const int pair_host = elected();
     CHECK(pair_host == 1 || pair_host == 2);
     if (pair_host != 1 && pair_host != 2) { report("backup quorum election"); return; }
