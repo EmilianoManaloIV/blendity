@@ -39,3 +39,7 @@ Implementation in [online_materials.cpp](../../src/editor/online_materials.cpp) 
 Hub restart fixture: save two different variants in a scratch project. Quit and reopen with network unavailable. Inspect both .mat assets, maps and Source.txt. Compare their hashes to the first session. No provider action or scene assignment should occur on reopen. Process restart, native execution and final review pending.
 ### Review regression
 Keep PNG transparency keys on native grayscale and truecolor images. Reopen a saved Commons image and check both keyed and opaque pixels. Reject malformed or repeated transparency chunks before publishing a file.
+
+### Process restart
+
+A Windows probe linked against the 44891412 full-library objects saved two synthetic Poly Haven variants through the native acquisition path using a local provider fixture. A fresh reader process used the native material and image loaders with no provider calls. It decoded four maps per variant at 1024 by 256 and 2048 by 512, checked color roles and source records, and matched all twelve SHA-256 values for eight maps, two materials and two source files. This verifies local reads across a process boundary. The fixture did not contact a provider or relaunch the graphical editor.

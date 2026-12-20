@@ -62,3 +62,9 @@ The Ubuntu a3ec6f29 sweep (joinb3343341/sweep-a3ec.json) recorded 202 elided cap
 - Preserve the actions and their help. Keep full origin and sequence captions when they fit, with shorter descriptive text in narrow panes. Preserve the visible Escape hint during origin editing.
 - Wrap Render and Editing controls according to measured font widths. Give bridge project names enough room and keep the Live Link controls accessible in a narrow dock.
 - Exercise the affected controls in the HCI tests. Repeat the full Linux and Windows sweeps, compare the same twelve settings and check existing keyboard and pointer paths. Hub verification pending.
+
+### Joined layout verification
+
+At 60c8cff6 the 0863 filter passed 513 checks on each Windows build and Ubuntu. The 0493 keyboard and layout filter passed 631, 0851 passed 59 and 0854 passed 87 on each. At 1024 by 640 and 150 percent scale, the three position handles met the original size threshold under both Linux themes.
+
+The full sweep produced an empty findings array for all twelve settings on each build. Windows exercised 2,212 screens per build. Linux exercised 2,200, with zero clipped labels, elided labels or undersized handles compared with 36, 202 and 2,142 at a3ec6f29. The count is specific to the sweep rules. Separate physical touch, detached monitor and native keyboard testing remain open.
