@@ -1,6 +1,6 @@
 # 0845: Direct Blockout dimensions across piece families
 
-- **Status:** approved
+- **Status:** in review
 - **Authorization:** Owner assignment for L-stair flexibility across Blockout.
 - **Requirements:** R-02, R-07, R-08
 - **Decisions:** ADR 0179, 0190
@@ -31,4 +31,7 @@ Narrow landings, negative axes, scaled rooms, zero automatic values, outlines, o
 ADR 0190, Blockout guide, Learn and changelog.d/0845-blockout-handles.md.
 
 ## Outcome
-Pending verification.
+
+Both Windows builds passed 422 focused checks, including real handle drags on both U turns, footprint checks, undo, redo, old and new scene round trips and a scaled wedge ceiling. The joined Blockout groups passed 16,822 reduced and 21,629 full checks. A prior full run stopped after creating an empty scratch file. The save and reopen case passed in isolation and the later full group passed. The fixture now requires nonempty bytes and stops after a missing scene instead of dereferencing a missing object. No crash stack established the cause of the initial interruption. Independent review verified the slope conversion and effective limits. Quick Blockout stress had unchanged problem and overlap counts in 77 compared cells, including pre-existing overlaps.
+
+Both Windows groups passed again with the guarded reopen fixture. Linux passed 16,825 Blockout checks.

@@ -1,6 +1,8 @@
-# 0188. Reuse Perlin corner hashes across coherent procedural samples
+# 0188: Reuse Perlin corner hashes across coherent procedural samples
 
-Approved for task 0842, 2026-12-19.
+- **Status:** accepted
+- **Date:** 2026-12-19
+- **Requirements:** R-04, Q-03, Q-04
 
 ## Context
 A magnified live stack uses exact per-pixel generators and extra height samples for normals. Smooth Noise hashes eight corners per octave even within the same lattice cell.

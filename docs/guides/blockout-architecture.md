@@ -1,4 +1,4 @@
-# Fit an L stair or add a canopy
+# Fit stairs and adjust architectural pieces
 
 Choose **GameObject > Blockout > Architecture** or choose a preset in
 **Modeling Tools > Create > Blockout > Architecture** and click **Add**.

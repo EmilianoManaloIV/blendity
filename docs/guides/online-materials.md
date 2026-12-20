@@ -1,6 +1,6 @@
 # Online materials
 
-1. Open **Window > Materials > Online**. Widen the pane if the button is hidden.
+1. Open **Window > Materials > Online**. On narrow panes the search and Online controls move to a second row. Widen the pane if that row cannot fit.
 2. Enter a keyword such as **wood** or **paving stones** and click **Search**. Leave it empty for popular materials. **Previous** and **Next** browse six results at a time.
 3. Check the preview and package size, then click **Download**. When the import finishes, Materials selects the local asset. Downloads never change your scene automatically.
 4. Select a mesh with UVs and choose **Assign to Selection** in Materials, or right-click the material tile to assign it. Drag the tile onto a face in Edit Mode for a smaller change. Undo reverses assignment. The downloaded files stay in your project.
