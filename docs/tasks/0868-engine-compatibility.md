@@ -43,3 +43,11 @@ Windows diagnostic build 85ab9adf passed all 43 targeted checks including both m
 - Unreal 5.8.4 compiled the plugin after the local variable shadowing fix in 27811229. Blendity.LiveLink.Replay passed without warnings under null RHI. This is an editor replay. Test packaged gameplay separately.
 - [The standalone Unity reader](../../bridges/unity/ReplayCheck/ReplayCheck.cs) read all 70 messages. Both Unity 6000.6.7f1 and 2022.3.22f1 reported no valid headless license before running the editor tests. Collider application in Unity remains unverified.
 - The Windows native 4a426bf3 Live Link doorway case passed 32 checks. Check the later export mesh matching fix on the integrated candidate. Cross-engine live sessions and independent reopen checks remain open.
+
+### Separate-process persistence check
+
+At 7f4c6417 two fresh processes per engine used isolated local profiles and a synthetic doorway numbered 868. The first saved the receiver scene. The second reopened it, found the same object by ID, replayed the packet, moved the right post and removed the collider while retaining the manual child. Both saved files kept their original SHA-256 through the second session.
+
+- Godot 4.7.2 restored the three collision shapes. Physics rays hit the posts and lintel, missed the opening and followed the replacement and removal.
+- Blender 5.2.2 restored ownership and compound metadata. This check makes no claim about physics in Blender.
+- Unreal's Live Link actors are transient. The Unreal result above covers replay only. These local receiver fixtures did not open a live connection.
