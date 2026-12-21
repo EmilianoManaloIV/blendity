@@ -791,7 +791,8 @@ struct MeshJob {
   bool broadcast = false;
   int level = 0;         // (round 380: an LOD level past 0 - the mesh decimated to `ratio` on the worker, sent as `lodmesh`)
   float ratio = 1.0f;
-  uint64_t queue_key() const { return !binding.empty() ? id | (1ull << 62) : level ? (id << 3 | (uint64_t)level) | (1ull << 63) : id; }
+  static uint64_t baked_key(uint64_t id) { return id | (1ull << 62); }
+  uint64_t queue_key() const { return !binding.empty() ? baked_key(id) : level ? (id << 3 | (uint64_t)level) | (1ull << 63) : id; }
 };
 
 /* Round 380: a copy of `m` at `ratio` of its triangles (the copy itself where this build can't decimate). */
@@ -967,6 +968,8 @@ struct Link::Impl {
   std::vector<std::pair<uint64_t, MeshStamp>> done;  // built and sent: (id, the mesh it was built from)
   int busy = 0;
   bool quit = false;
+  bool mesh_paused = false;  // tests, protected by wm
+  bool cancelled_meshes = false;  // main thread, during compare()
   std::atomic<uint64_t> built{0}, encode_us{0};  // (the worker's counts, copied into `stats` on the main thread)
   std::atomic<uint64_t> tex_sent{0}, tex_same{0};  // (round 377: the texture worker's)
   void sync_stats() {
@@ -995,6 +998,15 @@ struct Link::Impl {
   void flush() {
     server.send_batch({}, true, outbox);
     outbox.clear();
+    // Compact once per comparison, before a re-added level can reuse an obsolete queue slot.
+    if (cancelled_meshes) {
+      std::lock_guard<std::mutex> lk(wm);
+      order.erase(std::remove_if(order.begin(), order.end(), [&](uint64_t key) {
+        return !pending.count(key);
+      }), order.end());
+      cancelled_meshes = false;
+      wcv.notify_all();
+    }
     for (MeshJob &j : deferred) queue_mesh(std::move(j));
     deferred.clear();
     for (ClipJob &j : clip_deferred) queue_clip(std::move(j));
@@ -1056,7 +1068,7 @@ struct Link::Impl {
   void send_lod(const std::vector<int> &to, bool all, GameObject &g, Sent &s);
   void send_lod_levels(const std::vector<int> &to, bool all, GameObject &g, Sent &s);
   void compare_kit(GameObject &g, Sent &s);
-  void drop_levels(uint64_t id, int levels);
+  void cancel_meshes(uint64_t id, int first_level);
   /* Round 379: clips, by the animated root's id; baked and sent on the clip worker. */
   std::unordered_map<uint64_t, ClipSent> clips;
   void send_clip(GameObject &root, const std::vector<int> &to, bool all);
@@ -1083,6 +1095,7 @@ struct Link::Impl {
 /* ------------------------------------------------------------ The worker */
 
 void Link::Impl::start_worker() {
+  mesh_paused = false;
   quit = false, tex_quit = false;
   worker = std::thread([this] { worker_loop(); });
   tex_worker = std::thread([this] { tex_loop(); });
@@ -1245,7 +1258,7 @@ void Link::Impl::worker_loop() {
     MeshJob job;
     {
       std::unique_lock<std::mutex> lk(wm);
-      wcv.wait(lk, [&] { return quit || !order.empty(); });
+      wcv.wait(lk, [&] { return quit || (!mesh_paused && !order.empty()); });
       if (quit) return;
       const uint64_t id = order.front();
       order.pop_front();
@@ -1583,6 +1596,13 @@ void Link::Impl::sync(Scene &scene, const std::vector<int> &fresh) {
   send_look(scene, fresh, false);  // (round 376: the world and the look before the objects)
   const bool others = !server.ready_clients().empty();
   if (!others) {  // (what nobody holds: no deletes for objects that went while no one listened)
+    // No previous recipient remains. The full sync below supplies the current meshes.
+    {
+      std::lock_guard<std::mutex> lk(wm);
+      pending.clear();
+      order.clear();
+      wcv.notify_all();
+    }
     sent.clear();
     clips.clear();
   }
@@ -1672,6 +1692,7 @@ bool Link::Impl::compare_object(GameObject &g) {
       const Sent &was = it->second;
       now.mesh = was.mesh, now.rig = was.rig, now.base = was.base, now.rig_key = was.rig_key, now.rig_rel = was.rig_rel, now.weights = was.weights;
       const bool same_kind = was.kind == now.kind;  // (a kind change makes the object again in the bridges: its collider and levels go again - review 380)
+      if (!same_kind && was.kind == "mesh") cancel_meshes(g.id, 0);
       now.collider = same_kind ? was.collider : 0, now.lod = same_kind ? was.lod : 0, now.lod_levels = same_kind ? was.lod_levels : 0;
       now.light_volume = same_kind ? was.light_volume : 0, now.light_volume_bake = same_kind ? was.light_volume_bake : 0;
       now.reflection_probe = same_kind ? was.reflection_probe : 0;  // (round 401)
@@ -1759,6 +1780,7 @@ void Link::Impl::compare(Scene &scene, double now) {
     }
     JsonWriter w;
     w.obj().key("t").str("delete").key("id").integer((int64_t)it->first).end();
+    if (it->second.kind == "mesh") cancel_meshes(it->first, 0);
     send({}, true, w);
     stats.deletes++;
     it = sent.erase(it);
@@ -1871,22 +1893,25 @@ void Link::Impl::send_lod(const std::vector<int> &to, bool all, GameObject &g, S
   const bool record = all || server.ready_clients().empty();
   const bool new_levels = !all || levels != s.lod_levels;
   if (record) s.lod = h, s.lod_levels = levels;
-  drop_levels(g.id, live_lod(g) ? lod_levels(*live_lod(g)) : 0);
+  // Only a broadcast changes what existing clients need. A fresh peer gets a separate snapshot.
+  if (all) cancel_meshes(g.id, live_lod(g) ? lod_levels(*live_lod(g)) : 1);
   send(to, all, w, ckey(g.id, kLod));
   stats.lods++;
   if (h && new_levels) send_lod_levels(to, all, g, s);
 }
 
-/* Level jobs still waiting for levels the group no longer has: dropped, so none arrives after the group shrank or went
- * (review 380). */
-void Link::Impl::drop_levels(uint64_t id, int levels) {
+/* Drop queued levels when a group shrinks. Level zero also removes the ordinary and baked meshes
+ * when the object goes away. The worker may already be encoding one snapshot. */
+void Link::Impl::cancel_meshes(uint64_t id, int first_level) {
   std::lock_guard<std::mutex> lk(wm);
-  for (int level = std::max(1, levels); level < LODGroupComponent::kMax; level++) {
+  if (!first_level && pending.erase(MeshJob::baked_key(id))) cancelled_meshes = true;
+  for (int level = first_level; level < LODGroupComponent::kMax; level++) {
     MeshJob probe;
     probe.id = id, probe.level = level;
-    pending.erase(probe.queue_key());
+    if (pending.erase(probe.queue_key())) cancelled_meshes = true;
   }
-  deferred.erase(std::remove_if(deferred.begin(), deferred.end(), [&](const MeshJob &j) { return j.id == id && j.level >= std::max(1, levels); }), deferred.end());
+  // compare() visits each live object once and requests its new levels after cancellation.
+  // The current batch cannot contain removed levels or a deleted object.
 }
 
 void Link::Impl::send_lod_levels(const std::vector<int> &to, bool all, GameObject &g, Sent &s) {
@@ -2104,6 +2129,17 @@ const Stats &Link::stats() const {
 }
 net::Server::Stats Link::net_stats() const { return d_->server.stats(); }
 void Link::set_interval_for_test(double seconds) { d_->interval = seconds; }
+
+void Link::pause_meshes_for_test(bool paused) {
+  std::lock_guard<std::mutex> lk(d_->wm);
+  d_->mesh_paused = paused;
+  d_->wcv.notify_all();
+}
+
+size_t Link::queued_meshes_for_test() const {
+  std::lock_guard<std::mutex> lk(d_->wm);
+  return d_->order.size();
+}
 
 void Link::note_surface_paint(const std::string &asset, double now_s) {
   if (!asset.empty() && d_->server.client_count() != 0) d_->paint_bursts[asset].until = now_s + kTextureMinGap;

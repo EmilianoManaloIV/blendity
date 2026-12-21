@@ -2689,6 +2689,90 @@ void run_livelink_tests() {
       CHECK(!ed.livelink_for_test()->running() && !ed.button_rect_for_test("livelink:client " + app, row));
     }
   });
+  test("0904: Live Link keeps only current mesh jobs through repeated LOD changes, deletion and a late join", [] {
+    Editor ed;
+    ed.init_headless(640, 400);
+    CHECK(ed.livelink_start(0));
+    auto *link = ed.livelink_for_test();
+    if (!link || !link->running()) return;
+    link->set_interval_for_test(0);
+    net::LineClient first, late;
+    CHECK(first.connect(link->port()));
+    CHECK(count_of(until(ed, first, "sync_end"), "sync_end") == 1);
+    drain(ed, first);
+    GameObject *keep = make_cube(ed, "Keep");
+    GameObject *gone = make_cube(ed, "Remove");
+    CHECK(keep && gone);
+    if (!keep || !gone) return;
+    const uint64_t removed = gone->id;
+    auto *lod = keep->add<LODGroupComponent>();
+    gone->add<LODGroupComponent>();
+    link->pause_meshes_for_test(true);
+    ed.step_frame_headless();
+    CHECK(link->queued_meshes_for_test() == 6);
+    ed.scene().destroy(gone);
+    for (int i = 0; i < 32; ++i) {
+      lod->levels = i % 2 ? 3 : 2;
+      keep->set_local_position(Vec3((float)i, 2, 3));
+      ed.step_frame_headless();
+      CHECK(link->queued_meshes_for_test() == (size_t)lod->levels);
+    }
+    lod->levels = 2;
+    ed.step_frame_headless();
+    CHECK(link->queued_meshes_for_test() == 2);
+    CHECK(late.connect(link->port()));
+    auto snapshot = until(ed, late, "sync_end");
+    CHECK(count_of(snapshot, "sync_end") == 1);
+    CHECK(!last_for(snapshot, "object", removed));
+    link->pause_meshes_for_test(false);
+    auto updates = drain(ed, first);
+    auto more = drain(ed, late);
+    snapshot.insert(snapshot.end(), more.begin(), more.end());
+    CHECK(last_for(updates, "delete", removed));
+    for (const auto *messages : {&updates, &snapshot}) {
+      CHECK(!last_for(*messages, "mesh", removed) && !last_for(*messages, "lodmesh", removed));
+      const auto *mesh = last_for(*messages, "mesh", keep->id);
+      const auto *group = last_for(*messages, "lod", keep->id);
+      const auto *pos = last_for(*messages, messages == &updates ? "transform" : "object", keep->id);
+      CHECK(mesh && glb_json(mesh->bin)["meshes"].size() == 1);
+      CHECK(group && group->j["screen"].size() == 2);
+      CHECK(pos && pos->j["position"][0].number() == -31);
+      CHECK(count_of(*messages, "lodmesh") == 1);
+      const auto *level = last_for(*messages, "lodmesh", keep->id);
+      CHECK(level && level->j["level"].integer() == 1 && glb_json(level->bin)["meshes"].size() == 1);
+    }
+    CHECK(link->queued_meshes_for_test() == 0);
+    keep->remove_component(lod);
+    auto *collider = keep->add<ColliderComponent>();
+    collider->fit = false;
+    collider->shape = 2;
+    ed.step_frame_headless();
+    for (int i = 1; i <= 16; ++i) {
+      auto mesh = std::make_shared<Mesh>(*keep->mesh_filter()->mesh);
+      mesh->positions[0] = Vec3(i / 16.0f, 0.5f, -0.25f);
+      mesh->touch();
+      keep->mesh_filter()->mesh = mesh;
+      ed.step_frame_headless();
+    }
+    for (auto *peer : {&first, &late}) {
+      const auto burst = drain(ed, *peer);
+      const auto *shape = last_for(burst, "collider", keep->id);
+      const auto *deform = last_for(burst, "deform", keep->id);
+      CHECK(shape && shape->j["shape"].str == "capsule");
+      CHECK(deform && deform->bin.size() == keep->mesh_filter()->mesh->positions.size() * 12);
+      if (deform && deform->bin.size() >= 12) {
+        float p[3];
+        std::memcpy(p, deform->bin.data(), sizeof(p));
+        CHECK(p[0] == -1 && p[1] == 0.5f && p[2] == -0.25f);
+      }
+    }
+    keep->remove_component(collider);
+    for (auto *peer : {&first, &late}) {
+      const auto removed_shape = drain(ed, *peer);
+      const auto *shape = last_for(removed_shape, "collider", keep->id);
+      CHECK(shape && shape->j["shape"].str == "none");
+    }
+  });
   livelink_tests();
   livelink_fixture_tests();
   tests_round267();
