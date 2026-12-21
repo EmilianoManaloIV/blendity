@@ -237,6 +237,78 @@ struct Scene3 {
 
 static std::string sci(double v) { return v == 0.0 ? "0" : strprintf("%.1e", v); }
 
+/* Task 0889. The first doorway spans z +/- 0.45. Probe the two strips whose occupancy
+ * swaps on a 0.3 m slide, as well as the centre, jamb and lintel. */
+static bool wall_hit(const Mesh &m, float y, float z) {
+  const Ray ray{{1.5f, y, z}, {1, 0, 0}};
+  const auto &tess = m.tessellation();
+  for (size_t i = 0; i + 3 < tess.size(); i += 4) {
+    const auto point = [&](size_t j) { return m.positions[m.corner_verts[tess[i + j]]]; };
+    const float t = ray_triangle(ray, point(0), point(1), point(2));
+    if (t > 0 && t < 1) return true;
+  }
+  return false;
+}
+
+static std::string check_edit(const Run &edit, const Run &full, bool slid, double volume) {
+  if (!edit.ok || !full.ok) return "refused: " + edit.rep.why + " / " + full.rep.why;
+  if (!edit.rep.skipped.empty() || !full.rep.skipped.empty()) return "piece skipped";
+  if (edit.rep.cell != full.rep.cell) return "different field cell";
+  const Mesh &a = edit.mesh, &b = full.mesh;
+  const std::string bad = problem(a);
+  if (!bad.empty()) return bad;
+  if (!a.vert_count() || a.vert_count() != b.vert_count() || a.face_offsets != b.face_offsets || a.corner_verts != b.corner_verts ||
+      std::memcmp(a.positions.data(), b.positions.data(), a.vert_count() * sizeof(Vec3))) return "geometry differs";
+  if (edit.faces.piece.size() != a.face_count() || edit.faces.side.size() != a.face_count() || edit.faces.flat.size() != a.face_count() ||
+      edit.faces.piece != full.faces.piece || edit.faces.side != full.faces.side || edit.faces.flat != full.faces.flat) return "face labels differ";
+  if (std::fabs(ppstress::signed_volume(a) - volume) > 0.001 * volume) return "volume error above 0.1%";
+  if (wall_hit(a, 0, 0) || wall_hit(a, 0, -0.3f) != slid || wall_hit(a, 0, 0.6f) == slid ||
+      !wall_hit(a, 0, 1) || !wall_hit(a, 1, 0)) return "door clearance";
+  return "";
+}
+
+static void field_edit_row(Report &rep, const Scene3 &sc, float cell, int reps, size_t clusters = 1) {
+  bl::blockout::Settings st;
+  st.path = Path::Field, st.cell = cell, st.max_cells = 64000000;
+  auto pieces = sc.pieces;
+  bl::blockout::Cache cache;
+  std::string label = sc.name + strprintf(" cell %g", cell);
+  std::string bad;
+  if (!on_worker(pieces, st, &cache).ok) bad = "warm-up refused";
+  std::vector<double> dirty, whole, grid, faces, full_grid, full_faces, drawn;
+  size_t built = 0, reused = 0;
+  float largest_cell = 0;
+  for (int i = 0; i < reps && bad.empty(); i++) {
+    const bool slid = i % 2 == 0;
+    pieces[sc.moved].to_blockout.m[14] = sc.pieces[sc.moved].to_blockout.m[14] + (slid ? sc.step.z : 0);
+    Run full;
+    if (i % 4 < 2) full = on_worker(pieces, st);
+    const Run edit = on_worker(pieces, st, &cache);
+    if (edit.ok) {
+      ScopedTimer timer;
+      (void)edit.mesh.render_mesh();
+      drawn.push_back(edit.ms + timer.ms());
+    }
+    if (i % 4 >= 2) full = on_worker(pieces, st);
+    bad = check_edit(edit, full, slid, sc.volume);
+    if (bad.empty() && (edit.rep.built != 1 || edit.rep.cached + 1 != clusters || full.rep.built != clusters)) bad = "unexpected cluster reuse";
+    if (!bad.empty()) break;
+    dirty.push_back(edit.ms), whole.push_back(full.ms);
+    grid.push_back(edit.rep.ms_grid), faces.push_back(edit.rep.ms_faces);
+    full_grid.push_back(full.rep.ms_grid), full_faces.push_back(full.rep.ms_faces);
+    built += edit.rep.built, reused += edit.rep.cached;
+    largest_cell = std::max(largest_cell, edit.rep.cell);
+  }
+  if (!dirty.empty()) label += strprintf(" (max used %g)", largest_cell);
+  if (!bad.empty()) {
+    rep.row({label, std::to_string(dirty.size()), "-", "-", "-", "-", "-", "-", "-", "-", "-", "PROBLEM: " + bad});
+    return;
+  }
+  rep.row({label, std::to_string(dirty.size()), std::to_string(built), std::to_string(reused), f2(median(dirty)), f2(median(whole)),
+           f2(median(grid)), f2(median(full_grid)), f2(median(faces)), f2(median(full_faces)), f2(median(drawn)),
+           !sc.verdict ? "-" : median(drawn) <= 100 ? "ok" : "OVER"});
+}
+
 /* One scene by one path: the row. */
 static void row(Report &rep, const Options &o, const Scene3 &sc, Path path, float cell, const Mesh *crisp) {
   bl::blockout::Settings st;
@@ -1725,11 +1797,37 @@ static std::vector<Piece> preset_arrangement(int preset, uint32_t seed, float gr
   return pieces;
 }
 
+/* Keep the overlap warning. Measure the flagged pairs independently of face numbering. */
+static void stair_clearance(std::vector<std::string> &findings, const Mesh &m, const bl::blockout::Report &rp) {
+  const AABB bb = m.bounds();
+  std::vector<std::pair<uint32_t, uint32_t>> pairs;
+  meshops::overlapping_faces(m, 1e-4f * length(bb.max - bb.min), &pairs);
+  size_t tiny = 0;
+  const double far = farthest(m);
+  for (size_t f = 0; f < m.face_count(); f++) tiny += no_area(m, f, far);
+  findings.push_back(strprintf("L stair 442 exact: %zu faces, %.8f m3, %zu tiny by no_area, %zu unresolved, %zu flagged pairs.",
+                     m.face_count(), ppstress::signed_volume(m), tiny, rp.unresolved, pairs.size()));
+  for (const auto &pair : pairs) {
+    const auto plane = face_plane(m, pair.first);
+    const Vec3 origin = m.positions[m.face_verts(pair.first)[0]];
+    double lo = 1e30, hi = -1e30;
+    for (uint32_t i = 0; i < m.face_size(pair.second); i++) {
+      const Vec3 p = m.positions[m.face_verts(pair.second)[i]];
+      double d = 0;
+      for (int k = 0; k < 3; k++) d += ((double)p[k] - origin[k]) * plane.n[k];
+      lo = std::min(lo, d), hi = std::max(hi, d);
+    }
+    findings.push_back(strprintf("Faces %u and %u: signed vertex distances to first plane %.2f to %.2f micrometres.",
+                       pair.first, pair.second, lo * 1e6, hi * 1e6));
+  }
+}
+
 static void preset_sweep(Report &rep, const Options &o, bool crisp) {
-  const uint32_t cases = o.quick ? 50 : 500;
-  const float cell = 0.08f;
   const char *one = std::getenv("BLENDITY_BLOCKOUT_PRESET_SEED");
+  const uint32_t cases = o.quick && !one ? 50 : 500;
+  const float cell = 0.08f;
   const char *kind = std::getenv("BLENDITY_BLOCKOUT_PRESET");
+  if (one && !crisp) rep.note("Exact preset path skipped (Manifold unavailable).");
   std::vector<std::string> findings;
   rep.table({"sweep of architectural pieces (round 500), alone and in a room", "arrangements", "built", "refused", "problems", "with small faces on top of others", "with faces of no area", "unresolved places"});
   for (int preset = bl::kPresetColumn; preset < bl::kBlockoutPresets; preset++)
@@ -1753,6 +1851,7 @@ static void preset_sweep(Report &rep, const Options &o, bool crisp) {
           if (std::getenv("BLENDITY_BLOCKOUT_DEBUG")) std::printf("  preset %d seed %u (%s) refused: %s\n", preset, seed, name.c_str(), rp.why.c_str());
           continue;
         }
+        if (one && preset == bl::kPresetStairsL && seed == 442 && path == Path::Crisp) stair_clearance(findings, m, rp);
         const std::string issue = judge(seed, name.c_str(), m, named, rp, t);
         if (!issue.empty()) findings.push_back(strprintf("%s, seed %u: %s", name.c_str(), seed, issue.c_str()));
       }
@@ -1917,7 +2016,9 @@ static void preset_wire_row(Report &rep, const Options &o) {
 static void test_blockout(Report &rep, const Options &o) {
   using namespace bkstress;
   const bool crisp = bl::blockout::crisp_available();
-  rep.title("Blockout kernel (round 476, ADR 0128)",
+  if (std::getenv("BLENDITY_BLOCKOUT_FIELD_EDITS"))
+    rep.title("Blockout kernel (round 476, ADR 0128)", "Field door slides on a worker. The 100-piece interior budget includes the first render mesh.");
+  else rep.title("Blockout kernel (round 476, ADR 0128)",
             strprintf("blockout::build by its two paths: crisp (Manifold; %s) and field (the grid, at the cells named). `interior N`: rooms with 0.2 m walls "
                       "and doors, N pieces, one cluster. `scatter N`: N boxes, cylinders and spheres in piles of four. `heap 100`: 100 of them through one "
                       "spot. Timed as the editor will call it: on a thread of its own inside JobSystem::run_background. ms / build: the whole Blockout, the "
@@ -1958,6 +2059,30 @@ static void test_blockout(Report &rep, const Options &o) {
     rooms.step = sc.step;
     rooms.verdict = sz[2] == 100;
     scenes.push_back(rooms);
+  }
+  if (std::getenv("BLENDITY_BLOCKOUT_FIELD_EDITS")) {
+    rep.note(strprintf("Paired Field edits use the upper median of %d samples per row. Full rebuilds omit the cluster cache.", o.quick ? 2 : 8));
+    rep.table({"Field door slide", "matched edits", "clusters rebuilt total", "clusters reused total", "warm ms", "full ms",
+               "warm grid ms", "full grid ms", "warm faces ms", "full faces ms", "warm until drawn ms", "verdict"});
+    for (const Scene3 &sc : scenes) {
+      if (sc.pieces.size() < 64) continue;
+      for (float cell : {0.2f, 0.1f, 0.05f}) field_edit_row(rep, sc, cell, o.quick ? 2 : 8);
+    }
+    /* Positive control with the same 100 box pieces and 28 doors, now in four disjoint wings. */
+    Scene3 wings;
+    wings.name = "four wings 100";
+    wings.moved = 18;
+    wings.step.z = 0.3f;
+    wings.volume = 4 * interior_volume(3, 7);
+    for (int wing = 0; wing < 4; wing++)
+      for (Piece p : interior(3, 7)) {
+        p.id = (uint64_t)wings.pieces.size() + 1;
+        p.to_blockout.m[12] += 16.0f * (float)(wing % 2);
+        p.to_blockout.m[14] += 16.0f * (float)(wing / 2);
+        wings.pieces.push_back(p);
+      }
+    field_edit_row(rep, wings, 0.1f, o.quick ? 2 : 8, 4);
+    return;
   }
   /* Round 480: a staircase against the first room's outer wall and an arch through the last room's, added to interior 100 - the kernel's cost follows the
    * solids (8 steps and 12 blocks more), not the pieces. */

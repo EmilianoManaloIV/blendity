@@ -31,4 +31,12 @@ A delayed result can outlive its scene. Exercise rapid changes, removal and reop
 - `changelog.d/0889-blockout.md` and this task outcome.
 
 ## Outcome
-Pending implementation and independent verification.
+The [earlier measurements](../PERFORMANCE.md#pass-23-rooms-round-478) missed 100 ms at 0.05 m for interior rooms 100 (193 ms with libraries and 186 ms without). Those are historical results. The [build cache](../../src/scene/blockout.cpp) reuses whole clusters. Each connected interior has one, so a door slide invalidates the whole cluster. No kernel or tolerance change is justified by those timings alone.
+
+Run the [stress section](../../stress/stress_blockout.inc) with --only blockout and BLENDITY_BLOCKOUT_FIELD_EDITS=1 on both revisions with the same harness. Retain the CSV and Markdown. Eight edits alternate between moving the first door 0.3 m and restoring it. Each pair uses identical input, alternating build order every two edits. The table reports upper medians, including grid and face times, plus cluster totals. Quick runs use two edits and omit 400. The rooms variants use 64 and 256 logical pieces. The four-wing control must reuse three clusters per edit. Reject mismatched geometry, labels, closure, volume (0.1% analytical tolerance), opening probes or cluster counts before comparing times.
+
+In a separate run use --only blockout with BLENDITY_BLOCKOUT_PRESET_SWEEP=1, BLENDITY_BLOCKOUT_PRESET=6, BLENDITY_BLOCKOUT_PRESET_SEED=442 and BLENDITY_BLOCKOUT_DEBUG=1. Compare signed plane distances, tiny faces and unresolved counts with [0872](../perf/0872-supplement.md). Keep the overlap warning. Reduced builds report the exact path as skipped.
+
+Full Windows replay in trial889b checked actual cell size and geometry. Four wings reused 24 clusters across eight edits. Each connected interior rebuilt its cluster on every edit. The 100-room variant at cell 0.1 exceeded 100 ms under load. This is a budget warning pending isolated measurements. The separate L stair 442 exact sweep retained 131 faces, volume 38.47679490 m³, two tiny faces, two flagged pairs and one unresolved region. The grid reported 224 unresolved. Preserve the warnings. No production geometry change or measured gain.
+
+Hub follow-up. Independent review passed. Full Windows verified cluster reuse and reproduced the two tiny faces and unresolved exact region at L stair 442. Joined stress and paired measurements remain open.
