@@ -6334,6 +6334,75 @@ struct R66Scene {
 };
 
 static void round66_tests() {
+  test("0890 mesh deform: the stack follows positions-only cage edits, relative transforms and rebind", [] {
+    R66Scene t(primitives::cube(2.0f));
+    t.cage.reset();  // leave the filter as the sole owner for an in-place edit
+    Mesh &cage = *mesh_make_mutable(t.cage_obj->get<MeshFilter>()->mesh);
+    CHECK(t.mod->bind(nullptr));
+    auto follows = [&](Vec3 offset) {
+      const Mesh *m = t.obj->evaluated_mesh();
+      if (!m || m->positions.size() != t.base->positions.size()) return false;
+      for (size_t i = 0; i < m->positions.size(); i++)
+        if (!(length(m->positions[i] - (t.base->positions[i] + offset)) < 1e-5f)) return false;
+      return true;
+    };
+    CHECK(follows(Vec3(0.0f)));
+    const Vec3 shift(0.1f, -0.2f, 0.05f), move(0, 0.25f, 0);
+    for (Vec3 &v : cage.positions) v += shift;
+    cage.deform_version++;  // same mesh and topology version
+    CHECK(follows(shift));
+    t.obj->set_local_position(move);
+    CHECK(follows(shift - move));
+    CHECK(t.mod->bind(nullptr));
+    CHECK(follows(Vec3(0.0f)));
+    t.cage_obj->set_local_position(move);
+    CHECK(follows(move));
+  });
+
+  test("0890 mesh deform: the full sphere follows cage edits and edited rows match a fresh bind", [] {
+    R66Scene t(primitives::ico_sphere(1.0f, 3), primitives::uv_sphere(0.8f, 160, 126));
+    CHECK(t.mod->bind(nullptr));
+    CHECK(t.mod->bind_tris.size() == 1280 * 3);
+    CHECK(t.base->positions.size() == 20002);
+    auto matches = [](const Mesh &a, const Mesh &b) {
+      if (a.positions.size() != b.positions.size()) return false;
+      for (size_t i = 0; i < a.positions.size(); i++) {
+        const float error = length(a.positions[i] - b.positions[i]);
+        if (!finite_bits(error) || error > 1e-6f) return false;
+      }
+      return true;
+    };
+    Mesh result = *t.base;
+    t.mod->modify(result);
+    CHECK(matches(result, *t.base));
+    auto stretch = [](Vec3 v) { return Vec3(v.x, v.y * 1.3f, v.z); };
+    t.move_cage(stretch);
+    Mesh expected = *t.base;
+    for (Vec3 &v : expected.positions) v.y *= 1.3f;
+    result = *t.base;
+    t.mod->modify(result);
+    CHECK(matches(result, expected));
+
+    auto bend = [](Vec3 v) { return Vec3(v.x + 0.15f * v.y * v.y, v.y, v.z); };
+    t.move_cage(bend);
+    Mesh edited = *t.base;
+    edited.positions[64].x = std::numeric_limits<float>::quiet_NaN();
+    edited.positions[65] += Vec3(0.02f, 0, 0);
+    result = edited;
+    t.mod->modify(result);
+    CHECK(!finite_bits(result.positions[64].x));
+    edited.positions[64] = t.base->positions[64];
+    result = edited;
+    t.mod->modify(result);
+    CHECK(result.positions[0].x > 0.1f);  // the top pole follows the bent cage
+
+    R66Scene fresh(primitives::ico_sphere(1.0f, 3), t.base);
+    CHECK(fresh.mod->bind(nullptr));
+    fresh.move_cage(stretch);
+    fresh.move_cage(bend);
+    fresh.mod->modify(edited);
+    CHECK(matches(result, edited));
+  });
   test("mesh deform: right after Bind the mesh is unchanged; the weights sum to 1; moving or turning the whole cage moves the mesh the same way", [] {
     for (int which = 0; which < 2; which++) {
       R66Scene t(which == 0 ? primitives::cube(1.0f) : primitives::ico_sphere(0.6f, 2));

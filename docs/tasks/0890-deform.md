@@ -1,6 +1,6 @@
 # 0890: deformation
 
-- **Status:** approved
+- **Status:** in review
 - **Authorization:** owner-approved [1.2.2 plan](https://chatgpt.com/space/page_27e06990b5b48191aa5a8fca51abd6e2) and explicit instruction to implement all 32 tasks
 - **Requirements:** R-02, Q-03, Q-04, Q-06
 - **Decisions:** ADR 0123 and ADR 0134
@@ -31,4 +31,19 @@ A delayed result can outlive its scene. Exercise rapid changes, removal and reop
 - `changelog.d/0890-deform.md` and this task outcome.
 
 ## Outcome
-Pending implementation and independent verification.
+Candidate on `4d3079ba`. Each range of stale rows now shares three private
+scratch arrays. Each ordinary contributing triangle uses seven explicit sine
+calls instead of fifteen before compiler optimization. The vertex and face
+special cases and accumulation order are unchanged.
+
+Reviewed invalidation separately. `MeshDeformModifier::modifier_dependency_hash`
+in mesh_deform.cpp tracks the relative transform, cage mesh and both versions.
+The stack consumes the dependency in scene.cpp. The weight cache also checks
+the binding, dimensions and each input position. No stack or warm product changes.
+
+Filter modeling by `0890 mesh deform` for the stress-sized sphere, stretch,
+nonlinear cage edit, invalid row recovery and comparison with a fresh binding.
+Run the other `mesh deform` cases for rejected cages, undo and reload.
+Independent review and 16 checks on each Windows configuration passed. Linux, stress and 0881 paired measurements are
+pending. Compare all positions against the baseline separately. No speedup
+or compliance with the cold or warm budgets is established.

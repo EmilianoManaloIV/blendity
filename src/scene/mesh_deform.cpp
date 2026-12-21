@@ -27,15 +27,18 @@ struct MeshDeformWeights {
 
 namespace {
 
-}  // namespace
+struct WeightScratch {
+  std::vector<double> d, acc, u;
+  explicit WeightScratch(size_t n) : d(n), acc(n), u(n * 3) {}
+};
 
 /* One point's mean value coordinates over a closed triangle mesh (positions p, triangles t), into w (size p). */
-void mean_value_coordinates(const Vec3 &x, const std::vector<Vec3> &p, const std::vector<uint32_t> &t, float *w) {
+void compute_weights(const Vec3 &x, const std::vector<Vec3> &p, const std::vector<uint32_t> &t, float *w, WeightScratch &scratch) {
   const size_t nv = p.size();
   const double eps = 1e-8;        // a point on a cage vertex (relative to nothing: distances)
   const double eps_angle = 1e-6;  // on a triangle (h = pi) or in its plane (s = 0): rounding in the angles is ~1e-8
-  std::vector<double> d(nv), acc(nv, 0.0);
-  std::vector<double> u(nv * 3);
+  auto &d = scratch.d, &acc = scratch.acc, &u = scratch.u;
+  std::fill(acc.begin(), acc.end(), 0.0);
   for (size_t j = 0; j < nv; j++) {
     const double dx = (double)p[j].x - x.x, dy = (double)p[j].y - x.y, dz = (double)p[j].z - x.z;
     d[j] = std::sqrt(dx * dx + dy * dy + dz * dz);
@@ -69,17 +72,19 @@ void mean_value_coordinates(const Vec3 &x, const std::vector<Vec3> &p, const std
     const double *u0 = &u[v[0] * 3], *u1 = &u[v[1] * 3], *u2 = &u[v[2] * 3];
     const double det = u0[0] * (u1[1] * u2[2] - u1[2] * u2[1]) - u0[1] * (u1[0] * u2[2] - u1[2] * u2[0]) + u0[2] * (u1[0] * u2[1] - u1[1] * u2[0]);
     const double sign = det < 0.0 ? -1.0 : 1.0;
+    const double sin_h = std::sin(h);
+    const double sin_th[3] = {std::sin(th[0]), std::sin(th[1]), std::sin(th[2])};
     bool skip = false;
     for (int i = 0; i < 3; i++) {
-      const double si1 = std::sin(th[(i + 1) % 3]), si2 = std::sin(th[(i + 2) % 3]);
-      c[i] = si1 * si2 > 0.0 ? (2.0 * std::sin(h) * std::sin(h - th[i])) / (si1 * si2) - 1.0 : 1.0;
+      const double si1 = sin_th[(i + 1) % 3], si2 = sin_th[(i + 2) % 3];
+      c[i] = si1 * si2 > 0.0 ? (2.0 * sin_h * std::sin(h - th[i])) / (si1 * si2) - 1.0 : 1.0;
       s[i] = sign * std::sqrt(std::max(0.0, 1.0 - c[i] * c[i]));
       skip = skip || std::fabs(s[i]) <= eps_angle;
     }
     if (skip) continue;  // x in the triangle's plane, outside it: no contribution
     for (int i = 0; i < 3; i++) {
       const int i1 = (i + 1) % 3, i2 = (i + 2) % 3;
-      acc[v[i]] += (th[i] - c[i1] * th[i2] - c[i2] * th[i1]) / (d[v[i]] * std::sin(th[i1]) * s[i2]);
+      acc[v[i]] += (th[i] - c[i1] * th[i2] - c[i2] * th[i1]) / (d[v[i]] * sin_th[i1] * s[i2]);
     }
   }
   double sum = 0.0;
@@ -89,6 +94,13 @@ void mean_value_coordinates(const Vec3 &x, const std::vector<Vec3> &p, const std
     return;
   }
   for (size_t j = 0; j < nv; j++) w[j] = (float)(acc[j] / sum);
+}
+
+}  // namespace
+
+void mean_value_coordinates(const Vec3 &x, const std::vector<Vec3> &p, const std::vector<uint32_t> &t, float *w) {
+  WeightScratch scratch(p.size());
+  compute_weights(x, p, t, w, scratch);
 }
 
 static const GameObject *cage_target(const MeshDeformModifier &m, const Mesh **mesh) {
@@ -270,11 +282,12 @@ void MeshDeformModifier::modify(Mesh &m) const {
   if (!stale.empty()) {
     if (reuse && wt.use_count() > 2) wt = std::make_shared<MeshDeformWeights>(*wt);  // others hold it: change a copy
     JobSystem::global().parallel_for((int64_t)stale.size(), 64, [&](int64_t b, int64_t e) {
+      WeightScratch scratch(nc);  // private to this range, reused across its rows
       for (int64_t k = b; k < e; k++) {
         const size_t i = stale[(size_t)k];
         const Vec3 x = m.positions[i];
         float *row = wt->w.data() + i * nc;
-        if (finite_bits(x.x) && finite_bits(x.y) && finite_bits(x.z)) mean_value_coordinates(x, bind_verts, bind_tris, row);
+        if (finite_bits(x.x) && finite_bits(x.y) && finite_bits(x.z)) compute_weights(x, bind_verts, bind_tris, row, scratch);
         else std::fill(row, row + nc, 0.0f);
         wt->input[i] = x;
       }
