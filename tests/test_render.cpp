@@ -14331,6 +14331,104 @@ static void tests_round666_transparency_bands() {
   });
 }
 
+static void tests_round896_materials() {
+  test("0896 Bricks live normals agree with full samples across tile edges and mapping edits", [] {
+    ProceduralTexture t;
+    apply_texture_preset(t, "Bricks");
+    t.width = 128;
+    t.height = 64;
+    CHECK(t.layers.size() == 3);
+    if (t.layers.size() != 3) return;
+    for (int edit = 0; edit < 4; ++edit) {
+      if (edit == 1) {
+        t.layers[0]->map_offset[0] = 0.125f;
+        t.layers[0]->opacity = 0.62f;
+        t.layers[0]->blend = (int)LayerBlend::Multiply;
+      }
+      if (edit == 2) t.layers[0]->mask_layers.push_back(create_texture_layer("Noise"));
+      if (edit == 3) {
+        t.layers[0]->mask_layers.clear();
+        t.layers[1]->targets |= TargetHeight;
+      }
+      TexPlanes planes;
+      std::vector<LayerAux> aux;
+      t.evaluate(planes, &aux);
+      LiveTexture live(t, std::move(aux), planes.w, planes.h);
+      const float du = 1.0f / planes.w, dv = 1.0f / planes.h;
+      bool equal = true, relief = false;
+      for (int y = -1; y < planes.h; y += 2)
+        for (int x = -1; x < planes.w; x += 2) {
+          const float u = (x + 0.5f) * du, v = (y + 0.5f) * dv;
+          const float h = live.at(u, v).height;
+          const float dx = (live.at(u + du, v).height - h) / du;
+          const float dy = (live.at(u, v + dv).height - h) / dv;
+          const Vec3 expected = normalize(Vec3(-dx * t.normal_strength / 64.0f, dy * t.normal_strength / 64.0f, 1));
+          equal &= length(live.normal(u, v, &h) - expected) < 1e-6f;
+          relief |= dx != 0 || dy != 0;
+        }
+      CHECK(equal && relief);
+    }
+  });
+
+  test("0896 mapped Brick produces the same four maps as individual texel samples", [] {
+    ProceduralTexture t;
+    t.width = t.height = 64;
+    TextureLayer *brick = t.add("Brick");
+    CHECK(brick != nullptr);
+    if (!brick) return;
+    brick->map_offset[1] = 0.125f;
+    TexPlanes actual, reference;
+    t.evaluate(actual);
+    reference.reset(actual.w, actual.h);
+    const LayerContext context = t.context(actual.w, actual.h);
+    for (int y = 0; y < actual.h; ++y)
+      for (int x = 0; x < actual.w; ++x) {
+        TexPoint point;
+        brick->apply_point(point, (x + 0.5f) / actual.w, (y + 0.5f) / actual.h, context, nullptr);
+        const size_t i = (size_t)y * actual.w + x;
+        reference.height[i] = point.height;
+        reference.rough[i] = point.rough;
+        reference.albedo[i] = point.albedo;
+      }
+    for (int map = 0; map < 4; ++map) CHECK(t.output(map, actual).rgba8 == t.output(map, reference).rgba8);
+  });
+
+  test("0896 blended axis parts share box projection and keep the parent's Toon model", [] {
+    Material axis;
+    axis.axis_mode = 1;
+    axis.axis_blend = 0.4f;
+    axis.shading_model = 1;
+    Material::Resolved tx;
+    Material::Resolved part;
+    ProceduralTexture t;
+    t.width = t.height = 64;
+    apply_texture_preset(t, "Bricks");
+    auto image = std::make_shared<Texture>();
+    image->build(t.output(0), true);
+    part.base = image;
+    SurfacePoint sp;
+    sp.normal = normalize(Vec3(0.5f, 0.70710678f, 0.5f));
+    sp.position = {0.13f, 0.24f, 0.73f};
+    SurfacePoint projected = sp;
+    projected.local_position = sp.position;
+    projected.local_normal = normalize(sp.normal);
+    Vec3 expected(0);
+    for (int k = 0; k < 2; ++k) {
+      auto m = make_material("Part", Vec3(1.0f));
+      m->tiling = Vec3(1.0f + k);
+      m->mapping = (int)MaterialMapping::Box;
+      expected += evaluate_material(*m, part, projected).albedo * 0.5f;
+      m->mapping = (int)MaterialMapping::UV;
+      tx.axis[k] = m;
+      tx.axis_tx[k] = &part;
+    }
+    const SurfaceSample sample = evaluate_material(axis, tx, sp);
+    CHECK(sample.toon == &axis);
+    CHECK(length(sample.albedo - expected) < 1e-5f);
+    CHECK(length(sample.normal - sp.normal) < 1e-5f);
+  });
+}
+
 void run_render_tests() {
   colormanagement_tests();
   render_tests();
@@ -14396,4 +14494,5 @@ void run_render_tests() {
   tests_round652();
   tests_round671_point_light_range();
   tests_round666_transparency_bands();
+  tests_round896_materials();
 }
