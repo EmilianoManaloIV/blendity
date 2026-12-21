@@ -3,6 +3,7 @@
 #include "version_control.h"
 #include "../core/project_files.h"
 #include "../core/jobs.h"
+#include "../core/profiling.h"
 #include "../core/net.h"
 
 #include <algorithm>
@@ -60,6 +61,7 @@ void Editor::remember_project(const std::string &root) {
 }
 
 void Editor::load_bookmarks() {
+  BL_ZONE("load_bookmarks");
   bookmarks_.clear();
   if (prefs_path_.empty() || (headless_ && !prefs_for_test_)) return;
   const auto dir = bookmark_dir(prefs_path_);

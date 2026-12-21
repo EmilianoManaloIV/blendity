@@ -17899,4 +17899,40 @@ void run_assets_tests() {
   tests_round671();
   tests_round673();
   tests_round681();
+  test("0883: reopening preserves quoted material fields after wide rows and a failed read", [] {
+    Scene source, opened;
+    build_default_scene(source);
+    auto mat = make_material("Brick \"west\" wall with inset panels", {0.6f, 0.3f, 0.2f});
+    mat->base_map.path = "Textures/Long folder name/west wall brick.png";
+    mat->tiling = {2, 3, 1};
+    source.find_by_name("Cube")->get<MeshRenderer>()->materials = {mat, mat};
+    const std::string saved = save_scene_text(source);
+    std::string wide = "unknown";
+    for (int i = 0; i < 300; ++i) wide += " 1";
+    std::string input = saved, error;
+    input.insert(input.find('\n') + 1, wide + "\r\n\n");
+    CHECK(load_scene_text(input, opened, error));
+    CHECK(save_scene_text(opened) == saved);
+    CHECK(!load_scene_text("invalid\n", opened, error));
+    CHECK(save_scene_text(opened) == saved);
+    CHECK(load_scene_text(saved, opened, error));
+    CHECK(save_scene_text(opened) == saved);
+  });
+  test("0883: a missing file or blank header leaves the current scene intact until the next open", [] {
+    Scene opened;
+    std::string error;
+    const std::string first = fs::join(test_dir(), "0883-first.scene");
+    CHECK(fs::write_file(first, "blendity_scene 1\r\nscene \"First scene\"\r\nrender\r\n"
+                                "Samples 17\r\nSamples\t73\r\nend\r\n"));
+    CHECK(load_scene(first, opened, error));
+    CHECK(opened.name == "First scene" && opened.render.samples == 73);
+    const std::string before = save_scene_text(opened);
+    CHECK(!load_scene(fs::join(test_dir(), "0883-missing.scene"), opened, error) && !error.empty());
+    CHECK(opened.path == first && save_scene_text(opened) == before);
+    error.clear();
+    CHECK(!load_scene_text(" \t\r\nblendity_scene 1\n", opened, error) && !error.empty());
+    CHECK(opened.path == first && save_scene_text(opened) == before);
+    CHECK(load_scene_text("blendity_scene 1\nscene \"\"\nrender\nSamples 29\nend", opened, error));
+    CHECK(opened.name.empty() && opened.render.samples == 29);
+  });
 }
