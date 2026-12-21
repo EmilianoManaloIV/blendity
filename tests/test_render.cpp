@@ -14481,7 +14481,81 @@ static void tests_round896_materials() {
   });
 }
 
+static void tests_paint_mips_0919() {
+  test("0919: dirty mip rows match fresh builds for linear, sRGB and float images", [] {
+    const int sizes[][2] = {{8, 16}, {7, 11}, {1, 17}, {13, 1}, {1, 1}};
+    for (const auto &size : sizes) {
+      for (int mode = 0; mode < 3; ++mode) {
+        Bitmap bmp;
+        bmp.width = size[0];
+        bmp.height = size[1];
+        bmp.is_float = mode == 2;
+        const bool srgb = mode == 1;
+        const int stride = 4 * bmp.width;
+        if (bmp.is_float) bmp.rgbaf.resize(stride * bmp.height);
+        else bmp.rgba8.resize(stride * bmp.height);
+        auto fill = [&](int first, int last, int seed) {
+          for (int i = first * stride; i < last * stride; ++i) {
+            const int value = (i * 31 + seed) % 256;
+            if (bmp.is_float) bmp.rgbaf[i] = (value - 50) / 37.0f;
+            else bmp.rgba8[i] = (uint8_t)value;
+          }
+        };
+        fill(0, bmp.height, 1);
+        Texture live;
+        live.build(bmp, srgb);
+        auto edit = [&](int y0, int y1, int seed) {
+          fill(std::max(0, y0), std::min(bmp.height, y1), seed);
+          Texture reference;
+          reference.build(bmp, srgb);
+          live.levels.front() = reference.levels.front();
+          live.refresh_mip_rows(y0, y1);
+          CHECK(live.levels.size() == reference.levels.size());
+          if (live.levels.size() != reference.levels.size()) return;
+          for (size_t i = 0; i < live.levels.size(); ++i) {
+            const auto &a = live.levels[i], &b = reference.levels[i];
+            CHECK(a.w == b.w && a.h == b.h && a.px8 == b.px8);
+            CHECK(a.pxf.size() == b.pxf.size() &&
+                  (a.pxf.empty() || std::memcmp(a.pxf.data(), b.pxf.data(), a.pxf.size() * sizeof(Vec4)) == 0));
+          }
+        };
+        edit(-5, 1, 21);
+        edit(1, 2, 49);
+        edit(3, 7, 93);
+        edit(bmp.height - 1, bmp.height + 3, 117);
+      }
+    }
+  });
+
+  test("0919: a narrow paint update leaves unrelated rows and invalid mip chains untouched", [] {
+    Bitmap bmp;
+    bmp.width = bmp.height = 8;
+    bmp.rgba8.assign(8 * 8 * 4, 0);
+    Texture tex;
+    tex.refresh_mip_rows(0, 1);
+    tex.build(bmp, false);
+    // The last row is a second edit, still pending. A whole-chain rebuild would expose it early.
+    tex.levels[0].px8.front() = tex.levels[0].px8.back() = 0xffffffffu;
+    tex.refresh_mip_rows(2, 2);
+    tex.refresh_mip_rows(4, 1);
+    CHECK(tex.levels[1].px8.front() == 0 && tex.levels[1].px8.back() == 0);
+    tex.refresh_mip_rows(0, 1);
+    CHECK(tex.levels[1].px8.front() == 0x40404040u && tex.levels[1].px8.back() == 0);
+    CHECK(tex.levels[2].px8.front() == 0x10101010u && tex.levels[2].px8.back() == 0);
+    CHECK(tex.levels[3].px8.front() == 0x04040404u);
+    tex.levels[2].w = 1;
+    tex.levels[2].h = 4;
+    tex.refresh_mip_rows(7, 8);
+    CHECK(tex.levels[1].px8.back() == 0);
+    tex.levels[2].w = tex.levels[2].h = 2;
+    tex.levels[2].px8.clear();
+    tex.refresh_mip_rows(7, 8);
+    CHECK(tex.levels[1].px8.back() == 0);
+  });
+}
+
 void run_render_tests() {
+  tests_paint_mips_0919();
   test("0915: GPU shadow frames use the CPU depth bias at each map resolution", [] {
     Editor ed;
     ed.init_headless(960, 640);

@@ -19334,6 +19334,7 @@ struct RenderStatusTests {
 };
 struct ProjectDestinationTests {
   static void startup(Editor &ed) { ed.open_startup_scene(""); }
+  static TexturePtr live_paint(Editor &ed) { return ed.paint_stroking_ ? ed.paint_view_tex_ : TexturePtr{}; }
   static TexturePtr preview(Editor &ed) {
     auto &t = ed.paint_surface_;
     if (!t || !procedural_texture_cached(t->asset_path, procedural_texture_cache_hash(*t))) return {};
@@ -19946,7 +19947,111 @@ static void tests_joined_0908() {
   });
 }
 
+static void tests_live_paint_0919() {
+  test("0919: Paint Mode updates lower mips on press and drag and restores them on cancellation", [] {
+    using Projects = bl::ProjectDestinationTests;
+    Projects::Scratch scratch;
+    Editor ed;
+    Projects::setup(ed, scratch.create("Paint0919"));
+    ed.command("viewport device cpu");
+    ed.command("layout L(0:0)");
+    ed.command("select Cube");
+    auto *g = ed.selected_object();
+    CHECK(g && g->mesh_filter());
+    if (!g || !g->mesh_filter()) return;
+    g->mesh_filter()->mesh = primitives::uv_sphere(0.5f, 48, 24);
+    ed.mark_changed_for_test("Install paint sphere");
+    ed.command("camera 0 15 1.8 0 0 0");
+    ed.set_async_jobs_for_test(true);
+    ed.command("surface new Live0919");
+    ed.command("paint on");
+    CHECK(ed.paint_for_test());
+    if (!ed.paint_for_test()) return;
+    ed.command("paint color 1 0 0");
+    ed.command("paint hardness 1");
+    ed.command("paint size 24");
+    auto settled = [&]() -> TexturePtr {
+      const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(15);
+      do {
+        ed.step_frame_headless();
+        if (!ed.surface_busy_for_test() && !ed.scene_camera_for_test().animating)
+          if (auto tex = Projects::preview(ed)) return tex;
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+      } while (std::chrono::steady_clock::now() < deadline);
+      return {};
+    };
+    const auto warm = settled();
+    CHECK(warm && warm->levels.size() > 2 && !warm->levels[2].px8.empty());
+    if (!warm || warm->levels.size() <= 2 || warm->levels[2].px8.empty()) return;
+    const auto original = warm->levels[2].px8;
+    Vec2 center;
+    const bool projected = ed.project_for_test(g->world_position(), center);
+    CHECK(projected);
+    if (!projected) return;
+    const auto rect = ed.scene_view_rect();
+    const int x = rect.x + (int)center.x, y = rect.y + (int)center.y;
+    auto red_texels = [&]() -> size_t {
+      const auto live = Projects::live_paint(ed);
+      CHECK(live && live->levels.size() > 2 && live->levels[2].px8.size() == original.size());
+      if (!live || live->levels.size() <= 2 || live->levels[2].px8.size() != original.size()) return 0;
+      const auto &pixels = live->levels[2].px8;
+      size_t count = 0;
+      for (size_t i = 0; i < pixels.size(); ++i)
+        if (pixels[i] != original[i] && (pixels[i] & 255u) > 200 && ((pixels[i] >> 8) & 255u) < 50) ++count;
+      return count;
+    };
+    ed.step_frame_headless({r34_mouse(R34ET::MouseMove, x - 32, y)});
+    const double click_time = ed.clock_for_test();
+    ed.set_clock_for_test(click_time);
+    ed.step_frame_headless({r34_mouse(R34ET::MouseDown, x - 32, y)});
+    const size_t first = red_texels();
+    CHECK(first > 0);
+    ed.step_frame_headless({r34_mouse(R34ET::MouseMove, x + 32, y)});
+    const size_t dragged = red_texels();
+    std::printf("    0919 changed red texels in mip 2: press %zu, drag %zu\n", first, dragged);
+    CHECK(dragged > first);
+    // Leave Paint with the button held. Release must not commit the cancelled stroke.
+    ed.command("paint off");
+    ed.step_frame_headless({r34_mouse(R34ET::MouseUp, x + 32, y)});
+    CHECK(!ed.paint_for_test() && !Projects::live_paint(ed));
+    ed.command("paint on");
+    ed.command("paint color 1 0 0");
+    ed.command("paint hardness 1");
+    ed.command("paint size 24");
+    const auto restored = settled();
+    CHECK(restored && restored->levels.size() > 2 && restored->levels[2].px8 == original);
+
+    // Evict after hover. The first press gets a stand-in and the worker completes while held.
+    ed.step_frame_headless({r34_mouse(R34ET::MouseMove, x - 32, y)});
+    auto surface = ed.surface_of_for_test(ed.selected_object(), nullptr);
+    CHECK(surface && !ed.surface_busy_for_test());
+    if (!surface || ed.surface_busy_for_test()) return;
+    procedural_texture_cache_forget(surface->asset_path);
+    ed.set_clock_for_test(click_time + 0.1);
+    ed.step_frame_headless({r34_mouse(R34ET::MouseDown, x - 32, y)});
+    CHECK(ed.ui_for_test().in.double_clicked[0]);
+    CHECK(!ed.scene_camera_for_test().animating);
+    const auto small = Projects::live_paint(ed);
+    CHECK(small && small->width == 16 && ed.surface_busy_for_test());
+    const auto landed = settled();
+    CHECK(landed && landed == Projects::live_paint(ed) && landed->width == warm->width);
+    CHECK(red_texels() == first);
+    ed.step_frame_headless({r34_mouse(R34ET::MouseMove, x + 32, y)});
+    const size_t cold_dragged = red_texels();
+    std::printf("    0919 changed red texels after cold drag %zu\n", cold_dragged);
+    CHECK(cold_dragged == dragged);
+    ed.step_frame_headless({r34_mouse(R34ET::MouseUp, x + 32, y)});
+    CHECK(!Projects::live_paint(ed) && ed.paint_last_step_bytes_for_test() > 0);
+    const auto committed = settled();
+    CHECK(committed && committed->levels.size() > 2 && committed->levels[2].px8 != original);
+    ed.command("undo");
+    const auto undone = settled();
+    CHECK(undone && undone->levels.size() > 2 && undone->levels[2].px8 == original);
+  });
+}
+
 void run_editor_tests() {
+  tests_live_paint_0919();
   tests_joined_0908();
   bl::NoticeTests::run();
   bl::RenderStatusTests::run();

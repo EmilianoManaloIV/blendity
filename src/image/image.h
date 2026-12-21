@@ -94,6 +94,8 @@ class Texture {
 
   /* Builds the mip chain (box filter in linear space). */
   void build(const Bitmap &bmp, bool srgb_data);
+  /* After editing base rows [y0, y1), update their descendants in place. Leaves texture metadata unchanged. */
+  void refresh_mip_rows(int y0, int y1);
   /* Texel in linear RGBA. */
   Vec4 fetch(int level, int x, int y, TexWrap wrap) const;
   /* Filtered lookup; lod = log2(texels per pixel). */

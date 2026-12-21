@@ -446,6 +446,7 @@ void Editor::paint_stroke_to(const Recti &view, float x, float y, bool first) {
   }
   if (first) {
     paint_dab(view, to.x, to.y, pen);
+    paint_flush_preview();
     paint_last_px_ = to;
     return;
   }
@@ -458,7 +459,41 @@ void Editor::paint_stroke_to(const Recti &view, float x, float y, bool first) {
     const Vec2 at = paint_last_px_ + d * (i / (float)k);
     paint_dab(view, at.x, at.y, pen);
   }
+  paint_flush_preview();
   paint_last_px_ = to;
+}
+
+bool Editor::paint_preview_ready() const {
+  if (!paint_view_tex_ || !paint_images_ || paint_view_tex_->levels.empty()) return false;
+  const auto &base = paint_view_tex_->levels[0];
+  return base.w == paint_images_->w && base.h == paint_images_->h && base.px8.size() == paint_images_->size();
+}
+
+// An async surface can start with a 16px placeholder. Replay only colour writes on its first real result.
+void Editor::paint_adopt_preview() {
+  paint_view_tex_ = procedural_texture_output(*paint_surface_, 0);
+  if (!paint_preview_ready() || paint_written_.size() != paint_images_->size()) return;
+  auto &pixels = const_cast<Texture &>(*paint_view_tex_).levels[0].px8;
+  for (int y = paint_dab_rows_y0_; y < paint_dab_rows_y1_; ++y)
+    for (int x = 0; x < paint_images_->w; ++x) {
+      const size_t i = (size_t)y * paint_images_->w + x;
+      if (paint_written_[i] & 2) pixels[i] = to_rgba8(paint_images_->color[i]);
+    }
+  paint_flush_preview();
+}
+
+// Flush once per input sample, including all the intermediate dabs along its path.
+void Editor::paint_flush_preview() {
+  if (paint_dab_rows_y1_ <= paint_dab_rows_y0_ || !paint_preview_ready()) return;
+  const int first = paint_dab_rows_y0_, end = paint_dab_rows_y1_;
+  paint_dab_rows_y0_ = paint_images_->h, paint_dab_rows_y1_ = 0;
+  if (surface_job_ && paint_surface_ && surface_job_->path == paint_surface_->asset_path)
+    surface_job_->cancel.store(true, std::memory_order_relaxed);
+  const_cast<Texture &>(*paint_view_tex_).refresh_mip_rows(first, end);
+  gpu_texture_rows_changed(paint_view_tex_, first, end);
+  // These pixels changed in place. The layer stamp advances only at release.
+  scene_cache_.key = game_cache_.key = 0;
+  for (auto &entry : window_caches_) entry.second.scene.key = entry.second.game.key = 0;
 }
 
 /* A tile's pixels kept before the stroke's first write to it (the undo's "before"); its slot + 1 returned. */
@@ -496,12 +531,17 @@ void Editor::paint_write_texel(size_t i, float k) {
   const PaintDelta::Tile &tile = paint_delta_->tiles[slot - 1];
   const size_t b = (size_t)(y - tile.y0) * tile.w + (x - tile.x0);  // (the texel before the stroke)
   paint_rows_y0_ = std::min(paint_rows_y0_, y), paint_rows_y1_ = std::max(paint_rows_y1_, y + 1);
-  paint_dab_rows_y0_ = std::min(paint_dab_rows_y0_, y), paint_dab_rows_y1_ = std::max(paint_dab_rows_y1_, y + 1);
+  auto preview_color = [&] {
+    paint_written_[i] |= 2;  // bit 0 is any write for dilation, bit 1 is a live colour write
+    paint_dab_rows_y0_ = std::min(paint_dab_rows_y0_, y);
+    paint_dab_rows_y1_ = std::max(paint_dab_rows_y1_, y + 1);
+    if (paint_preview_ready()) const_cast<Texture &>(*paint_view_tex_).levels[0].px8[i] = to_rgba8(im.color[i]);
+  };
   const PaintBrush &br = paint_brush_;
   const float opacity = std::max(0.0f, std::min(1.0f, br.opacity)), flow = std::max(0.0f, std::min(1.0f, br.flow));
   const float a = std::min(opacity, paint_stroke_alpha_[i] / 255.0f + flow * k);  // (the stroke's weight here, so far)
   paint_stroke_alpha_[i] = (uint8_t)std::lround(a * 255.0f);
-  paint_written_[i] = 1;
+  paint_written_[i] |= 1;
   if (paint_erase_) {
     im.cover[i] = (uint8_t)std::lround(tile.before.cover[b] * (1.0f - a));
     if (!im.cover[i]) im.channels[i] = 0;
@@ -549,8 +589,7 @@ void Editor::paint_write_texel(size_t i, float k) {
     im.color[i] = had(PaintColor) ? lerp_argb(tile.before.color[b], src, a) : src;  // (a fresh texel takes the paint pulled onto it: the patch grows along the drag)
     im.cover[i] = std::max(tile.before.cover[b], (uint8_t)std::lround(a * 255.0f));
     im.channels[i] = (uint8_t)(was_ch | paint_channel_bit(PaintColor));
-    if (paint_view_tex_ && !paint_view_tex_->levels.empty() && paint_view_tex_->levels[0].w == im.w && paint_view_tex_->levels[0].h == im.h)
-      const_cast<Texture &>(*paint_view_tex_).levels[0].px8[i] = to_rgba8(im.color[i]);
+    preview_color();
     return;
   }
   if (br.wet > 0.0f && had(PaintColor)) paint_pick_sum_ += unpack_srgb(tile.before.color[b]) * k, paint_pick_n_ += k;  // (what the brush picks up: the paint it goes over)
@@ -568,8 +607,7 @@ void Editor::paint_write_texel(size_t i, float k) {
   im.cover[i] = std::max(tile.before.cover[b], (uint8_t)std::lround(a * 255.0f));
   im.channels[i] = (uint8_t)(was_ch | (br.channels & ((1 << PaintChannels) - 1)));
   /* The view follows the dab: the material's albedo texture takes the colour here (the stack lands when the stroke ends). */
-  if (paint_view_tex_ && !paint_view_tex_->levels.empty() && paint_view_tex_->levels[0].w == im.w && paint_view_tex_->levels[0].h == im.h && chan(PaintColor))
-    const_cast<Texture &>(*paint_view_tex_).levels[0].px8[i] = to_rgba8(im.color[i]);  // (the cache's own image, written in place on purpose: the preview of the stroke)
+  if (chan(PaintColor)) preview_color();
 }
 
 /* A triangle's texels (its UV triangle in the images; the slack a quarter texel, whatever the triangle's size: no gap and
@@ -684,7 +722,6 @@ void Editor::paint_dab(const Recti &view, float x, float y, float pressure) {
   const float radius = std::max(1.0f, paint_brush_.radius * ui_.scale * (paint_brush_.pressure == 2 ? std::max(0.1f, pressure) : 1.0f));
   paint_erase_ = paint_brush_.erase || ui_.in.eraser;
   advance_paint_dab(paint_dab_serial_, paint_stroke_dab_, paint_snap_tile_dab_);
-  paint_dab_rows_y0_ = paint_images_->h, paint_dab_rows_y1_ = 0;
   {  // (task 0247: the drag's direction on screen turns the Flat tip; the texel-space direction for Smudge follows from the centroids)
     const Vec2 d = Vec2(x, y) - paint_last_px_;
     if (length(d) > 0.5f) paint_dab_dir_ = d, paint_dir_known_ = true;
@@ -708,7 +745,6 @@ void Editor::paint_dab(const Recti &view, float x, float y, float pressure) {
   }
   paint_dab_finish();
   paint_dabbed_ = true;
-  if (paint_dab_rows_y1_ > paint_dab_rows_y0_) gpu_texture_rows_changed(paint_view_tex_, paint_dab_rows_y0_, paint_dab_rows_y1_);  // (this dab's rows only)
   ui_.redraw = true;
 }
 
@@ -729,7 +765,6 @@ void Editor::paint_world_dab(Vec3 hit, Vec3 axis, Vec3 right, Vec3 down, float r
   const float weight = paint_brush_.pressure == 1 ? pressure : 1.0f;
   const float r = std::max(1e-4f, radius * (paint_brush_.pressure == 2 ? std::max(0.1f, pressure) : 1.0f));
   advance_paint_dab(paint_dab_serial_, paint_stroke_dab_, paint_snap_tile_dab_);
-  paint_dab_rows_y0_ = paint_images_->h, paint_dab_rows_y1_ = 0;
   const Vec3 moved = hit - paint_last_world_;
   if (paint_dabbed_ && length(moved) > r * 0.05f) paint_dab_dir_ = Vec2(dot(moved, right), dot(moved, down)), paint_dir_known_ = true;  // (the drag's direction for the Flat tip and Smudge)
   paint_last_world_ = hit;
@@ -754,7 +789,7 @@ void Editor::paint_world_dab(Vec3 hit, Vec3 axis, Vec3 right, Vec3 down, float r
   paint_wdab_.on = false;
   paint_dab_finish();
   paint_dabbed_ = true;
-  if (paint_dab_rows_y1_ > paint_dab_rows_y0_) gpu_texture_rows_changed(paint_view_tex_, paint_dab_rows_y0_, paint_dab_rows_y1_);
+  paint_flush_preview();
   ui_.redraw = true;
 }
 
@@ -818,7 +853,7 @@ void Editor::paint_end_stroke() {
   trim_undo();
   redo_.clear();
   scene_dirty_ = true;
-  if (paint_rows_y1_ > paint_rows_y0_) gpu_texture_rows_changed(paint_view_tex_, paint_rows_y0_, paint_rows_y1_);
+  paint_flush_preview();
   paint_stroke_alpha_.clear(), paint_stroke_dab_.clear(), paint_written_.clear();
   ui_.redraw = true;
 }
@@ -826,8 +861,14 @@ void Editor::paint_end_stroke() {
 void Editor::paint_abort_stroke() {
   if (paint_stroking_ && paint_delta_ && paint_images_) {  // (what the stroke wrote goes back)
     for (const PaintDelta::Tile &t : paint_delta_->tiles) paint_tile_write(*paint_images_, t, true);
+    if (!paint_delta_->tiles.empty() && paint_surface_) {
+      procedural_texture_cache_forget(paint_surface_->asset_path);
+      invalidate_material_textures();
+      ui_.redraw = true;
+    }
   }
-  paint_stroking_ = false, vr_pt_stroking_ = false;  // (round 386: VR's stroke with it - an undo, Paint off - so the desk is never left waiting for it)
+  paint_dab_rows_y0_ = paint_dab_rows_y1_ = 0;
+  paint_stroking_ = paint_2d_stroking_ = vr_pt_stroking_ = false;
   paint_delta_.reset();
   paint_stroke_alpha_.clear(), paint_stroke_dab_.clear(), paint_written_.clear();
 }
@@ -1062,6 +1103,7 @@ void Editor::paint_canvas_update(const Recti &pane, int tiles) {
     paint_stroking_ = true, paint_dabbed_ = false, paint_2d_stroking_ = true;
     paint_erase_ = paint_brush_.erase || in.eraser;
     paint_dab_uv(uv.x, uv.y, pressure);
+    paint_flush_preview();
     paint_2d_last_ = uv;
     return;
   }
@@ -1082,6 +1124,7 @@ void Editor::paint_canvas_update(const Recti &pane, int tiles) {
     const Vec2 at = paint_2d_last_ + d * (i / (float)k);
     paint_dab_uv(at.x, at.y, pressure);
   }
+  paint_flush_preview();
   paint_2d_last_ = uv;
 }
 

@@ -93,6 +93,19 @@ All 67 sections ran on the Windows full build at 1d3f836c before the shadow fixe
 - The 100k-face paint preview recorded no changed albedo. Release to committed surface took 177.60 ms. Research and Paint Mode were marked not started in cold first use. These rows cannot establish responsiveness.
 - Review flags also include skipped large reference operations, use of the A-Trous lightmap fallback and existing overlap cases. Recheck affected routes on the release candidate. This run does not establish application-wide gains.
 
+## Live paint feedback
+
+[0918](../tasks/0918-preview.md) replaces the ambiguous texture-pointer probe. The comparison used the same survey on 9ff21732 (A) and with [0919](../tasks/0919-paint-mips.md) (B). Both used four threads, matching 39 shader hashes, the full 100k-face sphere survey, independent processes and fresh projects. The locked ABBA run recorded no competing builds or tests. The second stroke in each run used a separate editor and waited for its own surface before pressing.
+
+| Run | Press immediate ms | Press warm ms | Median immediate ms | Median warm ms | Release immediate ms | Release warm ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| A1 | unseen | unseen | 13.0 | 12.0 | 157.61 | 209.75 |
+| B1 | 73.37 | 59.77 | 47.3 | 46.0 | 206.25 | 167.52 |
+| B2 | 63.81 | 60.07 | 46.8 | 46.7 | 185.09 | 150.96 |
+| A2 | unseen | unseen | 12.1 | 12.4 | 207.98 | 166.18 |
+
+All eight strokes changed coverage on 41 of 41 frames and reported about 105k painted texels. Only B showed the red dab on the first measured frame in both routes. B also exceeded the continuous drawing budget in both routes. Median stroke cost rose from 12–13 to 46–47.3 ms. Release latency overlaps across runs. Treat this as a feedback correctness fix with a measured cost. Further work is needed on continuous redraw, large layered assets and physical display latency.
+
 ## Endurance and recovery
 
 The two-hour Windows run at 4f93c073 completed 5,364 cycles and 171,650 checks without failures. Each cycle constructed a new editor in the same process. The first and last ten-minute median working sets were 384.8 and 443.4 MiB. Peak was 460.1 MiB. This predates the variance lifetime and paint fixes. A follow-up at 1d3f836c passed 6,402 checks over 200 cycles. Console history reached 6,206 messages. Attribution of the working set growth remains open.

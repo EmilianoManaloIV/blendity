@@ -130,7 +130,7 @@ void Editor::draw_scene_view(const Recti &r) {
     pt_sel_.clear();
   /* Double-click frames the selection (Unity: double-click in Hierarchy; Blender: numpad '.'). A finger's double tap
    * in Tablet Mode does it as it lifts (task 0214). */
-  if (scene_hovered_ && in.double_clicked[0] && !edit_mode_ && !sculpt_ && active_ && !finger_orbit_) frame_selected();  // (task 0236: two dabs close together aren't a frame)
+  if (scene_hovered_ && in.double_clicked[0] && !edit_mode_ && !sculpt_ && !paint_ && active_ && !finger_orbit_) frame_selected();  // Two nearby dabs must not move the camera.
 
   {
     /* The 3D layer is reused while nothing it shows has changed (an idle frame, the mouse over a panel,

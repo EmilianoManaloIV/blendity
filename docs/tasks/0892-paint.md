@@ -55,9 +55,11 @@ masked padding, channel preservation, ties and callback order. A separate JavaSc
 compared 5,000 ordered fill traces with no differences (seed 892, LCG 1664525 and 1013904223
 modulo 2^32, widths 1–24, heights 1–20, passes 1–12). This did not execute the C++ tests.
 
-Run `sculpt_paint` on comparison and joined builds with identical instrumentation. The 0892
-note reports the press frame only when a covered preview texel changed to the dab colour.
-It measures headless albedo feedback, not monitor presentation. Release waits up to ten
+Run `sculpt_paint` on comparison and joined builds with identical instrumentation.
+[0918](0918-preview.md) checks paint coverage and the rendered scene under the brush
+instead of relying on a texture captured before hover. [0919](0919-paint-mips.md)
+covers live texture levels and a worker finishing during a stroke. The headless
+scene sample excludes monitor presentation. Release waits up to ten
 seconds for a changed, current cache hash and idle surface worker. Missing observations are
 reported separately. Vertex Draw, weight Add and Sketch pen input are separate workloads.
 Run `editor`, `render`, `sketch` and `modeling` (vertex and weight paint) under the Hub schedule.

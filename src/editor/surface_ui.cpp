@@ -7,6 +7,7 @@
 #include "../core/jobs.h"
 #include "../render/mesh_maps.h"
 #include "../texture/surface.h"
+#include "../texture/paint_layer.h"
 #include "../texture/smart_material.h"
 
 #include <algorithm>
@@ -348,6 +349,7 @@ void Editor::surface_poll() {
     if (job->thread.joinable()) job->thread.join();
     if (!job->cancel.load(std::memory_order_relaxed) && job->source == texture_asset(job->path)) {
       procedural_texture_cache_store(job->path, job->built);
+      if (job->built && paint_stroking_ && job->source == paint_surface_) paint_adopt_preview();
       procedural_texture_cache_trim();  // (task 0421: over its budget, the least recently used images only the cache holds go)
       invalidate_material_textures();
       ui_.redraw = true;
@@ -357,6 +359,9 @@ void Editor::surface_poll() {
   for (const auto &entry : loaded_texture_assets()) {
     ProceduralTexturePtr t = entry.second;
     if (!t || !t->surface) continue;
+    // The active stroke owns the preview until its final stamp or cancellation.
+    const bool painting = paint_stroking_ && paint_surface_ == t;
+    if (painting && paint_preview_ready()) continue;
     procedural_texture_set_async(t->asset_path, true);  // (a surface is always async: a material asking for a hash the cache lacks gets the last images, never a main-thread evaluation after the first)
     load_surface_record(*t);
     const uint64_t h = procedural_texture_cache_hash(*t);
@@ -368,6 +373,14 @@ void Editor::surface_poll() {
     job->hash = h;
     job->source = t;
     job->copy = *t;
+    freeze_layer_paint(job->copy.layers);
+    // A cold stroke can start before the first full surface arrives. Evaluate
+    // its unpainted base, then replay only the live colour writes at landing.
+    if (painting && paint_delta_ && paint_layer_ >= 0 && (size_t)paint_layer_ < job->copy.layers.size()) {
+      auto *pl = dynamic_cast<PaintLayer *>(job->copy.layers[(size_t)paint_layer_].get());
+      if (pl && pl->images)
+        for (const auto &tile : paint_delta_->tiles) paint_tile_write(*pl->images, tile, true);
+    }
     SurfaceJob *raw = job.get();
     job->thread = std::thread([raw] {
       JobSystem::global().run_background([raw] {

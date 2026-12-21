@@ -10485,6 +10485,62 @@ static void tests_devices0895_gpu() {
   });
 }
 
+static void tests_paint_mips_0919() {
+  test("0919: one GPU row update matches a fresh paint texture at every resident mip", [] {
+    if (!gpu::available()) return (void)std::printf("    no Vulkan GPU: skipped\n");
+    std::string err;
+    auto g = gpu::Raster::create(0, &err);
+    if (!g) return (void)std::printf("    skipped: %s\n", err.c_str());
+    auto patch = [&](int w, int h, int first, int last, bool partial) {
+      Bitmap bmp;
+      bmp.width = w;
+      bmp.height = h;
+      bmp.rgba8.resize((size_t)w * h * 4, 0);
+      Texture live;
+      live.build(bmp, true);
+      if (partial) live.levels.resize(2);
+      const int id = g->add_texture(live, &err);
+      CHECK(id >= 0);
+      if (id < 0) return;
+      for (int y = first; y < last; ++y)
+        for (int x = 0; x < w; ++x) {
+          const size_t i = (size_t)y * w + x;
+          live.levels[0].px8[i] = 0xffffffffu;
+          std::fill_n(bmp.rgba8.data() + 4 * i, 4, uint8_t(255));
+        }
+      live.refresh_mip_rows(first, last);
+      Texture fresh;
+      fresh.build(bmp, true);
+      // Poison untouched rows in the upload source. A whole-chain copy must fail this comparison.
+      if (first >= 4) {
+        live.levels[0].px8[0] = 1;
+        live.levels[1].px8[0] = 2;
+      }
+      if (first == h - 1 && h > 1 && h % 2) live.levels.back().px8[0] = 3;  // unpaired row drops out
+      const uint64_t start = g->submits();
+      CHECK(g->update_texture_rows(id, live, first, last, &err));
+      CHECK(g->submits() == start + 1);
+      std::vector<uint32_t> pixels;
+      for (size_t level = 0; level < live.levels.size(); ++level) {
+        CHECK(g->read_texture(id, pixels, &err, level));
+        CHECK(pixels == fresh.levels[level].px8);
+      }
+      const uint64_t after = g->submits();
+      CHECK(g->update_texture_rows(id, live, last, last, &err));
+      live.levels.back().px8.clear();
+      CHECK(!g->update_texture_rows(id, live, 0, h, &err));
+      live.levels.pop_back();
+      CHECK(!g->update_texture_rows(id, live, 0, h, &err));
+      CHECK(g->submits() == after);
+      g->remove_texture(id);
+    };
+    patch(17, 13, 5, 9, false);
+    patch(1, 13, 12, 13, false);
+    patch(15, 1, 0, 1, false);
+    patch(8, 16, 4, 6, true);
+  });
+}
+
 void run_gpu_tests() {
   round59_tests();
   tests_round122_to_round125();
@@ -10548,4 +10604,5 @@ void run_gpu_tests() {
   tests_devices0895_gpu();
   test("0916: tilted caster uses the same CPU and GPU shadow projection within and across snap buckets",
        GpuViewOpenTests::shadow_projection);
+  tests_paint_mips_0919();
 }

@@ -512,47 +512,71 @@ static void sculpt_rows(Report &rep, int faces, int moves, size_t &problems, std
 }
 
 /* Texture paint on the object's mesh maps (the Paint Mode setup the unit test uses), then a stroke. */
-static void texture_paint_rows(Report &rep, int faces, int moves) {
+static void texture_paint_rows(Report &rep, int faces, int moves, bool warm) {
   Rig r = make_rig(faces);
   const std::string size = size_text((size_t)faces) + " faces";
-  if (!r.g) return;
+  const std::string route = warm ? " warm" : " immediate";
+  if (!r.g || !r.g->mesh_filter()) return rep.note("0892" + route + " skipped (missing sphere)");
   Editor &ed = *r.ed;
   ed.command("surface new SurveySurf");
   ed.command("meshmaps 256 4");
   for (int i = 0; i < 4000 && ed.meshmaps_busy_for_test(); i++) step(ed), std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  if (ed.meshmaps_busy_for_test()) return rep.note("0892" + route + " skipped (mesh maps still busy)");
   ed.command("surface maps");
   ed.command("paint on");
-  if (!ed.paint_for_test() || !wait_for_hit(r)) return rep.note("sculpt_paint: Paint Mode did not start on the " + size + " sphere; the texture paint row is left out");
+  if (!ed.paint_for_test() || !wait_for_hit(r)) return rep.note("0892" + route + " skipped (Paint Mode did not start on the " + size + " sphere)");
   ed.command(strprintf("paint size %d", std::max(10, r.radius_px / 3)));
   ed.command("paint color 0.9 0.2 0.1");
   std::string why;
   auto surface = ed.surface_of_for_test(r.g, &why);
-  const uint64_t initial = surface ? procedural_texture_cache_hash(*surface) : 0;
-  // Observe only a warm preview. Asking for an uncached output could perform the work under test.
-  TexturePtr preview;
-  if (surface && procedural_texture_cached(surface->asset_path, initial))
-    preview = procedural_texture_output(*surface, 0);
+  if (!surface || !surface->maps) return rep.note("0892" + route + " skipped (missing surface or maps)");
+  const uint64_t initial = procedural_texture_cache_hash(*surface);
+  if (warm) {
+    const double start = now_seconds();
+    auto ready = [&] { return surface && !ed.surface_busy_for_test() && procedural_texture_cached(surface->asset_path, initial); };
+    while (!ready() && now_seconds() - start < 10.0) step(ed);
+    if (!ready()) return rep.note("0892 warm skipped (surface not ready)");
+    rep.note("0892 warm setup before stroke (ms) " + f2(1000 * (now_seconds() - start)));
+  }
+
+  // The first two progress calls bracket only MouseDown, after the unmeasured hover.
+  // Sample the cached scene before overlays. Reading a texture here could create it.
+  const int x = (int)((float)r.cx + 0.65f * r.radius_px) - r.view.x, y = r.cy - r.view.y;
+  auto patch = [&]() {
+    std::vector<uint32_t> pixels;
+    const Image *img = ed.scene_layer_image_for_test();
+    if (!img || img->width != r.view.w || img->height != r.view.h ||
+        img->pixels.size() != (size_t)img->width * img->height ||
+        x < 4 || y < 4 || x + 4 >= img->width || y + 4 >= img->height) return pixels;
+    for (int j = y - 4; j <= y + 4; ++j)
+      for (int i = x - 4; i <= x + 4; ++i) {
+        if (ed.scene_id_for_test(i, j) != r.g->id) return std::vector<uint32_t>{};
+        pixels.push_back(img->pixels[(size_t)j * img->width + i]);
+      }
+    return pixels;
+  };
   std::vector<uint32_t> before;
-  if (preview && !preview->levels.empty()) before = preview->levels[0].px8;
-  bool pressed = false, visible = false;
+  int samples = 0, changed = 0;
+  double prior = 0;
+  bool observed = false;
   auto covered = [&] {
     const PaintImagesPtr im = ed.paint_images_for_test();
     double n = 0;
     if (im)
       for (uint8_t c : im->cover) n += c;
-    if (pressed && !before.empty()) {
-      if (im && im->size() == before.size() && preview->levels[0].px8.size() == before.size())
-        for (size_t i = 0; i < before.size(); ++i) {
-          const uint32_t c = im->color[i];
-          const uint32_t rgba = 0xff000000u | ((c >> 16) & 255u) | (c & 0xff00u) | ((c & 255u) << 16);
-          if (im->cover[i] && before[i] != rgba && preview->levels[0].px8[i] == rgba) {
-            visible = true;
-            break;
-          }
-        }
-      before.clear();
+    if (samples == 0) {
+      before = patch();
+      prior = n;
     }
-    pressed = true;
+    else if (samples == 1) {
+      const auto after = patch();
+      observed = !before.empty() && before.size() == after.size();
+      auto redness = [](uint32_t p) { return (int)((p >> 16) & 255) - (int)(p & 255); };
+      if (observed && n > prior)
+        for (size_t i = 0; i < before.size(); ++i)
+          if (redness(after[i]) > redness(before[i]) + 3) ++changed;
+    }
+    ++samples;
     return n;
   };
   const StrokeFrames f = stroke_frames(ed, r, std::max(10, r.radius_px / 3), moves, covered);
@@ -570,9 +594,9 @@ static void texture_paint_rows(Report &rep, int faces, int moves) {
   size_t painted = 0;
   if (im)
     for (uint8_t c : im->cover) painted += c != 0;
-  stroke_row(rep, "Texture paint, a stroke (round brush, 256 px maps)", size, f, size_text(painted) + " texels");
-  rep.note("0892 " + size + " press to changed preview frame (ms) " +
-           (visible ? f2(f.all.ms.front()) : "skipped (no changed albedo observed)") +
+  stroke_row(rep, "Texture paint, a stroke (round brush, 256 px maps)", warm ? size + route : size, f, size_text(painted) + " texels");
+  rep.note("0892 " + size + route + " press to changed preview frame (ms) " +
+           (changed >= 5 ? f2(f.all.ms.front()) : observed ? "skipped (no confirmed first-frame dab)" : "skipped (no scene patch)") +
            ", release to committed surface (ms) " + (final_ms >= 0 ? f2(final_ms) : "skipped (no fresh cache entry)"));
 }
 
@@ -666,7 +690,8 @@ static void test_sculpt_paint(Report &rep, const Options &o) {
   if (gpu::available()) sculpt_rows(rep, sizes.back(), moves, problems, parts, true);
   weight_paint_rows(rep, sizes[0], moves);
   vertex_paint_rows(rep, sizes[0], moves);
-  texture_paint_rows(rep, sizes[0], moves);
+  texture_paint_rows(rep, sizes[0], moves, false);
+  texture_paint_rows(rep, sizes[0], moves, true);
   sketch_pen_row(rep, moves);
   rep.note("Where a Sculpt stroke's frame goes (round 508, part D): the mean over the stroke's frames, in ms; the dabs and the uploads are inside the UI's and the views' times.");
   rep.table(parts_header());

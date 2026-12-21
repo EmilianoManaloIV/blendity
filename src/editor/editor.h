@@ -6021,6 +6021,9 @@ class Editor {
   void paint_write_texel(size_t i, float k);
   void paint_triangle(const RenderMesh &rm, const Mesh &mesh, size_t tri, const Mat4 &W, Vec2 centre, float radius, float k_max, bool all);
   std::vector<Vec3> paint_mirrors(Vec3 hit_local) const;
+  bool paint_preview_ready() const;
+  void paint_flush_preview();
+  void paint_adopt_preview();
   void paint_end_stroke();
   void paint_surface_changed(ProceduralTexture &pt);
   void paint_abort_stroke();
@@ -6069,6 +6072,7 @@ class Editor {
   bool bake_keep_uvs_ = true;
   void draw_bake_dialog(const std::function<void()> &close);
   void surface_command(const std::vector<std::string> &t, const std::string &line);
+  static void freeze_layer_paint(TextureLayerList &layers);
   void surface_poll();
   MeshMapsSettings meshmaps_settings_;
   bool bake_mesh_maps_start(const MeshMapsSettings &s);

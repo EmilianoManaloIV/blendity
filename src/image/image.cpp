@@ -1538,6 +1538,31 @@ std::string encode_pdf_image(const uint32_t *pixels, int w, int h, int stride, f
 
 static inline uint32_t pack8(const uint8_t *p) { return p[0] | (p[1] << 8) | (p[2] << 16) | ((uint32_t)p[3] << 24); }
 
+static void filter_mip_rows(const Texture::Level &p, Texture::Level &l, int begin, int end, bool is_float, bool srgb) {
+  for (int y = begin; y < end; y++)
+    for (int x = 0; x < l.w; x++) {
+      int x0 = std::min(p.w - 1, x * 2), x1 = std::min(p.w - 1, x * 2 + 1), y0 = std::min(p.h - 1, y * 2), y1 = std::min(p.h - 1, y * 2 + 1);
+      if (is_float) {
+        l.pxf[(size_t)y * l.w + x] = (p.pxf[(size_t)y0 * p.w + x0] + p.pxf[(size_t)y0 * p.w + x1] + p.pxf[(size_t)y1 * p.w + x0] + p.pxf[(size_t)y1 * p.w + x1]) * 0.25f;
+      }
+      else {
+        uint32_t c[4] = {p.px8[(size_t)y0 * p.w + x0], p.px8[(size_t)y0 * p.w + x1], p.px8[(size_t)y1 * p.w + x0], p.px8[(size_t)y1 * p.w + x1]};
+        uint32_t outp = 0;
+        for (int ch = 0; ch < 4; ch++) {
+          float s = 0;
+          for (uint32_t v : c) {
+            uint32_t b = (v >> (ch * 8)) & 255;
+            s += (srgb && ch < 3) ? srgb8(b) : b / 255.0f;
+          }
+          s *= 0.25f;
+          if (srgb && ch < 3) s = linear_to_srgb(s);
+          outp |= (uint32_t)clampf(s * 255.0f + 0.5f, 0, 255) << (ch * 8);
+        }
+        l.px8[(size_t)y * l.w + x] = outp;
+      }
+    }
+}
+
 void Texture::build(const Bitmap &bmp, bool srgb_data) {
   srgb = srgb_data;
   is_float = bmp.is_float;
@@ -1566,29 +1591,29 @@ void Texture::build(const Bitmap &bmp, bool srgb_data) {
     l.h = std::max(1, p.h / 2);
     if (is_float) l.pxf.resize((size_t)l.w * l.h);
     else l.px8.resize((size_t)l.w * l.h);
-    for (int y = 0; y < l.h; y++)
-      for (int x = 0; x < l.w; x++) {
-        int x0 = std::min(p.w - 1, x * 2), x1 = std::min(p.w - 1, x * 2 + 1), y0 = std::min(p.h - 1, y * 2), y1 = std::min(p.h - 1, y * 2 + 1);
-        if (is_float) {
-          l.pxf[(size_t)y * l.w + x] = (p.pxf[(size_t)y0 * p.w + x0] + p.pxf[(size_t)y0 * p.w + x1] + p.pxf[(size_t)y1 * p.w + x0] + p.pxf[(size_t)y1 * p.w + x1]) * 0.25f;
-        }
-        else {
-          uint32_t c[4] = {p.px8[(size_t)y0 * p.w + x0], p.px8[(size_t)y0 * p.w + x1], p.px8[(size_t)y1 * p.w + x0], p.px8[(size_t)y1 * p.w + x1]};
-          uint32_t outp = 0;
-          for (int ch = 0; ch < 4; ch++) {
-            float s = 0;
-            for (uint32_t v : c) {
-              uint32_t b = (v >> (ch * 8)) & 255;
-              s += (srgb && ch < 3) ? srgb8(b) : b / 255.0f;
-            }
-            s *= 0.25f;
-            if (srgb && ch < 3) s = linear_to_srgb(s);
-            outp |= (uint32_t)clampf(s * 255.0f + 0.5f, 0, 255) << (ch * 8);
-          }
-          l.px8[(size_t)y * l.w + x] = outp;
-        }
-      }
+    filter_mip_rows(p, l, 0, l.h, is_float, srgb);
     levels.push_back(std::move(l));
+  }
+}
+
+void Texture::refresh_mip_rows(int y0, int y1) {
+  y0 = std::max(0, y0);
+  y1 = std::min(height, y1);
+  if (y0 >= y1 || width <= 0 || levels.size() < 2) return;
+  // Validate before writing so a malformed lower level cannot leave a partially refreshed chain.
+  int w = width, h = height;
+  for (const Level &l : levels) {
+    if (l.w != w || l.h != h || (is_float ? l.pxf.size() : l.px8.size()) != (uint64_t)w * h) return;
+    if (w == 1 && h == 1 && &l != &levels.back()) return;
+    w = std::max(1, w / 2);
+    h = std::max(1, h / 2);
+  }
+  for (size_t i = 1; i < levels.size(); ++i) {
+    // The box filter drops an unpaired last row, but duplicates a single remaining row.
+    y0 /= 2;
+    y1 = std::min(levels[i].h, y1 / 2 + y1 % 2);
+    if (y0 >= y1) break;
+    filter_mip_rows(levels[i - 1], levels[i], y0, y1, is_float, srgb);
   }
 }
 
