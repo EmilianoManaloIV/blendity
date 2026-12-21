@@ -1,0 +1,33 @@
+# 0908: combined workflows
+
+- **Status:** approved
+- **Authorization:** owner-approved [1.2.2 plan](https://chatgpt.com/space/page_27e06990b5b48191aa5a8fca51abd6e2) and explicit instruction to implement all 32 tasks
+- **Requirements:** Q-05, Q-03, Q-04, Q-06
+- **Decisions:** ADR 0123 and ADR 0134
+- **Implementation:** Integration owner with independent verification
+- **PR:** pending Hub integration
+
+## Goal
+Replay open → dense edit → paint → preview → Undo → save → reopen → export on the joined revision. Also run layered animation with two views and cancel a bake while changing projects.
+
+## Scope
+Use the [integration index](../perf/0880-index.md) for single-writer ownership. Integration inputs are 0883–0907. Preserve existing file formats and user settings. Exclude paused reviews and unrelated feature changes.
+
+## Likely files
+- `tools/verify_joined_122.py`
+
+## Acceptance criteria
+1. Compare results to isolated winners. Revert or revise candidates whose gains disappear or cause stale views, lost work, crashes or memory growth. Keep per-change receipts.
+2. Retain reproducible evidence and report skipped paths separately. Verify equivalent results before claiming any speedup.
+
+## Tests and checks to run
+Verify the integration deliverable against the inputs above. Exercise the success and failure paths, check links and run the applicable tool tests. Record commands and receipts.
+
+## Risks and edge cases
+Stale outputs, mixed revisions, missing work and unmatched hardware can produce misleading results. Treat incomplete evidence as an open check.
+
+## Documentation to update
+- `changelog.d/0908-joined.md` and this task outcome.
+
+## Outcome
+Pending implementation and independent verification.
