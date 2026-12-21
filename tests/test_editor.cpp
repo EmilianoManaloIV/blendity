@@ -19358,6 +19358,57 @@ struct ProjectDestinationTests {
     ed.set_async_jobs_for_test(false);
   }
 
+  static void surface_snapshot_memory() {
+    Scratch scratch;
+    Editor ed;
+    setup(ed, scratch.create("Snapshot0920"));
+    ed.set_async_jobs_for_test(true);
+    ed.command("select Cube");
+    ed.command("surface new Snapshot0920");
+    auto surface = ed.surface_of_for_test(ed.selected_object(), nullptr);
+    CHECK(surface);
+    if (!surface) return;
+    surface->width = surface->height = 64;
+    auto bytes = [&]() -> size_t {
+      for (const auto &account : ed.memory_accounts())
+        if (std::string(account.name) == "surface job paint snapshots") return account.bytes;
+      CHECK(false);
+      return 0;
+    };
+    auto check_job = [&](size_t expected) {
+      surface->touch();
+      procedural_texture_cache_forget(surface->asset_path);
+      ed.surface_poll();
+      CHECK(ed.surface_job_ && ed.surface_job_->source == surface);
+      if (!ed.surface_job_ || ed.surface_job_->source != surface) return;
+      CHECK(bytes() == expected);
+      // The worker has finished, but the editor has not yet consumed its result.
+      ed.surface_job_->thread.join();
+      CHECK(ed.surface_job_planes_bytes() == 0 && bytes() == expected);
+      ed.surface_poll();
+      CHECK(!ed.surface_busy_for_test() && bytes() == 0);
+    };
+    CHECK(bytes() == 0);
+    check_job(0);
+    auto *group = surface->add("Group");
+    CHECK(group && group->children());
+    if (!group || !group->children()) return;
+    auto add_paint = [](TextureLayerList &layers, const PaintImagesPtr &images) {
+      auto paint = std::make_unique<PaintLayer>();
+      paint->images = images;
+      layers.push_back(std::move(paint));
+    };
+    auto image = std::make_shared<PaintImages>();
+    image->reset(16, 8);
+    auto mask = std::make_shared<PaintImages>();
+    mask->reset(8, 4);
+    // Two layers share the owner's pixels. The job freezes a separate copy for each.
+    add_paint(surface->layers, image);
+    add_paint(*group->children(), image);
+    add_paint(group->children()->back()->mask_layers, mask);
+    check_job(3 * sizeof(PaintImages) + 13 * (2 * image->size() + mask->size()));
+  }
+
   static bool click(Editor &ed, const char *key) {
     r34_steps(ed, 3);
     Recti rect;
@@ -20051,6 +20102,8 @@ static void tests_live_paint_0919() {
 }
 
 void run_editor_tests() {
+  test("0920: surface job memory counts private paint copies through landing, including groups and masks",
+       bl::ProjectDestinationTests::surface_snapshot_memory);
   tests_live_paint_0919();
   tests_joined_0908();
   bl::NoticeTests::run();

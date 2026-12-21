@@ -373,7 +373,9 @@ void Editor::surface_poll() {
     job->hash = h;
     job->source = t;
     job->copy = *t;
-    freeze_layer_paint(job->copy.layers);
+    job->paint_bytes = freeze_layer_paint(job->copy.layers);
+    job->plane_bytes = procedural_texture_planes_bytes(job->copy, false);
+    job->building_bytes = procedural_texture_planes_bytes(job->copy, true);
     // A cold stroke can start before the first full surface arrives. Evaluate
     // its unpainted base, then replay only the live colour writes at landing.
     if (painting && paint_delta_ && paint_layer_ >= 0 && (size_t)paint_layer_ < job->copy.layers.size()) {

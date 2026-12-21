@@ -1613,7 +1613,19 @@ void Texture::refresh_mip_rows(int y0, int y1) {
     y0 /= 2;
     y1 = std::min(levels[i].h, y1 / 2 + y1 % 2);
     if (y0 >= y1) break;
-    filter_mip_rows(levels[i - 1], levels[i], y0, y1, is_float, srgb);
+    const Level &parent = levels[i - 1];
+    Level &dst = levels[i];
+    const int rows = y1 - y0;
+    // Leave small dabs and the tail of the chain inline. Split larger bands by
+    // output pixels so the same grain works for both wide and narrow textures.
+    if (rows == 1 || (int64_t)rows * dst.w < 16384) {
+      filter_mip_rows(parent, dst, y0, y1, is_float, srgb);
+      continue;
+    }
+    // Each job writes distinct rows. Join before this level becomes the next source.
+    JobSystem::global().parallel_for(rows, std::max(1, 2048 / dst.w), [&](int64_t first, int64_t last) {
+      filter_mip_rows(parent, dst, y0 + (int)first, y0 + (int)last, is_float, srgb);
+    });
   }
 }
 
@@ -1630,15 +1642,18 @@ static inline int wrap_coord(int v, int n, TexWrap w) {
   }
 }
 
+static inline Vec4 unpack_texel(uint32_t c, bool srgb) {
+  if (srgb) return {srgb8(c), srgb8(c >> 8), srgb8(c >> 16), ((c >> 24) & 255) / 255.0f};
+  return {(c & 255) / 255.0f, ((c >> 8) & 255) / 255.0f, ((c >> 16) & 255) / 255.0f, ((c >> 24) & 255) / 255.0f};
+}
+
 Vec4 Texture::fetch(int level, int x, int y, TexWrap wrap) const {
   const Level &l = levels[(size_t)std::max(0, std::min(level, (int)levels.size() - 1))];
   if (wrap == TexWrap::Clip && (x < 0 || y < 0 || x >= l.w || y >= l.h)) return {0, 0, 0, 0};
   x = wrap_coord(x, l.w, wrap);
   y = wrap_coord(y, l.h, wrap);
   if (is_float) return l.pxf[(size_t)y * l.w + x];
-  uint32_t c = l.px8[(size_t)y * l.w + x];
-  if (srgb) return {srgb8(c), srgb8(c >> 8), srgb8(c >> 16), ((c >> 24) & 255) / 255.0f};
-  return {(c & 255) / 255.0f, ((c >> 8) & 255) / 255.0f, ((c >> 16) & 255) / 255.0f, ((c >> 24) & 255) / 255.0f};
+  return unpack_texel(l.px8[(size_t)y * l.w + x], srgb);
 }
 
 Vec4 Texture::sample_level(Vec2 uv, int lv, TexWrap wrap, TexFilter filter) const {
@@ -1650,7 +1665,22 @@ Vec4 Texture::sample_level(Vec2 uv, int lv, TexWrap wrap, TexFilter filter) cons
   if (filter == TexFilter::Closest) return fetch(lv, (int)std::floor(fx + 0.5f), (int)std::floor(fy + 0.5f), wrap);
   int x0 = (int)std::floor(fx), y0 = (int)std::floor(fy);
   float tx = fx - x0, ty = fy - y0;
-  Vec4 a = fetch(lv, x0, y0, wrap), b = fetch(lv, x0 + 1, y0, wrap), c = fetch(lv, x0, y0 + 1, wrap), d = fetch(lv, x0 + 1, y0 + 1, wrap);
+  Vec4 a, b, c, d;
+  if (!is_float && x0 >= 0 && x0 < l.w - 1 && y0 >= 0 && y0 < l.h - 1) {
+    // Interior samples need no wrapping. A live dab can change any texel between calls.
+    const uint32_t *p = l.px8.data() + (size_t)y0 * l.w + x0;
+    a = unpack_texel(p[0], srgb);
+    if (p[0] == p[1] && p[0] == p[l.w] && p[0] == p[l.w + 1]) return a;
+    b = unpack_texel(p[1], srgb);
+    c = unpack_texel(p[l.w], srgb);
+    d = unpack_texel(p[l.w + 1], srgb);
+  }
+  else {
+    a = fetch(lv, x0, y0, wrap);
+    b = fetch(lv, x0 + 1, y0, wrap);
+    c = fetch(lv, x0, y0 + 1, wrap);
+    d = fetch(lv, x0 + 1, y0 + 1, wrap);
+  }
   if (filter == TexFilter::ThreePoint) {
     /* The N64's 3-point filter: the texel square split along its diagonal, each half a plane
      * through its three corners (cheaper than bilinear; the diagonal shows on magnified texels). */

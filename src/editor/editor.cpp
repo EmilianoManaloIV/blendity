@@ -2574,7 +2574,7 @@ void Editor::trim_idle_memory() {
 /* A surface evaluating on its worker holds its planes (738 MB at 4096 x 4096) and, while it builds them, its images too. */
 size_t Editor::surface_job_planes_bytes() const {
   if (!surface_job_ || surface_job_->done.load(std::memory_order_relaxed)) return 0;
-  return procedural_texture_planes_bytes(surface_job_->copy, surface_job_->building.load(std::memory_order_relaxed));
+  return surface_job_->building.load(std::memory_order_relaxed) ? surface_job_->building_bytes : surface_job_->plane_bytes;
 }
 
 static size_t lightmap_pages_bytes(const std::vector<Lightmap> &pages) {
@@ -2625,6 +2625,7 @@ std::vector<Editor::MemoryAccount> Editor::memory_accounts() const {
           {"shadow maps", shadows},
           {"procedural textures", procedural_texture_cache_bytes()},
           {"surface job planes", surface_job_planes_bytes()},
+          {"surface job paint snapshots", surface_job_ ? surface_job_->paint_bytes : 0},
           {"voxel GI", gi},
           {"lightmaps", lightmaps},
           {"path tracers", final_pt + cam_preview_pt_.memory_bytes()}};

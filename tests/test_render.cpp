@@ -14481,6 +14481,80 @@ static void tests_round896_materials() {
   });
 }
 
+// Always fetch each corner, including for repeated texels. Keep the original filter arithmetic.
+static Vec4 reference_level_0922(const Texture &t, Vec2 uv, int level, TexWrap wrap, TexFilter filter) {
+  const auto &l = t.levels[level];
+  const float fx = uv.x * l.w - 0.5f, fy = (1.0f - uv.y) * l.h - 0.5f;
+  if (filter == TexFilter::Closest)
+    return t.fetch(level, (int)std::floor(fx + 0.5f), (int)std::floor(fy + 0.5f), wrap);
+  const int x = (int)std::floor(fx), y = (int)std::floor(fy);
+  const float u = fx - x, v = fy - y;
+  const Vec4 a = t.fetch(level, x, y, wrap), b = t.fetch(level, x + 1, y, wrap);
+  const Vec4 c = t.fetch(level, x, y + 1, wrap), d = t.fetch(level, x + 1, y + 1, wrap);
+  if (filter == TexFilter::ThreePoint) {
+    if (u + v <= 1.0f) return a + (b - a) * u + (c - a) * v;
+    return d + (c - d) * (1.0f - u) + (b - d) * (1.0f - v);
+  }
+  return lerp(lerp(a, b, u), lerp(c, d, u), v);
+}
+
+static void tests_sampling_0922() {
+  test("0922: repeated paint texels and edited neighbours match direct sampling across filters and seams", [] {
+    const Vec2 points[] = {{0, 0}, {1, 1}, {0, 1}, {1, 0}, {-0.25f, 0.75f}, {1.125f, -0.125f},
+                           {0.5f, 0.5f}, {0.46875f, 0.53125f}, {0.53125f, 0.46875f}};
+    auto compare = [&](const Texture &t) {
+      for (TexWrap wrap : {TexWrap::Repeat, TexWrap::Extend, TexWrap::Clip, TexWrap::Mirror})
+        for (TexFilter filter : {TexFilter::Closest, TexFilter::Linear, TexFilter::Trilinear, TexFilter::ThreePoint})
+          for (Vec2 uv : points) {
+            const Vec4 a = reference_level_0922(t, uv, 0, wrap, filter);
+            const Vec4 b = reference_level_0922(t, uv, 1, wrap, filter);
+            const Vec4 expected = filter == TexFilter::Trilinear ? lerp(a, b, 0.375f) : a;
+            const Vec4 actual = t.sample(uv, 0.375f, wrap, filter);
+            if (std::memcmp(&actual, &expected, sizeof(Vec4)) != 0) {
+              std::printf("    0922: %dx%d wrap %d filter %d at (%g, %g)\n", t.width, t.height, (int)wrap, (int)filter, uv.x, uv.y);
+              return false;
+            }
+          }
+      return true;
+    };
+    const int sizes[][2] = {{8, 8}, {7, 5}, {1, 9}, {9, 1}};
+    for (const auto &size : sizes) {
+      for (int mode = 0; mode < 3; ++mode) {
+        Bitmap bmp;
+        bmp.width = size[0];
+        bmp.height = size[1];
+        bmp.is_float = mode == 2;
+        for (int i = 0; i < bmp.width * bmp.height; ++i) {
+          if (bmp.is_float) bmp.rgbaf.insert(bmp.rgbaf.end(), {-0.5f, 2.0f, 0.25f, 0.75f});
+          else bmp.rgba8.insert(bmp.rgba8.end(), {37, 129, 213, 91});
+        }
+        Texture t;
+        t.build(bmp, mode == 1);
+        CHECK(t.levels.size() >= 2);
+        if (t.levels.size() < 2) return;
+        CHECK(compare(t));
+        // The centre of the 8x8 map straddles four texels. Change just one byte at one
+        // corner each time, including alpha alone. Leave the next mip unchanged.
+        if (bmp.width == 8 && !bmp.is_float) {
+          for (int i : {27, 28, 35, 36})
+            for (int ch = 0; ch < 4; ++ch) {
+              t.levels[0].px8[i] ^= 1u << (8 * ch);
+              CHECK(compare(t));
+              t.levels[0].px8[i] ^= 1u << (8 * ch);
+            }
+          CHECK(compare(t));
+          t.levels[1].px8[5] ^= 0x80000000u;
+          CHECK(compare(t));
+        }
+        // Repeat and Mirror must see distinct border texels, including on one-pixel axes.
+        if (bmp.is_float) t.levels[0].pxf.front() = {4.0f, -1.0f, 0.5f, 0.0f};
+        else t.levels[0].px8.front() = 0x01123456u;
+        CHECK(compare(t));
+      }
+    }
+  });
+}
+
 static void tests_paint_mips_0919() {
   test("0919: dirty mip rows match fresh builds for linear, sRGB and float images", [] {
     const int sizes[][2] = {{8, 16}, {7, 11}, {1, 17}, {13, 1}, {1, 1}};
@@ -14554,8 +14628,42 @@ static void tests_paint_mips_0919() {
   });
 }
 
+static void tests_paint_mips_0921() {
+  test("0921: large live mip bands and small follow-up edits match serial filtering and a fresh chain", [] {
+    Bitmap bmp;
+    bmp.width = 1025;
+    bmp.height = 513;
+    const int stride = bmp.width * 4;
+    bmp.rgba8.resize((size_t)stride * bmp.height);
+    Texture live;
+    live.build(bmp, true);
+    Texture serial = live;
+    auto edit = [&](int first, int end, int seed) {
+      for (int i = first * stride; i < end * stride; ++i)
+        bmp.rgba8[i] = (uint8_t)((i * 31 + i / stride + seed) % 256);
+      Texture fresh;
+      fresh.build(bmp, true);
+      live.levels[0] = serial.levels[0] = fresh.levels[0];
+      // A pending edit outside the band must not enter even the first mip.
+      live.levels[0].px8[0] = serial.levels[0].px8[0] = 0xffffffffu;
+      run_job_loops_serial([&] { serial.refresh_mip_rows(first, end); });
+      live.refresh_mip_rows(first, end);
+      CHECK(live.levels.size() == fresh.levels.size() && serial.levels.size() == fresh.levels.size());
+      if (live.levels.size() != fresh.levels.size() || serial.levels.size() != fresh.levels.size()) return;
+      for (size_t i = 1; i < fresh.levels.size(); ++i) {
+        CHECK(live.levels[i].px8 == serial.levels[i].px8);
+        CHECK(live.levels[i].px8 == fresh.levels[i].px8);
+      }
+    };
+    edit(47, 403, 19);
+    edit(510, 512, 37);
+    edit(93, 513, 83);
+  });
+}
+
 void run_render_tests() {
   tests_paint_mips_0919();
+  tests_paint_mips_0921();
   test("0915: GPU shadow frames use the CPU depth bias at each map resolution", [] {
     Editor ed;
     ed.init_headless(960, 640);
@@ -14677,4 +14785,5 @@ void run_render_tests() {
     CHECK(order == revisited);
     CHECK(im.cover == std::vector<uint8_t>(6, 192));
   });
+  tests_sampling_0922();
 }

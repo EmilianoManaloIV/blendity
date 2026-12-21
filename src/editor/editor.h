@@ -6040,6 +6040,8 @@ class Editor {
   struct SurfaceJob {
     std::thread thread;
     std::atomic<bool> done{false}, cancel{false}, building{false};  // (building: the images are being made from the planes - task 0421)
+    // Captured before dispatch. The worker can load images and modify its layer state.
+    size_t paint_bytes = 0, plane_bytes = 0, building_bytes = 0;
     std::string path;
     uint64_t hash = 0;
     ProceduralTexture copy;
@@ -6072,7 +6074,7 @@ class Editor {
   bool bake_keep_uvs_ = true;
   void draw_bake_dialog(const std::function<void()> &close);
   void surface_command(const std::vector<std::string> &t, const std::string &line);
-  static void freeze_layer_paint(TextureLayerList &layers);
+  static size_t freeze_layer_paint(TextureLayerList &layers);
   void surface_poll();
   MeshMapsSettings meshmaps_settings_;
   bool bake_mesh_maps_start(const MeshMapsSettings &s);

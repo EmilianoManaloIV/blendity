@@ -106,6 +106,37 @@ All 67 sections ran on the Windows full build at 1d3f836c before the shadow fixe
 
 All eight strokes changed coverage on 41 of 41 frames and reported about 105k painted texels. Only B showed the red dab on the first measured frame in both routes. B also exceeded the continuous drawing budget in both routes. Median stroke cost rose from 12–13 to 46–47.3 ms. Release latency overlaps across runs. Treat this as a feedback correctness fix with a measured cost. Further work is needed on continuous redraw, large layered assets and physical display latency.
 
+### Live paint after 0919
+
+We compared 6eee899b (A), [parallel mip updates](../tasks/0921-mips.md) alone (M), [interior sampling](../tasks/0922-sampling.md) alone (S) and both changes (B). Each process drew on a fresh 100k-face sphere with four CPU threads. The diagnostic used matching Windows release objects and shaders, a warm surface, 41 stroke frames and one release. In a separate untimed comparison, RGB, depth and object ID matched A byte for byte across all 42 frames at 979 × 506 for each variant. No image dumps ran during timing.
+
+The isolated window ran AA, AMBS, SBMA, ASBM, MBSA, AA with no recorded interference. Values below are medians of the four run medians in the mixed blocks, in milliseconds. Control spread is the larger absolute difference between consecutive A runs at either end.
+
+| Measurement | A | M | S | B | Control spread |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Warm stroke frame | 46.52 | 45.34 | 43.71 | 41.97 | 1.17 |
+| Shading within frame | 22.97 | 22.80 | 19.85 | 19.97 | 0.42 |
+| Refresh 4 of 1024 rows | 0.062 | 0.052 | 0.054 | 0.053 | 0.013 |
+| Refresh 160 rows | 1.85 | 1.29 | 1.86 | 1.23 | 0.45 |
+| Refresh 1024 rows | 11.70 | 4.14 | 11.88 | 3.99 | 1.30 |
+
+B took 3.31 to 5.65 ms less per frame than A across the four blocks. M alone improved both larger refresh probes in every block. Its frame difference was within control spread in two blocks. S alone improved shading in every block. The separate randomized sampling probe had noisy controls, so we draw no conclusion about general texture throughput. The four-row result is also within noise. The frame cost still exceeds the 16.7 ms target.
+
+[Snapshot accounting](../tasks/0920-memory.md) estimates private paint buffers at dispatch until the editor releases the surface job. A fully populated 1024² image adds about 13 MiB per copy and a 4096² image about 208 MiB, plus the image object. The estimate excludes allocator overhead and subsequent worker loads. It does not explain the endurance drift by itself.
+
+The unmodified sculpt and paint survey then compared the incremental baseline with a clean Windows build including all three changes. The ABBA window held all build locks and recorded no interference. All 39 shader hashes matched. The first dab appeared on all eight strokes. All eight changed coverage on 41 of 41 frames, with about 105k painted texels per stroke.
+
+| Run | Press immediate ms | Press warm ms | Median immediate ms | Median warm ms | Release immediate ms | Release warm ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| A1 | 65.44 | 65.06 | 48.0 | 47.6 | 182.72 | 209.97 |
+| B1 | 64.38 | 54.72 | 42.7 | 42.9 | 148.82 | 168.61 |
+| B2 | 57.83 | 56.04 | 43.2 | 42.1 | 202.57 | 205.43 |
+| A2 | 64.22 | 53.81 | 49.8 | 47.4 | 190.22 | 159.49 |
+
+Both candidate medians were lower in each route. With two runs per build and overlapping times, first press and release remain inconclusive. This is one CPU workload.
+
+Windows full and dependency-free release groups passed respectively (editor 5,667 and 5,639 checks, render 41,578 and 41,457, GPU 2,820 and 225). The first Windows editor runs used scratch directories inside a checkout. Project Git correctly rejected nested initialization, causing 20 failures per run. Moving scratch outside the checkout resolved all 166 focused Project Git checks and both editor groups without changing any safeguards. The incremental dependency-free Linux release passed editor (5,658) and render (41,472). The 147 new checks also passed under Linux ASan and UBSan with leak detection disabled.
+
 ## Endurance and recovery
 
 The two-hour Windows run at 4f93c073 completed 5,364 cycles and 171,650 checks without failures. Each cycle constructed a new editor in the same process. The first and last ten-minute median working sets were 384.8 and 443.4 MiB. Peak was 460.1 MiB. This predates the variance lifetime and paint fixes. A follow-up at 1d3f836c passed 6,402 checks over 200 cycles. Console history reached 6,206 messages. Attribution of the working set growth remains open.

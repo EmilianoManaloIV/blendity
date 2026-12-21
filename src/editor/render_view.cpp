@@ -961,13 +961,19 @@ ProceduralTexturePtr Editor::world_texture(int &output) {
 }
 
 // Layer clones share mutable brush pixels. Workers must retain the pixels at dispatch.
-void Editor::freeze_layer_paint(TextureLayerList &layers) {
+size_t Editor::freeze_layer_paint(TextureLayerList &layers) {
+  size_t bytes = 0;
   for (auto &layer : layers) {
-    if (auto *paint = dynamic_cast<PaintLayer *>(layer.get()); paint && paint->images)
+    if (auto *paint = dynamic_cast<PaintLayer *>(layer.get()); paint && paint->images) {
       paint->images = std::make_shared<PaintImages>(*paint->images);
-    if (auto *children = layer->children()) freeze_layer_paint(*children);
-    freeze_layer_paint(layer->mask_layers);
+      const PaintImages &im = *paint->images;
+      bytes += sizeof(im) + (im.color.capacity() + im.emit.capacity()) * sizeof(uint32_t) +
+               im.rough.capacity() + im.metal.capacity() + im.height.capacity() + im.cover.capacity() + im.channels.capacity();
+    }
+    if (auto *children = layer->children()) bytes += freeze_layer_paint(*children);
+    bytes += freeze_layer_paint(layer->mask_layers);
   }
+  return bytes;
 }
 
 Editor::WorldTextureSnapshot Editor::snapshot_world_texture() {
