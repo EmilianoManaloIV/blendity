@@ -374,6 +374,7 @@ void Editor::draw_project(const Recti &r) {
   if (u.hovered(r) && (in.pressed[0] || in.pressed[1])) focused_ = WindowKind::Project;
   if (u.time - project_listed_ > 2.0) {
     project_entries_ = fs::list(project_dir_);
+    project_rows_.valid = false;
     project_folder_missing_ = project_entries_.empty() && !fs::is_dir(project_dir_);
     project_dir_cache_.clear();
     project_listed_ = u.time;
@@ -511,13 +512,10 @@ void Editor::draw_project(const Recti &r) {
   u.end_scroll();
 
   /* Right: the folder's files */
-  std::string f = to_lower(project_search_);
-  std::vector<const DirEntry *> shown;
-  for (auto &en : project_entries_)
-    if (f.empty() || to_lower(en.name).find(f) != std::string::npos) shown.push_back(&en);
+  project_rows_.update(project_entries_, project_dir_, project_search_, u.panel_visits);
+  const auto &shown = project_rows_.indices;
   /* The multi-selection (task 0053): this folder's shown files; the one selected the usual way always in it. */
-  std::vector<std::string> shown_paths;
-  for (const DirEntry *en : shown) shown_paths.push_back(fs::join(project_dir_, en->name));
+  const auto &shown_paths = project_rows_.paths;
   project_multi_.sync(shown_paths, project_selected_);
   bool can_up = project_dir_ != project_root_ && project_dir_.size() > project_root_.size();
   int rows = (int)shown.size() + (can_up ? 1 : 0);
@@ -538,11 +536,12 @@ void Editor::draw_project(const Recti &r) {
     if (path_inside(fs::parent(project_dir_), assets_dir_)) folder_target(rr.intersect(right), fs::parent(project_dir_));
     row_clicked = row_clicked || (hot && (in.pressed[0] || in.pressed[1]));
   }
-  for (size_t si = 0; si < shown.size(); si++) {
-    const DirEntry *en = shown[si];
-    Recti rr = row_rect(i++);
-    if (rr.bottom() < right.y || rr.y > right.bottom()) continue;
-    std::string full = fs::join(project_dir_, en->name);
+  const auto visible = project_rows_.visible(off - u.px(2) - i * rh, right.h, rh);
+  for (int si = visible.first; si < visible.end; ++si) {
+    ++u.panel_visits.project_drawn;
+    const DirEntry *en = &project_entries_[shown[si]];
+    Recti rr = row_rect(i + si);
+    const std::string &full = shown_paths[si];
     bool sel = project_selected_ == full || project_multi_.has(full);
     if (u.record_buttons) u.button_rects["file:" + en->name] = rr;  // (tests click rows)
     bool hot = u.hovered(rr);
@@ -611,7 +610,7 @@ void Editor::draw_project(const Recti &r) {
   }
   if (shown.empty()) {
     const std::string note = project_folder_missing_ ? "Folder unavailable. Open its parent or restore the folder." :
-                             !f.empty() ? "No matching files. Clear Search to show this folder." :
+                             !project_search_.empty() ? "No matching files. Clear Search to show this folder." :
                                           "This folder is empty. Right-click or + to create a folder or material.";
     u.label({right.x, right.y + rh, right.w, rh}, note, project_folder_missing_ ? u.theme.warning : u.theme.text_dim, ui::Align::Center);
     u.tooltip(note + "\n" + project_dir_);

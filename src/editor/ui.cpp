@@ -114,6 +114,7 @@ using namespace platform;
 /* ===================================================================== */
 
 void Context::begin_frame(Image *target, double now) {
+  panel_visits = {};
   if (record_buttons) button_rects.clear(), tooltip_texts.clear(), controls.clear();  // (tests: only what this frame drew)
   elided_key_ = 0, elided_label_.clear();  // (task 0293: a cut label belongs to the frame that drew it)
   if (!in.down[0] && !in.released[0]) touch_candidate_ = touch_scroll_id_ = 0, finger_widget_drag_ = false;  // (task 0215)

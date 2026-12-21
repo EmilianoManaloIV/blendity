@@ -8042,6 +8042,7 @@ class Editor {
   /* ---- project ---- */
   std::string project_dir_;
   std::vector<DirEntry> project_entries_;
+  ui::ProjectRows project_rows_;
   /* The folder tree's listings, refreshed with project_entries_ (every 2 s or on a change): the tree
    * draws every frame and a directory listing is a system call per folder. */
   std::unordered_map<std::string, std::vector<DirEntry>> project_dir_cache_;

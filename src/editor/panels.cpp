@@ -107,7 +107,10 @@ void Editor::draw_hierarchy(const Recti &r) {
    * name starts to match. One pass of hashes, far less than the filter's lower-casing and search; nothing is walked with no search. */
   uint64_t names = 0;
   if (!hierarchy_search_.empty() && view_perf::on(view_perf::Hierarchy))
-    scene_->for_each_ordered([&](GameObject &g, int) { names += (std::hash<std::string>()(g.name) ^ g.id) * 0x9E3779B97F4A7C15ull; });
+    scene_->for_each_ordered([&](GameObject &g, int) {
+      ++u.panel_visits.hierarchy_names;
+      names += (std::hash<std::string>()(g.name) ^ g.id) * 0x9E3779B97F4A7C15ull;
+    });
   const bool rows_kept = view_perf::on(view_perf::Hierarchy) && hier_key_.valid && (view_perf::stale(view_perf::Hierarchy) || (hier_key_.scene == scene_.get() && hier_key_.serial == scene_->serial &&
                          hier_key_.structure == structure && hier_key_.folds == folds && hier_key_.names == names && hier_key_.search == hierarchy_search_ &&
                          hash_frame_ >= hier_key_.frame && hash_frame_ - hier_key_.frame < (uint64_t)scene_hash_check_every_));
@@ -119,6 +122,7 @@ void Editor::draw_hierarchy(const Recti &r) {
     const std::string filter = to_lower(hierarchy_search_);
     if (!filter.empty()) {
       scene_->for_each_ordered([&](GameObject &g, int) {
+        ++u.panel_visits.hierarchy_names;
         if (to_lower(g.name).find(filter) != std::string::npos) hier_rows_.push_back({&g, 0});
       });
     }
@@ -130,10 +134,11 @@ void Editor::draw_hierarchy(const Recti &r) {
       };
       for (GameObject *g : scene_->roots) walk(g, 0);
     }
+    u.panel_visits.hierarchy_built += hier_rows_.size();
     hier_key_ = {scene_.get(), scene_->serial, structure, folds, names, hash_frame_, hierarchy_search_, true};
   }
   const std::vector<HierRow> &rows = hier_rows_;
-  const std::string filter = to_lower(hierarchy_search_);  // (as the rows were made: the row drawing below reads it)
+  const bool filtered = !hierarchy_search_.empty();
 
   int rh = u.row_h();
   Recti list{r.x, bar.bottom(), r.w, r.h - bh};
@@ -163,6 +168,7 @@ void Editor::draw_hierarchy(const Recti &r) {
   int drop_mode = -1;  // 0 into, 1 before, 2 after
   bool hovered_row = false;
   for (int i = first; i < last; i++) {
+    ++u.panel_visits.hierarchy_drawn;
     GameObject *g = rows[i].g;
     Recti row{body.x, body.y + i * rh - off, body.w, rh};
     bool sel = is_selected(g->id);
@@ -173,7 +179,7 @@ void Editor::draw_hierarchy(const Recti &r) {
     else if (hot) u.canvas.fill_rect(row, u.theme.row_hover);
     int x = row.x + u.px(6) + rows[i].depth * u.px(14);
     int arrow = u.font.line_height() - u.px(5);
-    if (!g->children.empty() && filter.empty()) {
+    if (!g->children.empty() && !filtered) {
       Recti ar{x, row.y, arrow + u.px(4), rh};
       u.draw_icon(expanded_.count(g->id) ? Icon::ArrowDown : Icon::ArrowRight, {x, row.y + (rh - arrow) / 2, arrow, arrow}, u.theme.text_dim);
       if (u.hovered(ar) && in.pressed[0]) {
@@ -586,7 +592,7 @@ struct InspectorReflector : Reflector {
   bool matching = false;
   bool skip(const char *name) {
     if (search_title) {
-      last_skipped = !query.empty() && to_lower(name).find(query) == std::string::npos;
+      last_skipped = !query.empty() && !u.inspector_filter.matches(name, u.panel_visits);
       if (!last_skipped && !matching) {
         u.label(lay.row(), search_title, u.theme.text_bright);
         matching = true;
@@ -1833,6 +1839,7 @@ void Editor::draw_inspector(const Recti &r) {
     }
   }
   const std::string query = to_lower(ui_.inspector_query);
+  u.inspector_filter.begin(query);
   const bool searching = !query.empty();
   bool any_match = false;
   /* Unity-style multi-object editing: every selected object, in selection order. */
@@ -1881,7 +1888,7 @@ void Editor::draw_inspector(const Recti &r) {
 
   /* Transform (always first, like Unity) */
   const bool match_transform = std::string("transform").find(query) != std::string::npos;
-  auto matches = [&](const char *name) { return match_transform || to_lower(name).find(query) != std::string::npos; };
+  auto matches = [&](const char *name) { return match_transform || u.inspector_filter.matches(name, u.panel_visits); };
   if ((searching && (matches("Position") || matches("Rotation") || matches("Scale"))) ||
       (!searching && section("Transform", "Transform", nullptr, Icon::Move,
               "Position / Rotation / Scale relative to the parent.\nBlender: Object Properties > Transform (Location, Rotation, Scale).\nTheory: FoCG ch. 7, GEA Vol. I ch. 5.3.",
@@ -2056,7 +2063,7 @@ void Editor::draw_inspector(const Recti &r) {
       ir.multiple_objects = multi.size() > 1;
       if (searching) {
         ir.search_title = c->type_name();
-        if (to_lower(ir.search_title).find(query) == std::string::npos) ir.query = query;
+        if (!u.inspector_filter.matches(ir.search_title, u.panel_visits)) ir.query = query;
       } else ir.limit = essentials_limit(c->type_name());
       ir.anim_obj = first_of_its_type(*g, c) ? g : nullptr, ir.anim_prefix = std::string(c->type_name()) + ".";  // (round 335: its fields keyable - a second of a type isn't: a track names the first)
       ir.owner = g;

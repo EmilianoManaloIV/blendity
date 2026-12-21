@@ -7,6 +7,7 @@
 // BLENDITY_SWEEP_OUT names a JSON file for tools/hci_sweep.py; BLENDITY_SWEEP_SHOTS a folder for a PNG of each screen of
 // each configuration, one sub-folder a configuration (the screenshot review, docs/hci/review-313.md).
 #include "test_common.h"
+#include "../src/core/view_perf.h"
 
 #include <cstdlib>
 #include <map>
@@ -977,6 +978,155 @@ void tests_round573() {
 }
 
 void run_hci_tests() {
+  test("hci: a Hierarchy search with no matches counts the key and filter walks separately (0885)", [] {
+    Editor ed;
+    ed.init_headless(1600, 1000);
+    ed.set_guides_for_test(false);
+    ed.command("layout Default");
+    ed.step_frame_headless();
+    size_t count = 0;
+    ed.scene().for_each_ordered([&](GameObject &, int) { ++count; });
+    CHECK(count > 0);
+    const bool keeps = view_perf::keeps;
+    const unsigned disabled = view_perf::disabled;
+    view_perf::keeps = true;
+    view_perf::disabled |= 1u << view_perf::Hierarchy;
+    ed.set_hierarchy_search_for_test("no-match-0885-a");
+    ed.step_frame_headless();
+    const auto uncached = ed.ui_for_test().panel_visits;
+    view_perf::disabled &= ~(1u << view_perf::Hierarchy);
+    ed.set_hierarchy_search_for_test("no-match-0885-b");
+    ed.step_frame_headless();
+    const auto cold = ed.ui_for_test().panel_visits;
+    view_perf::disabled = disabled;
+    view_perf::keeps = keeps;
+    CHECK(uncached.hierarchy_names == count && uncached.hierarchy_built == 0 && uncached.hierarchy_drawn == 0);
+    CHECK(cold.hierarchy_names == 2 * count && cold.hierarchy_built == 0 && cold.hierarchy_drawn == 0);
+  });
+  test("hci: Project refreshes an unchanged search on the first draw after renameasset (0885)", [] {
+    Editor ed;
+    ed.init_headless(1600, 1000);
+    ed.set_guides_for_test(false);
+    ed.record_buttons_for_test(true);
+    ed.command("layout Default");
+    ed.command("window Project");
+    const std::string dir = resolve_asset_path("Assets/Panel0885");
+    fs::make_dirs(dir);
+    CHECK(fs::write_file(fs::join(dir, "Before.txt"), "0885"));
+    ed.project_open_folder_for_test(dir, "after");
+    ed.step_frame_headless();
+    ed.step_frame_headless();
+    Recti row{};
+    CHECK(!ed.button_rect_for_test("file:After.txt", row));
+    ed.command("renameasset Assets/Panel0885/Before.txt After");
+    ed.step_frame_headless();
+    CHECK(fs::exists(fs::join(dir, "After.txt")));
+    CHECK(ed.button_rect_for_test("file:After.txt", row));
+    CHECK(ed.ui_for_test().panel_visits.project_scanned > 0);
+    ed.command("renameasset Assets/Panel0885/After.txt Before");
+    ed.step_frame_headless();
+    CHECK(!ed.button_rect_for_test("file:After.txt", row));
+    CHECK(ed.ui_for_test().panel_visits.project_scanned > 0);
+  });
+  test("hci: Inspector keeps keyboard focus across rapid search changes and reuses an unchanged draw (0885)", [] {
+    using ET = platform::EventType;
+    Editor ed;
+    ed.init_headless(1600, 1000);
+    ed.set_guides_for_test(false);
+    ed.record_buttons_for_test(true);
+    ed.command("layout Default");
+    ed.command("select Cube");
+    ed.step_frame_headless();
+    auto click = [&](Recti r) {
+      CHECK(!r.empty());
+      const int x = r.x + r.w / 2, y = r.y + r.h / 2;
+      ed.step_frame_headless({ev(ET::MouseMove, x, y)});
+      ed.step_frame_headless({ev(ET::MouseDown, x, y)});
+      ed.step_frame_headless({ev(ET::MouseUp, x, y)});
+      ed.step_frame_headless();
+    };
+    click(ed.inspector_menu_rect_for_test("Transform"));
+    Recti menu{};
+    CHECK(ed.button_rect_for_test("menu:Find Properties", menu));
+    click(menu);
+    auto type = [&](char c) {
+      auto e = ev(ET::Text, 0, 0);
+      e.codepoint = c;
+      ed.step_frame_headless({e});
+    };
+    Recti row{};
+    type('O');
+    CHECK(ed.button_rect_for_test("transform:Position", row));
+    CHECK(ed.button_rect_for_test("transform:Rotation", row));
+    type('s');
+    CHECK(ed.button_rect_for_test("transform:Position", row));
+    CHECK(!ed.button_rect_for_test("transform:Rotation", row));
+    const auto cold = ed.ui_for_test().panel_visits;
+    CHECK(cold.inspector_filtered > 0);
+    ed.step_frame_headless();
+    const auto warm = ed.ui_for_test().panel_visits;
+    CHECK(warm.inspector_checked == cold.inspector_checked && warm.inspector_filtered == 0);
+    CHECK(ed.button_rect_for_test("transform:Position", row));
+    type('x');
+    CHECK(ed.ui_for_test().inspector_query == "Osx");
+    CHECK(!ed.button_rect_for_test("transform:Position", row));
+  });
+  test("hci: Project keeps filtered order for multi-selection and refreshes after rename and removal (0885)", [] {
+    ui::PanelVisits visits;
+    ui::ProjectRows rows;
+    std::vector<DirEntry> files{{"Blue"}, {"Red"}, {"blue2"}};
+    rows.update(files, "A", "BL", visits);
+    CHECK(rows.indices == std::vector<size_t>({0, 2}));
+    MultiSelect<std::string> selected;
+    selected.click(rows.paths, 0, false, false);
+    selected.click(rows.paths, 1, false, true);
+    CHECK(selected.items == rows.paths);
+    rows.update(files, "A", "BL", visits);
+    CHECK(visits.project_scanned == 3);
+    rows.update(files, "A", "blue2", visits);
+    CHECK(rows.paths.size() == 1 && rows.paths.front() == fs::join("A", "blue2"));
+    rows.update(files, "B", "blue2", visits);
+    CHECK(rows.paths.size() == 1 && rows.paths.front() == fs::join("B", "blue2"));
+    files = {{"Blue2 copy"}};
+    rows.valid = false;
+    rows.update(files, "B", "blue2", visits);
+    CHECK(rows.paths.size() == 1 && rows.paths.front() == fs::join("B", "Blue2 copy"));
+    files.clear();
+    rows.valid = false;
+    rows.update(files, "B", "blue2", visits);
+    CHECK(rows.indices.empty() && rows.paths.empty());
+  });
+  test("hci: Project file ranges match row clipping in short and scaled panes (0885)", [] {
+    ui::ProjectRows rows;
+    rows.indices.resize(10000);
+    for (int rh : {19, 28, 38})
+      for (int height : {0, 11, 200, 721})
+        for (int off : {-rh - 4, -2, 0, 1, rh, rh + 1, rh * 9999, rh * 10001}) {
+          const auto range = rows.visible(off, height, rh);
+          bool same = true;
+          for (int i = 0; i < (int)rows.indices.size(); ++i) {
+            const int y = i * rh - off;
+            if ((y + rh >= 0 && y <= height) != (i >= range.first && i < range.end)) same = false;
+          }
+          CHECK(same);
+        }
+  });
+  test("hci: Inspector reuses exact field matches across frames and follows query and label changes (0885)", [] {
+    ui::PanelVisits visits;
+    ui::InspectorFilter filter;
+    for (int frame = 0; frame < 2; ++frame) {
+      filter.begin("pos");
+      CHECK(filter.matches("Position", visits));
+      CHECK(!filter.matches("Rotation", visits));
+    }
+    CHECK(visits.inspector_checked == 4 && visits.inspector_filtered == 2);
+    filter.begin("pos");
+    CHECK(!filter.matches("Rotation", visits));
+    filter.begin("rot");
+    CHECK(filter.matches("Rotation", visits));
+    filter.begin("");
+    CHECK(filter.matches("Position", visits));
+  });
   test("hci: the live sweep (task 0293) - every layout, window, menu, submenu, dialog and component Inspector opened; their controls checked for clipped labels, overlaps, popups outside the window, help, disabled reasons; the themes' contrast", [] {
     const bool full = env_or("BLENDITY_SWEEP", "") == "full";
     const std::string shot_dir = env_or("BLENDITY_SWEEP_SHOTS", "");

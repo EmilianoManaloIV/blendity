@@ -9,6 +9,7 @@
 #include "../platform/platform.h"
 #include "../render/canvas.h"
 #include "../core/ramp.h"
+#include "panel_rows.h"
 
 #include <functional>
 #include <string>
@@ -177,6 +178,8 @@ class Context {
   // Transient property filter. Each editor window owns its UI context.
   bool inspector_find = false;
   std::string inspector_query;
+  InspectorFilter inspector_filter;
+  PanelVisits panel_visits;
   std::unordered_map<std::string, Recti> button_rects;
   /* Tests (round 505, the HCI survey): every button, field, checkbox, dropdown, slider, colour, foldout and menu row
    * drawn this frame (and, since round 510, the hand-drawn text_area, drag_label, curve_field, color_ramp and mark_widget: kinds textarea, draglabel, curve, ramp and mark, with no Tab stop), in drawing order - its kind, rectangle, layer
