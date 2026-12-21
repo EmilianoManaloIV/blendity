@@ -7,6 +7,7 @@
 #include "../src/scene/blockout.h"
 #include "../src/scene/raycast.h"
 #include "../src/scene/blockout_piece_stack.h"
+#include "../stress/blockout_clearance.h"
 
 #include <array>
 #include <limits>
@@ -26889,6 +26890,63 @@ static void tests_round500_te() {
 }
 // r500te-end
 
+static void tests_round926_clearance() {
+  test("0926: opposing stair faces can have positive clearance inside the overlap warning distance", [] {
+    for (float z : {0.0f, 48.0f}) {
+      const float front = z + 57e-6f;
+      const double stored_gap = double(front) - z;
+      Mesh m;
+      m.positions = {{32, -5, z}, {42, -5, z}, {42, 5, z}, {32, 5, z},
+                     {32, -5, front}, {42, -5, front}, {42, 5, front}, {32, 5, front}};
+      m.add_face({0, 1, 2, 3});
+      m.add_face({4, 7, 6, 5});
+      CHECK(meshops::overlapping_faces(m) == 1);
+      for (uint32_t a : {0u, 1u}) {
+        const auto gap = bkstress::stair_gap(m, a, 1 - a);
+        CHECK(gap.separated);
+        CHECK(std::fabs(gap.forward - stored_gap) < 1e-12);
+        CHECK(std::fabs(gap.reverse - stored_gap) < 1e-12);
+      }
+    }
+  });
+
+  test("0926: touching, crossing and ill-oriented faces give no clearance certificate", [] {
+    constexpr float d = 57e-6f;
+    Mesh m;
+    m.positions = {{0, 0, 0}, {1, 0, 0}, {1, 1, 0}, {0, 1, 0},
+                   {0, 0, d}, {1, 0, d}, {1, 1, d}, {0, 1, d}, {0.5f, 0, 0}};
+    m.add_face({0, 1, 2, 3});
+    m.add_face({4, 7, 6, 5});
+    m.add_face({4, 5, 6, 7});  // Same winding as the lower face.
+    m.add_face({0, 8, 1});
+    CHECK(!bkstress::stair_gap(m, 0, 2).separated);
+    CHECK(!bkstress::stair_gap(m, 3, 1).separated);
+    CHECK(!bkstress::stair_gap(m, 1, 3).separated);
+
+    // Raise opposite corners together. The first face's area normal stays +Z,
+    // so measuring the second face from corner zero alone would still give d.
+    for (float lift : {d, 2 * d}) {
+      m.positions[1].z = m.positions[3].z = lift;
+      const auto gap = bkstress::stair_gap(m, 0, 1);
+      CHECK(!gap.separated);
+      CHECK(gap.forward <= 0 && gap.reverse <= 0);
+      CHECK(!bkstress::stair_gap(m, 1, 0).separated);
+    }
+    m.positions[0].z = m.positions[1].z = m.positions[2].z = m.positions[3].z = d;
+    CHECK(!bkstress::stair_gap(m, 0, 1).separated);  // Coincident.
+
+    // A short tilted face clears the lower plane, but its own plane cuts the
+    // wider lower face. Only one of the two projections certifies a gap.
+    m.positions[4] = {0.5f, 0, 2 * d};
+    m.positions[7] = {0.5f, 1, 2 * d};
+    m.positions[5].z = m.positions[6].z = 4 * d;
+    const auto tilted = bkstress::stair_gap(m, 0, 1);
+    CHECK(tilted.forward > 0 && tilted.reverse < 0);
+    CHECK(!tilted.separated);
+    CHECK(!bkstress::stair_gap(m, 1, 0).separated);
+  });
+}
+
 static void tests_round655_overlaps() {
   test("architectural Blockout (655): moving a small face away from the origin preserves coincident and touching face checks", [] {
     // Render triangles from exact railing seed 35, faces 398 and 399. Their projected intersection has zero area.
@@ -27578,5 +27636,6 @@ void run_blockout_tests() {
   tests_round503();
   tests_round547();
   tests_round655_overlaps();
+  tests_round926_clearance();
   tests_round832_architecture();
 }

@@ -4,6 +4,7 @@
 // built from room pieces, and a sweep of rooms and Intersect pieces. Included by stress_main.cpp.
 // BLENDITY_BLOCKOUT_DUMP=<folder> also writes the 10- and 100-piece interiors as OBJ files, one a path.
 #include "../src/scene/blockout.h"
+#include "blockout_clearance.h"
 
 namespace bkstress {
 
@@ -707,34 +708,6 @@ struct Tally {
   std::string first;
 };
 
-/* A face's plane from its corners, in doubles: the unit normal, how wide the face is (twice its area over its longest
- * edge) and how far its corners are off the plane. */
-struct FacePlane {
-  double n[3] = {0, 0, 0}, width = 0.0, off = 0.0;
-};
-
-static FacePlane face_plane(const Mesh &m, uint32_t f) {
-  FacePlane out;
-  const uint32_t *v = m.face_verts(f);
-  const uint32_t k = m.face_size(f);
-  const Vec3 o = m.positions[v[0]];
-  double twice[3] = {0, 0, 0}, longest = 0.0;
-  for (uint32_t i = 0; i < k; i++) {
-    const Vec3 p = m.positions[v[i]], q = m.positions[v[(i + 1) % k]];
-    const double a[3] = {(double)p.x - o.x, (double)p.y - o.y, (double)p.z - o.z}, b[3] = {(double)q.x - o.x, (double)q.y - o.y, (double)q.z - o.z};
-    twice[0] += a[1] * b[2] - a[2] * b[1], twice[1] += a[2] * b[0] - a[0] * b[2], twice[2] += a[0] * b[1] - a[1] * b[0];
-    longest = std::max(longest, std::sqrt((b[0] - a[0]) * (b[0] - a[0]) + (b[1] - a[1]) * (b[1] - a[1]) + (b[2] - a[2]) * (b[2] - a[2])));
-  }
-  const double len = std::sqrt(twice[0] * twice[0] + twice[1] * twice[1] + twice[2] * twice[2]);
-  if (!(len > 0.0) || !(longest > 0.0)) return out;
-  for (int c = 0; c < 3; c++) out.n[c] = twice[c] / len;
-  out.width = len / longest;
-  for (uint32_t i = 0; i < k; i++) {
-    const Vec3 p = m.positions[v[i]];
-    out.off = std::max(out.off, std::fabs(((double)p.x - o.x) * out.n[0] + ((double)p.y - o.y) * out.n[1] + ((double)p.z - o.z) * out.n[2]));
-  }
-  return out;
-}
 
 /* Two flat faces that meet at a ridge: back to back, their planes 0.3 degrees and more apart. They are in two planes
  * that cross in a line, and neither lies on the other; the check for faces on top of each other names them all the
@@ -1819,6 +1792,12 @@ static void stair_clearance(std::vector<std::string> &findings, const Mesh &m, c
     }
     findings.push_back(strprintf("Faces %u and %u: signed vertex distances to first plane %.2f to %.2f micrometres.",
                        pair.first, pair.second, lo * 1e6, hi * 1e6));
+    const StairGap gap = stair_gap(m, pair.first, pair.second);
+    if (gap.separated)
+      findings.push_back(strprintf("Faces %u and %u: full vertex intervals on outward normals separated (%.2f and %.2f micrometres).",
+                         pair.first, pair.second, gap.forward * 1e6, gap.reverse * 1e6));
+    else
+      findings.push_back(strprintf("Faces %u and %u: clearance inconclusive.", pair.first, pair.second));
   }
 }
 

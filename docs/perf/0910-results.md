@@ -202,6 +202,8 @@ The mixed modifier sweep covers many tools. The separate 091 modeling filter exe
 
 At a Field cell size of 0.1 the four-wing Blockout control reused three clusters on each of eight edits. The connected rooms rebuilt one cluster on every edit and exceeded the 100 ms goal under load. The L stair 442 exact case still reports two tiny faces, two flagged pairs and one unresolved region. See [the reproduction steps](../tasks/0889-blockout.md). Repeat the time measurements in isolation.
 
+The [0926 replay](../tasks/0926-stairs.md) checked both faces of each flagged pair along both normals. Wall 6 and riser 121 had projected gaps of 56.80 and 56.81 micrometres. Wall 7 and the same riser had gaps of 56.34 and 56.81 micrometres. The existing 67.57 micrometre warning distance covers both pairs. The two tiny triangles come from a narrow strip whose four-corner outline lost two corners in the validation pass. The fallback kept the original triangles. This explains the unresolved region without changing the mesh or suppressing the warning.
+
 ## Direct face editing
 
 In Edit Mode choose Face selection. The three operations work on polygon meshes.
