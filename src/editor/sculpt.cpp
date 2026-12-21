@@ -1042,8 +1042,8 @@ void Editor::sculpt_apply_brush(Mesh &m, const Mat4 &inv, const SculptSym &sym, 
 size_t Editor::sculpt_weights(const Mesh &m, const Mat4 &inv, const SculptSym &sym, Vec3 hit_local, float r_local, float strength, Vec2 drag_px, bool use_mask,
                               std::vector<uint32_t> &ids, std::vector<float> &w) const {
   const bool masked = use_mask && m.mask_fits();  // (task 0238: a held vertex is left out, a half-held one moves half)
-  std::vector<float> dist_local;
-  sculpt_gather(m, hit_local, r_local, ids, dist_local);
+  // Gather distances into the weight buffer. Filtering writes at or behind the current read, in gather order.
+  sculpt_gather(m, hit_local, r_local, ids, w);
   const size_t gathered = ids.size();
   const Vec3 eye_local = sym.apply(inv.point(cam_.position())), fwd_local = sym.dir(inv.dir(cam_.forward()));
   Vec3 right = normalize(sym.dir(inv.dir(cam_.right()))), up = normalize(sym.dir(inv.dir(cam_.rotation().rotate({0, 1, 0}))));
@@ -1052,25 +1052,24 @@ size_t Editor::sculpt_weights(const Mesh &m, const Mat4 &inv, const SculptSym &s
     const Vec3 r2 = right * d.x - up * d.y, u2 = right * d.y + up * d.x;
     right = r2, up = u2;
   }
-  std::vector<uint32_t> kept;
-  std::vector<float> kw;
-  for (size_t i = 0; i < ids.size(); i++) {
-    const Vec3 p = m.positions[ids[i]];
+  size_t kept = 0;
+  for (size_t i = 0; i < gathered; i++) {
+    const uint32_t v = ids[i];
+    const float free = masked ? 1.0f - std::max(0.0f, std::min(1.0f, m.sculpt_mask[v])) : 1.0f;
+    if (free <= 0.0f) continue;  // A held vertex needs no front-face normal or alpha sample.
+    const Vec3 p = m.positions[v];
     if (sculpt_brush_.front_only) {
-      const Vec3 n = sculpt_vertex_normal(m, ids[i]);
+      const Vec3 n = sculpt_vertex_normal(m, v);
       const Vec3 to_cam = cam_.ortho ? -fwd_local : eye_local - p;
       if (!(dot(n, to_cam) > 0.0f)) continue;
     }
-    float weight = strength * brush_falloff(sculpt_brush_.falloff, dist_local[i] / std::max(1e-9f, r_local));
+    float weight = strength * brush_falloff(sculpt_brush_.falloff, w[i] / std::max(1e-9f, r_local));
     if (!sculpt_alpha_.rgba8.empty()) weight *= sculpt_alpha_at({dot(p - hit_local, right) / r_local, dot(p - hit_local, up) / r_local});
-    if (masked) {
-      const float free = 1.0f - std::max(0.0f, std::min(1.0f, m.sculpt_mask[ids[i]]));
-      if (free <= 0.0f) continue;
-      weight *= free;
-    }
-    kept.push_back(ids[i]), kw.push_back(weight);
+    ids[kept] = v;
+    w[kept++] = masked ? weight * free : weight;
   }
-  ids.swap(kept), w.swap(kw);
+  ids.resize(kept);
+  w.resize(kept);
   return gathered;
 }
 

@@ -4158,6 +4158,71 @@ static void tests_round643() {
   });
 }
 
+static void tests_round891() {
+  const auto check_draw = [](bool radial) {
+    Editor ed;
+    GameObject *g = sphere_scene(ed, 2);
+    CHECK(g && ed.sculpt_for_test());
+    if (!g) return;
+    const MeshPtr mesh = g->mesh_filter()->mesh;
+    const Vec2 px = pixel_of(ed, g->world_position());
+    ed.command("sculpt brush draw");
+    ed.command("sculpt front on");
+    ed.command("sculpt size 40");
+    if (radial) ed.command("sculpt symmetry radial 6");
+    const auto dab = strprintf("sculpt dab %g %g", px.x, px.y);
+    const auto before = mesh->positions;
+    const auto matches = [&](const std::vector<Vec3> &expected) {
+      return expected.size() == mesh->positions.size() && changed_count(expected, mesh->positions) == 0;
+    };
+    ed.command(dab);
+    const auto full = mesh->positions;
+    const auto ids = ed.sculpt_last_ids_for_test();
+    const size_t gathered = ed.sculpt_last_gathered_for_test();
+    CHECK(full.size() == before.size());
+    if (full.size() != before.size()) return;
+    CHECK(ids.size() >= 6 && changed_count(before, full) >= 6);
+    ed.command("undo");
+    CHECK(matches(before));
+
+    mesh->sculpt_mask.assign(before.size(), 0.0f);
+    auto expected = full;
+    std::vector<uint32_t> kept;
+    for (size_t i = 0; i < ids.size(); i++) {
+      const uint32_t v = ids[i];
+      if (i % 2 == 0) {
+        mesh->sculpt_mask[v] = 1.0f;
+        expected[v] = before[v];
+      } else {
+        kept.push_back(v);
+      }
+    }
+    if (radial) {
+      // The recorded IDs cover only the original dab. Protect alternating hits in the other copies too.
+      size_t extra = 0;
+      for (size_t v = 0; v < full.size(); v++) {
+        if (!std::memcmp(&full[v], &before[v], sizeof(Vec3)) || std::find(ids.begin(), ids.end(), v) != ids.end()) continue;
+        if (extra++ % 2 == 0) {
+          mesh->sculpt_mask[v] = 1.0f;
+          expected[v] = before[v];
+        }
+      }
+      CHECK(extra >= 2);
+    }
+    const auto mask = mesh->sculpt_mask;
+    ed.command(dab);
+    CHECK(ed.sculpt_last_gathered_for_test() == gathered);
+    CHECK(ed.sculpt_last_ids_for_test() == kept);
+    CHECK(matches(expected) && mesh->sculpt_mask == mask);
+    ed.command("undo");
+    CHECK(matches(before) && mesh->sculpt_mask == mask);
+    ed.command("redo");
+    CHECK(matches(expected) && mesh->sculpt_mask == mask);
+  };
+  test("sculpt (round 891): interleaved held vertices preserve Draw order, falloff and exact Undo", [&] { check_draw(false); });
+  test("sculpt (round 891): radial Draw respects interleaved protection across copies, Undo and Redo", [&] { check_draw(true); });
+}
+
 void run_sculpt_tests() {
   tests_round256();
   tests_round256_pointer();
@@ -4175,4 +4240,5 @@ void run_sculpt_tests() {
   tests_round562();
   tests_round562_te();
   tests_round643();
+  tests_round891();
 }
