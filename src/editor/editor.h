@@ -8088,7 +8088,8 @@ class Editor {
 
   /* ---- console ---- */
   std::vector<LogEntry> log_;
-  size_t log_seen_ = 0, log_gen_ = 0;
+  size_t log_seen_ = 0, log_gen_ = 0;  // log_seen_ counts historical lines preceding log_.
+  void restore_console_history();
   /* Toasts (task 0252, ADR 0085 F1; editor/toasts.cpp): every new warning or error of the log shown over the Scene view
    * for three seconds, a refusal that knows its remedy with a Fix button running a console command. */
   std::vector<Toast> toasts_;
@@ -8096,7 +8097,8 @@ class Editor {
   bool toast_started_ = false;
   double toast_last_ = 0.0;
   struct PendingFix {
-    std::string text, cmd, label;
+    Log::Position line;
+    std::string cmd, label;
     uint64_t notice = 0;
   };
   std::vector<PendingFix> refuse_pending_;  // (this frame's refusals: each matching log line gets its fix; cleared after the poll)

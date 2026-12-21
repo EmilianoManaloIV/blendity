@@ -34,10 +34,17 @@ class Log {
   static void info(const char *fmt, ...);
   static void warn(const char *fmt, ...);
   static void error(const char *fmt, ...);
-  static void add(LogLevel level, const std::string &text);
+  struct Position {
+    size_t generation, index;
+  };
+  static Position add(LogLevel level, const std::string &text);
 
   /* Copies entries since `since` (an absolute index) into out. Returns total count. */
   static size_t fetch(size_t since, std::vector<LogEntry> &out);
+  // A frame observes one generation and an absolute end (skipped + lines.size()).
+  static bool changed(size_t generation, size_t end);
+  static void poll(size_t &generation, size_t &skipped, std::vector<LogEntry> &lines, bool first);
+  static bool restore_prefix(size_t generation, size_t skipped, std::vector<LogEntry> &lines);
   static void clear();
   static size_t generation();  // bumps on clear
   static bool echo_stdout;

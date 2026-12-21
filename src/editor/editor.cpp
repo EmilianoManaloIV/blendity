@@ -452,8 +452,7 @@ int Editor::run() {
     if (collaboration_ && collaboration_->changed()) need = true;
     for (auto &w : windows_) need = need || !w->pending.empty() || w->ui.redraw || (w->ui.next_wakeup > 0 && now >= w->ui.next_wakeup);
     /* Pick up log lines written from other threads/systems. */
-    std::vector<LogEntry> tmp;
-    if (Log::fetch(log_seen_ + log_.size(), tmp) > log_seen_ + log_.size()) need = true;
+    if (!need && Log::changed(log_gen_, log_seen_ + log_.size())) need = true;
     if (!need) continue;
     /* The cap holds for input too: mouse moves arriving sooner are gathered
      * into the next frame instead of each drawing one. The pacer (task 0084) keeps the waits from
@@ -769,12 +768,9 @@ void Editor::frame_body(std::vector<Event> &events) {
   step_bake();
 
   /* Pull new console lines. */
-  if (Log::generation() != log_gen_) {
-    log_gen_ = Log::generation();
-    log_.clear();
-    log_seen_ = 0;
-  }
-  Log::fetch(log_.size(), log_);
+  const size_t previous_generation = log_gen_;
+  Log::poll(log_gen_, log_seen_, log_, !toast_started_);
+  if (previous_generation != log_gen_) toast_seen_ = 0;
   uv_rect_ = Recti{};  // (task 0254: the UV editor sets it again when it draws this frame; its hint row reads it)
   toasts_poll();   // (task 0252: new warnings and errors become toasts)
   export_wait_poll();  // (round 354: an export waiting for a job on its objects - before the tray's poll, so a written one is "done", not "cancelled")

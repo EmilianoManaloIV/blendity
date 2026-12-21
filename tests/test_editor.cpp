@@ -19055,6 +19055,77 @@ namespace bl {
 struct NoticeTests {
   using End = Editor::NoticeEnd;
   static void run() {
+    test("0923: startup keeps the status line and opening Console restores history without replaying warnings", [] {
+      Editor ed;
+      ed.init_headless(800, 600);
+      ed.dock_reset_for_test("L(2:0)");  // Hierarchy only, so the Console has not requested its history.
+      ed.set_clock_for_test(10);
+      auto occurrences = [&](const char *message) {
+        int n = 0;
+        for (const auto &t : ed.toasts_)
+          if (t.text == message) n += t.count;
+        return n;
+      };
+      Log::warn("0923 historical warning");
+      Log::info("0923 status");
+      ed.step_frame_headless();
+      CHECK(ed.log_seen_ > 0 && ed.log_.size() == 1);
+      if (ed.log_.size() != 1 || !ed.log_seen_) return;
+      const size_t skipped = ed.log_seen_;
+      // The frame can log its own messages. Compare the status against the line at the poll boundary.
+      std::vector<LogEntry> tail;
+      Log::fetch(skipped, tail);
+      CHECK(!tail.empty() && ed.log_.back().text == tail.front().text && ed.log_.back().level == tail.front().level);
+      CHECK(occurrences("0923 historical warning") == 0);
+      Log::warn("0923 current warning");
+      ed.step_frame_headless();
+      CHECK(ed.log_seen_ == skipped && occurrences("0923 current warning") == 1);
+      const size_t end = skipped + ed.log_.size();
+
+      // A warning written after the frame poll belongs to the next frame, including its fix.
+      ed.refuse("0923 next warning", "window Project", "Open Project");
+      // A stale Fix at the same absolute index must not claim the new warning after Clear.
+      auto stale = ed.refuse_pending_.back();
+      stale.line.generation ^= 1;
+      stale.cmd = "window Hierarchy";
+      ed.refuse_pending_.push_back(stale);
+      Log::warn("0923 next warning");  // A second editor reports the same refusal in this frame.
+      ed.restore_console_history();
+      ed.restore_console_history();
+      CHECK(ed.log_seen_ == 0 && ed.log_.size() == end && ed.toast_seen_ == end);
+      if (ed.log_.size() != end) return;
+      const auto last = ed.log_.begin() + skipped + 1;
+      const auto warning = std::find_if(ed.log_.begin(), last, [](const auto &e) { return e.text == "0923 historical warning"; });
+      CHECK(warning != last && std::any_of(warning, last, [](const auto &e) { return e.text == "0923 status"; }));
+      CHECK(occurrences("0923 next warning") == 0);
+      ed.step_frame_headless();
+      ed.step_frame_headless();
+      CHECK(occurrences("0923 historical warning") == 0 && occurrences("0923 current warning") == 1);
+      CHECK(occurrences("0923 next warning") == 2);
+      CHECK(std::any_of(ed.toasts_.begin(), ed.toasts_.end(), [](const auto &t) {
+        return t.text == "0923 next warning" && t.fix_cmd == "window Project" && t.notice;
+      }));
+    });
+    test("0923: a cleared and replaced Console log is detected even at the same line count", [] {
+      // Simulate a reader from the previous generation without clearing the shared process log.
+      Log::info("0923 replacement");
+      size_t generation = 0, skipped = 0;
+      std::vector<LogEntry> lines;
+      Log::poll(generation, skipped, lines, true);
+      CHECK(lines.size() == 1 && lines.back().text == "0923 replacement");
+      if (lines.size() != 1) return;
+      const size_t end = skipped + lines.size();
+      const size_t current = generation;
+      generation ^= 1;
+      lines.back().text = "0923 obsolete";
+      CHECK(Log::changed(generation, end));
+      CHECK(!Log::restore_prefix(generation, skipped, lines));
+      CHECK(lines.size() == 1 && lines.back().text == "0923 obsolete");
+      Log::poll(generation, skipped, lines, false);
+      CHECK(generation == current && skipped == 0 && lines.size() == end);
+      CHECK(!lines.empty() && lines.back().text == "0923 replacement");
+      CHECK(!Log::changed(generation, lines.size()));
+    });
     test("Console actions (0853): a real refusal outlives its toast and runs once from Console", [] {
       Editor ed;
       ed.init_headless(1600, 1000);

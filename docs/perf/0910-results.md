@@ -143,6 +143,21 @@ The two-hour Windows run at 4f93c073 completed 5,364 cycles and 171,650 checks w
 
 A third scratch rollback at 1d3f836c restored all 350 prior files byte for byte. The 79 differing pixels were confined to the frame and status readouts (45 and 34 pixels). Both displayed 1.5 instead of 1.4 ms. This used the installed 1.2.1 bridges in a copy. Final packaging remains unverified.
 
+### Console history on first frame
+
+[0923](../tasks/0923-console.md) removes one source of repeated allocations when 0908 constructs successive editors. A Windows diagnostic compared 38d1cae7 (A) with 0923 (B) using the same headless fixture, four threads and matching shaders. Each process seeded either zero or 100,000 extra messages of 128 bytes, stepped ten Hierarchy-only editors, opened Console in the last and exercised the joined dense edit and project switch. Each history length ran AA, AB, BA, BA, AB, AA. All 24 processes passed 34 workflow checks each.
+
+| With 100,000 extra messages | A local lines | B local lines | A estimated bytes | B estimated bytes |
+| --- | ---: | ---: | ---: | ---: |
+| Hidden Console, first frame | 100,001 | 1 | 21,036,368 | 192 |
+| Dense edit, first frame | 100,003 | 1 | 21,036,400 | 48 |
+| Project switch, first frame | 100,038 | 1 | 21,038,480 | 80 |
+| Console opened | 100,002 | 100,002 | 21,036,400 | 19,200,256 |
+
+These counts were stable across the four mixed pairs. The estimate includes local vector capacity and external string capacities including terminators on this MSVC build. It excludes allocator overhead and the shared process log. With no extra messages both Hierarchy-only editors held one entry and 160 bytes at first frame.
+
+Opening the Console now pays the deferred copy cost. In the large fixture, observed median time on the opening frame went from 1.60 to 9.23 ms and the hidden first frame from 5.38 to 0.25 ms. The monitor recorded one build or test process in each of six samples. It counts the test executable itself and did not record identities, so these times are diagnostic only. Acceptance is based on the direct storage counts and restored history. New messages still accumulate. The measurements cannot establish a reduction in two-hour working set growth.
+
 ## Comparison findings
 
 The four-strip UV fixture failed 49 assertions with the previous UV implementation. Packing the solved charts directly preserved the seams and passed all 201 checks.

@@ -2730,6 +2730,13 @@ void Editor::draw_notices(const Recti &list) {
   u.end_scroll();
 }
 
+void Editor::restore_console_history() {
+  if (log_seen_ && Log::restore_prefix(log_gen_, log_seen_, log_)) {
+    toast_seen_ += log_seen_;
+    log_seen_ = 0;
+  }
+}
+
 void Editor::draw_console(const Recti &r) {
   auto &u = ui_;
   auto &in = u.in;
@@ -2753,6 +2760,7 @@ void Editor::draw_console(const Recti &r) {
     if (u.button({x, y, u.px(72), h}, "Collapse", collapse_)) collapse_ = !collapse_;
     u.tooltip("Merge identical consecutive messages (Unity console).");
     x += u.px(76);
+    restore_console_history();
     size_t ni = 0, nw = 0, ne = 0;
     for (auto &e : log_) (e.level == LogLevel::Info ? ni : e.level == LogLevel::Warning ? nw : ne)++;
     const int bw = std::max(u.px(32), std::min(u.px(64), (bar.right() - x - u.px(12)) / 3));

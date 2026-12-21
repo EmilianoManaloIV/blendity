@@ -186,8 +186,9 @@ void Editor::toast(LogLevel level, const std::string &text, const std::string &f
 
 /* A refusal that knows its remedy: the warning is logged as before, and the toast it becomes gets the Fix button. */
 void Editor::refuse(const std::string &text, const std::string &fix_cmd, const std::string &fix_label) {
-  refuse_pending_.push_back({text, fix_cmd, fix_label, remember_action(fix_cmd)});
-  Log::warn("%s", text.c_str());
+  const uint64_t notice = remember_action(fix_cmd);
+  const auto line = Log::add(LogLevel::Warning, text);
+  refuse_pending_.push_back({line, fix_cmd, fix_label, notice});
 }
 
 /* Each frame after the log is fetched: the new warnings and errors become toasts; the timers run; old toasts leave. */
@@ -200,9 +201,14 @@ void Editor::toasts_poll() {
   for (size_t i = std::min(toast_seen_, log_.size()); i < log_.size(); i++) {
     const LogEntry &e = log_[i];
     if (e.level == LogLevel::Info) continue;
-    const auto fix = std::find_if(refuse_pending_.begin(), refuse_pending_.end(), [&](const PendingFix &f) { return f.text == e.text; });
-    if (fix == refuse_pending_.end()) toast(e.level, e.text);
-    else toast(e.level, e.text, fix->notice ? fix->cmd : "", fix->label, fix->notice), refuse_pending_.erase(fix);
+    // Equal messages collapse into one toast. Another editor can repeat the warning
+    // in the same poll. Keep this editor's most recent matching Fix for that batch.
+    const auto fix = std::find_if(refuse_pending_.rbegin(), refuse_pending_.rend(), [&](const PendingFix &f) {
+      return e.level == LogLevel::Warning && f.line.generation == log_gen_ && f.line.index >= log_seen_ &&
+             f.line.index - log_seen_ <= i && log_[f.line.index - log_seen_].text == e.text;
+    });
+    if (fix == refuse_pending_.rend()) toast(e.level, e.text);
+    else toast(e.level, e.text, fix->notice ? fix->cmd : "", fix->label, fix->notice);
   }
   refuse_pending_.clear();  // (a refusal whose line was filtered or cleared keeps no fix for a later line)
   toast_seen_ = log_.size();

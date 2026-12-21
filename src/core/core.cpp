@@ -66,7 +66,7 @@ static std::string vformat(const char *fmt, va_list ap) {
   return s;
 }
 
-void Log::add(LogLevel level, const std::string &text) {
+Log::Position Log::add(LogLevel level, const std::string &text) {
   std::lock_guard<std::mutex> lock(g_log_mutex);
   g_log.push_back({level, text, now_seconds()});
   if (echo_stdout) {
@@ -75,6 +75,7 @@ void Log::add(LogLevel level, const std::string &text) {
     std::fprintf(f, "%s%s\n", tag, text.c_str());
     std::fflush(f);  // keep logs intact if the process is killed
   }
+  return {g_log_generation, g_log.size() - 1};
 }
 
 #define BL_LOG_IMPL(level)       \
@@ -92,6 +93,30 @@ size_t Log::fetch(size_t since, std::vector<LogEntry> &out) {
   std::lock_guard<std::mutex> lock(g_log_mutex);
   for (size_t i = since; i < g_log.size(); i++) out.push_back(g_log[i]);
   return g_log.size();
+}
+
+bool Log::changed(size_t generation, size_t end) {
+  std::lock_guard<std::mutex> lock(g_log_mutex);
+  return generation != g_log_generation || end != g_log.size();
+}
+
+void Log::poll(size_t &generation, size_t &skipped, std::vector<LogEntry> &lines, bool first) {
+  std::lock_guard<std::mutex> lock(g_log_mutex);
+  if (first || generation != g_log_generation) {
+    generation = g_log_generation;
+    lines.clear();
+    // Opening an editor needs the status line. Earlier messages stay available to the Console.
+    skipped = first && !g_log.empty() ? g_log.size() - 1 : 0;
+  }
+  for (size_t i = skipped + lines.size(); i < g_log.size(); ++i) lines.push_back(g_log[i]);
+}
+
+bool Log::restore_prefix(size_t generation, size_t skipped, std::vector<LogEntry> &lines) {
+  std::lock_guard<std::mutex> lock(g_log_mutex);
+  if (generation != g_log_generation || skipped > g_log.size()) return false;
+  // Exclude messages written after poll. Their warnings belong to the next frame.
+  lines.insert(lines.begin(), g_log.begin(), g_log.begin() + skipped);
+  return true;
 }
 
 void Log::clear() {
