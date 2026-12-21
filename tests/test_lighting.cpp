@@ -13241,7 +13241,87 @@ static void tests_reflections0874() {
   });
 }
 
+static void tests_bake0898() {
+  test("0898 bake: both pages keep their light, directions and shadows through 20 bake, cancel and reopen cycles", [] {
+    const std::string dir = fs::join(scratch_project(), "Bake0898");
+    const MaterialPtr white = make_material("White", Vec3(0.8f));
+    const MeshPtr floor = primitives::plane(4.0f, 4), box = primitives::cube(1.0f);
+    Environment env;
+    env.mode = Environment::Color;
+    env.color = Vec3(0.0f);
+    BakeLight sun;
+    sun.light.type = RenderLight::Directional;
+    sun.light.direction = Vec3(0, -1, 0);
+    sun.light.intensity = 1.0f;
+    sun.mode = 2;
+    sun.id = 9;
+    BakeLight mixed = sun;
+    mixed.id = 10;
+    mixed.mode = 1;
+    BakeSettings bs;
+    bs.max_size = 64;
+    bs.texels_per_unit = 16;
+    bs.indirect_samples = 4;
+    bs.bounces = 1;
+    bs.use_oidn = false;
+    bs.directional = true;
+    bs.lighting_mode = 1;
+    bs.backface_tolerance = 0.9f;
+    Lightmapper lm;
+    double reference[2][2] = {};
+    // The first two cycles establish the unfiltered energy for each placement.
+    for (int cycle = 0; cycle < 20; ++cycle) {
+      bs.denoise = cycle / 2 % 3 != 0;
+      bs.denoiser = cycle / 2 % 3 == 2 ? 1 : 0;
+      const bool buried = cycle % 2 != 0;
+      std::vector<BakeObject> objects;
+      for (int i = 0; i < 2; ++i) {
+        const float x = 6.0f * i;
+        objects.push_back(bake_object(1 + i, floor, Mat4::translate({x, 0, 0}), {white}));
+        // One chart can lose its centre to validation. The other always casts a distinct shadow.
+        objects.push_back(bake_object(3 + i, box, Mat4::translate({x, buried && !i ? 0.25f : 1.5f, 0}), {white}));
+        objects.back().want_lightmap = false;
+      }
+      lm.begin(objects, {sun, mixed}, env, bs);
+      while (!lm.step(1e9)) {}
+      CHECK((lm.invalid_texels() > 0) == buried);
+      const LightingData baked = lm.take_result();
+      CHECK(baked.pages.size() == 2 && baked.entries.at(1).page != baked.entries.at(2).page);
+      std::string error;
+      const bool saved = baked.save(dir, error);
+      CHECK(saved);
+      if (!saved) return;
+      lm.begin(objects, {}, env, bs);
+      CHECK(!lm.step(0.0) && lm.progress() > 0.0f);
+      lm.cancel();
+      CHECK(!lm.active());
+      LightingData back;
+      CHECK(back.load(dir, error));
+      CHECK(back.pages.size() == 2 && back.dir_pages.size() == 2 && back.mask_pages.size() == 2);
+      if (back.pages.size() != 2 || back.dir_pages.size() != 2 || back.mask_pages.size() != 2) return;
+      for (size_t p = 0; p < 2; ++p) {
+        const auto &rgb = back.pages[p].texels, &dirs = back.dir_pages[p].texels, &mask = back.mask_pages[p].texels;
+        CHECK(rgb.size() == dirs.size() && rgb.size() == mask.size());
+        if (rgb.size() != dirs.size() || rgb.size() != mask.size()) return;
+        size_t lit = 0, shadow = 0;
+        double energy = 0;
+        for (size_t k = 0; k < rgb.size(); ++k) {
+          energy += rgb[k].y;
+          if (rgb[k].y > 0.01f && dirs[k].y > 0.5f && mask[k].x > 0.95f) ++lit;
+          if (mask[k].x < 0.05f) ++shadow;
+        }
+        CHECK(lit > 1000);
+        double &baseline = reference[cycle % 2][p];
+        if (cycle < 2) baseline = energy;
+        CHECK(std::fabs(energy - baseline) <= 0.01 * baseline);
+        if (!buried || back.entries.at(2).page == (int)p) CHECK(shadow > 50);
+      }
+    }
+  });
+}
+
 void run_lighting_tests() {
+  tests_bake0898();
   tests_reflections0874();
   tests_emission0873();
   round35_tests();

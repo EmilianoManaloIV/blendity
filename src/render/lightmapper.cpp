@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <unordered_map>
@@ -1214,6 +1215,8 @@ void Lightmapper::cancel() {
   covered_.clear();
   owner_.clear();
   out_ = LightingData{};
+  if (std::getenv("BLENDITY_BAKE_MEMORY"))
+    std::fprintf(stderr, "bake_memory cancelled rss=%llu peak=%llu\n", (unsigned long long)sys::working_set_bytes(), (unsigned long long)sys::peak_working_set_bytes());
 }
 
 namespace {
@@ -1263,10 +1266,17 @@ void Lightmapper::finish() {
   const size_t np = out_.pages.size();
   std::vector<std::vector<Vec3>> normals(np), gathered(np), emitted(np), positions(np);
   std::vector<std::vector<Vec3>> var_pages(np);  // (round 466: each texel's measured variance, for the filter)
-  for (size_t p = 0; p < np; p++) {
+  const bool variance = s_.denoise && s_.denoiser == 1;
+  const bool profile = std::getenv("BLENDITY_BAKE_MEMORY") != nullptr;
+  size_t scratch = 0, allocations = 0;
+  for (size_t p = 0; s_.denoise && p < np; p++) {
     const size_t n = out_.pages[p].texels.size();
-    var_pages[p].assign(n, Vec3(0.0f));
+    if (variance) var_pages[p].assign(n, Vec3(0.0f));
     normals[p].assign(n, Vec3(0.0f)), gathered[p].assign(n, Vec3(0.0f)), emitted[p].assign(n, Vec3(0.0f)), positions[p].assign(n, Vec3(0.0f));
+    if (profile && n) {
+      allocations += variance ? 5 : 4;
+      scratch += (normals[p].capacity() + gathered[p].capacity() + emitted[p].capacity() + positions[p].capacity() + var_pages[p].capacity()) * sizeof(Vec3);
+    }
   }
   std::vector<std::vector<std::pair<size_t, size_t>>> invalid_at(np);  // (round 430: per page, (texel index, bake index))
   for (size_t k = 0; k < texels_.size(); k++) {
@@ -1278,20 +1288,32 @@ void Lightmapper::finish() {
       continue;
     }
     out_.pages[(size_t)tx.page].texels[idx] = values_[k];
+    if (!s_.denoise) continue;
     normals[(size_t)tx.page][idx] = tx.normal;
     positions[(size_t)tx.page][idx] = tx.position;
     gathered[(size_t)tx.page][idx] = k < gather_.size() ? gather_[k] : Vec3(0.0f);
     emitted[(size_t)tx.page][idx] = k < emitted_.size() ? emitted_[k] : Vec3(0.0f);
-    var_pages[(size_t)tx.page][idx] = k < var_.size() ? var_[k] : Vec3(0.0f);
+    if (variance) var_pages[(size_t)tx.page][idx] = k < var_.size() ? var_[k] : Vec3(0.0f);
   }
+  // The atlas now owns the filter inputs. Only fill_invalid can still need the original colour.
+  if (profile)
+    std::fprintf(stderr, "bake_memory scatter pages=%zu texels=%zu gpu_texels=%zu filter_input_buffers=%zu filter_input_bytes=%zu sample_plane_bytes=%zu rss=%llu peak=%llu\n",
+                 np, texels_.size(), gpu_texels_, allocations, scratch, (gather_.capacity() + emitted_.capacity() + var_.capacity() + values_.capacity()) * sizeof(Vec3),
+                 (unsigned long long)sys::working_set_bytes(), (unsigned long long)sys::peak_working_set_bytes());
+  std::vector<Vec3>().swap(gather_);
+  std::vector<Vec3>().swap(emitted_);
+  std::vector<Vec3>().swap(var_);
+  if (!invalid_count_) std::vector<Vec3>().swap(values_);
   for (size_t p = 0; p < out_.pages.size(); p++) {
     Lightmap &lm = out_.pages[p];
     std::vector<uint8_t> &cov = covered_[p];
     const std::vector<int32_t> &own = owner_[p];
-    if (s_.denoise && s_.denoiser == 1) denoise_page_variance(lm, gathered[p], emitted[p], normals[p], positions[p], cov, own, var_pages[p]);
+    if (variance) denoise_page_variance(lm, gathered[p], emitted[p], normals[p], positions[p], cov, own, var_pages[p]);
     else if (s_.denoise) denoise_page(lm, gathered[p], emitted[p], normals[p], positions[p], cov, own);
+    for (auto *plane : {&gathered[p], &emitted[p], &normals[p], &positions[p], &var_pages[p]}) std::vector<Vec3>().swap(*plane);
     if (!invalid_at[p].empty()) fill_invalid(lm, cov, own, invalid_at[p]);
   }
+  std::vector<Vec3>().swap(values_);
   /* Round 440: the seams stitched before the dilation grows the charts into their margins. */
   seam_step_before_ = lightmap_seam_step(out_.pages, seams_);
   for (size_t p = 0; p < out_.pages.size() && p < seams_.size(); p++)
@@ -1303,6 +1325,9 @@ void Lightmapper::finish() {
   }
   finish_directions();
   finish_masks();  // (round 444)
+  std::vector<LightmapTexel>().swap(texels_);
+  if (profile)
+    std::fprintf(stderr, "bake_memory finished rss=%llu peak=%llu\n", (unsigned long long)sys::working_set_bytes(), (unsigned long long)sys::peak_working_set_bytes());
   active_ = false;
   done_ = total_.load();
   finish_ms_ = ft.ms();
@@ -1628,7 +1653,7 @@ void Lightmapper::denoise_page_variance(Lightmap &lm, const std::vector<Vec3> &g
       for (int x = 0; x < W; x++)
         if (cov[(size_t)y * W + x]) size[(size_t)y * W + x] = texel_world_size(positions, cov, own, W, H, x, (int)y, fallback);
   });
-  std::vector<Vec3> ind(n), direct(n, Vec3(0.0f)), gath = gathered;
+  std::vector<Vec3> ind = gathered, direct(n, Vec3(0.0f));
   std::vector<float> vi(n, 0.0f), vd(n, 0.0f), vg(n, 0.0f);
   const float floor_rel = s_.indirect_samples < 16 ? 4.0f / (float)std::max(1, s_.indirect_samples) : 0.0f;  // ((2 / sqrt(n))^2)
   for (size_t i = 0; i < n; i++) {
@@ -1640,8 +1665,9 @@ void Lightmapper::denoise_page_variance(Lightmap &lm, const std::vector<Vec3> &g
   if (s_.variance_scale != 0) unscale_gather_variance(var, gathered, cov, floor_rel, s_.indirect_samples, s_.sobol, s_.variance_scale, vi, vg);
   /* Only the gather is clamped (as round 423's): the emitters and the lights kept by chance are unbiased only with their
    * rare large values kept - the filter spreads them by their measured noise instead of cutting them. */
-  clamp_fireflies_var(gath, vg, cov, own, normals, W, H);
-  for (size_t i = 0; i < n; i++) ind[i] = gath[i] + emitted[i];
+  clamp_fireflies_var(ind, vg, cov, own, normals, W, H);
+  std::vector<float>().swap(vg);
+  for (size_t i = 0; i < n; i++) ind[i] = ind[i] + emitted[i];
   const bool oidn = s_.use_oidn && denoise_oidn(ind, cov, W, H);
   if (!oidn) svgf_atrous(ind, vi, normals, positions, cov, own, size, W, H, 4);  // (steps 1-8, as round 423's: SideRail's filter 3.4 s at five)
   if (last_denoiser_.empty() || !oidn) last_denoiser_ = oidn ? "OpenImageDenoise (RTLightmap)" : "the variance-guided A-Trous filter";
