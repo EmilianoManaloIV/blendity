@@ -1055,14 +1055,14 @@ static void tests_round137_to_round140() {
     for (int f = 0; f <= 60; f++) clip.track("Lower/Upper", "Rotation", 2).set_key((float)f, f <= 30 ? 2.0f * f : 60.0f, AnimLinear);
     return clip;
   };
-  test("0876: motor release, impulse, recovery and joint limits after clip reopen", [&] {
+  auto impact_recovery = [&](int last) {
     if (!ragdoll::available()) return (void)std::printf("    skipped (Jolt required)\n");
     R136Body r;
     const auto b = body::build(r.s, *r.rig, 75.0f);
     AnimationClip target;
-    target.length = 90;
+    target.length = (float)last;
     target.frame_rate = 30;
-    for (int f = 0; f <= 90; f++) target.track("Lower/Upper", "Rotation", 2).set_key(float(f), 15.0f, AnimLinear);
+    for (int f = 0; f <= last; f++) target.track("Lower/Upper", "Rotation", 2).set_key(float(f), 15.0f, AnimLinear);
     using E = AnimationClip::RagdollEvent;
     auto hit = target;
     hit.ragdoll = {{E::MotorsOff, 10, "", Vec3(0.0f)}, {E::Impulse, 10, "Upper", Vec3(20, 0, 0)}, {E::MotorsOn, 14, "", Vec3(0.0f)}};
@@ -1079,7 +1079,7 @@ static void tests_round137_to_round140() {
       CHECK(loaded);
       if (!loaded) return tip;
       float swing = 0, twist = 0;
-      body::for_each_frame(r.s, *r.rig, back, 0, 90, [&](int) {
+      body::for_each_frame(r.s, *r.rig, back, 0, last, [&](int) {
         const Quat q = r.upper->local().rotation;
         CHECK(std::fabs(q.x*q.x + q.y*q.y + q.z*q.z + q.w*q.w - 1) <= 0.001f);
         swing = std::max(swing, std::acos(std::max(-1.0f, std::min(1.0f, q.rotate(Vec3(0, 1, 0)).y))) * kRad2Deg);
@@ -1092,14 +1092,16 @@ static void tests_round137_to_round140() {
       return tip;
     };
     const auto baseline = run(target), response = run(hit);
-    CHECK(baseline.size() == 91 && response.size() == 91);
-    if (baseline.size() != 91 || response.size() != 91) return;
+    CHECK(baseline.size() == size_t(last + 1) && response.size() == size_t(last + 1));
+    if (baseline.size() != size_t(last + 1) || response.size() != size_t(last + 1)) return;
     float peak = 0;
     for (int f = 10; f <= 30; f++) peak = std::max(peak, length(response[f] - baseline[f]));
-    const float residual = length(response[90] - baseline[90]), drift = length(response[90] - response[89]);
+    const float residual = length(response[last] - baseline[last]), drift = length(response[last] - response[last - 1]);
     std::printf("    peak %.6f m residual %.6f m final step %.6f m\n", peak, residual, drift);
     CHECK(peak > 0.001f && residual < peak && drift <= 0.02f);
-  });
+  };
+  test("0876: motor release, impulse, recovery and joint limits after clip reopen", [&] { impact_recovery(90); });
+  test("0901: impact recovery and joint limits over 60 seconds after clip reopen", [&] { impact_recovery(1800); });
   test("ragdoll: at full strength the motors follow the clip within a few degrees; limp from frame 15 it falls and comes to rest on the ground", [&] {
     if (!ragdoll::available()) return (void)std::printf("    skipped (Jolt: Blender's libraries)\n");
     R136Body r;
@@ -2888,6 +2890,120 @@ static void tests_round299() {
   });
 }
 
+static void tests_round901() {
+  test("0901: moving Mesh keeps its hull while an explicit box ignores the same mesh", [] {
+    if (!physics_jolt_available()) return (void)std::printf("    skipped (Jolt required)\n");
+    Scene s;
+    auto *floor = s.create("Floor");
+    floor->set_local_position({0,-0.5f,0});
+    auto *base = floor->add<ColliderComponent>();
+    base->fit = false;
+    base->size = {10,1,10};
+    auto *hull = fit_probe(s, {-2,2,0}, false);
+    auto *box = fit_probe(s, {2,2,0}, false);
+    hull->get<ColliderComponent>()->shape = 4;
+    const auto mesh = primitives::cube(1.5f);
+    for (auto *probe : {hull, box}) probe->add<MeshFilter>()->mesh = mesh;
+    step_fit_scene(s);
+    CHECK_NEAR(hull->world_position().y, 0.75f, 0.05f);
+    CHECK_NEAR(box->world_position().y, 0.1f, 0.05f);
+  });
+  test("0901: Play updates every body at 2000 and 5000 objects", [] {
+    if (!physics_jolt_available()) return (void)std::printf("    skipped (Jolt required)\n");
+    for (int count : {2000, 5000}) {
+      Scene s;
+      const auto cube = primitives::cube();
+      std::vector<GameObject *> boxes;
+      for (int i = 0; i < count; ++i) {
+        auto *g = fit_probe(s, {2.f * (i % 100), 2, 2.f * (i / 100)}, false);
+        g->add<MeshFilter>()->mesh = cube;
+        g->get<Rigidbody>()->drag = 0;
+        boxes.push_back(g);
+      }
+      PlayContext ctx;
+      ctx.dt = 1.f / 60;
+      s.start(ctx);
+      CHECK(s.physics != nullptr);
+      if (!s.physics) return;
+      for (int f = 0; f < 30; ++f) s.update(ctx);
+      int falling = 0;
+      for (auto *g : boxes)
+        if (std::fabs(g->world_position().y - 0.733f) < 0.03f &&
+            std::fabs(g->get<Rigidbody>()->velocity.y + 4.905f) < 0.01f &&
+            std::fabs(g->world_rotation().w) > 0.999f) ++falling;
+      CHECK(falling == count);
+    }
+  });
+  test("0901: Play capsule clears a fitted doorway and stops at the jamb", [] {
+    if (!physics_jolt_available()) return (void)std::printf("    skipped (Jolt required)\n");
+    Scene s;
+    auto *door = fit_door(s);
+    ColliderFit fit;
+    std::string error;
+    CHECK(preview_compound(*door, 3, 0, fit, error) && apply_compound(*door, fit, error));
+    auto *pass = fit_probe(s, {0, 1, -2}, true);
+    auto *stop = fit_probe(s, {1.25f, 1, -2}, true);
+    for (auto *g : {pass, stop}) {
+      auto *c = g->get<ColliderComponent>();
+      c->shape = 2;
+      c->radius = 0.2f;
+      c->height = 1.8f;
+    }
+    step_fit_scene(s);
+    CHECK(pass->world_position().z > 1);
+    CHECK_NEAR(stop->world_position().z, -0.45f, 0.09f);
+  });
+  test("0901: dynamic capsules land up and down every straight, L and U stair transition", [] {
+    if (!physics_jolt_available()) return (void)std::printf("    skipped (Jolt required)\n");
+    // Each adjacent pair has a separate copy of the staircase, so no probe hits another.
+    // These are ballistic test hops, independent of any input or character controller.
+    Scene s;
+    std::vector<std::pair<GameObject *, Vec3>> landings;
+    for (int turn = 0; turn < 3; ++turn)
+      for (int direction : {1, -1})
+        for (int step = 0; step < 8; ++step) {
+          auto *stairs = s.create("Steps");
+          auto m = std::make_shared<Mesh>();
+          stairs->add<MeshFilter>()->mesh = m;
+          const Vec3 offset(10.f * (float)landings.size(), 0, 0);
+          stairs->set_local_position(offset);
+          Vec3 centers[9];
+          for (int i = 0; i < 9; ++i) {
+            const int x = !turn ? 0 : turn == 1 ? std::max(0, i - 3) : std::clamp(i - 3, 0, 2);
+            const int z = !turn ? i : turn == 1 ? std::min(i, 3) : std::min(i, 3) - std::max(i - 5, 0);
+            const float h = (i + 1) * 0.1875f;
+            fit_box(*m, {(float)x, h / 2, (float)z}, {1, h, 1});
+            centers[i] = offset + Vec3((float)x, h + 0.9f, (float)z);
+          }
+          ColliderFit fit;
+          std::string error;
+          CHECK(preview_compound(*stairs, 9, 0, fit, error) && apply_compound(*stairs, fit, error));
+          const int from = direction > 0 ? step : 8 - step;
+          const Vec3 start = centers[from], end = centers[from + direction];
+          auto *g = fit_probe(s, start, false);
+          auto *c = g->get<ColliderComponent>();
+          c->shape = 2;
+          c->radius = 0.2f;
+          c->height = 1.8f;
+          auto *rb = g->get<Rigidbody>();
+          rb->drag = 0;
+          // 36 semi-implicit steps at 60 Hz, including gravity on the first step.
+          rb->velocity = (end - start) / 0.6f + Vec3(0, 9.81f * 37 / 120, 0);
+          landings.emplace_back(g, end);
+        }
+    PlayContext ctx;
+    ctx.dt = 1.f / 60;
+    s.start(ctx);
+    CHECK(s.physics != nullptr);
+    if (!s.physics) return;
+    for (int f = 0; f < 39; ++f) s.update(ctx);
+    for (const auto &landing : landings) {
+      CHECK(length(landing.first->world_position() - landing.second) < 0.14f);
+      CHECK(std::fabs(landing.first->get<Rigidbody>()->velocity.y) < 0.25f);
+    }
+  });
+}
+
 void run_physics_tests() {
   tests_round299();
   physics_tests();
@@ -2895,4 +3011,5 @@ void run_physics_tests() {
   tests_round139_to_round172();
   tests_round176();
   tests_round188();
+  tests_round901();
 }

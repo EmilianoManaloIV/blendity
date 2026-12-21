@@ -190,17 +190,17 @@ std::shared_ptr<PhysicsWorld> physics_create(Scene &scene) {
     if (rb && rb->enabled) {
       /* Convex hull of the mesh in the object's scaled local frame; the body
        * sits at the object's world position and rotation. */
-      Array<JPH::Vec3> pts;
       const Vec3 s = world_scale_of(g);
-      if (m && m->vert_count() >= 4) {
-        size_t stride = std::max<size_t>(1, m->vert_count() / 4096);  // big meshes: sample the points
-        for (size_t i = 0; i < m->vert_count(); i += stride) {
-          Vec3 p = m->positions[i];
-          pts.push_back(JPH::Vec3(p.x * s.x, p.y * s.y, p.z * s.z));
-        }
-      }
       RefConst<Shape> use = col && col->shape != 4 ? collider_shape(*col, m, s) : nullptr;  // (round 362: a moving Mesh collider is its hull, below)
       if (!use) {
+        Array<JPH::Vec3> pts;
+        if (m && m->vert_count() >= 4) {
+          size_t stride = std::max<size_t>(1, m->vert_count() / 4096);  // big meshes: sample the points
+          for (size_t i = 0; i < m->vert_count(); i += stride) {
+            Vec3 p = m->positions[i];
+            pts.push_back(JPH::Vec3(p.x * s.x, p.y * s.y, p.z * s.z));
+          }
+        }
         ShapeSettings::ShapeResult shape;
         if (pts.size() >= 4) shape = ConvexHullShapeSettings(pts, cDefaultConvexRadius * 0.5f).Create();
         if (!shape.IsValid() || shape.HasError()) shape = BoxShapeSettings(JPH::Vec3(0.5f * s.x, 0.5f * s.y, 0.5f * s.z)).Create();
@@ -281,9 +281,11 @@ void physics_world_step(PhysicsWorld &w, float dt) {
   w.system.Update(dt, steps, w.temp.get(), w.jobs.get());
   for (const auto &l : w.links) {
     if (l.rb->is_kinematic) continue;
-    RVec3 p = bi.GetPosition(l.id);
+    RVec3 p;
+    JPH::Quat rotation;
+    bi.GetPositionAndRotation(l.id, p, rotation);
     l.go->set_world_position({(float)p.GetX(), (float)p.GetY(), (float)p.GetZ()});
-    l.go->set_world_rotation(from_jolt(bi.GetRotation(l.id)));
+    l.go->set_world_rotation(from_jolt(rotation));
     JPH::Vec3 v = bi.GetLinearVelocity(l.id);
     l.rb->velocity = {v.GetX(), v.GetY(), v.GetZ()};
   }
