@@ -729,7 +729,12 @@ void apply_line_art(RenderTarget &rt, const LineArtParams &p, const FilterFrame 
                   bend = dot(c, c) / std::max(1e-24f, sl);
                 }
               }
-              if (finite_bits(bend) && bend < bc) bc = bend, best = step * (float)sgn;
+              if (finite_bits(bend) && bend < bc) {
+                bc = bend;
+                best = step * (float)sgn;
+                // Squared bends cannot beat zero. A tie keeps the first tangent.
+                if (bc == 0.0f) break;
+              }
             }
             out = best;
             return bc < 1e29f;
@@ -771,8 +776,10 @@ void apply_line_art(RenderTarget &rt, const LineArtParams &p, const FilterFrame 
       if (sky(a) || sky(b)) continue;
       const float d0 = dist[i], da = dist[a], db = dist[b];
       const float lin = std::fabs(da + db - 2.0f * d0) / std::max(1e-6f, std::fabs(d0));
+      // Both measures must pass. Flat and linearly sloping spans need no reciprocal depths.
+      if (!finite_bits(lin) || lin <= 0.08f) continue;
       const float inv = std::fabs(1.0f / da + 1.0f / db - 2.0f / d0) * std::fabs(d0);
-      if (finite_bits(lin) && finite_bits(inv) && std::min(lin, inv) > 0.08f) edge = true;
+      if (finite_bits(inv) && inv > 0.08f) edge = true;
     }
     if (!edge) return;
     float a = 1.0f;

@@ -7241,6 +7241,58 @@ static int r61_blobs(const Image &img) {
 }
 
 static void round61_tests() {
+  test("anime filters: Line Art tracks depth steps, sky and thin IDs across camera changes (0897)", [] {
+    constexpr int w = 16, h = 8;
+    Image img = r61_image(w, h, 255);
+    RenderTarget rt;
+    rt.attach(img, {0, 0, w, h});
+    FilterFrame frame;
+    frame.inv_view_proj = Mat4::identity();
+    LineArtParams p;
+    p.thickness = 1.0f;
+    auto check_frame = [&](auto depth, int stripe, int first, int last) {
+      std::vector<uint32_t> expected(w * h);
+      for (int y = 0; y < h; y++)
+        for (int x = 0; x < w; x++) {
+          const int i = y * w + x;
+          rt.depth[i] = depth(x);
+          rt.ids[i] = x == stripe ? 2u : 1u;
+          const uint32_t alpha = (uint32_t)(y * 31) << 24;
+          img.pixels[i] = alpha | 0xFFFFFFu;
+          expected[i] = x >= first && x <= last ? alpha : img.pixels[i];
+        }
+      const auto before_depth = rt.depth;
+      const auto before_ids = rt.ids;
+      apply_line_art(rt, p, &frame);
+      CHECK(img.pixels == expected);
+      CHECK(rt.depth == before_depth);
+      CHECK(rt.ids == before_ids);
+    };
+    auto step = [](int x) { return x < 8 ? 0.25f : 0.5f; };
+    check_frame(step, -1, 7, 8);
+    check_frame(step, -1, 7, 8);
+    // Increasing eye distance takes the same step below the relative threshold.
+    frame.eye.z = -16.0f;
+    check_frame(step, -1, -1, -1);
+    frame.eye.z = 0.0f;
+    check_frame(step, -1, 7, 8);
+    check_frame([](int x) { return x < 4 ? 1.0f : 0.5f; }, -1, 3, 4);
+    check_frame([](int) { return 0.5f; }, 9, 8, 10);
+    // At x=8 both sides are perfectly straight. The left tangent wins the tie.
+    p.silhouettes = false;
+    p.crease_angle = 20.0f;
+    check_frame([](int x) { return 0.25f + std::max(0, x - 8) / 16.0f; }, -1, 8, 9);
+    p.silhouettes = true;
+    p.creases = false;
+    // Only the far side of this step has a linear difference near 8%.
+    // Continue the slope on the near side to avoid a second edge.
+    check_frame([](int x) { return 0.75f - std::max(0, x - 7) * 0.059f; }, -1, -1, -1);
+    check_frame([](int x) { return 0.75f - std::max(0, x - 7) * 0.061f; }, -1, 7, 7);
+    // A steep slope in either depth representation alone must not draw a silhouette.
+    check_frame([](int x) { return 1.0f / (x + 2); }, -1, -1, -1);
+    check_frame([](int x) { return (x + 1) / 32.0f; }, -1, -1, -1);
+  });
+
   test("anime filters: Halftone's dots quadruple when the cell halves, and a 540p and a 1080p picture show the same dots", [] {
     auto dots = [](int w, int h, float cell, float scale) {
       Image img = r61_image(w, h, 200);  // light enough that neighbouring dots stay apart at 6-pixel cells (counted one by one)

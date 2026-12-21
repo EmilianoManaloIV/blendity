@@ -1,6 +1,6 @@
 # 0897: filters and effects
 
-- **Status:** approved
+- **Status:** in review
 - **Authorization:** owner-approved [1.2.2 plan](https://chatgpt.com/space/page_27e06990b5b48191aa5a8fca51abd6e2) and explicit instruction to implement all 32 tasks
 - **Requirements:** R-05, Q-03, Q-04, Q-06
 - **Decisions:** ADR 0123 and ADR 0134
@@ -30,4 +30,19 @@ A delayed result can outlive its scene. Exercise rapid changes, removal and reop
 - `changelog.d/0897-effects.md` and this task outcome.
 
 ## Outcome
-Pending implementation and independent verification.
+The [0872 survey](../perf/0872-studio.md) recorded Line Art at 2.96× Edge Outline
+on Windows and 2.11× on Linux. The CPU candidate stops tangent selection at the
+first zero bend and skips reciprocal depth when the linear measure already rules
+out a step. Neither change stores results between frames. The stress input,
+comparison passes, thread count and 2.5× budget with 10% tolerance are unchanged.
+
+The 0897 render fixture checks exact pixels, alpha, depth and IDs through repeated
+frames, an eye-distance change and return, a thin object, sky, a crease tie and
+two smooth slopes. Independent review and execution are pending. Run render and
+editor on both Windows builds and Linux. Compare the unchanged `filters` stress
+section on baseline, candidate and joined builds under the [index](../perf/0880-index.md)
+controls. Keep absolute times for all four effects alongside the ratio. These
+passes have no native GPU PostPass implementation. Record upstream GPU rendering
+and readback separately where available. No timing or GPU checks ran here.
+
+Hub follow-up. Independent review passed. All 33 focused full Windows filter checks passed. Joined stress and paired measurements remain open.
