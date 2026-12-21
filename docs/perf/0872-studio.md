@@ -2,6 +2,8 @@
 
 **Decision** — Hold release signoff. The 67 registered sections ran in full mode on each of two configurations. All 134 native section processes exited successfully. The two report audits returned exit code 2 and require review. Several budgets remain unmet and the reduced Linux build cannot exercise all rendering paths. A successful exit alone does not establish that a workload ran on a particular device.
 
+The [supplemental checks](0872-supplement.md) cover Godot interchange, continuous stair support, emission, reflection costs and animation.
+
 ## Scope and reproducibility
 
 - The [0872 plan](../tasks/0872-final-stress.md) uses the native source at 4489141228231dbc79660637ffa2da86478340f6 on a Ryzen 9 5900XT. Windows used MSVC 14.51, the full libraries, RTC and an RTX 4070 SUPER. Ubuntu under WSL used GCC and no optional libraries. Timings should only be compared within a configuration.

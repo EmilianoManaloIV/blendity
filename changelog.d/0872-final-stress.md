@@ -4,7 +4,7 @@
 
 **Added (task 0872):** Read the native registry, isolate requested sections and check the raw progress markers and reports. Preserve indented CSV labels and accept horizontal whitespace before progress markers. Separate rates, counts and vertex group checks from durations. Rank timing rows and preserve budget and regression findings.
 
-**Checked:** Offline fixtures cover overlapping selectors, missing reports, skipped hardware, quick runs, completion markers splitting console notes, mismatched CSV rows and thread counts, unmatched timings and problem counts in tables and notes. All 67 sections ran on full Windows and reduced Linux. Both audits require review for outstanding findings and incomplete hardware coverage.
+**Checked:** Offline fixtures cover overlapping selectors, missing reports, skipped hardware, quick runs, completion markers splitting console notes, mismatched CSV rows and thread counts, unmatched timings and problem counts in tables and notes. All 67 sections ran on full Windows and reduced Linux. Both audits require review for outstanding findings and incomplete hardware coverage. Supplemental tests checked Godot materials, stair support, lighting, motion and recovery. Three visible mirrors stayed within the two-capture limit across 3,744 headless CPU draws.
 
 <!-- tools/README.md -->
 after: | `perf_suite.py`

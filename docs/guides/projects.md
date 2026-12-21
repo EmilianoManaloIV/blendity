@@ -42,6 +42,8 @@ See [task 0835](../tasks/0835-project-recovery.md) and [ADR 0182](../decisions/0
 
 ## Choosing a model export
 
+For Godot 4.7.2, choose **GLB or glTF** to preserve metallic and roughness settings. In the [Godot import checks](../perf/0872-supplement.md#model-exchange-in-godot), Godot changed both settings for Copper on FBX and OBJ import. Check the imported materials before using them in a scene.
+
 In Blender 5.2.2, use **-Z Forward** for Y-up OBJ and **Y Forward** for Z-up OBJ. If a glTF rig opens with an offset rest pose, try clearing **Guess Original Bind Pose** and compare a keyed frame. Check metallic values after FBX import. The [interchange fixture](../tasks/0867-model-interchange.md) lost Copper's metallic value in Blender.
 
 Keep a native scene for later edits. In the export options, check **Selected Only**, **Apply Modifiers**, **Scale** and the loss warning. Use a separate folder so companion files stay with the model. Check the file type again if you change the extension.

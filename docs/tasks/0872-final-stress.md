@@ -89,3 +89,9 @@ See the [cross-platform survey and matched controls](../perf/0872-studio.md). Al
 ### Timing interpretation
 
 Exclude fixed target and budget columns and unstarted workloads from measurement comparisons. Retain the source lines for missed starts and unmet targets. Label the short Smart UV torus rows with the operation the runner actually measures. Verify with synthetic reports and repeat the audit against all original files.
+
+### Supplemental verification
+
+See the [supplemental report](../perf/0872-supplement.md) for findings at 8dd43c8f.
+
+Collect the 0867 external reader and 0871, 0873, 0874, 0876 and 0879 functional and timing evidence separately from the 67 registered sections. Record the native source, runtime, independent checks, negative controls and unmeasured cases. Include a Godot material transfer note in the project guide. Verify the report against the preserved Hub receipts and check links and changelog applicability before publishing.
