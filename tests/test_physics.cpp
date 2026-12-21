@@ -1472,6 +1472,64 @@ static void tests_round139_to_round172() {
       CHECK(seen >= 8 && outside == 0 && ed.anim_bar_rows_for_test() >= 2);
     }
   });
+  test("0930: Apply keeps a manually added strand's kind and stiffness", [&] {
+    Editor ed;
+    r34_open(ed);
+    r139_rig(ed.scene());
+    ed.mark_changed_for_test("Add the rig");
+    ed.command("select mixamorig:Hips");
+    ed.command("spring find");
+    ed.command("spring add Strand1_1 soft");
+    GameObject *strand = ed.scene().find_by_name("Strand1_1");
+    SpringBone *s = strand ? strand->get<SpringBone>() : nullptr;
+    CHECK(s && s->label == 4);
+    if (!s) return;
+    s->stiffness = 0.77f;
+    int label = -1;
+    bool ignored = false;
+    CHECK(ed.spring_row_for_test("Strand1_1", label, ignored) && label == 4 && !ignored);
+    ed.command("spring apply");
+    s = strand->get<SpringBone>();
+    CHECK(s && s->label == 4 && std::fabs(s->stiffness - 0.77f) < 1e-6f);
+    CHECK(ed.scene().find_by_name("Strand2_1")->get<SpringBone>() != nullptr);
+  });
+  test("0930: Undo a manual spring addition and reapply the found strand", [&] {
+    Editor ed;
+    r34_open(ed);
+    r139_rig(ed.scene());
+    ed.mark_changed_for_test("Add the rig");
+    ed.command("select mixamorig:Hips");
+    ed.step_frame_headless();
+    ed.command("spring find");
+    ed.command("spring add Strand1_1 soft");
+    ed.step_frame_headless();
+    auto active = [&] {
+      GameObject *strand = ed.scene().find_by_name("Strand1_1");
+      return strand && strand->get<SpringBone>();
+    };
+    CHECK(active());
+    ed.command("undo");
+    CHECK(!active());
+    ed.command("spring tick Strand1_1 on");
+    ed.command("spring apply");
+    CHECK(active());
+  });
+  test("0930: Apply cannot reuse a previous scene's strand IDs", [&] {
+    Editor ed;
+    r34_open(ed);
+    r139_rig(ed.scene());
+    ed.mark_changed_for_test("Add the rig");
+    ed.command("select mixamorig:Hips");
+    ed.command("spring find");
+    const auto id = ed.scene().find_by_name("Strand1_1")->id;
+    ed.command("newscene");
+    for (int i = 0; i < 128 && ed.scene().next_id() <= id; i++) ed.scene().create("Unrelated");
+    GameObject *other = ed.scene().find(id);
+    CHECK(other && !other->get<Bone>());
+    if (other) other->add<Bone>();  // A new skeleton can reuse a former strand's ID.
+    ed.command("spring apply");
+    CHECK(other && !other->get<SpringBone>());
+  });
   test("spring bones by clicks (round 324): a chain's kind is one list - Soft, then None, then back to Ear and Hair; a chain set to None keeps the list, and a kind picked there takes it back", [&] {
     Editor ed;
     r34_open(ed);
@@ -2094,6 +2152,86 @@ static void tests_round139_to_round172() {
     std::printf("    the box shaken at 4 Hz: the top half moved up to %.1f mm (limit 30), the bottom %.2f mm; %.2f mm a second after it stops\n", moved_top * 1000.0f, moved_bottom * 1000.0f,
                 rest * 1000.0f);
     CHECK(moved_top > 0.002f && moved_top <= 0.0301f && moved_bottom < 1e-6f && rest < 0.001f);
+  });
+
+  test("0930: hair rig: an unskinned card under a translated, nonuniformly scaled parent keeps its scalp pivot and bone endpoints", [&] {
+    Editor ed;
+    r34_open(ed);
+    GameObject *parent = ed.scene().create("Stand");
+    parent->set_local_position({5, 0, 0});
+    parent->set_local_scale({2, 1, 1});
+    GameObject *obj = ed.scene().create("Hair", parent);
+    MeshPtr hair = std::make_shared<Mesh>();
+    hair->add_vert({0, 1, 0});
+    hair->add_vert({0.125f, 1, 0});  // nearest to the top centre
+    hair->add_vert({1, 0, 0});       // farthest from that root
+    hair->add_vert({0.875f, 0, 0});
+    hair->add_face({0, 1, 2, 3});
+    hair->touch();
+    obj->add<MeshFilter>()->mesh = hair;
+    obj->add<MeshRenderer>();
+    ed.mark_changed_for_test("Parented card");
+    ed.command("select Hair");
+    ed.step_frame_headless();
+    ed.command("hair rig 1 1");
+    ed.step_frame_headless();
+    GameObject *rig = ed.scene().find_by_name("Hair Hair Rig");
+    GameObject *bone = ed.scene().find_by_name("Hair Hair1_1");
+    CHECK(rig && rig->parent == parent && length(rig->world_position() - Vec3(6, 1, 0)) < 1e-4f);
+    CHECK(bone && bone->get<Bone>() && length(bone->world_position() - Vec3(5.25f, 1, 0)) < 1e-4f &&
+          length(tip_world(bone) - Vec3(7, 0, 0)) < 1e-4f);
+    // A nearly vertical local axis still has a visible sideways component after scaling.
+    GameObject *stand = ed.scene().create("Wide");
+    stand->set_local_scale({100, 1, 1});
+    GameObject *thin = ed.scene().create("Thin", stand);
+    MeshPtr card = std::make_shared<Mesh>();
+    card->add_vert({-0.0001f, 1, 0});
+    card->add_vert({0, 1, 0});
+    card->add_vert({0.001f, 0, 0});
+    card->add_vert({0.0009f, 0, 0});
+    card->add_face({0, 1, 2, 3});
+    card->touch();
+    thin->add<MeshFilter>()->mesh = card;
+    thin->add<MeshRenderer>();
+    ed.mark_changed_for_test("Thin card");
+    ed.command("select Thin");
+    ed.command("hair rig 1 1");
+    GameObject *tip = ed.scene().find_by_name("Thin Hair1_1");
+    CHECK(tip && tip->get<Bone>() && length(tip_world(tip) - Vec3(0.1f, 0, 0)) < 1e-4f);
+  });
+  test("0930: hair rig: a shell with two singleton sectors keeps every vertex weighted when replacing the head skin", [&] {
+    Editor ed;
+    r34_open(ed);
+    GameObject *body = ed.scene().create("Body");
+    body->add<Armature>();
+    r139_bone(ed.scene(), "Head", body, {0, 0, 0});
+    MeshPtr hair = std::make_shared<Mesh>();
+    hair->add_vert({-1, 1, -1});
+    hair->add_vert({1, 1, -1});
+    hair->add_vert({1, 0, 1});
+    hair->add_vert({0.8f, 0, 1});
+    hair->add_face({0, 1, 2, 3});
+    hair->vertex_groups.push_back({"Head", std::vector<float>(4, 1.0f)});
+    hair->touch();
+    GameObject *obj = ed.scene().create("Hair");
+    obj->add<MeshFilter>()->mesh = hair;
+    obj->add<MeshRenderer>();
+    obj->add<SkinModifier>()->object = "Body";
+    ed.mark_changed_for_test("Sparse shell");
+    ed.command("select Hair");
+    ed.step_frame_headless();
+    ed.command("hair rig 4 2");
+    ed.step_frame_headless();
+    obj = ed.scene().find_by_name("Hair");
+    const Mesh *m = obj && obj->mesh_filter() ? obj->mesh_filter()->mesh.get() : nullptr;
+    const SkinModifier *skin = obj ? obj->get<SkinModifier>() : nullptr;
+    CHECK(m && m->vert_count() == 4 && skin && skin->object == "Hair Hair Rig" && m->find_group("Head") < 0);
+    if (m) for (size_t v = 0; v < m->vert_count(); v++) {
+      float sum = 0.0f;
+      for (const VertexGroup &g : m->vertex_groups)
+        if (g.weights.size() == m->vert_count() && g.name.rfind("Hair Hair", 0) == 0) sum += g.weights[v];
+      CHECK(std::fabs(sum - 1.0f) < 1e-5f);
+    }
   });
 
   test("hair rig: twelve hair cards become twelve chains of three spring bones under a hair rig, the mesh skinned to them with weights summing to one, and undo removes all", [&] {

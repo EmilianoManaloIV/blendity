@@ -2687,6 +2687,17 @@ void Editor::restore_state(UndoState s, std::vector<UndoState> &into, const char
   into.push_back(std::move(cur));
   if (&into == &undo_) trim_undo();
   scene_ = std::move(s.scene);
+  // Undo and Redo restore components, but the Rigging window keeps its pending choices.
+  for (auto &row : spring_.found) {
+    GameObject *first = scene_->find(row.id);
+    const Bone *bone = first ? first->get<Bone>() : nullptr;
+    const SpringBone *spring = bone ? first->get<SpringBone>() : nullptr;
+    row.ignored = bone && bone->spring_ignored;
+    if (!bone || row.ignored || spring) row.tick = false;
+    else if (row.added) row.tick = row.named;
+    row.added = spring != nullptr;
+    if (spring) row.label = spring->label;
+  }
   selection_ = std::move(s.selection);
   active_ = s.active;
   relink_material_assets(*scene_, true);  // material assets stay shared, with the restored values
@@ -2733,6 +2744,7 @@ void Editor::redo() {
 
 // A replacement can land before the previous scene's end-of-frame Undo commit.
 void Editor::reset_scene_history() {
+  spring_ = SpringView{};  // New and Open can reuse the previous scene's bone IDs.
   stable_ = scene_->clone();
   undo_.clear();
   redo_.clear();

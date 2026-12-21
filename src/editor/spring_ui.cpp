@@ -96,7 +96,11 @@ void Editor::spring_apply() {
   int added = 0;
   for (auto &r : spring_.found) {
     GameObject *g = scene_->find(r.id);
-    if (!r.tick || !g || r.added) continue;
+    if (!r.tick || !g || r.added || !g->get<Bone>() || g->get<Bone>()->spring_ignored) continue;
+    if (SpringBone *existing = g->get<SpringBone>()) {
+      r.label = existing->label, r.added = true, r.ignored = false, r.tick = false;
+      continue;  // Applying the list must never reset an existing chain's tuning.
+    }
     spring::add(*g, r.label);
     r.added = true, r.tick = false;
     added++;
@@ -151,7 +155,11 @@ void Editor::spring_add(GameObject &picked, int label) {
     }
   }
   if (chains.empty()) return Log::warn("Spring Bones: no new chain under %s (those there have theirs; a body bone's limbs aren't springs)", bone.name.c_str());
-  for (auto &c : chains) spring::add(*c.first, c.second);
+  for (auto &c : chains) {
+    spring::add(*c.first, c.second);
+    if (SpringView::Row *r = spring_row(*c.first))
+      r->label = c.second, r->added = true, r->ignored = false, r->tick = false;
+  }
   mark_changed("Add Spring Bones");
   Log::info("Spring Bones on %zu chain(s) under %s", chains.size(), bone.name.c_str());
 }

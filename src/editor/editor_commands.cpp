@@ -564,10 +564,17 @@ GameObject *build_lock_chain(Scene &scene, GameObject *rig, const std::string &p
     const Vec3 d = lock.joints[k + 1] - lock.joints[k];
     if (length(d) <= 1e-5f) continue;
     GameObject *g = scene.create(strprintf("%s Hair%zu_%zu", prefix.c_str(), l + 1, k + 1), parent);
-    g->set_local_position(parent->world_matrix().inverse().point(lock.joints[k]));
-    g->set_world_rotation(rotation_between(Vec3(0.0f, 1.0f, 0.0f), normalize(d)));
+    const Mat4 inverse = parent->world_matrix().inverse();
+    g->set_local_position(inverse.point(lock.joints[k]));
+    // Aim in the parent's units, including scale. Keep the usual world-space roll reference.
+    const Vec3 local_axis = inverse.dir(d);
+    const Vec3 aim = parent->world_rotation().rotate(normalize(local_axis));
+    const Vec3 up(0, 1, 0), axis = cross(up, aim);
+    // A small tilt can be significant when a parent stretches that axis.
+    const float sine = length(axis);
+    g->set_world_rotation(sine > 1e-8f ? Quat::axis_angle(axis / sine, std::atan2(sine, aim.y)) : rotation_between(up, aim));
     Bone *b = g->add<Bone>();
-    b->length = length(g->world_matrix().inverse().dir(d));  // (a scaled armature above: the length in the bone's units)
+    b->length = length(local_axis);
     b->set_rest(g->local());
     lock.bones.push_back(g);
     if (!first) first = g;
@@ -600,17 +607,31 @@ void bind_hair_skin(Scene &scene, GameObject &mesh_obj, Mesh &m, const HairLocks
     }
   const Mat4 world = mesh_obj.world_matrix();
   for (size_t v = 0; v < m.vert_count(); v++) {
-    const int l = hl.vert_lock[v];
-    if (l < 0 || (size_t)l >= made.size() || made[(size_t)l].bones.empty()) continue;
-    const HairLock &lk = made[(size_t)l];
+    const Vec3 point = world.point(m.positions[v]);
+    size_t l = (size_t)hl.vert_lock[v];
+    if (l >= made.size() || made[l].bones.empty()) {
+      // A sparse sector may have only one vertex. Find the nearest viable strand.
+      float best = 0.0f;
+      l = made.size();
+      for (size_t j = 0; j < made.size(); j++) {
+        if (made[j].bones.empty()) continue;
+        const auto &joints = made[j].joints;
+        for (size_t k = 1; k < joints.size(); k++) {
+          const Vec3 delta = point - closest_on_segment(point, joints[k - 1], joints[k]);
+          const float dist = dot(delta, delta);
+          if (l == made.size() || dist < best) l = j, best = dist;
+        }
+      }
+    }
+    const HairLock &lk = made[l];  // The caller requires at least one viable chain.
     const size_t nb = lk.bones.size();
     const Vec3 axis = lk.joints.back() - lk.joints[0];
-    const float t = dot(world.point(m.positions[v]) - lk.joints[0], axis) / std::max(1e-12f, dot(axis, axis));
+    const float t = dot(point - lk.joints[0], axis) / std::max(1e-12f, dot(axis, axis));
     const float tb = std::max(0.0f, std::min((float)nb - 1e-4f, t * (float)nb));
     const size_t k = (size_t)tb;
     const float f = tb - (float)k;
-    m.vertex_groups[(size_t)group_of[(size_t)l][k]].weights[v] += k + 1 < nb ? 1.0f - f : 1.0f;
-    if (k + 1 < nb) m.vertex_groups[(size_t)group_of[(size_t)l][k + 1]].weights[v] += f;
+    m.vertex_groups[(size_t)group_of[l][k]].weights[v] += k + 1 < nb ? 1.0f - f : 1.0f;
+    if (k + 1 < nb) m.vertex_groups[(size_t)group_of[l][k + 1]].weights[v] += f;
   }
   m.touch();
 }
@@ -652,7 +673,7 @@ int Editor::rig_hair_from_mesh(GameObject *mesh_obj, int locks, int bones) {
   GameObject *rig = scene_->create(name, under ? under : mesh_obj->parent);
   rig->add<Armature>();
   const Vec3 scalp_w = world.point(scalp);
-  rig->set_local_position(under ? under->world_matrix().inverse().point(scalp_w) : scalp_w);
+  rig->set_world_position(scalp_w);
   std::vector<HairLock> made(hl.count);
   int chains = 0;
   for (size_t l = 0; l < hl.count; l++) {
