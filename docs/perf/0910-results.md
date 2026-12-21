@@ -31,16 +31,35 @@ The [integration index](0880-index.md) uses provisional 1.2.1 revision 1f28e7e1.
 | 0904 | livelink | 63 | pending | pending |
 | 0905 | editor | 15 | 13 | 13 |
 | 0906 | assets | 229 | pending | pending |
-| 0908: | editor | 34 | pending | pending |
-| 0908: | animation | 29 | pending | pending |
+| 0908: | editor | 34 | 34 | 34 |
+| 0908: | animation | 29 | pending | 29 |
 | 091 | modeling | 834 | 834 | 834 |
 | Push/Pull | modeling | 44 | 44 | 44 |
 
 Numbers are passing assertions in the named candidate runs. Filters can overlap. On a scratch project, set BLENDITY_TEST_FILTER to the first column and run blendity_tests --group followed by the second column. Use a fresh preferences directory, project, cache and trash for each process. Windows used MSVC 14.51 and disabled LTCG for development. Reduced runs used BLENDITY_NO_LIBS. Linux ran under WSL. Early checks reused unchanged objects. Rerun with clean builds at the release revision.
 
+## Wider verification
+
+The full lighting group exposed seven failed assertions on both Windows builds. The measured variance had been released before callers could inspect it. Revision d36c15da restores that lifetime. The entire lighting group then passed 10,430 full Windows, 10,371 reduced Windows and 10,373 reduced Linux checks. No tolerance changed.
+
+The two failing Windows GPU comparisons reproduced on 1f28e7e1 and the joined build. The normal map had 97.31% of 73,613 pixels within three levels, below the 97.5% threshold. The tilted local-axis material had 98.89% of 43,134 within three, below 99%. Neither test fell back to the CPU. Keep both failures open.
+
+The command sweep recognized 235 verbs. The widget baseline passed with no new omissions. The strict widget check still failed with 169 labels lacking direct coverage. All 185 manual references were cited. Both books compiled. The direct face instructions and profiler examples were checked visually in the rendered pages.
+
 ## Comparison findings
 
-The four-strip UV fixture failed 49 assertions with the previous UV implementation. Packing the solved charts directly preserved the seams and passed all 201 checks. The curved geometry sweep reported six problems in 5,032 operations before the change and zero afterwards. Its overlap count changed from 67 to 66. The Push/Pull sweep retained all 394 baseline overlap rows. These counts do not establish that every mesh is free of overlaps.
+The four-strip UV fixture failed 49 assertions with the previous UV implementation. Packing the solved charts directly preserved the seams and passed all 201 checks.
+
+The Windows geometry comparison used the full 1f28e7e1 build and the joined editor and stress sources at 4f93c073. Each section ran in its own scratch directory with four threads. For example, run `blendity_stress --only modifiers_ngon --threads 4 --out <fresh directory>`. Repeat for each section below. Runs under load establish structural results only.
+
+| Section | 1.2.1 | 1.2.2 development |
+| --- | --- | --- |
+| modifiers_ngon | 11,540 mixed operations and 510 shape builds, zero problems | Same counts, zero problems |
+| curved | 5,032 operations, six problems, 67 overlaps | 5,032 operations, zero problems, 66 overlaps |
+| pushpull | 26,620 operations, zero problems, 394 overlaps | Same totals, zero overlap checks skipped |
+| editor_fuzz | 6,000 frames, zero stale pictures or missed changes | Same outcome |
+
+The mixed modifier sweep covers many tools. The separate 091 modeling filter exercises the three new face tools. See [the overlap investigation](../tasks/0888-geometry.md) for the instrumented Push/Pull comparison. Existing overlaps remain open.
 
 At a Field cell size of 0.1 the four-wing Blockout control reused three clusters on each of eight edits. The connected rooms rebuilt one cluster on every edit and exceeded the 100 ms goal under load. The L stair 442 exact case still reports two tiny faces, two flagged pairs and one unresolved region. See [the reproduction steps](../tasks/0889-blockout.md). Repeat the time measurements in isolation.
 
@@ -53,6 +72,10 @@ In Edit Mode choose Face selection. The three operations work on polygon meshes.
 - **Delete and Heal** removes one convex cap with a ring of straight perpendicular quad walls on a closed solid. Select the top of a raised detail or the floor of a pocket. The restored patch stays selected. Split walls, tapered pockets and ambiguous repairs are unsupported.
 
 ## Rollback rehearsal
+
+On 2026-12-21 the Windows scratch rehearsal copied the installed editor and runtime files, including four 1.2.1 bridges, excluding earlier deployment backups. The working copy ran the prior editor, then the full development build, then the restored prior editor. Each launch used an isolated project, preferences, cache and trash and the same 960 × 540 Blockout fixture. No user installation changed.
+
+The prior and restored executable SHA-256 was `305c2402916dd596146009a68daf26f8f7e0f9bb10e34da09a79b6533c7af059`. The intermediate executable was `25fba044bc6c96ba4f62ed4479c03afccbe9ea6ad3fa6e1b01437ee796f4c032`. All 350 files matched after restoration. Exit 2 requested visual review. Of 81 changed pixels, 47 were in the frame time and 34 in the status bar. Visual review confirmed the numbers changed from 1.2 to 1.5 ms. This rehearsal predates the measured variance lifetime correction. Repeat on the packaged release with its own bridge versions and installer.
 
 Before updating, keep a complete independent copy of the prior package including shared dependencies and bridges. Launch the prior version in scratch and capture a deterministic view. Apply the candidate to a separate working copy, smoke-test the application and receivers, restore the prior package, launch it again with the same fixture and capture the same view. Keep the original backup until the review is complete.
 

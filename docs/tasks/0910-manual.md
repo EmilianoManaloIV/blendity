@@ -1,6 +1,6 @@
 # 0910: results and rollback
 
-- **Status:** approved
+- **Status:** in review
 - **Authorization:** owner-approved [1.2.2 plan](https://chatgpt.com/space/page_27e06990b5b48191aa5a8fca51abd6e2) and explicit instruction to implement all 32 tasks
 - **Requirements:** R-09, Q-03, Q-04, Q-06
 - **Decisions:** ADR 0123 and ADR 0134
@@ -38,5 +38,4 @@ files, mismatched dimensions, input reuse and changed pixels. The shared PNG
 helpers close their streams before returning. Run
 `py -3 -B tools/test_check_rollback_122.py` from the repository root.
 
-Review caught silent directory enumeration failures. The checker now reports unreadable subtrees as failures. Awaiting the final candidate, both manuals, integrated
-measurements and the full prior-to-candidate-to-prior rehearsal.
+Review caught silent directory enumeration failures. The checker now reports unreadable subtrees as failures. The two manuals now describe direct face editing and diagnostics. All 185 references were cited. The [development rehearsal](../perf/0910-results.md) matched all 350 prior runtime files. Independent review passed for the source updates. Repeat the comparison and installer rehearsal on the final package.
