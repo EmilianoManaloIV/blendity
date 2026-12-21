@@ -893,7 +893,9 @@ Vec3 euler_near(Vec3 e, Vec3 near) {
  * turned. `clock`: the simulated seconds the wind reads, advanced by dt. */
 void step_springs(const std::vector<std::pair<SpringBone *, GameObject *>> &springs, float dt, double &clock) {
   std::vector<std::pair<GameObject *, std::vector<Collider>>> bodies;
-  bodies.reserve(4);  // (the ChainSteps point into these capsule lists: no reallocation while they live)
+  // ChainStep::caps borrows the vector object in a body until separate_strands.
+  // Each spring adds at most one armature, so the list cannot relocate after this.
+  bodies.reserve(springs.size());
   std::vector<WindField> winds;
   if (!springs.empty() && springs[0].second->scene) winds = winds_of(*springs[0].second->scene);
   /* Each chain walked once: its bones for the step, and all of them (sorted) for what the colliders leave out. */
@@ -910,7 +912,6 @@ void step_springs(const std::vector<std::pair<SpringBone *, GameObject *>> &spri
     GameObject *arm = armature_of(*sp.second);
     auto it = std::find_if(bodies.begin(), bodies.end(), [&](const auto &b) { return b.first == arm; });
     if (it == bodies.end()) {
-      if (bodies.size() == bodies.capacity()) bodies.reserve(bodies.capacity() * 2 + 4);
       bodies.push_back({arm, body_capsules(*arm, all)}), it = bodies.end() - 1;
     }
     chains.push_back(step_chain(*sp.first, *sp.second, runs[i], dt, it->second, winds, clock));

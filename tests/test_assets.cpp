@@ -2691,6 +2691,35 @@ static void tests_round145_to_round163() {
                 mat ? mat->base_map.path.c_str() : "-", rig.hips ? rig.hips->name.c_str() : "-", rig.legs.size(), found ? "ran" : "not found");
     CHECK(knee && knee->get<IKConstraint>() && hair && hair->get<SpringBone>() && mat && mat->shading_model == 1 && tex && found && leg);
   });
+  test("0875: forked PMX strands keep each copy's armature across reopen", [&] {
+    R156Opts fork;
+    fork.fork = true;
+    ImportResult model;
+    CHECK(import_model(r156_write(fs::join(test_dir(), "r875"), "fork.pmx", r156_pmx(fork)), model));
+    Scene scene;
+    for (const char *name : {"A", "B"}) CHECK(instantiate_import(scene, model, name, nullptr) != nullptr);
+    auto verify = [](Scene &s) {
+      spring::step(s, 1.0f / 60);
+      int count[2] = {};
+      s.for_each([&](GameObject &bone) {
+        auto *chain = bone.get<SpringBone>();
+        if (!chain) return;
+        auto *arm = spring::chain_armature(bone);
+        GameObject *root = &bone;
+        while (root->parent) root = root->parent;
+        CHECK(arm && arm->get<Armature>() && (arm == root || s.is_ancestor(root, arm)));
+        CHECK(!chain->tip.empty());
+        if (root->name == "A") count[0]++;
+        if (root->name == "B") count[1]++;
+      });
+      CHECK(count[0] == 3 && count[1] == 3);
+    };
+    verify(scene);
+    Scene back;
+    std::string error;
+    CHECK(load_scene_text(save_scene_text(scene), back, error));
+    verify(back);
+  });
   test("mmd: two copies of one character each aim their IK at their own controls; a forked hair gets a chain per strand; a shared toon ramp is reported; hard edges stay split", [&] {
     const std::string dir = fs::join(test_dir(), "r156_more");
     ImportResult r;

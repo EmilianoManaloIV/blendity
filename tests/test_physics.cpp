@@ -1251,6 +1251,44 @@ static void tests_round139_to_round172() {
     for (int i = 1; i <= n; i++) g = r139_bone(s, prefix + std::to_string(i), g, i == 1 ? first_pos : Vec3(0, len, 0), i == 1 ? rot : Quat(), len);
     return g;
   };
+  // ADR 0201. Keep the first armature's colliding chains alive across the fifth armature's insertion.
+  auto multi_rig = [&](int count) {
+    Scene s;
+    std::vector<GameObject *> strands;
+    for (int i = 0; i < count; ++i) {
+      auto *root = s.create("Rig" + std::to_string(i));
+      root->add<Armature>();
+      root->set_local_position({float(i), 0, 0});
+      auto *head = r139_bone(s, "Head", root, {0, 1, 0});
+      r139_bone(s, "Shoulder", head, {-0.21f, -0.2f, 0.02f}, Quat::euler({0, 0, -90}), 0.42f);
+      for (float x : {-0.02f, 0.02f}) {
+        auto *hair = r139_bone(s, "Hair", head, {x, 0, 0}, Quat::euler({180, 0, 0}), 0.2f);
+        spring::add(*hair, 0);
+        auto *chain = hair->get<SpringBone>();
+        CHECK(chain && spring::chain_armature(*hair) == root);
+        if (!chain) return;
+        chain->collide = chain->separate = true;
+        chain->radius = 0.025f;
+        strands.push_back(hair);
+      }
+      CHECK(!spring::body_colliders(*root).empty());
+    }
+    for (int frame = 0; frame < 12; ++frame) {
+      spring::step(s, 1.f / 60);
+      for (size_t i = 0; i < strands.size(); ++i) {
+        const auto &chain = *strands[i]->get<SpringBone>();
+        CHECK(chain.tip.size() == 1);
+        if (chain.tip.empty()) return;
+        const Vec3 p = chain.tip.front();
+        CHECK(std::fabs(p.x - float(i / 2)) < 0.25f);
+        CHECK(std::hypot(p.y - 0.8f, p.z - 0.02f) >= 0.42f / 7 + chain.radius - 0.002f);
+      }
+    }
+  };
+  test("0875: four independent rigs with collisions and strand separation", [&] { multi_rig(4); });
+  test("0875: five independent rigs with collisions and strand separation", [&] { multi_rig(5); });
+  test("0875: eight independent rigs with collisions and strand separation", [&] { multi_rig(8); });
+
   test("spring bones: a bone's name says whether it is the body's or hair, an ear, a tail or cloth (Mixamo, Unity, Rigify, VRM, Japanese rigs)", [] {
     const char *body[] = {"mixamorig:LeftUpLeg", "mixamorig:LeftHandIndex1", "mixamorig:HeadTop_End", "LeftUpperLeg", "DEF-thigh.L", "Spine2",
                           "RightToeBase", "J_Bip_C_Head", "jaw", "Eye_L", "ForeArm.R", "Chest", "Hips", "UpperChest", "mixamorig:Spine1"};
@@ -1348,6 +1386,93 @@ static void tests_round139_to_round172() {
     spring::add(*t.tail1, 2);
   };
   auto tip_world = [](GameObject *g) { return g->world_matrix().point(Vec3(0, g->get<Bone>()->length, 0)); };
+  test("0875: matched-time swing, hitch, stopped step, teleport and scrub reset", [&] {
+    auto sample = [&](int hz, bool hitch) {
+      R139Tail t;
+      r139_tail(t);
+      SpringBone &chain = *t.tail1->get<SpringBone>();
+      chain.collide = false;
+      spring::step(t.s, 1.0f / 120);
+      const Vec3 rest = tip_world(t.tip);
+      std::vector<Vec3> curve;
+      float stretch = 0, jitter = 0, lag = 0;
+      Vec3 previous = rest;
+      for (int tick = 0; tick < 600;) {
+        const int elapsed = hitch && tick == 36 ? 12 : 120 / hz;
+        tick += elapsed;
+        const float x = 0.15f * (1 - std::cos(kPi * std::min(tick, 120) / 120.0f));
+        t.hip->set_local_position({x, 1, 0});
+        spring::step(t.s, elapsed / 120.0f);
+        Vec3 base = chain.anchor;
+        CHECK(chain.tip.size() == 3);
+        for (Vec3 tip : chain.tip) {
+          const float error = std::fabs(length(tip - base) - 0.2f);
+          CHECK(std::isfinite(error));
+          stretch = std::max(stretch, error);
+          base = tip;
+        }
+        const Vec3 tip = tip_world(t.tip);
+        CHECK(std::isfinite(length(tip)));
+        lag = std::max(lag, std::fabs(tip.x - x));
+        if (tick > 570) jitter = std::max(jitter, length(tip - previous));
+        if (tick % 12 == 0) curve.push_back(tip);
+        previous = tip;
+        if (tick == 60) {
+          spring::step(t.s, 0);
+          CHECK(length(tip_world(t.tip) - tip) == 0);
+        }
+      }
+      const float residual = length(previous - (rest + Vec3(0.3f, 0, 0)));
+      std::printf("    %d Hz hitch=%d stretch %.6f m jitter %.6f m residual %.6f m peak lag %.6f m\n", hz, int(hitch), stretch, jitter, residual, lag);
+      CHECK(lag > 0.001f && stretch <= 0.001f && jitter <= 0.0005f && residual <= 0.002f);
+      t.hip->set_local_position({50, 1, 0});
+      spring::step(t.s, 1.0f / hz);
+      CHECK(length(tip_world(t.tip) - (rest + Vec3(50, 0, 0))) < 1e-4f);
+      t.hip->set_local_position({49.9f, 1, 0});
+      spring::step(t.s, 1.0f / hz);
+      for (auto *bone : spring::chain_bones(*t.tail1)) bone->set_local_rotation(bone->get<Bone>()->rest_rotation);
+      // Leave the hip in place so teleport detection cannot mask a missed scrub reset.
+      const Vec3 offset = t.hip->world_position() - Vec3(0, 1, 0);
+      spring::reset(t.s);
+      CHECK(chain.tip.empty());
+      spring::step(t.s, 1.0f / hz);
+      CHECK(length(tip_world(t.tip) - (rest + offset)) < 1e-4f);
+      return curve;
+    };
+    const auto reference = sample(120, false);
+    for (int hz : {30, 60, 120}) for (bool hitch : {false, true}) {
+      if (!hitch && hz == 120) continue;
+      const auto curve = sample(hz, hitch);
+      CHECK(reference.size() == 50 && curve.size() == reference.size());
+      float delta = 0;
+      for (size_t i = 0; i < std::min(curve.size(), reference.size()); i++) delta = std::max(delta, length(curve[i] - reference[i]));
+      std::printf("    matched-tip deviation %.6f m\n", delta);
+      CHECK(delta <= (hitch ? 0.10f : 0.04f));
+    }
+  });
+  test("0875: jiggle preserves volume through axial motion and removes stretch on reset", [&] {
+    Scene s;
+    auto *rig = s.create("Rig");
+    rig->add<Armature>();
+    auto *chest = r139_bone(s, "Chest", rig, {0, 1, 0}, Quat(), 0.3f);
+    auto *bust = r139_bone(s, "Bust_L", chest, {0.1f, 0.2f, 0.05f}, Quat::euler({90, 0, 0}), 0.1f);
+    spring::add(*bust, 4);
+    auto *chain = bust->get<SpringBone>();
+    chain->collide = false;
+    chain->volume = 1;
+    float peak = 0;
+    for (int frame = 0; frame <= 360; frame++) {
+      chest->set_local_position({0, 1, frame < 120 ? 0.05f * std::sin(kPi * frame / 10) : 0.0f});
+      spring::step(s, 1.0f / 60);
+      const Vec3 scale = bust->local().scale;
+      CHECK(std::fabs(scale.x * scale.y * scale.z - 1) < 0.01f);
+      peak = std::max(peak, std::fabs(scale.y - 1));
+    }
+    std::printf("    peak jiggle stretch %.6f m\n", peak * 0.1f);
+    CHECK(peak > 0.002f && peak <= 0.31f);
+    spring::reset(s);
+    CHECK(length(bust->local().scale - Vec3(1.0f)) < 1e-4f);
+  });
   test("spring bones: a chain at rest stays at rest; a hip that stops makes the tail swing past and settle; the body's bones keep it outside", [&] {
     {
       R139Tail t;
