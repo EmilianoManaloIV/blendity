@@ -19630,6 +19630,74 @@ static void tests_edit_0886() {
   });
 }
 
+static void tests_jobs_0905() {
+  test("0905 jobs: a failed background task restores the caller before restart", [] {
+    for (auto backend : {JobSystem::Backend::Builtin, JobSystem::Backend::TBB}) {
+      if (backend == JobSystem::Backend::TBB && !JobSystem::tbb_available()) continue;
+      JobSystem jobs(2);
+      jobs.set_backend(backend);
+      struct Interrupted {};
+      bool caught = false, nested = false, restarted = false;
+      try {
+        jobs.run_background([&] {
+          jobs.run_background([] {});
+          nested = JobSystem::in_background();
+          throw Interrupted{};
+        });
+      } catch (const Interrupted &) {
+        caught = true;
+      }
+      CHECK(caught && nested && !JobSystem::in_background());
+      jobs.run_background([&] { restarted = JobSystem::in_background(); });
+      CHECK(restarted && !JobSystem::in_background());
+    }
+  });
+  test("0905 jobs: raising the CPU limit after serial editing enables worker chunks", [] {
+    JobSystem jobs(2);
+    jobs.set_backend(JobSystem::Backend::Builtin);
+    std::atomic<int> chunks{0}, items{0};
+    auto visit = [&](int64_t a, int64_t b) {
+      ++chunks;
+      items += int(b - a);
+    };
+    jobs.set_thread_limit(1);
+    jobs.parallel_for(8, 1, visit);
+    CHECK(chunks == 1 && items == 8);
+    jobs.set_thread_limit(3);
+    jobs.parallel_for(8, 1, visit);
+    CHECK(chunks == 9 && items == 16);
+  });
+  test("0905 jobs: rapid bake restart preserves lighting, scene replacement discards it and close joins a pending bake", [] {
+    Editor ed;
+    r35_open(ed);
+    r35_add(ed, "Plane", "Floor", {}, {4, 1, 4}, Vec3(0.8f));
+    r35_sun_mode(ed, 2);
+    r35_bake(ed);
+    const LightingData previous = ed.lighting_data_for_test();
+    CHECK(!previous.pages.empty());
+    ed.set_async_jobs_for_test(true);
+    ed.command("bake start");
+    // A fast worker can finish before this check, but delivery still awaits a frame.
+    CHECK(ed.baking_for_test());
+    ed.command("bake cancel");
+    CHECK(!ed.baking_for_test());
+    ed.command("bake start");
+    CHECK(ed.baking_for_test());
+    const LightingData &current = ed.lighting_data_for_test();
+    CHECK(current.scene_key == previous.scene_key && !current.pages.empty() && !previous.pages.empty() &&
+          current.pages.front().texels == previous.pages.front().texels);
+    ed.command("newscene");
+    for (int i = 0; i < 5000 && ed.bake_job_running_for_test(); ++i) ed.step_frame_headless();
+    ed.step_frame_headless();  // Poll once after completion so a stale delivery would be visible.
+    CHECK(!ed.baking_for_test() && !ed.bake_job_running_for_test() && ed.lighting_data_for_test().empty());
+    r35_add(ed, "Plane", "Replacement", {}, {2, 1, 2}, Vec3(0.5f));
+    ed.scene().lighting.baked_gi = true;
+    ed.commit_change("Replacement floor");
+    ed.command("bake start");
+    CHECK(ed.baking_for_test());  // Destroy the editor before the delivery frame.
+  });
+}
+
 void run_editor_tests() {
   bl::NoticeTests::run();
   bl::RenderStatusTests::run();
@@ -19763,5 +19831,6 @@ void run_editor_tests() {
   tests_selection_0854();
   tests_selection_0884();
   tests_edit_0886();
+  tests_jobs_0905();
   coverage_tests();
 }

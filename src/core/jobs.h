@@ -64,7 +64,7 @@ class JobSystem {
   static JobSystem &global();
 
  private:
-  void start_workers();
+  void start_workers(int threads);
   void worker_main();
   bool run_one_chunk();
 

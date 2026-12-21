@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "jobs.h"
 #include "core.h"
+#include "profiling.h"
 
 #include <algorithm>
 #include <cstdlib>
@@ -85,9 +86,9 @@ void JobSystem::set_thread_limit(int n) {
 #endif
 }
 
-void JobSystem::start_workers() {
-  std::call_once(workers_started_, [this] {
-    int threads = thread_count() - 1;
+void JobSystem::start_workers(int threads) {
+  std::call_once(workers_started_, [this, threads] {
+    BL_ZONE("jobs start workers");
     for (int i = 0; i < threads; i++) workers_.emplace_back([this] { worker_main(); });
   });
 }
@@ -173,18 +174,20 @@ void JobSystem::isolate(const std::function<void()> &fn) {
 }
 
 void JobSystem::run_background(const std::function<void()> &fn) {
-  const bool was = tl_background;
+  BL_ZONE("jobs background");
+  struct Restore {
+    bool previous = tl_background;
+    ~Restore() { tl_background = previous; }
+  } restore;
   tl_background = true;  // (in_background says so on either backend)
 #ifdef BL_WITH_TBB
   if (backend_ == Backend::TBB) {
     tbb::task_arena arena(std::max(1, thread_count() - 2));
     arena.execute(fn);
-    tl_background = was;
     return;
   }
 #endif
   fn();
-  tl_background = was;
 }
 
 void run_job_loops_serial(const std::function<void()> &fn) {
@@ -198,11 +201,11 @@ void run_job_loops_serial(const std::function<void()> &fn) {
 
 void JobSystem::parallel_for(int64_t count, int64_t grain, const std::function<void(int64_t, int64_t)> &fn) {
   if (count <= 0) return;
-  if (tl_serial) {
+  grain = std::max<int64_t>(1, grain);
+  if (tl_serial || count <= grain) {
     fn(0, count);
     return;
   }
-  grain = std::max<int64_t>(1, grain);
   if (tl_background && backend_ != Backend::TBB && !is_background_) {
     if (thread_count() <= 3) {
       fn(0, count);  // The background caller occupies the one available lane.
@@ -213,7 +216,7 @@ void JobSystem::parallel_for(int64_t count, int64_t grain, const std::function<v
   }
 #ifdef BL_WITH_TBB
   if (backend_ == Backend::TBB) {
-    if (count <= grain || max_threads_ <= 1) {
+    if (max_threads_ <= 1) {
       fn(0, count);
       return;
     }
@@ -240,13 +243,20 @@ void JobSystem::parallel_for(int64_t count, int64_t grain, const std::function<v
     return;
   }
 #endif
-  start_workers();
+  // A concurrent limit change must not consume the once flag with zero workers.
+  // Start from this snapshot, then recheck the ceiling before admitting workers.
+  const int workers = thread_count() - 1;
+  if (max_threads_ <= 1 || workers <= 0) {
+    fn(0, count);
+    return;
+  }
+  start_workers(workers);
   int allowed = std::min<int>({(int)workers_.size(), max_threads_ - 1, thread_count() - 1});  // the ceiling holds after the workers started
   /* Wake only as many workers as there are chunks beyond the caller's. */
   allowed = (int)std::min<int64_t>(allowed, (count + grain - 1) / grain - 1);
   bool expected = false;
-  /* Serial path: small jobs, nested calls, or threading disabled. */
-  if (count <= grain || allowed <= 0 || !busy_.compare_exchange_strong(expected, true)) {
+  /* Serial path: no available workers or nested calls. */
+  if (allowed <= 0 || !busy_.compare_exchange_strong(expected, true)) {
     fn(0, count);
     return;
   }
@@ -265,6 +275,7 @@ void JobSystem::parallel_for(int64_t count, int64_t grain, const std::function<v
   while (run_one_chunk()) {
   }
   {
+    BL_ZONE("jobs builtin join");
     std::unique_lock<std::mutex> lock(mutex_);
     done_.wait(lock, [&] { return remaining_.load() == 0 && active_workers_.load() == 0; });
     fn_ = nullptr;
