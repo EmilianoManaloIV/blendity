@@ -4307,7 +4307,7 @@ static void tests_round267() {
     ed.command("paint jitter 0 0 0");
     ed.command("undo");
     /* Grain: a 2 x 2 checker at scale 1 lets every other texel through - about half the texels. */
-    const std::string grain = fs::join(scratch_project(), "grain.png");
+    const std::string grain = fs::join(scratch_project(), "grain 2.png");
     {
       const uint32_t px4[4] = {0xFFFFFFFFu, 0xFF000000u, 0xFF000000u, 0xFFFFFFFFu};
       CHECK(write_png(grain, px4, 2, 2, 2, false));
@@ -4316,9 +4316,21 @@ static void tests_round267() {
     const size_t plain = count();
     ed.command("undo");
     ed.command("paint grain " + grain + " 16");
+    CHECK(b.grain_scale == 16.0f);
     stroke(px.x - 40.0f, px.x + 40.0f, 8);
     const size_t grained = count();
     ed.command("paint grain off");
+    ed.command("undo");
+    ed.command("paint grain " + grain);
+    CHECK(b.grain_scale == 16.0f);
+    ed.command("paint grain " + grain + ".missing.png 3");
+    CHECK(b.grain_scale == 16.0f);
+    stroke(px.x - 40.0f, px.x + 40.0f, 8);
+    CHECK(b.grain_scale == 16.0f && count() == grained);
+    ed.command("paint grain OFF");
+    ed.command("undo");
+    stroke(px.x - 40.0f, px.x + 40.0f, 8);
+    CHECK(count() == plain);
     ed.command("undo");
     std::printf("    grain: %zu texels with a 2 x 2 checker at 16 texels a cell against %zu without (the dilation fills two texels of each hole's rim)\n", grained, plain);
     CHECK(grained > 0 && grained < plain * 0.85f);
@@ -19852,7 +19864,7 @@ static void joined_edit_0908(const std::string &project) {
       if (fs::exists(path)) return;
     }
     std::vector<LogEntry> log;
-    const size_t start = Log::fetch(0, log);
+    const size_t start = Log::fetch(SIZE_MAX, log);
     ed.command("export glb " + path);
     // A surface update may defer export until its worker lands on the next frame.
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
@@ -19925,6 +19937,10 @@ static void tests_joined_0908() {
         CHECK(!fs::exists(fs::join(b, "joined0908.glb")));
       }
       std::printf("0908 cycle %d completed\n", ++cycle);
+      if (seconds && (cycle == 1 || cycle % 100 == 0)) {
+        std::vector<LogEntry> entries;
+        std::printf("0908 retained log entries %zu\n", Log::fetch(SIZE_MAX, entries));
+      }
       std::fflush(stdout);
     } while (std::chrono::steady_clock::now() < end);
   });

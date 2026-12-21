@@ -65,3 +65,8 @@ Builds, timings, GPU inspection, layered alpha, large canvases, cancellation, ex
 independent review and comparison with 0882 remain pending. No measured speedup claimed.
 
 Hub follow-up. Independent review passed. Full Windows passed 19 brush checks including rollover and 12 padding checks. Joined stress and paired measurements remain open.
+
+### Follow-up from sanitizer replay
+
+The painterly brush case failed only when the scratch path contained a space. The checker applied to all 3,647 texels instead of 2,504. Keep the coverage assertion and use a spaced filename beginning with a digit. Require the optional final scale to be a whole numeric token. Preserve the previous scale when omitted or if the file cannot load. Keep the UI picker working with its existing single path token.
+The new checker fixture passed all 24 assertions in full and reduced Windows, reduced Linux and the sanitizer build. The review caught the case-sensitive OFF regression before integration. Consecutive console whitespace remains normalized by split_ws. The picker supplies a single filename.

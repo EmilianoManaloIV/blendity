@@ -11,6 +11,7 @@
 #include "../texture/paint_layer.h"
 #include "../texture/surface.h"
 #include "../texture/smart_material.h"
+#include <cstdlib>
 
 namespace bl {
 bool surface_stack_writes_emission(const ProceduralTexture &pt);  // (surface_ui.cpp)
@@ -1285,10 +1286,19 @@ void Editor::paint_command(const std::vector<std::string> &t) {
   else if (v == "wet") b.wet = std::max(0.0f, std::min(1.0f, num(2, 0.0f)));
   else if (v == "jitter") b.jitter_h = std::max(0.0f, std::min(1.0f, num(2, 0.0f))), b.jitter_s = std::max(0.0f, std::min(1.0f, num(3, 0.0f))), b.jitter_v = std::max(0.0f, std::min(1.0f, num(4, 0.0f)));
   else if (v == "grain") {  // paint grain <image>|off [scale]
-    if (arg(2, "off") == "off") paint_grain_ = Bitmap(), paint_grain_path_.clear();
+    if (t.size() <= 3 && arg(2, "off") == "off") paint_grain_ = Bitmap(), paint_grain_path_.clear();
     else {
-      if (paint_load_brush_image(t[2], paint_grain_, "paint grain")) paint_grain_path_ = t[2];
-      if (t.size() > 3) b.grain_scale = std::max(0.05f, num(3, 1.0f));
+      // The picker supplies one path. The console splits it on spaces.
+      char *end = nullptr;
+      const char *last = t.back().c_str();
+      const float scale = std::strtof(last, &end);
+      const bool scaled = t.size() > 3 && end != last && !*end && std::isfinite(scale);
+      std::string path = t[2];
+      for (size_t i = 3; i < t.size() - size_t(scaled); ++i) path += " " + t[i];
+      if (paint_load_brush_image(path, paint_grain_, "paint grain")) {
+        paint_grain_path_ = path;
+        if (scaled) b.grain_scale = std::max(0.05f, scale);
+      }
     }
   }
   else if (v == "2d") {  // paint 2d on|off | dab u v [pressure]: the Textures window's canvas (task 0246)

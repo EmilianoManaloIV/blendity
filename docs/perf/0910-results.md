@@ -14,7 +14,7 @@ The [integration index](0880-index.md) uses provisional 1.2.1 revision 1f28e7e1.
 | 0888 | modeling | 3441 | pending | 3441 |
 | 0890 | modeling | 16 | 16 | 16 |
 | round 891 | sculpt | 19 | pending | pending |
-| painterly brush | editor | 19 | pending | pending |
+| painterly brush | editor | 24 | 24 | 24 |
 | 0892 | render | 12 | pending | pending |
 | uv: Smart UV | modeling | 18 | pending | pending |
 | uv: LSCM | modeling | 201 | pending | pending |

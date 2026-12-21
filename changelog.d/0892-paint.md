@@ -7,4 +7,6 @@
 - Long strokes now keep dab 255, refresh Smudge snapshots and follow turns when the dab counter wraps.
 - The sculpt and paint survey checks preview and committed texture separately and exercises vertex colour and Sketch pen strokes.
 
-**Checked:** Full Windows passed 19 brush checks including rollover and 12 padding checks. Joined benchmarks remain open.
+- The grain command accepts a spaced image path with an optional scale, keeps the previous brush on a failed load and accepts uppercase OFF.
+
+**Checked:** Full and reduced Windows, reduced Linux and a sanitizer build passed all 24 brush assertions. Full Windows also passed 12 padding checks. Joined benchmarks remain open.
