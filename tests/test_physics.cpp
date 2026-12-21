@@ -1484,7 +1484,8 @@ static void tests_round139_to_round172() {
     for (int i = 0; i < 3; i++) ed.step_frame_headless();
     auto pick = [&](const char *kind) {
       Recti b;
-      if (!ed.button_rect_for_test("spring:label:Ear_Right_1", b)) {
+      // The Rigging panel can record the chain below the visible area on some fonts.
+      if (!r509_scroll_to(ed, WindowKind::Rigging, "spring:label:Ear_Right_1", b)) {
         std::printf("    no kind list for Ear_Right_1\n");
         return false;
       }
@@ -1505,7 +1506,7 @@ static void tests_round139_to_round172() {
     CHECK(pick("Soft") && row() && label == 4 && !ignored);
     CHECK(pick("None") && row() && ignored);
     CHECK(pick("Ear") && row() && !ignored && label == 1);
-    CHECK(pick("Hair") && row() && label == 0);
+    CHECK(pick("Hair") && row() && !ignored && label == 0);
     std::printf("    Soft, None, Ear, Hair by clicks: the chain %s, its kind %d\n", ignored ? "set aside" : "kept", label);
   });
   test("spring bones in Play: stepped by the editor after IK; a disabled one (baked) stays as posed; Find's list survives Play and Stop", [&] {
