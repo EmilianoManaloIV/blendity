@@ -52,6 +52,126 @@ class StressTests(unittest.TestCase):
         for message in ("NOT STARTED", "NOT MET", "not built"):
             self.assertRegex(message, stress.ALERT)
 
+    def test_smart_uv_short_rows_preserve_csv_and_warn_on_other_widths(self):
+        head = ["case", "faces", "islands", "CG ms", "Eigen ms", "Eigen speed-up"]
+        label = "Smart UV torus (subdiv 0)"
+        for name, ms, valid in ((label, "0.3", True), ("grid", "0.3", False), (label, "-", False)):
+            row = [name, "512", "14", ms]
+            tables = {"UV": [stress.perf_suite.HEADER + head, row]}
+            alerts = stress.check_rows(tables, ["UV," + ",".join(row)])
+            self.assertEqual(bool(alerts), not valid)
+            with self.assertRaisesRegex(ValueError, "CSV missing"):
+                stress.check_rows(tables, [])
+            routes = stress.route_coverage("uv", tables, "")
+            self.assertEqual(routes[label], "measured" if valid else "unavailable")
+            self.assertEqual(len(routes), 4)
+
+    def test_partial_routes_and_fallback_are_reported_inside_valid_receipts(self):
+        self.plan["sections"] = ["cold_first_use", "bake"]
+        text = ("## Cold\n| first use | first ms | marked |\n|---|---|---|\n"
+                "| Paint Mode | 1 | NOT STARTED |\n| window: Research | 1 | NOT STARTED |\n")
+        folder = self.make("cold_first_use", ["cold_first_use"], text,
+                           "Cold,Paint Mode,1,NOT STARTED\nCold,window: Research,1,NOT STARTED\n")
+        receipt = stress.inspect(folder, self.plan)
+        self.assertEqual(receipt["routes"], {"Paint Mode": "failed", "window: Research": "unavailable"})
+        self.assertFalse(stress.perf_suite.keyed_rows(stress.comparison_tables(folder / "latest.md")["Cold"]))
+        folder = self.make("bake", ["bake"], "## Tiles\n| Item | ms |\n|---|---|\n| Draw | 10 |\n")
+        with (folder / "run.log").open("a") as log:
+            log.write("OpenImageDenoise's lightmap filter isn't available (unsupported): bakes use the A-Trous filter\n")
+        self.assertIn("OIDN lightmap: unavailable", stress.inspect(folder, self.plan)["review_lines"])
+
+    def test_reduced_build_and_device_coverage(self):
+        def coverage(section, head, *rows):
+            return stress.route_coverage(section, {"Test": [stress.perf_suite.HEADER + head, *rows]}, "")
+
+        for section, head, cpu, gpu in (
+            ("splats_gpu", ["device", "flatten ms", "samples / s"], ["CPU", "-", "40"], ["RTX", "12", "90"]),
+            ("splat_raster", ["device", "Scene view", "median frame ms"], ["CPU", "orbit", "9"], ["card", "orbit", "4"])
+        ):
+            cells = ["splats", *head]
+            routes = coverage(section, cells, ["100000", *cpu], ["1000000", *gpu])
+            self.assertEqual(routes, {"GPU splats 100000": "unavailable", "GPU splats 1000000": "measured"})
+        frames = [["1920x1080", str(i), "0.02"] for i in range(4)]
+        for value in ("0.02", "-"):
+            frames[0][-1] = value
+            routes = coverage("ui_2d", ["size", "frame", "upload ms (priced)"], *frames)
+            self.assertEqual(routes["priced UI upload 1920x1080"], "unavailable" if value == "-" else "measured")
+            self.assertEqual(routes["priced UI upload 3840x2160"], "unavailable")
+        self.assertEqual(coverage("windows", ["step", "within 2 px"], ["made", "no"])["window made"], "failed")
+        self.assertEqual(coverage("responsiveness", ["operation", "total s"],
+                                  ["Quad Remesh to 4,000 faces, the 50k sphere", "-"])["Eigen Quad Remesh"], "unavailable")
+        union = "Modifier: Boolean union with a second 50k sphere on the 50k sphere"
+        self.assertEqual(coverage("blender_parity", ["row", "Blendity", "unit"],
+                                  [union, "-", "ms"])["50k sphere union"], "failed")
+
+    def test_paired_baselines_require_same_reviewed_configuration_and_valid_receipts(self):
+        self.plan.update(system="Linux", configuration="host A, no libs", sections=["raster"])
+        text = "## Tiles\n| Item | ms |\n|---|---|\n| Draw | 10 |\n"
+        self.make("raster", ["raster"], text)
+        prior = self.root
+        stress.save(prior / "plan.json", self.plan)
+        self.root = prior / "candidate"
+        self.plan["source"] = "c"*40
+        self.make("raster", ["raster"], text)
+        report = stress.audit(self.root, self.plan, prior)
+        self.assertFalse(report["triage_only"] or report["incomplete"] or report["unmatched_rows"])
+        self.assertIn("raster", report["baseline_receipts"])
+        self.assertTrue(stress.audit(self.root, self.plan, self.baseline)["triage_only"])
+        for change in (dict(threads=8), dict(system="Windows"), dict(configuration=""), dict(configuration="full")):
+            with self.assertRaisesRegex(ValueError, "baseline"):
+                stress.audit(self.root, {**self.plan, **change}, prior)
+        for filename in ("latest.md", "report_0000.md", "report_0000.csv"):
+            path = prior / "raster" / filename
+            path.write_text(path.read_text().replace("Draw", "Other"))
+        report = stress.audit(self.root, self.plan, prior)
+        self.assertIn("missing baseline workload", report["incomplete"]["raster"])
+        self.assertFalse(report["findings"])
+        (prior / "raster/latest.md").write_text("stale")
+        self.assertIn("raster", stress.audit(self.root, self.plan, prior)["incomplete"])
+
+    def test_paired_audit_requires_every_measured_baseline_cell(self):
+        self.plan.update(system="Linux", configuration="host A", sections=["raster"])
+        text = "## Tiles\n| Item | setup ms | ms |\n|---|---|---|\n| Draw | 3 | {} |\n"
+        self.make("raster", ["raster"], text.format("10"), "Tiles,Draw,3,10\n")
+        prior = self.root
+        stress.save(prior / "plan.json", self.plan)
+        for index, value in enumerate(("-", "NaN", "-1", "0")):
+            with self.subTest(value=value):
+                self.root = prior / f"candidate-{index}"
+                self.make("raster", ["raster"], text.format(value), f"Tiles,Draw,3,{value}\n")
+                report = stress.audit(self.root, self.plan, prior)
+                if value == "0":
+                    self.assertFalse(report["incomplete"])
+                else:
+                    self.assertIn("Tiles / Draw / ms", report["incomplete"].get("raster", ""))
+                    self.assertFalse(report["findings"])
+
+    def test_paired_workloads_validate_complete_timing_cells(self):
+        def table(column, value):
+            return {"Link": [stress.perf_suite.HEADER + ["case", column], ["link off", value]]}
+
+        for column, baseline, invalid in (
+            ("frame ms (mean / most)", "10 / 15", ["10 / -", "10 / NaN", "10 / -1", "10", "10 / 1e309"]),
+            ("ms", "10", ["1e309", "10ms", "10 / 15", "9" * 400]),
+            ("of it up / kernel / back ms", "1 / 2 / 3", ["1 / 2 / -"]),
+            ("GPU work ms (shadow / G-buffer / lighting)", "6 (1 / 2 / 3)", ["6 (1 / 2 / NaN)"]),
+            ("file bytes", "74.98M", ["-"]),
+        ):
+            base = table(column, baseline)
+            stress.check_workloads(base, base)
+            for value in invalid:
+                with self.subTest(column=column, value=value), self.assertRaisesRegex(ValueError, "measurement"):
+                    stress.check_workloads(base, table(column, value))
+
+        frame = "frame ms (mean / most)"
+        for label, cell, expected in (
+            ("a client's sync with a 95232-face mesh", "most 12.32", 12.32),
+            ("a vertex of the 95232-face mesh moved every frame", "15.03", 15.03),
+            ("a client leaves mid-send", "most 2.73 over the next 30 frames", 2.73),
+        ):
+            self.assertEqual(stress.measurement([label, cell], 1, frame), expected)
+        self.assertEqual(stress.measurement(["process working set now / peak (MB)", "917 / 918"], 1, "bytes"), 917)
+
     def test_overlap_deduplicated_and_ranked_in_milliseconds(self):
         tiles = "## Tiles\n| Item | ms |\n|---|---|\n| Draw | 10 |\n"
         self.make("raster_tiles", ["raster_tiles"], tiles)

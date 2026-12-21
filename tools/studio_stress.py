@@ -52,7 +52,8 @@ def prepare(args, names):
         raise ValueError("use a clean reviewed revision")
     root.mkdir()
     save(root / "plan.json", dict(source=commit, registry_sha256=digest(SOURCE), sections=names,
-         review=args.review, system=platform.platform(), threads=args.threads, exe=str(exe), sha256=digest(exe)))
+         review=args.review, system=platform.platform(), configuration=args.configuration.strip(),
+         threads=args.threads, exe=str(exe), sha256=digest(exe)))
 
 
 def command(folder, plan):
@@ -103,6 +104,19 @@ def receipt_tables(text):
     return tables
 
 
+def smart_uv(head, row):
+    # Four native cells under the six-column LSCM header. Verify the
+    # original CSV cells before interpreting the last one as Project time.
+    return (head[:5] == ["case", "faces", "islands", "CG ms", "Eigen ms"]
+            and head[5:] in ([], ["Eigen speed-up"]) and len(row) == 4
+            and re.fullmatch(r"Smart UV torus \(subdiv \d+\)", row[0])
+            and re.fullmatch(r"\d+(?:\.\d+)?", row[3]))
+
+
+def row_header(head, row):
+    return head[:3] + ["Smart UV Project ms"] if smart_uv(head, row) else head
+
+
 def check_rows(tables, csv_lines):
     # Report::row writes the title verbatim, then quotes only cells containing
     # commas or quotes. The operations survey also emits CSV-only detail rows.
@@ -120,7 +134,7 @@ def check_rows(tables, csv_lines):
                     raise ValueError(f"CSV missing Markdown row: {title} / {row[0]}")
                 available[expected] -= 1
                 checked += 1
-                if len(row) != len(head):
+                if len(row) != len(head) and not smart_uv(head, row):
                     alerts.append(f"column count differs: {title} / {row[0]}")
                 for column, value in zip(head, row):
                     if column.strip().lower() in COUNTERS and not re.fullmatch(r"0+(?:\.0+)?", value.strip()):
@@ -128,6 +142,58 @@ def check_rows(tables, csv_lines):
     if not checked:
         alerts.append("no measured Markdown rows")
     return alerts
+
+
+def route_coverage(section, tables, log):
+    """Track routes that can silently disappear inside successful sections."""
+    routes = {}
+    rows = [dict(zip(row_header(head, row), row)) for table in tables.values()
+            for head, body in perf_suite.split_tables(table) for row in body]
+
+    def record(name, measured, missing="unavailable"):
+        routes[name] = "measured" if measured else missing
+
+    def number(row, key):
+        return bool(re.fullmatch(r"\d+(?:\.\d+)?", row.get(key, "")))
+
+    if section == "cold_first_use":
+        for label in ("Paint Mode", "window: Research"):
+            matches = [r for r in rows if r.get("first use") == label]
+            record(label, len(matches) == 1 and matches[0].get("marked") in ("-", "cold")
+                   and number(matches[0], "first ms"), "failed" if matches and label == "Paint Mode" else "unavailable")
+    elif section == "ui_2d":
+        for size in ("1920x1080", "3840x2160"):
+            frames = [r for r in rows if r.get("size") == size and number(r, "upload ms (priced)")]
+            record("priced UI upload " + size, len(frames) == 4 and len({r.get("frame") for r in frames}) == 4)
+    elif section in ("splats_gpu", "splat_raster"):
+        for size in ("100000", "1000000"):
+            cloud = [r for r in rows if r.get("splats") == size]
+            if section == "splat_raster":
+                measured = any(r.get("device") == "card" and r.get("Scene view") == "orbit"
+                               and number(r, "median frame ms") for r in cloud)
+            else:
+                measured = any("CPU" not in r.get("device", "").upper() and r.get("device")
+                               and number(r, "flatten ms") and number(r, "samples / s") for r in cloud)
+            record("GPU splats " + size, measured)
+    elif section == "responsiveness":
+        record("Eigen Quad Remesh", any(r.get("operation", "").startswith("Quad Remesh to 4,000 faces")
+                                       and number(r, "total s") for r in rows))
+    elif section == "blender_parity":
+        union = [r for r in rows if r.get("row") == "Modifier: Boolean union with a second 50k sphere on the 50k sphere"]
+        record("50k sphere union", any(number(r, "Blendity") and r.get("unit") == "ms" for r in union),
+               "failed" if union else "unavailable")
+    elif section == "windows":
+        for step in ("made", "moved and resized"):
+            rect = [r for r in rows if r.get("step") == step]
+            record("window " + step, any(r.get("within 2 px") == "yes" for r in rect),
+                   "failed" if rect else "unavailable")
+    elif section == "uv":
+        for level in range(4):
+            label = f"Smart UV torus (subdiv {level})"
+            record(label, any(r.get("case") == label and number(r, "Smart UV Project ms") for r in rows))
+    if "OpenImageDenoise's lightmap filter isn't available" in log:
+        routes["OIDN lightmap"] = "unavailable"
+    return routes
 
 
 def inspect(folder, plan):
@@ -174,8 +240,11 @@ def inspect(folder, plan):
         raise ValueError("missing CSV header")
     alerts = [i for i, line in enumerate(report_lines, 1) if ALERT.search(line)]
     alerts += [f"run.log:{i}" for i, line in enumerate(log_lines, 1) if ALERT.search(line)]
-    alerts.extend(check_rows(receipt_tables(text), lines[1:]))
-    return dict(executed=names, review_lines=alerts, evidence={p.name: digest(p) for p in
+    tables = receipt_tables(text)
+    alerts.extend(check_rows(tables, lines[1:]))
+    routes = route_coverage(folder.name, tables, log)
+    alerts.extend(f"{route}: {state}" for route, state in routes.items() if state != "measured")
+    return dict(executed=names, routes=routes, review_lines=alerts, evidence={p.name: digest(p) for p in
                 (latest, csv, folder / "run.log", folder / "exit.json")})
 
 
@@ -228,22 +297,72 @@ def comparison_tables(path):
             for row in body:
                 if "NOT STARTED" in row:
                     continue  # Still recorded in the receipt's review lines.
-                if (head[3:4] == ["CG ms"] and len(row) == 4
-                        and re.fullmatch(r"Smart UV torus \(subdiv \d+\)", row[0])):
-                    # stress_main appends Smart Project timings to the LSCM grid.
-                    output.extend([perf_suite.HEADER + head[:3] + ["Smart UV Project ms"],
+                if smart_uv(head, row):
+                    output.extend([perf_suite.HEADER + row_header(head, row),
                                    row, perf_suite.HEADER + head])
                     continue
                 output.append(["" if i in mask and v != "OVER" else v for i, v in enumerate(row)] if mask else row)
     return result
 
 
+def measurement(row, index, column):
+    if index >= len(row) or not perf_suite.time_column(column):
+        return None
+    # Match the whole report format before ranking its leading value. LiveLink
+    # emits a few single-statistic rows under the same heading as the pairs.
+    number = r"(\d+(?:\.\d+)?)"
+    pattern = number
+    if column.endswith("(mean / most)"):
+        pattern = rf"{number} / {number}"
+    if column == "frame ms (mean / most)":
+        if row[0] == "a client leaves mid-send":
+            pattern = rf"most {number} over the next 30 frames"
+        elif re.fullmatch(r"a client's sync with a \d+-face mesh", row[0]):
+            pattern = rf"most {number}"
+        elif re.fullmatch(r"a vertex of the \d+-face mesh moved every frame", row[0]):
+            pattern = number
+    elif column == "of it up / kernel / back ms":
+        pattern = rf"{number} / {number} / {number}"
+    elif column == "GPU work ms (shadow / G-buffer / lighting)":
+        pattern = rf"{number} \({number} / {number} / {number}\)"
+    elif re.search(r"\b(?:bytes|MB)\b", column, re.I):
+        pattern = rf"{number} / {number}" if "working set now / peak" in row[0] else rf"{number}[kMG]?"
+    match = re.fullmatch(pattern, row[index])
+    if match and all(math.isfinite(float(part)) for part in match.groups()):
+        return float(match[1])
+    return None
+
+
+def check_workloads(base, tables):
+    for title, rows in base.items():
+        current = perf_suite.keyed_rows(tables.get(title, []))
+        for key, (head, row) in perf_suite.keyed_rows(rows).items():
+            for i, column in enumerate(head[1:], 1):
+                if measurement(row, i, column) is None:
+                    continue
+                if key not in current:
+                    raise ValueError(f"missing baseline workload: {title} / {row[0]}")
+                if measurement(current[key][1], i, column) is None:
+                    raise ValueError(f"missing or invalid measurement: {title} / {row[0]} / {column}")
+
+
 def audit(root, plan, baseline):
-    base = comparison_tables(baseline)
-    if not base:
-        raise ValueError("provide a populated baseline")
-    result = dict(plan=plan, baseline=str(baseline), baseline_sha256=digest(baseline),
-                  incomplete={}, receipts={}, findings=[], slow_rows=[], unmatched_rows=[])
+    # A full receipt directory is a reusable, platform-specific baseline.
+    # Historical Markdown has no reviewed machine identity and is triage only.
+    paired = baseline.is_dir()
+    manifest = baseline / "plan.json" if paired else baseline
+    if paired:
+        prior = json.loads(manifest.read_text(encoding="utf-8"))
+        if (not plan.get("configuration", "").strip() or root.resolve() == baseline.resolve()
+                or any(plan[k] != prior.get(k) for k in ("system", "configuration", "threads", "sections"))):
+            raise ValueError("use a separate baseline with matching system, configuration, threads and sections")
+    else:
+        base = comparison_tables(baseline)
+        if not base:
+            raise ValueError("provide a populated baseline")
+    result = dict(plan=plan, baseline=str(baseline), baseline_sha256=digest(manifest),
+                  baseline_receipts={}, triage_only=not paired, incomplete={}, receipts={},
+                  findings=[], slow_rows=[], unmatched_rows=[])
     # Prefer the most specific report when --only also ran other names.
     seen = set()
     for name in sorted(plan["sections"], key=len, reverse=True):
@@ -251,10 +370,17 @@ def audit(root, plan, baseline):
         try:
             receipt = inspect(folder, plan)
             tables = comparison_tables(folder / "latest.md")
+            result["receipts"][name] = receipt
+            if paired:
+                previous = inspect(baseline / name, prior)
+                result["baseline_receipts"][name] = previous
+                if previous["executed"] != receipt["executed"] or previous["routes"] != receipt["routes"]:
+                    raise ValueError("baseline execution or route coverage differs")
+                base = comparison_tables(baseline / name / "latest.md")
+                check_workloads(base, tables)
         except (OSError, ValueError) as exc:
             result["incomplete"][name] = str(exc)
             continue
-        result["receipts"][name] = receipt
         if len(receipt["executed"]) > 1:
             tables = {title: rows for title, rows in tables.items() if title not in seen}
         seen.update(tables)
@@ -265,12 +391,12 @@ def audit(root, plan, baseline):
             for (head, label, occurrence), (_, row) in perf_suite.keyed_rows(rows).items():
                 found = reference.get((head, label, occurrence))
                 measurable = comparable = False
-                for i, (column, cell) in enumerate(zip(head[1:], row[1:]), 1):
-                    value = perf_suite.numeric(cell)
-                    if value is None or not math.isfinite(value) or value < 0 or not perf_suite.time_column(column):
+                for i, column in enumerate(head[1:], 1):
+                    value = measurement(row, i, column)
+                    if value is None:
                         continue
                     measurable = True
-                    if found and i < len(found[1]) and (perf_suite.numeric(found[1][i]) or 0) > 0:
+                    if found and (measurement(found[1], i, column) or 0) > 0:
                         comparable = True
                     scale = duration_scale(column)
                     if scale is None:
@@ -293,6 +419,7 @@ if __name__ == "__main__":
     prep = sub.add_parser("prepare")
     prep.add_argument("exe", type=Path)
     prep.add_argument("--review", required=True, help="review and build log references")
+    prep.add_argument("--configuration", default="", help="reviewed host, devices, libraries and build flags for paired audits")
     prep.add_argument("--threads", type=int, default=4)
     sub.add_parser("run").add_argument("sections", nargs="+", help="registered names or all")
     sub.add_parser("audit").add_argument("baseline", type=Path)
@@ -318,7 +445,9 @@ if __name__ == "__main__":
         else:
             result = audit(args.root, plan, args.baseline)
             print(json.dumps(result, indent=2))
-            if result["incomplete"] or result["unmatched_rows"] or any(v["review_lines"] for v in result["receipts"].values()):
+            if (result["triage_only"] or result["incomplete"] or result["unmatched_rows"]
+                    or any(v["review_lines"] for key in ("receipts", "baseline_receipts")
+                           for v in result[key].values())):
                 raise SystemExit(2)
             if perf_suite.failing([f[1:] for f in result["findings"]]):
                 raise SystemExit(1)
