@@ -19321,6 +19321,12 @@ struct RenderStatusTests {
   }
 };
 struct ProjectDestinationTests {
+  static void startup(Editor &ed) { ed.open_startup_scene(""); }
+  static TexturePtr preview(Editor &ed) {
+    auto &t = ed.paint_surface_;
+    if (!t || !procedural_texture_cached(t->asset_path, procedural_texture_cache_hash(*t))) return {};
+    return procedural_texture_output(*t, 0);
+  }
   struct Scratch {
     const std::string old = asset_root();
     const std::string base = test_run_dir(test_dir(), test_run_stamp(), 860);
@@ -19754,7 +19760,178 @@ static void tests_jobs_0905() {
   });
 }
 
+// 0908: cross the same editor boundaries that isolated kernels do not exercise.
+static void joined_edit_0908(const std::string &project) {
+    Editor ed;
+    bl::ProjectDestinationTests::setup(ed, project);
+    ed.command("select Cube");
+    auto *g = ed.selected_object();
+    CHECK(g && g->get<MeshFilter>());
+    if (!g || !g->get<MeshFilter>()) return;
+    g->get<MeshFilter>()->mesh = primitives::uv_sphere(0.5f, 192, 96);
+    g->set_local_scale({4, 4, 4});
+    ed.mark_changed_for_test("Install dense surface");
+    ed.step_frame_headless();
+    const auto folder = ed.resolve_asset_path_for_test("Assets/Scenes");
+    fs::make_dirs(folder);
+    const auto scene = fs::join(folder, "joined0908.scene");
+    const auto fixture = fs::join(folder, "source0908.scene");
+    if (!fs::exists(fixture)) {
+      ed.command("surface new Joined0908");
+      ed.command("save " + fixture);
+    }
+    const auto reopen = [&](const std::string &file) -> MeshPtr {
+      if (!ed.open_scene_for_test(file)) return {};
+      ed.command("select Cube");
+      ed.step_frame_headless();
+      auto *object = ed.selected_object();
+      return object && object->get<MeshFilter>() ? object->get<MeshFilter>()->mesh : MeshPtr{};
+    };
+    const auto before = reopen(fixture);
+    CHECK(before && before->vert_count() > 16384 && before->has_uvs());
+    if (!before || before->vert_count() <= 16384) return;
+    const Vec3 initial = before->positions[8192];
+    ed.command("edit vertex");
+    ed.command("vsel 8192");
+    ed.command("editop randomize");
+    ed.step_frame_headless();
+    ed.command("edit off");
+    g = ed.selected_object();
+    CHECK(g && g->get<MeshFilter>());
+    if (!g || !g->get<MeshFilter>()) return;
+    const auto edited = g->get<MeshFilter>()->mesh;
+    CHECK(edited && edited->vert_count() == before->vert_count());
+    if (!edited || edited->vert_count() != before->vert_count()) return;
+    const Vec3 moved = edited->positions[8192];
+    CHECK(length(moved - initial) > 0);
+    ed.step_frame_headless();
+    ed.command("paint on");
+    CHECK(ed.paint_for_test());
+    if (!ed.paint_for_test()) return;
+    Vec2 px;
+    CHECK(ed.project_for_test(g->world_position(), px));
+    ed.step_frame_headless();
+    const auto pixels = [&]() {
+      const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(15);
+      while (ed.surface_busy_for_test() && std::chrono::steady_clock::now() < until) {
+        ed.step_frame_headless();
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+      }
+      CHECK(!ed.surface_busy_for_test());
+      auto tex = bl::ProjectDestinationTests::preview(ed);
+      return tex && !tex->levels.empty() ? tex->levels[0].px8 : decltype(tex->levels[0].px8){};
+    };
+    const auto unpainted = pixels();
+    CHECK(!unpainted.empty());
+    ed.command(strprintf("paint dab %g %g", px.x, px.y));
+    ed.step_frame_headless();
+    const auto covered = [&]() {
+      const auto im = ed.paint_images_for_test();
+      return im && std::any_of(im->cover.begin(), im->cover.end(), [](uint8_t x) { return x != 0; });
+    };
+    CHECK(covered());
+    const auto painted = pixels();
+    CHECK(!painted.empty() && painted.size() == unpainted.size() && painted != unpainted);
+    ed.command("undo");
+    ed.step_frame_headless();
+    CHECK(ed.paint_images_for_test() && !covered());
+    CHECK(pixels() == unpainted);
+    ed.command("paint off");
+    ed.command("save " + scene);
+    const auto restored = reopen(scene);
+    CHECK(restored && restored->vert_count() == edited->vert_count());
+    if (!restored || restored->vert_count() != edited->vert_count()) return;
+    CHECK(length(restored->positions[8192] - moved) < 1e-5f);
+    CHECK(restored->corner_verts == edited->corner_verts && restored->face_offsets == edited->face_offsets);
+    CHECK(restored->has_uvs() && restored->uvs.size() == edited->uvs.size());
+    CHECK(std::equal(restored->uvs.begin(), restored->uvs.end(), edited->uvs.begin(), edited->uvs.end(),
+                     [](Vec2 a, Vec2 b) { return length(a - b) < 1e-5f; }));
+    const auto path = fs::join(project, "joined0908.glb");
+    if (fs::exists(path)) {
+      CHECK(fs::remove_file(path));
+      if (fs::exists(path)) return;
+    }
+    std::vector<LogEntry> log;
+    const size_t start = Log::fetch(0, log);
+    ed.command("export glb " + path);
+    // A surface update may defer export until its worker lands on the next frame.
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+    while ((!fs::exists(path) || ed.file_export_running_for_test()) && std::chrono::steady_clock::now() < deadline) {
+      ed.step_frame_headless();
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    std::string glb;
+    if (!fs::exists(path)) {
+      log.clear();
+      Log::fetch(start, log);
+      for (const auto &entry : log) std::printf("0908 export: %s\n", entry.text.c_str());
+    }
+    CHECK(!ed.file_export_running_for_test());
+    if (ed.file_export_running_for_test()) return;
+    CHECK(fs::read_file(path, glb) && glb.size() > 12 && glb.compare(0, 4, "glTF") == 0);
+    ImportResult imported;
+    CHECK(import_gltf_file(path, imported));
+    bool found = false;
+    for (const auto &node : imported.nodes)
+      if (node.mesh && node.mesh->has_uvs() && node.mesh->vert_count() > 16384)
+        for (const Vec3 &v : node.mesh->positions)
+          if (length(v - ed.selected_object()->world_matrix().point(moved)) < 1e-5f) found = true;
+    CHECK(found);
+}
+
+static void tests_joined_0908() {
+  test("0908: dense edit, paint, preview, undo, save, reopen, export and cancel on project switch", [] {
+    using Projects = bl::ProjectDestinationTests;
+    Projects::Scratch scratch;
+    const auto a = scratch.create("Edit/Studio"), b = scratch.create("Other/Studio");
+    {
+      Editor other;
+      Projects::setup(other, b);
+      other.scene().create("OtherProjectMarker");
+      other.scene().name = "Marker";
+      other.scene().path.clear();
+      other.save_project_for_test();
+    }
+    const char *duration = std::getenv("BLENDITY_SOAK_SECONDS");
+    const int seconds = duration ? std::atoi(duration) : 0;
+    CHECK(seconds >= 0 && seconds <= 7200);
+    if (seconds < 0 || seconds > 7200) return;
+    const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(seconds);
+    int cycle = 0;
+    do {
+      joined_edit_0908(a);
+      {
+        Editor ed;
+        Projects::setup(ed, a);
+        r35_add(ed, "Plane", "SourceFloor", {0, 0, 0}, {4, 1, 4}, Vec3(0.8f));
+        r35_sun_mode(ed, 2);
+        ed.scene().lighting.max_size = 256;
+        ed.scene().lighting.texels_per_unit = 8;
+        ed.set_async_jobs_for_test(true);
+        ed.command("bake start");
+        CHECK(ed.baking_for_test() && ed.bake_job_running_for_test());
+        ed.command("bake cancel");
+        CHECK(!ed.baking_for_test());
+      }
+      {
+        Editor next;
+        Projects::setup(next, b);
+        CHECK(fs::normalize(fs::parent(next.assets_dir_for_test())) == fs::normalize(b));
+        Projects::startup(next);
+        next.step_frame_headless();
+        CHECK(next.scene().find_by_name("OtherProjectMarker"));
+        CHECK(!next.baking_for_test() && !next.bake_job_running_for_test());
+        CHECK(next.lighting_data_for_test().empty() && !next.scene().find_by_name("SourceFloor"));
+        CHECK(!fs::exists(fs::join(b, "joined0908.glb")));
+      }
+      std::printf("0908 cycle %d completed\n", ++cycle);
+      std::fflush(stdout);
+    } while (std::chrono::steady_clock::now() < end);
+  });
+}
+
 void run_editor_tests() {
+  tests_joined_0908();
   bl::NoticeTests::run();
   bl::RenderStatusTests::run();
   bl::ProjectDestinationTests::run();

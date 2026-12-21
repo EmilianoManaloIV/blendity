@@ -16830,6 +16830,91 @@ static void tests_animation_0878() {
   });
 }
 
+static void tests_animation_0908() {
+  test("0908: both Scene views follow a layered hand pose through forward and backward scrubs", [] {
+    Editor ed;
+    ed.init_headless(960,720);
+    ed.force_cpu_views_for_test("0908 CPU picking");
+    ed.dock_reset_for_test("L(0:0)");
+    auto &scene = ed.scene();
+    scene.clear();
+    auto *arm = motions::mannequin(scene,"DualRig");
+    auto *hand = humanoid::map(scene,*arm).part[humanoid::RHand];
+    CHECK(hand);
+    if (!hand) return;
+    auto *marker = scene.create("HandMarker",hand);
+    marker->add<MeshFilter>()->mesh = primitives::cube(0.1f);
+    marker->add<MeshRenderer>();
+    ed.mark_changed_for_test("Set up two-view rig");
+    ed.select_for_test(arm->id,false);
+    ed.command("seq new DualView");
+    const auto moves = motions::starters();
+    for (int i = 0; i < 2; ++i) {
+      motions::Audition a;
+      std::string message, path;
+      CHECK(motions::audition(moves[i],&scene,arm->id,false,a,message));
+      CHECK(motions::save_new_clip(fs::parent(ed.assets_dir_for_test()),a.clip,path));
+      if (path.empty()) return;
+      ed.command("seq add \""+path+"\" "+std::to_string(i)+" 0 DualRig");
+    }
+    auto seq = ed.seq_for_test_sequence();
+    CHECK(seq && seq->tracks.size()==2);
+    if (!seq || seq->tracks.size()!=2) return;
+    seq->tracks[1].layer.mask = 1;
+    seq->touch();
+    auto isolated = scene.clone();
+    auto *root = isolated->find(arm->id);
+    auto *reference = isolated->find(hand->id);
+    CHECK(root && reference);
+    if (!root || !reference) return;
+    auto sample = [&](const Sequence &s, int frame) {
+      AnimValues values;
+      sample_sequence(s,float(frame),values,isolated.get());
+      apply_anim_values(values,root);
+      return reference->world_position();
+    };
+    Sequence walk = *seq;
+    walk.tracks.resize(1);
+    const Vec3 base = sample(walk,9);
+    CHECK(length(sample(*seq,9)-base)>0.01f);
+
+    SceneCamera cam;
+    cam.pivot = {0,1,0};
+    cam.distance = 4;
+    ed.set_scene_camera_for_test(cam);
+    ed.step_frame_headless();
+    ed.command("dock duplicate Scene");
+    ed.step_frame_headless();
+    auto *second = ed.window_for_test(1);
+    CHECK(second && second->view);
+    if (!second || !second->view) return;
+    second->view->cam.yaw = 35;
+    ed.command("seq preview on");
+    for (int frame : {0,9,18,0}) {
+      const Vec3 expected = sample(*seq,frame);
+      ed.command("seq frame "+std::to_string(frame));
+      ed.step_frame_headless();
+      ed.step_window_headless(1,{});
+      CHECK(length(hand->world_position()-expected)<1e-5f);
+      int x = 0, y = 0;
+      const auto rect = ed.scene_view_rect();
+      CHECK(ed.project_to_window(expected,x,y) && ed.scene_id_for_test(x-rect.x,y-rect.y)==marker->id);
+      // The window has swapped its renderer out. Project with its own camera and dimensions.
+      const auto &view = *second->view;
+      const auto r = view.scene_rect;
+      CHECK(!r.empty());
+      if (r.empty()) return;
+      const Vec4 clip = view.cam.proj((float)r.w/r.h) * view.cam.view() * Vec4(expected,1.0f);
+      CHECK(clip.w>0);
+      if (!(clip.w>0)) return;
+      x = (int)std::lround((0.5f+0.5f*clip.x/clip.w)*r.w);
+      y = (int)std::lround((0.5f-0.5f*clip.y/clip.w)*r.h);
+      CHECK(view.scene_rt.id_at(x,y)==marker->id);
+    }
+    ed.command("seq preview off");
+  });
+}
+
 static void tests_animation_0879() {
   test("0879: combine walk and gesture on two humanoids, preserve hips and planted feet, bake without touching sources", [] {
     Editor ed;
@@ -17103,6 +17188,7 @@ void run_animation_tests() {
   tests_animation_0858();
   tests_round300();
   tests_round301();
+  tests_animation_0908();
   tests_round302();
   tests_round303();
   tests_round304();

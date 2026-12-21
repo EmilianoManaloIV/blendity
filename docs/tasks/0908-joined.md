@@ -1,6 +1,6 @@
 # 0908: combined workflows
 
-- **Status:** approved
+- **Status:** in review
 - **Authorization:** owner-approved [1.2.2 plan](https://chatgpt.com/space/page_27e06990b5b48191aa5a8fca51abd6e2) and explicit instruction to implement all 32 tasks
 - **Requirements:** Q-05, Q-03, Q-04, Q-06
 - **Decisions:** ADR 0123 and ADR 0134
@@ -30,4 +30,6 @@ Stale outputs, mixed revisions, missing work and unmatched hardware can produce 
 - `changelog.d/0908-joined.md` and this task outcome.
 
 ## Outcome
-Pending implementation and independent verification.
+Run py -3 -B tools/verify_joined_122.py <test-binary> <fresh-output>. Check checks.json against the reviewed build log. The editor case reuses a source scene, checks the cached CPU texture and Undo, compares topology and UV values, reimports the edited GLB point in world space, cancels a running bake and loads the second project entry in a fresh editor. Animation scrubs both CPU views against an isolated pose. The runner records binary and log hashes. It does not establish isolated speedups or device parity. BLENDITY_SOAK_SECONDS drives multiple cycles inside one process with fresh editors. Live window transitions and long-lived editor retention remain separate checks.
+
+Hub follow-up. Independent review passed. Full Windows passed 34 editor and 29 two-view assertions. Seven editor cycles passed 226 checks. Joined stress and paired measurements remain open.
