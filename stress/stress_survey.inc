@@ -378,7 +378,7 @@ static bool wait_for_hit(Rig &r, int max_frames = 600) {
       measure_radius();
       return true;
     }
-    if (ed.paint_for_test() || ed.weight_paint_active_for_test()) {  // (the other modes' brushes have no hit test here: the centre is the object's)
+    if (ed.paint_for_test() || ed.weight_paint_active_for_test() || ed.vertex_paint_for_test()) {
       r.cx = r.view.x + (int)px.x, r.cy = r.view.y + (int)px.y;
       measure_radius();
       if (i > 20) return true;
@@ -390,6 +390,7 @@ static bool wait_for_hit(Rig &r, int max_frames = 600) {
 /* A stroke's frames: all of them, and those in which the brush did work. */
 struct StrokeFrames {
   Frames all, worked;
+  double release_start = 0;
 };
 
 /* A drag as the user makes it: press, `moves` moves along a spiral inward on the sphere, release; every frame timed.
@@ -426,6 +427,7 @@ static StrokeFrames stroke_frames(Editor &ed, const Rig &r, int brush_px, int mo
     p = at(i);
     timed(mouse(ET::MouseMove, (int)p.x, (int)p.y));
   }
+  out.release_start = now_seconds();
   step(ed, {mouse(ET::MouseUp, (int)p.x, (int)p.y)});
   step(ed);
   return out;
@@ -523,22 +525,101 @@ static void texture_paint_rows(Report &rep, int faces, int moves) {
   if (!ed.paint_for_test() || !wait_for_hit(r)) return rep.note("sculpt_paint: Paint Mode did not start on the " + size + " sphere; the texture paint row is left out");
   ed.command(strprintf("paint size %d", std::max(10, r.radius_px / 3)));
   ed.command("paint color 0.9 0.2 0.1");
+  std::string why;
+  auto surface = ed.surface_of_for_test(r.g, &why);
+  const uint64_t initial = surface ? procedural_texture_cache_hash(*surface) : 0;
+  // Observe only a warm preview. Asking for an uncached output could perform the work under test.
+  TexturePtr preview;
+  if (surface && procedural_texture_cached(surface->asset_path, initial))
+    preview = procedural_texture_output(*surface, 0);
+  std::vector<uint32_t> before;
+  if (preview && !preview->levels.empty()) before = preview->levels[0].px8;
+  bool pressed = false, visible = false;
   auto covered = [&] {
     const PaintImagesPtr im = ed.paint_images_for_test();
     double n = 0;
     if (im)
       for (uint8_t c : im->cover) n += c;
+    if (pressed && !before.empty()) {
+      if (im && im->size() == before.size() && preview->levels[0].px8.size() == before.size())
+        for (size_t i = 0; i < before.size(); ++i) {
+          const uint32_t c = im->color[i];
+          const uint32_t rgba = 0xff000000u | ((c >> 16) & 255u) | (c & 0xff00u) | ((c & 255u) << 16);
+          if (im->cover[i] && before[i] != rgba && preview->levels[0].px8[i] == rgba) {
+            visible = true;
+            break;
+          }
+        }
+      before.clear();
+    }
+    pressed = true;
     return n;
   };
   const StrokeFrames f = stroke_frames(ed, r, std::max(10, r.radius_px / 3), moves, covered);
   const PaintImagesPtr im = ed.paint_images_for_test();
+  const uint64_t target = surface ? procedural_texture_cache_hash(*surface) : initial;
+  auto ready = [&] {
+    return procedural_texture_cached(surface->asset_path, target) && !ed.surface_busy_for_test() &&
+           procedural_texture_cache_hash(*surface) == target;
+  };
+  double final_ms = -1;
+  if (surface && target != initial && im && ed.paint_last_step_bytes_for_test()) {
+    while (!ready() && now_seconds() - f.release_start < 10.0) step(ed);
+    if (ready()) final_ms = (now_seconds() - f.release_start) * 1000.0;
+  }
   size_t painted = 0;
   if (im)
     for (uint8_t c : im->cover) painted += c != 0;
   stroke_row(rep, "Texture paint, a stroke (round brush, 256 px maps)", size, f, size_text(painted) + " texels");
+  rep.note("0892 " + size + " press to changed preview frame (ms) " +
+           (visible ? f2(f.all.ms.front()) : "skipped (no changed albedo observed)") +
+           ", release to committed surface (ms) " + (final_ms >= 0 ? f2(final_ms) : "skipped (no fresh cache entry)"));
 }
 
-/* Weight paint is the program's vertex paint (there is no vertex-colour mode): a stroke on a bone's group. */
+static void vertex_paint_rows(Report &rep, int faces, int moves) {
+  Rig r = make_rig(faces);
+  if (!r.g) return rep.note("0892 skipped vertex paint (missing sphere)");
+  Editor &ed = *r.ed;
+  ed.command("vpaint on");
+  if (!ed.vertex_paint_for_test() || !wait_for_hit(r)) return rep.note("0892 skipped vertex paint (mode unavailable)");
+  const int radius = std::max(10, r.radius_px / 3);
+  ed.command(strprintf("vpbrush draw %d 1", radius));
+  ed.command("vpcolor 0 0.5 1 1");
+  auto red = [&] {
+    const Mesh &mesh = *r.g->mesh_filter()->mesh;
+    double sum = 0;
+    if ((size_t)mesh.active_color < mesh.color_attributes.size())
+      for (const Vec4 &c : mesh.color_attributes[(size_t)mesh.active_color].rgba) sum += c.x;
+    return sum;
+  };
+  const double start = red();
+  const StrokeFrames f = stroke_frames(ed, r, radius, moves, red);
+  stroke_row(rep, "Vertex paint, Draw", size_text((size_t)faces) + " faces", f, f2(start - red()) + " red removed");
+}
+
+static void sketch_pen_row(Report &rep, int moves) {
+  auto ed = fresh(1600, 900, true);
+  ed->command("sketch on");
+  step(*ed);
+  if (!ed->sketch_active_for_test()) return rep.note("0892 skipped Sketch (mode unavailable)");
+  const Recti view = ed->scene_view_rect();
+  auto pen = [&](ET type, int i) {
+    auto e = mouse(type, view.x + view.w / 3 + 240 * i / moves, view.y + view.h / 2 + i);
+    e.pointer = platform::Pointer::Pen;
+    e.pen = true;
+    e.pressure = 0.25f + 0.75f * (float)i / moves;
+    return e;
+  };
+  const size_t count = ed->sketch_for_test().strokes.size();
+  step(*ed, {pen(ET::MouseMove, 0)});
+  const double press = frame(*ed, {pen(ET::MouseDown, 0)});
+  for (int i = 1; i <= moves; ++i) step(*ed, {pen(ET::MouseMove, i)});
+  const double release = frame(*ed, {pen(ET::MouseUp, moves)});
+  if (ed->sketch_for_test().strokes.size() <= count) return rep.note("0892 skipped Sketch (no committed stroke)");
+  rep.note("0892 Sketch pen press frame (ms) " + f2(press) + ", release with corrected stroke (ms) " + f2(release));
+}
+
+/* A stroke on a bone's group. */
 static void weight_paint_rows(Report &rep, int faces, int moves) {
   Rig r = make_rig(faces);
   const std::string size = size_text((size_t)faces) + " faces";
@@ -570,7 +651,7 @@ static void test_sculpt_paint(Report &rep, const Options &o) {
   rep.title("Sculpt and paint strokes (round 504)",
             "Real mouse events through step_frame_headless on a sphere alone in the Scene view, with the jobs on workers as the app has them: a stroke of "
             "40 moves along a spiral inward on the sphere (quick: 12 on a 20k-face sphere), 1.5 dab spacings a move, with each Sculpt brush on a 100k- and a "
-            "500k-face sphere, then a texture-paint and a weight-paint stroke (Blendity's vertex paint is the weight paint) on the first size. A brush "
+            "500k-face sphere, then texture, vertex and weight paint on the first size and a Sketch pen stroke. A brush "
             "puts a dab down only when the pointer is a dab spacing from the last one, so a stroke has frames in which it works and frames that only "
             "move the pointer: 'frames that worked' counts the first (the brush's own counter moved: dabs made, texels covered, weights summed) and the "
             "times are theirs (weight paint: a frame worked when the weights changed - a dab changes only the vertices nearer its centre than the stroke's earlier dabs were), judged against the live-drag budget (16.7 ms median, none over 100 ms). Slow strokes of a few pixels a frame work "
@@ -583,8 +664,10 @@ static void test_sculpt_paint(Report &rep, const Options &o) {
   std::vector<std::vector<std::string>> parts;
   for (int faces : sizes) sculpt_rows(rep, faces, moves, problems, parts);
   if (gpu::available()) sculpt_rows(rep, sizes.back(), moves, problems, parts, true);
-  texture_paint_rows(rep, sizes[0], moves);
   weight_paint_rows(rep, sizes[0], moves);
+  vertex_paint_rows(rep, sizes[0], moves);
+  texture_paint_rows(rep, sizes[0], moves);
+  sketch_pen_row(rep, moves);
   rep.note("Where a Sculpt stroke's frame goes (round 508, part D): the mean over the stroke's frames, in ms; the dabs and the uploads are inside the UI's and the views' times.");
   rep.table(parts_header());
   for (const std::vector<std::string> &row : parts) rep.row(row);

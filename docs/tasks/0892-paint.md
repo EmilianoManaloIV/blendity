@@ -1,6 +1,6 @@
 # 0892: stroke latency
 
-- **Status:** approved
+- **Status:** in review
 - **Authorization:** owner-approved [1.2.2 plan](https://chatgpt.com/space/page_27e06990b5b48191aa5a8fca51abd6e2) and explicit instruction to implement all 32 tasks
 - **Requirements:** R-04, Q-03, Q-04, Q-06
 - **Decisions:** ADR 0123 and ADR 0134
@@ -32,4 +32,36 @@ A delayed result can outlive its scene. Exercise rapid changes, removal and reop
 - `changelog.d/0892-paint.md` and this task outcome.
 
 ## Outcome
-Pending implementation and independent verification.
+Candidate against 840457be. Ordinary strokes previously cleared colour and coverage snapshots
+for every pixel even though only Smudge and Blend read them. Those tools now size the buffers
+on demand and copy each marked tile before reading it. A 4096-square ordinary stroke avoids
+80 MiB of snapshot initialization. Dilation uses one byte of scratch mask per pixel instead of
+two, scans the original written mask directly, then limits later scans to the range reached.
+The first pass still scans the whole image. The per-dab row notifications and final stroke
+row span remain unchanged. The latter can include gaps between distant dabs and still needs
+GPU measurements. No preview generation was skipped.
+
+The previous serial reset marked every texel as already written on dab 255 and could reuse
+old Smudge snapshots. Mark 255 now means unused at rollover. Serial zero still drives the
+same jitter sequence. Smudge now tracks the last contributing centroid independently of
+serial zero and one. A negative initial coordinate means no texel has contributed yet.
+The editor test compares two turns with and without 252 stationary lead-in samples,
+checking both directions and committed colour and coverage after Undo and replay.
+The initial Windows run passed 12 painterly and 10 dilation checks before this review fix.
+The revised painterly case awaits a rerun.
+
+The editor painterly brush test adds 255 low-flow dabs and Undo. The render 0892 case checks
+masked padding, channel preservation, ties and callback order. A separate JavaScript model
+compared 5,000 ordered fill traces with no differences (seed 892, LCG 1664525 and 1013904223
+modulo 2^32, widths 1–24, heights 1–20, passes 1–12). This did not execute the C++ tests.
+
+Run `sculpt_paint` on comparison and joined builds with identical instrumentation. The 0892
+note reports the press frame only when a covered preview texel changed to the dab colour.
+It measures headless albedo feedback, not monitor presentation. Release waits up to ten
+seconds for a changed, current cache hash and idle surface worker. Missing observations are
+reported separately. Vertex Draw, weight Add and Sketch pen input are separate workloads.
+Run `editor`, `render`, `sketch` and `modeling` (vertex and weight paint) under the Hub schedule.
+Builds, timings, GPU inspection, layered alpha, large canvases, cancellation, export, reopen,
+independent review and comparison with 0882 remain pending. No measured speedup claimed.
+
+Hub follow-up. Independent review passed. Full Windows passed 19 brush checks including rollover and 12 padding checks. Joined stress and paired measurements remain open.

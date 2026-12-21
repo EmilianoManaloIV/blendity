@@ -43,6 +43,14 @@ inline uint32_t pack_srgb(Vec3 c) {
   auto ch = [](float v) { return (uint32_t)display::linear_to_srgb8(std::max(0.0f, std::min(1.0f, v))); };
   return 0xFF000000u | ch(c.x) << 16 | ch(c.y) << 8 | ch(c.z);
 }
+// At wrap, zero is a live dab. Reserve 255 as the unused mark for both writes and snapshots.
+void advance_paint_dab(uint8_t &serial, std::vector<uint8_t> &writes, std::vector<uint8_t> &snapshots) {
+  if (++serial != 255) return;
+  std::fill(writes.begin(), writes.end(), 255);
+  std::fill(snapshots.begin(), snapshots.end(), 255);
+  serial = 0;
+}
+
 inline uint32_t to_rgba8(uint32_t argb) { return 0xFF000000u | ((argb >> 16) & 0xFF) | (argb & 0xFF00u) | (argb & 0xFF) << 16; }  // (Texture::Level packs R low)
 inline uint8_t lerp8(uint8_t a, float b, float k) { return (uint8_t)std::lround(a + (b * 255.0f - a) * k); }
 inline uint32_t lerp_argb(uint32_t a, uint32_t b, float k) {
@@ -270,6 +278,8 @@ bool Editor::paint_begin_stroke_images() {
   paint_stroke_dab_.assign(im.size(), 0);
   paint_written_.assign(im.size(), 0);
   paint_dab_serial_ = 0;
+  // Texel coordinates are nonnegative. Until a dab contributes weight there is no previous centre.
+  paint_dab_centroid_prev_ = {-1.0f, -1.0f};
   paint_rows_y0_ = im.h, paint_rows_y1_ = 0;
   paint_dab_rows_y0_ = im.h, paint_dab_rows_y1_ = 0;
   paint_view_tex_ = procedural_texture_output(*paint_surface_, 0);  // (the material's albedo: written as the stroke goes)
@@ -286,7 +296,6 @@ bool Editor::paint_begin_stroke_images() {
     }
   }
   paint_snap_tile_dab_.assign(paint_tile_slot_.size(), 0);
-  paint_snap_color_.assign(im.size(), 0), paint_snap_cover_.assign(im.size(), 0);
   return true;
 }
 
@@ -378,7 +387,7 @@ void Editor::paint_dab_finish() {
   }
   if (paint_centroid_n_ > 0.0f) {
     const Vec2 c = paint_dab_centroid_ / paint_centroid_n_;
-    if (paint_dab_serial_ > 1) {
+    if (paint_dab_centroid_prev_.x >= 0.0f) {
       const Vec2 d = c - paint_dab_centroid_prev_;
       if (length(d) > 0.5f) paint_smudge_dir_ = d;  // (texel space, its length the dab's step in texels: Smudge's pull)
     }
@@ -403,8 +412,11 @@ uint32_t Editor::paint_snap_at(size_t i, bool &covered) {
 void Editor::paint_snap_tile(int tx, int ty) {
   const size_t slot = (size_t)ty * paint_tiles_x_ + tx;
   if (slot >= paint_snap_tile_dab_.size() || paint_snap_tile_dab_[slot] == paint_dab_serial_) return;
-  paint_snap_tile_dab_[slot] = paint_dab_serial_;
   const PaintImages &im = *paint_images_;
+  // Only Smudge and Blend read snapshots. Each marked tile is copied in full before use.
+  if (paint_snap_color_.size() != im.size()) paint_snap_color_.resize(im.size());
+  if (paint_snap_cover_.size() != im.size()) paint_snap_cover_.resize(im.size());
+  paint_snap_tile_dab_[slot] = paint_dab_serial_;
   const int x0 = tx * kPaintTile, y0 = ty * kPaintTile, x1 = std::min(im.w, x0 + kPaintTile), y1 = std::min(im.h, y0 + kPaintTile);
   for (int y = y0; y < y1; y++) {
     const size_t a = (size_t)y * im.w + x0, n = (size_t)(x1 - x0);
@@ -670,13 +682,12 @@ void Editor::paint_dab(const Recti &view, float x, float y, float pressure) {
   const float weight = paint_brush_.pressure == 1 ? pressure : 1.0f;
   const float radius = std::max(1.0f, paint_brush_.radius * ui_.scale * (paint_brush_.pressure == 2 ? std::max(0.1f, pressure) : 1.0f));
   paint_erase_ = paint_brush_.erase || ui_.in.eraser;
-  paint_dab_serial_++;
+  advance_paint_dab(paint_dab_serial_, paint_stroke_dab_, paint_snap_tile_dab_);
   paint_dab_rows_y0_ = paint_images_->h, paint_dab_rows_y1_ = 0;
   {  // (task 0247: the drag's direction on screen turns the Flat tip; the texel-space direction for Smudge follows from the centroids)
     const Vec2 d = Vec2(x, y) - paint_last_px_;
     if (length(d) > 0.5f) paint_dab_dir_ = d, paint_dir_known_ = true;
   }
-  if (paint_dab_serial_ == 255) std::fill(paint_stroke_dab_.begin(), paint_stroke_dab_.end(), 0), paint_dab_serial_ = 0;  // (a long stroke: the per-dab marks start over)
   paint_dab_begin(pressure);
   const Mat4 &W = g->world_matrix();
   const Mesh &mesh = *mf->mesh;
@@ -716,12 +727,11 @@ void Editor::paint_world_dab(Vec3 hit, Vec3 axis, Vec3 right, Vec3 down, float r
   pressure = pen_pressure(std::isfinite(pressure) ? std::clamp(pressure, 0.0f, 1.0f) : 1.0f);
   const float weight = paint_brush_.pressure == 1 ? pressure : 1.0f;
   const float r = std::max(1e-4f, radius * (paint_brush_.pressure == 2 ? std::max(0.1f, pressure) : 1.0f));
-  paint_dab_serial_++;
+  advance_paint_dab(paint_dab_serial_, paint_stroke_dab_, paint_snap_tile_dab_);
   paint_dab_rows_y0_ = paint_images_->h, paint_dab_rows_y1_ = 0;
   const Vec3 moved = hit - paint_last_world_;
   if (paint_dabbed_ && length(moved) > r * 0.05f) paint_dab_dir_ = Vec2(dot(moved, right), dot(moved, down)), paint_dir_known_ = true;  // (the drag's direction for the Flat tip and Smudge)
   paint_last_world_ = hit;
-  if (paint_dab_serial_ == 255) std::fill(paint_stroke_dab_.begin(), paint_stroke_dab_.end(), 0), paint_dab_serial_ = 0;
   paint_dab_begin(pressure);
   const Mat4 inv = W.inverse();
   const Vec3 hl = inv.point(hit);
@@ -904,7 +914,7 @@ bool Editor::paint_fill(const std::string &what, float x, float y) {
   }
   const Mat4 &W = g->world_matrix();
   paint_erase_ = paint_brush_.erase;
-  paint_dab_serial_++;
+  advance_paint_dab(paint_dab_serial_, paint_stroke_dab_, paint_snap_tile_dab_);
   paint_dab_begin(1.0f);
   paint_filling_ = true;
   size_t n = 0;
@@ -936,13 +946,12 @@ bool Editor::paint_dab_uv(float u, float v, float pressure) {
   const float weight = paint_brush_.pressure == 1 ? pressure : 1.0f;
   const float radius = std::min((float)std::max(im.w, im.h), std::max(1.0f, paint_brush_.radius * (paint_brush_.pressure == 2 ? std::max(0.1f, pressure) : 1.0f)));
   if (own) paint_erase_ = paint_brush_.erase || ui_.in.eraser;
-  paint_dab_serial_++;
+  advance_paint_dab(paint_dab_serial_, paint_stroke_dab_, paint_snap_tile_dab_);
   const float cx = u * im.w, cy = (1.0f - v) * im.h;
-  if (paint_centroid_n_ > 0.0f) {  // (the drag on the canvas: from the last dab's centre, in texels)
+  if (paint_dab_centroid_prev_.x >= 0.0f) {  // (the drag on the canvas: from the last contributing dab's centre, in texels)
     const Vec2 d = Vec2(cx, cy) - paint_dab_centroid_prev_;
     if (length(d) > 0.5f) paint_dab_dir_ = d, paint_smudge_dir_ = d, paint_dir_known_ = true;
   }
-  if (paint_dab_serial_ == 255) std::fill(paint_stroke_dab_.begin(), paint_stroke_dab_.end(), 0), paint_dab_serial_ = 0;
   paint_dab_begin(pressure);
   const int x0 = std::max(0, (int)std::floor(cx - radius)), x1 = std::min(im.w - 1, (int)std::ceil(cx + radius));
   const int y0 = std::max(0, (int)std::floor(cy - radius)), y1 = std::min(im.h - 1, (int)std::ceil(cy + radius));

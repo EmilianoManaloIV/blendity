@@ -5853,6 +5853,7 @@ class Editor {
   std::vector<uint32_t> paint_tile_slot_;
   std::vector<uint8_t> paint_stroke_alpha_, paint_stroke_dab_, paint_written_;  // per texel, for the stroke: the weight built so far, the dab that last wrote it, written at all
   uint8_t paint_dab_serial_ = 0;
+  friend struct PaintTurnTests;
   std::map<std::string, PaintImagesPtr> paint_images_by_base_;  // a layer's images by their file base: kept across a texture's text restore
   size_t paint_last_step_bytes_ = 0;
   /* Task 0246: 2D painting on the Textures window's canvas, and a stencil over the Scene view. */

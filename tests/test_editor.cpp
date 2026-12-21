@@ -4175,6 +4175,33 @@ static void tests_round392() {
   });
 }
 
+namespace bl {
+struct PaintTurnTests {
+  // Like the paint stroke command, but with two turns at serials zero and one.
+  static void smudge(Editor &ed, Vec2 start, int stationary) {
+    const Recti view = ed.scene_rect_;
+    const bool began = ed.paint_begin_stroke(view, start.x, start.y);
+    CHECK(began);
+    if (!began) return;
+    auto dab = [&](Vec2 p) {
+      ed.paint_dab(view, p.x, p.y, 1.0f);
+      ed.paint_last_px_ = p;
+    };
+    for (int i = 0; i < stationary; ++i) dab(start);
+    dab(start);
+    dab(start + Vec2(8, 0));
+    for (Vec2 turn : {Vec2(8, 8), Vec2(16, 8)}) {
+      const Vec2 previous = ed.paint_dab_centroid_prev_;
+      dab(start + turn);
+      const Vec2 step = ed.paint_dab_centroid_prev_ - previous;
+      CHECK(length(step) > 0.5f && length(ed.paint_smudge_dir_ - step) < 1e-5f);
+    }
+    dab(start + Vec2(24, 8));
+    ed.paint_end_stroke();
+  }
+};
+}  // namespace bl
+
 static void tests_round267() {
   test("the painterly brush (ADR 0083): a Bristle stamp has several peaks inside the disc and a Round one, a Flat tip turned 90 degrees swaps its extents; a wet blue stroke over red ends between them; jitter 0 paints the exact colour and jitter 0.2 in value stays within it; a checker grain halves the painted texels; Smudge pulls a patch's edge along the drag", [] {
     Editor ed;
@@ -4339,6 +4366,30 @@ static void tests_round267() {
     }
     std::printf("    smudge: %zu red texels before, %zu after; the red's centre moved from texel column %.1f to %.1f (the screen drag runs toward %s in this face's texels: the paint goes with it)\n", red_before, red_after, cx_before, cx_after, drag_sign > 0.0f ? "+x" : "-x");
     CHECK(red_before > 0 && red_after > red_before && (cx_after - cx_before) * drag_sign > 1.0f);
+    // 0892: the same turns before and across rollover must pull the same paint.
+    if (!im) return;
+    ed.command("undo");
+    ed.command("paint brush smudge");
+    const Vec2 start(px.x - 30.0f, px.y);
+    PaintTurnTests::smudge(ed, start, 0);
+    const auto reference_color = im->color;
+    const auto reference_cover = im->cover;
+    ed.command("undo");
+    PaintTurnTests::smudge(ed, start, 252);
+    CHECK(im->color == reference_color && im->cover == reference_cover);
+    ed.command("undo");
+    ed.command("paint brush round");
+    // 0892: a press plus 254 samples must contribute all 255 increments, including serial zero.
+    ed.command("undo");
+    CHECK(count() == 0);
+    b.flow = 1.0f / 255.0f;
+    b.opacity = b.hardness = 1.0f;
+    b.pressure = 0;
+    stroke(px.x, px.x, 254);
+    const auto full = ed.paint_images_for_test();
+    CHECK(full && std::find(full->cover.begin(), full->cover.end(), 255) != full->cover.end());
+    ed.command("undo");
+    CHECK(count() == 0);
     ed.command("paint off");
   });
 }

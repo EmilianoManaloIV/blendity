@@ -95,19 +95,27 @@ void PaintLayer::apply_point(TexPoint &p, float u, float v, const LayerContext &
 
 void paint_dilate(PaintImages &im, const std::vector<uint8_t> &written, const std::vector<float> *allowed, int texels, const std::function<void(size_t)> &on_fill) {
   if (im.empty() || texels <= 0 || written.size() != im.size()) return;
-  std::vector<uint8_t> front = written;  // (the texels whose neighbours this pass fills)
-  std::vector<uint8_t> next(im.size(), 0);
+  // Read the initial mask directly. Later passes scan only the span reached by the last pass,
+  // in ascending index order so competing colours still choose the same source.
+  std::vector<uint8_t> marks(im.size(), 0);
+  size_t begin = 0, end = im.size();
+  uint8_t current = 2;
   for (int pass = 0; pass < texels; pass++) {
     std::vector<std::pair<size_t, size_t>> fills;  // (the texel, the written one it takes: once a pass)
-    for (size_t i = 0; i < im.size(); i++) {
-      if (!front[i]) continue;
+    const uint8_t next = current == 1 ? 2 : 1;
+    const auto active = [&](size_t i) { return pass == 0 ? written[i] != 0 : marks[i] == current; };
+    size_t first = im.size(), last = 0;
+    for (size_t i = begin; i < end; i++) {
+      if (!active(i)) continue;
       const int x = (int)(i % im.w), y = (int)(i / im.w);
       auto grow = [&](int xx, int yy) {
         if (xx < 0 || yy < 0 || xx >= im.w || yy >= im.h) return;
         const size_t j = (size_t)yy * im.w + xx;
-        if (front[j] || next[j] || im.cover[j] >= im.cover[i]) return;  // (painted already, or more so, or taken this pass)
+        if (active(j) || marks[j] == next || im.cover[j] >= im.cover[i]) return;  // (painted already, or more so, or taken this pass)
         if (allowed && (*allowed)[j] < 0.5f) return;                    // (the gap between islands is not an island)
-        next[j] = 1;
+        marks[j] = next;
+        first = std::min(first, j);
+        last = std::max(last, j + 1);
         fills.push_back({j, i});
       };
       grow(x - 1, y), grow(x + 1, y), grow(x, y - 1), grow(x, y + 1);
@@ -119,8 +127,11 @@ void paint_dilate(PaintImages &im, const std::vector<uint8_t> &written, const st
       im.rough[f.first] = im.rough[f.second], im.metal[f.first] = im.metal[f.second], im.height[f.first] = im.height[f.second];
       im.cover[f.first] = im.cover[f.second], im.channels[f.first] |= im.channels[f.second];
     }
-    front.swap(next);
-    std::fill(next.begin(), next.end(), 0);
+    if (pass > 0 && pass + 1 < texels)
+      std::replace(marks.begin() + begin, marks.begin() + end, current, uint8_t(0));
+    current = next;
+    begin = first;
+    end = last;
   }
 }
 

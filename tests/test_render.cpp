@@ -14547,4 +14547,39 @@ void run_render_tests() {
   tests_round671_point_light_range();
   tests_round666_transparency_bands();
   tests_round896_materials();
+  test("0892: paint padding keeps the first colour at ties and stops at a mask", [] {
+    PaintImages im;
+    im.reset(11, 1);
+    std::vector<uint8_t> written(11, 0);
+    std::vector<float> allowed(11, 1.0f);
+    allowed[9] = 0.0f;
+    written[3] = written[5] = 255;
+    im.cover[3] = 96;
+    im.cover[5] = 192;
+    im.color[3] = 0xffff0000u;
+    im.color[5] = 0xff0000ffu;
+    im.channels[3] = 1;
+    im.channels[4] = 2;
+    std::vector<size_t> order;
+    paint_dilate(im, written, &allowed, 5, [&](size_t i) {
+      CHECK(im.cover[i] == 0);
+      order.push_back(i);
+    });
+    const std::vector<size_t> expected{2, 4, 6, 1, 7, 0, 8};
+    CHECK(order == expected);
+    CHECK(im.color[4] == im.color[3] && im.channels[4] == 3 && im.cover[4] == 96);
+    CHECK(im.cover[0] == 96 && im.cover[8] == 192 && im.cover[9] == 0 && im.cover[10] == 0);
+    // A stronger vertical front crosses an existing band and revisits the first pass.
+    im.reset(1, 6);
+    written.assign(6, 0);
+    written[1] = written[5] = 1;
+    im.cover[1] = 96;
+    im.cover[2] = 128;
+    im.cover[5] = 192;
+    order.clear();
+    paint_dilate(im, written, nullptr, 5, [&](size_t i) { order.push_back(i); });
+    const std::vector<size_t> revisited{0, 4, 3, 2, 1, 0};
+    CHECK(order == revisited);
+    CHECK(im.cover == std::vector<uint8_t>(6, 192));
+  });
 }
