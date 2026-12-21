@@ -296,11 +296,11 @@ bool import_obj_file(const std::string &path, ImportResult &out) {
         a = skip_ws(a, le);
         if (a >= le || *a == '\r') break;
         long vi = 0;
-        parse_int(a, le, vi);
-        const char *slash = a;
+        const char *slash = parse_int(a, le, vi);
         while (slash < le && *slash != '/' && *slash != ' ' && *slash != '\t' && *slash != '\r') slash++;
         long ti = 0;
-        if (slash < le && *slash == '/' && slash + 1 < le && slash[1] != '/') parse_int(slash + 1, le, ti);
+        a = slash;
+        if (slash < le && *slash == '/' && slash + 1 < le && slash[1] != '/') a = parse_int(slash + 1, le, ti);
         while (a < le && *a != ' ' && *a != '\t' && *a != '\r') a++;
         if (vi < 0) vi = (long)v.size() + vi + 1;
         if (ti < 0) ti = (long)vt.size() + ti + 1;
@@ -506,6 +506,11 @@ bool import_fbx_file(const std::string &path, ImportResult &out) {
       m->name = ustr(fm->name).empty() ? node.name : ustr(fm->name);
       /* Geometry may have its own offset from the node (FBX geometric transform). */
       const ufbx_matrix &g = n->geometry_to_node;
+      // ufbx already decoded these arrays. Grow the destination once during conversion.
+      m->positions.reserve(fm->vertices.count);
+      m->face_offsets.reserve(fm->faces.count + 1);
+      m->corner_verts.reserve(fm->vertex_indices.count);
+      if (fm->vertex_uv.exists) m->uvs.reserve(fm->vertex_indices.count);
       for (size_t vi = 0; vi < fm->vertices.count; vi++) {
         ufbx_vec3 p = fm->vertices.data[vi];
         m->add_vert({-(float)(g.m00 * p.x + g.m01 * p.y + g.m02 * p.z + g.m03), (float)(g.m10 * p.x + g.m11 * p.y + g.m12 * p.z + g.m13),
@@ -515,6 +520,7 @@ bool import_fbx_file(const std::string &path, ImportResult &out) {
       /* Task 0533: the first colour set (LayerElementColor), per corner as FBX keeps it, sRGB as Blender reads it. */
       const bool has_col = fm->vertex_color.exists;
       std::vector<Vec4> corner_cols;
+      if (has_col) corner_cols.reserve(fm->vertex_indices.count);
       std::vector<uint32_t> fv;
       std::vector<Vec2> fuv;
       std::vector<Vec4> fcol;

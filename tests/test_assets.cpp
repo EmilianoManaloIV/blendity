@@ -12,6 +12,7 @@
 #include "../src/render/video_encode.h"
 #include "../src/core/json.h"
 #include "../src/scene/budget.h"
+#include "../src/scene/import_splat.h"
 #include "../src/scene/visemes.h"
 #include "../src/scene/humanoid.h"
 #include "../src/scene/colliders.h"
@@ -17934,5 +17935,90 @@ void run_assets_tests() {
     CHECK(opened.path == first && save_scene_text(opened) == before);
     CHECK(load_scene_text("blendity_scene 1\nscene \"\"\nrender\nSamples 29\nend", opened, error));
     CHECK(opened.name.empty() && opened.render.samples == 29);
+  });
+  test("0902: sparse material slots preserve primitive order and UVs on GLB, glTF and FBX reopen", [] {
+    MeshPtr mesh = primitives::cube();
+    mesh->face_material = {5, 0, 2, 5, 0, 2};
+    ExportItem item;
+    item.name = "Panels";
+    item.mesh = mesh.get();
+    item.world = Mat4::identity();
+    for (int i = 0; i < 6; ++i) item.materials.push_back(make_material("Panel" + std::to_string(i), Vec3(0.5f)));
+    const std::string base = fs::join(test_dir(), "0902-panels");
+    std::string bin;
+    const std::string glb = export_gltf({item}, export_defaults((int)ExportFormat::GLB), true, "", nullptr);
+    const Json json = r351_glb_json(glb);
+    const Json &prims = json["meshes"][0]["primitives"];
+    CHECK(prims.size() == 3);
+    CHECK(prims[0]["extras"]["slot"].integer() == 0 && prims[1]["extras"]["slot"].integer() == 2 && prims[2]["extras"]["slot"].integer() == 5);
+    for (const Json &prim : prims.arr) CHECK(json["accessors"][prim["indices"].integer()]["count"].integer() == 12);
+    CHECK(fs::write_file(base + ".glb", glb));
+    CHECK(fs::write_file(base + ".gltf", export_gltf({item}, export_defaults((int)ExportFormat::GLTF), false, "0902-panels.bin", &bin)));
+    CHECK(fs::write_file(base + ".bin", bin));
+    CHECK(fs::write_file(base + ".fbx", export_fbx({item}, export_defaults((int)ExportFormat::FBX))));
+    for (const char *ext : {".glb", ".gltf", ".fbx"}) {
+      ImportResult back;
+      CHECK(import_model(base + ext, back));
+      size_t triangles = 0;
+      for (const ImportedNode &node : back.nodes) {
+        if (!node.mesh) continue;
+        CHECK(node.mesh->has_uvs());
+        for (size_t f = 0; f < node.mesh->face_count(); ++f) triangles += node.mesh->face_size(f) - 2;
+      }
+      CHECK(triangles == 12);
+    }
+  });
+  test("0902: grouped GLB keeps primary and baked UVs paired in source triangle order", [] {
+    MeshPtr mesh = primitives::cube();
+    mesh->face_material = {5, 0, 2, 5, 0, 2};
+    const auto &rm = mesh->render_mesh();
+    // Distinct chart coordinates force one exported vertex per triangle corner.
+    std::vector<Vec2> chart;
+    for (size_t i = 0; i < rm.tri_corner.size(); ++i) chart.emplace_back(float(i) / 64.f, float(i + 1) / 64.f);
+    ExportItem item;
+    item.mesh = mesh.get();
+    item.world = Mat4::identity();
+    item.baked_uv = &chart;
+    const std::string glb = export_gltf({item}, export_defaults((int)ExportFormat::GLB), true, "", nullptr);
+    const Json json = r351_glb_json(glb);
+    const Json &prims = json["meshes"][0]["primitives"];
+    CHECK(prims.size() == 3);
+    size_t p = 0;
+    for (int slot : {0, 2, 5}) {
+      const Json &prim = prims[p++];
+      CHECK(prim["extras"]["slot"].integer() == slot);
+      std::vector<float> primary, baked;
+      for (size_t t = 0; t < rm.tri_face.size(); ++t) {
+        if (mesh->material_of(rm.tri_face[t]) != slot) continue;
+        for (size_t k : {0u, 2u, 1u}) {  // glTF reverses the winding
+          const size_t i = 3 * t + k;
+          const Vec2 uv = mesh->uvs[rm.tri_corner[i]];
+          primary.insert(primary.end(), {uv.x, 1.f - uv.y});
+          baked.insert(baked.end(), {chart[i].x, 1.f - chart[i].y});
+        }
+      }
+      CHECK(primary.size() == 24);
+      CHECK(r351_glb_floats(glb, json, (size_t)prim["attributes"]["TEXCOORD_0"].integer()) == primary);
+      CHECK(r351_glb_floats(glb, json, (size_t)prim["attributes"]["TEXCOORD_1"].integer()) == baked);
+    }
+  });
+  test("0902: ASCII PLY skips nonempty metadata rows and rejects missing points before decoding", [] {
+    const std::string prefix = "ply\nformat ascii 1.0\nelement metadata 2\nproperty int id\nelement vertex 2\n"
+                               "property float x\nproperty float y\nproperty float z\nend_header\n17\n \r\n19\n1 2 3\n";
+    SplatReadReport bad, good;
+    CHECK(!read_ply_point_cloud(prefix, bad) && bad.error == "PLY: the file ends before its points do");
+    const PointCloudPtr pc = read_ply_point_cloud(prefix + "4 5 6", good);
+    CHECK(pc && pc->count() == 2 && pc->position[0].x == -1 && pc->position[1].x == -4);
+  });
+  test("0902: OBJ signed corner indices and normal suffixes import after a failed read", [] {
+    const std::string path = fs::join(test_dir(), "0902-corners.obj");
+    const std::string header = "v 0 0 0\nv 1 0 0\nv 0 1 0\nvt 0 0\nvt 1 0\nvt 0 1\nvn 0 0 1\n";
+    ImportResult result;
+    CHECK(fs::write_file(path, header + "f 1//1 2//1 4//1\n"));
+    ImportResult failed;
+    CHECK(!import_model(path, failed) && failed.error.find("bad vertex index") != std::string::npos);
+    CHECK(fs::write_file(path, header + "f +1/1/1\t-2/-2/1 3/3/1\r\n"));
+    CHECK(import_model(path, result));
+    CHECK(result.nodes.size() == 1 && result.nodes[0].mesh && result.nodes[0].mesh->face_count() == 1 && result.nodes[0].mesh->has_uvs());
   });
 }

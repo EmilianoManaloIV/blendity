@@ -13,6 +13,7 @@
 #include <charconv>
 #include <cmath>
 #include <cstring>
+#include <map>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -1971,15 +1972,27 @@ std::string export_gltf(const std::vector<ExportItem> &items, const ExportOption
     const bool uv = o.uvs && m.has_uvs();
     std::string prims;
     const int slots = std::max(1, m.material_count());
-    for (int slot = 0; slot < slots; slot++) {
+    // Keep the direct walk for one or two slots. For many materials visit each source
+    // record once to group it, preserving both ascending slot order and source order.
+    const size_t records = p.baked ? p.baked->tri_face.size() : m.face_count();
+    std::map<int, std::vector<size_t>> groups;
+    if (slots > 2) {
+      for (size_t i = 0; i < records; ++i) {
+        const int slot = m.material_of(p.baked ? p.baked->tri_face[i] : i);
+        if (slot >= 0) groups[slot].push_back(i);
+      }
+    }
+    auto write_slot = [&](int slot, const std::vector<size_t> *group) {
+      const size_t count = group ? group->size() : records;
       SplitVerts sv;
       sv.ids = o.vertex_ids;
       sv.ca = m.render_colors();  // (task 0525)
       std::vector<uint32_t> idx;
       if (p.baked) {
-        for (size_t t = 0; t < p.baked->tri_face.size(); t++) {
+        for (size_t r = 0; r < count; r++) {
+          const size_t t = group ? (*group)[r] : r;
           const size_t f = p.baked->tri_face[t];
-          if (m.material_of(f) != slot) continue;
+          if (!group && m.material_of(f) != slot) continue;
           // prepare reversed each polygon. Mirror its corner addresses and reverse triangle winding once.
           for (size_t k : {0u, 2u, 1u}) {
             const size_t i = 3 * t + k;
@@ -1988,24 +2001,25 @@ std::string export_gltf(const std::vector<ExportItem> &items, const ExportOption
           }
         }
       }
-      else for (size_t f = 0; f < m.face_count(); f++) {
-        if (m.material_of(f) != slot) continue;
+      else for (size_t r = 0; r < count; r++) {
+        const size_t f = group ? (*group)[r] : r;
+        if (!group && m.material_of(f) != slot) continue;
         meshops::triangulate_face_local(m, f, local);
         for (uint32_t l : local) idx.push_back(sv.add(p, m.face_offsets[f] + l, o.normals, uv));
       }
-      if (idx.empty()) continue;
+      if (idx.empty()) return;
       const int pa = vec_accessor(sv.pos, true);
       std::string attrs = strprintf("\"POSITION\":%d", pa);
       if (o.normals) attrs += strprintf(",\"NORMAL\":%d", vec_accessor(sv.nrm, false));
       if (uv) {
-        std::vector<Vec2> t = sv.uv;
+        std::vector<Vec2> &t = sv.uv;
         for (Vec2 &q : t) q.y = 1.0f - q.y;  // glTF's UV origin is the image's top left
         const int view = add_view(t.data(), t.size() * sizeof(Vec2), 34962);
         accessors.push_back(strprintf("{\"bufferView\":%d,\"componentType\":5126,\"count\":%zu,\"type\":\"VEC2\"}", view, t.size()));
         attrs += strprintf(",\"TEXCOORD_0\":%zu", accessors.size() - 1);
       }
       if (!sv.uv2.empty()) {  // (round 353: the lightmap UVs)
-        std::vector<Vec2> t = sv.uv2;
+        std::vector<Vec2> &t = sv.uv2;
         for (Vec2 &q : t) q.y = 1.0f - q.y;
         const int view = add_view(t.data(), t.size() * sizeof(Vec2), 34962);
         accessors.push_back(strprintf("{\"bufferView\":%d,\"componentType\":5126,\"count\":%zu,\"type\":\"VEC2\"}", view, t.size()));
@@ -2042,6 +2056,12 @@ std::string export_gltf(const std::vector<ExportItem> &items, const ExportOption
       const int mat = material_of(slot_material(p, slot));
       if (mat >= 0) prim += strprintf(",\"material\":%d", mat);
       prims += (prims.empty() ? "" : ",") + prim + "}";
+    };
+    if (slots > 2) {
+      for (const auto &group : groups) write_slot(group.first, &group.second);
+    }
+    else {
+      for (int slot = 0; slot < slots; ++slot) write_slot(slot, nullptr);
     }
     if (prims.empty()) continue;
     meshes.push_back("{\"name\":\"" + json_escape(p.name) + "\",\"primitives\":[" + prims + "]" + gltf_target_names(p) + "}");

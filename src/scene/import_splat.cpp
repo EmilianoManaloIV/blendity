@@ -557,22 +557,29 @@ static PointCloudPtr read_ply_cloud(const PlyHeader &h, const std::string &data,
     uint64_t skip = 0;
     for (const PlyElem &el : h.elems) {
       if (&el == v) break;
+      // Each preceding record needs at least one byte. Bound the sum before adding.
+      if (el.count > data.size() - skip) {
+        report.error = "PLY: the file ends before its points do";
+        return nullptr;
+      }
       skip += el.count;
     }
     const char *e = data.data() + data.size();
-    for (const char *q = data.data() + h.body; q < e && lines.size() < skip + v->count;) {
+    for (const char *q = data.data() + h.body; q < e && lines.size() < v->count;) {
       const char *nl = (const char *)std::memchr(q, '\n', (size_t)(e - q));
       const char *le = nl ? nl : e;
       const char *a = q;
       while (a < le && std::isspace((unsigned char)*a)) a++;
-      if (a < le) lines.push_back({a, le});
+      if (a < le) {
+        if (skip) --skip;
+        else lines.push_back({a, le});
+      }
       q = nl ? nl + 1 : e;
     }
-    if (lines.size() < skip + v->count) {
+    if (lines.size() < v->count) {
       report.error = "PLY: the file ends before its points do";
       return nullptr;
     }
-    lines.erase(lines.begin(), lines.begin() + (ptrdiff_t)skip);
   }
 
   /* The SH as the file has them: f_rest channel-major (all R, then G, then B). */
