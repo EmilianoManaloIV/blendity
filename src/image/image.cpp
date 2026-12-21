@@ -1719,6 +1719,7 @@ void apply_alpha_usage(Bitmap &bmp, int alpha_usage) {
 TexturePtr texture_load(const std::string &path, bool srgb, std::string *error) {
   std::string key = path + (srgb ? "|srgb" : "|data");
   int64_t mt = file_mtime(path);
+  uint64_t stale_use = 0;
   {
     std::lock_guard<std::mutex> lock(g_cache_mutex);
     auto it = g_cache.find(key);
@@ -1726,10 +1727,21 @@ TexturePtr texture_load(const std::string &path, bool srgb, std::string *error) 
       it->second.used = ++g_cache_clock;
       return it->second.tex;
     }
+    if (it != g_cache.end()) stale_use = it->second.used;
   }
   Bitmap bmp;
   std::string err;
   if (!load_image(path, bmp, err)) {
+    // A removed or unreadable file can otherwise retain its old mip chain indefinitely.
+    // Leave a concurrent replacement or successful lookup alone. Active users own their copies.
+    if (stale_use) {
+      std::lock_guard<std::mutex> lock(g_cache_mutex);
+      auto it = g_cache.find(key);
+      if (it != g_cache.end() && it->second.used == stale_use) {
+        g_cache_bytes -= std::min(g_cache_bytes, it->second.bytes);
+        g_cache.erase(it);
+      }
+    }
     if (error) *error = err;
     return nullptr;
   }

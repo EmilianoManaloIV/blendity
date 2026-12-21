@@ -51,6 +51,7 @@
 #  pragma push_macro("MOD_ALT")
 #  pragma push_macro("MOD_SHIFT")
 #  include <windows.h>
+#  include <psapi.h>
 #  include <winioctl.h>
 #  pragma pop_macro("MOD_SHIFT")
 #  pragma pop_macro("MOD_ALT")
@@ -60,6 +61,66 @@
 #endif
 
 static void image_tests() {
+  test("image: failed reload releases stale mip chains across 20 remove and reopen cycles (0906)", [] {
+    const size_t budget = texture_cache_budget();
+    texture_cache_clear();
+    const std::string path = fs::join(test_dir(), "reload0906.png");
+    std::vector<uint32_t> pixels(256 * 256, 0xffff0000u);
+    size_t warm = 0;
+    for (int cycle = 0; cycle < 20; ++cycle) {
+      texture_cache_set_budget(0);
+      pixels[0] = 0xff000000u | (uint32_t)cycle;
+      CHECK(write_png(path, pixels.data(), 256, 256, 256));
+      auto held = texture_load(path, false);
+      auto colour = texture_load(path, true);
+      CHECK(held && colour && held != colour);
+      if (!held || !colour) break;
+      CHECK((held->levels.front().px8.front() >> 16 & 255u) == (uint32_t)cycle);
+      texture_cache_set_budget(1);  // Both active variants must survive pressure.
+      CHECK(texture_load(path, false) == held && texture_load(path, true) == colour);
+      const size_t current = texture_cache_bytes();
+      if (!cycle) warm = current;
+      CHECK(current == warm && current == held->memory_bytes() + colour->memory_bytes());
+      std::weak_ptr<const Texture> released = colour;
+      colour.reset();
+      CHECK(fs::remove_file(path));
+      CHECK(!texture_load(path, true));
+      CHECK(released.expired() && texture_cache_bytes() == held->memory_bytes());
+      CHECK(!texture_load(path, false));
+      CHECK(texture_cache_size() == 0 && texture_cache_bytes() == 0);
+      CHECK((held->levels.front().px8.front() >> 16 & 255u) == (uint32_t)cycle);
+      held.reset();
+      std::string private_bytes = "unavailable";
+#ifdef _WIN32
+      PROCESS_MEMORY_COUNTERS_EX counters{};
+      if (K32GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS *>(&counters), sizeof(counters)))
+        private_bytes = std::to_string(counters.PrivateUsage);
+#endif
+      std::printf("    0906 cycle %d warm=%zu retained=%zu working_set=%llu private_bytes=%s device=unused\n",
+                  cycle + 1, current, texture_cache_bytes(), (unsigned long long)sys::working_set_bytes(), private_bytes.c_str());
+    }
+    texture_cache_clear();
+    texture_cache_set_budget(budget);
+    fs::remove_file(path);
+  });
+
+  test("image: a reopened texture can coexist with the active old copy (0906)", [] {
+    const std::string path = fs::join(test_dir(), "replace0906.png");
+    uint32_t pixel = 0xff000013u;
+    CHECK(write_png(path, &pixel, 1, 1, 1));
+    auto held = texture_load(path, false);
+    CHECK(fs::remove_file(path));
+    CHECK(!texture_load(path, false));
+    pixel = 0xff0000feu;
+    CHECK(write_png(path, &pixel, 1, 1, 1));
+    auto replacement = texture_load(path, false);
+    CHECK(replacement && replacement != held);
+    CHECK(replacement && (replacement->levels.front().px8.front() >> 16 & 255u) == 254u);
+    CHECK(held && (held->levels.front().px8.front() >> 16 & 255u) == 19u);
+    CHECK(fs::remove_file(path));
+    CHECK(!texture_load(path, false));
+  });
+
   test("image: PNG round-trip is exact", [] {
     const int w = 37, h = 21;
     std::vector<uint32_t> px((size_t)w * h);

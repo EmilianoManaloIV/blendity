@@ -1,6 +1,6 @@
 # 0906: assets and cache lifetime
 
-- **Status:** approved
+- **Status:** in review
 - **Authorization:** owner-approved [1.2.2 plan](https://chatgpt.com/space/page_27e06990b5b48191aa5a8fca51abd6e2) and explicit instruction to implement all 32 tasks
 - **Requirements:** Q-04, Q-03, Q-06
 - **Decisions:** ADR 0123 and ADR 0134
@@ -30,4 +30,20 @@ A delayed result can outlive its scene. Exercise rapid changes, removal and reop
 - `changelog.d/0906-cache.md` and this task outcome.
 
 ## Outcome
-Pending implementation and independent verification.
+At 840457be a failed decode after a modification-time mismatch returned before replacing or
+removing the stale cache entry. The candidate releases only that colour variant if its last-use
+counter still matches. A successful concurrent access or replacement wins. Existing material and
+Undo references keep their textures. No global budget change.
+
+Run the assets test containing `0906` with the same fixture on the comparison and joined builds.
+Each of 20 cycles loads a changed PNG in both colour modes, checks reuse under a one-byte
+budget, removes the file and requests each variant again. Compare the warm mip bytes and
+post-release cache bytes at cycles 1 and 20 and inspect every intervening row. Working set
+and Windows private bytes are process samples. The fixture uses no device. Treat an unavailable
+counter or zero working-set reading as missing.
+
+Pending Hub runs and independent verification. No measured improvement claimed. Full project
+switches, large image sets, Undo, previews, cancelled bakes and device disconnection still need
+separate 20-cycle measurements with 0881, 0898 and 0902, including device allocation where used.
+
+Hub follow-up. Independent review passed. Full Windows passed 229 checks over 20 image replacement cycles. Joined stress and paired measurements remain open.
