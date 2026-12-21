@@ -685,7 +685,15 @@ void Editor::frame_body(std::vector<Event> &events) {
   brush_banks_sync();  // (round 540: the backstop - a brush index changed by a path that did not sync; never mid-dab)
   pick_part_spot_watch();  // (round 571: a selection changed some other way ends a pair of clicks on a window's frame - here, not in the Scene view, so a hidden Scene tab does not keep the pair)
   version_control_poll();
+  // Round 907: opt in once per process. No extra timer reads on ordinary frames.
+  static const bool detailed_marks = [] {
+    const char *value = std::getenv("BLENDITY_FRAME_PHASES");
+    return value && value[0] == '1' && !value[1];
+  }();
+  prof_.detailed_mark = detailed_marks;
+  const double input_start = detailed_marks ? frame_timer.ms() : 0.0;
   process_events(events);
+  if (detailed_marks) prof_.ms_input_events = frame_timer.ms() - input_start;
   if (collaboration_) collaboration_tick();
   sync_skin_pose_off();  // (round 520: before anything evaluates this frame)
   upload_bytes_frame_ = 0;
@@ -831,6 +839,7 @@ void Editor::frame_body(std::vector<Event> &events) {
   if (toasts_on_dock_) draw_toasts(dock_area);  // (in Play or a layout without the Scene view, a refusal and its Fix still show)
   if (sculpt_stroking_ && !scene_drawn_) sculpt_end_stroke();  // (task 0236: the Scene view stopped drawing mid-stroke - a tab switch: the stroke ends as it is)
   if (sculpt_gesture_ && !scene_drawn_) sculpt_gesture_ = false;  // (task 0238: a Ctrl gesture the same way, dropped)
+  const double landing_start = detailed_marks ? frame_timer.ms() : 0.0;
   sculpt_remesh_poll();  // (task 0241: a finished Quad Remesh lands as a step)
   if (sculpt_remesh_) ui_.redraw = true;  // (frames while it works: the status line and the result's arrival)
   meshmaps_poll();  // (task 0243: finished mesh maps land as files and a record)
@@ -846,6 +855,7 @@ void Editor::frame_body(std::vector<Event> &events) {
   file_export_poll();
   bakelight_poll();  // (task 0247: a baked-light layer lands when its worker is done)
   surface_poll();   // (task 0244: a changed surface evaluated on a worker, its images swapped in)
+  if (detailed_marks) prof_.ms_job_landing = frame_timer.ms() - landing_start;
   if (meshmaps_job_) {
     ui_.redraw = true;
     if (ui_.in.key_pressed[platform::KEY_ESCAPE] && scene_hovered_ && !ui_.wants_keyboard() && !modal_.active) meshmaps_cancel(), ui_.in.key_pressed[platform::KEY_ESCAPE] = false;

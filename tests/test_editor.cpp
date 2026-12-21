@@ -8120,6 +8120,11 @@ static void tests_round411() {
     const std::string mark = ed.perf_mark("two frames");
     std::printf("    %s\n", mark.c_str());
     CHECK(mark.find("perf mark two frames:") == 0 && mark.find("over 2 frame(s)") != std::string::npos && mark.find("the longest") != std::string::npos);
+    // Round 907: run this filter in separate processes with frame phases off and on.
+    const char *phases = std::getenv("BLENDITY_FRAME_PHASES");
+    const bool detailed = phases && std::string(phases) == "1";
+    for (const char *phase : {"input events ", "job landing ", "geometry gather ", "mesh uploads "})
+      CHECK((mark.find(phase) != std::string::npos) == detailed);
     const std::string status = ed.perf_status_text();
     std::printf("    %s\n", status.c_str());
     CHECK(status.find("frame ") == 0 && status.find("deferred") != std::string::npos && status.find("jobs: none") != std::string::npos && status.find("views: ") != std::string::npos);

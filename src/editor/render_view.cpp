@@ -359,6 +359,12 @@ void Editor::render_prefetch_poll() {
 /* Round 437: `perf mark`'s note on its longest frame - the parts over 5 ms, so a stall says where it was. */
 std::string Editor::worst_frame_parts() const {
   const FrameProfile &p = perf_mark_worst_prof_;
+  // These scopes nest. In particular, UI includes input and job landing.
+  if (p.detailed_mark)
+    return strprintf(" (input events %.2f, job landing %.2f, UI %.2f, geometry gather %.2f, Scene view %.2f, Game view %.2f, "
+                     "preview %.2f, GPU path %.2f, mesh uploads %.2f, present %.2f, deferred %.2f, undo %.2f, render start %.2f, render landing %.2f ms)",
+                     p.ms_input_events, p.ms_job_landing, p.ms_ui, p.ms_collect, p.ms_scene3d, p.ms_game,
+                     p.ms_preview, p.ms_gpu, p.ms_mesh_uploads, p.ms_present, p.ms_deferred, p.ms_undo, p.ms_render_start, p.ms_render_land);
   const std::pair<const char *, double> parts[] = {{"Scene view", p.ms_scene3d}, {"Game view", p.ms_game}, {"preview", p.ms_preview},
                                                    {"GPU path", p.ms_gpu}, {"render start", p.ms_render_start}, {"render landing", p.ms_render_land},
                                                    {"UI", p.ms_ui}, {"undo", p.ms_undo}, {"deferred", p.ms_deferred}, {"present", p.ms_present}};

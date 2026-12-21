@@ -237,6 +237,8 @@ const Module *modules(int &count);
 /* What frames cost and did (Profiler window, stress suite, tests): milliseconds in the expensive parts
  * and how often they ran. */
 struct FrameProfile {
+  bool detailed_mark = false;
+  double ms_input_events = 0, ms_job_landing = 0;
   double ms_scene3d = 0, ms_overlays = 0, ms_game = 0, ms_preview = 0, ms_shadow = 0, ms_ui = 0, ms_present = 0;
   uint64_t frames = 0, shadow_renders = 0, view_renders = 0, view_cache_hits = 0, cache_mismatches = 0;
   uint64_t views_held = 0;  // task 0103: the Game view or Camera Preview kept its last picture during a drag
@@ -320,6 +322,7 @@ struct FrameProfile {
     ms_commit += o.ms_commit, ms_commit_settle += o.ms_commit_settle, ms_commit_clone += o.ms_commit_clone, ms_commit_assets += o.ms_commit_assets;
     clip_serialisations += o.clip_serialisations, undo_steps += o.undo_steps, record_reads += o.record_reads;
     ms_collect += o.ms_collect, ms_hash += o.ms_hash;
+    ms_input_events += o.ms_input_events, ms_job_landing += o.ms_job_landing;
     overlap_checks += o.overlap_checks, lightmap_key_hashes += o.lightmap_key_hashes, scene_hashes += o.scene_hashes;
     scene_hash_reuses += o.scene_hash_reuses, scene_hash_misses += o.scene_hash_misses, items_kept += o.items_kept;
     instances_kept += o.instances_kept, instances_built += o.instances_built, mesh_deferred += o.mesh_deferred;

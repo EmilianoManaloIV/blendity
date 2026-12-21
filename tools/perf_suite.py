@@ -24,7 +24,7 @@ when given, compared with the committed baseline, and written into PERFORMANCE.m
   CI runner isn't this machine: its own baseline, informative first - ADR 0105) and says so when there is none.
 - `--write` replaces the tables between `<!-- pass16-after-table -->` and `<!-- /pass16-after-table -->` in PERFORMANCE.md
   (round 420: the latest run; the `pass16-table` block keeps round 411's baseline, "Before Pass 16")."""
-import argparse, json, os, platform, re, subprocess, sys
+import argparse, hashlib, json, os, platform, re, subprocess, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -224,6 +224,74 @@ def tables_to_md(tables):
     return "\n".join(out)
 
 
+MARK_PHASES = ("input events", "job landing", "UI", "geometry gather", "Scene view", "Game view",
+               "preview", "GPU path", "mesh uploads", "present", "deferred", "undo", "render start", "render landing")
+PIPELINE_STEPS = {"import package", "open scene", "unity modelids", "unity lightmaps", "import prefab",
+                  "budget", "generate lighting", "F12 (raster)", "export glb", "export unitypackage"}
+
+
+def explain_marks(raw):
+    """Keep a local replay pointer without copying arbitrary command names or project paths."""
+    from bench_world import MARK
+    rows, skipped = [], []
+    started = False
+    recording_detail = None
+    missing_phases = False
+    for number, line in enumerate(raw.decode("utf-8", errors="replace").splitlines(), 1):
+        match = MARK.search(line)
+        if not match:
+            # Allow echoed commands such as "perf mark row: idle", but reject
+            # a result that ended part way through the elapsed time or later.
+            if re.search(r"perf mark .+: (?:[0-9]|.* ms over )", line):
+                raise ValueError
+            continue
+        name, elapsed, frames, longest = match.groups()
+        if not all(re.fullmatch(r"[0-9]{1,12}\.[0-9]", x) for x in (elapsed, longest)):
+            raise ValueError
+        is_start = name == "start"
+        if is_start:
+            if started:
+                raise ValueError
+            started = True
+        if not started:
+            raise ValueError
+        row = dict(line=number, action=name if name in PIPELINE_STEPS else "custom",
+                   elapsed_ms=float(elapsed), frames=int(frames))
+        suffix = line[match.end():].strip()
+        if not row["frames"]:
+            if suffix != "(no frame between the marks: one stall)":
+                raise ValueError
+            if not is_start:
+                skipped.append(dict(row, reason="command stall without a frame"))
+            continue
+        row["longest_ms"] = float(longest)
+        if not suffix:
+            if not is_start:
+                if recording_detail:
+                    raise ValueError
+                missing_phases = True
+                skipped.append(dict(row, reason="no reported phases"))
+            continue
+        phases = {}
+        if not (suffix.startswith("(") and suffix.endswith(" ms)")):
+            raise ValueError
+        for part in suffix[1:-4].split(", "):
+            key, _, value = part.rpartition(" ")
+            if key not in MARK_PHASES or key in phases or not re.fullmatch(r"[0-9]{1,12}\.[0-9]{1,2}", value):
+                raise ValueError
+            phases[key] = float(value)
+        detailed = bool(phases.keys() & {"input events", "job landing", "geometry gather", "mesh uploads"})
+        if detailed and (missing_phases or tuple(phases) != MARK_PHASES):
+            raise ValueError
+        if recording_detail is not None and recording_detail != detailed:
+            raise ValueError
+        recording_detail = detailed
+        if not is_start:
+            rows.append(dict(row, phases_ms=phases, detail="full" if detailed else "over 5 ms only"))
+    return dict(log_sha256=hashlib.sha256(raw).hexdigest(), scope="longest frame per action, nested times overlap",
+                actions=sorted(rows, key=lambda r: -r["longest_ms"]), skipped=skipped)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--stress", default=os.path.join(ROOT, "dist", "windows", "blendity_stress.exe"))
@@ -238,8 +306,19 @@ def main():
     ap.add_argument("--save-baseline", action="store_true")
     ap.add_argument("--check", action="store_true", help="exit 1 on a regression or a row newly OVER (one the baseline already had OVER is listed as still over)")
     ap.add_argument("--compare", help="no runs: this report (a latest.md) against the baseline (round 432, CI)")
+    ap.add_argument("--explain", metavar="LOG", help="offline local perf mark log starting at perf mark start. "
+                    "Set BLENDITY_FRAME_PHASES=1 when recording for full phase detail")
     ap.add_argument("--annotate", action="store_true", help="print each finding as a GitHub Actions warning")
     a = ap.parse_args()
+    if a.explain is not None:
+        try:
+            with open(a.explain, "rb") as source:
+                report = explain_marks(source.read())
+        except (OSError, ValueError):
+            print("Cannot read a single valid mark recording", file=sys.stderr)
+            return 2
+        print(json.dumps(report, indent=2))
+        return 0 if report["actions"] else 2
     if a.compare:
         return compare_only(a)
     os.makedirs(a.out, exist_ok=True)
