@@ -2,7 +2,7 @@
 
 ## Comparison status
 
-The [integration index](0880-index.md) uses provisional 1.2.1 revision 1f28e7e1. These are focused development checks. The release comparison, memory soak and final package rehearsal remain open. No speedup or release decision follows from a passing functional test.
+The [integration index](0880-index.md) uses provisional 1.2.1 revision 1f28e7e1. These are development checks. Release comparisons, long-term memory attribution and final packaging remain open.
 
 | Filter | Group | Full Windows | Reduced Windows | Reduced Linux |
 | --- | --- | ---: | ---: | ---: |
@@ -42,9 +42,53 @@ Numbers are passing assertions in the named candidate runs. Filters can overlap.
 
 The full lighting group exposed seven failed assertions on both Windows builds. The measured variance had been released before callers could inspect it. Revision d36c15da restores that lifetime. The entire lighting group then passed 10,430 full Windows, 10,371 reduced Windows and 10,373 reduced Linux checks. No tolerance changed.
 
-The two failing Windows GPU comparisons reproduced on 1f28e7e1 and the joined build. The normal map had 97.31% of 73,613 pixels within three levels, below the 97.5% threshold. The tilted local-axis material had 98.89% of 43,134 within three, below 99%. Neither test fell back to the CPU. Keep both failures open.
+The two Windows GPU comparisons reproduced on 1f28e7e1 and the joined build. The [shadow checks](#viewport-shadows) below cover the fixes.
 
 The command sweep recognized 235 verbs. The widget baseline passed with no new omissions. The strict widget check still failed with 169 labels lacking direct coverage. All 185 manual references were cited. Both books compiled. The direct face instructions and profiler examples were checked visually in the rendered pages.
+
+## Viewport shadows
+
+The two Windows GPU failures reproduced on 1f28e7e1 and 1d3f836c. Tests 0915 and 0916 isolate depth bias and projection respectively. The GPU now sets bias to 1.5 depth texels and shares the CPU's checked projection for eligible viewport casters. Final renders keep the exact projection. The material tests, camera, CPU reference and tolerances are unchanged.
+
+| Variant on 1d3f836c | Normal map within 3 | Tilted local axis within 3 |
+| --- | ---: | ---: |
+| Original | 97.31% | 98.89% |
+| Bias only | 97.61% | 99.14% |
+| Projection only | 97.68% | 99.68% |
+| Both | 99.98% | 99.99% |
+| Required | 97.50% | 99.00% |
+
+Each target used seven GPU views and zero CPU fallbacks. Mean absolute differences fell from 0.406 to 0.191 levels over 73,613 samples and 0.330 to 0.219 over 43,134 samples. None of the other printed rows regressed. With BLENDITY_GPU_DIFF_DIR set per isolated filter, the bright differences on the underside of the sphere and the cube's shadow edge disappeared from the amplified difference images. The sphere retains the CPU's fine self-shadow pattern. A grid difference near the horizon remains outside the cube.
+
+After the shadow changes, the full Windows GPU, render and editor groups passed 2,762, 40,921 and 5,660 checks. Reduced Windows passed 225, 40,800 and 5,632. Reduced Linux passed 226, 40,815 and 5,651. The two new tests passed 14 checks under Linux ASan and UBSan. Reduced builds only cover host-side behavior and fallback where GPU support is absent.
+
+## First-use measurements
+
+Windows full builds of 1f28e7e1 (A) and 1d3f836c (B) ran the full cold_first_use survey with four threads, matching hashes for 39 SPIR-V files and fresh project, settings, cache and temporary directories in each process. Order was AA, AB, BA, AB, BA, AA. The four mixed pairs provide the medians. The largest absolute difference between the two sides of either AA pair estimates repeat variation. Negative B minus A values mean less time.
+
+| Edit Mode | First A ms | First B ms | First B minus A range ms | First AA variation ms | Second A ms | Second B ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Grid | 129.45 | 25.90 | −134.9 to −95.3 | 12.0 | 135.05 | 26.0 |
+| Array | 129.55 | 23.40 | −119.9 to −95.3 | 6.1 | 124.95 | 23.5 |
+| Spin / Lathe | 123.40 | 126.10 | −6.7 to +13.0 | 0.5 | 120.85 | 123.3 |
+
+Grid and Array improved beyond the observed AA differences in all four pairs for both invocations. Spin / Lathe still exceeds 100 ms and its paired differences have both signs. The Render window also exceeded 100 ms on first use (218.15 to 219.10 ms). The survey measures command and frame work on its fixture. Separate geometry and history checks cover correctness. Sustained dragging, other projects and the final package need their own checks.
+
+## Full stress sweep
+
+All 67 sections ran on the Windows full build at 1d3f836c before the shadow fixes. The same reserved window as the paired survey recorded zero competing build or test samples. Each section ran in its own project and process with four threads. The runner returned 2 with 47 complete, 20 for review and zero process failures. Its review filter also matches headings and intentional skips. A complete section can still have slow rows.
+
+- The operations inventory ran 1,062 cases. Only GPU listing (235.1 ms) and the frame after texture uvgrid (53.0 ms) exceeded 50 ms. The inventory excludes 32 verbs.
+- The 100-piece interior took 15.22 ms through first draw after a move on the crisp path. Field cells of 0.2, 0.1 and 0.05 took 51.08, 210.81 and 927.34 ms. The last two miss 100 ms. The seed 442 Stairs L overlap reproduced.
+- Eight procedural layers at 1024 square took 246 ms against 150 ms. Live Shading and axis shading missed their relative targets. Mesh Deform binding took 488 ms against 200 ms. Deformation took 2.80 ms against 5 ms.
+- The 100k-face paint preview recorded no changed albedo. Release to committed surface took 177.60 ms. Research and Paint Mode were marked not started in cold first use. These rows cannot establish responsiveness.
+- Review flags also include skipped large reference operations, use of the A-Trous lightmap fallback and existing overlap cases. Recheck affected routes on the release candidate. This run does not establish application-wide gains.
+
+## Endurance and recovery
+
+The two-hour Windows run at 4f93c073 completed 5,364 cycles and 171,650 checks without failures. Each cycle constructed a new editor in the same process. The first and last ten-minute median working sets were 384.8 and 443.4 MiB. Peak was 460.1 MiB. This predates the variance lifetime and paint fixes. A follow-up at 1d3f836c passed 6,402 checks over 200 cycles. Console history reached 6,206 messages. Attribution of the working set growth remains open.
+
+A third scratch rollback at 1d3f836c restored all 350 prior files byte for byte. The 79 differing pixels were confined to the frame and status readouts (45 and 34 pixels). Both displayed 1.5 instead of 1.4 ms. This used the installed 1.2.1 bridges in a copy. Final packaging remains unverified.
 
 ## Comparison findings
 

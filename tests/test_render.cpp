@@ -14482,6 +14482,27 @@ static void tests_round896_materials() {
 }
 
 void run_render_tests() {
+  test("0915: GPU shadow frames use the CPU depth bias at each map resolution", [] {
+    Editor ed;
+    ed.init_headless(960, 640);
+    ed.command("quality high");
+    const auto mesh = primitives::cube();
+    DrawItem item;
+    item.mesh = &mesh->render_mesh();
+    item.model = Mat4::identity();
+    item.id = 1;
+    LightingEnv env;
+    env.lights.emplace_back();
+    for (int res : {512, 2048}) {
+      ed.scene().render.shadow_resolution = res;
+      const auto *cpu = ed.update_shadow_map_for_test({item}, env, false);
+      const auto *frame = ed.update_shadow_map_for_test({item}, env, true);
+      CHECK(cpu && frame && cpu->size == res && frame->size == res);
+      if (!cpu || !frame) return;
+      CHECK(!cpu->depth.empty() && frame->depth.empty());
+      CHECK(cpu->bias * res == 1.5f && frame->bias == cpu->bias);
+    }
+  });
   colormanagement_tests();
   render_tests();
   round27_tests();

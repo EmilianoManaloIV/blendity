@@ -5467,6 +5467,9 @@ class Editor {
     return e.map;
   }
   int shadow_map_size_for_test() const { return shadow_map_for_test().size; }
+  const ShadowMap *update_shadow_map_for_test(const std::vector<DrawItem> &items, const LightingEnv &env, bool frame_only) {
+    return update_shadow_map(items, env, frame_only);
+  }
   size_t undo_steps_for_test() const { return undo_.size(); }
   size_t undo_bytes() const;
   /* Task 0421: what each subsystem holds in memory, by name and bytes (the soak prints it): the scene, the undo history,

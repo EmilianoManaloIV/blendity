@@ -10379,6 +10379,32 @@ static void tests_reflections0874_gpu() {
 
 namespace bl {
 struct GpuViewOpenTests {
+  static void shadow_projection() {
+    Editor ed;
+    ed.init_headless(800, 600);
+    ed.scene().render.shadow_resolution = 256;
+    LightingEnv env;
+    RenderLight sun;
+    sun.direction = normalize(Vec3(1, -2, 3));
+    env.lights.push_back(sun);
+    const auto box = primitives::cube(1.0f);
+    const Quat tilt = Quat::axis_angle(normalize(Vec3(1.0f, 0.0f, 0.4f)), 0.7f);
+    std::vector<DrawItem> items(1);
+    items[0].mesh = &box->render_mesh();
+    items[0].id = 1;
+    Mat4 first;
+    for (float x : {0.0f, 0.001f, 1.0f}) {
+      items[0].model = Mat4::trs({x, 1, 0}, tilt, Vec3(1));
+      const auto *cpu = ed.update_shadow_map(items, env);
+      const auto *gpu = ed.update_shadow_map(items, env, true);
+      CHECK(cpu && gpu && !cpu->depth.empty() && gpu->depth.empty());
+      if (!cpu || !gpu) return;
+      CHECK(std::memcmp(cpu->view_proj.m, gpu->view_proj.m, sizeof(first.m)) == 0);
+      if (x == 0.0f) first = gpu->view_proj;
+      else CHECK((std::memcmp(first.m, gpu->view_proj.m, sizeof(first.m)) == 0) == (x < 1.0f));
+    }
+  }
+
   static void switch_while_opening() {
     Editor ed;
     ed.init_headless(800, 600);
@@ -10520,4 +10546,6 @@ void run_gpu_tests() {
   tests_round665_gpu();
   tests_reflections0874_gpu();
   tests_devices0895_gpu();
+  test("0916: tilted caster uses the same CPU and GPU shadow projection within and across snap buckets",
+       GpuViewOpenTests::shadow_projection);
 }

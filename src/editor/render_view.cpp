@@ -1366,8 +1366,8 @@ static bool shadow_model_work(const AABB &local, const Mat4 &model, double (&wor
   return true;
 }
 
-static bool stable_cpu_shadow_frame(const AABB &bounds, const double (&model_work)[3], Vec3 snapped_center, float radius_bucket,
-                                    Vec3 light_dir, AABB &frame) {
+static bool stable_shadow_frame(const AABB &bounds, const double (&model_work)[3], Vec3 snapped_center, float radius_bucket,
+                                Vec3 light_dir, AABB &frame) {
   /* Each axis can move by half a step (radius / 32). Fit the whole bucket, with slack for float reconstruction. */
   const float sqrt_three = std::sqrt(3.0f);
   const Vec3 h(radius_bucket * (1.0f + sqrt_three / 32.0f + 0.001f) / sqrt_three);
@@ -1417,7 +1417,8 @@ const ShadowMap *Editor::update_shadow_map(const std::vector<DrawItem> &items, c
   std::vector<uint64_t> caster_keys, motion_keys;
   AABB bounds;
   double model_work[3]{};
-  bool stable_frame = !frame_only && !final_render_;
+  // The GPU draws its own depth, but must sample the same snapped projection as the CPU view.
+  bool stable_frame = !final_render_;
   auto mixer = [](uint64_t &key, const void *p, size_t n) { key = mix_bytes(key, p, n); };
   /* What the map depends on: each caster's triangles (the render mesh's serial: a new one whenever it is rebuilt),
    * placement and materials' surface type and Cast Shadows (see-through surfaces cast none; a colour doesn't matter),
@@ -1467,7 +1468,7 @@ const ShadowMap *Editor::update_shadow_map(const std::vector<DrawItem> &items, c
     const float step = rs / 16.0f;
     const Vec3 c = bounds.center();
     const Vec3 cs(std::round(c.x / step) * step, std::round(c.y / step) * step, std::round(c.z / step) * step);
-    if (!stable_frame || !stable_cpu_shadow_frame(bounds, model_work, cs, rs, dir, frame)) {
+    if (!stable_frame || !stable_shadow_frame(bounds, model_work, cs, rs, dir, frame)) {
       const float rr = rs + length(cs - c);  // still holds every caster after the centre moved
       const Vec3 h(rr / std::sqrt(3.0f));
       frame.add(cs - h);
@@ -1479,7 +1480,8 @@ const ShadowMap *Editor::update_shadow_map(const std::vector<DrawItem> &items, c
     gpu_shadow_.depth.clear();
     gpu_shadow_.size = frame.valid() && !caster_ptrs.empty() ? res : 0;
     if (gpu_shadow_.size) gpu_shadow_.view_proj = shadow_view_proj(dir, frame);
-    gpu_shadow_.bias = ShadowMap{}.bias;
+    // Match render_shadow_map's 1.5 texels before the shared slope adjustment.
+    gpu_shadow_.bias = 1.5f / res;
     return shadow_for_view(gpu_shadow_);
   }
   mixer(key, &dir, sizeof(Vec3));
