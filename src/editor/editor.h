@@ -1631,6 +1631,7 @@ class Editor {
   const LightingData &preview_data_for_test() const { return preview_data_; }
   int preview_samples_for_test() const { return preview_samples_; }
   bool preview_running_for_test() const { return preview_running_; }
+  const Lightmapper &preview_baker_for_test() const { return preview_baker_; }
   bool frozen_out_of_date_for_test() { return frozen_out_of_date(); }
   void preview_like_window_for_test(bool on) { preview_like_window_ = on; }
   /* Probe samples shared by 2 x 2 pixels (on) or taken at every pixel (off, the reference); the views

@@ -1756,7 +1756,7 @@ static void round36_tests() {
   });
 
   /* ---------------------------------------------------------------- 7: works with baking */
-  test("voxel GI: rotating a Realtime sun moves the bounce on a lightmapped floor without Generate Lighting", [] {
+  test("voxel GI: rotating a Realtime sun moves the bounce on a lightmapped floor without Generate Lighting (0899)", [] {
     Editor ed;
     r36_editor_scene(ed);  // sun Realtime; the floor and the red wall are baked (the sky only)
     r35_bake(ed);
@@ -1768,9 +1768,13 @@ static void round36_tests() {
       sun->set_local_euler({50, yaw, 0});
       ed.commit_change("turn the sun");
       r36_cmd(ed, "set Lighting.RealtimeGI false");
+      ScopedTimer control;
       const std::vector<uint32_t> off = r35_game(ed);
+      const double off_ms = control.ms();
       r36_cmd(ed, "set Lighting.RealtimeGI true");
+      ScopedTimer bounce;
       const std::vector<uint32_t> on = r35_game(ed);
+      std::printf("    0899 directional yaw %g control %.3f ms live GI %.3f ms\n", yaw, off_ms, bounce.ms());
       double sum = 0.0;
       int spots = 0;
       for (float z : {-2.0f, 0.0f, 2.0f}) {
@@ -12895,7 +12899,7 @@ void tests_emission0873() {
     }
   });
 
-  test("0873 emission: linear panel over a neutral receiver, area, distance, occlusion, MIS and bake flags", [] {
+  test("0873 emission: linear panel over a neutral receiver, area, distance, occlusion, MIS and bake flags (0899)", [] {
     MeshPtr panel = primitives::plane(1, 1), floor = primitives::plane(0.1f, 1), wall = primitives::plane(2, 1);
     auto lamp = make_material("Panel", Vec3(0));
     lamp->emission = {0.5f, 1, 1};
@@ -12965,11 +12969,16 @@ void tests_emission0873() {
       cfg.max_bounces = 0;
       cfg.denoise = false;
       pt.set_settings(cfg);
+      ScopedTimer build;
       pt.build(objects, {}, env);
+      const double build_ms = build.ms();
       Vec3 total(0);
       uint32_t seed = 873;
       uint64_t rays = 0;
+      ScopedTimer sample;
       for (int i = 0; i < 4096; ++i) total += pt.incoming_radiance({{0,0.1f,0}, {0,-1,0}}, seed, rays);
+      std::printf("    0899 CPU strength %g blocked %d build %.3f ms trace %.3f ms rays %llu\n",
+                  strength, (int)blocked, build_ms, sample.ms(), (unsigned long long)rays);
       return total / 4096.0f;
     };
     const Vec3 cpu = trace(2, false);
@@ -12978,7 +12987,7 @@ void tests_emission0873() {
     CHECK(length(trace(2, true)) < 0.01f * length(cpu));
   });
 
-  test("0873 emission: Preview Lighting replaces a changed emitter and the bake key covers texture controls", [] {
+  test("0873 emission: Preview Lighting replaces a changed emitter and the bake key covers texture controls (0899)", [] {
     Editor ed;
     r35_open(ed);
     ed.scene().environment.color = Vec3(0);
@@ -12996,15 +13005,28 @@ void tests_emission0873() {
     ed.command("lighting preview on");
     auto key = [&] { return ed.lightmap_scene_key_for_test(); };
     const uint64_t original = key();
-    auto refine = [&] {
+    auto refine = [&](const char *change) {
+      int previous = 0;
+      double elapsed = 0;
       for (int i = 0; i < 40; i++) {
+        ScopedTimer frame;
         ed.step_frame_headless();
+        elapsed += frame.ms();
+        const int samples = ed.preview_samples_for_test();
+        if (samples && samples != previous && ed.preview_data_for_test().scene_key == key()) {
+          const auto &lm = ed.preview_baker_for_test();
+          std::printf("    0899 preview %s %d samples %.3f ms GPU texels %zu cards [%s] error [%s]\n",
+                      change, samples, elapsed, lm.gpu_texels(), lm.gpu_cards().c_str(), lm.gpu_error().c_str());
+          CHECK(samples == (previous == 0 ? 32 : previous == 32 ? 64 : 256));
+          previous = samples;
+          elapsed = 0;
+        }
         if (ed.preview_samples_for_test() == 256 && !ed.preview_running_for_test() && ed.preview_data_for_test().scene_key == key()) break;
       }
       CHECK(ed.preview_data_for_test().scene_key == key() && ed.preview_samples_for_test() == 256);
       return floor0873(ed.preview_data_for_test(), floor->id);
     };
-    const Vec3 red = refine();
+    const Vec3 red = refine("initial");
     CHECK(red.x > 0.01f && red.y < 1e-5f);
     m->offset.x = 0.25f;
     CHECK(key() != original);
@@ -13016,8 +13038,17 @@ void tests_emission0873() {
     m->emission_map.path = panel0873("green", {0xff00ff00});
     m->touch();
     CHECK(key() != original);
-    const Vec3 green = refine();
+    const Vec3 green = refine("replace");
     CHECK(green.y > 0.01f && green.x < 1e-5f);
+    const char *device = std::getenv("BLENDITY_PREVIEW_0899");
+    const bool request_gpu = device && std::string(device) == "gpu";
+    ed.scene().lighting.bake_device = request_gpu ? 2 : 1;
+    ed.scene().lighting.bounces = 1;
+    ed.commit_change("Enable indirect gather");
+    const Vec3 indirect = refine("gather");
+    CHECK(indirect.y > 0.01f && indirect.x < 1e-5f);
+    if (request_gpu && !ed.preview_baker_for_test().gpu_texels())
+      std::printf("    0899 GPU preview skipped or fell back to CPU\n");
   });
 }
 }  // namespace
@@ -13144,7 +13175,7 @@ static void tests_reflections0874() {
     CHECK(sample(-1, 1).x < a.x * 0.9f && sample(1, 1).z < b.z * 0.9f);
   });
 
-  test("0874 reflection: two independent views, moving subject, oblique clip, tiers and disabled fallback", [] {
+  test("0874 reflection: two independent views, moving subject, oblique clip, tiers and disabled fallback (0899)", [] {
     Editor ed;
     r35_open(ed);
     ed.scene().environment.color = Vec3(0);
@@ -13201,7 +13232,7 @@ static void tests_reflections0874() {
       plane->quality = tier;
       auto stats = draw(false, eye, {});
       CHECK(stats.captures == 1 && stats.max_edge == (96 << tier) && stats.pixels > 1000);
-      CHECK(stats.peak_target_bytes <= (size_t)384 * 384 * 32);
+      CHECK(stats.peak_target_bytes <= 2752512);
       CHECK(reflected_center() > 192);
     }
     auto *probe = ed.scene().create("Room");
@@ -13215,8 +13246,31 @@ static void tests_reflections0874() {
     plane->enabled = true;
     for (int tier = 0; tier < 3; ++tier) {
       plane->quality = tier;
-      CHECK(draw(false, eye, {}).captures == 1);
+      const auto mixed = draw(false, eye, {});
+      CHECK(mixed.captures == 1 && mixed.max_edge == (96 << tier) && mixed.peak_target_bytes <= 2752512);
+      CHECK(mixed.pixels == (size_t)std::count(rt.ids.begin(), rt.ids.end(), mirror->id));
       CHECK(reflected_center() > 192);
+    }
+    const auto away = draw(false, eye, {0,0,-6});
+    CHECK(away.captures == 0 && away.pixels == 0);
+    CHECK(draw(false, eye, {}).captures == 1);
+    // Same view, same stored probe. Keep host-dependent timing out of the unit pass criterion.
+    const auto reference = image.pixels;
+    uint64_t digest = 14695981039346656037ULL;
+    for (uint32_t pixel : reference) digest = (digest ^ pixel) * 1099511628211ULL;
+    std::printf("    0899 CPU mixed 384 display checksum %016llx\n", (unsigned long long)digest);
+    const char *profile = std::getenv("BLENDITY_PROFILE_0899");
+    const int repeats = profile && std::string(profile) == "1" ? 40 : 1;
+    std::vector<double> capture_ms;
+    for (int i = 0; i < repeats; ++i) {
+      const auto mixed = draw(false, eye, {});
+      CHECK(mixed.captures == 1 && mixed.max_edge == 384 && mixed.peak_target_bytes <= 2752512);
+      CHECK(image.pixels == reference);
+      capture_ms.push_back(mixed.ms);
+    }
+    if (repeats == 40) {
+      std::sort(capture_ms.begin(), capture_ms.end());
+      std::printf("    0899 CPU mixed 384 capture n=40 p95 %.6f ms\n", capture_ms[37]);
     }
     auto *occluder = r35_add(ed, "Cube", "Cover", {0,0,-1.5f}, {6,6,0.1f}, Vec3(0));
     CHECK(draw(false, eye, {}).captures == 0);

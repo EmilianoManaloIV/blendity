@@ -32,4 +32,15 @@ A delayed result can outlive its scene. Exercise rapid changes, removal and reop
 - `changelog.d/0899-preview.md` and this task outcome.
 
 ## Outcome
-Pending implementation and independent verification.
+Candidate on 840457be. A single planar candidate counts its visible IDs directly. The composite calculates the source row once and uses a horizontal flip at matching dimensions. For any pixel x in [0,w), floor((2x+1)w/(2w)) equals x. An arithmetic check covered all 73,920 coordinates for dimensions 1 through 384. Downscaled axes retain the pixel-center formula. Every visible capture still redraws, including repeated views with the same stored reflection probe. No new image cache or lifetime dependency.
+
+### Hub comparison
+
+- Apply the same lighting tests, editor test getter and gather log change to the comparison build. Run the lighting group with BLENDITY_TEST_FILTER=0899 and BLENDITY_PROFILE_0899=1 in the quiet window on both revisions. Save raw logs and build identities. Compare the display checksum and color, clipping, movement and coverage checks first.
+- The mixed 384 by 256 Scene draw after adding the stored probe warms the fixture. The next 40 draws measure CPU mirror work including compositing. Require sorted observation 38 below 8 ms and peak target bytes at most 2,752,512. Keep total draw time separate. Repeated draws reuse the stored probe, never a previous planar image.
+- Compare CPU build and 4096 incoming-radiance calls separately. Preview reports accumulated headless frame time for each 32, 64 and 256 sample stage, including other frame work. Replacement through the first new stage includes invalidation. Directional control and Live GI use the existing two sun angles and three receiver spots.
+- The extra one-bounce preview defaults to CPU. With the GPU slot, repeat with BLENDITY_PREVIEW_0899=gpu and BLENDITY_GPU_BACKEND=vulkan or optix separately where supported. Require positive GPU texels and the corresponding backend in the gather time log for credit. Record missing logs, fallback and unsupported paths separately. The CPU trace and planar capture stay CPU.
+
+Builds, focused and joined checks, stress, hardware runs, timing and independent review remain pending. No speedup claimed.
+
+Hub follow-up. Independent review passed. All 96 focused Windows lighting checks passed. Joined stress and paired measurements remain open.

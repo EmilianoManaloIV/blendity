@@ -3548,7 +3548,8 @@ std::string PathTracer::gpu_gather_times() const {
   std::string out;
   for (const std::unique_ptr<BakeCard> &c : bake_cards_) {
     if (c->points == 0 || !c->r) continue;
-    out += strprintf("; %s %.1f s (its samples %.1f s by the card's clock, sending the points %.1f s, reading back %.1f s)", c->r->info().name.c_str(),
+    out += strprintf("; %s [%s] %.1f s (its samples %.1f s by the card's clock, sending the points %.1f s, reading back %.1f s)",
+                     c->r->info().name.c_str(), c->r->info().type == "OptiX" ? "OptiX" : "Vulkan",
                      c->wall_ms / 1000.0, c->busy_ms / 1000.0, c->setup_ms / 1000.0, c->read_ms / 1000.0);
   }
   if (out.empty()) return out;

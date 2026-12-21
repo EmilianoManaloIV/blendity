@@ -1588,9 +1588,15 @@ void draw_mirrors(std::map<uint32_t, MirrorView> &planes, RenderTarget &rt, cons
                   const std::vector<DrawItem> &items, const LightingEnv &env, const RasterOptions &opt, Editor::PlanarStats &stats) {
   if (!rt.color || rt.width <= 0 || rt.height <= 0 || rt.ids.size() != (size_t)rt.width * rt.height) return;
   ScopedTimer timer;
-  for (uint32_t id : rt.ids) {
-    auto it = planes.find(id);
-    if (it != planes.end()) ++it->second.visible;
+  if (planes.size() == 1) {
+    auto &only = *planes.begin();
+    only.second.visible = (size_t)std::count(rt.ids.begin(), rt.ids.end(), only.first);
+  }
+  else {
+    for (uint32_t id : rt.ids) {
+      auto it = planes.find(id);
+      if (it != planes.end()) ++it->second.visible;
+    }
   }
   for (int pass = 0; pass < 2; ++pass) {
     MirrorView *best = nullptr;
@@ -1643,11 +1649,13 @@ void draw_mirrors(std::map<uint32_t, MirrorView> &planes, RenderTarget &rt, cons
     ++stats.captures;
     stats.max_edge = std::max(stats.max_edge, std::max(w, h));
     stats.peak_target_bytes = std::max(stats.peak_target_bytes, capture.plane_bytes() + image.pixels.capacity() * sizeof(uint32_t));
-    for (int y = 0; y < rt.height; ++y)
+    // At native resolution the pixel-center mapping is just a horizontal flip.
+    for (int y = 0; y < rt.height; ++y) {
+      const int t = h == rt.height ? y : (int)((2LL*y + 1) * h / (2LL*rt.height));
       for (int x = 0; x < rt.width; ++x) {
         const size_t index = (size_t)y * rt.width + x;
         if (rt.ids[index] != surface.id) continue;
-        const int u = w - 1 - (int)((2LL*x + 1) * w / (2LL*rt.width)), t = (int)((2LL*y + 1) * h / (2LL*rt.height));
+        const int u = w - 1 - (w == rt.width ? x : (int)((2LL*x + 1) * w / (2LL*rt.width)));
         const size_t k = (size_t)t * w + u;
         uint32_t &dst = rt.color[(size_t)y * rt.stride + x];
         if (rt.hdr[index].x >= 0 && capture.hdr[k].x >= 0) {
@@ -1664,6 +1672,7 @@ void draw_mirrors(std::map<uint32_t, MirrorView> &planes, RenderTarget &rt, cons
         }
         ++stats.pixels;
       }
+    }
   }
   stats.ms = timer.ms();
 }
