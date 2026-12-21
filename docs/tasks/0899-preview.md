@@ -1,6 +1,6 @@
 # 0899: preview and reflections
 
-- **Status:** approved
+- **Status:** in review
 - **Authorization:** owner-approved [1.2.2 plan](https://chatgpt.com/space/page_27e06990b5b48191aa5a8fca51abd6e2) and explicit instruction to implement all 32 tasks
 - **Requirements:** R-05, Q-03, Q-04, Q-06
 - **Decisions:** ADR 0123 and ADR 0134
