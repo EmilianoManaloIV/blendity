@@ -23,7 +23,7 @@ Each row assigns one writer. Read-only analysis and independent fixtures may sta
 | [0892](../tasks/0892-paint.md) | Paint and sketch | `src/editor/paint.cpp`, `src/texture/paint_layer.cpp`, `src/editor/sketch_tool.cpp` | sketch,editor | 0882 |
 | [0893](../tasks/0893-uv.md) | UV | `src/scene/uv.cpp`, `src/scene/uv_parts.cpp`, `src/editor/uv_editor.cpp` | modeling | 0882 |
 | [0894](../tasks/0894-visibility.md) | Scene scale | `src/editor/scene_splats.cpp`, `src/render/raster.cpp` | render | 0881 |
-| [0895](../tasks/0895-devices.md) | GPU | `src/render/gpu_device.cpp`, `src/editor/gpu_views.cpp`, `src/editor/editor_commands.cpp` | gpu,render | 0881 |
+| [0895](../tasks/0895-devices.md) | GPU | `src/render/gpu_device.cpp`, `src/render/gpu_device.h`, `src/editor/gpu_views.cpp`, `src/editor/editor_commands.cpp`, `tests/test_gpu.cpp` | gpu,render | 0881 |
 | [0896](../tasks/0896-materials.md) | Shading | `src/render/shading.cpp`, `src/texture/procedural_texture.cpp` | render | 0881 |
 | [0897](../tasks/0897-effects.md) | Viewport | `src/render/camera_filter.cpp` | render | 0881 |
 | [0898](../tasks/0898-bake.md) | Lighting | `src/render/lightmapper.cpp` | lighting | 0881 |
@@ -46,3 +46,8 @@ Each row assigns one writer. Read-only analysis and independent fixtures may sta
 Use the [previous survey](0872-studio.md) for triage and [output controls](0872-supplement.md) for parity. Reproduce with the same work, hardware, flags and thread count. Separate first use and steady state. Report typical, p95 and maximum latency, peak and retained memory, CPU and actual device. Bracket AB and BA pairs with same-build controls. Accept a gain only if it repeats outside the control spread and the output remains correct. Preserve unsuccessful trials. A verified no-change decision is a valid outcome.
 
 Use separate scratch projects and trash. The Hub grants two Windows compile slots, one WSL slot, exclusive GPU and high-memory runs, and quiet timing windows. Keep all safeguards enabled and stop flagged actions. Keep hair and Mac reviews paused. Require separate tests and review, then a joined rerun. Publish to a draft stack for the owner to merge. No release action follows automatically.
+Additional reservations for 0895 include src/editor/editor.h (device future), src/editor/panels.cpp (Render Devices block only, before 0885) and src/render/optix_device.cpp (enumeration). Task 0886 owns tests/test_editor.cpp until handoff.
+
+## Additional owner-approved face editing
+
+The Hub integrates [Offset Face](../tasks/0912-offset.md), [Select Surface](../tasks/0913-surface.md) and [Delete and Heal](../tasks/0914-heal.md) in scene_view.cpp following 0886. Each worker owns its own face operation files. The Hub coordinates shared modeling tests. Include all three in 0908 through 0911.
