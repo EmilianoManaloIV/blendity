@@ -10,6 +10,7 @@
 // median frame, with the longest frame also under 100 ms), 50 ms for a frame while a job runs, 100 ms for the one frame an
 // indivisible operation lands in, and 100 ms for any single call that blocks the window. A row nothing is judged on says `-`.
 // Every file a section reads it made itself, in the scratch project (BLENDITY_PROJECT): nothing of Assets/ or research/.
+#include "../src/editor/learn.h"
 #include "../src/render/canvas.h"
 #include "../src/render/video_encode.h"
 #include "../src/core/view_perf.h"
@@ -1355,7 +1356,7 @@ static ColdRow cold_use(Editor &ed, const std::string &what, const std::function
   reset();
   ed.step_frame_headless();
   r.second = use();
-  began = began && (!started || started());
+  if (started && !started()) began = false;
   reset();
   ed.step_frame_headless();
   r.started = !started ? -1 : began ? 1 : 0;
@@ -1370,7 +1371,7 @@ static void undo_to(Editor &ed, size_t base) {
 static void test_cold_first_use(Report &rep, const Options &o) {
   Quiet quiet;
   rep.title("Cold first use (round 504)",
-            "One fresh editor, nothing warmed before: it is made, put straight into a layout of the Scene view alone (no frame drawn before, so no other window "
+            "The main survey starts in a fresh editor: it is made, put straight into a layout of the Scene view alone (no frame drawn before, so no other window "
             "is built), and the first open of every window in the registry (the command and the frame that draws it, then the frame after it) and the first use "
             "of every tool and mode (Edit Mode and each Edit Mode operator, the draw tool, Sculpt, Paint, Weight Paint, Puppet posing, Play, Blockout's console "
             "tools) are timed, each against the second use of the same thing after it was put back (a window is put back by the Scene-only layout). A row is "
@@ -1392,6 +1393,26 @@ static void test_cold_first_use(Report &rep, const Options &o) {
     const WindowKind kind = mods[i].kind;
     if (kind == WindowKind::Scene) continue;
     const std::string title = window_title(kind);
+    if (kind == WindowKind::Research) {
+      // This retired command opens Learn. Start each attempt away from References.
+      auto reset = [&] {
+        ed->command("lesson 0");
+        ed->command("layout L(0:0)");
+      };
+      reset();
+      ed->step_frame_headless();
+      const int references = lesson_index("references");
+      bool closed = false;
+      auto use = [&] {
+        closed = references >= 0 && !ed->window_docked_for_test(WindowKind::Learn) && ed->lesson_for_test() != references;
+        return cmd_frame(*ed, "window Research");
+      };
+      cold_row(rep, cold_use(*ed, "Research shortcut to Learn References", use, reset, [&] {
+        return closed && !ed->window_docked_for_test(kind) && ed->window_docked_for_test(WindowKind::Learn) &&
+               ed->window_rect_for_test(WindowKind::Learn).w > 0 && ed->lesson_for_test() == references;
+      }));
+      continue;
+    }
     cold_row(rep, cold_use(*ed, std::string("window: ") + title, [&] { return cmd_frame(*ed, "window " + title); }, [&] { ed->command("layout L(0:0)"); },
                            [&] { return ed->window_rect_for_test(kind).w > 0; }));
   }
@@ -1427,8 +1448,6 @@ static void test_cold_first_use(Report &rep, const Options &o) {
   ed->step_frame_headless();
   cold_row(rep, cold_use(*ed, "draw tool (rectangle)", [&] { return cmd_frame(*ed, "draw rectangle"); }, [&] { ed->step_frame_headless({key_event(platform::KEY_ESCAPE)}); }));
   cold_row(rep, cold_use(*ed, "Sculpt Mode", [&] { return cmd_frame(*ed, "sculpt on"); }, [&] { ed->command("sculpt off"); }, [&] { return ed->sculpt_for_test(); }));
-  /* Paint Mode needs the object's mesh maps and a surface; the cold use of "paint on" is without them (it starts, or says it can't). */
-  cold_row(rep, cold_use(*ed, "Paint Mode", [&] { return cmd_frame(*ed, "paint on"); }, [&] { ed->command("paint off"); }, [&] { return ed->paint_for_test(); }));
   /* Weight Paint and Puppet posing need a rig: an armature with a bone, the sphere selected again. */
   ed->command("create Armature");
   ed->command("bone add Bone 1");
@@ -1454,7 +1473,41 @@ static void test_cold_first_use(Report &rep, const Options &o) {
                            [&] { return ed->undo_steps_for_test() > base; }));
   }
   cold_row(rep, cold_use(*ed, "Blockout: Room tool", [&] { return cmd_frame(*ed, "tool room"); }, [&] { ed->command("tool move"); }));
+  // Isolate Paint setup so background surface evaluation cannot affect other rows.
+  ed.reset();
+  ed = std::make_unique<Editor>();
+  ed->init_headless(1600, 900);
+  ed->set_async_jobs_for_test(true);
+  ed->command("layout L(0:0)");
+  // The default scene already has a Sphere. Creation can suffix the new name.
+  const auto first_new_id = ed->scene().next_id();
+  ed->command("create Sphere");
+  auto *target = ed->active_object_for_test();
+  const auto *filter = target ? target->mesh_filter() : nullptr;
+  const bool uv_sphere = target && target->id >= first_new_id && target->name.rfind("Sphere", 0) == 0 &&
+                         filter && filter->mesh && !filter->mesh->uvs.empty() &&
+                         filter->mesh->uvs.size() == filter->mesh->corner_verts.size();
+  if (uv_sphere) ed->command("surface new SurveyColdPaint");
+  ed->step_frame_headless();
+  auto surface = uv_sphere ? ed->surface_of_for_test(target, nullptr) : nullptr;
+  auto ready = [&] {
+    return surface && !ed->surface_busy_for_test() &&
+           procedural_texture_cached(surface->asset_path, procedural_texture_cache_hash(*surface));
+  };
+  for (int i = 0; surface && i < 4000 && !ready(); ++i)
+    ed->step_frame_headless(), std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  bool prepared = false;
+  auto enter_paint = [&] {
+    prepared = ready() && ed->active_object_for_test() == target && !ed->paint_for_test();
+    return cmd_frame(*ed, "paint on");
+  };
+  cold_row(rep, cold_use(*ed, "Paint Mode (prepared surface)", enter_paint, [&] { ed->command("paint off"); },
+                         [&] { return prepared && ed->paint_for_test() && ed->active_object_for_test() == target; }));
+  if (!uv_sphere) rep.note("Paint setup failed to select a newly created sphere with corner UVs.");
+  else if (!surface) rep.note("Paint setup failed to assign a surface.");
+  else if (!ready()) rep.note("Paint surface cache is not ready.");
   rep.note("Rows are first-use costs in one process: tools used before in this section (a window the Scene view's layout shares, a codec) warm later ones, so a row's first use is the first in the order listed.");
+  rep.note("Research checks the shortcut to Learn > References. Paint measures mode entry in a separate editor after surface setup, excluding baking and strokes.");
 }
 
 /* ===================================================================== scene_views */

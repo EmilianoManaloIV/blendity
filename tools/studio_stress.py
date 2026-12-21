@@ -157,6 +157,19 @@ def route_coverage(section, tables, log):
         return bool(re.fullmatch(r"\d+(?:\.\d+)?", row.get(key, "")))
 
     if section == "cold_first_use":
+        current = ("Paint Mode (prepared surface)", "Research shortcut to Learn References")
+        if any(r.get("first use") in current for r in rows):
+            for label in current:
+                matches = [r for r in rows if r.get("first use") == label]
+                record(label, len(matches) == 1 and matches[0].get("marked") in ("-", "cold")
+                       and matches[0].get("budget") in ("ok", "OVER")
+                       and all(number(matches[0], key) and math.isfinite(float(matches[0][key]))
+                               for key in ("first ms", "frame after ms", "second ms"))
+                       # One decimal place can round either side of the budget to 100.0.
+                       and (float(matches[0]["first ms"]) == 100
+                            or (float(matches[0]["first ms"]) > 100) == (matches[0]["budget"] == "OVER")),
+                       "failed" if matches else "unavailable")
+            return routes
         for label in ("Paint Mode", "window: Research"):
             matches = [r for r in rows if r.get("first use") == label]
             record(label, len(matches) == 1 and matches[0].get("marked") in ("-", "cold")

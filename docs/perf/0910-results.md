@@ -91,6 +91,7 @@ All 67 sections ran on the Windows full build at 1d3f836c before the shadow fixe
 - The 100-piece interior took 15.22 ms through first draw after a move on the crisp path. Field cells of 0.2, 0.1 and 0.05 took 51.08, 210.81 and 927.34 ms. The last two miss 100 ms. The seed 442 Stairs L overlap reproduced.
 - Eight procedural layers at 1024 square took 246 ms against 150 ms. Live Shading and axis shading missed their relative targets. Mesh Deform binding took 488 ms against 200 ms. Deformation took 2.80 ms against 5 ms.
 - The 100k-face paint preview recorded no changed albedo. Release to committed surface took 177.60 ms. Research and Paint Mode were marked not started in cold first use. These rows cannot establish responsiveness.
+- Follow-up 0927 measured the Research shortcut to Learn > References and Paint entry after surface preparation. Both attempts succeeded for each action on full and reduced Windows and reduced Linux (WSL). The CSV matched the Markdown in each run. The shared host and changed setup preclude a speed comparison. This does not test stroke feedback or surface commit time.
 - Review flags also include skipped large reference operations, use of the A-Trous lightmap fallback and existing overlap cases. Recheck affected routes on the release candidate. This run does not establish application-wide gains.
 
 ## Live paint feedback

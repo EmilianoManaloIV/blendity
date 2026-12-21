@@ -66,6 +66,40 @@ class StressTests(unittest.TestCase):
             self.assertEqual(routes[label], "measured" if valid else "unavailable")
             self.assertEqual(len(routes), 4)
 
+    def test_cold_first_use_prepared_routes_are_distinct_from_legacy_rows(self):
+        head = ["first use", "first ms", "frame after ms", "second ms", "first / second", "marked", "budget"]
+        paint = ["Paint Mode (prepared surface)", "0", "1.23", "0.00", "-", "-", "ok"]
+        learn = ["Research shortcut to Learn References", "120.0", "5", "10", "12", "cold", "OVER"]
+
+        def coverage(*rows):
+            tables = {"Cold": [stress.perf_suite.HEADER + head, *rows]}
+            return stress.route_coverage("cold_first_use", tables, "")
+
+        self.assertEqual(coverage(paint, learn), {paint[0]: "measured", learn[0]: "measured"})
+        for first, budget, status in (("100.0", "ok", "measured"), ("100.0", "OVER", "measured"),
+                                      ("100.1", "ok", "failed"), ("99.9", "OVER", "failed")):
+            changed = learn.copy()
+            changed[1], changed[-1] = first, budget
+            self.assertEqual(coverage(paint, changed)[learn[0]], status)
+        bad_times = ("", "-", "-1", "nan", "inf", "9" * 400)
+        invalid = {"first ms": bad_times, "frame after ms": bad_times, "second ms": bad_times,
+                   "marked": ("", "NOT STARTED", "warm"), "budget": ("", "NOT STARTED", "OK")}
+        for row, other, legacy in ((paint, learn, "window: Research"), (learn, paint, "Paint Mode")):
+            failed = {row[0]: "failed", other[0]: "measured"}
+            with self.subTest(label=row[0]):
+                expected = {row[0]: "measured", other[0]: "unavailable"}
+                self.assertEqual(coverage(row), expected)
+                self.assertEqual(coverage(row, [legacy, *other[1:]]), expected)
+                self.assertEqual(coverage(row, [other[0] + " extra", *other[1:]]), expected)
+                self.assertEqual(coverage(row, other, row), failed)
+                self.assertEqual(coverage(row[:-1], other), failed)
+            for column, values in invalid.items():
+                for value in values:
+                    with self.subTest(label=row[0], column=column, value=value):
+                        broken = row.copy()
+                        broken[head.index(column)] = value
+                        self.assertEqual(coverage(broken, other), failed)
+
     def test_partial_routes_and_fallback_are_reported_inside_valid_receipts(self):
         self.plan["sections"] = ["cold_first_use", "bake"]
         text = ("## Cold\n| first use | first ms | marked |\n|---|---|---|\n"

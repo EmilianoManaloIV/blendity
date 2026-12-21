@@ -63,7 +63,9 @@ class ComparisonTests(unittest.TestCase):
         root = self.root / "capture"
         probe = str(self.root / "plan.json")
         args = SimpleNamespace(threads=4, settings="fixture", baseline=(probe, "a"*40), candidate=(probe, "b"*40))
-        with patch.object(pairs.subprocess, "run", side_effect=self.capture):
+        # Leave platform.processor() free to use the real subprocess module for uname.
+        runner = SimpleNamespace(run=self.capture, PIPE=pairs.subprocess.PIPE, STDOUT=pairs.subprocess.STDOUT)
+        with patch.object(pairs, "subprocess", runner), patch.object(pairs.bench, "subprocess", runner):
             pairs.collect(root, args)
         report = pairs.audit(root)
         self.assertIn("GPU", report["skipped"])
