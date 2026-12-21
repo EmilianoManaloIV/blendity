@@ -18236,6 +18236,61 @@ static void tests_project_recovery_0835() {
     CHECK(disk::is_empty(outside));
   });
 
+  test("0903: recovery compares complete binary scenes and ignores empty history entries", [] {
+    const auto root = test_run_dir(test_dir(), test_run_stamp(), 903);
+    std::string error, data;
+    CHECK(pf::create(root, error));
+    const std::string first(2 * 65536 + 1, '\0');
+    CHECK(pf::checkpoint(root, "Original", first, error));
+    const auto initial = pf::history(root);
+    CHECK(initial.size() == 1);
+    if (initial.size() != 1) return;
+    const auto dir = disk::u8path(initial.front()).parent_path();
+    const auto stale = (dir / "auto-20991231235959-4102444799000000-Stale.scene").u8string();
+    CHECK(fs::write_file(stale, ""));
+    CHECK(!pf::recovery_path(root, stale));
+    CHECK(pf::checkpoint(root, "Repeat", first, error));
+    CHECK(pf::history(root) == initial);
+    auto edited = first;
+    edited.back() = 'Z';
+    CHECK(pf::checkpoint(root, "Edited", edited, error));
+    const auto versions = pf::history(root);
+    CHECK(versions.size() == 2);
+    if (versions.size() != 2) return;
+    CHECK(fs::read_file(versions.front(), data) && data == edited);
+    CHECK(fs::read_file(initial.front(), data) && data == first);
+    CHECK(fs::exists(stale));
+
+    edited.resize(2 * 65536);
+    CHECK(pf::checkpoint(root, "Shorter", edited, error));
+    const auto shorter = pf::history(root);
+    CHECK(shorter.size() == 3);
+    CHECK(pf::checkpoint(root, "Repeat", edited, error));
+    CHECK(pf::history(root) == shorter);
+    edited[65536] = 'X';
+    CHECK(pf::checkpoint(root, "Boundary", edited, error));
+    const auto changed = pf::history(root);
+    CHECK(changed.size() == 4);
+    if (changed.size() == 4)
+      CHECK(fs::read_file(changed.front(), data) && data == edited);
+  });
+
+  test("0903: blocked recovery storage preserves the saved scene and project entry", [] {
+    const auto root = test_run_dir(test_dir(), test_run_stamp(), 903);
+    std::string error, scene, data;
+    CHECK(pf::create(root, error));
+    CHECK(pf::reserve_scene(root, "Saved", scene, error));
+    CHECK(pf::replace_scene(scene, "original"));
+    CHECK(pf::remember(root, scene, error));
+    const auto blocked = fs::join(root, ".blendity-recovery");
+    CHECK(fs::write_file(blocked, "occupied"));
+    CHECK(!pf::checkpoint(root, "Edit", "unsaved", error));
+    CHECK(!error.empty() && pf::history(root).empty());
+    CHECK(pf::entry(root) == scene);
+    CHECK(fs::read_file(scene, data) && data == "original");
+    CHECK(fs::read_file(blocked, data) && data == "occupied");
+  });
+
   test("0835: interrupted and repeated checkpoints preserve the last good copy and retain 24 finished versions", [] {
     const auto root = test_run_dir(test_dir(), test_run_stamp(), 835);
     std::string error, data;
@@ -18248,6 +18303,8 @@ static void tests_project_recovery_0835() {
     CHECK(dir.parent_path() == disk::absolute(disk::u8path(root)));
     CHECK(dir.filename() != "Assets");
     const auto partial = (dir / ".pending-interrupted").u8string();
+    const auto empty = (dir / "auto-20991231235959-4102444799000000-Empty.scene").u8string();
+    CHECK(fs::write_file(empty, ""));
     CHECK(fs::write_file(partial, "partial"));
     CHECK(!pf::recovery_path(root, partial));
     CHECK(pf::checkpoint(root, "First", "0", error));
@@ -18262,6 +18319,7 @@ static void tests_project_recovery_0835() {
       CHECK(fs::read_file(kept[i], data) && data == std::to_string(26 - int(i)));
     }
     CHECK(!fs::exists(initial.front()));
+    CHECK(fs::exists(empty));
   });
 
 #ifndef _WIN32
