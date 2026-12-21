@@ -9,6 +9,7 @@
 #include "../scene/curve.h"
 #include "../scene/face_surface.h"
 #include "../scene/face_offset.h"
+#include "../scene/face_heal.h"
 #include "../scene/mesh_tools_loop.h"
 #include "editor.h"
 #include "scene_splats.h"
@@ -2308,6 +2309,22 @@ void Editor::edit_op_rest(const std::string &op, GameObject &g_ref, MeshPtr &mp)
   const size_t nsel = edit_selection_faces(m);
   const std::unordered_set<uint64_t> edges = edge_sel_;
   meshops::EdgeSelectionScope scope(elem_ == EditElement::Edge ? &edges : nullptr);
+  if (op == "delete_heal") {
+    if (elem_ != EditElement::Face) {
+      Log::warn("Delete and Heal needs Face mode");
+      return;
+    }
+    std::string reason;
+    if (!meshops::delete_heal(m, face_sel_, &reason)) {
+      Log::warn("%s", reason.c_str());
+      return;
+    }
+    edge_sel_.clear();
+    vert_sel_.assign(m.vert_count(), 0);
+    sync_vert_face_selection(true);
+    mark_changed("Edit: delete_heal");
+    return;
+  }
   if (op == "dissolve" || op == "connect" || op == "collapse") {
     size_t n = op == "dissolve" ? meshops::dissolve_edges(m, vert_sel_)
                : op == "connect" ? meshops::connect_vertices(m, vert_sel_)
@@ -2617,6 +2634,7 @@ const char *const kEditGroups[kEditGroupCount] = {"Select", "Create & Extrude", 
 
 int edit_op_group(const std::string &op) {
   if (op == "offset_face") return 1;
+  if (op == "delete_heal") return 3;
   if (starts_with(op, "select_")) return 0;
   static const char *create[] = {"push_pull", "extrude", "extrude_edges", "inset", "push_through", "extrude_individual", "bridge", "fill",
                                  "poke", "duplicate", "split", "spin", "follow", "shell", "thicken", "draft", "fuse"};
@@ -2699,6 +2717,7 @@ const std::vector<EditOpInfo> &edit_op_table() {
       {"edge_split", "Edge Split", "", "Disconnect the faces along the selected edges (hard edges, or to pull pieces apart). Blender: Edge Split.", E},
       {"select_ring", "Select Edge Ring", "", "Extend the selected edges across their quads (the rungs of a ladder). Blender: Ctrl+Alt+click.", E},
       {"offset_face", "Offset Face", "", "Drag or type a signed distance. Keep the surrounding walls on their planes without adding side faces.", F},
+      {"delete_heal", "Delete and Heal", "", "Select the flat cap of a raised detail or pocket to remove its straight walls and restore the base surface.", F},
       {"push_pull", "Push/Pull", "mesh.push_pull", "Move the selected faces along their normal like SketchUp: sides stretch into coplanar\nneighbours, pushing to the far side makes a hole, pulling onto a face joins it.\nMove the mouse or type a distance, click to confirm, Esc to cancel.", F},
       {"extrude", "Extrude", "mesh.extrude", "Extrude the selected faces along their normals. Blender: E.", F},
       {"inset", "Inset", "mesh.inset", "Make a smaller copy of the selected faces inside them: each face on its own (Individual),\n"

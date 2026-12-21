@@ -3,6 +3,7 @@
 #include "test_common.h"
 #include "../src/core/hash.h"
 #include "../src/scene/face_offset.h"
+#include "../src/scene/face_heal.h"
 #include "../src/scene/face_surface.h"
 #include "../src/scene/mesh_internal.h"
 #include "../src/scene/uv_internal.h"
@@ -14427,7 +14428,9 @@ static void tests_select_surface_0913() {
 }
 
 static void tests_round912();
+static void tests_round914();
 void run_modeling_tests() {
+  tests_round914();
   tests_round912();
   tests_select_surface_0913();
   first_tests();
@@ -14656,5 +14659,150 @@ static void tests_round912() {
     ed.step_frame_headless();
     ed.command("undo");
     check(0);
+  });
+}
+
+static void tests_round914() {
+  // Cap first so every surviving vertex changes index. The support is at z = 0.
+  auto detail = [](float height, float scale) {
+    Mesh m;
+    auto ring = [&](float r, float z) {
+      for (Vec3 p : {Vec3(-r, -r, z), Vec3(r, -r, z), Vec3(r, r, z), Vec3(-r, r, z)})
+        m.positions.push_back(p * scale);
+    };
+    ring(1, height);
+    ring(1, 0);
+    ring(2, 0);
+    ring(2, -2);
+    m.add_face({12, 15, 14, 13});
+    for (uint32_t base : {12u, 8u, 4u}) {
+      for (uint32_t i = 0; i < 4; ++i) {
+        uint32_t a = base + i, b = base + (i + 1) % 4;
+        m.add_face({a, b, b - 4, a - 4});
+      }
+    }
+    m.add_face({0, 1, 2, 3});
+    return m;
+  };
+  auto refused = [](Mesh m, std::vector<uint8_t> sel) {
+    Mesh before = m;
+    auto mask = sel;
+    std::string why;
+    CHECK(!meshops::delete_heal(m, sel, &why));
+    CHECK(!why.empty() && sel == mask && r642_slice_same(before, m));
+  };
+  test("Delete and Heal (0914): boss and pocket restore the support plane across scales", [=] {
+    for (float height : {-1.f, 1.f}) for (float scale : {0.001f, 1.f, 10000.f}) {
+      Mesh m = detail(height, scale);
+      std::vector<uint8_t> sel(14);
+      sel.back() = 1;
+      std::string why;
+      CHECK(meshops::delete_heal(m, sel, &why));
+      CHECK(why.empty() && m.face_count() == 10 && m.vert_count() == 12 && closed_manifold(m));
+      if (m.face_count() != 10) continue;
+      CHECK(sel.size() == 10 && sel.back() && std::count(sel.begin(), sel.end(), 1) == 1);
+      std::vector<uint32_t> tri;
+      meshops::triangulate_face_local(m, 9, tri);
+      CHECK(tri.size() == 6 && m.face_size(9) == 4);
+      const auto *v = m.face_verts(9);
+      for (uint32_t i = 0; i < m.face_size(9); ++i) CHECK(m.positions[v[i]].z == 0);
+      for (size_t i = 0; i + 2 < tri.size(); i += 3) {
+        Vec3 a = m.positions[v[tri[i]]], b = m.positions[v[tri[i+1]]], c = m.positions[v[tri[i+2]]];
+        CHECK(cross(b-a, c-a).z > 0);
+      }
+      refused(m, sel);
+    }
+  });
+  test("Delete and Heal (0914): UV and paint seams sample each outgoing rim edge, edge marks follow vertices", [=] {
+    Mesh m = detail(1, 1);
+    m.face_material.assign(14, 0);
+    m.face_material[5] = 3;
+    m.set_face_hidden(5, true);
+    m.face_smooth.assign(14, 0);
+    m.face_smooth[5] = 1;
+    m.seams = {Mesh::edge_key(0, 1), Mesh::edge_key(4, 5)};
+    m.sharp_edges = {Mesh::edge_key(8, 9)};
+    auto paint = m.make_color("Paint", ColorAttribute::Domain::Corner, {0, 0, 0, 1});
+    for (size_t i = 0; i < m.corner_verts.size(); ++i) {
+      m.uvs.emplace_back(float(i), -float(i));
+      paint.rgba[i].x = float(i) / 64;
+    }
+    m.color_attributes.push_back(paint);
+    std::vector<uint8_t> sel(14);
+    sel.back() = 1;
+    CHECK(meshops::delete_heal(m, sel, nullptr));
+    CHECK(m.seams == std::vector<uint64_t>{Mesh::edge_key(0, 1)});
+    CHECK(m.sharp_edges == std::vector<uint64_t>{Mesh::edge_key(4, 5)});
+    CHECK(m.face_count() == 10 && m.has_uvs() && m.color_attributes.size() == 1);
+    if (m.face_count() != 10 || !m.has_uvs() || m.color_attributes.empty()) return;
+    CHECK(m.material_of(5) == 3 && m.material_of(9) == 3 && m.smooth_of(9));
+    CHECK(m.face_hidden(5) && !m.face_hidden(9) && m.group_of(5) == m.group_of(9));
+    const auto &layer = m.color_attributes.front();
+    CHECK(m.color_fits(layer));
+    CHECK(m.corner_verts.size() == 40);
+    if (!m.color_fits(layer) || m.corner_verts.size() != 40 || m.face_size(9) != 4) return;
+    for (size_t i = 0; i < 40; ++i) {
+      // Faces 5..8 end at the support corner corresponding to each new patch corner.
+      size_t src = i < 36 ? i : 23 + 4 * (i - 36);
+      CHECK(m.uvs[i].x == float(src) && m.uvs[i].y == -float(src));
+      CHECK(layer.rgba[i].x == paint.rgba[src].x);
+    }
+  });
+  test("Delete and Heal (0914): invalid selection, topology, taper and obstruction refuse atomically", [=] {
+    Mesh m = detail(1, 1);
+    std::vector<uint8_t> sel(14);
+    refused(m, sel);
+    sel[13] = sel[12] = 1;
+    refused(m, sel);
+    sel[12] = 0;
+    refused(m, {1});
+    refused(detail(0, 1), sel);
+    refused(detail(-3, 1), sel);  // pocket crosses the bottom
+    m.positions[0].x += 0.25f;
+    refused(m, sel);
+    m = detail(1, 1);
+    std::swap(m.corner_verts[0], m.corner_verts[2]);
+    refused(m, sel);
+    m = detail(1, 1);
+    m.uvs.resize(1);
+    refused(m, sel);
+  });
+  test("Delete and Heal (0914): editor refuses multiple faces, heals one cap and restores the pocket on Undo", [=] {
+    Editor ed;
+    ed.init_headless(800, 500);
+    ed.command("create Cube");
+    ed.step_frame_headless();
+    GameObject *cube = nullptr;
+    ed.scene().for_each([&](GameObject &g) {
+      if (g.name.rfind("Cube", 0) == 0 && (!cube || g.id > cube->id)) cube = &g;
+    });
+    CHECK(cube && cube->get<MeshFilter>());
+    if (!cube || !cube->get<MeshFilter>()) return;
+    const auto id = cube->id;
+    Mesh pocket = detail(-1, 1);
+    cube->get<MeshFilter>()->mesh = std::make_shared<Mesh>(pocket);
+    ed.mark_changed_for_test("Install pocket");
+    ed.step_frame_headless();
+    auto mesh = [&]() -> const Mesh & { return *ed.scene().find(id)->get<MeshFilter>()->mesh; };
+    ed.command("fsel 12 13");
+    ed.command("editop delete_heal");
+    ed.step_frame_headless();
+    CHECK(r642_slice_same(mesh(), pocket));
+    ed.command("fsel 13");
+    ed.command("editop delete_heal");
+    ed.step_frame_headless();
+    CHECK(mesh().face_count() == 10 && closed_manifold(mesh()));
+    CHECK(ed.face_sel_for_test().size() == 10 && ed.face_sel_for_test().back());
+    platform::Event key;
+    key.type = platform::EventType::KeyDown;
+    key.mods = platform::MOD_CTRL;
+    key.key = platform::KEY_Z;
+    ed.step_frame_headless({key});
+    CHECK(ed.scene().find(id));
+    if (!ed.scene().find(id)) return;
+    CHECK(r642_slice_same(mesh(), pocket));
+    key.key = platform::KEY_Y;
+    ed.step_frame_headless({key});
+    CHECK(ed.scene().find(id) && mesh().face_count() == 10 && closed_manifold(mesh()));
   });
 }
