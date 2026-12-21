@@ -7731,9 +7731,22 @@ int main(int argc, char **argv) {
                {"unity_export", test_unity_export}, {"asset_windows", test_asset_windows}, {"cold_first_use", test_cold_first_use}, {"scene_views", test_scene_views},
                {"looptools", test_looptools_stress},
                {"splat_raster", test_splat_raster}};
+  // The full sweep needs one fresh project per section. Keep normal --only substring matching.
+  const char *selector = std::getenv("BLENDITY_STRESS_EXACT");
+  const bool exact = selector && std::string(selector) == "1";
+  if (exact) {
+    bool found = false;
+    for (const auto &t : tests)
+      if (o.only == t.name) found = true;
+    if (!found) {
+      std::fprintf(stderr, "BLENDITY_STRESS_EXACT=1 needs --only with a registered section name\n");
+      return 2;
+    }
+  }
   ScopedTimer total;
   for (auto &t : tests) {
-    if (!o.only.empty() && std::string(t.name).find(o.only) == std::string::npos) continue;
+    if (exact && o.only != t.name) continue;
+    if (!exact && !o.only.empty() && std::string(t.name).find(o.only) == std::string::npos) continue;
     if (std::string(t.name) == "present" && o.only != "present") continue;  // (it opens a window: only when asked for)
     if (std::string(t.name) == "gpu_raster" && o.only != "gpu_raster") continue;  // (a spike with windows: only when asked for)
     if (std::string(t.name) == "gpu_optix" && o.only != "gpu_optix") continue;  // (a spike: only when asked for)
