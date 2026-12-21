@@ -84,6 +84,39 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def input_hashes(project):
+    hashes = {}
+    for name in ("Blendity.project", "Assets/Scenes/Entry.scene", "grid.obj"):
+        path = project / name
+        if path.resolve() != path or not path.is_file() or not path.stat().st_size:
+            raise ValueError(f"missing or redirected input: {name}")
+        hashes[name] = digest(path)
+    return hashes
+
+
+def measurements(route, rows):
+    # 0866 times a single synchronous step or flush. No display/presentation
+    # timestamp is available. Only first_open precedes the open warmup.
+    renderer = {"project": "CPU viewport", "draw": "CPU viewport",
+                "shade": "CPU Renderer3D"}.get(route)
+    events = []
+    for index, row in enumerate(rows):
+        name = row["name"]
+        if name == "first_open":
+            phase = "cold"
+        elif name == "warm_open" or route == "shade":
+            phase = "repeat"
+        else:
+            phase = "stroke" if route == "draw" else "single"
+        end = row["wall_ms"]
+        events.append(dict(operation=name, sample=index, phase=phase, input_ms=0,
+                           first_feedback_ms=end if renderer else None,
+                           first_usable_frame_ms=end if renderer else None,
+                           completion_ms=end, process_peak_bytes=row["process_peak_bytes"],
+                           renderer=renderer, frame_boundary="headless return" if renderer else None))
+    return events
+
+
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("probe", type=Path)
@@ -105,7 +138,9 @@ def main():
     root.mkdir()
     receipt = dict(command=sys.argv, engine_source=args.source, system=platform.platform(),
                    probe=str(exe), sha256=digest(exe), threads=args.threads, runs=[],
-                   runner_sha256=digest(Path(__file__)))
+                   runner_sha256=digest(Path(__file__)), evidence=[],
+                   hardware=dict(machine=platform.machine(), processor=platform.processor(),
+                                 logical_cpus=os.cpu_count(), host=platform.node()))
     for trial in range(args.passes):
         run = root / str(trial)
         run.mkdir()
@@ -119,17 +154,26 @@ def main():
         temp = run / "temp"
         temp.mkdir()
         env.update(TMP=str(temp), TEMP=str(temp), TMPDIR=str(temp))
+        evidence = dict(trial=trial, routes={})
+        receipt["evidence"].append(evidence)
         for route in EXPECTED:
             result = subprocess.run([str(exe), route], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                     cwd=run, env=env, timeout=180)
             (run / (route + ".log")).write_bytes(result.stdout)
             rows = parse(route, result.stdout.decode("utf-8", "replace"), result.returncode)
+            evidence["routes"][route] = dict(exit_code=result.returncode,
+                                             log_sha256=digest(run / (route + ".log")),
+                                             events=measurements(route, rows))
             if route == "shade":
                 reference = compare_pixels(rows, reference)
                 receipt["pixels"] = reference
             receipt["runs"].append(dict(trial=trial, route=route, rows=rows))
             if route == "seed":
                 make_grid(run / "project" / "grid.obj")
+                evidence["inputs"] = input_hashes(run / "project")
+        if (evidence["inputs"] != input_hashes(run / "project")
+                or evidence["inputs"] != receipt["evidence"][0]["inputs"]):
+            raise ValueError("studio inputs changed")
     if digest(exe) != receipt["sha256"]:
         raise ValueError("probe changed during collection")
     summary = {}

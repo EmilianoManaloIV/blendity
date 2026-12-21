@@ -4,6 +4,8 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
+from types import SimpleNamespace
 
 import studio_pairs as pairs
 from test_bench_studio import PROOF, samples
@@ -39,6 +41,72 @@ class ComparisonTests(unittest.TestCase):
                 if route == "shade":
                     receipt["pixels"] = pairs.bench.compare_pixels(rows, None)
             (folder / "results.json").write_text(json.dumps(receipt))
+
+    def capture(self, argv, **kwargs):
+        # Exercise both CLIs without launching either subprocess.
+        if argv[1] == "-B":
+            with patch.object(pairs.sys, "argv", argv[2:]):
+                pairs.bench.main()
+            return
+        route = argv[1]
+        if route == "seed":
+            project = kwargs["cwd"] / "project"
+            (project / "Assets/Scenes").mkdir(parents=True)
+            (project / "Assets/Scenes/Entry.scene").write_bytes(b"sphere")
+            (project / "Blendity.project").write_bytes(b"Assets/Scenes/Entry.scene")
+        log = samples(route) + PROOF.get(route, "")
+        if route == "uv":
+            log += "".join(f"coverage {name} 0.5\n" for name, _ in pairs.bench.EXPECTED["uv"])
+        return SimpleNamespace(stdout=(log + "0866-pass," + route + "\n").encode(), returncode=0)
+
+    def test_capture_rechecks_inputs_renderer_and_frame_boundaries(self):
+        root = self.root / "capture"
+        probe = str(self.root / "plan.json")
+        args = SimpleNamespace(threads=4, settings="fixture", baseline=(probe, "a"*40), candidate=(probe, "b"*40))
+        with patch.object(pairs.subprocess, "run", side_effect=self.capture):
+            pairs.collect(root, args)
+        report = pairs.audit(root)
+        self.assertIn("GPU", report["skipped"])
+        slot = root / "0-AA-0"
+        path = slot / "results.json"
+        original = path.read_text()
+        routes = json.loads(original)["evidence"][0]["routes"]
+        cold, warm = routes["project"]["events"][:2]
+        self.assertEqual((cold["phase"], warm["phase"]), ("cold", "repeat"))
+        self.assertEqual((cold["input_ms"], cold["first_feedback_ms"], cold["first_usable_frame_ms"],
+                          cold["completion_ms"], cold["process_peak_bytes"]), (0, 1, 1, 1, 4096))
+        self.assertIsNone(routes["import"]["events"][0]["first_feedback_ms"])
+        self.assertEqual(routes["shade"]["events"][0]["phase"], "repeat")
+        for field, value in (("renderer", "GPU"), ("first_usable_frame_ms", None), ("completion_ms", 42)):
+            receipt = json.loads(original)
+            receipt["evidence"][0]["routes"]["draw"]["events"][0][field] = value
+            path.write_text(json.dumps(receipt))
+            with self.assertRaisesRegex(ValueError, "evidence mismatch"):
+                pairs.audit(root)
+        receipt = json.loads(original)
+        receipt["evidence"][0]["routes"]["shade"]["events"].pop()
+        path.write_text(json.dumps(receipt))
+        with self.assertRaisesRegex(ValueError, "evidence mismatch"):
+            pairs.audit(root)
+        receipt = json.loads(original)
+        receipt["hardware"]["host"] += "-other"
+        path.write_text(json.dumps(receipt))
+        with self.assertRaisesRegex(ValueError, "platform or output changed"):
+            pairs.audit(root)
+        path.write_text(original)
+        log = slot / "0/draw.log"
+        data = log.read_bytes()
+        log.write_bytes(data + b"unexpected extra output")
+        with self.assertRaisesRegex(ValueError, "evidence mismatch"):
+            pairs.audit(root)
+        log.write_bytes(data)
+        for name in report["proof"]["inputs"]:
+            file = slot / "0/project" / name
+            data = file.read_bytes()
+            file.write_bytes(data + b"altered")
+            with self.assertRaisesRegex(ValueError, "evidence mismatch"):
+                pairs.audit(root)
+            file.write_bytes(data)
 
     def test_reverse_pairs_keep_sign_and_exclude_controls(self):
         report = pairs.audit(self.root)

@@ -39,9 +39,23 @@ def read_pass(folder, role, plan):
             or not receipt["system"] or len(receipt["runs"]) != len(bench.EXPECTED)):
         raise ValueError(f"{folder}: inconsistent build, runner or run count")
     groups, proof = {}, {}
+    strict = plan.get("evidence_version") == 1
+    if strict:
+        hardware = receipt.get("hardware")
+        if (not isinstance(hardware, dict) or not hardware.get("host") or not hardware.get("machine")
+                or not hardware.get("logical_cpus") or "processor" not in hardware):
+            raise ValueError("missing hardware identity")
+        proof.update(hardware=hardware, inputs=bench.input_hashes(project))
+        expected = dict(trial=0, inputs=proof["inputs"], routes={})
+    elif "evidence" in receipt or "hardware" in receipt:
+        raise ValueError("missing evidence version")
     for route, record in zip(bench.EXPECTED, receipt["runs"]):
-        log = (folder / "0" / (route + ".log")).read_text(encoding="utf-8", errors="replace")
+        path = folder / "0" / (route + ".log")
+        log = path.read_text(encoding="utf-8", errors="replace")
         rows = bench.parse(route, log, 0)
+        if strict:
+            expected["routes"][route] = dict(exit_code=0, log_sha256=bench.digest(path),
+                                             events=bench.measurements(route, rows))
         if record != dict(trial=0, route=route, rows=rows):
             raise ValueError(f"{folder}: log mismatch for {route}")
         if route == "shade":
@@ -56,6 +70,8 @@ def read_pass(folder, role, plan):
             proof["coverage"] = lines
         for row in rows:
             groups.setdefault(row["name"], []).append(row)
+    if strict and receipt.get("evidence") != [expected]:
+        raise ValueError(f"{folder}: input, log or measurement evidence mismatch")
     return receipt["system"], groups, proof
 
 
@@ -69,6 +85,8 @@ def stats(rows):
 
 def audit(root):
     plan = json.loads((root / "plan.json").read_text(encoding="utf-8"))
+    if "evidence_version" in plan and plan["evidence_version"] != 1:
+        raise ValueError("unknown evidence version")
     if (plan["pairs"] != list(PAIRS) or plan["threads"] < 1 or not plan["settings"].strip()
             or plan["runner_sha256"] != bench.digest(RUNNER)):
         raise ValueError("invalid schedule, settings or runner")
@@ -98,14 +116,17 @@ def audit(root):
                             control_delta_ms=controls, max_control_ms=noise,
                             all_pairs_slower_outside_controls=min(deltas) > noise,
                             median_growth_over_20pct=b["median_ms"] > 1.2 * a["median_ms"]))
-    return dict(plan=plan, system=system, proof=proof,
+    skipped = ["display presentation", "retained memory", "GPU"]
+    if "evidence_version" not in plan:
+        skipped.append("legacy capture lacks input, hardware and frame receipts")
+    return dict(plan=plan, system=system, proof=proof, skipped=skipped,
                 ranking=sorted(ranking, key=lambda r: -r["candidate"]["median_ms"]))
 
 
 def collect(root, args):
     if root.is_relative_to(RUNNER.parents[1]) or args.threads < 1 or not args.settings.strip():
         raise ValueError("use fresh external scratch, positive threads and a build description")
-    plan = dict(pairs=PAIRS, threads=args.threads, settings=args.settings, runner_sha256=bench.digest(RUNNER))
+    plan = dict(evidence_version=1, pairs=PAIRS, threads=args.threads, settings=args.settings, runner_sha256=bench.digest(RUNNER))
     for role, (path, source) in zip("AB", (args.baseline, args.candidate)):
         if not re.fullmatch("[0-9a-f]{40}", source):
             raise ValueError("supply full source commits")

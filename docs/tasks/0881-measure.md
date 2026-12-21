@@ -1,6 +1,6 @@
 # 0881: repeatability
 
-- **Status:** approved
+- **Status:** in review
 - **Authorization:** owner-approved [1.2.2 plan](https://chatgpt.com/space/page_27e06990b5b48191aa5a8fca51abd6e2) and explicit instruction to implement all 32 tasks
 - **Requirements:** Q-04, Q-03, Q-06
 - **Decisions:** ADR 0123 and ADR 0134
@@ -32,4 +32,20 @@ Stale outputs, mixed revisions, missing work and unmatched hardware can produce 
 - `changelog.d/0881-measure.md` and this task outcome.
 
 ## Outcome
-Pending implementation and independent verification.
+The [runner](../../tools/bench_studio.py) now saves each trial's input hashes, hardware, route logs
+and synchronous sample boundaries. The [pair audit](../../tools/studio_pairs.py) rechecks them
+against the retained files and compares output across all slots before ranking. Version 1 plans require
+the additional evidence. Legacy plans retain their existing runner identity check and flag evidence gaps.
+
+For the [0866 CPU probe](../../tools/bench/0866-studio.cpp), input is time zero within each sample.
+A single synchronous step or flush returns the first available headless frame and completes that sample.
+Feedback and usable frame values share that boundary. They cannot establish presentation, a separate
+asynchronous milestone or selection readiness. CPU attribution relies on the probe's CPU assertions
+and software rasterizer. UV and import have no frame. Cold means first open in that process, with
+no OS cache eviction. Warm open and prewarmed shade samples are repeats. Peak memory is process-wide.
+
+From tools, `py -3 -B -m unittest test_bench_studio test_studio_pairs` passed 12 offline tests.
+The [fixture](../../tools/test_studio_pairs.py) regenerates temporary receipts across 12 slots
+and rejects changed inputs, hardware, renderer, logs, frame counts and timing data. No native run
+or speedup claim. Independent testing and review passed. Retain the original runner at
+its recorded path with the logs for replay. Joined native verification remains pending.
