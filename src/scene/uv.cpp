@@ -61,13 +61,6 @@ struct UnionFind {
   void unite(int a, int b) { p[find(a)] = find(b); }
 };
 
-std::vector<uint32_t> corner_faces(const Mesh &m) {
-  std::vector<uint32_t> cf(m.corner_count());
-  for (size_t f = 0; f < m.face_count(); f++)
-    for (uint32_t c = m.face_offsets[f]; c < m.face_offsets[f + 1]; c++) cf[c] = (uint32_t)f;
-  return cf;
-}
-
 /* Islands as lists of faces. */
 std::vector<std::vector<uint32_t>> island_faces(const Mesh &m, const Mask *mask, bool by_seams) {
   std::vector<int> fi;
@@ -168,7 +161,7 @@ detail::ChartTopology detail::chart_topology(const Mesh &m, const std::vector<ui
 namespace {
 
 void lscm_island(Mesh &m, const std::vector<uint32_t> &faces, bool parallel, const std::vector<float> *tri_angles = nullptr) {
-  const detail::ChartTopology chart = detail::chart_topology(m, faces);
+  detail::ChartTopology chart = detail::chart_topology(m, faces);
   const std::vector<uint32_t> &corners = chart.corners;
   const std::vector<int> &local = chart.local;
   const std::vector<uint32_t> &verts = chart.verts;
@@ -252,6 +245,7 @@ void lscm_island(Mesh &m, const std::vector<uint32_t> &faces, bool parallel, con
     }
     tris.push_back(t);
   }
+  decltype(chart.tris)().swap(chart.tris);
   /* Sparsity: neighbours of each free unknown (incl. itself), sorted, built
    * with two counting passes into one flat array (CSR) - no per-row vectors. */
   std::vector<int> row_off((size_t)nfree + 1, 0), cols;
@@ -311,49 +305,13 @@ void lscm_island(Mesh &m, const std::vector<uint32_t> &faces, bool parallel, con
     }
   }
   const int nx = nfree * 2;
-  std::vector<double> x(nx), r(nx), z(nx), p(nx), ap(nx);
+  std::vector<Tri>().swap(tris);
+  std::vector<double> x(nx);
   for (int i = 0; i < nv; i++)
     if (col[i] >= 0) {
       x[col[i] * 2] = x0[i].x;
       x[col[i] * 2 + 1] = x0[i].y;
     }
-  /* Block-Jacobi preconditioner: inverse of each 2x2 diagonal block. */
-  std::vector<double> dinv((size_t)nfree * 4);
-  for (int i = 0; i < nfree; i++) {
-    const double *D = block(i, i);
-    double det = D[0] * D[3] - D[1] * D[2];
-    if (std::fabs(det) < 1e-30) det = 1e-30;
-    dinv[i * 4] = D[3] / det;
-    dinv[i * 4 + 1] = -D[1] / det;
-    dinv[i * 4 + 2] = -D[2] / det;
-    dinv[i * 4 + 3] = D[0] / det;
-  }
-  const bool par = parallel && nfree > 4096;
-  auto spmv = [&](const std::vector<double> &v, std::vector<double> &out) {
-    auto rows = [&](int64_t b, int64_t e) {
-      for (int64_t i = b; i < e; i++) {
-        double s0 = 0, s1 = 0;
-        for (int k = row_off[i]; k < row_off[i + 1]; k++) {
-          const double *B = blocks.data() + (size_t)k * 4;
-          double v0 = v[(size_t)cols[k] * 2], v1 = v[(size_t)cols[k] * 2 + 1];
-          s0 += B[0] * v0 + B[1] * v1;
-          s1 += B[2] * v0 + B[3] * v1;
-        }
-        out[(size_t)i * 2] = s0;
-        out[(size_t)i * 2 + 1] = s1;
-      }
-    };
-    if (par) JobSystem::global().parallel_for(nfree, 2048, rows);
-    else rows(0, nfree);
-  };
-  auto precondition = [&]() {
-    for (int i = 0; i < nfree; i++) {
-      const double *M = dinv.data() + (size_t)i * 4;
-      double r0v = r[(size_t)i * 2], r1v = r[(size_t)i * 2 + 1];
-      z[(size_t)i * 2] = M[0] * r0v + M[1] * r1v;
-      z[(size_t)i * 2 + 1] = M[2] * r0v + M[3] * r1v;
-    }
-  };
   /* Blender factors the normal equations directly (Eigen SparseLU in
    * intern/eigen/intern/linear_solver.cc). They are symmetric positive
    * definite, so a sparse Cholesky (LDLT, AMD ordering) gives the same
@@ -361,19 +319,24 @@ void lscm_island(Mesh &m, const std::vector<uint32_t> &faces, bool parallel, con
   bool solved = false;
 #ifdef BL_WITH_EIGEN
   if (g_lscm_solver != LscmSolver::ConjugateGradient) {
-    std::vector<Eigen::Triplet<double>> trip;
-    trip.reserve((size_t)row_off[nfree] * 4);
-    for (int i = 0; i < nfree; i++)
-      for (int k = row_off[i]; k < row_off[i + 1]; k++) {
-        const double *B = blocks.data() + (size_t)k * 4;
-        const int j = cols[k];
-        trip.emplace_back(2 * i, 2 * j, B[0]);
-        trip.emplace_back(2 * i, 2 * j + 1, B[1]);
-        trip.emplace_back(2 * i + 1, 2 * j, B[2]);
-        trip.emplace_back(2 * i + 1, 2 * j + 1, B[3]);
-      }
     Eigen::SparseMatrix<double> N(nx, nx);
-    N.setFromTriplets(trip.begin(), trip.end());
+    {
+      /* SimplicialLDLT reads only the lower triangle. Keep explicit zeros
+       * there for the same symbolic ordering, and free triplets before factoring. */
+      std::vector<Eigen::Triplet<double>> trip;
+      trip.reserve((size_t)row_off[nfree] * 2 + nfree);
+      for (int i = 0; i < nfree; i++)
+        for (int k = row_off[i]; k < row_off[i + 1]; k++) {
+          const int j = cols[k];
+          if (j > i) break;  // sorted block columns
+          const double *B = blocks.data() + (size_t)k * 4;
+          trip.emplace_back(2 * i, 2 * j, B[0]);
+          if (i != j) trip.emplace_back(2 * i, 2 * j + 1, B[1]);
+          trip.emplace_back(2 * i + 1, 2 * j, B[2]);
+          trip.emplace_back(2 * i + 1, 2 * j + 1, B[3]);
+        }
+      N.setFromTriplets(trip.begin(), trip.end());
+    }
     /* Measured on a 256^2 grid: SimplicialLDLT 1.1 s, SparseLU (Blender's
      * choice) 3.4 s, CG + incomplete Cholesky 11 s. */
     Eigen::Map<const Eigen::VectorXd> bvec(rhs.data(), nx);
@@ -391,6 +354,44 @@ void lscm_island(Mesh &m, const std::vector<uint32_t> &faces, bool parallel, con
   }
 #endif
   if (!solved) {
+    std::vector<double> r(nx), z(nx), p(nx), ap(nx);
+    /* Block-Jacobi preconditioner: inverse of each 2x2 diagonal block. */
+    std::vector<double> dinv((size_t)nfree * 4);
+    for (int i = 0; i < nfree; i++) {
+      const double *D = block(i, i);
+      double det = D[0] * D[3] - D[1] * D[2];
+      if (std::fabs(det) < 1e-30) det = 1e-30;
+      dinv[i * 4] = D[3] / det;
+      dinv[i * 4 + 1] = -D[1] / det;
+      dinv[i * 4 + 2] = -D[2] / det;
+      dinv[i * 4 + 3] = D[0] / det;
+    }
+    const bool par = parallel && nfree > 4096;
+    auto spmv = [&](const std::vector<double> &v, std::vector<double> &out) {
+      auto rows = [&](int64_t b, int64_t e) {
+        for (int64_t i = b; i < e; i++) {
+          double s0 = 0, s1 = 0;
+          for (int k = row_off[i]; k < row_off[i + 1]; k++) {
+            const double *B = blocks.data() + (size_t)k * 4;
+            double v0 = v[(size_t)cols[k] * 2], v1 = v[(size_t)cols[k] * 2 + 1];
+            s0 += B[0] * v0 + B[1] * v1;
+            s1 += B[2] * v0 + B[3] * v1;
+          }
+          out[(size_t)i * 2] = s0;
+          out[(size_t)i * 2 + 1] = s1;
+        }
+      };
+      if (par) JobSystem::global().parallel_for(nfree, 2048, rows);
+      else rows(0, nfree);
+    };
+    auto precondition = [&]() {
+      for (int i = 0; i < nfree; i++) {
+        const double *M = dinv.data() + (size_t)i * 4;
+        double r0v = r[(size_t)i * 2], r1v = r[(size_t)i * 2 + 1];
+        z[(size_t)i * 2] = M[0] * r0v + M[1] * r1v;
+        z[(size_t)i * 2 + 1] = M[2] * r0v + M[3] * r1v;
+      }
+    };
     spmv(x, ap);
     double bnorm = 0;
     for (int i = 0; i < nx; i++) {
@@ -477,7 +478,8 @@ void convex_hull(std::vector<Vec2> &p, std::vector<Vec2> &h) {
 
 }  // namespace
 
-int compute_islands(const Mesh &m, const Mask *mask, bool by_seams, std::vector<int> &face_island) {
+static int find_islands(const Mesh &m, const Mask *mask, bool by_seams, std::vector<int> &face_island,
+                        const std::vector<int> *projection) {
   const size_t nf = m.face_count();
   face_island.assign(nf, -1);
   UnionFind uf(nf);
@@ -485,39 +487,47 @@ int compute_islands(const Mesh &m, const Mask *mask, bool by_seams, std::vector<
    * each other (a sort instead of an edge -> corners hash map). */
   struct Side {
     uint64_t key;
-    uint32_t corner;
+    uint32_t corner, face;
   };
   std::vector<Side> sides;
   sides.reserve(m.corner_count());
   for (size_t f = 0; f < nf; f++) {
     if (!in_mask(mask, f)) continue;
     uint32_t b = m.face_offsets[f], n = m.face_size(f);
-    for (uint32_t i = 0; i < n; i++) sides.push_back({Mesh::edge_key(m.corner_verts[b + i], m.corner_verts[b + (i + 1) % n]), b + i});
+    for (uint32_t i = 0; i < n; i++) sides.push_back({Mesh::edge_key(m.corner_verts[b + i], m.corner_verts[b + (i + 1) % n]), b + i, (uint32_t)f});
   }
-  std::sort(sides.begin(), sides.end(), [](const Side &x, const Side &y) { return x.key < y.key || (x.key == y.key && x.corner < y.corner); });
-  std::vector<uint32_t> cf = corner_faces(m);
+  /* Group by projection as well as edge for Smart UV. A non-manifold edge
+   * may connect several independent sets of faces in different projections. */
+  auto group = [&](const Side &s) { return projection ? (*projection)[s.face] : 0; };
+  std::sort(sides.begin(), sides.end(), [&](const Side &x, const Side &y) {
+    if (x.key != y.key) return x.key < y.key;
+    if (group(x) != group(y)) return group(x) < group(y);
+    return x.corner < y.corner;
+  });
   const bool uv = m.has_uvs();
-  auto next = [&](uint32_t c) {
-    uint32_t f = cf[c], b = m.face_offsets[f];
-    return b + (c - b + 1) % m.face_size(f);
+  auto next = [&](const Side &side) {
+    uint32_t b = m.face_offsets[side.face];
+    return b + (side.corner - b + 1) % m.face_size(side.face);
   };
   for (size_t s0 = 0, s1; s0 < sides.size(); s0 = s1) {
     s1 = s0 + 1;
-    while (s1 < sides.size() && sides[s1].key == sides[s0].key) s1++;
+    while (s1 < sides.size() && sides[s1].key == sides[s0].key && group(sides[s1]) == group(sides[s0])) s1++;
     if (s1 - s0 < 2) continue;
     const uint64_t key = sides[s0].key;
     uint32_t a = (uint32_t)(key >> 32), bb = (uint32_t)(key & 0xFFFFFFFF);
-    if (by_seams && m.is_seam(a, bb)) continue;
+    if (!projection && by_seams && m.is_seam(a, bb)) continue;
     for (size_t i = s0 + 1; i < s1; i++) {
-      uint32_t c1 = sides[s0].corner, c2 = sides[i].corner;
+      const Side &c1 = sides[s0], &c2 = sides[i];
       if (!by_seams) {
         if (!uv) continue;
         /* UV of each edge vertex as seen from both faces must match. */
-        auto uv_of = [&](uint32_t c, uint32_t vert) { return m.corner_verts[c] == vert ? m.uvs[c] : m.uvs[next(c)]; };
+        auto uv_of = [&](const Side &side, uint32_t vert) {
+          return m.corner_verts[side.corner] == vert ? m.uvs[side.corner] : m.uvs[next(side)];
+        };
         Vec2 d1 = uv_of(c1, a) - uv_of(c2, a), d2 = uv_of(c1, bb) - uv_of(c2, bb);
         if (std::fabs(d1.x) + std::fabs(d1.y) + std::fabs(d2.x) + std::fabs(d2.y) > 1e-5f) continue;
       }
-      uf.unite((int)cf[c1], (int)cf[c2]);
+      uf.unite((int)c1.face, (int)c2.face);
     }
   }
   std::vector<int> ids(nf, -1);
@@ -530,6 +540,13 @@ int compute_islands(const Mesh &m, const Mask *mask, bool by_seams, std::vector<
   }
   return count;
 }
+
+int compute_islands(const Mesh &m, const Mask *mask, bool by_seams, std::vector<int> &face_island) {
+  return find_islands(m, mask, by_seams, face_island, nullptr);
+}
+
+static void pack_charts(Mesh &m, const std::vector<std::vector<uint32_t>> &islands, float margin,
+                        bool rotate, PackMethod method);
 
 int unwrap_lscm(Mesh &m, const Mask *mask, float margin) {
   ensure_uvs(m);
@@ -551,7 +568,9 @@ int unwrap_lscm(Mesh &m, const Mask *mask, float margin) {
     }
   });
   m.touch();
-  pack_islands(m, mask, margin, true);
+  /* Planar charts can agree at both endpoints of a marked seam. Rebuilding
+   * connectivity from UVs would weld them again and repeat the edge sort. */
+  pack_charts(m, islands, margin, true, PackMethod::Standard);
   return (int)islands.size();
 }
 
@@ -597,31 +616,15 @@ int smart_project(Mesh &m, const Mask *mask, float angle_limit_deg, float margin
     for (size_t i = 0; i < dirs.size(); i++)
       if (length_sq(acc[i]) > 0) dirs[i] = normalize(acc[i]);
   }
-  /* Split groups into connected pieces and project each. */
-  Mask gm(nf, 0);
-  int islands = 0;
-  for (size_t gi = 0; gi < dirs.size(); gi++) {
-    std::fill(gm.begin(), gm.end(), 0);
-    bool any = false;
-    for (uint32_t f : faces)
-      if (group[f] == (int)gi) { gm[f] = 1; any = true; }
-    if (!any) continue;
-    /* Connectivity ignoring seams: temporarily treat every edge as joinable. */
-    std::vector<int> fi;
-    int n = 0;
-    {
-      std::vector<uint64_t> saved;
-      saved.swap(m.seams);
-      n = compute_islands(m, &gm, true, fi);
-      m.seams.swap(saved);
-    }
-    std::vector<std::vector<uint32_t>> parts((size_t)n);
-    for (uint32_t f : faces)
-      if (fi[f] >= 0) parts[(size_t)fi[f]].push_back(f);
-    for (auto &p : parts) {
-      project_planar(m, p, dirs[gi]);
-      normalize_island(m, p);
-      islands++;
+  /* Split all projections in one pass, ignoring seams without editing them. */
+  std::vector<int> fi;
+  const int islands = find_islands(m, mask, true, fi, &group);
+  {
+    std::vector<std::vector<uint32_t>> parts((size_t)islands);
+    for (uint32_t f : faces) parts[fi[f]].push_back(f);
+    for (const auto &part : parts) {
+      project_planar(m, part, dirs[group[part.front()]]);
+      normalize_island(m, part);
     }
   }
   m.touch();
@@ -715,7 +718,11 @@ void reset(Mesh &m, const Mask *mask) {
 
 void pack_islands(Mesh &m, const Mask *mask, float margin, bool rotate, PackMethod method) {
   ensure_uvs(m);
-  auto islands = island_faces(m, mask, false);
+  pack_charts(m, island_faces(m, mask, false), margin, rotate, method);
+}
+
+static void pack_charts(Mesh &m, const std::vector<std::vector<uint32_t>> &islands, float margin,
+                        bool rotate, PackMethod method) {
   if (islands.empty()) return;
   struct Box {
     size_t island;

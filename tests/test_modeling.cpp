@@ -1528,6 +1528,59 @@ static void uv_tests() {
     float w = mx.x - mn.x, h = mx.y - mn.y, aspect = std::max(w, h) / std::min(w, h);
     CHECK_NEAR(aspect, kPi / 2.0f, 0.05f);
   });
+  test("uv: Smart UV joins each projection across a shared seam and preserves masked corners", [] {
+    Mesh m;
+    m.positions = {{0, 0, 0}, {1, 0, 0}, {0, 1, 0}, {0, 0, 1}, {0, -1, 0}, {0, 0, -1}};
+    m.add_face({0, 1, 2});
+    m.add_face({0, 1, 3});
+    m.add_face({1, 0, 4});
+    m.add_face({1, 0, 5});
+    m.add_face({2, 1, 3});
+    m.set_seam(0, 1, true);
+    m.uvs.assign(m.corner_count(), Vec2(-2, -3));
+    const auto seams = m.seams;
+    uvops::Mask mask = {1, 1, 1, 1, 0};
+    CHECK(uvops::smart_project(m, &mask) == 2);
+    CHECK(m.seams == seams);
+    for (uint32_t c = m.face_offsets[4]; c < m.corner_count(); c++)
+      CHECK(m.uvs[c].x == -2 && m.uvs[c].y == -3);
+    /* Packing compares each side of a non-manifold edge to the first one.
+     * Isolate each pair to check shared UVs after packing. */
+    for (uint32_t f = 0; f < 2; f++) {
+      mask.assign(5, 0);
+      mask[f] = mask[f + 2] = 1;
+      CHECK(uvops::smart_project(m, &mask) == 1);
+      uint32_t a = m.face_offsets[f], b = m.face_offsets[f + 2];
+      CHECK(length(m.uvs[a] - m.uvs[b + 1]) < 1e-5f);
+      CHECK(length(m.uvs[a + 1] - m.uvs[b]) < 1e-5f);
+      CHECK(length(m.uvs[a] - m.uvs[a + 1]) > 0.01f);
+    }
+    // The same projection on either side of a masked strip must stay disconnected.
+    Mesh strip = *primitives::grid(3.0f, 3, 1);
+    strip.uvs.assign(strip.corner_count(), Vec2(-2, -3));
+    mask = {1, 0, 1};
+    CHECK(uvops::smart_project(strip, &mask) == 2);
+    for (uint32_t c = strip.face_offsets[1]; c < strip.face_offsets[2]; c++)
+      CHECK(strip.uvs[c].x == -2 && strip.uvs[c].y == -3);
+  });
+  test("uv: LSCM keeps grid strips separate, front-facing and at equal density", [] {
+    Mesh m = *primitives::grid(2.0f, 8, 8);
+    for (uint32_t z = 0; z < 8; z++)
+      for (uint32_t x = 2; x < 8; x += 2) m.set_seam(z * 9 + x, z * 9 + x + 9, true);
+    const auto seams = m.seams;
+    CHECK(uvops::unwrap_lscm(m, nullptr) == 4);
+    CHECK(m.seams == seams);
+    std::vector<int> ids;
+    CHECK(uvops::compute_islands(m, nullptr, false, ids) == 4);
+    auto stretch = uvops::face_area_stretch(m);
+    for (size_t f = 0; f < m.face_count(); f++) {
+      CHECK(ids[f] == (int)(f % 8) / 2);
+      CHECK_NEAR(stretch[f], 1.0f, 0.005f);
+      uint32_t c = m.face_offsets[f];
+      Vec2 a = m.uvs[c + 1] - m.uvs[c], b = m.uvs[c + 3] - m.uvs[c];
+      CHECK(a.x * b.y - a.y * b.x > 0);
+    }
+  });
   test("uv: smart project, projections and packing stay in 0-1", [] {
     Mesh t = *primitives::torus();
     int islands = uvops::smart_project(t, nullptr);
