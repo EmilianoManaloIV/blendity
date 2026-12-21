@@ -31,4 +31,12 @@ Stale outputs, mixed revisions, missing work and unmatched hardware can produce 
 - `changelog.d/0910-manual.md` and this task outcome.
 
 ## Outcome
-Pending implementation and independent verification.
+The [verification record](../perf/0910-results.md) includes the 0865 rehearsal
+and preliminary functional checks. The RGB comparison now separates known timing
+fields for manual review on that fixture. Four offline tests cover unreadable subtrees, modified
+files, mismatched dimensions, input reuse and changed pixels. The shared PNG
+helpers close their streams before returning. Run
+`py -3 -B tools/test_check_rollback_122.py` from the repository root.
+
+Review caught silent directory enumeration failures. The checker now reports unreadable subtrees as failures. Awaiting the final candidate, both manuals, integrated
+measurements and the full prior-to-candidate-to-prior rehearsal.

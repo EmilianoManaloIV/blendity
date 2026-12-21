@@ -46,8 +46,29 @@ Each row assigns one writer. Read-only analysis and independent fixtures may sta
 Use the [previous survey](0872-studio.md) for triage and [output controls](0872-supplement.md) for parity. Reproduce with the same work, hardware, flags and thread count. Separate first use and steady state. Report typical, p95 and maximum latency, peak and retained memory, CPU and actual device. Bracket AB and BA pairs with same-build controls. Accept a gain only if it repeats outside the control spread and the output remains correct. Preserve unsuccessful trials. A verified no-change decision is a valid outcome.
 
 Use separate scratch projects and trash. The Hub grants two Windows compile slots, one WSL slot, exclusive GPU and high-memory runs, and quiet timing windows. Keep all safeguards enabled and stop flagged actions. Keep hair and Mac reviews paused. Require separate tests and review, then a joined rerun. Publish to a draft stack for the owner to merge. No release action follows automatically.
-Additional reservations for 0895 include src/editor/editor.h (device future), src/editor/panels.cpp (Render Devices block only, before 0885) and src/render/optix_device.cpp (enumeration). Task 0886 owns tests/test_editor.cpp until handoff.
+
+## Shared file reservations
+
+- Additional reservations for 0895 include src/editor/editor.h (device future), src/editor/panels.cpp (Render Devices block only, before 0885) and src/render/optix_device.cpp (enumeration). Task 0886 owns tests/test_editor.cpp until handoff.
 
 ## Additional owner-approved face editing
 
 The Hub integrates [Offset Face](../tasks/0912-offset.md), [Select Surface](../tasks/0913-surface.md) and [Delete and Heal](../tasks/0914-heal.md) in scene_view.cpp following 0886. Each worker owns its own face operation files. The Hub coordinates shared modeling tests. Include all three in 0908 through 0911.
+- 0890 reserves src/scene/mesh_deform.cpp and only the round66_tests block of tests/test_modeling.cpp. For 0912 the Hub reserves the PushPullDrag declaration in editor.h.
+- 0883 reserves tests/test_assets.cpp (scene parser only) for scene parser coverage.
+- Following 0886 integration at db42c0bd, 0884 owns tests/test_editor.cpp.
+- 0903 reserves only tests_project_recovery_0835 within tests/test_editor.cpp.
+- 0884 reserves the UndoState and pending_change_ area of src/editor/editor.h.
+- 0905 owns tests_jobs_0905 and its registration in tests/test_editor.cpp.
+- 0907 reserves worst_frame_parts in render_view.cpp, FrameProfile fields in editor.h and frame counters in editor.cpp. 0905 owns jobs.h start_workers signature.
+- 0907 owns only the existing round 411 perf mark block of tests/test_editor.cpp.
+- 0885 reserves src/editor/ui.h for panel caches, src/editor/panel_rows.h and tests/test_hci.cpp. 0887 reserves hard surface tests only in tests/test_modeling.cpp.
+- 0887 reserves Spin only in mesh_tools4.cpp, Grid and Array in mesh_tools5.cpp and modal_begin in scene_view.cpp. 0888 avoids Spin. 0888 owns Push/Pull-specific sections in tests/test_modeling.cpp.
+- 0885 also owns ProjectRows next to project_entries_ in editor.h.
+- 0888 owns curved and Push/Pull diagnostics in stress_main.cpp, plus Recess, Bevel and Merge by Distance kernels. Preserve detector thresholds.
+- 0889 reserves stress/stress_blockout.inc for cached and full parity. 0888 owns Recess only in mesh_tools5.cpp.
+- 0887 reserves a common split-edge interpolation helper in mesh_tools3.cpp and mesh_internal.h.
+- 0892 reserves paint-specific tests in tests/test_editor.cpp and tests/test_sketch.cpp, and existing Paint stress section. 0891 owns tests/test_sculpt.cpp.
+- 0892 also owns its dilation block in tests/test_render.cpp.
+- 0893 owns the UV block in tests/test_modeling.cpp. 0894 owns splat visibility tests. 0896 and 0897 own separate material and camera filter blocks of tests/test_render.cpp.
+- 0894 owns the visibility and raster culling block of tests/test_render.cpp.
