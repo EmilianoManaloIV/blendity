@@ -1,6 +1,6 @@
 # 0913 Select Surface
 
-- **Status:** approved
+- **Status:** in review
 - **Authorization:** Owner requested all three Plasticity-style face operations in addition to the 32 approved 1.2.2 tasks.
 - **Requirements:** R-03, Q-01, Q-02, Q-03, Q-04
 - **Implementation:** Geometry worker and Hub editor integration
@@ -26,4 +26,13 @@ On failure return false with a clear reason and leave mesh and selection unchang
 
 ## Documentation and outcome
 
-Update changelog.d/0913-surface.md, this spec and modeling guidance. Pending implementation, independent tests, review and integrated checks.
+In Face mode use Select Surface or `editop select_surface`. It expands each
+seed across consistently wound manifold edges, even across material slots.
+Select Coplanar retains its global behavior. N-gon display settings are unchanged.
+Each seed holds its own plane and scale throughout traversal. The tests include
+overlapping floods on a shallow strip, disjoint islands, nonmanifold barriers,
+invalid seeds, authored attributes and Delete followed by Undo.
+
+Independent review passed after correcting multi-seed traversal. The combined
+0912–0914 checks passed on full and reduced Windows and reduced Linux.
+Joined stress and final release verification remain open.

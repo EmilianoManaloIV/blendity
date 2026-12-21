@@ -7,6 +7,7 @@
 //                 and blender/source/blender/editors/transform
 //   Edit Mode   : Blender's mesh editing (blender/source/blender/editors/mesh)
 #include "../scene/curve.h"
+#include "../scene/face_surface.h"
 #include "../scene/mesh_tools_loop.h"
 #include "editor.h"
 #include "scene_splats.h"
@@ -1948,6 +1949,13 @@ void Editor::edit_op(const std::string &op_in) {
     return;
   }
   MeshPtr &mp = *edit_mesh_ptr();
+  if (op == "select_surface") {
+    std::string reason;
+    if (elem_ != EditElement::Face) Log::warn("Select Surface needs Face mode");
+    else if (!meshops::select_surface(*mp, face_sel_, &reason)) Log::warn("%s", reason.c_str());
+    else sync_vert_face_selection(true);
+    return;
+  }
   if (edit_op_redoable(op)) {
     begin_redoable_op(op, *g, mp);
     return;
@@ -2755,6 +2763,7 @@ const std::vector<EditOpInfo> &edit_op_table() {
       {"select_less", "Select Less", "select.less", "Shrink the selection by one ring. Blender: Ctrl+Numpad -.", ALL},
       {"select_invert", "Invert Selection", "select.invert", "Select what isn't, deselect what is. Blender: Ctrl+I.", ALL},
       {"select_non_manifold", "Select Non-Manifold", "", "Select holes and edges shared by more than two faces. Blender: Select > All by Trait > Non Manifold.", ALL},
+      {"select_surface", "Select Surface", "", "Select the connected flat surface across internal edges and material boundaries. Keeps the mesh and UVs intact.", F},
       {"select_coplanar", "Select Coplanar", "", "Add every face lying in the same plane as a selected face (the same direction and the same\n"
        "height), joined to it or not. Blender: Select > Select Similar > Coplanar.", ALL},
   };

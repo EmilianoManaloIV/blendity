@@ -2,6 +2,7 @@
 // blendity_tests: the modeling tests (task 0177: one file a subsystem; the groups keep their rounds' order).
 #include "test_common.h"
 #include "../src/core/hash.h"
+#include "../src/scene/face_surface.h"
 #include "../src/scene/mesh_internal.h"
 #include "../src/scene/uv_internal.h"
 #include "../src/scene/subdiv_chain.h"
@@ -14323,7 +14324,109 @@ static void tests_round839() {
   });
 }
 
+static void tests_select_surface_0913() {
+  auto islands = [] {
+    Mesh m;
+    for (uint32_t i : {0u, 4u}) {
+      const float x = float(i);
+      m.add_vert({x, 0, 0});
+      m.add_vert({x + 1, 0, 0});
+      m.add_vert({x + 1, 1, 0});
+      m.add_vert({x, 1, 0});
+      m.add_face({i, i + 1, i + 2});
+      m.add_face({i, i + 2, i + 3});
+    }
+    m.set_seam(0, 2, true);
+    m.face_material = {0, 1, 0, 1};
+    for (uint32_t v : m.corner_verts) m.uvs.push_back({float(v), float(m.uvs.size())});
+    return m;
+  };
+  test("Select Surface (0913): cross a material seam, keep UVs and triangles, delete only that island and undo", [&] {
+    Editor ed;
+    ed.init_headless(1000, 680);
+    ed.command("select Cube");
+    GameObject *g = ed.selected_object();
+    CHECK(g && g->get<MeshFilter>());
+    if (!g || !g->get<MeshFilter>()) return;
+    const Mesh before = islands();
+    g->get<MeshFilter>()->mesh = std::make_shared<Mesh>(before);
+    ed.mark_changed_for_test("Install islands");
+    ed.step_frame_headless();
+    ed.command("ngon off");
+    ed.command("fsel 0");
+    CHECK(ed.edit_face_selected(0) && !ed.edit_face_selected(1));
+    for (int pass = 0; pass < 2; ++pass) {
+      ed.command("editop select_surface");
+      for (size_t f = 0; f < 4; ++f) CHECK(ed.edit_face_selected(f) == (f < 2));
+      CHECK(r642_slice_same(before, *g->get<MeshFilter>()->mesh));
+    }
+    const auto id = g->id;
+    ed.command("editop delete");
+    CHECK(ed.scene().find(id)->get<MeshFilter>()->mesh->face_count() == 2);
+    ed.step_frame_headless();
+    ed.command("undo");
+    CHECK(r642_slice_same(before, *ed.scene().find(id)->get<MeshFilter>()->mesh));
+  });
+  test("Select Surface (0913): expand both seeds across scales but stop at reversed faces and three-way edges", [&] {
+    for (float scale : {1e-5f, 1.0f, 1e6f}) {
+      Mesh m = islands();
+      for (Vec3 &p : m.positions) p = p * scale;
+      std::vector<uint8_t> sel{1, 0, 0, 1};
+      CHECK(meshops::select_surface(m, sel, nullptr));
+      CHECK(sel == (std::vector<uint8_t>{1, 1, 1, 1}));
+      m.positions[3].z = 0.25f * scale;
+      sel = {1, 0, 0, 0};
+      CHECK(meshops::select_surface(m, sel, nullptr));
+      CHECK(sel == (std::vector<uint8_t>{1, 0, 0, 0}));
+      m.positions[3].z = 0;
+      std::swap(m.corner_verts[3], m.corner_verts[4]);
+      m.add_face({4, 6, 1});
+      sel = {1, 0, 1, 0, 0};
+      CHECK(meshops::select_surface(m, sel, nullptr));
+      CHECK(sel == (std::vector<uint8_t>{1, 0, 1, 0, 0}));
+    }
+  });
+  test("Select Surface (0913): a shallow strip cannot drift away from the seed plane", [] {
+    Mesh m;
+    for (uint32_t i = 0; i <= 32; ++i) {
+      const float x = float(i);
+      const float z = x * (x - 1) * 2e-7f;
+      m.add_vert({x, 0, z});
+      m.add_vert({x, 1, z});
+      const uint32_t j = 2 * i;
+      if (i) m.add_face({j - 2, j, j + 1, j - 1});
+    }
+    std::vector<uint8_t> sel(m.face_count());
+    sel.front() = 1;
+    CHECK(meshops::select_surface(m, sel, nullptr));
+    CHECK(sel.front() && !sel.back());
+    CHECK(!sel[3]);
+    sel.assign(m.face_count(), 0);
+    sel[0] = sel[2] = 1;
+    CHECK(meshops::select_surface(m, sel, nullptr));
+    CHECK(sel[3] && !sel.back());
+  });
+  test("Select Surface (0913): invalid masks and bad second seeds leave the first island untouched", [&] {
+    Mesh m = islands();
+    auto refuse = [&](std::vector<uint8_t> sel) {
+      const Mesh before = m;
+      const auto original = sel;
+      std::string reason;
+      CHECK(!meshops::select_surface(m, sel, &reason));
+      CHECK(!reason.empty() && sel == original && r642_slice_same(m, before));
+    };
+    refuse({});
+    refuse({1});
+    refuse({0, 0, 0, 0});
+    m.positions[5] = m.positions[4];
+    refuse({1, 0, 1, 0});
+    m.positions[5].x = std::numeric_limits<float>::quiet_NaN();
+    refuse({1, 0, 1, 0});
+  });
+}
+
 void run_modeling_tests() {
+  tests_select_surface_0913();
   first_tests();
   edge_tool_tests();
   modeling_tests();
