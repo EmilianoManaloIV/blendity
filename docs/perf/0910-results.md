@@ -7,19 +7,42 @@ The [integration index](0880-index.md) uses provisional 1.2.1 revision 1f28e7e1.
 | Filter | Group | Full Windows | Reduced Windows | Reduced Linux |
 | --- | --- | ---: | ---: | ---: |
 | 0883 | assets | 15 | 15 | 15 |
-| 0884 | editor | 37 | 37 | pending |
+| 0884 | editor | 37 | 37 | 37 |
 | 0885 | hci | pending | 133 | pending |
 | 0886: | editor | 16 | 16 | 16 |
-| 0890 | modeling | 16 | 16 | pending |
-| 0895 | gpu | 25 | 31 | pending |
+| 0887 | modeling | 1273 | pending | 1273 |
+| 0888 | modeling | 3441 | pending | 3441 |
+| 0890 | modeling | 16 | 16 | 16 |
+| round 891 | sculpt | 19 | pending | pending |
+| painterly brush | editor | 19 | pending | pending |
+| 0892 | render | 12 | pending | pending |
+| uv: Smart UV | modeling | 18 | pending | pending |
+| uv: LSCM | modeling | 201 | pending | pending |
+| visibility: large | render | 30 | pending | pending |
+| 0895 | gpu | 25 | 31 | 31 |
+| 0896 | render | 13 | pending | pending |
+| 0897 | render | 33 | pending | pending |
 | 0898 bake | lighting | 290 | 290 | 290 |
-| 0902: | assets | 38 | 38 | pending |
-| 0903 | editor | 29 | 29 | pending |
-| 0905 | editor | 15 | 13 | pending |
+| 0899 | lighting | 96 | pending | pending |
+| 0900 | animation | 5354 | pending | pending |
+| 0901 | physics | 7368 | pending | pending |
+| 0902: | assets | 38 | 38 | 38 |
+| 0903 | editor | 29 | 29 | 29 |
+| 0904 | livelink | 63 | pending | pending |
+| 0905 | editor | 15 | 13 | 13 |
+| 0906 | assets | 229 | pending | pending |
+| 0908: | editor | 34 | pending | pending |
+| 0908: | animation | 29 | pending | pending |
 | 091 | modeling | 834 | 834 | 834 |
 | Push/Pull | modeling | 44 | 44 | 44 |
 
 Numbers are passing assertions in the named candidate runs. Filters can overlap. On a scratch project, set BLENDITY_TEST_FILTER to the first column and run blendity_tests --group followed by the second column. Use a fresh preferences directory, project, cache and trash for each process. Windows used MSVC 14.51 and disabled LTCG for development. Reduced runs used BLENDITY_NO_LIBS. Linux ran under WSL. Early checks reused unchanged objects. Rerun with clean builds at the release revision.
+
+## Comparison findings
+
+The four-strip UV fixture failed 49 assertions with the previous UV implementation. Packing the solved charts directly preserved the seams and passed all 201 checks. The curved geometry sweep reported six problems in 5,032 operations before the change and zero afterwards. Its overlap count changed from 67 to 66. The Push/Pull sweep retained all 394 baseline overlap rows. These counts do not establish that every mesh is free of overlaps.
+
+At a Field cell size of 0.1 the four-wing Blockout control reused three clusters on each of eight edits. The connected rooms rebuilt one cluster on every edit and exceeded the 100 ms goal under load. The L stair 442 exact case still reports two tiny faces, two flagged pairs and one unresolved region. See [the reproduction steps](../tasks/0889-blockout.md). Repeat the time measurements in isolation.
 
 ## Direct face editing
 

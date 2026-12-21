@@ -26,6 +26,11 @@ array, fillet, grid, pipe, array, taper, recess, and the SketchUp family: push/p
 holes (\adr{0004}), push through, attach face, imprint across faces, repair rings. \code{src/scene/mesh\_internal.h}
 holds the shared topology helpers (face builder, edge-faces table, the \code{annulus} ring builder).
 
+The three direct face tools change different parts of the mesh. \code{face\_surface.cpp} expands the selection
+across connected coplanar faces, including material boundaries. \code{face\_offset.cpp} moves vertices while
+keeping the surrounding walls on their planes. \code{face\_heal.cpp} changes topology by replacing one convex
+cap and its ring of perpendicular quad walls with a selected patch on the surrounding plane.
+
 Robustness is a requirement (Q-01), not a hope: the stress suite (\code{stress/stress\_main.cpp}) runs the operators on
 odd meshes (degenerate faces, non-manifold edges, open surfaces, extreme scales, NaN) and counts problems and faces on
 top of each other (\code{overlapping\_faces}, by Sutherland--Hodgman clipping \cite{Sutherland1974}); the counts may not

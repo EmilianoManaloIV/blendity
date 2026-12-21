@@ -72,3 +72,9 @@ The Hub integrates [Offset Face](../tasks/0912-offset.md), [Select Surface](../t
 - 0892 also owns its dilation block in tests/test_render.cpp.
 - 0893 owns the UV block in tests/test_modeling.cpp. 0894 owns splat visibility tests. 0896 and 0897 own separate material and camera filter blocks of tests/test_render.cpp.
 - 0894 owns the visibility and raster culling block of tests/test_render.cpp.
+- 0892 owns the Paint portion of stress/stress_survey.inc and the 0892 end block of tests/test_render.cpp. 0908 reserves tests_joined_0908 in tests/test_editor.cpp.
+- 0892 owns paint centroid validity beside paint_dab_serial_ in editor.h if necessary.
+- 0899 owns tests/test_lighting.cpp preview cases and preview_baker_for_test in editor.h.
+- 0904 owns Live Link queue tests in tests/test_livelink.cpp.
+- 0904 owns queue test hooks in src/editor/livelink.h.
+- 0909 owns the exact stress section switch in stress/stress_main.cpp. 0908 owns its two-view animation check in tests/test_animation.cpp.

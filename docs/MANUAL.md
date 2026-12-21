@@ -232,6 +232,20 @@ ground with snapping to corners, midpoints, edges and the drawing plane's axes. 
 it, ready to **Push/Pull** (P): move the mouse or type a distance, click to confirm. Pushed through, it makes a hole;
 pulled onto another face, it joins it.
 
+**Reshape a flat surface.** Select a polygon mesh, enter Edit Mode (Tab) and switch to Face selection (3).
+
+- Pick one triangle on a flat top and choose **Select > Select Surface**. The selection spreads across shared
+  edges and material boundaries, preserving the triangles and UVs. Use **Select Coplanar** to include matching
+  faces on disconnected islands too.
+- With the whole top selected, choose **Create & Extrude > Offset Face**. Drag or type a signed distance in
+  local units along the face normal. Click or press Enter to confirm, Esc to cancel. F9 adjusts the distance
+  afterwards. On a tapered solid the corners slide along the wall intersections. If a wall would collapse or
+  another surface is in the way, try a shorter distance.
+- To remove a raised detail or fill a pocket on a closed solid, select just its top or floor and choose
+  **Merge & Clean Up > Delete and Heal**. The tool removes the walls and selects the restored patch.
+  It needs one convex planar face surrounded by a single ring of perpendicular quads. A split cap or tapered
+  pocket won't work.
+
 **Booleans** (with Blender's libraries: the Manifold solver). Select the cutters, then Ctrl+click the object to cut
 last; Mesh > Boolean (Union, Difference, Intersect) applies at once, or adds a live modifier whose cutter stays
 editable as a wire outline.
@@ -1042,6 +1056,19 @@ navigate and the pen works. A pen's pressure scales the weight-paint brush.
 Renders (F12) always use the scene's own settings. **CPU Threads** limits how many cores Blendity uses; the
 **Profiler** window shows where a frame's time goes. With Render > Device: GPU + CPU (Auto), path tracing picks the
 faster device by itself, and it never overruns a small GPU's memory or the driver's time limit.
+
+**Investigate a slow action.** In **Window > Profiler**, repeat the action and watch which part of the frame
+gets longer. For a recorded world benchmark, run the following from the source checkout, replacing the log
+path with the one from your run.
+
+~~~text
+py -3 -B tools/perf_suite.py --explain run/pipeline.log
+~~~
+
+The recording must begin with `perf mark start`. The report ranks actions by their longest frame and lists stalls
+without frames separately. To see shorter phases, set `BLENDITY_FRAME_PHASES=1` before recording a new run.
+Use the same inputs and a fresh output folder. Phases overlap, so adding their times would count some work twice.
+See the [recording instructions](tasks/0907-diagnostics.md#outcome) for the paired comparison.
 
 **Tips for a scene that stays smooth:** bake lighting (chapter 7), keep Lighting Updates on Manual, keep Subdivision
 Surface's Levels at 1 while modelling, and turn on the Low tier for heavy scenes.

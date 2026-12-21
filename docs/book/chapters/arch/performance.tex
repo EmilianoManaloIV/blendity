@@ -44,6 +44,18 @@ the shadow map, the UI, the present; the parts inside an Edit Mode drag), shown 
 suite and the tests; \code{MeshCounts} tallies the mesh caches' work process-wide. The Profiler's Budget ranks a scene
 or avatar against VRChat's PC and Quest performance ranks \cite{VRChatCreators2026}.
 
+For a local comparison, run the same \code{tools/bench\_world.py} pipeline in two fresh scratch copies
+with separate output directories. Leave \code{BLENDITY\_FRAME\_PHASES} unset for the first process and set
+it to 1 before launching the second. From the source root, inspect each recording with
+\begin{verbatim}
+py -3 -B tools/perf_suite.py --explain run/pipeline.log
+\end{verbatim}
+Replace \code{run} with the corresponding output directory. Each recording starts with \code{perf mark start}.
+The report links actions to log lines and ranks them by longest frame. A stall without a frame appears
+separately. In detailed recordings, event handling and main-thread job polling fall inside UI time.
+Geometry measures draw-item gathering, uploads cover mesh transfers, and present includes secondary windows
+and end-of-frame work. These intervals overlap. A headless run cannot measure display latency.
+
 \section{Since the books were first written: Passes 16 to 26}
 Rounds 411 to 523 kept the same rule and added the following (the numbers are in \code{docs/PERFORMANCE.md}, each naming its
 machine).

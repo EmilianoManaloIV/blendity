@@ -25,6 +25,17 @@ Tips for a scene that stays smooth: bake lighting, keep Lighting Updates on Manu
 at 1 while modelling, turn on the Low tier for heavy scenes, keep the Game view and the Camera Preview closed while
 you don't need them (they keep their last picture during a drag anyway).
 
+\section{Tracking down a slow action}
+Open \ui{Window} then \ui{Profiler}. Repeat the action and watch which part of the frame gets longer.
+If you have a world benchmark recording that starts with \code{perf mark start}, open a terminal in the
+source checkout. Replace the log path below with your recording's path.
+\begin{verbatim}
+py -3 -B tools/perf_suite.py --explain run/pipeline.log
+\end{verbatim}
+Start with the action that has the longest frame. The report lists stalls without frames separately.
+For more detail, set \code{BLENDITY\_FRAME\_PHASES=1} before recording again with the same inputs in
+a fresh output folder. Some phases contain others, so adding them would count work twice.
+
 \section{When something refuses}
 A refusal is a toast over the Scene view, and most carry a \ui{Fix}:
 \begin{itemize}
