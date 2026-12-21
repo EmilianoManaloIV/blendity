@@ -1,6 +1,6 @@
 # 0894: visibility and redraw
 
-- **Status:** approved
+- **Status:** in review
 - **Authorization:** owner-approved [1.2.2 plan](https://chatgpt.com/space/page_27e06990b5b48191aa5a8fca51abd6e2) and explicit instruction to implement all 32 tasks
 - **Requirements:** R-05, Q-03, Q-04, Q-06
 - **Decisions:** ADR 0123 and ADR 0134
@@ -31,4 +31,25 @@ A delayed result can outlive its scene. Exercise rapid changes, removal and reop
 - `changelog.d/0894-visibility.md` and this task outcome.
 
 ## Outcome
-Pending implementation and independent verification.
+At base 840457be, Renderer3D::flush tested eight transformed corners per nonempty draw
+on the caller thread, then walked the same items in parallel for normal matrices.
+The candidate runs both stages in the existing jobs. The join precedes texture
+resolution and ordered chunk assembly. No visibility data carries over to a later
+frame and no editor cache key changes.
+
+The render case "visibility: large submissions" exercises 50,000 then 10,000
+shared cubes with sparse visibility, overlapping surfaces, a missing mesh and
+changed camera and transforms. It compares submission and rejection counts,
+colour, depth and picking IDs with fresh serial draws of only the known visible
+objects. This isolates CPU submission. It does not exercise editor cache hits.
+
+Pending Hub verification with 0881 and independent review. Run the tests above
+and the existing render cache cases for selection, undo and shadow invalidation.
+For each scene size replay the same camera orbit and object drag in one and two
+views, then idle, remove the dragged object and reopen. Compare each view with a
+forced redraw including occlusion, shadow and selection changes. Record render
+counts and cache hits alongside frame, vertex (includes culling), setup and
+raster times. Use the paired controls in the integration index. No build,
+runtime result, separate culling timing or speedup is claimed here.
+
+Hub follow-up. Independent review passed. All 30 focused Windows visibility checks passed including fully culled submissions. Joined stress and paired measurements remain open.

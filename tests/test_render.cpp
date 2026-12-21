@@ -1008,6 +1008,53 @@ static void render_tests() {
     std::printf("    shadow under alpha 0.5: %.3f of the open ground\n", shadowed / std::max(open, 1e-6f));
     CHECK_NEAR(shadowed / open, 0.5f, 0.08f);
   });
+  test("visibility: large submissions match fresh visible-only frames after camera and object changes", [] {
+    const R34Raster scene(96, 72);
+    Renderer3D reused;
+    const size_t tris = scene.sc.items.front().mesh->tri_count();
+    for (int count : {50000, 10000, 129}) {
+      const bool all_outside = count == 129;  // reuse the renderer after removing every visible object
+      const bool moved = count == 10000;
+      const Mat4 view = moved ? Mat4::look_at({-2, 3, -6}, {0, 0, 0}, {0, 1, 0}) : scene.v;
+      auto draw = [&](Renderer3D &r, Image &img, RenderTarget &rt, bool reference) {
+        img.resize(scene.W, scene.H);
+        rt.attach(img, {0, 0, scene.W, scene.H});
+        RasterOptions opt;
+        opt.multithreaded = opt.frustum_culling = !reference;
+        opt.shade = ShadeMode::Deferred;
+        r.begin(&rt, view, scene.p, LightingEnv{}, opt);
+        r.clear(0xFF204060u);
+        int kept = 0;
+        for (int i = 0; i < count; i++) {
+          const bool inside = !all_outside && i % 257 == (moved ? 1 : 0);
+          if (!inside && reference) continue;
+          DrawItem it = scene.sc.items[i % 2];
+          it.id = (uint32_t)i + 1;
+          if (inside) {
+            const int n = kept++;
+            it.model = Mat4::translate({(n % 9 - 4) * 0.45f, (n / 9 % 5 - 2) * 0.5f, (n / 45) * 0.4f});
+          } else {
+            it.model = Mat4::translate({1000, 0, 0});
+          }
+          r.add(it);
+        }
+        if (!reference) r.add(DrawItem{});  // missing mesh is skipped without counting a frustum rejection
+        r.flush();
+        CHECK(r.stats().objects_submitted == (reference ? kept : count + 1));
+        CHECK(r.stats().objects_culled == (reference ? 0 : count - kept));
+        CHECK(r.stats().tris_submitted == (size_t)kept * tris);
+      };
+      Renderer3D fresh;
+      Image actual, expected;
+      RenderTarget a, b;
+      draw(reused, actual, a, false);
+      draw(fresh, expected, b, true);
+      CHECK(std::any_of(b.ids.begin(), b.ids.end(), [](uint32_t id) { return id != 0; }) == !all_outside);
+      CHECK(actual.pixels == expected.pixels);
+      CHECK(a.ids == b.ids);
+      CHECK(a.depth == b.depth);
+    }
+  });
   test("render: rasterized transparent, cutout and glass materials", [] {
     auto quad = primitives::quad(2.0f);
     auto draw = [&](const MaterialPtr &mat, uint32_t &centre, float &depth) {

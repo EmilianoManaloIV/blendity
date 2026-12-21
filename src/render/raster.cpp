@@ -594,19 +594,37 @@ void Renderer3D::flush() {
   screen_pos_.resize(n_items);
   colors_.resize(n_items);
   std::vector<uint8_t> &visible = visible_;
-  visible.assign(n_items, 1);
+  visible.resize(n_items);
+  normal_mats_.resize(n_items);
   stats_.objects_submitted = (int)n_items;
-  size_t total_tris = 0;
-  for (size_t i = 0; i < n_items; i++) {
-    const DrawItem &it = items_[i];
-    if (!it.mesh || it.mesh->indices.empty()) { visible[i] = 0; continue; }
-    if (opt_.frustum_culling && aabb_outside_frustum(it.mesh->bounds, vp_ * it.model)) {
+  /* Cull in the existing normal-matrix jobs. Each job owns its items and publishes
+   * only two counts. Texture resolution and chunk assembly stay in draw order. */
+  std::atomic<size_t> submitted{0};
+  std::atomic<int> culled{0};
+  js.parallel_for((int64_t)n_items, 64, [&](int64_t i0, int64_t i1) {
+    size_t tris = 0;
+    int rejected = 0;
+    for (int64_t i = i0; i < i1; i++) {
+      DrawItem &it = items_[i];
       visible[i] = 0;
-      stats_.objects_culled++;
-      continue;
+      if (!it.mesh || it.mesh->indices.empty()) continue;
+      if (opt_.frustum_culling && aabb_outside_frustum(it.mesh->bounds, vp_ * it.model)) {
+        rejected++;
+        continue;
+      }
+      visible[i] = 1;
+      tris += it.mesh->tri_count();
+      const Mat4 inv = (it.flattened ? it.shade_model : it.model).inverse();  // (round 334: shaded as the true shape)
+      normal_mats_[i] = inv.transposed();
+      const Vec3 lk = inv.dir(toon_key_L_);  // (task 0149: the face shadow map reads the key light in the object's space)
+      const float len = length(lk);
+      it.local_key = finite_bits(len) && len > 1e-12f ? lk / len : Vec3(0, 1, 0);
     }
-    total_tris += it.mesh->tri_count();
-  }
+    if (tris) submitted.fetch_add(tris, std::memory_order_relaxed);
+    if (rejected) culled.fetch_add(rejected, std::memory_order_relaxed);
+  });
+  stats_.objects_culled += culled.load(std::memory_order_relaxed);
+  const size_t total_tris = submitted.load(std::memory_order_relaxed);
   stats_.tris_submitted += total_tris;
   const bool gouraud = opt_.shade == ShadeMode::Gouraud;
   /* Materials load their textures here, on one thread: resolving them while the shading
@@ -651,17 +669,6 @@ void Renderer3D::flush() {
     }
   }
 
-  normal_mats_.resize(n_items);
-  js.parallel_for((int64_t)n_items, 64, [&](int64_t i0, int64_t i1) {
-    for (int64_t i = i0; i < i1; i++)
-      if (visible[i]) {
-        const Mat4 inv = (items_[i].flattened ? items_[i].shade_model : items_[i].model).inverse();  // (round 334: shaded as the true shape)
-        normal_mats_[i] = inv.transposed();
-        const Vec3 lk = inv.dir(toon_key_L_);  // (task 0149: the face shadow map reads the key light in the object's space)
-        const float len = length(lk);
-        items_[i].local_key = finite_bits(len) && len > 1e-12f ? lk / len : Vec3(0, 1, 0);
-      }
-  });
   /* Clip-space and screen positions (and Gouraud vertex colours) for
    * vertices [b, e). The perspective divide happens once per vertex here
    * rather than once per triangle corner (~6 per vertex on closed meshes). */
