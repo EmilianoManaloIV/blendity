@@ -19391,6 +19391,76 @@ void ProjectDestinationTests::register_exchange() {
 }
 }  // namespace bl
 
+static void tests_edit_0886() {
+  test("0886: the first dense Edit click skips a hidden vertex, breaks ties by ID and supports immediate edit and Undo", [] {
+    Editor ed;
+    ed.init_headless(1200, 760);
+    ed.dock_reset_for_test("L(0:0)");
+    ed.command("select Cube");
+    auto *g = ed.selected_object();
+    CHECK(g && g->get<MeshFilter>());
+    if (!g || !g->get<MeshFilter>()) return;
+    const auto id = g->id;
+    g->set_world_position({0, 0, 0});
+    auto before = primitives::cube();
+    // A point behind the front face projects exactly under the cursor. Two visible
+    // points a few pixels away coincide, one in the final one-vertex range.
+    before->positions.resize(16385, Vec3(0, 0, -3));
+    before->positions[8] = {0, 0, 0.4f};
+    before->positions[8192] = before->positions[16384] = {0.009f, 0, -0.6f};
+    before->touch();
+    g->get<MeshFilter>()->mesh = before;
+    ed.mark_changed_for_test("Install dense fixture");
+    ed.command("camera 0 0 1.7 0 0 0");
+    ed.step_frame_headless();
+    ed.command("edit vertex");
+    ed.step_frame_headless();
+    int x = 0, y = 0;
+    CHECK(ed.project_to_window(before->positions[8], x, y));
+    using T = platform::EventType;
+    for (auto type : {T::MouseMove, T::MouseDown, T::MouseUp}) ed.step_frame_headless({mouse_ev(type, x, y)});
+    const auto &sel = ed.vert_sel_for_test();
+    CHECK(std::count(sel.begin(), sel.end(), 1) == 1 && ed.vert_selected_for_test(8192));
+    const auto steps = ed.undo_steps_for_test();
+    ed.command("editop randomize");
+    ed.step_frame_headless();  // Commit the operator at the normal frame boundary.
+    CHECK(ed.undo_steps_for_test() == steps + 1);
+    const auto after = g->get<MeshFilter>()->mesh;
+    CHECK(after->vert_count() == before->vert_count());
+    if (after->vert_count() != before->vert_count()) return;
+    CHECK(length(after->positions[8192] - before->positions[8192]) > 0);
+    CHECK(length(after->positions[16384] - before->positions[16384]) == 0);
+    ed.command("undo");
+    auto *restored = ed.scene().find(id);
+    CHECK(restored && restored->get<MeshFilter>());
+    if (!restored || !restored->get<MeshFilter>()) return;
+    const auto m = restored->get<MeshFilter>()->mesh;
+    CHECK(m->corner_verts == before->corner_verts && m->face_offsets == before->face_offsets);
+    CHECK(m->vert_count() == before->vert_count() &&
+          std::memcmp(m->positions.data(), before->positions.data(), m->vert_count() * sizeof(Vec3)) == 0);
+  });
+  test("0886: Edit cage shows plain, sharp and selected edges and returns to plain after clearing sharp", [] {
+    Editor ed;
+    ed.init_headless(1000, 700);
+    ed.command("select Cube");
+    ed.command("edit edge");
+    CHECK(ed.edit_object_for_test());
+    if (!ed.edit_object_for_test()) return;
+    const auto plain = Color::hex(0x0A0A0A, 220);
+    CHECK(ed.cage_edge_for_test(0, 1) == plain);
+    ed.command("esel 0 1");
+    ed.command("edittool mark_sharp");
+    CHECK(ed.cage_edge_for_test(0, 1) == Color::hex(0xFFA733));
+    ed.command("esel");
+    CHECK(ed.cage_edge_for_test(0, 1) == Color::hex(0x39B8EC));
+    CHECK(ed.cage_edge_for_test(0, 2) == plain);
+    ed.command("esel 0 1");
+    ed.command("edittool clear_sharp");
+    ed.command("esel");
+    CHECK(ed.cage_edge_for_test(0, 1) == plain);
+  });
+}
+
 void run_editor_tests() {
   bl::NoticeTests::run();
   bl::RenderStatusTests::run();
@@ -19522,5 +19592,6 @@ void run_editor_tests() {
   tests_project_hub_0837();
   tests_guidance_0849();
   tests_selection_0854();
+  tests_edit_0886();
   coverage_tests();
 }

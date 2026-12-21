@@ -743,10 +743,14 @@ void Editor::render_scene_view(const Recti &view) {
       scene_gpu_call_ = scene_full_call_ = false;
     }, nullptr, false, true, full);
   }
+  BL_ZONE("scene_overlay_batch");
   ScopedTimer ot;
   scene_r3d_.begin_overlay_batch();  // the grid and the wireframes are thousands of lines: drawn in parallel bands
   draw_scene_overlays(view);  // (here unless the card drew them: task 0192)
-  render_edit_cage();
+  {
+    BL_ZONE("render_edit_cage");
+    render_edit_cage();
+  }
   scene_r3d_.end_overlay_batch();
   prof_.ms_overlays += ot.ms();
 }
@@ -1676,6 +1680,7 @@ MeshPtr *Editor::edit_mesh_ptr() {
 }
 
 void Editor::enter_edit_mode() {
+  BL_ZONE("enter_edit_mode");
   if (weight_paint_) set_weight_paint(false);  // one mode at a time
   if (sculpt_) set_sculpt(false);
   if (paint_) set_paint(false);  // (task 0245)
@@ -1822,7 +1827,7 @@ uint32_t Editor::cage_edge_color(const Mesh &m, uint32_t a, uint32_t b) const {
   const bool s = edge_is_selected(a, b);
   if (ngon_mode_ && ngon_hidden_.count(Mesh::edge_key(a, b))) return 0;
   const bool seam = !m.seams.empty() && m.is_seam(a, b);
-  if (!s && !seam && m.is_sharp(a, b)) return Color::hex(0x39B8EC);
+  if (!s && !seam && !m.sharp_edges.empty() && m.is_sharp(a, b)) return Color::hex(0x39B8EC);
   return s ? Color::hex(0xFFA733) : (seam ? Color::hex(0xFF3030) : Color::hex(0x0A0A0A, 220));
 }
 
