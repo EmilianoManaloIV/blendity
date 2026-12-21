@@ -162,6 +162,10 @@ The median fell in both routes but remains above 16.7 ms. Immediate press and re
 
 ## Endurance and recovery
 
+[0925](../tasks/0925-endurance.md) adds a repeatable check of the two-hour receipt. Run `py -3 -B tools/endurance_122.py <completed-soak-directory>`. The first and last windows are 600 seconds each. Ten equal intervals cover the time between them, including any final-cycle overrun. The report uses the median of the recorded samples per interval. These are process working set measurements. An entry count cannot attribute resident bytes to a layer, a cache or the Console.
+
+The historical 4f93c073 receipt has 7,130 samples. An independent calculation matched the first 592 samples' median of 403,517,440 bytes and the last 595 samples' median of 464,920,576 bytes, a rise of 61,403,136 bytes (58.56 MiB). Peak working set was 482,467,840 bytes. The longest gap was 1.344 seconds. The report returned 2 because this version recorded no retained message counts. A pending receipt was rejected. All 11 analysis tests and 12 collector tests passed on Windows and Linux.
+
 The two-hour Windows run at 4f93c073 completed 5,364 cycles and 171,650 checks without failures. Each cycle constructed a new editor in the same process. The first and last ten-minute median working sets were 384.8 and 443.4 MiB. Peak was 460.1 MiB. This predates the variance lifetime and paint fixes. A follow-up at 1d3f836c passed 6,402 checks over 200 cycles. Console history reached 6,206 messages. Attribution of the working set growth remains open.
 
 A third scratch rollback at 1d3f836c restored all 350 prior files byte for byte. The 79 differing pixels were confined to the frame and status readouts (45 and 34 pixels). Both displayed 1.5 instead of 1.4 ms. This used the installed 1.2.1 bridges in a copy. Final packaging remains unverified.
