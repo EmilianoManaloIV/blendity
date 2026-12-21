@@ -8,6 +8,7 @@
 //   Edit Mode   : Blender's mesh editing (blender/source/blender/editors/mesh)
 #include "../scene/curve.h"
 #include "../scene/face_surface.h"
+#include "../scene/face_offset.h"
 #include "../scene/mesh_tools_loop.h"
 #include "editor.h"
 #include "scene_splats.h"
@@ -2011,6 +2012,7 @@ size_t Editor::shallow_before_of(const LastOp &L) const {
  * (a mutable copy, the `before` copy, the copy run_last_op works on). */
 /* Whether an operator needs selected faces (Merge by Distance works on everything when nothing is selected). */
 static bool needs_selected_faces(const std::string &op) {
+  if (op == "offset_face") return true;
   return op == "extrude" || op == "inset" || op == "push_through" || op == "push_pull" || op == "poke" || op == "extrude_individual" || op == "grid" ||
          op == "array" || op == "taper" || op == "recess" || op == "shell" || op == "draft";
 }
@@ -2085,6 +2087,7 @@ void Editor::fill_last_op_settings(LastOp &L, const std::string &op) const {
     L.lock = 0;
   }
   else if (op == "randomize") { L.amount = 0.05f; L.segments = 1; }
+  else if (op == "offset_face") L.amount = 0.1f;
   else if (op == "push_pull") {
     L.amount = pp_last_distance_ != 0 ? pp_last_distance_ : extrude_dist_;
     L.individual = pp_individual_;
@@ -2613,6 +2616,7 @@ const char *const kEditGroups[kEditGroupCount] = {"Select", "Create & Extrude", 
                                                      "Shading & UV", "Hard Surface", "Other"};
 
 int edit_op_group(const std::string &op) {
+  if (op == "offset_face") return 1;
   if (starts_with(op, "select_")) return 0;
   static const char *create[] = {"push_pull", "extrude", "extrude_edges", "inset", "push_through", "extrude_individual", "bridge", "fill",
                                  "poke", "duplicate", "split", "spin", "follow", "shell", "thicken", "draft", "fuse"};
@@ -2694,6 +2698,7 @@ const std::vector<EditOpInfo> &edit_op_table() {
       {"clear_sharp", "Clear Sharp", "", "Let smooth shading run across the selected edges again.", E | F},
       {"edge_split", "Edge Split", "", "Disconnect the faces along the selected edges (hard edges, or to pull pieces apart). Blender: Edge Split.", E},
       {"select_ring", "Select Edge Ring", "", "Extend the selected edges across their quads (the rungs of a ladder). Blender: Ctrl+Alt+click.", E},
+      {"offset_face", "Offset Face", "", "Drag or type a signed distance. Keep the surrounding walls on their planes without adding side faces.", F},
       {"push_pull", "Push/Pull", "mesh.push_pull", "Move the selected faces along their normal like SketchUp: sides stretch into coplanar\nneighbours, pushing to the far side makes a hole, pulling onto a face joins it.\nMove the mouse or type a distance, click to confirm, Esc to cancel.", F},
       {"extrude", "Extrude", "mesh.extrude", "Extrude the selected faces along their normals. Blender: E.", F},
       {"inset", "Inset", "mesh.inset", "Make a smaller copy of the selected faces inside them: each face on its own (Individual),\n"
@@ -2794,6 +2799,7 @@ void Editor::edit_tool(const std::string &op) {
     return;
   }
   if (op == "push_pull") pushpull_begin();
+  else if (op == "offset_face") pushpull_begin(true);
   else if (op == "grid" || op == "pipe" || op == "array" || op == "taper" || op == "recess") modal_begin(op);  // the drag helper
   else if (op == "origin_to_selection") set_origin(6);
   else if (op == "knife") knife_begin();
@@ -3357,6 +3363,7 @@ bool Editor::run_dimensions(Mesh &m, const LastOp &L, const Mat4 &world, std::st
 }
 
 bool Editor::edit_op_redoable(const std::string &op) const {
+  if (op == "offset_face") return true;
   return op == "dimensions" || op == "extrude" || op == "inset" || op == "bevel" || op == "bridge" || op == "push_through" || op == "subdivide_edges" || op == "merge_distance" ||
          op == "loopcut" || op == "smooth" || op == "push_pull" || op == "poke" || op == "extrude_individual" ||
          op == "shrink_fatten" || op == "to_sphere" || op == "randomize" || op == "grid" || op == "pipe" || op == "array" || op == "taper" ||
@@ -3584,6 +3591,10 @@ void Editor::run_last_op(bool first) {
     ok = meshops::draft(m, face_sel_, L.amount, {0, 1, 0});
     if (!ok) err = "Draft: select side faces (faces facing along the object's Y have no draft)";
   }
+  else if (op == "offset_face") {
+    ok = meshops::offset_face(m, face_sel_, L.amount, &err);
+    if (ok) sync_vert_face_selection(true);
+  }
   else if (op == "push_pull") {
     ok = meshops::push_pull_multi(m, face_sel_, L.amount, L.fuse, L.individual, nullptr, &err);
     if (ok) sync_vert_face_selection(true);
@@ -3635,7 +3646,7 @@ void Editor::run_last_op(bool first) {
     face_sel_.resize(m.face_count(), 0);
     /* The panel's Move: shift the result in X/Y/Z (global or local) and along
      * the selection's normal, like adjusting Blender's extrude afterwards. */
-    if (length_sq(L.move) > 0 || L.along_normal != 0) {
+    if (op != "offset_face" && (length_sq(L.move) > 0 || L.along_normal != 0)) {
       Vec3 n(0.0f);
       for (size_t f = 0; f < m.face_count(); f++)
         if (face_sel_[f]) n += m.face_normal(f);
@@ -3675,6 +3686,7 @@ void Editor::draw_last_op_panel(const Recti &view) {
       {"bevel", "Bevel"},              {"bridge", "Bridge"},
       {"push_through", "Push Through"}, {"subdivide_edges", "Subdivide Edges"},
       {"loopcut", "Loop Cut"},         {"smooth", "Smooth Vertices"},
+      {"offset_face", "Offset Face"},
       {"push_pull", "Push/Pull"},     {"poke", "Poke Faces"},
       {"extrude_individual", "Extrude Individual Faces"}, {"shrink_fatten", "Shrink/Fatten"},
       {"to_sphere", "To Sphere"},      {"randomize", "Randomize"},
@@ -3693,7 +3705,7 @@ void Editor::draw_last_op_panel(const Recti &view) {
   /* Rows: the operator's own fields, then Move, Along Normal, Orientation. */
   int fields = is_looptools_op(L.op) ? looptools_f9_rows(L.op) : L.op == "bevel" || L.op == "sketch_cylinder" ? 4 : L.op == "push_pull" || L.op == "array" || L.op == "sketch_box" || L.op == "dimensions" ? 3 :
                L.op == "grid" || L.op == "pipe" || L.op == "taper" || L.op == "recess" || L.op == "solve_mesh" ? 2 : L.op == "randomize" ? 2 : L.op == "extrude" || L.op == "loopcut" || L.op == "smooth" ? 2 : L.op == "bridge" ? 4 : 1;
-  int rows = last_op_open_ ? fields + 3 + (L.message.empty() ? 0 : 1) : 0;
+  int rows = last_op_open_ ? fields + (L.op == "offset_face" ? 0 : 3) + (L.message.empty() ? 0 : 1) : 0;
   const int body_h = rows * (rh + u.px(2)) + (rows ? pad : 0);
   const AdjustPanelPlace place = adjust_panel_place(view, w, rh + u.px(6), body_h);  // (round 560: inside the view; tall rows scroll)
   Recti r = place.r;
@@ -3838,6 +3850,10 @@ void Editor::draw_last_op_panel(const Recti &view) {
     u.tooltip("Positive: pushed in (a recess). Negative: pulled out (a raised plate).");
     fl("Border", L.amount2, 0.005f, 0.0f, 10000.0f);
   }
+  else if (L.op == "offset_face") {
+    fl("Distance", L.amount, 0.01f, -10000.0f, 10000.0f);
+    u.tooltip("Signed distance in local units. The surrounding walls keep their angles.");
+  }
   else if (L.op == "push_pull") {
     fl("Distance", L.amount, 0.01f, -10000.0f, 10000.0f);
     u.tooltip("Type an exact distance (local units). Negative pushes in; past the far side\n"
@@ -3908,12 +3924,14 @@ void Editor::draw_last_op_panel(const Recti &view) {
       u.tooltip("A locked axis: no vertex moves along the object's own X / Y / Z.");
     }
   }
-  changed |= u.vec3_field(u.id("move"), row("Move X Y Z"), L.move, 0.01f);
-  u.tooltip("Moves the result afterwards (Blender's Move in the operator panel).");
-  fl("Along Normal", L.along_normal, 0.01f, -1000.0f, 1000.0f);
-  u.tooltip("Moves the result along the average normal of the selected faces.");
-  static const char *orients[] = {"Global", "Local"};
-  changed |= u.combo(u.id("orient"), row("Orientation"), L.orientation, orients, 2);
+  if (L.op != "offset_face") {
+    changed |= u.vec3_field(u.id("move"), row("Move X Y Z"), L.move, 0.01f);
+    u.tooltip("Moves the result afterwards (Blender's Move in the operator panel).");
+    fl("Along Normal", L.along_normal, 0.01f, -1000.0f, 1000.0f);
+    u.tooltip("Moves the result along the average normal of the selected faces.");
+    static const char *orients[] = {"Global", "Local"};
+    changed |= u.combo(u.id("orient"), row("Orientation"), L.orientation, orients, 2);
+  }
   if (!L.message.empty()) u.label({r.x + pad, y, r.w - pad * 2, rh}, L.message, u.theme.warning);
   if (place.scrolls) u.end_scroll();
   u.pop_id();
@@ -4230,7 +4248,7 @@ void Editor::draw_modal(const Recti &view) {
 /* Push/Pull is a modal operator like Blender's G or E: P starts it on the
  * selected faces, the mouse (or a typed number) sets the distance, and a
  * click or Enter confirms; Esc or a right-click cancels. */
-void Editor::pushpull_begin() {
+void Editor::pushpull_begin(bool offset) {
   if (pp_.active) return;
   GameObject *g = edit_object();
   if (!edit_mode_ || !g) {
@@ -4245,10 +4263,10 @@ void Editor::pushpull_begin() {
   face_sel_.resize(m.face_count(), 0);
   vert_sel_.resize(m.vert_count(), 0);
   if (std::count(face_sel_.begin(), face_sel_.end(), 1) == 0) {
-    Log::warn("Push/Pull: select faces first");
+    Log::warn("%s: select faces first", offset ? "Offset Face" : "Push/Pull");
     return;
   }
-  {
+  if (!offset) {
     /* The same checks push_pull makes (each group: one connected region with one outline). */
     Mesh probe = m;
     std::vector<uint8_t> fs = face_sel_;
@@ -4259,8 +4277,10 @@ void Editor::pushpull_begin() {
     }
   }
   pp_ = PushPullDrag{};
+  pp_.offset = offset;
+  if (offset) note_edit_selection_before();
   pp_.obj = g->id;
-  pp_.before = std::make_shared<Mesh>(m);
+  pp_.before = offset ? *edit_mesh_ptr() : std::make_shared<Mesh>(m);
   pp_.fsel = face_sel_;
   /* The axis: the region's area-weighted normal, as the object's transform moves it. */
   Vec3 nl(0.0f), centre(0.0f);
@@ -4289,8 +4309,8 @@ void Editor::pushpull_begin() {
   auto &in = ui_.in;
   pp_.start = closest_on_line_to_ray(pp_.origin, pp_.axis,
                                      scene_r3d_.screen_ray((float)(in.mx - scene_rect_.x), (float)(in.my - scene_rect_.y)));
-  pp_.lim = meshops::push_pull_limits(m, pp_.fsel);
-  pp_.keep = in.ctrl();  // (Ctrl keeps the original face: Alt is the orbit modifier - task 0223, kept by task 0255)
+  if (!offset) pp_.lim = meshops::push_pull_limits(m, pp_.fsel);
+  pp_.keep = !offset && in.ctrl();
   pp_.active = true;
   ui_.redraw = true;
 }
@@ -4303,7 +4323,7 @@ void Editor::pushpull_cancel() {
   vert_sel_.assign(pp_.before->vert_count(), 0);
   sync_vert_face_selection(true);
   pp_.active = false;
-  Log::info("Push/Pull cancelled");
+  Log::info("%s cancelled", pp_.offset ? "Offset Face" : "Push/Pull");
 }
 
 void Editor::pushpull_apply(float distance) {
@@ -4318,7 +4338,9 @@ void Editor::pushpull_apply(float distance) {
   std::string err;
   pp_.distance = distance;
   pp_.refused.clear();
-  if (!meshops::push_pull_multi(m, fs, distance, !pp_.keep, pp_individual_, &pp_.result, &err)) {
+  const bool applied = pp_.offset ? meshops::offset_face(m, fs, distance, &err)
+                                  : meshops::push_pull_multi(m, fs, distance, !pp_.keep, pp_individual_, &pp_.result, &err);
+  if (!applied) {
     mf->mesh = pp_.before;
     pp_.distance = 0.0f;
     pp_.refused = err;
@@ -4335,19 +4357,20 @@ void Editor::pushpull_finish() {
   pp_.active = false;
   GameObject *g = scene_->find(pp_.obj);
   MeshFilter *mf = g ? g->get<MeshFilter>() : nullptr;
-  if (!mf || std::fabs(pp_.distance) < 1e-7f) {
+  if (!mf || (pp_.offset ? pp_.distance == 0 : std::fabs(pp_.distance) < 1e-7f)) {
     if (mf) mf->mesh = pp_.before;
     face_sel_ = pp_.fsel;
     return;
   }
   /* Hand it to Adjust Last Operation, so the distance can be changed afterwards. */
   LastOp L;
-  L.op = "push_pull";
+  L.op = pp_.offset ? "offset_face" : "push_pull";
   L.obj = pp_.obj;
   L.before = pp_.before;
   note_shallow_before(L);
   L.fsel = pp_.fsel;
   L.vsel.assign(pp_.before->vert_count(), 0);
+  if (pp_.offset) L.vsel = vert_sel_;
   L.elem = EditElement::Face;
   L.amount = pp_.distance;
   L.fuse = !pp_.keep;
@@ -4355,8 +4378,13 @@ void Editor::pushpull_finish() {
   L.result = mf->mesh.get();
   L.result_version = mf->mesh->version;
   last_op_ = std::move(L);
-  pp_last_distance_ = pp_.distance;
+  if (!pp_.offset) pp_last_distance_ = pp_.distance;
   last_op_hidden_ = false;
+  if (pp_.offset) {
+    Log::info("Offset Face: %.4g local units", pp_.distance);
+    mark_changed("Edit: offset_face");
+    return;
+  }
   static const char *what[] = {"moved", "extruded", "made a hole through the object", "joined to the face in front"};
   Log::info("Push/Pull: %.4g (%s)", pp_.distance * pp_.units, what[(int)pp_.result]);
   mark_changed("Edit: push_pull");
@@ -4383,7 +4411,7 @@ bool Editor::pushpull_update(const Recti &view) {
   if (in.key_pressed[platform::KEY_BACKSPACE] && !pp_.typed.empty()) pp_.typed.pop_back();
   float d;
   double typed = 0;
-  if (!pp_.typed.empty() && ui::eval_number(pp_.typed, typed)) d = (float)typed / pp_.units;
+  if (!pp_.typed.empty() && ui::eval_number(pp_.typed, typed)) d = (float)typed / (pp_.offset ? 1.0f : pp_.units);
   else {
     Ray ray = scene_r3d_.screen_ray((float)(in.mx - view.x), (float)(in.my - view.y));
     d = (closest_on_line_to_ray(pp_.origin, pp_.axis, ray) - pp_.start) / pp_.units;
@@ -4397,7 +4425,7 @@ bool Editor::pushpull_update(const Recti &view) {
     if (pp_.lim.contact > 0 && std::fabs(d - pp_.lim.contact) < tol) d = pp_.lim.contact;
   }
   if (!std::isfinite(d)) d = 0.0f;
-  bool keep = in.ctrl();
+  bool keep = !pp_.offset && in.ctrl();
   if (d != pp_.distance || keep != pp_.keep) {
     pp_.keep = keep;
     pushpull_apply(d);
@@ -4428,8 +4456,10 @@ void Editor::draw_pushpull(const Recti &view) {
   if (proj(pp_.origin - pp_.axis * L, a) && proj(pp_.origin + pp_.axis * L, b))
     u.canvas.line(a.x, a.y, b.x, b.y, Color::hex(0x3A7AF8, 200), (float)u.px(1.5f));
   static const char *modes[] = {"Push/Pull", "Push/Pull", "Hole through", "Join to face"};
-  std::string text = pp_.typed.empty() ? strprintf("%s  %.3f%s", modes[(int)pp_.result], pp_.distance * pp_.units, pp_.keep ? "  (new face)" : "")
-                                       : strprintf("%s  [%s]  = %.3f", modes[(int)pp_.result], pp_.typed.c_str(), pp_.distance * pp_.units);
+  const char *mode = pp_.offset ? "Offset Face" : modes[(int)pp_.result];
+  const float shown = pp_.offset ? pp_.distance : pp_.distance * pp_.units;
+  std::string text = pp_.typed.empty() ? strprintf("%s  %.3f%s", mode, shown, pp_.keep ? "  (new face)" : "")
+                                       : strprintf("%s  [%s]  = %.3f", mode, pp_.typed.c_str(), shown);
   int tw = u.font.text_width(text) + u.px(12), th = u.row_h();
   Recti box{u.in.mx + u.px(16), u.in.my + u.px(12), tw, th};
   u.canvas.fill_round_rect(box, u.px(3), Color::hex(0x202020, 230));
@@ -4443,6 +4473,7 @@ void Editor::draw_pushpull(const Recti &view) {
   }
   /* Blender's header hint for a running operator. */
   std::string hint = "Push/Pull:  move the mouse or type a distance  |  Click / Enter confirm  |  Esc / Right-click cancel  |  Ctrl new face";
+  if (pp_.offset) hint = "Offset Face  |  Drag or type a distance  |  Click / Enter confirm  |  Esc / Right-click cancel";
   int hw = u.font.text_width(hint) + u.px(16);
   Recti hb{view.x + (view.w - hw) / 2, view.bottom() - u.row_h() - u.px(10), hw, u.row_h()};
   u.canvas.fill_round_rect(hb, u.px(3), Color::hex(0x202020, 220));

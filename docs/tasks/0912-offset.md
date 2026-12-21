@@ -1,6 +1,6 @@
 # 0912 Offset Face
 
-- **Status:** approved
+- **Status:** in review
 - **Authorization:** Owner requested all three Plasticity-style face operations in addition to the 32 approved 1.2.2 tasks.
 - **Requirements:** R-03, Q-01, Q-02, Q-03, Q-04
 - **Implementation:** Geometry worker and Hub editor integration
@@ -26,4 +26,12 @@ On failure return false with a clear reason and leave mesh and selection unchang
 
 ## Documentation and outcome
 
-Update changelog.d/0912-offset.md, this spec and modeling guidance. Pending implementation, independent tests, review and integrated checks.
+In Edit Mode select one flat patch and use Offset Face. A positive distance follows the face normal in mesh coordinates. A negative distance goes back along it. On a tapered solid the cap changes size as the corners follow the wall intersections. Select split caps in full. A free patch translates without creating walls.
+
+The kernel in `src/scene/face_offset.cpp` uses the two-plane slide from `src/scene/mesh_tools.cpp` (Push/Pull leaning neighbours) and checks the proposed float positions before committing. `safe_polygon` checks turns and edge direction. `separate` checks moving edges and `outside` tests stationary faces against sweep projections. Conservative tests can refuse close clearances, concavities and large moves even without actual contact.
+
+Use a consistently wound cap with a complete ring of convex planar walls, one per boundary edge. Adjacent walls must share the edge leaving the cap. Partial rings, coplanar wall junctions, loose edges, over 4096 selected unique edges and walls over 1024 corners are unsupported. Numeric limits apply relative to the patch extent and coordinate precision. Use a smaller distance if the move reaches another face or a wall end.
+
+Offset Face supports signed local input, live preview, Escape, Enter and Adjust Last. Generic final translation is disabled to preserve the wall constraints.
+
+Independent review and 834 combined modeling checks for 0912 through 0914 passed on full and reduced Windows and reduced Linux. Use BLENDITY_TEST_FILTER=091 with --group modeling. The 44 Push/Pull checks also passed on each configuration. Joined stress and release verification remain open.

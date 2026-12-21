@@ -4152,6 +4152,7 @@ class Editor {
   /* SketchUp's Push/Pull as a modal face operator (P): mouse or typed distance, click to confirm. */
   struct PushPullDrag {
     bool active = false;
+    bool offset = false;  // keep wall planes fixed, never cut through or join
     uint64_t obj = 0;
     MeshPtr before;
     std::vector<uint8_t> fsel;
@@ -4272,7 +4273,7 @@ class Editor {
   bool modal_update(const Recti &view);
   void modal_finish(bool keep);
   void draw_modal(const Recti &view);
-  void pushpull_begin();
+  void pushpull_begin(bool offset = false);
   void pushpull_cancel();
   bool pushpull_update(const Recti &view);  // true while the tool owns the mouse
   void pushpull_apply(float distance);

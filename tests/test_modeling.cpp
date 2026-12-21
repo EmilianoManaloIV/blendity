@@ -2,6 +2,7 @@
 // blendity_tests: the modeling tests (task 0177: one file a subsystem; the groups keep their rounds' order).
 #include "test_common.h"
 #include "../src/core/hash.h"
+#include "../src/scene/face_offset.h"
 #include "../src/scene/face_surface.h"
 #include "../src/scene/mesh_internal.h"
 #include "../src/scene/uv_internal.h"
@@ -14425,7 +14426,9 @@ static void tests_select_surface_0913() {
   });
 }
 
+static void tests_round912();
 void run_modeling_tests() {
+  tests_round912();
   tests_select_surface_0913();
   first_tests();
   edge_tool_tests();
@@ -14492,4 +14495,166 @@ void run_modeling_tests() {
   tests_round677();
   tests_round838();
   tests_round839();
+}
+
+static void tests_round912() {
+  // The five wall planes meet at (0, 0, 2). At height 1 + d the footprint
+  // must be exactly 1 - d times the original cap, including its shared corners.
+  const auto solid = [](bool split) {
+    Mesh m;
+    m.positions = {{-1, -1, 1}, {1, -1, 1}, {1, 0, 1}, {0, 1, 1}, {-1, 0, 1}};
+    for (size_t i = 0; i < 5; ++i) m.add_vert({2 * m.positions[i].x, 2 * m.positions[i].y, 0});
+    if (split) {
+      m.add_face({0, 1, 2});
+      m.add_face({0, 2, 3, 4});
+    } else {
+      m.add_face({0, 1, 2, 3, 4});
+    }
+    for (uint32_t i = 0; i < 5; ++i) {
+      const uint32_t j = (i + 1) % 5;
+      m.add_face({j, i, i + 5, j + 5});
+    }
+    m.add_face({9, 8, 7, 6, 5});
+    return m;
+  };
+  const std::vector<uint8_t> cap{1, 0, 0, 0, 0, 0, 0};
+  const auto check_offset = [](const Mesh &m, const Mesh &before, float fraction) {
+    Mesh expected = before;
+    CHECK(m.vert_count() == before.vert_count());
+    if (m.vert_count() != before.vert_count()) return;
+    for (size_t i = 0; i < 5; ++i) {
+      const Vec3 p = before.positions[i];
+      const Vec3 target{p.x * (1 - fraction), p.y * (1 - fraction), p.z * (1 + fraction)};
+      CHECK(length(m.positions[i] - target) < 1e-5f * p.z);
+      expected.positions[i] = m.positions[i];
+    }
+    r668::check_mesh(m, expected);
+  };
+  test("Offset Face (0912): tapered pentagon and split cap follow the walls and keep painted attributes", [&] {
+    for (bool split : {false, true}) {
+      for (float scale : {0.0001f, 1.f, 10000.f}) {
+        Mesh before = solid(split);
+        for (auto &p : before.positions) p = p * scale;
+        r621::paint(before);
+        auto selected = cap;
+        if (split) selected.insert(selected.begin(), 1);
+        Mesh m = before;
+        std::string error;
+        CHECK(meshops::offset_face(m, selected, scale * 0.25f, &error));
+        CHECK(error.empty() && m.version != before.version);
+        check_offset(m, before, 0.25f);
+        CHECK(meshops::offset_face(m, selected, -scale * 0.5f, &error));
+        check_offset(m, before, -0.25f);
+      }
+    }
+  });
+  test("Offset Face (0912): a free patch translates but cannot pass through a stationary face", [] {
+    Mesh m;
+    m.positions = {{0, 0, 0}, {1, 0, 0}, {1, 1, 0}, {0, 1, 0}, {0, 0, 1}, {1, 0, 1}, {0, 1, 1}};
+    m.add_face({0, 1, 2});
+    m.add_face({0, 2, 3});
+    m.add_face({4, 5, 6});
+    Mesh expected = m;
+    for (size_t i = 0; i < 4; ++i) expected.positions[i].z = 0.5f;
+    std::string error;
+    CHECK(meshops::offset_face(m, {1, 1, 0}, 0.5f, &error));
+    r668::check_mesh(m, expected);
+    CHECK(!meshops::offset_face(m, {1, 1, 0}, 1.f, &error));
+    CHECK(!error.empty());
+    r668::check_mesh(m, expected);
+  });
+  test("Offset Face (0912): invalid selections, unstable walls and collapse leave the mesh untouched", [&] {
+    const auto refuse = [](Mesh m, std::vector<uint8_t> selected, float distance) {
+      const Mesh before = m;
+      const auto original = selected;
+      std::string error;
+      CHECK(!meshops::offset_face(m, selected, distance, &error));
+      CHECK(!error.empty() && selected == original && m.version == before.version);
+      r668::check_mesh(m, before);
+    };
+    Mesh m = solid(false);
+    r621::paint(m);
+    for (float d : {0.f, 1.f, 1.25f, -1.f, -1.25f, std::numeric_limits<float>::quiet_NaN(),
+                    std::numeric_limits<float>::infinity()})
+      refuse(m, cap, d);
+    refuse(m, {}, 0.1f);
+    refuse(m, std::vector<uint8_t>(7), 0.1f);
+    refuse(m, {1, 0, 0, 0, 0, 0, 1}, 0.1f);
+    refuse(solid(true), {1, 0, 0, 0, 0, 0, 0, 0}, 0.1f);
+    m.positions[2].z += 0.1f;
+    refuse(m, cap, 0.1f);
+    m = solid(false);
+    m.positions[1] = m.positions[0];
+    refuse(m, cap, 0.1f);
+    m = solid(false);
+    m.add_face({1, 0, 5});
+    refuse(m, {1, 0, 0, 0, 0, 0, 0, 0}, 0.1f);
+    m = solid(false);
+    // Put the peak on the line between its neighbors, making two walls coplanar.
+    m.positions[3].y = m.positions[8].y = 0;
+    refuse(m, cap, 0.1f);
+  });
+  test("Offset Face (0912): Adjust Last replaces the distance and one Undo restores the selected cap", [&] {
+    Editor ed;
+    ed.init_headless(1000, 680);
+    ed.command("autosmooth off");
+    ed.command("select Cube");
+    GameObject *g = ed.selected_object();
+    CHECK(g && g->get<MeshFilter>());
+    if (!g || !g->get<MeshFilter>()) return;
+    const auto id = g->id;
+    const Mesh before = solid(false);
+    g->set_local_scale({1, 1, 2});
+    g->get<MeshFilter>()->mesh = std::make_shared<Mesh>(before);
+    ed.mark_changed_for_test("Install tapered pentagon");
+    ed.step_frame_headless();
+    ed.command("edit face");
+    ed.command("fsel 0");
+    const auto check = [&](float distance) {
+      const GameObject *current = ed.scene().find(id);
+      const MeshFilter *filter = current ? current->get<MeshFilter>() : nullptr;
+      CHECK(filter && filter->mesh && ed.in_edit_mode());
+      if (filter && filter->mesh) check_offset(*filter->mesh, before, distance);
+      CHECK(ed.face_sel_for_test() == cap);
+    };
+    check(0);
+    const auto original = g->get<MeshFilter>()->mesh;
+    const auto depth = ed.undo_steps_for_test();
+    const auto type_offset = [&](int key) {
+      ed.command("edittool offset_face");
+      const Recti r = ed.scene_view_rect();
+      platform::Event event{};
+      event.x = r.x + r.w / 2;
+      event.y = r.y + r.h / 2;
+      event.type = platform::EventType::Text;
+      for (char c : std::string("0.25")) {
+        event.codepoint = c;
+        ed.step_frame_headless({event});
+      }
+      check(0.25f);
+      event.type = platform::EventType::KeyDown;
+      event.key = key;
+      auto up = event;
+      up.type = platform::EventType::KeyUp;
+      ed.step_frame_headless({event, up});
+    };
+    type_offset(platform::KEY_ESCAPE);
+    check(0);
+    CHECK(g->get<MeshFilter>()->mesh == original && ed.undo_steps_for_test() == depth);
+    type_offset(platform::KEY_ENTER);
+    check(0.25f);
+    CHECK(ed.undo_steps_for_test() == depth + 1);
+    ed.command("undo");
+    check(0);
+    ed.command("editop offset_face");
+    CHECK(ed.last_op_name_for_test() == "offset_face" && ed.last_op_amount_for_test() != 0);
+    check(ed.last_op_amount_for_test());
+    ed.step_frame_headless();
+    ed.command("redo amount -0.2");
+    CHECK(ed.last_op_amount_for_test() == -0.2f);
+    check(-0.2f);
+    ed.step_frame_headless();
+    ed.command("undo");
+    check(0);
+  });
 }
