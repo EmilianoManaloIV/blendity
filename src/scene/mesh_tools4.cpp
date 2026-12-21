@@ -856,6 +856,14 @@ void inset_region(Mesh &m, std::vector<uint8_t> &face_sel, float thickness) {
       /* A ring quad crossed into a bow-tie (the inset went past the middle and the inner face came
        * out turned half round, facing the same way): two of its corners turn backwards. */
       if (r.face_size(f) == 4 && wl > 1e-12f) {
+        if (!middle) {
+          /* A ring can still have area when its inner edge has pinched to a point.
+           * Keep 2% of the edge length for Recess to extrude into a wall. */
+          const uint32_t *q = r.face_verts(f);
+          const Vec3 outer = r.positions[q[1]] - r.positions[q[0]];
+          const Vec3 inner = r.positions[q[2]] - r.positions[q[3]];
+          if (length_sq(inner) < 4e-4f * length_sq(outer)) return false;
+        }
         int back = 0;
         for (uint32_t i = 0; i < 4; i++) {
           const Vec3 p = r.positions[r.face_verts(f)[(i + 3) % 4]], c = r.positions[r.face_verts(f)[i]], q = r.positions[r.face_verts(f)[(i + 1) % 4]];

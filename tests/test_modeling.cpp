@@ -14614,9 +14614,128 @@ static void tests_select_surface_0913() {
   });
 }
 
+/* Reproduce the full curved run's deterministic regions, including every
+ * earlier draw from the generator and the order of edge neighbours. */
+static std::vector<uint8_t> curved_region_888(const Mesh &m, const std::string &name, int index) {
+  uint32_t rng = 4242u + (uint32_t)name.size() * 31u;
+  auto next = [&] {
+    rng = rng * 1664525u + 1013904223u;
+    return rng >> 8;
+  };
+  for (int i = 0; i < index; i++)
+    for (int k = 0; k < 3 + i % 6; k++) next();
+  std::vector<uint32_t> in{next() % (uint32_t)m.face_count()};
+  std::vector<uint8_t> sel(m.face_count());
+  sel[in.front()] = 1;
+  const meshops::EdgeFaces edges(m);
+  for (int k = 1; k < 3 + index % 6; k++) {
+    std::vector<uint32_t> candidates;
+    for (uint32_t f : in) {
+      const uint32_t *v = m.face_verts(f);
+      for (uint32_t i = 0; i < m.face_size(f); i++)
+        for (uint32_t g : edges.at(v[i], v[(i + 1) % m.face_size(f)]))
+          if (!sel[g]) candidates.push_back(g);
+    }
+    CHECK(!candidates.empty());
+    if (candidates.empty()) break;
+    in.push_back(candidates[next() % candidates.size()]);
+    sel[in.back()] = 1;
+  }
+  return sel;
+}
+
+static void check_curved_888(const Mesh &base, const Mesh &m, float s) {
+  CHECK(!base.has_uvs() || m.has_uvs());
+  CHECK(meshops::overlapping_faces(m, 1e-3f * s) <= meshops::overlapping_faces(base, 1e-3f * s));
+  for (size_t f = 0; f < m.face_count(); f++) {
+    const uint32_t *v = m.face_verts(f);
+    const Vec3 o = m.positions[v[0]];
+    Vec3 area(0.0f);
+    for (uint32_t i = 1; i + 1 < m.face_size(f); i++)
+      area += cross(m.positions[v[i]] - o, m.positions[v[i + 1]] - o);
+    CHECK(length(area) * 0.5f >= 1e-9f * s * s);
+  }
+}
+
+static void tests_round888() {
+  test("0888 Push/Pull surfaces: Recess keeps a real wall at the sphere pole and open rim", [] {
+    for (bool open : {false, true}) {
+      Mesh base = *primitives::uv_sphere(0.5f, 24, open ? 12 : 16);
+      if (open) meshops::slice(base, {0, 0.013f, 0}, {0, 1, 0}, 1);
+      const float s = length(base.bounds().max - base.bounds().min);
+      for (float border : {0.01f, 0.001f})
+        for (float depth : {0.02f, -0.02f}) {
+          Mesh m = base;
+          auto sel = curved_region_888(m, open ? "open hemisphere" : "UV sphere 24 x 16", 6);
+          std::unordered_map<uint64_t, size_t> uses;
+          for (size_t f = 0; f < base.face_count(); f++)
+            if (sel[f]) {
+              const uint32_t *v = base.face_verts(f);
+              for (uint32_t i = 0; i < base.face_size(f); i++) uses[Mesh::edge_key(v[i], v[(i + 1) % base.face_size(f)])]++;
+            }
+          size_t boundary = 0;
+          for (const auto &edge : uses) boundary += edge.second == 1;
+          meshops::recess(m, sel, border * s, depth * s);
+          // Each boundary edge must have both an inset strip and an extruded wall.
+          CHECK(boundary > 0 && m.face_count() == base.face_count() + 2 * boundary);
+          CHECK(sel.size() == m.face_count() && std::count(sel.begin(), sel.end(), 1) == 3);
+          CHECK(open || closed_manifold(m));
+          check_curved_888(base, m, s);
+        }
+    }
+  });
+  test("0888 Push/Pull surfaces: selected torus band weld removes pinched quads", [] {
+    const Mesh base = *primitives::torus(0.5f, 0.2f, 32, 16);
+    const AABB bb = base.bounds();
+    const float s = length(bb.max - bb.min);
+    std::vector<uint8_t> sel(base.vert_count());
+    for (size_t v = 0; v < sel.size(); v++) sel[v] = std::fabs(base.positions[v].y - (bb.min.y + bb.max.y) * 0.5f) < 0.1f * s;
+    Mesh m = base;
+    CHECK(meshops::merge_by_distance_selected(m, 0.08f * s, sel) > 0);
+    check_curved_888(base, m, s);
+    m = base;
+    CHECK(meshops::merge_by_distance_selected(m, 0.001f * s, sel) == 0);
+    CHECK(m.corner_verts == base.corner_verts && m.positions == base.positions && m.face_material == base.face_material);
+  });
+  test("0888 Push/Pull surfaces: selected weld preserves surviving corner order, UVs and materials", [] {
+    Mesh m;
+    m.positions = {{0, 0, 0}, {1, 0, 0}, {0, 1, 0}, {0.001f, 0, 0}, {0, 0, 1}};
+    // Both diagonals collapse in separate faces. An adjacent weld leaves a
+    // triangle and an unrelated pre-existing pinch stays in the mesh.
+    m.face_offsets = {0, 4, 8, 12, 16};
+    m.corner_verts = {0, 1, 3, 2, 0, 3, 1, 2, 2, 0, 4, 3, 1, 2, 1, 4};
+    m.face_material = {3, 5, 7, 9};
+    for (int i = 0; i < 16; i++) m.uvs.emplace_back(float(i), float(-i));
+    CHECK(meshops::merge_by_distance_selected(m, 0.01f, {1, 0, 0, 1, 0}) == 1);
+    CHECK(m.face_offsets == std::vector<uint32_t>({0, 3, 7}));
+    CHECK(m.corner_verts == std::vector<uint32_t>({0, 1, 2, 1, 2, 1, 3}));
+    CHECK(m.face_material == std::vector<int32_t>({5, 9}));
+    const int source[] = {4, 6, 7, 12, 13, 14, 15};
+    CHECK(m.uvs.size() == 7);
+    if (m.uvs.size() == 7)
+      for (size_t i = 0; i < 7; i++) CHECK(m.uvs[i].x == float(source[i]) && m.uvs[i].y == float(-source[i]));
+  });
+  test("0888 Push/Pull surfaces: bevel on subdivided cube joins retraced corner arcs", [] {
+    const Mesh base = meshops::subdivide(*primitives::cube(), 3, true);
+    const float s = length(base.bounds().max - base.bounds().min);
+    for (int segments : {1, 3}) {
+      Mesh m = base;
+      auto sel = curved_region_888(m, "Catmull-Clark cube (level 3)", 2);
+      std::vector<uint8_t> verts(m.vert_count());
+      for (size_t f = 0; f < m.face_count(); f++)
+        if (sel[f])
+          for (uint32_t i = 0; i < m.face_size(f); i++) verts[m.face_verts(f)[i]] = 1;
+      CHECK(meshops::bevel_edges(m, verts, sel, 0.01f * s, segments));
+      CHECK(m.face_count() > base.face_count() && closed_manifold(m));
+      check_curved_888(base, m, s);
+    }
+  });
+}
+
 static void tests_round912();
 static void tests_round914();
 void run_modeling_tests() {
+  tests_round888();
   tests_round914();
   tests_round912();
   tests_select_surface_0913();

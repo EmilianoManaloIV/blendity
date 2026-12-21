@@ -4212,6 +4212,8 @@ static void test_pushpull_stress(Report &rep, const Options &o) {
   rep.table({"mesh", "ops", "applied / refused", "moved / walls / hole / join", "problems", "max ms"});
   const char *kinds[] = {"moved", "walls", "hole", "join"};
   size_t total_ops = 0, total_problems = 0, overlap_results = 0;
+  size_t overlap_skipped = 0;
+  std::vector<std::string> overlap_cases;
   std::vector<std::string> examples;
   std::map<std::string, int> refusals, problem_types;
   std::set<std::string> seen;
@@ -4248,15 +4250,17 @@ static void test_pushpull_stress(Report &rep, const Options &o) {
     size_t ops = 0, applied = 0, refused = 0, problems = 0;
     size_t kind_count[4] = {};
     double max_ms = 0;
-    for (const auto &sel0 : sels) {
+    for (size_t selection = 0; selection < sels.size(); selection++) {
+      const auto &sel0 = sels[selection];
       meshops::PushPullLimits lim = meshops::push_pull_limits(base, sel0);
       std::vector<float> ds = {0.0f, 1e-9f * scale, 0.01f * scale, -0.01f * scale, 0.2f * scale, -0.2f * scale, 0.6f * scale,
                                -0.6f * scale, 3.0f * scale, -3.0f * scale, 1e3f * scale,
                                std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::infinity()};
       if (lim.through > 0) for (float d : {-lim.through, -lim.through * 0.999f, -lim.through * 1.5f}) ds.push_back(d);
       if (lim.contact > 0) for (float d : {lim.contact, lim.contact * 0.999f, lim.contact * 1.5f}) ds.push_back(d);
-      for (float d : ds)
+      for (size_t sample = 0; sample < ds.size(); sample++)
         for (int keep = 0; keep < 2; keep++) {
+          const float d = ds[sample];
           Mesh m = base;
           std::vector<uint8_t> sel = sel0;
           PushPullResult res = PushPullResult::Moved;
@@ -4330,9 +4334,18 @@ static void test_pushpull_stress(Report &rep, const Options &o) {
             const size_t ov = meshops::overlapping_faces(m, 2e-3f * scale), ov0 = meshops::overlapping_faces(base, 2e-3f * scale);
             if (ov > ov0) {
               overlap_results++;
+              const float limit = d < 0 ? lim.through : lim.contact;
+              const char *relation = limit <= 0 ? "none" : std::fabs(d) < limit ? "before" : std::fabs(d) == limit ? "at" : "past";
+              std::string faces;
+              for (size_t f = 0; f < sel0.size(); f++)
+                if (sel0[f]) faces += strprintf(" %zu", f);
+              overlap_cases.push_back(strprintf(
+                  "%s seed=%u selection=%zu sample=%zu mode=%s scale=%.9g d=%.9g %s=%.9g relation=%s result=%s added=%zu faces:%s",
+                  cs.name.c_str(), 1234567u + (uint32_t)cs.name.size(), selection, sample, keep ? "new" : "merge",
+                  scale, d, d < 0 ? "through" : "contact", limit, relation, kinds[(int)res], ov - ov0, faces.c_str()));
               if (std::getenv("BLENDITY_PP_DEBUG")) problem(strprintf("new overlapping faces (%zu)", ov - ov0));
             }
-          }
+          } else overlap_skipped++;
         }
     }
     total_ops += ops;
@@ -4341,9 +4354,9 @@ static void test_pushpull_stress(Report &rep, const Options &o) {
              strprintf("%zu / %zu / %zu / %zu", kind_count[0], kind_count[1], kind_count[2], kind_count[3]), num((double)problems), f2(max_ms)});
   }
   rep.note(strprintf("%zu Push/Pull operations, %zu problems", total_ops, total_problems));
-  rep.note(strprintf("%zu results with faces newly on top of each other (z-fighting; 1,502 before round 13's fixes): mostly holes "
-                     "through curved surfaces and the deliberately broken inputs (unwelded faces, inside-out normals)",
-                     overlap_results));
+  rep.note(strprintf("%zu results with faces newly on top of each other (z-fighting). Overlap check skipped for %zu results with 400 or more faces.",
+                     overlap_results, overlap_skipped));
+  for (const auto &entry : overlap_cases) rep.note("Push/Pull overlap " + entry);
   for (auto &[why, n] : refusals) rep.note(strprintf("refused %d x: %s", n, why.c_str()));
   for (auto &[type, n] : problem_types) rep.note(strprintf("problem %d x: %s", n, type.c_str()));
   for (const std::string &e : examples) rep.note(e);
