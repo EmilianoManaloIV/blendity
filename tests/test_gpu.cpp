@@ -10377,6 +10377,88 @@ static void tests_reflections0874_gpu() {
   });
 }
 
+namespace bl {
+struct GpuViewOpenTests {
+  static void switch_while_opening() {
+    Editor ed;
+    ed.init_headless(800, 600);
+    ed.viewport_device_for_test(2);
+    std::promise<Editor::GpuViewOpen> pending;
+    ed.gpu_view_tried_ = true;
+    ed.gpu_view_opening_ = pending.get_future();
+    ed.viewport_device_for_test(1);
+    CHECK(ed.gpu_view_status() == "CPU (Viewport Device)");
+    ed.viewport_device_for_test(2);
+    CHECK(!ed.gpu_view());
+    CHECK(ed.gpu_view_status() == "CPU while the GPU opens");
+    Editor::GpuViewOpen failure;
+    failure.error = "pipeline creation failed";
+    pending.set_value(std::move(failure));
+    CHECK(!ed.gpu_view());
+    CHECK(ed.gpu_view_status() == "CPU: pipeline creation failed");
+    CHECK(ed.gpu_view_tried_);
+    ed.viewport_device_for_test(2);
+    CHECK(ed.gpu_view_status() == "GPU (not opened yet)");
+  }
+};
+}  // namespace bl
+
+static void tests_devices0895_gpu() {
+  test("0895: switching to CPU and back during GPU setup keeps the failure until explicit retry",
+       GpuViewOpenTests::switch_while_opening);
+  test("0895: concurrent Render and device list requests see one complete GPU inventory", [] {
+    const auto *first = gpu::devices_async();
+    auto list = std::async(std::launch::async, [] { return gpu::status(true); });
+    auto render = std::async(std::launch::async, [] { return gpu::devices().size(); });
+    const auto *poll = gpu::devices_async();
+    const auto &cards = gpu::devices();
+    CHECK(render.get() == cards.size());
+    CHECK(list.get() == gpu::status());
+    CHECK(!first || first == &cards);
+    CHECK(!poll || poll == &cards);
+    CHECK(gpu::devices_async() == &cards);
+    CHECK(gpu::available() == !cards.empty());
+    if (!gpu::compiled_in()) CHECK(first && first->empty());
+    for (const auto &card : cards) CHECK(gpu::status().find(card.name) != std::string::npos);
+  });
+  test("0895: headless gpu list reports both backends before returning and preserves the requested devices", [] {
+    Editor ed;
+    ed.init_headless(800, 600);
+    ed.viewport_device_for_test(2);
+    ed.scene().render.device = 1;
+    for (int request = 0; request < 2; ++request) {
+      std::vector<LogEntry> lines;
+      const size_t mark = Log::fetch(0, lines);
+      lines.clear();
+      ed.command("gpu list");
+      Log::fetch(mark, lines);
+      auto count = [&](const std::string &prefix) {
+        return std::count_if(lines.begin(), lines.end(), [&](const LogEntry &line) { return line.text.rfind(prefix, 0) == 0; });
+      };
+      CHECK(count("Checking GPU devices") == 0);
+      CHECK(count(gpu::optix_status()) == 1);
+      if (gpu::devices().empty()) CHECK(count("Vulkan: " + gpu::status()) == 1);
+      for (const auto &card : gpu::devices()) CHECK(count("Vulkan " + std::to_string(card.index) + ": " + card.name) == 1);
+      CHECK(ed.viewport_device() == 2 && ed.scene().render.device == 1);
+    }
+  });
+  test("0895: without Vulkan a GPU viewport falls back to CPU and keeps the GPU request after retry", [] {
+    if (gpu::available()) {
+      std::printf("    Vulkan GPU present: skipped\n");
+      return;
+    }
+    Editor ed;
+    r34_open(ed);
+    for (int device : {2, 1, 2}) {
+      ed.viewport_device_for_test(device);
+      ed.step_frame_headless();
+      CHECK(ed.viewport_device() == device);
+      CHECK(!ed.scene_on_gpu_for_test());
+      CHECK(ed.gpu_view_status() == (device == 1 ? "CPU (Viewport Device)" : "CPU: no Vulkan GPU"));
+    }
+  });
+}
+
 void run_gpu_tests() {
   round59_tests();
   tests_round122_to_round125();
@@ -10437,4 +10519,5 @@ void run_gpu_tests() {
   tests_round664_gpu();
   tests_round665_gpu();
   tests_reflections0874_gpu();
+  tests_devices0895_gpu();
 }

@@ -3313,7 +3313,9 @@ void Editor::draw_render_window(const Recti &r) {
    * so the ticks live in the editor prefs, not the scene. */
   header("Render Devices");
   {
-    const auto &devs = gpu::devices();
+    const auto *cards = headless_ ? &gpu::devices() : gpu::devices_async();
+    static const std::vector<gpu::DeviceInfo> pending;
+    const auto &devs = cards ? *cards : pending;
     RenderSettings &rs = scene_->render;
     /* Task 0256: every device choice read in one place, Auto defined once (the fields mirrored keep their own homes too). */
     u.label(lay.row(), "Auto: the GPU when there is one, else the CPU -", u.theme.text_dim);
@@ -3367,7 +3369,12 @@ void Editor::draw_render_window(const Recti &r) {
         save_prefs();
       }
     }
-    if (devs.empty()) u.label(lay.row(), gpu::compiled_in() ? "No Vulkan GPU found - rendering on the CPU" : "This build has no GPU rendering", u.theme.text_dim);
+    if (!cards) {
+      u.label(lay.row(), "Checking GPU devices...", u.theme.text_dim);
+      const double wake = u.time + 0.05;
+      u.next_wakeup = u.next_wakeup > 0 ? std::min(u.next_wakeup, wake) : wake;
+    }
+    else if (devs.empty()) u.label(lay.row(), gpu::compiled_in() ? "No Vulkan GPU found - rendering on the CPU" : "This build has no GPU rendering", u.theme.text_dim);
     else if (!gpu_mode) u.label(lay.row(), "Device is CPU: set it to GPU Compute above to use these", u.theme.text_dim);
     if (const std::string e = render_gpu_error(); !e.empty()) u.label(lay.row(), e, u.theme.warning);
     if (const std::string n = render_gpu_note(); !n.empty()) u.label(lay.row(), "On the CPU: " + n, u.theme.warning);  // (round 331: a fog)

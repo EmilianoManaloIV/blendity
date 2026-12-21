@@ -845,6 +845,7 @@ std::string trim_overwrite_word(const std::string &s);
 class Editor {
   friend struct NoticeTests;
   friend struct RenderStatusTests;
+  friend struct GpuViewOpenTests;
   friend struct ProjectDestinationTests;
   // ADR 0193. Only numeric references and fixed catalogue entries survive the originating frame.
   struct NoticeRef {
@@ -7670,7 +7671,12 @@ class Editor {
    * grain's clock and the pixel scale of the picture. */
   bool filters_card_ok_ = false, filters_animate_ = false, filters_off_card_for_test_ = false;
   float filters_time_ = 0.0f, filters_pixel_scale_ = 1.0f;
-  std::future<std::unique_ptr<gpu::Raster>> gpu_view_opening_;  // the editor opens it on a worker (headless runs: at once)
+  struct GpuViewOpen {
+    std::unique_ptr<gpu::Raster> raster;
+    std::string error;
+    double ms = 0;
+  };
+  std::future<GpuViewOpen> gpu_view_opening_;  // publish all worker results together
   double gpu_view_open_ms_ = 0;      // how long opening took (device, pipelines, shaders)
   bool gpu_split_readback_for_test_ = false;  // (task 0160: render and read back as two submissions, for the test)
   ShadowMap gpu_shadow_;             // the shadow map's frame for the GPU views (no depth: they render it)

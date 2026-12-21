@@ -958,7 +958,8 @@ void Editor::set_viewport_device(int d) {
   if (d != viewport_device_) scene_cache_.key = game_cache_.key = 0;  // (task 0199: pictures drawn by the other device drawn again)
   viewport_device_ = d;
   card_retry();  // (task 0193)
-  gpu_view_tried_ = false;  // (choosing again tries the GPU again after an error)
+  // A pending open still counts as this selection's attempt. Retry only after consuming its error.
+  gpu_view_tried_ = gpu_view_opening_.valid();
   gpu_view_error_.clear();
   gpu_view_reason_.clear();
   for (std::string &r : gpu_slot_reason_) r.clear();
@@ -978,34 +979,38 @@ bool Editor::gpu_view_wanted() const {
  * none at all, or it failed. */
 gpu::Raster *Editor::gpu_view() {
   if (gpu_view_) return gpu_view_.get();
+  auto finish = [this](GpuViewOpen result) {
+    gpu_view_ = std::move(result.raster);
+    gpu_view_error_ = std::move(result.error);
+    gpu_view_open_ms_ = result.ms;
+    if (gpu_view_) Log::info("The views draw on the GPU (%s), opened in %.0f ms", gpu_view_->info().name.c_str(), gpu_view_open_ms_);
+    else {
+      if (!headless_ && gpu_view_error_ != "no Vulkan GPU")
+        Log::warn("The views can't draw on the GPU (%s): drawing on the CPU", gpu_view_error_.c_str());
+      notice_cpu_fallback();
+    }
+    return gpu_view_.get();
+  };
   if (gpu_view_opening_.valid()) {
     if (gpu_view_opening_.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return nullptr;
-    gpu_view_ = gpu_view_opening_.get();
-    if (!gpu_view_) Log::warn("The views can't draw on the GPU (%s): drawing on the CPU", gpu_view_error_.c_str());
-    if (!gpu_view_) notice_cpu_fallback();
-    return gpu_view_.get();
+    return finish(gpu_view_opening_.get());
   }
   if (gpu_view_tried_) return nullptr;
   gpu_view_tried_ = true;
-  if (!gpu::available() || gpu::devices().empty()) {
-    gpu_view_error_ = "no Vulkan GPU";
-    notice_cpu_fallback();
-    return nullptr;
-  }
-  const int index = gpu::devices()[0].index;
-  auto open = [this, index]() {
+  auto open = [] {
+    GpuViewOpen result;
+    const auto &cards = gpu::devices();
+    if (cards.empty()) {
+      result.error = "no Vulkan GPU";
+      return result;
+    }
     ScopedTimer t;
-    std::string err;
-    std::unique_ptr<gpu::Raster> r = gpu::Raster::create(index, &err);
-    gpu_view_open_ms_ = t.ms();
-    if (!r) gpu_view_error_ = err.empty() ? "the GPU couldn't be opened" : err;
-    else Log::info("The views draw on the GPU (%s), opened in %.0f ms", r->info().name.c_str(), gpu_view_open_ms_);
-    return r;
+    result.raster = gpu::Raster::create(cards.front().index, &result.error);
+    result.ms = t.ms();
+    if (!result.raster && result.error.empty()) result.error = "the GPU couldn't be opened";
+    return result;
   };
-  if (headless_) {
-    gpu_view_ = open();
-    return gpu_view_.get();
-  }
+  if (headless_ || !gpu::compiled_in()) return finish(open());
   gpu_view_opening_ = std::async(std::launch::async, open);
   return nullptr;
 }

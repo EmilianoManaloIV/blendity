@@ -14,7 +14,7 @@
 #include "../core/releases.h"
 #include "../deps/deps.h"
 #include "../render/gpu_device.h"
-#include "../render/optix_device.h"
+#include <cstdlib>
 #include "../research/research.h"
 #include "../scene/pointcloud_object.h"  // (round 530: `pointcloud`)
 #include <algorithm>
@@ -1615,8 +1615,14 @@ void Editor::run_console_command(const std::string &line) {
   else if (c == "research" || c == "references") open_references();  // (the Research window is retired: task 0034)
   else if (c == "window") {
     std::string w = line.substr(line.find(' ') + 1);
-    for (int k = 0; k < (int)WindowKind::Count; k++)
-      if (to_lower(w) == to_lower(window_title((WindowKind)k))) dock_open((WindowKind)k);
+    for (int k = 0; k < (int)WindowKind::Count; k++) {
+      const WindowKind kind = (WindowKind)k;
+      if (to_lower(w) != to_lower(window_title(kind))) continue;
+      ScopedTimer timer;
+      dock_open(kind);
+      if (kind == WindowKind::Render && std::getenv("BLENDITY_GPU_PROFILE"))
+        Log::info("GPU discovery: dock Render %.2f ms", timer.ms());
+    }
   }
   else if (c == "tool") {
     std::string w = to_lower(arg(1, "move"));
@@ -2569,11 +2575,11 @@ bool Editor::uv_parts_settings(const std::vector<std::string> &t) {
 /* `gpu list` (task 0169): every card Vulkan sees, then OptiX's state - in the build, turned off, its driver, its cards. */
 
 void Editor::gpu_list() {
-  const std::vector<gpu::DeviceInfo> &devs = gpu::devices();
-  if (devs.empty()) Log::info("Vulkan: %s", gpu::status().c_str());
-  for (const gpu::DeviceInfo &d : devs)
-    Log::info("Vulkan %d: %s (%s, %llu MB, ray tracing %s)", d.index, d.name.c_str(), d.type.c_str(), (unsigned long long)d.memory_mb, d.hardware_rt ? "yes" : "no");
-  Log::info("%s", gpu::optix_status().c_str());
+  gpu::log_devices(!headless_);
+  if (!headless_) {
+    const double wake = ui_.time + 0.05;
+    ui_.next_wakeup = ui_.next_wakeup > 0 ? std::min(ui_.next_wakeup, wake) : wake;
+  }
 }
 
 }  // namespace bl

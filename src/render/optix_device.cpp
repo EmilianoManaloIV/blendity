@@ -538,10 +538,29 @@ std::vector<std::string> optix_devices(std::string *error) {
   return out;
 }
 
+/* Share the driver's names and failure reason. The console lists every card,
+ * including those below the kernel's minimum compute capability. */
+struct OptixInventory {
+  std::string error;
+  std::vector<std::string> names;
+  OptixInventory() {
+    ScopedTimer timer;
+    names = optix_devices(&error);
+    if (std::getenv("BLENDITY_GPU_PROFILE"))
+      Log::info("GPU discovery: OptiX %.2f ms (%zu devices)", timer.ms(), names.size());
+  }
+};
+
+static const OptixInventory &optix_inventory() {
+  static const auto *inventory = new OptixInventory;  // shared with detached warm-up
+  return *inventory;
+}
+
 std::string optix_status() {
   if (!optix_compiled_in()) return "OptiX: turned off (BLENDITY_NO_OPTIX=1)";
-  std::string err;
-  const std::vector<std::string> devs = optix_devices(&err);
+  const auto &inventory = optix_inventory();
+  const auto &err = inventory.error;
+  const auto &devs = inventory.names;
   if (devs.empty()) return "OptiX: no driver (" + (err.empty() ? std::string("no NVIDIA device") : err) + ")";
   std::string line = "OptiX: " + std::to_string(devs.size()) + " device(s):";
   for (const std::string &d : devs) line += " " + d + ";";
@@ -552,7 +571,7 @@ std::string optix_status() {
 const std::vector<std::string> &optix_cards() {
   static const std::vector<std::string> &cards = *new std::vector<std::string>([] {  // (leaked: the warm-up's thread reads it, maybe while the program quits)
     std::vector<std::string> out;
-    const std::vector<std::string> names = optix_devices(nullptr);
+    const auto &names = optix_inventory().names;
     for (size_t i = 0; i < names.size(); i++) {
       CUdevice d;
       int major = 0, minor = 0;

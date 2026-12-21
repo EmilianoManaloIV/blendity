@@ -32,6 +32,8 @@
 
 namespace bl::gpu {
 
+static std::atomic<bool> listing{false};
+
 /* ~/.blendity/cache, or BLENDITY_CACHE_DIR (tests keep their files out of the user's). */
 [[maybe_unused]] static std::string cache_dir() {
   const char *env = std::getenv("BLENDITY_CACHE_DIR");
@@ -43,6 +45,7 @@ namespace bl::gpu {
 #if !defined(BL_WITH_VULKAN)
 
 bool compiled_in() { return false; }
+const std::vector<DeviceInfo> *devices_async() { return &devices(); }
 bool available() { return false; }
 const std::vector<DeviceInfo> &devices() {
   static const std::vector<DeviceInfo> none;
@@ -118,7 +121,7 @@ struct VkGlobal {
   std::vector<vk::PhysicalDevice> phys;  // parallel to devices()
   std::vector<DeviceInfo> infos;
   std::string error;
-  bool tried = false;
+  std::atomic<bool> started{false}, finished{false}, warming{false};
   bool surfaces = false;  // VK_KHR_surface and the platform's surface extension are on (task 0095)
 };
 
@@ -166,10 +169,7 @@ const char *vendor_name(uint32_t id) {
   }
 }
 
-bool init_global() {
-  VkGlobal &g = G();
-  if (g.tried) return g.instance != VK_NULL_HANDLE;
-  g.tried = true;
+bool discover(VkGlobal &g) {
   g.lib = open_loader();
   if (!g.lib) {
     g.error = "no Vulkan loader on this system (install or update the GPU driver)";
@@ -990,6 +990,7 @@ class VulkanRenderer final : public Renderer {
     cpi.layout = layout_;
     /* Built through a pipeline cache kept on disk (task 0037): a later run takes the compiled pipeline from it
      * even when the driver's own cache is cold. A file from another GPU or driver is ignored (its header). */
+    ScopedTimer cache_timer;
     const std::string cache_path = pipeline_cache_file(index_, rt_);
     std::string blob;
     if (!pipeline_cache_load(index_, cache_path, blob)) blob.clear();
@@ -997,11 +998,17 @@ class VulkanRenderer final : public Renderer {
     VkPipelineCacheCreateInfo pcci{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
     pcci.initialDataSize = blob.size();
     pcci.pInitialData = blob.empty() ? nullptr : blob.data();
-    if (f_.vkCreatePipelineCache(dev_, &pcci, nullptr, &pcache) != VK_SUCCESS) pcache = VK_NULL_HANDLE;
+    if (f_.vkCreatePipelineCache(dev_, &pcci, nullptr, &pcache) != VK_SUCCESS) {
+      pcache = VK_NULL_HANDLE;
+      blob.clear();  // A rejected cache did not contribute to this pipeline.
+    }
+    const double cache_ms = cache_timer.ms();
     ScopedTimer pipeline_timer;
     VkResult r = f_.vkCreateComputePipelines(dev_, pcache, 1, &cpi, nullptr, &pipeline_);
     stats_.pipeline_ms = pipeline_timer.ms();
     stats_.from_pipeline_cache = !blob.empty();
+    if (std::getenv("BLENDITY_GPU_PROFILE"))
+      Log::info("GPU %d: cache %.2f ms (%zu bytes), pipeline %.2f ms", index_, cache_ms, blob.size(), stats_.pipeline_ms);
     if (pcache) {
       if (r == VK_SUCCESS) save_pipeline_cache(pcache, cache_path, blob.size());
       f_.vkDestroyPipelineCache(dev_, pcache, nullptr);
@@ -1290,6 +1297,29 @@ class VulkanRenderer final : public Renderer {
 
 }  // namespace
 
+/* C++ serializes the first call, including failures. Polling UI callers read only
+ * the completion flag until the entire table and its diagnostic are published. */
+static bool init_global() {
+  static const bool ok = [] {
+    VkGlobal &g = G();
+    g.started = true;
+    ScopedTimer timer;
+    const bool found = discover(g);
+    if (std::getenv("BLENDITY_GPU_PROFILE"))
+      Log::info("GPU discovery: Vulkan %.2f ms (%zu devices)", timer.ms(), g.infos.size());
+    g.finished = true;
+    return found;
+  }();
+  return ok;
+}
+
+const std::vector<DeviceInfo> *devices_async() {
+  VkGlobal &g = G();
+  if (g.finished) return &g.infos;
+  if (!g.started.exchange(true)) std::thread([] { init_global(); }).detach();
+  return nullptr;
+}
+
 bool compiled_in() { return true; }
 
 bool available() { return init_global() && !G().infos.empty(); }
@@ -1302,7 +1332,8 @@ const std::vector<DeviceInfo> &devices() {
 std::string status(bool open) {
   /* Round 418: a status line doesn't open Vulkan (190 ms on the main thread for `device cpu`'s log line); the card
    * opens when a view, a render, `gpu list` or `libs` asks. */
-  if (!G().tried && !open) return "GPU rendering (Vulkan): not opened yet (a GPU view, a GPU render or `gpu list` opens it)";
+  if (!open && !G().finished && G().started) return "GPU rendering (Vulkan): checking devices";
+  if (!open && !G().finished) return "GPU rendering (Vulkan): not opened yet (a GPU view, a GPU render or `gpu list` opens it)";
   if (!init_global() || G().infos.empty()) return "GPU rendering (Vulkan): " + G().error;
   std::string s = "GPU rendering (Vulkan):";
   for (const DeviceInfo &d : G().infos)
@@ -1320,14 +1351,19 @@ bool compile_kernels(bool ray_query, std::string *error) {
 
 void prewarm(bool open_devices, bool hardware_rt) {
   static std::atomic<bool> started{false};
-  if (started.exchange(true) || !available()) return;
-  if (backend() == 2) optix_list_async(), optix_prewarm();  // (task 0170: CUDA's devices listed off the UI thread; round 558: and OptiX's kernel compiled)
-  bool rt = false, sw = false;
-  for (const DeviceInfo &d : G().infos) (d.hardware_rt ? rt : sw) = true;
+  if (started.exchange(true)) return;
+  G().warming = true;
   /* Detached: compile_kernel keeps its results in leaked statics, so quitting
    * mid-compile is safe. Then (the interactive editor) a renderer per GPU opens in the background, so turning a
    * view to the GPU later finds one ready (task 0037). */
-  std::thread([rt, sw, open_devices, hardware_rt] {
+  std::thread([open_devices, hardware_rt] {
+    if (!available()) {
+      G().warming = false;
+      return;
+    }
+    if (backend() == 2) optix_list_async(), optix_prewarm();
+    bool rt = false, sw = false;
+    for (const DeviceInfo &d : devices()) (d.hardware_rt ? rt : sw) = true;
     if (rt) compile_kernel(true, nullptr);
     if (sw) compile_kernel(false, nullptr);
     if (open_devices)
@@ -1335,6 +1371,7 @@ void prewarm(bool open_devices, bool hardware_rt) {
         bool pending = false;
         if (std::unique_ptr<Renderer> r = take_renderer(d.index, hardware_rt, &pending)) return_renderer(std::move(r), d.index, hardware_rt);
       }
+    G().warming = false;
   }).detach();
 }
 
@@ -1902,7 +1939,28 @@ std::unique_ptr<Renderer> open_renderer(int index, bool hardware_rt, std::string
 
 uint64_t renderers_generation() { return pool().generation.load(); }
 
+void log_devices(bool background) {
+  auto report = [] {
+    const auto &devs = devices();
+    if (devs.empty()) Log::info("Vulkan: %s", status().c_str());
+    for (const DeviceInfo &d : devs)
+      Log::info("Vulkan %d: %s (%s, %llu MB, ray tracing %s)", d.index, d.name.c_str(), d.type.c_str(), (unsigned long long)d.memory_mb, d.hardware_rt ? "yes" : "no");
+    Log::info("%s", optix_status().c_str());
+  };
+  if (!background || (!compiled_in() && !optix_compiled_in())) return report();
+  if (listing.exchange(true)) return;
+  Log::info("Checking GPU devices...");
+  std::thread([report] {
+    report();
+    listing = false;
+  }).detach();
+}
+
 bool renderers_opening() {
+  if (listing) return true;
+#if defined(BL_WITH_VULKAN)
+  if (G().warming || (G().started && !G().finished)) return true;
+#endif
   if (optix_prewarm_state() == 1) return true;  // (round 558: OptiX's kernel compiling for a card is inside the driver too)
   RendererPool &p = pool();
   std::lock_guard<std::mutex> lock(p.m);
