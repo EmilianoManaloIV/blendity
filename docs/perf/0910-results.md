@@ -74,6 +74,15 @@ Windows full builds of 1f28e7e1 (A) and 1d3f836c (B) ran the full cold_first_use
 
 Grid and Array improved beyond the observed AA differences in all four pairs for both invocations. Spin / Lathe still exceeds 100 ms and its paired differences have both signs. The Render window also exceeded 100 ms on first use (218.15 to 219.10 ms). The survey measures command and frame work on its fixture. Separate geometry and history checks cover correctness. Sustained dragging, other projects and the final package need their own checks.
 
+The 0917 follow-up repeated the same four-thread protocol against 3e62db8d with only the dense overlap scheduling change in the stress executable. It used the same clean object bank except for mesh_tools4, identical shader hashes and zero competing build or test samples.
+
+| Spin / Lathe | Before ms | After ms | Paired change ms | AA variation ms |
+| --- | ---: | ---: | ---: | ---: |
+| First | 127.05 | 74.50 | −62.8 to −49.1 | 3.9 |
+| Second | 123.55 | 73.15 | −60.3 to −46.9 | 10.2 |
+
+All four first uses were between 73.5 and 76.3 ms. The 100 ms target was met, while the 50 ms stretch goal remains open. The full vertex and edge overlap lists matched the reference on both passes. The survey includes the redraw and does not exercise sustained dragging. First use of Duplicate rose from 25.45 to 28.35 ms and Similar Area from 1.75 to 2.10 ms. Both increases exceeded the observed AA variation in all four pairs. Neither repeated on second use. The Render window remains above 100 ms.
+
 ## Full stress sweep
 
 All 67 sections ran on the Windows full build at 1d3f836c before the shadow fixes. The same reserved window as the paired survey recorded zero competing build or test samples. Each section ran in its own project and process with four threads. The runner returned 2 with 47 complete, 20 for review and zero process failures. Its review filter also matches headings and intentional skips. A complete section can still have slow rows.

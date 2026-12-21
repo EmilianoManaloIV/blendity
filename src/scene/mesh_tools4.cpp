@@ -1291,7 +1291,15 @@ void overlap_check_parts(const Mesh &m, float eps, OverlapIndex &idx, bool verti
   for (size_t k = 0; k < idx.egrid.size(); k++)
     if (k == 0 || idx.egrid[k].first != idx.egrid[k - 1].first) runs.push_back(k);
   runs.push_back(idx.egrid.size());
-  idx.edge_pairs = ov_parallel<std::pair<uint64_t, uint64_t>>((int64_t)runs.size() - 1, 256, [&](int64_t a, int64_t b, auto &out) {
+  // Spin can put millions of pairs into fewer than 256 cells. Split dense grids into
+  // several ranges per worker, keeping whole cells and the usual sparse-grid grain.
+  const int64_t cells = (int64_t)runs.size() - 1;
+  int64_t grain = 256;
+  if (cells > 1 && idx.egrid.size() >= 4096 && idx.egrid.size() / (size_t)cells >= 32) {
+    const int64_t workers = JobSystem::global().thread_count();
+    if (workers > 1) grain = std::clamp<int64_t>(cells / (8 * workers), 1, grain);
+  }
+  idx.edge_pairs = ov_parallel<std::pair<uint64_t, uint64_t>>(cells, grain, [&](int64_t a, int64_t b, auto &out) {
     for (int64_t r = a; r < b; r++)
       for (size_t p0 = runs[(size_t)r]; p0 < runs[(size_t)r + 1]; p0++)
         for (size_t q0 = p0 + 1; q0 < runs[(size_t)r + 1]; q0++) {

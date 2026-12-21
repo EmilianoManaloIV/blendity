@@ -14787,7 +14787,35 @@ static void tests_round888() {
 
 static void tests_round912();
 static void tests_round914();
+static void tests_round917() {
+  test("0917 overlap check: Spin on the cold survey sphere preserves every vertex and edge pair", [] {
+    // The survey selects the whole 24-segment sphere. Each 30-degree step lands on existing meridians.
+    Mesh m = *primitives::uv_sphere(0.5f, 24, 16);
+    std::vector<uint8_t> selected(m.vert_count(), 1);
+    CHECK(meshops::spin(m, selected, Vec3(0.0f), {0, 1, 0}, 360.0f, 12) > 0);
+    CHECK(m.vert_count() == 4344 && m.face_count() == 9312 && selected.size() == m.vert_count());
+    if (selected.size() != m.vert_count()) return;
+    const Mesh before = m;
+    const auto vertices = meshops::overlapping_vertices_reference(before);
+    const auto edges = meshops::overlapping_edges_reference(before);
+    CHECK(!vertices.empty() && !edges.empty());
+    CHECK(std::any_of(vertices.begin(), vertices.end(), [&](const auto &p) { return selected[p.first] || selected[p.second]; }));
+    auto selected_edge = [&](uint64_t key) { return selected[key >> 32] && selected[(uint32_t)key]; };
+    CHECK(std::any_of(edges.begin(), edges.end(), [&](const auto &p) { return selected_edge(p.first) || selected_edge(p.second); }));
+
+    meshops::OverlapIndex index;
+    for (int pass = 0; pass < 2; ++pass) {
+      meshops::overlap_check(m, 0.0f, index);
+      CHECK(index.verts == vertices);
+      CHECK(index.edge_pairs == edges);
+      CHECK(r461e_same(m, before) && m.smooth == before.smooth);
+      CHECK(m.version == before.version && m.deform_version == before.deform_version);
+    }
+  });
+}
+
 void run_modeling_tests() {
+  tests_round917();
   tests_round888();
   tests_round914();
   tests_round912();

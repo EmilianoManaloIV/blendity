@@ -41,4 +41,4 @@ The first joined Windows check failed exact Grid positions. A diagnostic isolate
 
 The repair passed a static diff check. Rerun `BLENDITY_TEST_FILTER=0887` in modeling, then modeling and editor groups and full `blendity_stress --only cold_first_use` without quick mode on both revisions. Check Push/Pull and editor stress separately. The survey checks Edit Mode, so require geometry and history tests before crediting any timing. Sustained drag, runtime equivalence, the 100 ms limit and independent verification remain pending.
 
-Hub follow-up. Independent review passed. 1273 joined Windows checks passed, including exact Grid positions and Spin history. Joined stress and paired measurements remain open.
+Hub follow-up. Independent review passed. 1,273 joined Windows checks passed, including exact Grid positions and Spin history. [Paired measurements](../perf/0910-results.md#first-use-measurements) then placed Grid and Array under 100 ms. Spin missed the limit until [0917](0917-spin.md) distributed the dense overlap work on redraw. Sustained dragging remains a separate check.
