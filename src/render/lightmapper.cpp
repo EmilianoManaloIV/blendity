@@ -1302,7 +1302,7 @@ void Lightmapper::finish() {
                  (unsigned long long)sys::working_set_bytes(), (unsigned long long)sys::peak_working_set_bytes());
   std::vector<Vec3>().swap(gather_);
   std::vector<Vec3>().swap(emitted_);
-  std::vector<Vec3>().swap(var_);
+  // variance_for_test() exposes the measured samples until take_result() or cancel().
   if (!invalid_count_) std::vector<Vec3>().swap(values_);
   for (size_t p = 0; p < out_.pages.size(); p++) {
     Lightmap &lm = out_.pages[p];
