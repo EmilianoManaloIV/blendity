@@ -5484,6 +5484,10 @@ class Editor {
   static constexpr size_t kScratchBudget = (size_t)96 << 20;
   static constexpr double kScratchHoldSeconds = 5.0;
   bool pending_change_ = false;
+  void reset_scene_history();
+  std::vector<uint64_t> selection_before_;
+  uint64_t active_before_ = 0;
+  void finish_object_change(const char *label, std::vector<uint64_t> next);
   EditSelection edit_sel_before_;  // Edit Mode's selection before the pending change (task 0167: the undo step's)
   EditSelection edit_selection() const;
   void note_edit_selection_before();          // before an Edit Mode operator changes the mesh

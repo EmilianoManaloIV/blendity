@@ -19449,6 +19449,117 @@ void ProjectDestinationTests::register_exchange() {
 }
 }  // namespace bl
 
+static void tests_selection_0884() {
+  test("0884: 10,000 cubes keep their selection order and active object through transform, duplicate, delete and history", [] {
+    Editor ed;
+    ed.init_headless(640, 480);
+    ed.command("benchscene cubes10k");
+    ed.step_frame_headless();
+    ed.command("selectall");
+    auto ids = [&] {
+      std::vector<uint64_t> result;
+      for (GameObject *g : ed.selected_objects_for_test()) result.push_back(g->id);
+      return result;
+    };
+    const auto original = ids();
+    CHECK(original.size() == 10000);
+    if (original.size() != 10000) return;
+    ed.select_object_add(original[17]);  // active independently of the last entry
+    auto restored = [&] {
+      CHECK(ids() == original);
+      CHECK(ed.active_object_for_test() && ed.active_object_for_test()->id == original[17]);
+    };
+    const auto count = ed.scene().object_count(), steps = ed.undo_steps_for_test();
+    CHECK(ed.active_object_for_test() != nullptr);
+    if (!ed.active_object_for_test()) return;
+    const float start = ed.active_object_for_test()->local().position.x;
+    ed.command("position 32 1 2");
+    ed.step_frame_headless();
+    CHECK(ed.undo_steps_for_test() == steps + 1);
+    ed.command("undo");
+    restored();
+    CHECK(ed.active_object_for_test() && ed.active_object_for_test()->local().position.x == start);
+    ed.command("redo");
+    CHECK(ed.active_object_for_test() && ed.active_object_for_test()->local().position.x == 32);
+    ed.command("duplicate");
+    ed.step_frame_headless();
+    const auto copies = ids();
+    CHECK(copies.size() == original.size() && copies != original && ed.scene().object_count() == count + original.size());
+    CHECK(ed.undo_steps_for_test() == steps + 2);
+    ed.command("undo");
+    restored();
+    ed.command("redo");
+    CHECK(ids() == copies);
+    ed.command("undo");
+    restored();
+    ed.command("delete");
+    ed.step_frame_headless();
+    CHECK(ed.scene().object_count() == count - original.size() && ids().empty() && !ed.active_object_for_test());
+    CHECK(ed.undo_steps_for_test() == steps + 2);
+    ed.command("undo");
+    restored();
+    CHECK(ed.scene().object_count() == count);
+    ed.set_undo_budget_for_test(1);
+    ed.command("redo");
+    CHECK(ed.undo_steps_for_test() == 1 && ed.undo_bytes() >= 600 * original.size());
+    CHECK(ed.scene().object_count() == count - original.size() && ids().empty());
+    ed.command("undo");
+    restored();
+  });
+  test("0884: a child selected before its parent is copied once and reopening clears selection and history", [] {
+    Editor ed;
+    ed.init_headless(640, 480);
+    ed.command("stress 3 Cube");
+    ed.step_frame_headless();
+    auto *root = ed.active_object_for_test();
+    CHECK(root && root->children.size() == 3);
+    if (!root || root->children.size() != 3) return;
+    const auto parent = root->id, child = root->children.front()->id;
+    const auto sibling = root->children.back()->id;
+    const auto count = ed.scene().object_count();
+    ed.select_object(child);
+    ed.select_object_add(parent);
+    ed.command("duplicate");
+    CHECK(ed.scene().object_count() == count + 4 && ed.selection_size_for_test() == 1);
+    ed.step_frame_headless();
+    const auto charge = ed.undo_bytes();
+    ed.command("undo");
+    const auto selected = ed.selected_objects_for_test();
+    CHECK(selected.size() == 2 && selected[0]->id == child && selected[1]->id == parent);
+    // Redo must capture the selection as revised after Undo, including its storage.
+    ed.select_object_add(sibling);
+    ed.select_object_add(child);
+    ed.command("redo");
+    CHECK(ed.selection_size_for_test() == 1 && ed.undo_bytes() >= charge);
+    const auto revised = ed.undo_bytes();
+    ed.command("undo");
+    ed.command("redo");
+    CHECK(ed.undo_bytes() == revised);
+    ed.command("undo");
+    const auto restored = ed.selected_objects_for_test();
+    CHECK(restored.size() == 3 && restored[0]->id == child && restored[1]->id == parent && restored[2]->id == sibling);
+    CHECK(ed.active_object_for_test() && ed.active_object_for_test()->id == child);
+    const auto dir = ed.resolve_asset_path_for_test("Assets/Scenes");
+    fs::make_dirs(dir);
+    const auto path = fs::join(dir, "selection0884.scene");
+    ed.command("save " + path);
+    ed.command("delete");
+    CHECK(ed.scene().object_count() == count - 4);
+    // Replace the scene before Delete commits, bypassing the unsaved-changes prompt.
+    CHECK(ed.open_scene_for_test(path));
+    ed.step_frame_headless();
+    CHECK(ed.scene().object_count() == count && !ed.active_object_for_test() && !ed.selection_size_for_test());
+    CHECK(!ed.undo_steps_for_test() && ed.redo_label_for_test().empty());
+    ed.command("selectall");
+    ed.command("delete");
+    CHECK(ed.scene().object_count() < count);
+    ed.command("newscene");
+    ed.step_frame_headless();
+    CHECK(ed.scene().name == "Untitled" && !ed.selection_size_for_test());
+    CHECK(!ed.undo_steps_for_test() && ed.redo_label_for_test().empty());
+  });
+}
+
 static void tests_edit_0886() {
   test("0886: the first dense Edit click skips a hidden vertex, breaks ties by ID and supports immediate edit and Undo", [] {
     Editor ed;
@@ -19650,6 +19761,7 @@ void run_editor_tests() {
   tests_project_hub_0837();
   tests_guidance_0849();
   tests_selection_0854();
+  tests_selection_0884();
   tests_edit_0886();
   coverage_tests();
 }

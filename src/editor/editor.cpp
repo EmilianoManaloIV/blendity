@@ -2329,18 +2329,23 @@ void Editor::clear_selection() {
 GameObject *Editor::active_object() const { return active_ ? scene_->find(active_) : nullptr; }
 
 std::vector<GameObject *> Editor::selected_objects(bool top_level_only) const {
+  BL_ZONE("resolve selected objects");
   std::vector<GameObject *> out;
-  std::unordered_set<uint64_t> chosen;  // (task 0207: each ancestor looked up, not searched for, in a selection of thousands)
-  if (top_level_only) chosen.insert(selection_.begin(), selection_.end());
+  out.reserve(selection_.size());
+  // Only selected parents can cover another object. Flat grids need no hash entries.
+  std::unordered_set<GameObject *> parents;
   for (uint64_t id : selection_) {
     GameObject *g = scene_->find(id);
     if (!g) continue;
-    if (top_level_only) {
-      bool covered = false;
-      for (GameObject *p = g->parent; p && !covered; p = p->parent) covered = chosen.count(p->id) > 0;
-      if (covered) continue;
-    }
+    if (top_level_only && !g->children.empty()) parents.insert(g);
     out.push_back(g);
+  }
+  if (!parents.empty()) {
+    out.erase(std::remove_if(out.begin(), out.end(), [&](GameObject *g) {
+      for (GameObject *p = g->parent; p; p = p->parent)
+        if (parents.count(p)) return true;
+      return false;
+    }), out.end());
   }
   return out;
 }
@@ -2366,6 +2371,7 @@ void Editor::mark_changed(const std::string &label) {
   if (drag_ == Drag::None) ui_.redraw = true;
   if (playing_) return;  // play-mode edits are discarded on Stop
   anim_record_changes();  // (Record: the edit becomes keys at the playhead)
+  if (!pending_change_) selection_before_.clear();  // discard any cancelled interaction
   pending_change_ = true;
   pending_label_ = label;
 }
@@ -2462,8 +2468,15 @@ void Editor::commit_undo() {
   if (stable_) carry_vertex_groups(*stable_);  // before the new snapshot: it should hold them too
   UndoState s;
   s.scene = std::move(stable_);
-  s.selection = selection_;
-  s.active = active_;
+  if (!selection_before_.empty()) {
+    s.selection.swap(selection_before_);
+    s.active = active_before_;
+  }
+  else {
+    s.selection = selection_;
+    s.active = active_;
+  }
+  s.bytes += s.selection.capacity() * sizeof(uint64_t);
   s.label = pending_label_;
   s.edit_sel = std::move(edit_sel_before_);
   edit_sel_before_ = EditSelection{};
@@ -2649,19 +2662,25 @@ void Editor::undo() {
 
 /* The scene and selection of `s` become the editor's; what they replace goes onto `into` (undo's redo, redo's undo). */
 void Editor::restore_state(UndoState s, std::vector<UndoState> &into, const char *verb) {
+  BL_ZONE("restore scene history");
   ProfileScope prof{prof_.ms_undo, {}};
   UndoState cur;
   cur.scene = std::move(scene_);
   detach_material_assets(*cur.scene);  // (its .mat slots: its own values, whatever the restored state writes)
-  cur.selection = selection_;
   cur.active = active_;
   cur.label = s.label;
   cur.edit_sel = edit_selection();
   restore_texture_texts(s.textures, &cur.textures);
   restore_clip_texts(s.clips, &cur.clips);
+  cur.selection = std::move(selection_);
+  // Carry the original snapshot charge through Redo. The selection may change between Undo and Redo.
+  cur.bytes = s.bytes;
+  if (&into == &undo_) cur.bytes += cur.selection.capacity() * sizeof(uint64_t);
+  else cur.bytes -= std::min(cur.bytes, s.selection.capacity() * sizeof(uint64_t));
   into.push_back(std::move(cur));
+  if (&into == &undo_) trim_undo();
   scene_ = std::move(s.scene);
-  selection_ = s.selection;
+  selection_ = std::move(s.selection);
   active_ = s.active;
   relink_material_assets(*scene_, true);  // material assets stay shared, with the restored values
   save_dirty_material_assets();
@@ -2705,6 +2724,22 @@ void Editor::redo() {
 /* Commands                                                               */
 /* ===================================================================== */
 
+// A replacement can land before the previous scene's end-of-frame Undo commit.
+void Editor::reset_scene_history() {
+  stable_ = scene_->clone();
+  undo_.clear();
+  redo_.clear();
+  pending_change_ = false;
+  pending_label_.clear();
+  selection_before_.clear();
+  active_before_ = 0;
+  edit_sel_before_ = EditSelection{};
+  texture_before_.clear();
+  clip_before_.clear();
+  retile_followers_.clear();
+  clear_selection();
+}
+
 void Editor::new_scene() {
   save_job_wait();  // (round 413: a save in flight lands on the scene it was of)
   blockout_jobs_.clear();  // (round 477: a Blockout's build is its scene's - the next scene's ids start again)
@@ -2738,10 +2773,7 @@ void Editor::new_scene() {
   build_starter_scene(*scene_);
   scene_->name = "Untitled";
   load_lighting_data();  // none: the scene has no file yet
-  stable_ = scene_->clone();
-  undo_.clear();
-  redo_.clear();
-  clear_selection();
+  reset_scene_history();
   scene_dirty_ = false;
   cam_ = SceneCamera();
   Log::info("New scene");
@@ -2830,10 +2862,7 @@ bool Editor::open_scene_landed(const std::string &path, std::unique_ptr<Scene> s
     poll_unity_gloss();  // (round 485: its Unity materials' gloss maps not measured yet go to the worker - at once in a headless run)
   }
   load_lighting_data();  // <scene folder>/<scene name>/: its lightmaps, if baked
-  stable_ = scene_->clone();
-  undo_.clear();
-  redo_.clear();
-  clear_selection();
+  reset_scene_history();
   scene_dirty_ = recovered;
   if (!shared && !recovered) {
     note_recent_scene(path);
@@ -4794,17 +4823,34 @@ GameObject *Editor::create_object(const std::string &kind, bool as_child) {
   return g;
 }
 
+// Both commands replace a nonempty selection before the frame commits its Undo step.
+void Editor::finish_object_change(const char *label, std::vector<uint64_t> next) {
+  auto previous = std::move(selection_);
+  const uint64_t active = active_;
+  if (next.empty()) clear_selection();
+  else {
+    active_ = next.back();
+    selection_ = std::move(next);
+  }
+  mark_changed(label);
+  if (playing_ || !selection_before_.empty()) return;
+  selection_before_ = std::move(previous);
+  active_before_ = active;
+}
+
 void Editor::duplicate_selected() {
+  BL_ZONE("duplicate selected objects");
   if (edit_mode_) return;
   std::vector<uint64_t> fresh;
-  for (GameObject *g : scene_->duplicate_many(selected_objects(true))) fresh.push_back(g->id);
+  const auto copies = scene_->duplicate_many(selected_objects(true));
+  fresh.reserve(copies.size());
+  for (GameObject *g : copies) fresh.push_back(g->id);
   if (fresh.empty()) return;
-  selection_ = fresh;
-  active_ = fresh.back();
-  mark_changed("Duplicate");
+  finish_object_change("Duplicate", std::move(fresh));
 }
 
 void Editor::delete_selected() {
+  BL_ZONE("delete selected objects");
   /* With a curve's points selected, Delete removes those points (Edit Mode's rule), not the curve. A lattice keeps
    * its points (its resolution sets them). */
   std::vector<int> pts;
@@ -4826,8 +4872,7 @@ void Editor::delete_selected() {
   auto list = selected_objects(true);
   if (list.empty()) return;
   scene_->destroy(list);  // (round 433: in one pass - 50,000 deleted one by one had been quadratic)
-  clear_selection();
-  mark_changed("Delete");
+  finish_object_change("Delete", {});
 }
 
 void Editor::add_component_to_selection(const std::string &name) {
