@@ -137,6 +137,29 @@ Both candidate medians were lower in each route. With two runs per build and ove
 
 Windows full and dependency-free release groups passed respectively (editor 5,667 and 5,639 checks, render 41,578 and 41,457, GPU 2,820 and 225). The first Windows editor runs used scratch directories inside a checkout. Project Git correctly rejected nested initialization, causing 20 failures per run. Moving scratch outside the checkout resolved all 166 focused Project Git checks and both editor groups without changing any safeguards. The incremental dependency-free Linux release passed editor (5,658) and render (41,472). The 147 new checks also passed under Linux ASan and UBSan with leak detection disabled.
 
+### Dense brush projection
+
+[0924](../tasks/0924-dabs.md) distributes screen projection and keeps paint writes in order. The Windows comparison used 8e786862 (A) and the change (B) on the same four-thread CPU path. An isolated window held both Windows build slots and the Linux lock with no recorded interference. The two diagnostics shared the same object files except for paint.cpp. Each size ran AA, AB, BA, BA, AB, AA in fresh processes on a warm surface. Each column below shows the median of four run statistics from the mixed pairs. Spread is the larger absolute difference of the opening and closing A pairs for the median frame.
+
+| Sphere and brush | Worked | A median ms | B median ms | Spread ms | A p95 ms | B p95 ms | A longest ms | B longest ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 100k faces, one-third radius | 41/41 | 41.05 | 38.05 | 2.00 | 48.60 | 44.05 | 52.30 | 49.95 |
+| 2k faces, one-third radius | 41/41 | 28.75 | 28.55 | 0.70 | 32.55 | 31.80 | 40.05 | 42.55 |
+| 100k faces, full radius | 9/41 | 84.00 | 80.20 | 4.30 | 98.25 | 97.95 | 98.25 | 97.95 |
+
+The standard dense stroke improved by 2.1–3.8 ms in each pair. Median UI time including dabs fell from 14.60 to 11.19 ms. Only frames with changed coverage contribute to the table. The broad brush saturated much of the surface early, leaving nine such frames. Small and broad median differences stayed within control spread. No speedup is claimed for either. In separate untimed runs all 42 frames of RGB, depth and object IDs matched byte for byte for each route, as did the seven committed paint buffers. The standard dense route also matched at one thread.
+
+The unmodified sculpt and paint survey compared an incremental baseline and clean candidate in ABBA order with 39 matching shader hashes. The press showed a changed preview and release reached a fresh committed surface on all eight strokes. All eight changed coverage on 41 of 41 frames and painted about 105k texels.
+
+| Run | Press immediate ms | Press warm ms | Median immediate ms | Median warm ms | Release immediate ms | Release warm ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| A1 | 56.94 | 54.93 | 43.3 | 42.2 | 174.81 | 188.32 |
+| B1 | 60.66 | 49.10 | 40.1 | 38.6 | 194.17 | 200.89 |
+| B2 | 57.76 | 49.69 | 39.5 | 38.7 | 176.26 | 182.23 |
+| A2 | 58.82 | 54.15 | 43.5 | 43.1 | 189.55 | 171.24 |
+
+The median fell in both routes but remains above 16.7 ms. Immediate press and release times overlap. These two pairs do not establish a general improvement in first use or release latency.
+
 ## Endurance and recovery
 
 The two-hour Windows run at 4f93c073 completed 5,364 cycles and 171,650 checks without failures. Each cycle constructed a new editor in the same process. The first and last ten-minute median working sets were 384.8 and 443.4 MiB. Peak was 460.1 MiB. This predates the variance lifetime and paint fixes. A follow-up at 1d3f836c passed 6,402 checks over 200 cycles. Console history reached 6,206 messages. Attribution of the working set growth remains open.

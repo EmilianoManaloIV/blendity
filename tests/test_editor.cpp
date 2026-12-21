@@ -20172,7 +20172,101 @@ static void tests_live_paint_0919() {
   });
 }
 
+static void tests_dense_paint_0924() {
+  test("0924: a mirrored dab across a dense sphere's equator matches serial paint, preview and Undo", [] {
+    using Projects = bl::ProjectDestinationTests;
+    Projects::Scratch scratch;
+    Editor ed;
+    Projects::setup(ed, scratch.create("Paint0924"));
+    ed.command("viewport device cpu");
+    ed.command("layout L(0:0)");
+    ed.command("select Cube");
+    auto *g = ed.selected_object();
+    CHECK(g && g->mesh_filter());
+    if (!g || !g->mesh_filter()) return;
+    // The latitude rings straddle the 65536-triangle batch boundary at the equator.
+    auto sphere = primitives::uv_sphere(0.5f, 256, 257);
+    CHECK(sphere->render_mesh().tri_count() == 131072);
+    g->mesh_filter()->mesh = sphere;
+    ed.mark_changed_for_test("Dense paint sphere");
+    SceneCamera camera;
+    camera.pivot = g->world_position();
+    camera.yaw = camera.pitch = 0;
+    camera.distance = 1.8f;
+    ed.set_scene_camera_for_test(camera);
+    ed.command("surface new Dense0924");
+    auto surface = ed.surface_of_for_test(g, nullptr);
+    CHECK(surface);
+    if (!surface) return;
+    surface->width = surface->height = 256;
+    surface->touch();
+    ed.command("paint on");
+    CHECK(ed.paint_for_test());
+    auto &brush = ed.paint_brush_for_test();
+    brush.radius = 42;
+    brush.sym_x = true;
+    brush.color = {0.9f, 0.2f, 0.1f};
+    brush.roughness = 0.25f;
+    brush.metallic = 0.75f;
+    brush.height = 0.8f;
+    auto same = [](const PaintImages &a, const PaintImages &b) {
+      return a.w == b.w && a.h == b.h && a.cover == b.cover && a.channels == b.channels && a.color == b.color &&
+             a.emit == b.emit && a.rough == b.rough && a.metal == b.metal && a.height == b.height;
+    };
+    PaintImages blank, pressed, committed;
+    blank.reset(256, 256);
+    std::vector<uint32_t> preview;
+    JobSystem &jobs = JobSystem::global();
+    const int limit = jobs.max_threads();
+    std::printf("    0924: serial and normal dab, worker limit %d, thread count %d\n", limit, jobs.thread_count());
+    for (bool serial : {true, false}) {
+      const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(15);
+      TexturePtr warm;
+      do {
+        ed.step_frame_headless();
+        if (!ed.surface_busy_for_test()) warm = Projects::preview(ed);
+        if (warm) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+      } while (std::chrono::steady_clock::now() < deadline);
+      CHECK(warm && warm->levels.size() > 2);
+      if (!warm || warm->levels.size() <= 2) return;
+      const auto unpainted = warm->levels[2].px8;
+      Vec2 center;
+      const bool projected = ed.project_for_test(g->world_position(), center);
+      CHECK(projected);
+      if (!projected) return;
+      const auto rect = ed.scene_view_rect();
+      const int x = rect.x + (int)center.x + 24, y = rect.y + (int)center.y;
+      ed.step_frame_headless({r34_mouse(R34ET::MouseMove, x, y)});
+      auto press = [&] { ed.step_frame_headless({r34_mouse(R34ET::MouseDown, x, y)}); };
+      if (serial) run_job_loops_serial(press);
+      else press();
+      const auto im = ed.paint_images_for_test();
+      const auto live = Projects::live_paint(ed);
+      CHECK(im && im->size() == blank.size() && live && live->levels.size() > 2);
+      if (!im || im->size() != blank.size() || !live || live->levels.size() <= 2) return;
+      CHECK(live->levels[2].px8.size() == unpainted.size() && live->levels[2].px8 != unpainted);
+      const auto middle = im->cover.begin() + im->cover.size() / 2;
+      auto covered = [](uint8_t v) { return v != 0; };
+      CHECK(std::any_of(im->cover.begin(), middle, covered) && std::any_of(middle, im->cover.end(), covered));
+      if (serial) {
+        pressed = *im;
+        preview = live->levels[2].px8;
+      }
+      else CHECK(same(*im, pressed) && live->levels[2].px8 == preview);
+      const size_t steps = ed.undo_steps_for_test();
+      ed.step_frame_headless({r34_mouse(R34ET::MouseUp, x, y)});
+      CHECK(ed.undo_steps_for_test() == steps + 1 && ed.paint_last_step_bytes_for_test() > 0);
+      if (serial) committed = *im;
+      else CHECK(same(*im, committed));
+      ed.command("undo");
+      CHECK(ed.undo_steps_for_test() == steps && same(*im, blank));
+    }
+  });
+}
+
 void run_editor_tests() {
+  tests_dense_paint_0924();
   test("0920: surface job memory counts private paint copies through landing, including groups and masks",
        bl::ProjectDestinationTests::surface_snapshot_memory);
   tests_live_paint_0919();

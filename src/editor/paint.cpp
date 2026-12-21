@@ -6,6 +6,7 @@
 // stroke so the views follow the dabs.
 #include "editor.h"
 #include "../core/core.h"
+#include "../core/jobs.h"
 #include "../core/ramp.h"
 #include "../render/display.h"
 #include "../texture/paint_layer.h"
@@ -637,38 +638,89 @@ void Editor::paint_raster_uv(const Mesh &mesh, const uint32_t *cn, Vec3 p0, Vec3
     }
 }
 
-/* The texels of a triangle inside the brush's disc at `centre` (screen) of `radius` px, written with the falloff;
- * each texel's world point projected and kept when its depth is within the triangle's own depth slope (two texels'
- * worth) of the depth plane there - the far side and anything behind are not painted. `all` paints the whole triangle
- * (a fill). A world dab (paint_wdab_, VR's) tests the texels against its disc in the world instead. */
-void Editor::paint_triangle(const RenderMesh &rm, const Mesh &mesh, size_t tri, const Mat4 &W, Vec2 centre, float radius, float k_max, bool all) {
+/* Fills and world dabs already have their own triangle selection. */
+void Editor::paint_triangle(const RenderMesh &rm, const Mesh &mesh, size_t tri, const Mat4 &W, float k_max, bool all) {
   const uint32_t *ix = &rm.indices[tri * 3], *cn = &rm.tri_corner[tri * 3];
   if (cn[0] >= mesh.uvs.size() || cn[1] >= mesh.uvs.size() || cn[2] >= mesh.uvs.size()) return;
   const Vec3 p0 = W.point(rm.positions[ix[0]]), p1 = W.point(rm.positions[ix[1]]), p2 = W.point(rm.positions[ix[2]]);
   if (all) return paint_raster_uv(mesh, cn, p0, p1, p2, [&](Vec3, int, int) { return k_max; });
-  if (paint_wdab_.on) return paint_triangle_world(mesh, cn, p0, p1, p2, k_max);
+  paint_triangle_world(mesh, cn, p0, p1, p2, k_max);
+}
+
+namespace {
+struct ProjectedPaintTriangle {
+  const uint32_t *cn;
+  Vec3 p0, p1, p2;
+  float tol;
+};
+
+bool project_paint_triangle(const Renderer3D &view, const RenderMesh &rm, size_t uv_count, size_t tri,
+                            const Mat4 &W, Vec2 centre, float radius, ProjectedPaintTriangle &out) {
+  const uint32_t *ix = &rm.indices[tri * 3], *cn = &rm.tri_corner[tri * 3];
+  if (cn[0] >= uv_count || cn[1] >= uv_count || cn[2] >= uv_count) return false;
+  const Vec3 p0 = W.point(rm.positions[ix[0]]), p1 = W.point(rm.positions[ix[1]]), p2 = W.point(rm.positions[ix[2]]);
   Vec2 s0, s1, s2;
   float d0, d1, d2;
-  if (!scene_r3d_.project(p0, s0, d0) || !scene_r3d_.project(p1, s1, d1) || !scene_r3d_.project(p2, s2, d2)) return;  // (a corner behind the camera: left alone)
+  if (!view.project(p0, s0, d0) || !view.project(p1, s1, d1) || !view.project(p2, s2, d2)) return false;  // (a corner behind the camera: left alone)
   const float x0 = std::min({s0.x, s1.x, s2.x}), x1 = std::max({s0.x, s1.x, s2.x}), y0 = std::min({s0.y, s1.y, s2.y}), y1 = std::max({s0.y, s1.y, s2.y});
-  if (x1 < centre.x - radius || x0 > centre.x + radius || y1 < centre.y - radius || y0 > centre.y + radius) return;
+  if (x1 < centre.x - radius || x0 > centre.x + radius || y1 < centre.y - radius || y0 > centre.y + radius) return false;
   /* The depth tolerance: the triangle's depth range over its screen footprint, two texels of it. */
   const float foot = std::max(1.0f, std::max(x1 - x0, y1 - y0));
-  const float tol = (std::max({d0, d1, d2}) - std::min({d0, d1, d2})) / foot * 2.0f + std::fabs(d0) * 1e-4f + 1e-6f;
-  const float r2 = radius * radius;
-  paint_raster_uv(mesh, cn, p0, p1, p2, [&](Vec3 wp, int x, int y) {
-    Vec2 s;
-    float d;
-    if (!scene_r3d_.project(wp, s, d)) return 0.0f;
-    if ((s.x - centre.x) * (s.x - centre.x) + (s.y - centre.y) * (s.y - centre.y) > r2) return 0.0f;
-    const int sx = (int)s.x, sy = (int)s.y;
-    if (sx < 0 || sy < 0 || sx >= scene_rt_.width || sy >= scene_rt_.height) return 0.0f;  // (off the view: not seen, not painted)
-    if (scene_rt_.id_at(sx, sy) != (uint32_t)paint_obj_) return 0.0f;                      // (another object in front, or the background)
-    const float plane = scene_rt_.depth_at(sx, sy);                                          // (behind the surface the view shows - the far side - whichever way the depth runs)
-    if (paint_depth_grows_ ? d > plane + tol : d < plane - tol) return 0.0f;
-    const Vec2 local((s.x - centre.x) / radius, (s.y - centre.y) / radius);
-    return k_max * paint_stamp(local) * paint_alpha_at(local) * paint_stencil_at(s) * paint_grain_at(x, y);  // (after the tests: the Bristle stamp is the dear one)
-  });
+  out.tol = (std::max({d0, d1, d2}) - std::min({d0, d1, d2})) / foot * 2.0f + std::fabs(d0) * 1e-4f + 1e-6f;
+  out.cn = cn;
+  out.p0 = p0;
+  out.p1 = p1;
+  out.p2 = p2;
+  return true;
+}
+}  // namespace
+
+void Editor::paint_screen_triangles(const RenderMesh &rm, const Mesh &mesh, const Mat4 &W, Vec2 centre, float radius, float k_max) {
+  auto write = [&](const ProjectedPaintTriangle &t) {
+    const float r2 = radius * radius;
+    paint_raster_uv(mesh, t.cn, t.p0, t.p1, t.p2, [&](Vec3 wp, int x, int y) {
+      Vec2 s;
+      float d;
+      if (!scene_r3d_.project(wp, s, d)) return 0.0f;
+      if ((s.x - centre.x) * (s.x - centre.x) + (s.y - centre.y) * (s.y - centre.y) > r2) return 0.0f;
+      const int sx = (int)s.x, sy = (int)s.y;
+      if (sx < 0 || sy < 0 || sx >= scene_rt_.width || sy >= scene_rt_.height) return 0.0f;  // (off the view: not seen, not painted)
+      if (scene_rt_.id_at(sx, sy) != (uint32_t)paint_obj_) return 0.0f;                      // (another object in front, or the background)
+      const float plane = scene_rt_.depth_at(sx, sy);                                          // (behind the surface the view shows - the far side - whichever way the depth runs)
+      if (paint_depth_grows_ ? d > plane + t.tol : d < plane - t.tol) return 0.0f;
+      const Vec2 local((s.x - centre.x) / radius, (s.y - centre.y) / radius);
+      return k_max * paint_stamp(local) * paint_alpha_at(local) * paint_stencil_at(s) * paint_grain_at(x, y);  // (after the tests: the Bristle stamp is the dear one)
+    });
+  };
+
+  const size_t count = rm.tri_count(), uv_count = mesh.uvs.size();
+  if (count < 8192 || JobSystem::global().max_threads() == 1 || JobSystem::global().thread_count() == 1) {
+    ProjectedPaintTriangle t;
+    for (size_t tri = 0; tri < count; ++tri)
+      if (project_paint_triangle(scene_r3d_, rm, uv_count, tri, W, centre, radius, t)) write(t);
+    return;
+  }
+
+  // Workers read only the mesh and camera. Drain blocks in index order so shared UVs,
+  // Smudge, tile snapshots and symmetry keep exactly the serial stroke order.
+  constexpr size_t block = 512, batch = 128 * block;
+  std::vector<std::vector<ProjectedPaintTriangle>> hits((std::min(count, batch) + block - 1) / block);
+  for (size_t base = 0; base < count; base += batch) {
+    const size_t end = base + std::min(count - base, batch);
+    const size_t blocks = (end - base + block - 1) / block;
+    JobSystem::global().parallel_for(blocks, 1, [&](int64_t first, int64_t last) {
+      for (size_t i = (size_t)first; i < (size_t)last; ++i) {
+        auto &local = hits[i];
+        local.clear();
+        ProjectedPaintTriangle t;
+        const size_t begin = base + i * block, stop = std::min(begin + block, end);
+        for (size_t tri = begin; tri < stop; ++tri)
+          if (project_paint_triangle(scene_r3d_, rm, uv_count, tri, W, centre, radius, t)) local.push_back(t);
+      }
+    });
+    for (size_t i = 0; i < blocks; ++i)
+      for (const auto &t : hits[i]) write(t);
+  }
 }
 
 /* Round 386 (task 0363: painting in VR): a triangle's texels against a world dab - the disc of paint_wdab_.radius square
@@ -741,7 +793,7 @@ void Editor::paint_dab(const Recti &view, float x, float y, float pressure) {
     Vec2 centre;
     float cd;
     if (!scene_r3d_.project(W.point(local), centre, cd)) continue;
-    for (size_t tri = 0; tri < rm.tri_count(); tri++) paint_triangle(rm, mesh, tri, W, centre, radius, weight, false);
+    paint_screen_triangles(rm, mesh, W, centre, radius, weight);
   }
   paint_dab_finish();
   paint_dabbed_ = true;
@@ -781,10 +833,10 @@ void Editor::paint_world_dab(Vec3 hit, Vec3 axis, Vec3 right, Vec3 down, float r
     const Vec3 c = W.point(at[m]);
     paint_wdab_ = {true, c, normalize(W.point(ax[m]) - c), normalize(W.point(rt[m]) - c), normalize(W.point(dn[m]) - c), r, facing};
     if (near && near(at[m], local_r, tris)) {
-      for (uint32_t tri : tris) paint_triangle(rm, mesh, tri, W, Vec2(), 0.0f, weight, false);
+      for (uint32_t tri : tris) paint_triangle(rm, mesh, tri, W, weight, false);
       continue;
     }
-    for (size_t tri = 0; tri < rm.tri_count(); tri++) paint_triangle(rm, mesh, tri, W, Vec2(), 0.0f, weight, false);
+    for (size_t tri = 0; tri < rm.tri_count(); tri++) paint_triangle(rm, mesh, tri, W, weight, false);
   }
   paint_wdab_.on = false;
   paint_dab_finish();
@@ -961,7 +1013,7 @@ bool Editor::paint_fill(const std::string &what, float x, float y) {
   paint_filling_ = true;
   size_t n = 0;
   for (size_t t = 0; t < rm.tri_count(); t++)
-    if (take[t]) paint_triangle(rm, mesh, t, W, Vec2(), 0.0f, 1.0f, true), n++;
+    if (take[t]) paint_triangle(rm, mesh, t, W, 1.0f, true), n++;
   paint_filling_ = false;
   paint_dab_hardness_ = -1.0f;  // (a fill began a dab and finishes none: the stamp reads the field again)
   paint_dabbed_ = n > 0;

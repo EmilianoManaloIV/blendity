@@ -6019,7 +6019,8 @@ class Editor {
   void paint_dab(const Recti &view, float x, float y, float pressure);
   uint32_t paint_touch_tile(int tx, int ty);
   void paint_write_texel(size_t i, float k);
-  void paint_triangle(const RenderMesh &rm, const Mesh &mesh, size_t tri, const Mat4 &W, Vec2 centre, float radius, float k_max, bool all);
+  void paint_triangle(const RenderMesh &rm, const Mesh &mesh, size_t tri, const Mat4 &W, float k_max, bool all);
+  void paint_screen_triangles(const RenderMesh &rm, const Mesh &mesh, const Mat4 &W, Vec2 centre, float radius, float k_max);
   std::vector<Vec3> paint_mirrors(Vec3 hit_local) const;
   bool paint_preview_ready() const;
   void paint_flush_preview();
