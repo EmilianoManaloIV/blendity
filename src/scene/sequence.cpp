@@ -504,15 +504,22 @@ static float layer_gain(const MotionLayer &l, const SeqInstance &bar, float fram
                                       l.fade_out>0 ? remaining/l.fade_out : 1.f),0.f,1.f);
 }
 
+// rest_map builds a detached skeleton. Share it across layers only for this sample,
+// so a new frame always sees edits to bones and manual part assignments.
+using LayerRigs = std::unordered_map<const GameObject *, humanoid::Map>;
+
 // Mix complete local rotations only. No overlay can introduce new channels, root travel
 // or a sticky arm pose beyond a bar. In particular, no value depends on last frame's solve.
-static void overlay(const MotionLayer &layer, float weight, const AnimValues &pose, AnimValues &base, const Scene &scene) {
+static void overlay(const MotionLayer &layer, float weight, const AnimValues &pose, AnimValues &base,
+                    const Scene &scene, LayerRigs &rigs) {
   if (!(weight>0) || pose.values.empty()) return;
   auto *root = pose.values.front().target;
   if (!root) return;
   auto *arm = body::find_armature(*root);
   if (!arm) return;
-  const auto rig = humanoid::rest_map(scene,*const_cast<GameObject *>(arm));
+  auto entry = rigs.try_emplace(arm);
+  if (entry.second) entry.first->second = humanoid::rest_map(scene,*const_cast<GameObject *>(arm));
+  const auto &rig = entry.first->second;
   if (!rig.valid()) return;
   const uint64_t salt = root->id * 0x9E3779B97F4A7C15ull;
   for (int part=humanoid::Spine;part<humanoid::kParts;++part) {
@@ -564,6 +571,7 @@ void sample_sequence(const Sequence &s, float frame, AnimValues &out, const Scen
     for (const auto &[a, b] : pairs) sample_pair(a, b, frame, base, scene, va, vb);
   }
   if (!layered) return;
+  LayerRigs rigs;
   if (scene) for (const SeqTrack &t : s.tracks) {
     const auto &l = t.layer;
     if (!l.mask || l.mute || (solo && !l.solo) || !(l.weight>0)) continue;
@@ -572,7 +580,7 @@ void sample_sequence(const Sequence &s, float frame, AnimValues &out, const Scen
       pose.clear();
       sample_pair(a,b,frame,pose,scene,va,vb);
       const float gain = std::max(layer_gain(l,*b,frame),a ? layer_gain(l,*a,frame) : 0.f);
-      overlay(l,gain,pose,base,*scene);
+      overlay(l,gain,pose,base,*scene,rigs);
     }
   }
   for (const auto &v : base.values) out.set_key(v.key,v.track,v.value,v.target);
@@ -621,25 +629,22 @@ bool bake_motion_layers(const Sequence &s, const Scene &scene, const GameObject 
 
 /* One object's bar at `frame` on a track, or two crossfading. */
 static void sample_pair(const SeqInstance *a, const SeqInstance *b, float frame, AnimValues &out, const Scene *scene, AnimValues &va, AnimValues &vb) {
-  {
-    vb.clear();
-    sample_instance(*b, frame, vb, scene);
-    va.clear();
-    if (a) sample_instance(*a, frame, va, scene);
-    if (!a) {
-      for (const AnimValue &v : vb.values) out.set_key(v.key, v.track, v.value, v.target);
-      return;
-    }
-    /* The overlap: from b's start to a's end, b's weight rising from 0 to 1. A number only one of them has is its. */
-    const float a_end = a->start + a->duration(clip_asset(a->clip).get()), b_end = b->start + b->duration(clip_asset(b->clip).get());
-    const float w = std::max(0.0f, std::min(1.0f, (frame - b->start) / std::max(1e-3f, std::min(a_end, b_end) - b->start)));
-    for (const AnimValue &v : va.values) {
-      const float *other = vb.get(v.key);
-      out.set_key(v.key, v.track, other ? blend_anim_value(v.track->property, v.value, *other, w) : v.value, v.target);
-    }
-    for (const AnimValue &v : vb.values)
-      if (!va.get(v.key)) out.set_key(v.key, v.track, v.value, v.target);
+  // Only a dissolve needs temporary tables. Direct sampling uses the same
+  // set_key replacement order when a later track overrides a channel.
+  if (!a) return sample_instance(*b,frame,out,scene);
+  vb.clear();
+  sample_instance(*b, frame, vb, scene);
+  va.clear();
+  sample_instance(*a, frame, va, scene);
+  /* The overlap: from b's start to a's end, b's weight rising from 0 to 1. A number only one of them has is its. */
+  const float a_end = a->start + a->duration(clip_asset(a->clip).get()), b_end = b->start + b->duration(clip_asset(b->clip).get());
+  const float w = std::max(0.0f, std::min(1.0f, (frame - b->start) / std::max(1e-3f, std::min(a_end, b_end) - b->start)));
+  for (const AnimValue &v : va.values) {
+    const float *other = vb.get(v.key);
+    out.set_key(v.key, v.track, other ? blend_anim_value(v.track->property, v.value, *other, w) : v.value, v.target);
   }
+  for (const AnimValue &v : vb.values)
+    if (!va.get(v.key)) out.set_key(v.key, v.track, v.value, v.target);
 }
 
 namespace {

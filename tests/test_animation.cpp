@@ -17017,7 +17017,86 @@ static void tests_animation_0879() {
   });
 }
 
+static void tests_animation_0900() {
+  test("0900: sixteen characters with twelve motion layers match isolated playback after scrubbing and edits", [] {
+    Editor ed;
+    ed.init_headless(1400,960);
+    auto &scene = ed.scene();
+    const auto project = fs::parent(ed.assets_dir_for_test());
+    const auto moves = motions::starters();
+    Sequence stack;
+    stack.tracks.resize(13);
+    std::string walk, wave, message;
+    GameObject *first = nullptr;
+    for (int i=0;i<16;++i) {
+      auto *arm = motions::mannequin(scene,"Dancer"+std::to_string(i));
+      if (!first) {
+        first = arm;
+        motions::Audition a,b;
+        CHECK(motions::audition(moves[0],&scene,arm->id,false,a,message));
+        CHECK(motions::audition(moves[1],&scene,arm->id,false,b,message));
+        CHECK(motions::save_new_clip(project,a.clip,walk) && motions::save_new_clip(project,b.clip,wave));
+        if (walk.empty() || wave.empty()) return;
+      }
+      for (int j=0;j<=12;++j) {
+        auto &track = stack.tracks[j];
+        if (j) {
+          track.layer.mask = 1;
+          track.layer.weight = 0.5f;
+        }
+        SeqInstance bar;
+        bar.name = arm->name+"_"+std::to_string(j);
+        bar.clip = j && (i+j)%2 ? wave : walk;
+        bar.target = arm->name;
+        bar.trim_out = 12;
+        track.items.push_back(bar);
+      }
+    }
+    auto compare = [&](float frame) {
+      AnimValues all;
+      sample_sequence(stack,frame,all,&scene);
+      size_t count = 0;
+      for (int i=0;i<16;++i) {
+        Sequence one = stack;
+        for (auto &track : one.tracks) {
+          const auto bar = track.items[i];
+          track.items.assign(1,bar);
+        }
+        AnimValues isolated;
+        sample_sequence(one,frame,isolated,&scene);
+        CHECK(!isolated.values.empty());
+        count += isolated.values.size();
+        for (const auto &v : isolated.values) {
+          const auto *actual = all.get(v.key);
+          CHECK(actual && *actual==v.value);
+        }
+      }
+      CHECK(count==all.values.size());
+    };
+    compare(9);
+    compare(2.5f);
+    stack.tracks[2].layer.mute = true;
+    stack.tracks[3].layer.solo = true;
+    compare(3);
+    stack.tracks[3].layer.solo = false;
+    std::swap(stack.tracks[11],stack.tracks[12]);
+    compare(4);
+    AnimValues before, after;
+    sample_sequence(stack,4,before,&scene);
+    AnimationClip baked;
+    CHECK(bake_motion_layers(stack,scene,*first,baked,message));
+    CHECK(!baked.tracks.empty() && baked.length==12);
+    sample_sequence(stack,4,after,&scene);
+    CHECK(!before.values.empty() && after.values.size()==before.values.size());
+    for (const auto &v : before.values) {
+      const auto *value = after.get(v.key);
+      CHECK(value && *value==v.value);
+    }
+  });
+}
+
 void run_animation_tests() {
+  tests_animation_0900();
   tests_animation_0879();
   tests_animation_0878();
   tests_animation_0877();
