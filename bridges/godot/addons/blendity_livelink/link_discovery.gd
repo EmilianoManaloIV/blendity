@@ -4,7 +4,7 @@
 extends RefCounted
 
 const PROTOCOL := "blendity-livelink/1"
-const BRIDGE_VERSION := "1.1"
+const BRIDGE_VERSION := "1.2.1"
 
 
 static func file_path() -> String:

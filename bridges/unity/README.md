@@ -27,7 +27,7 @@ in the project. Moving a file outside the mesh folder makes the next full update
 
 ## Bring in baked lighting
 
-With Live Link 1.2.0 connected, turn on **Contribute GI** for a mesh in Blendity, then use
+With Live Link 1.2.0 or later connected, turn on **Contribute GI** for a mesh in Blendity, then use
 **Generate Lighting** in the Lighting window. Unity applies the finished bake automatically.
 Find the HDR texture assets in **Assets > Blendity Live Link > Lightmaps**. The corresponding
 mesh assets carry the baked charts in UV2. Save the Unity scene to keep these links on reopen.

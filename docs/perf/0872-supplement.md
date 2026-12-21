@@ -83,6 +83,15 @@ The two Windows runs each passed another 21,626 checks on [0876 recovery](../tas
 
 For the two one-metre bones we reconstructed the bottom of each [capsule](../../src/scene/ragdoll.cpp) from its midpoint, projected cylinder half length and radius. The clip-derived floor was at −0.08920620 m. Minimum clearance across the impact clip was 0.00000042 m, effectively contact. No sampled frame went below the floor. This diagnostic does not establish skin clearance or contact between samples.
 
+## L-stair clearance and output comparisons
+
+The exact Blockout case at seed 442 has a closed, positive-volume mesh. Faces 6 and 7 on the wall oppose riser 121 across a measured 56.80 to 57.29 micrometre gap. The input transforms predict 57.32 to 57.42 micrometres. The [overlap test](../../src/scene/mesh_tools4.cpp) reports both pairs within its 67.57 micrometre tolerance. The warning remains useful. The two tiny faces at the base and one unresolved region also remain. Decreasing wall thickness by 20 micrometres cleared all three counts, as did nearby seeds 440, 441, 443 and 444. No geometry or tolerance changed.
+
+The archived p12rtc and fullui121 Windows objects from the [paired survey](0872-studio.md) also ran separate output checks. These measurements carry no timing claim.
+
+- Mesh Deform produced byte-identical positions for 20,002 vertices in six processes with requested thread limits of one and eight. The maximum error from the intended Y stretch was below 0.000000114 m. Moving one cage vertex changed the result. Editing an input position then matched a fresh bind. The original 200 ms target is still open.
+- Eight-layer Bricks produced identical albedo, normal, roughness and height maps at 256 and 1024 pixels per side with one and eight threads. All 192 captures matched their corresponding buffers, including selected float planes and live samples of height and normals. The three-layer [1080p reference](../tasks/0866-studio-baseline.md) matched both image and live hashes at one, four and eight threads. The two modes differed at 1,280,208 pixels.
+
 ## Evidence locations
 
 Local Hub directories preserve the harnesses, settings, outputs and receipt hashes. The independent reviews checked the logs against the cited implementations.
@@ -90,6 +99,9 @@ Local Hub directories preserve the harnesses, settings, outputs and receipt hash
 | Work | Directory under `C:/blab` |
 | --- | --- |
 | Godot interchange | `join121/build/godot0867` |
+| Blockout clearance | `seed442-0872` |
+| Vertex comparison | `hub-bind-0872` |
+| Texture and frame comparisons | `hub-tex-0872`, `hub-frame-0872` |
 | Stair traversal | `hub-stairs-0871` |
 | Camera and preview | `hub-emission-0873`, `hub-preview-0873` |
 | Startup controls | `preview-timed-0873`, `cache-timed-0873` |

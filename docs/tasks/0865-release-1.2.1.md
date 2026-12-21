@@ -17,6 +17,8 @@ Update Learn, captures, the manual, guide links, ADR index and privacy and AI di
 1. Account for the approved work in 0846 through 0879 and record review gaps. Confirm 0863 display checks, 0864 comparisons and 0872 final stress receipts on the integrated candidate.
 2. Check the fragments before folding once. Check links and render both manuals from final sources. Check installer contents, version metadata, executable launch, bridge replays and rollback on each supported system. Require clean release builds.
 3. Verify the reviewed PR revision, passing hosted checks and owner merge. Only tag the verified main revision with VERSION 1.2.1. Let release.yml publish. Verify every published checksum, both manuals, installers, bridges and latest download links.
+4. Keep table columns readable in both generated PDF manuals. Wrap long source references, regenerate the affected tables and inspect the rendered pages without losing links or changing reference text.
+5. Give all four updated bridges version 1.2.1 in their manifests and client reports. Check both Unity archive forms and the three ZIPs against their sources. Preserve the wire protocol, existing capabilities and legacy clients. Leave the application VERSION and release tag for the final release step.
 
 ## Tests and checks to run
 Use tools/dev/changelog.py check and fold --dry-run before the write-up. Recheck the hosted workflows, artifacts and installed version against the same commit. Reproduce failures before attributing them to this pass.
@@ -29,6 +31,16 @@ docs/MANUAL.md, docs/PRIVACY.md, docs/AI_DISCLOSURE.md, docs/decisions/README.md
 
 ## Outcome
 Pending. The latest verified release name is v1.2.0. The integration branch remains a development build.
+
+## Package and manual preflight
+
+At 6c4812fb all four bridges had changed since v1.2.0 but [the packager](../../tools/package_bridges.py) still produced five filenames bearing 1.2.0. Blender, Godot and Unreal still advertised 1.1. The new bridge manifests and client reports use 1.2.1. The Live Link protocol stays at version 1. The Unity legacy-client fixture still checks that an older bridge can identify itself.
+
+- Run [the package tests](../../tools/test_package_bridges.py) with `python tools/test_package_bridges.py`. Both checks passed. Two separate Windows packaging runs produced matching hashes for each ZIP, the Unity tarball and the Unity asset package. The tests compared every entry to its source, including GUIDs, metadata and the Unreal replay fixture.
+- The standalone Unreal protocol reader consumed 70 recorded messages. It and the Blender Python, Godot 4.7.2 and standalone Unity C# discovery helpers all generated client messages with the new version offline. Windows logs and packages are under `C:/blab/hub-pack-0865`. These checks do not cover live connections or installation.
+- Rebuilt both draft manuals with the saved figures from 6c4812fb after adding line breaks to long source references. The Architecture book has 70 pages and the User Guide has 81. The six observed collisions cleared. All 185 citations and 1,744 internal links resolved. External link syntax was checked offline. Nonfatal line-width warnings remain. See `~/books0865.K9RAVt/fixed` on the Ubuntu verification host.
+- Recompiled the changed Live Link test against the existing object banks. The editor and Live Link groups passed 6,020 checks on full Windows, 5,994 on reduced Windows and 6,013 on reduced Ubuntu. The Windows receipts are in `C:/blab/hub-pack-0865/{full,lite}/groups.log` and the Ubuntu receipt is in `~/pack0865.S57X7l/groups.log`. The optional external-engine test still needs a live receiver.
+- A reduced Ubuntu 26.04 WSL tarball with the updated bridges passed the extracted executable probe and headless launch in a new project. All 144 packaged files retained their hashes. See `~/package0865.YFD0D1/summary.md`. The application still identifies itself as a local 1.2.0 build. AppImage, full release libraries, installation and rollback remain open.
 
 ## Integrated verification
 

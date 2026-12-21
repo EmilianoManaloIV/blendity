@@ -950,7 +950,7 @@ static void tests_round297() {
     CHECK(!ul::read_discovery(file, ep));
     const std::string h = ul::hello("Unreal 5.4 \"Editor\"");
     ul::Json hj;
-    CHECK(ul::parse_json(h.data(), h.size() - 1, hj) && hj["t"].string() == "client" && hj["app"].string() == "Unreal 5.4 \"Editor\"" && hj["bridge"].string() == "1.1");
+    CHECK(ul::parse_json(h.data(), h.size() - 1, hj) && hj["t"].string() == "client" && hj["app"].string() == "Unreal 5.4 \"Editor\"" && hj["bridge"].string() == "1.2.1");
   });
   test("the Unreal plugin's protocol (round 317): a JSON array indexed by a literal, a negative number and any integer type - as the plugin's applier does (B[0] didn't compile in Unreal 5.8)", [] {
     namespace ul = blendity_link;

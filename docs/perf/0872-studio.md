@@ -76,11 +76,11 @@ Line Art missed its timing limit in three of four B runs. Halftone and Hatching 
 
 ### Eight-thread repeat
 
-A second series used AA, BB, BA, AB, BA, AB, BB, AA. All 16 processes completed with stable executable hashes. The local records are in `C:/blab/targets-4489` for the first series and `C:/blab/controls-4489` for the repeat.
+A second series used AA, BB, BA, AB, BA, AB, BB, AA. All 16 processes per workload (32 total) completed with stable executable hashes. The local records are in `C:/blab/targets-4489` for the first series and `C:/blab/controls-4489` for the repeat.
 
 | Metric (ms) | Median A | Median B | Paired differences B minus A | Largest absolute AA or BB difference |
 | --- | ---: | ---: | --- | ---: |
 | Texture 1024x8 | 144.905 | 133.695 | -8.40, -8.93, -12.53, -11.33 | 4.11 |
 | Bind | 269.595 | 267.255 | -10.12, +1.22, +15.52, +0.96 | 15.63 |
 
-Both texture medians met 150 ms and B was faster in all eight pairs across the two series. Both builds missed the 200 ms initial bind target. The median paired bind difference in the repeat was +1.09 ms, within same-build variation. The initial slowdown did not repeat consistently. The native runner, procedural texture and Mesh Deform sources were unchanged between builds. Pre-link code sections for Mesh Deform and the job system also matched. These measurements do not isolate a code change. The bind check establishes success only. Vertex equality requires a separate comparison.
+Both texture medians met 150 ms and B was faster in all eight pairs across the two series. Both builds missed the 200 ms initial bind target. The median paired bind difference in the repeat was +1.09 ms, within same-build variation. The initial slowdown did not repeat consistently. The native runner, procedural texture and Mesh Deform sources were unchanged between builds. Pre-link code sections for Mesh Deform and the job system also matched. These measurements do not isolate a code change. The bind check establishes success only. The [separate vertex comparison](0872-supplement.md#l-stair-clearance-and-output-comparisons) matched across builds.
