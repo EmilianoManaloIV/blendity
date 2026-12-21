@@ -402,10 +402,19 @@ size_t extrude_verts_edges(Mesh &m, std::vector<uint8_t> &vert_sel) {
 
 /* ------------------------------------------------- N-gon (SketchUp) tools */
 
+// Keep one rounded fraction for all coordinates. Inlining under /fp:fast
+// turned Grid's Z multiply by 1/n into division by n, changing the last bit.
+#if defined(_MSC_VER)
+__declspec(noinline)
+#else
+__attribute__((noinline))
+#endif
+Vec3 split_edge_position(Vec3 a, Vec3 b, float t) { return lerp(a, b, t); }
+
 uint32_t split_edge(Mesh &m, uint32_t a, uint32_t b, float t) {
   if (t <= 1e-5f) return a;
   if (t >= 1.0f - 1e-5f) return b;
-  const uint32_t v = m.add_vert(lerp(m.positions[a], m.positions[b], t));
+  const uint32_t v = m.add_vert(split_edge_position(m.positions[a], m.positions[b], t));
   FaceBuilder fb(m);
   std::vector<uint32_t> fv;
   std::vector<Vec2> ft;

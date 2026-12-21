@@ -4046,7 +4046,8 @@ void Editor::modal_begin(const std::string &op) {
   modal_.amount = start;
   modal_.active = true;
   last_op_.amount = start;
-  run_last_op(false);
+  // edit_op already applied Grid's dimensions and Array's saved spacing.
+  if (op != "grid" && op != "array") run_last_op(false);
 }
 
 void Editor::modal_finish(bool keep) {

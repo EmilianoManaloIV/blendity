@@ -5042,6 +5042,124 @@ static void round18_tests() {
     std::printf("    editor (P, two sides, 0.3): x %.3f..%.3f\n", lo.x, hi.x);
     CHECK(std::fabs(lo.x + 0.8f) < 1e-4f && std::fabs(hi.x - 0.8f) < 1e-4f);
   });
+  test("0887 Grid matches individual edge cuts on shared quads and UV pole triangles", [] {
+    Mesh m = *primitives::uv_sphere(0.5f, 8, 5);
+    m.face_material.assign(m.face_count(), 2);
+    m.face_smooth.assign(m.face_count(), 0);
+    Mesh reference = m;
+    // A marked pole edge keeps the individual splitter without changing the cuts.
+    reference.sharp_edges.push_back(Mesh::edge_key(0, 1));
+    std::vector<uint8_t> sel(m.face_count(), 1), expected = sel;
+    CHECK(meshops::grid_faces(m, sel, 3, 4) == 24);
+    CHECK(meshops::grid_faces(reference, expected, 3, 4) == 24);
+    CHECK(m.positions == reference.positions && m.corner_verts == reference.corner_verts);
+    CHECK(m.face_offsets == reference.face_offsets && sel == expected && closed_manifold(m));
+    CHECK(m.face_material == reference.face_material && m.face_smooth == reference.face_smooth);
+    CHECK(m.has_uvs() && m.uvs.size() == reference.uvs.size());
+    for (size_t i = 0; i < std::min(m.uvs.size(), reference.uvs.size()); ++i)
+      CHECK(length(m.uvs[i] - reference.uvs[i]) < 1e-6f);
+  });
+  test("0887 Spin makes a surface and a separate wire and selects their last ring", [] {
+    Mesh m;
+    m.add_vert({1, 0, 0});
+    m.add_vert({1, 1, 0});
+    m.add_vert({2, 0, 0});
+    m.add_loose_edge(0, 1);
+    std::vector<uint8_t> sel(3, 1);
+    CHECK(meshops::spin(m, sel, Vec3(0.0f), {0, 1, 0}, 180.0f, 4) == 4);
+    CHECK(m.face_count() == 4 && m.vert_count() == 15 && m.loose_edges.size() == 4);
+    CHECK(sel.size() == 15 && sel[6] && sel[10] && sel[14] && std::count(sel.begin(), sel.end(), 1) == 3);
+    CHECK(m.vert_count() == 15 && length(m.positions[14] - Vec3(-2, 0, 0)) < 1e-5f);
+  });
+  test("0887 Spin commits immediately and restores the full turn on redo", [] {
+    Editor ed;
+    ed.init_headless(900, 600);
+    ed.step_frame_headless();
+    ed.command("create Cube");
+    ed.command("edit vertex all");
+    ed.step_frame_headless();  // Commit creation separately so Undo restores the cube.
+    CHECK(ed.selected_object());
+    if (!ed.selected_object()) return;
+    const auto id = ed.selected_object()->id;
+    auto mesh = [&]() -> MeshPtr {
+      GameObject *g = ed.scene().find(id);
+      auto *mf = g ? g->get<MeshFilter>() : nullptr;
+      return mf ? mf->mesh : nullptr;
+    };
+    CHECK(mesh() != nullptr);
+    if (!mesh()) return;
+    const Mesh before = *mesh();
+    const size_t base = ed.undo_steps_for_test();
+    ed.command("edittool spin");
+    CHECK(mesh() != nullptr && !ed.modal_active_for_test());
+    if (!mesh()) return;
+    const Mesh after = *mesh();
+    ed.step_frame_headless();
+    CHECK(!ed.modal_active_for_test() && ed.undo_steps_for_test() == base + 1);
+    CHECK(after.vert_count() == 12 * before.vert_count() && after.face_count() > before.face_count());
+    ed.command("undo");
+    CHECK(mesh() && mesh()->positions == before.positions && mesh()->corner_verts == before.corner_verts);
+    ed.command("redo");
+    CHECK(mesh() && mesh()->positions == after.positions && mesh()->corner_verts == after.corner_verts);
+    CHECK(mesh() && mesh()->face_offsets == after.face_offsets && mesh()->loose_edges == after.loose_edges);
+  });
+  test("0887 Array selects the originals and both separate copies of a closed mesh", [] {
+    Mesh m = *primitives::cube();
+    std::vector<uint8_t> sel(m.face_count(), 1);
+    CHECK(meshops::array_faces(m, sel, 3, {3, 0, 0}) == 2);
+    CHECK(m.face_count() == 18 && m.vert_count() == 24 && closed_manifold(m));
+    CHECK(std::count(sel.begin(), sel.end(), 1) == 18);
+  });
+  test("0887 Grid and Array first previews cancel or commit in one history step", [&] {
+    for (bool grid : {true, false}) {
+      Editor ed;
+      ed.init_headless(900, 600);
+      ed.step_frame_headless();
+      ed.command("create Cube");
+      ed.command("edit face");
+      ed.command("fsel facing 0 1 0");
+      ed.command(grid ? "hs grid 3 2" : "hs array 3 3 0");
+      ed.step_frame_headless();
+      const size_t base = ed.undo_steps_for_test();
+      CHECK(ed.selected_object());
+      if (!ed.selected_object()) continue;
+      const auto id = ed.selected_object()->id;
+      auto mesh = [&]() -> MeshPtr {
+        GameObject *g = ed.scene().find(id);
+        auto *mf = g ? g->get<MeshFilter>() : nullptr;
+        return mf ? mf->mesh : nullptr;
+      };
+      const Recti r = ed.scene_view_rect();
+      auto press = [&](int key) {
+        ed.step_frame_headless({ev(ET::KeyDown, r.x + 50, r.y + 50, key)});
+        ed.step_frame_headless({ev(ET::KeyUp, r.x + 50, r.y + 50, key)});
+      };
+      ed.step_frame_headless({ev(ET::MouseMove, r.x + 50, r.y + 50)});
+      const char *op = grid ? "edittool grid" : "edittool array";
+      ed.command(op);
+      CHECK(mesh() != nullptr);
+      if (!mesh()) continue;
+      const Mesh preview = *mesh();
+      CHECK(ed.modal_active_for_test() && preview.face_count() == (grid ? 11u : 8u));
+      platform::Event wheel = ev(ET::Wheel, r.x + 50, r.y + 50);
+      wheel.wheel_y = 1;
+      ed.step_frame_headless({wheel});
+      CHECK(ed.modal_active_for_test() && mesh() && mesh()->face_count() == (grid ? 13u : 9u));
+      wheel.wheel_y = -1;
+      ed.step_frame_headless({wheel});
+      CHECK(mesh() && mesh()->positions == preview.positions && mesh()->corner_verts == preview.corner_verts);
+      press(platform::KEY_ESCAPE);
+      CHECK(!ed.modal_active_for_test() && mesh() && mesh()->face_count() == 6 && ed.undo_steps_for_test() == base);
+      ed.command(op);
+      press(platform::KEY_ENTER);
+      CHECK(!ed.modal_active_for_test() && ed.undo_steps_for_test() == base + 1);
+      CHECK(mesh() && mesh()->positions == preview.positions && mesh()->corner_verts == preview.corner_verts);
+      ed.command("undo");
+      CHECK(mesh() && mesh()->face_count() == 6);
+      ed.command("redo");
+      CHECK(mesh() && mesh()->positions == preview.positions && mesh()->corner_verts == preview.corner_verts);
+    }
+  });
   test("hard-surface tools: Grid, Pipe, Array, Taper Extrude, Recess / Plate", [&] {
     auto setup = [&](Editor &ed) {
       ed.init_headless(900, 600);
