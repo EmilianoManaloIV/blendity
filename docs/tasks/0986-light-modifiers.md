@@ -35,3 +35,6 @@ WSL g++ C++17 syntax checks passed on render_view, lighting, scene_view, scene, 
 
 ## Review follow-ups
 Under nonuniform or reflected parent scales, transformed frames now use the full linear world matrix and an orthogonal right axis. Translation-only arrays retain source orientation. Added tests for scaled parents and for loaded object IDs that occupy generated Mixed-light slots, including reverse traversal. Distinct bake blocks are reserved before gathering copies.
+
+## Windows regression follow-up
+The Hub's Windows round 506 run observed two light walks during a five-frame cube drag. Preserve the original interval for shared Scene and Game raster lighting. Split cached results only when an eligible light modifier differs between viewport and render. Verify both independent visibility directions against fresh pictures, then restore the shared walk count when the toggles match. Retain the existing performance thresholds and verify the focused run in the Hub build.

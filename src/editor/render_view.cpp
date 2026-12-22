@@ -1006,13 +1006,19 @@ LightingEnv Editor::make_lighting(Vec3 eye, bool use_scene_lights, bool rasteriz
    * or, when it moved only by transforms (a cube dragged: no structure bump), the placement of the lights and probes themselves -
    * walked again on an edit and, as the other walks are, on the interval. Everything made from the camera or the frame - the headlight, the exposure, the view transform - is above
    * and is made every frame. */
-  view_keeps::LightingKeep &lk = keeps_.lighting[!rasterized ? 0 : render ? 2 : 1];
+  // Scene and Game normally read identical lighting. Keep a second raster list only when a
+  // light stack has different visibility. Either view can be the first to draw after an edit.
+  using Visibility = view_keeps::LightingKeep::Visibility;
+  const Visibility requested = render ? Visibility::Render : Visibility::Scene;
+  const Visibility primary = keeps_.lighting[1].visibility;
+  const bool other = primary != Visibility::Both && primary != requested;
+  view_keeps::LightingKeep &lk = keeps_.lighting[!rasterized ? 0 : other ? 2 : 1];
   /* What the walks read beside the scene's objects: how they are asked, the gamma Unity's lights shine by, the bake shown (whose
    * light modes each light takes) and the probe bakes (their places in memory: a bake that lands is a new one). */
   const LightingData &ld = shown_lighting();
   uint64_t key = kFnvBasis;
   auto mix = [&](uint64_t v) { key = (key ^ v) * kFnvPrime; };
-  mix((uint64_t)render << 3 | (uint64_t)rasterized | (uint64_t)unity_lights_gamma() << 1 | (uint64_t)scene_->lighting.baked_gi << 2);
+  mix((uint64_t)rasterized | (uint64_t)unity_lights_gamma() << 1 | (uint64_t)scene_->lighting.baked_gi << 2);
   mix((uint64_t)(uintptr_t)&ld), mix((uint64_t)ld.light_modes.size()), mix(lighting_gen_);
   mix((uint64_t)reflection_probe_bakes_.size()), mix(reflection_probe_gen_);
   mix(sky_world_orientation_key(es));
@@ -1030,6 +1036,7 @@ LightingEnv Editor::make_lighting(Vec3 eye, bool use_scene_lights, bool rasteriz
     return true;
   };
   const bool holds = view_perf::on(view_perf::Lighting) && in_frame_ && lk.valid &&
+                     (lk.visibility == Visibility::Both || lk.visibility == requested) &&
                      (stale || (lk.stamp.scene == scene_.get() && lk.stamp.serial == scene_->serial && lk.key == key && lk.stamp.frame <= hash_frame_ &&
                                 !scene_hash_volatile() && (lk.stamp.epoch == epoch || (lk.stamp.structure == structure && tracked_stand()))));
   const bool interval = holds && !stale && hash_frame_ - lk.stamp.frame >= (uint64_t)scene_hash_check_every_;
@@ -1049,6 +1056,7 @@ LightingEnv Editor::make_lighting(Vec3 eye, bool use_scene_lights, bool rasteriz
     view_perf::Timed walk_time(view_perf::counters.lighting_ms);
     const LightBakeKeys bake_keys(*scene_);
     std::vector<view_keeps::LightingKeep::Tracked> tracked;
+    bool split = false;
     bool sun_light = false;  // (an enabled Directional Light: it is the sky's sun)
     scene_->for_each([&](GameObject &g) {
       auto *l = g.get<Light>();
@@ -1068,6 +1076,12 @@ LightingEnv Editor::make_lighting(Vec3 eye, bool use_scene_lights, bool rasteriz
       RenderLight rl = to_render_light(g, *l, unity_lights_gamma());  // (review 401: a Unity scene's lights shine as Unity's do)
       /* What the lightmaps hold, not the light's current mode: a light baked as Baked and switched to
        * Realtime since must not shine twice, and one added since must not vanish. */
+      if (!split && g.components.size() > 1 && light_stack_owner(g))
+        for (const auto &c : g.components)
+          if (light_stage(*c, false) != light_stage(*c, true)) {
+            split = true;
+            break;
+          }
       const size_t first = env.lights.size();
       append_render_lights(env.lights, g, rl, render);
       for (size_t i = first; i < env.lights.size(); ++i) {
@@ -1085,6 +1099,7 @@ LightingEnv Editor::make_lighting(Vec3 eye, bool use_scene_lights, bool rasteriz
     /* Verify mode: the walks the keep would have answered with, compared to these. */
     if (holds && !interval && !same_lighting(env.lights, env.reflection_probes, sun, lk)) note_render_cache_mismatch();
     lk.lights = env.lights, lk.probes = env.reflection_probes, lk.sun = sun, lk.key = key, lk.valid = true;
+    lk.visibility = split ? requested : Visibility::Both;
     lk.tracked = std::move(tracked);
     lk.stamp = {scene_.get(), scene_->serial, epoch, hash_frame_, structure, true};
   }

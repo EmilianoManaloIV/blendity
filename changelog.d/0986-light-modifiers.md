@@ -4,6 +4,7 @@
 
 **Changed (task 0986, ADR 0205)**
 - Light objects support Array, Curve and Mirror. Combine Fit Curve with a Curve modifier for a path that fills as it grows.
+- Scene and Game reuse a single lighting walk when the light modifiers have matching visibility.
 - Separate Scene and render visibility controls apply to emitter placement. Native lighting bakes track each placement. Live Link and exported objects retain the authored light.
 
 **Checks** Offline regressions cover Inspector actions, Undo, placement, cache dependencies, mixed bake channels, persistence and growth limits.

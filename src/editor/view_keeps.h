@@ -31,6 +31,8 @@ struct Stamp {
  * the objects the walks read the placement of (lights, probes), with the world matrix they had: a scene whose change counter
  * moved only by transforms (a cube dragged) and whose tracked objects stand where they stood is not walked again. */
 struct LightingKeep {
+  enum class Visibility { Both, Scene, Render };
+  Visibility visibility = Visibility::Both;
   Stamp stamp;
   uint64_t key = 0;
   std::vector<RenderLight> lights;
@@ -60,7 +62,7 @@ struct InstanceKeyKeep {
 };
 
 struct PerEditor {
-  LightingKeep lighting[3];  // Traced, Scene raster, Game/final raster (independent modifier visibility).
+  LightingKeep lighting[3];  // Traced, shared raster, second raster if a light stack has different visibility.
   UnsupportedKeep unsupported[kListSlots];
   InstanceKeyKeep instance_key[gpu::Raster::kSlots];
   uint64_t items_gen[3][2] = {};  // the generation of each kept draw-item list (ItemsCache [variant][tangents])
