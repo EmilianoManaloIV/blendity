@@ -242,7 +242,7 @@ void Editor::draw_compound_tools(GameObject &g, ui::Layout &lay) {
   }
   if (u.toggle_row(lay.row(), "Show Preview", compound_preview_visible_)) invalidate_wires();
   u.tooltip("Hide or show the pending shapes without applying or discarding them.");
-  if (fit.sampled) message("Approximate 8-cell fit. Check thin walls and openings.");
+  if (fit.sampled) message("Approximate fit. Check edges, thin walls and openings.");
   if (fit.padding > 0) message("Padding can close gaps. Check passages.");
   int covered = 0;
   const size_t stride = std::max<size_t>(1, (mesh->positions.size() + 511) / 512);

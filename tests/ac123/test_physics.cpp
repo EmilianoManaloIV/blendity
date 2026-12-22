@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "../test_common.h"
+#include "../../src/platform/platform.h"
 #include "../../src/scene/ac123/physics.h"
 #include "../../src/scene/ac123/save.h"
 
@@ -69,6 +70,74 @@ void drop(bool sensor, uint32_t mask, bool stale = false) {
 }  // namespace
 
 void run_ac123_physics_tests() {
+  test("1003: Play capsule walks up and down box stairs, passes a trigger and stops at a wall", [] {
+    if (!physics_jolt_available()) return (void)std::printf("    skipped (Jolt required)\n");
+    Scene scene;
+    auto box = [&](float begin, float end, float bottom, float top, bool trigger = false) {
+      auto set = unit_box();
+      set.parts.front().trigger = trigger;
+      auto *g = saved_box(scene, set);
+      g->set_local_scale({3, top - bottom, end - begin});
+      g->set_local_position({0, (top + bottom) / 2, (begin + end) / 2});
+    };
+    box(-8, 0, -0.2f, 0);
+    for (int i = 0; i < 4; ++i)
+      box(i * 0.35f, (i + 1) * 0.35f, 0, (i + 1) * 0.175f);
+    box(1.4f, 4, 0, 0.7f);
+    box(1.7f, 1.9f, 0.7f, 4, true);
+    box(3, 3.2f, 0.7f, 4);
+    auto *player = scene.create("Walker");
+    player->set_local_position({0, 0.905f, -1});
+    player->add<PlayerController>()->move_speed = 2;
+    auto *body = player->add<Rigidbody>();
+    body->is_kinematic = true;
+    body->use_gravity = true;
+    auto *capsule = player->add<ColliderComponent>();
+    capsule->fit = false;
+    capsule->shape = 2;
+    capsule->radius = 0.3f;
+    capsule->height = 1.8f;
+    PlayContext ctx;
+    ctx.dt = 1.f / 60;
+    scene.start(ctx);
+    CHECK(scene.physics);
+    for (int key : {platform::KEY_W, platform::KEY_S}) {
+      ctx.key_down = [key](int k) { return key == k; };
+      bool crossed_midflight = false;
+      float largest_rise_or_drop = 0;
+      for (int frame = 0; frame < 180; ++frame) {
+        const float y = player->world_position().y;
+        scene.update(ctx);
+        const auto p = player->world_position();
+        largest_rise_or_drop = std::max(largest_rise_or_drop, std::abs(p.y - y));
+        if (p.z > 0.4f && p.z < 0.6f && p.y > 1.15f && p.y < 1.5f) crossed_midflight = true;
+      }
+      CHECK(crossed_midflight);
+      CHECK(largest_rise_or_drop < 0.3f);
+      const auto p = player->world_position();
+      if (key == platform::KEY_W) {
+        CHECK_NEAR(p.z, 2.7f, 0.08f);
+        CHECK_NEAR(p.y, 1.6f, 0.05f);
+      } else {
+        CHECK(p.z < -0.5f);
+        CHECK_NEAR(p.y, 0.9f, 0.05f);
+      }
+    }
+    if (scene.physics) CHECK(physics_overlaps(*scene.physics) >= 2);
+  });
+  test("1003: a PlayerController without a capsule retains direct movement in Play", [] {
+    Scene scene;
+    saved_box(scene, unit_box())->set_local_position({0, 0, 1});
+    auto *player = scene.create("Free movement");
+    player->add<PlayerController>()->move_speed = 2;
+    PlayContext ctx;
+    ctx.dt = 1.f / 60;
+    ctx.key_down = [](int k) { return k == platform::KEY_W; };
+    scene.start(ctx);
+    for (int i = 0; i < 60; ++i) scene.update(ctx);
+    CHECK_NEAR(player->world_position().z, 2, 1e-4f);
+    CHECK_NEAR(player->world_position().y, 0, 1e-4f);
+  });
   test("0953: scale, material resolution and moving opt-in apply to the whole set", [] {
     auto set = unit_box();
     CHECK(physics_plan(set, {}, true).status == Status::Unsupported);

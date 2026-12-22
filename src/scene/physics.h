@@ -19,6 +19,8 @@ bool physics_jolt_available();
 std::shared_ptr<PhysicsWorld> physics_create(Scene &scene);
 void physics_refresh_components(Scene &scene);
 void physics_free_step(GameObject &g, Rigidbody &rb, float dt);
+/* Returns false when the controller uses ordinary transform movement. */
+bool physics_move_player(PhysicsWorld &world, GameObject &g, float forward_speed, float dt);
 void physics_world_step(PhysicsWorld &world, float dt);
 /* Jolt's factory and types, once (the Play world and the active ragdoll share them; nothing without Jolt). */
 void physics_jolt_init();

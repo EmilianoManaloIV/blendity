@@ -74,6 +74,10 @@ blockout add stairs l 1 3 2 8
 blockout bake
 ```
 
+For simple boxes, keep a filled L stair or spiral as the only piece in its own live Blockout. Use **Preview Colliders** in Basic with automatic parts and zero padding. On an exact build without modifiers, the L landing includes the last lower tread. Each spiral tread uses three rotated boxes, with one more box for the post. Check their corners from above. They extend past the curved edges, especially near the post. Use Mesh collision if those clearances matter. Steps turning more than 45 degrees each and open L flights use the ordinary mesh fitting path.
+
+To walk the result in Jolt Play, use a PlayerController with a kinematic Rigidbody, gravity and an upright, centered Capsule Collider. For example, use radius 0.30 m, height 1.80 m and speed 1.4 m/s. Start the center 0.905 m above the approach. W and S move forward and backward, A and D turn. Try both directions through the landing. Step up is set to 0.23 m and floor following reaches down 0.32 m. Clearance, tread depth and speed also affect traversal.
+
 Choose **Stairs** in the advanced controls. Use the same player dimensions. Generate the preview and choose **Collision**. Inspect the side profile of both flights, then look down on the quarter turn. Each flight rises 1.5 m in eight steps, about 0.188 m per step. Check your player's step height for individual treads or slope limit for a continuous ramp. Watch for a lip at the first tread, a gap at the landing or a shape cutting across the inside corner.
 
 ## Check the result in motion

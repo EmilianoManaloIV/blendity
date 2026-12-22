@@ -46,6 +46,75 @@ void step_fit_scene(Scene &s) {
 }  // namespace
 
 static void physics_tests() {
+  test("1003: isolated L and spiral Blockouts fit both turns with simple boxes and persist", [] {
+    if (!blockout::crisp_available()) return (void)std::printf("    skipped (exact Blockout required)\n");
+    Editor ed;
+    ed.init_headless(800, 500);
+    ed.viewport_device_for_test(1);
+    auto &scene = ed.scene();
+    struct Stair { uint64_t id; bool spiral; float sign; };
+    std::vector<Stair> stairs;
+    for (bool spiral : {false, true}) for (float sign : {-1.f, 1.f}) {
+      auto *g = scene.create(spiral ? "Spiral" : "Landing");
+      g->set_local_position({sign * 10, 0, spiral ? 10.f : -10.f});
+      g->add<Blockout>();
+      auto *p = scene.create("Flight", g)->add<BlockoutPiece>();
+      blockout_preset_defaults(*p, spiral ? kPresetSpiral : kPresetStairsL);
+      if (spiral) blockout_preset_numbers(*p, {2.25f, .25f, 3.5f, 20, sign * 270});
+      else {
+        blockout_preset_numbers(*p, {2, 3.5f, 3.5f, 10});
+        p->turn_left = sign < 0;
+      }
+      p->fill_under = true;
+      stairs.push_back({g->id, spiral, sign});
+    }
+    ed.commit_change("Build isolated staircases");
+    ed.command("blockout wait");
+    ed.step_frame_headless();
+    std::string error;
+    for (const auto &stair : stairs) {
+      auto *g = scene.find(stair.id);
+      CHECK(g && g->evaluated_mesh());
+      if (!g || !g->evaluated_mesh()) continue;
+      // The landing contains the first flight's last tread. A spiral has
+      // three radial boxes per tread and a separate central post.
+      const int count = stair.spiral ? 61 : 20;
+      ColliderFit fit;
+      CHECK(!preview_compound(*g, count - 1, 0, fit, error));
+      CHECK(fit.parts.empty() && !g->get<CompoundColliderComponent>());
+      CHECK(preview_compound(*g, count, 0, fit, error));
+      CHECK(fit.parts.size() == size_t(count) && fit.sampled == stair.spiral);
+      CHECK(apply_compound(*g, fit, error));
+    }
+    Scene loaded;
+    CHECK(load_scene_text(save_scene_text(scene), loaded, error));
+    for (const auto &stair : stairs) {
+      auto *g = loaded.find(stair.id);
+      std::vector<ColliderPart> parts;
+      CHECK(g && compound_parts(*g, parts));
+      CHECK(parts.size() == (stair.spiral ? 61u : 20u));
+      if (parts.empty()) continue;
+      for (const auto &part : parts) CHECK(part.shape == 0 && !part.manual);
+      auto occupied = [&](Vec3 point) {
+        for (const auto &part : parts) if (collider_contains(part, point)) return true;
+        return false;
+      };
+      if (stair.spiral) CHECK(occupied({0, 3.4f, 0}));
+      else CHECK(occupied({0, 1.74f, 4.5f}));
+      for (int i = 0; i < 20; ++i) {
+        const float angle = stair.sign * (i + .5f) * 13.5f * kDeg2Rad;
+        Vec3 center = stair.spiral ? Vec3(1.6f * std::cos(angle), 0, 1.6f * std::sin(angle)) :
+                      i < 10 ? Vec3(0, 0, (i + .5f) * .35f) :
+                               Vec3(stair.sign * (1 + (i - 9.5f) * .35f), 0, 4.5f);
+        // The upper flight starts a quarter rise below the landing.
+        const float top = !stair.spiral && i >= 10 ? 1.70625f + (i - 9) * .179375f : (i + 1) * .175f;
+        center.y = top - .01f;
+        CHECK(occupied(center));
+        center.y = top + .01f;
+        CHECK(!occupied(center));
+      }
+    }
+  });
   test("0999: fit the gallery as one compound and traverse its doors in Play", [] {
     Editor ed;
     ed.init_headless(800, 500);

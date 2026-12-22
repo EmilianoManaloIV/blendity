@@ -2074,11 +2074,12 @@ void PlayerController::reflect(Reflector &r) {
   r.help("Degrees per second. Use WASD or the arrow keys in the Game view.");
 }
 void PlayerController::update(PlayContext &ctx) {
-  if (!ctx.key_down) return;
   using namespace platform;
-  float fwd = (ctx.key_down(KEY_W) || ctx.key_down(KEY_UP) ? 1.0f : 0.0f) - (ctx.key_down(KEY_S) || ctx.key_down(KEY_DOWN) ? 1.0f : 0.0f);
-  float turn = (ctx.key_down(KEY_D) || ctx.key_down(KEY_RIGHT) ? 1.0f : 0.0f) - (ctx.key_down(KEY_A) || ctx.key_down(KEY_LEFT) ? 1.0f : 0.0f);
+  const auto down = [&](int key) { return ctx.key_down && ctx.key_down(key); };
+  float fwd = (down(KEY_W) || down(KEY_UP) ? 1.0f : 0.0f) - (down(KEY_S) || down(KEY_DOWN) ? 1.0f : 0.0f);
+  float turn = (down(KEY_D) || down(KEY_RIGHT) ? 1.0f : 0.0f) - (down(KEY_A) || down(KEY_LEFT) ? 1.0f : 0.0f);
   if (turn != 0) owner->set_local_rotation(Quat::axis_angle({0, 1, 0}, turn * turn_speed * kDeg2Rad * ctx.dt) * owner->local().rotation);
+  if (ctx.scene && ctx.scene->physics && physics_move_player(*ctx.scene->physics, *owner, fwd * move_speed, ctx.dt)) return;
   if (fwd != 0) {
     Vec3 dir = owner->local().rotation.rotate({0, 0, 1});
     owner->set_local_position(owner->local().position + dir * (fwd * move_speed * ctx.dt));

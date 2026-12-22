@@ -470,31 +470,89 @@ bool collider_source_current(const GameObject &g) {
   return state.faces_hash == blockout_snapshot_hash(pieces, settings, &notes);
 }
 
-static bool preview_impl(const GameObject &g, int limit, float padding, ColliderFit &preview, std::string &error, bool optimize) {
-  preview = {};
-  error = "Select a static mesh without a single Collider.";
-  if (!eligible(g)) return false;
-  error = "Wait for the Blockout rebuild or resolve the failed edit.";
-  if (!collider_source_current(g)) return false;
-  error = "Choose a positive part budget and padding between 0 and 1.";
-  if (limit < 1 || limit > kCompoundLimit || !(padding >= 0 && padding <= 1)) return false;
-  auto *c = g.get<CompoundColliderComponent>();
-  ColliderFit previous;
-  error = "Enable the compound or remove invalid saved parts first.";
-  if (c && (!c->enabled || (!c->data.empty() && !decode_fit(c->data, previous)))) return false;
-  const auto *m = g.evaluated_mesh();
-  error = "Wait for modifiers to finish or select a mesh.";
-  if (!m || g.evaluation_pending(0)) return false;
-  ColliderFit fit;
-  fit.owner = g.id;
-  fit.mesh_uid = m->uid.v;
-  fit.mesh_version = m->version;
-  fit.source = fit_source(g, *m);
-  fit.previous = c ? c->data : "";
-  fit.limit = limit;
-  fit.padding = padding;
-  error = "Use a smaller closed mesh with nondegenerate faces.";
-  if (!fit.source) return false;
+// Use the kernel's expanded solids, including its actual landing overlaps and
+// tread heights. Never substitute authored stairs for a cut or modified mesh.
+static bool stair_boxes(const GameObject &g, const Mesh *m, ColliderFit &fit) {
+  const auto *live = g.get<Blockout>();
+  if (!live || live->state.faces_mesh != m || g.children.size() != 1) return false;
+  const auto *child = g.children.front();
+  const auto *bp = child->get<BlockoutPiece>();
+  if (!bp || !bp->is_preset() || !child->children.empty() || !bp->enabled || !child->active_in_hierarchy()) return false;
+  const bool spiral = bp->preset == kPresetSpiral;
+  if (!spiral && bp->preset != kPresetStairsL) return false;
+  std::vector<blockout::Piece> pieces;
+  blockout::Settings settings;
+  BlockoutSnapshotNotes notes;
+  blockout_snapshot(g, pieces, settings, &notes);
+  if (!notes.surface.stacks.empty() || live->state.status.path != "exact") return false;
+  using blockout::Shape;
+  std::vector<ColliderPart> boxes;
+  std::set<uint64_t> ids;
+  auto box = [&](const Mat4 &space, Vec3 center, Vec3 size, Quat rotation = {}) {
+    ColliderPart local, p;
+    local.id = 1;
+    local.center = center;
+    local.size = size;
+    local.rotation = rotation;
+    if (!collider_world_part(space, local, p)) return false;
+    p.id = 14695981039346656037ull;
+    mix_point(p.id, p.center);
+    mix_point(p.id, p.size);
+    mix_point(p.id, p.rotation.rotate({1, 0, 0}));
+    mix_point(p.id, p.rotation.rotate({0, 1, 0}));
+    p.size += Vec3(2 * fit.padding);
+    if (!valid_part(p) || !ids.insert(p.id).second) return false;
+    boxes.push_back(p);
+    return true;
+  };
+  for (const auto &p : pieces)
+    if (p.op != blockout::Op::Add || p.room || p.blend > 0) return false;
+  if (!spiral) {
+    if (pieces.size() != 3 || pieces[1].shape != Shape::Box) return false;
+    const auto &landing = pieces[1];
+    if (!box(landing.to_blockout, {}, landing.size)) return false;
+    for (int flight : {0, 2}) {
+      const auto &p = pieces[flight];
+      if (p.shape != Shape::Stairs || !p.fill_under || p.steps < 1) return false;
+      const float depth = p.size.z / p.steps;
+      // The landing includes the last lower tread and the upper foundation.
+      for (int i = 0; i < p.steps - (flight == 0); ++i) {
+        const float top = p.size.y * (i + 1) / p.steps;
+        const float base = flight ? landing.size.y * 0.25f / p.steps : 0;
+        if (!box(p.to_blockout, {0, (top + base - p.size.y) * .5f, (i + .5f) * depth - .5f * p.size.z},
+                 {p.size.x, top - base, depth})) return false;
+      }
+    }
+  } else {
+    if (pieces.size() < 2 || pieces.front().shape != Shape::Cylinder) return false;
+    const auto &post = pieces.front();
+    if (!box(post.to_blockout, {}, {2 * post.radius, post.height, 2 * post.radius})) return false;
+    for (size_t i = 1; i < pieces.size(); ++i) {
+      const auto &p = pieces[i];
+      if (p.shape != Shape::Convex || p.points.size() != 8) return false;
+      const auto &v = p.points;
+      const float mid = std::atan2(v[1].z + v[3].z, v[1].x + v[3].x);
+      const Quat yaw = Quat::axis_angle({0, 1, 0}, -mid);
+      const Vec3 outer = yaw.conjugate().rotate(v[1]);
+      const float start = yaw.conjugate().rotate(v[0]).x;
+      if (!(outer.x > 1.414214f * post.radius && start > 0 && std::abs(outer.z) <= .414214f * outer.x)) return false;
+      // Enclose each radial third at its widest chord. Narrower strips
+      // near the post keep corner overhang off the walking line.
+      const float dr = (outer.x - start) / 3;
+      for (int band = 0; band < 3; ++band) {
+        const float edge = start + (band + 1) * dr;
+        const Vec3 center = yaw.rotate({edge - dr * .5f, (v[0].y + v[4].y) * .5f, 0});
+        if (!box(p.to_blockout, center, {dr, v[4].y - v[0].y, 2 * edge * std::abs(outer.z) / outer.x}, yaw)) return false;
+      }
+    }
+  }
+  fit.sampled = spiral;
+  fit.parts = std::move(boxes);
+  return true;
+}
+
+static bool fit_shells(const GameObject &g, const Mesh *m, ColliderFit &fit, bool optimize, std::string &error) {
+  const int limit = fit.limit;
   // Closed, consistently oriented edges. Group faces by shared topology,
   // not proximity, so two nearby posts never weld together.
   struct Edge {
@@ -555,7 +613,6 @@ static bool preview_impl(const GameObject &g, int limit, float padding, Collider
       return false;
     }
   }
-  optimize = optimize && (g.get<Blockout>() || g.get<BlockoutBaked>());
   if (overlap_found) {
     // Room air and outside surfaces belong to one solid. Only combine boundaries
     // on known Blockout results. Keep the refusal for ambiguous imported shells.
@@ -572,6 +629,41 @@ static bool preview_impl(const GameObject &g, int limit, float padding, Collider
   } else for (const auto &shell : shells) {
     if (!fit_shell(*m, shell.second, fit, ids, work, error, optimize)) return false;
   }
+  return true;
+}
+
+static bool preview_impl(const GameObject &g, int limit, float padding, ColliderFit &preview, std::string &error, bool optimize) {
+  preview = {};
+  error = "Select a static mesh without a single Collider.";
+  if (!eligible(g)) return false;
+  error = "Wait for the Blockout rebuild or resolve the failed edit.";
+  if (!collider_source_current(g)) return false;
+  error = "Choose a positive part budget and padding between 0 and 1.";
+  if (limit < 1 || limit > kCompoundLimit || !(padding >= 0 && padding <= 1)) return false;
+  auto *c = g.get<CompoundColliderComponent>();
+  ColliderFit previous;
+  error = "Enable the compound or remove invalid saved parts first.";
+  if (c && (!c->enabled || (!c->data.empty() && !decode_fit(c->data, previous)))) return false;
+  const auto *m = g.evaluated_mesh();
+  error = "Wait for modifiers to finish or select a mesh.";
+  if (!m || g.evaluation_pending(0)) return false;
+  ColliderFit fit;
+  fit.owner = g.id;
+  fit.mesh_uid = m->uid.v;
+  fit.mesh_version = m->version;
+  fit.source = fit_source(g, *m);
+  fit.previous = c ? c->data : "";
+  fit.limit = limit;
+  fit.padding = padding;
+  error = "Use a smaller closed mesh with nondegenerate faces.";
+  if (!fit.source) return false;
+  optimize = optimize && (g.get<Blockout>() || g.get<BlockoutBaked>());
+  if (optimize && stair_boxes(g, m, fit)) {
+    if ((int)fit.parts.size() > limit) {
+      error = kPartLimitAdvice;
+      return false;
+    }
+  } else if (!fit_shells(g, m, fit, optimize, error)) return false;
   for (const auto &p : previous.parts)
     if (p.manual) {
       auto where = std::find_if(fit.parts.begin(), fit.parts.end(), [&](const ColliderPart &candidate) { return candidate.id == p.id; });

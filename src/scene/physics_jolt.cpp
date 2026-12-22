@@ -28,6 +28,9 @@
 #  include <Jolt/Core/JobSystemThreadPool.h>
 #  include <Jolt/Core/TempAllocator.h>
 #  include <Jolt/Physics/Body/BodyCreationSettings.h>
+#  include <Jolt/Physics/Body/BodyFilter.h>
+#  include <Jolt/Physics/Character/CharacterVirtual.h>
+#  include <Jolt/Physics/Collision/ShapeFilter.h>
 #  include <Jolt/Physics/Collision/Shape/BoxShape.h>
 #  include <Jolt/Physics/Collision/Shape/CapsuleShape.h>
 #  include <Jolt/Physics/Collision/Shape/RotatedTranslatedShape.h>
@@ -176,6 +179,7 @@ struct PhysicsWorld {
     GameObject *go;
     Rigidbody *rb;
     BodyID id;
+    Ref<CharacterVirtual> player{};
   };
   std::vector<Link> links;
   std::vector<BodyID> statics;
@@ -423,6 +427,64 @@ void physics_refresh_components(Scene &scene) {
   if (changed || i != old.size()) scene.physics = create_world(scene, scene.physics->defaults);
 }
 
+bool physics_move_player(PhysicsWorld &w, GameObject &g, float forward_speed, float dt) {
+  const auto *rb = g.get<Rigidbody>();
+  const auto *col = g.get<ColliderComponent>();
+  if (!rb || !rb->enabled || !rb->is_kinematic || !col || !col->enabled || col->shape != 2 ||
+      length(col->center) > 1e-6f || g.world_rotation().rotate({0, 1, 0}).y < 0.99999f) return false;
+  auto link = std::find_if(w.links.begin(), w.links.end(), [&](const PhysicsWorld::Link &l) {
+    return l.go == &g && l.rb == rb;
+  });
+  if (link == w.links.end()) return false;
+  if (dt <= 0) return true;
+
+  // The existing kinematic body still participates in rigid body contacts and
+  // trigger events. Only the motion query excludes it and non-blocking volumes.
+  struct PlayerFilter final : IgnoreSingleBodyFilter {
+    using IgnoreSingleBodyFilter::IgnoreSingleBodyFilter;
+    bool ShouldCollideLocked(const Body &body) const override {
+      const uint64_t data = body.GetUserData();
+      return !body.IsSensor() && (!data || ac123::physics_pair(0, UINT32_MAX, int(data & 31), uint32_t(data >> 32)));
+    }
+  } filter(link->id);
+  const auto broad = w.system.GetDefaultBroadPhaseLayerFilter(Layers::kMoving);
+  const auto layers = w.system.GetDefaultLayerFilter(Layers::kMoving);
+  auto &player = link->player;
+  const Vec3 p = g.world_position();
+  const RVec3 position(p.x, p.y, p.z);
+  if (!player) {
+    CharacterVirtualSettings settings;
+    settings.mShape = w.system.GetBodyInterface().GetShape(link->id);
+    if (settings.mShape->GetSubType() != EShapeSubType::Capsule) return false;
+    const auto &capsule = static_cast<const CapsuleShape &>(*settings.mShape);
+    settings.mSupportingVolume = Plane(JPH::Vec3::sAxisY(), capsule.GetHalfHeightOfCylinder());
+    settings.mCharacterPadding = 0.005f;
+    player = new CharacterVirtual(&settings, position, JPH::Quat::sIdentity(), &w.system);
+    player->RefreshContacts(broad, layers, filter, {}, *w.temp);
+  }
+  else if ((position - player->GetPosition()).LengthSq() > 1e-10f) {
+    player->SetPosition(position);
+    player->SetLinearVelocity(JPH::Vec3::sZero());
+    player->RefreshContacts(broad, layers, filter, {}, *w.temp);
+  }
+  CharacterVirtual::ExtendedUpdateSettings stairs;
+  stairs.mWalkStairsStepUp = JPH::Vec3(0, 0.23f, 0);
+  stairs.mStickToFloorStepDown = JPH::Vec3(0, -0.32f, 0);
+  const Vec3 v = g.world_rotation().rotate({0, 0, forward_speed});
+  const auto gravity = rb->use_gravity ? w.system.GetGravity() : JPH::Vec3::sZero();
+  dt = std::min(dt, 0.1f);
+  const int steps = std::max(1, int(std::ceil(dt * 60.f)));
+  const float h = dt / steps;
+  for (int i = 0; i < steps; ++i) {
+    const float fall = rb->use_gravity && !player->IsSupported() ? std::min(0.f, player->GetLinearVelocity().GetY()) : 0.f;
+    player->SetLinearVelocity(JPH::Vec3(v.x, fall, v.z) + gravity * h);
+    player->ExtendedUpdate(h, gravity, stairs, broad, layers, filter, {}, *w.temp);
+  }
+  const auto result = player->GetPosition();
+  g.set_world_position({float(result.GetX()), float(result.GetY()), float(result.GetZ())});
+  return true;
+}
+
 void physics_world_step(PhysicsWorld &w, float dt) {
   if (dt <= 0) return;
   dt = std::min(dt, 0.1f);  // a stalled frame must not explode the simulation
@@ -460,6 +522,7 @@ static std::shared_ptr<PhysicsWorld> create_world(Scene &scene, const ac123::Phy
   return nullptr;
 }
 void physics_world_step(PhysicsWorld &, float) {}
+bool physics_move_player(PhysicsWorld &, GameObject &, float, float) { return false; }
 void physics_refresh_components(Scene &) {}
 void physics_jolt_init() {}
 #endif
