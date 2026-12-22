@@ -2,6 +2,7 @@
 // blendity_tests: the physics tests (task 0177: one file a subsystem; the groups keep their rounds' order).
 #include "test_common.h"
 #include "../src/scene/humanoid.h"
+#include "../src/scene/blockout_object.h"
 
 namespace {
 void fit_box(Mesh &m, Vec3 center, Vec3 size) {
@@ -45,6 +46,65 @@ void step_fit_scene(Scene &s) {
 }  // namespace
 
 static void physics_tests() {
+  test("0999: fit the gallery as one compound and traverse its doors in Play", [] {
+    Editor ed;
+    ed.init_headless(800, 500);
+    ed.viewport_device_for_test(1);
+    auto &scene = ed.scene();
+    for (auto name : {"Cube", "Plane", "Sphere", "Cylinder"})
+      if (auto *o = scene.find_by_name(name)) scene.destroy(o);
+    auto *g = scene.create("Meridian Gallery");
+    g->add<Blockout>();
+    const auto id = g->id;
+    auto piece = [&](const char *label, Vec3 center, Vec3 size, bool room) {
+      auto *child = scene.create(label, g);
+      child->set_world_position(center);
+      auto *p = child->add<BlockoutPiece>();
+      p->size = size;
+      p->room = room;
+      p->wall = p->floor = p->ceiling = .25f;
+      p->operation = room ? 0 : 1;
+    };
+    piece("Concourse", {0, 1.5f, 0}, {42.25f, 3, 3}, true);
+    for (int i = 0; i < 10; ++i)
+      for (int side : {-1, 1})
+        piece("Room", {(i - 4.5f) * 4.25f, 1.5f, side * 3.75f}, {4, 3, 4}, true);
+    for (int i = 0; i < 10; ++i)
+      for (int side : {-1, 1}) {
+        float x = (i - 4.5f) * 4.25f;
+        piece("Portal", {x, 1.125f, side * 1.625f}, {1.5f, 2.25f, .5f}, false);
+        piece("Window", {x, 1.625f, side * 5.875f}, {2.5f, 1.25f, .5f}, false);
+      }
+    piece("Entrance", {-21.25f, 1.25f, 0}, {.5f, 2.5f, 2}, false);
+    ed.commit_change("Build gallery");
+    ed.command("blockout wait");
+    ed.select_for_test(id, false);
+    ed.step_frame_headless();
+    g = scene.find(id);
+    ColliderFit fit;
+    std::string error;
+    CHECK(g && preview_compound(*g, kCompoundLimit, 0, fit, error));
+    if (!g || fit.parts.empty()) return;
+    CHECK(!fit.sampled && fit.parts.size() <= 76);
+    double volume = 0;
+    for (auto &p : fit.parts) {
+      CHECK(p.shape == 0);
+      volume += p.size.x * p.size.y * p.size.z;
+    }
+    CHECK(volume == 421.5);
+    CHECK(apply_compound(*g, fit, error));
+    Scene loaded;
+    CHECK(load_scene_text(save_scene_text(scene), loaded, error));
+    std::vector<ColliderPart> parts;
+    CHECK(loaded.find(id) && compound_parts(*loaded.find(id), parts) && parts.size() == fit.parts.size());
+    if (!physics_jolt_available()) return;
+    auto *door = fit_probe(loaded, {19.125f, 1, 0}, true);
+    auto *wall = fit_probe(loaded, {20.375f, 1, 0}, true);
+    auto *lintel = fit_probe(loaded, {-19.125f, 2.6f, 0}, true);
+    step_fit_scene(loaded);
+    CHECK(door->world_position().z > 3);
+    for (auto *probe : {wall, lintel}) CHECK(probe->world_position().z > 1 && probe->world_position().z < 1.5f);
+  });
   test("0998: automatic compounds exceed the old count and record limits without filling gaps", [] {
     Scene scene;
     auto *g = scene.create("Colonnade");

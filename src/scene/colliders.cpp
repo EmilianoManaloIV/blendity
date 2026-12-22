@@ -8,6 +8,7 @@
 #include "scene.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <map>
 #include <set>
@@ -150,7 +151,7 @@ struct CutTriangle {
 };
 constexpr const char *kPartLimitAdvice = "Part limit reached. Raise it or split the mesh. Merging could close an opening.";
 bool fit_shell(const Mesh &m, const std::vector<size_t> &faces, ColliderFit &fit, std::set<uint64_t> &ids, int64_t &work, std::string &error,
-               bool room_boundary = false) {
+               bool optimize, bool room_boundary = false) {
   std::vector<Vec3> points;
   std::vector<CutTriangle> tris;
   AABB bounds;
@@ -178,7 +179,7 @@ bool fit_shell(const Mesh &m, const std::vector<size_t> &faces, ColliderFit &fit
     return false;
   }
   if (std::min({span.x, span.y, span.z}) < 0.002f) return false;
-  auto add = [&](Vec3 low, Vec3 high, int shape, int axis) {
+  auto add = [&](Vec3 low, Vec3 high, int shape, int axis, bool emit = true) {
     ColliderPart p;
     p.shape = shape;
     p.id = 14695981039346656037ull;
@@ -193,6 +194,7 @@ bool fit_shell(const Mesh &m, const std::vector<size_t> &faces, ColliderFit &fit
       if (axis == 0) p.rotation = Quat::euler({0, 0, -90});
       if (axis == 2) p.rotation = Quat::euler({90, 0, 0});
     }
+    if (!emit) return valid_part(p);
     if ((int)fit.parts.size() >= fit.limit) {
       error = kPartLimitAdvice;
       return false;
@@ -286,32 +288,58 @@ bool fit_shell(const Mesh &m, const std::vector<size_t> &faces, ColliderFit &fit
         cell(x, y, z) = (unsigned char)(k % 2);
       }
     }
-  // Grow only solid rectangular runs. No coalescing through empty cells at the budget boundary.
-  const auto before = fit.parts.size();
-  for (int y = 0; y < ny; y++)
-    for (int z = 0; z < nz; z++)
-      for (int x = 0; x < nx; x++) {
-        if (!cell(x, y, z)) continue;
-        int x1 = x + 1, y1 = y + 1, z1 = z + 1;
-        while (x1 < nx && cell(x1, y, z)) ++x1;
-        auto row = [&](int j, int k) {
-          for (int i = x; i < x1; i++)
-            if (!cell(i, j, k)) return false;
-          return true;
-        };
-        while (z1 < nz && row(y, z1)) ++z1;
-        while (y1 < ny) {
-          int k = z;
-          while (k < z1 && row(y1, k)) ++k;
-          if (k < z1) break;
-          ++y1;
+  // Scan order decides which walls own the corners. Count several exact
+  // partitions before emitting any IDs. Keep the historic layout on ties.
+  using Order = std::array<int, 3>;
+  Order best{1, 2, 0};
+  auto partition = [&](Order order, bool emit, size_t stop) -> size_t {
+    size_t count = 0;
+    int xyz[3]{};
+    int &a = xyz[order[0]], &b = xyz[order[1]], &c = xyz[order[2]];
+    for (a = 0; a < n[order[0]]; ++a)
+      for (b = 0; b < n[order[1]]; ++b)
+        for (c = 0; c < n[order[2]]; ++c) {
+          const int x = xyz[0], y = xyz[1], z = xyz[2];
+          if (!cell(x, y, z)) continue;
+          if (++count >= stop) return count;
+          int x1 = x + 1, y1 = y + 1, z1 = z + 1;
+          while (x1 < nx && cell(x1, y, z)) ++x1;
+          auto row = [&](int j, int k) {
+            for (int i = x; i < x1; i++)
+              if (!cell(i, j, k)) return false;
+            return true;
+          };
+          while (z1 < nz && row(y, z1)) ++z1;
+          while (y1 < ny) {
+            int k = z;
+            while (k < z1 && row(y1, k)) ++k;
+            if (k < z1) break;
+            ++y1;
+          }
+          for (int j = y; j < y1; j++)
+            for (int k = z; k < z1; k++)
+              for (int i = x; i < x1; i++) cell(i, j, k) = 0;
+          if (!add({cuts[0][x], cuts[1][y], cuts[2][z]},
+                   {cuts[0][x1], cuts[1][y1], cuts[2][z1]}, 0, 1, emit))
+            return emit ? 0 : filled.size() + 1;
         }
-        for (int j = y; j < y1; j++)
-          for (int k = z; k < z1; k++)
-            for (int i = x; i < x1; i++) cell(i, j, k) = 0;
-        if (!add({cuts[0][x], cuts[1][y], cuts[2][z]}, {cuts[0][x1], cuts[1][y1], cuts[2][z1]}, 0, 1)) return false;
+    return count;
+  };
+  const size_t no_stop = filled.size() + 1;
+  if (optimize && aligned && filled.size() > 1 && filled.size() <= 250000) {
+    const auto original = filled;
+    size_t fewest = no_stop;
+    for (Order order : {best, Order{0, 2, 1}, Order{2, 0, 1}, Order{1, 0, 2}, Order{0, 1, 2}, Order{2, 1, 0}}) {
+      const auto count = partition(order, false, fewest);
+      filled = original;
+      if (count < fewest) {
+        best = order;
+        fewest = count;
       }
-  return fit.parts.size() > before;
+      if (fewest <= 1) break;
+    }
+  }
+  return partition(best, true, no_stop) != 0;
 }
 }  // namespace
 bool collider_contains(const ColliderPart &p, Vec3 local) {
@@ -400,7 +428,7 @@ bool collider_source_current(const GameObject &g) {
   return state.faces_hash == blockout_snapshot_hash(pieces, settings, &notes);
 }
 
-bool preview_compound(const GameObject &g, int limit, float padding, ColliderFit &preview, std::string &error) {
+static bool preview_impl(const GameObject &g, int limit, float padding, ColliderFit &preview, std::string &error, bool optimize) {
   preview = {};
   error = "Select a static mesh without a single Collider.";
   if (!eligible(g)) return false;
@@ -485,6 +513,7 @@ bool preview_compound(const GameObject &g, int limit, float padding, ColliderFit
       return false;
     }
   }
+  optimize = optimize && (g.get<Blockout>() || g.get<BlockoutBaked>());
   if (overlap_found) {
     // Room air and outside surfaces belong to one solid. Only combine boundaries
     // on known Blockout results. Keep the refusal for ambiguous imported shells.
@@ -497,14 +526,16 @@ bool preview_compound(const GameObject &g, int limit, float padding, ColliderFit
     }
     std::vector<size_t> boundary(m->face_count());
     for (size_t f = 0; f < boundary.size(); ++f) boundary[f] = f;
-    if (!fit_shell(*m, boundary, fit, ids, work, error, true)) return false;
+    if (!fit_shell(*m, boundary, fit, ids, work, error, optimize, true)) return false;
   } else for (const auto &shell : shells) {
-    if (!fit_shell(*m, shell.second, fit, ids, work, error)) return false;
+    if (!fit_shell(*m, shell.second, fit, ids, work, error, optimize)) return false;
   }
   for (const auto &p : previous.parts)
     if (p.manual) {
       auto where = std::find_if(fit.parts.begin(), fit.parts.end(), [&](const ColliderPart &candidate) { return candidate.id == p.id; });
       if (where == fit.parts.end()) {
+        // Older scenes can have manual IDs tied to the original scan order.
+        if (optimize) return preview_impl(g, limit, padding, preview, error, false);
         error = "A manual part lost its source. Undo the geometry change or explicitly remove the component.";
         return false;
       }
@@ -517,6 +548,10 @@ bool preview_compound(const GameObject &g, int limit, float padding, ColliderFit
   preview = std::move(fit);
   error.clear();
   return true;
+}
+
+bool preview_compound(const GameObject &g, int limit, float padding, ColliderFit &preview, std::string &error) {
+  return preview_impl(g, limit, padding, preview, error, true);
 }
 
 bool apply_compound(GameObject &g, const ColliderFit &fit, std::string &error) {
