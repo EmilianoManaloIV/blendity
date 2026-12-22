@@ -15,6 +15,7 @@
 //   Docking        Screen areas           screen (area split / join)
 #pragma once
 #include "../scene/colliders.h"
+#include "ac123/controller.h"
 
 #include "../research/sketch_lift.h"
 #include <cstdlib>
@@ -846,6 +847,8 @@ std::string apply_render_components(const std::string &spec, LightingEnv &env, s
 std::string trim_overwrite_word(const std::string &s);
 
 class Editor {
+  friend class ac123::Controller;
+  ac123::Controller auto_colliders_;
   friend struct NoticeTests;
   friend struct RenderStatusTests;
   friend struct GpuViewOpenTests;
@@ -883,6 +886,8 @@ class Editor {
   int run();
 
   /* Headless entry points used by tests and --screenshot. */
+  ac123::Controller &auto_colliders() { return auto_colliders_; }
+  const ac123::Controller &auto_colliders() const { return auto_colliders_; }
   void init_headless(int width, int height);
   /* Task 0187: windows beside the main one (headless: framebuffers without OS windows). */
   int open_window_for_test(WindowKind k, int w, int h);

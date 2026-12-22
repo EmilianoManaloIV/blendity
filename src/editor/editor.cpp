@@ -694,6 +694,7 @@ void Editor::frame_body(std::vector<Event> &events) {
   process_events(events);
   if (detailed_marks) prof_.ms_input_events = frame_timer.ms() - input_start;
   if (collaboration_) collaboration_tick();
+  auto_colliders_.tick(*this);
   sync_skin_pose_off();  // (round 520: before anything evaluates this frame)
   upload_bytes_frame_ = 0;
   mesh_bytes_frame_ = 0, mesh_queue_ = 0, mesh_ms_frame_ = 0;  // (round 458: this frame's mesh uploads and what its views leave waiting)
@@ -2645,6 +2646,7 @@ size_t Editor::undo_bytes() const {
 }
 
 void Editor::undo() {
+  auto_colliders_.cancel();
   if (playing_) return;
   if (collaboration_undo()) return;
   if (sketch_xf_valid()) return sketch_xf_cancel();  // (re-check 389: Ctrl+Z mid-transform is Esc - the drawing as it was, no step undone)
@@ -2720,6 +2722,7 @@ void Editor::restore_state(UndoState s, std::vector<UndoState> &into, const char
 }
 
 void Editor::redo() {
+  auto_colliders_.cancel();
   if (sketch_xf_valid()) return sketch_xf_cancel();  // (re-check 389)
   sketch_xf_drop();
   if (playing_ || redo_.empty()) return;
@@ -2744,6 +2747,7 @@ void Editor::redo() {
 
 // A replacement can land before the previous scene's end-of-frame Undo commit.
 void Editor::reset_scene_history() {
+  auto_colliders_.cancel();
   spring_ = SpringView{};  // New and Open can reuse the previous scene's bone IDs.
   stable_ = scene_->clone();
   undo_.clear();
@@ -5407,6 +5411,7 @@ void Editor::enter_play() {
   if (edit_mode_) exit_edit_mode();
   blockout_jobs_wait();  // (round 477: physics reads the mesh the pieces make now; nothing rebuilds while playing)
   commit_undo();
+  auto_colliders_.cancel();
   play_backup_ = scene_->clone();
   spring::reset(*scene_);  // (the springs start from the pose Play starts in)
   play_ground_ = assist_on(Assist::Locomotion) ? locomotion::ground_for(*scene_) : GroundGrid();
@@ -5429,6 +5434,7 @@ void Editor::exit_play() {
   paused_ = false;
   render_job_wait("Play ended");  // (round 412: a render of the played scene)
   scene_ = std::move(play_backup_);
+  auto_colliders_.cancel();
   stable_ = scene_->clone();
   prune_selection();
   if (DockNode *leaf = dock_find(WindowKind::Scene)) {
