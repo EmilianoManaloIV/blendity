@@ -24,6 +24,11 @@ def replay_passed(path):
         return False
     cases = list(root.iter("test-case"))
     required = {"RecordedSessionLeavesTheScene",
+                "UnityNamedPartImportsAsInvisibleConvexMesh",
+                "ColliderSetReplacesOneOwnerAndPreservesManualChildrenAcrossReplay",
+                "ColliderSetBindsPhysicsAssetTriggerAndLayerOverrides",
+                "ParentScaleRetiresUnsupportedCompoundAndKeepsSequence",
+                "ColliderSetRejectsMalformedReplacementWithoutInstallingItsValidPrefix",
                 "VertexEditsStayLiveAndSaveTogetherWithColliderAndSubmeshes",
                 "SameNamesAndRemotePathsKeepSeparateAssetsAndLeaveReplacedMeshesAlone"}
     return (root.get("result") == "Passed" and required <= {c.get("name") for c in cases}

@@ -236,6 +236,8 @@ namespace Blendity.LiveLink
         {
             colliderMsgs.Remove(id);
             colliderStale.Remove(id);
+            installedSets.Remove(go);
+            HashSet<Mesh> retired = null;
             for (int i = go.transform.childCount - 1; i >= 0; --i)
             {
                 var marker = go.transform.GetChild(i).GetComponent<BlendityPart>();
@@ -245,10 +247,20 @@ namespace Blendity.LiveLink
                 // Migrate pre-compound holders, which only carried the role.
                 if (!owned && string.IsNullOrEmpty(marker.ColliderId)) owned = holder.GetComponent<Collider>();
                 if (owned && owned.gameObject == holder) Object.DestroyImmediate(owned);
+                if (marker.GeneratedHull && !EditorUtility.IsPersistent(marker.GeneratedHull))
+                {
+                    if (retired == null) retired = new HashSet<Mesh>();
+                    retired.Add(marker.GeneratedHull);
+                }
                 if (holder.transform.childCount == 0 && holder.GetComponents<Component>().Length == 2)
                     Object.DestroyImmediate(holder);
                 else Object.DestroyImmediate(marker); // preserve manual additions
             }
+            if (retired == null) return;
+            // A user can reuse a generated mesh in a manual component, including in another scene.
+            foreach (var c in Resources.FindObjectsOfTypeAll<MeshCollider>()) retired.Remove(c.sharedMesh);
+            foreach (var f in Resources.FindObjectsOfTypeAll<MeshFilter>()) retired.Remove(f.sharedMesh);
+            foreach (var mesh in retired) Object.DestroyImmediate(mesh);
         }
 
         static bool ColliderVector(Dictionary<string, object> p, string key, int count)
@@ -294,6 +306,7 @@ namespace Blendity.LiveLink
         {
             long id = j.GetId("id");
             bool compound = j.ContainsKey("parts");
+            if (compound && colliderVersions.Count != 0) return;
             GameObject go;
             if (!Objects.TryGetValue(id, out go) || go == null) return;
             RetireColliders(go, id);
@@ -306,7 +319,7 @@ namespace Blendity.LiveLink
             else foreach (Dictionary<string, object> part in j.GetList("parts")) MakeCollider(go, part, true);
         }
 
-        static void MakeCollider(GameObject go, Dictionary<string, object> p, bool compound)
+        static BlendityPart MakeCollider(GameObject go, Dictionary<string, object> p, bool compound)
         {
             string id = compound ? p.GetString("part") : "single";
             var holder = new GameObject(compound ? "Blendity Collider " + id : "Blendity Collider", typeof(BlendityPart));
@@ -321,6 +334,7 @@ namespace Blendity.LiveLink
             }
             AddCollider(holder, go, p.GetString("shape"), p, compound);
             marker.GeneratedCollider = holder.GetComponent<Collider>();
+            return marker;
         }
 
         static void AddCollider(GameObject holder, GameObject go, string shape, Dictionary<string, object> j, bool compound)
@@ -350,6 +364,14 @@ namespace Blendity.LiveLink
                 return;
             }
             var mc = holder.AddComponent<MeshCollider>();
+            if (shape == "hull" && compound)
+            {
+                var marker = holder.GetComponent<BlendityPart>();
+                marker.GeneratedHull = BuildHull(j);
+                mc.convex = true;
+                mc.sharedMesh = marker.GeneratedHull;
+                return;
+            }
             mc.sharedMesh = OwnMesh(go);
             mc.convex = shape == "convex";
         }

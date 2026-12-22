@@ -222,6 +222,165 @@ namespace Blendity.LiveLink.Tests
         }
 
         [Test]
+        public void UnityNamedPartImportsAsInvisibleConvexMesh()
+        {
+            string path = AssetDatabase.GenerateUniqueAssetPath("Assets/BlendityDoor.obj");
+            try
+            {
+                File.WriteAllText(ProjectFile(path),
+                    "o Door\ng Door\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n" +
+                    "o Door_part_5_Collider\ng Door_part_5_Collider\nv 0 0 1\nf 1 3 2\nf 1 2 4\nf 1 4 3\nf 2 3 4\n");
+                AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceSynchronousImport);
+                var model = AssetDatabase.LoadAssetAtPath<GameObject>(path);
+                var part = model.GetComponentsInChildren<MeshCollider>(true).Single();
+                Assert.IsTrue(part.convex);
+                Assert.IsNotNull(part.sharedMesh);
+                Assert.IsNull(part.GetComponent<MeshRenderer>());
+                Assert.IsNotEmpty(model.GetComponentsInChildren<MeshRenderer>(true));
+            }
+            finally { AssetDatabase.DeleteAsset(path); }
+        }
+
+        const string SetHeader = "{\"t\":\"colliderSet\",\"v\":2,\"id\":868,\"seq\":\"";
+        const string SetBody = "\",\"op\":\"set\",\"source\":\"71\",\"motion\":\"static\",\"parts\":[";
+        const string Jamb = "{\"part\":\"1\",\"shape\":\"box\",\"center\":[-0.75,1,0],\"rotation\":[0,0,0,1],\"size\":[0.5,2,0.25],\"material\":\"\",\"layer\":0,\"mask\":4294967295,\"trigger\":false}";
+        const string Tetra = "{\"part\":\"5\",\"shape\":\"hull\",\"center\":[0,0,0],\"rotation\":[0,0,0,1]," +
+            "\"vertices\":[[0,0,0],[0,0,1],[0,1,0],[-1,0,0]],\"triangles\":[[0,2,1],[0,3,2],[0,1,3],[1,2,3]]," +
+            "\"material\":\"\",\"layer\":0,\"mask\":4294967295,\"trigger\":false}";
+
+        [Test]
+        public void ColliderSetReplacesOneOwnerAndPreservesManualChildrenAcrossReplay()
+        {
+            var a = new LiveLinkApplier();
+            MakeObject(a, 868, "Linked");
+            MakeObject(a, 869, "Neighbor");
+            var owner = a.Objects[868];
+            var manual = new GameObject("Blendity Collider 1", typeof(BoxCollider));
+            manual.transform.SetParent(owner.transform, false);
+            const string first = SetHeader + "1" + SetBody + Jamb + "]}";
+            Apply(a, first.Replace("868", "869"));
+            var neighbor = a.Objects[869].GetComponentInChildren<BoxCollider>();
+            Apply(a, first);
+            var part = owner.GetComponentsInChildren<BlendityPart>().Single();
+            Assert.AreEqual(new Vector3(0.75f, 1, 0), part.transform.localPosition);
+            Assert.AreEqual(new Vector3(0.5f, 2, 0.25f), part.GetComponent<BoxCollider>().size);
+            var extra = part.gameObject.AddComponent<SphereCollider>();
+            Apply(a, first);
+            Assert.AreEqual(part, owner.GetComponentsInChildren<BlendityPart>().Single());
+
+            const string second = SetHeader + "2" + SetBody + Tetra + "]}";
+            Apply(a, second);
+            Apply(a, first);
+            Assert.IsTrue(part == null);
+            Assert.IsTrue(extra != null);
+            var hull = owner.GetComponentsInChildren<MeshCollider>().Single();
+            Assert.IsTrue(hull.convex);
+            var mesh = hull.sharedMesh;
+            Assert.AreEqual(Vector3.right, mesh.vertices[3]);
+            CollectionAssert.AreEqual(new[] { 0,1,2, 0,2,3, 0,3,1, 1,3,2 }, mesh.triangles);
+            Apply(a, SetHeader + "3\",\"op\":\"unavailable\",\"reason\":\"stale\"}");
+            Apply(a, second);
+            Assert.IsTrue(hull == null && mesh == null);
+            Assert.IsEmpty(owner.GetComponentsInChildren<BlendityPart>());
+            Apply(a, SetHeader + "4" + SetBody + Jamb + "]}");
+            Apply(a, SetHeader + "5\",\"op\":\"remove\"}");
+            Assert.IsEmpty(owner.GetComponentsInChildren<BlendityPart>());
+            Assert.IsTrue(neighbor != null && manual.GetComponent<BoxCollider>() && extra);
+            Assert.AreEqual(owner.transform, manual.transform.parent);
+
+            Apply(a, "{\"t\":\"sync\"}");
+            MakeObject(a, 868, "Linked");
+            Apply(a, first);
+            Apply(a, "{\"t\":\"sync_end\"}");
+            Assert.AreEqual(1, owner.GetComponentsInChildren<BlendityPart>().Length);
+            Assert.IsTrue(manual && extra);
+            Apply(a, second);
+            var generated = owner.GetComponentsInChildren<MeshCollider>().Single();
+            var reused = manual.AddComponent<MeshCollider>();
+            reused.sharedMesh = generated.sharedMesh;
+            Apply(a, SetHeader + "3\",\"op\":\"remove\"}");
+            Assert.IsTrue(reused && reused.sharedMesh);
+            Object.DestroyImmediate(reused.sharedMesh);
+        }
+
+        [Test]
+        public void ColliderSetBindsPhysicsAssetTriggerAndLayerOverrides()
+        {
+            var a = new LiveLinkApplier();
+            MakeObject(a, 868, "Mixed shapes");
+#if UNITY_6000_0_OR_NEWER
+            var material = new PhysicsMaterial();
+#else
+            var material = new PhysicMaterial();
+#endif
+            var path = AssetDatabase.GenerateUniqueAssetPath("Assets/BlendityFixture.asset");
+            AssetDatabase.CreateAsset(material, path);
+            try
+            {
+                string sphere = "{\"part\":\"3\",\"shape\":\"sphere\",\"center\":[-1,2,3],\"rotation\":[0,0,0,1],\"radius\":0.25,\"material\":\"" +
+                    AssetDatabase.AssetPathToGUID(path) + "\",\"layer\":1,\"mask\":4,\"trigger\":false}";
+                const string capsule = "{\"part\":\"4\",\"shape\":\"capsule\",\"center\":[2,1,0],\"rotation\":[0.5,0.5,0.5,0.5],\"radius\":0.25,\"height\":2,\"material\":\"\",\"layer\":2,\"mask\":2,\"trigger\":true}";
+                Apply(a, SetHeader + "1" + SetBody + sphere + "," + capsule + "]}");
+                var ball = a.Objects[868].GetComponentsInChildren<SphereCollider>().Single();
+                Assert.AreEqual(material, ball.sharedMaterial);
+                Assert.AreEqual(0.25f, ball.radius);
+                Assert.IsFalse(ball.isTrigger);
+                Assert.AreEqual(1, ball.gameObject.layer);
+                Assert.AreEqual(~4, ball.excludeLayers.value);
+                var trigger = a.Objects[868].GetComponentsInChildren<CapsuleCollider>().Single();
+                Assert.IsTrue(trigger.isTrigger);
+                Assert.AreEqual(2, trigger.gameObject.layer);
+                Assert.AreEqual(~2, trigger.excludeLayers.value);
+                Assert.AreEqual(1, trigger.direction);
+                Assert.AreEqual(2f, trigger.height);
+                Assert.AreEqual(new Vector3(-2, 1, 0), trigger.transform.localPosition);
+                Assert.AreEqual(Vector3.forward, trigger.transform.localRotation * Vector3.up);
+                string key = "fixture_" + System.Guid.NewGuid().ToString("N");
+                AssetDatabase.SetLabels(material, new[] { "BlendityCollider-" + key });
+                Apply(a, SetHeader + "2" + SetBody + sphere.Replace(AssetDatabase.AssetPathToGUID(path), key) + "]}");
+                Assert.AreEqual(material, a.Objects[868].GetComponentInChildren<SphereCollider>().sharedMaterial);
+            }
+            finally { AssetDatabase.DeleteAsset(path); }
+        }
+
+        [Test]
+        public void ParentScaleRetiresUnsupportedCompoundAndKeepsSequence()
+        {
+            var a = new LiveLinkApplier();
+            MakeObject(a, 869, "Parent");
+            Apply(a, "{\"t\":\"object\",\"kind\":\"mesh\",\"id\":868,\"parent\":869}");
+            const string sphere = "{\"part\":\"2\",\"shape\":\"sphere\",\"center\":[0,0,0],\"rotation\":[0,0,0,1],\"radius\":0.5,\"material\":\"\",\"layer\":0,\"mask\":4294967295,\"trigger\":false}";
+            const string first = SetHeader + "1" + SetBody + Jamb + "," + sphere + "]}";
+            Apply(a, first);
+            Assert.AreEqual(2, a.Objects[868].GetComponentsInChildren<Collider>().Length);
+            Apply(a, "{\"t\":\"transform\",\"id\":869,\"scale\":[2,1,1]}");
+            Apply(a, "{\"t\":\"transform\",\"id\":869,\"scale\":[1,1,1]}");
+            Apply(a, first);
+            Assert.IsEmpty(a.Objects[868].GetComponentsInChildren<Collider>());
+        }
+
+        [Test]
+        public void ColliderSetRejectsMalformedReplacementWithoutInstallingItsValidPrefix()
+        {
+            var a = new LiveLinkApplier();
+            MakeObject(a, 868, "Atomic");
+            var owner = a.Objects[868];
+            const string first = SetHeader + "1" + SetBody + Jamb + "]}";
+            Apply(a, first);
+            Assert.Throws<System.FormatException>(() => Apply(a, first.Replace("0.75", "0.5")));
+            Assert.Throws<System.FormatException>(() => Apply(a, first.Replace("\"id\":868", "\"id\":868,\"id\":869")));
+            Assert.AreEqual(1, owner.GetComponentsInChildren<Collider>().Length);
+            int seq = 1;
+            foreach (string invalid in new[] { Jamb, Tetra.Replace("[0,2,1]", "[0,1,2]"),
+                Tetra.Replace("[1,2,3]", "[1,2,4]"), Tetra.Replace("\"material\":\"\"", "\"material\":\"missing\"") })
+            {
+                Apply(a, SetHeader + (++seq) + SetBody + Jamb + "," + invalid + "]}");
+                Assert.IsEmpty(owner.GetComponentsInChildren<Collider>(true));
+                Assert.IsEmpty(owner.GetComponentsInChildren<BlendityPart>(true));
+            }
+        }
+
+        [Test]
         public void CompoundDoorwayReplaysAndRetiresOnlyOwnedCollision()
         {
             var a = new LiveLinkApplier();

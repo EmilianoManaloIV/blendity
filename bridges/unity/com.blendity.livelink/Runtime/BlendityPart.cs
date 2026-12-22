@@ -20,5 +20,6 @@ namespace Blendity.LiveLink
         // Decimal uint64. Neither JSON doubles nor an LOD index can identify a fitted part.
         [HideInInspector] public string ColliderId;
         [HideInInspector] public Collider GeneratedCollider;
+        [HideInInspector] public Mesh GeneratedHull;
     }
 }

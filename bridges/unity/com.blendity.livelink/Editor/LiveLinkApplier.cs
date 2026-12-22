@@ -56,7 +56,7 @@ namespace Blendity.LiveLink
             var j = m.Json;
             switch (t)
             {
-                case "sync": ResetLightmaps(); seen = new HashSet<long>(); Playing = j.GetBool("playing"); EnsureSceneDescriptor(); break;
+                case "sync": ResetColliderSets(); ResetLightmaps(); seen = new HashSet<long>(); Playing = j.GetBool("playing"); EnsureSceneDescriptor(); break;
                 case "sync_end": EndSync(); break;
                 case "play": Playing = j.GetBool("playing"); break;
                 case "object": OnObject(j); break;
@@ -74,6 +74,7 @@ namespace Blendity.LiveLink
                 case "clip": OnClip(j, m.Bin); break;  // (round 379: LiveLinkClips.cs)
                 case "lod": OnLod(j); break;  // (round 380: LiveLinkWorld.cs)
                 case "lodmesh": OnLodMesh(j, m.Bin); break;
+                case "colliderSet": OnColliderSet(m); break;
                 case "collider": OnCollider(j); break;
                 case "lightvolume": OnLightVolume(j); break;  // (round 397)
                 case "reflectionprobe": OnReflectionProbe(j); break;  // (round 401: LiveLinkWorld.cs)
@@ -157,6 +158,7 @@ namespace Blendity.LiveLink
             if (children.TryGetValue(id, out kids))
                 foreach (var child in kids)
                     Reparent(child);  // (children that came before their parent)
+            RecheckColliderSets(go);
             if (j.Get("materials") == null)
                 return;
             var keys = j.GetList("materials");
@@ -211,7 +213,10 @@ namespace Blendity.LiveLink
         {
             GameObject go;
             if (Objects.TryGetValue(j.GetId("id"), out go) && go != null)
+            {
                 SetTrs(go.transform, j.GetFloats("position", 0, 0, 0), j.GetFloats("rotation", 0, 0, 0, 1), j.GetFloats("scale", 1, 1, 1));
+                RecheckColliderSets(go);
+            }
         }
 
         void OnPose(Dictionary<string, object> j)
@@ -225,6 +230,7 @@ namespace Blendity.LiveLink
                 for (int i = 0; i < 11; i++)
                     f[i] = (float)(double)b[i];
                 SetTrsOnly(go.transform, new[] { f[1], f[2], f[3] }, new[] { f[4], f[5], f[6], f[7] }, new[] { f[8], f[9], f[10] });  // (a pose: bones hold no volume)
+                RecheckColliderSets(go);
             }
         }
 
@@ -234,6 +240,7 @@ namespace Blendity.LiveLink
             if (Objects.TryGetValue(id, out go) && go != null)
             {
                 ClearPage(go);
+                RetireColliders(go, id);
                 Destroy(go);
                 MeshSceneChanged(root.gameObject);
             }

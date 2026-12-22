@@ -11,6 +11,7 @@ namespace Blendity.LiveLink
     {
         public Dictionary<string, object> Json;
         public byte[] Bin;
+        internal string ColliderDigest;
 
         public string Type { get { return Json.GetString("t"); } }
     }
@@ -55,9 +56,23 @@ namespace Blendity.LiveLink
             int nl = Array.IndexOf(buf, (byte)'\n', start, end - start);
             if (nl < 0)
                 return null;
-            var json = MiniJson.Parse(Encoding.UTF8.GetString(buf, start, nl - start)) as Dictionary<string, object>;
+            const string prefix = "{\"t\":\"colliderSet\"";
+            bool set = nl - start >= prefix.Length;
+            for (int i = 0; set && i < prefix.Length; ++i) set = buf[start + i] == prefix[i];
+            if (set && nl - start > 1048576) throw new FormatException("Oversize colliderSet");
+            string line = Encoding.UTF8.GetString(buf, start, nl - start);
+            var json = MiniJson.Parse(line, set) as Dictionary<string, object>;
             if (json == null)
                 throw new FormatException("a Live Link line that isn't a JSON object");
+            string digest = null;
+            if (json.GetString("t") == "colliderSet")
+            {
+                if (nl - start > 1048576 || json.ContainsKey("bin"))
+                    throw new FormatException("Invalid colliderSet framing");
+                if (!set) MiniJson.Parse(line, true); // Alternate key order still needs integer token checks.
+                using (var hash = System.Security.Cryptography.SHA256.Create())
+                    digest = Convert.ToBase64String(hash.ComputeHash(buf, start, nl - start));
+            }
             double length = json.GetNumber("bin", 0);
             if (json.GetString("t") == "lightmap" && !(length > 0 && length <= 2048 * 2048 * 12 && length == (int)length))
                 throw new FormatException("Invalid Live Link lightmap size");
@@ -67,7 +82,7 @@ namespace Blendity.LiveLink
             var bin = new byte[need];
             Buffer.BlockCopy(buf, nl + 1, bin, 0, need);
             start = nl + 1 + need;
-            return new LiveLinkMessage { Json = json, Bin = bin };
+            return new LiveLinkMessage { Json = json, Bin = bin, ColliderDigest = digest };
         }
     }
 }
