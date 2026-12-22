@@ -1,7 +1,7 @@
 # 0956: Inspect Auto Collider previews
 
 - **Status:** in review
-- **Authorization:** Owner approved 0932–0970 for 1.2.3 on 2026-12-21, Hub dispatch 0956. Hub authorized the 0960 editor export hooks in world_kit.cpp as a separate follow-up. Hub subsequently authorized collapsible route and part tools on the pending Inspector preview. Hub authorized the joined-review fix for skipped Jolt objects and Moving Objects access on single and batch selections. Hub requested the 0947 distance override follow-up before local installation.
+- **Authorization:** Owner approved 0932–0970 for 1.2.3 on 2026-12-21, Hub dispatch 0956. Hub authorized the 0960 editor export hooks in world_kit.cpp as a separate follow-up. Hub subsequently authorized collapsible route and part tools on the pending Inspector preview. Hub authorized the joined-review fix for skipped Jolt objects and Moving Objects access on single and batch selections. Hub requested the 0947 distance override follow-up before local installation. Hub authorized a test-only correction for the joined 81de3586 deletion refusal.
 - **Requirements:** R-01, R-02, R-03, R-08
 - **Decisions:** ADR 0196, ADR 0145
 - **Implementation:** project implementer
@@ -30,6 +30,7 @@ Inspect pending collision shapes, adjust an individual part and see what remains
 9. An enabled Rigidbody can reach Moving Objects in the single and batch Inspector. Keep preset choice explicit, respect the single Collider guard and preserve basic static controls.
 10. Enter independent maximum missed and excess distances in metres for single and batch previews. Keep the exact 0947 defaults on preset changes and untouched keyboard traversal. Reject malformed, non-finite and out-of-range entries outside 0 to 1,000,000 metres. Show current limits and cost guidance. Support loading the saved profile for a refit.
 11. The controller must encode both limits and invalidate stale work on changes. Distance settings never bypass protected openings or required routes. Explain how to address a refusal without recommending weaker safety checks.
+12. Refusing deletion of the covering box preserves both pending IDs and the selected index. Expect the measured distance to exceed Architecture's 0.02 m missed limit and show the repair advice.
 
 ## Tests and checks to run
 - Check keyboard focus in both directions, defaults, custom settings, invalid entries, saved profile restoration, preview options and refusal advice. Hub joins 0959 request handling and reruns protected-space and route fixtures.
@@ -58,3 +59,5 @@ Route and part foldouts use the 0959 v6 interface in the scrolling Inspector. Th
 Joined-review follow-up uses 0959 body_problem for single and batch eligibility. The explicit geometry check explains skipped Jolt objects. Two independent regression tests cover stale records, single Collider priority and enabled, disabled and kinematic Rigidbody controls. Clang 21 syntax checks passed on both editor units and the test file. Runtime checks remain with Hub.
 
 The distance follow-up adds independent double-precision fields, preset reset, explicit loading of saved settings, and metre-based refusal advice. The 0959 controller must compare both values for invalidation and encode them into the snapshot. Independent keyboard and preview tests require that integration. Hub owns native verification and installation.
+
+At 81de3586 the Windows and Linux runs reported the old generic refusal expectation at line 362. The test now checks the metre limit and repair separately from the unchanged IDs and selection. Hub owns the native rerun.

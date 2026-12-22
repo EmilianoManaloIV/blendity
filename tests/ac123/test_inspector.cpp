@@ -359,7 +359,10 @@ void run_ac123_inspector_tests() {
     // The small added box alone cannot cover the shell. Refusing deletion must keep both IDs.
     index = 1;
     activate("Delete Pending Part");
-    CHECK(unchanged() && index == 1 && c.status.find("Edit rejected") != std::string::npos);
+    CHECK(unchanged() && index == 1);
+    // The fitter reports the missed distance for this refusal, so check its limit and repair.
+    CHECK(c.status.find("Distance ") == 0 &&
+          c.status.find(" m exceeds 0.02 m. Allow more parts or split the mesh.") != std::string::npos);
     index = 2;
     activate("Delete Pending Part");
     CHECK(count() == 1 && index == 1 && c.pending(id)->parts.front().id == merged);
