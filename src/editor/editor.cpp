@@ -5063,6 +5063,7 @@ void Editor::set_origin(int mode, Vec3 world_point) {
 void Editor::mesh_op(const std::string &op) {
   if ((!edit_mode_ && !sculpt_) || op == "apply_transform") fold_edit_shape();  // (round 406: an object-level tool, and Reset XForm in any mode, fold an open shape first; Edit Mode's operators carry its basis)
   int n = 0;
+  bool invalid_transform = false;
   ScopedTimer t;
   for (GameObject *g : selected_objects(false)) {
     auto *mf = g->get<MeshFilter>();
@@ -5072,15 +5073,13 @@ void Editor::mesh_op(const std::string &op) {
       /* Reset XForm (UModeler) / Apply Rotation & Scale (Blender Ctrl+A): the
        * rotation and scale go into the vertices; the object keeps its place. */
       Transform t = g->local();
-      const Mat4 rs = Mat4::trs(Vec3(0.0f), t.rotation, t.scale);
+      if (!meshops::apply_rotation_scale(mf->mesh, t.rotation, t.scale)) {
+        Log::warn("Reset XForm: '%s' needs a finite rotation and nonzero, finite scale on every axis.", g->name.c_str());
+        invalid_transform = true;
+        continue;
+      }
       std::vector<std::pair<GameObject *, Mat4>> kids;
       for (GameObject *c : g->children) kids.push_back({c, c->world_matrix()});
-      Mesh &m = *mesh_make_mutable(mf->mesh);
-      for (Vec3 &p : m.positions) p = rs.point(p);
-      for (ShapeKey &k : m.shape_keys)  // (round 358: a key's offsets turn and scale with the vertices)
-        for (Vec3 &d : k.delta) d = rs.dir(d);
-      if (t.scale.x * t.scale.y * t.scale.z < 0) meshops::flip_normals(m);  // a mirrored scale turns faces inside out
-      m.touch();
       t.rotation = Quat();
       t.euler_hint = Vec3(0.0f);
       t.scale = Vec3(1.0f);
@@ -5172,7 +5171,7 @@ void Editor::mesh_op(const std::string &op) {
     mark_changed("Mesh: " + op);
     Log::info("%s on %d mesh(es) in %.1f ms", op.c_str(), n, t.ms());
   }
-  else Log::warn("'%s' needs a selected object with a MeshFilter", op.c_str());
+  else if (!invalid_transform) Log::warn("'%s' needs a selected object with a MeshFilter", op.c_str());
 }
 
 void Editor::spawn_stress_grid(int count, const std::string &kind) {
