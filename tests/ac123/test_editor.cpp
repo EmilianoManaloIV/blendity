@@ -79,7 +79,7 @@ void run_ac123_editor_tests() {
     body->add<Rigidbody>();
     CHECK(!ed.auto_fit_collision(body->id, report) && !body->get<ColliderComponent>());
   });
-  test("1005: estimate compares a 20-step flight with its static triangles", [] {
+  test("1006: Auto picks exact treads for a joined flight and allows mesh overrides", [] {
     if (!blockout::crisp_available()) return;
     Editor ed;
     ed.init_headless(800, 500);
@@ -95,10 +95,16 @@ void run_ac123_editor_tests() {
     std::string why;
     CHECK(ed.auto_fit_collision(root->id, why));
     std::printf("    %s\n", why.c_str());
+    auto *flight = saved(ed, root->id);
+    CHECK(flight && flight->enabled && !root->get<ColliderComponent>());
+    if (!flight) return;
+    const auto original = flight->data;
+    CHECK(ed.set_collision_type(root->id, CollisionType::Mesh, true, why));
     const auto *single = root->get<ColliderComponent>();
     CHECK(single && single->enabled && single->shape == 4);
     CHECK(ed.set_collision_type(root->id, CollisionType::Primitive, true, why));
     std::vector<ColliderPart> parts;
+    CHECK(flight->enabled && flight->data == original);
     CHECK(compound_parts(*root, parts) && parts.size() == 20);
   });
   test("1004: a saved trigger survives a Mesh override and independent bounds sensor", [] {

@@ -169,13 +169,15 @@ bool Editor::auto_fit_collision(uint64_t owner, std::string &result) {
   std::string reason;
   const bool fitted = preview_compound(*g, compound_limit_, 0, fit, reason);
   const size_t count = fit.parts.size();
-  // One box replaces twelve triangles. Charge larger sets an extra four
-  // per child for compound traversal. Always prefer an exact single shape.
-  const bool simple = fitted && !fit.sampled && (count == 1 || count <= triangles / (count <= 8 ? 12 : 16));
+  // Connected solids share faces. Exact stair treads often replace only
+  // eight exposed triangles. Charge per child without a size threshold.
+  constexpr size_t triangles_per_shape = 8;
+  const bool simple = fitted && !fit.sampled && count &&
+                      (count == 1 || count <= triangles / triangles_per_shape);
   if (simple) {
     if (!apply_compound(*g, fit, result)) return false;
     mark_changed("Auto Fit Colliders");
-    result = strprintf("Auto chose %zu shapes for %zu triangles.", count, triangles);
+    result = strprintf("Auto chose %zu shape%s for %zu triangles.", count, count == 1 ? "" : "s", triangles);
   } else {
     // Keep a successful candidate disabled so Primitive can restore it in
     // one click. Never replace an existing saved set with a failed fit.

@@ -26,6 +26,8 @@
 
 #  include <Jolt/Core/Factory.h>
 #  include <Jolt/Core/JobSystemThreadPool.h>
+#  include <Jolt/Core/JobSystemSingleThreaded.h>
+#  include <typeinfo>
 #  include <Jolt/Core/TempAllocator.h>
 #  include <Jolt/Physics/Body/BodyCreationSettings.h>
 #  include <Jolt/Physics/Body/BodyFilter.h>
@@ -175,7 +177,7 @@ struct PhysicsWorld {
   ObjectVsBroadPhase object_vs_bp;
   ObjectPairs object_pairs;
   std::unique_ptr<TempAllocatorImpl> temp;
-  std::unique_ptr<JobSystemThreadPool> jobs;
+  std::unique_ptr<JPH::JobSystem> jobs;
   PhysicsSystem system;
   struct Link {
     GameObject *go;
@@ -311,14 +313,25 @@ const char *bind_compound(PhysicsWorld &w, GameObject &g, Rigidbody *rb, ac123::
 }  // namespace
 
 static PhysicsWorld::Binding binding(GameObject &g) {
-  auto *rb = g.get<Rigidbody>();
+  // Refresh even disabled components each tick, but visit the component
+  // list just once. Match get<T>()'s first-instance priority for each role.
+  Rigidbody *rb = nullptr;
+  const ColliderComponent *single = nullptr;
+  const CompoundColliderComponent *cc = nullptr;
+  for (const auto &entry : g.components) {
+    auto *component = entry.get();
+    const auto &type = typeid(*component);
+    if (!rb && type == typeid(Rigidbody)) rb = static_cast<Rigidbody *>(component);
+    else if (!single && type == typeid(ColliderComponent)) single = static_cast<ColliderComponent *>(component);
+    else if (!cc && type == typeid(CompoundColliderComponent)) cc = static_cast<CompoundColliderComponent *>(component);
+  }
   PhysicsWorld::Binding result{&g, rb && rb->enabled ? rb : nullptr, nullptr};
-  if (const auto *single = g.get<ColliderComponent>()) {
+  if (single) {
     if (single->enabled) {
       result.collider = single;
       result.shape = single->shape;
     }
-  } else if (const auto *cc = g.get<CompoundColliderComponent>(); cc && cc->enabled) {
+  } else if (cc && cc->enabled) {
     if (cc->data.compare(0, 4, "cc2 ") == 0) {
       result.solids = cc->solids_enabled;
       result.triggers = cc->triggers_enabled;
@@ -336,10 +349,6 @@ static std::shared_ptr<PhysicsWorld> create_world(Scene &scene, const ac123::Phy
   auto w = std::make_shared<PhysicsWorld>();
   w->defaults = defaults;
   w->temp = std::make_unique<TempAllocatorImpl>(16 * 1024 * 1024);
-  /* Half the threads Blendity may use (task 0050): Jolt's own pool on top of TBB's workers had the whole machine twice
-   * over in Play, and a 4-core machine felt it. */
-  int threads = std::max(1, JobSystem::global().thread_count() / 2);
-  w->jobs = std::make_unique<JobSystemThreadPool>(cMaxPhysicsJobs, cMaxPhysicsBarriers, threads);
   w->system.Init(65536, 0, 65536, 16384, w->bp_layers, w->object_vs_bp, w->object_pairs);
   w->system.SetContactListener(&w->contacts);
   w->system.SetGravity(JPH::Vec3(0, -9.81f, 0));  // Unity: Physics.gravity
@@ -422,6 +431,14 @@ static std::shared_ptr<PhysicsWorld> create_world(Scene &scene, const ac123::Phy
       if (!id.IsInvalid()) w->statics.push_back(id);
     }
   });
+  // With one moving body there are no independent islands to distribute.
+  // Keep Update and contact events intact. A new body rebuilds the bindings.
+  if (w->links.size() <= 1) {
+    w->jobs = std::make_unique<JPH::JobSystemSingleThreaded>(cMaxPhysicsJobs);
+  } else {
+    const int threads = std::max(1, JobSystem::global().thread_count() / 2);
+    w->jobs = std::make_unique<JobSystemThreadPool>(cMaxPhysicsJobs, cMaxPhysicsBarriers, threads);
+  }
   w->system.OptimizeBroadPhase();
   Log::info("Jolt Physics: %zu rigid bodies, %zu static colliders", w->links.size(), w->statics.size());
   return w;
