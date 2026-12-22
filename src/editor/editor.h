@@ -857,6 +857,8 @@ std::string apply_render_components(const std::string &spec, LightingEnv &env, s
 /* `lighting save <dir> overwrite`: the folder without its last word. */
 std::string trim_overwrite_word(const std::string &s);
 
+enum class CollisionType { Trigger, Primitive, Mesh };
+
 class Editor {
   friend class ac123::Controller;
   ac123::Controller auto_colliders_;
@@ -900,6 +902,7 @@ class Editor {
   ac123::Controller &auto_colliders() { return auto_colliders_; }
   const ac123::Controller &auto_colliders() const { return auto_colliders_; }
   bool set_collision_enabled(uint64_t owner, bool enabled);
+  bool set_collision_type(uint64_t owner, CollisionType type, bool enabled, std::string &error);
   void init_headless(int width, int height);
   /* Task 0187: windows beside the main one (headless: framebuffers without OS windows). */
   int open_window_for_test(WindowKind k, int w, int h);

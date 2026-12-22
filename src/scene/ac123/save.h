@@ -29,5 +29,6 @@ bool decode_compound(const std::string &data, uint64_t owner, Compound &out, Exc
 
 // For installation and export. Checks evaluated geometry, leaving non-geometry
 // dependencies, material resolution and target capabilities to the caller.
-bool installed_compound(const GameObject &owner, Compound &out);
+// inactive distinguishes a valid set with no enabled parts from a failed check.
+bool installed_compound(const GameObject &owner, Compound &out, bool *inactive = nullptr);
 }  // namespace bl::ac123

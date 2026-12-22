@@ -113,7 +113,9 @@ std::string applied_label(bool saved, int count) {
 std::string checked_geometry_label(const GameObject &owner) {
   if (owner.get<ColliderComponent>()) return "Single Collider takes priority. Remove the conflict.";
   Compound checked;
-  if (!installed_compound(owner, checked)) return "Jolt skips this object. Refit or remove the compound.";
+  bool inactive = false;
+  if (!installed_compound(owner, checked, &inactive))
+    return inactive ? "No active parts. Enable solids or triggers." : "Jolt skips this object. Refit or remove the compound.";
   const auto *body = owner.get<Rigidbody>();
   if (checked.moving != bool(body && body->enabled))
     return "Jolt skips this object. Match the Rigidbody and preset or remove the compound.";

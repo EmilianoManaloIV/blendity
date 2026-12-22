@@ -2499,11 +2499,13 @@ void EngineComponent::reflect(Reflector &r) {
 void ColliderComponent::reflect(Reflector &r) {
   static const char *const kShapes[] = {"Box", "Sphere", "Capsule", "Convex", "Mesh"};
   r.enumeration("Shape", shape, kShapes, 5);
+  if (!r.inspector()) r.field("Prior Shape", prior_shape);
   r.help("Box, Sphere and Capsule are what engines collide fastest; Convex the mesh's hull; Mesh its triangles (still objects only - a moving one takes its hull).");
-  if (shape <= 2) r.field("Center", center);  // (Convex and Mesh are the mesh's own)
-  if (shape == 0) r.field("Size", size);
-  if (shape == 1 || shape == 2) r.field("Radius", radius, 0.01f, 0.0f, 1e4f);
-  if (shape == 2) r.field("Height", height, 0.01f, 0.0f, 1e4f);
+  const int dimensions = !r.inspector() && shape == 4 && prior_shape >= 0 ? prior_shape : shape;
+  if (dimensions <= 2) r.field("Center", center);  // (Convex and Mesh are the mesh's own)
+  if (dimensions == 0) r.field("Size", size);
+  if (dimensions == 1 || dimensions == 2) r.field("Radius", radius, 0.01f, 0.0f, 1e4f);
+  if (dimensions == 2) r.field("Height", height, 0.01f, 0.0f, 1e4f);
   r.field("Fit to Mesh", fit);
   r.help("Tick it: the shape is sized to the mesh's bounds (and unticks itself).");
 }

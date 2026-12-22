@@ -788,7 +788,14 @@ struct CompoundColliderComponent : ComponentBase<CompoundColliderComponent> {
   static constexpr size_t kMaxDataBytes = 4 * 1024 * 1024;
   // Keep the original Parts string, including unknown versions. Decode cc2 with the current owner ID.
   std::string data;
-  void reflect(Reflector &r) override { if (!r.inspector()) r.text("Parts", data); }
+  bool solids_enabled = true, triggers_enabled = true, managed_trigger = false;
+  void reflect(Reflector &r) override {
+    if (r.inspector()) return;
+    r.text("Parts", data);
+    r.field("Solids Enabled", solids_enabled);
+    r.field("Triggers Enabled", triggers_enabled);
+    r.field("Managed Trigger", managed_trigger);
+  }
 };
 
 /* Unity's Box / Sphere / Capsule / Mesh Collider in one (round 362, task 0339): the object's physics shape, apart from
@@ -797,6 +804,7 @@ struct CompoundColliderComponent : ComponentBase<CompoundColliderComponent> {
 struct ColliderComponent : ComponentBase<ColliderComponent> {
   static constexpr const char *kName = "Collider";
   int shape = 0;  // ColliderShape: Box, Sphere, Capsule, Convex, Mesh
+  int prior_shape = -1;  // Primitive temporarily replaced by Mesh, or -2 for a Mesh over a saved compound.
   Vec3 center;
   Vec3 size{1, 1, 1};     // (Box)
   float radius = 0.5f;    // (Sphere, Capsule)

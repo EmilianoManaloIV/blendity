@@ -267,7 +267,8 @@ bool decode_compound(const std::string &data, uint64_t owner, Compound &out, Exc
   return true;
 }
 
-bool installed_compound(const GameObject &owner, Compound &out) {
+bool installed_compound(const GameObject &owner, Compound &out, bool *inactive) {
+  if (inactive) *inactive = false;
   const CompoundColliderComponent *component = nullptr;
   for (const auto &entry : owner.components) {
     if (auto *candidate = dynamic_cast<const CompoundColliderComponent *>(entry.get())) {
@@ -285,6 +286,15 @@ bool installed_compound(const GameObject &owner, Compound &out) {
   input.face_offsets = mesh->face_offsets;
   input.corner_verts = mesh->corner_verts;
   if (geometry_source(input) != set.source) return false;
+  if (!component->solids_enabled || !component->triggers_enabled) {
+    set.parts.erase(std::remove_if(set.parts.begin(), set.parts.end(), [&](const Part &part) {
+      return !(part.trigger ? component->triggers_enabled : component->solids_enabled);
+    }), set.parts.end());
+    if (set.parts.empty()) {
+      if (inactive) *inactive = true;
+      return false;
+    }
+  }
   out = std::move(set);
   return true;
 }

@@ -165,6 +165,8 @@ struct PhysicsWorld {
     GameObject *go;
     Rigidbody *rb;
     const Component *collider;
+    int shape = -1;
+    bool solids = true, triggers = true;
   };
   std::vector<Binding> bindings, free_motion;
   ac123::PhysicsDefaults defaults;
@@ -245,7 +247,12 @@ RefConst<JPH::Shape> group_shape(const ac123::PhysicsGroup &group) {
 
 const char *bind_compound(PhysicsWorld &w, GameObject &g, Rigidbody *rb, ac123::PhysicsDefaults defaults) {
   ac123::Compound set;
-  if (!ac123::installed_compound(g, set)) return "invalid, stale or pending source";
+  bool inactive = false;
+  if (!ac123::installed_compound(g, set, &inactive)) {
+    if (!inactive) return "invalid, stale or pending source";
+    if (rb) w.free_motion.push_back({&g, rb, nullptr});
+    return nullptr;
+  }
 
   // Keep the rigid pose on the body so kinematic updates and COM offsets round-trip.
   Vec3 pos = g.world_position();
@@ -305,9 +312,20 @@ const char *bind_compound(PhysicsWorld &w, GameObject &g, Rigidbody *rb, ac123::
 
 static PhysicsWorld::Binding binding(GameObject &g) {
   auto *rb = g.get<Rigidbody>();
-  const Component *c = g.get<ColliderComponent>();
-  if (!c) c = g.get<CompoundColliderComponent>();
-  return {&g, rb && rb->enabled ? rb : nullptr, c && c->enabled ? c : nullptr};
+  PhysicsWorld::Binding result{&g, rb && rb->enabled ? rb : nullptr, nullptr};
+  if (const auto *single = g.get<ColliderComponent>()) {
+    if (single->enabled) {
+      result.collider = single;
+      result.shape = single->shape;
+    }
+  } else if (const auto *cc = g.get<CompoundColliderComponent>(); cc && cc->enabled) {
+    if (cc->data.compare(0, 4, "cc2 ") == 0) {
+      result.solids = cc->solids_enabled;
+      result.triggers = cc->triggers_enabled;
+    }
+    if (result.solids || result.triggers) result.collider = cc;
+  }
+  return result;
 }
 
 static std::shared_ptr<PhysicsWorld> create_world(Scene &scene, const ac123::PhysicsDefaults &defaults) {
@@ -421,7 +439,8 @@ void physics_refresh_components(Scene &scene) {
     if (changed) return;
     const auto current = binding(g);
     if ((!current.rb && !current.collider) || !g.active_in_hierarchy() || blockout_uses_as_piece(g)) return;
-    changed = i >= old.size() || old[i].go != &g || old[i].rb != current.rb || old[i].collider != current.collider;
+    changed = i >= old.size() || old[i].go != &g || old[i].rb != current.rb || old[i].collider != current.collider ||
+              old[i].shape != current.shape || old[i].solids != current.solids || old[i].triggers != current.triggers;
     ++i;
   });
   if (changed || i != old.size()) scene.physics = create_world(scene, scene.physics->defaults);

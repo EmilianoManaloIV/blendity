@@ -159,6 +159,7 @@ struct CompoundStamp {
   Mat4 world;
   std::string data;
   bool pending = false, moving = false;
+  bool solids = true, triggers = true;
 };
 
 bool same_compound(const GameObject &g, std::shared_ptr<CompoundStamp> &last) {
@@ -180,8 +181,10 @@ bool same_compound(const GameObject &g, std::shared_ptr<CompoundStamp> &last) {
   const bool moving = body && body->enabled;
   const bool pending = g.evaluation_pending(0);
   if (last && last->mesh == mesh && last->moving == moving && last->pending == pending &&
+      last->solids == group->solids_enabled && last->triggers == group->triggers_enabled &&
       !std::memcmp(last->world.m, world.m, sizeof(world.m)) && last->data == group->data) return true;
-  last = std::make_shared<CompoundStamp>(CompoundStamp{mesh, world, group->data, pending, moving});
+  last = std::make_shared<CompoundStamp>(CompoundStamp{mesh, world, group->data, pending, moving,
+                                                       group->solids_enabled, group->triggers_enabled});
   return false;
 }
 
@@ -271,7 +274,14 @@ ac123::SenderSnapshot collider_snapshot(const GameObject &g) {
   event.reason = "stale";
   if (group->data.compare(0, 4, "cc2 ") == 0) {
     ac123::Compound set;
-    if (!ac123::installed_compound(g, set)) return snapshot;
+    bool inactive = false;
+    if (!ac123::installed_compound(g, set, &inactive)) {
+      if (inactive) {
+        event.op = ac123::WireOp::Remove;
+        event.reason.clear();
+      }
+      return snapshot;
+    }
     // Current editor fits use geometry_source with no extra dependencies.
     if (!set.dependencies.empty()) {
       event.reason = "dependencies";

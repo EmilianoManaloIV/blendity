@@ -31,6 +31,19 @@ GameObject *saved_box(Scene &scene, Compound set) {
   return g;
 }
 
+Compound floor_with_sensor() {
+  auto set = unit_box();
+  set.parts.front().manual = true;
+  set.parts.front().locked = true;
+  Part sensor;
+  sensor.id = set.high_water = 2;
+  sensor.center.y = 1.5f;
+  sensor.size = {1, 0.5f, 1};
+  sensor.trigger = true;
+  set.parts.push_back(sensor);
+  return set;
+}
+
 void drop(bool sensor, uint32_t mask, bool stale = false) {
   Scene scene;
   auto floor = unit_box();
@@ -70,6 +83,82 @@ void drop(bool sensor, uint32_t mask, bool stale = false) {
 }  // namespace
 
 void run_ac123_physics_tests() {
+  test("1004: saved collision choices filter active parts without losing manual edits", [] {
+    Scene scene, back;
+    auto *g = saved_box(scene, floor_with_sensor());
+    auto *cc = g->get<CompoundColliderComponent>();
+    CHECK(cc->solids_enabled && cc->triggers_enabled && !cc->managed_trigger);
+    const auto original = cc->data;
+    cc->solids_enabled = false;
+    auto sensor = unit_box();
+    sensor.parts.front().trigger = true;
+    auto *volume = saved_box(scene, sensor);
+    auto *managed = volume->get<CompoundColliderComponent>();
+    managed->managed_trigger = true;
+    managed->triggers_enabled = false;
+    std::string error;
+    CHECK(load_scene_text(save_scene_text(scene), back, error));
+    auto *owner = back.find(g->id);
+    auto *bounds = back.find(volume->id);
+    cc = owner ? owner->get<CompoundColliderComponent>() : nullptr;
+    managed = bounds ? bounds->get<CompoundColliderComponent>() : nullptr;
+    CHECK(cc && managed);
+    if (!cc || !managed) return;
+    CHECK(!cc->solids_enabled && cc->triggers_enabled && !cc->managed_trigger);
+    CHECK(managed->solids_enabled && !managed->triggers_enabled && managed->managed_trigger);
+    Compound active;
+    CHECK(!installed_compound(*bounds, active));
+    managed->triggers_enabled = true;
+    CHECK(installed_compound(*bounds, active) && active.parts.size() == 1 && active.parts[0].trigger);
+    CHECK(installed_compound(*owner, active) && active.parts.size() == 1 && active.parts[0].id == 2);
+    cc->triggers_enabled = false;
+    CHECK(!installed_compound(*owner, active));
+    cc->solids_enabled = true;
+    CHECK(installed_compound(*owner, active) && active.parts.size() == 1 && active.parts[0].id == 1 &&
+          active.parts[0].manual && active.parts[0].locked && active.high_water == 2);
+    cc->triggers_enabled = true;
+    CHECK(installed_compound(*owner, active) && active.parts.size() == 2);
+    auto *single = owner->add<ColliderComponent>();
+    single->shape = 4;
+    CHECK(!installed_compound(*owner, active));
+    single->enabled = false;
+    CHECK(!installed_compound(*owner, active));
+    owner->remove_component(single);
+    CHECK(installed_compound(*owner, active) && active.parts.size() == 2);
+    CHECK(cc->data == original);
+    auto *mesh = owner->get<MeshFilter>();
+    CHECK(mesh);
+    if (!mesh) return;
+    mesh->mesh = primitives::cube(2);
+    cc->solids_enabled = false;
+    CHECK(!installed_compound(*owner, active));
+  });
+  test("1004: Play refreshes contact and overlap independently when a role changes", [] {
+    if (!physics_jolt_available()) return (void)std::printf("    skipped (Jolt required)\n");
+    for (bool solid : {false, true}) for (bool trigger : {false, true}) {
+      Scene scene;
+      auto *ground = saved_box(scene, floor_with_sensor());
+      auto *cc = ground->get<CompoundColliderComponent>();
+      // Cycle through the four states, changing just one flag after starting Play.
+      cc->solids_enabled = trigger;
+      cc->triggers_enabled = !solid;
+      auto *probe = scene.create("Falling probe");
+      probe->set_local_position({0, 3, 0});
+      auto *box = probe->add<ColliderComponent>();
+      box->fit = false;
+      box->size = Vec3(0.4f);
+      probe->add<Rigidbody>()->bounciness = 0;
+      PlayContext ctx;
+      ctx.dt = 1.f / 60;
+      scene.start(ctx);
+      cc->solids_enabled = solid;
+      cc->triggers_enabled = trigger;
+      for (int i = 0; i < 100; ++i) scene.update(ctx);
+      CHECK(scene.physics && (physics_overlaps(*scene.physics) > 0) == trigger);
+      if (solid) CHECK_NEAR(probe->world_position().y, 0.7f, 0.05f);
+      else CHECK(probe->world_position().y < -2);
+    }
+  });
   test("1003: Play capsule walks up and down box stairs, passes a trigger and stops at a wall", [] {
     if (!physics_jolt_available()) return (void)std::printf("    skipped (Jolt required)\n");
     Scene scene;

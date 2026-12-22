@@ -4,6 +4,7 @@
 #include "../../src/scene/ac123/save.h"
 #include "../../src/scene/ac123/sweep.h"
 #include "../../src/scene/blockout_object.h"
+#include "../../src/scene/colliders.h"
 
 #include <limits>
 
@@ -38,6 +39,104 @@ bool ready(Editor &ed, uint64_t id) {
 }  // namespace
 
 void run_ac123_editor_tests() {
+  test("1004: switch fitted solids and mesh independently of one saved trigger, with Undo", [] {
+    Editor ed;
+    ed.init_headless(800, 500);
+    const auto id = add_cube(ed);
+    if (!id) return;
+    std::string error;
+    auto choose = [&](CollisionType type, bool enabled) {
+      const auto depth = ed.undo_depth_for_test();
+      const bool changed = ed.set_collision_type(id, type, enabled, error);
+      if (!changed) std::printf("    collision choice failed: %s\n", error.c_str());
+      ed.step_frame_headless();
+      CHECK(changed && ed.undo_depth_for_test() == depth + 1);
+      return changed;
+    };
+    if (!choose(CollisionType::Primitive, true)) return;
+    auto *initial = saved(ed, id);
+    CHECK(initial && initial->data.compare(0, 3, "cc1") == 0);
+    if (!initial) return;
+    const auto data = initial->data;
+    auto check_solid = [&](Scene &scene, bool mesh) {
+      auto *owner = scene.find(id);
+      auto *cc = owner ? owner->get<CompoundColliderComponent>() : nullptr;
+      CHECK(cc && cc->data == data && cc->enabled == !mesh);
+      if (!owner) return;
+      auto *single = owner->get<ColliderComponent>();
+      std::vector<ColliderPart> parts;
+      if (mesh) {
+        CHECK(single && single->enabled && single->shape == 4);
+        CHECK(!compound_parts(*owner, parts));
+      } else {
+        CHECK(!single && compound_parts(*owner, parts) && !parts.empty());
+      }
+    };
+    auto check_trigger = [&](Scene &scene, bool enabled) {
+      auto *owner = scene.find(id);
+      CHECK(owner && owner->children.size() == 1);
+      if (!owner || owner->children.size() != 1) return;
+      auto *child = owner->children.front();
+      auto *cc = child->get<CompoundColliderComponent>();
+      CHECK(cc && cc->managed_trigger);
+      ac123::Compound active;
+      CHECK(ac123::installed_compound(*child, active) == enabled);
+      if (enabled) CHECK(active.parts.size() == 1 && active.parts[0].trigger && active.parts[0].shape == ac123::Shape::Box);
+    };
+    check_solid(ed.scene(), false);
+    if (!choose(CollisionType::Trigger, true)) return;
+    check_trigger(ed.scene(), true);
+    if (!choose(CollisionType::Mesh, true)) return;
+    check_solid(ed.scene(), true);
+    check_trigger(ed.scene(), true);
+    ed.command("undo");
+    check_solid(ed.scene(), false);
+    check_trigger(ed.scene(), true);
+    ed.command("redo");
+    check_solid(ed.scene(), true);
+    if (!choose(CollisionType::Trigger, false)) return;
+    check_trigger(ed.scene(), false);
+    check_solid(ed.scene(), true);
+    if (!choose(CollisionType::Trigger, true) || !choose(CollisionType::Primitive, true)) return;
+    check_solid(ed.scene(), false);
+    check_trigger(ed.scene(), true);
+    Scene back;
+    CHECK(load_scene_text(save_scene_text(ed.scene()), back, error));
+    check_solid(back, false);
+    check_trigger(back, true);
+  });
+
+  test("1004: returning from Mesh to Primitive restores an authored single capsule", [] {
+    Editor ed;
+    ed.init_headless(800, 500);
+    const auto id = add_cube(ed);
+    if (!id) return;
+    auto *capsule = ed.scene().find(id)->add<ColliderComponent>();
+    capsule->shape = 2;
+    capsule->fit = false;
+    capsule->radius = 0.375f;
+    capsule->height = 1.75f;
+    capsule->center = {0.125f, 0.25f, -0.5f};
+    ed.commit_change("Author capsule");
+    std::string error;
+    CHECK(ed.set_collision_type(id, CollisionType::Mesh, true, error));
+    ed.step_frame_headless();
+    // Recreate the override from the saved Undo entry before switching back.
+    ed.command("undo");
+    ed.command("redo");
+    auto *owner = ed.scene().find(id);
+    CHECK(owner);
+    if (!owner) return;
+    auto *mesh = owner->get<ColliderComponent>();
+    CHECK(mesh && mesh->enabled && mesh->shape == 4);
+    CHECK(ed.set_collision_type(id, CollisionType::Primitive, true, error));
+    auto *restored = ed.scene().find(id)->get<ColliderComponent>();
+    CHECK(restored && restored->enabled && restored->shape == 2 && !restored->fit);
+    CHECK(restored && restored->radius == 0.375f && restored->height == 1.75f);
+    CHECK(restored && restored->center.x == 0.125f && restored->center.y == 0.25f && restored->center.z == -0.5f);
+    CHECK(!saved(ed, id));
+  });
+
   test("0994: a whole folder fits two live rooms once and Undo leaves an unrelated room alone", [] {
     using namespace ac123;
     Editor ed;

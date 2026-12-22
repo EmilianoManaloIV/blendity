@@ -2,6 +2,16 @@
 
 A wall needs to stop a player while its doorway lets them through. A compound collider uses several simple shapes on one object to do both. Check the empty space as carefully as the solid surfaces.
 
+## Choose collision per object
+
+Select one completed mesh or Blockout result. Open **Inspector > Auto Colliders** outside Play and Edit Mode. Finish or cancel any preview.
+
+- **Trigger Box** creates a nonblocking bounds sensor for a static object. Move or scale the Trigger Box child to cover just the desired area. The box keeps that size when you edit the source. For advanced sets with existing triggers, **Trigger Volumes** toggles those saved parts.
+- **Primitive Colliders** applies a basic fit or restores saved solids. Use **Preview Colliders** first to inspect gaps. An object with a Rigidbody starts with a single box. Sets containing convex hulls use **Solid Shapes**.
+- **Mesh Collider** uses the triangles of a static object. Use it for shapes that simple fits cannot preserve. It replaces solid contacts while keeping the previous shapes available. Turn off embedded advanced triggers first. A separate Trigger Box can stay active. If there was no prior fit, **Box Collider** replaces the mesh with one box, which may close openings.
+
+Turn off unused categories to remove their contacts. Preview visibility only changes what you see. Check the saved fit after changing the mesh. For a lightweight scene start with the fewest shapes that preserve the route and check the result in Play.
+
 ## Start with a crate
 
 Use a scratch project. Save your work before **File > New Scene**. In each new scratch scene, delete the starter **Utah Teapot** and **Plane** in the Hierarchy so they cannot overlap the example. Press **Ctrl+K**, search for **Console** and open it. Run `create Cube`. Select only the new cube in the Hierarchy. Outside Play and Edit Mode, run `position 10 0 0`. Frame the selection in the Scene view. Open **Inspector > Auto Colliders**.

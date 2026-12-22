@@ -474,8 +474,15 @@ bool collider_source_current(const GameObject &g) {
 // tread heights. Never substitute authored stairs for a cut or modified mesh.
 static bool stair_boxes(const GameObject &g, const Mesh *m, ColliderFit &fit) {
   const auto *live = g.get<Blockout>();
-  if (!live || live->state.faces_mesh != m || g.children.size() != 1) return false;
-  const auto *child = g.children.front();
+  if (!live || live->state.faces_mesh != m) return false;
+  const GameObject *child = nullptr;
+  for (const auto *item : g.children) {
+    const auto *cc = item->get<CompoundColliderComponent>();
+    if (cc && cc->managed_trigger && !item->get<BlockoutPiece>() && item->children.empty()) continue;
+    if (child) return false;
+    child = item;
+  }
+  if (!child) return false;
   const auto *bp = child->get<BlockoutPiece>();
   if (!bp || !bp->is_preset() || !child->children.empty() || !bp->enabled || !child->active_in_hierarchy()) return false;
   const bool spiral = bp->preset == kPresetSpiral;
