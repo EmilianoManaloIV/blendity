@@ -897,6 +897,13 @@ class Editor {
   size_t window_count_for_test() const { return windows_.size() + 1; }
   EditorWindow *window_for_test(int id) { return editor_window(id); }
   const Image &main_fb_for_test() const { return fb_; }
+  Renderer3D::OverlayRecord collider_lines_for_test() {
+    Renderer3D::OverlayRecord out;
+    scene_r3d_.record_overlays(&out);
+    draw_colliders();
+    scene_r3d_.record_overlays(nullptr);
+    return out;
+  }
   const Mesh *collider_wire_for_test(const GameObject &g) {  // (round 515: the collider wire's cache, for tests)
     const ColliderComponent *c = g.get<ColliderComponent>();
     return c ? collider_wire(g, *c) : nullptr;

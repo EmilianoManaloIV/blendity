@@ -22,6 +22,10 @@ For a basic fit on a fresh mesh, choose **Cancel and Return to Basic** if advanc
 
 ## Keep a doorway open
 
+Select the wall or room in the Hierarchy. In the Scene view the active collider's hidden edges are faint and exposed edges are brighter. The X-ray preview keeps the mesh visible. Choose the isolated collision view to remove the background. The wire display does not change what a player can walk through.
+
+For a building, give each wall and floor that needs contact an explicit collider. A single solid box around a room blocks its interior. Keep separate shapes on each jamb and above the doorway, then walk through from both sides. For a large world, inspect one section at a time and test the seams between sections. See [Transfer collision shapes](collider-transfer.md) for engine limitations.
+
 Start another new scene. In the Console run one line at a time. Keep each new selection so the second room joins the first and the door cuts their shared wall. Keep the pointer over the Console while adding the door. Wait for each rebuild before continuing.
 
 ```text

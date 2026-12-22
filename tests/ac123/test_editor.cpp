@@ -35,6 +35,33 @@ bool ready(Editor &ed, uint64_t id) {
 }  // namespace
 
 void run_ac123_editor_tests() {
+  test("0981: the active collider has dim through-wall edges while background shapes stay depth tested", [] {
+    Editor ed;
+    ed.init_headless(800, 500);
+    const auto first = add_cube(ed);
+    if (!first) return;
+    ed.scene().find(first)->add<ColliderComponent>();
+    const auto depth = ed.undo_depth_for_test();
+    const auto lines = ed.collider_lines_for_test();
+    size_t hidden = 0;
+    for (const auto &op : lines.ops) {
+      if (!op.depth_test) { ++hidden; CHECK((op.color >> 24) < 128); }
+    }
+    CHECK(hidden && lines.ops.size() >= hidden * 2);
+    CHECK(ed.undo_depth_for_test() == depth);
+    const auto second = add_cube(ed);
+    if (!second) return;
+    const auto background = ed.collider_lines_for_test();
+    CHECK(!background.ops.empty());
+    for (const auto &op : background.ops) CHECK(op.depth_test);
+    if (!ready(ed, second)) return;
+    CHECK(ed.auto_colliders().apply(ed));
+    const auto applied = ed.collider_lines_for_test();
+    CHECK(std::any_of(applied.ops.begin(), applied.ops.end(), [](const auto &op) { return !op.depth_test; }));
+    CHECK(ed.set_collision_enabled(second, false));
+    const auto disabled = ed.collider_lines_for_test();
+    for (const auto &op : disabled.ops) CHECK(op.depth_test);
+  });
   test("0976: hiding a preview preserves pending data, saved collision toggles persist and undo", [] {
     Editor ed;
     ed.init_headless(800, 500);

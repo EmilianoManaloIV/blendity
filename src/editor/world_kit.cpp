@@ -9,6 +9,7 @@
 #include "../scene/lod.h"
 #include "../scene/export.h"
 #include "../scene/ac123/export.h"
+#include "../scene/ac123/save.h"
 #include "../core/core.h"
 #include "../image/image.h"
 #include <cstring>
@@ -203,7 +204,7 @@ void Editor::draw_compound_tools(GameObject &g, ui::Layout &lay) {
     if (u.button(lay.row(), "Advanced Preview")) {
       clear();
       controller.options.advanced = true;
-      if (controller.overlay.mode == ac123::OverlayMode::Off) controller.overlay.mode = ac123::OverlayMode::Collision;
+      if (controller.overlay.mode == ac123::OverlayMode::Off) controller.overlay.mode = ac123::OverlayMode::XRay;
       u.redraw = true;
       return;
     }
@@ -298,20 +299,37 @@ void Editor::draw_compound_tools(GameObject &g, ui::Layout &lay) {
 
 /* Basic previews contain only solids. Outside preview, keep the usual green Scene wires. */
 void Editor::draw_colliders() {
+  const auto *focus = active_object();
   scene_->for_each([&](GameObject &g) {
     const auto &fit = compound_preview_;
     const bool preview = g.id == fit.owner && !fit.parts.empty() && notice_revision_ == compound_revision_ && is_selected(g.id) && !playing_;
+    const bool inspecting = &g == focus;
+    // Draw a faint silhouette behind the ordinary depth-tested edge. Keep
+    // other rooms out of the foreground when inspecting a large scene.
+    auto line = [&](Vec3 a, Vec3 b, uint32_t color) {
+      if (inspecting || preview) scene_r3d_.line(a, b, Color::hex(color, 75), false);
+      scene_r3d_.line(a, b, color, true, 3e-4f);
+    };
     if ((preview || g.get<CompoundColliderComponent>()) && g.active_in_hierarchy()) {
       const auto *mesh = g.evaluated_mesh();
       const bool current = preview && mesh && !g.evaluation_pending(0) && mesh->uid.v == fit.mesh_uid && mesh->version == fit.mesh_version;
       if (current && !compound_preview_visible_) return;
+      const auto *compound = g.get<CompoundColliderComponent>();
+      if (!current && compound && !g.get<ColliderComponent>() && compound->data.compare(0, 3, "cc2") == 0) {
+        if (inspecting && !auto_colliders_.pending(g.id)) {
+          ac123::Compound set;
+          if (ac123::installed_compound(g, set))
+            ac123::draw_saved_wires(scene_r3d_, g.world_matrix(), set);
+        }
+        return;
+      }
       std::vector<ColliderPart> saved;
       if (!current) compound_parts(g, saved);
       const auto &parts = current ? fit.parts : saved;
       for (const auto &p : parts) {
         const auto color = current ? ac123::preview_wire_color(false, 230) : Color::hex(0x7CFC6C, 230);
         auto pt = [&](Vec3 v) { return g.world_matrix().point(p.center + p.rotation.rotate(v)); };
-        auto edge = [&](Vec3 a, Vec3 b) { scene_r3d_.line(pt(a), pt(b), color, true, 3e-4f); };
+        auto edge = [&](Vec3 a, Vec3 b) { line(pt(a), pt(b), color); };
         if (!p.shape) {
           for (int i = 0; i < 8; i++) {
             auto corner = [&](int j) { return p.size * Vec3(j & 1 ? 0.5f : -0.5f, j & 2 ? 0.5f : -0.5f, j & 4 ? 0.5f : -0.5f); };
@@ -345,13 +363,15 @@ void Editor::draw_colliders() {
       }
     }
     const ColliderComponent *c = g.get<ColliderComponent>();
-    if (!c || !c->enabled || !g.active_in_hierarchy() || c->shape == (int)ColliderShape::Mesh) return;
-    const Mesh *shape = collider_wire(g, *c);
+    if (!c || !c->enabled || !g.active_in_hierarchy()) return;
+    const bool mesh = c->shape == (int)ColliderShape::Mesh;
+    if (mesh && !inspecting) return;
+    const Mesh *shape = mesh ? g.evaluated_mesh() : collider_wire(g, *c);
     if (!shape) return;
     const Mat4 &w = g.world_matrix();
     const uint32_t col = Color::hex(0x7CFC6C, is_selected(g.id) ? 255 : 160);
     for (const auto &e : shape->edge_cache())
-      scene_r3d_.line(w.point(shape->positions[e.first]), w.point(shape->positions[e.second]), col, true, 3e-4f);
+      line(w.point(shape->positions[e.first]), w.point(shape->positions[e.second]), col);
   });
 }
 
