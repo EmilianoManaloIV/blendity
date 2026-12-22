@@ -54,6 +54,11 @@ void run_ac123_editor_tests() {
     const auto background = ed.collider_lines_for_test();
     CHECK(!background.ops.empty());
     for (const auto &op : background.ops) CHECK(op.depth_test);
+    ed.select_for_test(first, true);
+    const auto key = ed.overlay_key_for_test();
+    ed.select_for_test(second, true);
+    CHECK(ed.overlay_key_for_test() != key);
+    ed.select_for_test(second, false);
     if (!ready(ed, second)) return;
     CHECK(ed.auto_colliders().apply(ed));
     const auto applied = ed.collider_lines_for_test();

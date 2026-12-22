@@ -1368,6 +1368,7 @@ class Editor {
   const std::string &card_reason_for_test() const { return card_reason_; }
   void overlays_extra_for_test(std::function<void(Renderer3D &)> fn) { overlays_extra_for_test_ = std::move(fn); }
   uint64_t overlays_kept_for_test() const { return overlays_kept_; }  // (round 449)
+  uint64_t overlay_key_for_test() const { return static_overlays_key(); }
   uint64_t instances_kept_for_test() const { return instances_kept_; }  // (round 458: GPU views whose instance array was kept)
   uint64_t instances_built_for_test() const { return instances_built_; }  // (round 458: ... and those that gathered it)
   /* Round 471: the items of a GPU view's gather whose instances were copied from the last frame's / made again, the

@@ -326,6 +326,8 @@ uint64_t Editor::static_overlays_key() const {
   auto mix = [&](uint64_t v) { h = (h ^ v) * 1099511628211ull; };
   for (uint64_t id : selection_) mix(id);
   mix(selection_.size());
+  mix(active_);  // A different selected object can acquire the through-wall outline.
+  mix(auto_colliders_.pending(active_) != nullptr);
   mix((uint64_t)shading_);
   mix((uint64_t)show_outline_ | (uint64_t)edit_mode_ << 1);
   mix((uint64_t)edit_obj_);

@@ -365,7 +365,10 @@ void Editor::draw_colliders() {
     const ColliderComponent *c = g.get<ColliderComponent>();
     if (!c || !c->enabled || !g.active_in_hierarchy()) return;
     const bool mesh = c->shape == (int)ColliderShape::Mesh;
-    if (mesh && !inspecting) return;
+    // Dynamic Mesh colliders are cooked as hulls. Source triangles could
+    // falsely suggest an opening in a moving wall.
+    const auto *body = mesh ? g.get<Rigidbody>() : nullptr;
+    if (mesh && (!inspecting || (body && body->enabled))) return;
     const Mesh *shape = mesh ? g.evaluated_mesh() : collider_wire(g, *c);
     if (!shape) return;
     const Mat4 &w = g.world_matrix();
