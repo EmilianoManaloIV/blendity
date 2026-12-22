@@ -36,6 +36,7 @@ struct Group992 {
     ed.mark_changed_for_test("Arrange Blockouts");
     ed.command("blockout rebuild");
     ed.command("blockout wait");
+    ed.step_frame_headless();  // Keep the fixture as its own history step.
   }
   void select(GameObject *g, bool add = false) { ed.select_for_test(g->id,add); }
 };
@@ -66,12 +67,14 @@ void tests_round992() {
     Group992 s;
     s.select(s.group);
     s.ed.command("blockout set cell 0.25");
+    s.ed.step_frame_headless();
     CHECK(s.a->get<Blockout>()->cell==0.25f && s.b->get<Blockout>()->cell==0.25f);
     CHECK(s.other->get<Blockout>()->cell!=0.25f);
     s.select(s.a,true);
     s.select(s.piece,true);
     const auto depth = s.ed.undo_depth_for_test();
     s.ed.command("blockout set texscale 3");
+    s.ed.step_frame_headless();  // Undo commits at the frame boundary.
     CHECK(s.ed.undo_depth_for_test()==depth+1);
     CHECK(s.a->get<Blockout>()->texture_scale==3 && s.b->get<Blockout>()->texture_scale==3);
     CHECK(s.other->get<Blockout>()->texture_scale==1);
@@ -89,6 +92,7 @@ void tests_round992() {
     s.ed.command("blockout set texscale 9");
     s.ed.command("blockout set method field");
     s.ed.command("blockout bake");
+    s.ed.step_frame_headless();
     CHECK(s.ed.undo_depth_for_test()==depth);
     for (auto *g : {s.a,s.b,s.other}) {
       const auto *bo = g->get<Blockout>();
