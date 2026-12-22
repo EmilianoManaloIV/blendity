@@ -327,7 +327,9 @@ void FBlendityLinkApplier::FillDescription(const blendity_link::GlbMesh& G, FMes
 	{
 		const FPolygonGroupID Group = Desc.CreatePolygonGroup();
 		for (size_t T = 0; T + 2 < Tris.size(); T += 3)
-			Desc.CreateTriangle(Group, {Instances[Tris[T]], Instances[Tris[T + 1]], Instances[Tris[T + 2]]});
+			// The protocol keeps cross products aligned with vertex normals. Unreal mesh
+			// descriptions use clockwise front faces for rendering and Chaos queries.
+			Desc.CreateTriangle(Group, {Instances[Tris[T]], Instances[Tris[T + 2]], Instances[Tris[T + 1]]});
 	}
 	Desc.ResumeVertexInstanceIndexing();
 	Desc.ResumeEdgeIndexing();

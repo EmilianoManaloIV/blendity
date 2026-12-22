@@ -6,3 +6,4 @@
 - Allow large compound snapshots in Blendity, Unity, Godot, Unreal and Blender. Honor older receivers' advertised limits and keep byte and hull validation.
 
 **Checks** Verify whole-owner replacement, retirement and large-set decoding past 64 and 128 parts.
+- Correct Unreal mesh front faces so downward collision queries hit imported stairs.

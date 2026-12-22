@@ -76,6 +76,25 @@ bool FBlendityLinkReplayTest::RunTest(const FString&)
 		TestTrue(FString::Printf(TEXT("the Crate's LODs: %d"), Mesh ? Mesh->GetNumLODs() : 0), Mesh && Mesh->GetNumLODs() == 3);
 		if (Mesh && Mesh->GetRenderData() && Mesh->GetNumLODs() == 3)
 			TestTrue(TEXT("LOD 1 from half the screen"), FMath::IsNearlyEqual(Mesh->GetRenderData()->ScreenSize[1].Default, 0.5f, 1e-5f));
+		// One-sided mesh collision rejects rays arriving from the back. Verify each
+		// front faces outward in the actual render buffer used to cook the collider.
+		if (Mesh && Mesh->GetRenderData() && Mesh->GetNumLODs() > 0)
+		{
+			const auto& Lod = Mesh->GetRenderData()->LODResources[0];
+			const auto& Positions = Lod.VertexBuffers.PositionVertexBuffer;
+			const auto Indices = Lod.IndexBuffer.GetArrayView();
+			int32 Outward = 0;
+			for (int32 I = 0; I + 2 < Indices.Num(); I += 3)
+			{
+				const FVector3f A = Positions.VertexPosition(Indices[I]);
+				const FVector3f B = Positions.VertexPosition(Indices[I + 1]);
+				const FVector3f C = Positions.VertexPosition(Indices[I + 2]);
+				const FVector3f Front = FVector3f::CrossProduct(C - A, B - A);
+				const FVector3f Normal = Lod.VertexBuffers.StaticMeshVertexBuffer.VertexTangentZ(Indices[I]);
+				if (FVector3f::DotProduct(Front, Normal) > 0.f) ++Outward;
+			}
+			TestTrue(TEXT("Crate triangle fronts agree with imported normals"), Outward > 0 && Outward * 3 == Indices.Num());
+		}
 		UBodySetup* Body = Mesh ? Mesh->GetBodySetup() : nullptr;
 		const FKBoxElem* Box2 = Body && Body->AggGeom.BoxElems.Num() == 1 ? &Body->AggGeom.BoxElems[0] : nullptr;
 		TestTrue(TEXT("the Crate's box collider"), Box2 && FMath::IsNearlyEqual(Box2->Z, 200.0, 1e-3) && FMath::IsNearlyEqual(Box2->X, 100.0, 1e-3) &&
