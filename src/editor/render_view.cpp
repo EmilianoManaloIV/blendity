@@ -744,6 +744,7 @@ uint64_t light_bake_key(const GameObject &g, size_t ordinal) {
 namespace {
 struct EmitterPose {
   Vec3 p{}, forward{0,0,1}, right{1,0,0};
+  bool oriented = false;  // Translation alone keeps the authored light frame.
 };
 bool finite_pose(Vec3 p) { return finite_bits(p.x) && finite_bits(p.y) && finite_bits(p.z); }
 
@@ -777,6 +778,7 @@ void array_emitters(std::vector<EmitterPose> &poses, const ArrayModifier &a) {
         pose.p = turn.rotate(pose.p);
         pose.forward = turn.rotate(pose.forward);
         pose.right = turn.rotate(pose.right);
+        pose.oriented = true;
       } else pose.p += offset * float(i);
       poses.push_back(pose);
     }
@@ -801,6 +803,7 @@ void bend_emitters(std::vector<EmitterPose> &poses, const GameObject &g, const C
     pose.p = p + lateral(pose.p) * radius;
     pose.forward = rotate(pose.forward);
     pose.right = rotate(pose.right);
+    pose.oriented = true;
   }
 }
 }  // namespace
@@ -822,6 +825,7 @@ void append_render_lights(std::vector<RenderLight> &out, const GameObject &g, co
           copy.p[axis] *= -1;
           copy.forward[axis] *= -1;
           copy.right[axis] *= -1;
+          copy.oriented = true;
           poses.push_back(copy);
         }
       }
@@ -830,12 +834,20 @@ void append_render_lights(std::vector<RenderLight> &out, const GameObject &g, co
   const size_t before = out.size();
   if (!poses.empty()) {
     const auto &world = g.world_matrix();
-    const auto rotation = g.world_rotation();
     for (const auto &pose : poses) {
       auto light = base;
       light.position = world.point(pose.p);
-      light.direction = normalize(rotation.rotate(pose.forward));
-      light.right = normalize(rotation.rotate(pose.right));
+      if (pose.oriented) {
+        // The path was sampled in inverse world space. Undo that full linear transform,
+        // including reflection, and rebuild a perpendicular right axis for area lights.
+        const Vec3 forward = normalize(world.dir(pose.forward));
+        const Vec3 up = cross(forward, world.dir(pose.right));
+        const Vec3 right = normalize(cross(up, forward));
+        if (length_sq(forward) > 0.5f && length_sq(right) > 0.5f) {
+          light.direction = forward;
+          light.right = right;
+        }  // A collapsed frame falls back to the source orientation.
+      }
       if (finite_pose(light.position) && finite_pose(light.direction) && finite_pose(light.right))
         out.push_back(light);
     }

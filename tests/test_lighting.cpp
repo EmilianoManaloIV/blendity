@@ -13480,6 +13480,45 @@ static void tests_light_modifiers_0986() {
     CHECK(fallback.size() == 1 && fallback[0].position.x == 10);
   });
 
+  test("0986: a path keeps its world tangent under stretched and reflected light parents", [] {
+    Scene scene;
+    auto *path = scene.create("Diagonal");
+    auto *curve = path->add<Curve>();
+    curve->type = 2;
+    curve->points = {{{0,0,0}},{{1,0,1}}};
+    auto *rig = scene.create("Rig");
+    auto *lamp = scene.create("Area", rig);
+    auto *light = lamp->add<Light>();
+    light->type = 3;
+    auto *array = lamp->add<ArrayModifier>();
+    array->relative_offset = {0,0,0.25f};
+    auto *bend = lamp->add<CurveModifier>();
+    bend->deform_axis = 2;
+    for (Vec3 scale : {Vec3(2,1,1), Vec3(-2,1,1), Vec3(2,1,-1)}) {
+      rig->set_local_scale(scale);
+      const auto base = to_render_light(*lamp,*light);
+      std::vector<RenderLight> copies;
+      bend->object = path->name;
+      append_render_lights(copies,*lamp,base,true);
+      CHECK(copies.size() == 3);
+      const auto diagonal = normalize(Vec3(1,0,1));
+      for (const auto &copy : copies) {
+        CHECK_NEAR(length(copy.direction-diagonal),0.f,1e-5f);
+        CHECK_NEAR(length(copy.right),1.f,1e-5f);
+        CHECK_NEAR(dot(copy.right,copy.direction),0.f,1e-5f);
+        CHECK_NEAR(copy.position.x,copy.position.z,1e-5f);
+      }
+      copies.clear();
+      bend->object.clear();
+      append_render_lights(copies,*lamp,base,false);
+      CHECK(copies.size() == 3);
+      for (const auto &copy : copies) {
+        CHECK(length_sq(copy.direction-base.direction) == 0);
+        CHECK(length_sq(copy.right-base.right) == 0);
+      }
+    }
+  });
+
   test("0986: radial, mirrored and nested arrays stay local and respect the per-light limit", [] {
     Scene scene;
     auto *parent = scene.create("Rig");
