@@ -94,6 +94,7 @@ struct MeshLines;  // (blockout_mesh.cpp: a mesh solid's triangles, found by the
  * planes. */
 struct Solid {
   uint32_t piece = 0;  // its piece's place in the cluster's piece list
+  bool preserve_surfaces = false;
   Role role = Role::Add;
   bool subtract = false;   // it takes away (a Subtract piece, a room's air): the result shows its faces from the back
   uint32_t side_base = 0;  // added to its faces' sides in what a face reports (kSideShell for a room's shell)

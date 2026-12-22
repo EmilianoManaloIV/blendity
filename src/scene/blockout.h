@@ -82,6 +82,7 @@ struct Piece {
   uint64_t mesh_key = 0;
   bool stacked_intersect = false;  // a closed mesh produced by an Intersect piece's modifier stack
   bool stacked_material = false;  // architectural surface class stored in each mesh face's material slot
+  bool preserve_surfaces = false;  // retain distinct source sides at coplanar material boundaries
   std::shared_ptr<const RoomStack> room_stack;
   std::vector<Vec3> points;  // convex: its corners (4 to 64, finite, with volume; not a room; Blend is not read)
   float blend = 0.0f;     // the Blend radius, in the Blockout's units: the join with what the piece touches is rounded by it (ADR 0130)

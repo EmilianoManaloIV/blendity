@@ -7,6 +7,7 @@
 // to it working: the shared material instances, texture paths and the
 // .scene files that mention it.
 #include "editor.h"
+#include "../scene/blockout_object.h"
 #include "../texture/procedural_texture.h"
 
 #include <algorithm>
@@ -91,6 +92,14 @@ void Editor::retarget_clip_references(const std::string &from, const std::string
     s->for_each([&](GameObject &g) {
       if (Animation *an = g.get<Animation>()) moved(an->clip);
       if (Sequencer *sq = g.get<Sequencer>()) moved(sq->sequence);
+      // Blockout rebuilds use these project paths even after Undo or Unbake.
+      if (auto *b = g.get<Blockout>()) for (auto &path : b->material) moved(path);
+      if (auto *b = g.get<BlockoutBaked>()) for (auto &path : b->material) moved(path);
+      if (auto *part = g.get<BlockoutLeaf>()) moved(part->material);
+      if (auto *p = g.get<BlockoutPiece>()) {
+        for (auto &path : p->material) moved(path);
+        for (auto &face : p->face_surfaces) moved(face.material);
+      }
     });
   };
   fix_scene(scene_.get());

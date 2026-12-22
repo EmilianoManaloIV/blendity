@@ -2140,7 +2140,101 @@ static void tests_round571() {
   });
 }
 
+static void tests_round987_surfaces() {
+  test("0987: interior and outside wall overrides follow outline splits, scene saves and project moves", [] {
+    Scene scene;
+    GameObject *bo = scene.create("Blockout");
+    bo->add<Blockout>();
+    auto *room = scene.create("Walls",bo)->add<BlockoutPiece>();
+    room->shape = (int)blockout::Shape::Outline;
+    room->room = true;
+    room->outline = {{0,0},{3,0},{3,3},{0,3}};
+    room->texture_scale = 2;
+    room->class_scale[kClassFloor] = 4;
+    room->material_blend = 0.25f;
+    room->material[kClassWalls] = "Assets/Old/Inside.mat";
+    CHECK(!room->set_face_surface(blockout::kSideBlend,"invalid",1));
+    CHECK(!room->set_face_surface(blockout::kSideInner,"invalid",1));
+    CHECK(!room->set_face_surface(blockout::kSideRoomClass,"invalid",1));
+    CHECK(room->set_face_surface(4,"",0.75f));
+    CHECK(room->set_face_surface(3,"Assets/Old/Tile.mat",0.5f,0));
+    CHECK(room->set_face_surface(blockout::kSideShell+3,"Assets/Old/Brick.mat",0));
+    CHECK(!room->set_face_surface(3,"Assets/Old/Tile.mat",0.5f,0));
+    blockout_outline_insert(*room,1);
+    CHECK(room->face_surfaces.size()==5);
+    CHECK(room->face_surface(5) && room->face_surface(5)->scale==0.75f);
+    const auto dir = fs::join(test_dir(),"surface987");
+    fs::make_dirs(dir);
+    const auto file = fs::join(dir,"Walls.scene");
+    CHECK(fs::write_file(file,save_scene_text(scene)));
+    CHECK(retarget_scene_files(dir,"Assets/Old","Assets/New")==1);
+    Scene reopened;
+    std::string error;
+    CHECK(load_scene(file,reopened,error));
+    auto *object = reopened.find_by_name("Walls");
+    const auto *p = object ? object->get<BlockoutPiece>() : nullptr;
+    CHECK(p && p->face_surfaces.size()==5);
+    if (!p) return;
+    CHECK(p->texture_scale==2 && p->class_scale[kClassFloor]==4 && p->material_blend==0.25f);
+    CHECK(p->material[kClassWalls]=="Assets/New/Inside.mat");
+    for (uint32_t side : {3u,4u}) {
+      const auto *inside = p->face_surface(side), *outside = p->face_surface(blockout::kSideShell+side);
+      CHECK(inside && inside->material=="Assets/New/Tile.mat" && inside->scale==0.5f && inside->blend==0);
+      CHECK(outside && outside->material=="Assets/New/Brick.mat" && outside->scale==0 && outside->blend==-1);
+    }
+    CHECK(room->set_face_surface(3,"",0) && !room->face_surface(3) && room->face_surface(4));
+  });
+
+  test("0987: touching pieces retain separate top materials and independent face, class and piece UV scales", [] {
+    Scene scene;
+    GameObject *bo = scene.create("Blockout");
+    auto *owner = bo->add<Blockout>();
+    owner->material[kClassSolid] = "Base.mat";
+    auto *left = scene.create("Left",bo);
+    auto *right = scene.create("Right",bo);
+    auto *a = left->add<BlockoutPiece>();
+    auto *b = right->add<BlockoutPiece>();
+    right->set_local_position({1,0,0});
+    std::vector<blockout::Piece> pieces;
+    blockout::Settings settings;
+    BlockoutSnapshotNotes notes;
+    auto snapshot = [&]() {
+      blockout_snapshot(*bo,pieces,settings,&notes);
+      return blockout_snapshot_hash(pieces,settings,&notes);
+    };
+    auto prior = snapshot();
+    CHECK(a->set_face_surface(3,"Tile.mat",0.5f));
+    auto assigned = snapshot();
+    CHECK(assigned!=prior);
+    a->class_scale[kClassSolid] = 2;
+    b->texture_scale = 4;
+    CHECK(snapshot()!=assigned);
+    CHECK(pieces.size()==2 && pieces[0].preserve_surfaces && pieces[1].preserve_surfaces);
+    for (auto path : {blockout::Path::Field,blockout::Path::Auto}) {
+      settings.path = path;
+      Mesh mesh;
+      blockout::Faces faces;
+      CHECK(blockout::build(pieces,settings,mesh,&faces));
+      const auto slots = blockout_finish_mesh(mesh,faces,pieces,notes.surface);
+      CHECK(slots.size()==2 && slots[0]=="Base.mat" && slots[1]=="Tile.mat");
+      bool left_top = false, right_top = false;
+      for (size_t f=0; f<mesh.face_count(); ++f) {
+        const bool l = faces.piece[f]==left->id, top = faces.side[f]==3;
+        left_top |= l && top;
+        right_top |= !l && top;
+        CHECK(mesh.material_of(f)==(l && top ? 1 : 0));
+        const float scale = !l ? 4.0f : top ? 0.5f : 2.0f;
+        const auto c = mesh.face_offsets[f];
+        const float metres = length(mesh.positions[mesh.corner_verts[c+1]]-mesh.positions[mesh.corner_verts[c]]);
+        CHECK(std::fabs(length(mesh.uvs[c+1]-mesh.uvs[c])*scale-metres)<1e-4f);
+      }
+      CHECK(left_top && right_top);
+    }
+  });
+}
+
 void tests_round547() {
+  tests_round987_surfaces();
   tests_round547_leaf();
   tests_round547_objects();
   tests_round547_survive();

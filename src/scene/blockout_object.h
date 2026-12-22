@@ -73,6 +73,15 @@ int blockout_face_class(const blockout::Piece &piece, uint32_t side);
 /* What the build needs besides the kernel's pieces (round 482): the materials (project paths of .mat files; empty is the default
  * material), the texture scale and each piece's own materials, offset and rotation - in the order of the snapshot's pieces. It is part
  * of the snapshot's hash, so a change of any of it builds again. */
+// Authored side, never a generated polygon index. Zero scale and negative blend inherit.
+struct BlockoutFaceSurface {
+  uint32_t side = 0;
+  std::string material;
+  float scale = 0.0f;
+  float blend = -1.0f;
+};
+bool blockout_surface_side(uint32_t side);
+
 struct BlockoutSurface {
   float scale = 1.0f;                       // metres a texture tile
   std::string materials[kBlockoutClasses];  // the Blockout's
@@ -81,6 +90,8 @@ struct BlockoutSurface {
     std::string materials[kBlockoutClasses];  // the piece's own (empty: the Blockout's)
     float offset_u = 0.0f, offset_v = 0.0f, rotation = 0.0f;
     bool mesh_reference = false;
+    float texture_scale = 0.0f, class_scale[kBlockoutClasses] = {}, material_blend = 0.0f;
+    std::vector<BlockoutFaceSurface> face_surfaces;
   };
   std::vector<Piece> pieces;
   /* Round 514 (ADR 0138): the pieces that carry a modifier stack - their place in the snapshot's piece list, the key of the evaluated
@@ -298,6 +309,11 @@ struct BlockoutPiece : ComponentBase<BlockoutPiece> {
    * (tiles) and how far it is turned (degrees). */
   std::string material[kBlockoutClasses];
   float texture_offset_u = 0.0f, texture_offset_v = 0.0f, texture_rotation = 0.0f;
+  float texture_scale = 0.0f, class_scale[kBlockoutClasses] = {}, material_blend = 0.0f;
+  std::vector<BlockoutFaceSurface> face_surfaces;  // sorted by side
+  const BlockoutFaceSurface *face_surface(uint32_t side) const;
+  // Return whether anything changed. Empty material + inherited scale and blend removes an assignment.
+  bool set_face_surface(uint32_t side, const std::string &material, float scale, float blend = -1.0f);
   bool has_class(int cls) const;  // whether the piece makes faces of this class (its Inspector shows those materials)
   void reflect(Reflector &r) override;
   /* Made safe for the kernel. A mesh piece looks its object up: `mesh_why` (when given) gets the reason it cannot be used, empty when it can,
