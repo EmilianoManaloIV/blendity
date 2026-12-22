@@ -4794,7 +4794,7 @@ class Editor {
   void blockout_menu_items(bool child);  // (the GameObject menu's, the Hierarchy's + and the Tools window's: New Blockout, Add / Subtract Box, Cylinder, Sphere)
   bool blockout_box_select(GameObject &g, const Recti &view, const Recti &box);  // (a box select over a Blockout: its pieces under the box; false: none to name)
   struct BlockoutOwners;  // (the pieces a Blockout's mesh was built from, for naming a face shared by several: blockout_editor.cpp)
-  uint64_t blockout_pick_piece(GameObject &g, int view_x, int view_y, const BlockoutOwners *owners = nullptr);  // (the piece that made the face under a view pixel; 0: none)
+  uint64_t blockout_pick_piece(GameObject &g, int view_x, int view_y, const BlockoutOwners *owners = nullptr, uint32_t *picked_side = nullptr);  // (the piece that made the face under a view pixel; 0: none)
   bool blockout_hit(GameObject &g, int view_x, int view_y, BlockoutHit &out, const BlockoutOwners *owners = nullptr);  // (round 478: the face under a view pixel, with its piece, side, point and normal)
   bool blockout_wall_under_mouse(GameObject &bo, BlockoutHit &out);  // (round 478: a room's wall under the mouse in the Scene view)
   bool blockout_first_wall(GameObject &bo, const GameObject &room, BlockoutHit &out);  // (round 478; round 499: the middle of a room's most upright wall - -X of an upright room's air; false when none is within 2 degrees of vertical)
@@ -4803,6 +4803,10 @@ class Editor {
   static constexpr float kOpeningWallLean = 0.0348995f;  // (how far from vertical a wall may lean for a door or window: 2 degrees, sin 2 deg; round 513 shares it with Draw Piece)
   void blockout_set_command(const std::vector<std::string> &t);  // (round 478: blockout set wall|floor|ceiling|walls|opentop <value>)
   void draw_blockout_extras(GameObject &g, Blockout &b, ui::Layout &lay);  // (the Inspector's status lines)
+  void draw_blockout_face(GameObject &g, BlockoutPiece &bp, ui::Layout &lay);
+  uint64_t blockout_face_owner_ = 0;
+  uint32_t blockout_face_side_ = 0;
+  bool blockout_face_open_ = false;
   void draw_blockout_piece_extras(GameObject &g, BlockoutPiece &bp, ui::Layout &lay);  // (round 496: Apply Scale to Size)
   /* Round 515 (task 0497, ADR 0136): a door's leaves are objects (BlockoutLeaf) the editor makes and keeps in step with the door's numbers, on each walk of update_blockouts. */
   void blockout_sync_leaves();
@@ -8321,7 +8325,7 @@ class Editor {
   bool blockout_stack_changes_faces(const GameObject &g) const;  // (a shown modifier that is no deformer: the drawn faces are not the pieces' own)
   bool blockout_pick_takes_whole(const GameObject &g);           // (a click on such a Blockout selects it, not a piece; says why once)
   uint64_t blockout_whole_said_ = 0;                             // the Blockout that was last told so
-  uint64_t blockout_pick_piece_shown(GameObject &g, int view_x, int view_y, const std::unique_ptr<blockout::FaceOwners> *owners = nullptr);  // (the piece of the DRAWN face under a pixel: through deformers; 0: none)
+  uint64_t blockout_pick_piece_shown(GameObject &g, int view_x, int view_y, const std::unique_ptr<blockout::FaceOwners> *owners = nullptr, uint32_t *picked_side = nullptr);  // (the piece of the DRAWN face under a pixel: through deformers; 0: none)
   bool blockout_box_select_shown(GameObject &g, const Recti &view, const Recti &box);  // (a box's pieces, through the drawn mesh)
   void blockout_stacks_settle(uint64_t obj = 0);                 // (the Blockouts' stacks brought to their pieces' meshes now: `blockout wait`)
   uint64_t eval_started_ = 0, eval_adopted_ = 0, eval_dropped_ = 0;  // (the worker's evaluations: begun, taken by the object, thrown away)
@@ -8372,6 +8376,7 @@ class Editor {
   bool eval_jobs_running_for_test() const { return !eval_jobs_.empty(); }
   /* Round 477 (ADR 0129): the live Blockout rebuild's counters - kernel calls made on the main thread (0 while workers are on),
    * builds started on a worker, meshes landed, jobs cancelled or superseded. */
+  uint32_t blockout_face_for_test(uint64_t piece) const { return piece == blockout_face_owner_ ? blockout_face_side_ : UINT32_MAX; }
   uint64_t blockout_main_builds_for_test() const { return blockout_main_builds_; }
   bool unbake_dialog_open_for_test() const { return dialog_ == Dialog::Unbake; }  // (round 482: Unbake of an edited mesh waits for the dialog's answer)
   bool blockout_baked_edited_for_test(const GameObject &g) const { return blockout_baked_edited(g); }

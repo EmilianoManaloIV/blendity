@@ -1456,11 +1456,12 @@ bool Editor::blockout_hit(GameObject &g, int view_x, int view_y, BlockoutHit &ou
 
 /* The piece that made the face under a view pixel; 0 when there is none to name - a blended face, a mesh whose origins are not
  * its own, a piece that is gone or another Blockout's. */
-uint64_t Editor::blockout_pick_piece(GameObject &g, int view_x, int view_y, const BlockoutOwners *owners) {
+uint64_t Editor::blockout_pick_piece(GameObject &g, int view_x, int view_y, const BlockoutOwners *owners, uint32_t *picked_side) {
   BlockoutHit hit;
   if (!blockout_hit(g, view_x, view_y, hit, owners)) return 0;
   const GameObject *piece = scene_->find(hit.piece);
   if (!piece || !piece->get<BlockoutPiece>()) return 0;
+  if (picked_side) *picked_side = hit.side;
   return blockout_of_piece(*piece) == &g ? piece->id : 0;  // (a duplicate holds its original's origins until its own build lands)
 }
 
@@ -2019,7 +2020,97 @@ void Editor::blockout_turn_command(const std::vector<std::string> &t) {
 }
 
 /* The Inspector's extras for a piece (round 496): Turn 90 for a wedge, stairs or arch, and a scale an older scene left on it, folded into its numbers. */
+namespace {
+std::vector<std::pair<uint32_t, std::string>> face_choices(GameObject &g, const BlockoutPiece &bp) {
+  using namespace blockout;
+  std::vector<std::pair<uint32_t, std::string>> choices;
+  if (bp.is_preset()) return choices;
+  std::vector<std::string> names;
+  switch ((Shape)bp.shape) {
+    case Shape::Box: names = {"Wall -X", "Wall +X", bp.is_room() ? "Floor" : "Bottom", bp.is_room() ? "Ceiling" : "Top", "Wall -Z", "Wall +Z"}; break;
+    case Shape::Cylinder: names = {"Side", "Bottom", "Top"}; break;
+    case Shape::Sphere: names = {"Surface"}; break;
+    case Shape::Wedge: names = {"Wall -X", "Wall +X", "Bottom", "Slope", "End -Z"}; break;
+    case Shape::Stairs: names = {"Side -X", "Side +X", "Underside", "Treads", "Risers", "Back +Z"}; break;
+    case Shape::Arch: names = {"Inner curve", "Outer curve", "Side -Z", "Side +Z", "End 1", "End 2"}; break;
+    case Shape::Outline:
+      names = {"Bottom", "Top"};
+      for (size_t i = 0; i < bp.outline.size(); i++) names.push_back("Wall " + std::to_string(i + 1));
+      break;
+    case Shape::Convex:
+    case Shape::Mesh: {
+      GameObject *root = blockout_of_piece(g);
+      if (!root) break;
+      const auto &faces = root->get<Blockout>()->state.faces;
+      std::vector<uint32_t> ids;
+      for (size_t i = 0; i < faces.piece.size() && i < faces.side.size(); i++)
+        if (blockout_piece_owner(faces.piece[i]) == g.id && blockout_surface_side(faces.side[i])) ids.push_back(faces.side[i]);
+      for (const auto &f : bp.face_surfaces) ids.push_back(f.side);
+      std::sort(ids.begin(), ids.end());
+      ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
+      for (uint32_t id : ids) choices.emplace_back(id, "Face " + std::to_string(id));
+      break;
+    }
+  }
+  for (int outside = 0; outside <= (int)bp.is_room(); outside++)
+    for (uint32_t i = 0; i < names.size(); i++)
+      choices.emplace_back(i + (outside ? kSideShell : 0), (outside ? "Outside " : "") + names[i]);
+  return choices;
+}
+}  // namespace
+
+void Editor::draw_blockout_face(GameObject &g, BlockoutPiece &bp, ui::Layout &lay) {
+  auto &u = ui_;
+  if (bp.is_preset() || !blockout_of_piece(g) || !u.foldout(lay.row(), "Face Material", blockout_face_open_)) return;
+  const auto choices = face_choices(g, bp);
+  if (choices.empty()) return u.label(lay.row(), "No editable faces");
+  std::vector<const char *> labels;
+  int index = 0;
+  for (const auto &choice : choices) {
+    if (blockout_face_owner_ == g.id && blockout_face_side_ == choice.first) index = (int)labels.size();
+    labels.push_back(choice.second.c_str());
+  }
+  u.combo(u.id("surface_side"), lay.row(), index, labels.data(), (int)labels.size());
+  blockout_face_owner_ = g.id;
+  const uint32_t side = blockout_face_side_ = choices[index].first;
+  u.push_id(u.id((uint64_t)side));
+  const auto *old = bp.face_surface(side);
+  BlockoutFaceSurface edit = old ? *old : BlockoutFaceSurface{};
+  const auto &paths = material_asset_paths();
+  labels = {"Inherit material"};
+  int material = 0;
+  for (const auto &path : paths) {
+    if (path == edit.material) material = (int)labels.size();
+    labels.push_back(path.c_str());
+  }
+  if (!material && !edit.material.empty()) {
+    material = (int)labels.size();
+    labels.push_back(edit.material.c_str());
+  }
+  bool changed = u.combo(u.id("surface_material"), lay.row(), material, labels.data(), (int)labels.size());
+  if (changed) edit.material = material ? labels[material] : "";
+  u.label(lay.row(), "Metres per tile (0 inherits)");
+  changed |= u.float_field(u.id("surface_scale"), lay.row(), edit.scale, 0.01f, 0, 1000);
+  const char *modes[] = {"Inherit seam", "Sharp seam", "Blend materials"};
+  int mode = edit.blend < 0 ? 0 : edit.blend == 0 ? 1 : 2;
+  if (u.combo(u.id("surface_seam"), lay.row(), mode, modes, 3)) {
+    edit.blend = mode == 0 ? -1.0f : mode == 1 ? 0.0f : 0.1f;
+    changed = true;
+  }
+  if (mode == 2) {
+    u.label(lay.row(), "Blend reach per side (m)");
+    changed |= u.float_field(u.id("surface_width"), lay.row(), edit.blend, 0.005f, 0.001f, 100);
+  }
+  if (old && u.button(lay.row(), "Reset This Face")) edit = BlockoutFaceSurface{}, changed = true;
+  u.pop_id();
+  if (changed && bp.set_face_surface(side, edit.material, edit.scale, edit.blend)) {
+    update_blockouts(true);
+    mark_changed("Edit Blockout Face");
+  }
+}
+
 void Editor::draw_blockout_piece_extras(GameObject &g, BlockoutPiece &bp, ui::Layout &lay) {
+  draw_blockout_face(g, bp, lay);
   auto &u = ui_;
   if (blockout_turnable(bp) && blockout_of_piece(g)) {
     const Recti turn = lay.row(u.row_h() + u.px(2));
@@ -2309,6 +2400,32 @@ void Editor::blockout_surface_command(const std::vector<std::string> &t) {
     if (BlockoutPiece *bp = g->get<BlockoutPiece>(); bp && blockout_of_piece(*g)) pieces.push_back(bp), note(blockout_of_piece(*g));  // (a piece stands for its own Blockout)
     if (g->get<Blockout>()) note(g);
   }
+  if (key == "face") {
+    const auto selected = selected_objects(false);
+    if (pieces.size() != 1 || selected.size() != 1 || t.size() != 7 || t[3].empty() ||
+        t[3].find_first_not_of("0123456789") != std::string::npos)
+      return Log::warn("Select one piece and use blockout set face <side> <material|none> <metres|0> <seam|-1>");
+    const auto id = std::strtoull(t[3].c_str(), nullptr, 10);
+    const auto choices = face_choices(*selected.front(), *pieces.front());
+    if (std::none_of(choices.begin(), choices.end(), [id](const auto &item) { return item.first == id; }))
+      return Log::warn("That side does not belong to this piece");
+    auto number = [](const std::string &s, float &v) {
+      char *end = nullptr;
+      v = (float)std::strtod(s.c_str(), &end);
+      return !s.empty() && !*end && finite_bits(v);
+    };
+    float scale, width;
+    if (!number(t[5], scale) || (scale != 0 && (scale < 0.001f || scale > 1000)) ||
+        !number(t[6], width) || (width != -1 && (width < 0 || width > 100)))
+      return Log::warn("Use 0 or 0.001 to 1000 metres per tile, and -1 or 0 to 100 metres for the seam");
+    std::string path;
+    if (!blockout_material_path(t[4], path)) return;
+    if (pieces.front()->set_face_surface((uint32_t)id, path, scale, width)) {
+      update_blockouts(true);
+      mark_changed("Edit Blockout Face");
+    }
+    return;
+  }
   if (key == "material" && t.size() > 3 && !pieces.empty()) blockouts.clear();  // (selected pieces: their own materials)
   else pieces.clear();
   if (blockouts.empty() && pieces.empty()) scene_->for_each([&](GameObject &g) { if (g.get<Blockout>()) blockouts.push_back(&g); });
@@ -2478,7 +2595,7 @@ void Editor::blockout_command(const std::vector<std::string> &t) {
   else if (sub == "set") {
     const std::string key = t.size() > 2 ? to_lower(t[2]) : "", value = t.size() > 3 ? to_lower(t[3]) : "";
     if (key == "wall" || key == "floor" || key == "ceiling" || key == "walls" || key == "opentop" || key == "blend") return blockout_set_command(t);
-    if (key == "material" || key == "texscale") return blockout_surface_command(t);  // (round 482)
+    if (key == "face" || key == "material" || key == "texscale") return blockout_surface_command(t);
     if (!key.empty() && blockout_preset_command(t)) return;  // (round 500: a preset's number words)
     if (key == "style" || key == "frame" || key == "panes" || key == "glass" || key == "sillboard" || key == "leaf" || key == "open" || key == "hinge" || key == "slide" || key == "drum")
       return blockout_window_command(t);  // (round 498; doors' words round 499)
@@ -2799,10 +2916,12 @@ void Editor::blockout_sync_door(GameObject &door) {
     else let_go(*l);
   }
   if (!gone.empty()) scene_->destroy(gone);
-  const float open = blockout_door_open(*bp), scale = bo->safe_texture_scale();
+  const float open = blockout_door_open(*bp);
   std::vector<bool> fresh(plans.size(), false);
   for (size_t i = 0; i < plans.size(); i++) {
     const BlockoutLeafPlan &plan = plans[i];
+    const int cls = plan.part == kPartKindFrame ? kClassSolid : plan.part == kPartKindGlass ? kClassGlass : kClassLeaf;
+    const float scale = bp->class_scale[cls] > 0 ? bp->class_scale[cls] : bp->texture_scale > 0 ? bp->texture_scale : bo->safe_texture_scale();
     const std::string material = part_material(*bp, *bo, plan.part);
     const uint64_t key = blockout_leaf_key(plan, scale, material);
     if (!slot[i]) {

@@ -2051,6 +2051,7 @@ static void tests_round477() {
     CHECK(ed.project_to_window({0.0f, 0.5f, 0.0f}, px, py));  // (the pocket's floor, the cylinder's bottom)
     ed.clear_selection_for_test();
     r477_click(ed, px, py);
+    CHECK(ed.blockout_face_for_test(cut->id) == 1);  // cylinder bottom, independent of its triangles
     r34_steps(ed, 2);
     CHECK(ed.selection_size_for_test() == 1 && ed.active_object_for_test() == cut);
     int tx = 0, ty = 0;
@@ -12768,6 +12769,37 @@ bool r482_scratch_same(const GameObject &g) {
 }  // namespace
 
 static void tests_round482() {
+  test("0989: override room faces separately, reject bad values and undo one reset", [] {
+    Editor ed;
+    ed.init_headless(900, 600);
+    r477_empty_scene(ed);
+    GameObject *bo = r477_blockout(ed);
+    GameObject *room = r482_room(ed, *bo, "SurfaceRoom", {0, 0, 0}, {4.0f, 2.6f, 4.0f}, false);
+    r495_built(ed);
+    const auto a = r482_material("R989Blue", {0, 0, 1}), b = r482_material("R989Red", {1, 0, 0});
+    ed.select_for_test(room->id, false);
+    r477_settle(ed);
+    ed.command("blockout set face 0 " + a + " 2 0.1");
+    ed.command("blockout set face 1 " + b + " 3 0");
+    ed.command("blockout set face 65536 " + b + " 4 -1");
+    r495_built(ed);
+    auto *bp = room->get<BlockoutPiece>();
+    CHECK(bp->face_surfaces.size() == 3);
+    CHECK(bp->face_surface(0) && bp->face_surface(0)->material == a && bp->face_surface(0)->blend == 0.1f);
+    CHECK(bp->face_surface(1) && bp->face_surface(1)->material == b && bp->face_surface(1)->scale == 3);
+    CHECK(bp->face_surface(65536) && bp->face_surface(65536)->scale == 4);
+    for (const char *args : {"6 none 1 0", "0 none nan 0", "0 none 2 101", "0 Missing989 1 0", "0 none 1 -0.5"})
+      ed.command(std::string("blockout set face ") + args);
+    CHECK(bp->face_surfaces.size() == 3 && bp->face_surface(0) && bp->face_surface(0)->scale == 2);
+    r477_settle(ed);
+    ed.command("blockout set face 0 none 0 -1");
+    r477_settle(ed);
+    CHECK(!bp->face_surface(0) && bp->face_surface(1) && bp->face_surface(65536));
+    ed.command("undo");
+    room = r477_find(ed, "SurfaceRoom");
+    bp = room ? room->get<BlockoutPiece>() : nullptr;
+    CHECK(bp && bp->face_surface(0) && bp->face_surface(0)->material == a && bp->face_surfaces.size() == 3);
+  });
   /* ---- Criterion 1: a material for each class of face ---- */
   test("blockout materials: each class of a room with a door takes its material, a piece's override changes its own faces only, the slots hold each used material once in the fixed order and an empty one is the default", [] {
     Editor ed;

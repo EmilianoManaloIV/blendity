@@ -83,3 +83,11 @@ Select a piece in the Scene with a transform tool active. Hover a square for its
 - Boxes, wedges and straight stairs retain their six face handles. Cylinders use caps and radius. Edit outlines by dragging or inserting corners. Use the object's transform or source mesh for a referenced mesh. Counts, angles and styles stay in the Inspector.
 
 For exact console edits use `blockout handle upper 0.25`, `blockout handle postsize 0.02` or `blockout handle framewidth 0.01` on the matching piece. These distances move handles. Symmetric widths change on both sides.
+
+## Paint a wall or face
+
+Click a room wall in the Scene and open **Inspector > Face Material**. Check the selected side or choose another from the list. **Wall -X** and **Outside Wall -X** can have different finishes. Choose a project material and set **Metres per tile** to 2 for a two-metre repeat. Zero inherits the scale. **Reset This Face** restores all inherited settings on that side.
+
+For touching coplanar surfaces, choose **Blend materials** and set the reach on each side in metres. A reach of 0.1 m gives a 20 cm transition across the join. **Sharp seam** forces a hard boundary. These controls leave the geometry intact. Use compatible opaque materials with matching lighting modes. The native preview uses CPU rendering for active transitions. Baked and exported meshes keep separate material slots with sharp boundaries.
+
+For a selected box room, `blockout set face 0 Brick 2 0.1` edits the inside -X wall. Sides 0 through 5 are -X, +X, floor, ceiling, -Z and +Z. Add 65536 for the exterior. Use `blockout set face 0 none 0 -1` to reset that face.
