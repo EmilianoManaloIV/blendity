@@ -44,6 +44,9 @@ struct VersionControlState {
   std::future<Apply> job;
 
   std::vector<project_git::StatusEntry> entries;
+  enum class Files { All, Staged, Unstaged, Conflicts };
+  Files files = Files::All;
+  std::vector<size_t> staged, unstaged, conflicts;
   std::optional<project_git::Request> pending;
   std::string confirmation, selected, message, author_name, author_email, new_branch, preserve_as;
   std::vector<std::string> details, commit_files;

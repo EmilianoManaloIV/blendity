@@ -42,7 +42,22 @@ void accept_status(State &s, Result result) {
   s.inspected = true;
   s.snapshot = result.ok ? std::move(result.snapshot) : "";
   s.repository = result.ok && result.has_repository;
+  s.has_origin = result.has_origin || !result.origin_url.empty();
+  s.branches = std::move(result.branches);
+  if (!s.repository) s.picker_open = false;
   s.entries = std::move(result.entries);
+  // Rebuild once per status, even for a large worktree. MM belongs to both views.
+  s.staged.clear();
+  s.unstaged.clear();
+  s.conflicts.clear();
+  for (size_t i = 0; i < s.entries.size(); ++i) {
+    const auto &e = s.entries[i];
+    if (e.conflicted()) s.conflicts.push_back(i);
+    else {
+      if (e.index != ' ' && e.index != '?' && e.index != '!') s.staged.push_back(i);
+      if (e.working_tree != ' ' && e.working_tree != '!') s.unstaged.push_back(i);
+    }
+  }
   s.branch = std::move(result.branch);
   s.origin_url = std::move(result.origin_url);
   s.head_oid = std::move(result.head_oid);
@@ -51,9 +66,12 @@ void accept_status(State &s, Result result) {
   s.history.clear();
   s.history_selection.clear();
   s.history_page = 0;
+  s.files = State::Files::All;
   s.page = std::min(s.page, s.entries.empty() ? size_t(0) : (s.entries.size() - 1) / 12);
   const auto selected = std::find_if(s.entries.begin(), s.entries.end(), [&](const auto &e) { return e.path == s.selected; });
   if (selected == s.entries.end()) s.selected.clear();
+  s.details.clear();
+  s.detail_page = 0;
   if (!result.ok) s.notice = result.error;
 }
 
@@ -369,20 +387,22 @@ void Editor::draw_version_control(const Recti &r) {
   if (u.button(project, "Project Git", !s.github && !s.setup)) {
     if (s.setup) s.pending.reset();
     if (s.github) s.leave_github_review();
-    s.github = s.setup = false;
+    s.github = s.setup = s.picker_open = false;
   }
   u.tooltip("Inspect changes, commits and branches in this project.");
-  if (u.button(remote, "GitHub", s.github)) { s.github = true; s.setup = false; s.pending.reset(); }
+  if (u.button(remote, "GitHub", s.github)) { s.github = true; s.setup = s.picker_open = false; s.pending.reset(); }
   u.tooltip("Clone or publish a project, and browse or open GitHub pull requests.");
   if (u.button(settings, compact ? "Setup" : "Repository Setup", s.setup)) {
     if (!s.setup) s.pending.reset();
     if (s.github) s.leave_github_review();
     s.setup = true;
+    s.picker_open = false;
     s.github = false;
   }
   u.tooltip("Initialize project history or link an existing GitHub repository.");
   const auto directory = display(std::filesystem::u8path(s.root).generic_u8string());
-  const auto destination = s.branch.empty() ? directory : display(s.branch) + "  |  " + directory;
+  const auto destination = s.repository ? display(fs::filename(s.root)) + "  /  " + display(s.branch) +
+      (s.head_oid.empty() ? "" : "  " + s.head_oid.substr(0, 8)) : directory;
   u.label(row(tabs), destination, u.theme.text_dim);
   u.tooltip("Project " + directory + (s.branch.empty() ? "" : "\nBranch " + display(s.branch)) +
             (s.origin_url.empty() ? "" : "\nOrigin " + display(s.origin_url)));
@@ -434,12 +454,23 @@ void Editor::draw_version_control_git(const Recti &r) {
     run_git(s, make(Op::Status), "Refresh status");
     return;
   }
+  if (s.picker_open && s.repository && !s.pending && !s.setup) {
+    draw_branch_picker(r, [&](Op op, const std::string &name, bool remote) {
+      s.new_branch = name;
+      auto req = make(op);
+      req.remote_branch = remote && op == Op::SwitchBranch;
+      s.confirmation = (op == Op::CreateBranch ? "Create branch - " :
+                        req.remote_branch ? "Track and switch to origin/" : "Switch branch - ") + display(name);
+      s.pending = std::move(req);
+    });
+    return;
+  }
   const int h = u.row_h() + u.px(4);
   const auto commit_details = s.history_tab ? history_details(s) : std::vector<std::string>{};
   int rows = 6;
-  if (s.repository) rows += s.branches_tab ? 9 : 13 + static_cast<int>(std::min<size_t>(12, s.entries.size()));
+  if (s.repository) rows += s.branches_tab ? 10 : 17 + static_cast<int>(std::min<size_t>(12, s.entries.size()));
   rows += static_cast<int>(std::min<size_t>(12, s.details.size())) + 2;
-  if (s.setup) rows = 8;
+  if (s.setup) rows = 11;
   if (s.history_tab && !s.setup) {
     const auto drawn = std::min(history_page_size, s.history.size() - std::min(s.history.size(), s.history_page * history_page_size));
     rows = 8 + static_cast<int>(drawn + commit_details.size());
@@ -555,15 +586,18 @@ void Editor::draw_version_control_git(const Recti &r) {
   }
   if (s.setup) {
     label(s.repository ? "This project has a Git repository." : "Start Git history for this project.");
-    if (s.origin_url.empty()) {
+    label("Project  " + display(s.root));
+    u.tooltip(display(s.root));
+    if (!s.has_origin) {
       label("Existing GitHub repository URL (optional)");
       field("vcs_setup_url", s.setup_url, "https://github.com/owner/repository");
     } else {
-      label("Origin: " + display(s.origin_url));
+      label(s.origin_url.empty() ? "Origin configured outside GitHub HTTPS" : "Origin  " + display(s.origin_url));
+      if (button("Refresh status")) run_git(s, make(Op::Status), "Refresh status");
     }
     if (button("Preview repository setup")) {
       auto request = make(Op::PreviewSetup);
-      if (s.origin_url.empty()) request.origin_url = s.setup_url;
+      if (!s.has_origin) request.origin_url = s.setup_url;
       run_git(s, std::move(request), "Preview repository setup");
     }
     u.end_scroll();
@@ -575,7 +609,13 @@ void Editor::draw_version_control_git(const Recti &r) {
     u.end_scroll();
     return;
   }
-  label("Branch: " + display(s.branch));
+  const auto branch = "Branch  " + display(s.branch.empty() ? "Detached HEAD" : s.branch);
+  if (u.button(row(), branch)) {
+    s.picker_open = true;
+    u.end_scroll();
+    return;
+  }
+  u.tooltip("Search local and remote branches, switch or create a branch.");
   if (s.history_tab) {
     if (button("Changed files")) { s.history_tab = false; s.branches_tab = false; }
     if (button("Refresh history")) run_git(s, make(Op::HistoryGraph), "Refresh history");
@@ -602,21 +642,44 @@ void Editor::draw_version_control_git(const Recti &r) {
     if (button(what, enabled, why)) queue(make(op), what);
   };
   if (s.branches_tab) {
-    action("List branches", Op::Branches);
-    field("vcs_branch", s.new_branch, "Branch name");
-    action("Create branch", Op::CreateBranch, !s.new_branch.empty(), "Enter a branch name.");
-    action("Switch branch", Op::SwitchBranch, !s.new_branch.empty(), "Enter a branch name.");
-    action("Fetch", Op::Fetch);
-    action("Pull fast-forward", Op::PullFastForward);
-    action("Merge upstream", Op::PullMerge);
-    action("Push branch", Op::Push);
+    label(!s.has_origin ? "No origin configured" : s.origin_url.empty() ? "Origin outside GitHub HTTPS" :
+          "Origin  " + display(s.origin_url));
+    if (!s.origin_url.empty()) u.tooltip(display(s.origin_url));
+    if (!s.has_origin && button("Link repository")) s.setup = true;
+    const bool linked = !s.origin_url.empty();
+    if (linked && button("GitHub tools")) s.github = true;
+    const char *why = "Link a GitHub HTTPS origin in Repository Setup to sync.";
+    action("Fetch", Op::Fetch, linked, why);
+    action("Pull fast-forward", Op::PullFastForward, linked, why);
+    action("Merge upstream", Op::PullMerge, linked, why);
+    action("Push branch", Op::Push, linked, why);
   } else {
-    label("Index / working tree");
+    using Files = State::Files;
+    const std::vector<std::string> filters{"All " + std::to_string(s.entries.size()),
+        "Staged " + std::to_string(s.staged.size()), "Unstaged " + std::to_string(s.unstaged.size()),
+        "Conflicts " + std::to_string(s.conflicts.size())};
+    ui::Layout lay{{r.x + u.px(4), y, std::max(1, r.w - u.px(20)), r.h}, y, 0, h - u.px(3), u.px(3)};
+    const auto cells = u.button_cells(lay, filters);
+    for (size_t i = 0; i < filters.size(); ++i) {
+      if (u.button(cells[i], filters[i], i == static_cast<size_t>(s.files))) {
+        s.files = static_cast<Files>(i);
+        s.page = 0;
+        s.selected.clear();
+        s.details.clear();
+        s.conflict_reviewed = false;
+      }
+    }
+    y = lay.y;
+    const auto *subset = s.files == Files::Staged ? &s.staged : s.files == Files::Unstaged ? &s.unstaged :
+                         s.files == Files::Conflicts ? &s.conflicts : nullptr;
+    const size_t count = subset ? subset->size() : s.entries.size();
     if (s.entries.empty()) label("Working tree clean");
-    const auto first = std::min(s.page * 12, s.entries.size());
-    const auto end = std::min(first + 12, s.entries.size());
+    else if (!count) label("No files in this view");
+    else label("Index / working tree");
+    const auto first = std::min(s.page * 12, count);
+    const auto end = std::min(first + 12, count);
     for (size_t i = first; i < end; ++i) {
-      const auto &entry = s.entries[i];
+      const auto &entry = s.entries[subset ? (*subset)[i] : i];
       const auto text = std::string{entry.index, entry.working_tree} + "  " + display(entry.path) +
                         (entry.original_path.empty() ? "" : " (from " + display(entry.original_path) + ")");
       if (u.button(row(), text, s.selected == entry.path)) {
@@ -628,7 +691,7 @@ void Editor::draw_version_control_git(const Recti &r) {
       u.tooltip("Inspect " + display(entry.path));
     }
     if (first && button("Previous files")) --s.page;
-    if (end < s.entries.size() && button("More files")) ++s.page;
+    if (end < count && button("More files")) ++s.page;
     if (!s.selected.empty()) {
       const auto it = std::find_if(s.entries.begin(), s.entries.end(), [&](const auto &entry) { return entry.path == s.selected; });
       if (it != s.entries.end() && it->conflicted()) {

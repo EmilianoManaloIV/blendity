@@ -113,6 +113,55 @@ struct Panel {
 }  // namespace
 
 void run_version_control_tests() {
+  test("0975: filter changed paths without changing the index or hiding staged edits from review", [] {
+    Panel p;
+    auto normal = p.state().git_execute;
+    p.state().git_execute = [&](const git::Request &q, const std::atomic<bool> *cancel) {
+      auto r = normal(q, cancel);
+      r.entries.push_back({'M', 'M', "Assets/Both"});
+      r.entries.push_back({'?', '?', "Assets/New"});
+      return r;
+    };
+    if (!p.click("Refresh status") || !p.click("Staged 2") || !p.click("MM  Assets/Both")) return;
+    Recti r;
+    CHECK(!p.ed.button_rect_for_test("??  Assets/New", r));
+    if (!p.click("Unstaged 3")) return;
+    CHECK(p.state().selected.empty());
+    CHECK(p.ed.button_rect_for_test("MM  Assets/Both", r));
+    if (!p.click("??  Assets/New") || !p.click("Conflicts 1") || !p.click("UD  Assets/conflict.scene")) return;
+    p.state().message = "Both staged changes";
+    p.settle();
+    if (!p.click("Commit staged")) return;
+    CHECK(p.state().commit_files.size() == 2 && !p.last(git::Operation::Stage));
+    if (!p.click("Cancel confirmation") || !p.click("Branch  topic")) return;
+    CHECK(p.state().picker_open);
+    if (!p.click("Project Git")) return;
+    CHECK(!p.state().picker_open);
+  });
+  test("0975: project origin and current branch are explicit draft choices", [] {
+    Panel p;
+    if (!p.click("Branches and sync") || !p.click("GitHub tools") || !p.click("Draft PR") ||
+        !p.click("Use current branch") || !p.type("Pull request title", "Lighting") ||
+        !p.click("Review draft pull request")) return;
+    CHECK(p.github_calls.empty());
+    if (!p.click("Confirm GitHub action") || p.github_calls.empty()) return;
+    const auto &req = p.github_calls.back();
+    CHECK(req.op == gh::Op::Draft && req.repo_url == p.repo && req.branch == "topic");
+  });
+  test("0975: an existing unsupported origin cannot be replaced from setup", [] {
+    Panel p;
+    auto normal = p.state().git_execute;
+    p.state().git_execute = [&](const git::Request &q, const std::atomic<bool> *cancel) {
+      auto r = normal(q, cancel);
+      r.origin_url.clear();
+      r.has_origin = true;
+      return r;
+    };
+    p.state().setup_url = p.repo;
+    if (!p.click("Refresh status") || !p.click("Repository Setup") || !p.click("Preview repository setup")) return;
+    CHECK(p.state().pending && p.state().pending->origin_url.empty());
+    CHECK(p.github_calls.empty());
+  });
   test("0861: review identifies staged versions, hovering and cancelling do not commit or push", [] {
     Panel p;
     auto &s = p.state();

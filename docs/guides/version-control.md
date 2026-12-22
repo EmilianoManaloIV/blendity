@@ -20,7 +20,11 @@ Open **History** to see recent commits from local branches, fetched origin refs 
 
 ## Branches and sync
 
-Open **Branches and sync**. **List branches** shows local branch names. Enter a name to create a branch or switch to an existing branch. **Fetch** downloads the matching branch from the GitHub origin. Fetch before **Pull fast-forward** to apply its latest changes. If the histories diverge, **Merge upstream** starts a merge after confirmation. **Push branch** asks you to confirm the branch and destination.
+Choose **Git branches** in the status bar or click the branch name in **Project Git**. Search the local and origin groups. **Create from HEAD** makes a local branch. To work on it, select **Switch to** and confirm. **Track origin/** creates a local tracking branch and switches to it. The picker reads cached references. Opening it makes no network request.
+
+Open **Branches and sync** to check the destination. **Fetch** downloads the matching branch from the GitHub origin. Fetch before **Pull fast-forward** to apply its latest changes. If the histories diverge, **Merge upstream** starts a merge after confirmation. **Push branch** asks you to confirm the branch and destination.
+
+Choose **GitHub tools** to inspect pull requests. If you previously entered a different URL, **Use project origin** restores the linked repository. Under **Draft PR**, **Use current branch** fills in the head branch. Push your commits before reviewing the draft.
 
 Save your scene, Board and Paper, and finish active file jobs before changing the working tree. Checkout closes saved Board and Paper documents so they can reopen from the new revision. Reopen the project outside live collaboration before performing a checkout. For a project with unsupported repository settings, the panel reports which step requires external Git. A rejected push or stale snapshot leaves feedback at the top of the panel. Refresh and review the current state before retrying.
 
