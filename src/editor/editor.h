@@ -857,7 +857,7 @@ std::string apply_render_components(const std::string &spec, LightingEnv &env, s
 /* `lighting save <dir> overwrite`: the folder without its last word. */
 std::string trim_overwrite_word(const std::string &s);
 
-enum class CollisionType { Trigger, Primitive, Mesh };
+enum class CollisionType { Trigger, Primitive, Mesh, Bounds };
 
 class Editor {
   friend class ac123::Controller;

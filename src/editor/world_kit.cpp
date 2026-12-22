@@ -86,7 +86,7 @@ namespace {
 struct CollisionChoices {
   CompoundColliderComponent *set, *volume = nullptr;
   ColliderComponent *single;
-  bool advanced, mesh, solids = false, triggers = false, hull = false;
+  bool advanced, mesh, solids = false, triggers = false, bounds = false, hull = false;
   int solid_count = 0, trigger_count = 0;
 
   explicit CollisionChoices(GameObject &g) : set(g.get<CompoundColliderComponent>()), single(g.get<ColliderComponent>()) {
@@ -112,8 +112,8 @@ struct CollisionChoices {
       }
     }
     solids = single ? single->enabled && !mesh : set && set->enabled && (!advanced || (solid_count && set->solids_enabled));
-    triggers = volume ? volume->enabled && volume->triggers_enabled :
-                        !single && trigger_count && set->enabled && set->triggers_enabled;
+    bounds = volume && volume->enabled && volume->triggers_enabled;
+    triggers = !single && trigger_count && set->enabled && set->triggers_enabled;
   }
 };
 }  // namespace
@@ -130,24 +130,37 @@ bool Editor::set_collision_type(uint64_t owner, CollisionType type, bool enabled
   error = "Wait for the mesh to finish rebuilding.";
   if (enabled && (!mesh || !mesh->face_count() || g->evaluation_pending(0) || !collider_source_current(*g))) return false;
   error.clear();
-  if (type == CollisionType::Trigger) {
-    if (c.triggers == enabled) return false;
-    if (c.volume) {
+  if (saved && saved->managed_trigger && type != CollisionType::Trigger) {
+    error = "Select the parent object to change solid collision.";
+    return false;
+  }
+  if (type == CollisionType::Trigger || type == CollisionType::Bounds) {
+    const bool bounds = type == CollisionType::Bounds || !c.trigger_count;
+    if ((bounds ? c.bounds : c.triggers) == enabled) return false;
+    if (moving && enabled) {
+      error = "Use a separate static object for overlap volumes.";
+      return false;
+    }
+    if (bounds && c.volume) {
       c.volume->enabled = enabled;
       if (enabled) c.volume->triggers_enabled = true;
-    } else if (c.trigger_count) {
+    } else if (!bounds) {
+      if (single && c.mesh && single->prior_shape == -2 && !single->enabled) {
+        g->remove_component(single);
+        single = nullptr;
+      }
       if (single) {
-        error = "Restore the saved compound before enabling its triggers.";
+        error = "Turn off Mesh or remove the single Collider to restore triggers.";
         return false;
       }
       if (!saved->enabled && enabled) saved->solids_enabled = false;
-      saved->triggers_enabled = enabled;
+      saved->triggers_enabled = enabled || !c.solids;
       saved->enabled = enabled || c.solids;
     } else {
       // A separate static sensor shares the owner's pose. Its own cube keeps
       // the saved source stable across solid mode changes and manual resizing.
-      if (moving || (saved && saved->managed_trigger)) {
-        error = "Use Advanced Preview for moving triggers.";
+      if (saved && saved->managed_trigger) {
+        error = "Select the parent object to add a trigger box.";
         return false;
       }
       const auto b = mesh->bounds();
@@ -159,7 +172,7 @@ bool Editor::set_collision_type(uint64_t owner, CollisionType type, bool enabled
       input.face_offsets = cube->face_offsets;
       input.corner_verts = cube->corner_verts;
       ac123::Compound set;
-      set.owner = 1;
+      set.owner = owner;  // The wire format binds to the child id on decode.
       set.source = ac123::geometry_source(input);
       ac123::Part box;
       box.id = set.high_water = 1;
@@ -218,7 +231,7 @@ bool Editor::set_collision_type(uint64_t owner, CollisionType type, bool enabled
           return false;
         }
         if (!saved->enabled && enabled) saved->triggers_enabled = false;
-        saved->solids_enabled = enabled;
+        saved->solids_enabled = enabled || !c.triggers;
         saved->enabled = enabled || (c.trigger_count && c.triggers);
       } else saved->enabled = enabled;
     } else if (moving) {
@@ -279,21 +292,23 @@ void Editor::draw_compound_tools(GameObject &g, ui::Layout &lay) {
       return true;
     };
     const bool box_only = modes.mesh && single->prior_shape == -1;
-    if (toggle(modes.trigger_count ? "Trigger Volumes" : "Trigger Box", CollisionType::Trigger, modes.triggers,
-               modes.trigger_count ? "Enable the saved overlap volumes without changing solid parts." :
-                 "Add or toggle one nonblocking bounds box. Resize its Trigger Box child separately.") ||
+    if (modes.trigger_count && toggle("Trigger Volumes", CollisionType::Trigger, modes.triggers,
+                                     "Enable saved overlap volumes without changing solid parts.")) return;
+    if ((!saved || !saved->managed_trigger) && (
+        toggle("Trigger Box", CollisionType::Bounds, modes.bounds,
+               "Add or toggle one nonblocking bounds box. Resize its Trigger Box child separately.") ||
         toggle(box_only ? "Box Collider" : modes.hull || (single && single->shape == 3) ? "Solid Shapes" : "Primitive Colliders",
                CollisionType::Primitive, modes.solids,
                box_only ? "Replace Mesh with one bounding box. This can block openings." :
                           "Fit simple shapes or restore saved solids. Replaces active Mesh collision.") ||
         toggle("Mesh Collider", CollisionType::Mesh, modes.mesh && single->enabled,
-               "Static triangles. Use when simpler shapes miss features. Replaces active solid shapes.")) return;
+               "Static triangles. Use when simpler shapes miss features. Replaces active solid shapes."))) return;
     if (modes.mesh && single->enabled) {
       if (const auto *m = g.evaluated_mesh())
         u.label(lay.row(), strprintf("%zu mesh faces", m->face_count()));
     } else if (modes.advanced) {
       u.label(lay.row(), strprintf("%d solids, %d triggers enabled", modes.solids ? modes.solid_count : 0,
-                                    modes.triggers ? std::max(1, modes.trigger_count) : 0));
+                                    (modes.triggers ? modes.trigger_count : 0) + int(modes.bounds)));
     }
     if ((single || (modes.advanced && !saved->enabled)) && !compound_status_.empty()) {
       u.label(lay.row(), compound_status_);
@@ -307,7 +322,7 @@ void Editor::draw_compound_tools(GameObject &g, ui::Layout &lay) {
       clear();
       return;
     }
-    u.tooltip("Switch saved collision for Play. This scene edit invalidates pending previews. Use Show Preview to hide them.");
+    u.tooltip("Toggle this component for Play. A separate Trigger Box child keeps its own switch.");
   }
   if (single) {
     u.label(lay.row(), single->prior_shape == -2 ? "Saved solids available to restore." : "Single Collider takes priority.");
@@ -327,7 +342,7 @@ void Editor::draw_compound_tools(GameObject &g, ui::Layout &lay) {
     }
   };
   if (!saved && fit.parts.empty() && !controller.pending(g.id) && !controller.busy()) {
-    message(CollisionChoices(g).triggers ? "Trigger only. No solid collision." : "No collider. A preview alone has no collision.");
+    message(CollisionChoices(g).bounds ? "Trigger only. No solid collision." : "No collider. A preview alone has no collision.");
     if (u.button(lay.row(), "Add Box Collider")) {
       g.add<ColliderComponent>();
       mark_changed("Add Box Collider");

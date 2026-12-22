@@ -8,7 +8,7 @@ Select one completed mesh or Blockout result. Open **Inspector > Auto Colliders*
 
 - **Trigger Box** creates a nonblocking bounds sensor for a static object. Move or scale the Trigger Box child to cover just the desired area. The box keeps that size when you edit the source. For advanced sets with existing triggers, **Trigger Volumes** toggles those saved parts.
 - **Primitive Colliders** applies a basic fit or restores saved solids. Use **Preview Colliders** first to inspect gaps. An object with a Rigidbody starts with a single box. Sets containing convex hulls use **Solid Shapes**.
-- **Mesh Collider** uses the triangles of a static object. Use it for shapes that simple fits cannot preserve. It replaces solid contacts while keeping the previous shapes available. Turn off embedded advanced triggers first. A separate Trigger Box can stay active. If there was no prior fit, **Box Collider** replaces the mesh with one box, which may close openings.
+- **Mesh Collider** uses the triangles of a static object. Use it for shapes that simple fits cannot preserve. It replaces solid contacts while keeping the previous shapes available. Turn off embedded advanced triggers first. A separate Trigger Box can stay active. To restore a trigger-only set, turn Mesh off and turn Trigger Volumes back on. If there was no prior fit, **Box Collider** replaces the mesh with one box, which may close openings.
 
 Turn off unused categories to remove their contacts. Preview visibility only changes what you see. Check the saved fit after changing the mesh. For a lightweight scene start with the fewest shapes that preserve the route and check the result in Play.
 

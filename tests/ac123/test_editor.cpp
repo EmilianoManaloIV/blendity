@@ -39,6 +39,39 @@ bool ready(Editor &ed, uint64_t id) {
 }  // namespace
 
 void run_ac123_editor_tests() {
+  test("1004: a saved trigger survives a Mesh override and independent bounds sensor", [] {
+    Editor ed;
+    ed.init_headless(800, 500);
+    const auto id = add_cube(ed);
+    if (!id || !ready(ed, id)) return;
+    CHECK(ed.auto_colliders().apply(ed));
+    auto *cc = saved(ed, id);
+    if (!cc) return;
+    ac123::Compound set;
+    CHECK(ac123::decode_compound(cc->data, id, set));
+    for (auto &part : set.parts) part.trigger = true;
+    CHECK(ac123::encode_compound(set, cc->data));
+    ed.commit_change("Make trigger volume");
+    std::string error;
+    auto change = [&](CollisionType type, bool on) {
+      CHECK(ed.set_collision_type(id, type, on, error));
+      ed.step_frame_headless();
+    };
+    change(CollisionType::Bounds, true);
+    change(CollisionType::Trigger, false);
+    CHECK(ed.set_collision_enabled(id, true));
+    auto *g = ed.scene().find(id);
+    CHECK(ac123::installed_compound(*g, set));
+    change(CollisionType::Trigger, false);
+    change(CollisionType::Mesh, true);
+    change(CollisionType::Mesh, false);
+    change(CollisionType::Trigger, true);
+    CHECK(!g->get<ColliderComponent>() && ac123::installed_compound(*g, set));
+    change(CollisionType::Bounds, false);
+    CHECK(ac123::installed_compound(*g, set));
+    CHECK(g->children.size() == 1);
+    if (!g->children.empty()) CHECK(!ac123::installed_compound(*g->children.front(), set));
+  });
   test("1004: switch fitted solids and mesh independently of one saved trigger, with Undo", [] {
     Editor ed;
     ed.init_headless(800, 500);
