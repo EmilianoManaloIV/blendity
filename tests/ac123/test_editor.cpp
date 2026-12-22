@@ -62,11 +62,14 @@ void run_ac123_editor_tests() {
     auto *floor = ed.scene().create("Open surface");
     floor->add<MeshFilter>()->mesh = primitives::plane(2, 1);
     ed.commit_change("Open surface");
+    ed.step_frame_headless();  // Finish creating the object before the separate Auto Fit action.
+    const auto depth = ed.undo_depth_for_test();
     const auto fid = floor->id;
     CHECK(ed.auto_fit_collision(fid, report));
     auto *single = floor->get<ColliderComponent>();
     CHECK(single && single->shape == 4 && single->enabled);
     ed.step_frame_headless();
+    CHECK(ed.undo_depth_for_test() == depth + 1);
     ed.command("undo");
     CHECK(ed.scene().find(fid) && !ed.scene().find(fid)->get<ColliderComponent>());
     ed.command("redo");
