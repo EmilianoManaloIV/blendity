@@ -234,6 +234,66 @@ void run_ac123_metrics_tests() {
     CHECK_NEAR(box.excess, 2.0 / std::sqrt(3.0), 1e-9);
   });
 
+  test("0944: an arch needs both piers and a clear opening under its sloping crown", [] {
+    ac::FitInput in;
+    in.work_limit = in.byte_limit = 1000000;
+    for (float z : {0.f, 1.f})
+      in.positions.insert(in.positions.end(), {{0, 0, z}, {1, 0, z}, {1, 2, z}, {2, 2.5f, z},
+                                               {3, 2, z}, {3, 0, z}, {4, 0, z}, {4, 3, z}, {0, 3, z}});
+    in.face_offsets = {0};
+    auto triangle = [&](uint32_t a, uint32_t b, uint32_t c) {
+      in.corner_verts.insert(in.corner_verts.end(), {a, b, c});
+      in.face_offsets.push_back(uint32_t(in.corner_verts.size()));
+      in.face_ids.push_back(in.face_ids.size() + 1);
+    };
+    // Cap triangulation deliberately crosses the seams between parts.
+    const uint32_t cap[][3] = {{0, 1, 2}, {0, 2, 8}, {2, 3, 8}, {8, 3, 7},
+                               {3, 4, 7}, {4, 5, 6}, {4, 6, 7}};
+    for (auto &t : cap) {
+      triangle(t[2], t[1], t[0]);
+      triangle(t[0] + 9, t[1] + 9, t[2] + 9);
+    }
+    for (uint32_t i = 0; i < 9; ++i) {
+      uint32_t j = (i + 1) % 9;
+      triangle(i, j, j + 9);
+      triangle(i, j + 9, i + 9);
+    }
+    auto crown = [](uint64_t id, float x, float left, float right) {
+      ac::Part p;
+      p.id = id;
+      p.shape = ac::Shape::Hull;
+      for (float z : {0.f, 1.f})
+        p.hull.vertices.insert(p.hull.vertices.end(), {{x, left, z}, {x + 1, right, z},
+                                                       {x + 1, 3, z}, {x, 3, z}});
+      p.hull.triangles = {{0, 2, 1}, {0, 3, 2}, {4, 5, 6}, {4, 6, 7},
+                          {0, 1, 5}, {0, 5, 4}, {1, 2, 6}, {1, 6, 5},
+                          {2, 3, 7}, {2, 7, 6}, {3, 0, 4}, {3, 4, 7}};
+      return p;
+    };
+    std::vector<ac::Part> parts = {box_part(1, {.5f, 1.5f, .5f}, {1, 3, 1}),
+                                   box_part(2, {3.5f, 1.5f, .5f}, {1, 3, 1}),
+                                   crown(3, 1, 2, 2.5f), crown(4, 2, 2.5f, 2)};
+    auto exact = fit_distance_bounds(in, parts, true);
+    CHECK(exact.status == ac::Status::Ready && exact.missed == 0 && exact.excess == 0);
+    auto filled = fit_distance_bounds(in, {box_part(5, {2, 1.5f, .5f}, {4, 3, 1})}, true);
+    CHECK(filled.status == ac::Status::Ready && filled.missed == 0 && filled.excess >= 1);
+    auto missing = parts;
+    missing.erase(missing.begin());
+    auto gap = fit_distance_bounds(in, missing, true);
+    CHECK(gap.status == ac::Status::Ready && gap.missed >= 1 && gap.excess == 0);
+
+    ac::Cancellation stop;
+    stop.cancel();
+    CHECK(fit_distance_bounds(in, parts, true, stop).status == ac::Status::Cancelled);
+    auto limited = in;
+    // 1,728 work units reach the concave side, then 256 per strip.
+    // Stop in the second strip, after the first one produced a bound.
+    limited.work_limit = 2100;
+    CHECK(fit_distance_bounds(limited, parts, true).status == ac::Status::BudgetExceeded);
+    in.positions[12].y -= .25f;  // Rear crown differs from front.
+    CHECK(fit_distance_bounds(in, parts, true).status == ac::Status::Unresolved);
+  });
+
   test("0944: interrupted distance checks cannot authorize a fit", [] {
     auto in = doorway();
     auto parts = frame_parts();

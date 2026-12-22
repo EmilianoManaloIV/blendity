@@ -6,5 +6,6 @@
 - Compare area-weighted face samples with independent volume samples. Report excess and overlapping solid in cubic metres, sampling distances and obstructions at protected centers or route points.
 - Prevent false excess along shared triangle edges when compilers fuse floating-point operations.
 - Provide separate upper bounds in metres for profile limits, including corner displacement after padding.
+- Check constant-depth arched openings against sloped collider pieces, including missing piers and solids that fill the opening.
 
 **Checked:** Independent fixture arithmetic, C++ syntax checks and isolated doorway and cube probes. Joined native checks pending.

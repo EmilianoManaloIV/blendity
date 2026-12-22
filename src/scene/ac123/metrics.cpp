@@ -302,6 +302,103 @@ template <class Visit> bool partition(const Cuts &cuts, Bounds b, Visit visit) {
     });
   });
 }
+
+// A closed, constant-depth extrusion has two caps and vertical side walls.
+// Between consecutive projected vertices its boundary edges are linear.
+// Accept only one continuous interval of material per strip.
+struct Strip {
+  double left, right, near_z, far_z;
+  struct Edge { double lo, hi; };
+  Edge bottom{}, top{};
+
+  double distance(Point p) const {
+    const double dz = p.z - std::clamp(p.z, near_z, far_z);
+    double u = (p.x - left) / (right - left);
+    if (u >= 0 && u <= 1 && p.y >= bottom.lo + u * (bottom.hi - bottom.lo) &&
+        p.y <= top.lo + u * (top.hi - top.lo))
+      return std::abs(dz);
+    Point a{left, bottom.lo, 0}, b{right, bottom.hi, 0}, c{right, top.hi, 0}, d{left, top.lo, 0};
+    p.z = dz;
+    return std::min(triangle_distance(p, {a, b, c}), triangle_distance(p, {a, c, d}));
+  }
+};
+
+template <class Spend>
+FitDistanceBounds extrusion_bounds(const std::vector<Triangle> &tris, Cuts &cuts,
+                                   const std::vector<Part> &parts, size_t cost, bool along_x,
+                                   const Cancellation &cancel, Spend spend) {
+  auto project = [along_x](Point p) { return along_x ? Point{p.z, p.y, p.x} : p; };
+  auto &xs = cuts[along_x ? 2 : 0];
+  const auto &zs = cuts[along_x ? 0 : 2];
+  const auto planes = std::minmax_element(zs.begin(), zs.end());
+  const double front = *planes.first, back = *planes.second;
+  if (!(front < back)) return {};
+  std::sort(xs.begin(), xs.end());
+  xs.erase(std::unique(xs.begin(), xs.end()), xs.end());
+  if (xs.size() < 2) return {};
+  std::array<double, kMaxParts> excess;
+  excess.fill(Bounds::inf);
+  FitDistanceBounds out{Status::Ready};
+  for (size_t i = 1; i < xs.size(); ++i) {
+    if (!spend(tris.size() + 8 * cost)) return {Status::BudgetExceeded};
+    Strip strip{xs[i - 1], xs[i], front, back};
+    int edges = 0;
+    for (auto t : tris) {
+      Point a = project(t.a), b = project(t.b), c = project(t.c);
+      for (Point p : {a, b, c})
+        if (p.z != front && p.z != back) return {};
+      if (a.z == b.z && b.z == c.z) continue;
+      // Put the two vertices on the same cap first. The third must
+      // project onto one of them or this is a taper, not an extrusion.
+      if (a.z == c.z) std::swap(b, c);
+      else if (b.z == c.z) std::swap(a, c);
+      if ((c.x != a.x || c.y != a.y) && (c.x != b.x || c.y != b.y)) return {};
+      if (a.z != front) continue;
+      if (a.x > b.x) std::swap(a, b);
+      if (a.x > strip.left || b.x < strip.right) continue;
+      auto height = [&](double x) {
+        if (x == a.x) return a.y;
+        if (x == b.x) return b.y;
+        return a.y + ((x - a.x) / (b.x - a.x)) * (b.y - a.y);
+      };
+      if (++edges > 2) return {};
+      (edges == 1 ? strip.bottom : strip.top) = {height(strip.left), height(strip.right)};
+    }
+    if (edges != 2) return {};
+    if (strip.bottom.lo > strip.top.lo) std::swap(strip.bottom, strip.top);
+    if (!(strip.bottom.lo < strip.top.lo && strip.bottom.hi < strip.top.hi)) return {};
+
+    // Each direction needs a single convex witness for all vertices of
+    // the piece. Pair by geometry, independent of part order or IDs.
+    double best = Bounds::inf;
+    for (size_t j = 0; j < parts.size(); ++j) {
+      if (cancel.cancelled()) return {Status::Cancelled};
+      const Part &part = parts[j];
+      if (part.trigger) continue;
+      double miss = 0;
+      for (double z : {front, back})
+        for (auto edge : {strip.bottom, strip.top}) {
+          miss = std::max(miss, part_distance(project({strip.left, edge.lo, z}), part));
+          miss = std::max(miss, part_distance(project({strip.right, edge.hi, z}), part));
+        }
+      best = std::min(best, miss);
+      double extra = 0;
+      auto check = [&](Point p) { extra = std::max(extra, strip.distance(project(p))); };
+      if (part.shape == Shape::Hull) {
+        for (Vec3 v : part.hull.vertices) check(Point(part.center) + turn(part.rotation, v));
+      } else {
+        Bounds box;
+        box.include(part);
+        corners(box, check);
+      }
+      excess[j] = std::min(excess[j], extra);
+    }
+    out.missed = std::max(out.missed, best);
+  }
+  for (size_t j = 0; j < parts.size(); ++j)
+    if (!parts[j].trigger) out.excess = std::max(out.excess, excess[j]);
+  return out;
+}
 }  // namespace
 
 FitDistanceBounds fit_distance_bounds(const FitInput &in, const std::vector<Part> &parts, bool solid,
@@ -447,7 +544,12 @@ FitDistanceBounds fit_distance_bounds(const FitInput &in, const std::vector<Part
       neg |= side < 0;
     }
     if (solid) {
-      if (pos == neg) return {};
+      if (pos == neg) {
+        auto proof = extrusion_bounds(tris, cuts, parts, cost, false, cancel, spend);
+        if (proof.status == Status::Unresolved)
+          proof = extrusion_bounds(tris, cuts, parts, cost, true, cancel, spend);
+        return cancel.cancelled() ? stopped() : proof;
+      }
       if (pos) std::swap(t.b, t.c);
     } else {
       if (pos || neg) return {};
