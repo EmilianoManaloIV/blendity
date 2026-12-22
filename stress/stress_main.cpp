@@ -3900,9 +3900,14 @@ static void test_physics(Report &rep, const Options &o) {
       PlayContext ctx;
       ctx.dt = 1.0f / 60.0f;
       s.start(ctx);
-      if (k == 0) s.physics.reset();  // force the fallback
+      if (k == 1 && !s.physics) continue;
+      // Scene::update can recreate Jolt after a body is re-enabled. Time
+      // the two solvers directly so the fallback column stays independent.
       ScopedTimer t;
-      for (int f = 0; f < 120; f++) s.update(ctx);
+      for (int f = 0; f < 120; f++) {
+        if (k == 0) physics_step(s, ctx.dt);
+        else physics_world_step(*s.physics, ctx.dt);
+      }
       ms[k] = t.ms() / 120.0;
     }
     rep.row({std::to_string(n), ms[0] < 0 ? "(skipped)" : f2(ms[0]), ms[1] < 0 ? "-" : f2(ms[1]),
