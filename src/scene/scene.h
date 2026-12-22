@@ -792,8 +792,8 @@ struct CompoundColliderComponent : ComponentBase<CompoundColliderComponent> {
 };
 
 /* Unity's Box / Sphere / Capsule / Mesh Collider in one (round 362, task 0339): the object's physics shape, apart from
- * its mesh - Jolt's in Play, a green wire in the Scene view, a collider mesh in exports (scene/colliders.h). Without
- * one, a rigid body takes its mesh's hull and a still mesh its triangles, as before. */
+ * its mesh - Jolt's in Play, a green wire in the Scene view, a collider mesh in exports (scene/colliders.h).
+ * A Rigidbody can move without a collider. A visible mesh alone creates no contacts. */
 struct ColliderComponent : ComponentBase<ColliderComponent> {
   static constexpr const char *kName = "Collider";
   int shape = 0;  // ColliderShape: Box, Sphere, Capsule, Convex, Mesh

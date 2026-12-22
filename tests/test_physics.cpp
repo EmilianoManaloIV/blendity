@@ -45,6 +45,88 @@ void step_fit_scene(Scene &s) {
 }  // namespace
 
 static void physics_tests() {
+  test("0977: only enabled explicit components make contacts and a Rigidbody still moves without one", [] {
+    for (bool jolt : {false, true}) {
+      if (jolt && !physics_jolt_available()) continue;
+      Scene s;
+      auto *floor = s.create("Visible floor");
+      floor->add<MeshFilter>()->mesh = primitives::cube();
+      floor->add<MeshRenderer>();
+      floor->set_local_scale({12, 1, 4});
+      floor->set_local_position({0, -0.5f, 0});
+      auto *solid = fit_probe(s, {-3, 2, 0}, false);
+      auto *bare = fit_probe(s, {0, 2, 0}, false);
+      bare->add<MeshFilter>()->mesh = primitives::cube();
+      bare->remove_component(bare->get<ColliderComponent>());
+      auto *disabled = fit_probe(s, {3, 2, 0}, false);
+      disabled->get<ColliderComponent>()->enabled = false;
+      auto *kinematic = s.create("Scripted");
+      kinematic->add<Rigidbody>()->is_kinematic = true;
+      kinematic->set_local_position({0, 1, 0});
+      PlayContext ctx;
+      ctx.dt = 1.f / 60;
+      if (jolt) s.start(ctx);
+      const auto advance = [&] {
+        for (int i = 0; i < 80; ++i) {
+          if (jolt) s.update(ctx);
+          else physics_step(s, ctx.dt);
+        }
+      };
+      advance();
+      CHECK(solid->world_position().y < -1);
+      CHECK_NEAR(kinematic->world_position().y, 1.f, 1e-5f);
+      auto *base = floor->add<ColliderComponent>();
+      base->fit = false;
+      for (auto *body : {solid, bare, disabled}) {
+        body->set_local_position({body->world_position().x, 2, 0});
+        body->get<Rigidbody>()->velocity = {};
+      }
+      advance();
+      CHECK_NEAR(solid->world_position().y, 0.1f, 0.05f);
+      CHECK(bare->world_position().y < -1 && disabled->world_position().y < -1);
+      CHECK(bare->get<Rigidbody>()->velocity.y < -5 && disabled->get<Rigidbody>()->velocity.y < -5);
+      base->enabled = false;
+      advance();
+      CHECK(solid->world_position().y < -1);
+      base->enabled = true;
+      solid->set_local_position({-3, 2, 0});
+      solid->get<Rigidbody>()->velocity = {};
+      advance();
+      CHECK_NEAR(solid->world_position().y, 0.1f, 0.05f);
+      solid->remove_component(solid->get<ColliderComponent>());
+      advance();
+      CHECK(solid->world_position().y < -1);
+    }
+  });
+  test("0977: a disabled or stale compound never restores mesh collision", [] {
+    for (bool jolt : {false, true}) {
+      if (jolt && !physics_jolt_available()) continue;
+      for (int mode = 0; mode < 5; ++mode) {
+        Scene s;
+        auto *door = fit_door(s);
+        door->add<MeshRenderer>();
+        ColliderFit fit;
+        std::string error;
+        CHECK(preview_compound(*door, 3, 0, fit, error) && apply_compound(*door, fit, error));
+        auto *cc = door->get<CompoundColliderComponent>();
+        if (!cc) continue;
+        cc->enabled = mode != 1 && mode != 3;
+        if (mode == 2) door->get<MeshFilter>()->mesh = primitives::cube(3);
+        if (mode >= 3) {
+          auto *single = door->add<ColliderComponent>();
+          single->fit = false;
+          single->center = {0, 1, 0};
+          single->size = {3, 2, 0.5f};
+          single->enabled = mode == 3;
+        }
+        auto *probe = fit_probe(s, {1.25f, 1, -2}, true);
+        if (jolt) step_fit_scene(s);
+        else for (int i = 0; i < 90; ++i) physics_step(s, 1.f / 60);
+        if (mode == 0 || mode == 3) CHECK(probe->world_position().z < 0);
+        else CHECK(probe->world_position().z > 1);
+      }
+    }
+  });
   test("0871: a connected doorway keeps the opening, and a tapered mesh flags sampled coverage", [] {
     Scene s;
     auto *g = s.create("Connected");
@@ -252,9 +334,11 @@ static void physics_tests() {
     GameObject *ground = s.create("Ground");
     ground->add<MeshFilter>()->mesh = primitives::plane(10.0f, 1);
     ground->add<MeshRenderer>();
+    ground->add<ColliderComponent>()->shape = 4;
     GameObject *box = s.create("Box");
     box->add<MeshFilter>()->mesh = primitives::cube();
     box->add<MeshRenderer>();
+    box->add<ColliderComponent>()->shape = 3;
     box->add<Rigidbody>()->bounciness = 0.0f;
     box->set_local_position({0, 3, 0});
     PlayContext ctx;

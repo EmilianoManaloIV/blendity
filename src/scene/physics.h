@@ -9,12 +9,16 @@
 namespace bl {
 
 class Scene;
+class GameObject;
+struct Rigidbody;
 struct PhysicsWorld;
 
 bool physics_jolt_available();
-/* Builds a Jolt world for the scene's Rigidbody objects and static meshes
+/* Builds a Jolt world for the scene's Rigidbody objects and explicit colliders
  * (nullptr without Jolt or without rigid bodies). */
 std::shared_ptr<PhysicsWorld> physics_create(Scene &scene);
+void physics_refresh_components(Scene &scene);
+void physics_free_step(GameObject &g, Rigidbody &rb, float dt);
 void physics_world_step(PhysicsWorld &world, float dt);
 /* Jolt's factory and types, once (the Play world and the active ragdoll share them; nothing without Jolt). */
 void physics_jolt_init();

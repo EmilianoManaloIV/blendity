@@ -97,6 +97,20 @@ void run_ac123_physics_tests() {
     CHECK(!physics_pair(31, 0, 0, UINT32_MAX));
     CHECK(!physics_pair(0, 1, 31, UINT32_MAX));
   });
+  test("0977: a visible advanced sensor is never a solid fallback floor", [] {
+    Scene s;
+    auto sensor = unit_box();
+    sensor.parts.front().trigger = true;
+    auto *ground = saved_box(s, sensor);
+    ground->add<MeshRenderer>();
+    ground->set_local_scale({6, 2, 6});
+    auto *probe = s.create("Ball");
+    probe->set_local_position({0, 3, 0});
+    probe->add<ColliderComponent>()->fit = false;
+    probe->add<Rigidbody>()->bounciness = 0;
+    for (int i = 0; i < 100; ++i) physics_step(s, 1.f / 60);
+    CHECK(probe->world_position().y < -2);
+  });
   test("0953: an explicit Collider takes precedence even when switched off", [] {
     if (!physics_jolt_available()) return;
     for (bool enabled : {true, false}) {
