@@ -13480,6 +13480,33 @@ static void tests_light_modifiers_0986() {
     CHECK(fallback.size() == 1 && fallback[0].position.x == 10);
   });
 
+  test("0986: occupied light bake keys never displace a copy into another owner's range", [] {
+    constexpr uint64_t collision = (uint64_t(1) << 63) | 1025;
+    const std::vector<uint64_t> owners{1, 2, collision, collision+1, uint64_t(3) << 62};
+    auto gather = [&](std::vector<uint64_t> order) {
+      std::string text = "blendity_scene 1\n", error;
+      for (auto id : order)
+        text += "object " + std::to_string(id) + " 0 \"Lamp\" 1\ncomponent Light 1\nend\nend\n";
+      Scene scene;
+      CHECK(load_scene_text(text, scene, error));
+      const LightBakeKeys keys(scene);
+      std::vector<uint64_t> result;
+      std::set<uint64_t> seen;
+      for (auto id : owners) {
+        CHECK(scene.find(id) && keys.key(id, 0) == id);
+        for (size_t ordinal : {1,2,999}) {
+          const auto key = keys.key(id, ordinal);
+          CHECK(!scene.find(key) && seen.insert(key).second);
+          result.push_back(key);
+        }
+      }
+      return result;
+    };
+    auto reverse = owners;
+    std::reverse(reverse.begin(), reverse.end());
+    CHECK(gather(owners) == gather(reverse));
+  });
+
   test("0986: a path keeps its world tangent under stretched and reflected light parents", [] {
     Scene scene;
     auto *path = scene.create("Diagonal");

@@ -32,3 +32,6 @@ Add user guide and fragment with README and architecture notes.
 
 ## Outcome
 WSL g++ C++17 syntax checks passed on render_view, lighting, scene_view, scene, panels, scene_overlays, livelink and test_lighting. The changelog and whitespace checks passed. Hub owns joined execution, independent review, Windows, Linux and CI. Runtime and graphics checks remain pending.
+
+## Review follow-ups
+Under nonuniform or reflected parent scales, transformed frames now use the full linear world matrix and an orthogonal right axis. Translation-only arrays retain source orientation. Added tests for scaled parents and for loaded object IDs that occupy generated Mixed-light slots, including reverse traversal. Distinct bake blocks are reserved before gathering copies.

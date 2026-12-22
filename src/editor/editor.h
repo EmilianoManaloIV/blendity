@@ -415,7 +415,13 @@ enum class Tool { View, Move, Rotate, Scale, Transform };
 enum class EditElement { Vertex, Edge, Face };
 /* One Edit Mode operator: which selection modes offer it (1 vertex, 2 edge, 4 face). */
 uint64_t light_stack_key(const GameObject &g, bool render);
-uint64_t light_bake_key(const GameObject &g, size_t ordinal);
+class LightBakeKeys {
+ public:
+  explicit LightBakeKeys(const Scene &scene);
+  uint64_t key(uint64_t owner, size_t ordinal) const;
+ private:
+  std::unordered_map<uint64_t, uint64_t> overflow_;
+};
 void append_render_lights(std::vector<RenderLight> &out, const GameObject &g, const RenderLight &base, bool render);
 RenderLight to_render_light(const GameObject &g, const Light &l, bool gamma_intensity = false);  // render_view.cpp (gamma: Unity's built-in pipeline's colour x intensity in gamma - re-check 401)
 struct EditOpInfo {

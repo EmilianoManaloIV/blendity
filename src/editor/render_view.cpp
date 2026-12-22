@@ -732,13 +732,32 @@ uint64_t light_stack_key(const GameObject &g, bool render) {
 // Channel assignment lives in LightingData::light_modes. Keep the owner's existing
 // slot for its first light. The others need distinct slots even for the fifth
 // Mixed light, which spills from a four-channel Shadowmask to a fully baked copy.
-uint64_t light_bake_key(const GameObject &g, size_t ordinal) {
-  if (!ordinal) return g.id;
-  constexpr uint64_t marker = uint64_t(1) << 63;
-  const uint64_t owner = g.id < (marker >> 10) ? g.id : fnv1a(&g.id, sizeof(g.id));
-  uint64_t key = marker | (owner << 10) | ordinal;
-  while (g.scene && g.scene->find(key)) key = marker | (key + 1024);
-  return key;
+LightBakeKeys::LightBakeKeys(const Scene &scene) {
+  // Normal sources use 10 | owner (52 bits) | ordinal (10 bits). Reserve the
+  // separate 11 prefix for oversized owners and blocks occupied by loaded IDs.
+  constexpr uint64_t large = uint64_t(1) << 52, escape = uint64_t(3) << 62;
+  // An imported UINT64_MAX cannot advance the next-ID counter.
+  if (scene.next_id() <= large && !scene.find(~uint64_t(0))) return;
+  std::set<uint64_t> displaced, occupied;
+  scene.for_each([&](GameObject &g) {
+    if (g.id >= large) displaced.insert(g.id);
+    if (g.id >= escape) occupied.insert(g.id & ~uint64_t(1023));
+    else if (g.id >> 63) displaced.insert((g.id >> 10) & (large-1));
+  });
+  // Reserve whole blocks in canonical order, independently of traversal, the
+  // current modifier count and the choice of viewport or render stack.
+  for (uint64_t owner : displaced) {
+    uint64_t block = escape | (fnv1a(&owner, sizeof(owner)) << 10);
+    while (!occupied.insert(block).second) block = escape | (block + 1024);
+    overflow_.emplace(owner, block);
+  }
+}
+
+uint64_t LightBakeKeys::key(uint64_t owner, size_t ordinal) const {
+  if (!ordinal) return owner;
+  const auto it = overflow_.find(owner);
+  const uint64_t block = it == overflow_.end() ? (uint64_t(1) << 63) | (owner << 10) : it->second;
+  return block | ordinal;
 }
 
 namespace {
@@ -1028,6 +1047,7 @@ LightingEnv Editor::make_lighting(Vec3 eye, bool use_scene_lights, bool rasteriz
   view_perf::counters.light_walks++;
   {
     view_perf::Timed walk_time(view_perf::counters.lighting_ms);
+    const LightBakeKeys bake_keys(*scene_);
     std::vector<view_keeps::LightingKeep::Tracked> tracked;
     bool sun_light = false;  // (an enabled Directional Light: it is the sky's sun)
     scene_->for_each([&](GameObject &g) {
@@ -1051,7 +1071,7 @@ LightingEnv Editor::make_lighting(Vec3 eye, bool use_scene_lights, bool rasteriz
       const size_t first = env.lights.size();
       append_render_lights(env.lights, g, rl, render);
       for (size_t i = first; i < env.lights.size(); ++i) {
-        const auto baked = ld.light_modes.find(light_bake_key(g, i-first));
+        const auto baked = ld.light_modes.find(bake_keys.key(g.id, i-first));
         env.lights[i].bake_mode = baked != ld.light_modes.end() && scene_->lighting.baked_gi ? baked->second : 0;
       }
     });

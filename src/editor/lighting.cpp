@@ -69,6 +69,7 @@ static uint64_t world_paint_hash(const TextureLayerList &layers, int size, uint6
 /* What the baked lighting depends on: the contributing objects (shape, place, material colours),
  * the Baked and Mixed lights, the world and the lighting settings. Different from the bake's = out of date. */
 uint64_t Editor::lightmap_scene_key(bool probe_capture) {
+  const LightBakeKeys bake_keys(*scene_);
   bool directional_sun = false;
   uint64_t h = kFnvBasisLegacy;  // (saved with every bake: a new value would mark them all out of date)
   auto mix = [&](uint64_t v) { h = hash_mix(h, v); };
@@ -160,7 +161,10 @@ uint64_t Editor::lightmap_scene_key(bool probe_capture) {
       if (!l->enabled || (!probe_capture && l->mode == 0)) return;
       mix(g.id);
       mix(hash_component(*l));
-      if (const auto stack = light_stack_key(g, true)) mix(stack);
+      if (const auto stack = light_stack_key(g, true)) {
+        mix(stack);
+        mix(bake_keys.key(g.id, 1));
+      }
       mixf(g.world_matrix().m, 16);
     }
   });
@@ -404,6 +408,7 @@ void Editor::collect_bake_scene(std::vector<BakeObject> &objects, std::vector<Ba
   std::vector<MeshWork> meshes;
   std::unordered_map<const Mesh *, size_t> mesh_index;
   ScopedTimer pass_t;
+  const LightBakeKeys bake_keys(*scene_);
   std::vector<RenderLight> emitters;
   scene_->for_each([&](GameObject &g) {
     if (!g.active_in_hierarchy()) return;
@@ -411,7 +416,7 @@ void Editor::collect_bake_scene(std::vector<BakeObject> &objects, std::vector<Ba
       emitters.clear();
       append_render_lights(emitters, g, to_render_light(g, *l, unity_lights_gamma()), true);
       for (size_t i = 0; i < emitters.size(); ++i) {
-        lights.push_back({emitters[i], l->mode, light_bake_key(g, i)});
+        lights.push_back({emitters[i], l->mode, bake_keys.key(g.id, i)});
         lights.back().indirect = l->bounce_intensity;
         lights.back().light.baked_falloff = l->mode != 0;
       }
