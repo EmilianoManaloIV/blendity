@@ -34,6 +34,8 @@ struct InspectorOptions {
 void choose_preset(InspectorOptions &options, int preset);
 std::string inspector_problem(const InspectorOptions &options);
 std::string applied_label(bool saved, int active_parts);
+// Explicit check of an enabled cc2, outside the per-frame draw path.
+std::string checked_geometry_label(const GameObject &owner);
 bool draw_settings(ui::Context &u, ui::Layout &lay, InspectorOptions &options);
 void draw_batch_inspector(Editor &, ui::Context &, ui::Layout &, const std::vector<GameObject *> &);
 void draw_inspector(Editor &editor, ui::Context &u, ui::Layout &lay, uint64_t owner, int &index);

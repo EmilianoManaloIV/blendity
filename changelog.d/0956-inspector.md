@@ -6,6 +6,7 @@
 - In Auto Colliders, open Advanced Preview to choose a preset, size the avatar and inspect pending parts. Adjust geometry, material, layer or trigger and lock a part before applying.
 - Preview selected objects together and choose which successful results to apply.
 - Expand the pending preview to edit boxes, protect empty space or exclude a closed shell by face. Check clearance along a supported segment using world coordinates. This tests the preview geometry only.
+- Choose Moving Objects for a Rigidbody in single or batch previews. If a saved advanced compound fails the geometry check, Jolt skips that object. Refit or remove the compound.
 - Named collider exports use the base mesh or LOD0 once. Refit stale collision geometry before exporting.
 
 **Checked:** See task 0956 for keyboard and integration verification status.

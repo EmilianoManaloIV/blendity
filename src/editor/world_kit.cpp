@@ -3,7 +3,6 @@
 // that marks the still meshes Contribute GI - the shapes are scene/colliders'.
 #include "editor.h"
 #include "ac123/inspector.h"
-#include "../scene/ac123/save.h"
 
 #include "../scene/colliders.h"
 #include "../scene/lod.h"
@@ -108,15 +107,15 @@ void Editor::draw_compound_tools(GameObject &g, ui::Layout &lay) {
     u.tooltip(s);
   };
   auto &controller = auto_colliders();
-  const bool advanced_saved = saved && saved->data.compare(0, 4, "cc2 ") == 0;
+  const auto *body = g.get<Rigidbody>();
+  const bool moving_body = body && body->enabled;
+  // Match Jolt dispatch even for a malformed record missing the separator.
+  const bool advanced_saved = saved && saved->data.compare(0, 3, "cc2") == 0;
   if (fit.parts.empty() && (controller.options.advanced || advanced_saved)) {
     if (advanced_saved && saved->enabled) {
       message("Advanced compound saved. Check before Play.");
       if (u.button(lay.row(), "Check Applied Geometry")) {
-        ac123::Compound checked;
-        compound_status_ = ac123::installed_compound(g, checked)
-            ? ac123::applied_label(true, (int)checked.parts.size()) + ". Geometry matches."
-            : "Inactive fit. Refit or check triangle fallback in Play.";
+        compound_status_ = ac123::checked_geometry_label(g);
         u.redraw = true;
       }
       if (!compound_status_.empty()) message(compound_status_);
@@ -124,7 +123,7 @@ void Editor::draw_compound_tools(GameObject &g, ui::Layout &lay) {
       std::vector<ColliderPart> active;
       if (saved) compound_parts(g, active);
       message(ac123::applied_label(saved != nullptr, (int)active.size()));
-      if (active.empty()) message("Static meshes may use triangle fallback in Play.");
+      if (active.empty() && !moving_body) message("Static meshes may use triangle fallback in Play.");
     }
     if (controller.options.advanced) {
       u.push_id("advanced");
@@ -141,10 +140,13 @@ void Editor::draw_compound_tools(GameObject &g, ui::Layout &lay) {
       std::vector<ColliderPart> current;
       if (compound_parts(g, current))
         message(strprintf("%d collision parts saved", (int)current.size()));
+      else if (moving_body)
+        message("Legacy compounds require a static mesh.");
       else
         message("No active fit. Enable or refit. Rendered meshes can use triangle collision in Play.");
     }
-    if (!advanced_saved) {
+    if (moving_body) message("For a Rigidbody, use Moving Objects in Advanced Preview.");
+    else if (!advanced_saved) {
       u.int_field(u.id("auto_limit"), field("Part limit"), compound_limit_, 1, kCompoundLimit);
       u.float_field(u.id("auto_pad"), field("Padding"), compound_padding_, 0.005f, 0, 1);
       if (u.button(lay.row(), "Preview Colliders")) {

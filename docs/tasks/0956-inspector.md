@@ -1,7 +1,7 @@
 # 0956: Inspect Auto Collider previews
 
 - **Status:** in review
-- **Authorization:** Owner approved 0932–0970 for 1.2.3 on 2026-12-21, Hub dispatch 0956. Hub authorized the 0960 editor export hooks in world_kit.cpp as a separate follow-up. Hub subsequently authorized collapsible route and part tools on the pending Inspector preview.
+- **Authorization:** Owner approved 0932–0970 for 1.2.3 on 2026-12-21, Hub dispatch 0956. Hub authorized the 0960 editor export hooks in world_kit.cpp as a separate follow-up. Hub subsequently authorized collapsible route and part tools on the pending Inspector preview. Hub authorized the joined-review fix for skipped Jolt objects and Moving Objects access on single and batch selections.
 - **Requirements:** R-01, R-02, R-03, R-08
 - **Decisions:** ADR 0196, ADR 0145
 - **Implementation:** project implementer
@@ -26,8 +26,11 @@ Inspect pending collision shapes, adjust an individual part and see what remains
 5. Named export sends the compound once for the base or LOD0 mesh. A stale snapshot must reach preflight and refuse the model write. Turning collider names off skips the attachment.
 6. Open collapsible controls on a pending preview, supply supported world foot endpoints and check geometric clearance with the configured avatar. Distinguish blocked, caution and unknown from clear. Allow requiring a segment until Apply or Cancel.
 7. Add, delete, split, merge and lock pending parts, protect a local empty box and toggle a complete shell by evaluated face. Identify invalid dimensions, locks and unsafe edits. Never silently apply a refused action.
+8. A failed geometry check on an enabled cc2 without a competing single warns that Jolt skips the object and recommends refitting or removal. Keep static legacy fallback guidance separate.
+9. An enabled Rigidbody can reach Moving Objects in the single and batch Inspector. Keep preset choice explicit, respect the single Collider guard and preserve basic static controls.
 
 ## Tests and checks to run
+- Test a stale enabled cc2, single and batch Rigidbody selection and existing static and single Collider controls. Hub verifies 0959 eligibility, Apply and Jolt Play.
 - Exercise foldouts, keyboard actions, refusals, selection changes and successful controller operations on a pending preview. Verify unsupported inputs retain saved state.
 - Exercise the editor OBJ export path with and without collider names, stale source and LOD generation where decimation is available. Run ac123_export and assets alongside ac123_inspector.
 - Hub runs the Inspector tests and editor groups on Windows and Linux, both keymaps, editor stress and full CI.
@@ -47,3 +50,5 @@ Added Advanced Preview, per-part controls, an explicit saved geometry check and 
 The 0960 follow-up attaches named export snapshots before legacy handling and clears lower LOD copies. Clang 21 syntax checks passed for world_kit.cpp and the independent OBJ regression test. Joined editor export and file checks remain pending.
 
 Route and part foldouts use the 0959 v6 interface in the scrolling Inspector. The independent keyboard test exercises two shells, blocked, caution, clear and unknown checks, a required segment, edit and protection operations, refusals and cancellation. Review found stale clearance markers after endpoint edits. The fix and regression preserve required endpoints and remove the last check markers. Runtime and dock scrolling checks await the joined build.
+
+Joined-review follow-up uses 0959 body_problem for single and batch eligibility. The explicit geometry check explains skipped Jolt objects. Two independent regression tests cover stale records, single Collider priority and enabled, disabled and kinematic Rigidbody controls. Clang 21 syntax checks passed on both editor units and the test file. Runtime checks remain with Hub.

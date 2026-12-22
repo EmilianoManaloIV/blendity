@@ -3,6 +3,7 @@
 #include "../editor.h"
 #include "controller.h"
 #include "../../scene/ac123/profiles.h"
+#include "../../scene/ac123/save.h"
 
 #include <algorithm>
 #include <cmath>
@@ -47,6 +48,31 @@ std::string applied_label(bool saved, int count) {
   if (!saved) return "No compound applied";
   if (count <= 0) return "Inactive. Enable or refit the saved compound.";
   return "Applied parts: " + std::to_string(count);
+}
+
+std::string checked_geometry_label(const GameObject &owner) {
+  if (owner.get<ColliderComponent>()) return "Single Collider takes priority. Remove the conflict.";
+  Compound checked;
+  if (!installed_compound(owner, checked)) return "Jolt skips this object. Refit or remove the compound.";
+  const auto *body = owner.get<Rigidbody>();
+  if (checked.moving != bool(body && body->enabled))
+    return "Jolt skips this object. Match the Rigidbody and preset or remove the compound.";
+  return applied_label(true, (int)checked.parts.size()) + ". Geometry matches.";
+}
+
+static bool enabled_body(const GameObject *owner) {
+  const auto *body = owner ? owner->get<Rigidbody>() : nullptr;
+  return body && body->enabled;
+}
+
+static void moving_preset(ui::Context &u, ui::Layout &lay, InspectorOptions &options) {
+  const int moving = static_cast<int>(ProfileId::MovingObjects);
+  if (options.preset == moving) return;
+  if (u.button(lay.row(), "Use Moving Objects")) {
+    choose_preset(options, moving);
+    u.redraw = true;
+  }
+  u.tooltip("Load Moving Objects defaults for this preview. The controller checks each selected object.");
 }
 
 bool draw_settings(ui::Context &u, ui::Layout &lay, InspectorOptions &o) {
@@ -305,8 +331,13 @@ void draw_inspector(Editor &editor, ui::Context &u, ui::Layout &lay, uint64_t ow
     pending_controls(editor, u, lay, *pending, index);
     message(u, lay, c.status);
   } else {
+    const auto *object = editor.scene().find(owner);
+    if (enabled_body(object)) moving_preset(u, lay, c.options);
     u.toggle_row(lay.row(), "Automatic refit preview", c.auto_refit);
-    if (draw_settings(u, lay, c.options) && u.button(lay.row(), "Generate Preview")) {
+    const bool valid = draw_settings(u, lay, c.options);
+    const char *problem = object ? body_problem(*object, c.options.preset) : "Select the mesh again.";
+    if (problem) message(u, lay, problem);
+    else if (valid && u.button(lay.row(), "Generate Preview")) {
       index = 1;
       c.preview(editor, owner);
     }
@@ -327,10 +358,22 @@ void draw_batch_inspector(Editor &editor, ui::Context &u, ui::Layout &lay,
   if (!c.busy() && !rows.empty() && c.status == summary) c.status.clear();
   message(u, lay, c.status);
   if (!c.busy() && rows.empty()) {
+    if (std::any_of(selection.begin(), selection.end(), enabled_body)) moving_preset(u, lay, c.options);
     int limit = (int)std::min<uint64_t>(c.scene_limit, 1000000);
     if (u.int_field(u.id("scene_limit"), field(u, lay, "Scene parts"), limit, 1, 1000000))
       c.scene_limit = limit;
-    if (draw_settings(u, lay, c.options) && u.button(lay.row(), "Preview Selected Objects")) {
+    const bool valid = draw_settings(u, lay, c.options);
+    size_t incompatible = 0;
+    const char *reason = nullptr;
+    for (const auto *object : selection) {
+      if (const char *problem = body_problem(*object, c.options.preset)) {
+        ++incompatible;
+        reason = problem;
+      }
+    }
+    if (reason) message(u, lay, std::to_string(incompatible) + " incompatible. " + reason);
+    // The controller keeps incompatible rows visible in a mixed batch.
+    if (valid && incompatible < selection.size() && u.button(lay.row(), "Preview Selected Objects")) {
       std::vector<uint64_t> ids;
       for (const auto *object : selection) ids.push_back(object->id);
       c.options.failures_only = false;
