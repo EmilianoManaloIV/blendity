@@ -189,7 +189,10 @@ void Editor::draw_compound_tools(GameObject &g, ui::Layout &lay) {
     }
     if (moving_body) message("For a Rigidbody, use Moving Objects in Advanced Preview.");
     else if (!advanced_saved) {
-      u.int_field(u.id("auto_limit"), field("Part limit"), compound_limit_, 1, kCompoundLimit);
+      int budget = compound_limit_ == kCompoundLimit ? 0 : compound_limit_;
+      if (u.int_field(u.id("auto_limit"), field("Parts (0 auto)"), budget, 0, kCompoundLimit))
+        compound_limit_ = budget ? budget : kCompoundLimit;
+      u.tooltip("Zero uses as many parts as needed. Enter a positive budget to limit this fit.");
       u.float_field(u.id("auto_pad"), field("Padding"), compound_padding_, 0.005f, 0, 1);
       if (u.button(lay.row(), "Preview Colliders")) {
         clear();
@@ -252,7 +255,8 @@ void Editor::draw_compound_tools(GameObject &g, ui::Layout &lay) {
         break;
       }
   }
-  message(strprintf("%d shapes / %d limit. %d of %d sampled vertices uncovered.", (int)fit.parts.size(), fit.limit, samples - covered, samples));
+  const auto budget = fit.limit == kCompoundLimit ? std::string("Auto") : strprintf("%d limit", fit.limit);
+  message(strprintf("%d shapes / %s. %d of %d sampled vertices uncovered.", (int)fit.parts.size(), budget.c_str(), samples - covered, samples));
   if (u.button(lay.row(), saved ? "Replace Compound" : "Apply Compound")) {
     if (apply_compound(g, fit, compound_status_)) {
       mark_changed("Apply Compound Colliders");

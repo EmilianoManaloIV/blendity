@@ -123,7 +123,9 @@ void run_ac123_inspector_tests() {
     o.padding = 0.05f;
     choose_preset(o, -1);
     CHECK(o.limit == 7 && o.padding == 0.05f && inspector_problem(o).empty());
-    for (int limit : {0, 65}) {
+    o.limit = 65;
+    CHECK(inspector_problem(o).empty());
+    for (int limit : {0, -1}) {
       o.limit = limit;
       CHECK(!inspector_problem(o).empty());
     }

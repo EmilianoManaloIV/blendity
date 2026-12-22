@@ -155,7 +155,7 @@ struct Splitter {
     if (!back.empty()) {
       if (!split(back)) return false;
     } else {
-      if (int(result.size()) >= limit) return false;
+      if (result.size() >= size_t(limit)) return false;
       Hull h;
       if (!make_piece(bounds, h, work)) return false;
       for (Vec3 p : protected_points)
@@ -171,7 +171,7 @@ struct Splitter {
 bool decompose_impl(const Hull &solid, const std::vector<Vec3> &cavity_points, int max_parts,
                     std::vector<Hull> &pieces) {
 
-  if (max_parts < 1 || max_parts > kMaxParts || solid.vertices.size() < 4 || solid.vertices.size() > 4096 ||
+  if (max_parts < 1 || solid.vertices.size() < 4 || solid.vertices.size() > 4096 ||
       solid.triangles.size() < 4 || solid.triangles.size() > 4096 || cavity_points.size() > 4096)
     return false;
   for (Vec3 p : solid.vertices)

@@ -107,6 +107,8 @@ VoidMap detect_openings(const std::vector<Part> &solids, const std::vector<Part>
   std::sort(walls.begin(), walls.end(), [](Wall a, Wall b) { return a.x.lo < b.x.lo; });
   std::vector<Wall> gaps;
   std::map<std::pair<double, double>, size_t> latest;
+  levels.erase(std::unique(levels.begin(), levels.end()), levels.end());
+  if (levels.size() > 8000000 / walls.size()) return {};
   for (size_t i = 1; i < levels.size(); ++i) {
     const double bottom = levels[i-1], top = levels[i];
     if (top == bottom) continue;

@@ -90,11 +90,12 @@ std::string fit_advice(const Diagnostic &d) {
 void choose_preset(InspectorOptions &o, int preset) {
   if (preset < 0 || preset >= preset_count) return;
   load_settings(o, profile_defaults(static_cast<ProfileId>(preset)));
+  if (preset == static_cast<int>(ProfileId::Architecture)) o.limit = kMaxParts;
 }
 
 std::string inspector_problem(const InspectorOptions &o) {
   if (o.preset < 0 || o.preset >= preset_count) return "Choose a preset.";
-  if (o.limit < 1 || o.limit > 64) return "Choose 1 to 64 parts.";
+  if (o.limit < 1) return "Choose a positive part budget or Auto.";
   if (!finite_bits(o.padding) || o.padding < 0 || o.padding > 1) return "Use padding from 0 to 1 m.";
   if (o.tools.invalid_missed || !valid_distance(o.max_missed)) return "Enter missed distance from 0 to 1000000 m.";
   if (o.tools.invalid_excess || !valid_distance(o.max_excess)) return "Enter excess distance from 0 to 1000000 m.";
@@ -140,7 +141,10 @@ bool draw_settings(ui::Context &u, ui::Layout &lay, InspectorOptions &o) {
   int preset = std::clamp(o.preset, 0, preset_count - 1);
   if (u.combo(u.id("profile"), field(u, lay, "Preset"), preset, names, preset_count))
     choose_preset(o, preset);
-  u.int_field(u.id("limit"), field(u, lay, "Part limit"), o.limit, 1, 64);
+  int budget = o.limit == kMaxParts ? 0 : o.limit;
+  if (u.int_field(u.id("limit"), field(u, lay, "Parts (0 auto)"), budget, 0, kMaxParts))
+    o.limit = budget ? budget : kMaxParts;
+  u.tooltip("Zero uses as many parts as needed. Enter a positive budget to limit this fit.");
   u.float_field(u.id("pad"), field(u, lay, "Padding (m)"), o.padding, 0.005f, 0, 1);
   distance_field(u, lay, "Max missed (m)", "How far the source can extend outside collision.",
                  o.max_missed, o.tools.invalid_missed);
@@ -339,11 +343,17 @@ static bool region_tools(Controller &c, ui::Context &u, ui::Layout &lay, const C
   return true;
 }
 
+static void scene_parts(Controller &c, ui::Context &u, ui::Layout &lay) {
+  int count = c.scene_limit == UINT64_MAX ? 0 : int(std::min<uint64_t>(c.scene_limit, kMaxParts));
+  if (u.int_field(u.id("scene_limit"), field(u, lay, "Scene (0 auto)"), count, 0, kMaxParts))
+    c.scene_limit = count ? uint64_t(count) : UINT64_MAX;
+  u.tooltip("Zero allows any scene part count. Simulation cost is checked separately.");
+}
+
 static void scene_limits(Controller &c, ui::Context &u, ui::Layout &lay) {
   if (!u.foldout(lay.row(), "Scene limits", c.options.tools.limits)) return;
-  int parts = int(std::min<uint64_t>(c.scene_limit, 1000000));
+  scene_parts(c, u, lay);
   int cost = int(std::min<uint64_t>(c.simulation_limit, 100000000));
-  if (u.int_field(u.id("scene_limit"), field(u, lay, "Parts"), parts, 1, 1000000)) c.scene_limit = parts;
   if (u.int_field(u.id("scene_cost"), field(u, lay, "Cost"), cost, 1, 100000000)) c.simulation_limit = cost;
 }
 
@@ -456,9 +466,7 @@ void draw_batch_inspector(Editor &editor, ui::Context &u, ui::Layout &lay,
   message(u, lay, c.status);
   if (!c.busy() && rows.empty()) {
     if (std::any_of(selection.begin(), selection.end(), enabled_body)) moving_preset(u, lay, c.options);
-    int limit = (int)std::min<uint64_t>(c.scene_limit, 1000000);
-    if (u.int_field(u.id("scene_limit"), field(u, lay, "Scene parts"), limit, 1, 1000000))
-      c.scene_limit = limit;
+    scene_parts(c, u, lay);
     const bool valid = draw_settings(u, lay, c.options);
     size_t incompatible = 0;
     const char *reason = nullptr;

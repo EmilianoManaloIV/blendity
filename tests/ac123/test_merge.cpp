@@ -97,16 +97,18 @@ void run_ac123_merge_tests() {
     CHECK(r.ok && r.parts.size() == 1 && r.parts[0].id == 2 && r.parts[0].radius == 2);
   });
 
-  test("Auto Colliders enforces the 64 part ceiling after reducing the proposal", [] {
+  test("Auto Colliders respects explicit and automatic budgets after reducing the proposal", [] {
     std::vector<Part> parts;
     for (int i = 1; i <= 65; ++i) parts.push_back(block(i, float(i * 4)));
+    const auto automatic = simplify_parts(parts, bl::ac123::kMaxParts);
+    CHECK(automatic.ok && automatic.parts.size() == 65);
     expect_refusal(parts, 64);
     parts.back().center.x = 258;
     const auto r = simplify_parts(parts, 64);
     CHECK(r.ok && r.parts.size() == 64 && r.parts.back().size.x == 4 &&
           r.parts.back().center.x == 257);
     expect_refusal(parts, 63);
-    expect_refusal(parts, 65);
+    CHECK(simplify_parts(parts, 65).ok);
   });
 
   test("Auto Colliders rejects invalid parts even when a duplicate would disappear", [] {

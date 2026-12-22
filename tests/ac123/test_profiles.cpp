@@ -83,7 +83,8 @@ static void check_profiles() {
   const double nan_value = std::numeric_limits<double>::quiet_NaN();
   const double infinity = std::numeric_limits<double>::infinity();
   CHECK(encode_profile({static_cast<ProfileId>(99), 1, 0, 0, 0, false}).empty());
-  for (int limit : {0, 65}) CHECK(encode_profile({id, limit, 0, 0, 0, false}).empty());
+  check_round_trip({id, std::numeric_limits<int>::max(), 0, 0, 0, false});
+  for (int limit : {0, -1}) CHECK(encode_profile({id, limit, 0, 0, 0, false}).empty());
   for (float padding : {-.01f, 1.01f, float(nan_value), float(infinity)})
     CHECK(encode_profile({id, 1, padding, 0, 0, false}).empty());
   for (double error : {-.01, 1000000.01, nan_value, infinity}) {
@@ -97,7 +98,7 @@ static void check_profiles() {
   check_rejected(record + "/");
   check_rejected("p2/props/1/0/0/0/0");
   check_rejected("p1/unknown/1/0/0/0/0");
-  for (const auto *fields : {"0/0/0/0/0", "65/0/0/0/0", "999999999999/0/0/0/0", "1//0/0/0",
+  for (const auto *fields : {"0/0/0/0/0", "-1/0/0/0/0", "999999999999/0/0/0/0", "1//0/0/0",
                              "1/0,5/0/0/0", "1/-0.1/0/0/0", "1/1.01/0/0/0", "1/nan/0/0/0",
                              "1/0/-1/0/0", "1/0/0/-1/0", "1/0/1000001/0/0", "1/0/0/1000001/0",
                              "1/0/inf/0/0", "1/0/0/nan/0", "1/0/0/0/2", "1/0/0/0/1 "})

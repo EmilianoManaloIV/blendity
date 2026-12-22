@@ -10,6 +10,7 @@
 #include <memory>
 #include <vector>
 #include <cstdint>
+#include <limits>
 #include <string>
 
 namespace bl {
@@ -29,7 +30,7 @@ struct ColliderPart {
   float radius = 0, height = 0;
   bool manual = false;
 };
-constexpr int kCompoundLimit = 64;
+constexpr int kCompoundLimit = std::numeric_limits<int>::max();  // Automatic, never an allocation size.
 struct ColliderFit {
   uint64_t owner = 0, source = 0, mesh_uid = 0, mesh_version = 0;
   std::string previous;

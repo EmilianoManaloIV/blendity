@@ -6,11 +6,12 @@
 
 namespace bl::ac123 {
 
+inline constexpr int kWireParts = 64;  // Bridge protocol, independent of local fitting.
 struct WireCaps {
   int version = 0;  // 0 means use the existing single / cc1 path.
   bool metadata = false;
   bool hull = false, trigger = false, material = false, filter = false, mixed = false, moving = false;
-  int parts = 64, vertices = 64, triangles = 124;
+  int parts = kWireParts, vertices = 64, triangles = 124;
   int bytes = 1024 * 1024;  // Max JSON bytes excluding LF. Minimum 256 reserves room for retirement.
 };
 WireCaps wire_caps(const std::string &hello);

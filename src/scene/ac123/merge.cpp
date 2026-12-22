@@ -122,10 +122,8 @@ bool join_boxes(Part &first, const Part &second) {
 }  // namespace
 
 MergeResult simplify_parts(const std::vector<Part> &parts, int limit) {
-  if (limit < 1 || limit > kMaxParts)
-    return {false, {}, "Choose a part limit from 1 to 64."};
+  if (limit < 1) return {false, {}, "Choose a positive part limit."};
   if (parts.empty()) return {false, {}, "No collider parts to simplify."};
-  if (parts.size() > 4096) return {false, {}, "Split the proposal into at most 4096 parts."};
   for (const Part &p : parts)
     if (!valid_part(p) || ambiguous_part(p))
       return {false, {}, "Invalid collider part " + std::to_string(p.id)};
@@ -143,17 +141,24 @@ MergeResult simplify_parts(const std::vector<Part> &parts, int limit) {
       for (size_t i = 0; i < out.size();) {
         bool removed = false;
         for (size_t j = i + 1; j < out.size();) {
-          if (remaining == 0) return {false, {}, "Simplification work limit reached. Split the fit."};
+          if (!remaining) {
+            // Every accepted union is exact. Exhausting optimization work need
+            // not discard an otherwise complete fit within the user's budget.
+            if (out.size() <= size_t(limit)) return {true, std::move(out), {}};
+            return {false, {}, "Simplification work limit reached. Split the fit."};
+          }
           --remaining;
           Part &a = out[i], &b = out[j];
           if (a.trigger == b.trigger && a.material == b.material &&
               a.layer == b.layer && a.mask == b.mask) {
             if (!fixed_part(b) && (merge ? !fixed_part(a) && join_boxes(a, b) : redundant(a, b))) {
+              remaining -= std::min(remaining, out.size() - j - 1);
               out.erase(out.begin() + j);
               changed = true;
               continue;
             }
             if (!merge && !fixed_part(a) && redundant(b, a)) {
+              remaining -= std::min(remaining, out.size() - i - 1);
               out.erase(out.begin() + i);
               changed = true;
               removed = true;

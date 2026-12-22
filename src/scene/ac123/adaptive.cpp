@@ -64,6 +64,7 @@ struct Fitter {
   const Cancellation &cancel;
   float resolution;
   FitResult &out;
+  size_t capacity = 0;
 
   bool charge() {
     if (cancel.cancelled() || out.cost >= in.work_limit) return false;
@@ -143,7 +144,9 @@ struct Fitter {
     }
     if (!inside) return Status::Ready;
     auto &set = out.compound;
-    if (set.parts.size() >= size_t(in.limit)) return Status::BudgetExceeded;
+    if (set.parts.size() >= capacity) return Status::BudgetExceeded;
+    if (set.parts.size() == set.parts.capacity())
+      set.parts.reserve(std::min(capacity, std::max<size_t>(1, 2 * set.parts.size())));
     Part box;
     box.id = ++set.high_water;
     box.center = {float(p[0]), float(p[1]), float(p[2])};
@@ -161,19 +164,21 @@ struct Fitter {
   }
 
   Status run() {
-    if (in.limit < 1 || in.limit > kMaxParts || !(resolution > 0) || !finite_bits(resolution) ||
+    if (in.limit < 1 || !(resolution > 0) || !finite_bits(resolution) ||
         !finite_bits(in.padding) || !(in.padding >= 0 && in.padding <= 1)) return Status::Invalid;
-    // Fixed DFS storage plus reserved output payload. No per-face scratch.
+    // Fixed DFS storage plus live output payload. No per-face scratch.
     std::array<Cell, 64> stack;
     uint64_t bytes = in.byte_limit;
-    for (size_t payload : {sizeof(stack), sizeof(Part) * size_t(in.limit), in.options.size(), in.dependencies.size()}) {
+    for (size_t payload : {sizeof(stack), in.options.size(), in.dependencies.size()}) {
       if (bytes < payload) return Status::BudgetExceeded;
       bytes -= payload;
     }
     Status status = bounds(stack[0]);
     if (status != Status::Ready) return status;
     auto &set = out.compound;
-    set.parts.reserve(in.limit);
+    // Automatic limits describe allowable output, never an allocation request.
+    capacity = std::min<uint64_t>(in.limit, bytes / sizeof(Part));
+    if (!capacity) return Status::BudgetExceeded;
     set.owner = in.token.owner;
     set.source = in.token.source;
     set.limit = in.limit;

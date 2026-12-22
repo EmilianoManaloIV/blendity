@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "../test_common.h"
+#include <climits>
 #include "../../src/scene/ac123/api.h"
 #include "../../src/scene/ac123/save.h"
 #include "../../src/scene/colliders.h"
@@ -86,7 +87,40 @@ void run_ac123_save_tests() {
     CHECK(!ac::decode_compound("cc2 "
         "020000000100000009000000000000000100000000000000010000000000000000000000000000000000000000000000"
         "ffffffff6b09f87c", 8, out));
+    // INT_MAX is a valid automatic budget, never an allocation size for this empty payload.
+    CHECK(!ac::decode_compound("cc2 "
+        "020000000100000009000000000000000100000000000000ffffff7f0000000000000000000000000000000000000000"
+        "ffffff7f16ad10aa", 8, out));
     CHECK(out.owner == 7 && out.source == 9);
+  });
+
+  test("0998: automatic compound keeps 129 boxes and their source faces after reopen", [] {
+    Scene scene, reopened;
+    auto *g = scene.create("Arcade");
+    ac::Compound set;
+    set.owner = g->id;
+    set.source = 9;
+    set.limit = INT_MAX;
+    ac::Exclusions x;
+    for (uint64_t i = 1; i <= 129; ++i) {
+      ac::Part box;
+      box.id = set.high_water = i;
+      box.center = {float(i * 2), 0, 0};
+      box.size = {1, 2, 1};
+      set.parts.push_back(box);
+      x.provenance[i] = {i};
+    }
+    auto *component = g->add<CompoundColliderComponent>();
+    CHECK(ac::encode_compound(set, component->data, x));
+    std::string error;
+    CHECK(load_scene_text(save_scene_text(scene), reopened, error));
+    auto *obj = reopened.find(g->id);
+    auto *group = obj ? obj->get<CompoundColliderComponent>() : nullptr;
+    ac::Compound out;
+    ac::Exclusions actual;
+    CHECK(group && ac::decode_compound(group->data, g->id, out, &actual));
+    check_set(out, set);
+    CHECK(actual.provenance == x.provenance);
   });
 
   test("0952: duplicate and reopen keep local edits, hull topology, overrides and exclusions", [] {

@@ -148,7 +148,7 @@ bool reason_ok(const std::string &s) {
 }
 
 bool supported(const WireEvent &e, const WireCaps &c) {
-  if ((int)e.parts.size() > c.parts || (e.moving && !c.metadata && !c.moving)) return false;
+  if (e.parts.size() > kWireParts || (int)e.parts.size() > c.parts || (e.moving && !c.metadata && !c.moving)) return false;
   const Part &first = e.parts.front();
   for (const Part &p : e.parts) {
     if ((int)p.hull.vertices.size() > c.vertices || (int)p.hull.triangles.size() > c.triangles) return false;
@@ -355,7 +355,7 @@ bool read_event(const Json &j, WireEvent &e) {
   }
   const auto &parts = j["parts"];
   if (op != "set" || j.obj.size() != 8 || !decimal(j["source"], e.source) || !e.source ||
-      !parts.size() || parts.size() > kMaxParts) return false;
+      !parts.size() || parts.size() > kWireParts) return false;
   e.moving = j["motion"].str == "moving";
   if (!e.moving && j["motion"].str != "static") return false;
   uint64_t last = 0;
@@ -387,7 +387,7 @@ WireCaps wire_caps(const std::string &hello) {
     if (!integer(field.second, 256, UINT32_MAX)) return {};
     c.bytes = (int)std::min((double)kMaxLine, field.second.num);
   }
-  c.parts = std::min(kMaxParts, (int)ac["parts"].num);
+  c.parts = std::min(kWireParts, (int)ac["parts"].num);
   c.vertices = std::min(kMaxHullVertices, (int)ac["vertices"].num);
   c.triangles = std::min(kMaxHullTriangles, (int)ac["triangles"].num);
   for (const auto &f : ac["features"].arr) {
@@ -413,7 +413,7 @@ WireResult wire_encode(const WireEvent &e, const WireCaps &caps) {
   std::vector<Part> parts;
   std::set<uint64_t> ids;
   size_t material_bytes = 0;
-  bool oversized = false;
+  bool oversized = e.parts.size() > kWireParts;
   for (const auto &p : e.parts) {
     oversized |= p.material.size() > kMaxLine - material_bytes;
     if (!oversized) material_bytes += p.material.size();

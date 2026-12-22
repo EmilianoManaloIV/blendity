@@ -301,8 +301,10 @@ ac123::SenderSnapshot collider_snapshot(const GameObject &g) {
     in.imbue(std::locale::classic());
     std::string tag;
     if (!(in >> tag >> event.source)) return snapshot;
-    snapshot.legacy = collider_message(g, parts);
-    snapshot.legacy_parts = true;
+    if (parts.size() <= ac123::kWireParts) {
+      snapshot.legacy = collider_message(g, parts);
+      snapshot.legacy_parts = true;
+    }
     for (const auto &p : parts) {
       ac123::Part part;
       part.id = p.id;

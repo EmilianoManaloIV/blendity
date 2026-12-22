@@ -155,7 +155,7 @@ void run_ac123_voids_tests() {
     CHECK(detect_openings(row).complete);
     CHECK(detect_openings({}, row).complete);
     row.push_back(wall_box(65, {64, 0, 0}, {1, 1, 1}));
-    CHECK(!detect_openings(row).complete);
-    CHECK(!detect_openings({}, row).complete);
+    CHECK(detect_openings(row).complete);
+    CHECK(detect_openings({}, row).complete);
   });
 }

@@ -428,7 +428,9 @@ void run_ac123_wire_tests() {
       rejected_line(too_many);
     }
     e.parts.push_back(box(65, {}, {1, 1, 1}));
-    CHECK(wire_encode(e, caps).line.empty());
+    const auto refused = wire_encode(e, caps);
+    CHECK(refused.unsupported && wire_decode(refused.line, decoded, error));
+    CHECK(decoded.op == WireOp::Unavailable && decoded.parts.empty());
     e.parts = {box(1, {}, {1, 1, 1}), box(1, {}, {2, 2, 2})};
     CHECK(wire_encode(e, caps).line.empty());
 

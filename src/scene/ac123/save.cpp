@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <set>
 #include <utility>
 
 namespace bl::ac123 {
@@ -15,11 +16,14 @@ bool valid_record(const Compound &set, const Exclusions &excluded) {
   if (set.options.size() > kSettings || set.dependencies.size() > kSettings || excluded.faces.size() > kFaces ||
       excluded.boxes.size() > kBoxes || !valid_compound(set))
     return false;
-  for (const auto &part : set.parts)
+  std::set<uint64_t> ids_by_part;
+  for (const auto &part : set.parts) {
     if (part.material.size() > kReference) return false;
+    if (!excluded.provenance.empty()) ids_by_part.insert(part.id);
+  }
   size_t remaining = kFaces;
   for (const auto &[id, ids] : excluded.provenance) {
-    if (ids.size() > remaining || std::none_of(set.parts.begin(), set.parts.end(), [id](const Part &p) { return p.id == id; }))
+    if (ids.size() > remaining || !ids_by_part.count(id))
       return false;
     remaining -= ids.size();
     auto sorted = ids;
@@ -100,6 +104,12 @@ struct Reader {
     if (n > max_value) ok = false;
     return ok ? n : 0;
   }
+  // Counts in the record must fit the remaining payload before allocating.
+  uint32_t count(size_t limit, size_t stride) {
+    uint32_t n = bounded(limit);
+    if (n > (bytes.size() - at) / stride) ok = false;
+    return ok ? n : 0;
+  }
   std::string str(size_t limit) {
     size_t n = bounded(limit);
     if (n > bytes.size() - at) {
@@ -153,6 +163,7 @@ bool encode_compound(const Compound &set, std::string &data, const Exclusions &e
     w.count(p.hull.triangles.size());
     for (const auto &t : p.hull.triangles)
       for (auto index : t) w.u32(index);
+    if (w.bytes.size() > (CompoundColliderComponent::kMaxDataBytes - 4) / 2) return false;
   }
   w.count(excluded.faces.size());
   for (auto face : excluded.faces) w.u64(face);
@@ -208,7 +219,8 @@ bool decode_compound(const std::string &data, uint64_t owner, Compound &out, Exc
   set.moving = r.bounded(1) != 0;
   set.dependencies = r.str(kSettings);
   set.options = r.str(kSettings);
-  set.parts.resize(r.bounded(kMaxParts));
+  // A cc2 part has 23 mandatory 32-bit words even without overrides or hull data.
+  set.parts.resize(r.count(set.limit, 92));
   for (auto &p : set.parts) {
     p.id = r.u64();
     p.shape = static_cast<Shape>(r.bounded(3));
@@ -223,26 +235,26 @@ bool decode_compound(const std::string &data, uint64_t owner, Compound &out, Exc
     p.material = r.str(kReference);
     if (r.bounded(1)) p.layer = static_cast<int>(r.bounded(31));
     if (r.bounded(1)) p.mask = r.u32();
-    p.hull.vertices.resize(r.bounded(kMaxHullVertices));
+    p.hull.vertices.resize(r.count(kMaxHullVertices, 12));
     for (auto &v : p.hull.vertices) v = r.vec();
-    p.hull.triangles.resize(r.bounded(kMaxHullTriangles));
+    p.hull.triangles.resize(r.count(kMaxHullTriangles, 12));
     for (auto &t : p.hull.triangles)
       for (auto &index : t) index = r.u32();
     if (!r.ok) return false;
   }
   Exclusions excluded;
-  excluded.faces.resize(r.bounded(kFaces));
+  excluded.faces.resize(r.count(kFaces, 8));
   for (auto &face : excluded.faces) face = r.u64();
-  excluded.boxes.resize(r.bounded(kBoxes));
+  excluded.boxes.resize(r.count(kBoxes, 40));
   for (auto &box : excluded.boxes) {
     box.center = r.vec();
     box.size = r.vec();
     box.rotation = r.quat();
   }
   size_t remaining = kFaces;
-  for (auto count = r.bounded(kMaxParts); count; --count) {
+  for (auto count = r.count(set.parts.size(), 12); count; --count) {
     auto id = r.u64();
-    size_t n = r.bounded(remaining);
+    size_t n = r.count(remaining, 8);
     if (!r.ok || excluded.provenance.count(id)) return false;
     remaining -= n;
     auto &ids = excluded.provenance[id];

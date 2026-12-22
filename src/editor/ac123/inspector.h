@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
+#include <limits>
 
 #include "../../core/math.h"
 
@@ -29,7 +30,7 @@ struct InspectorTools {
 };
 
 struct InspectorOptions {
-  int preset = 0, limit = 32;
+  int preset = 0, limit = std::numeric_limits<int>::max();
   float padding = 0, radius = 0.3f, height = 1.8f;
   double max_missed = 0.02, max_excess = 0.01;
   bool advanced = false, failures_only = false;

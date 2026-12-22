@@ -125,13 +125,13 @@ std::string encode_fit(const ColliderFit &fit) {
   return out.str();
 }
 bool decode_fit(const std::string &data, ColliderFit &fit) {
-  if (data.size() > 32768) return false;
+  if (data.size() > CompoundColliderComponent::kMaxDataBytes) return false;
   std::istringstream in(data);
   in.imbue(std::locale::classic());
   std::string tag;
   int count = 0;
   if (!(in >> tag >> fit.source >> fit.limit >> fit.padding >> fit.sampled >> count) || tag != "cc1" || !fit.source || count < 1 ||
-      count > fit.limit || fit.limit > kCompoundLimit || !(fit.padding >= 0 && fit.padding <= 1))
+      size_t(count) > data.size() / 29 || count > fit.limit || !(fit.padding >= 0 && fit.padding <= 1))
     return false;
   std::set<uint64_t> ids;
   fit.parts.resize((size_t)count);
@@ -149,7 +149,7 @@ struct CutTriangle {
   Vec3 a, b, c;
 };
 constexpr const char *kPartLimitAdvice = "Part limit reached. Raise it or split the mesh. Merging could close an opening.";
-bool fit_shell(const Mesh &m, const std::vector<size_t> &faces, ColliderFit &fit, int64_t &work, std::string &error,
+bool fit_shell(const Mesh &m, const std::vector<size_t> &faces, ColliderFit &fit, std::set<uint64_t> &ids, int64_t &work, std::string &error,
                bool room_boundary = false) {
   std::vector<Vec3> points;
   std::vector<CutTriangle> tris;
@@ -198,8 +198,7 @@ bool fit_shell(const Mesh &m, const std::vector<size_t> &faces, ColliderFit &fit
       return false;
     }
     if (!valid_part(p)) return false;
-    for (const auto &existing : fit.parts)
-      if (existing.id == p.id) return false;
+    if (!ids.insert(p.id).second) return false;
     fit.parts.push_back(p);
     return true;
   };
@@ -227,7 +226,7 @@ bool fit_shell(const Mesh &m, const std::vector<size_t> &faces, ColliderFit &fit
       for (auto p : points) v.push_back(p[a]);
       std::sort(v.begin(), v.end());
       v.erase(std::unique(v.begin(), v.end()), v.end());
-      if (v.size() > 129) return false;
+      if (v.size() < 2 || v.size() > size_t(kCompoundLimit)) return false;
     } else {
       fit.sampled = true;
       for (int j = 0; j <= 8; j++) v.push_back(bounds.min[a] + span[a] * (j / 8.f));
@@ -235,11 +234,12 @@ bool fit_shell(const Mesh &m, const std::vector<size_t> &faces, ColliderFit &fit
     n[a] = (int)v.size() - 1;
   }
   const int nx = n[0], ny = n[1], nz = n[2];
-  work -= (int64_t)ny * nz * ((int64_t)tris.size() + nx);
-  if (work < 0) {
+  const int64_t row_work = (int64_t)tris.size() + nx;
+  if (nx <= 0 || ny <= 0 || nz <= 0 || (int64_t)ny * nz > work / row_work) {
     error = "Fit too complex. Split the mesh first.";
     return false;
   }
+  work -= (int64_t)ny * nz * row_work;
   std::vector<unsigned char> filled((size_t)nx * ny * nz);
   auto cell = [&](int x, int y, int z) -> unsigned char & { return filled[(z * ny + y) * nx + x]; };
   std::vector<std::pair<double, bool>> hits;
@@ -406,7 +406,7 @@ bool preview_compound(const GameObject &g, int limit, float padding, ColliderFit
   if (!eligible(g)) return false;
   error = "Wait for the Blockout rebuild or resolve the failed edit.";
   if (!collider_source_current(g)) return false;
-  error = "Choose 1 to 64 parts and padding between 0 and 1.";
+  error = "Choose a positive part budget and padding between 0 and 1.";
   if (limit < 1 || limit > kCompoundLimit || !(padding >= 0 && padding <= 1)) return false;
   auto *c = g.get<CompoundColliderComponent>();
   ColliderFit previous;
@@ -460,6 +460,7 @@ bool preview_compound(const GameObject &g, int limit, float padding, ColliderFit
     if (!kv.second.paired) return false;
   std::map<size_t, std::vector<size_t>> shells;
   for (size_t f = 0; f < m->face_count(); f++) shells[root(f)].push_back(f);
+  std::set<uint64_t> ids;
   int64_t work = 8000000;
   bool overlap_found = false;
   std::vector<AABB> occupied;
@@ -468,6 +469,11 @@ bool preview_compound(const GameObject &g, int limit, float padding, ColliderFit
     AABB box;
     for (auto f : shell.second)
       for (auto j = m->face_offsets[f]; j < m->face_offsets[f + 1]; ++j) box.add(m->positions[m->corner_verts[j]]);
+    if ((int64_t)occupied.size() > work) {
+      error = "Too many shell comparisons. Split the mesh first.";
+      return false;
+    }
+    work -= (int64_t)occupied.size();
     for (const auto &b : occupied) {
       const Vec3 overlap = vmin(box.max, b.max) - vmax(box.min, b.min);
       if (std::min({overlap.x, overlap.y, overlap.z}) > 0) overlap_found = true;
@@ -491,9 +497,9 @@ bool preview_compound(const GameObject &g, int limit, float padding, ColliderFit
     }
     std::vector<size_t> boundary(m->face_count());
     for (size_t f = 0; f < boundary.size(); ++f) boundary[f] = f;
-    if (!fit_shell(*m, boundary, fit, work, error, true)) return false;
+    if (!fit_shell(*m, boundary, fit, ids, work, error, true)) return false;
   } else for (const auto &shell : shells) {
-    if (!fit_shell(*m, shell.second, fit, work, error)) return false;
+    if (!fit_shell(*m, shell.second, fit, ids, work, error)) return false;
   }
   for (const auto &p : previous.parts)
     if (p.manual) {
@@ -522,6 +528,10 @@ bool apply_compound(GameObject &g, const ColliderFit &fit, std::string &error) {
   const auto *m = g.evaluated_mesh();
   if (!m || g.evaluation_pending(0) || m->uid.v != fit.mesh_uid || m->version != fit.mesh_version || fingerprint(*m) != fit.source) return false;
   std::string data = encode_fit(fit);
+  if (data.size() > CompoundColliderComponent::kMaxDataBytes) {
+    error = "Collider data exceeds the scene record size. Split the object first.";
+    return false;
+  }
   ColliderFit check;
   error = "Check positive dimensions, scale and orientation. Avoid shear.";
   if (!decode_fit(data, check)) return false;

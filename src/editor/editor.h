@@ -14,6 +14,7 @@
 //   Status bar     Status bar             space_statusbar
 //   Docking        Screen areas           screen (area split / join)
 #pragma once
+#include <limits>
 #include "../scene/colliders.h"
 #include "ac123/controller.h"
 
@@ -4496,7 +4497,7 @@ class Editor {
   ColliderFit compound_preview_;
   uint64_t compound_owner_ = 0, compound_revision_ = 0;
   std::string compound_status_;
-  int compound_limit_ = 32, compound_index_ = 1;
+  int compound_limit_ = std::numeric_limits<int>::max(), compound_index_ = 1;
   float compound_padding_ = 0;
   bool compound_remove_ = false;
   bool compound_preview_visible_ = true;
