@@ -5,6 +5,7 @@
 **Changed (task 0956)**
 - In Auto Colliders, open Advanced Preview to choose a preset, size the avatar and inspect pending parts. Adjust geometry, material, layer or trigger and lock a part before applying.
 - Preview selected objects together and choose which successful results to apply.
+- Named collider exports use the base mesh or LOD0 once. Refit stale collision geometry before exporting.
 
 **Checked:** See task 0956 for keyboard and integration verification status.
 

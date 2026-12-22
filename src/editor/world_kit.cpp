@@ -8,6 +8,7 @@
 #include "../scene/colliders.h"
 #include "../scene/lod.h"
 #include "../scene/export.h"
+#include "../scene/ac123/export.h"
 #include "../core/core.h"
 #include "../image/image.h"
 #include <cstring>
@@ -388,6 +389,7 @@ void Editor::add_collider_item(GameObject &g, const Mesh &m, const ExportItem &i
   /* (review 363: with its LODs exported, the collider follows LOD0's name - Unreal's UCX_ names the render mesh) */
   const std::string object = exports_lods(g, o) ? lod_export_name(g.name, 0) : g.name;
   if (!o.collider_names) return;
+  if (ac123::attach_export(g, object, items.back())) return;
   std::vector<ColliderPart> parts;
   if (compound_parts(g, parts, &m)) {
     const Mat4 world = it.world;  // Appending can relocate the owner.
@@ -468,6 +470,7 @@ void Editor::add_lod_items(GameObject &g, const Mesh &m, std::vector<ExportItem>
   const ExportItem copy = base;
   for (int level = 1; level < std::clamp(lg->levels, 1, LODGroupComponent::kMax); level++) {
     ExportItem li = copy;
+    li.collision.reset();  // Only LOD0 owns the compound.
     li.name = lod_export_name(g.name, level);
     li.mesh = lod_mesh(*lg, m, level);
     if (arm && skm) li.skin = export_skin_of(*arm, *li.mesh, g, *skm);

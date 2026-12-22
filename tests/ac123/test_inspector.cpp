@@ -4,7 +4,12 @@
 #include "../../src/scene/ac123/model.h"
 #include "../../src/scene/ac123/profiles.h"
 
+#include "../../src/scene/ac123/api.h"
+#include "../../src/scene/ac123/save.h"
+
 #include <limits>
+#include <set>
+#include <sstream>
 
 void run_ac123_inspector_tests() {
   using namespace bl::ac123;
@@ -175,5 +180,72 @@ void run_ac123_inspector_tests() {
     g->add<ColliderComponent>();
     r34_steps(ed, 2);
     CHECK(!shown("Advanced Preview") && !shown("Preview Colliders"));
+  });
+
+  test("0956: editor OBJ exports named parts once and preserves files on stale geometry", [] {
+    Editor ed;
+    ed.init_headless(1200, 900);
+    ed.command("create Cube");
+    auto *g = ed.active_object_for_test();
+    CHECK(g && g->evaluated_mesh());
+    if (!g || !g->evaluated_mesh()) return;
+    g->name = "Gate";
+    ed.select_for_test(g->id, false);
+    g->add<LODGroupComponent>()->levels = 2;
+    const auto *mesh = g->evaluated_mesh();
+    FitInput input;
+    input.positions = mesh->positions;
+    input.face_offsets = mesh->face_offsets;
+    input.corner_verts = mesh->corner_verts;
+    Compound set;
+    set.owner = g->id;
+    set.source = geometry_source(input);
+    set.high_water = 8;
+    for (int id : {3, 8}) {
+      bl::ac123::Part p;
+      p.id = id;
+      p.size = {0.2f, 1, 1};
+      p.center.x = id == 3 ? -0.4f : 0.4f;
+      set.parts.push_back(p);
+    }
+    auto *cc = g->add<CompoundColliderComponent>();
+    CHECK(encode_compound(set, cc->data));
+    auto options = export_defaults(int(ExportFormat::OBJ));
+    options.selection_only = true;
+    options.materials = false;
+    options.collider_names = 2;
+    const auto path = fs::join(test_dir(), "0956_gate.obj");
+    auto check_objects = [&](std::multiset<std::string> expected) {
+      CHECK(!ed.export_model_for_test(options, path).empty());
+      std::string bytes;
+      CHECK(fs::read_file(path, bytes));
+      std::istringstream obj(bytes);
+      std::multiset<std::string> names;
+      std::string line;
+      while (std::getline(obj, line)) {
+        if (line.compare(0, 2, "o ") != 0) continue;
+        std::string name;
+        std::istringstream(line.substr(2)) >> name;
+        names.insert(name);
+      }
+      CHECK(names == expected);
+    };
+    options.lods = false;
+    check_objects({"Gate", "UCX_Gate_00", "UCX_Gate_01"});
+    if (meshops::decimate_available()) {
+      options.lods = true;
+      check_objects({"Gate_LOD0", "Gate_LOD1", "UCX_Gate_LOD0_00", "UCX_Gate_LOD0_01"});
+      options.lods = false;
+    }
+    // A valid record fitted to different vertices must still reach export preflight.
+    input.positions.front().x += 0.125f;
+    set.source = geometry_source(input);
+    CHECK(encode_compound(set, cc->data));
+    CHECK(fs::write_file(path, "keep"));
+    CHECK(ed.export_model_for_test(options, path).empty());
+    std::string bytes;
+    CHECK(fs::read_file(path, bytes) && bytes == "keep");
+    options.collider_names = 0;
+    check_objects({"Gate"});
   });
 }
