@@ -2152,6 +2152,7 @@ class Scene {
   std::vector<GameObject *> roots;
   /* Play mode: the Jolt world while playing (null otherwise or without Jolt). */
   std::shared_ptr<PhysicsWorld> physics;
+  bool jolt_session = false;  // Runtime only. update() without start() uses the lightweight solver.
 
   GameObject *create(const std::string &name, GameObject *parent = nullptr);
   void destroy(GameObject *go);

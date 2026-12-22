@@ -11197,6 +11197,7 @@ static void tests_round474_more() {
       worst_gap = std::max(worst_gap, (fl->world_position().y + 0.5f + 0.5f) - ball->world_position().y);  // how far the ball is below where it should rest
     }
     std::printf("    floor up 0.5 m: ball y %.3f, worst sink %.3f\n", ball->world_position().y, worst_gap);
+    CHECK(!s.physics);  // Standalone updates keep the live-bounds solver until Play starts.
     CHECK_NEAR(ball->world_position().y, 1.0f, 0.15f);
     CHECK(worst_gap < 0.2f);
   });

@@ -4015,6 +4015,7 @@ void Scene::start(PlayContext &ctx) {
       for (auto &c : o->components)
         if (c->enabled) c->start(ctx);
   /* Jolt world for this play session (null without Jolt or rigid bodies). */
+  jolt_session = physics_jolt_available();
   physics = physics_create(*this);
   /* The scene's sequence (task 0070): a Sequencer of the scene's own, with no object (its bars name theirs). */
   director.reset();
@@ -4037,7 +4038,7 @@ void Scene::update(PlayContext &ctx) {
       for (auto &c : o->components)
         if (c->enabled) c->update(ctx);
   if (director) director->update(ctx);  // (after the components: the scene's sequence has the last word, before IK)
-  if (physics_jolt_available()) {
+  if (jolt_session) {
     if (physics) physics_refresh_components(*this);
     else physics = physics_create(*this);  // First or last body may have been enabled during Play.
     if (physics) physics_world_step(*physics, ctx.dt);
