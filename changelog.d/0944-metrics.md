@@ -7,5 +7,6 @@
 - Prevent false excess along shared triangle edges when compilers fuse floating-point operations.
 - Provide separate upper bounds in metres for profile limits, including corner displacement after padding.
 - Check constant-depth arched openings against sloped collider pieces, including missing piers and solids that fill the opening.
+- Preserve coplanar ramp corners when compilers fuse multiply-add operations.
 
 **Checked:** Independent fixture arithmetic, C++ syntax checks and isolated doorway and cube probes. Joined native checks pending.

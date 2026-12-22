@@ -228,6 +228,28 @@ struct Triangle {
   Point a, b, c;
 };
 
+// A triangle vertex, or its translation along an axis-parallel edge of
+// that triangle, is exactly coplanar. Recognize this incidence before the
+// triple product: contraction can otherwise leave a signed residual even
+// when its two nonzero terms are mathematically equal and opposite.
+bool incident(const Triangle &t, Point p) {
+  auto same = [](Point a, Point b) { return a.x == b.x && a.y == b.y && a.z == b.z; };
+  if (same(p, t.a) || same(p, t.b) || same(p, t.c)) return true;
+  auto parallel = [&](Point a, Point b, Point c) {
+    return (a.y == b.y && a.z == b.z && p.y == c.y && p.z == c.z) ||
+           (a.x == b.x && a.z == b.z && p.x == c.x && p.z == c.z) ||
+           (a.x == b.x && a.y == b.y && p.x == c.x && p.y == c.y);
+  };
+  return parallel(t.a, t.b, t.c) || parallel(t.b, t.c, t.a) || parallel(t.c, t.a, t.b);
+}
+
+// Round each product before adding, independent of which axis the compiler
+// might otherwise fuse. Keep the rounding barrier local to plane decisions.
+double plane_product(Point n, Point delta) {
+  const volatile double x = n.x * delta.x, y = n.y * delta.y, z = n.z * delta.z;
+  return x + y + z;
+}
+
 // Each tested point is a convex combination on the triangle. Even a poorly
 // conditioned projection can only make this upper estimate more conservative.
 double triangle_distance(Point p, Triangle t) {
@@ -540,7 +562,8 @@ FitDistanceBounds fit_distance_bounds(const FitInput &in, const std::vector<Part
     Point n = normal(t.b - t.a, t.c - t.a);
     bool pos = false, neg = false;
     for (size_t i = 0; i < count; ++i) {
-      double side = product(n, vertex(i) - t.a);
+      const auto p = vertex(i);
+      const double side = incident(t, p) ? 0.0 : plane_product(n, p - t.a);
       pos |= side > 0;
       neg |= side < 0;
     }

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "../test_common.h"
+#include <algorithm>
 #include <limits>
 #include "../../src/scene/ac123/metrics.h"
 
@@ -232,6 +233,39 @@ void run_ac123_metrics_tests() {
     auto box = fit_distance_bounds(in, {box_part(1, Vec3(.5f), Vec3(1.f))}, true);
     CHECK(box.status == ac::Status::Ready && box.missed == 0);
     CHECK_NEAR(box.excess, 2.0 / std::sqrt(3.0), 1e-9);
+  });
+
+  test("0944: ramp plane incidence survives axis permutations but rejects a twisted slope", [] {
+    ac::FitInput in;
+    in.work_limit = in.byte_limit = 100000;
+    in.positions = {{2.2f, 0, 10.4f}, {2.2f, 0, 6}, {2.2f, 1.44f, 9.2f}, {2.2f, 1.44f, 10.4f},
+                    {3.8f, 0, 10.4f}, {3.8f, 0, 6}, {3.8f, 1.44f, 9.2f}, {3.8f, 1.44f, 10.4f}};
+    in.corner_verts = {1, 0, 3, 3, 2, 1, 0, 1, 5, 0, 5, 4, 1, 2, 6, 1, 6, 5,
+                       2, 3, 7, 2, 7, 6, 3, 0, 4, 3, 4, 7, 7, 4, 5, 5, 6, 7};
+    for (uint32_t i = 0; i <= in.corner_verts.size(); i += 3) in.face_offsets.push_back(i);
+    // The second width also leaves a residual without fused operations.
+    for (float front : {2.2f, .000003f}) {
+      auto ramp = in;
+      for (auto &v : ramp.positions)
+        if (v.x == 2.2f) v.x = front;
+      auto bent = ramp;
+      // Lower the shared diagonal. The fourth corner really is outside.
+      bent.positions[6].y -= .001f;
+      auto box = box_part(1, {0, 0, 0}, Vec3(24));
+      for (int axis = 0; axis < 3; ++axis) {
+        for (int start = 0; start < 3; ++start) {
+          CHECK(fit_distance_bounds(ramp, {box}, true).status == ac::Status::Ready);
+          CHECK(fit_distance_bounds(bent, {box}, true).status == ac::Status::Unresolved);
+          for (auto *mesh : {&ramp, &bent}) {
+            auto &v = mesh->corner_verts;
+            for (size_t i = 0; i < v.size(); i += 3)
+              std::rotate(v.begin() + i, v.begin() + i + 1, v.begin() + i + 3);
+          }
+        }
+        for (auto *mesh : {&ramp, &bent})
+          for (auto &v : mesh->positions) v = {v.z, v.x, v.y};
+      }
+    }
   });
 
   test("0944: an arch needs both piers and a clear opening under its sloping crown", [] {

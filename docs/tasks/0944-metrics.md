@@ -1,7 +1,7 @@
 # 0944: Auto Collider fit diagnostics
 
 - **Status:** in review
-- **Authorization:** Owner approved 0932 through 0970 on 2026-12-21, Hub dispatch 0944 and CI follow-up for #551 at f922bc7a and Hub dimensional verification at e38af8a5 and arch follow-up at 80ade49d, including Hub Linux compiler correction.
+- **Authorization:** Owner approved 0932 through 0970 on 2026-12-21, Hub dispatch 0944 and CI follow-up for #551 at f922bc7a and Hub dimensional verification at e38af8a5 and arch follow-up at 80ade49d, including Hub Linux compiler correction and hosted ramp repair at be6a71ef.
 - **Requirements:** R-01, Q-01
 - **Decisions:** ADR 0196 and shared 0932 contract
 - **Implementation:** planning task for geometry
@@ -26,7 +26,8 @@ Identify a collider that covers the entire doorway surface while filling the ope
 5. Provide separate conservative upper bounds on missed and excess distance in local metres for 0958. Preserve diagnostic fractions, cubic metres and protection. Test equal padding on different footprints, corner displacement, gaps, cancellation and refusal on exhausted budgets.
 6. Certify a concave, constant-depth arch with matching convex trapezoidal prisms. Check the reverse direction for filled openings, missing piers, malformed extrusion and exhaustion. Keep existing convex ramp checks, protection and profile limits.
 7. GCC must accept the C++17 strip edge assignment with unchanged endpoint order and geometry.
-8. Existing affected groups and editor remain green on the joined revision.
+8. Keep exact ramp incidences coplanar under fused evaluation, including a fourth vertex across the extrusion. Reject real out-of-plane changes without changing distance limits.
+9. Existing affected groups and editor remain green on the joined revision.
 
 ## Tests and checks to run
 - Independent native fixtures for the cases above, plus isolated arithmetic and source checks. Hub runs registered tests and editor on Windows and Linux, geometry stress and full CI.
@@ -63,3 +64,8 @@ An isolated constant-evaluation check with the reference arch geometry and 26 ma
 
 ### Linux compiler correction
 GCC 15.2 reproduced the Linux build failure at metrics.cpp line 365. Constructing a typed Strip::Edge before assignment preserves both endpoint calculations and the selected edge. GCC and Clang C++17 syntax checks passed. The Hub owns the joined rebuild.
+
+### Hosted ramp repair
+The hosted executable refused every ramp candidate at distance_bounds. Reproduce the signed residual using its multiply-add order, then check the same ramp with rotated triangle starts and a genuinely displaced fourth corner. Check local initialization, preserve protection and keep both profile limits unchanged.
+
+The hosted multiply-add order produced a false positive side of 2.3874e-16. Recognize exact triangle vertices and axis-parallel translations of the opposite vertex before the sign test. Round remaining products separately. No uninitialized local was found. Isolated Clang probes passed all 36 checks under each of three contraction settings. Joined Linux verification remains with Hub.
