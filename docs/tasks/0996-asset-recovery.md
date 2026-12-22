@@ -1,0 +1,19 @@
+# 0996 Asset recovery and moved references
+
+Status: In review after implementation authorized by Hub, 1.2.3 follow-up.
+Trace: R-04, C-04. Existing asset and Undo contracts. No file format or architecture change.
+
+## Goal
+Prevent scene fallback materials from replacing a recovered or unreadable file. Let Assets > Refresh pick up native material repairs and replacements without discarding local edits. Preserve references on Project moves.
+
+## Scope and checks
+- Use a temporary project to exercise scene reload, missing and invalid native files, restored and replaced files, repeated refresh, locally edited assets and genuine missing-file reconstruction.
+- Preserve shared material identity and Undo copies for the refreshed version. Check duplicate scene instances or prefab references use the same recovered asset.
+- Check moved folders update axis material and toon texture paths, including detached history, without matching sibling prefixes.
+- Do not edit foreign package files, silently overwrite restored files with fallback values or discard dirty native edits during refresh. No automatic folder watcher or general merge of concurrent edits.
+
+## Verification and risks
+Targeted asset regression through test_assets, isolated syntax and changelog checks, Hub joined execution. Verify unchanged refresh is idempotent and does not rewrite files. Explicit refresh may read loaded native materials on demand. Keep recovered local edits available through Materials > Duplicate as Asset.
+
+## Outcome
+Added five asset tests including ordinary model reimport over an unsupported material. A missing file is created exclusively. A session-local content hash detects external changes before ordinary saves, which retain the existing non-atomic writer. This is not a concurrent editing protocol. Hub joined execution remains pending.

@@ -17829,7 +17829,10 @@ static void tests_interchange_0867() {
   });
 }
 
+#include "asset_recovery_0996.h"
+
 void run_assets_tests() {
+  tests_asset_recovery_0996();
   tests_interchange_0867();
   image_tests();
   import_and_material_tests();

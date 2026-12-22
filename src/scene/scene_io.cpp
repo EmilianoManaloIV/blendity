@@ -20,6 +20,8 @@
 #include <charconv>
 #include <cmath>
 #include <cstdlib>
+#include <cstdio>
+#include <filesystem>
 #include <cstring>
 #include <functional>
 #include <iterator>
@@ -630,11 +632,13 @@ struct ReadReflector : Reflector {
   const std::unordered_map<int, MeshPtr> &meshes;
   const std::unordered_map<int, MaterialPtr> *materials = nullptr;
   const std::unordered_map<int, PointCloudPtr> *clouds = nullptr;  // (round 530)
+  bool matched_field = false;
   explicit ReadReflector(const std::unordered_map<int, MeshPtr> &m, const std::unordered_map<int, MaterialPtr> *mats = nullptr)
       : meshes(m), materials(mats) {}
   const std::vector<std::string> *get(const char *n, size_t count) {
     auto it = values.find(key_of(n));
     if (it == values.end() || it->second.size() < count) return nullptr;  // missing: keep default
+    matched_field = true;
     return &it->second;
   }
   void field(const char *n, float &v, float, float, float) override {
@@ -1635,15 +1639,19 @@ std::string save_material_text(Material &m) {
 bool load_material_text(const std::string &text, Material &m) {
   LineReader is{text.data(), text.data() + text.size()};
   std::string_view line;
-  if (!is.next(line) || tokenize(line).empty() || tokenize(line)[0] != "blendity_material") return false;
+  if (!is.next(line)) return false;
+  const auto header = tokenize(line);
+  if (header.size() != 2 || header[0] != "blendity_material" || header[1] != "1") return false;
   const std::unordered_map<int, MeshPtr> no_meshes;
   ReadReflector rr(no_meshes);
   while (is.next(line)) {
     auto t = tokenize(line);
-    if (t.empty()) continue;
+    if (t.size() < 2) continue;
     rr.values[t[0]] = std::vector<std::string>(t.begin() + 1, t.end());
   }
+  if (rr.values.empty()) return false;  // a header alone cannot replace the scene's material
   m.reflect(rr);
+  if (!rr.matched_field) return false;
   m.touch();
   return true;
 }
@@ -1652,6 +1660,8 @@ namespace {
 struct AssetEntry {
   MaterialPtr m;
   mutable uint64_t saved_version = 0;
+  mutable size_t disk_hash = 0;  // session-local change detector for a loaded native file
+  uint64_t fallback_version = 0;  // a scene copy may acquire local edits before the file returns
 };
 
 class MaterialAssetLibrary {
@@ -1759,10 +1769,21 @@ std::function<bool(const std::string &)> &foreign_probe() {
   static std::function<bool(const std::string &)> f;
   return f;
 }
-/* The file at `key` is there and is the foreign format's (round 485): never to be written over by a scene's copy. */
-bool foreign_file_at(const std::string &key) {
-  std::string text;
-  return foreign_probe() && fs::read_file(resolve_asset_path(key), text) && foreign_probe()(text);
+std::unordered_set<std::string> skipped_preloads;
+
+// A missing asset can be reconstructed from its scene, but only if the name is still free.
+bool restore_missing_material(const std::string &path, const std::string &text) {
+#ifdef _WIN32
+  auto *file = _wfopen(std::filesystem::u8path(path).c_str(), L"wbx");
+#else
+  auto *file = std::fopen(path.c_str(), "wbx");
+#endif
+  if (!file) return false;
+  const bool written = std::fwrite(text.data(), 1, text.size(), file) == text.size();
+  if (std::fclose(file) == 0 && written) return true;
+  std::error_code ec;
+  std::filesystem::remove(std::filesystem::u8path(path), ec);
+  return false;
 }
 }  // namespace
 
@@ -1786,7 +1807,7 @@ static MaterialPtr load_material_asset_at(const std::string &path) {
   m->name = fs::stem(path);  // Unity: the file's name is the material's name (a copied file keeps the old one inside)
   m->asset_path = path;
   m->asset_redirect_start = current_material_redirect_start(path);
-  asset_library().set(path, {m, m->version});
+  asset_library().set(path, {m, m->version, std::hash<std::string>{}(text)});
   return m;
 }
 
@@ -1799,16 +1820,16 @@ void preload_material_assets(const std::vector<std::string> &paths) {
   const auto &lib = asset_library().entries();
   /* Files this preload couldn't take (a Unity .mat: material_asset's foreign loader runs on the calling thread), so
    * they aren't read again every frame the window is open (review 418); material_asset still loads them as before. */
-  static std::unordered_set<std::string> skipped;
   std::vector<std::string> todo;
   for (const std::string &p : paths) {
     const std::string path = current_material_path(asset_key(p));
     if (path.empty() || lib.find(path) != lib.end()) continue;
-    if (skipped.count(path)) continue;
+    if (skipped_preloads.count(path)) continue;
     todo.push_back(path);
   }
   if (todo.size() < 8) return;  // (a few: material_asset's own path is quick enough)
   std::vector<MaterialPtr> made(todo.size());
+  std::vector<size_t> hashes(todo.size());
   JobSystem::global().parallel_for((int64_t)todo.size(), 4, [&](int64_t a, int64_t b) {
     for (int64_t i = a; i < b; i++) {
       std::string text;
@@ -1818,17 +1839,18 @@ void preload_material_assets(const std::vector<std::string> &paths) {
       if (!load_material_text(text, *m)) continue;  // (not Blendity's text: material_asset tries the foreign loader)
       m->name = fs::stem(todo[(size_t)i]);  // (as material_asset: the file's name is the material's - a copied file keeps the old one inside)
       m->asset_path = todo[(size_t)i];
+      hashes[(size_t)i] = std::hash<std::string>{}(text);
       made[(size_t)i] = m;
     }
   });
   for (size_t i = 0; i < todo.size(); i++) {
     if (!made[i]) {
-      skipped.insert(todo[i]);
+      skipped_preloads.insert(todo[i]);
       continue;
     }
     if (lib.find(todo[i]) == lib.end()) {
       made[i]->asset_redirect_start = current_material_redirect_start(todo[i]);
-      asset_library().set(todo[i], {made[i], made[i]->version});
+      asset_library().set(todo[i], {made[i], made[i]->version, hashes[i]});
     }
   }
 }
@@ -1841,7 +1863,8 @@ MaterialPtr create_material_asset(const Material &src, const std::string &path_i
   if (m->name.empty() || m->name == "Material") m->name = fs::stem(path);
   const std::string file = resolve_asset_path(path);
   fs::make_dirs(fs::parent(file));
-  if (!fs::write_file(file, save_material_text(*m))) return nullptr;
+  const std::string text = save_material_text(*m);
+  if (!fs::write_file(file, text)) return nullptr;
   // Only an exact deletion is superseded, and only for the new material and future path lookups.
   // Historical copies still see the original redirect. A rename or folder redirect keeps its meaning.
   m->asset_redirect_start = current_material_redirect_start(path);
@@ -1858,7 +1881,7 @@ MaterialPtr create_material_asset(const Material &src, const std::string &path_i
     m->asset_redirect_start = exact_deletion;
     recreated_material_paths()[path] = exact_deletion;
   }
-  asset_library().set(path, {m, m->version});
+  asset_library().set(path, {m, m->version, std::hash<std::string>{}(text)});
   return m;
 }
 
@@ -2055,21 +2078,56 @@ void clear_texture_assets() {
   procedural_texture_cache_clear();
 }
 
+std::string material_history_path(const Material &m) {
+  return follow_redirects(asset_key(m.asset_path), m.asset_redirect_start);
+}
+
+void refresh_native_material_assets(const std::function<void(const Material &, uint64_t)> &updated) {
+  skipped_preloads.clear();
+  for (const auto &[path, entry] : asset_library().entries()) {
+    if (!entry.m || entry.m->foreign) continue;
+    Material &m = *entry.m;
+    const uint64_t previous = entry.saved_version ? entry.saved_version : entry.fallback_version;
+    if (m.version != previous) continue;  // preserve intentional edits, including edits to a scene copy
+    std::string text;
+    if (!fs::read_file(resolve_asset_path(path), text)) continue;
+    const size_t hash = std::hash<std::string>{}(text);
+    if (entry.saved_version && entry.disk_hash == hash) continue;
+    Material fresh;
+    if (!load_material_text(text, fresh)) continue;
+    fresh.name = fs::stem(path);
+    fresh.asset_path = path;
+    fresh.asset_redirect_start = m.asset_redirect_start;
+    fresh.version = std::max(previous, fresh.version) + 1;
+    m = std::move(fresh);
+    entry.saved_version = m.version;
+    entry.disk_hash = hash;
+    updated(m, previous);
+  }
+}
+
 size_t save_dirty_material_assets() {
   size_t n = 0;
   for (const auto &kv : asset_library().entries()) {
     const AssetEntry &e = kv.second;
     if (!e.m || e.m->version == e.saved_version) continue;
     if (e.m->foreign) continue;  // (round 371: Unity's own file stays Unity's - an edit lasts the session; Save As keeps it)
-    /* Round 485 (review): a scene's copy standing in for a .mat that was missing when the scene opened (saved_version
-     * 0, relink_material_assets) is written where the file was - but not over a foreign file that has appeared there
-     * since (a Unity package imported again, a folder put back): Blendity's text over Unity's .mat would lose it, with
-     * the scene's old values in its place. reload_foreign_materials reads such a file into the stand-in instead. */
-    if (e.saved_version == 0 && foreign_file_at(kv.first)) continue;
-    if (fs::write_file(resolve_asset_path(kv.first), save_material_text(*e.m))) {
+    const std::string path = resolve_asset_path(kv.first);
+    const std::string text = save_material_text(*e.m);
+    std::string current;
+    const bool missing = !fs::exists(path);
+    if (!missing && (!e.saved_version || !fs::read_file(path, current) || std::hash<std::string>{}(current) != e.disk_hash)) {
+      if (e.saved_version || e.m->version != e.fallback_version)
+        Log::warn("Material changed on disk. Use Materials > Duplicate as Asset to keep local edits: %s", kv.first.c_str());
+      continue;
+    }
+    if (missing ? restore_missing_material(path, text) : fs::write_file(path, text)) {
+      e.disk_hash = std::hash<std::string>{}(text);
       e.saved_version = e.m->version;
       n++;
     }
+    else if (e.saved_version || e.m->version != e.fallback_version)
+      Log::warn("Could not save %s. Use Materials > Duplicate as Asset to keep local edits.", kv.first.c_str());
   }
   return n;
 }
@@ -2083,7 +2141,7 @@ void relink_material_assets(Scene &scene, bool take_scene_values) {
     for (MaterialPtr &m : mr->materials) {
       if (!m || m->asset_path.empty()) continue;
       const std::string path = asset_key(m->asset_path);
-      const std::string key = take_scene_values ? follow_redirects(path, m->asset_redirect_start) : current_material_path(path);
+      const std::string key = take_scene_values ? material_history_path(*m) : current_material_path(path);
       if (key.empty()) {  // its file was deleted: a scene material now
         m->asset_path.clear();
         continue;
@@ -2094,7 +2152,7 @@ void relink_material_assets(Scene &scene, bool take_scene_values) {
         MaterialPtr loaded = load_material_asset_at(key);  // from disk if it's there
         if (!loaded) {
           if (!take_scene_values) m->asset_redirect_start = current_material_redirect_start(key);
-          asset_library().set(key, {m, 0});  // a missing file: this copy becomes the asset (saved on the next save)
+          asset_library().set(key, {m, 0, 0, m->version});  // a missing file: this copy becomes the asset (saved on the next save)
           continue;
         }
         it = lib.find(key);
@@ -2136,6 +2194,7 @@ void detach_material_assets(Scene &scene) {
 }
 
 void clear_material_assets() {
+  skipped_preloads.clear();
   asset_library().clear();
   asset_redirects().clear();
   recreated_material_paths().clear();

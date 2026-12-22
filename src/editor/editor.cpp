@@ -1293,7 +1293,7 @@ void Editor::draw_menubar(const Recti &r) {
               "The textures a material's gloss comes from are measured once, in the background.");
     if (u.menu_item("Create Material", nullptr, false, true, Icon::Plus)) new_material_asset(nullptr, false);
     u.tooltip("A new Material asset in Assets/Materials: drag it from the Project window onto objects, faces or slots.");
-    if (u.menu_item("Refresh", key("assets.refresh").c_str())) project_listed_ = -100;
+    if (u.menu_item("Refresh", key("assets.refresh").c_str())) refresh_project_assets();
     u.menu_separator();
     if (u.menu_item("Open Assets Folder")) fs::open_external(assets_dir_);
   });

@@ -1933,7 +1933,7 @@ class Editor {
    * past this moment nor a Stop may bring the old reading back. How many changed. */
   size_t reread_unity_materials(const std::string &under = std::string());
   size_t apply_measured_unity_gloss(const std::map<std::string, std::map<std::string, float>> &requests);
-  void visit_material_states(const std::function<void(Material &)> &visit);
+  void visit_material_states(const std::function<void(Material &)> &visit, bool include_local = false);
   bool unity_gloss_running_for_test() const { return gloss_job_ != nullptr; }
   /* A job as a worker left it - cancelled part way, say - landed on this thread: a headless editor runs its own jobs
    * to their end before anything can cancel them. */
@@ -8112,6 +8112,7 @@ class Editor {
   std::string create_project_folder(const std::string &dir);
   void sync_material_asset_names();  // a material's new name renames its file (Unity)
   void invalidate_project_listing();
+  void refresh_project_assets();
   void retarget_asset_references(const std::string &from, const std::string &to);
 
  private:

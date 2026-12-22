@@ -11,6 +11,7 @@
 #include "../texture/procedural_texture.h"
 
 #include <algorithm>
+#include <unordered_set>
 
 namespace bl {
 
@@ -51,6 +52,22 @@ const std::vector<std::string> &Editor::material_asset_paths() {
   material_paths_.erase(std::remove_if(material_paths_.begin(), material_paths_.end(), inside), material_paths_.end());
   std::sort(material_paths_.begin(), material_paths_.end());
   return material_paths_;
+}
+
+void Editor::refresh_project_assets() {
+  invalidate_project_listing();
+  std::unordered_map<std::string, std::pair<const Material *, uint64_t>> refreshed;
+  refresh_native_material_assets([&](const Material &m, uint64_t previous) {
+    refreshed[m.asset_path] = {&m, previous};
+  });
+  if (!refreshed.empty()) visit_material_states([&](Material &m) {
+    const auto it = refreshed.find(material_history_path(m));
+    if (it == refreshed.end() || m.version != it->second.second) return;
+    const Material &fresh = *it->second.first;
+    if (m.asset_redirect_start == fresh.asset_redirect_start) m = fresh;
+  });
+  invalidate_material_textures();
+  ui_.redraw = true;
 }
 
 void Editor::invalidate_project_listing() {
@@ -119,19 +136,29 @@ void Editor::retarget_asset_references(const std::string &from, const std::strin
   retarget_material_assets(from, to);
   retarget_texture_assets(from, to);
   retarget_clip_references(from, to);
+  std::unordered_set<Material *> visited;
   auto fix = [&](Material &m) {
-    for (TextureRef *t : {&m.base_map, &m.metallic_map, &m.roughness_map, &m.normal_map, &m.emission_map, &m.toon_ramp_map, &m.shade_map, &m.toon_shadow_bias_map,
-                          &m.toon_specular_map, &m.toon_rim_map, &m.face_shadow_map, &m.line_map, &m.hatch_map}) {
-      std::string p = t->path;
+    if (!visited.insert(&m).second) return;
+    bool changed = false;
+    auto move_path = [&](std::string &path) {
+      std::string p = path;
       std::replace(p.begin(), p.end(), '\\', '/');
-      /* The file itself, a file in the folder, or a procedural texture's output ("X.ptex#albedo"). */
       if (p == from || (p.size() > from.size() && p.compare(0, from.size(), from) == 0 && (p[from.size()] == '/' || p[from.size()] == '#'))) {
-        t->path = to + p.substr(from.size());
-        m.touch();
+        path = to + p.substr(from.size());
+        changed = true;
       }
-    }
+    };
+    for (TextureRef *t : {&m.base_map, &m.metallic_map, &m.roughness_map, &m.normal_map, &m.emission_map,
+                          &m.toon_ramp_map, &m.shade_map, &m.toon_shadow_bias_map, &m.toon_specular_map,
+                          &m.toon_rim_map, &m.face_shadow_map, &m.line_map, &m.hatch_map, &m.lil.shadow_color_tex,
+                          &m.lil.strength_mask, &m.lil.border_mask, &m.lil.shadow2_color_tex, &m.lil.rim_color_tex,
+                          &m.lil.backlight_tex, &m.lil.matcap_tex, &m.lil.matcap_mask, &m.lil.emission_map,
+                          &m.lil.emission_blend_mask}) move_path(t->path);
+    for (TextureRef &t : m.engine_maps) move_path(t.path);
+    for (std::string *path : {&m.axis_top, &m.axis_side, &m.axis_bottom, &m.axis_high}) move_path(*path);
+    if (changed) m.touch();
   };
-  for (const MaterialPtr &m : scene_materials()) fix(*m);
+  visit_material_states(fix, true);
   for (auto &kv : loaded_material_assets()) fix(*kv.second);
   invalidate_material_textures();
   const size_t files = retarget_scene_files(assets_dir_, from, to);
@@ -713,7 +740,7 @@ void Editor::draw_project(const Recti &r) {
     u.menu_separator();
     if (u.menu_item("Open with System Viewer")) fs::open_external(sel);
     if (u.menu_item("Show in Explorer / Finder")) fs::open_external(fs::is_dir(sel) ? sel : fs::parent(sel));
-    if (u.menu_item("Refresh")) invalidate_project_listing();
+    if (u.menu_item("Refresh")) refresh_project_assets();
   });
   /* Delete asks first (Unity: "Delete selected asset?"); it goes to the Recycle Bin / Trash. */
   if (!project_delete_.empty()) {
