@@ -44,3 +44,6 @@ Hub requested parity with the 0953 standard Play path after joined review. Match
 Standard Play has no named physics material registry. Preserve existing names and pending static material edits. Refuse unresolved Apply with an actionable explanation, without clearing names, mutating saved data or substituting default collision.
 
 Four independent cases bring the total to fourteen. They cover missing, disabled, dynamic and kinematic bodies, invalid settings, stale single and batch Apply, moving sensors, filters and named material recovery. The route test now edits a layer so material refusal has its own test. The 0956 Inspector uses body_problem for single and batch admission. The editor uses the 0953 standard Play physics plan before writing. Jolt shape construction, allocation, inertia, contacts and fallback behavior require the joined Hub run.
+
+## Approved material fixture correction
+Hub reported one failure in 7,371 checks on the moving snapshot at tests/ac123/test_editor.cpp:519. Confirm the pending fixture edit reaches history before recording baseline depth. Check component presence, exact bytes and history independently for failed batch and single Apply, then verify explicit clearing adds one reversible step. No product change. Hub reruns the native test.

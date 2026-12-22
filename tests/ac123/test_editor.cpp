@@ -501,13 +501,20 @@ void run_ac123_editor_tests() {
     set.parts.front().material = "Wood";
     set.parts.front().manual = true;
     CHECK(ac123::encode_compound(set, saved(ed, id)->data, exclusions));
-    ed.commit_change("Load export material");
     const auto original = saved(ed, id)->data;
+    const auto before_load = ed.undo_depth_for_test();
+    ed.commit_change("Load export material");
+    ed.step_frame_headless();  // Finish the fixture edit before measuring either refusal.
     const auto depth = ed.undo_depth_for_test();
+    CHECK(depth == before_load + 1);
     CHECK(c.preview_batch(ed, {id}));
     finish(ed);
     CHECK(c.batch.rows(true).size() == 1 && !c.batch.choose(id, true));
-    CHECK(!c.apply_batch(ed) && saved(ed, id) && saved(ed, id)->data == original);
+    CHECK(!c.apply_batch(ed));
+    const auto *after_batch = saved(ed, id);
+    CHECK(after_batch);
+    if (after_batch) CHECK(after_batch->data == original);
+    CHECK(ed.undo_depth_for_test() == depth);
     if (!ready(ed, id)) return;
     auto part = c.pending(id)->parts.front();
     CHECK(part.material == "Wood");
@@ -516,8 +523,18 @@ void run_ac123_editor_tests() {
     CHECK(!c.apply(ed));
     CHECK(c.status.find("Play") != std::string::npos && c.status.find("Clear") != std::string::npos);
     CHECK(c.pending(id) && c.pending(id)->parts.front().material == "Stone");
-    CHECK(saved(ed, id) && saved(ed, id)->data == original && ed.undo_depth_for_test() == depth);
+    const auto *after_single = saved(ed, id);
+    CHECK(after_single);
+    if (after_single) CHECK(after_single->data == original);
+    CHECK(ed.undo_depth_for_test() == depth);
     part.material.clear();
-    CHECK(c.edit(part) && c.apply(ed));
+    CHECK(c.edit(part));
+    CHECK(c.apply(ed));
+    CHECK(ed.undo_depth_for_test() == depth + 1);
+    ed.command("undo");
+    const auto *restored = saved(ed, id);
+    CHECK(restored);
+    if (restored) CHECK(restored->data == original);
+    CHECK(ed.undo_depth_for_test() == depth);
   });
 }
