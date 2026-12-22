@@ -37,3 +37,6 @@ Local candidate for Hub integration. The receiver uses 0932 v2.2 and 0935 collid
 Independent test engineering supplied three EditMode replay cases. Added named OBJ import and parent-scale regression tests. Independent review found stale collision after parent changes and an unbounded reparent loop. Both fixes passed re-review. Legacy ReplayCheck caught repeated bin fields, so unique keys are enforced for v2 only. The 70-message recording now passes. The parser accepted 11 producer lines and rejected four malformed frames. The result gate rejects missing required cases.
 
 Isolated Roslyn checks passed against 2022.3.22f1 and 6000.6.7f1 assemblies. Test source checks used a UnityTest attribute stand-in. Actual licensed editor import, physics cooking, replay, joined native checks and CI remain pending through Hub. No publication from this worker.
+
+### Approved follow-up for PR #551
+Hub authorized correction of the CI metadata mismatch on this branch. Regenerate only Editor/LiveLinkColliderSets.cs.meta with tools/unity_meta.py. Require a clean metadata check, bridge package verification and independent review before the local follow-up commit.
