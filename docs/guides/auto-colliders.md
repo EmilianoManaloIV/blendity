@@ -8,6 +8,10 @@ Select a static mesh and use **Auto Fit Collision** in **Inspector > Auto Collid
 
 Auto compares a zero-padding fit against the evaluated triangle count. It prefers one exact shape. For exact compounds it budgets eight exposed triangles per shape, including joined stair treads. This favors repeated contacts. If most queries are rays, compare a Mesh override on your target platform. These are estimates of relative work. Actual performance depends on the physics engine, how many contacts occur and the spatial distribution of shapes. A sampled fit or a failed decomposition favors the static mesh. A positive part budget can therefore change the choice.
 
+For example, the 20 treads of an L stair replaced 171 triangles in the Northlight test scene. The previous estimate chose Mesh. The new estimate keeps the treads. In Unity 2022.3.22f1 Play Mode, the combined straight, L and U stair test took 13.3% less simulation time with boxes. In a larger mix of 27 objects, simulation took 10.5% less time while downward rays took 5.8% longer than the previous choices. The new selection matched hand tuning on that subset.
+
+These are median paired changes from 12 rounds with 96 moving spheres on matching surfaces. The test rebuilt static shapes directly in Unity. It excluded cooking, rendering and transfer. For Live Link, check the 64-part limit per object before relying on a large compound in another editor.
+
 This is an authoring action. It leaves existing single colliders, disabled, manual and advanced sets and moving bodies alone. Use the switches below to override its decision. Recheck the fit after editing the geometry. Live Link support differs between receivers, particularly for triangle meshes, mixed sensors and solids, and compounds above the transport limit.
 
 ## Choose collision per object

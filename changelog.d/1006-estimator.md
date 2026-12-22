@@ -1,4 +1,4 @@
-## 2026-12-22 (round 1006) Tune compound selection for connected geometry
+## 2026-12-22 (round 1006): Tune compound selection for connected geometry
 
 **Asked** Improve Auto Fit and compare with hand tuning in complex scenes.
 
