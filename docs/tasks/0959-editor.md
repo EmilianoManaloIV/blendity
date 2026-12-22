@@ -38,3 +38,9 @@ Source checks covered lifecycle hooks, installation order and producer declarati
 
 ## Approved follow-up before integration
 Hub requested reconciliation with 0954, 0955, 0956, 0958 and 0960. Add reachable Inspector actions for a supported world route, pending part operations, multiple protected boxes and complete independent shell exclusions by face. Preserve reviewed edits on a refused regeneration. Verify overlay, refit and budget wiring and document remaining dependencies. 0956 owns export hooks.
+
+## Approved moving body correction
+Hub requested parity with the 0953 standard Play path after joined review. Match the selected preset to an enabled dynamic or kinematic Rigidbody at snapshot and at installation. Missing or disabled bodies are static. Reject invalid body settings, moving sensors, unresolved materials, heterogeneous moving filters and stale body changes without modifying saved compounds or falling back. Cover single and batch requests, invalid edits, body changes after preview, and history. 0956 owns Inspector gating. Hub owns native verification.
+Standard Play has no named physics material registry. Preserve existing names and pending static material edits. Refuse unresolved Apply with an actionable explanation, without clearing names, mutating saved data or substituting default collision.
+
+Four independent cases bring the total to fourteen. They cover missing, disabled, dynamic and kinematic bodies, invalid settings, stale single and batch Apply, moving sensors, filters and named material recovery. The route test now edits a layer so material refusal has its own test. The 0956 Inspector uses body_problem for single and batch admission. The editor uses the 0953 standard Play physics plan before writing. Jolt shape construction, allocation, inertia, contacts and fallback behavior require the joined Hub run.

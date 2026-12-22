@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "../test_common.h"
+#include "../../src/scene/ac123/profiles.h"
+
+#include <limits>
 
 namespace {
 uint64_t add_cube(Editor &ed) {
@@ -232,7 +235,7 @@ void run_ac123_editor_tests() {
     CHECK(c.pending(id) && !c.pending(id)->parts.empty());
     if (!c.pending(id) || c.pending(id)->parts.empty()) return;
     auto part = c.pending(id)->parts.front();
-    part.material = "Stone";
+    part.layer = 2;  // A valid override keeps the clearance check independent of material resolution.
     CHECK(c.edit(part));
     CHECK(!saved(ed, id) && ed.undo_depth_for_test() == depth);
     CHECK(c.apply(ed));
@@ -373,5 +376,148 @@ void run_ac123_editor_tests() {
     ed.scene().find(b)->add<ColliderComponent>();
     CHECK(!c.apply_batch(ed));
     CHECK(!saved(ed, a) && !saved(ed, b) && ed.undo_depth_for_test() == depth);
+  });
+
+  test("0959: Moving Objects requires a valid enabled Rigidbody and never installs a static fallback", [] {
+    Editor ed;
+    ed.init_headless(800, 500);
+    auto &c = ed.auto_colliders();
+    const auto id = add_cube(ed);
+    const auto depth = ed.undo_depth_for_test();
+    ac123::choose_preset(c.options, int(ac123::ProfileId::MovingObjects));
+    CHECK(!c.preview(ed, id) && !c.apply(ed));
+    auto *body = ed.scene().find(id)->add<Rigidbody>();
+    body->enabled = false;
+    CHECK(!c.preview(ed, id) && !c.apply(ed));
+    ac123::choose_preset(c.options, int(ac123::ProfileId::Architecture));
+    if (!ready(ed, id)) return;
+    CHECK(!c.pending(id)->moving);
+    body->enabled = true;
+    CHECK(!c.apply(ed) && !c.preview(ed, id));
+    ac123::choose_preset(c.options, int(ac123::ProfileId::MovingObjects));
+    body->mass = 0;
+    CHECK(!c.preview(ed, id));
+    body->mass = 1;
+    body->velocity.x = std::numeric_limits<float>::quiet_NaN();
+    CHECK(!c.preview(ed, id));
+    body->velocity.x = 0;
+    if (!ready(ed, id)) return;
+    CHECK(c.pending(id)->moving);
+    body->mass = 2;  // Still valid, but different from the reviewed body.
+    CHECK(!c.apply(ed));
+    CHECK(!saved(ed, id) && !ed.scene().find(id)->get<ColliderComponent>());
+    CHECK(ed.undo_depth_for_test() == depth);
+    if (!ready(ed, id)) return;
+    CHECK(c.apply(ed) && saved(ed, id));
+    if (!saved(ed, id)) return;
+    ac123::Compound set;
+    CHECK(ac123::decode_compound(saved(ed, id)->data, id, set) && set.moving);
+    const auto original = saved(ed, id)->data;
+    if (!ready(ed, id)) return;
+    body->enabled = false;
+    CHECK(!c.apply(ed));
+    CHECK(saved(ed, id) && saved(ed, id)->data == original && ed.undo_depth_for_test() == depth + 1);
+  });
+
+  test("0959: one changed body blocks the entire moving batch until a fresh preview", [] {
+    Editor ed;
+    ed.init_headless(800, 500);
+    auto &c = ed.auto_colliders();
+    const auto a = add_cube(ed), b = add_cube(ed), missing = add_cube(ed);
+    ed.scene().find(a)->add<Rigidbody>();
+    ed.scene().find(b)->add<Rigidbody>()->is_kinematic = true;
+    ed.commit_change("Attach moving bodies");
+    ed.step_frame_headless();
+    const auto depth = ed.undo_depth_for_test();
+    ac123::choose_preset(c.options, int(ac123::ProfileId::MovingObjects));
+    CHECK(c.preview_batch(ed, {a, b, missing}));
+    finish(ed);
+    CHECK(!c.batch.choose(missing, true));
+    CHECK(c.batch.choose(a, true) && c.batch.choose(b, true));
+    ed.scene().find(b)->get<Rigidbody>()->is_kinematic = false;
+    CHECK(!c.apply_batch(ed));
+    CHECK(!saved(ed, a) && !saved(ed, b) && !saved(ed, missing) && ed.undo_depth_for_test() == depth);
+    ed.scene().find(b)->get<Rigidbody>()->is_kinematic = true;
+    CHECK(c.preview_batch(ed, {a, b}));
+    finish(ed);
+    CHECK(c.batch.choose(a, true) && c.batch.choose(b, true));
+    CHECK(c.apply_batch(ed));
+    for (auto id : {a, b}) {
+      ac123::Compound set;
+      CHECK(saved(ed, id) && ac123::decode_compound(saved(ed, id)->data, id, set) && set.moving);
+    }
+    CHECK(ed.undo_depth_for_test() == depth + 1);
+    ed.command("undo");
+    CHECK(!saved(ed, a) && !saved(ed, b));
+    auto *body = ed.scene().find(b)->get<Rigidbody>();
+    CHECK(body && body->is_kinematic);
+  });
+
+  test("0959: moving parts refuse sensors, mixed filters and unresolved materials without changing the preview", [] {
+    Editor ed;
+    ed.init_headless(800, 500);
+    auto &c = ed.auto_colliders();
+    const auto id = add_cube(ed);
+    ed.scene().find(id)->add<Rigidbody>();
+    ac123::choose_preset(c.options, int(ac123::ProfileId::MovingObjects));
+    if (!ready(ed, id)) return;
+    ac123::PartEdit split;
+    split.action = ac123::PartAction::Split;
+    CHECK(c.gesture(c.pending(id)->parts.front().id, split));
+    CHECK(c.pending(id) && c.pending(id)->parts.size() == 2);
+    if (!c.pending(id) || c.pending(id)->parts.size() != 2) return;
+    const auto first = c.pending(id)->parts.front();
+    auto edit = first;
+    edit.trigger = true;
+    CHECK(!c.edit(edit));
+    edit = first;
+    edit.layer = 2;
+    CHECK(!c.edit(edit));
+    edit = first;
+    edit.mask = 1;
+    CHECK(!c.edit(edit));
+    edit = first;
+    edit.material = "Stone";
+    CHECK(!c.edit(edit));
+    CHECK(!saved(ed, id) && c.pending(id));
+    if (!c.pending(id) || c.pending(id)->parts.empty()) return;
+    const auto &kept = c.pending(id)->parts.front();
+    CHECK(!kept.trigger && kept.layer == first.layer && kept.mask == first.mask && kept.material.empty());
+  });
+
+  test("0959: unresolved static material survives refused Apply until explicitly cleared", [] {
+    Editor ed;
+    ed.init_headless(800, 500);
+    auto &c = ed.auto_colliders();
+    const auto id = add_cube(ed);
+    if (!ready(ed, id)) return;
+    CHECK(c.apply(ed) && saved(ed, id));
+    if (!saved(ed, id)) return;
+    // Simulate a previously authored material intended for export.
+    ac123::Compound set;
+    ac123::Exclusions exclusions;
+    CHECK(ac123::decode_compound(saved(ed, id)->data, id, set, &exclusions));
+    if (set.parts.empty()) return;
+    set.parts.front().material = "Wood";
+    set.parts.front().manual = true;
+    CHECK(ac123::encode_compound(set, saved(ed, id)->data, exclusions));
+    ed.commit_change("Load export material");
+    const auto original = saved(ed, id)->data;
+    const auto depth = ed.undo_depth_for_test();
+    CHECK(c.preview_batch(ed, {id}));
+    finish(ed);
+    CHECK(c.batch.rows(true).size() == 1 && !c.batch.choose(id, true));
+    CHECK(!c.apply_batch(ed) && saved(ed, id) && saved(ed, id)->data == original);
+    if (!ready(ed, id)) return;
+    auto part = c.pending(id)->parts.front();
+    CHECK(part.material == "Wood");
+    part.material = "Stone";
+    CHECK(c.edit(part));
+    CHECK(!c.apply(ed));
+    CHECK(c.status.find("Play") != std::string::npos && c.status.find("Clear") != std::string::npos);
+    CHECK(c.pending(id) && c.pending(id)->parts.front().material == "Stone");
+    CHECK(saved(ed, id) && saved(ed, id)->data == original && ed.undo_depth_for_test() == depth);
+    part.material.clear();
+    CHECK(c.edit(part) && c.apply(ed));
   });
 }

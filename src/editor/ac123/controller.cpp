@@ -4,6 +4,8 @@
 #include "../../scene/ac123/budget.h"
 #include "../../scene/ac123/fit.h"
 #include "../../scene/ac123/input.h"
+#include "../../scene/ac123/physics.h"
+#include "../../scene/blockout_object.h"
 #include "../../scene/ac123/profiles.h"
 
 #include <algorithm>
@@ -94,10 +96,36 @@ void location_samples(const FitInput &in, const Compound &set, OverlayData &over
   }
 }
 
-bool eligible(GameObject &g) {
-  auto *body = g.get<Rigidbody>();
-  auto *saved = g.get<CompoundColliderComponent>();
-  return !g.get<ColliderComponent>() && (!body || !body->enabled) && (!saved || saved->enabled);
+// Match bind_compound in physics_jolt.cpp. The body supplies the rigid
+// pose. Shape conversion handles scale in that frame, exactly once.
+Mat4 body_frame(const GameObject &owner) {
+  Mat4 linear = owner.world_matrix();
+  linear.m[12] = linear.m[13] = linear.m[14] = 0;
+  return Mat4::rotate(owner.world_rotation().conjugate()) * linear;
+}
+
+constexpr const char *unresolved = "Play cannot resolve named physics materials. Clear Material to inherit.";
+
+const char *plan_problem(const Compound &set, const Mat4 &frame, bool moving, float bounce) {
+  PhysicsDefaults defaults;
+  if (moving) defaults.surface.restitution = std::clamp(bounce, 0.f, 1.f);
+  const auto plan = physics_plan(set, frame, moving, defaults);
+  if (plan.status == Status::Ready) return nullptr;
+  for (const auto &p : set.parts) {
+    if (!p.material.empty()) return unresolved;
+    if (moving && p.trigger) return "Moving colliders need solid parts. Use a separate trigger body.";
+  }
+  return plan.reason;
+}
+
+void fail_row(FitResult &result, const std::string &why) {
+  result.status = Status::Unsupported;
+  Diagnostic d;
+  d.owner = result.token.owner;
+  d.code = "eligibility";
+  d.stage = "editor";
+  d.repair = why;
+  result.diagnostics.insert(result.diagnostics.begin(), std::move(d));
 }
 
 bool same_settings(const InspectorOptions &a, const InspectorOptions &b) {
@@ -121,6 +149,48 @@ bool identify_faces(FitInput &input) {
   return true;
 }
 }  // namespace
+
+const char *body_problem(const GameObject &owner, int preset) {
+  const auto profile = profile_defaults(static_cast<ProfileId>(preset));
+  if (!profile.limit) return "Choose a valid preset.";
+  if (owner.get<ColliderComponent>()) return "Remove the single Collider before fitting.";
+  const auto *saved = owner.get<CompoundColliderComponent>();
+  if (saved && !saved->enabled) return "Enable the saved compound before fitting.";
+  if (saved && std::count_if(owner.components.begin(), owner.components.end(), [](const auto &entry) {
+        return dynamic_cast<const CompoundColliderComponent *>(entry.get()) != nullptr;
+      }) != 1) return "Remove duplicate compound components.";
+  if (blockout_uses_as_piece(owner)) return "Fit the Blockout result instead of a source piece.";
+  const auto *rb = owner.get<Rigidbody>();
+  const bool enabled = rb && rb->enabled;
+  if (enabled != profile.moving)
+    return enabled ? "Choose Moving Objects for an enabled Rigidbody." :
+                     "Moving Objects requires an enabled Rigidbody.";
+  if (enabled && (!finite_bits(rb->mass) || rb->mass <= 0 || !finite_bits(rb->bounciness) ||
+                  !finite_bits(rb->drag) || !finite_bits(rb->velocity.x) ||
+                  !finite_bits(rb->velocity.y) || !finite_bits(rb->velocity.z)))
+    return "Check Rigidbody mass, bounce, drag and velocity. Mass must be positive.";
+  return nullptr;
+}
+
+Controller::BodyState::BodyState(const GameObject &owner) {
+  const auto *rb = owner.get<Rigidbody>();
+  present = rb != nullptr;
+  enabled = rb && rb->enabled;
+  if (!enabled) return;
+  kinematic = rb->is_kinematic;
+  gravity = rb->use_gravity;
+  mass = rb->mass;
+  bounce = rb->bounciness;
+  drag = rb->drag;
+  velocity = rb->velocity;
+}
+
+bool Controller::BodyState::matches(const GameObject &owner) const {
+  const BodyState now(owner);
+  return present == now.present && enabled == now.enabled && kinematic == now.kinematic &&
+         gravity == now.gravity && mass == now.mass && bounce == now.bounce && drag == now.drag &&
+         velocity == now.velocity;
+}
 
 bool Controller::refuse(const std::string &why) {
   status = why;
@@ -178,7 +248,8 @@ bool Controller::begin(Editor &ed, std::vector<uint64_t> owners, bool multiple) 
 
 bool Controller::snapshot(Editor &ed, uint64_t id) {
   auto *g = ed.scene().find(id);
-  if (!g || !eligible(*g)) return refuse("Select a static mesh without a single Collider.");
+  if (!g) return refuse("Select a mesh.");
+  if (const auto *problem = body_problem(*g, options.preset)) return refuse(problem);
   auto *mesh = g->evaluated_mesh();
   if (!mesh || g->evaluation_pending(0)) return refuse("Wait for modifiers or select a mesh.");
   auto input = std::make_shared<FitInput>();
@@ -204,6 +275,8 @@ bool Controller::snapshot(Editor &ed, uint64_t id) {
   in.moving = profile.moving;
   in.options = encode_profile(profile);
   Source source;
+  source.body = BodyState(*g);
+  source.body_frame = body_frame(*g);
   if (auto *saved = g->get<CompoundColliderComponent>()) {
     source.saved = saved->data;
     source.had_component = true;
@@ -242,7 +315,7 @@ void Controller::submit_next(Editor &ed) {
       failed->token = {scene_, id, scene_, generation_};
       FitResult result;
       result.token = failed->token;
-      result.status = Status::Invalid;
+      fail_row(result, status);
       batch.add(failed, std::move(result));
       continue;
     }
@@ -273,7 +346,7 @@ bool Controller::current(Editor &ed, const Source &source, bool deep) const {
       !same_settings(requested_, options)) return false;
   const auto &in = *source.input;
   auto *g = ed.scene().find(in.token.owner);
-  if (!g || !eligible(*g)) return false;
+  if (!g || body_problem(*g, options.preset) || !source.body.matches(*g)) return false;
   const auto *saved = g->get<CompoundColliderComponent>();
   if (source.had_component != bool(saved) || (saved && saved->data != source.saved)) return false;
   auto *m = g->evaluated_mesh();
@@ -296,7 +369,7 @@ void Controller::tick(Editor &ed) {
   if (!ed.scene_ || ed.playing_ || ed.project_root_ != project_ || ed.scene().serial != scene_) return cancel();
   if (watch_) {
     auto *g = ed.scene().find(watch_);
-    if (!auto_refit || !g || !eligible(*g)) return cancel();
+    if (!auto_refit || !g || body_problem(*g, options.preset)) return cancel();
     if (ed.pending_change_ || ed.interacting() || g->evaluation_pending(0)) return;
     auto *mesh = g->evaluated_mesh();
     if (!mesh) return cancel();
@@ -322,6 +395,19 @@ void Controller::tick(Editor &ed) {
   if (!ready && !before_exclusion_) return cancel();
   if (!ready) ready.emplace();
   ++next_;
+  // A single static preview can repair an unresolved material. Batch rows
+  // cannot edit individual properties and must show the refusal up front.
+  if (ready->status == Status::Ready && (multiple_ || source.body.enabled)) {
+    if (const auto *why = plan_problem(ready->compound, source.body_frame, source.body.enabled, source.body.bounce)) {
+      // A refused row has no editable Material field. Keep the saved owner
+      // intact and point to a repair that is available without a preview.
+      if (why == unresolved)
+        why = source.body.enabled ?
+            "Play cannot resolve saved materials. Keep the original. On a duplicate, return to Basic, remove the compound and refit." :
+            "Play cannot resolve saved materials. Preview this object individually and clear Material to inherit.";
+      fail_row(*ready, why);
+    }
+  }
   if (multiple_) {
     batch.add(source.input, std::move(*ready));
     submit_next(ed);
@@ -367,6 +453,11 @@ void Controller::refresh() {
     if (d.position && !d.world_space)
       overlay.samples.push_back({OverlayMode::Coverage, result_.observation, *d.position, d.part});
   status = std::to_string(result_.compound.parts.size()) + " parts, cost " + std::to_string(result_.cost);
+  if (std::any_of(result_.compound.parts.begin(), result_.compound.parts.end(),
+                  [](const Part &part) { return !part.material.empty(); })) {
+    status = unresolved;
+    return;
+  }
   const auto &faces = *sources_.at(result_.token.owner).faces;
   for (const auto &part : result_.compound.parts) {
     const auto it = faces.find(part.id);
@@ -377,7 +468,12 @@ void Controller::refresh() {
 }
 
 bool Controller::replace(FitResult candidate) {
-  const auto &input = *sources_.at(result_.token.owner).input;
+  const auto &source = sources_.at(result_.token.owner);
+  const auto &input = *source.input;
+  if (source.body.enabled) {
+    if (const auto *why = plan_problem(candidate.compound, source.body_frame, true, source.body.bounce))
+      return refuse(why);
+  }
   auto checked = check_edited_fit(input, std::move(candidate), {}, verifier(requested_));
   if (check_apply(input, checked, input.token) != Status::Ready)
     return refuse("Edit rejected. Check dimensions, coverage and protected openings.");
@@ -502,10 +598,10 @@ bool Controller::install(Editor &ed, const BatchPreview::Rows &rows) {
     if (!current(ed, source, true) || check_apply(*source.input, row->result, source.input->token) != Status::Ready)
       return refuse("Stale preview. Generate again.");
     const auto &set = row->result.compound;
-    for (const auto &p : set.parts) {
-      Part world;
-      if (!world_part(source.input->world, p, world)) return refuse("Check scale and orientation.");
-    }
+    const auto &owner = *ed.scene().find(id);
+    const BodyState live(owner);
+    if (const auto *why = plan_problem(set, body_frame(owner), live.enabled, live.bounce))
+      return refuse(why);
     auto exclusions = source.exclusions;
     exclusions.provenance.clear();
     for (const auto &p : set.parts) {

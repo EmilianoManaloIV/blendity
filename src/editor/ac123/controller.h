@@ -12,6 +12,9 @@
 #include "../../scene/ac123/walk.h"
 
 namespace bl::ac123 {
+// Same eligibility check for the Inspector, batch rows and live Apply.
+const char *body_problem(const GameObject &owner, int preset);
+
 class Controller {
  public:
   InspectorOptions options;
@@ -38,7 +41,17 @@ class Controller {
   bool apply_batch(Editor &);
 
  private:
+  struct BodyState {
+    bool present = false, enabled = false, kinematic = false, gravity = false;
+    float mass = 0, bounce = 0, drag = 0;
+    Vec3 velocity;
+    explicit BodyState(const GameObject &);
+    BodyState() = default;
+    bool matches(const GameObject &) const;
+  };
   struct Source {
+    BodyState body;
+    Mat4 body_frame;
     Snapshot input;
     std::string saved;
     bool had_component = false;
