@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Colliders for worlds (round 362, task 0339): see colliders.h.
 #include "colliders.h"
+#include "ac123/fit.h"
 
 #include "mesh.h"
 #include "scene.h"
@@ -333,6 +334,13 @@ bool collider_world_part(const Mat4 &matrix, const ColliderPart &local, Collider
     world.height *= scale.y;
   }
   return valid_part(world);
+}
+
+bool ac123::decode_legacy_fit(const std::string &data, ColliderFit &out) {
+  ColliderFit decoded;
+  if (!decode_fit(data, decoded)) return false;
+  out = std::move(decoded);
+  return true;
 }
 
 static bool eligible(const GameObject &g) {

@@ -1,0 +1,275 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#include "../../src/scene/ac123/cache.h"
+#include "../../src/scene/ac123/fit.h"
+#include "../../src/scene/ac123/profiles.h"
+#include "../test_common.h"
+
+namespace {
+namespace ac = bl::ac123;
+
+ac::FitInput cube_snapshot() {
+  ac::FitInput in;
+  in.token = {1, 2, 3, 4, 5, 6, 7, 0};
+  in.work_limit = in.byte_limit = 64000000;
+  in.positions = {{0, 0, 0},   {.5f, 0, 0},   {.5f, .5f, 0},   {0, .5f, 0},
+                  {0, 0, .5f}, {.5f, 0, .5f}, {.5f, .5f, .5f}, {0, .5f, .5f}};
+  in.corner_verts = {0, 3, 2, 1, 4, 5, 6, 7, 0, 1, 5, 4, 1, 2, 6, 5, 2, 3, 7, 6, 3, 0, 4, 7};
+  in.face_offsets = {0, 4, 8, 12, 16, 20, 24};
+  in.face_ids = {11, 12, 13, 14, 15, 16};
+  in.token.source = ac::geometry_source(in);
+  return in;
+}
+
+void refused(const ac::FitResult &r) {
+  CHECK(r.status != ac::Status::Ready);
+  CHECK(r.compound.parts.empty());
+  CHECK(std::any_of(r.diagnostics.begin(), r.diagnostics.end(), [](const ac::Diagnostic &d) {
+    return !d.code.empty() && !d.repair.empty() && d.severity == ac::Severity::Error;
+  }));
+}
+
+bool one_box(const ac::FitResult &r) {
+  bool ok = r.status == ac::Status::Ready && r.compound.parts.size() == 1 &&
+            r.compound.parts.front().shape == ac::Shape::Box;
+  CHECK(ok);
+  return ok;
+}
+
+void same_box(const ac::FitResult &a, const ac::FitResult &b) {
+  if (!one_box(a) || !one_box(b)) return;
+  const auto &x = a.compound.parts.front();
+  const auto &y = b.compound.parts.front();
+  CHECK(x.id == y.id && x.id != 0);
+  CHECK(x.center.x == y.center.x && x.center.y == y.center.y && x.center.z == y.center.z);
+  CHECK(x.size.x == y.size.x && x.size.y == y.size.y && x.size.z == y.size.z);
+  CHECK(x.rotation.x == y.rotation.x && x.rotation.y == y.rotation.y && x.rotation.z == y.rotation.z &&
+        x.rotation.w == y.rotation.w);
+  CHECK(a.cost == b.cost && a.missed == b.missed && a.excess == b.excess);
+}
+}  // namespace
+
+void run_ac123_fit_tests() {
+  test("ac123 fit: equal box fits keep geometry, IDs and source faces across cache reuse", [] {
+    auto in = cube_snapshot();
+    in.allocation_floor = 41;
+    const auto plain = ac::fit(in);
+    if (!one_box(plain)) return;
+    CHECK(plain.cost == 2);
+    CHECK(plain.compound.parts.front().id > 41);
+    CHECK_NEAR(plain.compound.parts.front().size.x, .5, 1e-6);
+    ac::FitCache cache;
+    ac::FitOptions options;
+    options.cache = &cache;
+    ac::PartFaces cold, warm;
+    options.result_faces = &cold;
+    same_box(plain, ac::fit(in, {}, options));
+    CHECK(cache.size() == 1);
+    ++in.token.request;
+    options.result_faces = &warm;
+    const auto hit = ac::fit(in, {}, options);
+    same_box(plain, hit);
+    CHECK(hit.token == in.token);
+    CHECK(cold == warm && warm.size() == 1);
+    CHECK(warm[plain.compound.parts.front().id] == in.face_ids);
+
+    ac::Cancellation stop;
+    stop.cancel();
+    auto cancelled = ac::fit(in, stop, options);
+    refused(cancelled);
+    CHECK(cancelled.status == ac::Status::Cancelled);
+    in.positions.front().x = .125f;
+    auto stale = ac::fit(in, {}, options);
+    refused(stale);
+    CHECK(stale.status == ac::Status::Stale);
+  });
+
+  test("ac123 fit: lowest simulation cost wins only when clearance survives padding and edits", [] {
+    auto in = cube_snapshot();
+    auto profile = ac::profile_defaults(ac::ProfileId::Architecture);
+    // The enclosing sphere adds about 0.215 cubic metres, acceptable here.
+    profile.max_excess = 1;
+    in.options = ac::encode_profile(profile);
+    ac::FitCache cache;
+    ac::FitOptions options;
+    options.cache = &cache;
+    auto cheap = ac::fit(in, {}, options);
+    CHECK(cheap.status == ac::Status::Ready && cheap.cost == 1);
+    CHECK(cheap.compound.parts.size() == 1 && cheap.compound.parts.front().shape == ac::Shape::Sphere);
+
+    ac::Part gap;
+    gap.id = 90;
+    gap.center = {.5625f, .25f, .25f};
+    gap.size = {.0625f, .25f, .25f};  // Starts 1/32 m beyond the cube.
+    in.protected_volumes.push_back(gap);
+    ++in.token.request;
+    auto safe = ac::fit(in, {}, options);
+    if (!one_box(safe)) return;
+    CHECK(safe.cost == 2);
+    safe.compound.parts.front().manual = true;
+    same_box(safe, ac::check_edited_fit(in, safe));
+    safe.compound.parts.front().center.x += .0625f;
+    auto blocked = ac::check_edited_fit(in, safe);
+    refused(blocked);
+    CHECK(!blocked.diagnostics.empty() && blocked.diagnostics.front().code == "protected");
+
+    ++in.token.request;
+    in.padding = profile.padding = .0625f;
+    in.options = ac::encode_profile(profile);
+    auto padded = ac::fit(in, {}, options);
+    refused(padded);
+    CHECK(!padded.diagnostics.empty() && padded.diagnostics.front().code == "protected");
+  });
+
+  test("ac123 fit: refitting a padded locked part keeps its old ID and dimensions", [] {
+    auto in = cube_snapshot();
+    in.padding = .0078125f;
+    ac::PartFaces faces;
+    ac::FitOptions options;
+    options.result_faces = &faces;
+    auto original = ac::fit(in, {}, options);
+    if (!one_box(original)) return;
+    CHECK_NEAR(original.compound.parts.front().size.x, .515625, 1e-6);
+    in.previous = original.compound;
+    in.previous->parts.front().locked = true;
+    in.allocation_floor = in.previous->high_water;
+    ++in.token.request;
+    options.previous_faces = faces;
+    auto retained = ac::fit(in, {}, options);
+    same_box(original, retained);
+    CHECK(!retained.compound.parts.empty() && retained.compound.parts.front().locked);
+    CHECK(faces == options.previous_faces);
+    ++in.token.request;
+    in.allocation_floor = in.previous->high_water = UINT64_MAX;
+    same_box(original, ac::fit(in, {}, options));
+    ++in.token.request;
+    options.previous_faces.clear();
+    refused(ac::fit(in, {}, options));
+  });
+
+  test("ac123 fit: a one-part limit cannot bridge the protected gap between solids", [] {
+    auto in = cube_snapshot();
+    const auto other = in;
+    for (auto p : other.positions) in.positions.push_back(p + Vec3(1, 0, 0));
+    for (auto i : other.corner_verts) in.corner_verts.push_back(i + 8);
+    for (auto i : other.face_offsets)
+      if (i) in.face_offsets.push_back(i + 24);
+    for (auto id : other.face_ids) in.face_ids.push_back(id + 6);
+    in.token.source = ac::geometry_source(in);
+    ac::Part gap;
+    gap.id = 50;
+    gap.size = {.25f, .25f, .25f};
+    gap.center = {.75f, .25f, .25f};
+    in.protected_volumes.push_back(gap);
+    in.limit = 2;
+    auto pair = ac::fit(in);
+    CHECK(pair.status == ac::Status::Ready && pair.compound.parts.size() == 2);
+    ++in.token.request;
+    in.limit = 1;
+    refused(ac::fit(in));
+  });
+
+  test("ac123 fit: a detached rear wall cannot hide a front opening from manual edit checks", [] {
+    auto in = cube_snapshot();
+    const auto cube = in;
+    auto append = [&](Vec3 scale, Vec3 shift) {
+      const auto base = uint32_t(in.positions.size());
+      const auto start = in.face_offsets.back();
+      for (auto p : cube.positions) in.positions.push_back(p * scale + shift);
+      for (auto v : cube.corner_verts) in.corner_verts.push_back(base + v);
+      for (auto i : cube.face_offsets)
+        if (i) in.face_offsets.push_back(start + i);
+      for (size_t f = 0; f < cube.face_ids.size(); ++f) in.face_ids.push_back(in.face_ids.back() + 1);
+    };
+    append({1, 1, 1}, {1, 0, 0});
+    append({3, 1, 1}, {0, 0, 1});
+    append({1, 1, 3}, {-1, 0, 0});  // Detached side panel spans both depths.
+    append({3, 1, 3}, {0, -1, 0});  // Detached floor spans both depths.
+    in.token.source = ac::geometry_source(in);
+    auto profile = ac::profile_defaults(ac::ProfileId::Architecture);
+    profile.max_excess = 1;
+    in.options = ac::encode_profile(profile);
+    auto preview = ac::fit(in);
+    CHECK(preview.status == ac::Status::Ready);
+    if (preview.status != ac::Status::Ready) return;
+    auto &parts = preview.compound.parts;
+    auto left = std::find_if(parts.begin(), parts.end(), [](const ac::Part &p) {
+      return p.center.x > 0 && p.center.x < .5f && p.center.z < .5f && p.center.y > 0;
+    });
+    CHECK(left != parts.end());
+    if (left == parts.end()) return;
+    left->manual = true;
+    left->center.x += .25f;
+    left->size.x += .5f;
+    auto blocked = ac::check_edited_fit(in, preview);
+    refused(blocked);
+    CHECK(!blocked.diagnostics.empty() && blocked.diagnostics.front().code == "protected");
+
+    // The detached rear shell can be omitted as a unit. Removing just one
+    // face would leave an open parity surface and must be refused.
+    in.excluded_faces = {23, 24, 25, 26, 27, 28};
+    ++in.token.request;
+    auto front = ac::fit(in);
+    CHECK(front.status == ac::Status::Ready && front.compound.parts.size() == 4);
+    in.excluded_faces.pop_back();
+    ++in.token.request;
+    refused(ac::fit(in));
+  });
+
+  test("ac123 fit: a world-space route probe inside a translated part blocks the preview", [] {
+    auto in = cube_snapshot();
+    in.world.at(0, 3) = 8;
+    in.routes = {{{8.25f, .25f, .25f}}};
+    auto blocked = ac::fit(in);
+    refused(blocked);
+    CHECK(!blocked.diagnostics.empty() && blocked.diagnostics.front().code == "blocked");
+  });
+
+  test("ac123 fit: required route evidence is fresh for every candidate and edit", [] {
+    auto in = cube_snapshot();
+    in.routes = {{{2, 2, 2}, {3, 2, 2}}, {{4, 2, 2}, {5, 2, 2}}};
+    refused(ac::fit(in));
+    ac::FitOptions options;
+    ac::FitCache cache;
+    options.cache = &cache;
+    options.check_route = [](const auto &, const auto &, size_t, const auto &) {
+      return ac::Observation::Pass;
+    };
+    auto ready = ac::fit(in, {}, options);
+    if (!one_box(ready)) return;
+    CHECK(cache.size() == 0);
+    CHECK(ready.route_checks == std::vector<ac::Observation>(2, ac::Observation::Pass));
+    refused(ac::check_edited_fit(in, ready));
+    options.check_route = [](const auto &, const auto &, size_t index, const auto &) {
+      return index ? ac::Observation::Unknown : ac::Observation::Pass;
+    };
+    refused(ac::check_edited_fit(in, ready, {}, options.check_route));
+    ac::Cancellation stop;
+    options.check_route = [&](const auto &, const auto &, size_t, const auto &) {
+      stop.cancel();
+      return ac::Observation::Pass;
+    };
+    auto stopped = ac::fit(in, stop, options);
+    refused(stopped);
+    CHECK(stopped.status == ac::Status::Cancelled);
+  });
+
+  test("ac123 fit: invalid geometry, open shells and exhausted budgets leave no installable parts", [] {
+    refused(ac::fit({}));
+    auto in = cube_snapshot();
+    in.positions.front().z = std::numeric_limits<float>::quiet_NaN();
+    refused(ac::fit(in));
+    in = cube_snapshot();
+    in.byte_limit = 1;
+    auto limited = ac::fit(in);
+    refused(limited);
+    CHECK(limited.status == ac::Status::BudgetExceeded);
+    in = cube_snapshot();
+    in.face_ids.pop_back();
+    in.face_offsets.pop_back();
+    in.corner_verts.resize(20);
+    in.token.source = ac::geometry_source(in);
+    auto open = ac::fit(in);
+    refused(open);
+    CHECK(open.status == ac::Status::Unsupported);
+  });
+}
