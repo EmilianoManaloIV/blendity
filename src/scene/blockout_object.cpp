@@ -1335,11 +1335,18 @@ void blockout_snapshot(const GameObject &blockout, std::vector<blockout::Piece> 
   const bool grid = settings.path == blockout::Path::Field || (settings.path == blockout::Path::Auto && !blockout::crisp_available());
   collect(blockout, Mat4::identity(), pieces, notes, grid && finite_bits(settings.cell) && settings.cell > 0.0f ? settings.cell : 0.0f);
   if (notes && notes->surface.pieces.size() == pieces.size()) {
+    // A lone cutter already owns every reveal. Changing just its Cut slot must
+    // not split a coplanar threshold from the floor or renumber existing faces.
+    const bool several_cuts = std::count_if(pieces.begin(), pieces.end(), [](const blockout::Piece &p) {
+      return p.op != blockout::Op::Add;
+    }) > 1;
     for (size_t i = 0; i < pieces.size(); ++i) {
       const auto &sp = notes->surface.pieces[i];
       bool keep = !sp.face_surfaces.empty() || sp.texture_scale > 0 || sp.material_blend > 0;
-      for (int k = 0; k < kBlockoutClasses; ++k)
-        keep = keep || !sp.materials[k].empty() || sp.class_scale[k] > 0;
+      for (int k = 0; k < kBlockoutClasses; ++k) {
+        const bool lone_cut = k == kClassCut && !several_cuts && pieces[i].op == blockout::Op::Subtract;
+        keep = keep || (!lone_cut && !sp.materials[k].empty()) || sp.class_scale[k] > 0;
+      }
       pieces[i].preserve_surfaces = keep;
     }
   }
