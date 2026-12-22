@@ -177,9 +177,14 @@ void Editor::draw_scene_view(const Recti &r) {
     const auto &controller = auto_colliders();
     if (controller.overlay.mode != ac123::OverlayMode::Off) {
       if (GameObject *owner = active_object()) {
-        if (const auto *preview = controller.pending(owner->id))
+        if (const auto *preview = controller.pending(owner->id)) {
+          // GPU viewport rendering can defer depth readback until the first
+          // CPU consumer. X-ray and sample markers need this frame's planes.
+          if (controller.overlay.visible && controller.overlay.mode != ac123::OverlayMode::Collision)
+            ensure_scene_planes();
           ac123::draw_overlay(u.canvas, &u.font, view, scene_rt_,
                               scene_r3d_.view_proj() * owner->world_matrix(), *preview, controller.overlay);
+        }
       }
     }
   }

@@ -59,6 +59,15 @@ void run_ac123_overlay_tests() {
       else CHECK(bright.x > dim.x && dim.x > dim.y && dim.x > dim.z);
       CHECK(f.image.row(38)[36] == background && f.image.row(0)[0] == background);
       CHECK(f.rt.depth == depth && f.rt.ids == ids);
+      // Move the view four pixels right and expose the formerly hidden edge.
+      f.canvas.fill_rect({0, 0, 80, 80}, background);
+      f.matrix = Mat4::translate({0.125f, 0, 0});
+      std::fill(f.rt.depth.begin(), f.rt.depth.end(), 1.0f);
+      f.draw();
+      const auto moved = Color::to_vec(f.image.row(34)[32]);
+      CHECK(trigger ? moved.y > dim.y : moved.x > dim.x);
+      CHECK(f.image.row(34)[28] == background);
+      f.matrix = Mat4{};
       f.data.mode = OverlayMode::Collision;
       CHECK(f.draw().unknown == 0 && f.image.row(38)[36] == Color::hex(0x141923));
     }
