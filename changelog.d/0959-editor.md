@@ -13,4 +13,6 @@
 
 - Undo and Redo restore exact collision parts. A different edit after Undo allocates new part IDs above those already committed for that object in the open scene.
 
+- Advanced previews use both missed and excess distance limits in metres. Changing either limit invalidates the preview before Apply.
+
 **Checked:** Source and syntax checks only. See task 0959 for headless checks and pending joined verification.

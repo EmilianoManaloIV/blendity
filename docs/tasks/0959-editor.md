@@ -50,3 +50,6 @@ Hub reported one failure in 7,371 checks on the moving snapshot at tests/ac123/t
 
 ## Approved joined Undo identity correction
 Hub requested investigation of joined-e38/35.md. Confirmed at e38af8a5 against ADR 0202 and task 0932, line 40. A restored component or an empty owner previously supplied the entire allocation floor. A new split after Undo could therefore reuse committed part IDs. Retain the maximum committed ID per owner across history and cancellation for this document. Seed detached fits, refits and gestures without changing restored bytes. Reset on document replacement. Check branch splits, batch, exact Redo, cancellation, exhausted IDs and new document isolation. No change to allocator semantics, persistence format or other owners’ files.
+
+## Approved distance controls correction
+Hub requested the 0956 distance controls be connected before joined verification. Carry both double metre limits through profile encoding and every detached fit. Reject stale edits and Apply after either value changes, including invalid text that retains the previous parsed value. Check exact saved values, single and batch invalidation, automatic and manual refit, and distance refusal advice. 0956 owns the fields, preset defaults and restoration. 0958 and 0944 own the distance tests. Hub runs native checks.

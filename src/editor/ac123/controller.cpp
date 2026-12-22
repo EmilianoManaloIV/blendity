@@ -130,6 +130,8 @@ void fail_row(FitResult &result, const std::string &why) {
 
 bool same_settings(const InspectorOptions &a, const InspectorOptions &b) {
   return a.limit == b.limit && a.padding == b.padding && a.preset == b.preset &&
+         a.max_missed == b.max_missed && a.max_excess == b.max_excess &&
+         !b.tools.invalid_missed && !b.tools.invalid_excess &&
          a.radius == b.radius && a.height == b.height;
 }
 
@@ -292,6 +294,8 @@ bool Controller::snapshot(Editor &ed, uint64_t id) {
   auto profile = profile_defaults(static_cast<ProfileId>(options.preset));
   profile.limit = in.limit = options.limit;
   profile.padding = in.padding = options.padding;
+  profile.max_missed = options.max_missed;
+  profile.max_excess = options.max_excess;
   in.moving = profile.moving;
   in.options = encode_profile(profile);
   Source source;
@@ -442,7 +446,7 @@ void Controller::tick(Editor &ed) {
       before_exclusion_.reset();
       refresh();
     }
-    refuse(ready->diagnostics.empty() ? "No safe fit. Review geometry and limits." : ready->diagnostics.front().repair);
+    refuse(ready->diagnostics.empty() ? "No safe fit. Review geometry and limits." : fit_advice(ready->diagnostics.front()));
     return;
   }
   before_exclusion_.reset();
@@ -498,8 +502,11 @@ bool Controller::replace(FitResult candidate) {
       return refuse(why);
   }
   auto checked = check_edited_fit(input, std::move(candidate), {}, verifier(requested_));
-  if (check_apply(input, checked, input.token) != Status::Ready)
+  if (check_apply(input, checked, input.token) != Status::Ready) {
+    if (!checked.diagnostics.empty() && checked.diagnostics.front().code == "error")
+      return refuse(fit_advice(checked.diagnostics.front()));
     return refuse("Edit rejected. Check dimensions, coverage and protected openings.");
+  }
   result_ = std::move(checked);
   refresh();
   return true;
@@ -507,6 +514,7 @@ bool Controller::replace(FitResult candidate) {
 
 bool Controller::edit(const Part &part) {
   if (busy() || result_.status != Status::Ready || !valid_part(part)) return false;
+  if (!same_settings(requested_, options)) return refuse("Settings changed. Preview again.");
   auto candidate = result_;
   for (auto &p : candidate.compound.parts) {
     if (p.id != part.id) continue;
@@ -520,6 +528,7 @@ bool Controller::edit(const Part &part) {
 
 bool Controller::gesture(uint64_t id, const PartEdit &edit) {
   if (busy() || result_.status != Status::Ready) return false;
+  if (!same_settings(requested_, options)) return refuse("Settings changed. Preview again.");
   auto &source = sources_.at(result_.token.owner);
   FitInput input = *source.input;
   input.previous = result_.compound;

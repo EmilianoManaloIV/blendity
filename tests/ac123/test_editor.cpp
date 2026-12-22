@@ -669,4 +669,62 @@ void run_ac123_editor_tests() {
     CHECK(!c.pending(id) && !c.apply(ed));
     CHECK(!saved(ed, id) && ed.undo_depth_for_test() + 1 == depth);
   });
+
+  test("0959: unparsed distance text blocks part edits and Apply before the next frame", [] {
+    Editor ed;
+    ed.init_headless(800, 500);
+    auto &c = ed.auto_colliders();
+    const auto id = add_cube(ed);
+    const auto depth = ed.undo_depth_for_test();
+    for (auto *field : {&c.options.tools.invalid_missed, &c.options.tools.invalid_excess}) {
+      if (!ready(ed, id)) return;
+      auto part = c.pending(id)->parts.front();
+      part.layer = 2;
+      *field = "1e";
+      CHECK(!c.edit(part));
+      ac123::PartEdit split;
+      split.action = ac123::PartAction::Split;
+      CHECK(!c.gesture(part.id, split));
+      CHECK(!c.apply(ed));
+      CHECK(!saved(ed, id) && ed.undo_depth_for_test() == depth);
+      field->reset();
+      CHECK(c.preview_batch(ed, {id}));
+      finish(ed);
+      CHECK(c.batch.choose(id, true));
+      *field = "1e";
+      CHECK(!c.apply_batch(ed));
+      CHECK(!saved(ed, id) && ed.undo_depth_for_test() == depth);
+      field->reset();
+    }
+  });
+
+  test("0959: padded corners need extra clearance and automatic refit saves exact distance limits", [] {
+    Editor ed;
+    ed.init_headless(800, 500);
+    auto &c = ed.auto_colliders();
+    const auto id = add_cube(ed);
+    c.options.padding = .0078125f;  // Corners extend about 13.53 mm.
+    CHECK(c.preview(ed, id));
+    finish(ed);
+    CHECK(!c.pending(id) && !saved(ed, id));
+    CHECK(c.status.find("reduce padding") != std::string::npos);
+    c.options.max_excess = .014;
+    if (!ready(ed, id)) return;
+    c.auto_refit = true;
+    c.options.max_missed = .023456789123;
+    c.options.max_excess = .014567891234;
+    ed.step_frame_headless();
+    CHECK(!c.pending(id));
+    for (int i = 0; i < 1000 && !c.pending(id); ++i) ed.step_frame_headless();
+    CHECK(c.pending(id) && !saved(ed, id));
+    CHECK(c.apply(ed));
+    CHECK(saved(ed, id));
+    if (!saved(ed, id)) return;
+    ac123::Compound set;
+    CHECK(ac123::decode_compound(saved(ed, id)->data, id, set));
+    ac123::ProfileSettings profile{};
+    CHECK(ac123::decode_profile(set.options, profile));
+    CHECK(profile.max_missed == .023456789123);
+    CHECK(profile.max_excess == .014567891234);
+  });
 }
