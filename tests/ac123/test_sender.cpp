@@ -45,6 +45,28 @@ WireEvent checked_event(const SenderUpdate &update) {
 }  // namespace
 
 void run_ac123_sender_tests() {
+  test("1007: large sets respect each peer and replace or retire as a unit", [] {
+    ColliderSender modern, older;
+    CHECK(modern.offer(R"({"t":"client","ac":{"versions":[2],"mode":"native","features":[],"parts":65535,"vertices":0,"triangles":0}})"));
+    CHECK(older.offer(kNative));
+    auto scene = opening();
+    for (int i = 3; i <= 156; ++i) {
+      Part part = scene.event.parts.front();
+      part.id = i;
+      part.center.x = float(i);
+      scene.event.parts.push_back(part);
+    }
+    CHECK(checked_event(modern.update(scene)).parts.size() == 156);
+    CHECK(checked_event(older.update(scene)).op == WireOp::Unavailable);
+    CHECK(modern.update(scene).lines.empty());
+    scene.event.parts.resize(70);
+    const auto reduced = checked_event(modern.update(scene));
+    CHECK(reduced.seq == 2 && reduced.parts.size() == 70);
+    CHECK(checked_event(modern.update(retirement(WireOp::Remove))).op == WireOp::Remove);
+    CHECK(checked_event(modern.update(scene)).parts.size() == 70);
+    scene.event.parts.resize(64);
+    CHECK(checked_event(older.update(scene)).parts.size() == 64);
+  });
   test("0978: trigger primitives survive on compatible peers and never downgrade to solids", [] {
     ColliderSender supported, unsupported, legacy;
     CHECK(supported.offer(R"({"t":"client","app":"Test","ac":{"versions":[2],"mode":"native","features":["trigger"],"parts":64,"vertices":0,"triangles":0}})"));

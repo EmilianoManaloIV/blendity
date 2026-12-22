@@ -512,7 +512,7 @@ void FBlendityLinkApplier::Rebuild(int64 Id)
 // Validate before applying any part. A malformed replacement retires the prior snapshot.
 static bool ValidCompound(const blendity_link::Json& Parts)
 {
-	if (!Parts.size() || Parts.size() > 64)
+	if (!Parts.size())
 		return false;
 	TSet<FString> SeenIds;
 	auto Scalar = [](const blendity_link::Json& V) {

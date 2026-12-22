@@ -69,7 +69,7 @@ def _compound_valid(parts):
     def vector(v, n):
         return isinstance(v, list) and len(v) == n and all(scalar(x) for x in v)
 
-    if not isinstance(parts, list) or not 1 <= len(parts) <= 64:
+    if not isinstance(parts, list) or not parts or len(parts) > 65535:
         return False
     seen = set()
     for part in parts:

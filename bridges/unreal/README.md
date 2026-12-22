@@ -76,13 +76,13 @@ running, it goes to `Saved/Blendity`, to drop on Blendity. Live Link's own actor
 
 ## Compound collision replay (0868)
 
-Live Link applies a complete snapshot of up to 64 boxes, spheres and capsules to the generated transient mesh. The [shape names](https://dev.epicgames.com/documentation/en-us/unreal-engine/API/Runtime/Engine/FKShapeElem) beginning with `BlendityLink:` are reserved for the bridge. IDs stay decimal strings. Wire positions in metres map to Unreal centimetres (100z, -100x, 100y). Capsules use the cylinder length after subtracting both caps. A malformed compound, a removal or an explicit negative presence flag retires the generated collision.
+Live Link applies a complete snapshot of boxes, spheres and capsules to the generated transient mesh. The [shape names](https://dev.epicgames.com/documentation/en-us/unreal-engine/API/Runtime/Engine/FKShapeElem) beginning with `BlendityLink:` are reserved for the bridge. IDs stay decimal strings. Wire positions in metres map to Unreal centimetres (100z, -100x, 100y). Capsules use the cylinder length after subtracting both caps. A malformed compound, a removal or an explicit negative presence flag retires the generated collision.
 
 Keep permanent gameplay edits on separate components. The bridge retains unrelated primitive shapes across ordinary collision refreshes and static mesh rebuilds. Live actors and meshes remain transient. Replacing the actor or switching to a deforming mesh can discard edits made inside its transient body. The replay test exercises the body setup in the editor. It does not certify packaged gameplay physics or asset export.
 
 ## Auto Colliders (0964)
 
-The plugin offers static AC2 sets to compatible senders. Each owner gets up to 64 local shapes. A convex piece needs 4 to 64 distinct vertices and at most 124 outward triangles. Unreal cooks each transformed point cloud separately. Keep owner scale uniform in magnitude. A mirror stays on the owner.
+The plugin offers static AC2 sets to compatible senders. An owner’s complete shape set must fit the sender’s 1 MiB message budget. Update both ends for sets larger than 64 shapes. A convex piece needs 4 to 64 distinct vertices and at most 124 outward triangles. Unreal cooks each transformed point cloud separately. Keep owner scale uniform in magnitude. A mirror stays on the owner.
 
 Use layer 0 for WorldStatic, 1 for WorldDynamic or 2 for Pawn. Set the corresponding mask bits to block those channels or enable Trigger to overlap them instead. Unselected channels are ignored. The default all-bits mask includes all Unreal channels. Both components need overlap events enabled for callbacks. Responses apply to the entire linked component, including any manual shapes inside it. Keep independent collision on separate components.
 

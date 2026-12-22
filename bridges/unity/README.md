@@ -114,6 +114,8 @@ and scales come across as the same numbers.
 
 Use **Auto Colliders** on a static mesh in Blendity. Preview the fit and check the opening before applying it. Live Link creates one marked child per part under the linked object. Changing or removing the fit replaces those generated children. Keep hand-authored collision on separate objects. A receiver without compound support can show no collision. Verify the opening and the solid edges in Play Mode.
 
+Large compounds transfer in one message up to 1 MiB per owner. Update both ends before sending more than 64 parts. The convex hull vertex limit remains 64 per hull.
+
 With the v2 Live Link extension, boxes, spheres and Y capsules use native Unity colliders. A convex hull uses a convex MeshCollider. Static owners must have no Rigidbody or ArticulationBody in their parent chain. Avoid shear and use uniform scale for spheres and capsules. A rejected update clears the whole linked set for that owner. Check the Console for the owner ID and reason, correct the input and reconnect to request a fresh snapshot.
 
 - Leave a material key empty for the project default. Otherwise supply a Unity physics material GUID (32 hexadecimal digits), or put a unique asset label such as **BlendityCollider-stone** on the physics material for key **stone**. Label keys allow 1 to 64 ASCII letters, digits, underscores or hyphens. The asset supplies friction, bounce and combine settings.

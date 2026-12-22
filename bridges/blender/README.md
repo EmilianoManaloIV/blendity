@@ -73,6 +73,8 @@ This is metadata only. No compound rigid bodies or preview objects are created. 
 
 ### Version 2 snapshots
 
+Updated Live Link peers accept more than 64 parts on a single owner. Each v2 snapshot must fit in one 1 MiB message. Reconnect after updating both ends. Older peers may still restrict the part count.
+
 The bridge advertises metadata mode. For a v2 set, parse the same property as JSON and look for `t` equal to `colliderSet` and `v` equal to 2. The snapshot keeps the owner ID, sequence, source fingerprint, motion and complete local parts. Keep decimal string IDs intact. Hull vertices are part-local, with zero-based triangle indices. Apply the part rotation and centre before the linked object's transform.
 
 Motion, triggers, physics materials, layers and masks are recorded only. Blender does not simulate them. A newer removal or unavailable record clears the property. A conflicting sequence or malformed v2 event stops the connection for a fresh sync. The last saved data may be stale until then.

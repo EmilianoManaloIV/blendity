@@ -275,7 +275,7 @@ namespace Blendity.LiveLink
         static bool ValidCompound(Dictionary<string, object> j)
         {
             var parts = j.GetList("parts");
-            if (j.GetString("shape") != "none" || parts.Count < 1 || parts.Count > 64) return false;
+            if (j.GetString("shape") != "none" || parts.Count < 1) return false;
             var ids = new HashSet<string>();
             foreach (var value in parts)
             {

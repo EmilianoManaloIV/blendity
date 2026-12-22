@@ -262,6 +262,26 @@ namespace Blendity.LiveLink.Tests
             "\"material\":\"\",\"layer\":0,\"mask\":4294967295,\"trigger\":false}";
 
         [Test]
+        public void LargeCompoundReplacesEveryPartAndRetiresAsOneSet()
+        {
+            StringAssert.Contains("\"parts\":65535", Encoding.UTF8.GetString(LiveLinkDiscovery.Hello("Unity")));
+            var a = new LiveLinkApplier();
+            MakeObject(a, 868, "Large");
+            var owner = a.Objects[868];
+            var ids = Enumerable.Range(1, 156).Select(i => i.ToString()).ToArray();
+            var parts = ids.Select(id => Jamb.Replace("\"1\"", "\"" + id + "\""));
+            string all = SetHeader + "1" + SetBody + string.Join(",", parts) + "]}";
+            Apply(a, all);
+            Apply(a, all);
+            CollectionAssert.AreEquivalent(ids, owner.GetComponentsInChildren<BlendityPart>().Select(p => p.ColliderId));
+            Assert.AreEqual(156, owner.GetComponentsInChildren<BoxCollider>().Length);
+            Apply(a, SetHeader + "2" + SetBody + Jamb + "]}");
+            Assert.AreEqual(1, owner.GetComponentsInChildren<BoxCollider>().Length);
+            Apply(a, SetHeader + "3\",\"op\":\"remove\"}");
+            Assert.IsEmpty(owner.GetComponentsInChildren<BlendityPart>());
+        }
+
+        [Test]
         public void ColliderSetReplacesOneOwnerAndPreservesManualChildrenAcrossReplay()
         {
             var a = new LiveLinkApplier();
@@ -444,6 +464,9 @@ namespace Blendity.LiveLink.Tests
             const string right = "{\"part\":\"2\",\"shape\":\"box\",\"center\":[1,1,0],\"size\":[0.2,2,0.4],\"rotation\":[0,0.70710678,0,0.70710678],\"radius\":0,\"height\":0}";
             const string top = "{\"part\":\"3\",\"shape\":\"box\",\"center\":[0,2,0],\"size\":[2,0.2,0.4],\"rotation\":[0,0,0,1],\"radius\":0,\"height\":0}";
             const string snapshot = header + left + "," + right + "," + top + "]}";
+            var bank = Enumerable.Range(1, 70).Select(i => top.Replace("\"3\"", "\"" + i + "\""));
+            Apply(a, header + string.Join(",", bank) + "]}");
+            Assert.AreEqual(70, go.GetComponentsInChildren<BoxCollider>().Length);
             Apply(a, snapshot);
             Apply(a, snapshot);
             var ids = go.GetComponentsInChildren<BlendityPart>().ToDictionary(m => m.ColliderId);

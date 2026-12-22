@@ -38,6 +38,7 @@ func run() -> void:
 	stream.feed(FileAccess.get_file_as_bytes("res://ac123.jsonl"))
 	while stream.pending_bytes():
 		packets.append(stream.next_message()[0])
+	check(JSON.parse_string(hello.get_string_from_utf8()).ac.parts == 65535, "full part offer")
 	var stone := PhysicsMaterial.new()
 	stone.friction = 0.7
 	var previous = ProjectSettings.get_setting("blendity/physics_materials", null)
@@ -55,6 +56,23 @@ func run() -> void:
 	if not jamb:
 		quit(1)
 		return
+	var large: Dictionary = packets[0].duplicate(true)
+	large.id = 869
+	large.parts.clear()
+	for i in 156:
+		var box: Dictionary = packets[0].parts[0].duplicate(true)
+		box.part = str(i + 1)
+		box.center = [100 + i, 1, 0]
+		large.parts.append(box)
+	link.apply({"t":"object", "id":869, "kind":"mesh"}, PackedByteArray())
+	stream.feed((JSON.stringify(large) + "\n").to_utf8_buffer())
+	link.apply(stream.next_message()[0], PackedByteArray())
+	await physics_frame
+	var big = ray(Vector3(255,1,0))
+	check(big is StaticBody3D and big.get_child_count() == 156, "last of 156 boxes collides")
+	link.apply({"t":"colliderSet","v":2,"id":869,"seq":"2","op":"remove"}, PackedByteArray())
+	await physics_frame
+	check(not ray(Vector3(255,1,0)), "large set retired")
 	var manual := Node3D.new()
 	jamb.add_child(manual)
 	send(1)

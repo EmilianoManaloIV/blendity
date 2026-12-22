@@ -53,7 +53,7 @@ namespace Blendity.LiveLink
         public static byte[] Hello(string app)
         {
             string esc = app.Replace("\\", "\\\\").Replace("\"", "\\\"");
-            return Encoding.UTF8.GetBytes("{\"t\":\"client\",\"app\":\"" + esc + "\",\"bridge\":\"" + BridgeVersion + "\",\"caps\":[\"skins\",\"lightmaps\"],\"ac\":{\"versions\":[2],\"mode\":\"native\",\"features\":[\"hull\",\"trigger\",\"material\",\"filter\",\"mixed\"],\"parts\":64,\"vertices\":64,\"triangles\":124}}\n");
+            return Encoding.UTF8.GetBytes("{\"t\":\"client\",\"app\":\"" + esc + "\",\"bridge\":\"" + BridgeVersion + "\",\"caps\":[\"skins\",\"lightmaps\"],\"ac\":{\"versions\":[2],\"mode\":\"native\",\"features\":[\"hull\",\"trigger\",\"material\",\"filter\",\"mixed\"],\"parts\":65535,\"vertices\":64,\"triangles\":124}}\n");
         }
     }
 }

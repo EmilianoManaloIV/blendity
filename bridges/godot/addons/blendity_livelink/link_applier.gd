@@ -885,7 +885,7 @@ static func _part_vector(values, count: int) -> bool:
 
 static func _valid_compound(j: Dictionary) -> bool:
 	var parts = j["parts"]
-	if not j.get("shape") is String or j.shape != "none" or not parts is Array or parts.is_empty() or parts.size() > 64:
+	if not j.get("shape") is String or j.shape != "none" or not parts is Array or parts.is_empty() or parts.size() > 65535:
 		return false
 	var ids := {}
 	for p in parts:

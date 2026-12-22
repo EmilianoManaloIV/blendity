@@ -15,7 +15,7 @@ namespace {
 using bl::Json;
 using bl::JsonWriter;
 constexpr uint64_t kMaxOwner = 9007199254740991ULL;
-constexpr size_t kMaxLine = 1024 * 1024;
+constexpr size_t kMaxLine = kWireBytes;
 constexpr const char *kNames[] = {"box", "sphere", "capsule", "hull"};
 
 bool utf8(const std::string &s) {
@@ -114,11 +114,11 @@ bool tokens(const std::string &s) {
   return depth == 0;
 }
 
-bool unique_keys(const Json &j) {
-  if (j.obj.size() > 64 || j.size() > 128) return false;
+bool unique_keys(const Json &j, bool parts = false) {
+  if (j.obj.size() > 64 || j.size() > (parts ? kWireParts : 128)) return false;
   std::set<std::string> keys;
   for (const auto &kv : j.obj)
-    if (!keys.insert(kv.first).second || !utf8(kv.first) || !unique_keys(kv.second)) return false;
+    if (!keys.insert(kv.first).second || !utf8(kv.first) || !unique_keys(kv.second, kv.first == "parts")) return false;
   for (const auto &v : j.arr) if (!unique_keys(v)) return false;
   return utf8(j.str);
 }
@@ -380,14 +380,14 @@ WireCaps wire_caps(const std::string &hello) {
   }
   c.metadata = ac["mode"].str == "metadata";
   if (!c.version || (!c.metadata && ac["mode"].str != "native") ||
-      ac["features"].type != Json::Arr || !integer(ac["parts"], 1, 65535) ||
+      ac["features"].type != Json::Arr || !integer(ac["parts"], 1, kWireParts) ||
       !integer(ac["vertices"], 0, 65535) || !integer(ac["triangles"], 0, 65535)) return {};
   for (const auto &field : ac.obj) {
     if (field.first != "bytes") continue;
     if (!integer(field.second, 256, UINT32_MAX)) return {};
     c.bytes = (int)std::min((double)kMaxLine, field.second.num);
   }
-  c.parts = std::min(kWireParts, (int)ac["parts"].num);
+  c.parts = (int)ac["parts"].num;
   c.vertices = std::min(kMaxHullVertices, (int)ac["vertices"].num);
   c.triangles = std::min(kMaxHullTriangles, (int)ac["triangles"].num);
   for (const auto &f : ac["features"].arr) {

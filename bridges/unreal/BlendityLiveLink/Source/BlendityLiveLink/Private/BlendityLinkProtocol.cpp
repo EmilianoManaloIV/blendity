@@ -440,7 +440,7 @@ std::string hello(const std::string &app) {
     if ((unsigned char)c >= 32) esc += c;
   }
   return std::string("{\"t\":\"client\",\"app\":\"") + esc + "\",\"bridge\":\"" + kBridgeVersion +
-         R"(","ac":{"versions":[2],"mode":"native","features":["hull","trigger","filter"],"parts":64,"vertices":64,"triangles":124}})" + "\n";
+         R"(","ac":{"versions":[2],"mode":"native","features":["hull","trigger","filter"],"parts":65535,"vertices":64,"triangles":124}})" + "\n";
 }
 
 }  // namespace blendity_link

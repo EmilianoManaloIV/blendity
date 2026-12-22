@@ -37,6 +37,11 @@ def rejected(action):
 def replay():
     hello = discovery.hello("Blender 5.2")
     assert len(hello) <= 512 and json.loads(hello)["ac"]["mode"] == "metadata"
+    assert json.loads(hello)["ac"]["parts"] == 65535
+    large = dict(SET, parts=[dict(BOX, part=str(i + 1)) for i in range(156)])
+    assert json.loads(ac123.snapshot(large, None, b"")[1]) == large
+    large["parts"][-1]["part"] = "1"
+    rejected(lambda: ac123.snapshot(large, None, b""))
     reader = stream.Stream()
     reader.feed(json.dumps(SET).encode() + b'\n{"t":"colliderSet","id":1,"id":2}\n')
     msg, att = reader.next_message()

@@ -126,6 +126,17 @@ bool FBlendityLinkReplayTest::RunTest(const FString&)
 			}
 			const std::string Tube = R"({"part":"2","shape":"capsule","center":[2,1,0],"size":[0,0,0],"rotation":[0,0,0.70710678,0.70710678],"radius":0.2,"height":2})";
 			const std::string Ball = R"({"part":"4","shape":"sphere","center":[0,1,0],"size":[0,0,0],"rotation":[0,0,0,1],"radius":0.3,"height":0})";
+			auto LargeSet = [](const std::string& Box) {
+				std::string Result;
+				for (int32 PartIndex = 1; PartIndex <= 156; ++PartIndex)
+				{
+					if (PartIndex > 1) Result += ",";
+					Result += R"({"part":")" + std::to_string(PartIndex) + Box.substr(Box.find(R"(","shape")"));
+				}
+				return Result;
+			};
+			Snapshot(LargeSet(Right));
+			TestTrue(TEXT("legacy compound keeps all 156 boxes"), Body->AggGeom.BoxElems.Num() == 156);
 			Snapshot(Tube + "," + Ball);
 			const auto& Tubes = Body->AggGeom.SphylElems;
 			TestTrue(TEXT("edit and remove parts"), Body->AggGeom.BoxElems.Num() == 0 && Tubes.Num() == 1 &&
@@ -171,7 +182,12 @@ bool FBlendityLinkReplayTest::RunTest(const FString&)
 			const auto OriginalChannel = Component->GetCollisionObjectType();
 			const auto OriginalResponse = Component->GetCollisionResponseToChannel(ECC_WorldDynamic);
 			const bool bOriginalOverlap = Component->GetGenerateOverlapEvents();
+			SetParts(19, LargeSet(Beam));
+			auto* LargeBody = CurrentBody();
+			TestTrue(TEXT("AC2 keeps the final box of a large set"), LargeBody && LargeBody->AggGeom.BoxElems.Num() == 156 &&
+				LargeBody->AggGeom.BoxElems.Last().GetName() == FName(TEXT("BlendityLink:156")));
 			SetParts(20, Sensor);
+			TestTrue(TEXT("the sensor replaces every box"), CurrentBody() && CurrentBody()->AggGeom.BoxElems.IsEmpty());
 			TestTrue(TEXT("sensor overlaps dynamic bodies only"), Component->GetCollisionObjectType() == ECC_Pawn &&
 				Component->GetGenerateOverlapEvents() && Component->GetCollisionResponseToChannel(ECC_WorldDynamic) == ECR_Overlap &&
 				Component->GetCollisionResponseToChannel(ECC_WorldStatic) == ECR_Ignore);

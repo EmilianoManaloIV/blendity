@@ -64,6 +64,8 @@ namespace Blendity.LiveLink
             var json = MiniJson.Parse(line, set) as Dictionary<string, object>;
             if (json == null)
                 throw new FormatException("a Live Link line that isn't a JSON object");
+            if (json.GetString("t") == "collider" && nl - start > 1048576)
+                throw new FormatException("Oversize collider");
             string digest = null;
             if (json.GetString("t") == "colliderSet")
             {

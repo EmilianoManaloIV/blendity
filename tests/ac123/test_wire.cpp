@@ -207,7 +207,7 @@ void run_ac123_wire_tests() {
     CHECK(wire_caps(replace(offer, "[2]", "[1,3]")).version == 0);
     const auto clamped = wire_caps(replace(offer, "\"parts\":64,\"vertices\":64,\"triangles\":124",
                                            "\"parts\":99,\"vertices\":96,\"triangles\":200"));
-    CHECK(clamped.parts == 64 && clamped.vertices == 64 && clamped.triangles == 124);
+    CHECK(clamped.parts == 99 && clamped.vertices == 64 && clamped.triangles == 124);
     const auto unknown = wire_caps(replace(offer, "\"hull\"", "\"future-hull\""));
     CHECK(unknown.version == 2 && !unknown.hull && unknown.trigger);
     CHECK(wire_caps(replace(offer, "\"native\"", "\"metadata\"")).metadata);
@@ -423,13 +423,23 @@ void run_ac123_wire_tests() {
       const auto item_end = encoded.line.find("}", item_begin);
       const auto extra = replace(encoded.line.substr(item_begin, item_end - item_begin + 1),
                                  "\"part\":\"18446744073709551615\"", "\"part\":\"18446744073709551614\"");
-      auto too_many = encoded.line;
-      too_many.insert(item_begin, extra + ",");
-      rejected_line(too_many);
+      auto expanded = encoded.line;
+      expanded.insert(item_begin, extra + ",");
+      CHECK(wire_decode(expanded, decoded, error) && decoded.parts.size() == 65);
     }
     e.parts.push_back(box(65, {}, {1, 1, 1}));
     const auto refused = wire_encode(e, caps);
     CHECK(refused.unsupported && wire_decode(refused.line, decoded, error));
+    CHECK(decoded.op == WireOp::Unavailable && decoded.parts.empty());
+    // A modern peer can receive Exchange-sized sets past both old array limits.
+    const auto large = wire_caps(replace(lines(kOffer)[0], "\"parts\":64", "\"parts\":65535"));
+    for (uint64_t id = 66; id <= 156; ++id) e.parts.push_back(box(id, {}, {1, 1, 1}));
+    auto full = wire_encode(e, large);
+    CHECK(!full.unsupported && wire_decode(full.line, decoded, error) && decoded.parts.size() == 156);
+    auto small = large;
+    small.bytes = int(full.line.size()) - 1;
+    auto retired = wire_encode(e, small);
+    CHECK(retired.unsupported && wire_decode(retired.line, decoded, error));
     CHECK(decoded.op == WireOp::Unavailable && decoded.parts.empty());
     e.parts = {box(1, {}, {1, 1, 1}), box(1, {}, {2, 2, 2})};
     CHECK(wire_encode(e, caps).line.empty());

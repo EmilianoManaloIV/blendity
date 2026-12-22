@@ -333,8 +333,11 @@ ac123::SenderSnapshot collider_snapshot(const GameObject &g) {
     std::string tag;
     if (!(in >> tag >> event.source)) return snapshot;
     if (parts.size() <= ac123::kWireParts) {
-      snapshot.legacy = collider_message(g, parts);
-      snapshot.legacy_parts = true;
+      auto message = collider_message(g, parts);
+      if (message.size() <= ac123::kWireBytes) {
+        snapshot.legacy = std::move(message);
+        snapshot.legacy_parts = true;
+      }
     }
     for (const auto &p : parts) {
       ac123::Part part;

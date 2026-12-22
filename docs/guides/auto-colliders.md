@@ -10,7 +10,7 @@ Auto compares a zero-padding fit against the evaluated triangle count. It prefer
 
 For example, the 20 treads of an L stair replaced 171 triangles in the Northlight test scene. The previous estimate chose Mesh. The new estimate keeps the treads. In Unity 2022.3.22f1 Play Mode, the combined straight, L and U stair test took 13.3% less simulation time with boxes. In a larger mix of 27 objects, simulation took 10.5% less time while downward rays took 5.8% longer than the previous choices. The new selection matched hand tuning on that subset.
 
-These are median paired changes from 12 rounds with 96 moving spheres on matching surfaces. The test rebuilt static shapes directly in Unity. It excluded cooking, rendering and transfer. For Live Link, check the 64-part limit per object before relying on a large compound in another editor.
+These are median paired changes from 12 rounds with 96 moving spheres on matching surfaces. The test rebuilt static shapes directly in Unity. It excluded cooking, rendering and transfer. See the transfer requirements below before using a large compound in another editor.
 
 This is an authoring action. It leaves existing single colliders, disabled, manual and advanced sets and moving bodies alone. Use the switches below to override its decision. Recheck the fit after editing the geometry. Live Link support differs between receivers, particularly for triangle meshes, mixed sensors and solids, and compounds above the transport limit.
 
@@ -48,7 +48,7 @@ Keep **Parts (0 auto)** at zero to let Basic or Architecture use enough shapes f
 
 For a large layout, check a doorway in both directions. Check that a taller player encounters its lintel and that the floor and window sill block movement. The volume of air inside a room stays empty. Add a separate trigger if you need to detect entry.
 
-Current Live Link bridges support up to 64 parts per object. A larger set can work locally, but the bridge reports collision as unavailable. For transfer, split the structure into separate objects, refit each and check the seams in the receiving engine. Older editors may need a new fit.
+Update both Blendity and your Live Link bridge to transfer compounds above 64 parts. Unity, Godot and Unreal receive supported native shapes. Blender stores collision metadata. The complete owner must fit the negotiated message budget (at most 1 MiB for v2). Older receivers can still advertise a smaller limit. If a set is unavailable, split the structure into separate objects, refit each and check the seams.
 
 Select room pieces or a folder in the Hierarchy. Under **Inspector > Auto Colliders**, check the proposed scope and choose **Select Blockout Result** or **Select Blockout Results**. The result includes the complete walls and cuts of each owning Blockout. Selecting two children of one Blockout targets that mesh once. To fit only a subset, keep that subset in a separate Blockout.
 

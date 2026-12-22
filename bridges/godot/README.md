@@ -62,6 +62,8 @@ Use **Auto Colliders** on a static mesh in Blendity. Preview the opening, then a
 
 ### Negotiated static sets
 
+Updated Live Link peers accept more than 64 parts on a single owner. Each v2 snapshot must fit in one 1 MiB message. Reconnect after updating both ends. Older peers may still restrict the part count.
+
 With a compatible sender, boxes, spheres, Y capsules and convex hulls become native shapes. Solid parts with the same material and filters share a StaticBody3D. Overlap sensors use Area3D. Keep the owner and its ancestors at positive uniform scale. Moving sets, mirrored or sheared bases, nonuniform scale and a material on an area are unsupported. A rejected replacement clears the linked shapes. Correct the reported cause and sync again.
 
 Use the same layer order in both projects. Wire layer 0 is Godot layer 1. Masks use the same 32 bits. Zero disables both scanning and detection. Configure reciprocal filters on interacting objects. Godot can allow contact when only one side scans the other, so asymmetric project filters do not guarantee mutual exclusion.

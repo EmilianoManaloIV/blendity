@@ -4,7 +4,7 @@ extends RefCounted
 
 const OFFER := {"versions":[2], "mode":"native",
 	"features":["hull","trigger","material","filter","mixed"],
-	"parts":64, "vertices":64, "triangles":124}
+	"parts":65535, "vertices":64, "triangles":124}
 
 var latest := {}
 var needs_sync := false
@@ -159,7 +159,7 @@ func stage(n: Node3D, make_shape: Callable, j: Dictionary, groups: Dictionary) -
 	error = "invalid static snapshot"
 	if j.size() != 8 or not decimal(j.get("source")) or j.get("motion") != "static":
 		return false
-	if not j.get("parts") is Array or j.parts.is_empty() or j.parts.size() > 64:
+	if not j.get("parts") is Array or j.parts.is_empty():
 		return false
 	error = "unsupported scale or shear"
 	if not supported(n):
