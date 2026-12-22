@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "../test_common.h"
 #include "../../src/scene/ac123/profiles.h"
+#include "../../src/scene/ac123/save.h"
+#include "../../src/scene/ac123/sweep.h"
+#include "../../src/scene/blockout_object.h"
 
 #include <limits>
 
@@ -35,6 +38,64 @@ bool ready(Editor &ed, uint64_t id) {
 }  // namespace
 
 void run_ac123_editor_tests() {
+  test("0990: Architecture preserves both room interiors, the doorway and solid walls before and after Apply", [] {
+    using namespace ac123;
+    for (int layout = 0; layout < 3; ++layout) {
+      const bool door = layout == 0, detached = layout == 2;
+      Editor ed;
+      ed.init_headless(800, 500);
+      ed.command("blockout draw room auto at 0 0 0 normal 0 1 0 size 4 4 2.6");
+      ed.command("blockout wait");
+      ed.command(detached ? "blockout draw room auto at 5 0 0 normal 0 1 0 size 4 4 2.6" :
+                            "blockout draw room auto at 4.2 0 0 normal 0 1 0 size 4 4 2.6");
+      ed.command("blockout wait");
+      if (door) {
+        ed.command("blockout add door");
+        ed.command("blockout wait");
+      }
+      auto *piece = ed.selected_object();
+      auto *owner = piece ? piece->parent : nullptr;
+      CHECK(owner && owner->get<Blockout>());
+      if (!owner) return;
+      const auto id = owner->id;
+      ed.command("blockout bake");
+      ed.select_for_test(id, false);
+      ed.step_frame_headless();
+      owner = ed.scene().find(id);
+      CHECK(owner && owner->get<BlockoutBaked>());
+      auto &c = ed.auto_colliders();
+      choose_preset(c.options, int(ProfileId::Architecture));
+      c.options.radius = 0.30f;
+      c.options.height = 1.80f;
+      if (!ready(ed, id)) return;
+      auto verify = [&](const Compound &set) {
+        CHECK(!set.parts.empty() && set.parts.size() <= 32);
+        for (const auto &p : set.parts) CHECK(!p.trigger && p.shape == ac123::Shape::Box);
+        auto cross = [&](float x, float end, float z, float y = 0.03f, float height = 1.8f) {
+          SweepProfile avatar;
+          avatar.height = height;
+          return sweep_route(set.parts, {{x,y,z},{end,y,z}}, avatar).state;
+        };
+        CHECK(cross(1,3,2) == SweepState::Clear);
+        CHECK(cross(6,7.5f,2) == SweepState::Clear);
+        CHECK(cross(3,6,2) == (door ? SweepState::Clear : SweepState::Blocked));
+        CHECK(cross(6,3,2) == (door ? SweepState::Clear : SweepState::Blocked));
+        CHECK(cross(3,6,1) == SweepState::Blocked);
+        CHECK(cross(3,6,3) == SweepState::Blocked);
+        CHECK(cross(3,6,2,0.03f,2.2f) == SweepState::Blocked);  // lintel
+        CHECK(cross(1,3,2,-0.05f) == SweepState::Blocked);      // floor
+        CHECK(cross(1,-1,2) == SweepState::Blocked);           // outside wall
+      };
+      verify(*c.pending(id));
+      CHECK(!saved(ed,id));
+      CHECK(c.apply(ed));
+      Compound installed;
+      owner = ed.scene().find(id);
+      CHECK(owner && installed_compound(*owner,installed));
+      verify(installed);
+    }
+  });
+
   test("0981: the active collider has dim through-wall edges while background shapes stay depth tested", [] {
     Editor ed;
     ed.init_headless(800, 500);

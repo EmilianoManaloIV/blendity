@@ -326,6 +326,10 @@ bool wall_openings(std::vector<Part> boxes, bool across, std::vector<Part> &out,
       gap.hi = gaps[++i].hi;
     auto &opening = gap.opening;
     if (backed_gap(boxes, opening, gap.lo, -1) || backed_gap(boxes, opening, gap.hi, 1)) continue;
+    // Adaptive cells store float centres and widths. Two coincident cut planes
+    // can round apart by less than a contact tolerance. Test merged runs only,
+    // so a real opening split into tiny slices still gets its full protection.
+    if (gap.hi - gap.lo <= kDistanceTolerance) continue;
     const double center = (gap.lo + gap.hi) / 2, width = gap.hi - gap.lo;
     opening.center.z = float(center);
     opening.size.z = float(width);

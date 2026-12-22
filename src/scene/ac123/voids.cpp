@@ -130,6 +130,9 @@ VoidMap detect_openings(const std::vector<Part> &solids, const std::vector<Part>
   }
   for (const Wall &gap : gaps) {
     const double left = gap.x.lo, right = gap.x.hi, bottom = gap.y.lo, top = gap.y.hi;
+    // Apply the same contact tolerance vertically as across the wall, after
+    // merging bands. A shared floor or ceiling can round to two float planes.
+    if (top - bottom <= kDistanceTolerance) continue;
     const double x = (left + right)/2, y = (bottom + top)/2, z = (depth.lo + depth.hi)/2;
     Part hole;
     hole.id = result.openings.size() + 1;
