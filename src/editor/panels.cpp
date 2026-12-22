@@ -2749,7 +2749,24 @@ void Editor::draw_inspector(const Recti &r) {
       u.tooltip("Select each completed Blockout once, including all its pieces and openings. "
                 "Keep selected meshes. Preview and apply colliders separately.");
     }
-    else if (multi.size() > 1) ac123::draw_batch_inspector(*this, u, lay, multi);
+    else if (multi.size() > 1) {
+      if (!auto_colliders_.busy() && u.button(lay.row(), "Auto Fit Unassigned")) {
+        size_t simple = 0, mesh = 0;
+        std::string result;
+        for (auto *item : multi) {
+          if (!item || item->get<ColliderComponent>() || item->get<CompoundColliderComponent>()) continue;
+          if (auto_fit_collision(item->id, result)) {
+            if (item->get<ColliderComponent>()) ++mesh;
+            else ++simple;
+          }
+        }
+        toast(LogLevel::Info, strprintf("Auto Fit applied %zu simple sets and %zu meshes. Skipped %zu.",
+                                       simple, mesh, multi.size() - simple - mesh));
+        return;
+      }
+      u.tooltip("Choose per static object. Preserve assigned colliders, including disabled ones.");
+      ac123::draw_batch_inspector(*this, u, lay, multi);
+    }
     else draw_compound_tools(*g, lay);
   }
 

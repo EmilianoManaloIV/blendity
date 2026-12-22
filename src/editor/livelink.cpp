@@ -14,6 +14,7 @@
 #include "../render/light_volume_bake.h"
 #include "../render/shading.h"
 #include "../scene/animation.h"
+#include "../scene/blockout_object.h"
 #include "../scene/export.h"
 #include "../scene/colliders.h"
 #include "../scene/lod.h"
@@ -228,11 +229,23 @@ const ColliderComponent *live_collider(const GameObject &g) {
   const ColliderComponent *c = g.get<ColliderComponent>();
   return c && c->enabled && c->shape >= 0 && c->shape <= int(ColliderShape::Mesh) ? c : nullptr;
 }
-bool collider_present(const GameObject &g) {
+bool collider_present(const GameObject &g, bool verify_parts = false) {
   // Match Play's component priority even when the single is disabled.
-  if (g.get<ColliderComponent>()) return live_collider(g) != nullptr;
+  if (g.get<ColliderComponent>())
+    return live_collider(g) && g.active_in_hierarchy() && !blockout_uses_as_piece(g);
   const auto *group = g.get<CompoundColliderComponent>();
-  return group && group->enabled;
+  if (!group || !group->enabled || !g.active_in_hierarchy() || blockout_uses_as_piece(g)) return false;
+  if (group->data.compare(0, 4, "cc2 ") != 0) return true;
+  if (!group->solids_enabled && !group->triggers_enabled) return false;
+  // Reconnected receivers use hasCollider to clear saved shapes. Avoid a
+  // decode on idle frames; a changed set is filtered in collider_snapshot.
+  if (verify_parts && !(group->solids_enabled && group->triggers_enabled)) {
+    ac123::Compound set;
+    bool inactive = false;
+    ac123::installed_compound(g, set, &inactive);
+    if (inactive) return false;
+  }
+  return true;
 }
 std::string collider_message(const GameObject &g, const std::vector<ColliderPart> &parts) {
   const ColliderComponent *c = live_collider(g);
@@ -259,6 +272,14 @@ std::string collider_message(const GameObject &g, const std::vector<ColliderPart
   w.end();
   return w.out;
 }
+ac123::SenderSnapshot removed_collider(uint64_t id) {
+  ac123::SenderSnapshot removed;
+  removed.event.owner = id;
+  removed.event.op = ac123::WireOp::Remove;
+  removed.legacy = "{\"t\":\"collider\",\"id\":" + std::to_string(id) + ",\"shape\":\"none\"}";
+  return removed;
+}
+
 ac123::SenderSnapshot collider_snapshot(const GameObject &g) {
   ac123::SenderSnapshot snapshot;
   auto &event = snapshot.event;
@@ -1546,7 +1567,7 @@ Sent Link::Impl::capture(GameObject &g) {
 void Link::Impl::send_object(const std::vector<int> &to, bool all, GameObject &g, const Sent &s) {
   JsonWriter w;
   w.obj().key("t").str("object").key("id").integer((int64_t)g.id).key("name").str(s.name).key("parent").integer((int64_t)s.parent);
-  w.key("kind").str(s.kind).key("active").boolean(s.active).key("hasCollider").boolean(collider_present(g));
+  w.key("kind").str(s.kind).key("active").boolean(s.active).key("hasCollider").boolean(s.collider);
   if (s.armature) w.key("bone_of").integer((int64_t)s.armature);
   if (s.is_static) w.key("static").boolean(true);  // (round 381)
   write_trs(w, s.trs);
@@ -1731,6 +1752,7 @@ void Link::Impl::sync(Scene &scene, const std::vector<int> &fresh) {
     if (g.get<Armature>()) armatures.push_back(&g);
     index_skin(skinned, g);
     Sent s = capture(g);
+    s.collider = collider_present(g, true);
     materials_of(g, fresh, false, s.materials, false, !others);
     send_object(fresh, false, g, s);
     if (g.light()) send_light(fresh, false, g);
@@ -1739,7 +1761,6 @@ void Link::Impl::sync(Scene &scene, const std::vector<int> &fresh) {
     s.mesh = stamp_of(m);
     send_mesh(fresh, false, g, s, m);  // (round 378: a rig at rest with its skin; its weights after)
     if (s.rig) send_weights(g, rig_of(g), s, fresh, false);
-    s.collider = collider_present(g);
     if (s.collider) {
       same_compound(g, s.compound_stamp);
       send_collider(fresh, collider_snapshot(g));
@@ -1804,6 +1825,7 @@ bool Link::Impl::compare_object(GameObject &g) {
   materials_of(g, {}, true, now.materials, true, true);
   auto it = sent.find(g.id);
   if (it == sent.end() || !it->second.structure_equal(now)) {
+    now.collider = collider_present(g, true);
     send_object({}, true, g, now);
     if (g.light()) send_light({}, true, g);
     if (g.camera()) send_camera({}, true, g);
@@ -1908,13 +1930,7 @@ void Link::Impl::compare(Scene &scene, double now) {
     }
     JsonWriter w;
     w.obj().key("t").str("delete").key("id").integer((int64_t)it->first).end();
-    if (it->second.collider) {
-      ac123::SenderSnapshot removed;
-      removed.event.owner = it->first;
-      removed.event.op = ac123::WireOp::Remove;
-      removed.legacy = "{\"t\":\"collider\",\"id\":" + std::to_string(it->first) + ",\"shape\":\"none\"}";
-      send_collider({}, removed);
-    }
+    if (it->second.collider) send_collider({}, removed_collider(it->first));
     if (it->second.kind == "mesh") cancel_meshes(it->first, 0);
     send({}, true, w);
     stats.deletes++;
@@ -2077,8 +2093,16 @@ void Link::Impl::send_lod_levels(const std::vector<int> &to, bool all, GameObjec
  * kLodSettle seconds after changing. */
 void Link::Impl::compare_kit(GameObject &g, Sent &s) {
   const bool present = collider_present(g);
-  if ((present || s.collider) && !same_compound(g, s.compound_stamp))
+  if (!present) {
+    s.compound_stamp.reset();
+    if (s.collider) {
+      // A disabled ancestor or ignored Blockout input can still have an
+      // enabled component. Never rebuild its old payload during retirement.
+      send_collider({}, removed_collider(g.id));
+    }
+  } else if (!same_compound(g, s.compound_stamp)) {
     send_collider({}, collider_snapshot(g), s.recreate_collider);
+  }
   s.recreate_collider = false;
   s.collider = present;
   if (live_volume(g) || s.light_volume) {  // (round 397)

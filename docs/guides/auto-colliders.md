@@ -2,6 +2,14 @@
 
 A wall needs to stop a player while its doorway lets them through. A compound collider uses several simple shapes on one object to do both. Check the empty space as carefully as the solid surfaces.
 
+## Estimate collision cost
+
+Select a static mesh and use **Auto Fit Collision** in **Inspector > Auto Colliders**. For several meshes, **Auto Fit Unassigned** only touches objects without assigned colliders. Select the whole Blockout result first. Check the report after applying, then inspect openings in Play. Undo restores the previous state.
+
+Auto compares a zero-padding fit against the evaluated triangle count. It prefers one exact shape. For up to eight shapes it budgets twelve triangles per shape, then sixteen per shape for larger compounds. These are estimates of relative work. Actual performance depends on the physics engine, how many contacts occur and the spatial distribution of shapes. A sampled fit or a failed decomposition favors the static mesh. A positive part budget can therefore change the choice.
+
+This is an authoring action. It leaves existing single colliders, disabled, manual and advanced sets and moving bodies alone. Use the switches below to override its decision. Recheck the fit after editing the geometry. Live Link support differs between receivers, particularly for triangle meshes, mixed sensors and solids, and compounds above the transport limit.
+
 ## Choose collision per object
 
 Select one completed mesh or Blockout result. Open **Inspector > Auto Colliders** outside Play and Edit Mode. Finish or cancel any preview.

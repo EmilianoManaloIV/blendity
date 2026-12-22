@@ -2696,6 +2696,93 @@ static void tests_round639_live_paint() {
 }
 
 static void tests_round0961() {
+  test("1005: Live Link retires disabled roles and inactive children across Mesh changes and reconnect", [] {
+    Editor ed;
+    ed.init_headless(640, 400);
+    ed.command("shading wire");
+    auto *parent = make_cube(ed, "Host");
+    CHECK(parent);
+    if (!parent) return;
+    auto *g = ed.scene().create("Collision", parent);
+    const auto id = g->id;
+    auto mesh = parent->mesh_filter()->mesh;
+    g->add<MeshFilter>()->mesh = mesh;
+    ac123::FitInput input;
+    input.positions = mesh->positions;
+    input.face_offsets = mesh->face_offsets;
+    input.corner_verts = mesh->corner_verts;
+    ac123::Compound set;
+    set.owner = id;
+    set.source = ac123::geometry_source(input);
+    for (bool trigger : {false, true}) {
+      ac123::Part p;
+      p.id = ++set.high_water;
+      p.trigger = trigger;
+      p.size = Vec3(trigger ? 2.f : 1.f);
+      set.parts.push_back(p);
+    }
+    auto *cc = g->add<CompoundColliderComponent>();
+    CHECK(ac123::encode_compound(set, cc->data));
+    ed.commit_change("Install collision roles");
+    ed.step_frame_headless();
+    CHECK(ed.livelink_start(0));
+    auto *link = ed.livelink_for_test();
+    if (!link) return;
+    link->set_interval_for_test(0);
+    net::LineClient peer;
+    CHECK(peer.connect(link->port()));
+    CHECK(count_of(until(ed, peer, "sync_end"), "sync_end") == 1);
+    const char *hello = R"({"t":"client","app":"Test","ac":{"versions":[2],"mode":"native","features":["mixed","trigger"],"parts":64,"vertices":0,"triangles":0}})";
+    CHECK(peer.send(hello));
+    auto check = [&](const std::vector<Message> &messages, int count, bool trigger = false) {
+      const auto *event = last_for(messages, "colliderSet", id);
+      CHECK(event && event->j["op"].str == (count ? "set" : "remove"));
+      CHECK(event && int(event->j["parts"].size()) == count);
+      if (count == 1) CHECK(event && event->j["parts"][0]["trigger"].b == trigger);
+    };
+    check(until(ed, peer, "colliderSet"), 2);
+    cc->solids_enabled = false;
+    check(drain(ed, peer), 1, true);
+    cc->triggers_enabled = false;
+    check(drain(ed, peer), 0);
+    cc->solids_enabled = true;
+    check(drain(ed, peer), 1);
+    parent->active = false;
+    check(drain(ed, peer), 0);
+    parent->active = true;
+    check(drain(ed, peer), 1);
+    auto *single = g->add<ColliderComponent>();
+    single->fit = false;
+    single->shape = int(ColliderShape::Mesh);
+    const auto replaced = drain(ed, peer);
+    check(replaced, 0);
+    const auto *triangle = last_for(replaced, "collider", id);
+    const auto *removed = last_for(replaced, "colliderSet", id);
+    CHECK(removed && triangle && removed < triangle && triangle->j["shape"].str == "mesh");
+    single->enabled = false;
+    const auto off = drain(ed, peer);
+    const auto *clear = last_for(off, "collider", id);
+    CHECK(clear && clear->j["shape"].str == "none" && !last_for(off, "colliderSet", id));
+    g->remove_component(single);
+    check(drain(ed, peer), 1);
+    // A managed child with only triggers must look absent even when the
+    // unrelated solids switch is still enabled in the saved component.
+    set.parts.erase(set.parts.begin());
+    cc->managed_trigger = true;
+    CHECK(ac123::encode_compound(set, cc->data));
+    check(drain(ed, peer), 0);
+    net::LineClient again;
+    CHECK(again.connect(link->port()));
+    const auto snapshot = until(ed, again, "sync_end");
+    const auto *obj = last_for(snapshot, "object", id);
+    CHECK(obj && obj->j["hasCollider"].type == Json::Bool && !obj->j["hasCollider"].b);
+    CHECK(!last_for(snapshot, "collider", id) && !last_for(snapshot, "colliderSet", id));
+    CHECK(again.send(hello));
+    cc->triggers_enabled = true;
+    check(until(ed, again, "colliderSet"), 1, true);
+    check(drain(ed, peer), 1, true);
+  });
+
   test("0961: mixed Live Link readers negotiate independently and reconnect after owner removal and Undo", [] {
     Editor ed;
     ed.init_headless(640, 400);

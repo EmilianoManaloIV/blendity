@@ -39,6 +39,65 @@ bool ready(Editor &ed, uint64_t id) {
 }  // namespace
 
 void run_ac123_editor_tests() {
+  test("1005: Auto chooses per mesh, preserves disabled roles and accepts overrides", [] {
+    Editor ed;
+    ed.init_headless(800, 500);
+    const auto id = add_cube(ed);
+    if (!id) return;
+    std::string report;
+    CHECK(ed.auto_fit_collision(id, report));
+    ed.step_frame_headless();
+    auto *cc = saved(ed, id);
+    CHECK(cc && cc->enabled && !ed.scene().find(id)->get<ColliderComponent>());
+    if (!cc) return;
+    const auto original = cc->data;
+    CHECK(ed.set_collision_enabled(id, false));
+    CHECK(!ed.auto_fit_collision(id, report) && !cc->enabled && cc->data == original);
+    CHECK(ed.set_collision_enabled(id, true));
+    CHECK(ed.set_collision_type(id, CollisionType::Mesh, true, report));
+    CHECK(!ed.auto_fit_collision(id, report));
+    CHECK(ed.set_collision_type(id, CollisionType::Primitive, true, report));
+    CHECK(cc->enabled && cc->data == original);
+    ed.step_frame_headless();
+    auto *floor = ed.scene().create("Open surface");
+    floor->add<MeshFilter>()->mesh = primitives::plane(2, 1);
+    ed.commit_change("Open surface");
+    const auto fid = floor->id;
+    CHECK(ed.auto_fit_collision(fid, report));
+    auto *single = floor->get<ColliderComponent>();
+    CHECK(single && single->shape == 4 && single->enabled);
+    ed.step_frame_headless();
+    ed.command("undo");
+    CHECK(ed.scene().find(fid) && !ed.scene().find(fid)->get<ColliderComponent>());
+    ed.command("redo");
+    CHECK(ed.scene().find(fid) && ed.scene().find(fid)->get<ColliderComponent>());
+    auto *body = ed.scene().create("Moving");
+    body->add<MeshFilter>()->mesh = primitives::cube();
+    body->add<Rigidbody>();
+    CHECK(!ed.auto_fit_collision(body->id, report) && !body->get<ColliderComponent>());
+  });
+  test("1005: estimate compares a 20-step flight with its static triangles", [] {
+    if (!blockout::crisp_available()) return;
+    Editor ed;
+    ed.init_headless(800, 500);
+    auto *root = ed.scene().create("Flight");
+    root->add<Blockout>();
+    auto *bp = ed.scene().create("Steps", root)->add<BlockoutPiece>();
+    blockout_preset_defaults(*bp, kPresetStairsL);
+    blockout_preset_numbers(*bp, {2, 3.5f, 3.5f, 10});
+    bp->fill_under = true;
+    ed.commit_change("Build stairs");
+    ed.command("blockout wait");
+    ed.step_frame_headless();
+    std::string why;
+    CHECK(ed.auto_fit_collision(root->id, why));
+    std::printf("    %s\n", why.c_str());
+    const auto *single = root->get<ColliderComponent>();
+    CHECK(single && single->enabled && single->shape == 4);
+    CHECK(ed.set_collision_type(root->id, CollisionType::Primitive, true, why));
+    std::vector<ColliderPart> parts;
+    CHECK(compound_parts(*root, parts) && parts.size() == 20);
+  });
   test("1004: a saved trigger survives a Mesh override and independent bounds sensor", [] {
     Editor ed;
     ed.init_headless(800, 500);

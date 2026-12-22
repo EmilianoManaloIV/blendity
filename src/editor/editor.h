@@ -902,6 +902,7 @@ class Editor {
   ac123::Controller &auto_colliders() { return auto_colliders_; }
   const ac123::Controller &auto_colliders() const { return auto_colliders_; }
   bool set_collision_enabled(uint64_t owner, bool enabled);
+  bool auto_fit_collision(uint64_t owner, std::string &result);
   bool set_collision_type(uint64_t owner, CollisionType type, bool enabled, std::string &error);
   void init_headless(int width, int height);
   /* Task 0187: windows beside the main one (headless: framebuffers without OS windows). */

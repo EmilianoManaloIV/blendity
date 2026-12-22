@@ -11,6 +11,7 @@
 #include "../scene/ac123/export.h"
 #include "../scene/ac123/save.h"
 #include "../scene/ac123/api.h"
+#include "../scene/blockout_object.h"
 #include "../core/core.h"
 #include "../image/image.h"
 #include <cstring>
@@ -117,6 +118,76 @@ struct CollisionChoices {
   }
 };
 }  // namespace
+
+// Authoring action only. Jolt builds a tree for triangle meshes, so the
+// triangle count is a proxy for cost, not the number tested at every contact.
+bool Editor::auto_fit_collision(uint64_t owner, std::string &result) {
+  auto *g = scene_->find(owner);
+  result = "Choose a finished mesh outside Play or Edit Mode.";
+  if (!g || playing_ || edit_mode_ || blockout_uses_as_piece(*g) || !g->active_in_hierarchy() ||
+      auto_colliders_.busy() || auto_colliders_.pending(owner) || !collider_source_current(*g)) return false;
+  const auto *m = g->evaluated_mesh();
+  if (!m || g->evaluation_pending(0) || m->face_offsets.size() < 2 || m->face_offsets.front() ||
+      m->face_offsets.back() != m->corner_verts.size()) return false;
+  const auto *rb = g->get<Rigidbody>();
+  const auto *saved = g->get<CompoundColliderComponent>();
+  result = "Kept single, disabled or advanced collision.";
+  if (g->get<ColliderComponent>() || (saved && (!saved->enabled || saved->managed_trigger ||
+      saved->data.compare(0, 4, "cc1 ") != 0))) return false;
+  result = "Use a primitive or Moving Objects for a Rigidbody.";
+  if (rb && rb->enabled) return false;
+  if (saved) {
+    std::vector<ColliderPart> current;
+    result = "Kept manual or stale parts. Review the fit first.";
+    if (!compound_parts(*g, current) || std::any_of(current.begin(), current.end(),
+        [](const ColliderPart &p) { return p.manual; })) return false;
+  }
+
+  result = "Repair invalid or collapsed geometry first.";
+  const auto model = g->world_matrix();
+  for (const auto &p : m->positions) {
+    const Vec3 q = model.point(p);
+    if (!finite_bits(q.x) || !finite_bits(q.y) || !finite_bits(q.z)) return false;
+  }
+  for (auto v : m->corner_verts) if (v >= m->positions.size()) return false;
+  size_t triangles = 0;
+  std::vector<uint32_t> local;
+  for (size_t f = 0; f < m->face_count(); ++f) {
+    const auto start = m->face_offsets[f], end = m->face_offsets[f + 1];
+    if (end > m->corner_verts.size() || end < start || end - start < 3) return false;
+    meshops::triangulate_face_local(*m, f, local);
+    const auto *idx = m->face_verts(f);
+    for (size_t i = 0; i + 2 < local.size(); i += 3) {
+      const Vec3 a = model.point(m->positions[idx[local[i]]]);
+      const Vec3 b = model.point(m->positions[idx[local[i+1]]]);
+      const Vec3 c = model.point(m->positions[idx[local[i+2]]]);
+      if (length(cross(b-a, c-a)) > 0) ++triangles;
+    }
+  }
+  if (!triangles) return false;
+  ColliderFit fit;
+  std::string reason;
+  const bool fitted = preview_compound(*g, compound_limit_, 0, fit, reason);
+  const size_t count = fit.parts.size();
+  // One box replaces twelve triangles. Charge larger sets an extra four
+  // per child for compound traversal. Always prefer an exact single shape.
+  const bool simple = fitted && !fit.sampled && (count == 1 || count <= triangles / (count <= 8 ? 12 : 16));
+  if (simple) {
+    if (!apply_compound(*g, fit, result)) return false;
+    mark_changed("Auto Fit Colliders");
+    result = strprintf("Auto chose %zu shapes for %zu triangles.", count, triangles);
+  } else {
+    // Keep a successful candidate disabled so Primitive can restore it in
+    // one click. Never replace an existing saved set with a failed fit.
+    if (fitted && !saved && !apply_compound(*g, fit, result)) return false;
+    if (!set_collision_type(owner, CollisionType::Mesh, true, result)) return false;
+    result = strprintf("Auto chose Mesh (%zu triangles). ", triangles);
+    if (!fitted) result += "No simple fit. " + reason;
+    else if (fit.sampled) result += "Simple fit was approximate.";
+    else result += strprintf("%zu shapes cost more by estimate.", count);
+  }
+  return true;
+}
 
 bool Editor::set_collision_type(uint64_t owner, CollisionType type, bool enabled, std::string &error) {
   error = "Choose a mesh outside Play and Edit Mode.";
@@ -276,6 +347,19 @@ void Editor::draw_compound_tools(GameObject &g, ui::Layout &lay) {
   auto *single = g.get<ColliderComponent>();
   auto &controller = auto_colliders();
   if (fit.parts.empty() && !controller.pending(g.id) && !controller.busy()) {
+    if (!single && (!saved || (saved->enabled && saved->data.compare(0, 4, "cc1 ") == 0))) {
+      if (u.button(lay.row(), "Auto Fit Collision")) {
+        std::string result;
+        const bool changed = auto_fit_collision(g.id, result);
+        if (changed) {
+          invalidate_wires();
+          clear();
+        }
+        toast(changed ? LogLevel::Info : LogLevel::Warning, result);
+        return;
+      }
+      u.tooltip("Estimate simple shapes versus static triangles at zero padding and apply once. Undo or override below.");
+    }
     const CollisionChoices modes(g);
     auto toggle = [&](const char *label, CollisionType type, bool value, const char *tip) {
       const bool clicked = u.toggle_row(lay.row(), label, value);
