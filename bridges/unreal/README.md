@@ -82,7 +82,7 @@ Keep permanent gameplay edits on separate components. The bridge retains unrelat
 
 ## Auto Colliders (0964)
 
-The plugin offers static AC2 sets to compatible senders. An owner’s complete shape set must fit the sender’s 1 MiB message budget. Update both ends for sets larger than 64 shapes. A convex piece needs 4 to 64 distinct vertices and at most 124 outward triangles. Unreal cooks each transformed point cloud separately. Keep owner scale uniform in magnitude. A mirror stays on the owner.
+The plugin offers static AC2 sets to compatible senders. An owner's complete shape set must fit the sender's 1 MiB message budget. Update both ends for sets larger than 64 shapes. A convex piece needs 4 to 64 distinct vertices and at most 124 outward triangles. Unreal cooks each transformed point cloud separately. Keep owner scale uniform in magnitude. A mirror stays on the owner.
 
 Use layer 0 for WorldStatic, 1 for WorldDynamic or 2 for Pawn. Set the corresponding mask bits to block those channels or enable Trigger to overlap them instead. Unselected channels are ignored. The default all-bits mask includes all Unreal channels. Both components need overlap events enabled for callbacks. Responses apply to the entire linked component, including any manual shapes inside it. Keep independent collision on separate components.
 
