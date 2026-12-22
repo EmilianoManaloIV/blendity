@@ -62,6 +62,20 @@ A scene opened from Unity shows Unity's own lightmaps, probes, reflection probes
 BRDF weight as Unity shows them (\adr{0098}, \adr{0099}; rounds 400--405), measured against Unity's renders at fixed
 stations (\code{tools/unity\_compare.py}).
 
+\subsection*{Emissive surfaces and reflections}
+The mesh light sampler weights textured emitters using mean linear RGB multiplied by the emission
+colour per channel. The mean includes the outer pixels of odd-sized maps. Check lighting on a receiving
+surface separately from the emitter's displayed brightness (task 0873).
+
+A selected probe refresh traces a cube on the CPU and checks ownership and capture inputs again before
+replacing the stored faces. Real-time lights and surface maps can change a capture independently of the
+lightmap key. The saved status compares only position, resolution and clipping.
+
+The planar pass (\adr{0197}) mirrors the camera and clips geometry behind the plane. Each deferred view
+can draw two captures at most, with the longest edge capped at 96, 192 or 384 pixels by quality.
+Omitting active reflectors from captures prevents recursion. A plane inside the view bounds can select
+the CPU path even if it is occluded. The reported target size excludes renderer scratch storage.
+
 \section{Camera filters}
 Filters are components on a camera's object (\adr{0007}, \adr{0008}): an ordered stack of effects, each contributing
 raster settings (vertex snap, affine UVs, texture rules, screen-door transparency: the PS1, N64, Saturn and DOS looks

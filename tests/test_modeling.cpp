@@ -2,6 +2,9 @@
 // blendity_tests: the modeling tests (task 0177: one file a subsystem; the groups keep their rounds' order).
 #include "test_common.h"
 #include "../src/core/hash.h"
+#include "../src/scene/face_offset.h"
+#include "../src/scene/face_heal.h"
+#include "../src/scene/face_surface.h"
 #include "../src/scene/mesh_internal.h"
 #include "../src/scene/uv_internal.h"
 #include "../src/scene/subdiv_chain.h"
@@ -917,6 +920,41 @@ static void edge_tool_tests() {
     ed.command("uv mark_seam");
     CHECK(ed.scene().find(cube->id)->get<MeshFilter>()->mesh->seams.size() == 2);
   });
+  test("0856: UV toolbar explains Edit Mode, marks and clears a seam and keeps it through packing", [] {
+    Editor ed;
+    ed.init_headless(2600, 640);
+    ed.record_buttons_for_test(true);
+    ed.command("layout L(10:0)");
+    ed.command("create Cube");
+    r34_steps(ed, 2);
+    CHECK(ed.button_disabled_why_for_test("Mark Seam").find("Edit Mode") != std::string::npos);
+    auto *g = ed.selected_object();
+    CHECK(g && g->mesh_filter() && g->mesh_filter()->mesh);
+    if (!g || !g->mesh_filter() || !g->mesh_filter()->mesh) return;
+    const auto *v = g->mesh_filter()->mesh->face_verts(0);
+    const uint32_t a = v[0], b = v[1];
+    ed.command(strprintf("esel %u %u", a, b));
+    r34_steps(ed, 2);
+    auto click = [&](const char *label) {
+      Recti r;
+      if (!ed.button_rect_for_test(label, r) || r.empty()) return false;
+      r34_click(ed, r.x + r.w / 2, r.y + r.h / 2);
+      r34_steps(ed, 2);
+      return true;
+    };
+    CHECK(click("Mark Seam") && g->mesh_filter()->mesh->is_seam(a, b));
+    CHECK(click("Clear Seam") && !g->mesh_filter()->mesh->is_seam(a, b));
+    CHECK(click("Mark Seam"));
+    CHECK(click("Unwrap"));
+    for (const char *label : {"Pack", "Quick Pack", "Compact Pack"}) {
+      CHECK(click(label));
+      const auto &m = *g->mesh_filter()->mesh;
+      CHECK(m.is_seam(a, b) && m.uvs.size() == m.corner_count());
+      bool inside = !m.uvs.empty();
+      for (auto uv : m.uvs) inside &= uv.x >= -1e-4f && uv.x <= 1.0001f && uv.y >= -1e-4f && uv.y <= 1.0001f;
+      CHECK(inside);
+    }
+  });
   test("shading: smooth per face, hard at flat faces, sharp edges and (optionally) seams", [&] {
     auto normals_at = [](const Mesh &m, uint32_t v) {
       /* The distinct render normals of vertex v. */
@@ -1489,6 +1527,59 @@ static void uv_tests() {
       }
     float w = mx.x - mn.x, h = mx.y - mn.y, aspect = std::max(w, h) / std::min(w, h);
     CHECK_NEAR(aspect, kPi / 2.0f, 0.05f);
+  });
+  test("uv: Smart UV joins each projection across a shared seam and preserves masked corners", [] {
+    Mesh m;
+    m.positions = {{0, 0, 0}, {1, 0, 0}, {0, 1, 0}, {0, 0, 1}, {0, -1, 0}, {0, 0, -1}};
+    m.add_face({0, 1, 2});
+    m.add_face({0, 1, 3});
+    m.add_face({1, 0, 4});
+    m.add_face({1, 0, 5});
+    m.add_face({2, 1, 3});
+    m.set_seam(0, 1, true);
+    m.uvs.assign(m.corner_count(), Vec2(-2, -3));
+    const auto seams = m.seams;
+    uvops::Mask mask = {1, 1, 1, 1, 0};
+    CHECK(uvops::smart_project(m, &mask) == 2);
+    CHECK(m.seams == seams);
+    for (uint32_t c = m.face_offsets[4]; c < m.corner_count(); c++)
+      CHECK(m.uvs[c].x == -2 && m.uvs[c].y == -3);
+    /* Packing compares each side of a non-manifold edge to the first one.
+     * Isolate each pair to check shared UVs after packing. */
+    for (uint32_t f = 0; f < 2; f++) {
+      mask.assign(5, 0);
+      mask[f] = mask[f + 2] = 1;
+      CHECK(uvops::smart_project(m, &mask) == 1);
+      uint32_t a = m.face_offsets[f], b = m.face_offsets[f + 2];
+      CHECK(length(m.uvs[a] - m.uvs[b + 1]) < 1e-5f);
+      CHECK(length(m.uvs[a + 1] - m.uvs[b]) < 1e-5f);
+      CHECK(length(m.uvs[a] - m.uvs[a + 1]) > 0.01f);
+    }
+    // The same projection on either side of a masked strip must stay disconnected.
+    Mesh strip = *primitives::grid(3.0f, 3, 1);
+    strip.uvs.assign(strip.corner_count(), Vec2(-2, -3));
+    mask = {1, 0, 1};
+    CHECK(uvops::smart_project(strip, &mask) == 2);
+    for (uint32_t c = strip.face_offsets[1]; c < strip.face_offsets[2]; c++)
+      CHECK(strip.uvs[c].x == -2 && strip.uvs[c].y == -3);
+  });
+  test("uv: LSCM keeps grid strips separate, front-facing and at equal density", [] {
+    Mesh m = *primitives::grid(2.0f, 8, 8);
+    for (uint32_t z = 0; z < 8; z++)
+      for (uint32_t x = 2; x < 8; x += 2) m.set_seam(z * 9 + x, z * 9 + x + 9, true);
+    const auto seams = m.seams;
+    CHECK(uvops::unwrap_lscm(m, nullptr) == 4);
+    CHECK(m.seams == seams);
+    std::vector<int> ids;
+    CHECK(uvops::compute_islands(m, nullptr, false, ids) == 4);
+    auto stretch = uvops::face_area_stretch(m);
+    for (size_t f = 0; f < m.face_count(); f++) {
+      CHECK(ids[f] == (int)(f % 8) / 2);
+      CHECK_NEAR(stretch[f], 1.0f, 0.005f);
+      uint32_t c = m.face_offsets[f];
+      Vec2 a = m.uvs[c + 1] - m.uvs[c], b = m.uvs[c + 3] - m.uvs[c];
+      CHECK(a.x * b.y - a.y * b.x > 0);
+    }
   });
   test("uv: smart project, projections and packing stay in 0-1", [] {
     Mesh t = *primitives::torus();
@@ -5004,6 +5095,124 @@ static void round18_tests() {
     std::printf("    editor (P, two sides, 0.3): x %.3f..%.3f\n", lo.x, hi.x);
     CHECK(std::fabs(lo.x + 0.8f) < 1e-4f && std::fabs(hi.x - 0.8f) < 1e-4f);
   });
+  test("0887 Grid matches individual edge cuts on shared quads and UV pole triangles", [] {
+    Mesh m = *primitives::uv_sphere(0.5f, 8, 5);
+    m.face_material.assign(m.face_count(), 2);
+    m.face_smooth.assign(m.face_count(), 0);
+    Mesh reference = m;
+    // A marked pole edge keeps the individual splitter without changing the cuts.
+    reference.sharp_edges.push_back(Mesh::edge_key(0, 1));
+    std::vector<uint8_t> sel(m.face_count(), 1), expected = sel;
+    CHECK(meshops::grid_faces(m, sel, 3, 4) == 24);
+    CHECK(meshops::grid_faces(reference, expected, 3, 4) == 24);
+    CHECK(m.positions == reference.positions && m.corner_verts == reference.corner_verts);
+    CHECK(m.face_offsets == reference.face_offsets && sel == expected && closed_manifold(m));
+    CHECK(m.face_material == reference.face_material && m.face_smooth == reference.face_smooth);
+    CHECK(m.has_uvs() && m.uvs.size() == reference.uvs.size());
+    for (size_t i = 0; i < std::min(m.uvs.size(), reference.uvs.size()); ++i)
+      CHECK(length(m.uvs[i] - reference.uvs[i]) < 1e-6f);
+  });
+  test("0887 Spin makes a surface and a separate wire and selects their last ring", [] {
+    Mesh m;
+    m.add_vert({1, 0, 0});
+    m.add_vert({1, 1, 0});
+    m.add_vert({2, 0, 0});
+    m.add_loose_edge(0, 1);
+    std::vector<uint8_t> sel(3, 1);
+    CHECK(meshops::spin(m, sel, Vec3(0.0f), {0, 1, 0}, 180.0f, 4) == 4);
+    CHECK(m.face_count() == 4 && m.vert_count() == 15 && m.loose_edges.size() == 4);
+    CHECK(sel.size() == 15 && sel[6] && sel[10] && sel[14] && std::count(sel.begin(), sel.end(), 1) == 3);
+    CHECK(m.vert_count() == 15 && length(m.positions[14] - Vec3(-2, 0, 0)) < 1e-5f);
+  });
+  test("0887 Spin commits immediately and restores the full turn on redo", [] {
+    Editor ed;
+    ed.init_headless(900, 600);
+    ed.step_frame_headless();
+    ed.command("create Cube");
+    ed.command("edit vertex all");
+    ed.step_frame_headless();  // Commit creation separately so Undo restores the cube.
+    CHECK(ed.selected_object());
+    if (!ed.selected_object()) return;
+    const auto id = ed.selected_object()->id;
+    auto mesh = [&]() -> MeshPtr {
+      GameObject *g = ed.scene().find(id);
+      auto *mf = g ? g->get<MeshFilter>() : nullptr;
+      return mf ? mf->mesh : nullptr;
+    };
+    CHECK(mesh() != nullptr);
+    if (!mesh()) return;
+    const Mesh before = *mesh();
+    const size_t base = ed.undo_steps_for_test();
+    ed.command("edittool spin");
+    CHECK(mesh() != nullptr && !ed.modal_active_for_test());
+    if (!mesh()) return;
+    const Mesh after = *mesh();
+    ed.step_frame_headless();
+    CHECK(!ed.modal_active_for_test() && ed.undo_steps_for_test() == base + 1);
+    CHECK(after.vert_count() == 12 * before.vert_count() && after.face_count() > before.face_count());
+    ed.command("undo");
+    CHECK(mesh() && mesh()->positions == before.positions && mesh()->corner_verts == before.corner_verts);
+    ed.command("redo");
+    CHECK(mesh() && mesh()->positions == after.positions && mesh()->corner_verts == after.corner_verts);
+    CHECK(mesh() && mesh()->face_offsets == after.face_offsets && mesh()->loose_edges == after.loose_edges);
+  });
+  test("0887 Array selects the originals and both separate copies of a closed mesh", [] {
+    Mesh m = *primitives::cube();
+    std::vector<uint8_t> sel(m.face_count(), 1);
+    CHECK(meshops::array_faces(m, sel, 3, {3, 0, 0}) == 2);
+    CHECK(m.face_count() == 18 && m.vert_count() == 24 && closed_manifold(m));
+    CHECK(std::count(sel.begin(), sel.end(), 1) == 18);
+  });
+  test("0887 Grid and Array first previews cancel or commit in one history step", [&] {
+    for (bool grid : {true, false}) {
+      Editor ed;
+      ed.init_headless(900, 600);
+      ed.step_frame_headless();
+      ed.command("create Cube");
+      ed.command("edit face");
+      ed.command("fsel facing 0 1 0");
+      ed.command(grid ? "hs grid 3 2" : "hs array 3 3 0");
+      ed.step_frame_headless();
+      const size_t base = ed.undo_steps_for_test();
+      CHECK(ed.selected_object());
+      if (!ed.selected_object()) continue;
+      const auto id = ed.selected_object()->id;
+      auto mesh = [&]() -> MeshPtr {
+        GameObject *g = ed.scene().find(id);
+        auto *mf = g ? g->get<MeshFilter>() : nullptr;
+        return mf ? mf->mesh : nullptr;
+      };
+      const Recti r = ed.scene_view_rect();
+      auto press = [&](int key) {
+        ed.step_frame_headless({ev(ET::KeyDown, r.x + 50, r.y + 50, key)});
+        ed.step_frame_headless({ev(ET::KeyUp, r.x + 50, r.y + 50, key)});
+      };
+      ed.step_frame_headless({ev(ET::MouseMove, r.x + 50, r.y + 50)});
+      const char *op = grid ? "edittool grid" : "edittool array";
+      ed.command(op);
+      CHECK(mesh() != nullptr);
+      if (!mesh()) continue;
+      const Mesh preview = *mesh();
+      CHECK(ed.modal_active_for_test() && preview.face_count() == (grid ? 11u : 8u));
+      platform::Event wheel = ev(ET::Wheel, r.x + 50, r.y + 50);
+      wheel.wheel_y = 1;
+      ed.step_frame_headless({wheel});
+      CHECK(ed.modal_active_for_test() && mesh() && mesh()->face_count() == (grid ? 13u : 9u));
+      wheel.wheel_y = -1;
+      ed.step_frame_headless({wheel});
+      CHECK(mesh() && mesh()->positions == preview.positions && mesh()->corner_verts == preview.corner_verts);
+      press(platform::KEY_ESCAPE);
+      CHECK(!ed.modal_active_for_test() && mesh() && mesh()->face_count() == 6 && ed.undo_steps_for_test() == base);
+      ed.command(op);
+      press(platform::KEY_ENTER);
+      CHECK(!ed.modal_active_for_test() && ed.undo_steps_for_test() == base + 1);
+      CHECK(mesh() && mesh()->positions == preview.positions && mesh()->corner_verts == preview.corner_verts);
+      ed.command("undo");
+      CHECK(mesh() && mesh()->face_count() == 6);
+      ed.command("redo");
+      CHECK(mesh() && mesh()->positions == preview.positions && mesh()->corner_verts == preview.corner_verts);
+    }
+  });
   test("hard-surface tools: Grid, Pipe, Array, Taper Extrude, Recess / Plate", [&] {
     auto setup = [&](Editor &ed) {
       ed.init_headless(900, 600);
@@ -6296,6 +6505,75 @@ struct R66Scene {
 };
 
 static void round66_tests() {
+  test("0890 mesh deform: the stack follows positions-only cage edits, relative transforms and rebind", [] {
+    R66Scene t(primitives::cube(2.0f));
+    t.cage.reset();  // leave the filter as the sole owner for an in-place edit
+    Mesh &cage = *mesh_make_mutable(t.cage_obj->get<MeshFilter>()->mesh);
+    CHECK(t.mod->bind(nullptr));
+    auto follows = [&](Vec3 offset) {
+      const Mesh *m = t.obj->evaluated_mesh();
+      if (!m || m->positions.size() != t.base->positions.size()) return false;
+      for (size_t i = 0; i < m->positions.size(); i++)
+        if (!(length(m->positions[i] - (t.base->positions[i] + offset)) < 1e-5f)) return false;
+      return true;
+    };
+    CHECK(follows(Vec3(0.0f)));
+    const Vec3 shift(0.1f, -0.2f, 0.05f), move(0, 0.25f, 0);
+    for (Vec3 &v : cage.positions) v += shift;
+    cage.deform_version++;  // same mesh and topology version
+    CHECK(follows(shift));
+    t.obj->set_local_position(move);
+    CHECK(follows(shift - move));
+    CHECK(t.mod->bind(nullptr));
+    CHECK(follows(Vec3(0.0f)));
+    t.cage_obj->set_local_position(move);
+    CHECK(follows(move));
+  });
+
+  test("0890 mesh deform: the full sphere follows cage edits and edited rows match a fresh bind", [] {
+    R66Scene t(primitives::ico_sphere(1.0f, 3), primitives::uv_sphere(0.8f, 160, 126));
+    CHECK(t.mod->bind(nullptr));
+    CHECK(t.mod->bind_tris.size() == 1280 * 3);
+    CHECK(t.base->positions.size() == 20002);
+    auto matches = [](const Mesh &a, const Mesh &b) {
+      if (a.positions.size() != b.positions.size()) return false;
+      for (size_t i = 0; i < a.positions.size(); i++) {
+        const float error = length(a.positions[i] - b.positions[i]);
+        if (!finite_bits(error) || error > 1e-6f) return false;
+      }
+      return true;
+    };
+    Mesh result = *t.base;
+    t.mod->modify(result);
+    CHECK(matches(result, *t.base));
+    auto stretch = [](Vec3 v) { return Vec3(v.x, v.y * 1.3f, v.z); };
+    t.move_cage(stretch);
+    Mesh expected = *t.base;
+    for (Vec3 &v : expected.positions) v.y *= 1.3f;
+    result = *t.base;
+    t.mod->modify(result);
+    CHECK(matches(result, expected));
+
+    auto bend = [](Vec3 v) { return Vec3(v.x + 0.15f * v.y * v.y, v.y, v.z); };
+    t.move_cage(bend);
+    Mesh edited = *t.base;
+    edited.positions[64].x = std::numeric_limits<float>::quiet_NaN();
+    edited.positions[65] += Vec3(0.02f, 0, 0);
+    result = edited;
+    t.mod->modify(result);
+    CHECK(!finite_bits(result.positions[64].x));
+    edited.positions[64] = t.base->positions[64];
+    result = edited;
+    t.mod->modify(result);
+    CHECK(result.positions[0].x > 0.1f);  // the top pole follows the bent cage
+
+    R66Scene fresh(primitives::ico_sphere(1.0f, 3), t.base);
+    CHECK(fresh.mod->bind(nullptr));
+    fresh.move_cage(stretch);
+    fresh.move_cage(bend);
+    fresh.mod->modify(edited);
+    CHECK(matches(result, edited));
+  });
   test("mesh deform: right after Bind the mesh is unchanged; the weights sum to 1; moving or turning the whole cage moves the mesh the same way", [] {
     for (int which = 0; which < 2; which++) {
       R66Scene t(which == 0 ? primitives::cube(1.0f) : primitives::ico_sphere(0.6f, 2));
@@ -14288,7 +14566,260 @@ static void tests_round839() {
   });
 }
 
+static void tests_select_surface_0913() {
+  auto islands = [] {
+    Mesh m;
+    for (uint32_t i : {0u, 4u}) {
+      const float x = float(i);
+      m.add_vert({x, 0, 0});
+      m.add_vert({x + 1, 0, 0});
+      m.add_vert({x + 1, 1, 0});
+      m.add_vert({x, 1, 0});
+      m.add_face({i, i + 1, i + 2});
+      m.add_face({i, i + 2, i + 3});
+    }
+    m.set_seam(0, 2, true);
+    m.face_material = {0, 1, 0, 1};
+    for (uint32_t v : m.corner_verts) m.uvs.push_back({float(v), float(m.uvs.size())});
+    return m;
+  };
+  test("Select Surface (0913): cross a material seam, keep UVs and triangles, delete only that island and undo", [&] {
+    Editor ed;
+    ed.init_headless(1000, 680);
+    ed.command("select Cube");
+    GameObject *g = ed.selected_object();
+    CHECK(g && g->get<MeshFilter>());
+    if (!g || !g->get<MeshFilter>()) return;
+    const Mesh before = islands();
+    g->get<MeshFilter>()->mesh = std::make_shared<Mesh>(before);
+    ed.mark_changed_for_test("Install islands");
+    ed.step_frame_headless();
+    ed.command("ngon off");
+    ed.command("fsel 0");
+    CHECK(ed.edit_face_selected(0) && !ed.edit_face_selected(1));
+    for (int pass = 0; pass < 2; ++pass) {
+      ed.command("editop select_surface");
+      for (size_t f = 0; f < 4; ++f) CHECK(ed.edit_face_selected(f) == (f < 2));
+      CHECK(r642_slice_same(before, *g->get<MeshFilter>()->mesh));
+    }
+    const auto id = g->id;
+    ed.command("editop delete");
+    CHECK(ed.scene().find(id)->get<MeshFilter>()->mesh->face_count() == 2);
+    ed.step_frame_headless();
+    ed.command("undo");
+    CHECK(r642_slice_same(before, *ed.scene().find(id)->get<MeshFilter>()->mesh));
+  });
+  test("Select Surface (0913): expand both seeds across scales but stop at reversed faces and three-way edges", [&] {
+    for (float scale : {1e-5f, 1.0f, 1e6f}) {
+      Mesh m = islands();
+      for (Vec3 &p : m.positions) p = p * scale;
+      std::vector<uint8_t> sel{1, 0, 0, 1};
+      CHECK(meshops::select_surface(m, sel, nullptr));
+      CHECK(sel == (std::vector<uint8_t>{1, 1, 1, 1}));
+      m.positions[3].z = 0.25f * scale;
+      sel = {1, 0, 0, 0};
+      CHECK(meshops::select_surface(m, sel, nullptr));
+      CHECK(sel == (std::vector<uint8_t>{1, 0, 0, 0}));
+      m.positions[3].z = 0;
+      std::swap(m.corner_verts[3], m.corner_verts[4]);
+      m.add_face({4, 6, 1});
+      sel = {1, 0, 1, 0, 0};
+      CHECK(meshops::select_surface(m, sel, nullptr));
+      CHECK(sel == (std::vector<uint8_t>{1, 0, 1, 0, 0}));
+    }
+  });
+  test("Select Surface (0913): a shallow strip cannot drift away from the seed plane", [] {
+    Mesh m;
+    for (uint32_t i = 0; i <= 32; ++i) {
+      const float x = float(i);
+      const float z = x * (x - 1) * 2e-7f;
+      m.add_vert({x, 0, z});
+      m.add_vert({x, 1, z});
+      const uint32_t j = 2 * i;
+      if (i) m.add_face({j - 2, j, j + 1, j - 1});
+    }
+    std::vector<uint8_t> sel(m.face_count());
+    sel.front() = 1;
+    CHECK(meshops::select_surface(m, sel, nullptr));
+    CHECK(sel.front() && !sel.back());
+    CHECK(!sel[3]);
+    sel.assign(m.face_count(), 0);
+    sel[0] = sel[2] = 1;
+    CHECK(meshops::select_surface(m, sel, nullptr));
+    CHECK(sel[3] && !sel.back());
+  });
+  test("Select Surface (0913): invalid masks and bad second seeds leave the first island untouched", [&] {
+    Mesh m = islands();
+    auto refuse = [&](std::vector<uint8_t> sel) {
+      const Mesh before = m;
+      const auto original = sel;
+      std::string reason;
+      CHECK(!meshops::select_surface(m, sel, &reason));
+      CHECK(!reason.empty() && sel == original && r642_slice_same(m, before));
+    };
+    refuse({});
+    refuse({1});
+    refuse({0, 0, 0, 0});
+    m.positions[5] = m.positions[4];
+    refuse({1, 0, 1, 0});
+    m.positions[5].x = std::numeric_limits<float>::quiet_NaN();
+    refuse({1, 0, 1, 0});
+  });
+}
+
+/* Reproduce the full curved run's deterministic regions, including every
+ * earlier draw from the generator and the order of edge neighbours. */
+static std::vector<uint8_t> curved_region_888(const Mesh &m, const std::string &name, int index) {
+  uint32_t rng = 4242u + (uint32_t)name.size() * 31u;
+  auto next = [&] {
+    rng = rng * 1664525u + 1013904223u;
+    return rng >> 8;
+  };
+  for (int i = 0; i < index; i++)
+    for (int k = 0; k < 3 + i % 6; k++) next();
+  std::vector<uint32_t> in{next() % (uint32_t)m.face_count()};
+  std::vector<uint8_t> sel(m.face_count());
+  sel[in.front()] = 1;
+  const meshops::EdgeFaces edges(m);
+  for (int k = 1; k < 3 + index % 6; k++) {
+    std::vector<uint32_t> candidates;
+    for (uint32_t f : in) {
+      const uint32_t *v = m.face_verts(f);
+      for (uint32_t i = 0; i < m.face_size(f); i++)
+        for (uint32_t g : edges.at(v[i], v[(i + 1) % m.face_size(f)]))
+          if (!sel[g]) candidates.push_back(g);
+    }
+    CHECK(!candidates.empty());
+    if (candidates.empty()) break;
+    in.push_back(candidates[next() % candidates.size()]);
+    sel[in.back()] = 1;
+  }
+  return sel;
+}
+
+static void check_curved_888(const Mesh &base, const Mesh &m, float s) {
+  CHECK(!base.has_uvs() || m.has_uvs());
+  CHECK(meshops::overlapping_faces(m, 1e-3f * s) <= meshops::overlapping_faces(base, 1e-3f * s));
+  for (size_t f = 0; f < m.face_count(); f++) {
+    const uint32_t *v = m.face_verts(f);
+    const Vec3 o = m.positions[v[0]];
+    Vec3 area(0.0f);
+    for (uint32_t i = 1; i + 1 < m.face_size(f); i++)
+      area += cross(m.positions[v[i]] - o, m.positions[v[i + 1]] - o);
+    CHECK(length(area) * 0.5f >= 1e-9f * s * s);
+  }
+}
+
+static void tests_round888() {
+  test("0888 Push/Pull surfaces: Recess keeps a real wall at the sphere pole and open rim", [] {
+    for (bool open : {false, true}) {
+      Mesh base = *primitives::uv_sphere(0.5f, 24, open ? 12 : 16);
+      if (open) meshops::slice(base, {0, 0.013f, 0}, {0, 1, 0}, 1);
+      const float s = length(base.bounds().max - base.bounds().min);
+      for (float border : {0.01f, 0.001f})
+        for (float depth : {0.02f, -0.02f}) {
+          Mesh m = base;
+          auto sel = curved_region_888(m, open ? "open hemisphere" : "UV sphere 24 x 16", 6);
+          std::unordered_map<uint64_t, size_t> uses;
+          for (size_t f = 0; f < base.face_count(); f++)
+            if (sel[f]) {
+              const uint32_t *v = base.face_verts(f);
+              for (uint32_t i = 0; i < base.face_size(f); i++) uses[Mesh::edge_key(v[i], v[(i + 1) % base.face_size(f)])]++;
+            }
+          size_t boundary = 0;
+          for (const auto &edge : uses) boundary += edge.second == 1;
+          meshops::recess(m, sel, border * s, depth * s);
+          // Each boundary edge must have both an inset strip and an extruded wall.
+          CHECK(boundary > 0 && m.face_count() == base.face_count() + 2 * boundary);
+          CHECK(sel.size() == m.face_count() && std::count(sel.begin(), sel.end(), 1) == 3);
+          CHECK(open || closed_manifold(m));
+          check_curved_888(base, m, s);
+        }
+    }
+  });
+  test("0888 Push/Pull surfaces: selected torus band weld removes pinched quads", [] {
+    const Mesh base = *primitives::torus(0.5f, 0.2f, 32, 16);
+    const AABB bb = base.bounds();
+    const float s = length(bb.max - bb.min);
+    std::vector<uint8_t> sel(base.vert_count());
+    for (size_t v = 0; v < sel.size(); v++) sel[v] = std::fabs(base.positions[v].y - (bb.min.y + bb.max.y) * 0.5f) < 0.1f * s;
+    Mesh m = base;
+    CHECK(meshops::merge_by_distance_selected(m, 0.08f * s, sel) > 0);
+    check_curved_888(base, m, s);
+    m = base;
+    CHECK(meshops::merge_by_distance_selected(m, 0.001f * s, sel) == 0);
+    CHECK(m.corner_verts == base.corner_verts && m.positions == base.positions && m.face_material == base.face_material);
+  });
+  test("0888 Push/Pull surfaces: selected weld preserves surviving corner order, UVs and materials", [] {
+    Mesh m;
+    m.positions = {{0, 0, 0}, {1, 0, 0}, {0, 1, 0}, {0.001f, 0, 0}, {0, 0, 1}};
+    // Both diagonals collapse in separate faces. An adjacent weld leaves a
+    // triangle and an unrelated pre-existing pinch stays in the mesh.
+    m.face_offsets = {0, 4, 8, 12, 16};
+    m.corner_verts = {0, 1, 3, 2, 0, 3, 1, 2, 2, 0, 4, 3, 1, 2, 1, 4};
+    m.face_material = {3, 5, 7, 9};
+    for (int i = 0; i < 16; i++) m.uvs.emplace_back(float(i), float(-i));
+    CHECK(meshops::merge_by_distance_selected(m, 0.01f, {1, 0, 0, 1, 0}) == 1);
+    CHECK(m.face_offsets == std::vector<uint32_t>({0, 3, 7}));
+    CHECK(m.corner_verts == std::vector<uint32_t>({0, 1, 2, 1, 2, 1, 3}));
+    CHECK(m.face_material == std::vector<int32_t>({5, 9}));
+    const int source[] = {4, 6, 7, 12, 13, 14, 15};
+    CHECK(m.uvs.size() == 7);
+    if (m.uvs.size() == 7)
+      for (size_t i = 0; i < 7; i++) CHECK(m.uvs[i].x == float(source[i]) && m.uvs[i].y == float(-source[i]));
+  });
+  test("0888 Push/Pull surfaces: bevel on subdivided cube joins retraced corner arcs", [] {
+    const Mesh base = meshops::subdivide(*primitives::cube(), 3, true);
+    const float s = length(base.bounds().max - base.bounds().min);
+    for (int segments : {1, 3}) {
+      Mesh m = base;
+      auto sel = curved_region_888(m, "Catmull-Clark cube (level 3)", 2);
+      std::vector<uint8_t> verts(m.vert_count());
+      for (size_t f = 0; f < m.face_count(); f++)
+        if (sel[f])
+          for (uint32_t i = 0; i < m.face_size(f); i++) verts[m.face_verts(f)[i]] = 1;
+      CHECK(meshops::bevel_edges(m, verts, sel, 0.01f * s, segments));
+      CHECK(m.face_count() > base.face_count() && closed_manifold(m));
+      check_curved_888(base, m, s);
+    }
+  });
+}
+
+static void tests_round912();
+static void tests_round914();
+static void tests_round917() {
+  test("0917 overlap check: Spin on the cold survey sphere preserves every vertex and edge pair", [] {
+    // The survey selects the whole 24-segment sphere. Each 30-degree step lands on existing meridians.
+    Mesh m = *primitives::uv_sphere(0.5f, 24, 16);
+    std::vector<uint8_t> selected(m.vert_count(), 1);
+    CHECK(meshops::spin(m, selected, Vec3(0.0f), {0, 1, 0}, 360.0f, 12) > 0);
+    CHECK(m.vert_count() == 4344 && m.face_count() == 9312 && selected.size() == m.vert_count());
+    if (selected.size() != m.vert_count()) return;
+    const Mesh before = m;
+    const auto vertices = meshops::overlapping_vertices_reference(before);
+    const auto edges = meshops::overlapping_edges_reference(before);
+    CHECK(!vertices.empty() && !edges.empty());
+    CHECK(std::any_of(vertices.begin(), vertices.end(), [&](const auto &p) { return selected[p.first] || selected[p.second]; }));
+    auto selected_edge = [&](uint64_t key) { return selected[key >> 32] && selected[(uint32_t)key]; };
+    CHECK(std::any_of(edges.begin(), edges.end(), [&](const auto &p) { return selected_edge(p.first) || selected_edge(p.second); }));
+
+    meshops::OverlapIndex index;
+    for (int pass = 0; pass < 2; ++pass) {
+      meshops::overlap_check(m, 0.0f, index);
+      CHECK(index.verts == vertices);
+      CHECK(index.edge_pairs == edges);
+      CHECK(r461e_same(m, before) && m.smooth == before.smooth);
+      CHECK(m.version == before.version && m.deform_version == before.deform_version);
+    }
+  });
+}
+
 void run_modeling_tests() {
+  tests_round917();
+  tests_round888();
+  tests_round914();
+  tests_round912();
+  tests_select_surface_0913();
   first_tests();
   edge_tool_tests();
   modeling_tests();
@@ -14354,4 +14885,311 @@ void run_modeling_tests() {
   tests_round677();
   tests_round838();
   tests_round839();
+}
+
+static void tests_round912() {
+  // The five wall planes meet at (0, 0, 2). At height 1 + d the footprint
+  // must be exactly 1 - d times the original cap, including its shared corners.
+  const auto solid = [](bool split) {
+    Mesh m;
+    m.positions = {{-1, -1, 1}, {1, -1, 1}, {1, 0, 1}, {0, 1, 1}, {-1, 0, 1}};
+    for (size_t i = 0; i < 5; ++i) m.add_vert({2 * m.positions[i].x, 2 * m.positions[i].y, 0});
+    if (split) {
+      m.add_face({0, 1, 2});
+      m.add_face({0, 2, 3, 4});
+    } else {
+      m.add_face({0, 1, 2, 3, 4});
+    }
+    for (uint32_t i = 0; i < 5; ++i) {
+      const uint32_t j = (i + 1) % 5;
+      m.add_face({j, i, i + 5, j + 5});
+    }
+    m.add_face({9, 8, 7, 6, 5});
+    return m;
+  };
+  const std::vector<uint8_t> cap{1, 0, 0, 0, 0, 0, 0};
+  const auto check_offset = [](const Mesh &m, const Mesh &before, float fraction) {
+    Mesh expected = before;
+    CHECK(m.vert_count() == before.vert_count());
+    if (m.vert_count() != before.vert_count()) return;
+    for (size_t i = 0; i < 5; ++i) {
+      const Vec3 p = before.positions[i];
+      const Vec3 target{p.x * (1 - fraction), p.y * (1 - fraction), p.z * (1 + fraction)};
+      CHECK(length(m.positions[i] - target) < 1e-5f * p.z);
+      expected.positions[i] = m.positions[i];
+    }
+    r668::check_mesh(m, expected);
+  };
+  test("Offset Face (0912): tapered pentagon and split cap follow the walls and keep painted attributes", [&] {
+    for (bool split : {false, true}) {
+      for (float scale : {0.0001f, 1.f, 10000.f}) {
+        Mesh before = solid(split);
+        for (auto &p : before.positions) p = p * scale;
+        r621::paint(before);
+        auto selected = cap;
+        if (split) selected.insert(selected.begin(), 1);
+        Mesh m = before;
+        std::string error;
+        CHECK(meshops::offset_face(m, selected, scale * 0.25f, &error));
+        CHECK(error.empty() && m.version != before.version);
+        check_offset(m, before, 0.25f);
+        CHECK(meshops::offset_face(m, selected, -scale * 0.5f, &error));
+        check_offset(m, before, -0.25f);
+      }
+    }
+  });
+  test("Offset Face (0912): a free patch translates but cannot pass through a stationary face", [] {
+    Mesh m;
+    m.positions = {{0, 0, 0}, {1, 0, 0}, {1, 1, 0}, {0, 1, 0}, {0, 0, 1}, {1, 0, 1}, {0, 1, 1}};
+    m.add_face({0, 1, 2});
+    m.add_face({0, 2, 3});
+    m.add_face({4, 5, 6});
+    Mesh expected = m;
+    for (size_t i = 0; i < 4; ++i) expected.positions[i].z = 0.5f;
+    std::string error;
+    CHECK(meshops::offset_face(m, {1, 1, 0}, 0.5f, &error));
+    r668::check_mesh(m, expected);
+    CHECK(!meshops::offset_face(m, {1, 1, 0}, 1.f, &error));
+    CHECK(!error.empty());
+    r668::check_mesh(m, expected);
+  });
+  test("Offset Face (0912): invalid selections, unstable walls and collapse leave the mesh untouched", [&] {
+    const auto refuse = [](Mesh m, std::vector<uint8_t> selected, float distance) {
+      const Mesh before = m;
+      const auto original = selected;
+      std::string error;
+      CHECK(!meshops::offset_face(m, selected, distance, &error));
+      CHECK(!error.empty() && selected == original && m.version == before.version);
+      r668::check_mesh(m, before);
+    };
+    Mesh m = solid(false);
+    r621::paint(m);
+    for (float d : {0.f, 1.f, 1.25f, -1.f, -1.25f, std::numeric_limits<float>::quiet_NaN(),
+                    std::numeric_limits<float>::infinity()})
+      refuse(m, cap, d);
+    refuse(m, {}, 0.1f);
+    refuse(m, std::vector<uint8_t>(7), 0.1f);
+    refuse(m, {1, 0, 0, 0, 0, 0, 1}, 0.1f);
+    refuse(solid(true), {1, 0, 0, 0, 0, 0, 0, 0}, 0.1f);
+    m.positions[2].z += 0.1f;
+    refuse(m, cap, 0.1f);
+    m = solid(false);
+    m.positions[1] = m.positions[0];
+    refuse(m, cap, 0.1f);
+    m = solid(false);
+    m.add_face({1, 0, 5});
+    refuse(m, {1, 0, 0, 0, 0, 0, 0, 0}, 0.1f);
+    m = solid(false);
+    // Put the peak on the line between its neighbors, making two walls coplanar.
+    m.positions[3].y = m.positions[8].y = 0;
+    refuse(m, cap, 0.1f);
+  });
+  test("Offset Face (0912): Adjust Last replaces the distance and one Undo restores the selected cap", [&] {
+    Editor ed;
+    ed.init_headless(1000, 680);
+    ed.command("autosmooth off");
+    ed.command("select Cube");
+    GameObject *g = ed.selected_object();
+    CHECK(g && g->get<MeshFilter>());
+    if (!g || !g->get<MeshFilter>()) return;
+    const auto id = g->id;
+    const Mesh before = solid(false);
+    g->set_local_scale({1, 1, 2});
+    g->get<MeshFilter>()->mesh = std::make_shared<Mesh>(before);
+    ed.mark_changed_for_test("Install tapered pentagon");
+    ed.step_frame_headless();
+    ed.command("edit face");
+    ed.command("fsel 0");
+    const auto check = [&](float distance) {
+      const GameObject *current = ed.scene().find(id);
+      const MeshFilter *filter = current ? current->get<MeshFilter>() : nullptr;
+      CHECK(filter && filter->mesh && ed.in_edit_mode());
+      if (filter && filter->mesh) check_offset(*filter->mesh, before, distance);
+      CHECK(ed.face_sel_for_test() == cap);
+    };
+    check(0);
+    const auto original = g->get<MeshFilter>()->mesh;
+    const auto depth = ed.undo_steps_for_test();
+    const auto type_offset = [&](int key) {
+      ed.command("edittool offset_face");
+      const Recti r = ed.scene_view_rect();
+      platform::Event event{};
+      event.x = r.x + r.w / 2;
+      event.y = r.y + r.h / 2;
+      event.type = platform::EventType::Text;
+      for (char c : std::string("0.25")) {
+        event.codepoint = c;
+        ed.step_frame_headless({event});
+      }
+      check(0.25f);
+      event.type = platform::EventType::KeyDown;
+      event.key = key;
+      auto up = event;
+      up.type = platform::EventType::KeyUp;
+      ed.step_frame_headless({event, up});
+    };
+    type_offset(platform::KEY_ESCAPE);
+    check(0);
+    CHECK(g->get<MeshFilter>()->mesh == original && ed.undo_steps_for_test() == depth);
+    type_offset(platform::KEY_ENTER);
+    check(0.25f);
+    CHECK(ed.undo_steps_for_test() == depth + 1);
+    ed.command("undo");
+    check(0);
+    ed.command("editop offset_face");
+    CHECK(ed.last_op_name_for_test() == "offset_face" && ed.last_op_amount_for_test() != 0);
+    check(ed.last_op_amount_for_test());
+    ed.step_frame_headless();
+    ed.command("redo amount -0.2");
+    CHECK(ed.last_op_amount_for_test() == -0.2f);
+    check(-0.2f);
+    ed.step_frame_headless();
+    ed.command("undo");
+    check(0);
+  });
+}
+
+static void tests_round914() {
+  // Cap first so every surviving vertex changes index. The support is at z = 0.
+  auto detail = [](float height, float scale) {
+    Mesh m;
+    auto ring = [&](float r, float z) {
+      for (Vec3 p : {Vec3(-r, -r, z), Vec3(r, -r, z), Vec3(r, r, z), Vec3(-r, r, z)})
+        m.positions.push_back(p * scale);
+    };
+    ring(1, height);
+    ring(1, 0);
+    ring(2, 0);
+    ring(2, -2);
+    m.add_face({12, 15, 14, 13});
+    for (uint32_t base : {12u, 8u, 4u}) {
+      for (uint32_t i = 0; i < 4; ++i) {
+        uint32_t a = base + i, b = base + (i + 1) % 4;
+        m.add_face({a, b, b - 4, a - 4});
+      }
+    }
+    m.add_face({0, 1, 2, 3});
+    return m;
+  };
+  auto refused = [](Mesh m, std::vector<uint8_t> sel) {
+    Mesh before = m;
+    auto mask = sel;
+    std::string why;
+    CHECK(!meshops::delete_heal(m, sel, &why));
+    CHECK(!why.empty() && sel == mask && r642_slice_same(before, m));
+  };
+  test("Delete and Heal (0914): boss and pocket restore the support plane across scales", [=] {
+    for (float height : {-1.f, 1.f}) for (float scale : {0.001f, 1.f, 10000.f}) {
+      Mesh m = detail(height, scale);
+      std::vector<uint8_t> sel(14);
+      sel.back() = 1;
+      std::string why;
+      CHECK(meshops::delete_heal(m, sel, &why));
+      CHECK(why.empty() && m.face_count() == 10 && m.vert_count() == 12 && closed_manifold(m));
+      if (m.face_count() != 10) continue;
+      CHECK(sel.size() == 10 && sel.back() && std::count(sel.begin(), sel.end(), 1) == 1);
+      std::vector<uint32_t> tri;
+      meshops::triangulate_face_local(m, 9, tri);
+      CHECK(tri.size() == 6 && m.face_size(9) == 4);
+      const auto *v = m.face_verts(9);
+      for (uint32_t i = 0; i < m.face_size(9); ++i) CHECK(m.positions[v[i]].z == 0);
+      for (size_t i = 0; i + 2 < tri.size(); i += 3) {
+        Vec3 a = m.positions[v[tri[i]]], b = m.positions[v[tri[i+1]]], c = m.positions[v[tri[i+2]]];
+        CHECK(cross(b-a, c-a).z > 0);
+      }
+      refused(m, sel);
+    }
+  });
+  test("Delete and Heal (0914): UV and paint seams sample each outgoing rim edge, edge marks follow vertices", [=] {
+    Mesh m = detail(1, 1);
+    m.face_material.assign(14, 0);
+    m.face_material[5] = 3;
+    m.set_face_hidden(5, true);
+    m.face_smooth.assign(14, 0);
+    m.face_smooth[5] = 1;
+    m.seams = {Mesh::edge_key(0, 1), Mesh::edge_key(4, 5)};
+    m.sharp_edges = {Mesh::edge_key(8, 9)};
+    auto paint = m.make_color("Paint", ColorAttribute::Domain::Corner, {0, 0, 0, 1});
+    for (size_t i = 0; i < m.corner_verts.size(); ++i) {
+      m.uvs.emplace_back(float(i), -float(i));
+      paint.rgba[i].x = float(i) / 64;
+    }
+    m.color_attributes.push_back(paint);
+    std::vector<uint8_t> sel(14);
+    sel.back() = 1;
+    CHECK(meshops::delete_heal(m, sel, nullptr));
+    CHECK(m.seams == std::vector<uint64_t>{Mesh::edge_key(0, 1)});
+    CHECK(m.sharp_edges == std::vector<uint64_t>{Mesh::edge_key(4, 5)});
+    CHECK(m.face_count() == 10 && m.has_uvs() && m.color_attributes.size() == 1);
+    if (m.face_count() != 10 || !m.has_uvs() || m.color_attributes.empty()) return;
+    CHECK(m.material_of(5) == 3 && m.material_of(9) == 3 && m.smooth_of(9));
+    CHECK(m.face_hidden(5) && !m.face_hidden(9) && m.group_of(5) == m.group_of(9));
+    const auto &layer = m.color_attributes.front();
+    CHECK(m.color_fits(layer));
+    CHECK(m.corner_verts.size() == 40);
+    if (!m.color_fits(layer) || m.corner_verts.size() != 40 || m.face_size(9) != 4) return;
+    for (size_t i = 0; i < 40; ++i) {
+      // Faces 5..8 end at the support corner corresponding to each new patch corner.
+      size_t src = i < 36 ? i : 23 + 4 * (i - 36);
+      CHECK(m.uvs[i].x == float(src) && m.uvs[i].y == -float(src));
+      CHECK(layer.rgba[i].x == paint.rgba[src].x);
+    }
+  });
+  test("Delete and Heal (0914): invalid selection, topology, taper and obstruction refuse atomically", [=] {
+    Mesh m = detail(1, 1);
+    std::vector<uint8_t> sel(14);
+    refused(m, sel);
+    sel[13] = sel[12] = 1;
+    refused(m, sel);
+    sel[12] = 0;
+    refused(m, {1});
+    refused(detail(0, 1), sel);
+    refused(detail(-3, 1), sel);  // pocket crosses the bottom
+    m.positions[0].x += 0.25f;
+    refused(m, sel);
+    m = detail(1, 1);
+    std::swap(m.corner_verts[0], m.corner_verts[2]);
+    refused(m, sel);
+    m = detail(1, 1);
+    m.uvs.resize(1);
+    refused(m, sel);
+  });
+  test("Delete and Heal (0914): editor refuses multiple faces, heals one cap and restores the pocket on Undo", [=] {
+    Editor ed;
+    ed.init_headless(800, 500);
+    ed.command("create Cube");
+    ed.step_frame_headless();
+    GameObject *cube = nullptr;
+    ed.scene().for_each([&](GameObject &g) {
+      if (g.name.rfind("Cube", 0) == 0 && (!cube || g.id > cube->id)) cube = &g;
+    });
+    CHECK(cube && cube->get<MeshFilter>());
+    if (!cube || !cube->get<MeshFilter>()) return;
+    const auto id = cube->id;
+    Mesh pocket = detail(-1, 1);
+    cube->get<MeshFilter>()->mesh = std::make_shared<Mesh>(pocket);
+    ed.mark_changed_for_test("Install pocket");
+    ed.step_frame_headless();
+    auto mesh = [&]() -> const Mesh & { return *ed.scene().find(id)->get<MeshFilter>()->mesh; };
+    ed.command("fsel 12 13");
+    ed.command("editop delete_heal");
+    ed.step_frame_headless();
+    CHECK(r642_slice_same(mesh(), pocket));
+    ed.command("fsel 13");
+    ed.command("editop delete_heal");
+    ed.step_frame_headless();
+    CHECK(mesh().face_count() == 10 && closed_manifold(mesh()));
+    CHECK(ed.face_sel_for_test().size() == 10 && ed.face_sel_for_test().back());
+    platform::Event key;
+    key.type = platform::EventType::KeyDown;
+    key.mods = platform::MOD_CTRL;
+    key.key = platform::KEY_Z;
+    ed.step_frame_headless({key});
+    CHECK(ed.scene().find(id));
+    if (!ed.scene().find(id)) return;
+    CHECK(r642_slice_same(mesh(), pocket));
+    key.key = platform::KEY_Y;
+    ed.step_frame_headless({key});
+    CHECK(ed.scene().find(id) && mesh().face_count() == 10 && closed_manifold(mesh()));
+  });
 }

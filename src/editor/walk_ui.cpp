@@ -81,7 +81,11 @@ void Editor::draw_walk_section(ui::Layout &lay) {
   auto &u = ui_;
   const gait::Rig r = walk_rig();
   if (!r.valid()) {
+    const Recti row = lay.row(u.row_h() + u.px(2));
+    u.button_enabled({row.x + u.px(4), row.y, row.w - u.px(8), row.h}, "Generate into the Clip", false, r.problem.c_str());
+    u.tooltip(r.problem);
     u.label(lay.row(), "Walk Cycle: " + r.problem, u.theme.text_dim);
+    u.tooltip(r.problem);
     return;
   }
   const char *const *names = r.quadruped ? kAnimalPresets : kHumanPresets;
@@ -101,7 +105,8 @@ void Editor::draw_walk_section(ui::Layout &lay) {
   }, lay);
   if (changed && pick != before && pick + 1 < count) walk_preset(names[pick]);
   Recti row = lay.row(u.row_h() + u.px(2));
-  if (u.button({row.x + u.px(4), row.y, row.w - u.px(8), row.h}, "Generate into the Clip")) walk_generate();
+  const char *why = playing_ ? "Stop scene Play first." : !anim_root() ? "Select the character to animate." : nullptr;
+  if (u.button_enabled({row.x + u.px(4), row.y, row.w - u.px(8), row.h}, "Generate into the Clip", !why, why)) walk_generate();
   u.tooltip("Keys the hips, the feet's IK targets, the feet, spine, head and arms for the whole cycle (and the planted frames as contacts):\n"
             "ordinary keys, one undo step.");
   draw_walk_style_files(lay);  // (task 0289)

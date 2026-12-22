@@ -237,7 +237,14 @@ void Editor::draw_steps_section(ui::Layout &lay) {
   if (steps_path_.empty()) steps_path_ = curve;
   Recti row = lay.row(u.row_h() + u.px(2));
   const int w = (row.w - u.px(16)) / 3;
-  if (u.button({row.x + u.px(4), row.y, w, row.h}, "Walk Along Path")) steps_walk_path(steps_path_, false);
+  const GameObject *path = steps_path_.empty() ? nullptr : scene_->find_by_name(steps_path_);
+  std::string why;
+  if (playing_) why = "Stop scene Play first.";
+  else if (!anim_root()) why = "Select the character to animate.";
+  else if (!path || !path->curve()) why = "Choose a curve in Path. Add a path curve first if needed.";
+  else why = walk_rig().problem;
+  if (u.button_enabled({row.x + u.px(4), row.y, w, row.h}, "Walk Along Path", why.empty(), why.c_str()))
+    steps_walk_path(steps_path_, false);
   u.tooltip("Footprints along the path at the style's step (shorter in turns, starting and stopping), each on the ground under it;\n"
             "the character keyed walking on them. Console: walk path <curve>.");
   if (!group) return;

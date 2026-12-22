@@ -4,6 +4,7 @@
 #include "../src/scene/puppet.h"
 #include "../src/scene/humanoid.h"
 #include "../src/scene/motion_check.h"
+#include "../src/scene/motion_library.h"
 #include "../src/scene/ragdoll.h"
 #include "../src/scene/skin_render.h"  // (round 518: Mesh::skin_pose)
 #include "../src/scene/unity_anim.h"
@@ -16525,9 +16526,669 @@ static void tests_round672() {
   });
 }
 
+static void tests_animation_0858() {
+  auto has = [](Editor &ed, const std::string &prefix, const std::string &part = "") {
+    for (const auto &kv : ed.ui_for_test().button_rects)
+      if (kv.first.rfind(prefix, 0) == 0 && kv.first.find(part) != std::string::npos && !kv.second.empty()) return true;
+    return false;
+  };
+  test("0858: Rigging and Avatar identify a namesake bone and an incomplete rig cannot generate keys", [=] {
+    Editor ed;
+    ed.init_headless(1700, 960);
+    ed.record_buttons_for_test(true);
+    auto *arm = ed.scene().create("Rig858");
+    arm->add<Armature>();
+    auto *bone = ed.scene().create("Twin858", arm);
+    bone->add<Bone>();
+    ed.scene().create("Twin858")->add<Bone>();
+    ed.mark_changed_for_test("Incomplete rig");
+    ed.select_for_test(bone->id, false);
+    ed.command("assist on walk");
+    ed.command("assist on physics");
+    ed.command("assist on footsteps");
+    ed.dock_reset_for_test("H(0.500,L(15:0),L(25:0))");
+    r34_steps(ed, 4);
+    const std::string who = "#" + std::to_string(arm->id) + " Rig858";
+    const std::string which = "Bone #" + std::to_string(bone->id) + " Twin858";
+    CHECK(has(ed, "rig:context:Rig " + who) && has(ed, "avatar:context:Avatar " + who));
+    CHECK(has(ed, "rig:context:" + which) && has(ed, "avatar:context:" + which));
+    CHECK(ed.button_disabled_why_for_test("Generate into the Clip").find("legs") != std::string::npos);
+    CHECK(ed.button_disabled_why_for_test("Walk Along Path").find("curve") != std::string::npos);
+    ed.command("create Curve: Path");
+    r34_steps(ed, 3);  // Footsteps takes the selected curve as its path.
+    ed.select_for_test(bone->id, false);
+    r34_steps(ed, 3);
+    CHECK(ed.button_disabled_why_for_test("Walk Along Path").find("legs") != std::string::npos);
+    ed.dock_reset_for_test("L(16:0)");
+    r34_steps(ed, 4);
+    const auto depth = ed.undo_steps_for_test();
+    Recti walk;
+    CHECK(ed.button_rect_for_test("Walk Cycle", walk));
+    CHECK(ed.button_disabled_why_for_test("Walk Cycle").find("legs") != std::string::npos);
+    CHECK(ed.button_disabled_why_for_test("Contacts").find("Clip") != std::string::npos);
+    if (!walk.empty()) r34_click(ed, walk.x + walk.w / 2, walk.y + walk.h / 2);
+    CHECK(!ed.anim_clip_for_test() && ed.undo_steps_for_test() == depth);
+    ed.command("assist off walk");
+    ed.command("assist off footsteps");
+    ed.command("assist off physics");
+    r34_steps(ed, 2);
+    CHECK(!has(ed, "Walk Cycle") && !has(ed, "Contacts"));
+    ed.command("assist on physics");  // Restore the process-wide armature display default.
+  });
+
+  test("0858: key one bone, preview, scrub, play, stop and undo without changing its sibling track", [=] {
+    Editor ed;
+    ed.init_headless(1500, 900);
+    ed.record_buttons_for_test(true);
+    ed.set_clock_for_test(100.0);
+    ed.dock_reset_for_test("L(16:0)");
+    auto *rig = ed.scene().create("Pose858");
+    rig->add<Armature>();
+    auto *hand = ed.scene().create("Hand858", rig);
+    hand->add<Bone>();
+    ed.scene().create("Other858", rig)->add<Bone>();
+    ed.mark_changed_for_test("Two bones");
+    ed.command("select Pose858");
+    ed.command("anim new Pose858");
+    ed.command("anim key Other858 Position 1 60 7");
+    ed.command("anim key Hand858 Position 0 0 0");
+    ed.command("anim key Hand858 Position 0 60 6");
+    ed.command("select Hand858");
+    r34_steps(ed, 4);
+    auto clip = ed.anim_clip_for_test();
+    CHECK(clip && clip->tracks.size() == 2);
+    if (!clip) return;
+    const auto before = save_clip_text(*clip);
+    AnimationClip expected = *clip;
+    expected.track("Hand858", "Position", 0).set_key(10, 4);
+    const auto depth = ed.undo_steps_for_test();
+    ed.command("anim key Hand858 Position 0 10 4");
+    ed.command("anim frame 10");
+    r34_steps(ed, 2);
+    const auto keyed = save_clip_text(*clip);
+    CHECK(ed.undo_steps_for_test() == depth + 1 && keyed != before && keyed == save_clip_text(expected));
+    CHECK(has(ed, "anim:context:Frame 10", "Clip " + clip->name + "  Root #" + std::to_string(rig->id)));
+    CHECK(has(ed, "anim:context:Frame 10", "Bone #" + std::to_string(hand->id) + " Hand858"));
+    Recti play, ruler;
+    const bool ready = ed.button_rect_for_test("anim:Play", play) && ed.button_rect_for_test("anim_ruler", ruler);
+    CHECK(ready);
+    if (!ready) return;
+    r34_click(ed, play.x + play.w / 2, play.y + play.h / 2);
+    CHECK(ed.anim_for_test().playing && ed.anim_preview_for_test());
+    CHECK_NEAR(hand->local().position.x, 4.0f, 1e-4f);
+    ed.set_clock_for_test(100.25);
+    r34_steps(ed, 2);
+    CHECK(has(ed, "anim:context:Frame 25  Playing"));
+    const int x = ruler.x + ruler.w / 2;
+    const float frame = std::round(ed.anim_frame_at_for_test(x));
+    r34_click(ed, x, ruler.y + ruler.h / 2);
+    CHECK(ed.anim_frame_for_test() == frame && ed.anim_for_test().playing);
+    ed.command("anim stop");
+    ed.command("anim preview off");
+    r34_steps(ed, 2);
+    CHECK(!ed.anim_for_test().playing && !ed.anim_preview_for_test() && !ed.anim_record_for_test());
+    CHECK_NEAR(hand->local().position.x, 0.0f, 1e-4f);
+    CHECK(save_clip_text(*clip) == keyed && ed.undo_steps_for_test() == depth + 1);
+    ed.command("undo");
+    r34_steps(ed, 2);
+    clip = ed.anim_clip_for_test();
+    CHECK(clip && save_clip_text(*clip) == before);
+  });
+
+  test("0858: zooming the clip leaves Sequencer ticks and scrub positions in sequence frames", [=] {
+    Editor ed;
+    ed.init_headless(1600, 1050);
+    ed.record_buttons_for_test(true);
+    ed.dock_reset_for_test("V(0.500,L(16:0),L(17:0))");
+    ed.command("select Cube");
+    ed.command("anim new Timing858");
+    ed.command("anim key . Position 0 60 3");
+    ed.command("seq new Sequence858");
+    const auto clip = ed.anim_clip_for_test();
+    const auto seq = ed.seq_for_test_sequence();
+    CHECK(clip && seq);
+    if (!clip || !seq) return;
+    ed.command("seq add \"" + clip->asset_path + "\" 0 12 Cube");
+    CHECK(!seq->tracks.empty() && seq->tracks[0].items.size() == 1 &&
+          seq->tracks[0].items[0].clip == clip->asset_path && seq->tracks[0].items[0].target == "Cube" &&
+          seq->tracks[0].items[0].name == ed.seq_for_test().selected_name);
+    ed.command("anim frame 17");
+    ed.command("seq frame 3");
+    r34_steps(ed, 4);
+    const auto clip_text = save_clip_text(*clip), seq_text = save_sequence_text(*seq);
+    const auto depth = ed.undo_steps_for_test();
+    Recti anim, seqr;
+    const bool ready = ed.button_rect_for_test("anim_ruler", anim) && ed.button_rect_for_test("seq_ruler", seqr);
+    CHECK(ready);
+    if (!ready) return;
+    CHECK(has(ed, "seq:context:Frame 3", "Clip " + clip->asset_path + "  Target Cube"));
+    auto wheel = r34_mouse(R34ET::Wheel, anim.x + anim.w / 2, anim.y + anim.h / 2);
+    wheel.wheel_y = 1.0f;
+    ed.step_frame_headless({r34_mouse(R34ET::MouseMove, wheel.x, wheel.y)});
+    ed.step_frame_headless({wheel});
+    r34_steps(ed, 2);
+    CHECK(ed.anim_for_test().view_start > 0);
+    Recti tick;
+    const bool drawn = ed.button_rect_for_test("seq:tick:30", tick);
+    CHECK(drawn);
+    if (!drawn) return;
+    CHECK(tick.x == seqr.x + (int)std::lround(30.0f / (std::max(60.0f, seq->end_frame()) * 1.15f) * seqr.w));
+    r34_click(ed, tick.x, tick.y + tick.h / 2);
+    r34_steps(ed, 2);
+    CHECK(ed.seq_for_test().frame == 30 && ed.anim_frame_for_test() == 17);
+    CHECK(has(ed, "seq:context:Frame 30") && has(ed, "anim:context:Frame 17"));
+    CHECK(save_clip_text(*clip) == clip_text && save_sequence_text(*seq) == seq_text && ed.undo_steps_for_test() == depth);
+  });
+}
+
+static void tests_animation_0877() {
+  test("0877: offline walk and gesture filter by name category source and duration, install reviewed local data once", [] {
+    auto all = motions::starters();
+    CHECK(all.size()==2);
+    if (all.size()!=2) return;
+    CHECK(motions::matches(all[0],"walk locomotion Blendity 1.00s"));
+    CHECK(motions::matches(all[1],"UPPER GESTURE 1.50s") && !motions::matches(all[0],"gesture"));
+    for (auto &item : all) {
+      auto packet = motions::packet(item);
+      CHECK(item.bundled && item.license=="CC0-1.0" && item.bytes==packet.size());
+      motions::Move copy;
+      CHECK(motions::parse(packet,copy) && motions::packet(copy)==packet);
+      CHECK(!motions::parse(packet+"1 0 0 nan\n",copy));
+      CHECK(!motions::parse(packet+"0 0 1 12\n0 0 1 13\n",copy));
+      CHECK(!motions::parse(packet+"99 1 1 0\n",copy));
+      CHECK(!motions::parse(std::string(65537,'x'),copy));
+    }
+    const std::string root = fs::join(test_dir(),"local0877");
+    fs::make_dirs(fs::join(root,"Assets"));
+    auto m = all[1];
+    std::string status;
+    m.name = "../escape";
+    CHECK(!motions::install(root,motions::packet(m),status));
+    m.name = "Sample gesture";
+    m.license = "unknown";
+    CHECK(!motions::install(root,motions::packet(m),status));
+    m.license = "CC0-1.0";
+    CHECK(motions::install(root,motions::packet(m),status));
+    CHECK(!motions::install(root,motions::packet(m),status));
+    auto library = motions::installed(root);
+    CHECK(library.size()==3 && !library.back().bundled && library.back().name==m.name);
+  });
+  test("0877: local packets keep duration and key rows separate and preserve the last valid move on failure", [] {
+    const std::string header = "blendity_move 1\r\nWrist turn\r\nGesture\r\nExample\r\nCC0-1.0\r\n";
+    motions::Move parsed;
+    CHECK(motions::parse(header+"30 0\r\n12\t2 0 -15\r\n12 2 30 0",parsed));
+    CHECK(parsed.keys.size()==2 && parsed.keys.front().degrees==-15);
+    const auto before = motions::packet(parsed);
+    for (const char *bad : {"30\n0 12 2 0 15\n", "30 0\n12 2 0\n15 12 2 30 0\n",
+                            "30 0\n12 2 0 15 12 2 30 0\n", "30 0\n12 2 0-15\n"}) {
+      CHECK(!motions::parse(header+bad,parsed));
+      CHECK(motions::packet(parsed)==before);
+    }
+  });
+  test("0877: open and close Motion Library without assigning a clip or changing the scene", [] {
+    Editor ed;
+    ed.init_headless(1480,900);
+    ed.record_buttons_for_test(true);
+    ed.dock_reset_for_test("L(16:0)");
+    ed.command("select Cube");
+    r34_steps(ed,3);
+    const auto before = save_scene_text(ed.scene());
+    const auto depth = ed.undo_steps_for_test();
+    auto click = [&](const char *name) {
+      Recti r;
+      if (!ed.button_rect_for_test(name,r) || r.empty()) return false;
+      r34_click(ed,r.x+r.w/2,r.y+r.h/2);
+      r34_steps(ed,3);
+      return true;
+    };
+    CHECK(click("Motion Library"));
+    Recti link;
+    CHECK(ed.button_rect_for_test("Open Mixamo",link));
+    CHECK(click("Back to Animation"));
+    CHECK(save_scene_text(ed.scene())==before && ed.undo_steps_for_test()==depth);
+  });
+}
+
+static void tests_animation_0878() {
+  test("0878: audition maps the same bones after an inverted frame and retains the selected pose", [] {
+    Scene scene;
+    auto *arm = motions::mannequin(scene, "Acrobat");
+    const auto move = motions::starters().front();
+    motions::Audition upright, inverted;
+    std::string message;
+    CHECK(motions::audition(move, &scene, arm->id, false, upright, message));
+    arm->set_local_euler({0, 0, 180});
+    CHECK(!humanoid::map(scene, *arm).valid());
+    const auto before = save_scene_text(scene);
+    CHECK(motions::audition(move, &scene, arm->id, false, inverted, message));
+    CHECK(inverted.target && inverted.mapping == upright.mapping && inverted.links.size() == upright.links.size());
+    CHECK(save_clip_text(inverted.clip) == save_clip_text(upright.clip));
+    CHECK(save_scene_text(scene) == before);
+  });
+
+  test("0878: neutral and two selected humanoids sample travel, in-place and missing rigs in isolation", [] {
+    auto moves = motions::starters();
+    Scene s;
+    auto *tall = motions::mannequin(s,"Tall");
+    auto *shorter = motions::mannequin(s,"Short");
+    shorter->set_local_scale({0.75f,0.75f,0.75f});
+    auto *empty = s.create("Empty");
+    const auto before = save_scene_text(s);
+    motions::Audition a;
+    std::string msg;
+    CHECK(!motions::audition(moves[0],&s,empty->id,false,a,msg) && !a.target && !msg.empty());
+    CHECK(motions::audition(moves[1],nullptr,0,false,a,msg) && a.target && !a.links.empty());
+    for (auto *root : {tall,shorter}) {
+      CHECK(motions::audition(moves[0],&s,root->id,false,a,msg));
+      CHECK(a.target && a.target!=root && a.target->id==root->id);
+      if (!a.target) continue;
+      CHECK(a.mapping.find("Hips = ")!=a.mapping.npos);
+      const auto posed = humanoid::map(*a.scene,*a.target);
+      auto hip = posed.part[humanoid::Hips];
+      for (int leg : {humanoid::LUpperLeg, humanoid::RUpperLeg}) {
+        auto *thigh = posed.part[leg];
+        CHECK(thigh && thigh->world_rotation().rotate({0,1,0}).y < -0.8f);
+      }
+      CHECK(hip);
+      if (!hip) continue;
+      const auto origin = hip->local().position;
+      apply_clip(a.clip,*a.target,30);
+      CHECK(length(hip->local().position-origin)>0.25f);
+      CHECK(motions::audition(moves[0],&s,root->id,true,a,msg));
+      if (!a.target) continue;
+      hip = humanoid::map(*a.scene,*a.target).part[humanoid::Hips];
+      CHECK(hip);
+      if (!hip) continue;
+      const auto place = hip->local().position;
+      apply_clip(a.clip,*a.target,30);
+      CHECK(length(hip->local().position-place)<1e-4f);
+      CHECK(save_scene_text(s)==before);
+    }
+  });
+  test("0878: pause, loop, switch travel and cancel leave the editor and Undo unchanged", [] {
+    Editor ed;
+    ed.init_headless(1480,1050);
+    ed.record_buttons_for_test(true);
+    ed.dock_reset_for_test("L(16:0)");
+    auto *rig = motions::mannequin(ed.scene(),"Audition");
+    ed.mark_changed_for_test("Set up rig");
+    ed.select_for_test(rig->id,false);
+    r34_steps(ed,3);
+    const auto before = save_scene_text(ed.scene());
+    const auto depth = ed.undo_steps_for_test();
+    auto click = [&](const char *name) {
+      Recti r;
+      if (!ed.button_rect_for_test(name,r) || r.empty()) return false;
+      r34_click(ed,r.x+r.w/2,r.y+r.h/2);
+      r34_steps(ed,3);
+      return true;
+    };
+    CHECK(click("Motion Library") && click("Walking Loop / Locomotion / Blendity") && click("Selected Rig"));
+    CHECK(click("Play Motion") && click("Pause Motion") && click("Loop On") && click("With Travel"));
+    CHECK(click("Cancel Audition") && click("Back to Animation"));
+    CHECK(save_scene_text(ed.scene())==before && ed.undo_steps_for_test()==depth && !ed.anim_clip_for_test());
+  });
+}
+
+static void tests_animation_0908() {
+  test("0908: both Scene views follow a layered hand pose through forward and backward scrubs", [] {
+    Editor ed;
+    ed.init_headless(960,720);
+    ed.force_cpu_views_for_test("0908 CPU picking");
+    ed.dock_reset_for_test("L(0:0)");
+    auto &scene = ed.scene();
+    scene.clear();
+    auto *arm = motions::mannequin(scene,"DualRig");
+    auto *hand = humanoid::map(scene,*arm).part[humanoid::RHand];
+    CHECK(hand);
+    if (!hand) return;
+    auto *marker = scene.create("HandMarker",hand);
+    marker->add<MeshFilter>()->mesh = primitives::cube(0.1f);
+    marker->add<MeshRenderer>();
+    ed.mark_changed_for_test("Set up two-view rig");
+    ed.select_for_test(arm->id,false);
+    ed.command("seq new DualView");
+    const auto moves = motions::starters();
+    for (int i = 0; i < 2; ++i) {
+      motions::Audition a;
+      std::string message, path;
+      CHECK(motions::audition(moves[i],&scene,arm->id,false,a,message));
+      CHECK(motions::save_new_clip(fs::parent(ed.assets_dir_for_test()),a.clip,path));
+      if (path.empty()) return;
+      ed.command("seq add \""+path+"\" "+std::to_string(i)+" 0 DualRig");
+    }
+    auto seq = ed.seq_for_test_sequence();
+    CHECK(seq && seq->tracks.size()==2);
+    if (!seq || seq->tracks.size()!=2) return;
+    seq->tracks[1].layer.mask = 1;
+    seq->touch();
+    auto isolated = scene.clone();
+    auto *root = isolated->find(arm->id);
+    auto *reference = isolated->find(hand->id);
+    CHECK(root && reference);
+    if (!root || !reference) return;
+    auto sample = [&](const Sequence &s, int frame) {
+      AnimValues values;
+      sample_sequence(s,float(frame),values,isolated.get());
+      apply_anim_values(values,root);
+      return reference->world_position();
+    };
+    Sequence walk = *seq;
+    walk.tracks.resize(1);
+    const Vec3 base = sample(walk,9);
+    CHECK(length(sample(*seq,9)-base)>0.01f);
+
+    SceneCamera cam;
+    cam.pivot = {0,1,0};
+    cam.distance = 4;
+    ed.set_scene_camera_for_test(cam);
+    ed.step_frame_headless();
+    ed.command("dock duplicate Scene");
+    ed.step_frame_headless();
+    auto *second = ed.window_for_test(1);
+    CHECK(second && second->view);
+    if (!second || !second->view) return;
+    second->view->cam.yaw = 35;
+    ed.command("seq preview on");
+    for (int frame : {0,9,18,0}) {
+      const Vec3 expected = sample(*seq,frame);
+      ed.command("seq frame "+std::to_string(frame));
+      ed.step_frame_headless();
+      ed.step_window_headless(1,{});
+      CHECK(length(hand->world_position()-expected)<1e-5f);
+      int x = 0, y = 0;
+      const auto rect = ed.scene_view_rect();
+      CHECK(ed.project_to_window(expected,x,y) && ed.scene_id_for_test(x-rect.x,y-rect.y)==marker->id);
+      // The window has swapped its renderer out. Project with its own camera and dimensions.
+      const auto &view = *second->view;
+      const auto r = view.scene_rect;
+      CHECK(!r.empty());
+      if (r.empty()) return;
+      const Vec4 clip = view.cam.proj((float)r.w/r.h) * view.cam.view() * Vec4(expected,1.0f);
+      CHECK(clip.w>0);
+      if (!(clip.w>0)) return;
+      x = (int)std::lround((0.5f+0.5f*clip.x/clip.w)*r.w);
+      y = (int)std::lround((0.5f-0.5f*clip.y/clip.w)*r.h);
+      CHECK(view.scene_rt.id_at(x,y)==marker->id);
+    }
+    ed.command("seq preview off");
+  });
+}
+
+static void tests_animation_0879() {
+  test("0879: combine walk and gesture on two humanoids, preserve hips and planted feet, bake without touching sources", [] {
+    Editor ed;
+    ed.init_headless(1400,960);
+    auto &scene=ed.scene();
+    auto moves=motions::starters();
+    const auto project=fs::parent(ed.assets_dir_for_test());
+    auto *first=motions::mannequin(scene,"CharacterA");
+    auto *second=motions::mannequin(scene,"CharacterB");
+    second->set_local_position({3,0,0});
+    second->set_local_scale({1.25f,1.25f,1.25f});
+    for (auto *arm : {first,second}) {
+      auto map=humanoid::map(scene,*arm);
+      const auto *foot=map.part[humanoid::LFoot];
+      const auto *hand=map.part[humanoid::RHand];
+      CHECK(foot && hand);
+      if (!foot || !hand) return;
+      const auto hand_path=anim_path(*arm,*hand);
+      std::string a,b,message;
+      motions::Audition walk,wave;
+      CHECK(motions::audition(moves[0],&scene,arm->id,false,walk,message));
+      CHECK(motions::audition(moves[1],&scene,arm->id,false,wave,message));
+      CHECK(motions::save_new_clip(project,walk.clip,a) && motions::save_new_clip(project,wave.clip,b));
+      if (a.empty() || b.empty()) return;
+      auto source=clip_asset(a), gesture=clip_asset(b);
+      CHECK(source && gesture);
+      if (!source || !gesture) return;
+      const auto before=save_clip_text(*source), wave_before=save_clip_text(*gesture);
+      Sequence base;
+      base.frame_rate=30;
+      base.tracks.resize(1);
+      SeqInstance bar;
+      bar.clip=a;
+      bar.name="Walk";
+      bar.target=arm->name;
+      base.tracks.front().items.push_back(bar);
+      CHECK(save_sequence_text(base).find("\nlayer ")==std::string::npos);
+      Sequence combined=base;
+      bar.name="Wave";
+      bar.clip=b;
+      combined.tracks.emplace_back();
+      combined.tracks[1].items.push_back(bar);
+      combined.tracks[1].layer.mask=1;
+      auto sample=[&](const Sequence &s,float f) {
+        AnimValues vals;
+        sample_sequence(s,f,vals,&scene);
+        apply_anim_values(vals,arm);
+      };
+      float peak=0;
+      for (int frame=0;frame<30;++frame) {
+        sample(base,float(frame));
+        const auto f=foot->world_position(), h=hand->world_position();
+        const auto hips=map.part[humanoid::Hips]->world_position();
+        sample(combined,float(frame));
+        CHECK(length(foot->world_position()-f)<1e-5f);
+        CHECK(length(map.part[humanoid::Hips]->world_position()-hips)<1e-5f);
+        peak=std::max(peak,length(hand->world_position()-h));
+      }
+      CHECK(peak>0.01f);
+      auto &layer=combined.tracks[1].layer;
+      layer.mask=3;
+      layer.custom=1u<<humanoid::RHand;
+      layer.additive=true;
+      layer.weight=0.5f;
+      layer.fade_in=18;
+      layer.fade_out=12;
+      layer.solo=true;
+      const auto text=save_sequence_text(combined);
+      Sequence restored;
+      CHECK(load_sequence_text(text,restored) && save_sequence_text(restored)==text);
+      CHECK(!load_sequence_text("blendity_seq 1\ntrack Test\nlayer 3 1 0 0 0 1 0 0\n",restored));
+      CHECK(load_sequence_text(text,restored));
+      sample(base,9);
+      const auto old=hand->local().rotation;
+      const auto feet=foot->world_position();
+      apply_clip(*gesture,*arm,9);
+      const auto goal=hand->local().rotation;
+      const auto expected=slerp(old,normalize(old*hand->get<Bone>()->rest_rotation.conjugate()*goal),0.25f);
+      sample(restored,9);
+      const Vec3 axis(1,0,0);
+      CHECK(length(hand->local().rotation.rotate(axis)-expected.rotate(axis))<1e-3f);
+      CHECK(length(foot->world_position()-feet)<1e-5f);
+      // A second overlay restores the original wrist. Solo and order must affect the sampled pose.
+      Sequence stack=restored;
+      stack.tracks.push_back(base.tracks.front());
+      stack.tracks.back().items.front().name="Reset wrist";
+      stack.tracks.back().layer.mask=1;
+      sample(stack,9);
+      CHECK(length(hand->local().rotation.rotate(axis)-expected.rotate(axis))<1e-3f);
+      stack.tracks[1].layer.solo=false;
+      sample(stack,9);
+      CHECK(length(hand->local().rotation.rotate(axis)-old.rotate(axis))<1e-3f);
+      std::swap(stack.tracks[1],stack.tracks[2]);
+      sample(stack,9);
+      CHECK(length(hand->local().rotation.rotate(axis)-expected.rotate(axis))<1e-3f);
+      // At frame nine, six frames remain of a twelve-frame fade on a half-weight layer.
+      stack.tracks[2].items.front().trim_out=15;
+      stack.tracks[2].layer.fade_in=0;
+      sample(stack,9);
+      CHECK(length(hand->local().rotation.rotate(axis)-expected.rotate(axis))<1e-3f);
+      sample(base,15);
+      const auto at_end=hand->local().rotation;
+      sample(stack,15);
+      CHECK(length(hand->local().rotation.rotate(axis)-at_end.rotate(axis))<1e-3f);
+      layer.mute=true;
+      sample(combined,9);
+      CHECK(length(hand->local().rotation.rotate(axis)-old.rotate(axis))<1e-4f);
+      layer.mute=false;
+      layer.mask=2;
+      sample(combined,9);
+      CHECK(length(hand->local().rotation.rotate(axis)-old.rotate(axis))<1e-4f);
+      // The previous frame can put both feet above the hips. Compare the same
+      // wrist sample and bake before applying either one to the inverted rig.
+      map.part[humanoid::Hips]->set_local_euler({0,0,180});
+      CHECK(!humanoid::map(scene,*arm).valid());
+      CHECK(length(expected.rotate(axis)-old.rotate(axis))>0.01f);
+      const auto inverted=save_scene_text(scene);
+      const auto version=arm->below_version;
+      AnimValues sampled;
+      sample_sequence(restored,9,sampled,&scene);
+      CHECK(arm->below_version==version && save_scene_text(scene)==inverted);
+      AnimationClip baked;
+      CHECK(bake_motion_layers(restored,scene,*arm,baked,message));
+      CHECK(arm->below_version==version && save_scene_text(scene)==inverted);
+      apply_anim_values(sampled,arm);
+      CHECK(length(hand->local().rotation.rotate(axis)-expected.rotate(axis))<1e-3f);
+      sample(base,9);
+      std::string path,bytes;
+      CHECK(motions::save_new_clip(project,baked,path) && path!=a && path!=b);
+      AnimationClip copy;
+      CHECK(fs::read_file(fs::join(project,path),bytes) && load_clip_text(bytes,copy));
+      CHECK(copy.find(hand_path,"Rotation",2)!=nullptr);
+      apply_clip(copy,*arm,9);
+      CHECK(length(hand->local().rotation.rotate(axis)-expected.rotate(axis))<1e-3f);
+      CHECK(length(foot->world_position()-feet)<1e-5f);
+      CHECK(save_clip_text(*source)==before && save_clip_text(*gesture)==wave_before);
+    }
+  });
+
+  test("0879: use the selected track menu, reorder layers and restore settings by undo and redo", [] {
+    Editor ed;
+    ed.init_headless(1520,960);
+    ed.record_buttons_for_test(true);
+    ed.dock_reset_for_test("L(17:0)");
+    auto *root=motions::mannequin(ed.scene(),"LayerRig");
+    ed.mark_changed_for_test("Set up layer rig");
+    ed.select_for_test(root->id,false);
+    ed.command("seq new LayerTest");
+    auto moves=motions::starters();
+    for (int i=0;i<2;++i) {
+      motions::Audition a;
+      std::string message,path;
+      CHECK(motions::audition(moves[i],&ed.scene(),root->id,false,a,message));
+      CHECK(motions::save_new_clip(fs::parent(ed.assets_dir_for_test()),a.clip,path));
+      if (path.empty()) return;
+      ed.command("seq add \""+path+"\" "+std::to_string(i)+" 0 LayerRig");
+    }
+    r34_steps(ed,3);
+    auto seq=ed.seq_for_test_sequence();
+    CHECK(seq && seq->tracks.size()==2 && seq->tracks[1].items.size()==1);
+    if (!seq || seq->tracks.size()!=2) return;
+    auto click=[&](const char *label) {
+      Recti box;
+      if (!ed.button_rect_for_test(label,box) || box.empty()) return false;
+      r34_click(ed,box.x+box.w/2,box.y+box.h/2);
+      r34_steps(ed,3);
+      return true;
+    };
+    auto get=[&] {return ed.seq_for_test_sequence();};
+    auto mask=[&](int i) {auto s=get(); return s && s->tracks.size()==2 ? s->tracks[i].layer.mask : -1;};
+    const auto depth=ed.undo_steps_for_test();
+    root->set_local_euler({0,0,180});
+    CHECK(!humanoid::map(ed.scene(),*root).valid());
+    CHECK(click("Motion Layer") && click("menu:Upper Body"));
+    CHECK(mask(1)==1 && ed.undo_steps_for_test()==depth+1);
+    ed.command("undo");
+    r34_steps(ed,2);
+    CHECK(mask(1)==0);
+    ed.command("redo");
+    r34_steps(ed,2);
+    CHECK(mask(1)==1);
+    ed.command("seq trackmove 1 0");
+    r34_steps(ed,2);
+    CHECK(mask(0)==1 && mask(1)==0);
+  });
+}
+
+static void tests_animation_0900() {
+  test("0900: sixteen characters with twelve motion layers match isolated playback after scrubbing and edits", [] {
+    Editor ed;
+    ed.init_headless(1400,960);
+    auto &scene = ed.scene();
+    const auto project = fs::parent(ed.assets_dir_for_test());
+    const auto moves = motions::starters();
+    Sequence stack;
+    stack.tracks.resize(13);
+    std::string walk, wave, message;
+    GameObject *first = nullptr;
+    for (int i=0;i<16;++i) {
+      auto *arm = motions::mannequin(scene,"Dancer"+std::to_string(i));
+      if (!first) {
+        first = arm;
+        motions::Audition a,b;
+        CHECK(motions::audition(moves[0],&scene,arm->id,false,a,message));
+        CHECK(motions::audition(moves[1],&scene,arm->id,false,b,message));
+        CHECK(motions::save_new_clip(project,a.clip,walk) && motions::save_new_clip(project,b.clip,wave));
+        if (walk.empty() || wave.empty()) return;
+      }
+      for (int j=0;j<=12;++j) {
+        auto &track = stack.tracks[j];
+        if (j) {
+          track.layer.mask = 1;
+          track.layer.weight = 0.5f;
+        }
+        SeqInstance bar;
+        bar.name = arm->name+"_"+std::to_string(j);
+        bar.clip = j && (i+j)%2 ? wave : walk;
+        bar.target = arm->name;
+        bar.trim_out = 12;
+        track.items.push_back(bar);
+      }
+    }
+    auto compare = [&](float frame) {
+      AnimValues all;
+      sample_sequence(stack,frame,all,&scene);
+      size_t count = 0;
+      for (int i=0;i<16;++i) {
+        Sequence one = stack;
+        for (auto &track : one.tracks) {
+          const auto bar = track.items[i];
+          track.items.assign(1,bar);
+        }
+        AnimValues isolated;
+        sample_sequence(one,frame,isolated,&scene);
+        CHECK(!isolated.values.empty());
+        count += isolated.values.size();
+        for (const auto &v : isolated.values) {
+          const auto *actual = all.get(v.key);
+          CHECK(actual && *actual==v.value);
+        }
+      }
+      CHECK(count==all.values.size());
+    };
+    compare(9);
+    compare(2.5f);
+    stack.tracks[2].layer.mute = true;
+    stack.tracks[3].layer.solo = true;
+    compare(3);
+    stack.tracks[3].layer.solo = false;
+    std::swap(stack.tracks[11],stack.tracks[12]);
+    compare(4);
+    AnimValues before, after;
+    sample_sequence(stack,4,before,&scene);
+    AnimationClip baked;
+    CHECK(bake_motion_layers(stack,scene,*first,baked,message));
+    CHECK(!baked.tracks.empty() && baked.length==12);
+    sample_sequence(stack,4,after,&scene);
+    CHECK(!before.values.empty() && after.values.size()==before.values.size());
+    for (const auto &v : before.values) {
+      const auto *value = after.get(v.key);
+      CHECK(value && *value==v.value);
+    }
+  });
+}
+
 void run_animation_tests() {
+  tests_animation_0900();
+  tests_animation_0879();
+  tests_animation_0878();
+  tests_animation_0877();
+  tests_animation_0858();
   tests_round300();
   tests_round301();
+  tests_animation_0908();
   tests_round302();
   tests_round303();
   tests_round304();

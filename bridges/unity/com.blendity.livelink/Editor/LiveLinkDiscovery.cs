@@ -18,7 +18,7 @@ namespace Blendity.LiveLink
     public static class LiveLinkDiscovery
     {
         public const string Protocol = "blendity-livelink/1";
-        public const string BridgeVersion = "1.2.0";
+        public const string BridgeVersion = "1.2.1";
 
         public static string FilePath()
         {
@@ -49,11 +49,11 @@ namespace Blendity.LiveLink
             return new LiveLinkEndpoint { Port = port, Scene = d.GetString("scene"), App = d.GetString("app") };
         }
 
-        /// <summary>The line a bridge sends first: who it is (Blendity's Live Link window lists it; nothing reads more).</summary>
+        /// <summary>The line a bridge sends first: identity and supported wire features.</summary>
         public static byte[] Hello(string app)
         {
             string esc = app.Replace("\\", "\\\\").Replace("\"", "\\\"");
-            return Encoding.UTF8.GetBytes("{\"t\":\"client\",\"app\":\"" + esc + "\",\"bridge\":\"" + BridgeVersion + "\",\"caps\":[\"skins\",\"lightmaps\"]}\n");  // (round 378: it skins)
+            return Encoding.UTF8.GetBytes("{\"t\":\"client\",\"app\":\"" + esc + "\",\"bridge\":\"" + BridgeVersion + "\",\"caps\":[\"skins\",\"lightmaps\"],\"ac\":{\"versions\":[2],\"mode\":\"native\",\"features\":[\"hull\",\"trigger\",\"material\",\"filter\",\"mixed\"],\"parts\":64,\"vertices\":64,\"triangles\":124}}\n");
         }
     }
 }

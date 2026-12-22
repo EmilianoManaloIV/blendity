@@ -60,7 +60,9 @@ bool Editor::panel_new(const std::string &name) {
 bool Editor::panel_delete(const std::string &name) {
   CustomPanel *p = panel_find(name);
   if (!p) return false;
-  panels_.erase(panels_.begin() + (p - panels_.data()));
+  const int index = (int)(p - panels_.data());
+  if (index < panel_active_) --panel_active_;
+  panels_.erase(panels_.begin() + index);
   panel_active_ = std::max(0, std::min(panel_active_, (int)panels_.size() - 1));
   panel_ctx_name_.clear();
   panel_renaming_ = false;
@@ -141,10 +143,29 @@ void Editor::draw_my_tools_window(const Recti &r) {
   const int th = u.row_h() + u.px(6);
   int x = r.x + u.px(4);
   const std::vector<std::string> names = panel_names();  // (a tab's menu edits the list while the tabs draw)
-  for (size_t i = 0; i < names.size(); i++) {
-    const int w = u.font.text_width(names[i]) + u.px(18);
+  const int count = (int)names.size();
+  panel_active_ = std::clamp(panel_active_, 0, std::max(0, count - 1));
+  const int gap = u.px(4), add = u.px(26);
+  int room = std::max(0, r.right() - x - add - gap);
+  int remaining = room;
+  for (const auto &name : names) remaining -= u.font.text_width(name) + u.px(18) + gap;
+  const bool compact = remaining < 0;
+  if (compact && count > 1) {
+    const int step = std::min(add + gap, room / 3);
+    for (const int dir : {-1, 1}) {
+      if (u.button({x, r.y + u.px(3), std::max(0, step - gap), th - u.px(6)}, dir < 0 ? "<" : ">"))
+        panel_active_ = (panel_active_ + dir + count) % count;
+      u.tooltip(dir < 0 ? "Previous panel" : "Next panel");
+      x += step;
+      room -= step;
+    }
+  }
+  for (int i = 0; i < count; i++) {
+    if (compact && i != panel_active_) continue;
+    const int w = compact ? std::max(0, room - gap) : u.font.text_width(names[i]) + u.px(18);
     const Recti tr{x, r.y + u.px(3), w, th - u.px(6)};
-    if (u.button(tr, names[i], (int)i == panel_active_)) panel_active_ = (int)i;
+    if (u.button(tr, names[i], i == panel_active_)) panel_active_ = i;
+    u.tooltip(strprintf("%d of %d: ", i + 1, count) + names[i] + "\nRight-click to rename or delete this panel.");
     if (u.hovered(tr) && in.pressed[1]) {  // (the tab's menu: rename, delete)
       panel_ctx_name_ = names[i];
       panel_renaming_ = false;
@@ -192,7 +213,6 @@ void Editor::draw_my_tools_window(const Recti &r) {
             "Your own buttons. Press + for a panel, then right-click any menu row or palette row > Add to My Tools.", u.theme.text_dim);
     return;
   }
-  panel_active_ = std::max(0, std::min(panel_active_, (int)panels_.size() - 1));
   draw_panel_grid(body, panels_[(size_t)panel_active_]);
 }
 
@@ -209,30 +229,34 @@ void Editor::draw_panel_grid(const Recti &body, const CustomPanel &panel) {
   auto &in = u.in;
   const std::string panel_name = panel.name;
   const std::vector<std::string> entries = panel.entries;
-  ui::Id sid = u.id("panel_scroll");
-  const int off = u.begin_scroll(sid, body, panel_content_h_);
+
   const int per = std::max(1, (body.w - u.px(12)) / u.px(120));
   const int bw = (body.w - u.px(12) - u.px(4) * (per + 1)) / per, bh = u.row_h() + u.px(6);
+  const int rows = ((int)entries.size() + per - 1) / per;
+  const int off = u.begin_scroll(u.id(("panel_scroll:" + panel_name).c_str()), body, u.px(12) + rows * (bh + u.px(4)));
   int y = body.y + u.px(6) - off;
   std::string run;  // (the button pressed, run after the grid is drawn)
   for (size_t i = 0; i < entries.size(); i += (size_t)per) {
     for (size_t k = i; k < std::min(entries.size(), i + (size_t)per); k++) {
       const Recti br{body.x + u.px(6) + u.px(4) + (int)(k - i) * (bw + u.px(4)), y, bw, bh};
       const std::string &entry = entries[k];
-      if (u.button(br, entry)) run = entry;
       const PaletteEntry *e = palette_find(entry);
+      const auto state = e ? palette_availability(*e) : ActionAvailability{};
+      if (u.button_enabled(br, entry, state.enabled(), state.explanation().c_str())) run = entry;
+      const std::string chord = e && !e->action.empty() ? shortcut_text(e->action) : "";
       const std::string help = e ? (e->help.empty() ? e->category + ": " + e->name : e->help) : "Console: " + entry;
-      u.tooltip(help + "\nRight-click: remove from the panel, or a shortcut");
+      u.tooltip((chord.empty() ? "" : chord + "  ") + help + "\nRight-click: remove from the panel, or a shortcut");
       if (u.hovered(br) && in.pressed[1]) {
+        panel_btn_owner_ = panel_name;
         panel_btn_ctx_ = entry;
         u.open_popup(u.id("panel_btn_ctx"), {in.mx, in.my, 0, 0});
       }
     }
     y += bh + u.px(4);
   }
-  panel_content_h_ = y + off - body.y + u.px(6);
   u.end_scroll();
   u.popup(u.id("panel_btn_ctx"), u.px(220), [this, panel_name] {
+    if (panel_name != panel_btn_owner_) return;
     auto &u = ui_;
     u.menu_label(panel_btn_ctx_);
     if (u.menu_item("Remove from " + panel_name)) panel_remove(panel_name, panel_btn_ctx_);
@@ -610,20 +634,86 @@ void Editor::ui_file_apply(const std::string &text) {
   save_prefs();
 }
 
-/* ui save <path> | ui load <path>|blender|zbrush */
+/* A layout-only import can come from somebody else's UI file. Check the dock grammar before
+ * calling the trusted preferences parser. No key bindings, actions or panel commands are loaded. */
+static bool valid_shared_dock(const std::string &layout, std::set<int> &tabs) {
+  if (layout.empty() || layout.size() > 4096 || layout.find_first_not_of("HVL(),:.0123456789") != std::string::npos) return false;
+  std::istringstream input(layout);
+  auto node = [&](auto &read, int depth) -> bool {
+    if (depth > (int)WindowKind::Count) return false;
+    int kind = input.get();
+    if (input.get() != '(') return false;
+    if (kind == 'H' || kind == 'V') {
+      float ratio;
+      return (input >> ratio) && ratio >= 0.001f && ratio <= 0.999f && input.get() == ',' && read(read, depth + 1) &&
+             input.get() == ',' && read(read, depth + 1) && input.get() == ')';
+    }
+    if (kind != 'L') return false;
+    int count = 0, tab = 0;
+    do {
+      if (!(input >> tab) || tab >= (int)WindowKind::Count || !tabs.insert(tab).second) return false;
+      ++count;
+      if (input.peek() != ',') break;
+      input.get();
+    } while (true);
+    int active;
+    return input.get() == ':' && (input >> active) && active < count && input.get() == ')';
+  };
+  return node(node, 0) && input.peek() == std::char_traits<char>::eof();
+}
+
+/* ui save <path> | ui load <path>|blender|zbrush | ui layout <path> */
 void Editor::ui_file_command(const std::vector<std::string> &t, const std::string &line) {
   auto arg = [&](size_t i, const std::string &def) { return t.size() > i ? t[i] : def; };
   const std::string v = to_lower(arg(1, ""));
   const std::string path = console_rest(line, 2);
+  if (v == "guidance") {
+    const std::string option = to_lower(arg(2, "")), value = to_lower(arg(3, ""));
+    if (option == "reset" && t.size() == 3) guidance_ = {};
+    else {
+      bool *setting = option == "brief" ? &guidance_.brief : option == "hints" ? &guidance_.hints :
+                      option == "labels" ? &guidance_.labels : option == "roomy" ? &guidance_.roomy : nullptr;
+      if (!setting || t.size() != 4 || (value != "on" && value != "off"))
+        return Log::warn("ui guidance brief|hints|labels|roomy on|off, or ui guidance reset");
+      *setting = value == "on";
+    }
+    apply_guidance();
+    save_prefs();
+    return;
+  }
   if (v == "scale") {  // (round 367: `scale` is the selection's now)
     ui_scale_pref_ = (float)std::atof(arg(2, "0").c_str());
     return apply_ui_scale();
   }
-  if ((v == "save" || v == "load") && path.empty()) return Log::warn("ui %s: a path is needed", v.c_str());
+  if ((v == "save" || v == "load" || v == "layout") && path.empty()) return Log::warn("ui %s: a path is needed", v.c_str());
   if (v == "save") {
     const std::string file = path.size() > 12 && path.substr(path.size() - 12) == ".blendity-ui" ? path : path + ".blendity-ui";
     if (!fs::write_file(file, ui_file_text())) return Log::warn("ui save: can't write %s", file.c_str());
     return Log::info("UI saved: %s", file.c_str());
+  }
+  if (v == "layout") {
+    if (active_window_ != 0) return Log::warn("Load Layout Only: use the main window.");
+    std::string text, row, layout;
+    if (!fs::read_file(path, text) && !fs::read_file(path + ".blendity-ui", text))
+      return Log::warn("Load Layout Only: can't read %s", path.c_str());
+    std::istringstream input(text);
+    while (std::getline(input, row)) {
+      if (row.compare(0, 7, "layout=") != 0) continue;
+      if (!row.empty() && row.back() == '\r') row.pop_back();
+      layout = row.substr(7);
+      break;
+    }
+    std::set<int> tabs;
+    if (!valid_shared_dock(layout, tabs)) return Log::warn("Load Layout Only: missing or invalid layout. The current arrangement is unchanged.");
+    // dock_reset cannot remove the last tab. Avoid duplicating a detached singleton.
+    if (std::none_of(tabs.begin(), tabs.end(), [this](int id) {
+          const auto k = (WindowKind)id;
+          return k != WindowKind::Research && (can_duplicate(k) || !dock_find_elsewhere(k, nullptr));
+        }))
+      return Log::warn("Load Layout Only: no available main tab. Return a detached tab or choose another layout.");
+    dock_reset(layout);
+    save_prefs();
+    return Log::info("Loaded the main window layout. Your settings and tools are unchanged.");
   }
   if (v == "load") {
     const std::string p = to_lower(path);
@@ -634,7 +724,7 @@ void Editor::ui_file_command(const std::vector<std::string> &t, const std::strin
     ui_file_apply(text);
     return Log::info("UI loaded: %s", path.c_str());
   }
-  Log::info("usage: ui save <path> | ui load <path>|blender|zbrush | ui scale <s> (0: the DPI's)");
+  Log::info("usage: ui save <path> | ui load <path>|blender|zbrush | ui layout <path> | ui guidance | ui scale <s> (0: the DPI's)");
 }
 
 /* Preferences > UI file: a path, Save and Load, the two built-ins. */
@@ -652,6 +742,11 @@ void Editor::draw_ui_file_settings() {
   if (u.button({pr.right() - u.px(160), pr.y + u.px(2), u.px(75), pr.h - u.px(4)}, "Save")) ui_file_command({"ui", "save"}, "ui save " + ui_file_path_);
   if (u.button({pr.right() - u.px(80), pr.y + u.px(2), u.px(75), pr.h - u.px(4)}, "Load")) ui_file_command({"ui", "load"}, "ui load " + ui_file_path_);
   u.tooltip("One file with the layout, the windows, the feel, the keymap and your shortcuts, My Tools, the Wheel's sets, the\nfavorites, the theme and the scale - to keep, or to give to another machine. A file's shortcuts and panels can run\ncommands: Window > Console lists what a loaded file brings.");
+  const Recti lr = row(u.row_h() + u.px(4));
+  if (u.button({lr.x, lr.y + u.px(2), u.px(150), lr.h - u.px(4)}, "Load Layout Only"))
+    ui_file_command({"ui", "layout"}, "ui layout " + ui_file_path_);
+  u.tooltip("Use only the main window arrangement from the file above. Keep your keys, panels, theme and guidance.");
+  u.label({lr.x + u.px(160), lr.y, lr.w - u.px(160), lr.h}, "Load replaces shortcuts and tools from the file.");
   Recti br = row(u.row_h() + u.px(4));
   u.label({br.x, br.y, u.px(150), br.h}, "Built-in");
   if (u.button({br.x + u.px(150), br.y + u.px(2), u.px(120), br.h - u.px(4)}, "Blender-like")) ui_file_apply(kBlenderLikeUi);

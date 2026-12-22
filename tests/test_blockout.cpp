@@ -7,6 +7,7 @@
 #include "../src/scene/blockout.h"
 #include "../src/scene/raycast.h"
 #include "../src/scene/blockout_piece_stack.h"
+#include "../stress/blockout_clearance.h"
 
 #include <array>
 #include <limits>
@@ -5758,6 +5759,37 @@ static void tests_round479_handles() {
       CHECK(bp->size.x == 2.0f && bp->size.y == 2.0f && bp->size.z == 2.0f && box->local().position.x == 0.0f);
     }
     CHECK(ed.undo_depth_for_test() == depth);
+  });
+
+  test("0852: the remapped Learn key preserves a live Blockout handle until release or cancel", [] {
+    for (bool cancel : {false, true}) {
+      Editor ed;
+      auto *box = r479_piece_scene(ed, kR479Camera, 0, {0, 0, 0}, {2, 2, 2});
+      ed.command("keymap bind window.learn F7");
+      CHECK(ed.shortcut_text_for_test("window.learn") == "F7");
+      const size_t depth = ed.undo_depth_for_test();
+      int hx = 0, hy = 0, tx = 0, ty = 0;
+      CHECK(ed.blockout_handle_pixel_for_test("+x", hx, hy) && ed.project_to_window({2.0f, 0.0f, 0.0f}, tx, ty));
+      r479_press(ed, hx, hy);
+      r479_move(ed, tx, ty);
+      CHECK(ed.blockout_dragging_for_test());
+      const float size = box->get<BlockoutPiece>()->size.x;
+      CHECK(size > 2.5f);
+      ed.step_frame_headless({r477_key(platform::KEY_F7)});
+      ed.step_frame_headless({r477_key(platform::KEY_F7, false)});
+      CHECK(ed.blockout_dragging_for_test() && box->get<BlockoutPiece>()->size.x == size);
+      CHECK(ed.lesson_for_test() == lesson_index("blockout"));
+      CHECK(ed.ui_for_test().tooltip_text_for_test().find("Blockout") != std::string::npos);
+      if (cancel) {
+        ed.step_frame_headless({r477_key(platform::KEY_ESCAPE)});
+        ed.step_frame_headless({r477_key(platform::KEY_ESCAPE, false)});
+      }
+      r479_release(ed, tx, ty);
+      CHECK(!ed.blockout_dragging_for_test());
+      CHECK(ed.focused_window_for_test() == (int)WindowKind::Learn);
+      CHECK(box->get<BlockoutPiece>()->size.x == (cancel ? 2.0f : size));
+      CHECK(ed.undo_depth_for_test() == depth + (cancel ? 0 : 1));
+    }
   });
 
   test("blockout handles: Esc and the right button put the piece back byte for byte and leave no undo step", [] {
@@ -26858,6 +26890,63 @@ static void tests_round500_te() {
 }
 // r500te-end
 
+static void tests_round926_clearance() {
+  test("0926: opposing stair faces can have positive clearance inside the overlap warning distance", [] {
+    for (float z : {0.0f, 48.0f}) {
+      const float front = z + 57e-6f;
+      const double stored_gap = double(front) - z;
+      Mesh m;
+      m.positions = {{32, -5, z}, {42, -5, z}, {42, 5, z}, {32, 5, z},
+                     {32, -5, front}, {42, -5, front}, {42, 5, front}, {32, 5, front}};
+      m.add_face({0, 1, 2, 3});
+      m.add_face({4, 7, 6, 5});
+      CHECK(meshops::overlapping_faces(m) == 1);
+      for (uint32_t a : {0u, 1u}) {
+        const auto gap = bkstress::stair_gap(m, a, 1 - a);
+        CHECK(gap.separated);
+        CHECK(std::fabs(gap.forward - stored_gap) < 1e-12);
+        CHECK(std::fabs(gap.reverse - stored_gap) < 1e-12);
+      }
+    }
+  });
+
+  test("0926: touching, crossing and ill-oriented faces give no clearance certificate", [] {
+    constexpr float d = 57e-6f;
+    Mesh m;
+    m.positions = {{0, 0, 0}, {1, 0, 0}, {1, 1, 0}, {0, 1, 0},
+                   {0, 0, d}, {1, 0, d}, {1, 1, d}, {0, 1, d}, {0.5f, 0, 0}};
+    m.add_face({0, 1, 2, 3});
+    m.add_face({4, 7, 6, 5});
+    m.add_face({4, 5, 6, 7});  // Same winding as the lower face.
+    m.add_face({0, 8, 1});
+    CHECK(!bkstress::stair_gap(m, 0, 2).separated);
+    CHECK(!bkstress::stair_gap(m, 3, 1).separated);
+    CHECK(!bkstress::stair_gap(m, 1, 3).separated);
+
+    // Raise opposite corners together. The first face's area normal stays +Z,
+    // so measuring the second face from corner zero alone would still give d.
+    for (float lift : {d, 2 * d}) {
+      m.positions[1].z = m.positions[3].z = lift;
+      const auto gap = bkstress::stair_gap(m, 0, 1);
+      CHECK(!gap.separated);
+      CHECK(gap.forward <= 0 && gap.reverse <= 0);
+      CHECK(!bkstress::stair_gap(m, 1, 0).separated);
+    }
+    m.positions[0].z = m.positions[1].z = m.positions[2].z = m.positions[3].z = d;
+    CHECK(!bkstress::stair_gap(m, 0, 1).separated);  // Coincident.
+
+    // A short tilted face clears the lower plane, but its own plane cuts the
+    // wider lower face. Only one of the two projections certifies a gap.
+    m.positions[4] = {0.5f, 0, 2 * d};
+    m.positions[7] = {0.5f, 1, 2 * d};
+    m.positions[5].z = m.positions[6].z = 4 * d;
+    const auto tilted = bkstress::stair_gap(m, 0, 1);
+    CHECK(tilted.forward > 0 && tilted.reverse < 0);
+    CHECK(!tilted.separated);
+    CHECK(!bkstress::stair_gap(m, 1, 0).separated);
+  });
+}
+
 static void tests_round655_overlaps() {
   test("architectural Blockout (655): moving a small face away from the origin preserves coincident and touching face checks", [] {
     // Render triangles from exact railing seed 35, faces 398 and 399. Their projected intersection has zero area.
@@ -27270,9 +27359,230 @@ void tests_round832_architecture() {
   });
 }
 
+bool r855_label(Editor &ed, const char *handle, const std::string &expected) {
+  int x = 0, y = 0;
+  if (!ed.blockout_handle_pixel_for_test(handle, x, y)) return false;
+  r479_move(ed, x, y);
+  for (const auto &item : ed.ui_for_test().button_rects)
+    if (item.first.rfind("blockout_dimension:" + expected, 0) == 0 && item.second.w > 0) return true;
+  return false;
+}
+
+void tests_round855() {
+  test("Modeling (0855): Apply All explains empty, disabled and shape key stacks before dispatch", [] {
+    Editor ed;
+    ed.init_headless(1600, 1400);
+    ed.command("select Cube");
+    ed.command("window Inspector");
+    ed.record_buttons_for_test(true);
+    auto *g = ed.selected_object();
+    CHECK(g && g->mesh_filter() && g->mesh_filter()->mesh);
+    if (!g || !g->mesh_filter() || !g->mesh_filter()->mesh) return;
+    auto reason = [&] {
+      r477_settle(ed, 3);
+      Recti r;
+      CHECK(ed.button_rect_for_test("Apply All", r));
+      return ed.button_disabled_why_for_test("Apply All");
+    };
+    CHECK(reason().find("Add a modifier") != std::string::npos);
+    auto *mod = g->add<BevelModifier>();
+    mod->enabled = false;
+    ed.mark_changed_for_test("Disabled bevel");
+    CHECK(reason().find("Enable a modifier") != std::string::npos);
+    mod->enabled = true;
+    ed.mark_changed_for_test("Enabled bevel");
+    CHECK(reason().empty());
+    auto &mesh = *mesh_make_mutable(g->mesh_filter()->mesh);
+    mesh.shape_keys.push_back({"Example", std::vector<Vec3>(mesh.positions.size(), Vec3(0))});
+    mesh.touch();
+    ed.mark_changed_for_test("Shape key");
+    CHECK(reason().find("shape keys") != std::string::npos);
+    CHECK(g->get<BevelModifier>() == mod);
+  });
+
+  test("Modeling (0855): N-gon grouping keeps the stored faces and respects material boundaries", [] {
+    Editor ed;
+    ed.init_headless(1000, 680);
+    ed.command("select Cube");
+    auto *g = ed.selected_object();
+    CHECK(g && g->mesh_filter());
+    if (!g || !g->mesh_filter()) return;
+    auto m = std::make_shared<Mesh>();
+    m->add_vert({-1,0,-1});
+    m->add_vert({-1,0,1});
+    m->add_vert({1,0,1});
+    m->add_vert({1,0,-1});
+    m->add_face({0,1,2});
+    m->add_face({0,2,3});
+    m->face_material = {0,0};
+    m->touch();
+    g->mesh_filter()->mesh = m;
+    const auto corners = m->corner_verts;
+    ed.command("fsel 0");
+    ed.step_frame_headless();
+    ed.command("ngon on");
+    CHECK(ed.edit_face_selected(1) && !ed.cage_edge_for_test(0, 2));
+    auto &mesh = *mesh_make_mutable(g->mesh_filter()->mesh);
+    mesh.face_material = {0,1};
+    mesh.touch();
+    ed.command("fsel 0");
+    CHECK(!ed.edit_face_selected(1) && ed.cage_edge_for_test(0, 2));
+    ed.command("ngon off");
+    CHECK(mesh.corner_verts == corners && mesh.face_count() == 2);
+    CHECK(mesh.face_material.size() == 2 && mesh.face_material[0] == 0 && mesh.face_material[1] == 1);
+  });
+
+  test("Modeling (0855): hover reads both flights, height, landing and width without editing the mesh or materials", [] {
+    for (const char *preset : {"stairs l 1 3 2 8 0 0.5 0", "stairs u 1 3 2 8 0 0.5 1"}) {
+      Editor ed;
+      auto s = r500_make(ed, preset, 2, 0.04f, 1600, 1000);
+      CHECK(s.piece && s.bo);
+      if (!s.piece || !s.bo) continue;
+      ed.record_buttons_for_test(true);
+      ed.select_for_test(s.piece->id, false);
+      ed.command("camera 35 25 13 0 1.5 1.5");
+      r477_settle(ed, 3);
+      const auto *mesh = r495_mesh(*s.bo);
+      CHECK(mesh && mesh->face_count());
+      if (!mesh) continue;
+      const auto hash = blockout_mesh_hash(*mesh);
+      const auto materials = mesh->face_material;
+      const auto depth = ed.undo_depth_for_test();
+      CHECK(r855_label(ed, "+z", "Lower Run  2.000 m"));
+      CHECK(r855_label(ed, "upper", "Second Run  2.000 m"));
+      CHECK(r855_label(ed, "landing", "Landing Extra  0.500 m"));
+      CHECK(r855_label(ed, "top", "Total Height  3.000 m"));
+      CHECK(r855_label(ed, "width", "Flight Width  1.000 m"));
+      CHECK(!ed.blockout_dragging_for_test() && ed.undo_depth_for_test() == depth);
+      const auto *after = r495_mesh(*s.bo);
+      CHECK(after && hash == blockout_mesh_hash(*after) && materials == after->face_material);
+      r832_check_owned_mesh(*s.bo, s.piece->id);
+      const auto id = s.piece->id, parent = s.bo->id;
+      CHECK(r832_reopen(ed, "r855-stairs.scene", save_scene_text(ed.scene()), id));
+      auto *restored = ed.scene().find(parent);
+      const auto *saved = restored ? r495_mesh(*restored) : nullptr;
+      CHECK(saved && hash == blockout_mesh_hash(*saved) && materials == saved->face_material);
+    }
+  });
+
+  test("Modeling (0855): a scaled shell shows authored thickness and an opening shows width, head and sill", [] {
+    Editor ed;
+    auto *piece = r479_piece_scene(ed, kR479Camera, 0, {0,0,0}, {2,2,2});
+    auto *bp = piece->get<BlockoutPiece>();
+    bp->room = true;
+    bp->floor = 0.25f;
+    bp->ceiling = 0.35f;
+    bp->wall = 0.4f;
+    bp->open_top = false;
+    piece->set_local_scale({1, 1.5f, 1});
+    ed.record_buttons_for_test(true);
+    ed.command("theme Light");
+    CHECK(ed.theme_name_for_test() == "Light");
+    ed.mark_changed_for_test("Scaled shell");
+    r477_settle(ed, 3);
+    CHECK(r855_label(ed, "wall", "Wall thickness  0.400 m"));
+    CHECK(r855_label(ed, "floor", "Floor thickness  0.250 m"));
+    CHECK(r855_label(ed, "ceiling", "Ceiling thickness  0.350 m"));
+    ed.command("blockout add window 1.2 2 0.8");
+    auto *window = r479_active(ed);
+    CHECK(window && window->opening == 2);
+    if (!window) return;
+    ed.active_object_for_test()->set_world_position({0,0,0});
+    r477_settle(ed, 3);
+    CHECK(r855_label(ed, "+x", "Opening width +x  1.200 m"));
+    CHECK(r855_label(ed, "head", "head  2.000 m"));
+    CHECK(r855_label(ed, "sill", "sill  0.800 m"));
+  });
+
+  test("Modeling (0855): coincident wall and face allow a choice, Escape cancels, a chosen drag undoes once", [] {
+    Editor ed;
+    auto *g = r479_piece_scene(ed, kR479Camera, 0, {0,0,0}, {2,2,2});
+    auto *bp = g->get<BlockoutPiece>();
+    bp->room = true;
+    bp->wall = 0;
+    const auto id = g->id;
+    ed.mark_changed_for_test("Coincident wall");
+    ed.record_buttons_for_test(true);
+    r477_settle(ed, 3);
+    int x = 0, y = 0;
+    CHECK(ed.blockout_handle_pixel_for_test("wall", x, y));
+    std::string face;
+    for (auto side : {"+x", "-x", "+z", "-z"}) {
+      int a = 0, b = 0;
+      if (ed.blockout_handle_pixel_for_test(side, a, b) && a == x && b == y) face = side;
+    }
+    CHECK(!face.empty());
+    if (face.empty()) return;
+    const int axis = face[1] == 'x' ? 0 : 2;
+    const std::string field = std::string(axis == 0 ? "Width " : "Depth ") + face;
+    const auto depth = ed.undo_depth_for_test();
+    CHECK(r855_label(ed, "wall", "Wall thickness  0.000 m  - click to choose"));
+    auto menu = [&] {
+      r477_click(ed, x, y);
+      r477_settle(ed, 2);
+      Recti r;
+      CHECK(ed.button_rect_for_test("menu:Wall thickness  0.000 m", r));
+      int px = 0, py = 0;
+      CHECK(ed.blockout_handle_pixel_for_test("wall", px, py) && px == x && py == y);
+      CHECK(ed.undo_depth_for_test() == depth);
+      CHECK(bp->wall == 0 && bp->size[axis] == 2);
+    };
+    auto escape = [&] {
+      ed.step_frame_headless({r477_key(platform::KEY_ESCAPE)});
+      ed.step_frame_headless({r477_key(platform::KEY_ESCAPE, false)});
+    };
+    menu();
+    escape();
+    CHECK(!ed.ui_for_test().any_popup_open());
+    Vec3 destination(0);
+    destination[axis] = face[0] == '+' ? 1.5f : -1.5f;
+    int tx = 0, ty = 0;
+    CHECK(ed.project_to_window(destination, tx, ty));
+    for (bool cancel : {true, false}) {
+      menu();
+      Recti row;
+      const bool found = ed.button_rect_for_test("menu:" + field + "  2.000 m", row);
+      CHECK(found);
+      if (!found) return;
+      r477_click(ed, row.x + row.w / 2, row.y + row.h / 2);
+      CHECK(!ed.ui_for_test().any_popup_open() && ed.undo_depth_for_test() == depth);
+      r479_press(ed, x, y, platform::MOD_CTRL);
+      CHECK(ed.blockout_dragging_for_test() && ed.blockout_drag_text_for_test().find(field) == 0);
+      r479_move(ed, tx, ty, platform::MOD_CTRL);
+      CHECK(bp->size[axis] > 2.3f && bp->wall == 0);
+      if (cancel) escape();
+      r479_release(ed, tx, ty, platform::MOD_CTRL);
+      if (cancel) CHECK(bp->size[axis] == 2 && ed.undo_depth_for_test() == depth);
+    }
+    CHECK(ed.undo_depth_for_test() == depth + 1 && bp->wall == 0);
+    ed.command("undo");
+    r477_settle(ed, 3);
+    const auto *restored = ed.scene().find(id);
+    CHECK(restored && restored->get<BlockoutPiece>() && restored->get<BlockoutPiece>()->size[axis] == 2);
+  });
+
+  test("Modeling (0855): a single press takes its handle immediately and still snaps to the adjacent plane", [] {
+    Editor ed;
+    te_view(ed, "camera 20 55 22 3 0 0");
+    auto *bo = r477_blockout(ed);
+    bo->set_world_position({0, 0, 0});
+    r477_piece(ed, *bo, "A", 0, 0, {0,0,0}, {2,2,2});
+    auto *piece = r477_piece(ed, *bo, "B", 0, 0, {3.35f,0,0}, {2,2,2});
+    ed.select_for_test(piece->id, false);
+    ed.record_buttons_for_test(true);
+    r477_settle(ed, 3);
+    CHECK(r855_label(ed, "-x", "Width -x  2.000 m"));
+    bool snapped = false;
+    CHECK(r479_pull(ed, "-x", {1,0,0}, 0, &snapped));
+    CHECK(snapped && !ed.ui_for_test().any_popup_open());
+    CHECK_NEAR(piece->world_matrix().point({-piece->get<BlockoutPiece>()->size.x * 0.5f,0,0}).x, 1.0f, 1e-5f);
+  });
+}
+
 }  // namespace
 
 void run_blockout_tests() {
+  tests_round855();
   tests_round476();
   tests_round476_engineer();
   tests_round477();
@@ -27326,5 +27636,6 @@ void run_blockout_tests() {
   tests_round503();
   tests_round547();
   tests_round655_overlaps();
+  tests_round926_clearance();
   tests_round832_architecture();
 }

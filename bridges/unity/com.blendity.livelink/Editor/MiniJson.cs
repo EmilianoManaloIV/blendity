@@ -12,8 +12,13 @@ namespace Blendity.LiveLink
     {
         public static object Parse(string text)
         {
+            return Parse(text, false);
+        }
+
+        internal static object Parse(string text, bool colliderSet)
+        {
             int i = 0;
-            object v = Value(text, ref i);
+            object v = Value(text, ref i, colliderSet, false, 0);
             Space(text, ref i);
             if (i != text.Length)
                 throw new FormatException("text after the JSON value");
@@ -26,16 +31,17 @@ namespace Blendity.LiveLink
                 i++;
         }
 
-        static object Value(string s, ref int i)
+        static object Value(string s, ref int i, bool strict, bool integer, int depth)
         {
             Space(s, ref i);
+            if (depth > 128) throw new FormatException("JSON nesting exceeds limit");
             if (i >= s.Length)
                 throw new FormatException("JSON ends early");
             char c = s[i];
             if (c == '{')
-                return Obj(s, ref i);
+                return Obj(s, ref i, strict, depth + 1);
             if (c == '[')
-                return Arr(s, ref i);
+                return Arr(s, ref i, strict, integer, depth + 1);
             if (c == '"')
                 return Str(s, ref i);
             if (Word(s, ref i, "true"))
@@ -44,7 +50,12 @@ namespace Blendity.LiveLink
                 return false;
             if (Word(s, ref i, "null"))
                 return null;
-            return Num(s, ref i);
+            int start = i;
+            double number = Num(s, ref i);
+            if (integer && (s[start] < '0' || s[start] > '9' || (i - start > 1 && s[start] == '0') ||
+                s.IndexOfAny(new[] { '.', 'e', 'E' }, start, i - start) >= 0))
+                throw new FormatException("Expected unsigned integer in colliderSet");
+            return number;
         }
 
         static bool Word(string s, ref int i, string w)
@@ -55,7 +66,7 @@ namespace Blendity.LiveLink
             return true;
         }
 
-        static Dictionary<string, object> Obj(string s, ref int i)
+        static Dictionary<string, object> Obj(string s, ref int i, bool strict, int depth)
         {
             var d = new Dictionary<string, object>();
             i++;
@@ -71,7 +82,10 @@ namespace Blendity.LiveLink
                 string k = Str(s, ref i);
                 Space(s, ref i);
                 Expect(s, ref i, ':');
-                d[k] = Value(s, ref i);
+                // Legacy recorded frames can repeat bin. Only v2 sets require unique keys.
+                if (strict && d.ContainsKey(k)) throw new FormatException("Duplicate Live Link key " + k);
+                bool integer = strict && (k == "v" || k == "id" || k == "layer" || k == "mask" || k == "triangles");
+                d[k] = Value(s, ref i, strict, integer, depth);
                 Space(s, ref i);
                 if (i < s.Length && s[i] == ',')
                 {
@@ -83,7 +97,7 @@ namespace Blendity.LiveLink
             }
         }
 
-        static List<object> Arr(string s, ref int i)
+        static List<object> Arr(string s, ref int i, bool strict, bool integer, int depth)
         {
             var a = new List<object>();
             i++;
@@ -95,7 +109,7 @@ namespace Blendity.LiveLink
             }
             for (;;)
             {
-                a.Add(Value(s, ref i));
+                a.Add(Value(s, ref i, strict, integer, depth));
                 Space(s, ref i);
                 if (i < s.Length && s[i] == ',')
                 {

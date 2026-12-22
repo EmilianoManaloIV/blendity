@@ -7,6 +7,7 @@
 #include "../src/core/view_perf.h"
 #include "../src/core/project_files.h"
 #include "../src/editor/version_control.h"
+#include "../src/editor/editor_collaboration.h"
 #include "../src/core/allocator.h"
 #include "../src/render/canvas.h"
 #include "../src/render/colormanagement.h"
@@ -2769,6 +2770,123 @@ static void tests_round205() {
     CHECK(ed.window_count_for_test() == 1);
   });
 
+  test("command palette (0848): all matches remain reachable by arrows, paging and wheel after row 14", [] {
+    using namespace platform;
+    const auto path = fs::join(test_dir(), "0848-palette.txt");
+    std::string prefs = "workspace=Default\nkeymap_preset=Unity\n";
+    // Inject an isolated searchable subset through the real user shortcut preferences.
+    for (int i = 1; i <= 40; ++i) {
+      const auto n = std::to_string(i);
+      prefs += "useraction=user." + n + "|ProbeRows " + n + (i <= 15 ? " SetFifteen" : "") +
+               (i <= 14 ? " SetFourteen" : "") + (i == 1 ? " SetSingle" : "") + "|select Probe" + n + "\n";
+    }
+    CHECK(fs::write_file(path, prefs));
+    Editor ed;
+    ed.init_headless(1200, 800);
+    ed.prefs_for_test(path);
+    ed.load_prefs_for_test();
+    ed.record_buttons_for_test(true);
+    auto open = [&](const std::string &query) {
+      ed.step_frame_headless({key_ev(KEY_F3)});
+      ed.step_frame_headless(typed(query));
+      ed.step_frame_headless();
+    };
+    Recti row;
+    auto drawn = [&](const std::string &text) { return ed.button_rect_for_test("palette:" + text, row); };
+    open("ProbeRows");
+    CHECK(drawn("1-14 of 40 matches"));
+    for (int i = 0; i < 13; ++i) ed.step_frame_headless({key_ev(KEY_DOWN)});
+    CHECK(drawn("1-14 of 40 matches"));
+    ed.step_frame_headless({key_ev(KEY_DOWN)});
+    CHECK(drawn("2-15 of 40 matches"));
+    ed.step_frame_headless({key_ev(KEY_UP)});
+    ed.step_frame_headless(typed(" SetFourteen"));
+    CHECK(drawn("1-14 of 14 matches"));
+    ed.step_frame_headless(typed(" SetSingle"));
+    CHECK(drawn("1-1 of 1 match"));
+    ed.step_frame_headless(typed(" missing"));
+    CHECK(drawn("0 matches"));
+    ed.step_frame_headless({key_ev(KEY_DOWN)});
+    ed.step_frame_headless({key_ev(KEY_ENTER)});
+    CHECK(ed.last_palette_command_for_test().empty() && ed.ui_for_test().any_popup_open());
+    ed.step_frame_headless({key_ev(KEY_ESCAPE)});
+    open("SetFifteen");
+    CHECK(drawn("1-14 of 15 matches"));
+    ed.step_frame_headless({key_ev(KEY_PAGE_DOWN)});
+    ed.step_frame_headless({key_ev(KEY_DOWN)});
+    CHECK(drawn("2-15 of 15 matches") && drawn("ProbeRows 15 SetFifteen"));
+    ed.step_frame_headless({key_ev(KEY_ENTER)});
+    CHECK(ed.last_palette_command_for_test() == "action user.15");
+    CHECK(!ed.ui_for_test().any_popup_open());
+    open("ProbeRows");
+    CHECK(drawn("1-14 of 40 matches"));
+    if (!drawn("1-14 of 40 matches")) return;
+    const int x = row.x + 20, y = row.y + row.h / 2;
+    auto wheel = mouse_ev(EventType::Wheel, x, y);
+    wheel.wheel_y = -40;
+    ed.step_frame_headless({mouse_ev(EventType::MouseMove, x, y), wheel});
+    CHECK(drawn("27-40 of 40 matches") && drawn("ProbeRows 40"));
+    if (!drawn("ProbeRows 40")) return;
+    const int last = row.y + row.h / 2;
+    ed.step_frame_headless({mouse_ev(EventType::MouseDown, x, last)});
+    ed.step_frame_headless({mouse_ev(EventType::MouseUp, x, last)});
+    CHECK(ed.last_palette_command_for_test() == "action user.40");
+    CHECK(ed.palette_names_for_test("").front() == "ProbeRows 40");
+  });
+
+  test("command palette (0848): unavailable Unwrap explains the selection and dispatches once after correction", [] {
+    using namespace platform;
+    Editor ed;
+    ed.init_headless(1200, 800);
+    ed.record_buttons_for_test(true);
+    ed.command("favorite Unwrap (LSCM)");
+    ed.command("select Cube");
+    ed.step_frame_headless({key_ev(KEY_F3)});
+    ed.step_frame_headless(typed("unwrap"));
+    ed.step_frame_headless();
+    const auto previous = ed.palette_names_for_test("");
+    const auto steps = ed.undo_steps_for_test();
+    auto *cube = ed.scene().find_by_name("Cube");
+    CHECK(cube && cube->get<MeshFilter>() && cube->get<MeshFilter>()->mesh);
+    if (!cube || !cube->get<MeshFilter>() || !cube->get<MeshFilter>()->mesh) return;
+    const auto version = cube->get<MeshFilter>()->mesh->version;
+    ed.clear_selection_for_test();  // Change the target after drawing an available result.
+    ed.step_frame_headless({key_ev(KEY_ENTER)});
+    Recti row;
+    CHECK(ed.button_rect_for_test("palette:No mesh selected. Select a mesh in the Hierarchy.", row));
+    CHECK(ed.button_rect_for_test("palette:Unwrap (LSCM)", row));
+    const int x = row.x + 20, y = row.y + row.h / 2;
+    ed.step_frame_headless({mouse_ev(EventType::MouseDown, x, y)});
+    ed.step_frame_headless({mouse_ev(EventType::MouseUp, x, y)});
+    CHECK(ed.ui_for_test().any_popup_open() && ed.last_palette_command_for_test().empty());
+    CHECK(ed.palette_names_for_test("") == previous && ed.undo_steps_for_test() == steps);
+    CHECK(cube->get<MeshFilter>()->mesh->version == version);
+    ed.command("select Cube");
+    ed.step_frame_headless({key_ev(KEY_ENTER)});
+    ed.step_frame_headless();
+    CHECK(!ed.ui_for_test().any_popup_open() && ed.last_palette_command_for_test() == "uv unwrap");
+    CHECK(ed.undo_steps_for_test() == steps + 1 && ed.undo_label_for_test(0) == "UV: unwrap");
+    CHECK(ed.palette_names_for_test("").front() == "Unwrap (LSCM)");
+    CHECK(ed.favorites_for_test() == std::vector<std::string>{"Unwrap (LSCM)"});
+  });
+
+  test("command palette (0848): UV toolbar and command dispatch share the same selection prerequisite", [] {
+    Editor ed;
+    ed.init_headless(1200, 800);
+    ed.record_buttons_for_test(true);
+    ed.command("layout UV Unwrapping");
+    ed.clear_selection_for_test();
+    ed.step_frame_headless();
+    ed.step_frame_headless();
+    const auto &reasons = ed.ui_for_test().disabled_reasons;
+    CHECK(reasons.count("Unwrap") && reasons.at("Unwrap") == "No mesh selected. Select a mesh in the Hierarchy.");
+    ed.command("palette run unwrap");
+    CHECK(ed.last_palette_command_for_test().empty());
+    ed.command("select Cube");
+    ed.step_frame_headless();
+    CHECK(!reasons.count("Unwrap"));
+  });
+
   test("Quick Favorites: favorite adds a command for this layout, Shift+Q lists it, it runs from there, and the preferences keep it; the status bar says what the mouse does and offers Undo; Add Component lists what was added last; the splitter's grab zone is 8 pixels", [] {
     Editor ed;
     ed.init_headless(1200, 800);
@@ -4057,6 +4175,33 @@ static void tests_round392() {
   });
 }
 
+namespace bl {
+struct PaintTurnTests {
+  // Like the paint stroke command, but with two turns at serials zero and one.
+  static void smudge(Editor &ed, Vec2 start, int stationary) {
+    const Recti view = ed.scene_rect_;
+    const bool began = ed.paint_begin_stroke(view, start.x, start.y);
+    CHECK(began);
+    if (!began) return;
+    auto dab = [&](Vec2 p) {
+      ed.paint_dab(view, p.x, p.y, 1.0f);
+      ed.paint_last_px_ = p;
+    };
+    for (int i = 0; i < stationary; ++i) dab(start);
+    dab(start);
+    dab(start + Vec2(8, 0));
+    for (Vec2 turn : {Vec2(8, 8), Vec2(16, 8)}) {
+      const Vec2 previous = ed.paint_dab_centroid_prev_;
+      dab(start + turn);
+      const Vec2 step = ed.paint_dab_centroid_prev_ - previous;
+      CHECK(length(step) > 0.5f && length(ed.paint_smudge_dir_ - step) < 1e-5f);
+    }
+    dab(start + Vec2(24, 8));
+    ed.paint_end_stroke();
+  }
+};
+}  // namespace bl
+
 static void tests_round267() {
   test("the painterly brush (ADR 0083): a Bristle stamp has several peaks inside the disc and a Round one, a Flat tip turned 90 degrees swaps its extents; a wet blue stroke over red ends between them; jitter 0 paints the exact colour and jitter 0.2 in value stays within it; a checker grain halves the painted texels; Smudge pulls a patch's edge along the drag", [] {
     Editor ed;
@@ -4162,7 +4307,7 @@ static void tests_round267() {
     ed.command("paint jitter 0 0 0");
     ed.command("undo");
     /* Grain: a 2 x 2 checker at scale 1 lets every other texel through - about half the texels. */
-    const std::string grain = fs::join(scratch_project(), "grain.png");
+    const std::string grain = fs::join(scratch_project(), "grain 2.png");
     {
       const uint32_t px4[4] = {0xFFFFFFFFu, 0xFF000000u, 0xFF000000u, 0xFFFFFFFFu};
       CHECK(write_png(grain, px4, 2, 2, 2, false));
@@ -4171,9 +4316,21 @@ static void tests_round267() {
     const size_t plain = count();
     ed.command("undo");
     ed.command("paint grain " + grain + " 16");
+    CHECK(b.grain_scale == 16.0f);
     stroke(px.x - 40.0f, px.x + 40.0f, 8);
     const size_t grained = count();
     ed.command("paint grain off");
+    ed.command("undo");
+    ed.command("paint grain " + grain);
+    CHECK(b.grain_scale == 16.0f);
+    ed.command("paint grain " + grain + ".missing.png 3");
+    CHECK(b.grain_scale == 16.0f);
+    stroke(px.x - 40.0f, px.x + 40.0f, 8);
+    CHECK(b.grain_scale == 16.0f && count() == grained);
+    ed.command("paint grain OFF");
+    ed.command("undo");
+    stroke(px.x - 40.0f, px.x + 40.0f, 8);
+    CHECK(count() == plain);
     ed.command("undo");
     std::printf("    grain: %zu texels with a 2 x 2 checker at 16 texels a cell against %zu without (the dilation fills two texels of each hole's rim)\n", grained, plain);
     CHECK(grained > 0 && grained < plain * 0.85f);
@@ -4221,6 +4378,30 @@ static void tests_round267() {
     }
     std::printf("    smudge: %zu red texels before, %zu after; the red's centre moved from texel column %.1f to %.1f (the screen drag runs toward %s in this face's texels: the paint goes with it)\n", red_before, red_after, cx_before, cx_after, drag_sign > 0.0f ? "+x" : "-x");
     CHECK(red_before > 0 && red_after > red_before && (cx_after - cx_before) * drag_sign > 1.0f);
+    // 0892: the same turns before and across rollover must pull the same paint.
+    if (!im) return;
+    ed.command("undo");
+    ed.command("paint brush smudge");
+    const Vec2 start(px.x - 30.0f, px.y);
+    PaintTurnTests::smudge(ed, start, 0);
+    const auto reference_color = im->color;
+    const auto reference_cover = im->cover;
+    ed.command("undo");
+    PaintTurnTests::smudge(ed, start, 252);
+    CHECK(im->color == reference_color && im->cover == reference_cover);
+    ed.command("undo");
+    ed.command("paint brush round");
+    // 0892: a press plus 254 samples must contribute all 255 increments, including serial zero.
+    ed.command("undo");
+    CHECK(count() == 0);
+    b.flow = 1.0f / 255.0f;
+    b.opacity = b.hardness = 1.0f;
+    b.pressure = 0;
+    stroke(px.x, px.x, 254);
+    const auto full = ed.paint_images_for_test();
+    CHECK(full && std::find(full->cover.begin(), full->cover.end(), 255) != full->cover.end());
+    ed.command("undo");
+    CHECK(count() == 0);
     ed.command("paint off");
   });
 }
@@ -5622,7 +5803,7 @@ static void tests_round308() {
         const int top = pane.y + 28;
         if (pane.w <= 0 || (r.y >= top && r.bottom() <= pane.bottom())) return true;
         platform::Event w;
-        w.type = ET::Wheel, w.x = pane.x + pane.w / 2, w.y = pane.y + pane.h / 2, w.wheel_y = r.y < top ? 1.0f : -1.0f;
+        w.type = ET::Wheel, w.x = pane.x + (kind == WindowKind::Render ? std::min(100, pane.w / 5) : pane.w / 2), w.y = pane.y + pane.h / 2, w.wheel_y = r.y < top ? 1.0f : -1.0f;
         ed.step_frame_headless({mouse_ev(ET::MouseMove, w.x, w.y)});
         ed.step_frame_headless({w});
       }
@@ -8002,6 +8183,11 @@ static void tests_round411() {
     const std::string mark = ed.perf_mark("two frames");
     std::printf("    %s\n", mark.c_str());
     CHECK(mark.find("perf mark two frames:") == 0 && mark.find("over 2 frame(s)") != std::string::npos && mark.find("the longest") != std::string::npos);
+    // Round 907: run this filter in separate processes with frame phases off and on.
+    const char *phases = std::getenv("BLENDITY_FRAME_PHASES");
+    const bool detailed = phases && std::string(phases) == "1";
+    for (const char *phase : {"input events ", "job landing ", "geometry gather ", "mesh uploads "})
+      CHECK((mark.find(phase) != std::string::npos) == detailed);
     const std::string status = ed.perf_status_text();
     std::printf("    %s\n", status.c_str());
     CHECK(status.find("frame ") == 0 && status.find("deferred") != std::string::npos && status.find("jobs: none") != std::string::npos && status.find("views: ") != std::string::npos);
@@ -18118,6 +18304,61 @@ static void tests_project_recovery_0835() {
     CHECK(disk::is_empty(outside));
   });
 
+  test("0903: recovery compares complete binary scenes and ignores empty history entries", [] {
+    const auto root = test_run_dir(test_dir(), test_run_stamp(), 903);
+    std::string error, data;
+    CHECK(pf::create(root, error));
+    const std::string first(2 * 65536 + 1, '\0');
+    CHECK(pf::checkpoint(root, "Original", first, error));
+    const auto initial = pf::history(root);
+    CHECK(initial.size() == 1);
+    if (initial.size() != 1) return;
+    const auto dir = disk::u8path(initial.front()).parent_path();
+    const auto stale = (dir / "auto-20991231235959-4102444799000000-Stale.scene").u8string();
+    CHECK(fs::write_file(stale, ""));
+    CHECK(!pf::recovery_path(root, stale));
+    CHECK(pf::checkpoint(root, "Repeat", first, error));
+    CHECK(pf::history(root) == initial);
+    auto edited = first;
+    edited.back() = 'Z';
+    CHECK(pf::checkpoint(root, "Edited", edited, error));
+    const auto versions = pf::history(root);
+    CHECK(versions.size() == 2);
+    if (versions.size() != 2) return;
+    CHECK(fs::read_file(versions.front(), data) && data == edited);
+    CHECK(fs::read_file(initial.front(), data) && data == first);
+    CHECK(fs::exists(stale));
+
+    edited.resize(2 * 65536);
+    CHECK(pf::checkpoint(root, "Shorter", edited, error));
+    const auto shorter = pf::history(root);
+    CHECK(shorter.size() == 3);
+    CHECK(pf::checkpoint(root, "Repeat", edited, error));
+    CHECK(pf::history(root) == shorter);
+    edited[65536] = 'X';
+    CHECK(pf::checkpoint(root, "Boundary", edited, error));
+    const auto changed = pf::history(root);
+    CHECK(changed.size() == 4);
+    if (changed.size() == 4)
+      CHECK(fs::read_file(changed.front(), data) && data == edited);
+  });
+
+  test("0903: blocked recovery storage preserves the saved scene and project entry", [] {
+    const auto root = test_run_dir(test_dir(), test_run_stamp(), 903);
+    std::string error, scene, data;
+    CHECK(pf::create(root, error));
+    CHECK(pf::reserve_scene(root, "Saved", scene, error));
+    CHECK(pf::replace_scene(scene, "original"));
+    CHECK(pf::remember(root, scene, error));
+    const auto blocked = fs::join(root, ".blendity-recovery");
+    CHECK(fs::write_file(blocked, "occupied"));
+    CHECK(!pf::checkpoint(root, "Edit", "unsaved", error));
+    CHECK(!error.empty() && pf::history(root).empty());
+    CHECK(pf::entry(root) == scene);
+    CHECK(fs::read_file(scene, data) && data == "original");
+    CHECK(fs::read_file(blocked, data) && data == "occupied");
+  });
+
   test("0835: interrupted and repeated checkpoints preserve the last good copy and retain 24 finished versions", [] {
     const auto root = test_run_dir(test_dir(), test_run_stamp(), 835);
     std::string error, data;
@@ -18130,6 +18371,8 @@ static void tests_project_recovery_0835() {
     CHECK(dir.parent_path() == disk::absolute(disk::u8path(root)));
     CHECK(dir.filename() != "Assets");
     const auto partial = (dir / ".pending-interrupted").u8string();
+    const auto empty = (dir / "auto-20991231235959-4102444799000000-Empty.scene").u8string();
+    CHECK(fs::write_file(empty, ""));
     CHECK(fs::write_file(partial, "partial"));
     CHECK(!pf::recovery_path(root, partial));
     CHECK(pf::checkpoint(root, "First", "0", error));
@@ -18144,6 +18387,7 @@ static void tests_project_recovery_0835() {
       CHECK(fs::read_file(kept[i], data) && data == std::to_string(26 - int(i)));
     }
     CHECK(!fs::exists(initial.front()));
+    CHECK(fs::exists(empty));
   });
 
 #ifndef _WIN32
@@ -18292,7 +18536,1745 @@ static void tests_project_recovery_0835() {
   });
 }
 
+static void tests_selection_0854() {
+  struct Input {
+    static void settle(Editor &ed) { for (int i = 0; i < 3; ++i) ed.step_frame_headless(); }
+    static void click(Editor &ed, int x, int y) {
+      using T = platform::EventType;
+      for (auto type : {T::MouseMove, T::MouseDown, T::MouseUp}) ed.step_frame_headless({mouse_ev(type, x, y)});
+      settle(ed);
+    }
+    static bool click(Editor &ed, const std::string &name) {
+      Recti r;
+      if (!ed.button_rect_for_test(name, r) || r.empty()) return false;
+      click(ed, r.x + r.w / 2, r.y + r.h / 2);
+      return true;
+    }
+    static void key(Editor &ed, int k, int mods = 0) {
+      auto event = key_ev(k, mods);
+      ed.step_frame_headless({event});
+      event.type = platform::EventType::KeyUp;
+      ed.step_frame_headless({event});
+      settle(ed);
+    }
+    static void move(Editor &ed, WindowKind target) {
+      const Recti r = ed.window_rect_for_test(target);
+      CHECK(!r.empty());
+      ed.step_frame_headless({mouse_ev(platform::EventType::MouseMove, r.x + r.w / 2, r.y + r.h / 2)});
+      settle(ed);
+    }
+  };
+  test("0854: the nearer namesake is picked, the Hierarchy reaches the other and navigation keeps selection", [] {
+    Editor ed;
+    ed.init_headless(1740, 820);
+    ed.record_buttons_for_test(true);
+    ed.dock_reset_for_test("H(0.180,L(2:0),L(0:0))");
+    ed.command("create Cube");
+    auto *far = ed.active_object_for_test();
+    ed.command("create Cube");
+    auto *nearer = ed.active_object_for_test();
+    CHECK(far && nearer && far != nearer);
+    if (!far || !nearer || far == nearer) return;
+    far->name = nearer->name = "Twin";
+    far->set_world_position({0, 0.5f, 2});
+    nearer->set_world_position({0, 0.5f, -2});
+    const auto front = std::to_string(nearer->id), back = std::to_string(far->id);
+    ed.clear_selection_for_test();
+    ed.command("camera 0 0 8 0 0.5 0");
+    Input::settle(ed);
+    int x = 0, y = 0;
+    CHECK(ed.project_to_window(nearer->world_position(), x, y));
+    const auto depth = ed.undo_steps_for_test();
+    Input::click(ed, x, y);
+    Recti hit;
+    CHECK(ed.active_object_for_test() == nearer && ed.focused_window_for_test() == (int)WindowKind::Scene);
+    CHECK(ed.button_rect_for_test("hierarchy:active:#" + front, hit) && ed.button_rect_for_test("scene:active:#" + front, hit));
+    CHECK(Input::click(ed, "hierarchy:id:" + back));
+    CHECK(ed.active_object_for_test() == far && ed.focused_window_for_test() == (int)WindowKind::Hierarchy);
+    CHECK(ed.button_rect_for_test("hierarchy:active:#" + back, hit) && ed.button_rect_for_test("scene:active:#" + back, hit));
+    Input::key(ed, platform::KEY_DOWN);
+    CHECK(ed.active_object_for_test() == nearer);
+    Input::move(ed, WindowKind::Scene);
+    const float dist = ed.scene_camera_for_test().distance;
+    auto wheel = mouse_ev(platform::EventType::Wheel, x, y);
+    wheel.wheel_y = 1;
+    ed.step_frame_headless({wheel});
+    CHECK(ed.scene_camera_for_test().distance < dist && ed.active_object_for_test() == nearer);
+    CHECK(ed.undo_steps_for_test() == depth);
+  });
+  test("0854: the full active object ID stays left of the Hierarchy scrollbar", [] {
+    Editor ed;
+    ed.init_headless(1480, 700);
+    ed.record_buttons_for_test(true);
+    ed.dock_reset_for_test("H(0.220,L(2:0),L(0:0))");
+    const auto id = ed.scene().create("A very long object name beside its fully visible number")->id;
+    for (int i = 0; i < 120; ++i) ed.scene().create("Filler");
+    Input::settle(ed);
+    CHECK(Input::click(ed, "hierarchy:id:" + std::to_string(id)));
+    const Recti body = ed.hierarchy_body_for_test();
+    const auto tag = "#" + std::to_string(id);
+    Recti badge;
+    CHECK(ed.button_rect_for_test("hierarchy:active:" + tag, badge));
+    CHECK(badge.w >= ed.text_width_for_test(tag) + ed.ui_for_test().px(8));
+    CHECK(badge.right() == body.right() - ed.ui_for_test().px(10));
+  });
+  test("0854: Game chooses a same-named camera by identity and preserves object selection", [] {
+    Editor ed;
+    ed.init_headless(1200, 740);
+    ed.record_buttons_for_test(true);
+    ed.command("select Cube");
+    auto *object = ed.active_object_for_test();
+    auto *a = ed.scene().create("Shot");
+    auto *b = ed.scene().create("Shot");
+    b->name = a->name = "Shot";
+    a->add<Camera>();
+    b->add<Camera>();
+    const auto first = "#" + std::to_string(a->id) + " Shot";
+    const auto second = "#" + std::to_string(b->id) + " Shot";
+    ed.scene().active_camera = a->id;
+    ed.command("window Game");
+    Input::settle(ed);
+    CHECK(Input::click(ed, "game:camera:" + first));
+    CHECK(Input::click(ed, "menu:" + second));
+    GameObject *owner = nullptr;
+    Recti r;
+    CHECK(ed.main_camera_for_test(&owner) && owner == b && ed.scene().active_camera == b->id);
+    CHECK(ed.button_rect_for_test("game:camera:" + second, r));
+    CHECK(ed.focused_window_for_test() == (int)WindowKind::Game && object && ed.active_object_for_test() == object);
+  });
+  test("0854: History keeps image Undo on an empty scene stack and names the pointer's shortcut target", [] {
+    Editor ed;
+    ed.init_headless(1440, 820);
+    ed.record_buttons_for_test(true);
+    ed.dock_reset_for_test("H(0.660,L(19:0),L(23:0))");
+    const auto png = fs::join(test_dir(), "0854-image.png");
+    std::vector<uint32_t> pixels(40 * 30, 0xFF808080u);
+    CHECK(write_png(png, pixels.data(), 40, 30, 40));
+    ed.command("develop open " + png);
+    ed.command("develop set Exposure.Exposure 1");
+    Input::settle(ed);
+    auto &image = ed.edit_doc_for_test();
+    CHECK(ed.undo_steps_for_test() == 0 && image.can_undo());
+    CHECK(Input::click(ed, "history:image:undo"));
+    CHECK(image.can_redo() && ed.undo_steps_for_test() == 0);
+    CHECK(Input::click(ed, "history:image:redo"));
+    const auto count = image.undo_count();
+    ed.mark_changed_for_test("Scene only");
+    Input::move(ed, WindowKind::Editing);
+    Recti r;
+    CHECK(ed.button_rect_for_test("history:target:Editing", r));
+    Input::key(ed, platform::KEY_Z, platform::MOD_CTRL);
+    CHECK(image.undo_count() + 1 == count && ed.undo_steps_for_test() == 1);
+    Input::move(ed, WindowKind::History);
+    CHECK(ed.button_rect_for_test("history:target:Scene", r));
+    Input::key(ed, platform::KEY_Z, platform::MOD_CTRL);
+    CHECK(image.undo_count() + 1 == count && ed.undo_steps_for_test() == 0);
+    CHECK(Input::click(ed, "history:image:redo"));
+    CHECK(image.undo_count() == count && ed.history_rows_for_test().future.size() == 1);
+  });
+}
+
+static void tests_guidance_0849() {
+  test("0849: personal guidance changes independently, follows detached windows, survives restart and resets alone", [] {
+    const auto dir = test_run_dir(test_dir(), test_run_stamp(), 8491);
+    CHECK(fs::make_dirs(dir));
+    const auto path = fs::join(dir, "prefs.txt");
+    CHECK(fs::write_file(path, "workspace=Default\ntheme=Light\n"));
+    {
+      Editor ed;
+      ed.init_headless(1800, 960);
+      ed.prefs_for_test(path);
+      ed.load_prefs_for_test();
+      ed.record_buttons_for_test(true);
+      ed.command("layout Default");
+      ed.command("keymap bind view.frame Shift+F");
+      const auto &u = ed.ui_for_test();
+      const int height = u.row_h();
+      const float scale = u.scale;
+      const int other = ed.open_window_for_test(WindowKind::Profiler, 800, 600);
+      CHECK(other > 0);
+      if (other <= 0) return;
+      auto present = [&](const char *key) {
+        Recti rect;
+        return ed.button_rect_for_test(key, rect);
+      };
+      auto settle = [&] { for (int i = 0; i < 3; ++i) ed.step_frame_headless(); };
+      settle();
+      CHECK(!u.brief_tips && !u.roomy_rows && present("status:hint") && present("overlay:Persp"));
+      ed.command("preferences");
+      settle();
+      auto click = [&](const char *key) {
+        Recti rect;
+        if (!ed.button_rect_for_test(key, rect)) return false;
+        r34_click(ed, rect.x + rect.w / 2, rect.y + rect.h / 2);
+        settle();
+        return true;
+      };
+      Recti layout_only;
+      CHECK(ed.button_rect_for_test("Load Layout Only", layout_only));
+      CHECK(layout_only.w >= ed.text_width_for_test("Load Layout Only") + u.px(8));
+      CHECK(click("pref:Brief tooltips"));
+      CHECK(u.brief_tips && present("status:hint") && present("overlay:Persp") && u.row_h() == height);
+      CHECK(click("pref:Status hints"));
+      CHECK(!present("status:hint") && present("status:?") && present("overlay:Persp"));
+      CHECK(click("pref:Viewport labels"));
+      CHECK(!present("overlay:Persp") && present("overlay:Edit Mode"));
+      CHECK(click("pref:Roomier rows"));
+      CHECK(u.row_h() > height && u.scale == scale);
+      const auto *w = ed.window_for_test(other);
+      CHECK(w && w->ui.roomy_rows && w->ui.brief_tips);
+      ed.close_dialog_for_test();
+      settle();
+      ed.command("layout Tall");
+      CHECK(u.roomy_rows && u.brief_tips);
+      ed.command("layout Default");
+      ed.save_prefs_for_test();
+    }
+    Editor ed;
+    ed.init_headless(1800, 960);
+    ed.prefs_for_test(path);
+    ed.load_prefs_for_test();
+    ed.record_buttons_for_test(true);
+    ed.step_frame_headless();
+    Recti r;
+    const auto &u = ed.ui_for_test();
+    CHECK(u.brief_tips && u.roomy_rows && !ed.button_rect_for_test("status:hint", r) && !ed.button_rect_for_test("overlay:Persp", r));
+    const int id = ed.open_window_for_test(WindowKind::Game, 800, 600);
+    auto *other = ed.window_for_test(id);
+    CHECK(other && other->ui.brief_tips && other->ui.roomy_rows);
+    ed.step_frame_headless();
+    const auto keys = ed.shortcut_text_for_test("view.frame");
+    CHECK(keys == "Shift+F");
+    const auto saved = ed.ui_file_text_for_test();
+    ed.command("preferences");
+    for (int i = 0; i < 3; ++i) ed.step_frame_headless();
+    const bool reset = ed.button_rect_for_test("Reset Guidance", r);
+    CHECK(reset);
+    if (reset) r34_click(ed, r.x + r.w / 2, r.y + r.h / 2);
+    for (int i = 0; i < 3; ++i) ed.step_frame_headless();
+    CHECK(!u.brief_tips && !u.roomy_rows && ed.button_rect_for_test("status:hint", r) && ed.button_rect_for_test("overlay:Persp", r));
+    CHECK(other && !other->ui.brief_tips && !other->ui.roomy_rows);
+    CHECK(ed.theme_name_for_test() == "Light" && ed.shortcut_text_for_test("view.frame") == keys);
+    CHECK(ed.ui_file_text_for_test() == saved);
+  });
+
+  test("0849: layout-only import ignores foreign shortcuts, tools, scale and personal choices and refuses a broken dock", [] {
+    Editor ed;
+    ed.init_headless(1280, 720);
+    ed.command("keymap bind view.frame Shift+F");
+    ed.command("panel add Mine Create Cube");
+    ed.command("favorite Smart UV Project");
+    ed.command("ui guidance brief on");
+    ed.command("ui guidance roomy on");
+    const auto file = fs::join(test_dir(), "0849 borrowed.blendity-ui");
+    const auto before = ed.ui_file_text_for_test();
+    CHECK(before.find("panel=Mine|") != std::string::npos && before.find("brief_tips=") == std::string::npos);
+    for (const char *bad : {"H(bad,L(0:0),L(1:0))", "L(99:0)", "L(0:2)", "L(0,0:0)", "L(0:0)junk", "L(999999999999999:0)"}) {
+      CHECK(fs::write_file(file, std::string("layout=") + bad + "\n"));
+      ed.command("ui layout " + file);
+      CHECK(ed.ui_file_text_for_test() == before);
+    }
+    const std::string layout = "H(0.500,L(0:0),L(1:0))";
+    CHECK(fs::write_file(file, "layout=" + layout + "\r\nkeymap_preset=Blender\nkeymap=\nui_scale=2\nfavorites=Default|Undo\n"
+                               "panel=Foreign|Delete\nuseraction=user.2|Replace|delete\nbrief_tips=0\nroomy_rows=0\n"));
+    const auto old = ed.dock_serialize_for_test();
+    ed.command("ui layout " + file);
+    CHECK(ed.dock_serialize_for_test() == layout);
+    auto expected = before;
+    const auto offset = expected.find("layout=" + old);
+    CHECK(offset != std::string::npos);
+    if (offset != std::string::npos) expected.replace(offset + 7, old.size(), layout);
+    CHECK(ed.ui_file_text_for_test() == expected);
+    ed.command("ui load blender");
+    CHECK(ed.ui_for_test().brief_tips && ed.ui_for_test().roomy_rows);
+    ed.command("ui guidance reset");
+    CHECK(!ed.ui_for_test().brief_tips && !ed.ui_for_test().roomy_rows);
+  });
+
+  test("0849: brief tooltips keep full multiline disabled reasons and elided labels", [] {
+    auto tip = [](bool brief, bool disabled, int width, const char *help = "Bake lighting.\nUses the current scene.") {
+      ui::Context u;
+      u.brief_tips = brief;
+      Image image;
+      image.resize(500, 200);
+      u.in.mx = 16;
+      u.in.my = 18;
+      for (double now : {1.0, 2.0, 3.0}) {
+        u.begin_frame(&image, now);
+        u.button_enabled({10, 10, width, 26}, "Update Lighting", !disabled, "Missing lights.\nAdd a light first.");
+        u.tooltip(help);
+        u.end_frame();
+      }
+      return u.tooltip_text_for_test();
+    };
+    CHECK(tip(false, false, 200) == "Bake lighting.\nUses the current scene.");
+    CHECK(tip(true, false, 200) == "Bake lighting.");
+    CHECK(tip(true, false, 200, "Bake the\nactive scene.\nExtra detail.") == "Bake the\nactive scene.");
+    CHECK(tip(true, true, 200) == "Missing lights.\nAdd a light first.");
+    CHECK(tip(true, true, 48) == "Update Lighting\nMissing lights.\nAdd a light first.");
+    CHECK(tip(true, false, 48).find("Update Lighting") == 0);
+  });
+}
+
+/* Inspector properties (0851). The query is opened from the Transform menu,
+ * the same temporary filter the person sees in each Inspector window. */
+static void tests_inspector_fields_0851() {
+  using ET = platform::EventType;
+  using Unit = ui::NumberUnit;
+  test("Inspector (0851): lengths and angles use local units and reject incompatible suffixes", [] {
+    double d = 0;
+    CHECK(ui::eval_number("1ft + 2in + 25mm + 3cm", d, 0, 0, 1, Unit::Metres));
+    CHECK_NEAR(d, 0.4106, 1e-8);
+    CHECK(ui::eval_number("+=L(1m, 200cm)", d, 4, 1, 3, Unit::Metres));
+    CHECK_NEAR(d, 5.5, 1e-8);
+    CHECK(ui::eval_number("1rad + 90 deg", d, 0, 0, 1, Unit::Degrees));
+    CHECK_NEAR(d, 147.2957795, 1e-6);
+    CHECK(!ui::eval_number("5cm", d));
+    CHECK(!ui::eval_number("2m", d, 0, 0, 1, Unit::Degrees));
+    CHECK(!ui::eval_number("9deg", d, 0, 0, 1, Unit::Metres));
+    CHECK(!ui::eval_number("1cm +", d, 0, 0, 1, Unit::Metres));
+    CHECK(!ui::eval_number("1cm2", d, 0, 0, 1, Unit::Metres));
+    CHECK(ui::eval_number("sqrt(9)*2", d) && d == 6);
+  });
+  test("Inspector (0851): precision, bounds and Escape during a scrub or typed entry", [] {
+    ui::Context u;
+    Image img;
+    img.resize(200, 60);
+    float v = 2;
+    auto frame = [&](ui::Input input) {
+      u.in = input;
+      u.begin_frame(&img, 0);
+      u.float_field(123, {0, 0, 150, 30}, v, 0.5f, -4, 8);
+      u.end_frame();
+    };
+    ui::Input press{};
+    press.mx = press.my = 10;
+    press.pressed[0] = press.down[0] = true;
+    frame(press);
+    auto move = press;
+    move.pressed[0] = false;
+    move.mx = 18;
+    move.mods = platform::MOD_ALT;
+    frame(move);
+    CHECK_NEAR(v, 3, 1e-6);
+    move.mods = platform::MOD_SHIFT;
+    frame(move);
+    CHECK_NEAR(v, 8, 1e-6);
+    move.mods = 0;
+    move.key_pressed[platform::KEY_ESCAPE] = true;
+    frame(move);
+    CHECK(v == 2 && !u.any_active() && !u.in.key_pressed[platform::KEY_ESCAPE]);
+    auto release = move;
+    release.key_pressed[platform::KEY_ESCAPE] = false;
+    release.down[0] = false;
+    release.released[0] = true;
+    frame(release);
+    CHECK(v == 2 && !u.any_editing());
+    u.begin_edit(123, "2", true);
+    ui::Input input{};
+    input.text = "7";
+    frame(input);
+    input.text.clear();
+    input.key_pressed[platform::KEY_ESCAPE] = true;
+    frame(input);
+    CHECK(v == 2 && !u.any_editing() && !u.in.key_pressed[platform::KEY_ESCAPE]);
+    u.defer_scrubs = true;
+    frame(press);
+    move.key_pressed[platform::KEY_ESCAPE] = false;
+    frame(move);
+    CHECK(v == 2);
+    frame(release);
+    CHECK(v == 6);
+  });
+  auto click = [](Editor &ed, Recti r, int button = 0) {
+    if (r.w < 1 || r.h < 1) return false;
+    const int x = r.x + r.w / 2, y = r.y + r.h / 2;
+    ed.step_frame_headless({mouse_ev(ET::MouseMove, x, y)});
+    ed.step_frame_headless({mouse_ev(ET::MouseDown, x, y, button)});
+    ed.step_frame_headless({mouse_ev(ET::MouseUp, x, y, button)});
+    ed.step_frame_headless();
+    return true;
+  };
+  auto rect = [](Editor &ed, const char *key) {
+    Recti r{};
+    if (!ed.button_rect_for_test(key, r)) return Recti{0, 0, 0, 0};
+    return r;
+  };
+  auto enter = [](Editor &ed, const char *text) {
+    ed.step_frame_headless(typed(text));
+    ed.step_frame_headless({key_ev(platform::KEY_ENTER)});
+    auto up = key_ev(platform::KEY_ENTER);
+    up.type = ET::KeyUp;
+    ed.step_frame_headless({up});
+  };
+  test("Inspector (0851): search folded properties, edit a bounded value, reset just it and restore folds", [&] {
+    Editor ed;
+    ed.init_headless(1600, 1000);
+    ed.record_buttons_for_test(true);
+    ed.set_essentials_for_test(true);
+    auto *g = ed.scene().create("Lamp 851");
+    auto *light = g->add<Light>();
+    light->bounce_intensity = 2.5f;
+    light->intensity = 3;
+    const auto id = g->id;
+    ed.select_for_test(id, false);
+    ed.mark_changed_for_test("Lamp");
+    ed.step_frame_headless();
+    CHECK(click(ed, rect(ed, "Fold")));
+    CHECK(rect(ed, "field:Intensity").w == 0);
+    CHECK(click(ed, ed.inspector_menu_rect_for_test("Transform")));
+    CHECK(click(ed, rect(ed, "menu:Find Properties")));
+    CHECK(rect(ed, "inspector:search").w > 0);
+    enter(ed, "inDIRECT");
+    CHECK(rect(ed, "field:Intensity").w == 0);
+    CHECK(rect(ed, "transform:Position").w == 0);
+    CHECK(click(ed, rect(ed, "field:Indirect Multiplier")));
+    enter(ed, "999");
+    CHECK(light->bounce_intensity == 8);
+    CHECK(click(ed, rect(ed, "label:Indirect Multiplier"), 1));
+    CHECK(click(ed, rect(ed, "menu:Reset to Default")));
+    ed.step_frame_headless();
+    CHECK(light->bounce_intensity == Light{}.bounce_intensity && light->intensity == 3);
+    ed.command("undo");
+    auto *restored = ed.scene().find(id);
+    CHECK(restored && restored->get<Light>() && restored->get<Light>()->bounce_intensity == 8);
+    ed.step_frame_headless();
+    CHECK(click(ed, rect(ed, "inspector:clear")));
+    CHECK(rect(ed, "field:Intensity").w == 0);
+    CHECK(rect(ed, "transform:Position").w > 0);
+  });
+  test("Inspector (0851): cancelling a single Light scrub leaves Undo, Redo and animation intact", [&] {
+    Editor ed;
+    ed.init_headless(1600, 1000);
+    ed.record_buttons_for_test(true);
+    auto *g = ed.scene().create("Lamp 851");
+    const auto id = g->id;
+    g->add<Light>()->intensity = 3;
+    ed.select_for_test(id, false);
+    ed.mark_changed_for_test("Lamp");
+    ed.step_frame_headless();
+    ed.command("anim new");
+    ed.step_frame_headless();
+    ed.scene().find(id)->get<Light>()->intensity = 5;
+    ed.mark_changed_for_test("Later intensity");
+    ed.step_frame_headless();
+    ed.command("undo");
+    ed.step_frame_headless();
+    ed.command("anim record on");
+    ed.command("anim frame 12");
+    ed.step_frame_headless();
+    ed.clear_scene_dirty_for_test();
+    const auto depth = ed.undo_depth_for_test();
+    const auto redo = ed.redo_label_for_test();
+    CHECK(depth > 0 && !redo.empty() && ed.anim_record_for_test());
+    const auto r = rect(ed, "field:Intensity");
+    CHECK(r.w > 0 && r.h > 0);
+    if (r.w <= 0 || r.h <= 0) return;
+    const int x = r.x + r.w / 2, y = r.y + r.h / 2;
+    auto drag = [&] {
+      ed.step_frame_headless({mouse_ev(ET::MouseMove, x, y)});
+      ed.step_frame_headless({mouse_ev(ET::MouseDown, x, y, 0)});
+      ed.step_frame_headless({mouse_ev(ET::MouseMove, x + 24, y)});
+    };
+    auto release = [&] {
+      ed.step_frame_headless({mouse_ev(ET::MouseUp, x + 24, y, 0)});
+      ed.step_frame_headless();
+    };
+    auto unchanged = [&] {
+      CHECK(ed.scene().find(id)->get<Light>()->intensity == 3);
+      CHECK(!ed.scene_dirty_for_test());
+      CHECK(ed.undo_depth_for_test() == depth && ed.redo_label_for_test() == redo);
+      const auto clip = ed.anim_clip_for_test();
+      CHECK(clip && !clip->find("", "Light.Intensity", 0));
+    };
+    drag();
+    unchanged();
+    ed.step_frame_headless({key_ev(platform::KEY_ESCAPE)});
+    auto up = key_ev(platform::KEY_ESCAPE);
+    up.type = ET::KeyUp;
+    ed.step_frame_headless({up});
+    release();
+    unchanged();
+    // Positive control: the same gesture, this time released, keys one edit.
+    CHECK(ed.anim_record_for_test());
+    drag();
+    release();
+    const auto clip = ed.anim_clip_for_test();
+    const auto *track = clip ? clip->find("", "Light.Intensity", 0) : nullptr;
+    CHECK(track && track->keys.size() == 1 && track->keys[0].frame == 12 && track->keys[0].value > 3);
+    CHECK(ed.undo_depth_for_test() == depth + 1 && ed.redo_label_for_test().empty());
+    ed.command("undo");
+    ed.step_frame_headless();
+    const auto restored = ed.anim_clip_for_test();
+    CHECK(restored && !restored->find("", "Light.Intensity", 0));
+    CHECK(ed.scene().find(id)->get<Light>()->intensity == 3);
+  });
+  test("Inspector (0851): mixed values, relative units, one Undo and pinned reset preserve the other object", [&] {
+    Editor ed;
+    ed.init_headless(1600, 1000);
+    ed.record_buttons_for_test(true);
+    auto *a = ed.scene().create("A851");
+    auto *b = ed.scene().create("B851");
+    a->set_local_position({4, 5, 6});
+    b->set_local_position({1, 2, 3});
+    const auto aid = a->id, bid = b->id;
+    ed.select_for_test(aid, false);
+    ed.select_for_test(bid, true);
+    ed.mark_changed_for_test("Pair");
+    ed.step_frame_headless();
+    auto type_x = [&](const char *text) {
+      auto x = rect(ed, "transform:Position");
+      x.x += x.w / 5;
+      x.w /= 7;
+      CHECK(click(ed, x));
+      enter(ed, text);
+    };
+    type_x("100cm");
+    CHECK(a->local().position == Vec3(1, 5, 6) && b->local().position == Vec3(1, 2, 3));
+    ed.command("undo");
+    a = ed.scene().find(aid);
+    b = ed.scene().find(bid);
+    CHECK(a && b);
+    if (!a || !b) return;
+    CHECK(a->local().position == Vec3(4, 5, 6) && b->local().position == Vec3(1, 2, 3));
+    ed.step_frame_headless();
+    type_x("+=25cm");
+    CHECK(a->local().position == Vec3(4.25f, 5, 6) && b->local().position == Vec3(1.25f, 2, 3));
+    ed.command("inspector lock");
+    ed.step_frame_headless();
+    CHECK(click(ed, rect(ed, "label:Position"), 1));
+    CHECK(click(ed, rect(ed, "menu:Reset to Default")));
+    ed.step_frame_headless();
+    CHECK(a->local().position == Vec3(4.25f, 5, 6) && b->local().position == Vec3(0, 0, 0));
+  });
+}
+
+namespace bl {
+// Invoke the actual deferred callback after changing its inputs. No unrelated
+// editor work runs while a test temporarily substitutes a project or grant.
+struct NoticeTests {
+  using End = Editor::NoticeEnd;
+  static void run() {
+    test("0923: startup keeps the status line and opening Console restores history without replaying warnings", [] {
+      Editor ed;
+      ed.init_headless(800, 600);
+      ed.dock_reset_for_test("L(2:0)");  // Hierarchy only, so the Console has not requested its history.
+      ed.set_clock_for_test(10);
+      auto occurrences = [&](const char *message) {
+        int n = 0;
+        for (const auto &t : ed.toasts_)
+          if (t.text == message) n += t.count;
+        return n;
+      };
+      Log::warn("0923 historical warning");
+      Log::info("0923 status");
+      ed.step_frame_headless();
+      CHECK(ed.log_seen_ > 0 && ed.log_.size() == 1);
+      if (ed.log_.size() != 1 || !ed.log_seen_) return;
+      const size_t skipped = ed.log_seen_;
+      // The frame can log its own messages. Compare the status against the line at the poll boundary.
+      std::vector<LogEntry> tail;
+      Log::fetch(skipped, tail);
+      CHECK(!tail.empty() && ed.log_.back().text == tail.front().text && ed.log_.back().level == tail.front().level);
+      CHECK(occurrences("0923 historical warning") == 0);
+      Log::warn("0923 current warning");
+      ed.step_frame_headless();
+      CHECK(ed.log_seen_ == skipped && occurrences("0923 current warning") == 1);
+      const size_t end = skipped + ed.log_.size();
+
+      // A warning written after the frame poll belongs to the next frame, including its fix.
+      ed.refuse("0923 next warning", "window Project", "Open Project");
+      // A stale Fix at the same absolute index must not claim the new warning after Clear.
+      auto stale = ed.refuse_pending_.back();
+      stale.line.generation ^= 1;
+      stale.cmd = "window Hierarchy";
+      ed.refuse_pending_.push_back(stale);
+      Log::warn("0923 next warning");  // A second editor reports the same refusal in this frame.
+      ed.restore_console_history();
+      ed.restore_console_history();
+      CHECK(ed.log_seen_ == 0 && ed.log_.size() == end && ed.toast_seen_ == end);
+      if (ed.log_.size() != end) return;
+      const auto last = ed.log_.begin() + skipped + 1;
+      const auto warning = std::find_if(ed.log_.begin(), last, [](const auto &e) { return e.text == "0923 historical warning"; });
+      CHECK(warning != last && std::any_of(warning, last, [](const auto &e) { return e.text == "0923 status"; }));
+      CHECK(occurrences("0923 next warning") == 0);
+      ed.step_frame_headless();
+      ed.step_frame_headless();
+      CHECK(occurrences("0923 historical warning") == 0 && occurrences("0923 current warning") == 1);
+      CHECK(occurrences("0923 next warning") == 2);
+      CHECK(std::any_of(ed.toasts_.begin(), ed.toasts_.end(), [](const auto &t) {
+        return t.text == "0923 next warning" && t.fix_cmd == "window Project" && t.notice;
+      }));
+    });
+    test("0923: a cleared and replaced Console log is detected even at the same line count", [] {
+      // Simulate a reader from the previous generation without clearing the shared process log.
+      Log::info("0923 replacement");
+      size_t generation = 0, skipped = 0;
+      std::vector<LogEntry> lines;
+      Log::poll(generation, skipped, lines, true);
+      CHECK(lines.size() == 1 && lines.back().text == "0923 replacement");
+      if (lines.size() != 1) return;
+      const size_t end = skipped + lines.size();
+      const size_t current = generation;
+      generation ^= 1;
+      lines.back().text = "0923 obsolete";
+      CHECK(Log::changed(generation, end));
+      CHECK(!Log::restore_prefix(generation, skipped, lines));
+      CHECK(lines.size() == 1 && lines.back().text == "0923 obsolete");
+      Log::poll(generation, skipped, lines, false);
+      CHECK(generation == current && skipped == 0 && lines.size() == end);
+      CHECK(!lines.empty() && lines.back().text == "0923 replacement");
+      CHECK(!Log::changed(generation, lines.size()));
+    });
+    test("Console actions (0853): a real refusal outlives its toast and runs once from Console", [] {
+      Editor ed;
+      ed.init_headless(1600, 1000);
+      ed.record_buttons_for_test(true);
+      ed.set_clock_for_test(10);
+      ed.command("select Cube");
+      ed.command("window Console");
+      ed.step_frame_headless();
+      ed.command("set Lighting.RealtimeGI false");
+      ed.run_action_for_test("lighting.update");
+      ed.step_frame_headless();
+      const auto it = std::find_if(ed.notices_.begin(), ed.notices_.end(), [](const auto &n) {
+        return n.command && std::string(n.command) == "set Lighting.RealtimeGI true";
+      });
+      CHECK(it != ed.notices_.end());
+      if (it == ed.notices_.end()) return;
+      const auto id = it->id;
+      ed.set_clock_for_test(16);
+      ed.step_frame_headless();
+      for (const auto &t : ed.toasts_) CHECK(t.notice != id);
+      auto click = [&](const std::string &key) {
+        ed.step_frame_headless();
+        Recti r;
+        if (!ed.button_rect_for_test(key, r)) return false;
+        const int x = r.x + r.w / 2, y = r.y + r.h / 2;
+        ed.step_frame_headless({mouse_ev(platform::EventType::MouseMove, x, y)});
+        ed.step_frame_headless({mouse_ev(platform::EventType::MouseDown, x, y, 0)});
+        ed.step_frame_headless({mouse_ev(platform::EventType::MouseUp, x, y, 0)});
+        ed.step_frame_headless();
+        return true;
+      };
+      CHECK(click("Actions"));
+      CHECK(ed.console_actions_);
+      CHECK(click("notice:" + std::to_string(id)));
+      CHECK(ed.scene().lighting.realtime_gi);
+      CHECK(ed.notice_find(id) && !ed.notice_find(id)->command);
+      ed.scene().lighting.realtime_gi = false;
+      ed.notice_request(id);
+      ed.step_frame_headless();
+      CHECK(!ed.scene().lighting.realtime_gi);
+      CHECK(click("Log"));
+      CHECK(!ed.console_actions_);
+      CHECK(click("Actions"));
+      CHECK(ed.console_actions_);
+      Log::warn("Console route 0853");
+      CHECK(click("toast:Console route 0853"));
+      CHECK(!ed.console_actions_);
+    });
+    test("Console actions (0853): deferred commands refuse replaced and deleted targets, changed projects, edits and revoked grants", [] {
+      Editor ed;
+      ed.init_headless(1280, 800);
+      ed.command("select Cube");
+      auto *g = ed.active_object();
+      CHECK(g && g->mesh_filter() && g->mesh_filter()->mesh);
+      if (!g || !g->mesh_filter() || !g->mesh_filter()->mesh) return;
+      ed.scene().lighting.realtime_gi = false;
+      auto refuse = [&](auto invalidate) {
+        const uint64_t id = ed.remember_action("set Lighting.RealtimeGI true");
+        CHECK(id && ed.notice_ready(*ed.notice_find(id)));
+        ed.notice_request(id);
+        auto call = std::move(ed.deferred_.back().fn);
+        ed.deferred_.pop_back();
+        invalidate();
+        CHECK(!ed.notice_ready(*ed.notice_find(id)));
+        call();
+        CHECK(!ed.scene().lighting.realtime_gi && !ed.notice_find(id)->command);
+      };
+      refuse([&] { g->mesh_filter()->mesh = std::make_shared<Mesh>(*g->mesh_filter()->mesh); });
+      refuse([&] { g->mesh_filter()->mesh->touch(); });
+      refuse([&] { ed.mark_changed("Edit"); });
+      const auto root = ed.project_root_;
+      refuse([&] { ed.project_root_ += "-another"; });
+      ed.project_root_ = root;
+      refuse([&] {
+        auto grant = std::make_shared<collab::SceneBase>();
+        grant->restricted = true;
+        ed.collab_base_ = grant;
+        ed.collab_bound_scene_ = ed.scene_.get();
+      });
+      ed.collab_base_.reset();
+      ed.collab_bound_scene_ = nullptr;
+      auto *other = ed.scene().create("Other");
+      auto *mf = other->add<MeshFilter>();
+      mf->mesh = std::make_shared<Mesh>(*g->mesh_filter()->mesh);
+      ed.select_for_test(other->id, false);
+      ed.select_for_test(g->id, true);
+      CHECK(ed.active_object() == g);
+      refuse([&] { mf->mesh = std::make_shared<Mesh>(*mf->mesh); });
+      ed.select_for_test(g->id, false);
+      refuse([&] { ed.scene().destroy(g); });
+    });
+    test("Console actions (0853): only fixed actions survive, cancelled jobs cannot be retargeted and history is bounded", [] {
+      Editor ed;
+      ed.init_headless(1280, 800);
+      CHECK(!ed.remember_action("open private/path"));
+      CHECK(!ed.remember_action("window Console; delete"));
+      ed.meshmaps_job_ = std::make_unique<Editor::MeshMapsJob>();
+      const auto id = ed.remember_action("meshmaps cancel");
+      CHECK(id && ed.notice_ready(*ed.notice_find(id)));
+      ed.notice_request(id);
+      ed.meshmaps_job_ = std::make_unique<Editor::MeshMapsJob>();
+      auto call = std::move(ed.deferred_.back().fn);
+      ed.deferred_.pop_back();
+      call();
+      CHECK(!ed.meshmaps_job_->cancel.load());
+      ed.meshmaps_job_.reset();
+      for (int i = 0; i < 65; ++i) ed.remember_action("window Project");
+      CHECK(!ed.notice_find(id) && ed.notices_.size() == 64);
+      Editor::JobSeen s;
+      s.label = s.key = "Saving private/path";
+      ed.jobs_end(s, 0);
+      CHECK(ed.notices_.back().end == End::Ended && !ed.notices_.back().command);
+      CHECK(std::string(ed.notices_.back().title) == "Save");
+    });
+    test("Console actions (0853): the mesh owner reports applied, cancelled, failed and superseded results", [] {
+      Editor ed;
+      ed.init_headless(1280, 800);
+      ed.command("select Cube");
+      auto *g = ed.active_object();
+      CHECK(g && g->mesh_filter() && g->mesh_filter()->mesh);
+      if (!g || !g->mesh_filter() || !g->mesh_filter()->mesh) return;
+      for (auto outcome : {End::Cancelled, End::Failed, End::Superseded, End::Applied}) {
+        const auto before = g->mesh_filter()->mesh;
+        auto job = std::make_unique<Editor::MeshOpJob>();
+        job->origin = ed.notice_context(g);
+        job->obj = g->id;
+        job->mesh_uid = before->uid.v;
+        job->version = before->version + (outcome == End::Superseded);
+        job->deform_version = before->deform_version;
+        job->result = std::make_shared<Mesh>(*before);
+        job->label = "Subdivide";
+        job->ok = outcome != End::Failed;
+        job->cancel.store(outcome == End::Cancelled);
+        job->done.store(true);
+        ed.mesh_job_ = std::move(job);
+        ed.mesh_job_poll();
+        CHECK(!ed.mesh_job_ && !ed.notices_.empty());
+        if (ed.notices_.empty()) return;
+        const auto &n = ed.notices_.back();
+        CHECK(n.end == outcome && n.ref.target == g->id && n.ref.mesh == before->uid.v && !n.command);
+        CHECK((before != g->mesh_filter()->mesh) == (outcome == End::Applied));
+      }
+    });
+  }
+};
+struct RenderStatusTests {
+  static bool shown(Editor &ed, const std::string &part) {
+    for (const auto &tip : ed.ui_.tooltip_texts)
+      if (tip.second.find(part) != std::string::npos) return true;
+    return false;
+  }
+
+  static void run() {
+    test("0859: Render keeps the completed camera and image size when the active camera changes", [] {
+      Editor ed;
+      ed.init_headless(1400, 900);
+      ed.record_buttons_for_test(true);
+      GameObject *a = ed.scene().create("East");
+      Camera *cam = a->add<Camera>();
+      cam->aspect_mode = 6;  // 1:1. The Sensor mode reapplies the selected film preset.
+      ed.scene().active_camera = a->id;
+      auto &rs = ed.scene().render;
+      rs.engine = 0;
+      rs.width = 160;
+      rs.height = 90;
+      rs.percent = 100;
+      rs.preview_percent = 50;
+      ed.start_final_render(true, false);
+      CHECK(ed.render_has_result_ && ed.render_img_.width == 80 && ed.render_img_.height == 80);
+      CHECK(ed.last_completed_render_.find("Preview 80x80 - East (#") == 0);
+      CHECK(ed.last_completed_render_.find("CPU raster") != std::string::npos);
+      a->name = "West";
+      ed.command("window Render");
+      ed.step_frame_headless();
+      CHECK(shown(ed, "Next camera: West (#"));
+      CHECK(shown(ed, "Full render: 160x160"));
+      CHECK(shown(ed, "Last completed: Preview 80x80 - East"));
+      CHECK(Editor::render_source_name(nullptr) == "Scene view");
+    });
+
+    test("0859: preview progress uses the worker target and a stopped zero-sample job exposes no image", [] {
+      Editor ed;
+      ed.init_headless(640, 360);
+      ed.scene().render.samples = 256;
+      ed.scene().render.preview_samples = 64;
+      ed.rendering_ = ed.render_preview_ = true;
+      ed.last_completed_render_ = "Previous";
+      ed.render_job_ = std::make_unique<Editor::RenderJob>();
+      auto &j = *ed.render_job_;
+      CHECK(ed.render_progress() < 0.0f);
+      j.preview = j.traced = true;
+      j.samples = 2;
+      j.target = 8;
+      CHECK(ed.render_progress() == 0.25f);
+      bool listed = false;
+      for (const auto &job : ed.jobs_for_test())
+        if (job.label == "Preview render") listed = job.progress == 0.25f;
+      CHECK(listed);
+      j.samples = 0;
+      j.img.resize(16, 16);
+      j.stop.store(true);
+      j.done.store(true);
+      ed.render_job_finish();
+      CHECK(!ed.render_has_result_ && !ed.rendering_);
+      CHECK(ed.last_completed_render_ == "Previous");
+      // The worker completed its final pass but the editor has not polled it yet.
+      ed.render_source_ = "Preview 16x16 - East";
+      ed.rendering_ = true;
+      ed.render_job_ = std::make_unique<Editor::RenderJob>();
+      auto &finished = *ed.render_job_;
+      finished.preview = finished.traced = true;
+      finished.samples = finished.target = 8;
+      finished.img.resize(16, 16);
+      finished.device = "CPU";
+      finished.done.store(true);
+      CHECK(ed.render_job_wait("0859 late Stop"));
+      CHECK(ed.render_has_result_ && !ed.render_partial_);
+      CHECK(ed.last_completed_render_ == "Preview 16x16 - East - CPU");
+      CHECK(ed.render_status_.find("stopped") == std::string::npos);
+    });
+
+    test("0859: replacement supersedes cancelled probes, and cancellation after staging preserves the accepted bake", [] {
+      Editor ed;
+      r35_open(ed);
+      ed.scene().path.clear();
+      r35_add(ed, "Plane", "Floor", {0, 0, 0}, {1, 1, 1}, Vec3(0.8f));
+      r35_sun_mode(ed, 2);
+      r35_bake(ed);
+      CHECK(!ed.lighting_data_.pages.empty());
+      if (ed.lighting_data_.pages.empty()) return;
+      const auto pixels = ed.lighting_data_.pages.front().texels;
+      const auto key = ed.lighting_data_.scene_key;
+      const auto ms = ed.last_bake_times_.total_ms;
+      // Stop after the worker finished, before the next poll. Inject completed standalone results
+      // into that snapshot to make the otherwise narrow late-completion window deterministic.
+      ed.bake_start();
+      CHECK(ed.bake_job_ && ed.bake_job_->done.load());
+      if (!ed.bake_job_ || !ed.bake_job_->done.load()) return;
+      ed.bake_job_->volume_bakes[859].res[0] = 4;
+      ed.bake_job_->probe_bakes[859].size = 16;
+      ed.bake_cancel();
+      ed.bake_start();
+      CHECK(ed.bake_job_ && ed.baking_ && ed.bake_job_->done.load());
+      CHECK(!ed.light_volume_bakes_.count(859) && !ed.reflection_probe_bakes_.count(859));
+      if (!ed.bake_job_ || !ed.bake_job_->done.load()) return;
+      const std::string staging = fs::join(test_dir(), "0859-cancel.baking");
+      CHECK(!fs::exists(staging));
+      if (fs::exists(staging)) return;
+      fs::make_dirs(staging);
+      CHECK(fs::exists(staging));
+      ed.bake_job_->saved_tmp = staging;
+      ed.bake_job_->lighting.scene_key = key + 1;
+      ed.bake_job_->lighting.pages.clear();
+      ed.bake_job_->ms = ms + 1;
+      ed.bake_cancel();
+      ed.step_bake();
+      CHECK(!ed.bake_job_ && !ed.baking_ && !fs::exists(staging));
+      CHECK(ed.bake_status_ == "Baking cancelled");
+      CHECK(ed.lighting_data_.scene_key == key && !ed.lighting_data_.pages.empty() && ed.lighting_data_.pages.front().texels == pixels);
+      CHECK(ed.last_bake_times_.total_ms == ms);
+    });
+
+    test("0859: Profiler reports the last bake's CPU and GPU texels separately", [] {
+      Editor ed;
+      ed.init_headless(1400, 900);
+      ed.record_buttons_for_test(true);
+      ed.last_bake_times_.texels = 900;
+      ed.last_bake_times_.gpu_texels = 700;
+      ed.command("window Profiler");
+      ed.step_frame_headless();
+      CHECK(shown(ed, "200 CPU / 700 GPU"));
+      ed.last_bake_times_.gpu_texels = 0;
+      ed.step_frame_headless();
+      CHECK(shown(ed, "900 CPU / 0 GPU"));
+    });
+  }
+};
+struct ProjectDestinationTests {
+  static void startup(Editor &ed) { ed.open_startup_scene(""); }
+  static TexturePtr live_paint(Editor &ed) { return ed.paint_stroking_ ? ed.paint_view_tex_ : TexturePtr{}; }
+  static TexturePtr preview(Editor &ed) {
+    auto &t = ed.paint_surface_;
+    if (!t || !procedural_texture_cached(t->asset_path, procedural_texture_cache_hash(*t))) return {};
+    return procedural_texture_output(*t, 0);
+  }
+  struct Scratch {
+    const std::string old = asset_root();
+    const std::string base = test_run_dir(test_dir(), test_run_stamp(), 860);
+    ~Scratch() { set_asset_root(old); }
+    std::string create(const std::string &folder) {
+      std::string root = fs::join(base, folder), error;
+      CHECK(project_files::create(root, error));
+      return root;
+    }
+  };
+
+  static void setup(Editor &ed, const std::string &root) {
+    ed.project_root_ = root;
+    ed.init_headless(1280, 880);
+    ed.record_buttons_for_test(true);
+    ed.set_async_jobs_for_test(false);
+  }
+
+  static void surface_snapshot_memory() {
+    Scratch scratch;
+    Editor ed;
+    setup(ed, scratch.create("Snapshot0920"));
+    ed.set_async_jobs_for_test(true);
+    ed.command("select Cube");
+    ed.command("surface new Snapshot0920");
+    auto surface = ed.surface_of_for_test(ed.selected_object(), nullptr);
+    CHECK(surface);
+    if (!surface) return;
+    surface->width = surface->height = 64;
+    auto bytes = [&]() -> size_t {
+      for (const auto &account : ed.memory_accounts())
+        if (std::string(account.name) == "surface job paint snapshots") return account.bytes;
+      CHECK(false);
+      return 0;
+    };
+    auto check_job = [&](size_t expected) {
+      surface->touch();
+      procedural_texture_cache_forget(surface->asset_path);
+      ed.surface_poll();
+      CHECK(ed.surface_job_ && ed.surface_job_->source == surface);
+      if (!ed.surface_job_ || ed.surface_job_->source != surface) return;
+      CHECK(bytes() == expected);
+      // The worker has finished, but the editor has not yet consumed its result.
+      ed.surface_job_->thread.join();
+      CHECK(ed.surface_job_planes_bytes() == 0 && bytes() == expected);
+      ed.surface_poll();
+      CHECK(!ed.surface_busy_for_test() && bytes() == 0);
+    };
+    CHECK(bytes() == 0);
+    check_job(0);
+    auto *group = surface->add("Group");
+    CHECK(group && group->children());
+    if (!group || !group->children()) return;
+    auto add_paint = [](TextureLayerList &layers, const PaintImagesPtr &images) {
+      auto paint = std::make_unique<PaintLayer>();
+      paint->images = images;
+      layers.push_back(std::move(paint));
+    };
+    auto image = std::make_shared<PaintImages>();
+    image->reset(16, 8);
+    auto mask = std::make_shared<PaintImages>();
+    mask->reset(8, 4);
+    // Two layers share the owner's pixels. The job freezes a separate copy for each.
+    add_paint(surface->layers, image);
+    add_paint(*group->children(), image);
+    add_paint(group->children()->back()->mask_layers, mask);
+    check_job(3 * sizeof(PaintImages) + 13 * (2 * image->size() + mask->size()));
+  }
+
+  static bool click(Editor &ed, const char *key) {
+    r34_steps(ed, 3);
+    Recti rect;
+    if (!ed.button_rect_for_test(key, rect)) return false;
+    r34_click(ed, rect.x + rect.w / 2, rect.y + rect.h / 2);
+    return true;
+  }
+
+  static void run() {
+    test("0860: same project and scene names under different parents reopen independently, including a missing entry", [] {
+      Scratch scratch;
+      const auto a = scratch.create("First/Studio"), b = scratch.create("Second/Studio");
+      std::string error;
+      CHECK(!project_files::create(a, error));
+      for (const auto &folder : {a, b}) {
+        Editor ed;
+        setup(ed, folder);
+        ed.scene().name = "Shot";
+        ed.scene().path.clear();
+        ed.scene().create(folder == a ? "Only A" : "Only B");
+        ed.save_project_for_test();
+        CHECK(fs::filename(project_files::entry(folder)) == "Shot.scene");
+      }
+      for (const auto &folder : {b, a}) {
+        Editor ed;
+        setup(ed, folder);
+        ed.open_startup_scene("");
+        CHECK(ed.scene().find_by_name(folder == a ? "Only A" : "Only B"));
+        CHECK(!ed.scene().find_by_name(folder == a ? "Only B" : "Only A"));
+      }
+      const auto file = project_files::entry(a), manifest = fs::join(a, "Blendity.project");
+      std::string before, after, scene;
+      CHECK(fs::read_file(manifest, before) && fs::read_file(file, scene));
+      fs::remove_file(file);
+      {
+        Editor ed;
+        setup(ed, a);
+        ed.scene_ = std::make_unique<Scene>();
+        ed.open_startup_scene("");
+        CHECK(ed.scene().path.empty() && ed.project_home_pending_);
+        CHECK(ed.unavailable_entry_ == "Assets/Scenes/Shot.scene");
+        CHECK(!fs::exists(fs::join(a, "Assets/Scenes/SampleScene.scene")));
+        CHECK(fs::read_file(manifest, after) && after == before);
+      }
+      CHECK(fs::write_file(file, scene));
+      Editor restored;
+      setup(restored, a);
+      restored.open_startup_scene("");
+      CHECK(restored.scene().find_by_name("Only A") && restored.unavailable_entry_.empty());
+    });
+
+    test("0860: fallback Save As blur and Cancel leave existing and untitled destinations untouched", [] {
+      Scratch scratch;
+      const auto root = scratch.create("Save");
+      Editor ed;
+      setup(ed, root);
+      ed.command("create Cube");
+      ed.scene().path.clear();
+      ed.scene().name = "Before";
+      const auto path = fs::join(root, "Assets/Scenes/Before.scene");
+      ed.save_scene_cmd(true);
+      CHECK(click(ed, "Cancel"));  // Mouse down blurs the focused text field before the release.
+      CHECK(!fs::exists(path) && ed.scene().path.empty() && ed.scene_dirty_for_test());
+      CHECK(fs::write_file(path, "preserve"));
+      ed.save_scene_cmd(true);
+      CHECK(click(ed, "Save"));
+      CHECK(ed.dialog_ == Editor::Dialog::SaveAs && ed.save_replace_path_ == fs::join(ed.assets_dir_, "Scenes/Before.scene"));
+      CHECK(click(ed, "Cancel"));
+      std::string bytes;
+      CHECK(fs::read_file(path, bytes) && bytes == "preserve");
+      CHECK(ed.scene().path.empty() && ed.scene_dirty_for_test());
+      ed.save_scene_cmd(true);
+      CHECK(click(ed, "Save") && click(ed, "Replace"));
+      CHECK(fs::read_file(path, bytes) && bytes != "preserve");
+      CHECK(!ed.scene_dirty_for_test() && fs::filename(project_files::entry(root)) == "Before.scene");
+    });
+
+    test("0860: two recovery revisions, cancel while dirty, then save the earlier snapshot separately", [] {
+      Scratch scratch;
+      const auto root = scratch.create("History");
+      Editor ed;
+      setup(ed, root);
+      ed.save_project_for_test();
+      const auto original = project_files::entry(root);
+      std::string before, after;
+      CHECK(fs::read_file(original, before));
+      ed.project_recovery_tick_for_test(0);
+      ed.command("create Cube");
+      ed.project_recovery_tick_for_test(600);
+      const auto versions = project_files::history(root);
+      CHECK(versions.size() == 1);
+      if (versions.size() != 1) return;
+      const auto first = versions.front();
+      const auto count = ed.scene().object_count();
+      ed.command("create Sphere");
+      ed.project_recovery_tick_for_test(1200);
+      CHECK(project_files::history(root).size() == 2);
+      ed.open_scene_asked(first);
+      CHECK(click(ed, "unsaved:Cancel"));
+      CHECK(!ed.dialog_open_for_test() && !ed.ui_for_test().any_popup_open());
+      CHECK(ed.scene_dirty_for_test() && ed.scene().object_count() == count + 1);
+      CHECK(project_files::entry(root) == original);
+      // Reopen immediately, without a dialog-free frame to clear the last request.
+      ed.open_scene_asked(first);
+      CHECK(click(ed, "unsaved:Don't Save"));
+      CHECK(ed.scene_dirty_for_test() && ed.scene().path.empty() && ed.scene().object_count() == count);
+      ed.save_project_for_test();
+      CHECK(!project_files::entry(root).empty() && project_files::entry(root) != original);
+      CHECK(fs::read_file(original, after) && after == before);
+      CHECK(project_files::history(root).size() == 2);
+    });
+
+    register_exchange();
+  }
+
+  static void register_exchange();
+};
+
+void ProjectDestinationTests::register_exchange() {
+  test("0860: export review preserves OBJ and MTL on cancel, then import preview cancellation keeps the other project clean", [] {
+    Scratch scratch;
+    const auto a = scratch.create("Source"), b = scratch.create("Destination");
+    const auto model = fs::join(a, "Transfer.obj"), material = fs::join(a, "Transfer.mtl");
+    CHECK(fs::write_file(model, "old model") && fs::write_file(material, "old material"));
+    std::string bytes, exported;
+    {
+      Editor ed;
+      setup(ed, a);
+      ed.scene().name = "Transfer";
+      ed.export_dir_ = a;
+      ed.export_opts_ = export_defaults((int)ExportFormat::OBJ);
+      ed.export_opts_.selection_only = false;
+      ed.export_opts_.materials = true;
+      ed.export_with_dialog();
+      CHECK(ed.dialog_ == Editor::Dialog::ConfirmExport && fs::normalize(ed.export_review_path_) == fs::normalize(model));
+      CHECK(click(ed, "Cancel"));
+      CHECK(!ed.dialog_open_for_test() && !ed.ui_for_test().any_popup_open());
+      CHECK(fs::read_file(model, bytes) && bytes == "old model");
+      CHECK(fs::read_file(material, bytes) && bytes == "old material");
+      ed.export_with_dialog();
+      r34_steps(ed, 3);
+      Recti write;
+      CHECK(ed.button_rect_for_test("Write Files", write) && !write.empty());
+      if (write.empty()) return;
+      r34_click(ed, write.x + write.w / 2, write.y + write.h / 2);
+      r34_steps(ed, 3);
+      CHECK(fs::read_file(model, exported) && exported != "old model");
+      CHECK(fs::read_file(material, bytes) && bytes != "old material");
+    }
+    Editor ed;
+    setup(ed, b);
+    const auto count = ed.scene().object_count();
+    const auto copy = fs::join(b, "Assets/Meshes/Transfer.obj");
+    CHECK(ed.begin_import_preview_for_test(model));
+    CHECK(click(ed, "ipv:Cancel"));
+    CHECK(!ed.dialog_open_for_test() && !ed.import_preview_open_for_test());
+    CHECK(!fs::exists(copy) && ed.scene().object_count() == count && !ed.scene_dirty_for_test());
+    CHECK(ed.begin_import_preview_for_test(model));
+    CHECK(click(ed, "ipv:Import"));
+    r34_steps(ed, 5);
+    CHECK(ed.scene().object_count() > count && fs::exists(copy));
+    CHECK(fs::read_file(model, bytes) && bytes == exported);
+  });
+}
+}  // namespace bl
+
+static void tests_selection_0884() {
+  test("0884: 10,000 cubes keep their selection order and active object through transform, duplicate, delete and history", [] {
+    Editor ed;
+    ed.init_headless(640, 480);
+    ed.command("benchscene cubes10k");
+    ed.step_frame_headless();
+    ed.command("selectall");
+    auto ids = [&] {
+      std::vector<uint64_t> result;
+      for (GameObject *g : ed.selected_objects_for_test()) result.push_back(g->id);
+      return result;
+    };
+    const auto original = ids();
+    CHECK(original.size() == 10000);
+    if (original.size() != 10000) return;
+    ed.select_object_add(original[17]);  // active independently of the last entry
+    auto restored = [&] {
+      CHECK(ids() == original);
+      CHECK(ed.active_object_for_test() && ed.active_object_for_test()->id == original[17]);
+    };
+    const auto count = ed.scene().object_count(), steps = ed.undo_steps_for_test();
+    CHECK(ed.active_object_for_test() != nullptr);
+    if (!ed.active_object_for_test()) return;
+    const float start = ed.active_object_for_test()->local().position.x;
+    ed.command("position 32 1 2");
+    ed.step_frame_headless();
+    CHECK(ed.undo_steps_for_test() == steps + 1);
+    ed.command("undo");
+    restored();
+    CHECK(ed.active_object_for_test() && ed.active_object_for_test()->local().position.x == start);
+    ed.command("redo");
+    CHECK(ed.active_object_for_test() && ed.active_object_for_test()->local().position.x == 32);
+    ed.command("duplicate");
+    ed.step_frame_headless();
+    const auto copies = ids();
+    CHECK(copies.size() == original.size() && copies != original && ed.scene().object_count() == count + original.size());
+    CHECK(ed.undo_steps_for_test() == steps + 2);
+    ed.command("undo");
+    restored();
+    ed.command("redo");
+    CHECK(ids() == copies);
+    ed.command("undo");
+    restored();
+    ed.command("delete");
+    ed.step_frame_headless();
+    CHECK(ed.scene().object_count() == count - original.size() && ids().empty() && !ed.active_object_for_test());
+    CHECK(ed.undo_steps_for_test() == steps + 2);
+    ed.command("undo");
+    restored();
+    CHECK(ed.scene().object_count() == count);
+    ed.set_undo_budget_for_test(1);
+    ed.command("redo");
+    CHECK(ed.undo_steps_for_test() == 1 && ed.undo_bytes() >= 600 * original.size());
+    CHECK(ed.scene().object_count() == count - original.size() && ids().empty());
+    ed.command("undo");
+    restored();
+  });
+  test("0884: a child selected before its parent is copied once and reopening clears selection and history", [] {
+    Editor ed;
+    ed.init_headless(640, 480);
+    ed.command("stress 3 Cube");
+    ed.step_frame_headless();
+    auto *root = ed.active_object_for_test();
+    CHECK(root && root->children.size() == 3);
+    if (!root || root->children.size() != 3) return;
+    const auto parent = root->id, child = root->children.front()->id;
+    const auto sibling = root->children.back()->id;
+    const auto count = ed.scene().object_count();
+    ed.select_object(child);
+    ed.select_object_add(parent);
+    ed.command("duplicate");
+    CHECK(ed.scene().object_count() == count + 4 && ed.selection_size_for_test() == 1);
+    ed.step_frame_headless();
+    const auto charge = ed.undo_bytes();
+    ed.command("undo");
+    const auto selected = ed.selected_objects_for_test();
+    CHECK(selected.size() == 2 && selected[0]->id == child && selected[1]->id == parent);
+    // Redo must capture the selection as revised after Undo, including its storage.
+    ed.select_object_add(sibling);
+    ed.select_object_add(child);
+    ed.command("redo");
+    CHECK(ed.selection_size_for_test() == 1 && ed.undo_bytes() >= charge);
+    const auto revised = ed.undo_bytes();
+    ed.command("undo");
+    ed.command("redo");
+    CHECK(ed.undo_bytes() == revised);
+    ed.command("undo");
+    const auto restored = ed.selected_objects_for_test();
+    CHECK(restored.size() == 3 && restored[0]->id == child && restored[1]->id == parent && restored[2]->id == sibling);
+    CHECK(ed.active_object_for_test() && ed.active_object_for_test()->id == child);
+    const auto dir = ed.resolve_asset_path_for_test("Assets/Scenes");
+    fs::make_dirs(dir);
+    const auto path = fs::join(dir, "selection0884.scene");
+    ed.command("save " + path);
+    ed.command("delete");
+    CHECK(ed.scene().object_count() == count - 4);
+    // Replace the scene before Delete commits, bypassing the unsaved-changes prompt.
+    CHECK(ed.open_scene_for_test(path));
+    ed.step_frame_headless();
+    CHECK(ed.scene().object_count() == count && !ed.active_object_for_test() && !ed.selection_size_for_test());
+    CHECK(!ed.undo_steps_for_test() && ed.redo_label_for_test().empty());
+    ed.command("selectall");
+    ed.command("delete");
+    CHECK(ed.scene().object_count() < count);
+    ed.command("newscene");
+    ed.step_frame_headless();
+    CHECK(ed.scene().name == "Untitled" && !ed.selection_size_for_test());
+    CHECK(!ed.undo_steps_for_test() && ed.redo_label_for_test().empty());
+  });
+}
+
+static void tests_edit_0886() {
+  test("0886: the first dense Edit click skips a hidden vertex, breaks ties by ID and supports immediate edit and Undo", [] {
+    Editor ed;
+    ed.init_headless(1200, 760);
+    ed.dock_reset_for_test("L(0:0)");
+    ed.command("select Cube");
+    auto *g = ed.selected_object();
+    CHECK(g && g->get<MeshFilter>());
+    if (!g || !g->get<MeshFilter>()) return;
+    const auto id = g->id;
+    g->set_world_position({0, 0, 0});
+    auto before = primitives::cube();
+    // A point behind the front face projects exactly under the cursor. Two visible
+    // points a few pixels away coincide, one in the final one-vertex range.
+    before->positions.resize(16385, Vec3(0, 0, -3));
+    before->positions[8] = {0, 0, 0.4f};
+    before->positions[8192] = before->positions[16384] = {0.009f, 0, -0.6f};
+    before->touch();
+    g->get<MeshFilter>()->mesh = before;
+    ed.mark_changed_for_test("Install dense fixture");
+    ed.command("camera 0 0 1.7 0 0 0");
+    ed.step_frame_headless();
+    ed.command("edit vertex");
+    ed.step_frame_headless();
+    int x = 0, y = 0;
+    CHECK(ed.project_to_window(before->positions[8], x, y));
+    using T = platform::EventType;
+    for (auto type : {T::MouseMove, T::MouseDown, T::MouseUp}) ed.step_frame_headless({mouse_ev(type, x, y)});
+    const auto &sel = ed.vert_sel_for_test();
+    CHECK(std::count(sel.begin(), sel.end(), 1) == 1 && ed.vert_selected_for_test(8192));
+    const auto steps = ed.undo_steps_for_test();
+    ed.command("editop randomize");
+    ed.step_frame_headless();  // Commit the operator at the normal frame boundary.
+    CHECK(ed.undo_steps_for_test() == steps + 1);
+    const auto after = g->get<MeshFilter>()->mesh;
+    CHECK(after->vert_count() == before->vert_count());
+    if (after->vert_count() != before->vert_count()) return;
+    CHECK(length(after->positions[8192] - before->positions[8192]) > 0);
+    CHECK(length(after->positions[16384] - before->positions[16384]) == 0);
+    ed.command("undo");
+    auto *restored = ed.scene().find(id);
+    CHECK(restored && restored->get<MeshFilter>());
+    if (!restored || !restored->get<MeshFilter>()) return;
+    const auto m = restored->get<MeshFilter>()->mesh;
+    CHECK(m->corner_verts == before->corner_verts && m->face_offsets == before->face_offsets);
+    CHECK(m->vert_count() == before->vert_count() &&
+          std::memcmp(m->positions.data(), before->positions.data(), m->vert_count() * sizeof(Vec3)) == 0);
+  });
+  test("0886: Edit cage shows plain, sharp and selected edges and returns to plain after clearing sharp", [] {
+    Editor ed;
+    ed.init_headless(1000, 700);
+    ed.command("select Cube");
+    ed.command("edit edge");
+    CHECK(ed.edit_object_for_test());
+    if (!ed.edit_object_for_test()) return;
+    const auto plain = Color::hex(0x0A0A0A, 220);
+    CHECK(ed.cage_edge_for_test(0, 1) == plain);
+    ed.command("esel 0 1");
+    ed.command("edittool mark_sharp");
+    CHECK(ed.cage_edge_for_test(0, 1) == Color::hex(0xFFA733));
+    ed.command("esel");
+    CHECK(ed.cage_edge_for_test(0, 1) == Color::hex(0x39B8EC));
+    CHECK(ed.cage_edge_for_test(0, 2) == plain);
+    ed.command("esel 0 1");
+    ed.command("edittool clear_sharp");
+    ed.command("esel");
+    CHECK(ed.cage_edge_for_test(0, 1) == plain);
+  });
+}
+
+static void tests_jobs_0905() {
+  test("0905 jobs: a failed background task restores the caller before restart", [] {
+    for (auto backend : {JobSystem::Backend::Builtin, JobSystem::Backend::TBB}) {
+      if (backend == JobSystem::Backend::TBB && !JobSystem::tbb_available()) continue;
+      JobSystem jobs(2);
+      jobs.set_backend(backend);
+      struct Interrupted {};
+      bool caught = false, nested = false, restarted = false;
+      try {
+        jobs.run_background([&] {
+          jobs.run_background([] {});
+          nested = JobSystem::in_background();
+          throw Interrupted{};
+        });
+      } catch (const Interrupted &) {
+        caught = true;
+      }
+      CHECK(caught && nested && !JobSystem::in_background());
+      jobs.run_background([&] { restarted = JobSystem::in_background(); });
+      CHECK(restarted && !JobSystem::in_background());
+    }
+  });
+  test("0905 jobs: raising the CPU limit after serial editing enables worker chunks", [] {
+    JobSystem jobs(2);
+    jobs.set_backend(JobSystem::Backend::Builtin);
+    std::atomic<int> chunks{0}, items{0};
+    auto visit = [&](int64_t a, int64_t b) {
+      ++chunks;
+      items += int(b - a);
+    };
+    jobs.set_thread_limit(1);
+    jobs.parallel_for(8, 1, visit);
+    CHECK(chunks == 1 && items == 8);
+    jobs.set_thread_limit(3);
+    jobs.parallel_for(8, 1, visit);
+    CHECK(chunks == 9 && items == 16);
+  });
+  test("0905 jobs: rapid bake restart preserves lighting, scene replacement discards it and close joins a pending bake", [] {
+    Editor ed;
+    r35_open(ed);
+    r35_add(ed, "Plane", "Floor", {}, {4, 1, 4}, Vec3(0.8f));
+    r35_sun_mode(ed, 2);
+    r35_bake(ed);
+    const LightingData previous = ed.lighting_data_for_test();
+    CHECK(!previous.pages.empty());
+    ed.set_async_jobs_for_test(true);
+    ed.command("bake start");
+    // A fast worker can finish before this check, but delivery still awaits a frame.
+    CHECK(ed.baking_for_test());
+    ed.command("bake cancel");
+    CHECK(!ed.baking_for_test());
+    ed.command("bake start");
+    CHECK(ed.baking_for_test());
+    const LightingData &current = ed.lighting_data_for_test();
+    CHECK(current.scene_key == previous.scene_key && !current.pages.empty() && !previous.pages.empty() &&
+          current.pages.front().texels == previous.pages.front().texels);
+    ed.command("newscene");
+    for (int i = 0; i < 5000 && ed.bake_job_running_for_test(); ++i) ed.step_frame_headless();
+    ed.step_frame_headless();  // Poll once after completion so a stale delivery would be visible.
+    CHECK(!ed.baking_for_test() && !ed.bake_job_running_for_test() && ed.lighting_data_for_test().empty());
+    r35_add(ed, "Plane", "Replacement", {}, {2, 1, 2}, Vec3(0.5f));
+    ed.scene().lighting.baked_gi = true;
+    ed.commit_change("Replacement floor");
+    ed.command("bake start");
+    CHECK(ed.baking_for_test());  // Destroy the editor before the delivery frame.
+  });
+}
+
+// 0908: cross the same editor boundaries that isolated kernels do not exercise.
+static void joined_edit_0908(const std::string &project) {
+    Editor ed;
+    bl::ProjectDestinationTests::setup(ed, project);
+    ed.command("select Cube");
+    auto *g = ed.selected_object();
+    CHECK(g && g->get<MeshFilter>());
+    if (!g || !g->get<MeshFilter>()) return;
+    g->get<MeshFilter>()->mesh = primitives::uv_sphere(0.5f, 192, 96);
+    g->set_local_scale({4, 4, 4});
+    ed.mark_changed_for_test("Install dense surface");
+    ed.step_frame_headless();
+    const auto folder = ed.resolve_asset_path_for_test("Assets/Scenes");
+    fs::make_dirs(folder);
+    const auto scene = fs::join(folder, "joined0908.scene");
+    const auto fixture = fs::join(folder, "source0908.scene");
+    if (!fs::exists(fixture)) {
+      ed.command("surface new Joined0908");
+      ed.command("save " + fixture);
+    }
+    const auto reopen = [&](const std::string &file) -> MeshPtr {
+      if (!ed.open_scene_for_test(file)) return {};
+      ed.command("select Cube");
+      ed.step_frame_headless();
+      auto *object = ed.selected_object();
+      return object && object->get<MeshFilter>() ? object->get<MeshFilter>()->mesh : MeshPtr{};
+    };
+    const auto before = reopen(fixture);
+    CHECK(before && before->vert_count() > 16384 && before->has_uvs());
+    if (!before || before->vert_count() <= 16384) return;
+    const Vec3 initial = before->positions[8192];
+    ed.command("edit vertex");
+    ed.command("vsel 8192");
+    ed.command("editop randomize");
+    ed.step_frame_headless();
+    ed.command("edit off");
+    g = ed.selected_object();
+    CHECK(g && g->get<MeshFilter>());
+    if (!g || !g->get<MeshFilter>()) return;
+    const auto edited = g->get<MeshFilter>()->mesh;
+    CHECK(edited && edited->vert_count() == before->vert_count());
+    if (!edited || edited->vert_count() != before->vert_count()) return;
+    const Vec3 moved = edited->positions[8192];
+    CHECK(length(moved - initial) > 0);
+    ed.step_frame_headless();
+    ed.command("paint on");
+    CHECK(ed.paint_for_test());
+    if (!ed.paint_for_test()) return;
+    Vec2 px;
+    CHECK(ed.project_for_test(g->world_position(), px));
+    ed.step_frame_headless();
+    const auto pixels = [&]() {
+      const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(15);
+      while (ed.surface_busy_for_test() && std::chrono::steady_clock::now() < until) {
+        ed.step_frame_headless();
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+      }
+      CHECK(!ed.surface_busy_for_test());
+      auto tex = bl::ProjectDestinationTests::preview(ed);
+      return tex && !tex->levels.empty() ? tex->levels[0].px8 : decltype(tex->levels[0].px8){};
+    };
+    const auto unpainted = pixels();
+    CHECK(!unpainted.empty());
+    ed.command(strprintf("paint dab %g %g", px.x, px.y));
+    ed.step_frame_headless();
+    const auto covered = [&]() {
+      const auto im = ed.paint_images_for_test();
+      return im && std::any_of(im->cover.begin(), im->cover.end(), [](uint8_t x) { return x != 0; });
+    };
+    CHECK(covered());
+    const auto painted = pixels();
+    CHECK(!painted.empty() && painted.size() == unpainted.size() && painted != unpainted);
+    ed.command("undo");
+    ed.step_frame_headless();
+    CHECK(ed.paint_images_for_test() && !covered());
+    CHECK(pixels() == unpainted);
+    ed.command("paint off");
+    ed.command("save " + scene);
+    const auto restored = reopen(scene);
+    CHECK(restored && restored->vert_count() == edited->vert_count());
+    if (!restored || restored->vert_count() != edited->vert_count()) return;
+    CHECK(length(restored->positions[8192] - moved) < 1e-5f);
+    CHECK(restored->corner_verts == edited->corner_verts && restored->face_offsets == edited->face_offsets);
+    CHECK(restored->has_uvs() && restored->uvs.size() == edited->uvs.size());
+    CHECK(std::equal(restored->uvs.begin(), restored->uvs.end(), edited->uvs.begin(), edited->uvs.end(),
+                     [](Vec2 a, Vec2 b) { return length(a - b) < 1e-5f; }));
+    const auto path = fs::join(project, "joined0908.glb");
+    if (fs::exists(path)) {
+      CHECK(fs::remove_file(path));
+      if (fs::exists(path)) return;
+    }
+    std::vector<LogEntry> log;
+    const size_t start = Log::fetch(SIZE_MAX, log);
+    ed.command("export glb " + path);
+    // A surface update may defer export until its worker lands on the next frame.
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+    while ((!fs::exists(path) || ed.file_export_running_for_test()) && std::chrono::steady_clock::now() < deadline) {
+      ed.step_frame_headless();
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    std::string glb;
+    if (!fs::exists(path)) {
+      log.clear();
+      Log::fetch(start, log);
+      for (const auto &entry : log) std::printf("0908 export: %s\n", entry.text.c_str());
+    }
+    CHECK(!ed.file_export_running_for_test());
+    if (ed.file_export_running_for_test()) return;
+    CHECK(fs::read_file(path, glb) && glb.size() > 12 && glb.compare(0, 4, "glTF") == 0);
+    ImportResult imported;
+    CHECK(import_gltf_file(path, imported));
+    bool found = false;
+    for (const auto &node : imported.nodes)
+      if (node.mesh && node.mesh->has_uvs() && node.mesh->vert_count() > 16384)
+        for (const Vec3 &v : node.mesh->positions)
+          if (length(v - ed.selected_object()->world_matrix().point(moved)) < 1e-5f) found = true;
+    CHECK(found);
+}
+
+static void tests_joined_0908() {
+  test("0908: dense edit, paint, preview, undo, save, reopen, export and cancel on project switch", [] {
+    using Projects = bl::ProjectDestinationTests;
+    Projects::Scratch scratch;
+    const auto a = scratch.create("Edit/Studio"), b = scratch.create("Other/Studio");
+    {
+      Editor other;
+      Projects::setup(other, b);
+      other.scene().create("OtherProjectMarker");
+      other.scene().name = "Marker";
+      other.scene().path.clear();
+      other.save_project_for_test();
+    }
+    const char *duration = std::getenv("BLENDITY_SOAK_SECONDS");
+    const int seconds = duration ? std::atoi(duration) : 0;
+    CHECK(seconds >= 0 && seconds <= 7200);
+    if (seconds < 0 || seconds > 7200) return;
+    const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(seconds);
+    int cycle = 0;
+    do {
+      joined_edit_0908(a);
+      {
+        Editor ed;
+        Projects::setup(ed, a);
+        r35_add(ed, "Plane", "SourceFloor", {0, 0, 0}, {4, 1, 4}, Vec3(0.8f));
+        r35_sun_mode(ed, 2);
+        ed.scene().lighting.max_size = 256;
+        ed.scene().lighting.texels_per_unit = 8;
+        ed.set_async_jobs_for_test(true);
+        ed.command("bake start");
+        CHECK(ed.baking_for_test() && ed.bake_job_running_for_test());
+        ed.command("bake cancel");
+        CHECK(!ed.baking_for_test());
+      }
+      {
+        Editor next;
+        Projects::setup(next, b);
+        CHECK(fs::normalize(fs::parent(next.assets_dir_for_test())) == fs::normalize(b));
+        Projects::startup(next);
+        next.step_frame_headless();
+        CHECK(next.scene().find_by_name("OtherProjectMarker"));
+        CHECK(!next.baking_for_test() && !next.bake_job_running_for_test());
+        CHECK(next.lighting_data_for_test().empty() && !next.scene().find_by_name("SourceFloor"));
+        CHECK(!fs::exists(fs::join(b, "joined0908.glb")));
+      }
+      std::printf("0908 cycle %d completed\n", ++cycle);
+      if (seconds && (cycle == 1 || cycle % 100 == 0)) {
+        std::vector<LogEntry> entries;
+        std::printf("0908 retained log entries %zu\n", Log::fetch(SIZE_MAX, entries));
+      }
+      std::fflush(stdout);
+    } while (std::chrono::steady_clock::now() < end);
+  });
+}
+
+static void tests_live_paint_0919() {
+  test("0919: Paint Mode updates lower mips on press and drag and restores them on cancellation", [] {
+    using Projects = bl::ProjectDestinationTests;
+    Projects::Scratch scratch;
+    Editor ed;
+    Projects::setup(ed, scratch.create("Paint0919"));
+    ed.command("viewport device cpu");
+    ed.command("layout L(0:0)");
+    ed.command("select Cube");
+    auto *g = ed.selected_object();
+    CHECK(g && g->mesh_filter());
+    if (!g || !g->mesh_filter()) return;
+    g->mesh_filter()->mesh = primitives::uv_sphere(0.5f, 48, 24);
+    ed.mark_changed_for_test("Install paint sphere");
+    ed.command("camera 0 15 1.8 0 0 0");
+    ed.set_async_jobs_for_test(true);
+    ed.command("surface new Live0919");
+    ed.command("paint on");
+    CHECK(ed.paint_for_test());
+    if (!ed.paint_for_test()) return;
+    ed.command("paint color 1 0 0");
+    ed.command("paint hardness 1");
+    ed.command("paint size 24");
+    auto settled = [&]() -> TexturePtr {
+      const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(15);
+      do {
+        ed.step_frame_headless();
+        if (!ed.surface_busy_for_test() && !ed.scene_camera_for_test().animating)
+          if (auto tex = Projects::preview(ed)) return tex;
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+      } while (std::chrono::steady_clock::now() < deadline);
+      return {};
+    };
+    const auto warm = settled();
+    CHECK(warm && warm->levels.size() > 2 && !warm->levels[2].px8.empty());
+    if (!warm || warm->levels.size() <= 2 || warm->levels[2].px8.empty()) return;
+    const auto original = warm->levels[2].px8;
+    Vec2 center;
+    const bool projected = ed.project_for_test(g->world_position(), center);
+    CHECK(projected);
+    if (!projected) return;
+    const auto rect = ed.scene_view_rect();
+    const int x = rect.x + (int)center.x, y = rect.y + (int)center.y;
+    auto red_texels = [&]() -> size_t {
+      const auto live = Projects::live_paint(ed);
+      CHECK(live && live->levels.size() > 2 && live->levels[2].px8.size() == original.size());
+      if (!live || live->levels.size() <= 2 || live->levels[2].px8.size() != original.size()) return 0;
+      const auto &pixels = live->levels[2].px8;
+      size_t count = 0;
+      for (size_t i = 0; i < pixels.size(); ++i)
+        if (pixels[i] != original[i] && (pixels[i] & 255u) > 200 && ((pixels[i] >> 8) & 255u) < 50) ++count;
+      return count;
+    };
+    ed.step_frame_headless({r34_mouse(R34ET::MouseMove, x - 32, y)});
+    const double click_time = ed.clock_for_test();
+    ed.set_clock_for_test(click_time);
+    ed.step_frame_headless({r34_mouse(R34ET::MouseDown, x - 32, y)});
+    const size_t first = red_texels();
+    CHECK(first > 0);
+    ed.step_frame_headless({r34_mouse(R34ET::MouseMove, x + 32, y)});
+    const size_t dragged = red_texels();
+    std::printf("    0919 changed red texels in mip 2: press %zu, drag %zu\n", first, dragged);
+    CHECK(dragged > first);
+    // Leave Paint with the button held. Release must not commit the cancelled stroke.
+    ed.command("paint off");
+    ed.step_frame_headless({r34_mouse(R34ET::MouseUp, x + 32, y)});
+    CHECK(!ed.paint_for_test() && !Projects::live_paint(ed));
+    ed.command("paint on");
+    ed.command("paint color 1 0 0");
+    ed.command("paint hardness 1");
+    ed.command("paint size 24");
+    const auto restored = settled();
+    CHECK(restored && restored->levels.size() > 2 && restored->levels[2].px8 == original);
+
+    // Evict after hover. The first press gets a stand-in and the worker completes while held.
+    ed.step_frame_headless({r34_mouse(R34ET::MouseMove, x - 32, y)});
+    auto surface = ed.surface_of_for_test(ed.selected_object(), nullptr);
+    CHECK(surface && !ed.surface_busy_for_test());
+    if (!surface || ed.surface_busy_for_test()) return;
+    procedural_texture_cache_forget(surface->asset_path);
+    ed.set_clock_for_test(click_time + 0.1);
+    ed.step_frame_headless({r34_mouse(R34ET::MouseDown, x - 32, y)});
+    CHECK(ed.ui_for_test().in.double_clicked[0]);
+    CHECK(!ed.scene_camera_for_test().animating);
+    const auto small = Projects::live_paint(ed);
+    CHECK(small && small->width == 16 && ed.surface_busy_for_test());
+    const auto landed = settled();
+    CHECK(landed && landed == Projects::live_paint(ed) && landed->width == warm->width);
+    CHECK(red_texels() == first);
+    ed.step_frame_headless({r34_mouse(R34ET::MouseMove, x + 32, y)});
+    const size_t cold_dragged = red_texels();
+    std::printf("    0919 changed red texels after cold drag %zu\n", cold_dragged);
+    CHECK(cold_dragged == dragged);
+    ed.step_frame_headless({r34_mouse(R34ET::MouseUp, x + 32, y)});
+    CHECK(!Projects::live_paint(ed) && ed.paint_last_step_bytes_for_test() > 0);
+    const auto committed = settled();
+    CHECK(committed && committed->levels.size() > 2 && committed->levels[2].px8 != original);
+    ed.command("undo");
+    const auto undone = settled();
+    CHECK(undone && undone->levels.size() > 2 && undone->levels[2].px8 == original);
+  });
+}
+
+static void tests_dense_paint_0924() {
+  test("0924: a mirrored dab across a dense sphere's equator matches serial paint, preview and Undo", [] {
+    using Projects = bl::ProjectDestinationTests;
+    Projects::Scratch scratch;
+    Editor ed;
+    Projects::setup(ed, scratch.create("Paint0924"));
+    ed.command("viewport device cpu");
+    ed.command("layout L(0:0)");
+    ed.command("select Cube");
+    auto *g = ed.selected_object();
+    CHECK(g && g->mesh_filter());
+    if (!g || !g->mesh_filter()) return;
+    // The latitude rings straddle the 65536-triangle batch boundary at the equator.
+    auto sphere = primitives::uv_sphere(0.5f, 256, 257);
+    CHECK(sphere->render_mesh().tri_count() == 131072);
+    g->mesh_filter()->mesh = sphere;
+    ed.mark_changed_for_test("Dense paint sphere");
+    SceneCamera camera;
+    camera.pivot = g->world_position();
+    camera.yaw = camera.pitch = 0;
+    camera.distance = 1.8f;
+    ed.set_scene_camera_for_test(camera);
+    ed.command("surface new Dense0924");
+    auto surface = ed.surface_of_for_test(g, nullptr);
+    CHECK(surface);
+    if (!surface) return;
+    surface->width = surface->height = 256;
+    surface->touch();
+    ed.command("paint on");
+    CHECK(ed.paint_for_test());
+    auto &brush = ed.paint_brush_for_test();
+    brush.radius = 42;
+    brush.sym_x = true;
+    brush.color = {0.9f, 0.2f, 0.1f};
+    brush.roughness = 0.25f;
+    brush.metallic = 0.75f;
+    brush.height = 0.8f;
+    auto same = [](const PaintImages &a, const PaintImages &b) {
+      return a.w == b.w && a.h == b.h && a.cover == b.cover && a.channels == b.channels && a.color == b.color &&
+             a.emit == b.emit && a.rough == b.rough && a.metal == b.metal && a.height == b.height;
+    };
+    PaintImages blank, pressed, committed;
+    blank.reset(256, 256);
+    std::vector<uint32_t> preview;
+    JobSystem &jobs = JobSystem::global();
+    const int limit = jobs.max_threads();
+    std::printf("    0924: serial and normal dab, worker limit %d, thread count %d\n", limit, jobs.thread_count());
+    for (bool serial : {true, false}) {
+      const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(15);
+      TexturePtr warm;
+      do {
+        ed.step_frame_headless();
+        if (!ed.surface_busy_for_test()) warm = Projects::preview(ed);
+        if (warm) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+      } while (std::chrono::steady_clock::now() < deadline);
+      CHECK(warm && warm->levels.size() > 2);
+      if (!warm || warm->levels.size() <= 2) return;
+      const auto unpainted = warm->levels[2].px8;
+      Vec2 center;
+      const bool projected = ed.project_for_test(g->world_position(), center);
+      CHECK(projected);
+      if (!projected) return;
+      const auto rect = ed.scene_view_rect();
+      const int x = rect.x + (int)center.x + 24, y = rect.y + (int)center.y;
+      ed.step_frame_headless({r34_mouse(R34ET::MouseMove, x, y)});
+      auto press = [&] { ed.step_frame_headless({r34_mouse(R34ET::MouseDown, x, y)}); };
+      if (serial) run_job_loops_serial(press);
+      else press();
+      const auto im = ed.paint_images_for_test();
+      const auto live = Projects::live_paint(ed);
+      CHECK(im && im->size() == blank.size() && live && live->levels.size() > 2);
+      if (!im || im->size() != blank.size() || !live || live->levels.size() <= 2) return;
+      CHECK(live->levels[2].px8.size() == unpainted.size() && live->levels[2].px8 != unpainted);
+      const auto middle = im->cover.begin() + im->cover.size() / 2;
+      auto covered = [](uint8_t v) { return v != 0; };
+      CHECK(std::any_of(im->cover.begin(), middle, covered) && std::any_of(middle, im->cover.end(), covered));
+      if (serial) {
+        pressed = *im;
+        preview = live->levels[2].px8;
+      }
+      else CHECK(same(*im, pressed) && live->levels[2].px8 == preview);
+      const size_t steps = ed.undo_steps_for_test();
+      ed.step_frame_headless({r34_mouse(R34ET::MouseUp, x, y)});
+      CHECK(ed.undo_steps_for_test() == steps + 1 && ed.paint_last_step_bytes_for_test() > 0);
+      if (serial) committed = *im;
+      else CHECK(same(*im, committed));
+      ed.command("undo");
+      CHECK(ed.undo_steps_for_test() == steps && same(*im, blank));
+    }
+  });
+}
+
 void run_editor_tests() {
+  tests_dense_paint_0924();
+  test("0920: surface job memory counts private paint copies through landing, including groups and masks",
+       bl::ProjectDestinationTests::surface_snapshot_memory);
+  tests_live_paint_0919();
+  tests_joined_0908();
+  bl::NoticeTests::run();
+  bl::RenderStatusTests::run();
+  bl::ProjectDestinationTests::run();
+  tests_inspector_fields_0851();
   round15_tests();
   round28_tests();
   tests_round84();
@@ -18417,5 +20399,10 @@ void run_editor_tests() {
   tests_task0658_play_pose();
   tests_project_recovery_0835();
   tests_project_hub_0837();
+  tests_guidance_0849();
+  tests_selection_0854();
+  tests_selection_0884();
+  tests_edit_0886();
+  tests_jobs_0905();
   coverage_tests();
 }

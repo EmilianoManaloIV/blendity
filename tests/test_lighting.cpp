@@ -1756,7 +1756,7 @@ static void round36_tests() {
   });
 
   /* ---------------------------------------------------------------- 7: works with baking */
-  test("voxel GI: rotating a Realtime sun moves the bounce on a lightmapped floor without Generate Lighting", [] {
+  test("voxel GI: rotating a Realtime sun moves the bounce on a lightmapped floor without Generate Lighting (0899)", [] {
     Editor ed;
     r36_editor_scene(ed);  // sun Realtime; the floor and the red wall are baked (the sky only)
     r35_bake(ed);
@@ -1768,9 +1768,13 @@ static void round36_tests() {
       sun->set_local_euler({50, yaw, 0});
       ed.commit_change("turn the sun");
       r36_cmd(ed, "set Lighting.RealtimeGI false");
+      ScopedTimer control;
       const std::vector<uint32_t> off = r35_game(ed);
+      const double off_ms = control.ms();
       r36_cmd(ed, "set Lighting.RealtimeGI true");
+      ScopedTimer bounce;
       const std::vector<uint32_t> on = r35_game(ed);
+      std::printf("    0899 directional yaw %g control %.3f ms live GI %.3f ms\n", yaw, off_ms, bounce.ms());
       double sum = 0.0;
       int spots = 0;
       for (float z : {-2.0f, 0.0f, 2.0f}) {
@@ -8045,7 +8049,11 @@ static void tests_round455() {
     std::printf("    the Inspector: %s, Add Probe %d\n", has("shown:Probes: 3") ? "\"Probes: 3\"" : "no count", (int)has("Add Probe"));
     CHECK(has("shown:Probes: 3") && has("Add Probe") && has("Select All"));
     size_t rows = 0;
-    for (const std::string &l : labels) rows += l.find("Position") != std::string::npos || l.find("field:P0") != std::string::npos;
+    // The object's Transform also records its Position field (0851). Exclude only
+    // that control. Probe positions must still be absent, including numbered rows.
+    CHECK(has("transform:Position") && has("label:Position"));
+    for (const std::string &l : labels)
+      if (l != "transform:Position" && l != "label:Position") rows += l.find("Position") != std::string::npos || l.find("field:P0") != std::string::npos;
     CHECK(rows == 0);  // (no row a probe)
     /* Undo restores the probes. */
     pg->positions.push_back(Vec3(9, 9, 9));
@@ -12829,7 +12837,547 @@ static void tests_round673() {
   });
 }
 
+namespace {
+std::string panel0873(const char *name, const std::vector<uint32_t> &pixels) {
+  const std::string path = fs::join(test_dir(), std::string("panel0873_") + name + ".png");
+  CHECK(write_png(path, pixels.data(), (int)pixels.size(), 1, (int)pixels.size()));
+  return path;
+}
+
+Vec3 floor0873(const LightingData &data, uint64_t id) {
+  const auto found = data.entries.find(id);
+  CHECK(found != data.entries.end());
+  if (found == data.entries.end()) return {};
+  const auto &entry = found->second;
+  if ((size_t)entry.page >= data.pages.size() || entry.tri_uv.empty()) return {};
+  Vec3 mean(0);
+  for (auto uv : entry.tri_uv) mean += data.pages[entry.page].sample(uv);
+  return mean / (float)entry.tri_uv.size();
+}
+
+void tests_emission0873() {
+  // write_png takes packed 0xAARRGGBB, unlike the byte order in a decoded RGBA buffer.
+  constexpr uint32_t amber_pixel = 0xffff8000u, red_pixel = 0xffff0000u;
+  test("0873 emission: retain odd bright edges, tint before luminance, decode sRGB once", [] {
+    Material m;
+    m.emission_strength = 3;
+    m.emission = {1, 0.5f, 0};
+    m.emission_map.path = panel0873("edge", {0xff000000, 0xff000000, amber_pixel});
+    CHECK_NEAR(PathTracer::emitter_luminance(m), 0.2126f + 0.7152f * 0.5f * 0.2158605f, 1e-5f);
+    m.emission_map.non_color = true;
+    m.touch();
+    CHECK_NEAR(PathTracer::emitter_luminance(m), 0.2126f + 0.7152f * 0.5f * 128 / 255, 1e-5f);
+    m.emission = {0, 0, 1};
+    CHECK(PathTracer::emitter_luminance(m) == 0);
+    m.emission_map.path = panel0873("dark", {0xff000000});
+    m.touch();
+    m.emission = Vec3(1);
+    CHECK(PathTracer::emitter_luminance(m) == 0);
+  });
+
+  test("0873 emission: unlit patterns retain a bright second color and track pattern edits", [] {
+    Editor ed;
+    r35_open(ed);
+    auto *panel = r35_add(ed, "Plane", "Unlit pattern", {}, Vec3(1), Vec3(0));
+    auto m = panel->mesh_renderer()->materials.front();
+    m->unlit = true;
+    m->emission_strength = 0;
+    for (auto pattern : {Procedural::Checker, Procedural::Noise}) {
+      m->procedural = (int)pattern;
+      m->procedural_color2 = Vec3(1);
+      m->touch();
+      CHECK_NEAR(PathTracer::emitter_luminance(*m), 0.5f, 1e-5f);
+      const auto bright = ed.lightmap_scene_key_for_test();
+      m->procedural_scale += 1;
+      m->touch();
+      const auto scaled = ed.lightmap_scene_key_for_test();
+      CHECK(scaled != bright);
+      m->procedural_color2 = Vec3(0);
+      m->touch();
+      CHECK(PathTracer::emitter_luminance(*m) == 0);
+      CHECK(ed.lightmap_scene_key_for_test() != scaled);
+    }
+  });
+
+  test("0873 emission: linear panel over a neutral receiver, area, distance, occlusion, MIS and bake flags (0899)", [] {
+    MeshPtr panel = primitives::plane(1, 1), floor = primitives::plane(0.1f, 1), wall = primitives::plane(2, 1);
+    auto lamp = make_material("Panel", Vec3(0));
+    lamp->emission = {0.5f, 1, 1};
+    lamp->emission_map.path = panel0873("amber", {amber_pixel});
+    auto diffuse = make_material("Neutral", Vec3(0.5f));
+    auto black = make_material("Blocker", Vec3(0));
+    Environment env;
+    env.mode = Environment::Color;
+    env.color = Vec3(0);
+    // Independent midpoint quadrature for parallel unit squares, unit distance, at receiver center.
+    double view = 0;
+    for (int y = 0; y < 128; ++y)
+      for (int x = 0; x < 128; ++x) {
+        const double u = (x + 0.5) / 128 - 0.5, v = (y + 0.5) / 128 - 0.5;
+        const double d2 = 1 + u * u + v * v;
+        view += 1 / (kPi * 128 * 128 * d2 * d2);
+      }
+    auto compute = [&](float strength, float height, float scale, bool blocked, int bounces, int flags, int device = -1) {
+      lamp->emission_strength = strength;
+      lamp->gi_flags = flags;
+      lamp->touch();
+      std::vector<BakeObject> objs = {
+          bake_object(1, floor, Mat4::identity(), {diffuse}),
+          bake_object(2, panel, Mat4::trs({0,height,0}, Quat(), Vec3(scale)), {lamp})};
+      objs.back().want_lightmap = false;
+      if (blocked) {
+        objs.push_back(bake_object(3, wall, Mat4::translate({0,0.5f,0}), {black}));
+        objs.back().want_lightmap = false;
+      }
+      BakeSettings bs;
+      bs.indirect_samples = 512;
+      bs.texels_per_unit = 8;
+      bs.bounces = bounces;
+      bs.denoise = bs.directional = false;
+      bs.backface_tolerance = 0;
+      bs.gpu_device = device;
+      Lightmapper lm;
+      lm.begin(objs, {}, env, bs);
+      while (!lm.step(1e9)) {}
+      if (device >= 0) CHECK(lm.gpu_texels() > 0);
+      const Vec3 value = floor0873(lm.take_result(), 1);
+      std::printf("    0873 bake strength %.1f height %.1f scale %.1f blocked %d bounces %d flags %d GPU %d RGB %.6f %.6f %.6f\n",
+                  strength, height, scale, (int)blocked, bounces, flags, device, value.x, value.y, value.z);
+      return value;
+    };
+    const Vec3 one = compute(2, 1, 1, false, 0, -1);
+    CHECK(std::fabs(one.x - view) < 0.05 * view && std::fabs(one.y - view * 0.431721) < 0.05 * view * 0.431721 && one.z < 1e-5f);
+    CHECK(length(compute(0, 1, 1, false, 0, -1)) < 1e-5f);
+    CHECK(length(compute(4, 1, 1, false, 0, -1) - one * 2) < 0.02f * length(one));
+    CHECK(compute(2, 2, 1, false, 0, -1).x < 0.5f * one.x);
+    CHECK(compute(2, 1, 2, false, 0, -1).x > 1.5f * one.x);
+    CHECK(compute(2, 1, 1, true, 0, -1).x < 0.01f * one.x);
+    CHECK(length(compute(2, 1, 1, false, 1, 1)) < 1e-5f);
+    CHECK(length(compute(2, 1, 1, false, 1, 2) - one) < 0.05f * length(one));
+    if (gpu::available()) CHECK(length(compute(2, 1, 1, false, 1, 2, 0) - one) < 0.05f * length(one));
+    else std::printf("    0873 GPU gather unavailable\n");
+
+    auto trace = [&](float strength, bool blocked) {
+      lamp->emission_strength = strength;
+      lamp->touch();
+      std::vector<MaterialPtr> a{diffuse}, b{lamp}, c{black};
+      std::vector<PTObject> objects{{&floor->render_mesh_tangents(), Mat4::identity(), &a},
+                                    {&panel->render_mesh_tangents(), Mat4::translate({0,1,0}), &b}};
+      if (blocked) objects.push_back({&wall->render_mesh_tangents(), Mat4::translate({0,0.5f,0}), &c});
+      PathTracer pt;
+      PTSettings cfg;
+      cfg.max_bounces = 0;
+      cfg.denoise = false;
+      pt.set_settings(cfg);
+      ScopedTimer build;
+      pt.build(objects, {}, env);
+      const double build_ms = build.ms();
+      Vec3 total(0);
+      uint32_t seed = 873;
+      uint64_t rays = 0;
+      ScopedTimer sample;
+      for (int i = 0; i < 4096; ++i) total += pt.incoming_radiance({{0,0.1f,0}, {0,-1,0}}, seed, rays);
+      std::printf("    0899 CPU strength %g blocked %d build %.3f ms trace %.3f ms rays %llu\n",
+                  strength, (int)blocked, build_ms, sample.ms(), (unsigned long long)rays);
+      return total / 4096.0f;
+    };
+    const Vec3 cpu = trace(2, false);
+    CHECK(cpu.x > cpu.y && cpu.y > 0.001f && cpu.z < 1e-5f);
+    CHECK(length(trace(4, false) - cpu * 2) < 0.02f * length(cpu));
+    CHECK(length(trace(2, true)) < 0.01f * length(cpu));
+  });
+
+  test("0873 emission: Preview Lighting replaces a changed emitter and the bake key covers texture controls (0899)", [] {
+    Editor ed;
+    r35_open(ed);
+    ed.scene().environment.color = Vec3(0);
+    ed.scene().find_by_name("Directional Light")->active = false;
+    auto *floor = r35_add(ed, "Plane", "Receiver", {}, Vec3(0.02f), Vec3(0.5f));
+    auto *panel = r35_add(ed, "Plane", "Panel", {0,1,0}, Vec3(0.1f), Vec3(0));
+    panel->set_local_euler({180,0,0});
+    auto m = panel->mesh_renderer()->materials.front();
+    m->emission_strength = 2;
+    m->emission_map.path = panel0873("preview", {red_pixel});
+    m->touch();
+    ed.scene().lighting.bounces = 0;
+    ed.commit_change("Test panel");
+    r36_cmd(ed, "lighting mode manual");
+    ed.command("lighting preview on");
+    auto key = [&] { return ed.lightmap_scene_key_for_test(); };
+    const uint64_t original = key();
+    auto refine = [&](const char *change) {
+      int previous = 0;
+      double elapsed = 0;
+      for (int i = 0; i < 40; i++) {
+        ScopedTimer frame;
+        ed.step_frame_headless();
+        elapsed += frame.ms();
+        const int samples = ed.preview_samples_for_test();
+        if (samples && samples != previous && ed.preview_data_for_test().scene_key == key()) {
+          const auto &lm = ed.preview_baker_for_test();
+          std::printf("    0899 preview %s %d samples %.3f ms GPU texels %zu cards [%s] error [%s]\n",
+                      change, samples, elapsed, lm.gpu_texels(), lm.gpu_cards().c_str(), lm.gpu_error().c_str());
+          CHECK(samples == (previous == 0 ? 32 : previous == 32 ? 64 : 256));
+          previous = samples;
+          elapsed = 0;
+        }
+        if (ed.preview_samples_for_test() == 256 && !ed.preview_running_for_test() && ed.preview_data_for_test().scene_key == key()) break;
+      }
+      CHECK(ed.preview_data_for_test().scene_key == key() && ed.preview_samples_for_test() == 256);
+      return floor0873(ed.preview_data_for_test(), floor->id);
+    };
+    const Vec3 red = refine("initial");
+    CHECK(red.x > 0.01f && red.y < 1e-5f);
+    m->offset.x = 0.25f;
+    CHECK(key() != original);
+    m->offset.x = 0;
+    m->emission_map.non_color = true;
+    CHECK(key() != original);
+    m->emission_map.non_color = false;
+    CHECK(key() == original);
+    m->emission_map.path = panel0873("green", {0xff00ff00});
+    m->touch();
+    CHECK(key() != original);
+    const Vec3 green = refine("replace");
+    CHECK(green.y > 0.01f && green.x < 1e-5f);
+    const char *device = std::getenv("BLENDITY_PREVIEW_0899");
+    const bool request_gpu = device && std::string(device) == "gpu";
+    ed.scene().lighting.bake_device = request_gpu ? 2 : 1;
+    ed.scene().lighting.bounces = 1;
+    ed.commit_change("Enable indirect gather");
+    const Vec3 indirect = refine("gather");
+    CHECK(indirect.y > 0.01f && indirect.x < 1e-5f);
+    if (request_gpu && !ed.preview_baker_for_test().gpu_texels())
+      std::printf("    0899 GPU preview skipped or fell back to CPU\n");
+  });
+}
+}  // namespace
+
+static void tests_reflections0874() {
+  test("0874 reflection: direct creation, selection, Undo, Redo and component reload", [] {
+    Editor ed;
+    ed.init_headless(900, 600);
+    for (const char *kind : {"Reflection Probe", "Planar Reflection"}) {
+      ed.command(std::string("create ") + kind);
+      auto *g = ed.selected_object();
+      CHECK(g && g->name == kind);
+      if (!g) return;
+      const uint64_t id = g->id;
+      ed.step_frame_headless();
+      ed.command("undo");
+      CHECK(!ed.scene().find(id));
+      ed.command("redo");
+      CHECK(ed.scene().find(id) && ed.scene().find(id)->name == kind);
+    }
+    auto *obj = ed.scene().find_by_name("Planar Reflection");
+    auto *mirror = obj ? obj->get<PlanarReflection>() : nullptr;
+    CHECK(mirror && obj->mesh_filter());
+    if (!mirror) return;
+    mirror->quality = 2;
+    mirror->strength = 0.375f;
+    Scene loaded;
+    std::string err;
+    CHECK(load_scene_text(save_scene_text(ed.scene()), loaded, err));
+    auto *back = loaded.find(obj->id);
+    auto *probe = loaded.find_by_name("Reflection Probe");
+    CHECK(probe && probe->get<ReflectionProbeComponent>());
+    CHECK(back && back->get<PlanarReflection>() && back->get<PlanarReflection>()->quality == 2 &&
+          back->get<PlanarReflection>()->strength == 0.375f);
+  });
+
+  test("0874 reflection: targeted probe capture, stale landing refusal and stored capture position", [] {
+    Editor ed;
+    r35_open(ed);
+    r36_cmd(ed, "lighting mode manual");
+    auto *floor = r35_add(ed, "Plane", "Static floor", {}, Vec3(1), Vec3(0.3f));
+    auto *sun = ed.scene().find_by_name("Directional Light")->get<Light>();
+    sun->mode = 0;
+    auto *left = ed.scene().create("Left");
+    auto *right = ed.scene().create("Right");
+    for (auto *g : {left,right}) {
+      auto *probe = g->add<ReflectionProbeComponent>();
+      probe->resolution = 16;
+      probe->box_size = {3,3,3};
+      g->set_world_position({g == left ? -1.f : 1.f,1,0});
+    }
+    ed.commit_change("Set up rooms");
+    auto &bakes = ed.reflection_probe_bakes_for_test();
+    auto refresh = [&](GameObject *g) {
+      ed.refresh_probe_for_test(g->id);
+      CHECK(ed.baking_for_test());
+      for (int i = 0; i < 20 && ed.baking_for_test(); ++i) ed.step_frame_headless();
+      CHECK(!ed.baking_for_test());
+    };
+    refresh(left);
+    CHECK(bakes.size() == 1 && bakes.count(left->id));
+    if (!bakes.count(left->id)) return;
+    const auto *prior = bakes.at(left->id).faces[0].data();
+    refresh(right);
+    CHECK(bakes.size() == 2 && bakes.count(right->id) && bakes.at(left->id).faces[0].data() == prior);
+    CHECK(ed.lighting_data_for_test().empty());
+    // Neither edit invalidates ordinary lightmaps. Both affect a path-traced probe.
+    const auto key = ed.lightmap_scene_key_for_test();
+    ed.refresh_probe_for_test(left->id);
+    sun->intensity += 1.0f;
+    ed.step_frame_headless();
+    CHECK(!ed.baking_for_test() && bakes.at(left->id).faces[0].data() == prior);
+    CHECK(ed.lightmap_scene_key_for_test() == key);
+    ed.refresh_probe_for_test(left->id);
+    auto material = floor->mesh_renderer()->materials.front();
+    material->base_map.path = panel0873("room", {0xff0000ff});
+    material->touch();
+    ed.step_frame_headless();
+    CHECK(!ed.baking_for_test() && bakes.at(left->id).faces[0].data() == prior);
+    CHECK(ed.lightmap_scene_key_for_test() == key);
+    ed.refresh_probe_for_test(left->id);
+    left->set_world_position({-2,1,0});
+    ed.step_frame_headless();
+    CHECK(bakes.at(left->id).capture_eye.x == -1 && bakes.at(left->id).faces[0].data() == prior);
+    refresh(left);
+    const std::string file = fs::join(test_dir(), "Probes0874.bin");
+    std::map<uint64_t, ReflectionProbeBake> loaded;
+    std::string err;
+    CHECK(save_reflection_probe_bakes(file, bakes, err) && load_reflection_probe_bakes(file, loaded, err));
+    CHECK(loaded.size() == 2 && loaded.at(left->id).has_capture && loaded.at(left->id).capture_eye.x == -2);
+    std::string bytes;
+    CHECK(fs::read_file(file, bytes));
+    if (!bytes.empty()) {
+      bytes.back() ^= 1;
+      CHECK(fs::write_file(file, bytes) && !load_reflection_probe_bakes(file, loaded, err));
+    }
+  });
+
+  test("0874 reflection: polished and rough samples in adjacent probe boxes with a blend region", [] {
+    std::vector<RenderProbe> rooms(2);
+    for (int i = 0; i < 2; i++) {
+      ReflectionProbeBake b;
+      b.size = 16;
+      for (int f = 0; f < 6; f++) b.faces[f].assign(256, f == 0 ? (i ? Vec3(0,0,1) : Vec3(1,0,0)) : Vec3(0));
+      auto &p = rooms[i];
+      p.map = reflection_probe_texture(b);
+      p.position = {i ? 1.f : -1.f,0,0};
+      p.box_min = p.position - Vec3(1);
+      p.box_max = p.position + Vec3(1);
+      p.blend = 0.5f;
+      p.importance = 2 - i;
+    }
+    auto sample = [&](float x, float roughness) {
+      Vec3 pos(x,0,0), color(0);
+      int idx[2];
+      float w[2];
+      const int n = reflection_probe_weights(rooms, pos, idx, w);
+      for (int i = 0; i < n; ++i) color += reflection_probe_specular(rooms[idx[i]], pos, {1,0,0}, roughness) * w[i];
+      return color;
+    };
+    const Vec3 a = sample(-1, 0), b = sample(1, 0), c = sample(0.25f, 0);
+    CHECK(a.x > 0.9f && a.z < 1e-5f && b.z > 0.9f && b.x < 1e-5f);
+    CHECK(length(c - (a + b) * 0.5f) < 1e-4f);
+    CHECK(sample(-1, 1).x < a.x * 0.9f && sample(1, 1).z < b.z * 0.9f);
+  });
+
+  test("0874 reflection: two independent views, moving subject, oblique clip, tiers and disabled fallback (0899)", [] {
+    Editor ed;
+    r35_open(ed);
+    ed.scene().environment.color = Vec3(0);
+    ed.scene().find_by_name("Directional Light")->active = false;
+    ed.scene().render.shadows = false;
+    auto *mirror = r35_add(ed, "Plane", "Mirror", {}, Vec3(0.4f), Vec3(0));
+    mirror->set_local_euler({-90,0,0});
+    mirror->mesh_renderer()->materials.front()->double_sided = true;
+    auto *plane = mirror->add<PlanarReflection>();
+    auto glowing = [&](const char *name, Vec3 at, Vec3 color) {
+      auto *obj = r35_add(ed, "Cube", name, at, Vec3(0.35f), Vec3(0));
+      auto m = obj->mesh_renderer()->materials.front();
+      m->emission = color;
+      m->emission_strength = 2;
+      m->touch();
+      return obj;
+    };
+    auto *subject = glowing("Subject", {0.75f,0,-1}, {1,0,0});
+    glowing("Behind mirror", {0,0,0.5f}, {0,1,0});
+    ed.commit_change("Set up mirror");
+    Image image;
+    image.resize(384, 256);
+    RenderTarget rt;
+    rt.attach(image, {0,0,384,256});
+    rt.want_hdr = true;
+    auto draw = [&](bool game, Vec3 eye, Vec3 focus) {
+      const Mat4 v = Mat4::look_at(eye, focus, {0,1,0});
+      const Mat4 p = Mat4::perspective(kPi / 3, 1.5f, 0.05f, 100);
+      ScopedTimer timer;
+      ed.planar_view_for_test(rt, v, p, eye, game);
+      const auto stats = ed.planar_stats_for_test(game);
+      std::printf("    0874 view %s tier %d captures %d edge %d pixels %zu peak target bytes %zu capture %.3f ms draw %.3f ms\n",
+                  game ? "Game" : "Scene", plane->quality, stats.captures, stats.max_edge, stats.pixels,
+                  stats.peak_target_bytes, stats.ms, timer.ms());
+      return stats;
+    };
+    auto reflected_center = [&] {
+      size_t red = 0, green = 0;
+      double x = 0;
+      for (size_t i = 0; i < rt.ids.size() && i < rt.hdr.size(); i++)
+        if (rt.ids[i] == mirror->id) {
+          const Vec3 c = rt.hdr[i];
+          if (c.x > 1 && c.y < 0.1f) { ++red; x += i % 384; }
+          if (c.y > 1 && c.x < 0.1f) ++green;
+        }
+      CHECK(red > 20 && green == 0);
+      return red ? x / red : -1.0;
+    };
+    const Vec3 eye(0,0,-3);
+    plane->enabled = false;
+    CHECK(draw(false, eye, {}).captures == 0);
+    plane->enabled = true;
+    for (int tier = 0; tier < 3; ++tier) {
+      plane->quality = tier;
+      auto stats = draw(false, eye, {});
+      CHECK(stats.captures == 1 && stats.max_edge == (96 << tier) && stats.pixels > 1000);
+      CHECK(stats.peak_target_bytes <= 2752512);
+      CHECK(reflected_center() > 192);
+    }
+    auto *probe = ed.scene().create("Room");
+    probe->add<ReflectionProbeComponent>();
+    auto &stored = ed.reflection_probe_bakes_for_test()[probe->id];
+    stored.size = 16;
+    for (auto &face : stored.faces) face.assign(256, Vec3(0.04f));
+    ed.reflection_probe_bakes_changed();
+    plane->enabled = false;
+    CHECK(draw(false, eye, {}).captures == 0);
+    plane->enabled = true;
+    for (int tier = 0; tier < 3; ++tier) {
+      plane->quality = tier;
+      const auto mixed = draw(false, eye, {});
+      CHECK(mixed.captures == 1 && mixed.max_edge == (96 << tier) && mixed.peak_target_bytes <= 2752512);
+      CHECK(mixed.pixels == (size_t)std::count(rt.ids.begin(), rt.ids.end(), mirror->id));
+      CHECK(reflected_center() > 192);
+    }
+    const auto away = draw(false, eye, {0,0,-6});
+    CHECK(away.captures == 0 && away.pixels == 0);
+    CHECK(draw(false, eye, {}).captures == 1);
+    // Same view, same stored probe. Keep host-dependent timing out of the unit pass criterion.
+    const auto reference = image.pixels;
+    uint64_t digest = 14695981039346656037ULL;
+    for (uint32_t pixel : reference) digest = (digest ^ pixel) * 1099511628211ULL;
+    std::printf("    0899 CPU mixed 384 display checksum %016llx\n", (unsigned long long)digest);
+    const char *profile = std::getenv("BLENDITY_PROFILE_0899");
+    const int repeats = profile && std::string(profile) == "1" ? 40 : 1;
+    std::vector<double> capture_ms;
+    for (int i = 0; i < repeats; ++i) {
+      const auto mixed = draw(false, eye, {});
+      CHECK(mixed.captures == 1 && mixed.max_edge == 384 && mixed.peak_target_bytes <= 2752512);
+      CHECK(image.pixels == reference);
+      capture_ms.push_back(mixed.ms);
+    }
+    if (repeats == 40) {
+      std::sort(capture_ms.begin(), capture_ms.end());
+      std::printf("    0899 CPU mixed 384 capture n=40 p95 %.6f ms\n", capture_ms[37]);
+    }
+    auto *occluder = r35_add(ed, "Cube", "Cover", {0,0,-1.5f}, {6,6,0.1f}, Vec3(0));
+    CHECK(draw(false, eye, {}).captures == 0);
+    occluder->active = false;
+    subject->set_local_position({-0.75f,0,-1});
+    CHECK(draw(true, eye, {}).captures == 1);
+    const double moved = reflected_center();
+    CHECK(moved > 0 && moved < 192);
+    CHECK(draw(true, {0.35f,0,-3}, {0.35f,0,0}).captures == 1);
+    CHECK(reflected_center() < moved - 5);
+    CHECK(draw(false, eye, {0,0,-5}).captures == 0);
+    CHECK(ed.planar_stats_for_test(true).captures == 1);
+    mirror->set_local_euler({});
+    mirror->set_local_position({0,-0.5f,0});
+    plane->strength = 0.35f;
+    CHECK(draw(false, {0,2,-3}, {0,-0.5f,0}).captures == 1);
+    auto *opposite = r35_add(ed, "Plane", "Facing", {0,2,0}, Vec3(0.4f), Vec3(0));
+    opposite->set_local_euler({180,0,0});
+    opposite->add<PlanarReflection>();
+    ed.commit_change("Facing mirrors");
+    CHECK(draw(true, {0,0.7f,-1.5f}, {0,0.7f,1}).captures == 2);
+  });
+}
+
+static void tests_bake0898() {
+  test("0898 bake: both pages keep their light, directions and shadows through 20 bake, cancel and reopen cycles", [] {
+    const std::string dir = fs::join(scratch_project(), "Bake0898");
+    const MaterialPtr white = make_material("White", Vec3(0.8f));
+    const MeshPtr floor = primitives::plane(4.0f, 4), box = primitives::cube(1.0f);
+    Environment env;
+    env.mode = Environment::Color;
+    env.color = Vec3(0.0f);
+    BakeLight sun;
+    sun.light.type = RenderLight::Directional;
+    sun.light.direction = Vec3(0, -1, 0);
+    sun.light.intensity = 1.0f;
+    sun.mode = 2;
+    sun.id = 9;
+    BakeLight mixed = sun;
+    mixed.id = 10;
+    mixed.mode = 1;
+    BakeSettings bs;
+    bs.max_size = 64;
+    bs.texels_per_unit = 16;
+    bs.indirect_samples = 4;
+    bs.bounces = 1;
+    bs.use_oidn = false;
+    bs.directional = true;
+    bs.lighting_mode = 1;
+    bs.backface_tolerance = 0.9f;
+    Lightmapper lm;
+    double reference[2][2] = {};
+    // The first two cycles establish the unfiltered energy for each placement.
+    for (int cycle = 0; cycle < 20; ++cycle) {
+      bs.denoise = cycle / 2 % 3 != 0;
+      bs.denoiser = cycle / 2 % 3 == 2 ? 1 : 0;
+      const bool buried = cycle % 2 != 0;
+      std::vector<BakeObject> objects;
+      for (int i = 0; i < 2; ++i) {
+        const float x = 6.0f * i;
+        objects.push_back(bake_object(1 + i, floor, Mat4::translate({x, 0, 0}), {white}));
+        // One chart can lose its centre to validation. The other always casts a distinct shadow.
+        objects.push_back(bake_object(3 + i, box, Mat4::translate({x, buried && !i ? 0.25f : 1.5f, 0}), {white}));
+        objects.back().want_lightmap = false;
+      }
+      lm.begin(objects, {sun, mixed}, env, bs);
+      while (!lm.step(1e9)) {}
+      CHECK((lm.invalid_texels() > 0) == buried);
+      const LightingData baked = lm.take_result();
+      CHECK(baked.pages.size() == 2 && baked.entries.at(1).page != baked.entries.at(2).page);
+      std::string error;
+      const bool saved = baked.save(dir, error);
+      CHECK(saved);
+      if (!saved) return;
+      lm.begin(objects, {}, env, bs);
+      CHECK(!lm.step(0.0) && lm.progress() > 0.0f);
+      lm.cancel();
+      CHECK(!lm.active());
+      LightingData back;
+      CHECK(back.load(dir, error));
+      CHECK(back.pages.size() == 2 && back.dir_pages.size() == 2 && back.mask_pages.size() == 2);
+      if (back.pages.size() != 2 || back.dir_pages.size() != 2 || back.mask_pages.size() != 2) return;
+      for (size_t p = 0; p < 2; ++p) {
+        const auto &rgb = back.pages[p].texels, &dirs = back.dir_pages[p].texels, &mask = back.mask_pages[p].texels;
+        CHECK(rgb.size() == dirs.size() && rgb.size() == mask.size());
+        if (rgb.size() != dirs.size() || rgb.size() != mask.size()) return;
+        size_t lit = 0, shadow = 0;
+        double energy = 0;
+        for (size_t k = 0; k < rgb.size(); ++k) {
+          energy += rgb[k].y;
+          if (rgb[k].y > 0.01f && dirs[k].y > 0.5f && mask[k].x > 0.95f) ++lit;
+          if (mask[k].x < 0.05f) ++shadow;
+        }
+        CHECK(lit > 1000);
+        double &baseline = reference[cycle % 2][p];
+        if (cycle < 2) baseline = energy;
+        CHECK(std::fabs(energy - baseline) <= 0.01 * baseline);
+        if (!buried || back.entries.at(2).page == (int)p) CHECK(shadow > 50);
+      }
+    }
+  });
+}
+
 void run_lighting_tests() {
+  tests_bake0898();
+  tests_reflections0874();
+  tests_emission0873();
   round35_tests();
   round36_tests();
   round37_tests();

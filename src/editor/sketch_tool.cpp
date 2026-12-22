@@ -449,7 +449,7 @@ bool Editor::sketch_update(const Recti &view) {
           Log::warn("Sketch: no camera looks that way (the points stay a flat guide; sketchguide follow off keeps them so)");
       }
     }
-    else sketch_move_handle(g.drag_handle, sketch_to_canvas(view, px));
+    else if (g.view_kind != 2 || sketch_view_.hovered) sketch_move_handle(g.drag_handle, sketch_to_canvas(view, px));
     u.redraw = true;
     return true;
   }
@@ -459,6 +459,11 @@ bool Editor::sketch_update(const Recti &view) {
       if (length(sketch_to_px(view, handles[i]) - px) < (float)u.px(10)) {
         g.drag_handle = (int)i;
         g.view_kind = sketch_view_.kind;
+        if (g.view_kind == 2) {
+          g.pad_vp = (int)i - ((int)handles.size() - sketch_doc().perspective);
+          g.pad_vp_before = handles[i];
+          g.pad_vp_scene = scene_->serial;
+        }
         u.consume_click();
         return true;
       }

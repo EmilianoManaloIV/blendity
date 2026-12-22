@@ -246,18 +246,7 @@ bool Editor::init(int argc, char **argv) {
   if (!dock_) dock_reset("Default");
   if (layout_arg.empty()) restore_windows(windows_pref_);  // (the windows of the last session, task 0187)
   scene_ = std::make_unique<Scene>();
-  std::string sample = fs::join(assets_dir_, "Scenes/SampleScene.scene");
-  if (scene_arg.empty()) scene_arg = project_files::entry(project_root_);
-  if (!scene_arg.empty()) open_scene(scene_arg);
-  else if (fs::exists(sample)) open_scene(sample);
-  else {
-    build_starter_scene(*scene_);
-    scene_->path = sample;
-    if (save_scene(*scene_, sample) && fs::exists(fs::join(project_root_, "Blendity.project"))) {
-      std::string error;
-      if (!project_files::remember(project_root_, sample, error)) Log::warn("%s", error.c_str());
-    }
-  }
+  open_startup_scene(scene_arg);
   stable_ = scene_->clone();
   Log::info("Welcome to Blendity %s - Blender's modeling core inside a Unity-style editor.", kVersion);
   livelink_autostart();  // (task 0274: the bridges connect by themselves)
@@ -268,6 +257,30 @@ bool Editor::init(int argc, char **argv) {
   Log::info("New here? Open the Learn tab (F1).");
   Log::info("UI font: %s | worker threads: %d", ui_.font.source().c_str(), JobSystem::global().thread_count());
   return true;
+}
+
+void Editor::open_startup_scene(std::string scene_arg) {
+  std::string sample = fs::join(assets_dir_, "Scenes/SampleScene.scene");
+  unavailable_entry_.clear();
+  if (scene_arg.empty()) scene_arg = project_files::entry(project_root_, &unavailable_entry_);
+  if (!unavailable_entry_.empty()) {
+    // Opening or saving SampleScene would make it the new entry, losing the path needed for recovery.
+    build_starter_scene(*scene_);
+    scene_->path.clear();
+    project_home_pending_ = true;
+    Log::warn("Project scene unavailable: %s. Restore it or open another scene. Started an unsaved scene.", unavailable_entry_.c_str());
+    return;
+  }
+  if (!scene_arg.empty()) open_scene(scene_arg);
+  else if (fs::exists(sample)) open_scene(sample);
+  else {
+    build_starter_scene(*scene_);
+    scene_->path = sample;
+    if (save_scene(*scene_, sample) && fs::exists(fs::join(project_root_, "Blendity.project"))) {
+      std::string error;
+      if (!project_files::remember(project_root_, sample, error)) Log::warn("%s", error.c_str());
+    }
+  }
 }
 
 void Editor::init_headless(int width, int height) {
@@ -439,8 +452,7 @@ int Editor::run() {
     if (collaboration_ && collaboration_->changed()) need = true;
     for (auto &w : windows_) need = need || !w->pending.empty() || w->ui.redraw || (w->ui.next_wakeup > 0 && now >= w->ui.next_wakeup);
     /* Pick up log lines written from other threads/systems. */
-    std::vector<LogEntry> tmp;
-    if (Log::fetch(log_seen_ + log_.size(), tmp) > log_seen_ + log_.size()) need = true;
+    if (!need && Log::changed(log_gen_, log_seen_ + log_.size())) need = true;
     if (!need) continue;
     /* The cap holds for input too: mouse moves arriving sooner are gathered
      * into the next frame instead of each drawing one. The pacer (task 0084) keeps the waits from
@@ -625,6 +637,8 @@ void Editor::process_events(std::vector<Event> &events) {
 void Editor::apply_ui_scale() {
   float s = (ui_scale_pref_ > 0 ? ui_scale_pref_ : std::max(1.0f, dpi_)) * (tablet_ ? 1.5f : 1.0f);  // (Tablet: bigger targets, task 0188)
   ui_.scale = s;
+  ui_.brief_tips = guidance_.brief;
+  ui_.roomy_rows = guidance_.roomy;
   ui_.touch_scroll = tablet_;  // (Tablet: a finger scrolls lists, task 0215)
   if (ui_.font.source().empty()) ui_.font.load_system_ui_font(13.0f * s);
   else ui_.font.set_pixel_height(13.0f * s);
@@ -670,8 +684,17 @@ void Editor::frame_body(std::vector<Event> &events) {
   brush_banks_sync();  // (round 540: the backstop - a brush index changed by a path that did not sync; never mid-dab)
   pick_part_spot_watch();  // (round 571: a selection changed some other way ends a pair of clicks on a window's frame - here, not in the Scene view, so a hidden Scene tab does not keep the pair)
   version_control_poll();
+  // Round 907: opt in once per process. No extra timer reads on ordinary frames.
+  static const bool detailed_marks = [] {
+    const char *value = std::getenv("BLENDITY_FRAME_PHASES");
+    return value && value[0] == '1' && !value[1];
+  }();
+  prof_.detailed_mark = detailed_marks;
+  const double input_start = detailed_marks ? frame_timer.ms() : 0.0;
   process_events(events);
+  if (detailed_marks) prof_.ms_input_events = frame_timer.ms() - input_start;
   if (collaboration_) collaboration_tick();
+  auto_colliders_.tick(*this);
   sync_skin_pose_off();  // (round 520: before anything evaluates this frame)
   upload_bytes_frame_ = 0;
   mesh_bytes_frame_ = 0, mesh_queue_ = 0, mesh_ms_frame_ = 0;  // (round 458: this frame's mesh uploads and what its views leave waiting)
@@ -746,12 +769,9 @@ void Editor::frame_body(std::vector<Event> &events) {
   step_bake();
 
   /* Pull new console lines. */
-  if (Log::generation() != log_gen_) {
-    log_gen_ = Log::generation();
-    log_.clear();
-    log_seen_ = 0;
-  }
-  Log::fetch(log_.size(), log_);
+  const size_t previous_generation = log_gen_;
+  Log::poll(log_gen_, log_seen_, log_, !toast_started_);
+  if (previous_generation != log_gen_) toast_seen_ = 0;
   uv_rect_ = Recti{};  // (task 0254: the UV editor sets it again when it draws this frame; its hint row reads it)
   toasts_poll();   // (task 0252: new warnings and errors become toasts)
   export_wait_poll();  // (round 354: an export waiting for a job on its objects - before the tray's poll, so a written one is "done", not "cancelled")
@@ -811,10 +831,12 @@ void Editor::frame_body(std::vector<Event> &events) {
   }
   if (toasts_on_dock_) toasts_update(dock_area);  // (task 0271: drawn over the dock last frame - its clicks are taken here, before the windows)
   dock_draw(dock_.get());
+  pad_retire_hidden();
   toasts_on_dock_ = !scene_drawn_;
   if (toasts_on_dock_) draw_toasts(dock_area);  // (in Play or a layout without the Scene view, a refusal and its Fix still show)
   if (sculpt_stroking_ && !scene_drawn_) sculpt_end_stroke();  // (task 0236: the Scene view stopped drawing mid-stroke - a tab switch: the stroke ends as it is)
   if (sculpt_gesture_ && !scene_drawn_) sculpt_gesture_ = false;  // (task 0238: a Ctrl gesture the same way, dropped)
+  const double landing_start = detailed_marks ? frame_timer.ms() : 0.0;
   sculpt_remesh_poll();  // (task 0241: a finished Quad Remesh lands as a step)
   if (sculpt_remesh_) ui_.redraw = true;  // (frames while it works: the status line and the result's arrival)
   meshmaps_poll();  // (task 0243: finished mesh maps land as files and a record)
@@ -830,6 +852,7 @@ void Editor::frame_body(std::vector<Event> &events) {
   file_export_poll();
   bakelight_poll();  // (task 0247: a baked-light layer lands when its worker is done)
   surface_poll();   // (task 0244: a changed surface evaluated on a worker, its images swapped in)
+  if (detailed_marks) prof_.ms_job_landing = frame_timer.ms() - landing_start;
   if (meshmaps_job_) {
     ui_.redraw = true;
     if (ui_.in.key_pressed[platform::KEY_ESCAPE] && scene_hovered_ && !ui_.wants_keyboard() && !modal_.active) meshmaps_cancel(), ui_.in.key_pressed[platform::KEY_ESCAPE] = false;
@@ -1212,9 +1235,17 @@ void Editor::draw_menubar(const Recti &r) {
     u.menu_separator();
     if (u.menu_item("Exit", "Alt+F4")) request_close();
   });
-  u.popup(u.id("Edit"), u.px(270), [this, has_sel] {
+  // Menu labels also identify keyboard stops and Quick Favorites. Fit the font without renaming the rows.
+  auto menu_width = [&](const char *menu, int minimum, const char *label) {
+    if (!u.popup_open(u.id(menu))) return u.px(minimum);
+    // Allow for the check icon, text padding, a possible scrollbar and both one-pixel borders.
+    const int margin = std::max(u.px(40), u.font.line_height() + u.px(24)) + 2;
+    return std::min(u.canvas.width(), std::max(u.px(minimum), u.font.text_width(label) + margin));
+  };
+  static constexpr char transform_keys[] = "Blender Transform Keys (R rotate, S scale, T Scale tool)";
+  u.popup(u.id("Edit"), menu_width("Edit", 270, transform_keys), [this, has_sel] {
     auto &u = ui_;
-    if (u.menu_item("Blender Transform Keys (R rotate, S scale, T Scale tool)", nullptr, blender_keys_)) {
+    if (u.menu_item(transform_keys, nullptr, blender_keys_)) {
       blender_keys_ = !blender_keys_;
       rebuild_keymap();
       save_prefs();
@@ -1315,6 +1346,8 @@ void Editor::draw_menubar(const Recti &r) {
         if (ui_.menu_item("Point Light", nullptr, false, true, Icon::Light)) create_object("Point Light");
         if (ui_.menu_item("Spot Light", nullptr, false, true, Icon::Light)) create_object("Spot Light");
         if (ui_.menu_item("Area Light", nullptr, false, true, Icon::Light)) create_object("Area Light");
+        if (ui_.menu_item("Reflection Probe", nullptr, false, true, Icon::Light)) create_object("Reflection Probe");
+        if (ui_.menu_item("Planar Reflection", nullptr, false, true, Icon::Light)) create_object("Planar Reflection");
         if (ui_.menu_item("Light Probe Group", nullptr, false, true, Icon::Light)) create_object("Light Probe Group");
       });
       if (u.menu_item("Camera", nullptr, false, true, Icon::Camera)) create_object("Camera");
@@ -1512,7 +1545,9 @@ void Editor::draw_menubar(const Recti &r) {
     u.tooltip("Bevels with several segments, pulled circles and other curved results turn on Auto Smooth by themselves\n"
               "(only on meshes not shaded per face).");
     if (u.menu_item("Shade Flat", nullptr, false, has_sel)) mesh_op("shade_flat");
-    if (u.menu_item("Apply Modifiers", nullptr, false, has_sel)) mesh_op("apply_modifiers");
+    const auto apply_stack = apply_modifiers_availability();
+    if (u.menu_item("Apply Modifiers", nullptr, false, apply_stack.enabled(), ui::Icon::None, apply_stack.explanation().c_str()))
+      mesh_op("apply_modifiers");
     if (u.menu_item("Reset XForm (Apply Rotation & Scale)", nullptr, false, has_sel)) mesh_op("apply_transform");
     u.tooltip("Bake the rotation and scale into the mesh; the object keeps its place (UModeler: Reset XForm. Blender: Ctrl+A).");
     u.submenu("Mirror", u.px(170), [this, has_sel] {
@@ -1594,11 +1629,12 @@ void Editor::draw_menubar(const Recti &r) {
       }
     });
   });
-  u.popup(u.id("Help"), u.px(260), [this] {
+  static constexpr char welcome[] = "Welcome: Where Are You Coming From...";
+  u.popup(u.id("Help"), menu_width("Help", 260, welcome), [this] {
     auto &u = ui_;
-    if (u.menu_item("Learn Blendity", key("window.learn").c_str(), false, true, Icon::Book)) dock_open(WindowKind::Learn);
+    if (u.menu_item("Learn Blendity", key("window.learn").c_str(), false, true, Icon::Book)) open_hint_lesson();
     if (u.menu_item("Keyboard Shortcuts")) { dock_open(WindowKind::Learn); lesson_ = 2; }
-    if (u.menu_item("Welcome: Where Are You Coming From...")) dialog_ = Dialog::FirstRunTier, welcome_low_ = false;  // (task 0261)
+    if (u.menu_item(welcome)) dialog_ = Dialog::FirstRunTier, welcome_low_ = false;  // (task 0261)
     u.tooltip("The first-run question again: Unity, Unreal, Blender or Photoshop & Substance keys, in one go.");
     if (u.menu_item("Open Manual")) open_manual();
     if (u.menu_item("Reset Guides", nullptr, false, !guides_seen_.empty() || !guide_uses_.empty())) {
@@ -1773,7 +1809,7 @@ void Editor::draw_toolbar(const Recti &r) {
     u.mark_widget(lr);
     u.tooltip("Learn: lessons for every tool, with things to try.");
   }
-  if (hot && u.in.pressed[0]) dock_open(WindowKind::Learn);
+  if (hot && u.in.pressed[0]) open_hint_lesson();
   if (playing_) u.canvas.fill_rect({r.x, r.bottom() - u.px(2), r.w, u.px(2)}, u.theme.focus);
   draw_layout_dialogs();  // Save / Delete Layout (task 0055)
 }
@@ -2083,7 +2119,10 @@ void Editor::dock_draw_window(WindowKind k, const Recti &r) {
 
 void Editor::draw_window_kind(WindowKind k, const Recti &r) {
   switch (k) {
-    case WindowKind::Scene: draw_scene_view(r); break;
+    case WindowKind::Scene:
+      draw_scene_view(r);
+      auto_colliders_.draw_constraints(*this);
+      break;
     case WindowKind::Game: draw_game_view(r); break;
     case WindowKind::Hierarchy: draw_hierarchy(r); break;
     case WindowKind::Inspector: draw_inspector(r); break;
@@ -2300,18 +2339,23 @@ void Editor::clear_selection() {
 GameObject *Editor::active_object() const { return active_ ? scene_->find(active_) : nullptr; }
 
 std::vector<GameObject *> Editor::selected_objects(bool top_level_only) const {
+  BL_ZONE("resolve selected objects");
   std::vector<GameObject *> out;
-  std::unordered_set<uint64_t> chosen;  // (task 0207: each ancestor looked up, not searched for, in a selection of thousands)
-  if (top_level_only) chosen.insert(selection_.begin(), selection_.end());
+  out.reserve(selection_.size());
+  // Only selected parents can cover another object. Flat grids need no hash entries.
+  std::unordered_set<GameObject *> parents;
   for (uint64_t id : selection_) {
     GameObject *g = scene_->find(id);
     if (!g) continue;
-    if (top_level_only) {
-      bool covered = false;
-      for (GameObject *p = g->parent; p && !covered; p = p->parent) covered = chosen.count(p->id) > 0;
-      if (covered) continue;
-    }
+    if (top_level_only && !g->children.empty()) parents.insert(g);
     out.push_back(g);
+  }
+  if (!parents.empty()) {
+    out.erase(std::remove_if(out.begin(), out.end(), [&](GameObject *g) {
+      for (GameObject *p = g->parent; p; p = p->parent)
+        if (parents.count(p)) return true;
+      return false;
+    }), out.end());
   }
   return out;
 }
@@ -2327,6 +2371,7 @@ void Editor::prune_selection() {
 /* ===================================================================== */
 
 void Editor::mark_changed(const std::string &label) {
+  ++notice_revision_;
   eye_test_off();  // (round 360: the eye test's pose isn't an edit - kept out of the step)
   scene_dirty_ = true;
   edit_epoch::bump();  // (round 435, ADR 0115: whatever was edited, the views' scene hash walks again)
@@ -2336,6 +2381,7 @@ void Editor::mark_changed(const std::string &label) {
   if (drag_ == Drag::None) ui_.redraw = true;
   if (playing_) return;  // play-mode edits are discarded on Stop
   anim_record_changes();  // (Record: the edit becomes keys at the playhead)
+  if (!pending_change_) selection_before_.clear();  // discard any cancelled interaction
   pending_change_ = true;
   pending_label_ = label;
 }
@@ -2432,12 +2478,24 @@ void Editor::commit_undo() {
   if (stable_) carry_vertex_groups(*stable_);  // before the new snapshot: it should hold them too
   UndoState s;
   s.scene = std::move(stable_);
-  s.selection = selection_;
-  s.active = active_;
+  if (!selection_before_.empty()) {
+    s.selection.swap(selection_before_);
+    s.active = active_before_;
+  }
+  else {
+    s.selection = selection_;
+    s.active = active_;
+  }
+  s.bytes += s.selection.capacity() * sizeof(uint64_t);
   s.label = pending_label_;
   s.edit_sel = std::move(edit_sel_before_);
   edit_sel_before_ = EditSelection{};
-  s.textures = std::move(texture_before_);
+  // The layer edit owns its material changes. Cache misses and late worker results never change links.
+  for (auto &edit : texture_before_) {
+    auto pt = texture_asset(edit.path);
+    if (pt && pt->surface && edit.wrote_emission != surface_stack_writes_emission(*pt)) surface_sync_emission(*pt);
+    s.textures.emplace_back(std::move(edit.path), std::move(edit.text));
+  }
   texture_before_.clear();
   s.clips = std::move(clip_before_);
   clip_before_.clear();
@@ -2446,6 +2504,7 @@ void Editor::commit_undo() {
     /* What this step alone holds: the meshes no other state or the scene shares (copy-on-write, ADR 0003), its
      * objects and its texture texts. */
     s.scene->for_each([&](GameObject &g) {
+      if (g.get<CompoundColliderComponent>()) auto_colliders_.remember_replaced(g, scene_->find(g.id));
       s.bytes += 600;  // an object and its components, about (stress `memory`)
       const MeshFilter *mf = g.mesh_filter();
       if (!mf || !mf->mesh) return;
@@ -2516,7 +2575,7 @@ void Editor::trim_idle_memory() {
 /* A surface evaluating on its worker holds its planes (738 MB at 4096 x 4096) and, while it builds them, its images too. */
 size_t Editor::surface_job_planes_bytes() const {
   if (!surface_job_ || surface_job_->done.load(std::memory_order_relaxed)) return 0;
-  return procedural_texture_planes_bytes(surface_job_->copy, surface_job_->building.load(std::memory_order_relaxed));
+  return surface_job_->building.load(std::memory_order_relaxed) ? surface_job_->building_bytes : surface_job_->plane_bytes;
 }
 
 static size_t lightmap_pages_bytes(const std::vector<Lightmap> &pages) {
@@ -2567,6 +2626,7 @@ std::vector<Editor::MemoryAccount> Editor::memory_accounts() const {
           {"shadow maps", shadows},
           {"procedural textures", procedural_texture_cache_bytes()},
           {"surface job planes", surface_job_planes_bytes()},
+          {"surface job paint snapshots", surface_job_ ? surface_job_->paint_bytes : 0},
           {"voxel GI", gi},
           {"lightmaps", lightmaps},
           {"path tracers", final_pt + cam_preview_pt_.memory_bytes()}};
@@ -2590,6 +2650,7 @@ size_t Editor::undo_bytes() const {
 }
 
 void Editor::undo() {
+  auto_colliders_.cancel();
   if (playing_) return;
   if (collaboration_undo()) return;
   if (sketch_xf_valid()) return sketch_xf_cancel();  // (re-check 389: Ctrl+Z mid-transform is Esc - the drawing as it was, no step undone)
@@ -2614,19 +2675,39 @@ void Editor::undo() {
 
 /* The scene and selection of `s` become the editor's; what they replace goes onto `into` (undo's redo, redo's undo). */
 void Editor::restore_state(UndoState s, std::vector<UndoState> &into, const char *verb) {
+  BL_ZONE("restore scene history");
   ProfileScope prof{prof_.ms_undo, {}};
   UndoState cur;
+  scene_->for_each([&](GameObject &g) {
+    if (g.get<CompoundColliderComponent>()) auto_colliders_.remember_replaced(g, s.scene->find(g.id));
+  });
   cur.scene = std::move(scene_);
   detach_material_assets(*cur.scene);  // (its .mat slots: its own values, whatever the restored state writes)
-  cur.selection = selection_;
   cur.active = active_;
   cur.label = s.label;
   cur.edit_sel = edit_selection();
   restore_texture_texts(s.textures, &cur.textures);
   restore_clip_texts(s.clips, &cur.clips);
+  cur.selection = std::move(selection_);
+  // Carry the original snapshot charge through Redo. The selection may change between Undo and Redo.
+  cur.bytes = s.bytes;
+  if (&into == &undo_) cur.bytes += cur.selection.capacity() * sizeof(uint64_t);
+  else cur.bytes -= std::min(cur.bytes, s.selection.capacity() * sizeof(uint64_t));
   into.push_back(std::move(cur));
+  if (&into == &undo_) trim_undo();
   scene_ = std::move(s.scene);
-  selection_ = s.selection;
+  // Undo and Redo restore components, but the Rigging window keeps its pending choices.
+  for (auto &row : spring_.found) {
+    GameObject *first = scene_->find(row.id);
+    const Bone *bone = first ? first->get<Bone>() : nullptr;
+    const SpringBone *spring = bone ? first->get<SpringBone>() : nullptr;
+    row.ignored = bone && bone->spring_ignored;
+    if (!bone || row.ignored || spring) row.tick = false;
+    else if (row.added) row.tick = row.named;
+    row.added = spring != nullptr;
+    if (spring) row.label = spring->label;
+  }
+  selection_ = std::move(s.selection);
   active_ = s.active;
   relink_material_assets(*scene_, true);  // material assets stay shared, with the restored values
   save_dirty_material_assets();
@@ -2648,6 +2729,7 @@ void Editor::restore_state(UndoState s, std::vector<UndoState> &into, const char
 }
 
 void Editor::redo() {
+  auto_colliders_.cancel();
   if (sketch_xf_valid()) return sketch_xf_cancel();  // (re-check 389)
   sketch_xf_drop();
   if (playing_ || redo_.empty()) return;
@@ -2669,6 +2751,24 @@ void Editor::redo() {
 /* ===================================================================== */
 /* Commands                                                               */
 /* ===================================================================== */
+
+// A replacement can land before the previous scene's end-of-frame Undo commit.
+void Editor::reset_scene_history() {
+  auto_colliders_.reset_document();
+  spring_ = SpringView{};  // New and Open can reuse the previous scene's bone IDs.
+  stable_ = scene_->clone();
+  undo_.clear();
+  redo_.clear();
+  pending_change_ = false;
+  pending_label_.clear();
+  selection_before_.clear();
+  active_before_ = 0;
+  edit_sel_before_ = EditSelection{};
+  texture_before_.clear();
+  clip_before_.clear();
+  retile_followers_.clear();
+  clear_selection();
+}
 
 void Editor::new_scene() {
   save_job_wait();  // (round 413: a save in flight lands on the scene it was of)
@@ -2703,10 +2803,7 @@ void Editor::new_scene() {
   build_starter_scene(*scene_);
   scene_->name = "Untitled";
   load_lighting_data();  // none: the scene has no file yet
-  stable_ = scene_->clone();
-  undo_.clear();
-  redo_.clear();
-  clear_selection();
+  reset_scene_history();
   scene_dirty_ = false;
   cam_ = SceneCamera();
   Log::info("New scene");
@@ -2795,16 +2892,14 @@ bool Editor::open_scene_landed(const std::string &path, std::unique_ptr<Scene> s
     poll_unity_gloss();  // (round 485: its Unity materials' gloss maps not measured yet go to the worker - at once in a headless run)
   }
   load_lighting_data();  // <scene folder>/<scene name>/: its lightmaps, if baked
-  stable_ = scene_->clone();
-  undo_.clear();
-  redo_.clear();
-  clear_selection();
+  reset_scene_history();
   scene_dirty_ = recovered;
   if (!shared && !recovered) {
     note_recent_scene(path);
     if (fs::exists(fs::join(project_root_, "Blendity.project")) && project_files::inside_assets(project_root_, path)) {
       std::string error;
       if (!project_files::remember(project_root_, path, error)) Log::warn("%s", error.c_str());
+      else unavailable_entry_.clear();
     }
   }
   if (recovered) Log::info("Recovered an unsaved copy. Use Save Project to keep it as a new scene.");
@@ -2818,13 +2913,7 @@ bool Editor::open_scene_landed(const std::string &path, std::unique_ptr<Scene> s
   return true;
 }
 
-void Editor::save_scene_cmd(bool save_as) {
-  if (version_control_save_blocked()) { after_save_ = nullptr; return; }
-  if (collaboration_view_only()) {
-    after_save_ = nullptr;
-    refuse("This shared scene has View access.", {}, {});
-    return;
-  }
+void Editor::prepare_scene_save() {
   fold_edit_shape();  // (round 406: a file holds the basis and the keys, never a shape half folded)
   blockout_jobs_wait();  // (round 477: a Blockout's file holds the mesh its pieces make now - also what a script changed since the last frame)
   sketch_xf_settle();  // (review 389: a save keeps a transform first, as Photoshop's)
@@ -2833,34 +2922,46 @@ void Editor::save_scene_cmd(bool save_as) {
   seq_set_preview(false);
   save_dirty_clip_assets();
   save_dirty_sequence_assets();
+  commit_undo();
+}
+
+void Editor::save_scene_cmd(bool save_as) {
+  if (version_control_save_blocked()) { after_save_ = nullptr; return; }
+  if (collaboration_view_only()) {
+    after_save_ = nullptr;
+    refuse("This shared scene has View access.", {}, {});
+    return;
+  }
   if (playing_) {
     after_save_ = nullptr;  // (task 0254: nothing waits on a save that did not happen)
     refuse("Cannot save while in Play mode (Unity has the same rule). Press Stop first.", "stop", "Stop Play");
     return;
   }
-  commit_undo();  // an edit this frame: its vertex groups mended before they are written
   const bool shared = collab_follow_ && collab_bound_scene_ == scene_.get();
   if (shared && !save_as && !after_save_) {
+    prepare_scene_save();
     collaboration_tick();
     return;
   }
   if (save_as || scene_->path.empty()) {
-    defer([this, shared] {
-      if (version_control_save_blocked()) { after_save_ = nullptr; return; }
+    defer([this, shared, ident = scene_ident_] {
+      if (ident != scene_ident_ || playing_ || version_control_save_blocked()) { after_save_ = nullptr; return; }
       const std::string dir = scene_->path.empty() ? fs::join(assets_dir_, "Scenes") : fs::parent(scene_->path);
-      fs::make_dirs(dir);
       std::string path;
       const std::string default_name = shared ? "Shared scene copy" : scene_->name;
       switch (pick_save_path("Save Scene As", fs::join(dir, default_name + ".scene"), {{"Blendity Scene", {".scene"}}}, path)) {
         case PathPick::Cancelled: after_save_ = nullptr; return;  // (task 0254: an action waiting on this save is dropped)
         case PathPick::Unavailable:
           after_save_ = nullptr;
+          save_replace_path_.clear();
+          file_choice_scene_ = scene_ident_;
           dialog_ = Dialog::SaveAs;  // our own name prompt, saving into Assets/Scenes
           dialog_text_ = default_name;
           return;
         case PathPick::Chosen: break;
       }
       if (shared) {
+        prepare_scene_save();
         const auto snapshot = scene_->clone();
         if (save_scene(*snapshot, path)) run_after_save();
         else {
@@ -2875,6 +2976,7 @@ void Editor::save_scene_cmd(bool save_as) {
     });
     return;
   }
+  prepare_scene_save();
   save_job_start();  // (round 413: a clone of the scene serialized and written on a worker; what follows a save runs when it lands)
 }
 
@@ -2934,6 +3036,7 @@ void Editor::save_landed(const std::string &path) {
   if (project_files::inside_assets(project_root_, path)) {
     std::string error;
     if (!project_files::remember(project_root_, path, error)) Log::warn("%s", error.c_str());
+    else unavailable_entry_.clear();
   }
   run_after_save();  // (task 0254: New or Open that waited for this save)
 }
@@ -2973,8 +3076,8 @@ void Editor::open_scene_dialog() {
 void Editor::note_texture_edit(ProceduralTexture &t) {
   if (t.asset_path.empty()) return;
   for (const auto &kv : texture_before_)
-    if (kv.first == t.asset_path) return;  // the text before the first edit since the last undo step
-  texture_before_.push_back({t.asset_path, save_texture_text(t)});
+    if (kv.path == t.asset_path) return;  // the text before the first edit since the last undo step
+  texture_before_.push_back({t.asset_path, save_texture_text(t), t.surface && surface_stack_writes_emission(t)});
 }
 
 void Editor::restore_texture_texts(const std::vector<std::pair<std::string, std::string>> &texts, std::vector<std::pair<std::string, std::string>> *current) {
@@ -3192,6 +3295,7 @@ bool Editor::mesh_job_start(GameObject &g, const std::string &label, std::functi
     return false;
   }
   auto job = std::make_unique<MeshOpJob>();
+  job->origin = notice_context(&g);
   job->obj = g.id;
   job->mesh_uid = mf->mesh->uid.v;
   job->version = mf->mesh->version, job->deform_version = mf->mesh->deform_version;
@@ -3234,6 +3338,8 @@ void Editor::mesh_job_poll() {
     else if ((edit_mode_ && edit_obj_ == g->id) || playing_) drop = "the object is in Edit Mode or Play";
   }
   if (!drop.empty()) {
+    remember_notice(job->origin, job->cancel.load() ? NoticeEnd::Cancelled :
+                    !job->ok ? NoticeEnd::Failed : NoticeEnd::Superseded, "Mesh operation");
     if (drop == "cancelled") Log::info("%s: cancelled - nothing kept", job->label.c_str());
     else Log::warn("%s: %s - nothing kept", job->label.c_str(), drop.c_str());
     ui_.redraw = true;
@@ -3244,6 +3350,7 @@ void Editor::mesh_job_poll() {
   mf->mesh = job->result;
   if (job->landed) job->landed(*g);
   mark_changed(job->label);
+  remember_notice(job->origin, NoticeEnd::Applied, "Mesh operation");
   ui_.redraw = true;
 }
 
@@ -3507,14 +3614,28 @@ void Editor::assign_texture_asset(GameObject *g, const std::string &asset_path) 
   {
     auto *mr = g->get<MeshRenderer>();
     if (!mr) return;
-    if (mr->materials.empty() || !mr->materials[0]) mr->materials = {make_material(pt->name, Vec3(1.0f))};
-    else if (!mr->materials[0]->asset_path.empty()) {  // a .mat asset is shared: this object gets its own copy
-      auto copy = std::make_shared<Material>(*mr->materials[0]);
-      copy->asset_path.clear();
-      copy->name = pt->name;
-      mr->materials[0] = copy;
+    // Slot zero may be empty, or share its inline material with another slot or object.
+    if (mr->materials.empty()) mr->materials.resize(1);
+    auto &first = mr->materials.front();
+    if (!first) first = make_material(pt->name, Vec3(1.0f));
+    else if (!first->asset_path.empty() || first.use_count() > 1) {
+      auto copy = std::make_shared<Material>(*first);
+      if (!copy->asset_path.empty()) {
+        copy->asset_path.clear();
+        copy->name = pt->name;
+      }
+      first = std::move(copy);
     }
     Material &m = *mr->materials[0];
+    // Determine ownership before replacing the base. Other channels and independent maps belong to the artist.
+    std::string old_asset;
+    int output = 0;
+    const bool linked = split_texture_ref(m.base_map.path, old_asset, output) && m.emission_map.path == old_asset + "#emission";
+    if (linked || m.emission_map.empty()) {
+      const bool writes = pt->surface && surface_stack_writes_emission(*pt);
+      if (writes != linked) surface_set_emission_link(m, asset_path, writes);
+      else if (writes) m.emission_map.path = asset_path + "#emission";  // retain the current strength
+    }
     m.base_map = TextureRef{asset_path + "#albedo", false};
     /* Only the maps the texture gives (its Normal / Roughness Map switches): the others are left empty. */
     m.normal_map = pt->use_normal ? TextureRef{asset_path + "#normal", true} : TextureRef{};
@@ -3524,7 +3645,6 @@ void Editor::assign_texture_asset(GameObject *g, const std::string &asset_path) 
       m.metallic = 1.0f;  // (the map multiplies the value: at 0 it would do nothing)
       m.wrap = (int)TexWrap::Extend;  // (charts near the atlas edge don't pick up the opposite side, as the baked material)
     }
-    if (pt->surface) surface_sync_emission(*pt);  // (the emission map only when a layer writes emission: an emission map makes the object a light)
     m.base_color = Vec3(1.0f);
     m.procedural = 0;
     const float tile = 1.0f / std::max(0.01f, pt->physical_size);
@@ -3935,29 +4055,34 @@ static std::vector<platform::FileFilter> export_filters() {
 }
 
 void Editor::export_with_dialog() {
-  GameObject *a = active_object();
-  std::string base = export_opts_.selection_only && a ? a->name : scene_->name;
-  for (char &c : base)
-    if (c == '/' || c == '\\' || c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|') c = '_';
-  const std::string dir = export_dir_.empty() ? fs::join(assets_dir_, "Exports") : export_dir_;
-  fs::make_dirs(dir);
+  const std::string proposed = export_path_for(export_opts_, "");
   std::string path;
   int filter = export_opts_.format;
-  switch (pick_save_path("Export", fs::join(dir, base + export_format_extension(filter)), export_filters(), path, &filter)) {
-    case PathPick::Cancelled: return;
-    case PathPick::Unavailable: export_model(export_opts_); return;
-    case PathPick::Chosen: break;
-  }
+  const auto choice = pick_save_path("Export", proposed, export_filters(), path, &filter);
+  if (choice == PathPick::Cancelled) return;
+  if (choice == PathPick::Unavailable) path = proposed;
+  if (path.empty()) return;
+  if (fs::extension(path).empty()) path += export_format_extension(filter);
   /* The format follows the file name the user typed, else the filter they picked. */
   int f = export_format_from_extension(fs::extension(path));
-  if (f < 0) f = filter;
-  if (f != export_opts_.format) {
+  if (f < 0) return Log::warn("Export: choose a supported model file extension.");
+  const bool changed = f != export_opts_.format;
+  if (changed) {
     ExportOptions o = export_defaults(f);
     o.selection_only = export_opts_.selection_only;
     o.apply_modifiers = export_opts_.apply_modifiers;
     o.scale = export_opts_.scale;
     o.keep_transforms = export_opts_.keep_transforms;  // (review 375: GLB and glTF both keep it)
     export_opts_ = o;
+  }
+  // The native picker can ask about the model itself but not about its sidecar files.
+  if (changed || choice == PathPick::Unavailable || fs::exists(path) || f == (int)ExportFormat::GLTF ||
+      f == (int)ExportFormat::FBX || (f == (int)ExportFormat::OBJ && export_opts_.materials)) {
+    export_review_path_ = path;
+    file_choice_scene_ = scene_ident_;
+    dialog_ = Dialog::ConfirmExport;
+    ui_.redraw = true;
+    return;
   }
   export_model(export_opts_, path);
 }
@@ -4527,7 +4652,7 @@ void Editor::nest_armature(GameObject *armature, GameObject *mesh) {
 /* The kind as create knows it, matched without case ("sphere", "point light"); "" when there's none. */
 std::string Editor::known_create_kind(const std::string &kind) {
   static const char *const kKinds[] = {"Empty", "Cube", "Sphere", "Icosphere", "Quad Sphere", "Cylinder", "Capsule", "Cone", "Torus", "Plane", "Quad", "Teapot",
-                                       "Directional Light", "Point Light", "Spot Light", "Area Light", "Light Probe Group", "Camera", "Armature", "Lattice",
+                                       "Directional Light", "Point Light", "Spot Light", "Area Light", "Light Probe Group", "Reflection Probe", "Planar Reflection", "Camera", "Armature", "Lattice",
                                        "Blockout", "Point Cloud", "Gaussian Splats", "Test Splats"};
   for (const char *k : kKinds)
     if (to_lower(kind) == to_lower(k)) return k;
@@ -4585,6 +4710,22 @@ GameObject *Editor::create_object(const std::string &kind, bool as_child) {
     select(bone->id);
     mark_changed("Create Armature");
     return root;
+  }
+  if (kind == "Reflection Probe" || kind == "Planar Reflection") {
+    GameObject *g = scene_->create(unique_object_name(kind), parent);
+    if (kind == "Reflection Probe") g->add<ReflectionProbeComponent>();
+    else {
+      g->add<MeshFilter>()->mesh = primitives::plane(2.0f, 1);
+      auto mat = make_material("Mirror", Vec3(0.18f));
+      mat->double_sided = true;
+      g->add<MeshRenderer>()->materials = {mat};
+      g->add<PlanarReflection>();
+    }
+    if (!parent) g->set_world_position(cam_.pivot);
+    else expanded_.insert(parent->id);
+    select(g->id);
+    mark_changed("Create " + kind);
+    return g;
   }
   if (kind == "Light Probe Group") {
     /* Unity's GameObject > Light > Light Probe Group: eight probes at a 1 m cube's corners, where the view is looking. */
@@ -4712,17 +4853,34 @@ GameObject *Editor::create_object(const std::string &kind, bool as_child) {
   return g;
 }
 
+// Both commands replace a nonempty selection before the frame commits its Undo step.
+void Editor::finish_object_change(const char *label, std::vector<uint64_t> next) {
+  auto previous = std::move(selection_);
+  const uint64_t active = active_;
+  if (next.empty()) clear_selection();
+  else {
+    active_ = next.back();
+    selection_ = std::move(next);
+  }
+  mark_changed(label);
+  if (playing_ || !selection_before_.empty()) return;
+  selection_before_ = std::move(previous);
+  active_before_ = active;
+}
+
 void Editor::duplicate_selected() {
+  BL_ZONE("duplicate selected objects");
   if (edit_mode_) return;
   std::vector<uint64_t> fresh;
-  for (GameObject *g : scene_->duplicate_many(selected_objects(true))) fresh.push_back(g->id);
+  const auto copies = scene_->duplicate_many(selected_objects(true));
+  fresh.reserve(copies.size());
+  for (GameObject *g : copies) fresh.push_back(g->id);
   if (fresh.empty()) return;
-  selection_ = fresh;
-  active_ = fresh.back();
-  mark_changed("Duplicate");
+  finish_object_change("Duplicate", std::move(fresh));
 }
 
 void Editor::delete_selected() {
+  BL_ZONE("delete selected objects");
   /* With a curve's points selected, Delete removes those points (Edit Mode's rule), not the curve. A lattice keeps
    * its points (its resolution sets them). */
   std::vector<int> pts;
@@ -4744,8 +4902,7 @@ void Editor::delete_selected() {
   auto list = selected_objects(true);
   if (list.empty()) return;
   scene_->destroy(list);  // (round 433: in one pass - 50,000 deleted one by one had been quadratic)
-  clear_selection();
-  mark_changed("Delete");
+  finish_object_change("Delete", {});
 }
 
 void Editor::add_component_to_selection(const std::string &name) {
@@ -5261,6 +5418,7 @@ void Editor::enter_play() {
   if (edit_mode_) exit_edit_mode();
   blockout_jobs_wait();  // (round 477: physics reads the mesh the pieces make now; nothing rebuilds while playing)
   commit_undo();
+  auto_colliders_.cancel();
   play_backup_ = scene_->clone();
   spring::reset(*scene_);  // (the springs start from the pose Play starts in)
   play_ground_ = assist_on(Assist::Locomotion) ? locomotion::ground_for(*scene_) : GroundGrid();
@@ -5283,6 +5441,7 @@ void Editor::exit_play() {
   paused_ = false;
   render_job_wait("Play ended");  // (round 412: a render of the played scene)
   scene_ = std::move(play_backup_);
+  auto_colliders_.cancel();
   stable_ = scene_->clone();
   prune_selection();
   if (DockNode *leaf = dock_find(WindowKind::Scene)) {
@@ -5344,6 +5503,9 @@ void Editor::draw_dialogs() {
     };
     auto close = [&] {
       u.close_popups();
+      // An explicit close ends this request. A fresh request for the same
+      // dialog before the next frame must not look like an outside click.
+      dialog_shown_ = 0;
       dialog_ = Dialog::None;
     };
     switch (dialog_) {
@@ -5360,28 +5522,50 @@ void Editor::draw_dialogs() {
         u.label({r.x + u.px(10), r.y, u.px(80), r.h}, "Name");
         bool done = false;
         ui::Id fid = u.id("saveas_name");
-        u.text_field(fid, {r.x + u.px(90), r.y + u.px(3), r.w - u.px(100), r.h - u.px(6)}, dialog_text_, &done);
-        Recti hint = u.popup_row();
-        u.label({hint.x + u.px(10), hint.y, hint.w - u.px(20), hint.h}, "Saved to Assets/Scenes/<name>.scene", u.theme.text_dim);
+        const bool enter = u.in.key_pressed[platform::KEY_ENTER];
+        if (u.text_field(fid, {r.x + u.px(90), r.y + u.px(3), r.w - u.px(100), r.h - u.px(6)}, dialog_text_, &done))
+          save_replace_path_.clear();
+        const bool valid = !dialog_text_.empty() && dialog_text_ != "." && dialog_text_ != ".." &&
+                           dialog_text_.find_first_of("/\\:*?\"<>|\r\n") == std::string::npos;
+        const std::string path = valid ? fs::join(assets_dir_, "Scenes/" + dialog_text_ + ".scene") : "";
+        const bool replace = valid && path == save_replace_path_;
+        const std::string consequence = !valid ? "Enter a scene name without path separators." :
+                                        replace ? "Replace the existing scene file?" : "Save in this project's Scenes folder";
+        u.label(u.popup_row(), consequence, replace ? u.theme.warning : u.theme.text_dim);
+        u.label(u.popup_row(), path, u.theme.text_dim);
+        if (valid) u.tooltip(path);
         Recti b = u.popup_row(u.row_h() + u.px(10));
-        bool ok = u.button({b.right() - u.px(180), b.y + u.px(4), u.px(80), b.h - u.px(8)}, "Save") || done;
-        if (u.button({b.right() - u.px(92), b.y + u.px(4), u.px(80), b.h - u.px(8)}, "Cancel")) close();
-        if (ok && !dialog_text_.empty()) {
-          if (version_control_save_blocked()) { after_save_ = nullptr; break; }
+        // A text field commits on blur (including a press on Cancel) and Tab. Neither submits this form.
+        const bool ok = u.button_enabled({b.right() - u.px(180), b.y + u.px(4), u.px(80), b.h - u.px(8)}, replace ? "Replace" : "Save",
+                                         valid, "Enter a scene name without path separators.") || (done && enter && !replace);
+        if (u.button({b.right() - u.px(92), b.y + u.px(4), u.px(80), b.h - u.px(8)}, "Cancel")) {
+          close();
+          break;
+        }
+        if (ok && valid) {
+          if (version_control_save_blocked() || playing_ || scene_ident_ != file_choice_scene_ || collaboration_view_only()) {
+            close();
+            Log::warn("Save As cancelled: check the active scene and write access.");
+            break;
+          }
+          if (fs::exists(path) && !replace) {
+            save_replace_path_ = path;
+            u.redraw = true;
+            break;
+          }
+          if (!fs::make_dirs(fs::parent(path))) {
+            Log::warn("Cannot create the Scenes folder.");
+            break;
+          }
           if (collab_follow_ && collab_bound_scene_ == scene_.get()) {
-            if (dialog_text_ == "." || dialog_text_ == ".." ||
-                dialog_text_.find_first_of("/\\:*?\"<>|") != std::string::npos) {
-              Log::warn("Enter a file name without path separators");
-              break;
-            }
-            const std::string path = fs::join(assets_dir_, "Scenes/" + dialog_text_ + ".scene");
+            prepare_scene_save();
             const auto snapshot = scene_->clone();
             if (save_scene(*snapshot, path)) close();
             else Log::error("Could not write %s", path.c_str());
             break;
           }
           scene_->name = dialog_text_;
-          scene_->path = fs::join(assets_dir_, "Scenes/" + dialog_text_ + ".scene");
+          scene_->path = path;
           close();
           save_scene_cmd(false);
         }
@@ -5416,11 +5600,36 @@ void Editor::draw_dialogs() {
         draw_import_preview_dialog(close);
         break;
       }
+      case Dialog::ConfirmExport: {
+        title("Review export destination");
+        auto line = [&](const std::string &text) {
+          u.label(u.popup_row(), text, u.theme.text);
+          u.tooltip(text);
+        };
+        line(export_review_path_);
+        line(export_loss_summary(export_opts_));
+        const auto format = (ExportFormat)export_opts_.format;
+        if (format == ExportFormat::GLTF || (format == ExportFormat::OBJ && export_opts_.materials))
+          line("Also writes " + fs::stem(export_review_path_) + (format == ExportFormat::GLTF ? ".bin" : ".mtl"));
+        line("Matching files, including exported textures, can be replaced.");
+        Recti b = u.popup_row(u.row_h() + u.px(10));
+        if (u.button({b.right() - u.px(200), b.y + u.px(4), u.px(100), b.h - u.px(8)}, "Write Files")) {
+          close();
+          defer([this, path = export_review_path_, o = export_opts_, ident = file_choice_scene_] {
+            if (ident != scene_ident_) return Log::warn("Export cancelled because the scene changed.");
+            export_model(o, path);
+          });
+        }
+        else if (u.button({b.right() - u.px(92), b.y + u.px(4), u.px(80), b.h - u.px(8)}, "Cancel")) close();
+        break;
+      }
       case Dialog::Export: {
         title("Export");
         draw_export_options();
         Recti hint = u.popup_row();
-        u.label({hint.x + u.px(10), hint.y, hint.w - u.px(20), hint.h}, "Next, choose where to save it.", u.theme.text_dim);
+        const std::string suggested = "Suggested: " + export_path_for(export_opts_, "");
+        u.label({hint.x + u.px(10), hint.y, hint.w - u.px(20), hint.h}, suggested, u.theme.text_dim);
+        u.tooltip(suggested);
         Recti b = u.popup_row(u.row_h() + u.px(10));
         if (u.button({b.right() - u.px(200), b.y + u.px(4), u.px(100), b.h - u.px(8)}, "Export...")) {
           close();
@@ -5578,6 +5787,9 @@ void Editor::draw_dialogs() {
       case Dialog::UnsavedChanges: {  // (task 0254: Save / Don't Save / Cancel before the scene is replaced)
         const std::string t = "Save changes to " + scene_->name + "?";
         title(t.c_str());
+        const std::string destination = scene_->path.empty() ? "Save opens Save As. Cancel keeps this scene." : "Save replaces " + scene_->path;
+        u.label(u.popup_row(), destination, u.theme.text_dim);
+        u.tooltip(destination);
         Recti r = u.popup_row();
         u.label({r.x + u.px(12), r.y, r.w - u.px(20), r.h}, unsaved_what_ + " would lose the changes since the last save.", u.theme.text_dim);
         Recti b = u.popup_row(u.row_h() + u.px(10));
@@ -5660,6 +5872,7 @@ void Editor::draw_dialogs() {
         draw_moonray_settings();
         draw_ffmpeg_settings();  // (task 0288)
         draw_assist_settings();
+        draw_guidance_settings();
         draw_performance_settings(nullptr);
         draw_keymap_settings();
         draw_wheel_settings();  // (task 0230)
@@ -5703,6 +5916,9 @@ void Editor::draw_dialogs() {
 /* ===================================================================== */
 
 void Editor::load_prefs() {
+  std::string active_panel;
+  guidance_ = {};
+  apply_guidance();
   std::string text;
   rebuild_keymap();
   if (!fs::read_file(prefs_path_, text)) {
@@ -5732,7 +5948,11 @@ void Editor::load_prefs() {
     if (ai_pref(k, v)) continue;
     if (livelink_pref(k, v)) continue;
     if (sketch_brush_pref(k, v)) continue;  // (task 0297)
-    if (k == "ui_scale") ui_scale_pref_ = (float)std::atof(v.c_str());
+    if (k == "brief_tips") guidance_.brief = v == "1";
+    else if (k == "status_hints") guidance_.hints = v != "0";
+    else if (k == "viewport_labels") guidance_.labels = v != "0";
+    else if (k == "roomy_rows") guidance_.roomy = v == "1";
+    else if (k == "ui_scale") ui_scale_pref_ = (float)std::atof(v.c_str());
     else if (k == "rig_control_scale") rig_control_scale_ = std::max(0.1f, std::min(5.0f, (float)std::atof(v.c_str())));
     else if (k == "theme") set_theme(v, false);
     else if (k == "layout" && !v.empty()) dock_reset(v);
@@ -5753,6 +5973,7 @@ void Editor::load_prefs() {
     else if (k == "palette_recent") palette_recent_ = split_list(v, ';');
     else if (k == "favorites") load_favorites_pref(v);
     else if (k == "wheel") load_wheel_pref(v);  // (task 0230)
+    else if (k == "active_panel") active_panel = pref_unescape(v);
     else if (k == "panel") load_panel_pref(v);  // (task 0231)
     else if (k == "useraction") load_user_action_pref(v);
     else if (k == "lesson") lesson_ = std::atoi(v.c_str());
@@ -5835,7 +6056,9 @@ void Editor::load_prefs() {
   if (had_fps) max_fps_ = saved_fps;  // the frame cap as last chosen (preferences from before the tiers too)
   if (threads > 0) set_cpu_threads(threads);
   fix_user_layout_pointers();
+  if (auto *panel = panel_find(active_panel)) panel_active_ = (int)(panel - panels_.data());
   parse_keymap_overrides(keymap_text);  // also builds the keymap from the preset
+  apply_guidance();
 }
 
 /* A component section's fold key: its type name and index (or the modifier stack's) - not the Project tree's folders,
@@ -5887,6 +6110,8 @@ void Editor::save_prefs() {
   s += "overlays_off=" + overlays_off + "\n";
   s += strprintf("workspace=%s\nfocus=%u\nalltools=%d\nfeel=%s\ntheme=%s\n", workspace_.c_str(), (unsigned)focus_, show_all_tools_ ? 1 : 0,
                  kEditorFeels[(int)nav_style_], theme_name_.c_str());
+  s += strprintf("brief_tips=%d\nstatus_hints=%d\nviewport_labels=%d\nroomy_rows=%d\n",
+                 (int)guidance_.brief, (int)guidance_.hints, (int)guidance_.labels, (int)guidance_.roomy);
   s += hci_prefs_text();  // (task 0235)
   s += sketch_brush_prefs_text();  // (task 0297)
   s += "ffmpeg=" + ffmpeg_path_ + "\n";
@@ -5910,6 +6135,7 @@ void Editor::save_prefs() {
   s += wheel_prefs_text();       // (task 0230)
   s += user_actions_prefs_text();  // (task 0231)
   s += panels_prefs_text();
+  if ((size_t)panel_active_ < panels_.size()) s += "active_panel=" + pref_escape(panels_[(size_t)panel_active_].name) + "\n";
   s += prefs_text_0190();
   fs::write_file(prefs_path_, s);
   brushes_save();  // (round 540: beside prefs.txt)

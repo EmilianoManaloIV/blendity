@@ -38,6 +38,7 @@ void Editor::draw_scene_overlay_bar(const Recti &bar) {
       fit = f;
       break;
     }
+  if (!guidance_.labels) fit.label = false;  // The clickable projection control on the gizmo stays available.
   static const char *modes[] = {"Wireframe", "Solid", "Shaded", "Shaded Wireframe"};
   int m = (int)shading_;
   if (u.combo(u.id("shading"), {x, y, fit.combo, h}, m, modes, 4)) shading_ = (Shading)m;
@@ -101,7 +102,18 @@ void Editor::draw_scene_overlay_bar(const Recti &bar) {
   const int ew = fit.word ? edit_full : h;
   Recti er{bar.right() - ew - u.px(6), y, ew, h};
   const int label_x = er.x - u.px(6) - persp_w;
-  draw_breadcrumb(x, y, h, (fit.label ? label_x : er.x) - u.px(6));  // (task 0235: layout > mode > tool, each a dropdown)
+  const int limit = (fit.label ? label_x : er.x) - u.px(6);
+  const int next = draw_breadcrumb(x, y, h, limit);  // Keep every existing control in place.
+  if (guidance_.labels && limit - next >= u.px(44)) {
+    if (auto *g = active_object()) {
+      const std::string tag = "#" + std::to_string(g->id);
+      const std::string label = tag + (selection_.size() > 1 ? " (" + std::to_string(selection_.size()) + " selected)" : "") + " " + g->name;
+      const Recti info{next, y, limit - next, h};
+      u.label(info, label, u.theme.text_bright);
+      u.tooltip("Active object: " + label);
+      if (u.record_buttons) u.button_rects["scene:active:" + tag] = info;
+    }
+  }
   bool can_edit = edit_mode_ || (active_object() && active_object()->get<MeshFilter>());
   bool hot = u.hovered(er);
   uint32_t bg = edit_mode_ ? u.theme.accent : (hot && can_edit ? u.theme.button_hover : u.theme.button);

@@ -200,7 +200,107 @@ static const TestGroup kTestGroups[] = {
 #if __has_include("test_source_workshop.cpp")
     {"source_workshop", test_source_workshop},
 #endif
+#if __has_include("ac123/test_model.cpp")
+    {"ac123_model", [] { extern void run_ac123_model_tests(); run_ac123_model_tests(); }},
+#endif
+#if __has_include("ac123/test_wire.cpp")
+    {"ac123_wire", [] { extern void run_ac123_wire_tests(); run_ac123_wire_tests(); }},
+#endif
+#if __has_include("ac123/test_input.cpp")
+    {"ac123_input", [] { extern void run_ac123_input_tests(); run_ac123_input_tests(); }},
+#endif
+#if __has_include("ac123/test_adaptive.cpp")
+    {"ac123_adaptive", [] { extern void run_ac123_adaptive_tests(); run_ac123_adaptive_tests(); }},
+#endif
+#if __has_include("ac123/test_oriented.cpp")
+    {"ac123_oriented", [] { extern void run_ac123_oriented_tests(); run_ac123_oriented_tests(); }},
+#endif
+#if __has_include("ac123/test_hulls.cpp")
+    {"ac123_hulls", [] { extern void run_ac123_hulls_tests(); run_ac123_hulls_tests(); }},
+#endif
+#if __has_include("ac123/test_voids.cpp")
+    {"ac123_voids", [] { extern void run_ac123_voids_tests(); run_ac123_voids_tests(); }},
+#endif
+#if __has_include("ac123/test_sheets.cpp")
+    {"ac123_sheets", [] { extern void run_ac123_sheets_tests(); run_ac123_sheets_tests(); }},
+#endif
+#if __has_include("ac123/test_stairs.cpp")
+    {"ac123_stairs", [] { extern void run_ac123_stairs_tests(); run_ac123_stairs_tests(); }},
+#endif
+#if __has_include("ac123/test_merge.cpp")
+    {"ac123_merge", [] { extern void run_ac123_merge_tests(); run_ac123_merge_tests(); }},
+#endif
+#if __has_include("ac123/test_metrics.cpp")
+    {"ac123_metrics", [] { extern void run_ac123_metrics_tests(); run_ac123_metrics_tests(); }},
+#endif
+#if __has_include("ac123/test_sweep.cpp")
+    {"ac123_sweep", [] { extern void run_ac123_sweep_tests(); run_ac123_sweep_tests(); }},
+#endif
+#if __has_include("ac123/test_walk.cpp")
+    {"ac123_walk", [] { extern void run_ac123_walk_tests(); run_ac123_walk_tests(); }},
+#endif
+#if __has_include("ac123/test_profiles.cpp")
+    {"ac123_profiles", [] { extern void run_ac123_profiles_tests(); run_ac123_profiles_tests(); }},
+#endif
+#if __has_include("ac123/test_refit.cpp")
+    {"ac123_refit", [] { extern void run_ac123_refit_tests(); run_ac123_refit_tests(); }},
+#endif
+#if __has_include("ac123/test_cache.cpp")
+    {"ac123_cache", [] { extern void run_ac123_cache_tests(); run_ac123_cache_tests(); }},
+#endif
+#if __has_include("ac123/test_jobs.cpp")
+    {"ac123_jobs", [] { extern void run_ac123_jobs_tests(); run_ac123_jobs_tests(); }},
+#endif
+#if __has_include("ac123/test_budget.cpp")
+    {"ac123_budget", [] { extern void run_ac123_budget_tests(); run_ac123_budget_tests(); }},
+#endif
+#if __has_include("ac123/test_save.cpp")
+    {"ac123_save", [] { extern void run_ac123_save_tests(); run_ac123_save_tests(); }},
+#endif
+#if __has_include("ac123/test_physics.cpp")
+    {"ac123_physics", [] { extern void run_ac123_physics_tests(); run_ac123_physics_tests(); }},
+#endif
+#if __has_include("ac123/test_overlay.cpp")
+    {"ac123_overlay", [] { extern void run_ac123_overlay_tests(); run_ac123_overlay_tests(); }},
+#endif
+#if __has_include("ac123/test_parts.cpp")
+    {"ac123_parts", [] { extern void run_ac123_parts_tests(); run_ac123_parts_tests(); }},
+#endif
+#if __has_include("ac123/test_inspector.cpp")
+    {"ac123_inspector", [] { extern void run_ac123_inspector_tests(); run_ac123_inspector_tests(); }},
+#endif
+#if __has_include("ac123/test_batch.cpp")
+    {"ac123_batch", [] { extern void run_ac123_batch_tests(); run_ac123_batch_tests(); }},
+#endif
+#if __has_include("ac123/test_fit.cpp")
+    {"ac123_fit", [] { extern void run_ac123_fit_tests(); run_ac123_fit_tests(); }},
+#endif
+#if __has_include("ac123/test_editor.cpp")
+    {"ac123_editor", [] { extern void run_ac123_editor_tests(); run_ac123_editor_tests(); }},
+#endif
+#if __has_include("ac123/test_export.cpp")
+    {"ac123_export", [] { extern void run_ac123_export_tests(); run_ac123_export_tests(); }},
+#endif
+#if __has_include("ac123/test_sender.cpp")
+    {"ac123_sender", [] { extern void run_ac123_sender_tests(); run_ac123_sender_tests(); }},
+#endif
+#if __has_include("ac123/test_build.cpp")
+    {"ac123_build", [] { extern void run_ac123_build_tests(); run_ac123_build_tests(); }},
+#endif
+#if __has_include("ac123/test_qa.cpp")
+    {"ac123_qa", [] { extern void run_ac123_qa_tests(); run_ac123_qa_tests(); }},
+#endif
+#if __has_include("ac123/test_stress.cpp")
+    {"ac123_stress", [] { extern void run_ac123_stress_tests(); run_ac123_stress_tests(); }},
+#endif
 };
+
+int ac123_group_count(const char *name) {
+  int count = 0;
+  for (const TestGroup &group : kTestGroups)
+    if (std::string(name) == group.name) ++count;
+  return count;
+}
 
 /* `--group`'s value as names: "a,b,c" (round 492). False, with the offender in `bad`, when a name is no group or is
  * empty ("a,,b", a trailing comma): a shard that misspells a group must fail, not run less than it says. */

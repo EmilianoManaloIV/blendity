@@ -68,12 +68,46 @@ static uint64_t world_paint_hash(const TextureLayerList &layers, int size, uint6
 
 /* What the baked lighting depends on: the contributing objects (shape, place, material colours),
  * the Baked and Mixed lights, the world and the lighting settings. Different from the bake's = out of date. */
-uint64_t Editor::lightmap_scene_key() {
+uint64_t Editor::lightmap_scene_key(bool probe_capture) {
   bool directional_sun = false;
   uint64_t h = kFnvBasisLegacy;  // (saved with every bake: a new value would mark them all out of date)
   auto mix = [&](uint64_t v) { h = hash_mix(h, v); };
   auto mixf = [&](const float *p, size_t n) {
     for (size_t i = 0; i < n; i++) h = mix_float(h, p[i]);
+  };
+  // Standalone probe captures trace all lights and surface maps. Keep their transient
+  // inputs separate from the persisted lightmap key and from viewport-only redraws.
+  std::unordered_map<const Material *, uint64_t> probe_materials;
+  if (probe_capture) {
+    mix(material_textures_generation());
+    mix(unity_lights_gamma());
+    for (const auto &cloud : scene_splat_views(*scene_)) {
+      mix(cloud.uid);
+      mix(cloud.key);
+      mixf(cloud.model.m, 16);
+    }
+  }
+  // 0873: Preview and Generate must agree when an emitter changes its map, color space or UV mapping.
+  std::unordered_map<std::string, uint64_t> sources;
+  auto emitter_map = [&](const TextureRef &ref) {
+    if (ref.empty()) return;
+    h = mix_bytes(h, ref.path.data(), ref.path.size());
+    mix(ref.non_color);
+    auto inserted = sources.emplace(ref.path, 0);
+    auto &key = inserted.first->second;
+    if (inserted.second) {
+      std::string asset;
+      int channel = 0;
+      if (split_texture_ref(ref.path, asset, channel)) {
+        if (auto t = texture_asset(asset)) {
+          key = procedural_texture_cache_hash(*t);
+          key = world_paint_hash(t->layers, std::max(t->width, t->height), key);
+        }
+      }
+      else if (ref.path.rfind("generated:", 0) != 0)
+        key = (uint64_t)texture_file_mtime(resolve_asset_path(ref.path));
+    }
+    mix(key);
   };
   scene_->for_each([&](GameObject &g) {
     if (!g.active_in_hierarchy()) return;
@@ -89,16 +123,41 @@ uint64_t Editor::lightmap_scene_key() {
       if (reads_colours) mix(0x9e3779b9u ^ m->version);  // (only then: the keys saved with bakes before stay valid)
       for (const MaterialPtr &mp : mr->materials)
         if (mp) {
+          if (probe_capture) {
+            auto entry = probe_materials.emplace(mp.get(), 0);
+            if (entry.second) entry.first->second = hash_reflect([&](Reflector &r) { mp->reflect(r); });
+            mix(entry.first->second);
+          }
           mixf(&mp->base_color.x, 3);
           mixf(&mp->emission.x, 3);
           mixf(&mp->emission_strength, 1);
           mix((uint64_t)(int64_t)mp->gi_flags);  // (round 439: Unity's Global Illumination decides whether the emission bakes)
           mixf(&mp->metallic, 1);
+          const bool glow = mp->emission_strength > 0 && mp->emission_bakes() && !mp->emission_map.empty();
+          if (glow || mp->unlit) {
+            mix(0x873u);
+            mix(mp->unlit);
+            mix(glow);
+            mix(mp->mapping);
+            mix(mp->wrap);
+            mix(mp->filter);
+            mixf(&mp->tiling.x, 3);
+            mixf(&mp->offset.x, 3);
+            if (glow) emitter_map(mp->emission_map);
+            if (mp->unlit) {
+              if (mp->procedural) mix(mp->procedural);
+              if (mp->procedural == (int)Procedural::Checker || mp->procedural == (int)Procedural::Noise) {
+                mixf(&mp->procedural_color2.x, 3);
+                mixf(&mp->procedural_scale, 1);
+              }
+              else if (!mp->procedural) emitter_map(mp->base_map);
+            }
+          }
         }
     }
     if (auto *l = g.light()) {
       if (l->enabled && l->type == 0) directional_sun = true;
-      if (!l->enabled || l->mode == 0) return;
+      if (!l->enabled || (!probe_capture && l->mode == 0)) return;
       mix(g.id);
       mix(hash_component(*l));
       mixf(g.world_matrix().m, 16);
@@ -492,7 +551,7 @@ void Editor::lighting_variancescale_command(const std::string &word) {
   Log::warn("lighting variancescale: say auto, on or off - it stays %s", variance_scale_name(bake_variance_scale_));
 }
 
-void Editor::bake_start() {
+void Editor::bake_start(uint64_t probe_only) {
   if (baking_) return;
   if (unity_lighting_job_) return refuse("Generate Lighting: not while Unity reads its lightmaps for this scene (they'd land in the middle of the bake)", "", "");  // (review 400)
   if (playing_) {
@@ -505,12 +564,6 @@ void Editor::bake_start() {
     return;
   }
   lighting_move_poll(true);  // (the last landing's files first: the bake's folder is the same one)
-  if (bake_job_) {  // (a cancelled bake still finishing its slice: waited for, its finished probes kept)
-    std::unique_ptr<BakeJob> old = std::move(bake_job_);
-    old->cancel.store(true);
-    if (old->thread.joinable()) old->thread.join();
-    bake_job_land(*old);
-  }
   /* Round 412 (ADR 0106): the scene as the bake reads it - the meshes copied, the lights, the world, the probes' box,
    * the Light Volumes' grids and the Reflection Probes' places - gathered here; the worker bakes it all. */
   auto job = std::make_unique<BakeJob>();
@@ -527,6 +580,13 @@ void Editor::bake_start() {
   part(0);
   /* Round 362 (the comparison's finding 10): nothing marked had baked "0 objects" without a word of why. */
   if (job->objects.empty()) return bake_refuse_empty();
+  if (bake_job_) {  // A replacement supersedes the entire previous snapshot, including any completed probes.
+    bake_job_->discard = true;
+    std::unique_ptr<BakeJob> old = std::move(bake_job_);
+    old->cancel.store(true);
+    if (old->thread.joinable()) old->thread.join();
+    bake_job_land(*old);
+  }
   if (preview_running_) {  // the real bake replaces the preview
     preview_baker_.cancel();
     preview_running_ = false;
@@ -571,15 +631,18 @@ void Editor::bake_start() {
   s.gpu_device = bake_gpu_;
   job->gpu = bake_gpu_;
   part(2);
-  job->key = bake_key_ = lightmap_scene_key();
+  job->probe_only = probe_only;
+  job->key = lightmap_scene_key(probe_only != 0);
+  if (!probe_only) bake_key_ = job->key;
   job->probe_box_ok = probe_volume_box(job->probe_box);
   job->group_points = probe_group_points();  // (round 455, ADR 0119: hand-placed probes replace the grid)
   if (!job->group_points.empty() && job->probe_box_ok) Log::info("Generate Lighting: Light Probe Groups bake the probes; the Probe Volume component is ignored");
   job->probe_min_spacing = ls.probe_min_spacing, job->probe_max_spacing = ls.probe_max_spacing;
   job->indirect_samples = ls.indirect_samples, job->bounces = ls.bounces, job->indirect_intensity = ls.indirect_intensity;
   part(3);
-  bake_gather_volumes(*job);
+  if (!probe_only) bake_gather_volumes(*job);
   bake_gather_reflection_probes(*job);
+  if (probe_only && job->probes.empty()) return refuse("Select an enabled native Reflection Probe.", "", "");
   part(4);
   last_bake_start_ms_ = start_t.ms();
   Log::info("Generate Lighting: started in %.0f ms (the scene gathered %.0f, the world %.0f, the device %.0f, keys %.0f, volumes and probes %.0f)",
@@ -590,7 +653,7 @@ void Editor::bake_start() {
   BakeJob *raw = job.get();
   bake_job_ = std::move(job);
   baking_ = true;
-  bake_status_ = "Baking: laying out the lightmaps...";
+  bake_status_ = probe_only ? "Refreshing reflection probe..." : "Baking: laying out the lightmaps...";
   auto run = [this, raw] {
     JobSystem::global().run_background([this, raw] { bake_job_run(*raw); });
     raw->done.store(true, std::memory_order_release);
@@ -619,6 +682,13 @@ void Editor::bake_job_run(BakeJob &j) {
     j.status = text;
   };
   j.world_texture.finish(j.env);
+  if (j.probe_only) {
+    // A standalone refresh path traces one cube without mutating the current lightmaps.
+    j.phase.store(3);
+    bake_reflection_probes_on_worker(j);
+    j.ms = whole.ms();
+    return;
+  }
   baker_.begin(j.objects, j.lights, j.env, j.settings);
   Log::info("Generate Lighting: %zu objects, %zu texels", j.objects.size(), baker_.texel_count());
   while (!j.cancel.load(std::memory_order_relaxed)) {
@@ -725,6 +795,8 @@ void Editor::bake_job_run(BakeJob &j) {
   if (!j.cancel.load() && !j.save_dir.empty()) {
     /* Written into a folder beside the scene's (<name>.baking) and moved over when the bake lands, so a save on the
      * main thread meanwhile never writes the same files, and a Save As meanwhile leaves nothing in the old folder. */
+    j.progress.store(-1.0f);
+    j.phase.store(6);
     say("Saving the lightmaps...");
     std::string err;
     j.saved_tmp = j.save_dir + ".baking";
@@ -789,7 +861,7 @@ void Editor::step_bake() {
   if (!jobs_async() && !j->done.load(std::memory_order_acquire) && j->thread.joinable()) j->thread.join();
   {
     std::lock_guard<std::mutex> lock(j->mutex);
-    if (!j->status.empty() && baking_) bake_status_ = j->status;
+    if (baking_ && !j->discard && j->scene_ident == scene_ident_ && !j->status.empty()) bake_status_ = j->status;
   }
   if (!j->done.load(std::memory_order_acquire)) return;
   if (render_job_holds_lighting()) return;  // (lands next frame: an F12 render on a worker reads the lightmaps it would replace)
@@ -892,6 +964,25 @@ void Editor::lighting_move_poll(bool wait) {
 /* The results into the scene: the lightmaps and the probe volume (not when cancelled), the Light Volumes and the
  * Reflection Probes it finished (kept even then - review 401), the stale volume bakes dropped (review 398); saved. */
 void Editor::bake_job_land(BakeJob &j) {
+  if (j.probe_only) {
+    auto *g = scene_ && j.scene_ident == scene_ident_ ? scene_->find(j.probe_only) : nullptr;
+    auto *probe = g ? g->get<ReflectionProbeComponent>() : nullptr;
+    auto found = j.probe_bakes.find(j.probe_only);
+    if (!j.cancel.load() && !j.discard && probe && probe->enabled && probe->mode != 2 && g->active_in_hierarchy() &&
+        found != j.probe_bakes.end() && j.key == lightmap_scene_key(true) &&
+        length(g->world_position() - found->second.capture_eye) < 1e-5f &&
+        std::clamp(probe->resolution, 16, 512) == found->second.size &&
+        std::max(0.01f, probe->near_clip) == found->second.capture_near && std::max(1.0f, probe->far_clip) == found->second.capture_far) {
+      reflection_probe_bakes_[g->id] = std::move(found->second);
+      land_reflection_probe_maps(j.probe_maps);
+      lighting_gen_++;
+      bake_status_ = "Reflection probe refreshed. Save to keep the capture.";
+    }
+    else bake_status_ = "Reflection probe refresh cancelled or out of date. Previous capture kept.";
+    baking_ = false;
+    ui_.redraw = true;
+    return;
+  }
   ScopedTimer land_t;  // (round 421: the frame that lands a bake, timed - with its phases, said once it has landed)
   struct LandTimer {
     Editor &ed;
@@ -942,6 +1033,8 @@ void Editor::bake_job_land(BakeJob &j) {
     }
   if (volumes_changed) livelink_light_volume_bakes_changed();
   if (cancelled) {
+    // Stop can arrive after the worker finished staging, including during GPU page upload.
+    if (!j.saved_tmp.empty()) std::filesystem::remove_all(std::filesystem::u8path(j.saved_tmp), ec);
     baking_ = false;
     ui_.redraw = true;
     return;

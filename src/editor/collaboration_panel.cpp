@@ -12,6 +12,17 @@
 namespace bl {
 namespace {
 
+// Describe the current replica. Admission, scoped grants and write checks stay with the worker.
+std::string sharing_access(const collab::NetworkView &v) {
+  if (v.joining) return "Joining. Waiting for the host.";
+  if (v.restricted_copy)
+    return v.role == "Guest" && v.peers ? "Filtered view. Only granted transforms can be edited." : "Filtered copy. Reconnect to request edits.";
+  if (v.authority_enrolled && !v.authority_host) return "Backup. Waiting for host authority.";
+  if (v.role == "Host") return "Host. Guest access depends on permissions.";
+  if (v.role == "Guest") return v.peers ? "Guest. The host checks writes." : "Disconnected. Check the host before sharing.";
+  return "Offline. No live connection.";
+}
+
 std::string abbreviated(const std::string &value, size_t limit = 72) {
   if (value.size() <= limit) return value;
   return value.substr(0, limit) + "...";
@@ -280,7 +291,18 @@ void Editor::draw_network(Recti r) {
   } else if (busy) {
     message("Wait for Version Control to finish before changing the network session.");
   } else {
-    message(view.role.empty() ? "Offline" : view.role);
+    const Recti scope = row();
+    const std::string name = view.role + (view.project.empty() ? "" : "  |  " + view.project);
+    const std::string access = sharing_access(view);
+    u.label(scope, name.empty() ? "Offline" : name, u.theme.text_bright);
+    u.tooltip((name.empty() ? "Offline" : name) + "\n" + access);
+    if (u.record_buttons) u.button_rects["network:project:" + view.project] = scope;
+    if (!view.project.empty() || active) {
+      const Recti permissions = row();
+      u.label(permissions, access);
+      u.tooltip(access);
+      if (u.record_buttons) u.button_rects["network:access:" + access] = permissions;
+    }
     if (!view.status.empty()) message(view.status);
     if (active) {
       message("Connected peers: " + std::to_string(view.peers));
@@ -381,7 +403,13 @@ void Editor::collaboration_panel() {
   };
   label((view->project.empty() ? "Local copy" : view->project) + "  ·  " + view->role + "  ·  " +
         std::to_string(view->peers) + (view->peers == 1 ? " peer" : " peers"));
+  u.tooltip(view->project + "\n" + sharing_access(*view));
+  label(sharing_access(*view), true);
   if (!view->status.empty()) label(abbreviated(view->status), true);
+  const auto write_item = [view, &u](const char *text, const char *missing = nullptr) {
+    const char *why = view->restricted_copy ? "Filtered copy. Ask the host for editor access to share this change." : missing;
+    return u.menu_item(text, nullptr, false, !why, ui::Icon::None, why);
+  };
   if (!view->restricted_copy) u.submenu("Host Succession", u.px(520), [=, &u] {
     auto &draft = collaboration_->authority_draft();
     const auto ordered = [&](const std::string &operation) {
@@ -542,7 +570,7 @@ void Editor::collaboration_panel() {
   });
 
   u.submenu("Shared Scenes", u.px(360), [=, &u] {
-    action("Publish Current Scene as New", {"collaboration", "addscene"});
+    if (write_item("Publish Current Scene as New")) collaboration_command({"collaboration", "addscene"}, {});
     for (const auto &entry : view->scenes) {
       u.push_id(entry.first.c_str());
       if (u.menu_item(entry.second, nullptr, entry.first == view->scene))
@@ -561,7 +589,7 @@ void Editor::collaboration_panel() {
       collab_note_scene_.clear();
       collab_note_revision_ = view->head;
     }
-    if (u.menu_item("Save Project Note"))
+    if (write_item("Save Project Note"))
       send(Action::Note, {"", collab_note_, collab_note_scene_.empty() && !collab_note_revision_.empty()
                                               ? collab_note_revision_ : view->head});
     if (u.menu_item("Load Scene Note") && !view->scene.empty()) {
@@ -569,11 +597,11 @@ void Editor::collaboration_panel() {
       collab_note_scene_ = view->scene;
       collab_note_revision_ = view->head;
     }
-    if (u.menu_item("Save Scene Note") && !view->scene.empty())
+    if (write_item("Save Scene Note", view->scene.empty() ? "Open a shared scene first." : nullptr))
       send(Action::Note, {view->scene, collab_note_, collab_note_scene_ == view->scene && !collab_note_revision_.empty()
                                                     ? collab_note_revision_ : view->head});
-    if (u.menu_item("Label Selected Object", nullptr, false, !object.empty())) send(Action::Label, {object, collab_note_});
-    if (u.menu_item("Add Scene Pin") && !view->scene.empty()) {
+    if (write_item("Label Selected Object", object.empty() ? "Select a shared object first." : nullptr)) send(Action::Label, {object, collab_note_});
+    if (write_item("Add Scene Pin", view->scene.empty() ? "Open a shared scene first." : nullptr)) {
       const std::string target = object.empty() ? strprintf("@%.9g,%.9g,%.9g", cam_.pivot.x, cam_.pivot.y, cam_.pivot.z) : object;
       send(Action::Pin, {target, collab_note_});
     }
@@ -584,7 +612,7 @@ void Editor::collaboration_panel() {
       label((missing ? "Unresolved: " : "Pin: ") + abbreviated(end == std::string::npos ? pin.second : pin.second.substr(end + 1)), true);
     }
     field("collab_attach", "Local file to share explicitly", collab_file_);
-    if (u.menu_item("Share Attachment")) send(Action::Attachment, {collab_file_});
+    if (write_item("Share Attachment", collab_file_.empty() ? "Enter the local file to share." : nullptr)) send(Action::Attachment, {collab_file_});
     for (const auto &file : view->attachments) {
       u.push_id(file.first.c_str());
       if (u.menu_item("Save " + abbreviated(file.second), nullptr, false, !collab_file_.empty()))
@@ -595,7 +623,7 @@ void Editor::collaboration_panel() {
   u.submenu("Shared Assets", u.px(480), [=, &u] {
     label(std::to_string(view->assets) + " shared files", true);
     field("collab_asset", "File path relative to Assets", collab_file_);
-    if (u.menu_item("Share Project Asset")) send(Action::ShareAsset, {collab_file_});
+    if (write_item("Share Project Asset", collab_file_.empty() ? "Enter an asset path to share." : nullptr)) send(Action::ShareAsset, {collab_file_});
     if (u.menu_item("Install Missing Assets")) send(Action::InstallAssets);
   });
   if (!view->conflicts.empty()) {

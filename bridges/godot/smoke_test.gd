@@ -33,7 +33,73 @@ func find(root: Node, name: String) -> Node:
 	return root.find_child(name, true, false)
 
 
+func _compound_replay() -> void:
+	var holder := Node3D.new()
+	root.add_child(holder)
+	var a = Applier.new(holder)
+	var empty := PackedByteArray()
+	var obj := {"t": "object", "kind": "mesh", "id": 868, "name": "Compound doorway"}
+	a.apply(obj, empty)
+	var door: Node3D = a.objects[868]
+	var manual := StaticBody3D.new()
+	door.add_child(manual)
+	var left := {"part": "18446744073709551615", "shape": "box", "center": [-1, 1, 0], "size": [0.2, 2, 0.4], "rotation": [0, 0, 0, 1], "radius": 0, "height": 0}
+	var right := left.duplicate(true)
+	right["part"] = "2"
+	right["center"] = [1, 1, 0]
+	right["rotation"] = [0, 0.70710678, 0, 0.70710678]
+	var top := left.duplicate(true)
+	top["part"] = "3"
+	top["center"] = [0, 2, 0]
+	top["size"] = [2, 0.2, 0.4]
+	var packet := {"t": "collider", "id": 868, "shape": "none", "parts": [left, right, top]}
+	a.apply(packet, empty)
+	a.apply(packet, empty)
+	var body := Applier._part(door, "collider")
+	check(body != null and body.get_child_count() == 3 and door.get_child_count() == 2, "repeat compound doorway")
+	if body == null or body.get_child_count() != 3:
+		holder.free()
+		return
+	var first := body.get_child(0) as CollisionShape3D
+	var second := body.get_child(1) as CollisionShape3D
+	check(first.get_meta("blendity_collider_id") == left["part"] and first.position == Vector3(-1, 1, 0), "exact part id and local offset")
+	check((first.shape as BoxShape3D).size.is_equal_approx(Vector3(0.2, 2, 0.4)), "door jamb size")
+	check((second.quaternion * Vector3.BACK).is_equal_approx(Vector3.RIGHT), "door jamb rotation")
+	var nested := Node3D.new()
+	first.add_child(nested)
+	var added := CollisionShape3D.new()
+	added.shape = SphereShape3D.new()
+	body.add_child(added)
+	var invalid := packet.duplicate(true)
+	invalid.parts[1]["part"] = left["part"]
+	a.apply(invalid, empty)
+	check(Applier._part(door, "collider") == null and is_instance_valid(added), "duplicate IDs clear stale shapes")
+	check(is_instance_valid(nested) and nested.get_parent() == first and first.shape == null, "keep manual children of generated shapes")
+	a.apply(packet, empty)
+	invalid = packet.duplicate(true)
+	invalid.parts[2]["rotation"] = [0, 0, 0, 0]
+	a.apply(invalid, empty)
+	check(Applier._part(door, "collider") == null, "invalid rotation clears whole batch")
+	a.apply(packet, empty)
+	var edit := right.duplicate(true)
+	edit["center"] = [2, 1, 0]
+	a.apply({"t": "collider", "id": 868, "shape": "none", "parts": [edit]}, empty)
+	body = Applier._part(door, "collider")
+	check(body != null and body.get_child_count() == 1 and (body.get_child(0) as Node3D).position == Vector3(2, 1, 0), "replace and remove parts")
+	a.apply({"t": "collider", "id": 868, "shape": "none"}, empty)
+	check(Applier._part(door, "collider") == null, "live removal")
+	a.apply(packet, empty)
+	var again = Applier.new(holder)
+	again.apply(obj, empty)
+	check(Applier._part(door, "collider") != null, "old sender without presence bit")
+	obj["hasCollider"] = false
+	again.apply(obj, empty)
+	check(Applier._part(door, "collider") == null and is_instance_valid(manual) and is_instance_valid(added), "reconnect removes offline collision only")
+	holder.free()
+
+
 func _initialize() -> void:
+	_compound_replay()
 	var path := ProjectSettings.globalize_path("res://").path_join("../../tests/fixtures/livelink_stream.bin")
 	var data := FileAccess.get_file_as_bytes(path)
 	check(data.size() > 0, "the recorded session read (%d bytes)" % data.size())

@@ -2,10 +2,12 @@
 // The VRChat world kit in the editor (round 362, task 0339): colliders fitted and drawn, and Generate Lighting's Fix
 // that marks the still meshes Contribute GI - the shapes are scene/colliders'.
 #include "editor.h"
+#include "ac123/inspector.h"
 
 #include "../scene/colliders.h"
 #include "../scene/lod.h"
 #include "../scene/export.h"
+#include "../scene/ac123/export.h"
 #include "../core/core.h"
 #include "../image/image.h"
 #include <cstring>
@@ -65,16 +67,249 @@ const Mesh *Editor::collider_wire(const GameObject &g, const ColliderComponent &
   return w.mesh.get();
 }
 
+// ADR 0196. Preview is editor state only. The component is written once on Apply.
+void Editor::draw_compound_tools(GameObject &g, ui::Layout &lay) {
+  auto &u = ui_;
+  auto &fit = compound_preview_;
+  // The wires are baked into Scene pictures and can also be reused as recorded overlays.
+  auto invalidate_wires = [&] {
+    overlay_keep_.valid = false;
+    scene_cache_.key = 0;
+    for (auto &entry : window_caches_) entry.second.scene.key = 0;
+    u.redraw = true;
+  };
+  auto clear = [&] {
+    // The Inspector may run after Scene. An unrelated edit must not discard that frame's picture.
+    if (!fit.parts.empty()) invalidate_wires();
+    if (compound_remove_ || !compound_status_.empty()) u.redraw = true;
+    fit = {};
+    compound_remove_ = false;
+    compound_index_ = 1;
+    compound_status_.clear();
+    compound_owner_ = g.id;
+    compound_revision_ = notice_revision_;
+  };
+  if (compound_owner_ != g.id || compound_revision_ != notice_revision_) clear();
+  auto *saved = g.get<CompoundColliderComponent>();
+  if (!saved && g.get<ColliderComponent>()) {
+    u.label(lay.row(), "Single Collider kept. Remove it first.");
+    u.tooltip("Auto Colliders never replaces your single Collider.");
+    return;
+  }
+  auto field = [&](const char *label) {
+    auto r = lay.row();
+    int width = std::min(u.px(105), r.w / 2);
+    u.label({r.x, r.y, width, r.h}, label);
+    return Recti{r.x + width, r.y, r.w - width, r.h};
+  };
+  auto message = [&](const std::string &s) {
+    u.label(lay.row(), s);
+    u.tooltip(s);
+  };
+  auto &controller = auto_colliders();
+  const auto *body = g.get<Rigidbody>();
+  const bool moving_body = body && body->enabled;
+  // Match Jolt dispatch even for a malformed record missing the separator.
+  const bool advanced_saved = saved && saved->data.compare(0, 3, "cc2") == 0;
+  if (fit.parts.empty() && (controller.options.advanced || advanced_saved)) {
+    if (advanced_saved && saved->enabled) {
+      message("Advanced compound saved. Check before Play.");
+      if (u.button(lay.row(), "Check Applied Geometry")) {
+        compound_status_ = ac123::checked_geometry_label(g);
+        u.redraw = true;
+      }
+      if (!compound_status_.empty()) message(compound_status_);
+    } else {
+      std::vector<ColliderPart> active;
+      if (saved) compound_parts(g, active);
+      message(ac123::applied_label(saved != nullptr, (int)active.size()));
+      if (active.empty() && !moving_body) message("Static meshes may use triangle fallback in Play.");
+    }
+    if (controller.options.advanced) {
+      u.push_id("advanced");
+      const auto before = controller.overlay.mode;
+      ac123::draw_inspector(*this, u, lay, g.id, compound_index_);
+      if (before != controller.overlay.mode) invalidate_wires();
+      u.pop_id();
+      return;
+    }
+  }
+  if (!advanced_saved && !compound_status_.empty()) message(compound_status_);
+  if (fit.parts.empty()) {
+    if (saved && !advanced_saved) {
+      std::vector<ColliderPart> current;
+      if (compound_parts(g, current))
+        message(strprintf("%d collision parts saved", (int)current.size()));
+      else if (moving_body)
+        message("Legacy compounds require a static mesh.");
+      else
+        message("No active fit. Enable or refit. Rendered meshes can use triangle collision in Play.");
+    }
+    if (moving_body) message("For a Rigidbody, use Moving Objects in Advanced Preview.");
+    else if (!advanced_saved) {
+      u.int_field(u.id("auto_limit"), field("Part limit"), compound_limit_, 1, kCompoundLimit);
+      u.float_field(u.id("auto_pad"), field("Padding"), compound_padding_, 0.005f, 0, 1);
+      if (u.button(lay.row(), "Preview Colliders")) {
+        clear();
+        preview_compound(g, compound_limit_, compound_padding_, fit, compound_status_);
+        if (!fit.parts.empty()) {
+          compound_angles_ = fit.parts.front().rotation.to_euler();
+          invalidate_wires();
+        }
+        u.redraw = true;  // also show a refusal
+        return;
+      }
+      u.tooltip("Use closed shells on a static mesh. Inspect green saved shapes and amber preview wires in the Scene.");
+    }
+    if (u.button(lay.row(), "Advanced Preview")) {
+      clear();
+      controller.options.advanced = true;
+      if (controller.overlay.mode == ac123::OverlayMode::Off) controller.overlay.mode = ac123::OverlayMode::Collision;
+      u.redraw = true;
+      return;
+    }
+    u.tooltip("Choose a preset and avatar size. Edit materials, layers and triggers before applying.");
+    if (saved) {
+      if (!compound_remove_) {
+        if (u.button(lay.row(), "Remove Compound...")) compound_remove_ = true;
+        u.tooltip("Review removal of all fitted shapes and your manual adjustments.");
+      } else {
+        message("Remove all fitted and manual parts?");
+        if (u.button(lay.row(), "Confirm Remove Compound")) {
+          g.remove_component(saved);
+          mark_changed("Remove Compound Colliders");
+          invalidate_wires();
+          clear();
+          return;
+        }
+        u.tooltip("Remove every part from this object. Undo restores the set.");
+        if (u.button(lay.row(), "Keep Compound")) clear();
+        u.tooltip("Cancel removal and keep every collision shape.");
+      }
+    }
+    return;
+  }
+  auto *mesh = g.evaluated_mesh();
+  if (!mesh || mesh->uid.v != fit.mesh_uid || mesh->version != fit.mesh_version || g.evaluation_pending(0)) {
+    clear();
+    compound_status_ = "Mesh changed. Preview again.";
+    return;
+  }
+  if (fit.sampled) message("Approximate 8-cell fit. Check thin walls and openings.");
+  if (fit.padding > 0) message("Padding can close gaps. Check passages.");
+  int covered = 0;
+  const size_t stride = std::max<size_t>(1, (mesh->positions.size() + 511) / 512);
+  int samples = 0;
+  for (size_t i = 0; i < mesh->positions.size(); i += stride) {
+    ++samples;
+    for (const auto &p : fit.parts)
+      if (collider_contains(p, mesh->positions[i])) {
+        ++covered;
+        break;
+      }
+  }
+  message(strprintf("%d shapes / %d limit. %d of %d sampled vertices uncovered.", (int)fit.parts.size(), fit.limit, samples - covered, samples));
+  const int old = compound_index_;
+  u.int_field(u.id("auto_part"), field("Part"), compound_index_, 1, (int)fit.parts.size());
+  compound_index_ = std::clamp(compound_index_, 1, (int)fit.parts.size());
+  auto &p = fit.parts[(size_t)compound_index_ - 1];
+  if (old != compound_index_) compound_angles_ = p.rotation.to_euler();
+  u.push_id(p.id);
+  const char *names[] = {"Box", "Sphere", "Capsule"};
+  message(std::string(names[p.shape]) + (p.manual ? " (manual override)" : " (automatic)"));
+  auto vector = [&](const char *label, Vec3 &value, float low, float high, float speed) {
+    auto r = field(label);
+    bool changed = false;
+    for (int i = 0; i < 3; i++) {
+      Recti cell{r.x + i * r.w / 3, r.y, r.w / 3 - u.px(2), r.h};
+      changed |= u.float_field(u.id(std::string(label) + char('x' + i)), cell, value[i], speed, low, high);
+    }
+    return changed;
+  };
+  bool changed = vector("Center", p.center, -1e5f, 1e5f, 0.01f);
+  if (vector("Angles (deg)", compound_angles_, -3600, 3600, 1.f)) {
+    p.rotation = Quat::euler(compound_angles_);
+    changed = true;
+  }
+  if (!p.shape)
+    changed |= vector("Size", p.size, 0.002f, 1e5f, 0.01f);
+  else {
+    changed |= u.float_field(u.id("auto_radius"), field("Radius"), p.radius, 0.01f, 0.001f, 1e5f);
+    if (p.shape == 2) changed |= u.float_field(u.id("auto_height"), field("Height"), p.height, 0.01f, 0.002f, 1e5f);
+  }
+  u.pop_id();
+  if (changed) {
+    compound_status_.clear();
+    p.manual = true;
+    invalidate_wires();
+  }
+  if (u.button(lay.row(), saved ? "Replace Compound" : "Apply Compound")) {
+    if (apply_compound(g, fit, compound_status_)) {
+      mark_changed("Apply Compound Colliders");
+      clear();
+    }
+    return;
+  }
+  u.tooltip("Save the previewed collision shapes on this object in one Undo step.");
+  if (u.button(lay.row(), "Cancel Preview")) clear();
+  u.tooltip("Discard this preview and keep the saved collision shapes.");
+}
+
 /* Each collider as a green wire (Unity's colour for them), over the mesh. */
 void Editor::draw_colliders() {
   scene_->for_each([&](GameObject &g) {
+    const auto &fit = compound_preview_;
+    const bool preview = g.id == fit.owner && !fit.parts.empty() && notice_revision_ == compound_revision_ && is_selected(g.id) && !playing_;
+    if ((preview || g.get<CompoundColliderComponent>()) && g.active_in_hierarchy()) {
+      const auto *mesh = g.evaluated_mesh();
+      const bool current = preview && mesh && !g.evaluation_pending(0) && mesh->uid.v == fit.mesh_uid && mesh->version == fit.mesh_version;
+      std::vector<ColliderPart> saved;
+      if (!current) compound_parts(g, saved);
+      const auto &parts = current ? fit.parts : saved;
+      for (const auto &p : parts) {
+        const auto color = Color::hex(current ? 0xFFBD4D : 0x7CFC6C, 230);
+        auto pt = [&](Vec3 v) { return g.world_matrix().point(p.center + p.rotation.rotate(v)); };
+        auto edge = [&](Vec3 a, Vec3 b) { scene_r3d_.line(pt(a), pt(b), color, true, 3e-4f); };
+        if (!p.shape) {
+          for (int i = 0; i < 8; i++) {
+            auto corner = [&](int j) { return p.size * Vec3(j & 1 ? 0.5f : -0.5f, j & 2 ? 0.5f : -0.5f, j & 4 ? 0.5f : -0.5f); };
+            for (int bit : {1, 2, 4})
+              if (!(i & bit)) edge(corner(i), corner(i | bit));
+          }
+        } else {
+          const float half = p.shape == 2 ? std::max(0.f, p.height * 0.5f - p.radius) : 0.f;
+          for (int a = 0; a < 3; a++) {
+            for (int sign : {-1, 1}) {
+              if (a == 1 && !half && sign < 0) continue;
+              auto arc = [&](int i) {
+                const float t = kPi * i / 16;
+                Vec3 v;
+                v[a] = std::cos(t) * p.radius;
+                if (a == 1) {
+                  v = {std::cos(t) * p.radius, sign * half, std::sin(t) * p.radius};
+                } else
+                  v.y = sign * (half + std::sin(t) * p.radius);
+                return v;
+              };
+              for (int i = 0; i < (a == 1 ? 32 : 16); i++) edge(arc(i), arc(i + 1));
+              if (a != 1 && half) {
+                Vec3 v;
+                v[a] = sign * p.radius;
+                edge(v + Vec3(0, half, 0), v - Vec3(0, half, 0));
+              }
+            }
+          }
+        }
+      }
+    }
     const ColliderComponent *c = g.get<ColliderComponent>();
     if (!c || !c->enabled || !g.active_in_hierarchy() || c->shape == (int)ColliderShape::Mesh) return;
     const Mesh *shape = collider_wire(g, *c);
     if (!shape) return;
     const Mat4 &w = g.world_matrix();
     const uint32_t col = Color::hex(0x7CFC6C, is_selected(g.id) ? 255 : 160);
-    for (const auto &e : shape->edge_cache()) scene_r3d_.line(w.point(shape->positions[e.first]), w.point(shape->positions[e.second]), col, true, 3e-4f);
+    for (const auto &e : shape->edge_cache())
+      scene_r3d_.line(w.point(shape->positions[e.first]), w.point(shape->positions[e.second]), col, true, 3e-4f);
   });
 }
 
@@ -155,6 +390,35 @@ void Editor::add_collider_item(GameObject &g, const Mesh &m, const ExportItem &i
   const ColliderComponent *c = g.get<ColliderComponent>();
   /* (review 363: with its LODs exported, the collider follows LOD0's name - Unreal's UCX_ names the render mesh) */
   const std::string object = exports_lods(g, o) ? lod_export_name(g.name, 0) : g.name;
+  if (!o.collider_names) return;
+  if (ac123::attach_export(g, object, items.back())) return;
+  std::vector<ColliderPart> parts;
+  if (compound_parts(g, parts, &m)) {
+    const Mat4 world = it.world;  // Appending can relocate the owner.
+    int index = 0;
+    for (const auto &p : parts) {
+      ColliderComponent local;
+      local.shape = p.shape;
+      local.center = Vec3(0, 0, 0);
+      local.size = p.size;
+      local.radius = p.radius;
+      local.height = p.height;
+      auto mesh = collider_mesh(local, m);
+      if (!mesh) continue;
+      ExportItem item;
+      item.name = o.collider_names == 2 ? "UCX_" + object + strprintf("_%02d", index++) :
+          collider_export_name(o.collider_names, p.shape, object + "_part_" + std::to_string(p.id));
+      if (item.name.empty()) continue;
+      for (Vec3 &v : mesh->positions) v = p.rotation.rotate(v) + p.center;
+      mesh->touch();
+      keep.push_back(mesh);
+      item.mesh = mesh.get();
+      item.world = world;
+      item.outline = item.collider = true;
+      items.push_back(item);
+    }
+    return;
+  }
   const std::string name = c && c->enabled ? collider_export_name(o.collider_names, c->shape, object) : "";
   if (name.empty()) return;
   std::shared_ptr<Mesh> shape = collider_mesh(*c, m);
@@ -208,6 +472,7 @@ void Editor::add_lod_items(GameObject &g, const Mesh &m, std::vector<ExportItem>
   const ExportItem copy = base;
   for (int level = 1; level < std::clamp(lg->levels, 1, LODGroupComponent::kMax); level++) {
     ExportItem li = copy;
+    li.collision.reset();  // Only LOD0 owns the compound.
     li.name = lod_export_name(g.name, level);
     li.mesh = lod_mesh(*lg, m, level);
     if (arm && skm) li.skin = export_skin_of(*arm, *li.mesh, g, *skm);

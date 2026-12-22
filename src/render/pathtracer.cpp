@@ -1034,12 +1034,36 @@ void PathTracer::retro_affine_uv(uint32_t object, uint32_t prim, Vec2 s, Surface
 }
 
 namespace {
-/* Round 439: a texture's mean luminance - its last mip level, the box-filtered mean in linear space; 1 without one. */
-float texture_mean_luminance(const TexturePtr &t) {
-  if (!t || t->levels.empty()) return 1.0f;
-  const Vec4 c = t->fetch((int)t->levels.size() - 1, 0, 0, TexWrap::Repeat);
-  const float l = 0.2126f * c.x + 0.7152f * c.y + 0.0722f * c.z;
-  return l >= 0.0f && l < 1e30f ? l : 1.0f;
+/* 0873: use the mean of the linear RGB products. The final mip can omit the last column of
+ * odd-sized images or quantize small emitters to black. In a direct-only bake that can remove
+ * the only source of light. Cache once per immutable texture, without retaining its pixels. */
+Vec3 emitter_mean(const TexturePtr &t) {
+  if (!t || t->levels.empty()) return Vec3(1.0f);
+  const auto &base = t->levels.front();
+  if (base.w <= 0 || base.h <= 0) return Vec3(1.0f);
+  struct Mean {
+    std::weak_ptr<const Texture> image;
+    Vec3 rgb;
+  };
+  static std::mutex mutex;
+  static std::unordered_map<const Texture *, Mean> cache;
+  {
+    std::lock_guard<std::mutex> lock(mutex);
+    auto it = cache.find(t.get());
+    if (it != cache.end() && it->second.image.lock() == t) return it->second.rgb;
+  }
+  double sum[3] = {};
+  for (int y = 0; y < base.h; y++)
+    for (int x = 0; x < base.w; x++) {
+      const Vec3 rgb = t->fetch(0, x, y, TexWrap::Repeat).xyz();
+      for (int i = 0; i < 3; i++) if (rgb[i] > 0 && rgb[i] < 1e30f) sum[i] += rgb[i];
+    }
+  const double count = (double)base.w * base.h;
+  Vec3 mean((float)(sum[0] / count), (float)(sum[1] / count), (float)(sum[2] / count));
+  std::lock_guard<std::mutex> lock(mutex);
+  if (cache.size() >= 1024) cache.clear();
+  cache[t.get()] = {t, mean};
+  return mean;
 }
 }  // namespace
 
@@ -1049,8 +1073,15 @@ float texture_mean_luminance(const TexturePtr &t) {
  * bake takes it as an emitter too (SideRail's exit sign). */
 float PathTracer::emitter_luminance(const Material &m) {
   float lum = 0.0f;
-  if (m.emission_strength > 0.0f) lum += luminance(m.emission) * m.emission_strength * (m.emission_map.empty() ? 1.0f : texture_mean_luminance(m.textures().emission));
-  if (m.unlit) lum += luminance(m.base_color) * (m.base_map.empty() || m.procedural ? 1.0f : texture_mean_luminance(m.textures().base));
+  if (m.emission_strength > 0.0f)
+    lum += luminance(m.emission * (m.emission_map.empty() ? Vec3(1) : emitter_mean(m.textures().emission))) * m.emission_strength;
+  if (m.unlit) {
+    // Checker and Noise interpolate two colors in shading.cpp. Use their midpoint for
+    // selection so a black first color cannot exclude a bright pattern from direct lighting.
+    if (m.procedural == (int)Procedural::Checker || m.procedural == (int)Procedural::Noise)
+      lum += luminance((m.base_color + m.procedural_color2) * 0.5f);
+    else lum += luminance(m.base_color * (m.base_map.empty() || m.procedural ? Vec3(1) : emitter_mean(m.textures().base)));
+  }
   return lum > 0.0f && lum < 1e30f ? lum : 0.0f;
 }
 
@@ -3517,7 +3548,8 @@ std::string PathTracer::gpu_gather_times() const {
   std::string out;
   for (const std::unique_ptr<BakeCard> &c : bake_cards_) {
     if (c->points == 0 || !c->r) continue;
-    out += strprintf("; %s %.1f s (its samples %.1f s by the card's clock, sending the points %.1f s, reading back %.1f s)", c->r->info().name.c_str(),
+    out += strprintf("; %s [%s] %.1f s (its samples %.1f s by the card's clock, sending the points %.1f s, reading back %.1f s)",
+                     c->r->info().name.c_str(), c->r->info().type == "OptiX" ? "OptiX" : "Vulkan",
                      c->wall_ms / 1000.0, c->busy_ms / 1000.0, c->setup_ms / 1000.0, c->read_ms / 1000.0);
   }
   if (out.empty()) return out;

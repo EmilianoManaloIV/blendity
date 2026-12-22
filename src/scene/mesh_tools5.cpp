@@ -14,6 +14,46 @@
 
 namespace bl::meshops {
 
+// Insert all Grid cuts on surviving neighbours together. Generate UVs in the
+// same low-to-high order as split_edge, including faces traversing the side backwards.
+static void grid_neighbours(Mesh &m, const std::vector<uint8_t> &drop,
+                            const std::unordered_map<uint64_t, std::vector<uint32_t>> &cuts) {
+  FaceBuilder fb(m);
+  std::vector<uint32_t> verts;
+  std::vector<Vec2> uv;
+  for (size_t f = 0; f < m.face_count(); ++f) {
+    if (drop[f]) {
+      // Keep original indices and attribute layers until delete_faces removes the quads.
+      fb.add(m.face_verts(f), m.face_size(f), fb.has_uv ? &m.uvs[m.face_offsets[f]] : nullptr, m.material_of(f), m.smooth_of(f), f);
+      continue;
+    }
+    verts.clear();
+    uv.clear();
+    const uint32_t base = m.face_offsets[f], n = m.face_size(f);
+    for (uint32_t i = 0; i < n; ++i) {
+      const uint32_t j = (i + 1) % n, a = m.face_verts(f)[i], b = m.face_verts(f)[j];
+      verts.push_back(a);
+      if (fb.has_uv) uv.push_back(m.uvs[base + i]);
+      auto it = cuts.find(Mesh::edge_key(a, b));
+      if (it == cuts.end()) continue;
+      const auto &side = it->second;
+      if (a < b) verts.insert(verts.end(), side.begin(), side.end());
+      else verts.insert(verts.end(), side.rbegin(), side.rend());
+      if (!fb.has_uv) continue;
+      Vec2 lo = m.uvs[base + (a < b ? i : j)], hi = m.uvs[base + (a < b ? j : i)];
+      for (size_t k = side.size(); k; --k) {
+        const float t = 1.0f / (float)(k + 1);
+        lo = a < b ? lo + (hi - lo) * t : hi + (lo - hi) * (1.0f - t);
+        uv.push_back(lo);
+      }
+      if (a > b) std::reverse(uv.end() - side.size(), uv.end());
+    }
+    fb.add(verts.data(), verts.size(), fb.has_uv ? uv.data() : nullptr, m.material_of(f), m.smooth_of(f), f);
+  }
+  fb.commit(m);
+  m.touch();
+}
+
 /* Grid: each selected quad cut into cols x rows quads. Sides shared with other faces
  * are split there too (no T-junctions); a side shared by two selected quads is cut once. */
 size_t grid_faces(Mesh &m, std::vector<uint8_t> &face_sel, int cols, int rows) {
@@ -45,6 +85,8 @@ size_t grid_faces(Mesh &m, std::vector<uint8_t> &face_sel, int cols, int rows) {
     quads.push_back(std::move(q));
   }
   if (quads.empty() || (cols == 1 && rows == 1)) return 0;
+  // Keep split_edge's colour sampling and edge mark propagation when needed.
+  const bool batch = layers.empty() && m.seams.empty() && m.sharp_edges.empty() && m.loose_edges.empty();
   /* Each side's cut vertices, from its lower-numbered end. */
   std::unordered_map<uint64_t, std::vector<uint32_t>> cuts;
   auto side = [&](uint32_t a, uint32_t b, int n) {
@@ -56,7 +98,8 @@ size_t grid_faces(Mesh &m, std::vector<uint8_t> &face_sel, int cols, int rows) {
       std::vector<uint32_t> vs;
       uint32_t from = lo;
       for (int i = 1; i < n; i++) {
-        const uint32_t v = split_edge(m, from, hi, 1.0f / (float)(n - i + 1));
+        const float t = 1.0f / (float)(n - i + 1);
+        const uint32_t v = batch ? m.add_vert(split_edge_position(m.positions[from], m.positions[hi], t)) : split_edge(m, from, hi, t);
         vs.push_back(v);
         from = v;
       }
@@ -114,6 +157,7 @@ size_t grid_faces(Mesh &m, std::vector<uint8_t> &face_sel, int cols, int rows) {
   if (!done) return 0;
   drop.resize(m.face_count(), 0);
   const size_t kept = m.face_count() - (size_t)std::count(drop.begin(), drop.end(), 1);
+  if (batch) grid_neighbours(m, drop, cuts);
   for (size_t k = 0; k < new_faces.size(); k++)
     m.add_face(new_faces[k].data(), new_faces[k].size(), new_uvs[k].empty() ? nullptr : new_uvs[k].data(), new_attr[k].first);
   for (size_t l = 0; l < layers.size(); ++l) {
@@ -295,15 +339,20 @@ size_t array_faces(Mesh &m, std::vector<uint8_t> &face_sel, int count, Vec3 offs
     const Mesh before = m;
     const float eps = relative_eps(m);
     bool any_on = false, failed = false;
+    std::vector<Vec3> normals;
+    std::vector<size_t> facing;
     for (const Shape &sh : shapes) {
       std::vector<Vec3> loop;
       for (const Vec3 &p : sh.loop) loop.push_back(p + off);
+      // All corners test the same face normals, until an imprint changes the mesh.
+      if (normals.empty())
+        for (size_t f = 0; f < m.face_count(); f++) normals.push_back(normalize(m.face_normal(f)));
+      facing.clear();
+      for (size_t f = 0; f < normals.size(); f++)
+        if (dot(normals[f], sh.normal) > 0.9999f) facing.push_back(f);
       size_t on = 0;
       for (const Vec3 &p : loop) {
-        bool here = false;
-        for (size_t f = 0; f < m.face_count() && !here; f++)
-          here = dot(normalize(m.face_normal(f)), sh.normal) > 0.9999f && point_in_face(m, f, p, eps);
-        on += here;
+        on += std::any_of(facing.begin(), facing.end(), [&](size_t f) { return point_in_face(m, f, p, eps); });
       }
       if (on == 0) continue;  // nothing of it on the surface
       any_on = true;
@@ -317,6 +366,7 @@ size_t array_faces(Mesh &m, std::vector<uint8_t> &face_sel, int count, Vec3 offs
       }
       std::vector<size_t> inner;
       std::string err;
+      normals.clear();
       if (imprint_loop_across(m, loop, sh.normal, &inner, &err) < 0 || inner.empty()) {
         failed = true;
         break;

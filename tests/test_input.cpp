@@ -1160,6 +1160,109 @@ static void tests_round251() {
     step(ed, {});
   };
 
+  test("0862: compact My Tools survives restart alongside a custom workspace, Wheel and shortcut", [&] {
+    const std::string dir = fs::join(scratch_project(), "custom_restart");
+    fs::make_dirs(dir);
+    std::string panels, wheel;
+    {
+      Editor ed;
+      setup(ed);
+      ed.command("panel new First");
+      ed.command("panel add Chosen Create Cube");
+      for (int i = 0; i < 24; i++) ed.command(strprintf("panel new Extra Wide Panel Number %d", i));
+      ed.command("panel show Chosen");
+      ed.command("panel delete First");
+      ed.command("shortcut Ctrl+Alt+K create Cube");
+      ed.command("wheel remove object More");
+      ed.command("wheel add object Create Sphere label Orb");
+      ed.command("layout save ToolShelf");
+      panels = ed.panels_prefs_text_for_test();
+      wheel = ed.wheel_prefs_text_for_test();
+      ed.prefs_for_test(dir + "/prefs.txt");
+      ed.save_prefs_for_test();
+    }
+    Editor ed;
+    setup(ed);
+    ed.prefs_for_test(dir + "/prefs.txt");
+    ed.load_prefs_for_test();
+    CHECK(ed.ui_file_text_for_test().find("user_layout=ToolShelf;") != std::string::npos);
+    CHECK(ed.window_docked_for_test(WindowKind::MyTools));
+    CHECK(ed.panels_prefs_text_for_test() == panels && ed.wheel_prefs_text_for_test() == wheel);
+    ed.record_buttons_for_test(true);
+    step(ed, {});
+    step(ed, {});
+    auto click = [&](const char *label) {
+      Recti r;
+      const bool found = ed.button_rect_for_test(label, r);
+      CHECK(found);
+      if (found) r34_click(ed, r.x + r.w / 2, r.y + r.h / 2);
+      step(ed, {});
+    };
+    Recti tab;
+    CHECK(ed.button_rect_for_test("Chosen", tab));
+    click(">");
+    CHECK(ed.button_rect_for_test("Extra Wide Panel Number 0", tab));
+    click("<");
+    const size_t before = ed.scene().object_count();
+    click("Create Cube");
+    CHECK(ed.scene().object_count() == before + 1);
+    step(ed, {key(platform::KEY_K, platform::MOD_CTRL | platform::MOD_ALT)});
+    step(ed, {});
+    CHECK(ed.scene().object_count() == before + 2);
+    ed.command("wheel open 0 0");
+    CHECK(ed.wheel_mode_for_test() == "object");
+    ed.command("wheel pick Orb");
+    CHECK(ed.scene().object_count() == before + 3);
+  });
+
+  test("0862: detached My Tools survives restart and layout-only import keeps the secondary and personal tools", [&] {
+    const std::string dir = fs::join(scratch_project(), "custom_secondary");
+    fs::make_dirs(dir);
+    {
+      Editor ed;
+      setup(ed);
+      ed.command("panel add Mine Create Cube");
+      ed.command("shortcut Ctrl+Alt+K create Cube");
+      ed.command("wheel remove object More");
+      ed.open_window_for_test(WindowKind::MyTools, 500, 500);
+      CHECK(ed.window_count_for_test() == 2);
+      ed.prefs_for_test(dir + "/prefs.txt");
+      ed.save_prefs_for_test();
+    }
+    Editor ed;
+    setup(ed);
+    ed.prefs_for_test(dir + "/prefs.txt");
+    ed.load_prefs_for_test();
+    ed.restore_preferences_windows_for_test();
+    CHECK(ed.in_window_dock_for_test(1, WindowKind::MyTools));
+    const auto panels = ed.panels_prefs_text_for_test(), wheel = ed.wheel_prefs_text_for_test();
+    const std::string file = dir + "/legacy.blendity-ui";
+    CHECK(fs::write_file(file, "layout=L(0,7,20,5:0)\npanel=Imported|stats\nwheel=object|Undo\nkeymap=\nwindows=W(1,2,500,500,0,L(3:0))\n"));
+    ed.command("ui layout " + file);
+    CHECK(ed.window_docked_for_test(WindowKind::Console) && ed.window_docked_for_test(WindowKind::Scene));
+    CHECK(!ed.window_docked_for_test(WindowKind::MyTools) && !ed.window_docked_for_test(WindowKind::Research));
+    CHECK(ed.window_count_for_test() == 2 && ed.in_window_dock_for_test(1, WindowKind::MyTools));
+    CHECK(ed.panels_prefs_text_for_test() == panels && ed.wheel_prefs_text_for_test() == wheel);
+    CHECK(ed.shortcut_for_test("user.1") == "Ctrl+Alt+K");
+    const auto before = ed.ui_file_text_for_test();
+    CHECK(fs::write_file(file, "layout=L(20:0)\n"));
+    ed.command("ui layout " + file);
+    CHECK(ed.ui_file_text_for_test() == before);
+  });
+
+  test("0862: legacy dock slots and module registry retain all 0846 window identities", [&] {
+    using K = WindowKind;
+    const K legacy[] = {K::Scene, K::Game, K::Hierarchy, K::Inspector, K::Project, K::Console, K::Learn, K::Research, K::Profiler,
+                        K::Render, K::UVEditor, K::Materials, K::Tools, K::Lighting, K::Textures, K::Rigging, K::Animation, K::Sequencer,
+                        K::LiveLink, K::Editing, K::MyTools, K::Draw, K::Layers, K::History, K::Board, K::Avatar, K::VersionControl, K::Network};
+    int count = 0;
+    const Module *all = modules(count);
+    CHECK(count == (int)(sizeof(legacy) / sizeof(legacy[0])));
+    for (int i = 0; i < count && i < (int)(sizeof(legacy) / sizeof(legacy[0])); ++i) {
+      CHECK((int)legacy[i] == i && all[i].kind == legacy[i]);
+    }
+  });
+
   test("my tools: a panel made from the console shows in the My Tools window, its button runs the command, a console line is a button too, remove takes it off, and the panels survive the preferences", [&] {
     Editor ed;
     setup(ed);

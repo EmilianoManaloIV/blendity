@@ -7,6 +7,12 @@ or Trash; references to a moved or renamed material, texture or clip keep workin
 (\code{.scene}); \key{Ctrl+S} saves, \ui{New} or \ui{Open} asks ``Save changes?'' first; the Console's \code{save},
 \code{open} and \code{new} do the same.
 
+If the Hub reports a missing entry scene, restore the file at the displayed path and reopen the project.
+Opening or saving a different scene under \code{Assets} can change the entry. To recover unsaved work,
+choose \menu{File > Projects and Recovery} and inspect a UTC timestamp. The recovered scene opens as
+an unsaved copy. Choose \ui{Save Project} to keep it separately. Back up the whole project because
+recovery snapshots still depend on external models, textures and baked lightmaps.
+
 \section{Import}
 \menu{File > Import Model} (or drop files on the window): OBJ + MTL, FBX, glTF, STL, PLY and USD text, with their
 materials and textures and, for rigged files, their skeletons, skins, bind poses, shape keys and animations
@@ -36,7 +42,65 @@ Transforms). glTF and FBX carry a rig, its skin, its clip and the shape keys (vi
 Unity, VRChat and Unreal); textures go with the file (procedural, painted and generated maps as PNGs, embedded in a
 \code{.glb}); \ui{Lightmap UVs} adds a second UV set; \ui{Colliders} and \ui{LOD Levels} are named for Unity, Unreal or
 Godot; \ui{Bake Textures} turns procedural materials into images; an export asked for while a remesh or a bind still
-works on what it writes waits for it. Every format was checked both ways against Blender 5.2.
+works on what it writes waits for it. Check the loss warning and the destination before choosing \ui{Write Files}.
+That action can replace companion files. Use a fresh folder and keep a native scene for later edits.
+
+\begin{itemize}
+  \item Keep an OBJ beside its MTL and images. Match the up axis on import. Blendity reads its own Z-up
+    header. Check the shading at smooth and flat boundaries.
+  \item For FBX, enable armatures and animation for a rig and check materials after import. The writer
+    uses Phong. For separate glTF files keep the BIN and external images. Check individual pivots with
+    \ui{Keep Transforms}. Both exporters can flatten the object hierarchy.
+  \item Text USD carries static meshes and simple material values. STL carries triangles and PLY can
+    also carry selected vertex attributes. Save the rig and editable materials separately.
+\end{itemize}
+
+\subsection*{Keeping a doorway open}
+Select a static mesh outside Play and Edit Mode. Under \ui{Auto Colliders} in the Inspector, set the
+part limit and padding, then choose \ui{Preview Colliders}. Look through the doorway from both sides.
+The amber outlines should follow the jambs and lintel. A sampled vertex count cannot prove passage.
+If the fit runs out of parts, increase the limit or simplify the mesh. Adjust individual shapes and choose
+\ui{Apply Compound}. The saved outlines turn green. Undo reverses the whole change.
+
+Use \ui{Apply Modifiers} when exporting collision fitted to a modified mesh. A different export mesh
+can omit the fit. Check the receiving editor's collider settings and test passage through the opening.
+Live Link sends the parts to Unity, Godot and Unreal. Blender stores metadata. Older bridges may
+show no collision for the compound.
+
+\subsection*{Advanced Auto Colliders (1.2.3 supplement)}
+Press F1 and open \ui{Modifiers vs Components} in Learn. Find \ui{Keep a doorway open}.
+Start in a scratch scene outside Play and Edit Mode. Press Ctrl+K and search for the Console.
+Open it, run \code{create Cube}, select only that cube and run \code{position 10 0 0}.
+Frame the selection.
+
+\begin{enumerate}
+\item Under \ui{Auto Colliders} in the Inspector choose \ui{Advanced Preview}, then \ui{Props}.
+Set padding to zero, avatar radius to 0.30 m and height to 1.80 m. Choose \ui{Generate Preview}.
+When the parts appear, set \ui{Preview} to \ui{Collision}. For a solid crate leave \ui{Trigger (overlap only)} off.
+\item Open \ui{Route clearance}. Enter world coordinates in metres. Set \ui{Start feet} to
+\code{7 0 0} and \ui{End feet} to \code{13 0 0}. Click \ui{Check Supported Segment}.
+Expect \ui{Blocked} through the crate. Change both Z values to 4 and check again.
+Expect \ui{Clear} beside it.
+\item Choose \ui{Apply Pending Parts}. If you see \ui{Stale preview. Generate again.},
+generate and inspect a fresh preview before applying. To test Undo, undo once and check
+the previous state. Then regenerate and apply again.
+\item Save, reopen and reselect the cube. Choose \ui{Check Applied Geometry}.
+If Jolt skips the object, refit it or
+correct the Rigidbody and preset. An invalid enabled advanced compound can leave the object
+without collision. A build without Jolt ignores advanced contacts.
+\end{enumerate}
+
+\textbf{Try a doorway and a landing.} Use \ui{Architecture} on a static doorway and
+\ui{Stairs} on a staircase. Inspect the jambs and the inside of the turn. A segment tests
+only the pending object's shapes. A floor in the fit counts as an obstacle. Try a line
+0.03 m above a level floor to clear the 0.02 m reserve. This raises the head too.
+Check footing, headroom and both directions of travel with a player in Play.
+
+\textbf{Check delivery.} For named collision meshes, use static solids with default filters
+and no material overrides. Match the fit's modifier settings. A queued Live Link update
+does not confirm delivery. Check the imported shapes and repeat the route in the receiving
+engine. Blender retains metadata only. The full walkthrough is in
+\code{docs/guides/auto-colliders.md}.
 
 \section{Unity projects, VRChat, Godot, Blender, Unreal}
 \textbf{Unity:} \menu{File > Import Unity Package\ldots} unpacks a \code{.unitypackage} into
@@ -73,6 +137,10 @@ branches or pulling changes, and review the files in a commit before sharing the
 GitHub} starts a separate project copy. In a scene file conflict, choose the version to keep and save the
 other as a separate copy if you still need it. Git history and the live collaboration revision history are
 separate. The workflow and prerequisites are described in \code{docs/guides/version-control.md}.
+
+Before committing, compare the branch and project with the staged file versions, including renames.
+Push sends committed history. For a live session, check the access shown in Network and Collaboration.
+The Live Link window identifies the open scene and connected bridges separately.
 
 \section{Live Link}
 Live Link sends the scene to Blender, Unity, Godot or Unreal \emph{as you work}: objects, transforms, meshes (a drag in

@@ -114,11 +114,17 @@ using namespace platform;
 /* ===================================================================== */
 
 void Context::begin_frame(Image *target, double now) {
+  panel_visits = {};
   if (record_buttons) button_rects.clear(), tooltip_texts.clear(), controls.clear();  // (tests: only what this frame drew)
   elided_key_ = 0, elided_label_.clear();  // (task 0293: a cut label belongs to the frame that drew it)
   if (!in.down[0] && !in.released[0]) touch_candidate_ = touch_scroll_id_ = 0, finger_widget_drag_ = false;  // (task 0215)
   if (in.pressed[0]) touch_scrolled_ = finger_widget_drag_ = false, finger_press_y_ = in.my;
   if (popups_.empty() || (!in.down[0] && !in.released[0])) popup_bar_drag_ = false;  // (round 560: a drag whose popup closed, or whose release went unseen, ends)
+  reason_key_ = 0;
+  reason_text_.clear();
+  activated_button_ = 0;
+  if (returning_focus_ != focus_request_) returning_focus_ = 0;
+  if (in.pressed[0] || (!in.down[0] && !in.released[0])) menu_press_refused_ = false;
   canvas.begin(target);
   frame_++;
   order_last_ = 0;
@@ -127,11 +133,14 @@ void Context::begin_frame(Image *target, double now) {
   overlays_.clear();
   current_layer_ = 0;
   tooltip_text_.clear();
+  keyboard_tip_ = false;
   last_hovered_ = false;
   edit_seen_ = false;
   redraw = false;
   next_wakeup = 0;
   id_stack_.clear();
+  cancel_scrub_ = scrub_id_ && active_ == scrub_id_ && in.key_pressed[KEY_ESCAPE];
+  if (cancel_scrub_) in.key_pressed[KEY_ESCAPE] = false;
   focus_capture_keys();  // (before the popups' Esc below: a focused control takes it first)
   /* Escape or a click outside closes popups; the click is consumed. */
   if (!popups_.empty()) {
@@ -213,6 +222,8 @@ void Context::focus_capture_keys() {
     focus_request_ = 0;
     focus_next_ = focus_wrap_back_ = focus_area_pending_ = false;
     reveal_id_ = 0;
+    returning_focus_ = 0;
+    for (auto &p : popups_) p.opener = 0;  // pointer input takes over from the keyboard
   }
   focus_start_id_ = focus_id_;
   pending_at_start_ = focus_request_ != 0 || focus_area_pending_;
@@ -417,6 +428,10 @@ void Context::focus_request(Id i, int layer) {
 }
 
 void Context::focus_enter_popup() {
+  if (!popups_.empty() && focus_id_ && focus_layer_ == (int)popups_.size() - 1)
+    popups_.back().opener = focus_id_;
+  // The parent's last stop must not be the first child's reverse-Tab target.
+  order_last_ = walk_first_ = walk_last_ = 0;
   focus_next_ = true;
   pending_layer_ = walk_layer_ = (int)popups_.size();  // (now: the window's stops drawn after this must not take it)
   focus_id_ = 0;
@@ -440,7 +455,8 @@ void Context::menu_escape() {
     focus_id_ = 0;
     return;
   }
-  const Id opener = popups_[(size_t)layer - 1].id;  // (a submenu's or a top menu's id is its opener's)
+  const Popup &popup = popups_[(size_t)layer - 1];
+  const Id opener = popup.opener ? popup.opener : popup.id;
   popups_.resize((size_t)layer - 1);
   focus_request(opener, layer - 1);
 }
@@ -492,25 +508,20 @@ bool Context::button_enabled(const Recti &r, const std::string &label, bool enab
     return button(r, label, selected, icon);
   }
   disabled_reasons[label] = why ? why : "";
+  // If availability changed during the gesture, a later release cannot finish the old press.
+  if (active_ == (id(label) ^ (rect_key(r) * 0x9E3779B97F4A7C15ull))) active_ = 0;
   if (record_buttons) button_rects[label] = r;
   record_control("button", r, label, true);
   const int focus = focus_stop(stop_id(id(label) ^ 0xB7), r);  // (it takes the focus, so its reason can be read - but is never pressed)
-  frame(r, theme.strip, theme.border, px(3));
-  const int iw = icon != Icon::None ? font.line_height() - px(4) : 0;
-  const std::string shown = elide(label, r.w - px(8) - (iw ? iw + px(4) : 0));  // (task 0293: cut with "...", not drawn past the button)
-  const int tw = font.text_width(shown);
-  int x = r.x + std::max(px(4), (r.w - tw - (iw ? iw + px(4) : 0)) / 2);
-  if (iw) {
-    draw_icon(icon, {x, r.y + px(3), iw, iw}, theme.text_dim);
-    x += iw + px(4);
-  }
-  canvas.push_clip(r);
-  canvas.text(font, x, r.y + (r.h - font.line_height()) / 2, shown, theme.text_dim);
-  canvas.pop_clip();
-  if (shown != label) elided_key_ = rect_key(r), elided_label_ = label;  // (its whole label before its reason)
+  const bool cut = paint_button(r, label, icon, theme.strip, theme.text_dim);
   note_widget(r);  // (the reason is this widget's tooltip; the caller's general tooltip waits until it is enabled)
-  reason_key_ = rect_key(r), reason_text_ = why ? why : "";
-  if (focus && !reason_text_.empty() && tooltip_text_.empty()) tooltip_text_ = reason_text_, tooltip_anchor_ = r;
+  reason_key_ = rect_key(r), reason_text_ = why && *why ? why : (cut ? label : "");
+  if (focus && (cut || !reason_text_.empty())) {
+    keyboard_tip_ = true;
+    tooltip_text_ = reason_text_;
+    if (cut && label != reason_text_) tooltip_text_ = reason_text_.empty() ? label : label + "\n" + reason_text_;
+    tooltip_anchor_ = r;
+  }
   if (hovered(r)) {
     if (!reason_text_.empty()) tooltip(reason_text_);
     if (in.pressed[0]) consume_click();  // (the click goes nowhere: the reason is the answer)
@@ -523,52 +534,61 @@ bool Context::button(const Recti &r, const std::string &text, bool selected, Ico
   record_control("button", r, text, true);
   Id i = id(text) ^ (rect_key(r) * 0x9E3779B97F4A7C15ull);
   bool hot = hovered(r);
-  bool clicked = focus_stop(stop_id(id(text) ^ 0xB7), r) == kActivated;  // (Space or Enter on the focused button: a click)
+  const int focus = focus_stop(stop_id(id(text) ^ 0xB7), r);
+  bool clicked = focus == kActivated;
+  if (clicked) activated_button_ = focus_id_;
   if (hot && in.pressed[0]) active_ = i;
   if (active_ == i && in.released[0]) {
     clicked = hot;
     active_ = 0;
   }
   uint32_t bg = selected || (active_ == i && hot) ? theme.button_active : (hot ? theme.button_hover : theme.button);
-  frame(r, bg, theme.border, px(3));
-  int iw = icon != Icon::None ? r.h - px(6) : 0;
-  int room = r.w - px(8) - (iw ? iw + px(4) : 0);
-  /* Round 509: a word that fits the button only without its icon keeps the word - the icon goes. */
-  if (iw && !text.empty() && font.text_width(text) > room && font.text_width(text) <= r.w - px(8)) iw = 0, room = r.w - px(8);
-  const std::string shown = elide(text, room);  // (task 0293: a label too long for its button ends in "...", not mid-letter)
-  int tw = font.text_width(shown);
-  int total = tw + (iw ? iw + (shown.empty() ? 0 : px(4)) : 0);
-  int x = r.x + std::max(px(4), (r.w - total) / 2);
-  if (iw) {
-    draw_icon(icon, {x, r.y + px(3), iw, iw}, theme.text_bright);
-    x += iw + px(4);
-  }
-  if (!shown.empty()) {
-    canvas.push_clip(r);
-    canvas.text(font, x, r.y + (r.h - font.line_height()) / 2, shown, theme.text_bright);
-    canvas.pop_clip();
-  }
+  const bool cut = paint_button(r, text, icon, bg, theme.text_bright);
   last_widget_ = r;
   last_hovered_ = hot;
-  if (shown == text) {
-    if (elided_key_ == rect_key(r)) elided_key_ = 0, elided_label_.clear();  // (this button's label fits: nothing to prepend)
-    return clicked;
+  if (cut) {
+    if (focus && tooltip_text_.empty()) tooltip_text_ = text, tooltip_anchor_ = r;
+    tooltip(text);
   }
-  elided_key_ = rect_key(r), elided_label_ = text;  // (its whole label shows as a tooltip, before the caller's own)
-  tooltip(text);
   return clicked;
+}
+
+/* Keep the caption stationary across availability changes. Fit the word before its optional icon. */
+bool Context::paint_button(const Recti &r, const std::string &text, Icon icon, uint32_t fill, uint32_t ink) {
+  const int pad = px(4), inset = px(3), line = font.line_height();
+  const int room = std::max(0, r.w - 2 * pad);
+  const std::string shown = elide(text, room);
+  const int width = font.text_width(shown);
+  const int side = icon == Icon::None ? 0 : std::max(0, std::min({room, r.h - 2 * inset, line}));
+  const int advance = shown.empty() ? side : (side && width + side + pad <= room ? side + pad : 0);
+  const int x = r.x + std::max(pad, (r.w - advance - width) / 2);
+  if (r.w > 0 && r.h > 0) {
+    canvas.push_clip(r);
+    frame(r, fill, theme.border, inset);
+    if (advance) draw_icon(icon, {x, r.y + (r.h - side) / 2, side, side}, ink);
+    if (!shown.empty()) canvas.text(font, x + advance, r.y + (r.h - line) / 2, shown, ink);
+    canvas.pop_clip();
+  }
+  if (shown != text) elided_key_ = rect_key(r), elided_label_ = text;
+  else if (elided_key_ == rect_key(r)) elided_key_ = 0, elided_label_.clear();
+  return shown != text;
 }
 
 /* `text` cut to fit `room` pixels with "..." at its end; as it is when it fits (task 0293). */
 std::string Context::elide(const std::string &text, int room) {
   if (text.empty() || font.text_width(text) <= room) return text;
-  std::string s = text;
-  while (!s.empty() && font.text_width(s + "...") > room) {
-    while (!s.empty() && ((unsigned char)s.back() & 0xC0) == 0x80) s.pop_back();  // (a UTF-8 character whole: its continuation bytes...)
-    if (!s.empty()) s.pop_back();  // (...then its first byte, or one ASCII character)
+  // Match Font::text_width, including its float addition order. Scan once instead of
+  // measuring every progressively shorter prefix of a long path or command.
+  const char *begin = text.data(), *p = begin, *end = begin + text.size(), *fit = begin;
+  const float dot = font.glyph('.').advance;
+  float width = 0;
+  while (p < end) {
+    width += font.glyph(utf8_next(p, end)).advance;
+    if (std::ceil(width + dot + dot + dot) > room) break;
+    fit = p;
   }
-  while (!s.empty() && s.back() == ' ') s.pop_back();
-  return s.empty() ? std::string() : s + "...";
+  while (fit > begin && fit[-1] == ' ') --fit;
+  return fit == begin ? std::string() : text.substr(0, fit - begin) + "...";
 }
 
 std::vector<Recti> Context::button_cells(Layout &lay, const std::vector<std::string> &labels, int row_height, int max_per_row, int extra) {
@@ -603,8 +623,8 @@ bool Context::icon_button(const Recti &r, Icon icon, bool selected, const char *
   }
   if (selected) frame(r, theme.button_active, 0, px(3));
   else if (hot) frame(r, theme.button_hover, 0, px(3));
-  int s = std::min(r.w, r.h) - px(6);
-  draw_icon(icon, {r.x + (r.w - s) / 2, r.y + (r.h - s) / 2, s, s}, selected ? theme.text_bright : theme.text);
+  const int s = std::min(r.w, r.h) - 2 * px(3);
+  if (s > 0) draw_icon(icon, {r.x + (r.w - s) / 2, r.y + (r.h - s) / 2, s, s}, selected ? theme.text_bright : theme.text);
   last_widget_ = r;
   last_hovered_ = hot;
   if (tip) tooltip(tip);
@@ -674,14 +694,47 @@ bool Context::foldout(const Recti &r, const std::string &text, bool &open, Icon 
   return open;
 }
 
+void Context::note_lesson(const std::string &topic) {
+  if (!focus_id_ || focus_layer_ != current_layer_ || rect_key(focus_rect_) != rect_key(last_widget_)) return;
+  lesson_stop_ = focus_id_;
+  lesson_frame_ = frame_;
+  lesson_topic_ = topic;
+}
+
+const char *Context::focused_lesson() const {
+  // Popup bodies run after shortcut dispatch. Their focused stop was drawn one frame earlier.
+  if (!focus_id_ || lesson_stop_ != focus_id_ || lesson_topic_.empty()) return nullptr;
+  if (focus_layer_ > 0 && (size_t)focus_layer_ > popups_.size()) return nullptr;
+  return (lesson_frame_ == frame_ || (focus_layer_ > 0 && lesson_frame_ + 1 == frame_)) ? lesson_topic_.c_str() : nullptr;
+}
+
+void Context::keyboard_help(const Recti &anchor, const std::string &text) {
+  keyboard_tip_ = true;
+  tooltip_text_ = text;
+  tooltip_anchor_ = anchor;
+}
+
 void Context::tooltip(const std::string &text) {
   if (record_buttons && !text.empty())  // (task 0293: the sweep asks which controls explain themselves)
     tooltip_texts[std::to_string(last_widget_.x) + "," + std::to_string(last_widget_.y) + "," + std::to_string(last_widget_.w) + "," + std::to_string(last_widget_.h)] = text;
-  if (!last_hovered_ || active_ != 0 || text.empty()) return;
+  if (keyboard_tip_ || !last_hovered_ || active_ != 0 || text.empty()) return;
   if (reason_key_ != 0 && rect_key(last_widget_) == reason_key_ && text != reason_text_) return;  // (a disabled button: its reason, not its help)
   /* An elided button (task 0293): its whole label first, then what the caller says - one tooltip, one timer. */
   const bool elided = elided_key_ != 0 && rect_key(last_widget_) == elided_key_;
-  const std::string shown = elided && text != elided_label_ ? elided_label_ + "\n" + text : text;
+  // Brief help stops at an author's line break. Never abbreviate the original label or a disabled reason.
+  const bool reason = reason_key_ && rect_key(last_widget_) == reason_key_;
+  size_t end = std::string::npos;
+  if (brief_tips && !reason && !elided) {
+    // Older help uses manual wrapping inside sentences. Keep those lines together.
+    for (size_t i = text.find('\n'); i != std::string::npos; i = text.find('\n', i + 1)) {
+      if (i && (text[i - 1] == '.' || text[i - 1] == '?' || text[i - 1] == '!')) {
+        end = i;
+        break;
+      }
+    }
+  }
+  const std::string shown = elided && text != elided_label_ ? elided_label_ + "\n" + text :
+                            end != std::string::npos && end > 0 ? text.substr(0, end) : text;
   Id key = elided ? rect_key(last_widget_) ^ 0x5BD1E995ull : rect_key(last_widget_) ^ (id(shown) << 1);
   if (key != hover_id_) {
     hover_id_ = key;
@@ -725,8 +778,9 @@ void Context::draw_tooltip() {
   for (auto &l : lines) w = std::max(w, font.text_width(l));
   int lh = font.line_height();
   Recti r{in.mx + px(12), in.my + px(18), w + px(12), (int)lines.size() * lh + px(8)};
-  if (r.right() > canvas.width()) r.x = canvas.width() - r.w - px(2);
-  if (r.bottom() > canvas.height()) r.y = in.my - r.h - px(6);
+  if (keyboard_tip_) r.x = tooltip_anchor_.x, r.y = tooltip_anchor_.bottom() + px(6);
+  if (r.right() > canvas.width()) r.x = std::max(0, canvas.width() - r.w - px(2));
+  if (r.bottom() > canvas.height()) r.y = std::max(0, (keyboard_tip_ ? tooltip_anchor_.y : in.my) - r.h - px(6));
   canvas.push_clip({0, 0, canvas.width(), canvas.height()});
   canvas.fill_rect({r.x + 2, r.y + 2, r.w, r.h}, Color::hex(0x000000, 90));
   frame(r, theme.tooltip, theme.tooltip_border, px(3));
@@ -1024,6 +1078,7 @@ void Context::begin_edit(Id i, const std::string &text, bool select_all) {
 namespace {
 struct Calc {
   const char *p;
+  NumberUnit unit = NumberUnit::Scalar;
   double current = 0;
   int index = 0, count = 1;
   bool ok = true;
@@ -1102,8 +1157,26 @@ struct Calc {
     }
     char *end;
     double v = std::strtod(p, &end);
-    if (end == p) ok = false;
+    if (end == p) { ok = false; return 0; }
     p = end;
+    // A suffix qualifies only the literal on its left. Relative expressions still
+    // evaluate from each selected object's unconverted local value.
+    ws();
+    if (std::isalpha((unsigned char)*p)) {
+      std::string suffix;
+      while (std::isalpha((unsigned char)*p)) suffix += (char)std::tolower((unsigned char)*p++);
+      if (unit == NumberUnit::Metres) {
+        if (suffix == "mm") return v / 1000;
+        if (suffix == "cm") return v / 100;
+        if (suffix == "m") return v;
+        if (suffix == "in") return v * 0.0254;
+        if (suffix == "ft") return v * 0.3048;
+      } else if (unit == NumberUnit::Degrees) {
+        if (suffix == "deg") return v;
+        if (suffix == "rad") return v * 180 / 3.14159265358979323846;
+      }
+      ok = false;
+    }
     return v;
   }
   double unary() {
@@ -1143,8 +1216,8 @@ struct Calc {
 };
 }  // namespace
 
-bool eval_number(const std::string &s, double &out, double current, int index, int count) {
-  Calc c{s.c_str()};
+bool eval_number(const std::string &s, double &out, double current, int index, int count, NumberUnit unit) {
+  Calc c{s.c_str(), unit};
   c.current = current;
   c.index = index;
   c.count = std::max(1, count);
@@ -1170,6 +1243,7 @@ bool eval_number(const std::string &s, double &out, double current, int index, i
     case '/': v = v != 0 ? current / v : current; break;
     default: break;
   }
+  if (!std::isfinite(v)) return false;
   out = v;
   return true;
 }
@@ -1181,24 +1255,34 @@ bool Context::scrub(Id i, const Recti &r, float &v, float speed, float mn, float
   if (hot && in.pressed[0] && active_ == 0) {
     active_ = i;
     dragging_value_ = false;
-    drag_start_value_ = v;
+    scrub_id_ = i;
+    scrub_preview_ = drag_start_value_ = v;
     drag_press_x_ = in.mx;
   }
   bool changed = false;
   if (active_ == i) {
     cursor = Cursor::ResizeH;
+    if (cancel_scrub_ && scrub_id_ == i) {
+      active_ = scrub_id_ = 0;
+      dragging_value_ = false;
+      if (defer_scrubs || v == drag_start_value_) return false;
+      v = drag_start_value_;
+      return true;
+    }
     const bool finger = touch_scroll && in.touch;
     if (!finger && std::abs(in.mx - drag_press_x_) > px(3)) dragging_value_ = true;
     if (finger && in.down[0] && finger_sideways(drag_press_x_)) dragging_value_ = finger_widget_drag_ = true;  // (task 0215)
     if (dragging_value_) {
       float mod = in.shift() ? 4.0f : (in.alt() ? 0.25f : 1.0f);
       float nv = clampf(drag_start_value_ + (in.mx - drag_press_x_) * speed * mod, mn, mx);
-      if (nv != v) {
+      scrub_preview_ = nv;
+      if ((!defer_scrubs || in.released[0]) && nv != v) {
         v = nv;
         changed = true;
       }
     }
     if (in.released[0]) {
+      scrub_id_ = 0;
       if (!dragging_value_ && clicked) *clicked = true;
       active_ = 0;
     }
@@ -1206,7 +1290,7 @@ bool Context::scrub(Id i, const Recti &r, float &v, float speed, float mn, float
   return changed;
 }
 
-bool Context::float_field(Id i, const Recti &r, float &v, float speed, float mn, float mx, const char *fmt) {
+bool Context::float_field(Id i, const Recti &r, float &v, float speed, float mn, float mx, const char *fmt, NumberUnit unit) {
   last_widget_ = r;
   last_hovered_ = hovered(r);
   record_control("number", r, "", true);
@@ -1217,10 +1301,11 @@ bool Context::float_field(Id i, const Recti &r, float &v, float speed, float mn,
     if (res == 2 || res == 3) {
       edit_id_ = 0;
       double d;
-      tab_to(before, i);
-      if (res == 2 && eval_number(edit_buf_, d, v)) {
+      if (res == 3) in.key_pressed[KEY_ESCAPE] = false;
+      else tab_to(before, i);
+      if (res == 2 && eval_number(edit_buf_, d, v, 0, 1, unit)) {
         commit_ = {i, edit_buf_, -1, frame_};
-        float nv = clampf((float)d, mn, mx);
+        float nv = (float)std::max(double(mn), std::min(double(mx), d));
         bool changed = nv != v;
         v = nv;
         return changed;
@@ -1232,9 +1317,14 @@ bool Context::float_field(Id i, const Recti &r, float &v, float speed, float mn,
   bool changed = scrub(i, r, v, speed, mn, mx, &clicked);
   frame(r, theme.field, last_hovered_ || active_ == i ? theme.field_hover : theme.field_border, px(3));
   /* %.3g would show 2000 as "2e+03": large values get their digits. */
-  std::string s = strprintf(std::fabs(v) >= 1000.0f && std::fabs(v) < 1e9f && std::strcmp(fmt, "%.3g") == 0 ? "%.7g" : fmt, v);
+  const bool preview = defer_scrubs && dragging_value_ && active_ == scrub_id_ &&
+                       (active_ == i || active_ == (i ^ 0x55) || active_ == (i ^ 0xAB));
+  const float shown = preview ? clampf(scrub_preview_, mn, mx) : v;
+  std::string s = strprintf(std::fabs(shown) >= 1000.0f && std::fabs(shown) < 1e9f && std::strcmp(fmt, "%.3g") == 0 ? "%.7g" : fmt, shown);
   canvas.push_clip(r.shrink(px(1)));
-  canvas.text(font, r.x + px(4), r.y + (r.h - font.line_height()) / 2, s, theme.text);
+  // A narrow numeric field may need the padding to show all four digits.
+  const int inset = std::max(px(1), std::min(px(4), r.w - px(1) - font.text_width(s)));
+  canvas.text(font, r.x + inset, r.y + (r.h - font.line_height()) / 2, s, theme.text);
   canvas.pop_clip();
   if (clicked) begin_edit(i, strprintf("%g", v), true);
   return changed;
@@ -1243,12 +1333,13 @@ bool Context::float_field(Id i, const Recti &r, float &v, float speed, float mn,
 bool Context::int_field(Id i, const Recti &r, int &v, int mn, int mx) {
   float f = (float)v;
   bool changed = float_field(i, r, f, 0.1f, (float)mn, (float)mx, "%.0f");
-  int nv = (int)std::lround(f);
+  if (!changed) return false;
+  int nv = f <= (float)mn ? mn : f >= (float)mx ? mx : (int)std::lround(f);
   if (nv != v) {
     v = std::max(mn, std::min(mx, nv));
     return true;
   }
-  return changed && false;
+  return false;
 }
 
 bool Context::drag_label(Id i, const Recti &r, const std::string &text, float &v, float speed, uint32_t color) {
@@ -1259,29 +1350,39 @@ bool Context::drag_label(Id i, const Recti &r, const std::string &text, float &v
 }
 
 /* The axis letter's column and the gap between the three (round 509: vec3_min_width and vec3_field agree on them). */
-static int vec3_label_pad(const Context &u) { return u.px(4); }
+static int vec3_axis_width(Context &u) {
+  int width = std::min(26, u.px(20));
+  for (const char *n : {"X", "Y", "Z"}) width = std::max(width, u.font.text_width(n) + u.px(4));
+  return width;
+}
 static int vec3_gap(const Context &u) { return u.px(3); }
 
 int Context::vec3_min_width() {
-  int letter = 0;
-  for (const char *n : {"X", "Y", "Z"}) letter = std::max(letter, font.text_width(n));
-  return 3 * (letter + vec3_label_pad(*this) + font.text_width("0000") + px(6)) + 2 * vec3_gap(*this);  // (the field's text starts 4 px in)
+  return 3 * (vec3_axis_width(*this) + font.text_width("0000") + px(6)) + 2 * vec3_gap(*this);
 }
 
-bool Context::vec3_field(Id i, const Recti &r, Vec3 &v, float speed) {
+int Context::vec3_compact_width(int axes) {
+  return axes * (vec3_axis_width(*this) + font.text_width("0000") + 2 * px(1)) + (axes - 1) * px(1);
+}
+
+bool Context::vec3_field(Id i, const Recti &r, Vec3 &v, float speed, NumberUnit unit, Recti first_axis) {
   bool changed = false;
-  /* Narrower than four digits each (a wide font in Tablet Mode's side pane): the letters and the fields close up. */
-  const bool tight = r.w < vec3_min_width();
-  int gap = tight ? px(1) : vec3_gap(*this);
-  int cw = (r.w - 2 * gap) / 3;
+  // Partition the row rather than expanding any hit box into its neighbour. Below
+  // the preferred width, spend the gaps first and keep room for the numeric input.
+  const int target = vec3_axis_width(*this), digits = font.text_width("0000");
+  const int start = first_axis.empty() ? 0 : 1, count = 3 - start;
+  const int gap = r.w < count * (target + digits + px(6)) + (count - 1) * vec3_gap(*this) ? px(1) : vec3_gap(*this);
+  const int cw = (r.w - (count - 1) * gap) / count;
+  if (cw < 2) return false;
   const char *names[3] = {"X", "Y", "Z"};
   uint32_t cols[3] = {theme.axis_x, theme.axis_y, theme.axis_z};
   for (int k = 0; k < 3; k++) {
-    Recti c{r.x + k * (cw + gap), r.y, cw, r.h};
-    int lw = font.text_width(names[k]) + (tight ? px(1) : vec3_label_pad(*this));
+    const Recti c = k < start ? first_axis : Recti{r.x + (k - start) * (cw + gap), r.y, cw, r.h};
+    const int letter = font.text_width(names[k]) + px(1);
+    const int lw = std::min(c.w / 2, std::max(letter, std::min(target, c.w - digits - 2 * px(1))));
     Id ki = i * 31 + k + 1;
     changed |= drag_label(ki ^ 0x55, {c.x, c.y, lw, c.h}, names[k], v[k], speed, Color::mix(theme.text, cols[k], 0.35f));
-    changed |= float_field(ki, {c.x + lw, c.y, c.w - lw, c.h}, v[k], speed);
+    changed |= float_field(ki, {c.x + lw, c.y, c.w - lw, c.h}, v[k], speed, -1e30f, 1e30f, "%.3g", unit);
     if (commit_.frame == frame_ && commit_.id == ki) commit_ = {i, commit_.expr, k, frame_};  // report as the vec3 field
   }
   return changed;
@@ -1991,6 +2092,20 @@ void Context::open_popup(Id i, const Recti &anchor, bool submenu_of_top) {
    * (opened after the popup() call, e.g. a right-click on empty space). */
   p.declared = true;
   popups_.push_back(p);
+  // A regular button can use a different ID for its popup. Combos keep focus
+  // on their field, and the menu bar and colour picker enter explicitly.
+  // A menu choice can replace the menu with a dialog on the next frame.
+  // Transfer its return target instead of leaving focus behind that dialog.
+  if (returning_focus_ && !submenu_of_top && (focus_request_ == returning_focus_ || focus_id_ == returning_focus_)) {
+    popups_.back().opener = returning_focus_;
+    returning_focus_ = 0;
+    focus_release();
+    focus_enter_popup();
+  }
+  else if (activated_button_ && activated_button_ == focus_id_) {
+    activated_button_ = 0;
+    focus_enter_popup();
+  }
   redraw = true;
 }
 
@@ -2000,7 +2115,15 @@ bool Context::popup_open(Id i) const {
   return false;
 }
 
+void Context::restore_opener(size_t layer) {
+  if (layer >= popups_.size() || !popups_[layer].opener || popups_[layer].list) return;
+  focus_release();
+  returning_focus_ = popups_[layer].opener;
+  focus_request(returning_focus_, (int)layer);
+}
+
 void Context::close_popups() {
+  restore_opener(0);
   popups_.clear();
   popup_rects_prev_.clear();
   redraw = true;
@@ -2009,6 +2132,7 @@ void Context::close_popups() {
 void Context::close_popup(Id i) {
   for (size_t k = 0; k < popups_.size(); k++)
     if (popups_[k].id == i) {
+      restore_opener(k);
       popups_.resize(k);
       redraw = true;
       return;
@@ -2164,10 +2288,13 @@ void Context::draw_popups() {
   if (popups_.empty()) popup_rects_prev_.clear();
 }
 
-bool Context::menu_item(const std::string &text, const char *shortcut, bool checked, bool enabled, Icon icon) {
+bool Context::menu_item(const std::string &text, const char *shortcut, bool checked, bool enabled, Icon icon, const char *why) {
   Recti r = popup_row();
   if (record_buttons) button_rects["menu:" + text] = r;  // (tests click a menu row by its text)
-  const bool stop = enabled && !in_list_popup();  // (a combo's list keeps its highlight in the combo; a disabled row is skipped)
+  // An explicit reason is keyboard-readable. Plain unavailable rows still
+  // skip the walk, and combo lists keep the highlight in their field.
+  const bool explains = !enabled && why && *why;
+  const bool stop = (enabled || explains) && !in_list_popup();
   record_control("menu", r, text, stop);
   if (record_buttons) menu_shortcuts[text] = shortcut ? shortcut : "";
   bool hot = hovered(r);
@@ -2189,10 +2316,19 @@ bool Context::menu_item(const std::string &text, const char *shortcut, bool chec
   }
   last_widget_ = r;
   last_hovered_ = hot;
+  if (!enabled && hot && (in.pressed[0] || in.down[0])) menu_press_refused_ = true;
+  if (explains) {
+    reason_key_ = rect_key(r);
+    reason_text_ = why;
+    if (focus) keyboard_help(r, why);
+    else if (hot && in.pressed[0]) tooltip_text_ = why, tooltip_anchor_ = r;
+    tooltip(reason_text_);
+  }
   if (hot && enabled && in.pressed[1]) favorite_request = text;  // (right-click: "add to Quick Favorites", task 0189)
-  if (enabled && ((hot && in.released[0]) || focus == kActivated)) {
+  if (enabled && ((hot && in.released[0] && !menu_press_refused_) || focus == kActivated)) {
     /* A dropdown inside a dialog closes alone; anything else closes every popup. */
     if (current_layer_ > 0 && current_layer_ - 1 < (int)popups_.size() && popups_[current_layer_ - 1].dropdown) {
+      restore_opener((size_t)current_layer_ - 1);
       popups_.resize(current_layer_ - 1);
       redraw = true;
     }

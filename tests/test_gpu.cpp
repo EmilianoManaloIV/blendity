@@ -10337,6 +10337,210 @@ static void tests_round665_gpu() {
   });
 }
 
+static void tests_reflections0874_gpu() {
+  test("0874 reflection: a planar floor switches the Scene to CPU and back without changing the requested GPU", [] {
+    if (!gpu::available()) {
+      std::printf("    no Vulkan GPU: skipped\n");
+      return;
+    }
+    Editor ed;
+    r35_open(ed);
+    ed.command("shading shaded");
+    auto *floor = r35_add(ed, "Plane", "Mirror floor", {}, Vec3(1), Vec3(0.4f));
+    floor->mesh_renderer()->materials.front()->double_sided = true;
+    auto *plane = floor->add<PlanarReflection>();
+    plane->quality = 0;
+    plane->enabled = false;
+    r35_add(ed, "Cube", "Subject", {0,1,0}, Vec3(1), {1,0,0});
+    ed.commit_change("Set up mirror floor");
+    ed.viewport_device_for_test(2);
+    // A planar candidate bypasses the GPU eligibility check, so the fallback
+    // counter alone cannot distinguish the two paths. Read the actual Scene view.
+    auto check_view = [&](bool active) {
+      CHECK(r555_card_settle(ed) > 0);
+      const auto stats = ed.planar_stats_for_test(false);
+      const bool card = ed.scene_on_gpu_for_test();
+      std::printf("    0874 floor %s, Scene %s, captures %d, edge %d, requested %d (%s)\n",
+                  active ? "on" : "off", card ? "GPU" : "CPU", stats.captures, stats.max_edge,
+                  ed.viewport_device(), ed.gpu_view_status().c_str());
+      CHECK(ed.viewport_device() == 2 && plane->quality == 0 && plane->enabled == active);
+      CHECK(card == !active);
+      CHECK(stats.captures == (active ? 1 : 0));
+      if (active) CHECK(stats.max_edge == 96 && stats.pixels > 0);
+    };
+    check_view(false);
+    for (bool active : {true, false}) {
+      plane->enabled = active;
+      ed.mark_changed_for_test(active ? "Enable floor reflection" : "Disable floor reflection");
+      check_view(active);
+    }
+  });
+}
+
+namespace bl {
+struct GpuViewOpenTests {
+  static void shadow_projection() {
+    Editor ed;
+    ed.init_headless(800, 600);
+    ed.scene().render.shadow_resolution = 256;
+    LightingEnv env;
+    RenderLight sun;
+    sun.direction = normalize(Vec3(1, -2, 3));
+    env.lights.push_back(sun);
+    const auto box = primitives::cube(1.0f);
+    const Quat tilt = Quat::axis_angle(normalize(Vec3(1.0f, 0.0f, 0.4f)), 0.7f);
+    std::vector<DrawItem> items(1);
+    items[0].mesh = &box->render_mesh();
+    items[0].id = 1;
+    Mat4 first;
+    for (float x : {0.0f, 0.001f, 1.0f}) {
+      items[0].model = Mat4::trs({x, 1, 0}, tilt, Vec3(1));
+      const auto *cpu = ed.update_shadow_map(items, env);
+      const auto *gpu = ed.update_shadow_map(items, env, true);
+      CHECK(cpu && gpu && !cpu->depth.empty() && gpu->depth.empty());
+      if (!cpu || !gpu) return;
+      CHECK(std::memcmp(cpu->view_proj.m, gpu->view_proj.m, sizeof(first.m)) == 0);
+      if (x == 0.0f) first = gpu->view_proj;
+      else CHECK((std::memcmp(first.m, gpu->view_proj.m, sizeof(first.m)) == 0) == (x < 1.0f));
+    }
+  }
+
+  static void switch_while_opening() {
+    Editor ed;
+    ed.init_headless(800, 600);
+    ed.viewport_device_for_test(2);
+    std::promise<Editor::GpuViewOpen> pending;
+    ed.gpu_view_tried_ = true;
+    ed.gpu_view_opening_ = pending.get_future();
+    ed.viewport_device_for_test(1);
+    CHECK(ed.gpu_view_status() == "CPU (Viewport Device)");
+    ed.viewport_device_for_test(2);
+    CHECK(!ed.gpu_view());
+    CHECK(ed.gpu_view_status() == "CPU while the GPU opens");
+    Editor::GpuViewOpen failure;
+    failure.error = "pipeline creation failed";
+    pending.set_value(std::move(failure));
+    CHECK(!ed.gpu_view());
+    CHECK(ed.gpu_view_status() == "CPU: pipeline creation failed");
+    CHECK(ed.gpu_view_tried_);
+    ed.viewport_device_for_test(2);
+    CHECK(ed.gpu_view_status() == "GPU (not opened yet)");
+  }
+};
+}  // namespace bl
+
+static void tests_devices0895_gpu() {
+  test("0895: switching to CPU and back during GPU setup keeps the failure until explicit retry",
+       GpuViewOpenTests::switch_while_opening);
+  test("0895: concurrent Render and device list requests see one complete GPU inventory", [] {
+    const auto *first = gpu::devices_async();
+    auto list = std::async(std::launch::async, [] { return gpu::status(true); });
+    auto render = std::async(std::launch::async, [] { return gpu::devices().size(); });
+    const auto *poll = gpu::devices_async();
+    const auto &cards = gpu::devices();
+    CHECK(render.get() == cards.size());
+    CHECK(list.get() == gpu::status());
+    CHECK(!first || first == &cards);
+    CHECK(!poll || poll == &cards);
+    CHECK(gpu::devices_async() == &cards);
+    CHECK(gpu::available() == !cards.empty());
+    if (!gpu::compiled_in()) CHECK(first && first->empty());
+    for (const auto &card : cards) CHECK(gpu::status().find(card.name) != std::string::npos);
+  });
+  test("0895: headless gpu list reports both backends before returning and preserves the requested devices", [] {
+    Editor ed;
+    ed.init_headless(800, 600);
+    ed.viewport_device_for_test(2);
+    ed.scene().render.device = 1;
+    for (int request = 0; request < 2; ++request) {
+      std::vector<LogEntry> lines;
+      const size_t mark = Log::fetch(0, lines);
+      lines.clear();
+      ed.command("gpu list");
+      Log::fetch(mark, lines);
+      auto count = [&](const std::string &prefix) {
+        return std::count_if(lines.begin(), lines.end(), [&](const LogEntry &line) { return line.text.rfind(prefix, 0) == 0; });
+      };
+      CHECK(count("Checking GPU devices") == 0);
+      CHECK(count(gpu::optix_status()) == 1);
+      if (gpu::devices().empty()) CHECK(count("Vulkan: " + gpu::status()) == 1);
+      for (const auto &card : gpu::devices()) CHECK(count("Vulkan " + std::to_string(card.index) + ": " + card.name) == 1);
+      CHECK(ed.viewport_device() == 2 && ed.scene().render.device == 1);
+    }
+  });
+  test("0895: without Vulkan a GPU viewport falls back to CPU and keeps the GPU request after retry", [] {
+    if (gpu::available()) {
+      std::printf("    Vulkan GPU present: skipped\n");
+      return;
+    }
+    Editor ed;
+    r34_open(ed);
+    for (int device : {2, 1, 2}) {
+      ed.viewport_device_for_test(device);
+      ed.step_frame_headless();
+      CHECK(ed.viewport_device() == device);
+      CHECK(!ed.scene_on_gpu_for_test());
+      CHECK(ed.gpu_view_status() == (device == 1 ? "CPU (Viewport Device)" : "CPU: no Vulkan GPU"));
+    }
+  });
+}
+
+static void tests_paint_mips_0919() {
+  test("0919: one GPU row update matches a fresh paint texture at every resident mip", [] {
+    if (!gpu::available()) return (void)std::printf("    no Vulkan GPU: skipped\n");
+    std::string err;
+    auto g = gpu::Raster::create(0, &err);
+    if (!g) return (void)std::printf("    skipped: %s\n", err.c_str());
+    auto patch = [&](int w, int h, int first, int last, bool partial) {
+      Bitmap bmp;
+      bmp.width = w;
+      bmp.height = h;
+      bmp.rgba8.resize((size_t)w * h * 4, 0);
+      Texture live;
+      live.build(bmp, true);
+      if (partial) live.levels.resize(2);
+      const int id = g->add_texture(live, &err);
+      CHECK(id >= 0);
+      if (id < 0) return;
+      for (int y = first; y < last; ++y)
+        for (int x = 0; x < w; ++x) {
+          const size_t i = (size_t)y * w + x;
+          live.levels[0].px8[i] = 0xffffffffu;
+          std::fill_n(bmp.rgba8.data() + 4 * i, 4, uint8_t(255));
+        }
+      live.refresh_mip_rows(first, last);
+      Texture fresh;
+      fresh.build(bmp, true);
+      // Poison untouched rows in the upload source. A whole-chain copy must fail this comparison.
+      if (first >= 4) {
+        live.levels[0].px8[0] = 1;
+        live.levels[1].px8[0] = 2;
+      }
+      if (first == h - 1 && h > 1 && h % 2) live.levels.back().px8[0] = 3;  // unpaired row drops out
+      const uint64_t start = g->submits();
+      CHECK(g->update_texture_rows(id, live, first, last, &err));
+      CHECK(g->submits() == start + 1);
+      std::vector<uint32_t> pixels;
+      for (size_t level = 0; level < live.levels.size(); ++level) {
+        CHECK(g->read_texture(id, pixels, &err, level));
+        CHECK(pixels == fresh.levels[level].px8);
+      }
+      const uint64_t after = g->submits();
+      CHECK(g->update_texture_rows(id, live, last, last, &err));
+      live.levels.back().px8.clear();
+      CHECK(!g->update_texture_rows(id, live, 0, h, &err));
+      live.levels.pop_back();
+      CHECK(!g->update_texture_rows(id, live, 0, h, &err));
+      CHECK(g->submits() == after);
+      g->remove_texture(id);
+    };
+    patch(17, 13, 5, 9, false);
+    patch(1, 13, 12, 13, false);
+    patch(15, 1, 0, 1, false);
+    patch(8, 16, 4, 6, true);
+  });
+}
+
 void run_gpu_tests() {
   round59_tests();
   tests_round122_to_round125();
@@ -10396,4 +10600,9 @@ void run_gpu_tests() {
   tests_round662_gpu();
   tests_round664_gpu();
   tests_round665_gpu();
+  tests_reflections0874_gpu();
+  tests_devices0895_gpu();
+  test("0916: tilted caster uses the same CPU and GPU shadow projection within and across snap buckets",
+       GpuViewOpenTests::shadow_projection);
+  tests_paint_mips_0919();
 }

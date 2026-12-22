@@ -1008,6 +1008,53 @@ static void render_tests() {
     std::printf("    shadow under alpha 0.5: %.3f of the open ground\n", shadowed / std::max(open, 1e-6f));
     CHECK_NEAR(shadowed / open, 0.5f, 0.08f);
   });
+  test("visibility: large submissions match fresh visible-only frames after camera and object changes", [] {
+    const R34Raster scene(96, 72);
+    Renderer3D reused;
+    const size_t tris = scene.sc.items.front().mesh->tri_count();
+    for (int count : {50000, 10000, 129}) {
+      const bool all_outside = count == 129;  // reuse the renderer after removing every visible object
+      const bool moved = count == 10000;
+      const Mat4 view = moved ? Mat4::look_at({-2, 3, -6}, {0, 0, 0}, {0, 1, 0}) : scene.v;
+      auto draw = [&](Renderer3D &r, Image &img, RenderTarget &rt, bool reference) {
+        img.resize(scene.W, scene.H);
+        rt.attach(img, {0, 0, scene.W, scene.H});
+        RasterOptions opt;
+        opt.multithreaded = opt.frustum_culling = !reference;
+        opt.shade = ShadeMode::Deferred;
+        r.begin(&rt, view, scene.p, LightingEnv{}, opt);
+        r.clear(0xFF204060u);
+        int kept = 0;
+        for (int i = 0; i < count; i++) {
+          const bool inside = !all_outside && i % 257 == (moved ? 1 : 0);
+          if (!inside && reference) continue;
+          DrawItem it = scene.sc.items[i % 2];
+          it.id = (uint32_t)i + 1;
+          if (inside) {
+            const int n = kept++;
+            it.model = Mat4::translate({(n % 9 - 4) * 0.45f, (n / 9 % 5 - 2) * 0.5f, (n / 45) * 0.4f});
+          } else {
+            it.model = Mat4::translate({1000, 0, 0});
+          }
+          r.add(it);
+        }
+        if (!reference) r.add(DrawItem{});  // missing mesh is skipped without counting a frustum rejection
+        r.flush();
+        CHECK(r.stats().objects_submitted == (reference ? kept : count + 1));
+        CHECK(r.stats().objects_culled == (reference ? 0 : count - kept));
+        CHECK(r.stats().tris_submitted == (size_t)kept * tris);
+      };
+      Renderer3D fresh;
+      Image actual, expected;
+      RenderTarget a, b;
+      draw(reused, actual, a, false);
+      draw(fresh, expected, b, true);
+      CHECK(std::any_of(b.ids.begin(), b.ids.end(), [](uint32_t id) { return id != 0; }) == !all_outside);
+      CHECK(actual.pixels == expected.pixels);
+      CHECK(a.ids == b.ids);
+      CHECK(a.depth == b.depth);
+    }
+  });
   test("render: rasterized transparent, cutout and glass materials", [] {
     auto quad = primitives::quad(2.0f);
     auto draw = [&](const MaterialPtr &mat, uint32_t &centre, float &depth) {
@@ -7194,6 +7241,58 @@ static int r61_blobs(const Image &img) {
 }
 
 static void round61_tests() {
+  test("anime filters: Line Art tracks depth steps, sky and thin IDs across camera changes (0897)", [] {
+    constexpr int w = 16, h = 8;
+    Image img = r61_image(w, h, 255);
+    RenderTarget rt;
+    rt.attach(img, {0, 0, w, h});
+    FilterFrame frame;
+    frame.inv_view_proj = Mat4::identity();
+    LineArtParams p;
+    p.thickness = 1.0f;
+    auto check_frame = [&](auto depth, int stripe, int first, int last) {
+      std::vector<uint32_t> expected(w * h);
+      for (int y = 0; y < h; y++)
+        for (int x = 0; x < w; x++) {
+          const int i = y * w + x;
+          rt.depth[i] = depth(x);
+          rt.ids[i] = x == stripe ? 2u : 1u;
+          const uint32_t alpha = (uint32_t)(y * 31) << 24;
+          img.pixels[i] = alpha | 0xFFFFFFu;
+          expected[i] = x >= first && x <= last ? alpha : img.pixels[i];
+        }
+      const auto before_depth = rt.depth;
+      const auto before_ids = rt.ids;
+      apply_line_art(rt, p, &frame);
+      CHECK(img.pixels == expected);
+      CHECK(rt.depth == before_depth);
+      CHECK(rt.ids == before_ids);
+    };
+    auto step = [](int x) { return x < 8 ? 0.25f : 0.5f; };
+    check_frame(step, -1, 7, 8);
+    check_frame(step, -1, 7, 8);
+    // Increasing eye distance takes the same step below the relative threshold.
+    frame.eye.z = -16.0f;
+    check_frame(step, -1, -1, -1);
+    frame.eye.z = 0.0f;
+    check_frame(step, -1, 7, 8);
+    check_frame([](int x) { return x < 4 ? 1.0f : 0.5f; }, -1, 3, 4);
+    check_frame([](int) { return 0.5f; }, 9, 8, 10);
+    // At x=8 both sides are perfectly straight. The left tangent wins the tie.
+    p.silhouettes = false;
+    p.crease_angle = 20.0f;
+    check_frame([](int x) { return 0.25f + std::max(0, x - 8) / 16.0f; }, -1, 8, 9);
+    p.silhouettes = true;
+    p.creases = false;
+    // Only the far side of this step has a linear difference near 8%.
+    // Continue the slope on the near side to avoid a second edge.
+    check_frame([](int x) { return 0.75f - std::max(0, x - 7) * 0.059f; }, -1, -1, -1);
+    check_frame([](int x) { return 0.75f - std::max(0, x - 7) * 0.061f; }, -1, 7, 7);
+    // A steep slope in either depth representation alone must not draw a silhouette.
+    check_frame([](int x) { return 1.0f / (x + 2); }, -1, -1, -1);
+    check_frame([](int x) { return (x + 1) / 32.0f; }, -1, -1, -1);
+  });
+
   test("anime filters: Halftone's dots quadruple when the cell halves, and a 540p and a 1080p picture show the same dots", [] {
     auto dots = [](int w, int h, float cell, float scale) {
       Image img = r61_image(w, h, 200);  // light enough that neighbouring dots stay apart at 6-pixel cells (counted one by one)
@@ -14284,7 +14383,308 @@ static void tests_round666_transparency_bands() {
   });
 }
 
+static void tests_round896_materials() {
+  test("0896 Bricks live normals agree with full samples across tile edges and mapping edits", [] {
+    ProceduralTexture t;
+    apply_texture_preset(t, "Bricks");
+    t.width = 128;
+    t.height = 64;
+    CHECK(t.layers.size() == 3);
+    if (t.layers.size() != 3) return;
+    for (int edit = 0; edit < 4; ++edit) {
+      if (edit == 1) {
+        t.layers[0]->map_offset[0] = 0.125f;
+        t.layers[0]->opacity = 0.62f;
+        t.layers[0]->blend = (int)LayerBlend::Multiply;
+      }
+      if (edit == 2) t.layers[0]->mask_layers.push_back(create_texture_layer("Noise"));
+      if (edit == 3) {
+        t.layers[0]->mask_layers.clear();
+        t.layers[1]->targets |= TargetHeight;
+      }
+      TexPlanes planes;
+      std::vector<LayerAux> aux;
+      t.evaluate(planes, &aux);
+      LiveTexture live(t, std::move(aux), planes.w, planes.h);
+      const float du = 1.0f / planes.w, dv = 1.0f / planes.h;
+      bool equal = true, relief = false;
+      for (int y = -1; y < planes.h; y += 2)
+        for (int x = -1; x < planes.w; x += 2) {
+          const float u = (x + 0.5f) * du, v = (y + 0.5f) * dv;
+          const float h = live.at(u, v).height;
+          const float dx = (live.at(u + du, v).height - h) / du;
+          const float dy = (live.at(u, v + dv).height - h) / dv;
+          const Vec3 expected = normalize(Vec3(-dx * t.normal_strength / 64.0f, dy * t.normal_strength / 64.0f, 1));
+          equal &= length(live.normal(u, v, &h) - expected) < 1e-6f;
+          relief |= dx != 0 || dy != 0;
+        }
+      CHECK(equal && relief);
+    }
+  });
+
+  test("0896 mapped Brick produces the same four maps as individual texel samples", [] {
+    ProceduralTexture t;
+    t.width = t.height = 64;
+    TextureLayer *brick = t.add("Brick");
+    CHECK(brick != nullptr);
+    if (!brick) return;
+    brick->map_offset[1] = 0.125f;
+    TexPlanes actual, reference;
+    t.evaluate(actual);
+    reference.reset(actual.w, actual.h);
+    const LayerContext context = t.context(actual.w, actual.h);
+    for (int y = 0; y < actual.h; ++y)
+      for (int x = 0; x < actual.w; ++x) {
+        TexPoint point;
+        brick->apply_point(point, (x + 0.5f) / actual.w, (y + 0.5f) / actual.h, context, nullptr);
+        const size_t i = (size_t)y * actual.w + x;
+        reference.height[i] = point.height;
+        reference.rough[i] = point.rough;
+        reference.albedo[i] = point.albedo;
+      }
+    for (int map = 0; map < 4; ++map) CHECK(t.output(map, actual).rgba8 == t.output(map, reference).rgba8);
+  });
+
+  test("0896 blended axis parts share box projection and keep the parent's Toon model", [] {
+    Material axis;
+    axis.axis_mode = 1;
+    axis.axis_blend = 0.4f;
+    axis.shading_model = 1;
+    Material::Resolved tx;
+    Material::Resolved part;
+    ProceduralTexture t;
+    t.width = t.height = 64;
+    apply_texture_preset(t, "Bricks");
+    auto image = std::make_shared<Texture>();
+    image->build(t.output(0), true);
+    part.base = image;
+    SurfacePoint sp;
+    sp.normal = normalize(Vec3(0.5f, 0.70710678f, 0.5f));
+    sp.position = {0.13f, 0.24f, 0.73f};
+    SurfacePoint projected = sp;
+    projected.local_position = sp.position;
+    projected.local_normal = normalize(sp.normal);
+    Vec3 expected(0);
+    for (int k = 0; k < 2; ++k) {
+      auto m = make_material("Part", Vec3(1.0f));
+      m->tiling = Vec3(1.0f + k);
+      m->mapping = (int)MaterialMapping::Box;
+      expected += evaluate_material(*m, part, projected).albedo * 0.5f;
+      m->mapping = (int)MaterialMapping::UV;
+      tx.axis[k] = m;
+      tx.axis_tx[k] = &part;
+    }
+    const SurfaceSample sample = evaluate_material(axis, tx, sp);
+    CHECK(sample.toon == &axis);
+    CHECK(length(sample.albedo - expected) < 1e-5f);
+    CHECK(length(sample.normal - sp.normal) < 1e-5f);
+  });
+}
+
+// Always fetch each corner, including for repeated texels. Keep the original filter arithmetic.
+static Vec4 reference_level_0922(const Texture &t, Vec2 uv, int level, TexWrap wrap, TexFilter filter) {
+  const auto &l = t.levels[level];
+  const float fx = uv.x * l.w - 0.5f, fy = (1.0f - uv.y) * l.h - 0.5f;
+  if (filter == TexFilter::Closest)
+    return t.fetch(level, (int)std::floor(fx + 0.5f), (int)std::floor(fy + 0.5f), wrap);
+  const int x = (int)std::floor(fx), y = (int)std::floor(fy);
+  const float u = fx - x, v = fy - y;
+  const Vec4 a = t.fetch(level, x, y, wrap), b = t.fetch(level, x + 1, y, wrap);
+  const Vec4 c = t.fetch(level, x, y + 1, wrap), d = t.fetch(level, x + 1, y + 1, wrap);
+  if (filter == TexFilter::ThreePoint) {
+    if (u + v <= 1.0f) return a + (b - a) * u + (c - a) * v;
+    return d + (c - d) * (1.0f - u) + (b - d) * (1.0f - v);
+  }
+  return lerp(lerp(a, b, u), lerp(c, d, u), v);
+}
+
+static void tests_sampling_0922() {
+  test("0922: repeated paint texels and edited neighbours match direct sampling across filters and seams", [] {
+    const Vec2 points[] = {{0, 0}, {1, 1}, {0, 1}, {1, 0}, {-0.25f, 0.75f}, {1.125f, -0.125f},
+                           {0.5f, 0.5f}, {0.46875f, 0.53125f}, {0.53125f, 0.46875f}};
+    auto compare = [&](const Texture &t) {
+      for (TexWrap wrap : {TexWrap::Repeat, TexWrap::Extend, TexWrap::Clip, TexWrap::Mirror})
+        for (TexFilter filter : {TexFilter::Closest, TexFilter::Linear, TexFilter::Trilinear, TexFilter::ThreePoint})
+          for (Vec2 uv : points) {
+            const Vec4 a = reference_level_0922(t, uv, 0, wrap, filter);
+            const Vec4 b = reference_level_0922(t, uv, 1, wrap, filter);
+            const Vec4 expected = filter == TexFilter::Trilinear ? lerp(a, b, 0.375f) : a;
+            const Vec4 actual = t.sample(uv, 0.375f, wrap, filter);
+            if (std::memcmp(&actual, &expected, sizeof(Vec4)) != 0) {
+              std::printf("    0922: %dx%d wrap %d filter %d at (%g, %g)\n", t.width, t.height, (int)wrap, (int)filter, uv.x, uv.y);
+              return false;
+            }
+          }
+      return true;
+    };
+    const int sizes[][2] = {{8, 8}, {7, 5}, {1, 9}, {9, 1}};
+    for (const auto &size : sizes) {
+      for (int mode = 0; mode < 3; ++mode) {
+        Bitmap bmp;
+        bmp.width = size[0];
+        bmp.height = size[1];
+        bmp.is_float = mode == 2;
+        for (int i = 0; i < bmp.width * bmp.height; ++i) {
+          if (bmp.is_float) bmp.rgbaf.insert(bmp.rgbaf.end(), {-0.5f, 2.0f, 0.25f, 0.75f});
+          else bmp.rgba8.insert(bmp.rgba8.end(), {37, 129, 213, 91});
+        }
+        Texture t;
+        t.build(bmp, mode == 1);
+        CHECK(t.levels.size() >= 2);
+        if (t.levels.size() < 2) return;
+        CHECK(compare(t));
+        // The centre of the 8x8 map straddles four texels. Change just one byte at one
+        // corner each time, including alpha alone. Leave the next mip unchanged.
+        if (bmp.width == 8 && !bmp.is_float) {
+          for (int i : {27, 28, 35, 36})
+            for (int ch = 0; ch < 4; ++ch) {
+              t.levels[0].px8[i] ^= 1u << (8 * ch);
+              CHECK(compare(t));
+              t.levels[0].px8[i] ^= 1u << (8 * ch);
+            }
+          CHECK(compare(t));
+          t.levels[1].px8[5] ^= 0x80000000u;
+          CHECK(compare(t));
+        }
+        // Repeat and Mirror must see distinct border texels, including on one-pixel axes.
+        if (bmp.is_float) t.levels[0].pxf.front() = {4.0f, -1.0f, 0.5f, 0.0f};
+        else t.levels[0].px8.front() = 0x01123456u;
+        CHECK(compare(t));
+      }
+    }
+  });
+}
+
+static void tests_paint_mips_0919() {
+  test("0919: dirty mip rows match fresh builds for linear, sRGB and float images", [] {
+    const int sizes[][2] = {{8, 16}, {7, 11}, {1, 17}, {13, 1}, {1, 1}};
+    for (const auto &size : sizes) {
+      for (int mode = 0; mode < 3; ++mode) {
+        Bitmap bmp;
+        bmp.width = size[0];
+        bmp.height = size[1];
+        bmp.is_float = mode == 2;
+        const bool srgb = mode == 1;
+        const int stride = 4 * bmp.width;
+        if (bmp.is_float) bmp.rgbaf.resize(stride * bmp.height);
+        else bmp.rgba8.resize(stride * bmp.height);
+        auto fill = [&](int first, int last, int seed) {
+          for (int i = first * stride; i < last * stride; ++i) {
+            const int value = (i * 31 + seed) % 256;
+            if (bmp.is_float) bmp.rgbaf[i] = (value - 50) / 37.0f;
+            else bmp.rgba8[i] = (uint8_t)value;
+          }
+        };
+        fill(0, bmp.height, 1);
+        Texture live;
+        live.build(bmp, srgb);
+        auto edit = [&](int y0, int y1, int seed) {
+          fill(std::max(0, y0), std::min(bmp.height, y1), seed);
+          Texture reference;
+          reference.build(bmp, srgb);
+          live.levels.front() = reference.levels.front();
+          live.refresh_mip_rows(y0, y1);
+          CHECK(live.levels.size() == reference.levels.size());
+          if (live.levels.size() != reference.levels.size()) return;
+          for (size_t i = 0; i < live.levels.size(); ++i) {
+            const auto &a = live.levels[i], &b = reference.levels[i];
+            CHECK(a.w == b.w && a.h == b.h && a.px8 == b.px8);
+            CHECK(a.pxf.size() == b.pxf.size() &&
+                  (a.pxf.empty() || std::memcmp(a.pxf.data(), b.pxf.data(), a.pxf.size() * sizeof(Vec4)) == 0));
+          }
+        };
+        edit(-5, 1, 21);
+        edit(1, 2, 49);
+        edit(3, 7, 93);
+        edit(bmp.height - 1, bmp.height + 3, 117);
+      }
+    }
+  });
+
+  test("0919: a narrow paint update leaves unrelated rows and invalid mip chains untouched", [] {
+    Bitmap bmp;
+    bmp.width = bmp.height = 8;
+    bmp.rgba8.assign(8 * 8 * 4, 0);
+    Texture tex;
+    tex.refresh_mip_rows(0, 1);
+    tex.build(bmp, false);
+    // The last row is a second edit, still pending. A whole-chain rebuild would expose it early.
+    tex.levels[0].px8.front() = tex.levels[0].px8.back() = 0xffffffffu;
+    tex.refresh_mip_rows(2, 2);
+    tex.refresh_mip_rows(4, 1);
+    CHECK(tex.levels[1].px8.front() == 0 && tex.levels[1].px8.back() == 0);
+    tex.refresh_mip_rows(0, 1);
+    CHECK(tex.levels[1].px8.front() == 0x40404040u && tex.levels[1].px8.back() == 0);
+    CHECK(tex.levels[2].px8.front() == 0x10101010u && tex.levels[2].px8.back() == 0);
+    CHECK(tex.levels[3].px8.front() == 0x04040404u);
+    tex.levels[2].w = 1;
+    tex.levels[2].h = 4;
+    tex.refresh_mip_rows(7, 8);
+    CHECK(tex.levels[1].px8.back() == 0);
+    tex.levels[2].w = tex.levels[2].h = 2;
+    tex.levels[2].px8.clear();
+    tex.refresh_mip_rows(7, 8);
+    CHECK(tex.levels[1].px8.back() == 0);
+  });
+}
+
+static void tests_paint_mips_0921() {
+  test("0921: large live mip bands and small follow-up edits match serial filtering and a fresh chain", [] {
+    Bitmap bmp;
+    bmp.width = 1025;
+    bmp.height = 513;
+    const int stride = bmp.width * 4;
+    bmp.rgba8.resize((size_t)stride * bmp.height);
+    Texture live;
+    live.build(bmp, true);
+    Texture serial = live;
+    auto edit = [&](int first, int end, int seed) {
+      for (int i = first * stride; i < end * stride; ++i)
+        bmp.rgba8[i] = (uint8_t)((i * 31 + i / stride + seed) % 256);
+      Texture fresh;
+      fresh.build(bmp, true);
+      live.levels[0] = serial.levels[0] = fresh.levels[0];
+      // A pending edit outside the band must not enter even the first mip.
+      live.levels[0].px8[0] = serial.levels[0].px8[0] = 0xffffffffu;
+      run_job_loops_serial([&] { serial.refresh_mip_rows(first, end); });
+      live.refresh_mip_rows(first, end);
+      CHECK(live.levels.size() == fresh.levels.size() && serial.levels.size() == fresh.levels.size());
+      if (live.levels.size() != fresh.levels.size() || serial.levels.size() != fresh.levels.size()) return;
+      for (size_t i = 1; i < fresh.levels.size(); ++i) {
+        CHECK(live.levels[i].px8 == serial.levels[i].px8);
+        CHECK(live.levels[i].px8 == fresh.levels[i].px8);
+      }
+    };
+    edit(47, 403, 19);
+    edit(510, 512, 37);
+    edit(93, 513, 83);
+  });
+}
+
 void run_render_tests() {
+  tests_paint_mips_0919();
+  tests_paint_mips_0921();
+  test("0915: GPU shadow frames use the CPU depth bias at each map resolution", [] {
+    Editor ed;
+    ed.init_headless(960, 640);
+    ed.command("quality high");
+    const auto mesh = primitives::cube();
+    DrawItem item;
+    item.mesh = &mesh->render_mesh();
+    item.model = Mat4::identity();
+    item.id = 1;
+    LightingEnv env;
+    env.lights.emplace_back();
+    for (int res : {512, 2048}) {
+      ed.scene().render.shadow_resolution = res;
+      const auto *cpu = ed.update_shadow_map_for_test({item}, env, false);
+      const auto *frame = ed.update_shadow_map_for_test({item}, env, true);
+      CHECK(cpu && frame && cpu->size == res && frame->size == res);
+      if (!cpu || !frame) return;
+      CHECK(!cpu->depth.empty() && frame->depth.empty());
+      CHECK(cpu->bias * res == 1.5f && frame->bias == cpu->bias);
+    }
+  });
   colormanagement_tests();
   render_tests();
   round27_tests();
@@ -14349,4 +14749,41 @@ void run_render_tests() {
   tests_round652();
   tests_round671_point_light_range();
   tests_round666_transparency_bands();
+  tests_round896_materials();
+  test("0892: paint padding keeps the first colour at ties and stops at a mask", [] {
+    PaintImages im;
+    im.reset(11, 1);
+    std::vector<uint8_t> written(11, 0);
+    std::vector<float> allowed(11, 1.0f);
+    allowed[9] = 0.0f;
+    written[3] = written[5] = 255;
+    im.cover[3] = 96;
+    im.cover[5] = 192;
+    im.color[3] = 0xffff0000u;
+    im.color[5] = 0xff0000ffu;
+    im.channels[3] = 1;
+    im.channels[4] = 2;
+    std::vector<size_t> order;
+    paint_dilate(im, written, &allowed, 5, [&](size_t i) {
+      CHECK(im.cover[i] == 0);
+      order.push_back(i);
+    });
+    const std::vector<size_t> expected{2, 4, 6, 1, 7, 0, 8};
+    CHECK(order == expected);
+    CHECK(im.color[4] == im.color[3] && im.channels[4] == 3 && im.cover[4] == 96);
+    CHECK(im.cover[0] == 96 && im.cover[8] == 192 && im.cover[9] == 0 && im.cover[10] == 0);
+    // A stronger vertical front crosses an existing band and revisits the first pass.
+    im.reset(1, 6);
+    written.assign(6, 0);
+    written[1] = written[5] = 1;
+    im.cover[1] = 96;
+    im.cover[2] = 128;
+    im.cover[5] = 192;
+    order.clear();
+    paint_dilate(im, written, nullptr, 5, [&](size_t i) { order.push_back(i); });
+    const std::vector<size_t> revisited{0, 4, 3, 2, 1, 0};
+    CHECK(order == revisited);
+    CHECK(im.cover == std::vector<uint8_t>(6, 192));
+  });
+  tests_sampling_0922();
 }

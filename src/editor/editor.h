@@ -14,6 +14,8 @@
 //   Status bar     Status bar             space_statusbar
 //   Docking        Screen areas           screen (area split / join)
 #pragma once
+#include "../scene/colliders.h"
+#include "ac123/controller.h"
 
 #include "../research/sketch_lift.h"
 #include <cstdlib>
@@ -102,6 +104,8 @@
 #include "view_keeps.h"
 
 namespace bl {
+
+bool surface_stack_writes_emission(const ProceduralTexture &pt);
 struct VersionControlState;
 namespace collab {
 class EditorCollaboration;
@@ -122,6 +126,13 @@ struct KeyChord {
   int mods = 0;
   bool operator==(const KeyChord &o) const { return key == o.key && mods == o.mods; }
 };
+// ADR 0192. Recompute at dispatch. Empty reason means available.
+struct ActionAvailability {
+  std::string reason, next_step, lesson;
+  bool enabled() const { return reason.empty(); }
+  std::string explanation() const { return enabled() ? std::string() : reason + " " + next_step; }
+};
+
 /* One command the palette finds (task 0189): a keymap action (`action`) or a console line (`command`). */
 struct PaletteEntry {
   std::string name, category, help, command, action;
@@ -227,6 +238,8 @@ const Module *modules(int &count);
 /* What frames cost and did (Profiler window, stress suite, tests): milliseconds in the expensive parts
  * and how often they ran. */
 struct FrameProfile {
+  bool detailed_mark = false;
+  double ms_input_events = 0, ms_job_landing = 0;
   double ms_scene3d = 0, ms_overlays = 0, ms_game = 0, ms_preview = 0, ms_shadow = 0, ms_ui = 0, ms_present = 0;
   uint64_t frames = 0, shadow_renders = 0, view_renders = 0, view_cache_hits = 0, cache_mismatches = 0;
   uint64_t views_held = 0;  // task 0103: the Game view or Camera Preview kept its last picture during a drag
@@ -310,6 +323,7 @@ struct FrameProfile {
     ms_commit += o.ms_commit, ms_commit_settle += o.ms_commit_settle, ms_commit_clone += o.ms_commit_clone, ms_commit_assets += o.ms_commit_assets;
     clip_serialisations += o.clip_serialisations, undo_steps += o.undo_steps, record_reads += o.record_reads;
     ms_collect += o.ms_collect, ms_hash += o.ms_hash;
+    ms_input_events += o.ms_input_events, ms_job_landing += o.ms_job_landing;
     overlap_checks += o.overlap_checks, lightmap_key_hashes += o.lightmap_key_hashes, scene_hashes += o.scene_hashes;
     scene_hash_reuses += o.scene_hash_reuses, scene_hash_misses += o.scene_hash_misses, items_kept += o.items_kept;
     instances_kept += o.instances_kept, instances_built += o.instances_built, mesh_deferred += o.mesh_deferred;
@@ -833,6 +847,38 @@ std::string apply_render_components(const std::string &spec, LightingEnv &env, s
 std::string trim_overwrite_word(const std::string &s);
 
 class Editor {
+  friend class ac123::Controller;
+  ac123::Controller auto_colliders_;
+  friend struct NoticeTests;
+  friend struct RenderStatusTests;
+  friend struct GpuViewOpenTests;
+  friend struct ProjectDestinationTests;
+  // ADR 0193. Only numeric references and fixed catalogue entries survive the originating frame.
+  struct NoticeRef {
+    uint64_t project = 0, scene = 0, target = 0, revision = 0, mesh = 0, version = 0, deform = 0;
+    uint64_t selection = 0, job = 0, pose = 0, structure = 0;
+    bool playing = false, edit = false, writable = false;
+  };
+  enum class NoticeEnd { Action, Applied, Cancelled, Failed, Superseded, CancelRequested, Ended };
+  struct Notice {
+    uint64_t id;
+    NoticeRef ref;
+    NoticeEnd end;
+    const char *title;
+    const char *command;
+  };
+  std::vector<Notice> notices_;
+  uint64_t notice_serial_ = 0, notice_revision_ = 0;
+  bool console_actions_ = false;
+  NoticeRef notice_context(GameObject *target) const;
+  uint64_t remember_notice(NoticeRef ref, NoticeEnd end, const char *title, const char *action = nullptr);
+  uint64_t remember_action(const std::string &cmd);
+  uint64_t notice_job(const std::string &cmd, bool capture = false);
+  Notice *notice_find(uint64_t id);
+  bool notice_ready(const Notice &notice);
+  void notice_request(uint64_t id);
+  void draw_notices(const Recti &list);
+
  public:
   Editor();
   ~Editor();
@@ -840,6 +886,8 @@ class Editor {
   int run();
 
   /* Headless entry points used by tests and --screenshot. */
+  ac123::Controller &auto_colliders() { return auto_colliders_; }
+  const ac123::Controller &auto_colliders() const { return auto_colliders_; }
   void init_headless(int width, int height);
   /* Task 0187: windows beside the main one (headless: framebuffers without OS windows). */
   int open_window_for_test(WindowKind k, int w, int h);
@@ -852,6 +900,7 @@ class Editor {
     return c ? collider_wire(g, *c) : nullptr;
   }
   void set_monitors_for_test(const std::vector<platform::Monitor> &m) { test_monitors_ = m; }
+  void restore_preferences_windows_for_test() { restore_windows(windows_pref_); }
   std::string windows_layout_for_test() { return windows_layout(); }
   void restore_windows_for_test(const std::string &s) { restore_windows(s); }
   Recti render_picture_rect_for_test() const { return render_picture_rect_; }
@@ -988,6 +1037,7 @@ class Editor {
     LogLevel level = LogLevel::Warning;
     double born = 0.0;  // the clock when it appeared (pushed forward while hovered, so it waits)
     int count = 1;
+    uint64_t notice = 0;
   };
   const std::vector<Toast> &toasts_for_test() const { return toasts_; }  // (task 0252)
   void clear_toasts_for_test() { toasts_.clear(); }
@@ -1586,6 +1636,7 @@ class Editor {
   const LightingData &preview_data_for_test() const { return preview_data_; }
   int preview_samples_for_test() const { return preview_samples_; }
   bool preview_running_for_test() const { return preview_running_; }
+  const Lightmapper &preview_baker_for_test() const { return preview_baker_; }
   bool frozen_out_of_date_for_test() { return frozen_out_of_date(); }
   void preview_like_window_for_test(bool on) { preview_like_window_ = on; }
   /* Probe samples shared by 2 x 2 pixels (on) or taken at every pixel (off, the reference); the views
@@ -1606,6 +1657,17 @@ class Editor {
   std::vector<Vec3> probe_group_points_for_test() { return probe_group_points(); }  // (round 455)
   std::map<uint64_t, LightVolumeSH> &light_volume_bakes_for_test() { return light_volume_bakes_; }  // (round 398)
   const LightVolumeFrame *light_volume_frame_for_test() { return light_volume_frame(); }  // (round 443)
+  struct PlanarStats {
+    int captures = 0, max_edge = 0;
+    size_t pixels = 0, peak_target_bytes = 0;
+    double ms = 0;
+  };
+  const PlanarStats &planar_stats_for_test(bool game) const { return planar_stats_[game ? 1 : 0]; }
+  void planar_view_for_test(RenderTarget &rt, const Mat4 &v, const Mat4 &p, Vec3 eye, bool game) {
+    Renderer3D r;
+    render_deferred(r, rt, v, p, eye, game, true, nullptr);
+  }
+  void refresh_probe_for_test(uint64_t id) { bake_start(id); }
   std::map<uint64_t, ReflectionProbeBake> &reflection_probe_bakes_for_test() { return reflection_probe_bakes_; }  // (round 401)
   LightingEnv make_lighting_for_test() { return make_lighting(cam_.position(), true, true); }
   bool unity_lights_gamma() const { return scene_->unity.gamma_lights(); }  // (re-check 401: one rule for the views and the bakes)
@@ -3012,6 +3074,7 @@ class Editor {
   };
   /* Fine-tuning on the character's clips (task 0131): on a worker, with progress and Stop. */
   struct AiTune {
+    uint64_t notice_id = 0;
     std::atomic<bool> done{false}, cancel{false};
     std::atomic<int> progress{0}, total{0};
     std::shared_ptr<ai::Runtime> rt;
@@ -3580,8 +3643,12 @@ class Editor {
   bool anim_selected(int track, float frame) const;
   void anim_sheet_input(const AnimationClip &clip, const Recti &ruler, const Recti &sheet, int row_h, float end);
   void anim_end_drag(const AnimationClip &clip, const Recti &sheet, int row_h, float end);
+  struct MotionBrowser;
+  std::shared_ptr<MotionBrowser> motion_browser_;
+  void open_motion_library();
+  void draw_motion_library(const Recti &r);
   void draw_animation_window(const Recti &r);
-  void draw_anim_ruler(const Recti &ruler, const Recti &sheet, float end);
+  void draw_anim_ruler(const Recti &ruler, const Recti &sheet, float end, bool sequence = false);
   void anim_pick_curve(int track, bool add);
   /* Task 0069: the dopesheet's rows (a vector property's axes grouped) and selecting keys by row or box. */
   struct AnimRow {
@@ -3834,7 +3901,11 @@ class Editor {
    * carries those texts (UndoState::textures), so undo and redo restore them. */
   void note_texture_edit(ProceduralTexture &t);
   void restore_texture_texts(const std::vector<std::pair<std::string, std::string>> &texts, std::vector<std::pair<std::string, std::string>> *current);
-  std::vector<std::pair<std::string, std::string>> texture_before_;  // since the last undo step: path -> text
+  struct PendingTextureEdit {
+    std::string path, text;
+    bool wrote_emission;
+  };
+  std::vector<PendingTextureEdit> texture_before_;  // first state since the last undo step
   /* Render Camera Sequence: every camera marked In Sequence, one after another, each saved. */
   uint64_t render_camera_override_ = 0;  // the camera renders use instead of the Main Camera
   struct RenderSequence {
@@ -4091,6 +4162,7 @@ class Editor {
   /* SketchUp's Push/Pull as a modal face operator (P): mouse or typed distance, click to confirm. */
   struct PushPullDrag {
     bool active = false;
+    bool offset = false;  // keep wall planes fixed, never cut through or join
     uint64_t obj = 0;
     MeshPtr before;
     std::vector<uint8_t> fsel;
@@ -4211,7 +4283,7 @@ class Editor {
   bool modal_update(const Recti &view);
   void modal_finish(bool keep);
   void draw_modal(const Recti &view);
-  void pushpull_begin();
+  void pushpull_begin(bool offset = false);
   void pushpull_cancel();
   bool pushpull_update(const Recti &view);  // true while the tool owns the mouse
   void pushpull_apply(float distance);
@@ -4235,6 +4307,7 @@ class Editor {
   void restore_state(UndoState s, std::vector<UndoState> &into, const char *verb);  // (what undo and redo share)
   void new_scene();
   bool open_scene(const std::string &path);
+  void prepare_scene_save();
   void save_scene_cmd(bool save_as);
   void save_scene_to(const std::string &path);  // (round 367: the console's save / open / rotate / scale / help)
   void open_scene_cmd(const std::string &path);
@@ -4400,6 +4473,15 @@ class Editor {
   const Scene *skin_off_scene_ = nullptr;
   uint64_t skin_off_ids_[2] = {0, 0};
   void draw_colliders();
+  void draw_compound_tools(GameObject &g, ui::Layout &lay);
+  ColliderFit compound_preview_;
+  uint64_t compound_owner_ = 0, compound_revision_ = 0;
+  std::string compound_status_;
+  int compound_limit_ = 32, compound_index_ = 1;
+  float compound_padding_ = 0;
+  bool compound_remove_ = false;
+  Vec3 compound_angles_;
+
   void draw_light_volumes();  // (round 397)
   void budget_light_volume_rows(ui::Context &u, ui::Layout &lay, const BudgetCounts &c);
   void budget_list();  // (round 399)
@@ -4471,6 +4553,8 @@ class Editor {
   };
   std::vector<Deferred> deferred_;
   ExportOptions export_opts_;
+  std::string export_review_path_, save_replace_path_;
+  uint64_t file_choice_scene_ = 0;
   std::string export_dir_;  // the folder the last export went to
   std::string import_dir_;  // the folder the last import came from
   void draw_export_options();  // panels.cpp
@@ -4724,7 +4808,14 @@ class Editor {
   void blockout_apply_scale_command(const std::vector<std::string> &t);  // (round 496: blockout applyscale [size])
   bool blockout_refuses_edit_mode(const GameObject *g);
   /* Round 479 (task 0455; editor/blockout_handles.cpp, blockout_tool.cpp): handles on the active piece, the Room tool. */
+  struct HandleChoice {
+    uint64_t scene = 0, piece = 0;
+    int window = 0;
+    std::vector<std::string> hits;
+    std::string selected;
+  } handle_choice_;
   struct BlockoutDrag {
+    std::vector<std::string> hits;  // A click can offer alternatives. A drag takes the nearest immediately.
     bool active = false;
     uint64_t piece = 0;
     BlockoutHandle handle;
@@ -4779,7 +4870,7 @@ class Editor {
   void blockout_turn_command(const std::vector<std::string> &t);  // (`blockout turn [quarters]`)
   GameObject *blockout_handle_target();  // the active piece that shows handles (nullptr: none)
   void blockout_handle_view(const GameObject &g, std::vector<BlockoutHandle> &out, bool visible_only = true);  // its handles as the camera sees them now
-  int blockout_handle_hot(const Recti &view, const GameObject &g, const std::vector<BlockoutHandle> &hs);  // the handle under the mouse (-1 none)
+  int blockout_handle_hot(const Recti &view, const GameObject &g, const std::vector<BlockoutHandle> &hs, std::vector<std::string> &hits);  // the handle under the mouse (-1 none)
   bool blockout_handle_begin(GameObject &g, const BlockoutHandle &h, BlockoutDrag &d);
   void blockout_handle_move(GameObject &g, const BlockoutDrag &d, float metres, bool both);
   float blockout_snap_t(const Recti &view, const GameObject &g, float raw);
@@ -4831,7 +4922,9 @@ class Editor {
     std::string label, tip;
     bool enabled;
     std::function<void()> fn;
+    bool explain = false;
   };
+  ActionAvailability apply_modifiers_availability(const GameObject *inspected = nullptr) const;
   void button_grid(ui::Layout &lay, const std::vector<GridButton> &bs, int per);
   bool project_to_view(const Recti &view, Vec3 p, Vec2 &s);  // a world point to the view's pixels; false behind the camera
   uint64_t focus_pick_cam_ = 0;  // a Camera waiting for its focus point, or a Light for its target (eyedroppers)
@@ -4954,6 +5047,11 @@ class Editor {
   ui::Context ui_;
   float dpi_ = 1.0f;
   float ui_scale_pref_ = 0.0f;  // 0 = follow OS DPI
+  struct Guidance {
+    bool brief = false, hints = true, labels = true, roomy = false;
+  } guidance_;
+  void apply_guidance();
+  void draw_guidance_settings();
   float rig_control_scale_ = 1.0f;  // Preferences > Rig Control Size: every control's wire and pick distance, times this (task 0156)
   double frame_start_ = 0;
   float frame_ms_ = 0, ui_ms_ = 0;
@@ -5105,7 +5203,8 @@ class Editor {
     std::string id, label, command;  // user.<n>; the command's name; the console line
   };
   std::vector<CustomPanel> panels_;
-  int panel_active_ = 0, panel_content_h_ = 0;
+  int panel_active_ = 0;
+  std::string panel_btn_owner_;
   bool panel_naming_ = false, panel_renaming_ = false;
   std::string panel_ctx_name_, panel_new_name_, panel_rename_text_, panel_btn_ctx_;
   std::vector<UserAction> user_actions_;
@@ -5163,7 +5262,8 @@ class Editor {
   std::vector<std::string> palette_recent_;
   std::map<std::string, std::vector<std::string>> favorites_;  // per layout
   std::string palette_query_, last_palette_command_;
-  int palette_sel_ = 0;
+  int palette_sel_ = 0, palette_first_ = 0;
+  ActionAvailability palette_availability(const PaletteEntry &entry);
   const std::vector<PaletteEntry> &palette_entries();
   const PaletteEntry *palette_find(const std::string &name);
   const PaletteEntry *palette_find_built(const std::string &name) const;
@@ -5183,6 +5283,7 @@ class Editor {
     const char *name;
     bool (*when)(const Editor &);
     std::string (*text)(const Editor &);
+    const char *topic = nullptr;  // Scene help. Pointer-only and background rows have no override.
   };
   const std::vector<HintRow> &hint_rows() const;
   const HintRow &hint_row_now() const;
@@ -5194,7 +5295,8 @@ class Editor {
   std::string op_keys(const EditOpInfo &o) const;
   Recti uv_rect_;  // (the UV editor as last drawn: its hint row)
   void draw_statusbar_hint(const Recti &r);
-  int hint_lesson() const;   // (task 0270: the Learn lesson for the hint row under way)
+  int hint_lesson();  // 0852: focused control, panel and tool context
+  int handle_help_window_ = -1;  // reveal Learn when this window finishes the resize
   void open_hint_lesson();
   void draw_statusbar_log(const Recti &r);
   std::string favorites_prefs_text() const;
@@ -5308,7 +5410,8 @@ class Editor {
   };
   std::vector<ProjectBookmark> bookmarks_;
   size_t bookmark_page_ = 0;
-  std::string hub_message_;
+  std::string hub_message_, unavailable_entry_, hub_save_hint_;
+  void open_startup_scene(std::string scene_arg);
   void remember_project(const std::string &root);
   void load_bookmarks();
   void draw_bookmarks();
@@ -5369,6 +5472,9 @@ class Editor {
     return e.map;
   }
   int shadow_map_size_for_test() const { return shadow_map_for_test().size; }
+  const ShadowMap *update_shadow_map_for_test(const std::vector<DrawItem> &items, const LightingEnv &env, bool frame_only) {
+    return update_shadow_map(items, env, frame_only);
+  }
   size_t undo_steps_for_test() const { return undo_.size(); }
   size_t undo_bytes() const;
   /* Task 0421: what each subsystem holds in memory, by name and bytes (the soak prints it): the scene, the undo history,
@@ -5390,6 +5496,10 @@ class Editor {
   static constexpr size_t kScratchBudget = (size_t)96 << 20;
   static constexpr double kScratchHoldSeconds = 5.0;
   bool pending_change_ = false;
+  void reset_scene_history();
+  std::vector<uint64_t> selection_before_;
+  uint64_t active_before_ = 0;
+  void finish_object_change(const char *label, std::vector<uint64_t> next);
   EditSelection edit_sel_before_;  // Edit Mode's selection before the pending change (task 0167: the undo step's)
   EditSelection edit_selection() const;
   void note_edit_selection_before();          // before an Edit Mode operator changes the mesh
@@ -5398,6 +5508,7 @@ class Editor {
 
   /* ---- Live Link (task 0172) ---- */
   std::unique_ptr<livelink::Link> livelink_;
+  int livelink_content_h_ = 0;
   int livelink_port_ = livelink::kDefaultPort;
   std::string livelink_error_;
   std::string livelink_note_;        // (a fallback port said in the window)
@@ -5627,6 +5738,7 @@ class Editor {
   /* Task 0241: Quad Remesh (ADR 0077) on a worker - the mesh copied, QuadriFlow run, the result one ordinary step when it
    * arrives and the mesh is still the one it started from. */
   struct RemeshJob {
+    uint64_t notice_id = 0;
     std::thread thread;
     std::atomic<bool> done{false}, cancel{false};
     bool ok = false;
@@ -5646,6 +5758,7 @@ class Editor {
   std::unique_ptr<RemeshJob> sculpt_remesh_;
   /* Task 0243: mesh maps baked on a worker (ADR 0079), the Remesh job's shape. */
   struct MeshMapsJob {
+    uint64_t notice_id = 0;
     std::thread thread;
     std::atomic<bool> done{false}, cancel{false};
     std::atomic<float> progress{0.0f};  // (rows done over the size: task 0253)
@@ -5749,6 +5862,7 @@ class Editor {
   std::vector<uint32_t> paint_tile_slot_;
   std::vector<uint8_t> paint_stroke_alpha_, paint_stroke_dab_, paint_written_;  // per texel, for the stroke: the weight built so far, the dab that last wrote it, written at all
   uint8_t paint_dab_serial_ = 0;
+  friend struct PaintTurnTests;
   std::map<std::string, PaintImagesPtr> paint_images_by_base_;  // a layer's images by their file base: kept across a texture's text restore
   size_t paint_last_step_bytes_ = 0;
   /* Task 0246: 2D painting on the Textures window's canvas, and a stencil over the Scene view. */
@@ -5877,7 +5991,6 @@ class Editor {
   void smat_command(const std::vector<std::string> &t);
   bool smat_apply(const std::string &name_or_path, ProceduralTexturePtr onto = nullptr);
   void export_textures_command(const std::vector<std::string> &t);
-  friend bool surface_stack_writes_emission(const ProceduralTexture &pt);
   int paint_tiles_x_ = 0, paint_tiles_y_ = 0, paint_rows_y0_ = 0, paint_rows_y1_ = 0, paint_dab_rows_y0_ = 0, paint_dab_rows_y1_ = 0;
   bool paint_depth_grows_ = true;  // the view's depth grows with distance (set per dab from the planes)
   int paint_last_fill_ = -1;       // the last fill's triangles (-1: refused before painting; tests)
@@ -5911,8 +6024,12 @@ class Editor {
   void paint_dab(const Recti &view, float x, float y, float pressure);
   uint32_t paint_touch_tile(int tx, int ty);
   void paint_write_texel(size_t i, float k);
-  void paint_triangle(const RenderMesh &rm, const Mesh &mesh, size_t tri, const Mat4 &W, Vec2 centre, float radius, float k_max, bool all);
+  void paint_triangle(const RenderMesh &rm, const Mesh &mesh, size_t tri, const Mat4 &W, float k_max, bool all);
+  void paint_screen_triangles(const RenderMesh &rm, const Mesh &mesh, const Mat4 &W, Vec2 centre, float radius, float k_max);
   std::vector<Vec3> paint_mirrors(Vec3 hit_local) const;
+  bool paint_preview_ready() const;
+  void paint_flush_preview();
+  void paint_adopt_preview();
   void paint_end_stroke();
   void paint_surface_changed(ProceduralTexture &pt);
   void paint_abort_stroke();
@@ -5929,6 +6046,8 @@ class Editor {
   struct SurfaceJob {
     std::thread thread;
     std::atomic<bool> done{false}, cancel{false}, building{false};  // (building: the images are being made from the planes - task 0421)
+    // Captured before dispatch. The worker can load images and modify its layer state.
+    size_t paint_bytes = 0, plane_bytes = 0, building_bytes = 0;
     std::string path;
     uint64_t hash = 0;
     ProceduralTexture copy;
@@ -5944,6 +6063,7 @@ class Editor {
   int surface_active_layer_ = 0;  // the layer the rect evaluation starts from (surface layer <i>)
   ProceduralTexturePtr surface_of(GameObject *g, std::string *why) const;
   bool surface_load_maps(GameObject *g, ProceduralTexture &pt, std::string *why, bool step = true);
+  static void surface_set_emission_link(Material &m, const std::string &asset_path, bool writes);
   void surface_sync_emission(const ProceduralTexture &pt);  // the materials using the surface gain or lose its emission map as its layers write emission
   bool surface_new(const std::string &name);
   /* Task 0273: a layer's operations from the Textures window's layer menu, on that texture (the console's work on the
@@ -5960,6 +6080,7 @@ class Editor {
   bool bake_keep_uvs_ = true;
   void draw_bake_dialog(const std::function<void()> &close);
   void surface_command(const std::vector<std::string> &t, const std::string &line);
+  static size_t freeze_layer_paint(TextureLayerList &layers);
   void surface_poll();
   MeshMapsSettings meshmaps_settings_;
   bool bake_mesh_maps_start(const MeshMapsSettings &s);
@@ -6117,6 +6238,9 @@ class Editor {
     int french = 0;
     int symmetry = 0, radial = 8;  // 0 none, 1 X, 2 Y, 3 XY, 4 radial
     int drag_handle = -1;
+    int pad_vp = -1;
+    Vec2 pad_vp_before{};
+    uint64_t pad_vp_scene = 0;
     bool flat = false;  // (task 0224: a failed camera solve left the dragged points; they stay until the camera moves)
     bool overlay = true;  // (task 0226: the selected meshes' edges drawn to draw against)
     bool place3d = false;  // (task 0233: a picture-plane stroke lands on a depth canvas in the scene)
@@ -6382,9 +6506,13 @@ class Editor {
   void board_add_image_dialog();
   bool board_asset_drag_over() const;
   bool board_command(const std::vector<std::string> &t);
+  enum class UndoTarget { Scene, Image, Board, Paper };
+  UndoTarget undo_target();  // One pointer routing rule for shortcuts and History.
   int window_action(const std::string &id);
   int pad_window_ = 0;       // (the OS window the pad last drew in: its keys are that window's)
   bool pad_busy() const;
+  void pad_retire_hidden();
+  void pad_finish_input(bool keep_ink);
   bool pad_hold_opens_wheel() const;
   int pad_wheel_mode_ = 0;  // (task 0303: what the wheel - a pen display's dial - does over the pad: 0 zoom, 1 size, 2 turn, 3 opacity)
   void pad_wheel(float notches, Vec2 at, bool ctrl);
@@ -6491,6 +6619,7 @@ class Editor {
   void sketch_artboard_command(const std::vector<std::string> &t);
   void sketch_svg_command(const std::vector<std::string> &t);
   void sketch_svg_import(const std::string &path);
+  int sketch_sel_view_ = -1;
   std::vector<Vec2> sketch_sel_drag_;  // (the drag under way, view pixels)
   std::unordered_map<int, std::vector<uint8_t>> sketch_clip_covs_;  // (each base's coverage, this picture: a layer or a group)
   bool sketch_clips_onto(int i) const;
@@ -6789,7 +6918,7 @@ class Editor {
   uint64_t lightmap_paint_version_ = 0, lightmap_paint_hash_ = 0;
   std::string lighting_dir() const;
   uint64_t lightmap_hash_of(const GameObject &g, const Mesh &m);
-  uint64_t lightmap_scene_key();
+  uint64_t lightmap_scene_key(bool probe_capture = false);
   bool lighting_out_of_date();
   /* Whether Realtime GI has live work to do (task 0017): not when a current bake holds every light that
    * bounces. `why` says which case it is, for the Lighting window. */
@@ -6837,7 +6966,7 @@ class Editor {
   uint64_t ood_key_ = 0;            // lighting_out_of_date(), recomputed only when this changes
   bool ood_ = false;
   std::unordered_map<uint64_t, uint64_t> lm_mesh_hash_;  // RenderMesh::serial -> lightmap_mesh_hash
-  void bake_start();
+  void bake_start(uint64_t probe_only = 0);
   void bake_cancel(bool discard = false);  // discard (round 412): a scene going or Clear Baked Data - nothing of the job lands, not even the probes it finished
   void bake_clear();
   void step_bake();
@@ -6932,6 +7061,7 @@ class Editor {
       int size = 128;
       float near_clip = 0.3f, far_clip = 1000.0f;
     };
+    uint64_t probe_only = 0;
     std::vector<Probe> probes;
     int probe_samples = 16;
     /* The results (the main thread's, after `done`); the worker writes them to `save_dir` (the scene's lighting folder
@@ -6946,7 +7076,7 @@ class Editor {
     std::map<uint64_t, ReflectionProbeBake> probe_bakes;
     std::map<uint64_t, TexturePtr> probe_maps;  // (round 428: each bake's map with its prefiltered levels, made on the worker)
     /* What the tray and the Lighting window read while it runs. */
-    std::atomic<int> phase{0};  // 0 the lightmaps, 1 the probe volume, 2 the volumes, 3 the reflection probes, 4 done, 5 the pages going to the card (round 508)
+    std::atomic<int> phase{0};  // 0 the lightmaps, 1 the probe volume, 2 the volumes, 3 the reflection probes, 4 done, 5 the pages going to the card, 6 saving
     double phase_ms[5] = {-1, -1, -1, -1, -1};  // (round 421: the lightmaps, the probes, the Light Volumes, the reflection probes, saving; -1 not reached)
     double lightmap_finish_ms = 0;         // (the lightmaps' filter and dilation, inside phase 0)
     size_t lightmap_texels = 0;
@@ -7009,6 +7139,7 @@ class Editor {
   /* Round 412: Bake Textures on a worker (editor.cpp): the mesh copied bare, the materials copied and resolved, the
    * images written by the worker, the material and the UVs landed by texbake_poll when the mesh is still the one baked. */
   struct TexBakeJob {
+    uint64_t notice_id = 0;
     uint64_t obj = 0, mesh_uid = 0, version = 0, deform_version = 0;
     std::shared_ptr<Mesh> input;
     Mat4 model;
@@ -7032,6 +7163,8 @@ class Editor {
    * copy of its object (GameObject::slow_eval_hook) and adopted; a save serializes a clone of the scene; an open parses
    * on a worker and swaps in one frame; an import reads the file on a worker; an export writes on one. ---- */
   struct MeshOpJob {
+    uint64_t notice_id = 0;
+    NoticeRef origin;
     uint64_t obj = 0, mesh_uid = 0, version = 0, deform_version = 0;
     std::shared_ptr<Mesh> input, result;
     std::string label, why;
@@ -7198,6 +7331,9 @@ class Editor {
   std::map<uint64_t, LightVolumeSH> light_volume_bakes_;
   /* Round 401: the reflection probes' bakes (Unity's read back or Blendity's), their equirect maps for the renderers (made
    * once per bake), the file beside the lightmaps. */
+  std::vector<uint64_t> planar_ids_;
+  PlanarStats planar_stats_[2];
+  void draw_reflection_settings(GameObject &g, ReflectionProbeComponent &probe, ui::Layout &lay);
   std::map<uint64_t, ReflectionProbeBake> reflection_probe_bakes_;
   std::map<uint64_t, std::pair<const ReflectionProbeBake *, TexturePtr>> reflection_probe_maps_;
   bool reflection_probe_bakes_dirty_ = false;
@@ -7364,6 +7500,12 @@ class Editor {
     }
   };
   std::unique_ptr<RenderJob> render_job_;
+  // Captured at snapshot time. The scene camera and settings may change before this picture arrives.
+  std::string render_source_, last_completed_render_;
+  bool render_partial_ = false;
+  static void render_size(const RenderSettings &rs, const Camera *cam, bool preview, int &w, int &h);
+  static std::string render_source_name(const GameObject *owner);
+  float render_progress();  // negative when the job has no measurable fraction
   uint64_t render_img_serial_ = 0;  // (the published picture render_img_ holds)
   int render_shadow_res_ = 0;        // (the last F12's shadow map resolution; a test's)
   std::unique_ptr<RenderJob> render_snapshot(bool preview, bool traced, int w, int h, const Mat4 &v, const Mat4 &p, Vec3 eye, GameObject *owner, Camera *cam);
@@ -7553,7 +7695,12 @@ class Editor {
    * grain's clock and the pixel scale of the picture. */
   bool filters_card_ok_ = false, filters_animate_ = false, filters_off_card_for_test_ = false;
   float filters_time_ = 0.0f, filters_pixel_scale_ = 1.0f;
-  std::future<std::unique_ptr<gpu::Raster>> gpu_view_opening_;  // the editor opens it on a worker (headless runs: at once)
+  struct GpuViewOpen {
+    std::unique_ptr<gpu::Raster> raster;
+    std::string error;
+    double ms = 0;
+  };
+  std::future<GpuViewOpen> gpu_view_opening_;  // publish all worker results together
   double gpu_view_open_ms_ = 0;      // how long opening took (device, pipelines, shaders)
   bool gpu_split_readback_for_test_ = false;  // (task 0160: render and read back as two submissions, for the test)
   ShadowMap gpu_shadow_;             // the shadow map's frame for the GPU views (no depth: they render it)
@@ -7675,6 +7822,7 @@ class Editor {
 
   /* ---- UV editor (uv_editor.cpp) ---- */
   MeshPtr *uv_target(GameObject **owner);
+  ActionAvailability unwrap_availability();
   void uv_op(const std::string &op);
   std::vector<uint8_t> uv_sel_;  // per corner
   float uv_zoom_ = 1.0f;
@@ -7914,10 +8062,12 @@ class Editor {
   /* ---- project ---- */
   std::string project_dir_;
   std::vector<DirEntry> project_entries_;
+  ui::ProjectRows project_rows_;
   /* The folder tree's listings, refreshed with project_entries_ (every 2 s or on a change): the tree
    * draws every frame and a directory listing is a system call per folder. */
   std::unordered_map<std::string, std::vector<DirEntry>> project_dir_cache_;
   double project_listed_ = -100;
+  bool project_folder_missing_ = false;
   std::string project_selected_;
   MultiSelect<std::string> project_multi_;  // task 0053
   std::vector<std::string> project_delete_many_;
@@ -7944,7 +8094,8 @@ class Editor {
 
   /* ---- console ---- */
   std::vector<LogEntry> log_;
-  size_t log_seen_ = 0, log_gen_ = 0;
+  size_t log_seen_ = 0, log_gen_ = 0;  // log_seen_ counts historical lines preceding log_.
+  void restore_console_history();
   /* Toasts (task 0252, ADR 0085 F1; editor/toasts.cpp): every new warning or error of the log shown over the Scene view
    * for three seconds, a refusal that knows its remedy with a Fix button running a console command. */
   std::vector<Toast> toasts_;
@@ -7952,10 +8103,12 @@ class Editor {
   bool toast_started_ = false;
   double toast_last_ = 0.0;
   struct PendingFix {
-    std::string text, cmd, label;
+    Log::Position line;
+    std::string cmd, label;
+    uint64_t notice = 0;
   };
   std::vector<PendingFix> refuse_pending_;  // (this frame's refusals: each matching log line gets its fix; cleared after the poll)
-  void toast(LogLevel level, const std::string &text, const std::string &fix_cmd = "", const std::string &fix_label = "");
+  void toast(LogLevel level, const std::string &text, const std::string &fix_cmd = "", const std::string &fix_label = "", uint64_t notice = 0);
   void refuse(const std::string &text, const std::string &fix_cmd, const std::string &fix_label);
   void toasts_poll();
   bool toasts_update(const Recti &view);  // (the clicks, before the view's own: a toast's text opens the Console, its Fix runs)
@@ -7974,6 +8127,8 @@ class Editor {
     bool cancelled = false, alive = true;
     std::string key;             // (round 564: JobView::key, or the label)
     double label_started = 0.0;  // (when the label it has now was first seen: the tray's time and estimate are the phase's)
+    NoticeRef origin;
+    bool owner_reports = false;
   };
   std::vector<JobSeen> jobs_seen_;
   void jobs_note_cancelled(const std::string &key);  // (round 564: a cancel made past the tray, before the job leaves it)
@@ -8003,7 +8158,8 @@ class Editor {
   std::string unsaved_what_;
   struct ToastRects {
     Recti frame, text, fix;
-    std::string fix_cmd, key;  // (key: the toast's text - the poll may have inserted a toast since the draw)
+    uint64_t notice = 0;
+    std::string key;  // (key: the toast's text - the poll may have inserted a toast since the draw)
   };
   std::vector<ToastRects> toast_rects_;  // (laid out by the last draw, read by the next update)
   /* The HCI study's instrument (BLENDITY_HCI_LOG=<file>): toasts, fixes clicked, hint changes, undo labels, layouts. */
@@ -8033,7 +8189,7 @@ class Editor {
   int stress_kind_ = 0;
 
   /* ---- dialogs ---- */
-  enum class Dialog { None, SaveAs, OpenScene, ImportObj, About, Preferences, Export, FirstRunTier, Update, History, Libraries, MoonRay, Ai, ImportPreview, UnsavedChanges, Boolean, ExportTextures, Report, Bake, SaveSmat, HairRig, Unbake, SourceImport, Collaboration, ProjectHome } dialog_ = Dialog::None;
+  enum class Dialog { None, SaveAs, OpenScene, ImportObj, About, Preferences, Export, FirstRunTier, Update, History, Libraries, MoonRay, Ai, ImportPreview, UnsavedChanges, Boolean, ExportTextures, Report, Bake, SaveSmat, HairRig, Unbake, SourceImport, Collaboration, ProjectHome, ConfirmExport } dialog_ = Dialog::None;
   int dialog_shown_ = 0;  // which dialog has had its popup opened (task 0290: this editor's own - a file static carried one editor's open dialog into the next)
   /* Updates (task 0079, updater.cpp): the releases list asked for in the background, the build offered or picked,
    * and an installer being downloaded. */

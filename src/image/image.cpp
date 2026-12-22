@@ -1538,6 +1538,31 @@ std::string encode_pdf_image(const uint32_t *pixels, int w, int h, int stride, f
 
 static inline uint32_t pack8(const uint8_t *p) { return p[0] | (p[1] << 8) | (p[2] << 16) | ((uint32_t)p[3] << 24); }
 
+static void filter_mip_rows(const Texture::Level &p, Texture::Level &l, int begin, int end, bool is_float, bool srgb) {
+  for (int y = begin; y < end; y++)
+    for (int x = 0; x < l.w; x++) {
+      int x0 = std::min(p.w - 1, x * 2), x1 = std::min(p.w - 1, x * 2 + 1), y0 = std::min(p.h - 1, y * 2), y1 = std::min(p.h - 1, y * 2 + 1);
+      if (is_float) {
+        l.pxf[(size_t)y * l.w + x] = (p.pxf[(size_t)y0 * p.w + x0] + p.pxf[(size_t)y0 * p.w + x1] + p.pxf[(size_t)y1 * p.w + x0] + p.pxf[(size_t)y1 * p.w + x1]) * 0.25f;
+      }
+      else {
+        uint32_t c[4] = {p.px8[(size_t)y0 * p.w + x0], p.px8[(size_t)y0 * p.w + x1], p.px8[(size_t)y1 * p.w + x0], p.px8[(size_t)y1 * p.w + x1]};
+        uint32_t outp = 0;
+        for (int ch = 0; ch < 4; ch++) {
+          float s = 0;
+          for (uint32_t v : c) {
+            uint32_t b = (v >> (ch * 8)) & 255;
+            s += (srgb && ch < 3) ? srgb8(b) : b / 255.0f;
+          }
+          s *= 0.25f;
+          if (srgb && ch < 3) s = linear_to_srgb(s);
+          outp |= (uint32_t)clampf(s * 255.0f + 0.5f, 0, 255) << (ch * 8);
+        }
+        l.px8[(size_t)y * l.w + x] = outp;
+      }
+    }
+}
+
 void Texture::build(const Bitmap &bmp, bool srgb_data) {
   srgb = srgb_data;
   is_float = bmp.is_float;
@@ -1566,29 +1591,41 @@ void Texture::build(const Bitmap &bmp, bool srgb_data) {
     l.h = std::max(1, p.h / 2);
     if (is_float) l.pxf.resize((size_t)l.w * l.h);
     else l.px8.resize((size_t)l.w * l.h);
-    for (int y = 0; y < l.h; y++)
-      for (int x = 0; x < l.w; x++) {
-        int x0 = std::min(p.w - 1, x * 2), x1 = std::min(p.w - 1, x * 2 + 1), y0 = std::min(p.h - 1, y * 2), y1 = std::min(p.h - 1, y * 2 + 1);
-        if (is_float) {
-          l.pxf[(size_t)y * l.w + x] = (p.pxf[(size_t)y0 * p.w + x0] + p.pxf[(size_t)y0 * p.w + x1] + p.pxf[(size_t)y1 * p.w + x0] + p.pxf[(size_t)y1 * p.w + x1]) * 0.25f;
-        }
-        else {
-          uint32_t c[4] = {p.px8[(size_t)y0 * p.w + x0], p.px8[(size_t)y0 * p.w + x1], p.px8[(size_t)y1 * p.w + x0], p.px8[(size_t)y1 * p.w + x1]};
-          uint32_t outp = 0;
-          for (int ch = 0; ch < 4; ch++) {
-            float s = 0;
-            for (uint32_t v : c) {
-              uint32_t b = (v >> (ch * 8)) & 255;
-              s += (srgb && ch < 3) ? srgb8(b) : b / 255.0f;
-            }
-            s *= 0.25f;
-            if (srgb && ch < 3) s = linear_to_srgb(s);
-            outp |= (uint32_t)clampf(s * 255.0f + 0.5f, 0, 255) << (ch * 8);
-          }
-          l.px8[(size_t)y * l.w + x] = outp;
-        }
-      }
+    filter_mip_rows(p, l, 0, l.h, is_float, srgb);
     levels.push_back(std::move(l));
+  }
+}
+
+void Texture::refresh_mip_rows(int y0, int y1) {
+  y0 = std::max(0, y0);
+  y1 = std::min(height, y1);
+  if (y0 >= y1 || width <= 0 || levels.size() < 2) return;
+  // Validate before writing so a malformed lower level cannot leave a partially refreshed chain.
+  int w = width, h = height;
+  for (const Level &l : levels) {
+    if (l.w != w || l.h != h || (is_float ? l.pxf.size() : l.px8.size()) != (uint64_t)w * h) return;
+    if (w == 1 && h == 1 && &l != &levels.back()) return;
+    w = std::max(1, w / 2);
+    h = std::max(1, h / 2);
+  }
+  for (size_t i = 1; i < levels.size(); ++i) {
+    // The box filter drops an unpaired last row, but duplicates a single remaining row.
+    y0 /= 2;
+    y1 = std::min(levels[i].h, y1 / 2 + y1 % 2);
+    if (y0 >= y1) break;
+    const Level &parent = levels[i - 1];
+    Level &dst = levels[i];
+    const int rows = y1 - y0;
+    // Leave small dabs and the tail of the chain inline. Split larger bands by
+    // output pixels so the same grain works for both wide and narrow textures.
+    if (rows == 1 || (int64_t)rows * dst.w < 16384) {
+      filter_mip_rows(parent, dst, y0, y1, is_float, srgb);
+      continue;
+    }
+    // Each job writes distinct rows. Join before this level becomes the next source.
+    JobSystem::global().parallel_for(rows, std::max(1, 2048 / dst.w), [&](int64_t first, int64_t last) {
+      filter_mip_rows(parent, dst, y0 + (int)first, y0 + (int)last, is_float, srgb);
+    });
   }
 }
 
@@ -1605,15 +1642,18 @@ static inline int wrap_coord(int v, int n, TexWrap w) {
   }
 }
 
+static inline Vec4 unpack_texel(uint32_t c, bool srgb) {
+  if (srgb) return {srgb8(c), srgb8(c >> 8), srgb8(c >> 16), ((c >> 24) & 255) / 255.0f};
+  return {(c & 255) / 255.0f, ((c >> 8) & 255) / 255.0f, ((c >> 16) & 255) / 255.0f, ((c >> 24) & 255) / 255.0f};
+}
+
 Vec4 Texture::fetch(int level, int x, int y, TexWrap wrap) const {
   const Level &l = levels[(size_t)std::max(0, std::min(level, (int)levels.size() - 1))];
   if (wrap == TexWrap::Clip && (x < 0 || y < 0 || x >= l.w || y >= l.h)) return {0, 0, 0, 0};
   x = wrap_coord(x, l.w, wrap);
   y = wrap_coord(y, l.h, wrap);
   if (is_float) return l.pxf[(size_t)y * l.w + x];
-  uint32_t c = l.px8[(size_t)y * l.w + x];
-  if (srgb) return {srgb8(c), srgb8(c >> 8), srgb8(c >> 16), ((c >> 24) & 255) / 255.0f};
-  return {(c & 255) / 255.0f, ((c >> 8) & 255) / 255.0f, ((c >> 16) & 255) / 255.0f, ((c >> 24) & 255) / 255.0f};
+  return unpack_texel(l.px8[(size_t)y * l.w + x], srgb);
 }
 
 Vec4 Texture::sample_level(Vec2 uv, int lv, TexWrap wrap, TexFilter filter) const {
@@ -1625,7 +1665,22 @@ Vec4 Texture::sample_level(Vec2 uv, int lv, TexWrap wrap, TexFilter filter) cons
   if (filter == TexFilter::Closest) return fetch(lv, (int)std::floor(fx + 0.5f), (int)std::floor(fy + 0.5f), wrap);
   int x0 = (int)std::floor(fx), y0 = (int)std::floor(fy);
   float tx = fx - x0, ty = fy - y0;
-  Vec4 a = fetch(lv, x0, y0, wrap), b = fetch(lv, x0 + 1, y0, wrap), c = fetch(lv, x0, y0 + 1, wrap), d = fetch(lv, x0 + 1, y0 + 1, wrap);
+  Vec4 a, b, c, d;
+  if (!is_float && x0 >= 0 && x0 < l.w - 1 && y0 >= 0 && y0 < l.h - 1) {
+    // Interior samples need no wrapping. A live dab can change any texel between calls.
+    const uint32_t *p = l.px8.data() + (size_t)y0 * l.w + x0;
+    a = unpack_texel(p[0], srgb);
+    if (p[0] == p[1] && p[0] == p[l.w] && p[0] == p[l.w + 1]) return a;
+    b = unpack_texel(p[1], srgb);
+    c = unpack_texel(p[l.w], srgb);
+    d = unpack_texel(p[l.w + 1], srgb);
+  }
+  else {
+    a = fetch(lv, x0, y0, wrap);
+    b = fetch(lv, x0 + 1, y0, wrap);
+    c = fetch(lv, x0, y0 + 1, wrap);
+    d = fetch(lv, x0 + 1, y0 + 1, wrap);
+  }
   if (filter == TexFilter::ThreePoint) {
     /* The N64's 3-point filter: the texel square split along its diagonal, each half a plane
      * through its three corners (cheaper than bilinear; the diagonal shows on magnified texels). */
@@ -1719,6 +1774,7 @@ void apply_alpha_usage(Bitmap &bmp, int alpha_usage) {
 TexturePtr texture_load(const std::string &path, bool srgb, std::string *error) {
   std::string key = path + (srgb ? "|srgb" : "|data");
   int64_t mt = file_mtime(path);
+  uint64_t stale_use = 0;
   {
     std::lock_guard<std::mutex> lock(g_cache_mutex);
     auto it = g_cache.find(key);
@@ -1726,10 +1782,21 @@ TexturePtr texture_load(const std::string &path, bool srgb, std::string *error) 
       it->second.used = ++g_cache_clock;
       return it->second.tex;
     }
+    if (it != g_cache.end()) stale_use = it->second.used;
   }
   Bitmap bmp;
   std::string err;
   if (!load_image(path, bmp, err)) {
+    // A removed or unreadable file can otherwise retain its old mip chain indefinitely.
+    // Leave a concurrent replacement or successful lookup alone. Active users own their copies.
+    if (stale_use) {
+      std::lock_guard<std::mutex> lock(g_cache_mutex);
+      auto it = g_cache.find(key);
+      if (it != g_cache.end() && it->second.used == stale_use) {
+        g_cache_bytes -= std::min(g_cache_bytes, it->second.bytes);
+        g_cache.erase(it);
+      }
+    }
     if (error) *error = err;
     return nullptr;
   }

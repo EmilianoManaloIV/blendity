@@ -345,30 +345,33 @@ size_t spin(Mesh &m, std::vector<uint8_t> &vert_sel, Vec3 center, Vec3 axis, flo
   if (verts.empty()) return 0;
   const bool full = std::fabs(std::fabs(angle_deg) - 360.0f) < 1e-3f;
   const int rings = full ? steps - 1 : steps;  // copies besides the original
+  // Each ring uses the same rotation for every vertex. Keep vertex-major numbering.
+  std::vector<Quat> rotations;
+  for (int r = 1; r <= rings; r++)
+    rotations.push_back(Quat::axis_angle(axis, angle_deg * kDeg2Rad * (float)r / (float)steps));
   std::unordered_map<uint32_t, std::vector<uint32_t>> copies;
   for (uint32_t v : verts) {
-    copies[v].push_back(v);
-    for (int r = 1; r <= rings; r++) {
-      const Quat q = Quat::axis_angle(axis, angle_deg * kDeg2Rad * (float)r / (float)steps);
-      copies[v].push_back(m.add_vert(center + q.rotate(m.positions[v] - center)));
-    }
+    auto &ring = copies[v];
+    ring.reserve(rotations.size() + 1);
+    ring.push_back(v);
+    for (const Quat &q : rotations) ring.push_back(m.add_vert(center + q.rotate(m.positions[v] - center)));
   }
   const BoundaryColors boundary(m);
-  const int bands = steps;
-  for (auto &e : edges)
-    for (int r = 0; r < bands; r++) {
-      const auto &ca = copies[e.first], &cb = copies[e.second];
+  // The selection is replaced below. Clear connected endpoints as we visit them.
+  for (auto &e : edges) {
+    vert_sel[e.first] = vert_sel[e.second] = 0;
+    const auto &ca = copies[e.first], &cb = copies[e.second];
+    for (int r = 0; r < steps; r++) {
       const uint32_t a0 = ca[(size_t)r], b0 = cb[(size_t)r];
       const uint32_t a1 = full ? ca[(size_t)((r + 1) % steps)] : ca[(size_t)r + 1], b1 = full ? cb[(size_t)((r + 1) % steps)] : cb[(size_t)r + 1];
       const uint32_t q[4] = {a0, b0, b1, a1};
       m.add_face(q, 4);
       boundary.strip(m, e.first, e.second);
     }
+  }
   /* Lone vertices spin into a ring of wire edges. */
   for (uint32_t v : verts) {
-    bool in_edge = false;
-    for (auto &e : edges) in_edge = in_edge || e.first == v || e.second == v;
-    if (in_edge) continue;
+    if (!vert_sel[v]) continue;
     const auto &c = copies[v];
     for (size_t r = 0; r + 1 < c.size(); r++) m.add_loose_edge(c[r], c[r + 1]);
     if (full && c.size() > 2) m.add_loose_edge(c.back(), c.front());
@@ -853,6 +856,14 @@ void inset_region(Mesh &m, std::vector<uint8_t> &face_sel, float thickness) {
       /* A ring quad crossed into a bow-tie (the inset went past the middle and the inner face came
        * out turned half round, facing the same way): two of its corners turn backwards. */
       if (r.face_size(f) == 4 && wl > 1e-12f) {
+        if (!middle) {
+          /* A ring can still have area when its inner edge has pinched to a point.
+           * Keep 2% of the edge length for Recess to extrude into a wall. */
+          const uint32_t *q = r.face_verts(f);
+          const Vec3 outer = r.positions[q[1]] - r.positions[q[0]];
+          const Vec3 inner = r.positions[q[2]] - r.positions[q[3]];
+          if (length_sq(inner) < 4e-4f * length_sq(outer)) return false;
+        }
         int back = 0;
         for (uint32_t i = 0; i < 4; i++) {
           const Vec3 p = r.positions[r.face_verts(f)[(i + 3) % 4]], c = r.positions[r.face_verts(f)[i]], q = r.positions[r.face_verts(f)[(i + 1) % 4]];
@@ -1280,7 +1291,15 @@ void overlap_check_parts(const Mesh &m, float eps, OverlapIndex &idx, bool verti
   for (size_t k = 0; k < idx.egrid.size(); k++)
     if (k == 0 || idx.egrid[k].first != idx.egrid[k - 1].first) runs.push_back(k);
   runs.push_back(idx.egrid.size());
-  idx.edge_pairs = ov_parallel<std::pair<uint64_t, uint64_t>>((int64_t)runs.size() - 1, 256, [&](int64_t a, int64_t b, auto &out) {
+  // Spin can put millions of pairs into fewer than 256 cells. Split dense grids into
+  // several ranges per worker, keeping whole cells and the usual sparse-grid grain.
+  const int64_t cells = (int64_t)runs.size() - 1;
+  int64_t grain = 256;
+  if (cells > 1 && idx.egrid.size() >= 4096 && idx.egrid.size() / (size_t)cells >= 32) {
+    const int64_t workers = JobSystem::global().thread_count();
+    if (workers > 1) grain = std::clamp<int64_t>(cells / (8 * workers), 1, grain);
+  }
+  idx.edge_pairs = ov_parallel<std::pair<uint64_t, uint64_t>>(cells, grain, [&](int64_t a, int64_t b, auto &out) {
     for (int64_t r = a; r < b; r++)
       for (size_t p0 = runs[(size_t)r]; p0 < runs[(size_t)r + 1]; p0++)
         for (size_t q0 = p0 + 1; q0 < runs[(size_t)r + 1]; q0++) {

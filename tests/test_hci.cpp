@@ -7,6 +7,7 @@
 // BLENDITY_SWEEP_OUT names a JSON file for tools/hci_sweep.py; BLENDITY_SWEEP_SHOTS a folder for a PNG of each screen of
 // each configuration, one sub-folder a configuration (the screenshot review, docs/hci/review-313.md).
 #include "test_common.h"
+#include "../src/core/view_perf.h"
 
 #include <cstdlib>
 #include <map>
@@ -124,8 +125,7 @@ void check_controls(const ui::Context &u, Sweep &sw, const std::string &config, 
      * name, so the distinct counts are of names, not of controls. */
     const bool own_label = !c.label.empty() && std::string(c.kind) != "combo";
     const std::string name = it != key_of_rect.end() ? it->second : own_label ? c.label : std::string(c.kind);
-    /* A scrub handle (the X, Y, Z letters of a vector field, 10 px wide) is the second way into a number field that is itself the
-     * full target beside it: reported as its own kind, "small-handle", and not asserted - widening it takes a field's room (round 510). */
+    /* Keep narrow axis handles separate for comparison with the 0846 baseline. */
     if (std::min(c.r.w, c.r.h) < limit) add(std::string(c.kind) == "draglabel" ? "small-handle" : "small", name, strprintf("%dx%d px", c.r.w, c.r.h));
     /* Round 510: the widgets drawn by hand (mark_widget, text_area, drag_label, curve_field, color_ramp) are in the record, judged
      * for size and cover like the rest, and counted in the table; the keyboard cannot reach them yet, which is printed per
@@ -265,6 +265,18 @@ const std::vector<Scenario> &scenarios() {
       {"command palette", {}, platform::KEY_K, platform::MOD_CTRL},
   };
   return list;
+}
+
+struct SweepDisplay { int w, h; const char *theme; float scale; };
+
+std::vector<SweepDisplay> sweep_displays(bool full) {
+  if (!full) return {{1366, 768, "Dark", 1.0f}};
+  std::vector<SweepDisplay> displays;
+  for (float scale : {1.0f, 1.5f})
+    for (const char *theme : {"Dark", "Light"})
+      for (auto size : {std::make_pair(1920, 1080), std::make_pair(1366, 768), std::make_pair(1024, 640)})
+        displays.push_back({size.first, size.second, theme, scale});
+  return displays;
 }
 
 void sweep_config(Sweep &sw, int w, int h, const char *theme, float scale, bool shots, const std::string &shot_dir) {
@@ -966,22 +978,163 @@ void tests_round573() {
 }
 
 void run_hci_tests() {
+  test("hci: a Hierarchy search with no matches counts the key and filter walks separately (0885)", [] {
+    Editor ed;
+    ed.init_headless(1600, 1000);
+    ed.set_guides_for_test(false);
+    ed.command("layout Default");
+    ed.step_frame_headless();
+    size_t count = 0;
+    ed.scene().for_each_ordered([&](GameObject &, int) { ++count; });
+    CHECK(count > 0);
+    const bool keeps = view_perf::keeps;
+    const unsigned disabled = view_perf::disabled;
+    view_perf::keeps = true;
+    view_perf::disabled |= 1u << view_perf::Hierarchy;
+    ed.set_hierarchy_search_for_test("no-match-0885-a");
+    ed.step_frame_headless();
+    const auto uncached = ed.ui_for_test().panel_visits;
+    view_perf::disabled &= ~(1u << view_perf::Hierarchy);
+    ed.set_hierarchy_search_for_test("no-match-0885-b");
+    ed.step_frame_headless();
+    const auto cold = ed.ui_for_test().panel_visits;
+    view_perf::disabled = disabled;
+    view_perf::keeps = keeps;
+    CHECK(uncached.hierarchy_names == count && uncached.hierarchy_built == 0 && uncached.hierarchy_drawn == 0);
+    CHECK(cold.hierarchy_names == 2 * count && cold.hierarchy_built == 0 && cold.hierarchy_drawn == 0);
+  });
+  test("hci: Project refreshes an unchanged search on the first draw after renameasset (0885)", [] {
+    Editor ed;
+    ed.init_headless(1600, 1000);
+    ed.set_guides_for_test(false);
+    ed.record_buttons_for_test(true);
+    ed.command("layout Default");
+    ed.command("window Project");
+    const std::string dir = resolve_asset_path("Assets/Panel0885");
+    fs::make_dirs(dir);
+    CHECK(fs::write_file(fs::join(dir, "Before.txt"), "0885"));
+    ed.project_open_folder_for_test(dir, "after");
+    ed.step_frame_headless();
+    ed.step_frame_headless();
+    Recti row{};
+    CHECK(!ed.button_rect_for_test("file:After.txt", row));
+    ed.command("renameasset Assets/Panel0885/Before.txt After");
+    ed.step_frame_headless();
+    CHECK(fs::exists(fs::join(dir, "After.txt")));
+    CHECK(ed.button_rect_for_test("file:After.txt", row));
+    CHECK(ed.ui_for_test().panel_visits.project_scanned > 0);
+    ed.command("renameasset Assets/Panel0885/After.txt Before");
+    ed.step_frame_headless();
+    CHECK(!ed.button_rect_for_test("file:After.txt", row));
+    CHECK(ed.ui_for_test().panel_visits.project_scanned > 0);
+  });
+  test("hci: Inspector keeps keyboard focus across rapid search changes and reuses an unchanged draw (0885)", [] {
+    using ET = platform::EventType;
+    Editor ed;
+    ed.init_headless(1600, 1000);
+    ed.set_guides_for_test(false);
+    ed.record_buttons_for_test(true);
+    ed.command("layout Default");
+    ed.command("select Cube");
+    ed.step_frame_headless();
+    auto click = [&](Recti r) {
+      CHECK(!r.empty());
+      const int x = r.x + r.w / 2, y = r.y + r.h / 2;
+      ed.step_frame_headless({ev(ET::MouseMove, x, y)});
+      ed.step_frame_headless({ev(ET::MouseDown, x, y)});
+      ed.step_frame_headless({ev(ET::MouseUp, x, y)});
+      ed.step_frame_headless();
+    };
+    click(ed.inspector_menu_rect_for_test("Transform"));
+    Recti menu{};
+    CHECK(ed.button_rect_for_test("menu:Find Properties", menu));
+    click(menu);
+    auto type = [&](char c) {
+      auto e = ev(ET::Text, 0, 0);
+      e.codepoint = c;
+      ed.step_frame_headless({e});
+    };
+    Recti row{};
+    type('O');
+    CHECK(ed.button_rect_for_test("transform:Position", row));
+    CHECK(ed.button_rect_for_test("transform:Rotation", row));
+    type('s');
+    CHECK(ed.button_rect_for_test("transform:Position", row));
+    CHECK(!ed.button_rect_for_test("transform:Rotation", row));
+    const auto cold = ed.ui_for_test().panel_visits;
+    CHECK(cold.inspector_filtered > 0);
+    ed.step_frame_headless();
+    const auto warm = ed.ui_for_test().panel_visits;
+    CHECK(warm.inspector_checked == cold.inspector_checked && warm.inspector_filtered == 0);
+    CHECK(ed.button_rect_for_test("transform:Position", row));
+    type('x');
+    CHECK(ed.ui_for_test().inspector_query == "Osx");
+    CHECK(!ed.button_rect_for_test("transform:Position", row));
+  });
+  test("hci: Project keeps filtered order for multi-selection and refreshes after rename and removal (0885)", [] {
+    ui::PanelVisits visits;
+    ui::ProjectRows rows;
+    std::vector<DirEntry> files{{"Blue"}, {"Red"}, {"blue2"}};
+    rows.update(files, "A", "BL", visits);
+    CHECK(rows.indices == std::vector<size_t>({0, 2}));
+    MultiSelect<std::string> selected;
+    selected.click(rows.paths, 0, false, false);
+    selected.click(rows.paths, 1, false, true);
+    CHECK(selected.items == rows.paths);
+    rows.update(files, "A", "BL", visits);
+    CHECK(visits.project_scanned == 3);
+    rows.update(files, "A", "blue2", visits);
+    CHECK(rows.paths.size() == 1 && rows.paths.front() == fs::join("A", "blue2"));
+    rows.update(files, "B", "blue2", visits);
+    CHECK(rows.paths.size() == 1 && rows.paths.front() == fs::join("B", "blue2"));
+    files = {{"Blue2 copy"}};
+    rows.valid = false;
+    rows.update(files, "B", "blue2", visits);
+    CHECK(rows.paths.size() == 1 && rows.paths.front() == fs::join("B", "Blue2 copy"));
+    files.clear();
+    rows.valid = false;
+    rows.update(files, "B", "blue2", visits);
+    CHECK(rows.indices.empty() && rows.paths.empty());
+  });
+  test("hci: Project file ranges match row clipping in short and scaled panes (0885)", [] {
+    ui::ProjectRows rows;
+    rows.indices.resize(10000);
+    for (int rh : {19, 28, 38})
+      for (int height : {0, 11, 200, 721})
+        for (int off : {-rh - 4, -2, 0, 1, rh, rh + 1, rh * 9999, rh * 10001}) {
+          const auto range = rows.visible(off, height, rh);
+          bool same = true;
+          for (int i = 0; i < (int)rows.indices.size(); ++i) {
+            const int y = i * rh - off;
+            if ((y + rh >= 0 && y <= height) != (i >= range.first && i < range.end)) same = false;
+          }
+          CHECK(same);
+        }
+  });
+  test("hci: Inspector reuses exact field matches across frames and follows query and label changes (0885)", [] {
+    ui::PanelVisits visits;
+    ui::InspectorFilter filter;
+    for (int frame = 0; frame < 2; ++frame) {
+      filter.begin("pos");
+      CHECK(filter.matches("Position", visits));
+      CHECK(!filter.matches("Rotation", visits));
+    }
+    CHECK(visits.inspector_checked == 4 && visits.inspector_filtered == 2);
+    filter.begin("pos");
+    CHECK(!filter.matches("Rotation", visits));
+    filter.begin("rot");
+    CHECK(filter.matches("Rotation", visits));
+    filter.begin("");
+    CHECK(filter.matches("Position", visits));
+  });
   test("hci: the live sweep (task 0293) - every layout, window, menu, submenu, dialog and component Inspector opened; their controls checked for clipped labels, overlaps, popups outside the window, help, disabled reasons; the themes' contrast", [] {
     const bool full = env_or("BLENDITY_SWEEP", "") == "full";
     const std::string shot_dir = env_or("BLENDITY_SWEEP_SHOTS", "");
     if (!shot_dir.empty()) fs::make_dirs(shot_dir);
     Sweep sw;
-    struct Config { int w, h; const char *theme; float scale; };
-    std::vector<Config> configs = {{1366, 768, "Dark", 1.0f}};
-    if (full) {  // (three sizes x two themes x two UI scales)
-      configs.clear();
-      const std::vector<std::pair<int, int>> sizes = {{1920, 1080}, {1366, 768}, {1024, 640}};
-      for (float scale : {1.0f, 1.5f})
-        for (const char *theme : {"Dark", "Light"})
-          for (const auto &size : sizes) configs.push_back({size.first, size.second, theme, scale});
-    }
+    const auto configs = sweep_displays(full);
     const ScopedTimer t;
-    for (const Config &c : configs) {
+    for (const auto &c : configs) {
       const std::string folder = strprintf("%dx%d_%s_x%g", c.w, c.h, c.theme, c.scale);
       if (!shot_dir.empty()) fs::make_dirs(fs::join(shot_dir, folder));
       sweep_config(sw, c.w, c.h, c.theme, c.scale, !shot_dir.empty(), fs::join(shot_dir, folder));
@@ -2030,13 +2183,16 @@ void run_hci_tests() {
     Kb::move_into(ed, content);
     Kb::key(ed, platform::KEY_F6);
     CHECK(Kb::tab_to(ed, add) >= 0);
-    Kb::key(ed, platform::KEY_TAB);
     Kb::move_into(ed, scene);  // (over the Scene view, where Tab is Edit Mode)
+    CHECK(Kb::on(ed, add()) && !ed.ui_for_test().wants_keyboard());
     Kb::key(ed, platform::KEY_TAB);
     std::printf("    a control focused, pointer over the Scene view, Tab: Edit Mode %d, focus %s\n", (int)ed.in_edit_mode(), rect_str(Kb::focus(ed)).c_str());
     CHECK(!ed.in_edit_mode());
-    CHECK(!Kb::focus(ed).empty());
-    /* ...but a shortcut that is not one of the six keys does: Ctrl+K opens the palette. */
+    CHECK(!Kb::focus(ed).empty() && !Kb::on(ed, add()));
+    // Auto Colliders follows Add Component. A number field reached by Tab owns the keyboard while editing.
+    Kb::key(ed, platform::KEY_TAB, platform::MOD_SHIFT);
+    CHECK(!add().empty() && Kb::on(ed, add()) && !ed.ui_for_test().wants_keyboard());
+    /* With a button focused, Ctrl+K still opens the palette. */
     CHECK(ed.popup_count_for_test() == 0);
     Kb::key(ed, platform::KEY_K, platform::MOD_CTRL);
     std::printf("    Ctrl+K with a control focused: %zu popups\n", ed.popup_count_for_test());
@@ -4463,5 +4619,558 @@ void run_hci_tests() {
     ed.step_frame_headless({release_alt});
     Kb::settle(ed, 2);
     CHECK(Kb::on(ed, file));
+  });
+
+  test("0850: a keyboard popup returns to the invoking button after Enter or Escape", [] {
+    using namespace platform;
+    ui::Context u;
+    Image img;
+    img.resize(480, 280);
+    const Recti opener{20, 20, 180, 30};
+    const auto dialog = u.id("unrelated popup id");
+    Recti first{}, second{};
+    int opens = 0, runs = 0;
+    bool show = true;
+    auto frame = [&](int key = 0, int mods = 0) {
+      u.in = {};
+      if (key) u.in.key_pressed[key] = true, u.in.key_mods[key] = mods;
+      u.begin_frame(&img, 0.0);
+      if (show && u.button(opener, "Actions")) {
+        ++opens;
+        u.open_popup(dialog, opener);
+      }
+      u.button({240, 20, 160, 30}, "Outside");
+      u.popup(dialog, 240, [&] {
+        if (u.menu_item("First")) ++runs;
+        first = u.last_widget();
+        if (u.menu_item("Second")) ++runs;
+        second = u.last_widget();
+      });
+      u.end_frame();
+    };
+    auto press = [&](int key, int mods = 0) { frame(key, mods); frame(); };
+    auto on = [&](Recti r) {
+      const auto f = u.focus_rect_for_test();
+      return f.w > 0 && f.x == r.x && f.y == r.y && f.w == r.w && f.h == r.h;
+    };
+    u.focus_first_in(opener);
+    frame();
+    CHECK(on(opener));
+    press(KEY_ENTER);
+    CHECK(opens == 1 && runs == 0 && on(first));
+    press(KEY_TAB, MOD_SHIFT);
+    CHECK(on(second));
+    press(KEY_TAB);
+    CHECK(on(first));
+    press(KEY_DOWN);
+    CHECK(on(second));
+    press(KEY_UP);
+    CHECK(on(first));
+    press(KEY_ENTER);
+    CHECK(runs == 1 && opens == 1 && !u.any_popup_open() && on(opener));
+    press(KEY_SPACE);
+    press(KEY_ESCAPE);
+    CHECK(runs == 1 && opens == 2 && !u.any_popup_open() && on(opener));
+    press(KEY_ENTER);
+    show = false;
+    press(KEY_ESCAPE);
+    frame();
+    CHECK(!u.has_focus() && !u.any_popup_open() && opens == 3 && runs == 1);
+  });
+
+  test("0850: a menu can hand focus to a dialog without dispatching through the unavailable choice", [] {
+    using namespace platform;
+    ui::Context u;
+    Image img;
+    img.resize(480, 280);
+    const Recti opener{20, 20, 180, 30};
+    const auto menu = u.id("tools"), dialog = u.id("confirmation");
+    const char *why = "No selection.\nSelect a mesh.";
+    int rejected = 0, accepted = 0;
+    bool pending = false, enabled = false;
+    Recti unavailable{}, confirm{};
+    auto frame = [&](int key = 0, int pointer = 0) {
+      u.in = {};
+      if (key) u.in.key_pressed[key] = true;
+      if (pointer) {
+        u.in.touch = true;
+        u.in.mx = unavailable.x + 10;
+        u.in.my = unavailable.y + 8;
+        u.in.pressed[0] = pointer == 1;
+        u.in.down[0] = pointer == 1 || pointer == 3;
+        u.in.released[0] = pointer == 2;
+      }
+      u.begin_frame(&img, 0.0);
+      if (u.button(opener, "Actions")) u.open_popup(menu, opener);
+      u.popup(menu, 240, [&] {
+        if (u.menu_item("Unwrap", nullptr, false, enabled, ui::Icon::None, why)) ++rejected;
+        unavailable = u.last_widget();
+        if (u.menu_item("Next")) pending = true;
+      });
+      if (pending) {
+        pending = false;
+        u.open_popup(dialog, opener);
+      }
+      u.popup(dialog, 240, [&] {
+        confirm = u.popup_row();
+        if (u.button(confirm, "Confirm")) { ++accepted; u.close_popups(); }
+      });
+      u.end_frame();
+    };
+    u.focus_first_in(opener);
+    frame();
+    frame(KEY_ENTER);
+    frame();
+    CHECK(u.tooltip_text_for_test() == why);
+    frame(KEY_ENTER);
+    CHECK(!rejected && u.popup_open(menu) && u.tooltip_text_for_test() == why);
+    frame(KEY_DOWN);
+    frame(KEY_ENTER);
+    frame();
+    frame();
+    CHECK(u.popup_open(dialog) && u.focus_rect().w == confirm.w && !accepted);
+    frame(KEY_ENTER);
+    frame();
+    CHECK(!u.any_popup_open() && accepted == 1 && u.focus_rect().y == opener.y);
+    frame(KEY_ENTER);
+    frame();
+    frame(0, 1);
+    CHECK(u.tooltip_text_for_test() == why);
+    enabled = true;
+    frame(0, 2);
+    CHECK(!rejected && u.popup_open(menu) && !u.has_focus());
+    frame(0, 1);
+    enabled = false;
+    frame(0, 3);  // Eligibility is lost mid-gesture, even though release finds the command enabled.
+    enabled = true;
+    frame(0, 2);
+    CHECK(!rejected && u.popup_open(menu));
+    frame(0, 1);
+    frame(0, 2);
+    CHECK(rejected == 1 && !u.popup_open(menu));
+  });
+
+  test("0850: disabled and cancelled presses do not survive release, for mouse and touch", [] {
+    for (bool touch : {false, true}) {
+      ui::Context u;
+      Image img;
+      img.resize(400, 160);
+      const Recti r{24, 20, 220, 36};
+      int hits = 0;
+      double time = 0;
+      auto draw = [&](bool enabled, bool press, bool held, bool release, bool cancelled = false) {
+        u.in = {};
+        u.in.mx = r.x + 10;
+        u.in.my = r.y + 10;
+        u.in.touch = touch;
+        u.in.pressed[0] = press;
+        u.in.down[0] = held;
+        u.in.released[0] = release;
+        u.in.cancelled = cancelled;
+        u.begin_frame(&img, time += 0.6);
+        if (enabled ? u.button(r, "Run") : u.button_enabled(r, "Run", false, "No selection.\nSelect a mesh.")) ++hits;
+        u.tooltip("Run the current tool.");
+        u.end_frame();
+      };
+      draw(true, true, true, false);
+      CHECK(u.any_active());
+      draw(false, false, true, false);
+      CHECK(!u.any_active());
+      draw(false, false, true, false);
+      CHECK(u.tooltip_text_for_test() == "No selection.\nSelect a mesh.");
+      draw(true, false, false, true);
+      draw(true, false, false, false);
+      CHECK(hits == 0 && u.tooltip_text_for_test() == "Run the current tool.");
+      draw(true, true, true, false);
+      draw(true, false, false, true, true);
+      CHECK(hits == 0);
+      draw(true, true, true, false);
+      draw(true, false, false, true);
+      draw(true, false, false, false);
+      CHECK(hits == 1 && !u.has_focus());
+    }
+  });
+
+  test("0854: X Y Z scrub to the last pixel, then the adjacent number takes the first pixel", [] {
+    for (float scale : {1.0f, 1.5f}) {
+      Editor ed;
+      Fix::open(ed, 1024, 640, scale);
+      auto &u = const_cast<ui::Context &>(ed.ui_for_test());
+      Image img;
+      img.resize(640, 180);
+      const Recti row{8, 10, u.vec3_min_width(), u.row_h()};
+      const auto id = u.id("axis-boundary");
+      Vec3 v{1, 2, 3};
+      double t = 0.0;
+      auto draw = [&](int x, int state) {
+        u.in = {};
+        u.in.mx = x;
+        u.in.my = row.y + row.h / 2;
+        u.in.pressed[0] = state == 1;
+        u.in.down[0] = state == 1 || state == 2;
+        u.in.released[0] = state == 3;
+        u.in.key_pressed[platform::KEY_ESCAPE] = state == 4;
+        u.begin_frame(&img, t += 0.01);
+        u.vec3_field(id, row, v, 0.1f);
+        u.end_frame();
+      };
+      draw(0, 0);
+      std::vector<Recti> letters, numbers;
+      for (const auto &c : u.controls) {
+        if (std::string(c.kind) == "draglabel") letters.push_back(c.r);
+        if (std::string(c.kind) == "number") numbers.push_back(c.r);
+      }
+      CHECK(letters.size() == 3 && numbers.size() == 3);
+      if (letters.size() != 3 || numbers.size() != 3) continue;
+      for (int axis = 0; axis < 3; ++axis) {
+        const Recti a = letters[axis], b = numbers[axis];
+        CHECK(a.w >= target_limit(scale) && a.h >= target_limit(scale));
+        CHECK(a.right() == b.x && b.w >= u.font.text_width("0000") && b.right() <= row.right());
+        if (axis) CHECK(numbers[axis - 1].right() <= a.x);
+        const Vec3 prior = v;
+        draw(a.right() - 1, 1);
+        draw(a.right() + 11, 2);
+        draw(a.right() + 11, 3);
+        for (int k = 0; k < 3; ++k) CHECK(k == axis ? v[k] > prior[k] : v[k] == prior[k]);
+        CHECK(!u.wants_keyboard());
+        draw(b.x, 1);
+        draw(b.x, 3);
+        CHECK(u.wants_keyboard() && u.editing(id * 31 + axis + 1));
+        draw(b.x, 4);
+        CHECK(!u.wants_keyboard());
+      }
+    }
+  });
+
+  test("0852: stable topic IDs and a focused panel beat the pointer with no selection", [] {
+    for (int i = 0; i < lesson_count(); ++i) {
+      CHECK(lesson(i).id && *lesson(i).id);
+      CHECK(lesson_index(lesson(i).id) == i);
+    }
+    CHECK(lesson_index("missing") == -1);
+    Editor ed;
+    Kb::inspector(ed);
+    ed.command("keymap bind window.learn F7");
+    Kb::move_into(ed, ed.window_rect_for_test(WindowKind::Inspector));
+    Kb::key(ed, platform::KEY_F6);
+    CHECK(!Kb::focus(ed).empty() && !ed.ui_for_test().wants_keyboard());
+    Kb::move_into(ed, ed.window_rect_for_test(WindowKind::Scene));
+    Kb::key(ed, platform::KEY_F7);
+    CHECK(ed.lesson_for_test() == lesson_index("objects"));
+    ed.clear_selection_for_test();
+    ed.command("window UV Editor");
+    Kb::settle(ed);
+    const Recti uv = ed.window_rect_for_test(WindowKind::UVEditor);
+    CHECK(!uv.empty());
+    Kb::move_into(ed, uv);
+    Kb::key(ed, platform::KEY_F7);
+    CHECK(ed.lesson_for_test() == lesson_index("uv") && !ed.active_object_for_test());
+  });
+
+  test("0852: an unrelated hover timer cannot replace the focused reason in either draw order", [] {
+    for (bool first : {true, false}) {
+      ui::Context u;
+      u.brief_tips = true;
+      Image image;
+      image.resize(520, 210);
+      const Recti disabled{10, 10, 200, 26};
+      u.focus_first_in(disabled);
+      for (double t : {1.0, 2.0, 3.0}) {
+        u.in.mx = 295;
+        u.in.my = 20;
+        u.begin_frame(&image, t);
+        auto hover = [&] {
+          u.button({280, 10, 110, 26}, "Other");
+          u.tooltip("Ordinary help.");
+        };
+        if (!first) hover();
+        u.button_enabled(disabled, "Unwrap", false, "Select a mesh.\nTry the Hierarchy.");
+        if (first) hover();
+        u.end_frame();
+      }
+      CHECK(u.tooltip_text_for_test() == "Select a mesh.\nTry the Hierarchy.");
+    }
+  });
+
+  test("0852: busy job tray and hidden hints leave focused reasons and their Learn shortcut available", [] {
+    Editor ed;
+    Fix::open(ed, 1024, 640, 1.0f);
+    ed.command("ui guidance hints off");
+    ed.command("ui guidance brief on");
+    ed.command("keymap bind window.learn F7");
+    ed.command("favorite Unwrap (LSCM)");
+    ed.clear_selection_for_test();
+    auto job = std::make_shared<Editor::PackageJob>();
+    job->path = "A long package name for the occupied status bar.unitypackage";
+    ed.set_package_job_for_test(job);  // Deterministic tray occupancy without a worker.
+    Kb::settle(ed);
+    const auto steps = ed.undo_steps_for_test();
+    Kb::key(ed, platform::KEY_Q, platform::MOD_SHIFT);
+    Kb::key(ed, platform::KEY_TAB);
+    Recti r;
+    CHECK(ed.button_rect_for_test("job:tray", r) && !ed.button_rect_for_test("status:hint", r));
+    CHECK(ed.ui_for_test().tooltip_text_for_test() == "No mesh selected. Select a mesh in the Hierarchy.");
+    Kb::key(ed, platform::KEY_F7);
+    CHECK(ed.lesson_for_test() == lesson_index("uv") && !ed.ui_for_test().any_popup_open());
+    CHECK(ed.undo_steps_for_test() == steps && ed.last_palette_command_for_test().empty());
+    CHECK(!ed.active_object_for_test() && !job->cancel.load());
+    ed.set_package_job_for_test(nullptr);
+  });
+
+  test("0863: Edit and Help keep complete transform and welcome labels on all sweep displays", [] {
+    for (const auto &c : sweep_displays(true)) {
+      Editor ed;
+      setup_editor(ed, c.w, c.h, c.theme, c.scale);
+      ed.command("layout Default");
+      ed.command("select Cube");
+      ed.step_frame_headless();
+      auto check_row = [&](const std::string &label, size_t menus) {
+        r34_steps(ed, 2);
+        const auto &u = ed.ui_for_test();
+        const auto &popups = u.popup_rects();
+        CHECK(popups.size() == menus);
+        for (const auto &p : popups) CHECK(inside(p, {0, 0, c.w, c.h}));
+        Recti r;
+        const bool found = ed.button_rect_for_test("menu:" + label, r);
+        CHECK(found && !popups.empty() && inside(r, popups.front()));
+        if (found) CHECK(ed.text_width_for_test(label) <= r.w - u.px(30));
+      };
+      const std::string transform = "Blender Transform Keys (R rotate, S scale, T Scale tool)";
+      click_key(ed, "menubar:Edit", false);
+      check_row(transform, 1);
+      click_key(ed, "submenu:Editor Feel", true);
+      check_row(transform, 2);
+      close_all(ed);
+      close_all(ed);
+      click_key(ed, "menubar:Help", false);
+      check_row("Welcome: Where Are You Coming From...", 1);
+    }
+  });
+
+  test("0863: keyboard focus, disabled action, pointer recovery and panel contrast on all sweep displays", [] {
+    using namespace platform;
+    const std::string why = "No mesh selected. Select a mesh in the Hierarchy.";
+    const std::string action = "palette:Unwrap (LSCM)";
+    std::set<std::string> seen;
+    for (const auto &c : sweep_displays(true)) {
+      const auto display = strprintf("%dx%d %s x%g", c.w, c.h, c.theme, c.scale);
+      std::printf("    0863 %s\n", display.c_str());
+      seen.insert(display);
+      Editor ed;
+      setup_editor(ed, c.w, c.h, c.theme, c.scale);
+      const auto &u = ed.ui_for_test();
+      CHECK(ed.theme_name_for_test() == c.theme && u.scale == c.scale);
+      CHECK(ui::contrast_ratio(u.theme.text, u.theme.panel) >= 4.5);
+      CHECK(ui::contrast_ratio(u.theme.text_dim, u.theme.panel) >= 4.5);
+      const Recti screen{0, 0, c.w, c.h};
+      // Check the actual Inspector allocation alongside 0854's isolated boundary drags.
+      ed.command("select Cube");
+      Kb::settle(ed);
+      Recti position{};
+      CHECK(ed.button_rect_for_test("transform:Position", position) && inside(position, screen));
+      Recti title{};
+      CHECK(ed.button_rect_for_test("label:Position", title) && !title.empty());
+      std::vector<Recti> axes, numbers;
+      for (const auto &control : u.controls) {
+        if (control.layer || !inside(control.r, position)) continue;
+        if (std::string(control.kind) == "draglabel") axes.push_back(control.r);
+        if (std::string(control.kind) == "number") numbers.push_back(control.r);
+      }
+      CHECK(axes.size() == 3 && numbers.size() == 3);
+      if (axes.size() == 3 && numbers.size() == 3)
+        for (int i = 0; i < 3; ++i) {
+          CHECK(title.intersect(axes[i]).empty() && title.intersect(numbers[i]).empty());
+          if (i) CHECK(numbers[i - 1].bottom() <= axes[i].y || numbers[i - 1].right() <= axes[i].x);
+          CHECK(std::min(axes[i].w, axes[i].h) >= target_limit(c.scale));
+          CHECK(axes[i].right() == numbers[i].x && numbers[i].w >= ed.text_width_for_test("0000"));
+        }
+      ed.command("favorite Unwrap (LSCM)");
+      ed.clear_selection_for_test();
+      Kb::settle(ed);
+      const auto steps = ed.undo_steps_for_test();
+      Kb::key(ed, KEY_Q, MOD_SHIFT);
+      Kb::key(ed, KEY_TAB);
+      const auto focus = Kb::focus(ed);
+      CHECK(focus.w > 0 && focus.h > 0 && inside(focus, screen));
+      CHECK(u.tooltip_text_for_test() == why);
+      Kb::key(ed, KEY_ENTER);
+      CHECK(u.any_popup_open() && ed.last_palette_command_for_test().empty());
+      Kb::key(ed, KEY_ESCAPE);
+      CHECK(!u.any_popup_open() && ed.undo_steps_for_test() == steps);
+
+      Kb::key(ed, KEY_F3);
+      Kb::type(ed, "unwrap");
+      Kb::settle(ed, 1);
+      Recti row{}, footer{};
+      CHECK(ed.button_rect_for_test(action, row) && inside(row, screen) && row.h >= target_limit(c.scale));
+      CHECK(ed.button_rect_for_test("palette:" + why, footer) && inside(footer, screen) && footer.y >= row.bottom());
+      click_key(ed, action, false);
+      CHECK(u.any_popup_open() && ed.last_palette_command_for_test().empty() && ed.undo_steps_for_test() == steps);
+      ed.command("select Cube");
+      Kb::settle(ed, 1);
+      CHECK(ed.button_rect_for_test(action, row) && !ed.button_rect_for_test("palette:" + why, footer));
+      click_key(ed, action, false);
+      Kb::settle(ed, 1);
+      CHECK(!u.any_popup_open() && ed.last_palette_command_for_test() == "uv unwrap");
+      CHECK(ed.undo_steps_for_test() == steps + 1 && ed.undo_label_for_test(0) == "UV: unwrap");
+    }
+    CHECK(seen.size() == 12);
+  });
+
+  test("0863: narrow docks keep origin, editing, rendering and bridge button captions whole", [] {
+    for (const char *theme : {"Dark", "Light"}) {
+      Editor ed;
+      setup_editor(ed, 1024, 640, theme, 1.5f);
+      ed.command("layout Default");
+      ed.command("select Cube");
+      Kb::settle(ed);
+      const auto origin = Fix::named(ed, "Edit Origin");
+      CHECK(!origin.empty() && Fix::whole(ed, origin));
+      ed.command("origin edit on");
+      Kb::settle(ed);
+      const auto done = Fix::named(ed, "Done");
+      CHECK(done.find("(Esc)") != std::string::npos && Fix::whole(ed, done));
+      Kb::key(ed, platform::KEY_ESCAPE);
+      Kb::settle(ed);
+      CHECK(Fix::named(ed, "Edit Origin") == origin);
+
+      auto open = [&](const char *window) {
+        ed.command("layout Default");
+        ed.command(std::string("window ") + window);
+        Kb::settle(ed);
+      };
+      open("Editing");
+      for (const char *key : {"Open...", "Render", "Export...", "Save"}) CHECK(Fix::whole(ed, key));
+      open("Live Link");
+      for (const char *key : {"Blender", "Unity Project...", "Godot Project...", "Unreal Project..."}) CHECK(Fix::whole(ed, key));
+      open("Render");
+      for (const char *key : {"Render", "Preview", "Stop", "Save..."}) CHECK(Fix::whole(ed, key));
+      ed.command("layout Lighting & Rendering");
+      Kb::settle(ed);
+      auto sequence = Fix::named(ed, "Render Camera Sequence");
+      if (sequence.empty()) sequence = Fix::named(ed, "Render Sequence");
+      CHECK(!sequence.empty() && Fix::whole(ed, sequence));
+    }
+  });
+
+  test("0850: typing in a palette field keeps editor shortcuts from dispatching", [] {
+    Editor ed;
+    ed.init_headless(1200, 800);
+    ed.command("select Cube");
+    Kb::settle(ed);
+    const auto steps = ed.undo_steps_for_test();
+    const auto *cube = ed.active_object_for_test();
+    CHECK(cube);
+    Kb::key(ed, platform::KEY_F3);
+    Kb::type(ed, "cube");
+    CHECK(ed.ui_for_test().wants_keyboard());
+    Kb::key(ed, platform::KEY_D, platform::MOD_CTRL);
+    CHECK(ed.ui_for_test().wants_keyboard() && ed.ui_for_test().any_popup_open());
+    Kb::key(ed, platform::KEY_ESCAPE);
+    CHECK(!ed.ui_for_test().any_popup_open() && ed.active_object_for_test() == cube);
+    CHECK(ed.undo_steps_for_test() == steps && ed.last_palette_command_for_test().empty());
+  });
+
+  test("0850: keyboard users can read an unavailable Quick Favorite without firing it", [] {
+    Editor ed;
+    ed.init_headless(1200, 800);
+    ed.command("favorite Unwrap (LSCM)");
+    ed.clear_selection_for_test();
+    Kb::settle(ed);
+    const auto steps = ed.undo_steps_for_test();
+    Kb::key(ed, platform::KEY_Q, platform::MOD_SHIFT);
+    Kb::key(ed, platform::KEY_TAB);
+    CHECK(ed.ui_for_test().tooltip_text_for_test() == "No mesh selected. Select a mesh in the Hierarchy.");
+    Kb::key(ed, platform::KEY_ENTER);
+    CHECK(ed.ui_for_test().any_popup_open() && ed.last_palette_command_for_test().empty());
+    CHECK(ed.undo_steps_for_test() == steps);
+    Kb::key(ed, platform::KEY_ESCAPE);
+    CHECK(!ed.ui_for_test().any_popup_open());
+  });
+
+  test("0847: enabled and disabled icon buttons reserve the same pixels and keep narrow labels inside the button", [] {
+    const std::string word = "Update Lighting";
+    for (float scale : {1.0f, 1.5f}) {
+      ui::Context u;
+      u.scale = scale;
+      // Only the layout should affect this comparison. The normal theme intentionally uses different ink and backgrounds.
+      u.theme.text_dim = u.theme.text_bright;
+      u.theme.strip = u.theme.button;
+      const int fit = u.font.text_width(word) + u.px(8);
+      auto draw = [&](int width, bool enabled, ui::Icon icon, bool clipped) {
+        Image img;
+        img.resize(512, 100);
+        const Recti r{40, 20, width, u.px(32)};
+        u.begin_frame(&img, 0.0);
+        u.canvas.fill_rect({0, 0, 512, 100}, 0xFF010203u);
+        if (clipped) u.canvas.push_clip(r);
+        u.button_enabled(r, word, enabled, "Requires a light.", false, icon);
+        if (clipped) u.canvas.pop_clip();
+        u.end_frame();
+        return img.pixels;
+      };
+      for (bool enabled : {false, true}) {
+        const auto icon = ui::Icon::Lightbulb;
+        CHECK(draw(fit, enabled, icon, false) == draw(fit, enabled, ui::Icon::None, false));
+        CHECK(draw(fit + u.px(48), enabled, icon, false) != draw(fit + u.px(48), enabled, ui::Icon::None, false));
+        for (int w : {u.px(10), fit / 2, fit, fit + u.px(48)}) {
+          const auto pixels = draw(w, enabled, icon, false);
+          CHECK(pixels == draw(w, enabled, icon, true));
+          CHECK(pixels == draw(w, !enabled, icon, false));
+        }
+      }
+    }
+  });
+
+  test("0847: focus explains an elided disabled button and neither Enter nor a click activates it", [] {
+    ui::Context u;
+    Image img;
+    img.resize(480, 150);
+    const Recti r{30, 30, 72, 26};
+    const std::string label = "Update Lighting";
+    const char *why = "Requires a light.";
+    double t = 0;
+    auto draw = [&](bool enabled) {
+      t += 0.1;
+      u.begin_frame(&img, t);
+      bool hit = u.button_enabled(r, label, enabled, why, false, ui::Icon::Lightbulb);
+      u.end_frame();
+      return hit;
+    };
+    CHECK(!draw(false));
+    u.focus_first_in({0, 0, 480, 150});
+    CHECK(!draw(false));
+    CHECK(u.focus_rect_for_test().w == r.w);
+    const auto tip = u.tooltip_text_for_test();
+    CHECK(tip.find(label) != std::string::npos && tip.find(why) != std::string::npos);
+    u.in.key_pressed[platform::KEY_ENTER] = true;
+    CHECK(!draw(false));
+    CHECK(!u.in.key_pressed[platform::KEY_ENTER]);
+    u.in.key_pressed[platform::KEY_ENTER] = true;
+    CHECK(draw(true));
+    u.in.mx = r.x + 5;
+    u.in.my = r.y + 5;
+    u.in.pressed[0] = true;
+    CHECK(!draw(false));
+    CHECK(!u.in.pressed[0]);
+    u.in.released[0] = true;
+    CHECK(!draw(false));
+  });
+
+  test("0847: elision preserves the previous whole UTF-8 prefixes at every available width", [] {
+    ui::Context u;
+    const std::string label = "A  \xC3\xA9 \xE7\x8C\xAB  \xF0\x9F\x8C\x90  Light  ";
+    // db082145, Context::elide. Keep the slow oracle independent of the new glyph scan.
+    auto previous = [&](int room) {
+      std::string s = label;
+      if (u.font.text_width(s) <= room) return s;
+      while (!s.empty() && u.font.text_width(s + "...") > room) {
+        while (!s.empty() && ((unsigned char)s.back() & 0xC0) == 0x80) s.pop_back();
+        if (!s.empty()) s.pop_back();
+      }
+      while (!s.empty() && s.back() == ' ') s.pop_back();
+      return s.empty() ? std::string() : s + "...";
+    };
+    for (int w = -1; w <= u.font.text_width(label) + 1; ++w) CHECK(u.elide(label, w) == previous(w));
   });
 }

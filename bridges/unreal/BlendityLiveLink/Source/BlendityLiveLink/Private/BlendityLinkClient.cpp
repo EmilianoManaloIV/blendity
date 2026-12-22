@@ -92,7 +92,11 @@ void FBlendityLinkClient::FinishConnect()
 		bPending = false;
 		const std::string Hello = blendity_link::hello(TCHAR_TO_UTF8(*(TEXT("Unreal ") + FEngineVersion::Current().ToString(EVersionComponent::Patch))));
 		int32 Sent = 0;
-		Socket->Send((const uint8*)Hello.data(), (int32)Hello.size(), Sent);
+		if (!Socket->Send((const uint8*)Hello.data(), (int32)Hello.size(), Sent) || Sent != (int32)Hello.size())
+		{
+			Disconnect(TEXT("Blendity could not send the receiver capabilities"));
+			return;
+		}
 		Stream = blendity_link::Stream();
 		Applier = MakeUnique<FBlendityLinkApplier>(GEditor ? GEditor->GetEditorWorldContext().World() : nullptr);
 		Messages = 0;

@@ -24,6 +24,10 @@ struct ReflectionProbeBake {
   int size = 0;
   std::vector<Vec3> faces[6];
   bool from_unity = false;
+  // Optional native capture metadata. Legacy and externally supplied cubes have no recorded pose.
+  bool has_capture = false;
+  Vec3 capture_eye;
+  float capture_near = 0, capture_far = 0;
   bool valid(std::string &why) const;
   Vec3 sample(Vec3 dir) const;  // bilinear, on the face the direction leaves through
 };

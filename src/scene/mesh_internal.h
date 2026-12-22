@@ -11,6 +11,9 @@
 
 namespace bl::meshops {
 
+// Shared by individual and batched edge splits to keep positions bit-identical.
+Vec3 split_edge_position(Vec3 a, Vec3 b, float t);
+
 // Retained endpoints keep their exact float bits, including very small channels.
 inline Vec4 blend_corner(Vec4 a, Vec4 b, float t) {
   if (t == 0) return a;

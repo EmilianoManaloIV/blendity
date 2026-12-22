@@ -123,13 +123,44 @@ moves scaled to its height and an A pose's arm drop reconciled with a T pose as 
 \cite{UnityHumanoidAvatars}; the new clip is saved beside the source's, set on the rig and opened. Fingers, the face
 and IK are not carried.
 
+\subsection*{Trying a motion before saving}
+Open \menu{Animation > Motion Library} and choose \ui{Walking Loop}. The neutral skeleton works offline.
+Select a character and choose \ui{Selected Rig} to preview on a copy. Hover over the target to see the
+mapped bones. To correct a mapping, return to Animation and use \menu{Puppet > Handle Bones} on the rig.
+Audition again after a correction.
+
+Drag the frame slider to pause and scrub. Toggle \ui{With Travel} to try the walk in place.
+The speed slider affects playback only. Choose \ui{Save New Clip} for the selected rig and repeat with
+\ui{Friendly Wave}. Each save creates a separate file in \code{Assets/Animations}. Cancelling the preview
+leaves those files in place.
+
+\ui{Review Local Pack} accepts a single \code{.blmotion} data file up to 64~KiB. Verify permission and
+credit before installing. \ui{Open Mixamo} opens the provider in a browser. Bring permitted downloads
+into the project separately through \menu{File > Import}.
+
 \section{Sequencing clips}
 \menu{Window > Sequencer} is a Premiere-style timeline for clips (instead of a state machine): press \ui{Create} and
 drag \code{.anim} clips from the Project window onto its tracks; each bar is a clip and the object it plays on; drag
-to move, its ends to trim; bars overlapping on one track crossfade; a higher track wins; \ui{Triggers} (a key, a clip,
+to move, its ends to trim; bars overlapping on one track crossfade; a higher ordinary track wins; \ui{Triggers} (a key, a clip,
 blend seconds) jump to a clip in Play. The Sequencer also holds storyboard cards and camera cuts for animatics, WAV
 sound mixed into Render Animation's video, footage, keyed opacity and transform, \ui{Add Edit} (\key{Alt+B}) and
 \ui{Ripple Delete} (\key{Shift+Delete}).
+
+\subsection*{Adding a wave to a walk}
+\begin{enumerate}
+  \item Drag the walk and wave to separate tracks. Set \ui{Object} on both bars to the same uniquely
+    named character. Leave the walk on the base track. At 60 frames per second, set the speed of a
+    30-frame-per-second clip to 0.5 for its original pace.
+  \item Select the wave and choose \menu{Motion Layer > Upper Body}. Scrub past the start and end.
+    Check the wrists and feet. Both clips need all three Euler rotation axes on each affected bone.
+    The base supplies the hips and travel.
+  \item Adjust \ui{Layer Weight}, \ui{Fade In} and \ui{Fade Out}. Fades use sequence frames.
+    Choose \ui{Custom Mask} and \ui{Custom Bones} to narrow the effect. \ui{Additive} applies the turn
+    from rest. \ui{Solo} keeps the base and the soloed layers. Drag track names to change the order.
+  \item Choose \ui{Bake New Clip} for a separate copy sampled before IK. Use continuous transform channels
+    from frame zero, up to 1,800 frames and 512 channels. Keep the editable sequence. Older editors
+    can ignore the masks and play the bars as ordinary tracks.
+\end{enumerate}
 
 \begin{fromnote}{Where it comes from}
 Bones, skins and IK follow Blender's \cite{Blender2026, Welman1993Inverse}; the weights are Epic's inpainting

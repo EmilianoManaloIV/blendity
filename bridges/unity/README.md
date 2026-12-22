@@ -27,7 +27,7 @@ in the project. Moving a file outside the mesh folder makes the next full update
 
 ## Bring in baked lighting
 
-With Live Link 1.2.0 connected, turn on **Contribute GI** for a mesh in Blendity, then use
+With Live Link 1.2.0 or later connected, turn on **Contribute GI** for a mesh in Blendity, then use
 **Generate Lighting** in the Lighting window. Unity applies the finished bake automatically.
 Find the HDR texture assets in **Assets > Blendity Live Link > Lightmaps**. The corresponding
 mesh assets carry the baked charts in UV2. Save the Unity scene to keep these links on reopen.
@@ -109,3 +109,13 @@ and scales come across as the same numbers.
 - Without Unity: `ReplayCheck/ReplayCheck.cs` runs the package's framing, JSON and glTF reading on the same session
   with any C# compiler (its header has the command); `ReplayCheck.exe --live <python> <repository's blendity folder>`
   finds the stand-in Live Link (`tools/livelink_fake_server.py`) through the discovery file twice, as the package does.
+
+## Compound collision
+
+Use **Auto Colliders** on a static mesh in Blendity. Preview the fit and check the opening before applying it. Live Link creates one marked child per part under the linked object. Changing or removing the fit replaces those generated children. Keep hand-authored collision on separate objects. A receiver without compound support can show no collision. Verify the opening and the solid edges in Play Mode.
+
+With the v2 Live Link extension, boxes, spheres and Y capsules use native Unity colliders. A convex hull uses a convex MeshCollider. Static owners must have no Rigidbody or ArticulationBody in their parent chain. Avoid shear and use uniform scale for spheres and capsules. A rejected update clears the whole linked set for that owner. Check the Console for the owner ID and reason, correct the input and reconnect to request a fresh snapshot.
+
+- Leave a material key empty for the project default. Otherwise supply a Unity physics material GUID (32 hexadecimal digits), or put a unique asset label such as **BlendityCollider-stone** on the physics material for key **stone**. Label keys allow 1 to 64 ASCII letters, digits, underscores or hyphens. The asset supplies friction, bounce and combine settings.
+- Layer numbers map directly to Unity layers. Mask bits exclude unwanted layers on the generated collider. The project collision matrix must allow the requested pairs. The bridge leaves that matrix unchanged. Triggers use **Is Trigger**. For trigger callbacks use a compatible moving body on the other object.
+- File import carries geometry only. The Unity export profile writes one named convex mesh per supported part, for example **Door_part_5_Collider**. Use Live Link to transfer native primitives and per-part physics settings.

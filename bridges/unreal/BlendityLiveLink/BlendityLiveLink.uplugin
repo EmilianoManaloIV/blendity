@@ -1,7 +1,7 @@
 {
 	"FileVersion": 3,
-	"Version": 2,
-	"VersionName": "1.1.0",
+	"Version": 3,
+	"VersionName": "1.2.1",
 	"FriendlyName": "Blendity Live Link",
 	"Description": "Follow the scene open in Blendity live in the Unreal Editor (blendity-livelink/1): objects, meshes, moving vertices, materials, lights, cameras, poses. Connects by itself while Blendity's Live Link runs. One way: Blendity is the source.",
 	"Category": "Editor",

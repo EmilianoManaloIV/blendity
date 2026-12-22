@@ -4,7 +4,7 @@
 extends RefCounted
 
 const PROTOCOL := "blendity-livelink/1"
-const BRIDGE_VERSION := "1.1"
+const BRIDGE_VERSION := "1.2.1"
 
 
 static func file_path() -> String:
@@ -29,6 +29,8 @@ static func read() -> Dictionary:
 	return {"port": port, "scene": str(j.get("scene", "")), "app": str(j.get("app", ""))}
 
 
-## The line a bridge sends first: who it is (Blendity's Live Link window lists it; nothing else reads it).
+## Offer only the native features this receiver can bind.
 static func hello(app: String) -> PackedByteArray:
-	return (JSON.stringify({"t": "client", "app": app, "bridge": BRIDGE_VERSION, "caps": ["skins"]}) + "\n").to_utf8_buffer()  # (round 378: it skins)
+	var offer := {"t": "client", "app": app, "bridge": BRIDGE_VERSION, "caps": ["skins"],
+		"ac": preload("link_colliders.gd").OFFER}
+	return (JSON.stringify(offer) + "\n").to_utf8_buffer()

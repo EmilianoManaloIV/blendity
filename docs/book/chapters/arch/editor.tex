@@ -52,10 +52,10 @@ history, answers an unknown command with the nearest known ones, and since \rnd{
 there: a test keeps every one reachable from a menu, a button or a field.
 
 \section{The Learn tab}
-\code{editor/learn.cpp} renders 61 lessons from \code{lessons.cpp}, each connecting a Unity concept, the Blender
+\code{editor/learn.cpp} renders the lessons from \code{lessons.cpp}, each connecting a Unity concept, the Blender
 concept with the source folder it lives in, and the theory in the reference books \cite{MarschnerShirley2021,
 Gregory2018vol1, Gregory2018vol2}, with Try-it buttons that run console commands, questions that reveal their
-answers, and a References lesson of the papers behind the features. Every new feature adds a lesson; the user guide
+answers, and a References lesson of the papers behind the features. Stable topic identifiers link controls to lessons. The user guide
 names the lesson for each chapter, and Index C of that guide lists each lesson's sources.
 
 \section{Where the HCI work lives}
@@ -98,6 +98,18 @@ the mouse user never sees the ring. A new widget calls \code{record\_control} an
 the audits then see it. A dropdown can be grouped: an option that starts with \code{ui::kComboHeading} or
 \code{kComboSeparator} is drawn but not chosen and the arrows step over it.
 
+\subsection*{Following a command through the editor}
+The palette, Quick Favorites and UV controls ask the same owner whether Unwrap can run
+(\adr{0192}). An unavailable command retains its caption, a reason and a next step. The active
+keyboard control takes priority over the pointer for contextual help. A popup remembers where focus
+should return, including when a choice opens a dialog.
+
+The Studio check in \code{tests/test\_hci.cpp} (task 0863) tries three sizes, two scales and two themes.
+It measures the Inspector's axis targets separately from adjacent number fields, checks normal and dim
+panel text contrast, then exercises an unavailable command from the keyboard and pointer. Selecting a
+mesh enables a single operation with one Undo entry. These are headless checks. Physical touch,
+screen readers and detached displays require separate observation.
+
 \section{The job tray and the landing frame}
 A long job (a bake, a remesh, a render, an export, a Blockout build) is one row of the job tray with its progress and
 Cancel; it runs on a worker and \emph{lands} on the main thread in one frame. The responsiveness budget (\adr{0105}) is the
@@ -105,6 +117,10 @@ rule behind the tray: a frame while a job runs stays under 50 ms, and the one fr
 100 ms. Pass~25 therefore judged an import or a bake by its longest frame, not its total, and split what ended in one
 big frame (the Unity export's folder walk, \code{budget pc}'s count, a bake's files, the lightmap pages sent to the card
 before the bake lands, \adr{0140}).
+
+The Console keeps up to 64 session actions (\adr{0193}). Mesh jobs report whether a change landed,
+failed, was cancelled or was superseded. A remedy runs at most once. The Console log supplies details
+for jobs that have no more specific outcome.
 
 \section{Skinning on the card in the editor}
 A posed character in a card view is drawn from a \emph{stand-in}: the gather (\code{render\_deferred}) keeps the rest render

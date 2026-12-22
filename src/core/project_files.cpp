@@ -9,7 +9,7 @@
 #include <ctime>
 #include <atomic>
 #include <cerrno>
-#include <iterator>
+#include <cstring>
 #include <stdexcept>
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -108,14 +108,32 @@ std::string relative_scene(const Path &root, const Path &scene) {
   return {};
 }
 
-bool valid_snapshot(const Path &path) {
+bool valid_snapshot(const disk::directory_entry &entry) {
+  const auto &path = entry.path();
   auto name = path.filename().u8string();
   if (name.size() < 26 || name.compare(0, 5, "auto-") || path.extension() != ".scene") return false;
   if (name.find_first_not_of("0123456789", 5) != 19 || name[19] != '-') return false;
   auto end = name.find_first_not_of("0123456789", 20);
   if (end == name.npos || end < 35 || end > 39 || name[end] != '-' || name.size() > end + 55 ||
       name.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_", end + 1) != name.size() - 6) return false;
-  return disk::is_regular_file(disk::symlink_status(path));
+  // A disappearing or empty entry must not displace a finished checkpoint.
+  std::error_code ec;
+  return disk::is_regular_file(entry.symlink_status(ec)) && !ec && entry.file_size(ec) > 0 && !ec;
+}
+
+bool matches_checkpoint(const Path &path, const std::string &bytes) {
+  std::error_code ec;
+  if (disk::file_size(path, ec) != bytes.size() || ec) return false;
+  std::ifstream in(path, std::ios::binary);
+  char block[64 * 1024];
+  for (size_t offset = 0; offset < bytes.size();) {
+    const auto count = std::min(sizeof(block), bytes.size() - offset);
+    if (!in.read(block, static_cast<std::streamsize>(count)) ||
+        std::memcmp(block, bytes.data() + offset, count) != 0) return false;
+    offset += count;
+  }
+  // The file may have grown since the size check.
+  return in.peek() == std::char_traits<char>::eof() && in.eof() && !in.bad();
 }
 
 std::string header(const Path &p) {
@@ -203,12 +221,17 @@ bool remember(const std::string &folder, const std::string &scene, std::string &
   return true;
 } catch (const std::exception &e) { error = e.what(); return false; }
 
-std::string entry(const std::string &folder) try {
+std::string entry(const std::string &folder, std::string *unavailable) try {
+  if (unavailable) unavailable->clear();
   auto root = disk::absolute(disk::u8path(folder)).lexically_normal();
   auto data = header(root / manifest);
+  if (unavailable && !data.empty() && data != signature) *unavailable = "Invalid entry in Blendity.project";
   if (data.size() <= sizeof(signature) || data.back() != '\n') return {};
   Path rel = disk::u8path(data.substr(sizeof(signature)-1, data.size()-sizeof(signature)));
-  if (!safe_relative(rel) || relative_scene(root, root / rel) != rel.generic_u8string()) return {};
+  if (!safe_relative(rel)) return {};
+  if (unavailable) *unavailable = rel.generic_u8string();
+  if (relative_scene(root, root / rel) != rel.generic_u8string()) return {};
+  if (unavailable) unavailable->clear();
   return (root / rel).generic_u8string();
 } catch (...) { return {}; }
 
@@ -216,7 +239,8 @@ bool recovery_path(const std::string &folder, const std::string &path) try {
   auto p = disk::absolute(disk::u8path(path));
   const auto dir = p.parent_path().lexically_normal();
   return dir.filename() == recovery && real_dir(dir) &&
-         disk::canonical(p.parent_path()) == disk::canonical(disk::u8path(folder)) / recovery && valid_snapshot(p);
+         disk::canonical(p.parent_path()) == disk::canonical(disk::u8path(folder)) / recovery &&
+         valid_snapshot(disk::directory_entry(p));
 } catch (...) { return false; }
 
 std::vector<std::string> history(const std::string &folder) try {
@@ -224,7 +248,7 @@ std::vector<std::string> history(const std::string &folder) try {
   auto dir = disk::absolute(disk::u8path(folder)) / recovery;
   if (!real_dir(dir)) return {};
   for (const auto &e : disk::directory_iterator(dir))
-    if (valid_snapshot(e.path())) out.push_back(e.path().generic_u8string());
+    if (valid_snapshot(e)) out.push_back(e.path().generic_u8string());
   std::sort(out.rbegin(), out.rend());
   return out;
 } catch (...) { return {}; }
@@ -236,10 +260,7 @@ bool checkpoint(const std::string &folder, const std::string &label, const std::
   if (disk::create_directory(dir)) sync_dir(root);
   if (!real_dir(dir)) return error = "Recovery requires a local folder inside the project.", false;
   auto previous = history(folder);
-  if (!previous.empty() && disk::file_size(disk::u8path(previous.front())) == bytes.size()) {
-    std::ifstream in(disk::u8path(previous.front()), std::ios::binary);
-    if (std::equal(bytes.begin(), bytes.end(), std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>())) return true;
-  }
+  if (!previous.empty() && matches_checkpoint(disk::u8path(previous.front()), bytes)) return true;
   std::string name;
   for (unsigned char c : label) {
     if (name.size() >= 48) break;
@@ -260,7 +281,9 @@ bool checkpoint(const std::string &folder, const std::string &label, const std::
   publish(dst, bytes);
   for (size_t i = retained - 1; i < previous.size(); ++i) {
     auto old = disk::u8path(previous[i]);
-    if (valid_snapshot(old)) disk::remove(old);
+    std::error_code ec;
+    const disk::directory_entry candidate(old, ec);
+    if (!ec && valid_snapshot(candidate)) disk::remove(old);
   }
   return true;
 } catch (const std::exception &e) { error = e.what(); return false; }

@@ -3,7 +3,249 @@
 #include "test_common.h"
 #include "../src/scene/humanoid.h"
 
+namespace {
+void fit_box(Mesh &m, Vec3 center, Vec3 size) {
+  const auto box = primitives::cube(1.f);
+  const auto start = (uint32_t)m.positions.size();
+  for (auto v : box->positions) m.add_vert(v * size + center);
+  for (size_t i = 0; i < box->face_count(); i++) {
+    const auto *v = box->face_verts(i);
+    m.add_face({start + v[0], start + v[1], start + v[2], start + v[3]});
+  }
+}
+GameObject *fit_door(Scene &s) {
+  auto *g = s.create("Door");
+  auto m = std::make_shared<Mesh>();
+  fit_box(*m, {-1.25f, 1, 0}, {0.5f, 2, 0.5f});
+  fit_box(*m, {1.25f, 1, 0}, {0.5f, 2, 0.5f});
+  fit_box(*m, {0, 2.25f, 0}, {3, 0.5f, 0.5f});
+  // Deliberately no MeshRenderer. A triangle fallback cannot pass the Jolt controls.
+  g->add<MeshFilter>()->mesh = m;
+  return g;
+}
+GameObject *fit_probe(Scene &s, Vec3 p, bool moving) {
+  auto *g = s.create("Probe");
+  auto *rb = g->add<Rigidbody>();
+  rb->use_gravity = !moving;
+  rb->bounciness = 0;
+  if (moving) rb->velocity = {0, 0, 4};
+  auto *col = g->add<ColliderComponent>();
+  col->fit = false;
+  col->size = Vec3(0.2f);
+  g->set_local_position(p);
+  return g;
+}
+void step_fit_scene(Scene &s) {
+  PlayContext ctx;
+  s.start(ctx);
+  CHECK(s.physics != nullptr);
+  ctx.dt = 1.f / 60.f;
+  for (int i = 0; i < 90; i++) s.update(ctx);
+}
+}  // namespace
+
 static void physics_tests() {
+  test("0871: a connected doorway keeps the opening, and a tapered mesh flags sampled coverage", [] {
+    Scene s;
+    auto *g = s.create("Connected");
+    auto *f = g->add<MeshFilter>();
+    auto m = f->mesh = std::make_shared<Mesh>();
+    const Vec2 outline[] = {{-1.5f, 0}, {-1, 0}, {-1, 2}, {1, 2}, {1, 0}, {1.5f, 0}, {1.5f, 2.5f}, {-1.5f, 2.5f}};
+    for (float z : {-0.25f, 0.25f})
+      for (auto p : outline) m->add_vert({p.x, p.y, z});
+    m->add_face({7, 6, 5, 4, 3, 2, 1, 0});
+    m->add_face({8, 9, 10, 11, 12, 13, 14, 15});
+    for (uint32_t a = 0; a < 8; a++) {
+      const uint32_t b = (a + 1) % 8;
+      m->add_face({a, b, b + 8, a + 8});
+    }
+    std::string error;
+    ColliderFit fit;
+    CHECK(!preview_compound(*g, 2, 0, fit, error));
+    CHECK(preview_compound(*g, 3, 0, fit, error) && !fit.sampled);
+    CHECK(fit.parts.size() == 3);
+    auto hit = [&](Vec3 v) {
+      for (const auto &p : fit.parts)
+        if (collider_contains(p, v)) return true;
+      return false;
+    };
+    CHECK(hit({1.25f, 1, 0}) && hit({-1.25f, 1, 0}) && hit({0, 2.25f, 0}));
+    CHECK(!hit({0, 1, 0}) && !hit({0.99f, 1.99f, 0}));
+    f->mesh = primitives::cube();
+    for (auto &v : f->mesh->positions)
+      if (v.y > 0) v.x *= 0.6f;
+    CHECK(preview_compound(*g, 32, 0, fit, error) && fit.sampled && fit.parts.size() > 1);
+  });
+  test("0871: separate posts and lintel, part budget, mirrored nonuniform scale, manual overrides and reload", [] {
+    Scene s;
+    auto *g = fit_door(s);
+    ColliderFit fit;
+    std::string error;
+    CHECK(!preview_compound(*g, 2, 0, fit, error));
+    CHECK(fit.parts.empty() && error.find("opening") != std::string::npos);
+    CHECK(preview_compound(*g, 3, 0, fit, error));
+    CHECK(fit.parts.size() == 3 && !fit.sampled && !g->get<CompoundColliderComponent>());
+    if (fit.parts.size() != 3) return;
+    g->set_local_scale({-2, 1, 3});
+    ColliderPart world;
+    CHECK(collider_world_part(g->world_matrix(), fit.parts[0], world));
+    CHECK_NEAR(world.center.x, 2.5f, 1e-5f);
+    CHECK_NEAR(world.size.z, 1.5f, 1e-5f);
+    for (const auto &p : fit.parts) CHECK(!collider_contains(p, {0, 1, 0}));
+    auto &first = fit.parts[0];
+    first.manual = true;
+    first.size.y = 1.9f;
+    const uint64_t manual = first.id;
+    first.rotation = Quat::euler({0, 45, 0});
+    CHECK(!apply_compound(*g, fit, error));  // shear
+    first.rotation = Quat::euler({0, 90, 0});
+    CHECK(apply_compound(*g, fit, error));
+    CHECK(!apply_compound(*g, fit, error));  // stale base
+    CHECK(preview_compound(*g, 3, 0.05f, fit, error));
+    if (fit.parts.size() != 3) return;
+    CHECK(fit.parts[0].id == manual && fit.parts[0].manual);
+    CHECK_NEAR(fit.parts[0].size.y, 1.9f, 1e-5f);
+    CHECK_NEAR(fit.parts[1].size.y, 2.1f, 1e-5f);
+    CHECK(apply_compound(*g, fit, error));
+    Scene back;
+    CHECK(load_scene_text(save_scene_text(s), back, error));
+    auto *door = back.find(g->id);
+    std::vector<ColliderPart> parts;
+    CHECK(door && compound_parts(*door, parts));
+    CHECK(parts.size() == 3 && parts[0].manual && parts[0].id == manual);
+    if (door && door->get<CompoundColliderComponent>()) {
+      door->get<CompoundColliderComponent>()->data += " trailing";
+      CHECK(!compound_parts(*door, parts) && parts.empty());
+    }
+  });
+  test("0871: round shapes, invalid shells, fallback, modifier count and single Collider precedence", [] {
+    Scene s;
+    auto *g = s.create("Shell");
+    auto *f = g->add<MeshFilter>();
+    std::string error;
+    ColliderFit fit;
+    f->mesh = std::make_shared<Mesh>();
+    fit_box(*f->mesh, {}, Vec3(4));
+    fit_box(*f->mesh, {}, Vec3(2));
+    CHECK(!preview_compound(*g, 32, 0, fit, error) && error.find("cavities") != std::string::npos);
+    f->mesh = primitives::plane(2, 1);
+    CHECK(!preview_compound(*g, 32, 0, fit, error));
+    f->mesh = primitives::cube();
+    f->mesh->positions[0] = f->mesh->positions[1];
+    CHECK(!preview_compound(*g, 32, 0, fit, error));
+    f->mesh = primitives::uv_sphere(1, 16, 8);
+    CHECK(preview_compound(*g, 1, 0, fit, error));
+    CHECK(fit.parts.size() == 1 && fit.parts[0].shape == 1);
+    ColliderComponent cap;
+    cap.shape = 2;
+    cap.radius = 0.5f;
+    cap.height = 3;
+    f->mesh = collider_mesh(cap, *f->mesh);
+    CHECK(preview_compound(*g, 1, 0, fit, error));
+    CHECK(fit.parts.size() == 1 && fit.parts[0].shape == 2);
+    f->mesh = primitives::cube();
+    auto *array = g->add<ArrayModifier>();
+    array->relative_offset = {2, 0, 0};
+    array->count = 2;
+    CHECK(preview_compound(*g, 3, 0, fit, error) && fit.parts.size() == 2);
+    CHECK(apply_compound(*g, fit, error));
+    CHECK(preview_compound(*g, 3, 0, fit, error));
+    array->count = 3;
+    std::vector<ColliderPart> parts;
+    CHECK(!compound_parts(*g, parts));
+    CHECK(!apply_compound(*g, fit, error));
+    CHECK(preview_compound(*g, 3, 0, fit, error) && fit.parts.size() == 3);
+    CHECK(apply_compound(*g, fit, error));
+    auto *legacy = g->add<ColliderComponent>();
+    legacy->shape = 1;
+    CHECK(!preview_compound(*g, 8, 0, fit, error));
+    CHECK(!compound_parts(*g, parts) && legacy->shape == 1);
+  });
+  test("0871: Play passes the opening and collides with both posts and the lintel", [] {
+    if (!physics_jolt_available()) return;
+    Scene s;
+    auto *g = fit_door(s);
+    ColliderFit fit;
+    std::string error;
+    CHECK(preview_compound(*g, 3, 0, fit, error) && apply_compound(*g, fit, error));
+    auto *pass = fit_probe(s, {0, 1, -2}, true);
+    auto *left = fit_probe(s, {-1.25f, 1, -2}, true);
+    auto *right = fit_probe(s, {1.25f, 1, -2}, true);
+    auto *top = fit_probe(s, {0, 2.25f, -2}, true);
+    step_fit_scene(s);
+    CHECK(pass->world_position().z > 1);
+    for (auto *p : {left, right, top}) CHECK(p->world_position().z < 0 && p->world_position().z > -0.6f);
+  });
+  test("0871: straight, L and U climbs have successive tread support in Play", [] {
+    for (int turn = 0; turn < 3; turn++) {
+      Scene s;
+      auto *g = s.create("Steps");
+      auto m = std::make_shared<Mesh>();
+      g->add<MeshFilter>()->mesh = m;
+      std::vector<GameObject *> feet;
+      for (int i = 0; i < 9; i++) {
+        const int x = !turn ? 0 : turn == 1 ? std::max(0, i - 3) : std::clamp(i - 3, 0, 2);
+        const int z = !turn ? i : turn == 1 ? std::min(i, 3) : std::min(i, 3) - std::max(i - 5, 0);
+        const float h = (i + 1) * 0.1875f;
+        fit_box(*m, {(float)x, h / 2, (float)z}, {1, h, 1});
+        feet.push_back(fit_probe(s, {(float)x, h + 0.5f, (float)z}, false));
+      }
+      std::string error;
+      ColliderFit fit;
+      CHECK(preview_compound(*g, 9, 0, fit, error) && apply_compound(*g, fit, error));
+      if (!physics_jolt_available()) continue;
+      step_fit_scene(s);
+      for (int i = 0; i < 9; i++) CHECK_NEAR(feet[(size_t)i]->world_position().y, (i + 1) * 0.1875f + 0.1f, 0.03f);
+    }
+  });
+  test("0871: Inspector preview cancellation, Apply, one Undo, Redo and explicit removal", [] {
+    Editor ed;
+    ed.init_headless(1360, 2100);
+    ed.viewport_device_for_test(1);
+    ed.set_render_cache_verify(false);
+    ed.command("create Cube");
+    ed.record_buttons_for_test(true);
+    ed.step_frame_headless();
+    auto *g = ed.active_object_for_test();
+    CHECK(g);
+    if (!g) return;
+    const auto id = g->id;
+    auto installed = [&] {
+      auto *o = ed.scene().find(id);
+      return o && o->get<CompoundColliderComponent>();
+    };
+    auto click = [&](const char *label) {
+      ed.step_frame_headless();
+      Recti r;
+      bool found = ed.button_rect_for_test(label, r);
+      CHECK(found);
+      if (found) r34_click(ed, r.x + r.w / 2, r.y + r.h / 2);
+      ed.step_frame_headless();
+    };
+    // An Inspector revision with no draft must leave the updated Scene image ready in the same frame.
+    r34_steps(ed, 3);
+    ed.command("position 0.08 0.5 0");
+    ed.step_frame_headless();
+    CHECK(ed.scene_layer_image_for_test());
+    const auto moved = r34_totals(ed);
+    r34_steps(ed, 2);
+    CHECK((r34_totals(ed) - moved).renders == 0);
+    const auto before = ed.undo_depth_for_test();
+    click("Preview Colliders");
+    click("Cancel Preview");
+    CHECK(!installed() && ed.undo_depth_for_test() == before);
+    click("Preview Colliders");
+    click("Apply Compound");
+    CHECK(installed() && ed.undo_depth_for_test() == before + 1);
+    ed.command("undo");
+    CHECK(!installed());
+    ed.command("redo");
+    CHECK(installed());
+    click("Remove Compound...");
+    click("Confirm Remove Compound");
+    CHECK(!installed());
+  });
+
   test("physics: Jolt drops a box onto a plane and it comes to rest", [] {
     if (!physics_jolt_available()) return;
     Scene s;
@@ -612,6 +854,68 @@ static void tests_round137_to_round140() {
     solve_constraints(r.s);
     return foot;
   };
+  test("0876: planted contacts on level ground and a step with a free ballistic interval", [&] {
+    for (float rise : {0.0f, 0.18f}) {
+      R136Body r;
+      // A pre-bent, unweighted leg reaches the floor. A straight single link cannot
+      // keep its tip on a fixed contact when the solve moves the hips vertically.
+      auto link = [&](GameObject *parent, const char *name, float y, float angle) {
+        auto *g = r.s.create(name, parent);
+        g->set_local_position({0, y, 0});
+        g->set_local_rotation(Quat::euler({0, 0, angle}));
+        auto *bone = g->add<Bone>();
+        bone->length = 0.75f;
+        bone->set_rest(g->local());
+        return g;
+      };
+      const float bend = std::acos(2.0f / 3) * kRad2Deg;
+      auto *thigh = link(r.lower, "Thigh", 1, 180 - bend);
+      auto *shin = link(thigh, "Shin", 0.75f, 2 * bend);
+      auto *foot = r.s.create("Foot", r.rig);
+      shin->add<IKConstraint>()->target = "Foot";
+      solve_constraints(r.s);
+      CHECK(length(body::bone_tip(*shin) - foot->world_position()) < 0.002f);
+      const auto body_model = body::build(r.s, *r.rig, 75.0f);
+      AnimationClip clip = r138_jump(r, false);
+      for (auto &contact : clip.contacts) contact.bone = "Shin";
+      auto &height = clip.track("", "Position", 1);
+      for (int f = 6; f <= 30; f++) {
+        const float y = f >= 25 ? 0.0f : f <= 15 ? (f - 5) / 10.0f : (25 - f) / 10.0f;
+        height.set_key(float(f), y + rise * std::min(f - 5, 20) / 20, AnimLinear);
+      }
+      const std::string source = save_clip_text(clip);
+      body::FlightResult result;
+      std::string error;
+      const bool ok = body::autophysics(r.s, *r.rig, clip, body_model, body::AutoPhysicsSettings(), result, error);
+      CHECK(ok && result.com_after.size() == 31);
+      CHECK(source == save_clip_text(clip));
+      if (!ok || result.com_after.size() != 31) continue;
+      AnimationClip back;
+      const auto saved = save_clip_text(result.corrected);
+      CHECK(load_clip_text(saved, back) && back.contacts.size() == 2);
+      if (back.contacts.size() != 2) continue;
+      CHECK(back.contacts[0].to == 5 && back.contacts[1].from == 25);
+      const auto com = body::com_trajectory(r.s, *r.rig, back, body_model, 0, 30, 31);
+      CHECK(com.size() == 31);
+      if (com.size() != 31) continue;
+      const float mid = 0.5f * (com[6].y + com[24].y) + 0.5f * 9.81f * 0.3f * 0.3f;
+      float slide = 0, vertical = 0;
+      int planted = 0;
+      body::for_each_frame(r.s, *r.rig, back, 0, 30, [&](int f) {
+        if (f > 5 && f < 25) return;
+        planted++;
+        for (Vec3 point : {foot->world_position(), body::bone_tip(*shin)}) {
+          const Vec3 d = point - Vec3(0, f >= 25 ? rise : 0, 0);
+          CHECK(std::isfinite(length(d)));
+          slide = std::max(slide, length(Vec3(d.x, 0, d.z)));
+          vertical = std::max(vertical, std::fabs(d.y));
+        }
+      });
+      std::printf("    step %.2f m: slide %.6f m vertical %.6f m apex error %.6f m\n", rise, slide, vertical, std::fabs(com[15].y - mid));
+      CHECK(planted == 12 && slide <= 0.002f && vertical <= (rise ? 0.005f : 0.002f));
+      CHECK(std::fabs(com[15].y - mid) <= 0.02f);
+    }
+  });
   test("autophysics: a jump keyed in straight lines comes back possible - a parabola in the air, the foot held on the ground, the clip as keyed realises it", [&] {
     R136Body r;
     GameObject *foot = r138_rig(r);
@@ -712,16 +1016,19 @@ static void tests_round137_to_round140() {
       while (ed.body_solving_for_test() && std::chrono::steady_clock::now() - t0 < std::chrono::seconds(60)) ed.step_frame_headless(), n++;
       return n;
     };
+    const auto before_ghost = save_clip_text(*clip);
     ed.command("body physics show");
     const bool started = ed.body_solving_for_test(), keeps_drawing = ed.wants_continuous_redraw_for_test();
     const int frames = run_until_solved();
     const bool shown = ed.body_ghost_for_test() && clip->find("Lower", "Position", 1) == nullptr;  // (shown only: nothing written yet)
+    CHECK(save_clip_text(*clip) == before_ghost);
     ed.command("body physics apply");
     const AnimTrack *hips = clip->find("Lower", "Position", 1);
     const float y15 = hips ? hips->sample(15.0f) : 0.0f;
     ed.command("undo");
     AnimationClipPtr after_undo = ed.anim_clip_for_test();
     const bool undone = after_undo && after_undo->find("Lower", "Position", 1) == nullptr;
+    CHECK(after_undo && save_clip_text(*after_undo) == before_ghost);
     /* Edited while it solves: the result is for the clip as it was, and isn't shown. */
     ed.command("body physics show");
     if (after_undo) {
@@ -748,6 +1055,53 @@ static void tests_round137_to_round140() {
     for (int f = 0; f <= 60; f++) clip.track("Lower/Upper", "Rotation", 2).set_key((float)f, f <= 30 ? 2.0f * f : 60.0f, AnimLinear);
     return clip;
   };
+  auto impact_recovery = [&](int last) {
+    if (!ragdoll::available()) return (void)std::printf("    skipped (Jolt required)\n");
+    R136Body r;
+    const auto b = body::build(r.s, *r.rig, 75.0f);
+    AnimationClip target;
+    target.length = (float)last;
+    target.frame_rate = 30;
+    for (int f = 0; f <= last; f++) target.track("Lower/Upper", "Rotation", 2).set_key(float(f), 15.0f, AnimLinear);
+    using E = AnimationClip::RagdollEvent;
+    auto hit = target;
+    hit.ragdoll = {{E::MotorsOff, 10, "", Vec3(0.0f)}, {E::Impulse, 10, "Upper", Vec3(20, 0, 0)}, {E::MotorsOn, 14, "", Vec3(0.0f)}};
+    auto run = [&](const AnimationClip &clip) {
+      std::vector<Vec3> tip;
+      const auto source = save_clip_text(clip);
+      body::FlightResult out;
+      std::string error;
+      const bool ok = ragdoll::simulate(r.s, *r.rig, clip, b, ragdoll::Settings(), out, error);
+      CHECK(ok && source == save_clip_text(clip));
+      if (!ok) return tip;
+      AnimationClip back;
+      const bool loaded = load_clip_text(save_clip_text(out.corrected), back);
+      CHECK(loaded);
+      if (!loaded) return tip;
+      float swing = 0, twist = 0;
+      body::for_each_frame(r.s, *r.rig, back, 0, last, [&](int) {
+        const Quat q = r.upper->local().rotation;
+        CHECK(std::fabs(q.x*q.x + q.y*q.y + q.z*q.z + q.w*q.w - 1) <= 0.001f);
+        swing = std::max(swing, std::acos(std::max(-1.0f, std::min(1.0f, q.rotate(Vec3(0, 1, 0)).y))) * kRad2Deg);
+        twist = std::max(twist, 2 * std::atan2(std::fabs(q.y), std::fabs(q.w)) * kRad2Deg);
+        tip.push_back(body::bone_tip(*r.upper));
+        CHECK(std::isfinite(length(tip.back())));
+      });
+      std::printf("    swing %.4f degrees twist %.4f degrees\n", swing, twist);
+      CHECK(swing <= 65 && twist <= 45);
+      return tip;
+    };
+    const auto baseline = run(target), response = run(hit);
+    CHECK(baseline.size() == size_t(last + 1) && response.size() == size_t(last + 1));
+    if (baseline.size() != size_t(last + 1) || response.size() != size_t(last + 1)) return;
+    float peak = 0;
+    for (int f = 10; f <= 30; f++) peak = std::max(peak, length(response[f] - baseline[f]));
+    const float residual = length(response[last] - baseline[last]), drift = length(response[last] - response[last - 1]);
+    std::printf("    peak %.6f m residual %.6f m final step %.6f m\n", peak, residual, drift);
+    CHECK(peak > 0.001f && residual < peak && drift <= 0.02f);
+  };
+  test("0876: motor release, impulse, recovery and joint limits after clip reopen", [&] { impact_recovery(90); });
+  test("0901: impact recovery and joint limits over 60 seconds after clip reopen", [&] { impact_recovery(1800); });
   test("ragdoll: at full strength the motors follow the clip within a few degrees; limp from frame 15 it falls and comes to rest on the ground", [&] {
     if (!ragdoll::available()) return (void)std::printf("    skipped (Jolt: Blender's libraries)\n");
     R136Body r;
@@ -897,6 +1251,44 @@ static void tests_round139_to_round172() {
     for (int i = 1; i <= n; i++) g = r139_bone(s, prefix + std::to_string(i), g, i == 1 ? first_pos : Vec3(0, len, 0), i == 1 ? rot : Quat(), len);
     return g;
   };
+  // ADR 0201. Keep the first armature's colliding chains alive across the fifth armature's insertion.
+  auto multi_rig = [&](int count) {
+    Scene s;
+    std::vector<GameObject *> strands;
+    for (int i = 0; i < count; ++i) {
+      auto *root = s.create("Rig" + std::to_string(i));
+      root->add<Armature>();
+      root->set_local_position({float(i), 0, 0});
+      auto *head = r139_bone(s, "Head", root, {0, 1, 0});
+      r139_bone(s, "Shoulder", head, {-0.21f, -0.2f, 0.02f}, Quat::euler({0, 0, -90}), 0.42f);
+      for (float x : {-0.02f, 0.02f}) {
+        auto *hair = r139_bone(s, "Hair", head, {x, 0, 0}, Quat::euler({180, 0, 0}), 0.2f);
+        spring::add(*hair, 0);
+        auto *chain = hair->get<SpringBone>();
+        CHECK(chain && spring::chain_armature(*hair) == root);
+        if (!chain) return;
+        chain->collide = chain->separate = true;
+        chain->radius = 0.025f;
+        strands.push_back(hair);
+      }
+      CHECK(!spring::body_colliders(*root).empty());
+    }
+    for (int frame = 0; frame < 12; ++frame) {
+      spring::step(s, 1.f / 60);
+      for (size_t i = 0; i < strands.size(); ++i) {
+        const auto &chain = *strands[i]->get<SpringBone>();
+        CHECK(chain.tip.size() == 1);
+        if (chain.tip.empty()) return;
+        const Vec3 p = chain.tip.front();
+        CHECK(std::fabs(p.x - float(i / 2)) < 0.25f);
+        CHECK(std::hypot(p.y - 0.8f, p.z - 0.02f) >= 0.42f / 7 + chain.radius - 0.002f);
+      }
+    }
+  };
+  test("0875: four independent rigs with collisions and strand separation", [&] { multi_rig(4); });
+  test("0875: five independent rigs with collisions and strand separation", [&] { multi_rig(5); });
+  test("0875: eight independent rigs with collisions and strand separation", [&] { multi_rig(8); });
+
   test("spring bones: a bone's name says whether it is the body's or hair, an ear, a tail or cloth (Mixamo, Unity, Rigify, VRM, Japanese rigs)", [] {
     const char *body[] = {"mixamorig:LeftUpLeg", "mixamorig:LeftHandIndex1", "mixamorig:HeadTop_End", "LeftUpperLeg", "DEF-thigh.L", "Spine2",
                           "RightToeBase", "J_Bip_C_Head", "jaw", "Eye_L", "ForeArm.R", "Chest", "Hips", "UpperChest", "mixamorig:Spine1"};
@@ -994,6 +1386,93 @@ static void tests_round139_to_round172() {
     spring::add(*t.tail1, 2);
   };
   auto tip_world = [](GameObject *g) { return g->world_matrix().point(Vec3(0, g->get<Bone>()->length, 0)); };
+  test("0875: matched-time swing, hitch, stopped step, teleport and scrub reset", [&] {
+    auto sample = [&](int hz, bool hitch) {
+      R139Tail t;
+      r139_tail(t);
+      SpringBone &chain = *t.tail1->get<SpringBone>();
+      chain.collide = false;
+      spring::step(t.s, 1.0f / 120);
+      const Vec3 rest = tip_world(t.tip);
+      std::vector<Vec3> curve;
+      float stretch = 0, jitter = 0, lag = 0;
+      Vec3 previous = rest;
+      for (int tick = 0; tick < 600;) {
+        const int elapsed = hitch && tick == 36 ? 12 : 120 / hz;
+        tick += elapsed;
+        const float x = 0.15f * (1 - std::cos(kPi * std::min(tick, 120) / 120.0f));
+        t.hip->set_local_position({x, 1, 0});
+        spring::step(t.s, elapsed / 120.0f);
+        Vec3 base = chain.anchor;
+        CHECK(chain.tip.size() == 3);
+        for (Vec3 tip : chain.tip) {
+          const float error = std::fabs(length(tip - base) - 0.2f);
+          CHECK(std::isfinite(error));
+          stretch = std::max(stretch, error);
+          base = tip;
+        }
+        const Vec3 tip = tip_world(t.tip);
+        CHECK(std::isfinite(length(tip)));
+        lag = std::max(lag, std::fabs(tip.x - x));
+        if (tick > 570) jitter = std::max(jitter, length(tip - previous));
+        if (tick % 12 == 0) curve.push_back(tip);
+        previous = tip;
+        if (tick == 60) {
+          spring::step(t.s, 0);
+          CHECK(length(tip_world(t.tip) - tip) == 0);
+        }
+      }
+      const float residual = length(previous - (rest + Vec3(0.3f, 0, 0)));
+      std::printf("    %d Hz hitch=%d stretch %.6f m jitter %.6f m residual %.6f m peak lag %.6f m\n", hz, int(hitch), stretch, jitter, residual, lag);
+      CHECK(lag > 0.001f && stretch <= 0.001f && jitter <= 0.0005f && residual <= 0.002f);
+      t.hip->set_local_position({50, 1, 0});
+      spring::step(t.s, 1.0f / hz);
+      CHECK(length(tip_world(t.tip) - (rest + Vec3(50, 0, 0))) < 1e-4f);
+      t.hip->set_local_position({49.9f, 1, 0});
+      spring::step(t.s, 1.0f / hz);
+      for (auto *bone : spring::chain_bones(*t.tail1)) bone->set_local_rotation(bone->get<Bone>()->rest_rotation);
+      // Leave the hip in place so teleport detection cannot mask a missed scrub reset.
+      const Vec3 offset = t.hip->world_position() - Vec3(0, 1, 0);
+      spring::reset(t.s);
+      CHECK(chain.tip.empty());
+      spring::step(t.s, 1.0f / hz);
+      CHECK(length(tip_world(t.tip) - (rest + offset)) < 1e-4f);
+      return curve;
+    };
+    const auto reference = sample(120, false);
+    for (int hz : {30, 60, 120}) for (bool hitch : {false, true}) {
+      if (!hitch && hz == 120) continue;
+      const auto curve = sample(hz, hitch);
+      CHECK(reference.size() == 50 && curve.size() == reference.size());
+      float delta = 0;
+      for (size_t i = 0; i < std::min(curve.size(), reference.size()); i++) delta = std::max(delta, length(curve[i] - reference[i]));
+      std::printf("    matched-tip deviation %.6f m\n", delta);
+      CHECK(delta <= (hitch ? 0.10f : 0.04f));
+    }
+  });
+  test("0875: jiggle preserves volume through axial motion and removes stretch on reset", [&] {
+    Scene s;
+    auto *rig = s.create("Rig");
+    rig->add<Armature>();
+    auto *chest = r139_bone(s, "Chest", rig, {0, 1, 0}, Quat(), 0.3f);
+    auto *bust = r139_bone(s, "Bust_L", chest, {0.1f, 0.2f, 0.05f}, Quat::euler({90, 0, 0}), 0.1f);
+    spring::add(*bust, 4);
+    auto *chain = bust->get<SpringBone>();
+    chain->collide = false;
+    chain->volume = 1;
+    float peak = 0;
+    for (int frame = 0; frame <= 360; frame++) {
+      chest->set_local_position({0, 1, frame < 120 ? 0.05f * std::sin(kPi * frame / 10) : 0.0f});
+      spring::step(s, 1.0f / 60);
+      const Vec3 scale = bust->local().scale;
+      CHECK(std::fabs(scale.x * scale.y * scale.z - 1) < 0.01f);
+      peak = std::max(peak, std::fabs(scale.y - 1));
+    }
+    std::printf("    peak jiggle stretch %.6f m\n", peak * 0.1f);
+    CHECK(peak > 0.002f && peak <= 0.31f);
+    spring::reset(s);
+    CHECK(length(bust->local().scale - Vec3(1.0f)) < 1e-4f);
+  });
   test("spring bones: a chain at rest stays at rest; a hip that stops makes the tail swing past and settle; the body's bones keep it outside", [&] {
     {
       R139Tail t;
@@ -1118,6 +1597,64 @@ static void tests_round139_to_round172() {
       CHECK(seen >= 8 && outside == 0 && ed.anim_bar_rows_for_test() >= 2);
     }
   });
+  test("0930: Apply keeps a manually added strand's kind and stiffness", [&] {
+    Editor ed;
+    r34_open(ed);
+    r139_rig(ed.scene());
+    ed.mark_changed_for_test("Add the rig");
+    ed.command("select mixamorig:Hips");
+    ed.command("spring find");
+    ed.command("spring add Strand1_1 soft");
+    GameObject *strand = ed.scene().find_by_name("Strand1_1");
+    SpringBone *s = strand ? strand->get<SpringBone>() : nullptr;
+    CHECK(s && s->label == 4);
+    if (!s) return;
+    s->stiffness = 0.77f;
+    int label = -1;
+    bool ignored = false;
+    CHECK(ed.spring_row_for_test("Strand1_1", label, ignored) && label == 4 && !ignored);
+    ed.command("spring apply");
+    s = strand->get<SpringBone>();
+    CHECK(s && s->label == 4 && std::fabs(s->stiffness - 0.77f) < 1e-6f);
+    CHECK(ed.scene().find_by_name("Strand2_1")->get<SpringBone>() != nullptr);
+  });
+  test("0930: Undo a manual spring addition and reapply the found strand", [&] {
+    Editor ed;
+    r34_open(ed);
+    r139_rig(ed.scene());
+    ed.mark_changed_for_test("Add the rig");
+    ed.command("select mixamorig:Hips");
+    ed.step_frame_headless();
+    ed.command("spring find");
+    ed.command("spring add Strand1_1 soft");
+    ed.step_frame_headless();
+    auto active = [&] {
+      GameObject *strand = ed.scene().find_by_name("Strand1_1");
+      return strand && strand->get<SpringBone>();
+    };
+    CHECK(active());
+    ed.command("undo");
+    CHECK(!active());
+    ed.command("spring tick Strand1_1 on");
+    ed.command("spring apply");
+    CHECK(active());
+  });
+  test("0930: Apply cannot reuse a previous scene's strand IDs", [&] {
+    Editor ed;
+    r34_open(ed);
+    r139_rig(ed.scene());
+    ed.mark_changed_for_test("Add the rig");
+    ed.command("select mixamorig:Hips");
+    ed.command("spring find");
+    const auto id = ed.scene().find_by_name("Strand1_1")->id;
+    ed.command("newscene");
+    for (int i = 0; i < 128 && ed.scene().next_id() <= id; i++) ed.scene().create("Unrelated");
+    GameObject *other = ed.scene().find(id);
+    CHECK(other && !other->get<Bone>());
+    if (other) other->add<Bone>();  // A new skeleton can reuse a former strand's ID.
+    ed.command("spring apply");
+    CHECK(other && !other->get<SpringBone>());
+  });
   test("spring bones by clicks (round 324): a chain's kind is one list - Soft, then None, then back to Ear and Hair; a chain set to None keeps the list, and a kind picked there takes it back", [&] {
     Editor ed;
     r34_open(ed);
@@ -1130,7 +1667,8 @@ static void tests_round139_to_round172() {
     for (int i = 0; i < 3; i++) ed.step_frame_headless();
     auto pick = [&](const char *kind) {
       Recti b;
-      if (!ed.button_rect_for_test("spring:label:Ear_Right_1", b)) {
+      // The Rigging panel can record the chain below the visible area on some fonts.
+      if (!r509_scroll_to(ed, WindowKind::Rigging, "spring:label:Ear_Right_1", b)) {
         std::printf("    no kind list for Ear_Right_1\n");
         return false;
       }
@@ -1151,7 +1689,7 @@ static void tests_round139_to_round172() {
     CHECK(pick("Soft") && row() && label == 4 && !ignored);
     CHECK(pick("None") && row() && ignored);
     CHECK(pick("Ear") && row() && !ignored && label == 1);
-    CHECK(pick("Hair") && row() && label == 0);
+    CHECK(pick("Hair") && row() && !ignored && label == 0);
     std::printf("    Soft, None, Ear, Hair by clicks: the chain %s, its kind %d\n", ignored ? "set aside" : "kept", label);
   });
   test("spring bones in Play: stepped by the editor after IK; a disabled one (baked) stays as posed; Find's list survives Play and Stop", [&] {
@@ -1739,6 +2277,86 @@ static void tests_round139_to_round172() {
     std::printf("    the box shaken at 4 Hz: the top half moved up to %.1f mm (limit 30), the bottom %.2f mm; %.2f mm a second after it stops\n", moved_top * 1000.0f, moved_bottom * 1000.0f,
                 rest * 1000.0f);
     CHECK(moved_top > 0.002f && moved_top <= 0.0301f && moved_bottom < 1e-6f && rest < 0.001f);
+  });
+
+  test("0930: hair rig: an unskinned card under a translated, nonuniformly scaled parent keeps its scalp pivot and bone endpoints", [&] {
+    Editor ed;
+    r34_open(ed);
+    GameObject *parent = ed.scene().create("Stand");
+    parent->set_local_position({5, 0, 0});
+    parent->set_local_scale({2, 1, 1});
+    GameObject *obj = ed.scene().create("Hair", parent);
+    MeshPtr hair = std::make_shared<Mesh>();
+    hair->add_vert({0, 1, 0});
+    hair->add_vert({0.125f, 1, 0});  // nearest to the top centre
+    hair->add_vert({1, 0, 0});       // farthest from that root
+    hair->add_vert({0.875f, 0, 0});
+    hair->add_face({0, 1, 2, 3});
+    hair->touch();
+    obj->add<MeshFilter>()->mesh = hair;
+    obj->add<MeshRenderer>();
+    ed.mark_changed_for_test("Parented card");
+    ed.command("select Hair");
+    ed.step_frame_headless();
+    ed.command("hair rig 1 1");
+    ed.step_frame_headless();
+    GameObject *rig = ed.scene().find_by_name("Hair Hair Rig");
+    GameObject *bone = ed.scene().find_by_name("Hair Hair1_1");
+    CHECK(rig && rig->parent == parent && length(rig->world_position() - Vec3(6, 1, 0)) < 1e-4f);
+    CHECK(bone && bone->get<Bone>() && length(bone->world_position() - Vec3(5.25f, 1, 0)) < 1e-4f &&
+          length(tip_world(bone) - Vec3(7, 0, 0)) < 1e-4f);
+    // A nearly vertical local axis still has a visible sideways component after scaling.
+    GameObject *stand = ed.scene().create("Wide");
+    stand->set_local_scale({100, 1, 1});
+    GameObject *thin = ed.scene().create("Thin", stand);
+    MeshPtr card = std::make_shared<Mesh>();
+    card->add_vert({-0.0001f, 1, 0});
+    card->add_vert({0, 1, 0});
+    card->add_vert({0.001f, 0, 0});
+    card->add_vert({0.0009f, 0, 0});
+    card->add_face({0, 1, 2, 3});
+    card->touch();
+    thin->add<MeshFilter>()->mesh = card;
+    thin->add<MeshRenderer>();
+    ed.mark_changed_for_test("Thin card");
+    ed.command("select Thin");
+    ed.command("hair rig 1 1");
+    GameObject *tip = ed.scene().find_by_name("Thin Hair1_1");
+    CHECK(tip && tip->get<Bone>() && length(tip_world(tip) - Vec3(0.1f, 0, 0)) < 1e-4f);
+  });
+  test("0930: hair rig: a shell with two singleton sectors keeps every vertex weighted when replacing the head skin", [&] {
+    Editor ed;
+    r34_open(ed);
+    GameObject *body = ed.scene().create("Body");
+    body->add<Armature>();
+    r139_bone(ed.scene(), "Head", body, {0, 0, 0});
+    MeshPtr hair = std::make_shared<Mesh>();
+    hair->add_vert({-1, 1, -1});
+    hair->add_vert({1, 1, -1});
+    hair->add_vert({1, 0, 1});
+    hair->add_vert({0.8f, 0, 1});
+    hair->add_face({0, 1, 2, 3});
+    hair->vertex_groups.push_back({"Head", std::vector<float>(4, 1.0f)});
+    hair->touch();
+    GameObject *obj = ed.scene().create("Hair");
+    obj->add<MeshFilter>()->mesh = hair;
+    obj->add<MeshRenderer>();
+    obj->add<SkinModifier>()->object = "Body";
+    ed.mark_changed_for_test("Sparse shell");
+    ed.command("select Hair");
+    ed.step_frame_headless();
+    ed.command("hair rig 4 2");
+    ed.step_frame_headless();
+    obj = ed.scene().find_by_name("Hair");
+    const Mesh *m = obj && obj->mesh_filter() ? obj->mesh_filter()->mesh.get() : nullptr;
+    const SkinModifier *skin = obj ? obj->get<SkinModifier>() : nullptr;
+    CHECK(m && m->vert_count() == 4 && skin && skin->object == "Hair Hair Rig" && m->find_group("Head") < 0);
+    if (m) for (size_t v = 0; v < m->vert_count(); v++) {
+      float sum = 0.0f;
+      for (const VertexGroup &g : m->vertex_groups)
+        if (g.weights.size() == m->vert_count() && g.name.rfind("Hair Hair", 0) == 0) sum += g.weights[v];
+      CHECK(std::fabs(sum - 1.0f) < 1e-5f);
+    }
   });
 
   test("hair rig: twelve hair cards become twelve chains of three spring bones under a hair rig, the mesh skinned to them with weights summing to one, and undo removes all", [&] {
@@ -2536,6 +3154,120 @@ static void tests_round299() {
   });
 }
 
+static void tests_round901() {
+  test("0901: moving Mesh keeps its hull while an explicit box ignores the same mesh", [] {
+    if (!physics_jolt_available()) return (void)std::printf("    skipped (Jolt required)\n");
+    Scene s;
+    auto *floor = s.create("Floor");
+    floor->set_local_position({0,-0.5f,0});
+    auto *base = floor->add<ColliderComponent>();
+    base->fit = false;
+    base->size = {10,1,10};
+    auto *hull = fit_probe(s, {-2,2,0}, false);
+    auto *box = fit_probe(s, {2,2,0}, false);
+    hull->get<ColliderComponent>()->shape = 4;
+    const auto mesh = primitives::cube(1.5f);
+    for (auto *probe : {hull, box}) probe->add<MeshFilter>()->mesh = mesh;
+    step_fit_scene(s);
+    CHECK_NEAR(hull->world_position().y, 0.75f, 0.05f);
+    CHECK_NEAR(box->world_position().y, 0.1f, 0.05f);
+  });
+  test("0901: Play updates every body at 2000 and 5000 objects", [] {
+    if (!physics_jolt_available()) return (void)std::printf("    skipped (Jolt required)\n");
+    for (int count : {2000, 5000}) {
+      Scene s;
+      const auto cube = primitives::cube();
+      std::vector<GameObject *> boxes;
+      for (int i = 0; i < count; ++i) {
+        auto *g = fit_probe(s, {2.f * (i % 100), 2, 2.f * (i / 100)}, false);
+        g->add<MeshFilter>()->mesh = cube;
+        g->get<Rigidbody>()->drag = 0;
+        boxes.push_back(g);
+      }
+      PlayContext ctx;
+      ctx.dt = 1.f / 60;
+      s.start(ctx);
+      CHECK(s.physics != nullptr);
+      if (!s.physics) return;
+      for (int f = 0; f < 30; ++f) s.update(ctx);
+      int falling = 0;
+      for (auto *g : boxes)
+        if (std::fabs(g->world_position().y - 0.733f) < 0.03f &&
+            std::fabs(g->get<Rigidbody>()->velocity.y + 4.905f) < 0.01f &&
+            std::fabs(g->world_rotation().w) > 0.999f) ++falling;
+      CHECK(falling == count);
+    }
+  });
+  test("0901: Play capsule clears a fitted doorway and stops at the jamb", [] {
+    if (!physics_jolt_available()) return (void)std::printf("    skipped (Jolt required)\n");
+    Scene s;
+    auto *door = fit_door(s);
+    ColliderFit fit;
+    std::string error;
+    CHECK(preview_compound(*door, 3, 0, fit, error) && apply_compound(*door, fit, error));
+    auto *pass = fit_probe(s, {0, 1, -2}, true);
+    auto *stop = fit_probe(s, {1.25f, 1, -2}, true);
+    for (auto *g : {pass, stop}) {
+      auto *c = g->get<ColliderComponent>();
+      c->shape = 2;
+      c->radius = 0.2f;
+      c->height = 1.8f;
+    }
+    step_fit_scene(s);
+    CHECK(pass->world_position().z > 1);
+    CHECK_NEAR(stop->world_position().z, -0.45f, 0.09f);
+  });
+  test("0901: dynamic capsules land up and down every straight, L and U stair transition", [] {
+    if (!physics_jolt_available()) return (void)std::printf("    skipped (Jolt required)\n");
+    // Each adjacent pair has a separate copy of the staircase, so no probe hits another.
+    // These are ballistic test hops, independent of any input or character controller.
+    Scene s;
+    std::vector<std::pair<GameObject *, Vec3>> landings;
+    for (int turn = 0; turn < 3; ++turn)
+      for (int direction : {1, -1})
+        for (int step = 0; step < 8; ++step) {
+          auto *stairs = s.create("Steps");
+          auto m = std::make_shared<Mesh>();
+          stairs->add<MeshFilter>()->mesh = m;
+          const Vec3 offset(10.f * (float)landings.size(), 0, 0);
+          stairs->set_local_position(offset);
+          Vec3 centers[9];
+          for (int i = 0; i < 9; ++i) {
+            const int x = !turn ? 0 : turn == 1 ? std::max(0, i - 3) : std::clamp(i - 3, 0, 2);
+            const int z = !turn ? i : turn == 1 ? std::min(i, 3) : std::min(i, 3) - std::max(i - 5, 0);
+            const float h = (i + 1) * 0.1875f;
+            fit_box(*m, {(float)x, h / 2, (float)z}, {1, h, 1});
+            centers[i] = offset + Vec3((float)x, h + 0.9f, (float)z);
+          }
+          ColliderFit fit;
+          std::string error;
+          CHECK(preview_compound(*stairs, 9, 0, fit, error) && apply_compound(*stairs, fit, error));
+          const int from = direction > 0 ? step : 8 - step;
+          const Vec3 start = centers[from], end = centers[from + direction];
+          auto *g = fit_probe(s, start, false);
+          auto *c = g->get<ColliderComponent>();
+          c->shape = 2;
+          c->radius = 0.2f;
+          c->height = 1.8f;
+          auto *rb = g->get<Rigidbody>();
+          rb->drag = 0;
+          // 36 semi-implicit steps at 60 Hz, including gravity on the first step.
+          rb->velocity = (end - start) / 0.6f + Vec3(0, 9.81f * 37 / 120, 0);
+          landings.emplace_back(g, end);
+        }
+    PlayContext ctx;
+    ctx.dt = 1.f / 60;
+    s.start(ctx);
+    CHECK(s.physics != nullptr);
+    if (!s.physics) return;
+    for (int f = 0; f < 39; ++f) s.update(ctx);
+    for (const auto &landing : landings) {
+      CHECK(length(landing.first->world_position() - landing.second) < 0.14f);
+      CHECK(std::fabs(landing.first->get<Rigidbody>()->velocity.y) < 0.25f);
+    }
+  });
+}
+
 void run_physics_tests() {
   tests_round299();
   physics_tests();
@@ -2543,4 +3275,5 @@ void run_physics_tests() {
   tests_round139_to_round172();
   tests_round176();
   tests_round188();
+  tests_round901();
 }

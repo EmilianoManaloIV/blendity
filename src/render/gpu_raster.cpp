@@ -5245,38 +5245,65 @@ class VulkanRaster final : public Raster {
     for (Slot &sl : slots_) bind_buffers(sl.set);
     return true;
   }
-  /* Task 0245: rows [y0, y1) of level 0 replaced from `t`, through the staging buffer (a paint stroke's rows). */
+  /* Pack the stroke's rows from every affected level into a single transfer. */
   bool update_texture_rows(int texture, const Texture &t, int y0, int y1, std::string *err) override {
     if (!settle(err)) return false;
     if (texture < 0 || texture >= (int)texs_.size() || !texs_[(size_t)texture].live || t.levels.empty()) return fail(err, "no such texture");
-    TexSlot &s = texs_[(size_t)texture];
-    const Texture::Level &l = t.levels[0];
-    if (s.levels.empty() || s.levels[0].first != l.w || s.levels[0].second != l.h || s.is_float != t.is_float) return fail(err, "the texture's level 0 changed size");
-    y0 = std::max(0, y0), y1 = std::min(l.h, y1);
-    if (y1 <= y0) return true;
-    const size_t elem = s.is_float ? 16 : 4, bytes = (size_t)(y1 - y0) * l.w * elem, from = (size_t)y0 * l.w;
+    const TexSlot &s = texs_[(size_t)texture];
+    // Positive int dimensions halve to one in at most 31 levels. A matching prefix is valid.
+    std::array<VkBufferCopy, 32> copies;
+    std::array<const void *, 32> sources;
+    if (t.levels.size() != s.levels.size() || t.levels.size() > copies.size() || s.is_float != t.is_float ||
+        (!s.is_float && bool(s.flags & 1u) != t.srgb)) return fail(err, "the texture's mip chain or format changed");
+    const size_t elem = s.is_float ? 16 : 4;
+    size_t bytes = 0, at = s.at;
+    uint32_t count = 0;
+    int w = t.width, h = t.height;
+    y0 = std::max(0, y0);
+    for (size_t i = 0; i < t.levels.size(); ++i) {
+      const Texture::Level &l = t.levels[i];
+      if (w <= 0 || h <= 0 || l.w != w || l.h != h || s.levels[i].first != w || s.levels[i].second != h ||
+          (s.is_float ? l.pxf.size() : l.px8.size()) != (size_t)w * h)
+        return fail(err, "the texture's mip level changed size");
+      y1 = std::min(y1, h);
+      if (y0 < y1) {
+        const size_t from = (size_t)y0 * w, n = (size_t)(y1 - y0) * w * elem;
+        sources[count] = s.is_float ? (const void *)(l.pxf.data() + from) : (const void *)(l.px8.data() + from);
+        copies[count++] = {bytes, (at + from) * elem, n};
+        bytes += n;
+        y0 /= 2;
+        y1 = y1 / 2 + y1 % 2;
+      }
+      at += (size_t)w * h;
+      w = std::max(1, w / 2);
+      h = std::max(1, h / 2);
+    }
+    if (!count) return true;
     if (!staging_.buf || staging_.size < bytes) {
       free_buffer(staging_);
       if (!make_buffer(staging_, bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, host_props())) return fail(err, info_.name + ": out of memory for an upload");
     }
-    std::memcpy(staging_.mapped, s.is_float ? (const void *)(l.pxf.data() + from) : (const void *)(l.px8.data() + from), bytes);
+    for (uint32_t i = 0; i < count; ++i)
+      std::memcpy((uint8_t *)staging_.mapped + copies[i].srcOffset, sources[i], copies[i].size);
     Buf &arena = s.is_float ? texf_ : tex8_;
     begin();
-    const VkBufferCopy c{0, (s.at + from) * elem, bytes};
-    f_.vkCmdCopyBuffer(cmd_, staging_.buf, arena.buf, 1, &c);
+    f_.vkCmdCopyBuffer(cmd_, staging_.buf, arena.buf, count, copies.data());
     uploaded();
     return submit_wait(err);
   }
-  bool read_texture(int texture, std::vector<uint32_t> &px8, std::string *err) override {
+  bool read_texture(int texture, std::vector<uint32_t> &px8, std::string *err, size_t level) override {
     if (!settle(err)) return false;
     if (texture < 0 || texture >= (int)texs_.size() || !texs_[(size_t)texture].live) return fail(err, "no such texture");
     const TexSlot &s = texs_[(size_t)texture];
     if (s.is_float || s.levels.empty()) return fail(err, "a float texture");
-    const size_t n = (size_t)s.levels[0].first * s.levels[0].second, bytes = n * 4;
+    if (level >= s.levels.size()) return fail(err, "no such mip level");
+    size_t at = s.at;
+    for (size_t i = 0; i < level; ++i) at += (size_t)s.levels[i].first * s.levels[i].second;
+    const size_t n = (size_t)s.levels[level].first * s.levels[level].second, bytes = n * 4;
     free_buffer(staging_);  // (the upload staging is a copy source only: a buffer that can be written to, for this read)
     if (!make_buffer(staging_, bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, host_props())) return fail(err, info_.name + ": out of memory for a read");
     begin();
-    const VkBufferCopy c{s.at * 4, 0, bytes};
+    const VkBufferCopy c{at * 4, 0, bytes};
     f_.vkCmdCopyBuffer(cmd_, tex8_.buf, staging_.buf, 1, &c);
     uploaded();
     if (!submit_wait(err)) return false;

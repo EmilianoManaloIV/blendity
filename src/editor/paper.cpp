@@ -82,6 +82,7 @@ void Editor::paper_step(bool undo) {
   auto &from = undo ? paper_undo_ : paper_redo_;
   auto &to = undo ? paper_redo_ : paper_undo_;
   if (from.empty() || sketch_.stroking || sketch_.erasing) return;
+  if (sketch_on_paper()) pad_finish_input(false);
   to.push_back(paper_);
   paper_ = from.back();
   from.pop_back();
@@ -152,6 +153,7 @@ std::string Editor::paper_free_name(const std::string &base) const {
 
 void Editor::paper_new(const std::string &name) {
   if (version_control_mutating()) return;
+  if (sketch_on_paper()) pad_finish_input(false);
   sketch_xf_settle();  // (re-check 389: kept on the paper it began on)
   sketch_vec_pick(0);  // (review 390: a Pen path too)
   if (paper_dirty_) paper_save();
@@ -178,6 +180,7 @@ bool Editor::paper_open(const std::string &name) {
   const bool by_path = fs::extension(name) == ".paper" && fs::exists(name);
   const bool is_open = !paper_name_.empty() && (by_path ? to_lower(fs::normalize(name)) == to_lower(fs::normalize(paper_path(paper_name_))) : board_clean_name(name) == paper_name_);
   if (is_open) return true;  // (the open one: as it is, its unsaved edits and history kept - reviews 324, 326)
+  if (sketch_on_paper()) pad_finish_input(false);
   sketch_xf_settle();  // (re-check 389: kept on the paper it began on)
   sketch_vec_pick(0);  // (review 390: a Pen path too)
   const bool outside = by_path;
@@ -260,6 +263,7 @@ void Editor::paper_relink_boards(const std::string &from_rel, const std::string 
 
 void Editor::paper_duplicate() {
   if (paper_name_.empty()) return;
+  if (sketch_on_paper()) pad_finish_input(false);
   sketch_xf_settle();  // (re-check 389)
   const Sketch copy = paper_;
   paper_new(paper_name_ + " copy");
@@ -271,6 +275,7 @@ void Editor::paper_duplicate() {
 /* The paper to the trash; another one (or a new one) opened in its place. */
 void Editor::paper_delete() {
   if (paper_name_.empty()) return;
+  if (sketch_on_paper()) pad_finish_input(false);
   sketch_xf_settle();  // (re-check 389)
   const std::string path = paper_path(paper_name_);
   std::string err;

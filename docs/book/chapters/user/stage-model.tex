@@ -35,6 +35,21 @@ select it. The cage hides internal diagonals while the stored triangles stay int
 to pick those edges individually. Region tools work on the selection together. Shift+drag a gizmo handle
 extrudes first.
 
+\textbf{Moving or removing a flat top.}
+In Face selection (\key{3}), pick one triangle on the top of a tapered block. In the \ui{Select} group,
+choose \ui{Select Surface}. This includes the connected flat top across material boundaries and preserves
+its edges and UVs. Use \ui{Select Coplanar} if matching faces on separate islands should move too.
+
+Select the entire top alone and choose \ui{Offset Face} under \ui{Create \& Extrude}. Drag or type a signed
+distance in local units along the normal. The corners follow the intersections of the wall planes.
+Press \key{Enter} or click to confirm, \key{Esc} to cancel. Adjust the distance afterwards with \key{F9}.
+Try a shorter distance if a wall would collapse or another surface blocks the move.
+
+To remove a raised detail or fill a pocket on a closed solid, select its top or floor and choose
+\ui{Delete and Heal} under \ui{Merge \& Clean Up}. The tool removes the walls and selects the restored patch.
+It needs a single convex flat face and one ring of perpendicular quad walls. Split caps and tapered pockets
+are unsupported.
+
 \textbf{Modifiers} stack non-destructively, top to bottom, as in Blender: Array (with Fit Length / Fit Curve), Bevel,
 Boolean, Decimate, Mirror, Screw, Solidify, Subdivision Surface \cite{Catmull1978Recursively}, Triangulate,
 Wireframe, Weld; and the deformers Cast, Curve, Displace, Lattice, Mesh Deform, Simple Deform and Smooth. Each has

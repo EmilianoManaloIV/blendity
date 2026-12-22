@@ -64,6 +64,27 @@ Probe Min / Max Spacing & probe density near geometry / in open space & lower mi
 \end{tabularx}
 \end{center}
 
+\subsection*{Checking a glowing panel}
+Set \ui{Emission}, \ui{Emission Strength} and an \ui{Emission Map}. Put a neutral floor below the panel
+in a dark room. Enable \ui{Contribute GI} on both meshes and turn on baked global illumination.
+Use \ui{Preview Lighting} to check the light falling on the floor. Move the panel and check the result
+again before choosing \ui{Generate Lighting} to keep the maps.
+
+\subsection*{Photographing a room or previewing a mirror}
+For a room, create a \menu{Light > Reflection Probe}. Move it to the capture point, fit the box to the room
+and set the blend distance at doorways. Enable \ui{Baked GI} and mark at least one mesh \ui{Contribute GI}.
+Outside Play, select the active probe and choose \ui{Refresh This Probe}. Inspect the six faces and save
+the scene. Refresh again after changing the room or its lights, even if the capture settings still match.
+Cancelling keeps the previous capture. Undoing a setting cannot recover an earlier baked image.
+
+For a mirror, create a \menu{Light > Planar Reflection}. Rotate the supplied plane 90 degrees about X for
+a wall. Use \ui{Reflection Strength} for a polished floor. Each deferred Scene or Game view can preview
+two visible planes on the CPU. Check the final render separately. Live Link and final renders omit this
+preview pass.
+
+In Render, compare the camera and dimensions for the next job with the last completed image.
+Check for a partial image before saving.
+
 \section{Camera filters}
 Camera filters are Unity's post-processing stack as components on a camera (\ui{Add Component > Camera Filters},
 then \ui{Add Filter}): colour grading, bloom, vignette, chromatic aberration, lens distortion, film grain, CRT,

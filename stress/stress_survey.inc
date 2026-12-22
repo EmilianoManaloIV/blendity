@@ -10,6 +10,7 @@
 // median frame, with the longest frame also under 100 ms), 50 ms for a frame while a job runs, 100 ms for the one frame an
 // indivisible operation lands in, and 100 ms for any single call that blocks the window. A row nothing is judged on says `-`.
 // Every file a section reads it made itself, in the scratch project (BLENDITY_PROJECT): nothing of Assets/ or research/.
+#include "../src/editor/learn.h"
 #include "../src/render/canvas.h"
 #include "../src/render/video_encode.h"
 #include "../src/core/view_perf.h"
@@ -378,7 +379,7 @@ static bool wait_for_hit(Rig &r, int max_frames = 600) {
       measure_radius();
       return true;
     }
-    if (ed.paint_for_test() || ed.weight_paint_active_for_test()) {  // (the other modes' brushes have no hit test here: the centre is the object's)
+    if (ed.paint_for_test() || ed.weight_paint_active_for_test() || ed.vertex_paint_for_test()) {
       r.cx = r.view.x + (int)px.x, r.cy = r.view.y + (int)px.y;
       measure_radius();
       if (i > 20) return true;
@@ -390,6 +391,7 @@ static bool wait_for_hit(Rig &r, int max_frames = 600) {
 /* A stroke's frames: all of them, and those in which the brush did work. */
 struct StrokeFrames {
   Frames all, worked;
+  double release_start = 0;
 };
 
 /* A drag as the user makes it: press, `moves` moves along a spiral inward on the sphere, release; every frame timed.
@@ -426,6 +428,7 @@ static StrokeFrames stroke_frames(Editor &ed, const Rig &r, int brush_px, int mo
     p = at(i);
     timed(mouse(ET::MouseMove, (int)p.x, (int)p.y));
   }
+  out.release_start = now_seconds();
   step(ed, {mouse(ET::MouseUp, (int)p.x, (int)p.y)});
   step(ed);
   return out;
@@ -510,35 +513,138 @@ static void sculpt_rows(Report &rep, int faces, int moves, size_t &problems, std
 }
 
 /* Texture paint on the object's mesh maps (the Paint Mode setup the unit test uses), then a stroke. */
-static void texture_paint_rows(Report &rep, int faces, int moves) {
+static void texture_paint_rows(Report &rep, int faces, int moves, bool warm) {
   Rig r = make_rig(faces);
   const std::string size = size_text((size_t)faces) + " faces";
-  if (!r.g) return;
+  const std::string route = warm ? " warm" : " immediate";
+  if (!r.g || !r.g->mesh_filter()) return rep.note("0892" + route + " skipped (missing sphere)");
   Editor &ed = *r.ed;
   ed.command("surface new SurveySurf");
   ed.command("meshmaps 256 4");
   for (int i = 0; i < 4000 && ed.meshmaps_busy_for_test(); i++) step(ed), std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  if (ed.meshmaps_busy_for_test()) return rep.note("0892" + route + " skipped (mesh maps still busy)");
   ed.command("surface maps");
   ed.command("paint on");
-  if (!ed.paint_for_test() || !wait_for_hit(r)) return rep.note("sculpt_paint: Paint Mode did not start on the " + size + " sphere; the texture paint row is left out");
+  if (!ed.paint_for_test() || !wait_for_hit(r)) return rep.note("0892" + route + " skipped (Paint Mode did not start on the " + size + " sphere)");
   ed.command(strprintf("paint size %d", std::max(10, r.radius_px / 3)));
   ed.command("paint color 0.9 0.2 0.1");
+  std::string why;
+  auto surface = ed.surface_of_for_test(r.g, &why);
+  if (!surface || !surface->maps) return rep.note("0892" + route + " skipped (missing surface or maps)");
+  const uint64_t initial = procedural_texture_cache_hash(*surface);
+  if (warm) {
+    const double start = now_seconds();
+    auto ready = [&] { return surface && !ed.surface_busy_for_test() && procedural_texture_cached(surface->asset_path, initial); };
+    while (!ready() && now_seconds() - start < 10.0) step(ed);
+    if (!ready()) return rep.note("0892 warm skipped (surface not ready)");
+    rep.note("0892 warm setup before stroke (ms) " + f2(1000 * (now_seconds() - start)));
+  }
+
+  // The first two progress calls bracket only MouseDown, after the unmeasured hover.
+  // Sample the cached scene before overlays. Reading a texture here could create it.
+  const int x = (int)((float)r.cx + 0.65f * r.radius_px) - r.view.x, y = r.cy - r.view.y;
+  auto patch = [&]() {
+    std::vector<uint32_t> pixels;
+    const Image *img = ed.scene_layer_image_for_test();
+    if (!img || img->width != r.view.w || img->height != r.view.h ||
+        img->pixels.size() != (size_t)img->width * img->height ||
+        x < 4 || y < 4 || x + 4 >= img->width || y + 4 >= img->height) return pixels;
+    for (int j = y - 4; j <= y + 4; ++j)
+      for (int i = x - 4; i <= x + 4; ++i) {
+        if (ed.scene_id_for_test(i, j) != r.g->id) return std::vector<uint32_t>{};
+        pixels.push_back(img->pixels[(size_t)j * img->width + i]);
+      }
+    return pixels;
+  };
+  std::vector<uint32_t> before;
+  int samples = 0, changed = 0;
+  double prior = 0;
+  bool observed = false;
   auto covered = [&] {
     const PaintImagesPtr im = ed.paint_images_for_test();
     double n = 0;
     if (im)
       for (uint8_t c : im->cover) n += c;
+    if (samples == 0) {
+      before = patch();
+      prior = n;
+    }
+    else if (samples == 1) {
+      const auto after = patch();
+      observed = !before.empty() && before.size() == after.size();
+      auto redness = [](uint32_t p) { return (int)((p >> 16) & 255) - (int)(p & 255); };
+      if (observed && n > prior)
+        for (size_t i = 0; i < before.size(); ++i)
+          if (redness(after[i]) > redness(before[i]) + 3) ++changed;
+    }
+    ++samples;
     return n;
   };
   const StrokeFrames f = stroke_frames(ed, r, std::max(10, r.radius_px / 3), moves, covered);
   const PaintImagesPtr im = ed.paint_images_for_test();
+  const uint64_t target = surface ? procedural_texture_cache_hash(*surface) : initial;
+  auto ready = [&] {
+    return procedural_texture_cached(surface->asset_path, target) && !ed.surface_busy_for_test() &&
+           procedural_texture_cache_hash(*surface) == target;
+  };
+  double final_ms = -1;
+  if (surface && target != initial && im && ed.paint_last_step_bytes_for_test()) {
+    while (!ready() && now_seconds() - f.release_start < 10.0) step(ed);
+    if (ready()) final_ms = (now_seconds() - f.release_start) * 1000.0;
+  }
   size_t painted = 0;
   if (im)
     for (uint8_t c : im->cover) painted += c != 0;
-  stroke_row(rep, "Texture paint, a stroke (round brush, 256 px maps)", size, f, size_text(painted) + " texels");
+  stroke_row(rep, "Texture paint, a stroke (round brush, 256 px maps)", warm ? size + route : size, f, size_text(painted) + " texels");
+  rep.note("0892 " + size + route + " press to changed preview frame (ms) " +
+           (changed >= 5 ? f2(f.all.ms.front()) : observed ? "skipped (no confirmed first-frame dab)" : "skipped (no scene patch)") +
+           ", release to committed surface (ms) " + (final_ms >= 0 ? f2(final_ms) : "skipped (no fresh cache entry)"));
 }
 
-/* Weight paint is the program's vertex paint (there is no vertex-colour mode): a stroke on a bone's group. */
+static void vertex_paint_rows(Report &rep, int faces, int moves) {
+  Rig r = make_rig(faces);
+  if (!r.g) return rep.note("0892 skipped vertex paint (missing sphere)");
+  Editor &ed = *r.ed;
+  ed.command("vpaint on");
+  if (!ed.vertex_paint_for_test() || !wait_for_hit(r)) return rep.note("0892 skipped vertex paint (mode unavailable)");
+  const int radius = std::max(10, r.radius_px / 3);
+  ed.command(strprintf("vpbrush draw %d 1", radius));
+  ed.command("vpcolor 0 0.5 1 1");
+  auto red = [&] {
+    const Mesh &mesh = *r.g->mesh_filter()->mesh;
+    double sum = 0;
+    if ((size_t)mesh.active_color < mesh.color_attributes.size())
+      for (const Vec4 &c : mesh.color_attributes[(size_t)mesh.active_color].rgba) sum += c.x;
+    return sum;
+  };
+  const double start = red();
+  const StrokeFrames f = stroke_frames(ed, r, radius, moves, red);
+  stroke_row(rep, "Vertex paint, Draw", size_text((size_t)faces) + " faces", f, f2(start - red()) + " red removed");
+}
+
+static void sketch_pen_row(Report &rep, int moves) {
+  auto ed = fresh(1600, 900, true);
+  ed->command("sketch on");
+  step(*ed);
+  if (!ed->sketch_active_for_test()) return rep.note("0892 skipped Sketch (mode unavailable)");
+  const Recti view = ed->scene_view_rect();
+  auto pen = [&](ET type, int i) {
+    auto e = mouse(type, view.x + view.w / 3 + 240 * i / moves, view.y + view.h / 2 + i);
+    e.pointer = platform::Pointer::Pen;
+    e.pen = true;
+    e.pressure = 0.25f + 0.75f * (float)i / moves;
+    return e;
+  };
+  const size_t count = ed->sketch_for_test().strokes.size();
+  step(*ed, {pen(ET::MouseMove, 0)});
+  const double press = frame(*ed, {pen(ET::MouseDown, 0)});
+  for (int i = 1; i <= moves; ++i) step(*ed, {pen(ET::MouseMove, i)});
+  const double release = frame(*ed, {pen(ET::MouseUp, moves)});
+  if (ed->sketch_for_test().strokes.size() <= count) return rep.note("0892 skipped Sketch (no committed stroke)");
+  rep.note("0892 Sketch pen press frame (ms) " + f2(press) + ", release with corrected stroke (ms) " + f2(release));
+}
+
+/* A stroke on a bone's group. */
 static void weight_paint_rows(Report &rep, int faces, int moves) {
   Rig r = make_rig(faces);
   const std::string size = size_text((size_t)faces) + " faces";
@@ -570,7 +676,7 @@ static void test_sculpt_paint(Report &rep, const Options &o) {
   rep.title("Sculpt and paint strokes (round 504)",
             "Real mouse events through step_frame_headless on a sphere alone in the Scene view, with the jobs on workers as the app has them: a stroke of "
             "40 moves along a spiral inward on the sphere (quick: 12 on a 20k-face sphere), 1.5 dab spacings a move, with each Sculpt brush on a 100k- and a "
-            "500k-face sphere, then a texture-paint and a weight-paint stroke (Blendity's vertex paint is the weight paint) on the first size. A brush "
+            "500k-face sphere, then texture, vertex and weight paint on the first size and a Sketch pen stroke. A brush "
             "puts a dab down only when the pointer is a dab spacing from the last one, so a stroke has frames in which it works and frames that only "
             "move the pointer: 'frames that worked' counts the first (the brush's own counter moved: dabs made, texels covered, weights summed) and the "
             "times are theirs (weight paint: a frame worked when the weights changed - a dab changes only the vertices nearer its centre than the stroke's earlier dabs were), judged against the live-drag budget (16.7 ms median, none over 100 ms). Slow strokes of a few pixels a frame work "
@@ -583,8 +689,11 @@ static void test_sculpt_paint(Report &rep, const Options &o) {
   std::vector<std::vector<std::string>> parts;
   for (int faces : sizes) sculpt_rows(rep, faces, moves, problems, parts);
   if (gpu::available()) sculpt_rows(rep, sizes.back(), moves, problems, parts, true);
-  texture_paint_rows(rep, sizes[0], moves);
   weight_paint_rows(rep, sizes[0], moves);
+  vertex_paint_rows(rep, sizes[0], moves);
+  texture_paint_rows(rep, sizes[0], moves, false);
+  texture_paint_rows(rep, sizes[0], moves, true);
+  sketch_pen_row(rep, moves);
   rep.note("Where a Sculpt stroke's frame goes (round 508, part D): the mean over the stroke's frames, in ms; the dabs and the uploads are inside the UI's and the views' times.");
   rep.table(parts_header());
   for (const std::vector<std::string> &row : parts) rep.row(row);
@@ -1247,7 +1356,7 @@ static ColdRow cold_use(Editor &ed, const std::string &what, const std::function
   reset();
   ed.step_frame_headless();
   r.second = use();
-  began = began && (!started || started());
+  if (started && !started()) began = false;
   reset();
   ed.step_frame_headless();
   r.started = !started ? -1 : began ? 1 : 0;
@@ -1262,7 +1371,7 @@ static void undo_to(Editor &ed, size_t base) {
 static void test_cold_first_use(Report &rep, const Options &o) {
   Quiet quiet;
   rep.title("Cold first use (round 504)",
-            "One fresh editor, nothing warmed before: it is made, put straight into a layout of the Scene view alone (no frame drawn before, so no other window "
+            "The main survey starts in a fresh editor: it is made, put straight into a layout of the Scene view alone (no frame drawn before, so no other window "
             "is built), and the first open of every window in the registry (the command and the frame that draws it, then the frame after it) and the first use "
             "of every tool and mode (Edit Mode and each Edit Mode operator, the draw tool, Sculpt, Paint, Weight Paint, Puppet posing, Play, Blockout's console "
             "tools) are timed, each against the second use of the same thing after it was put back (a window is put back by the Scene-only layout). A row is "
@@ -1284,6 +1393,26 @@ static void test_cold_first_use(Report &rep, const Options &o) {
     const WindowKind kind = mods[i].kind;
     if (kind == WindowKind::Scene) continue;
     const std::string title = window_title(kind);
+    if (kind == WindowKind::Research) {
+      // This retired command opens Learn. Start each attempt away from References.
+      auto reset = [&] {
+        ed->command("lesson 0");
+        ed->command("layout L(0:0)");
+      };
+      reset();
+      ed->step_frame_headless();
+      const int references = lesson_index("references");
+      bool closed = false;
+      auto use = [&] {
+        closed = references >= 0 && !ed->window_docked_for_test(WindowKind::Learn) && ed->lesson_for_test() != references;
+        return cmd_frame(*ed, "window Research");
+      };
+      cold_row(rep, cold_use(*ed, "Research shortcut to Learn References", use, reset, [&] {
+        return closed && !ed->window_docked_for_test(kind) && ed->window_docked_for_test(WindowKind::Learn) &&
+               ed->window_rect_for_test(WindowKind::Learn).w > 0 && ed->lesson_for_test() == references;
+      }));
+      continue;
+    }
     cold_row(rep, cold_use(*ed, std::string("window: ") + title, [&] { return cmd_frame(*ed, "window " + title); }, [&] { ed->command("layout L(0:0)"); },
                            [&] { return ed->window_rect_for_test(kind).w > 0; }));
   }
@@ -1319,8 +1448,6 @@ static void test_cold_first_use(Report &rep, const Options &o) {
   ed->step_frame_headless();
   cold_row(rep, cold_use(*ed, "draw tool (rectangle)", [&] { return cmd_frame(*ed, "draw rectangle"); }, [&] { ed->step_frame_headless({key_event(platform::KEY_ESCAPE)}); }));
   cold_row(rep, cold_use(*ed, "Sculpt Mode", [&] { return cmd_frame(*ed, "sculpt on"); }, [&] { ed->command("sculpt off"); }, [&] { return ed->sculpt_for_test(); }));
-  /* Paint Mode needs the object's mesh maps and a surface; the cold use of "paint on" is without them (it starts, or says it can't). */
-  cold_row(rep, cold_use(*ed, "Paint Mode", [&] { return cmd_frame(*ed, "paint on"); }, [&] { ed->command("paint off"); }, [&] { return ed->paint_for_test(); }));
   /* Weight Paint and Puppet posing need a rig: an armature with a bone, the sphere selected again. */
   ed->command("create Armature");
   ed->command("bone add Bone 1");
@@ -1346,7 +1473,41 @@ static void test_cold_first_use(Report &rep, const Options &o) {
                            [&] { return ed->undo_steps_for_test() > base; }));
   }
   cold_row(rep, cold_use(*ed, "Blockout: Room tool", [&] { return cmd_frame(*ed, "tool room"); }, [&] { ed->command("tool move"); }));
+  // Isolate Paint setup so background surface evaluation cannot affect other rows.
+  ed.reset();
+  ed = std::make_unique<Editor>();
+  ed->init_headless(1600, 900);
+  ed->set_async_jobs_for_test(true);
+  ed->command("layout L(0:0)");
+  // The default scene already has a Sphere. Creation can suffix the new name.
+  const auto first_new_id = ed->scene().next_id();
+  ed->command("create Sphere");
+  auto *target = ed->active_object_for_test();
+  const auto *filter = target ? target->mesh_filter() : nullptr;
+  const bool uv_sphere = target && target->id >= first_new_id && target->name.rfind("Sphere", 0) == 0 &&
+                         filter && filter->mesh && !filter->mesh->uvs.empty() &&
+                         filter->mesh->uvs.size() == filter->mesh->corner_verts.size();
+  if (uv_sphere) ed->command("surface new SurveyColdPaint");
+  ed->step_frame_headless();
+  auto surface = uv_sphere ? ed->surface_of_for_test(target, nullptr) : nullptr;
+  auto ready = [&] {
+    return surface && !ed->surface_busy_for_test() &&
+           procedural_texture_cached(surface->asset_path, procedural_texture_cache_hash(*surface));
+  };
+  for (int i = 0; surface && i < 4000 && !ready(); ++i)
+    ed->step_frame_headless(), std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  bool prepared = false;
+  auto enter_paint = [&] {
+    prepared = ready() && ed->active_object_for_test() == target && !ed->paint_for_test();
+    return cmd_frame(*ed, "paint on");
+  };
+  cold_row(rep, cold_use(*ed, "Paint Mode (prepared surface)", enter_paint, [&] { ed->command("paint off"); },
+                         [&] { return prepared && ed->paint_for_test() && ed->active_object_for_test() == target; }));
+  if (!uv_sphere) rep.note("Paint setup failed to select a newly created sphere with corner UVs.");
+  else if (!surface) rep.note("Paint setup failed to assign a surface.");
+  else if (!ready()) rep.note("Paint surface cache is not ready.");
   rep.note("Rows are first-use costs in one process: tools used before in this section (a window the Scene view's layout shares, a codec) warm later ones, so a row's first use is the first in the order listed.");
+  rep.note("Research checks the shortcut to Learn > References. Paint measures mode entry in a separate editor after surface setup, excluding baking and strokes.");
 }
 
 /* ===================================================================== scene_views */

@@ -366,10 +366,20 @@ void Editor::draw_editing_canvas(const Recti &r) {
   draw_edit_mask_overlay(dst, r);
   edit_mask_input(dst, r);
   u.canvas.rect_outline({dst.x - 1, dst.y - 1, dst.w + 2, dst.h + 2}, Color::hex(0x101010));
-  u.label({r.x + u.px(8), r.bottom() - u.row_h() - u.px(4), r.w - u.px(16), u.row_h()},
-          strprintf("%s  |  %d x %d%s  |  %.0f%%  |  %.1f ms  |  wheel zoom, middle-drag pan, double-click fit", edit_doc_.label().c_str(), iw, ih,
+  const Recti status{r.x + u.px(8), r.bottom() - u.row_h() - u.px(4), r.w - u.px(16), u.row_h()};
+  std::string mode = edit_split_ >= 0 ? "Compare" : "Adjust";
+  if (edit_mask_on_picture()) {
+    const auto &parts = edit_doc_.stack()[(size_t)edit_mask_step_].mask;
+    if (edit_mask_part_ >= 0 && (size_t)edit_mask_part_ < parts.size())
+      mode = parts[(size_t)edit_mask_part_].kind == edit::MaskKind::Painted ? (edit_brush_erase_ ? "Erase mask" : "Paint mask") : "Mask";
+  }
+  const std::string target = mode + " | " + edit_doc_.label();
+  if (u.record_buttons) u.button_rects["editing:context:" + target] = status;
+  u.label(status,
+          strprintf("%s  |  %d x %d%s  |  %.0f%%  |  %.1f ms  |  wheel zoom, middle-drag pan, double-click fit", target.c_str(), iw, ih,
                     edit_shown_scale_ < 1.0f ? strprintf(" (a %d x %d preview)", edit_after_w_, edit_after_h_).c_str() : "", sc * 100.0f, edit_shown_ms_),
           u.theme.text_dim);
+  u.tooltip(target + "\nUndo over Editing affects the image only.");
   if (!loading.empty()) u.label({r.x + u.px(8), r.y + u.px(4), r.w - u.px(16), u.row_h()}, loading, u.theme.text_bright);  // (the old picture stays until the new one lands)
   u.canvas.pop_clip();
 }
@@ -538,19 +548,16 @@ void Editor::draw_edit_panel(const Recti &left) {
   ui::Layout lay{{left.x + u.px(8), left.y, left.w - u.px(20), left.h}, left.y + u.px(8) - off};
   lay.row_h = u.row_h();
   const int top = lay.y;
-  Recti b = lay.row(u.row_h() + u.px(6));
-  const int cols = b.w >= u.px(340) ? 4 : 2;  // (task 0293: two by two in a narrow pane, the labels whole)
-  const Recti b2 = cols == 2 ? lay.row(u.row_h() + u.px(6)) : b;
-  const int bw = (b.w - u.px(4) * (cols - 1)) / cols;
-  auto cell = [&](int i) { return Recti{b.x + (i % cols) * (bw + u.px(4)), (i < cols ? b : b2).y, bw, b.h}; };
-  if (u.button(cell(0), "Open...", false, ui::Icon::Folder)) defer([this] { edit_open_dialog(); });
+  const int max_cols = lay.area.w >= u.px(340) ? 4 : 2;
+  const auto cells = u.button_cells(lay, {"Open...", "Render", "Export...", "Save"}, u.row_h() + u.px(6), max_cols);
+  if (u.button(cells[0], "Open...", false, ui::Icon::Folder)) defer([this] { edit_open_dialog(); });
   u.tooltip("Open an image (PNG, JPEG, TGA, BMP, HDR, EXR) or a saved .edit. Dropping an image here opens it too.");
-  if (u.button(cell(1), "Render", false, ui::Icon::Camera)) edit_open_render();
+  if (u.button(cells[1], "Render", false, ui::Icon::Camera)) edit_open_render();
   u.tooltip("Open the Render window's last render: its light, shown through the render's view transform.");
   const bool open = edit_doc_.is_open();
-  if (u.button_enabled(cell(2), "Export...", open, "Nothing open: Open an image or Render first.", false, ui::Icon::File) && open) defer([this] { edit_export_dialog(); });
+  if (u.button_enabled(cells[2], "Export...", open, "Nothing open: Open an image or Render first.", false, ui::Icon::File) && open) defer([this] { edit_export_dialog(); });
   u.tooltip("Write the result as PNG / JPEG (through the view) or EXR / HDR (linear light).");
-  if (u.button_enabled(cell(3), "Save", open, "Nothing open: Open an image or Render first.", false, ui::Icon::Check) && open) edit_save("");
+  if (u.button_enabled(cells[3], "Save", open, "Nothing open: Open an image or Render first.", false, ui::Icon::Check) && open) edit_save("");
   u.tooltip("Save the adjustments as an .edit file beside the image (the image itself is never changed).");
   if (open) {
     Recti row = lay.row();

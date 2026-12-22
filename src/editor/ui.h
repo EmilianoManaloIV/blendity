@@ -9,6 +9,7 @@
 #include "../platform/platform.h"
 #include "../render/canvas.h"
 #include "../core/ramp.h"
+#include "panel_rows.h"
 
 #include <functional>
 #include <string>
@@ -140,6 +141,7 @@ inline constexpr const char *kComboHeading = "\001";
 inline constexpr const char *kComboSeparator = "\002";
 
 enum class Align { Left, Center, Right };
+enum class NumberUnit { Scalar, Metres, Degrees };
 
 /* Simple vertical layout used by Inspector-like panels. */
 struct Layout {
@@ -164,6 +166,7 @@ class Context {
   Canvas canvas;
   Input in;
   float scale = 1.0f;
+  bool brief_tips = false, roomy_rows = false;  // Personal presentation only (0849).
   double time = 0.0;
   platform::Cursor cursor = platform::Cursor::Arrow;
   /* Set by widgets that need another frame right away (popup results, layout). */
@@ -172,6 +175,11 @@ class Context {
   bool record_buttons = false;
   /* A menu row right-clicked this frame (task 0189: Quick Favorites takes its command by the row's text). */
   std::string favorite_request;
+  // Transient property filter. Each editor window owns its UI context.
+  bool inspector_find = false;
+  std::string inspector_query;
+  InspectorFilter inspector_filter;
+  PanelVisits panel_visits;
   std::unordered_map<std::string, Recti> button_rects;
   /* Tests (round 505, the HCI survey): every button, field, checkbox, dropdown, slider, colour, foldout and menu row
    * drawn this frame (and, since round 510, the hand-drawn text_area, drag_label, curve_field, color_ramp and mark_widget: kinds textarea, draglabel, curve, ramp and mark, with no Tab stop), in drawing order - its kind, rectangle, layer
@@ -197,7 +205,7 @@ class Context {
   void end_frame();
 
   int px(float v) const { return (int)std::lround(v * scale); }
-  int row_h() const { return font.line_height() + px(6); }
+  int row_h() const { return font.line_height() + px(roomy_rows ? 8 : 6); }
 
   /* --- IDs --- */
   Id id(const char *label) const;
@@ -247,6 +255,9 @@ class Context {
     return s;
   }
   bool has_focus() const { return focus_id_ != 0; }
+  void note_lesson(const std::string &topic);  // after the control that owns this topic
+  const char *focused_lesson() const;
+  void keyboard_help(const Recti &anchor, const std::string &text);
   /* The focus let go, and any on its way (a modal tool began: Enter, Esc and Space are the tool's). */
   void focus_release() {
     focus_id_ = focus_request_ = 0;
@@ -274,11 +285,15 @@ class Context {
   bool text_field(Id i, const Recti &r, std::string &s, bool *committed = nullptr, const char *placeholder = nullptr);
   /* Unity-style number field: drag to scrub, click to type. */
   bool float_field(Id i, const Recti &r, float &v, float speed = 0.05f, float mn = -1e30f, float mx = 1e30f,
-                   const char *fmt = "%.3g");
+                   const char *fmt = "%.3g", NumberUnit unit = NumberUnit::Scalar);
   bool int_field(Id i, const Recti &r, int &v, int mn = INT32_MIN, int mx = INT32_MAX);
   /* A label that scrubs a value when dragged (Unity's prefix labels). */
   bool drag_label(Id i, const Recti &r, const std::string &text, float &v, float speed, uint32_t color = 0);
-  bool vec3_field(Id i, const Recti &r, Vec3 &v, float speed = 0.05f);
+  bool vec3_field(Id i, const Recti &r, Vec3 &v, float speed = 0.05f, NumberUnit unit = NumberUnit::Scalar,
+                  Recti first_axis = {});  // optional X cell above the Y/Z row
+  int vec3_compact_width(int axes);
+  // Inspector scrubs preview the value in the field and apply only on release.
+  bool defer_scrubs = false;
   int vec3_min_width();  // (round 509: the narrowest vec3_field that gives each of X, Y, Z room for four digits)
   /* True when number field i (or vec3 field i, component set) was committed
    * by typing this frame; expr is the text, so multi-object editing can
@@ -343,7 +358,7 @@ class Context {
   }
   /* Rows inside popups/menus. */
   bool menu_item(const std::string &label, const char *shortcut = nullptr, bool checked = false, bool enabled = true,
-                 Icon icon = Icon::None);
+                 Icon icon = Icon::None, const char *why = nullptr);
   bool submenu(const std::string &label, int width, std::function<void()> body);
   void menu_separator();
   void menu_label(const std::string &text);
@@ -389,6 +404,7 @@ class Context {
  private:
   struct Popup {
     Id id = 0;
+    Id opener = 0;  // keyboard stop to restore on close, independent of popup identity
     Recti anchor;
     Recti rect;
     bool submenu = false;
@@ -439,6 +455,9 @@ class Context {
   bool edit_select_all_ = false;
   bool edit_seen_ = false;
   bool dragging_value_ = false;
+  Id scrub_id_ = 0;
+  bool cancel_scrub_ = false;
+  float scrub_preview_ = 0;
   uint64_t frame_ = 0;
   Id order_last_ = 0;      // last stop drawn this frame in the walk's layer (Tab order)
   bool focus_next_ = false;  // Tab: the next stop drawn takes the focus (a field starts editing)
@@ -467,12 +486,16 @@ class Context {
   bool watch_seen_ = false;
   int watch_offset_ = 0;
   void focus_ring(const Recti &r);
+  bool paint_button(const Recti &r, const std::string &label, Icon icon, uint32_t fill, uint32_t ink);
   Recti popup_scrollbar_thumb(const Recti &r, int content_h, int scroll_max, int scroll) const;  // (round 560)
   void popup_scrollbar_drag(size_t k, const Recti &r, int content_h, int scroll_max);
   void popup_scrollbar_draw(Id popup, const Recti &r, int content_h, int scroll_max, int scroll);
   bool popup_bar_drag_ = false;  // (round 560: a popup's scrollbar is being dragged)
   bool in_list_popup() const { return current_layer_ > 0 && current_layer_ <= (int)popups_.size() && popups_[(size_t)current_layer_ - 1].list; }
   Id stop_id(Id base);
+  Id activated_button_ = 0, returning_focus_ = 0;
+  bool menu_press_refused_ = false;
+  void restore_opener(size_t layer);
   void menu_escape();
   void menu_arrows(bool submenu_row);
   void combo_keys(Id i, const char *const *options, int count);
@@ -512,6 +535,10 @@ class Context {
   double hover_start_ = 0;
   std::string tooltip_text_;
   Recti tooltip_anchor_;
+  bool keyboard_tip_ = false;
+  Id lesson_stop_ = 0;
+  uint64_t lesson_frame_ = 0;
+  std::string lesson_topic_;
   Recti last_widget_;
   bool last_hovered_ = false;
   uint64_t reason_key_ = 0;  // (task 0252: the disabled button whose reason is its tooltip; the general tooltip after it waits)
@@ -531,6 +558,7 @@ class Context {
 
 /* Evaluates number-field input: "2*3+1", "sqrt(2)", "+=1" / "*=2" (relative to
  * current), Unity's L(a,b) / R(a,b) across `count` selected objects (this one is `index`). */
-bool eval_number(const std::string &s, double &out, double current = 0, int index = 0, int count = 1);
+bool eval_number(const std::string &s, double &out, double current = 0, int index = 0, int count = 1,
+                 NumberUnit unit = NumberUnit::Scalar);
 
 }  // namespace bl::ui

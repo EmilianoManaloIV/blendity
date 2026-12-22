@@ -170,10 +170,13 @@ void Editor::draw_moonray_settings() {
   }
   u.label({r.x + u.px(160), r.y, r.w - u.px(300), r.h}, state, mr_.ready() ? u.theme.text : u.theme.text_dim);
   u.tooltip(std::string("MoonRay is a separate program Blendity downloads on request and runs for ") + key("render.image") + " renders (on Windows inside WSL).");
-  if (!mr_located_) return;
+  // Keep the controls below this group stationary while the renderer is being located.
+  if (!mr_located_ || mr_task_) {
+    u.popup_row(u.row_h() + u.px(4));  // Space used by draw_moonray_own_row once idle.
+    return;
+  }
   const int bh = std::min(r.h, u.row_h());  // (round 509: a row high, as the AI row's button)
   const Recti btn{r.right() - u.px(130), r.y + (r.h - bh) / 2, u.px(118), bh};
-  if (mr_task_) return;  // (busy: its result is logged)
   /* Round 509: this row's button before the row under it - Tab walks in drawing order, and it went back up a row here. */
   const bool remove = mr_.ready() && !mr_.own_build && u.button(btn, "Remove");
   const bool install = !remove && !mr_.ready() && mr_.installable() && u.button(btn, "Install...");
@@ -365,6 +368,8 @@ void Editor::step_moonray_render() {
     Log::error("%s", render_status_.c_str());
     return moonray_frame_failed();
   }
+  render_partial_ = false;
+  last_completed_render_ = render_source_ + " - MoonRay";
   render_status_ = strprintf("MoonRay %dx%d, %.1f s", mr_frame_.width, mr_frame_.height, render_time_);
   Log::info("Render finished: %s", render_status_.c_str());
 }
@@ -387,6 +392,7 @@ bool Editor::show_moonray_image(const Bitmap &bm) {
     }
   }
   render_img_.resize(f.width, f.height);
+  render_has_result_ = true;
   display::encode_span(render_linear_.data(), render_img_.pixels.data(), n, f.view_transform, f.exposure);
   if (f.transparent) {
     for (size_t i = 0; i < n; i++) {

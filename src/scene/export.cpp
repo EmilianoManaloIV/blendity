@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "export.h"
+#include "ac123/export.h"
 
 #include "../core/core.h"
 #include "../image/image.h"
@@ -13,6 +14,7 @@
 #include <charconv>
 #include <cmath>
 #include <cstring>
+#include <map>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -47,20 +49,36 @@ ExportOptions export_defaults(int format) {
   return o;
 }
 
+std::string export_loss_summary(const ExportOptions &o) {
+  switch ((ExportFormat)o.format) {
+    case ExportFormat::OBJ: return o.materials ? "Static mesh, separate MTL. No rig or animation." : "Static mesh. No materials, rig or animation.";
+    case ExportFormat::USD: return "Text USD. No maps, rig or animation.";
+    case ExportFormat::STL: return "Triangles only. No UVs, materials or rig.";
+    case ExportFormat::PLY: return "Static mesh. No PBR materials or rig.";
+    case ExportFormat::FBX:
+      return o.skins ? "Object parents flattened. Phong materials." : "Posed mesh. No rig or animation.";
+    case ExportFormat::GLTF:
+    case ExportFormat::GLB:
+      return std::string(o.format == (int)ExportFormat::GLTF ? "Separate BIN. " : "GLB. ") +
+             (o.skins ? "Object parents flattened." : "Posed mesh. No rig or animation.");
+    default: return "Choose a supported format.";
+  }
+}
+
 void ExportOptions::reflect(Reflector &r) {
   static const char *kUp[] = {"Y Up", "Z Up (Blender)"};
   const ExportFormat f = (ExportFormat)format;
   r.enumeration("Format", format, kFormatNames, (int)ExportFormat::Count);
-  r.help("The file type. Every one of these opens in Blender (File > Import) and in Unity.");
+  r.help("Choose a file type. Check the limits below before exporting.");
   r.field("Selected Only", selection_only);
   r.help("Only the selected objects and their children (Blender: Limit to > Selected Only).");
   r.field("Apply Modifiers", apply_modifiers);
+  r.help("Export the meshes as the modifier stack makes them (Blender: Apply Modifiers).");
   if (f == ExportFormat::GLB || f == ExportFormat::GLTF || f == ExportFormat::FBX) {  // (FBX: round 352)
     r.field("Armatures and Animation", skins);
     r.help("Skinned meshes go at rest with their skeleton, their weights and their rig's clip, so Unity, Unreal and Blender\n"
            "import a character that still moves (Blender: Armature, Skinning, Animation). Off: the mesh as posed now.");
   }
-  r.help("Export the meshes as the modifier stack makes them (Blender: Apply Modifiers).");
   if (f == ExportFormat::GLB || f == ExportFormat::GLTF || f == ExportFormat::FBX) {
     r.field("LOD Levels", lods);
     r.help("An LOD Group's levels written as <name>_LOD0, _LOD1...: Unity's model import builds its LOD Group from them\n"
@@ -647,14 +665,27 @@ void export_obj_mtl(const std::vector<ExportItem> &items, const std::string &mtl
   mtl = "# Blendity materials\n";
   std::unordered_map<const Material *, std::string> written;
   std::unordered_map<std::string, int> used_names;
+  auto unique_name = [&](const std::string &base) {
+    int &suffix = used_names[base];
+    if (!suffix) {
+      suffix = 1;
+      return base;
+    }
+    std::string next;
+    do {
+      next = base + "_" + std::to_string(suffix++);
+    } while (!used_names.emplace(next, 1).second);
+    return next;
+  };
+  std::string default_name;
   auto mtl_name = [&](const MaterialPtr &mp) {
-    if (!mp) return std::string("Default");
+    if (!mp) return default_name;
     auto it = written.find(mp.get());
     if (it != written.end()) return it->second;
     std::string name = mp->name.empty() ? "Material" : mp->name;
     for (char &ch : name)
       if (ch == ' ') ch = '_';
-    if (used_names[name]++) name += "_" + std::to_string(used_names[name] - 1);
+    name = unique_name(name);
     written[mp.get()] = name;
     /* Phong terms the way Blender's OBJ exporter maps Principled BSDF. */
     const Material &m = *mp;
@@ -722,7 +753,8 @@ void export_obj_mtl(const std::vector<ExportItem> &items, const std::string &mtl
         if (name_of.count(slot)) continue;
         const MaterialPtr &mp = slot_material(p, slot);
         if (!mp && !wrote_default) {
-          mtl += "\nnewmtl Default\nKd 0.8 0.8 0.8\nd 1\nillum 2\n";
+          default_name = unique_name("Default");
+          mtl += "\nnewmtl " + default_name + "\nKd 0.8 0.8 0.8\nd 1\nillum 2\n";
           wrote_default = true;
         }
         name_of[slot] = mtl_name(mp);
@@ -1941,15 +1973,27 @@ std::string export_gltf(const std::vector<ExportItem> &items, const ExportOption
     const bool uv = o.uvs && m.has_uvs();
     std::string prims;
     const int slots = std::max(1, m.material_count());
-    for (int slot = 0; slot < slots; slot++) {
+    // Keep the direct walk for one or two slots. For many materials visit each source
+    // record once to group it, preserving both ascending slot order and source order.
+    const size_t records = p.baked ? p.baked->tri_face.size() : m.face_count();
+    std::map<int, std::vector<size_t>> groups;
+    if (slots > 2) {
+      for (size_t i = 0; i < records; ++i) {
+        const int slot = m.material_of(p.baked ? p.baked->tri_face[i] : i);
+        if (slot >= 0) groups[slot].push_back(i);
+      }
+    }
+    auto write_slot = [&](int slot, const std::vector<size_t> *group) {
+      const size_t count = group ? group->size() : records;
       SplitVerts sv;
       sv.ids = o.vertex_ids;
       sv.ca = m.render_colors();  // (task 0525)
       std::vector<uint32_t> idx;
       if (p.baked) {
-        for (size_t t = 0; t < p.baked->tri_face.size(); t++) {
+        for (size_t r = 0; r < count; r++) {
+          const size_t t = group ? (*group)[r] : r;
           const size_t f = p.baked->tri_face[t];
-          if (m.material_of(f) != slot) continue;
+          if (!group && m.material_of(f) != slot) continue;
           // prepare reversed each polygon. Mirror its corner addresses and reverse triangle winding once.
           for (size_t k : {0u, 2u, 1u}) {
             const size_t i = 3 * t + k;
@@ -1958,24 +2002,25 @@ std::string export_gltf(const std::vector<ExportItem> &items, const ExportOption
           }
         }
       }
-      else for (size_t f = 0; f < m.face_count(); f++) {
-        if (m.material_of(f) != slot) continue;
+      else for (size_t r = 0; r < count; r++) {
+        const size_t f = group ? (*group)[r] : r;
+        if (!group && m.material_of(f) != slot) continue;
         meshops::triangulate_face_local(m, f, local);
         for (uint32_t l : local) idx.push_back(sv.add(p, m.face_offsets[f] + l, o.normals, uv));
       }
-      if (idx.empty()) continue;
+      if (idx.empty()) return;
       const int pa = vec_accessor(sv.pos, true);
       std::string attrs = strprintf("\"POSITION\":%d", pa);
       if (o.normals) attrs += strprintf(",\"NORMAL\":%d", vec_accessor(sv.nrm, false));
       if (uv) {
-        std::vector<Vec2> t = sv.uv;
+        std::vector<Vec2> &t = sv.uv;
         for (Vec2 &q : t) q.y = 1.0f - q.y;  // glTF's UV origin is the image's top left
         const int view = add_view(t.data(), t.size() * sizeof(Vec2), 34962);
         accessors.push_back(strprintf("{\"bufferView\":%d,\"componentType\":5126,\"count\":%zu,\"type\":\"VEC2\"}", view, t.size()));
         attrs += strprintf(",\"TEXCOORD_0\":%zu", accessors.size() - 1);
       }
       if (!sv.uv2.empty()) {  // (round 353: the lightmap UVs)
-        std::vector<Vec2> t = sv.uv2;
+        std::vector<Vec2> &t = sv.uv2;
         for (Vec2 &q : t) q.y = 1.0f - q.y;
         const int view = add_view(t.data(), t.size() * sizeof(Vec2), 34962);
         accessors.push_back(strprintf("{\"bufferView\":%d,\"componentType\":5126,\"count\":%zu,\"type\":\"VEC2\"}", view, t.size()));
@@ -2012,6 +2057,12 @@ std::string export_gltf(const std::vector<ExportItem> &items, const ExportOption
       const int mat = material_of(slot_material(p, slot));
       if (mat >= 0) prim += strprintf(",\"material\":%d", mat);
       prims += (prims.empty() ? "" : ",") + prim + "}";
+    };
+    if (slots > 2) {
+      for (const auto &group : groups) write_slot(group.first, &group.second);
+    }
+    else {
+      for (int slot = 0; slot < slots; ++slot) write_slot(slot, nullptr);
     }
     if (prims.empty()) continue;
     meshes.push_back("{\"name\":\"" + json_escape(p.name) + "\",\"primitives\":[" + prims + "]" + gltf_target_names(p) + "}");
@@ -2158,11 +2209,18 @@ std::string export_gltf(const std::vector<ExportItem> &items, const ExportOption
 /* Files                                                                  */
 /* ===================================================================== */
 
-bool export_file(const std::string &path, const std::vector<ExportItem> &items, const ExportOptions &o, std::string *error) {
+bool export_file(const std::string &path, const std::vector<ExportItem> &input, const ExportOptions &o, std::string *error) {
   auto fail = [&](const std::string &e) {
     if (error) *error = e;
     return false;
   };
+  ac123::ExportBatch batch;
+  const bool compounds = o.collider_names && std::any_of(input.begin(), input.end(), [](const ExportItem &it) { return !!it.collision; });
+  if (compounds) {
+    const std::string diagnostic = ac123::prepare_export(input, o, batch);
+    if (!diagnostic.empty()) return fail(diagnostic);
+  }
+  const auto &items = compounds ? batch.items : input;
   const std::string dir = fs::parent(path), stem = fs::stem(path);
   if (!dir.empty() && !fs::is_dir(dir)) fs::make_dirs(dir);
   bool ok = false;

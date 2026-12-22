@@ -12,6 +12,7 @@
 #include "../src/render/video_encode.h"
 #include "../src/core/json.h"
 #include "../src/scene/budget.h"
+#include "../src/scene/import_splat.h"
 #include "../src/scene/visemes.h"
 #include "../src/scene/humanoid.h"
 #include "../src/scene/colliders.h"
@@ -50,6 +51,7 @@
 #  pragma push_macro("MOD_ALT")
 #  pragma push_macro("MOD_SHIFT")
 #  include <windows.h>
+#  include <psapi.h>
 #  include <winioctl.h>
 #  pragma pop_macro("MOD_SHIFT")
 #  pragma pop_macro("MOD_ALT")
@@ -59,6 +61,66 @@
 #endif
 
 static void image_tests() {
+  test("image: failed reload releases stale mip chains across 20 remove and reopen cycles (0906)", [] {
+    const size_t budget = texture_cache_budget();
+    texture_cache_clear();
+    const std::string path = fs::join(test_dir(), "reload0906.png");
+    std::vector<uint32_t> pixels(256 * 256, 0xffff0000u);
+    size_t warm = 0;
+    for (int cycle = 0; cycle < 20; ++cycle) {
+      texture_cache_set_budget(0);
+      pixels[0] = 0xff000000u | (uint32_t)cycle;
+      CHECK(write_png(path, pixels.data(), 256, 256, 256));
+      auto held = texture_load(path, false);
+      auto colour = texture_load(path, true);
+      CHECK(held && colour && held != colour);
+      if (!held || !colour) break;
+      CHECK((held->levels.front().px8.front() >> 16 & 255u) == (uint32_t)cycle);
+      texture_cache_set_budget(1);  // Both active variants must survive pressure.
+      CHECK(texture_load(path, false) == held && texture_load(path, true) == colour);
+      const size_t current = texture_cache_bytes();
+      if (!cycle) warm = current;
+      CHECK(current == warm && current == held->memory_bytes() + colour->memory_bytes());
+      std::weak_ptr<const Texture> released = colour;
+      colour.reset();
+      CHECK(fs::remove_file(path));
+      CHECK(!texture_load(path, true));
+      CHECK(released.expired() && texture_cache_bytes() == held->memory_bytes());
+      CHECK(!texture_load(path, false));
+      CHECK(texture_cache_size() == 0 && texture_cache_bytes() == 0);
+      CHECK((held->levels.front().px8.front() >> 16 & 255u) == (uint32_t)cycle);
+      held.reset();
+      std::string private_bytes = "unavailable";
+#ifdef _WIN32
+      PROCESS_MEMORY_COUNTERS_EX counters{};
+      if (K32GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS *>(&counters), sizeof(counters)))
+        private_bytes = std::to_string(counters.PrivateUsage);
+#endif
+      std::printf("    0906 cycle %d warm=%zu retained=%zu working_set=%llu private_bytes=%s device=unused\n",
+                  cycle + 1, current, texture_cache_bytes(), (unsigned long long)sys::working_set_bytes(), private_bytes.c_str());
+    }
+    texture_cache_clear();
+    texture_cache_set_budget(budget);
+    fs::remove_file(path);
+  });
+
+  test("image: a reopened texture can coexist with the active old copy (0906)", [] {
+    const std::string path = fs::join(test_dir(), "replace0906.png");
+    uint32_t pixel = 0xff000013u;
+    CHECK(write_png(path, &pixel, 1, 1, 1));
+    auto held = texture_load(path, false);
+    CHECK(fs::remove_file(path));
+    CHECK(!texture_load(path, false));
+    pixel = 0xff0000feu;
+    CHECK(write_png(path, &pixel, 1, 1, 1));
+    auto replacement = texture_load(path, false);
+    CHECK(replacement && replacement != held);
+    CHECK(replacement && (replacement->levels.front().px8.front() >> 16 & 255u) == 254u);
+    CHECK(held && (held->levels.front().px8.front() >> 16 & 255u) == 19u);
+    CHECK(fs::remove_file(path));
+    CHECK(!texture_load(path, false));
+  });
+
   test("image: PNG round-trip is exact", [] {
     const int w = 37, h = 21;
     std::vector<uint32_t> px((size_t)w * h);
@@ -802,6 +864,229 @@ static std::vector<float> r53_row(const MaterialPtr &mat, float dist, int size =
 }
 
 static void round53_tests() {
+  test("0856: Brick normals agree across a tile boundary with or without a unit mask", [] {
+    ProceduralTexture t;
+    apply_texture_preset(t, "Bricks");
+    t.width = 128;
+    t.height = 64;
+    const auto fast = r53_eval(t);
+    // The first layer sees a mask of one. Its presence must not change a neighboring height.
+    t.layers.front()->use_mask = true;
+    const auto full = r53_eval(t);
+    size_t mismatches = 0, slopes = 0;
+    for (int y = -4; y < 69; ++y)
+      for (int x = -8; x < 137; ++x) {
+        const float u = (x + 0.25f) / 128, v = (y + 0.75f) / 64;
+        const auto h = full.live->at(u, v).height;
+        const auto central = full.live->normal(u, v);
+        slopes += central.z < 0.99f;
+        mismatches += !(central == fast.live->normal(u, v));
+        mismatches += !(full.live->normal(u, v, &h) == fast.live->normal(u, v, &h));
+      }
+    CHECK(slopes > 0 && mismatches == 0);
+  });
+
+  test("0856: Textures assigns Slot 0 without replacing later slots or editing their shared material", [] {
+    Editor ed;
+    ed.init_headless(1250, 820);
+    ed.command("layout L(14:0)");
+    ed.command("select Cube");
+    auto *cube = ed.selected_object();
+    CHECK(cube && cube->mesh_renderer());
+    if (!cube || !cube->mesh_renderer()) return;
+    const auto id = cube->id;
+    auto *other = ed.scene().create("Trim 856");
+    auto trim = make_material("Trim", Vec3(0.3f));
+    other->add<MeshRenderer>()->materials = {trim};
+    cube->mesh_renderer()->materials = {trim, trim};
+    const auto other_id = other->id;
+    ed.select_for_test(other_id, true);
+    auto t = ed.new_texture_asset_for_test("Bricks");
+    CHECK(t);
+    if (!t) return;
+    t->width = t->height = 64;
+    t->touch();
+    other->mesh_renderer()->materials = {nullptr, trim};
+    ed.mark_changed_for_test("Set up slots");
+    r34_steps(ed, 3);
+    const auto before = ed.undo_depth_for_test();
+    const auto r = ed.texture_ui_rect_for_test("assign");
+    CHECK(!r.empty());
+    if (r.empty()) return;
+    r34_click(ed, r.x + r.w / 2, r.y + r.h / 2);
+    r34_steps(ed, 2);
+    for (auto *g : {cube, other}) {
+      const auto &slots = g->mesh_renderer()->materials;
+      CHECK(slots.size() == 2 && slots[1] == trim && trim->base_map.empty());
+      CHECK(!slots.empty() && slots[0] && slots[0]->base_map.path == t->asset_path + "#albedo");
+    }
+    CHECK(ed.undo_depth_for_test() == before + 1);
+    ed.command("undo");
+    const auto &a = ed.scene().find(id)->mesh_renderer()->materials;
+    const auto &b = ed.scene().find(other_id)->mesh_renderer()->materials;
+    CHECK(a.size() == 2 && a[0] && a[0]->base_map.empty() && a[1] && a[1]->name == "Trim");
+    CHECK(b.size() == 2 && !b[0] && b[1] && b[1]->name == "Trim");
+  });
+
+  test("0856: assigning an emissive surface updates only the chosen slot with the same base texture", [] {
+    Editor ed;
+    ed.init_headless(960, 640);
+    ed.command("select Cube");
+    auto *cube = ed.selected_object();
+    CHECK(cube && cube->mesh_renderer());
+    if (!cube || !cube->mesh_renderer()) return;
+    ProceduralTexture src;
+    src.surface = true;
+    src.live_shading = false;
+    src.width = src.height = 64;
+    auto *fill = src.add("Fill");
+    CHECK(fill);
+    if (!fill) return;
+    fill->targets |= TargetEmission;
+    // A fresh path without spaces so the surface set command can address it on repeated runs.
+    const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+    auto t = create_texture_asset(src, "Assets/Textures/Emission856_" + std::to_string(stamp) + ".ptex");
+    CHECK(t);
+    if (!t) return;
+    procedural_texture_cache_forget(t->asset_path);
+    procedural_texture_set_async(t->asset_path, true);
+    auto settle = [&] {
+      bool ran = false;
+      for (int i = 0; i < 4000 && (i < 3 || ed.surface_busy_for_test()); ++i) {
+        ed.step_frame_headless();
+        if (ed.surface_busy_for_test()) {
+          ran = true;
+          std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+      }
+      CHECK(!ed.surface_busy_for_test() && procedural_texture_cached(t->asset_path, procedural_texture_cache_hash(*t)));
+      return ran;
+    };
+    auto custom = make_material("Custom", Vec3(0.5f));
+    custom->base_map.path = t->asset_path + "#albedo";
+    custom->emission_map.path = "Assets/Custom856.png";
+    custom->emission_strength = 0.25f;
+    auto dark = make_material("Dark", Vec3(0.5f));
+    dark->base_map.path = custom->base_map.path;
+    const std::string emission = t->asset_path + "#emission";
+    auto dim = make_material("Dim", Vec3(0.5f));
+    dim->base_map.path = custom->base_map.path;
+    dim->emission_strength = 0.25f;
+    auto adjusted = make_material("Adjusted", Vec3(0.5f));
+    adjusted->base_map.path = custom->base_map.path;
+    adjusted->emission_map.path = emission;
+    adjusted->emission_strength = 3.0f;
+    auto *other = ed.scene().create("Other 856");
+    other->add<MeshRenderer>()->materials = {dark, dim, adjusted};
+    const auto cube_id = cube->id, other_id = other->id;
+    auto &slots = cube->mesh_renderer()->materials;
+    slots = {nullptr, custom};
+    ed.mark_changed_for_test("Set up emission");
+    const bool ran = settle();
+    CHECK(ran && !slots[0] && slots[1] == custom && dark->emission_map.empty());
+    CHECK(custom->emission_map.path == "Assets/Custom856.png" && custom->emission_strength == 0.25f);
+    ed.assign_texture_asset_for_test(t->asset_path);
+    r34_steps(ed, 2);
+    CHECK(slots.size() == 2 && slots[0] && slots[0]->emission_map.path == t->asset_path + "#emission" && slots[1] == custom);
+    CHECK(custom->emission_map.path == "Assets/Custom856.png" && custom->emission_strength == 0.25f);
+    CHECK(dark->emission_map.empty());
+    CHECK(dim->emission_map.empty() && dim->emission_strength == 0.25f);
+    CHECK(adjusted->emission_map.path == emission && adjusted->emission_strength == 3.0f);
+
+    // Undo and Redo replace the scene. Resolve every slot again, including the previously unlinked users.
+    auto check_state = [&](bool writes, bool linked_others) {
+      settle();
+      auto *a = ed.scene().find(cube_id);
+      auto *b = ed.scene().find(other_id);
+      CHECK(a && a->mesh_renderer() && b && b->mesh_renderer());
+      if (!a || !a->mesh_renderer() || !b || !b->mesh_renderer()) return;
+      const auto &first = a->mesh_renderer()->materials;
+      const auto &rest = b->mesh_renderer()->materials;
+      CHECK(first.size() == 2 && rest.size() == 3);
+      if (first.size() != 2 || rest.size() != 3) return;
+      CHECK(t->layers.size() == 1 && bool(t->layers[0]->targets & TargetEmission) == writes);
+      auto check_slot = [](const MaterialPtr &m, const std::string &path, float strength) {
+        CHECK(m && m->emission_map.path == path && m->emission_strength == strength);
+      };
+      check_slot(first[0], writes ? emission : "", writes ? 1.0f : 0.0f);
+      check_slot(first[1], "Assets/Custom856.png", 0.25f);
+      check_slot(rest[0], linked_others ? emission : "", linked_others ? 1.0f : 0.0f);
+      check_slot(rest[1], linked_others ? emission : "", 0.25f);
+      check_slot(rest[2], writes ? emission : "", 3.0f);
+    };
+    ed.command("surface set L0 Writes Emission 0");
+    check_state(false, false);
+    ed.command("surface set L0 Writes Emission 1");
+    check_state(true, true);
+    ed.command("undo");
+    check_state(false, false);
+    ed.command("undo");
+    check_state(true, false);  // the original assignment only affected Slot 0
+    ed.command("redo");
+    check_state(false, false);
+    ed.command("redo");
+    check_state(true, true);
+
+    // Explicit assignment to an existing material shares the same default-strength rule.
+    auto *current = ed.scene().find(cube_id);
+    if (!current || !current->mesh_renderer() || current->mesh_renderer()->materials.empty()) return;
+    auto &target = current->mesh_renderer()->materials[0];
+    target = make_material("Dim target", Vec3(0.5f));
+    target->emission_strength = 0.25f;
+    ed.select_for_test(cube_id, false);
+    ed.assign_texture_asset_for_test(t->asset_path);
+    r34_steps(ed, 2);
+    CHECK(target && target->emission_map.path == emission && target->emission_strength == 0.25f);
+  });
+
+  test("0856: Slot 0 reassignment follows only the previous base texture's exact emission output", [] {
+    Editor ed;
+    ed.init_headless(960, 640);
+    ed.command("select Cube");
+    auto *cube = ed.selected_object();
+    CHECK(cube && cube->mesh_renderer());
+    if (!cube || !cube->mesh_renderer()) return;
+    auto a = ed.new_texture_asset_for_test("");
+    auto b = ed.new_texture_asset_for_test("");
+    auto matte = ed.new_texture_asset_for_test("");
+    auto plain = ed.new_texture_asset_for_test("");
+    CHECK(a && b && matte && plain);
+    if (!a || !b || !matte || !plain) return;
+    for (auto &t : {a, b, matte}) {
+      t->surface = true;
+      t->live_shading = false;
+      t->width = t->height = 64;
+      auto *fill = t->add("Fill");
+      CHECK(fill);
+      if (!fill) return;
+      if (t != matte) fill->targets |= TargetEmission;
+      t->touch();
+    }
+    auto &slots = cube->mesh_renderer()->materials;
+    slots = {make_material("Target", Vec3(0.5f))};
+    auto assign = [&](const ProceduralTexturePtr &t, const std::string &expected, float strength) {
+      ed.assign_texture_asset_for_test(t->asset_path);
+      CHECK(slots[0]->base_map.path == t->asset_path + "#albedo");
+      CHECK(slots[0]->emission_map.path == expected && slots[0]->emission_strength == strength);
+    };
+    assign(a, a->asset_path + "#emission", 1.0f);
+    slots[0]->emission_strength = 3.0f;
+    assign(b, b->asset_path + "#emission", 3.0f);
+    assign(matte, "", 3.0f);
+    slots[0]->emission_strength = 0.0f;
+    assign(a, a->asset_path + "#emission", 1.0f);
+    assign(matte, "", 0.0f);
+    assign(b, b->asset_path + "#emission", 1.0f);
+    assign(plain, "", 0.0f);
+
+    for (const auto &path : {std::string("Assets/Custom856.png"), b->asset_path + "#emission", matte->asset_path + "#height"}) {
+      slots[0]->emission_map.path = path;
+      slots[0]->emission_strength = 0.25f;
+      assign(a, path, 0.25f);
+      assign(matte, path, 0.25f);
+    }
+  });
+
   test("live textures: a point evaluation equals the planes at every texel centre, for every layer type", [] {
     int bad_types = 0;
     for (const TextureLayerInfo &info : texture_layer_infos()) {
@@ -2405,6 +2690,35 @@ static void tests_round145_to_round163() {
                 knee && knee->get<IKConstraint>() ? "yes" : "no", hair && hair->get<SpringBone>() ? "yes" : "no", mat ? "yes" : "no",
                 mat ? mat->base_map.path.c_str() : "-", rig.hips ? rig.hips->name.c_str() : "-", rig.legs.size(), found ? "ran" : "not found");
     CHECK(knee && knee->get<IKConstraint>() && hair && hair->get<SpringBone>() && mat && mat->shading_model == 1 && tex && found && leg);
+  });
+  test("0875: forked PMX strands keep each copy's armature across reopen", [&] {
+    R156Opts fork;
+    fork.fork = true;
+    ImportResult model;
+    CHECK(import_model(r156_write(fs::join(test_dir(), "r875"), "fork.pmx", r156_pmx(fork)), model));
+    Scene scene;
+    for (const char *name : {"A", "B"}) CHECK(instantiate_import(scene, model, name, nullptr) != nullptr);
+    auto verify = [](Scene &s) {
+      spring::step(s, 1.0f / 60);
+      int count[2] = {};
+      s.for_each([&](GameObject &bone) {
+        auto *chain = bone.get<SpringBone>();
+        if (!chain) return;
+        auto *arm = spring::chain_armature(bone);
+        GameObject *root = &bone;
+        while (root->parent) root = root->parent;
+        CHECK(arm && arm->get<Armature>() && (arm == root || s.is_ancestor(root, arm)));
+        CHECK(!chain->tip.empty());
+        if (root->name == "A") count[0]++;
+        if (root->name == "B") count[1]++;
+      });
+      CHECK(count[0] == 3 && count[1] == 3);
+    };
+    verify(scene);
+    Scene back;
+    std::string error;
+    CHECK(load_scene_text(save_scene_text(scene), back, error));
+    verify(back);
   });
   test("mmd: two copies of one character each aim their IK at their own controls; a forked hair gets a chain per strand; a shared toon ramp is reported; hard edges stay split", [&] {
     const std::string dir = fs::join(test_dir(), "r156_more");
@@ -7587,6 +7901,39 @@ static void tests_round362() {
     }
     CHECK(collider_export_name(2, 4, "Wall").empty() && collider_export_name(2, 0, "Wall") == "UCX_Wall_00" && collider_export_name(3, 0, "Wall") == "Wall-convcolonly" &&
           collider_export_name(3, 4, "Wall") == "Wall-colonly" && collider_export_name(1, 0, "Wall") == "Wall_Collider" && collider_export_name(1, 4, "Wall") == "Wall_MeshCollider");
+  });
+  test("0868: export only includes the compound fitted to the exported mesh", [] {
+    Editor ed;
+    ed.init_headless(1200, 900);
+    ed.command("create Cube");
+    GameObject *g = ed.active_object_for_test();
+    CHECK(g != nullptr);
+    if (!g) return;
+    g->name = "Wall";
+    auto *array = g->add<ArrayModifier>();
+    array->relative_offset = {2, 0, 0};
+    array->count = 2;
+    ColliderFit fit;
+    std::string error;
+    CHECK(preview_compound(*g, 3, 0, fit, error) && fit.parts.size() == 2);
+    CHECK(apply_compound(*g, fit, error));
+    ed.select_for_test(g->id, false);
+    ExportOptions options = export_defaults((int)ExportFormat::GLB);
+    options.selection_only = true;
+    options.collider_names = 2;
+    for (bool apply : {true, false}) {
+      options.apply_modifiers = apply;
+      const auto path = fs::join(test_dir(), apply ? "0868-array.glb" : "0868-base.glb");
+      ed.export_model_for_test(options, path);
+      std::string glb;
+      CHECK(fs::read_file(path, glb));
+      const Json j = r351_glb_json(glb);
+      std::set<std::string> names;
+      for (size_t i = 0; i < j["nodes"].size(); ++i) names.insert(j["nodes"][i]["name"].str);
+      CHECK(names.count("Wall") == 1);
+      CHECK(names.count("UCX_Wall_00") == (size_t)apply);
+      CHECK(names.count("UCX_Wall_01") == (size_t)apply);
+    }
   });
   test("Colliders (round 362): an export with colliders=unreal, godot or unity writes the collider as a mesh named for the engine; without, none", [] {
     Editor ed;
@@ -17357,7 +17704,132 @@ static void tests_round681() {
 }
 
 
+static void tests_interchange_0867() {
+  test("0867 model exchange: asymmetric wedge, signed axes, split UVs, hard edge and PBR slots", [] {
+    const std::string dir = fs::join(test_dir(), "exchange 0867");
+    fs::make_dirs(dir);
+    Mesh m;
+    m.positions = {{0.25f, -0.5f, 0.75f}, {2.25f, -0.5f, 0.75f}, {0.25f, 1, 0.75f}, {0.25f, -0.5f, 1.5f}};
+    const uint32_t faces[2][3] = {{0, 1, 2}, {1, 0, 3}};
+    const Vec2 uv[2][3] = {{{0, 0}, {0.5f, 0}, {0, 1}}, {{1, 1}, {0.5f, 1}, {1, 0}}};
+    for (int i = 0; i < 2; i++) m.add_face(faces[i], 3, uv[i], i);
+    m.face_smooth = {0, 1};
+    m.sync_attributes();
+    m.touch();
+    ExportItem item;
+    item.name = "Wedge";
+    item.mesh = &m;
+    item.world = Mat4::identity();
+    item.materials = {make_material("Copper", Vec3(0.75f, 0.25f, 0.125f)), make_material("Chalk", Vec3(0.875f))};
+    item.materials[0]->metallic = 0.875f;
+    item.materials[0]->roughness = 0.25f;
+    item.materials[1]->metallic = 0.0f;
+    item.materials[1]->roughness = 0.75f;
+    const std::string image = fs::join(dir, "grain test.png");
+    const uint32_t pixel = 0xff804020;
+    CHECK(write_png(image, &pixel, 1, 1, 1));
+    for (auto fmt : {ExportFormat::OBJ, ExportFormat::USD, ExportFormat::FBX, ExportFormat::GLTF, ExportFormat::GLB}) {
+      for (int z = 0; z <= (fmt == ExportFormat::OBJ || fmt == ExportFormat::USD ? 1 : 0); z++) {
+        ExportOptions o = export_defaults((int)fmt);
+        o.up_axis = z;
+        o.scale = z ? 2.0f : 1.0f;
+        item.materials[0]->base_map.path = fmt == ExportFormat::OBJ ? image : "";
+        const std::string path = fs::join(dir, std::string(z ? "z" : "y") + export_format_extension(o.format));
+        std::printf("    %s\n", path.c_str());
+        CHECK(!export_loss_summary(o).empty());
+        CHECK(export_file(path, {item}, o));
+        if (fmt == ExportFormat::OBJ) {
+          std::string raw;
+          CHECK(fs::read_file(path, raw));
+          CHECK(raw.find(z ? "\nv -0.5 -1.5 -1\n" : "\nv -0.25 -0.5 0.75\n") != std::string::npos);
+        }
+        ImportResult result;
+        CHECK(import_model(path, result));
+        std::vector<Mat4> world(result.nodes.size());
+        int count[2] = {};
+        for (size_t i = 0; i < result.nodes.size(); ++i) {
+          const ImportedNode &node = result.nodes[i];
+          const Mat4 local = Mat4::trs(node.position, node.rotation, node.scale);
+          world[i] = node.parent >= 0 && node.parent < (int)i ? world[node.parent] * local : local;
+          if (!node.mesh) continue;
+          const Mesh &read = *node.mesh;
+          CHECK(node.name == "Wedge" && node.materials.size() == 2 && read.has_uvs());
+          for (size_t f = 0; f < read.face_count(); f++) {
+            const int slot = read.material_of(f);
+            CHECK(slot >= 0 && slot < 2 && read.face_size(f) == 3);
+            if (slot < 0 || slot >= 2 || !read.has_uvs() || (size_t)slot >= node.materials.size()) continue;
+            ++count[slot];
+            const MaterialPtr &mat = node.materials[slot], &src = item.materials[slot];
+            CHECK(mat && mat->name == src->name);
+            if (mat && fmt != ExportFormat::FBX) {
+              CHECK(std::fabs(mat->metallic - src->metallic) < 1e-4f && std::fabs(mat->roughness - src->roughness) < 1e-4f);
+              if (fmt == ExportFormat::OBJ && slot == 0) CHECK(fs::normalize(mat->base_map.path) == fs::normalize(image));
+            }
+            CHECK(dot(read.face_normal(f), m.face_normal(slot)) >= 0.9999f);
+            if (fmt == ExportFormat::OBJ) CHECK(read.smooth_of(f) == (slot == 1));
+            for (uint32_t c = read.face_offsets[f]; c < read.face_offsets[f + 1]; c++) {
+              const Vec3 point = world[i].point(read.positions[read.corner_verts[c]]);
+              bool found = false;
+              for (int k = 0; k < 3; k++)
+                if (length(point - m.positions[faces[slot][k]] * o.scale) < 1e-4f &&
+                    std::fabs(read.uvs[c].x - uv[slot][k].x) < 1e-4f && std::fabs(read.uvs[c].y - uv[slot][k].y) < 1e-4f)
+                  found = true;
+              CHECK(found);
+            }
+          }
+        }
+        CHECK(count[0] == 1 && count[1] == 1);
+      }
+    }
+  });
+  test("0867 model exchange: material name suffixes cannot alias existing OBJ slots", [] {
+    MeshPtr cube = primitives::cube();
+    ExportItem item;
+    item.mesh = cube.get();
+    item.name = "Names";
+    item.world = Mat4::identity();
+    for (const char *name : {"A", "A", "A_1", "Default"}) item.materials.push_back(make_material(name, Vec3(0.5f)));
+    item.materials.push_back(nullptr);
+    cube->face_material.resize(cube->face_count());
+    for (size_t f = 0; f < cube->face_count(); f++) cube->face_material[f] = (int)(f % 5);
+    std::string obj, mtl;
+    export_obj_mtl({item}, "names.mtl", obj, mtl, export_defaults((int)ExportFormat::OBJ));
+    for (const char *name : {"A", "A_1", "A_1_1", "Default", "Default_1"}) {
+      CHECK(mtl.find(std::string("\nnewmtl ") + name + "\n") != std::string::npos);
+      CHECK(obj.find(std::string("\nusemtl ") + name + "\n") != std::string::npos);
+    }
+  });
+  test("0867 model exchange: two-joint hierarchy, bind translations, weights and timed animation", [] {
+    MeshPtr cube;
+    const ExportItem body = r352_rigged(cube, Mat4::identity());
+    const std::string dir = fs::join(test_dir(), "rig0867");
+    fs::make_dirs(dir);
+    for (auto fmt : {ExportFormat::FBX, ExportFormat::GLTF, ExportFormat::GLB}) {
+      const std::string path = fs::join(dir, std::string("bend") + export_format_extension((int)fmt));
+      CHECK(export_file(path, {body}, export_defaults((int)fmt)));
+      const R352Rig rig = r352_read(path);
+      CHECK(rig.ok && rig.skins == 1 && rig.bones.size() == 2 && rig.group_sum.size() == 2);
+      if (rig.bones.size() == 2) {
+        CHECK(rig.bones[0].first == "Child" && length(rig.bones[0].second) < 1e-4f);
+        CHECK(rig.bones[1].first == "Root" && length(rig.bones[1].second - Vec3(0, -0.5f, 0)) < 1e-4f);
+      }
+      for (const auto &group : rig.group_sum) CHECK(std::fabs(group.second - 4.0f) < 1e-4f);
+      CHECK(std::fabs(std::fabs(rig.child_turn) - 90.0f) < 0.5f && std::fabs(rig.up_weight - 1.0f) < 1e-4f);
+      ImportResult result;
+      CHECK(import_model(path, result));
+      bool linked = false, timed = false;
+      for (const auto &node : result.nodes)
+        if (node.name == "Child" && node.parent >= 0 && (size_t)node.parent < result.nodes.size())
+          linked = result.nodes[node.parent].name == "Root";
+      for (const auto &clip : result.clips)
+        if (clip.frame_rate > 0 && std::fabs(clip.length / clip.frame_rate - 2.0f / 24) < 0.001f) timed = true;
+      CHECK(linked && timed);
+    }
+  });
+}
+
 void run_assets_tests() {
+  tests_interchange_0867();
   image_tests();
   import_and_material_tests();
   file_tests();
@@ -17518,4 +17990,125 @@ void run_assets_tests() {
   tests_round671();
   tests_round673();
   tests_round681();
+  test("0883: reopening preserves quoted material fields after wide rows and a failed read", [] {
+    Scene source, opened;
+    build_default_scene(source);
+    auto mat = make_material("Brick \"west\" wall with inset panels", {0.6f, 0.3f, 0.2f});
+    mat->base_map.path = "Textures/Long folder name/west wall brick.png";
+    mat->tiling = {2, 3, 1};
+    source.find_by_name("Cube")->get<MeshRenderer>()->materials = {mat, mat};
+    const std::string saved = save_scene_text(source);
+    std::string wide = "unknown";
+    for (int i = 0; i < 300; ++i) wide += " 1";
+    std::string input = saved, error;
+    input.insert(input.find('\n') + 1, wide + "\r\n\n");
+    CHECK(load_scene_text(input, opened, error));
+    CHECK(save_scene_text(opened) == saved);
+    CHECK(!load_scene_text("invalid\n", opened, error));
+    CHECK(save_scene_text(opened) == saved);
+    CHECK(load_scene_text(saved, opened, error));
+    CHECK(save_scene_text(opened) == saved);
+  });
+  test("0883: a missing file or blank header leaves the current scene intact until the next open", [] {
+    Scene opened;
+    std::string error;
+    const std::string first = fs::join(test_dir(), "0883-first.scene");
+    CHECK(fs::write_file(first, "blendity_scene 1\r\nscene \"First scene\"\r\nrender\r\n"
+                                "Samples 17\r\nSamples\t73\r\nend\r\n"));
+    CHECK(load_scene(first, opened, error));
+    CHECK(opened.name == "First scene" && opened.render.samples == 73);
+    const std::string before = save_scene_text(opened);
+    CHECK(!load_scene(fs::join(test_dir(), "0883-missing.scene"), opened, error) && !error.empty());
+    CHECK(opened.path == first && save_scene_text(opened) == before);
+    error.clear();
+    CHECK(!load_scene_text(" \t\r\nblendity_scene 1\n", opened, error) && !error.empty());
+    CHECK(opened.path == first && save_scene_text(opened) == before);
+    CHECK(load_scene_text("blendity_scene 1\nscene \"\"\nrender\nSamples 29\nend", opened, error));
+    CHECK(opened.name.empty() && opened.render.samples == 29);
+  });
+  test("0902: sparse material slots preserve primitive order and UVs on GLB, glTF and FBX reopen", [] {
+    MeshPtr mesh = primitives::cube();
+    mesh->face_material = {5, 0, 2, 5, 0, 2};
+    ExportItem item;
+    item.name = "Panels";
+    item.mesh = mesh.get();
+    item.world = Mat4::identity();
+    for (int i = 0; i < 6; ++i) item.materials.push_back(make_material("Panel" + std::to_string(i), Vec3(0.5f)));
+    const std::string base = fs::join(test_dir(), "0902-panels");
+    std::string bin;
+    const std::string glb = export_gltf({item}, export_defaults((int)ExportFormat::GLB), true, "", nullptr);
+    const Json json = r351_glb_json(glb);
+    const Json &prims = json["meshes"][0]["primitives"];
+    CHECK(prims.size() == 3);
+    CHECK(prims[0]["extras"]["slot"].integer() == 0 && prims[1]["extras"]["slot"].integer() == 2 && prims[2]["extras"]["slot"].integer() == 5);
+    for (const Json &prim : prims.arr) CHECK(json["accessors"][prim["indices"].integer()]["count"].integer() == 12);
+    CHECK(fs::write_file(base + ".glb", glb));
+    CHECK(fs::write_file(base + ".gltf", export_gltf({item}, export_defaults((int)ExportFormat::GLTF), false, "0902-panels.bin", &bin)));
+    CHECK(fs::write_file(base + ".bin", bin));
+    CHECK(fs::write_file(base + ".fbx", export_fbx({item}, export_defaults((int)ExportFormat::FBX))));
+    for (const char *ext : {".glb", ".gltf", ".fbx"}) {
+      ImportResult back;
+      CHECK(import_model(base + ext, back));
+      size_t triangles = 0;
+      for (const ImportedNode &node : back.nodes) {
+        if (!node.mesh) continue;
+        CHECK(node.mesh->has_uvs());
+        for (size_t f = 0; f < node.mesh->face_count(); ++f) triangles += node.mesh->face_size(f) - 2;
+      }
+      CHECK(triangles == 12);
+    }
+  });
+  test("0902: grouped GLB keeps primary and baked UVs paired in source triangle order", [] {
+    MeshPtr mesh = primitives::cube();
+    mesh->face_material = {5, 0, 2, 5, 0, 2};
+    const auto &rm = mesh->render_mesh();
+    // Distinct chart coordinates force one exported vertex per triangle corner.
+    std::vector<Vec2> chart;
+    for (size_t i = 0; i < rm.tri_corner.size(); ++i) chart.emplace_back(float(i) / 64.f, float(i + 1) / 64.f);
+    ExportItem item;
+    item.mesh = mesh.get();
+    item.world = Mat4::identity();
+    item.baked_uv = &chart;
+    const std::string glb = export_gltf({item}, export_defaults((int)ExportFormat::GLB), true, "", nullptr);
+    const Json json = r351_glb_json(glb);
+    const Json &prims = json["meshes"][0]["primitives"];
+    CHECK(prims.size() == 3);
+    size_t p = 0;
+    for (int slot : {0, 2, 5}) {
+      const Json &prim = prims[p++];
+      CHECK(prim["extras"]["slot"].integer() == slot);
+      std::vector<float> primary, baked;
+      for (size_t t = 0; t < rm.tri_face.size(); ++t) {
+        if (mesh->material_of(rm.tri_face[t]) != slot) continue;
+        for (size_t k : {0u, 2u, 1u}) {  // glTF reverses the winding
+          const size_t i = 3 * t + k;
+          const Vec2 uv = mesh->uvs[rm.tri_corner[i]];
+          primary.insert(primary.end(), {uv.x, 1.f - uv.y});
+          baked.insert(baked.end(), {chart[i].x, 1.f - chart[i].y});
+        }
+      }
+      CHECK(primary.size() == 24);
+      CHECK(r351_glb_floats(glb, json, (size_t)prim["attributes"]["TEXCOORD_0"].integer()) == primary);
+      CHECK(r351_glb_floats(glb, json, (size_t)prim["attributes"]["TEXCOORD_1"].integer()) == baked);
+    }
+  });
+  test("0902: ASCII PLY skips nonempty metadata rows and rejects missing points before decoding", [] {
+    const std::string prefix = "ply\nformat ascii 1.0\nelement metadata 2\nproperty int id\nelement vertex 2\n"
+                               "property float x\nproperty float y\nproperty float z\nend_header\n17\n \r\n19\n1 2 3\n";
+    SplatReadReport bad, good;
+    CHECK(!read_ply_point_cloud(prefix, bad) && bad.error == "PLY: the file ends before its points do");
+    const PointCloudPtr pc = read_ply_point_cloud(prefix + "4 5 6", good);
+    CHECK(pc && pc->count() == 2 && pc->position[0].x == -1 && pc->position[1].x == -4);
+  });
+  test("0902: OBJ signed corner indices and normal suffixes import after a failed read", [] {
+    const std::string path = fs::join(test_dir(), "0902-corners.obj");
+    const std::string header = "v 0 0 0\nv 1 0 0\nv 0 1 0\nvt 0 0\nvt 1 0\nvt 0 1\nvn 0 0 1\n";
+    ImportResult result;
+    CHECK(fs::write_file(path, header + "f 1//1 2//1 4//1\n"));
+    ImportResult failed;
+    CHECK(!import_model(path, failed) && failed.error.find("bad vertex index") != std::string::npos);
+    CHECK(fs::write_file(path, header + "f +1/1/1\t-2/-2/1 3/3/1\r\n"));
+    CHECK(import_model(path, result));
+    CHECK(result.nodes.size() == 1 && result.nodes[0].mesh && result.nodes[0].mesh->face_count() == 1 && result.nodes[0].mesh->has_uvs());
+  });
 }

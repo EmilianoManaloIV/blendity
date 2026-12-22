@@ -146,7 +146,7 @@ void Editor::bake_volumes_on_worker(BakeJob &j) {
 void Editor::bake_gather_reflection_probes(BakeJob &j) {
   scene_->for_each([&](GameObject &g) {
     const ReflectionProbeComponent *c = g.get<ReflectionProbeComponent>();
-    if (!c || !c->enabled || !g.active_in_hierarchy() || c->mode == 2) return;
+    if (!c || !c->enabled || !g.active_in_hierarchy() || c->mode == 2 || (j.probe_only && g.id != j.probe_only)) return;
     BakeJob::Probe p;
     p.id = g.id;
     p.name = g.name;
@@ -194,6 +194,10 @@ void Editor::bake_reflection_probes_on_worker(BakeJob &j) {
     const BakeJob::Probe &p = j.probes[at];
     ReflectionProbeBake bake;
     bake.size = p.size;
+    bake.capture_eye = p.eye;
+    bake.capture_near = p.near_clip;
+    bake.capture_far = p.far_clip;
+    bake.has_capture = true;
     for (int face = 0; face < 6 && !j.cancel.load(std::memory_order_relaxed); face++) {
       if (from_lightmaps) lit_share += reflection_probe_capture_lit(cap, p.eye, p.size, p.near_clip, face, bake.faces[face]), lit_faces++;
       else path_traced_face(pt, p.eye, p.size, p.near_clip, p.far_clip, face, j.probe_samples, j.cancel, bake.faces[face]);

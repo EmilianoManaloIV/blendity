@@ -1063,7 +1063,22 @@ bool bevel_edges(Mesh &m, std::vector<uint8_t> &vert_sel, std::vector<uint8_t> &
       Vec3 nw(0.0f);
       const Vec3 p0 = m.positions[loop[0]];
       for (size_t k = 0; k < loop.size(); k++) nw += cross(m.positions[loop[k]] - p0, m.positions[loop[(k + 1) % loop.size()]] - p0);
-      if (0.5f * length(nw) < 1e-9f * sc * sc) {
+      /* mesh_scale is the half diagonal. At the full diagonal's area limit
+       * only extend the fold test to arcs which actually retrace each other. */
+      const float area = 0.5f * length(nw);
+      bool retraced = false;
+      if (loop.size() % 2 == 0 && area < 4e-9f * sc * sc) {
+        const size_t n = loop.size();
+        for (size_t start = 0; start < n / 2 && !retraced; start++) {
+          retraced = true;
+          for (size_t j = 1; j < n / 2; j++)
+            if (length(m.positions[loop[(start + j) % n]] - m.positions[loop[(start + n - j) % n]]) >= 1e-6f * sc) {
+              retraced = false;
+              break;
+            }
+        }
+      }
+      if (area < 1e-9f * sc * sc || retraced) {
         for (size_t i = 0; i < loop.size(); i++)
           for (size_t j = i + 1; j < loop.size(); j++)
             if (loop[i] != loop[j] && !weld.count(loop[j]) && length(m.positions[loop[i]] - m.positions[loop[j]]) < 1e-6f * sc) weld[loop[j]] = loop[i];

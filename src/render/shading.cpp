@@ -36,9 +36,16 @@ static Vec4 tex_sample(const TexturePtr &t, Vec2 uv, float lod, const Material &
 
 SurfaceSample evaluate_material(const Material &m, const SurfacePoint &sp) { return evaluate_material(m, m.textures(), sp); }
 
-/* One material's surface; force_box projects its maps triplanar from sp's local position and normal (an axis
+/* One material's surface; axis_weights projects its maps triplanar from sp's local position and normal (an axis
  * material's parts), whatever its own mapping says, and ignores its own axis settings. */
-static SurfaceSample evaluate_surface(const Material &m, const Material::Resolved &tx, const SurfacePoint &sp, bool force_box);
+static SurfaceSample evaluate_surface(const Material &m, const Material::Resolved &tx, const SurfacePoint &sp, const Vec3 *axis_weights);
+
+static Vec3 box_weights(Vec3 n) {
+  Vec3 an = {std::fabs(n.x), std::fabs(n.y), std::fabs(n.z)};
+  an = an * an;
+  an = an * an;  // ^4 sharpens the blend like Blender's Box "Blend"
+  return an / std::max(an.x + an.y + an.z, 1e-6f);
+}
 
 static inline float axis_step(float e0, float e1, float x) {  // smoothstep that is a step when the edges meet
   if (e1 - e0 < 1e-5f) return x >= e0 ? 1.0f : 0.0f;
@@ -373,7 +380,7 @@ int toon_key_light(const std::vector<RenderLight> &lights, Vec3 *L) {
 }
 
 static SurfaceSample evaluate_any(const Material &m, const Material::Resolved &tx, const SurfacePoint &sp) {
-  if (m.axis_mode == 0) return evaluate_surface(m, tx, sp, false);
+  if (m.axis_mode == 0) return evaluate_surface(m, tx, sp, nullptr);
   /* Axis material (ADR 0018): weights by the slope of the normal in World or Local space, then each part sampled
    * triplanar at the world / local position and blended. */
   const bool world = m.axis_mode == 1;
@@ -418,6 +425,7 @@ static SurfaceSample evaluate_any(const Material &m, const Material::Resolved &t
   tp.local_position = (world ? sp.position : sp.local_position) / std::max(0.01f, m.axis_scale);
   tp.footprint = (world ? sp.world_footprint : sp.footprint) / std::max(0.01f, m.axis_scale);  // in the projection's units
   tp.local_normal = n;
+  const Vec3 weights = box_weights(n);  // each part projects along the same normal
   SurfaceSample out;
   out.albedo = Vec3(0.0f);
   out.metallic = out.roughness = out.specular = out.alpha = 0.0f;
@@ -428,7 +436,7 @@ static SurfaceSample evaluate_any(const Material &m, const Material::Resolved &t
     if (w[k] <= 1e-3f) continue;
     const Material &sm = tx.axis[k] ? *tx.axis[k] : m;
     const Material::Resolved &stx = tx.axis[k] && tx.axis_tx[k] ? *tx.axis_tx[k] : tx;
-    const SurfaceSample r = evaluate_surface(sm, stx, tp, true);
+    const SurfaceSample r = evaluate_surface(sm, stx, tp, &weights);
     out.albedo = out.albedo + r.albedo * w[k];
     out.metallic += r.metallic * w[k];
     out.roughness += r.roughness * w[k];
@@ -447,7 +455,8 @@ static SurfaceSample evaluate_any(const Material &m, const Material::Resolved &t
     out.alpha *= inv;
     out.emission = out.emission * inv;
   }
-  out.normal = length(nsum) > 1e-6f ? normalize(nsum) : sp.normal;
+  const float normal_length = length(nsum);
+  out.normal = normal_length > 1e-6f ? nsum / normal_length : sp.normal;
   out.unlit = m.unlit || m.shading_model == 2;  // (task 0247: Hand-painted shows the texture as it is)
   return out;
 }
@@ -492,7 +501,8 @@ struct LiveMemo {
 };
 }  // namespace
 
-static SurfaceSample evaluate_surface(const Material &m, const Material::Resolved &tx, const SurfacePoint &sp, bool force_box) {
+static SurfaceSample evaluate_surface(const Material &m, const Material::Resolved &tx, const SurfacePoint &sp, const Vec3 *axis_weights) {
+  const bool force_box = axis_weights != nullptr;
   SurfaceSample s;
   s.albedo = m.base_color;
   s.metallic = m.metallic;
@@ -526,13 +536,7 @@ static SurfaceSample evaluate_surface(const Material &m, const Material::Resolve
   const bool box = force_box || m.mapping == (int)MaterialMapping::Box;
   Vec3 bw;  // triplanar weights
   Vec3 bp = sp.local_position * m.tiling + m.offset;
-  if (box) {
-    Vec3 an = {std::fabs(sp.local_normal.x), std::fabs(sp.local_normal.y), std::fabs(sp.local_normal.z)};
-    an = an * an;
-    an = an * an;  // ^4 sharpens the blend like Blender's Box "Blend"
-    float sum = std::max(an.x + an.y + an.z, 1e-6f);
-    bw = an / sum;
-  }
+  if (box) bw = force_box ? *axis_weights : box_weights(sp.local_normal);
   /* Task 0164: a Box projection's lod from the footprint in the projection's units (one pixel spans footprint x tiling
    * of the texture's space on every face). */
   auto box_lod = [&](const TexturePtr &t, float tile_a, float tile_b) {

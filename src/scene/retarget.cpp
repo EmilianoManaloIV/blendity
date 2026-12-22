@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "retarget.h"
+#include "../core/edit_epoch.h"
 #include "body_physics.h"
 #include "humanoid.h"
 #include "scene.h"
@@ -134,8 +135,20 @@ void save_pose(GameObject &root, std::vector<Saved> &out) {
 /* Every bone under `root` put in its rest: the humanoid map measures a rig as it stands, and a rig posed by a clip
  * would measure as that pose - Mecanim reads the avatar's configured T pose the same way. */
 void to_rest(GameObject &root) {
-  if (root.get<Bone>()) root.set_local(rest_of(root));
+  if (root.get<Bone>()) {
+    Transform t = rest_of(root);
+    // apply_clip preserves unkeyed axes from the Euler hint, including the
+    // downward-facing rest turn of a thigh with only a swing channel.
+    t.euler_hint = t.rotation.to_euler();
+    root.set_local(t);
+  }
   for (GameObject *c : root.children) to_rest(*c);
+}
+Transform upright_rest(const GameObject &armature) {
+  Transform t = rest_of(armature);
+  t.rotation = Quat();
+  t.euler_hint = Vec3(0.0f);
+  return t;
 }
 bool under(const GameObject *g, const GameObject *root) {
   for (const GameObject *x = g; x; x = x->parent)
@@ -202,6 +215,44 @@ struct Retargeter {
 
 }  // namespace
 
+humanoid::Map humanoid::rest_map(const Scene &scene, GameObject &armature) {
+  // The gait analyser reads world positions. Measure a detached skeleton so that
+  // sampling never writes a live transform, even briefly. Keep manual part names.
+  std::vector<GameObject *> originals{&armature};
+  for (size_t i = 0; i < originals.size(); ++i) {
+    const auto &children = originals[i]->children;
+    originals.insert(originals.end(), children.begin(), children.end());
+  }
+  edit_epoch::Moved scratch;
+  std::vector<GameObject> nodes(originals.size());
+  size_t next = 1;
+  for (size_t i = 0; i < nodes.size(); ++i) {
+    const auto &src = *originals[i];
+    auto &dst = nodes[i];
+    dst.id = i + 1;
+    dst.name = src.name;
+    dst.set_local(i == 0 ? upright_rest(src) : rest_of(src));
+    if (const auto *bone = src.get<Bone>()) dst.add_component(bone->clone());
+    if (const auto *rig = src.get<Armature>()) dst.add_component(rig->clone());
+    for (size_t j = 0; j < src.children.size(); ++j) {
+      dst.children.push_back(&nodes[next]);
+      nodes[next++].parent = &dst;
+    }
+  }
+  // Match retarget_clip's parent space only after all local writes are complete.
+  nodes.front().parent = armature.parent;
+  auto result = humanoid::map(scene, nodes.front());
+  result.armature = &armature;
+  for (auto &part : result.part) {
+    if (!part) continue;
+    if (!part->id || part->id > nodes.size() || part != &nodes[part->id - 1]) {
+      result.problem = "A mapped bone lies outside the armature.";
+      part = nullptr;
+    } else part = originals[part->id - 1];
+  }
+  return result;
+}
+
 bool retarget_clip(const Scene &scene, const AnimationClip &src, GameObject &src_root, GameObject &dst_root, AnimationClip &out, RetargetResult &r) {
   using namespace humanoid;
   Retargeter rt;
@@ -219,11 +270,7 @@ bool retarget_clip(const Scene &scene, const AnimationClip &src, GameObject &src
     }
   } put_back{saved};
   to_rest(*rt.sa), to_rest(*rt.da);
-  for (GameObject *a : {rt.sa, rt.da}) {  // (the map reads a rig in the world: each armature stands upright for the measure, put back with the rest)
-    Transform t = a->local();
-    t.rotation = Quat(), t.euler_hint = Vec3(0.0f);
-    a->set_local(t);
-  }
+  for (GameObject *a : {rt.sa, rt.da}) a->set_local(upright_rest(*a));
   rt.ms = map(scene, *rt.sa), rt.md = map(scene, *rt.da);
   if (!rt.ms.valid()) return r.notes.push_back(src_root.name + ": " + rt.ms.problem), false;
   if (!rt.md.valid()) return r.notes.push_back(dst_root.name + ": " + rt.md.problem), false;

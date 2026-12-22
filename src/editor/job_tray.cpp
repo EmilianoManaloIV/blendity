@@ -126,7 +126,9 @@ std::vector<Editor::JobView> Editor::jobs_running() {
   if (file_export_job_) add("Writing " + fs::filename(file_export_job_->path), -1.0f, nullptr);
   if (baking_ && bake_job_) {  // (round 412: one job through its phases - the lightmaps with their progress, then the probes, volumes and reflection probes)
     const int phase = bake_job_->phase.load();
-    add(phase == 0 ? "Baking lighting" : phase == 1 ? "Baking probes" : phase == 2 ? "Baking Light Volumes" : phase == 5 ? "Sending the bake to the card" : "Baking reflection probes", bake_job_->progress.load(),
+    add(phase == 0 ? "Baking lighting" : phase == 1 ? "Baking probes" : phase == 2 ? "Baking Light Volumes" :
+        phase == 4 ? "Applying lighting" : phase == 5 ? "Sending the bake to the card" : phase == 6 ? "Saving lightmaps" : "Baking reflection probes",
+        phase == 4 ? -1.0f : bake_job_->progress.load(),
         [this] { bake_cancel(); }, bake_job_->cancel.load());
     /* Round 564: one job from the first phase to the landing. Followed by its label, each phase was a job of its own that "ended"
      * when the next began - so a bake whose lightmaps took a second said "Baking lighting done" in a toast while its probes were
@@ -134,14 +136,10 @@ std::vector<Editor::JobView> Editor::jobs_running() {
     jobs.back().key = kBakeJobKey;
   }
   if (rendering_ && mr_job_) {
-    const float p = mr_job_->progress.load();
-    add("MoonRay", p > 0.0f ? p : -1.0f, [this] { mr_job_->cancel.store(true); }, mr_job_->cancel.load());
+    add("MoonRay", render_progress(), [this] { mr_job_->cancel.store(true); }, mr_job_->cancel.load());
   }
   else if (rendering_ && !ranim_.active && !seq_.active) {  // (an animation or a sequence is one job below, not a Render a frame)
-    const RenderSettings &rs = scene_->render;
-    const int target = std::max(1, render_preview_ ? rs.preview_samples : rs.samples);
-    const bool traced = render_job_ && render_job_->traced;
-    add(render_preview_ ? "Preview render" : "Render", traced ? std::min(1.0f, (float)render_samples() / (float)target) : -1.0f, [this] { render_stop(); });
+    add(render_preview_ ? "Preview render" : "Render", render_progress(), [this] { render_stop(); });
   }
   /* Round 412 (ADR 0105: every worker in the tray): the threads that had none. */
   if (gpu_view_opening_.valid() && gpu_view_opening_.wait_for(std::chrono::seconds(0)) != std::future_status::ready) add("Opening the GPU", -1.0f, nullptr);
@@ -193,7 +191,20 @@ void Editor::jobs_poll() {
       if (seen->label != j.label) seen->label = j.label, seen->label_started = now, hci_log("job\tphase " + j.label);  // (round 564: the same job, its next phase)
       continue;
     }
-    jobs_seen_.push_back({j.label, now, false, true, job_key(j), now});
+    jobs_seen_.push_back({j.label, now, j.cancelled, true, job_key(j), now, {}, false});
+    auto &s = jobs_seen_.back();
+    s.owner_reports = mesh_job_ && j.label == mesh_job_->label;
+    // A background job need not belong to the current selection.
+    const uint64_t target = j.label == "Mesh Maps" && meshmaps_job_ ? meshmaps_job_->obj :
+                            j.label == "Quad Remesh" && sculpt_remesh_ ? sculpt_remesh_->obj :
+                            j.label == "Bake Textures" && texbake_job_ ? texbake_job_->obj : 0;
+    if (s.owner_reports) s.origin = mesh_job_->origin;
+    else if (target) s.origin = notice_context(scene_->find(target));
+    else {  // Do not traverse a potentially large selection for every unrelated tray item.
+      s.origin.project = std::hash<std::string>{}(project_root_);
+      s.origin.scene = scene_ ? scene_->serial : 0;
+      s.origin.revision = notice_revision_;
+    }
     hci_log("job\tstart " + job_key(j));
     if (!j.key.empty()) hci_log("job\tphase " + j.label);  // (its first phase)
   }
@@ -211,7 +222,19 @@ void Editor::jobs_poll() {
 /* A job that has left the tray: an Info toast saying how long it took or that it was cancelled, and the HCI log's line. */
 void Editor::jobs_end(const JobSeen &s, double now) {
   const double secs = now - s.started;
-  const char *end = s.cancelled ? "cancelled" : "done";
+  // A tray disappearance alone cannot establish whether a result was applied.
+  // Do not copy arbitrary labels (paths, object names) into the session history.
+  if (!s.owner_reports && s.label != "Preview render") {
+    const char *name = "Background job";
+    for (const char *safe : {"Mesh Maps", "Bake Textures", "Quad Remesh", "Generate Lighting", "Rendering animation",
+                             "Encoding video", "Rendering camera sequence", "AI Inbetween", "Checking for updates"})
+      if (s.key == safe) name = safe;
+    if (s.key.rfind("Saving ", 0) == 0) name = "Save";
+    if (s.key.rfind("Reading ", 0) == 0) name = "Import";
+    if (s.key.rfind("Writing ", 0) == 0) name = "Export";
+    remember_notice(s.origin, s.cancelled ? NoticeEnd::CancelRequested : NoticeEnd::Ended, name);
+  }
+  const char *end = s.cancelled ? "cancelled" : s.owner_reports ? "ended" : "done";
   /* A toast for a cancel, or for a job that ran a second or more; never for the Live Preview's renders. */
   const bool worth_a_toast = s.cancelled || (secs >= 1.0 && s.label != "Preview render");
   if (worth_a_toast) toast(LogLevel::Info, strprintf("%s %s in %.1f s", s.key.c_str(), end, secs));  // (round 564: the job's name, not its last phase's)
@@ -253,7 +276,11 @@ int Editor::draw_job_tray(int right_x, int y, int h, const std::vector<JobView> 
     all += k.label + (k.progress >= 0.0f ? strprintf("  %d%%", (int)(clamp01(k.progress) * 100.0f)) : std::string("  (no progress to show)")) + "  " +
            mmss(k.started > 0.0 ? now - k.started : 0.0);
   }
-  u.tooltip(all);
+  u.tooltip(all + "\nOpen Actions in Console to review recent jobs.");
+  if (u.hovered(bar) && u.in.pressed[0]) {
+    u.consume_click();
+    defer([this] { console_actions_ = true; dock_open(WindowKind::Console); });
+  }
   if (u.record_buttons) u.button_rects["job:tray"] = bar;
   if (bw) {
     const Recti cb{bar.right() + u.px(6), y, bw, h};

@@ -495,15 +495,16 @@ class Raster {
    * is RasterInstance::tex's. -1 when it doesn't fit (the error says why). */
   virtual int add_texture(const Texture &t, std::string *error) = 0;
   virtual void remove_texture(int texture) = 0;
-  /* Task 0245: rows [y0, y1) of the texture's level 0 replaced from `t` (a paint stroke's rows, not the mip chain). */
+  /* Base rows [y0, y1) and their mip descendants, after Texture::refresh_mip_rows.
+   * A changed chain returns false so the caller can replace the resident texture. */
   virtual bool update_texture_rows(int texture, const Texture &t, int y0, int y1, std::string *error) {
     (void)texture, (void)t, (void)y0, (void)y1;
     if (error) *error = "not on this device";
     return false;
   }
-  /* The card's copy of level 0, read back (tests: a rows update leaves it as a whole upload would). */
-  virtual bool read_texture(int texture, std::vector<uint32_t> &px8, std::string *error) {
-    (void)texture, (void)px8;
+  /* Read back one 8-bit mip level for comparison with a fresh build. */
+  virtual bool read_texture(int texture, std::vector<uint32_t> &px8, std::string *error, size_t level = 0) {
+    (void)texture, (void)px8, (void)level;
     if (error) *error = "not on this device";
     return false;
   }

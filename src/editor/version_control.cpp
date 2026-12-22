@@ -368,6 +368,7 @@ void Editor::draw_version_control(const Recti &r) {
   }
   if (u.button(project, "Project Git", !s.github && !s.setup)) {
     if (s.setup) s.pending.reset();
+    if (s.github) s.leave_github_review();
     s.github = s.setup = false;
   }
   u.tooltip("Inspect changes, commits and branches in this project.");
@@ -375,11 +376,16 @@ void Editor::draw_version_control(const Recti &r) {
   u.tooltip("Clone or publish a project, and browse or open GitHub pull requests.");
   if (u.button(settings, compact ? "Setup" : "Repository Setup", s.setup)) {
     if (!s.setup) s.pending.reset();
+    if (s.github) s.leave_github_review();
     s.setup = true;
     s.github = false;
   }
   u.tooltip("Initialize project history or link an existing GitHub repository.");
-  u.label(row(tabs), display(std::filesystem::u8path(s.root).generic_u8string()), u.theme.text_dim);
+  const auto directory = display(std::filesystem::u8path(s.root).generic_u8string());
+  const auto destination = s.branch.empty() ? directory : display(s.branch) + "  |  " + directory;
+  u.label(row(tabs), destination, u.theme.text_dim);
+  u.tooltip("Project " + directory + (s.branch.empty() ? "" : "\nBranch " + display(s.branch)) +
+            (s.origin_url.empty() ? "" : "\nOrigin " + display(s.origin_url)));
   u.label(row(tabs + 1), display(s.notice), u.theme.text_bright);
   u.tooltip(s.notice);
   if (s.busy()) {
@@ -438,7 +444,10 @@ void Editor::draw_version_control_git(const Recti &r) {
     const auto drawn = std::min(history_page_size, s.history.size() - std::min(s.history.size(), s.history_page * history_page_size));
     rows = 8 + static_cast<int>(drawn + commit_details.size());
   }
-  if (s.pending) rows = s.pending->operation == Op::ApplySetup ? 5 + static_cast<int>(s.setup_preview.size()) : 5;
+  if (s.pending) {
+    rows = s.pending->operation == Op::ApplySetup ? 5 + static_cast<int>(s.setup_preview.size()) : 5;
+    if (s.pending->operation == Op::Commit) rows += 2 + (int)std::min<size_t>(12, s.commit_files.size());
+  }
   const int offset = u.begin_scroll(u.id(s.pending ? "vcs_confirm" : s.setup ? "vcs_setup" : s.history_tab ? "vcs_history" :
                                         s.branches_tab ? "vcs_sync" : "vcs_files"), r, rows*h);
   int y = r.y - offset;
@@ -454,7 +463,11 @@ void Editor::draw_version_control_git(const Recti &r) {
       const std::string_view action(text);
       if (action == "Refresh status") u.tooltip("Read the current branch, index and project files again.");
       else if (action == "Initialize project repository") u.tooltip("Start a local history in this folder and ignore generated output.");
-      else u.tooltip("Applies only to the open project's Git checkout. Changes to the checkout require confirmation.");
+      else if (action == "Push branch") u.tooltip("Review sending committed history to origin. Working files and staged changes are excluded.");
+      else if (action == "Commit staged") u.tooltip("Review the staged files for a local commit. No push is made.");
+      else if (action == "Confirm operation") u.tooltip(s.confirmation);
+      else if (action == "Cancel confirmation") u.tooltip("Return without starting the operation.");
+      else u.tooltip("Applies to this project. Changes to the checkout require confirmation.");
     }
     return clicked;
   };
@@ -466,7 +479,16 @@ void Editor::draw_version_control_git(const Recti &r) {
     s.confirmation = what;
     if (!req.path.empty() && (req.operation == Op::Stage || req.operation == Op::Unstage || req.operation == Op::Resolve))
       s.confirmation += " - " + display(req.path);
-    if (req.operation == Op::Commit) s.confirmation += " - " + display(req.message);
+    if (req.operation == Op::Commit) {
+      s.confirmation += " - " + display(req.message);
+      s.commit_files.clear();
+      s.commit_page = 0;
+      for (const auto &entry : s.entries) {
+        if (entry.conflicted() || entry.index == ' ' || entry.index == '?' || entry.index == '!') continue;
+        s.commit_files.push_back(std::string(1, entry.index) + "  " + display(entry.path) +
+                                 (entry.original_path.empty() ? "" : " (from " + display(entry.original_path) + ")"));
+      }
+    }
     if (req.operation == Op::SwitchBranch || req.operation == Op::CreateBranch) s.confirmation += " - " + display(req.branch);
     if (req.operation == Op::Push) s.confirmation += " - " + display(s.branch) + " to " + display(s.origin_url);
     if (!req.preserve_as.empty()) s.confirmation += " (keep opposite version at " + display(req.preserve_as) + ")";
@@ -474,12 +496,30 @@ void Editor::draw_version_control_git(const Recti &r) {
   };
   if (s.pending) {
     label(s.confirmation);
+    u.tooltip(s.confirmation);
+    if (s.pending->operation == Op::Commit) {
+      label(std::to_string(s.commit_files.size()) + " staged files for this local commit");
+      const size_t first = s.commit_page * 12;
+      for (size_t i = first; i < std::min(first + 12, s.commit_files.size()); ++i) {
+        const Recti line = row();
+        u.label(line, s.commit_files[i]);
+        u.tooltip(s.commit_files[i]);
+        if (u.record_buttons) u.button_rects["vcs:staged:" + s.commit_files[i]] = line;
+      }
+      if (first && button("Previous staged files")) --s.commit_page;
+      if (first + 12 < s.commit_files.size() && button("More staged files")) ++s.commit_page;
+    }
+    if (s.pending->operation == Op::Push) {
+      label("Committed history only. No staged or working changes.");
+      u.tooltip(s.confirmation);
+    }
     if (s.pending->operation == Op::ApplySetup) {
       for (const auto &entry : s.setup_preview) { label(entry); u.tooltip(entry); }
     }
-    if (writes_tree(s.pending->operation) && (!board_file_.empty() || !paper_name_.empty()))
-      label("Closes saved Board and Paper documents; reopen after checkout.");
-    u.tooltip(s.confirmation);
+    if (writes_tree(s.pending->operation) && (!board_file_.empty() || !paper_name_.empty())) {
+      label("Closes saved Board and Paper documents. Reopen after checkout.");
+      u.tooltip("Reopen any saved Board or Paper document after checkout.");
+    }
     if (button("Cancel confirmation")) s.pending.reset();
     else if (button("Confirm operation")) {
       Request request = std::move(*s.pending);

@@ -56,6 +56,8 @@ struct ExportSkin {
   std::vector<Anim> anims;
 };
 
+namespace ac123 { struct ExportSnapshot; }
+
 struct ExportItem {
   std::string name;
   const Mesh *mesh = nullptr;
@@ -66,6 +68,7 @@ struct ExportItem {
   bool outline = false;              // (review 353) an Outline's shell: no lightmap UVs (no engine lightmaps it)
   bool collider = false;             // (round 362) a Collider's mesh: no textures baked, not in the budget's counts
   const std::vector<Vec2> *baked_uv = nullptr;  // Live Link GLB only, in source render-triangle order
+  std::shared_ptr<const ac123::ExportSnapshot> collision;  // Installed compound on its render item
 };
 
 enum class ExportFormat { OBJ = 0, FBX, GLB, GLTF, STL, PLY, USD, Count };
@@ -105,6 +108,7 @@ const char *export_format_extension(int format);  // ".obj"
 int export_format_from_extension(const std::string &ext);  // -1 if unknown
 /* Defaults per format, as Blender's dialogs have them (STL / PLY / USD are Z up). */
 ExportOptions export_defaults(int format);
+std::string export_loss_summary(const ExportOptions &o);
 
 /* Writes `path` (plus a .mtl, .bin or textures next to it when the format has them). */
 bool export_file(const std::string &path, const std::vector<ExportItem> &items, const ExportOptions &o, std::string *error = nullptr);

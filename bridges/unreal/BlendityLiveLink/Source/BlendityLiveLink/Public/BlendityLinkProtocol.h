@@ -19,7 +19,7 @@
 namespace blendity_link {
 
 constexpr const char *kProtocol = "blendity-livelink/1";
-constexpr const char *kBridgeVersion = "1.1";
+constexpr const char *kBridgeVersion = "1.2.1";
 
 /* ------------------------------------------------------------------------------------------------ JSON */
 
@@ -27,6 +27,7 @@ struct Json {
   enum Type { Null, Bool, Num, Str, Arr, Obj } type = Null;
   double num = 0;
   bool b = false;
+  bool integer_token = false;  // AC2 identifiers and masks use unsigned decimal JSON tokens.
   std::string str;
   std::vector<Json> arr;
   std::vector<std::pair<std::string, Json>> obj;

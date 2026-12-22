@@ -248,13 +248,14 @@ void TextureLayer::apply(TexPlanes &p, const LayerContext &c) const {
   const bool first_card = card && !p.alpha_written;  // (as apply_point: the first card sets the cover plane, the next adds)
   const int rx0 = p.x_begin(), rx1 = p.x_end(), ry0 = p.y_begin(), ry1 = p.y_end();  // (task 0244: the active rect)
   const std::vector<float> *own = p.layer_mask;
+  const bool transform = mapped();  // the same mapping for every texel of this generator
   JobSystem::global().parallel_for(ry1 - ry0, 8, [&](int64_t ya, int64_t yb) {
     for (int64_t y = ry0 + ya; y < ry0 + yb; y++) {
       const float v = (y + 0.5f) / p.h;
       for (int x = rx0; x < rx1; x++) {
         const size_t i = (size_t)y * p.w + x;
         float su = (x + 0.5f) / p.w, sv = v;
-        if (mapped()) map_uv(su, sv);  // (round 327: the Mapping)
+        if (transform) map_uv(su, sv);
         const LayerSample s = sample(su, sv, c);
         const float cover = clampf(fin1(s.cover, 1.0f), 0.0f, 1.0f), below = p.mask[i], mine = own ? (*own)[i] : 1.0f;
         if (card) {
@@ -534,6 +535,21 @@ TexPoint LiveTexture::eval(size_t n, float u, float v, bool height_only) const {
   /* Only remappers recurse into prefixes. Ordinary stacks can apply the snapshot's enabled layers
    * directly and the normal's height samples can visit just the height and mask writers, in order. */
   if (!may_remap_) {
+    /* A lone generator (Brick in Bricks) has no downstream mask or filter reading
+     * its other planes. For normal differences blend only its height, preserving
+     * apply_point's cover, initial height and rounding even at full opacity. */
+    if (height_only && height_stack_.size() == 1) {
+      const TextureLayer &l = *tex_.layers[height_stack_.front()];
+      if ((l.targets & TargetHeight) && l.mask_layers.empty() && l.is_generator()) {
+        const float op = clampf(fin1(l.opacity, 1.0f), 0.0f, 1.0f);
+        if (op <= 0.0f) return p;
+        if (l.mapped()) l.map_uv(u, v);
+        const LayerSample s = l.sample(u, v, ctx_);
+        const float k = op * clampf(fin1(s.cover, 1.0f), 0.0f, 1.0f);
+        if (k > 0.0f) p.height = clampf(lerpf(p.height, texture_blend(l.blend, p.height, fin1(s.height, 0.0f)), k), 0.0f, 1.0f);
+        return p;
+      }
+    }
     for (size_t i : height_only ? height_stack_ : stack_) {
       const TextureLayer &l = *tex_.layers[i];
       if (!l.mask_layers.empty()) p.layer_mask = own_mask_at(l, p, u, v, ctx_);

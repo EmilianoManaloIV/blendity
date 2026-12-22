@@ -204,7 +204,7 @@ struct Component {
   virtual bool unique() const { return true; }
   /* What the views read of a component, so the render hash (ADR 0009 / 0015) and the camera lookup
    * find it with a virtual call instead of a dynamic_cast per component type. */
-  enum class RenderRole : uint8_t { None, MeshFilter, MeshRenderer, Light, Camera, CameraFilter, ProbeVolume, Modifier, Outline, Curve, Lattice, Bone, Effector, CameraFlatten, ViewShapes, ProbeGroup, PointCloud };
+  enum class RenderRole : uint8_t { None, MeshFilter, MeshRenderer, Light, Camera, CameraFilter, ProbeVolume, Modifier, Outline, Curve, Lattice, Bone, Effector, CameraFlatten, ViewShapes, ProbeGroup, PointCloud, Planar };
   // PointCloud (round 530): a Point Cloud object's, which the views draw and the path tracers trace
   // Effector (task 0158): a Wind, a Rotator or an Oscillator - the Scene view gives it an icon
   virtual RenderRole render_role() const { return is_modifier() ? RenderRole::Modifier : RenderRole::None; }
@@ -782,6 +782,15 @@ struct PlayerController : ComponentBase<PlayerController> {
   void update(PlayContext &ctx) override;
 };
 
+// Automatic local primitives (ADR 0196). Only the specialized Inspector edits this versioned record.
+struct CompoundColliderComponent : ComponentBase<CompoundColliderComponent> {
+  static constexpr const char *kName = "CompoundCollider";
+  static constexpr size_t kMaxDataBytes = 4 * 1024 * 1024;
+  // Keep the original Parts string, including unknown versions. Decode cc2 with the current owner ID.
+  std::string data;
+  void reflect(Reflector &r) override { if (!r.inspector()) r.text("Parts", data); }
+};
+
 /* Unity's Box / Sphere / Capsule / Mesh Collider in one (round 362, task 0339): the object's physics shape, apart from
  * its mesh - Jolt's in Play, a green wire in the Scene view, a collider mesh in exports (scene/colliders.h). Without
  * one, a rigid body takes its mesh's hull and a still mesh its triangles, as before. */
@@ -817,6 +826,15 @@ struct LightVolumeComponent : ComponentBase<LightVolumeComponent> {
 /* The grid a volume bakes at: from its world size and Voxels Per Unit when adaptive (each axis rounded half to even, at
  * least 1 - the package's RecalculateAdaptiveResolution), else its own. */
 void light_volume_resolution(const GameObject &g, const LightVolumeComponent &v, int out[3]);
+
+// ADR 0197: local XZ reflector. The captured image belongs only to the current deferred view.
+struct PlanarReflection : ComponentBase<PlanarReflection> {
+  static constexpr const char *kName = "PlanarReflection";
+  RenderRole render_role() const override { return RenderRole::Planar; }
+  int quality = 1;
+  float strength = 1.0f;
+  void reflect(Reflector &r) override;
+};
 
 /* Unity's Reflection Probe (round 401, ADR 0099): a cubemap of the room baked at the object's position, which the
  * metal and glass inside its box reflect - box-projected when asked, blended between probes by importance and Blend

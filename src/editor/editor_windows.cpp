@@ -537,6 +537,7 @@ void Editor::draw_secondary_window(EditorWindow &w, double now) {
     dock_layout(dock_.get(), area);
     dock_draw(dock_.get());
   }
+  pad_retire_hidden();
   draw_drop_hint();  // (task 0232)
   for (WindowKind k : tab_close_queue_) dock_remove(k);
   tab_close_queue_.clear();

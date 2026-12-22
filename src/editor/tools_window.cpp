@@ -22,7 +22,10 @@ void Editor::button_grid(ui::Layout &lay, const std::vector<GridButton> &bs, int
   per = std::max(1, per);
   const int bw = (room_w - gap * (per + 1)) / per;
   auto draw = [&](const GridButton &b, const Recti &br) {
-    if (!b.enabled) {
+    if (b.explain) {
+      if (u.button_enabled(br, b.label, b.enabled, b.tip.c_str())) b.fn();
+    }
+    else if (!b.enabled) {
       if (u.record_buttons) u.button_rects[b.label] = br;  // (found by its label, as an enabled one is)
       u.frame(br, u.theme.strip, u.theme.border, u.px(3));
       u.label(br, u.elide(b.label, br.w - pad), u.theme.text_dim, ui::Align::Center);  // (a disabled label was cut at both ends: the same "..." as a button's)
@@ -43,6 +46,36 @@ void Editor::button_grid(ui::Layout &lay, const std::vector<GridButton> &bs, int
     draw(b, {row.x + gap + col * (bw + gap), row.y, bw, row.h});
     col = (col + 1) % per;
   }
+}
+
+// ADR 0192. Mirror mesh_op("apply_modifiers") without evaluating the stack.
+// With more than one object selected the owner can still apply eligible meshes.
+ActionAvailability Editor::apply_modifiers_availability(const GameObject *inspected) const {
+  if (collaboration_view_only()) return {"This scene is view only.", "Request edit access.", ""};
+  if (inspected && inspected != active_object()) return {"The Inspector is pinned.", "Select this object first.", ""};
+  bool blockout = false, shape = false, mesh = false, disabled = false;
+  for (uint64_t id : selection_) {
+    const GameObject *g = scene_->find(id);
+    if (!g || (inspected && g != inspected)) continue;
+    if (g->get<Blockout>() || g->get<BlockoutPiece>()) {
+      blockout = true;
+      continue;
+    }
+    const auto *mf = g->mesh_filter();
+    if (!mf || !mf->mesh) continue;
+    mesh = true;
+    for (const auto &c : g->components) {
+      if (!c->is_modifier()) continue;
+      if (!c->enabled) { disabled = true; continue; }
+      if (!mf->mesh->shape_keys.empty()) { shape = true; break; }
+      return {};
+    }
+  }
+  if (shape) return {"This mesh has shape keys.", "Use a copy without shape keys.", ""};
+  if (blockout) return {"Blockout rebuilds this mesh.", "Use Bake to Mesh first.", ""};
+  if (disabled) return {"No modifier is enabled.", "Enable a modifier in the Inspector.", ""};
+  if (mesh) return {"The stack is empty.", "Add a modifier in the Inspector.", ""};
+  return {"No mesh selected.", "Select a mesh in the Hierarchy.", ""};
 }
 
 void Editor::draw_tools_window(const Recti &r) {
@@ -209,6 +242,7 @@ void Editor::draw_tools_window(const Recti &r) {
   }
   if (section("Object", FocusObject)) {
     const bool two = selection_.size() > 1;
+    const auto apply = apply_modifiers_availability();
     std::vector<GridButton> bs = {
         {edit_mode_ ? "Exit Edit Mode" : "Edit Mode", "Tab", mesh || edit_mode_, [this] {
            if (edit_mode_) exit_edit_mode();
@@ -223,7 +257,8 @@ void Editor::draw_tools_window(const Recti &r) {
         {"Mirror X", "Add the mirrored half for good.", has_sel, [this] { mesh_op("mirror_x"); }},
         {"Mirror Y", "Add the mirrored half for good (top and bottom).", has_sel, [this] { mesh_op("mirror_y"); }},  // (task 0287)
         {"Mirror Z", "Add the mirrored half for good.", has_sel, [this] { mesh_op("mirror_z"); }},
-        {"Apply Modifiers", "Bake the modifier stack into the mesh.", has_sel, [this] { mesh_op("apply_modifiers"); }},
+        {"Apply Modifiers", apply.enabled() ? "Bake the modifier stack into the mesh." : apply.explanation(), apply.enabled(),
+         [this] { if (apply_modifiers_availability().enabled()) mesh_op("apply_modifiers"); }, true},
         {"Shade Smooth", "Smooth shading.", has_sel, [this] { mesh_op("shade_smooth"); }},
         {"Shade Flat", "Flat shading.", has_sel, [this] { mesh_op("shade_flat"); }},
         {"Shade Auto Smooth", "Smooth, but hard where faces meet at more than 30 degrees (Blender: Shade Auto Smooth).", has_sel,

@@ -31,29 +31,61 @@ esac
 # A sparse, shallow, blob-less clone of `url` at `commit` holding only the given folders, in `dest`.
 sparse_fetch() {
   local url="$1" dest="$2" commit="$3"
+  # A conditional caller disables errexit inside this function. Propagate each failure.
   shift 3
   if [ ! -d "$dest/.git" ]; then
-    mkdir -p "$dest"
-    git -C "$dest" init -q
-    git -C "$dest" remote add origin "$url"
+    mkdir -p "$dest" || return
+    git -C "$dest" init -q || return
+    git -C "$dest" remote add origin "$url" || return
   fi
-  git -C "$dest" lfs install --local >/dev/null
-  git -C "$dest" sparse-checkout set --cone "$@"
-  git -C "$dest" fetch -q --depth 1 --filter=blob:none origin "$commit"
+  git -C "$dest" lfs install --local >/dev/null || return
+  git -C "$dest" sparse-checkout set "$@" || return
+  git -C "$dest" fetch -q --depth 1 --filter=blob:none origin "$commit" || return
   git -C "$dest" checkout -q -f FETCH_HEAD
 }
 
 echo "[fetch] lib-$PLAT at $(pin "$PLAT"): $FOLDERS"
 # shellcheck disable=SC2086
-sparse_fetch "https://projects.blender.org/blender/lib-$PLAT.git" "$BL/lib/$PLAT" "$(pin "$PLAT")" $FOLDERS
-# The colour config comes from Blender's own repository, fetched aside (never into a Blender source folder that may
-# be there already) and copied in when it's missing.
+sparse_fetch "https://projects.blender.org/blender/lib-$PLAT.git" "$BL/lib/$PLAT" "$(pin "$PLAT")" --cone $FOLDERS
+# Use separate disposable clones so a failed fetch cannot reuse FETCH_HEAD or
+# redirect lazy blob downloads through a previous checkout's origin.
+fetch_colours() (
+  local commit parent stage source name checkout colours head
+  commit=$(pin blender)
+  [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || { echo "[fetch] invalid Blender pin" >&2; exit 1; }
+  parent="$BL/release/datafiles"
+  mkdir -p "$parent"
+  stage=$(mktemp -d "$parent/.colour-fetch.XXXXXXXX")
+  trap 'rm -rf -- "$stage"' EXIT
+  for source in https://projects.blender.org/blender/blender.git https://github.com/blender/blender.git; do
+    name=${source#https://}
+    checkout="$stage/${name%%/*}"
+    colours="$checkout/release/datafiles/colormanagement"
+    echo "[fetch] Blender colour management at $commit from $source"
+    # Cone mode also smudges unrelated LFS files in ancestor directories.
+    # Send the anchored pattern on stdin to avoid Git Bash path conversion.
+    if ! sparse_fetch "$source" "$checkout" "$commit" --no-cone --stdin <<< '/release/datafiles/colormanagement/'; then
+      echo "[fetch] colour checkout failed from $source" >&2
+      continue
+    fi
+    head=$(git -C "$checkout" rev-parse --verify HEAD) || continue
+    if [ "$head" != "$commit" ] || [ ! -f "$colours/config.ocio" ] || [ ! -s "$colours/config.ocio" ]; then
+      echo "[fetch] unexpected Blender HEAD $head or missing config.ocio from $source" >&2
+      continue
+    fi
+    # Stage on the destination volume. Never merge into an incomplete existing tree.
+    if [ -e "$CM" ] || [ -L "$CM" ]; then
+      rmdir "$CM" || { echo "[fetch] refusing to replace $CM" >&2; exit 1; }
+    fi
+    mv "$colours" "$CM"
+    exit 0
+  done
+  echo "[fetch] no verified colour management data for $commit" >&2
+  exit 1
+)
 CM="$BL/release/datafiles/colormanagement"
 if [ ! -f "$CM/config.ocio" ]; then
-  echo "[fetch] Blender's colour management config at $(pin blender)"
-  sparse_fetch "https://projects.blender.org/blender/blender.git" build/blender-datafiles "$(pin blender)" release/datafiles/colormanagement
-  mkdir -p "$BL/release/datafiles"
-  cp -R build/blender-datafiles/release/datafiles/colormanagement "$BL/release/datafiles/"
+  fetch_colours
 fi
 # Round 419 (ADR 0112): the developers' extras, only with --extras - a release tag each, its commit checked (a clone at
 # another commit - an older pin - is fetched at the pinned tag again) - into $BL/extra/<name>.

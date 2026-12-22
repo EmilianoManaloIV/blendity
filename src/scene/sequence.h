@@ -53,9 +53,17 @@ struct SeqInstance {
   float clip_frame(float seq_frame) const;       // the clip frame shown at a sequence frame
 };
 
+// ADR 0200. Zero keeps the historical track sampler and serialized form.
+struct MotionLayer {
+  int mask = 0;  // 1 upper, 2 lower, 3 custom humanoid role bits (exclude hips)
+  uint32_t custom = 0;
+  bool additive = false, mute = false, solo = false;
+  float weight = 1, fade_in = 0, fade_out = 0;
+};
 struct SeqTrack {
   std::string name = "Track";
   std::vector<SeqInstance> items;  // by start
+  MotionLayer layer;
   void sort();
 };
 
@@ -79,6 +87,7 @@ struct Sequence {
   std::string unique_name(const std::string &base) const;  // "Walk", "Walk 2", ...
 };
 using SequencePtr = std::shared_ptr<Sequence>;
+bool bake_motion_layers(const Sequence &s, const Scene &scene, const GameObject &target, AnimationClip &out, std::string &error);
 
 std::string save_sequence_text(const Sequence &s);
 bool load_sequence_text(const std::string &text, Sequence &s);

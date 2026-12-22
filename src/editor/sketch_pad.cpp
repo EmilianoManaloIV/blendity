@@ -161,6 +161,46 @@ bool Editor::pad_busy() const {
   return sketch_.stroking || sketch_.erasing || sketch_.drag_handle >= 0 || draw_puck_drag_;  // (the puck: its drag sets the size)
 }
 
+// Freehand ink is a preview until release. Erasing changes the document as
+// it goes, so even a lost pad must finish the existing erase Undo step.
+void Editor::pad_finish_input(bool keep_ink) {
+  // Do not synthesize a shape corner or curve handle from another panel.
+  // Keep existing Pen anchors and the last valid transform preview.
+  if (sketch_vec_view_ == 2) {
+    sketch_vec_drag_.clear();
+    sketch_pen_drag_ = false;
+  }
+  if (sketch_xf_.view_kind == 2) sketch_xf_.drag = -1;
+  if (sketch_sel_view_ == 2) sketch_sel_drag_.clear();
+  auto &g = sketch_;
+  if (!keep_ink && g.view_kind == 2 && g.drag_handle >= 0) {
+    // A lost guide drag must not be released against a new sketch. Only
+    // vanishing points are document data. Other guides are transient.
+    if (g.pad_vp >= 0 && g.pad_vp < 3 && g.pad_vp_scene == scene_->serial)
+      sketch_doc().vp[g.pad_vp] = g.pad_vp_before;
+    g.drag_handle = g.view_kind = -1;
+    ui_.redraw = true;
+  }
+  if (g.view_kind != 2 || (!g.stroking && !g.erasing)) return;
+  if (g.stroking && keep_ink) sketch_stroke_end(sketch_view_.view);
+  g.stroking = false;
+  if (g.erasing && g.erased) {
+    sketch_prune_depth_canvases();
+    sketch_changed("Erase Strokes");
+  }
+  g.erasing = g.erased = false;
+  g.view_kind = -1;
+  ui_.redraw = true;
+}
+
+// Called in each window after its visible tabs were drawn. A stroke must
+// never resume under the next press after the tab was hidden.
+void Editor::pad_retire_hidden() {
+  if (pad_window_ != active_window_ || sketch_view_frame_[2] == ui_.frame_number()) return;
+  pad_hovered_ = false;
+  pad_finish_input(false);
+}
+
 void Editor::pad_space_begin() {
   pad_space_ = 1;
   pad_space_x_ = ui_.in.mx, pad_space_y_ = ui_.in.my;
@@ -726,6 +766,10 @@ void Editor::draw_pad_sketch(bool navigating) {
     const Vec2 q = pad_from_screen().map({(float)mx, (float)my});
     u.in.mx = (int)std::lround(q.x), u.in.my = (int)std::lround(q.y);
   }
+  // End at the last sample inside Draw. Do not project the coordinates of
+  // another panel through the pad transform, even on eraser release.
+  if (playing_ || u.in.cancelled || !sketch_view_.hovered)
+    pad_finish_input(!playing_ && !u.in.cancelled);
   // A visible pad beside a model must not take Esc or Enter from the model.
   const bool captured = pad_busy() || !sketch_sel_drag_.empty() || !sketch_vec_drag_.empty() ||
                         sketch_pen_drag_ || (sketch_xf_.on && sketch_xf_.drag >= 0);
@@ -738,20 +782,64 @@ void Editor::draw_pad_sketch(bool navigating) {
   u.canvas.set_xform(nullptr);
 }
 
-/* The hint along the pad's foot while the pen is over it; with the tools hidden, how to bring them back. */
+/* Keep the target visible as the pointer moves between the pad and Layers. */
 void Editor::draw_pad_hint(const Recti &view, bool game, bool hovered) {
   auto &u = ui_;
-  const Recti foot{view.x + u.px(8), view.bottom() - u.row_h() - u.px(4), view.w - u.px(16), u.row_h()};
+  Recti foot{view.x + u.px(8), view.bottom() - u.row_h() - u.px(4), view.w - u.px(16), u.row_h()};
+  // The palette can be moved against either bottom corner. Keep both the
+  // label and its tooltip out of its buttons, including on short pads.
+  if (draw_palette_shown_ && !pad_ui_hidden_ && !foot.intersect(draw_palette_rect_).empty()) {
+    const int left = draw_palette_rect_.x - foot.x - u.px(4);
+    const int right = foot.right() - draw_palette_rect_.right() - u.px(4);
+    if (right > left) foot.x = draw_palette_rect_.right() + u.px(4);
+    foot.w = std::max(left, right);
+  }
   const uint32_t col = draw_source_ == 2 && draw_paper_ != draw_paper_named("dark") ? Color::hex(0x000000, 140) : Color::hex(0xFFFFFF, 150);
   if (pad_ui_hidden_ && clock_now() < pad_hint_until_) {
     u.label({view.x, view.y + u.px(6), view.w, u.row_h()}, "Tab: show the tools", col, ui::Align::Center);
     u.redraw = true;  // (the hint goes on its own)
   }
-  if (!sketch_.active || !hovered || pad_ui_hidden_) return;
+  if (pad_ui_hidden_ || foot.w <= u.px(12) || view.h < u.row_h() * 3) return;
+  const auto &doc = sketch_doc();
+  const int i = doc.active_layer;
+  const auto &brush = sketch_brush_cur();
+  const bool tip = hovered && u.in.eraser;
+  const bool erase = sketch_.erasing || tip || brush.kind != 0;
+  std::string mode;
+  if (playing_) mode = "Play (read only)";
+  else if (!sketch_.active) mode = "Pen off";
+  else if (pad_nav_) mode = pad_nav_ == 2 ? "Turn" : "Pan";
+  else if (hovered && u.in.touch && tablet_) mode = "Touch navigation";
+  else if (sketch_xf_.on) mode = "Transform";
+  else if (sketch_select_tool_) mode = sketch_select_tool_ == 1 ? "Box select" : "Lasso";
+  else if (sketch_vec_tool_) mode = sketch_vec_tool_ == 5 ? "Pen path" : "Shape";
+  else if (erase) mode = (sketch_.erasing ? sketch_.erase_cut : tip || brush.kind == 1) ? "Erase" : "Stroke eraser";
+  else mode = "Ink";
+  const std::string target = sketch_on_paper() ? "Paper" : game ? "Game camera" : "Scene camera";
+  std::string layer = "No layer";
+  if (i >= 0 && (size_t)i < doc.layers.size()) {
+    const auto &l = doc.layers[(size_t)i];
+    const char *state = l.locked ? "locked " : l.is_group ? "group " : !sketch_layer_shown(i) ? "hidden " : "";
+    layer = std::to_string(i + 1) + ". " + state + l.name;
+  }
+  const std::string context = target + " | " + mode + " | " + layer;
+  std::string text = context;
+  if (mode == "Ink" || mode == "Erase" || mode == "Stroke eraser") {
+    if (hovered) text += tip ? " | Pen end" : u.in.pen ? " | Pen" : u.in.touch ? " | Touch" : " | Mouse";
+    if (mode == "Ink") text += " | " + brush.name;
+    else text += " | All visible, unlocked layers";
+  }
   const char *hint = game || draw_source_ == 2  // (the keys move only the Scene camera)
                          ? "Wheel: zoom   Middle-drag / Space+drag: pan   Shift: turn   Home: fit   Tab: hide the tools   B / E: brush / eraser"
                          : "Wheel: zoom   Middle/Space-drag: pan   Shift: turn   Home: fit   Arrows, A D: orbit   W S: dolly   B / E: brush / eraser   Tab: tools";
-  u.label(foot, hint, col);
+  const int pad = u.px(5);
+  const Recti badge{foot.x, foot.y, std::min(foot.w, u.font.text_width(text) + 2 * pad), foot.h};
+  u.frame(badge, u.theme.tooltip, u.theme.tooltip_border, u.px(3));
+  u.label({badge.x + pad, badge.y, badge.w - 2 * pad, badge.h}, text, u.theme.text_bright);
+  u.tooltip(text);
+  if (u.record_buttons) u.button_rects["draw:context:" + context] = badge;
+  if (hovered && sketch_.active && foot.right() - badge.right() > u.px(90))
+    u.label({badge.right() + pad, foot.y, foot.right() - badge.right() - pad, foot.h}, hint, col);
 }
 
 /* draw source scene|game|paper, draw paper <name|hex>, draw view fit|zoom <factor> [x y]|turn <degrees>|flip|pan <dx> <dy>,
@@ -778,6 +866,7 @@ bool Editor::draw_source_command(const std::string &w) {
     Log::info("usage: draw source scene|game|paper");
     return true;
   }
+  pad_finish_input(false);  // Finish the old document before changing the source.
   sketch_xf_settle();  // (review 389: the transform is the canvas's being left)
   sketch_vec_pick(0);  // (review 390: a Pen path under way too)
   draw_source_ = w == "game" ? 1 : w == "paper" ? 2 : 0;

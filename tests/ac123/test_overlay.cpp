@@ -1,0 +1,148 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#include "../test_common.h"
+#include "../../src/editor/ac123/overlay.h"
+
+#include <set>
+
+namespace {
+using namespace bl::ac123;
+
+struct OverlayFixture {
+  Image image;
+  Canvas canvas;
+  Recti view{4, 6, 64, 64};
+  RenderTarget rt;
+  Compound preview;
+  OverlayData data;
+  Mat4 matrix;
+
+  OverlayFixture() {
+    image.resize(80, 80);
+    canvas.begin(&image);
+    rt.width = rt.height = 64;
+    rt.depth.assign(4096, 1.0f);
+    rt.ids.assign(4096, 19);
+    preview.owner = data.owner = 12;
+    preview.source = data.source = 42;
+    preview.parts.emplace_back();
+    auto &p = preview.parts.front();
+    p.id = preview.high_water = 1;
+    p.center = {0, 0, 0.5f};
+    p.size = {0.5f, 0.5f, 0.5f};
+  }
+
+  OverlayCounts draw() { return draw_overlay(canvas, nullptr, view, rt, matrix, preview, data); }
+};
+}  // namespace
+
+void run_ac123_overlay_tests() {
+  using namespace bl::ac123;
+  test("Auto Collider overlay drops readings when a preview is invalidated", [] {
+    OverlayFixture f;
+    FitResult fit;
+    fit.compound = f.preview;
+    fit.status = Status::Ready;
+    fit.cost = 2;
+    f.data.mode = OverlayMode::Coverage;
+    f.data.refresh(fit);
+    CHECK(f.data.coverage.empty() && f.data.excess.empty() && !f.data.cost.empty());
+    fit.missed = 0.125;
+    fit.excess = 0.25;
+    f.data.refresh(fit);
+    CHECK(!f.data.coverage.empty() && !f.data.excess.empty());
+    f.data.samples.push_back({OverlayMode::Coverage, Observation::Pass, {0, 0, 0.5f}});
+    fit.status = Status::Stale;
+    f.data.refresh(fit);
+    CHECK(f.data.coverage.empty() && f.data.cost.empty() && f.data.excess.empty());
+    CHECK(f.data.samples.empty() && f.draw().unknown == 1);
+  });
+
+  test("Auto Collider overlay states remain distinct without colour", [] {
+    std::set<std::string> symbols, names;
+    for (Observation state : {Observation::Pass, Observation::Caution, Observation::Blocked, Observation::Unknown}) {
+      auto label = overlay_label(state);
+      CHECK(*label.symbol && symbols.insert(label.symbol).second);
+      names.insert(label.name);
+    }
+    const std::set<std::string> expected{"Pass", "Caution", "Blocked", "Unknown"};
+    CHECK(names == expected);
+  });
+
+  test("Auto Collider overlay filters modes, stale evidence and orphaned parts", [] {
+    OverlayFixture f;
+    for (auto mode : {OverlayMode::Coverage, OverlayMode::Excess, OverlayMode::Overlap,
+                      OverlayMode::Cost, OverlayMode::Clearance})
+      f.data.samples.push_back({mode, Observation::Caution, {0, 0, 0.5f}, 1});
+    for (const auto &s : f.data.samples) {
+      f.data.mode = s.mode;
+      auto result = f.draw();
+      CHECK(result.caution == 1 && result.visible == 1 && result.unknown == 0);
+    }
+    ++f.data.owner;
+    CHECK(f.draw().unknown == 1 && f.draw().visible == 0);
+    --f.data.owner;
+    ++f.data.source;
+    CHECK(f.draw().unknown == 1 && f.draw().visible == 0);
+    --f.data.source;
+    f.data.samples.back().part = 9;
+    CHECK(f.draw().unknown == 1 && f.draw().visible == 0);
+    f.data.samples.clear();
+    CHECK(f.draw().unknown == 1);
+  });
+
+  test("Auto Collider overlay preserves scene depth, picks and pixels across idle redraws", [] {
+    OverlayFixture f;
+    f.matrix = Mat4::translate({0.25f, 0, 0});
+    f.data.samples = {{OverlayMode::Coverage, Observation::Blocked, {0, 0, 0.5f}},
+                      {OverlayMode::Coverage, Observation::Pass, {-0.5f, 0, 0.5f}},
+                      {OverlayMode::Coverage, Observation::Caution, {0, 0, -1}}};
+    f.rt.depth[32 * 64 + 40] = 0.25f;
+    const auto depth = f.rt.depth;
+    const auto ids = f.rt.ids;
+    const auto initial = f.image.pixels;
+    CHECK(f.draw().visible == 0 && f.image.pixels == initial);
+    f.data.mode = OverlayMode::Coverage;
+    const auto result = f.draw();
+    CHECK(result.visible == 1 && result.blocked == 1 && result.pass == 1 && result.caution == 1);
+    CHECK(f.image.row(38)[44] == initial[38 * 80 + 44]);
+    CHECK(f.image.row(38)[28] == overlay_label(Observation::Pass).color);
+    const auto once = f.image.pixels;
+    CHECK(f.draw().visible == 1 && f.image.pixels == once);
+    CHECK(f.rt.depth == depth && f.rt.ids == ids);
+    f.rt.depth.clear();
+    CHECK(f.draw().visible == 0);
+  });
+
+  test("Auto Collider collision only isolates translated wires inside the pane", [] {
+    for (auto shape : {Shape::Box, Shape::Sphere, Shape::Capsule, Shape::Hull}) {
+      OverlayFixture f;
+      auto &p = f.preview.parts.front();
+      p.shape = shape;
+      if (shape != Shape::Box) p.size = {};
+      if (shape == Shape::Sphere || shape == Shape::Capsule) p.radius = 0.2f;
+      if (shape == Shape::Capsule) p.height = 0.8f;
+      if (shape == Shape::Hull) {
+        p.hull.vertices = {{0, 0, 0}, {0.25f, 0, 0}, {0, 0.25f, 0}, {0, 0, 0.25f}};
+        p.hull.triangles = {{0, 2, 1}, {0, 1, 3}, {0, 3, 2}, {1, 2, 3}};
+      }
+      f.data.mode = OverlayMode::Collision;
+      f.matrix = Mat4::translate({0.5f, 0, 0});
+      const auto outside = f.image.row(0)[0];
+      CHECK(f.draw().unknown == 0);
+      const auto background = f.image.row(6)[4];
+      CHECK(background != outside && f.image.row(0)[0] == outside);
+      bool wire = false;
+      for (int y = 6; y < 70; ++y)
+        for (int x = 4; x < 68; ++x)
+          if (f.image.row(y)[x] != background) {
+            CHECK(x > 36);
+            wire = true;
+          }
+      CHECK(wire && f.canvas.clip().contains(0, 0));
+      if (shape == Shape::Hull) {
+        p.hull.triangles.front()[0] = 99;
+        CHECK(f.draw().unknown == 1);
+      }
+    }
+  });
+}

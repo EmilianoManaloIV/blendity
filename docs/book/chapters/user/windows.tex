@@ -92,6 +92,11 @@ object); with several objects selected a change applies to all of them. A field 
 name or a row dragged from the Hierarchy; an asset field takes a file dragged from the Project window. Right-click a
 field's name for \ui{Reset to Default} or \ui{Insert Keyframe}.
 
+When two objects share a name, compare the object numbers in the Hierarchy and Scene view.
+In the Inspector, choose \menu{Transform > Find Properties} and type part of a component or field name.
+Clear the search to restore the previous folds. Right-click a supported field label for \ui{Reset to Default}.
+Drag an axis letter to scrub its value and press \key{Esc} during the drag to cancel.
+
 \section{Origins, Play, undo}
 \menu{GameObject > Set Origin} moves the pivot to the bounds centre, the median, the centre of mass, the bottom centre,
 a point, the edit selection or the view pivot without moving anything on screen; \ui{Edit Origin (Handles)} moves only
@@ -108,6 +113,11 @@ fill from any menu), \textbf{My Tools} (a window of your own panels, each a grid
 Shortcut\ldots} (the next key you press binds it). Preferences $>$ UI file saves the whole arrangement (layout, windows,
 feel, keymap and your shortcuts, panels, the Wheel's sets, favorites, theme, scale) as one \code{.blendity-ui} file.
 
+Use the arrow or page keys to browse long results. Try searching for \ui{Unwrap} with nothing selected.
+The palette tells you which selection it needs. Select a mesh and check that the action becomes available.
+If you want a colleague's window arrangement while keeping your own shortcuts and tools, choose
+\ui{Load Layout Only}. In Preferences, \ui{Reset Guidance} restores the guidance and spacing defaults.
+
 \section{The status bar, toasts and the job tray}
 The status bar says what the mouse and keys do where the mouse is and offers Undo for the last action; the \ui{?}
 beside the hint opens the Learn lesson for what you are doing. A warning is a toast over the Scene view for three
@@ -115,6 +125,10 @@ seconds, with a \ui{Fix} button when a command puts it right (stop Play, cancel 
 cannot work now is dim and its tooltip says why. A long job (a bake, a remesh, a render, an export) shows in the status
 bar's right slot with its progress, the time run, an estimate left and \ui{Cancel}; a toast says when it ends. The
 results of checks (UV Report, Scene Statistics, Motion Check) open in a \ui{Report} dialog.
+
+Click a progress bar or open \menu{Console > Actions} to review up to 64 actions in this session.
+Check the outcome before repeating a job. A newer request may already have superseded it.
+Where a remedy is available you can run it once. For a closed action, return to its original control.
 
 \section{Windows on other screens and Tablet Mode}
 Drag any tab out past the editor's edge for a window of its own where you let go; right-click a tab for \ui{Move to New

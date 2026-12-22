@@ -30,6 +30,46 @@ bridges also send to Blendity: a snapshot folder into the inbox the discovery fi
 \code{tools/livelink\_fake\_server.py} serves a recorded session for a bridge's tests, and \code{livelink\_dump.py} is
 the reading loop in fifty lines of Python.
 
+\subsection*{Compound snapshots}
+A doorway needs empty space between its collision shapes. The fitter in \code{colliders.cpp}
+(\adr{0196}) partitions orthogonal shells at coordinate cuts and uses a bounded $8^3$ grid for
+sampled fits. It can miss thin features. The editor discards a preview whose evaluated mesh has changed.
+A file export also checks the geometry selected by the modifier option against the fit.
+
+The Live Link sender uses the existing collider message with \code{shape} set to \code{none} and a
+\code{parts} array. Legacy readers can clear an old single shape. Each part carries a decimal string
+identifier, local centre, rotation and dimensions. A replacement snapshot retires previously generated
+parts while preserving manual work. The object's \code{hasCollider} flag handles removal during a
+disconnect. Blender retains compound metadata. Engine replay tests exercise repeated delivery, changed
+parts and removal independently of a live connection.
+
+\subsection*{Advanced Auto Colliders (1.2.3 supplement)}
+The basic snapshot above remains a separate path (\adr{0202}). To trace an advanced fit, follow
+\ui{Keep a doorway open} in Learn under \ui{Modifiers vs Components}. In the Inspector,
+\ui{Advanced Preview} opens the preset controls. \ui{Generate Preview} starts a fit.
+The controller in \code{src/editor/ac123/controller.cpp} keeps the result separate
+from the saved component. \ui{Apply Pending Parts} checks the source again and installs
+the set in one Undo step. After reopening, \ui{Check Applied Geometry} checks the
+saved fit and body compatibility. It cannot establish successful physics contacts.
+
+\textbf{What clearance measures.} The controller transforms pending parts into world
+space. \ui{Check Supported Segment} sweeps the avatar between two foot positions against
+those parts alone. The caller supplies a supported path. A floor included in the set
+can block the sweep because the capsule reserves 0.02 m below the feet as well.
+A line 0.03 m above a flat floor diagnoses side clearance but changes headroom.
+Verify actual movement separately. When an enabled advanced compound fails to bind,
+Jolt skips the object. The dependency-free simulator ignores advanced compound contacts.
+
+\textbf{What crosses the link.} A compatible client advertises version 2 capabilities (\adr{0203}).
+The sender sequences \code{colliderSet} events per owner and connection. A set replaces
+generated parts. Removal or unavailability retires them. A queued event carries no
+receiver acknowledgement. Unity and Godot can accept mixed static solids and triggers.
+Unreal needs a common layer, mask and trigger mode per owner and no material override.
+These three bridges do not accept moving sets. Blender stores metadata only.
+Verify the received geometry after edits, removal and reconnect. Named collision mesh export has a
+separate check for matching geometry and modifier settings and rejects advanced
+moving sets, triggers, material overrides and non-default filters.
+
 \section{File formats}
 Export shares one preparation step and a writer per format (\code{src/scene/export.cpp}): OBJ + MTL, FBX 7.4 as a
 record tree with Blender's binary encoding \cite{FBXBlender2026} and an ASCII one, glTF 2.0 (\code{.glb} or

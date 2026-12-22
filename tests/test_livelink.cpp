@@ -2,6 +2,9 @@
 // blendity_tests: Live Link (task 0172, ADR 0055) - the server, the protocol, the editor's link - with a real client
 // on 127.0.0.1, as a bridge would connect.
 #include "test_common.h"
+#include "../src/scene/ac123/api.h"
+#include "../src/scene/ac123/save.h"
+#include "../src/scene/colliders.h"
 #include "../src/scene/snapshot.h"
 #include "../src/scene/animation.h"
 #include "../src/scene/spring_bones.h"
@@ -949,7 +952,7 @@ static void tests_round297() {
     CHECK(!ul::read_discovery(file, ep));
     const std::string h = ul::hello("Unreal 5.4 \"Editor\"");
     ul::Json hj;
-    CHECK(ul::parse_json(h.data(), h.size() - 1, hj) && hj["t"].string() == "client" && hj["app"].string() == "Unreal 5.4 \"Editor\"" && hj["bridge"].string() == "1.1");
+    CHECK(ul::parse_json(h.data(), h.size() - 1, hj) && hj["t"].string() == "client" && hj["app"].string() == "Unreal 5.4 \"Editor\"" && hj["bridge"].string() == "1.2.1");
   });
   test("the Unreal plugin's protocol (round 317): a JSON array indexed by a literal, a negative number and any integer type - as the plugin's applier does (B[0] didn't compile in Unreal 5.8)", [] {
     namespace ul = blendity_link;
@@ -1757,6 +1760,72 @@ static void tests_round379() {
 }
 
 static void tests_round380() {
+  test("0868: compound doorway snapshots replace parts, reconnect and clear without a legacy hull", [] {
+    Editor ed;
+    ed.init_headless(800, 600);
+    GameObject *g = make_cube(ed, "Portal");
+    CHECK(g != nullptr);
+    if (!g) return;
+    auto *f = g->mesh_filter();
+    auto m = f->mesh = std::make_shared<Mesh>();
+    const Vec2 outline[] = {{-1.5f, 0}, {-1, 0}, {-1, 2}, {1, 2}, {1, 0}, {1.5f, 0}, {1.5f, 2.5f}, {-1.5f, 2.5f}};
+    for (float z : {-0.25f, 0.25f})
+      for (auto p : outline) m->add_vert({p.x, p.y, z});
+    m->add_face({7, 6, 5, 4, 3, 2, 1, 0});
+    m->add_face({8, 9, 10, 11, 12, 13, 14, 15});
+    for (uint32_t a = 0; a < 8; a++) {
+      const uint32_t b = (a + 1) % 8;
+      m->add_face({a, b, b + 8, a + 8});
+    }
+    std::string error;
+    ColliderFit fit;
+    CHECK(!preview_compound(*g, 2, 0, fit, error));
+    CHECK(preview_compound(*g, 3, 0, fit, error) && !fit.sampled);
+    CHECK(fit.parts.size() == 3);
+    if (fit.parts.size() != 3) return;
+    CHECK(apply_compound(*g, fit, error));
+    CHECK(ed.livelink_start(0));
+    ed.livelink_for_test()->set_interval_for_test(0);
+    net::LineClient client;
+    auto sync = [&](net::LineClient &peer, size_t n) {
+      CHECK(peer.connect(ed.livelink_for_test()->port()));
+      auto messages = until(ed, peer, "sync_end");
+      for (const auto &m : drain(ed, peer)) messages.push_back(m);
+      const auto *msg = last_for(messages, "collider", g->id);
+      CHECK(msg && msg->j["shape"].str == "none" && msg->j["parts"].size() == n);
+      if (msg && msg->j["parts"].size() == n)
+        for (size_t k = 0; k < n; ++k) {
+          const auto &j = msg->j["parts"][k];
+          CHECK(j["part"].str == std::to_string(fit.parts[k].id));
+          CHECK(std::abs(j["center"][0].number() + fit.parts[k].center.x) < 1e-5);
+          CHECK(j["rotation"].size() == 4);
+        }
+    };
+    sync(client, 3);
+    CHECK(count_of(drain(ed, client), "collider") == 0);
+    auto *group = g->get<CompoundColliderComponent>();
+    CHECK(group != nullptr);
+    if (!group) return;
+    fit.previous = group->data;
+    fit.parts.pop_back();
+    fit.parts[0].center.x += 0.125f;
+    CHECK(apply_compound(*g, fit, error));
+    const auto changed = drain(ed, client);
+    const auto *parts = last_for(changed, "collider", g->id);
+    CHECK(parts && parts->j["parts"].size() == 2);
+    net::LineClient again;
+    sync(again, 2);
+    group->enabled = false;
+    const auto off = drain(ed, again);
+    const auto *clear = last_for(off, "collider", g->id);
+    CHECK(clear && clear->j["shape"].str == "none" && !clear->j["parts"].size());
+    net::LineClient retired;
+    CHECK(retired.connect(ed.livelink_for_test()->port()));
+    const auto snapshot = until(ed, retired, "sync_end");
+    const auto *owner = last_for(snapshot, "object", g->id);
+    CHECK(owner && owner->j["hasCollider"].type == Json::Bool && !owner->j["hasCollider"].b);
+  });
+
   test("Live Link's LODs and colliders (round 380): a collider and an LOD Group go at the sync, the levels past 0 as lodmesh; a collider changed or taken off sends it again (\"none\"); the ratios changed send the group and its levels; the mesh edited sends its levels once it has stood still half a second", [] {
     Editor ed;
     ed.init_headless(800, 600);
@@ -2593,7 +2662,258 @@ static void tests_round639_live_paint() {
   });
 }
 
+static void tests_round0961() {
+  test("0961: mixed Live Link readers negotiate independently and reconnect after owner removal and Undo", [] {
+    Editor ed;
+    ed.init_headless(640, 400);
+    ed.command("shading wire");
+    auto *portal = make_cube(ed, "Portal");
+    auto *legacy_owner = make_cube(ed, "Legacy fit");
+    CHECK(portal && legacy_owner);
+    if (!portal || !legacy_owner) return;
+    const uint64_t id = portal->id, cc1_id = legacy_owner->id;
+
+    // A saved two-jamb doorway. Keep the source mesh and authored collision separate.
+    const auto original = portal->mesh_filter()->mesh;
+    ac123::FitInput input;
+    input.positions = original->positions;
+    input.face_offsets = original->face_offsets;
+    input.corner_verts = original->corner_verts;
+    ac123::Compound door;
+    door.owner = id;
+    door.source = ac123::geometry_source(input);
+    door.high_water = 2;
+    for (int i = 0; i < 2; ++i) {
+      ac123::Part jamb;
+      jamb.id = i + 1;
+      jamb.size = {0.5f, 2, 0.25f};
+      jamb.center = {i ? -1.f : 1.f, 1, 0};
+      door.parts.push_back(jamb);
+    }
+    auto *saved = portal->add<CompoundColliderComponent>();
+    const bool cc2 = ac123::encode_compound(door, saved->data);
+    ColliderFit fit;
+    std::string error;
+    const bool cc1 = preview_compound(*legacy_owner, 8, 0, fit, error) && apply_compound(*legacy_owner, fit, error);
+    CHECK(cc2 && cc1);
+    if (!cc2 || !cc1) return;
+    // Whitespace accepted by the existing cc1 decoder must survive negotiation.
+    legacy_owner->get<CompoundColliderComponent>()->data.insert(4, " ");
+    ed.commit_change("Install doorway and legacy fit");
+    ed.step_frame_headless();
+
+    const bool started = ed.livelink_start(0);
+    CHECK(started);
+    if (!started) return;
+    auto *link = ed.livelink_for_test();
+    link->set_interval_for_test(0);
+    net::LineClient legacy, modern;
+    auto old_snapshot = [&](net::LineClient &client) {
+      const bool connected = client.connect(link->port());
+      CHECK(connected);
+      if (!connected) return false;
+      const auto messages = until(ed, client, "sync_end");
+      const auto *bare = last_for(messages, "collider", id);
+      const auto *parts = last_for(messages, "collider", cc1_id);
+      CHECK(count_of(messages, "sync_end") == 1 && count_of(messages, "colliderSet") == 0);
+      CHECK(bare && bare->j["shape"].str == "none" && bare->j["parts"].type == Json::Null);
+      CHECK(parts && parts->j["shape"].str == "none" && parts->j["parts"].size() == fit.parts.size());
+      return true;
+    };
+    if (!old_snapshot(legacy) || !old_snapshot(modern)) return;
+
+    auto negotiate = [&] {
+      CHECK(modern.send(R"({"t":"client","app":"Test","ac":{"versions":[2],"mode":"native","features":["moving"],"parts":64,"vertices":0,"triangles":0}})"));
+      auto messages = until(ed, modern, "colliderSet");
+      const auto rest = drain(ed, modern);
+      messages.insert(messages.end(), rest.begin(), rest.end());
+      const auto *current = last_for(messages, "colliderSet", id);
+      const auto *old_fit = last_for(messages, "colliderSet", cc1_id);
+      CHECK(count_of(messages, "colliderSet") == 2 && count_of(messages, "collider") == 0);
+      CHECK(current && current->bin.empty() && current->j["v"].integer() == 2 && current->j["seq"].str == "1");
+      CHECK(current && current->j["op"].str == "set" && current->j["source"].str == std::to_string(door.source));
+      CHECK(current && current->j["parts"].size() == 2 && current->j["parts"][0]["part"].str == "1" &&
+            current->j["parts"][1]["part"].str == "2" && current->j["parts"][0]["center"][0].number() == -1 &&
+            current->j["parts"][1]["center"][0].number() == 1);
+      CHECK(old_fit && old_fit->j["seq"].str == "1" && old_fit->j["parts"].size() == fit.parts.size());
+    };
+    negotiate();
+    CHECK(count_of(drain(ed, legacy), "colliderSet") == 0);
+
+    // Change only one saved owner, then leave it alone for another comparison.
+    door.parts[0].center.x = 1.25f;
+    CHECK(ac123::encode_compound(door, saved->data));
+    const auto changed = drain(ed, modern);
+    const auto *replacement = last_for(changed, "colliderSet", id);
+    CHECK(count_of(changed, "colliderSet") == 1 && replacement && replacement->j["seq"].str == "2");
+    CHECK(replacement && replacement->j["parts"].size() == 2 && replacement->j["parts"][0]["center"][0].number() == -1.25);
+    CHECK(count_of(drain(ed, modern), "colliderSet") == 0);
+    const auto legacy_delta = drain(ed, legacy);
+    CHECK(count_of(legacy_delta, "colliderSet") == 0 && count_of(legacy_delta, "collider") == 0);
+
+    // Editing the source retires the old geometry. Restoring the source restores the complete set.
+    auto edited = std::make_shared<Mesh>(*original);
+    edited->positions.front().x += 0.25f;
+    edited->touch();
+    portal->mesh_filter()->mesh = edited;
+    const auto stale = drain(ed, modern);
+    const auto *refused = last_for(stale, "colliderSet", id);
+    CHECK(count_of(stale, "colliderSet") == 1 && refused && refused->j["seq"].str == "3" &&
+          refused->j["op"].str == "unavailable" && refused->j["parts"].type == Json::Null);
+    CHECK(!last_for(stale, "collider", id));
+    portal->mesh_filter()->mesh = original;
+    door.parts[0].center.x = 1;
+    CHECK(ac123::encode_compound(door, saved->data));
+    ed.commit_change("Restore doorway");
+    const auto restored = drain(ed, modern);
+    const auto *set = last_for(restored, "colliderSet", id);
+    CHECK(count_of(restored, "colliderSet") == 1 && set && set->j["seq"].str == "4" && set->j["parts"].size() == 2);
+
+    ed.select_for_test(id, false);
+    ed.command("delete");
+    const auto deleted = drain(ed, modern);
+    const auto *remove = last_for(deleted, "colliderSet", id);
+    const auto *object_delete = last_for(deleted, "delete", id);
+    CHECK(remove && object_delete && remove < object_delete && remove->j["op"].str == "remove" && remove->j["seq"].str == "5");
+    CHECK(!ed.scene().find(id));
+    ed.command("undo");
+    const auto recreated = drain(ed, modern);
+    const auto *create = last_for(recreated, "object", id);
+    const auto *reapply = last_for(recreated, "colliderSet", id);
+    CHECK(create && reapply && create < reapply && reapply->j["op"].str == "set" && reapply->j["seq"].str == "6");
+    CHECK(ed.scene().find(id));
+    modern.close();
+    if (!old_snapshot(modern)) return;
+    negotiate();
+
+    auto *restored_owner = ed.scene().find(id);
+    if (!restored_owner) return;
+    auto *body = restored_owner->add<Rigidbody>();
+    body->mass = 0;
+    door.moving = true;
+    auto *restored_group = restored_owner->get<CompoundColliderComponent>();
+    CHECK(restored_group);
+    if (!restored_group) return;
+    CHECK(ac123::encode_compound(door, restored_group->data));
+    const auto moving = drain(ed, modern);
+    const auto *motion = last_for(moving, "colliderSet", id);
+    CHECK(motion && motion->j["op"].str == "unavailable" && motion->j["reason"].str == "motion");
+  });
+}
+
 void run_livelink_tests() {
+  test("0861: Live Link reports the current bridge only and reconnects after Stop", [] {
+    Editor ed;
+    ed.init_headless(1300, 880);
+    ed.record_buttons_for_test(true);
+    ed.command("window Live Link");
+    ed.livelink_stop();
+    ed.step_frame_headless();
+    Recti row;
+    const auto name = ed.scene().path.empty() ? std::string("Unsaved scene") : fs::filename(ed.scene().path);
+    CHECK(ed.button_rect_for_test("livelink:source:" + name, row));
+    for (const std::string app : {"First", "Second"}) {
+      const bool started = ed.livelink_start(0);
+      CHECK(started);
+      if (!started) return;
+      net::LineClient client;
+      const bool ready = client.connect(ed.livelink_for_test()->port()) &&
+                         client.send("{\"t\":\"client\",\"app\":\"" + app + "\"}");
+      CHECK(ready);
+      if (!ready) return;
+      CHECK(count_of(until(ed, client, "sync_end"), "sync_end") == 1);
+      for (int i = 0; i < 80 && !ed.button_rect_for_test("livelink:client " + app, row); ++i) ed.step_frame_headless();
+      CHECK(ed.button_rect_for_test("livelink:client " + app, row));
+      if (app == "Second") CHECK(!ed.button_rect_for_test("livelink:client First", row));
+      CHECK(ed.button_rect_for_test("livelink:start", row));
+      r34_click(ed, row.x + row.w / 2, row.y + row.h / 2);
+      CHECK(!ed.livelink_for_test()->running() && !ed.button_rect_for_test("livelink:client " + app, row));
+    }
+  });
+  test("0904: Live Link keeps only current mesh jobs through repeated LOD changes, deletion and a late join", [] {
+    Editor ed;
+    ed.init_headless(640, 400);
+    CHECK(ed.livelink_start(0));
+    auto *link = ed.livelink_for_test();
+    if (!link || !link->running()) return;
+    link->set_interval_for_test(0);
+    net::LineClient first, late;
+    CHECK(first.connect(link->port()));
+    CHECK(count_of(until(ed, first, "sync_end"), "sync_end") == 1);
+    drain(ed, first);
+    GameObject *keep = make_cube(ed, "Keep");
+    GameObject *gone = make_cube(ed, "Remove");
+    CHECK(keep && gone);
+    if (!keep || !gone) return;
+    const uint64_t removed = gone->id;
+    auto *lod = keep->add<LODGroupComponent>();
+    gone->add<LODGroupComponent>();
+    link->pause_meshes_for_test(true);
+    ed.step_frame_headless();
+    CHECK(link->queued_meshes_for_test() == 6);
+    ed.scene().destroy(gone);
+    for (int i = 0; i < 32; ++i) {
+      lod->levels = i % 2 ? 3 : 2;
+      keep->set_local_position(Vec3((float)i, 2, 3));
+      ed.step_frame_headless();
+      CHECK(link->queued_meshes_for_test() == (size_t)lod->levels);
+    }
+    lod->levels = 2;
+    ed.step_frame_headless();
+    CHECK(link->queued_meshes_for_test() == 2);
+    CHECK(late.connect(link->port()));
+    auto snapshot = until(ed, late, "sync_end");
+    CHECK(count_of(snapshot, "sync_end") == 1);
+    CHECK(!last_for(snapshot, "object", removed));
+    link->pause_meshes_for_test(false);
+    auto updates = drain(ed, first);
+    auto more = drain(ed, late);
+    snapshot.insert(snapshot.end(), more.begin(), more.end());
+    CHECK(last_for(updates, "delete", removed));
+    for (const auto *messages : {&updates, &snapshot}) {
+      CHECK(!last_for(*messages, "mesh", removed) && !last_for(*messages, "lodmesh", removed));
+      const auto *mesh = last_for(*messages, "mesh", keep->id);
+      const auto *group = last_for(*messages, "lod", keep->id);
+      const auto *pos = last_for(*messages, messages == &updates ? "transform" : "object", keep->id);
+      CHECK(mesh && glb_json(mesh->bin)["meshes"].size() == 1);
+      CHECK(group && group->j["screen"].size() == 2);
+      CHECK(pos && pos->j["position"][0].number() == -31);
+      CHECK(count_of(*messages, "lodmesh") == 1);
+      const auto *level = last_for(*messages, "lodmesh", keep->id);
+      CHECK(level && level->j["level"].integer() == 1 && glb_json(level->bin)["meshes"].size() == 1);
+    }
+    CHECK(link->queued_meshes_for_test() == 0);
+    keep->remove_component(lod);
+    auto *collider = keep->add<ColliderComponent>();
+    collider->fit = false;
+    collider->shape = 2;
+    ed.step_frame_headless();
+    for (int i = 1; i <= 16; ++i) {
+      auto mesh = std::make_shared<Mesh>(*keep->mesh_filter()->mesh);
+      mesh->positions[0] = Vec3(i / 16.0f, 0.5f, -0.25f);
+      mesh->touch();
+      keep->mesh_filter()->mesh = mesh;
+      ed.step_frame_headless();
+    }
+    for (auto *peer : {&first, &late}) {
+      const auto burst = drain(ed, *peer);
+      const auto *shape = last_for(burst, "collider", keep->id);
+      const auto *deform = last_for(burst, "deform", keep->id);
+      CHECK(shape && shape->j["shape"].str == "capsule");
+      CHECK(deform && deform->bin.size() == keep->mesh_filter()->mesh->positions.size() * 12);
+      if (deform && deform->bin.size() >= 12) {
+        float p[3];
+        std::memcpy(p, deform->bin.data(), sizeof(p));
+        CHECK(p[0] == -1 && p[1] == 0.5f && p[2] == -0.25f);
+      }
+    }
+    keep->remove_component(collider);
+    for (auto *peer : {&first, &late}) {
+      const auto removed_shape = drain(ed, *peer);
+      const auto *shape = last_for(removed_shape, "collider", keep->id);
+      CHECK(shape && shape->j["shape"].str == "none");
+    }
+  });
   livelink_tests();
   livelink_fixture_tests();
   tests_round267();
@@ -2611,4 +2931,5 @@ void run_livelink_tests() {
   tests_round396();
   tests_round397();
   tests_round639_live_paint();
+  tests_round0961();
 }

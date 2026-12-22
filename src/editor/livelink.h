@@ -79,6 +79,8 @@ class Link {
   /* Tests: compare every tick (0) instead of at most 60 times a second; wait for the mesh worker to finish. */
   void set_interval_for_test(double seconds);
   void wait_meshes_for_test();
+  void pause_meshes_for_test(bool paused);
+  size_t queued_meshes_for_test() const;
 
   struct Impl;
 

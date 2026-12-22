@@ -34,6 +34,288 @@ const std::string archive0843 = "https://acg-download.struffelproductions.com/fi
 }  // namespace
 
 void tests_online_materials() {
+  test("0870: Commons grayscale and RGB transparency keys survive offline reopen", [] {
+    using namespace online;
+    const auto root = fs::join(test_dir(), "transparent0870");
+    fs::make_dirs(fs::join(root, "Assets"));
+    Tile tile;
+    tile.provider = Provider::Commons;
+    tile.id = "456";
+    tile.original = "https://upload.wikimedia.org/wikipedia/commons/a/ab/Tile.png";
+    auto be32 = [](uint32_t n) {
+      return std::string{char(n >> 24), char(n >> 16), char(n >> 8), char(n)};
+    };
+    auto chunk = [&](const std::string &tag, const std::string &data) {
+      return be32(uint32_t(data.size())) + tag + data + be32(crc32(tag + data));
+    };
+    std::string png;
+    auto get = [&](const std::string &address, size_t) -> Reply {
+      if (address == tile.original) return {200, png};
+      return {200, R"({"query":{"pages":[{"pageid":456,"imageinfo":[{"mime":"image/png","url":")" + tile.original +
+                   R"(","width":2,"height":1,"size":)" + std::to_string(png.size()) +
+                   R"(,"extmetadata":{"LicenseShortName":{"value":"CC0"},"LicenseUrl":{"value":"https://creativecommons.org/publicdomain/zero/1.0/"}}}]}]}})"};
+    };
+    auto save = [&]() {
+      const auto checked = inspect(tile, get);
+      CHECK(checked.tiles.size() == 1 && checked.tiles[0].offers.size() == 1);
+      if (checked.tiles.empty()) return std::string();
+      return acquire(checked.tiles[0], 0, root, get).image;
+    };
+    for (bool rgb : {false, true}) {
+      const auto header = "\x89PNG\r\n\x1a\n" + chunk("IHDR", be32(2) + be32(1) + std::string{8, char(rgb ? 2 : 0), 0, 0, 0});
+      const auto key = chunk("tRNS", rgb ? std::string{0, 1, 0, 2, 0, 3} : std::string{0, 1});
+      // Deflated unfiltered row: [1,2] grayscale or [1,2,3] and [4,5,6] RGB.
+      const auto pixels = chunk("IDAT", rgb ? std::string("\x78\x9c\x63\x60\x64\x62\x66\x61\x65\x03\x00\x00\x3f\x00\x16", 15)
+                                            : std::string("\x78\x9c\x63\x60\x64\x02\x00\x00\x07\x00\x04", 11));
+      const auto end = chunk("IEND", "");
+      png = header + key + pixels + end;
+      const auto image = save();
+      Bitmap raster;
+      std::string bytes, error;
+      CHECK(!image.empty() && fs::read_file(fs::join(root, image), bytes) && decode_image_own(bytes, raster, error));
+      CHECK(raster.rgba8.size() == 8 && raster.rgba8[3] == 0 && raster.rgba8[7] == 255);
+      png = header + key + key + pixels + end;
+      CHECK(save().empty());
+      png = header + pixels + key + end;
+      CHECK(save().empty());
+      png = header + chunk("tRNS", "x") + pixels + end;
+      CHECK(save().empty());
+    }
+  });
+
+  test("0870: native package choices reject mismatches and cancellation and reopen offline without replacing a file", [] {
+    using namespace online;
+    CHECK(!fits_memory(8192,1,1024ull*1024*1024));
+    CHECK(!fits_memory(4096,100,64ull*1024*1024));
+    CHECK(fits_memory(8192,120*1024*1024,16ull*1024*1024*1024));
+    CHECK(!fits_memory(16384,1,UINT64_MAX) && !fits_memory(1024,0,UINT64_MAX));
+    const auto root = fs::join(test_dir(),"native0870");
+    const auto assets = fs::join(root,"Assets");
+    fs::make_dirs(assets);
+    const auto png = solid(2048,256);
+    std::string zip = package0843({{"Wood099_2K-PNG_Color.png",png},{"Wood099_2K-PNG_NormalGL.png",png}});
+    const auto original = zip;
+    const std::string file = "Wood099_2K-PNG.zip";
+    const auto archive = archive0843.substr(0,archive0843.rfind('/')+1)+file;
+    std::atomic<bool> stop{false};
+    bool cancel = false;
+    auto get = [&](const std::string &url,size_t) -> Reply {
+      if (url.find("https://ambientcg.com/api/")==0)
+        return {200,R"({"assets":[{"id":"Wood099","downloads":[{"size":)"+std::to_string(zip.size())+
+              R"(,"url":"https://ambientcg.com/get?file=Wood099_2K-PNG.zip"},{"size":42,"url":"https://ambientcg.com/get?file=Wood099_1K-PNG.zip"},{"size":123,"url":"https://elsewhere.example/Wood099_4K-PNG.zip"},{"size":999999999,"url":"https://ambientcg.com/get?file=Wood099_8K-PNG.zip"}]}]})"};
+      if (url == archive) { if (cancel) stop = true; return {200,zip}; }
+      CHECK(url=="https://ambientcg.com/get?file="+file);
+      return {302,{},archive};
+    };
+    auto r = search("wood",0,get);
+    CHECK(r.tiles.size()==1 && r.tiles[0].offers.size()==2);
+    if (r.tiles.empty() || r.tiles[0].offers.size()!=2) return;
+    const auto &tile = r.tiles[0];
+    CHECK(tile.offers[0].side==1024 && tile.offers[1].side==2048 && tile.offers[1].bytes==zip.size());
+    const auto before = fs::list(assets).size();
+    cancel = true;
+    CHECK(acquire(tile,1,root,get,&stop).material.empty() && stop.load());
+    cancel = false;
+    stop = false;
+    zip.pop_back();
+    CHECK(acquire(tile,1,root,get).material.empty());
+    zip = original;
+    zip[0] ^= 1;
+    CHECK(acquire(tile,1,root,get).material.empty());
+    zip = package0843({{"Wood099_2K-PNG_Color.png",png},{"Wood099_2K-PNG_NormalGL.png",solid(2048,128)}});
+    auto revised = tile;
+    revised.offers[1].bytes = zip.size();
+    CHECK(acquire(revised,1,root,get).material.empty());
+    CHECK(fs::list(assets).size()==before);
+    zip = original;
+    auto saved = acquire(tile,1,root,get);
+    CHECK(!saved.material.empty());
+    if (saved.material.empty()) return;
+    std::string persisted, after, credit;
+    auto path = fs::join(root,saved.material);
+    CHECK(fs::read_file(path,persisted));
+    auto again = acquire(tile,1,root,get);
+    CHECK(!again.material.empty() && again.material!=saved.material);
+    Material reopened;
+    CHECK(fs::read_file(path,after) && after==persisted && load_material_text(after,reopened));
+    CHECK(!reopened.base_map.non_color && reopened.normal_map.non_color);
+    CHECK(fs::read_file(fs::join(fs::parent(path),"Source.txt"),credit));
+    CHECK(credit.find("native 2048x256")!=credit.npos && credit.find(file)!=credit.npos);
+    Bitmap raster;
+    std::string bytes,error;
+    CHECK(fs::read_file(fs::join(root,reopened.base_map.path),bytes) && decode_image_own(bytes,raster,error));
+    CHECK(raster.rgba8.size()==2048*256*4);
+  });
+  test("0869: Source Page shows the catalog destination and selects it only on release, offline", [] {
+    auto page = online::browse(online::Provider::Haven, "stone", 0, [](const std::string &, size_t) -> online::Reply {
+      return {200, R"({"stone_1":{"type":1}})"};
+    });
+    CHECK(page.tiles.size() == 1);
+    if (page.tiles.size() != 1) return;
+    Editor ed;
+    ed.init_headless(960, 640);
+    ed.record_buttons_for_test(true);
+    auto &u = ed.ui_mut_for_test();
+    Image image;
+    image.resize(320, 120);
+    Recti row{};
+    double now = 0;
+    auto draw = [&](bool press, bool release) {
+      u.in = {};
+      u.in.mx = row.x + row.w / 2;
+      u.in.my = row.y + row.h / 2;
+      u.in.pressed[0] = u.in.down[0] = press;
+      u.in.released[0] = release;
+      u.begin_frame(&image, now += 0.01);
+      auto destination = online::source_page_button(u, page.tiles.front(), 10, 10, 200);
+      u.end_frame();
+      return destination;  // stop before the operating system opens a browser
+    };
+    CHECK(draw(false, false).empty());
+    CHECK(ed.button_rect_for_test("Source Page", row) && !row.empty());
+    if (row.empty()) return;
+    const std::string expected = "https://polyhaven.com/a/stone_1";
+    CHECK(u.tooltip_texts.size() == 1 && u.tooltip_texts.begin()->second == expected);
+    CHECK(draw(true, false).empty());
+    CHECK(draw(false, true) == expected);
+    CHECK(draw(false, false).empty());
+  });
+  test("0869: Poly Haven restricts file hosts, binds GL data and saves offline credit", [] {
+    using namespace online;
+    auto root = fs::join(test_dir(),"haven0869");
+    fs::make_dirs(fs::join(root,"Assets"));
+    auto png = solid(1024,512);
+    std::string host = "https://dl.polyhaven.org";
+    int files = 0;
+    auto get = [&](const std::string &url,size_t) -> Reply {
+      if (url == "https://api.polyhaven.com/assets?t=textures")
+        return {200,R"({"stone_1":{"type":1,"tags":["Slab"]},"../bad":{"type":1}})"};
+      if (url == "https://api.polyhaven.com/files/stone_1") {
+        std::string manifest;
+        for (auto m : {"Diffuse","Rough","nor_gl"}) {
+          std::string key = m;
+          std::string role = key=="Diffuse" ? "diff" : to_lower(key);
+          if (!manifest.empty()) manifest += ",";
+          manifest += "\""+key+"\":{\"1k\":{\"png\":{\"size\":"+std::to_string(png.size())+
+                      ",\"url\":\""+host+"/file/ph-assets/Textures/png/1k/stone_1/stone_1_"+role+"_1k.png\"}}}";
+        }
+        return {200,"{"+manifest+"}"};
+      }
+      ++files;
+      return {200,png};
+    };
+    auto page = browse(Provider::Haven,"slab",0,get);
+    CHECK(page.tiles.size()==1 && files==0);
+    if (page.tiles.empty()) return;
+    auto checked = inspect(page.tiles.front(),get);
+    CHECK(checked.tiles.size()==1 && checked.tiles.front().bytes==png.size()*3);
+    if (checked.tiles.empty()) return;
+    auto &t = checked.tiles.front();
+    std::atomic<bool> stop{true};
+    CHECK(acquire(t,0,root,get,&stop).material.empty() && files==0);
+    auto saved = acquire(t,0,root,get);
+    CHECK(!saved.material.empty() && files==3);
+    if (saved.material.empty()) return;
+    std::string data;
+    auto path = fs::join(root,saved.material);
+    Material material;
+    CHECK(fs::read_file(path,data) && load_material_text(data,material));
+    CHECK(!material.base_map.non_color && material.normal_map.non_color && material.roughness_map.non_color);
+    CHECK(fs::read_file(fs::join(fs::parent(path),"Source.txt"),data) && data.find("Poly Haven")!=data.npos &&
+          data.find("1024x512")!=data.npos && data.find(net::sha256(png))!=data.npos);
+    host = "https://invalid.example";
+    CHECK(acquire(t,0,root,get).material.empty() && files==3);
+    CHECK(browse(Provider::Haven,"",0,[](const std::string &,size_t) -> Reply { return {429}; }).tiles.empty());
+  });
+  test("0869: Openverse requires a matching Commons original and license before saving a standalone image", [] {
+    using namespace online;
+    auto root = fs::join(test_dir(),"commons0869");
+    fs::make_dirs(fs::join(root,"Assets"));
+    auto png = solid(256,128);
+    const std::string original = "https://upload.wikimedia.org/wikipedia/commons/a/ab/Tile.png";
+    std::string license = "CC-BY", url = original;
+    int files = 0;
+    auto get = [&](const std::string &address,size_t) -> Reply {
+      if (address.find("https://api.openverse.org/")==0)
+        return {200,R"({"results":[{"source":"wikimedia","foreign_landing_url":"https://commons.wikimedia.org/w/index.php?curid=123","url":"https://upload.wikimedia.org/wikipedia/commons/a/ab/Tile.png","license":"cc0","license_version":"1.0","license_url":"https://creativecommons.org/publicdomain/zero/1.0/"}]})"};
+      if (address.find("https://commons.wikimedia.org/w/api.php?")==0)
+        return {200,R"({"query":{"pages":[{"pageid":123,"imageinfo":[{"mime":"image/png","url":")"+url+
+                    R"(","width":256,"height":128,"size":)"+std::to_string(png.size())+
+                    R"(,"extmetadata":{"LicenseShortName":{"value":")"+license+
+                    R"("},"LicenseUrl":{"value":"https://creativecommons.org/publicdomain/zero/1.0/"}}}]}]}})"};
+      CHECK(address==original);
+      ++files;
+      return {200,png};
+    };
+    auto page = browse(Provider::Commons,"tile",0,get);
+    CHECK(page.tiles.size()==1);
+    if (page.tiles.empty()) return;
+    auto t = page.tiles.front();
+    auto link = inspect(t,get);
+    CHECK(link.tiles.size()==1 && link.tiles[0].offers.empty() && files==0);
+    license = "CC0";
+    auto verified = inspect(t,get);
+    CHECK(verified.tiles.size()==1 && verified.tiles[0].offers.size()==1);
+    if (verified.tiles.empty()) return;
+    url += ".jpg";
+    CHECK(acquire(verified.tiles[0],0,root,get).image.empty() && files==0);
+    url = original;
+    auto result = acquire(verified.tiles[0],0,root,get);
+    CHECK(!result.image.empty() && result.material.empty() && files==1);
+    CHECK(fs::exists(fs::join(root,result.image)));
+    CHECK(!fs::exists(fs::join(root,"Assets/Commons_123/Commons_123.mat")));
+  });
+  test("0856: offline errors leave local Slot 0 assignment usable and a downloaded material waits for assignment", [] {
+    Editor ed;
+    ed.init_headless(1280, 800);
+    ed.record_buttons_for_test(true);
+    ed.command("layout L(11:0)");
+    ed.command("select Cube");
+    auto *cube = ed.selected_object();
+    CHECK(cube && cube->mesh_renderer());
+    if (!cube || !cube->mesh_renderer()) return;
+    const auto id = cube->id;
+    auto trim = make_material("Trim", Vec3(0.5f));
+    cube->mesh_renderer()->materials = {nullptr, trim};
+    ed.mark_changed_for_test("Set up material slots");
+    r34_steps(ed, 2);
+    const auto project = fs::parent(ed.assets_dir_for_test());
+    auto offline = [](const std::string &, size_t) { return online::Reply{}; };
+    const auto search = online::search("stone", 0, offline);
+    const auto failed = online::download("Wood099", project, offline);
+    CHECK(search.tiles.empty() && search.message.find("internet") != std::string::npos);
+    CHECK(failed.material.empty() && failed.message.find("internet") != std::string::npos);
+    auto click = [&](const char *key) {
+      Recti r;
+      if (!ed.button_rect_for_test(key, r) || r.empty()) return false;
+      r34_click(ed, r.x + r.w / 2, r.y + r.h / 2);
+      r34_steps(ed, 2);
+      return true;
+    };
+    CHECK(click("New Material Asset"));
+    const auto local = ed.material_selected_for_test();
+    auto &slots = cube->mesh_renderer()->materials;
+    CHECK(local && !slots.front());
+    bool shows_slot = false;
+    for (const auto &tip : ed.ui_for_test().tooltip_texts) shows_slot |= tip.second.find("Slot 0") != std::string::npos;
+    CHECK(shows_slot && click("Assign to Selection"));
+    CHECK(slots.size() == 2 && slots[0] == local && slots[1] == trim);
+    const auto zip = package0843({{"Wood099_1K-PNG_Color.png", solid(1024)}});
+    const auto saved = online::download("Wood099", project, [&](const std::string &url, size_t) -> online::Reply {
+      if (url == archive0843) return {200, zip};
+      return {302, {}, archive0843};
+    });
+    CHECK(!saved.material.empty() && slots.front() == local);
+    if (saved.material.empty() || !local) return;
+    ed.command("assignmat " + saved.material);
+    ed.step_frame_headless();
+    CHECK(slots.size() == 2 && slots.front() && slots.front()->asset_path == saved.material && slots.back() == trim);
+    ed.command("undo");
+    const auto &back = ed.scene().find(id)->mesh_renderer()->materials;
+    CHECK(back.size() == 2 && back.front() && back.front()->asset_path == local->asset_path && back.back() && back.back()->name == "Trim");
+    CHECK(fs::exists(fs::join(project, saved.material)));
+  });
+
   test("Online materials (0843): opening and leaving the catalog works offline", [] {
     Editor ed;
     ed.init_headless(1600, 1200);

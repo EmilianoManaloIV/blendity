@@ -7,6 +7,7 @@
 #include "blockout_pick.h"
 #include "../core/core.h"
 #include "../core/jobs.h"
+#include "../core/profiling.h"
 #include <algorithm>
 #include <map>
 #include <array>
@@ -419,7 +420,44 @@ void Editor::box_select(const Recti &view, Recti box, int mode) {
   });
 }
 
+/* Fixed ranges keep the first visible vertex on equal distances regardless of job order.
+ * Only projection and depth tests run on workers. The selection changes after they join. */
+static size_t pick_visible_vertex(const Mesh &m, const Mat4 &w, const Renderer3D &renderer, const RenderTarget &rt,
+                                  const Recti &view, int mx, int my, float radius) {
+  BL_ZONE("pick_visible_vertex");
+  struct Hit {
+    size_t vertex;
+    float distance;
+  };
+  auto scan = [&](size_t begin, size_t end) {
+    Hit hit{m.vert_count(), radius};
+    for (size_t i = begin; i < end; ++i) {
+      Vec2 s;
+      float z;
+      if (!renderer.project(w.point(m.positions[i]), s, z)) continue;
+      const float d = length(Vec2(view.x + s.x - mx, view.y + s.y - my));
+      if (!(d < hit.distance)) continue;
+      if (z > rt.depth_at((int)s.x, (int)s.y) + 2e-3f) continue;
+      hit = {i, d};
+    }
+    return hit;
+  };
+  constexpr size_t block = 8192;
+  const size_t count = m.vert_count();
+  if (count <= block) return scan(0, count).vertex;
+  std::vector<Hit> hits(1 + (count - 1) / block);
+  JobSystem::global().parallel_for((int64_t)hits.size(), 1, [&](int64_t a, int64_t b) {
+    for (size_t k = (size_t)a; k < (size_t)b; ++k)
+      hits[k] = scan(k * block, std::min(count, (k + 1) * block));
+  });
+  Hit best{count, radius};
+  for (const Hit &hit : hits)
+    if (hit.distance < best.distance) best = hit;
+  return best.vertex;
+}
+
 void Editor::edit_pick(const Recti &view, int mx, int my, int mode) {
+  BL_ZONE("edit_pick");
   ensure_scene_planes();  // (task 0204: the Scene view's depth and ids, if still on the card)
   last_op_hidden_ = true;  // selecting something else puts the last operator's panel away
   GameObject *g = edit_object();
@@ -461,19 +499,8 @@ void Editor::edit_pick(const Recti &view, int mx, int my, int mode) {
   }
   if (mode == SEL_REPLACE) edit_select_all(false);
   if (elem_ == EditElement::Vertex) {
-    int best = -1;
-    float bd = (float)ui_.px(12);
-    for (size_t i = 0; i < m.vert_count(); i++) {
-      Vec2 s;
-      float z;
-      if (!scene_r3d_.project(w.point(m.positions[i]), s, z)) continue;
-      float d = length(Vec2(view.x + s.x - mx, view.y + s.y - my));
-      if (d >= bd) continue;
-      if (z > scene_rt_.depth_at((int)s.x, (int)s.y) + 2e-3f) continue;  // hidden behind something
-      bd = d;
-      best = (int)i;
-    }
-    if (best >= 0) vert_sel_[best] = mode == SEL_TOGGLE ? !vert_sel_[best] : 1;
+    const size_t best = pick_visible_vertex(m, w, scene_r3d_, scene_rt_, view, mx, my, (float)ui_.px(12));
+    if (best < m.vert_count()) vert_sel_[best] = mode == SEL_TOGGLE ? !vert_sel_[best] : 1;
     sync_vert_face_selection(false);
   }
   else if (elem_ == EditElement::Edge) {

@@ -7,6 +7,7 @@
 #include "../core/jobs.h"
 #include "../render/mesh_maps.h"
 #include "../texture/surface.h"
+#include "../texture/paint_layer.h"
 #include "../texture/smart_material.h"
 
 #include <algorithm>
@@ -68,6 +69,13 @@ static bool stack_writes_emission(const TextureLayerList &ls) {
   return false;
 }
 
+void Editor::surface_set_emission_link(Material &m, const std::string &asset_path, bool writes) {
+  m.emission_map = writes ? TextureRef{asset_path + "#emission", false} : TextureRef{};
+  // Only switch between the two automatic defaults. Keep an artist's multiplier in either direction.
+  if (writes && m.emission_strength == 0.0f) m.emission_strength = 1.0f;
+  else if (!writes && m.emission_strength == 1.0f) m.emission_strength = 0.0f;
+}
+
 void Editor::surface_sync_emission(const ProceduralTexture &pt) {
   if (pt.asset_path.empty()) return;
   const bool writes = stack_writes_emission(pt.layers);
@@ -78,10 +86,10 @@ void Editor::surface_sync_emission(const ProceduralTexture &pt) {
     if (!mr) continue;
     for (MaterialPtr &m : mr->materials) {
       if (!m || m->base_map.path.compare(0, prefix.size(), prefix) != 0) continue;
-      const bool has = m->emission_map.path.compare(0, prefix.size(), prefix) == 0;
+      const bool has = m->emission_map.path == prefix + "emission";
+      if (!has && !m->emission_map.empty()) continue;  // an independently authored map
       if (writes == has) continue;
-      m->emission_map = writes ? TextureRef{pt.asset_path + "#emission", false} : TextureRef{};
-      if (writes) m->emission_strength = std::max(m->emission_strength, 1.0f);
+      surface_set_emission_link(*m, pt.asset_path, writes);
       m->touch();
     }
   }
@@ -341,8 +349,8 @@ void Editor::surface_poll() {
     if (job->thread.joinable()) job->thread.join();
     if (!job->cancel.load(std::memory_order_relaxed) && job->source == texture_asset(job->path)) {
       procedural_texture_cache_store(job->path, job->built);
+      if (job->built && paint_stroking_ && job->source == paint_surface_) paint_adopt_preview();
       procedural_texture_cache_trim();  // (task 0421: over its budget, the least recently used images only the cache holds go)
-      surface_sync_emission(job->copy);  // (a layer started or stopped writing emission since the material was assigned)
       invalidate_material_textures();
       ui_.redraw = true;
     }
@@ -351,6 +359,9 @@ void Editor::surface_poll() {
   for (const auto &entry : loaded_texture_assets()) {
     ProceduralTexturePtr t = entry.second;
     if (!t || !t->surface) continue;
+    // The active stroke owns the preview until its final stamp or cancellation.
+    const bool painting = paint_stroking_ && paint_surface_ == t;
+    if (painting && paint_preview_ready()) continue;
     procedural_texture_set_async(t->asset_path, true);  // (a surface is always async: a material asking for a hash the cache lacks gets the last images, never a main-thread evaluation after the first)
     load_surface_record(*t);
     const uint64_t h = procedural_texture_cache_hash(*t);
@@ -362,6 +373,16 @@ void Editor::surface_poll() {
     job->hash = h;
     job->source = t;
     job->copy = *t;
+    job->paint_bytes = freeze_layer_paint(job->copy.layers);
+    job->plane_bytes = procedural_texture_planes_bytes(job->copy, false);
+    job->building_bytes = procedural_texture_planes_bytes(job->copy, true);
+    // A cold stroke can start before the first full surface arrives. Evaluate
+    // its unpainted base, then replay only the live colour writes at landing.
+    if (painting && paint_delta_ && paint_layer_ >= 0 && (size_t)paint_layer_ < job->copy.layers.size()) {
+      auto *pl = dynamic_cast<PaintLayer *>(job->copy.layers[(size_t)paint_layer_].get());
+      if (pl && pl->images)
+        for (const auto &tile : paint_delta_->tiles) paint_tile_write(*pl->images, tile, true);
+    }
     SurfaceJob *raw = job.get();
     job->thread = std::thread([raw] {
       JobSystem::global().run_background([raw] {

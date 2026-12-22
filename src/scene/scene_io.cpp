@@ -11,6 +11,7 @@
 
 #include "../core/core.h"
 #include "../core/jobs.h"
+#include "../core/profiling.h"
 #include "../../extern/fast_float/fast_float.h"
 
 #include <algorithm>
@@ -21,6 +22,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <functional>
+#include <iterator>
 #include <map>
 #include <string_view>
 #include <type_traits>
@@ -61,8 +63,8 @@ std::string unquote_word(std::string_view line, size_t &at) {
   return s;
 }
 
-std::vector<std::string> tokenize(std::string_view line) {
-  std::vector<std::string> t;
+void tokenize(std::string_view line, std::vector<std::string> &t) {
+  t.clear();
   size_t i = 0, n = line.size();
   while (i < n) {
     while (i < n && (line[i] == ' ' || line[i] == '\t' || line[i] == '\r')) i++;
@@ -79,7 +81,7 @@ std::vector<std::string> tokenize(std::string_view line) {
         i++;
       }
       i++;
-      t.push_back(s);
+      t.push_back(std::move(s));
     }
     else {
       size_t s = i;
@@ -87,6 +89,11 @@ std::vector<std::string> tokenize(std::string_view line) {
       t.push_back(std::string(line.substr(s, i - s)));
     }
   }
+}
+
+std::vector<std::string> tokenize(std::string_view line) {
+  std::vector<std::string> t;
+  tokenize(line, t);
   return t;
 }
 
@@ -1125,10 +1132,14 @@ bool load_paper_text(const std::string &text, Sketch &sk, float &aspect, uint32_
 }
 
 bool load_scene_text(const std::string &text, Scene &scene, std::string &error) {
+  BL_ZONE("load_scene_text");
   register_builtin_components();
   LineReader is{text.data(), text.data() + text.size()};
   std::string_view line;
-  if (!is.next(line) || tokenize(line).empty() || tokenize(line)[0] != "blendity_scene") {
+  // Reuse token storage across ordinary lines, releasing exceptional rows promptly.
+  std::vector<std::string> t;
+  if (is.next(line)) tokenize(line, t);
+  if (t.empty() || t[0] != "blendity_scene") {
     error = "Not a Blendity scene file";
     return false;
   }
@@ -1139,16 +1150,28 @@ bool load_scene_text(const std::string &text, Scene &scene, std::string &error) 
   int lineno = 1;
   GameObject *cur = nullptr;
   Component *comp = nullptr;
+  bool compound_block = false;
   MaterialPtr pending_mat;
   std::function<void(Reflector &)> pending_block;
   std::unique_ptr<ReadReflector> rr;
   while (is.next(line)) {
     lineno++;
-    auto t = tokenize(line);
+    // Bound compound rows before tokenization. Allow double escaping and field syntax.
+    if (compound_block && line.size() > 2 * CompoundColliderComponent::kMaxDataBytes + 64) {
+      error = "Oversized compound collider at line " + std::to_string(lineno);
+      return false;
+    }
+    if (t.capacity() > 256) std::vector<std::string>().swap(t);
+    tokenize(line, t);
     if (t.empty()) continue;
     const std::string &k = t[0];
     if (comp || pending_mat || pending_block) {
       if (k == "end") {
+        if (compound_block && !rr->values.count("Parts")) {
+          error = "Missing compound collider Parts at line " + std::to_string(lineno);
+          return false;
+        }
+        compound_block = false;
         if (comp) comp->reflect(*rr);
         else if (pending_mat) pending_mat->reflect(*rr);
         else pending_block(*rr);
@@ -1162,7 +1185,16 @@ bool load_scene_text(const std::string &text, Scene &scene, std::string &error) 
         pending_block = nullptr;
         continue;
       }
-      rr->values[k] = std::vector<std::string>(t.begin() + 1, t.end());
+      if (compound_block && (k == "component" || k == "object")) {
+        error = "Unterminated compound collider at line " + std::to_string(lineno);
+        return false;
+      }
+      if (compound_block && k == "Parts" &&
+          (rr->values.count(k) || t.size() != 2 || t[1].size() > CompoundColliderComponent::kMaxDataBytes)) {
+        error = "Duplicate or malformed compound collider Parts at line " + std::to_string(lineno);
+        return false;
+      }
+      rr->values[k].assign(std::make_move_iterator(t.begin() + 1), std::make_move_iterator(t.end()));
       continue;
     }
     if ((k == "world" || k == "render" || k == "lighting" || k == "unity") && t.size() == 1) {
@@ -1546,6 +1578,11 @@ bool load_scene_text(const std::string &text, Scene &scene, std::string &error) 
         rr = std::make_unique<ReadReflector>(meshes, &materials);
         continue;
       }
+      compound_block = name == CompoundColliderComponent::kName;
+      if (compound_block && cur->get<CompoundColliderComponent>()) {
+        error = "Duplicate compound collider at line " + std::to_string(lineno);
+        return false;
+      }
       auto c = create_component(name);
       if (!c) {
         Log::warn("Scene: unknown component '%s' skipped (line %d)", name.c_str(), lineno);
@@ -1564,6 +1601,10 @@ bool load_scene_text(const std::string &text, Scene &scene, std::string &error) 
     else if (k == "end") {
       cur = nullptr;
     }
+  }
+  if (compound_block) {
+    error = "Unterminated compound collider";
+    return false;
   }
   fresh.path = scene.path;
   if (fresh.active_camera && !fresh.find(fresh.active_camera)) fresh.active_camera = 0;  // a camera deleted after the id was written
@@ -2034,6 +2075,7 @@ size_t save_dirty_material_assets() {
 }
 
 void relink_material_assets(Scene &scene, bool take_scene_values) {
+  BL_ZONE("relink_material_assets");
   const auto &lib = asset_library().entries();
   scene.for_each([&](GameObject &g) {
     auto *mr = g.get<MeshRenderer>();
@@ -2217,6 +2259,7 @@ bool save_scene(const Scene &scene, const std::string &path) {
 }
 
 static bool read_scene_file(const std::string &path, std::string &text, bool &compressed, std::string &error) {
+  BL_ZONE("read_scene_file");
   if (!fs::read_file(path, text)) {
     error = "Cannot read " + path;
     return false;

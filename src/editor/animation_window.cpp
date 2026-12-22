@@ -6,6 +6,7 @@
 #include "../scene/humanoid.h"  // (round 408)
 #include "../scene/retarget.h"  // (round 408)
 #include "editor.h"
+#include "animation_context.h"
 
 #include "../scene/animation.h"
 #include "../scene/scene.h"
@@ -777,11 +778,11 @@ void Editor::draw_anim_toolbar(const Recti &bar, GameObject *root) {
     if (x + w <= right || x == left) return;
     x = left, y += step, rows++;
   };
-  auto button = [&](int w, const char *label, bool on, const char *tip, const char *name = nullptr) {
+  auto button = [&](int w, const char *label, bool on, const char *tip, const char *name = nullptr, const char *why = nullptr) {
     const Recti b{x, y, w, bh};
     x += w + u.px(3);
     if (name && u.record_buttons) u.button_rects[name] = b;  // (round 510: two transport buttons were both ">" in the record)
-    const bool hit = u.button(b, label, on);
+    const bool hit = u.button_enabled(b, label, !why, why, on);
     u.tooltip(tip);
     return hit;
   };
@@ -794,14 +795,19 @@ void Editor::draw_anim_toolbar(const Recti &bar, GameObject *root) {
    * stay the key steps, each with its own name in the record and a tooltip that ends a sentence. */
   if (button(u.px(26), "|<", false, "Go to the first frame of the clip.", "anim:First Frame")) anim_set_frame(0.0f);
   if (button(u.px(26), "<", false, "Go to the previous key of the animated objects.", "anim:Previous Key")) anim_step_key(-1);
-  if (button(u.px(46), anim_.playing ? "Pause" : "Play", anim_.playing, "Play the clip in the Scene view (Preview); again to pause it.", "anim:Play")) anim_toggle_play();
-  if (button(u.px(26), ">", false, "Go to the next key of the animated objects.", "anim:Next Key")) anim_step_key(1);
   AnimationClipPtr clip = anim_clip();
+  const char *need_clip = !root ? "Select an object to animate." : !clip ? "Choose or create an Animation Clip first." : nullptr;
+  const char *stop = playing_ ? "Stop scene Play first." : nullptr;
+  if (button(u.px(46), anim_.playing ? "Pause" : "Play", anim_.playing, "Play the clip in the Scene view (Preview); again to pause it.",
+             "anim:Play", anim_.playing ? nullptr : stop ? stop : need_clip)) anim_toggle_play();
+  if (button(u.px(26), ">", false, "Go to the next key of the animated objects.", "anim:Next Key")) anim_step_key(1);
   if (button(u.px(26), ">|", false, "Go to the last frame of the clip.", "anim:Last Frame") && clip) anim_set_frame(clip->end_frame());
   int fr = (int)anim_.frame;
   if (u.int_field(u.id("anim_frame"), {x, y, u.px(56), bh}, fr, 0, 100000)) anim_set_frame((float)fr);
   draw_puppet_menu();
   x += u.px(60);
+  group(u.px(148));
+  if (button(u.px(144), "Motion Library", false, "Browse offline moves or review a local motion pack.")) open_motion_library();
   /* The clip menu: the clip assets, then Create New Clip. */
   if (!root) return finish_anim_toolbar(rows);
   group(u.px(154 + 99 + 39));  // (the clip, Add Property, Fit)
@@ -818,7 +824,7 @@ void Editor::draw_anim_toolbar(const Recti &bar, GameObject *root) {
   int pick = cur;
   if (u.combo(u.id("anim_clip"), {x, y, u.px(150), bh}, pick, cn.data(), (int)cn.size()) && pick != cur) anim_pick_clip(root, pick == (int)names.size() - 1 ? "" : pick ? paths[(size_t)pick - 1] : "-");
   x += u.px(154);
-  if (button(u.px(96), "Add Property", false, "Animate a property of the selected object (or the root): its Transform, Active, any component's number, switch or color, a material slot's fields - with a search.") && clip)
+  if (button(u.px(96), "Add Property", false, "Animate a property of the selected object (or the root): its Transform, Active, any component's number, switch or color, a material slot's fields - with a search.", nullptr, stop ? stop : need_clip) && clip)
     anim_prop_search_.clear(), u.open_popup(u.id("anim_add_prop"), {x - u.px(99), y + bh, 0, 0});
   {
     const Recti fb{x, y, u.px(36), bh};
@@ -864,12 +870,15 @@ void Editor::draw_anim_toolbar(const Recti &bar, GameObject *root) {
     anim_.curves = true;
     anim_.v_framed.clear();
   }
-  if (assist_on(Assist::Walk)) group(u.px(83));
-  if (assist_on(Assist::Walk) &&
-      button(u.px(80), "Walk Cycle", false,
-             "A walking or running cycle made from the rig with the Rigging window's Walk Cycle settings (a preset and its numbers):\n"
-             "keys on the hips, the feet's IK targets, spine and arms, feet never sliding. Ordinary keys, one undo step."))
-    walk_generate();
+  if (assist_on(Assist::Walk)) {
+    group(u.px(83));
+    const std::string problem = stop ? stop : walk_rig().problem;
+    if (button(u.px(80), "Walk Cycle", false,
+               "A walking or running cycle made from the rig with the Rigging window's Walk Cycle settings (a preset and its numbers):\n"
+               "keys on the hips, the feet's IK targets, spine and arms, feet never sliding. Ordinary keys, one undo step.",
+               nullptr, problem.empty() ? nullptr : problem.c_str()))
+      walk_generate();
+  }
   if (assist_on(Assist::Ai)) group(u.px(380)), draw_ai_toolbar(x, y, bh);  // (AI Inbetween, its span, the style, Fit to Clips)
   if (!assist_on(Assist::Physics)) return finish_anim_toolbar(rows);  // (Preferences > Animation Assistants: the physics tools off)
   /* Round 559: the physics tools wrap one by one, each as wide as its word (and its busy word, "Solving...") needs: as one
@@ -880,20 +889,24 @@ void Editor::draw_anim_toolbar(const Recti &bar, GameObject *root) {
              "Physics (Cascadeur's center of mass): the body's center of mass over the whole clip in the Scene view, where it is\n"
              "at the playhead and straight below it. Each bone weighs what its share of the skinned mesh does (Armature > Body Mass)."))
     body_command({"body", "show", body_.show_com ? "off" : "on"});
+  const char *body_reason = need_clip ? need_clip : body::find_armature(*root) ? nullptr : "Choose a clip on a character with a skeleton.";
+  const char *edit_reason = stop ? stop : body_reason;
   if (button(own(wide(76, "Contacts")), "Contacts", false,
              "Find where the feet and hands rest (low and still) and mark those frames as contacts under the ruler (Cascadeur's\n"
-             "fulcrum points). Contacts set by hand (Puppet > Contacts) are kept, and Pin there holds them still."))
+             "fulcrum points). Contacts set by hand (Puppet > Contacts) are kept, and Pin there holds them still.", nullptr, edit_reason))
     body_contacts_command({"body", "contacts", "find"});
   if (button(own(wide(60, "Flight")), "Flight", body_.ghost && body_.kind == "Flight",
              "Physics in the air (Cascadeur's AutoPhysics): between contacts the center of mass follows a parabola under gravity\n"
              "and the spin keeps its angular momentum. Shows the corrected body as a ghost; frames green (fine), blue (changed),\n"
-             "red (impossible: change the timing or the poses). Apply writes it into the clip."))
+             "red (impossible: change the timing or the poses). Apply writes it into the clip.",
+             nullptr, body_.ghost && body_.kind == "Flight" ? nullptr : body_reason))
     body_flight_command({"body", "flight", body_.ghost && body_.kind == "Flight" ? "off" : "show"});
   const bool solving = body_.solve && body_.solve->kind == "AutoPhysics", shown = body_.ghost && body_.kind == "AutoPhysics";
   if (button(own(wide(86, "AutoPhysics", "Solving...")), solving ? "Solving..." : "AutoPhysics", shown || solving,
              "The whole clip made physically possible (Cascadeur's AutoPhysics): the center of mass and the spin moved as little as\n"
              "they can while the contacts' forces stay inside their friction and gravity does the rest - the take-offs and landings\n"
-             "too, not only the air. Needs contacts. Solved in the background; shown as a ghost with the frames' colors, then Apply."))
+             "too, not only the air. Needs contacts. Solved in the background; shown as a ghost with the frames' colors, then Apply.",
+             nullptr, shown || solving ? nullptr : edit_reason))
     body_physics_command({"body", "physics", shown || solving ? "off" : "show"});
   if (button(own(wide(86, "AutoPosing")), "AutoPosing", autopose_.on,
              "Drag a hand, a foot, the head or the hips with the move gizmo and the whole body follows (Cascadeur's AutoPosing):\n"
@@ -905,7 +918,7 @@ void Editor::draw_anim_toolbar(const Recti &bar, GameObject *root) {
     if (button(own(wide(70, "Ragdoll", "Simulating...")), rag_busy ? "Simulating..." : "Ragdoll", rag_shown || rag_busy,
                "The clip played by an active ragdoll (Jolt): a capsule a bone, its joints' motors following the clip, so hits and\n"
                "falls react physically. Hits, limp (motors off: a fall) and strong at the playhead: Puppet > Ragdoll Events.\n"
-               "Simulated in the background, shown as a ghost, then Apply."))
+               "Simulated in the background, shown as a ghost, then Apply.", nullptr, rag_shown || rag_busy ? nullptr : edit_reason))
       body_ragdoll_command({"body", "ragdoll", rag_shown || rag_busy ? "off" : "show"});
   }
   if (body_.ghost && button(own(wide(54, "Apply")), "Apply", false, "Write the corrected motion into the clip (one undo step)."))
@@ -1401,14 +1414,17 @@ void Editor::anim_end_drag(const AnimationClip &clip, const Recti &sheet, int ro
 }
 
 /* The ruler: frame numbers every so many frames. */
-void Editor::draw_anim_ruler(const Recti &ruler, const Recti &sheet, float end) {
+void Editor::draw_anim_ruler(const Recti &ruler, const Recti &sheet, float end, bool sequence) {
   auto &u = ui_;
-  const float span = anim_.view_span > 0.0f ? anim_.view_span : end, start = anim_.view_span > 0.0f ? anim_.view_start : 0.0f;  // (task 0267)
+  // Sequence lanes and their hit tests always use the whole sequence, independent of clip zoom.
+  const bool zoomed = !sequence && anim_.view_span > 0.0f;
+  const float span = zoomed ? anim_.view_span : end, start = zoomed ? anim_.view_start : 0.0f;  // (task 0267)
   const int step = std::max(1, (int)std::ceil(span / std::max(1.0f, (float)ruler.w / (float)u.px(50)) / 5.0f) * 5);
   u.canvas.push_clip(ruler);
   const int first = std::max(0, (int)std::floor(start / (float)step) * step);
   for (int f = first; f <= (int)(start + span) && f <= (int)end * 4; f += step) {
-    const int fx = anim_x_of(sheet, (float)f, end);
+    const int fx = sequence ? seq_x_of(sheet, (float)f, end) : anim_x_of(sheet, (float)f, end);
+    if (sequence && u.record_buttons) u.button_rects["seq:tick:" + std::to_string(f)] = {fx, ruler.y, 1, ruler.h};
     u.canvas.vline(fx, ruler.y + ruler.h / 2, ruler.bottom(), Color::hex(0x666666));
     u.label({fx + u.px(2), ruler.y, u.px(40), ruler.h}, std::to_string(f), u.theme.text_dim);
   }
@@ -1525,6 +1541,7 @@ void Editor::draw_animation_window(const Recti &r) {
   auto &u = ui_;
   auto &in = u.in;
   if (u.hovered(r) && in.pressed[0]) focused_ = WindowKind::Animation;
+  if (motion_browser_) return draw_motion_library(r);
   GameObject *root = anim_root();
   const int bh = (u.row_h() + u.px(6)) * std::max(1, anim_bar_rows_);  // (round 324: as many rows as the toolbar wrapped to)
   const Recti bar{r.x, r.y, r.w, bh};
@@ -1559,6 +1576,12 @@ void Editor::draw_animation_window(const Recti &r) {
   anim_view_input(ruler, sheet, end);  // (task 0267: before the rows take the wheel)
   if (anim_.view_span > 0.0f) anim_.view_start = std::max(-anim_.view_span, std::min(end * 4.0f, anim_.view_start));  // (always some of the clip in reach)
   u.canvas.fill_rect({body2.x, body2.y, body2.w, row_h}, u.theme.strip);
+  std::string target = "Root " + animation_context::object(*root);
+  if (GameObject *g = active_object(); g && g->get<Bone>()) target += "  Bone " + animation_context::object(*g);
+  const std::string context = "Clip " + clip->name + "  " + target;
+  animation_context::label(u, {body2.x + u.px(4), ruler.y, list_w - u.px(8), row_h}, "anim",
+                           animation_context::playhead(anim_.frame, anim_.playing, anim_.preview) +
+                               (anim_.record ? "  Record  " : "  ") + context, context + "\n" + clip->asset_path);
   draw_anim_ruler(ruler, sheet, end);
   draw_anim_holds(ruler, sheet, end, *root);
   draw_body_strip(ruler, end);  // (contacts and the flight's frames under the ruler: tasks 0116, 0117)

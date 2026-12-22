@@ -140,7 +140,17 @@ std::vector<const PaletteEntry *> Editor::palette_matches(const std::string &que
   return out;
 }
 
+ActionAvailability Editor::palette_availability(const PaletteEntry &e) {
+  if (e.command == "applymods") return apply_modifiers_availability();
+  return e.command == "uv unwrap" ? unwrap_availability() : ActionAvailability{};
+}
+
 void Editor::palette_run(const PaletteEntry &e) {
+  const auto state = palette_availability(e);
+  if (!state.enabled()) {
+    Log::warn("%s: %s", e.name.c_str(), state.explanation().c_str());
+    return;
+  }
   palette_recent_.erase(std::remove(palette_recent_.begin(), palette_recent_.end(), e.name), palette_recent_.end());
   palette_recent_.insert(palette_recent_.begin(), e.name);
   if (palette_recent_.size() > 10) palette_recent_.resize(10);
@@ -209,7 +219,7 @@ void Editor::command_ctx_run(int item, const std::string &panel) {
 
 void Editor::open_palette() {
   palette_query_.clear();
-  palette_sel_ = 0;
+  palette_sel_ = palette_first_ = 0;
   const Recti anchor{fb_.width / 2 - ui_.px(260), ui_.row_h() * 3, ui_.px(520), 0};
   ui_.close_popups();
   ui_.open_popup(ui_.id("command_palette"), anchor);
@@ -222,7 +232,7 @@ void Editor::open_favorites() {
 
 void Editor::draw_command_palette() {
   auto &u = ui_;
-  u.popup(u.id("command_palette"), u.px(520), [this] { draw_palette_body(); });
+  u.popup(u.id("command_palette"), std::min(u.px(520), u.canvas.width()), [this] { draw_palette_body(); });
   u.popup(u.id("command_ctx"), u.px(280), [this] {  // (task 0230)
     auto &u = ui_;
     const PaletteEntry *e = palette_find(command_ctx_);
@@ -254,7 +264,13 @@ void Editor::draw_command_palette() {
       const PaletteEntry *e = palette_find(n);
       if (!e) continue;
       const std::string keys = e->action.empty() ? std::string() : shortcut_text(e->action);
-      if (u.menu_item(e->name, keys.empty() ? nullptr : keys.c_str())) palette_run(*e);
+      const auto state = palette_availability(*e);
+      if (u.menu_item(e->name, keys.empty() ? nullptr : keys.c_str(), false, state.enabled(), ui::Icon::None,
+                      state.explanation().c_str())) {
+        palette_run(*e);
+        return;
+      }
+      u.note_lesson(state.lesson);
       if (!u.hovered(u.last_widget()) || !u.in.pressed[1]) continue;
       toggle_favorite(e->name);
       u.favorite_request.clear();  // (this right-click removed it: not added back)
@@ -272,36 +288,78 @@ void Editor::draw_palette_body() {
   u.in.key_pressed[KEY_TAB] = false;  // (Tab would move the keyboard to a field behind the palette)
   Recti sr = u.popup_row(u.row_h() + u.px(8));
   const ui::Id fid = u.id("palette_query");
-  if (!u.editing(fid) && palette_query_.empty()) u.begin_edit(fid, "", false);
+  if (!u.editing(fid)) u.begin_edit(fid, palette_query_, false);
   bool committed = false;
-  if (u.text_field(fid, sr.shrink(u.px(3)), palette_query_, &committed, "Type a command: hair, unwrap, render...")) palette_sel_ = 0;
-  const std::vector<const PaletteEntry *> found = palette_matches(palette_query_);
-  const int shown = std::min((int)found.size(), 14);
-  if (u.in.key_pressed[KEY_DOWN]) palette_sel_ = std::min(shown - 1, palette_sel_ + 1);
-  if (u.in.key_pressed[KEY_UP]) palette_sel_ = std::max(0, palette_sel_ - 1);
-  if (committed && u.in.key_pressed[KEY_ENTER] && shown > 0) {
-    const PaletteEntry *e = found[(size_t)std::max(0, std::min(palette_sel_, shown - 1))];
-    u.close_popups();
-    palette_run(*e);
+  // Enter and a click outside the field both commit even unchanged text.
+  const auto before = palette_query_;
+  u.text_field(fid, sr.shrink(u.px(3)), palette_query_, &committed, "Type a command: hair, unwrap, render...");
+  if (palette_query_ != before) palette_sel_ = palette_first_ = 0;
+  const auto found = palette_matches(palette_query_);
+  const int count = (int)found.size();
+  if (!count) {
+    const Recti empty = u.popup_row();
+    u.label(empty, "0 matches. Try another name or category.", u.theme.text_dim, ui::Align::Center);
+    if (u.record_buttons) u.button_rects["palette:0 matches"] = empty;
     return;
   }
-  if (found.empty()) u.menu_label("Nothing matches - the console (Window > Console) takes any command");
-  for (int i = 0; i < shown; i++) {
+  const int room = (u.canvas.height() - u.px(16)) / u.row_h() - 3;
+  const int shown = std::min(count, std::clamp(room, 1, 14));
+  const Recti list{sr.x, sr.bottom(), sr.w, (shown + 2) * u.row_h()};
+  if (u.hovered(list) && u.in.wheel_y != 0) {
+    const int step = (int)std::clamp(u.in.wheel_y * 3, -float(count), float(count));
+    palette_first_ -= step ? step : (u.in.wheel_y > 0 ? 1 : -1);
+    palette_first_ = std::clamp(palette_first_, 0, count - shown);
+    palette_sel_ = std::clamp(palette_sel_, palette_first_, palette_first_ + shown - 1);
+    u.in.wheel_y = 0;
+    u.redraw = true;
+  }
+  if (u.in.key_pressed[KEY_PAGE_DOWN]) palette_sel_ += shown;
+  if (u.in.key_pressed[KEY_PAGE_UP]) palette_sel_ -= shown;
+  if (u.in.key_pressed[KEY_DOWN]) ++palette_sel_;
+  if (u.in.key_pressed[KEY_UP]) --palette_sel_;
+  palette_sel_ = std::clamp(palette_sel_, 0, count - 1);
+  palette_first_ = std::clamp(palette_first_, std::max(0, palette_sel_ - shown + 1), std::min(palette_sel_, count - shown));
+  const auto &selected = *found[(size_t)palette_sel_];
+  const auto state = palette_availability(selected);
+  if (committed && u.in.key_pressed[KEY_ENTER] && state.enabled()) {
+    u.close_popups();
+    palette_run(selected);
+    return;
+  }
+  const auto count_text = strprintf("%d-%d of %d %s", palette_first_ + 1, palette_first_ + shown, count,
+                                   count == 1 ? "match" : "matches");
+  const Recti summary = u.popup_row();
+  u.label(summary, count_text, u.theme.text_dim, ui::Align::Center);
+  if (u.record_buttons) u.button_rects["palette:" + count_text] = summary;
+  for (int i = palette_first_; i < palette_first_ + shown; i++) {
     const PaletteEntry &e = *found[(size_t)i];
     const std::string keys = e.action.empty() ? std::string() : shortcut_text(e.action);
     const bool fav = std::find(favorites().begin(), favorites().end(), e.name) != favorites().end();
     Recti row = u.popup_row();
+    const auto availability = palette_availability(e);
+    if (u.record_buttons) u.button_rects["palette:" + e.name] = row;
     if (i == palette_sel_) u.canvas.fill_rect(row, u.theme.selection);
-    u.label({row.x + u.px(10), row.y, row.w * 2 / 3, row.h}, (fav ? "* " : "") + e.name, u.theme.text_bright);
-    u.label({row.x, row.y, row.w - u.px(10), row.h}, e.category + (keys.empty() ? "" : "   " + keys), u.theme.text_dim, ui::Align::Right);
+    const std::string right = availability.enabled() ? e.category + (keys.empty() ? "" : "   " + keys) : "Unavailable";
+    const int pad = u.px(10), rw = std::min(row.w / 2, u.font.text_width(right));
+    u.label({row.x + pad, row.y, std::max(0, row.w - rw - 3 * pad), row.h}, (fav ? "* " : "") + e.name,
+            availability.enabled() ? u.theme.text_bright : u.theme.text_dim);
+    u.label({row.right() - pad - rw, row.y, rw, row.h}, right, u.theme.text_dim, ui::Align::Right);
     u.mark_widget(row);
-    u.tooltip(e.help.empty() ? e.category + ": " + e.name + ". Right-click: Quick Favorites or the Wheel." : e.help + "\nRight-click: Quick Favorites or the Wheel.");
-    if (u.hovered(row) && u.in.pressed[1]) open_command_ctx(e.name);  // (task 0230: the favorites or the wheel)
+    const auto help = e.help.empty() ? e.category + ": " + e.name + "." : e.help;
+    u.tooltip((availability.enabled() ? help : availability.explanation()) + "\nRight-click: Quick Favorites or the Wheel.");
+    if (u.hovered(row) && u.in.pressed[1]) { open_command_ctx(e.name); return; }
     if (!u.hovered(row) || !u.in.released[0]) continue;
+    palette_sel_ = i;
+    if (!availability.enabled()) { u.redraw = true; continue; }
     u.close_popups();
     palette_run(e);
     return;
   }
+  const auto current = palette_availability(*found[(size_t)palette_sel_]);
+  const auto hint = current.enabled() ? "Use the arrows or scroll to browse." : current.explanation();
+  const Recti footer = u.popup_row();
+  u.label(footer, hint, current.enabled() ? u.theme.text_dim : u.theme.warning, ui::Align::Center);
+  if (u.record_buttons) u.button_rects["palette:" + hint] = footer;
 }
 
 /* ---- the console: palette <query> lists, palette run <query> runs the best, favorite <name> toggles ---- */
@@ -342,7 +400,7 @@ void Editor::draw_statusbar_hint(const Recti &r) {
     const std::string label = undo_.back().label;
     if (u.record_buttons) u.button_rects["status:Undo"] = undo_r;
     if (u.button(undo_r, "Undo")) undo();
-    u.tooltip("Undo " + label + " (" + key("edit.undo") + ").");
+    u.tooltip("Undo the last scene step: " + label + ". Open History to check the shortcut target.");
     const std::string last = "Last: " + label;
     const int lw = std::min(u.font.text_width(last), r.w / 4);
     const Recti last_r{undo_r.right() + u.px(6), r.y, lw, r.h};
@@ -359,37 +417,14 @@ void Editor::draw_statusbar_hint(const Recti &r) {
     const Recti qr{x, r.y, qs, qs};
     if (u.record_buttons) u.button_rects["status:?"] = qr;
     if (u.button(qr, "?")) open_hint_lesson();
-    u.tooltip("The Learn lesson for this: " + std::string(lesson(hint_lesson()).title) + " (" + key("window.learn") + " opens Learn).");
+    const auto chord = key("window.learn");
+    u.tooltip("Open Learn for this task: " + std::string(lesson(hint_lesson()).title) + (chord.empty() ? "" : " (" + chord + ")"));
     x = qr.right() + u.px(6);
   }
   const int w = r.right() - x;
+  if (!guidance_.hints) return;
+  if (u.record_buttons && w > u.px(40)) u.button_rects["status:hint"] = {x, r.y, w, r.h};
   if (w > u.px(40)) u.canvas.text_ellipsis(u.font, x, r.y + (r.h - u.font.line_height()) / 2, w, statusbar_hint(), u.theme.text_dim);
-}
-
-/* Task 0270: the lesson a hint row belongs to, by a word of its title; the shortcut sheet when nothing fits. */
-int Editor::hint_lesson() const {
-  static const std::pair<const char *, const char *> kTopics[] = {
-      {"sculpt", "Sculpting"}, {"remesh job", "Sculpting"}, {"hidden faces", "Sculpting"}, {"paint", "Painting the Surface"},
-      {"mesh maps job", "Painting the Surface"}, {"surface job", "Painting the Surface"}, {"strokes", "Stylized Environments"},
-      {"scatter", "Stylized Environments"}, {"weight paint", "Modifiers vs Components"}, {"edit mode", "Edit Mode"},
-      {"knife", "Advanced Modeling Tools"}, {"push/pull", "Points, Lines, N-gons"}, {"operator modal", "Bevel, Bridge"},
-      {"transform modal", "Move, Rotate, Scale"}, {"gizmo drag", "Move, Rotate, Scale"}, {"uv editor", "UV Mapping"},
-      {"draw", "Points, Lines, N-gons"}, {"sketch", "Drawing in Perspective"}, {"wheel", "Customizing the Editor"},
-      {"record", "Modifiers vs Components"}, {"baking", "Baked and Realtime Lighting"}, {"rendering", "Render Engines"},
-      {"pilot", "Cameras and Projection"}, {"edit origin", "Move, Rotate, Scale"}, {"object tools", "Navigating the Scene View"}};
-  const std::string row = hint_row_now().name;
-  const char *want = "Navigating the Scene View";
-  for (const auto &t : kTopics)
-    if (row == t.first) want = t.second;
-  for (int i = 0; i < lesson_count(); i++)
-    if (std::string(lesson(i).title).find(want) != std::string::npos) return i;
-  return 2;  // (the shortcut sheet)
-}
-
-void Editor::open_hint_lesson() {
-  lesson_ = hint_lesson();
-  dock_open(WindowKind::Learn);
-  hci_log("hint help: " + std::string(lesson(lesson_).title));
 }
 
 std::string Editor::favorites_prefs_text() const {

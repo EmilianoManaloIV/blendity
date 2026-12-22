@@ -232,6 +232,20 @@ ground with snapping to corners, midpoints, edges and the drawing plane's axes. 
 it, ready to **Push/Pull** (P): move the mouse or type a distance, click to confirm. Pushed through, it makes a hole;
 pulled onto another face, it joins it.
 
+**Reshape a flat surface.** Select a polygon mesh, enter Edit Mode (Tab) and switch to Face selection (3).
+
+- Pick one triangle on a flat top and choose **Select > Select Surface**. The selection spreads across shared
+  edges and material boundaries, preserving the triangles and UVs. Use **Select Coplanar** to include matching
+  faces on disconnected islands too.
+- With the whole top selected, choose **Create & Extrude > Offset Face**. Drag or type a signed distance in
+  local units along the face normal. Click or press Enter to confirm, Esc to cancel. F9 adjusts the distance
+  afterwards. On a tapered solid the corners slide along the wall intersections. If a wall would collapse or
+  another surface is in the way, try a shorter distance.
+- To remove a raised detail or fill a pocket on a closed solid, select just its top or floor and choose
+  **Merge & Clean Up > Delete and Heal**. The tool removes the walls and selects the restored patch.
+  It needs one convex planar face surrounded by a single ring of perpendicular quads. A split cap or tapered
+  pocket won't work.
+
 **Booleans** (with Blender's libraries: the Manifold solver). Select the cutters, then Ctrl+click the object to cut
 last; Mesh > Boolean (Union, Difference, Intersect) applies at once, or adds a live modifier whose cutter stays
 editable as a wire outline.
@@ -380,6 +394,8 @@ Layout > UV Unwrapping puts the **UV Editor** (Ctrl+9) beside the Scene view.
 ---
 
 ## 6. Materials and textures
+
+**Find a material.** Choose **Window > Materials > Online**, select a provider and search. Use **Inspect Files** where available to check native sizes and credit. Download saves a local copy. Select a mesh with UVs and choose **Assign to Selection** to change its first slot. Openverse downloads are individual images. See [providers, privacy and memory limits](guides/online-materials.md).
 
 **GameObject > New Surface** gives the selected object a surface. A layer's menu (its button at the right of the
 layer's row) applies a **Mask Preset**, clears the mask, groups the layer with the one below, and saves a Group as
@@ -585,6 +601,8 @@ textures for stylized games.
 
 ## 7. Lighting and rendering
 
+**Update one room.** With Baked GI enabled and a contributing mesh, select a probe outside Play and choose **Refresh This Probe**. Save the scene after the capture finishes. For a mirror that follows the camera, see the [lighting guide](guides/lighting.md). Planar previews use the CPU and do not change the final render.
+
 **Lights:** Directional, Point, Spot and Area, with an optional colour temperature in kelvin. **Aim at Point** turns a
 light to shine at the surface you click.
 
@@ -730,6 +748,8 @@ turbulence, gusts) blows every chain by its own Wind. Bake writes the swing into
 
 ## 9. Animation
 
+**Try a walk and a wave.** Choose **Motion Library** in Animation. Preview Walking Loop and Friendly Wave on the same character and save separate clips. Put each clip on its own Sequencer track with the same **Object**. Select the wave and choose **Motion Layer > Upper Body** to keep the walk underneath. See [motion preview, masks and baking](guides/motion-library.md).
+
 **Puppet Posing.** Turn on AutoPosing (the Animation window) and the selected character's hands, feet, head and hips
 get controls in the Scene view - rings round the wrists, boxes under the feet, a ring above the head and one round the
 hips (left blue, right red, the middle yellow; the Armature's Puppet Control Size sizes them), shown with just the mesh
@@ -811,6 +831,22 @@ clip, blend seconds) jump to a clip in Play, blending from the pose of the momen
 
 ## 10. Files: import and export
 
+**Keep a doorway open.** In the Inspector, use **Auto Colliders** and **Preview Colliders** on a static mesh. Check that the amber outlines leave room to pass. Adjust individual parts before applying the compound. Enable **Apply Modifiers** when exporting a fit made on modified geometry. Older Live Link receivers may show no collision. Test passage in the destination engine before shipping.
+
+### Advanced Auto Colliders (1.2.3 supplement)
+
+Press **F1** and open **Modifiers vs Components > Keep a doorway open**. For a first test, use a new scratch scene outside Play and Edit Mode. Press **Ctrl+K**, search for **Console** and open it. Run `create Cube`, select only that cube and run `position 10 0 0`. Frame the selection.
+
+1. In **Inspector > Auto Colliders > Advanced Preview** choose **Props**. Use zero padding, avatar radius 0.30 m and height 1.80 m. Choose **Generate Preview**. When the parts appear, set **Preview** to **Collision** and leave **Trigger (overlap only)** off.
+2. Open **Route clearance**. Set **Start feet** to `7 0 0` and **End feet** to `13 0 0` in world metres. Choose **Check Supported Segment**. Expect **Blocked** through the cube. Set both Z values to 4 and check again. Expect **Clear** beside it.
+3. Choose **Apply Pending Parts** on the object you want to keep. If you see **Stale preview. Generate again.**, generate and inspect a fresh preview before applying. To test Undo, undo once, check the previous state and then regenerate and apply again. Save, reopen, reselect the cube and use **Check Applied Geometry**. If Jolt skips an enabled advanced compound, refit it or correct the Rigidbody and preset. Do not rely on triangle fallback. The dependency-free simulator ignores advanced contacts.
+
+Try **Architecture** on a doorway or **Stairs** on a flight with a landing. Check both sides of the opening and each turn. Only the pending object's shapes count. A floor in that fit counts as an obstacle. Try a diagnostic line 0.03 m above a level floor to clear the 0.02 m reserve. This raises the head too. Check actual support and headroom in Play.
+
+Test movement again in the receiving engine. A queued Live Link update has no acknowledgement. Blender stores metadata only. See the [Auto Colliders walkthrough](guides/auto-colliders.md) for scene commands, repairs, file export restrictions and bridge capabilities.
+
+### Live Link and file formats
+
 **Live Link** sends the scene to Blender, Unity, Godot or Unreal as you work. It starts with Blendity (Preferences >
 Live Link) and writes where it listens, so a bridge connects by itself - and again after you restart Blendity. To put a
 bridge in: Window > Live Link > Install a Bridge > Blender (found and enabled for you), or Unity / Godot / Unreal
@@ -850,7 +886,8 @@ checked both ways against Blender 5.2.
 / Trash. References to a moved or renamed material, texture or clip keep working. Scenes are text files
 (`.scene`).
 
-> Learn: *Assets, Scenes and Files*, *Coordinate Systems and Handedness*.
+> Learn: *Assets, Scenes and Files*, *Coordinate Systems and Handedness*,
+> *Modifiers vs Components > Keep a doorway open*.
 
 **Shared projects** (File > Collaboration). Host or join a shared project, work in the same scene or choose
 another published scene, and keep a local revision history for offline edits. You can share notes, attachments,
@@ -1034,6 +1071,19 @@ navigate and the pen works. A pen's pressure scales the weight-paint brush.
 Renders (F12) always use the scene's own settings. **CPU Threads** limits how many cores Blendity uses; the
 **Profiler** window shows where a frame's time goes. With Render > Device: GPU + CPU (Auto), path tracing picks the
 faster device by itself, and it never overruns a small GPU's memory or the driver's time limit.
+
+**Investigate a slow action.** In **Window > Profiler**, repeat the action and watch which part of the frame
+gets longer. For a recorded world benchmark, run the following from the source checkout, replacing the log
+path with the one from your run.
+
+~~~text
+py -3 -B tools/perf_suite.py --explain run/pipeline.log
+~~~
+
+The recording must begin with `perf mark start`. The report ranks actions by their longest frame and lists stalls
+without frames separately. To see shorter phases, set `BLENDITY_FRAME_PHASES=1` before recording a new run.
+Use the same inputs and a fresh output folder. Phases overlap, so adding their times would count some work twice.
+See the [recording instructions](tasks/0907-diagnostics.md#outcome) for the paired comparison.
 
 **Tips for a scene that stays smooth:** bake lighting (chapter 7), keep Lighting Updates on Manual, keep Subdivision
 Surface's Levels at 1 while modelling, and turn on the Low tier for heavy scenes.

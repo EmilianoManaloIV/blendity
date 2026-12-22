@@ -41,6 +41,10 @@ struct Map {
 /* The rig under `armature`, as it stands now (its rest, or a pose the caller put it in). */
 Map map(const Scene &scene, GameObject &armature, bool with_parts = true);  // (false: the analysis' own, not the parts set by hand)
 
+/* Use the retargeter's upright rest pose, returning pointers into the original rig.
+ * Reading a motion layer must not change the previous frame's pose. */
+Map rest_map(const Scene &scene, GameObject &armature);
+
 /* What to key for `bone`: its FK control (Rig Control, role FK, driving it) when the rig has one - an artist poses a
  * control rig through its controls - otherwise the bone itself. */
 GameObject *fk_control(const Scene &scene, GameObject *bone);

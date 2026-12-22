@@ -26,6 +26,11 @@ array, fillet, grid, pipe, array, taper, recess, and the SketchUp family: push/p
 holes (\adr{0004}), push through, attach face, imprint across faces, repair rings. \code{src/scene/mesh\_internal.h}
 holds the shared topology helpers (face builder, edge-faces table, the \code{annulus} ring builder).
 
+The three direct face tools change different parts of the mesh. \code{face\_surface.cpp} expands the selection
+across connected coplanar faces, including material boundaries. \code{face\_offset.cpp} moves vertices while
+keeping the surrounding walls on their planes. \code{face\_heal.cpp} changes topology by replacing one convex
+cap and its ring of perpendicular quad walls with a selected patch on the surrounding plane.
+
 Robustness is a requirement (Q-01), not a hope: the stress suite (\code{stress/stress\_main.cpp}) runs the operators on
 odd meshes (degenerate faces, non-manifold edges, open surfaces, extreme scales, NaN) and counts problems and faces on
 top of each other (\code{overlapping\_faces}, by Sutherland--Hodgman clipping \cite{Sutherland1974}); the counts may not
@@ -60,6 +65,31 @@ brings back an old path follows the file. Imported models (OBJ, FBX through ufbx
 Collada, \code{.blend} through Blender) arrive with materials as \code{.mat} assets, textures found or extracted, skins
 and clips (\adr{0047}); exports share one preparation step (world transform, axes, triangulation, split normals,
 baked textures) and the writers for each format \cite{Khronos2021Gltf, FBXBlender2026, USD2026}.
+
+\subsection*{Materials from a catalogue}
+The provider adapters (\adr{0195}) separate search, inspection and download. Native PNG sets from
+ambientCG and Poly Haven require a supported size, a known transfer bound and sufficient memory.
+The importer checks map dimensions and records colour roles and source details in \code{Source.txt}.
+Openverse discovers individual images. Saving requires matching source and CC0 information from
+Wikimedia Commons. Assignment to a scene object is a separate edit, so undoing it keeps the files.
+
+\subsection*{Motion assets and layer evaluation}
+The library (\adr{0199}) generates its walk and wave from numeric keys. A local packet has a 64~KiB
+limit and a fixed 30~Hz time base. A project can hold 64 installed packets. The reader checks roles,
+axes, frame ranges and duplicate keys. Audition retargets onto an isolated skeleton. The explicit save
+creates a new clip without assigning it to the source object.
+
+For a layered sequence (\adr{0200}), \code{sample\_sequence} first resolves the ordinary tracks and
+their crossfades. It then applies unmuted overlays in track order, respecting solo, masks, weights
+and fades. The role map uses a detached rest skeleton, so a previous pose with the feet above the hips
+does not change the mapping. Only complete XYZ rotation channels shared by base and overlay participate.
+An override interpolates toward the overlay rotation. Additive mode multiplies the base rotation by
+the inverse rest rotation and the overlay rotation, then blends toward that result. The base keeps
+travel and hips. Baking samples this same result at whole frames before IK.
+
+The body fixtures (\adr{0198}) compare a solved foot with its target at authored contacts, including
+an 18~cm step. Separate checks cover ballistic flight and motor recovery after an impulse. The step
+fixture measures a specified landing with a two-bone leg. It cannot establish continuous stair climbing.
 
 \section{Undo}
 \code{UndoState} snapshots the scene graph after each finished interaction (\code{commit\_undo}, with a label the

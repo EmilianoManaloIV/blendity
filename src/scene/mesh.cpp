@@ -2643,11 +2643,12 @@ std::vector<uint32_t> remove_loose_verts(Mesh &m) {
 
 /* After remapping vertices, collapse repeated consecutive corners and drop
  * faces that degenerate below 3 corners. */
-void cleanup_faces(Mesh &m) {
+static void cleanup_faces_impl(Mesh &m, const std::vector<uint8_t> &collapsed) {
   FaceBuilder fb(m);
   std::vector<uint32_t> v;
   std::vector<Vec2> t;
   for (size_t f = 0; f < m.face_count(); f++) {
+    if (!collapsed.empty() && collapsed[f]) continue;
     v.clear();
     t.clear();
     uint32_t b = m.face_offsets[f], n = m.face_size(f);
@@ -2665,14 +2666,28 @@ void cleanup_faces(Mesh &m) {
   fb.commit(m);
 }
 
-static size_t finish_merge(Mesh &m, const std::vector<uint32_t> &target) {
+void cleanup_faces(Mesh &m) { cleanup_faces_impl(m, {}); }
+
+static size_t finish_merge(Mesh &m, const std::vector<uint32_t> &target, bool selected = false) {
   size_t merged = 0;
   for (size_t i = 0; i < target.size(); i++) merged += target[i] != i;
+  /* Opposite corners welded together leave A-B-A-C, two backtracking
+   * edges with no surface. Leave pre-existing pinches elsewhere alone. */
+  std::vector<uint8_t> collapsed;
+  if (selected && merged)
+    for (size_t f = 0; f < m.face_count(); f++) {
+      if (m.face_size(f) != 4) continue;
+      const uint32_t *v = m.face_verts(f);
+      if ((v[0] != v[2] && target[v[0]] == target[v[2]]) || (v[1] != v[3] && target[v[1]] == target[v[3]])) {
+        if (collapsed.empty()) collapsed.resize(m.face_count());
+        collapsed[f] = 1;
+      }
+    }
   for (size_t i : valid_corner_layers(m))
     for (uint32_t &v : m.color_attributes[i].corners) v = target[v];
   for (uint32_t &v : m.corner_verts) v = target[v];
   remap_seams(m, target);
-  cleanup_faces(m);
+  cleanup_faces_impl(m, collapsed);
   remove_loose_verts(m);
   return merged;
 }
@@ -2751,7 +2766,7 @@ size_t merge_by_distance_selected(Mesh &m, float dist, const std::vector<uint8_t
     if (found != UINT32_MAX) target[i] = found;
     else grid[key(cx, cy, cz)].push_back(i);
   }
-  return finish_merge(m, target);
+  return finish_merge(m, target, true);
 }
 
 size_t merge_by_distance_naive(Mesh &m, float dist) {

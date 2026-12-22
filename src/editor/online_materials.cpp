@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// Opt-in ambientCG v3 material import (ADR 0189). No response supplies a local path.
+// Opt-in native materials and source-verified images (ADRs 0189 and 0195). No response supplies a local path.
 #include "online_materials.h"
 #include "editor.h"
 #include "../core/command_capture.h"
@@ -14,18 +14,68 @@
 #include <cstring>
 #include <chrono>
 #include <future>
+#include <cmath>
+#include <mutex>
+#if defined(_WIN32)
+#  ifndef NOMINMAX
+#    define NOMINMAX
+#  endif
+#  include <windows.h>
+#elif defined(__linux__)
+#  include <fstream>
+#endif
 
 namespace bl::online {
+// Budget the peak single-map decoder, compressed inputs and hash copies. Leave half free.
+bool fits_memory(unsigned side, size_t bytes, uint64_t available) {
+  if (!side || side > 8192 || !bytes || bytes > 192ull*1024*1024) return false;
+  return 56ull*side*side + 5ull*bytes <= available/2;
+}
 namespace {
-constexpr size_t mib = 1024 * 1024, package_limit = 40 * mib;
+uint64_t headroom() {
+#if defined(_WIN32)
+  MEMORYSTATUSEX m{};
+  m.dwLength = sizeof(m);
+  if (GlobalMemoryStatusEx(&m)) return std::min(m.ullAvailPhys,m.ullAvailPageFile);
+#elif defined(__linux__)
+  // Unified cgroups can give this process much less RAM than /proc/meminfo reports.
+  uint64_t max_bytes = UINT64_MAX;
+  std::ifstream membership("/proc/self/cgroup");
+  std::string line;
+  while (std::getline(membership,line)) {
+    if (line.find("0::/")!=0 || line.find("..")!=line.npos) continue;
+    std::filesystem::path dir = "/sys/fs/cgroup"+line.substr(3);
+    while (dir != "/sys/fs" && dir.has_parent_path() && dir!=dir.parent_path()) {
+      uint64_t limit, current;
+      if (std::ifstream(dir/"memory.max") >> limit && std::ifstream(dir/"memory.current") >> current)
+        max_bytes = std::min(max_bytes,limit>current ? limit-current : uint64_t(0));
+      dir = dir.parent_path();
+    }
+  }
+  std::ifstream mem("/proc/meminfo");
+  std::string field;
+  uint64_t kb;
+  while (mem >> field >> kb) {
+    if (field == "MemAvailable:") return std::min(kb*1024,max_bytes);
+    mem.ignore(1024,'\n');
+  }
+#endif
+  const uint64_t total = sys::physical_memory_bytes(), used = sys::working_set_bytes();
+  return total > used ? std::min<uint64_t>((total-used)/4,1024ull*1024*1024) : 0;
+}
+constexpr size_t mib = 1024 * 1024;
+constexpr unsigned sizes[] = {1024,2048,4096,8192};
+size_t transfer_limit(unsigned side) { return (side==1024 ? 40 : side==2048 ? 96 : 192)*mib; }
+size_t map_limit(unsigned side) { return (side==1024 ? 10 : side==2048 ? 36 : 96)*mib; }
 constexpr char letters[] = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
 constexpr char media[] = "https://acg-media.struffelproductions.com/file/ambientCG-Web/media/thumbnail/128-PNG/";
 constexpr char cdn[] = "https://acg-download.struffelproductions.com/file/ambientCG-Web/download/";
 bool valid_id(const std::string &id) {
   return !id.empty() && id.size() <= 64 && id.find_first_not_of(letters) == std::string::npos;
 }
-std::string package(const std::string &id) { return id + "_1K-PNG.zip"; }
-std::string url(const std::string &id) { return "https://ambientcg.com/get?file=" + package(id); }
+std::string stem(const std::string &id, unsigned side) { return id+"_"+std::to_string(side/1024)+"K-PNG"; }
+std::string package(const std::string &id, unsigned side) { return stem(id,side)+".zip"; }
+std::string url(const std::string &id, unsigned side) { return "https://ambientcg.com/get?file=" + package(id,side); }
 
 Reply request(const std::string &address, size_t limit, const std::atomic<bool> &stop) {
 #ifdef _WIN32
@@ -36,16 +86,29 @@ Reply request(const std::string &address, size_t limit, const std::atomic<bool> 
   if (curl.empty()) return {};
   // No config, globbing or automatic redirects. Keep status separate from arbitrary binary data.
   const int seconds = limit > mib ? 60 : 10;
+  using Clock = std::chrono::steady_clock;
+  static std::mutex mutex;
+  static std::map<std::string, Clock::time_point> next;
+  const auto host = address.substr(0,address.find('/',8));
+  {
+    std::lock_guard<std::mutex> guard(mutex);
+    if (Clock::now() < next[host]) return {429};
+    if (host == "https://api.openverse.org") next[host] = Clock::now()+std::chrono::seconds(12);
+  }
   auto r = sys::run_captured({curl, "-q", "-sS", "--globoff", "--proto", "=https", "--connect-timeout", "6",
                               "--max-time", std::to_string(seconds), "--max-filesize", std::to_string(limit),
-                              "--user-agent", "Blendity/OnlineMaterials", "--write-out", "\\n%{http_code}\\n%{redirect_url}", address},
+                              "--user-agent", "Blendity/OnlineMaterials (https://github.com/EmilianoManaloIV/blendity)", "--write-out", "\\n%{http_code}\\n%{redirect_url}", address},
                              {}, &stop, seconds + 2, limit + 2048);
   auto &s = r.stdout_bytes;
   size_t last = s.rfind('\n');
   if (r.exit_code || r.truncated || last == std::string::npos || last < 4 || s[last-4] != '\n' || last-4 > limit) return {};
   auto code = s.substr(last-3, 3);
   Reply out;
-  out.status = code == "200" ? 200 : code == "302" || code == "307" ? 302 : 0;
+  out.status = code == "429" ? 429 : code == "200" ? 200 : code == "302" || code == "307" ? 302 : 0;
+  if (out.status == 429) {
+    std::lock_guard<std::mutex> guard(mutex);
+    next[host] = Clock::now()+std::chrono::minutes(10);
+  }
   out.redirect = s.substr(last+1);
   s.resize(last-4);
   out.body = std::move(s);
@@ -59,13 +122,14 @@ uint32_t be(const std::string &s, size_t p) {
 }
 
 // Check dimensions, framing and decompressed size before using the general image decoder.
-// Strip ancillary chunks so profiles and metadata cannot trigger other parsers on later loads.
-bool png(std::string &s, unsigned side, Bitmap &image) {
+// Strip profiles and metadata. Grayscale and RGB transparency keys are pixel data.
+bool png(std::string &s, unsigned side, Bitmap &image, bool preview = false) {
   if (s.size() < 45 || s.compare(0, 8, "\x89PNG\r\n\x1a\n") || s.compare(12, 4, "IHDR")) return false;
   const auto width = be(s,16), height = be(s,20);
-  if (!width || !height || std::max(width,height) != side || (side == 128 && width != height)) return false;
+  if (!width || !height || std::max(width,height) != side || (preview && width != height)) return false;
   std::string clean = s.substr(0, 8);
   std::vector<uint8_t> compressed, raw;
+  bool transparency = false, started = false;
   for (size_t p = 8; p + 12 <= s.size();) {
     size_t n = be(s, p);
     if (n > s.size()-p-12 || crc32(s.substr(p+4, n+4)) != be(s, p+8+n)) return false;
@@ -74,7 +138,15 @@ bool png(std::string &s, unsigned side, Bitmap &image) {
       if (p != 8 || n != 13 ||
           (s[24] != 8 && s[24] != 16) || (s[25] != 0 && s[25] != 2 && s[25] != 4 && s[25] != 6) ||
           s[26] || s[27] || s[28]) return false;
+    } else if (tag == "tRNS") {
+      if (transparency || started || !((s[25] == 0 && n == 2) || (s[25] == 2 && n == 6))) return false;
+      if (s[24] == 8)
+        for (size_t i = 0; i < n; i += 2)
+          if (s[p+8+i] != 0) return false;
+      transparency = true;
+      clean.append(s, p, n+12);
     } else if (tag == "IDAT") {
+      started = true;
       compressed.insert(compressed.end(), s.begin()+p+8, s.begin()+p+8+n);
     } else if (tag == "IEND") {
       if (n || p+12 != s.size() || compressed.empty() ||
@@ -92,9 +164,9 @@ bool png(std::string &s, unsigned side, Bitmap &image) {
 }
 
 using Maps = std::map<std::string, std::string>;
-bool extract(const std::string &s, const std::string &id, Maps &maps) {
+bool extract(const std::string &s, const std::string &id, unsigned side, Maps &maps) {
   // Single disk ZIP, bounded central directory. Only exact known members ever leave memory.
-  if (s.size() < 22 || s.size() > package_limit) return false;
+  if (s.size() < 22 || s.size() > transfer_limit(side)) return false;
   auto word = [&](size_t p) { return uint32_t(uint8_t(s[p])) | (uint32_t(uint8_t(s[p+1])) << 8); };
   auto dword = [&](size_t p) { return word(p) | (word(p+2) << 16); };
   size_t end = s.rfind("PK\x05\x06");
@@ -102,15 +174,17 @@ bool extract(const std::string &s, const std::string &id, Maps &maps) {
       dword(end+4) || word(end+8) != word(end+10) || word(end+10) > 128) return false;
   size_t start = dword(end+16), p = start;
   if (start > end || dword(end+12) != end-start) return false;
+  unsigned width = 0, height = 0;
+  size_t total = 0;
   for (unsigned i = 0; i < word(end+10); ++i) {
     if (p+46 > end || dword(p) != 0x02014b50) return false;
     size_t name = word(p+28), next = p+46+name+word(p+30)+word(p+32);
     if (next > end) return false;
     for (std::string key : {"Color", "NormalGL", "Roughness", "Metalness"}) {
-      auto expected = id + "_1K-PNG_" + key + ".png";
+      auto expected = stem(id,side) + "_" + key + ".png";
       if (s.compare(p+46, name, expected)) continue;
       size_t local = dword(p+42), packed = dword(p+20), size = dword(p+24);
-      if (maps.count(key) || word(p+8)&1 || size > 10*mib || local > start || local+30 > start ||
+      if (maps.count(key) || word(p+8)&1 || size > map_limit(side) || (total+=size)>transfer_limit(side) || local > start || local+30 > start ||
           dword(local) != 0x04034b50 || word(local+8) != word(p+10) || word(local+26) != name ||
           s.compare(local+30, name, expected)) return false;
       size_t data = local+30+name+word(local+28);
@@ -124,7 +198,9 @@ bool extract(const std::string &s, const std::string &id, Maps &maps) {
         bytes.assign(expanded.begin(), expanded.end());
       } else return false;
       Bitmap image;
-      if (crc32(bytes) != dword(p+16) || !png(bytes, 1024, image)) return false;
+      if (crc32(bytes) != dword(p+16) || !png(bytes,side,image)) return false;
+      if (!width) { width = be(bytes,16); height = be(bytes,20); }
+      if (width != be(bytes,16) || height != be(bytes,20)) return false;
     }
     p = next;
   }
@@ -138,6 +214,7 @@ Result search(const std::string &query, int offset, const Get &get) {
   for (unsigned char c : query) q += c && std::strchr(letters, c) ? std::string(1, char(c)) : strprintf("%%%02X", unsigned(c));
   auto reply = get("https://ambientcg.com/api/v3/assets?type=material&q=" + q + "&limit=6&offset=" +
                    std::to_string(offset) + "&include=downloads,thumbnails", mib);
+  if (reply.status == 429) return {"Provider limit reached. Try again later."};
   if (reply.status != 200 || reply.body.size() > mib) return {"Search failed. Check internet and curl."};
   JsonParser parser{reply.body.data(), reply.body.data()+reply.body.size()};
   auto doc = parser.value();
@@ -149,15 +226,24 @@ Result search(const std::string &query, int offset, const Get &get) {
     Tile tile;
     tile.id = item["id"].str;
     if (!valid_id(tile.id)) continue;
-    for (const auto &file : item["downloads"].arr) {
-      double size = file["size"].number();
-      if (file["url"].str == url(tile.id) && size > 0 && size <= package_limit) tile.bytes = size_t(size);
+    tile.inspected = true;
+    tile.source = "https://ambientcg.com/a/"+tile.id;
+    const auto ram = headroom();
+    for (unsigned side : sizes) {
+      for (const auto &file : item["downloads"].arr) {
+        double size = file["size"].number();
+        if (file["url"].str != url(tile.id,side)) continue;
+        if (size > 0 && size <= transfer_limit(side) && size == std::floor(size) && fits_memory(side,size_t(size),ram))
+          tile.offers.push_back({side,size_t(size),{}});
+        break;
+      }
     }
+    if (!tile.offers.empty()) tile.bytes = tile.offers.front().bytes;
     std::string thumb = media + tile.id + ".png";
     if (item["thumbnails"]["128-PNG"].str == thumb) {
       auto r = get(thumb, mib);
       Bitmap image;
-      if (r.status == 200 && r.body.size() <= mib && png(r.body, 128, image)) {
+      if (r.status == 200 && r.body.size() <= mib && png(r.body, 128, image,true)) {
         const auto &b = image.rgba8;
         for (size_t i = 0; i < b.size(); i += 4)
           tile.pixels.push_back(0xff000000u | (b[i]<<16) | (b[i+1]<<8) | b[i+2]);
@@ -169,20 +255,39 @@ Result search(const std::string &query, int offset, const Get &get) {
   return result;
 }
 
-Result download(const std::string &id, const std::string &project, const Get &get, const std::atomic<bool> *cancel) {
-  if (!valid_id(id) || project.empty()) return {"Invalid material or project."};
-  auto first = get(url(id), 64*1024);
-  const std::string prefix = cdn + id + "_", suffix = "/" + package(id);
+static Result publish(const std::string &, const std::string &, const Maps &, std::string &, bool, const std::atomic<bool> *);
+
+static Result ambient(const std::string &id, unsigned side, size_t bytes, const std::string &project,
+                      const Get &get, const std::atomic<bool> *cancel) {
+  if (!valid_id(id) || project.empty() || std::find(std::begin(sizes),std::end(sizes),side)==std::end(sizes) ||
+      bytes>transfer_limit(side)) return {"Invalid material or project."};
+  if (!fits_memory(side,bytes ? bytes : transfer_limit(side),headroom())) return {"Insufficient memory. Choose a smaller file."};
+  if (cancel && cancel->load()) return {"Canceled."};
+  auto first = get(url(id,side), 64*1024);
+  const std::string prefix = cdn + id + "_", suffix = "/" + package(id,side);
   const auto &to = first.redirect;
   if (first.status != 302 || to.size() <= prefix.size()+suffix.size() || to.size() > 512 ||
       to.compare(0, prefix.size(), prefix) || to.compare(to.size()-suffix.size(), suffix.size(), suffix) ||
       to.substr(prefix.size(), to.size()-prefix.size()-suffix.size()).find_first_not_of(std::string(letters)+"-_") != std::string::npos)
     return {"Download unavailable. Check internet and curl."};
-  auto archive = get(to, package_limit);
-  if (archive.status != 200) return {"Download failed or exceeded 40 MiB."};
+  if (cancel && cancel->load()) return {"Canceled."};
+  auto archive = get(to, bytes ? bytes : transfer_limit(side));
+  if (archive.status != 200 || (bytes && archive.body.size()!=bytes)) return {"Download failed or size changed. Search again."};
+  if (!fits_memory(side,archive.body.size(),headroom())) return {"Insufficient memory. Choose a smaller file."};
   Maps maps;
-  if (!extract(archive.body, id, maps)) return {"Unsupported or damaged 1K PNG package."};
+  if (!extract(archive.body,id,side,maps)) return {"Unsupported or damaged PNG package or mismatched dimensions."};
 
+  std::string credit = id + " from ambientCG.com\nhttps://ambientcg.com/a/" + id +
+                       "\n" + url(id,side) + "\nArchive SHA-256 " + net::sha256(archive.body) + "\n";
+  return publish("ambientCG_" + id, project, maps, credit, false, cancel);
+}
+
+Result download(const std::string &id, const std::string &project, const Get &get, const std::atomic<bool> *cancel) {
+  return ambient(id,1024,0,project,get,cancel);
+}
+
+static Result publish(const std::string &base, const std::string &project, const Maps &maps, std::string &credit,
+                      bool image, const std::atomic<bool> *cancel) {
   if (cancel && cancel->load()) return {"Canceled."};
   namespace disk = std::filesystem;
   std::error_code ec;
@@ -194,11 +299,24 @@ Result download(const std::string &id, const std::string &project, const Get &ge
   std::string name;
   disk::path dir;
   for (int i = 0; i < 1000; ++i) {
-    name = "ambientCG_" + id + (i ? "_" + std::to_string(i) : "");
+    name = base + (i ? "_" + std::to_string(i) : "");
     dir = assets / name;
     if (disk::create_directory(dir, ec)) break;
     if (ec || i == 999) return {"Cannot create a fresh material folder."};
   }
+  struct Rollback {
+    const disk::path &dir;
+    std::vector<disk::path> created;
+    bool committed = false;
+    ~Rollback() {
+      if (committed) return;
+      std::error_code err;
+      if (disk::canonical(dir,err) != dir || err) return;
+      for (const auto &path : created) disk::remove(path,err);
+      disk::remove(dir,err);
+    }
+  } pending{dir,{}};
+  pending.created.reserve(maps.size()+2);
   const auto relative = "Assets/" + name + "/";
   Material mat;
   mat.name = name;
@@ -213,8 +331,8 @@ Result download(const std::string &id, const std::string &project, const Get &ge
     mat.metallic = 1;
     mat.metallic_map = {relative + "Metalness.png", true};
   }
-  std::vector<disk::path> created;
   auto save = [&](const std::string &file, const std::string &bytes) {
+    if (cancel && cancel->load()) return false;
     auto path = dir / file;
     if (disk::canonical(dir, ec) != dir || ec) return false;
 #ifdef _WIN32
@@ -223,30 +341,214 @@ Result download(const std::string &id, const std::string &project, const Get &ge
     FILE *f = std::fopen(path.c_str(), "wbx");
 #endif
     if (!f) return false;
-    created.push_back(path);
+    pending.created.push_back(std::move(path));
     bool ok = std::fwrite(bytes.data(), 1, bytes.size(), f) == bytes.size();
     return std::fclose(f) == 0 && ok;
   };
-  std::string credit = id + " from ambientCG.com\nhttps://ambientcg.com/a/" + id +
-                       "\nCC0 1.0 Universal\nhttps://creativecommons.org/publicdomain/zero/1.0/\n" +
-                       url(id) + "\nArchive SHA-256 " + net::sha256(archive.body) + "\n";
+  credit += "CC0 1.0 Universal\nhttps://creativecommons.org/publicdomain/zero/1.0/\n";
+  for (const auto &map : maps)
+    credit += map.first + ".png native " + std::to_string(be(map.second,16)) + "x" + std::to_string(be(map.second,20)) +
+              (map.first == "Color" ? " sRGB" : " linear") + " SHA-256 " + net::sha256(map.second) + "\n";
   bool ok = save("Source.txt", credit);
   for (const auto &map : maps) ok = ok && save(map.first + ".png", map.second);
-  if (!ok || !save(name + ".mat", save_material_text(mat))) {
-    if (disk::canonical(dir, ec) == dir && !ec) {
-      for (const auto &path : created) disk::remove(path, ec);
-      disk::remove(dir, ec);
-    }
+  if (!ok || (!image && !save(name + ".mat", save_material_text(mat))) || (cancel && cancel->load()))
     return {"Could not save all files. Check disk space."};
+  pending.committed = true;
+  if (image) {
+    Result r;
+    r.image = relative + "Color.png";
+    r.message = "Saved image " + r.image;
+    return r;
   }
   return {"Saved " + name, relative + name + ".mat"};
+}
+namespace {
+constexpr char commons[] = "https://commons.wikimedia.org/w/index.php?curid=";
+constexpr char uploads[] = "https://upload.wikimedia.org/wikipedia/commons/";
+constexpr char haven[] = "https://api.polyhaven.com/";
+bool safe_id(const std::string &id, Provider p) {
+  return !id.empty() && id.size() <= (p == Provider::Commons ? 12 : 80) &&
+         id.find_first_not_of(p == Provider::Commons ? std::string("0123456789") : std::string(letters)+"_-") == id.npos;
+}
+bool metadata(const Reply &reply, size_t limit, Json &out) {
+  if (reply.status != 200 || reply.body.empty() || reply.body.size() > limit) return false;
+  JsonParser parser{reply.body.data(), reply.body.data()+reply.body.size()};
+  out = parser.value();
+  parser.ws();
+  return parser.ok && parser.p == parser.e && out.type == Json::Obj;
+}
+bool original_png(const std::string &address) {
+  if (address.find(char(0)) != address.npos || address.find(uploads) != 0 || address.size() > 1024) return false;
+  auto path = address.substr(std::strlen(uploads));
+  if (path.size() < 10 || path[1] != '/' || path[4] != '/' || path.find('/',5) != path.npos ||
+      path[0] != path[2] || !std::strchr("0123456789abcdef",path[0]) || !std::strchr("0123456789abcdef",path[3])) return false;
+  auto name = path.substr(5);
+  return name.find_first_not_of(std::string(letters)+"_-.%()") == name.npos && name.find("..") == name.npos &&
+         to_lower(name).find("%2f") == name.npos && to_lower(name).find("%5c") == name.npos &&
+         to_lower(name).substr(name.size()-4) == ".png";
+}
+bool whole(double n, size_t limit) { return n > 0 && n <= double(limit) && n == std::floor(n); }
+bool cc0(const std::string &s) {
+  for (auto prefix : {"https://creativecommons.org/publicdomain/zero/1.0/", "http://creativecommons.org/publicdomain/zero/1.0/"})
+    if (s == prefix || s == std::string(prefix)+"deed.en") return true;
+  return false;
+}
+std::string failure(const Reply &r) {
+  return r.status == 429 ? "Provider limit reached. Try again later." : "Provider unavailable. Check internet and curl.";
+}
+}  // namespace
+
+Result browse(Provider p, const std::string &query, int offset, const Get &get) {
+  if (p == Provider::Ambient) return search(query, offset, get);
+  if (offset < 0 || offset > 6000 || offset % 6 || query.size() > 80) return {"Use up to 80 characters."};
+  Json doc;
+  Result r;
+  if (p == Provider::Haven) {
+    auto res = get(std::string(haven)+"assets?t=textures", 2*mib);
+    if (!metadata(res, 2*mib, doc)) return {failure(res)};
+    for (const auto &entry : doc.obj) {
+      const auto &o = entry.second;
+      if (!safe_id(entry.first,p) || o["type"].number(-1)!=1) continue;
+      auto match = to_lower(entry.first + " " + o["name"].str);
+      for (const auto &tag : o["tags"].arr) match += " "+to_lower(tag.str);
+      if (match.find(to_lower(query)) == match.npos) continue;
+      if (offset > 0) { --offset; continue; }
+      if (r.tiles.size() == 6) { r.more = true; break; }
+      Tile tile;
+      tile.provider = p;
+      tile.id = entry.first;
+      tile.source = "https://polyhaven.com/a/" + tile.id;
+      r.tiles.push_back(std::move(tile));
+    }
+  } else {
+    std::string q;
+    for (unsigned char c : query) q += c && std::strchr(letters,c) ? std::string(1,char(c)) : strprintf("%%%02X",unsigned(c));
+    auto res = get("https://api.openverse.org/v1/images/?q="+q+"&license=cc0&source=wikimedia&extension=png&page_size=6&page="+
+                   std::to_string(offset/6+1),mib);
+    if (!metadata(res,mib,doc) || doc["results"].size() > 6) return {failure(res)};
+    r.more = doc["page_count"].number() > offset/6+1;
+    for (const auto &i : doc["results"].arr) {
+      auto page = i["foreign_landing_url"].str;
+      if (page.find(commons)!=0 || i["source"].str != "wikimedia") continue;
+      Tile tile;
+      tile.provider = p;
+      tile.id = page.substr(std::strlen(commons));
+      if (!safe_id(tile.id,p)) continue;
+      tile.source = page;
+      tile.title = i["title"].str.substr(0,160);
+      if (i["license"].str == "cc0" && i["license_version"].str == "1.0" && cc0(i["license_url"].str) &&
+          original_png(i["url"].str)) tile.original = i["url"].str;
+      r.tiles.push_back(std::move(tile));
+    }
+  }
+  r.message = r.tiles.empty() ? "No matches." : "Inspect a result to check available files.";
+  return r;
+}
+
+Result inspect(Tile t, const Get &get) {
+  auto p = t.provider;
+  if (p == Provider::Ambient || !safe_id(t.id,p)) return {"Invalid provider or asset."};
+  Json doc;
+  t.inspected = true;
+  t.bytes = 0;
+  t.offers.clear();
+  if (p == Provider::Haven) {
+    t.source = "https://polyhaven.com/a/"+t.id;
+    auto res = get(std::string(haven)+"files/"+t.id,mib);
+    if (!metadata(res,mib,doc)) return {failure(res)};
+    const auto ram = headroom();
+    for (unsigned side : sizes) {
+      const std::string k = std::to_string(side/1024)+"k";
+      Variant v;
+      v.side = side;
+      struct Role { const char *name, *suffix, *map; };
+      for (auto role : {Role{"Diffuse","diff","Color"}, Role{"nor_gl","nor_gl","NormalGL"},
+                        Role{"Rough","rough","Roughness"}, Role{"Metal","metal","Metalness"}}) {
+        const auto &file = doc[role.name][k.c_str()]["png"];
+        if (file.type == Json::Null && std::string(role.name)=="Metal") continue;
+        auto path = "https://dl.polyhaven.org/file/ph-assets/Textures/png/"+k+"/"+t.id+"/"+t.id+"_"+role.suffix+"_"+k+".png";
+        if (file["url"].str != path || !whole(file["size"].number(),map_limit(side))) { v.files.clear(); break; }
+        auto bytes = size_t(file["size"].number());
+        v.bytes += bytes;
+        v.files.push_back({role.map,path,bytes});
+      }
+      if (!v.files.empty() && v.bytes <= transfer_limit(side) && fits_memory(side,v.bytes,ram)) t.offers.push_back(std::move(v));
+    }
+  } else {
+    t.source = commons+t.id;
+    if (!original_png(t.original)) return {"Unverified. Open the source page only."};
+    auto res = get("https://commons.wikimedia.org/w/api.php?action=query&format=json&formatversion=2&prop=imageinfo"
+                   "&iiprop=url%7Csize%7Cmime%7Cextmetadata&pageids="+t.id,mib);
+    if (!metadata(res,mib,doc)) return {failure(res)};
+    const auto &page = doc["query"]["pages"][0];
+    const auto &file = page["imageinfo"][0];
+    const auto &m = file["extmetadata"];
+    auto origin = file["url"].str;
+    if (whole(page["pageid"].number(),999999999999ull) && std::to_string(uint64_t(page["pageid"].number())) == t.id &&
+        origin.substr(0,origin.find('?')) == t.original && file["mime"].str == "image/png" &&
+        m["LicenseShortName"]["value"].str=="CC0" && cc0(m["LicenseUrl"]["value"].str) &&
+        whole(file["width"].number(),4096) && whole(file["height"].number(),4096) && whole(file["size"].number(),10*mib)) {
+      t.width = unsigned(file["width"].number());
+      t.height = unsigned(file["height"].number());
+      auto bytes = size_t(file["size"].number());
+      if (fits_memory(std::max(t.width,t.height),bytes,headroom())) t.offers.push_back({std::max(t.width,t.height),bytes,{{"Color",t.original,bytes}}});
+    }
+  }
+  if (!t.offers.empty()) t.bytes = t.offers.front().bytes;
+  Result r;
+  r.message = t.bytes ? "CC0 1.0 verified. Save a new local copy." : "Unsupported or unverified. Source link only.";
+  r.tiles.push_back(std::move(t));
+  return r;
+}
+
+Result acquire(const Tile &t, size_t choice, const std::string &project, const Get &get, const std::atomic<bool> *cancel) {
+  auto stopped = [&] { return cancel && cancel->load(); };
+  if (project.empty() || stopped()) return {"Canceled."};
+  if (!t.inspected || choice >= t.offers.size()) return {"Inspect this result first."};
+  const auto &offer = t.offers[choice];
+  if (!fits_memory(offer.side,offer.bytes,headroom())) return {"Insufficient memory. Choose a smaller file."};
+  if (t.provider == Provider::Ambient) return ambient(t.id,offer.side,offer.bytes,project,get,cancel);
+  auto current = inspect(t,get);
+  if (current.tiles.empty()) return current;
+  const auto &verified = current.tiles.front();
+  if (verified.width != t.width || verified.height != t.height || choice >= verified.offers.size())
+    return {"Source changed. Inspect again."};
+  const auto &v = verified.offers[choice];
+  const auto &previous = t.offers[choice];
+  if (v.side != previous.side || v.files.size() != previous.files.size()) return {"Offer changed. Search again."};
+  const bool image = t.provider == Provider::Commons;
+  std::string credit = (image ? "Openverse image via Wikimedia Commons\n" : "Poly Haven\n") + verified.source + "\n";
+  Maps maps;
+  unsigned width = verified.width, height = verified.height;
+  for (size_t i=0; i<v.files.size(); ++i) {
+    const auto &f = v.files[i];
+    if (f.url != previous.files[i].url || f.bytes != previous.files[i].bytes) return {"Files changed. Search again."};
+    if (stopped()) return {"Canceled."};
+    if (!fits_memory(v.side,v.bytes,headroom())) return {"Insufficient memory. Choose a smaller file."};
+    auto reply = get(f.url,f.bytes);
+    if (reply.status != 200) return {failure(reply)};
+    if (reply.body.size() != f.bytes) return {"Transfer size changed. Search again."};
+    credit += f.url + "\nOriginal SHA-256 " + net::sha256(reply.body) + "\n";
+    Bitmap raster;
+    if (!png(reply.body,v.side,raster)) return {"Damaged or unsupported PNG."};
+    if (!width) { width = be(reply.body,16); height = be(reply.body,20); }
+    if (width != be(reply.body,16) || height != be(reply.body,20)) return {"Map dimensions disagree."};
+    maps.emplace(f.role,std::move(reply.body));
+  }
+  return publish((image ? "Commons_" : "PolyHaven_")+t.id,project,maps,credit,image,cancel);
+}
+
+std::string source_page_button(ui::Context &u, const Tile &tile, int x, int y, int width) {
+  const bool clicked = u.button({x, y, width, u.row_h()}, "Source Page");
+  u.tooltip(tile.source);
+  return clicked ? tile.source : std::string{};
 }
 }  // namespace bl::online
 
 namespace bl {
 struct Editor::OnlineMaterials {
   std::string input, query, root, message;
-  int offset = 0;
+  int offset = 0, provider = 0, inspecting = -1;
   online::Result page;
   std::atomic<bool> cancel{false};
   std::future<online::Result> task;
@@ -265,8 +567,14 @@ void Editor::draw_online_materials(const Recti &r) {
   auto &u = ui_;
   if (s.task.valid() && s.task.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready) {
     auto result = s.task.get();
-    s.message = s.cancel && result.material.empty() ? "Canceled." : result.message;
-    if (!result.material.empty() && s.root == project_root_) {
+    s.message = s.cancel && result.material.empty() && result.image.empty() ? "Canceled." : result.message;
+    if (s.inspecting >= 0) {
+      if (!s.cancel && size_t(s.inspecting)<s.page.tiles.size() && result.tiles.size()==1)
+        s.page.tiles[s.inspecting] = std::move(result.tiles.front());
+      s.inspecting = -1;
+    } else if (!result.image.empty() && s.root == project_root_) {
+      invalidate_project_listing();
+    } else if (!result.material.empty() && s.root == project_root_) {
       invalidate_project_listing();
       // Returning to the catalog may consume a completed save after the user left it.
       // Refresh the listing, but never replace a newer selection after cancellation.
@@ -292,14 +600,32 @@ void Editor::draw_online_materials(const Recti &r) {
     u.redraw = true;
     return;
   }
-  u.label({x+u.px(104),y,std::max(0,w-u.px(104)),h}, "ambientCG  /  CC0 1.0");
+  const char *sources[] = {"ambientCG", "Poly Haven", "Openverse images"};
+  Recti source{x+u.px(104),y,std::max(0,w-u.px(104)),h};
+  if (s.task.valid()) u.label(source,sources[s.provider]);
+  else if (u.combo(u.id("material_source"),source,s.provider,sources,3)) {
+    s.page = {};
+    s.offset = 0;
+    s.message.clear();
+  }
+  u.tooltip("Filter by provider. Openverse images are separate PNG files.");
   y += h+pad;
-  u.label({x,y,w,h}, "Search sends keywords to ambientCG.", u.theme.text_dim);
+  const std::string info = s.provider==0 ? "Search sends keywords to ambientCG." :
+                           s.provider==1 ? "Poly Haven CC0 textures. Search fetches the catalog." :
+                                           "Search sends terms to Openverse. Check CC0 on Commons.";
+  u.label({x,y,w,h},info,u.theme.text_dim);
+  u.tooltip(info);
   y += h+pad;
-  auto start = [&](int offset, std::string id) {
+  auto start = [&](int offset, int index, bool inspect = false) {
+    online::Tile tile;
+    if (index >= 0) tile = s.page.tiles[index];
     if (s.task.valid()) return;
     s.cancel = false;
-    if (id.empty()) {
+    if (inspect) {
+      s.inspecting = index;
+      s.root.clear();
+      s.message = "Checking source...";
+    } else if (index < 0) {
       if (offset < 0) { s.query = s.input; offset = 0; }
       s.offset = offset;
       s.page = {};
@@ -311,15 +637,17 @@ void Editor::draw_online_materials(const Recti &r) {
         return;
       }
       s.root = project_root_;
-      s.message = "Downloading " + id + "...";
+      s.message = "Downloading " + tile.id + "...";
     }
     try {
-      s.task = std::async(std::launch::async, [query=s.query, offset, root=s.root, id, stop=&s.cancel]() -> online::Result {
+      s.task = std::async(std::launch::async, [query=s.query, offset, root=s.root, tile, inspect, provider=s.provider, stop=&s.cancel]() -> online::Result {
         try {
           auto get = [stop](const std::string &address, size_t limit) {
             return online::request(address, limit, *stop);
           };
-          return id.empty() ? online::search(query, offset, get) : online::download(id, root, get, stop);
+          if (inspect) return online::inspect(tile,get);
+          return tile.id.empty() ? online::browse(online::Provider(provider),query,offset,get)
+                                 : online::acquire(tile,size_t(tile.choice),root,get,stop);
         } catch (...) { return {"Could not process material data."}; }
       });
     } catch (...) { s.message = "Could not start worker."; }
@@ -329,22 +657,23 @@ void Editor::draw_online_materials(const Recti &r) {
   if (s.task.valid()) {
     if (u.button({x+field+pad,y,u.px(78),h}, "Cancel")) s.cancel = true;
     u.redraw = true;
-  } else if (u.button({x+field+pad,y,u.px(78),h}, "Search")) start(-1, {});
+  } else if (u.button({x+field+pad,y,u.px(78),h}, "Search")) start(-1,-1);
   y += h+pad;
   if (s.offset || s.page.more) {
     if (u.button_enabled({x,y,u.px(84),h}, "Previous", s.offset > 0 && !s.task.valid(), "No earlier results."))
-      start(s.offset-6, {});
+      start(s.offset-6,-1);
     if (u.button_enabled({x+u.px(90),y,u.px(72),h}, "Next", s.page.more && !s.task.valid(), "No more results."))
-      start(s.offset+6, {});
+      start(s.offset+6,-1);
     u.label({x+u.px(168),y,std::max(0,w-u.px(168)),h}, "Page " + std::to_string(1+s.offset/6));
     y += h+pad;
   }
   u.label({x,y,w,h}, s.message);
+  u.tooltip(s.message);  // Keep a clipped failure readable in a narrow dock.
   y += h+pad;
   if (y >= r.bottom() || w < u.px(140)) return;
   const int cols = std::max(1, (w-u.px(14))/u.px(160));
   const int cell = std::max(1,(w-u.px(14))/cols);
-  const int side = std::min(cell-pad, u.px(128)), row = side+2*h+3*pad;
+  const int side = s.provider ? 3*h : std::min(cell-pad, u.px(128)), row = side+4*h+3*pad;
   Recti grid{x,y,w,r.bottom()-y};
   int scroll = u.begin_scroll(u.id("online_results"), grid, ((int(s.page.tiles.size())+cols-1)/cols)*row);
   for (int i = 0; i < int(s.page.tiles.size()); ++i) {
@@ -353,7 +682,14 @@ void Editor::draw_online_materials(const Recti &r) {
     if (top+row <= y || top >= r.bottom()) continue;
     Recti pic{left+(cell-side-pad)/2,top,side,side};
     u.canvas.fill_rect(pic,u.theme.bar);
-    if (t.pixels.empty()) u.label(pic,"No preview");
+    u.push_id(t.id.c_str());
+    if (s.provider) {
+      u.label({left,top,cell-pad,h},s.provider==1 ? "Poly Haven PBR" : "Commons image");
+      const auto destination = online::source_page_button(u, t, left, top + h, cell - pad);
+      if (!destination.empty()) fs::open_external(destination);
+      u.label({left,top+h*2,cell-pad,h},t.title.empty()?t.id:t.title);
+      u.tooltip(t.title.empty()?t.id:t.title);
+    } else if (t.pixels.empty()) u.label(pic,"No preview");
     else {
       auto c = pic.intersect(u.canvas.clip());
       for (int py = c.y; py < c.bottom(); ++py)
@@ -361,12 +697,48 @@ void Editor::draw_online_materials(const Recti &r) {
           u.canvas.target()->row(py)[px] = t.pixels[(py-pic.y)*128/side*128+(px-pic.x)*128/side];
     }
     u.label({left,pic.bottom(),cell-pad,h}, t.id);
-    u.push_id(t.id.c_str());
-    auto label = t.bytes ? strprintf("Download %.1f MiB", double(t.bytes)/1048576) : std::string("No 1K PNG");
-    if (u.button_enabled({left,pic.bottom()+h+pad,cell-pad,h}, label, t.bytes && !s.task.valid(),
-                         t.bytes ? "Wait for the current request." : "Requires a public 1K PNG file up to 40 MiB."))
-      start(0, t.id);
-    u.tooltip("Save maps, material and credit to Assets. Assign to Selection separately.");
+    u.tooltip(t.id);
+    if (s.provider && !t.inspected) {
+      bool available = s.provider == 1 || !t.original.empty();
+      if (u.button_enabled({left,pic.bottom()+h+pad,cell-pad,h},available ? "Inspect Files" : "Link Only",
+                           available && !s.task.valid(),available ? "Wait for the current request." : "Unverified source."))
+        start(0,i,true);
+      u.tooltip("Check the selected source for matching CC0 terms and supported PNG files.");
+      u.pop_id();
+      continue;
+    }
+    Recti size_row{left,pic.bottom()+h,cell-pad,h};
+    if (t.offers.empty()) {
+      u.label(size_row,"Size unknown");
+      size_row.y += h;
+      u.button_enabled(size_row,s.provider ? "Link Only" : "Unavailable",false,
+                       "No supported, size-verified PNG fits the transfer and memory limits.");
+      u.tooltip("Review the source or try a different result.");
+      u.pop_id();
+      continue;
+    }
+    std::vector<std::string> labels;
+    for (const auto &offer : t.offers)
+      labels.push_back(t.width ? strprintf("Native %u x %u",t.width,t.height) :
+                                 strprintf("Native %uK PNG",offer.side/1024));
+    std::vector<const char *> options;
+    for (const auto &text : labels) options.push_back(text.c_str());
+    t.choice = std::clamp(t.choice,0,int(t.offers.size())-1);
+    if (options.size()>1 && !s.task.valid())
+      u.combo(u.id("resolution"),size_row,t.choice,options.data(),int(options.size()));
+    else u.label(size_row,labels[t.choice]);
+    t.choice = std::clamp(t.choice,0,int(t.offers.size())-1);
+    const auto &offer = t.offers[t.choice];
+    const std::string dims = t.width ? "No resizing." : strprintf("Long edge %u px. Other edge unknown.",offer.side);
+    u.tooltip(labels[t.choice]+"\n"+dims+"\n"+std::to_string(offer.bytes)+" bytes");
+    size_row.y += h;
+    u.label(size_row,t.width ? "CC0 1.0 image" : strprintf("%u px / other ?",offer.side));
+    u.tooltip(dims+" Exact dimensions are saved in Source.txt.");
+    auto label = strprintf("Download %.2f MiB",double(offer.bytes)/1048576);
+    if (u.button_enabled({left,pic.bottom()+3*h+pad,cell-pad,h},label,!s.task.valid(),"Wait for the current request."))
+      start(0,i);
+    u.tooltip(s.provider==2 ? "Save a source-verified CC0 image and credit to Assets. No material is created." :
+                              "Save maps, material and credit to Assets. Assign to Slot 0 separately.");
     u.pop_id();
   }
   u.end_scroll();

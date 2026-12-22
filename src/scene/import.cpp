@@ -195,6 +195,9 @@ bool import_obj_file(const std::string &path, ImportResult &out) {
   std::unordered_map<std::string, MaterialPtr> mtl;
   std::vector<Vec3> v;
   std::vector<Vec2> vt;
+  // OBJ does not declare an axis. Only undo our writer's explicit first-line conversion.
+  constexpr char tag[] = "# Exported by Blendity (right-handed, Z up)";
+  const bool z_up = text.compare(0, sizeof(tag) - 1, tag) == 0 && text.find_first_of("\r\n") == sizeof(tag) - 1;
   ImportedNode *node = nullptr;
   /* Round 417: the global-to-local vertex map as a flat table (UINT32_MAX: not yet in this node) with the entries it
    * set listed, so a new node clears only those; the integers parsed in place (it was a hash map looked up and a
@@ -270,7 +273,7 @@ bool import_obj_file(const std::string &path, ImportResult &out) {
       q = read_float(q + 2, le, x.x);
       q = read_float(q, le, x.y);
       read_float(q, le, x.z);
-      v.push_back({-x.x, x.y, x.z});  // right-handed -> left-handed (mirror X)
+      v.push_back(z_up ? Vec3(-x.x, x.z, -x.y) : Vec3(-x.x, x.y, x.z));
     }
     else if (q[0] == 'v' && q + 2 < le && q[1] == 't') {
       Vec2 t;
@@ -293,11 +296,11 @@ bool import_obj_file(const std::string &path, ImportResult &out) {
         a = skip_ws(a, le);
         if (a >= le || *a == '\r') break;
         long vi = 0;
-        parse_int(a, le, vi);
-        const char *slash = a;
+        const char *slash = parse_int(a, le, vi);
         while (slash < le && *slash != '/' && *slash != ' ' && *slash != '\t' && *slash != '\r') slash++;
         long ti = 0;
-        if (slash < le && *slash == '/' && slash + 1 < le && slash[1] != '/') parse_int(slash + 1, le, ti);
+        a = slash;
+        if (slash < le && *slash == '/' && slash + 1 < le && slash[1] != '/') a = parse_int(slash + 1, le, ti);
         while (a < le && *a != ' ' && *a != '\t' && *a != '\r') a++;
         if (vi < 0) vi = (long)v.size() + vi + 1;
         if (ti < 0) ti = (long)vt.size() + ti + 1;
@@ -333,7 +336,13 @@ bool import_obj_file(const std::string &path, ImportResult &out) {
     else if (q[0] == 's' && q + 1 < le && (q[1] == ' ' || q[1] == '\t')) {
       std::string a = rest_of_line(q + 2, le);
       smooth = !(a == "off" || a == "0");
-      if (node) node->mesh->smooth = smooth;
+      if (node) {
+        Mesh &m = *node->mesh;
+        // Preserve earlier faces when an OBJ changes smoothing partway through an object.
+        if (m.smooth != smooth && m.face_count() && m.face_smooth.empty())
+          m.face_smooth.assign(m.face_count(), m.smooth ? 1 : 0);
+        m.smooth = smooth;
+      }
     }
     else if (le - q > 6 && !std::strncmp(q, "usemtl", 6)) {
       inherit_mat = false;
@@ -497,6 +506,11 @@ bool import_fbx_file(const std::string &path, ImportResult &out) {
       m->name = ustr(fm->name).empty() ? node.name : ustr(fm->name);
       /* Geometry may have its own offset from the node (FBX geometric transform). */
       const ufbx_matrix &g = n->geometry_to_node;
+      // ufbx already decoded these arrays. Grow the destination once during conversion.
+      m->positions.reserve(fm->vertices.count);
+      m->face_offsets.reserve(fm->faces.count + 1);
+      m->corner_verts.reserve(fm->vertex_indices.count);
+      if (fm->vertex_uv.exists) m->uvs.reserve(fm->vertex_indices.count);
       for (size_t vi = 0; vi < fm->vertices.count; vi++) {
         ufbx_vec3 p = fm->vertices.data[vi];
         m->add_vert({-(float)(g.m00 * p.x + g.m01 * p.y + g.m02 * p.z + g.m03), (float)(g.m10 * p.x + g.m11 * p.y + g.m12 * p.z + g.m13),
@@ -506,6 +520,7 @@ bool import_fbx_file(const std::string &path, ImportResult &out) {
       /* Task 0533: the first colour set (LayerElementColor), per corner as FBX keeps it, sRGB as Blender reads it. */
       const bool has_col = fm->vertex_color.exists;
       std::vector<Vec4> corner_cols;
+      if (has_col) corner_cols.reserve(fm->vertex_indices.count);
       std::vector<uint32_t> fv;
       std::vector<Vec2> fuv;
       std::vector<Vec4> fcol;

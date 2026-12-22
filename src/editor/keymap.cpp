@@ -792,6 +792,15 @@ void Editor::parse_keymap_overrides(const std::string &text) {
 /* The Draw tab's and the reference board's own actions (rounds 319-323): -1 when `id` isn't one of theirs, else whether
  * it was taken (a stroke or a drag under way takes it and does nothing, so it never reaches the views behind). Undo and Redo over the
  * board are the board's own. */
+Editor::UndoTarget Editor::undo_target() {
+  if (board_has_mouse()) return UndoTarget::Board;
+  if (draw_source_ == 2) {
+    const WindowKind under = wheel_window_at(ui_.in.mx, ui_.in.my);
+    if (under == WindowKind::Draw || under == WindowKind::Layers) return UndoTarget::Paper;
+  }
+  return edit_window_has_mouse() ? UndoTarget::Image : UndoTarget::Scene;
+}
+
 int Editor::window_action(const std::string &id) {
   static const std::map<std::string, std::string> kCommands = {
       {"draw.hide_ui", "draw tools toggle"}, {"draw.fit", "draw view fit"}, {"draw.flip", "draw view flip"},
@@ -802,14 +811,14 @@ int Editor::window_action(const std::string &id) {
       {"board.delete", "board delete"}, {"board.duplicate", "board duplicate"}, {"board.select_all", "board select all"},
       {"board.paste", "board paste"}, {"board.fit", "board fit"}, {"board.frame", "board frame"}, {"board.front", "board front"},
       {"board.back", "board back"}, {"board.zoom_in", "board in"}, {"board.zoom_out", "board out"}};
-  if ((id == "edit.undo" || id == "edit.redo") && board_has_mouse()) {  // (the board's own stack, as the Editing window's)
-    id == "edit.undo" ? board_undo() : board_redo();
-    return 1;
-  }
-  const WindowKind under = (id == "edit.undo" || id == "edit.redo") ? wheel_window_at(ui_.in.mx, ui_.in.my) : WindowKind::Count;
-  if (draw_source_ == 2 && (under == WindowKind::Draw || under == WindowKind::Layers)) {  // (round 324: over a paper or its layers, the paper's own)
-    paper_step(id == "edit.undo");
-    return 1;
+  if (id == "edit.undo" || id == "edit.redo") {
+    const bool back = id == "edit.undo";
+    switch (undo_target()) {
+      case UndoTarget::Board: back ? board_undo() : board_redo(); return 1;
+      case UndoTarget::Paper: paper_step(back); return 1;
+      case UndoTarget::Image: if (back) edit_doc_.undo(); else edit_doc_.redo(); return 1;
+      case UndoTarget::Scene: break;
+    }
   }
   const auto it = kCommands.find(id);
   if (it == kCommands.end()) return -1;
@@ -847,8 +856,6 @@ bool Editor::run_action(const std::string &id) {
   else if (id == "menu.wheel" && qm_.open) qm_.open = false;
   else if (id == "menu.wheel" && pad_takes_space() && !((action_mods_ >= 0 ? action_mods_ : in.mods) & platform::MOD_SHIFT)) pad_space_begin();  // (round 319: Space+drag pans the pad; a tap is the Wheel; round 548: Shift as Space went down)
   else if (id == "menu.wheel") quick_menu_open(in.mx, in.my, false);  // (task 0230)
-  else if (id == "edit.undo" && edit_window_has_mouse()) edit_doc_.undo();  // (the Editing window's own stack, task 0181)
-  else if (id == "edit.redo" && edit_window_has_mouse()) edit_doc_.redo();
   else if (id == "edit.undo") undo();
   else if (id == "edit.redo") redo();
   else if (id == "edit.duplicate") {
@@ -991,7 +998,7 @@ bool Editor::run_action(const std::string &id) {
   else if (id == "render.screenshot") screenshot_dialog();
   else if (id == "render.animation") ranim_.active ? stop_render_animation() : (void)start_render_animation_from_fields();
   else if (id == "window.render") dock_open(WindowKind::Render);
-  else if (id == "window.learn") dock_open(WindowKind::Learn);
+  else if (id == "window.learn") open_hint_lesson();
   else if (id == "window.history") dock_open(WindowKind::History);
   else if (id == "ui.focus_window") focus_window_step(((action_mods_ >= 0 ? action_mods_ : in.mods) & platform::MOD_SHIFT) ? -1 : 1);  // (round 548: Shift as F6 went down)
   else if (id == "ui.menu_bar") focus_menu_bar();
@@ -1030,6 +1037,22 @@ void Editor::handle_shortcuts() {
   if (tool_running) ui_.focus_release();  // (round 509: a tool started with a control focused - Enter, Esc and Space are the tool's from here)
   if (!tool_running && !qm_.open && capturing_binding_.empty()) alt_alone_poll();
   else alt_clean_ = false, alt_was_down_ = in.key_down[platform::KEY_ALT];  // (Alt+wheel in a modal, a key being bound: not "Alt alone")
+  // Scene and Learn may share a dock. Preserve the Scene's release and cancel path until the handle is up.
+  if (blockout_drag_.active && !ui_.wants_keyboard() && dialog_ == Dialog::None && !qm_.open &&
+      capturing_binding_.empty() && action_pressed("window.learn"))
+    open_hint_lesson();
+  if (handle_help_window_ == active_window_) {
+    if (blockout_drag_.active) {
+      const std::string move = blockout_drag_.planar ? "Move a Blockout point in its plane." :
+                                                       "Resize a Blockout piece along its side. Shift moves both sides.";
+      ui_.keyboard_help({scene_rect_.x + ui_.px(8), scene_rect_.y + ui_.row_h(), 1, 1},
+                        move + " Ctrl bypasses snapping.\nRelease to finish or press Esc to cancel. Learn opens afterwards.");
+    }
+    else {
+      handle_help_window_ = -1;
+      dock_open(WindowKind::Learn);
+    }
+  }
   if (ui_.wants_keyboard() || dialog_ != Dialog::None || tool_running) return;  // a running operator (or a gizmo drag's typed number) takes the keys
   if (qm_.open) return;  // (the Wheel's keys: 1-8, letters, Esc - task 0230)
   if (!capturing_binding_.empty()) return;  // Preferences is waiting for a key to bind

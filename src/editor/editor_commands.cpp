@@ -14,7 +14,7 @@
 #include "../core/releases.h"
 #include "../deps/deps.h"
 #include "../render/gpu_device.h"
-#include "../render/optix_device.h"
+#include <cstdlib>
 #include "../research/research.h"
 #include "../scene/pointcloud_object.h"  // (round 530: `pointcloud`)
 #include <algorithm>
@@ -564,10 +564,17 @@ GameObject *build_lock_chain(Scene &scene, GameObject *rig, const std::string &p
     const Vec3 d = lock.joints[k + 1] - lock.joints[k];
     if (length(d) <= 1e-5f) continue;
     GameObject *g = scene.create(strprintf("%s Hair%zu_%zu", prefix.c_str(), l + 1, k + 1), parent);
-    g->set_local_position(parent->world_matrix().inverse().point(lock.joints[k]));
-    g->set_world_rotation(rotation_between(Vec3(0.0f, 1.0f, 0.0f), normalize(d)));
+    const Mat4 inverse = parent->world_matrix().inverse();
+    g->set_local_position(inverse.point(lock.joints[k]));
+    // Aim in the parent's units, including scale. Keep the usual world-space roll reference.
+    const Vec3 local_axis = inverse.dir(d);
+    const Vec3 aim = parent->world_rotation().rotate(normalize(local_axis));
+    const Vec3 up(0, 1, 0), axis = cross(up, aim);
+    // A small tilt can be significant when a parent stretches that axis.
+    const float sine = length(axis);
+    g->set_world_rotation(sine > 1e-8f ? Quat::axis_angle(axis / sine, std::atan2(sine, aim.y)) : rotation_between(up, aim));
     Bone *b = g->add<Bone>();
-    b->length = length(g->world_matrix().inverse().dir(d));  // (a scaled armature above: the length in the bone's units)
+    b->length = length(local_axis);
     b->set_rest(g->local());
     lock.bones.push_back(g);
     if (!first) first = g;
@@ -600,17 +607,31 @@ void bind_hair_skin(Scene &scene, GameObject &mesh_obj, Mesh &m, const HairLocks
     }
   const Mat4 world = mesh_obj.world_matrix();
   for (size_t v = 0; v < m.vert_count(); v++) {
-    const int l = hl.vert_lock[v];
-    if (l < 0 || (size_t)l >= made.size() || made[(size_t)l].bones.empty()) continue;
-    const HairLock &lk = made[(size_t)l];
+    const Vec3 point = world.point(m.positions[v]);
+    size_t l = (size_t)hl.vert_lock[v];
+    if (l >= made.size() || made[l].bones.empty()) {
+      // A sparse sector may have only one vertex. Find the nearest viable strand.
+      float best = 0.0f;
+      l = made.size();
+      for (size_t j = 0; j < made.size(); j++) {
+        if (made[j].bones.empty()) continue;
+        const auto &joints = made[j].joints;
+        for (size_t k = 1; k < joints.size(); k++) {
+          const Vec3 delta = point - closest_on_segment(point, joints[k - 1], joints[k]);
+          const float dist = dot(delta, delta);
+          if (l == made.size() || dist < best) l = j, best = dist;
+        }
+      }
+    }
+    const HairLock &lk = made[l];  // The caller requires at least one viable chain.
     const size_t nb = lk.bones.size();
     const Vec3 axis = lk.joints.back() - lk.joints[0];
-    const float t = dot(world.point(m.positions[v]) - lk.joints[0], axis) / std::max(1e-12f, dot(axis, axis));
+    const float t = dot(point - lk.joints[0], axis) / std::max(1e-12f, dot(axis, axis));
     const float tb = std::max(0.0f, std::min((float)nb - 1e-4f, t * (float)nb));
     const size_t k = (size_t)tb;
     const float f = tb - (float)k;
-    m.vertex_groups[(size_t)group_of[(size_t)l][k]].weights[v] += k + 1 < nb ? 1.0f - f : 1.0f;
-    if (k + 1 < nb) m.vertex_groups[(size_t)group_of[(size_t)l][k + 1]].weights[v] += f;
+    m.vertex_groups[(size_t)group_of[l][k]].weights[v] += k + 1 < nb ? 1.0f - f : 1.0f;
+    if (k + 1 < nb) m.vertex_groups[(size_t)group_of[l][k + 1]].weights[v] += f;
   }
   m.touch();
 }
@@ -652,7 +673,7 @@ int Editor::rig_hair_from_mesh(GameObject *mesh_obj, int locks, int bones) {
   GameObject *rig = scene_->create(name, under ? under : mesh_obj->parent);
   rig->add<Armature>();
   const Vec3 scalp_w = world.point(scalp);
-  rig->set_local_position(under ? under->world_matrix().inverse().point(scalp_w) : scalp_w);
+  rig->set_world_position(scalp_w);
   std::vector<HairLock> made(hl.count);
   int chains = 0;
   for (size_t l = 0; l < hl.count; l++) {
@@ -1345,7 +1366,7 @@ void Editor::run_console_command(const std::string &line) {
     return;
   }
   if (c == "seq") {
-    seq_command(t);
+    seq_command(t.size() > 1 && t[1] == "add" ? split_quoted(line) : t);  // numbered clip assets contain spaces
     return;
   }
   if (c == "anim") {
@@ -1615,8 +1636,14 @@ void Editor::run_console_command(const std::string &line) {
   else if (c == "research" || c == "references") open_references();  // (the Research window is retired: task 0034)
   else if (c == "window") {
     std::string w = line.substr(line.find(' ') + 1);
-    for (int k = 0; k < (int)WindowKind::Count; k++)
-      if (to_lower(w) == to_lower(window_title((WindowKind)k))) dock_open((WindowKind)k);
+    for (int k = 0; k < (int)WindowKind::Count; k++) {
+      const WindowKind kind = (WindowKind)k;
+      if (to_lower(w) != to_lower(window_title(kind))) continue;
+      ScopedTimer timer;
+      dock_open(kind);
+      if (kind == WindowKind::Render && std::getenv("BLENDITY_GPU_PROFILE"))
+        Log::info("GPU discovery: dock Render %.2f ms", timer.ms());
+    }
   }
   else if (c == "tool") {
     std::string w = to_lower(arg(1, "move"));
@@ -2569,11 +2596,11 @@ bool Editor::uv_parts_settings(const std::vector<std::string> &t) {
 /* `gpu list` (task 0169): every card Vulkan sees, then OptiX's state - in the build, turned off, its driver, its cards. */
 
 void Editor::gpu_list() {
-  const std::vector<gpu::DeviceInfo> &devs = gpu::devices();
-  if (devs.empty()) Log::info("Vulkan: %s", gpu::status().c_str());
-  for (const gpu::DeviceInfo &d : devs)
-    Log::info("Vulkan %d: %s (%s, %llu MB, ray tracing %s)", d.index, d.name.c_str(), d.type.c_str(), (unsigned long long)d.memory_mb, d.hardware_rt ? "yes" : "no");
-  Log::info("%s", gpu::optix_status().c_str());
+  gpu::log_devices(!headless_);
+  if (!headless_) {
+    const double wake = ui_.time + 0.05;
+    ui_.next_wakeup = ui_.next_wakeup > 0 ? std::min(ui_.next_wakeup, wake) : wake;
+  }
 }
 
 }  // namespace bl

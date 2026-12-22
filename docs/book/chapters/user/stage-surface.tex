@@ -15,6 +15,22 @@ assets (\code{Assets/Materials/<name>.mat}) are shared by every object that uses
 slope without UVs. \textbf{Fog}: Surface Type Volume (Fog) makes a closed mesh's inside fog with Blender's Principled
 Volume fields; F12 with path tracing draws it truly.
 
+\subsection*{Finding a material and applying it}
+In \menu{Textures > New}, try Kiln Brick or Glazed Subway for a wall and Awning Canvas or Ripple Silk
+for cloth. These procedural finishes work offline.
+
+For a downloaded material, open \menu{Window > Materials > Online}. Choose ambientCG or Poly Haven,
+then search. The provider can see requests from your computer, so keep private names out of search terms.
+On Poly Haven, choose \ui{Inspect Files} to see available maps. Choose a supported PNG size and
+\ui{Download}. Keep the maps, the material and \code{Source.txt} together.
+
+Select a mesh with UVs and check \ui{Slot 0} before choosing \ui{Assign to Selection}. For another slot,
+drag the tile to that slot in the Inspector. Undo reverses assignment and leaves the download on disk.
+
+\ui{Openverse images} finds individual images. Inspect the original on Wikimedia Commons.
+The editor can save a PNG only when the source and CC0 information agree. Other results remain links.
+Check the original page for restrictions before using the image.
+
 \section{Procedural textures: Blender's nodes as layers}
 Procedural textures (\code{Assets/Textures/<name>.ptex}) are a stack of layers, like Blender's modifier stack:
 generators (Brick, Wood Floor, Tiles, Voronoi, Noise with Musgrave's types, Perlin Noise \cite{Perlin2002Improving},

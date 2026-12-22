@@ -15,7 +15,7 @@
 namespace bl {
 
 class Scene;
-struct GameObject;
+class GameObject;
 
 struct RetargetResult {
   int parts = 0, frames = 0;  // the parts carried (of the source's found ones), the frames sampled
