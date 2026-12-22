@@ -1150,17 +1150,28 @@ bool load_scene_text(const std::string &text, Scene &scene, std::string &error) 
   int lineno = 1;
   GameObject *cur = nullptr;
   Component *comp = nullptr;
+  bool compound_block = false;
   MaterialPtr pending_mat;
   std::function<void(Reflector &)> pending_block;
   std::unique_ptr<ReadReflector> rr;
   while (is.next(line)) {
     lineno++;
+    // Bound compound rows before tokenization. Allow double escaping and field syntax.
+    if (compound_block && line.size() > 2 * CompoundColliderComponent::kMaxDataBytes + 64) {
+      error = "Oversized compound collider at line " + std::to_string(lineno);
+      return false;
+    }
     if (t.capacity() > 256) std::vector<std::string>().swap(t);
     tokenize(line, t);
     if (t.empty()) continue;
     const std::string &k = t[0];
     if (comp || pending_mat || pending_block) {
       if (k == "end") {
+        if (compound_block && !rr->values.count("Parts")) {
+          error = "Missing compound collider Parts at line " + std::to_string(lineno);
+          return false;
+        }
+        compound_block = false;
         if (comp) comp->reflect(*rr);
         else if (pending_mat) pending_mat->reflect(*rr);
         else pending_block(*rr);
@@ -1173,6 +1184,15 @@ bool load_scene_text(const std::string &text, Scene &scene, std::string &error) 
         pending_mat = nullptr;
         pending_block = nullptr;
         continue;
+      }
+      if (compound_block && (k == "component" || k == "object")) {
+        error = "Unterminated compound collider at line " + std::to_string(lineno);
+        return false;
+      }
+      if (compound_block && k == "Parts" &&
+          (rr->values.count(k) || t.size() != 2 || t[1].size() > CompoundColliderComponent::kMaxDataBytes)) {
+        error = "Duplicate or malformed compound collider Parts at line " + std::to_string(lineno);
+        return false;
       }
       rr->values[k].assign(std::make_move_iterator(t.begin() + 1), std::make_move_iterator(t.end()));
       continue;
@@ -1558,6 +1578,11 @@ bool load_scene_text(const std::string &text, Scene &scene, std::string &error) 
         rr = std::make_unique<ReadReflector>(meshes, &materials);
         continue;
       }
+      compound_block = name == CompoundColliderComponent::kName;
+      if (compound_block && cur->get<CompoundColliderComponent>()) {
+        error = "Duplicate compound collider at line " + std::to_string(lineno);
+        return false;
+      }
       auto c = create_component(name);
       if (!c) {
         Log::warn("Scene: unknown component '%s' skipped (line %d)", name.c_str(), lineno);
@@ -1576,6 +1601,10 @@ bool load_scene_text(const std::string &text, Scene &scene, std::string &error) 
     else if (k == "end") {
       cur = nullptr;
     }
+  }
+  if (compound_block) {
+    error = "Unterminated compound collider";
+    return false;
   }
   fresh.path = scene.path;
   if (fresh.active_camera && !fresh.find(fresh.active_camera)) fresh.active_camera = 0;  // a camera deleted after the id was written

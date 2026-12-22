@@ -785,6 +785,8 @@ struct PlayerController : ComponentBase<PlayerController> {
 // Automatic local primitives (ADR 0196). Only the specialized Inspector edits this versioned record.
 struct CompoundColliderComponent : ComponentBase<CompoundColliderComponent> {
   static constexpr const char *kName = "CompoundCollider";
+  static constexpr size_t kMaxDataBytes = 4 * 1024 * 1024;
+  // Keep the original Parts string, including unknown versions. Decode cc2 with the current owner ID.
   std::string data;
   void reflect(Reflector &r) override { if (!r.inspector()) r.text("Parts", data); }
 };
