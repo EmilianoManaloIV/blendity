@@ -60,6 +60,13 @@ Hub authorized only docs/guides/auto-colliders.md and this spec for the a40d4c99
 2. Check the Inspector and controller before describing available settings. Recommend reducing padding and regenerating. Keep the zero-padding walkthrough usable when a padded fit is refused.
 3. Verify the arithmetic and source labels independently. Leave lessons, manual, books and fragment unchanged.
 
+## Editable distance limits
+
+Hub authorized a guide and spec correction for 81de3586bf9c3d5fe420d43bd09a8820d9362f67. Update only docs/guides/auto-colliders.md and this file. The editable Inspector fields supersede the earlier display-only behavior.
+
+1. Name both distance fields and distinguish their meanings and Architecture defaults. Keep the 0.020 m excess example optional and explain the cost of increased tolerance.
+2. Verify preset reset, applied settings and explicit reload against the joined source. Keep the zero-padding walkthrough and check both the revised labels and arithmetic independently.
+
 ## Outcome
 Added the guide and expanded Keep a doorway open in Learn. Independent first-time source walkthrough traced the three setups, preview and recovery paths, file checks and receiver scope. Separated scene budget from object limits after that check. All 553 Try-it lines were preserved. Fragment check passed across 92 entries. Producer snapshots and review evidence are in the Hub return for 0969.
 
@@ -69,4 +76,6 @@ At e38af8a5 the source checks matched the controller test coordinates and seven 
 
 The manual and both book chapters now carry a 1.2.3 supplement while preserving the dated covers. Independent source verification against ed44b391 checked both route outcomes, Apply after Undo, the reopened selection and named export restrictions. All 185 bibliography entries are cited. See the Hub return for scratch PDF inspection and verification limits. Release artifacts require a new build from the joined revision.
 
-Doorway padding check at a40d4c99 confirmed the 0.64 and 0.66 m width thresholds and 17.3 mm corner displacement. Architecture defaults to 0.01 m maximum excess in src/scene/ac123/profiles.cpp. The Inspector displays that limit and edits padding. The controller retains the preset limit. The guide keeps zero padding for the walkthrough. The fit results above come from Hub. This follow-up checked source and arithmetic without running the editor.
+Doorway padding check at a40d4c99 confirmed the 0.64 and 0.66 m width thresholds and 17.3 mm corner displacement. Architecture defaults to 0.01 m maximum excess in src/scene/ac123/profiles.cpp. At that revision the Inspector displayed that limit and the controller retained it. The guide keeps zero padding for the walkthrough. The fit results above come from Hub. This follow-up checked source and arithmetic without running the editor.
+
+At 81de3586, source checks confirmed eight UI labels, Architecture defaults, the 17.3 mm example and applied profile encoding. Reset and explicit reload restore fit settings without changing avatar size. See src/editor/ac123/inspector.cpp lines 34–41, 145–159 and 408–419, controller.cpp lines 294–300 and 643–666, and tests/ac123/test_inspector.cpp lines 638–678. No native rerun in this documentation follow-up.

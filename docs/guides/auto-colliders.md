@@ -31,9 +31,13 @@ With the preview pending, open **Route clearance**. Enter foot positions on oppo
 
 **Doorway width.** For a 0.30 m radius and 0.02 m reserve on each side, allow more than 0.64 m between collision faces. If padding extends each jamb 0.01 m into the opening, the original opening needs more than 0.66 m. Count padding only once. Equality leaves no extra room. Check headroom and turns separately.
 
-**Fit limits.** Even a wide doorway can fail to fit. Architecture allows at most 10 mm of excess beyond the source surface. Padding a box by 10 mm on each face moves its corners about 17.3 mm diagonally, which can exceed that limit. The Inspector summary shows the preset's read-only **max excess**. Edit **Padding (m)** above the summary.
+**Fit limits.** Before generating a preview, you can edit two distances in **Advanced Preview**. For **Architecture**, **Max missed (m)** defaults to 0.020 and limits how far the mesh can stick out beyond the collision shapes. **Max excess (m)** defaults to 0.010 and limits how far collision can extend beyond the mesh.
 
-Keep padding at zero for this walkthrough. If a padded fit fails, reduce **Padding (m)** or reset it to zero and choose **Generate Preview** again. If a preview is still open, first choose **Cancel and Return to Basic** and reopen **Advanced Preview**.
+Keep **Padding (m)** at zero for this walkthrough. Padding a box by 10 mm on each face moves its corners about 17.3 mm diagonally, which can exceed the default 10 mm excess limit. If a padded fit fails, reduce padding first and choose **Generate Preview** again. If a preview is still open, first choose **Cancel and Return to Basic** and reopen **Advanced Preview**.
+
+For an optional comparison on a copy, try 0.010 m padding with the Architecture defaults for both distances. Then keep that padding and change only **Max excess (m)** from 0.010 to 0.020. This allows the 17.3 mm corner displacement, but also permits up to 20 mm of extra collision elsewhere. Generate a fresh preview and recheck the doorway and route before applying. A looser limit does not guarantee a fit or a clear passage.
+
+**Reset Fit Defaults** restores the current preset's part limit, padding and both distances. **Apply Pending Parts** stores the fit settings with the compound. To reuse them, select that object alone and choose **Load Saved Fit Settings** in **Advanced Preview** before generating another preview. Resetting or loading settings leaves the avatar size unchanged.
 
 If one jamb still intrudes, select it with **Part**, unlock it if necessary, adjust **Center (m)** or box **Size (m)**, turn on **Lock part** and recheck wall coverage. Preserve a copy of the scene before refitting. After any mesh change, preview again and compare your manual parts with the copy before replacing anything.
 
