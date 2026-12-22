@@ -98,6 +98,31 @@ static void physics_tests() {
       CHECK(solid->world_position().y < -1);
     }
   });
+  test("0977: enabling the first or last body during Play restores its physics backend", [] {
+    Scene s;
+    auto *floor = s.create("Slab");
+    auto *c = floor->add<ColliderComponent>();
+    c->fit = false;
+    c->center = {0, -0.5f, 0};
+    c->size = {4, 1, 4};
+    auto *probe = fit_probe(s, {0, 2, 0}, false);
+    auto *rb = probe->get<Rigidbody>();
+    rb->enabled = false;
+    PlayContext ctx;
+    ctx.dt = 1.f / 60;
+    s.start(ctx);
+    for (int cycle = 0; cycle < 2; ++cycle) {
+      rb->enabled = false;
+      probe->set_local_position({0, 2, 0});
+      rb->velocity = {};
+      for (int frame = 0; frame < 5; ++frame) s.update(ctx);
+      CHECK_NEAR(probe->world_position().y, 2.f, 1e-5f);
+      rb->enabled = true;
+      for (int frame = 0; frame < 90; ++frame) s.update(ctx);
+      CHECK(bool(s.physics) == physics_jolt_available());
+      CHECK_NEAR(probe->world_position().y, 0.1f, 0.05f);
+    }
+  });
   test("0977: a disabled or stale compound never restores mesh collision", [] {
     for (bool jolt : {false, true}) {
       if (jolt && !physics_jolt_available()) continue;

@@ -15,6 +15,7 @@ Use the enabled single Collider or an enabled valid compound for contacts. Refus
 2. Missing or disabled colliders never stop gravity, drag or scripted movement. Disabling an installed collider stops contacts on the next Play step.
 3. Update positive controls that previously relied on automatic collision to use an explicit component, keeping their original assertions.
 4. Cover no-mesh primitives, disabled colliders, component removal and ordinary and compound opt-in with both native paths.
+5. Enabling the first Rigidbody after starting Play, or re-enabling the last one after it was disabled, must restore the Jolt backend even when the previous step had no physics world.
 
 ## Files and checks
 

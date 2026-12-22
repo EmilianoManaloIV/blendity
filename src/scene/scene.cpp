@@ -4037,9 +4037,11 @@ void Scene::update(PlayContext &ctx) {
       for (auto &c : o->components)
         if (c->enabled) c->update(ctx);
   if (director) director->update(ctx);  // (after the components: the scene's sequence has the last word, before IK)
-  if (physics) physics_refresh_components(*this);
-  if (physics) physics_world_step(*physics, ctx.dt);
-  else physics_step(*this, ctx.dt);
+  if (physics_jolt_available()) {
+    if (physics) physics_refresh_components(*this);
+    else physics = physics_create(*this);  // First or last body may have been enabled during Play.
+    if (physics) physics_world_step(*physics, ctx.dt);
+  } else physics_step(*this, ctx.dt);
 }
 
 /* ===================================================================== */
