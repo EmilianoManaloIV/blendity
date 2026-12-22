@@ -45,6 +45,14 @@ void step_fit_scene(Scene &s) {
 }  // namespace
 
 static void physics_tests() {
+  test("0977: moving a scene transfers the physics session and replacing it clears the session", [] {
+    Scene source, dest;
+    source.jolt_session = true;
+    dest = std::move(source);
+    CHECK(dest.jolt_session && !source.jolt_session);
+    dest = Scene{};
+    CHECK(!dest.jolt_session);
+  });
   test("0982: two saved rooms keep the shared door and outdoor exit open across collision toggles", [] {
     Scene source;
     auto *rooms = source.create("Adjoining rooms");

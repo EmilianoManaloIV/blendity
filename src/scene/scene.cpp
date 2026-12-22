@@ -3721,6 +3721,8 @@ void Scene::move_from(Scene &o) {
   objects_ = std::move(o.objects_);
   by_id_ = std::move(o.by_id_);
   physics = std::move(o.physics);
+  jolt_session = o.jolt_session;
+  o.jolt_session = false;
   next_id_ = o.next_id_;
   for (auto &g : objects_) g->scene = this;
   o.roots.clear();
