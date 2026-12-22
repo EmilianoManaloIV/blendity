@@ -2064,13 +2064,18 @@ void Editor::draw_blockout_face(GameObject &g, BlockoutPiece &bp, ui::Layout &la
   if (bp.is_preset() || !blockout_of_piece(g) || !u.foldout(lay.row(), "Face Material", blockout_face_open_)) return;
   const auto choices = face_choices(g, bp);
   if (choices.empty()) return u.label(lay.row(), "No editable faces");
+  // A combo delivers the chosen index next frame. A rebuild can replace its list in between.
+  u.push_id(u.id(g.id));
+  uint64_t side_key = u.id("surface_side");
   std::vector<const char *> labels;
   int index = 0;
   for (const auto &choice : choices) {
     if (blockout_face_owner_ == g.id && blockout_face_side_ == choice.first) index = (int)labels.size();
     labels.push_back(choice.second.c_str());
+    side_key = (side_key ^ choice.first ^ u.id(choice.second)) * 1099511628211ull;
   }
-  u.combo(u.id("surface_side"), lay.row(), index, labels.data(), (int)labels.size());
+  u.combo(u.id(side_key), lay.row(), index, labels.data(), (int)labels.size());
+  if (index < 0 || (size_t)index >= choices.size()) return u.pop_id();
   blockout_face_owner_ = g.id;
   const uint32_t side = blockout_face_side_ = choices[index].first;
   u.push_id(u.id((uint64_t)side));
@@ -2087,7 +2092,10 @@ void Editor::draw_blockout_face(GameObject &g, BlockoutPiece &bp, ui::Layout &la
     material = (int)labels.size();
     labels.push_back(edit.material.c_str());
   }
-  bool changed = u.combo(u.id("surface_material"), lay.row(), material, labels.data(), (int)labels.size());
+  uint64_t key = u.id("surface_material");
+  for (const char *label : labels) key = (key ^ u.id(label)) * 1099511628211ull;
+  bool changed = u.combo(u.id(key), lay.row(), material, labels.data(), (int)labels.size());
+  if (material < 0 || (size_t)material >= labels.size()) changed = false;
   if (changed) edit.material = material ? labels[material] : "";
   u.label(lay.row(), "Metres per tile (0 inherits)");
   changed |= u.float_field(u.id("surface_scale"), lay.row(), edit.scale, 0.01f, 0, 1000);
@@ -2102,6 +2110,7 @@ void Editor::draw_blockout_face(GameObject &g, BlockoutPiece &bp, ui::Layout &la
     changed |= u.float_field(u.id("surface_width"), lay.row(), edit.blend, 0.005f, 0.001f, 100);
   }
   if (old && u.button(lay.row(), "Reset This Face")) edit = BlockoutFaceSurface{}, changed = true;
+  u.pop_id();
   u.pop_id();
   if (changed && bp.set_face_surface(side, edit.material, edit.scale, edit.blend)) {
     update_blockouts(true);
