@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <tuple>
 #include <unordered_map>
 
 namespace bl::ac123 {
@@ -58,7 +59,8 @@ bool append_part(PartState &s, Part added) {
   return true;
 }
 
-bool merge_boxes(Compound &set, Part &p, uint64_t other, int axis, Vec3 direction) {
+bool merge_boxes(PartState &s, Part &p, uint64_t other, int axis, Vec3 direction) {
+  auto &set = s.compound;
   auto q = find_part(set.parts, other);
   if (q == set.parts.end() || q->locked || q->id == p.id ||
       p.shape != Shape::Box || q->shape != Shape::Box ||
@@ -86,6 +88,9 @@ bool merge_boxes(Compound &set, Part &p, uint64_t other, int axis, Vec3 directio
     right_error += right * right;
   }
   if (std::max(left_error, right_error) > kDistanceTolerance * kDistanceTolerance) return false;
+  const auto id = allocate_id(set.high_water);
+  if (!id) return false;
+  s.selected = p.id = *id;
   p.center = center;
   p.size[axis] = total;
   set.parts.erase(q);
@@ -134,9 +139,22 @@ bool edit_selected(PartState &s, const PartEdit &e, Vec3 v) {
       // Float rounding at a distant origin can separate or collapse the two halves.
       if (second.center == p.center ||
           length((second.center - p.center) - offset * 2) > kDistanceTolerance) return false;
-      return append_part(s, second);
+      // Neither half represents the original part. Reserve both IDs before publishing either.
+      if (int(parts.size()) >= s.compound.limit) return false;
+      auto floor = s.compound.high_water;
+      const auto low = allocate_id(floor);
+      const auto high = allocate_id(floor);
+      if (!low || !high) return false;
+      p.id = *low;
+      second.id = *high;
+      if (std::tie(second.center.x, second.center.y, second.center.z) <
+          std::tie(p.center.x, p.center.y, p.center.z)) std::swap(p.id, second.id);
+      s.compound.high_water = floor;
+      s.selected = second.id;
+      parts.push_back(second);
+      return true;
     }
-    case PartAction::Merge: return merge_boxes(s.compound, p, e.other, e.axis, direction);
+    case PartAction::Merge: return merge_boxes(s, p, e.other, e.axis, direction);
     default: return false;
   }
 }

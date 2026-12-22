@@ -2,7 +2,7 @@
 
 **Asked** Adjust a single collider, protect openings and mark faces to omit.
 
-**Changed** Part tools preview snapped edits, track selection by ID, lock and unlock parts and prepare a single change for Undo. Split halves a box along its own axis. Merge requires adjacent boxes with matching cross-sections, orientations and physics settings. Protected boxes and excluded faces supply distinct outlines to the viewport.
+**Changed** Part tools preview snapped edits, track selection by ID, lock and unlock parts and prepare a single change for Undo. Split halves a box along its own axis. Split and merge retire the original IDs and assign fresh IDs to every result. Merge requires adjacent boxes with matching cross-sections, orientations and physics settings. Protected boxes and excluded faces supply distinct outlines to the viewport.
 
 **Checked** Native tests and editor interaction checks await Hub integration.
 

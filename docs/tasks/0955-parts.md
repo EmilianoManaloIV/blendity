@@ -38,3 +38,11 @@ changelog.d/0955-parts.md
 The independent test engineer supplied five cases. Review identified large-coordinate rounding,
 duplicate face records and stale settings. Added a sixth case and extended the exclusion checks.
 Fragment and whitespace checks pass. Joined native execution and editor verification remain with Hub.
+
+## Verification correction — replacement IDs
+The 0932 model contract (line 40, ADR 0202) requires retiring every input ID on split
+or merge. Both split children receive fresh IDs in owner-local center order (X, Y, Z).
+Keep the positive local half selected. A merge selects its single fresh output. Allocate
+above both the owner high-water mark and session floor. Test reversed orientation,
+unrelated IDs, repeated preview and exhausted ranges, including only one ID left for a split.
+A refused gesture publishes neither a partial replacement nor an advanced floor.

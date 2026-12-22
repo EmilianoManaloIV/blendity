@@ -137,10 +137,18 @@ void parts_tests() {
     PartEdit e;
     e.action = PartAction::Split;
     CHECK(split.preview(e));
+    const auto selected = split.result().selected;
+    CHECK(split.preview(e));
+    CHECK(split.result().selected == selected);
     if (!accept(split, in)) return;
+    CHECK(in.previous->high_water == 57);
     const auto parts = in.previous->parts;
     CHECK(parts.size() == 3);
     if (parts.size() != 3) return;
+    CHECK(parts[0].id == 7 && parts[2].id == selected);
+    // At a quarter turn the two X coordinates may differ by a rounding step.
+    CHECK(std::min(parts[1].id, parts[2].id) == 56);
+    CHECK(std::max(parts[1].id, parts[2].id) == 57);
     CHECK(parts[1].size == Vec3(2, 2, 1) && parts[2].size == parts[1].size);
     CHECK(length(parts[1].center - Vec3(4, -1, 0)) < 1e-5f);
     CHECK(length(parts[2].center - Vec3(4, 1, 0)) < 1e-5f);
@@ -151,7 +159,7 @@ void parts_tests() {
       auto miss = in;
       miss.previous->parts[2] = partner;
       PartTools merge(miss);
-      CHECK(merge.select(23));
+      CHECK(merge.select(parts[1].id));
       CHECK(!merge.preview(e));
       refuse(merge, miss.token);
     };
@@ -165,14 +173,82 @@ void parts_tests() {
     partner.locked = true;
     reject_partner(partner);
     PartTools merge(in);
-    CHECK(merge.select(23));
+    CHECK(merge.select(parts[1].id));
     CHECK(merge.preview(e));
+    CHECK(merge.result().selected == 58);
+    CHECK(merge.preview(e));
+    CHECK(merge.result().selected == 58);
     if (!accept(merge, in)) return;
+    CHECK(in.previous->high_water == 58);
     const auto &merged = in.previous->parts;
     CHECK(merged.size() == 2);
     if (merged.size() != 2) return;
-    CHECK(merged[1].id == 23 && merged[1].size == Vec3(4, 2, 1));
+    CHECK(merged[0].id == 7 && merged[1].id == 58 && merged[1].size == Vec3(4, 2, 1));
     CHECK(length(merged[1].center - Vec3(4, 0, 0)) < 1e-5f);
+  });
+
+  test("Auto Collider parts: reversed split orders IDs by center and selects the positive half", [] {
+    auto in = fixture();
+    constexpr auto last = std::numeric_limits<uint64_t>::max();
+    in.previous->high_water = last - 2;
+    in.previous->parts[1].rotation = Quat(0, 0, 1, 0);
+    PartTools split(in);
+    CHECK(split.select(23));
+    PartEdit e;
+    e.action = PartAction::Split;
+    CHECK(split.preview(e));
+    CHECK(split.result().selected == last - 1);
+    if (!accept(split, in)) return;
+    CHECK(in.previous->high_water == last);
+    auto &parts = in.previous->parts;
+    CHECK(parts.size() == 3);
+    if (parts.size() != 3) return;
+    CHECK(parts[0].id == 7);
+    for (size_t i = 1; i < 3; ++i)
+      CHECK((parts[i].id == last - 1 && parts[i].center == Vec3(3, 0, 0)) ||
+            (parts[i].id == last && parts[i].center == Vec3(5, 0, 0)));
+    PartTools exhausted(in);
+    CHECK(!exhausted.select(23));
+    CHECK(exhausted.select(last));
+    e.action = PartAction::Merge;
+    e.other = last - 1;
+    CHECK(!exhausted.preview(e));
+    CHECK(exhausted.result().selected == last);
+    CHECK(exhausted.result().compound.high_water == last);
+    CHECK(exhausted.result().compound.parts.size() == 3);
+    refuse(exhausted, in.token);
+
+    // Reverse the merge operands with one ID left above the session floor.
+    parts[1].id = 60;
+    parts[2].id = 61;
+    in.previous->high_water = 61;
+    in.allocation_floor = last - 1;
+    PartTools merge(in);
+    CHECK(merge.select(61));
+    e.other = 60;
+    CHECK(merge.preview(e));
+    CHECK(merge.result().selected == last);
+    if (!accept(merge, in)) return;
+    CHECK(in.previous->high_water == last && in.previous->parts.size() == 2);
+    if (in.previous->parts.size() == 2) CHECK(in.previous->parts.back().id == last);
+  });
+
+  test("Auto Collider parts: one remaining ID cannot publish half a split", [] {
+    auto in = fixture();
+    in.allocation_floor = std::numeric_limits<uint64_t>::max() - 1;
+    PartTools split(in);
+    CHECK(split.select(23));
+    PartEdit e;
+    e.action = PartAction::Split;
+    CHECK(!split.preview(e));
+    CHECK(split.result().selected == 23);
+    const auto &set = split.result().compound;
+    CHECK(set.high_water == 42 && set.parts.size() == 2);
+    if (set.parts.size() == 2) {
+      CHECK(set.parts[0].id == 7 && set.parts[1].id == 23);
+      CHECK(set.parts[1].size == Vec3(4, 2, 1) && set.parts[1].center == Vec3(4, 0, 0));
+    }
+    refuse(split, in.token);
   });
 
   test("Auto Collider parts: refuse a merge whose midpoint rounds away and stale options", [] {
