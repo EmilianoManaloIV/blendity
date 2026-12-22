@@ -160,6 +160,7 @@ uint64_t Editor::lightmap_scene_key(bool probe_capture) {
       if (!l->enabled || (!probe_capture && l->mode == 0)) return;
       mix(g.id);
       mix(hash_component(*l));
+      if (const auto stack = light_stack_key(g, true)) mix(stack);
       mixf(g.world_matrix().m, 16);
     }
   });
@@ -403,12 +404,17 @@ void Editor::collect_bake_scene(std::vector<BakeObject> &objects, std::vector<Ba
   std::vector<MeshWork> meshes;
   std::unordered_map<const Mesh *, size_t> mesh_index;
   ScopedTimer pass_t;
+  std::vector<RenderLight> emitters;
   scene_->for_each([&](GameObject &g) {
     if (!g.active_in_hierarchy()) return;
     if (auto *l = g.get<Light>(); l && l->enabled) {
-      lights.push_back({to_render_light(g, *l, unity_lights_gamma()), l->mode, g.id});  // (re-check 401: the bakes as the views)
-      lights.back().indirect = l->bounce_intensity;  // (round 452: Unity's Indirect Multiplier)
-      lights.back().light.baked_falloff = l->mode != 0;  // (round 425: Unity's built-in pipeline bakes with the legacy falloff)
+      emitters.clear();
+      append_render_lights(emitters, g, to_render_light(g, *l, unity_lights_gamma()), true);
+      for (size_t i = 0; i < emitters.size(); ++i) {
+        lights.push_back({emitters[i], l->mode, light_bake_key(g, i)});
+        lights.back().indirect = l->bounce_intensity;
+        lights.back().light.baked_falloff = l->mode != 0;
+      }
     }
     auto *mr = g.get<MeshRenderer>();
     if (!mr || !mr->enabled || !mr->contribute_gi || !mr->show_in_renders || blockout_uses_as_piece(g)) return;  // (round 480: a Blockout's mesh piece is not baked)
@@ -1323,6 +1329,7 @@ uint64_t Editor::frozen_lighting_key() {
     if (l && l->enabled) {
       const uint64_t lh = hash_component(*const_cast<Light *>(l));
       mix(&lh, 8);
+      if (const auto stack = light_stack_key(g, true)) mix(&stack, 8);
     }
   });
   const uint64_t w = hash_reflect([this](Reflector &r) { scene_->environment.reflect(r); });

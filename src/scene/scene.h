@@ -2197,6 +2197,7 @@ class Scene {
  * model can share the name; the first in the scene had taken their skins). Null when there is none. */
 GameObject *skin_armature_of(const GameObject &mesh, const std::string &name);
 
+bool light_stack_owner(const GameObject &g);
 void physics_step(Scene &scene, float dt);
 
 /* Default content (Unity "SampleScene" + Blender's default cube). */

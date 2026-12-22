@@ -13374,7 +13374,152 @@ static void tests_bake0898() {
   });
 }
 
+static void tests_light_modifiers_0986() {
+  test("0986: Inspector adds an Array to a light and one Undo removes the extra emitters", [] {
+    Editor ed;
+    ed.init_headless(1500,1400);
+    auto *g = ed.scene().create("Festoon");
+    const auto id = g->id;
+    g->add<Light>()->type = 1;
+    ed.select_for_test(id, false);
+    ed.commit_change("Add point light");
+    ed.record_buttons_for_test(true);
+    auto click = [&](const char *name) {
+      r34_steps(ed, 2);
+      Recti r;
+      if (!ed.button_rect_for_test(name, r) || r.empty()) return false;
+      r34_click(ed, r.x+r.w/2, r.y+r.h/2);
+      r34_steps(ed, 2);
+      return true;
+    };
+    CHECK(click("Add Modifier"));
+    Recti r;
+    CHECK(ed.button_rect_for_test("menu:Curve", r) && ed.button_rect_for_test("menu:Mirror", r));
+    CHECK(!ed.button_rect_for_test("menu:Bevel", r));
+    CHECK(click("menu:Array"));
+    const auto point_count = [&] {
+      const auto env = ed.make_lighting_for_test();
+      return std::count_if(env.lights.begin(), env.lights.end(), [](const RenderLight &l) { return l.type == RenderLight::Point; });
+    };
+    const auto count = point_count();
+    CHECK(ed.scene().find(id) && ed.scene().find(id)->get<ArrayModifier>() && count >= 3);
+    ed.command("undo");
+    CHECK(ed.scene().find(id) && !ed.scene().find(id)->get<ArrayModifier>() && point_count() == count-2);
+    ed.command("redo");
+    CHECK(ed.scene().find(id) && ed.scene().find(id)->get<ArrayModifier>() && point_count() == count);
+  });
+
+  test("0986: Fit Curve places spots along a path and path edits refresh the viewport and bake", [] {
+    Editor ed;
+    r542_world(ed, 0);
+    auto *path = ed.scene().create("Run");
+    path->set_local_position({4,2,1});
+    auto *cv = path->add<Curve>();
+    cv->type = 2;
+    cv->points = {{{0,0,0}},{{0,0,6}}};
+    auto *g = ed.scene().create("Rail");
+    g->set_local_position({10,0,0});
+    auto *l = g->add<Light>();
+    l->type = 2;
+    l->mode = 1;
+    l->intensity = 8;
+    auto *a = g->add<ArrayModifier>();
+    a->fit_type = 2;
+    a->curve = path->name;
+    a->constant_offset = {1,0,0};  // plus one local unit of Relative Offset
+    auto *bend = g->add<CurveModifier>();
+    bend->object = path->name;
+    ed.commit_change("Array on path");
+    const auto lights = ed.make_lighting_for_test().lights;
+    CHECK(lights.size() == 3);
+    if (lights.size() != 3) return;
+    for (int i = 0; i < 3; ++i) {
+      CHECK_NEAR(lights[i].position.x,4.f,1e-4f);
+      CHECK_NEAR(lights[i].position.y,2.f,1e-4f);
+      CHECK_NEAR(lights[i].position.z,1.f+2*i,1e-4f);
+      CHECK_NEAR(lights[i].direction.x,-1.f,1e-4f);
+      CHECK_NEAR(lights[i].intensity,8.f,1e-4f);
+    }
+    std::vector<BakeLight> baked;
+    std::vector<BakeObject> objects;
+    ed.collect_bake_scene_for_test(objects, baked);
+    CHECK(baked.size() == 3);
+    if (baked.size() == 3) {
+      CHECK(baked[0].id == g->id && baked[1].id != baked[0].id && baked[2].id != baked[1].id);
+      ed.scene().lighting.baked_gi = true;
+      auto &modes = ed.lighting_data_mut_for_test().light_modes;
+      for (int i = 0; i < 3; ++i) modes[baked[i].id] = 4+i;
+      const auto mixed = ed.make_lighting_for_test(true).lights;
+      CHECK(mixed.size() == 3 && mixed[0].bake_mode == 4 && mixed[1].bake_mode == 5 && mixed[2].bake_mode == 6);
+    }
+    const auto bake = ed.lightmap_scene_key_for_test();
+    const auto hash = ed.scene_render_hash_for_test();
+    cv->points[1].position.z = 8;
+    ed.commit_change("Extend path");
+    CHECK(ed.lightmap_scene_key_for_test() != bake && ed.scene_render_hash_for_test() != hash);
+    CHECK(ed.make_lighting_for_test().lights.size() == 4);
+    const auto before_eye = ed.lightmap_scene_key_for_test();
+    a->enabled = false;
+    CHECK(ed.lightmap_scene_key_for_test() == before_eye);
+    CHECK(ed.make_lighting_for_test().lights.size() == 1 && ed.make_lighting_for_test(true).lights.size() == 4);
+    a->enabled = true;
+    a->show_in_render = false;
+    CHECK(ed.make_lighting_for_test().lights.size() == 4 && ed.make_lighting_for_test(true).lights.size() == 1);
+    Scene reopened;
+    std::string error;
+    CHECK(load_scene_text(save_scene_text(ed.scene()), reopened, error));
+    const auto *saved = reopened.find(g->id);
+    CHECK(saved && saved->get<CurveModifier>() && saved->get<ArrayModifier>());
+    if (saved && saved->light() && saved->get<ArrayModifier>()) {
+      std::vector<RenderLight> copies;
+      append_render_lights(copies,*saved,to_render_light(*saved,*saved->light()),false);
+      CHECK(copies.size() == 4 && !saved->get<ArrayModifier>()->show_in_render);
+    }
+    ed.scene().destroy(path);
+    const auto fallback = ed.make_lighting_for_test().lights;
+    CHECK(fallback.size() == 1 && fallback[0].position.x == 10);
+  });
+
+  test("0986: radial, mirrored and nested arrays stay local and respect the per-light limit", [] {
+    Scene scene;
+    auto *parent = scene.create("Rig");
+    parent->set_local_position({2,0,0});
+    auto *g = scene.create("Lamp",parent);
+    g->set_local_scale({2,1,1});
+    auto *l = g->add<Light>();
+    l->type = 3;
+    const auto base = to_render_light(*g,*l);
+    auto *a = g->add<ArrayModifier>();
+    auto gather = [&] {
+      std::vector<RenderLight> copies;
+      append_render_lights(copies,*g,base,false);
+      return copies;
+    };
+    a->mode = 1;
+    a->count = 4;
+    const auto ring = gather();
+    CHECK(ring.size() == 4);
+    if (ring.size() != 4) return;
+    CHECK_NEAR(ring[0].position.x,4.f,1e-5f);
+    CHECK_NEAR(ring[2].position.x,0.f,1e-5f);
+    CHECK_NEAR(ring[2].direction.z,-1.f,1e-5f);
+    CHECK(ring[1].width == base.width);
+    a->mode = 0;
+    a->fit_type = 1;
+    a->fit_length = 3;
+    g->add<MirrorModifier>();
+    auto row = gather();
+    CHECK(row.size() == 5 && row.back().position.x == -2);
+    g->add<ArrayModifier>()->count = 1000;
+    CHECK(gather().size() == 1000);
+    g->add<MeshFilter>();
+    CHECK(gather().size() == 1 && light_stack_key(*g,false) == 0);
+  });
+}
+
+
 void run_lighting_tests() {
+  tests_light_modifiers_0986();
   tests_bake0898();
   tests_reflections0874();
   tests_emission0873();

@@ -2367,12 +2367,13 @@ void Link::Impl::lightmaps(Scene &scene, const LightingData *data) {
       JsonWriter w;
       w.obj().key("t").str("lightmap").key("page").str(key).key("width").integer(page->width).key("height").integer(page->height);
       // Classify by the completed bake, including subtractive and shadowmask overflow, not live inspector settings.
+      // Generated emitters use high-bit bake keys but have no remote object (ADR 0205).
       w.key("directLights").arr();
       for (const auto &[light, mode] : data->light_modes)
-        if (mode == 2 || mode == 3) w.integer((int64_t)light);
+        if ((mode == 2 || mode == 3) && (!(light >> 63) || scene.find(light))) w.integer((int64_t)light);
       w.end().key("mixedLights").arr();
       for (const auto &[light, mode] : data->light_modes)
-        if (mode == 1 || (mode >= 4 && mode <= 7)) w.integer((int64_t)light);
+        if ((mode == 1 || (mode >= 4 && mode <= 7)) && (!(light >> 63) || scene.find(light))) w.integer((int64_t)light);
       w.end().end();
       static_assert(sizeof(Vec3) == 12, "linear RGB32F");
       server.send_to(clients, false, w.out, std::string((const char *)page->texels.data(), page->texels.size() * sizeof(Vec3)));

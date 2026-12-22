@@ -2691,11 +2691,16 @@ uint64_t NormalTransferModifier::modifier_dependency_hash() const {
   return h;
 }
 
+bool light_stack_owner(const GameObject &g) {
+  return g.light() && !g.get<MeshFilter>() && !g.get<BlockoutPiece>();
+}
+
 void MirrorModifier::reflect(Reflector &r) {
   r.field("Axis X", x);
   r.field("Axis Y", y);
   r.field("Axis Z", z);
   r.help("Mirrors across the object's local planes (Blender: Mirror modifier). Model one half, see both.");
+  if (!r.all_fields() && owner && light_stack_owner(*owner)) return;
   r.field("Merge", merge);
   r.field("Merge Distance", merge_distance, 0.0005f, 0.0f, 1.0f);
 }
@@ -2707,9 +2712,11 @@ void ArrayModifier::reflect(Reflector &r) {
   r.help("Offset: copies in a row. Radial: copies round an axis through the origin (Plasticity / UModeler radial array;\nBlender does this with an Empty as the Object Offset).");
   r.field("Count", count, 1, 1000);
   const bool all = r.all_fields();
-  if (all || mode == 0) {
+  const bool light = !all && owner && light_stack_owner(*owner);
+  if (all || mode == 0 || light) {
     r.field("Relative Offset", relative_offset);
-    r.help("Offset as a multiple of the mesh size (Blender: Relative Offset > Factor).");
+    r.help(light ? "Lights use a unit size. Add Constant Offset for the step or first radial spoke." :
+                   "Offset as a multiple of the mesh size (Blender: Relative Offset > Factor).");
     r.field("Constant Offset", constant_offset);
   }
   if (all || mode == 1) {
@@ -2730,6 +2737,7 @@ void ArrayModifier::reflect(Reflector &r) {
       r.help("Name of the Curve object whose length the copies fill.");
     }
   }
+  if (light) return;
   r.field("Merge", merge);
   r.field("Merge Distance", merge_distance, 0.0005f, 0.0f, 1.0f);
 }
@@ -2817,6 +2825,10 @@ void CurveModifier::reflect(Reflector &r) {
   r.help("Name of the Curve object to bend along (Blender: Curve > Curve Object).");
   static const char *kAxes[] = {"X", "Y", "Z", "-X", "-Y", "-Z"};
   r.enumeration("Deform Axis", deform_axis, kAxes, 6);
+  if (!r.all_fields() && owner && light_stack_owner(*owner)) {
+    r.help("Place Array above Curve to follow the path. The chosen local axis follows the tangent.");
+    return;
+  }
   r.help("The mesh's axis that runs along the curve; the mesh's origin sits at the curve's start.");
   reflect_group_limit(r, vertex_group, invert_group);
 }

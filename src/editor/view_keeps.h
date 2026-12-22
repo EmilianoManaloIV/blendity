@@ -38,6 +38,7 @@ struct LightingKeep {
   struct Tracked {
     uint64_t id;
     float world[16];
+    uint64_t light_stack = 0;
   };
   std::vector<Tracked> tracked;
   Vec3 sun{0.35f, 0.75f, -0.55f};
@@ -59,7 +60,7 @@ struct InstanceKeyKeep {
 };
 
 struct PerEditor {
-  LightingKeep lighting[2];  // [rasterized]: the views' and the path tracer's / bakes' own lists
+  LightingKeep lighting[3];  // Traced, Scene raster, Game/final raster (independent modifier visibility).
   UnsupportedKeep unsupported[kListSlots];
   InstanceKeyKeep instance_key[gpu::Raster::kSlots];
   uint64_t items_gen[3][2] = {};  // the generation of each kept draw-item list (ItemsCache [variant][tangents])

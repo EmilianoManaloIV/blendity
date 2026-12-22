@@ -414,6 +414,9 @@ struct FilterTarget {
 enum class Tool { View, Move, Rotate, Scale, Transform };
 enum class EditElement { Vertex, Edge, Face };
 /* One Edit Mode operator: which selection modes offer it (1 vertex, 2 edge, 4 face). */
+uint64_t light_stack_key(const GameObject &g, bool render);
+uint64_t light_bake_key(const GameObject &g, size_t ordinal);
+void append_render_lights(std::vector<RenderLight> &out, const GameObject &g, const RenderLight &base, bool render);
 RenderLight to_render_light(const GameObject &g, const Light &l, bool gamma_intensity = false);  // render_view.cpp (gamma: Unity's built-in pipeline's colour x intensity in gamma - re-check 401)
 struct EditOpInfo {
   const char *op, *label, *keys, *tip;
@@ -1679,7 +1682,7 @@ class Editor {
   }
   void refresh_probe_for_test(uint64_t id) { bake_start(id); }
   std::map<uint64_t, ReflectionProbeBake> &reflection_probe_bakes_for_test() { return reflection_probe_bakes_; }  // (round 401)
-  LightingEnv make_lighting_for_test() { return make_lighting(cam_.position(), true, true); }
+  LightingEnv make_lighting_for_test(bool render = false) { return make_lighting(cam_.position(), true, true, render); }
   bool unity_lights_gamma() const { return scene_->unity.gamma_lights(); }  // (re-check 401: one rule for the views and the bakes)
   void reflection_probe_bakes_changed() { reflection_probe_gen_++, reflection_probe_bakes_dirty_ = true, reflection_probe_maps_.clear(), build_reflection_probe_maps(); }
   /* Round 428: a bake's probes landed with the maps its worker made; only the others' are built here. */
@@ -2836,7 +2839,7 @@ class Editor {
   void render_animation_pose(int first, int frame);
   /* `rasterized`: for the rasterizer, which leaves Baked lights out (task 0021: the bake represents them);
    * the path tracer, which computes true GI, takes every light. */
-  LightingEnv make_lighting(Vec3 eye, bool use_scene_lights, bool rasterized = true);
+  LightingEnv make_lighting(Vec3 eye, bool use_scene_lights, bool rasterized = true, bool render = false);
   /* Round 506: `sun_in` is the sun the lights' keep holds (no walk for it), `sun_out` where a walk leaves the one it found. */
   struct WorldTextureSnapshot {
     std::unique_ptr<ProceduralTexture> texture;

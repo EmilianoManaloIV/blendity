@@ -30,3 +30,16 @@ Native captures use 16 to 512 pixels per face. Larger requests stay saved. Realt
 Use the supplied flat, opaque XZ surface. Rotate it 90 degrees about X for a wall or reduce **Reflection Strength** for a shiny floor or an opaque still-water surface. Keep the mesh flat. The preview updates with the camera and moving objects. Each deferred Scene or Game view can capture two visible surfaces. Low, Medium and High cap the longest edge at 96, 192 and 384 pixels respectively. Check the Inspector for the last draw in each view. Its memory tooltip covers the capture target alone.
 
 The preview uses CPU deferred drawing. A reflector in the camera bounds can switch that view to CPU even if another object hides the reflector. Your hardware preference stays saved. Captures clip geometry behind the plane and omit other active mirror surfaces to prevent feedback. Skipped surfaces and unsupported paths keep ordinary shading. This preview does not add mirror passes to final renders or Live Link.
+
+## Arrange lights with modifiers
+
+To make a string of lights, start with a Point, Spot or Area Light on an object without a Mesh Filter. Select the light and expand **Inspector > Modifiers**. A large light icon marks the editable origin. Small dots show the generated positions, with direction lines on selected spot and area lights.
+
+1. Pick **Add Modifier > Array**. Set **Count** to 6. The default **Relative Offset** of (1, 0, 0) spaces lights one local unit apart. Add a **Constant Offset** of (1, 0, 0) to double the spacing. Scaling the parent also scales the layout.
+2. Create a Curve object and shape it into a path. Select the light again. Add **Curve** below Array, choose that path for **Object** and use the X deform axis. The row starts at the path's first point. To aim the light's forward axis down the path instead, use a Z offset and Z deform axis.
+3. To fill a changing length, select **Fit Curve** on Array and choose that same path for its **Curve**. Fit Curve controls how many lights fit. The separate Curve modifier turns and places them. Missing path targets leave the corresponding stage at its input.
+4. For a ring, remove Curve, set Array to **Radial**, select Y as the rotation axis and set **Angle** to 360. The combined offsets define the first spoke. Give it a nonzero X or Z offset. For a symmetric row instead, add **Mirror** below an offset array. Lights exactly on the mirror plane stay single.
+
+Use the eye for Scene visibility and the camera for Game, renders and lighting bakes. Each emitter uses the full light intensity. Lower it for closely spaced rows. Directional lights illuminate the entire scene, so repeating them can brighten everything. The original sun still controls the sky.
+
+A stack creates up to 1,000 emitters. They share one hierarchy entry, saved settings and Undo history. Move or select the owner to edit them. A mesh on the same object keeps the modifier stack for the mesh. Live Link and object exports carry the authored light only. Rebuild baked lighting after changing a rendered placement.

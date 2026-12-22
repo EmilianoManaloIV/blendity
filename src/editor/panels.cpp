@@ -1731,7 +1731,10 @@ static std::string modifier_copy_refusal(GameObject &target, const char *type) {
     const std::string kind = blockout_piece_modifier_refusal(type);
     return kind.empty() ? blockout_piece_stack_refusal(*piece) : kind;
   }
-  return target.get<MeshFilter>() ? "" : "Select another mesh or a supported Blockout piece.";
+  if (light_stack_owner(target))
+    return std::strcmp(type, "ArrayModifier") && std::strcmp(type, "CurveModifier") && std::strcmp(type, "MirrorModifier") ?
+           "Lights support Array, Curve and Mirror." : "";
+  return target.get<MeshFilter>() ? "" : "Select another mesh, light or supported Blockout piece.";
 }
 
 void Editor::draw_inspector(const Recti &r) {
@@ -2321,18 +2324,20 @@ void Editor::draw_inspector(const Recti &r) {
   /* The modifier stack (Blender's Modifier Properties): applied top to
    * bottom, each with Blender's header toggles and menu. Round 514 (ADR 0138): a Blockout piece has one too - run on its own shape. */
   const BlockoutPiece *mod_piece = g->get<BlockoutPiece>();
-  if (g->get<MeshFilter>() || mod_piece) {
+  const bool mod_light = light_stack_owner(*g);
+  if (g->get<MeshFilter>() || mod_piece || mod_light) {
     std::vector<size_t> mods;
     for (size_t ci = 0; ci < g->components.size(); ci++)
       if (g->components[ci]->is_modifier()) mods.push_back(ci);
     const std::string title = mods.empty() ? std::string("Modifiers") : strprintf("Modifiers (%zu)", mods.size());
     if (section(title, "ModifierStack", nullptr, Icon::Gear,
+                mod_light ? "Place lights from top to bottom. Add Array above Curve for a row along a path." :
                 "Non-destructive changes to the mesh, applied from the top down (Blender: Modifier Properties).\n"
                 "Edit the mesh underneath any time; Apply makes a modifier's result permanent.",
                 nullptr)) {
       /* Add Modifier, by Blender's categories. */
       Recti ar2 = lay.row(u.row_h() + u.px(4));
-      const int half = (ar2.w - u.px(12)) / 2;
+      const int half = mod_light ? ar2.w - u.px(8) : (ar2.w - u.px(12)) / 2;
       Recti ab2{ar2.x + u.px(4), ar2.y, half, ar2.h};
       ui::Id add_mod = u.id("add_modifier");
       if (u.button(ab2, "Add Modifier", false, Icon::Plus)) u.open_popup(add_mod, ab2);
@@ -2356,12 +2361,15 @@ void Editor::draw_inspector(const Recti &r) {
       };
       // A live Blockout stack has an existing refusal that offers Bake to Mesh.
       const auto apply = on_blockout && !mods.empty() ? ActionAvailability{} : apply_modifiers_availability(g);
-      if (u.button_enabled({ab2.right() + u.px(4), ar2.y, half, ar2.h}, "Apply All", apply.enabled(),
+      if (!mod_light && u.button_enabled({ab2.right() + u.px(4), ar2.y, half, ar2.h}, "Apply All", apply.enabled(),
                            apply.explanation().c_str(), false, Icon::Check)) {
         if (on_blockout) refuse_apply_on_blockout("Apply All");
         else apply_all = true;
       }
-      u.tooltip(mod_piece ? "Refused on a Blockout piece: Bake the Blockout to Mesh to keep the result as a mesh."
+      if (mod_light) {
+        u.label(lay.row(), "Array above Curve follows a path.", u.theme.text_dim);
+        u.tooltip("One unit of Relative Offset equals one local unit. Radial uses the offset as its first spoke. Up to 1000 lights per stack.");
+      } else u.tooltip(mod_piece ? "Refused on a Blockout piece: Bake the Blockout to Mesh to keep the result as a mesh."
                 : on_blockout ? "Refused on a Blockout: Bake to Mesh first (Mesh > Bake Blockout to Mesh), then Apply works on the baked mesh."
                             : "Bake the whole stack into the mesh (Blender: Ctrl+A on each, top first).");
       if (mod_piece && mod_piece->opening != 0) draw_opening_modifier_rows(u, lay, *g, shortcut_text("edit.adjust_last"));  // (round 546: a door's or window's own lines)
@@ -2385,7 +2393,7 @@ void Editor::draw_inspector(const Recti &r) {
         u.tooltip("The modifiers take the mesh the pieces make and run again, on a background worker, each time a piece moves or changes. "
                   "The handles and the Draw Piece tool keep working on the pieces. Apply needs Bake to Mesh first.");
       }
-      u.popup(add_mod, u.px(230), [this, for_piece = mod_piece != nullptr] {
+      u.popup(add_mod, u.px(230), [this, for_piece = mod_piece != nullptr, mod_light] {
         auto &u = ui_;
         struct Item { const char *label, *type; };
         static const Item kEdit[] = {{"Weld", "WeldModifier"}};
@@ -2406,6 +2414,11 @@ void Editor::draw_inspector(const Recti &r) {
             else if (const ComponentInfo *info = find_component_info(items[i].type)) u.tooltip(info->help + "\nBlender: " + info->blender);
           }
         };
+        if (mod_light) {
+          static const Item lights[] = {{"Array", "ArrayModifier"}, {"Curve", "CurveModifier"}, {"Mirror", "MirrorModifier"}};
+          group("Light placement", lights, 3);
+          return;
+        }
         group("Edit", kEdit, 1);
         group("Generate", kGenerate, sizeof(kGenerate) / sizeof(kGenerate[0]));
         group("Deform", kDeform, sizeof(kDeform) / sizeof(kDeform[0]));
@@ -2460,7 +2473,7 @@ void Editor::draw_inspector(const Recti &r) {
           c->enabled = !c->enabled;
           mark_changed("Modifier: Viewport");
         }
-        if (icon_at(Icon::Vertex, c->show_in_editmode, "Show in Edit Mode (the result is drawn while you edit the mesh)")) {
+        if (!mod_light && icon_at(Icon::Vertex, c->show_in_editmode, "Show in Edit Mode (the result is drawn while you edit the mesh)")) {
           c->show_in_editmode = !c->show_in_editmode;
           mark_changed("Modifier: Edit Mode");
         }
@@ -2471,16 +2484,18 @@ void Editor::draw_inspector(const Recti &r) {
         if (u.record_buttons) u.button_rects["mod_head" + std::to_string(k)] = tr;  // (tests)
         if (const ComponentInfo *info = find_component_info(c->type_name())) u.tooltip(info->help + "\nBlender: " + info->blender);
         const size_t kk = k;
-        u.popup(mid, u.px(210), [this, gid = g->id, c, kk, nmods = mods.size(), type = std::string(c->type_name())] {
+        u.popup(mid, u.px(210), [this, gid = g->id, c, kk, mod_light, nmods = mods.size(), type = std::string(c->type_name())] {
           auto &u = ui_;
           auto choose = [&](Act a) {
             inspector_action_ = {gid, c, (int)a, u.frame_number()};
             u.redraw = true;
           };
-          if (u.menu_item("Apply")) choose(Apply);
-          u.tooltip("Bake this modifier into the mesh and remove it (Blender: Apply).");
+          if (!mod_light) {
+            if (u.menu_item("Apply")) choose(Apply);
+            u.tooltip("Bake this modifier into the mesh and remove it (Blender: Apply).");
+          }
           if (u.menu_item("Duplicate")) choose(Duplicate);
-          std::string why = "Select the source and another mesh or supported Blockout piece.";
+          std::string why = "Select the source and another mesh, light or supported Blockout piece.";
           if (selection_.size() > 1 && is_selected(gid)) {
             for (GameObject *target : selected_objects(false)) {
               if (target->id == gid) continue;
@@ -2588,7 +2603,7 @@ void Editor::draw_inspector(const Recti &r) {
             int n = 0;
             const char *type = g->components[act_ci]->type_name();
             for (GameObject *o : selected_objects(false)) {
-              if (o == g || (!o->get<MeshFilter>() && !o->get<BlockoutPiece>())) continue;
+              if (o == g || (!o->get<MeshFilter>() && !o->get<BlockoutPiece>() && !light_stack_owner(*o))) continue;
               const std::string no = modifier_copy_refusal(*o, type);
               if (!no.empty()) {
                 Log::warn("Copy to Selected: not to '%s' - %s", o->name.c_str(), no.c_str());

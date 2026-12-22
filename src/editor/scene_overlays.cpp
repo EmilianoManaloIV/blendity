@@ -710,6 +710,21 @@ void Editor::draw_scene_icons(const Recti &view) {
     auto *l = icon == Icon::Light ? g.light() : nullptr;
     auto *c = icon == Icon::Camera ? g.camera() : nullptr;
     bool sel = is_selected(g.id);
+    const bool placed = l && l->enabled && light_stack_key(g, false);
+    if (placed) {
+      // The large icon remains the editable origin, even when a curve moves every emitter.
+      std::vector<RenderLight> emitters;
+      append_render_lights(emitters, g, to_render_light(g, *l), false);
+      for (const auto &light : emitters) {
+        Vec2 point;
+        float depth;
+        if (!scene_r3d_.project(light.position, point, depth)) continue;
+        const uint32_t color = sel ? kSelectOrange : Color::hex(0xFFE27A);
+        u.canvas.fill_circle(view.x + point.x, view.y + point.y, u.px(4), color);
+        if (sel && l->type != 1)
+          scene_r3d_.line(light.position, light.position + light.direction * 0.5f, color, false);
+      }
+    }
     if (const Wind *w = sel && icon == Icon::Wind ? g.get<Wind>() : nullptr) draw_wind_gizmo(g, *w);  // (before the icon's projection: an arrow can show with its origin off screen)
     Vec2 sp;
     float z;
@@ -719,11 +734,11 @@ void Editor::draw_scene_icons(const Recti &view) {
     u.canvas.fill_circle(x, y, s * 0.62f, Color::hex(sel ? 0x6A4A1A : 0x202020, 170));
     const uint32_t tint = l ? Color::hex(0xFFE27A) : c ? Color::hex(0xDDDDDD) : Color::hex(0x8FD8FF);  // (effectors: a sky blue)
     u.draw_icon(icon, {(int)x - s / 2, (int)y - s / 2, s, s}, sel ? kSelectOrange : tint);
-    if (sel && l && l->type == 0) {
+    if (sel && l && !placed && l->type == 0) {
       Vec3 p = g.world_position(), d = g.world_rotation().rotate({0, 0, 1});
       scene_r3d_.line(p, p + d * 2.0f, Color::hex(0xFFE27A), false);
     }
-    if (sel && l && l->type == 2) {
+    if (sel && l && !placed && l->type == 2) {
       /* The spot's cone out to its range, and the inner (full brightness) cone. */
       const RenderLight rl = to_render_light(g, *l);
       const Vec3 p = rl.position, d = rl.direction, r = rl.right, up = cross(d, r);
@@ -742,7 +757,7 @@ void Editor::draw_scene_icons(const Recti &view) {
         }
       }
     }
-    if (sel && l && l->type == 3) {
+    if (sel && l && !placed && l->type == 3) {
       /* The area's rectangle (or disc), and its normal: it lights the side the arrow points to. */
       const RenderLight rl = to_render_light(g, *l);
       const Vec3 p = rl.position, d = rl.direction, r = rl.right, up = cross(d, r);

@@ -121,7 +121,7 @@ struct BakeObject {
 struct BakeLight {
   RenderLight light;
   int mode = 0;
-  uint64_t id = 0;  // the light's GameObject
+  uint64_t id = 0;  // GameObject ID or generated placement key (ADR 0205)
   /* Round 452: Unity's Indirect Multiplier (m_BounceIntensity) - how much of this light the bake bounces: the light the
    * gathers' rays find (lightmaps, probes, Light Volumes) is scaled by it; its direct light is not. */
   float indirect = 1.0f;
