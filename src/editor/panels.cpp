@@ -1737,6 +1737,54 @@ static std::string modifier_copy_refusal(GameObject &target, const char *type) {
   return target.get<MeshFilter>() ? "" : "Select another mesh, light or supported Blockout piece.";
 }
 
+// A piece contributes to the evaluated mesh of its nearest owning Blockout.
+// Ordinary meshes only participate when the user explicitly selected them.
+struct BlockoutColliderSelection {
+  std::vector<uint64_t> roots, meshes;
+  bool redirected = false;
+};
+
+static BlockoutColliderSelection blockout_collider_selection(const std::vector<GameObject *> &selected) {
+  BlockoutColliderSelection result;
+  if (std::none_of(selected.begin(), selected.end(), [](const GameObject *g) {
+        return g->get<BlockoutPiece>() || (g->components.empty() && !g->children.empty());
+      })) return result;
+
+  std::unordered_set<uint64_t> seen, visited;
+  auto add_root = [&](GameObject *root, bool indirect) {
+    if (!root || !root->active_in_hierarchy()) return;
+    const auto *blockout = root->get<Blockout>();
+    const auto *renderer = root->mesh_renderer();
+    if (!blockout || !blockout->enabled || !root->mesh_filter() || (renderer && !renderer->enabled)) return;
+    result.redirected |= indirect;
+    if (seen.insert(root->id).second) result.roots.push_back(root->id);
+  };
+  std::vector<GameObject *> pending;
+  for (auto *target : selected) {
+    if (target->mesh_filter() && !target->get<Blockout>() && !target->get<BlockoutPiece>()) {
+      if (!blockout_uses_as_piece(*target)) result.meshes.push_back(target->id);
+      continue;
+    }
+    if (!target->active_in_hierarchy()) continue;
+    pending.push_back(target);
+    while (!pending.empty()) {
+      auto *g = pending.back();
+      pending.pop_back();
+      if (!g->active) continue;
+      if (g->get<Blockout>()) add_root(g, g != target);
+      else if (auto *piece = g->get<BlockoutPiece>()) {
+        if (piece->enabled) add_root(blockout_of_piece(*g), true);
+      }
+      else if (g->components.empty() && visited.insert(g->id).second) {
+        // Empty hierarchy folders can nest. Stop at an actual result, mesh,
+        // piece or other component rather than gathering its children.
+        pending.insert(pending.end(), g->children.rbegin(), g->children.rend());
+      }
+    }
+  }
+  return result;
+}
+
 void Editor::draw_inspector(const Recti &r) {
   auto &u = ui_;
   inspector_menu_rects_.clear();
@@ -2682,10 +2730,25 @@ void Editor::draw_inspector(const Recti &r) {
     }
     (void)add_id;
   });
-  if ((g->mesh_filter() || g->get<CompoundColliderComponent>() || g->get<ColliderComponent>()) &&
+  const auto targets = inspector_lock_ || g != active_object() || playing_ || edit_mode_ ?
+                       BlockoutColliderSelection{} : blockout_collider_selection(multi);
+  if ((targets.redirected || g->mesh_filter() || g->get<CompoundColliderComponent>() || g->get<ColliderComponent>()) &&
       section("Auto Colliders", "AutoColliders", nullptr, Icon::Gear,
               "Preview collision shapes on the evaluated mesh. Check openings before applying.", nullptr)) {
     if (edit_mode_ || playing_) u.label(lay.row(), "Exit Edit Mode and Play to preview.");
+    else if (targets.redirected) {
+      const auto n = targets.roots.size();
+      u.label(lay.row(), "Whole results, including cuts");
+      u.label(lay.row(), strprintf("%zu Blockout%s and %zu selected meshes", n, n == 1 ? "" : "s", targets.meshes.size()));
+      if (u.button(lay.row(), n == 1 ? "Select Blockout Result" : "Select Blockout Results")) {
+        clear_selection();
+        for (auto id : targets.meshes) select(id, SEL_ADD);
+        for (auto id : targets.roots) select(id, SEL_ADD);
+        u.redraw = true;
+      }
+      u.tooltip("Select each completed Blockout once, including all its pieces and openings. "
+                "Keep selected meshes. Preview and apply colliders separately.");
+    }
     else if (multi.size() > 1) ac123::draw_batch_inspector(*this, u, lay, multi);
     else draw_compound_tools(*g, lay);
   }
