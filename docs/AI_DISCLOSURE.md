@@ -7,7 +7,7 @@ what the machine did and what a person did.
 - **The direction is human.** Emiliano Manalo decides what Blendity is for, which features it gets and in what order,
   reviews the work on GitHub and merges every pull request. Nothing lands without that review.
 - **AI assists with development.** Anthropic's Claude through Claude Code helped build Blendity through 1.0.0.
-  OpenAI Codex assisted with the 1.1.0, 1.2.0 and 1.2.1 implementation, tests, reviews, documentation and Blockout updates
+  From 1.1.0 through 1.2.3, OpenAI Codex assisted with implementation, tests, reviews, documentation and Blockout updates
   under the engineering standards in [AGENTS.md](../AGENTS.md). The owner approves task specs
   and architectural decisions before implementation. Separate workers test from the spec and review the change
   before publication. The round's record reports the findings and their resolution.
