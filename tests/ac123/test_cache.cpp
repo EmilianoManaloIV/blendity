@@ -88,8 +88,17 @@ void run_ac123_cache_tests() {
   test("Auto Collider cache separates edits despite identical geometry fingerprints", [] {
     FitCache cache;
     auto in = cache_region();
-    in.protected_volumes = cold_preview(in).protected_volumes;
-    CHECK(cache.store(in, cold_preview(in)));
+    auto preview = cold_preview(in);
+    preview.protected_volumes[0].center.x = 3;  // Clear of the fitted box at the origin.
+    in.protected_volumes = preview.protected_volumes;
+    CHECK(bl::ac123::validate_input(in) == bl::ac123::Status::Ready);
+    // Protected space requires a passing observation before any hit can be tested.
+    CHECK(preview.observation == bl::ac123::Observation::Caution);
+    CHECK(!cache.store(in, preview));
+    CHECK(cache.size() == 0);
+    preview.observation = bl::ac123::Observation::Pass;
+    CHECK(bl::ac123::check_apply(in, preview, in.token) == bl::ac123::Status::Ready);
+    CHECK(cache.store(in, preview));
     FitResult out;
     out.cost = 99;
     // Keep the source unchanged to force comparison of the actual records.
@@ -120,6 +129,7 @@ void run_ac123_cache_tests() {
     CHECK(!cache.lookup(in, out, 2));
     CHECK(!cache.lookup(in, out, 1, "stairs"));
     CHECK(cache.lookup(in, out));
+    CHECK(out.observation == bl::ac123::Observation::Pass);
   });
 
   test("Auto Collider cache rejects stale, edited and failed previews", [] {

@@ -24,6 +24,7 @@ Reuse equivalent local collision previews across repeated objects while preservi
 3. Reject failed, stale, manual or locked output and bypass previous compounds. Misses leave output unchanged.
 4. Dirty faces invalidate overlapping source regions and unknown coverage conservatively. Empty dirty lists invalidate the source. Unrelated regions survive.
 5. Hits refresh eviction order, replacement uses one slot, zero capacity disables storage and clear releases entries.
+6. With protected input, refuse a Caution result without filling the cache. Accept a passing result for disjoint protected space, retain all key separation checks and recover the passing observation on a hit.
 
 ## Tests and checks to run
 - Unit: Auto Collider cache filter, affected groups and editor on Windows and Linux via Hub, full CI per ADR 0134.
@@ -37,3 +38,5 @@ Source fingerprints may collide. Compare complete local records and require call
 
 ## Outcome
 Implemented against 0932. Independent test engineer added five tests. Clang C++17 syntax passed for cache and tests with producer headers combined in memory to avoid duplicate worktree math definitions. Template and input field inventory checked. Independent reviewer approved tree cdf1f85d (cache.cpp lines 58–143 and test_cache.cpp lines 53–195). Native group ac123_cache, joined 0958 cold versus warm comparisons, editor stress and CI remain pending.
+
+Hub MSVC release follow-up on d12cdd20. Four tests passed. The fingerprint test failed at lines 92 and 122 (second/results.log lines 100–106). The updated 0932 check_apply requires Pass for protected input. Correct the synthetic fixture, explicitly assert refusal of Caution and retain the production guard. Hub rerun required.
