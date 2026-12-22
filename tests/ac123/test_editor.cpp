@@ -38,6 +38,61 @@ bool ready(Editor &ed, uint64_t id) {
 }  // namespace
 
 void run_ac123_editor_tests() {
+  test("0994: a whole folder fits two live rooms once and Undo leaves an unrelated room alone", [] {
+    using namespace ac123;
+    Editor ed;
+    ed.init_headless(1260, 2300);
+    ed.viewport_device_for_test(1);
+    ed.set_render_cache_verify(false);
+    auto *folder = ed.scene().create("Units");
+    auto unit = [&](const char *name, GameObject *parent, float x) {
+      auto *root = ed.scene().create(name, parent);
+      root->add<Blockout>();
+      root->set_world_position({x, 0, 0});
+      auto *piece = ed.scene().create("Room", root)->add<BlockoutPiece>();
+      piece->room = true;
+      piece->size = {4, 2.6f, 4};
+      piece->wall = piece->floor = piece->ceiling = 0.2f;
+      return root->id;
+    };
+    const auto a = unit("A", folder, 0), b = unit("B", folder, 6), other = unit("Other", nullptr, 12);
+    ed.commit_change("Build three units");
+    ed.command("blockout wait");
+    ed.select_for_test(folder->id, false);
+    ed.record_buttons_for_test(true);
+    r34_steps(ed, 3);
+    const auto depth = ed.undo_depth_for_test();
+    auto click = [&](const char *name) {
+      Recti r;
+      if (!ed.button_rect_for_test(name, r) || r.empty()) return false;
+      r34_click(ed, r.x + r.w / 2, r.y + r.h / 2);
+      r34_steps(ed, 2);
+      return true;
+    };
+    CHECK(click("Select Blockout Results"));
+    CHECK(ed.selection_size_for_test() == 2);
+    CHECK(click("Preview Selected Objects"));
+    finish(ed);
+    auto &batch = ed.auto_colliders().batch;
+    CHECK(batch.rows().size() == 2);
+    CHECK(batch.choose(a, true) && batch.choose(b, true));
+    r34_steps(ed, 2);
+    CHECK(click("Apply Checked Objects"));
+    CHECK(saved(ed, a) && saved(ed, b) && !saved(ed, other));
+    CHECK(ed.undo_depth_for_test() == depth + 1);
+    for (auto id : {a, b}) {
+      Compound set;
+      auto *owner = ed.scene().find(id);
+      CHECK(owner && installed_compound(*owner, set));
+      CHECK(set.parts.size() >= 6 && set.parts.size() <= 32);
+      for (const auto &part : set.parts) CHECK(part.shape == ac123::Shape::Box && !part.trigger);
+    }
+    ed.command("undo");
+    CHECK(!saved(ed, a) && !saved(ed, b) && !saved(ed, other));
+    ed.command("redo");
+    CHECK(saved(ed, a) && saved(ed, b) && !saved(ed, other));
+  });
+
   test("0990: Architecture preserves both room interiors, the doorway and solid walls before and after Apply", [] {
     using namespace ac123;
     for (int layout = 0; layout < 3; ++layout) {
