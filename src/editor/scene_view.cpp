@@ -13,6 +13,7 @@
 #include "../scene/mesh_tools_loop.h"
 #include "editor.h"
 #include "scene_splats.h"
+#include "ac123/overlay.h"
 #include "../core/profiling.h"
 
 #include "../core/core.h"
@@ -173,6 +174,14 @@ void Editor::draw_scene_view(const Recti &r) {
     draw_guides(view);
     draw_zfight_overlay(view);
     draw_overlap_overlay(view);
+    const auto &controller = auto_colliders();
+    if (controller.overlay.mode != ac123::OverlayMode::Off) {
+      if (GameObject *owner = active_object()) {
+        if (const auto *preview = controller.pending(owner->id))
+          ac123::draw_overlay(u.canvas, &u.font, view, scene_rt_,
+                              scene_r3d_.view_proj() * owner->world_matrix(), *preview, controller.overlay);
+      }
+    }
   }
   draw_pilot_frame(view);
   knife_draw(view);
