@@ -1,4 +1,9 @@
 # Performance, limits and efficiencies
+[Brick close-up experiment](tasks/0856-material-destinations.md#result-and-decision) records an unsuccessful height sampling change and a separate renderer motion comparison. The shipped rendering path is unchanged.
+[Paired Studio comparisons](tasks/0864-studio-pairs.md) preserve work checks and separate baseline variation from candidate deltas.
+[Studio CPU baseline](tasks/0866-studio-baseline.md#baseline-and-boundaries) covers first and warm project entry, mesh commands, Draw, UV packing, 1080p close-ups and OBJ decoding on Windows.
+[Final stress coverage](tasks/0872-final-stress.md) inventories named sections and retains incomplete evidence and review flags.
+The [Auto Colliders session](../stress/ac123/README.md) separates headless frame samples from the 0934 driver measurements.
 ## UV projection and island costs (round 644)
 [UV packing methods](tasks/0838-uv-packing.md#outcome) compares CPU times and tile coverage on two synthetic meshes.
 Cylinder and Sphere Projection removed 36,480 allocations on a selection of 36,480 quads. [The UV survey](perf/0626-uv.md) reports traversal, unwrap, packing and editing costs on connected and fragmented meshes.
@@ -4821,3 +4826,7 @@ On the two-core, 8 GiB CPU Scene rig drag, median paired frame-body savings were
 ## Round 715 CPU Bloom tent coordinates
 
 In mirrored two-core, 8 GiB CPU runs, median redraw frame-body times fell by 8.24 and 7.93 ms in Game-only and 11.08 and 11.97 ms in split Scene and Game, beyond matched stock drift in both orders. Candidate medians were about 68 ms and 88–89 ms, respectively. Filters-off frame-body changes stayed within stock drift. The default split held frame was 0.104 ms slower in reverse against 0.093 ms of stock drift.
+
+## Auto Colliders reference protocol (0934)
+
+Compare matched cold and warm previews, manual edits and 90-step Jolt replays on the same machine in a Hub window. The driver excludes five warmups and retains 30 iterations for median and nearest-rank p95. Report process peak working set and part count with each series. Reduced builds leave Jolt unavailable. The protocol supplies no measured release claim.
