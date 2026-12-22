@@ -142,8 +142,10 @@ void run_ac123_save_tests() {
     auto *group = wall->add<CompoundColliderComponent>();
     CHECK(ac::encode_compound(expected,group->data,exclusions));
     ed.commit_change("Grouped advanced collider");
+    ed.step_frame_headless();  // Snapshot the original hierarchy before Duplicate.
     ed.select_for_test(root->id,false);
     ed.command("duplicate");
+    ed.step_frame_headless();
     const auto selected = ed.selected_objects_for_test();
     CHECK(selected.size()==1 && selected[0]!=root);
     if (selected.size()!=1 || selected[0]==root) return;
