@@ -43,6 +43,7 @@ void run_ac123_editor_tests() {
     if (!ready(ed, id)) return;
     const auto depth = ed.undo_depth_for_test();
     const auto part = c.pending(id)->parts.front().id;
+    CHECK(c.overlay.mode == ac123::OverlayMode::XRay);
     c.overlay.mode = ac123::OverlayMode::Collision;
     c.overlay.visible = false;
     ed.step_frame_headless();

@@ -226,7 +226,7 @@ static void segment_tools(Editor &editor, ui::Context &u, ui::Layout &lay) {
     // Only Controller::route appends transient clearance markers after them.
     auto &samples = c.overlay.samples;
     while (!samples.empty() && samples.back().mode == OverlayMode::Clearance) samples.pop_back();
-    if (c.overlay.mode == OverlayMode::Clearance) c.overlay.mode = OverlayMode::Collision;
+    if (c.overlay.mode == OverlayMode::Clearance) c.overlay.mode = OverlayMode::XRay;
   }
   if (t.start == t.end) {
     message(u, lay, "Choose two different foot positions.");
@@ -398,17 +398,18 @@ void draw_inspector(Editor &editor, ui::Context &u, ui::Layout &lay, uint64_t ow
     bool show = c.overlay.visible && c.overlay.mode != OverlayMode::Off;
     if (u.toggle_row(lay.row(), "Show Preview", show)) {
       c.overlay.visible = show;
-      if (show && c.overlay.mode == OverlayMode::Off) c.overlay.mode = OverlayMode::Collision;
+      if (show && c.overlay.mode == OverlayMode::Off) c.overlay.mode = OverlayMode::XRay;
       u.redraw = true;
     }
     u.tooltip("Hide or show the pending shapes without applying or discarding them.");
-    const char *views[] = {"Off", "Collision", "Coverage", "Excess", "Overlap", "Cost", "Clearance"};
+    const char *views[] = {"Off", "Collision only", "Coverage", "Excess", "Overlap", "Cost", "Clearance", "X-ray"};
     int mode = (int)c.overlay.mode;
-    if (u.combo(u.id("overlay"), field(u, lay, "Preview"), mode, views, 7)) {
+    if (u.combo(u.id("overlay"), field(u, lay, "Preview"), mode, views, 8)) {
       c.overlay.mode = static_cast<OverlayMode>(mode);
       c.overlay.visible = true;
       u.redraw = true;
     }
+    u.tooltip("X-ray dims hidden edges. Collision only hides the scene.");
     pending_controls(editor, u, lay, *pending, index);
     message(u, lay, c.status);
   } else {

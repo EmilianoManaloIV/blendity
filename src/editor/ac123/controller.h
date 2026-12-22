@@ -17,6 +17,7 @@ const char *body_problem(const GameObject &owner, int preset);
 
 class Controller {
  public:
+  Controller() { overlay.mode = OverlayMode::XRay; }
   InspectorOptions options;
   OverlayData overlay;
   BatchPreview batch;

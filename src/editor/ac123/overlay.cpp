@@ -30,6 +30,7 @@ void OverlayData::refresh(const FitResult &result) {
 const char *overlay_name(OverlayMode mode) {
   switch (mode) {
     case OverlayMode::Collision: return "Collision only";
+    case OverlayMode::XRay: return "X-ray";
     case OverlayMode::Coverage: return "Coverage";
     case OverlayMode::Excess: return "Excess";
     case OverlayMode::Overlap: return "Overlap";
@@ -121,16 +122,43 @@ bool drawable(const Compound &set) {
   return true;
 }
 
-void collision(Canvas &canvas, const Recti &view, const Mat4 &vp, const Compound &set) {
-  canvas.fill_rect(view, Color::hex(0x141923));
-  for (const Part &p : set.parts) {
-    const auto color = preview_wire_color(p.trigger);
+// NDC depth is affine along the clipped screen edge. Draw whole exposed runs so one
+// edge can change brightness as it crosses a wall, without writing the Scene buffers.
+void exposed(Canvas &canvas, const Recti &view, const RenderTarget &rt, Vec2 a, Vec2 b,
+             float za, float zb, uint32_t color) {
+  if (rt.width <= 0 || rt.height <= 0 || rt.depth.size() < size_t(rt.width) * rt.height) return;
+  const int steps = std::max(1, int(std::ceil(std::max(std::fabs(b.x - a.x), std::fabs(b.y - a.y)))));
+  int start = -1;
+  for (int i = 0; i <= steps; ++i) {
+    bool visible = false;
+    if (i < steps) {
+      const float t = (i + 0.5f) / steps;
+      const Vec2 p = a + (b - a) * t;
+      const int x = std::clamp(int((p.x - view.x) * rt.width / view.w), 0, rt.width - 1);
+      const int y = std::clamp(int((p.y - view.y) * rt.height / view.h), 0, rt.height - 1);
+      visible = za + (zb - za) * t <= rt.depth[size_t(y) * rt.width + x] + 3e-4f;
+    }
+    if (visible && start < 0) start = i;
+    if (!visible && start >= 0) {
+      const Vec2 s = a + (b - a) * (float(start) / steps), e = a + (b - a) * (float(i) / steps);
+      canvas.line(s.x, s.y, e.x, e.y, color, 1.5f);
+      start = -1;
+    }
+  }
+}
+
+void collision(Canvas &canvas, const Recti &view, const Mat4 &vp, const Compound &set, const RenderTarget *depth) {
+  if (!depth) canvas.fill_rect(view, Color::hex(0x141923));
+  // Complete the dim pass before the bright pass so hidden edges cannot obscure visible ones.
+  for (int pass = depth ? 0 : 1; pass < 2; ++pass) for (const Part &p : set.parts) {
+    const auto color = pass ? preview_wire_color(p.trigger) : Color::hex(p.trigger ? 0x26894A : 0x9C3030, 170);
     auto point = [&](Vec3 v) { return vp * Vec4(p.center + p.rotation.rotate(v), 1); };
     wire(p, [&](Vec3 u, Vec3 v) {
       Vec4 a = point(u), b = point(v);
       if (!clip_edge(a, b)) return;
       Vec2 s = screen(a, view), t = screen(b, view);
-      canvas.line(s.x, s.y, t.x, t.y, color, 1.5f);
+      if (pass && depth) exposed(canvas, view, *depth, s, t, a.z / a.w, b.z / b.w, color);
+      else canvas.line(s.x, s.y, t.x, t.y, color, 1.5f);
     });
   }
 }
@@ -167,15 +195,25 @@ void sample(Canvas &canvas, Font *font, const Recti &view, const RenderTarget &r
 }
 }  // namespace
 
+void draw_saved_wires(Renderer3D &renderer, const Mat4 &world, const Compound &set) {
+  if (!drawable(set)) return;
+  for (bool depth : {false, true}) for (const Part &p : set.parts) {
+    const auto color = Color::hex(0x7CFC6C, depth ? 230 : 65);
+    auto point = [&](Vec3 v) { return world.point(p.center + p.rotation.rotate(v)); };
+    wire(p, [&](Vec3 a, Vec3 b) { renderer.line(point(a), point(b), color, depth, depth ? 3e-4f : 0.f); });
+  }
+}
+
 OverlayCounts draw_overlay(Canvas &canvas, Font *font, const Recti &view, const RenderTarget &rt,
                            const Mat4 &vp, const Compound &set, const OverlayData &data) {
   OverlayCounts counts;
   if (!data.visible || data.mode == OverlayMode::Off || view.w <= 0 || view.h <= 0) return counts;
   canvas.push_clip(view);
-  const bool isolated = data.mode == OverlayMode::Collision;
+  const bool xray = data.mode == OverlayMode::XRay;
+  const bool wires = data.mode == OverlayMode::Collision || xray;
   const bool valid = drawable(set);
-  if (isolated && valid) collision(canvas, view, vp, set);
-  else if (!isolated && valid && data.owner == set.owner && data.source == set.source) {
+  if (wires && valid) collision(canvas, view, vp, set, xray ? &rt : nullptr);
+  else if (!wires && valid && data.owner == set.owner && data.source == set.source) {
     for (const auto &s : data.samples) {
       if (s.mode != data.mode) continue;
       if (s.part && std::none_of(set.parts.begin(), set.parts.end(),
@@ -186,7 +224,7 @@ OverlayCounts draw_overlay(Canvas &canvas, Font *font, const Recti &view, const 
       sample(canvas, font, view, rt, vp * Vec4(s.local, 1), s.state, counts);
     }
   }
-  if ((!isolated || !valid) && !(counts.pass || counts.caution || counts.blocked || counts.unknown))
+  if ((!wires || !valid) && !(counts.pass || counts.caution || counts.blocked || counts.unknown))
     ++counts.unknown;
   if (font) {
     int y = view.y + view.h - font->line_height() - 8;
@@ -202,7 +240,7 @@ OverlayCounts draw_overlay(Canvas &canvas, Font *font, const Recti &view, const 
     legend(Observation::Caution, counts.caution);
     legend(Observation::Unknown, counts.unknown);
     legend(Observation::Blocked, counts.blocked);
-    if (isolated && valid) {
+    if (wires && valid) {
       const auto triggers = std::count_if(set.parts.begin(), set.parts.end(), [](const Part &p) { return p.trigger; });
       const auto solids = set.parts.size() - triggers;
       if (triggers) row("Trigger volumes " + std::to_string(triggers), preview_wire_color(true));

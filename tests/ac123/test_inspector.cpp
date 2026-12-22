@@ -311,7 +311,7 @@ void run_ac123_inspector_tests() {
     frame();
     key(platform::KEY_ENTER);
     CHECK_NEAR(tools.start.x, -2.f, 1e-5f);
-    CHECK(c.overlay.mode == OverlayMode::Collision);
+    CHECK(c.overlay.mode == OverlayMode::XRay);
     c.overlay.mode = OverlayMode::Clearance;
     frame();
     CHECK(clearance_count() == 2);  // Only the required endpoints survive.

@@ -2,11 +2,14 @@
 #pragma once
 #include "../../scene/ac123/api.h"
 
-namespace bl { struct RenderTarget; struct Recti; class Canvas; class Font; }
+namespace bl { struct RenderTarget; struct Recti; class Canvas; class Font; class Renderer3D; }
 
 namespace bl::ac123 {
 
-enum class OverlayMode { Off, Collision, Coverage, Excess, Overlap, Cost, Clearance };
+enum class OverlayMode { Off, Collision, Coverage, Excess, Overlap, Cost, Clearance, XRay };
+
+// Call only for the selected, validated installed compound. Neither pass writes depth or object IDs.
+void draw_saved_wires(Renderer3D &renderer, const Mat4 &world, const Compound &set);
 
 // Preview only. Saved Scene wires and diagnostic readings use their own colors.
 constexpr uint32_t preview_wire_color(bool trigger, uint32_t alpha = 255) {
