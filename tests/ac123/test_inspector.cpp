@@ -333,7 +333,11 @@ void run_ac123_inspector_tests() {
     const auto second = split->parts.back().id;
     const auto merged = split->high_water + 1;
     CHECK(merged > first && merged > second);
-    index = 2;
+    CHECK(index == 2);
+    activate("Lock part");
+    CHECK(count() == 2 && !c.pending(id)->parts.front().locked && c.pending(id)->parts.back().locked);
+    activate("Lock part");
+    CHECK(count() == 2 && !c.pending(id)->parts.front().locked && !c.pending(id)->parts.back().locked);
     tools.other = 1;
     activate("Merge Boxes");
     CHECK(count() == 1 && index == 1);
@@ -363,7 +367,34 @@ void run_ac123_inspector_tests() {
     // The fitter reports the missed distance for this refusal, so check its limit and repair.
     CHECK(c.status.find("Distance ") == 0 &&
           c.status.find(" m exceeds 0.02 m. Allow more parts or split the mesh.") != std::string::npos);
+    // Stale settings refuse a split. A jump to the last part would still be a valid index.
+    c.options.radius = .45f;
+    activate("Split Box");
+    CHECK(unchanged() && index == 1 && c.status.find("Settings changed") == 0);
+    c.options.radius = .4f;
+    if (!unchanged()) return;
+
+    // A half turn around Z sends local +X toward smaller world X and the lower child ID.
     index = 2;
+    auto reversed = c.pending(id)->parts.back();
+    reversed.rotation = {0, 0, 1, 0};
+    CHECK(c.edit(reversed));
+    activate("Split Box");
+    CHECK(count() == 3 && index == 3);
+    if (count() != 3) return;
+    const auto *three = c.pending(id);
+    CHECK(three->parts.back().center.x < reversed.center.x && reversed.center.x < three->parts[1].center.x);
+    CHECK(three->parts.back().id < three->parts[1].id);
+    const auto rejoined = three->high_water + 1;
+    activate("Lock part");
+    CHECK(count() == 3 && !c.pending(id)->parts.front().locked && !c.pending(id)->parts[1].locked &&
+          c.pending(id)->parts.back().locked);
+    activate("Lock part");
+    CHECK(count() == 3 && !c.pending(id)->parts.back().locked);
+    tools.other = 2;
+    activate("Merge Boxes");
+    CHECK(count() == 2 && index == 2 && c.pending(id)->parts.front().id == merged &&
+          c.pending(id)->parts.back().id == rejoined);
     activate("Delete Pending Part");
     CHECK(count() == 1 && index == 1 && c.pending(id)->parts.front().id == merged);
     tools.low = {-5, 0, 0};

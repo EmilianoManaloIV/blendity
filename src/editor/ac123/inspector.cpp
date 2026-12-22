@@ -271,7 +271,8 @@ static bool selected_tools(Controller &c, ui::Context &u, ui::Layout &lay, const
     if (count >= set.limit) message(u, lay, "Increase the part limit before splitting.");
     else if (u.button(lay.row(), "Split Box")) {
       action.action = PartAction::Split;
-      c.gesture(p.id, action);
+      // PartTools appends the positive local half regardless of the children's ID order.
+      if (c.gesture(p.id, action)) index = count + 1;
       return true;
     }
     if (count > 1) {
