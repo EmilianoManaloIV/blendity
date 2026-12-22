@@ -327,11 +327,18 @@ void run_ac123_inspector_tests() {
     activate("Split Box");
     CHECK(count() == 2);
     if (count() != 2) return;
-    const auto second = c.pending(id)->parts.back().id;
+    // ADR 0202 retires both merge operands. Snapshot values before the gesture replaces the preview.
+    const auto split = c.pending(id);
+    const auto first = split->parts.front().id;
+    const auto second = split->parts.back().id;
+    const auto merged = split->high_water + 1;
+    CHECK(merged > first && merged > second);
     index = 2;
     tools.other = 1;
     activate("Merge Boxes");
-    CHECK(count() == 1 && index == 1 && c.pending(id)->parts.front().id == second);
+    CHECK(count() == 1 && index == 1);
+    if (count() != 1) return;
+    CHECK(c.pending(id)->parts.front().id == merged && c.pending(id)->high_water == merged);
 
     tools.low = {0, 0, 0};
     tools.high = {0, 1, 1};
@@ -340,10 +347,22 @@ void run_ac123_inspector_tests() {
     tools.high = {.05f, .05f, .05f};
     activate("Add Box");
     CHECK(count() == 2 && index == 2);
+    if (count() != 2) return;
+    const auto added = c.pending(id)->parts.back().id;
     activate("Merge Boxes");
     CHECK(count() == 2 && index == 2 && c.status.find("touching faces") != std::string::npos);
+    auto unchanged = [&] {
+      const auto *set = c.pending(id);
+      return set && set->parts.size() == 2 && set->parts.front().id == merged && set->parts.back().id == added;
+    };
+    CHECK(unchanged());
+    // The small added box alone cannot cover the shell. Refusing deletion must keep both IDs.
+    index = 1;
     activate("Delete Pending Part");
-    CHECK(count() == 1 && index == 1 && c.pending(id)->parts.front().id == second);
+    CHECK(unchanged() && index == 1 && c.status.find("Edit rejected") != std::string::npos);
+    index = 2;
+    activate("Delete Pending Part");
+    CHECK(count() == 1 && index == 1 && c.pending(id)->parts.front().id == merged);
     tools.low = {-5, 0, 0};
     tools.high = {-4, 1, 1};
     c.overlay.mode = OverlayMode::Collision;
