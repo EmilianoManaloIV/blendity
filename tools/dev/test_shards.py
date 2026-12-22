@@ -18,6 +18,7 @@ import os
 import re
 import subprocess
 import sys
+from pathlib import Path
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 TEST_MAIN = os.path.join(ROOT, "tests", "test_main.cpp")
@@ -40,6 +41,12 @@ SHARDS = [
 # registered as soon as its test file is present in the current checkout.
 WORKSHOP_GROUPS = ("source_content", "source1_model", "source1_map", "source2_model", "source2_map", "source_workshop")
 SHARDS[-1].extend(g for g in WORKSHOP_GROUPS if os.path.isfile(os.path.join(ROOT, "tests", f"test_{g}.cpp")))
+
+# Discover Auto Collider providers independently of the runner table so a
+# new test file without a corresponding group fails --check.
+AC123_GROUPS = sorted("ac123_" + path.stem[5:] for path in Path(ROOT, "tests", "ac123").glob("test_*.cpp")
+                      if path.is_file())
+SHARDS[-1].extend(AC123_GROUPS)
 
 # A pull request needs no native build when every changed path is documentation or agent metadata.
 # The changes job separately validates the known Codex configuration files.
@@ -65,6 +72,8 @@ def groups_in_source(path=TEST_MAIN):
     if not table:
         sys.exit(f"test_shards: no kTestGroups table in {path}")
     names = re.findall(r'\{\s*"([a-z0-9_]+)"\s*,', table.group(1))
+    # Match the runner's __has_include guards on partially integrated rounds.
+    names = [g for g in names if not g.startswith("ac123_") or g in AC123_GROUPS]
     return [g for g in names if g not in WORKSHOP_GROUPS or os.path.isfile(os.path.join(ROOT, "tests", f"test_{g}.cpp"))]
 
 
@@ -128,6 +137,8 @@ def self_test():
     # The real table against the real runner, then with one group taken out of the table and one put in twice.
     real = groups_in_source()
     expect("the real table", problems(real, SHARDS), [])
+    expect("one runner entry per Auto Collider provider",
+           sorted(g for g in real if g.startswith("ac123_")), AC123_GROUPS)
     expect("at least the 17 groups of round 492", len(real) >= 17, True)
     without = [[g for g in shard if g != "blockout"] or ["x"] for shard in SHARDS]
     expect("blockout removed is caught", any("'blockout' is in no shard" in p for p in problems(real, without)), True)
