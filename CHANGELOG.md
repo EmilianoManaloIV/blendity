@@ -1,5 +1,1284 @@
 # Changelog
 
+## Blendity 1.2.3
+
+Changes since the public 1.2.0 release include the 1.2.1 and 1.2.2 candidates.
+
+- Preview [Auto Colliders](docs/guides/auto-colliders.md) on a static mesh. Check doorway clearance and stair landings, adjust individual shapes, then apply the compound in one Undo step. Test the result with your player in the target engine.
+- Use Select Surface to pick connected flat faces. Offset Face follows the walls of a tapered solid. Delete and Heal can remove a simple raised or recessed feature and close the opening.
+- Rig Hair from Mesh keeps the scalp pivot and bone tips aligned under transformed parents. Applying the rig preserves custom spring settings.
+- Recovery history skips empty snapshots. Checkpoints with the same file size are compared through the last byte before duplicates are discarded.
+
+## 2026-12-21 (round 972): Align the Blendity 1.2.3 manuals and version references
+
+**Asked** Prepare the manuals and release notes for the Auto Colliders update.
+
+**Changed** Updated the edition on both manuals, the installation introduction, development credits, installer example and the editor version used when build metadata is absent.
+
+**Verification** Compare the rendered editions and the release summary with the application version and check the hosted packages.
+
+## 2026-12-21 (round 971): Prepare Blendity 1.2.3 for verification
+
+**Asked** Prepare the Auto Colliders release after repairing ramp fitting.
+
+**Changed** Set the editor version to 1.2.3. The four Live Link clients keep their independent 1.2.1 version.
+
+**Verification** Check the combined changes on Linux, macOS and Windows and verify the candidate archives before publication.
+
+## 2026-12-21 (round 970): Auto Colliders release checks
+
+**Asked:** Track verification for the integrated 1.2.3 candidate.
+
+**Changed (task 0970)**
+- Added a readiness checklist and a validator for independent reviews, platform checks, engine evidence and package hashes.
+- Added a fallback to Blender's GitHub mirror for missing colour data. The fetch checks the pinned commit and config before installation. It checks out only the colour subtree so unavailable fonts outside it cannot block checkout.
+
+**Checked:** Offline fixtures passed for primary and mirror fetches, retries, invalid data and required Git LFS files. Synthetic records exercise the validator. Joined candidate verification remains pending.
+
+## 2026-12-21 (round 969): Check a doorway, a crate and a stair landing
+
+**Added (task 0969)** A Learn walkthrough and guide to previewing static collision, checking blocked and clear segments, diagnosing skipped Jolt objects and checking engine delivery. The manual and both books include the advanced workflow and its limits.
+
+**Checked:** Checked the instructions against the editor source and both route examples against the controller tests. Joined editor and receiver walkthroughs remain pending.
+
+## 2026-12-21 (round 968): Compare Auto Colliders performance
+
+**Asked** Track preview and physics regressions and editor stalls after repeated edits.
+
+**Changed** Added matched benchmark comparisons and a headless door session with batch cancellation and resident memory checkpoints.
+
+**Verification** Performance results require paired Hub windows and a separate session capture.
+
+## 2026-12-21 (round 967): Check the Auto Colliders building across runtimes
+
+**Asked:** Check routes, triggers, saved shapes and receiver updates against independent expectations.
+
+**Changed (task 0967, ADR 0196)**
+- Added a native save and sweep regression and an offline comparison of captured building runs.
+
+**Checked:** Synthetic replay tests only. Joined native and receiver checks remain pending.
+
+## 2026-12-21 (round 0966): Auto Collider native build coverage
+
+**Asked:** Include Auto Collider modules and keep their checks individually selectable as tasks arrive.
+
+**Changed (task 0966)**
+- Added native module discovery to the Windows, Unix and CMake builds. Each available Auto Collider suite has an ac123_ group. Sanitizer shard 6 includes each available group once. The session stress section runs with --only ac123 when installed.
+
+**Checked:** Script and registration checks are recorded in the task. Joined native verification remains with the Hub.
+
+## 2026-12-21 (round 0965): Blender keeps compound collider metadata
+
+**Asked:** Preserve compound data across Blender save and reopen.
+
+**Changed (task 0965, ADR 0055)**
+- Blender Live Link keeps versioned collider geometry, transforms and physics flags on each linked object as metadata only. Replayed older edits cannot restore removed parts.
+- Live Link can reconnect after you reopen a saved Blender file in the same session.
+
+**Checked:** Python replay and Blender 5.2.2 background save, reopen, replacement and deletion. Joined sender verification pending.
+
+## 2026-12-21 (round 964): Unreal Live Link receives Auto Colliders
+
+**Asked:** Preserve simple collision, channels and overlaps across owner refreshes and reconnects.
+
+**Changed (task 0964, ADR 0203)**
+- Unreal accepts static primitive and convex snapshots with uniform responses per owner. Unsupported sets retire linked collision.
+
+**Checked:** Receiver contract inspected against the model and wire sources. Unreal replay and live physics verification remain pending.
+
+## 2026-12-21 (round 0963): Godot Live Link static collision
+
+**Asked:** Verify that linked doorways and transformed props behave as native Godot collision.
+
+**Changed (task 0963, ADR 0196)**
+- Negotiate static sets, validate the complete replacement and group matching solids and sensors. Preserve manual children and ignore stale updates.
+- Keep lights and cameras separate from generated collision when reconnecting or refreshing linked objects.
+- Reject fractional owner IDs before rounding can remove another object's collision.
+
+**Checked:** Godot 4.7.2 headless replay passed 30 checks, the 70-message smoke and native sender captures across reconnect. Live sender integration and joined suites remain pending with Hub.
+
+## 2026-12-21 (round 0962): Static Auto Colliders in Unity
+
+**Asked:** Map compound shapes and physics settings in Unity while preserving manual collision.
+
+**Changed (task 0962, ADR 0196)**
+- Unity Live Link accepts versioned static compounds, including convex hulls, triggers, material keys and layer masks. Unsupported replacements retire linked collision for the affected object.
+
+**Checked:** Isolated C# compilation against Unity 2022.3 and 6 assemblies and stream parsing. Licensed import, replay, joined suites and CI pending.
+
+## 2026-12-21 (round 961): Live Link collider updates by owner
+
+**Asked:** Keep linked collision current through edits, reconnects and removals.
+
+**Changed (task 0961, ADR 0203)**
+- Each compatible connection receives complete replacements for changed owners. Unsupported and stale sets clear linked collision. Moving sets clear until mass, inertia and receiver body binding can be verified. Older receivers keep singles and compatible cc1 messages.
+- The Console names the owner and client and labels queued sends unconfirmed. Receiver application requires separate evidence.
+
+**Checked:** Static checks of producer contracts, stream examples and send order. Native sender, socket and engine runs await Hub verification.
+
+## 2026-12-21 (round 0960): Check Auto Colliders before writing model files
+
+**Asked:** Identify omitted parts and catch stale geometry and unsupported collision properties before export.
+
+**Changed (task 0960, ADR 0196)**
+- Check installed compounds against the evaluated mesh, modifier mode, exported geometry and engine names. Cancel the model write with owner and part IDs on failure.
+- Compare decoded AC2 shape bounds in world space and generate named static convex meshes for OBJ, FBX and glTF. Curved shapes use polygon approximations. Moving, trigger, material and nondefault filter settings require a different transport.
+
+**Checked:** Clang syntax checks and independent static checks. Editor wiring, native export tests and receiver verification remain with the Hub.
+
+## 2026-12-22 (round 959): Review Auto Collider changes before applying
+
+**Asked:** Refit colliders after mesh edits and apply reviewed changes together.
+
+**Changed (task 0959)**
+- Advanced previews run on detached meshes. Opt into automatic refit to preview a change again after editing the mesh. Applying the result remains explicit.
+- Apply checks the evaluated mesh, prior component, settings and scene compound budget. Checked batch rows share one Undo step. Cancelling, switching scenes and stepping through history discard pending work.
+- Legacy compounds stay on the basic editing path. Advanced refit uses saved face associations. Renumbering vertices can break these associations.
+- Choose Moving Objects with an enabled dynamic or kinematic Rigidbody. Moving parts must be solid and share collision filters. Apply checks the body again for every selected owner.
+- Standard Play has no named physics materials. Apply refuses unresolved references and leaves saved data unchanged. Clear Material explicitly to inherit the body defaults.
+- Open Route clearance in the Inspector during an advanced preview. Check a supported world-space segment against the preview or require it until Apply. This does not test ground support or Play.
+- Protect multiple empty boxes in local coordinates or select an evaluated face number to exclude its entire independent closed shell. Clearance shows protected and excluded edges. Coverage, excess and overlap markers show sampled locations only.
+
+- Undo and Redo restore exact collision parts. A different edit after Undo allocates new part IDs above those already committed for that object in the open scene.
+
+- Advanced previews use both missed and excess distance limits in metres. Changing either limit invalidates the preview before Apply.
+
+**Checked:** Source and syntax checks only. See task 0959 for headless checks and pending joined verification.
+
+## 2026-12-21 (round 958): Choose a collision fit and preserve openings
+
+**Asked:** Compare valid Auto Collider previews by simulation cost and keep protected space clear after edits.
+
+**Changed (task 0958)**
+- The fitter checks final parts against protected volumes and sampled error limits before comparing simulation cost. A refused preview reports a repair and returns no partial compound.
+- Fresh previews can reuse a caller-provided cache. A refit reconciles persistent face IDs and locked parts before checking clearance again.
+
+**Checked:** Added native cases for cache parity, cost, padding, edits, locks and refusal. Joined execution is pending Hub verification.
+
+## 2026-12-21 (round 957): Batch Auto Collider previews
+
+**Asked:** Inspect failed fits and compare the cost of selected objects before applying a batch.
+
+**Changed (task 0957, ADR 0196)**
+- Keep failed results and their diagnostics visible separately. Show cost for all ready fits and the selected subset.
+- Start with auto-refit off. Recheck every selected object before handing the set to the editor for one Undo step. A stale fit clears the selection so a retry cannot silently apply fewer objects.
+
+**Checked:** Native batch and editor checks pending Hub integration.
+
+## 2026-12-21 (round 956): Inspect pending Auto Colliders
+
+**Asked:** Check presets and part overrides before applying collision changes.
+
+**Changed (task 0956)**
+- In Auto Colliders, open Advanced Preview to choose a preset, size the avatar and inspect pending parts. Adjust geometry, material, layer or trigger and lock a part before applying.
+- Preview selected objects together and choose which successful results to apply.
+- Expand the pending preview to edit boxes, protect empty space or exclude a closed shell by face. Check clearance along a supported segment using world coordinates. This tests the preview geometry only.
+- Choose Moving Objects for a Rigidbody in single or batch previews. If a saved advanced compound fails the geometry check, Jolt skips that object. Refit or remove the compound.
+- Set separate missed and excess distance limits in metres. Load saved fit settings or reset the selected preset. Protected openings and required routes remain in force.
+- After Split Box, the Inspector selects the half on the positive local axis so the next edit affects that half, even on a rotated box.
+- Named collider exports use the base mesh or LOD0 once. Refit stale collision geometry before exporting.
+
+**Checked:** See task 0956 for keyboard and integration verification status.
+
+## 2026-12-21 (round 955): Edit individual Auto Collider parts
+
+**Asked** Adjust a single collider, protect openings and mark faces to omit.
+
+**Changed** Part tools preview snapped edits, track selection by ID, lock and unlock parts and prepare a single change for Undo. Split halves a box along its own axis. Split and merge retire the original IDs and assign fresh IDs to every result. Merge requires adjacent boxes with matching cross-sections, orientations and physics settings. Protected boxes and excluded faces supply distinct outlines to the viewport.
+
+**Checked** Native tests and editor interaction checks await Hub integration.
+
+## 2026-12-21 (round 954): Inspect Auto Collider previews in the Scene view
+
+**Asked:** Isolate collision geometry and distinguish fit and route results without relying on colour.
+
+**Changed (task 0954)**
+- Draw the selected preview as collision wires or show depth-tested observations for coverage, excess, overlap, cost and clearance. Missing observations show Unknown.
+
+**Checked:** Static interface and whitespace checks. Native and live viewport checks pending Hub integration.
+
+## 2026-12-21 (round 953): Use Auto Colliders in Jolt Play
+
+**Asked:** Preserve custom collision shapes, triggers and filters in Play.
+
+**Changed (task 0953)**
+- Jolt uses validated saved parts, including convex hulls. Moving bodies require explicit opt-in and solid parts with matching filters and material properties.
+- Static triggers count overlaps without pushing bodies. Both collision masks must allow contact. Unresolved named materials and unsupported sets produce a warning and skip the set.
+- Without Jolt, Play warns that sphere physics ignores compound collision settings.
+
+**Checked:** See task 0953 for the status of contact, inertia, scale, material and filtering tests.
+
+## 2026-12-21 (round 952): Preserve Auto Collider edits across scene saves
+
+**Asked:** Keep fitted shapes, overrides and excluded regions when reopening a scene or duplicating an object.
+
+**Changed (task 0952, ADR 0196)**
+- Version two stores local part IDs, hulls, filters, triggers, physics material references, refit settings and face mappings in the existing Parts field. Duplicates take their new object ID on read. Legacy single colliders and cc1 data retain their format.
+- Opening a scene with conflicting compound records stops before replacing the current scene. Unrecognized payloads within the size limit stay available for recovery.
+
+**Checked:** Added scene round-trip and corruption tests. Joined native verification remains with the Hub.
+
+## 2026-12-21 (round 951): Scene budgets for Auto Colliders
+
+**Asked:** Reserve locked collision parts and show when a proposed scene exceeds its limits.
+
+**Added (task 0951, ADR 0196)**
+- Count shapes and estimate relative simulation work separately. Reserve locks across the scene before allocating whole groups in owner order. Report both overages without editing the preview.
+
+**Checked:** A Python reference model checked 46,875 combinations of locks and limits. Native budget and editor checks pending Hub integration. Simulation units are estimates.
+
+## 2026-12-21 (round 950): Cancel superseded Auto Collider previews
+
+**Asked:** Keep editing while a preview runs and discard outdated fits.
+
+**Added (task 0950)**
+- Run a detached fit on one worker per controller. Keep only the newest waiting request and deliver matching results on the editor thread.
+
+**Checked:** Native snapshot, cancellation and delivery tests await Hub execution.
+
+## 2026-12-21 (round 949): Reuse detached Auto Collider fits
+
+**Asked** Reuse repeated geometry without carrying edits or owner identity between instances.
+
+**Changed (task 0949, ADR 0196)** Added an optional in-memory cache for validated local fits. It compares evaluated geometry and settings, copies results for each owner and drops dirty regions or least recently used entries.
+
+**Checked** Clang checked the cache syntax against the 0932 headers. Four of five cache tests passed in the Hub MSVC release snapshot. The protected-space fixture now checks rejection of Caution before testing reuse with Pass. Hub rerun, integrated fitting and editor stress remain pending.
+
+## 2026-12-21 (round 948): Preserve collider edits across refits
+
+**Asked** Keep a hand-edited floor when widening a doorway.
+
+**Changed** Match collider parts by persistent source faces. Keep manual and locked shapes, retain parts outside the selection and stop when an edit loses its source or spans a selection boundary.
+
+**Verification** Added native checks for doorway width, exclusions, partial refits, orphaned changes and stable IDs through splits and merges. Joined execution is pending.
+
+## 2026-12-21 (round 947): Compare Auto Collider fitting profiles
+
+**Asked:** Choose a collision budget by object type and retain custom settings.
+
+**Changed (task 0947)**
+- Added eight [profile defaults](docs/tasks/0947-profiles.md#choosing-a-profile) with separate limits on missed and excess distance. Summaries show changed values and the original defaults.
+- A versioned record preserves the selected profile and effective settings. VRChat Quest sets a low part budget. Hardware performance remains unverified.
+
+**Checked:** Profile tests cover selection, overrides and saved records. See task 0947 for execution status.
+
+## 2026-12-21 (round 946): Walkable connections
+
+**Asked:** Check whether a player can reach a destination through connected walkable surfaces.
+
+**Changed (task 0946)**
+- Sweep supported links with the selected avatar dimensions. Prefer clear detours to tight shortcuts and check each stair lift and descent.
+- Return confirmed reachable samples. Report unknown if missing connections or unresolved sweeps prevent a decision.
+
+**Checked:** Added navigation cases for detours, crouching, steps, endpoints and incomplete coverage. Joined native checks remain with the Hub.
+
+## 2026-12-21 (round 945): Avatar clearance along routes
+
+**Asked:** Identify the first obstruction along a proposed player path.
+
+**Changed (task 0945)**
+- Added geometric capsule checks along continuous route segments. Results distinguish physical penetration from insufficient safety margin and list trigger contacts separately.
+
+**Checked:** Added tests for fitted openings, narrow turns, overhead beams, movement limits and malformed queries. Native verification remains with the Hub.
+
+## 2026-12-21 (round 944): Measure collider fit across openings
+
+**Asked:** Detect a blocked doorway even when the collider covers every face.
+
+**Changed (task 0944, ADR 0196)**
+- Compare area-weighted face samples with independent volume samples. Report excess and overlapping solid in cubic metres, sampling distances and obstructions at protected centers or route points.
+- Prevent false excess along shared triangle edges when compilers fuse floating-point operations.
+- Provide separate upper bounds in metres for profile limits, including corner displacement after padding.
+- Check constant-depth arched openings against sloped collider pieces, including missing piers and solids that fill the opening.
+- Preserve coplanar ramp corners when compilers fuse multiply-add operations.
+
+**Checked:** Independent fixture arithmetic, C++ syntax checks and isolated doorway and cube probes. Joined native checks pending.
+
+## 2026-12-21 (round 943): Simplify collider fits without filling openings
+
+**Asked:** Reduce redundant collision parts while keeping passages clear.
+
+**Changed (task 0943)**
+- Added a simplification step for detached proposals. It removes proven redundancy and joins axis-aligned boxes only when the resulting box covers exactly the same space.
+- Preserved manual parts, locks and different collision settings. If the fit still exceeds the requested limit, the step returns an explanation and no partial result.
+
+**Checked:** Added tests for narrow gaps, doorways, deterministic reduction and the 64-part ceiling. Integrated execution remains pending.
+
+## 2026-12-21 (round 942): Stair and ramp collider candidates
+
+**Asked:** Preserve stair treads and landings and offer ramp conversion by choice.
+
+**Changed (task 0942, ADR 0196)**
+- Added a detached fitter for closed rectangular steps, straight extrusions and ramps. Opt-in conversion slopes each regular flight separately, leaving flat turns and raised bases intact.
+
+**Checked:** An isolated Clang probe checked part counts and types for the normal and high stair and the two ramp fixtures in both modes, plus landing heights on L and U stairs. Joined native tests and route checks await Hub verification.
+
+## 2026-12-21 (round 941): Choose collision thickness for open surfaces
+
+**Asked:** Give walls, fences and floors collision depth without changing their visible geometry.
+
+**Changed (task 0941)**
+- The sheet fitter builds one convex collision part per planar convex face. Thickness can extend along the face normal, against it or equally to both sides.
+- The fit warns about nonmanifold connections and stops if a part might enter a protected opening. Conservative bounds can also stop a fit near a diagonal opening.
+
+**Checked:** See task 0941 for fixture coverage and pending joined verification.
+
+## 2026-12-21 (round 0940): Protect through openings in segmented walls
+
+**Asked:** Preserve passage space and user exclusions during collider fitting.
+
+**Changed (task 0940, ADR 0196)**
+- Detect straight passages through aligned wall segments, including stepped arches, raised windows and rotated tunnels. A back panel closes a recess.
+- Check proposed parts against openings and explicit exclusions. Reject incomplete or imprecise maps.
+
+**Checked:** A Python projection model matched a cell oracle on 1,000 generated layouts. Native acceptance and joined fitting checks await Hub verification.
+
+## 2026-12-21 (round 939): Convex pieces preserve collider openings
+
+**Asked:** Split concave solids without sealing known cavities.
+
+**Changed (task 0939, ADR 0196)**
+- Split closed triangle surfaces along face planes. Reject fits that exceed the part budget, change volume beyond tolerance or cover a protected point.
+
+**Checked:** Four isolated geometry cases passed against the 0932 validator. Joined platform suites and stress remain pending.
+
+<!-- ARCHITECTURE -->
+The convex fitter in scene/ac123/hulls.cpp clips oriented faces into a binary space partition. Each solid leaf becomes an outward triangle hull in owner coordinates. The caller assigns identifiers and rechecks protected volumes after padding.
+
+## 2026-12-21 (round 938): Fit rotated collider primitives
+
+**Asked:** Fit primitives to sloped and diagonal samples, including mirrored geometry.
+
+**Changed (task 0938)**
+- Added local box, capsule and sphere candidates for Auto Colliders. Box and capsule fitting compares aligned, edge and principal directions with deterministic ties.
+
+**Checked:** Isolated assertions and 300 generated fits plus reversed inputs passed against the 0932 model. Joined suites pending Hub integration.
+
+<!-- ARCHITECTURE -->
+| `fit_oriented` (`scene/ac123/oriented.*`) | Fits padded local primitives to sorted points for Auto Colliders | Corner edges and covariance eigenvectors | task 0938 |
+
+## 2026-12-21 (round 937): Refine Auto Collider box candidates near surfaces
+
+**Asked** Keep narrow architectural openings and identify features too small for the chosen sampling scale.
+
+**Changed** The adaptive candidate fitter splits at wall planes and refines cells near sloped geometry. It reports uncertain samples and discards incomplete fits when a limit is reached.
+
+**Verification** The isolated parity check compared 51 cell centres with the reference meshes. Joined native checks remain pending.
+
+## 2026-12-21 (round 936): Check mesh interiors before fitting Auto Colliders
+
+**Asked** Separate closed shells and cavities from sheets and intersecting surfaces.
+
+**Changed** Mesh analysis preserves evaluated face indices and reports boundary loops, handles, nesting depth and thin surfaces. Fitting can refuse uncertain interiors even when bounding boxes alone cannot distinguish contact from separation.
+
+**Verification** Task 0936 tracks isolated checks and the remaining integrated runs.
+
+## 2026-12-21 (round 0935): Negotiate complete collision sets
+
+**Asked:** Preserve openings and owner-local collision semantics when bridges have different capabilities.
+
+**Changed (task 0935, ADR 0203)**
+- Added an optional colliderSet v2 codec with bounded client offers, complete owner snapshots, decimal part IDs, reflected glTF geometry and explicit retirement. An unsupported set produces a clear and a diagnostic. Legacy single and cc1 output stays with the existing sender.
+
+- Fixed AC2 geometry spelling on libraries without floating-point to_chars. A quarter turn now uses the same shortest decimal as the golden replay, while values requiring nine digits retain them. Integer identities bypass geometry formatting.
+
+**Checked:** The isolated fixture script checked 18 JSON records, doorway gaps, mirrored hull volumes, a quarter-turn and large identity. On #551 f922bc7a, Linux passed the nine wire tests and macOS failed the owner-42 byte comparisons. Isolated arithmetic checks matched both v2 streams after the correction. Joined native reruns and bridge replay await Hub verification. No fitting algorithm or user interface changed in this round.
+
+## 2026-12-21 (round 0934): Reproducible Auto Colliders baseline
+
+**Asked:** Establish the cost of previewing, editing and simulating known Auto Colliders on the accepted 1.2.2 build.
+
+**Added (task 0934, ADR 0196)**
+- A standalone Windows driver and a Python runner freeze the machine, models, executable hashes and release settings before measuring single and repeated doors and a taper.
+
+**Checked:** Synthetic protocol tests only. Native suites, stress counts, accepted-build measurements and paired comparisons await Hub verification.
+
+## 2026-12-21 (round 0933): Auto Colliders reference scenes
+
+**Asked:** Give collision fitting and walkthrough tests the same reproducible geometry and independent answers.
+
+**Added (task 0933, ADR 0196)**
+- Generate dimensioned obstacles, a building and a 100-instance edit with fixed visit orders. Compare solid and empty regions, clearance boundaries and movement expectations independently of the fitter.
+
+**Checked:** Windows Python generation and witness checks passed for 30 cases, including five defect controls and bidirectional sweeps. Native suites and stress remain with the Hub for joined verification. No application code changed.
+
+## 2026-12-21 (round 932): Share Auto Colliders geometry and preview checks
+
+**Asked** Keep a fitted set tied to its source through edits, background work and target conversion.
+
+**Added (task 0932, ADR 0202)** A detached model validates owner-local IDs, primitive and convex parts, reflected transforms and legacy migration. Request tokens and cancellation guard the final preview check.
+
+**Checked** Model fixtures cover legacy and new records, malformed geometry and superseded requests. Native execution and joined integration are pending Hub verification.
+
+## 2026-12-21 (round 931): Prepare Blendity 1.2.2 for package verification
+
+**Asked** Package and verify the cumulative editor with the Studio, performance and hair updates.
+
+**Changed** Set the editor version to 1.2.2. The four Live Link bridges retain version 1.2.1 and their existing protocol.
+
+**Verification** The candidate uses clean builds and the release workflow's installer and launch checks. Public release requires a separate owner decision.
+
+## 2026-12-21 (round 930): Preserve hair rig placement and spring settings
+
+**Asked** Review hair rigging and fix confirmed failures.
+
+**Changed** Rig Hair from Mesh keeps the scalp pivot and bone tips aligned under transformed parents. Sparse sectors use the nearest viable strand so their vertices keep weights. Apply preserves custom spring settings. Undo and Redo update the list, and opening or creating a scene clears the old list.
+
+**Checked** Five regression cases cover manual tuning, Undo, reused scene IDs, transformed cards and sparse head skin replacement. The physics group passed on Windows and Linux.
+
+## 2026-12-21 (round 929): Reach the spring chain menu in the Rigging test
+
+**Asked** Repair the four failed Linux checks for changing a chain's kind.
+
+**Changed** The click test scrolls the Rigging panel until the chain control is visible before opening the list. The final selection now also checks that the chain is active. The editor and its spring simulation are unchanged.
+
+**Checked** The Linux reproducer placed the chain below the panel. The corrected test uses wheel input and real clicks for Soft, None, Ear and Hair.
+
+## 2026-12-21 (round 928): Isolate the benchmark test runner
+
+**Asked** Fix the paired benchmark test failure on Linux.
+
+**Changed** The synthetic runner now intercepts only the benchmark tools. Python can query the host processor without sending uname arguments to the probe fixture.
+
+**Checked** All 32 studio tests passed on Windows and Linux, including the evidence corruption checks.
+
+## 2026-12-21 (round 927): Measure References and Paint entry
+
+**Asked** Restore the two missing first-use measurements.
+
+**Changed** The survey follows the Research shortcut to Learn > References. It checks Paint entry on a new UV sphere after preparing the surface in a separate editor. The audit checks both attempts and the 100 ms verdict while keeping older reports distinct.
+
+**Checked** Both actions started twice on full and reduced Windows builds and reduced Linux. CSV and Markdown agreed. These shared-host checks establish coverage only.
+
+## 2026-12-21 (round 926): Check both faces of narrow stair gaps
+
+**Asked** Determine whether the L stair warning indicates a physical intersection.
+
+**Changed** The stress report compares every corner of both faces along each outward normal. It keeps the existing overlap warning and reports inconclusive clearance separately. No generated geometry changed.
+
+**Checked** Both flagged wall and riser pairs have a positive gap within the warning distance. The two tiny faces and one unresolved region remain. Tests cover translated, coincident, touching, warped, tilted and reversed faces.
+
+## 2026-12-21 (round 925): Endurance memory reports
+
+**Asked** Make memory growth in a two-hour editing run easier to verify.
+
+**Changed** An offline tool checks the completed run and reports median memory by interval, peak memory, sampling gaps and recorded Console history counts. It leaves the original files unchanged.
+
+**Checked** Recalculated the earlier Windows run independently. Both methods found a 58.56 MiB rise in median resident memory. That run lacks Console counts, so the report flags the missing evidence.
+
+## 2026-12-21 (round 924): Faster strokes on dense meshes
+
+**Asked** Reduce the cost of projecting a paint brush onto a dense surface.
+
+**Changed** CPU workers now find triangles under the brush together. The editor applies paint in the same order as before, including mirrored strokes.
+
+**Checked** On a 100k-face sphere, median frame time during a stroke fell from 42.2–43.5 to 38.6–40.1 ms. Preview frames and committed paint matched the original. A mirrored stroke and Undo also passed on a 131,072-triangle sphere. The 16.7 ms target remains open.
+
+## 2026-12-21 (round 923): Console history on demand
+
+**Asked** Reduce repeated memory use when opening editors after a long session.
+
+**Changed** A new editor reads the last status message and loads older messages when you open the Console log. Clearing the log invalidates old Fix buttons waiting to appear. Repeated warnings in one frame keep the local Fix.
+
+**Checked** After 100,000 extra messages, the first frame with the Console hidden copied one line. Opening the Console restored the full history. The first open takes more work. Windows and Linux editor and interface tests passed.
+
+## 2026-12-21 (round 922): Faster sampling on painted surfaces
+
+**Asked** Reduce shading time during live paint strokes while keeping the preview current.
+
+**Changed** Interior samples read adjacent 8-bit pixels directly. Four identical pixels need only one colour conversion. Each sample reads the current image, including edits to alpha.
+
+**Checked** Compared filters, seams, wrap modes and single-channel edits against direct sampling. The 100k-face stroke matched all 42 reference frames and shading took less time in all four paired runs.
+
+## 2026-12-21 (round 921): Large live paint updates
+
+**Asked** Reduce the time spent updating smaller texture levels during a brush stroke.
+
+**Changed** Large affected bands share row filtering across existing workers. Small updates stay on the calling thread.
+
+**Checked** All 63 comparisons passed. With four threads, refreshing all rows of a 1024² image fell from 11.70 to 4.14 ms in the isolated comparison. Small updates stayed within control noise.
+
+## 2026-12-21 (round 920): Account for paint snapshots in surface jobs
+
+**Asked** Explain the memory held by private paint images while a surface updates.
+
+**Changed** The memory report counts the image objects and pixel buffers copied for a
+surface job, including nested layers and masks. The count remains until the editor
+releases the job. It excludes allocator overhead and images loaded later by the worker.
+
+**Checked** Added a regression for surfaces with and without paint, shared source
+images, nested paint and mask copies, and completed jobs waiting for the editor.
+All 12 checks passed on Windows and Linux, including a Linux sanitizer run.
+
+## 2026-12-21 (round 919): Live texture paint at a distance
+
+**Asked** Make paint visible while dragging on objects whose textures are scaled down.
+
+**Changed** Brush strokes refresh the affected rows at every texture scale. GPU views receive the updates together. A surface that finishes loading during the stroke shows the paint already applied. Two rapid brush presses no longer move the camera.
+
+**Checked** Compared mip levels against fresh textures, read back GPU rows, and exercised the first press, continued dragging, cancellation, a delayed surface, release and Undo.
+
+## 2026-12-21 (round 918): Measure the first visible paint dab
+
+**Asked** Distinguish feedback during a stroke from the committed surface.
+
+**Changed** The stress survey samples the rendered sphere under the brush on the press frame. It runs an immediate stroke and another after the surface is ready. Each uses its own editor and surface.
+
+**Checked** A neutral brush with changing coverage did not count as a visible red dab. A missing scene sample or missed press is reported separately from release.
+
+## 2026-12-21 (round 917): Spin and dense overlap checks
+
+**Asked** Reduce the delay before the first frame of a spun mesh.
+
+**Changed** Dense edge grids can now use several workers even when all occupied cells previously fit in one batch. The editor still reports all overlaps in the same frame.
+
+**Checked** The full edge and vertex overlap lists matched the reference twice. Median first use fell from 127.05 to 74.50 ms on the four-thread survey sphere.
+
+## 2026-12-21 (round 916): Match viewport shadow projections
+
+**Asked** Investigate the tilted local-axis material difference between CPU and GPU views.
+
+**Changed** Both views fit eligible shadow casters to the same snapped projection.
+Small movements within a bucket keep the projection stable on both devices.
+
+**Checked** Added a projection comparison for a tilted cube moving within and across
+snap buckets. All eight checks passed. With 0915 the tilted cube agrees within three levels on 99.99% of the measured pixels, up from 98.89%.
+
+## 2026-12-21 (round 915): Viewport shadow depth bias
+
+**Asked** Investigate differences between CPU and GPU lighting on a normal-mapped sphere.
+
+**Changed (task 0915)** GPU viewport shadow maps now use the same resolution-dependent depth bias as CPU maps.
+
+**Checked** Both resolutions passed. With 0916 the normal map agrees within three levels on 99.98% of the measured pixels, up from 97.31%.
+
+## 2026-12-20 (round 0914): Delete and Heal
+
+**Asked:** Remove a raised boss or recessed pocket without leaving a hole.
+
+**Added (task 0914)**
+- Delete and Heal replaces a single convex planar cap and its straight quad walls with a selected patch on the surrounding plane. It checks the swept volume for obstructions and refuses ambiguous geometry without deleting faces.
+
+**Checked:** Focused modeling tests and existing Push/Pull cases passed on full and reduced Windows and reduced Linux. Joined stress verification remains open.
+
+## 2026-12-20 (round 913): Select a flat surface
+
+**Asked:** Treat a split planar surface as one selection while preserving its authored data.
+
+**Added (task 0913)**
+- Select Surface expands a face selection across connected flat polygons, including adjacent material slots. It leaves disconnected islands and bends alone.
+
+**Checked:** Full and reduced Windows and reduced Linux passed the focused modeling cases for seam crossing, topology, Undo and invalid inputs.
+
+## 2026-12-20 (round 912): Offset Face on tapered solids
+
+**Asked:** Move a flat face or patch while keeping its neighbours on their planes.
+
+**Added (task 0912)**
+- Offset Face slides cap corners along the intersections of planar walls. Select the whole cap, including any splits, and enter a signed distance along its normal. Topology and attributes stay in place.
+- Use a free patch or a full ring of convex walls with one wall per cap edge. Ambiguous corners, possible contact and moves that would fold a face are refused.
+
+**Checked:** Focused modeling tests and existing Push/Pull cases passed on full and reduced Windows and reduced Linux. Joined stress verification remains open.
+
+## 2026-12-21 (round 911): Release check
+
+**Asked:** Review release readiness for 1.2.2.
+
+**Changed (task 0911)**
+- Recorded the comparison base, outstanding platform and verification checks, and package handoff.
+
+**Checked:** The provisional base remains open. Release approval is on hold.
+
+## 2026-12-20 (round 910): Compare restored packages and screenshots
+
+**Asked:** Make rollback verification reproducible and explain screenshot differences.
+
+**Added (task 0910)**
+- Compare files and RGB pixels in two independent scratch installations. Flag even timing-only differences for review. Record the focused checks and direct face editing instructions in the performance notes.
+
+**Checked:** Four offline tests and a replay of the previous rollback. The 1.2.2 package rehearsal remains open.
+
+## 2026-12-20 (round 909): Record full stress and mixed editing runs
+
+**Asked:** Keep reproducible evidence for the full stress registry and two hours of mixed editing.
+
+**Changed (task 0909, ADRs 0123 and 0134)**
+- The verification runner records scratch logs, memory samples, incomplete sections, device gaps and reported waits. It checks the joined editor test's cycle sequence, duration and check count.
+- Full sweeps select one named section per fresh project. Native and sanitizer groups read fixtures from the source checkout and flag omitted comparisons.
+
+**Checked:** 33 synthetic tests passed. Exact textures ran one section and an unknown selector exited 2. Joined benchmarks remain open.
+
+## 2026-12-21 (round 908): Combined editor workflows
+
+**Asked:** Check editing, file handoff and animated views together.
+
+**Changed (task 0908)**
+- Replay dense mesh editing, paint and Undo, export a reopened scene, then cancel a bake and open a separate project.
+- Check both CPU Scene views while scrubbing a layered armature.
+
+**Checked:** Full Windows passed 34 editor and 29 two-view assertions. Seven editor cycles passed 226 checks. Joined benchmarks remain open.
+
+## 2026-12-20 (round 907): Explain a slow frame from a local performance log
+
+**Asked:** Identify where a recorded action spent its longest frame.
+
+**Changed (task 0907)**
+- Set BLENDITY_FRAME_PHASES=1 before launch for detailed perf marks. The offline report links each action to its log line and separates stalls with no frame. Default recordings keep the existing 5 ms threshold.
+
+**Checked:** Performance suite checks and 30 offline tests passed. Reduced Windows passed 12 native checks per mode.
+
+## 2026-12-20 (round 0906): Release stale textures after failed reloads
+
+**Asked:** Reduce retained image memory while preserving active resources.
+
+**Changed (task 0906)**
+- When a changed or removed image fails to reload, the cache releases its stale copy.
+  Materials still using the old image keep it.
+
+**Checked:** Full Windows passed 229 checks over 20 image replacement cycles. Joined benchmarks remain open.
+Windows and Linux runs and independent verification are pending.
+
+## 2026-12-20 (round 905): Background job recovery
+
+**Asked:** Keep the editor responsive when background work fails or restarts.
+
+**Changed (task 0905)**
+- Restore the caller's background status when a job throws, so subsequent edits can schedule work normally.
+- Leave the built-in worker pool available to start after raising a one-thread CPU limit. Single-chunk loops skip worker startup.
+- Add developer profiling zones for worker startup, background execution and waits for built-in workers.
+
+**Checked:** 15 joined full Windows checks passed for failure, pool startup and bake lifecycle. Joined benchmarks remain open.
+
+## 2026-12-20 (round 904): Live Link mesh queue
+
+**Asked:** Bound queued mesh work during repeated updates and preserve the final scene across clients.
+
+**Changed (task 0904)**
+- Discard queued meshes for removed objects and levels. Remove obsolete queue entries before replacements enter the worker queue.
+- Clear waiting mesh snapshots when a new session replaces all previous clients.
+
+**Checked:** The focused full Windows two-client Live Link check passed all 63 assertions. Joined benchmarks remain open.
+
+## 2026-12-20 (round 0903): Project recovery history
+
+**Asked** Keep the last valid checkpoint available during repeated autosaves.
+
+**Changed (task 0903)**
+- Ignore empty snapshots when listing and pruning recovery history. Compare same-size checkpoints in 64 KiB blocks, including the final partial block.
+
+**Checked** 29 checks per Windows configuration passed for repeated binary data, a final-byte edit, stale history and blocked storage. Linux and timing remain pending.
+
+## 2026-12-20 (round 902): Import and export mesh records
+
+**Asked:** Reduce repeated work when opening and exporting assets.
+
+**Changed (task 0902)**
+- OBJ reading resumes after each parsed index. FBX conversion reserves mesh storage from decoded counts. ASCII point PLY reading skips metadata rows without storing them.
+- GLB and glTF exports group faces or baked triangles for meshes with more than two material slots and convert UVs in temporary vertex buffers.
+
+**Checked:** 38 checks passed per Windows configuration including sparse material slots and paired UV sets. Joined benchmarks remain open.
+
+## 2026-12-20 (round 901): Check Play collision and recovery under load
+
+**Asked:** Check large rigid body scenes, fitted passages and stairs, and a minute of impact recovery.
+
+**Changed (task 0901)**
+- Play reads dynamic body position and rotation together. A valid explicit collider avoids collecting unused hull points.
+- Added Jolt checks for 2,000 and 5,000 bodies, doorway clearance, capsule hops up and down straight, L and U stairs, and joint limits after an impact. The hops use test velocities and do not exercise controller input.
+
+**Checked:** Full Windows passed 7368 physics assertions. Joined benchmarks remain open.
+
+## 2026-12-20 (round 900): Layered motion playback
+
+**Asked:** Reduce repeated work while scrubbing, playing and baking layered character animation.
+
+**Changed (task 0900)**
+- Layers on the same armature now share its rest mapping for one sample. A bar without a crossfade writes channels directly to its destination.
+
+**Checked:** Full Windows passed 5354 animation assertions. Joined benchmarks remain open.
+
+## 2026-12-20 (round 899): Preview lighting and planar reflections
+
+**Asked:** Measure lighting refinement and repeated reflections while preserving brightness, occlusion and color.
+
+**Changed (task 0899)**
+- A single mirror counts matching pixels directly. Full-size captures flip columns without dividing each pixel coordinate. The gather timing log identifies the backend that processed each card's samples.
+- The lighting checks compare repeated mixed reflections, cap the fixture's target storage and report preview stages, CPU tracing and directional bounce separately.
+
+**Checked:** All 96 focused Windows lighting checks passed. Joined benchmarks remain open.
+
+## 2026-12-20 (round 0898): Lightmap filter memory
+
+**Asked** Reduce peak host memory during large bakes while preserving lighting and coverage.
+
+**Changed (task 0898)**
+- Release copied sample buffers before filtering, skip unused filter inputs and reuse the clamped gather for indirect light. Optional bake diagnostics report resident memory and buffer sizes.
+
+**Checked** 290 checks passed each on full Windows and reduced Windows and Linux, including 20 CPU bake, cancellation and lighting-data reopen cycles. Heavy bake measurements and full project checks remain pending.
+
+## 2026-12-20 (round 897): Line Art depth and crease checks
+
+**Asked:** Reduce Line Art processing while keeping the same edge detail.
+
+**Changed (task 0897):** Line Art stops looking for a straighter tangent once it finds zero bend. It skips the reciprocal depth calculation where linear depth already rules out a silhouette.
+
+**Checked:** All 33 focused full Windows filter checks passed. Joined benchmarks remain open.
+
+## 2026-12-20 (round 896): Live texture normals and axis materials
+
+**Asked** Reduce redundant work in material shading and texture generation.
+
+**Changed** Live normal samples blend only height for stacks with a single unmasked height generator such as Bricks. Generator passes check mapping once, and blended axis parts share projection weights.
+
+**Checked** Added comparisons for live normals, four texture maps and axis shading with a Toon parent. Runtime checks, frame comparisons and timings await Hub verification.
+
+## 2026-12-20 (round 895): Checking GPU devices in the background
+
+**Asked:** Keep the editor responsive when opening Render or listing devices for the first time.
+
+**Changed (task 0895)**
+- Render displays progress while checking cards. The interactive `gpu list` command reports the results in the console when ready. Both share Vulkan discovery with viewport and renderer startup.
+- Viewport opening returns its result to the editor thread. OptiX diagnostics reuse the card inventory, and pipeline statistics exclude caches the driver rejected.
+
+**Checked:** Added a concurrent device discovery test. See task 0895 for pending build, hardware, fallback and latency checks.
+
+## 2026-12-20 (round 894): Large Scene view submissions
+
+**Asked:** Reduce redraw time on scenes with many objects.
+
+**Changed (task 0894):** The CPU rasterizer tests object bounds in the existing parallel transform pass. It still submits visible objects in their original order.
+
+**Checked:** All 30 focused Windows visibility checks passed including fully culled submissions. Joined benchmarks remain open.
+
+## 2026-12-20 (round 893): UV unwrap and island grouping
+
+**Asked:** Reduce temporary storage during large unwraps and repeated work during Smart UV Project.
+
+**Changed (task 0893)**
+- LSCM packs solved charts directly so coplanar strips remain separated by marked seams.
+- LSCM supplies only the lower triangle to Eigen and allocates conjugate gradient workspace only when that solver runs.
+- Smart UV Project groups connected faces for all projection directions together and leaves marked seams in place.
+
+**Checked:** Full Windows passed 201 LSCM and 18 Smart UV checks. The earlier 49 LSCM failures also reproduced with the baseline UV object. Joined benchmarks remain open.
+
+## 2026-12-20 (round 892): Long paint strokes keep every dab
+
+**Asked:** Separate first-dab feedback from the finished material and preserve stroke results.
+
+**Changed (task 0892)**
+- Paint allocates snapshot storage when Smudge or Blend needs it. Edge padding uses one scratch mask and limits later scans to the range reached by the preceding pass.
+- Long strokes now keep dab 255, refresh Smudge snapshots and follow turns when the dab counter wraps.
+- The sculpt and paint survey checks preview and committed texture separately and exercises vertex colour and Sketch pen strokes.
+
+- The grain command accepts a spaced image path with an optional scale, keeps the previous brush on a failed load and accepts uppercase OFF.
+
+**Checked:** Full and reduced Windows, reduced Linux and a sanitizer build passed all 24 brush assertions. Full Windows also passed 12 padding checks. Joined benchmarks remain open.
+
+## 2026-12-20 (round 891): Sculpt brush filtering
+
+**Asked:** Reduce work during strokes on dense meshes while preserving brush samples and Undo.
+
+**Changed (task 0891)**
+- Sculpt reuses the brush hit lists to filter each symmetry pass. Fully protected vertices skip front-face and brush image checks when sculpting. Mask painting still reaches protected areas.
+
+**Checked:** All 19 focused sculpt checks passed with full Windows libraries. Joined benchmarks remain open.
+
+## 2026-12-20 (round 890): Reuse temporary storage when computing Mesh Deform weights
+
+**Asked:** Reduce the cost of first applying Mesh Deform while keeping later cage edits accurate.
+
+**Changed (task 0890)**
+- Reused temporary arrays across rows of weights and sine values within each triangle.
+- Added a comparison of 20,002 deformed vertices after cage and mesh edits against a fresh binding.
+
+**Checked:** Reviewed cache invalidation and scratch lifetime. Both Windows configurations passed 16 checks. Linux and performance verification remain open.
+
+## 2026-12-20 (round 889): Compare Blockout door edits with full rebuilds
+
+**Asked:** Measure Field edits on interiors and track the narrow gap at an L stair.
+
+**Added (task 0889):** A focused stress run compares each door move with a full rebuild and checks which clusters were reused. The selected L-stair case reports distances between flagged faces and counts tiny faces and unresolved regions.
+
+**Checked:** Full Windows verified cluster reuse and reproduced the two tiny faces and unresolved exact region at L stair 442. Joined benchmarks remain open.
+
+## 2026-12-20 (round 888): Keep curved edits from leaving zero-area faces
+
+**Asked:** Isolate curved modeling failures and classify Push/Pull overlaps.
+
+**Changed (task 0888)**
+- Stop a recess border before its wall pinches shut, remove quads collapsed by welding opposite corners and join retraced bevel arcs.
+- Record each Push/Pull overlap by input, selection, distance, scale and contact, with skipped checks counted separately.
+
+**Checked:** 3441 joined Windows checks passed. The full curved workload dropped from six problems to zero across 5032 operations and from 67 to 66 overlap cases. The same 394 Push/Pull overlaps remain. Joined benchmarks remain open.
+
+## 2026-12-20 (round 887): First use of Grid, Array and Spin
+
+**Asked:** Keep the first operation within 100 ms and preserve editing and history.
+
+**Changed (task 0887)**
+- Grid and Array use the first preview produced by the operator. Grid batches neighbour cuts where edge marks and corner colours need no transfer. Array checks matching face normals once per outline. Spin shares rotations across vertices and identifies isolated vertices while creating strips.
+
+**Checked:** 1273 joined Windows checks passed, including exact Grid positions and Spin history. Joined benchmarks remain open.
+
+## 2026-12-20 (round 886): Dense Edit Mode vertex picking
+
+**Asked:** Measure entry through the first usable pick on a 500k-face sphere.
+
+**Changed (task 0886)**
+- Split dense vertex projection and depth checks across workers. Equal-distance hits keep the first visible vertex in mesh order.
+- Skip sharp-edge searches on unmarked cages and add developer profiling zones for entry, CPU overlays and picking.
+
+**Checked:** Full and reduced Windows passed 16 checks each for picking, cage colors, editing and Undo. Linux, rendered overlays and paired measurements remain pending.
+
+## 2026-12-20 (round 885): Project and Inspector searches
+
+**Asked:** Avoid repeating list work when panel contents stay the same.
+
+**Changed (task 0885)**
+- Project keeps matching file paths between listing or search changes and draws only rows touching the pane. Range selection still includes offscreen files.
+- Inspector reuses matching field labels while reading live values. Hierarchy skips a duplicate search conversion.
+
+**Checked:** 133 reduced Windows checks passed including Inspector focus, Project rename and Hierarchy name visits. Joined benchmarks remain open.
+
+## 2026-12-20 (round 884): Object selection through Undo
+
+**Asked:** Keep large object selections and their history responsive.
+
+**Changed (task 0884)**
+- Duplicate and Delete look up selected parents only when filtering descendants. Undo restores selection order and the active object. Redo counts restored snapshots against the history budget.
+
+- Opening or creating a scene discards pending history from the previous scene.
+
+**Checked:** 37 joined full Windows checks passed for selection, Undo, Redo and scene replacement. Joined benchmarks remain open.
+
+## 2026-12-20 (round 883): Scene opening
+
+**Asked:** Trace project opening through the first usable selection.
+
+**Changed (task 0883)**
+- Reuse temporary storage while reading scene lines and avoid copying long quoted values. Add developer profiling zones for recent projects, file reads, scene parsing and material relinking.
+
+**Checked:** Added a scene round-trip test covering long material fields, wide rows, invalid input and reopening. 15 checks passed on both Windows configurations and reduced Linux. Paired measurements remain open.
+
+## 2026-12-20 (round 882): Distinguish missing stress measurements from completed work
+
+**Asked:** Reconcile the 0872 registry and identify missing measurements before comparing performance.
+
+**Changed (task 0882)**
+- Report cold starts, UI uploads, GPU splats, reduced-library gaps, window placement and denoiser fallback in the audit. Validate Smart UV Project timings in milliseconds.
+- Accept a separate reviewed receipt directory as a baseline and flag historical Markdown comparisons for review.
+- Flag a paired section as incomplete when any valid baseline timing lacks a finite, nonnegative candidate value.
+
+**Checked:** All 30 studio tooling tests passed. Archived replays validated 67 receipts per platform with 606 unmatched Windows rows and 520 unmatched Linux rows. Fresh platform baselines remain pending.
+
+## 2026-12-20 (round 881): Recheck studio comparison inputs and frame evidence
+
+**Asked:** Separate first use from repeats and detect incomplete or mismatched comparisons.
+
+**Changed (task 0881)**
+- Studio comparisons verify the project manifest, scene, OBJ, hardware and raw route logs. Receipts identify the CPU path and synchronous frame completion. Reports list unmeasured paths.
+
+**Checked:** 12 offline Python tests passed with simulated collection and invalid receipts. No native stress or timing run for this tooling change.
+
+## 2026-12-20 (round 880): Establish the 1.2.2 performance and stability baseline
+
+**Asked:** Coordinate the approved performance and stability work across the application.
+
+**Changed (task 0880)**
+- Recorded the comparison base, task owners, dependencies and verification criteria for 32 tasks.
+
+**Checked:** Compared the task numbers against tracked history and checked the index against the approved engineering breakdown.
+
+## 2026-12-20 (round 879): Layer motion over a base clip
+
+**Asked:** Layer motion over a base clip.
+
+**Changed (task 0879, ADR 0200)**
+- Use Motion Layer in Sequencer to add an upper-body gesture to a walk, fade it and bake a separate clip before IK.
+- Keep layers active when the previous frame puts the feet above the hips.
+
+**Checked:** Task 0879 records the controls and verification status.
+
+## 2026-12-20 (round 878): Audition moves on a humanoid
+
+**Asked:** Audition moves on a humanoid.
+
+**Changed (task 0878, ADR 0199)**
+- Preview on a neutral or selected skeleton, check mapping and save to a separate clip.
+- Audition uses the rig's rest pose for mapping even when the character is upside down.
+
+**Checked:** Task 0878 records the controls and verification status.
+
+## 2026-12-20 (round 877): Browse offline moves in Animation
+
+**Asked:** Browse offline moves in Animation.
+
+**Changed (task 0877, ADR 0199)**
+- Find an original walk or a wave, review local motion packets and open Mixamo in your browser.
+- Reject incomplete or combined key rows during local motion review.
+
+**Checked:** Task 0877 records the controls and verification status.
+
+## 2026-12-20 (round 876): Planted feet and impact recovery
+
+**Asked:** Check foot contacts, flight and a character recovering after an impact.
+
+**Changed (task 0876, ADR 0198)**
+- Added checks for the solved foot and its target on level ground and an 18 cm step, clip preservation after Undo, and motor recovery after a hit.
+
+**Checked:** Regression fixtures added. See task 0876 for verification status and limits.
+
+## 2026-12-20 (round 875): Multiple rigs and secondary motion
+
+**Asked:** Check hair and soft tissue stability across rigs and frame rates.
+
+**Changed (task 0875, ADR 0201)**
+- Reserve room for all participating armatures before the hair solver borrows their collision lists.
+- Added independent four-, five- and eight-rig collision cases, repeated PMX character import, timed swing comparisons and jiggle checks.
+
+**Checked:** Linux AddressSanitizer reproduced a use after free with five and eight rigs. After the fix, four, five and eight rigs passed all 1,275 focused checks. See task 0875 for scope.
+
+## 2026-12-20 (round 874): Room probes and planar reflections
+
+**Asked:** Refresh a room without rebaking all lighting and preview moving objects in flat mirrors.
+
+**Changed (task 0874)**
+- Create a Reflection Probe from Light, inspect all six stored faces and refresh just that probe.
+- Keep the previous capture if a real-time light or surface map changes during refresh.
+- Create a Planar Reflection for an opaque mirror or floor. Deferred Scene and Game views each update up to two visible surfaces at the chosen quality.
+
+**Checked:** Four lighting fixtures cover editing, persistence, probe selection and view-dependent captures. A separate Vulkan check covers CPU drawing for a visible mirror and the return to GPU drawing when disabled. See task 0874 for execution status.
+
+## 2026-12-20 (round 873): Textured emission
+
+**Asked:** Make textured emitters predictable on neutral surfaces and detect changed lighting inputs.
+
+**Changed (task 0873)**
+- Pick mesh lights using the mean linear color multiplied by each emission channel. A bright outer pixel in an odd-sized image can now contribute even when the smallest mip level is black.
+- Unlit Checker and Noise materials can cast light even when only their second color is bright.
+- Preview and saved lighting keys include the emitting texture, color space and mapping settings.
+
+**Checked:** Added a dark-room panel fixture with separate CPU paths, a conditional GPU gather and interactive preview checks. See task 0873 for execution status.
+
+## 2026-12-20 (round 872): Registered stress coverage
+
+**Asked:** Account for every stress workload on the reviewed release build.
+
+**Added (task 0872):** Read the native registry, isolate requested sections and check the raw progress markers and reports. Preserve indented CSV labels and accept horizontal whitespace before progress markers. Separate rates, counts and vertex group checks from durations. Rank timing rows and preserve budget and regression findings.
+
+**Checked:** Offline fixtures cover overlapping selectors, missing reports, skipped hardware, quick runs, completion markers splitting console notes, mismatched CSV rows and thread counts, unmatched timings and problem counts in tables and notes. All 67 sections ran on full Windows and reduced Linux. Both audits require review for outstanding findings and incomplete hardware coverage. Supplemental tests checked Godot materials, stair support, lighting, motion and recovery. Three visible mirrors stayed within the two-capture limit across 3,744 headless CPU draws.
+
+## 2026-12-20 (round 871): Preview collision parts before applying them
+
+**Asked:** Fit editable collision shapes around static geometry while keeping passages open.
+
+**Changed (task 0871)**
+- In the Inspector, Auto Colliders previews boxes, spheres and capsules, with a part limit, padding, wire outlines and sampled coverage. Check narrow openings before applying a sampled fit.
+- Edit individual parts and apply the compound in one Undo step. A refit preserves matching manual changes. If the budget is too low, the fit stops without merging across empty space.
+- The Inspector keeps the current Scene image after unrelated edits and refreshes collision outlines when previews change.
+
+**Checked:** Added physics and editor fixtures for doorways, tread support, saved overrides and Undo. The keyboard test returns to Add Component before checking Ctrl+K. See task 0871 for verification status.
+
+## 2026-12-20 (round 870): Choose a native texture size
+
+**Asked:** Show dimensions, resolution and download size before saving textures.
+
+**Changed (task 0870, ADR 0195)**
+- Materials > Online lists supported native PNG sizes within transfer and memory limits. Saved credit records exact image dimensions and color roles. A mismatched map set fails before import.
+- Grayscale and RGB PNG images keep their transparent color when saved offline.
+
+**Checked:** See task 0870 for offline fixture coverage and joined verification status.
+
+## 2026-12-20 (round 869): Choose a source for materials and images
+
+**Asked:** Find additional free materials and check the source of standalone images.
+
+**Changed (task 0869, ADR 0195)**
+- Window > Materials > Online now offers Poly Haven PBR textures and separate Openverse image discovery alongside ambientCG. A Commons image requires matching source and CC0 evidence. Uncertain results stay links.
+
+**Checked:** Provider metadata inspected. The offline Source Page fixture checks the tooltip and selected destination without launching a browser. Offline fixture execution is tracked in task 0869.
+
+## 2026-12-20 (round 868): Keep doorways open across engine bridges
+
+**Asked:** Preserve fitted collision shapes across export, edits and reconnects.
+
+**Changed (task 0868)**
+- Live Link sends individual collision parts to Unity, Godot and Unreal. Blender keeps the compound as metadata. Older receivers see no single shape across the opening.
+- Export skips the compound when the exported mesh differs from the fit. To include shapes fitted after modifiers, enable Apply Modifiers.
+
+**Checked:** Blender 5.2 replay passed with 70 messages and 23 objects. Unity replay requires an active Editor license. See the task record for additional platform checks.
+
+## 2026-12-20 (round 867): Model exchange warnings and round trips
+
+**Asked:** Show what a model export can lose and check the results against a known shape and rig.
+
+**Changed (task 0867)**
+- Export options summarize format limits. The project guide lists the files to keep together and checks for the receiving editor.
+- Reopening a Blendity Z-up OBJ restores the original orientation. Mixed flat and smooth faces keep their individual settings. OBJ materials with overlapping name suffixes retain separate identities.
+- A text USD mesh with every face assigned through subsets no longer gains an empty leading material slot when there is no default binding.
+
+**Checked:** Added local file, material and animation cases for the Hub to run. External editor verification is separate. See task 0867.
+
+## 2026-12-20 (round 866): Studio CPU baseline
+
+**Asked:** Measure project entry, mesh edits, drawing, procedural texture close-ups, UV packing and import.
+
+**Added (task 0866):** A headless CPU benchmark with isolated scratch projects, work counts, wall and CPU times, process memory peaks and fixture checks.
+
+**Checked:** Three Windows passes yielded 93 samples. Live Bricks took a median 307 ms against 144 ms for the image close-up. See task 0866 for conditions and limits. Six offline tests passed, including rejection of repeated or drifting mode references and unchanged adjustments. No production or geometry changes.
+
+## 2026-12-20 (round 865): Prepare Studio documentation and release checks
+
+**Asked:** Keep the manuals, Learn and disclosures in step with Studio and check the combined changes before release.
+
+**Changed (task 0865)**
+- Follow material assignment, room lighting, collider setup and layered motion in Learn. Updated the guide, architecture book, privacy notes and AI disclosure.
+- Kept the existing lesson identifiers and checked the generated references. The release checklist covers fresh packages, rollback and published checksums.
+- Identified the updated Blender, Godot, Unity and Unreal bridges as 1.2.1 in their packages and client reports. Fixed overlapping source references in both PDF manuals.
+
+**Checked:** An earlier draft used twelve fresh screenshots. The repaired books use the saved figures. The five bridge packages matched their sources and all four clients reported the new version offline. Final books and installer checks depend on the release revision. The current release remains 1.2.0.
+
+## 2026-12-20 (round 864): Paired Studio comparisons
+
+**Asked:** Compare candidate performance with repeated baseline controls.
+
+**Added (task 0864):** Alternate run order, compare work and output evidence, and rank operations by median cost with slow samples, CPU and memory.
+
+**Checked:** Synthetic receipts cover reversed pairs, output drift, copied slot commands, conflicting worker counts and missing project directories or markers. Native comparisons await the reserved window.
+
+## 2026-12-20 (round 863): Check Studio commands across twelve display settings
+
+**Asked:** Repeat the Studio interaction audit after the usability changes.
+
+**Changed (task 0863)**
+- Edit and Help fit the complete Blender Transform Keys and Welcome labels to the current font.
+- Check the Inspector's axis handles, panel text contrast, keyboard focus and disabled command explanation at three window sizes, two scales and two themes. Verify that cancelling leaves Undo alone and selecting a mesh enables a single pointer action.
+- Narrow docks keep origin and camera sequence actions readable, wrap Editing and Render buttons and let you scroll through Live Link controls.
+
+**Checked:** The joined Windows and Linux runs, full sweep comparison and editor stress remain pending.
+
+## 2026-12-20 (round 862): Reach every panel in My Tools
+
+**Asked:** Keep custom controls accessible and preserve personal layouts across restarts.
+
+**Changed (task 0862)**
+- My Tools shows previous and next buttons when the tabs overflow. The selected panel survives a restart and deleting an earlier panel keeps the current selection.
+- Hover a custom button for its bound shortcut or a reason it is unavailable. Load Layout Only warns if no usable main tab would remain.
+
+**Checked:** Added input cases for customized tools, saved layouts, detached windows and legacy tab identities. See task 0862 for runtime status.
+
+## 2026-12-20 (round 861): Check the sharing destination
+
+**Asked:** Show which project, peer or branch receives changes and which files are affected.
+
+**Changed (task 0861, ADRs 0168, 0169 and 0181)**
+- Live Link identifies the local scene and connected bridges. Network and Collaboration explain filtered or offline access before sharing.
+- Version Control shows the branch next to the project. Commit review lists staged versions, including renames. Push sends committed history. Leaving GitHub dismisses the pending review.
+
+**Checked:** Task 0861 identifies the isolated repository, local bridge and two-editor tests.
+
+## 2026-12-20 (round 860): Project destinations and replacement checks
+
+**Asked:** Keep unsaved work, recovery copies and exported models separate across projects.
+
+**Changed (task 0860)**
+- If the project's entry scene is missing, the Hub shows the lost path and starts with an unsaved scene. Restore the file and reopen the project to resume.
+- The built-in Save As dialog shows the destination. Click Replace to update an existing scene. Clicking Cancel with the name field focused no longer submits the save.
+- Cancelling a dialog allows an immediate retry, including recovery, export review and import preview.
+- Check the destination in Import Preview and review replacement risks for exported model files, including OBJ materials and glTF binary files. Project separates missing folders from empty searches.
+
+**Checked:** Four editor fixtures cover separate project roots, reopening, Save As, recovery and model exchange. The export fixture clicks Write Files by label and checks both model and material files. See task 0860 for execution status.
+
+## 2026-12-20 (round 859): Render, Lighting and Profiler status
+
+**Asked:** Identify the camera, output and progress, and protect current lighting when replacing a bake.
+
+**Changed (task 0859)**
+- Render shows the next camera and dimensions, identifies the last completed render and marks partial images. Preview progress follows the running job. Save becomes available once an image arrives.
+- Lighting shows the destination and current data. Restarting after cancellation drops any pending results from the old bake. Profiler separates CPU and GPU lightmap texels for the last completed bake.
+
+**Checked:** Four focused editor cases cover camera and output identity, progress, late cancellation and device counts. Execution status in task 0859.
+
+## 2026-12-20 (round 858): Rig and timeline context
+
+**Asked:** Identify what a pose or timing edit will affect, and explain unavailable animation tools.
+
+**Changed (task 0858, ADRs 0045 and 0191)**
+- Rigging and Avatar identify the rig and selected bone by name and scene number. Animation and Sequencer show the frame and playback state above their track lists. Hover there for the full target.
+- Walk Cycle, Footsteps and clip physics controls explain missing inputs. Assistants turned off in Preferences stay hidden.
+- Zooming a clip no longer changes the ticks on the sequence ruler.
+
+**Checked:** Task 0858 lists the new animation cases and remaining verification.
+
+## 2026-12-20 (round 857): Drawing targets and pen boundaries
+
+**Asked:** Identify where a stroke will land and keep Draw input out of other tabs.
+
+**Changed (task 0857)**
+- Draw shows the camera or Paper, current tool and active layer. Layers shows the matching number. Move off the pad and ink ends at the last point inside.
+- Board identifies reference selection and its own Undo. Editing names the image and its adjustment or mask mode.
+
+**Checked:** Added simulated pen pressure, eraser, touch, source and tab changes, Board boundaries and independent image Undo cases. Task 0857 separates these from physical device checks.
+
+## 2026-12-20 (round 856): UV tools and material assignment
+
+**Asked:** Make assignment destinations clear and check UV, material and close-up texture workflows.
+
+**Changed (task 0856)**
+- Materials and Textures show Slot 0 before assignment. A texture applied to an empty first slot or a shared material preserves the other slots. Loading surface images leaves emission links alone. Reassigning a texture moves or clears its automatic emission link. Custom emission maps and non-default strengths survive assignment and layer edits.
+- UV tools explain when a mesh or Edit Mode is required. Hover over a clipped online catalog error to read it.
+
+**Checked:** Focused cases cover UV seams and packing, assignment and Undo, offline and simulated online replies, and live Brick normals. The Brick shortcut preserved pixels but missed the speed criterion and was removed. See task 0856 for verification status.
+
+## 2026-12-20 (round 855): Read Blockout dimensions before dragging
+
+**Asked:** See what a handle controls, reach overlapping dimensions and understand modeling prerequisites.
+
+**Changed (task 0855)**
+- Hover a Blockout handle to read its value. Where handles overlap, click to choose a dimension and then drag. You can still drag the nearest resize handle directly.
+- Apply Modifiers explains what is missing. N-gon mode describes which faces group together.
+
+**Checked:** Added six focused cases for dimensions, coincident handles, snapping, cancel, Undo, reopen, N-gons and modifiers. See task 0855 for runtime status.
+
+## 2026-12-20 (round 854): Selection, axis controls and Undo context
+
+**Asked:** Distinguish objects and cameras with matching names, make axis labels easier to drag and identify the history that Undo uses.
+
+**Changed (task 0854, ADR 0191)**
+- Scene and Hierarchy share the active object's number. Game lists camera numbers so duplicate names can be distinguished.
+- X, Y and Z drag labels get more room. In narrow Inspectors, X can sit beside the title with Y and Z below. The numeric fields alongside them keep separate click areas.
+- History names the shortcut destination. Its image controls stay available before the first scene edit and above a scrollable scene list.
+
+**Checked:** Task 0854 records source checks and joined verification instructions.
+
+## 2026-12-20 (round 853): Console actions and job outcomes
+
+**Asked:** Find remedies after a notification disappears and avoid acting on an old target.
+
+**Changed (task 0853)**
+- Open Actions in Console or click the running job's progress bar. Review up to 64 entries in this session. Run an available remedy once. A closed action directs you back to the original control.
+- Mesh operations distinguish applied, cancelled, failed and superseded results. Other job endings refer to the Console log for details.
+
+**Checked:** Added editor cases for an expired toast, deferred actions, changed objects, projects and access, bounded history and mesh job outcomes. See task 0853 for runtime status.
+
+## 2026-12-20 (round 852): Learn follows keyboard focus and the current tool
+
+**Asked:** Open the relevant lesson without hunting through Learn or waiting for the job tray to clear.
+
+**Changed (task 0852, ADR 0192)**
+- Learn uses stable topic identifiers and keeps existing lesson positions. Keyboard focus takes precedence over the pointer. During a Blockout resize, a short instruction appears immediately and the lesson opens after release or cancellation.
+- Unavailable controls keep their keyboard explanation even if the pointer rests on another button. Unwrap links to UV Mapping from its toolbar, More menu and Quick Favorites.
+
+**Checked:** Task 0852 records the source audit and the keyboard, job tray and handle checks for joined verification.
+
+## 2026-12-20 (round 851): Inspector property search and numeric editing
+
+**Asked:** Find individual properties, restore defaults and enter precise numbers across a selection.
+
+**Changed (task 0851)**
+- In the Inspector, open the Transform menu and choose Find Properties. Type part of a component or property name. Clear returns to the existing folds.
+- Right-click a Transform or supported component field label and choose Reset to Default.
+- Position accepts local lengths such as +=25cm and 1ft + 2in. Rotation accepts degrees and radians. Transform and component numbers preview while dragging and apply on release. Escape cancels numeric input. Alt slows a drag and Shift speeds it up.
+
+**Checked:** Five focused cases cover search, reset, bounds, expressions, precision, Escape, pinning, mixed selection, Undo, Redo and animation recording. See task 0851 for execution status. No geometry operator changes.
+
+## 2026-12-20 (round 850): Return to the command that opened a popup
+
+**Asked:** Keep keyboard navigation predictable and explain unavailable choices.
+
+**Changed (task 0850, ADRs 0191 and 0192)**
+- Closing a popup opened from a focused button can return keyboard focus to that button. A dialog opened by a menu inherits the return destination.
+- A menu choice with an explanation can show it on focus or tap. A press refused while unavailable cannot turn into a selection on release.
+
+**Checked:** See task 0850 for the keyboard and pointer fixtures and pending platform checks.
+
+## 2026-12-20 (round 849): Personal guidance and spacing
+
+**Asked:** Let people adjust guidance and spacing independently and borrow a layout without replacing their shortcuts and tools.
+
+**Changed (task 0849, ADR 0191)**
+- Preferences previews four personal choices across editor windows. Reset Guidance restores only these defaults.
+- Load Layout Only takes the main window arrangement from a UI file. Load still imports the full configuration.
+
+**Checked:** Task 0849 describes the editor tests and independent restart and layout checks.
+
+## 2026-12-20 (round 848): Browse every matching command
+
+**Asked:** Reach matches beyond the first fourteen and explain why Unwrap is unavailable.
+
+**Changed (task 0848, ADR 0192)**
+- The palette shows the visible range and total. Use the wheel, arrows or page keys to browse. Enter runs the highlighted result.
+- Unwrap stays visible with a reason and a next step when the selection cannot be edited. The UV toolbar and overflow menu use the same check.
+
+**Checked:** Task 0848 records the new input cases and outstanding joined verification.
+
+## 2026-12-20 (round 847): Stable labels and keyboard explanations
+
+**Asked:** Help artists identify an unavailable command without changing the layout.
+
+**Changed (task 0847, ADR 0191)**
+- Buttons keep the same caption and icon layout when disabled. If a label is shortened, keyboard focus reveals its full name alongside the reason.
+- Long captions now take a single forward scan to find the last character that fits before the ellipsis.
+
+**Checked:** See task 0847 for the input and interface checks.
+
+## 2026-12-20 (round 846): Inventory editor interactions before the Studio changes
+
+**Asked:** Establish an application-wide baseline for finding tools, understanding disabled controls and checking input routes.
+
+**Added (task 0846)**
+- A reproducible source inventory links window and dialog registrations, Hub actions, native pickers, detached tabs, shortcuts, commands and curated palette entries to state domains, possible tests and outstanding checks. The retired Research slot stays visible in the audit.
+
+**Checked:** Four Python tests passed and the generated inventory matched all 528 frozen rows. The Hub's baseline sweep passed seven checks over 2,188 screens with three distinct narrow handles. No production code changed, so this audit has no new stress measurement.
+
+## 2026-12-19 (round 845): Resize architectural parts directly in the Scene
+
+**Asked:** Give the other Blockout pieces the flexibility of L stairs.
+
+**Changed (task 0845, ADR 0190)**
+- Fit U stairs with independent runs, landing depth and turn direction. Drag secondary dimensions on architectural pieces, rooms, arches and openings.
+
+**Checked:** See task 0845 for test coverage and limits.
+
+## 2026-12-19 (round 844): Keep authoring controls readable in narrow docks
+
+**Asked:** Review responsiveness and ease of use across the editor.
+
+**Changed (task 0844)**
+- Stack the Version Control tabs when space is tight. Reserve space for longer actions in Network, Lighting, Rigging, Avatar and Version Control when the surrounding layout allows. The saved split ratios are unchanged.
+- Keep local material search usable alongside Online, including after selecting a material. Coordinate asset downloads with project file operations.
+
+**Checked:** See task 0844 for the full interface sweep and workload comparison.
+
+## 2026-12-20 (round 843): Browse and save CC0 materials
+
+**Asked:** Preview and download royalty-free textures from the internet in Blendity.
+
+**Changed (task 0843, ADR 0189)**
+- Window > Materials > Online searches ambientCG on request. Preview six results per page and download a 1K PNG material with source credit to the project. Assign it separately to keep scene changes under your control.
+
+**Checked:** Live catalog, preview, package and rectangular map format probes. See task 0843 for joined editor verification status.
+
+## 2026-12-19 (round 842): Six editable finishes and faster close-up Noise
+
+**Asked:** Add ready-made procedural textures and reduce CPU work near textured meshes.
+
+**Changed (task 0842, ADR 0188)**
+- Textures > New adds Kiln Brick, Glazed Subway, Awning Canvas, Ripple Silk, Basalt and Rose Quartz.
+- Smooth Noise reuses lattice corners across nearby points while evaluating full-resolution live detail.
+
+**Checked:** A four-thread Windows close-up rendered Bricks about 8% faster and Noise about 22% faster by frame time. The captured images matched byte for byte. See task 0842 for scope.
+
+## 2026-12-19 (round 841): Sketching in the Draw tab
+
+**Asked:** Gather sketch tools in one tab, leave modeling controls available outside it and reduce repeated redraw work.
+
+**Changed (task 0841, ADR 0187)**
+- Window > Draw keeps pen input on the pad. Ink and Erase switch tools, Canvas changes the source, and Layers adds or switches layers directly.
+- Stroke redraw reuses temporary point and pressure storage and computes camera fade once per affected layer.
+
+**Checked:** Task 0841 lists the input and redraw checks for joined verification. No timed speedup claimed.
+
 ## Blendity 1.2.0
 
 - Pin projects, check for updates and read release notes in the Hub. Save a project and recover recent scene edits from ten-minute checkpoints. See [projects and recovery](docs/guides/projects.md).
