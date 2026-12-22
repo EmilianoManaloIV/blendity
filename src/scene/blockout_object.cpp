@@ -402,17 +402,31 @@ void reflect_face_surfaces(Reflector &r, BlockoutPiece &p) {
   int count = (int)p.face_surfaces.size();
   r.field("Face Surface Count", count, 0, max_face_surfaces);
   if (count < 0 || count > max_face_surfaces) return;
-  const bool load = (size_t)count != p.face_surfaces.size();
-  if (load) p.face_surfaces.clear();
+  const bool resized = (size_t)count != p.face_surfaces.size();
+  bool changed = resized;
+  std::vector<BlockoutFaceSurface> restored;
   for (int i = 0; i < count; ++i) {
-    auto entry = load ? BlockoutFaceSurface{} : p.face_surfaces[(size_t)i];
-    int side = load ? -1 : (int)entry.side;
+    auto entry = resized ? BlockoutFaceSurface{} : p.face_surfaces[(size_t)i];
+    int side = resized ? -1 : (int)entry.side;
     const std::string key = "Face Surface " + std::to_string(i);
     r.field((key+" Side").c_str(), side);
     r.asset((key+" Material").c_str(), entry.material, ".mat", "Material");
     r.field((key+" Scale").c_str(), entry.scale);
     r.field((key+" Blend").c_str(), entry.blend);
-    if (load && side >= 0) p.set_face_surface((uint32_t)side,entry.material,entry.scale,entry.blend);
+    // A reader may replace values without changing the number of assignments.
+    // Stage replacement so a changed side never reorders an unread entry.
+    entry.side = (uint32_t)side;
+    if (!changed) {
+      const auto &old = p.face_surfaces[(size_t)i];
+      if (old.side == entry.side && old.material == entry.material && old.scale == entry.scale && old.blend == entry.blend) continue;
+      restored.assign(p.face_surfaces.begin(),p.face_surfaces.begin()+i);
+      changed = true;
+    }
+    if (side >= 0) restored.push_back(std::move(entry));
+  }
+  if (changed) {
+    p.face_surfaces.clear();
+    for (const auto &entry : restored) p.set_face_surface(entry.side,entry.material,entry.scale,entry.blend);
   }
 }
 

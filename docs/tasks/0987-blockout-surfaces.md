@@ -22,3 +22,5 @@ Exercise side eligibility, inheritance, independent class and face UVs, canonica
 | Decisions and changes | ADR 0206 and changelog fragment 0987 |
 
 The Hub owns the editor controls for selected faces. The transition worker owns blockout_transitions.h and its implementation.
+
+Review added a same-count restore regression. A serializing reader replacing an existing list now applies changes after reading all rows, so a side change cannot reorder an unread row.

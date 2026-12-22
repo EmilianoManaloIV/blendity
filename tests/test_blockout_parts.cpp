@@ -2141,6 +2141,27 @@ static void tests_round571() {
 }
 
 static void tests_round987_surfaces() {
+  test("0987: restoring the same number of face assignments updates values and preserves side order", [] {
+    BlockoutPiece piece;
+    piece.set_face_surface(1,"Left.mat",1);
+    piece.set_face_surface(3,"Top.mat",2);
+    auto restore = [&](const char *field, const char *value) {
+      struct Reader : R49Set { bool serializing() const override { return true; } } r;
+      r.key = field;
+      r.value = value;
+      piece.reflect(r);
+      CHECK(r.done);
+    };
+    restore("Face Surface 1 Material","Stone.mat");
+    restore("Face Surface 0 Scale","3");
+    restore("Face Surface 0 Blend","0");
+    restore("Face Surface 0 Side","5");
+    const auto *a = piece.face_surface(5), *b = piece.face_surface(3);
+    CHECK(!piece.face_surface(1) && piece.face_surfaces.size()==2);
+    CHECK(a && a->material=="Left.mat" && a->scale==3 && a->blend==0);
+    CHECK(b && b->material=="Stone.mat" && b->scale==2);
+  });
+
   test("0987: interior and outside wall overrides follow outline splits, scene saves and project moves", [] {
     Scene scene;
     GameObject *bo = scene.create("Blockout");
