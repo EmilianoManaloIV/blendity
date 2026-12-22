@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "export.h"
+#include "ac123/export.h"
 
 #include "../core/core.h"
 #include "../image/image.h"
@@ -2208,11 +2209,18 @@ std::string export_gltf(const std::vector<ExportItem> &items, const ExportOption
 /* Files                                                                  */
 /* ===================================================================== */
 
-bool export_file(const std::string &path, const std::vector<ExportItem> &items, const ExportOptions &o, std::string *error) {
+bool export_file(const std::string &path, const std::vector<ExportItem> &input, const ExportOptions &o, std::string *error) {
   auto fail = [&](const std::string &e) {
     if (error) *error = e;
     return false;
   };
+  ac123::ExportBatch batch;
+  const bool compounds = o.collider_names && std::any_of(input.begin(), input.end(), [](const ExportItem &it) { return !!it.collision; });
+  if (compounds) {
+    const std::string diagnostic = ac123::prepare_export(input, o, batch);
+    if (!diagnostic.empty()) return fail(diagnostic);
+  }
+  const auto &items = compounds ? batch.items : input;
   const std::string dir = fs::parent(path), stem = fs::stem(path);
   if (!dir.empty() && !fs::is_dir(dir)) fs::make_dirs(dir);
   bool ok = false;
