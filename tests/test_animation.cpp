@@ -10740,6 +10740,7 @@ static void tests_round474() {
   test("round 474: the scene's own physics step (no Jolt world) still stops a ball on a mesh (the meshes' bounds are asked for once there is a body)", [] {
     Scene s;
     GameObject *floor = s.create("Floor");
+    floor->add<ColliderComponent>()->shape = 4;
     floor->add<MeshFilter>()->mesh = primitives::cube();
     floor->add<MeshRenderer>();
     floor->set_local_scale({10.0f, 1.0f, 10.0f});
@@ -10747,6 +10748,7 @@ static void tests_round474() {
     GameObject *ball = s.create("Ball");
     ball->add<MeshFilter>()->mesh = primitives::cube();
     ball->add<MeshRenderer>();
+    ball->add<ColliderComponent>();
     ball->add<Rigidbody>()->bounciness = 0.0f;
     ball->set_local_position({0, 3, 0});
     PlayContext ctx;
@@ -10982,6 +10984,7 @@ static GameObject *r474_cube(Scene &s, const char *name, Vec3 pos, Vec3 scale = 
   g->add<MeshFilter>()->mesh = primitives::cube();
   g->add<MeshRenderer>();
   g->set_local_scale(scale);
+  g->add<ColliderComponent>()->shape = 4;
   g->set_local_position(pos);
   return g;
 }
@@ -11129,7 +11132,7 @@ static void tests_round474_more() {
     CHECK_NEAR(high->world_position().y, yh, 0.02f);
   });
 
-  test("round 474: a kinematic body never moves and a ball lands on it; a disabled Rigidbody is a floor like any mesh; an inactive floor is none", [] {
+  test("round 474: a kinematic body never moves and a ball lands on it; a disabled Rigidbody with a collider remains a floor; an inactive floor is none", [] {
     {
       Scene s;
       GameObject *plat = r474_cube(s, "Platform", {0, 0, 0});
@@ -11230,13 +11233,17 @@ static void tests_round474_more() {
     r34_steps(ed, 3);
     AABB all;
     ed.scene().for_each([&](GameObject &g) {
-      if (g.get<MeshFilter>() && g.get<MeshRenderer>()) all.add(g.world_bounds());
+      if (g.get<MeshFilter>() && g.get<MeshRenderer>()) {
+        all.add(g.world_bounds());
+        if (!g.get<ColliderComponent>()) g.add<ColliderComponent>()->shape = 4;
+      }
     });
     CHECK(all.valid());
     GameObject *ball = ed.scene().create("DroppedBall");
     ball->add<MeshFilter>()->mesh = primitives::cube();
     ball->add<MeshRenderer>();
     ball->set_local_scale(Vec3(0.2f));
+    ball->add<ColliderComponent>();
     ball->add<Rigidbody>()->bounciness = 0.0f;
     ball->set_local_position({all.center().x, all.max.y + 1.0f, all.center().z});
     ed.mark_changed_for_test("Add the ball");
@@ -14836,10 +14843,12 @@ static void tests_round520() {
     slab->touch();
     GameObject *plat = r469_skinned(s, "Platform", nullptr, slab, "Rig");
     plat->add<MeshRenderer>();
+    plat->add<ColliderComponent>()->shape = 4;
     c.arm->set_local_position({0.5f, 2.0f, 0.0f});
     GameObject *box = s.create("Box");
     box->add<MeshFilter>()->mesh = primitives::cube();
     box->add<MeshRenderer>();
+    box->add<ColliderComponent>();
     box->add<Rigidbody>()->bounciness = 0.0f;
     box->set_local_position({0.6f, 6.0f, 0.0f});
     const MeshCounts m0 = mesh_counts();

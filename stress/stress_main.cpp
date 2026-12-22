@@ -3886,12 +3886,14 @@ static void test_physics(Report &rep, const Options &o) {
       GameObject *ground = s.create("Ground");
       ground->add<MeshFilter>()->mesh = primitives::plane(200.0f, 1);
       ground->add<MeshRenderer>();
+      ground->add<ColliderComponent>()->shape = 4;
       auto cube = primitives::cube();
       int side = (int)std::ceil(std::cbrt((double)n));
       for (int i = 0; i < n; i++) {
         GameObject *g = s.create("Box");
         g->add<MeshFilter>()->mesh = cube;
         g->add<MeshRenderer>();
+        g->add<ColliderComponent>();
         g->add<Rigidbody>();
         g->set_local_position({(i % side) * 1.1f - side * 0.55f, 1.0f + (i / (side * side)) * 1.1f, ((i / side) % side) * 1.1f - side * 0.55f});
       }
@@ -6629,12 +6631,14 @@ void parity_uv_anim_physics(ParityRows &out, const Options &o) {
     GameObject *ground = s.create("Ground");
     ground->add<MeshFilter>()->mesh = primitives::plane(200.0f, 1);
     ground->add<MeshRenderer>();
+    ground->add<ColliderComponent>()->shape = 4;
     auto cube = primitives::cube();
     const int side = (int)std::ceil(std::cbrt((double)n));
     for (int i = 0; i < n; i++) {
       GameObject *b = s.create("Box");
       b->add<MeshFilter>()->mesh = cube;
       b->add<MeshRenderer>();
+      b->add<ColliderComponent>();
       b->add<Rigidbody>();
       b->set_local_position({(i % side) * 1.1f - side * 0.55f, 1.0f + (i / (side * side)) * 1.1f, ((i / side) % side) * 1.1f - side * 0.55f});
     }

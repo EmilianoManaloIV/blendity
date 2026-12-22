@@ -203,6 +203,9 @@ Open each record for its status, amendments and superseding decisions. The numbe
 | [0199](0199-motion-library.md) | Local motion library and isolated auditions |
 | [0200](0200-motion-layers.md) | Masked sequence tracks |
 | [0201](0201-secondary-motion.md) | Collision storage and secondary motion checks |
+| [0202](0202-auto-colliders.md) | Detached Auto Colliders model |
+| [0203](0203-collider-transport.md) | Collider transport |
+| [0204](0204-explicit-colliders.md) | Explicit collision components |
 
 
 ## Template

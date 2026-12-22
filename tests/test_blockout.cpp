@@ -1931,6 +1931,7 @@ static void tests_round477() {
     ed.init_headless(900, 600);
     r477_empty_scene(ed);
     GameObject *bo = r477_blockout(ed);
+    bo->add<ColliderComponent>()->shape = 4;
     r477_piece(ed, *bo, "Floor", 0, 0, {0.0f, -0.2f, 0.0f}, {6.0f, 0.4f, 6.0f});
     r477_piece(ed, *bo, "Hole", 0, 1, {0.0f, -0.2f, 0.0f}, {2.0f, 1.0f, 2.0f});
     r477_settle(ed);
@@ -1940,6 +1941,7 @@ static void tests_round477() {
       GameObject *g = ed.scene().create(name);
       g->add<MeshFilter>()->mesh = primitives::cube();
       g->add<MeshRenderer>();
+      g->add<ColliderComponent>();
       g->add<Rigidbody>()->bounciness = 0.0f;
       g->set_local_scale({0.5f, 0.5f, 0.5f});
       g->set_local_position(at);
@@ -8505,6 +8507,7 @@ static void tests_round480_editor_mesh() {
     ed.init_headless(900, 600);
     r477_empty_scene(ed);
     GameObject *floor = r480e_cube(ed, "FloorMesh", {0.0f, 0.0f, 0.0f}, {4.0f, 0.4f, 4.0f});
+    floor->add<ColliderComponent>()->shape = 4;
     GameObject *other = r480e_cube(ed, "Bystander", {10.0f, 0.0f, 0.0f});
     floor->get<MeshRenderer>()->contribute_gi = other->get<MeshRenderer>()->contribute_gi = true;
     GameObject *bo = r477_blockout(ed);
@@ -8519,6 +8522,7 @@ static void tests_round480_editor_mesh() {
       GameObject *ball = ed.scene().create("Ball");
       ball->add<MeshFilter>()->mesh = primitives::cube();
       ball->add<MeshRenderer>();
+      ball->add<ColliderComponent>();
       ball->add<Rigidbody>()->bounciness = 0.0f;
       ball->set_local_scale({0.5f, 0.5f, 0.5f});
       ball->set_local_position({0.0f, 1.5f, 0.0f});
@@ -9606,6 +9610,7 @@ static void tests_round480_engineer_mesh_editor() {
     Editor ed;
     te_view(ed, "camera 10 70 14 0 0 0");
     GameObject *src = r480e_cube(ed, "Shape", {0.0f, 0.0f, 0.0f}, {4.0f, 0.4f, 4.0f});
+    src->add<ColliderComponent>()->shape = 4;
     GameObject *bo = r477_blockout(ed);
     bo->set_world_position({0.0f, 50.0f, 0.0f});
     GameObject *piece = r480e_mesh_piece(ed, *bo, "Shape");
@@ -9618,6 +9623,7 @@ static void tests_round480_engineer_mesh_editor() {
       GameObject *ball = ed.scene().create("Ball");
       ball->add<MeshFilter>()->mesh = primitives::cube();
       ball->add<MeshRenderer>();
+      ball->add<ColliderComponent>();
       ball->add<Rigidbody>()->bounciness = 0.0f;
       ball->set_local_scale({0.5f, 0.5f, 0.5f});
       ball->set_local_position({0.0f, 1.5f, 0.0f});
@@ -13828,6 +13834,7 @@ GameObject *r482te_dropper(Editor &ed, const char *name, Vec3 at) {
   GameObject *g = ed.scene().create(name);
   g->add<MeshFilter>()->mesh = primitives::cube();
   g->add<MeshRenderer>();
+  g->add<ColliderComponent>();
   g->add<Rigidbody>()->bounciness = 0.0f;
   g->set_local_scale({0.5f, 0.5f, 0.5f});
   g->set_local_position(at);
@@ -13843,6 +13850,7 @@ static void tests_round482_te() {
     ed.init_headless(900, 600);
     r477_empty_scene(ed);
     GameObject *bo = r477_blockout(ed);
+    bo->add<ColliderComponent>()->shape = 4;
     r477_piece(ed, *bo, "Floor", 0, 0, {0.0f, -0.2f, 0.0f}, {6.0f, 0.4f, 6.0f});
     r477_piece(ed, *bo, "Hole", 0, 1, {0.0f, -0.2f, 0.0f}, {2.0f, 1.0f, 2.0f});
     r495_built(ed);

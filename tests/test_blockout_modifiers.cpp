@@ -895,6 +895,7 @@ void tests_round502_engineer() {
     ed.init_headless(900, 600);
     GameObject *bo = r502_scene(ed);
     if (!bo) return;
+    bo->add<ColliderComponent>()->shape = 4;
     bo->set_world_position({0.0f, 50.0f, 0.0f});
     auto rays = [&](float x) {
       SceneHit hit;
@@ -904,6 +905,7 @@ void tests_round502_engineer() {
       GameObject *ball = ed.scene().create("Faller");
       ball->add<MeshFilter>()->mesh = primitives::cube();
       ball->add<MeshRenderer>();
+      ball->add<ColliderComponent>();
       ball->add<Rigidbody>()->bounciness = 0.0f;
       ball->set_local_scale({0.4f, 0.4f, 0.4f});
       ball->set_local_position({x, 53.0f, 0.0f});
