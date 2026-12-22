@@ -45,6 +45,69 @@ void step_fit_scene(Scene &s) {
 }  // namespace
 
 static void physics_tests() {
+  test("0982: two saved rooms keep the shared door and outdoor exit open across collision toggles", [] {
+    Scene source;
+    auto *rooms = source.create("Adjoining rooms");
+    auto walls = std::make_shared<Mesh>();
+    rooms->add<MeshFilter>()->mesh = walls;
+    // Two 4 m interiors. Binary-exact dimensions let separate closed shells touch without overlapping.
+    fit_box(*walls, {-4.25f, 1.25f, 0}, {.25f, 2.5f, 4});
+    for (float z : {-2.125f, 2.125f})
+      fit_box(*walls, {0, 1.25f, z}, {8.75f, 2.5f, .25f});
+    for (float x : {0.f, 4.25f}) {
+      for (float z : {-1.25f, 1.25f})
+        fit_box(*walls, {x, 1.25f, z}, {.25f, 2.5f, 1.5f});
+      fit_box(*walls, {x, 2.3125f, 0}, {.25f, .375f, 1});
+    }
+    auto *floor = source.create("Indoor and outdoor ground")->add<ColliderComponent>();
+    floor->fit = false;
+    floor->center = {0, -.25f, 0};
+    floor->size = {24, .5f, 8};
+    ColliderFit fit;
+    std::string error;
+    const bool ok = preview_compound(*rooms, 9, 0, fit, error) && apply_compound(*rooms, fit, error);
+    CHECK(ok && fit.parts.size() == 9);
+    if (!ok) return;
+    const auto enabled = save_scene_text(source);
+    rooms->get<CompoundColliderComponent>()->enabled = false;
+    const auto disabled = save_scene_text(source);
+    // Fresh actors per traversal avoid cross-traffic. Test horizontal clearance separately
+    // from gravity so floor friction cannot stop a probe before it reaches the door.
+    auto traverse = [&](bool saved, bool active, float start, float z, float speed, float expected) {
+      Scene s;
+      const bool loaded = load_scene_text(saved ? enabled : disabled, s, error);
+      CHECK(loaded);
+      if (!loaded) return;
+      auto *owner = s.find(rooms->id);
+      auto *group = owner ? owner->get<CompoundColliderComponent>() : nullptr;
+      CHECK(group && group->enabled == saved);
+      if (!group) return;
+      auto *player = fit_probe(s, {start, 1, z}, true);
+      auto *body = player->get<Rigidbody>();
+      body->velocity = {speed, 0, 0};
+      body->drag = 0;
+      auto *shape = player->get<ColliderComponent>();
+      // The reduced solver uses a bounding sphere, so use the same horizontal radius there.
+      shape->shape = physics_jolt_available() ? 2 : 1;
+      shape->radius = .30f;
+      shape->height = 1.80f;
+      auto *weight = fit_probe(s, {2, 2, -1}, false);
+      PlayContext ctx;
+      ctx.dt = 1.f / 60;
+      s.start(ctx);
+      CHECK(bool(s.physics) == physics_jolt_available());
+      group->enabled = active;
+      for (int frame = 0; frame < 150; ++frame) s.update(ctx);
+      CHECK_NEAR(player->world_position().x, expected, .12f);
+      CHECK_NEAR(weight->world_position().y, .10f, .05f);
+    };
+    traverse(true, true, -2, 0, 4, 8);           // From the first room through both openings.
+    traverse(true, true, 5.5f, 0, -4, -3.825f);  // Return from outside to the back wall.
+    traverse(true, true, -2, 1, 4, -.425f);      // Shared jamb.
+    traverse(true, false, -2, 1, 4, 8);          // Drop both walls during Play.
+    traverse(false, false, -2, 1, 4, 8);         // Remain disabled after reload.
+    traverse(false, true, 2, 1, 4, 3.825f);      // Restore the outside jamb during Play.
+  });
   test("0977: only enabled explicit components make contacts and a Rigidbody still moves without one", [] {
     for (bool jolt : {false, true}) {
       if (jolt && !physics_jolt_available()) continue;
