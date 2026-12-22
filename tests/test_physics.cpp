@@ -130,14 +130,14 @@ static void physics_tests() {
     Scene scene;
     auto *g = scene.create("Colonnade");
     auto mesh = std::make_shared<Mesh>();
-    for (int i = 0; i < 640; ++i) fit_box(*mesh, {2.f * i, 1, 0}, {1, 2, 1});
+    for (int i = 0; i < 1024; ++i) fit_box(*mesh, {2.f * i, 1, 0}, {1, 2, 1});
     g->add<MeshFilter>()->mesh = mesh;
     ColliderFit fit;
     std::string error;
     CHECK(!preview_compound(*g, 64, 0, fit, error));
     CHECK(fit.parts.empty() && !g->get<CompoundColliderComponent>());
     CHECK(preview_compound(*g, kCompoundLimit, 0, fit, error));
-    CHECK(!fit.sampled && fit.parts.size() == 640);
+    CHECK(!fit.sampled && fit.parts.size() == 1024);
     CHECK(apply_compound(*g, fit, error));
     const auto *cc = g->get<CompoundColliderComponent>();
     CHECK(cc && cc->data.size() > 32768);
@@ -145,13 +145,13 @@ static void physics_tests() {
     CHECK(load_scene_text(save_scene_text(scene), loaded, error));
     const auto *copy = loaded.find(g->id);
     std::vector<ColliderPart> parts;
-    CHECK(copy && compound_parts(*copy, parts) && parts.size() == 640);
+    CHECK(copy && compound_parts(*copy, parts) && parts.size() == 1024);
     double volume = 0;
     for (const auto &p : parts) {
       CHECK(!p.shape && !collider_contains(p, p.center + Vec3(1, 0, 0)));
       volume += p.size.x * p.size.y * p.size.z;
     }
-    CHECK(volume == 1280);
+    CHECK(volume == 2048);
   });
   test("0993: basic boxes preserve the actual two-room Blockout and shared doorway before and after baking", [] {
     Editor ed;
