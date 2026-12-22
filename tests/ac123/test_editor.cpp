@@ -75,8 +75,17 @@ void run_ac123_editor_tests() {
     finish(ed);
     auto &batch = ed.auto_colliders().batch;
     CHECK(batch.rows().size() == 2);
-    CHECK(batch.choose(a, true) && batch.choose(b, true));
     r34_steps(ed, 2);
+    for (auto id : {a, b}) {
+      const auto label = ed.scene().find(id)->name + " #" + std::to_string(id);
+      Recti r{};
+      for (const auto &control : ed.ui_for_test().controls)
+        if (control.label == label) r = control.r;
+      CHECK(!r.empty());
+      if (r.empty()) return;
+      r34_click(ed, r.x + r.w / 2, r.y + r.h / 2);
+      r34_steps(ed, 2);
+    }
     CHECK(click("Apply Checked Objects"));
     CHECK(saved(ed, a) && saved(ed, b) && !saved(ed, other));
     CHECK(ed.undo_depth_for_test() == depth + 1);
@@ -91,6 +100,14 @@ void run_ac123_editor_tests() {
     CHECK(!saved(ed, a) && !saved(ed, b) && !saved(ed, other));
     ed.command("redo");
     CHECK(saved(ed, a) && saved(ed, b) && !saved(ed, other));
+    ed.command("blockout wait");
+    for (auto id : {a, b}) {
+      Compound set;
+      auto *owner = ed.scene().find(id);
+      CHECK(owner && installed_compound(*owner, set));
+      CHECK(sweep_route(set.parts, {{-1, -1.27f, 0}, {1, -1.27f, 0}}).state == SweepState::Clear);
+      CHECK(sweep_route(set.parts, {{0, -1.27f, 0}, {3, -1.27f, 0}}).state == SweepState::Blocked);
+    }
   });
 
   test("0990: Architecture preserves both room interiors, the doorway and solid walls before and after Apply", [] {
