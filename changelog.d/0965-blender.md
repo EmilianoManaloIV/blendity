@@ -4,6 +4,7 @@
 
 **Changed (task 0965, ADR 0055)**
 - Blender Live Link keeps versioned collider geometry, transforms and physics flags on each linked object as metadata only. Replayed older edits cannot restore removed parts.
+- Live Link can reconnect after you reopen a saved Blender file in the same session.
 
 **Checked:** Python replay and Blender 5.2.2 background save, reopen, replacement and deletion. Joined sender verification pending.
 

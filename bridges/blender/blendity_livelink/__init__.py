@@ -296,6 +296,7 @@ class BLENDITY_PT_livelink(bpy.types.Panel):
 def _on_load_pre(*_):
     """Another file is opening: the objects the link held belong to the old one (the watcher connects the new one)."""
     LINK.disconnect("Disconnected: another file was opened")
+    LINK.applier = None  # The next Connect must not restore the old scene after Blender frees it.
 
 
 _classes = (BLENDITY_LivelinkPreferences, BLENDITY_OT_connect, BLENDITY_OT_disconnect, BLENDITY_OT_send, BLENDITY_PT_livelink)

@@ -63,6 +63,7 @@ def replay():
 
 def blender_replay(bpy):
     sys.path.insert(0, str(HERE))
+    from blendity_livelink import LINK, _on_load_pre
     from blendity_livelink.apply import Applier
 
     link = Applier(bpy.context.scene)
@@ -81,7 +82,15 @@ def blender_replay(bpy):
     with tempfile.TemporaryDirectory() as folder:
         path = str(Path(folder) / "linked.blend")
         bpy.ops.wm.save_as_mainfile(filepath=path, check_existing=False)
-        bpy.ops.wm.open_mainfile(filepath=path)
+        # Exercise the persistent client's file change without enabling discovery.
+        LINK.applier = link
+        bpy.app.handlers.load_pre.append(_on_load_pre)
+        try:
+            bpy.ops.wm.open_mainfile(filepath=path)
+        finally:
+            bpy.app.handlers.load_pre.remove(_on_load_pre)
+        LINK.disconnect()  # Connect first disconnects, after Blender invalidated the old scene.
+        assert LINK.applier is None
         link = Applier(bpy.context.scene)
         owner = link.objects[OWNER]
         prop = "blendity_collider"
