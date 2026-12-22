@@ -4,5 +4,6 @@
 
 **Changed (task 0944, ADR 0196)**
 - Compare area-weighted face samples with independent volume samples. Report excess and overlapping solid in cubic metres, sampling distances and obstructions at protected centers or route points.
+- Prevent false excess along shared triangle edges when compilers fuse floating-point operations.
 
-**Checked:** Independent fixture arithmetic and C++ syntax checks. Joined native checks pending.
+**Checked:** Independent fixture arithmetic, C++ syntax checks and isolated doorway and cube probes. Joined native checks pending.

@@ -82,8 +82,18 @@ bool crosses(Point a, Point b, Point c, Point p) {
   if (n.x == 0 || product(n, a - p) / n.x <= 0) return false;
   if (n.x < 0) std::swap(b, c);
   auto inside = [p](Point u, Point v) {
-    double d = normal(u - p, v - p).x;
-    return d > 0 || (d == 0 && (u.y < v.y || (u.y == v.y && u.z < v.z)));
+    // Evaluate both uses of a shared edge in the same direction. With
+    // fused multiply-add, reversing the products need not negate the result.
+    const bool forward = u.y < v.y || (u.y == v.y && u.z < v.z);
+    if (!forward) std::swap(u, v);
+    const Point a = u - p, b = v - p;
+    const double left = a.y * b.z, right = a.z * b.y;
+    // Contraction can also vary between inlined calls. Treat differences
+    // within product roundoff as a tie, owned by the forward edge.
+    const double roundoff = 8 * std::numeric_limits<double>::epsilon() *
+                            (std::abs(left) + std::abs(right));
+    const bool owned = left - right >= -roundoff;
+    return forward == owned;
   };
   return inside(a, b) && inside(b, c) && inside(c, a);
 }

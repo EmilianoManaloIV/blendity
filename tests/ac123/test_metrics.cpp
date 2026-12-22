@@ -82,6 +82,26 @@ void run_ac123_metrics_tests() {
     CHECK(missing.status == ac::Status::Ready && missing.missed > 0 && missing.missed < 1);
   });
 
+  test("0944: a matching cube has no excess along a shared face diagonal", [] {
+    ac::FitInput in;
+    in.work_limit = 10000;
+    in.positions = {{0, 0, 0}, {1, 0, 0}, {1, 1, 0}, {0, 1, 0},
+                    {0, 0, 1}, {1, 0, 1}, {1, 1, 1}, {0, 1, 1}};
+    in.face_offsets = {0, 4, 8, 12, 16, 20, 23, 26};
+    in.face_ids = {1, 2, 3, 4, 5, 6, 7};
+    in.corner_verts = {0, 3, 2, 1, 4, 5, 6, 7, 0, 1, 5, 4, 3, 7, 6, 2, 0, 4, 7, 3,
+                       1, 2, 6, 1, 6, 5};
+    // Rays with y == z exit on edge 1-6, including non-binary fractions like 1/12.
+    auto cube = box_part(1, Vec3(.5f), Vec3(1.f));
+    for (int order = 0; order < 2; ++order) {
+      if (order == 1)
+        for (int i = 20; i < 23; ++i) std::swap(in.corner_verts[i], in.corner_verts[i + 3]);
+      auto fit = measure_fit(in, {cube}, true, 6);
+      CHECK(fit.status == ac::Status::Ready);
+      CHECK(fit.missed == 0 && fit.excess == 0 && fit.overlap == 0);
+    }
+  });
+
   test("0944: overlapping copies count the same pillar volume only once", [] {
     auto parts = frame_parts();
     auto copy = parts.front();
