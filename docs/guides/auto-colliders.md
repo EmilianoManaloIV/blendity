@@ -29,9 +29,13 @@ Select the baked Blockout mesh in the Hierarchy. In **Auto Colliders**, use the 
 
 With the preview pending, open **Route clearance**. Enter foot positions on opposite sides of the doorway. A floor in the same preview counts as an obstacle. Touching it can report **Blocked** because the capsule needs 0.02 m of reserve below it too. For a diagnostic check across a level floor, place both feet 0.03 m above the fitted floor and check the straight segment. This also raises the head by 0.03 m. Test actual footing and headroom in Play. If the result names a blocking part, step through **Part** until the shape label shows the same #ID. The selector counts list positions, which can differ from IDs. Treat **Caution** and **Unknown** as unresolved. Once the segment is clear, **Require Segment Until Apply** can protect it during edits. Wait for **Segment required until Apply or Cancel.** A failed replacement leaves the previous requirement in place. Cancel discards the pending edits and requirement.
 
-For a 0.30 m radius and 0.02 m reserve on each side, allow more than 0.64 m between collision faces. With 0.01 m padding on each jamb, the original opening needs more than 0.66 m. Equality leaves no extra room. Count padding only once. Width alone cannot tell you whether the player clears the ceiling or can turn.
+**Doorway width.** For a 0.30 m radius and 0.02 m reserve on each side, allow more than 0.64 m between collision faces. If padding extends each jamb 0.01 m into the opening, the original opening needs more than 0.66 m. Count padding only once. Equality leaves no extra room. Check headroom and turns separately.
 
-Use **Cancel and Return to Basic**, reopen **Advanced Preview**, increase padding and generate again. Compare the gap. Repeat with zero padding before applying. If one jamb still intrudes, select it with **Part**, unlock it if necessary, adjust **Center (m)** or box **Size (m)**, turn on **Lock part** and recheck wall coverage. Preserve a copy of the scene before refitting. After any mesh change, preview again and compare your manual parts with the copy before replacing anything.
+**Fit limits.** Even a wide doorway can fail to fit. Architecture allows at most 10 mm of excess beyond the source surface. Padding a box by 10 mm on each face moves its corners about 17.3 mm diagonally, which can exceed that limit. The Inspector summary shows the preset's read-only **max excess**. Edit **Padding (m)** above the summary.
+
+Keep padding at zero for this walkthrough. If a padded fit fails, reduce **Padding (m)** or reset it to zero and choose **Generate Preview** again. If a preview is still open, first choose **Cancel and Return to Basic** and reopen **Advanced Preview**.
+
+If one jamb still intrudes, select it with **Part**, unlock it if necessary, adjust **Center (m)** or box **Size (m)**, turn on **Lock part** and recheck wall coverage. Preserve a copy of the scene before refitting. After any mesh change, preview again and compare your manual parts with the copy before replacing anything.
 
 ## Check the landing
 

@@ -52,6 +52,14 @@ Hub authorized the 0969 documentation extension after the e38af8a5 manual check.
 2. Contrast the existing basic snapshot with the advanced controller, segment scope, Jolt handling and negotiated receiver capabilities in the engineering book. Label the added material as a supplement to the historical books.
 3. Check the fragment, references and lesson parser under ADR 0104. Build both PDFs in isolated scratch with the available TeX tools and inspect changed pages. Record independent verification and any limits in the Hub return. Commit sources only.
 
+## Doorway padding clarification
+
+Hub authorized only docs/guides/auto-colliders.md and this spec for the a40d4c9922f1e712b8a7d19be50bec8db9fe29c5 finding. Hub observed an unpadded arch pass and a 10 mm padded box refusal under Architecture. The passing 20 mm excess limit was a separate diagnostic.
+
+1. Keep the 0.66 m example conditional on jamb padding. Distinguish passage width from the 10 mm maximum excess and the diagonal displacement of a padded box corner.
+2. Check the Inspector and controller before describing available settings. Recommend reducing padding and regenerating. Keep the zero-padding walkthrough usable when a padded fit is refused.
+3. Verify the arithmetic and source labels independently. Leave lessons, manual, books and fragment unchanged.
+
 ## Outcome
 Added the guide and expanded Keep a doorway open in Learn. Independent first-time source walkthrough traced the three setups, preview and recovery paths, file checks and receiver scope. Separated scene budget from object limits after that check. All 553 Try-it lines were preserved. Fragment check passed across 92 entries. Producer snapshots and review evidence are in the Hub return for 0969.
 
@@ -60,3 +68,5 @@ First-time interactive reproduction, joined Learn and editor checks, stress, phy
 At e38af8a5 the source checks matched the controller test coordinates and seven warning messages. The follow-up keeps the lesson controls intact. Both hosted PDFs say version 1.2.1. The User Guide on printed page 40 covers basic compounds only. This gap prompted the book source follow-up. See the 0969 return for exact checks, review and remaining manual work.
 
 The manual and both book chapters now carry a 1.2.3 supplement while preserving the dated covers. Independent source verification against ed44b391 checked both route outcomes, Apply after Undo, the reopened selection and named export restrictions. All 185 bibliography entries are cited. See the Hub return for scratch PDF inspection and verification limits. Release artifacts require a new build from the joined revision.
+
+Doorway padding check at a40d4c99 confirmed the 0.64 and 0.66 m width thresholds and 17.3 mm corner displacement. Architecture defaults to 0.01 m maximum excess in src/scene/ac123/profiles.cpp. The Inspector displays that limit and edits padding. The controller retains the preset limit. The guide keeps zero padding for the walkthrough. The fit results above come from Hub. This follow-up checked source and arithmetic without running the editor.
