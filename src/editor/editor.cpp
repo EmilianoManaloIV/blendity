@@ -2119,7 +2119,10 @@ void Editor::dock_draw_window(WindowKind k, const Recti &r) {
 
 void Editor::draw_window_kind(WindowKind k, const Recti &r) {
   switch (k) {
-    case WindowKind::Scene: draw_scene_view(r); break;
+    case WindowKind::Scene:
+      draw_scene_view(r);
+      auto_colliders_.draw_constraints(*this);
+      break;
     case WindowKind::Game: draw_game_view(r); break;
     case WindowKind::Hierarchy: draw_hierarchy(r); break;
     case WindowKind::Inspector: draw_inspector(r); break;

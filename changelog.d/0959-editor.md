@@ -7,4 +7,7 @@
 - Apply checks the evaluated mesh, prior component, settings and scene compound budget. Checked batch rows share one Undo step. Cancelling, switching scenes and stepping through history discard pending work.
 - Legacy compounds stay on the basic editing path. Advanced refit uses saved face associations. Renumbering vertices can break these associations.
 
-**Checked:** Source checks only. See task 0959 for headless checks and pending joined verification.
+- Open Route clearance in the Inspector during an advanced preview. Check a supported world-space segment against the preview or require it until Apply. This does not test ground support or Play.
+- Protect multiple empty boxes in local coordinates or select an evaluated face number to exclude its entire independent closed shell. Clearance shows protected and excluded edges. Coverage, excess and overlap markers show sampled locations only.
+
+**Checked:** Source and syntax checks only. See task 0959 for headless checks and pending joined verification.

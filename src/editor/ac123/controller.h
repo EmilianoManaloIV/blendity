@@ -29,6 +29,9 @@ class Controller {
   void cancel();
   const Compound *pending(uint64_t owner) const;
   bool edit(const Part &);
+  void draw_constraints(Editor &) const;
+  bool require_segment(Editor &, Vec3 start, Vec3 end);
+  bool toggle_shell(size_t face);
   bool gesture(uint64_t part, const PartEdit &);
   WalkResult route(Editor &, const WalkGraph &, uint32_t start, uint32_t goal);
   bool apply(Editor &);
@@ -53,6 +56,10 @@ class Controller {
   InspectorOptions requested_;
   FitResult result_;
   EditorJobs jobs_;
+  std::optional<Source> before_exclusion_;
+  struct Edge { Vec3 a, b; ConstraintKind kind; };
+  std::vector<Edge> edges_;
+  std::vector<Vec3> required_;
 
   bool begin(Editor &, std::vector<uint64_t>, bool multiple);
   bool snapshot(Editor &, uint64_t);

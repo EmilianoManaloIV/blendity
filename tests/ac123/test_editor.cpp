@@ -81,12 +81,9 @@ void run_ac123_editor_tests() {
     auto part = c.pending(b)->parts.front();
     part.material = "Stone";
     CHECK(c.edit(part));
-    ac123::PartEdit exclude;
-    exclude.action = ac123::PartAction::ToggleFace;
-    exclude.other = 1;
-    CHECK(!c.gesture(0, exclude));
+    CHECK(!c.toggle_shell(0));
     CHECK(!c.busy() && c.pending(b) && c.pending(b)->parts.front().material == "Stone");
-    CHECK(c.status.find("Split excluded faces") != std::string::npos);
+    CHECK(c.status.find("Keep at least one") != std::string::npos);
     c.cancel();
     CHECK(!c.pending(b) && c.overlay.samples.empty() && !c.apply(ed));
     CHECK(c.preview(ed, a));
@@ -197,6 +194,156 @@ void run_ac123_editor_tests() {
       CHECK(!c.busy() && !c.pending(id));
       CHECK(c.preview(ed, add_cube(ed)));  // Close the editor with a fit outstanding.
     }
+  });
+
+  test("0959: a supported world segment reports obstruction and replaces clearance markers on reroute", [] {
+    Editor ed;
+    ed.init_headless(800, 500);
+    auto &c = ed.auto_colliders();
+    const auto id = add_cube(ed);
+    ed.scene().find(id)->set_local_position({10, 0, 0});
+    ed.commit_change("Move route obstacle");
+    if (!ready(ed, id)) return;
+    const auto depth = ed.undo_depth_for_test();
+    ac123::WalkGraph graph;
+    graph.feet = {{7, 0, 0}, {13, 0, 0}};
+    graph.links = {{0, 1, false}};
+    graph.complete = true;
+    CHECK(c.route(ed, graph, 0, 1).state == ac123::SweepState::Blocked);
+    CHECK(c.overlay.owner == id && c.overlay.mode == ac123::OverlayMode::Clearance);
+    bool blocked = false;
+    for (const auto &sample : c.overlay.samples)
+      if (sample.mode == ac123::OverlayMode::Clearance && sample.state == ac123::Observation::Blocked)
+        blocked = true;
+    CHECK(blocked);
+    graph.feet = {{7, 0, 4}, {13, 0, 4}};
+    CHECK(c.route(ed, graph, 0, 1).state == ac123::SweepState::Clear);
+    int count = 0;
+    for (const auto &sample : c.overlay.samples) {
+      if (sample.mode != ac123::OverlayMode::Clearance) continue;
+      CHECK(sample.state == ac123::Observation::Pass);
+      CHECK_NEAR(sample.local.z, 4.0f, 1e-5f);
+      CHECK_NEAR(sample.local.x, count == 0 ? -3.0f : 3.0f, 1e-5f);
+      ++count;
+    }
+    CHECK(count == 2 && !saved(ed, id) && ed.undo_depth_for_test() == depth);
+    CHECK(c.require_segment(ed, graph.feet[0], graph.feet[1]));
+    CHECK(!c.require_segment(ed, {7, 0, 0}, {13, 0, 0}));
+    CHECK(c.pending(id) && !c.pending(id)->parts.empty());
+    if (!c.pending(id) || c.pending(id)->parts.empty()) return;
+    auto part = c.pending(id)->parts.front();
+    part.material = "Stone";
+    CHECK(c.edit(part));
+    CHECK(!saved(ed, id) && ed.undo_depth_for_test() == depth);
+    CHECK(c.apply(ed));
+    CHECK(saved(ed, id) && ed.undo_depth_for_test() == depth + 1);
+  });
+
+  test("0959: two protected boxes survive Apply, scene reload and another fit", [] {
+    Editor ed;
+    ed.init_headless(800, 500);
+    auto &c = ed.auto_colliders();
+    const auto id = add_cube(ed);
+    if (!ready(ed, id)) return;
+    ac123::PartEdit protect;
+    protect.action = ac123::PartAction::Protect;
+    for (float x : {3.0f, 6.0f}) {
+      protect.value = {x, 0, 0};
+      protect.corner = {x + 1, 1, 1};
+      CHECK(c.gesture(0, protect));
+    }
+    CHECK(!saved(ed, id));
+    for (int pass = 0; pass < 2; ++pass) {
+      if (pass && !ready(ed, id)) return;
+      CHECK(c.apply(ed));
+      Scene back;
+      std::string error;
+      CHECK(load_scene_text(save_scene_text(ed.scene()), back, error));
+      auto *owner = back.find(id);
+      auto *component = owner ? owner->get<CompoundColliderComponent>() : nullptr;
+      CHECK(component);
+      if (!component) return;
+      ac123::Compound set;
+      ac123::Exclusions exclusions;
+      CHECK(ac123::decode_compound(component->data, id, set, &exclusions));
+      CHECK(exclusions.boxes.size() == 2);
+      if (exclusions.boxes.size() != 2) return;
+      CHECK_NEAR(exclusions.boxes[0].center.x, 3.5f, 1e-5f);
+      CHECK_NEAR(exclusions.boxes[1].center.x, 6.5f, 1e-5f);
+    }
+  });
+
+  test("0959: excluding a shell keeps reviewed edits on refusal and only omits the chosen box", [] {
+    Editor ed;
+    ed.init_headless(800, 500);
+    const auto id = add_cube(ed);
+    auto &c = ed.auto_colliders();
+    auto &mesh = ed.scene().find(id)->get<MeshFilter>()->mesh;
+    mesh_make_mutable(mesh);
+    const auto faces = mesh->face_count();
+    const Mesh copy = *mesh;
+    meshops::append_mesh(*mesh, copy, Mat4::translate({4, 0, 0}));
+    mesh->touch();
+    ed.commit_change("Two closed shells");
+    ed.step_frame_headless();
+    const auto depth = ed.undo_depth_for_test();
+    if (!ready(ed, id)) return;
+    CHECK(c.pending(id)->parts.size() == 2);
+    if (c.pending(id)->parts.size() != 2) return;
+    const auto &parts = c.pending(id)->parts;
+    auto right = parts[0].center.x > 2 ? parts[0] : parts[1];
+    right.material = "Stone";
+    CHECK(c.edit(right));
+    CHECK(c.toggle_shell(faces));
+    CHECK(c.busy() && !c.apply(ed));
+    finish(ed);
+    CHECK(c.pending(id) && c.pending(id)->parts.size() == 2);
+    if (!c.pending(id)) return;
+    bool retained = false;
+    for (const auto &part : c.pending(id)->parts)
+      if (part.id == right.id && part.material == "Stone") retained = true;
+    CHECK(retained && !saved(ed, id) && ed.undo_depth_for_test() == depth);
+    c.cancel();
+    if (!ready(ed, id)) return;
+    CHECK(c.toggle_shell(faces));
+    finish(ed);
+    CHECK(c.pending(id) && c.pending(id)->parts.size() == 1);
+    if (!c.pending(id) || c.pending(id)->parts.size() != 1) return;
+    CHECK_NEAR(c.pending(id)->parts.front().center.x, 0.0f, 1e-5f);
+    CHECK(!c.toggle_shell(0));
+    CHECK(c.apply(ed));
+    CHECK(saved(ed, id) && ed.undo_depth_for_test() == depth + 1);
+    if (!saved(ed, id)) return;
+    ac123::Compound set;
+    ac123::Exclusions exclusions;
+    CHECK(ac123::decode_compound(saved(ed, id)->data, id, set, &exclusions));
+    CHECK(exclusions.faces.size() == size_t(faces) && set.parts.size() == 1);
+    if (!ready(ed, id)) return;
+    CHECK(c.pending(id)->parts.size() == 1);
+    CHECK(c.toggle_shell(faces + 1));
+    finish(ed);
+    CHECK(c.pending(id) && c.pending(id)->parts.size() == 2);
+  });
+
+  test("0959: splitting warns before Apply and a refused refit preserves the saved halves", [] {
+    Editor ed;
+    ed.init_headless(800, 500);
+    const auto id = add_cube(ed);
+    auto &c = ed.auto_colliders();
+    if (!ready(ed, id)) return;
+    ac123::PartEdit split;
+    split.action = ac123::PartAction::Split;
+    CHECK(c.gesture(c.pending(id)->parts.front().id, split));
+    CHECK(c.pending(id) && c.pending(id)->parts.size() == 2);
+    CHECK(c.status.find("prevents later refit") != std::string::npos);
+    CHECK(c.apply(ed));
+    CHECK(saved(ed, id));
+    if (!saved(ed, id)) return;
+    const auto bytes = saved(ed, id)->data;
+    CHECK(c.preview(ed, id));
+    finish(ed);
+    CHECK(!c.pending(id) && !c.apply(ed));
+    CHECK(saved(ed, id) && saved(ed, id)->data == bytes);
   });
 
   test("0959: batch refusal is atomic and one Undo removes only the chosen sets", [] {

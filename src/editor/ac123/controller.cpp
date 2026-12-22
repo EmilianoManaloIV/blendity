@@ -3,6 +3,7 @@
 #include "../editor.h"
 #include "../../scene/ac123/budget.h"
 #include "../../scene/ac123/fit.h"
+#include "../../scene/ac123/input.h"
 #include "../../scene/ac123/profiles.h"
 
 #include <algorithm>
@@ -11,6 +12,88 @@
 
 namespace bl::ac123 {
 namespace {
+RouteCheck verifier(const InspectorOptions &options) {
+  return [profile = SweepProfile{options.radius, options.height}](const FitInput &in, const Compound &set,
+                                                               size_t index, const Cancellation &stop) {
+    std::vector<Part> obstacles;
+    for (const auto &p : set.parts) {
+      Part world;
+      if (stop.cancelled() || !world_part(in.world, p, world)) return Observation::Unknown;
+      obstacles.push_back(std::move(world));
+    }
+    switch (sweep_route(obstacles, in.routes.at(index), profile).state) {
+      case SweepState::Clear: return Observation::Pass;
+      case SweepState::Blocked: return Observation::Blocked;
+      case SweepState::Caution: return Observation::Caution;
+      default: return Observation::Unknown;
+    }
+  };
+}
+
+// Local evidence only. Unknown locations remain unmarked. Probe strict
+// interiors for overlap so two touching boxes are never counted twice.
+bool inside(const Part &p, Vec3 point, float margin) {
+  Vec3 q = normalize(p.rotation).conjugate().rotate(point - p.center);
+  if (p.shape == Shape::Box) {
+    for (int axis = 0; axis < 3; ++axis)
+      if (std::abs(q[axis]) > p.size[axis] * .5f - margin) return false;
+    return true;
+  }
+  if (p.shape == Shape::Hull) return false;
+  if (p.shape == Shape::Capsule) {
+    const float half = std::max(0.f, p.height * .5f - p.radius);
+    q.y -= std::clamp(q.y, -half, half);
+  }
+  return length(q) <= p.radius - margin;
+}
+
+void location_samples(const FitInput &in, const Compound &set, OverlayData &overlay) {
+  AABB bounds;
+  const std::set<uint64_t> omitted(in.excluded_faces.begin(), in.excluded_faces.end());
+  const auto stride = std::max<size_t>(1, (in.face_ids.size() + 63) / 64);
+  for (size_t f = 0; f < in.face_ids.size(); ++f) {
+    if (omitted.count(in.face_ids[f])) continue;
+    for (auto i = in.face_offsets[f]; i < in.face_offsets[f+1]; ++i)
+      bounds.add(in.positions[in.corner_verts[i]]);
+    if (f % stride) continue;
+    const auto point = in.positions[in.corner_verts[in.face_offsets[f]]];
+    auto verdict = Observation::Caution;
+    for (const auto &p : set.parts) {
+      if (p.trigger) continue;
+      if (p.shape == Shape::Hull) verdict = Observation::Unknown;
+      if (inside(p, point, -1e-6f)) {
+        verdict = Observation::Pass;
+        break;
+      }
+    }
+    overlay.samples.push_back({OverlayMode::Coverage, verdict, point});
+  }
+  for (const auto &p : set.parts) {
+    if (p.trigger || p.shape == Shape::Hull) continue;
+    for (const auto &other : set.parts) {
+      if (p.id == other.id || other.trigger) continue;
+      Vec3 point = (p.center + other.center) * .5f;
+      if (!inside(p, point, 1e-6f) || !inside(other, point, 1e-6f)) continue;
+      overlay.samples.push_back({OverlayMode::Overlap, Observation::Caution, point, p.id});
+      break;
+    }
+    for (int axis = 0; axis < 3; ++axis) {
+      float extent = p.shape == Shape::Box ? p.size[axis] * .5f : p.radius;
+      if (p.shape == Shape::Capsule && axis == 1) extent = p.height * .5f;
+      for (float sign : {-1.f, 1.f}) {
+        Vec3 delta{};
+        delta[axis] = sign * extent;
+        Vec3 point = p.center + normalize(p.rotation).rotate(delta);
+        for (int i = 0; i < 3; ++i) {
+          if (point[i] >= bounds.min[i] - 1e-6f && point[i] <= bounds.max[i] + 1e-6f) continue;
+          overlay.samples.push_back({OverlayMode::Excess, Observation::Caution, point, p.id});
+          break;
+        }
+      }
+    }
+  }
+}
+
 bool eligible(GameObject &g) {
   auto *body = g.get<Rigidbody>();
   auto *saved = g.get<CompoundColliderComponent>();
@@ -47,6 +130,9 @@ bool Controller::refuse(const std::string &why) {
 
 void Controller::cancel() {
   jobs_.cancel();
+  edges_.clear();
+  required_.clear();
+  before_exclusion_.reset();
   batch.cancel();
   batch = {};
   owners_.clear();
@@ -69,7 +155,10 @@ bool Controller::preview_batch(Editor &ed, const std::vector<uint64_t> &owners) 
 }
 
 bool Controller::begin(Editor &ed, std::vector<uint64_t> owners, bool multiple) {
+  auto retained_route = !multiple && owners.size() == 1 && owners.front() == watch_ ?
+                        std::move(required_) : std::vector<Vec3>{};
   cancel();
+  required_ = std::move(retained_route);
   if (!ed.scene_ || ed.playing_ || owners.empty()) return refuse("Select a mesh outside Play.");
   const auto problem = inspector_problem(options);
   if (!problem.empty()) return refuse(problem);
@@ -96,6 +185,7 @@ bool Controller::snapshot(Editor &ed, uint64_t id) {
   auto &in = *input;
   in.token = {scene_, id, scene_, generation_, mesh->uid.v, mesh->version, revision_, 0};
   in.world = g->world_matrix();
+  if (!required_.empty()) in.routes.push_back(required_);
   in.work_limit = 10000000;
   in.byte_limit = 128ull << 20;
   if (mesh->positions.size() > 1000000 || mesh->face_count() > 65536 || mesh->corner_count() > 4000000)
@@ -164,10 +254,11 @@ void Controller::submit_next(Editor &ed) {
 }
 
 void Controller::submit(const Source &source) {
-  auto run = [faces = source.faces, previous = source.exclusions.provenance, cache = cache_](
+  auto run = [faces = source.faces, previous = source.exclusions.provenance, cache = cache_, check = verifier(requested_)](
                  const FitInput &input, const Cancellation &stop, const JobProgress &progress) {
     FitOptions settings;
     settings.cache = cache.get();
+    settings.check_route = check;
     settings.result_faces = faces.get();
     settings.previous_faces = previous;
     progress(5);
@@ -216,7 +307,9 @@ void Controller::tick(Editor &ed) {
   for (const auto &entry : sources_) {
     if (current(ed, entry.second, false)) continue;
     const auto retry = auto_refit && !multiple_ ? entry.first : 0;
+    auto route = std::move(required_);
     cancel();
+    if (retry) required_ = std::move(route);
     watch_ = retry;
     status = retry ? "Waiting to refit." : "Inputs changed. Preview again.";
     return;
@@ -226,7 +319,8 @@ void Controller::tick(Editor &ed) {
   const auto &source = sources_.at(owners_[next_]);
   if (jobs_.busy()) return;
   auto ready = jobs_.poll(source.input->token);
-  if (!ready) return cancel();
+  if (!ready && !before_exclusion_) return cancel();
+  if (!ready) ready.emplace();
   ++next_;
   if (multiple_) {
     batch.add(source.input, std::move(*ready));
@@ -234,31 +328,57 @@ void Controller::tick(Editor &ed) {
     return;
   }
   if (check_apply(*source.input, *ready, source.input->token) != Status::Ready) {
+    if (before_exclusion_) {
+      sources_.at(owners_.front()) = std::move(*before_exclusion_);
+      before_exclusion_.reset();
+      refresh();
+    }
     refuse(ready->diagnostics.empty() ? "No safe fit. Review geometry and limits." : ready->diagnostics.front().repair);
     return;
   }
+  before_exclusion_.reset();
   result_ = std::move(*ready);
+  if (!sources_.at(result_.token.owner).exclusions.faces.empty()) overlay.mode = OverlayMode::Clearance;
   refresh();
 }
 
 const Compound *Controller::pending(uint64_t owner) const {
-  return result_.status == Status::Ready && result_.token.owner == owner ? &result_.compound : nullptr;
+  return !busy() && result_.status == Status::Ready && result_.token.owner == owner ? &result_.compound : nullptr;
 }
 
 void Controller::refresh() {
   redraw_ = true;
   overlay.refresh(result_);
+  const auto &in = *sources_.at(result_.token.owner).input;
+  edges_.clear();
+  for (const auto &route : in.routes)
+    for (const auto &foot : route)
+      overlay.samples.push_back({OverlayMode::Clearance, Observation::Pass, in.world.inverse().point(foot)});
+  if (!in.protected_volumes.empty() || !in.excluded_faces.empty()) {
+    PartState state{result_.compound, in.protected_volumes, in.excluded_faces, 0};
+    draw_part_constraints(in, state, [&](ConstraintKind kind, uint64_t, Vec3 a, Vec3 b) {
+      if (edges_.size() < 4096) edges_.push_back({a, b, kind});
+    });
+  }
+  location_samples(in, result_.compound, overlay);
   for (const auto &part : result_.compound.parts)
     overlay.samples.push_back({OverlayMode::Cost, Observation::Unknown, part.center, part.id});
   for (const auto &d : result_.diagnostics)
     if (d.position && !d.world_space)
       overlay.samples.push_back({OverlayMode::Coverage, result_.observation, *d.position, d.part});
   status = std::to_string(result_.compound.parts.size()) + " parts, cost " + std::to_string(result_.cost);
+  const auto &faces = *sources_.at(result_.token.owner).faces;
+  for (const auto &part : result_.compound.parts) {
+    const auto it = faces.find(part.id);
+    if (it != faces.end() && !it->second.empty()) continue;
+    status = "Missing face associations. Applying prevents later refit.";
+    break;
+  }
 }
 
 bool Controller::replace(FitResult candidate) {
   const auto &input = *sources_.at(result_.token.owner).input;
-  auto checked = check_edited_fit(input, std::move(candidate));
+  auto checked = check_edited_fit(input, std::move(candidate), {}, verifier(requested_));
   if (check_apply(input, checked, input.token) != Status::Ready)
     return refuse("Edit rejected. Check dimensions, coverage and protected openings.");
   result_ = std::move(checked);
@@ -267,7 +387,7 @@ bool Controller::replace(FitResult candidate) {
 }
 
 bool Controller::edit(const Part &part) {
-  if (result_.status != Status::Ready || !valid_part(part)) return false;
+  if (busy() || result_.status != Status::Ready || !valid_part(part)) return false;
   auto candidate = result_;
   for (auto &p : candidate.compound.parts) {
     if (p.id != part.id) continue;
@@ -280,17 +400,45 @@ bool Controller::edit(const Part &part) {
 }
 
 bool Controller::gesture(uint64_t id, const PartEdit &edit) {
-  if (result_.status != Status::Ready) return false;
-  // The closed-solid fitter cannot measure a partial surface. Keep the
-  // reviewed preview intact instead of replacing it with a doomed request.
-  if (edit.action == PartAction::ToggleFace)
-    return refuse("Split excluded faces into a separate mesh before fitting.");
+  if (busy() || result_.status != Status::Ready) return false;
   auto &source = sources_.at(result_.token.owner);
   FitInput input = *source.input;
   input.previous = result_.compound;
   PartTools tools(input);
-  if ((id && !tools.select(id)) || !tools.preview(edit)) return false;
+  if ((id && !tools.select(id)) || !tools.preview(edit))
+    return refuse("Check the selected part, lock, dimensions and limits.");
   return tools.commit(input.token, [&](const PartState &state) {
+    if (edit.action == PartAction::ToggleFace) {
+      // A selected face identifies its entire independent closed shell.
+      const auto analysis = analyze_input(input);
+      if (!analysis.solid()) return refuse("Select a closed shell.");
+      for (const auto &shell : analysis.shells) {
+        if (std::none_of(shell.faces.begin(), shell.faces.end(),
+                         [&](uint32_t f) { return input.face_ids[f] == edit.other; })) continue;
+        if (shell.depth) return refuse("Cannot exclude a cavity.");
+        std::set<uint64_t> omitted(state.excluded_faces.begin(), state.excluded_faces.end());
+        const bool exclude = omitted.count(edit.other) != 0;
+        for (auto f : shell.faces) {
+          if (exclude) omitted.insert(input.face_ids[f]);
+          else omitted.erase(input.face_ids[f]);
+        }
+        if (omitted.size() == input.face_ids.size()) return refuse("Keep at least one closed shell.");
+        input.excluded_faces.assign(omitted.begin(), omitted.end());
+        input.token.request = ++generation_;
+        if (validate_input(input) != Status::Ready) return refuse("Check shell and face identifiers.");
+        before_exclusion_ = source;
+        source.exclusions.faces = input.excluded_faces;
+        source.exclusions.provenance = *source.faces;
+        source.input = std::make_shared<FitInput>(std::move(input));
+        source.faces = std::make_shared<PartFaces>();
+        overlay.refresh({});
+        redraw_ = true;
+        next_ = 0;
+        submit(source);
+        return true;
+      }
+      return refuse("Select an evaluated face.");
+    }
     auto candidate = result_;
     candidate.compound = state.compound;
     if (edit.action == PartAction::Protect) {
@@ -304,13 +452,15 @@ bool Controller::gesture(uint64_t id, const PartEdit &edit) {
       input.previous = source.input->previous;
       input.protected_volumes = state.protected_volumes;
       source.input = std::make_shared<FitInput>(std::move(input));
+      overlay.mode = OverlayMode::Clearance;
+      refresh();
     }
     return true;
   });
 }
 
 WalkResult Controller::route(Editor &ed, const WalkGraph &graph, uint32_t start, uint32_t goal) {
-  if (result_.status != Status::Ready) return {};
+  if (busy() || result_.status != Status::Ready) return {};
   const auto &source = sources_.at(result_.token.owner);
   if (!current(ed, source, true)) return {};
   std::vector<Part> obstacles;
@@ -319,7 +469,13 @@ WalkResult Controller::route(Editor &ed, const WalkGraph &graph, uint32_t start,
     if (!world_part(source.input->world, p, world)) return {};
     obstacles.push_back(std::move(world));
   }
-  auto answer = walk_route(obstacles, graph, start, goal, {options.radius, options.height});
+  const SweepProfile avatar{options.radius, options.height};
+  auto answer = walk_route(obstacles, graph, start, goal, avatar);
+  // A graph cut has no unique snag. For a single supported segment locate
+  // its actual obstruction instead of marking a clear starting point.
+  if (answer.state == SweepState::Blocked && !answer.sweep.blocker && graph.links.size() == 1 &&
+      !graph.links.front().step && start < graph.feet.size() && goal < graph.feet.size())
+    answer.sweep = sweep_route(obstacles, {graph.feet[start], graph.feet[goal]}, avatar);
   const auto local = source.input->world.inverse();
   refresh();
   const auto state = answer.state == SweepState::Clear ? Observation::Pass :
@@ -329,6 +485,9 @@ WalkResult Controller::route(Editor &ed, const WalkGraph &graph, uint32_t start,
     overlay.samples.push_back({OverlayMode::Clearance, state, local.point(foot)});
   if (answer.sweep.blocker)
     overlay.samples.push_back({OverlayMode::Clearance, state, local.point(answer.sweep.snag), answer.sweep.blocker});
+  overlay.mode = OverlayMode::Clearance;
+  status = std::string("Preview segment: ") + overlay_label(state).name + " (geometry only)";
+
   return answer;
 }
 
@@ -384,7 +543,7 @@ bool Controller::install(Editor &ed, const BatchPreview::Rows &rows) {
 }
 
 bool Controller::apply(Editor &ed) {
-  if (result_.status != Status::Ready) return false;
+  if (busy() || result_.status != Status::Ready) return false;
   const auto &source = sources_.at(result_.token.owner);
   BatchRow row{source.input, result_, Status::Ready, true};
   if (!install(ed, {&row})) return false;
@@ -410,5 +569,54 @@ bool Controller::apply_batch(Editor &ed) {
   cancel();
   status = "Applied selected colliders.";
   return true;
+}
+bool Controller::require_segment(Editor &ed, Vec3 start, Vec3 end) {
+  if (busy() || result_.status != Status::Ready) return false;
+  auto &source = sources_.at(result_.token.owner);
+  if (!current(ed, source, true)) return refuse("Preview again before checking clearance.");
+  auto input = std::make_shared<FitInput>(*source.input);
+  input->routes = {{start, end}};
+  input->token.request = ++generation_;
+  auto candidate = result_;
+  candidate.token = input->token;
+  auto checked = check_edited_fit(*input, std::move(candidate), {}, verifier(requested_));
+  if (check_apply(*input, checked, input->token) != Status::Ready)
+    return refuse("Clearance unconfirmed. Required segment unchanged.");
+  required_ = {start, end};
+  source.input = input;
+  result_ = std::move(checked);
+  overlay.mode = OverlayMode::Clearance;
+  refresh();
+  status = "Segment required until Apply or Cancel.";
+  return true;
+}
+
+void Controller::draw_constraints(Editor &ed) const {
+  if (edges_.empty() || overlay.mode != OverlayMode::Clearance || ed.piloted_camera()) return;
+  auto *owner = ed.active_object();
+  if (!owner || !pending(owner->id)) return;
+  const auto &view = ed.scene_rect_;
+  const auto &world = owner->world_matrix();
+  auto &canvas = ed.ui_.canvas;
+  canvas.push_clip(view);
+  for (const auto &edge : edges_) {
+    Vec2 a, b;
+    float z;
+    if (!ed.scene_r3d_.project(world.point(edge.a), a, z) ||
+        !ed.scene_r3d_.project(world.point(edge.b), b, z)) continue;
+    const auto color = edge.kind == ConstraintKind::ProtectedBox ? 0xFFE065 : 0x89D7FF;
+    canvas.line(view.x + a.x, view.y + a.y, view.x + b.x, view.y + b.y, Color::hex(color), 1.5f);
+  }
+  canvas.pop_clip();
+}
+
+bool Controller::toggle_shell(size_t face) {
+  if (busy() || result_.status != Status::Ready) return false;
+  const auto &ids = sources_.at(result_.token.owner).input->face_ids;
+  if (face >= ids.size()) return refuse("Choose an evaluated face.");
+  PartEdit action;
+  action.action = PartAction::ToggleFace;
+  action.other = ids[face];
+  return gesture(0, action);
 }
 }  // namespace bl::ac123
