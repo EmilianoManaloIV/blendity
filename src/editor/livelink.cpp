@@ -223,7 +223,7 @@ constexpr const char *kColliderShapes[] = {"box", "sphere", "capsule", "convex",
 constexpr double kLodSettle = 0.5;  // (seconds a mesh stands still before its levels are made again: a stroke doesn't decimate each tick)
 const ColliderComponent *live_collider(const GameObject &g) {
   const ColliderComponent *c = g.get<ColliderComponent>();
-  return c && c->enabled ? c : nullptr;
+  return c && c->enabled && c->shape >= 0 && c->shape <= int(ColliderShape::Mesh) ? c : nullptr;
 }
 bool collider_present(const GameObject &g) {
   const auto *group = g.get<CompoundColliderComponent>();
@@ -232,7 +232,7 @@ bool collider_present(const GameObject &g) {
 std::string collider_message(const GameObject &g, const std::vector<ColliderPart> &parts) {
   const ColliderComponent *c = live_collider(g);
   JsonWriter w;
-  w.obj().key("t").str("collider").key("id").integer((int64_t)g.id).key("shape").str(c ? kColliderShapes[std::max(0, std::min(4, c->shape))] : "none");
+  w.obj().key("t").str("collider").key("id").integer((int64_t)g.id).key("shape").str(c ? kColliderShapes[c->shape] : "none");
   if (c) {
     const float center[3] = {-c->center.x, c->center.y, c->center.z}, size[3] = {c->size.x, c->size.y, c->size.z};
     w.key("center").nums(center, 3).key("size").nums(size, 3).key("radius").num(c->radius).key("height").num(c->height);

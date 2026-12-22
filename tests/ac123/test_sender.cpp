@@ -45,6 +45,21 @@ WireEvent checked_event(const SenderUpdate &update) {
 }  // namespace
 
 void run_ac123_sender_tests() {
+  test("0978: trigger primitives survive on compatible peers and never downgrade to solids", [] {
+    ColliderSender supported, unsupported, legacy;
+    CHECK(supported.offer(R"({"t":"client","app":"Test","ac":{"versions":[2],"mode":"native","features":["trigger"],"parts":64,"vertices":0,"triangles":0}})"));
+    CHECK(unsupported.offer(kNative));
+    auto sensor = opening();
+    sensor.event.parts.resize(1);
+    sensor.event.parts[0].trigger = true;
+    auto event = checked_event(supported.update(sensor));
+    CHECK(event.op == WireOp::Set && event.parts.size() == 1 && event.parts[0].trigger &&
+          event.parts[0].shape == Shape::Box && event.parts[0].size.x == 0.5f);
+    CHECK(checked_event(unsupported.update(sensor)).op == WireOp::Unavailable);
+    CHECK(legacy.update(sensor).lines == std::vector<std::string>{kClear});
+    CHECK(checked_event(supported.update(retirement())).op == WireOp::Remove);
+    CHECK(supported.update(retirement()).lines.empty());
+  });
   test("0961: late compatible offers refresh generated owners without altering legacy peers", [] {
     ColliderSender legacy, upgrading;
     auto door = opening();

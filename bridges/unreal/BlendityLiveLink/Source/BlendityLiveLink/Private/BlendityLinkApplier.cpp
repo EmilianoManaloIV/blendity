@@ -448,8 +448,15 @@ static void LinkResponses(UStaticMeshComponent* Component, const blendity_link::
 	Component->SetGenerateOverlapEvents(true); // Both sides need events, including solid peers.
 }
 
-/* Round 380: the actor's static mesh made from its description and, with an LOD Group whose levels have all come, those
- * levels as its LODs; its collider as the body's simple collision. */
+// A render mesh alone is never collision. Keep authored simple geometry when the linked set retires.
+static void LinkCollisionMode(UStaticMeshComponent* Component, UStaticMesh* Mesh, const blendity_link::Json* Current)
+{
+	const bool bMesh = Current && (*Current)["shape"].string() == "mesh";
+	const bool bSimple = Mesh->GetBodySetup() && Mesh->GetBodySetup()->AggGeom.GetElementCount() > 0;
+	Component->SetCollisionEnabled(bMesh || bSimple ? ECollisionEnabled::QueryAndPhysics : ECollisionEnabled::NoCollision);
+}
+
+/* Round 380: rebuild the actor mesh, available LODs and its explicit collision. */
 void FBlendityLinkApplier::Rebuild(int64 Id)
 {
 	AStaticMeshActor* A = Cast<AStaticMeshActor>(Alive(Id));
@@ -496,8 +503,9 @@ void FBlendityLinkApplier::Rebuild(int64 Id)
 	DirtyMesh.Remove(Id);
 	DirtyCollision.Remove(Id);
 	LinkResponses(A->GetStaticMeshComponent(), Applied);
+	A->GetStaticMeshComponent()->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 	A->GetStaticMeshComponent()->SetStaticMesh(Mesh);
-	A->GetStaticMeshComponent()->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
+	LinkCollisionMode(A->GetStaticMeshComponent(), Mesh, Applied);
 	AssignMaterials(Id);
 }
 
@@ -636,9 +644,8 @@ const blendity_link::Json* FBlendityLinkApplier::ApplyCollision(int64 Id, UStati
 	}
 	else
 		AddLinkPrimitive(*Body, *C, Single);
-	Body->CollisionTraceFlag = Shape == TEXT("mesh") ? CTF_UseComplexAsSimple : CTF_UseDefault;
-	if (Shape == TEXT("none") || Shape.IsEmpty())
-		Body->CollisionTraceFlag = CTF_UseSimpleAndComplex;  // Avoid a project-wide complex-as-simple substitute.
+	// Project defaults may substitute render triangles in the gaps between authored primitives.
+	Body->CollisionTraceFlag = Shape == TEXT("mesh") ? CTF_UseComplexAsSimple : CTF_UseSimpleAsComplex;
 	Body->InvalidatePhysicsData();
 	Body->CreatePhysicsMeshes();
 	return C == &Empty ? nullptr : C;
@@ -691,7 +698,9 @@ void FBlendityLinkApplier::UpdateCollision(int64 Id)
 	const auto* Current = ColliderMsgs.Find(Id);
 	if (Current && (*Current)["shape"].string() == "convex" && !Meshes.Contains(Id))
 		return;
-	LinkResponses(A->GetStaticMeshComponent(), ApplyCollision(Id, Mesh));
+	const auto* Applied = ApplyCollision(Id, Mesh);
+	LinkResponses(A->GetStaticMeshComponent(), Applied);
+	LinkCollisionMode(A->GetStaticMeshComponent(), Mesh, Applied);
 	A->GetStaticMeshComponent()->RecreatePhysicsState();
 	DirtyCollision.Remove(Id);
 }

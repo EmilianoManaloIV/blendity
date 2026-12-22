@@ -1865,6 +1865,20 @@ static void tests_round380() {
     const int settled = count_of(drain(ed, c), "lodmesh");
     std::printf("    the mesh edited: %d lodmesh at once, %d after it stood still\n", at_once, settled);
     CHECK(at_once == 0 && settled == 2);
+    // 0978: disabling or losing a shape must never substitute the rendered mesh.
+    auto expect_shape = [&](const char *expected) {
+      const auto updates = drain(ed, c);
+      const auto *change = last_for(updates, "collider", crate->id);
+      CHECK(change && change->j["shape"].str == expected);
+    };
+    col->enabled = false;
+    expect_shape("none");
+    col->enabled = true;
+    expect_shape("capsule");
+    col->shape = 99;
+    expect_shape("none");
+    col->shape = int(ColliderShape::Mesh);
+    expect_shape("mesh");
     crate->remove_component(col);
     const std::vector<Message> off = drain(ed, c);
     const Message *none = last_for(off, "collider", crate->id);

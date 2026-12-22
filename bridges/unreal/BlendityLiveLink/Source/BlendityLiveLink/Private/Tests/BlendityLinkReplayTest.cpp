@@ -100,6 +100,13 @@ bool FBlendityLinkReplayTest::RunTest(const FString&)
 			auto Snapshot = [&](const std::string& Parts) {
 				Deliver(Applier, "collider", "\"shape\":\"none\",\"parts\":[" + Parts + "]");
 			};
+			Deliver(Applier, "collider", "\"shape\":\"none\"");
+			TestTrue(TEXT("no implicit collision after removing the last explicit collider"),
+				Crate->GetStaticMeshComponent()->GetCollisionEnabled() == ECollisionEnabled::NoCollision);
+			Deliver(Applier, "collider", "\"shape\":\"mesh\"");
+			TestTrue(TEXT("explicit mesh enables triangle collision"),
+				Crate->GetStaticMeshComponent()->GetCollisionEnabled() == ECollisionEnabled::QueryAndPhysics &&
+				Body->CollisionTraceFlag == CTF_UseComplexAsSimple);
 			FKSphereElem Manual(5.f);
 			Manual.SetName(FName(TEXT("Manual")));
 			Manual.Center = FVector(400, 400, 400);
@@ -107,6 +114,9 @@ bool FBlendityLinkReplayTest::RunTest(const FString&)
 			for (int32 Pass = 0; Pass < 2; ++Pass)
 			{
 				Snapshot(Door);
+				TestTrue(TEXT("the primitive doorway does not use render triangles"),
+					Body->CollisionTraceFlag == CTF_UseSimpleAsComplex &&
+					Crate->GetStaticMeshComponent()->GetCollisionEnabled() == ECollisionEnabled::QueryAndPhysics);
 				const auto& Boxes = Body->AggGeom.BoxElems;
 				TestTrue(TEXT("replay replaces the whole crate with an open doorway"), Boxes.Num() == 3 &&
 					Boxes[0].GetName() == FName(TEXT("BlendityLink:18446744073709551615")) &&
@@ -133,6 +143,7 @@ bool FBlendityLinkReplayTest::RunTest(const FString&)
 			FBlendityLinkApplier Reconnected(World);
 			Deliver(Reconnected, "object", R"("name":"Crate","kind":"mesh","hasCollider":false,"position":[0,0,0],"rotation":[0,0,0,1],"scale":[1,1,1])");
 			TestTrue(TEXT("offline removal keeps manual collision"), Body->AggGeom.BoxElems.Num() == 0 &&
+				Crate->GetStaticMeshComponent()->GetCollisionEnabled() == ECollisionEnabled::QueryAndPhysics &&
 				Body->AggGeom.SphereElems.Num() == 1 && Body->AggGeom.SphereElems[0].GetName() == FName(TEXT("Manual")));
 			Reconnected.Apply(CrateMesh);
 			Reconnected.Flush();

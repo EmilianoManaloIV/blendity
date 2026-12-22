@@ -461,7 +461,8 @@ void Editor::add_collider_item(GameObject &g, const Mesh &m, const ExportItem &i
     }
     return;
   }
-  const std::string name = c && c->enabled ? collider_export_name(o.collider_names, c->shape, object) : "";
+  if (!c || !c->enabled || c->shape < 0 || c->shape > int(ColliderShape::Mesh)) return;
+  const std::string name = collider_export_name(o.collider_names, c->shape, object);
   if (name.empty()) return;
   std::shared_ptr<Mesh> shape = collider_mesh(*c, m);
   if (!shape) return;

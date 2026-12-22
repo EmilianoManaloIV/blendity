@@ -98,10 +98,8 @@ void CheckWorld(FLiveSession& S)
 	const double Radius = Dense ? Dense->GetBoundingBox().GetExtent().GetMax() : 0.0;  // (cm: 1.2 m)
 	S.Check(FMath::Abs(Radius - 120.0) < 0.2, FString::Printf(TEXT("the dense mesh's last deform: radius %.2f cm"), Radius));
 	AStaticMeshActor* DenseActor = Cast<AStaticMeshActor>(FindLabelled(TEXT("Dense")));
-	// (the mesh built after the deforms keeps its CPU data for it: Unreal records that in its render data, not in
-	// bAllowCPUAccess, so the collision setting is what is checked)
-	const bool bCollision = DenseActor && DenseActor->GetStaticMeshComponent()->GetCollisionEnabled() == ECollisionEnabled::QueryAndPhysics;
-	S.Check(bCollision, FString::Printf(TEXT("the dense mesh has its collision back once the deforms stopped (collision %d)"),
+	const bool bVisualOnly = DenseActor && DenseActor->GetStaticMeshComponent()->GetCollisionEnabled() == ECollisionEnabled::NoCollision;
+	S.Check(bVisualOnly, FString::Printf(TEXT("the dense mesh stays visual-only once the deforms stop (collision %d)"),
 									  DenseActor ? (int32)DenseActor->GetStaticMeshComponent()->GetCollisionEnabled() : -1));
 	CheckFlows(S);
 }
