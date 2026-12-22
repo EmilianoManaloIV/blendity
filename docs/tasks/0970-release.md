@@ -48,3 +48,14 @@ Windows in PR #551. Approved for dispatch before implementation.
   primary success, mirror recovery, both failing, wrong checkout, missing
   config, retries and warm cache. Never contact upstream in local tests.
 - Hub retains hosted verification and builds. No workflow or installer edits.
+
+## Approved follow-up for hosted Linux job 157345552685
+
+Hub report on 3035df91 records HTTP 403 on the primary and a mirror smudge
+failure for unrelated release/datafiles/DejaVuSans-Lite.sfd.bz2. Approved
+for dispatch. Restrict both Blender source checkouts to the colour subtree.
+Keep platform library cone selection, pinned HEAD and config checks unchanged.
+Demonstrate with offline LFS fixtures that an unavailable ancestor font is
+ignored, required nested LFS content is materialized and its absence still
+blocks installation. Only lightweight offline checks during the benchmark.
+Hub owns hosted replay.

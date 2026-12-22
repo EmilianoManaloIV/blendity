@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Offline integration tests for packaging/fetch_blender_libs.sh (Git LFS and Bash)."""
+import hashlib
 import os
 from pathlib import Path
 import shutil
@@ -96,6 +97,37 @@ class ColourFetch(unittest.TestCase):
         self.enable("primary")
         self.target.rename(self.root / "previous colours")
         self.assertNotIn(MIRROR, self.fetch())
+
+    def test_mirror_skips_unavailable_font_but_requires_colour_lfs(self):
+        # Both entries are real LFS pointers. Only the nested LUT has a payload.
+        mirror = self.root / "mirror"
+        self.git("config", "--global", "lfs.url", mirror.as_uri())
+        (self.repo / ".gitattributes").write_text("*.bz2 filter=lfs -text\n*.cube filter=lfs -text\n")
+        (self.repo / COLOURS / "config.ocio").write_text("pinned")
+
+        def pointer(path, payload):
+            oid = hashlib.sha256(payload).hexdigest()
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(("version https://git-lfs.github.com/spec/v1\n"
+                              f"oid sha256:{oid}\nsize {len(payload)}\n").encode())
+            return mirror / "lfs/objects" / oid[:2] / oid[2:4] / oid
+
+        pointer(self.repo / COLOURS.parent / "DejaVuSans-Lite.sfd.bz2", b"font")
+        payload = b"required colour data"
+        lut = Path("luts/fixture.cube")
+        obj = pointer(self.repo / COLOURS / lut, payload)
+        pin = self.commit()
+        self.enable("mirror")
+        obj.parent.mkdir(parents=True, exist_ok=True)
+        obj.write_bytes(payload)
+        log = self.fetch(pin=pin)
+        self.assertIn(MIRROR, log)
+        self.assertEqual((self.target / lut).read_bytes(), payload)
+
+        self.target.rename(self.root / "previous colours")
+        obj.unlink()
+        self.assertIn("fixture.cube", self.fetch(False, pin))
+        self.assertFalse(self.target.exists())
 
     def test_mirror_missing_config(self):
         self.enable("mirror")

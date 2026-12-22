@@ -39,14 +39,14 @@ sparse_fetch() {
     git -C "$dest" remote add origin "$url" || return
   fi
   git -C "$dest" lfs install --local >/dev/null || return
-  git -C "$dest" sparse-checkout set --cone "$@" || return
+  git -C "$dest" sparse-checkout set "$@" || return
   git -C "$dest" fetch -q --depth 1 --filter=blob:none origin "$commit" || return
   git -C "$dest" checkout -q -f FETCH_HEAD
 }
 
 echo "[fetch] lib-$PLAT at $(pin "$PLAT"): $FOLDERS"
 # shellcheck disable=SC2086
-sparse_fetch "https://projects.blender.org/blender/lib-$PLAT.git" "$BL/lib/$PLAT" "$(pin "$PLAT")" $FOLDERS
+sparse_fetch "https://projects.blender.org/blender/lib-$PLAT.git" "$BL/lib/$PLAT" "$(pin "$PLAT")" --cone $FOLDERS
 # Use separate disposable clones so a failed fetch cannot reuse FETCH_HEAD or
 # redirect lazy blob downloads through a previous checkout's origin.
 fetch_colours() (
@@ -62,7 +62,9 @@ fetch_colours() (
     checkout="$stage/${name%%/*}"
     colours="$checkout/release/datafiles/colormanagement"
     echo "[fetch] Blender colour management at $commit from $source"
-    if ! sparse_fetch "$source" "$checkout" "$commit" release/datafiles/colormanagement; then
+    # Cone mode also smudges unrelated LFS files in ancestor directories.
+    # Send the anchored pattern on stdin to avoid Git Bash path conversion.
+    if ! sparse_fetch "$source" "$checkout" "$commit" --no-cone --stdin <<< '/release/datafiles/colormanagement/'; then
       echo "[fetch] colour checkout failed from $source" >&2
       continue
     fi

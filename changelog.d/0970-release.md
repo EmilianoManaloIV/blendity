@@ -4,6 +4,6 @@
 
 **Changed (task 0970)**
 - Added a readiness checklist and a validator for independent reviews, platform checks, engine evidence and package hashes.
-- Added a fallback to Blender's GitHub mirror for missing colour data. The fetch checks the pinned commit and config before installation.
+- Added a fallback to Blender's GitHub mirror for missing colour data. The fetch checks the pinned commit and config before installation. It checks out only the colour subtree so unavailable fonts outside it cannot block checkout.
 
-**Checked:** Offline fixtures passed for primary and mirror fetches, retries and invalid data. Synthetic records exercise the validator. Joined candidate verification remains pending.
+**Checked:** Offline fixtures passed for primary and mirror fetches, retries, invalid data and required Git LFS files. Synthetic records exercise the validator. Joined candidate verification remains pending.
