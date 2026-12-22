@@ -185,6 +185,11 @@ static void physics_tests() {
       CHECK(bool(s.physics) == physics_jolt_available());
       CHECK_NEAR(probe->world_position().y, 0.1f, 0.05f);
     }
+    s.clear();
+    CHECK(!s.physics && !s.jolt_session);
+    fit_probe(s, {0, 2, 0}, false);
+    s.update(ctx);
+    CHECK(!s.physics);
   });
   test("0977: a disabled or stale compound never restores mesh collision", [] {
     for (bool jolt : {false, true}) {

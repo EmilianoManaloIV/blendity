@@ -3790,6 +3790,8 @@ void prefetch_scene_textures(const Scene &s) {
 
 void Scene::clear() {
   edit_epoch::bump();  // (round 436: lists kept on the counter hold pointers into the scene)
+  physics.reset();
+  jolt_session = false;
   objects_.clear();
   by_id_.clear();
   roots.clear();
