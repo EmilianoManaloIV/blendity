@@ -537,4 +537,136 @@ void run_ac123_editor_tests() {
     if (restored) CHECK(restored->data == original);
     CHECK(ed.undo_depth_for_test() == depth);
   });
+
+  test("0959: Redo restores exact split IDs and a different Undo branch gets fresh IDs", [] {
+    Editor ed;
+    ed.init_headless(800, 500);
+    ed.command("newscene");
+    auto &c = ed.auto_colliders();
+    const auto id = add_cube(ed);
+    ac123::PartEdit split;
+    split.action = ac123::PartAction::Split;
+    if (!ready(ed, id)) return;
+    const auto first = c.pending(id)->parts.front().id;
+    CHECK(c.gesture(first, split));
+    CHECK(c.apply(ed) && saved(ed, id));
+    if (!saved(ed, id)) return;
+    const auto bytes = saved(ed, id)->data;
+    ac123::Compound original;
+    CHECK(ac123::decode_compound(bytes, id, original));
+    CHECK(original.parts.size() == 2 && original.high_water > first);
+    ed.command("undo");
+    CHECK(!saved(ed, id));
+    ed.command("redo");
+    CHECK(saved(ed, id) && saved(ed, id)->data == bytes);
+    ed.command("undo");
+    CHECK(!saved(ed, id));
+
+    split.axis = 1;
+    if (!ready(ed, id)) return;
+    CHECK(c.gesture(c.pending(id)->parts.front().id, split));
+    CHECK(c.apply(ed) && saved(ed, id));
+    if (!saved(ed, id)) return;
+    ac123::Compound branch;
+    CHECK(ac123::decode_compound(saved(ed, id)->data, id, branch));
+    CHECK(branch.parts.size() == 2);
+    for (const auto &part : branch.parts) CHECK(part.id > original.high_water);
+
+    ed.command("newscene");
+    CHECK(add_cube(ed) == id);
+    if (ready(ed, id)) CHECK(c.pending(id)->parts.front().id == first);
+  });
+
+  test("0959: only committed batch owners retire IDs after cancellation, refusal and Undo", [] {
+    Editor ed;
+    ed.init_headless(800, 500);
+    auto &c = ed.auto_colliders();
+    const auto a = add_cube(ed), b = add_cube(ed), other = add_cube(ed);
+    if (!ready(ed, a)) return;
+    const auto first = c.pending(a)->parts.front().id;
+    ac123::PartEdit split;
+    split.action = ac123::PartAction::Split;
+    CHECK(c.gesture(first, split));
+    c.cancel();
+    if (!ready(ed, a)) return;
+    CHECK(c.pending(a)->parts.front().id == first);
+    c.scene_limit = 0;
+    CHECK(!c.apply(ed));
+    c.cancel();
+    const auto depth = ed.undo_depth_for_test();
+    CHECK(c.preview_batch(ed, {a, b, other}));
+    finish(ed);
+    CHECK(c.batch.choose(a, true) && c.batch.choose(b, true));
+    CHECK(!c.apply_batch(ed));
+    CHECK(ed.undo_depth_for_test() == depth);
+    c.cancel();
+    c.scene_limit = 4096;
+    CHECK(c.preview_batch(ed, {a, b, other}));
+    finish(ed);
+    CHECK(c.batch.rows().size() == 3);
+    CHECK(c.batch.choose(a, true) && c.batch.choose(b, true));
+    CHECK(c.apply_batch(ed));
+    CHECK(!saved(ed, other));
+    for (const auto owner : {a, b}) {
+      CHECK(saved(ed, owner));
+      if (!saved(ed, owner)) return;
+      ac123::Compound set;
+      CHECK(ac123::decode_compound(saved(ed, owner)->data, owner, set));
+      CHECK(set.parts.size() == 1 && set.parts.front().id == first && set.high_water == first);
+    }
+    const auto bytes_a = saved(ed, a)->data;
+    const auto bytes_b = saved(ed, b)->data;
+    ed.command("undo");
+    CHECK(!saved(ed, a) && !saved(ed, b));
+    ed.command("redo");
+    CHECK(saved(ed, a) && saved(ed, a)->data == bytes_a);
+    CHECK(saved(ed, b) && saved(ed, b)->data == bytes_b);
+    CHECK(!saved(ed, other));
+    ed.command("undo");
+    CHECK(!saved(ed, a) && !saved(ed, b));
+    CHECK(c.preview_batch(ed, {a, b, other}));
+    finish(ed);
+    CHECK(c.batch.rows().size() == 3);
+    for (const auto *row : c.batch.rows()) {
+      const auto &parts = row->result.compound.parts;
+      CHECK(parts.size() == 1);
+      if (parts.empty()) continue;
+      if (row->result.token.owner == other) CHECK(parts.front().id == first);
+      else CHECK(parts.front().id > first);
+    }
+  });
+
+  test("0959: Undo from an exhausted imported ID range cannot wrap a split or a fresh fit", [] {
+    Editor ed;
+    ed.init_headless(800, 500);
+    auto &c = ed.auto_colliders();
+    const auto id = add_cube(ed);
+    if (!ready(ed, id)) return;
+    CHECK(c.apply(ed) && saved(ed, id));
+    if (!saved(ed, id)) return;
+    const auto bytes = saved(ed, id)->data;
+    ac123::Compound imported;
+    ac123::Exclusions exclusions;
+    CHECK(ac123::decode_compound(bytes, id, imported, &exclusions));
+    imported.high_water = std::numeric_limits<uint64_t>::max();
+    CHECK(ac123::encode_compound(imported, saved(ed, id)->data, exclusions));
+    ed.commit_change("Import exhausted collider IDs");
+    ed.step_frame_headless();
+    ed.command("undo");
+    CHECK(saved(ed, id) && saved(ed, id)->data == bytes);
+    const auto depth = ed.undo_depth_for_test();
+    if (!ready(ed, id)) return;  // Matching the existing box needs no new ID.
+    ac123::PartEdit split;
+    split.action = ac123::PartAction::Split;
+    CHECK(!c.gesture(c.pending(id)->parts.front().id, split));
+    CHECK(c.pending(id) && c.pending(id)->parts.size() == 1);
+    CHECK(saved(ed, id) && saved(ed, id)->data == bytes);
+    CHECK(ed.undo_depth_for_test() == depth);
+    ed.command("undo");
+    CHECK(!saved(ed, id));
+    CHECK(c.preview(ed, id));
+    finish(ed);
+    CHECK(!c.pending(id) && !c.apply(ed));
+    CHECK(!saved(ed, id) && ed.undo_depth_for_test() + 1 == depth);
+  });
 }

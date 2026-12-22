@@ -47,3 +47,6 @@ Four independent cases bring the total to fourteen. They cover missing, disabled
 
 ## Approved material fixture correction
 Hub reported one failure in 7,371 checks on the moving snapshot at tests/ac123/test_editor.cpp:519. Confirm the pending fixture edit reaches history before recording baseline depth. Check component presence, exact bytes and history independently for failed batch and single Apply, then verify explicit clearing adds one reversible step. No product change. Hub reruns the native test.
+
+## Approved joined Undo identity correction
+Hub requested investigation of joined-e38/35.md. Confirmed at e38af8a5 against ADR 0202 and task 0932, line 40. A restored component or an empty owner previously supplied the entire allocation floor. A new split after Undo could therefore reuse committed part IDs. Retain the maximum committed ID per owner across history and cancellation for this document. Seed detached fits, refits and gestures without changing restored bytes. Reset on document replacement. Check branch splits, batch, exact Redo, cancellation, exhausted IDs and new document isolation. No change to allocator semantics, persistence format or other owners’ files.

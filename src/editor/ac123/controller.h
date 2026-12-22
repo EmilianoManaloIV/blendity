@@ -41,6 +41,12 @@ class Controller {
   bool apply_batch(Editor &);
 
  private:
+  friend class bl::Editor;
+  // History restores exact bytes. Only closing the document retires this
+  // separate record of IDs already published on any branch.
+  std::map<uint64_t, uint64_t> committed_floors_;
+  void reset_document();
+  void remember_replaced(const GameObject &old_owner, const GameObject *replacement);
   struct BodyState {
     bool present = false, enabled = false, kinematic = false, gravity = false;
     float mass = 0, bounce = 0, drag = 0;

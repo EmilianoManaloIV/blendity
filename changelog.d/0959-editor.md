@@ -11,4 +11,6 @@
 - Open Route clearance in the Inspector during an advanced preview. Check a supported world-space segment against the preview or require it until Apply. This does not test ground support or Play.
 - Protect multiple empty boxes in local coordinates or select an evaluated face number to exclude its entire independent closed shell. Clearance shows protected and excluded edges. Coverage, excess and overlap markers show sampled locations only.
 
+- Undo and Redo restore exact collision parts. A different edit after Undo allocates new part IDs above those already committed for that object in the open scene.
+
 **Checked:** Source and syntax checks only. See task 0959 for headless checks and pending joined verification.

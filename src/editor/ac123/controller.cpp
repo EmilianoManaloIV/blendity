@@ -198,6 +198,24 @@ bool Controller::refuse(const std::string &why) {
   return false;
 }
 
+void Controller::reset_document() {
+  cancel();
+  committed_floors_.clear();
+}
+
+void Controller::remember_replaced(const GameObject &old_owner, const GameObject *replacement) {
+  // Imported and duplicated components can disappear without a controller
+  // Apply. Only decode a record when the history transition replaces it.
+  const auto *old = old_owner.get<CompoundColliderComponent>();
+  if (!old || old->data.empty()) return;
+  const auto *next = replacement ? replacement->get<CompoundColliderComponent>() : nullptr;
+  if (next && old->data == next->data) return;
+  Compound set;
+  if (!decode_compound(old->data, old_owner.id, set)) return;
+  auto &floor = committed_floors_[old_owner.id];
+  floor = std::max(floor, set.high_water);
+}
+
 void Controller::cancel() {
   jobs_.cancel();
   edges_.clear();
@@ -256,6 +274,8 @@ bool Controller::snapshot(Editor &ed, uint64_t id) {
   auto &in = *input;
   in.token = {scene_, id, scene_, generation_, mesh->uid.v, mesh->version, revision_, 0};
   in.world = g->world_matrix();
+  const auto history = committed_floors_.find(id);
+  if (history != committed_floors_.end()) in.allocation_floor = history->second;
   if (!required_.empty()) in.routes.push_back(required_);
   in.work_limit = 10000000;
   in.byte_limit = 128ull << 20;
@@ -284,7 +304,7 @@ bool Controller::snapshot(Editor &ed, uint64_t id) {
       in.previous.emplace();
       if (!decode_compound(source.saved, id, *in.previous, &source.exclusions))
         return refuse("Cannot safely refit this saved set. Use its original tools.");
-      in.allocation_floor = in.previous->high_water;
+      in.allocation_floor = std::max(in.allocation_floor, in.previous->high_water);
       in.excluded_faces = source.exclusions.faces;
       for (const auto &box : source.exclusions.boxes) {
         Part p;
@@ -345,6 +365,9 @@ bool Controller::current(Editor &ed, const Source &source, bool deep) const {
   if (!ed.scene_ || ed.playing_ || ed.project_root_ != project_ || ed.scene().serial != scene_ || revision_ != ed.notice_revision_ ||
       !same_settings(requested_, options)) return false;
   const auto &in = *source.input;
+  // A pending component removal may settle after preview was requested.
+  const auto history = committed_floors_.find(in.token.owner);
+  if (history != committed_floors_.end() && history->second > in.allocation_floor) return false;
   auto *g = ed.scene().find(in.token.owner);
   if (!g || body_problem(*g, options.preset) || !source.body.matches(*g)) return false;
   const auto *saved = g->get<CompoundColliderComponent>();
@@ -635,6 +658,11 @@ bool Controller::install(Editor &ed, const BatchPreview::Rows &rows) {
   }
   ed.mark_changed("Apply Auto Colliders");
   ed.commit_undo();
+  for (const auto *row : rows) {
+    const auto &installed = row->result.compound;
+    auto &floor = committed_floors_[installed.owner];
+    floor = std::max(floor, installed.high_water);
+  }
   return true;
 }
 

@@ -2504,6 +2504,7 @@ void Editor::commit_undo() {
     /* What this step alone holds: the meshes no other state or the scene shares (copy-on-write, ADR 0003), its
      * objects and its texture texts. */
     s.scene->for_each([&](GameObject &g) {
+      if (g.get<CompoundColliderComponent>()) auto_colliders_.remember_replaced(g, scene_->find(g.id));
       s.bytes += 600;  // an object and its components, about (stress `memory`)
       const MeshFilter *mf = g.mesh_filter();
       if (!mf || !mf->mesh) return;
@@ -2677,6 +2678,9 @@ void Editor::restore_state(UndoState s, std::vector<UndoState> &into, const char
   BL_ZONE("restore scene history");
   ProfileScope prof{prof_.ms_undo, {}};
   UndoState cur;
+  scene_->for_each([&](GameObject &g) {
+    if (g.get<CompoundColliderComponent>()) auto_colliders_.remember_replaced(g, s.scene->find(g.id));
+  });
   cur.scene = std::move(scene_);
   detach_material_assets(*cur.scene);  // (its .mat slots: its own values, whatever the restored state writes)
   cur.active = active_;
@@ -2750,7 +2754,7 @@ void Editor::redo() {
 
 // A replacement can land before the previous scene's end-of-frame Undo commit.
 void Editor::reset_scene_history() {
-  auto_colliders_.cancel();
+  auto_colliders_.reset_document();
   spring_ = SpringView{};  // New and Open can reuse the previous scene's bone IDs.
   stable_ = scene_->clone();
   undo_.clear();
