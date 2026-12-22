@@ -1,7 +1,7 @@
 # 0944: Auto Collider fit diagnostics
 
 - **Status:** in review
-- **Authorization:** Owner approved 0932 through 0970 on 2026-12-21, Hub dispatch 0944 and CI follow-up for #551 at f922bc7a and Hub dimensional verification at e38af8a5 and arch follow-up at 80ade49d.
+- **Authorization:** Owner approved 0932 through 0970 on 2026-12-21, Hub dispatch 0944 and CI follow-up for #551 at f922bc7a and Hub dimensional verification at e38af8a5 and arch follow-up at 80ade49d, including Hub Linux compiler correction.
 - **Requirements:** R-01, Q-01
 - **Decisions:** ADR 0196 and shared 0932 contract
 - **Implementation:** planning task for geometry
@@ -25,7 +25,8 @@ Identify a collider that covers the entire doorway surface while filling the ope
 4. Keep exact zero excess and overlap for a matching six-cell doorway, including shared triangle diagonals under different floating-point contraction modes. Retain positive excess and blocked center for the spanning box.
 5. Provide separate conservative upper bounds on missed and excess distance in local metres for 0958. Preserve diagnostic fractions, cubic metres and protection. Test equal padding on different footprints, corner displacement, gaps, cancellation and refusal on exhausted budgets.
 6. Certify a concave, constant-depth arch with matching convex trapezoidal prisms. Check the reverse direction for filled openings, missing piers, malformed extrusion and exhaustion. Keep existing convex ramp checks, protection and profile limits.
-7. Existing affected groups and editor remain green on the joined revision.
+7. GCC must accept the C++17 strip edge assignment with unchanged endpoint order and geometry.
+8. Existing affected groups and editor remain green on the joined revision.
 
 ## Tests and checks to run
 - Independent native fixtures for the cases above, plus isolated arithmetic and source checks. Hub runs registered tests and editor on Windows and Linux, geometry stress and full CI.
@@ -59,3 +60,6 @@ The proof partitions orthogonal solids along source planes. Convex solids and co
 The previous 20-box approximation reaches y = 2.15625 m at the 2.2 m crown. Its 43.75 mm intrusion exceeds both limits. The conservative convex check also refused a faithful concave extrusion because it had no partition proof. Verify a two-plane extrusion from its side triangles and split at projected source vertices. Each strip must have one lower and one upper boundary. Bound both directions against individual convex pieces. Refuse uncertain geometry and leave protection to the existing independent checks.
 
 An isolated constant-evaluation check with the reference arch geometry and 26 matching convex prisms bounded both directions below one micrometre. Independent tests add filled, missing and tapered cases. Joined native candidate generation and protection remain with Hub.
+
+### Linux compiler correction
+GCC 15.2 reproduced the Linux build failure at metrics.cpp line 365. Constructing a typed Strip::Edge before assignment preserves both endpoint calculations and the selected edge. GCC and Clang C++17 syntax checks passed. The Hub owns the joined rebuild.

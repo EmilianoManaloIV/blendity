@@ -362,7 +362,8 @@ FitDistanceBounds extrusion_bounds(const std::vector<Triangle> &tris, Cuts &cuts
         return a.y + ((x - a.x) / (b.x - a.x)) * (b.y - a.y);
       };
       if (++edges > 2) return {};
-      (edges == 1 ? strip.bottom : strip.top) = {height(strip.left), height(strip.right)};
+      const Strip::Edge edge{height(strip.left), height(strip.right)};
+      (edges == 1 ? strip.bottom : strip.top) = edge;
     }
     if (edges != 2) return {};
     if (strip.bottom.lo > strip.top.lo) std::swap(strip.bottom, strip.top);
