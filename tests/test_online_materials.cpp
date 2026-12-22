@@ -277,6 +277,73 @@ void tests_online_materials() {
     CHECK(draw(false, true) == expected);
     CHECK(draw(false, false).empty());
   });
+  test("0984: Haven filters before fetching, binds previews to versions and tolerates missing images", [] {
+    using namespace online;
+    const std::string base = "https://cdn.polyhaven.com/asset_img/thumbs/stone984.png?width=256&height=256&format=";
+    std::string version = "381b1765";
+    int downloads = 0;
+    auto get = [&](const std::string &url, size_t limit) -> Reply {
+      if (url == "https://api.polyhaven.com/assets?type=textures") {
+        std::string rows = R"({"stone984":{"type":1,"name":"Stone tile","categories":["Brick"],"img_version":")" +
+          version + R"(","thumbnail_url":")" + base + "webp&v=" + version + R"("})";
+        for (int i = 1; i <= 6; ++i)
+          rows += ",\"misc"+std::to_string(i)+R"(":{"type":1,"tags":["brick"],"img_version":"381b1765","thumbnail_url":"https://example.org/trap.png"})";
+        return {200,rows+"}"};
+      }
+      ++downloads;
+      CHECK(url == base+"png&v="+version && limit == 1024*1024);
+      if (downloads > 1) return {404,""};
+      return {200,solid(255,256)};
+    };
+    auto page = browse(Provider::Haven,"BRICK",0,get);
+    CHECK(page.more && page.tiles.size()==6 && downloads==1);
+    if (page.tiles.size()!=6) return;
+    const auto &tile = page.tiles[0];
+    CHECK(tile.title=="Stone tile" && !tile.inspected && tile.offers.empty());
+    CHECK(tile.pixels.size()==128*128 && tile.pixels[64*128+64]==0xff442211u);
+    CHECK(page.tiles[1].pixels.empty());
+    auto last = browse(Provider::Haven,"brick",6,get);
+    CHECK(!last.more && last.tiles.size()==1 && downloads==1);
+    auto cached = browse(Provider::Haven,"tile",0,get);
+    CHECK(cached.tiles.size()==1 && cached.tiles[0].pixels==tile.pixels && downloads==1);
+    version = "abcd1234";
+    auto changed = browse(Provider::Haven,"tile",0,get);
+    CHECK(changed.tiles.size()==1 && changed.tiles[0].pixels.empty() && downloads==2);
+  });
+
+  test("0984: bounded previews reject redirects and bad images, retry and matte transparent pixels", [] {
+    using namespace online;
+    Tile t;
+    t.provider = Provider::Commons;
+    t.id = "984";
+    const std::string url = "https://upload.wikimedia.org/wikipedia/commons/thumb/a/ab/X984.png/250px-X984.png";
+    Reply reply{200,solid(4),"https://example.org"};
+    int calls = 0;
+    auto get = [&](const std::string &, size_t) { ++calls; return reply; };
+    CHECK(!load_preview(t,"https://example.org/X984.png",get) && calls==0);
+    CHECK(!load_preview(t,url,get));
+    reply = {200,solid(1025,1)};
+    CHECK(!load_preview(t,url,get));
+    reply = {200,solid(2)};
+    reply.body[32] ^= 1;
+    CHECK(!load_preview(t,url,get));
+    reply = {200,std::string(1024*1024+1,'x')};
+    CHECK(!load_preview(t,url,get));
+    uint32_t pixels[] = {0x00ffffffu,0xff995511u};
+    reply = {200,encode_png(pixels,2,1,2,true)};
+    CHECK(load_preview(t,url,get) && calls==5);
+    CHECK(t.pixels.size()==128*128 && t.pixels[127]==0xff30343au &&
+          t.pixels[64*128]==0xff30343au && t.pixels[64*128+127]==0xff995511u);
+    reply = {200,encode_jpeg(pixels,1,2,1)};
+    Bitmap b;
+    std::string error;
+    const auto *bytes = reinterpret_cast<const uint8_t *>(reply.body.data());
+    bool available = decode_jpeg_lib(bytes,reply.body.size(),b,error);
+    CHECK(!decode_jpeg_lib(bytes,reply.body.size(),b,error,1));
+    CHECK(load_preview(t,url+".jpg",get)==available);
+    CHECK(t.pixels.size()==(available ? 128*128 : 0));
+  });
+
   test("0869: Poly Haven restricts file hosts, binds GL data and saves offline credit", [] {
     using namespace online;
     auto root = fs::join(test_dir(),"haven0869");
@@ -285,7 +352,7 @@ void tests_online_materials() {
     std::string host = "https://dl.polyhaven.org";
     int files = 0;
     auto get = [&](const std::string &url,size_t) -> Reply {
-      if (url == "https://api.polyhaven.com/assets?t=textures")
+      if (url == "https://api.polyhaven.com/assets?type=textures")
         return {200,R"({"stone_1":{"type":1,"tags":["Slab"]},"../bad":{"type":1}})"};
       if (url == "https://api.polyhaven.com/files/stone_1") {
         std::string manifest;

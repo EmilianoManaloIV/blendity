@@ -57,6 +57,8 @@ GridAction draw_results(ui::Context &u, const Recti &grid, Result &page, bool bu
 // Return the source chosen by the user. The catalog owns the browser launch.
 std::string source_page_button(ui::Context &u, const Tile &tile, int x, int y, int width);
 bool fits_memory(unsigned side, size_t bytes, uint64_t available);
+// Provider constructs the canonical URL. Failure leaves the listing intact without pixels.
+bool load_preview(Tile &tile, const std::string &approved_url, const Get &get);
 Result browse(Provider provider, const std::string &query, int offset, const Get &get);
 Result inspect(Tile tile, const Get &get);
 Result acquire(const Tile &tile, size_t choice, const std::string &project, const Get &get,

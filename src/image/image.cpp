@@ -953,7 +953,6 @@ bool decode_psd(const uint8_t *d, size_t n, Bitmap &out, std::string &error) {
 
 /* image_libs.cpp: Blender's codec libraries (false = unavailable or failed). */
 bool decode_exr_lib(const std::string &bytes, Bitmap &out, std::string &error);
-bool decode_jpeg_lib(const uint8_t *data, size_t size, Bitmap &out, std::string &error);
 bool decode_png_lib(const uint8_t *data, size_t size, Bitmap &out, std::string &error);
 
 /* `libraries`: Blender's codec libraries first, as decode_image does; false: Blendity's own decoders only

@@ -394,10 +394,81 @@ bool cc0(const std::string &s) {
     if (s == prefix || s == std::string(prefix)+"deed.en" || s == std::string(prefix)+"deed.en/") return true;
   return false;
 }
+constexpr char haven_thumbs[] = "https://cdn.polyhaven.com/asset_img/thumbs/";
+bool decode_preview(std::string &bytes, Bitmap &image) {
+  constexpr unsigned limit = 1024;
+  if (bytes.size() < 24) return false;
+  if (bytes.compare(0,2,"\xff\xd8") == 0 && bytes.compare(bytes.size()-2,2,"\xff\xd9") == 0) {
+    std::string error;
+    return decode_jpeg_lib(reinterpret_cast<const uint8_t *>(bytes.data()),bytes.size(),image,error,limit);
+  }
+  auto edge = std::max(be(bytes,16),be(bytes,20));
+  return edge && edge <= limit && png(bytes,edge,image);
+}
+
+// Box-filter the source over an opaque matte, keeping the tile independent of import dimensions.
+void fit_preview(const Bitmap &image, std::vector<uint32_t> &pixels) {
+  constexpr uint32_t matte = 0xff30343au;
+  const int w = image.width, h = image.height, edge = std::max(w,h);
+  const int width = std::max(1,(w*128+edge/2)/edge), height = std::max(1,(h*128+edge/2)/edge);
+  pixels.assign(128*128,matte);
+  for (int y = 0; y < height; ++y) {
+    for (int x = 0; x < width; ++x) {
+      const int x0 = x*w/width, y0 = y*h/height;
+      const int x1 = std::max(x0+1,(x+1)*w/width), y1 = std::max(y0+1,(y+1)*h/height);
+      unsigned channels[3] = {};
+      for (int j = y0; j < y1; ++j) {
+        for (int i = x0; i < x1; ++i) {
+          const auto *p = &image.rgba8[(j*w+i)*4];
+          for (int c = 0; c < 3; ++c)
+            channels[c] += p[c]*p[3] + ((matte >> (16-8*c)) & 255u)*(255-p[3]);
+        }
+      }
+      unsigned scale = 255*(x1-x0)*(y1-y0);
+      uint32_t color = 255;
+      for (auto sum : channels) color = (color << 8) | ((sum+scale/2)/scale);
+      pixels[(y+(128-height)/2)*128+x+(128-width)/2] = color;
+    }
+  }
+}
 std::string failure(const Reply &r) {
   return r.status == 429 ? "Provider limit reached. Try again later." : "Provider unavailable. Check internet and curl.";
 }
 }  // namespace
+
+bool load_preview(Tile &tile, const std::string &address, const Get &get) {
+  tile.pixels.clear();
+  if (!safe_id(tile.id,tile.provider) || address.size() > 2048 || address.find("..") != address.npos ||
+      std::any_of(address.begin(),address.end(),[](unsigned char c){ return c <= 32 || c >= 127 || c == '\\'; }) ||
+      !((tile.provider == Provider::Haven && address.find(haven_thumbs) == 0) ||
+        (tile.provider == Provider::Commons && address.find(uploads) == 0))) return false;
+
+  using Clock = std::chrono::steady_clock;
+  struct Entry { Clock::time_point received; std::vector<uint32_t> pixels; };
+  static std::mutex mutex;
+  static std::map<std::string,Entry> cache;
+  {
+    std::lock_guard<std::mutex> lock(mutex);
+    auto it = cache.find(address);
+    if (it != cache.end() && Clock::now()-it->second.received < std::chrono::minutes(10)) {
+      tile.pixels = it->second.pixels;
+      return true;
+    }
+  }
+  auto response = get(address,mib);
+  Bitmap image;
+  if (response.status != 200 || !response.redirect.empty() || response.body.size() > mib ||
+      !decode_preview(response.body,image)) return false;
+  fit_preview(image,tile.pixels);
+  std::lock_guard<std::mutex> lock(mutex);
+  // Eight pages, 3 MiB of decoded pixels. Cache no failures or original downloads.
+  if (cache.size() >= 48 && cache.find(address) == cache.end())
+    cache.erase(std::min_element(cache.begin(),cache.end(),[](const auto &a, const auto &b){
+      return a.second.received < b.second.received;
+    }));
+  cache[address] = {Clock::now(),tile.pixels};
+  return true;
+}
 
 Result browse(Provider p, const std::string &query, int offset, const Get &get) {
   if (p == Provider::Ambient) return search(query, offset, get);
@@ -405,13 +476,14 @@ Result browse(Provider p, const std::string &query, int offset, const Get &get) 
   Json doc;
   Result r;
   if (p == Provider::Haven) {
-    auto res = get(std::string(haven)+"assets?t=textures", 2*mib);
+    auto res = get(std::string(haven)+"assets?type=textures", 2*mib);
     if (!metadata(res, 2*mib, doc)) return {failure(res)};
     for (const auto &entry : doc.obj) {
       const auto &o = entry.second;
       if (!safe_id(entry.first,p) || o["type"].number(-1)!=1) continue;
       auto match = to_lower(entry.first + " " + o["name"].str);
       for (const auto &tag : o["tags"].arr) match += " "+to_lower(tag.str);
+      for (const auto &category : o["categories"].arr) match += " "+to_lower(category.str);
       if (match.find(to_lower(query)) == match.npos) continue;
       if (offset > 0) { --offset; continue; }
       if (r.tiles.size() == 6) { r.more = true; break; }
@@ -419,6 +491,13 @@ Result browse(Provider p, const std::string &query, int offset, const Get &get) 
       tile.provider = p;
       tile.id = entry.first;
       tile.source = "https://polyhaven.com/a/" + tile.id;
+      tile.title = o["name"].str.substr(0,160);
+      const auto &v = o["img_version"].str;
+      const auto base = haven_thumbs + tile.id + ".png?width=256&height=256&format=";
+      const auto &thumb = o["thumbnail_url"].str;
+      if (v.size() == 8 && v.find_first_not_of("0123456789abcdefABCDEF") == v.npos &&
+          (thumb == base+"webp&v="+v || thumb == base+"png&v="+v))
+        load_preview(tile,base+"png&v="+v,get);
       r.tiles.push_back(std::move(tile));
     }
   } else {
