@@ -33,3 +33,18 @@ Add the handoff above and changelog.d/0970-release.md.
 
 ## Outcome
 Independent test engineer passed 16/16 isolated CLI cases on report.py blob 7d52aec342626b5fa63bdf297bae4386ec3d2be7 using temporary Python fixtures, including a complete synthetic record, malformed and stale records, mixed outcomes and altered PDF. See the handoff for reproduction. Hub integration, log reconciliation, actual packages, CI and joined verification remain pending.
+
+## Approved follow-up for hosted job 157303064011
+
+The Hub expanded 0970 after the Blender datafiles fetch returned HTTP 403 on
+Windows in PR #551. Approved for dispatch before implementation.
+
+- In packaging/fetch_blender_libs.sh try the Blender project first and the
+  official GitHub Blender mirror second for missing colour data only. Require
+  the exact pinned Blender HEAD and config before installing the whole folder.
+  Preserve existing origins, library sources, pins, warm configs and safeguards.
+  Leave no partial installation after failures.
+- In tools/test_fetch_blender_libs.py exercise isolated local fixtures for
+  primary success, mirror recovery, both failing, wrong checkout, missing
+  config, retries and warm cache. Never contact upstream in local tests.
+- Hub retains hosted verification and builds. No workflow or installer edits.
