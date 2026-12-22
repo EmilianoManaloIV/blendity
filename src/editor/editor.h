@@ -107,6 +107,7 @@ namespace bl {
 
 bool surface_stack_writes_emission(const ProceduralTexture &pt);
 struct VersionControlState;
+namespace project_git { enum class Operation; }
 namespace collab {
 class EditorCollaboration;
 struct SceneBase;
@@ -8137,6 +8138,8 @@ class Editor {
   /* The History window and the unsaved-changes prompt (task 0254, editor/history_window.cpp). */
   std::shared_ptr<VersionControlState> version_control_;
   VersionControlState &version_control_state();
+  int draw_branch_status(const Recti &r);
+  void draw_branch_picker(const Recti &r, const std::function<void(project_git::Operation, const std::string &, bool)> &review);
   void open_version_control_clone();
   void draw_version_control(const Recti &r);
   void draw_version_control_git(const Recti &r);

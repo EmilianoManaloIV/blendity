@@ -410,4 +410,53 @@ void run_version_control_tests() {
     CHECK(apply && apply->confirmed && apply->origin_url == p.repo && apply->snapshot == "reviewed-setup");
     CHECK(p.github_calls.empty() && !p.last(git::Operation::Push));
   });
+
+  test("0974: branch search reviews the exact origin ref and cancellation never switches", [] {
+    Panel p;
+    auto &s = p.state();
+    s.head_oid = std::string(40, 'a');
+    s.entries.clear();
+    s.has_origin = true;
+    s.branches = {{"topic", s.head_oid, "", false, true, false},
+                  {"lighting", s.head_oid, "", false, false, true},
+                  {"topic", s.head_oid, "", true, false, false},
+                  {"Art/Sky", s.head_oid, "", true, false, true}};
+    if (!p.click("Git  topic")) return;
+    CHECK(s.picker_open);
+    if (!p.click("Current  topic") || !p.click("Track origin/topic")) return;
+    CHECK(!s.pending);
+    if (!p.click("Remote  origin")) return;
+    Recti rect;
+    CHECK(!p.ed.button_rect_for_test("Track origin/Art/Sky", rect));
+    if (!p.type("Search branches", "sky")) return;
+    p.settle();
+    CHECK(!p.ed.button_rect_for_test("Switch to lighting", rect));
+    if (!p.click("Track origin/Art/Sky")) return;
+    CHECK(!s.picker_open && s.pending && s.pending->operation == git::Operation::SwitchBranch &&
+          s.pending->branch == "Art/Sky" && s.pending->remote_branch && s.pending->snapshot == "reviewed-index");
+    if (!p.click("Cancel confirmation")) return;
+    CHECK(!p.last(git::Operation::SwitchBranch) && !p.last(git::Operation::Fetch));
+  });
+
+  test("0974: local switch checks index and unsaved editor state and branch creation stays separate", [] {
+    Panel p;
+    auto &s = p.state();
+    s.head_oid = std::string(40, 'a');
+    s.branches = {{"lighting", s.head_oid, "", false, false, true}};
+    if (!p.click("Git  topic") || !p.click("Switch to lighting")) return;
+    CHECK(!s.pending);
+    s.entries.clear();
+    p.ed.mark_changed_for_test("unsaved edit");
+    p.settle();
+    if (!p.click("Switch to lighting")) return;
+    CHECK(s.pending && !s.pending->remote_branch && s.pending->branch == "lighting");
+    if (!p.click("Confirm operation")) return;
+    CHECK(p.ed.scene_dirty_for_test() && !p.last(git::Operation::SwitchBranch));
+    p.ed.clear_scene_dirty_for_test();
+    if (!p.click("Git  topic") || !p.type("New local branch", "art/night") || !p.click("Create from HEAD")) return;
+    CHECK(s.pending && s.pending->operation == git::Operation::CreateBranch && s.pending->branch == "art/night");
+    if (!p.click("Confirm operation")) return;
+    const auto *created = p.last(git::Operation::CreateBranch);
+    CHECK(created && created->confirmed && created->branch == "art/night" && !p.last(git::Operation::SwitchBranch));
+  });
 }

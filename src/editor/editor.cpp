@@ -1836,7 +1836,9 @@ void Editor::draw_statusbar(const Recti &r) {
   const int tray_w = draw_job_tray(r.right() - right_w, r.y, r.h, jobs);
   const int mid_x = x + log_w + u.px(12);
   /* The tray has its own slot (round 509): the hint is cut with its ellipsis a gap before it, never run under it. */
-  draw_statusbar_hint({mid_x, r.y, std::max(0, r.right() - right_w - tray_w - mid_x - (tray_w ? u.px(8) : 0)), r.h});
+  const int available = std::max(0, r.right() - right_w - tray_w - mid_x - (tray_w ? u.px(8) : 0));
+  const int branch_w = draw_branch_status({mid_x, r.y, available, r.h});
+  draw_statusbar_hint({mid_x, r.y, available - branch_w, r.h});
 }
 
 /* The last message: its icon and text; a click opens the Console. */
