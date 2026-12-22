@@ -317,6 +317,45 @@ namespace Blendity.LiveLink.Tests
         }
 
         [Test]
+        public void ColliderChoicesRetireDisabledRolesAndStayOffOnReconnect()
+        {
+            var a = new LiveLinkApplier();
+            MakeObject(a, 868, "Linked");
+            var owner = a.Objects[868];
+            string trigger = Jamb.Replace("\"1\"", "\"2\"").Replace("-0.75", "0.75").Replace("false", "true");
+            string mixed = SetHeader + "1" + SetBody + Jamb + "," + trigger + "]}";
+            const string disabled = "{\"t\":\"object\",\"id\":868,\"kind\":\"mesh\",\"hasCollider\":false}";
+            void CheckRoles(bool solid, bool volume)
+            {
+                var boxes = owner.GetComponentsInChildren<BoxCollider>(true);
+                Assert.AreEqual(solid ? 1 : 0, boxes.Count(c => !c.isTrigger));
+                Assert.AreEqual(volume ? 1 : 0, boxes.Count(c => c.isTrigger));
+                Assert.IsTrue(boxes.All(c => c.enabled && c.gameObject.activeInHierarchy));
+            }
+            Apply(a, mixed);
+            CheckRoles(true, true);
+            Apply(a, SetHeader + "2" + SetBody + trigger + "]}");
+            CheckRoles(false, true);
+            Apply(a, SetHeader + "3" + SetBody + Jamb + "]}");
+            CheckRoles(true, false);
+            Apply(a, SetHeader + "4\",\"op\":\"remove\"}");
+            Apply(a, mixed);
+            CheckRoles(false, false);
+            Apply(a, mixed.Replace("\"seq\":\"1\"", "\"seq\":\"5\""));
+            CheckRoles(true, true);
+            Apply(a, disabled);
+            CheckRoles(false, false);
+            Apply(a, "{\"t\":\"collider\",\"id\":868,\"shape\":\"box\",\"center\":[0,0,0],\"size\":[1,1,1]}");
+            CheckRoles(true, false);
+            Apply(a, "{\"t\":\"sync\"}");
+            Apply(a, disabled);
+            Apply(a, "{\"t\":\"sync_end\"}");
+            CheckRoles(false, false);
+            Apply(a, mixed);
+            CheckRoles(true, true);
+        }
+
+        [Test]
         public void ColliderSetBindsPhysicsAssetTriggerAndLayerOverrides()
         {
             var a = new LiveLinkApplier();

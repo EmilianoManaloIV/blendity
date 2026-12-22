@@ -106,11 +106,30 @@ def blender_replay(bpy):
         link.apply(SET)
         assert prop not in owner and owner.children[0].name == "Manual"
         assert json.loads(link.objects[2][prop]) == dict(SET, id=2)
+        # A fresh sync may come from an older sender without hasCollider.
+        # Its retained owner must lose the last connection's collision.
         link.apply(dict(t="sync"))
-        link.apply(SET)
-        assert prop in owner
+        link.apply(obj)
+        solid = dict(SET, seq="1", motion="static", parts=[BOX])
+        sensor = dict(solid, seq="2", parts=[CAP])
+        link.apply(solid)
+        assert json.loads(owner[prop]) == solid
+        link.apply(sensor)
+        link.apply(solid)  # delayed replacement cannot re-enable solids
+        assert json.loads(owner[prop]) == sensor
+        link.apply(dict(t="sync"))
+        link.apply(obj)
+        assert prop not in owner and list(owner.children) == [bpy.data.objects["Manual"]]
+        link.apply(solid)
+        link.apply(dict(obj, name="Updated", hasCollider=True))
+        assert json.loads(owner[prop]) == solid
         link.apply(dict(obj, hasCollider=False))
         assert prop not in owner
+        link.apply(dict(t="collider", id=OWNER, shape="sphere", radius=.5, center=[0]*3))
+        assert len(owner.children) == 2
+        link.apply(dict(t="sync"))
+        link.apply(dict(obj, hasCollider=True))
+        assert prop not in owner and list(owner.children) == [bpy.data.objects["Manual"]]
         link.apply(dict(t="delete", id=OWNER))
         assert OWNER not in link.objects and bpy.data.objects["Manual"].parent is None
         assert prop in link.objects[2]

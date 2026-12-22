@@ -107,8 +107,60 @@ func run() -> void:
 	check(not ray(Vector3(-0.75,1,0)) and ray(Vector3(0.75,1,0)) != null, "zero mask excludes queries")
 	await check_mixed_children()
 	await check_owner_tokens()
+	await check_collision_choices()
 	print("AC2 failures ", failures)
 	quit(int(failures > 0))
+
+
+func check_collision_choices() -> void:
+	var empty := PackedByteArray()
+	var obj := {"t":"object", "id":871, "kind":"mesh", "position":[50,0,0]}
+	link.apply({"t":"sync"}, empty)
+	link.apply(obj, empty)
+	var mixed: Dictionary = packets[0].duplicate(true)
+	mixed.id = 871
+	mixed.parts[1].trigger = true
+	link.apply(mixed, empty)
+	await physics_frame
+	var solid := Vector3(49.25, 1, 0)
+	var volume := Vector3(50.75, 1, 0)
+	check(ray(solid) is StaticBody3D and ray(volume, 1, true) is Area3D, "mixed choices")
+	var partial := mixed.duplicate(true)
+	partial.seq = "2"
+	partial.parts = [mixed.parts[1]]
+	link.apply(partial, empty)
+	await physics_frame
+	check(not ray(solid) and ray(volume, 1, true) is Area3D and not ray(volume), "only trigger remains")
+	partial.seq = "3"
+	partial.parts = [mixed.parts[0]]
+	link.apply(partial, empty)
+	await physics_frame
+	check(ray(solid) is StaticBody3D and not ray(volume, 1, true), "only solid remains")
+	link.apply({"t":"colliderSet", "v":2, "id":871, "seq":"4", "op":"remove"}, empty)
+	link.apply(mixed, empty)
+	await physics_frame
+	check(not ray(solid) and not ray(volume, 1, true), "disable both and ignore older set")
+	mixed.seq = "5"
+	link.apply(mixed, empty)
+	await physics_frame
+	check(ray(solid) is StaticBody3D and ray(volume, 1, true) is Area3D, "re-enable both")
+	obj.hasCollider = false
+	link.apply(obj, empty)
+	await physics_frame
+	check(not ray(solid) and not ray(volume, 1, true), "owner disables both roles")
+	link.apply({"t":"collider","id":871,"shape":"box","center":[0,0,0],"size":[1,1,1]}, empty)
+	await physics_frame
+	var center := Vector3(50, 0, 0)
+	check(ray(center) is StaticBody3D, "single box before reconnect")
+	link.apply({"t":"sync"}, empty)
+	link.apply(obj, empty)
+	link.apply({"t":"sync_end"}, empty)
+	await physics_frame
+	check(not ray(center), "reconnect with single box disabled")
+	mixed.seq = "1"
+	link.apply(mixed, empty)
+	await physics_frame
+	check(ray(solid) is StaticBody3D and ray(volume, 1, true) is Area3D, "reconnect accepts fresh choices")
 
 
 func check_mixed_children() -> void:

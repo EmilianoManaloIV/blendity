@@ -218,6 +218,7 @@ class Applier:
 
     def on_object(self, msg, att):
         oid = int(msg["id"])
+        first_in_sync = self.seen is not None and oid not in self.seen
         if self.seen is not None:
             self.seen.add(oid)
         obj = self._get(oid)
@@ -228,7 +229,9 @@ class Applier:
         if obj is None:
             obj = self._new_object(oid, msg)
             self.objects[oid] = obj
-        if msg.get("hasCollider") is False:
+        # A fresh sync replaces the last connection's collision. Old senders
+        # may omit hasCollider, and true only announces a following snapshot.
+        if msg.get("hasCollider") is False or (first_in_sync and "blendity_collider" in obj):
             self.on_collider({"id": oid, "shape": "none"}, b"")
         if msg.get("name") and obj.name != msg["name"]:
             obj.name = msg["name"]
