@@ -4,6 +4,7 @@
 #include "../../core/math.h"
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -13,6 +14,8 @@ class GameObject;
 namespace ui { class Context; struct Layout; }
 namespace ac123 {
 struct Part;
+struct Diagnostic;
+std::string fit_advice(const Diagnostic &diagnostic);
 bool edit_part(ui::Context &, ui::Layout &, Part &);
 
 // Transient controls. Never put these in the fit key or serialized options.
@@ -22,11 +25,13 @@ struct InspectorTools {
   Vec3 low{-0.5f, -0.5f, -0.5f}, high{0.5f, 0.5f, 0.5f};
   int axis = 0, other = 2, face = 1;
   float snap = 0;
+  std::optional<std::string> invalid_missed, invalid_excess;
 };
 
 struct InspectorOptions {
   int preset = 0, limit = 32;
   float padding = 0, radius = 0.3f, height = 1.8f;
+  double max_missed = 0.02, max_excess = 0.01;
   bool advanced = false, failures_only = false;
   InspectorTools tools;
 };

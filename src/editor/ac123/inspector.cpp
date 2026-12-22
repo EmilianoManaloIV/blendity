@@ -5,9 +5,14 @@
 #include "../../scene/ac123/profiles.h"
 #include "../../scene/ac123/save.h"
 
+#include "../../../extern/fast_float/fast_float.h"
 #include <algorithm>
+#include <charconv>
 #include <cmath>
+#include <limits>
+#include <locale>
 #include <map>
+#include <sstream>
 
 namespace bl::ac123 {
 namespace {
@@ -25,20 +30,74 @@ void message(ui::Context &u, ui::Layout &lay, const std::string &text) {
   u.label(lay.row(), text);
   u.tooltip(text);
 }
+
+void load_settings(InspectorOptions &o, const ProfileSettings &settings) {
+  o.preset = static_cast<int>(settings.id);
+  o.limit = settings.limit;
+  o.padding = settings.padding;
+  o.max_missed = settings.max_missed;
+  o.max_excess = settings.max_excess;
+  o.tools.invalid_missed.reset();
+  o.tools.invalid_excess.reset();
+}
+
+bool valid_distance(double value) {
+  return finite_bits(value) && value >= 0 && value <= 1000000;
+}
+
+// The float scrubber would round the double fit thresholds even on an unchanged Tab.
+std::string metres(double value) {
+#if defined(__cpp_lib_to_chars) || (defined(_MSC_VER) && _MSC_VER >= 1924)
+  char buffer[64];
+  auto result = std::to_chars(buffer, buffer + sizeof(buffer), value);
+  if (result.ec == std::errc{}) return {buffer, result.ptr};
+#endif
+  std::ostringstream stream;
+  stream.imbue(std::locale::classic());
+  stream.precision(std::numeric_limits<double>::max_digits10);
+  stream << value;
+  return stream.str();
+}
+
+void distance_field(ui::Context &u, ui::Layout &lay, const char *label, const char *tip,
+                    double &value, std::optional<std::string> &invalid) {
+  auto text = invalid ? *invalid : metres(value);
+  if (u.text_field(u.id(label), field(u, lay, label), text)) {
+    double parsed = 0;
+    const char *end = text.data() + text.size();
+    const auto result = fast_float::from_chars(text.data(), end, parsed);
+    if (result.ec == std::errc{} && result.ptr == end && valid_distance(parsed)) {
+      value = parsed;
+      invalid.reset();
+    } else {
+      invalid = text;
+    }
+  }
+  u.tooltip(tip);
+}
+
+void distance_summary(ui::Context &u, ui::Layout &lay, const InspectorOptions &o) {
+  message(u, lay, "Max missed " + metres(o.max_missed) + " m / excess " + metres(o.max_excess) + " m");
+}
 }  // namespace
+
+std::string fit_advice(const Diagnostic &d) {
+  if (d.code != "error" || d.units != "m" || !d.observed || !d.limit) return d.repair;
+  return "Distance " + metres(*d.observed) + " m exceeds " + metres(*d.limit) +
+         " m. Allow more parts or split the mesh. For excess distance, reduce padding.";
+}
 
 void choose_preset(InspectorOptions &o, int preset) {
   if (preset < 0 || preset >= preset_count) return;
-  const auto settings = profile_defaults(static_cast<ProfileId>(preset));
-  o.preset = preset;
-  o.limit = settings.limit;
-  o.padding = settings.padding;
+  load_settings(o, profile_defaults(static_cast<ProfileId>(preset)));
 }
 
 std::string inspector_problem(const InspectorOptions &o) {
   if (o.preset < 0 || o.preset >= preset_count) return "Choose a preset.";
   if (o.limit < 1 || o.limit > 64) return "Choose 1 to 64 parts.";
   if (!finite_bits(o.padding) || o.padding < 0 || o.padding > 1) return "Use padding from 0 to 1 m.";
+  if (o.tools.invalid_missed || !valid_distance(o.max_missed)) return "Enter missed distance from 0 to 1000000 m.";
+  if (o.tools.invalid_excess || !valid_distance(o.max_excess)) return "Enter excess distance from 0 to 1000000 m.";
   if (!finite_bits(o.height) || !finite_bits(o.radius) || o.radius <= 0 || o.height <= 2 * o.radius)
     return "Set avatar height above twice its radius.";
   return {};
@@ -83,13 +142,25 @@ bool draw_settings(ui::Context &u, ui::Layout &lay, InspectorOptions &o) {
     choose_preset(o, preset);
   u.int_field(u.id("limit"), field(u, lay, "Part limit"), o.limit, 1, 64);
   u.float_field(u.id("pad"), field(u, lay, "Padding (m)"), o.padding, 0.005f, 0, 1);
+  distance_field(u, lay, "Max missed (m)", "How far the source can extend outside collision.",
+                 o.max_missed, o.tools.invalid_missed);
+  distance_field(u, lay, "Max excess (m)", "How far collision can extend beyond the source.",
+                 o.max_excess, o.tools.invalid_excess);
   u.float_field(u.id("radius"), field(u, lay, "Avatar radius (m)"), o.radius, 0.01f, 0.001f, 100);
   u.float_field(u.id("height"), field(u, lay, "Avatar height (m)"), o.height, 0.01f, 0.002f, 1000);
+  u.tooltip("Total height including both caps.");
+  if (u.button(lay.row(), "Reset Fit Defaults")) choose_preset(o, preset);
+  u.tooltip("Restore this preset's part limit, padding and distances. Keep avatar size.");
   auto profile = profile_defaults(static_cast<ProfileId>(preset));
   profile.limit = o.limit;
   profile.padding = o.padding;
-  u.tooltip("Total height including both caps.");
-  message(u, lay, describe_profile(profile));
+  profile.max_missed = o.max_missed;
+  profile.max_excess = o.max_excess;
+  if (!o.tools.invalid_missed && !o.tools.invalid_excess) message(u, lay, describe_profile(profile));
+  message(u, lay, "Tighter limits can require more parts.");
+  message(u, lay, "If refused, try more parts or split the mesh.");
+  if (o.padding > 0) message(u, lay, "Padded corners can exceed the excess limit.");
+  message(u, lay, "Protected openings and routes still apply.");
   const auto problem = inspector_problem(o);
   message(u, lay, problem);
   if (o.padding > 0) message(u, lay, "Check openings. Reduce padding if blocked.");
@@ -278,6 +349,7 @@ static void scene_limits(Controller &c, ui::Context &u, ui::Layout &lay) {
 static void pending_controls(Editor &editor, ui::Context &u, ui::Layout &lay, const Compound &set, int &index) {
   auto &c = editor.auto_colliders();
   message(u, lay, "Pending preview. Apply to save changes.");
+  distance_summary(u, lay, c.options);
   if (set.sampled) message(u, lay, "Sampled fit. Inspect thin walls and gaps.");
   const int count = (int)set.parts.size();
   index = std::clamp(index, 1, count);
@@ -332,6 +404,18 @@ void draw_inspector(Editor &editor, ui::Context &u, ui::Layout &lay, uint64_t ow
     message(u, lay, c.status);
   } else {
     const auto *object = editor.scene().find(owner);
+    const auto *saved = object ? object->get<CompoundColliderComponent>() : nullptr;
+    if (saved && saved->data.compare(0, 4, "cc2 ") == 0 && u.button(lay.row(), "Load Saved Fit Settings")) {
+      Compound set;
+      ProfileSettings settings;
+      if (decode_compound(saved->data, owner, set) && decode_profile(set.options, settings) &&
+          settings.moving == profile_defaults(settings.id).moving && settings.moving == set.moving &&
+          settings.limit == set.limit && settings.padding == set.padding) {
+        load_settings(c.options, settings);
+        c.status = "Saved fit settings loaded.";
+      } else c.status = "Cannot read saved settings. Choose a preset.";
+      u.redraw = true;
+    }
     if (enabled_body(object)) moving_preset(u, lay, c.options);
     u.toggle_row(lay.row(), "Automatic refit preview", c.auto_refit);
     const bool valid = draw_settings(u, lay, c.options);
@@ -390,6 +474,7 @@ void draw_batch_inspector(Editor &editor, ui::Context &u, ui::Layout &lay,
     return;
   }
   message(u, lay, summary);
+  distance_summary(u, lay, c.options);
   u.toggle_row(lay.row(), "Show failures only", c.options.failures_only);
   std::map<uint64_t, GameObject *> selected;
   for (auto *object : selection) selected.emplace(object->id, object);
@@ -403,8 +488,8 @@ void draw_batch_inspector(Editor &editor, ui::Context &u, ui::Layout &lay,
     }
     auto name = it->second->name + " #" + std::to_string(id);
     if (row->status != Status::Ready) {
-      message(u, lay, name + " failed. Review mesh and budget.");
-      for (const auto &d : row->result.diagnostics) message(u, lay, d.repair);
+      message(u, lay, name + " failed. Check the fit limits and geometry.");
+      for (const auto &d : row->result.diagnostics) message(u, lay, fit_advice(d));
       continue;
     }
     if (c.options.failures_only) continue;

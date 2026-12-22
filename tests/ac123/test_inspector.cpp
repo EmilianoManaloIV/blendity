@@ -531,4 +531,172 @@ void run_ac123_inspector_tests() {
     r34_steps(ed, 2);
     CHECK(!shown("Advanced Preview") && !shown("Preview Colliders") && !shown("Generate Preview"));
   });
+
+  test("0956: distance refusal shows metre values and preserves protected opening advice", [] {
+    Diagnostic d;
+    d.code = "error";
+    d.units = "m";
+    d.observed = 0.125;
+    d.limit = 0.0625;
+    const auto advice = fit_advice(d);
+    CHECK(advice.find("0.125 m") != std::string::npos && advice.find("0.0625 m") != std::string::npos);
+    CHECK(advice.find("For excess distance, reduce padding") != std::string::npos);
+    d.code = "protected";
+    d.repair = "Move the part to preserve the opening.";
+    CHECK(fit_advice(d) == d.repair);
+  });
+
+  test("0956: Tab and Shift+Tab preserve exact metre defaults and edit each distance independently", [] {
+    InspectorOptions o;
+    CHECK(o.max_missed == .02 && o.max_excess == .01);
+    for (int i = 0; i <= int(ProfileId::MovingObjects); ++i) {
+      o.max_missed = 9;
+      o.max_excess = 8;
+      choose_preset(o, i);
+      const auto defaults = profile_defaults(ProfileId(i));
+      CHECK(o.max_missed == defaults.max_missed && o.max_excess == defaults.max_excess);
+    }
+    choose_preset(o, int(ProfileId::Furniture));
+    ui::Context u;
+    Image image;
+    image.resize(540, 800);
+    double now = 0;
+    auto frame = [&] {
+      u.begin_frame(&image, now += .1);
+      ui::Layout lay{{10, 10, 520, 780}, 10};
+      bool valid = draw_settings(u, lay, o);
+      u.end_frame();
+      u.in = {};
+      return valid;
+    };
+    auto tab = [&](bool back = false) {
+      u.in.key_pressed[platform::KEY_TAB] = true;
+      u.in.key_mods[platform::KEY_TAB] = back ? platform::MOD_SHIFT : 0;
+      frame();
+      return frame();
+    };
+    auto focus = [&](const char *field) {
+      u.focus_request(u.id(field));
+      frame();
+      frame();
+      CHECK(u.editing(u.id(field)));
+    };
+    const char *missed = "Max missed (m)", *excess = "Max excess (m)";
+    focus("pad");
+    CHECK(tab() && u.editing(u.id(missed)));
+    CHECK(tab() && u.editing(u.id(excess)));
+    CHECK(tab() && u.editing(u.id("radius")));
+    CHECK(tab(true) && u.editing(u.id(excess)));
+    CHECK(tab(true) && u.editing(u.id(missed)));
+    CHECK(o.max_missed == .025 && o.max_excess == .015);
+    u.in.text = "0.02345678901234567";
+    frame();
+    CHECK(tab() && o.max_missed == .02345678901234567 && o.max_excess == .015);
+    u.in.text = "0.00125";
+    frame();
+    CHECK(tab(true) && o.max_missed == .02345678901234567 && o.max_excess == .00125);
+    CHECK(tab(true) && u.editing(u.id("pad")));
+    CHECK(o.max_missed == .02345678901234567 && o.max_excess == .00125);
+    u.stop_editing();
+    for (const char *field : {missed, excess}) {
+      for (const char *bad : {"1m", "nan", "inf", "-0.01", "1000000.01", "1e500"}) {
+        focus(field);
+        u.in.text = bad;
+        CHECK(!frame());
+        CHECK(!tab());
+        CHECK(inspector_problem(o).find(field == missed ? "missed" : "excess") != std::string::npos);
+        choose_preset(o, int(ProfileId::Architecture));
+        CHECK(inspector_problem(o).empty());
+        u.stop_editing();
+      }
+    }
+    focus(missed);
+    u.in.text = "0";
+    frame();
+    CHECK(tab() && o.max_missed == 0);
+    u.in.text = "1000000";
+    frame();
+    CHECK(tab() && o.max_excess == 1000000);
+  });
+
+  test("0956: metre overrides reach single and batch previews, invalidate old work and reload for refit", [] {
+    Editor ed;
+    ed.init_headless(1360, 2400);
+    ed.viewport_device_for_test(1);
+    ed.set_render_cache_verify(false);
+    ed.record_buttons_for_test(true);
+    ed.command("create Cube");
+    r34_steps(ed, 3);
+    auto *g = ed.active_object_for_test();
+    CHECK(g);
+    if (!g) return;
+    const auto id = g->id;
+    auto &c = ed.auto_colliders();
+    auto &o = c.options;
+    o.advanced = true;
+    choose_preset(o, int(ProfileId::Furniture));
+    o.limit = 11;
+    o.max_missed = .02345678901234567;
+    o.max_excess = .044;
+    const auto expected = o;
+    auto check = [&](const Compound &set) {
+      ProfileSettings settings{};
+      CHECK(decode_profile(set.options, settings));
+      CHECK(settings.id == ProfileId::Furniture && settings.limit == expected.limit);
+      CHECK(settings.max_missed == expected.max_missed && settings.max_excess == expected.max_excess);
+    };
+    auto finish = [&] {
+      for (int i = 0; i < 1000 && c.busy(); ++i) ed.step_frame_headless();
+      CHECK(!c.busy());
+    };
+    CHECK(c.preview(ed, id));
+    finish();
+    CHECK(c.pending(id));
+    if (!c.pending(id)) return;
+    check(*c.pending(id));
+    o.max_missed = .04;
+    CHECK(!c.apply(ed));
+    ed.step_frame_headless();
+    auto *owner = ed.scene().find(id);
+    CHECK(owner && !c.pending(id) && !owner->get<CompoundColliderComponent>());
+    if (!owner) return;
+    o = expected;
+    CHECK(c.preview(ed, id));
+    finish();
+    CHECK(c.apply(ed));
+    choose_preset(o, int(ProfileId::Architecture));
+    o.tools.invalid_excess = "bad";
+    r34_steps(ed, 3);
+    Recti r;
+    CHECK(!ed.button_rect_for_test("Generate Preview", r));
+    CHECK(ed.button_rect_for_test("Load Saved Fit Settings", r));
+    if (!ed.button_rect_for_test("Load Saved Fit Settings", r)) return;
+    r34_click(ed, r.x + r.w / 2, r.y + r.h / 2);
+    r34_steps(ed, 2);
+    CHECK(o.preset == expected.preset && o.limit == expected.limit);
+    CHECK(o.max_missed == expected.max_missed && o.max_excess == expected.max_excess);
+    CHECK(ed.button_rect_for_test("Generate Preview", r));
+    ed.command("create Cube");
+    auto *other = ed.active_object_for_test();
+    CHECK(other && other->id != id);
+    if (!other || other->id == id) return;
+    const auto second = other->id;
+    ed.select_for_test(id, true);
+    r34_steps(ed, 3);
+    o.tools.invalid_missed = "bad";
+    r34_steps(ed, 2);
+    CHECK(!ed.button_rect_for_test("Preview Selected Objects", r));
+    CHECK(!c.preview_batch(ed, {id, second}));
+    o = expected;
+    CHECK(c.preview_batch(ed, {id, second}));
+    finish();
+    CHECK(c.batch.rows().size() == 2);
+    for (const auto *row : c.batch.rows()) {
+      CHECK(row && row->status == Status::Ready);
+      if (row) check(row->result.compound);
+    }
+    o.max_excess = .03;
+    ed.step_frame_headless();
+    CHECK(c.batch.rows().empty() && !c.apply_batch(ed));
+  });
 }
