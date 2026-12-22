@@ -86,7 +86,7 @@ void run_ac123_fit_tests() {
   test("ac123 fit: lowest simulation cost wins only when clearance survives padding and edits", [] {
     auto in = cube_snapshot();
     auto profile = ac::profile_defaults(ac::ProfileId::Architecture);
-    // The enclosing sphere adds about 0.215 cubic metres, acceptable here.
+    // Permit the enclosing sphere, including its conservative distance bound.
     profile.max_excess = 1;
     in.options = ac::encode_profile(profile);
     ac::FitCache cache;
@@ -123,12 +123,22 @@ void run_ac123_fit_tests() {
   test("ac123 fit: refitting a padded locked part keeps its old ID and dimensions", [] {
     auto in = cube_snapshot();
     in.padding = .0078125f;
+    // Each face moves less than 10 mm, but corners move 13.53 mm.
+    auto strict = ac::fit(in);
+    refused(strict);
+    CHECK(strict.status == ac::Status::Unresolved);
+    auto profile = ac::profile_defaults(ac::ProfileId::Architecture);
+    profile.padding = in.padding;
+    profile.max_excess = .014;
+    in.options = ac::encode_profile(profile);
+    ++in.token.request;
     ac::PartFaces faces;
     ac::FitOptions options;
     options.result_faces = &faces;
     auto original = ac::fit(in, {}, options);
     if (!one_box(original)) return;
     CHECK_NEAR(original.compound.parts.front().size.x, .515625, 1e-6);
+    CHECK(original.excess == 0);  // No cell centre samples this thin shell.
     in.previous = original.compound;
     in.previous->parts.front().locked = true;
     in.allocation_floor = in.previous->high_water;
@@ -144,6 +154,27 @@ void run_ac123_fit_tests() {
     ++in.token.request;
     options.previous_faces.clear();
     refused(ac::fit(in, {}, options));
+  });
+
+  test("ac123 fit: manual coverage uses missed distance while reporting missed surface fraction", [] {
+    auto in = cube_snapshot();
+    auto preview = ac::fit(in);
+    if (!one_box(preview)) return;
+    auto &part = preview.compound.parts.front();
+    part.manual = true;
+    // All face samples miss this slightly inset box. Every corner is
+    // nevertheless within the 20 mm Architecture distance limit.
+    part.size = Vec3(.49f);
+    auto inset = ac::check_edited_fit(in, preview);
+    CHECK(inset.status == ac::Status::Ready && inset.missed > .99);
+    part.size = Vec3(.46f);
+    auto undersized = ac::check_edited_fit(in, preview);
+    refused(undersized);
+    if (!undersized.diagnostics.empty()) {
+      const auto &d = undersized.diagnostics.front();
+      CHECK(d.code == "error" && d.units == "m");
+      CHECK(d.observed && d.limit && *d.observed > *d.limit && *d.limit == .02);
+    }
   });
 
   test("ac123 fit: a one-part limit cannot bridge the protected gap between solids", [] {
@@ -237,7 +268,7 @@ void run_ac123_fit_tests() {
       }
       in.token.source = ac::geometry_source(in);
       auto profile = ac::profile_defaults(ac::ProfileId::Architecture);
-      profile.max_excess = 8;  // Allow filling the entire four cubic metre opening.
+      profile.max_excess = 8;  // Isolate opening checks from the distance limit.
       in.options = ac::encode_profile(profile);
       auto preview = ac::fit(in);
       CHECK(preview.status == ac::Status::Ready && !preview.compound.parts.empty());

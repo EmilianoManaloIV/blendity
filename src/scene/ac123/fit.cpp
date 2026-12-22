@@ -130,8 +130,22 @@ FitResult evaluate(const FitInput &in, FitResult r, const ProfileSettings &profi
       return failure(in, m.status, "measurement", "Check geometry and sampling limits.");
     if (m.blocked || m.observation == Observation::Blocked)
       return failure(in, Status::Unresolved, "blocked", "Keep the required passage open.");
-    if (!(m.missed <= profile.max_missed && m.excess <= profile.max_excess))
-      return failure(in, Status::Unresolved, "error", "Reduce padding or increase fitting accuracy.");
+    // The sampled missed fraction and excess volume are display metrics.
+    // Profile limits are distances in local metres, including padded corners.
+    const auto bounds = fit_distance_bounds(surface, set.parts, solid, cancel);
+    if (bounds.status != Status::Ready)
+      return failure(in, bounds.status, "distance_bounds",
+                     "Cannot bound fitting distances. Check the geometry and work limits.");
+    if (!(bounds.missed >= 0 && bounds.missed <= profile.max_missed &&
+          bounds.excess >= 0 && bounds.excess <= profile.max_excess)) {
+      auto rejected = failure(in, Status::Unresolved, "error", "Reduce padding or increase fitting accuracy.");
+      auto &d = rejected.diagnostics.front();
+      const bool missed = !(bounds.missed >= 0 && bounds.missed <= profile.max_missed);
+      d.units = "m";
+      d.observed = missed ? bounds.missed : bounds.excess;
+      d.limit = missed ? profile.max_missed : profile.max_excess;
+      return rejected;
+    }
     r.missed = m.missed;
     r.excess = m.excess;
     r.uncertainty = std::max(r.uncertainty, m.uncertainty);
@@ -219,7 +233,7 @@ FitResult cancelled_fit(const FitInput &in) {
 }
 
 std::string cache_options(const FitOptions &o) {
-  std::string key = "fit-v1";
+  std::string key = "fit-v2";
   key.append(reinterpret_cast<const char *>(&o.resolution), sizeof(float));
   key.append(reinterpret_cast<const char *>(&o.sheet_thickness), sizeof(float));
   key.push_back(char(o.sheet_side));
