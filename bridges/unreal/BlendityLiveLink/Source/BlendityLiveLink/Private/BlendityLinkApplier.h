@@ -53,10 +53,13 @@ private:
 	void OnFilters(const blendity_link::Json& J);
 	void OnLod(const blendity_link::Json& J);  // (round 380)
 	void OnLodMesh(const blendity_link::Json& J, const TArray<uint8>& Bin);
+	void OnColliderSet(const blendity_link::Json& J);
+	TMap<int64, blendity_link::Json> LastSet;
+	bool bNeedsSync = false;
 	void OnCollider(const blendity_link::Json& J);
 	void Rebuild(int64 Id);
 	void UpdateCollision(int64 Id);
-	void ApplyCollision(int64 Id, UStaticMesh* Mesh) const;
+	const blendity_link::Json* ApplyCollision(int64 Id, UStaticMesh* Mesh) const;
 	AActor* LookActor(TWeakObjectPtr<AActor>& Slot, UClass* Class, const TCHAR* Label);
 	void AdoptLook(AActor* A);
 	void ApplyPost();

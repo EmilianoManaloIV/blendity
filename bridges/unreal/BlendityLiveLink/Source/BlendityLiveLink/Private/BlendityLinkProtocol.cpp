@@ -105,6 +105,8 @@ struct Parser {
     char *end = nullptr;
     v.num = std::strtod(p, &end);
     if (end == p) return ok = false, v;
+    v.integer_token = (end - p == 1 || *p != '0') &&
+                      std::all_of(p, static_cast<const char *>(end), [](char c) { return c >= '0' && c <= '9'; });
     p = end;
     v.type = Json::Num;
     return v;
@@ -158,6 +160,8 @@ struct Parser {
 bool parse_json(const char *text, size_t len, Json &out) {
   Parser ps{text, text + len};
   out = ps.value(0);
+  ps.ws();
+  if (out["t"].str == "colliderSet" && (ps.p != ps.e || len > (1u << 20))) ps.ok = false;
   if (!ps.ok) out = Json();
   return ps.ok;
 }
@@ -435,7 +439,8 @@ std::string hello(const std::string &app) {
     if (c == '"' || c == '\\') esc += '\\';
     if ((unsigned char)c >= 32) esc += c;
   }
-  return std::string("{\"t\":\"client\",\"app\":\"") + esc + "\",\"bridge\":\"" + kBridgeVersion + "\"}\n";
+  return std::string("{\"t\":\"client\",\"app\":\"") + esc + "\",\"bridge\":\"" + kBridgeVersion +
+         R"(","ac":{"versions":[2],"mode":"native","features":["hull","trigger","filter"],"parts":64,"vertices":64,"triangles":124}})" + "\n";
 }
 
 }  // namespace blendity_link

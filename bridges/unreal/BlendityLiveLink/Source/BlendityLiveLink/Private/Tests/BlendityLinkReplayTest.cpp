@@ -141,6 +141,92 @@ bool FBlendityLinkReplayTest::RunTest(const FString&)
 			TestTrue(TEXT("full mesh sync retains the manual sphere"), Updated != Mesh && Rebuilt &&
 				Rebuilt->AggGeom.BoxElems.Num() == 0 && Rebuilt->AggGeom.SphereElems.Num() == 1 &&
 				Rebuilt->AggGeom.SphereElems[0].GetName() == FName(TEXT("Manual")));
+			// 0964: reset sequence numbers on sync and replay a reflected owner at double scale.
+			const std::string Beam = R"({"part":"1","shape":"box","center":[1,2,3],"rotation":[0,0,0.70710678,0.70710678],"size":[1,2,3],"material":"","layer":1,"mask":5,"trigger":false})";
+			const std::string Piece = R"({"part":"2","shape":"hull","center":[1,2,3],"rotation":[0,0,0.70710678,0.70710678],"vertices":[[0,0,0],[1,0,0],[0,1,0],[0,0,1]],"triangles":[[0,2,1],[0,1,3],[0,3,2],[1,2,3]],"material":"","layer":1,"mask":5,"trigger":false})";
+			const std::string Sensor = R"({"part":"3","shape":"sphere","center":[0,0,0],"rotation":[0,0,0,1],"radius":0.5,"material":"","layer":2,"mask":2,"trigger":true})";
+			auto SetParts = [&](int32 Seq, const std::string& Parts) {
+				Deliver(Reconnected, "colliderSet", R"("t":"colliderSet","v":2,"op":"set","seq":")" + std::to_string(Seq) +
+					R"(","source":"11","motion":"static","parts":[)" + Parts + "]");
+			};
+			auto RemoveParts = [&](int32 Seq) {
+				Deliver(Reconnected, "colliderSet", R"("t":"colliderSet","v":2,"op":"remove","seq":")" + std::to_string(Seq) + "\"");
+			};
+			auto* Component = Crate->GetStaticMeshComponent();
+			auto CurrentBody = [&]() -> UBodySetup* {
+				auto* CurrentMesh = Component->GetStaticMesh().Get();
+				return CurrentMesh ? CurrentMesh->GetBodySetup() : nullptr;
+			};
+			const auto OriginalChannel = Component->GetCollisionObjectType();
+			const auto OriginalResponse = Component->GetCollisionResponseToChannel(ECC_WorldDynamic);
+			const bool bOriginalOverlap = Component->GetGenerateOverlapEvents();
+			SetParts(20, Sensor);
+			TestTrue(TEXT("sensor overlaps dynamic bodies only"), Component->GetCollisionObjectType() == ECC_Pawn &&
+				Component->GetGenerateOverlapEvents() && Component->GetCollisionResponseToChannel(ECC_WorldDynamic) == ECR_Overlap &&
+				Component->GetCollisionResponseToChannel(ECC_WorldStatic) == ECR_Ignore);
+			Deliver(Reconnected, "sync", R"("playing":false)");
+			Deliver(Reconnected, "object", R"("name":"Crate","kind":"mesh","hasCollider":true,"position":[0,0,0],"rotation":[0,0,0,1],"scale":[-2,2,2])");
+			SetParts(1, Beam + "," + Piece);
+			Reconnected.Apply(CrateMesh);
+			Reconnected.Flush();
+			auto* Other = Box ? Box->GetStaticMeshComponent() : nullptr;
+			auto* OtherMesh = Other ? Other->GetStaticMesh().Get() : nullptr;
+			auto* OtherBody = OtherMesh ? OtherMesh->GetBodySetup() : nullptr;
+			const int32 OtherCount = OtherBody ? OtherBody->AggGeom.GetElementCount() : 0;
+			const auto OtherChannel = Other ? Other->GetCollisionObjectType() : ECC_MAX;
+			auto* Fresh = CurrentBody();
+			if (TestTrue(TEXT("full replay installs both parts"), Fresh && Fresh->AggGeom.BoxElems.Num() == 1 &&
+				Fresh->AggGeom.ConvexElems.Num() == 1))
+			{
+				const auto& Bar = Fresh->AggGeom.BoxElems[0];
+				TestTrue(TEXT("mirrored beam keeps local dimensions and rotates before owner scale"),
+					FMath::Abs(Bar.X - 300.f) < 0.001f && FMath::Abs(Bar.Y - 100.f) < 0.001f && FMath::Abs(Bar.Z - 200.f) < 0.001f &&
+					Crate->GetActorTransform().TransformPosition(Bar.Center).Equals(FVector(600,200,400), 0.001) &&
+					Crate->GetActorTransform().TransformVector(Bar.Rotation.RotateVector(FVector::UpVector)).Equals(FVector(0,-2,0), 0.001));
+				const auto& Points = Fresh->AggGeom.ConvexElems[0].VertexData;
+				TestTrue(TEXT("rotated tetrahedron keeps its local corners"), Points.Num() == 4 &&
+					Points.ContainsByPredicate([](const FVector& V) { return V.Equals(FVector(300,0,200), 0.001); }) &&
+					Points.ContainsByPredicate([](const FVector& V) { return V.Equals(FVector(400,-100,200), 0.001); }));
+			}
+			TestTrue(TEXT("solid blocks static and pawn only"), Component->GetCollisionObjectType() == ECC_WorldDynamic &&
+				Component->GetCollisionResponseToChannel(ECC_WorldStatic) == ECR_Block &&
+				Component->GetCollisionResponseToChannel(ECC_Pawn) == ECR_Block &&
+				Component->GetCollisionResponseToChannel(ECC_WorldDynamic) == ECR_Ignore);
+			Deliver(Reconnected, "transform", R"("position":[0,0,0],"rotation":[0,0,0,1],"scale":[-2,1,2])");
+			TestTrue(TEXT("nonuniform scale suspends linked collision"), CurrentBody() &&
+				CurrentBody()->AggGeom.GetElementCount() == 1 && Component->GetCollisionObjectType() == OriginalChannel);
+			Deliver(Reconnected, "transform", R"("position":[0,0,0],"rotation":[0,0,0,1],"scale":[-2,2,2])");
+			TestTrue(TEXT("uniform mirror restores accepted snapshot without a new sequence"), CurrentBody() &&
+				CurrentBody()->AggGeom.BoxElems.Num() == 1 && CurrentBody()->AggGeom.ConvexElems.Num() == 1 &&
+				Component->GetCollisionObjectType() == ECC_WorldDynamic);
+			SetParts(10, Sensor);
+			RemoveParts(9);
+			auto* Active = CurrentBody();
+			TestTrue(TEXT("older removal leaves replacement sensor active"), Active && Active->AggGeom.SphereElems.Num() == 2 &&
+				Active->AggGeom.BoxElems.Num() == 0 && Active->AggGeom.ConvexElems.Num() == 0 &&
+				Component->GetCollisionResponseToChannel(ECC_WorldDynamic) == ECR_Overlap);
+			auto OnlyManual = [&]() {
+				auto* Now = CurrentBody();
+				return Now && Now->AggGeom.GetElementCount() == 1 && Now->AggGeom.SphereElems.Num() == 1 &&
+					Now->AggGeom.SphereElems[0].GetName() == FName(TEXT("Manual"));
+			};
+			SetParts(11, Beam + "," + Sensor);
+			TestTrue(TEXT("mixed set retires all linked shapes"), OnlyManual());
+			SetParts(12, Beam + "," + Piece);
+			TestTrue(TEXT("supported set recovers after rejection"), CurrentBody() && CurrentBody()->AggGeom.ConvexElems.Num() == 1);
+			std::string Flat = Piece;
+			Flat.replace(Flat.find("[0,0,1]"), 7, "[1,1,0]");
+			SetParts(13, Beam + "," + Flat);
+			TestTrue(TEXT("flat convex piece rejects the whole set"), OnlyManual());
+			SetParts(14, Sensor);
+			RemoveParts(15);
+			TestTrue(TEXT("removal restores manual collision and original responses"), OnlyManual() &&
+				Component->GetCollisionObjectType() == OriginalChannel &&
+				Component->GetCollisionResponseToChannel(ECC_WorldDynamic) == OriginalResponse &&
+				Component->GetGenerateOverlapEvents() == bOriginalOverlap);
+			TestTrue(TEXT("crate refresh leaves Box alone"), OtherMesh && Other->GetStaticMesh().Get() == OtherMesh &&
+				OtherMesh->GetBodySetup() == OtherBody && (!OtherBody || OtherBody->AggGeom.GetElementCount() == OtherCount) &&
+				Other->GetCollisionObjectType() == OtherChannel);
 		}
 	}
 	/* Round 376: the look - fog from 5 m, half a stop up, Bloom 0.8 and a Vignette 0.3. */

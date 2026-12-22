@@ -2,6 +2,8 @@
 // Live Link's messages applied to the open level (task 0277). See BlendityLinkApplier.h.
 #include "BlendityLinkApplier.h"
 #include "PhysicsEngine/BodySetup.h"
+#include "BlendityColliderSet.h"
+#include "UObject/UObjectIterator.h"
 
 #include "Camera/CameraActor.h"
 #include "Camera/CameraComponent.h"
@@ -83,7 +85,21 @@ void FBlendityLinkApplier::Apply(const blendity_link::Message& M)
 	const blendity_link::Json& J = M.json;
 	const FString T(UTF8_TO_TCHAR(M.type.c_str()));
 	TArray<uint8> Bin(M.bin.data(), M.bin.size());
-	if (T == TEXT("sync")) { SeenStorage.Reset(); Seen = &SeenStorage; bPlaying = J["playing"].boolean(); }
+	if (T == TEXT("sync"))
+	{
+		LastSet.Reset();
+		bNeedsSync = false;
+		for (const auto& Entry : Objects)
+			if (Cast<AStaticMeshActor>(Entry.Value.Get()))
+			{
+				ColliderMsgs.Add(Entry.Key, blendity_link::Json{});
+				DirtyCollision.Add(Entry.Key);
+			}
+		SeenStorage.Reset();
+		Seen = &SeenStorage;
+		bPlaying = J["playing"].boolean();
+	}
+	else if (M.type == "colliderSet") OnColliderSet(J);
 	else if (T == TEXT("sync_end")) EndSync();
 	else if (T == TEXT("play")) bPlaying = J["playing"].boolean();
 	else if (T == TEXT("object")) OnObject(J);
@@ -187,6 +203,7 @@ void FBlendityLinkApplier::OnObject(const blendity_link::Json& J)
 	Parents.Add(Id, J["parent"].id());
 	Reparent(Id);
 	SetTrs(A, J["position"], J["rotation"], J["scale"]);
+	if (LastSet.Contains(Id)) DirtyCollision.Add(Id);
 	for (const auto& Kv : Parents)
 		if (Kv.Value == Id)
 			Reparent(Kv.Key);  // (children that came before their parent)
@@ -218,8 +235,16 @@ void FBlendityLinkApplier::Reparent(int64 Id)
 
 void FBlendityLinkApplier::OnTransform(const blendity_link::Json& J)
 {
-	if (AActor* A = Alive(J["id"].id()))
+	const int64 Id = J["id"].id();
+	if (AActor* A = Alive(Id))
+	{
+		const FVector Was = A->GetActorScale3D();
 		SetTrs(A, J["position"], J["rotation"], J["scale"]);
+		if (!Was.Equals(A->GetActorScale3D(), 1.e-6))
+			for (const auto& Entry : LastSet)
+				if (AActor* Owner = Alive(Entry.Key))
+					if (Owner == A || Owner->IsAttachedTo(A)) DirtyCollision.Add(Entry.Key);
+	}
 }
 
 void FBlendityLinkApplier::OnPose(const blendity_link::Json& J)
@@ -377,6 +402,52 @@ static bool IsLinkPrimitive(const FKShapeElem& Elem)
 	return Elem.GetName().ToString().StartsWith(TEXT("BlendityLink:"));
 }
 
+// The editor keeps linked actors across reconnects. Keep the original responses with
+// the component lifetime so an adopted actor can return to its previous settings.
+struct FBlendityResponses
+{
+	ECollisionChannel Channel;
+	FCollisionResponseContainer Responses;
+	bool bOverlap;
+};
+
+static void LinkResponses(UStaticMeshComponent* Component, const blendity_link::Json* Current)
+{
+	static TMap<TWeakObjectPtr<UStaticMeshComponent>, FBlendityResponses> Saved;
+	const TWeakObjectPtr<UStaticMeshComponent> Key(Component);
+	if (!Current || (*Current)["t"].str != "colliderSet")
+	{
+		FBlendityResponses Original;
+		if (Saved.RemoveAndCopyValue(Key, Original))
+		{
+			Component->SetCollisionObjectType(Original.Channel);
+			Component->SetCollisionResponseToChannels(Original.Responses);
+			Component->SetGenerateOverlapEvents(Original.bOverlap);
+		}
+		return;
+	}
+	if (!Saved.Contains(Key))
+	{
+		if (Saved.Num() > 128 && Saved.Num() % 128 == 0)
+			for (auto It = Saved.CreateIterator(); It; ++It)
+				if (!It.Key().IsValid()) It.RemoveCurrent();
+		Saved.Add(Key, FBlendityResponses{Component->GetCollisionObjectType(),
+			Component->GetCollisionResponseToChannels(), Component->GetGenerateOverlapEvents()});
+	}
+	const auto& Part = (*Current)["parts"][0];
+	const ECollisionChannel Channels[] = { ECC_WorldStatic, ECC_WorldDynamic, ECC_Pawn };
+	const uint32 Mask = uint32(Part["mask"].num);
+	const bool bTrigger = Part["trigger"].b;
+	const ECollisionResponse Response = bTrigger ? ECR_Overlap : ECR_Block;
+	FCollisionResponseContainer Responses;
+	Responses.SetAllChannels(Mask == MAX_uint32 ? Response : ECR_Ignore);
+	for (int32 I = 0; I < 3; ++I)
+		if (Mask & (1u << I)) Responses.SetResponse(Channels[I], Response);
+	Component->SetCollisionObjectType(Channels[int32(Part["layer"].num)]);
+	Component->SetCollisionResponseToChannels(Responses);
+	Component->SetGenerateOverlapEvents(true); // Both sides need events, including solid peers.
+}
+
 /* Round 380: the actor's static mesh made from its description and, with an LOD Group whose levels have all come, those
  * levels as its LODs; its collider as the body's simple collision. */
 void FBlendityLinkApplier::Rebuild(int64 Id)
@@ -421,9 +492,10 @@ void FBlendityLinkApplier::Rebuild(int64 Id)
 		CopyManual(To.SphylElems, From.SphylElems);
 		CopyManual(To.ConvexElems, From.ConvexElems);
 	}
-	ApplyCollision(Id, Mesh);
+	const auto* Applied = ApplyCollision(Id, Mesh);
 	DirtyMesh.Remove(Id);
 	DirtyCollision.Remove(Id);
+	LinkResponses(A->GetStaticMeshComponent(), Applied);
 	A->GetStaticMeshComponent()->SetStaticMesh(Mesh);
 	A->GetStaticMeshComponent()->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
 	AssignMaterials(Id);
@@ -495,6 +567,16 @@ static void AddLinkPrimitive(UBodySetup& Body, const blendity_link::Json& Part, 
 		Sphere.Center = Center;
 		Body.AggGeom.SphereElems.Add(Sphere);
 	}
+	else if (Shape == "hull" && Part["part"].type == blendity_link::Json::Str)
+	{
+		FKConvexElem Hull;
+		Hull.SetName(Name);
+		const FQuat Rotation = FQuat(R.x, R.y, R.z, R.w).GetNormalized();
+		for (const auto& Point : Part["vertices"].arr)
+			Hull.VertexData.Add(Center + Rotation.RotateVector(Vec(blendity_link::position_to_unreal(Point))));
+		Hull.UpdateElemBox();
+		Body.AggGeom.ConvexElems.Add(MoveTemp(Hull));
+	}
 	else if (Shape == "capsule")
 	{
 		FKSphylElem Capsule((float)Radius, (float)FMath::Max(0.0, Height - 2.0 * Radius));
@@ -507,11 +589,21 @@ static void AddLinkPrimitive(UBodySetup& Body, const blendity_link::Json& Part, 
 
 /* The collider as the body's simple collision: a box, sphere or capsule (Unreal's sphyl, up Z as Blendity's is up Y) at
  * its centre, or the mesh's convex hull; a Mesh collider is the triangles themselves (complex as simple). */
-void FBlendityLinkApplier::ApplyCollision(int64 Id, UStaticMesh* Mesh) const
+const blendity_link::Json* FBlendityLinkApplier::ApplyCollision(int64 Id, UStaticMesh* Mesh) const
 {
 	const blendity_link::Json* C = ColliderMsgs.Find(Id);
 	if (!C)
-		return;
+		return nullptr;
+	const blendity_link::Json Empty;
+	if ((*C)["t"].str == "colliderSet")
+	{
+		const FVector Scale = Alive(Id)->GetActorScale3D().GetAbs();
+		if (Scale.ContainsNaN() || Scale.GetMin() < 1.e-6 || Scale.GetMax() - Scale.GetMin() > 1.e-6)
+		{
+			UE_LOG(LogTemp, Warning, TEXT("Blendity unsupported scale on owner %lld"), Id);
+			C = &Empty; // Keep the accepted snapshot for a later representable scale.
+		}
+	}
 	const FString Shape = FString(UTF8_TO_TCHAR((*C)["shape"].string().c_str()));
 	if (!Mesh->GetBodySetup()) Mesh->CreateBodySetup();
 	UBodySetup* Body = Mesh->GetBodySetup();
@@ -521,7 +613,12 @@ void FBlendityLinkApplier::ApplyCollision(int64 Id, UStaticMesh* Mesh) const
 	Body->AggGeom.SphylElems.RemoveAll(IsLinkPrimitive);
 	Body->AggGeom.ConvexElems.RemoveAll(IsLinkPrimitive);
 	const FName Single(TEXT("BlendityLink:Single"));
-	if (Shape == TEXT("none"))
+	if ((*C)["t"].str == "colliderSet")
+	{
+		for (const auto& Part : (*C)["parts"].arr)
+			AddLinkPrimitive(*Body, Part, FName(*FString::Printf(TEXT("BlendityLink:%s"), UTF8_TO_TCHAR(Part["part"].str.c_str()))));
+	}
+	else if (Shape == TEXT("none"))
 	{
 		const auto& ColliderParts = (*C)["parts"];
 		if (ValidCompound(ColliderParts))
@@ -544,6 +641,7 @@ void FBlendityLinkApplier::ApplyCollision(int64 Id, UStaticMesh* Mesh) const
 		Body->CollisionTraceFlag = CTF_UseSimpleAndComplex;  // Avoid a project-wide complex-as-simple substitute.
 	Body->InvalidatePhysicsData();
 	Body->CreatePhysicsMeshes();
+	return C == &Empty ? nullptr : C;
 }
 
 void FBlendityLinkApplier::OnLod(const blendity_link::Json& J)
@@ -564,9 +662,21 @@ void FBlendityLinkApplier::Flush()
 	for (int64 Id : DirtyMesh.Array())
 		if (!Deforming.Contains(Id))  // (a mesh still deforming is rebuilt whole when it settles)
 			Rebuild(Id);
-	for (int64 Id : DirtyCollision.Array())
-		if (!Deforming.Contains(Id))
-			UpdateCollision(Id);
+	if (DirtyCollision.Num())
+	{
+		TMap<UStaticMesh*, int32> Uses;
+		for (TObjectIterator<UStaticMeshComponent> It; It; ++It)
+			if (UStaticMesh* Mesh = It->GetStaticMesh().Get()) ++Uses.FindOrAdd(Mesh);
+		for (int64 Id : DirtyCollision.Array())
+		{
+			if (Deforming.Contains(Id)) continue;
+			auto* Actor = Cast<AStaticMeshActor>(Alive(Id));
+			if (Actor && Uses.FindRef(Actor->GetStaticMeshComponent()->GetStaticMesh().Get()) > 1)
+				Rebuild(Id);
+			else
+				UpdateCollision(Id);
+		}
+	}
 	for (int64 Id : DirtyCollision.Array())
 		if (!Deforming.Contains(Id))
 			DirtyCollision.Remove(Id);
@@ -581,7 +691,7 @@ void FBlendityLinkApplier::UpdateCollision(int64 Id)
 	const auto* Current = ColliderMsgs.Find(Id);
 	if (Current && (*Current)["shape"].string() == "convex" && !Meshes.Contains(Id))
 		return;
-	ApplyCollision(Id, Mesh);
+	LinkResponses(A->GetStaticMeshComponent(), ApplyCollision(Id, Mesh));
 	A->GetStaticMeshComponent()->RecreatePhysicsState();
 	DirtyCollision.Remove(Id);
 }
@@ -602,9 +712,56 @@ void FBlendityLinkApplier::OnLodMesh(const blendity_link::Json& J, const TArray<
 	DirtyMesh.Add(Id);
 }
 
+void FBlendityLinkApplier::OnColliderSet(const blendity_link::Json& J)
+{
+	using namespace blendity_link::ac2;
+	if (bNeedsSync) return;
+	if (J["t"].str != "colliderSet" || !integer(J["v"], 2) || J["v"].num != 2 || J.obj.size() > 32 || !unique(J) ||
+		!integer(J["id"], 9007199254740991.) || J["id"].num == 0 || !decimal(J["seq"]))
+	{
+		bNeedsSync = true;
+		UE_LOG(LogTemp, Warning, TEXT("Blendity invalid colliderSet envelope. Resync required."));
+		return;
+	}
+	const int64 Id = J["id"].id();
+	const auto& Seq = J["seq"].str;
+	if (const auto* Old = LastSet.Find(Id))
+	{
+		const auto& Prev = (*Old)["seq"].str;
+		if (before(Seq, Prev)) return;
+		if (Seq == Prev)
+		{
+			if (!same(J, *Old))
+			{
+				bNeedsSync = true;
+				UE_LOG(LogTemp, Warning, TEXT("Blendity conflicting colliderSet %lld seq %s. Resync required."), Id, UTF8_TO_TCHAR(Seq.c_str()));
+			}
+			return;
+		}
+	}
+	LastSet.Add(Id, J);
+	const bool bSet = supported(J) && Cast<AStaticMeshActor>(Alive(Id));
+	const bool bRemove = J["op"].str == "remove" && J.obj.size() == 5;
+	const auto& Reason = J["reason"].str;
+	const bool bUnavailable = J["op"].str == "unavailable" && J.obj.size() == 6 &&
+		!Reason.empty() && Reason.size() <= 64 &&
+		Reason.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") == std::string::npos;
+	ColliderMsgs.Add(Id, bSet ? J : blendity_link::Json{});
+	DirtyCollision.Add(Id);
+	if (bSet || bRemove)
+		UE_LOG(LogTemp, Display, TEXT("Blendity queued collision %lld seq %s (%s)"), Id, UTF8_TO_TCHAR(Seq.c_str()),
+			bSet ? TEXT("set") : TEXT("remove"));
+	if (!bSet && !bRemove)
+		UE_LOG(LogTemp, Warning, TEXT("Blendity retired collision %lld seq %s (%s)"), Id, UTF8_TO_TCHAR(Seq.c_str()),
+			bUnavailable ? UTF8_TO_TCHAR(J["reason"].str.c_str()) : TEXT("invalid or unsupported set"));
+}
+
 void FBlendityLinkApplier::OnCollider(const blendity_link::Json& J)
 {
 	const int64 Id = J["id"].id();
+	if (LastSet.Contains(Id) && J.has("parts")) return;
+	if (const auto* Active = ColliderMsgs.Find(Id))
+		if ((*Active)["t"].str == "colliderSet") return; // Singles require a prior retirement.
 	// Json::has treats null as absent. Even a null parts field marks a compound
 	// snapshot, so a mixed envelope must never fall back to a single primitive.
 	bool bHasParts = false;
@@ -615,6 +772,8 @@ void FBlendityLinkApplier::OnCollider(const blendity_link::Json& J)
 			break;
 		}
 	if (bHasParts && J["shape"].string() != "none")
+		ColliderMsgs.Add(Id, blendity_link::Json{});
+	else if (J["shape"].str == "hull")
 		ColliderMsgs.Add(Id, blendity_link::Json{});
 	else
 		ColliderMsgs.Add(Id, J);
