@@ -3,6 +3,7 @@
 // that marks the still meshes Contribute GI - the shapes are scene/colliders'.
 #include "editor.h"
 #include "ac123/inspector.h"
+#include "ac123/overlay.h"
 
 #include "../scene/colliders.h"
 #include "../scene/lod.h"
@@ -67,6 +68,18 @@ const Mesh *Editor::collider_wire(const GameObject &g, const ColliderComponent &
   return w.mesh.get();
 }
 
+bool Editor::set_collision_enabled(uint64_t owner, bool enabled) {
+  if (playing_ || edit_mode_) return false;
+  auto *g = scene_->find(owner);
+  if (!g) return false;
+  Component *collider = g->get<ColliderComponent>();
+  if (!collider) collider = g->get<CompoundColliderComponent>();
+  if (!collider || collider->enabled == enabled) return false;
+  collider->enabled = enabled;
+  mark_changed("Toggle Collision");
+  return true;
+}
+
 // ADR 0196. Preview is editor state only. The component is written once on Apply.
 void Editor::draw_compound_tools(GameObject &g, ui::Layout &lay) {
   auto &u = ui_;
@@ -83,6 +96,7 @@ void Editor::draw_compound_tools(GameObject &g, ui::Layout &lay) {
     if (!fit.parts.empty()) invalidate_wires();
     if (compound_remove_ || !compound_status_.empty()) u.redraw = true;
     fit = {};
+    compound_preview_visible_ = true;
     compound_remove_ = false;
     compound_index_ = 1;
     compound_status_.clear();
@@ -91,9 +105,19 @@ void Editor::draw_compound_tools(GameObject &g, ui::Layout &lay) {
   };
   if (compound_owner_ != g.id || compound_revision_ != notice_revision_) clear();
   auto *saved = g.get<CompoundColliderComponent>();
-  if (!saved && g.get<ColliderComponent>()) {
-    u.label(lay.row(), "Single Collider kept. Remove it first.");
-    u.tooltip("Auto Colliders never replaces your single Collider.");
+  auto *single = g.get<ColliderComponent>();
+  if (single || saved) {
+    bool enabled = single ? single->enabled : saved->enabled;
+    if (u.toggle_row(lay.row(), "Collision Enabled", enabled) && set_collision_enabled(g.id, enabled)) {
+      invalidate_wires();
+      clear();
+      return;
+    }
+    u.tooltip("Switch saved collision for Play. This scene edit invalidates pending previews. Use Show Preview to hide them.");
+  }
+  if (single) {
+    u.label(lay.row(), "Single Collider takes priority.");
+    u.tooltip("For a compound fit, open the Collider header menu and choose Remove Component.");
     return;
   }
   auto field = [&](const char *label) {
@@ -107,6 +131,17 @@ void Editor::draw_compound_tools(GameObject &g, ui::Layout &lay) {
     u.tooltip(s);
   };
   auto &controller = auto_colliders();
+  if (!saved && fit.parts.empty() && !controller.pending(g.id) && !controller.busy()) {
+    message("No collider. A preview alone has no collision.");
+    if (u.button(lay.row(), "Add Box Collider")) {
+      g.add<ColliderComponent>();
+      mark_changed("Add Box Collider");
+      invalidate_wires();
+      clear();
+      return;
+    }
+    u.tooltip("Fit a single Box Collider to this mesh. For multiple shapes, generate and apply a preview instead.");
+  }
   const auto *body = g.get<Rigidbody>();
   const bool moving_body = body && body->enabled;
   // Match Jolt dispatch even for a malformed record missing the separator.
@@ -123,13 +158,15 @@ void Editor::draw_compound_tools(GameObject &g, ui::Layout &lay) {
       std::vector<ColliderPart> active;
       if (saved) compound_parts(g, active);
       message(ac123::applied_label(saved != nullptr, (int)active.size()));
-      if (active.empty() && !moving_body) message("Static meshes may use triangle fallback in Play.");
+      if (saved && !saved->enabled) message("Collision disabled for Play.");
+      else if (saved && active.empty() && !moving_body) message("Refit the compound before Play.");
     }
     if (controller.options.advanced) {
       u.push_id("advanced");
       const auto before = controller.overlay.mode;
+      const bool visible = controller.overlay.visible;
       ac123::draw_inspector(*this, u, lay, g.id, compound_index_);
-      if (before != controller.overlay.mode) invalidate_wires();
+      if (before != controller.overlay.mode || visible != controller.overlay.visible) invalidate_wires();
       u.pop_id();
       return;
     }
@@ -140,10 +177,12 @@ void Editor::draw_compound_tools(GameObject &g, ui::Layout &lay) {
       std::vector<ColliderPart> current;
       if (compound_parts(g, current))
         message(strprintf("%d collision parts saved", (int)current.size()));
+      else if (!saved->enabled)
+        message("Collision disabled for Play.");
       else if (moving_body)
         message("Legacy compounds require a static mesh.");
       else
-        message("No active fit. Enable or refit. Rendered meshes can use triangle collision in Play.");
+        message("No active fit. Refit before Play.");
     }
     if (moving_body) message("For a Rigidbody, use Moving Objects in Advanced Preview.");
     else if (!advanced_saved) {
@@ -159,7 +198,7 @@ void Editor::draw_compound_tools(GameObject &g, ui::Layout &lay) {
         u.redraw = true;  // also show a refusal
         return;
       }
-      u.tooltip("Use closed shells on a static mesh. Inspect green saved shapes and amber preview wires in the Scene.");
+      u.tooltip("Use closed shells on a static mesh. Red wires show the basic preview. Saved wires stay green.");
     }
     if (u.button(lay.row(), "Advanced Preview")) {
       clear();
@@ -195,6 +234,8 @@ void Editor::draw_compound_tools(GameObject &g, ui::Layout &lay) {
     compound_status_ = "Mesh changed. Preview again.";
     return;
   }
+  if (u.toggle_row(lay.row(), "Show Preview", compound_preview_visible_)) invalidate_wires();
+  u.tooltip("Hide or show the pending shapes without applying or discarding them.");
   if (fit.sampled) message("Approximate 8-cell fit. Check thin walls and openings.");
   if (fit.padding > 0) message("Padding can close gaps. Check passages.");
   int covered = 0;
@@ -255,7 +296,7 @@ void Editor::draw_compound_tools(GameObject &g, ui::Layout &lay) {
   u.tooltip("Discard this preview and keep the saved collision shapes.");
 }
 
-/* Each collider as a green wire (Unity's colour for them), over the mesh. */
+/* Basic previews contain only solids. Outside preview, keep the usual green Scene wires. */
 void Editor::draw_colliders() {
   scene_->for_each([&](GameObject &g) {
     const auto &fit = compound_preview_;
@@ -263,11 +304,12 @@ void Editor::draw_colliders() {
     if ((preview || g.get<CompoundColliderComponent>()) && g.active_in_hierarchy()) {
       const auto *mesh = g.evaluated_mesh();
       const bool current = preview && mesh && !g.evaluation_pending(0) && mesh->uid.v == fit.mesh_uid && mesh->version == fit.mesh_version;
+      if (current && !compound_preview_visible_) return;
       std::vector<ColliderPart> saved;
       if (!current) compound_parts(g, saved);
       const auto &parts = current ? fit.parts : saved;
       for (const auto &p : parts) {
-        const auto color = Color::hex(current ? 0xFFBD4D : 0x7CFC6C, 230);
+        const auto color = current ? ac123::preview_wire_color(false, 230) : Color::hex(0x7CFC6C, 230);
         auto pt = [&](Vec3 v) { return g.world_matrix().point(p.center + p.rotation.rotate(v)); };
         auto edge = [&](Vec3 a, Vec3 b) { scene_r3d_.line(pt(a), pt(b), color, true, 3e-4f); };
         if (!p.shape) {

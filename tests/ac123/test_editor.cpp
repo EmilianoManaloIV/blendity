@@ -35,6 +35,48 @@ bool ready(Editor &ed, uint64_t id) {
 }  // namespace
 
 void run_ac123_editor_tests() {
+  test("0976: hiding a preview preserves pending data, saved collision toggles persist and undo", [] {
+    Editor ed;
+    ed.init_headless(800, 500);
+    const auto id = add_cube(ed);
+    auto &c = ed.auto_colliders();
+    if (!ready(ed, id)) return;
+    const auto depth = ed.undo_depth_for_test();
+    const auto part = c.pending(id)->parts.front().id;
+    c.overlay.mode = ac123::OverlayMode::Collision;
+    c.overlay.visible = false;
+    ed.step_frame_headless();
+    CHECK(c.pending(id) && !c.pending(id)->parts.empty() && c.pending(id)->parts.front().id == part);
+    CHECK(!saved(ed, id) && ed.undo_depth_for_test() == depth);
+    c.overlay.visible = true;
+    CHECK(c.apply(ed));
+    if (!saved(ed, id)) return;
+    const auto bytes = saved(ed, id)->data;
+    CHECK(ed.set_collision_enabled(id, false));
+    CHECK(!ed.set_collision_enabled(id, false));
+    ed.step_frame_headless();
+    CHECK(ed.undo_depth_for_test() == depth + 2);
+    Scene back;
+    std::string error;
+    CHECK(load_scene_text(save_scene_text(ed.scene()), back, error));
+    auto *owner = back.find(id);
+    auto *component = owner ? owner->get<CompoundColliderComponent>() : nullptr;
+    CHECK(component && !component->enabled && component->data == bytes);
+    ed.command("undo");
+    CHECK(saved(ed, id) && saved(ed, id)->enabled && saved(ed, id)->data == bytes);
+    ed.command("redo");
+    CHECK(saved(ed, id) && !saved(ed, id)->enabled && saved(ed, id)->data == bytes);
+    CHECK(ed.set_collision_enabled(id, true));
+    CHECK(saved(ed, id) && saved(ed, id)->enabled && saved(ed, id)->data == bytes);
+    ed.step_frame_headless();
+    auto *g = ed.scene().find(id);
+    if (!g) return;
+    auto *single = g->add<ColliderComponent>();
+    CHECK(ed.set_collision_enabled(id, false));
+    CHECK(!single->enabled && saved(ed, id) && saved(ed, id)->enabled);
+    CHECK(ed.set_collision_enabled(id, true) && single->enabled);
+  });
+
   test("0959: Preview changes nothing, Apply and replacement each take one Undo", [] {
     Editor ed;
     ed.init_headless(800, 500);

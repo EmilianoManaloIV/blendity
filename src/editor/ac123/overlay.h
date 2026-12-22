@@ -8,6 +8,11 @@ namespace bl::ac123 {
 
 enum class OverlayMode { Off, Collision, Coverage, Excess, Overlap, Cost, Clearance };
 
+// Preview only. Saved Scene wires and diagnostic readings use their own colors.
+constexpr uint32_t preview_wire_color(bool trigger, uint32_t alpha = 255) {
+  return Color::hex(trigger ? 0x41E579 : 0xFF4949, alpha);
+}
+
 struct OverlaySample {
   OverlayMode mode = OverlayMode::Off;
   Observation state = Observation::Unknown;
@@ -17,6 +22,7 @@ struct OverlaySample {
 
 struct OverlayData {
   OverlayMode mode = OverlayMode::Off;
+  bool visible = true;
   uint64_t owner = 0, source = 0;
   std::vector<OverlaySample> samples;
   std::string coverage, excess, cost;

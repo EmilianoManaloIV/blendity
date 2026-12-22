@@ -2667,7 +2667,7 @@ void Editor::draw_inspector(const Recti &r) {
     }
     (void)add_id;
   });
-  if ((g->mesh_filter() || g->get<CompoundColliderComponent>()) &&
+  if ((g->mesh_filter() || g->get<CompoundColliderComponent>() || g->get<ColliderComponent>()) &&
       section("Auto Colliders", "AutoColliders", nullptr, Icon::Gear,
               "Preview collision shapes on the evaluated mesh. Check openings before applying.", nullptr)) {
     if (edit_mode_ || playing_) u.label(lay.row(), "Exit Edit Mode and Play to preview.");

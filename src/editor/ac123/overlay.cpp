@@ -124,12 +124,13 @@ bool drawable(const Compound &set) {
 void collision(Canvas &canvas, const Recti &view, const Mat4 &vp, const Compound &set) {
   canvas.fill_rect(view, Color::hex(0x141923));
   for (const Part &p : set.parts) {
+    const auto color = preview_wire_color(p.trigger);
     auto point = [&](Vec3 v) { return vp * Vec4(p.center + p.rotation.rotate(v), 1); };
     wire(p, [&](Vec3 u, Vec3 v) {
       Vec4 a = point(u), b = point(v);
       if (!clip_edge(a, b)) return;
       Vec2 s = screen(a, view), t = screen(b, view);
-      canvas.line(s.x, s.y, t.x, t.y, Color::hex(0x89D7FF), 1.5f);
+      canvas.line(s.x, s.y, t.x, t.y, color, 1.5f);
     });
   }
 }
@@ -169,7 +170,7 @@ void sample(Canvas &canvas, Font *font, const Recti &view, const RenderTarget &r
 OverlayCounts draw_overlay(Canvas &canvas, Font *font, const Recti &view, const RenderTarget &rt,
                            const Mat4 &vp, const Compound &set, const OverlayData &data) {
   OverlayCounts counts;
-  if (data.mode == OverlayMode::Off || view.w <= 0 || view.h <= 0) return counts;
+  if (!data.visible || data.mode == OverlayMode::Off || view.w <= 0 || view.h <= 0) return counts;
   canvas.push_clip(view);
   const bool isolated = data.mode == OverlayMode::Collision;
   const bool valid = drawable(set);
@@ -201,6 +202,12 @@ OverlayCounts draw_overlay(Canvas &canvas, Font *font, const Recti &view, const 
     legend(Observation::Caution, counts.caution);
     legend(Observation::Unknown, counts.unknown);
     legend(Observation::Blocked, counts.blocked);
+    if (isolated && valid) {
+      const auto triggers = std::count_if(set.parts.begin(), set.parts.end(), [](const Part &p) { return p.trigger; });
+      const auto solids = set.parts.size() - triggers;
+      if (triggers) row("Trigger volumes " + std::to_string(triggers), preview_wire_color(true));
+      if (solids) row("Solids " + std::to_string(solids), preview_wire_color(false));
+    }
     if (valid && data.owner == set.owner && data.source == set.source) {
       if (data.mode == OverlayMode::Coverage && !data.coverage.empty()) row(data.coverage, Color::hex(0xFFFFFF));
       if (data.mode == OverlayMode::Excess && !data.excess.empty()) row(data.excess, Color::hex(0xFFFFFF));

@@ -889,6 +889,7 @@ class Editor {
   /* Headless entry points used by tests and --screenshot. */
   ac123::Controller &auto_colliders() { return auto_colliders_; }
   const ac123::Controller &auto_colliders() const { return auto_colliders_; }
+  bool set_collision_enabled(uint64_t owner, bool enabled);
   void init_headless(int width, int height);
   /* Task 0187: windows beside the main one (headless: framebuffers without OS windows). */
   int open_window_for_test(WindowKind k, int w, int h);
@@ -4481,6 +4482,7 @@ class Editor {
   int compound_limit_ = 32, compound_index_ = 1;
   float compound_padding_ = 0;
   bool compound_remove_ = false;
+  bool compound_preview_visible_ = true;
   Vec3 compound_angles_;
 
   void draw_light_volumes();  // (round 397)

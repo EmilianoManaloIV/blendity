@@ -395,10 +395,18 @@ void draw_inspector(Editor &editor, ui::Context &u, ui::Layout &lay, uint64_t ow
   if (!pending || pending->parts.empty()) message(u, lay, c.status);
   if (c.busy()) message(u, lay, "Working " + std::to_string(c.progress()) + "%. Saved parts unchanged.");
   else if (pending && !pending->parts.empty()) {
+    bool show = c.overlay.visible && c.overlay.mode != OverlayMode::Off;
+    if (u.toggle_row(lay.row(), "Show Preview", show)) {
+      c.overlay.visible = show;
+      if (show && c.overlay.mode == OverlayMode::Off) c.overlay.mode = OverlayMode::Collision;
+      u.redraw = true;
+    }
+    u.tooltip("Hide or show the pending shapes without applying or discarding them.");
     const char *views[] = {"Off", "Collision", "Coverage", "Excess", "Overlap", "Cost", "Clearance"};
     int mode = (int)c.overlay.mode;
     if (u.combo(u.id("overlay"), field(u, lay, "Preview"), mode, views, 7)) {
       c.overlay.mode = static_cast<OverlayMode>(mode);
+      c.overlay.visible = true;
       u.redraw = true;
     }
     pending_controls(editor, u, lay, *pending, index);

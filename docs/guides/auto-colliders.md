@@ -12,7 +12,13 @@ Use a scratch project. Save your work before **File > New Scene**. In each new s
 4. Click **Cancel and Return to Basic**. Check that nothing new was applied. Reopen **Advanced Preview**, repeat the settings and choose **Generate Preview**, then **Apply Pending Parts**. Undo once and check that the previous state returns. Preview and apply again.
 5. Save the scene, reopen it and select the cube. Look for **Advanced compound saved. Check before Play.** Click **Check Applied Geometry**. Expect a part count and **Geometry matches.** This checks the saved geometry, competing single Collider and Rigidbody compatibility. It cannot confirm Play contacts. If you see **Jolt skips this object**, use the repair table before testing. A preview alone is temporary. Repeat this apply and reopen check for each example below.
 
-For a basic fit on a fresh mesh, choose **Cancel and Return to Basic** if advanced controls are open. Use **Preview Colliders**. Amber wires show the proposal and green wires show saved parts. Select **Part** and adjust **Center** or **Size** on a box to make a manual override. **Cancel Preview** discards it. **Apply Compound** or **Replace Compound** commits the whole set in one Undo step. Save a copy before replacing manual work.
+In the advanced **Collision** preview, red outlines show solid collision and green outlines show trigger volumes. The legend counts each type. These colors apply only to the preview.
+
+**Show Preview** hides or restores a pending preview without discarding edits. A preview alone never creates contacts. For a single shape, choose **Add Box Collider** on a mesh with no collider. For multiple shapes, apply the fit instead. Play requires an enabled collider component.
+
+**Collision Enabled** switches the saved collider off or on for Play. It controls the same setting as the checkbox in the component header. It preserves the saved shapes and supports Undo. Apply any pending edits first because changing a saved component invalidates the preview. To delete the component, use its header menu and choose **Remove Component**. A single Collider takes priority over a compound, even when the single Collider is disabled.
+
+For a basic fit on a fresh mesh, choose **Cancel and Return to Basic** if advanced controls are open. Use **Preview Colliders**. Red wires show the proposal. After you apply or cancel, saved collider wires retain their usual green color. Select **Part** and adjust **Center** or **Size** on a box to make a manual override. **Cancel Preview** discards it. **Apply Compound** or **Replace Compound** commits the whole set in one Undo step. Save a copy before replacing manual work.
 
 ## Keep a doorway open
 
@@ -70,8 +76,8 @@ The dependency-free simulator ignores advanced compound contacts, triggers, filt
 | Cannot safely refit this saved set. Use its original tools. | Keep the saved version and its manual parts. Revisit the basic controls for a basic fit. Experiment with a separate copy. |
 | Inputs changed. Preview again. / Stale preview. Generate again. | Wait for modifiers to finish, reselect the mesh and request a fresh fit. Even an automatic refit needs review before applying. |
 | Jolt skips this object. | For an enabled advanced compound, expect no automatic triangle fallback. Refit stale geometry. Match an enabled Rigidbody with Moving Objects or use a static mesh with the body disabled. Check again before Play. |
-| No active fit (basic) | Enable or refit the basic compound. A rendered static mesh can still collide as triangles, masking missing basic parts. |
-| Inactive. Enable or refit the saved compound. | A disabled advanced compound on a static mesh may leave triangle collision active. Enable it and check the geometry again. |
+| No active fit (basic) | Refit the basic compound before Play. |
+| Inactive. Enable or refit the saved compound. | Turn on **Collision Enabled** and check the geometry again. |
 | Play cannot resolve named physics materials. | For a static object, preview it individually. Unlock the affected part and clear **Material** to inherit before applying. |
 | Play cannot resolve saved materials. | For a static batch, edit the affected object individually. For a moving object, keep the original. On a duplicate, return to basic controls, remove the compound and refit with **Moving Objects**. |
 | Added or split parts may prevent later refits. | Save a separate scene before splitting. If refitting fails, return to that copy to preserve the original part associations. |

@@ -113,6 +113,40 @@ void run_ac123_overlay_tests() {
     CHECK(f.draw().visible == 0);
   });
 
+  test("0976: only the Collision preview colors solid and trigger wires by role", [] {
+    OverlayFixture f;
+    auto &parts = f.preview.parts;
+    parts.front().center.x = -0.5f;
+    auto trigger = parts.front();
+    trigger.center.x = 0.5f;
+    trigger.id = f.preview.high_water = 2;
+    trigger.trigger = true;
+    parts.push_back(trigger);
+    const auto original = f.image.pixels;
+    f.draw();
+    CHECK(f.image.pixels == original);
+    f.data.mode = OverlayMode::Coverage;
+    f.draw();
+    CHECK(f.image.pixels == original);
+    f.data.mode = OverlayMode::Collision;
+    f.data.visible = false;
+    CHECK(f.draw().unknown == 0 && f.image.pixels == original);
+    CHECK(f.data.mode == OverlayMode::Collision && parts.size() == 2);
+    f.data.visible = true;
+    CHECK(f.draw().unknown == 0);
+    // The vertical sides lie 8 pixels either side of each projected center.
+    auto left = Color::to_vec(f.image.row(38)[12]);
+    auto right = Color::to_vec(f.image.row(38)[44]);
+    CHECK(left.x > 0.5f && left.x > left.y && left.x > left.z);
+    CHECK(right.y > 0.5f && right.y > right.x && right.y > right.z);
+    parts[0].trigger = true;
+    parts[1].trigger = false;
+    f.draw();
+    CHECK(Color::to_vec(f.image.row(38)[12]).y > 0.5f);
+    CHECK(Color::to_vec(f.image.row(38)[44]).x > 0.5f);
+    CHECK(preview_wire_color(false, 230) == Color::hex(preview_wire_color(false), 230));
+  });
+
   test("Auto Collider collision only isolates translated wires inside the pane", [] {
     for (auto shape : {Shape::Box, Shape::Sphere, Shape::Capsule, Shape::Hull}) {
       OverlayFixture f;
@@ -131,14 +165,24 @@ void run_ac123_overlay_tests() {
       CHECK(f.draw().unknown == 0);
       const auto background = f.image.row(6)[4];
       CHECK(background != outside && f.image.row(0)[0] == outside);
-      bool wire = false;
+      bool wire = false, red = false;
       for (int y = 6; y < 70; ++y)
         for (int x = 4; x < 68; ++x)
           if (f.image.row(y)[x] != background) {
             CHECK(x > 36);
             wire = true;
+            auto c = Color::to_vec(f.image.row(y)[x]);
+            red |= c.x > 0.5f && c.x > c.y && c.x > c.z;
           }
-      CHECK(wire && f.canvas.clip().contains(0, 0));
+      CHECK(wire && red && f.canvas.clip().contains(0, 0));
+      p.trigger = true;
+      CHECK(f.draw().unknown == 0);
+      bool green = false;
+      for (auto pixel : f.image.pixels) {
+        auto c = Color::to_vec(pixel);
+        green |= c.y > 0.5f && c.y > c.x && c.y > c.z;
+      }
+      CHECK(green);
       if (shape == Shape::Hull) {
         p.hull.triangles.front()[0] = 99;
         CHECK(f.draw().unknown == 1);

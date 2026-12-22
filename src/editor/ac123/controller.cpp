@@ -232,6 +232,7 @@ void Controller::cancel() {
   cache_.reset();
   result_ = {};
   overlay.refresh(result_);
+  overlay.visible = true;
   status.clear();
   redraw_ = true;
 }
@@ -725,7 +726,7 @@ bool Controller::require_segment(Editor &ed, Vec3 start, Vec3 end) {
 }
 
 void Controller::draw_constraints(Editor &ed) const {
-  if (edges_.empty() || overlay.mode != OverlayMode::Clearance || ed.piloted_camera()) return;
+  if (!overlay.visible || edges_.empty() || overlay.mode != OverlayMode::Clearance || ed.piloted_camera()) return;
   auto *owner = ed.active_object();
   if (!owner || !pending(owner->id)) return;
   const auto &view = ed.scene_rect_;
