@@ -148,6 +148,7 @@ bool decode_fit(const std::string &data, ColliderFit &fit) {
 struct CutTriangle {
   Vec3 a, b, c;
 };
+constexpr const char *kPartLimitAdvice = "Part limit reached. Raise it or split the mesh. Merging could close an opening.";
 bool fit_shell(const Mesh &m, const std::vector<size_t> &faces, ColliderFit &fit, int64_t &work, std::string &error,
                bool room_boundary = false) {
   std::vector<Vec3> points;
@@ -193,7 +194,7 @@ bool fit_shell(const Mesh &m, const std::vector<size_t> &faces, ColliderFit &fit
       if (axis == 2) p.rotation = Quat::euler({90, 0, 0});
     }
     if ((int)fit.parts.size() >= fit.limit) {
-      error = "Part limit reached. Raise it or split the mesh. Merging could close an opening.";
+      error = kPartLimitAdvice;
       return false;
     }
     if (!valid_part(p)) return false;
@@ -474,7 +475,7 @@ bool preview_compound(const GameObject &g, int limit, float padding, ColliderFit
     if (overlap_found) break;
     occupied.push_back(box);
     if ((int)occupied.size() > limit) {
-      error = "Part limit reached. Raise it or split the mesh.";
+      error = kPartLimitAdvice;
       return false;
     }
   }
