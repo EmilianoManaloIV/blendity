@@ -40,3 +40,10 @@ Isolated Roslyn checks passed against 2022.3.22f1 and 6000.6.7f1 assemblies. Tes
 
 ### Approved follow-up for PR #551
 Hub authorized correction of the CI metadata mismatch on this branch. Regenerate only Editor/LiveLinkColliderSets.cs.meta with tools/unity_meta.py. Require a clean metadata check, bridge package verification and independent review before the local follow-up commit.
+
+### Licensed replay follow-up
+Hub authorized fixing the untitled scene setup failure and subsequent real replay failures on the Unity row. The 4df674bc built-in 2022 run failed all nine cases before test execution. Keep the disposable-project marker mandatory. Preserve existing scenes and restrict any initial scene preparation to fresh batch projects. Verify the complete replay suite against fresh built-in and URP scratch projects with licensed 2022.3 and Unity 6, one editor at a time. Recheck package metadata, obtain independent testing and review and report actual results.
+
+The batch fixture gives the runner's clean untitled startup scene a unique scratch path and checks active scene identity after both opening and reopening. Unity can report false when the requested scene is already active. The replay harness now selects 2022.3-compatible dependencies and requires all nine case names.
+
+Licensed EditMode verification on 2026-12-22 UTC passed 9/9 with zero skips in each of Unity 2022.3.22f1 built-in and URP 14.0.10 and Unity 6000.6.7f1 built-in and URP 17.6.0. Each used a separate fresh marked project. Both snapshots matched all 64 input files. Independent harness testing verified marker refusal, version selection and missing or failed case rejection. Independent review found no blocking issues. This covers the named OBJ import and replay fixture. Live transport, Play Mode physics queries and final joined CI remain separate checks.

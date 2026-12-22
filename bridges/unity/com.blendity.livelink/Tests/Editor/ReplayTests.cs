@@ -47,8 +47,19 @@ namespace Blendity.LiveLink.Tests
                 Assert.Ignore("Use a disposable Unity project marked with .blendity-smoke-project.");
             Assert.IsNull(GameObject.Find(LiveLinkApplier.RootName), "Start with no existing linked hierarchy.");
             originalScene = SceneManager.GetActiveScene();
+            // The batch EditMode runner starts with an untitled default scene. Unity 2022
+            // refuses additive scenes until it has a path. Never replace or close that scene.
+            if (string.IsNullOrEmpty(originalScene.path))
+            {
+                Assert.IsTrue(Application.isBatchMode && SceneManager.sceneCount == 1 && !originalScene.isDirty,
+                    "Replay needs a clean batch startup scene or an already saved scene.");
+                string startup = AssetDatabase.GenerateUniqueAssetPath("Assets/BlendityReplayStartup.unity");
+                Assert.IsTrue(EditorSceneManager.SaveScene(originalScene, startup));
+            }
             testScene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive);
-            Assert.IsTrue(SceneManager.SetActiveScene(testScene));
+            if (SceneManager.GetActiveScene() != testScene)
+                SceneManager.SetActiveScene(testScene);
+            Assert.AreEqual(testScene, SceneManager.GetActiveScene());
         }
 
         [TearDown]
@@ -77,7 +88,9 @@ namespace Blendity.LiveLink.Tests
             Assert.IsTrue(EditorSceneManager.SaveScene(testScene, scenePath));
             Assert.IsTrue(EditorSceneManager.CloseScene(testScene, true));
             testScene = EditorSceneManager.OpenScene(scenePath, OpenSceneMode.Additive);
-            Assert.IsTrue(SceneManager.SetActiveScene(testScene));
+            if (SceneManager.GetActiveScene() != testScene)
+                SceneManager.SetActiveScene(testScene);
+            Assert.AreEqual(testScene, SceneManager.GetActiveScene());
         }
 
         static string MeshGuid(Mesh mesh)

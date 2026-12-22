@@ -24,6 +24,7 @@ def replay_passed(path):
         return False
     cases = list(root.iter("test-case"))
     required = {"RecordedSessionLeavesTheScene",
+                "CompoundDoorwayReplaysAndRetiresOnlyOwnedCollision",
                 "UnityNamedPartImportsAsInvisibleConvexMesh",
                 "ColliderSetReplacesOneOwnerAndPreservesManualChildrenAcrossReplay",
                 "ColliderSetBindsPhysicsAssetTriggerAndLayerOverrides",
@@ -55,9 +56,11 @@ def run(unity, work, base_manifest):
         shutil.copytree(os.path.join(HERE, "VrcStandIns", "World" if urp else "Avatar"), stubs)
         deps = dict(base)
         deps["com.blendity.livelink"] = "file:" + PACKAGE
-        deps["com.unity.test-framework"] = "1.8.0"
+        with open(os.path.join(proj, "ProjectSettings", "ProjectVersion.txt"), encoding="utf-8-sig") as version:
+            unity_2022 = version.readline().startswith("m_EditorVersion: 2022.3.")
+        deps["com.unity.test-framework"] = "1.1.33" if unity_2022 else "1.8.0"
         if urp:
-            deps["com.unity.render-pipelines.universal"] = "17.6.0"
+            deps["com.unity.render-pipelines.universal"] = "14.0.10" if unity_2022 else "17.6.0"
         os.makedirs(os.path.join(proj, "Packages"), exist_ok=True)
         json.dump({"dependencies": deps, "testables": ["com.blendity.livelink"]}, open(os.path.join(proj, "Packages", "manifest.json"), "w"), indent=2)
         out = os.path.join(work, name + "_results.xml")
