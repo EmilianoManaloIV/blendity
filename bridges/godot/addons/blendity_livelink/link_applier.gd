@@ -401,7 +401,8 @@ func _texture(entry) -> Texture2D:
 ## A light or a camera: a child of the object, turned to look down the object's +Z.
 func _facing_child(n: Node3D, want: Variant) -> Node3D:
 	for c in n.get_children():
-		if c.has_meta("blendity_part"):
+		var marker = c.get_meta(PART, false)
+		if marker is bool and marker:
 			if is_instance_of(c, want):
 				return c
 			n.remove_child(c)
@@ -750,10 +751,16 @@ const COLLIDER_SETTLE := 0.5        # (seconds a deforming mesh stands still bef
 const PART := "blendity_part"       # (meta on the nodes the bridge makes for an object: "lod" or "collider" - review 380)
 
 
+# Lights and cameras use a Boolean marker under the same key.
+static func _has_role(child: Node, role: String) -> bool:
+	var marker = child.get_meta(PART, "")
+	return marker is String and marker == role
+
+
 ## The bridge's own child of `n` for `role` (and an LOD level's number), found by its meta, not its name.
 static func _part(n: Node, role: String, level := 0) -> Node:
 	for c in n.get_children():
-		if c.get_meta(PART, "") == role and int(c.get_meta("blendity_level", 0)) == level:
+		if _has_role(c, role) and int(c.get_meta("blendity_level", 0)) == level:
 			return c
 	return null
 
@@ -769,7 +776,7 @@ func _on_lod(j: Dictionary) -> void:
 		return
 	var levels: int = (j.get("screen", []) as Array).size()
 	for c in n.get_children():
-		if c.get_meta(PART, "") == "lod" and int(c.get_meta("blendity_level", 0)) >= max(levels, 1):
+		if _has_role(c, "lod") and int(c.get_meta("blendity_level", 0)) >= max(levels, 1):
 			n.remove_child(c)
 			c.free()
 	_lod_ranges(id)
@@ -833,7 +840,7 @@ func _lod_materials(id: int) -> void:
 	if not (n is MeshInstance3D):
 		return
 	for c in n.get_children():
-		if c is MeshInstance3D and c.get_meta(PART, "") == "lod" and c.mesh != null:
+		if c is MeshInstance3D and _has_role(c, "lod") and c.mesh != null:
 			for s in mini(c.mesh.get_surface_count(), n.get_surface_override_material_count()):
 				c.set_surface_override_material(s, n.get_surface_override_material(s))
 
@@ -843,7 +850,7 @@ func _retire_colliders(n: Node, id: int) -> void:
 	collider_msgs.erase(id)
 	collider_stale.erase(id)
 	for body in n.get_children():
-		if body.get_meta(PART, "") != "collider" or not (body is StaticBody3D or body is Area3D):
+		if not _has_role(body, "collider") or not (body is StaticBody3D or body is Area3D):
 			continue
 		var legacy := not body.has_meta("blendity_generated")
 		for c in body.get_children():

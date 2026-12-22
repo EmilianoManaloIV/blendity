@@ -105,5 +105,32 @@ func run() -> void:
 	link.apply(muted, PackedByteArray())
 	await physics_frame
 	check(not ray(Vector3(-0.75,1,0)) and ray(Vector3(0.75,1,0)) != null, "zero mask excludes queries")
+	await check_mixed_children()
 	print("AC2 failures ", failures)
 	quit(int(failures > 0))
+
+
+func check_mixed_children() -> void:
+	var empty := PackedByteArray()
+	var light := {"t":"light", "id":869}
+	var packet: Dictionary = packets[0].duplicate(true)
+	packet.id = 869
+	link.apply({"t":"object","id":869,"position":[20,0,0]}, empty)
+	link.apply(light, empty)
+	var lamp: Node = link.objects[869].get_child(0)
+	link.apply(packet, empty)
+	await physics_frame
+	var point := Vector3(20.75,1,0)
+	check(ray(point) is StaticBody3D, "collision alongside light")
+	link.apply({"t":"colliderSet","v":2,"id":869,"seq":"2","op":"remove"}, empty)
+	await physics_frame
+	check(not ray(point) and is_instance_valid(lamp), "retire collision past light marker")
+
+	# A facing child can also arrive after the generated body.
+	link.apply({"t":"object","id":870,"position":[30,0,0]}, empty)
+	packet.id = 870
+	light.id = 870
+	link.apply(packet, empty)
+	link.apply(light, empty)
+	await physics_frame
+	check(ray(Vector3(30.75,1,0)) is StaticBody3D, "light creation preserves collision")
