@@ -9,6 +9,8 @@
 
 #include <algorithm>
 #include <array>
+#include <numeric>
+#include <tuple>
 #include <cmath>
 #include <map>
 #include <set>
@@ -114,6 +116,46 @@ uint64_t fingerprint(const Mesh &m) {
   }
   return key;
 }
+// The exact and fallback Blockout evaluators can emit identical oriented
+// polygons in different orders. Do not weld coincident vertices or accept
+// a winding change. Keep the strict legacy binding for ambiguous meshes.
+uint64_t fit_source(const GameObject &g, const Mesh &m) {
+  const auto raw = fingerprint(m);
+  if (!raw || (!g.get<Blockout>() && !g.get<BlockoutBaked>())) return raw;
+  std::vector<uint32_t> vertices(m.positions.size()), rank(m.positions.size());
+  std::iota(vertices.begin(), vertices.end(), 0u);
+  auto point = [&](uint32_t i) {
+    const auto &p = m.positions[i];
+    return std::make_tuple(p.x, p.y, p.z);
+  };
+  std::sort(vertices.begin(), vertices.end(), [&](uint32_t a, uint32_t b) { return point(a) < point(b); });
+  uint64_t key = 14695981039346656037ull;
+  mix_word(key, 0x424f5831u);
+  mix_word(key, uint32_t(vertices.size()));
+  for (uint32_t i = 0; i < vertices.size(); ++i) {
+    if (i && point(vertices[i]) == point(vertices[i - 1])) return raw;
+    rank[vertices[i]] = i;
+    mix_point(key, m.positions[vertices[i]]);
+  }
+  std::vector<std::vector<uint32_t>> faces(m.face_count());
+  for (size_t f = 0; f < faces.size(); ++f) {
+    auto &face = faces[f];
+    face.reserve(m.face_offsets[f + 1] - m.face_offsets[f]);
+    for (auto j = m.face_offsets[f]; j < m.face_offsets[f + 1]; ++j)
+      face.push_back(rank[m.corner_verts[j]]);
+    std::rotate(face.begin(), std::min_element(face.begin(), face.end()), face.end());
+  }
+  std::sort(faces.begin(), faces.end());
+  for (const auto &face : faces) {
+    mix_word(key, uint32_t(face.size()));
+    for (auto vertex : face) mix_word(key, vertex);
+  }
+  return key;
+}
+bool source_matches(const GameObject &g, const Mesh &m, uint64_t source) {
+  return fingerprint(m) == source || ((g.get<Blockout>() || g.get<BlockoutBaked>()) && fit_source(g, m) == source);
+}
+
 std::string encode_fit(const ColliderFit &fit) {
   std::ostringstream out;
   out.imbue(std::locale::classic());
@@ -403,8 +445,8 @@ bool compound_parts(const GameObject &g, std::vector<ColliderPart> &out, const M
   ColliderFit fit;
   if (!decode_fit(c->data, fit)) return false;
   auto *m = g.evaluated_mesh();
-  if (!m || g.evaluation_pending(0) || fingerprint(*m) != fit.source) return false;
-  if (export_mesh && export_mesh != m && fingerprint(*export_mesh) != fit.source) return false;
+  if (!m || g.evaluation_pending(0) || !source_matches(g, *m, fit.source)) return false;
+  if (export_mesh && export_mesh != m && !source_matches(g, *export_mesh, fit.source)) return false;
   ColliderPart world;
   for (const auto &p : fit.parts)
     if (!collider_world_part(g.world_matrix(), p, world)) return false;
@@ -447,7 +489,7 @@ static bool preview_impl(const GameObject &g, int limit, float padding, Collider
   fit.owner = g.id;
   fit.mesh_uid = m->uid.v;
   fit.mesh_version = m->version;
-  fit.source = fingerprint(*m);
+  fit.source = fit_source(g, *m);
   fit.previous = c ? c->data : "";
   fit.limit = limit;
   fit.padding = padding;
@@ -561,7 +603,7 @@ bool apply_compound(GameObject &g, const ColliderFit &fit, std::string &error) {
       (c ? c->data : "") != fit.previous)
     return false;
   const auto *m = g.evaluated_mesh();
-  if (!m || g.evaluation_pending(0) || m->uid.v != fit.mesh_uid || m->version != fit.mesh_version || fingerprint(*m) != fit.source) return false;
+  if (!m || g.evaluation_pending(0) || m->uid.v != fit.mesh_uid || m->version != fit.mesh_version || !source_matches(g, *m, fit.source)) return false;
   std::string data = encode_fit(fit);
   if (data.size() > CompoundColliderComponent::kMaxDataBytes) {
     error = "Collider data exceeds the scene record size. Split the object first.";

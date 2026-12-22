@@ -96,7 +96,28 @@ static void physics_tests() {
     Scene loaded;
     CHECK(load_scene_text(save_scene_text(scene), loaded, error));
     std::vector<ColliderPart> parts;
-    CHECK(loaded.find(id) && compound_parts(*loaded.find(id), parts) && parts.size() == fit.parts.size());
+    auto *copy = loaded.find(id);
+    CHECK(copy && compound_parts(*copy, parts) && parts.size() == fit.parts.size());
+    if (!copy || !copy->evaluated_mesh()) return;
+    // An equivalent Blockout rebuild can renumber the vertices and rotate
+    // the starting corner. Reversing a face or moving a point is different.
+    Mesh rebuilt(*copy->evaluated_mesh());
+    std::reverse(rebuilt.positions.begin(), rebuilt.positions.end());
+    for (auto &index : rebuilt.corner_verts) index = uint32_t(rebuilt.positions.size() - 1 - index);
+    auto first = rebuilt.corner_verts.begin();
+    auto end = first + rebuilt.face_offsets[1];
+    std::rotate(first, first + 1, end);
+    CHECK(compound_parts(*copy, parts, &rebuilt));
+    std::reverse(first, end);
+    CHECK(!compound_parts(*copy, parts, &rebuilt));
+    std::reverse(first, end);
+    rebuilt.positions.front().x += .125f;
+    CHECK(!compound_parts(*copy, parts, &rebuilt));
+    ed.command("blockout bake");
+    CHECK(scene.find(id) && scene.find(id)->get<BlockoutBaked>() && compound_parts(*scene.find(id), parts));
+    ed.command("blockout unbake");
+    ed.command("blockout wait");
+    CHECK(scene.find(id) && scene.find(id)->get<Blockout>() && compound_parts(*scene.find(id), parts));
     if (!physics_jolt_available()) return;
     auto *door = fit_probe(loaded, {19.125f, 1, 0}, true);
     auto *wall = fit_probe(loaded, {20.375f, 1, 0}, true);
