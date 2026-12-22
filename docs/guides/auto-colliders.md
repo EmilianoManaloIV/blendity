@@ -20,6 +20,14 @@ In the advanced **Collision** preview, red outlines show solid collision and gre
 
 For a basic fit on a fresh mesh, choose **Cancel and Return to Basic** if advanced controls are open. Use **Preview Colliders**. Red wires show the proposal. After you apply or cancel, saved collider wires retain their usual green color. Select **Part** and adjust **Center** or **Size** on a box to make a manual override. **Cancel Preview** discards it. **Apply Compound** or **Replace Compound** commits the whole set in one Undo step. Save a copy before replacing manual work.
 
+## Fit a group of rooms
+
+Select room pieces or a folder in the Hierarchy. Under **Inspector > Auto Colliders**, check the proposed scope and choose **Select Blockout Result** or **Select Blockout Results**. The result includes the complete walls and cuts of each owning Blockout. Selecting two children of one Blockout targets that mesh once. To fit only a subset, keep that subset in a separate Blockout.
+
+- For one static Blockout with rectangular rooms choose **Preview Colliders**, leave padding at zero and inspect the walls and doorways. Choose **Apply Compound** near the top of the successful preview. **Replace Compound** is shown for an existing basic fit. You can keep editing the rooms without baking.
+- For several result meshes choose **Architecture** and **Preview Selected Objects**. Check the ready rows you want, then click **Apply Checked Objects**. Failed rows stay unchanged. A failed preview has no Apply action.
+- If you edit a piece during preview, wait for the rebuild and preview again. If a room has a sloped or ambiguous boundary, try **Advanced Preview**. A static mesh can instead use a single **Collider** with **Shape** set to **Mesh**.
+
 ## Keep a doorway open
 
 Select the wall or room in the Hierarchy. In the Scene view the active collider's hidden edges are faint and exposed edges are brighter. The X-ray preview keeps the mesh visible. Choose the isolated collision view to remove the background. The wire display does not change what a player can walk through.

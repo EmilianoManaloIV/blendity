@@ -45,6 +45,83 @@ void step_fit_scene(Scene &s) {
 }  // namespace
 
 static void physics_tests() {
+  test("0993: basic boxes preserve the actual two-room Blockout and shared doorway before and after baking", [] {
+    Editor ed;
+    ed.init_headless(1200, 2600);
+    ed.viewport_device_for_test(1);
+    ed.set_render_cache_verify(false);
+    for (const char *cmd : {"blockout draw room auto at 0 0 0 normal 0 1 0 size 4 4 2.6", "blockout wait",
+                            "blockout draw room auto at 4.2 0 0 normal 0 1 0 size 4 4 2.6", "blockout wait",
+                            "blockout add door", "blockout wait", "select Blockout"}) ed.command(cmd);
+    auto *g = ed.active_object_for_test();
+    CHECK(g && g->get<Blockout>());
+    if (!g || !g->get<Blockout>()) return;
+    const auto id = g->id;
+    auto check = [](const std::vector<ColliderPart> &parts) {
+      auto solid = [&](float x, float y, float z) {
+        for (const auto &part : parts)
+          if (collider_contains(part, {x, y, z})) return true;
+        return false;
+      };
+      CHECK(!parts.empty() && parts.size() <= 32);
+      for (const auto &part : parts) CHECK(part.shape == 0);
+      for (float x : {2.f, 4.f, 4.1f, 4.2f, 6.2f}) {
+        CHECK(!solid(x, 1, 2) && !solid(x, 1.9f, 2));
+        CHECK(solid(x, -0.1f, 2));
+      }
+      CHECK(solid(4.1f, 1, 1) && solid(4.1f, 1, 3) && solid(4.1f, 2.4f, 2));
+      CHECK(solid(-0.1f, 1, 2) && solid(8.3f, 1, 2));
+    };
+    ed.record_buttons_for_test(true);
+    for (bool bake : {false, true}) {
+      if (bake) ed.command("blockout bake");
+      r34_steps(ed, 3);
+      g = ed.scene().find(id);
+      CHECK(g && (g->get<BlockoutBaked>() != nullptr) == bake);
+      if (!g) return;
+      ColliderFit fit;
+      std::string error;
+      CHECK(!preview_compound(*g, 1, 0, fit, error) && fit.parts.empty() && !g->get<CompoundColliderComponent>());
+      if (!preview_compound(*g, 32, 0, fit, error)) {
+        std::printf("    room fit refused: %s\n", error.c_str());
+        CHECK(false);
+        return;
+      }
+      CHECK(!fit.sampled);
+      check(fit.parts);
+      if (!bake) {
+        auto *door = ed.scene().find_by_name("Door");
+        CHECK(door);
+        if (!door) return;
+        const Vec3 at = door->world_position();
+        door->set_world_position(at + Vec3(0, 0, 0.25f));
+        CHECK(!apply_compound(*g, fit, error));
+        CHECK(!preview_compound(*g, 32, 0, fit, error));
+        CHECK(!g->get<CompoundColliderComponent>());
+        door->set_world_position(at);
+      }
+      for (const char *button : {"Preview Colliders", "Apply Compound"}) {
+        Recti rect;
+        bool found = ed.button_rect_for_test(button, rect);
+        CHECK(found);
+        if (!found) return;
+        r34_click(ed, rect.x + rect.w / 2, rect.y + rect.h / 2);
+        r34_steps(ed, 2);
+      }
+      CHECK(g->get<CompoundColliderComponent>());
+      Scene restored;
+      CHECK(load_scene_text(save_scene_text(ed.scene()), restored, error));
+      auto *copy = restored.find(id);
+      std::vector<ColliderPart> parts;
+      CHECK(copy && compound_parts(*copy, parts));
+      if (copy && !parts.empty()) check(parts);
+      ed.command("undo");
+      ed.command("blockout wait");
+      g = ed.scene().find(id);
+      CHECK(g && !g->get<CompoundColliderComponent>());
+      ed.select_for_test(id, false);
+    }
+  });
   test("0977: moving a scene transfers the physics session and replacing it clears the session", [] {
     Scene source, dest;
     source.jolt_session = true;

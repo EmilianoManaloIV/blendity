@@ -128,8 +128,10 @@ void Editor::draw_compound_tools(GameObject &g, ui::Layout &lay) {
     return Recti{r.x + width, r.y, r.w - width, r.h};
   };
   auto message = [&](const std::string &s) {
-    u.label(lay.row(), s);
-    u.tooltip(s);
+    for (auto line : u.wrap_lines(s, std::max(1, lay.area.w - lay.indent - u.px(8)))) {
+      u.label(lay.row(), s.substr(line.first, line.second - line.first));
+      u.tooltip(s);
+    }
   };
   auto &controller = auto_colliders();
   if (!saved && fit.parts.empty() && !controller.pending(g.id) && !controller.busy()) {
@@ -251,6 +253,16 @@ void Editor::draw_compound_tools(GameObject &g, ui::Layout &lay) {
       }
   }
   message(strprintf("%d shapes / %d limit. %d of %d sampled vertices uncovered.", (int)fit.parts.size(), fit.limit, samples - covered, samples));
+  if (u.button(lay.row(), saved ? "Replace Compound" : "Apply Compound")) {
+    if (apply_compound(g, fit, compound_status_)) {
+      mark_changed("Apply Compound Colliders");
+      clear();
+    }
+    return;
+  }
+  u.tooltip("Save the previewed collision shapes on this object in one Undo step.");
+  if (u.button(lay.row(), "Cancel Preview")) return clear();
+  u.tooltip("Discard this preview and keep the saved collision shapes.");
   const int old = compound_index_;
   u.int_field(u.id("auto_part"), field("Part"), compound_index_, 1, (int)fit.parts.size());
   compound_index_ = std::clamp(compound_index_, 1, (int)fit.parts.size());
@@ -285,16 +297,6 @@ void Editor::draw_compound_tools(GameObject &g, ui::Layout &lay) {
     p.manual = true;
     invalidate_wires();
   }
-  if (u.button(lay.row(), saved ? "Replace Compound" : "Apply Compound")) {
-    if (apply_compound(g, fit, compound_status_)) {
-      mark_changed("Apply Compound Colliders");
-      clear();
-    }
-    return;
-  }
-  u.tooltip("Save the previewed collision shapes on this object in one Undo step.");
-  if (u.button(lay.row(), "Cancel Preview")) clear();
-  u.tooltip("Discard this preview and keep the saved collision shapes.");
 }
 
 /* Basic previews contain only solids. Outside preview, keep the usual green Scene wires. */

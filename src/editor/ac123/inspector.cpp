@@ -352,6 +352,10 @@ static void pending_controls(Editor &editor, ui::Context &u, ui::Layout &lay, co
   message(u, lay, "Pending preview. Apply to save changes.");
   distance_summary(u, lay, c.options);
   if (set.sampled) message(u, lay, "Sampled fit. Inspect thin walls and gaps.");
+  if (u.button(lay.row(), "Apply Pending Parts")) {
+    c.apply(editor);
+    return;
+  }
   const int count = (int)set.parts.size();
   index = std::clamp(index, 1, count);
   u.int_field(u.id("part"), field(u, lay, "Part"), index, 1, count);
@@ -386,7 +390,6 @@ static void pending_controls(Editor &editor, ui::Context &u, ui::Layout &lay, co
   scene_limits(c, u, lay);
   if (c.options.tools.parts || c.options.tools.regions)
     message(u, lay, "Added or split parts may prevent later refits.");
-  if (u.button(lay.row(), "Apply Pending Parts")) c.apply(editor);
 }
 
 void draw_inspector(Editor &editor, ui::Context &u, ui::Layout &lay, uint64_t owner, int &index) {
@@ -484,6 +487,9 @@ void draw_batch_inspector(Editor &editor, ui::Context &u, ui::Layout &lay,
     return;
   }
   message(u, lay, summary);
+  if (!c.options.failures_only && std::any_of(rows.begin(), rows.end(), [](const auto *row) {
+        return row->status == Status::Ready && !row->chosen;
+      })) message(u, lay, "Check ready objects to apply.");
   distance_summary(u, lay, c.options);
   u.toggle_row(lay.row(), "Show failures only", c.options.failures_only);
   std::map<uint64_t, GameObject *> selected;

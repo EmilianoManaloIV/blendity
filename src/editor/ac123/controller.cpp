@@ -271,6 +271,7 @@ bool Controller::snapshot(Editor &ed, uint64_t id) {
   auto *g = ed.scene().find(id);
   if (!g) return refuse("Select a mesh.");
   if (const auto *problem = body_problem(*g, options.preset)) return refuse(problem);
+  if (!collider_source_current(*g)) return refuse("Wait for the Blockout rebuild or resolve the failed edit.");
   auto *mesh = g->evaluated_mesh();
   if (!mesh || g->evaluation_pending(0)) return refuse("Wait for modifiers or select a mesh.");
   auto input = std::make_shared<FitInput>();
@@ -375,6 +376,7 @@ bool Controller::current(Editor &ed, const Source &source, bool deep) const {
   if (history != committed_floors_.end() && history->second > in.allocation_floor) return false;
   auto *g = ed.scene().find(in.token.owner);
   if (!g || body_problem(*g, options.preset) || !source.body.matches(*g)) return false;
+  if (deep && !collider_source_current(*g)) return false;
   const auto *saved = g->get<CompoundColliderComponent>();
   if (source.had_component != bool(saved) || (saved && saved->data != source.saved)) return false;
   auto *m = g->evaluated_mesh();

@@ -2,6 +2,7 @@
 // Colliders for worlds (round 362, task 0339): see colliders.h.
 #include "colliders.h"
 #include "ac123/fit.h"
+#include "blockout_object.h"
 
 #include "mesh.h"
 #include "scene.h"
@@ -147,7 +148,8 @@ bool decode_fit(const std::string &data, ColliderFit &fit) {
 struct CutTriangle {
   Vec3 a, b, c;
 };
-bool fit_shell(const Mesh &m, const std::vector<size_t> &faces, ColliderFit &fit, int64_t &work, std::string &error) {
+bool fit_shell(const Mesh &m, const std::vector<size_t> &faces, ColliderFit &fit, int64_t &work, std::string &error,
+               bool room_boundary = false) {
   std::vector<Vec3> points;
   std::vector<CutTriangle> tris;
   AABB bounds;
@@ -170,6 +172,10 @@ bool fit_shell(const Mesh &m, const std::vector<size_t> &faces, ColliderFit &fit
     }
   }
   const Vec3 span = bounds.max - bounds.min;
+  if (room_boundary && !aligned) {
+    error = "Sloped room shells need Advanced Preview or Mesh collision.";
+    return false;
+  }
   if (std::min({span.x, span.y, span.z}) < 0.002f) return false;
   auto add = [&](Vec3 low, Vec3 high, int shape, int axis) {
     ColliderPart p;
@@ -235,7 +241,8 @@ bool fit_shell(const Mesh &m, const std::vector<size_t> &faces, ColliderFit &fit
   }
   std::vector<unsigned char> filled((size_t)nx * ny * nz);
   auto cell = [&](int x, int y, int z) -> unsigned char & { return filled[(z * ny + y) * nx + x]; };
-  std::vector<double> hits;
+  std::vector<std::pair<double, bool>> hits;
+  int entrance = -1;
   for (int z = 0; z < nz; z++)
     for (int y = 0; y < ny; y++) {
       hits.clear();
@@ -246,6 +253,7 @@ bool fit_shell(const Mesh &m, const std::vector<size_t> &faces, ColliderFit &fit
         auto side = [&](Vec3 a, Vec3 b) { return (a.y - py) * (b.z - pz) - (a.z - pz) * (b.y - py); };
         double a = side(t.b, t.c), b = side(t.c, t.a), c = side(t.a, t.b), d = a + b + c;
         if (!d) continue;
+        const bool direction = d > 0;
         if (d < 0) {
           std::swap(t.b, t.c);
           a = -a;
@@ -255,14 +263,25 @@ bool fit_shell(const Mesh &m, const std::vector<size_t> &faces, ColliderFit &fit
           d = -d;
         }
         auto inside = [](double area, Vec3 u, Vec3 v) { return area > 0 || (area == 0 && (u.y < v.y || (u.y == v.y && u.z < v.z))); };
-        if (inside(a, t.b, t.c) && inside(b, t.c, t.a) && inside(c, t.a, t.b)) hits.push_back((a * t.a.x + b * t.b.x + c * t.c.x) / d);
+        if (inside(a, t.b, t.c) && inside(b, t.c, t.a) && inside(c, t.a, t.b))
+          hits.emplace_back(room_boundary ? (double)t.a.x : (a * t.a.x + b * t.b.x + c * t.c.x) / d, direction);
       }
       if (hits.size() % 2) return false;
       std::sort(hits.begin(), hits.end());
+      // A closed room has an outer wall and an oppositely oriented inner boundary.
+      // Ambiguous crossings must not cancel solid walls by parity.
+      if (room_boundary && !hits.empty()) {
+        if (entrance < 0) entrance = hits.front().second;
+        for (size_t i = 0; i < hits.size(); ++i)
+          if (hits[i].second != (entrance ^ (int)(i & 1)) || (i && hits[i].first == hits[i - 1].first)) {
+            error = "Conflicting room boundaries. Check overlapping walls.";
+            return false;
+          }
+      }
       size_t k = 0;
       for (int x = 0; x < nx; x++) {
         const double px = (double(cuts[0][x]) + cuts[0][x + 1]) * 0.5;
-        while (k < hits.size() && hits[k] <= px) ++k;
+        while (k < hits.size() && hits[k].first <= px) ++k;
         cell(x, y, z) = (unsigned char)(k % 2);
       }
     }
@@ -364,10 +383,28 @@ bool compound_parts(const GameObject &g, std::vector<ColliderPart> &out, const M
   return true;
 }
 
+bool collider_source_current(const GameObject &g) {
+  const auto *live = g.get<Blockout>();
+  if (!live) return true;
+  const auto &state = live->state;
+  const auto *mf = g.get<MeshFilter>();
+  if (!state.hash_valid || state.hash != state.faces_hash || !mf || !mf->mesh ||
+      state.faces_mesh != mf->mesh.get() || state.faces_version != mf->mesh->version) return false;
+  // A refused build can retain a perfectly valid but obsolete mesh. Also catch
+  // edits made since the last frame, before the new snapshot has been queued.
+  std::vector<blockout::Piece> pieces;
+  blockout::Settings settings;
+  BlockoutSnapshotNotes notes;
+  blockout_snapshot(g, pieces, settings, &notes);
+  return state.faces_hash == blockout_snapshot_hash(pieces, settings, &notes);
+}
+
 bool preview_compound(const GameObject &g, int limit, float padding, ColliderFit &preview, std::string &error) {
   preview = {};
   error = "Select a static mesh without a single Collider.";
   if (!eligible(g)) return false;
+  error = "Wait for the Blockout rebuild or resolve the failed edit.";
+  if (!collider_source_current(g)) return false;
   error = "Choose 1 to 64 parts and padding between 0 and 1.";
   if (limit < 1 || limit > kCompoundLimit || !(padding >= 0 && padding <= 1)) return false;
   auto *c = g.get<CompoundColliderComponent>();
@@ -423,6 +460,7 @@ bool preview_compound(const GameObject &g, int limit, float padding, ColliderFit
   std::map<size_t, std::vector<size_t>> shells;
   for (size_t f = 0; f < m->face_count(); f++) shells[root(f)].push_back(f);
   int64_t work = 8000000;
+  bool overlap_found = false;
   std::vector<AABB> occupied;
   for (const auto &shell : shells) {
     // An inner shell may be a void. Never silently turn it into a second solid.
@@ -431,12 +469,29 @@ bool preview_compound(const GameObject &g, int limit, float padding, ColliderFit
       for (auto j = m->face_offsets[f]; j < m->face_offsets[f + 1]; ++j) box.add(m->positions[m->corner_verts[j]]);
     for (const auto &b : occupied) {
       const Vec3 overlap = vmin(box.max, b.max) - vmax(box.min, b.min);
-      if (std::min({overlap.x, overlap.y, overlap.z}) > 0) {
-        error = "Shell bounds overlap. Split the mesh or use Mesh collision to retain cavities.";
-        return false;
-      }
+      if (std::min({overlap.x, overlap.y, overlap.z}) > 0) overlap_found = true;
     }
+    if (overlap_found) break;
     occupied.push_back(box);
+    if ((int)occupied.size() > limit) {
+      error = "Part limit reached. Raise it or split the mesh.";
+      return false;
+    }
+  }
+  if (overlap_found) {
+    // Room air and outside surfaces belong to one solid. Only combine boundaries
+    // on known Blockout results. Keep the refusal for ambiguous imported shells.
+    const auto *baked = g.get<BlockoutBaked>();
+    const auto *live = g.get<Blockout>();
+    if (!(live && live->state.faces_mesh == m && live->state.faces_version == m->version) &&
+        !(baked && baked->mesh_hash == std::to_string(blockout_mesh_hash(*m)))) {
+      error = "Shell bounds overlap. Split the mesh or use Mesh collision to retain cavities.";
+      return false;
+    }
+    std::vector<size_t> boundary(m->face_count());
+    for (size_t f = 0; f < boundary.size(); ++f) boundary[f] = f;
+    if (!fit_shell(*m, boundary, fit, work, error, true)) return false;
+  } else for (const auto &shell : shells) {
     if (!fit_shell(*m, shell.second, fit, work, error)) return false;
   }
   for (const auto &p : previous.parts)
@@ -460,7 +515,7 @@ bool preview_compound(const GameObject &g, int limit, float padding, ColliderFit
 bool apply_compound(GameObject &g, const ColliderFit &fit, std::string &error) {
   auto *c = g.get<CompoundColliderComponent>();
   error = "The preview changed. Preview again.";
-  if (!eligible(g) || fit.owner != g.id || !fit.source || fit.parts.empty() || fit.parts.size() > kCompoundLimit || (c && !c->enabled) ||
+  if (!eligible(g) || !collider_source_current(g) || fit.owner != g.id || !fit.source || fit.parts.empty() || fit.parts.size() > kCompoundLimit || (c && !c->enabled) ||
       (c ? c->data : "") != fit.previous)
     return false;
   const auto *m = g.evaluated_mesh();
