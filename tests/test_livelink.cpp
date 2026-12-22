@@ -1815,6 +1815,25 @@ static void tests_round380() {
     CHECK(parts && parts->j["parts"].size() == 2);
     net::LineClient again;
     sync(again, 2);
+    // A disabled single still has priority over an enabled compound, including on reconnect.
+    auto *single = g->add<ColliderComponent>();
+    single->fit = false;
+    single->enabled = false;
+    const auto suppressed = drain(ed, again);
+    const auto *retire = last_for(suppressed, "collider", g->id);
+    CHECK(retire && retire->j["shape"].str == "none" && !retire->j["parts"].size());
+    {
+      net::LineClient reconnect;
+      CHECK(reconnect.connect(ed.livelink_for_test()->port()));
+      const auto initial = until(ed, reconnect, "sync_end");
+      const auto *object = last_for(initial, "object", g->id);
+      CHECK(object && object->j["hasCollider"].type == Json::Bool && !object->j["hasCollider"].b);
+      CHECK(!last_for(initial, "collider", g->id));
+    }
+    g->remove_component(single);
+    const auto restored = drain(ed, again);
+    const auto *resumed = last_for(restored, "collider", g->id);
+    CHECK(resumed && resumed->j["parts"].size() == 2);
     group->enabled = false;
     const auto off = drain(ed, again);
     const auto *clear = last_for(off, "collider", g->id);

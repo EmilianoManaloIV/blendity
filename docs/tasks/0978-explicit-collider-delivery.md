@@ -22,6 +22,7 @@ src/editor/livelink.cpp, src/editor/world_kit.cpp, bridges/unreal/BlendityLiveLi
 1. Rendering a mesh alone does not enable collision. Explicit mesh collision remains available.
 2. Primitive geometry and supported triggers survive delivery. Unsupported sensors do not become solids.
 3. Disabling or removing the final explicit shape clears linked collision without deleting manual shapes.
+4. A disabled single collider suppresses a coexisting compound on live updates and reconnect. Removing the single allows the enabled compound to resume.
 
 ## Tests and checks to run
 

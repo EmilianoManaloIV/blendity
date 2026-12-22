@@ -226,8 +226,10 @@ const ColliderComponent *live_collider(const GameObject &g) {
   return c && c->enabled && c->shape >= 0 && c->shape <= int(ColliderShape::Mesh) ? c : nullptr;
 }
 bool collider_present(const GameObject &g) {
+  // Match Play's component priority even when the single is disabled.
+  if (g.get<ColliderComponent>()) return live_collider(g) != nullptr;
   const auto *group = g.get<CompoundColliderComponent>();
-  return live_collider(g) || (group && group->enabled);
+  return group && group->enabled;
 }
 std::string collider_message(const GameObject &g, const std::vector<ColliderPart> &parts) {
   const ColliderComponent *c = live_collider(g);
@@ -263,7 +265,7 @@ ac123::SenderSnapshot collider_snapshot(const GameObject &g) {
   snapshot.legacy = collider_message(g, {});
   const auto *group = g.get<CompoundColliderComponent>();
   snapshot.conflict = snapshot.single && group && group->enabled;
-  if (snapshot.single || !group || !group->enabled) return snapshot;
+  if (g.get<ColliderComponent>() || !group || !group->enabled) return snapshot;
 
   event.op = ac123::WireOp::Unavailable;
   event.reason = "stale";
