@@ -1,6 +1,6 @@
 ## 2026-12-21 (round 969): Check a doorway, a crate and a stair landing
 
-**Added (task 0969)** A Learn walkthrough and guide to previewing static collision, repairing blocked routes and checking engine delivery.
+**Added (task 0969)** A Learn walkthrough and guide to previewing static collision, checking blocked and clear segments, diagnosing skipped Jolt objects and checking engine delivery.
 
 **Checked:** Static documentation checks only. Joined editor and receiver walkthroughs remain pending.
 

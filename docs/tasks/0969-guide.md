@@ -5,7 +5,7 @@
 - **Requirements:** R-09, R-08
 - **Decisions:** ADR 0196. No new decision needed.
 - **Implementation:** Assigned guidance worker
-- **PR:** Hub integration pending
+- **PR:** Hub draft #551
 
 ## Goal
 A first-time user can fit static collision, diagnose a blocked route and check what reached an engine.
@@ -36,7 +36,17 @@ A legacy single collider competes with the fit. Changing a mesh can invalidate a
 ## Documentation to update
 Guide, existing Learn lesson and changelog fragment with README link per ADR 0123.
 
+## Joined verification follow-up
+
+Owner requested completion and repair through the Hub on e38af8a5590331654805c5ff0ee2c8beb341ec0f. The saved-state check now examines body compatibility and reports skipped Jolt objects. The old inactive message and unqualified triangle fallback can mislead users. Reconcile the guide and existing lesson under the same scope.
+
+- Verify the enabled advanced, legacy and dependency-free cases against the Inspector and physics branches. Cover unresolved materials and receiver limits.
+- Give a reproducible blocked and clear segment with the same positions as the joined controller test. Distinguish the result from scene traversal and test the warning labels against source.
+- Inspect the hosted book covers and relevant content separately. Route book source changes outside this row to Hub. Preserve Learn controls and repeat independent checks. Interactive evidence remains Hub-owned.
+
 ## Outcome
 Added the guide and expanded Keep a doorway open in Learn. Independent first-time source walkthrough traced the three setups, preview and recovery paths, file checks and receiver scope. Separated scene budget from object limits after that check. All 553 Try-it lines were preserved. Fragment check passed across 92 entries. Producer snapshots and review evidence are in the Hub return for 0969.
 
 First-time interactive reproduction, joined Learn and editor checks, stress, physics, exports and receivers remain open for the Hub. No runtime results are claimed.
+
+At e38af8a5 the source checks matched the controller test coordinates and seven warning messages. The follow-up keeps the lesson controls intact. Both hosted PDFs say version 1.2.1. The User Guide on printed page 40 covers basic compounds only. Hub needs to reconcile the book sources separately. See the 0969 return for exact checks, review and remaining manual work.

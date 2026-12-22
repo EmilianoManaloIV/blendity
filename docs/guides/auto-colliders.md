@@ -4,12 +4,13 @@ A wall needs to stop a player while its doorway lets them through. A compound co
 
 ## Start with a crate
 
-Use a scratch project. Save your work before **File > New Scene**. In each new scratch scene, delete the starter **Utah Teapot** and **Plane** in the Hierarchy so they cannot overlap the example. Press **Ctrl+K**, search for **Console** and open it. Run `create Cube`. Select the new cube in the Hierarchy, leave Edit Mode and stop Play. Open **Inspector > Auto Colliders**.
+Use a scratch project. Save your work before **File > New Scene**. In each new scratch scene, delete the starter **Utah Teapot** and **Plane** in the Hierarchy so they cannot overlap the example. Press **Ctrl+K**, search for **Console** and open it. Run `create Cube`. Select only the new cube in the Hierarchy. Outside Play and Edit Mode, run `position 10 0 0`. Frame the selection in the Scene view. Open **Inspector > Auto Colliders**.
 
-1. Choose **Advanced Preview** and the **Props** preset. Set **Padding (m)** to zero.
+1. Choose **Advanced Preview** and the **Props** preset. Set **Padding (m)** to zero, **Avatar radius (m)** to 0.30 and **Avatar height (m)** to 1.80.
 2. Click **Generate Preview**. Wait for **Pending preview**. Set **Preview** to **Collision** and leave **Trigger (overlap only)** off. A trigger detects entry without acting as a wall. Inspect the collision outline from the top and side. It should follow the faces without a shelf sticking out. If you see a refusal, use the [repair table](#repair-a-fit).
-3. Click **Cancel and Return to Basic**. Check that nothing new was applied. Reopen **Advanced Preview**, repeat the settings and choose **Generate Preview**, then **Apply Pending Parts**. Undo once and check that the previous state returns. Preview and apply again.
-4. Save the scene, reopen it and select the cube. Look for **Advanced compound saved. Check before Play.** Click **Check Applied Geometry**. Expect a part count and **Geometry matches.** This checks the source mesh only. If you see **Inactive fit**, refit before testing. A preview alone is temporary. Repeat this apply and reopen check for each example below.
+3. Expand **Route clearance**. Enter world XYZ coordinates in metres for **Start feet** and **End feet**. Try `7 0 0` to `13 0 0` and click **Check Supported Segment**. Expect **Blocked** through the cube. Change both Z values to 4 and check again. Expect **Clear** beside it. This isolated test assumes support at Y = 0. It checks only the previewed object. It cannot find supporting ground or see other objects.
+4. Click **Cancel and Return to Basic**. Check that nothing new was applied. Reopen **Advanced Preview**, repeat the settings and choose **Generate Preview**, then **Apply Pending Parts**. Undo once and check that the previous state returns. Preview and apply again.
+5. Save the scene, reopen it and select the cube. Look for **Advanced compound saved. Check before Play.** Click **Check Applied Geometry**. Expect a part count and **Geometry matches.** This checks the saved geometry, competing single Collider and Rigidbody compatibility. It cannot confirm Play contacts. If you see **Jolt skips this object**, use the repair table before testing. A preview alone is temporary. Repeat this apply and reopen check for each example below.
 
 For a basic fit on a fresh mesh, choose **Cancel and Return to Basic** if advanced controls are open. Use **Preview Colliders**. Amber wires show the proposal and green wires show saved parts. Select **Part** and adjust **Center** or **Size** on a box to make a manual override. **Cancel Preview** discards it. **Apply Compound** or **Replace Compound** commits the whole set in one Undo step. Save a copy before replacing manual work.
 
@@ -26,9 +27,11 @@ blockout bake
 
 Select the baked Blockout mesh in the Hierarchy. In **Auto Colliders**, use the advanced **Architecture** preset. Set **Avatar radius (m)** to 0.30, **Avatar height (m)** to 1.80 and padding to zero. Click **Generate Preview** and choose **Collision**. Look through the door from both rooms and down from above. Check both jambs, the lintel and the floor. Reject any box spanning the opening, even if every sampled vertex is covered.
 
+With the preview pending, open **Route clearance**. Enter foot positions on opposite sides of the doorway. A floor in the same preview counts as an obstacle. Touching it can report **Blocked** because the capsule needs 0.02 m of reserve below it too. For a diagnostic check across a level floor, place both feet 0.03 m above the fitted floor and check the straight segment. This also raises the head by 0.03 m. Test actual footing and headroom in Play. If the result names a blocking part, step through **Part** until the shape label shows the same #ID. The selector counts list positions, which can differ from IDs. Treat **Caution** and **Unknown** as unresolved. Once the segment is clear, **Require Segment Until Apply** can protect it during edits. Wait for **Segment required until Apply or Cancel.** A failed replacement leaves the previous requirement in place. Cancel discards the pending edits and requirement.
+
 For a 0.30 m radius and 0.02 m reserve on each side, allow more than 0.64 m between collision faces. With 0.01 m padding on each jamb, the original opening needs more than 0.66 m. Equality leaves no extra room. Count padding only once. Width alone cannot tell you whether the player clears the ceiling or can turn.
 
-Use **Cancel and Return to Basic**, reopen **Advanced Preview**, increase padding and generate again. Compare the gap. Repeat with zero padding before applying. If one jamb still intrudes, select its **Part** number, unlock it if necessary, adjust **Center (m)** or box **Size (m)**, turn on **Lock part** and recheck wall coverage. Preserve a copy of the scene before refitting. After any mesh change, preview again and compare your manual parts with the copy before replacing anything.
+Use **Cancel and Return to Basic**, reopen **Advanced Preview**, increase padding and generate again. Compare the gap. Repeat with zero padding before applying. If one jamb still intrudes, select it with **Part**, unlock it if necessary, adjust **Center (m)** or box **Size (m)**, turn on **Lock part** and recheck wall coverage. Preserve a copy of the scene before refitting. After any mesh change, preview again and compare your manual parts with the copy before replacing anything.
 
 ## Check the landing
 
@@ -45,7 +48,7 @@ Choose **Stairs** in the advanced controls. Use the same player dimensions. Gene
 
 These commands create geometry. To test movement you also need a controllable player with collision and a supported physics runtime. Match its capsule, step and slope settings across tests. Provide level approach ground at the foot of the stairs and under the crate. Align the top of the ground with the bottom of the object. Place the player on that ground or inside the first room. In Play, walk around the crate and into a face, cross the doorway in both directions, then climb, turn and descend the stairs in their respective scenes. Check that walls stop you and open routes stay passable. Repeat after reopening.
 
-If you only have the Scene camera, a clearance prediction or a build without Jolt, record the physics test as unverified. Camera flight can pass straight through collision. A Quest cost preset also needs testing on the target headset.
+The dependency-free simulator ignores advanced compound contacts, triggers, filters and materials. If you only have the Scene camera, a clearance prediction or a build without Jolt, record the physics test as unverified. Camera flight can pass straight through collision. A Quest cost preset also needs testing on the target headset.
 
 ## Repair a fit
 
@@ -58,7 +61,12 @@ If you only have the Scene camera, a clearance prediction or a build without Jol
 | Check saved compounds and scene budget. | Check existing sets for errors. Simplify collision across the scene to reduce total parts and simulation cost. Raising one object's limit can make this worse. |
 | Cannot safely refit this saved set. Use its original tools. | Keep the saved version and its manual parts. Revisit the basic controls for a basic fit. Experiment with a separate copy. |
 | Inputs changed. Preview again. / Stale preview. Generate again. | Wait for modifiers to finish, reselect the mesh and request a fresh fit. Even an automatic refit needs review before applying. |
-| No active fit | Check that the component is enabled and refit. A rendered static mesh may still collide as triangles in Play. That can mask missing compound parts. |
+| Jolt skips this object. | For an enabled advanced compound, expect no automatic triangle fallback. Refit stale geometry. Match an enabled Rigidbody with Moving Objects or use a static mesh with the body disabled. Check again before Play. |
+| No active fit (basic) | Enable or refit the basic compound. A rendered static mesh can still collide as triangles, masking missing basic parts. |
+| Inactive. Enable or refit the saved compound. | A disabled advanced compound on a static mesh may leave triangle collision active. Enable it and check the geometry again. |
+| Play cannot resolve named physics materials. | For a static object, preview it individually. Unlock the affected part and clear **Material** to inherit before applying. |
+| Play cannot resolve saved materials. | For a static batch, edit the affected object individually. For a moving object, keep the original. On a duplicate, return to basic controls, remove the compound and refit with **Moving Objects**. |
+| Added or split parts may prevent later refits. | Save a separate scene before splitting. If refitting fails, return to that copy to preserve the original part associations. |
 | Player passes through a visible part | Check trigger state and whether the player and object layers interact. Inspect the applied set and the receiving engine's collision display. |
 | Unknown clearance or disagreement with Play | Check headroom, thresholds, avatar size and the whole approach. Keep the route unverified until you can reproduce the result. |
 
@@ -66,13 +74,13 @@ If you only have the Scene camera, a clearance prediction or a build without Jol
 
 **File export.** Match the fit's modifier settings, including **Apply Modifiers** for evaluated geometry. Choose OBJ, FBX, GLB or glTF. Give the mesh a unique name using letters A to Z, digits and underscores. Use the Console export option `colliders=unity`, `colliders=godot` or `colliders=unreal`. Use a static mesh without triggers, custom physics materials or custom collision filters. Moving or deforming sets can produce **Collider export cancelled.** Check any reported object and part IDs before retrying. Resolve stale geometry, duplicate names or unsupported properties in a copy. Named meshes can approximate curves. Check the imported collision separately from the render mesh.
 
-**Live Link.** The table describes the intended capabilities of compatible version 2 bridges. Check your connected version. A queued update has no receiver acknowledgement. An older bridge may handle basic compounds only. Unsupported sets can leave the object without generated collision.
+**Live Link.** The table describes the intended capabilities of compatible version 2 bridges. Check your connected version. Bridge material mappings describe what a receiver can read. Leave **Material** empty for this editor walkthrough. A queued update has no receiver acknowledgement. An older bridge may handle basic compounds only. Unsupported sets can leave the object without generated collision.
 
 | Receiver | Static collision | Limits to check |
 |---|---|---|
-| Unity | Primitives, hulls and triggers, including mixed sets | Match layer numbers, compatible masks and physics material asset IDs. No moving sets. |
-| Godot 4 | Primitives, hulls and triggers, including mixed sets | Use reciprocal filters and map PhysicsMaterial resources in `blendity/physics_materials`. A zero mask clears the layer. No moving sets. |
-| Unreal | Static primitives and hulls, solid or trigger per owner | Keep trigger state uniform. Check layer 0 (WorldStatic), 1 (WorldDynamic) or 2 (Pawn). No mixed sets, material transfer or moving sets. |
+| Unity | Primitives, hulls and triggers, including mixed sets | Match project layers and masks. Use a physics material GUID or a unique asset label such as `BlendityCollider-stone` for key `stone`. No moving sets. |
+| Godot 4 | Primitives, hulls and triggers, including mixed sets | Use reciprocal filters and map PhysicsMaterial resources for solids in `blendity/physics_materials`. A zero mask clears the layer. No moving sets. |
+| Unreal | Static primitives and hulls, solid or trigger per owner | Use uniform scale magnitude. Keep trigger state, layer and mask uniform per object. Responses also affect manual shapes on the same component. Use mask 0 through 7 or all bits set. Check layer 0 (WorldStatic), 1 (WorldDynamic) or 2 (Pawn). No mixed sets, material transfer or moving sets. |
 | Blender | Metadata only | Inspect the stored `blendity_collider` data. No playable collision from this bridge. |
 
 In a scratch receiver scene, compare shape count, position, orientation and size. Change one part, apply and reconnect. Check for duplicates. On the test copy, return to basic controls and choose **Remove Compound...** then **Confirm Remove Compound** and verify that generated shapes disappear and hand-authored children remain. Repeat the movement checks on each playable target. Record the build, bridge version, warning text and first point of disagreement.
