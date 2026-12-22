@@ -1636,6 +1636,61 @@ std::string save_material_text(Material &m) {
   return os.str();
 }
 
+namespace {
+// Native materials can replace a scene fallback during Refresh. Validate the
+// numbers before publishing any values. Keep the scene reader permissive.
+struct MaterialReader final : ReadReflector {
+  using ReadReflector::ReadReflector;
+  bool valid = true;
+  const std::vector<std::string> *numbers(const char *name, size_t count) {
+    auto *t = get(name, 0);
+    if (t && t->size() != count) {
+      valid = false;
+      return nullptr;
+    }
+    return t;
+  }
+  float real(const std::string &s) {
+    float value = 0;
+    const char *end = s.data() + s.size();
+    const auto r = fast_float::from_chars(s.data(), end, value);
+    if (r.ec != std::errc() || r.ptr != end || !finite_bits(value)) valid = false;
+    return value;
+  }
+  int integer(const std::string &s) {
+    int value = 0;
+    const char *end = s.data() + s.size();
+    const auto r = std::from_chars(s.data(), end, value);
+    if (r.ec != std::errc() || r.ptr != end) valid = false;
+    return value;
+  }
+  void field(const char *n, float &v, float, float, float) override {
+    if (auto *t = numbers(n, 1)) v = real(t->front());
+  }
+  void field(const char *n, int &v, int, int) override {
+    if (auto *t = numbers(n, 1)) v = integer(t->front());
+  }
+  void field(const char *n, bool &v) override {
+    if (auto *t = numbers(n, 1)) {
+      if (t->front() != "0" && t->front() != "1") valid = false;
+      v = t->front() == "1";
+    }
+  }
+  void field(const char *n, Vec3 &v) override {
+    if (auto *t = numbers(n, 3)) v = {real((*t)[0]), real((*t)[1]), real((*t)[2])};
+  }
+  void enumeration(const char *n, int &v, const char *const *, int count) override {
+    if (auto *t = numbers(n, 1)) v = std::clamp(integer(t->front()), 0, count - 1);
+  }
+  void texture(const char *n, TextureRef &tr) override {
+    if (auto *t = get(n, 1)) {
+      if (t->size() > 1 && (*t)[1] != "0" && (*t)[1] != "1") valid = false;
+      ReadReflector::texture(n, tr);
+    }
+  }
+};
+}  // namespace
+
 bool load_material_text(const std::string &text, Material &m) {
   LineReader is{text.data(), text.data() + text.size()};
   std::string_view line;
@@ -1643,15 +1698,17 @@ bool load_material_text(const std::string &text, Material &m) {
   const auto header = tokenize(line);
   if (header.size() != 2 || header[0] != "blendity_material" || header[1] != "1") return false;
   const std::unordered_map<int, MeshPtr> no_meshes;
-  ReadReflector rr(no_meshes);
+  MaterialReader rr(no_meshes);
   while (is.next(line)) {
     auto t = tokenize(line);
-    if (t.size() < 2) continue;
+    if (t.empty()) continue;
     rr.values[t[0]] = std::vector<std::string>(t.begin() + 1, t.end());
   }
   if (rr.values.empty()) return false;  // a header alone cannot replace the scene's material
-  m.reflect(rr);
-  if (!rr.matched_field) return false;
+  Material candidate = m;
+  candidate.reflect(rr);
+  if (!rr.matched_field || !rr.valid) return false;
+  m = std::move(candidate);
   m.touch();
   return true;
 }

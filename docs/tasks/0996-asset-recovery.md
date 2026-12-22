@@ -17,3 +17,9 @@ Targeted asset regression through test_assets, isolated syntax and changelog che
 
 ## Outcome
 Added five asset tests including ordinary model reimport over an unsupported material. A missing file is created exclusively. A session-local content hash detects external changes before ordinary saves, which retain the existing non-atomic writer. This is not a concurrent editing protocol. Hub joined execution remains pending.
+
+## Numeric recovery follow-up
+
+A native file containing Roughness junk passes field matching and converts the value to zero. Verify against the real reader. Reject malformed or nonfinite numeric components before replacing a native material. Preserve existing generic scene parsing, unknown-field tolerance and correctly encoded assets. Exercise direct loading, refresh, and a valid repair after rejection.
+
+The isolated reader at 753ebcf1 accepted malformed roughness and replaced 0.25 with 0. The corrected reader passed the new direct regression and 15 probes including an old minimal file and a full material round trip. The probe used real material and scene IO code, with unrelated curve, ramp and layer hooks stubbed to abort. Hub owns the joined editor Refresh check.

@@ -1,6 +1,21 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Included by test_assets.cpp after the isolated project and Unity fixture helpers.
 static void tests_asset_recovery_0996() {
+  test("0996 malformed numeric fields leave a native material unchanged and a repair still loads", [] {
+    Material m;
+    m.roughness = 0.25f;
+    m.metallic = 0.5f;
+    const auto version = m.version;
+    for (const char *bad : {"Roughness junk", "Roughness 0.2x", "Roughness 1e999", "Roughness NaN", "Roughness Inf",
+                            "Roughness", "Base_Color 1 0 junk", "Base_Color 0 1", "Surface_Type 1x",
+                            "Surface_Type 999999999999", "Double_Sided no", "Base_Map tex.png bad"}) {
+      CHECK(!load_material_text(std::string("blendity_material 1\nMetallic 0.95\n") + bad + "\n", m));
+      CHECK(m.version == version && m.roughness == 0.25f && m.metallic == 0.5f);
+    }
+    CHECK(load_material_text("blendity_material 1\nRoughness 7.5e-1\nUnknown tag\n", m));
+    CHECK(m.roughness == 0.75f && m.metallic == 0.5f);
+  });
+
   test("0996 scene fallback cannot overwrite malformed or restored files, Refresh adopts repairs in place", [] {
     r594::Project project("r996-fallback");
     Editor ed;
@@ -22,7 +37,8 @@ static void tests_asset_recovery_0996() {
     if (!m) return;
     save_dirty_material_assets();
     CHECK(fs::read_file(file, disk) && disk == "unknown material format");
-    for (const char *incomplete : {"blendity_material 1\n", "blendity_material 1\nunknown junk\n", "blendity_material 2\n  Name Future\n"}) {
+    for (const char *incomplete : {"blendity_material 1\n", "blendity_material 1\nunknown junk\n",
+                                   "blendity_material 1\nRoughness junk\n", "blendity_material 2\n  Name Future\n"}) {
       CHECK(fs::write_file(file, incomplete));
       CHECK(ed.run_action_for_test("assets.refresh"));
       save_dirty_material_assets();
