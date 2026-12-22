@@ -59,3 +59,13 @@ beside each script; they are kept in the repository and the package, and `.godot
 ## Compound collision
 
 Use **Auto Colliders** on a static mesh in Blendity. Preview the opening, then apply the fit. The bridge creates individual collision shapes under the generated static body. It replaces the set when the fit changes and clears the generated shapes if the fit becomes stale. Keep your own collision shapes separate. Test passage through the opening and contact at each edge in the running scene.
+
+### Negotiated static sets
+
+With a compatible sender, boxes, spheres, Y capsules and convex hulls become native shapes. Solid parts with the same material and filters share a StaticBody3D. Overlap sensors use Area3D. Keep the owner and its ancestors at positive uniform scale. Moving sets, mirrored or sheared bases, nonuniform scale and a material on an area are unsupported. A rejected replacement clears the linked shapes. Correct the reported cause and sync again.
+
+Use the same layer order in both projects. Wire layer 0 is Godot layer 1. Masks use the same 32 bits. Zero disables both scanning and detection. Configure reciprocal filters on interacting objects. Godot can allow contact when only one side scans the other, so asymmetric project filters do not guarantee mutual exclusion.
+
+For keyed solid materials, set the project setting `blendity/physics_materials` to a Dictionary from exact wire keys to PhysicsMaterial resources before connecting. For example, map `stone` to the project's stone physics material. Verify its friction, bounce and combine settings in Godot. Empty keys use engine defaults. Unknown keys reject the whole set.
+
+Run `godot --headless --path bridges/godot --script res://ac123_test.gd` in a scratch checkout. The replay expects warnings for stale geometry, missing material and a scale change. Look for `AC2 failures 0`.

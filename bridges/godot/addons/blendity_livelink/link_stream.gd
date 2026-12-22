@@ -27,9 +27,34 @@ func next_message():
 	if typeof(j) != TYPE_DICTIONARY:
 		_pos = nl + 1  # (a line that isn't an object: skipped, as unknown messages are)
 		return [{}, PackedByteArray()]
+	if j.get("t") == "colliderSet" and (nl - _pos > 1048576 or not _unique_keys(line, j)):
+		# No trustworthy owner. Invalidate the stream without authorizing a deletion.
+		j = {"t":"colliderSet"}
 	var n := int(j.get("bin", 0))
 	if _buf.size() < nl + 1 + n:
 		return null
 	var att := _buf.slice(nl + 1, nl + 1 + n) if n > 0 else PackedByteArray()
 	_pos = nl + 1 + n
 	return [j, att]
+
+
+# JSON.parse_string collapses duplicate keys. AC2 only allows objects at
+# the top level and in parts. Count key separators outside quoted strings.
+static func _unique_keys(line: String, j: Dictionary) -> bool:
+	var expected := j.size()
+	if j.get("parts") is Array:
+		for part in j.parts:
+			if part is Dictionary:
+				expected += part.size()
+	var quoted := false
+	var escaped := false
+	for c in line:
+		if escaped:
+			escaped = false
+		elif quoted and c == "\\":
+			escaped = true
+		elif c == '"':
+			quoted = not quoted
+		elif not quoted and c == ":":
+			expected -= 1
+	return expected == 0

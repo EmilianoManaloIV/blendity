@@ -8,6 +8,7 @@ extends RefCounted
 const Glb := preload("link_glb.gd")
 const ROOT_NAME := "Blendity Live Link"
 
+var ac := preload("link_colliders.gd").new()
 var root: Node3D
 var owner_node: Node = null  # (the edited scene's root in the editor: the nodes show in the Scene dock)
 var objects := {}    # id -> Node3D
@@ -62,6 +63,15 @@ func apply(j: Dictionary, bin: PackedByteArray) -> void:
 	counts[t] = counts.get(t, 0) + 1
 	match t:
 		"sync":
+			ac.latest.clear()
+			ac.needs_sync = false
+			for id in objects.keys():
+				var linked := _alive(id)
+				if linked != null:
+					for body in linked.get_children():
+						if body.has_meta("blendity_ac2"):
+							_retire_colliders(linked, id)
+							break
 			seen = {}
 			playing = bool(j.get("playing", false))
 		"sync_end":
@@ -104,6 +114,8 @@ func apply(j: Dictionary, bin: PackedByteArray) -> void:
 			_on_lod(j)
 		"lodmesh":
 			_on_lodmesh(j, bin)
+		"colliderSet":
+			_on_set(j)
 		"collider":
 			_on_collider(j)
 
@@ -137,6 +149,22 @@ func _set_trs(n: Node3D, p, q, s) -> void:
 	n.position = _vec(p, Vector3.ZERO)
 	n.quaternion = _quat(q)
 	n.scale = _vec(s, Vector3.ONE)
+
+
+# A parent delta can invalidate a child even without a new shape snapshot.
+func _check_collision_scale(n: Node3D) -> void:
+	if ac.latest.is_empty():
+		return
+	var invalid := false
+	for child in n.get_children():
+		if child.has_meta("blendity_id"):
+			_check_collision_scale(child)
+		elif child.has_meta("blendity_ac2") and not ac.supported(n):
+			invalid = true
+	if invalid:
+		var id := int(n.get_meta("blendity_id"))
+		_retire_colliders(n, id)
+		push_warning("Blendity collider %s rejected transform, resync required" % id)
 
 
 func _alive(id: int) -> Node3D:
@@ -179,6 +207,7 @@ func _on_object(j: Dictionary) -> void:
 	for child in parents.keys():
 		if parents[child] == id:
 			_reparent(child)  # (children that came before their parent)
+	_check_collision_scale(n)
 	if j.has("materials"):
 		var keys := PackedInt32Array()
 		for k in j["materials"]:
@@ -216,6 +245,7 @@ func _on_transform(j: Dictionary) -> void:
 	var n := _alive(int(j.get("id", 0)))
 	if n != null:
 		_set_trs(n, j.get("position"), j.get("rotation"), j.get("scale"))
+		_check_collision_scale(n)
 	if lods.has(int(j.get("id", 0))):
 		_lod_ranges(int(j.get("id", 0)))  # (review 380: the switch distances follow the object's scale)
 
@@ -227,6 +257,7 @@ func _on_pose(j: Dictionary) -> void:
 		var n := _alive(int(b[0]))
 		if n != null:
 			_set_trs(n, [b[1], b[2], b[3]], [b[4], b[5], b[6], b[7]], [b[8], b[9], b[10]])
+			_check_collision_scale(n)
 
 
 func _remove(id: int) -> void:
@@ -238,6 +269,7 @@ func _remove(id: int) -> void:
 				n.remove_child(c)
 				root.add_child(c)
 				c.transform = keep
+				_check_collision_scale(c)
 		n.get_parent().remove_child(n)
 		n.free()
 	objects.erase(id)
@@ -811,7 +843,7 @@ func _retire_colliders(n: Node, id: int) -> void:
 	collider_msgs.erase(id)
 	collider_stale.erase(id)
 	for body in n.get_children():
-		if body.get_meta(PART, "") != "collider" or not body is StaticBody3D:
+		if body.get_meta(PART, "") != "collider" or not (body is StaticBody3D or body is Area3D):
 			continue
 		var legacy := not body.has_meta("blendity_generated")
 		for c in body.get_children():
@@ -826,6 +858,8 @@ func _retire_colliders(n: Node, id: int) -> void:
 		if body.get_child_count() == 0 and body.get_script() == null:
 			body.free()
 		else:
+			if body.has_meta("blendity_ac2"):
+				body.remove_meta("blendity_ac2")
 			body.remove_meta(PART)  # keep manually added children
 
 
@@ -952,3 +986,50 @@ static func _collider_shape(n: Node3D, j: Dictionary) -> Shape3D:
 		"mesh":
 			return mesh.create_trimesh_shape() if mesh != null else null
 	return null
+
+
+func _on_set(j: Dictionary) -> void:
+	if ac.needs_sync:
+		return
+	if j.get("v") != 2 or not ac.integer(j.get("id"), 1, 9007199254740991) or not ac.decimal(j.get("seq")):
+		ac.needs_sync = true
+		push_warning("Blendity invalid collider envelope, resync required")
+		return
+	var id := int(j.id)
+	var old: Dictionary = ac.latest.get(id, {})
+	if not old.is_empty():
+		if ac.earlier(j.seq, old.seq) or old == j:
+			return
+		if old.seq == j.seq:
+			ac.needs_sync = true
+			push_warning("Blendity conflicting collider sequence, resync required")
+			return
+	ac.latest[id] = j.duplicate(true)
+	var n := _alive(id)
+	var label := "Blendity collider %s/%s " % [id, j.seq]
+	if n == null:
+		push_warning(label + "missing owner")
+		return
+	var groups := {}
+	ac.error = "invalid operation"
+	var result := "rejected"
+	match j.get("op"):
+		"set":
+			if ac.stage(n, func(p): return _collider_shape(n, p), j, groups):
+				result = "applied"
+		"remove":
+			if j.size() == 5:
+				result = "removed"
+		"unavailable":
+			ac.error = str(j.get("reason", "unavailable"))
+	_retire_colliders(n, id)
+	for body in groups.values():
+		if result == "applied":
+			n.add_child(body, true)
+			_own_tree(body)
+		else:
+			body.free()
+	if result == "rejected":
+		push_warning(label + result + " " + ac.error)
+	else:
+		print(label + result)
