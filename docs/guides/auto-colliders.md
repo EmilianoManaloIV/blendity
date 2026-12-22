@@ -22,6 +22,12 @@ For a basic fit on a fresh mesh, choose **Cancel and Return to Basic** if advanc
 
 ## Fit a group of rooms
 
+Keep **Parts (0 auto)** at zero to let Basic or Architecture use enough shapes for the openings. A positive value sets a budget per object. In a batch, **Scene (0 auto)** controls the total count. Simulation cost, fitting work and scene record size still have separate safeguards.
+
+For a large layout, check a doorway in both directions. Check that a taller player encounters its lintel and that the floor and window sill block movement. The volume of air inside a room stays empty. Add a separate trigger if you need to detect entry.
+
+Current Live Link bridges support up to 64 parts per object. A larger set can work locally, but the bridge reports collision as unavailable. For transfer, split the structure into separate objects, refit each and check the seams in the receiving engine. Older editors may need a new fit.
+
 Select room pieces or a folder in the Hierarchy. Under **Inspector > Auto Colliders**, check the proposed scope and choose **Select Blockout Result** or **Select Blockout Results**. The result includes the complete walls and cuts of each owning Blockout. Selecting two children of one Blockout targets that mesh once. To fit only a subset, keep that subset in a separate Blockout.
 
 - For one static Blockout with rectangular rooms choose **Preview Colliders**, leave padding at zero and inspect the walls and doorways. Choose **Apply Compound** near the top of the successful preview. **Replace Compound** is shown for an existing basic fit. You can keep editing the rooms without baking.
@@ -83,7 +89,7 @@ The dependency-free simulator ignores advanced compound contacts, triggers, filt
 | Single Collider kept. Remove it first. | Keep the original. Work on a duplicate and remove its single Collider only if you want to replace it. |
 | Check openings. Reduce padding if blocked. | Reduce padding and preview again. Inspect narrow openings from both sides. |
 | Sampled fit. Inspect thin walls and gaps. | Check thin walls for holes and empty space for excess collision. Zero missed samples can still hide a blocked door. |
-| The object needs more parts | Increase the part limit up to 64 if the scene budget allows. Otherwise split the mesh into simpler closed pieces and check their seams. |
+| The object needs more parts | Set **Parts (0 auto)** to zero or increase the budget. If fitting still exceeds available resources, split the mesh into simpler closed pieces and check their seams. |
 | Check saved compounds and scene budget. | Check existing sets for errors. Simplify collision across the scene to reduce total parts and simulation cost. Raising one object's limit can make this worse. |
 | Cannot safely refit this saved set. Use its original tools. | Keep the saved version and its manual parts. Revisit the basic controls for a basic fit. Experiment with a separate copy. |
 | Inputs changed. Preview again. / Stale preview. Generate again. | Wait for modifiers to finish, reselect the mesh and request a fresh fit. Even an automatic refit needs review before applying. |
