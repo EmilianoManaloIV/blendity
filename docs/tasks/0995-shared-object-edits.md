@@ -18,3 +18,7 @@ Editor::mesh_op in src/editor/editor.cpp transformed positions and shape offsets
 Register focused cases in the modeling suite. Exercise duplicate, edit, Apply Modifiers, material reassignment, transform, rejection, Undo, Redo and scene IO. Verify the transform operation in an isolated fixture and syntax-check changed files. The Hub owns joined editor, stress, CI and release checks.
 
 Isolated Linux kernel run passed 51 checks. C++17 syntax checks passed for the editor and the new test file. Joined editor execution is pending.
+
+## Undo snapshot follow-up
+
+Joined Windows checks at b9f485a9 reported three failures on the world normal after mirrored Reset XForm. The operator transforms the per-vertex data correctly, then commit_undo mistakes reversed face winding for vertex renumbering and transfers old values by position. Keep the operator's normals and shape offsets through the snapshot only when they fit the transformed result. Retain the transfer path for genuine topology changes. Check world offsets alongside the original normal assertions.

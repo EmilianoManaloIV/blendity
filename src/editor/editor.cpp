@@ -2478,6 +2478,7 @@ void Editor::commit_undo() {
     settle_watch_ = true, settle_rest_ = 0;  // (round 470: the evaluated meshes follow, at rest)
   }
   if (stable_) carry_vertex_groups(*stable_);  // before the new snapshot: it should hold them too
+  applied_meshes_.clear();
   UndoState s;
   s.scene = std::move(stable_);
   if (!selection_before_.empty()) {
@@ -2756,6 +2757,7 @@ void Editor::redo() {
 
 // A replacement can land before the previous scene's end-of-frame Undo commit.
 void Editor::reset_scene_history() {
+  applied_meshes_.clear();
   auto_colliders_.reset_document();
   spring_ = SpringView{};  // New and Open can reuse the previous scene's bone IDs.
   stable_ = scene_->clone();
@@ -5078,6 +5080,9 @@ void Editor::mesh_op(const std::string &op) {
         invalid_transform = true;
         continue;
       }
+      const Mesh &result = *mf->mesh;
+      if (!result.shape_keys.empty() || result.custom_normals_fit())
+        applied_meshes_[g->id] = {result.uid.v, result.version};
       std::vector<std::pair<GameObject *, Mat4>> kids;
       for (GameObject *c : g->children) kids.push_back({c, c->world_matrix()});
       t.rotation = Quat();
@@ -6254,8 +6259,16 @@ void Editor::carry_vertex_groups(const Scene &before) {
     const MeshFilter *of = old ? old->mesh_filter() : nullptr;
     const Mesh *om = of && of->mesh && of->mesh.get() != mf->mesh.get() ? of->mesh.get() : nullptr;
     const MeshRenderer *mr = g.get<MeshRenderer>();
-    carry_shape_keys(mf->mesh, om, mr && !mr->edit_shape.empty());  // (round 406: the open shape's basis follows too)
-    carry_custom_normals(mf->mesh, om);
+    // A mirrored Reset XForm reverses face loops, changing topology_key without
+    // renumbering vertices. Reprojecting the old data would undo its transform.
+    // A subsequent topology edit changes the revision and still gets a transfer.
+    const auto it = applied_meshes_.find(g.id);
+    const bool applied = om && it != applied_meshes_.end() && it->second.uid == mf->mesh->uid.v &&
+                         it->second.version == mf->mesh->version && om->vert_count() == mf->mesh->vert_count();
+    const bool open = mr && !mr->edit_shape.empty();
+    if (!applied || open || mf->mesh->shape_keys.empty() || !meshops::shape_keys_fit(*mf->mesh))
+      carry_shape_keys(mf->mesh, om, open);
+    if (!applied || !mf->mesh->custom_normals_fit()) carry_custom_normals(mf->mesh, om);
     carry_colors(mf->mesh, om, g.id);  // (task 0525, ADR 0152)
     /* Groups that fit were kept by the operator (a move, a weld's remap, Mirror's and Array's copies, Join, a group
      * added or removed): leave them. Only groups an operator left the wrong size are mended from the mesh before. */

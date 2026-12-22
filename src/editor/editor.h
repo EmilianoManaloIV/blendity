@@ -5520,6 +5520,9 @@ class Editor {
   static constexpr size_t kScratchBudget = (size_t)96 << 20;
   static constexpr double kScratchHoldSeconds = 5.0;
   bool pending_change_ = false;
+  // Reset XForm carries its own per-vertex data. One entry per affected object until commit.
+  struct AppliedMeshRevision { uint64_t uid, version; };
+  std::unordered_map<uint64_t, AppliedMeshRevision> applied_meshes_;
   void reset_scene_history();
   std::vector<uint64_t> selection_before_;
   uint64_t active_before_ = 0;

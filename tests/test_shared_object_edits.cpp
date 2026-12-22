@@ -94,6 +94,9 @@ void run_shared_object_edits_tests() {
       CHECK((ma != mb) == applied);
       CHECK(length(ma->custom_normals[0] - normalize({1,2,3})) < 1e-5f);
       CHECK(length(normalize(b->world_matrix().inverse().transposed().dir(mb->custom_normals[0])) - expected) < 1e-5f);
+      CHECK(mb->shape_keys.size() == 1 && mb->shape_keys[0].delta.size() == 3);
+      if (mb->shape_keys.size() == 1 && mb->shape_keys[0].delta.size() == 3)
+        CHECK(length(b->world_matrix().dir(mb->shape_keys[0].delta[2]) - world.dir({0,0,1})) < 1e-5f);
       CHECK(b->local().scale == (applied ? Vec3(1) : Vec3(-2,3,0.5f)));
       CHECK(length(b->world_matrix().point(mb->positions[1]) - world.point({1,0,0})) < 1e-5f);
     };
