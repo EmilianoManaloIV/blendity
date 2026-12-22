@@ -214,10 +214,30 @@ if "%USE_LIBS%"=="1" (echo [blendity] Using Blender libraries from %BLENDITY_LIB
 set OBJ=build\obj_%CONFIG%
 if defined _BLENDITY_INCREMENTAL_PLAN set "OBJ=%_BLENDITY_INCREMENTAL_PLAN%"
 rem The sources in a response file: listed on the command line they passed cmd's 8191-character limit.
+rem cl /Fo and the incremental builder both key objects by basename. Give
+rem nested sources distinct translation units even for jobs.cpp, test_editor.cpp etc.
+set "AC_DIR=build\ac123_%CONFIG%"
+if not exist "%AC_DIR%" mkdir "%AC_DIR%" || exit /b 1
+set "TEST_SRC=@%OBJ%\tests.rsp"
+> "%OBJ%\tests.rsp" (
+  for %%f in (tests\*.cpp) do echo %%f
+  for %%f in (tests\ac123\test_*.cpp) do (
+    > "%AC_DIR%\ac123_%%~nxf" echo #include "../../%%f"|| exit /b 1
+    echo %AC_DIR%\ac123_%%~nxf
+  )
+)
+set "STRESS_SRC=stress\stress_main.cpp"
+if exist stress\ac123\stress_ac123.cpp set "STRESS_SRC=%STRESS_SRC% stress\ac123\stress_ac123.cpp"
 set SRCRSP=%OBJ%\sources.rsp
 > "%SRCRSP%" (
   for %%d in (core image render scene texture editor research platform deps) do (
     for %%f in (src\%%d\*.cpp) do echo %%f
+  )
+  for %%d in (scene editor) do (
+    for %%f in (src\%%d\ac123\*.cpp) do (
+      > "%AC_DIR%\ac123_%%d_%%~nxf" echo #include "../../%%f"|| exit /b 1
+      echo %AC_DIR%\ac123_%%d_%%~nxf
+    )
   )
   rem Blender's own bundled dependencies (see extern\README.md)
   echo extern\ufbx\ufbx.c
@@ -233,7 +253,6 @@ set SRCRSP=%OBJ%\sources.rsp
 )
 set LIBSRC=@%SRCRSP%
 set "APP_SRC=src\app\main.cpp"
-set "TEST_SRC=tests\*.cpp"
 set "APP_LINK=/SUBSYSTEM:WINDOWS /ENTRY:mainCRTStartup"
 set "CONSOLE_LINK=/SUBSYSTEM:CONSOLE"
 set LINKFLAGS=/link /LTCG /INCREMENTAL:NO user32.lib gdi32.lib shell32.lib comdlg32.lib ole32.lib winhttp.lib ws2_32.lib %LIBLINK%
@@ -263,9 +282,6 @@ rem Record the existing source, linker and deployment choices for the local buil
 > "%OBJ%\app.rsp" (
   echo %APP_SRC%
 )
-> "%OBJ%\tests.rsp" (
-  for %%f in (%TEST_SRC%) do echo %%f
-)
 > "%OBJ%\deploy.txt" (
   if "%USE_LIBS%"=="1" call :deploy_dlls
   if "%USE_RTC%"=="1" (call :deploy_rtc || exit /b 1)
@@ -285,7 +301,7 @@ goto done
 
 :stress
 echo [blendity] Building stress tests (%CONFIG%)...
-cl %FLAGS% /Fo%OBJ%\ /Fe:dist\windows\blendity_stress.exe %LIBSRC% stress\stress_main.cpp %LINKFLAGS% %CONSOLE_LINK%
+cl %FLAGS% /Fo%OBJ%\ /Fe:dist\windows\blendity_stress.exe %LIBSRC% %STRESS_SRC% %LINKFLAGS% %CONSOLE_LINK%
 if errorlevel 1 exit /b 1
 goto done
 
@@ -297,7 +313,7 @@ goto done
 
 :check
 echo [blendity] Building unit and stress tests (%CONFIG%, one compile)...
-cl /c %FLAGS% /Fo%OBJ%\ %LIBSRC% stress\stress_main.cpp %TEST_SRC%
+cl /c %FLAGS% /Fo%OBJ%\ %LIBSRC% %STRESS_SRC% %TEST_SRC%
 if errorlevel 1 exit /b 1
 call :object_lists
 cl %FLAGS% /Fe:dist\windows\blendity_tests.exe @%TESTRSP% %LINKFLAGS% %CONSOLE_LINK%
@@ -312,7 +328,7 @@ rem sources three times, a third of the build each; now they differ only in thei
 rem A source that does not compile stops the build before any program is written, the editor included.
 echo [blendity] Building editor, stress tests and unit tests (%CONFIG%, one compile)...
 if "%BLENDITY_OUT%"=="" set BLENDITY_OUT=dist\windows\Blendity.exe
-cl /c %FLAGS% /Fo%OBJ%\ %LIBSRC% %APP_SRC% stress\stress_main.cpp %TEST_SRC%
+cl /c %FLAGS% /Fo%OBJ%\ %LIBSRC% %APP_SRC% %STRESS_SRC% %TEST_SRC%
 if errorlevel 1 exit /b 1
 call :object_lists
 echo [blendity] Linking editor...
@@ -360,11 +376,11 @@ set STRESSRSP=%OBJ%\stress_objects.rsp
 )
 > "%TESTRSP%" (
   for /f "usebackq delims=" %%f in ("%SRCRSP%") do echo %OBJ%\%%~nf.obj
-  for %%f in (%TEST_SRC%) do echo %OBJ%\%%~nf.obj
+  for /f "usebackq delims=" %%f in ("%OBJ%\tests.rsp") do echo %OBJ%\%%~nf.obj
 )
 > "%STRESSRSP%" (
   for /f "usebackq delims=" %%f in ("%SRCRSP%") do echo %OBJ%\%%~nf.obj
-  echo %OBJ%\stress_main.obj
+  for %%f in (%STRESS_SRC%) do echo %OBJ%\%%~nf.obj
 )
 exit /b 0
 

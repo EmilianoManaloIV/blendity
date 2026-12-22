@@ -227,6 +227,17 @@ LIB_SRC="$(ls src/core/*.cpp src/image/*.cpp src/render/*.cpp src/scene/*.cpp sr
 [ "$USE_LIBS" = 1 ] && [ "$OS" != "Darwin" ] && LIB_SRC="$LIB_SRC extern/libc_compat/libc_compat.c"
 LIB_SRC="$LIB_SRC $EXTRA_C_SRC"  # (round 419: Tracy's client, when asked for)
 
+# Optional Auto Collider providers arrive in separate rounds.
+STRESS_SRC="stress/stress_main.cpp"
+TEST_SRC="$(ls tests/*.cpp)"
+for src in src/scene/ac123/*.cpp src/editor/ac123/*.cpp; do
+  [ ! -f "$src" ] || LIB_SRC+=" $src"
+done
+for src in tests/ac123/test_*.cpp; do
+  [ ! -f "$src" ] || TEST_SRC+=" $src"
+done
+[ ! -f stress/ac123/stress_ac123.cpp ] || STRESS_SRC+=" stress/ac123/stress_ac123.cpp"
+
 # The Workshop rounds land their *.cpp providers separately. Recompile the
 # two dispatch tables when a provider appears or disappears in this tree.
 SOURCE_ROUNDS="$OBJ/source_rounds"
@@ -236,6 +247,7 @@ done > "$SOURCE_ROUNDS.new"
 for stem in test_source_content test_source1_model test_source1_map test_source2_model test_source2_map test_source_workshop; do
   [ ! -f "tests/$stem.cpp" ] || echo "$stem" >> "$SOURCE_ROUNDS.new"
 done
+echo "$TEST_SRC $STRESS_SRC" >> "$SOURCE_ROUNDS.new"
 if cmp -s "$SOURCE_ROUNDS.new" "$SOURCE_ROUNDS"; then
   rm "$SOURCE_ROUNDS.new"
 else
@@ -252,7 +264,7 @@ compile() {  # src -> object path (only rebuilds when the source or any header i
     stress/*) newest_header="$(ls -t "$newest_header" stress/*.inc tests/fixtures/*.h 2>/dev/null | head -1)" ;;
   esac
   local dispatch_dependency=""
-  case "$src" in src/scene/source_content.cpp|tests/test_main.cpp) dispatch_dependency="$SOURCE_ROUNDS" ;; esac
+  case "$src" in src/scene/source_content.cpp|tests/test_main.cpp|tests/ac123/test_build.cpp|stress/stress_main.cpp) dispatch_dependency="$SOURCE_ROUNDS" ;; esac
   if [ ! -f "$obj" ] || [ "$src" -nt "$obj" ] || [ "$newest_header" -nt "$obj" ] || [ "$dispatch_dependency" -nt "$obj" ]; then
     local extra=""
     case "$src" in *.mm) extra="-fobjc-arc" ;; esac
@@ -267,8 +279,7 @@ export -f compile
 export CXX FLAGS OBJ CEXTRA SOURCE_ROUNDS
 
 echo "[blendity] Compiling ($CONFIG, $OS, $JOBS jobs)..."
-TEST_SRC="$(ls tests/*.cpp)"
-ALL_SRC="$LIB_SRC src/app/main.cpp stress/stress_main.cpp $TEST_SRC"
+ALL_SRC="$LIB_SRC src/app/main.cpp $STRESS_SRC $TEST_SRC"
 echo $ALL_SRC | tr ' ' '\n' | xargs -P "$JOBS" -I{} bash -c 'compile "$@"' _ {}
 
 lib_objs() {
@@ -285,7 +296,7 @@ case "$TARGET" in
   app|all) link src/app/main.cpp "${BLENDITY_APP:-Blendity}" ;;  # (BLENDITY_APP=Blendity-full: the full build of an install, task 0080)
 esac
 case "$TARGET" in
-  stress|all) link stress/stress_main.cpp blendity_stress ;;
+  stress|all) link "$STRESS_SRC" blendity_stress ;;
 esac
 case "$TARGET" in
   tests|all) link "$TEST_SRC" blendity_tests ;;

@@ -157,7 +157,7 @@ else()
 endif()
 
 file(GLOB BLENDITY_SOURCES CONFIGURE_DEPENDS
-  src/core/*.cpp src/image/*.cpp src/render/*.cpp src/scene/*.cpp src/texture/*.cpp src/editor/*.cpp src/research/*.cpp src/deps/*.cpp)
+  src/core/*.cpp src/image/*.cpp src/render/*.cpp src/scene/*.cpp src/scene/ac123/*.cpp src/editor/ac123/*.cpp src/texture/*.cpp src/editor/*.cpp src/research/*.cpp src/deps/*.cpp)
 # Blender's own bundled dependencies (extern/README.md)
 list(APPEND BLENDITY_SOURCES extern/ufbx/ufbx.c extern/monocypher/monocypher.c
   extern/monocypher/optional/monocypher-ed25519.c extern/sky/source/sky_hosek.cpp extern/sky/source/sky_multiple_scattering.cpp)
@@ -272,13 +272,20 @@ if(MSVC)
   target_link_options(Blendity PRIVATE /ENTRY:mainCRTStartup)
 endif()
 
-add_executable(blendity_stress stress/stress_main.cpp)
+file(GLOB BL_AC123_STRESS CONFIGURE_DEPENDS stress/ac123/stress_ac123.cpp)
+add_executable(blendity_stress stress/stress_main.cpp ${BL_AC123_STRESS})
+# Refresh the optional stress entry when the provider arrives or leaves.
+set_property(SOURCE stress/stress_main.cpp APPEND PROPERTY
+  COMPILE_DEFINITIONS "BL_AC123_STRESS=$<BOOL:${BL_AC123_STRESS}>")
 target_link_libraries(blendity_stress PRIVATE blendity_engine)
 
-file(GLOB BLENDITY_TEST_SOURCES CONFIGURE_DEPENDS tests/*.cpp)
+file(GLOB BLENDITY_TEST_SOURCES CONFIGURE_DEPENDS tests/*.cpp tests/ac123/test_*.cpp)
 add_executable(blendity_tests ${BLENDITY_TEST_SOURCES})
-# Tie the two conditional dispatch tables to the available Workshop rounds
-# so incremental builds recompile them when a companion arrives.
+# Refresh test dispatch when optional test sources appear or disappear.
+string(MD5 BL_TEST_KEY "${BLENDITY_TEST_SOURCES}")
+set_property(SOURCE tests/test_main.cpp tests/ac123/test_build.cpp APPEND PROPERTY COMPILE_DEFINITIONS "BL_TESTS_${BL_TEST_KEY}=1")
+
+# Workshop sources also affect scene dispatch.
 set(BL_WORKSHOP_ROUNDS)
 foreach(source IN LISTS BLENDITY_SOURCES BLENDITY_TEST_SOURCES)
   if(source MATCHES "/(source[12]_(model|map)|test_source([12]_(model|map)|_content|_workshop))\\.cpp$")
