@@ -521,6 +521,45 @@ void run_ac123_wire_tests() {
     CHECK(retired.line == R"({"t":"colliderSet","v":2,"id":42,"seq":"2","op":"unavailable","reason":"unsupported"})");
   });
 
+  test("Auto Colliders wire preserves adjacent coordinates and maximum IDs in exact bytes", [] {
+    const auto caps = wire_caps(lines(kOffer)[0]);
+    const Vec3 center{0x1.47ae1cp-7f, std::nextafter(1.0f, 2.0f),
+                      std::nextafter(std::nextafter(1.0f, 2.0f), 2.0f)};
+    auto part = box(UINT64_MAX, center, {1, 1, 1});
+    part.rotation.x = -0.0f;
+    const auto input = snapshot(9007199254740991ULL, UINT64_MAX, UINT64_MAX, {part});
+    // The reflected X coordinate needs nine significant digits. Y and Z are adjacent floats.
+    const std::string golden =
+        R"({"t":"colliderSet","v":2,"id":9007199254740991,"seq":"18446744073709551615","op":"set",)"
+        R"("source":"18446744073709551615","motion":"static","parts":[{"part":"18446744073709551615",)"
+        R"("shape":"box","center":[-0.0100000035,1.0000001,1.0000002],"rotation":[0,0,0,1],"size":[1,1,1],)"
+        R"("material":"","layer":0,"mask":4294967295,"trigger":false}]})";
+    const auto first = wire_encode(input, caps);
+    CHECK(first.error.empty() && !first.unsupported);
+    CHECK(first.line == golden);
+    WireEvent decoded;
+    std::string error;
+    const bool accepted = wire_decode(first.line, decoded, error);
+    CHECK(accepted && error.empty() && decoded.parts.size() == 1);
+    if (!accepted || decoded.parts.size() != 1) return;
+    CHECK(decoded.owner == input.owner && decoded.seq == UINT64_MAX && decoded.source == UINT64_MAX);
+    const auto &replayed = decoded.parts[0];
+    CHECK(replayed.id == UINT64_MAX);
+    CHECK(replayed.center.x == center.x && replayed.center.y == center.y && replayed.center.z == center.z);
+    const auto second = wire_encode(decoded, caps);
+    CHECK(second.error.empty() && !second.unsupported && second.line == golden);
+
+    // At this power of two the nearest eight-digit decimal is just below
+    // the rounding interval, but the next one up still decodes exactly.
+    part.center.x = 0x1p-96f;
+    const auto asymmetric = snapshot(input.owner, input.seq, input.source, {part});
+    const auto expected = replace(golden, "-0.0100000035", "-1.2621775e-29");
+    exact_record(asymmetric, expected, caps);
+    WireEvent tiny;
+    CHECK(wire_decode(expected, tiny, error));
+    CHECK(tiny.parts.size() == 1 && tiny.parts[0].center.x == part.center.x);
+  });
+
   test("Auto Colliders wire preserves asymmetric rotations across a byte round trip", [] {
     const auto caps = wire_caps(lines(kOffer)[0]);
     const double norm = std::sqrt(55.0);

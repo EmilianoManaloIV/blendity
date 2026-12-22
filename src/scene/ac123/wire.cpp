@@ -5,6 +5,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <limits>
 #include <set>
 
 namespace bl::ac123 {
@@ -163,8 +166,71 @@ bool supported(const WireEvent &e, const WireCaps &c) {
 
 float clean(float v) { return v == 0 ? 0.f : v; }
 
+#if !defined(__cpp_lib_to_chars) && !(defined(_MSC_VER) && _MSC_VER >= 1924)
+// JsonWriter falls back to nine digits on older libc++. AC2 compares bytes,
+// so find the first significant-digit count that round-trips through our reader.
+std::string portable_float(float value) {
+  const float magnitude = std::abs(value);
+  const std::string sign = value < 0 ? "-" : "";
+  char buffer[64];
+  std::string digits;
+  int exponent = 0;
+  for (int places = 0; places < std::numeric_limits<float>::max_digits10; ++places) {
+    std::snprintf(buffer, sizeof(buffer), "%.*e", places, (double)magnitude);
+    const char *e = std::strchr(buffer, 'e');
+    exponent = std::atoi(e + 1);
+    // Take only the digits. The locale's decimal separator never enters JSON.
+    digits.assign(1, buffer[0]);
+    digits.append(e - places, (size_t)places);
+    const std::string scale = "e" + std::to_string(exponent - places);
+    auto reads_as = [&](const std::string &coefficient) {
+      const std::string text = coefficient + scale;
+      double parsed = 0;
+      fast_float::from_chars(text.data(), text.data() + text.size(), parsed);
+      return (float)parsed == magnitude;
+    };
+    if (reads_as(digits)) break;
+    // An exact power of two has a wider rounding interval above it than below.
+    // Its nearest shorter decimal may miss below while the next one fits.
+    int power;
+    if (std::frexp(magnitude, &power) == 0.5f) {
+      const auto upper = std::to_string(std::atoi(digits.c_str()) + 1);
+      if (upper.size() == digits.size() && reads_as(upper)) {
+        digits = upper;
+        break;
+      }
+    }
+  }
+  const int point = exponent + 1;
+  std::string fixed = digits;
+  if (point <= 0) fixed = "0." + std::string((size_t)-point, '0') + digits;
+  else if (point < (int)digits.size()) fixed.insert((size_t)point, ".");
+  else fixed.append((size_t)point - digits.size(), '0');
+  std::string scientific = digits;
+  if (digits.size() > 1) scientific.insert(1, ".");
+  scientific += exponent < 0 ? "e-" : "e+";
+  if (std::abs(exponent) < 10) scientific += '0';
+  scientific += std::to_string(std::abs(exponent));
+  return sign + (fixed.size() <= scientific.size() ? fixed : scientific);
+}
+#endif
+
+void geometry_number(JsonWriter &w, float value) {
+#if defined(__cpp_lib_to_chars) || (defined(_MSC_VER) && _MSC_VER >= 1924)
+  w.num(clean(value));
+#else
+  // All geometry passed model validation and is bounded by one million.
+  if (value == std::trunc(value) && std::abs(value) < 100000) w.integer((int64_t)value);
+  else w.raw(portable_float(value));
+#endif
+}
+
 void vector3(JsonWriter &w, Vec3 p, bool reflect) {
-  w.arr().num(clean(reflect ? -p.x : p.x)).num(clean(p.y)).num(clean(p.z)).end();
+  w.arr();
+  geometry_number(w, reflect ? -p.x : p.x);
+  geometry_number(w, p.y);
+  geometry_number(w, p.z);
+  w.end();
 }
 
 bool wire_part(const Part &p, Part &out) {
@@ -191,7 +257,9 @@ void write_part(JsonWriter &w, const Part &p) {
   vector3(w, p.center, true);
   Quat q = p.rotation;
   if (q.w == 0 && q.x == 0 && (q.y > 0 || (q.y == 0 && q.z > 0))) q = {-q.x, -q.y, -q.z, -q.w};
-  w.key("rotation").arr().num(clean(q.x)).num(clean(-q.y)).num(clean(-q.z)).num(clean(q.w)).end();
+  w.key("rotation").arr();
+  for (float component : {q.x, -q.y, -q.z, q.w}) geometry_number(w, component);
+  w.end();
   if (p.shape == Shape::Box) vector3(w.key("size"), p.size, false);
   else if (p.shape == Shape::Hull) {
     w.key("vertices").arr();
@@ -200,8 +268,8 @@ void write_part(JsonWriter &w, const Part &p) {
     for (const auto &t : p.hull.triangles) w.arr().integer(t[0]).integer(t[2]).integer(t[1]).end();
     w.end();
   } else {
-    w.key("radius").num(p.radius);
-    if (p.shape == Shape::Capsule) w.key("height").num(p.height);
+    geometry_number(w.key("radius"), p.radius);
+    if (p.shape == Shape::Capsule) geometry_number(w.key("height"), p.height);
   }
   w.key("material").str(p.material).key("layer").integer(p.layer.value_or(0))
       .key("mask").integer(p.mask.value_or(UINT32_MAX)).key("trigger").boolean(p.trigger).end();
