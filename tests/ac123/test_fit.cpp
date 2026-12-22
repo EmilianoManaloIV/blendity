@@ -20,6 +20,45 @@ ac::FitInput cube_snapshot() {
   return in;
 }
 
+// Extrude a triangulated front cap without depending on a model importer.
+ac::FitInput sloped_snapshot(bool arch, float padding) {
+  auto in = cube_snapshot();
+  if (arch) {
+    in.positions = {{-1.5f, 0, 2.9f}, {-.6f, 0, 2.9f}, {-.6f, 1.6f, 2.9f}, {0, 2.2f, 2.9f}, {.6f, 1.6f, 2.9f},
+                    {.6f, 0, 2.9f},   {1.5f, 0, 2.9f}, {1.5f, 3, 2.9f},    {-1.5f, 3, 2.9f}};
+    in.corner_verts = {1, 0, 8, 2, 1, 8, 3, 2, 8, 8, 7, 3, 7, 4, 3, 7, 5, 4, 7, 6, 5};
+  } else {
+    // QA03 flight and landing, extruded across X.
+    in.positions = {{2.2f, 0, 10.4f}, {2.2f, 0, 6}, {2.2f, 1.44f, 9.2f}, {2.2f, 1.44f, 10.4f}};
+    in.corner_verts = {1, 0, 3, 3, 2, 1};
+  }
+  const auto n = uint32_t(in.positions.size());
+  const auto count = uint32_t(in.corner_verts.size());
+  for (uint32_t i = 0; i < count; i += 3) {
+    const auto &v = in.corner_verts;
+    in.corner_verts.insert(in.corner_verts.end(), {n + v[i + 2], n + v[i + 1], n + v[i]});
+  }
+  for (uint32_t i = 0; i < n; ++i) {
+    Vec3 p = in.positions[i];
+    if (arch)
+      p.z = 3.1f;
+    else
+      p.x = 3.8f;
+    in.positions.push_back(p);
+    const auto j = (i + 1) % n;
+    in.corner_verts.insert(in.corner_verts.end(), {i, j, n + j, i, n + j, n + i});
+  }
+  in.face_offsets = {0};
+  in.face_ids.clear();
+  for (uint32_t i = 0; i < in.corner_verts.size(); i += 3) {
+    in.face_offsets.push_back(i + 3);
+    in.face_ids.push_back(11 + i / 3);
+  }
+  in.padding = padding;
+  in.token.source = ac::geometry_source(in);
+  return in;
+}
+
 void refused(const ac::FitResult &r) {
   CHECK(r.status != ac::Status::Ready);
   CHECK(r.compound.parts.empty());
@@ -177,6 +216,60 @@ void run_ac123_fit_tests() {
     }
   });
 
+  test("ac123 fit: a sloped arch keeps its opening after padding and respects explicit exclusions", [] {
+    for (float pad : {0.f, .01f}) {
+      auto in = sloped_snapshot(true, pad);
+      auto profile = ac::profile_defaults(ac::ProfileId::Architecture);
+      profile.padding = pad;
+      profile.max_excess = .020;
+      in.options = ac::encode_profile(profile);
+      auto r = ac::fit(in);
+      CHECK(r.status == ac::Status::Ready);
+      CHECK(std::any_of(r.compound.parts.begin(), r.compound.parts.end(),
+                        [](const auto &p) { return p.shape == ac::Shape::Hull; }));
+      CHECK(std::any_of(r.protected_volumes.begin(), r.protected_volumes.end(), [&](const auto &p) {
+        return std::abs(p.center.x) < 1e-6 && std::abs(p.size.x - (1.2f - 2 * pad)) < 1e-6 &&
+               p.center.y - p.size.y / 2 < 1 && p.center.y + p.size.y / 2 > 1;
+      }));
+      ac::Part keep;
+      keep.id = 90;
+      keep.center = {0, 2.6f, 3};
+      keep.size = {.1f, .1f, .1f};
+      in.protected_volumes.push_back(keep);
+      ++in.token.request;
+      auto blocked = ac::fit(in);
+      refused(blocked);
+      CHECK(!blocked.diagnostics.empty() && blocked.diagnostics.front().code == "protected");
+    }
+  });
+
+  test("ac123 fit: ramp padding follows the slope and strict limits reject padded corners", [] {
+    for (float pad : {0.f, .01f}) {
+      auto in = sloped_snapshot(false, pad);
+      auto profile = ac::profile_defaults(ac::ProfileId::Architecture);
+      profile.padding = pad;
+      if (pad) {
+        in.options = ac::encode_profile(profile);
+        refused(ac::fit(in));
+        ++in.token.request;
+      }
+      profile.max_excess = .020;
+      in.options = ac::encode_profile(profile);
+      auto r = ac::fit(in);
+      CHECK(r.status == ac::Status::Ready && r.compound.parts.size() == 1);
+      if (r.compound.parts.size() != 1) continue;
+      const auto &p = r.compound.parts.front();
+      CHECK(p.shape == ac::Shape::Hull);
+      // The source incline is y = .45 * (z - 6). Check its outward support.
+      float support = -100;
+      for (auto v : p.hull.vertices) {
+        const auto q = p.center + p.rotation.rotate(v);
+        support = std::max(support, q.y - .45f * (q.z - 6));
+      }
+      CHECK_NEAR(support, pad * std::sqrt(1.f + .45f * .45f), 2e-6);
+    }
+  });
+
   test("ac123 fit: a one-part limit cannot bridge the protected gap between solids", [] {
     auto in = cube_snapshot();
     const auto other = in;
@@ -243,10 +336,9 @@ void run_ac123_fit_tests() {
       auto in = cube_snapshot();
       const float end = backed ? .25f : .5f;
       // Front outer and inner loops, then rear outer and reveal end loops.
-      in.positions = {{-3, 0, -.5f}, {3, 0, -.5f}, {3, 4, -.5f}, {-3, 4, -.5f},
-                      {-1, 1, -.5f}, {1, 1, -.5f}, {1, 3, -.5f}, {-1, 3, -.5f},
-                      {-3, 0, .5f},  {3, 0, .5f},  {3, 4, .5f},  {-3, 4, .5f},
-                      {-1, 1, end},  {1, 1, end},  {1, 3, end},  {-1, 3, end}};
+      in.positions = {{-3, 0, -.5f}, {3, 0, -.5f},  {3, 4, -.5f}, {-3, 4, -.5f}, {-1, 1, -.5f}, {1, 1, -.5f},
+                      {1, 3, -.5f},  {-1, 3, -.5f}, {-3, 0, .5f}, {3, 0, .5f},   {3, 4, .5f},   {-3, 4, .5f},
+                      {-1, 1, end},  {1, 1, end},   {1, 3, end},  {-1, 3, end}};
       in.corner_verts.clear();
       in.face_offsets = {0};
       in.face_ids.clear();

@@ -136,8 +136,8 @@ FitResult evaluate(const FitInput &in, FitResult r, const ProfileSettings &profi
     if (bounds.status != Status::Ready)
       return failure(in, bounds.status, "distance_bounds",
                      "Cannot bound fitting distances. Check the geometry and work limits.");
-    if (!(bounds.missed >= 0 && bounds.missed <= profile.max_missed &&
-          bounds.excess >= 0 && bounds.excess <= profile.max_excess)) {
+    if (!(bounds.missed >= 0 && bounds.missed <= profile.max_missed && bounds.excess >= 0 &&
+          bounds.excess <= profile.max_excess)) {
       auto rejected = failure(in, Status::Unresolved, "error", "Reduce padding or increase fitting accuracy.");
       auto &d = rejected.diagnostics.front();
       const bool missed = !(bounds.missed >= 0 && bounds.missed <= profile.max_missed);
@@ -233,7 +233,7 @@ FitResult cancelled_fit(const FitInput &in) {
 }
 
 std::string cache_options(const FitOptions &o) {
-  std::string key = "fit-v2";
+  std::string key = "fit-v3";
   key.append(reinterpret_cast<const char *>(&o.resolution), sizeof(float));
   key.append(reinterpret_cast<const char *>(&o.sheet_thickness), sizeof(float));
   key.push_back(char(o.sheet_side));
@@ -254,8 +254,8 @@ bool backed_gap(const std::vector<Part> &boxes, const Part &gap, double depth, i
   std::vector<Rect> panels;
   for (const auto &p : boxes) {
     if (p.center.z - side * 0.5 * p.size.z != depth) continue;
-    Rect r{p.center.x - 0.5 * p.size.x, p.center.x + 0.5 * p.size.x,
-           p.center.y - 0.5 * p.size.y, p.center.y + 0.5 * p.size.y};
+    Rect r{p.center.x - 0.5 * p.size.x, p.center.x + 0.5 * p.size.x, p.center.y - 0.5 * p.size.y,
+           p.center.y + 0.5 * p.size.y};
     if (r.x0 < right && r.x1 > left && r.y0 < top && r.y1 > bottom) panels.push_back(r);
   }
   std::sort(panels.begin(), panels.end(), [](Rect a, Rect b) { return a.x0 < b.x0; });
@@ -273,8 +273,7 @@ bool backed_gap(const std::vector<Part> &boxes, const Part &gap, double depth, i
   return true;
 }
 
-bool wall_openings(std::vector<Part> boxes, bool across, std::vector<Part> &out,
-                   const Cancellation &cancel) {
+bool wall_openings(std::vector<Part> boxes, bool across, std::vector<Part> &out, const Cancellation &cancel) {
   auto exchange = [across](Part &p) {
     if (!across) return;
     std::swap(p.center.x, p.center.z);
@@ -396,6 +395,215 @@ bool convex(const FitInput &in, const Cancellation &cancel) {
   return true;
 }
 
+struct SectionPoint {
+  double x, y;
+};
+
+using Section = std::vector<SectionPoint>;
+
+// Offset a counterclockwise section by intersecting shifted support planes.
+// The four axis supports are redundant at zero padding. At acute corners
+// they bevel the tip instead of extending a ramp far beyond its footprint.
+bool prism(const Section &section, double front, double back, int axis, double pad, Part &part, Part &bounds) {
+  double left = section[0].x, right = left, bottom = section[0].y, top = bottom;
+  for (auto p : section) {
+    left = std::min(left, p.x);
+    right = std::max(right, p.x);
+    bottom = std::min(bottom, p.y);
+    top = std::max(top, p.y);
+  }
+  const int u = 2 - axis;
+  bounds.id = part.id;
+  bounds.center[u] = float((left + right) / 2);
+  bounds.center.y = float((bottom + top) / 2);
+  bounds.center[axis] = float((front + back) / 2);
+  bounds.size[u] = float(right - left + 2 * pad);
+  bounds.size.y = float(top - bottom + 2 * pad);
+  bounds.size[axis] = float(back - front + 2 * pad);
+  if (!valid_part(bounds)) return false;
+  Section poly{{left - pad, bottom - pad},
+               {right + pad, bottom - pad},
+               {right + pad, top + pad},
+               {left - pad, top + pad}};
+  bool sloped = false;
+  for (size_t i = 0; i < section.size(); ++i) {
+    auto a = section[i], b = section[(i + 1) % section.size()];
+    const double dx = b.x - a.x, dy = b.y - a.y;
+    if (!dx || !dy) continue;
+    sloped = true;
+    const double shift = pad * std::sqrt(dx * dx + dy * dy);
+    auto distance = [&](SectionPoint p) { return dx * (p.y - a.y) - dy * (p.x - a.x) + shift; };
+    Section clipped;
+    for (size_t j = 0; j < poly.size(); ++j) {
+      auto p = poly[j], q = poly[(j + 1) % poly.size()];
+      const double d = distance(p), e = distance(q);
+      if (d >= 0) clipped.push_back(p);
+      if ((d < 0 && e > 0) || (d > 0 && e < 0)) {
+        double t = d / (d - e);
+        clipped.push_back({p.x + t * (q.x - p.x), p.y + t * (q.y - p.y)});
+      }
+    }
+    poly = std::move(clipped);
+  }
+  if (!sloped) {
+    part = bounds;
+    return true;
+  }
+  if (!pad) poly = section;
+  if (poly.size() < 3 || poly.size() > kMaxHullVertices / 2) return false;
+  part.shape = Shape::Hull;
+  auto &h = part.hull;
+  for (double z : {front - pad, back + pad}) {
+    for (auto p : poly) {
+      Vec3 v;
+      v[u] = float(p.x);
+      v.y = float(p.y);
+      v[axis] = float(z);
+      if (std::abs(v[u] - p.x) > kDistanceTolerance || std::abs(v.y - p.y) > kDistanceTolerance ||
+          std::abs(v[axis] - z) > kDistanceTolerance)
+        return false;
+      h.vertices.push_back(v);
+    }
+  }
+  uint32_t n = uint32_t(poly.size());
+  for (uint32_t i = 0; i < n; ++i) {
+    const auto j = (i + 1) % n;
+    if (i && j) {
+      h.triangles.push_back({0, j, i});
+      h.triangles.push_back({n, n + i, n + j});
+    }
+    h.triangles.push_back({i, j, n + j});
+    h.triangles.push_back({i, n + j, n + i});
+  }
+  if (axis == 0)
+    for (auto &t : h.triangles) std::swap(t[1], t[2]);
+  return valid_part(part);
+}
+
+// Closed, single-span horizontal extrusions. Each side triangle projects
+// onto one boundary segment. Cut at original vertices, never at grid samples.
+bool extrusion(const FitInput &surface, int axis, FitResult &result, const Cancellation &cancel) {
+  const auto &v = surface.positions;
+  const auto &indices = surface.corner_verts;
+  if (indices.empty() || indices.size() > 4096 || indices.size() > surface.work_limit / 128) return false;
+  const int u = 2 - axis;
+  float front = v[indices.front()][axis], back = front;
+  for (auto i : indices) {
+    front = std::min(front, v[i][axis]);
+    back = std::max(back, v[i][axis]);
+  }
+  if (front == back) return false;
+  std::vector<std::pair<SectionPoint, SectionPoint>> edges;
+  std::vector<double> cuts;
+  bool slope = false;
+  for (size_t f = 0; f < indices.size(); f += 3) {
+    Vec3 a = v[indices[f]], b = v[indices[f + 1]], c = v[indices[f + 2]];
+    for (Vec3 p : {a, b, c})
+      if (p[axis] != front && p[axis] != back) return false;
+    if (a[axis] == b[axis] && b[axis] == c[axis]) continue;
+    if (b[axis] == c[axis])
+      std::swap(a, c);
+    else if (a[axis] == c[axis])
+      std::swap(b, c);
+    if ((a[u] != c[u] || a.y != c.y) && (b[u] != c[u] || b.y != c.y)) return false;
+    if (a[axis] != front || a[u] == b[u]) continue;
+    if (a[u] > b[u]) std::swap(a, b);
+    edges.push_back({{a[u], a.y}, {b[u], b.y}});
+    slope |= a.y != b.y;
+    cuts.push_back(a[u]);
+    cuts.push_back(b[u]);
+  }
+  if (!slope) return false;
+  std::sort(cuts.begin(), cuts.end());
+  cuts.erase(std::unique(cuts.begin(), cuts.end()), cuts.end());
+  if (cuts.size() > kMaxParts + 1) return false;
+  std::vector<Section> columns;
+  for (size_t i = 1; i < cuts.size(); ++i) {
+    const double x = cuts[i - 1], y = cuts[i];
+    if (cancel.cancelled()) return false;
+    Section lines;
+    for (const auto &edge : edges) {
+      const auto a = edge.first, b = edge.second;
+      if (a.x > x || b.x < y) continue;
+      auto height = [&](double t) { return t == b.x ? b.y : a.y + (t - a.x) * (b.y - a.y) / (b.x - a.x); };
+      lines.push_back({height(x), height(y)});
+    }
+    if (lines.size() != 2) return false;
+    auto lo = lines[0], hi = lines[1];
+    if (lo.x + lo.y > hi.x + hi.y) std::swap(lo, hi);
+    if (lo.x > hi.x || lo.y > hi.y) return false;
+    columns.push_back({{x, lo.x}, {y, lo.y}, {y, hi.y}, {x, hi.x}});
+  }
+  // A convex flight and landing need just one hull. Build the perimeter
+  // from its ordered lower and upper chains, removing straight seams.
+  bool convex_chain = true;
+  for (size_t i = 1; i < columns.size(); ++i) {
+    const auto &a = columns[i - 1], &b = columns[i];
+    const double l = a[1].x - a[0].x, r = b[1].x - b[0].x;
+    convex_chain &= a[1].y == b[0].y && a[2].y == b[3].y && (a[1].y - a[0].y) * r <= (b[1].y - b[0].y) * l &&
+                    (a[2].y - a[3].y) * r >= (b[2].y - b[3].y) * l;
+  }
+  if (convex_chain) {
+    Section loop;
+    for (auto &s : columns) loop.push_back(s[0]);
+    loop.push_back(columns.back()[1]);
+    for (auto i = columns.rbegin(); i != columns.rend(); ++i) loop.push_back((*i)[2]);
+    loop.push_back(columns.front()[3]);
+    auto same = [](SectionPoint a, SectionPoint b) { return a.x == b.x && a.y == b.y; };
+    loop.erase(std::unique(loop.begin(), loop.end(), same), loop.end());
+    if (same(loop.front(), loop.back())) loop.pop_back();
+    Section ring;
+    for (size_t i = 0; i < loop.size(); ++i) {
+      auto a = loop[(i + loop.size() - 1) % loop.size()], b = loop[i], c = loop[(i + 1) % loop.size()];
+      if ((b.x - a.x) * (c.y - b.y) != (b.y - a.y) * (c.x - b.x)) ring.push_back(b);
+    }
+    if (ring.size() < 3) return false;
+    columns = {ring};
+  }
+  std::vector<Part> spans;
+  const double ceiling = columns.front()[2].y;
+  for (auto &s : columns) {
+    Part p, box;
+    p.id = spans.size() + 1;
+    if (!prism(s, front, back, axis, surface.padding, p, box)) return false;
+    result.compound.parts.push_back(std::move(p));
+    if (axis == 0) {
+      std::swap(box.size.x, box.size.z);
+      std::swap(box.center.x, box.center.z);
+    }
+    if (!convex_chain) {
+      // Project in a common ceiling frame. Independent float centre and
+      // height rounding otherwise creates spurious slits above the arch.
+      if (s[2].y != ceiling || s[3].y != ceiling) return false;
+      box.center.y = -box.size.y * .5f;
+    }
+    spans.push_back(box);
+  }
+  auto map = detect_openings(spans);
+  if (surface.padding && spans.size() > 1) {
+    for (auto &box : spans) {
+      box.size -= Vec3(2 * surface.padding);
+      box.center.y = -box.size.y * .5f;
+    }
+    auto raw = detect_openings(spans);
+    if (!raw.complete || raw.openings.size() != map.openings.size()) return false;
+  }
+  if (!map.complete) return false;
+  for (auto &gap : map.openings) {
+    const double height = ceiling + surface.padding + gap.center.y;
+    gap.center.y = float(height);
+    if (std::abs(height - gap.center.y) > kDistanceTolerance || !valid_part(gap)) return false;
+    if (axis == 0) {
+      std::swap(gap.size.x, gap.size.z);
+      std::swap(gap.center.x, gap.center.z);
+    }
+    result.protected_volumes.push_back(gap);
+  }
+  result.token = surface.token;
+  result.status = Status::Ready;
+  return true;
+}
+
 }  // namespace
 
 FitResult check_edited_fit(const FitInput &in, FitResult edited, const Cancellation &cancel,
@@ -459,7 +667,10 @@ FitResult fit(const FitInput &in, const Cancellation &cancel, const FitOptions &
   std::vector<Part> protected_space;
   auto reject = [&](FitResult r) {
     if (best.status == Status::Ready) return;
-    if (!best.diagnostics.empty() && best.diagnostics.front().code == "protected") return;
+    if (!best.diagnostics.empty() &&
+        (best.diagnostics.front().code == "protected" || best.diagnostics.front().code == "distance_bounds" ||
+         best.diagnostics.front().code == "error"))
+      return;
     if (r.diagnostics.empty()) r = failure(in, r.status, "candidate", "Check the mesh and fitting limits.");
     r.compound = {};
     best = std::move(r);
@@ -527,14 +738,30 @@ FitResult fit(const FitInput &in, const Cancellation &cancel, const FitOptions &
     stairs.allocation_floor = 0;
     consider(fit_stairs(stairs, cancel, o.convert_to_ramp));
   } else {
+    const bool single = analysis.shells.size() == 1 && !analysis.shells.front().holes;
+    // A sampled cell boundary can lie inside the actual wall. For a proven
+    // extrusion, use its own aperture instead of treating sampled cells as
+    // a veto against the source geometry. Explicit exclusions always apply.
+    bool projected = false;
+    if (single && in.excluded_faces.empty()) {
+      for (int axis : {2, 0}) {
+        FitResult candidate;
+        if (!extrusion(surface, axis, candidate, cancel)) continue;
+        protected_space = std::move(candidate.protected_volumes);
+        candidate.protected_volumes.clear();
+        consider(std::move(candidate));
+        projected = true;
+        break;
+      }
+    }
     // Preserve air from the unpadded cut cells even when the requested limit
     // would otherwise eliminate the only representation of an opening.
-    surface.padding = 0;
+    surface.padding = projected ? in.padding : 0;
     surface.limit = kMaxParts;
     auto cells = adaptive_fit(surface, cancel, o.resolution);
     surface.padding = in.padding;
     surface.limit = in.limit;
-    if (cells.status == Status::Ready) {
+    if (cells.status == Status::Ready && !projected) {
       if (!wall_openings(cells.compound.parts, false, protected_space, cancel) ||
           !wall_openings(cells.compound.parts, true, protected_space, cancel)) {
         if (cancel.cancelled()) return cancelled_fit(in);
@@ -546,7 +773,8 @@ FitResult fit(const FitInput &in, const Cancellation &cancel, const FitOptions &
         for (Part &gap : protected_space) {
           if (cancel.cancelled()) return cancelled_fit(in);
           if (!padded_opening(gap, cells.compound.parts, in.padding))
-            return failure(in, Status::Unresolved, "protected", "Reduce padding to keep the opening clear.", &gap);
+            return failure(in, Status::Unresolved, "protected", "Reduce padding to keep the opening clear.",
+                           &gap);
         }
         surface.limit = kMaxParts;
         cells = adaptive_fit(surface, cancel, o.resolution);
@@ -565,7 +793,6 @@ FitResult fit(const FitInput &in, const Cancellation &cancel, const FitOptions &
     }
     consider(std::move(cells));
 
-    const bool single = analysis.shells.size() == 1 && !analysis.shells.front().holes;
     if (single && convex(surface, cancel)) {
       for (auto shape : {Shape::Box, Shape::Sphere, Shape::Capsule}) {
         if (cancel.cancelled()) return cancelled_fit(in);
