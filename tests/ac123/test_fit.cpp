@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "../../src/scene/ac123/cache.h"
 #include "../../src/scene/ac123/fit.h"
+#include "../../src/scene/ac123/metrics.h"
 #include "../../src/scene/ac123/profiles.h"
 #include "../test_common.h"
 
@@ -57,6 +58,14 @@ ac::FitInput sloped_snapshot(bool arch, float padding) {
   in.padding = padding;
   in.token.source = ac::geometry_source(in);
   return in;
+}
+
+void report_ramp_failure(const ac::FitResult &r, float pad, float cap) {
+  if (r.status == ac::Status::Ready && r.compound.parts.size() == 1) return;
+  std::printf("  Ramp cap X=%.9g padding=%.9g status=%d parts=%zu\n", cap, pad, int(r.status),
+              r.compound.parts.size());
+  for (const auto &d : r.diagnostics)
+    std::printf("    %s/%s: %s\n", d.stage.c_str(), d.code.c_str(), d.repair.c_str());
 }
 
 void refused(const ac::FitResult &r) {
@@ -256,6 +265,7 @@ void run_ac123_fit_tests() {
       profile.max_excess = .020;
       in.options = ac::encode_profile(profile);
       auto r = ac::fit(in);
+      report_ramp_failure(r, pad, 2.2f);
       CHECK(r.status == ac::Status::Ready && r.compound.parts.size() == 1);
       if (r.compound.parts.size() != 1) continue;
       const auto &p = r.compound.parts.front();
@@ -267,6 +277,50 @@ void run_ac123_fit_tests() {
         support = std::max(support, q.y - .45f * (q.z - 6));
       }
       CHECK_NEAR(support, pad * std::sqrt(1.f + .45f * .45f), 2e-6);
+    }
+  });
+
+  test("ac123 fit: coplanar ramp vertices stay on the slope across extrusion axes", [] {
+    // This width also exposes cancellation with separately rounded products,
+    // so the regression does not require a compiler that contracts multiply-add.
+    constexpr float cap = .000003f;
+    for (float pad : {0.f, .01f}) {
+      auto in = sloped_snapshot(false, pad);
+      for (auto &v : in.positions)
+        if (v.x == 2.2f) v.x = cap;
+      in.token.source = ac::geometry_source(in);
+      auto profile = ac::profile_defaults(ac::ProfileId::Architecture);
+      profile.padding = pad;
+      profile.max_excess = .020;
+      in.options = ac::encode_profile(profile);
+      auto r = ac::fit(in);
+      report_ramp_failure(r, pad, cap);
+      CHECK(r.status == ac::Status::Ready && r.compound.parts.size() == 1);
+      if (r.compound.parts.size() != 1) continue;
+      auto &part = r.compound.parts.front();
+      CHECK(part.shape == ac::Shape::Hull);
+      // Cyclic permutations preserve orientation. Rotate the already fitted
+      // hull with the mesh to test the distance proof independently of Y-up generation.
+      auto cycle = [](Vec3 &p) { p = {p.z, p.x, p.y}; };
+      for (int axis = 0; axis < 3; ++axis) {
+        for (int start = 0; start < 3; ++start) {
+          in.token.source = ac::geometry_source(in);
+          const auto proof = ac::fit_distance_bounds(in, r.compound.parts, true);
+          if (proof.status != ac::Status::Ready)
+            std::printf("  Ramp axis=%d start=%d padding=%.9g proof=%d\n", axis, start, pad, int(proof.status));
+          CHECK(proof.status == ac::Status::Ready);
+          CHECK(proof.missed <= ac::kDistanceTolerance);
+          CHECK(proof.excess <= (pad ? profile.max_excess : ac::kDistanceTolerance));
+          if (pad) CHECK(proof.excess > .010);
+          for (auto it = in.corner_verts.begin(); it != in.corner_verts.end(); it += 3)
+            std::rotate(it, it + 1, it + 3);
+        }
+        for (auto &p : in.positions) cycle(p);
+        cycle(part.center);
+        const auto q = part.rotation;
+        part.rotation = {q.z, q.x, q.y, q.w};
+        for (auto &p : part.hull.vertices) cycle(p);
+      }
     }
   });
 
