@@ -1,0 +1,29 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#pragma once
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace bl {
+class Editor;
+class GameObject;
+namespace ui { class Context; struct Layout; }
+namespace ac123 {
+struct Part;
+bool edit_part(ui::Context &, ui::Layout &, Part &);
+
+struct InspectorOptions {
+  int preset = 0, limit = 32;
+  float padding = 0, radius = 0.3f, height = 1.8f;
+  bool advanced = false, failures_only = false;
+};
+
+void choose_preset(InspectorOptions &options, int preset);
+std::string inspector_problem(const InspectorOptions &options);
+std::string applied_label(bool saved, int active_parts);
+bool draw_settings(ui::Context &u, ui::Layout &lay, InspectorOptions &options);
+void draw_batch_inspector(Editor &, ui::Context &, ui::Layout &, const std::vector<GameObject *> &);
+void draw_inspector(Editor &editor, ui::Context &u, ui::Layout &lay, uint64_t owner, int &index);
+}  // namespace ac123
+}  // namespace bl

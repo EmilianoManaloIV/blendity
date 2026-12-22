@@ -3,6 +3,7 @@
 // Project (Blender: File/Asset Browser), Console (Blender: Info editor),
 // Profiler (Blender: Statistics overlay / --debug timings).
 #include "editor.h"
+#include "ac123/inspector.h"
 #include "../core/edit_epoch.h"
 #include "../texture/procedural_texture.h"
 #include "../texture/surface.h"
@@ -2669,7 +2670,8 @@ void Editor::draw_inspector(const Recti &r) {
   if ((g->mesh_filter() || g->get<CompoundColliderComponent>()) &&
       section("Auto Colliders", "AutoColliders", nullptr, Icon::Gear,
               "Preview collision shapes on the evaluated mesh. Check openings before applying.", nullptr)) {
-    if (multi.size() > 1 || edit_mode_ || playing_) u.label(lay.row(), "Select one object outside Edit Mode and Play.");
+    if (edit_mode_ || playing_) u.label(lay.row(), "Exit Edit Mode and Play to preview.");
+    else if (multi.size() > 1) ac123::draw_batch_inspector(*this, u, lay, multi);
     else draw_compound_tools(*g, lay);
   }
 

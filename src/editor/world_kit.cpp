@@ -2,6 +2,8 @@
 // The VRChat world kit in the editor (round 362, task 0339): colliders fitted and drawn, and Generate Lighting's Fix
 // that marks the still meshes Contribute GI - the shapes are scene/colliders'.
 #include "editor.h"
+#include "ac123/inspector.h"
+#include "../scene/ac123/save.h"
 
 #include "../scene/colliders.h"
 #include "../scene/lod.h"
@@ -104,28 +106,66 @@ void Editor::draw_compound_tools(GameObject &g, ui::Layout &lay) {
     u.label(lay.row(), s);
     u.tooltip(s);
   };
-  if (!compound_status_.empty()) message(compound_status_);
+  auto &controller = auto_colliders();
+  const bool advanced_saved = saved && saved->data.compare(0, 4, "cc2 ") == 0;
+  if (fit.parts.empty() && (controller.options.advanced || advanced_saved)) {
+    if (advanced_saved && saved->enabled) {
+      message("Advanced compound saved. Check before Play.");
+      if (u.button(lay.row(), "Check Applied Geometry")) {
+        ac123::Compound checked;
+        compound_status_ = ac123::installed_compound(g, checked)
+            ? ac123::applied_label(true, (int)checked.parts.size()) + ". Geometry matches."
+            : "Inactive fit. Refit or check triangle fallback in Play.";
+        u.redraw = true;
+      }
+      if (!compound_status_.empty()) message(compound_status_);
+    } else {
+      std::vector<ColliderPart> active;
+      if (saved) compound_parts(g, active);
+      message(ac123::applied_label(saved != nullptr, (int)active.size()));
+      if (active.empty()) message("Static meshes may use triangle fallback in Play.");
+    }
+    if (controller.options.advanced) {
+      u.push_id("advanced");
+      const auto before = controller.overlay.mode;
+      ac123::draw_inspector(*this, u, lay, g.id, compound_index_);
+      if (before != controller.overlay.mode) invalidate_wires();
+      u.pop_id();
+      return;
+    }
+  }
+  if (!advanced_saved && !compound_status_.empty()) message(compound_status_);
   if (fit.parts.empty()) {
-    if (saved) {
+    if (saved && !advanced_saved) {
       std::vector<ColliderPart> current;
       if (compound_parts(g, current))
         message(strprintf("%d collision parts saved", (int)current.size()));
       else
         message("No active fit. Enable or refit. Rendered meshes can use triangle collision in Play.");
     }
-    u.int_field(u.id("auto_limit"), field("Part limit"), compound_limit_, 1, kCompoundLimit);
-    u.float_field(u.id("auto_pad"), field("Padding"), compound_padding_, 0.005f, 0, 1);
-    if (u.button(lay.row(), "Preview Colliders")) {
-      clear();
-      preview_compound(g, compound_limit_, compound_padding_, fit, compound_status_);
-      if (!fit.parts.empty()) {
-        compound_angles_ = fit.parts.front().rotation.to_euler();
-        invalidate_wires();
+    if (!advanced_saved) {
+      u.int_field(u.id("auto_limit"), field("Part limit"), compound_limit_, 1, kCompoundLimit);
+      u.float_field(u.id("auto_pad"), field("Padding"), compound_padding_, 0.005f, 0, 1);
+      if (u.button(lay.row(), "Preview Colliders")) {
+        clear();
+        preview_compound(g, compound_limit_, compound_padding_, fit, compound_status_);
+        if (!fit.parts.empty()) {
+          compound_angles_ = fit.parts.front().rotation.to_euler();
+          invalidate_wires();
+        }
+        u.redraw = true;  // also show a refusal
+        return;
       }
-      u.redraw = true;  // also show a refusal
+      u.tooltip("Use closed shells on a static mesh. Inspect green saved shapes and amber preview wires in the Scene.");
+    }
+    if (u.button(lay.row(), "Advanced Preview")) {
+      clear();
+      controller.options.advanced = true;
+      if (controller.overlay.mode == ac123::OverlayMode::Off) controller.overlay.mode = ac123::OverlayMode::Collision;
+      u.redraw = true;
       return;
     }
-    u.tooltip("Use closed shells on a static mesh. Inspect green saved shapes and amber preview wires in the Scene.");
+    u.tooltip("Choose a preset and avatar size. Edit materials, layers and triggers before applying.");
     if (saved) {
       if (!compound_remove_) {
         if (u.button(lay.row(), "Remove Compound...")) compound_remove_ = true;
