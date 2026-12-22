@@ -67,6 +67,41 @@ can omit the fit. Check the receiving editor's collider settings and test passag
 Live Link sends the parts to Unity, Godot and Unreal. Blender stores metadata. Older bridges may
 show no collision for the compound.
 
+\subsection*{Advanced Auto Colliders (1.2.3 supplement)}
+Press F1 and open \ui{Modifiers vs Components} in Learn. Find \ui{Keep a doorway open}.
+Start in a scratch scene outside Play and Edit Mode. Press Ctrl+K and search for the Console.
+Open it, run \code{create Cube}, select only that cube and run \code{position 10 0 0}.
+Frame the selection.
+
+\begin{enumerate}
+\item Under \ui{Auto Colliders} in the Inspector choose \ui{Advanced Preview}, then \ui{Props}.
+Set padding to zero, avatar radius to 0.30 m and height to 1.80 m. Choose \ui{Generate Preview}.
+When the parts appear, set \ui{Preview} to \ui{Collision}. For a solid crate leave \ui{Trigger (overlap only)} off.
+\item Open \ui{Route clearance}. Enter world coordinates in metres. Set \ui{Start feet} to
+\code{7 0 0} and \ui{End feet} to \code{13 0 0}. Click \ui{Check Supported Segment}.
+Expect \ui{Blocked} through the crate. Change both Z values to 4 and check again.
+Expect \ui{Clear} beside it.
+\item Choose \ui{Apply Pending Parts}. If you see \ui{Stale preview. Generate again.},
+generate and inspect a fresh preview before applying. To test Undo, undo once and check
+the previous state. Then regenerate and apply again.
+\item Save, reopen and reselect the cube. Choose \ui{Check Applied Geometry}.
+If Jolt skips the object, refit it or
+correct the Rigidbody and preset. An invalid enabled advanced compound can leave the object
+without collision. A build without Jolt ignores advanced contacts.
+\end{enumerate}
+
+\textbf{Try a doorway and a landing.} Use \ui{Architecture} on a static doorway and
+\ui{Stairs} on a staircase. Inspect the jambs and the inside of the turn. A segment tests
+only the pending object's shapes. A floor in the fit counts as an obstacle. Try a line
+0.03 m above a level floor to clear the 0.02 m reserve. This raises the head too.
+Check footing, headroom and both directions of travel with a player in Play.
+
+\textbf{Check delivery.} For named collision meshes, use static solids with default filters
+and no material overrides. Match the fit's modifier settings. A queued Live Link update
+does not confirm delivery. Check the imported shapes and repeat the route in the receiving
+engine. Blender retains metadata only. The full walkthrough is in
+\code{docs/guides/auto-colliders.md}.
+
 \section{Unity projects, VRChat, Godot, Blender, Unreal}
 \textbf{Unity:} \menu{File > Import Unity Package\ldots} unpacks a \code{.unitypackage} into
 \code{Assets/Imported/<package>/} with Unity's GUIDs kept; a prefab or a \code{.unity} scene comes in with its hierarchy,

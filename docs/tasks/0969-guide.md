@@ -44,9 +44,19 @@ Owner requested completion and repair through the Hub on e38af8a5590331654805c5f
 - Give a reproducible blocked and clear segment with the same positions as the joined controller test. Distinguish the result from scene traversal and test the warning labels against source.
 - Inspect the hosted book covers and relevant content separately. Route book source changes outside this row to Hub. Preserve Learn controls and repeat independent checks. Interactive evidence remains Hub-owned.
 
+## Manual and book source follow-up
+
+Hub authorized the 0969 documentation extension after the e38af8a5 manual check. Update docs/MANUAL.md, docs/book/chapters/user/stage-files.tex and docs/book/chapters/arch/bridges.tex, this spec and the existing fragment. Keep the historical release descriptions, cover versions, installers, generated indexes and 33fa7653 Learn lesson unchanged.
+
+1. Lead the manual and User Guide reader from Learn to a reproducible segment check, apply and reopen, then explain failure recovery, Play and export limits.
+2. Contrast the existing basic snapshot with the advanced controller, segment scope, Jolt handling and negotiated receiver capabilities in the engineering book. Label the added material as a supplement to the historical books.
+3. Check the fragment, references and lesson parser under ADR 0104. Build both PDFs in isolated scratch with the available TeX tools and inspect changed pages. Record independent verification and any limits in the Hub return. Commit sources only.
+
 ## Outcome
 Added the guide and expanded Keep a doorway open in Learn. Independent first-time source walkthrough traced the three setups, preview and recovery paths, file checks and receiver scope. Separated scene budget from object limits after that check. All 553 Try-it lines were preserved. Fragment check passed across 92 entries. Producer snapshots and review evidence are in the Hub return for 0969.
 
 First-time interactive reproduction, joined Learn and editor checks, stress, physics, exports and receivers remain open for the Hub. No runtime results are claimed.
 
-At e38af8a5 the source checks matched the controller test coordinates and seven warning messages. The follow-up keeps the lesson controls intact. Both hosted PDFs say version 1.2.1. The User Guide on printed page 40 covers basic compounds only. Hub needs to reconcile the book sources separately. See the 0969 return for exact checks, review and remaining manual work.
+At e38af8a5 the source checks matched the controller test coordinates and seven warning messages. The follow-up keeps the lesson controls intact. Both hosted PDFs say version 1.2.1. The User Guide on printed page 40 covers basic compounds only. This gap prompted the book source follow-up. See the 0969 return for exact checks, review and remaining manual work.
+
+The manual and both book chapters now carry a 1.2.3 supplement while preserving the dated covers. Independent source verification against ed44b391 checked both route outcomes, Apply after Undo, the reopened selection and named export restrictions. All 185 bibliography entries are cited. See the Hub return for scratch PDF inspection and verification limits. Release artifacts require a new build from the joined revision.

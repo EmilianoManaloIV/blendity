@@ -833,6 +833,20 @@ clip, blend seconds) jump to a clip in Play, blending from the pose of the momen
 
 **Keep a doorway open.** In the Inspector, use **Auto Colliders** and **Preview Colliders** on a static mesh. Check that the amber outlines leave room to pass. Adjust individual parts before applying the compound. Enable **Apply Modifiers** when exporting a fit made on modified geometry. Older Live Link receivers may show no collision. Test passage in the destination engine before shipping.
 
+### Advanced Auto Colliders (1.2.3 supplement)
+
+Press **F1** and open **Modifiers vs Components > Keep a doorway open**. For a first test, use a new scratch scene outside Play and Edit Mode. Press **Ctrl+K**, search for **Console** and open it. Run `create Cube`, select only that cube and run `position 10 0 0`. Frame the selection.
+
+1. In **Inspector > Auto Colliders > Advanced Preview** choose **Props**. Use zero padding, avatar radius 0.30 m and height 1.80 m. Choose **Generate Preview**. When the parts appear, set **Preview** to **Collision** and leave **Trigger (overlap only)** off.
+2. Open **Route clearance**. Set **Start feet** to `7 0 0` and **End feet** to `13 0 0` in world metres. Choose **Check Supported Segment**. Expect **Blocked** through the cube. Set both Z values to 4 and check again. Expect **Clear** beside it.
+3. Choose **Apply Pending Parts** on the object you want to keep. If you see **Stale preview. Generate again.**, generate and inspect a fresh preview before applying. To test Undo, undo once, check the previous state and then regenerate and apply again. Save, reopen, reselect the cube and use **Check Applied Geometry**. If Jolt skips an enabled advanced compound, refit it or correct the Rigidbody and preset. Do not rely on triangle fallback. The dependency-free simulator ignores advanced contacts.
+
+Try **Architecture** on a doorway or **Stairs** on a flight with a landing. Check both sides of the opening and each turn. Only the pending object's shapes count. A floor in that fit counts as an obstacle. Try a diagnostic line 0.03 m above a level floor to clear the 0.02 m reserve. This raises the head too. Check actual support and headroom in Play.
+
+Test movement again in the receiving engine. A queued Live Link update has no acknowledgement. Blender stores metadata only. See the [Auto Colliders walkthrough](guides/auto-colliders.md) for scene commands, repairs, file export restrictions and bridge capabilities.
+
+### Live Link and file formats
+
 **Live Link** sends the scene to Blender, Unity, Godot or Unreal as you work. It starts with Blendity (Preferences >
 Live Link) and writes where it listens, so a bridge connects by itself - and again after you restart Blendity. To put a
 bridge in: Window > Live Link > Install a Bridge > Blender (found and enabled for you), or Unity / Godot / Unreal
@@ -872,7 +886,8 @@ checked both ways against Blender 5.2.
 / Trash. References to a moved or renamed material, texture or clip keep working. Scenes are text files
 (`.scene`).
 
-> Learn: *Assets, Scenes and Files*, *Coordinate Systems and Handedness*.
+> Learn: *Assets, Scenes and Files*, *Coordinate Systems and Handedness*,
+> *Modifiers vs Components > Keep a doorway open*.
 
 **Shared projects** (File > Collaboration). Host or join a shared project, work in the same scene or choose
 another published scene, and keep a local revision history for offline edits. You can share notes, attachments,
