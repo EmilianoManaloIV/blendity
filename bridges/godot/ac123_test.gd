@@ -106,6 +106,7 @@ func run() -> void:
 	await physics_frame
 	check(not ray(Vector3(-0.75,1,0)) and ray(Vector3(0.75,1,0)) != null, "zero mask excludes queries")
 	await check_mixed_children()
+	await check_owner_tokens()
 	print("AC2 failures ", failures)
 	quit(int(failures > 0))
 
@@ -134,3 +135,38 @@ func check_mixed_children() -> void:
 	link.apply(light, empty)
 	await physics_frame
 	check(ray(Vector3(30.75,1,0)) is StaticBody3D, "light creation preserves collision")
+
+
+func check_owner_tokens() -> void:
+	var stream := Stream.new()
+	var empty := PackedByteArray()
+	var point := Vector3(40.75,1,0)
+	for token in ["868.0", "868.000000000000000001", "9007199254740990.5", "868e0"]:
+		var id := 9007199254740990 if token == "9007199254740990.5" else 868
+		var obj := {"t":"object","id":id,"kind":"mesh","position":[40,0,0]}
+		var packet: Dictionary = packets[0].duplicate(true)
+		packet.id = id
+		link.apply({"t":"sync"}, empty)
+		link.apply(obj, empty)
+		link.apply(packet, empty)
+		link.apply({"t":"sync_end"}, empty)
+		await physics_frame
+		var body = ray(point)
+		var removal := '{"seq":"9","op":"remove","t":"colliderSet","v":2,"id" : %s }\n'
+		stream.feed((removal % token).to_utf8_buffer())
+		link.apply(stream.next_message()[0], empty)
+		await physics_frame
+		check(link.ac.needs_sync and link.ac.latest[id].seq == "1" and is_instance_valid(body) and ray(point) == body,
+			"invalid owner preserves collision and sequence " + token)
+		link.apply({"t":"sync"}, empty)
+		link.apply(obj, empty)
+		link.apply(packet, empty)
+		link.apply({"t":"sync_end"}, empty)
+		stream.feed((removal % str(id)).to_utf8_buffer())
+		link.apply(stream.next_message()[0], empty)
+		await physics_frame
+		check(not link.ac.needs_sync and link.ac.latest[id].seq == "9" and not ray(point), "integer owner after resync")
+	stream.feed('{"id":9007199254740991,"t":"colliderSet","op":"remove","v":2,"seq":"1"}\n'.to_utf8_buffer())
+	check(stream.next_message()[0].get("id") == 9007199254740991, "maximum owner first")
+	stream.feed('{"id":868.0,"parts":[{"id":868}],"t":"colliderSet"}\n'.to_utf8_buffer())
+	check(not stream.next_message()[0].has("id"), "nested id cannot validate fractional owner")

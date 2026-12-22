@@ -27,7 +27,7 @@ func next_message():
 	if typeof(j) != TYPE_DICTIONARY:
 		_pos = nl + 1  # (a line that isn't an object: skipped, as unknown messages are)
 		return [{}, PackedByteArray()]
-	if j.get("t") == "colliderSet" and (nl - _pos > 1048576 or not _unique_keys(line, j)):
+	if j.get("t") == "colliderSet" and (nl - _pos > 1048576 or not _valid_envelope(line, j)):
 		# No trustworthy owner. Invalidate the stream without authorizing a deletion.
 		j = {"t":"colliderSet"}
 	var n := int(j.get("bin", 0))
@@ -40,21 +40,55 @@ func next_message():
 
 # JSON.parse_string collapses duplicate keys. AC2 only allows objects at
 # the top level and in parts. Count key separators outside quoted strings.
-static func _unique_keys(line: String, j: Dictionary) -> bool:
+static func _valid_envelope(line: String, j: Dictionary) -> bool:
 	var expected := j.size()
 	if j.get("parts") is Array:
 		for part in j.parts:
 			if part is Dictionary:
 				expected += part.size()
+	var depth := 0
+	var start := 0
+	var end := 0
+	var owner_seen := false
 	var quoted := false
 	var escaped := false
-	for c in line:
+	for i in line.length():
+		var c := line[i]
 		if escaped:
 			escaped = false
 		elif quoted and c == "\\":
 			escaped = true
 		elif c == '"':
 			quoted = not quoted
-		elif not quoted and c == ":":
-			expected -= 1
-	return expected == 0
+			if quoted:
+				start = i
+			else:
+				end = i + 1
+		elif not quoted:
+			if c == "{" or c == "[":
+				depth += 1
+			elif c == "}" or c == "]":
+				depth -= 1
+			elif c == ":":
+				expected -= 1
+				if depth == 1 and JSON.parse_string(line.substr(start, end - start)) == "id":
+					if owner_seen or not _owner_token(line, i + 1, j.get("id")):
+						return false
+					owner_seen = true
+	return owner_seen and expected == 0
+
+
+# JSON numbers become floats. A fractional token can round to a real owner,
+# so compare its original spelling with the exact positive integer.
+static func _owner_token(line: String, pos: int, id) -> bool:
+	if not (id is int or id is float) or not (id >= 1 and id <= 9007199254740991):
+		return false
+	while pos < line.length() and line[pos] in " \t\r":
+		pos += 1
+	var digits := str(int(id))
+	if line.substr(pos, digits.length()) != digits:
+		return false
+	pos += digits.length()
+	while pos < line.length() and line[pos] in " \t\r":
+		pos += 1
+	return pos < line.length() and line[pos] in ",}"

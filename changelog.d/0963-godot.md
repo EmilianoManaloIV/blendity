@@ -5,8 +5,9 @@
 **Changed (task 0963, ADR 0196)**
 - Negotiate static sets, validate the complete replacement and group matching solids and sensors. Preserve manual children and ignore stale updates.
 - Keep lights and cameras separate from generated collision when reconnecting or refreshing linked objects.
+- Reject fractional owner IDs before rounding can remove another object's collision.
 
-**Checked:** Godot 4.7.2 headless replay passed 20 checks, the 70-message smoke and native sender captures across reconnect. Live sender integration and joined suites remain pending with Hub.
+**Checked:** Godot 4.7.2 headless replay passed 30 checks, the 70-message smoke and native sender captures across reconnect. Live sender integration and joined suites remain pending with Hub.
 
 <!-- README -->
 after: MikuMikuDance characters; **Live Link**
