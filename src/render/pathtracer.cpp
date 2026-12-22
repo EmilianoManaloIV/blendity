@@ -192,9 +192,13 @@ void PathTracer::build(const std::vector<PTObject> &objects, const std::vector<R
   /* Round 533: the splat clouds (Cycles 5.3's Gaussian splats), a scene of their own beside the meshes. */
   if (!splats_) splats_ = std::make_shared<SplatSet>();
   splats_->build(settings_.splats, embree_available() && settings_.use_embree);
-  bool cpu_only = has_volume_;
+  const bool transitions = std::any_of(objects_.begin(), objects_.end(), [](const PTObject &ob) {
+    return ob.mesh && ob.mesh->contacts && ob.mesh->contacts->active(ob.materials);
+  });
+  bool cpu_only = has_volume_ || transitions;
   /* Round 331: the GPU kernel has no volumes yet - a scene with fog is traced on the CPU, and says so. */
   if (has_volume_ && !settings_.gpus.empty()) gpu_note_ = "a Volume (fog) material: traced on the CPU (the GPU kernel has no volumes yet)";
+  else if (transitions && !settings_.gpus.empty()) gpu_note_ = "Blockout material transitions use the CPU";
   else gpu_note_.clear();
   if (!settings_.gpus.empty() && gpu::available() && !cpu_only) sync_gpus();
   else if (cpu_only && !settings_.gpus.empty()) {  // (set aside, open, for the scene without fog: not torn down on every toggle)
@@ -984,6 +988,10 @@ const Material *PathTracer::surface_at(uint32_t object, uint32_t prim, float u, 
   const RenderMesh &rm = *ob.mesh;
   const uint32_t *tri = &rm.indices[(size_t)prim * 3];
   const float w = 1.0f - u - v;
+  sp.contacts = prim < rm.tri_face.size() ? rm.contacts.get() : nullptr;
+  sp.contact_normals = &normal_mats_[object];
+  sp.slots = ob.materials;
+  if (sp.contacts) sp.face = rm.tri_face[prim];
   sp.local_position = rm.positions[tri[0]] * w + rm.positions[tri[1]] * u + rm.positions[tri[2]] * v;
   sp.position = ob.model.point(sp.local_position);
   sp.local_normal = normalize(rm.normals[tri[0]] * w + rm.normals[tri[1]] * u + rm.normals[tri[2]] * v);
@@ -3459,6 +3467,11 @@ bool PathTracer::gpu_gather_on(const std::vector<int> &devices, int mode, const 
   if (hit) hit->clear();
   gpu_gather_waiting_ = false;
   if (origins.size() != dirs.size() || (mode != 1 && mode != 2)) return false;
+  for (const auto &ob : objects_)
+    if (ob.mesh && ob.mesh->contacts && ob.mesh->contacts->active(ob.materials)) {
+      if (error) *error = "Blockout material transitions use the CPU";
+      return false;
+    }
   if (!gpu::available() || devices.empty()) {
     if (error) *error = "no such GPU";
     return false;

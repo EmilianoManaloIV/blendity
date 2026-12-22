@@ -15,6 +15,7 @@
 using namespace bl;
 
 // Round 515's tests live in test_blockout_leaf.cpp (this file's object reached the MSVC section limit); run from run_blockout_tests below.
+void tests_round988();
 void tests_round515();
 void tests_round515_te();
 void tests_round547();  // (test_blockout_parts.cpp: round 547, the frame and the glass as objects, modifiers on every part)
@@ -13073,6 +13074,7 @@ static void tests_round482() {
     ed.command("blockout set material floor " + floor_mat);
     ed.command("blockout set material walls " + wall_mat);
     ed.command("blockout set texscale 0.8");
+    room->get<BlockoutPiece>()->material_blend = 0.12f;  // ADR 0207: derived only on the live object
     bo->get<Blockout>()->cell = 0.12f;
     r495_built(ed);
     ed.mark_changed_for_test("test scene");  // (hand-built: into the history first)
@@ -13088,6 +13090,7 @@ static void tests_round482() {
     bo = ed.scene().find(bo_id);
     CHECK(bo && !bo->get<Blockout>() && bo->get<BlockoutBaked>() && ed.undo_depth_for_test() == depth + 1);
     if (!bo || !bo->get<BlockoutBaked>()) return;
+    CHECK(before.contacts && !r495_mesh(*bo)->contacts);
     CHECK(r482_same_all(before, *r495_mesh(*bo)));
     CHECK(bo->get<MeshRenderer>()->materials == mats_before);
     CHECK(bo->children.size() == 1 && bo->children[0]->name == "Blockout Pieces" && !bo->children[0]->active && bo->children[0]->children.size() == 2);
@@ -13105,6 +13108,7 @@ static void tests_round482() {
     bo = ed.scene().find(bo_id);
     CHECK(bo && bo->get<Blockout>() && !bo->get<BlockoutBaked>() && ed.undo_depth_for_test() == depth + 2);
     if (!bo || !bo->get<Blockout>()) return;
+    CHECK(r495_mesh(*bo) && r495_mesh(*bo)->contacts);
     CHECK(bo->get<Blockout>()->cell == 0.12f && bo->get<Blockout>()->texture_scale == 0.8f && bo->get<Blockout>()->material[kClassFloor] == floor_mat &&
           bo->get<Blockout>()->material[kClassWalls] == wall_mat);
     CHECK(bo->children.size() == 2 && bo->children[0] == ed.scene().find(room_id) && bo->children[1] == ed.scene().find(door_id) && !r477_find(ed, "Blockout Pieces"));
@@ -27645,5 +27649,6 @@ void run_blockout_tests() {
   tests_round547();
   tests_round655_overlaps();
   tests_round926_clearance();
+  tests_round988();
   tests_round832_architecture();
 }

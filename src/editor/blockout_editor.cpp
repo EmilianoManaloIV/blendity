@@ -1746,7 +1746,7 @@ bool Editor::blockout_bake(GameObject &g) {
     return false;
   }
   blockout_jobs_wait(g.id);  // (the mesh the pieces make now, not the one before the last edit)
-  const MeshFilter *mf = g.get<MeshFilter>();
+  MeshFilter *mf = g.get<MeshFilter>();
   if (!mf || !mf->mesh || mf->mesh->face_count() == 0) {
     Log::warn("Bake to Mesh: '%s' has no mesh yet (no pieces, or the build was refused: see its status)", g.name.c_str());
     return false;
@@ -1781,6 +1781,12 @@ bool Editor::blockout_bake(GameObject &g) {
   bk->cell = b->cell, bk->method = b->method, bk->blend_detail = b->blend_detail, bk->default_wall = b->default_wall, bk->texture_scale = b->texture_scale;
   bk->slots_set = b->slots_set;
   for (int k = 0; k < kBlockoutClasses; k++) bk->material[k] = b->material[k];
+  // A baked mesh stores discrete slots. Keep the live contact table on Undo's original.
+  if (mf->mesh->contacts) {
+    MeshCopyBare bare;
+    mf->mesh = std::make_shared<Mesh>(*mf->mesh);
+    mf->mesh->touch();
+  }
   bk->mesh_hash = std::to_string(blockout_mesh_hash(*mf->mesh));
   GameObject *holder = scene_->create(kBlockoutPiecesName, &g);
   bk->pieces_id = std::to_string(holder->id);

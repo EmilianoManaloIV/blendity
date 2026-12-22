@@ -1768,6 +1768,9 @@ void Renderer3D::shade_deferred() {
     uint32_t ref = 0;
     bool valid = false, has_uv = false, has_tangent = false, highlighted = false;
     const DrawItem *item = nullptr;
+    const MaterialContacts *contacts = nullptr;
+    const Mat4 *contact_normals = nullptr;
+    uint32_t face = 0;
     const Material *mat = nullptr;
     const Material::Resolved *tex = nullptr;  // its textures, resolved once per flush
     float ox = 0, oy = 0;  // screen position of vertex 0: the planes' origin (keeps them precise)
@@ -1824,7 +1827,14 @@ void Renderer3D::shade_deferred() {
     const Mat4 &nm = normal_mats_[st.item];
     const uint32_t *tri = &rm.indices[(size_t)st.prim * 3];
     const Material *mat = item_material(it, st.prim, default_mat);
-    const bool material_changed = mat != T.mat;
+    const auto *contacts = st.prim < rm.tri_face.size() ? rm.contacts.get() : nullptr;
+    if (contacts) {
+      T.contact_normals = &nm;
+      T.face = rm.tri_face[st.prim];
+      if (T.face >= contacts->by_face.size() || contacts->by_face[T.face].empty()) contacts = nullptr;
+    }
+    const bool material_changed = mat != T.mat || contacts != T.contacts;
+    T.contacts = contacts;
     if (material_changed && T.streaming) {
       /* Plain PBR with empty image refs cannot leave an image for the stream. Keep
        * refreshing every other non-frozen material when the stream is active. */
@@ -1836,7 +1846,7 @@ void Renderer3D::shade_deferred() {
     if (material_changed || T.refresh_streamed) {
       T.mat = mat;
       T.tex = &mat->textures();  // (resolved before the parallel stages: a cached reference)
-      T.uniform = opt_.uniform_shading && material_uniform(*mat, *T.tex);
+      T.uniform = !T.contacts && opt_.uniform_shading && material_uniform(*mat, *T.tex);
       if (T.uniform) T.surface = evaluate_material(*mat, *T.tex, SurfacePoint{});
       T.live = false;
       for (int k = 0; k < 5; k++) T.live = T.live || T.tex->live[k] != nullptr;
@@ -1844,7 +1854,7 @@ void Renderer3D::shade_deferred() {
         if (const Material::Resolved *at = T.tex->axis_tx[axis])
           for (int k = 0; k < 5; k++) T.live = T.live || at->live[k] != nullptr;
       /* Box / Generated mappings and procedurals read the pixel's footprint too (task 0164). */
-      T.footprint = T.live || mat->mapping != (int)MaterialMapping::UV || mat->procedural != 0 || mat->axis_mode != 0;
+      T.footprint = T.contacts || T.live || mat->mapping != (int)MaterialMapping::UV || mat->procedural != 0 || mat->axis_mode != 0;
     }
     for (int k = 0; k < 3; k++) {
       T.p[k] = rm.positions[tri[k]];
@@ -2057,6 +2067,12 @@ void Renderer3D::shade_deferred() {
         Vec3 B = ratio(N, S);
         SurfacePoint sp;
         if (!T.uniform) {  // (texture space: only a material that varies over the surface reads it)
+          if (T.contacts) {
+            sp.contacts = T.contacts;
+            sp.contact_normals = T.contact_normals;
+            sp.face = T.face;
+            sp.slots = it.materials;
+          }
           sp.local_position = T.p[0] * B.x + T.p[1] * B.y + T.p[2] * B.z;
           sp.local_normal = normalize(T.n[0] * B.x + T.n[1] * B.y + T.n[2] * B.z);
           sp.local_bounds = T.bounds;
@@ -2084,10 +2100,14 @@ void Renderer3D::shade_deferred() {
         /* Live procedural textures (task 0031): the object-space size of this pixel, so a texture whose texel
          * is larger is evaluated here instead of magnified. Not for the reflective shadow map. */
         if (!rsm_out_ && T.footprint && !T.uniform) {  // (only a material that reads it: a pixel spared four lengths and two divisions)
-          sp.live_textures = T.live;
+          sp.live_textures = T.live || T.contacts;
           auto lp = [&](Vec3 b) { return T.p[0] * b.x + T.p[1] * b.y + T.p[2] * b.z; };
           auto wp = [&](Vec3 b) { return T.wp[0] * b.x + T.wp[1] * b.y + T.wp[2] * b.z; };
           const Vec3 bx = ratio(N + T.na, S + T.sa), by = ratio(N + T.nb, S + T.sb);
+          if (T.contacts) {
+            sp.contact_dx = lp(bx) - sp.local_position;
+            sp.contact_dy = lp(by) - sp.local_position;
+          }
           sp.footprint = std::max(length(lp(bx) - sp.local_position), length(lp(by) - sp.local_position));
           sp.world_footprint = std::max(length(wp(bx) - sp.position), length(wp(by) - sp.position));
           if (!finite_bits(sp.footprint) || !finite_bits(sp.world_footprint)) sp.footprint = sp.world_footprint = 0.0f, sp.live_textures = false;

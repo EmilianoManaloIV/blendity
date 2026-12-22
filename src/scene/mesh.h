@@ -255,6 +255,7 @@ struct MeshCaches : MeshCacheFields {
 };
 
 struct Mesh : MeshCaches {
+  std::shared_ptr<const MaterialContacts> contacts;  // derived, discarded on edit
   std::string name = "Mesh";
   std::vector<Vec3> positions;
   std::vector<uint32_t> face_offsets{0};  // size faces + 1
@@ -412,6 +413,7 @@ struct Mesh : MeshCaches {
    * caches, for the main thread: not safe to call from jobs while the mesh changes. */
   const VertexFaces &vertex_faces() const;
   void touch() {
+    contacts.reset();
     version++;
     edit_epoch::bump();  // (ADR 0115: the views' scene hash)
   }

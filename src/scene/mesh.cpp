@@ -1420,6 +1420,7 @@ const RenderMesh &Mesh::render_mesh(bool force_flat) const {
   if (skin_pose)
     if (const RenderMesh *posed = skinned_render_mesh(ci, force_flat, false)) return *posed;
   if (cache_version_[ci] == version && cache_deform_[ci] == deform_version && !cache_skinned_[ci]) return cache_[ci];
+  cache_[ci].contacts = deform_version ? nullptr : contacts;
   /* Only the positions changed since the build (a deform, an Edit Mode drag): follow them in place (ADR 0034). */
   const uint64_t topo = topology_serial();
   if (cache_version_[ci] != 0 && cache_topo_[ci] == topo && cache_flat_[ci] == flat && update_in_place(ci, flat)) {

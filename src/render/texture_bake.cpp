@@ -262,6 +262,12 @@ TextureBakeResult bake_textures(const Mesh &mesh, const Mat4 &model, const std::
           const float b1 = ((p[2].x - cx) * (p[0].y - cy) - (p[0].x - cx) * (p[2].y - cy)) / bt.area2;
           const float b2 = 1.0f - b0 - b1;
           SurfacePoint sp;
+          if (rm.contacts && (size_t)t < rm.tri_face.size()) {
+            sp.contacts = rm.contacts.get();
+            sp.contact_normals = &nm;
+            sp.face = rm.tri_face[t];
+            sp.slots = &materials;
+          }
           sp.local_position = rm.positions[tri[0]] * b0 + rm.positions[tri[1]] * b1 + rm.positions[tri[2]] * b2;
           sp.position = model.point(sp.local_position);
           sp.local_normal = normalize(rm.normals[tri[0]] * b0 + rm.normals[tri[1]] * b1 + rm.normals[tri[2]] * b2);

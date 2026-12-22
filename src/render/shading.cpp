@@ -81,12 +81,74 @@ bool material_uniform(const Material &m, const Material::Resolved &tx) {
   return !tx.base && !tx.metallic && !tx.roughness && !tx.emission && !tx.normal;
 }
 
+static bool compatible(const Material &a, const Material &b) {
+  return &a != &b && a.opaque() && b.opaque() && !a.shading_model && !b.shading_model && a.unlit == b.unlit;
+}
+
+static const Material &contact_material(const std::vector<MaterialPtr> &slots, uint32_t slot) {
+  if (slots.empty()) return *default_material();
+  const auto &m = slots[std::min<size_t>(slot, slots.size() - 1)];
+  return m ? *m : *default_material();
+}
+
+bool MaterialContacts::active(const std::vector<MaterialPtr> *slots) const {
+  if (!slots || slots->empty()) return false;
+  for (size_t i = 1; i < edges.size(); i += 2)
+    if (compatible(contact_material(*slots, edges[i-1].slot), contact_material(*slots, edges[i].slot))) return true;
+  return false;
+}
+
+static void blend_contact(const Material &m, const SurfacePoint &sp, SurfaceSample &s) {
+  if (!sp.slots || sp.face >= sp.contacts->by_face.size()) return;
+  const MaterialContact *best = nullptr;
+  float distance2 = 1.0f;
+  for (uint32_t id : sp.contacts->by_face[sp.face]) {
+    const auto &e = sp.contacts->edges[id];
+    const Vec3 v = sp.local_position - e.origin;
+    const Vec3 d = v - e.along * clampf(dot(v, e.along), 0.0f, e.extent);
+    const float d2 = dot(d, d) / (e.width * e.width);
+    if (d2 < distance2 && compatible(m, contact_material(*sp.slots, e.slot))) {
+      distance2 = d2;
+      best = &e;
+    }
+  }
+  if (!best) return;
+  auto project = [&](Vec3 d) { return best->du * dot(d, best->along) + best->dv * dot(d, best->across); };
+  SurfacePoint other = sp;
+  other.contacts = nullptr;
+  other.uv = best->uv + project(sp.local_position - best->origin);
+  other.duvdx = project(sp.contact_dx);
+  other.duvdy = project(sp.contact_dy);
+  // Invert the adjacent UV chart in the unfolded plane. Across points right of
+  // Along, so handedness is the opposite of the chart's determinant sign.
+  if (other.has_tangent) {
+    const float det = best->du.x * best->dv.y - best->du.y * best->dv.x;
+    const float sign = det < 0 ? -1.0f : 1.0f;
+    Vec3 t = (best->along * best->dv.y - best->across * best->du.y) * sign;
+    if (sp.contact_normals) t = sp.contact_normals->dir(t);
+    other.has_tangent = std::fabs(det) > 1e-12f;
+    if (other.has_tangent) other.tangent = Vec4(normalize(t), -sign);
+  }
+  const Material &mat = contact_material(*sp.slots, best->slot);
+  const auto t = evaluate_any(mat, mat.textures(), other);
+  // Half at the boundary from either side, with zero derivative at both ends.
+  const float f = 0.5f * (1.0f - distance2 * (3.0f - 2.0f * std::sqrt(distance2)));
+  s.albedo = lerp(s.albedo, t.albedo, f);
+  s.emission = lerp(s.emission, t.emission, f);
+  s.normal = normalize(lerp(s.normal, t.normal, f));
+  s.metallic = lerpf(s.metallic, t.metallic, f);
+  s.roughness = lerpf(s.roughness, t.roughness, f);
+  s.specular = lerpf(s.specular, t.specular, f);
+  s.exposure_occlusion = lerpf(s.exposure_occlusion, mat.exposure_occlusion, f);
+}
+
 SurfaceSample evaluate_material(const Material &m, const Material::Resolved &tx, const SurfacePoint &sp) {
   SurfaceSample s = evaluate_any(m, tx, sp);
   if (m.shading_model == 1) s.toon = &m;  // an axis material's parts shade by the parent's model
   if (m.liltoon()) s.lil = true;          // (round 402)
   if (m.shading_model == 2) s.handpainted = &m, s.unlit = true;  // (task 0247)
   s.exposure_occlusion = m.exposure_occlusion;  // (round 429)
+  if (sp.contacts) blend_contact(m, sp, s);
   return s;
 }
 
