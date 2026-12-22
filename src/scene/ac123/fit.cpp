@@ -227,10 +227,38 @@ std::string cache_options(const FitOptions &o) {
   return key;
 }
 
-// Project one depth slice at a time. A spanning floor or side panel must
-// not join front jambs to an unrelated rear wall. The opening detector
-// subdivides height within each slice. This conservatively reserves air
-// in recessed bays too, without asserting that a through route exists.
+// Reconcile depth slices only where a panel touches the end of the gap.
+// A detached wall must not hide a doorway, even with a floor spanning both.
+// Adaptive cuts may split one backing panel into several rectangles. Prove
+// full coverage of every height band before dropping automatic protection.
+bool backed_gap(const std::vector<Part> &boxes, const Part &gap, double depth, int side) {
+  const double left = gap.center.x - 0.5 * gap.size.x, right = gap.center.x + 0.5 * gap.size.x;
+  const double bottom = gap.center.y - 0.5 * gap.size.y, top = gap.center.y + 0.5 * gap.size.y;
+  struct Rect {
+    double x0, x1, y0, y1;
+  };
+  std::vector<Rect> panels;
+  for (const auto &p : boxes) {
+    if (p.center.z - side * 0.5 * p.size.z != depth) continue;
+    Rect r{p.center.x - 0.5 * p.size.x, p.center.x + 0.5 * p.size.x,
+           p.center.y - 0.5 * p.size.y, p.center.y + 0.5 * p.size.y};
+    if (r.x0 < right && r.x1 > left && r.y0 < top && r.y1 > bottom) panels.push_back(r);
+  }
+  std::sort(panels.begin(), panels.end(), [](Rect a, Rect b) { return a.x0 < b.x0; });
+  for (double y = bottom; y < top;) {
+    double x = left, next = top;
+    for (auto r : panels) {
+      if (r.y0 > y || r.y1 <= y) continue;
+      if (r.x0 > x) return false;
+      x = std::max(x, r.x1);
+      next = std::min(next, r.y1);
+    }
+    if (x < right) return false;
+    y = next;
+  }
+  return true;
+}
+
 bool wall_openings(std::vector<Part> boxes, bool across, std::vector<Part> &out,
                    const Cancellation &cancel) {
   auto exchange = [across](Part &p) {
@@ -245,6 +273,11 @@ bool wall_openings(std::vector<Part> boxes, bool across, std::vector<Part> &out,
     levels.push_back(p.center.z + 0.5 * p.size.z);
   }
   std::sort(levels.begin(), levels.end());
+  struct Gap {
+    Part opening;
+    double lo, hi;
+  };
+  std::vector<Gap> gaps;
   std::vector<Part> wall;
   for (size_t i = 1; i < levels.size(); ++i) {
     if (cancel.cancelled()) return false;
@@ -261,17 +294,34 @@ bool wall_openings(std::vector<Part> boxes, bool across, std::vector<Part> &out,
     if (wall.size() < 2) continue;
     auto map = detect_openings(wall);
     if (!map.complete) return false;
-    for (auto &opening : map.openings) {
-      opening.center.z = float((lo + hi) / 2);
-      opening.size.z = float(hi - lo);
-      if (!valid_part(opening) ||
-          std::abs(opening.center.z - (lo + hi) / 2) + std::abs(opening.size.z - (hi - lo)) / 2 >
-              kDistanceTolerance)
-        return false;
-      exchange(opening);
-      opening.id = out.size() + 1;
-      out.push_back(std::move(opening));
-    }
+    for (auto &opening : map.openings) gaps.push_back({std::move(opening), lo, hi});
+  }
+
+  // An unrelated box can split the same gap at any depth. Restore the
+  // continuous run before testing its two ends for backing.
+  auto frame = [](const Gap &g) {
+    const auto &p = g.opening;
+    return std::make_tuple(p.center.x, p.center.y, p.size.x, p.size.y);
+  };
+  std::sort(gaps.begin(), gaps.end(), [&](const Gap &a, const Gap &b) {
+    return frame(a) == frame(b) ? a.lo < b.lo : frame(a) < frame(b);
+  });
+  for (size_t i = 0; i < gaps.size(); ++i) {
+    if (cancel.cancelled()) return false;
+    auto &gap = gaps[i];
+    while (i + 1 < gaps.size() && gap.hi == gaps[i + 1].lo && frame(gap) == frame(gaps[i + 1]))
+      gap.hi = gaps[++i].hi;
+    auto &opening = gap.opening;
+    if (backed_gap(boxes, opening, gap.lo, -1) || backed_gap(boxes, opening, gap.hi, 1)) continue;
+    const double center = (gap.lo + gap.hi) / 2, width = gap.hi - gap.lo;
+    opening.center.z = float(center);
+    opening.size.z = float(width);
+    if (!valid_part(opening) ||
+        std::abs(opening.center.z - center) + std::abs(opening.size.z - width) / 2 > kDistanceTolerance)
+      return false;
+    exchange(opening);
+    opening.id = out.size() + 1;
+    out.push_back(std::move(opening));
   }
   return true;
 }

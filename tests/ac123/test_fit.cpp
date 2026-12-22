@@ -168,6 +168,63 @@ void run_ac123_fit_tests() {
     refused(ac::fit(in));
   });
 
+  test("ac123 fit: a raised window permits manual filling only with backing and no explicit protection", [] {
+    for (bool backed : {false, true}) {
+      auto in = cube_snapshot();
+      const float end = backed ? .25f : .5f;
+      // Front outer and inner loops, then rear outer and reveal end loops.
+      in.positions = {{-3, 0, -.5f}, {3, 0, -.5f}, {3, 4, -.5f}, {-3, 4, -.5f},
+                      {-1, 1, -.5f}, {1, 1, -.5f}, {1, 3, -.5f}, {-1, 3, -.5f},
+                      {-3, 0, .5f},  {3, 0, .5f},  {3, 4, .5f},  {-3, 4, .5f},
+                      {-1, 1, end},  {1, 1, end},  {1, 3, end},  {-1, 3, end}};
+      in.corner_verts.clear();
+      in.face_offsets = {0};
+      in.face_ids.clear();
+      auto quad = [&](uint32_t a, uint32_t b, uint32_t c, uint32_t d) {
+        in.corner_verts.insert(in.corner_verts.end(), {a, b, c, d});
+        in.face_offsets.push_back(uint32_t(in.corner_verts.size()));
+        in.face_ids.push_back(11 + in.face_ids.size());
+      };
+      for (uint32_t i = 0; i < 4; ++i) {
+        const auto j = (i + 1) % 4;
+        quad(i, i + 4, j + 4, j);
+        quad(i, j, j + 8, i + 8);
+        quad(j + 4, i + 4, i + 12, j + 12);
+        if (!backed) quad(i + 8, j + 8, j + 12, i + 12);
+      }
+      if (backed) {
+        quad(8, 9, 10, 11);
+        quad(15, 14, 13, 12);
+      }
+      in.token.source = ac::geometry_source(in);
+      auto profile = ac::profile_defaults(ac::ProfileId::Architecture);
+      profile.max_excess = 8;  // Allow filling the entire four cubic metre opening.
+      in.options = ac::encode_profile(profile);
+      auto preview = ac::fit(in);
+      CHECK(preview.status == ac::Status::Ready && !preview.compound.parts.empty());
+      if (preview.status != ac::Status::Ready || preview.compound.parts.empty()) continue;
+      CHECK(preview.protected_volumes.empty() == backed);
+
+      ac::Part wall;
+      wall.id = preview.compound.parts.front().id;
+      wall.manual = true;
+      wall.center = {0, 2, 0};
+      wall.size = {6, 4, 1};
+      preview.compound.parts = {wall};
+      if (backed) {
+        CHECK(one_box(ac::check_edited_fit(in, preview)));
+        ac::Part keep;
+        keep.id = 90;
+        keep.center = {0, 2, -.25f};
+        keep.size = {1, 1, .25f};
+        in.protected_volumes.push_back(keep);
+      }
+      auto blocked = ac::check_edited_fit(in, preview);
+      refused(blocked);
+      CHECK(!blocked.diagnostics.empty() && blocked.diagnostics.front().code == "protected");
+    }
+  });
+
   test("ac123 fit: a detached rear wall cannot hide a front opening from manual edit checks", [] {
     auto in = cube_snapshot();
     const auto cube = in;
