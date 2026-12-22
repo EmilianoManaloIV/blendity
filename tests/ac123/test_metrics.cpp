@@ -18,7 +18,7 @@ ac::Part box_part(uint64_t id, Vec3 center, Vec3 size) {
 // diagonals from the opening to the upper corners, without internal faces.
 ac::FitInput doorway() {
   ac::FitInput in;
-  in.work_limit = 1000000;
+  in.work_limit = in.byte_limit = 1000000;
   for (float z : {0.f, 1.f})
     in.positions.insert(in.positions.end(), {{0, 0, z}, {1, 0, z}, {1, 2, z}, {3, 2, z},
                                              {3, 0, z}, {4, 0, z}, {4, 3, z}, {0, 3, z}});
@@ -168,5 +168,85 @@ void run_ac123_metrics_tests() {
     refused(measure_fit(in, parts, true), ac::Status::BudgetExceeded);
     parts.front().size.x = -1;
     refused(measure_fit(doorway(), parts, true), ac::Status::Invalid);
+  });
+
+  test("0944: distance bounds distinguish a closed doorway from a narrow missing seam", [] {
+    auto in = doorway();
+    auto parts = frame_parts();
+    auto span = box_part(4, {2, 1.5f, .5f}, {4, 3, 1});
+    auto filled = fit_distance_bounds(in, {span}, true);
+    CHECK(filled.status == ac::Status::Ready && filled.missed == 0);
+    CHECK(filled.excess >= 1);  // The opening center is a metre from the frame.
+    span.trigger = true;
+    parts.push_back(span);
+    auto exact = fit_distance_bounds(in, parts, true);
+    CHECK(exact.status == ac::Status::Ready && exact.missed == 0 && exact.excess == 0);
+
+    // Every original vertex remains covered, but at mid-height the left
+    // jamb is 1/1024 m away from both physical halves.
+    constexpr float gap = 1.f / 1024;
+    parts[0] = box_part(1, {.5f, .5f - gap / 2, .5f}, {1, 1 - gap, 1});
+    parts.push_back(box_part(5, {.5f, 1.5f + gap / 2, .5f}, {1, 1 - gap, 1}));
+    auto split = fit_distance_bounds(in, parts, true);
+    CHECK(split.status == ac::Status::Ready && split.excess == 0);
+    CHECK(split.missed >= gap);
+  });
+
+  test("0944: ten millimetres of floor padding counts once regardless of footprint", [] {
+    for (float width : {1.f, 16.f}) {
+      ac::FitInput in;
+      in.work_limit = in.byte_limit = 10000;
+      in.positions = {{0, 0, 0}, {0, 0, 2}, {width, 0, 2}, {width, 0, 0}};
+      in.face_offsets = {0, 3, 6};
+      in.corner_verts = {0, 1, 2, 0, 2, 3};
+      in.face_ids = {1, 2};
+      auto floor = box_part(1, {width / 2, 0, 1}, {width, .02f, 2});
+      auto normal = fit_distance_bounds(in, {floor}, false);
+      CHECK(normal.status == ac::Status::Ready && normal.missed == 0);
+      CHECK_NEAR(normal.excess, .01, 1e-9);
+      floor.size.x += .02f;
+      floor.size.z += .02f;
+      auto corner = fit_distance_bounds(in, {floor}, false);
+      CHECK(corner.status == ac::Status::Ready && corner.missed == 0);
+      // Account for the float representation of the padded dimensions.
+      double dx = (double(floor.size.x) - width) / 2;
+      double dy = double(floor.size.y) / 2;
+      double dz = (double(floor.size.z) - 2) / 2;
+      CHECK_NEAR(corner.excess, std::sqrt(dx * dx + dy * dy + dz * dz), 1e-9);
+    }
+  });
+
+  test("0944: a sloping solid distinguishes its hull from its bounding box", [] {
+    ac::FitInput in;
+    in.work_limit = in.byte_limit = 10000;
+    in.positions = {{0, 0, 0}, {1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
+    in.corner_verts = {0, 2, 1, 0, 1, 3, 0, 3, 2, 1, 2, 3};
+    in.face_offsets = {0, 3, 6, 9, 12};
+    ac::Part hull;
+    hull.id = 1;
+    hull.shape = ac::Shape::Hull;
+    hull.hull.vertices = in.positions;
+    hull.hull.triangles = {{0, 2, 1}, {0, 1, 3}, {0, 3, 2}, {1, 2, 3}};
+    auto exact = fit_distance_bounds(in, {hull}, true);
+    CHECK(exact.status == ac::Status::Ready && exact.missed == 0 && exact.excess == 0);
+    auto box = fit_distance_bounds(in, {box_part(1, Vec3(.5f), Vec3(1.f))}, true);
+    CHECK(box.status == ac::Status::Ready && box.missed == 0);
+    CHECK_NEAR(box.excess, 2.0 / std::sqrt(3.0), 1e-9);
+  });
+
+  test("0944: interrupted distance checks cannot authorize a fit", [] {
+    auto in = doorway();
+    auto parts = frame_parts();
+    ac::Cancellation stop;
+    stop.cancel();
+    CHECK(fit_distance_bounds(in, parts, true, stop).status == ac::Status::Cancelled);
+    in.work_limit = 1;
+    CHECK(fit_distance_bounds(in, parts, true).status == ac::Status::BudgetExceeded);
+    in = doorway();
+    in.positions[0].x = 1000001.f;
+    CHECK(fit_distance_bounds(in, parts, true).status == ac::Status::Invalid);
+    in = doorway();
+    in.byte_limit = 1;
+    CHECK(fit_distance_bounds(in, parts, true).status == ac::Status::BudgetExceeded);
   });
 }

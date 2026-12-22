@@ -1,7 +1,7 @@
 # 0944: Auto Collider fit diagnostics
 
 - **Status:** in review
-- **Authorization:** Owner approved 0932 through 0970 on 2026-12-21, Hub dispatch 0944 and CI follow-up for #551 at f922bc7a.
+- **Authorization:** Owner approved 0932 through 0970 on 2026-12-21, Hub dispatch 0944 and CI follow-up for #551 at f922bc7a and Hub dimensional verification at e38af8a5.
 - **Requirements:** R-01, Q-01
 - **Decisions:** ADR 0196 and shared 0932 contract
 - **Implementation:** planning task for geometry
@@ -23,13 +23,17 @@ Identify a collider that covers the entire doorway surface while filling the ope
 2. Missing pieces increase missed area. Duplicate solids count overlap once per occupied cell. Triggers do not obstruct.
 3. Report sampling resolution and never certify continuous clearance. Unknown interiors, malformed data, exhausted work or cancellation cannot report success.
 4. Keep exact zero excess and overlap for a matching six-cell doorway, including shared triangle diagonals under different floating-point contraction modes. Retain positive excess and blocked center for the spanning box.
-5. Existing affected groups and editor remain green on the joined revision.
+5. Provide separate conservative upper bounds on missed and excess distance in local metres for 0958. Preserve diagnostic fractions, cubic metres and protection. Test equal padding on different footprints, corner displacement, gaps, cancellation and refusal on exhausted budgets.
+6. Existing affected groups and editor remain green on the joined revision.
 
 ## Tests and checks to run
 - Independent native fixtures for the cases above, plus isolated arithmetic and source checks. Hub runs registered tests and editor on Windows and Linux, geometry stress and full CI.
 - Reproduce [CI run 50954866594](https://github.com/EmilianoManaloIV/blendity/actions/runs/50954866594) with a focused parity check. Hub reruns joined tests.
+- Use isolated arithmetic and syntax checks only for the dimensional follow-up. Hub owns native verification.
 
 ## Risks and edge cases
+The joined gate compared fractions and cubic metres to metre limits. Keep the diagnostic grid independent of acceptance. Bound distance over convex regions by their vertices, partition orthogonal regions at boundary planes, and refuse missing proofs. Padding applies once and counts toward the final distance.
+
 Grid centers can miss narrow gaps and small solids. Require certified closed triangulated or planar convex faces for volume parity. Open input has no known excess.
 
 ## Documentation to update
@@ -43,3 +47,8 @@ Both Linux and macOS failed the exact six-cell doorway assertion. An isolated Cl
 multiply-add reproduced 1/9 cubic metre of false excess on the doorway and on a matching unit cube.
 Evaluating shared edges in a consistent direction with a relative roundoff tie rule restored exact zero.
 The independent cube regression exercises both triangle orders. Joined checks remain with Hub.
+
+### Distance bounds
+Architecture supplied 0.020 m missed and 0.010 m excess in the padded trace. The 0958 gate must compare those limits to fit_distance_bounds only on Ready. Existing diagnostics and explicit protection remain independent. A 10 mm per-axis expansion reaches 17.32 mm at a box corner. Refusal at the default limit is appropriate.
+
+The proof partitions orthogonal solids along source planes. Convex solids and convex planar sheets use supporting planes and edges. Enclosing boxes for curved and rotated shapes can overestimate the bound. Nonorthogonal concave sources without a proof return Unresolved. Independent fixtures cover missed seams, padding and resource limits. Native acceptance and joined integration remain with Hub.

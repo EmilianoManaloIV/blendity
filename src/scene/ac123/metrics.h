@@ -4,6 +4,16 @@
 #include "api.h"
 
 namespace bl::ac123 {
+struct FitDistanceBounds {
+  Status status = Status::Unresolved;
+  double missed = 0, excess = 0;
+};
+
+// Conservative directed Euclidean distances in local metres. Only Ready
+// authorizes a comparison. Supply the same analyzed surface as measure_fit.
+FitDistanceBounds fit_distance_bounds(const FitInput &input, const std::vector<Part> &parts, bool solid,
+                                      const Cancellation &cancel = {});
+
 struct FitMetrics {
   Status status = Status::Invalid;
   Observation observation = Observation::Unknown;
