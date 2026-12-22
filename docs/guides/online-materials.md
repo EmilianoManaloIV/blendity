@@ -27,7 +27,7 @@ The provider menu changes the next search without sending a request. **Materials
 - **Poly Haven** fetches its texture catalog for local keyword filtering. **Inspect Files** asks for the selected material's file list. **Download** checks that list again and saves supported diffuse, OpenGL normal, roughness and optional metalness maps with Poly Haven credit. [Poly Haven API terms and credit](https://polyhaven.com/our-api).
 - **Openverse images** sends the query to Openverse for Wikimedia Commons PNGs. **Inspect Files** asks Commons for the original file, dimensions and license. Only matching CC0 1.0 images can be saved. The image stays separate under Assets/Commons_ with its source record. No material is created. A link-only result cannot be downloaded here. Read the original page before reuse, especially for people, logos or other third-party rights. [Openverse terms](https://docs.openverse.org/terms_of_service.html) and [Commons file information](https://www.mediawiki.org/wiki/API:Imageinfo).
 
-**Source Page** opens the named provider in your browser. The selected provider, its download host and any upstream source you check can see your IP address and requested identifiers. Poly Haven and Commons results display source names in place of ambientCG thumbnails.
+**Source Page** opens the named provider in your browser. The selected provider, its download host and any upstream source you check can see your IP address and requested identifiers. Poly Haven and Openverse searches can also contact thumbnail hosts. Available previews appear above the title and **Source Page**. If a preview is missing, you can still open the source or use **Inspect Files** when available. A canceled or failed search keeps your previous page.
 
 ## Resolution and memory
 

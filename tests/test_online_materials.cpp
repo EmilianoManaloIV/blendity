@@ -34,6 +34,103 @@ const std::string archive0843 = "https://acg-download.struffelproductions.com/fi
 }  // namespace
 
 void tests_online_materials() {
+  test("0983: Poly Haven and Openverse cards show separate previews and inspect the clicked item", [] {
+    Editor ed;
+    ed.init_headless(960,640);
+    ed.record_buttons_for_test(true);
+    auto &u = ed.ui_mut_for_test();
+    Image image;
+    image.resize(960,640);
+    const int cell = u.px(180);
+    Recti grid{10,20,2*cell+u.px(14),600};
+    double now = 0;
+    for (auto provider : {online::Provider::Haven, online::Provider::Commons}) {
+      online::Result page;
+      for (int i = 0; i < 2; ++i) {
+        online::Tile t;
+        t.provider = provider;
+        t.id = std::to_string(i+1);
+        t.title = "Same name";
+        t.source = "https://example.invalid/" + t.id;
+        t.original = "candidate";
+        t.pixels.assign(128*128,0xff123456u+i);
+        page.tiles.push_back(t);
+      }
+      auto draw = [&](Recti hit = {}, bool press = false, bool busy = false) {
+        u.in = {};
+        u.in.mx = hit.x + hit.w/2;
+        u.in.my = hit.y + hit.h/2;
+        u.in.pressed[0] = u.in.down[0] = press;
+        u.in.released[0] = !hit.empty() && !press;
+        u.begin_frame(&image,now += 0.02);
+        auto action = online::draw_results(u,grid,page,busy);
+        u.end_frame();
+        return action;
+      };
+      draw();
+      const int x = grid.x+cell/2, y = grid.y+u.px(32);
+      CHECK(image.row(y)[x] == 0xff123456u);
+      CHECK(image.row(y)[x+cell] == 0xff123457u);
+      Recti source{}, inspect{};
+      for (const auto &c : u.controls) if (c.r.x >= grid.x+cell) {
+        if (c.label == "Source Page") source = c.r;
+        if (c.label == "Inspect Files") inspect = c.r;
+      }
+      CHECK(!source.empty() && !inspect.empty());
+      CHECK(source.y >= grid.y+u.px(128) && inspect.y >= source.bottom());
+      draw(source,true);
+      CHECK(draw(source).source == page.tiles[1].source);
+      draw(inspect,true);
+      CHECK(draw(inspect).inspect == 1);
+      draw(inspect,true,true);
+      CHECK(draw(inspect,false,true).inspect == -1);
+      page.tiles[1].inspected = true;
+      page.tiles[1].offers = {{1024,1048576,{}},{2048,2097152,{}}};
+      page.tiles[1].choice = 1;
+      draw();
+      Recti download{};
+      CHECK(ed.button_rect_for_test("Download 2.00 MiB",download));
+      draw(download,true);
+      CHECK(draw(download).download == 1);
+      CHECK(page.tiles[1].choice == 1);
+      page.tiles[0].pixels.clear();
+      page.tiles[1].pixels.resize(1);
+      draw();
+      CHECK(image.row(y)[x] != 0xff123456u && image.row(y)[x+cell] != 0xff123457u);
+      Recti full = grid;
+      grid.h = u.px(40);
+      page.tiles[0].pixels.assign(128*128,0xff765432u);
+      image.row(grid.bottom())[x] = 0xffaabbccu;
+      draw();
+      CHECK(image.row(y)[x] == 0xff765432u && image.row(grid.bottom())[x] == 0xffaabbccu);
+      grid = full;
+    }
+  });
+  test("0983: canceled and failed refresh keep the old page and successful navigation resets scroll", [] {
+    Editor ed;
+    ed.init_headless(960,640);
+    auto &u = ed.ui_mut_for_test();
+    online::Catalog catalog;
+    catalog.offset = 6;
+    catalog.query = "wood";
+    catalog.page.tiles.resize(1);
+    catalog.page.tiles.front().id = "previous";
+    const auto scroll = u.id("online_results");
+    u.scroll_to(scroll,200);
+    catalog.pending_query = "brick";
+    auto empty = online::browse(online::Provider::Haven,"brick",0,[](const std::string &, size_t) -> online::Reply {
+      return {200,R"({"wood":{"type":1}})"};
+    });
+    CHECK(empty.listed && empty.tiles.empty());
+    catalog.replace(u,empty,true);
+    catalog.replace(u,{"Search failed."},false);
+    CHECK(catalog.offset == 6 && catalog.query == "wood" && u.scroll_offset(scroll) == 200);
+    CHECK(catalog.page.tiles.size() == 1 && catalog.page.tiles.front().id == "previous");
+    catalog.replace(u,empty,false);
+    CHECK(catalog.offset == 0 && catalog.query == "brick" && catalog.page.tiles.empty());
+    CHECK(u.scroll_offset(scroll) == 0);
+  });
+
   test("0870: Commons grayscale and RGB transparency keys survive offline reopen", [] {
     using namespace online;
     const auto root = fs::join(test_dir(), "transparent0870");
