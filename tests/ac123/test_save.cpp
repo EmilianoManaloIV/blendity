@@ -122,6 +122,70 @@ void run_ac123_save_tests() {
     }
   });
 
+  test("0997: duplicated subtree colliders install under their own IDs through Undo, Redo and reopen", [] {
+    Editor ed;
+    ed.init_headless(900,600);
+    auto *root = ed.scene().create("Building997");
+    auto *folder = ed.scene().create("Wing997",root);
+    auto *wall = ed.scene().create("Wall997",folder);
+    const uint64_t original = wall->id;
+    auto mesh = primitives::cube(1);
+    wall->add<MeshFilter>()->mesh = mesh;
+    ac::FitInput input;
+    input.positions = mesh->positions;
+    input.face_offsets = mesh->face_offsets;
+    input.corner_verts = mesh->corner_verts;
+    auto expected = edited_set(original);
+    expected.source = ac::geometry_source(input);
+    ac::Exclusions exclusions;
+    exclusions.faces = {0,2};
+    auto *group = wall->add<CompoundColliderComponent>();
+    CHECK(ac::encode_compound(expected,group->data,exclusions));
+    ed.commit_change("Grouped advanced collider");
+    ed.select_for_test(root->id,false);
+    ed.command("duplicate");
+    const auto selected = ed.selected_objects_for_test();
+    CHECK(selected.size()==1 && selected[0]!=root);
+    if (selected.size()!=1 || selected[0]==root) return;
+    const auto *copy = selected[0];
+    CHECK(copy->children.size()==1 && copy->children[0]->children.size()==1);
+    if (copy->children.size()!=1 || copy->children[0]->children.size()!=1) return;
+    const auto copied = copy->children[0]->children[0]->id;
+    CHECK(copied!=original);
+    auto verify = [&](Scene &scene, uint64_t id) {
+      auto *owner = scene.find(id);
+      ac::Compound set;
+      CHECK(owner && ac::installed_compound(*owner,set));
+      if (!owner || !owner->get<CompoundColliderComponent>()) return;
+      auto local = expected;
+      local.owner = id;
+      check_set(set,local);
+      ac::Exclusions actual;
+      CHECK(ac::decode_compound(owner->get<CompoundColliderComponent>()->data,id,set,&actual));
+      CHECK(actual.faces==exclusions.faces);
+    };
+    verify(ed.scene(),original);
+    verify(ed.scene(),copied);
+    ed.command("undo");
+    CHECK(!ed.scene().find(copied));
+    verify(ed.scene(),original);
+    ed.command("redo");
+    verify(ed.scene(),original);
+    verify(ed.scene(),copied);
+    Scene reopened;
+    std::string error;
+    CHECK(load_scene_text(save_scene_text(ed.scene()),reopened,error));
+    verify(reopened,original);
+    verify(reopened,copied);
+    auto *changed = reopened.find(copied);
+    CHECK(changed && changed->get<MeshFilter>());
+    if (!changed || !changed->get<MeshFilter>()) return;
+    changed->get<MeshFilter>()->mesh = primitives::cube(2);
+    ac::Compound set;
+    CHECK(!ac::installed_compound(*changed,set));
+    verify(reopened,original);
+  });
+
   test("0952: installation requires current geometry, enabled compound and no single Collider", [] {
     Scene scene;
     auto *obj = scene.create("Current");
