@@ -7,7 +7,7 @@
 - Refresh keeps the current material if a native replacement contains invalid numbers.
 - A scene can reconstruct a missing material without replacing a file that returned. Project moves update axis material and toon texture paths across Undo.
 
-**Checks** Added temporary-project regressions for recovery, prefab instances, folder moves and Undo after refreshing a renamed material.
+**Checks** Added temporary-project regressions for recovery, prefab instances, folder moves and Undo after refreshing a renamed material. The Windows follow-up exercises FBX reimport with a matching source, persisted lilToon paths and Undo of a newly created cone.
 
 <!-- README -->
 after:   Recreated materials can be assigned at the original path

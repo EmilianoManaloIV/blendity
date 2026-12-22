@@ -140,7 +140,11 @@ static void tests_asset_recovery_0996() {
     CHECK(fs::write_file(model, export_fbx({item}, ExportOptions{})));
     const std::string file = resolve_asset_path("Assets/Materials/creature/Skin996.mat");
     const std::string unsupported = "blendity_material 2\n  Name Future\n";
-    CHECK(fs::make_dirs(fs::parent(file)) && fs::write_file(file, unsupported));
+    // A folder without a matching source belongs to another model. Import would
+    // intentionally choose "creature 2" and never read this unsupported file.
+    CHECK(fs::make_dirs(fs::parent(file)));
+    CHECK(fs::write_file(fs::join(fs::parent(file), ".import-source"), to_lower(fs::normalize(model)) + "\n"));
+    CHECK(fs::write_file(file, unsupported));
     ed.command("import " + model);
     ed.step_frame_headless();
     bool local = false;
@@ -149,7 +153,8 @@ static void tests_asset_recovery_0996() {
         if (m && m->name == "Skin996" && m->asset_path.empty()) local = true;
     });
     std::string disk;
-    CHECK(local && fs::read_file(file, disk) && disk == unsupported);
+    CHECK(local);
+    CHECK(fs::read_file(file, disk) && disk == unsupported);
   });
 
   test("0996 folder rename follows toon maps and axis materials in loaded assets and Undo copies", [] {
@@ -161,6 +166,7 @@ static void tests_asset_recovery_0996() {
     src.axis_mode = 1;
     src.axis_high = "Assets/Old/Stone.mat";
     src.axis_bottom = "Assets/Older/Snow.mat";
+    src.lil.on = true;  // Only an enabled lilToon block is serialized (ADR 0100).
     src.lil.matcap_tex.path = "Assets\\Old\\Color.png";
     src.lil.emission_blend_mask.path = "Assets/Old/Noise.ptex#mask";
     auto m = create_material_asset(src, "Assets/Surface.mat");
@@ -170,8 +176,10 @@ static void tests_asset_recovery_0996() {
     ed.command("assignmat Assets/Surface.mat 0");
     ed.step_frame_headless();
     CHECK(r485a::worn_by(ed, "Cube") == m);
-    ed.command("create Sphere");
+    CHECK(!ed.scene().find_by_name("Cone"));
+    ed.command("create Cone");
     ed.step_frame_headless();
+    CHECK(ed.scene().find_by_name("Cone"));
     ed.command("renameasset Assets/Old New");
     auto check = [&]() {
       CHECK(m->axis_high == "Assets/New/Stone.mat" && m->axis_bottom == "Assets/Older/Snow.mat");
@@ -180,16 +188,19 @@ static void tests_asset_recovery_0996() {
     check();
     ed.command("undo");
     ed.step_frame_headless();
-    CHECK(!ed.scene().find_by_name("Sphere") && r485a::worn_by(ed, "Cube") == m);
+    CHECK(!ed.scene().find_by_name("Cone"));
+    CHECK(r485a::worn_by(ed, "Cube") == m);
     check();
     std::string disk;
     Material saved;
     CHECK(fs::read_file(resolve_asset_path("Assets/Surface.mat"), disk) && load_material_text(disk, saved));
-    CHECK(saved.axis_high == m->axis_high && saved.lil.matcap_tex.path == m->lil.matcap_tex.path);
+    CHECK(saved.axis_high == m->axis_high && saved.axis_bottom == m->axis_bottom);
+    CHECK(saved.lil.on && saved.lil.matcap_tex.path == m->lil.matcap_tex.path);
+    CHECK(saved.lil.emission_blend_mask.path == m->lil.emission_blend_mask.path);
 
-    ed.command("create Sphere");
+    ed.command("create Cone");
     ed.step_frame_headless();
-    CHECK(ed.scene().find_by_name("Sphere"));
+    CHECK(ed.scene().find_by_name("Cone"));
     ed.command("renameasset Assets/Surface.mat Updated");
     CHECK(m->asset_path == "Assets/Updated.mat");
     saved.roughness = 0.25f;
@@ -199,7 +210,8 @@ static void tests_asset_recovery_0996() {
     CHECK(m->roughness == 0.25f);
     ed.command("undo");
     ed.step_frame_headless();
-    CHECK(!ed.scene().find_by_name("Sphere") && r485a::worn_by(ed, "Cube") == m);
+    CHECK(!ed.scene().find_by_name("Cone"));
+    CHECK(r485a::worn_by(ed, "Cube") == m);
     CHECK(m->roughness == 0.25f && fs::read_file(path, disk) && disk == edited);
   });
 }

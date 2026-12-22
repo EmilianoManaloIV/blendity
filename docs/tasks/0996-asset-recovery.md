@@ -23,3 +23,7 @@ Added five asset tests including ordinary model reimport over an unsupported mat
 A native file containing Roughness junk passes field matching and converts the value to zero. Verify against the real reader. Reject malformed or nonfinite numeric components before replacing a native material. Preserve existing generic scene parsing, unknown-field tolerance and correctly encoded assets. Exercise direct loading, refresh, and a valid repair after rejection.
 
 The isolated reader at 753ebcf1 accepted malformed roughness and replaced 0.25 with 0. The corrected reader passed the new direct regression and 15 probes including an old minimal file and a full material round trip. The probe used real material and scene IO code, with unrelated curve, ramp and layer hooks stubbed to abort. Hub owns the joined editor Refresh check.
+
+## Windows regression follow-up
+
+Four checks failed on the joined full build at 753ebcf1. Exercise a recognized FBX reimport folder, check the retained file separately from the local material, use a primitive absent from the default scene to observe Undo, and enable the serialized lilToon block when testing moved maps. Check persisted paths and shared material identity independently.
