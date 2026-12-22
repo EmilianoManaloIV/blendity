@@ -2254,7 +2254,10 @@ static void tests_round987_surfaces() {
   });
 }
 
+void tests_round992();
+
 void tests_round547() {
+  tests_round992();
   tests_round987_surfaces();
   tests_round547_leaf();
   tests_round547_objects();

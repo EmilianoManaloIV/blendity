@@ -13,12 +13,37 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <unordered_set>
 
 namespace bl {
 
 namespace {
 
 bool finite3_bits(Vec3 v) { return finite_bits(v.x) && finite_bits(v.y) && finite_bits(v.z); }
+
+// Resolve an organizational selection without crossing through unrelated components.
+// A selected piece denotes its owner. A group can reach several owners, each once.
+std::vector<GameObject *> command_blockouts(Scene &scene, const std::vector<GameObject *> &selection, bool allow_all) {
+  std::vector<GameObject *> roots;
+  std::unordered_set<GameObject *> visited, seen;
+  auto add = [&](GameObject *root) {
+    if (root && seen.insert(root).second) roots.push_back(root);
+  };
+  if (allow_all && selection.empty()) {
+    scene.for_each([&](GameObject &g) { if (g.get<Blockout>()) roots.push_back(&g); });
+    return roots;
+  }
+  std::vector<GameObject *> pending(selection.rbegin(),selection.rend());
+  while (!pending.empty()) {
+    GameObject *g = pending.back();
+    pending.pop_back();
+    if (!visited.insert(g).second) continue;
+    if (g->get<Blockout>()) add(g);
+    else if (g->get<BlockoutPiece>() || g->get<BlockoutLeaf>()) add(blockout_of_piece(*g));
+    else if (g->components.empty()) pending.insert(pending.end(),g->children.rbegin(),g->children.rend());
+  }
+  return roots;
+}
 
 /* Whether this part of the build ran by the exact path, the field path or both. */
 std::string path_text(const blockout::Report &r) {
@@ -2153,17 +2178,12 @@ void Editor::draw_blockout_piece_extras(GameObject &g, BlockoutPiece &bp, ui::La
 void Editor::blockout_apply_scale_command(const std::vector<std::string> &t) {
   const bool size = t.size() > 2 && to_lower(t[2]) == "size";
   if (t.size() > 2 && !size) return Log::warn("blockout applyscale [size]: Apply Scale to Pieces for the Blockouts, or Apply Scale to Size for the selected pieces");
+  const auto selected = selected_objects(false);
   std::vector<GameObject *> roots;
-  auto note = [&](GameObject *g) {
-    if (g && std::find(roots.begin(), roots.end(), g) == roots.end()) roots.push_back(g);
-  };
-  for (GameObject *g : selected_objects(false)) {
-    if (size) note(g->get<BlockoutPiece>() ? g : nullptr);
-    else note(g->get<Blockout>() ? g : blockout_of_piece(*g));
-  }
-  const bool nothing_selected = selected_objects(false).empty();
-  if (roots.empty() && !size && nothing_selected) scene_->for_each([&](GameObject &g) { if (g.get<Blockout>()) note(&g); });
-  if (roots.empty() && !size && !nothing_selected) return Log::warn("blockout applyscale: the selection holds no Blockout and no piece (select none to take every Blockout)");
+  if (size) {
+    for (GameObject *g : selected) if (g->get<BlockoutPiece>()) roots.push_back(g);
+  } else roots = command_blockouts(*scene_,selected,true);
+  if (roots.empty() && !size) return Log::warn("blockout applyscale: the selection holds no Blockout and no piece (select none to take every Blockout)");
   if (roots.empty()) return Log::warn("blockout applyscale size: select a piece first");
   if (!blockout_apply_scale(roots, size ? "Apply Scale to Size" : "Apply Scale to Pieces")) Log::info("blockout applyscale: no scale to move");
 }
@@ -2400,17 +2420,11 @@ bool Editor::blockout_material_path(const std::string &word, std::string &out) {
  * pieces (their own material, for the classes they have), else on the selected Blockouts - every one with none selected. One undo step. */
 void Editor::blockout_surface_command(const std::vector<std::string> &t) {
   const std::string key = to_lower(t[2]);
-  std::vector<GameObject *> blockouts;
+  const auto selected = selected_objects(false);
   std::vector<BlockoutPiece *> pieces;
-  auto note = [&](GameObject *o) {
-    if (o && std::find(blockouts.begin(), blockouts.end(), o) == blockouts.end()) blockouts.push_back(o);
-  };
-  for (GameObject *g : selected_objects(false)) {
-    if (BlockoutPiece *bp = g->get<BlockoutPiece>(); bp && blockout_of_piece(*g)) pieces.push_back(bp), note(blockout_of_piece(*g));  // (a piece stands for its own Blockout)
-    if (g->get<Blockout>()) note(g);
-  }
+  for (GameObject *g : selected)
+    if (BlockoutPiece *bp = g->get<BlockoutPiece>(); bp && blockout_of_piece(*g)) pieces.push_back(bp);
   if (key == "face") {
-    const auto selected = selected_objects(false);
     if (pieces.size() != 1 || selected.size() != 1 || t.size() != 7 || t[3].empty() ||
         t[3].find_first_not_of("0123456789") != std::string::npos)
       return Log::warn("Select one piece and use blockout set face <side> <material|none> <metres|0> <seam|-1>");
@@ -2435,10 +2449,10 @@ void Editor::blockout_surface_command(const std::vector<std::string> &t) {
     }
     return;
   }
-  if (key == "material" && t.size() > 3 && !pieces.empty()) blockouts.clear();  // (selected pieces: their own materials)
-  else pieces.clear();
-  if (blockouts.empty() && pieces.empty()) scene_->for_each([&](GameObject &g) { if (g.get<Blockout>()) blockouts.push_back(&g); });
-  if (blockouts.empty() && pieces.empty()) return Log::warn("blockout set %s: no Blockout in the scene", key.c_str());
+  if (key != "material") pieces.clear();
+  std::vector<GameObject *> blockouts;
+  if (pieces.empty()) blockouts = command_blockouts(*scene_,selected,true);
+  if (blockouts.empty() && pieces.empty()) return Log::warn("blockout set %s: no matching Blockout (clear selection for all)", key.c_str());
   bool changed = false;
   if (key == "texscale") {
     const std::string value = t.size() > 3 ? t[3] : "";
@@ -2578,13 +2592,12 @@ void Editor::blockout_command(const std::vector<std::string> &t) {
               "turn [quarters] (the selected wedges, stairs and arches a quarter turn round the surface's normal) | "
               "set material floor|walls|ceiling|outside|cut|solid|glass|leaf|roof <material or none> | set texscale <metres> | set style|frame|panes|glass|sillboard (a window's, round 498) | set style|frame|leaf|open|hinge|slide|drum (a door's, round 499) | leaf select|door (the selected doors' leaf objects, and back to the doors, round 515) | bake (the selected Blockout or a piece's; nothing selected bakes nothing) | unbake [force] (the selected baked objects; nothing selected unbakes nothing) | rebuild | wait | info");
   };
-  /* The Blockouts a command is about: the selected ones and the ones the selected pieces belong to; with none, every one. */
-  std::vector<GameObject *> targets;
-  auto note = [&](GameObject *g) {
-    if (g && std::find(targets.begin(), targets.end(), g) == targets.end()) targets.push_back(g);
+  // Only resolve roots for commands that use them. Keep the scene-wide query fallback.
+  auto query_roots = [&]() {
+    auto roots = command_blockouts(*scene_,selected_objects(false),true);
+    if (roots.empty()) roots = command_blockouts(*scene_,{},true);
+    return roots;
   };
-  for (GameObject *g : selected_objects(false)) note(g->get<Blockout>() ? g : blockout_of_piece(*g));
-  if (targets.empty()) scene_->for_each([&](GameObject &g) { if (g.get<Blockout>()) note(&g); });
   if (sub == "new") {
     create_object("Blockout");
   }
@@ -2615,7 +2628,8 @@ void Editor::blockout_command(const std::vector<std::string> &t) {
                        "a preset's: %s", blockout_preset_set_words());
     const bool detail_ok = value == "low" || value == "medium" || value == "high" || value == "0" || value == "1" || value == "2";
     if (key == "detail" && !detail_ok) return Log::warn("blockout set detail low|medium|high");
-    if (targets.empty()) return Log::warn("blockout set: no Blockout in the scene");
+    const auto targets = command_blockouts(*scene_,selected_objects(false),true);
+    if (targets.empty()) return Log::warn("blockout set: no matching Blockout (clear selection for all)");
     for (GameObject *g : targets) {
       Blockout *b = g->get<Blockout>();
       if (key == "cell") b->cell = (float)std::atof(value.c_str());
@@ -2626,6 +2640,7 @@ void Editor::blockout_command(const std::vector<std::string> &t) {
     update_blockouts(true);
   }
   else if (sub == "rebuild") {
+    const auto targets = query_roots();
     if (targets.empty()) return Log::warn("blockout rebuild: no Blockout in the scene");
     blockout_jobs_wait();  // (a running build would bring its cache back, and its hash would pass for the one asked for here)
     for (GameObject *g : targets) {
@@ -2641,12 +2656,9 @@ void Editor::blockout_command(const std::vector<std::string> &t) {
   }
   else if (sub == "join") blockout_join_command(t);  // (round 501: blockout_join.cpp)
   else if (sub == "bake") {  // (round 482)
-    std::vector<GameObject *> live;  // (the selected Blockouts and those of the selected pieces: with nothing selected nothing is baked - a bake is not one to run on everything)
-    const std::vector<GameObject *> sel = selected_objects(false);
-    for (GameObject *g : targets)
-      if (g->get<Blockout>() && std::any_of(sel.begin(), sel.end(), [&](GameObject *s) { return s == g || blockout_of_piece(*s) == g; })) live.push_back(g);
-    if (live.empty()) return Log::warn("blockout bake: select a Blockout (or one of its pieces) first");
-    for (GameObject *g : live) blockout_bake(*g);
+    const auto targets = command_blockouts(*scene_,selected_objects(false),false);
+    if (targets.empty()) return Log::warn("blockout bake: select a Blockout (or one of its pieces) first");
+    for (GameObject *g : targets) blockout_bake(*g);
   }
   else if (sub == "unbake") {
     const bool force = t.size() > 2 && to_lower(t[2]) == "force";
@@ -2662,6 +2674,7 @@ void Editor::blockout_command(const std::vector<std::string> &t) {
   }
   else if (sub == "info") {
     update_blockouts(true);  // (what a script changed since the last frame, asked for first)
+    const auto targets = query_roots();
     if (targets.empty()) return Log::info("blockout: no Blockout in the scene (blockout new makes one)");
     for (GameObject *g : targets) {
       Log::info("Blockout '%s':", g->name.c_str());
