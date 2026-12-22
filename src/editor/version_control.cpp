@@ -261,7 +261,11 @@ void run_git(State &s, Request request, std::string label) {
         s.history_selection.clear();
         s.history_page = 0;
         if (op == Op::Commit && result.ok) s.message.clear();
-        if (fresh) accept_status(s, std::move(*fresh));
+        if (fresh) {
+          const bool both_failed = !result.ok && !fresh->ok;
+          accept_status(s, std::move(*fresh));
+          if (both_failed) s.notice = result.error + "  Refresh failed. " + s.notice;
+        }
       }
       if (op == Op::ConflictVersions) s.conflict_reviewed = result.ok;
       if (op == Op::ApplySetup && result.ok) { s.setup = false; s.setup_url.clear(); }

@@ -144,7 +144,9 @@ void run_version_control_tests() {
         !p.click("Use current branch") || !p.type("Pull request title", "Lighting") ||
         !p.click("Review draft pull request")) return;
     CHECK(p.github_calls.empty());
-    if (!p.click("Confirm GitHub action") || p.github_calls.empty()) return;
+    if (!p.click("Confirm GitHub action")) return;
+    CHECK(p.github_calls.size() == 1);
+    if (p.github_calls.empty()) return;
     const auto &req = p.github_calls.back();
     CHECK(req.op == gh::Op::Draft && req.repo_url == p.repo && req.branch == "topic");
   });
@@ -161,6 +163,17 @@ void run_version_control_tests() {
     if (!p.click("Refresh status") || !p.click("Repository Setup") || !p.click("Preview repository setup")) return;
     CHECK(p.state().pending && p.state().pending->origin_url.empty());
     CHECK(p.github_calls.empty());
+  });
+  test("0975: show both the original failure and the failed status refresh", [] {
+    Panel p;
+    p.state().git_execute = [](const git::Request &q, const std::atomic<bool> *) {
+      git::Result result;
+      result.error = q.operation == git::Operation::Status ? "Status unavailable" : "Fetch refused";
+      return result;
+    };
+    if (!p.click("Branches and sync") || !p.click("Fetch") || !p.click("Confirm operation")) return;
+    CHECK(p.state().notice.find("Fetch refused") != std::string::npos);
+    CHECK(p.state().notice.find("Status unavailable") != std::string::npos);
   });
   test("0861: review identifies staged versions, hovering and cancelling do not commit or push", [] {
     Panel p;
