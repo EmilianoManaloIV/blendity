@@ -182,6 +182,178 @@ void run_ac123_inspector_tests() {
     CHECK(!shown("Advanced Preview") && !shown("Preview Colliders"));
   });
 
+  test("0956: keyboard route and part tools change only the pending preview", [] {
+    Editor ed;
+    ed.init_headless(800, 500);
+    ed.command("create Cube");
+    ed.step_frame_headless();
+    auto *g = ed.active_object_for_test();
+    CHECK(g && g->get<MeshFilter>());
+    if (!g || !g->get<MeshFilter>()) return;
+    const auto id = g->id;
+    auto &mesh = g->get<MeshFilter>()->mesh;
+    mesh_make_mutable(mesh);
+    const int first_right_face = mesh->face_count() + 1;
+    const Mesh copy = *mesh;
+    meshops::append_mesh(*mesh, copy, Mat4::translate({4, 0, 0}));
+    mesh->touch();
+    ed.commit_change("Two shells");
+    ed.step_frame_headless();
+    const auto depth = ed.undo_depth_for_test();
+    auto &c = ed.auto_colliders();
+    c.options.advanced = true;
+    c.options.radius = 0.4f;
+    CHECK(c.preview(ed, id));
+    auto count = [&] {
+      const auto *set = c.pending(id);
+      return set ? int(set->parts.size()) : 0;
+    };
+    auto finish = [&] {
+      for (int i = 0; i < 1000 && c.busy(); ++i) ed.step_frame_headless();
+      CHECK(!c.busy());
+    };
+    finish();
+    CHECK(count() == 2);
+    if (count() != 2) return;
+
+    // Draw the real controls on a tall canvas so no foldout needs scrolling.
+    ui::Context u;
+    u.record_buttons = true;
+    Image image;
+    image.resize(540, 1600);
+    int index = 1;
+    double now = 0;
+    auto frame = [&] {
+      u.begin_frame(&image, now += 0.1);
+      ui::Layout lay{{10, 10, 520, 1580}, 10};
+      draw_inspector(ed, u, lay, id, index);
+      u.end_frame();
+      u.in = {};
+    };
+    auto rect = [&](const char *label) {
+      for (const auto &control : u.controls)
+        if (control.label == label && control.tab_stop) return control.r;
+      return Recti{};
+    };
+    auto key = [&](int code) {
+      u.in.key_pressed[code] = true;
+      frame();
+      frame();
+    };
+    auto activate = [&](const char *label) {
+      frame();
+      auto r = rect(label);
+      CHECK(r.w > 0);
+      if (!r.w) return;
+      u.focus_first_in(r);
+      frame();
+      frame();
+      key(platform::KEY_SPACE);
+    };
+    auto &tools = c.options.tools;
+    frame();
+    CHECK(!rect("Split Box").w && !rect("Add Box").w && !rect("Check Supported Segment").w);
+    activate("Add, protect or exclude");
+    CHECK(tools.regions);
+    tools.face = first_right_face;
+    activate("Toggle Shell Exclusion");
+    finish();
+    CHECK(count() == 1 && index == 1);
+    if (count() != 1) return;
+    const auto original = c.pending(id)->parts.front();
+    CHECK_NEAR(original.center.x, 0.f, 1e-5f);
+    tools.face = 1;
+    activate("Toggle Shell Exclusion");
+    CHECK(!c.busy() && count() == 1 && c.status.find("Keep at least") != std::string::npos);
+
+    activate("Route clearance");
+    CHECK(tools.route);
+    key(platform::KEY_TAB);
+    u.in.text = "-3";
+    frame();
+    key(platform::KEY_ENTER);
+    CHECK_NEAR(tools.start.x, -3.f, 1e-5f);
+    tools.start = {-3, 0, 0};
+    tools.end = tools.start;
+    frame();
+    CHECK(!rect("Check Supported Segment").w && !rect("Require Segment Until Apply").w);
+    tools.end.x = 3;
+    activate("Check Supported Segment");
+    CHECK(c.status.find("Blocked") == 0 && c.status.find("part #") != std::string::npos);
+    activate("Require Segment Until Apply");
+    CHECK(c.status.find("unchanged") != std::string::npos);
+    tools.start.z = tools.end.z = original.size.z * .5f + c.options.radius + .02f;
+    activate("Check Supported Segment");
+    CHECK(c.status.find("Caution") == 0);
+    tools.start.z = tools.end.z = 4;
+    activate("Check Supported Segment");
+    CHECK(c.status.find("Clear / clearance") == 0);
+    // A changed avatar makes this snapshot stale before the next editor tick.
+    c.options.radius = .45f;
+    activate("Check Supported Segment");
+    CHECK(c.status.find("Unknown") == 0);
+    c.options.radius = .4f;
+    activate("Require Segment Until Apply");
+    CHECK(c.status.find("required until") != std::string::npos);
+    auto clearance_count = [&] {
+      int n = 0;
+      for (const auto &sample : c.overlay.samples)
+        if (sample.mode == OverlayMode::Clearance) ++n;
+      return n;
+    };
+    CHECK(clearance_count() == 2);
+    activate("Check Supported Segment");
+    CHECK(clearance_count() == 4);
+    u.focus_request(u.id("Start feetx"));
+    frame();
+    frame();
+    u.in.text = "-2";
+    frame();
+    key(platform::KEY_ENTER);
+    CHECK_NEAR(tools.start.x, -2.f, 1e-5f);
+    CHECK(c.overlay.mode == OverlayMode::Collision);
+    c.overlay.mode = OverlayMode::Clearance;
+    frame();
+    CHECK(clearance_count() == 2);  // Only the required endpoints survive.
+
+    activate("Route clearance");
+    CHECK(!tools.route && !rect("Check Supported Segment").w);
+
+    activate("Split, merge or delete");
+    CHECK(tools.parts && !rect("Delete Pending Part").w);
+    activate("Lock part");
+    CHECK(count() == 1 && c.pending(id)->parts.front().locked && !rect("Split Box").w);
+    activate("Lock part");
+    activate("Split Box");
+    CHECK(count() == 2);
+    if (count() != 2) return;
+    const auto second = c.pending(id)->parts.back().id;
+    index = 2;
+    tools.other = 1;
+    activate("Merge Boxes");
+    CHECK(count() == 1 && index == 1 && c.pending(id)->parts.front().id == second);
+
+    tools.low = {0, 0, 0};
+    tools.high = {0, 1, 1};
+    frame();
+    CHECK(!rect("Add Box").w && !rect("Protect Empty Box").w);
+    tools.high = {.05f, .05f, .05f};
+    activate("Add Box");
+    CHECK(count() == 2 && index == 2);
+    activate("Merge Boxes");
+    CHECK(count() == 2 && index == 2 && c.status.find("touching faces") != std::string::npos);
+    activate("Delete Pending Part");
+    CHECK(count() == 1 && index == 1 && c.pending(id)->parts.front().id == second);
+    tools.low = {-5, 0, 0};
+    tools.high = {-4, 1, 1};
+    c.overlay.mode = OverlayMode::Collision;
+    activate("Protect Empty Box");
+    CHECK(c.overlay.mode == OverlayMode::Clearance);
+    activate("Cancel and Return to Basic");
+    CHECK(!c.options.advanced && !c.pending(id) && !c.busy());
+    CHECK(!ed.scene().find(id)->get<CompoundColliderComponent>() && ed.undo_depth_for_test() == depth);
+  });
+
   test("0956: editor OBJ exports named parts once and preserves files on stale geometry", [] {
     Editor ed;
     ed.init_headless(1200, 900);

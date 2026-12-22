@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 
+#include "../../core/math.h"
+
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -13,10 +15,20 @@ namespace ac123 {
 struct Part;
 bool edit_part(ui::Context &, ui::Layout &, Part &);
 
+// Transient controls. Never put these in the fit key or serialized options.
+struct InspectorTools {
+  bool route = false, parts = false, regions = false, limits = false;
+  Vec3 start{0, 0, -1}, end{0, 0, 1};
+  Vec3 low{-0.5f, -0.5f, -0.5f}, high{0.5f, 0.5f, 0.5f};
+  int axis = 0, other = 2, face = 1;
+  float snap = 0;
+};
+
 struct InspectorOptions {
   int preset = 0, limit = 32;
   float padding = 0, radius = 0.3f, height = 1.8f;
   bool advanced = false, failures_only = false;
+  InspectorTools tools;
 };
 
 void choose_preset(InspectorOptions &options, int preset);
