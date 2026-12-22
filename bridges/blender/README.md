@@ -70,3 +70,11 @@ blender -b --factory-startup --python-exit-code 1 -P bridges/blender/smoke_test.
 A doorway arrives as one JSON property named `blendity_collider` on the linked object. Read the parts list even though the legacy shape says none. Each entry keeps its decimal part ID, local centre, full size, XYZW rotation, radius and total height in Live Link coordinates (metres, glTF Y up). To convert into Blender space use (x, -z, y) for positions, (x, z, y) for dimensions and (w, x, -z, y) for quaternions.
 
 This is metadata only. No compound rigid bodies or preview objects are created. The next valid snapshot replaces the whole property. A malformed compound, removal or explicit negative presence flag clears it. The smoke test exercises reconnect and preserves unrelated children. The reserved custom property is managed by the bridge.
+
+### Version 2 snapshots
+
+The bridge advertises metadata mode. For a v2 set, parse the same property as JSON and look for `t` equal to `colliderSet` and `v` equal to 2. The snapshot keeps the owner ID, sequence, source fingerprint, motion and complete local parts. Keep decimal string IDs intact. Hull vertices are part-local, with zero-based triangle indices. Apply the part rotation and centre before the linked object's transform.
+
+Motion, triggers, physics materials, layers and masks are recorded only. Blender does not simulate them. A newer removal or unavailable record clears the property. A conflicting sequence or malformed v2 event stops the connection for a fresh sync. The last saved data may be stale until then.
+
+Run `blender -b --factory-startup --python-exit-code 1 -P bridges/blender/ac123_test.py` to replay replacements and deletion across a temporary file save and reopen.

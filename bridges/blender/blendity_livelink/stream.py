@@ -2,6 +2,16 @@
 """blendity-livelink/1 framing (docs/LIVELINK.md): one JSON object a line, then the "bin" bytes it announces.
 Pure Python, so it reads a socket and a recorded stream file alike."""
 import json
+import re
+
+_COLLIDER = re.compile(rb'[ \t\r]*\{[ \t\r]*"t"[ \t\r]*:[ \t\r]*"colliderSet"')
+
+
+def _unique(pairs):
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError("duplicate Live Link field")
+    return obj
 
 
 class Stream:
@@ -20,9 +30,20 @@ class Stream:
     def next_message(self):
         """The next complete message, or None until more bytes arrive."""
         nl = self._buf.find(b"\n", self._pos)
+        size = (len(self._buf) if nl < 0 else nl) - self._pos
+        collider = _COLLIDER.match(self._buf, self._pos) is not None
+        if collider and size > (1 << 20):
+            raise ValueError("oversized colliderSet")
         if nl < 0:
             return None
-        msg = json.loads(bytes(self._buf[self._pos:nl]).decode("utf-8"))
+        text = self._buf[self._pos:nl].decode("utf-8")
+        msg = json.loads(text, object_pairs_hook=_unique if collider else None)
+        if isinstance(msg, dict) and msg.get("t") == "colliderSet":
+            if size > (1 << 20) or "bin" in msg:
+                raise ValueError("invalid colliderSet framing")
+            # Older streams contain repeated keys in unrelated messages.
+            if not collider:
+                msg = json.loads(text, object_pairs_hook=_unique)
         need = int(msg.get("bin", 0)) if isinstance(msg, dict) else 0
         end = nl + 1 + need
         if len(self._buf) < end:

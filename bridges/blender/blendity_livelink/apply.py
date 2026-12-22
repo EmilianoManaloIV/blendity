@@ -15,6 +15,7 @@ import bpy
 import numpy as np
 from mathutils import Matrix, Quaternion, Vector
 
+from . import ac123
 from .glb import MeshData
 
 COLLECTION = "Blendity Live Link"
@@ -117,6 +118,7 @@ class Applier:
         self.lights = {}      # id -> its last light message (the area's power follows the object's scale)
         self.seen = None      # ids met during a sync (None: not in one)
         self.playing = False
+        self.collider_events = {}
         self.counts = {}
         self.collection = self._collection()
         self._adopt_existing()
@@ -178,6 +180,7 @@ class Applier:
             print("Blendity Live Link: unknown protocol", msg.get("protocol"))
 
     def on_sync(self, msg, att):
+        self.collider_events.clear()
         self.seen = set()
         self.playing = bool(msg.get("playing", False))
 
@@ -207,7 +210,7 @@ class Applier:
         if data is None:
             obj.empty_display_type = "ARROWS" if kind == "armature" else "SPHERE" if "bone_of" in msg else "PLAIN_AXES"
             obj.empty_display_size = 0.05 if "bone_of" in msg else 0.5
-        obj["blendity_id"] = oid
+        obj["blendity_id"] = oid if oid < 2**31 else str(oid)
         obj["blendity_kind"] = kind
         self.collection.objects.link(obj)
         obj.rotation_mode = "QUATERNION"
@@ -670,6 +673,30 @@ class Applier:
             lv.data.materials.clear()
             for m in obj.data.materials:
                 lv.data.materials.append(m)
+
+    def on_colliderSet(self, msg, att):
+        oid = msg.get("id")
+        previous = self.collider_events.get(oid) if type(oid) is int else None
+        try:
+            event = ac123.snapshot(msg, previous, att)
+        except ValueError:
+            print("Blendity collider rejected", oid, msg.get("seq"), "invalid or conflicting snapshot")
+            raise
+        if event is None:
+            return
+        obj = self._get(oid)
+        if obj is None:
+            raise ValueError("colliderSet without linked owner %s, reconnect for a fresh sync" % oid)
+        if msg["op"] == "set":
+            obj["blendity_collider"] = event[1]
+            for child in [c for c in obj.children if _collider_preview(c, self.collection)]:
+                _drop_object(child)
+            status = "metadata only"
+        else:
+            self.on_collider({"id": oid, "shape": "none"}, b"")
+            status = "removed " + msg.get("reason", "")
+        self.collider_events[oid] = event
+        print("Blendity collider", oid, event[0], status)
 
     def on_collider(self, msg, att):
         """A collider: a custom property (for an export) and, for a box or sphere, a wire empty where it is."""
