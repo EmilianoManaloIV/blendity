@@ -326,6 +326,43 @@ bool wall_openings(std::vector<Part> boxes, bool across, std::vector<Part> &out,
   return true;
 }
 
+// Only the adaptive source boxes can consume automatic air, and only by
+// the requested padding. Leave unbounded faces (e.g. a tunnel mouth) intact.
+// Subsequent candidates and manual edits must respect this same residual.
+bool padded_opening(Part &gap, const std::vector<Part> &boxes, float padding) {
+  double lower[3]{}, upper[3]{};
+  for (const Part &box : boxes) {
+    double from_low[3], from_high[3];
+    bool near = true;
+    for (int i = 0; i < 3; ++i) {
+      double delta = double(gap.center[i]) - box.center[i];
+      double half = (double(gap.size[i]) + box.size[i]) / 2;
+      from_low[i] = delta - half;
+      from_high[i] = -delta - half;
+      if (std::abs(delta) >= half + padding) near = false;
+    }
+    if (!near) continue;
+    for (int i = 0; i < 3; ++i) {
+      if (from_low[i] >= -kDistanceTolerance)
+        lower[i] = std::max(lower[i], padding - std::max(0.0, from_low[i]));
+      if (from_high[i] >= -kDistanceTolerance)
+        upper[i] = std::max(upper[i], padding - std::max(0.0, from_high[i]));
+    }
+  }
+  Part residual = gap;
+  for (int i = 0; i < 3; ++i) {
+    const double size = gap.size[i] - lower[i] - upper[i];
+    const double center = gap.center[i] + (lower[i] - upper[i]) / 2;
+    residual.size[i] = float(size);
+    residual.center[i] = float(center);
+    if (std::abs(residual.center[i] - center) + std::abs(residual.size[i] - size) / 2 > kDistanceTolerance)
+      return false;
+  }
+  if (!valid_part(residual)) return false;
+  gap = std::move(residual);
+  return true;
+}
+
 bool convex(const FitInput &in, const Cancellation &cancel) {
   if (in.positions.size() > in.work_limit / in.face_offsets.size()) return false;
   for (size_t f = 1; f < in.face_offsets.size(); ++f) {
@@ -490,11 +527,26 @@ FitResult fit(const FitInput &in, const Cancellation &cancel, const FitOptions &
         return failure(in, Status::Unresolved, "openings", "Split the mesh into individual walls.");
       }
       // Run the producer's float-storage and displacement checks with
-      // padding enabled, keeping the original opening map above.
+      // padding enabled, keeping the residual for all later checks.
       if (in.padding) {
+        for (Part &gap : protected_space) {
+          if (cancel.cancelled()) return cancelled_fit(in);
+          if (!padded_opening(gap, cells.compound.parts, in.padding))
+            return failure(in, Status::Unresolved, "protected", "Reduce padding to keep the opening clear.", &gap);
+        }
         surface.limit = kMaxParts;
         cells = adaptive_fit(surface, cancel, o.resolution);
         surface.limit = in.limit;
+        // Adjacent offset openings can lose a strip of protection where
+        // their padded shoulders meet. Also project the final cuts across
+        // those joins. Keep the original residuals so a vanished opening
+        // can never be accepted merely because it no longer projects.
+        if (cells.status == Status::Ready &&
+            (!wall_openings(cells.compound.parts, false, protected_space, cancel) ||
+             !wall_openings(cells.compound.parts, true, protected_space, cancel))) {
+          if (cancel.cancelled()) return cancelled_fit(in);
+          return failure(in, Status::Unresolved, "openings", "Reduce padding or split the mesh into walls.");
+        }
       }
     }
     consider(std::move(cells));

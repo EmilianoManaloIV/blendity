@@ -168,6 +168,45 @@ void run_ac123_fit_tests() {
     refused(ac::fit(in));
   });
 
+  test("ac123 fit: padding reserves the residual doorway and rejects further intrusion", [] {
+    for (int width : {659, 660, 661, 20, 21}) {
+      auto in = cube_snapshot();
+      const auto other = in;
+      for (auto p : other.positions) in.positions.push_back(p + Vec3(.5f + width / 1000.f, 0, 0));
+      for (auto i : other.corner_verts) in.corner_verts.push_back(i + 8);
+      for (auto i : other.face_offsets)
+        if (i) in.face_offsets.push_back(i + 24);
+      for (auto id : other.face_ids) in.face_ids.push_back(id + 6);
+      in.token.source = ac::geometry_source(in);
+      auto profile = ac::profile_defaults(ac::ProfileId::Architecture);
+      in.padding = profile.padding = .01f;
+      profile.max_excess = .020;
+      in.options = ac::encode_profile(profile);
+      auto r = ac::fit(in);
+      if (width <= 21) {
+        refused(r);
+        CHECK(!r.diagnostics.empty() && r.diagnostics.front().code == "protected");
+        continue;
+      }
+      CHECK(r.status == ac::Status::Ready && !r.protected_volumes.empty());
+      if (r.status != ac::Status::Ready || r.protected_volumes.empty()) continue;
+      for (const auto &air : r.protected_volumes) {
+        CHECK_NEAR(air.size.x, (width - 20) / 1000.f, 1e-6);
+        CHECK_NEAR(air.center.x, .5f + width / 2000.f, 1e-6);
+      }
+      CHECK_NEAR(r.protected_volumes.front().size.z, .5f, 1e-6);
+      auto &parts = r.compound.parts;
+      auto left = std::find_if(parts.begin(), parts.end(), [](const auto &p) { return p.center.x < .5f; });
+      CHECK(left != parts.end());
+      if (left == parts.end()) continue;
+      left->manual = true;
+      left->center.x += .001f;
+      auto blocked = ac::check_edited_fit(in, r);
+      refused(blocked);
+      CHECK(!blocked.diagnostics.empty() && blocked.diagnostics.front().code == "protected");
+    }
+  });
+
   test("ac123 fit: a raised window permits manual filling only with backing and no explicit protection", [] {
     for (bool backed : {false, true}) {
       auto in = cube_snapshot();
