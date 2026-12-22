@@ -441,6 +441,9 @@ void run_ac123_wire_tests() {
     auto retired = wire_encode(e, small);
     CHECK(retired.unsupported && wire_decode(retired.line, decoded, error));
     CHECK(decoded.op == WireOp::Unavailable && decoded.parts.empty());
+    for (uint64_t id = 157; id <= 3200; ++id) e.parts.push_back(box(id, {}, {1, 1, 1}));
+    const auto dense = wire_encode(e, large);
+    CHECK(!dense.unsupported && wire_decode(dense.line, decoded, error) && decoded.parts.size() == 3200);
     e.parts = {box(1, {}, {1, 1, 1}), box(1, {}, {2, 2, 2})};
     CHECK(wire_encode(e, caps).line.empty());
 

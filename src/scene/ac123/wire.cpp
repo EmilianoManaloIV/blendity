@@ -65,13 +65,14 @@ bool quoted(const std::string &s, size_t &i) {
 // truncated containers, so require complete delimiters, valid escapes and JSON numbers here.
 bool tokens(const std::string &s) {
   if (!utf8(s)) return false;
-  int depth = 0, count = 0;
+  // parse() already bounds the input by bytes. Counting punctuation as
+  // tokens rejected valid large sets well before the negotiated byte limit.
+  int depth = 0;
   bool integral = false;
   auto digit = [&](size_t i) { return i < s.size() && s[i] >= '0' && s[i] <= '9'; };
   for (size_t i = 0; i < s.size();) {
     char c = s[i++];
     if (c == ' ' || c == '\t') continue;
-    if (++count > 160000) return false;
     if (c == '{' || c == '[') {
       if (++depth > 10) return false;
     } else if (c == '}' || c == ']') {
