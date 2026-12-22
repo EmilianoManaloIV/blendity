@@ -390,7 +390,7 @@ bool original_png(const std::string &address) {
 bool whole(double n, size_t limit) { return n > 0 && n <= double(limit) && n == std::floor(n); }
 bool cc0(const std::string &s) {
   for (auto prefix : {"https://creativecommons.org/publicdomain/zero/1.0/", "http://creativecommons.org/publicdomain/zero/1.0/"})
-    if (s == prefix || s == std::string(prefix)+"deed.en") return true;
+    if (s == prefix || s == std::string(prefix)+"deed.en" || s == std::string(prefix)+"deed.en/") return true;
   return false;
 }
 std::string failure(const Reply &r) {
@@ -425,7 +425,8 @@ Result browse(Provider p, const std::string &query, int offset, const Get &get) 
     for (unsigned char c : query) q += c && std::strchr(letters,c) ? std::string(1,char(c)) : strprintf("%%%02X",unsigned(c));
     auto res = get("https://api.openverse.org/v1/images/?q="+q+"&license=cc0&source=wikimedia&extension=png&page_size=6&page="+
                    std::to_string(offset/6+1),mib);
-    if (!metadata(res,mib,doc) || doc["results"].size() > 6) return {failure(res)};
+    if (!metadata(res,mib,doc)) return {failure(res)};
+    if (doc["results"].type != Json::Arr || doc["results"].size() > 6) return {"Unexpected catalog response."};
     r.more = doc["page_count"].number() > offset/6+1;
     for (const auto &i : doc["results"].arr) {
       auto page = i["foreign_landing_url"].str;
@@ -437,7 +438,14 @@ Result browse(Provider p, const std::string &query, int offset, const Get &get) 
       tile.source = page;
       tile.title = i["title"].str.substr(0,160);
       if (i["license"].str == "cc0" && i["license_version"].str == "1.0" && cc0(i["license_url"].str) &&
-          original_png(i["url"].str)) tile.original = i["url"].str;
+          original_png(i["url"].str)) {
+        tile.original = i["url"].str;
+        // Wikimedia's 250px rendition keeps search independent of the full
+        // download. Restrict the host and filename to the verified PNG path.
+        const auto path = tile.original.substr(std::strlen(uploads));
+        const auto file = path.substr(path.rfind('/') + 1);
+        load_preview(tile, std::string(uploads) + "thumb/" + path + "/250px-" + file, get);
+      }
       r.tiles.push_back(std::move(tile));
     }
   }

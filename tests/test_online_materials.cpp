@@ -234,10 +234,15 @@ void tests_online_materials() {
     auto png = solid(256,128);
     const std::string original = "https://upload.wikimedia.org/wikipedia/commons/a/ab/Tile.png";
     std::string license = "CC-BY", url = original;
+    int previews = 0;
     int files = 0;
     auto get = [&](const std::string &address,size_t) -> Reply {
       if (address.find("https://api.openverse.org/")==0)
         return {200,R"({"results":[{"source":"wikimedia","foreign_landing_url":"https://commons.wikimedia.org/w/index.php?curid=123","url":"https://upload.wikimedia.org/wikipedia/commons/a/ab/Tile.png","license":"cc0","license_version":"1.0","license_url":"https://creativecommons.org/publicdomain/zero/1.0/"}]})"};
+      if (address=="https://upload.wikimedia.org/wikipedia/commons/thumb/a/ab/Tile.png/250px-Tile.png") {
+        ++previews;
+        return {200,solid(250,125)};
+      }
       if (address.find("https://commons.wikimedia.org/w/api.php?")==0)
         return {200,R"({"query":{"pages":[{"pageid":123,"imageinfo":[{"mime":"image/png","url":")"+url+
                     R"(","width":256,"height":128,"size":)"+std::to_string(png.size())+
@@ -251,6 +256,7 @@ void tests_online_materials() {
     CHECK(page.tiles.size()==1);
     if (page.tiles.empty()) return;
     auto t = page.tiles.front();
+    CHECK(previews == 1 && t.pixels.size() == 128 * 128);
     auto link = inspect(t,get);
     CHECK(link.tiles.size()==1 && link.tiles[0].offers.empty() && files==0);
     license = "CC0";
@@ -264,6 +270,26 @@ void tests_online_materials() {
     CHECK(!result.image.empty() && result.material.empty() && files==1);
     CHECK(fs::exists(fs::join(root,result.image)));
     CHECK(!fs::exists(fs::join(root,"Assets/Commons_123/Commons_123.mat")));
+  });
+  test("0985: missing Commons preview keeps a source link and never downloads an original", [] {
+    using namespace online;
+    int requests = 0;
+    auto get = [&](const std::string &address, size_t) -> Reply {
+      ++requests;
+      if (address.find("https://api.openverse.org/")==0)
+        return {200,R"({"results":[{"source":"wikimedia","foreign_landing_url":"https://commons.wikimedia.org/w/index.php?curid=789","url":"https://upload.wikimedia.org/wikipedia/commons/b/b3/Sky.png","license":"cc0","license_version":"1.0","license_url":"https://creativecommons.org/publicdomain/zero/1.0/deed.en/"},{"source":"wikimedia","foreign_landing_url":"https://commons.wikimedia.org/w/index.php?curid=987","url":"https://upload.wikimedia.org/wikipedia/commons/b/b3/Unavailable.png","license":"by","license_version":"4.0"}]})"};
+      CHECK(address == "https://upload.wikimedia.org/wikipedia/commons/thumb/b/b3/Sky.png/250px-Sky.png");
+      return {404};
+    };
+    auto page = browse(Provider::Commons, "sky", 0, get);
+    CHECK(requests == 2 && page.tiles.size() == 2);
+    if (page.tiles.size() != 2) return;
+    CHECK(page.tiles[0].pixels.empty() && !page.tiles[0].source.empty() && !page.tiles[0].original.empty());
+    CHECK(page.tiles[1].pixels.empty() && page.tiles[1].original.empty());
+    auto invalid = browse(Provider::Commons, "sky", 0, [](const std::string &, size_t) -> Reply {
+      return {200, R"({"results":{}})"};
+    });
+    CHECK(invalid.message == "Unexpected catalog response.");
   });
   test("0856: offline errors leave local Slot 0 assignment usable and a downloaded material waits for assignment", [] {
     Editor ed;
