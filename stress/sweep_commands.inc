@@ -212,6 +212,7 @@ static const SweepCommand kSweepCommands[] = {
   {"viewscale", "viewscale 50", ""},
   {"viewshape", "viewshape remove 1", ""},
   {"visemes", "visemes", ""},
+  {"volume_groups", "volume_groups browser", ""},
   {"vpaint", "vpaint on", ""},
   {"vpautomask", "vpautomask none", ""},
   {"vpblend", "vpblend bogus", ""},
