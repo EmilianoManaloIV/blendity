@@ -556,6 +556,47 @@ namespace Blendity.LiveLink.Tests
         }
 
 
+        [TestCase("tint")]
+        [TestCase("queue")]
+        [TestCase("instancing")]
+        public void BlockoutReconnectRecoversBlankLegacySurfaceOnlyAfterTextureArrives(string edit)
+        {
+            const string obj = "{\"t\":\"object\",\"id\":73,\"kind\":\"mesh\",\"materials\":[1,1]}";
+            var a = new LiveLinkApplier();
+            Apply(a, obj);
+            ApplyMesh(a, 73);
+            var r = a.Objects[73].GetComponent<MeshRenderer>();
+            var blank = new Material(Shader.Find("Standard")) { name = "Blendity surface 2",
+                color = new Color(.8f, .8f, .8f, 1).gamma };
+            var edited = new Material(blank) { name = blank.name };
+            if (edit == "queue") edited.renderQueue = 3000;
+            else if (edit == "instancing") edited.enableInstancing = true;
+            else edited.color = Color.red;
+            var image = new Texture2D(2, 2);
+            try
+            {
+                r.sharedMaterials = new[] { blank, edited };
+                var link = r.GetComponent<BlendityLink>();
+                link.LinkedMaterials = null;
+                link.LinkedShaders = null;
+                var fresh = new LiveLinkApplier();
+                Apply(fresh, obj);
+                Apply(fresh, "{\"t\":\"material\",\"key\":1,\"name\":\"Ceiling\",\"gltf\":{},\"maps\":{\"Base Map\":{\"texture\":7}}}");
+                Assert.AreSame(blank, r.sharedMaterials[0]);
+                var bytes = image.EncodeToPNG();
+                Apply(fresh, "{\"t\":\"texture\",\"key\":7,\"bin\":" + bytes.Length + "}", bytes);
+                Assert.AreEqual("Ceiling", r.sharedMaterials[0].name);
+                Assert.IsNotNull(r.sharedMaterials[0].mainTexture);
+                Assert.AreSame(edited, r.sharedMaterials[1]);
+            }
+            finally
+            {
+                Object.DestroyImmediate(blank);
+                Object.DestroyImmediate(edited);
+                Object.DestroyImmediate(image);
+            }
+        }
+
         static void ApplyMesh(LiveLinkApplier applier, int id, int level = 0)
         {
             var bin = TwoSubmeshes();

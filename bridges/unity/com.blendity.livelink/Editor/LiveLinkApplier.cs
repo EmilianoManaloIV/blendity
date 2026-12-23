@@ -748,6 +748,25 @@ namespace Blendity.LiveLink
 
         // ------------------------------------------------------------ materials
 
+        // Old scenes predate LinkedMaterials. Only recover the empty Standard fallback,
+        // never a project asset, a textured surface or an edited Unity material.
+        static bool BlankLegacySurface(Material mat)
+        {
+            const string prefix = "Blendity surface ";
+            if (!mat || !mat.shader || mat.shader.name != "Standard" || UnityEditor.EditorUtility.IsPersistent(mat) ||
+                !mat.name.StartsWith(prefix, System.StringComparison.Ordinal) ||
+                !int.TryParse(mat.name.Substring(prefix.Length), out int number) || number <= 0 ||
+                mat.name != prefix + number || mat.shaderKeywords.Length != 0 ||
+                mat.enableInstancing || mat.doubleSidedGI || mat.renderQueue != mat.shader.renderQueue ||
+                mat.GetFloat("_Metallic") != 0 || mat.GetFloat("_Glossiness") != .5f ||
+                mat.GetFloat("_Mode") != 0 || mat.mainTextureScale != Vector2.one || mat.mainTextureOffset != Vector2.zero ||
+                mat.color != new Color(.8f, .8f, .8f, 1).gamma || mat.GetColor("_EmissionColor") != Color.black)
+                return false;
+            foreach (var property in mat.GetTexturePropertyNames())
+                if (mat.GetTexture(property)) return false;
+            return true;
+        }
+
         void AssignMaterials(long id)
         {
             GameObject go;
@@ -780,6 +799,10 @@ namespace Blendity.LiveLink
                     i < priorMaterials.Length && i < priorShaders.Length &&
                     priorMaterials[i] == previous && previous.shader && priorShaders[i] == previous.shader)
                     owned1093.GetValue(previous, mat => mat.shader);
+                if (m && m.mainTexture && previous && !owned1093.TryGetValue(previous, out _) &&
+                    (priorMaterials == null || i >= priorMaterials.Length || !priorMaterials[i]) &&
+                    BlankLegacySurface(previous))
+                    previous = null;
                 Resolve1093(key, previous, ref m);
                 mats[i] = m;
                 string f;
