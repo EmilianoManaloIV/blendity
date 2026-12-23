@@ -224,25 +224,25 @@ void evaluate(Scene &scene, const std::vector<Point> &points, double dt, bool pl
   }
 
   // Distinguish a vanished target or retired region from a real departure.
-  std::set<Visit> retired;
+  std::set<Visit> eligible;
   for (const auto &old : r.previous) {
     auto it = regions.groups.find(old.member);
     auto target = targets.find({old.actor, old.target});
     // A physical hit may have used a different layer than its root point.
     // Recheck the layer of the previous contact when deciding Exit versus Cancel.
-    if (target == targets.end() || !regions.live.count(old.member) ||
-        it == regions.groups.end() || std::none_of(it->second.begin(), it->second.end(),
+    if (target != targets.end() && regions.live.count(old.member) &&
+        it != regions.groups.end() && std::any_of(it->second.begin(), it->second.end(),
           [&](const Group *g) {
             return g->id == old.group && (g->layer_mask & r.layers.at({old.group, old.actor, old.target})) &&
                    (old.target == Target::Actor ? g->actors : old.target == Target::Camera ? g->cameras : g->listeners);
           }))
-      retired.emplace(old.group, old.actor, old.target);
+      eligible.emplace(old.group, old.actor, old.target);
   }
   r.layers = std::move(layers);
   r.previous = std::move(contacts);
   r.events = r.reducer.advance(r.step, r.previous, restoring);
   for (auto &event : r.events)
-    if (event.kind == EventKind::Exit && retired.count({event.group, event.actor, event.target}))
+    if (event.kind == EventKind::Exit && !eligible.count({event.group, event.actor, event.target}))
       event.kind = EventKind::Cancel;
 
   std::map<ActorId, std::vector<PostFxSample>> samples;
@@ -252,6 +252,14 @@ void evaluate(Scene &scene, const std::vector<Point> &points, double dt, bool pl
     const auto boxes = regions.boxes.find(id);
     if (boxes != regions.boxes.end() && boxes->second.size() > 1)
       depth = std::max(depth, union_depth(targets.at({actor, target}).position, boxes->second));
+    if (g->members.size() > 1 &&
+        (boxes == regions.boxes.end() || boxes->second.size() < g->members.size())) {
+      std::vector<const BlendSolid *> solids;
+      for (auto member : g->members)
+        if (auto *s = r.index.blend_solid(member)) solids.push_back(s);
+      if (solids.size() > 1)
+        depth = std::max(depth, solid_union_depth(targets.at({actor, target}).position, solids));
+    }
     r.weights.push_back({id, actor, target, depth, blend_weight(*g, depth)});
     if (target == Target::Camera) samples[actor].push_back({g, depth});
     if (target == Target::Listener && actor == r.listener.actor) r.listener_depths[id] = depth;

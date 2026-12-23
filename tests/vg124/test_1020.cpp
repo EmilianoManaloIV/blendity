@@ -37,6 +37,34 @@ void one_event(const Scene &scene, vg::ActorId actor, vg::Target target, vg::Eve
 } // namespace
 
 void run_vg124_1020_tests() {
+  test("Leaving a live room while another overlapping room unloads is a real exit", [] {
+    Scene scene;
+    two_rooms(scene);
+    auto sample = [&](float x) { vg::sample_volumes(scene, {{123, {x, 0, 0}, vg::Target::Camera}}, .1f); };
+    sample(.4f);
+    one_event(scene, 123, vg::Target::Camera, vg::EventKind::Enter);
+    scene.volume_groups.members.front().enabled = false;
+    sample(3);
+    one_event(scene, 123, vg::Target::Camera, vg::EventKind::Exit);
+    sample(.8f);
+    scene.volume_groups.members.back().enabled = false;
+    sample(3);
+    one_event(scene, 123, vg::Target::Camera, vg::EventKind::Cancel);
+  });
+
+  test("Rotated adjacent rooms retain full weight across the shared wall", [] {
+    Scene scene;
+    two_rooms(scene);
+    const Quat q = Quat::euler({0, 45, 0});
+    auto &model = scene.volume_groups;
+    model.groups.front().blend_distance = .4f;
+    scene.find(model.members[1].owner)->set_local_position(q.rotate({1, 0, 0}));
+    for (auto &member : model.members) member.local = Mat4::rotate(q);
+    vg::sample_volumes(scene, {{123, q.rotate({.5f, 0, 0}), vg::Target::Camera}}, .1f);
+    const auto &weights = vg::volume_runtime(scene).weights;
+    CHECK(weights.size() == 1);
+    if (!weights.empty()) CHECK_NEAR(weights.front().weight, 1.0, 1e-5);
+  });
   test("Disabling a group after camera exit cancels a pending exposure fade", [] {
     Scene scene;
     two_rooms(scene);

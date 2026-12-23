@@ -13,12 +13,14 @@ struct QueryHit {
 
 bool accepts_target(const Group &group, const Point &point);
 
+struct BlendSolid;
 class SpatialIndex {
  public:
   // Invalid or disabled replacements retire the old region. Convex uses 4 to 64 hull points.
   bool upsert(const Member &member, const Mat4 &owner_world);
   void erase(MemberId id);
   void clear();
+  const BlendSolid *blend_solid(MemberId id) const;
   bool axis_box(MemberId id, Vec3 &lo, Vec3 &hi) const;
 
   // Sorted by member ID. Only actors may supply a sphere radius in world metres.

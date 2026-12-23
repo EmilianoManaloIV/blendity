@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "query.h"
-#include "../blockout_internal.h"
+#include "blend.h"
 
 #include <array>
 #include <limits>
@@ -14,15 +14,11 @@ using blockout::detail::V3;
 using Cell = std::array<double, 3>;
 using Grid = std::map<Cell, std::set<MemberId>>;
 
-struct Face {
-  std::vector<V3> corners;
-  V3 normal;
-};
-
-struct Region {
+using Face = BlendFace;
+struct Region : BlendSolid {
   V3 lo, hi;
   bool aligned = false;
-  std::vector<Face> faces;
+
   double width = 1;
   std::vector<Cell> cells;
 };
@@ -215,6 +211,11 @@ void SpatialIndex::erase(MemberId id) {
 
 void SpatialIndex::clear() { data_.reset(); }
 
+const BlendSolid *SpatialIndex::blend_solid(MemberId id) const {
+  if (!data_) return nullptr;
+  auto it = data_->regions.find(id);
+  return it == data_->regions.end() ? nullptr : &it->second;
+}
 bool SpatialIndex::axis_box(MemberId id, Vec3 &lo, Vec3 &hi) const {
   if (!data_) return false;
   auto it = data_->regions.find(id);
