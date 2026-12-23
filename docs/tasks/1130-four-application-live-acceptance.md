@@ -37,3 +37,12 @@ bridge and unrelated trace. Both now block the scene on retest. Review found
 early automatic reconnection could evade detection. The receiver trace now
 requires connection times and rejects early or extra reconnects. See the Hub
 1130 return for final review. All 40 real observations remain pending a Hub slot.
+
+## Joined extension on 48a814e1
+Hub approved an isolated four-editor live harness and fixture preparation in
+tools/ll125/live. Audit actual joined offers, bindings, feature dispatch and
+transport framing. Relay discrepancies to sender and receiver owners. Exercise
+the production socket path with CPU loopback clients, including isolation,
+fresh reconnect, bounded capture and failure handling. Stage only scratch
+fixtures under D:/blab/p125/s1130. No editor starts until Hub allocation.
+Receiver state still requires independent editor inspection.

@@ -90,7 +90,7 @@ def source(folder, gallery, scene, revision):
     return record
 
 
-def receiver(folder, src, app):
+def receiver(folder, src, app, relayed=False):
     record = read(folder / f"{app}.json")
     provenance(record, src["scene"], src["revision"])
     require(record["app"] == app and record["origin"] == "receiver",
@@ -109,7 +109,13 @@ def receiver(folder, src, app):
             "applied snapshots disagree with receiver trace")
     dropped = src["drop"] == app
     expected_disconnects = [src["ms"]["down"]] if dropped else []
-    require(log["disconnects"] == expected_disconnects, "unexpected disconnect history")
+    if relayed and dropped:
+        times = log["disconnects"]
+        require(isinstance(times, list) and len(times) == 1 and
+                src["ms"]["down"] <= number(times[0], "disconnect") < src["ms"]["isolated"],
+                "receiver did not observe disconnect before isolation")
+    else:
+        require(log["disconnects"] == expected_disconnects, "unexpected disconnect history")
     reconnects = log["reconnects"]
     require(isinstance(reconnects, list) and len(reconnects) == int(dropped),
             "unexpected reconnect history")
@@ -141,7 +147,74 @@ def receiver(folder, src, app):
     return record
 
 
-def verify(root, gallery, revision):
+def check_frames(path, conn, checkpoints):
+    """Recompute the relevant stage prefixes from captured bytes."""
+    checksum = hashlib.sha256()
+    transforms = deletes = 0
+    checkpoints = list(checkpoints) + [conn]
+    with path.open("rb") as stream:
+        frames = 0
+        for checkpoint in checkpoints:
+            require(all(checkpoint[k] == conn[k] for k in ("session", "scene", "peer", "connected")),
+                    "wrong stage connection")
+            stop = number(checkpoint["frames"], "frames")
+            require(frames <= stop <= conn["frames"], "nonmonotone frame count")
+            while frames < stop:
+                line = stream.readline((4 << 20) + 1)
+                require(line.endswith(b"\n"), "partial wire frame")
+                checksum.update(line)
+                msg = json.loads(line)
+                require(isinstance(msg, dict), "invalid wire frame")
+                size = msg.get("bin", 0)
+                require(type(size) is int and size >= 0, "invalid binary length")
+                while size:
+                    chunk = stream.read(min(65536, size))
+                    require(chunk, "partial binary")
+                    checksum.update(chunk)
+                    size -= len(chunk)
+                transforms += msg["t"] == "transform"
+                deletes += msg["t"] == "delete"
+                frames += 1
+            require(checksum.hexdigest() == checkpoint["sha256"], "wire digest mismatch")
+            require((transforms, deletes) == (checkpoint["transforms"], checkpoint["deletes"]),
+                    "wire counters disagree with frames")
+        require(not stream.read(1), "trailing wire data")
+
+
+def check_wire(folder, src, record):
+    app = record["app"]
+    end = read(folder / "end.json")
+    require(end["ms"] == src["ms"] and end["drop"] == src["drop"], "wrong relay run")
+    connections = end["connections"][app]
+    dropped = app == src["drop"]
+    require(len(connections) == 1 + dropped and connections[0]["peer"] == record["peer"],
+            "unexpected connection history")
+    checkpoints = {}
+    for stage in ("isolated", "up", "deleted"):
+        snapshot = read(folder / (stage + ".json"))
+        require(snapshot["ms"] == {k: v for k, v in src["ms"].items() if v <= src["ms"][stage]},
+                "wrong stage clock")
+        checkpoints[stage] = snapshot["connections"][app][-1]
+    for index, conn in enumerate(connections):
+        require(conn["scene"] == src["binding"] and conn["sync"] is True, "wrong scene or no sync")
+        cuts = [checkpoints["isolated"], checkpoints["up"]] if index == 0 else []
+        if index == len(connections) - 1:
+            cuts.append(checkpoints["deleted"])
+        check_frames(folder / f"{app}-{index}.bin", conn, cuts)
+    for event in record["events"]:
+        recovered = dropped and event["stage"] in ("rejoined", "deleted")
+        conn = connections[int(recovered)]
+        require(event["session"] == conn["session"] and event["ms"] >= conn["connected"],
+                "inspection outside bound connection")
+    if not dropped:
+        before = checkpoints["isolated"]
+        after = checkpoints["up"]
+        require(after["transforms"] > before["transforms"], "no isolated transform")
+    previous = checkpoints["deleted"]
+    require(connections[-1]["deletes"] > previous["deletes"], "no deletion on wire")
+
+
+def verify(root, gallery, revision, wire=None):
     cells = []
     builds = {}
     for scene in SCENES:
@@ -156,7 +229,9 @@ def verify(root, gallery, revision):
             seen = set()
             for row in rows:
                 active = app = row["app"]
-                record = receiver(folder, src, app)
+                record = receiver(folder, src, app, wire is not None)
+                if wire is not None:
+                    check_wire(wire / scene, src, record)
                 require(builds.setdefault(app, record["binary"]) == record["binary"],
                         f"{app} build changed")
                 identities = {(key, record[key]) for key in ("peer", "project", "raw")}
@@ -177,8 +252,9 @@ def main():
     parser.add_argument("run", type=Path)
     parser.add_argument("gallery", type=Path)
     parser.add_argument("revision")
+    parser.add_argument("--wire", type=Path)
     args = parser.parse_args()
-    result = verify(args.run, args.gallery, args.revision)
+    result = verify(args.run, args.gallery, args.revision, args.wire)
     print(json.dumps(result, indent=2))
     return int(any(row["status"] != "pass" for row in result["cells"]))
 

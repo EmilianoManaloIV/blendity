@@ -80,3 +80,49 @@ session (opaque binding), seq (positive inspection number), ms, local
 (SHA-256 of native controls) and state. Use initial, changed, isolated,
 rejoined and deleted in order, skipping isolated only on the disconnected
 peer. Preserve full native logs separately, including errors and fallbacks.
+
+## Joined capture through the loopback relay
+
+Use Python 3.10+ and a fresh scratch path. The default stage builds the seven
+repository cases from the 1126 writers. Northlight, Freight and Festival need
+a verified ten-case 1126 gallery supplied by the Hub. Pass its directory with
+--verified-gallery when preparing a fresh full run. Never point a project at
+the reference gallery. The four empty app directories reserve scratch paths
+for the engine owners to initialize. Each needs a clean project per scene.
+
+    py -3 -B tools/ll125/live/stage.py SCRATCH
+    py -3 -B tools/ll125/live/relay.py SCRATCH/wire mansion SENDER_PORT --drop unity
+    py -3 -B tools/ll125/live/verify.py SCRATCH/run SCRATCH/gallery REVISION --wire SCRATCH/wire
+
+Start the relay only during a Hub slot. Open the sender copy in SCRATCH/sender
+and follow the matching JSON setup. Disable discovery and automatic reconnect
+in isolated profiles. Point all four clients manually at the printed loopback
+port. Use --listen PORT for a fixed port. The relay connects only to the
+specified local sender, forwards actual hello and return traffic, and stores
+per-connection .client, .bin and .returns files. Keep these private. It limits
+JSON lines to 4 MiB and aggregate payload capture to 512 MiB. Use a new run
+after any failure or interrupted frame. This is unsuitable for benchmarking.
+
+Use Enter **before** each named action. Mark initial after all four clients
+bind and finish sync, then take the initial inspections. Mark changed before
+editing. Wait for all observations and transfers to settle before down. Down
+closes only the chosen socket. Wait until that receiver logs disconnection
+before marking isolated and moving the surviving object. After the other
+three applied snapshots, mark up to permit manual reconnection. Mark rejoined
+after fresh sync and binding, then take the four recovery observations.
+Mark deleted before deleting the disposable object. End after all inspection
+exports and transfers finish. Do not switch scenes within a relay process.
+
+Use end.json ms values (Unix milliseconds) in source.json. Receiver clocks
+must use the same epoch. In relay mode the observed disconnect can lag down
+but must precede isolated. Keep the initial peer in the inspection header,
+including when reconnect generates a new peer. Supply each actual session
+in the matching event. The joined --wire check compares those sessions, raw
+stream hashes, isolation transform counts and deletion counts with stage
+records. It supplements the separate inspection exports in SCRATCH/run.
+Neither relay counts nor acknowledgements establish applied editor state.
+
+    py -3 -B tools/ll125/live/test_relay.py -v
+
+The CPU test uses four loopback sockets, synthetic sender records and the
+repository Blender hello writer and stream parser. It starts no editors.
