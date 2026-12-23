@@ -1,0 +1,10 @@
+{
+  "reorder": ["second", "first"],
+  "partial": ["complete", "new-first"],
+  "duplicate": ["duplicate-member"],
+  "missing-owner": ["orphan"],
+  "disabled": ["disabled-members"],
+  "late": ["remove", "complete"],
+  "old-peer": [],
+  "retired": ["complete", "remove"]
+}
