@@ -199,3 +199,19 @@ from the sender. Keep the independent rerun under its own run ID.
   only with actual observations and all five checkpoints. Run verify.py
   with --wire on the completed independent evidence. A clean driver exit
   alone never grants a live cell.
+
+### Recheck archived automatic inspections
+
+The scratch Unity package includes test assemblies. Keep Unity Test Framework
+1.1.33 in the disposable project manifest so those assemblies can resolve NUnit.
+
+    py -3 -B tools/ll125/live/audit_driver.py SCRATCH REVISION > observations.json
+
+Omit redirection for an interactive check. Pass --scene mansion for one
+case. This reads existing driver captures without launching editors. It
+compares individual snapshots with the combined export, checks the outage
+and session timelines against the raw stream and counts feature receipts.
+An exit of zero means the partial evidence is internally consistent. Read
+rejected and unconfirmed receipts separately. In particular a refused
+environment extension may leave the legacy world active. Inspect the
+destination world before making a lighting claim.

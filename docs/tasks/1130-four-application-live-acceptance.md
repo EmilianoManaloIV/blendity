@@ -53,3 +53,23 @@ probes, live edit barriers, selective reconnect and observation export. Verify
 ten Hub copies and preflight without launching until a Hub slot. Document
 unsupported actions and block missing receiver evidence. Exercise controller
 logic without claiming synthetic passes.
+
+## Hub-granted execution on db998174b
+Verify the j1137 linking handoff before building isolated LobbyEditor with
+four parallel actions. Require matching successful Hub sender link, DLLs
+and no active test editors before Mansion. Preserve each attempt. Check
+actual observations and raw stream for every subsequent fresh gallery run.
+Fix scoped driver failures and report product blockers and manual gaps.
+
+## Execution outcome on db998174b890cb658e995b09197ec089a0d61b68
+All ten isolated Windows runs yielded 190 native snapshots covering four
+simultaneous applications, Blender outage and recovery, controlled transform
+and deletion. All 50 processes exited zero on the completed runs. Initial
+Unity import failed without NUnit. The disposable project now declares the
+test framework and the driver closes the listener before stopping clients.
+The audit replays captured frame boundaries and compares inspection files.
+It counted 760 material and 105 emitter applied receipts. Unreal accepted
+10 environment updates. Unity, Godot and Blender rejected 40 including
+rejoins. Northlight, Freight and Festival had no group to toggle. Manual
+world, material, group, override, UV2, axis and gallery-specific checks remain
+open. These captures are partial evidence only. See the Hub j1130 return.

@@ -170,13 +170,16 @@ async def run(args, revision):
         await capture.until(lambda: portfile.exists() and portfile.stat().st_size, "sender")
         require((folder / "revision").read_text().strip() == revision, "sender revision")
         r = capture.relay = Relay(wire, int(portfile.read_text()), "blender")
-        async with await asyncio.start_server(r.accept, HOST, 0, limit=512) as server:
+        server = await asyncio.start_server(r.accept, HOST, 0, limit=512)
+        try:
             port = server.sockets[0].getsockname()[1]
             for app in APPS:
                 capture.jobs[app] = launch(app, cmds[app], folder, port, tools["dlls"])
             await capture.phases()
+        finally:
+            server.close()
     finally:
-        capture.marker("done")
+        (folder / "done").touch()
         if capture.relay:
             await capture.relay.close()
         await capture.finish()

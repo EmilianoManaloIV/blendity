@@ -30,7 +30,8 @@ def prepare(repo, base):
     modules = ("ai animation assetbundle audio imageconversion imgui jsonserialize particlesystem "
                "physics terrain terrainphysics ui uielements unitywebrequest video xr")
     vg.write(unity / "Packages/manifest.json", {"dependencies": {
-        "com.unity.modules."+key: "1.0.0" for key in modules.split()}})
+        **{"com.unity.modules."+key: "1.0.0" for key in modules.split()},
+        "com.unity.test-framework": "1.1.33"}})
     vg.write(unity / "ProjectSettings/ProjectVersion.txt", "m_EditorVersion: 2022.3.22f1\n")
     vg.write(unity / ".blendity-smoke-project", revision)
     (unity / "Assets/Editor").mkdir(parents=True)
