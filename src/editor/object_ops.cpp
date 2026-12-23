@@ -8,6 +8,7 @@
 //             or Brush (keep a live modifier; the cutter shows as wire and
 //             stays out of renders). Solver: Manifold, as Blender's.
 #include "editor.h"
+#include "vg124/remap.h"
 
 #include <unordered_set>
 
@@ -77,6 +78,7 @@ void Editor::join_selected() {
   if (blockout_refuses_edit_mode(a)) return;
   for (GameObject *o : others)
     if (blockout_refuses_edit_mode(o)) return;
+  const vg124::VolumeRemap volumes(*scene_, others);
   MeshPtr &mp = a->get<MeshFilter>()->mesh;
   Mesh &dst = *mesh_make_mutable(mp);
   const Mat4 inv = a->world_matrix().inverse();
@@ -95,7 +97,8 @@ void Editor::join_selected() {
     for (GameObject *c : kids)
       if (std::find(others.begin(), others.end(), c) == others.end()) scene_->set_parent(c, a, -1, true);
   }
-  for (GameObject *o : others) scene_->destroy(o);
+  scene_->destroy(others);  // Selected meshes may include both a parent and its child.
+  volumes.apply(*scene_, *a);
   selection_ = {a->id};
   active_ = a->id;
   mark_changed("Join");

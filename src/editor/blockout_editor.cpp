@@ -3,6 +3,7 @@
 // snapshot, built on a worker (a thread inside JobSystem::run_background, as eval_job_request does) and adopted when it
 // is still wanted - and the ways to make, see, pick and refuse to edit one.
 #include "editor.h"
+#include "vg124/remap.h"
 #include "../scene/blockout_piece_stack.h"  // (round 514)
 
 #include "blockout_pick.h"
@@ -1799,6 +1800,7 @@ bool Editor::blockout_bake(GameObject &g) {
     }
   };
   for (GameObject *c : moving) find_leaves(*c);
+  const vg124::VolumeRemap volumes(*scene_, moving);
   for (GameObject *l : leaves) {
     l->get<BlockoutLeaf>()->door = std::to_string(l->parent->id);
     scene_->set_parent(l, &g, -1, true);
@@ -1818,6 +1820,7 @@ bool Editor::blockout_bake(GameObject &g) {
   bk->pieces_id = std::to_string(holder->id);
   for (GameObject *c : moving) scene_->set_parent(c, holder, -1, false);  // (the local transforms as they are: the pieces come back bit for bit)
   holder->active = false;
+  volumes.apply(*scene_, g, true);
   g.remove_component(b);  // (a mesh piece's object stays out of the views: the next walk takes its sources from under the holder)
   expanded_.insert(g.id);
   select(g.id);
@@ -1851,6 +1854,7 @@ bool Editor::blockout_unbake(GameObject &g, bool force) {
     return false;
   }
   Blockout *b = g.add<Blockout>();
+  vg124::restore_baked_volumes(*scene_, g);
   b->cell = bk->cell, b->method = bk->method, b->blend_detail = bk->blend_detail, b->default_wall = bk->default_wall, b->texture_scale = bk->texture_scale;
   for (int k = 0; k < kBlockoutClasses; k++) b->material[k] = bk->material[k];
   b->slots_set = bk->slots_set;
@@ -1865,6 +1869,7 @@ bool Editor::blockout_unbake(GameObject &g, bool force) {
   std::vector<GameObject *> waiting;
   for (GameObject *c : g.children)
     if (c->get<BlockoutLeaf>()) waiting.push_back(c);
+  const vg124::VolumeRemap leaf_volumes(*scene_, waiting);
   for (GameObject *l : waiting) {
     BlockoutLeaf *mark = l->get<BlockoutLeaf>();
     GameObject *door = scene_->find(std::strtoull(mark->door.c_str(), nullptr, 10));
@@ -1872,6 +1877,7 @@ bool Editor::blockout_unbake(GameObject &g, bool force) {
     scene_->set_parent(l, door, -1, true);
     mark->door.clear();
   }
+  leaf_volumes.apply(*scene_, g);
   g.remove_component(bk);
   expanded_.insert(g.id);
   select(g.id);
