@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import re
 import sys
+import struct
 
 PROFILES = (
     "Unity/Built-in", "Unity/URP", "Unity/HDRP", "Unreal/Lumen",
@@ -170,10 +171,47 @@ def unique(pairs):
     return result
 
 
+def preflight(root, profiles=PROFILES):
+    from probes import collect, pairs
+    reports = {}
+    for profile in profiles:
+        folder = root / profile
+        raw = file_at(folder, "probe.log").read_bytes()
+        report = collect(profile, raw)
+        if not profile.startswith("Unity/"):
+            for name, expected_data in pairs():
+                require(file_at(folder, name).read_bytes() == expected_data, f"{profile} wrong {name}")
+        if profile.startswith("Unreal/"):
+            bmp = file_at(folder, "preview.bmp").read_bytes()
+            header = struct.pack("<2sIIIIiiHH24x", b"BM", 62, 0, 54, 40, 1, 2, 1, 32)
+            require(bmp == header + bytes.fromhex("0000d5ff00bc00ff"), "wrong Unreal HDR preview")
+        reports[profile] = report
+    return reports
+
+
+def check_probe(row, evidence):
+    route, status = row["route"], row["status"]
+    require(row["probe_sha256"] == evidence["log_sha256"], "wrong probe log")
+    if status == "refused":
+        return
+    observed = evidence["observations"]
+    require(route not in ("direction", "mask"), "optional channel refused by probe")
+    if route == "color" or (route == "partial" and status == "imported"):
+        color = observed["color"]
+        permitted = (status == "imported" and color == "legacy-import" or
+                     status == "preview" and (color == "preview" or color.startswith("Tone-mapped page")))
+        require(permitted, "color route contradicts probe")
+    if route in ("native", "partial") and status == "native":
+        native = observed["native"]
+        require(native in ("eligible", "cycles-stage") or native.startswith("Eligible for CPU Lightmass preview."),
+                "native preflight refused")
+
+
 def validate(root):
     doc = json.loads(file_at(root, "manifest.json").read_text("utf-8"), object_pairs_hook=unique)
     require(doc["kind"] in ("capture", "control"), "unknown bundle kind")
     require(re.fullmatch("[a-f0-9]{40}", doc["revision"]), "expected full revision")
+    reports = preflight(root) if doc["kind"] == "capture" else {}
     missing = {(profile, route) for profile in PROFILES for route in ROUTES}
     counts = {}
     for row in doc["rows"]:
@@ -185,6 +223,7 @@ def validate(root):
             folder = root / profile / route
             check_row(folder, row)
             if doc["kind"] == "capture":
+                check_probe(row, reports[profile])
                 capture(folder, row)
         except (KeyError, ValueError, OSError, TypeError) as exc:
             raise ValueError(f"{profile}/{route}: {exc}") from exc
@@ -225,9 +264,16 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("bundle", type=Path)
     parser.add_argument("--demo", action="store_true", help="create synthetic bundle in new directory")
+    parser.add_argument("--preflight", choices=(*PROFILES, "all"), help="check isolated probe logs only")
     args = parser.parse_args()
+    if args.demo and args.preflight:
+        parser.error("preflight needs real receiver logs")
     try:
         root = args.bundle.resolve()
+        if args.preflight:
+            selected = PROFILES if args.preflight == "all" else (args.preflight,)
+            print(json.dumps(preflight(root, selected), indent=2))
+            return 0
         if args.demo:
             demo(root)
         kind, counts = validate(root)
