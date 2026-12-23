@@ -9,11 +9,14 @@ See [Unity mesh files](../bridges/unity/README.md#find-your-mesh-files).
 
 Live Link sends the scene open in Blendity to other programs on the same computer as it changes: a bridge in
 Blender, Unity, Godot or Unreal connects, gets the whole scene, and then every change as it happens. It is one way:
-Blendity is the source, and nothing a client sends is read but its hello. Start it with Window > Live Link or the console:
+Blendity is the source, and nothing a client sends is read but its hello. Open Window > Live Link to inspect the listener. Console commands include
 
 ```
 livelink start [port]    (the default port is 40100; 0 picks any free one)
 livelink status
+livelink peer unity      (or unreal, godot, blender, to inspect one application)
+livelink compare report  (log current view statuses as JSON)
+livelink reconnect all   (restart the listener and interrupt all transfers)
 livelink stop
 ```
 
@@ -37,7 +40,10 @@ serves the recorded session and writes the file, for a bridge's tests.
 
 A bridge may send one line first, its **hello**: `{"t":"client","app":"Unity 6000.0","bridge":"1.2.0","caps":["skins","lightmaps"]}`
 (`caps` since round 378: "skins" - it skins a rig's mesh itself, so Blendity sends it no deforms of one). Blendity's
-Live Link window lists the client by it. Nothing else a client sends is read.
+Live Link window lists the client by it. A compatible extended hello can negotiate a scene session.
+A legacy hello keeps ordinary sync. Selecting an application changes only the view. A connected
+card alone confirms neither support for a particular payload nor its successful application.
+See the [first-sync exercise](guides/live-link-125.md) for checks in the destination.
 
 ## The connection
 

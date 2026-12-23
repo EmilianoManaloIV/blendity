@@ -10,6 +10,11 @@ to a running Blendity through the discovery file and built its sample scene.
 
 ## Install
 
+In Blendity, open **Window > Live Link > Preview Bridge Changes** and choose the destination
+to inspect versions and file changes before installing. To check the connection afterwards,
+enter `livelink peer godot` in the Blendity console. Verify a lamp move in the destination.
+**Reconnect all** interrupts the other bridges too.
+
 - **From Blendity:** Window > Live Link > Install a Bridge > Godot Project..., and pick the project's folder: the add-on
   goes into `addons/blendity_livelink` and is enabled in `project.godot`.
 - **By hand:** `python tools/package_bridges.py` makes `blendity_livelink-godot-<version>.zip`; unzip it into the

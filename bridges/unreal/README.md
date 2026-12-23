@@ -13,6 +13,11 @@ refuses paths over 260 characters (`-Package=C:\uebl\pkg` works).
 
 ## Install
 
+In Blendity, open **Window > Live Link > Preview Bridge Changes** and choose the destination
+to inspect versions and file changes before installing. To check the connection afterwards,
+enter `livelink peer unreal` in the Blendity console. Verify a lamp move in the destination.
+**Reconnect all** interrupts the other bridges too.
+
 The project must be a C++ project (a content-only one: Tools > New C++ Class once), so Unreal can build the plugin.
 
 - **From Blendity:** Window > Live Link > Install a Bridge > Unreal Project..., and pick the folder with the

@@ -7,6 +7,11 @@ A Unity Editor package that keeps GameObjects in the open scene in step with the
 
 ## Install
 
+In Blendity, open **Window > Live Link > Preview Bridge Changes** and choose the destination
+to inspect versions and file changes before installing. To check the connection afterwards,
+enter `livelink peer unity` in the Blendity console. Verify a lamp move in the destination.
+**Reconnect all** interrupts the other bridges too.
+
 Unity 2022.3 LTS or newer.
 
 - **From Blendity:** Window > Live Link > Install a Bridge > Unity Project..., and pick the project's folder: the package
