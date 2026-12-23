@@ -82,11 +82,22 @@ AActor* FBlendityLinkApplier::FindByName(const FString& Name) const
 
 void FBlendityLinkApplier::Apply(const blendity_link::Message& M)
 {
+	if (M.type == "vg1")
+	{
+		Volumes.apply(M);
+		bVolumesDirty = true;
+		return;
+	}
+	if (!Volumes.groups.empty() &&
+		(M.type == "object" || M.type == "transform" || M.type == "pose" ||
+		 M.type == "colliderSet" || M.type == "collider" || M.type == "delete" || M.type == "sync_end"))
+		bVolumesDirty = true;
 	const blendity_link::Json& J = M.json;
 	const FString T(UTF8_TO_TCHAR(M.type.c_str()));
 	TArray<uint8> Bin(M.bin.data(), M.bin.size());
 	if (T == TEXT("sync"))
 	{
+		ClearVolumePreviews();
 		LastSet.Reset();
 		bNeedsSync = false;
 		for (const auto& Entry : Objects)
@@ -668,6 +679,8 @@ void FBlendityLinkApplier::OnLod(const blendity_link::Json& J)
  * body alone for a collider. */
 void FBlendityLinkApplier::Flush()
 {
+	if (Volumes.has_pending()) Volumes.expire();
+	if (bVolumesDirty) RefreshVolumePreviews();
 	for (int64 Id : DirtyMesh.Array())
 		if (!Deforming.Contains(Id))  // (a mesh still deforming is rebuilt whole when it settles)
 			Rebuild(Id);

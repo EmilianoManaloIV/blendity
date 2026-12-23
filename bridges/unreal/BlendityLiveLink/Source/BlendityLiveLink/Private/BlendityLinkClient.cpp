@@ -60,6 +60,7 @@ void FBlendityLinkClient::Disconnect(const FString& Why)
 	}
 	Socket = nullptr;
 	bPending = false;
+	if (Applier) Applier->ClearVolumePreviews();
 	Status = Why;
 }
 
@@ -135,6 +136,11 @@ bool FBlendityLinkClient::ReadSome()
 
 void FBlendityLinkClient::Tick()
 {
+	if (IsConnected() && Applier && GEditor && !Applier->IsForWorld(GEditor->GetEditorWorldContext().World()))
+	{
+		ConnectTo(Port, PendingScene);
+		return;
+	}
 	if (Applier)
 		Applier->Settle();  // (round 318: collision back on a mesh that stopped deforming)
 	if (!Socket)
@@ -162,7 +168,13 @@ void FBlendityLinkClient::Tick()
 			Messages++;
 			continue;
 		}
-		if (!ReadSome())
+		if (Stream.framing_error())
+		{
+			Disconnect(TEXT("Invalid volume attachment. Reconnect to resync."));
 			return;
+		}
+		if (!ReadSome())
+			break;
 	}
+	Applier->Flush();
 }

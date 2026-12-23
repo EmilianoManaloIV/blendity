@@ -19,7 +19,7 @@
 namespace blendity_link {
 
 constexpr const char *kProtocol = "blendity-livelink/1";
-constexpr const char *kBridgeVersion = "1.2.1";
+constexpr const char *kBridgeVersion = "1.2.4";
 
 /* ------------------------------------------------------------------------------------------------ JSON */
 
@@ -27,6 +27,7 @@ struct Json {
   enum Type { Null, Bool, Num, Str, Arr, Obj } type = Null;
   double num = 0;
   bool b = false;
+  bool negative_integer_token = false;
   bool integer_token = false;  // AC2 identifiers and masks use unsigned decimal JSON tokens.
   std::string str;
   std::vector<Json> arr;
@@ -55,6 +56,7 @@ struct Message {
   Json json;
   std::string type;            // json["t"]
   std::vector<uint8_t> bin;    // the attachment ("bin": N bytes after the line), empty when none
+  size_t line_bytes = 0;
 };
 
 class Stream {
@@ -62,10 +64,12 @@ class Stream {
   void feed(const uint8_t *data, size_t n);
   /* The next whole message; false until more bytes come. A line that isn't JSON comes as a message of type "". */
   bool next(Message &out);
+  bool framing_error() const { return framing_error_; }
   size_t pending() const { return buf_.size() - pos_; }
 
  private:
   std::vector<uint8_t> buf_;
+  bool framing_error_ = false;
   size_t pos_ = 0;
 };
 

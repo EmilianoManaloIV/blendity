@@ -118,6 +118,23 @@ private:
 			+ SVerticalBox::Slot().AutoHeight().Padding(6)[SNew(STextBlock).Text_Lambda([this] { return CountsText(); })]
 			+ SVerticalBox::Slot().AutoHeight().Padding(6)
 			[
+				SNew(STextBlock).AutoWrapText(true).Text(LOCTEXT("VolumeScope",
+					"Use one Blendity scene per level. Baking updates matching group IDs in the current level."))
+			]
+			+ SVerticalBox::Slot().AutoHeight().Padding(6)
+			[
+				SNew(SButton).Text(LOCTEXT("BakeVolumes", "Bake or Update Blendity Volumes"))
+				.IsEnabled_Lambda([this] { return Client.IsConnected(); })
+				.ToolTipText(LOCTEXT("BakeVolumesTip", "Save resolved Blendity volumes as reusable actors in the current level."))
+				.OnClicked_Lambda([this]
+				{
+					BakeStatus = FText::Format(LOCTEXT("BakeVolumesResult", "{0} volume groups baked or updated."), Client.BakeVolumes());
+					return FReply::Handled();
+				})
+			]
+			+ SVerticalBox::Slot().AutoHeight().Padding(6)[SNew(STextBlock).Text_Lambda([this] { return BakeStatus; })]
+			+ SVerticalBox::Slot().AutoHeight().Padding(6)
+			[
 				SNew(SHorizontalBox)
 				+ SHorizontalBox::Slot().AutoWidth().Padding(0, 0, 6, 0)
 				[
@@ -144,6 +161,7 @@ private:
 	}
 
 	FBlendityLinkClient Client;
+	FText BakeStatus;
 	FString SendStatus;  // (round 374: the last Send to Blendity's result)
 	FTSTicker::FDelegateHandle TickHandle;
 };

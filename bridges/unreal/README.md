@@ -89,3 +89,31 @@ Use layer 0 for WorldStatic, 1 for WorldDynamic or 2 for Pawn. Set the correspon
 Use one layer, mask and trigger mode per owner and the default physical material. Unsupported sets, including mixed responses, moving bodies, unmapped filters and material overrides, retire the linked shapes. A visual mesh alone has collision disabled. Both simple and complex queries use the authored primitive shapes. Choose an explicit Mesh collider for triangle collision. Reconnect to restart sequence tracking after a conflict. A queued message does not confirm a successful Chaos cook.
 
 For verification run Blendity.LiveLink.Replay, then repeat with two live owners in a scratch level. Mirror one owner, reconnect, trace both jambs and the gap with simple queries and check the overlap callback with a Pawn. Remove only the mirrored set and confirm the second owner still blocks.
+
+## Preview and bake volume groups (1044)
+
+Open **Window > Blendity Live Link** while connected. Each resolved group appears
+as an editor-only actor labeled **Volume Preview**. The preview shows primitive
+outlines and convex vertices. It has no collision or gameplay callbacks.
+
+Use **one Blendity scene per Unreal level**. Group IDs are scene-local. Two
+different source scenes can assign the same ID, and baking the second into
+the same level can overwrite the first group's shapes and effects.
+
+Choose **Bake or Update Blendity Volumes**, then save the level. Baked actors hold
+world-space copies of the shapes. Use a loaded, unlocked, non-partitioned editor level outside Play.
+The action matches the group's decimal ID in the current level and updates the
+same actor even when its label changes. Local Blueprint bindings stay on that
+actor. Resolve duplicate IDs in the target level before baking.
+
+Removing a group in Blendity clears its preview. Use the bake action again in
+that session to clear the baked group's generated shapes and effects while
+keeping the actor and local bindings. Disconnecting discards previews and
+incomplete input. A baked level keeps its last saved volumes until the next
+explicit update. If you deleted a group before reconnecting, remove its old
+baked actor in Unreal or reconnect to the source and retire the group while
+Live Link is active. An absent record alone cannot identify a deliberate removal.
+
+The **Blendity.LiveLink.VolumeBake** automation exercises the editor actor path
+in a scratch world. Run the existing **Blendity.LiveLink.Replay** alongside it
+when checking collision and legacy scenes.

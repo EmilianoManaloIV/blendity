@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 
-#include "BlendityLinkProtocol.h"
+#include "../Public/BlendityLinkProtocol.h"
 #include <cmath>
 #include <set>
 

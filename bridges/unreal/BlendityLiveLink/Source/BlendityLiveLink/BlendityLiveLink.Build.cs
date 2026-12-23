@@ -10,7 +10,7 @@ public class BlendityLiveLink : ModuleRules
 		PublicDependencyModuleNames.AddRange(new string[] { "Core", "CoreUObject", "Engine" });
 		PrivateDependencyModuleNames.AddRange(new string[] {
 			"Slate", "SlateCore", "UnrealEd", "LevelEditor", "Sockets", "Networking", "MeshDescription",
-			"StaticMeshDescription", "ImageWrapper", "Projects", "ToolMenus", "WorkspaceMenuStructure"
+			"BlendityVolumes", "StaticMeshDescription", "ImageWrapper", "Projects", "ToolMenus", "WorkspaceMenuStructure"
 		});
 		// (the protocol layer is standard C++: its exceptions-free code needs nothing more)
 	}

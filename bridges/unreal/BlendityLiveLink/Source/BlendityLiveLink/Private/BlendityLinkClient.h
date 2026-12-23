@@ -21,6 +21,7 @@ public:
 	void Hold();
 
 	bool IsConnected() const { return Socket != nullptr && !bPending; }
+	int32 BakeVolumes() { return IsConnected() && Applier ? Applier->BakeVolumes() : 0; }
 	bool HasSocket() const { return Socket != nullptr; }
 	FString Status = TEXT("Not connected");
 	int32 Messages = 0;
