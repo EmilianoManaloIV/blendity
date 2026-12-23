@@ -22,7 +22,10 @@
 #include "Engine/StaticMesh.h"
 #include "Engine/StaticMeshActor.h"
 #include "Engine/World.h"
-#include "EngineUtils.h"
+#include "Editor.h"
+#include "Engine/Level.h"
+#include "LevelUtils.h"
+#include "UObject/Package.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Engine/Texture2D.h"
 #include "IImageWrapper.h"
@@ -45,25 +48,166 @@ const FName IdTag(TEXT("BlendityLiveLink"));
 // (FVector from the protocol's Vec3)
 static FVector Vec(const blendity_link::Vec3& V) { return FVector(V.x, V.y, V.z); }
 
-FBlendityLinkApplier::FBlendityLinkApplier(UWorld* InWorld) : World(InWorld)
+// LinkMaterials.cpp (1101), compiled into this editor module.
+bool BlendityTranslateMaterial(const blendity_link::Json&, const TMap<int32, TStrongObjectPtr<UTexture2D>>&,
+							 TStrongObjectPtr<UMaterialInstanceDynamic>&);
+
+namespace
 {
-	if (!InWorld)
-		return;
-	for (TActorIterator<AActor> It(InWorld); It; ++It)  // (actors of an earlier session: found again by their ids)
+struct FReceiverFeature
+{
+	std::string Key;
+	int32 Version;
+	FBlendityLinkApplier::FReceive Receive;
+	FBlendityLinkApplier::FReset Reset;
+};
+
+TArray<FReceiverFeature>& ReceiverFeatures()
+{
+	static TArray<FReceiverFeature> List;
+	return List;
+}
+
+TMap<FString, FBlendityLinkApplier::FRun>& ReceiverActions()
+{
+	static TMap<FString, FBlendityLinkApplier::FRun> List;
+	return List;
+}
+}
+
+bool FBlendityLinkApplier::RegisterFeature(const char* Key, int32 Version, FReceive Receive, FReset Reset)
+{
+	if (!Key || !Receive || std::string(Key) == "materials" ||
+		blendity_link::ReceiverSession().offer("", "test", {{Key, Version}}).empty()) return false;
+	for (const auto& Item : ReceiverFeatures())
+		if (Item.Key == Key) return false;
+	ReceiverFeatures().Add(FReceiverFeature{Key, Version, Receive, Reset});
+	return true;
+}
+
+bool FBlendityLinkApplier::RegisterAction(const TCHAR* Label, FRun Run)
+{
+	if (!Label || !*Label || !Run || ReceiverActions().Contains(Label)) return false;
+	ReceiverActions().Add(Label, Run);
+	return true;
+}
+
+const TMap<FString, FBlendityLinkApplier::FRun>& FBlendityLinkApplier::Actions()
+{
+	return ReceiverActions();
+}
+
+FBlendityLinkApplier::FBlendityLinkApplier(UWorld* InWorld)
+	: Destination(InWorld ? InWorld->GetCurrentLevel() : nullptr), World(InWorld)
+{
+	// Only a still-live receiver can vouch for a preview. Tags are copied by
+	// duplication and are never authority to edit a level actor.
+	static TArray<TWeakPtr<FPreviewOwner>> Owners;
+	Owners.RemoveAll([](const auto& Token) { return !Token.IsValid(); });
+	for (const auto& Token : Owners)
 	{
-		AdoptLook(*It);
-		for (const FName& Tag : It->Tags)
-		{
-			const FString S = Tag.ToString();
-			if (!S.StartsWith(TEXT("BlendityId:")))
-				continue;
-			const int64 Id = FCString::Atoi64(*S.RightChop(11));
-			Objects.Add(Id, *It);
-			for (const FName& K : It->Tags)  // (its kind too: an adopted actor isn't respawned by the next object message)
-				if (K.ToString().StartsWith(TEXT("BlendityKind:")))
-					Kinds.Add(Id, K.ToString().RightChop(13));
-		}
+		const auto Previous = Token.Pin();
+		const auto& Old = *Previous->Source;
+		if (!InWorld || Old.World != World || Old.Destination != Destination) continue;
+		Objects = Old.Objects;
+		Kinds = Old.Kinds;
+		Parts = Old.Parts;
+		AppliedMaterials = Old.AppliedMaterials;
+		Sky = Old.Sky;
+		Fog = Old.Fog;
+		Post = Old.Post;
 	}
+	OwnerToken = MakeShared<FPreviewOwner>();
+	OwnerToken->Source = this;
+	Owners.Add(TWeakPtr<FPreviewOwner>(OwnerToken));
+}
+
+UWorld* FBlendityLinkApplier::GetWorld() const { return World.Get(); }
+
+AActor* FBlendityLinkApplier::GetLightPart(int64 Id) const
+{
+	return Parts.FindRef(Id).Get();
+}
+
+bool FBlendityLinkApplier::EditorReady()
+{
+	if (!IsInGameThread() || !GEditor || GEditor->PlayWorld || GEditor->IsPlaySessionInProgress() ||
+		GIsSavingPackage || IsGarbageCollecting()) return false;
+	UWorld* W = GEditor->GetEditorWorldContext().World();
+	ULevel* Level = IsValid(W) && W->WorldType == EWorldType::Editor && !W->bIsTearingDown ? W->GetCurrentLevel() : nullptr;
+	return IsValid(Level) && !Level->bIsBeingRemoved && !FLevelUtils::IsLevelLocked(Level);
+}
+
+bool FBlendityLinkApplier::IsCurrent() const
+{
+	return EditorReady() && IsForWorld(GEditor->GetEditorWorldContext().World()) &&
+		Destination.Get() == World->GetCurrentLevel();
+}
+
+bool FBlendityLinkApplier::CanWrite(FString& Reason) const
+{
+	if (!IsCurrent())
+		Reason = TEXT("Stop Play and reconnect in the unlocked destination level.");
+	else if (!bSynchronized || Seen || bNeedsSync || bPlaying)
+		Reason = TEXT("Finish syncing and stop Blendity Play first.");
+	else if (bAnnounced && GetSession().type == blendity_link::Json::Null)
+		Reason = TEXT("No valid Live Link session. Reconnect before writing.");
+	else if (GetSession()["scene"].str.rfind("live_", 0) == 0)
+		Reason = TEXT("This temporary source supports previews only. Connect a saved scene.");
+	else if (Destination->GetOutermost()->IsDirty() || World->GetOutermost()->IsDirty())
+		Reason = TEXT("Save local level changes before applying a durable action.");
+	else
+		return true;
+	return false;
+}
+
+std::string FBlendityLinkApplier::Hello(const std::string& App)
+{
+	blendity_link::ReceiverSession::Features Offers{{"materials", 1}};
+	for (const auto& Feature : ReceiverFeatures())
+		Offers.emplace_back(Feature.Key, Feature.Version);
+	return Session.offer(App, TCHAR_TO_UTF8(*FGuid::NewGuid().ToString(EGuidFormats::Digits)), Offers);
+}
+
+bool FBlendityLinkApplier::SendEdit(const std::string& JsonLine)
+{
+	blendity_link::Json J;
+	FString Reason;
+	if (!Outbound.empty() || JsonLine.size() > 65535 || JsonLine.find_first_of("\r\n") != std::string::npos ||
+		!CanWrite(Reason) || !blendity_link::parse_json(JsonLine.data(), JsonLine.size(), J) ||
+		J["t"].str != "edit_proposal" || J["feature"].str != "edits" || !Session.accepts(J)) return false;
+	Outbound = JsonLine + "\n";
+	return true;
+}
+
+void FBlendityLinkApplier::ResetFeatures()
+{
+	for (const auto& Feature : ReceiverFeatures())
+		if (Feature.Reset) Feature.Reset(*this);
+	Outbound.clear();
+	SentBytes = 0;
+}
+
+void FBlendityLinkApplier::ClearPreviews()
+{
+	ResetFeatures();
+	Session = {};
+	OwnerToken.Reset();
+	if (UWorld* W = World.Get())
+	{
+		auto Discard = [W](TWeakObjectPtr<AActor> Ref)
+		{
+			if (AActor* A = Ref.Get())
+				if (A->HasAnyFlags(RF_Transient) && A->GetWorld() == W) W->DestroyActor(A, false, false);
+		};
+		for (const auto& Item : Parts) Discard(Item.Value);
+		for (const auto& Item : Objects) Discard(Item.Value);
+		Discard(Sky);
+		Discard(Fog);
+		Discard(Post);
+	}
+	Parts.Reset();
+	Objects.Reset();
 }
 
 AActor* FBlendityLinkApplier::Alive(int64 Id) const
@@ -82,6 +226,34 @@ AActor* FBlendityLinkApplier::FindByName(const FString& Name) const
 
 void FBlendityLinkApplier::Apply(const blendity_link::Message& M)
 {
+	if (M.type == "ll125")
+	{
+		ResetFeatures();
+		Session.bind(M.json);
+		// A first announcement can arrive after a legacy snapshot. Subsequent
+		// bindings cannot inherit a completed or in-flight snapshot.
+		if (bAnnounced || GetSession().type == blendity_link::Json::Null)
+		{
+			Seen = nullptr;
+			bSynchronized = false;
+			ClearVolumePreviews();
+		}
+		bAnnounced = true;
+		if (GetSession().type == blendity_link::Json::Null)
+		{
+			UE_LOG(LogTemp, Warning, TEXT("Invalid, repeated or busy Live Link session. Reconnect for extended features."));
+		}
+		return;
+	}
+	if (M.json.has("feature") || M.json.has("session") || M.json.has("peer"))
+	{
+		if (!Session.accepts(M.json)) return;
+		if (M.json["feature"].str == "materials" && (M.type == "material" || M.type == "ll125_materials"))
+			OnMaterial(M.json);
+		for (const auto& Feature : ReceiverFeatures())
+			if (M.json["feature"].str == Feature.Key) Feature.Receive(*this, M);
+		return;
+	}
 	if (M.type == "vg1")
 	{
 		Volumes.apply(M);
@@ -142,6 +314,7 @@ void FBlendityLinkApplier::EndSync()
 	for (int64 Id : Gone)
 		Remove(Id);
 	Seen = nullptr;
+	bSynchronized = true;
 }
 
 void FBlendityLinkApplier::SetTrs(AActor* A, const blendity_link::Json& P, const blendity_link::Json& Q, const blendity_link::Json& S)
@@ -157,7 +330,7 @@ AActor* FBlendityLinkApplier::Spawn(int64 Id, const FString& Kind)
 	if (!W)
 		return nullptr;
 	FActorSpawnParameters P;
-	P.ObjectFlags |= RF_Transient;  // (the level isn't dirtied: Blendity owns these)
+	P.ObjectFlags = RF_Transient;  // (the level isn't dirtied: Blendity owns these)
 	AActor* A = nullptr;
 	if (Kind == TEXT("mesh"))
 		A = W->SpawnActor<AStaticMeshActor>(P);
@@ -196,6 +369,7 @@ void FBlendityLinkApplier::OnObject(const blendity_link::Json& J)
 	}
 	if (!A)
 	{
+		if (Objects.Contains(Id)) Remove(Id);  // manually deleted parent
 		A = Spawn(Id, Kind);
 		if (!A)
 			return;
@@ -208,7 +382,7 @@ void FBlendityLinkApplier::OnObject(const blendity_link::Json& J)
 		ColliderMsgs.Add(Id, blendity_link::Json{});
 		DirtyCollision.Add(Id);
 	}
-	A->SetActorLabel(UTF8_TO_TCHAR(J["name"].string().c_str()));
+	A->SetActorLabel(UTF8_TO_TCHAR(J["name"].string().c_str()), false);
 	A->SetActorHiddenInGame(!J["active"].boolean(true));
 	A->SetIsTemporarilyHiddenInEditor(!J["active"].boolean(true));
 	Parents.Add(Id, J["parent"].id());
@@ -281,16 +455,16 @@ void FBlendityLinkApplier::Remove(int64 Id)
 		TArray<AActor*> Kids;
 		A->GetAttachedActors(Kids);
 		for (AActor* K : Kids)
-			K->DetachFromActor(FDetachmentTransformRules::KeepRelativeTransform);  // (children wait at the root for their own delete)
-		if (const TWeakObjectPtr<AActor>* Part = Parts.Find(Id))
-			if (Part->IsValid())
-				Part->Get()->Destroy();
-		A->Destroy();
+			K->DetachFromActor(K->HasAnyFlags(RF_Transient) ? FDetachmentTransformRules::KeepRelativeTransform :
+				FDetachmentTransformRules::KeepWorldTransform);
+		A->Destroy(false, false);
 	}
+	if (AActor* Part = Parts.FindRef(Id).Get()) Part->Destroy(false, false);
 	Objects.Remove(Id);
 	Kinds.Remove(Id);
 	Parents.Remove(Id);
 	Slots.Remove(Id);
+	AppliedMaterials.Remove(Id);
 	Meshes.Remove(Id);
 	Topology.Remove(Id);
 	Descriptions.Remove(Id);
@@ -858,7 +1032,14 @@ void FBlendityLinkApplier::AssignMaterials(int64 Id)
 		const int32 Key = (*Keys)[FMath::Clamp(Slot, 0, Keys->Num() - 1)];
 		const TStrongObjectPtr<UMaterialInstanceDynamic>* M = Materials.Find(Key);
 		if (M && M->IsValid())
-			A->GetStaticMeshComponent()->SetMaterial(I, M->Get());
+		{
+			UStaticMeshComponent* Component = A->GetStaticMeshComponent();
+			auto& Previous = AppliedMaterials.FindOrAdd(Id).FindOrAdd(I);
+			if (Component->OverrideMaterials.IsValidIndex(I) && Component->OverrideMaterials[I] &&
+				Component->OverrideMaterials[I] != Previous.Get()) continue;
+			Component->SetMaterial(I, M->Get());
+			Previous = M->Get();
+		}
 	}
 }
 
@@ -938,6 +1119,12 @@ void FBlendityLinkApplier::OnMaterial(const blendity_link::Json& J)
 {
 	const int32 Key = (int32)J["key"].number(0);
 	MaterialMsgs.Add(Key, J);
+	if (BlendityTranslateMaterial(J, Textures, Materials.FindOrAdd(Key)))
+	{
+		for (const auto& Kv : Slots)
+			if (Kv.Value.Contains(Key)) AssignMaterials(Kv.Key);
+		return;
+	}
 	TStrongObjectPtr<UMaterialInstanceDynamic>* Found = Materials.Find(Key);
 	UMaterialInstanceDynamic* M = Found && Found->IsValid() ? Found->Get() : nullptr;
 	if (!M)
@@ -975,13 +1162,13 @@ void FBlendityLinkApplier::OnLight(const blendity_link::Json& J)
 	AActor* L = Part && Part->IsValid() ? Part->Get() : nullptr;
 	if (L && L->GetClass() != Want)
 	{
-		L->Destroy();
+		L->Destroy(false, false);
 		L = nullptr;
 	}
 	if (!L)
 	{
 		FActorSpawnParameters P;
-		P.ObjectFlags |= RF_Transient;
+		P.ObjectFlags = RF_Transient;
 		L = W->SpawnActor<AActor>(Want, P);
 		if (!L)
 			return;
@@ -1015,8 +1202,9 @@ void FBlendityLinkApplier::OnCamera(const blendity_link::Json& J)
 	ACameraActor* Cam = Part && Part->IsValid() ? Cast<ACameraActor>(Part->Get()) : nullptr;
 	if (!Cam)
 	{
+		if (Part && Part->IsValid()) Part->Get()->Destroy(false, false);
 		FActorSpawnParameters P;
-		P.ObjectFlags |= RF_Transient;
+		P.ObjectFlags = RF_Transient;
 		Cam = W->SpawnActor<ACameraActor>(P);
 		if (!Cam)
 			return;
@@ -1041,20 +1229,6 @@ static FLinearColor Col(const blendity_link::Json& C, float R, float G, float B)
 	return FLinearColor(C[0].number(R), C[1].number(G), C[2].number(B));
 }
 
-/* A look actor of an earlier session (a reconnect): taken back by its class, not made again (review 376: three more
- * actors every reconnect, two SkyLights fighting, the fog doubled). */
-void FBlendityLinkApplier::AdoptLook(AActor* A)
-{
-	if (!A || !A->ActorHasTag(FName(TEXT("BlendityKind:look"))))
-		return;
-	if (A->IsA<ASkyLight>())
-		Sky = A;
-	if (A->IsA<AExponentialHeightFog>())
-		Fog = A;
-	if (A->IsA<APostProcessVolume>())
-		Post = A;
-}
-
 /* One of the look's actors: made once (transient, in the Live Link folder, tagged as Blendity's), found after. */
 AActor* FBlendityLinkApplier::LookActor(TWeakObjectPtr<AActor>& Slot, UClass* Class, const TCHAR* Label)
 {
@@ -1062,13 +1236,13 @@ AActor* FBlendityLinkApplier::LookActor(TWeakObjectPtr<AActor>& Slot, UClass* Cl
 	if (Slot.IsValid() || !W)
 		return Slot.Get();
 	FActorSpawnParameters P;
-	P.ObjectFlags |= RF_Transient;
+	P.ObjectFlags = RF_Transient;
 	AActor* A = W->SpawnActor<AActor>(Class, P);
 	if (!A)
 		return nullptr;
 	A->Tags.Add(IdTag);
 	A->Tags.Add(FName(TEXT("BlendityKind:look")));
-	A->SetActorLabel(Label);
+	A->SetActorLabel(Label, false);
 	A->SetFolderPath(FolderName);
 	Slot = A;
 	return A;
