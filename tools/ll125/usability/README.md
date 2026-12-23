@@ -84,6 +84,9 @@ output directory per invocation. Substitute the joined SHA for REVISION.
     py -B tools/ll125/usability/run.py D:/blab/p125/s1137/build/Release/ll125_journeys.exe D:/blab/p125/s1137/first --revision REVISION --case Dark-150-320-keyboard
 
 Single-configuration builds put the driver directly in the build folder.
+The same tree can build Blendity and blendity_tests. For Ninja on Windows
+use a Visual Studio x64 developer shell and -G Ninja. The driver inherits
+the engine runtime library and MSVC builds the large tests with /bigobj.
 Omit --case for 60 serial invocations. The runner creates a new project,
 preferences, cache, AI directory and trash in each case. Use the runner
 to launch the driver. Each case starts a headless editor and a detached

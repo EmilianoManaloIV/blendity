@@ -39,3 +39,18 @@ measurement against the real joined Live Link workspace, including keyboard
 navigation, pointer actions and recovery. Record observed controls and outcomes,
 fail on missing signals, and keep automation separate from manual certification.
 Use isolated scratch and CPU harness tests until Hub schedules native execution.
+
+## Windows slot verification
+Hub authorized a six-job Windows Ninja build from archive 554e65ee2 in
+D:/blab/p125/s1137. Reuse one build tree for ll125_journeys, Blendity and
+blendity_tests. Exercise the CPU probe, correct harness defects, record product
+failures separately and leave binaries for Hub. No GPU or timing runs.
+
+## Slot results
+The 554e65ee2 lightweight Release driver passed 60 loopback cases in scratch.
+Independent checks covered 24 Dark and Light traces. The Windows wrapper
+inherits the engine CRT and supplies /bigobj to blendity_tests after C1128
+in test_blockout and test_assets. The archive run used matching command-line
+settings. Hub requested a subsequent incremental pass on e9a857c9 with
+fresh CPU traces, ll125 groups, Live Link replay and HCI sweep. Record this
+separately from the initial measurements. No receiver or loaded-image claim.
