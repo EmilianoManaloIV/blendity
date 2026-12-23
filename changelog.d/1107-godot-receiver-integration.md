@@ -9,6 +9,8 @@
 
 - Share static mesh and material resources across linked objects. Preview transferred color atlases on verified UV2 geometry, with Undo and protection for existing LightmapGI data.
 
+- Apply linked gradient skies with neutral reflection intensity and zero rotation while keeping fog and exposure settings.
+
 **Checked:** Godot 4.7.2 headless loopback, interrupted save and offline reopen. Live sender and GPU checks remain pending.
 
 <!-- README -->

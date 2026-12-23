@@ -256,6 +256,30 @@ static func apply_panorama(world: WorldEnvironment, r: Dictionary, texture: Imag
 	return true
 
 
+# Mode 0 has no solar disc or HDR asset. Godot has no separate global
+# reflection multiplier for this sky, so accept only the neutral setting.
+static func _apply_gradient(applier, world: WorldEnvironment, body: Dictionary) -> bool:
+	if world == null or world.environment == null or not is_same(world.get_meta("blendity_world", false), true) \
+			or world.get_meta("blendity_override", false) or body.get("hdri_asset") != "0" \
+			or body.get("reflection_intensity") != 1 or body.get("rotation_deg") != 0 \
+			or not _number(body.get("strength")):
+		return false
+	for field in ["sky", "equator", "ground"]:
+		var rgb := _vector(body.get(field))
+		if not rgb.is_finite() or rgb[rgb.min_axis_index()] < 0:
+			return false
+	# Keep the linked fog and look. Never mutate the previous shared sky.
+	var env := world.environment.duplicate() as Environment
+	env.sky = null
+	env.sky_rotation = Vector3.ZERO
+	env.background_mode = Environment.BG_SKY
+	env.background_energy_multiplier = body.strength
+	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
+	applier._set_sky(env, "gradient", body)
+	world.environment = env
+	return true
+
+
 func ll125_receive(applier, j: Dictionary, bin: PackedByteArray) -> bool:
 	if not bin.is_empty():
 		return false
@@ -275,12 +299,12 @@ func ll125_receive(applier, j: Dictionary, bin: PackedByteArray) -> bool:
 	if family == "environment" and j.get("owner") == "0":
 		if rev < _pending_sky or not _code(body.get("mode"), 3):
 			return false
+		var world := applier.root.get_node_or_null("Blendity World") as WorldEnvironment
 		if body.mode != 2:
 			_latest[key] = rev
-			return false
+			return body.mode == 0 and _apply_gradient(applier, world, body)
 		_pending_sky = rev
 		var asset: Variant = body.get("hdri_asset")
-		var world := applier.root.get_node_or_null("Blendity World") as WorldEnvironment
 		if world == null or not world.get_meta("blendity_world", false) \
 				or world.get_meta("blendity_override", false) or not asset is String \
 				or asset == "0" or not apply_panorama(world, body, hdr_assets.get(asset)):
