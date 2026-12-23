@@ -51,3 +51,7 @@ without removing project bindings. Keep previews disabled for players until the
 user chooses Persist Volume Groups and saves. Recheck chunk loss, duplicate IDs,
 source replacement, callback retention, reconnect and analytic transforms with
 EditMode fixtures. Hub coordinates independent review and joined engine runs.
+
+## Joined package check
+
+Use tools/unity_meta.py for every new Editor, Runtime and test asset. Verify path-derived identifiers, exact importer metadata and the complete bridge job on the updated package.
