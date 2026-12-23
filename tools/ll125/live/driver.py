@@ -5,6 +5,8 @@ import asyncio
 import hashlib
 import json
 import os
+import platform
+import uuid
 from pathlib import Path
 import shutil
 import subprocess
@@ -100,6 +102,12 @@ class Capture:
         index = STAGES.index(step) + 1
         apps = APPS[:-1] if step == "isolated" else APPS
         await asyncio.sleep(2)
+        self.marker(f"source-read{index}")
+        path = self.folder / f"source{index}.json"
+        await self.until(path.is_file, path.name)
+        source = read(path)
+        require(source["stage"] == step and self.relay.ms[step] <= source["ms"] <= time.time_ns() // 1000000,
+                f"sender observation outside {step}")
         self.marker(f"read{index}")
         for app in apps:
             path = self.folder / f"{app}{index}.json"
@@ -148,7 +156,23 @@ class Capture:
         require(not hung and not any(codes.values()), f"editor shutdown failed {codes}")
 
 
+def launch_metadata(base, revision, stamp):
+    files = read(base / "stage.json")["files"]
+    hashes = {"sender": stamp["binary"],
+              "unreal": digest(base / "Live/Plugins/BlendityLiveLink/Binaries/Win64/UnrealEditor-BlendityLiveLink.dll")}
+    for app, prefix in (("unity", "Unity/Packages/com.blendity.livelink/"),
+                        ("godot", "bridges/godot/addons/blendity_livelink/"),
+                        ("blender", "bridges/blender/blendity_livelink/")):
+        bundle = {k: v for k, v in files.items() if k.startswith(prefix)}
+        require(bundle, f"missing {app} bundle")
+        hashes[app] = hashlib.sha256(json.dumps(bundle, sort_keys=True).encode()).hexdigest()
+    return dict(revision=revision, binary=hashes, version=(base / "sender.version").read_text().strip(),
+                hardware=platform.platform() + " / " + platform.processor(), sender=uuid.uuid4().hex)
+
+
 async def run(args, revision):
+    from normalize import export, write
+    from readback.source import source_states  # Confirm joined readback availability before launching.
     base, scene = args.base, args.scene
     tools = read(args.executables)
     stamp = read(base / "link.json")
@@ -161,6 +185,7 @@ async def run(args, revision):
     wire = args.scratch / "wire" / scene
     require(not wire.exists(), "use fresh capture folders")
     folder.mkdir()
+    write(folder / "launch.json", launch_metadata(base, revision, stamp))
     shutil.copyfile(args.scratch / "sender" / (scene + ".scene"), folder / "input.scene")
     capture = Capture(folder)
     cmds = commands(base, folder, tools)
@@ -192,6 +217,7 @@ async def run(args, revision):
     (folder / "partial.json").write_text(json.dumps(dict(
         revision=revision, scene=scene, status="manual checks required",
         events=capture.events, ms=r.ms), indent=2))
+    export(args.scratch, scene, revision, args.scratch / "normalized" / scene)
 
 
 if __name__ == "__main__":

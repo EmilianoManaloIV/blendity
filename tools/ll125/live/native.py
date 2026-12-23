@@ -76,8 +76,8 @@ def doubles(before, after):
     return bool(before and after and math.isclose(2*before, after, rel_tol=.002))
 
 
-def check(root, scene, revision):
-    report = audit(root, scene, revision)
+def check(root, scene, revision, *, strict=False):
+    report = audit(root, scene, revision, strict=strict)
     folder = root / "run" / scene
     wire = root / "wire" / scene
     data = read(folder / "partial.json")

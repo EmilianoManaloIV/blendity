@@ -146,7 +146,7 @@ run these PowerShell commands with absolute paths in the variables.
 
     py -3 -B "$joined/tools/ll125/volumes/link_sender.py" $build $base
     & "$base/link.bat" release tests
-    & "$ue/Build/BatchFiles/Build.bat" LobbyEditor Win64 Development "-Project=$base/Live/Lobby.uproject" -WaitMutex -NoHotReload
+    & "$ue/Build/BatchFiles/Build.bat" LobbyEditor Win64 Development "-Project=$base/Live/Lobby.uproject" -WaitMutex -NoHotReload -MaxParallelActions=4
     @{unity=$unity; unreal="$ue/Binaries/Win64/UnrealEditor-Cmd.exe"; godot=$godot; blender=$blender; dlls=$dlls} | ConvertTo-Json | Set-Content "$base/apps.json" -Encoding utf8
     py -3 -B tools/ll125/live/driver.py $base $scratch $gallery --hub-slot --scene mansion --executables "$base/apps.json"
 
@@ -176,6 +176,32 @@ displacement in metres, existence of LL1130Delete, bound sessions and
 on-wire transform and deletion counts. They cannot certify axis signs,
 shading, gameplay or asset preservation. The relay retains original messages
 and return lines separately. Keep all output private.
+
+### Joined readbacks
+
+Run both preparation and capture from the joined checkout containing all
+five readback helpers. The project copier uses JOINED for these helpers.
+The sender build must also see tools/ll125/live/readback/source.h in the
+matching source tree. Preflight checks the staged files and gallery only.
+
+After clean exit, the driver compares each connection's applied light,
+material and environment receipts, native gradients, camera, light, mesh
+counts and groups. It writes normalized/SCENE separately from run/SCENE.
+Each normalized app.log indexes native JSON snapshots by hash. Preserve
+the original engine logs, snapshots, launch.json and wire directories.
+A missing measurement, stale local control or observation mismatch blocks
+the case. For offline rechecking use a fresh output folder.
+
+    py -3 -B tools/ll125/live/normalize.py SCRATCH REVISION NEW_OUTPUT --scene mansion
+    py -3 -B tools/ll125/live/verify.py SCRATCH/normalized SCRATCH/gallery REVISION --wire SCRATCH/wire
+
+Run the second command after all ten scenes. Mesh and UV2 signatures cover
+unique quantized values, so they cannot verify topology or corner ordering.
+The sender creates a disposable group before baseline when needed.
+For separate visual preparation run the following against the same revision.
+Unsupported stereo shots and unrendered jobs remain outstanding.
+
+    py -3 -B tools/ll125/visual/stage_jobs.py JOINED REVISION GALLERY NEW_CAMERA_FOLDER
 
 ### Manual completion and fallback
 

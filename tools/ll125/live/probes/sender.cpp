@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "tests/test_common.h"
 #include "probe_revision.h"
+#include "tools/ll125/live/readback/source.h"
 #include <chrono>
 #include <fstream>
 #include <iostream>
@@ -46,6 +47,9 @@ int main(int argc, char **argv) {
   mat.touch();
   ed.select_for_test(0, false);
   auto &vg = scene.volume_groups;
+  if (!source1124::ensure_group(scene, box->id)) return 7;
+  const auto victim_id = victim->id;
+  int observation = 1;
   ofstream(dir + "revision") << PROBE_REVISION << endl;
   ofstream(dir + "ids") << box->id << " " << victim->id << endl;
   if (!ed.livelink_start(0)) return 5;
@@ -74,6 +78,12 @@ int main(int argc, char **argv) {
       ofstream(dir + "edited" + to_string(step)) << vg.groups.size() << endl;
     }
     ed.step_frame_headless();
+    if (observation <= 5 && (ifstream(dir + "source-read" + to_string(observation)) ||
+                             ifstream(dir + "read" + to_string(observation)))) {
+      if (!source1124::capture(dir, observation, ed, *box, victim_id, *light, *camera)) return 8;
+      ++observation;
+    }
     this_thread::sleep_for(chrono::milliseconds(33));
   }
+  return observation == 6 ? 0 : 9;
 }

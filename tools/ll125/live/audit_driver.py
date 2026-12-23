@@ -52,7 +52,13 @@ def receipts(folder, app, index, connection, box, victim):
     return observed
 
 
-def audit(root, scene, revision):
+def require_applied(counts, session):
+    expected = {"materials/applied", "lights/applied", "environment/applied"}
+    require(set(counts) == expected and all(n > 0 for n in counts.values()),
+            f"{session} missing or unsuccessful receipts {dict(counts)}")
+
+
+def audit(root, scene, revision, *, strict=False):
     folder = root / "run" / scene
     wire = root / "wire" / scene
     raw = read(folder / "partial.json")
@@ -88,7 +94,10 @@ def audit(root, scene, revision):
                    dict(app=app, peer=connections[0]["peer"], events=events))
         tally = Counter()
         for i, connection in enumerate(connections):
-            tally.update(receipts(wire, app, i, connection, box, victim))
+            counts = receipts(wire, app, i, connection, box, victim)
+            if strict:
+                require_applied(counts, f"{app}-{i}")
+            tally.update(counts)
         result[app] = dict(inspections=len(events), receipts=tally)
     return result
 

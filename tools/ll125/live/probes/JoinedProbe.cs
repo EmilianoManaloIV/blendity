@@ -30,6 +30,7 @@ public static class JoinedProbe {
     public static void Start() {
         root = Environment.GetEnvironmentVariable("LL_RUN");
 
+        UnityReadback.Begin();
         if (!LiveLinkClient.Connect(int.Parse(Environment.GetEnvironmentVariable("LL_PORT"))))
             throw new Exception(LiveLinkClient.Status);
         EditorApplication.update += Tick;
@@ -68,7 +69,7 @@ public static class JoinedProbe {
             groups = Groups(), beforePersist = preview,
             ms = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
         };
-        File.WriteAllText(Path.Combine(root, "unity" + index + ".json"), JsonUtility.ToJson(row));
+        UnityReadback.Write(root, index, JsonUtility.ToJson(row), app);
         index++;
     }
 }

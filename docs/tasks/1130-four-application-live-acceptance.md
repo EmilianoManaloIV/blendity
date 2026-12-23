@@ -86,3 +86,9 @@ All 40 receiver-scene cells matched the measured native gradient, camera,
 light and retained vertex counts. Seven group-equipped scenes matched on
 all four apps. Three source scenes lacked groups. native.py exits 2 for
 those 12 gaps. No image or material fidelity claims.
+
+## All4 integration on Hub 8bd59b613 or later
+Before new build authorization integrate the five joined readbacks and
+verified camera staging. Require actual source and receiver state, native
+local controls, timestamps, bridge provenance and relay checks. Keep mismatches
+visible. CPU-only staging and checks until Hub assigns further slots.
