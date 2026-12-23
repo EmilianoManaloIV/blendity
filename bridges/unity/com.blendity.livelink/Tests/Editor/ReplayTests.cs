@@ -419,6 +419,83 @@ namespace Blendity.LiveLink.Tests
             }
         }
 
+        [Test]
+        public void RenderedMeshUsesNewLightmapChannelAfterInPlaceUpdate()
+        {
+            if (SystemInfo.graphicsDeviceType == UnityEngine.Rendering.GraphicsDeviceType.Null ||
+                UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline)
+                Assert.Ignore("Requires a graphics device and the built-in Standard shader.");
+            var a = new LiveLinkApplier();
+            MakeObject(a, 711, "Chart refresh");
+            var go = a.Objects[711];
+            var save = typeof(LiveLinkApplier).GetMethod("StoreMesh",
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+            Mesh Store(float u)
+            {
+                var mesh = new Mesh { name = "Chart refresh" };
+                mesh.vertices = new[] { Vector3.zero, Vector3.up, Vector3.right };
+                mesh.triangles = new[] { 0, 1, 2 };
+                mesh.RecalculateNormals();
+                mesh.uv = new[] { Vector2.zero, Vector2.up, Vector2.right };
+                if (u >= 0) mesh.uv2 = Enumerable.Repeat(new Vector2(u, .5f), 3).ToArray();
+                return (Mesh)save.Invoke(a, new object[] { go, 0, mesh });
+            }
+            var filter = go.GetComponent<MeshFilter>();
+            filter.sharedMesh = Store(-1);
+            var original = filter.sharedMesh;
+            manualMeshPath = AssetDatabase.GetAssetPath(original);
+            var r = go.GetComponent<MeshRenderer>();
+            var mat = new Material(Shader.Find("Standard"));
+            var page = new Texture2D(2, 1, TextureFormat.RGBAFloat, false, true);
+            var pixel = new Texture2D(1, 1, TextureFormat.RGBA32, false, true);
+            var rt = RenderTexture.GetTemporary(32, 32, 24);
+            var prior = RenderTexture.active;
+            var maps = LightmapSettings.lightmaps;
+            var mode = LightmapSettings.lightmapsMode;
+            var cam = new GameObject("Chart probe").AddComponent<Camera>();
+            try
+            {
+                go.layer = 30;
+                cam.enabled = false;
+                cam.cullingMask = 1 << go.layer;
+                cam.transform.position = new Vector3(.25f, .25f, -1);
+                cam.targetTexture = rt;
+                r.sharedMaterial = mat;
+                cam.Render(); // Force the uncharted mesh onto the GPU first.
+                page.SetPixels(new[] { Color.red, Color.green });
+                page.Apply();
+                LightmapSettings.lightmapsMode = LightmapsMode.NonDirectional;
+                LightmapSettings.lightmaps = new[] { new LightmapData { lightmapColor = page } };
+                foreach (float u in new[] { .75f, .25f })
+                {
+                    filter.sharedMesh = Store(u);
+                    Assert.AreSame(original, filter.sharedMesh);
+                    r.lightmapScaleOffset = new Vector4(1, 1, 0, 0);
+                    r.lightmapIndex = 0;
+                    cam.Render();
+                    RenderTexture.active = rt;
+                    pixel.ReadPixels(new Rect(16,16,1,1), 0, 0);
+                    var c = pixel.GetPixel(0, 0);
+                    Assert.Greater(u > .5f ? c.g - c.r : c.r - c.g, .25f, "Stale chart on GPU");
+                }
+                Assert.AreSame(original, Store(-1));
+                Assert.IsEmpty(original.uv2);
+            }
+            finally
+            {
+                r.lightmapIndex = -1;
+                LightmapSettings.lightmapsMode = mode;
+                LightmapSettings.lightmaps = maps;
+                cam.targetTexture = null;
+                RenderTexture.active = prior;
+                RenderTexture.ReleaseTemporary(rt);
+                Object.DestroyImmediate(cam.gameObject);
+                Object.DestroyImmediate(mat);
+                Object.DestroyImmediate(page);
+                Object.DestroyImmediate(pixel);
+            }
+        }
+
         static void ApplyMesh(LiveLinkApplier applier, int id, int level = 0)
         {
             var bin = TwoSubmeshes();

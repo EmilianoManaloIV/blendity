@@ -36,7 +36,14 @@ namespace Blendity.LiveLink
                     : null;
                 if (owned)
                 {
+                    // After the base mesh has rendered, CopySerialized can leave Unity drawing
+                    // the previous vertex buffer even though Mesh.uv2 reads back correctly.
+                    // A channel write invalidates it. MarkModified and UploadMeshData alone do not.
+                    const UnityEngine.Rendering.VertexAttribute chart = UnityEngine.Rendering.VertexAttribute.TexCoord1;
+                    bool hadChart = owned.HasVertexAttribute(chart);
                     EditorUtility.CopySerialized(mesh, owned);
+                    if (mesh.HasVertexAttribute(chart)) owned.uv2 = mesh.uv2;
+                    else if (hadChart) owned.uv2 = System.Array.Empty<Vector2>();
                     MeshChanged(owned);
                     return owned;
                 }
