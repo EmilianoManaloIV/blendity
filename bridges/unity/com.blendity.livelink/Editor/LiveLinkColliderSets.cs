@@ -102,6 +102,7 @@ namespace Blendity.LiveLink
                 }
                 CheckInstalledSet(owner);
                 installedSets.Add(owner);
+                volumeSources[id] = j.GetString("source");
                 Debug.Log(label + "applied");
             }
             catch (System.Exception e)

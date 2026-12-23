@@ -121,3 +121,33 @@ With the v2 Live Link extension, boxes, spheres and Y capsules use native Unity 
 - Leave a material key empty for the project default. Otherwise supply a Unity physics material GUID (32 hexadecimal digits), or put a unique asset label such as **BlendityCollider-stone** on the physics material for key **stone**. Label keys allow 1 to 64 ASCII letters, digits, underscores or hyphens. The asset supplies friction, bounce and combine settings.
 - Layer numbers map directly to Unity layers. Mask bits exclude unwanted layers on the generated collider. The project collision matrix must allow the requested pairs. The bridge leaves that matrix unchanged. Triggers use **Is Trigger**. For trigger callbacks use a compatible moving body on the other object.
 - File import carries geometry only. The Unity export profile writes one named convex mesh per supported part, for example **Door_part_5_Collider**. Use Live Link to transfer native primitives and per-part physics settings.
+
+## Volume Groups
+
+Version 1.2.4 requests vg1 alongside Auto Colliders v2. Older senders can keep
+sending their usual objects. Each received group has a **Blendity Volume Group**
+component under **Blendity Live Link**. Identify it by the decimal group ID.
+A member can reference a trigger part, all triggers on that owner, or a generated
+local box or convex trigger. Solids never become triggers. A missing owner,
+a mismatched Auto Collider source, an incomplete update or unsupported geometry
+leaves the affected group inactive. Check the Console for rejected updates.
+Convex point sets are limited to 4–128 vertices and require successful Unity
+cooking. Sheared and singular transforms are unsupported.
+
+1. In Edit Mode, wait for sync to finish. On the group component, add local
+   **Bindings** with the exact purpose and key of the intended profile.
+   Assign local UnityEvent callbacks, an audio source and listener, or a
+   compatible rendering Volume and camera as appropriate. Received strings
+   cannot install components or select project code. No project settings change.
+2. Choose **Window > Blendity Live Link > Persist Volume Groups** to activate
+   complete definitions for offline play. Save the scene. Disconnect preserves
+   these definitions. Edit Mode previews alone are inactive.
+3. A full sync retires previous definitions. After receiving updates, persist
+   again and save. The group component retains local bindings and callbacks
+   even when a definition is retired. Keep generated holders under their
+   original owner. Manual components on a holder survive trigger replacement.
+
+For automation, feed the usual lines through LiveLinkStream and LiveLinkApplier.
+After a complete update, check HasVolumePreview and call PersistVolumeGroups()
+in Edit Mode before saving. Inspect GetBindingStatus(effectId) on the group for
+the local binding state. Play Mode changes are temporary.

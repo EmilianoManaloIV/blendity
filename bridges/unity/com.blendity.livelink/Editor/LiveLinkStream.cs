@@ -12,6 +12,7 @@ namespace Blendity.LiveLink
         public Dictionary<string, object> Json;
         public byte[] Bin;
         internal string ColliderDigest;
+        internal int VolumeBytes;
 
         public string Type { get { return Json.GetString("t"); } }
     }
@@ -66,6 +67,15 @@ namespace Blendity.LiveLink
                 throw new FormatException("a Live Link line that isn't a JSON object");
             if (json.GetString("t") == "collider" && nl - start > 1048576)
                 throw new FormatException("Oversize collider");
+            int volumeBytes = 0;
+            if (json.GetString("t") == "vg1")
+            {
+                volumeBytes = nl - start;
+                if (volumeBytes > 1048576 || json.ContainsKey("bin"))
+                    throw new FormatException("Invalid vg1 framing");
+                json = (Dictionary<string, object>)MiniJson.Parse(
+                    new UTF8Encoding(false, true).GetString(buf, start, volumeBytes), true);
+            }
             string digest = null;
             if (json.GetString("t") == "colliderSet")
             {
@@ -84,7 +94,7 @@ namespace Blendity.LiveLink
             var bin = new byte[need];
             Buffer.BlockCopy(buf, nl + 1, bin, 0, need);
             start = nl + 1 + need;
-            return new LiveLinkMessage { Json = json, Bin = bin, ColliderDigest = digest };
+            return new LiveLinkMessage { Json = json, Bin = bin, VolumeBytes = volumeBytes, ColliderDigest = digest };
         }
     }
 }
