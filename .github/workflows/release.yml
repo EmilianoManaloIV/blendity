@@ -18,7 +18,7 @@ on:
     tags: ['v*']
     branches: [main]
   pull_request:
-    paths: ['packaging/**', '.github/workflows/release.yml', 'tools/dev/hosted_msvc.*', 'VERSION', 'build.bat', 'build.sh', 'CMakeLists.txt']
+    paths: ['bridges/**', 'tools/package_bridges.py', 'tools/test_package_bridges.py', 'tools/unity_meta.py', 'tools/ll125/packages/**', 'tests/fixtures/livelink_stream.bin', 'packaging/**', '.github/workflows/release.yml', 'tools/dev/hosted_msvc.*', 'VERSION', 'build.bat', 'build.sh', 'CMakeLists.txt']
   workflow_dispatch:
     inputs:
       stable_artifacts:
@@ -150,17 +150,33 @@ jobs:
   # Attaching them to a release is the maintainer's decision (the release step publishes the installers only).
   bridges:
     needs: meta
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v4
-      - name: Unity's .meta files complete
-        run: python3 tools/unity_meta.py --check
-      - name: The five bridge packages
-        run: python3 tools/package_bridges.py --out dist/bridges
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Package the committed sources and verify both Unity formats and all ZIPs
+        run: |
+          mkdir clean
+          git archive HEAD bridges tools tests/fixtures/livelink_stream.bin | tar -xf - -C clean
+          cd clean
+          python tools/unity_meta.py --check
+          python tools/test_package_bridges.py
+          python tools/package_bridges.py --joined --out dist/bridges
       - uses: actions/upload-artifact@v4
+        if: matrix.os == 'ubuntu-latest'
         with:
           name: bridges
-          path: dist/bridges/*
+          path: clean/dist/bridges/*
+          if-no-files-found: error
 
   # The two books (task 0386, ADR 0104): the reference list regenerated from the sources as they stand (so a release's
   # books carry every citation added since the committed PDFs), then both PDFs with lualatex + biber. The release step
@@ -302,7 +318,7 @@ jobs:
             installed-macos.png
 
   release:
-    needs: [meta, windows, linux, macos, books]
+    needs: [meta, windows, linux, macos, books, bridges]
     if: needs.meta.outputs.release == 'true'
     runs-on: ubuntu-latest
     permissions:
