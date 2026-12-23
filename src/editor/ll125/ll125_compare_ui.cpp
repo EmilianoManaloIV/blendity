@@ -494,8 +494,8 @@ void draw_compare_ui(ui::Context &u, ui::Layout &lay, CompareWorkspace &w) {
     u.canvas.blit(preview, box.x + (box.w - pw) / 2, box.y + (box.h - ph) / 2);
   }
   col = 0;
-  control("Previous", "previous");
-  control("Next", "next");
+  control("Previous", "previous", "Inspect the previous object difference.");
+  control("Next", "next", "Inspect the next object difference.");
   const auto *o = w.selected();
   u.label(lay.row(), std::string(names[w.peer_]) + (o ? " difference" : " - no object diagnostics"));
   if (!o)
