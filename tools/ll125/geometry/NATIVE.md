@@ -59,3 +59,20 @@ active and record that limitation. A staged preview cannot prove persistence.
 For the live stream use plural ll125_materials with v and version 1, string
 owner and revision and numeric key. Godot requires a slot. Apply after legacy
 mesh/material delivery. Record staged versus applied receipts separately.
+
+## Blender receiver regression
+
+Archive bridges/blender and tools/ll125/geometry together. From the archive
+root, use an isolated profile and a fresh scratch directory. Run both commands
+even when a material comparison fails after saving.
+
+    blender -b --factory-startup --disable-autoexec -t 2 --python-exit-code 1 -P tools/ll125/geometry/blender_receiver.py -- write SCRATCH
+    blender -b --factory-startup --disable-autoexec -t 2 --python-exit-code 1 -P tools/ll125/geometry/blender_receiver.py -- read SCRATCH
+
+These calls exercise the actual Applier with controlled GLB input. Compare
+panel geometry, transforms, bindings, local override, direct material factors
+and the two-joint pose. The bridge names those groups joint_0 and joint_1.
+The two independent mesh deliveries test edit isolation. Shared mesh identity
+is logged separately because these messages have no shared asset declaration.
+This is a receiver regression only. It does not certify live transfer,
+interruption, instancing, packed channels, modifiers, LOD or calibration.

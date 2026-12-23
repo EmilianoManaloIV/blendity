@@ -36,3 +36,6 @@ CPU controls passed. Independent tester rejected 694 individual field mutations 
 
 ## Joined integration at 48a814e1
 Hub approved read-only native probes in tools/ll125/geometry for isolated copies of Unity, Unreal, Godot and Blender projects. Capture actual object attributes for each stage, normalize basis and winding and feed the existing strict comparator. Keep unavailable data missing, preserve raw reads and require independent measurements for remaining gates. Test conversion and rejection locally before Hub editor slots. Synthetic data earns no receiver credit.
+
+## Blender slot
+Hub assigned an isolated headless Blender slot with receiver 1a00fc99d. Exercise the probe on applied GLB corner data, material edits and a local sibling. Reopen a scratch copy in another process. Record differences and route receiver defects to 1115. No renders or live sender credit.

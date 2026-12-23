@@ -4,8 +4,6 @@ import os
 
 import bpy
 
-graph = bpy.context.evaluated_depsgraph_get()
-
 
 def scalar(mat, key):
     if not mat or not mat.node_tree:
@@ -35,14 +33,14 @@ def scalar(mat, key):
     return None
 
 
-def capture(obj):
+def capture(obj, graph):
     evaluated = obj.evaluated_get(graph)
     mesh = evaluated.to_mesh()
     try:
         mats = [s.material for s in obj.material_slots]
         data = dict(mesh=str(obj.data.as_pointer()), path=obj.name_full,
                     materials=[m.name if m else "" for m in mats],
-                    world=[v for row in list(obj.matrix_world)[:3] for v in row],
+                    world=[v for row in list(evaluated.matrix_world)[:3] for v in row],
                     slots=[], p=[], n=[], t=[], uv0=[], uv2=[])
         if obj.name == "b" and len(mats) >= 2:
             roughness = scalar(mats[1], "Roughness")
@@ -71,13 +69,14 @@ def capture(obj):
                     data["uv2"].extend(chart.data[index].uv)
         if obj.name == "skin":
             data["p"] = [x for v in mesh.vertices for x in v.co]
-            if all(name in obj.vertex_groups for name in ("root", "tip")):
-                ids = [obj.vertex_groups[name].index for name in ("root", "tip")]
+            rig = obj.find_armature()
+            names = ("joint_0", "joint_1") if rig and rig.get("blendity_skin") else ("root", "tip")
+            if all(name in obj.vertex_groups for name in names):
+                ids = [obj.vertex_groups[name].index for name in names]
                 data["weights"] = [sum(g.weight for g in v.groups if g.group == i)
                                    for v in obj.data.vertices for i in ids]
-            rig = obj.find_armature()
-            if rig and "tip" in rig.pose.bones:
-                bone = rig.pose.bones["tip"]
+            if rig and names[1] in rig.pose.bones:
+                bone = rig.evaluated_get(graph).pose.bones[names[1]]
                 data["tip"] = list((bone.matrix @ bone.bone.matrix_local.inverted()).translation)
         if obj.name == "lod" and mesh.name.split(".")[0] in ("LOD0", "LOD1"):
             data["level"] = int(mesh.name[3])
@@ -87,11 +86,12 @@ def capture(obj):
 
 
 def run(path):
+    graph = bpy.context.evaluated_depsgraph_get()
     objects = bpy.context.scene.objects
     result = {"engine": "Blender"}
     for name in ("a", "b", "modifier", "lod", "skin"):
         if name in objects:
-            result[name] = capture(objects[name])
+            result[name] = capture(objects[name], graph)
     with open(path, "x", encoding="utf-8") as file:
         json.dump(result, file, allow_nan=False)
 
