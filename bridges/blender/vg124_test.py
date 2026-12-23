@@ -63,6 +63,20 @@ def replay():
     many = [dict(ROOM, owner=str(i), id=str(i)) for i in range(20, 40)]
     rejected(lambda: link.accept(dict(GROUP, group="201", name="x"*900000, members=many)))
     assert all(KEY not in obj for obj in objects.values())
+    link.reset()
+    link.accept(first)
+    link.invalidate(10, collider_only=True)
+    link.accept(last)
+    assert KEY not in objects[10] and KEY not in objects[11]
+    link.accept(dict(first, seq="2", members=[ROOM]))
+    link.invalidate(11)
+    objects[11] = {}
+    link.accept(dict(last, seq="2", members=[PART]))
+    assert KEY not in objects[10] and KEY not in objects[11]
+    link.accept(dict(first, seq="3", members=[ROOM]))
+    link.invalidate(11, collider_only=True)
+    link.accept(dict(last, seq="3", members=[PART]))
+    assert groups(objects[11])[0]["members"] == [ROOM]
     print("VG124 Python replay passed")
 
 
@@ -104,6 +118,15 @@ def blender_replay(bpy):
         assert KEY in obj
         link.apply(dict(t="colliderSet", v=2, id=10, seq="9", op="remove"))
         assert KEY not in obj and obj["manual"] == "keep"
+        link.apply(dict(t="object", id=11, position=[0]*3, rotation=[0, 0, 0, 1], scale=[1]*3))
+        chunk = dict(GROUP, count=2, seq="4", members=[ROOM])
+        link.apply(chunk)
+        link.apply(dict(t="delete", id=11))
+        link.apply(dict(t="object", id=11, position=[0]*3, rotation=[0, 0, 0, 1], scale=[1]*3))
+        link.apply(dict(chunk, index=1, members=[dict(ROOM, id="33")]))
+        assert KEY not in link.objects[11]
+        link.apply(dict(GROUP, seq="5", members=[ROOM]))
+        assert groups(link.objects[11])[0]["members"] == [ROOM]
     bpy.utils.unregister_class(panel)
     print("VG124 Blender replay passed")
 

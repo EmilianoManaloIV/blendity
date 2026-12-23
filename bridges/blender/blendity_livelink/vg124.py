@@ -146,6 +146,12 @@ class Receiver:
             self._write(oid)
 
     def invalidate(self, oid, collider_only=False):
+        # A replacement can reuse the same ID before the final chunk arrives.
+        if self.pending is not None:
+            _, _, members, _ = self.pending
+            if any(isinstance(m, dict) and m.get("owner") == str(oid)
+                   and (not collider_only or m.get("shape") in ("part", "all")) for m in members):
+                self.pending = None
         for gid, group in list(self.by_owner.get(oid, {}).items()):
             if not collider_only or any(m["shape"] in ("part", "all") for m in group["members"]):
                 self._drop(gid)

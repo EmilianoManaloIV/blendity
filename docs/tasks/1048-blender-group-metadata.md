@@ -47,3 +47,7 @@ Use the existing Stream and Applier with vg1 opt-in, owner-local JSON in blendit
 ## Outcome
 
 Blender 5.2.2 LTS factory background replay passed for vg124_test.py and ac123_test.py, including .blend save/reopen and local deletion followed by owner recreation. Nine independent Python cases passed including the lobby fixture. A repeated initial chunk now cancels assembly. The receiver caps duplicated shared settings at 16 MiB per group before writing. Independent review identified the local deletion and memory issues, both covered by regressions. Hub owns joined live verification, packaged checks, publication and CI.
+
+## Joined receiver review
+
+Cancel incomplete group snapshots if a referenced owner is removed and recreated between chunks. Collider changes invalidate pending trigger references while preserving pending analytic sensors. Test both cases and the next complete revision in the Python and factory Blender replays.
