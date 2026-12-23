@@ -1,0 +1,149 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Record the values passed to Unity. Shaders and color space conversion require a real editor.
+namespace UnityEditor {
+    public enum MessageType { Info }
+    public static class EditorGUILayout { public static void HelpBox(string s, MessageType t) {} }
+}
+namespace UnityEngine {
+    public class Object {
+        public string name;
+        public static implicit operator bool(Object o) => o != null;
+        public static void DestroyImmediate(Object o) {}
+    }
+    public enum MaterialGlobalIlluminationFlags { BakedEmissive }
+    public enum TextureFormat { RGBA32 }
+    public static class Mathf { public static float Min(float a,float b) => Math.Min(a,b); }
+    public struct Vector2 {
+        public float x,y;
+        public Vector2(float a,float b) { x=a; y=b; }
+        public static Vector2 one => new Vector2(1,1);
+    }
+    public struct Color32 {
+        public byte r,g,b,a;
+        public Color32(byte x,byte y,byte z,byte w) { r=x;g=y;b=z;a=w; }
+        public byte this[int c] => new byte[]{r,g,b,a}[c];
+    }
+    public struct Color {
+        public float r,g,b,a;
+        public Color(float x,float y,float z,float w=1) { r=x;g=y;b=z;a=w; }
+        public float maxColorComponent => Math.Max(r,Math.Max(g,b));
+        public static Color white => new Color(1,1,1);
+        public static Color black => new Color(0,0,0);
+        public Color gamma => this;
+        public static Color operator *(Color c,float f) => new Color(c.r*f,c.g*f,c.b*f,c.a*f);
+    }
+    public class Texture2D : Object {
+        public int width,height;
+        public bool isDataSRGB;
+        public uint updateCount;
+        public Color32[] data;
+        public Texture2D(int w,int h,TextureFormat format,bool mips,bool linear) { width=w;height=h;isDataSRGB=!linear; }
+        public Color32[] GetPixels32() => data;
+        public void SetPixels32(Color32[] p) { data=p; }
+        public void Apply(bool mip,bool discard) {}
+    }
+    public class Shader : Object {
+        public bool isSupported = true;
+        public static Shader Find(string s) => new Shader {name=s};
+    }
+    public class Material : Object {
+        public Shader shader;
+        public int renderQueue;
+        public MaterialGlobalIlluminationFlags globalIlluminationFlags;
+        public Dictionary<string,Texture2D> maps = new Dictionary<string,Texture2D>();
+        public Dictionary<string,Color> colors = new Dictionary<string,Color>();
+        public HashSet<string> keywords = new HashSet<string>();
+        public Material(Shader s) {shader=s;}
+        public bool HasProperty(string s) => true;
+        public void SetFloat(string s,float f) {}
+        public void SetTexture(string s,Texture2D t) { maps[s]=t; }
+        public void SetTextureScale(string s,Vector2 v) {}
+        public void SetTextureOffset(string s,Vector2 v) {}
+        public void SetColor(string s,Color c) {colors[s]=c;}
+        public void EnableKeyword(string s) {keywords.Add(s);}
+        public void SetOverrideTag(string s,string v) {}
+    }
+}
+namespace Blendity.LiveLink {
+    public class LiveLinkMessage { public Json Json; public string Type => Json.GetString("t"); }
+    public sealed partial class LiveLinkApplier {
+        string Pipeline;
+        bool Bound = true;
+        Dictionary<int,Texture2D> texByKey = new Dictionary<int,Texture2D>();
+        Dictionary<int,Json> materialMsgs = new Dictionary<int,Json>();
+        Dictionary<long,int[]> slots = new Dictionary<long,int[]>();
+        void AssignMaterials(long key) {}
+        partial void Receive1093(LiveLinkMessage m, ref bool handled);
+        partial void Resolve1093(int key, Material existing, ref Material incoming);
+        partial void Close1093();
+        partial void Inspect1093();
+        partial void Offer1093(Dictionary<string,int> features);
+        static void Require(bool b,string message) { if (!b) throw new Exception(message); }
+        void Send(string text) {
+            bool handled = false;
+            Receive1093(new LiveLinkMessage { Json=(Json)MiniJson.Parse(text) }, ref handled);
+            Require(handled,"dispatch");
+        }
+        public static string Check() {
+            foreach (string pipeline in new[]{"builtin","urp","hdrp"})
+                new LiveLinkApplier { Pipeline=pipeline }.Run();
+            return "PASS Standard, URP, HDRP CPU material fixtures";
+        }
+        void Run() {
+            var pixels = new Color32[256];
+            for (int i=0;i<256;++i) pixels[i]=new Color32(31,(byte)i,42,77);
+            texByKey[1]=new Texture2D(256,1,TextureFormat.RGBA32,true,true){data=pixels};
+            const string message=@"{""t"":""ll125_material"",""feature"":""materials"",""v"":1,""key"":1,
+              ""gltf"":{""alphaMode"":""MASK"",""emissiveFactor"":[0.5,0,0],
+              ""extensions"":{""KHR_materials_emissive_strength"":{""emissiveStrength"":4}}},
+              ""height_metres"":0.01,""maps"":{""Roughness Map"":{""texture"":1,""component"":1},
+              ""Metallic Map"":{""texture"":1,""component"":2},""Occlusion Map"":{""texture"":1},
+              ""Normal Map"":{""texture"":1,""flip_green"":true},""Opacity Map"":{""texture"":1},
+              ""Height Map"":{""texture"":1}}}";
+            materialMsgs[7]=(Json)MiniJson.Parse(message);
+            Material legacy=new Material(Shader.Find("Standard"));
+            Material selected=legacy;
+            Resolve1093(7,null,ref selected);
+            Require(selected!=legacy,"bound legacy translation");
+            legacy.shader=Shader.Find("lilToon");
+            Material native=legacy;
+            Resolve1093(7,selected,ref native);
+            Require(native==legacy,"native toon transition");
+            Send(message.Replace(@"""key"":1",@"""key"":7"));
+            Resolve1093(7,legacy,ref native);
+            Require(native==translated1093[7],"explicit sync after native toon");
+            Send(message);
+            var first=translated1093[1];
+            bool hd=Pipeline=="hdrp";
+            var mask=first.maps[hd?"_MaskMap":"_MetallicGlossMap"].data;
+            var normal=first.maps[hd?"_NormalMap":"_BumpMap"].data;
+            for(int i=0;i<256;++i) {
+                Require(mask[i].a==255-i && mask[i].r==42 && mask[i].g==31,"mask");
+                Require(normal[i].g==255-i && normal[i].a==255 && SurfaceBytes.Green((byte)i,false)==i,"normal");
+            }
+            Require(first.maps[hd?"_BaseColorMap":Pipeline=="urp"?"_BaseMap":"_MainTex"].data[0].a==31,"opacity");
+            Require(first.colors[hd?"_EmissiveColor":"_EmissionColor"].r==2,"strength");
+            Require(first.keywords.Contains("_ALPHATEST_ON") && first.renderQueue==2450,"cutout");
+            Require(first.maps[hd?"_HeightMap":"_ParallaxMap"].data[0].g==31,"height");
+            Send(message.Replace(@"""key"":1",@"""key"":2"));
+            Require(first==translated1093[2],"sharing");
+            foreach(string bad in new[]{message.Replace(@"""MASK""","123"),message.Replace("true","1"),
+                message.Replace(@"""component"":1",@"""component"":4"),message.Replace("0.01","-1"),
+                message.Replace(@"""gltf"":",@"""surface"":{""version"":2},""gltf"":")}) {
+                Send(bad);
+                Require(translated1093[1]==first && !report1093.Contains("preview"),"rejection");
+            }
+            Send(message.Replace("MASK","OPAQUE"));
+            Require(translated1093[1]!=first && translated1093[2]==first,"recovery");
+            first.shader=Shader.Find("Local");
+            Material incoming=null;
+            Resolve1093(2,first,ref incoming);
+            Require(incoming==first,"local shader");
+            Close1093();
+            Send(message);
+            incoming=null;
+            Resolve1093(1,first,ref incoming);
+            Require(incoming==first,"local reconnect");
+        }
+    }
+}

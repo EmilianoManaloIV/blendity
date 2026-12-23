@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Live Link (task 0172, ADR 0055): see livelink.h, and docs/LIVELINK.md for the protocol.
 #include "livelink.h"
+#include "ll125/ll125_session.h"
+#include "ll125/ll125_asset_adapter.h"
+#include "../render/display.h"
+#include "../core/edit_epoch.h"
 #include "ac123/sender.h"
 #include "vg124/sender.h"
 #include "../scene/ac123/save.h"
@@ -1165,13 +1169,18 @@ struct Link::Impl {
   /* Round 378: skins. */
   struct Baked {
     MeshStamp stamp;
-    uint64_t mesh_hash = 0, serial = 0;
+    uint64_t mesh_hash = 0, page_key = 0, uv_key = 0;
+    std::string binding;
     bool bound = false;
   };
   std::unordered_map<uint64_t, Baked> baked;
   std::unordered_map<int, bool> bake_caps;
   std::vector<int> bake_clients;
-  std::unordered_map<uint64_t, bool> bake_pages;
+  struct BakePage {
+    std::vector<int> holders;
+    bool referenced = false;
+  };
+  std::unordered_map<uint64_t, BakePage> bake_pages;
   uint64_t binding_serial = 0;
   void lightmaps(Scene &scene, const LightingData *data);
   std::unordered_map<int, int> skin_caps;  // (a client's hello said "skins": it takes a rig's skin and needs no deforms of it)
@@ -1207,6 +1216,16 @@ struct Link::Impl {
     }
   };
   std::unordered_map<int, Peer> senders;
+  ll125::Sessions sessions;
+  bool collect_lighting = false;
+  uint64_t lighting_epoch = 0;
+  bool lighting_dirty = false;
+  std::vector<GameObject *> lighting_owners;
+  uint64_t session_scene = 0;
+  std::string session_scope;
+  bool pending_surfaces = false;
+  uint64_t surface_change = 0;
+  void send_surfaces();
   vg124::VolumeInputs volume_inputs;
   void send_groups(Scene &scene, const std::vector<int> &to);
   void send_collider(const std::vector<int> &to, const ac123::SenderSnapshot &snapshot, bool recreate = false);
@@ -1479,6 +1498,8 @@ void Link::Impl::queue_mesh(MeshJob job) {
     else {
       // Reposition a replacement bake behind any ordinary mesh already queued for this object.
       if (!job.binding.empty()) {
+        // A late snapshot must not displace earlier recipients of this binding.
+        if (job.binding == it->second.binding) merge_targets(job, it->second);
         order.erase(std::remove(order.begin(), order.end(), key), order.end());
         order.push_back(key);
       }
@@ -1533,10 +1554,123 @@ uint64_t Link::Impl::material_hash(int key, const MaterialPtr &m) {
   return h;
 }
 
+// Map keys reference the existing PNG stream. Never forward local paths in extension records.
+void Link::Impl::send_surfaces() {
+  const auto change = stats.materials + stats.objects + built.load() + tex_sent.load();
+  if ((!pending_surfaces && change == surface_change) || !sessions.wants_materials()) return;
+  // Order descriptors after the matching legacy geometry and texture messages. Never wait on either worker.
+  {
+    std::lock_guard<std::mutex> lock(wm);
+    if (busy || !order.empty()) return;
+  }
+  {
+    std::lock_guard<std::mutex> lock(tm);
+    if (tex_busy || !tex_order.empty()) return;
+  }
+  pending_surfaces = true;
+  int budget = 32;
+  for (const auto &[id, object] : sent) {
+    if (object.kind != "mesh") continue;
+    for (size_t slot = 0; slot < object.materials.size(); ++slot) {
+      const int key = object.materials[slot];
+      const auto &state = materials.at(key);
+      const auto m = state.ptr.lock();
+      if (!m || m->surface < 0 || m->surface > 2 || m->mapping || m->procedural || m->axis_mode) continue;
+      struct Map {
+        const TextureRef &ref;
+        const char *label, *name, *channel;
+        int texture = 0;
+      };
+      Map maps[] = {
+          {m->base_map, "Base Map", "BaseColor", "base_color"},
+          {m->metallic_map, "Metallic Map", "Metallic", "metallic"},
+          {m->roughness_map, "Roughness Map", "Roughness", "roughness"},
+          {m->normal_map, "Normal Map", "Normal", "normal"},
+          {m->emission_map, "Emission Map", "Emission", "emission"}};
+      uint64_t hash = state.hash ^ object.mesh.topology ^ (object.mesh.uid * 1099511628211ull);
+      bool available = true;
+      for (auto &map : maps) {
+        if (map.ref.empty()) continue;
+        auto found = textures.find(map.ref.path + (map.ref.non_color ? "|data" : "|color"));
+        if (found == textures.end() || !found->second.stamp) {
+          available = false;
+          break;
+        }
+        map.texture = found->second.key;
+        hash = (hash ^ found->second.stamp) * 1099511628211ull;
+      }
+      if (!available) continue;
+      const bool queued = sessions.material(server, id, int(slot), key, hash, [&](bool godot) {
+        JsonWriter w;
+        auto uv = [&] {
+          w.key("scale").arr().num(m->tiling.x).num(m->tiling.y).end()
+              .key("offset").arr().num(m->offset.x).num(m->offset.y).end();
+        };
+        w.obj().key("key").integer(key).key("gltf").raw(gltf_material_json(*m)).key("maps").obj();
+        for (const auto &map : maps)
+          if (map.texture) w.key(map.label).obj().key("texture").integer(map.texture).end();
+        w.end().key("surface");
+        if (godot) w.integer(int64_t(slot));
+        else {
+          w.obj().key("version").integer(1);
+          uv();
+          w.end();
+        }
+        if (!ll125::asset_surface(*m, w)) return std::string{};
+        auto common = [&] {
+          w.obj().key("version").integer(1).key("double_sided").boolean(m->double_sided)
+              .key("opacity").num(m->alpha).key("cutoff").num(m->alpha_clip)
+              .key("emission_strength").num(m->emission_strength);
+        };
+        w.key("slot");
+        common();
+        w.key("alpha").integer(m->surface).key("metallic").num(m->metallic).key("roughness").num(m->roughness)
+            .key("base_color").arr().num(m->base_color.x).num(m->base_color.y).num(m->base_color.z).end()
+            .key("emission").arr().num(m->emission.x).num(m->emission.y).num(m->emission.z).end().key("maps").obj();
+        for (const auto &map : maps) if (map.texture) {
+          w.key(map.channel).obj().key("texture").integer(map.texture);
+          uv();
+          w.end();
+        }
+        w.end().end().key("body").obj().key("key").integer(key).key("textures").obj();
+        for (const auto &map : maps) if (map.texture) w.key(map.name).integer(map.texture);
+        w.end().key("surface");
+        common();
+        const char *alpha[] = {"Opaque", "Mask", "Blend"};
+        w.key("alpha").str(alpha[m->surface]).key("model").str(m->unlit ? "unlit" : m->shading_model == 1 ? "toon" : "principled")
+            .key("maps").obj();
+        for (const auto &map : maps) if (map.texture) {
+          w.key(map.name).obj();
+          uv();
+          w.end();
+        }
+        w.end().key("constants").obj();
+        auto color = [&](const char *name, Vec3 c) {
+          w.key(name).arr().integer(display::linear_to_srgb8(c.x)).integer(display::linear_to_srgb8(c.y))
+              .integer(display::linear_to_srgb8(c.z)).integer(255).end();
+        };
+        auto scalar = [&](const char *name, float f) {
+          w.key(name).arr().integer(int(std::clamp(f, 0.f, 1.f) * 255.f + 0.5f)).integer(0).integer(0).integer(255).end();
+        };
+        if (!maps[0].texture) color("BaseColor", m->base_color);
+        if (!maps[1].texture) scalar("Metallic", m->metallic);
+        if (!maps[2].texture) scalar("Roughness", m->roughness);
+        if (!maps[4].texture) color("Emission", m->emission);
+        return w.end().end().end().end().out;
+      });
+      if (queued && !--budget) return;
+    }
+  }
+  pending_surfaces = false;
+  surface_change = change;
+}
+
 void Link::Impl::send_material(const std::vector<int> &to, bool all, int key, const MaterialPtr &m) {
   JsonWriter w;
   w.obj().key("t").str("material").key("key").integer(key).key("name").str(m->name);
   w.key("gltf").raw(gltf_material_json(*m));
+  w.key("scale").arr().num(m->tiling.x).num(m->tiling.y).end()
+      .key("offset").arr().num(m->offset.x).num(m->offset.y).end();
   w.key("maps").obj();
   MapCollector maps(w, [&](const TextureRef &t) { return texture_key(t); });
   m->reflect(maps);
@@ -1565,6 +1699,8 @@ void Link::Impl::materials_of(GameObject &g, const std::vector<int> &to, bool al
 }
 
 Sent Link::Impl::capture(GameObject &g) {
+  if (collect_lighting && (g.light() || g.get<ReflectionProbeComponent>() || g.get<ProbeVolume>()))
+    lighting_owners.push_back(&g);
   const MeshRenderer *mr = g.mesh_renderer();
   Sent s;
   s.name = g.name;
@@ -1583,6 +1719,8 @@ void Link::Impl::send_object(const std::vector<int> &to, bool all, GameObject &g
   JsonWriter w;
   w.obj().key("t").str("object").key("id").integer((int64_t)g.id).key("name").str(s.name).key("parent").integer((int64_t)s.parent);
   w.key("kind").str(s.kind).key("active").boolean(s.active).key("hasCollider").boolean(s.collider);
+  // A managed trigger keeps its fitting mesh even after the collider is removed.
+  if (s.kind == "mesh") w.key("renderMesh").boolean(g.mesh_renderer() != nullptr);
   if (s.armature) w.key("bone_of").integer((int64_t)s.armature);
   if (s.is_static) w.key("static").boolean(true);  // (round 381)
   write_trs(w, s.trs);
@@ -1742,6 +1880,8 @@ void Link::Impl::sync(Scene &scene, const std::vector<int> &fresh) {
   JsonWriter hello;
   hello.obj().key("t").str("hello").key("protocol").str(kProtocol).key("app").str("Blendity").key("axes").str("gltf").key("units").str("m").end();
   send(fresh, false, hello);
+  // Sync can follow a comparison in the same tick. Keep just one set of owners.
+  lighting_owners.clear();
   JsonWriter head;
   head.obj().key("t").str("sync").key("scene").str(scene.name).key("objects").integer((int64_t)scene.object_count()).key("playing").boolean(playing).end();
   send(fresh, false, head);
@@ -1885,7 +2025,14 @@ void Link::Impl::send_transform(const GameObject &g, const Trs &trs) {
   w.obj().key("t").str("transform").key("id").integer((int64_t)g.id);
   write_trs(w, trs);
   w.end();
-  send({}, true, w, ckey(g.id, kTransform));
+  const int origin = sessions.origin(g);
+  if (origin) {
+    flush();
+    auto targets = server.ready_clients();
+    targets.erase(std::remove(targets.begin(), targets.end(), origin), targets.end());
+    server.send_to(targets, false, w.out, {}, ckey(g.id, kTransform));
+  }
+  else send({}, true, w, ckey(g.id, kTransform));
   stats.transforms++;
 }
 
@@ -1952,6 +2099,7 @@ void Link::Impl::compare(Scene &scene, double now) {
     if (it->second.kind == "mesh") cancel_meshes(it->first, 0);
     send({}, true, w);
     stats.deletes++;
+    sessions.removed(it->first);
     it = sent.erase(it);
   }
   batching = false;
@@ -2073,6 +2221,7 @@ void Link::Impl::send_light_volume(const std::vector<int> &to, bool all, GameObj
 
 /* Round 401: a Reflection Probe to `to` (or everyone), recorded as a collider is. */
 void Link::Impl::send_reflection_probe(const std::vector<int> &to, bool all, GameObject &g, Sent &s) {
+  lighting_dirty = true;
   JsonWriter w;
   w.out = reflection_probe_message(g);
   const uint64_t h = live_probe(g) ? std::hash<std::string>()(w.out) | 1 : 0;
@@ -2308,6 +2457,8 @@ void Link::stop() {
   d_->stop_worker();
   d_->server.stop();
   d_->senders.clear();
+  d_->sessions.clear();
+  d_->skin_caps.clear();
   d_->volume_inputs = {};
   d_->stats.volume_peers = d_->stats.volume_pending = 0;
   d_->bake_caps.clear();
@@ -2317,6 +2468,7 @@ void Link::stop() {
   d_->sent.clear();
 }
 
+ll125::Sessions &Link::sessions() { return d_->sessions; }
 bool Link::running() const { return d_->server.running(); }
 int Link::port() const { return d_->server.port(); }
 int Link::clients() const { return d_->server.client_count(); }
@@ -2375,7 +2527,7 @@ void Link::wait_meshes_for_test() {
 }
 
 // Only peers opting in get the additional GLB. A late hello (after initial sync) also gets a full bake.
-// Page serials identify immutable published pixels. Each binding fences asynchronous mesh completions,
+// Completed bakes carry separate pixel and UV keys. Each binding fences asynchronous mesh completions,
 // even when an object moves away and back onto the same page.
 void Link::Impl::lightmaps(Scene &scene, const LightingData *data) {
   std::vector<int> clients;
@@ -2392,39 +2544,31 @@ void Link::Impl::lightmaps(Scene &scene, const LightingData *data) {
     }
     if (it->second) clients.push_back(c);
   }
-  const bool refresh = clients != bake_clients;
+  std::vector<int> newcomers;
+  for (int c : clients)
+    if (std::find(bake_clients.begin(), bake_clients.end(), c) == bake_clients.end()) newcomers.push_back(c);
   bake_clients = clients;
   if (clients.empty()) {
     baked.clear();
     bake_pages.clear();
     return;
   }
-  // Retire only the page references. The bridge keeps assets already saved in other scenes.
-  for (auto it = bake_pages.begin(); it != bake_pages.end();) {
-    const auto serial = it->first;
-    if (!data || std::none_of(data->pages.begin(), data->pages.end(), [serial](const Lightmap &p) { return serial == p.serial; })) {
-      JsonWriter w;
-      w.obj().key("t").str("lightmapdrop").key("page").str(std::to_string(serial)).end();
-      server.send_to(clients, false, w.out);
-      it = bake_pages.erase(it);
-    }
-    else ++it;
-  }
-  if (refresh) bake_pages.clear();
-  auto bind = [&](uint64_t id, const std::string &page, const std::string &binding) {
+  // A completed bake can still contain pages whose placements are all stale.
+  // Count valid assignments, including unchanged owners sharing the same pixels.
+  for (auto &page : bake_pages) page.second.referenced = false;
+  auto bind = [&](const std::vector<int> &targets, uint64_t id, const std::string &page, const std::string &binding) {
     JsonWriter w;
     w.obj().key("t").str("lightmapbind").key("id").integer((int64_t)id).key("page").str(page).key("binding").str(binding).end();
-    server.send_to(clients, false, w.out);
+    server.send_to(targets, false, w.out);
   };
   for (auto it = baked.begin(); it != baked.end();) {
     if (!data || !data->entries.count(it->first)) {
-      if (it->second.bound) bind(it->first, "", "");
+      if (it->second.bound) bind(clients, it->first, "", "");
       it = baked.erase(it);
     }
     else ++it;
   }
-  if (!data) return;
-  for (const auto &[id, entry] : data->entries) {
+  if (data) for (const auto &[id, entry] : data->entries) {
     Baked &state = baked[id];
     auto s = sent.find(id);
     GameObject *g = scene.find(id);
@@ -2440,13 +2584,22 @@ void Link::Impl::lightmaps(Scene &scene, const LightingData *data) {
         page->width > 2048 || page->height > 2048 || page->texels.size() != (size_t)page->width * page->height ||
         entry.tri_uv.empty() || entry.tri_uv.size() > (4u << 20) ||
         lightmap_placed_hash(state.mesh_hash, g->world_matrix()) != entry.hash) {
-      if (state.bound) bind(id, "", "");
+      if (state.bound) bind(clients, id, "", "");
       state.bound = false;
       continue;
     }
-    if (!refresh && !changed && state.bound && state.serial == page->serial) continue;
-    const std::string key = std::to_string(page->serial);
-    if (bake_pages.emplace(page->serial, true).second) {
+    const uint64_t page_key = data->link_page(size_t(entry.page)), uv_key = data->link_uv(id);
+    BakePage &resident = bake_pages[page_key];
+    resident.referenced = true;
+    const bool update = changed || !state.bound || state.page_key != page_key || state.uv_key != uv_key;
+    const auto &targets = update ? clients : newcomers;
+    if (targets.empty()) continue;
+    const std::string key = std::to_string(page_key);
+    auto &holders = resident.holders;
+    std::vector<int> missing;
+    for (int c : targets)
+      if (std::find(holders.begin(), holders.end(), c) == holders.end()) missing.push_back(c);
+    if (!missing.empty()) {
       JsonWriter w;
       w.obj().key("t").str("lightmap").key("page").str(key).key("width").integer(page->width).key("height").integer(page->height);
       // Classify by the completed bake, including subtractive and shadowmask overflow, not live inspector settings.
@@ -2459,35 +2612,81 @@ void Link::Impl::lightmaps(Scene &scene, const LightingData *data) {
         if ((mode == 1 || (mode >= 4 && mode <= 7)) && (!(light >> 63) || scene.find(light))) w.integer((int64_t)light);
       w.end().end();
       static_assert(sizeof(Vec3) == 12, "linear RGB32F");
-      server.send_to(clients, false, w.out, std::string((const char *)page->texels.data(), page->texels.size() * sizeof(Vec3)));
+      server.send_to(missing, false, w.out,
+                     std::string((const char *)page->texels.data(), page->texels.size() * sizeof(Vec3)));
+      holders.insert(holders.end(), missing.begin(), missing.end());
     }
     MeshJob job;
     job.id = id;
     job.name = g->name;
     job.mesh = std::make_shared<Mesh>(*m);
     job.stamp = state.stamp;
-    job.clients = clients;
+    job.clients = targets;
     job.page = key;
-    job.binding = std::to_string(++binding_serial);
+    if (update) state.binding = std::to_string(++binding_serial);
+    job.binding = state.binding;
     job.baked_uv = entry.tri_uv;
-    bind(id, key, job.binding);
+    bind(targets, id, key, job.binding);
     queue_mesh(std::move(job));
-    state.serial = page->serial;
+    state.page_key = page_key;
+    state.uv_key = uv_key;
     state.bound = true;
+  }
+  // Forget recipients only after checking the entire snapshot. A later bake
+  // with identical pixels must send the page again after its last unbind.
+  for (auto it = bake_pages.begin(); it != bake_pages.end();) {
+    if (it->second.referenced) {
+      ++it;
+      continue;
+    }
+    JsonWriter w;
+    w.obj().key("t").str("lightmapdrop").key("page").str(std::to_string(it->first)).end();
+    server.send_to(it->second.holders, false, w.out);
+    it = bake_pages.erase(it);
   }
 }
 
-void Link::tick(Scene &scene, bool playing, double now_s, const LightingData *lighting, uint64_t scene_identity) {
+void Link::tick(Scene &scene, bool playing, double now_s, const LightingData *lighting,
+                uint64_t scene_identity, const std::string &scene_token) {
   if (!d_->server.running()) return;
   const std::vector<int> fresh = d_->server.take_new_clients();
   const auto ready = d_->server.ready_clients();
   for (auto it = d_->senders.begin(); it != d_->senders.end();) {
-    if (std::find(ready.begin(), ready.end(), it->first) == ready.end()) it = d_->senders.erase(it);
+    if (std::find(ready.begin(), ready.end(), it->first) == ready.end()) {
+      d_->sessions.forget(it->first);
+      d_->skin_caps.erase(it->first);
+      d_->bake_caps.erase(it->first);
+      for (auto &page : d_->bake_pages) {
+        auto &holders = page.second.holders;
+        holders.erase(std::remove(holders.begin(), holders.end(), it->first), holders.end());
+      }
+      it = d_->senders.erase(it);
+    }
     else ++it;
   }
   d_->stats.volume_peers = d_->stats.volume_pending = 0;
   const bool any = !ready.empty();
   if (!any && fresh.empty()) return;
+  const uint64_t identity = scene_identity ? scene_identity : scene.serial;
+  const std::string scope = scene_token.empty() ? "live_" + std::to_string(identity) : scene_token;
+  if (d_->session_scene != identity || d_->session_scope != scope) {
+    d_->sessions.clear();
+    d_->session_scene = identity;
+    d_->session_scope = scope;
+  }
+  auto negotiate = [&](int client) {
+    const auto line = d_->sessions.observe(client, d_->server.client_hello(client), scope);
+    if (!line.empty()) {
+      d_->server.reset_lines(client);
+      d_->pending_surfaces = true;
+      d_->server.send_to(client, line);
+      d_->lighting_dirty = true;
+    }
+  };
+  for (int client : ready) negotiate(client);
+  if (d_->sessions.resume_descriptors()) d_->pending_surfaces = d_->lighting_dirty = true;
+  d_->collect_lighting = d_->sessions.wants_lighting();
+  d_->lighting_owners.clear();
   if (any && playing != d_->playing) {
     JsonWriter w;
     w.obj().key("t").str("play").key("playing").boolean(playing).end();
@@ -2500,16 +2699,35 @@ void Link::tick(Scene &scene, bool playing, double now_s, const LightingData *li
   for (auto &entry : d_->senders)
     scene_changed |= entry.second.volumes.scene(scene_identity ? scene_identity : scene.serial);
   const bool compare = any && (scene_changed || !fresh.empty() || now_s - d_->last_compare >= d_->interval);
+  auto changes = [&] {
+    const auto &s = d_->stats;
+    return s.lights + s.worlds + s.transforms + s.objects + s.deletes;
+  };
+  const auto before = changes();
   if (compare) d_->compare(scene, now_s);
   if (!fresh.empty()) {
+    // Announce after the legacy snapshot. A late hello takes the ready path next tick.
+    d_->collect_lighting = true;
     d_->sync(scene, fresh);
+    for (int client : fresh) negotiate(client);
     for (int client : fresh) d_->senders.at(client).volumes.scene(scene_identity ? scene_identity : scene.serial);
   }
   for (const auto &entry : d_->senders) {
     d_->stats.volume_peers += entry.second.volumes.offered();
     d_->stats.volume_pending += entry.second.pending;
   }
-  if (compare || !fresh.empty()) d_->lightmaps(scene, lighting);
+  if (compare || !fresh.empty()) {
+    d_->lightmaps(scene, lighting);
+    if (d_->collect_lighting && (d_->lighting_dirty || before != changes() || d_->lighting_epoch != edit_epoch::now())) {
+      d_->lighting_epoch = edit_epoch::now();
+      d_->lighting_dirty = false;
+      d_->sessions.lighting(d_->server, scene, d_->lighting_owners);
+    }
+    d_->lighting_owners.clear();
+  }
+  if (compare || !fresh.empty()) d_->send_surfaces();
+  d_->sessions.update(d_->server, scene, lighting, playing, compare || !fresh.empty());
+  d_->sessions.pump(d_->server);
 }
 
 }  // namespace bl::livelink

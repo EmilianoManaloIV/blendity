@@ -46,29 +46,209 @@ namespace Blendity.LiveLink
             return !output.isBaked || (link.UsesLinkedBake && LinkedOutput(output));
         }
 
-        static bool SupportsMixedPipeline()
+        internal static bool CompatiblePipeline(bool direct)
         {
             var pipeline = UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline;
-            return !pipeline || pipeline.GetType().Name == "UniversalRenderPipelineAsset";
+            string issue = NativeBake.ImportIssue(pipeline ? pipeline.GetType().Name : "", direct, false, false);
+            if (issue == null) return true;
+            Debug.LogWarning(issue);
+            return false;
         }
 
         static bool SupportsSavedDirect(BlendityLink[] sources)
         {
-            if (sources == null) return false;
-            if (sources.Length == 0) return true;
-            if (!SupportsMixedPipeline()) return false;
+            if (sources == null || !CompatiblePipeline(sources.Length != 0)) return false;
             foreach (var source in sources)
-                if (!CanMix(source)) return false;
+                if (!CanMix(source)) return MissingLight();
             return true;
         }
 
-        bool SupportsDirect(string page)
+        static bool MissingLight()
         {
-            if (directLights[page].Length == 0) return true;
-            if (!SupportsMixedPipeline()) return false;
+            Debug.LogWarning("A linked direct light is missing or already baked by Unity. Verify the source lights, " +
+                "or choose " + NativeBake.ImportMenu + " to keep native lighting separate.");
+            return false;
+        }
+
+        static string OverrideKey(Scene scene) => "Blendity.OverrideLightmaps." +
+            Application.dataPath + "." + AssetDatabase.AssetPathToGUID(scene.path);
+
+        internal static bool CanOverrideIn(Scene scene) =>
+            scene.IsValid() && scene.isLoaded && scene == SceneManager.GetActiveScene() &&
+            SceneManager.sceneCount == 1 && !Lightmapping.isRunning && !EditorApplication.isPlayingOrWillChangePlaymode &&
+            PrefabStageUtility.GetCurrentPrefabStage() == null && scene.path.StartsWith("Assets/", StringComparison.Ordinal) &&
+            !string.IsNullOrEmpty(AssetDatabase.AssetPathToGUID(scene.path));
+
+        internal static bool OverrideEnabled(Scene scene) =>
+            CanOverrideIn(scene) && EditorPrefs.GetBool(OverrideKey(scene), false);
+
+        internal static void SetOverride(Scene scene, bool enabled)
+        {
+            if (!CanOverrideIn(scene)) return;
+            if (enabled) EditorPrefs.SetBool(OverrideKey(scene), true);
+            else EditorPrefs.DeleteKey(OverrideKey(scene));
+        }
+
+        bool ValidDirectOwner(long id, bool replace)
+        {
+            if (!Objects.TryGetValue(id, out var go) || !go) return false;
+            var link = go.GetComponent<BlendityLink>();
+            return CanMix(link) || (replace && link && link.Id == id && link.Kind == "light" &&
+                go.transform.IsChildOf(root) && go.GetComponent<Light>());
+        }
+
+        // Called only after validating the incoming bake. Unity has one scene-wide
+        // lightmap mode. Never reinterpret directional slots as color-only pages.
+        static bool NeedsSceneDetach() => Lightmapping.lightingDataAsset ||
+            (LightmapSettings.lightmaps.Length > 0 && LightmapSettings.lightmapsMode != LightmapsMode.NonDirectional);
+
+        // The atlas Undo group covers its linked targets. Preserve the global state and
+        // unrelated slots separately in case a later chart fails after a directional bake.
+        sealed class NativeLightingSnapshot
+        {
+            readonly LightingDataAsset asset = Lightmapping.lightingDataAsset;
+            readonly LightmapsMode mode = LightmapSettings.lightmapsMode;
+            readonly LightmapData[] maps = LightmapSettings.lightmaps;
+            readonly Dictionary<int, Texture2D> slots = new Dictionary<int, Texture2D>(appended);
+            readonly Dictionary<Renderer, int> renderers = new Dictionary<Renderer, int>();
+            readonly Dictionary<Terrain, int> terrains = new Dictionary<Terrain, int>();
+
+            internal NativeLightingSnapshot(Scene scene)
+            {
+                if (!NeedsSceneDetach()) return;
+                foreach (var obj in scene.GetRootGameObjects())
+                {
+                    foreach (var r in obj.GetComponentsInChildren<Renderer>(true))
+                        if (r.lightmapIndex >= 0) renderers[r] = r.lightmapIndex;
+                    foreach (var t in obj.GetComponentsInChildren<Terrain>(true))
+                        if (t.lightmapIndex >= 0) terrains[t] = t.lightmapIndex;
+                }
+            }
+
+            internal void Restore()
+            {
+                if (Lightmapping.lightingDataAsset != asset) Lightmapping.lightingDataAsset = asset;
+                LightmapSettings.lightmapsMode = mode;
+                LightmapSettings.lightmaps = maps;
+                appended.Clear();
+                foreach (var item in slots) appended.Add(item.Key, item.Value);
+                foreach (var item in renderers) if (item.Key) item.Key.lightmapIndex = item.Value;
+                foreach (var item in terrains) if (item.Key) item.Key.lightmapIndex = item.Value;
+            }
+        }
+
+        void OverrideNativeLighting(GameObject go, long[] direct)
+        {
+            var scene = go.scene;
+            if (NeedsSceneDetach())
+            {
+                foreach (var obj in scene.GetRootGameObjects())
+                {
+                    foreach (var r in obj.GetComponentsInChildren<Renderer>(true))
+                        if (r.lightmapIndex >= 0) r.lightmapIndex = -1;
+                    foreach (var t in obj.GetComponentsInChildren<Terrain>(true))
+                        if (t.lightmapIndex >= 0) t.lightmapIndex = -1;
+                }
+                Lightmapping.lightingDataAsset = null;
+                LightmapSettings.lightmaps = Array.Empty<LightmapData>();
+                LightmapSettings.lightmapsMode = LightmapsMode.NonDirectional;
+                appended.Clear();
+                Debug.Log("Blendity detached native scene lighting for the incoming bake.", go);
+            }
+            var renderer = go.GetComponent<MeshRenderer>();
+            renderer.lightmapIndex = -1;
+            renderer.lightmapScaleOffset = new Vector4(1, 1, 0, 0);
+            renderer.receiveGI = ReceiveGI.Lightmaps;
+            PrefabUtility.RecordPrefabInstancePropertyModifications(renderer);
+            foreach (long id in direct)
+            {
+                var link = Objects[id].GetComponent<BlendityLink>();
+                if (CanMix(link)) continue;
+                var light = link.GetComponent<Light>();
+                bool tracked = StillLinked(id, light);
+                light.bakingOutput = new LightBakingOutput {
+                    isBaked = false, lightmapBakeType = LightmapBakeType.Realtime,
+                    occlusionMaskChannel = -1, probeOcclusionLightIndex = -1
+                };
+                link.UsesLinkedBake = false;
+                if (tracked) Stamp(id, light);
+            }
+            EditorSceneManager.MarkSceneDirty(scene);
+        }
+
+        bool SupportsDirect(string page, bool replace = false)
+        {
+            if (!CompatiblePipeline(directLights[page].Length != 0)) return false;
             foreach (long id in directLights[page])
-                if (Objects.TryGetValue(id, out var go) && go && !CanMix(go.GetComponent<BlendityLink>())) return false;
+                if (!ValidDirectOwner(id, replace))
+                    return MissingLight();
             return true;
+        }
+
+        // Only run on the isolated duplicate. Never clear or delete a shared LightingDataAsset.
+        internal static void PrepareBlendityLighting(Scene scene)
+        {
+            DetachForNativeBake(scene);
+            Lightmapping.lightingDataAsset = null;
+            LightmapSettings.lightmaps = Array.Empty<LightmapData>();
+            LightmapSettings.lightmapsMode = LightmapsMode.NonDirectional;
+            appended.Clear();
+            foreach (var rootObject in scene.GetRootGameObjects())
+            {
+                // An unrelated native renderer must not accidentally use an incoming slot.
+                foreach (var r in rootObject.GetComponentsInChildren<Renderer>(true))
+                    if (r.lightmapIndex >= 0) r.lightmapIndex = -1;
+                foreach (var terrain in rootObject.GetComponentsInChildren<Terrain>(true))
+                    if (terrain.lightmapIndex >= 0) terrain.lightmapIndex = -1;
+                foreach (var link in rootObject.GetComponentsInChildren<BlendityLink>(true))
+                {
+                    // StoreMesh updates the GUID's asset in place. A scene copy must acquire its own.
+                    for (int level = 0; level < MaxLevels; ++level)
+                        if (!string.IsNullOrEmpty(link.MeshAssetGuid(level))) link.SetMeshAssetGuid(level, null);
+                    var renderer = link.GetComponent<MeshRenderer>();
+                    if (renderer)
+                    {
+                        renderer.lightmapIndex = -1;
+                        renderer.lightmapScaleOffset = new Vector4(1, 1, 0, 0);
+                        renderer.receiveGI = ReceiveGI.Lightmaps;
+                        EditorUtility.SetDirty(renderer);
+                        PrefabUtility.RecordPrefabInstancePropertyModifications(renderer);
+                    }
+                    var lamp = link.Kind == "light" ? link.GetComponent<Light>() : null;
+                    if (lamp)
+                    {
+                        lamp.bakingOutput = new LightBakingOutput {
+                            isBaked = false, lightmapBakeType = LightmapBakeType.Realtime,
+                            occlusionMaskChannel = -1, probeOcclusionLightIndex = -1
+                        };
+                        link.UsesLinkedBake = false;
+                        link.LightingCopyStamp = LightStamp(link.Id, EditorJsonUtility.ToJson(lamp));
+                        Stamp(link.Id, lamp);
+                        EditorUtility.SetDirty(lamp);
+                        PrefabUtility.RecordPrefabInstancePropertyModifications(lamp);
+                    }
+                    EditorUtility.SetDirty(link);
+                    PrefabUtility.RecordPrefabInstancePropertyModifications(link);
+                }
+            }
+        }
+
+        // Only in the copy. Prevent automatic restoration over native lighting.
+        internal static void DetachForNativeBake(Scene scene)
+        {
+            foreach (var rootObject in scene.GetRootGameObjects())
+                foreach (var link in rootObject.GetComponentsInChildren<BlendityLink>(true))
+                {
+                    SetDirectBake(link, false);
+                    if (!link.BakedPage && !link.BakedMesh) continue;
+                    DetachSlot(link);
+                    link.BakedPage = null;
+                    link.BakedMesh = null;
+                    link.BakedGeometry = null;
+                    link.BakedDirectLights = null;
+                    EditorUtility.SetDirty(link);
+                    PrefabUtility.RecordPrefabInstancePropertyModifications(link);
+                }
         }
 
         // Mixed Subtractive excludes direct light from lightmapped surfaces only. Leave
@@ -79,6 +259,7 @@ namespace Blendity.LiveLink
             var light = link.GetComponent<Light>();
             if (!light) return;
             var output = light.bakingOutput;
+            bool tracked = StillLinked(link.Id, light);
             if (apply)
             {
                 if (!CanMix(link) || LinkedOutput(output)) return;
@@ -106,11 +287,43 @@ namespace Blendity.LiveLink
                     };
             }
             link.UsesLinkedBake = apply;
+            if (tracked) Stamp(link.Id, light);
             EditorUtility.SetDirty(light);
             EditorUtility.SetDirty(link);
             PrefabUtility.RecordPrefabInstancePropertyModifications(light);
             PrefabUtility.RecordPrefabInstancePropertyModifications(link);
             MeshSceneChanged(link.gameObject);
+        }
+
+        void OverridePage(GameObject go, Mesh mesh, string page)
+        {
+            var snapshot = new NativeLightingSnapshot(go.scene);
+            var renderer = go.GetComponent<MeshRenderer>();
+            int index = renderer.lightmapIndex;
+            var scale = renderer.lightmapScaleOffset;
+            var gi = renderer.receiveGI;
+            var lights = new Dictionary<Light, LightBakingOutput>();
+            foreach (long id in directLights[page])
+            {
+                var light = Objects[id].GetComponent<Light>();
+                lights[light] = light.bakingOutput;
+            }
+            try
+            {
+                OverrideNativeLighting(go, directLights[page]);
+                ApplyPage(go, mesh, page);
+                if (go.GetComponent<BlendityLink>().BakedPage != pages[page])
+                    throw new InvalidOperationException("Could not apply the incoming bake.");
+            }
+            catch
+            {
+                snapshot.Restore();
+                renderer.lightmapIndex = index;
+                renderer.lightmapScaleOffset = scale;
+                renderer.receiveGI = gi;
+                foreach (var item in lights) if (item.Key) item.Key.bakingOutput = item.Value;
+                throw;
+            }
         }
 
         void ResetLightmaps()
@@ -159,8 +372,14 @@ namespace Blendity.LiveLink
                 throw new FormatException("Invalid Live Link lightmap dimensions");
             DropPage(key);
             var ids = new HashSet<long>();
+            if (j.TryGetValue("directLights", out var raw) && !(raw is List<object>))
+                throw new FormatException("Invalid Live Link direct light list");
             foreach (var item in j.GetList("directLights"))
-                if (item is double id && id > 0 && id == (long)id) ids.Add((long)id);
+            {
+                if (!(item is double id) || !(id > 0 && id <= 9007199254740991 && id == (long)id))
+                    throw new FormatException("Invalid Live Link direct light id");
+                ids.Add((long)id);
+            }
             var direct = new long[ids.Count];
             ids.CopyTo(direct);
             directLights[key] = direct;
@@ -228,22 +447,25 @@ namespace Blendity.LiveLink
             return true;
         }
 
-        void ClearPage(GameObject go)
+        static void DetachSlot(BlendityLink link)
         {
-            var link = go.GetComponent<BlendityLink>();
-            if (!link || (!link.BakedPage && !link.BakedMesh)) return;
-            var renderer = go.GetComponent<MeshRenderer>();
+            var renderer = link.GetComponent<MeshRenderer>();
             var maps = LightmapSettings.lightmaps;
             if (renderer && link.BakedPage && (uint)renderer.lightmapIndex < maps.Length &&
                 LightmapSettings.lightmapsMode == LightmapsMode.NonDirectional &&
                 maps[renderer.lightmapIndex]?.lightmapColor == link.BakedPage &&
-                !maps[renderer.lightmapIndex].lightmapDir && !maps[renderer.lightmapIndex].shadowMask &&
-                renderer.lightmapScaleOffset == new Vector4(1, 1, 0, 0))
+                !maps[renderer.lightmapIndex].lightmapDir && !maps[renderer.lightmapIndex].shadowMask)
             {
                 renderer.lightmapIndex = -1;
-                renderer.lightmapScaleOffset = new Vector4(1, 1, 0, 0);
                 EditorUtility.SetDirty(renderer);
             }
+        }
+
+        void ClearPage(GameObject go)
+        {
+            var link = go.GetComponent<BlendityLink>();
+            if (!link || (!link.BakedPage && !link.BakedMesh)) return;
+            DetachSlot(link);
             // Batch global lookups across all objects sharing a page.
             if (!trimQueued)
             {
@@ -311,6 +533,8 @@ namespace Blendity.LiveLink
                 SetDirectBake(source, true);
             }
             link.BakedDirectLights = sources.ToArray();
+            Debug.Log("Live Link applied " + link.BakedPage.name + " to " + go.name +
+                " at lightmap index " + go.GetComponent<MeshRenderer>().lightmapIndex + ".", go);
             EditorUtility.SetDirty(link);
             PrefabUtility.RecordPrefabInstancePropertyModifications(link);
             MeshSceneChanged(go);
@@ -344,7 +568,7 @@ namespace Blendity.LiveLink
         static bool CanInstall(GameObject go, Texture2D page, bool restoring)
         {
             var renderer = go.GetComponent<MeshRenderer>();
-            if (!renderer || !page) return false;
+            if (!renderer || !page || Lightmapping.isRunning) return false;
             if (trimQueued)
             {
                 EditorApplication.delayCall -= TrimUnusedPages;
@@ -353,11 +577,21 @@ namespace Blendity.LiveLink
             var maps = LightmapSettings.lightmaps;
             // Do not displace a Unity bake or reinterpret another scene's directional slots.
             int current = renderer.lightmapIndex;
-            if ((uint)current < maps.Length && (!restoring || maps[current]?.lightmapColor != page ||
-                maps[current].lightmapDir || maps[current].shadowMask)) return false;
+            if (renderer.lightmapScaleOffset != new Vector4(1, 1, 0, 0) ||
+                ((uint)current < maps.Length && (!restoring || maps[current]?.lightmapColor != page ||
+                maps[current].lightmapDir || maps[current].shadowMask)))
+            {
+                string assigned = (uint)current < maps.Length && maps[current]?.lightmapColor
+                    ? maps[current].lightmapColor.name : "no color page";
+                Debug.LogWarning("Live Link kept Unity's lightmap assignment on " + go.name +
+                    " (index " + current + ", " + assigned + ", scale/offset " + renderer.lightmapScaleOffset +
+                    "). Did not apply " + page.name + ". To use the imported map choose " + NativeBake.ImportMenu + ".", go);
+                return false;
+            }
             if (maps.Length != 0 && LightmapSettings.lightmapsMode != LightmapsMode.NonDirectional)
             {
-                Debug.LogWarning("Live Link kept Unity's directional lighting. Use a separate non-directional scene.", go);
+                Debug.LogWarning("Live Link kept Unity's directional lighting. To use the imported map choose " +
+                    NativeBake.ImportMenu + ".", go);
                 return false;
             }
             return maps.Length < 65534 || Array.Exists(maps, m => m != null && m.lightmapColor == page && !m.lightmapDir && !m.shadowMask);
@@ -408,13 +642,15 @@ namespace Blendity.LiveLink
                 foreach (var link in rootObject.GetComponentsInChildren<BlendityLink>(true))
                 {
                     if (link.Kind == "light") lamps.Add(link);
-                    if (!link.BakedPage || !link.BakedMesh || link.BakedTransform != link.transform.localToWorldMatrix) continue;
+                    if (!link.BakedPage) continue;
                     var filter = link.GetComponent<MeshFilter>();
-                    if (filter && filter.sharedMesh == link.BakedMesh && link.BakedMesh.isReadable &&
+                    if (link.BakedMesh && link.BakedTransform == link.transform.localToWorldMatrix &&
+                        filter && filter.sharedMesh == link.BakedMesh && link.BakedMesh.isReadable &&
                         link.BakedMesh.HasVertexAttribute(UnityEngine.Rendering.VertexAttribute.TexCoord1) &&
                         link.BakedGeometry == GeometrySignature(link.BakedMesh) &&
                         SupportsSavedDirect(link.BakedDirectLights) && Install(link.gameObject, link.BakedPage))
                         active.UnionWith(link.BakedDirectLights);
+                    else DetachSlot(link);
                 }
             foreach (var lamp in lamps) SetDirectBake(lamp, active.Contains(lamp));
         }

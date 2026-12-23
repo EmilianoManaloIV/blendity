@@ -6,12 +6,89 @@ signal group_stayed(group: String, actor: Node)
 signal group_exited(group: String, actor: Node)
 signal group_cancelled(group: String, actor: Node)
 
+signal hazard_tick(group: String, actor: Node, points: float)
+
+const Binding = preload("binding.gd")
+const LocalEffect = preload("local_effect.gd")
 const Channel = preload("channel.gd")
 var _groups := {}
 var _pairs := {}
 var _occupied := {}
 var _channels := {}
 var _areas := []
+var _local := {}
+var _next_token := 0
+var _relinquished := {}
+var _exiting := false
+
+
+# Register in the game after tree entry. Zero means rejected. Re-register
+# after changing the resource. Only enabled is observed on the original.
+func bind_local(actor: Node, binding: Binding, target: Node = null) -> int:
+	if _exiting or not is_instance_valid(actor) or not actor.is_inside_tree() or binding == null:
+		return 0
+	if not _valid_id(binding.profile_id) or not _groups.has(binding.group_id):
+		return 0
+	var group: Dictionary = _groups[binding.group_id].data
+	if not binding.matches(group) or not binding.supports(group, target):
+		return 0
+	for other in _local.values():
+		if (other.actor == actor and other.binding.group_id == binding.group_id
+				and other.binding.profile_id == binding.profile_id):
+			return 0
+	var effect := LocalEffect.new(actor, binding, target)
+	if _channels.has(effect.output):
+		return 0
+	_next_token += 1
+	_local[_next_token] = effect
+	return _next_token
+
+
+func unbind_local(token: int) -> void:
+	var effect: LocalEffect = _local.get(token)
+	if effect != null:
+		_local.erase(token)
+		if not effect.owns_output():
+			_relinquished[effect.output] = true
+		effect.restore()
+
+
+func _update_local(current: Dictionary, delta: float) -> void:
+	var winners := {}
+	for token in _local.keys():
+		var effect: LocalEffect = _local[token]
+		if not effect.live():
+			unbind_local(token)
+			continue
+		if not effect.owns_output():
+			_relinquished[effect.output] = true
+		if not effect.source.enabled or not current.has(effect.contact):
+			continue
+		var binding := effect.binding
+		var group: Dictionary = _groups[binding.group_id].data
+		if group.get("enabled") != true or not binding.supports(group, effect.target):
+			continue
+		if group.get("weight", 0) <= 0:
+			continue
+		if binding.purpose == "water" and effect.target.global_position.y >= binding.fields.surface.value:
+			continue
+		effect.priority = int(group.get("priority", 0))
+		if not winners.has(effect.output) or effect.outranks(winners[effect.output]):
+			winners[effect.output] = effect
+	for output in _relinquished.keys():
+		if not winners.has(output):
+			_relinquished.erase(output)
+		else:
+			winners.erase(output)
+	# Restore outgoing owners first so replacements capture the project baseline.
+	for effect in _local.values():
+		if winners.get(effect.output) != effect:
+			effect.restore()
+	for token in _local.keys():
+		# A local hazard handler or scene _ready can unload or unbind.
+		var effect: LocalEffect = _local.get(token)
+		if effect and winners.get(effect.output) == effect and effect.live():
+			effect.apply(delta, hazard_tick)
 
 
 func bind_camera(actor: Node, camera: Camera3D, key: String) -> void:
@@ -25,6 +102,11 @@ func bind_audio(actor: Node, bus: String, key: String) -> void:
 
 
 func _bind(actor: Node, target: Variant, key: String, camera: Camera3D, bus: String) -> void:
+	if _exiting:
+		return
+	for token in _local.keys():
+		if typeof(_local[token].output) == typeof(target) and _local[token].output == target:
+			unbind_local(token)
 	if _channels.has(target):
 		_channels[target].restore()
 		_channels.erase(target)
@@ -33,6 +115,7 @@ func _bind(actor: Node, target: Variant, key: String, camera: Camera3D, bus: Str
 
 
 func _enter_tree() -> void:
+	_exiting = false
 	var root := get_parent()
 	var data: Variant = root.get_meta("blendity_volume_groups", {})
 	if not data is Dictionary:
@@ -174,9 +257,14 @@ func _physics_process(delta: float) -> void:
 	for target in _channels.keys():
 		if not _channels[target].update(current, _groups, delta):
 			_channels.erase(target)
+	_update_local(current, delta)
 
 
 func _exit_tree() -> void:
+	_exiting = true
+	for token in _local.keys():
+		unbind_local(token)
+	_relinquished.clear()
 	for area in _areas:
 		if is_instance_valid(area):
 			area.body_shape_entered.disconnect(_enter.bind(area))

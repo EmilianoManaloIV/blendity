@@ -72,6 +72,13 @@
 #include "paint_automask.h"  // (task 0525: what Weight Paint and Vertex Paint share)
 #include "ui.h"
 #include "livelink.h"
+#include "ll125/ll125_workspace.h"
+#if __has_include("ll125/ll125_compare_ui.h")
+#include "ll125/ll125_compare_ui.h"
+#endif
+#if __has_include("ll125/ll125_bake_ui.h")
+#include "ll125/ll125_bake_ui.h"
+#endif
 #include "../scene/partfield.h"
 #include "../image/edit_doc.h"
 
@@ -3869,6 +3876,7 @@ class Editor {
   /* Object > Bake Textures (task 0036): the active object's look baked into Assets/Textures/Baked, its mesh on the
    * baked UVs and a "<Object> Baked" material on every slot; one undo step. False when nothing was baked. */
   bool bake_object_textures(int size, bool keep_uvs = false);
+  bool start_texture_bake(GameObject *g, int size, bool keep_uvs);
   /* The Textures window (task 0028, texture_window.cpp). */
   void draw_textures_window(const Recti &r);
   /* The Rigging window (task 0052, rigging_window.cpp). */
@@ -5557,8 +5565,26 @@ class Editor {
 
   /* ---- Live Link (task 0172) ---- */
   std::unique_ptr<livelink::Link> livelink_;
+  ll125::Workspace livelink_workspace_;
+  bool livelink_scroll_peer_ = false;
+  bool livelink_panel_drawn_ = false;
+  uint64_t livelink_connections_ = 0;
+  std::vector<std::string> livelink_names_;
+  void clear_livelink_session_ui();
+  net::Server::Stats refresh_livelink_clients();
+  void draw_livelink_workspace(ui::Layout &lay, int scroll_origin);
+#if __has_include("ll125/ll125_compare_ui.h")
+  ll125::CompareWorkspace comparison_;
+  uint64_t comparison_scene_ = 0;
+  std::string comparison_project_;
+  void refresh_comparison_scope();
+#endif
+#if __has_include("ll125/ll125_bake_ui.h")
+  ll125::BakeUiState livelink_bake_ui_;
+#endif
   int livelink_content_h_ = 0;
   int livelink_port_ = livelink::kDefaultPort;
+  int livelink_requested_port_ = livelink::kDefaultPort;
   std::string livelink_error_;
   std::string livelink_note_;        // (a fallback port said in the window)
   bool livelink_autostart_ = true;   // (task 0274: Live Link starts with Blendity unless turned off)
@@ -7190,6 +7216,8 @@ class Editor {
   struct TexBakeJob {
     uint64_t notice_id = 0;
     uint64_t obj = 0, mesh_uid = 0, version = 0, deform_version = 0;
+    uint64_t section = 0;
+    std::vector<std::pair<uint64_t, uint64_t>> remaining;
     std::shared_ptr<Mesh> input;
     Mat4 model;
     std::vector<MaterialPtr> materials;

@@ -11,11 +11,218 @@ using System.Collections.Generic;
 using System.Reflection;
 using UnityEditor;
 using UnityEngine;
+using UnityEngine.Rendering;
 
 namespace Blendity.LiveLink
 {
     public sealed partial class LiveLinkApplier
     {
+        const int MaxImportedProbes = 8192;
+        LightProbes originalProbes, previewProbes;
+        static LiveLinkApplier previewOwner;
+        Vector3[] pendingPositions;
+        SphericalHarmonicsL2[] pendingSH;
+        long pendingOwner, activeProbeOwner;
+        SphericalHarmonicsL2[] previewValues;
+        readonly Dictionary<long, ulong> probeRevisions = new Dictionary<long, ulong>();
+        readonly Dictionary<long, Bounds> probeBounds = new Dictionary<long, Bounds>();
+        public bool TryGetProbeBounds(long id, out Bounds bounds) { return probeBounds.TryGetValue(id, out bounds); }
+        public Bounds ImportedProbeBounds { get; private set; }
+
+        void ForgetProbe(long id)
+        {
+            probeRevisions.Remove(id);
+            probeBounds.Remove(id);
+            if (activeProbeOwner == id) EndProbePreview();
+            if (pendingOwner != id) return;
+            pendingOwner = 0;
+            ImportedProbeBounds = default;
+            pendingPositions = null;
+            pendingSH = null;
+        }
+
+        // ProbeSH::basis (ADR 0116) includes the normalization constants. Unity stores
+        // polynomial weights. 1079 already uses Unity world axes. No glTF mirror or second convolution.
+        static readonly float[] SHFactors = {
+            0.282095f, 0.488603f, 0.488603f, 0.488603f, 1.092548f,
+            1.092548f, 0.315392f, 1.092548f, 0.546274f
+        };
+
+        static void DecodeSH(Dictionary<string, object> body, out Vector3[] positions, out SphericalHarmonicsL2[] sh)
+        {
+            positions = null;
+            sh = null;
+            if (!body.ContainsKey("capture")) throw new FormatException("capture");
+            if (body.Get("capture") == null) return;
+            var capture = body.GetDict("capture");
+            if (capture == null || capture.GetString("source") != "blendity" ||
+                capture.GetString("revision") != body.GetString("revision") || capture.GetString("format") != "sh9_rgb")
+                throw new FormatException("SH provenance");
+            int count = Photometry.Code(capture, "count", MaxImportedProbes);
+            var data = capture.GetList("data");
+            if (count == 0 || data.Count != count * 30) throw new FormatException("SH length");
+            positions = new Vector3[count];
+            sh = new SphericalHarmonicsL2[count];
+            int cursor = 0;
+            for (int i = 0; i < count; i++)
+            {
+                positions[i] = new Vector3(Photometry.Element(data, cursor++),
+                    Photometry.Element(data, cursor++), Photometry.Element(data, cursor++));
+                for (int k = 0; k < 9; k++)
+                    for (int channel = 0; channel < 3; channel++)
+                    {
+                        float value = SHFactors[k] * Photometry.Element(data, cursor++);
+                        if (float.IsInfinity(value)) throw new FormatException("SH overflow");
+                        sh[i][channel, k] = value;
+                    }
+            }
+        }
+
+        void ReceiveProbe(long id, ulong revision, Dictionary<string, object> body)
+        {
+            if (probeRevisions.TryGetValue(id, out ulong last) && revision <= last) return;
+            if (!long.TryParse(body.GetString("owner"), out long owner) || owner != id ||
+                !ulong.TryParse(body.GetString("revision"), out ulong sourceRevision) || sourceRevision != revision)
+                throw new FormatException("probe identity");
+            int kind = Photometry.Code(body, "kind", 1);
+            if (kind == 1 && Objects[id].TryGetComponent<ReflectionProbe>(out var local) && !StillLinked(id, local))
+            {
+                LightingNotice = "Keeping local reflection probe.";
+                return;
+            }
+            if (body.GetBool("retire"))
+            {
+                if (kind == 0) ForgetProbe(id);
+                else OnReflectionProbe(new Dictionary<string, object> { {"id", (double)id}, {"none", true} });
+                probeRevisions[id] = revision;
+                return;
+            }
+            Vector3 size = LightingVector(body, "size_m"), center = LightingVector(body, "center");
+            if (size.x <= 0 || size.y <= 0 || size.z <= 0) throw new FormatException("probe size");
+            LightingRotation(body);
+            Vector3 eye = LightingVector(body, "position");
+            if (kind == 1)
+                ImportReflection(id, body, center, size, eye);
+            else
+            {
+                DecodeSH(body, out var positions, out var sh);
+                // A candidate is only a proposal until its topology matches at preview time.
+                if (sh == null && activeProbeOwner == id) EndProbePreview();
+                pendingOwner = id;
+                pendingPositions = positions;
+                pendingSH = sh;
+                ImportedProbeBounds = new Bounds(center, size);
+                probeBounds[id] = ImportedProbeBounds;
+                LightingNotice = sh == null ? "Probe configuration only. Bake probes locally." :
+                    "Imported " + sh.Length + " SH samples. Preview requires matching Unity probes.";
+            }
+            probeRevisions[id] = revision;
+        }
+
+        public bool TryPreviewProbes(Vector3[] worldPositions, SphericalHarmonicsL2[] samples, out string reason)
+        {
+            reason = "Use a matching baked Unity probe layout in a single loaded scene.";
+            var current = LightmapSettings.lightProbes;
+            if (current == null || worldPositions == null || samples == null || samples.Length == 0 ||
+                samples.Length > MaxImportedProbes || samples.Length != worldPositions.Length ||
+                current.count != samples.Length || UnityEngine.SceneManagement.SceneManager.sceneCount != 1 ||
+                EditorApplication.isPlayingOrWillChangePlaymode || Lightmapping.isRunning ||
+                (previewOwner != null && (previewOwner != this || current != previewProbes))) return false;
+
+            if (previewProbes != null && !PreviewUnchanged())
+            {
+                reason = "The preview has local edits. Keeping the edited probes.";
+                return false;
+            }
+            var index = new Dictionary<Vector3, int>();
+            for (int i = 0; i < samples.Length; i++)
+            {
+                if (index.ContainsKey(worldPositions[i])) return false;
+                index.Add(worldPositions[i], i);
+                for (int c = 0; c < 3; c++)
+                    for (int k = 0; k < 9; k++)
+                        if (!(Math.Abs(samples[i][c, k]) <= float.MaxValue)) return false;
+            }
+            var positions = current.positions;
+            var ordered = new SphericalHarmonicsL2[samples.Length];
+            for (int i = 0; i < positions.Length; i++)
+            {
+                if (!index.TryGetValue(positions[i], out int source)) return false;
+                ordered[i] = samples[source];
+                index.Remove(positions[i]);
+            }
+            if (index.Count != 0) return false;
+
+            // Never edit the lighting asset, even transiently. Retain the original object
+            // and restore only if no other tool has replaced the preview.
+            var copy = UnityEngine.Object.Instantiate(current);
+            try
+            {
+                copy.hideFlags = HideFlags.HideAndDontSave;
+                copy.bakedProbes = ordered;
+                LightmapSettings.lightProbes = copy;
+            }
+            catch
+            {
+                UnityEngine.Object.DestroyImmediate(copy);
+                throw;
+            }
+            if (previewProbes == null)
+            {
+                originalProbes = current;
+                previewOwner = this;
+                AssemblyReloadEvents.beforeAssemblyReload += EndProbePreview;
+                UnityEditor.SceneManagement.EditorSceneManager.sceneSaving += BeforeProbeSave;
+                EditorApplication.playModeStateChanged += ProbePlayChange;
+                Lightmapping.bakeStarted += EndProbePreview;
+                UnityEditor.SceneManagement.EditorSceneManager.sceneClosing += BeforeProbeClose;
+            }
+            else UnityEngine.Object.DestroyImmediate(previewProbes);
+            previewProbes = copy;
+            previewValues = copy.bakedProbes;
+            activeProbeOwner = samples == pendingSH ? pendingOwner : 0;
+            reason = null;
+            return true;
+        }
+
+        bool PreviewUnchanged()
+        {
+            var values = previewProbes.bakedProbes;
+            if (values.Length != previewValues.Length) return false;
+            for (int i = 0; i < values.Length; i++)
+                if (!values[i].Equals(previewValues[i])) return false;
+            return true;
+        }
+
+        void BeforeProbeClose(UnityEngine.SceneManagement.Scene scene, bool removing) { EndProbePreview(); }
+        void BeforeProbeSave(UnityEngine.SceneManagement.Scene scene, string path) { EndProbePreview(); }
+        void ProbePlayChange(PlayModeStateChange change) { EndProbePreview(); }
+
+        public void EndProbePreview()
+        {
+            if (previewOwner != this) return;
+            AssemblyReloadEvents.beforeAssemblyReload -= EndProbePreview;
+            UnityEditor.SceneManagement.EditorSceneManager.sceneSaving -= BeforeProbeSave;
+            EditorApplication.playModeStateChanged -= ProbePlayChange;
+            Lightmapping.bakeStarted -= EndProbePreview;
+            UnityEditor.SceneManagement.EditorSceneManager.sceneClosing -= BeforeProbeClose;
+            if (previewProbes != null && LightmapSettings.lightProbes == previewProbes)
+            {
+                if (PreviewUnchanged()) LightmapSettings.lightProbes = originalProbes;
+                else
+                {
+                    previewProbes.hideFlags = HideFlags.None;
+                    previewProbes = null;
+                    Debug.LogWarning("Blendity kept locally edited probe data in memory. Save a copy before leaving this scene.");
+                }
+            }
+            activeProbeOwner = 0;
+            previewValues = null;
+            if (previewProbes != null) UnityEngine.Object.DestroyImmediate(previewProbes);
+            originalProbes = previewProbes = null;
+            previewOwner = null;
+        }
+
         public const string LightVolumeType = "VRCLightVolumes.LightVolumeInstance";
         public const string PointLightVolumeType = "VRCLightVolumes.PointLightVolumeInstance";
         const BindingFlags AnyStatic = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static;

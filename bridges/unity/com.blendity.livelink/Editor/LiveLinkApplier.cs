@@ -30,9 +30,123 @@ namespace Blendity.LiveLink
         HashSet<long> seen;
         readonly Transform root;
 
+        readonly ReceiverSession receiver;
+        public string Peer { get { return receiver.Peer; } }
+        public string Scene { get { return receiver.Scene; } }
+        public string Session { get { return receiver.Session; } }
+        public bool Bound { get { return receiver.Bound; } }
+        public string Pipeline { get; private set; }
+        internal string Report { get { return receiver.Report; } }
+
+        internal static string CurrentPipeline()
+        {
+            var asset = GraphicsSettings.currentRenderPipeline;
+            if (!asset) return "builtin";
+            switch (asset.GetType().Name)
+            {
+                case "UniversalRenderPipelineAsset": return "urp";
+                case "HDRenderPipelineAsset": return "hdrp";
+                default: return "custom";
+            }
+        }
+
+        // Optional modules share this instance, never static importer state.
+        partial void Offer1092(Dictionary<string, int> features);
+        partial void Receive1092(LiveLinkMessage m, ref bool handled);
+        partial void Close1092();
+        partial void Inspect1092();
+        partial void Offer1093(Dictionary<string, int> features);
+        partial void Receive1093(LiveLinkMessage m, ref bool handled);
+        partial void Close1093();
+        partial void Inspect1093();
+        partial void Offer1094(Dictionary<string, int> features);
+        partial void Receive1094(LiveLinkMessage m, ref bool handled);
+        partial void Close1094();
+        partial void Inspect1094();
+        partial void Offer1095(Dictionary<string, int> features);
+        partial void Receive1095(LiveLinkMessage m, ref bool handled);
+        partial void Close1095();
+        partial void Inspect1095();
+        partial void Offer1096(Dictionary<string, int> features);
+        partial void Receive1096(LiveLinkMessage m, ref bool handled);
+        partial void Close1096();
+        partial void Inspect1096();
+        partial void Offer1097(Dictionary<string, int> features);
+        partial void Receive1097(LiveLinkMessage m, ref bool handled);
+        partial void Close1097();
+        partial void Inspect1097();
+        partial void Offer1098(Dictionary<string, int> features);
+        partial void Receive1098(LiveLinkMessage m, ref bool handled);
+        partial void Close1098();
+        partial void Inspect1098();
+        partial void Resolve1093(int key, Material existing, ref Material incoming);
+
+        internal byte[] Hello()
+        {
+            var features = receiver.Features;
+            features["ack"] = 1;
+            if (Pipeline == "builtin" || Pipeline == "urp")
+            {
+                features["assets"] = 1;
+                features["atlas"] = 1;
+            }
+            Offer1092(features);
+            Offer1093(features);
+            Offer1094(features);
+            Offer1095(features);
+            Offer1096(features);
+            Offer1097(features);
+            Offer1098(features);
+            return receiver.Hello(LiveLinkDiscovery.Hello("Unity " + Application.unityVersion), Pipeline);
+        }
+
+        internal bool Matches(Dictionary<string, object> json) { return receiver.Matches(json); }
+
+        internal void InspectModules()
+        {
+            Inspect1092();
+            Inspect1093();
+            Inspect1094();
+            Inspect1095();
+            Inspect1096();
+            Inspect1097();
+            Inspect1098();
+        }
+
+        void CloseModules()
+        {
+            ResetBulk();
+            Close1092();
+            Close1093();
+            Close1094();
+            Close1095();
+            Close1096();
+            Close1097();
+            Close1098();
+        }
+
+        internal void CloseReceiver()
+        {
+            receiver.Clear();
+            CloseModules();
+        }
+
         public LiveLinkApplier()
         {
-            var go = GameObject.Find(RootName) ?? new GameObject(RootName);
+            const string peerKey = "Blendity.LiveLink.Peer";
+            string saved = UnityEditor.SessionState.GetString(peerKey, "");
+            receiver = new ReceiverSession(saved.Length == 0 ? null : saved);
+            if (saved.Length == 0) UnityEditor.SessionState.SetString(peerKey, Peer);
+            Pipeline = CurrentPipeline();
+            var scene = UnityEngine.SceneManagement.SceneManager.GetActiveScene();
+            GameObject go = null;
+            foreach (var candidate in scene.GetRootGameObjects())
+            {
+                if (candidate.name != RootName) continue;
+                if (go != null) throw new System.InvalidOperationException("Multiple Live Link roots in active scene");
+                go = candidate;
+            }
+            if (!go) go = new GameObject(RootName);
             root = go.transform;
             IndexVolumes();
             foreach (var link in go.GetComponentsInChildren<BlendityLink>(true))
@@ -48,9 +162,121 @@ namespace Blendity.LiveLink
             }
         }
 
+        [System.Serializable]
+        sealed class Receipt
+        {
+            public string t = "ll125_ack", feature, peer, scene, session, owner, revision, status;
+            public int v = 1, version = 1;
+        }
+
+        readonly Dictionary<(long owner, int key), ulong> materialRevisions = new Dictionary<(long, int), ulong>();
+
+        void Reply(LiveLinkMessage m, bool applied)
+        {
+            // Never emit a receipt for incomplete chunks or stale/unbound frames.
+            if (LiveLinkClient.Applier != this || !receiver.Matches(m.Json)) return;
+            var receipt = new Receipt {
+                feature = m.Json.GetString("feature"), peer = Peer, scene = Scene, session = Session,
+                owner = m.Json.GetString("owner"), revision = m.Json.GetString("revision"),
+                status = applied ? "applied" : "rejected"
+            };
+            if (!LiveLinkClient.SendExtension(this, JsonUtility.ToJson(receipt)))
+                receiver.Report = "Receipt could not be sent. Reconnect to refresh the session.";
+        }
+
+        bool AppliedMaterial(long owner, int key)
+        {
+            if (key <= 0 || !translated1093.TryGetValue(key, out var material) || !material ||
+                !Objects.TryGetValue(owner, out var go) || !go || !slots.TryGetValue(owner, out var keys) ||
+                keys.Length == 0 || !go.TryGetComponent<Renderer>(out var renderer)) return false;
+            meshes.TryGetValue(owner, out var mesh);
+            var assigned = renderer.sharedMaterials;
+            bool found = false;
+            for (int i = 0; i < assigned.Length; i++)
+            {
+                int slot = mesh == null ? i : mesh.Slots[i];
+                if (keys[Mathf.Clamp(slot, 0, keys.Length - 1)] != key) continue;
+                if (assigned[i] != material) return false;
+                found = true;
+            }
+            return found;
+        }
+
         public void Apply(LiveLinkMessage m)
         {
+            if (m.Type == "ll125")
+            {
+                // Repeating the ready announcement must not reset revision checks.
+                if (receiver.Matches(m.Json) && m.Json.GetNumber("v") == 1 && m.Json.GetBool("ready") &&
+                    !m.Json.ContainsKey("bin")) return;
+                if (Bound) CloseModules();
+                materialRevisions.Clear();
+                environmentRevision = 0;
+                receiver.Receive(m);
+                // The source sends the initial snapshot before its session announcement.
+                if (Bound && Pipeline != "custom")
+                    foreach (long id in slots.Keys) AssignMaterials(id);
+                return;
+            }
+            if (m.Type == "sync") ResetBulk(false);
+            m = receiver.Receive(m);
+            if (m == null) return;
+            // Owner zero describes the scene, never an object or a probe.
+            if (m.Type == "ll125_lights" && m.Json.GetDict("body").GetString("type") == "environment")
+            {
+                Reply(m, ApplyEnvironment(m));
+                return;
+            }
+            if (m.Type == "ll125_assets" || m.Type == "ll125_atlas")
+            {
+                Reply(m, ApplyBulk(m));
+                return;
+            }
+            if (m.Type == "ll125_lights" || m.Type == "ll125_materials" || m.Type == "ll125_material")
+            {
+                var frame = m.Json;
+                bool light = m.Type == "ll125_lights";
+                bool probe = light && frame.GetDict("body").GetString("type") == "probe";
+                var revisions = probe ? probeRevisions : lightRevisions;
+                int key = (int)frame.GetNumber("key");
+                if (!long.TryParse(frame.GetString("owner"), out long owner) || owner <= 0 ||
+                    !ulong.TryParse(frame.GetString("revision"), out ulong revision) || revision == 0 ||
+                    (light ? revisions.TryGetValue(owner, out var last) && revision <= last :
+                        key <= 0 || key != frame.GetNumber("key") ||
+                        !slots.TryGetValue(owner, out var keys) || System.Array.IndexOf(keys, key) < 0 ||
+                        materialRevisions.TryGetValue((owner, key), out var prior) && revision <= prior))
+                {
+                    Reply(m, false);
+                    return;
+                }
+                Dispatch(m);
+                bool applied = light ? revisions.TryGetValue(owner, out var current) && current == revision :
+                    resolvedKey1093 == key && AppliedMaterial(owner, key);
+                if (!light && resolvedKey1093 == key) materialRevisions[(owner, key)] = revision;
+                Reply(m, applied);
+                return;
+            }
+            Dispatch(m);
+        }
+
+        void Dispatch(LiveLinkMessage m)
+        {
+            bool handled = false;
+            // Invalidate return baselines even when another module consumes the update.
+            Receive1097(m, ref handled);
+            if (!handled) Receive1092(m, ref handled);
+            if (!handled) Receive1093(m, ref handled);
+            if (!handled) Receive1094(m, ref handled);
+            if (!handled) Receive1095(m, ref handled);
+            if (!handled) Receive1096(m, ref handled);
+            if (!handled) Receive1098(m, ref handled);
+            if (handled) return;
             string t = m.Type;
+            if (t.StartsWith("ll125_", System.StringComparison.Ordinal))
+            {
+                receiver.Report = "No module handled this extension. Check bridge versions.";
+                return;
+            }
             int n;
             Counts.TryGetValue(t, out n);
             Counts[t] = n + 1;
@@ -146,6 +372,17 @@ namespace Blendity.LiveLink
             {
                 go = Create(id, j, kind);
                 Objects[id] = go;
+            }
+            // A trigger's fitting mesh remains after its collision component is turned off.
+            // Do not infer visibility from a name, the collider state, or an empty material slot.
+            if (kind == "mesh" && j.ContainsKey("renderMesh"))
+            {
+                var marker = go.GetComponent<BlendityLink>();
+                var renderer = go.GetComponent<MeshRenderer>();
+                bool hide = !j.GetBool("renderMesh", true);
+                if (renderer && (hide || marker.HiddenHelper)) renderer.enabled = !hide;
+                marker.HiddenHelper = hide;
+                if (hide) slots.Remove(id);
             }
             // Older senders omit this key. Only an explicit false retires offline edits.
             if (!j.GetBool("hasCollider", true))
@@ -298,13 +535,22 @@ namespace Blendity.LiveLink
                 return;  // (a mesh for an object already gone)
             string page = j.GetString("lightmap");
             bool baked = page.Length != 0;
+            bool replace = baked && !Playing && OverrideEnabled(go.scene) && go.transform.IsChildOf(root) &&
+                go.GetComponent<MeshRenderer>() && go.GetComponent<BlendityLink>()?.Id == id;
             if (baked)
             {
                 if (!ExpectsPage(id, page, j.GetString("binding"))) return;
                 bindings.Remove(id);
                 // Supplemental GLBs rewrite the persistent mesh. Reject a foreign slot before
                 // decoding or writing anything, even if the renderer changed since the bind.
-                if (!SupportsDirect(page) || !CanInstall(go, pages[page], false)) return;
+                if (replace)
+                {
+                    if (j.GetDict("skin") != null || j.GetList("shapes")?.Count > 0) return;
+                    try { TargetMesh(id, out _); }
+                    catch (System.FormatException) { return; }
+                }
+                if (replace && !NeedsSceneDetach() && LightmapSettings.lightmaps.Length >= 65534) return;
+                if (!SupportsDirect(page, replace) || (!replace && !CanInstall(go, pages[page], false))) return;
             }
             var gm = GlbReader.ReadMesh(bin);
             if (baked && !ValidChart(gm)) return;
@@ -321,7 +567,8 @@ namespace Blendity.LiveLink
             }
             meshes[id] = gm;
             appliedMeshes[id] = OwnMesh(go);
-            if (baked && !skinned) ApplyPage(go, appliedMeshes[id], page);
+            if (replace && !skinned) OverridePage(go, appliedMeshes[id], page);
+            else if (baked && !skinned) ApplyPage(go, appliedMeshes[id], page);
             topology[id] = j.GetNumber("topology").ToString("R") + "/" + j.GetNumber("verts");
             AssignMaterials(id);
             ColliderAgain(id);
@@ -438,7 +685,7 @@ namespace Blendity.LiveLink
             if (!mf)
                 mf = go.AddComponent<MeshFilter>();
             if (!go.GetComponent<MeshRenderer>())
-                go.AddComponent<MeshRenderer>();
+                go.AddComponent<MeshRenderer>().enabled = !go.GetComponent<BlendityLink>().HiddenHelper;
             return mf;
         }
 
@@ -501,6 +748,25 @@ namespace Blendity.LiveLink
 
         // ------------------------------------------------------------ materials
 
+        // Old scenes predate LinkedMaterials. Only recover the empty Standard fallback,
+        // never a project asset, a textured surface or an edited Unity material.
+        static bool BlankLegacySurface(Material mat)
+        {
+            const string prefix = "Blendity surface ";
+            if (!mat || !mat.shader || mat.shader.name != "Standard" || UnityEditor.EditorUtility.IsPersistent(mat) ||
+                !mat.name.StartsWith(prefix, System.StringComparison.Ordinal) ||
+                !int.TryParse(mat.name.Substring(prefix.Length), out int number) || number <= 0 ||
+                mat.name != prefix + number || mat.shaderKeywords.Length != 0 ||
+                mat.enableInstancing || mat.doubleSidedGI || mat.renderQueue != mat.shader.renderQueue ||
+                mat.GetFloat("_Metallic") != 0 || mat.GetFloat("_Glossiness") != .5f ||
+                mat.GetFloat("_Mode") != 0 || mat.mainTextureScale != Vector2.one || mat.mainTextureOffset != Vector2.zero ||
+                mat.color != new Color(.8f, .8f, .8f, 1).gamma || mat.GetColor("_EmissionColor") != Color.black)
+                return false;
+            foreach (var property in mat.GetTexturePropertyNames())
+                if (mat.GetTexture(property)) return false;
+            return true;
+        }
+
         void AssignMaterials(long id)
         {
             GameObject go;
@@ -515,6 +781,10 @@ namespace Blendity.LiveLink
             GlbMesh gm;
             meshes.TryGetValue(id, out gm);
             int count = gm != null ? gm.Submeshes.Count : keys.Length;
+            var existing = mr.sharedMaterials;
+            var owner = go.GetComponent<BlendityLink>();
+            var priorMaterials = owner.LinkedMaterials;
+            var priorShaders = owner.LinkedShaders;
             var mats = new Material[count];
             var toon = new string[count];
             bool anyToon = false;
@@ -524,12 +794,33 @@ namespace Blendity.LiveLink
                 int key = keys.Length > 0 ? keys[Mathf.Clamp(slot, 0, keys.Length - 1)] : 0;
                 Material m;
                 materials.TryGetValue(key, out m);
+                var previous = i < existing.Length ? existing[i] : null;
+                if (previous && priorMaterials != null && priorShaders != null &&
+                    i < priorMaterials.Length && i < priorShaders.Length &&
+                    priorMaterials[i] == previous && previous.shader && priorShaders[i] == previous.shader)
+                    owned1093.GetValue(previous, mat => mat.shader);
+                if (m && m.mainTexture && previous && !owned1093.TryGetValue(previous, out _) &&
+                    (priorMaterials == null || i >= priorMaterials.Length || !priorMaterials[i]) &&
+                    BlankLegacySurface(previous))
+                    previous = null;
+                Resolve1093(key, previous, ref m);
                 mats[i] = m;
                 string f;
                 toon[i] = toonFields.TryGetValue(key, out f) ? f : "";
                 anyToon |= toon[i].Length > 0;
             }
             mr.sharedMaterials = mats;
+            owner.LinkedMaterials = new Material[count];
+            owner.LinkedShaders = new Shader[count];
+            for (int i = 0; i < count; ++i)
+                if (mats[i] && owned1093.TryGetValue(mats[i], out var shader) && shader == mats[i].shader)
+                {
+                    owner.LinkedMaterials[i] = mats[i];
+                    owner.LinkedShaders[i] = shader;
+                }
+            UnityEditor.EditorUtility.SetDirty(owner);
+            UnityEditor.PrefabUtility.RecordPrefabInstancePropertyModifications(owner);
+            RememberSlots(mr, mats);
             var bt = go.GetComponent<BlendityToon>();
             if (anyToon && bt == null)
                 bt = go.AddComponent<BlendityToon>();
@@ -618,6 +909,7 @@ namespace Blendity.LiveLink
                 materials[key] = m;
             }
             m.name = j.GetString("name", "Material");
+            explicit1093.Remove(key);
             materialMsgs[key] = j;
             var gltf = j.GetDict("gltf") ?? new Dictionary<string, object>();
             var pbr = gltf.GetDict("pbrMetallicRoughness") ?? new Dictionary<string, object>();
@@ -642,6 +934,15 @@ namespace Blendity.LiveLink
                 m.DisableKeyword("_EMISSION");
             SetSurface(m, gltf.GetString("alphaMode", "OPAQUE"), (float)gltf.GetNumber("alphaCutoff", 0.5), gltf.GetBool("doubleSided"));
             var maps = j.GetDict("maps");
+            // The legacy path is also used while waiting for the richer material profile.
+            var scale = j.GetFloats("scale", 1, 1);
+            var offset = j.GetFloats("offset", 0, 0);
+            string main = m.HasProperty("_BaseMap") ? "_BaseMap" : "_MainTex";
+            if (m.HasProperty(main))
+            {
+                m.SetTextureScale(main, new Vector2(scale[0], scale[1]));
+                m.SetTextureOffset(main, new Vector2(offset[0], offset[1]));
+            }
             SetTexture(m, maps, "Base Map", "_BaseMap", "_MainTex", false);
             SetTexture(m, maps, "Normal Map", "_BumpMap", "_BumpMap", true);
             bool metal = SetTexture(m, maps, "Metallic Map", "_MetallicGlossMap", "_MetallicGlossMap", false);  // (round 377: every map Unity's Lit has)

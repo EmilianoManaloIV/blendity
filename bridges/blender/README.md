@@ -1,9 +1,16 @@
 # Blendity Live Link for Blender
 
+[First sync, lighting presets, recovery and downgrade](../../docs/guides/live-link-125.md#blender)
+
 An add-on that keeps a collection of the open Blender scene in step with the scene open in Blendity, as you work
 (task 0173; the protocol is [docs/LIVELINK.md](../../docs/LIVELINK.md)). One way: Blendity is the source.
 
 ## Install
+
+In Blendity, open **Window > Live Link > Preview Bridge Changes** and choose the destination
+to inspect versions and file changes before installing. To check the connection afterwards,
+enter `livelink peer blender` in the Blendity console. Verify a lamp move in the destination.
+**Reconnect all** interrupts the other bridges too.
 
 Blender 4.2 or newer (tested with 5.2.2: both tests below, and on 2026-10-29 a live connect to a running Blendity).
 

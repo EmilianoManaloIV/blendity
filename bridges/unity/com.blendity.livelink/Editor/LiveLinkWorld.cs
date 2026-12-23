@@ -36,7 +36,14 @@ namespace Blendity.LiveLink
                     : null;
                 if (owned)
                 {
+                    // After the base mesh has rendered, CopySerialized can leave Unity drawing
+                    // the previous vertex buffer even though Mesh.uv2 reads back correctly.
+                    // A channel write invalidates it. MarkModified and UploadMeshData alone do not.
+                    const UnityEngine.Rendering.VertexAttribute chart = UnityEngine.Rendering.VertexAttribute.TexCoord1;
+                    bool hadChart = owned.HasVertexAttribute(chart);
                     EditorUtility.CopySerialized(mesh, owned);
+                    if (mesh.HasVertexAttribute(chart)) owned.uv2 = mesh.uv2;
+                    else if (hadChart) owned.uv2 = System.Array.Empty<Vector2>();
                     MeshChanged(owned);
                     return owned;
                 }
@@ -201,6 +208,328 @@ namespace Blendity.LiveLink
 
         /* The collider on a child of its own ("Blendity Collider", made again each time): the user's colliders on the
          * object are left alone. */
+        public string LightingNotice { get; private set; }
+        readonly Dictionary<long, ulong> lightRevisions = new Dictionary<long, ulong>();
+        readonly Dictionary<long, List<GameObject>> emitters = new Dictionary<long, List<GameObject>>();
+        readonly HashSet<long> newLights = new HashSet<long>();
+
+        // Connections get new appliers. Keep stamps for the same component across reconnect
+        // and domain reload, but never claim an unknown component on a reopened project.
+        static string StampKey(long id, Component component)
+        {
+#if UNITY_6000_5_OR_NEWER
+            var identity = component.GetEntityId();
+#else
+            var identity = component.GetInstanceID();
+#endif
+            return "Blendity.Lighting." + component.gameObject.scene.handle + "." + id + "." +
+                component.GetType().Name + "." + identity;
+        }
+
+        static string LightStamp(long id, string json) => Hash128.Compute(id + ":" + json).ToString();
+
+        static void Stamp(long id, Component component)
+        {
+            string json = EditorJsonUtility.ToJson(component);
+            SessionState.SetString(StampKey(id, component), json);
+            if (!(component is Light)) return;
+            var link = component.GetComponent<BlendityLink>();
+            if (!link || link.Id != id || string.IsNullOrEmpty(link.LightingCopyStamp)) return;
+            string stamp = LightStamp(id, json);
+            if (link.LightingCopyStamp == stamp) return;
+            link.LightingCopyStamp = stamp;
+            EditorUtility.SetDirty(link);
+            PrefabUtility.RecordPrefabInstancePropertyModifications(link);
+        }
+
+        static bool StillLinked(long id, Component component)
+        {
+            string json = EditorJsonUtility.ToJson(component);
+            string previous = SessionState.GetString(StampKey(id, component), "");
+            if (previous.Length != 0) return previous == json;
+            if (!(component is Light)) return false;
+            var link = component.GetComponent<BlendityLink>();
+            return link && link.Id == id && link.LightingCopyStamp == LightStamp(id, json);
+        }
+
+        partial void Offer1094(Dictionary<string, int> features) { features["lights"] = 1; features["probes"] = 1; features["environment"] = 1; }
+
+        partial void Inspect1094()
+        {
+            if (!string.IsNullOrEmpty(LightingNotice))
+                EditorGUILayout.HelpBox(LightingNotice, MessageType.Info);
+            if (Selection.activeGameObject != null && Selection.activeGameObject.TryGetComponent<ReflectionProbe>(out var selected)
+                && selected.mode == UnityEngine.Rendering.ReflectionProbeMode.Realtime &&
+                GUILayout.Button("Recapture selected linked reflection probe"))
+            {
+                LightingNotice = "Select a linked reflection probe.";
+                var link = selected.GetComponent<BlendityLink>();
+                if (link != null)
+                    LightingNotice = TryRecaptureReflection(link.Id, out int render, out string issue)
+                        ? "Requested reflection render " + render + "." : issue;
+            }
+            if (pendingSH != null && GUILayout.Button("Preview imported SH on matching baked probes"))
+            {
+                if (!TryPreviewProbes(pendingPositions, pendingSH, out string reason))
+                    LightingNotice = reason;
+                else LightingNotice = "Previewing imported SH. Sky contribution depends on source bake.";
+            }
+            if (previewProbes != null && GUILayout.Button("Restore previous probes")) EndProbePreview();
+        }
+
+        partial void Close1094()
+        {
+            foreach (long id in new List<long>(emitters.Keys)) RetireEmitters(id);
+            lightRevisions.Clear();
+            newLights.Clear();
+            probeRevisions.Clear();
+            probeBounds.Clear();
+            ImportedProbeBounds = default;
+            pendingOwner = 0;
+            pendingPositions = null;
+            pendingSH = null;
+            EndProbePreview();
+            LightingNotice = null;
+        }
+
+        void RetireEmitters(long id)
+        {
+            if (emitters.TryGetValue(id, out var old))
+                foreach (var go in old)
+                    if (go != null) Object.DestroyImmediate(go);
+            emitters.Remove(id);
+        }
+
+        static Vector3 LightingVector(Dictionary<string, object> j, string key)
+        {
+            var a = j.GetList(key);
+            if (a.Count != 3) throw new System.FormatException(key);
+            return new Vector3(Photometry.Element(a, 0),
+                               Photometry.Element(a, 1), Photometry.Element(a, 2));
+        }
+
+        static Quaternion LightingRotation(Dictionary<string, object> j)
+        {
+            Vector3 forward = LightingVector(j, "forward"), up = LightingVector(j, "up");
+            if (!(Mathf.Abs(forward.sqrMagnitude - 1) <= 0.0001f &&
+                  Mathf.Abs(up.sqrMagnitude - 1) <= 0.0001f && Mathf.Abs(Vector3.Dot(forward, up)) <= 0.0001f))
+                throw new System.FormatException("light frame");
+            return Quaternion.LookRotation(forward, up);
+        }
+
+        partial void Receive1094(LiveLinkMessage m, ref bool handled)
+        {
+            var j = m.Json;
+            if (m.Type == "sync") { Close1094(); return; }
+            if (m.Type == "object")
+            {
+                long key = j.GetId("id");
+                if (j.GetString("kind") == "light" && (!Objects.TryGetValue(key, out var existing) ||
+                    existing == null || existing.GetComponent<BlendityLink>()?.Kind != "light"))
+                    newLights.Add(key);
+                else if (j.GetString("kind") != "light") newLights.Remove(key);
+                return;
+            }
+            if (m.Type == "delete")
+            {
+                long key = j.GetId("id");
+                RetireEmitters(key);
+                lightRevisions.Remove(key);
+                newLights.Remove(key);
+                ForgetProbe(key);
+                return;
+            }
+            if (m.Type == "light")
+            {
+                long key = j.GetId("id");
+                if (!Objects.TryGetValue(key, out var go) || go == null) return;
+                var light = go.GetComponent<Light>();
+                if (light == null) return;
+                handled = true;
+                if (!newLights.Remove(key) && !StillLinked(key, light))
+                {
+                    LightingNotice = "Keeping locally edited light.";
+                    return;
+                }
+                bool wasArea = light.type == RectangleLight || light.type == LightType.Disc;
+                light.enabled = true;
+                OnLight(j);
+                if (wasArea && j.GetString("type") != "area") light.lightmapBakeType = LightmapBakeType.Realtime;
+                if (j.GetString("type") == "area")
+                {
+                    light.lightmapBakeType = LightmapBakeType.Baked;
+                    LightingNotice = "Area light requires a Unity bake for this preview.";
+                }
+                Stamp(key, light);
+                return;
+            }
+            if (m.Type != "ll125_lights") return;
+            handled = true;
+            if (!Bound || j.GetString("feature") != "lights" || j.GetNumber("v") != 1) return;
+            var body = j.GetDict("body") ?? j;
+            if (!long.TryParse(j.GetString("owner"), out long id) || id <= 0 ||
+                !ulong.TryParse(j.GetString("revision"), out ulong revision) || revision == 0 ||
+                id > 9007199254740991L || !Objects.TryGetValue(id, out var owner) || owner == null)
+            {
+                LightingNotice = "Missing lighting owner or revision.";
+                return;
+            }
+            try
+            {
+                if (body.GetString("type") == "probe") ReceiveProbe(id, revision, body);
+                else if (body.GetString("type") == "lights") ReceiveEmitters(id, revision, owner, body);
+                else LightingNotice = "Unsupported lighting record. Keeping native settings.";
+            }
+            catch (System.FormatException error) { LightingNotice = "Rejected lighting field " + error.Message; }
+        }
+
+
+        void ReceiveEmitters(long id, ulong revision, GameObject owner, Dictionary<string, object> body)
+        {
+            if (lightRevisions.TryGetValue(id, out ulong last) && revision <= last) return;
+            var source = body.Get("lights") as List<object>;
+            if (source == null || source.Count > 128) throw new System.FormatException("lights");
+            var legacy = owner.GetComponent<Light>();
+            if (legacy != null && !StillLinked(id, legacy))
+            {
+                LightingNotice = "Keeping local light instead of imported emitters.";
+                return;
+            }
+            if (source.Count == 0)
+            {
+                RetireEmitters(id);
+                if (legacy != null)
+                {
+                    legacy.enabled = false;
+                    Stamp(id, legacy);
+                }
+                lightRevisions[id] = revision;
+                return;
+            }
+            var staged = new List<GameObject>();
+            bool bake = false, assumed = false;
+            try
+            {
+                foreach (var value in source)
+                {
+                    var j = value as Dictionary<string, object>;
+                    if (j == null || Photometry.Code(j, "ordinal", 127) != staged.Count)
+                        throw new System.FormatException("ordinal");
+                    var go = new GameObject("Blendity emitter " + staged.Count);
+                    staged.Add(go);
+                    go.SetActive(false);
+                    go.hideFlags = HideFlags.HideAndDontSave;
+                    go.transform.SetParent(owner.transform, false);
+                    go.transform.SetPositionAndRotation(LightingVector(j, "position"), LightingRotation(j));
+                    bake |= ConfigureEmitter(go.AddComponent<Light>(), j);
+                    assumed |= j.GetNumber("unit") == 0;
+                }
+            }
+            catch
+            {
+                foreach (var go in staged) Object.DestroyImmediate(go);
+                throw;
+            }
+            if (legacy != null && staged.Count != 0)
+            {
+                // Keep the linked component (including cookie, masks and baked-light ownership).
+                var first = staged[0];
+                if ((first.transform.position - legacy.transform.position).sqrMagnitude > 1e-6f ||
+                    (first.GetComponent<Light>().type != LightType.Point &&
+                     Vector3.Dot(first.transform.forward, legacy.transform.forward) < 0.9999f))
+                {
+                    foreach (var go in staged) Object.DestroyImmediate(go);
+                    throw new System.FormatException("primary pose differs from linked transform");
+                }
+                ConfigureEmitter(legacy, (Dictionary<string, object>)source[0]);
+                legacy.enabled = true;
+                Stamp(id, legacy);
+                Object.DestroyImmediate(first);
+                staged.RemoveAt(0);
+            }
+            RetireEmitters(id);
+            emitters[id] = staged;
+            foreach (var go in staged) go.SetActive(true);
+            lightRevisions[id] = revision;
+            LightingNotice = (assumed ? "Assumed source units. " : "") + "Unity intensity is approximate." +
+                (bake ? " Bake required for area or indirect lighting." : "");
+        }
+
+        static bool ConfigureEmitter(Light light, Dictionary<string, object> j)
+        {
+            int kind = Photometry.Code(j, "kind", 4), mode = Photometry.Code(j, "mode", 2);
+            float width = Photometry.Number(j, "width_m"), height = Photometry.Number(j, "height_m");
+            if (!Photometry.TryIntensity(kind, Photometry.Code(j, "unit", 4), Photometry.Code(j, "assumed_unit", 4),
+                                         Photometry.Number(j, "intensity"), width, height, out float intensity))
+                throw new System.FormatException("intensity unit or unsupported ellipse");
+            Vector3 c = LightingVector(j, "color");
+            float kelvin = Photometry.Number(j, "kelvin", 0, 40000);
+            if (c.x < 0 || c.y < 0 || c.z < 0 || (kelvin > 0 && kelvin < 1000))
+                throw new System.FormatException("color or kelvin");
+            Color color = new Color(c.x, c.y, c.z);
+            if (kelvin > 0) color *= Mathf.CorrelatedColorTemperatureToRGB(kelvin);
+            light.type = kind == 0 ? LightType.Directional : kind == 1 ? LightType.Point :
+                         kind == 2 ? LightType.Spot : kind == 3 ? RectangleLight : LightType.Disc;
+            light.lightmapBakeType = kind >= 3 || mode == 2 ? LightmapBakeType.Baked :
+                                     mode == 1 ? LightmapBakeType.Mixed : LightmapBakeType.Realtime;
+            light.color = color.gamma;
+            light.intensity = intensity;
+            light.range = Photometry.Number(j, "range_m", float.Epsilon);
+            if (kind == 2)
+            {
+                light.spotAngle = Photometry.Number(j, "outer_deg", 1, 179);
+                light.innerSpotAngle = Photometry.Number(j, "inner_deg", 0, light.spotAngle);
+            }
+            if (kind >= 3) light.areaSize = kind == 4 ? new Vector2(width / 2, width / 2) : new Vector2(width, height);
+            int shadow = Photometry.Code(j, "shadows", 2);
+            light.shadows = shadow == 0 ? LightShadows.None : shadow == 1 ? LightShadows.Hard : LightShadows.Soft;
+            light.shadowStrength = Photometry.Number(j, "shadow_strength", 0, 1);
+            light.shadowRadius = Photometry.Number(j, "shadow_radius_m");
+            light.shadowAngle = Photometry.Number(j, "shadow_angle_deg", 0, 90);
+            return kind >= 3 || mode != 0;
+        }
+
+        void ImportReflection(long id, Dictionary<string, object> body, Vector3 center, Vector3 size, Vector3 eye)
+        {
+            int mode = Photometry.Code(body, "mode", 2);
+            float near = Photometry.Number(body, "near_m", float.Epsilon);
+            float far = Photometry.Number(body, "far_m");
+            int resolution = Photometry.Code(body, "resolution", 2048);
+            double mask = body.GetNumber("mask", double.NaN);
+            if (far <= near || resolution < 16 || !Mathf.IsPowerOfTwo(resolution) ||
+                !(mask >= int.MinValue && mask <= int.MaxValue && mask == (int)mask) ||
+                !(body.Get("projection") is bool) || !(body.Get("hdr") is bool) ||
+                (Objects[id].transform.position - eye).sqrMagnitude > 1e-6f)
+                throw new System.FormatException("reflection settings or capture eye");
+
+            var offset = center - eye;
+            var settings = new Dictionary<string, object> {
+                {"id", (double)id}, {"mode", mode == 0 ? "baked" : mode == 1 ? "realtime" : "custom"},
+                {"size", body.Get("size_m")}, {"offset", new List<object>{ -(double)offset.x, (double)offset.y, (double)offset.z }},
+                {"projection", body.GetBool("projection")}, {"hdr", body.GetBool("hdr")},
+                {"blend", (double)Photometry.Number(body, "blend_m")}, {"intensity", (double)Photometry.Number(body, "intensity")},
+                {"importance", (double)Photometry.Code(body, "importance", int.MaxValue)}, {"resolution", (double)resolution},
+                {"near", (double)near}, {"far", (double)far}, {"mask", mask}
+            };
+            OnReflectionProbe(settings);
+        }
+
+        public bool TryRecaptureReflection(long id, out int renderId, out string reason)
+        {
+            renderId = -1;
+            reason = "Select an active linked realtime reflection probe. Bake or assign custom probes separately.";
+            if (!Objects.TryGetValue(id, out var go) || go == null) return false;
+            var probe = go.GetComponent<ReflectionProbe>();
+            if (probe == null || !StillLinked(id, probe) || !probe.isActiveAndEnabled ||
+                probe.mode != UnityEngine.Rendering.ReflectionProbeMode.Realtime || SystemInfo.graphicsDeviceType == UnityEngine.Rendering.GraphicsDeviceType.Null)
+                return false;
+            renderId = probe.RenderProbe();
+            if (renderId < 0) return false;
+            reason = null;
+            return true;
+        }
+
+
         /* Round 401: a Reflection Probe on the object itself (Unity's own component), its fields as Blendity holds them;
          * "none" takes it off. */
         void OnReflectionProbe(Dictionary<string, object> j)
@@ -209,8 +538,15 @@ namespace Blendity.LiveLink
             if (!Objects.TryGetValue(j.GetId("id"), out go) || go == null)
                 return;
             var probe = go.GetComponent<ReflectionProbe>();
+            long id = j.GetId("id");
+            if (probe != null && !StillLinked(id, probe))
+            {
+                LightingNotice = "Keeping local reflection probe.";
+                return;
+            }
             if (j.GetBool("none"))
             {
+                if (probe != null) SessionState.EraseString(StampKey(id, probe));
                 if (probe != null)
                     Object.DestroyImmediate(probe);
                 return;
@@ -218,8 +554,17 @@ namespace Blendity.LiveLink
             if (probe == null)
                 probe = go.AddComponent<ReflectionProbe>();
             string mode = j.GetString("mode", "baked");
+            bool headless = SystemInfo.graphicsDeviceType == UnityEngine.Rendering.GraphicsDeviceType.Null;
+            if (headless && mode == "realtime") probe.enabled = false;
+            if (mode == "realtime")
+            {
+                // Setting realtime mode with OnAwake can start a cubemap render immediately,
+                // including on a null graphics device. Only explicit capture may schedule one.
+                probe.refreshMode = UnityEngine.Rendering.ReflectionProbeRefreshMode.ViaScripting;
+            }
             probe.mode = mode == "realtime" ? UnityEngine.Rendering.ReflectionProbeMode.Realtime
                        : mode == "custom" ? UnityEngine.Rendering.ReflectionProbeMode.Custom : UnityEngine.Rendering.ReflectionProbeMode.Baked;
+            if (headless && mode != "realtime") probe.enabled = true;
             probe.size = Scale(j.GetFloats("size", 10, 10, 10));
             probe.center = Position(j.GetFloats("offset", 0, 0, 0));
             probe.boxProjection = j.GetBool("projection");
@@ -230,6 +575,29 @@ namespace Blendity.LiveLink
             probe.hdr = j.GetBool("hdr", true);
             probe.nearClipPlane = (float)j.GetNumber("near", 0.3);
             probe.farClipPlane = (float)j.GetNumber("far", 1000);
+            if (j.ContainsKey("mask")) probe.cullingMask = (int)j.GetNumber("mask");
+            Stamp(id, probe);
+            LightingNotice = "Reflection settings imported. Recapture separately in Unity.";
+        }
+
+        static Transform ColliderGroup(Transform owner)
+        {
+            var link = owner.GetComponent<BlendityLink>();
+            // Keep tracking a moved folder until its generated parts have been retired.
+            return link && link.ColliderRoot && !link.ColliderRoot.GetComponent<BlendityLink>() ? link.ColliderRoot : null;
+        }
+
+        static Transform EnsureColliderGroup(GameObject owner)
+        {
+            var existing = ColliderGroup(owner.transform);
+            if (existing) return existing;
+            var link = owner.GetComponent<BlendityLink>();
+            var group = new GameObject("Colliders").transform;
+            group.SetParent(owner.transform, false);
+            link.ColliderRoot = group;
+            EditorUtility.SetDirty(link);
+            PrefabUtility.RecordPrefabInstancePropertyModifications(link);
+            return group;
         }
 
         void RetireColliders(GameObject go, long id)
@@ -244,9 +612,48 @@ namespace Blendity.LiveLink
             }
             installedSets.Remove(go);
             HashSet<Mesh> retired = null;
-            for (int i = go.transform.childCount - 1; i >= 0; --i)
+            // Also clean flat parts left by earlier receivers, including an uncommitted stage.
+            RetireParts(go.transform, ref retired);
+            var group = ColliderGroup(go.transform);
+            var source = go.GetComponent<BlendityLink>();
+            if (source && source.PackedBoxes != null && source.PackedBoxes.Length != 0)
             {
-                var marker = go.transform.GetChild(i).GetComponent<BlendityPart>();
+                foreach (var box in source.PackedBoxes)
+                    if (box && group && box.transform == group) Object.DestroyImmediate(box);
+                source.PackedBoxes = null;
+                source.PackedBoxIds = null;
+                EditorUtility.SetDirty(source);
+                PrefabUtility.RecordPrefabInstancePropertyModifications(source);
+            }
+            if (group)
+            {
+                RetireParts(group, ref retired);
+                bool empty = group.childCount == 0 && group.GetComponents<Component>().Length == 1;
+                // A manually edited group must not silently transform or disable the next snapshot.
+                // Leave any manual contents where they are and release our reference.
+                if (empty || group.parent != go.transform || !group.gameObject.activeSelf ||
+                    group.localPosition != Vector3.zero || group.localRotation != Quaternion.identity ||
+                    group.localScale != Vector3.one || group.GetComponents<Component>().Length != 1)
+                {
+                    var link = go.GetComponent<BlendityLink>();
+                    link.ColliderRoot = null;
+                    EditorUtility.SetDirty(link);
+                    PrefabUtility.RecordPrefabInstancePropertyModifications(link);
+                    if (empty) Object.DestroyImmediate(group.gameObject);
+                }
+            }
+            if (retired == null) return;
+            // A user can reuse a generated mesh in a manual component, including in another scene.
+            foreach (var c in Resources.FindObjectsOfTypeAll<MeshCollider>()) retired.Remove(c.sharedMesh);
+            foreach (var f in Resources.FindObjectsOfTypeAll<MeshFilter>()) retired.Remove(f.sharedMesh);
+            foreach (var mesh in retired) Object.DestroyImmediate(mesh);
+        }
+
+        static void RetireParts(Transform parent, ref HashSet<Mesh> retired)
+        {
+            for (int i = parent.childCount - 1; i >= 0; --i)
+            {
+                var marker = parent.GetChild(i).GetComponent<BlendityPart>();
                 if (!marker || marker.Role != BlendityPart.ColliderRole) continue;
                 var holder = marker.gameObject;
                 var owned = marker.GeneratedCollider;
@@ -267,11 +674,6 @@ namespace Blendity.LiveLink
                     Object.DestroyImmediate(holder);
                 else Object.DestroyImmediate(marker); // preserve manual additions
             }
-            if (retired == null) return;
-            // A user can reuse a generated mesh in a manual component, including in another scene.
-            foreach (var c in Resources.FindObjectsOfTypeAll<MeshCollider>()) retired.Remove(c.sharedMesh);
-            foreach (var f in Resources.FindObjectsOfTypeAll<MeshFilter>()) retired.Remove(f.sharedMesh);
-            foreach (var mesh in retired) Object.DestroyImmediate(mesh);
         }
 
         static bool ColliderVector(Dictionary<string, object> p, string key, int count)
@@ -326,18 +728,19 @@ namespace Blendity.LiveLink
             string shape = j.GetString("shape");
             if (!compound && (shape == "none" || shape == "")) return;
             colliderMsgs[id] = j;
-            if (!compound) MakeCollider(go, j, false);
-            else foreach (Dictionary<string, object> part in j.GetList("parts")) MakeCollider(go, part, true);
+            var group = EnsureColliderGroup(go);
+            if (!compound) MakeCollider(go, j, false, group);
+            else foreach (Dictionary<string, object> part in j.GetList("parts")) MakeCollider(go, part, true, group);
         }
 
-        static BlendityPart MakeCollider(GameObject go, Dictionary<string, object> p, bool compound)
+        static BlendityPart MakeCollider(GameObject go, Dictionary<string, object> p, bool compound, Transform group = null)
         {
             string id = compound ? p.GetString("part") : "single";
             var holder = new GameObject(compound ? "Blendity Collider " + id : "Blendity Collider", typeof(BlendityPart));
             var marker = holder.GetComponent<BlendityPart>();
             marker.Role = BlendityPart.ColliderRole;
             marker.ColliderId = id;
-            holder.transform.SetParent(go.transform, false);
+            holder.transform.SetParent(group ? group : go.transform, false);
             if (compound)
             {
                 holder.transform.localPosition = Position(p.GetFloats("center"));

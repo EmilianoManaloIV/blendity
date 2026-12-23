@@ -1,0 +1,34 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copy into the scratch Unity project as Assets/Editor/VisualShot.cs.
+using System;
+using System.IO;
+using UnityEditor.SceneManagement;
+using UnityEngine;
+using Blendity.LiveLink;
+
+public static class VisualShot
+{
+    [Serializable] class Sheet { public string native_scene, profile, native_camera; public Entry destination; }
+    [Serializable] class Entry { public Frame Display; }
+    [Serializable] class Frame { public string camera; }
+
+    public static void Run()
+    {
+        var args = Environment.GetCommandLineArgs();
+        int index = Array.IndexOf(args, "-visualFolder");
+        if (index < 0) throw new ArgumentException("Missing visual folder");
+        string root = args[index + 1];
+        var sheet = JsonUtility.FromJson<Sheet>(File.ReadAllText(Path.Combine(root, "sheet.json")));
+        if (sheet.profile != RenderProfiles.Profile) throw new InvalidOperationException("Wrong pipeline");
+        var scene = EditorSceneManager.OpenScene(sheet.native_scene);
+        Camera selected = null;
+        foreach (GameObject obj in scene.GetRootGameObjects())
+            foreach (Camera camera in obj.GetComponentsInChildren<Camera>())
+                if (camera.name == (sheet.native_camera ?? sheet.destination.Display.camera))
+                {
+                    if (selected) throw new InvalidOperationException("Ambiguous gallery camera");
+                    selected = camera;
+                }
+        RenderProfiles.Capture(selected, Path.Combine(root, "image.png"), 1920, 1080);
+    }
+}

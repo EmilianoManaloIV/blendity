@@ -24,6 +24,35 @@ namespace bl {
 
 /* --------------------------------------------------------------- hashing */
 
+void LightingData::prepare_link_keys() {
+  // Legacy Unity includes direct/mixed membership on the page message.
+  uint64_t lights = kFnvBasis;
+  for (const auto &[id, mode] : light_modes)
+    lights = hash_mix(hash_mix(lights, id), mode == 2 || mode == 3);
+  link_pages.clear();
+  for (const Lightmap &p : pages) {
+    const uint64_t seed = hash_mix(hash_mix(lights, p.width), p.height);
+    const uint64_t key = mix_bytes(seed, p.texels.data(), p.texels.size() * sizeof(Vec3));
+    link_pages.emplace_back(p.serial, key ? key : 1);
+  }
+  link_uvs.clear();
+  for (const auto &[id, e] : entries) {
+    const uint64_t key = mix_bytes(hash_mix(e.hash, e.tri_uv.size()), e.tri_uv.data(), e.tri_uv.size() * sizeof(Vec2));
+    link_uvs.emplace(id, key ? key : 1);
+  }
+}
+
+uint64_t LightingData::link_page(size_t index) const {
+  if (index >= pages.size()) return 0;
+  const uint64_t serial = pages[index].serial;
+  return index < link_pages.size() && link_pages[index].first == serial ? link_pages[index].second : serial;
+}
+
+uint64_t LightingData::link_uv(uint64_t owner) const {
+  auto it = link_uvs.find(owner);
+  return it == link_uvs.end() ? 0 : it->second;
+}
+
 uint64_t lightmap_mesh_hash(const Mesh &m) {
   uint64_t h = kFnvBasisLegacy;  // (part of the key saved with a bake)
   auto mix = [&](const void *p, size_t n) { h = mix_bytes(h, p, n); };
@@ -1325,6 +1354,7 @@ void Lightmapper::finish() {
   }
   finish_directions();
   finish_masks();  // (round 444)
+  out_.prepare_link_keys();
   std::vector<LightmapTexel>().swap(texels_);
   if (profile)
     std::fprintf(stderr, "bake_memory finished rss=%llu peak=%llu\n", (unsigned long long)sys::working_set_bytes(), (unsigned long long)sys::peak_working_set_bytes());
@@ -1744,6 +1774,7 @@ void Lightmapper::finish_directions() {
     Lightmap &d = out_.dir_pages[p];
     d.width = out_.pages[p].width, d.height = out_.pages[p].height;
     d.texels.assign((size_t)d.width * d.height, Vec3(0.0f));
+    d.alpha.assign(d.texels.size(), 0.5f);
   }
   std::vector<std::vector<uint8_t>> have(out_.pages.size());
   for (size_t p = 0; p < out_.pages.size(); p++) have[p].assign(out_.dir_pages[p].texels.size(), 0);
@@ -1753,12 +1784,22 @@ void Lightmapper::finish_directions() {
     if (k < invalid_.size() && invalid_[k]) continue;  // (round 430)
     const DirSum &s = dirs_[k];
     const Vec3 a = s.weight > 0.0f ? saved_direction(s.sum / s.weight) : Vec3(0.0f);
-    out_.dir_pages[(size_t)tx.page].texels[idx] = finite3(a) ? a : Vec3(0.0f);
+    Lightmap &d = out_.dir_pages[(size_t)tx.page];
+    d.texels[idx] = finite3(a) ? a : Vec3(0.0f);
+    // Capture the denominator of lightmap_direction_factor before normals are discarded.
+    d.alpha[idx] = std::clamp(0.5f * dot(tx.normal, d.texels[idx]) + 0.5f, 0.0f, 1.0f);
     have[(size_t)tx.page][idx] = 1;
   }
   for (size_t p = 0; p < out_.dir_pages.size(); p++) {
     Lightmap &d = out_.dir_pages[p];
-    for (int pass = 0; pass < s_.padding + 2; pass++) dilate_once(d.texels, have[p], d.width, d.height);
+    std::vector<Vec3> divisor(d.alpha.size());
+    for (size_t i = 0; i < divisor.size(); ++i) divisor[i] = Vec3(d.alpha[i], 0, 0);
+    auto coverage = have[p];
+    for (int pass = 0; pass < s_.padding + 2; pass++) {
+      dilate_once(d.texels, have[p], d.width, d.height);
+      dilate_once(divisor, coverage, d.width, d.height);
+    }
+    for (size_t i = 0; i < divisor.size(); ++i) d.alpha[i] = divisor[i].x;
   }
 }
 

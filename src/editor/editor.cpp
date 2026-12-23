@@ -915,6 +915,10 @@ void Editor::frame_body(std::vector<Event> &events) {
   update_probes_live();  // after the views drew: they built this frame's voxel grid
   update_realtime_lightmaps();
   lighting_update_step();
+#if __has_include("ll125/ll125_bake_ui.h")
+  if (!livelink_panel_drawn_) livelink_bake_ui_ = {};
+#endif
+  livelink_panel_drawn_ = false;
   livelink_tick();  // (task 0172: what changed this frame goes out; nothing without a client)
   vr_tick();        // (round 383: the headset's frame, when VR View runs)
   trail_refresh();  // (task 0282: a few more of the trails' frames, before the views draw them)
@@ -1528,6 +1532,11 @@ void Editor::draw_menubar(const Recti &r) {
       const GameObject *bo = active_object();
       bool bakeable = false;
       for (const GameObject *s : selected_objects(false)) bakeable = bakeable || s->get<Blockout>() || (s->get<BlockoutPiece>() && blockout_of_piece(*s));
+      if (u.menu_item("Group Blockouts", nullptr, false, selected_objects(false).size() >= 2))
+        run_console_command("blockout group");
+      u.tooltip("Group sibling Blockouts without joining geometry. Bake the group to meshes, then use GameObject > Bake Textures on the group for one texture set per child.");
+      if (bo && bo->components.empty())
+        for (const auto *child : bo->children) bakeable = bakeable || child->get<Blockout>();
       if (u.menu_item("Bake Blockout to Mesh", nullptr, false, bakeable)) run_console_command("blockout bake");
       u.tooltip(bakeable ? "The selected Blockout (or the Blockout of the selected piece) becomes an ordinary mesh you can edit (Edit Mode, sculpting, modifiers); its pieces go\n"
                            "under a disabled child. Unbake brings the Blockout back. Console: blockout bake."
@@ -3194,6 +3203,31 @@ void Editor::bake_textures_for_export(std::vector<ExportItem> &items, const std:
 
 bool Editor::bake_object_textures(int size, bool keep_uvs) {
   GameObject *g = active_object();
+  if (!g || !g->components.empty() || g->children.empty()) return start_texture_bake(g, size, keep_uvs);
+  std::vector<std::pair<uint64_t, uint64_t>> todo;
+  for (auto *child : g->children) {
+    auto *mf = child->get<MeshFilter>();
+    if (!child->get<BlockoutBaked>() || !mf || !mf->mesh || !mf->mesh->face_count()) {
+      Log::warn("Bake Textures: select a group of baked Blockouts. Use Mesh > Bake Blockout to Mesh first.");
+      return false;
+    }
+    todo.emplace_back(child->id, mf->mesh->uid.v);
+  }
+  // Synchronous jobs finish and release their state inside start_texture_bake.
+  if (!jobs_async()) {
+    for (const auto &entry : todo)
+      if (!start_texture_bake(scene_->find(entry.first), size, keep_uvs)) return false;
+    return true;
+  }
+  std::reverse(todo.begin(), todo.end());
+  if (!start_texture_bake(g->children.front(), size, keep_uvs)) return false;
+  todo.pop_back();
+  texbake_job_->section = g->id;
+  texbake_job_->remaining = std::move(todo);
+  return true;
+}
+
+bool Editor::start_texture_bake(GameObject *g, int size, bool keep_uvs) {
   auto *mf = g ? g->get<MeshFilter>() : nullptr;
   if (!g || !mf || !mf->mesh || !mf->mesh->face_count()) {
     Log::warn("Bake Textures: select an object with a mesh");
@@ -3313,6 +3347,20 @@ void Editor::texbake_poll() {
             job->rel.c_str());
   mark_changed("Bake Textures");
   ui_.redraw = true;
+  if (!job->remaining.empty()) {
+    const auto next = job->remaining.back();
+    auto *child = scene_->find(next.first);
+    auto *filter = child ? child->get<MeshFilter>() : nullptr;
+    if (!filter || !filter->mesh || filter->mesh->uid.v != next.second || !child->get<BlockoutBaked>() ||
+        !child->parent || child->parent->id != job->section) {
+      Log::warn("Bake Textures: section changed. Remaining children skipped.");
+      return;
+    }
+    if (!start_texture_bake(child, job->settings.size, job->settings.keep_uvs)) return;
+    job->remaining.pop_back();
+    texbake_job_->section = job->section;
+    texbake_job_->remaining = std::move(job->remaining);
+  }
 }
 
 /* Round 412 (ADR 0106): a material for a worker - copied, its textures resolved here (a surface's whole images, never

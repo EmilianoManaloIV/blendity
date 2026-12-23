@@ -1106,7 +1106,8 @@ The Project, Materials and Textures windows select like the Hierarchy and Unity'
 ! cmd:newmat Practice1; newmat Practice2; newmat Practice3; window Materials | Make three materials to practise on (Ctrl+click two, then press Delete over the window)
 ? Where do deleted assets go? | To the Recycle Bin (Windows) or the Trash, so a mistake can be put back. From the Materials window the slots fall back to the default material (Undo restores them); from the Project window objects keep the material as a scene material.
 # Live Link: the scene in Blender or Unity as you work
-Window > Live Link (or the console's livelink start) opens a connection that other programs on this computer can listen to. A bridge in Blender, Unity, Godot or Unreal connects and gets the whole scene, then every change as you make it: a moved object, a posed rig, vertices dragged in Edit Mode, a material's colour, a light, Play starting. It goes one way: Blendity is the source, and what you change on the other side stays there. Meshes travel as glTF binaries, the format Blender's and Unity's importers already read; everything else is one line of JSON each (docs/LIVELINK.md has the protocol). Only programs on this computer can connect.
+Open Window > Live Link. Start only if stopped. Starting again interrupts connected bridges. A bridge on this computer receives the scene and follows edits from Blendity. Keep local work outside the linked objects because a fresh sync can replace them. In a test room, move a lamp and undo the move. Check both positions in the destination.
+Choose Unity, Unreal, Godot or Blender in the window to inspect its connection. The queue at the top covers all bridges. Reconnect All interrupts every transfer, so use Disconnect and Connect in one bridge to retry just that destination.
 | | Export | Live Link
 | When | once, to a file | every change, as it happens
 | What goes | meshes and materials | objects and their hierarchy, meshes, materials, lights, cameras, poses, Play
@@ -1117,11 +1118,18 @@ Window > Live Link (or the console's livelink start) opens a connection that oth
 ? A bridge is slow and falls behind while you drag an object. Does it get every position in between? | No. A newer transform for the same object replaces one still waiting to be sent, so the bridge catches up with where the object is now. At most 60 comparisons a second go out.
 ? You connect Blender's Blendity add-on and drag a vertex in Blendity. Why does the Blender mesh keep Blendity's own vertices rather than the glTF file's? | The glTF binary splits a vertex wherever its faces' normals or UVs differ; the deform message moves Blendity's vertices. The add-on folds the split vertices back (the _VERT attribute says where each came from), so every moved position has one vertex to land on.
 ! cmd:livelink start; window Live Link | Start Live Link and open its window
+! cmd:livelink peer unity | Inspect Unity without interrupting the other bridges
+Select the wall. In the Live Link bake details, Reveal frames it. If you see No destination bake worker connected, use Window > Lighting. Enable Baked Global Illumination, mark the wall Contribute GI and choose Generate Lighting. Unity can import compatible color pages with matching UV2. A native bake runs in the destination. If neither route fits, keep lights live.
+! cmd:window Lighting | Open Lighting for a source bake
+Open Compare captures in Live Link. Missing means there is no image to compare. Save a reference and a destination render with the same camera, time and exposure. Inspect the door edges and shadows, then save and reopen with Blendity closed. A preview can disappear. See docs/guides/live-link-125.md for each destination.
+! cmd:livelink compare report | Log comparison status for the reference and four destinations
+? A wall changed after baking. Can you reuse its old page because the preview still looks right? | No. Check the new mesh and UV2, regenerate lighting and verify the saved result offline.
+? The queue is empty. Does that prove the destination displayed the new lighting? | No. Check the destination renderer and compare matching captures.
 ! cmd:livelink status | What has gone out so far (in the Console)
 ! cmd:livelink stop | Stop it
-Bridges connect by themselves: while Live Link listens (it starts with Blendity unless Preferences > Live Link says otherwise) Blendity writes ~/.blendity/livelink.json with its port, and each bridge reads it every 2 seconds until it connects - again after Blendity restarts. Window > Live Link > Install a Bridge puts the bridge into Blender or a Unity, Godot or Unreal project.
+Bridges connect by themselves: while Live Link listens (it starts with Blendity unless Preferences > Live Link says otherwise) Blendity writes ~/.blendity/livelink.json with its port, and each bridge reads it every 2 seconds until it connects - again after Blendity restarts. Use Preview Bridge Changes in Window > Live Link to check versions and files before choosing Install a Bridge.
 ? You restart Blendity and its port changes because 40100 is taken. Do the bridges need the new port typed? | No. Blendity writes the port it got into ~/.blendity/livelink.json, and every bridge with Auto Connect on reads that file every 2 seconds while it is not connected.
-? Does a bridge's hello let Unity change your Blendity scene? | No. The hello only names the program in the Live Link window; the link stays one way and nothing else a client sends is read.
+? Does a bridge's hello let Unity change your Blendity scene? | No. The hello identifies the bridge and can advertise supported features. With no editing session, make the change in Blendity. Blender and Unreal also offer Send to Blendity for snapshots. Check the receiving project first because inbox files import automatically.
 ! window:Live Link | Open the Live Link window (Install a Bridge is in it)
 )", "assets"},
     {"Undo, Selection and Memory", "Snapshots and copy-on-write", R"(

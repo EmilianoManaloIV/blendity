@@ -1,5 +1,7 @@
 # Blendity Live Link for Godot
 
+[First sync, lighting presets, recovery and downgrade](../../docs/guides/live-link-125.md#godot)
+
 A Godot 4.2+ editor add-on that keeps nodes in the edited scene in step with the scene open in Blendity, as you work
 (task 0276; the protocol is [docs/LIVELINK.md](../../docs/LIVELINK.md)). One way: Blendity is the source.
 
@@ -7,6 +9,11 @@ A Godot 4.2+ editor add-on that keeps nodes in the edited scene in step with the
 to a running Blendity through the discovery file and built its sample scene.
 
 ## Install
+
+In Blendity, open **Window > Live Link > Preview Bridge Changes** and choose the destination
+to inspect versions and file changes before installing. To check the connection afterwards,
+enter `livelink peer godot` in the Blendity console. Verify a lamp move in the destination.
+**Reconnect all** interrupts the other bridges too.
 
 - **From Blendity:** Window > Live Link > Install a Bridge > Godot Project..., and pick the project's folder: the add-on
   goes into `addons/blendity_livelink` and is enabled in `project.godot`.

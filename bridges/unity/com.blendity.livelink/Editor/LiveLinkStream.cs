@@ -13,6 +13,7 @@ namespace Blendity.LiveLink
         public byte[] Bin;
         internal string ColliderDigest;
         internal int VolumeBytes;
+        internal bool VerifiedTransfer;
 
         public string Type { get { return Json.GetString("t"); } }
     }
@@ -85,7 +86,20 @@ namespace Blendity.LiveLink
                 using (var hash = System.Security.Cryptography.SHA256.Create())
                     digest = Convert.ToBase64String(hash.ComputeHash(buf, start, nl - start));
             }
+            string type = json.GetString("t");
+            if (type == "ll125" || type.StartsWith("ll125_", StringComparison.Ordinal))
+            {
+                if (nl - start > 1048576) throw new FormatException("Oversize extension");
+                json = (Dictionary<string, object>)MiniJson.Parse(
+                    new UTF8Encoding(false, true).GetString(buf, start, nl - start), true, true);
+            }
             double length = json.GetNumber("bin", 0);
+            if ((json.ContainsKey("bin") && !(json.Get("bin") is double)) || length < 0 ||
+                length > int.MaxValue || length != (int)length ||
+                (type == "ll125_chunk" && length > 131072) ||
+                (type.StartsWith("ll125_", StringComparison.Ordinal) && length > (64 << 20)) ||
+                (type == "ll125" && json.ContainsKey("bin")))
+                throw new FormatException("Invalid Live Link binary size");
             if (json.GetString("t") == "lightmap" && !(length > 0 && length <= 2048 * 2048 * 12 && length == (int)length))
                 throw new FormatException("Invalid Live Link lightmap size");
             int need = (int)length;
@@ -95,6 +109,203 @@ namespace Blendity.LiveLink
             Buffer.BlockCopy(buf, nl + 1, bin, 0, need);
             start = nl + 1 + need;
             return new LiveLinkMessage { Json = json, Bin = bin, VolumeBytes = volumeBytes, ColliderDigest = digest };
+        }
+    }
+    // One per socket. Never carry partial data or permissions into another connection.
+    internal sealed class ReceiverSession
+    {
+        public readonly string Peer;
+
+        public ReceiverSession(string peer = null)
+        {
+            Peer = peer ?? "unity-" + Guid.NewGuid().ToString("N");
+            if (!Token(Peer, 64, "._:-")) throw new FormatException("Invalid Unity peer");
+        }
+        public string Scene = "", Session = "", Report = "";
+        public readonly Dictionary<string, int> Features = new Dictionary<string, int>();
+        public bool Bound { get { return Session.Length != 0; } }
+
+        static bool Token(string value, int max, string extra)
+        {
+            if (value.Length == 0 || value.Length > max) return false;
+            foreach (char c in value)
+                if (!(c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9'
+                    || extra.IndexOf(c) >= 0)) return false;
+            return true;
+        }
+
+        public byte[] Hello(byte[] legacy, string pipeline)
+        {
+            Features.Add("unity_" + pipeline, 1);
+            Features.Add("transport", 1);
+            string line = Encoding.UTF8.GetString(legacy).TrimEnd();
+            line = line.Substring(0, line.Length - 1) + ",\"ll125\":\"1|" + Peer + "|ready|";
+            string separator = "";
+            foreach (var item in Features)
+            {
+                if (!Token(item.Key, 32, "._:-") || item.Value < 1 || item.Value > 65535)
+                    throw new FormatException("Invalid Unity Live Link capability");
+                line += separator + item.Key + "=" + item.Value;
+                separator = ",";
+            }
+            var bytes = Encoding.UTF8.GetBytes(line + "\"}\n");
+            if (bytes.Length > 512) throw new FormatException("Live Link hello exceeds peer limit");
+            return bytes;
+        }
+
+        public void Clear()
+        {
+            Scene = Session = "";
+            jobs.Clear();
+            staged = 0;
+        }
+
+        public bool Matches(Dictionary<string, object> j)
+        {
+            return Bound && j.GetString("peer") == Peer && j.GetString("scene") == Scene &&
+                j.GetString("session") == Session;
+        }
+
+        bool Supported(Dictionary<string, object> j)
+        {
+            int version;
+            string feature = j.GetString("feature");
+            if (feature == "transport" || feature.StartsWith("unity_", StringComparison.Ordinal)) return false;
+            string type = j.GetString("t");
+            if (type != "ll125_" + feature &&
+                !(type == "ll125_material" && feature == "materials") &&
+                !((type == "ll125_edit_base" || type == "ll125_ack") && feature == "edits")) return false;
+            return Matches(j) && Features.TryGetValue(feature, out version)
+                && j.GetNumber("v") == version && (!j.ContainsKey("version") || j.GetNumber("version") == version);
+        }
+
+        LiveLinkMessage Reject(string reason)
+        {
+            Report = reason;
+            return null;
+        }
+
+        public LiveLinkMessage Receive(LiveLinkMessage m)
+        {
+            var j = m.Json;
+            if (m.Type == "sync")
+            {
+                jobs.Clear();
+                staged = 0;
+            }
+            if (m.Type == "ll125")
+            {
+                Clear();
+                if (j.GetNumber("v") != 1 || j.GetString("peer") != Peer || !j.GetBool("ready")
+                    || j.ContainsKey("bin") || !Token(j.GetString("scene"), 128, "_-")
+                    || !Token(j.GetString("session"), 64, "._:-"))
+                    return Reject("Session unavailable. Reconnect to refresh capabilities.");
+                Scene = j.GetString("scene");
+                Session = j.GetString("session");
+                Report = "";
+                return null;
+            }
+            if (m.Type == "ll125_chunk")
+                return Matches(j) && Features.ContainsKey("transport") ? Chunk(m) : Reject("Stale transfer");
+            if (m.Type.StartsWith("ll125_", StringComparison.Ordinal))
+                return Supported(j) ? m : Reject("Stale or unsupported extension");
+            return m;
+        }
+
+        const int Limit = 64 << 20;
+        sealed class Job
+        {
+            public byte[] Data;
+            public string Revision;
+            public uint Expected, Check = uint.MaxValue;
+            public int Offset;
+        }
+        readonly Dictionary<string, Job> jobs = new Dictionary<string, Job>();
+        int staged;
+
+        static readonly uint[] Table = CrcTable();
+        static uint[] CrcTable()
+        {
+            var table = new uint[256];
+            for (uint i = 0; i < 256; i++)
+            {
+                uint v = i;
+                for (int bit = 0; bit < 8; bit++) v = (v >> 1) ^ ((v & 1) == 0 ? 0u : 0xedb88320u);
+                table[i] = v;
+            }
+            return table;
+        }
+
+        LiveLinkMessage Chunk(LiveLinkMessage m)
+        {
+            var j = m.Json;
+            string key = j.GetString("key"), revision = j.GetString("rev");
+            double total = j.GetNumber("total"), raw = j.GetNumber("raw"), crc = j.GetNumber("crc", -1);
+            double offset = j.GetNumber("offset", -1);
+            ulong rev;
+            if (!Token(key, 640, "_-.:/") || !ulong.TryParse(revision, out rev) || rev == 0 ||
+                rev.ToString() != revision || total < 1 || total > Limit || total != (int)total ||
+                raw < 1 || raw > 65536 || raw != (int)raw || crc < 0 || crc > uint.MaxValue ||
+                crc != (uint)crc || offset < 0 || offset + raw > total || m.Bin.Length > 131072)
+                return Reject("Invalid transfer limits");
+            // Validate the entire run before reserving storage or replacing a staged revision.
+            bool encoded = j.GetString("codec") == "rle";
+            if (encoded && m.Bin.Length % 2 == 0)
+            {
+                int size = 0;
+                for (int i = 0; i < m.Bin.Length; i += 2)
+                {
+                    if (m.Bin[i] == 0) return Reject("Invalid run");
+                    size += m.Bin[i];
+                }
+                if (size != raw) return Reject("Wrong decoded size");
+            }
+            else if (j.GetString("codec") != "raw" || m.Bin.Length != raw)
+                return Reject("Invalid transfer codec");
+            Job job;
+            jobs.TryGetValue(key, out job);
+            if (offset == 0)
+            {
+                if (job != null && rev < ulong.Parse(job.Revision)) return Reject("Older revision");
+                if (job != null && job.Revision == revision && (job.Expected != crc || job.Data.Length != total))
+                    return Reject("Inconsistent restart");
+                int retained = staged - (job == null ? 0 : job.Data.Length);
+                if ((job == null && jobs.Count >= 64) || retained + total > Limit)
+                    return Reject("Transfer queue full");
+                jobs[key] = job = new Job { Data = new byte[(int)total], Revision = revision, Expected = (uint)crc };
+                staged = retained + (int)total;
+            }
+            if (job == null || job.Offset != offset || job.Revision != revision ||
+                job.Data.Length != total || job.Expected != crc) return Reject("Inconsistent transfer");
+            int next = job.Offset + (int)raw;
+            if (!encoded) Buffer.BlockCopy(m.Bin, 0, job.Data, job.Offset, (int)raw);
+            else
+            {
+                int pos = job.Offset;
+                for (int i = 0; i < m.Bin.Length; i += 2)
+                    for (int n = m.Bin[i]; n > 0; n--) job.Data[pos++] = m.Bin[i + 1];
+            }
+            for (; job.Offset < next; job.Offset++)
+                job.Check = Table[(job.Check ^ job.Data[job.Offset]) & 255] ^ (job.Check >> 8);
+            if (next != total) return null;
+            jobs.Remove(key);
+            staged -= next;
+            if (~job.Check != job.Expected) return Reject("Transfer checksum mismatch");
+            int nl = Array.IndexOf(job.Data, (byte)10, 0, Math.Min(next, 1048576));
+            if (nl < 0) return Reject("Missing transfer header");
+            var inner = MiniJson.Parse(new UTF8Encoding(false, true).GetString(job.Data, 0, nl), true, true)
+                as Dictionary<string, object>;
+            if (inner == null || !inner.GetString("t").StartsWith("ll125_", StringComparison.Ordinal)
+                || inner.GetString("t") == "ll125_chunk" || inner.ContainsKey("bin") || !Supported(inner))
+                return Reject("Unsupported inner message");
+            string feature = inner.GetString("feature");
+            if ((feature == "assets" || feature == "atlas") &&
+                (inner.GetString("revision") != revision ||
+                key != (feature == "assets" ? "assets/" + inner.GetString("owner") : "atlas")))
+                return Reject("Transfer identity mismatch");
+            byte[] data = new byte[next - nl - 1];
+            Buffer.BlockCopy(job.Data, nl + 1, data, 0, data.Length);
+            return new LiveLinkMessage { Json = inner, Bin = data, VerifiedTransfer = true };
         }
     }
 }

@@ -43,6 +43,15 @@ struct BLENDITYVOLUMES_API FBlendityLocalBinding
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Blendity") int64 Version = 1;
 };
 
+USTRUCT(BlueprintType)
+struct BLENDITYVOLUMES_API FBlendityPinnedEffect
+{
+	GENERATED_BODY()
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category="Blendity") FString GroupId;
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category="Blendity") FBlendityVolumeEffect Effect;
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Blendity") bool bEnabled = true;
+};
+
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FBlendityVisit, AActor*, Target, const FBlendityVolumeEffect&, Effect);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_ThreeParams(FBlendityWeight, AActor*, Target, const FBlendityVolumeEffect&, Effect, float, Amount);
 
@@ -73,6 +82,19 @@ public:
 	UPROPERTY(BlueprintAssignable, Category="Blendity") FBlendityWeight OnPostProcess;
 	UFUNCTION(BlueprintPure, Category="Blendity")
 	bool IsEffectBound(const FBlendityVolumeEffect& Effect) const;
+	// Pin only from a trusted local action after inspecting the baked profile.
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Blendity") bool bRequirePinnedBindings = false;
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Blendity") TArray<FBlendityPinnedEffect> PinnedEffects;
+	UFUNCTION(BlueprintCallable, Category="Blendity")
+	bool PinEffect(const FString& ProfileId);
+	UFUNCTION(BlueprintCallable, Category="Blendity")
+	bool UnpinEffect(const FString& ProfileId);
+	UFUNCTION(BlueprintCallable, Category="Blendity")
+	void SetCellLoaded(bool bLoaded);
+	UPROPERTY(BlueprintAssignable, Category="Blendity") FBlendityWeight OnStreaming;
+	UPROPERTY(BlueprintAssignable, Category="Blendity") FBlendityWeight OnNavigation;
+	UPROPERTY(BlueprintAssignable, Category="Blendity") FBlendityWeight OnWeather;
+	UPROPERTY(BlueprintAssignable, Category="Blendity") FBlendityWeight OnWater;
 	virtual void BeginPlay() override;
 	virtual void Tick(float DeltaSeconds) override;
 	virtual void EndPlay(const EEndPlayReason::Type Reason) override;
@@ -88,7 +110,17 @@ private:
 	TMap<FString, blendity_volume::Trigger> Triggers;
 	TMap<TWeakObjectPtr<AActor>, TMap<FString, blendity_volume::TriggerClock>> Clocks;
 	int32 ActiveMask = 0;
+	friend class FBlendityPinnedVolumeTest;
+	TMap<TWeakObjectPtr<AActor>, TSet<FString>> Applied;
+	bool bCellLoaded = true;
+	bool bRestoreOccupancy = false;
+	bool bRetiring = false;
+	bool bResetting = false;
+	bool bClearTriggersAfterReset = false;
+	uint64 VisitGeneration = 0;
+	const FBlendityWeight* Adapter(const FString& Purpose, ERecipient& Recipient) const;
+	bool MatchesApproval(const FBlendityVolumeEffect& Effect) const;
 	void UpdateCollision();
 	void ResetVisits();
-	void Notify(AActor* Target, ERecipient Recipient, FBlendityVisit* Event, float Amount);
+	void Notify(TWeakObjectPtr<AActor> TargetKey, ERecipient Recipient, FBlendityVisit* Event, float Amount, const FString* Only = nullptr);
 };

@@ -220,6 +220,7 @@ set "AC_DIR=build\ac123_%CONFIG%"
 if not exist "%AC_DIR%" mkdir "%AC_DIR%" || exit /b 1
 set "FLAGS=%FLAGS% /I%AC_DIR%"
 type nul > "%AC_DIR%\vg124_groups.inc" || exit /b 1
+type nul > "%AC_DIR%\ll125_groups.inc" || exit /b 1
 set "TEST_SRC=@%OBJ%\tests.rsp"
 > "%OBJ%\tests.rsp" (
   for %%f in (tests\*.cpp) do echo %%f
@@ -228,6 +229,12 @@ set "TEST_SRC=@%OBJ%\tests.rsp"
     >> "%AC_DIR%\vg124_groups.inc" echo VG124_TEST^(!stem:~5!^)|| exit /b 1
     > "%AC_DIR%\vg124_%%f" echo #include "../../tests/vg124/%%f"|| exit /b 1
     echo %AC_DIR%\vg124_%%f
+  )
+  for /f %%f in ('dir /b /on tests\ll125\test_????.cpp 2^>nul ^| findstr /r /x "test_[0-9][0-9][0-9][0-9]\.cpp"') do (
+    set "stem=%%~nf"
+    >> "%AC_DIR%\ll125_groups.inc" echo LL125_TEST^(!stem:~5!^)|| exit /b 1
+    > "%AC_DIR%\ll125_%%f" echo #include "../../tests/ll125/%%f"|| exit /b 1
+    echo %AC_DIR%\ll125_%%f
   )
   for %%d in (journeys baked accessibility) do (
     for %%f in (tests\vg124\%%d\*.cpp) do (
@@ -261,6 +268,10 @@ set SRCRSP=%OBJ%\sources.rsp
     for %%f in (src\%%d\ac123\*.cpp) do (
       > "%AC_DIR%\ac123_%%d_%%~nxf" echo #include "../../%%f"|| exit /b 1
       echo %AC_DIR%\ac123_%%d_%%~nxf
+    )
+    for %%f in (src\%%d\ll125\ll125_*.cpp) do (
+      > "%AC_DIR%\ll125_%%d_%%~nxf" echo #include "../../%%f"|| exit /b 1
+      echo %AC_DIR%\ll125_%%d_%%~nxf
     )
   )
   rem Blender's own bundled dependencies (see extern\README.md)

@@ -18,7 +18,7 @@ using UnityEngine.TestTools;
 
 namespace Blendity.LiveLink.Tests
 {
-    public class ReplayTests
+    public partial class ReplayTests
     {
         const string MeshFolder = "Assets/Blendity Live Link/Meshes/";
         string wavePath;
@@ -134,6 +134,259 @@ namespace Blendity.LiveLink.Tests
                 "\",\"kind\":\"mesh\",\"active\":true,\"materials\":[1,2]}");
         }
 
+        [UnityTest]
+        public IEnumerator RebindAfterInterruptedImportKeepsMeshComponentsAndLocalMaterials()
+        {
+            var server = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+            server.Start();
+            bool held = LiveLinkClient.Held;
+            Material local = null;
+            try
+            {
+                var port = ((System.Net.IPEndPoint)server.LocalEndpoint).Port;
+                string guid = null, peer = null;
+                for (int pass = 0; pass < 2; pass++)
+                {
+                    Assert.IsTrue(LiveLinkClient.Connect(port));
+                    double deadline = EditorApplication.timeSinceStartup + 10;
+                    while ((!server.Pending() || !LiveLinkClient.Connected) && EditorApplication.timeSinceStartup < deadline)
+                        yield return null;
+                    Assert.IsTrue(server.Pending() && LiveLinkClient.Connected, LiveLinkClient.Status);
+                    using (var socket = server.AcceptTcpClient())
+                    {
+                        socket.ReceiveTimeout = 2000;
+                        var stream = socket.GetStream();
+                        var reader = new StreamReader(stream);
+                        string hello = reader.ReadLine();
+                        StringAssert.Contains("ack=1", hello);
+                        StringAssert.Contains("lights=1", hello);
+                        StringAssert.Contains("materials=1", hello);
+                        StringAssert.Contains("edits=1", hello);
+                        var a = LiveLinkClient.Applier;
+                        Assert.IsFalse(a.Bound);
+                        if (pass == 0) peer = a.Peer;
+                        Assert.AreEqual(peer, a.Peer);
+                        var data = TwoSubmeshes();
+                        var writer = new BinaryWriter(stream);
+                        writer.Write(Encoding.UTF8.GetBytes(
+                            "{\"t\":\"material\",\"key\":1,\"name\":\"Office Ceiling\",\"gltf\":{\"pbrMetallicRoughness\":{\"roughnessFactor\":0.25}}}\n" +
+                            "{\"t\":\"object\",\"id\":42,\"kind\":\"mesh\",\"materials\":[1,1]}\n" +
+                            "{\"t\":\"mesh\",\"id\":42,\"verts\":6,\"bin\":" + data.Length + "}\n"));
+                        writer.Write(data);
+                        string binding = "\"peer\":\"" + peer + "\",\"scene\":\"room\",\"session\":\"s" + pass + "\"";
+                        writer.Write(Encoding.UTF8.GetBytes("{\"t\":\"ll125\",\"v\":1,\"ready\":true," + binding + "}\n" +
+                            "{\"t\":\"ll125_lights\",\"v\":1,\"feature\":\"lights\"," + binding +
+                            ",\"owner\":\"42\",\"revision\":\"1\",\"body\":{\"type\":\"probe\",\"owner\":\"42\"," +
+                            "\"revision\":\"1\",\"kind\":1,\"position\":[0,0,0],\"up\":[0,1,0],\"forward\":[0,0,1]," +
+                            "\"center\":[0,0,0],\"size_m\":[3,3,3],\"mode\":1,\"resolution\":128,\"near_m\":0.1," +
+                            "\"far_m\":100,\"projection\":true,\"hdr\":true,\"mask\":-1,\"blend_m\":0,\"intensity\":1,\"importance\":1}}\n" +
+                            "{\"t\":\"ll125_materials\",\"v\":1,\"version\":1,\"feature\":\"materials\"," + binding +
+                            ",\"owner\":\"42\",\"revision\":\"2\",\"key\":1,\"surface\":{\"version\":1}," +
+                            "\"gltf\":{\"pbrMetallicRoughness\":{\"roughnessFactor\":0.125}}}\n" +
+                            "{\"t\":\"ll125_materials\",\"v\":1,\"version\":1,\"feature\":\"materials\"," + binding +
+                            ",\"owner\":\"42\",\"revision\":\"3\",\"key\":1,\"gltf\":false}\n" +
+                            "{\"t\":\"ll125_edit_base\",\"feature\":\"edits\",\"v\":1,\"version\":1," + binding +
+                            ",\"id\":\"42\",\"target\":\"v1/room/object/42/root\",\"field\":\"transform\"," +
+                            "\"base\":\"2\",\"sequence\":\"1\"}\n"));
+                        while (LiveLinkClient.Messages < 8 && LiveLinkClient.Connected && EditorApplication.timeSinceStartup < deadline)
+                            yield return null;
+                        Assert.AreEqual(8, LiveLinkClient.Messages, LiveLinkClient.Status);
+                        for (int i = 1; i <= 3; i++)
+                        {
+                            var receipt = (Dictionary<string, object>)MiniJson.Parse(reader.ReadLine());
+                            Assert.AreEqual("ll125_ack", receipt.GetString("t"));
+                            Assert.AreEqual(i.ToString(), receipt.GetString("revision"));
+                            Assert.AreEqual("s" + pass, receipt.GetString("session"));
+                            Assert.AreEqual(i == 1 ? "lights" : "materials", receipt.GetString("feature"));
+                            Assert.AreEqual(i == 3 || (pass == 1 && i == 2) ? "rejected" : "applied", receipt.GetString("status"));
+                        }
+                        Assert.AreEqual("s" + pass, a.Session);
+                        var go = a.Objects[42];
+                        var probe = go.GetComponent<ReflectionProbe>();
+                        Assert.IsNotNull(probe, a.LightingNotice);
+                        Assert.AreEqual(-1, probe.cullingMask);
+                        var mesh = go.GetComponent<MeshFilter>().sharedMesh;
+                        var renderer = go.GetComponent<MeshRenderer>();
+                        var mats = renderer.sharedMaterials;
+                        if (pass == 0)
+                        {
+                            guid = MeshGuid(mesh);
+                            go.AddComponent<BoxCollider>().size = Vector3.one * 7;
+                            Assert.AreSame(mats[0], mats[1]);
+                            Bulk(a, "assets", 1, AssetBody(true), System.Array.Empty<byte>());
+                            var firstReceipt = (Dictionary<string, object>)MiniJson.Parse(reader.ReadLine());
+                            Assert.AreEqual("assets", firstReceipt.GetString("feature"));
+                            Assert.AreEqual("applied", firstReceipt.GetString("status"), Diagnostic(a));
+                            local = new Material(mats[0]);
+                            mats[0] = local;
+                            renderer.sharedMaterials = mats;
+                        }
+                        else
+                        {
+                            Assert.AreEqual(guid, MeshGuid(mesh));
+                            Assert.AreEqual(Vector3.one * 7, go.GetComponent<BoxCollider>().size);
+                            Assert.AreSame(local, mats[0]);
+                        }
+                        Assert.AreEqual("Office Ceiling", mats[1].name);
+                        Assert.AreEqual(.875f, mats[1].GetFloat(a.Pipeline == "builtin" ? "_Glossiness" : "_Smoothness"), .001f);
+                        if (pass == 0)
+                        {
+                            Bulk(a, "assets", 2, AssetBody(false), System.Array.Empty<byte>());
+                            var applied = (Dictionary<string, object>)MiniJson.Parse(reader.ReadLine());
+                            Assert.AreEqual("assets", applied.GetString("feature"));
+                            // Slot zero was just replaced locally. The bridge must refuse the entire update.
+                            Assert.AreEqual("rejected", applied.GetString("status"));
+                            Assert.AreSame(local, renderer.sharedMaterials[0]);
+                            Selection.activeGameObject = go;
+                            go.transform.localPosition = Vector3.right * 3;
+                            typeof(LiveLinkApplier).GetMethod("CaptureReturns",
+                                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
+                                .Invoke(a, new object[] { true, false });
+                            var proposal = (Dictionary<string, object>)MiniJson.Parse(reader.ReadLine());
+                            Assert.AreEqual("ll125_proposal", proposal.GetString("t"));
+                            Assert.AreEqual(1, proposal.GetNumber("version"));
+                            Assert.AreEqual(peer, proposal.GetString("origin"));
+                            var change = (Dictionary<string, object>)proposal.GetList("changes").Single();
+                            Assert.AreEqual("[3,0,0,0,0,0,1,1,1,1]", change.GetString("value"));
+                            writer.Write(Encoding.UTF8.GetBytes("{\"t\":\"ll125_ack\",\"feature\":\"edits\"," +
+                                "\"v\":1,\"version\":1,\"kind\":\"ack\",\"status\":\"applied\",\"sequence\":\"1\"," +
+                                "\"project\":\"room\",\"origin\":\"" + peer + "\",\"revision\":\"3\"," + binding + "}\n"));
+                            while (LiveLinkClient.Messages < 9 && EditorApplication.timeSinceStartup < deadline)
+                                yield return null;
+                            Assert.IsEmpty(SessionState.GetString("Blendity.1097.room", ""));
+                        }
+                        writer.Write(Encoding.UTF8.GetBytes("{\"t\":\"mesh\",\"id\":42,\"bin\":512}\npartial"));
+                        yield return null;
+                        yield return null;
+                        Assert.AreEqual(pass == 0 ? 9 : 8, LiveLinkClient.Messages);
+                        LiveLinkClient.Hold();
+                        Assert.IsFalse(a.Bound);
+                    }
+                }
+            }
+            finally
+            {
+                LiveLinkClient.Disconnect();
+                LiveLinkClient.Held = held;
+                SessionState.EraseString("Blendity.1097.room");
+                server.Stop();
+                if (local) Object.DestroyImmediate(local);
+            }
+        }
+
+        [Test]
+        public void EnvironmentEditsValidateBeforeWritingAndRestoreTheLocalLook()
+        {
+            var a = Session();
+            string Frame(string revision, string body, string owner = "0") =>
+                ("{'t':'ll125_lights','feature':'lights','v':1,'version':1,'scene':'room','session':'s','peer':'" +
+                a.Peer + "','owner':'" + owner + "','revision':'" + revision + "','body':{'type':'environment'," +
+                "'hdri_asset':'0','reflection_intensity':0.4,'strength':0.5," + body + "}}").Replace('\'','"');
+            const string gradient = "'mode':0,'sky':[1,0,0],'equator':[0,1,0],'ground':[0,0,1]";
+            const string flat = "'mode':3,'color':[0,1,0]";
+            RenderSettings.fog = true;
+            RenderSettings.ambientMode = UnityEngine.Rendering.AmbientMode.Flat;
+            RenderSettings.ambientLight = Color.yellow;
+            Apply(a, Frame("1", gradient));
+            Assert.AreEqual(UnityEngine.Rendering.AmbientMode.Trilight, RenderSettings.ambientMode);
+            Assert.IsTrue(RenderSettings.ambientSkyColor == new Color(.5f,0,0).gamma);
+            Assert.AreEqual(.4f, RenderSettings.reflectionIntensity, .001f);
+            Assert.IsTrue(RenderSettings.fog);
+            Apply(a, ("{'t':'ll125','v':1,'ready':true,'peer':'" + a.Peer +
+                "','scene':'room','session':'s'}").Replace('\'','"'));
+            Apply(a, Frame("1", flat));
+            Apply(a, Frame("2", flat, "42"));
+            Apply(a, Frame("2", "'mode':0,'sky':[1,1,1],'equator':[0],'ground':[1,1,1]"));
+            Assert.AreEqual(UnityEngine.Rendering.AmbientMode.Trilight, RenderSettings.ambientMode);
+            Assert.IsTrue(RenderSettings.ambientSkyColor == new Color(.5f,0,0).gamma);
+            Apply(a, Frame("2", flat).Replace("0.4", "2.0"));
+            Assert.AreEqual(2f, RenderSettings.reflectionIntensity, .001f);
+            Assert.AreEqual(UnityEngine.Rendering.AmbientMode.Flat, RenderSettings.ambientMode);
+            Assert.IsTrue(RenderSettings.ambientLight == new Color(0,.5f,0).gamma);
+            RenderSettings.ambientLight = Color.magenta;
+            Apply(a, "{\"t\":\"world\",\"mode\":\"gradient\",\"fog\":{\"enabled\":false}}");
+            Assert.IsFalse(RenderSettings.fog);
+            Apply(a, Frame("3", gradient));
+            Assert.AreEqual(Color.magenta, RenderSettings.ambientLight);
+            var look = GameObject.Find(LiveLinkApplier.LookName).GetComponent<BlendityLook>();
+            look.RestoreSceneLighting();
+            Assert.AreEqual(Color.yellow, RenderSettings.ambientLight);
+            Assert.IsTrue(RenderSettings.fog);
+            Apply(a, Frame("4", gradient));
+            Assert.AreEqual(Color.yellow, RenderSettings.ambientLight);
+        }
+
+        [UnityTest]
+        public IEnumerator CapturedEnvironmentReceiptsReflectNativeApplication()
+        {
+            string folder = System.Environment.GetEnvironmentVariable("BLENDITY_ENVIRONMENT_REPLAY");
+            if (string.IsNullOrEmpty(folder)) Assert.Ignore("Supply extracted driver captures from environments.py.");
+            string[] paths = Directory.GetFiles(folder, "*.wire");
+            Assert.AreEqual(10, paths.Length);
+            const string peerKey = "Blendity.LiveLink.Peer";
+            string saved = SessionState.GetString(peerKey, "");
+            bool held = LiveLinkClient.Held;
+            var server = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+            server.Start();
+            try
+            {
+                foreach (string path in paths)
+                {
+                    string[] lines = File.ReadAllLines(path);
+                    var frame = (Dictionary<string, object>)MiniJson.Parse(lines[2]);
+                    SessionState.SetString(peerKey, frame.GetString("peer"));
+                    Assert.IsTrue(LiveLinkClient.Connect(((System.Net.IPEndPoint)server.LocalEndpoint).Port));
+                    double deadline = EditorApplication.timeSinceStartup + 10;
+                    while ((!server.Pending() || !LiveLinkClient.Connected) && EditorApplication.timeSinceStartup < deadline)
+                        yield return null;
+                    Assert.IsTrue(LiveLinkClient.Connected && server.Pending(), LiveLinkClient.Status);
+                    using (var socket = server.AcceptTcpClient())
+                    {
+                        socket.ReceiveTimeout = 2000;
+                        var stream = socket.GetStream();
+                        var reader = new StreamReader(stream);
+                        StringAssert.Contains(frame.GetString("peer"), reader.ReadLine());
+                        byte[] bytes = File.ReadAllBytes(path);
+                        stream.Write(bytes, 0, bytes.Length);
+                        while (LiveLinkClient.Messages < 3 && EditorApplication.timeSinceStartup < deadline)
+                            yield return null;
+                        Assert.AreEqual(3, LiveLinkClient.Messages, LiveLinkClient.Status);
+                        string line = reader.ReadLine();
+                        var receipt = (Dictionary<string, object>)MiniJson.Parse(line);
+                        Assert.AreEqual("ll125_ack", receipt.GetString("t"));
+                        foreach (string key in new[] { "peer", "scene", "session", "owner", "revision", "feature" })
+                            Assert.AreEqual(frame.GetString(key), receipt.GetString(key));
+                        Assert.AreEqual("applied", receipt.GetString("status"), LiveLinkClient.Applier.LightingNotice);
+                        Assert.AreEqual(UnityEngine.Rendering.AmbientMode.Trilight, RenderSettings.ambientMode);
+                        Assert.IsTrue(RenderSettings.ambientSkyColor == new Color(.45f,.52f,.62f).gamma);
+                        Assert.IsTrue(RenderSettings.ambientEquatorColor == new Color(.32f,.34f,.36f).gamma);
+                        Assert.IsTrue(RenderSettings.ambientGroundColor == new Color(.16f,.15f,.14f).gamma);
+                        Assert.AreEqual(1f, RenderSettings.reflectionIntensity);
+                        Debug.Log("Environment replay " + Path.GetFileName(path) + " " + line);
+                        // An unsupported HDRI must get a rejection, as must a replayed revision.
+                        StringAssert.Contains("\"mode\":0", lines[2]);
+                        StringAssert.Contains("\"revision\":\"1\"", lines[2]);
+                        bytes = Encoding.UTF8.GetBytes(lines[2].Replace("\"mode\":0", "\"mode\":2")
+                            .Replace("\"revision\":\"1\"", "\"revision\":\"2\"") + "\n" + lines[2] + "\n");
+                        stream.Write(bytes, 0, bytes.Length);
+                        while (LiveLinkClient.Messages < 5 && EditorApplication.timeSinceStartup < deadline)
+                            yield return null;
+                        for (int i = 0; i < 2; i++)
+                            Assert.AreEqual("rejected", ((Dictionary<string, object>)MiniJson.Parse(reader.ReadLine())).GetString("status"));
+                        Assert.AreEqual(UnityEngine.Rendering.AmbientMode.Trilight, RenderSettings.ambientMode);
+                        LiveLinkClient.Hold();
+                    }
+                }
+            }
+            finally
+            {
+                LiveLinkClient.Disconnect();
+                LiveLinkClient.Held = held;
+                SessionState.SetString(peerKey, saved);
+                server.Stop();
+            }
+        }
+
         static byte[] TwoSubmeshes()
         {
             const string document = @"{""asset"":{""version"":""2.0""},""buffers"":[{""byteLength"":84}],
@@ -163,6 +416,184 @@ namespace Blendity.LiveLink.Tests
                 foreach (var i in new ushort[] { 0, 1, 2, 0, 1, 2 })
                     writer.Write(i);
                 return stream.ToArray();
+            }
+        }
+
+        [Test]
+        public void RenderedMeshUsesNewLightmapChannelAfterInPlaceUpdate()
+        {
+            if (SystemInfo.graphicsDeviceType == UnityEngine.Rendering.GraphicsDeviceType.Null ||
+                UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline)
+                Assert.Ignore("Requires a graphics device and the built-in Standard shader.");
+            var a = new LiveLinkApplier();
+            MakeObject(a, 711, "Chart refresh");
+            var go = a.Objects[711];
+            var save = typeof(LiveLinkApplier).GetMethod("StoreMesh",
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+            Mesh Store(float u)
+            {
+                var mesh = new Mesh { name = "Chart refresh" };
+                mesh.vertices = new[] { Vector3.zero, Vector3.up, Vector3.right };
+                mesh.triangles = new[] { 0, 1, 2 };
+                mesh.RecalculateNormals();
+                mesh.uv = new[] { Vector2.zero, Vector2.up, Vector2.right };
+                if (u >= 0) mesh.uv2 = Enumerable.Repeat(new Vector2(u, .5f), 3).ToArray();
+                return (Mesh)save.Invoke(a, new object[] { go, 0, mesh });
+            }
+            var filter = go.GetComponent<MeshFilter>();
+            filter.sharedMesh = Store(-1);
+            var original = filter.sharedMesh;
+            manualMeshPath = AssetDatabase.GetAssetPath(original);
+            var r = go.GetComponent<MeshRenderer>();
+            var mat = new Material(Shader.Find("Standard"));
+            var page = new Texture2D(2, 1, TextureFormat.RGBAFloat, false, true);
+            var pixel = new Texture2D(1, 1, TextureFormat.RGBA32, false, true);
+            var rt = RenderTexture.GetTemporary(32, 32, 24);
+            var prior = RenderTexture.active;
+            var maps = LightmapSettings.lightmaps;
+            var mode = LightmapSettings.lightmapsMode;
+            var cam = new GameObject("Chart probe").AddComponent<Camera>();
+            try
+            {
+                go.layer = 30;
+                cam.enabled = false;
+                cam.cullingMask = 1 << go.layer;
+                cam.transform.position = new Vector3(.25f, .25f, -1);
+                cam.targetTexture = rt;
+                r.sharedMaterial = mat;
+                cam.Render(); // Force the uncharted mesh onto the GPU first.
+                page.SetPixels(new[] { Color.red, Color.green });
+                page.Apply();
+                LightmapSettings.lightmapsMode = LightmapsMode.NonDirectional;
+                LightmapSettings.lightmaps = new[] { new LightmapData { lightmapColor = page } };
+                foreach (float u in new[] { .75f, .25f })
+                {
+                    filter.sharedMesh = Store(u);
+                    Assert.AreSame(original, filter.sharedMesh);
+                    r.lightmapScaleOffset = new Vector4(1, 1, 0, 0);
+                    r.lightmapIndex = 0;
+                    cam.Render();
+                    RenderTexture.active = rt;
+                    pixel.ReadPixels(new Rect(16,16,1,1), 0, 0);
+                    var c = pixel.GetPixel(0, 0);
+                    Assert.Greater(u > .5f ? c.g - c.r : c.r - c.g, .25f, "Stale chart on GPU");
+                }
+                Assert.AreSame(original, Store(-1));
+                Assert.IsEmpty(original.uv2);
+            }
+            finally
+            {
+                r.lightmapIndex = -1;
+                LightmapSettings.lightmapsMode = mode;
+                LightmapSettings.lightmaps = maps;
+                cam.targetTexture = null;
+                RenderTexture.active = prior;
+                RenderTexture.ReleaseTemporary(rt);
+                Object.DestroyImmediate(cam.gameObject);
+                Object.DestroyImmediate(mat);
+                Object.DestroyImmediate(page);
+                Object.DestroyImmediate(pixel);
+            }
+        }
+
+        [Test]
+        public void BlockoutTriggerHelperRemainsInvisibleAfterRemovalAndResync()
+        {
+            var a = new LiveLinkApplier();
+            const string helper = "{\"t\":\"object\",\"id\":868,\"kind\":\"mesh\",\"name\":\"Sensor\",\"renderMesh\":false,\"hasCollider\":true}";
+            Apply(a, helper);
+            ApplyMesh(a, 868);
+            var go = a.Objects[868];
+            var renderer = go.GetComponent<MeshRenderer>();
+            Assert.IsFalse(renderer.enabled);
+            Apply(a, SetHeader + "1" + SetBody + Jamb.Replace("false", "true") + "]}");
+            Assert.IsTrue(go.GetComponentInChildren<BoxCollider>().isTrigger);
+            Apply(a, helper.Replace("true", "false"));
+            Assert.IsEmpty(go.GetComponentsInChildren<Collider>(true));
+            Assert.IsFalse(renderer.enabled);
+            var next = new LiveLinkApplier();
+            Apply(next, helper.Replace("true", "false"));
+            Assert.IsFalse(renderer.enabled);
+            Apply(next, "{\"t\":\"object\",\"id\":868,\"name\":\"Trigger Box\",\"kind\":\"mesh\",\"renderMesh\":true,\"materials\":[1]}");
+            Assert.IsTrue(renderer.enabled);
+        }
+
+        [Test]
+        public void BlockoutTexturesKeepSlotTransformsAndLocalReplacements()
+        {
+            var a = new LiveLinkApplier();
+            const string obj = "{\"t\":\"object\",\"id\":72,\"kind\":\"mesh\",\"renderMesh\":true,\"materials\":[1,2]}";
+            Apply(a, obj);
+            ApplyMesh(a, 72);
+            var r = a.Objects[72].GetComponent<MeshRenderer>();
+            const string map = "{\"t\":\"material\",\"key\":1,\"gltf\":{},\"scale\":[2,3],\"offset\":[0.25,0.5],\"maps\":{\"Base Map\":{\"texture\":7}}}";
+            Apply(a, map);
+            Apply(a, "{\"t\":\"material\",\"key\":2,\"name\":\"Floor\",\"gltf\":{}}");
+            var t = new Texture2D(2, 2, TextureFormat.RGBA32, false);
+            t.SetPixels(new[] { Color.red, Color.green, Color.blue, Color.white });
+            t.Apply();
+            byte[] bytes = t.EncodeToPNG();
+            Object.DestroyImmediate(t);
+            Apply(a, "{\"t\":\"texture\",\"key\":7,\"bin\":" + bytes.Length + "}", bytes);
+            Assert.AreEqual(2, r.sharedMaterials.Length);
+            var wall = r.sharedMaterials[0];
+            Assert.AreEqual(new Vector2(2,3), wall.mainTextureScale);
+            Assert.AreEqual(new Vector2(.25f,.5f), wall.mainTextureOffset);
+            Assert.AreEqual(Color.red, ((Texture2D)wall.mainTexture).GetPixel(0,0));
+            Assert.AreEqual(Color.blue, ((Texture2D)wall.mainTexture).GetPixel(0,1));
+            Assert.AreEqual("Floor", r.sharedMaterials[1].name);
+            var local = new Material(wall.shader);
+            try
+            {
+                r.sharedMaterials = new[] { wall, local };
+                var fresh = new LiveLinkApplier();
+                Apply(fresh, map.Replace("[2,3]", "[4,5]"));
+                Apply(fresh, obj);
+                Assert.AreEqual(new Vector2(4,5), r.sharedMaterials[0].mainTextureScale);
+                Assert.AreSame(local, r.sharedMaterials[1]);
+            }
+            finally { Object.DestroyImmediate(local); }
+        }
+
+
+        [TestCase("tint")]
+        [TestCase("queue")]
+        [TestCase("instancing")]
+        public void BlockoutReconnectRecoversBlankLegacySurfaceOnlyAfterTextureArrives(string edit)
+        {
+            const string obj = "{\"t\":\"object\",\"id\":73,\"kind\":\"mesh\",\"materials\":[1,1]}";
+            var a = new LiveLinkApplier();
+            Apply(a, obj);
+            ApplyMesh(a, 73);
+            var r = a.Objects[73].GetComponent<MeshRenderer>();
+            var blank = new Material(Shader.Find("Standard")) { name = "Blendity surface 2",
+                color = new Color(.8f, .8f, .8f, 1).gamma };
+            var edited = new Material(blank) { name = blank.name };
+            if (edit == "queue") edited.renderQueue = 3000;
+            else if (edit == "instancing") edited.enableInstancing = true;
+            else edited.color = Color.red;
+            var image = new Texture2D(2, 2);
+            try
+            {
+                r.sharedMaterials = new[] { blank, edited };
+                var link = r.GetComponent<BlendityLink>();
+                link.LinkedMaterials = null;
+                link.LinkedShaders = null;
+                var fresh = new LiveLinkApplier();
+                Apply(fresh, obj);
+                Apply(fresh, "{\"t\":\"material\",\"key\":1,\"name\":\"Ceiling\",\"gltf\":{},\"maps\":{\"Base Map\":{\"texture\":7}}}");
+                Assert.AreSame(blank, r.sharedMaterials[0]);
+                var bytes = image.EncodeToPNG();
+                Apply(fresh, "{\"t\":\"texture\",\"key\":7,\"bin\":" + bytes.Length + "}", bytes);
+                Assert.AreEqual("Ceiling", r.sharedMaterials[0].name);
+                Assert.IsNotNull(r.sharedMaterials[0].mainTexture);
+                Assert.AreSame(edited, r.sharedMaterials[1]);
+            }
+            finally
+            {
+                Object.DestroyImmediate(blank);
+                Object.DestroyImmediate(edited);
+                Object.DestroyImmediate(image);
             }
         }
 
@@ -395,6 +826,42 @@ namespace Blendity.LiveLink.Tests
             "\"material\":\"\",\"layer\":0,\"mask\":4294967295,\"trigger\":false}";
 
         [Test]
+        public void ColliderSetDefaultMaskUsesProjectRulesWithoutOverridingThem()
+        {
+            // The disposable replay scene may already have a restricted matrix (e.g. VRChat).
+            const int blocked = 5;
+            bool wasIgnored = Physics.GetIgnoreLayerCollision(0, blocked);
+            try
+            {
+                if (!wasIgnored) Physics.IgnoreLayerCollision(0, blocked, true);
+                var a = new LiveLinkApplier();
+                MakeObject(a, 868, "Layer defaults");
+                var owner = a.Objects[868];
+                Apply(a, SetHeader + "1" + SetBody + Jamb + "]}");
+                var box = owner.GetComponentsInChildren<BoxCollider>().Single();
+                Assert.IsTrue(box.enabled && box.gameObject.activeInHierarchy);
+                Assert.IsFalse(box.isTrigger);
+                Assert.AreEqual(0, box.gameObject.layer);
+                Assert.AreEqual(0, box.includeLayers.value);
+                Assert.AreEqual(0, box.excludeLayers.value);
+                Assert.IsTrue(Physics.GetIgnoreLayerCollision(0, blocked));
+                Physics.SyncTransforms();
+                var center = box.bounds.center;
+                Assert.IsTrue(box.Raycast(new Ray(center + Vector3.up * 5, Vector3.down), out _, 10));
+                Apply(a, SetHeader + "2" + SetBody + Jamb.Replace("false", "true") + "]}");
+                Assert.IsTrue(owner.GetComponentsInChildren<BoxCollider>().Single().isTrigger);
+                Apply(a, SetHeader + "3" + SetBody + Jamb.Replace("4294967295", "32") + "]}");
+                Assert.IsEmpty(owner.GetComponentsInChildren<BoxCollider>(true));
+                Assert.IsTrue(Physics.GetIgnoreLayerCollision(0, blocked));
+            }
+            finally
+            {
+                if (!wasIgnored) Physics.IgnoreLayerCollision(0, blocked, false);
+            }
+        }
+
+
+        [Test]
         public void LargeCompoundReplacesEveryPartAndRetiresAsOneSet()
         {
             StringAssert.Contains("\"parts\":65535", Encoding.UTF8.GetString(LiveLinkDiscovery.Hello("Unity")));
@@ -406,12 +873,117 @@ namespace Blendity.LiveLink.Tests
             string all = SetHeader + "1" + SetBody + string.Join(",", parts) + "]}";
             Apply(a, all);
             Apply(a, all);
-            CollectionAssert.AreEquivalent(ids, owner.GetComponentsInChildren<BlendityPart>().Select(p => p.ColliderId));
+            var link = owner.GetComponent<BlendityLink>();
+            CollectionAssert.AreEqual(ids, link.PackedBoxIds);
+            Assert.AreEqual(ids.Length, link.PackedBoxes.Length);
             Assert.AreEqual(156, owner.GetComponentsInChildren<BoxCollider>().Length);
+            var group = owner.GetComponent<BlendityLink>().ColliderRoot;
+            Assert.AreEqual(1, owner.transform.childCount);
+            Assert.AreEqual("Colliders", group.name);
+            Assert.AreEqual(owner.transform, group.parent);
+            Assert.AreEqual(0, group.childCount);
+            Assert.IsTrue(owner.GetComponentsInChildren<BoxCollider>().All(c => c.transform == group));
+            Assert.IsTrue(link.PackedBoxes.All(c => c.center == new Vector3(0.75f, 1, 0) &&
+                c.size == new Vector3(0.5f, 2, 0.25f) && c.enabled && !c.isTrigger));
             Apply(a, SetHeader + "2" + SetBody + Jamb + "]}");
             Assert.AreEqual(1, owner.GetComponentsInChildren<BoxCollider>().Length);
             Apply(a, SetHeader + "3\",\"op\":\"remove\"}");
             Assert.IsEmpty(owner.GetComponentsInChildren<BlendityPart>());
+            Assert.AreEqual(0, owner.transform.childCount);
+        }
+
+        [Test]
+        public void ColliderSetPackedBoxesPreserveManualComponentsAndFallbackForDistinctTransforms()
+        {
+            var a = new LiveLinkApplier();
+            MakeObject(a, 868, "Boxes");
+            var owner = a.Objects[868];
+            var link = owner.GetComponent<BlendityLink>();
+            string right = Jamb.Replace("\"1\"", "\"2\"").Replace("-0.75", "0.75");
+            void Send(int seq, string second) => Apply(a, SetHeader + seq + SetBody + Jamb + "," + second + "]}");
+            Send(1, right);
+            var first = link.ColliderRoot;
+            Assert.AreEqual(-0.75f, link.PackedBoxes[1].center.x);
+            var manual = first.gameObject.AddComponent<BoxCollider>();
+            a = new LiveLinkApplier();
+            Apply(a, "{\"t\":\"sync\"}");
+            MakeObject(a, 868, "Boxes");
+            Send(1, right);
+            Apply(a, "{\"t\":\"sync_end\"}");
+            Assert.AreEqual(owner, a.Objects[868]);
+            Assert.IsTrue(manual);
+            Assert.AreEqual(3, owner.GetComponentsInChildren<BoxCollider>().Length);
+            Send(2, right.Replace("false", "true"));
+            Assert.IsTrue(manual);
+            Assert.AreEqual(1, first.GetComponents<BoxCollider>().Length);
+            Assert.AreEqual(2, link.ColliderRoot.childCount);
+            Assert.AreEqual(1, link.ColliderRoot.GetComponentsInChildren<BoxCollider>().Count(b => b.isTrigger));
+            Send(3, right.Replace("[0,0,0,1]", "[0.5,0.5,0.5,0.5]"));
+            Assert.AreEqual(2, link.ColliderRoot.childCount);
+            Send(4, right.Replace("\"layer\":0", "\"layer\":1"));
+            Assert.AreEqual(2, link.ColliderRoot.childCount);
+            Assert.AreEqual(1, link.ColliderRoot.GetChild(1).gameObject.layer);
+            Send(5, right);
+            Assert.AreEqual(2, link.ColliderRoot.GetComponents<BoxCollider>().Length);
+            Send(6, right.Replace("0.25", "-0.25"));
+            Assert.IsFalse(link.ColliderRoot);
+            CollectionAssert.AreEqual(new[]{manual}, owner.GetComponentsInChildren<BoxCollider>(true));
+        }
+
+        [Test]
+        public void ColliderSetGroupsLegacyAndCurrentPartsWithoutClaimingManualChildren()
+        {
+            var a = new LiveLinkApplier();
+            MakeObject(a, 868, "Grouped");
+            var owner = a.Objects[868];
+            var manual = new GameObject("Colliders", typeof(BoxCollider));
+            manual.transform.SetParent(owner.transform, false);
+            var legacy = new GameObject("Flat", typeof(BlendityPart), typeof(BoxCollider));
+            legacy.transform.SetParent(owner.transform, false);
+            legacy.GetComponent<BlendityPart>().Role = BlendityPart.ColliderRole;
+            Apply(a, SetHeader + "1" + SetBody + Jamb + "]}");
+            Assert.IsTrue(legacy == null);
+            var group = owner.GetComponent<BlendityLink>().ColliderRoot;
+            Assert.AreNotEqual(manual.transform, group);
+            Assert.AreEqual(1, group.childCount);
+            var local = new GameObject("User child");
+            local.transform.SetParent(group, false);
+            Apply(a, SetHeader + "2" + SetBody + Jamb + "]}");
+            Assert.AreEqual(group, owner.GetComponent<BlendityLink>().ColliderRoot);
+            Assert.AreEqual(2, group.childCount);
+            Apply(a, SetHeader + "3\",\"op\":\"remove\"}");
+            Assert.IsTrue(local && manual && manual.GetComponent<BoxCollider>());
+            Assert.AreEqual(group, local.transform.parent);
+            Assert.AreEqual(1, group.childCount);
+        }
+
+        [Test]
+        public void ColliderSetRetiresMovedPartsAndPreservesManualContents()
+        {
+            var a = new LiveLinkApplier();
+            MakeObject(a, 868, "Moved");
+            MakeObject(a, 869, "Adjacent");
+            var owner = a.Objects[868];
+            var link = owner.GetComponent<BlendityLink>();
+            Apply(a, SetHeader + "1" + SetBody + Jamb + "]}");
+            var original = link.ColliderRoot;
+            var manual = new GameObject("Manual");
+            manual.transform.SetParent(original, false);
+            original.localPosition = Vector3.up;
+            original.gameObject.SetActive(false);
+            Apply(a, SetHeader + "2" + SetBody + Jamb + "]}");
+            Assert.AreEqual(original, manual.transform.parent);
+            Assert.AreEqual(Vector3.up, original.localPosition);
+            Assert.IsFalse(original.gameObject.activeSelf);
+            Assert.AreEqual(0, original.GetComponentsInChildren<BoxCollider>(true).Length);
+            var next = link.ColliderRoot;
+            Assert.AreEqual(Vector3.zero, next.localPosition);
+            Assert.AreEqual(1, next.GetComponentsInChildren<BoxCollider>().Length);
+            next.SetParent(a.Objects[869].transform, false);
+            Apply(a, SetHeader + "3" + SetBody + Jamb + "]}");
+            Assert.AreEqual(0, a.Objects[869].GetComponentsInChildren<BoxCollider>(true).Length);
+            Assert.AreEqual(owner.transform, link.ColliderRoot.parent);
+            Assert.AreEqual(1, owner.GetComponentsInChildren<BoxCollider>(true).Length);
         }
 
         [Test]

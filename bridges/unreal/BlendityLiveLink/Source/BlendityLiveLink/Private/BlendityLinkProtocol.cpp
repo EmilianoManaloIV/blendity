@@ -193,6 +193,13 @@ static bool parse_line(const char *text, size_t len, Json &out, bool &bad_frame)
   Parser ps{text, text + len};
   out = ps.value(0);
   ps.ws();
+  if (out["t"].str == "ll125" || out.has("feature") || out.has("session") || out.has("peer")) {
+    if (!ps.strict || ps.p != ps.e || len > (1u << 20)) ps.ok = false;
+    if (!ps.ok || (out.has("bin") && (!out["bin"].integer_token || out["bin"].num > (64u << 20))))
+      bad_frame = true;
+  }
+  if (out["t"].str == "ll125_chunk" &&
+      (!out["bin"].integer_token || out["bin"].num < 1 || out["bin"].num > 65536)) bad_frame = true;
   if (out["t"].str == "vg1") {
     // No binary payload exists in vg1. A declared attachment makes the next boundary
     // ambiguous, so require a fresh connection rather than parsing payload bytes as JSON.
@@ -200,6 +207,7 @@ static bool parse_line(const char *text, size_t len, Json &out, bool &bad_frame)
     if (bad_frame || !ps.strict || ps.p != ps.e || len > (1u << 20)) ps.ok = false;
   }
   if (out["t"].str == "colliderSet" && (ps.p != ps.e || len > (1u << 20))) ps.ok = false;
+  if (bad_frame) ps.ok = false;
   if (!ps.ok) out = Json();
   return ps.ok;
 }
@@ -287,6 +295,9 @@ bool floats(const Json &doc, const std::vector<uint8_t> &bin, int index, std::ve
   const Json &a = doc["accessors"][(size_t)index];
   const Json &view = doc["bufferViews"][(size_t)a["bufferView"].number(-1)];
   n = components(a["type"].string());
+  if (!a["count"].integer_token || a["count"].num > bin.size() / 4 ||
+      !(view["byteOffset"].number(0) >= 0 && view["byteOffset"].number(0) <= bin.size()) ||
+      !(a["byteOffset"].number(0) >= 0 && a["byteOffset"].number(0) <= bin.size())) return false;
   const size_t count = (size_t)a["count"].number(0);
   const int type = (int)a["componentType"].number(0);
   const size_t start = (size_t)view["byteOffset"].number(0) + (size_t)a["byteOffset"].number(0);
@@ -318,6 +329,7 @@ bool read_primitive(const Json &doc, const std::vector<uint8_t> &bin, const Json
   if (!attr.has("NORMAL") || !floats(doc, bin, (int)attr["NORMAL"].number(-1), nm, n)) nm.assign(verts * 3, 0.0f);
   if (!attr.has("TEXCOORD_0") || !floats(doc, bin, (int)attr["TEXCOORD_0"].number(-1), t, n)) t.assign(verts * 2, 0.0f);
   if (attr.has("_VERT")) floats(doc, bin, (int)attr["_VERT"].number(-1), v, n);
+  if (!verts || nm.size() != verts * 3 || t.size() != verts * 2) return fail(error, "inconsistent vertex arrays");
   for (size_t i = 0; i < verts; i++) {
     const Vec3 pos = direction_to_unreal(p[i * 3], p[i * 3 + 1], p[i * 3 + 2]);
     m.positions.push_back({pos.x * 100.0, pos.y * 100.0, pos.z * 100.0});
@@ -327,6 +339,9 @@ bool read_primitive(const Json &doc, const std::vector<uint8_t> &bin, const Json
     m.vertex_of.push_back(v.size() >= verts ? (int)v[i] : (int)(first + i));
   }
   if (!floats(doc, bin, (int)prim["indices"].number(-1), idx, n)) return fail(error, "a primitive without its indices");
+  if (idx.empty() || idx.size() % 3) return fail(error, "incomplete triangle");
+  for (float index : idx)
+    if (!(index >= 0 && index < verts) || index != size_t(index)) return fail(error, "invalid triangle vertex");
   std::vector<int> tris(idx.size());
   for (size_t i = 0; i + 2 < idx.size(); i += 3) {  // (the mirror reverses the winding)
     tris[i] = (int)(first + (size_t)idx[i]);
@@ -482,6 +497,68 @@ std::string snapshot_json(const std::string &source, const std::string &name, co
     s += "}";
   }
   return s + "\n]}\n";
+}
+
+namespace {
+bool receiver_token(const std::string &s, size_t limit, bool scene = false) {
+  if (s.empty() || s.size() > limit) return false;
+  for (char c : s)
+    if (!(c >= 'a' && c <= 'z') && !(c >= 'A' && c <= 'Z') && !(c >= '0' && c <= '9') &&
+        c != '-' && c != '_' && (scene || (c != '.' && c != ':'))) return false;
+  return true;
+}
+
+bool unique_envelope(const Json &j) {
+  for (const char *key : {"t", "v", "ready", "peer", "scene", "session", "feature", "version"}) {
+    int count = 0;
+    for (const auto &field : j.obj)
+      if (field.first == key && ++count > 1) return false;
+  }
+  return true;
+}
+}  // namespace
+
+std::string ReceiverSession::offer(const std::string &app, const std::string &peer, const Features &features) {
+  *this = ReceiverSession{};
+  if (!receiver_token(peer, 64)) return {};
+  std::string line = hello(app);
+  line.resize(line.size() - 2);  // replace closing brace and LF
+  line += ",\"ll125\":\"1|" + peer + "|ready|";
+  for (size_t i = 0; i < features.size(); ++i) {
+    const auto &entry = features[i];
+    if (!receiver_token(entry.first, 32) || entry.second < 1 || entry.second > 65535) return {};
+    for (size_t k = 0; k < i; ++k)
+      if (features[k].first == entry.first) return {};
+    if (i) line += ',';
+    line += entry.first + "=" + std::to_string(entry.second);
+    if (line.size() >= 512) return {};
+  }
+  line += "\"}\n";
+  if (line.size() >= 512) return {};
+  peer_ = peer;
+  features_ = features;
+  return line;
+}
+
+void ReceiverSession::bind(const Json &j) {
+  binding_ = {};
+  if (!peer_.empty() && j["t"].str == "ll125" && j["v"].integer_token && j["v"].num == 1 &&
+      j["ready"].boolean() && j["peer"].str == peer_ && receiver_token(j["scene"].str, 128, true) &&
+      receiver_token(j["session"].str, 64) && unique_envelope(j) && sessions_.size() < 1024 &&
+      std::find(sessions_.begin(), sessions_.end(), j["session"].str) == sessions_.end()) {
+    sessions_.push_back(j["session"].str);
+    binding_ = j;
+  }
+}
+
+bool ReceiverSession::accepts(const Json &j) const {
+  if (binding_.type != Json::Obj || j["peer"].str != peer_ || j["scene"].str != binding_["scene"].str ||
+      j["session"].str != binding_["session"].str || !j["version"].integer_token || !unique_envelope(j)) return false;
+  for (const auto &field : j.obj)
+    if (field.first == "v" && (!field.second.integer_token || field.second.num != j["version"].num)) return false;
+  for (const auto &entry : features_)
+    if (entry.first == j["feature"].str && entry.second == j["version"].num) return true;
+  return false;
 }
 
 std::string hello(const std::string &app) {

@@ -18,6 +18,8 @@ _LIGHT_TYPES = {"SUN": "directional", "POINT": "point", "SPOT": "spot", "AREA": 
 
 
 def _from_live_link(obj):
+    if "blendity_preview_owner" in obj or any(col.get("blendity_mirror") for col in obj.users_collection):
+        return True
     col = bpy.data.collections.get(COLLECTION)
     return col is not None and obj.name in col.all_objects
 
@@ -122,3 +124,290 @@ def write(folder, name, selected_only=False):
         json.dump(snap, f, indent=1)
     os.replace(js + ".tmp", js)
     return out
+
+# Negotiated return edits are separate from the file exporter. Only the receiver
+# can bind a field, after applying the authoritative snapshot for that revision.
+def reset125(applier):
+    applier.return_edit = None
+    applier.transform_bases = {}
+    applier.pending_transform = None
+
+
+def _counter(value):
+    if (not isinstance(value, str) or not 1 <= len(value) <= 20 or not value.isascii()
+            or not value.isdecimal() or value.startswith("0") or int(value) >= 2**64):
+        raise ValueError("Expected a positive uint64 string")
+    return value
+
+
+def _position(v):
+    return [v[0], v[2], -v[1]]
+
+
+def _transform(obj):
+    if obj.rotation_mode != "QUATERNION" or obj.constraints:
+        raise ValueError("Return requires an unconstrained quaternion transform")
+    q = obj.rotation_quaternion
+    sx, sy, sz = obj.scale
+    if obj.type in ("CAMERA", "LIGHT"):
+        from .apply import FIX
+        q = q @ FIX.inverted()
+    else:
+        sy, sz = sz, sy
+    if not all((sx, sy, sz)) or abs(sum(c*c for c in (q.x, q.y, q.z, q.w)) - 1) > .0001:
+        raise ValueError("Invalid return scale or quaternion")
+    return _position(obj.location) + [q.x, q.z, -q.y, q.w, sx, sy, sz]
+
+
+def _mesh(data):
+    if (data.shape_keys or len(data.vertices) > 4096 or len(data.edges) > 12288
+            or len(data.loops) > 24576 or not data.polygons):
+        raise ValueError("Return requires a small static triangle mesh")
+    faces = tuple(tuple(p.vertices) for p in data.polygons)
+    if any(len(f) != 3 for f in faces):
+        raise ValueError("Return requires triangles")
+    topology = (len(data.vertices), tuple(tuple(e.vertices) for e in data.edges), faces)
+    return topology, {"positions": [_position(v.co) for v in data.vertices], "triangles": faces}
+
+
+def _material(applier, oid, data):
+    if len(data.materials) != 1:
+        raise ValueError("Return requires one material")
+    mat = data.materials[0]
+    if mat is None or "blendity_key" not in mat or mat.users != 1 or mat.library or mat.animation_data:
+        raise ValueError("Return requires a local single-user material")
+    key = int(mat["blendity_key"])
+    if applier.slots.get(oid) != [key] or applier._material(key) != mat:
+        raise ValueError("Material differs from the imported slot")
+    tree = mat.node_tree
+    if not tree or tree.animation_data or len(tree.nodes) != 2:
+        raise ValueError("Return requires a simple Principled material")
+    shader = next((n for n in tree.nodes if n.type == "BSDF_PRINCIPLED"), None)
+    if shader is None or not shader.outputs["BSDF"].is_linked or any(i.is_linked for i in shader.inputs):
+        raise ValueError("Unsupported material inputs")
+    inputs = shader.inputs
+    rgba = list(inputs["Base Color"].default_value)[:3] + [inputs["Alpha"].default_value]
+    return (key, mat.session_uid), {"baseColorFactor": rgba,
+                             "metallicFactor": inputs["Metallic"].default_value,
+                             "roughnessFactor": inputs["Roughness"].default_value}
+
+
+def _capture(applier, oid, field):
+    obj = applier._get(oid)
+    if (obj is None or obj.mode != "OBJECT" or obj.library or obj.animation_data
+            or applier.scene.objects.get(obj.name) != obj):
+        raise ValueError("Missing or unsafe return object")
+    if str(obj.get("blendity_id")) != str(oid) or applier.collection.objects.get(obj.name) != obj:
+        raise ValueError("Object no longer managed")
+    identity = (obj.session_uid, obj.type, obj.parent.session_uid if obj.parent else None)
+    if field == "transform":
+        value = _transform(obj)
+    else:
+        data = obj.data
+        if data is None or data.users != 1 or data.library or data.animation_data:
+            raise ValueError("Shared or unsupported return data")
+        identity += (data.session_uid,)
+        if field == "mesh" and obj.type == "MESH" and not obj.modifiers:
+            topology, value = _mesh(data)
+            identity += (topology,)
+        elif field == "material" and obj.type == "MESH" and obj.material_slots[0].link == "DATA":
+            uid, value = _material(applier, oid, data)
+            identity += (uid,)
+        elif field == "camera" and obj.type == "CAMERA" and data.type in ("PERSP", "ORTHO"):
+            # apply_camera uses VERTICAL for FOV and AUTO for physical cameras.
+            identity += (data.type, data.sensor_fit)
+            value = camera_fields(data)
+            fields = ["near", "far"]
+            if data.type == "ORTHO":
+                fields.append("ortho_size")
+            elif data.sensor_fit == "AUTO":
+                fields.extend(("focal_length", "sensor"))
+            elif data.sensor_fit == "VERTICAL":
+                fields.append("fov")
+            else:
+                raise ValueError("Unsupported camera fit")
+            value = {key: value[key] for key in fields}
+        elif field == "light" and obj.type == "LIGHT" and data.type in _LIGHT_TYPES:
+            source = applier.lights[oid]
+            if data.type == "AREA":
+                if not obj.scale.x or not obj.scale.y:
+                    raise ValueError("Degenerate area light")
+                identity += (obj.scale.x, obj.scale.y)
+            value = light_fields(obj)
+            if value["type"] != source["type"]:
+                raise ValueError("Light type changed")
+            value.pop("range")
+            if data.type in ("POINT", "SPOT"):
+                radius = float(source.get("range", 10.0))
+                if not math.isfinite(radius) or radius <= 1:
+                    raise ValueError("Unsupported light range")
+                value["intensity"] *= 0.81 / (1 - 1 / radius)**2
+        else:
+            raise ValueError("Unsupported return field")
+    encoded = json.dumps(value, allow_nan=False, separators=(",", ":"), sort_keys=True)
+    if len(encoded) > 512 * 1024:
+        raise ValueError("Return value too large")
+    return identity, encoded
+
+
+def _bind(applier, msg, binding):
+    import re
+    target = msg["target"]
+    if (not isinstance(target, str) or not re.fullmatch(r"v1(?:/[A-Za-z0-9_-]{1,128}){4}", target)
+            or target.split("/")[1] != msg["scene"]):
+        raise ValueError("Invalid return target")
+    oid = msg["id"]
+    if type(oid) is not int or not 0 < oid < 2**64:
+        raise ValueError("Invalid managed object ID")
+    # A copied ID after reopening has no trusted original. Never use collection order.
+    objects = applier.collection.objects
+    if len(objects) > 10000 or sum(str(o.get("blendity_id")) == str(oid) for o in objects.values()) != 1:
+        raise ValueError("Ambiguous or oversized return scope")
+    field = msg["field"]
+    sequence = _counter(msg["sequence"])
+    base = _counter(msg["base"])
+    identity, value = _capture(applier, oid, field)
+    applier.return_edit = dict(imports=applier.counts.copy(), binding=binding, oid=oid, target=target, field=field, base=base,
+                               sequence=sequence, identity=identity, baseline=value, pending=None)
+
+
+def _ack(applier, state, ack):
+    if (state["pending"] is None or not isinstance(ack, dict) or ack.get("kind") != "ack"
+            or type(ack.get("version")) is not int or ack["version"] != 1
+            or (ack.get("origin"), ack.get("project")) != state["binding"][:2]
+            or ack.get("sequence") != state["sequence"]):
+        raise ValueError("Unmatched return acknowledgement")
+    revision = _counter(ack["revision"])
+    status = ack["status"]
+    if status == "review":
+        return
+    if status != "applied" or int(revision) <= int(state["base"]) or int(state["sequence"]) == 2**64 - 1:
+        reset125(applier)
+        applier.status125 = "Return stopped. Refresh the source binding."
+        return
+    state.update(base=revision, sequence=str(int(state["sequence"]) + 1),
+                 baseline=state["pending"], pending=None)
+
+
+def _wire_edit(applier, msg):
+    """Sender bases describe a source revision. Only a local action may propose a change."""
+    if (not applier.binding or any(msg.get(k) != v for k, v in applier.binding.items())
+            or msg.get("origin") != applier.binding["peer"] or msg.get("project") != applier.binding["scene"]
+            or bpy.context.scene != applier.scene):
+        raise ValueError("Stale edit binding")
+    if not hasattr(applier, "transform_bases"):
+        reset125(applier)
+    sequence = _counter(msg["sequence"])
+    if msg["t"] == "ll125_ack":
+        pending = getattr(applier, "pending_transform", None)
+        if not pending or pending[0] != sequence or msg.get("kind") != "ack":
+            raise ValueError("Unmatched proposal acknowledgement")
+        status = msg["status"]
+        if status not in ("invalid", "disabled", "forbidden", "conflict", "review",
+                          "rejected", "replay", "unchanged", "applied"):
+            raise ValueError("Invalid proposal status")
+        if status == "applied" and int(_counter(msg["revision"])) <= int(pending[2]):
+            raise ValueError("Stale proposal revision")
+        if status != "review":
+            applier.pending_transform = None
+            # Sender republishes bases with the next sequence after a commit.
+            applier.transform_bases = {k: v for k, v in applier.transform_bases.items()
+                                       if v["sequence"] != sequence}
+        applier.status125 = "Transform proposal: " + str(status)
+        return
+    oid = int(_counter(msg["id"]))
+    target = f'v1/{msg["scene"]}/object/{oid}/root'
+    if msg.get("field") != "transform" or msg.get("target") != target:
+        raise ValueError("Unsupported return target")
+    base = _counter(msg["base"])
+    prior = applier.transform_bases.get(oid)
+    if prior and (int(prior["base"]) > int(base) or int(prior["sequence"]) > int(sequence)):
+        raise ValueError("Stale transform base")
+    if not prior and len(applier.transform_bases) >= 1024:
+        raise ValueError("Return scope full")
+    identity, value = _capture(applier, oid, "transform")
+    source = json.loads(msg["value"])
+    if (not isinstance(source, list) or len(source) != 10
+            or any(type(x) not in (int, float) or not math.isfinite(x)
+                   or not math.isclose(x, y, rel_tol=1e-5, abs_tol=1e-6)
+                   for x, y in zip(source, json.loads(value)))):
+        applier.transform_bases.pop(oid, None)
+        raise ValueError("Transform differs from announced source")
+    applier.transform_bases[oid] = dict(identity=identity, baseline=value, base=base,
+                                        target=target, sequence=sequence)
+
+
+def propose_transform(applier, session, obj):
+    if (not applier.binding or session.binding != applier.binding or applier.scene != bpy.context.scene
+            or applier.playing or bpy.context.mode != "OBJECT" or obj is None
+            or getattr(applier, "pending_transform", None)):
+        raise ValueError("Select an idle bound object in Object Mode")
+    oid = int(obj.get("blendity_id", 0))
+    state = getattr(applier, "transform_bases", {}).get(oid)
+    if not state or applier._get(oid) != obj or sum(
+            str(o.get("blendity_id")) == str(oid) for o in applier.collection.objects.values()) != 1:
+        raise ValueError("Missing or ambiguous transform binding")
+    identity, value = _capture(applier, oid, "transform")
+    if identity != state["identity"] or value == state["baseline"]:
+        raise ValueError("Object changed identity or has no local change")
+    session.queue(dict(t="ll125_proposal", feature="edits", kind="proposal", project=applier.binding["scene"],
+                       origin=applier.binding["peer"], sequence=state["sequence"],
+                       changes=[dict(target=state["target"], base=state["base"], field="transform", value=value)]))
+    applier.pending_transform = (state["sequence"], oid, state["base"])
+    applier.status125 = "Transform proposal queued for review"
+
+
+def receive(applier, msg, att=b""):
+    if (not att and isinstance(msg, dict) and msg.get("t") in ("ll125_edit_base", "ll125_ack")
+            and msg.get("feature") == "edits" and type(msg.get("v")) is int and msg["v"] == 1):
+        return _wire_edit(applier, msg)
+    if (att or not isinstance(msg, dict) or msg.get("t") not in ("edits", "ll125_edits") or msg.get("feature", "edits") != "edits"
+            or type(msg.get("v")) is not int or msg["v"] != 1 or not applier.binding):
+        return
+    keys = ("peer", "scene", "session")
+    binding = tuple(msg.get(k) for k in keys)
+    if any(not isinstance(v, str) or not v or v != applier.binding.get(k) for k, v in zip(keys, binding)):
+        return
+    if bpy.context.scene != applier.scene:
+        return
+    if msg["t"] == "ll125_edits":
+        body = msg.get("body")
+        if not isinstance(body, dict) or msg.get("feature") != "edits":
+            return
+        msg = dict(body, scene=binding[1])
+    state = getattr(applier, "return_edit", None)
+    op = msg.get("op")
+    if op != "ack" and (bpy.context.mode != "OBJECT" or applier.playing):
+        return
+    try:
+        if op == "bind":
+            if state and state["binding"] == binding and state["pending"] is not None:
+                return
+            reset125(applier)
+            _bind(applier, msg, binding)
+            return
+        if not state or binding != state["binding"]:
+            return
+        if op == "ack":
+            _ack(applier, state, msg["ack"])
+            return
+        if op != "poll" or state["pending"] is not None:
+            return
+        if applier.counts != state["imports"]:
+            raise ValueError("Imported update requires a fresh return binding")
+        identity, value = _capture(applier, state["oid"], state["field"])
+        if identity != state["identity"]:
+            raise ValueError("Return identity or topology changed")
+        if value != state["baseline"]:
+            state["pending"] = value
+            change = {k: state[k] for k in ("target", "field", "base")}
+            change["value"] = value
+            return dict(kind="proposal", version=1, project=binding[1], origin=binding[0],
+                        sequence=state["sequence"], changes=[change])
+    except (AttributeError, IndexError, KeyError, ReferenceError, TypeError, ValueError, OverflowError) as exc:
+        if op != "ack":
+            reset125(applier)
+        applier.status125 = "Return edits: " + str(exc)
+
+
+LL125_HANDLERS = {"edits": (1, receive)}
