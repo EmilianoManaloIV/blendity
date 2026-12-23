@@ -676,7 +676,10 @@ void Editor::draw_livelink_workspace(ui::Layout &lay, int scroll_origin) {
                        !lighting_data_.empty() && !stale;
   if (workspace.token.empty()) {
     text("Temporary scene. Enable identity to store an ID beside this saved scene for future sessions.");
-    if (writable && u.button(lay.row(), "Enable identity") && !version_control_save_blocked()) workspace.enable_identity();
+    if (writable) {
+      if (u.button(lay.row(), "Enable identity") && !version_control_save_blocked()) workspace.enable_identity();
+      u.tooltip("Save the scene inside this project first. Create a persistent ID beside it so bridges can recognize it after reconnecting.");
+    }
   } else text("Persistent scene identity");
   if (running && scene_) {
     text("Legacy sync covers the full scene. Preset filters and limits apply only to extensions.");
@@ -688,16 +691,20 @@ void Editor::draw_livelink_workspace(ui::Layout &lay, int scroll_origin) {
   if (!bake_status_.empty()) text(bake_status_);
   if (baking_) {
     if (u.button(lay.row(), "Cancel bake")) bake_cancel();
+    u.tooltip("Request cancellation of the running Blendity lighting bake.");
   } else if (writable && scene_->lighting.baked_gi && !lighting_from_unity_) {
     if (!workspace.confirm_bake) {
       if (u.button(lay.row(), "Bake scene...")) workspace.confirm_bake = true;
+      u.tooltip("Review the whole-scene lighting bake. Nothing changes until you choose Start bake.");
     } else {
       text("Generate lighting for the entire Blendity scene and replace the local bake?");
       if (u.button(lay.row(), "Start bake")) {
         workspace.confirm_bake = false;
         if (!version_control_save_blocked()) bake_start();
       }
+      u.tooltip("Bake lighting for the entire Blendity scene and replace the local bake.");
       if (u.button(lay.row(), "Keep current")) workspace.confirm_bake = false;
+      u.tooltip("Dismiss the confirmation and keep the current lighting.");
     }
   } else {
     workspace.confirm_bake = false;

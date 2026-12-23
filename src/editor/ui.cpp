@@ -395,7 +395,12 @@ int Context::focus_stop(Id i, const Recti &r, StopKind kind) {
   /* A button named by its label changes its name when a press changes the label (Fold / Unfold, Pin / Pinned): the stop
    * drawn in the focused one's place, before the focused one is seen, is that control - the focus stays on it. */
   const bool same_place = r.x == focus_rect_.x && r.y == focus_rect_.y && r.w == focus_rect_.w && r.h == focus_rect_.h && current_layer_ == focus_layer_;
-  if (focus_id_ && focus_id_ != i && !focus_seen_ && focus_start_id_ == focus_id_ && same_place) focus_id_ = focus_start_id_ = i;
+  // A reveal can move the preceding row exactly onto the focused row's old bounds.
+  // Wait for the requested ID instead of treating that neighbour as a renamed button.
+  if (focus_id_ && focus_id_ != i && !focus_seen_ && focus_start_id_ == focus_id_ && same_place &&
+      reveal_id_ != focus_id_) {
+    focus_id_ = focus_start_id_ = i;
+  }
   if (focus_id_ != i) return 0;
   focus_seen_ = true;
   focus_rect_ = r;

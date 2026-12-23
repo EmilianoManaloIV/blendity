@@ -34,3 +34,6 @@ changelog.d/1087-transfer-monitor-and-cleanup.md under ADR 0123.
 
 ## Outcome
 Independent fixture design exposed repeat retries while a failure stays asserted. Accepted retries now remain latched until a later healthy sample. Changelog validation passed. Evidence and review in C:/blab/p125/returns/1087.md. Native execution and joined sender, inventory and panel wiring remain Hub checks.
+
+## Joined navigation amendment
+Approved Hub assignment on db998174b890cb658e995b09197ec089a0d61b68. Restore contextual help on Live Link identity and scene bake actions including confirmation states in src/editor/livelink_window.cpp. Keep keyboard focus on the intended widget when a scroll moves another control into its former bounds in src/editor/ui.cpp. Preserve dynamic captions and unrelated panels. Add a focused regression and run unchanged HCI sweep and all 60 usability journeys including every narrow 200% keyboard theme. Windows CPU only, six jobs in D:/blab/p125/s1087. No install or publish.
