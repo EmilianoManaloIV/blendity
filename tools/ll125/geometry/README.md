@@ -64,3 +64,4 @@ A streamed pose alone cannot establish retained skin weights. This tool does
 no capture or provenance authentication. A copied fixture can pass comparison.
 Keep engine version, profile, scene, applied revision, producer commits, native
 object evidence, normalization steps and independent review with each report.
+See [native probes](NATIVE.md) for staging, invocation and assembly.

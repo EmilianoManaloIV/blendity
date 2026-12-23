@@ -1,0 +1,61 @@
+# Native probes
+
+Use isolated scratch projects and a Hub editor slot. Build the [control scene](README.md)
+in Blendity axes. Name the mesh objects a, b, modifier, lod and skin. Use actual material
+names paint, trim, local and accent, one triangle per panel section. Require constant
+linear ORM, white base alpha, unit factors, local scalar roughness, identity bind poses
+and bones root and tip. Name swapped mesh resources LOD0 and LOD1. Confirm ownership
+against stable IDs before accepting any name match.
+
+Create a fresh directory per engine. Capture baseline.json after application,
+interrupted.json after cancellation, edited.json after retry and reopened.json in
+a fresh process with the sender closed. Call on the editor thread and check that each
+file exists. Retain native paths, source mapping, shader settings, session, stage,
+applied revision and build digest. The probes never apply edits or generate fixtures.
+
+## Native calls
+
+- Unity. Copy Geometry1138.cs to Assets/Editor before launch. From an editor harness call
+  `Geometry1138.Write("D:/scratch/Unity/baseline.json");` or set LL1138_OUT before
+  launch and use Tools > Geometry 1138. Use readable meshes and texture copies.
+  Unavailable material and LOD values use -1, which fails comparison.
+- Unreal. Copy Geometry1138.cpp to Source/BlendityLiveLink/Private in the isolated
+  plugin before the Hub editor build. Execute the editor console command
+  `Blendity.Geometry1138 D:/scratch/Unreal/baseline.json`. Actor labels select static
+  mesh components. Keep mesh descriptions and loaded BGRA8 bulk data. Force a
+  component LOD for multi-level assets. Deformed static meshes supply positions only.
+- Godot. Copy geometry1138.gd to the project root. From the scene harness call
+  `var result = preload("res://geometry1138.gd").capture(get_tree().current_scene, "D:/scratch/Godot/baseline.json")`
+  and check result == OK. Use a rendering device for skeleton baking and
+  StandardMaterial3D with uncompressed texture images.
+- Blender. In the Python console run
+  `import runpy; runpy.run_path("D:/blab/p125/j1138/tools/ll125/geometry/probe_blender.py")["run"]("D:/scratch/Blender/baseline.json")`.
+  Reads evaluated normals and computed tangents. Direct Principled inputs and simple
+  separated linear channels are supported. Other graphs need independent sampling.
+
+## Assemble and compare
+
+From tools/ll125/geometry, supplying the actual joined editor SHA
+
+    py -3 -B native.py D:/scratch/Unity $revision D:/scratch/Unity/observed.json
+    py -3 -B accept.py D:/scratch/Unity/observed.json
+
+The first command writes a fresh report and runs the existing comparison. Preserve
+stderr and exit status. Native JSON stores row-major 3x4 transforms, triangle corner
+arrays in native order and units, and mesh IDs scoped to one stage. Packed pixel checks
+cover bindings and data. Rendered shading requires separate verification.
+
+Provide independent measurements for 1125 calibration and seam masks in adjacent
+baseline.extra.json etc. Use nested objects keyed by calibration, paint, skin or lod
+with only missing fields from the existing schema. Record external provenance.
+Never substitute fixture values. The assembler rejects overwrites. Missing channels,
+unmeasured masks, unsupported poses or missing calibration remain failures.
+
+When the bridge generates material names, supply one materials.json per
+run mapping exact names to source names, for example {"Blendity surface 7":"paint"}.
+Derive it from stable assignments before evaluation. Distinct bindings cannot
+collapse to one name. Capture Blender while the staged material preview is
+active and record that limitation. A staged preview cannot prove persistence.
+For the live stream use plural ll125_materials with v and version 1, string
+owner and revision and numeric key. Godot requires a slot. Apply after legacy
+mesh/material delivery. Record staged versus applied receipts separately.

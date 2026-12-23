@@ -33,3 +33,6 @@ Round fragment and capture instructions.
 
 ## Outcome
 CPU controls passed. Independent tester rejected 694 individual field mutations and four missing stages at 439a18a3 plus this candidate. Hub retains review records, real captures and CI status.
+
+## Joined integration at 48a814e1
+Hub approved read-only native probes in tools/ll125/geometry for isolated copies of Unity, Unreal, Godot and Blender projects. Capture actual object attributes for each stage, normalize basis and winding and feed the existing strict comparator. Keep unavailable data missing, preserve raw reads and require independent measurements for remaining gates. Test conversion and rejection locally before Hub editor slots. Synthetic data earns no receiver credit.
