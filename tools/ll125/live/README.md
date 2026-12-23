@@ -126,3 +126,76 @@ Neither relay counts nor acknowledgements establish applied editor state.
 
 The CPU test uses four loopback sockets, synthetic sender records and the
 repository Blender hello writer and stream parser. It starts no editors.
+
+## Automatic joined driver
+
+Use Python 3.11+ on Windows. Prepare a disposable short path with no spaces
+for each run. Use an integrated checkout containing the 1133 volumes tools
+and matching joined receiver sources. The two preparation commands below
+only copy files and verify hashes. GALLERY is the verified ten-pair reference,
+SCRATCH the stage.py output created with --verified-gallery, and BASE a
+new project directory. The driver uses one fresh scene per invocation.
+
+    py -3 -B tools/ll125/live/projects.py JOINED BASE
+    py -3 -B tools/ll125/live/driver.py BASE SCRATCH GALLERY
+
+The templates reuse the 1133 Lobby project and sender-only link procedure.
+Use the **same joined revision** for the release object tree, staged sources
+and engine builds. After the Hub grants the required build and engine slots,
+run these PowerShell commands with absolute paths in the variables.
+
+    py -3 -B "$joined/tools/ll125/volumes/link_sender.py" $build $base
+    & "$base/link.bat" release tests
+    & "$ue/Build/BatchFiles/Build.bat" LobbyEditor Win64 Development "-Project=$base/Live/Lobby.uproject" -WaitMutex -NoHotReload
+    @{unity=$unity; unreal="$ue/Binaries/Win64/UnrealEditor-Cmd.exe"; godot=$godot; blender=$blender; dlls=$dlls} | ConvertTo-Json | Set-Content "$base/apps.json" -Encoding utf8
+    py -3 -B tools/ll125/live/driver.py $base $scratch $gallery --hub-slot --scene mansion --executables "$base/apps.json"
+
+Use full executable paths, the UE Engine directory and the release DLL
+directory. Start with Mansion. Run other gallery IDs separately with fresh
+projects and clean run and wire destinations. Avoid reusing an imported
+project after the engine has changed its contents. If the joined revision
+moves, stage fresh projects and link the matching binaries again.
+
+The driver starts the production headless Editor and Link with a scratch
+scene and four headless application processes. The UE console command is
+compiled only into the disposable plugin. Godot runs its SceneTree client,
+Blender polls its add-on client, and Unity pumps its editor updates.
+The driver waits for sync and bindings, schedules the native sender edits,
+checks snapshots at each barrier, drops Blender alone and waits for its
+observed socket loss before moving the box. The same Blender process then
+reconnects. Each capture gets a new folder. Treat timeouts, missing bindings,
+wrong observations and nonzero exits as blocked. Inspect per-process logs
+and exit.json before retrying. The shutdown grace period is 45 seconds,
+then the controller terminates only its own remaining child processes.
+
+The output under run/SCENE includes exact commands, input.scene, ids,
+per-app numbered JSON observations and partial.json after controlled exit
+and wire checks. The five indices are initial, changed, isolated, rejoined,
+deleted. Blender skips 3. The automated comparisons cover absolute X
+displacement in metres, existence of LL1130Delete, bound sessions and
+on-wire transform and deletion counts. They cannot certify axis signs,
+shading, gameplay or asset preservation. The relay retains original messages
+and return lines separately. Keep all output private.
+
+### Manual completion and fallback
+
+If headless mode cannot expose a field, repeat the scene in isolated GUI
+copies using the interactive relay above. Never fill missing observations
+from the sender. Keep the independent rerun under its own run ID.
+
+* Add LL1130Box and LL1130Delete cubes, a point light LL1130Light and a
+  perspective LL1130Camera. Stage the gallery-specific actions and probes.
+  Set box X to 1 m, linear RGB to (0.8, 0.2, 0.1), light intensity to 2
+  and vertical field of view to 55 degrees. Add a local control material
+  and manual collider or Blender metadata on a separate survivor.
+* At changed set X to 2 m, RGB to (0.1, 0.2, 0.8), intensity to 4 and
+  vertical field of view to 65 degrees. Toggle the first volume group.
+  If none exists, create a scratch group before baseline and record its ID.
+  At isolated move X to 3 m. Reconnect Blender, then delete LL1130Delete.
+* Inspect receiver-native values, coordinate signs, unit conversions,
+  material and light responses, camera, group, ownership, mesh and UV2,
+  local controls and any duplicate or stale actors at every relevant stage.
+  Record unsupported fields as blockers. Use the full JSON contract above
+  only with actual observations and all five checkpoints. Run verify.py
+  with --wire on the completed independent evidence. A clean driver exit
+  alone never grants a live cell.

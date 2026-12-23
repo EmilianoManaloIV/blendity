@@ -46,3 +46,10 @@ the production socket path with CPU loopback clients, including isolation,
 fresh reconnect, bounded capture and failure handling. Stage only scratch
 fixtures under D:/blab/p125/s1130. No editor starts until Hub allocation.
 Receiver state still requires independent editor inspection.
+
+## Hub driver extension on 9e4078e1
+Implement an executable controller for a joined sender, four isolated editor
+probes, live edit barriers, selective reconnect and observation export. Verify
+ten Hub copies and preflight without launching until a Hub slot. Document
+unsupported actions and block missing receiver evidence. Exercise controller
+logic without claiming synthetic passes.
