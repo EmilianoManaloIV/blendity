@@ -55,6 +55,16 @@ func _compound_replay() -> void:
 	var packet := {"t": "collider", "id": 868, "shape": "none", "parts": [left, right, top]}
 	a.apply(packet, empty)
 	a.apply(packet, empty)
+	var large := packet.duplicate(true)
+	large.parts.clear()
+	for i in 156:
+		var box := left.duplicate(true)
+		box.part = str(i + 1)
+		large.parts.append(box)
+	a.apply(large, empty)
+	var big := Applier._part(door, "collider")
+	check(big != null and big.get_child_count() == 156, "156 legacy parts")
+	a.apply(packet, empty)
 	var body := Applier._part(door, "collider")
 	check(body != null and body.get_child_count() == 3 and door.get_child_count() == 2, "repeat compound doorway")
 	if body == null or body.get_child_count() != 3:

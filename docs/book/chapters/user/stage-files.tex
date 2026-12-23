@@ -58,7 +58,9 @@ That action can replace companion files. Use a fresh folder and keep a native sc
 \subsection*{Keeping a doorway open}
 Select a static mesh outside Play and Edit Mode. Under \ui{Auto Colliders} in the Inspector, set the
 part limit and padding, then choose \ui{Preview Colliders}. Look through the doorway from both sides.
-The amber outlines should follow the jambs and lintel. A sampled vertex count cannot prove passage.
+The red outlines should follow the jambs and lintel. A sampled vertex count cannot prove passage.
+Use \ui{Show Preview} to hide pending outlines without discarding them.
+Play requires an enabled collider component. Toggle \ui{Collision Enabled} to switch the saved collision off or on.
 If the fit runs out of parts, increase the limit or simplify the mesh. Adjust individual shapes and choose
 \ui{Apply Compound}. The saved outlines turn green. Undo reverses the whole change.
 

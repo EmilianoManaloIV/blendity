@@ -139,15 +139,18 @@ std::string check_owner(const ExportItem &it, const ExportOptions &o, Names &nam
 
 bool attach_export(const GameObject &owner, const std::string &name, ExportItem &item) {
   const auto *component = owner.get<CompoundColliderComponent>();
-  if (!component || !component->enabled || component->data.compare(0, 4, "cc2 ") != 0) return false;
+  if (!component || !component->enabled || owner.get<ColliderComponent>() ||
+      component->data.compare(0, 4, "cc2 ") != 0) return false;
   auto snapshot = std::make_shared<ExportSnapshot>();
   snapshot->name = name;
   auto &set = snapshot->compound;
-  if (installed_compound(owner, set)) {
+  bool inactive = false;
+  if (installed_compound(owner, set, &inactive)) {
     snapshot->source = set.source;
     const auto *body = owner.get<Rigidbody>();
     if (body && body->enabled) set.moving = true;
   } else {
+    if (inactive) return false;
     // Recover IDs for the error list only. Zero source prevents stale output.
     set.owner = owner.id;
     decode_compound(component->data, owner.id, set);

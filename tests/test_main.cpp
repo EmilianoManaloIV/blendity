@@ -293,6 +293,10 @@ static const TestGroup kTestGroups[] = {
 #if __has_include("ac123/test_stress.cpp")
     {"ac123_stress", [] { extern void run_ac123_stress_tests(); run_ac123_stress_tests(); }},
 #endif
+// Generated from the same numbered files that the test target compiles.
+#define VG124_TEST(id) {"vg124_" #id, [] { extern void run_vg124_##id##_tests(); run_vg124_##id##_tests(); }},
+#include "vg124_groups.inc"
+#undef VG124_TEST
 };
 
 int ac123_group_count(const char *name) {

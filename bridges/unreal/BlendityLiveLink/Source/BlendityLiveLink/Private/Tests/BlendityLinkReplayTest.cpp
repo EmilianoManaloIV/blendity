@@ -76,6 +76,25 @@ bool FBlendityLinkReplayTest::RunTest(const FString&)
 		TestTrue(FString::Printf(TEXT("the Crate's LODs: %d"), Mesh ? Mesh->GetNumLODs() : 0), Mesh && Mesh->GetNumLODs() == 3);
 		if (Mesh && Mesh->GetRenderData() && Mesh->GetNumLODs() == 3)
 			TestTrue(TEXT("LOD 1 from half the screen"), FMath::IsNearlyEqual(Mesh->GetRenderData()->ScreenSize[1].Default, 0.5f, 1e-5f));
+		// One-sided mesh collision rejects rays arriving from the back. Verify each
+		// front faces outward in the actual render buffer used to cook the collider.
+		if (Mesh && Mesh->GetRenderData() && Mesh->GetNumLODs() > 0)
+		{
+			const auto& Lod = Mesh->GetRenderData()->LODResources[0];
+			const auto& Positions = Lod.VertexBuffers.PositionVertexBuffer;
+			const auto Indices = Lod.IndexBuffer.GetArrayView();
+			int32 Outward = 0;
+			for (int32 I = 0; I + 2 < Indices.Num(); I += 3)
+			{
+				const FVector3f A = Positions.VertexPosition(Indices[I]);
+				const FVector3f B = Positions.VertexPosition(Indices[I + 1]);
+				const FVector3f C = Positions.VertexPosition(Indices[I + 2]);
+				const FVector3f Front = FVector3f::CrossProduct(C - A, B - A);
+				const FVector3f Normal = Lod.VertexBuffers.StaticMeshVertexBuffer.VertexTangentZ(Indices[I]);
+				if (FVector3f::DotProduct(Front, Normal) > 0.f) ++Outward;
+			}
+			TestTrue(TEXT("Crate triangle fronts agree with imported normals"), Outward > 0 && Outward * 3 == Indices.Num());
+		}
 		UBodySetup* Body = Mesh ? Mesh->GetBodySetup() : nullptr;
 		const FKBoxElem* Box2 = Body && Body->AggGeom.BoxElems.Num() == 1 ? &Body->AggGeom.BoxElems[0] : nullptr;
 		TestTrue(TEXT("the Crate's box collider"), Box2 && FMath::IsNearlyEqual(Box2->Z, 200.0, 1e-3) && FMath::IsNearlyEqual(Box2->X, 100.0, 1e-3) &&
@@ -100,6 +119,13 @@ bool FBlendityLinkReplayTest::RunTest(const FString&)
 			auto Snapshot = [&](const std::string& Parts) {
 				Deliver(Applier, "collider", "\"shape\":\"none\",\"parts\":[" + Parts + "]");
 			};
+			Deliver(Applier, "collider", "\"shape\":\"none\"");
+			TestTrue(TEXT("no implicit collision after removing the last explicit collider"),
+				Crate->GetStaticMeshComponent()->GetCollisionEnabled() == ECollisionEnabled::NoCollision);
+			Deliver(Applier, "collider", "\"shape\":\"mesh\"");
+			TestTrue(TEXT("explicit mesh enables triangle collision"),
+				Crate->GetStaticMeshComponent()->GetCollisionEnabled() == ECollisionEnabled::QueryAndPhysics &&
+				Body->CollisionTraceFlag == CTF_UseComplexAsSimple);
 			FKSphereElem Manual(5.f);
 			Manual.SetName(FName(TEXT("Manual")));
 			Manual.Center = FVector(400, 400, 400);
@@ -107,6 +133,9 @@ bool FBlendityLinkReplayTest::RunTest(const FString&)
 			for (int32 Pass = 0; Pass < 2; ++Pass)
 			{
 				Snapshot(Door);
+				TestTrue(TEXT("the primitive doorway does not use render triangles"),
+					Body->CollisionTraceFlag == CTF_UseSimpleAsComplex &&
+					Crate->GetStaticMeshComponent()->GetCollisionEnabled() == ECollisionEnabled::QueryAndPhysics);
 				const auto& Boxes = Body->AggGeom.BoxElems;
 				TestTrue(TEXT("replay replaces the whole crate with an open doorway"), Boxes.Num() == 3 &&
 					Boxes[0].GetName() == FName(TEXT("BlendityLink:18446744073709551615")) &&
@@ -116,6 +145,17 @@ bool FBlendityLinkReplayTest::RunTest(const FString&)
 			}
 			const std::string Tube = R"({"part":"2","shape":"capsule","center":[2,1,0],"size":[0,0,0],"rotation":[0,0,0.70710678,0.70710678],"radius":0.2,"height":2})";
 			const std::string Ball = R"({"part":"4","shape":"sphere","center":[0,1,0],"size":[0,0,0],"rotation":[0,0,0,1],"radius":0.3,"height":0})";
+			auto LargeSet = [](const std::string& Box) {
+				std::string Result;
+				for (int32 PartIndex = 1; PartIndex <= 156; ++PartIndex)
+				{
+					if (PartIndex > 1) Result += ",";
+					Result += R"({"part":")" + std::to_string(PartIndex) + Box.substr(Box.find(R"(","shape")"));
+				}
+				return Result;
+			};
+			Snapshot(LargeSet(Right));
+			TestTrue(TEXT("legacy compound keeps all 156 boxes"), Body->AggGeom.BoxElems.Num() == 156);
 			Snapshot(Tube + "," + Ball);
 			const auto& Tubes = Body->AggGeom.SphylElems;
 			TestTrue(TEXT("edit and remove parts"), Body->AggGeom.BoxElems.Num() == 0 && Tubes.Num() == 1 &&
@@ -133,6 +173,7 @@ bool FBlendityLinkReplayTest::RunTest(const FString&)
 			FBlendityLinkApplier Reconnected(World);
 			Deliver(Reconnected, "object", R"("name":"Crate","kind":"mesh","hasCollider":false,"position":[0,0,0],"rotation":[0,0,0,1],"scale":[1,1,1])");
 			TestTrue(TEXT("offline removal keeps manual collision"), Body->AggGeom.BoxElems.Num() == 0 &&
+				Crate->GetStaticMeshComponent()->GetCollisionEnabled() == ECollisionEnabled::QueryAndPhysics &&
 				Body->AggGeom.SphereElems.Num() == 1 && Body->AggGeom.SphereElems[0].GetName() == FName(TEXT("Manual")));
 			Reconnected.Apply(CrateMesh);
 			Reconnected.Flush();
@@ -160,7 +201,12 @@ bool FBlendityLinkReplayTest::RunTest(const FString&)
 			const auto OriginalChannel = Component->GetCollisionObjectType();
 			const auto OriginalResponse = Component->GetCollisionResponseToChannel(ECC_WorldDynamic);
 			const bool bOriginalOverlap = Component->GetGenerateOverlapEvents();
+			SetParts(19, LargeSet(Beam));
+			auto* LargeBody = CurrentBody();
+			TestTrue(TEXT("AC2 keeps the final box of a large set"), LargeBody && LargeBody->AggGeom.BoxElems.Num() == 156 &&
+				LargeBody->AggGeom.BoxElems.Last().GetName() == FName(TEXT("BlendityLink:156")));
 			SetParts(20, Sensor);
+			TestTrue(TEXT("the sensor replaces every box"), CurrentBody() && CurrentBody()->AggGeom.BoxElems.IsEmpty());
 			TestTrue(TEXT("sensor overlaps dynamic bodies only"), Component->GetCollisionObjectType() == ECC_Pawn &&
 				Component->GetGenerateOverlapEvents() && Component->GetCollisionResponseToChannel(ECC_WorldDynamic) == ECR_Overlap &&
 				Component->GetCollisionResponseToChannel(ECC_WorldStatic) == ECR_Ignore);

@@ -76,16 +76,33 @@ namespace Blendity.LiveLink
                 i++;
                 return d;
             }
+            bool decimalField = false;
             for (;;)
             {
                 Space(s, ref i);
                 string k = Str(s, ref i);
                 Space(s, ref i);
                 Expect(s, ref i, ':');
-                // Legacy recorded frames can repeat bin. Only v2 sets require unique keys.
+                // Legacy recorded frames can repeat bin. Both colliderSet and vg1 require unique keys.
                 if (strict && d.ContainsKey(k)) throw new FormatException("Duplicate Live Link key " + k);
                 bool integer = strict && (k == "v" || k == "id" || k == "layer" || k == "mask" || k == "triangles");
+                // Check vg1 integer tokens before binary64 rounding can hide fractions.
+                // Profile field names can themselves be "priority", "version", etc.
+                bool signed = depth == 1 && k == "priority";
+                if (strict && ((depth == 1 && (k == "index" || k == "count")) ||
+                    (depth == 3 && k == "version"))) integer = true;
+                Space(s, ref i);
+                int start = i;
                 d[k] = Value(s, ref i, strict, integer, depth);
+                if (strict && d[k] is double && (signed || (depth == 5 && k == "value")))
+                {
+                    int digit = s[start] == '-' ? start + 1 : start;
+                    bool integral = digit < i && s[digit] >= '0' && s[digit] <= '9' &&
+                        (i == digit + 1 || s[digit] != '0') &&
+                        s.IndexOfAny(new[] { '.', 'e', 'E' }, digit, i - digit) < 0;
+                    if (signed && !integral) throw new FormatException("Expected signed priority");
+                    decimalField = !integral;
+                }
                 Space(s, ref i);
                 if (i < s.Length && s[i] == ',')
                 {
@@ -93,6 +110,8 @@ namespace Blendity.LiveLink
                     continue;
                 }
                 Expect(s, ref i, '}');
+                if (decimalField && d.GetString("type") == "int")
+                    throw new FormatException("Expected integer field");
                 return d;
             }
         }

@@ -30,6 +30,8 @@ struct Bitmap {
 };
 
 bool decode_image(const std::string &bytes, Bitmap &out, std::string &error);
+// Optional libjpeg only. A nonzero limit rejects large images before decompression.
+bool decode_jpeg_lib(const uint8_t *data, size_t size, Bitmap &out, std::string &error, unsigned max_edge = 0);
 /* The same through Blendity's own decoders only, whatever set_image_library_codecs says and without touching that
  * switch - safe while other threads decode (round 484: `unity mapstats decoders` reads one image both ways). */
 bool decode_image_own(const std::string &bytes, Bitmap &out, std::string &error);

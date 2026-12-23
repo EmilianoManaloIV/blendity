@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // The Blockout object (ADR 0129, task 0453): the two components' fields and the snapshot the kernel is given.
 #include "blockout_object.h"
+#include "blockout_transitions.h"
 #include "blockout_piece_stack.h"  // (round 514: a piece's modifier stack)
 
 #include "../core/hash.h"
@@ -80,7 +81,7 @@ const char *const kMaterialHelp[kBlockoutClasses] = {
     "The material of every room's ceiling.",
     "The material of the outer faces of every room's walls, floor and ceiling.",
     "The material of the faces a Subtract piece cut (a door's or window's reveal, a pocket's sides), and of what an Intersect piece trimmed.",
-    "The material of the faces of a plain Add piece that is no room, and of a styled window's or door's Frame object (frame, bars and sill board) and a Revolving door's ring. A face made of several pieces' faces in one plane takes the material of the first of them.",
+    "The material of a plain Add piece, frame or revolving ring. Piece and face overrides take priority.",
     "The material of a styled window's pane (a thin sheet in its light, when its Glass is on).",
     "The material of a styled door's leaf object (one flat box, or the Wings of a Revolving door): the leaf takes it, not the Blockout's mesh.",
     "The material of the top faces of a Roof preset (the faces that look up; its underside, its gable ends and its eave's edge are Solid)."};
@@ -358,6 +359,104 @@ static void reflect_preset_rows(Reflector &r, BlockoutPiece &p, bool all) {
 
 bool BlockoutPiece::is_room() const { return room && opening == 0 && shape_can_be_room(shape) && !is_preset(); }
 
+bool blockout_surface_side(uint32_t side) {
+  return side < blockout::kSideRoomClass && side != blockout::kSideInner;
+}
+
+namespace {
+constexpr int max_face_surfaces = 4096;
+float local_scale(float v) { return finite_bits(v) && v > 0.0f ? safe_scale(v) : 0.0f; }
+float seam_width(float v, float fallback) { return finite_bits(v) && v >= 0.0f ? std::min(v,100.0f) : fallback; }
+template<class T> auto side_at(T &list, uint32_t side) {
+  return std::lower_bound(list.begin(), list.end(), side,
+                          [](const BlockoutFaceSurface &a, uint32_t b) { return a.side < b; });
+}
+}  // namespace
+
+const BlockoutFaceSurface *BlockoutPiece::face_surface(uint32_t side) const {
+  auto it = side_at(face_surfaces, side);
+  return it != face_surfaces.end() && it->side == side ? &*it : nullptr;
+}
+
+bool BlockoutPiece::set_face_surface(uint32_t side, const std::string &path, float scale, float width) {
+  if (!blockout_surface_side(side) || !finite_bits(scale) || scale < 0 || !finite_bits(width) || width < -1) return false;
+  scale = local_scale(scale);
+  width = seam_width(width, -1.0f);
+  auto it = side_at(face_surfaces, side);
+  const bool found = it != face_surfaces.end() && it->side == side;
+  if (path.empty() && !scale && width < 0) {
+    if (!found) return false;
+    face_surfaces.erase(it);
+  } else if (found) {
+    if (it->material == path && it->scale == scale && it->blend == width) return false;
+    *it = {side, path, scale, width};
+  } else {
+    if (face_surfaces.size() >= max_face_surfaces) return false;
+    face_surfaces.insert(it, BlockoutFaceSurface{side,path,scale,width});
+  }
+  return true;
+}
+
+namespace {
+void reflect_face_surfaces(Reflector &r, BlockoutPiece &p) {
+  int count = (int)p.face_surfaces.size();
+  r.field("Face Surface Count", count, 0, max_face_surfaces);
+  if (count < 0 || count > max_face_surfaces) return;
+  const bool resized = (size_t)count != p.face_surfaces.size();
+  bool changed = resized;
+  std::vector<BlockoutFaceSurface> restored;
+  for (int i = 0; i < count; ++i) {
+    auto entry = resized ? BlockoutFaceSurface{} : p.face_surfaces[(size_t)i];
+    int side = resized ? -1 : (int)entry.side;
+    const std::string key = "Face Surface " + std::to_string(i);
+    r.field((key+" Side").c_str(), side);
+    r.asset((key+" Material").c_str(), entry.material, ".mat", "Material");
+    r.field((key+" Scale").c_str(), entry.scale);
+    r.field((key+" Blend").c_str(), entry.blend);
+    // A reader may replace values without changing the number of assignments.
+    // Stage replacement so a changed side never reorders an unread entry.
+    entry.side = (uint32_t)side;
+    if (!changed) {
+      const auto &old = p.face_surfaces[(size_t)i];
+      if (old.side == entry.side && old.material == entry.material && old.scale == entry.scale && old.blend == entry.blend) continue;
+      restored.assign(p.face_surfaces.begin(),p.face_surfaces.begin()+i);
+      changed = true;
+    }
+    if (side >= 0) restored.push_back(std::move(entry));
+  }
+  if (changed) {
+    p.face_surfaces.clear();
+    for (const auto &entry : restored) p.set_face_surface(entry.side,entry.material,entry.scale,entry.blend);
+  }
+}
+
+// Keep matching segments after an outline edit. An inserted point splits its old wall in two.
+void remap_outline_sides(BlockoutPiece &p, const std::vector<Vec2> &before) {
+  if (p.face_surfaces.empty() || p.outline.size() < 3 || before.size() < 3) return;
+  auto index = [&](Vec2 v) {
+    for (size_t i = 0; i < before.size(); ++i)
+      if (before[i].x == v.x && before[i].y == v.y) return (int)i;
+    return -1;
+  };
+  auto old = std::move(p.face_surfaces);
+  p.face_surfaces.clear();
+  for (uint32_t base : {0u,blockout::kSideShell}) {
+    auto copy = [&](uint32_t from, uint32_t to) {
+      auto it = side_at(old, base+from);
+      if (it != old.end() && it->side == base+from) p.set_face_surface(base+to,it->material,it->scale,it->blend);
+    };
+    copy(0,0);
+    copy(1,1);
+    for (size_t i = 0; i < p.outline.size(); ++i) {
+      int a = index(p.outline[i]), b = index(p.outline[(i+1)%p.outline.size()]);
+      if (a < 0 && b >= 0) a = (b+(int)before.size()-1)%(int)before.size();
+      if (a >= 0 && b >= 0 && (b+1)%(int)before.size() == a) a = b;
+      if (a >= 0) copy(2+(uint32_t)a,2+(uint32_t)i);
+    }
+  }
+}
+}  // namespace
+
 void BlockoutPiece::reflect(Reflector &r) {
   const bool all = r.all_fields();
   const int k = std::min(7, std::max(0, shape));
@@ -471,7 +570,11 @@ void BlockoutPiece::reflect(Reflector &r) {
     r.text("Outline", text);
     r.help("The corners as 'x z; x z; ...' in the piece's XZ plane (3 to 256, either way round, not crossing itself). Drag the points in the Scene "
            "view, or click the + between two to add one.");
-    if (text != before) blockout_outline_from_text(text, outline);
+    if (text != before) {
+      const auto old = outline;
+      if (blockout_outline_from_text(text, outline) && !all && !pre && old.size() != outline.size())
+        remap_outline_sides(*this,old);
+    }
   }
   if (shaped && (all || (!pre && k == 7))) {
     r.object("Mesh Object", mesh_object, "MeshFilter");
@@ -488,8 +591,18 @@ void BlockoutPiece::reflect(Reflector &r) {
   int shown = 0;
   for (int k = 0; k < kBlockoutClasses; k++) shown |= (all || has_class(k)) << k;
   reflect_materials(r, material, shown);
+  r.field("Piece Texture Scale", texture_scale, 0.01f, 0.0f, 1000.0f);
+  r.help("Metres per tile. Zero uses the Blockout scale.");
+  for (int cls = 0; cls < kBlockoutClasses; ++cls) if (shown & (1 << cls)) {
+    const std::string name = std::string(kBlockoutClassNames[cls])+" Texture Scale";
+    r.field(name.c_str(), class_scale[cls], 0.01f, 0.0f, 1000.0f);
+    r.help("Metres per tile for this component. Zero uses the piece scale.");
+  }
+  r.field("Piece Material Blend", material_blend, 0.01f, 0.0f, 100.0f);
+  r.help("Material transition width in metres. Zero keeps a hard edge. Geometry stays in place.");
+  if (r.serializing()) reflect_face_surfaces(r,*this);
   r.field("Texture Offset U", texture_offset_u, 0.01f, -1000.0f, 1000.0f);
-  r.help("Shifts the texture on this piece's faces along U, in tiles (one tile is the Blockout's Texture Scale in metres).");
+  r.help("Shifts the texture on this piece's faces along U, in tiles.");
   r.field("Texture Offset V", texture_offset_v, 0.01f, -1000.0f, 1000.0f);
   r.help("Shifts the texture on this piece's faces along V, in tiles.");
   r.field("Texture Rotation", texture_rotation, 1.0f, -360.0f, 360.0f);
@@ -655,7 +768,9 @@ void blockout_outline_insert(BlockoutPiece &p, int segment) {
   const size_t n = p.outline.size();
   if (n < 2 || segment < 0 || (size_t)segment >= n || n >= 256) return;
   const Vec2 a = p.outline[(size_t)segment], b = p.outline[((size_t)segment + 1) % n];
+  const auto old = p.outline;
   p.outline.insert(p.outline.begin() + segment + 1, Vec2(0.5f * (a.x + b.x), 0.5f * (a.y + b.y)));
+  if (!p.is_preset()) remap_outline_sides(p,old);
 }
 
 void blockout_outline_move(BlockoutPiece &p, const BlockoutPiece &before, int index, float x, float z) {
@@ -1074,6 +1189,11 @@ BlockoutSurface::Piece surface_of(const BlockoutPiece &bp, uint64_t id) {
   sp.offset_u = finite_bits(bp.texture_offset_u) ? bp.texture_offset_u : 0.0f;
   sp.offset_v = finite_bits(bp.texture_offset_v) ? bp.texture_offset_v : 0.0f;
   sp.rotation = finite_bits(bp.texture_rotation) ? bp.texture_rotation : 0.0f;
+  sp.texture_scale = local_scale(bp.texture_scale);
+  sp.material_blend = seam_width(bp.material_blend,0.0f);
+  for (int k = 0; k < kBlockoutClasses; ++k)
+    if (k != kClassLeaf) sp.class_scale[k] = local_scale(bp.class_scale[k]);
+  sp.face_surfaces = bp.face_surfaces;
   return sp;
 }
 
@@ -1214,6 +1334,22 @@ void blockout_snapshot(const GameObject &blockout, std::vector<blockout::Piece> 
    * path. (A cluster that Auto sends to the grid for a blend or an open mesh is not known here: its window is made for the exact path.) */
   const bool grid = settings.path == blockout::Path::Field || (settings.path == blockout::Path::Auto && !blockout::crisp_available());
   collect(blockout, Mat4::identity(), pieces, notes, grid && finite_bits(settings.cell) && settings.cell > 0.0f ? settings.cell : 0.0f);
+  if (notes && notes->surface.pieces.size() == pieces.size()) {
+    // A lone cutter already owns every reveal. Changing just its Cut slot must
+    // not split a coplanar threshold from the floor or renumber existing faces.
+    const bool several_cuts = std::count_if(pieces.begin(), pieces.end(), [](const blockout::Piece &p) {
+      return p.op != blockout::Op::Add;
+    }) > 1;
+    for (size_t i = 0; i < pieces.size(); ++i) {
+      const auto &sp = notes->surface.pieces[i];
+      bool keep = !sp.face_surfaces.empty() || sp.texture_scale > 0 || sp.material_blend > 0;
+      for (int k = 0; k < kBlockoutClasses; ++k) {
+        const bool lone_cut = k == kClassCut && !several_cuts && pieces[i].op == blockout::Op::Subtract;
+        keep = keep || (!lone_cut && !sp.materials[k].empty()) || sp.class_scale[k] > 0;
+      }
+      pieces[i].preserve_surfaces = keep;
+    }
+  }
 }
 
 uint64_t blockout_snapshot_hash(const std::vector<blockout::Piece> &pieces, const blockout::Settings &settings, const BlockoutSnapshotNotes *notes) {
@@ -1232,6 +1368,13 @@ uint64_t blockout_snapshot_hash(const std::vector<blockout::Piece> &pieces, cons
       h = hash_mix(h, sp.id);
       for (const std::string &m : sp.materials) h = hash_mix(h, fnv1a(m.data(), m.size()));
       h = mix_float(mix_float(mix_float(h, sp.offset_u), sp.offset_v), sp.rotation);
+      h = mix_float(mix_float(h,sp.texture_scale),sp.material_blend);
+      for (float v : sp.class_scale) h = mix_float(h,v);
+      h = hash_mix(h,sp.face_surfaces.size());
+      for (const auto &face : sp.face_surfaces) {
+        h = hash_mix(hash_mix(h,face.side),fnv1a(face.material.data(),face.material.size()));
+        h = mix_float(mix_float(h,face.scale),face.blend);
+      }
     }
     for (const BlockoutSurface::Stack &st : s.stacks) h = hash_mix(hash_mix(h, st.index), st.key);  // (round 514: a piece's stack)
   }
@@ -1960,7 +2103,7 @@ struct FieldBox {
     return std::all_of(std::begin(sides), std::end(sides), [](const BoxSide &s) { return s.complete(); });
   }
 
-  void transfer(Mesh &m, size_t f, bool allow_color, std::vector<Vec3> &points) const {
+  void transfer(Mesh &m, size_t f, bool allow_color, bool allow_uv, std::vector<Vec3> &points) const {
     points.clear();
     for (uint32_t c = m.face_offsets[f]; c < m.face_offsets[f + 1]; ++c) {
       const Vec3 p = m.positions[m.corner_verts[c]];
@@ -1971,7 +2114,7 @@ struct FieldBox {
     const int side = side_of(points.data(), points.size());
     if (side < 0) return;
     const BoxSide &chart = sides[side];
-    const bool uv = chart.uv.affine(), paint = allow_color && color && chart.paint.affine();
+    const bool uv = allow_uv && chart.uv.affine(), paint = allow_color && color && chart.paint.affine();
     if (!uv && !paint) return;
     if (paint && m.render_color < 0) {
       m.color_attributes.push_back(m.make_color(color->name, ColorAttribute::Domain::Corner, Vec4(1, 1, 1, 1)));
@@ -1990,6 +2133,12 @@ struct FieldBox {
     }
   }
 };
+
+float override_scale(const BlockoutSurface::Piece &sp, int cls, uint32_t side) {
+  const auto it = side_at(sp.face_surfaces,side);
+  if (it != sp.face_surfaces.end() && it->side == side && it->scale > 0) return it->scale;
+  return sp.class_scale[cls] > 0 ? sp.class_scale[cls] : sp.texture_scale;
+}
 
 void transfer_field_boxes(Mesh &mesh, const blockout::Faces &faces, const std::vector<blockout::Piece> &pieces,
                           const BlockoutSurface &surface) {
@@ -2013,7 +2162,11 @@ void transfer_field_boxes(Mesh &mesh, const blockout::Faces &faces, const std::v
   std::vector<Vec3> points;
   for (const Source &s : sources)
     for (size_t f = s.range.first; f < s.range.first + s.range.count; ++f)
-      if (faces.flat[f] && faces.piece[f] == pieces[s.range.piece].id) s.box.transfer(mesh, f, allow_color, points);
+      if (faces.flat[f] && faces.piece[f] == pieces[s.range.piece].id) {
+        const int cls = blockout_face_class(pieces[s.range.piece],faces.side[f]);
+        const bool keep_uv = override_scale(surface.pieces[s.range.piece],cls,faces.side[f]) <= 0;
+        s.box.transfer(mesh, f, allow_color, keep_uv, points);
+      }
 }
 
 /* Whether a face on this side of the piece is one of a curved surface (a cylinder's side, a sphere, an arch's two curves): those shade smooth. */
@@ -2036,8 +2189,15 @@ std::vector<std::string> blockout_finish_mesh(Mesh &mesh, const blockout::Faces 
   const bool own = surface.pieces.size() == pieces.size();  // (the surface's pieces are the snapshot's, in its order)
   std::unordered_map<uint64_t, size_t> index;
   for (size_t i = 0; i < pieces.size(); i++) index.emplace(pieces[i].id, i);
-  /* The candidates for a face's material, in the fixed order: the Blockout's six, then each piece's six. */
-  const size_t candidates = (size_t)kBlockoutClasses * (1 + (own ? pieces.size() : 0));
+  // Preserve existing class slot order, then append assigned sides in piece and side order.
+  const size_t classes = (size_t)kBlockoutClasses * (1 + (own ? pieces.size() : 0));
+  std::vector<size_t> first;
+  std::vector<const std::string *> paths;
+  if (own) for (const auto &sp : surface.pieces) {
+    first.push_back(classes+paths.size());
+    for (const auto &face : sp.face_surfaces) paths.push_back(&face.material);
+  }
+  const size_t candidates = classes+paths.size();
   std::vector<uint8_t> used(candidates, 0);
   std::vector<uint32_t> face_candidate(count, (uint32_t)kClassOutside);
   mesh.uvs.assign(mesh.corner_verts.size(), Vec2(0.0f, 0.0f));
@@ -2045,27 +2205,36 @@ std::vector<std::string> blockout_finish_mesh(Mesh &mesh, const blockout::Faces 
   for (size_t f = 0; f < count; f++) {
     const auto at = named ? index.find(faces.piece[f]) : index.end();
     const BlockoutSurface::Piece *sp = own && at != index.end() ? &surface.pieces[at->second] : nullptr;
+    float tile_scale = 0;
     if (at != index.end()) {
       const int cls = blockout_face_class(pieces[at->second], faces.side[f]);
       const bool overridden = sp && !sp->materials[cls].empty();
       face_candidate[f] = overridden ? (uint32_t)(kBlockoutClasses * (1 + at->second) + (size_t)cls) : (uint32_t)cls;
+      if (sp) {
+        const auto face = side_at(sp->face_surfaces,faces.side[f]);
+        if (face != sp->face_surfaces.end() && face->side == faces.side[f] && !face->material.empty())
+          face_candidate[f] = (uint32_t)(first[at->second]+(size_t)(face-sp->face_surfaces.begin()));
+        tile_scale = override_scale(*sp,cls,faces.side[f]);
+      }
     }
     used[face_candidate[f]] = 1;
-    project_face(mesh, f, scale, sp);
+    project_face(mesh, f, tile_scale > 0 ? tile_scale : scale, sp);
   }
   if (named) transfer_field_boxes(mesh, faces, pieces, surface);
   auto path_of = [&](size_t cand) -> const std::string & {
     if (cand < (size_t)kBlockoutClasses) return surface.materials[cand];
+    if (cand >= classes) return *paths[cand-classes];
     return surface.pieces[cand / kBlockoutClasses - 1].materials[cand % kBlockoutClasses];
   };
   std::vector<std::string> slots;
+  std::unordered_map<std::string,int32_t> slot_index;
   std::vector<int32_t> slot_of(candidates, 0);
   for (size_t cand = 0; cand < candidates; cand++) {
     if (!used[cand]) continue;
     const std::string &path = path_of(cand);
-    const auto same = std::find(slots.begin(), slots.end(), path);
-    slot_of[cand] = (int32_t)(same - slots.begin());
-    if (same == slots.end()) slots.push_back(path);
+    const auto inserted = slot_index.emplace(path,(int32_t)slots.size());
+    slot_of[cand] = inserted.first->second;
+    if (inserted.second) slots.push_back(path);
   }
   mesh.face_material.assign(count, 0);
   for (size_t f = 0; f < count; f++) mesh.face_material[f] = slot_of[face_candidate[f]];
@@ -2080,6 +2249,7 @@ std::vector<std::string> blockout_finish_mesh(Mesh &mesh, const blockout::Faces 
                           (at != index.end() && blockout_piece_stacked(surface, at->second, pieces[at->second]));  // (round 514: a stacked piece shades by angle - not one whose stack was refused)
   }
   mesh.touch();
+  blockout_transitions(mesh,faces,surface);
   return slots;
 }
 
@@ -2796,6 +2966,18 @@ void blockout_scale_apply(Scene &scene, const BlockoutScaleSet &set, const Mat4 
           bp->blend = std::min(100.0f, e.before.blend * (finite_bits(k) && k > 0.0f ? k : 1.0f));
         }
         if (fold) {  // (a round piece with an uneven fold keeps the rest of the ratio on its own Scale: the world shape stays)
+          // Mirror the parent Blockout's texture scale fold without turning inheritance into an override.
+          const float u = std::cbrt(e.outer.x*e.outer.y*e.outer.z);
+          if (finite_bits(u) && u > 0 && std::fabs(u-1.0f) > 1e-6f) {
+            auto tile = [u](float &v) { if (v > 0) v = safe_scale(v*u); };
+            tile(bp->texture_scale);
+            for (auto &scale : bp->class_scale) tile(scale);
+            for (auto &face : bp->face_surfaces) {
+              tile(face.scale);
+              if (face.blend > 0) face.blend = std::min(100.0f, face.blend*u);
+            }
+            if (bp->material_blend > 0) bp->material_blend = std::min(100.0f, bp->material_blend*u);
+          }
           const Vec3 rr = round_residual(*bp, f);
           for (int a = 0; a < 3; a++) t.scale[a] = sign_of(e.local0.scale[a]) * rr[a];
           if (t.scale.x != sign_of(e.local0.scale.x) || t.scale.y != sign_of(e.local0.scale.y) || t.scale.z != sign_of(e.local0.scale.z)) g->set_local(t);

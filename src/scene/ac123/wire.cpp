@@ -15,7 +15,7 @@ namespace {
 using bl::Json;
 using bl::JsonWriter;
 constexpr uint64_t kMaxOwner = 9007199254740991ULL;
-constexpr size_t kMaxLine = 1024 * 1024;
+constexpr size_t kMaxLine = kWireBytes;
 constexpr const char *kNames[] = {"box", "sphere", "capsule", "hull"};
 
 bool utf8(const std::string &s) {
@@ -65,13 +65,14 @@ bool quoted(const std::string &s, size_t &i) {
 // truncated containers, so require complete delimiters, valid escapes and JSON numbers here.
 bool tokens(const std::string &s) {
   if (!utf8(s)) return false;
-  int depth = 0, count = 0;
+  // parse() already bounds the input by bytes. Counting punctuation as
+  // tokens rejected valid large sets well before the negotiated byte limit.
+  int depth = 0;
   bool integral = false;
   auto digit = [&](size_t i) { return i < s.size() && s[i] >= '0' && s[i] <= '9'; };
   for (size_t i = 0; i < s.size();) {
     char c = s[i++];
     if (c == ' ' || c == '\t') continue;
-    if (++count > 160000) return false;
     if (c == '{' || c == '[') {
       if (++depth > 10) return false;
     } else if (c == '}' || c == ']') {
@@ -114,11 +115,11 @@ bool tokens(const std::string &s) {
   return depth == 0;
 }
 
-bool unique_keys(const Json &j) {
-  if (j.obj.size() > 64 || j.size() > 128) return false;
+bool unique_keys(const Json &j, bool parts = false) {
+  if (j.obj.size() > 64 || j.size() > (parts ? kWireParts : 128)) return false;
   std::set<std::string> keys;
   for (const auto &kv : j.obj)
-    if (!keys.insert(kv.first).second || !utf8(kv.first) || !unique_keys(kv.second)) return false;
+    if (!keys.insert(kv.first).second || !utf8(kv.first) || !unique_keys(kv.second, kv.first == "parts")) return false;
   for (const auto &v : j.arr) if (!unique_keys(v)) return false;
   return utf8(j.str);
 }
@@ -148,7 +149,7 @@ bool reason_ok(const std::string &s) {
 }
 
 bool supported(const WireEvent &e, const WireCaps &c) {
-  if ((int)e.parts.size() > c.parts || (e.moving && !c.metadata && !c.moving)) return false;
+  if (e.parts.size() > kWireParts || (int)e.parts.size() > c.parts || (e.moving && !c.metadata && !c.moving)) return false;
   const Part &first = e.parts.front();
   for (const Part &p : e.parts) {
     if ((int)p.hull.vertices.size() > c.vertices || (int)p.hull.triangles.size() > c.triangles) return false;
@@ -355,7 +356,7 @@ bool read_event(const Json &j, WireEvent &e) {
   }
   const auto &parts = j["parts"];
   if (op != "set" || j.obj.size() != 8 || !decimal(j["source"], e.source) || !e.source ||
-      !parts.size() || parts.size() > kMaxParts) return false;
+      !parts.size() || parts.size() > kWireParts) return false;
   e.moving = j["motion"].str == "moving";
   if (!e.moving && j["motion"].str != "static") return false;
   uint64_t last = 0;
@@ -380,14 +381,14 @@ WireCaps wire_caps(const std::string &hello) {
   }
   c.metadata = ac["mode"].str == "metadata";
   if (!c.version || (!c.metadata && ac["mode"].str != "native") ||
-      ac["features"].type != Json::Arr || !integer(ac["parts"], 1, 65535) ||
+      ac["features"].type != Json::Arr || !integer(ac["parts"], 1, kWireParts) ||
       !integer(ac["vertices"], 0, 65535) || !integer(ac["triangles"], 0, 65535)) return {};
   for (const auto &field : ac.obj) {
     if (field.first != "bytes") continue;
     if (!integer(field.second, 256, UINT32_MAX)) return {};
     c.bytes = (int)std::min((double)kMaxLine, field.second.num);
   }
-  c.parts = std::min(kMaxParts, (int)ac["parts"].num);
+  c.parts = (int)ac["parts"].num;
   c.vertices = std::min(kMaxHullVertices, (int)ac["vertices"].num);
   c.triangles = std::min(kMaxHullTriangles, (int)ac["triangles"].num);
   for (const auto &f : ac["features"].arr) {
@@ -413,7 +414,7 @@ WireResult wire_encode(const WireEvent &e, const WireCaps &caps) {
   std::vector<Part> parts;
   std::set<uint64_t> ids;
   size_t material_bytes = 0;
-  bool oversized = false;
+  bool oversized = e.parts.size() > kWireParts;
   for (const auto &p : e.parts) {
     oversized |= p.material.size() > kMaxLine - material_bytes;
     if (!oversized) material_bytes += p.material.size();

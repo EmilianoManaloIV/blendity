@@ -13,6 +13,8 @@
 #include "../core/math.h"
 #include "../core/ramp.h"
 #include "material.h"
+#include "vg124/model.h"
+#include "vg124/profiles.h"
 #include "sketch.h"
 #include "mesh.h"
 
@@ -788,15 +790,23 @@ struct CompoundColliderComponent : ComponentBase<CompoundColliderComponent> {
   static constexpr size_t kMaxDataBytes = 4 * 1024 * 1024;
   // Keep the original Parts string, including unknown versions. Decode cc2 with the current owner ID.
   std::string data;
-  void reflect(Reflector &r) override { if (!r.inspector()) r.text("Parts", data); }
+  bool solids_enabled = true, triggers_enabled = true, managed_trigger = false;
+  void reflect(Reflector &r) override {
+    if (r.inspector()) return;
+    r.text("Parts", data);
+    r.field("Solids Enabled", solids_enabled);
+    r.field("Triggers Enabled", triggers_enabled);
+    r.field("Managed Trigger", managed_trigger);
+  }
 };
 
 /* Unity's Box / Sphere / Capsule / Mesh Collider in one (round 362, task 0339): the object's physics shape, apart from
- * its mesh - Jolt's in Play, a green wire in the Scene view, a collider mesh in exports (scene/colliders.h). Without
- * one, a rigid body takes its mesh's hull and a still mesh its triangles, as before. */
+ * its mesh - Jolt's in Play, a green wire in the Scene view, a collider mesh in exports (scene/colliders.h).
+ * A Rigidbody can move without a collider. A visible mesh alone creates no contacts. */
 struct ColliderComponent : ComponentBase<ColliderComponent> {
   static constexpr const char *kName = "Collider";
   int shape = 0;  // ColliderShape: Box, Sphere, Capsule, Convex, Mesh
+  int prior_shape = -1;  // Primitive temporarily replaced by Mesh, or -2 for a Mesh over a saved compound.
   Vec3 center;
   Vec3 size{1, 1, 1};     // (Box)
   float radius = 0.5f;    // (Sphere, Capsule)
@@ -2115,6 +2125,8 @@ struct GuideLine {
   Vec3 d{1, 0, 0};
 };
 
+namespace vg124 { struct Runtime; }
+
 class Scene {
  public:
   Scene();
@@ -2152,6 +2164,12 @@ class Scene {
   std::vector<GameObject *> roots;
   /* Play mode: the Jolt world while playing (null otherwise or without Jolt). */
   std::shared_ptr<PhysicsWorld> physics;
+
+  vg124::Model volume_groups;
+  vg124::ProfileCatalog volume_profiles;
+  std::vector<std::string> volume_extensions;
+  std::shared_ptr<vg124::Runtime> volume_runtime;  // Session only, excluded from snapshots.
+  bool jolt_session = false;  // Runtime only. update() without start() uses the lightweight solver.
 
   GameObject *create(const std::string &name, GameObject *parent = nullptr);
   void destroy(GameObject *go);
@@ -2196,6 +2214,7 @@ class Scene {
  * model can share the name; the first in the scene had taken their skins). Null when there is none. */
 GameObject *skin_armature_of(const GameObject &mesh, const std::string &name);
 
+bool light_stack_owner(const GameObject &g);
 void physics_step(Scene &scene, float dt);
 
 /* Default content (Unity "SampleScene" + Blender's default cube). */
@@ -2252,6 +2271,10 @@ void preload_material_assets(const std::vector<std::string> &paths);
 using ForeignMaterialLoader = std::function<bool(const std::string &text, const std::string &path, Material &m)>;
 void set_foreign_material_loader(ForeignMaterialLoader loader, std::function<bool(const std::string &text)> is_foreign = {});
 MaterialPtr create_material_asset(const Material &src, const std::string &path);  // writes it, returns the shared instance
+// Resolve a historical scene copy through moves and deletions since its creation.
+std::string material_history_path(const Material &m);
+// Explicit Refresh updates clean native materials in place and reports their previous version for Undo copies.
+void refresh_native_material_assets(const std::function<void(const Material &, uint64_t)> &updated);
 size_t save_dirty_material_assets();  // writes the assets changed since they were saved
 /* The material assets loaded so far (path, shared instance). */
 const std::vector<std::pair<std::string, MaterialPtr>> &loaded_material_assets();

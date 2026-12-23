@@ -6,12 +6,16 @@
 
 namespace bl::ac123 {
 
+// Largest value representable in a v2 offer. A complete part set hits
+// the JSON byte budget well before this, even with the smallest shape.
+inline constexpr int kWireParts = 65535;
+inline constexpr int kWireBytes = 1024 * 1024;
 struct WireCaps {
   int version = 0;  // 0 means use the existing single / cc1 path.
   bool metadata = false;
   bool hull = false, trigger = false, material = false, filter = false, mixed = false, moving = false;
-  int parts = 64, vertices = 64, triangles = 124;
-  int bytes = 1024 * 1024;  // Max JSON bytes excluding LF. Minimum 256 reserves room for retirement.
+  int parts = kWireParts, vertices = 64, triangles = 124;
+  int bytes = kWireBytes;  // Max JSON bytes excluding LF. Minimum 256 reserves room for retirement.
 };
 WireCaps wire_caps(const std::string &hello);
 

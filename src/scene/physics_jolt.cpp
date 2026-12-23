@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Play-mode physics on Jolt Physics, which Blender's libraries ship
-// (blender/build_files/build_environment/cmake/jolt.cmake). Rigidbody objects
-// become dynamic (or kinematic) convex-hull bodies; every other visible mesh
-// becomes a static triangle-mesh collider, like Unity's MeshCollider.
+// (blender/build_files/build_environment/cmake/jolt.cmake). Only enabled
+// collision components create contacts. A Rigidbody can move freely without one.
 // Without Jolt, Scene::update falls back to Blendity's sphere physics.
 // Theory: GEA Vol. II ch. 14 "Collision and Rigid Body Dynamics".
 #include "physics.h"
+#include "vg124/contacts.h"
 #include "ac123/physics.h"
 #include "ac123/save.h"
 #include "colliders.h"
@@ -18,6 +18,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <mutex>
 #include <thread>
 
@@ -27,8 +28,16 @@
 
 #  include <Jolt/Core/Factory.h>
 #  include <Jolt/Core/JobSystemThreadPool.h>
+#  include <Jolt/Core/JobSystemSingleThreaded.h>
+#  include <typeinfo>
 #  include <Jolt/Core/TempAllocator.h>
 #  include <Jolt/Physics/Body/BodyCreationSettings.h>
+#  include <Jolt/Physics/Body/BodyFilter.h>
+#  include <Jolt/Physics/Character/CharacterVirtual.h>
+#  include <Jolt/Physics/Collision/ShapeFilter.h>
+#  include <Jolt/Physics/Collision/CollideShape.h>
+#  include <Jolt/Physics/Collision/CollisionCollectorImpl.h>
+#  include <Jolt/Physics/Collision/NarrowPhaseQuery.h>
 #  include <Jolt/Physics/Collision/Shape/BoxShape.h>
 #  include <Jolt/Physics/Collision/Shape/CapsuleShape.h>
 #  include <Jolt/Physics/Collision/Shape/RotatedTranslatedShape.h>
@@ -48,7 +57,7 @@ namespace bl {
 namespace {
 
 /* A Collider's shape in the object's scaled frame (round 362): Box, Sphere and Capsule as themselves, offset by its
- * center; Convex the mesh's hull; Mesh nullptr (the caller's triangles). The scale is the object's (a sphere and a
+ * center; Convex and moving Mesh use the mesh's hull. Static Mesh uses triangles in the caller. The scale is the object's (a sphere and a
  * capsule take its largest and its sideways one). */
 JPH::RefConst<JPH::Shape> collider_shape(const ColliderComponent &c, const Mesh *m, const Vec3 &s) {
   using namespace JPH;
@@ -57,7 +66,7 @@ JPH::RefConst<JPH::Shape> collider_shape(const ColliderComponent &c, const Mesh 
   if (c.shape == 0) r = BoxShapeSettings(JPH::Vec3(std::max(1e-3f, 0.5f * c.size.x * std::fabs(s.x)), std::max(1e-3f, 0.5f * c.size.y * std::fabs(s.y)), std::max(1e-3f, 0.5f * c.size.z * std::fabs(s.z)))).Create();
   else if (c.shape == 1) r = SphereShapeSettings(std::max(1e-3f, c.radius * most)).Create();
   else if (c.shape == 2) r = CapsuleShapeSettings(std::max(1e-3f, 0.5f * c.height * std::fabs(s.y) - c.radius * side), std::max(1e-3f, c.radius * side)).Create();
-  else if (c.shape == 3 && m && m->vert_count() >= 4) {
+  else if ((c.shape == 3 || c.shape == 4) && m && m->vert_count() >= 4) {
     Array<JPH::Vec3> pts;
     const size_t stride = std::max<size_t>(1, m->vert_count() / 4096);
     for (size_t i = 0; i < m->vert_count(); i += stride) pts.push_back(JPH::Vec3(m->positions[i].x * s.x, m->positions[i].y * s.y, m->positions[i].z * s.z));
@@ -144,13 +153,16 @@ inline bl::Quat from_jolt(const JPH::Quat &q) {
 }  // namespace
 
 // Zero user data denotes legacy layer zero with all bits enabled.
+static bool allowed_pair(uint64_t x, uint64_t y) {
+  return ac123::physics_pair(int(x & 31), x ? uint32_t(x >> 32) : UINT32_MAX,
+                             int(y & 31), y ? uint32_t(y >> 32) : UINT32_MAX);
+}
+
 struct CompoundContacts final : JPH::ContactListener {
   std::atomic<uint64_t> overlaps{0};
   JPH::ValidateResult OnContactValidate(const Body &a, const Body &b, RVec3Arg,
                                         const CollideShapeResult &) override {
-    uint64_t x = a.GetUserData(), y = b.GetUserData();
-    bool allow = ac123::physics_pair(int(x & 31), x ? uint32_t(x >> 32) : UINT32_MAX,
-                                    int(y & 31), y ? uint32_t(y >> 32) : UINT32_MAX);
+    bool allow = allowed_pair(a.GetUserData(), b.GetUserData());
     return allow ? ValidateResult::AcceptAllContactsForThisBodyPair : ValidateResult::RejectAllContactsForThisBodyPair;
   }
   void OnContactAdded(const Body &a, const Body &b, const ContactManifold &, ContactSettings &) override {
@@ -159,17 +171,35 @@ struct CompoundContacts final : JPH::ContactListener {
 };
 
 struct PhysicsWorld {
+  struct Binding {
+    GameObject *go;
+    Rigidbody *rb;
+    const Component *collider;
+    int shape = -1;
+    bool solids = true, triggers = true;
+    float dimensions[6]{};
+    std::string parts{};
+    uint64_t owner = 0;
+    bool kinematic = false;
+    uint64_t source = 0, generation = 0;
+    Mat4 frame{};
+  };
+  std::vector<Binding> bindings, free_motion;
+  ac123::PhysicsDefaults defaults;
   CompoundContacts contacts;
+  std::map<uint32_t, uint64_t> sensors;
+  std::vector<vg124::TriggerPair> pairs;
   BroadPhaseLayers bp_layers;
   ObjectVsBroadPhase object_vs_bp;
   ObjectPairs object_pairs;
   std::unique_ptr<TempAllocatorImpl> temp;
-  std::unique_ptr<JobSystemThreadPool> jobs;
+  std::unique_ptr<JPH::JobSystem> jobs;
   PhysicsSystem system;
   struct Link {
     GameObject *go;
     Rigidbody *rb;
     BodyID id;
+    Ref<CharacterVirtual> player{};
   };
   std::vector<Link> links;
   std::vector<BodyID> statics;
@@ -226,6 +256,7 @@ RefConst<JPH::Shape> group_shape(const ac123::PhysicsGroup &group) {
       }
     }
     if (!shape.IsValid() || shape.HasError()) return nullptr;
+    if (group.trigger) shape.Get()->SetUserData(p.id);
     compound.AddShape(JPH::Vec3(p.center.x, p.center.y, p.center.z), to_jolt(p.rotation), shape.Get().GetPtr());
   }
   auto result = compound.Create();
@@ -235,7 +266,12 @@ RefConst<JPH::Shape> group_shape(const ac123::PhysicsGroup &group) {
 
 const char *bind_compound(PhysicsWorld &w, GameObject &g, Rigidbody *rb, ac123::PhysicsDefaults defaults) {
   ac123::Compound set;
-  if (!ac123::installed_compound(g, set)) return "invalid, stale or pending source";
+  bool inactive = false;
+  if (!ac123::installed_compound(g, set, &inactive)) {
+    if (!inactive) return "invalid, stale or pending source";
+    if (rb) w.free_motion.push_back({&g, rb, nullptr});
+    return nullptr;
+  }
 
   // Keep the rigid pose on the body so kinematic updates and COM offsets round-trip.
   Vec3 pos = g.world_position();
@@ -284,7 +320,9 @@ const char *bind_compound(PhysicsWorld &w, GameObject &g, Rigidbody *rb, ac123::
     for (auto id : pending) bi.DestroyBody(id);
     return "Jolt rejected shape, inertia or body allocation";
   }
-  for (auto id : pending) {
+  for (size_t i = 0; i < pending.size(); ++i) {
+    auto id = pending[i];
+    if (plan.groups[i].trigger) w.sensors.emplace(id.GetIndexAndSequenceNumber(), g.id);
     bi.AddBody(id, rb ? EActivation::Activate : EActivation::DontActivate);
     if (rb) w.links.push_back({&g, rb, id});
     else w.statics.push_back(id);
@@ -293,52 +331,102 @@ const char *bind_compound(PhysicsWorld &w, GameObject &g, Rigidbody *rb, ac123::
 }
 }  // namespace
 
+static PhysicsWorld::Binding binding(GameObject &g) {
+  // Refresh even disabled components each tick, but visit the component
+  // list just once. Match get<T>()'s first-instance priority for each role.
+  Rigidbody *rb = nullptr;
+  const ColliderComponent *single = nullptr;
+  const CompoundColliderComponent *cc = nullptr;
+  for (const auto &entry : g.components) {
+    auto *component = entry.get();
+    const auto &type = typeid(*component);
+    if (!rb && type == typeid(Rigidbody)) rb = static_cast<Rigidbody *>(component);
+    else if (!single && type == typeid(ColliderComponent)) single = static_cast<ColliderComponent *>(component);
+    else if (!cc && type == typeid(CompoundColliderComponent)) cc = static_cast<CompoundColliderComponent *>(component);
+  }
+  PhysicsWorld::Binding result{&g, rb && rb->enabled ? rb : nullptr, nullptr};
+  result.owner = g.id;
+  result.kinematic = result.rb && result.rb->is_kinematic;
+  if (single) {
+    if (single->enabled) {
+      result.collider = single;
+      result.shape = single->shape;
+      auto &d = result.dimensions;
+      d[0] = single->center.x;
+      d[1] = single->center.y;
+      d[2] = single->center.z;
+      if (single->shape == 0) {
+        d[3] = single->size.x;
+        d[4] = single->size.y;
+        d[5] = single->size.z;
+      }
+      if (single->shape == 1 || single->shape == 2) d[3] = single->radius;
+      if (single->shape == 2) d[4] = single->height;
+    }
+  } else if (cc && cc->enabled) {
+    if (cc->data.compare(0, 4, "cc2 ") == 0) {
+      result.solids = cc->solids_enabled;
+      result.triggers = cc->triggers_enabled;
+    }
+    if (result.solids || result.triggers) result.collider = cc;
+  }
+  if (result.collider) {
+    // Moving bodies own their rigid pose. Preserve inherited scale and shear.
+    if (!result.rb) result.frame = g.world_matrix();
+    else if (!g.parent) result.frame = Mat4::scale(g.local().scale);
+    else {
+      result.frame = g.world_matrix();
+      result.frame.m[12] = result.frame.m[13] = result.frame.m[14] = 0;
+      result.frame = Mat4::rotate(g.world_rotation().conjugate()) * result.frame;
+    }
+    if (result.shape >= 3 || result.collider == cc) {
+      uint64_t keys[3];
+      g.evaluated_keys(keys);
+      result.source = keys[0];
+      result.generation = g.eval_generation();
+    }
+  }
+  return result;
+}
+
 static std::shared_ptr<PhysicsWorld> create_world(Scene &scene, const ac123::PhysicsDefaults &defaults) {
   bool any = false;
   scene.for_each([&](GameObject &g) { any = any || (g.active_in_hierarchy() && g.get<Rigidbody>() && g.get<Rigidbody>()->enabled); });
   if (!any) return nullptr;
   jolt_init();
   auto w = std::make_shared<PhysicsWorld>();
+  w->defaults = defaults;
   w->temp = std::make_unique<TempAllocatorImpl>(16 * 1024 * 1024);
-  /* Half the threads Blendity may use (task 0050): Jolt's own pool on top of TBB's workers had the whole machine twice
-   * over in Play, and a 4-core machine felt it. */
-  int threads = std::max(1, JobSystem::global().thread_count() / 2);
-  w->jobs = std::make_unique<JobSystemThreadPool>(cMaxPhysicsJobs, cMaxPhysicsBarriers, threads);
   w->system.Init(65536, 0, 65536, 16384, w->bp_layers, w->object_vs_bp, w->object_pairs);
   w->system.SetContactListener(&w->contacts);
   w->system.SetGravity(JPH::Vec3(0, -9.81f, 0));  // Unity: Physics.gravity
   BodyInterface &bi = w->system.GetBodyInterface();
   scene.for_each([&](GameObject &g) {
-    if (!g.active_in_hierarchy() || blockout_uses_as_piece(g)) return;  // (round 480: a mesh a Blockout uses as a piece is not collided with)
+    const auto state = binding(g);
+    if ((!state.rb && !state.collider) || !g.active_in_hierarchy() || blockout_uses_as_piece(g)) return;
+    w->bindings.push_back(state);
+    if (auto *compound = dynamic_cast<const CompoundColliderComponent *>(state.collider))
+      w->bindings.back().parts = compound->data;
+    auto *rb = state.rb;
+    const auto free_motion = [&] { if (rb) w->free_motion.push_back(state); };
+    if (!state.collider) return free_motion();
     const ColliderComponent *col = g.get<ColliderComponent>();
-    if (col && !col->enabled) return;  // (review 362: a switched-off collider collides with nothing, as Unity's)
-    auto *rb = g.get<Rigidbody>();
     const auto *cc = g.get<CompoundColliderComponent>();
-    if (!col && cc && cc->enabled && cc->data.compare(0, 3, "cc2") == 0) {
-      if (auto reason = bind_compound(*w, g, rb && rb->enabled ? rb : nullptr, defaults))
+    if (!col && cc && cc->data.compare(0, 3, "cc2") == 0) {
+      if (auto reason = bind_compound(*w, g, rb, defaults)) {
         Log::warn("Auto Collider on %s skipped: %s", g.name.c_str(), reason);
+        free_motion();
+      }
       return;
     }
-    const Mesh *m = g.evaluated_mesh();
-    if (rb && rb->enabled) {
+    if (!col && rb) return free_motion();  // cc1 is static only
+    const Mesh *m = col && col->shape >= 3 ? g.evaluated_mesh() : nullptr;
+    if (rb) {
       /* Convex hull of the mesh in the object's scaled local frame; the body
        * sits at the object's world position and rotation. */
       const Vec3 s = world_scale_of(g);
-      RefConst<Shape> use = col && col->shape != 4 ? collider_shape(*col, m, s) : nullptr;  // (round 362: a moving Mesh collider is its hull, below)
-      if (!use) {
-        Array<JPH::Vec3> pts;
-        if (m && m->vert_count() >= 4) {
-          size_t stride = std::max<size_t>(1, m->vert_count() / 4096);  // big meshes: sample the points
-          for (size_t i = 0; i < m->vert_count(); i += stride) {
-            Vec3 p = m->positions[i];
-            pts.push_back(JPH::Vec3(p.x * s.x, p.y * s.y, p.z * s.z));
-          }
-        }
-        ShapeSettings::ShapeResult shape;
-        if (pts.size() >= 4) shape = ConvexHullShapeSettings(pts, cDefaultConvexRadius * 0.5f).Create();
-        if (!shape.IsValid() || shape.HasError()) shape = BoxShapeSettings(JPH::Vec3(0.5f * s.x, 0.5f * s.y, 0.5f * s.z)).Create();
-        use = shape.Get();
-      }
+      RefConst<Shape> use = collider_shape(*col, m, s);
+      if (!use) return free_motion();
       Vec3 p = g.world_position();
       BodyCreationSettings bcs(use, RVec3(p.x, p.y, p.z), to_jolt(g.world_rotation()),
                                rb->is_kinematic ? EMotionType::Kinematic : EMotionType::Dynamic, Layers::kMoving);
@@ -369,7 +457,7 @@ static std::shared_ptr<PhysicsWorld> create_world(Scene &scene, const ac123::Phy
       BodyID id = bi.CreateAndAddBody(bcs, EActivation::DontActivate);
       if (!id.IsInvalid()) w->statics.push_back(id);
     }
-    else if (m && (g.get<MeshRenderer>() || col) && m->face_count() > 0) {  // (a Mesh collider needs no renderer: hidden collision geometry)
+    else if (col && col->shape == 4 && m && m->face_count() > 0) {
       /* Static triangle mesh in world space (Unity: MeshCollider; a Collider of shape Mesh too). */
       const Mat4 &xf = g.world_matrix();
       VertexList verts;
@@ -393,6 +481,14 @@ static std::shared_ptr<PhysicsWorld> create_world(Scene &scene, const ac123::Phy
       if (!id.IsInvalid()) w->statics.push_back(id);
     }
   });
+  // With one moving body there are no independent islands to distribute.
+  // Keep Update and contact events intact. A new body rebuilds the bindings.
+  if (w->links.size() <= 1) {
+    w->jobs = std::make_unique<JPH::JobSystemSingleThreaded>(cMaxPhysicsJobs);
+  } else {
+    const int threads = std::max(1, JobSystem::global().thread_count() / 2);
+    w->jobs = std::make_unique<JobSystemThreadPool>(cMaxPhysicsJobs, cMaxPhysicsBarriers, threads);
+  }
   w->system.OptimizeBroadPhase();
   Log::info("Jolt Physics: %zu rigid bodies, %zu static colliders", w->links.size(), w->statics.size());
   return w;
@@ -400,9 +496,137 @@ static std::shared_ptr<PhysicsWorld> create_world(Scene &scene, const ac123::Phy
 
 void physics_jolt_init() { jolt_init(); }
 
+static bool same_frame(const PhysicsWorld::Binding &a, const PhysicsWorld::Binding &b) {
+  if (!std::memcmp(a.frame.m, b.frame.m, sizeof(a.frame.m))) return true;
+  if (!b.rb || !b.go->parent) return false;
+  // Factoring out a changing rotation can leave floating-point noise.
+  return std::equal(a.frame.m, a.frame.m + 16, b.frame.m, [](float x, float y) {
+    if (!finite_bits(x) || !finite_bits(y)) return !std::memcmp(&x, &y, sizeof(x));
+    return std::fabs(x - y) <= 1e-5f * std::max({1.f, std::fabs(x), std::fabs(y)});
+  });
+}
+
+void physics_refresh_components(Scene &scene) {
+  if (!scene.physics) return;
+  // Compare identities without dereferencing a removed component. Rebuild for changed bindings or shapes.
+  const auto &old = scene.physics->bindings;
+  size_t i = 0;
+  bool changed = false;
+  scene.for_each([&](GameObject &g) {
+    if (changed) return;
+    const auto current = binding(g);
+    if ((!current.rb && !current.collider) || !g.active_in_hierarchy() || blockout_uses_as_piece(g)) return;
+    const auto *compound = dynamic_cast<const CompoundColliderComponent *>(current.collider);
+    changed = i >= old.size() || old[i].owner != current.owner || old[i].kinematic != current.kinematic ||
+              std::memcmp(old[i].dimensions, current.dimensions, sizeof(current.dimensions)) ||
+              !same_frame(old[i], current) || old[i].source != current.source ||
+              old[i].generation != current.generation || (compound && old[i].parts != compound->data) ||
+              old[i].go != &g || old[i].rb != current.rb || old[i].collider != current.collider ||
+              old[i].shape != current.shape || old[i].solids != current.solids || old[i].triggers != current.triggers;
+    ++i;
+  });
+  if (changed || i != old.size()) scene.physics = create_world(scene, scene.physics->defaults);
+}
+
+bool physics_move_player(PhysicsWorld &w, GameObject &g, float forward_speed, float dt) {
+  const auto *rb = g.get<Rigidbody>();
+  const auto *col = g.get<ColliderComponent>();
+  if (!rb || !rb->enabled || !rb->is_kinematic || !col || !col->enabled || col->shape != 2 ||
+      length(col->center) > 1e-6f || g.world_rotation().rotate({0, 1, 0}).y < 0.99999f) return false;
+  auto link = std::find_if(w.links.begin(), w.links.end(), [&](const PhysicsWorld::Link &l) {
+    return l.go == &g && l.rb == rb;
+  });
+  if (link == w.links.end()) return false;
+  if (dt <= 0) return true;
+
+  // The existing kinematic body still participates in rigid body contacts and
+  // trigger events. Only the motion query excludes it and non-blocking volumes.
+  struct PlayerFilter final : IgnoreSingleBodyFilter {
+    using IgnoreSingleBodyFilter::IgnoreSingleBodyFilter;
+    bool ShouldCollideLocked(const Body &body) const override {
+      const uint64_t data = body.GetUserData();
+      return !body.IsSensor() && (!data || ac123::physics_pair(0, UINT32_MAX, int(data & 31), uint32_t(data >> 32)));
+    }
+  } filter(link->id);
+  const auto broad = w.system.GetDefaultBroadPhaseLayerFilter(Layers::kMoving);
+  const auto layers = w.system.GetDefaultLayerFilter(Layers::kMoving);
+  auto &player = link->player;
+  const Vec3 p = g.world_position();
+  const RVec3 position(p.x, p.y, p.z);
+  if (!player) {
+    CharacterVirtualSettings settings;
+    settings.mShape = w.system.GetBodyInterface().GetShape(link->id);
+    if (settings.mShape->GetSubType() != EShapeSubType::Capsule) return false;
+    const auto &capsule = static_cast<const CapsuleShape &>(*settings.mShape);
+    settings.mSupportingVolume = Plane(JPH::Vec3::sAxisY(), capsule.GetHalfHeightOfCylinder());
+    settings.mCharacterPadding = 0.005f;
+    player = new CharacterVirtual(&settings, position, JPH::Quat::sIdentity(), &w.system);
+    player->RefreshContacts(broad, layers, filter, {}, *w.temp);
+  }
+  else if ((position - player->GetPosition()).LengthSq() > 1e-10f) {
+    player->SetPosition(position);
+    player->SetLinearVelocity(JPH::Vec3::sZero());
+    player->RefreshContacts(broad, layers, filter, {}, *w.temp);
+  }
+  CharacterVirtual::ExtendedUpdateSettings stairs;
+  stairs.mWalkStairsStepUp = JPH::Vec3(0, 0.23f, 0);
+  stairs.mStickToFloorStepDown = JPH::Vec3(0, -0.32f, 0);
+  const Vec3 v = g.world_rotation().rotate({0, 0, forward_speed});
+  const auto gravity = rb->use_gravity ? w.system.GetGravity() : JPH::Vec3::sZero();
+  dt = std::min(dt, 0.1f);
+  const int steps = std::max(1, int(std::ceil(dt * 60.f)));
+  const float h = dt / steps;
+  for (int i = 0; i < steps; ++i) {
+    const float fall = rb->use_gravity && !player->IsSupported() ? std::min(0.f, player->GetLinearVelocity().GetY()) : 0.f;
+    player->SetLinearVelocity(JPH::Vec3(v.x, fall, v.z) + gravity * h);
+    player->ExtendedUpdate(h, gravity, stairs, broad, layers, filter, {}, *w.temp);
+  }
+  const auto result = player->GetPosition();
+  g.set_world_position({float(result.GetX()), float(result.GetY()), float(result.GetZ())});
+  return true;
+}
+
+const std::vector<vg124::TriggerPair> &vg124::physics_trigger_pairs(const PhysicsWorld &world) {
+  return world.pairs;
+}
+
+// Contact callbacks can stop when bodies sleep. Query the final pose after all
+// substeps instead, without waking actors or touching the solver's manifolds.
+static void snapshot_triggers(PhysicsWorld &w) {
+  w.pairs.clear();
+  if (w.sensors.empty()) return;
+  struct Sensors final : BodyFilter {
+    uint64_t actor_bits = 0;
+    bool ShouldCollideLocked(const Body &body) const override {
+      return body.IsSensor() && allowed_pair(actor_bits, body.GetUserData());
+    }
+  } filter;
+  auto &bi = w.system.GetBodyInterface();
+  AllHitCollisionCollector<CollideShapeCollector> hits;
+  for (const auto &link : w.links) {
+    auto actor = bi.GetShape(link.id);
+    if (!actor) continue;
+    filter.actor_bits = bi.GetUserData(link.id);
+    auto pose = bi.GetCenterOfMassTransform(link.id);
+    hits.Reset();
+    w.system.GetNarrowPhaseQuery().CollideShape(actor.GetPtr(), JPH::Vec3::sReplicate(1.f), pose,
+                                               {}, pose.GetTranslation(), hits, {}, {}, filter);
+    for (const auto &hit : hits.mHits) {
+      auto owner = w.sensors.find(hit.mBodyID2.GetIndexAndSequenceNumber());
+      if (owner == w.sensors.end()) continue;
+      auto sensor = bi.GetShape(hit.mBodyID2);
+      if (!sensor) continue;
+      auto part = sensor->GetSubShapeUserData(hit.mSubShapeID2);
+      w.pairs.push_back({link.go->id, owner->second, part, uint32_t(filter.actor_bits & 31)});
+    }
+  }
+  vg124::normalize_trigger_pairs(w.pairs);
+}
+
 void physics_world_step(PhysicsWorld &w, float dt) {
   if (dt <= 0) return;
   dt = std::min(dt, 0.1f);  // a stalled frame must not explode the simulation
+  for (const auto &body : w.free_motion) physics_free_step(*body.go, *body.rb, dt);
   BodyInterface &bi = w.system.GetBodyInterface();
   /* Kinematic bodies follow their GameObject (scripts animate them). */
   for (const auto &l : w.links)
@@ -412,6 +636,7 @@ void physics_world_step(PhysicsWorld &w, float dt) {
     }
   const int steps = std::max(1, (int)std::ceil(dt * 60.0f));  // at least 60 Hz, like Unity's fixed step
   w.system.Update(dt, steps, w.temp.get(), w.jobs.get());
+  snapshot_triggers(w);
   for (const auto &l : w.links) {
     if (l.rb->is_kinematic) continue;
     RVec3 p;
@@ -425,6 +650,10 @@ void physics_world_step(PhysicsWorld &w, float dt) {
 }
 #else
 struct PhysicsWorld {};
+const std::vector<vg124::TriggerPair> &vg124::physics_trigger_pairs(const PhysicsWorld &) {
+  static const std::vector<TriggerPair> empty;
+  return empty;
+}
 uint64_t ac123::physics_overlaps(const PhysicsWorld &) { return 0; }
 bool ac123::physics_mass(const PhysicsWorld &, uint64_t, float &, Vec3 &) { return false; }
 static std::shared_ptr<PhysicsWorld> create_world(Scene &scene, const ac123::PhysicsDefaults &) {
@@ -436,6 +665,8 @@ static std::shared_ptr<PhysicsWorld> create_world(Scene &scene, const ac123::Phy
   return nullptr;
 }
 void physics_world_step(PhysicsWorld &, float) {}
+bool physics_move_player(PhysicsWorld &, GameObject &, float, float) { return false; }
+void physics_refresh_components(Scene &) {}
 void physics_jolt_init() {}
 #endif
 

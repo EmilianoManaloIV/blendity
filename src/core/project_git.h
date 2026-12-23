@@ -30,6 +30,7 @@ struct Request {
   bool confirmed = false;         // Explicit push, divergent merge or resolution.
   Side side = Side::Local;
   std::string preserve_as;        // Optional new relative filename for the opposite side.
+  bool remote_branch = false;     // SwitchBranch creates a tracking branch from cached origin/<branch>.
 };
 
 struct Version {
@@ -43,6 +44,10 @@ struct HistoryCommit {
   std::string oid, author, date, subject, message;
   std::vector<std::string> parents, refs;
 };
+struct BranchInfo {
+  std::string name, oid, upstream;  // Short name, tip and optional origin/<name>.
+  bool remote = false, current = false, selectable = false;
+};
 struct Result {
   bool ok = false, stale = false, has_repository = false;
   std::string error, snapshot, branch, text, head_oid, origin_url;
@@ -53,6 +58,8 @@ struct Result {
   bool history_limited = false;
   bool keep_gitignore = false;  // PreviewSetup preserves an existing .gitignore verbatim.
   Version base, local, incoming;
+  bool has_origin = false;  // May be true even when the URL cannot be displayed.
+  std::vector<BranchInfo> branches;
 };
 
 struct CommandResult {

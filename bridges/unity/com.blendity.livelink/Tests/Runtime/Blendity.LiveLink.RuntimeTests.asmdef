@@ -1,0 +1,7 @@
+{
+  "name": "Blendity.LiveLink.RuntimeTests",
+  "references": ["Blendity.LiveLink", "UnityEngine.TestRunner"],
+  "overrideReferences": true,
+  "precompiledReferences": ["nunit.framework.dll"],
+  "defineConstraints": ["UNITY_INCLUDE_TESTS"]
+}

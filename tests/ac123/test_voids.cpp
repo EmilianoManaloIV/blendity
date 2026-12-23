@@ -37,6 +37,22 @@ void run_ac123_voids_tests() {
     CHECK(preserves_openings(door, wall_box(5, {0, 2, 1}, {6, 4, 0.5f})));
   });
 
+  test("0990: the same floor rounded through two box heights does not invent a passage", [] {
+    const auto left = wall_box(1, {-2,1.3f,0}, {2,3,1});
+    const auto right = wall_box(2, {2,1.3f,0}, {2,3,1});
+    auto floor = wall_box(3, {0,-0.1f,0}, {2,0.2f,1});
+    // The outer edges round apart by 4.47e-8 m. The actual gap above the floor stays protected.
+    auto map = detect_openings({left,right,floor});
+    CHECK(map.complete && map.openings.size() == 1);
+    CHECK(!preserves_openings(map,wall_box(4,{0,1,0},{1,1,1})));
+    floor.center.y += 0.0005f;
+    CHECK(!detect_openings({left,right,floor}).complete);  // real gap too thin to represent
+    floor.center.y += 0.0095f;
+    map = detect_openings({left,right,floor});
+    CHECK(map.complete && map.openings.size() == 2);
+    CHECK(!preserves_openings(map,wall_box(4,{0,-0.195f,0},{1,0.005f,1})));
+  });
+
   test("A rear panel turns a raised window into a fillable recess", [] {
     std::vector<Part> wall{wall_box(1, {-2, 2, 0}, {2, 4, 1}), wall_box(2, {2, 2, 0}, {2, 4, 1}),
                            wall_box(3, {0, 0.5f, 0}, {2, 1, 1}), wall_box(4, {0, 3.5f, 0}, {2, 1, 1})};
@@ -139,7 +155,7 @@ void run_ac123_voids_tests() {
     CHECK(detect_openings(row).complete);
     CHECK(detect_openings({}, row).complete);
     row.push_back(wall_box(65, {64, 0, 0}, {1, 1, 1}));
-    CHECK(!detect_openings(row).complete);
-    CHECK(!detect_openings({}, row).complete);
+    CHECK(detect_openings(row).complete);
+    CHECK(detect_openings({}, row).complete);
   });
 }

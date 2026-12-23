@@ -15,28 +15,13 @@
 #include "../core/core.h"
 
 #include <filesystem>
+#include <map>
+#include <set>
 #include <thread>
 
 namespace bl {
 
 namespace {
-
-/* The object a snapshot names: by its path under the root (names joined by '/'), else the first of its name; the root
- * itself when the model's one object became it (its name before the snapshot's went on it). */
-GameObject *snapshot_object(GameObject *root, const std::string &root_was, const SnapshotObject &s) {
-  if (s.name == root_was || s.path == root_was) return root;
-  GameObject *by_name = nullptr, *by_path = nullptr;
-  std::function<void(GameObject *, const std::string &)> walk = [&](GameObject *g, const std::string &path) {
-    for (GameObject *c : g->children) {
-      const std::string p = path.empty() ? c->name : path + "/" + c->name;
-      by_path = by_path ? by_path : p == s.path ? c : nullptr;
-      by_name = by_name ? by_name : c->name == s.name ? c : nullptr;
-      walk(c, p);
-    }
-  };
-  walk(root, "");
-  return by_path ? by_path : by_name;
-}
 
 /* A glTF light or camera looks down -Z; Blendity's along +Z: turned 180 degrees about Y, its children turned back so
  * they stay where they were (as Godot's import does). */
@@ -48,10 +33,11 @@ void turn_light_or_camera(GameObject *g) {
 /* One snapshot object's parts on its object; made under the root when the model doesn't hold it (an Unreal light).
  * Its transform (the snapshot's frame, from the pivot) places one the model doesn't hold, and a light or camera; a
  * mesh the model holds keeps the model's, its geometry being in that frame (review 374). */
-void apply_snapshot_object(Scene &scene, GameObject *root, const std::string &root_was, const Mat4 &pivot, const Snapshot &snap, const SnapshotObject &s,
+GameObject *apply_snapshot_object(Scene &scene, GameObject *root, const std::string &root_was, const Mat4 &pivot, const Snapshot &snap, const SnapshotObject &s,
                            int &made) {
-  GameObject *g = snapshot_object(root, root_was, s);
-  if (!g && !s.has_transform) return;
+  bool blocked = false;
+  GameObject *g = resolve_snapshot_object(root, root_was, s, blocked);
+  if (blocked || (!g && !s.has_transform)) return nullptr;
   const bool found = g != nullptr, lit = s.has_light || s.has_camera;
   if (!g) g = scene.create(s.name, root), made++;
   if (s.has_transform && (!found || lit))
@@ -59,9 +45,10 @@ void apply_snapshot_object(Scene &scene, GameObject *root, const std::string &ro
   if (s.has_light) snapshot_light(s.light, g->light() ? *g->light() : *g->add<Light>());
   if (s.has_camera) snapshot_camera(s.camera, g->camera() ? *g->camera() : *g->add<Camera>());
   if (found && lit && !s.has_transform) turn_light_or_camera(g);  // (one placed by its transform already faces Blendity's way)
-  if (s.engine_class.empty() && s.props.empty()) return;
+  if (s.engine_class.empty() && s.props.empty()) return g;
   EngineComponent *e = g->add<EngineComponent>();
   e->engine = snapshot_engine(snap), e->type = s.engine_class.empty() ? std::string("Custom Properties") : s.engine_class, e->data = s.props;
+  return g;
 }
 
 /* The snapshot's parts on the imported model: the model turned into the snapshot's frame about the pivot, the root
@@ -74,10 +61,28 @@ void apply_snapshot(Scene &scene, GameObject *root, const Snapshot &snap, int &m
   const bool lone_named = std::any_of(snap.objects.begin(), snap.objects.end(), [&](const SnapshotObject &s) { return s.name == root_was || s.path == root_was; });
   const bool lone = root->get<MeshFilter>() || root->light() || root->camera();
   if (!lone_named && !lone) root->name = snap.name;
+  std::map<vg124::OwnerId, vg124::OwnerId> owners;
+  std::set<vg124::OwnerId> destinations;
+  bool unresolved = false;
   for (const SnapshotObject &s : snap.objects) {
     applied += s.has_light || s.has_camera || !s.engine_class.empty() || !s.props.empty() || s.has_transform;
-    apply_snapshot_object(scene, root, root_was, pivot, snap, s, made);
+    GameObject *g = apply_snapshot_object(scene, root, root_was, pivot, snap, s, made);
+    if (!s.volume_owner) continue;
+    if (!g || !destinations.insert(g->id).second) unresolved = true;
+    else owners.emplace(s.volume_owner, g->id);
   }
+  if (!snap.volumes) return;
+  // Partial groups can fire at the wrong boundaries. Keep the imported model
+  // but skip the registry if an owner is missing or aliases another object.
+  for (const auto &member : snap.volumes->volume_groups.members)
+    if (!owners.count(member.owner)) unresolved = true;
+  if (unresolved) {
+    Log::warn("Import snapshot: skipped volume groups because their owners were missing or ambiguous");
+    return;
+  }
+  std::string why;
+  if (!apply_snapshot_volumes(snap, scene, owners, why))
+    Log::warn("Import snapshot: skipped volume groups: %s", why.c_str());
 }
 
 }  // namespace

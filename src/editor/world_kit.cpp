@@ -3,11 +3,15 @@
 // that marks the still meshes Contribute GI - the shapes are scene/colliders'.
 #include "editor.h"
 #include "ac123/inspector.h"
+#include "ac123/overlay.h"
 
 #include "../scene/colliders.h"
 #include "../scene/lod.h"
 #include "../scene/export.h"
 #include "../scene/ac123/export.h"
+#include "../scene/ac123/save.h"
+#include "../scene/ac123/api.h"
+#include "../scene/blockout_object.h"
 #include "../core/core.h"
 #include "../image/image.h"
 #include <cstring>
@@ -67,6 +71,256 @@ const Mesh *Editor::collider_wire(const GameObject &g, const ColliderComponent &
   return w.mesh.get();
 }
 
+bool Editor::set_collision_enabled(uint64_t owner, bool enabled) {
+  if (playing_ || edit_mode_) return false;
+  auto *g = scene_->find(owner);
+  if (!g) return false;
+  Component *collider = g->get<ColliderComponent>();
+  if (!collider) collider = g->get<CompoundColliderComponent>();
+  if (!collider || collider->enabled == enabled) return false;
+  collider->enabled = enabled;
+  mark_changed("Toggle Collision");
+  return true;
+}
+
+namespace {
+struct CollisionChoices {
+  CompoundColliderComponent *set, *volume = nullptr;
+  ColliderComponent *single;
+  bool advanced, mesh, solids = false, triggers = false, bounds = false, hull = false;
+  int solid_count = 0, trigger_count = 0;
+
+  explicit CollisionChoices(GameObject &g) : set(g.get<CompoundColliderComponent>()), single(g.get<ColliderComponent>()) {
+    advanced = set && set->data.compare(0, 4, "cc2 ") == 0;
+    mesh = single && single->shape == int(ColliderShape::Mesh);
+    if (advanced) {
+      ac123::Compound stored;
+      if (ac123::decode_compound(set->data, g.id, stored)) {
+        for (const auto &part : stored.parts) {
+          if (part.trigger) ++trigger_count;
+          else {
+            ++solid_count;
+            hull |= part.shape == ac123::Shape::Hull;
+          }
+        }
+      }
+    }
+    for (auto *child : g.children) {
+      auto *cc = child->get<CompoundColliderComponent>();
+      if (cc && cc->managed_trigger) {
+        volume = cc;
+        break;
+      }
+    }
+    solids = single ? single->enabled && !mesh : set && set->enabled && (!advanced || (solid_count && set->solids_enabled));
+    bounds = volume && volume->enabled && volume->triggers_enabled;
+    triggers = !single && trigger_count && set->enabled && set->triggers_enabled;
+  }
+};
+}  // namespace
+
+// Authoring action only. Jolt builds a tree for triangle meshes, so the
+// triangle count is a proxy for cost, not the number tested at every contact.
+bool Editor::auto_fit_collision(uint64_t owner, std::string &result) {
+  auto *g = scene_->find(owner);
+  result = "Choose a finished mesh outside Play or Edit Mode.";
+  if (!g || playing_ || edit_mode_ || blockout_uses_as_piece(*g) || !g->active_in_hierarchy() ||
+      auto_colliders_.busy() || auto_colliders_.pending(owner) || !collider_source_current(*g)) return false;
+  const auto *m = g->evaluated_mesh();
+  if (!m || g->evaluation_pending(0) || m->face_offsets.size() < 2 || m->face_offsets.front() ||
+      m->face_offsets.back() != m->corner_verts.size()) return false;
+  const auto *rb = g->get<Rigidbody>();
+  const auto *saved = g->get<CompoundColliderComponent>();
+  result = "Kept single, disabled or advanced collision.";
+  if (g->get<ColliderComponent>() || (saved && (!saved->enabled || saved->managed_trigger ||
+      saved->data.compare(0, 4, "cc1 ") != 0))) return false;
+  result = "Use a primitive or Moving Objects for a Rigidbody.";
+  if (rb && rb->enabled) return false;
+  if (saved) {
+    std::vector<ColliderPart> current;
+    result = "Kept manual or stale parts. Review the fit first.";
+    if (!compound_parts(*g, current) || std::any_of(current.begin(), current.end(),
+        [](const ColliderPart &p) { return p.manual; })) return false;
+  }
+
+  result = "Repair invalid or collapsed geometry first.";
+  const auto model = g->world_matrix();
+  for (const auto &p : m->positions) {
+    const Vec3 q = model.point(p);
+    if (!finite_bits(q.x) || !finite_bits(q.y) || !finite_bits(q.z)) return false;
+  }
+  for (auto v : m->corner_verts) if (v >= m->positions.size()) return false;
+  size_t triangles = 0;
+  std::vector<uint32_t> local;
+  for (size_t f = 0; f < m->face_count(); ++f) {
+    const auto start = m->face_offsets[f], end = m->face_offsets[f + 1];
+    if (end > m->corner_verts.size() || end < start || end - start < 3) return false;
+    meshops::triangulate_face_local(*m, f, local);
+    const auto *idx = m->face_verts(f);
+    for (size_t i = 0; i + 2 < local.size(); i += 3) {
+      const Vec3 a = model.point(m->positions[idx[local[i]]]);
+      const Vec3 b = model.point(m->positions[idx[local[i+1]]]);
+      const Vec3 c = model.point(m->positions[idx[local[i+2]]]);
+      if (length(cross(b-a, c-a)) > 0) ++triangles;
+    }
+  }
+  if (!triangles) return false;
+  ColliderFit fit;
+  std::string reason;
+  const bool fitted = preview_compound(*g, compound_limit_, 0, fit, reason);
+  const size_t count = fit.parts.size();
+  // Connected solids share faces. Exact stair treads often replace only
+  // eight exposed triangles. Charge per child without a size threshold.
+  constexpr size_t triangles_per_shape = 8;
+  const bool simple = fitted && !fit.sampled && count &&
+                      (count == 1 || count <= triangles / triangles_per_shape);
+  if (simple) {
+    if (!apply_compound(*g, fit, result)) return false;
+    mark_changed("Auto Fit Colliders");
+    result = strprintf("Auto chose %zu shape%s for %zu triangles.", count, count == 1 ? "" : "s", triangles);
+  } else {
+    // Keep a successful candidate disabled so Primitive can restore it in
+    // one click. Never replace an existing saved set with a failed fit.
+    if (fitted && !saved && !apply_compound(*g, fit, result)) return false;
+    if (!set_collision_type(owner, CollisionType::Mesh, true, result)) return false;
+    result = strprintf("Auto chose Mesh (%zu triangles). ", triangles);
+    if (!fitted) result += "No simple fit. " + reason;
+    else if (fit.sampled) result += "Simple fit was approximate.";
+    else result += strprintf("%zu shapes cost more by estimate.", count);
+  }
+  return true;
+}
+
+bool Editor::set_collision_type(uint64_t owner, CollisionType type, bool enabled, std::string &error) {
+  error = "Choose a mesh outside Play and Edit Mode.";
+  auto *g = scene_->find(owner);
+  if (playing_ || edit_mode_ || !g) return false;
+  CollisionChoices c(*g);
+  auto *single = c.single;
+  auto *saved = c.set;
+  const bool moving = g->get<Rigidbody>() && g->get<Rigidbody>()->enabled;
+  const auto *mesh = g->evaluated_mesh();
+  error = "Wait for the mesh to finish rebuilding.";
+  if (enabled && (!mesh || !mesh->face_count() || g->evaluation_pending(0) || !collider_source_current(*g))) return false;
+  error.clear();
+  if (saved && saved->managed_trigger && type != CollisionType::Trigger) {
+    error = "Select the parent object to change solid collision.";
+    return false;
+  }
+  if (type == CollisionType::Trigger || type == CollisionType::Bounds) {
+    const bool bounds = type == CollisionType::Bounds || !c.trigger_count;
+    if ((bounds ? c.bounds : c.triggers) == enabled) return false;
+    if (moving && enabled) {
+      error = "Use a separate static object for overlap volumes.";
+      return false;
+    }
+    if (bounds && c.volume) {
+      c.volume->enabled = enabled;
+      if (enabled) c.volume->triggers_enabled = true;
+    } else if (!bounds) {
+      if (single && c.mesh && single->prior_shape == -2 && !single->enabled) {
+        g->remove_component(single);
+        single = nullptr;
+      }
+      if (single) {
+        error = "Turn off Mesh or remove the single Collider to restore triggers.";
+        return false;
+      }
+      if (!saved->enabled && enabled) saved->solids_enabled = false;
+      saved->triggers_enabled = enabled || !c.solids;
+      saved->enabled = enabled || c.solids;
+    } else {
+      // A separate static sensor shares the owner's pose. Its own cube keeps
+      // the saved source stable across solid mode changes and manual resizing.
+      if (saved && saved->managed_trigger) {
+        error = "Select the parent object to add a trigger box.";
+        return false;
+      }
+      const auto b = mesh->bounds();
+      const auto size = b.max - b.min;
+      auto cube = primitives::cube();
+      for (auto &v : cube->positions) v = v * size;
+      ac123::FitInput input;
+      input.positions = cube->positions;
+      input.face_offsets = cube->face_offsets;
+      input.corner_verts = cube->corner_verts;
+      ac123::Compound set;
+      set.owner = owner;  // The wire format binds to the child id on decode.
+      set.source = ac123::geometry_source(input);
+      ac123::Part box;
+      box.id = set.high_water = 1;
+      box.size = size;
+      box.trigger = box.manual = true;
+      ac123::Part world;
+      set.parts.push_back(box);
+      std::string data;
+      if (!b.valid() || !ac123::world_part(g->world_matrix(), box, world) || !ac123::encode_compound(set, data)) {
+        error = "Use a solid mesh with nonzero thickness and no shear.";
+        return false;
+      }
+      auto *child = scene_->create("Trigger Box", g);
+      child->set_local_position(b.center());
+      child->add<MeshFilter>()->mesh = std::move(cube);
+      auto *cc = child->add<CompoundColliderComponent>();
+      cc->managed_trigger = true;
+      cc->data = std::move(data);
+    }
+  } else if (type == CollisionType::Mesh) {
+    if (enabled == (c.mesh && single->enabled)) return false;
+    if (enabled && (moving || (c.trigger_count && c.triggers))) {
+      error = moving ? "Mesh collision requires a static object." : "Turn off the compound's triggers before switching to Mesh.";
+      return false;
+    }
+    if (!single) {
+      single = g->add<ColliderComponent>();
+      single->prior_shape = saved ? -2 : -1;
+    } else if (!c.mesh) single->prior_shape = single->shape;
+    if (saved) saved->enabled = false;
+    single->shape = int(ColliderShape::Mesh);
+    single->fit = false;
+    single->enabled = enabled;
+  } else {
+    if (c.solids == enabled) return false;
+    if (c.mesh && saved && single->prior_shape == -2) {
+      if (c.advanced && !c.solid_count) {
+        error = "This saved set has no solid parts.";
+        return false;
+      }
+      g->remove_component(single);
+      single = nullptr;
+    }
+    if (single) {
+      if (c.mesh) {
+        const int prior = single->prior_shape;
+        single->shape = prior >= 0 && prior <= 3 ? prior : 0;
+        single->prior_shape = -1;
+        if (prior < 0 || prior > 3) fit_collider(*single, *mesh);
+      }
+      single->enabled = enabled;
+    } else if (saved) {
+      if (c.advanced) {
+        if (!c.solid_count) {
+          error = "This set contains no solid parts. Add solids in Advanced Preview.";
+          return false;
+        }
+        if (!saved->enabled && enabled) saved->triggers_enabled = false;
+        saved->solids_enabled = enabled || !c.triggers;
+        saved->enabled = enabled || (c.trigger_count && c.triggers);
+      } else saved->enabled = enabled;
+    } else if (moving) {
+      auto *box = g->add<ColliderComponent>();
+      fit_collider(*box, *mesh);
+      box->fit = false;
+    } else {
+      ColliderFit fit;
+      if (!preview_compound(*g, compound_limit_, compound_padding_, fit, error) ||
+          !apply_compound(*g, fit, error)) return false;
+    }
+  }
+  mark_changed("Change Collider Type");
+  return true;
+}
+
 // ADR 0196. Preview is editor state only. The component is written once on Apply.
 void Editor::draw_compound_tools(GameObject &g, ui::Layout &lay) {
   auto &u = ui_;
@@ -83,6 +337,7 @@ void Editor::draw_compound_tools(GameObject &g, ui::Layout &lay) {
     if (!fit.parts.empty()) invalidate_wires();
     if (compound_remove_ || !compound_status_.empty()) u.redraw = true;
     fit = {};
+    compound_preview_visible_ = true;
     compound_remove_ = false;
     compound_index_ = 1;
     compound_status_.clear();
@@ -91,9 +346,73 @@ void Editor::draw_compound_tools(GameObject &g, ui::Layout &lay) {
   };
   if (compound_owner_ != g.id || compound_revision_ != notice_revision_) clear();
   auto *saved = g.get<CompoundColliderComponent>();
-  if (!saved && g.get<ColliderComponent>()) {
-    u.label(lay.row(), "Single Collider kept. Remove it first.");
-    u.tooltip("Auto Colliders never replaces your single Collider.");
+  auto *single = g.get<ColliderComponent>();
+  auto &controller = auto_colliders();
+  if (fit.parts.empty() && !controller.pending(g.id) && !controller.busy()) {
+    if (!single && (!saved || (saved->enabled && saved->data.compare(0, 4, "cc1 ") == 0))) {
+      if (u.button(lay.row(), "Auto Fit Collision")) {
+        std::string result;
+        const bool changed = auto_fit_collision(g.id, result);
+        if (changed) {
+          invalidate_wires();
+          clear();
+        }
+        toast(changed ? LogLevel::Info : LogLevel::Warning, result);
+        return;
+      }
+      u.tooltip("Estimate simple shapes versus static triangles at zero padding and apply once. Undo or override below.");
+    }
+    const CollisionChoices modes(g);
+    auto toggle = [&](const char *label, CollisionType type, bool value, const char *tip) {
+      const bool clicked = u.toggle_row(lay.row(), label, value);
+      u.tooltip(tip);
+      if (!clicked) return false;
+      std::string error;
+      if (set_collision_type(g.id, type, value, error)) {
+        invalidate_wires();
+        clear();
+      } else {
+        compound_status_ = error;
+        u.redraw = true;
+      }
+      return true;
+    };
+    const bool box_only = modes.mesh && single->prior_shape == -1;
+    if (modes.trigger_count && toggle("Trigger Volumes", CollisionType::Trigger, modes.triggers,
+                                     "Enable saved overlap volumes without changing solid parts.")) return;
+    if ((!saved || !saved->managed_trigger) && (
+        toggle("Trigger Box", CollisionType::Bounds, modes.bounds,
+               "Add or toggle one nonblocking bounds box. Resize its Trigger Box child separately.") ||
+        toggle(box_only ? "Box Collider" : modes.hull || (single && single->shape == 3) ? "Solid Shapes" : "Primitive Colliders",
+               CollisionType::Primitive, modes.solids,
+               box_only ? "Replace Mesh with one bounding box. This can block openings." :
+                          "Fit simple shapes or restore saved solids. Replaces active Mesh collision.") ||
+        toggle("Mesh Collider", CollisionType::Mesh, modes.mesh && single->enabled,
+               "Static triangles. Use when simpler shapes miss features. Replaces active solid shapes."))) return;
+    if (modes.mesh && single->enabled) {
+      if (const auto *m = g.evaluated_mesh())
+        u.label(lay.row(), strprintf("%zu mesh faces", m->face_count()));
+    } else if (modes.advanced) {
+      u.label(lay.row(), strprintf("%d solids, %d triggers enabled", modes.solids ? modes.solid_count : 0,
+                                    (modes.triggers ? modes.trigger_count : 0) + int(modes.bounds)));
+    }
+    if ((single || (modes.advanced && !saved->enabled)) && !compound_status_.empty()) {
+      u.label(lay.row(), compound_status_);
+      u.tooltip(compound_status_);
+    }
+  }
+  if (single || saved) {
+    bool enabled = single ? single->enabled : saved->enabled;
+    if (u.toggle_row(lay.row(), "Collision Enabled", enabled) && set_collision_enabled(g.id, enabled)) {
+      invalidate_wires();
+      clear();
+      return;
+    }
+    u.tooltip("Toggle this component for Play. A separate Trigger Box child keeps its own switch.");
+  }
+  if (single) {
+    u.label(lay.row(), single->prior_shape == -2 ? "Saved solids available to restore." : "Single Collider takes priority.");
+    u.tooltip("For a compound fit, open the Collider header menu and choose Remove Component.");
     return;
   }
   auto field = [&](const char *label) {
@@ -103,10 +422,22 @@ void Editor::draw_compound_tools(GameObject &g, ui::Layout &lay) {
     return Recti{r.x + width, r.y, r.w - width, r.h};
   };
   auto message = [&](const std::string &s) {
-    u.label(lay.row(), s);
-    u.tooltip(s);
+    for (auto line : u.wrap_lines(s, std::max(1, lay.area.w - lay.indent - u.px(8)))) {
+      u.label(lay.row(), s.substr(line.first, line.second - line.first));
+      u.tooltip(s);
+    }
   };
-  auto &controller = auto_colliders();
+  if (!saved && fit.parts.empty() && !controller.pending(g.id) && !controller.busy()) {
+    message(CollisionChoices(g).bounds ? "Trigger only. No solid collision." : "No collider. A preview alone has no collision.");
+    if (u.button(lay.row(), "Add Box Collider")) {
+      g.add<ColliderComponent>();
+      mark_changed("Add Box Collider");
+      invalidate_wires();
+      clear();
+      return;
+    }
+    u.tooltip("Fit a single Box Collider to this mesh. For multiple shapes, generate and apply a preview instead.");
+  }
   const auto *body = g.get<Rigidbody>();
   const bool moving_body = body && body->enabled;
   // Match Jolt dispatch even for a malformed record missing the separator.
@@ -123,13 +454,16 @@ void Editor::draw_compound_tools(GameObject &g, ui::Layout &lay) {
       std::vector<ColliderPart> active;
       if (saved) compound_parts(g, active);
       message(ac123::applied_label(saved != nullptr, (int)active.size()));
-      if (active.empty() && !moving_body) message("Static meshes may use triangle fallback in Play.");
+      if (saved && !saved->enabled) message("Collision disabled for Play.");
+      else if (saved && active.empty() && !moving_body) message("Refit the compound before Play.");
     }
     if (controller.options.advanced) {
       u.push_id("advanced");
       const auto before = controller.overlay.mode;
+      const bool visible = controller.overlay.visible;
+      if (u.button(lay.row(), "Select Volumes")) vg124::open_editor(*this, vg124::EditorPage::Pick);
       ac123::draw_inspector(*this, u, lay, g.id, compound_index_);
-      if (before != controller.overlay.mode) invalidate_wires();
+      if (before != controller.overlay.mode || visible != controller.overlay.visible) invalidate_wires();
       u.pop_id();
       return;
     }
@@ -140,14 +474,19 @@ void Editor::draw_compound_tools(GameObject &g, ui::Layout &lay) {
       std::vector<ColliderPart> current;
       if (compound_parts(g, current))
         message(strprintf("%d collision parts saved", (int)current.size()));
+      else if (!saved->enabled)
+        message("Collision disabled for Play.");
       else if (moving_body)
         message("Legacy compounds require a static mesh.");
       else
-        message("No active fit. Enable or refit. Rendered meshes can use triangle collision in Play.");
+        message("No active fit. Refit before Play.");
     }
     if (moving_body) message("For a Rigidbody, use Moving Objects in Advanced Preview.");
     else if (!advanced_saved) {
-      u.int_field(u.id("auto_limit"), field("Part limit"), compound_limit_, 1, kCompoundLimit);
+      int budget = compound_limit_ == kCompoundLimit ? 0 : compound_limit_;
+      if (u.int_field(u.id("auto_limit"), field("Parts (0 auto)"), budget, 0, kCompoundLimit))
+        compound_limit_ = budget ? budget : kCompoundLimit;
+      u.tooltip("Zero uses as many parts as needed. Enter a positive budget to limit this fit.");
       u.float_field(u.id("auto_pad"), field("Padding"), compound_padding_, 0.005f, 0, 1);
       if (u.button(lay.row(), "Preview Colliders")) {
         clear();
@@ -159,12 +498,12 @@ void Editor::draw_compound_tools(GameObject &g, ui::Layout &lay) {
         u.redraw = true;  // also show a refusal
         return;
       }
-      u.tooltip("Use closed shells on a static mesh. Inspect green saved shapes and amber preview wires in the Scene.");
+      u.tooltip("Use closed shells on a static mesh. Red wires show the basic preview. Saved wires stay green.");
     }
     if (u.button(lay.row(), "Advanced Preview")) {
       clear();
       controller.options.advanced = true;
-      if (controller.overlay.mode == ac123::OverlayMode::Off) controller.overlay.mode = ac123::OverlayMode::Collision;
+      if (controller.overlay.mode == ac123::OverlayMode::Off) controller.overlay.mode = ac123::OverlayMode::XRay;
       u.redraw = true;
       return;
     }
@@ -195,7 +534,9 @@ void Editor::draw_compound_tools(GameObject &g, ui::Layout &lay) {
     compound_status_ = "Mesh changed. Preview again.";
     return;
   }
-  if (fit.sampled) message("Approximate 8-cell fit. Check thin walls and openings.");
+  if (u.toggle_row(lay.row(), "Show Preview", compound_preview_visible_)) invalidate_wires();
+  u.tooltip("Hide or show the pending shapes without applying or discarding them.");
+  if (fit.sampled) message("Approximate fit. Check edges, thin walls and openings.");
   if (fit.padding > 0) message("Padding can close gaps. Check passages.");
   int covered = 0;
   const size_t stride = std::max<size_t>(1, (mesh->positions.size() + 511) / 512);
@@ -208,7 +549,18 @@ void Editor::draw_compound_tools(GameObject &g, ui::Layout &lay) {
         break;
       }
   }
-  message(strprintf("%d shapes / %d limit. %d of %d sampled vertices uncovered.", (int)fit.parts.size(), fit.limit, samples - covered, samples));
+  const auto budget = fit.limit == kCompoundLimit ? std::string("Auto") : strprintf("%d limit", fit.limit);
+  message(strprintf("%d shapes / %s. %d of %d sampled vertices uncovered.", (int)fit.parts.size(), budget.c_str(), samples - covered, samples));
+  if (u.button(lay.row(), saved ? "Replace Compound" : "Apply Compound")) {
+    if (apply_compound(g, fit, compound_status_)) {
+      mark_changed("Apply Compound Colliders");
+      clear();
+    }
+    return;
+  }
+  u.tooltip("Save the previewed collision shapes on this object in one Undo step.");
+  if (u.button(lay.row(), "Cancel Preview")) return clear();
+  u.tooltip("Discard this preview and keep the saved collision shapes.");
   const int old = compound_index_;
   u.int_field(u.id("auto_part"), field("Part"), compound_index_, 1, (int)fit.parts.size());
   compound_index_ = std::clamp(compound_index_, 1, (int)fit.parts.size());
@@ -243,33 +595,41 @@ void Editor::draw_compound_tools(GameObject &g, ui::Layout &lay) {
     p.manual = true;
     invalidate_wires();
   }
-  if (u.button(lay.row(), saved ? "Replace Compound" : "Apply Compound")) {
-    if (apply_compound(g, fit, compound_status_)) {
-      mark_changed("Apply Compound Colliders");
-      clear();
-    }
-    return;
-  }
-  u.tooltip("Save the previewed collision shapes on this object in one Undo step.");
-  if (u.button(lay.row(), "Cancel Preview")) clear();
-  u.tooltip("Discard this preview and keep the saved collision shapes.");
 }
 
-/* Each collider as a green wire (Unity's colour for them), over the mesh. */
+/* Basic previews contain only solids. Outside preview, keep the usual green Scene wires. */
 void Editor::draw_colliders() {
+  const auto *focus = active_object();
   scene_->for_each([&](GameObject &g) {
     const auto &fit = compound_preview_;
     const bool preview = g.id == fit.owner && !fit.parts.empty() && notice_revision_ == compound_revision_ && is_selected(g.id) && !playing_;
+    const bool inspecting = &g == focus;
+    // Draw a faint silhouette behind the ordinary depth-tested edge. Keep
+    // other rooms out of the foreground when inspecting a large scene.
+    auto line = [&](Vec3 a, Vec3 b, uint32_t color) {
+      if (inspecting || preview) scene_r3d_.line(a, b, Color::hex(color, 75), false);
+      scene_r3d_.line(a, b, color, true, 3e-4f);
+    };
     if ((preview || g.get<CompoundColliderComponent>()) && g.active_in_hierarchy()) {
       const auto *mesh = g.evaluated_mesh();
       const bool current = preview && mesh && !g.evaluation_pending(0) && mesh->uid.v == fit.mesh_uid && mesh->version == fit.mesh_version;
+      if (current && !compound_preview_visible_) return;
+      const auto *compound = g.get<CompoundColliderComponent>();
+      if (!current && compound && !g.get<ColliderComponent>() && compound->data.compare(0, 3, "cc2") == 0) {
+        if ((inspecting || (compound->managed_trigger && focus && g.parent == focus)) && !auto_colliders_.pending(g.id)) {
+          ac123::Compound set;
+          if (ac123::installed_compound(g, set))
+            ac123::draw_saved_wires(scene_r3d_, g.world_matrix(), set);
+        }
+        return;
+      }
       std::vector<ColliderPart> saved;
       if (!current) compound_parts(g, saved);
       const auto &parts = current ? fit.parts : saved;
       for (const auto &p : parts) {
-        const auto color = Color::hex(current ? 0xFFBD4D : 0x7CFC6C, 230);
+        const auto color = current ? ac123::preview_wire_color(false, 230) : Color::hex(0x7CFC6C, 230);
         auto pt = [&](Vec3 v) { return g.world_matrix().point(p.center + p.rotation.rotate(v)); };
-        auto edge = [&](Vec3 a, Vec3 b) { scene_r3d_.line(pt(a), pt(b), color, true, 3e-4f); };
+        auto edge = [&](Vec3 a, Vec3 b) { line(pt(a), pt(b), color); };
         if (!p.shape) {
           for (int i = 0; i < 8; i++) {
             auto corner = [&](int j) { return p.size * Vec3(j & 1 ? 0.5f : -0.5f, j & 2 ? 0.5f : -0.5f, j & 4 ? 0.5f : -0.5f); };
@@ -303,13 +663,18 @@ void Editor::draw_colliders() {
       }
     }
     const ColliderComponent *c = g.get<ColliderComponent>();
-    if (!c || !c->enabled || !g.active_in_hierarchy() || c->shape == (int)ColliderShape::Mesh) return;
-    const Mesh *shape = collider_wire(g, *c);
+    if (!c || !c->enabled || !g.active_in_hierarchy()) return;
+    const bool mesh = c->shape == (int)ColliderShape::Mesh;
+    // Dynamic Mesh colliders are cooked as hulls. Source triangles could
+    // falsely suggest an opening in a moving wall.
+    const auto *body = mesh ? g.get<Rigidbody>() : nullptr;
+    if (mesh && (!inspecting || (body && body->enabled))) return;
+    const Mesh *shape = mesh ? g.evaluated_mesh() : collider_wire(g, *c);
     if (!shape) return;
     const Mat4 &w = g.world_matrix();
     const uint32_t col = Color::hex(0x7CFC6C, is_selected(g.id) ? 255 : 160);
     for (const auto &e : shape->edge_cache())
-      scene_r3d_.line(w.point(shape->positions[e.first]), w.point(shape->positions[e.second]), col, true, 3e-4f);
+      line(w.point(shape->positions[e.first]), w.point(shape->positions[e.second]), col);
   });
 }
 
@@ -419,7 +784,8 @@ void Editor::add_collider_item(GameObject &g, const Mesh &m, const ExportItem &i
     }
     return;
   }
-  const std::string name = c && c->enabled ? collider_export_name(o.collider_names, c->shape, object) : "";
+  if (!c || !c->enabled || c->shape < 0 || c->shape > int(ColliderShape::Mesh)) return;
+  const std::string name = collider_export_name(o.collider_names, c->shape, object);
   if (name.empty()) return;
   std::shared_ptr<Mesh> shape = collider_mesh(*c, m);
   if (!shape) return;

@@ -218,9 +218,23 @@ rem cl /Fo and the incremental builder both key objects by basename. Give
 rem nested sources distinct translation units even for jobs.cpp, test_editor.cpp etc.
 set "AC_DIR=build\ac123_%CONFIG%"
 if not exist "%AC_DIR%" mkdir "%AC_DIR%" || exit /b 1
+set "FLAGS=%FLAGS% /I%AC_DIR%"
+type nul > "%AC_DIR%\vg124_groups.inc" || exit /b 1
 set "TEST_SRC=@%OBJ%\tests.rsp"
 > "%OBJ%\tests.rsp" (
   for %%f in (tests\*.cpp) do echo %%f
+  for /f %%f in ('dir /b /on tests\vg124\test_????.cpp 2^>nul ^| findstr /r /x "test_[0-9][0-9][0-9][0-9]\.cpp"') do (
+    set "stem=%%~nf"
+    >> "%AC_DIR%\vg124_groups.inc" echo VG124_TEST^(!stem:~5!^)|| exit /b 1
+    > "%AC_DIR%\vg124_%%f" echo #include "../../tests/vg124/%%f"|| exit /b 1
+    echo %AC_DIR%\vg124_%%f
+  )
+  for %%d in (journeys baked accessibility) do (
+    for %%f in (tests\vg124\%%d\*.cpp) do (
+      > "%AC_DIR%\vg124_%%d_%%~nxf" echo #include "../../%%f"|| exit /b 1
+      echo %AC_DIR%\vg124_%%d_%%~nxf
+    )
+  )
   for %%f in (tests\ac123\test_*.cpp) do (
     > "%AC_DIR%\ac123_%%~nxf" echo #include "../../%%f"|| exit /b 1
     echo %AC_DIR%\ac123_%%~nxf
@@ -228,10 +242,20 @@ set "TEST_SRC=@%OBJ%\tests.rsp"
 )
 set "STRESS_SRC=stress\stress_main.cpp"
 if exist stress\ac123\stress_ac123.cpp set "STRESS_SRC=%STRESS_SRC% stress\ac123\stress_ac123.cpp"
+for %%f in (stress\vg124\*.cpp) do (
+  > "%AC_DIR%\vg124_stress_%%~nxf" echo #include "../../%%f"|| exit /b 1
+  set "STRESS_SRC=!STRESS_SRC! %AC_DIR%\vg124_stress_%%~nxf"
+)
 set SRCRSP=%OBJ%\sources.rsp
 > "%SRCRSP%" (
   for %%d in (core image render scene texture editor research platform deps) do (
     for %%f in (src\%%d\*.cpp) do echo %%f
+  )
+  for %%d in (scene editor render) do (
+    for %%f in (src\%%d\vg124\*.cpp) do (
+      > "%AC_DIR%\vg124_%%d_%%~nxf" echo #include "../../%%f"|| exit /b 1
+      echo %AC_DIR%\vg124_%%d_%%~nxf
+    )
   )
   for %%d in (scene editor) do (
     for %%f in (src\%%d\ac123\*.cpp) do (

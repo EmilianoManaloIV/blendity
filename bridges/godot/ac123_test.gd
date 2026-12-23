@@ -38,6 +38,7 @@ func run() -> void:
 	stream.feed(FileAccess.get_file_as_bytes("res://ac123.jsonl"))
 	while stream.pending_bytes():
 		packets.append(stream.next_message()[0])
+	check(JSON.parse_string(hello.get_string_from_utf8()).ac.parts == 65535, "full part offer")
 	var stone := PhysicsMaterial.new()
 	stone.friction = 0.7
 	var previous = ProjectSettings.get_setting("blendity/physics_materials", null)
@@ -55,6 +56,23 @@ func run() -> void:
 	if not jamb:
 		quit(1)
 		return
+	var large: Dictionary = packets[0].duplicate(true)
+	large.id = 869
+	large.parts.clear()
+	for i in 156:
+		var box: Dictionary = packets[0].parts[0].duplicate(true)
+		box.part = str(i + 1)
+		box.center = [100 + i, 1, 0]
+		large.parts.append(box)
+	link.apply({"t":"object", "id":869, "kind":"mesh"}, PackedByteArray())
+	stream.feed((JSON.stringify(large) + "\n").to_utf8_buffer())
+	link.apply(stream.next_message()[0], PackedByteArray())
+	await physics_frame
+	var big = ray(Vector3(255,1,0))
+	check(big is StaticBody3D and big.get_child_count() == 156, "last of 156 boxes collides")
+	link.apply({"t":"colliderSet","v":2,"id":869,"seq":"2","op":"remove"}, PackedByteArray())
+	await physics_frame
+	check(not ray(Vector3(255,1,0)), "large set retired")
 	var manual := Node3D.new()
 	jamb.add_child(manual)
 	send(1)
@@ -107,8 +125,60 @@ func run() -> void:
 	check(not ray(Vector3(-0.75,1,0)) and ray(Vector3(0.75,1,0)) != null, "zero mask excludes queries")
 	await check_mixed_children()
 	await check_owner_tokens()
+	await check_collision_choices()
 	print("AC2 failures ", failures)
 	quit(int(failures > 0))
+
+
+func check_collision_choices() -> void:
+	var empty := PackedByteArray()
+	var obj := {"t":"object", "id":871, "kind":"mesh", "position":[50,0,0]}
+	link.apply({"t":"sync"}, empty)
+	link.apply(obj, empty)
+	var mixed: Dictionary = packets[0].duplicate(true)
+	mixed.id = 871
+	mixed.parts[1].trigger = true
+	link.apply(mixed, empty)
+	await physics_frame
+	var solid := Vector3(49.25, 1, 0)
+	var volume := Vector3(50.75, 1, 0)
+	check(ray(solid) is StaticBody3D and ray(volume, 1, true) is Area3D, "mixed choices")
+	var partial := mixed.duplicate(true)
+	partial.seq = "2"
+	partial.parts = [mixed.parts[1]]
+	link.apply(partial, empty)
+	await physics_frame
+	check(not ray(solid) and ray(volume, 1, true) is Area3D and not ray(volume), "only trigger remains")
+	partial.seq = "3"
+	partial.parts = [mixed.parts[0]]
+	link.apply(partial, empty)
+	await physics_frame
+	check(ray(solid) is StaticBody3D and not ray(volume, 1, true), "only solid remains")
+	link.apply({"t":"colliderSet", "v":2, "id":871, "seq":"4", "op":"remove"}, empty)
+	link.apply(mixed, empty)
+	await physics_frame
+	check(not ray(solid) and not ray(volume, 1, true), "disable both and ignore older set")
+	mixed.seq = "5"
+	link.apply(mixed, empty)
+	await physics_frame
+	check(ray(solid) is StaticBody3D and ray(volume, 1, true) is Area3D, "re-enable both")
+	obj.hasCollider = false
+	link.apply(obj, empty)
+	await physics_frame
+	check(not ray(solid) and not ray(volume, 1, true), "owner disables both roles")
+	link.apply({"t":"collider","id":871,"shape":"box","center":[0,0,0],"size":[1,1,1]}, empty)
+	await physics_frame
+	var center := Vector3(50, 0, 0)
+	check(ray(center) is StaticBody3D, "single box before reconnect")
+	link.apply({"t":"sync"}, empty)
+	link.apply(obj, empty)
+	link.apply({"t":"sync_end"}, empty)
+	await physics_frame
+	check(not ray(center), "reconnect with single box disabled")
+	mixed.seq = "1"
+	link.apply(mixed, empty)
+	await physics_frame
+	check(ray(solid) is StaticBody3D and ray(volume, 1, true) is Area3D, "reconnect accepts fresh choices")
 
 
 func check_mixed_children() -> void:

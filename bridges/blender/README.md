@@ -73,8 +73,17 @@ This is metadata only. No compound rigid bodies or preview objects are created. 
 
 ### Version 2 snapshots
 
+Updated Live Link peers accept more than 64 parts on a single owner. Each v2 snapshot must fit in one 1 MiB message. Reconnect after updating both ends. Older peers may still restrict the part count.
+
 The bridge advertises metadata mode. For a v2 set, parse the same property as JSON and look for `t` equal to `colliderSet` and `v` equal to 2. The snapshot keeps the owner ID, sequence, source fingerprint, motion and complete local parts. Keep decimal string IDs intact. Hull vertices are part-local, with zero-based triangle indices. Apply the part rotation and centre before the linked object's transform.
 
 Motion, triggers, physics materials, layers and masks are recorded only. Blender does not simulate them. A newer removal or unavailable record clears the property. A conflicting sequence or malformed v2 event stops the connection for a fresh sync. The last saved data may be stale until then.
 
 Run `blender -b --factory-startup --python-exit-code 1 -P bridges/blender/ac123_test.py` to replay replacements and deletion across a temporary file save and reopen.
+
+### Volume groups (1.2.4)
+
+Select a linked object and expand **Object Properties → Blendity Volume Groups**. Group IDs distinguish matching names. Each entry lists the profile IDs, received purposes and keys, and only the members on this object. Unresolved profiles have no received effect. The bridge stores these records as version 1 JSON in the reserved object property `blendity_vg1`. Analytic coordinates remain in Blendity owner-local metres. Trigger references require a matching AC2 source and trigger part.
+
+Saving the .blend keeps the last received metadata offline. A new sync replaces it, including when connecting to an older sender without groups. Removal or loss of an owner retires the affected group across linked objects. Blender does not run gameplay, open profile assets or create physics from these records. Run `vg124_test.py` with Python for protocol checks or with factory background Blender for save and reopen coverage.
+To bound memory use, the bridge rejects a group if copying its shared settings across its owners would exceed 16 MiB. The console reports rejected groups.

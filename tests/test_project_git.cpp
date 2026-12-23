@@ -214,6 +214,57 @@ void run_project_git_tests() {
     CHECK(!s.run(s.request(Op::Manifest)).ok);
   });
 
+  test("Project Git distinguishes cached origin tips and explicitly tracks a remote branch", [] {
+    Scratch s("git-tracking");
+    if (!s.seed()) return;
+    auto base = s.status();
+    CHECK(!base.has_origin);
+    if (!s.git({"remote", "add", "origin", "https://github.com/artist/scratch.git"}) ||
+        !s.git({"update-ref", "refs/remotes/origin/scene/next", "HEAD"}) ||
+        !s.git({"symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/scene/next"}) ||
+        !s.git({"tag", base.branch})) return;
+    auto list = s.run(s.request(Op::Branches));
+    CHECK(list.ok && list.has_origin && list.branch == base.branch && list.text == base.branch + "\n");
+    CHECK(list.branches.size() == 2);
+    if (list.branches.size() != 2) return;
+    CHECK(list.branches[0].current && !list.branches[0].remote);
+    CHECK(list.branches[1].remote && list.branches[1].name == "scene/next" &&
+          list.branches[1].oid == base.head_oid && list.branches[1].selectable);
+    auto q = s.request(Op::SwitchBranch, list);
+    q.branch = "scene/next";
+    CHECK(!s.run(q).ok);
+    q.remote_branch = true;
+    if (!s.git({"update-ref", "-d", "refs/remotes/origin/scene/next"})) return;
+    CHECK(s.run(q).stale && s.status().branch == base.branch);
+    if (!s.git({"update-ref", "refs/remotes/origin/scene/next", "HEAD"})) return;
+    q.snapshot = s.status().snapshot;
+    s.put("scene.txt", "dirty\n");
+    CHECK(s.run(q).stale);
+    q.snapshot = s.status().snapshot;
+    CHECK(!s.run(q).ok && s.read("scene.txt") == "dirty\n");
+    s.put("scene.txt", "base\n");
+    q.snapshot = s.status().snapshot;
+    CHECK(s.run(q).ok);
+    auto tracked = s.status();
+    CHECK(tracked.ok && tracked.branch == q.branch);
+    CHECK(std::any_of(tracked.branches.begin(), tracked.branches.end(), [](const pg::BranchInfo& b) {
+      return b.current && b.upstream == "origin/scene/next";
+    }));
+    CHECK(std::any_of(tracked.branches.begin(), tracked.branches.end(), [](const pg::BranchInfo& b) {
+      return b.remote && !b.selectable;
+    }));
+    q.snapshot = tracked.snapshot;
+    CHECK(!s.run(q).ok);
+    CHECK(s.network.empty());
+  });
+  test("Project Git reports an unsupported origin without exposing its URL", [] {
+    Scratch s("git-origin-state");
+    if (!s.seed() || !s.git({"remote", "add", "origin", "https://example.invalid/artist/project"}) ||
+        !s.git({"update-ref", "refs/remotes/origin/remote-only", "HEAD"})) return;
+    auto r = s.status();
+    CHECK(r.ok && r.has_origin && r.origin_url.empty());
+    CHECK(r.branches.size() == 2 && !r.branches.back().selectable);
+  });
   test("Project Git protects branch switching and fast-forwards a clean reviewed project", [] {
     Scratch s("git-branches");
     if (!s.seed()) return;

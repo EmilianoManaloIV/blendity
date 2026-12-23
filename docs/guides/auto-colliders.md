@@ -2,6 +2,28 @@
 
 A wall needs to stop a player while its doorway lets them through. A compound collider uses several simple shapes on one object to do both. Check the empty space as carefully as the solid surfaces.
 
+## Estimate collision cost
+
+Select a static mesh and use **Auto Fit Collision** in **Inspector > Auto Colliders**. For several meshes, **Auto Fit Unassigned** only touches objects without assigned colliders. Select the whole Blockout result first. Check the report after applying, then inspect openings in Play. Undo restores the previous state.
+
+Auto compares a zero-padding fit against the evaluated triangle count. It prefers one exact shape. For exact compounds it budgets eight exposed triangles per shape, including joined stair treads. This favors repeated contacts. If most queries are rays, compare a Mesh override on your target platform. These are estimates of relative work. Actual performance depends on the physics engine, how many contacts occur and the spatial distribution of shapes. A sampled fit or a failed decomposition favors the static mesh. A positive part budget can therefore change the choice.
+
+For example, the 20 treads of an L stair replaced 171 triangles in the Northlight test scene. The previous estimate chose Mesh. The new estimate keeps the treads. In Unity 2022.3.22f1 Play Mode, the combined straight, L and U stair test took 13.3% less simulation time with boxes. In a larger mix of 27 objects, simulation took 10.5% less time while downward rays took 5.8% longer than the previous choices. The new selection matched hand tuning on that subset.
+
+These are median paired changes from 12 rounds with 96 moving spheres on matching surfaces. The test rebuilt static shapes directly in Unity. It excluded cooking, rendering and transfer. See the transfer requirements below before using a large compound in another editor.
+
+This is an authoring action. It leaves existing single colliders, disabled, manual and advanced sets and moving bodies alone. Use the switches below to override its decision. Recheck the fit after editing the geometry. Live Link support differs between receivers, particularly for triangle meshes, mixed sensors and solids, and compounds above the transport limit.
+
+## Choose collision per object
+
+Select one completed mesh or Blockout result. Open **Inspector > Auto Colliders** outside Play and Edit Mode. Finish or cancel any preview.
+
+- **Trigger Box** creates a nonblocking bounds sensor for a static object. Move or scale the Trigger Box child to cover just the desired area. The box keeps that size when you edit the source. For advanced sets with existing triggers, **Trigger Volumes** toggles those saved parts.
+- **Primitive Colliders** applies a basic fit or restores saved solids. Use **Preview Colliders** first to inspect gaps. An object with a Rigidbody starts with a single box. Sets containing convex hulls use **Solid Shapes**.
+- **Mesh Collider** uses the triangles of a static object. Use it for shapes that simple fits cannot preserve. It replaces solid contacts while keeping the previous shapes available. Turn off embedded advanced triggers first. A separate Trigger Box can stay active. To restore a trigger-only set, turn Mesh off and turn Trigger Volumes back on. If there was no prior fit, **Box Collider** replaces the mesh with one box, which may close openings.
+
+Turn off unused categories to remove their contacts. Preview visibility only changes what you see. Check the saved fit after changing the mesh. For a lightweight scene start with the fewest shapes that preserve the route and check the result in Play.
+
 ## Start with a crate
 
 Use a scratch project. Save your work before **File > New Scene**. In each new scratch scene, delete the starter **Utah Teapot** and **Plane** in the Hierarchy so they cannot overlap the example. Press **Ctrl+K**, search for **Console** and open it. Run `create Cube`. Select only the new cube in the Hierarchy. Outside Play and Edit Mode, run `position 10 0 0`. Frame the selection in the Scene view. Open **Inspector > Auto Colliders**.
@@ -12,9 +34,33 @@ Use a scratch project. Save your work before **File > New Scene**. In each new s
 4. Click **Cancel and Return to Basic**. Check that nothing new was applied. Reopen **Advanced Preview**, repeat the settings and choose **Generate Preview**, then **Apply Pending Parts**. Undo once and check that the previous state returns. Preview and apply again.
 5. Save the scene, reopen it and select the cube. Look for **Advanced compound saved. Check before Play.** Click **Check Applied Geometry**. Expect a part count and **Geometry matches.** This checks the saved geometry, competing single Collider and Rigidbody compatibility. It cannot confirm Play contacts. If you see **Jolt skips this object**, use the repair table before testing. A preview alone is temporary. Repeat this apply and reopen check for each example below.
 
-For a basic fit on a fresh mesh, choose **Cancel and Return to Basic** if advanced controls are open. Use **Preview Colliders**. Amber wires show the proposal and green wires show saved parts. Select **Part** and adjust **Center** or **Size** on a box to make a manual override. **Cancel Preview** discards it. **Apply Compound** or **Replace Compound** commits the whole set in one Undo step. Save a copy before replacing manual work.
+In the advanced **Collision** preview, red outlines show solid collision and green outlines show trigger volumes. The legend counts each type. These colors apply only to the preview.
+
+**Show Preview** hides or restores a pending preview without discarding edits. A preview alone never creates contacts. For a single shape, choose **Add Box Collider** on a mesh with no collider. For multiple shapes, apply the fit instead. Play requires an enabled collider component.
+
+**Collision Enabled** switches the saved collider off or on for Play. It controls the same setting as the checkbox in the component header. It preserves the saved shapes and supports Undo. Apply any pending edits first because changing a saved component invalidates the preview. To delete the component, use its header menu and choose **Remove Component**. A single Collider takes priority over a compound, even when the single Collider is disabled.
+
+For a basic fit on a fresh mesh, choose **Cancel and Return to Basic** if advanced controls are open. Use **Preview Colliders**. Red wires show the proposal. After you apply or cancel, saved collider wires retain their usual green color. Select **Part** and adjust **Center** or **Size** on a box to make a manual override. **Cancel Preview** discards it. **Apply Compound** or **Replace Compound** commits the whole set in one Undo step. Save a copy before replacing manual work.
+
+## Fit a group of rooms
+
+Keep **Parts (0 auto)** at zero to let Basic or Architecture use enough shapes for the openings. A positive value sets a budget per object. In a batch, **Scene (0 auto)** controls the total count. Simulation cost, fitting work and scene record size still have separate safeguards.
+
+For a large layout, check a doorway in both directions. Check that a taller player encounters its lintel and that the floor and window sill block movement. The volume of air inside a room stays empty. Add a separate trigger if you need to detect entry.
+
+Update both Blendity and your Live Link bridge to transfer compounds above 64 parts. Unity, Godot and Unreal receive supported native shapes. Blender stores collision metadata. The complete owner must fit the negotiated message budget (at most 1 MiB for v2). Older receivers can still advertise a smaller limit. If a set is unavailable, split the structure into separate objects, refit each and check the seams.
+
+Select room pieces or a folder in the Hierarchy. Under **Inspector > Auto Colliders**, check the proposed scope and choose **Select Blockout Result** or **Select Blockout Results**. The result includes the complete walls and cuts of each owning Blockout. Selecting two children of one Blockout targets that mesh once. To fit only a subset, keep that subset in a separate Blockout.
+
+- For one static Blockout with rectangular rooms choose **Preview Colliders**, leave padding at zero and inspect the walls and doorways. Choose **Apply Compound** near the top of the successful preview. **Replace Compound** is shown for an existing basic fit. You can keep editing the rooms without baking.
+- For several result meshes choose **Architecture** and **Preview Selected Objects**. Check the ready rows you want, then click **Apply Checked Objects**. Failed rows stay unchanged. A failed preview has no Apply action.
+- If you edit a piece during preview, wait for the rebuild and preview again. If a room has a sloped or ambiguous boundary, try **Advanced Preview**. A static mesh can instead use a single **Collider** with **Shape** set to **Mesh**.
 
 ## Keep a doorway open
+
+Select the wall or room in the Hierarchy. In the Scene view the active collider's hidden edges are faint and exposed edges are brighter. The X-ray preview keeps the mesh visible. Choose the isolated collision view to remove the background. The wire display does not change what a player can walk through.
+
+For a building, give each wall and floor that needs contact an explicit collider. A single solid box around a room blocks its interior. Keep separate shapes on each jamb and above the doorway, then walk through from both sides. For a large world, inspect one section at a time and test the seams between sections. See [Transfer collision shapes](collider-transfer.md) for engine limitations.
 
 Start another new scene. In the Console run one line at a time. Keep each new selection so the second room joins the first and the door cuts their shared wall. Keep the pointer over the Console while adding the door. Wait for each rebuild before continuing.
 
@@ -50,6 +96,10 @@ blockout add stairs l 1 3 2 8
 blockout bake
 ```
 
+For simple boxes, keep a filled L stair or spiral as the only piece in its own live Blockout. Use **Preview Colliders** in Basic with automatic parts and zero padding. On an exact build without modifiers, the L landing includes the last lower tread. Each spiral tread uses three rotated boxes, with one more box for the post. Check their corners from above. They extend past the curved edges, especially near the post. Use Mesh collision if those clearances matter. Steps turning more than 45 degrees each and open L flights use the ordinary mesh fitting path.
+
+To walk the result in Jolt Play, use a PlayerController with a kinematic Rigidbody, gravity and an upright, centered Capsule Collider. For example, use radius 0.30 m, height 1.80 m and speed 1.4 m/s. Start the center 0.905 m above the approach. W and S move forward and backward, A and D turn. Try both directions through the landing. Step up is set to 0.23 m and floor following reaches down 0.32 m. Clearance, tread depth and speed also affect traversal.
+
 Choose **Stairs** in the advanced controls. Use the same player dimensions. Generate the preview and choose **Collision**. Inspect the side profile of both flights, then look down on the quarter turn. Each flight rises 1.5 m in eight steps, about 0.188 m per step. Check your player's step height for individual treads or slope limit for a continuous ramp. Watch for a lip at the first tread, a gap at the landing or a shape cutting across the inside corner.
 
 ## Check the result in motion
@@ -65,13 +115,13 @@ The dependency-free simulator ignores advanced compound contacts, triggers, filt
 | Single Collider kept. Remove it first. | Keep the original. Work on a duplicate and remove its single Collider only if you want to replace it. |
 | Check openings. Reduce padding if blocked. | Reduce padding and preview again. Inspect narrow openings from both sides. |
 | Sampled fit. Inspect thin walls and gaps. | Check thin walls for holes and empty space for excess collision. Zero missed samples can still hide a blocked door. |
-| The object needs more parts | Increase the part limit up to 64 if the scene budget allows. Otherwise split the mesh into simpler closed pieces and check their seams. |
+| The object needs more parts | Set **Parts (0 auto)** to zero or increase the budget. If fitting still exceeds available resources, split the mesh into simpler closed pieces and check their seams. |
 | Check saved compounds and scene budget. | Check existing sets for errors. Simplify collision across the scene to reduce total parts and simulation cost. Raising one object's limit can make this worse. |
 | Cannot safely refit this saved set. Use its original tools. | Keep the saved version and its manual parts. Revisit the basic controls for a basic fit. Experiment with a separate copy. |
 | Inputs changed. Preview again. / Stale preview. Generate again. | Wait for modifiers to finish, reselect the mesh and request a fresh fit. Even an automatic refit needs review before applying. |
 | Jolt skips this object. | For an enabled advanced compound, expect no automatic triangle fallback. Refit stale geometry. Match an enabled Rigidbody with Moving Objects or use a static mesh with the body disabled. Check again before Play. |
-| No active fit (basic) | Enable or refit the basic compound. A rendered static mesh can still collide as triangles, masking missing basic parts. |
-| Inactive. Enable or refit the saved compound. | A disabled advanced compound on a static mesh may leave triangle collision active. Enable it and check the geometry again. |
+| No active fit (basic) | Refit the basic compound before Play. |
+| Inactive. Enable or refit the saved compound. | Turn on **Collision Enabled** and check the geometry again. |
 | Play cannot resolve named physics materials. | For a static object, preview it individually. Unlock the affected part and clear **Material** to inherit before applying. |
 | Play cannot resolve saved materials. | For a static batch, edit the affected object individually. For a moving object, keep the original. On a duplicate, return to basic controls, remove the compound and refit with **Moving Objects**. |
 | Added or split parts may prevent later refits. | Save a separate scene before splitting. If refitting fails, return to that copy to preserve the original part associations. |

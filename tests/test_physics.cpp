@@ -2,6 +2,7 @@
 // blendity_tests: the physics tests (task 0177: one file a subsystem; the groups keep their rounds' order).
 #include "test_common.h"
 #include "../src/scene/humanoid.h"
+#include "../src/scene/blockout_object.h"
 
 namespace {
 void fit_box(Mesh &m, Vec3 center, Vec3 size) {
@@ -45,6 +46,442 @@ void step_fit_scene(Scene &s) {
 }  // namespace
 
 static void physics_tests() {
+  test("1003: isolated L and spiral Blockouts fit both turns with simple boxes and persist", [] {
+    if (!blockout::crisp_available()) return (void)std::printf("    skipped (exact Blockout required)\n");
+    Editor ed;
+    ed.init_headless(800, 500);
+    ed.viewport_device_for_test(1);
+    auto &scene = ed.scene();
+    struct Stair { uint64_t id; bool spiral; float sign; };
+    std::vector<Stair> stairs;
+    for (bool spiral : {false, true}) for (float sign : {-1.f, 1.f}) {
+      auto *g = scene.create(spiral ? "Spiral" : "Landing");
+      g->set_local_position({sign * 10, 0, spiral ? 10.f : -10.f});
+      g->add<Blockout>();
+      auto *p = scene.create("Flight", g)->add<BlockoutPiece>();
+      blockout_preset_defaults(*p, spiral ? kPresetSpiral : kPresetStairsL);
+      if (spiral) blockout_preset_numbers(*p, {2.25f, .25f, 3.5f, 20, sign * 270});
+      else {
+        blockout_preset_numbers(*p, {2, 3.5f, 3.5f, 10});
+        p->turn_left = sign < 0;
+      }
+      p->fill_under = true;
+      stairs.push_back({g->id, spiral, sign});
+    }
+    ed.commit_change("Build isolated staircases");
+    ed.command("blockout wait");
+    ed.step_frame_headless();
+    std::string error;
+    for (const auto &stair : stairs) {
+      auto *g = scene.find(stair.id);
+      CHECK(g && g->evaluated_mesh());
+      if (!g || !g->evaluated_mesh()) continue;
+      // The landing contains the first flight's last tread. A spiral has
+      // three radial boxes per tread and a separate central post.
+      const int count = stair.spiral ? 61 : 20;
+      ColliderFit fit;
+      CHECK(!preview_compound(*g, count - 1, 0, fit, error));
+      CHECK(fit.parts.empty() && !g->get<CompoundColliderComponent>());
+      CHECK(preview_compound(*g, count, 0, fit, error));
+      CHECK(fit.parts.size() == size_t(count) && fit.sampled == stair.spiral);
+      CHECK(apply_compound(*g, fit, error));
+    }
+    Scene loaded;
+    CHECK(load_scene_text(save_scene_text(scene), loaded, error));
+    for (const auto &stair : stairs) {
+      auto *g = loaded.find(stair.id);
+      std::vector<ColliderPart> parts;
+      CHECK(g && compound_parts(*g, parts));
+      CHECK(parts.size() == (stair.spiral ? 61u : 20u));
+      if (parts.empty()) continue;
+      for (const auto &part : parts) CHECK(part.shape == 0 && !part.manual);
+      auto occupied = [&](Vec3 point) {
+        for (const auto &part : parts) if (collider_contains(part, point)) return true;
+        return false;
+      };
+      if (stair.spiral) CHECK(occupied({0, 3.4f, 0}));
+      else CHECK(occupied({0, 1.74f, 4.5f}));
+      for (int i = 0; i < 20; ++i) {
+        const float angle = stair.sign * (i + .5f) * 13.5f * kDeg2Rad;
+        Vec3 center = stair.spiral ? Vec3(1.6f * std::cos(angle), 0, 1.6f * std::sin(angle)) :
+                      i < 10 ? Vec3(0, 0, (i + .5f) * .35f) :
+                               Vec3(stair.sign * (1 + (i - 9.5f) * .35f), 0, 4.5f);
+        // The upper flight starts a quarter rise below the landing.
+        const float top = !stair.spiral && i >= 10 ? 1.70625f + (i - 9) * .179375f : (i + 1) * .175f;
+        center.y = top - .01f;
+        CHECK(occupied(center));
+        center.y = top + .01f;
+        CHECK(!occupied(center));
+      }
+    }
+  });
+  test("0999: fit the gallery as one compound and traverse its doors in Play", [] {
+    Editor ed;
+    ed.init_headless(800, 500);
+    ed.viewport_device_for_test(1);
+    auto &scene = ed.scene();
+    for (auto name : {"Cube", "Plane", "Sphere", "Cylinder"})
+      if (auto *o = scene.find_by_name(name)) scene.destroy(o);
+    auto *g = scene.create("Meridian Gallery");
+    g->add<Blockout>();
+    const auto id = g->id;
+    auto piece = [&](const char *label, Vec3 center, Vec3 size, bool room) {
+      auto *child = scene.create(label, g);
+      child->set_world_position(center);
+      auto *p = child->add<BlockoutPiece>();
+      p->size = size;
+      p->room = room;
+      p->wall = p->floor = p->ceiling = .25f;
+      p->operation = room ? 0 : 1;
+    };
+    piece("Concourse", {0, 1.5f, 0}, {42.25f, 3, 3}, true);
+    for (int i = 0; i < 10; ++i)
+      for (int side : {-1, 1})
+        piece("Room", {(i - 4.5f) * 4.25f, 1.5f, side * 3.75f}, {4, 3, 4}, true);
+    for (int i = 0; i < 10; ++i)
+      for (int side : {-1, 1}) {
+        float x = (i - 4.5f) * 4.25f;
+        piece("Portal", {x, 1.125f, side * 1.625f}, {1.5f, 2.25f, .5f}, false);
+        piece("Window", {x, 1.625f, side * 5.875f}, {2.5f, 1.25f, .5f}, false);
+      }
+    piece("Entrance", {-21.25f, 1.25f, 0}, {.5f, 2.5f, 2}, false);
+    ed.commit_change("Build gallery");
+    ed.command("blockout wait");
+    ed.select_for_test(id, false);
+    ed.step_frame_headless();
+    g = scene.find(id);
+    ColliderFit fit;
+    std::string error;
+    CHECK(g && preview_compound(*g, kCompoundLimit, 0, fit, error));
+    if (!g || fit.parts.empty()) return;
+    CHECK(!fit.sampled && fit.parts.size() <= 76);
+    double volume = 0;
+    for (auto &p : fit.parts) {
+      CHECK(p.shape == 0);
+      volume += p.size.x * p.size.y * p.size.z;
+    }
+    CHECK(volume == 421.5);
+    CHECK(apply_compound(*g, fit, error));
+    Scene loaded;
+    CHECK(load_scene_text(save_scene_text(scene), loaded, error));
+    std::vector<ColliderPart> parts;
+    auto *copy = loaded.find(id);
+    CHECK(copy && compound_parts(*copy, parts) && parts.size() == fit.parts.size());
+    if (!copy || !copy->evaluated_mesh()) return;
+    // An equivalent Blockout rebuild can renumber the vertices and rotate
+    // the starting corner. Reversing a face or moving a point is different.
+    Mesh rebuilt(*copy->evaluated_mesh());
+    std::reverse(rebuilt.positions.begin(), rebuilt.positions.end());
+    for (auto &index : rebuilt.corner_verts) index = uint32_t(rebuilt.positions.size() - 1 - index);
+    auto first = rebuilt.corner_verts.begin();
+    auto end = first + rebuilt.face_offsets[1];
+    std::rotate(first, first + 1, end);
+    CHECK(compound_parts(*copy, parts, &rebuilt));
+    std::reverse(first, end);
+    CHECK(!compound_parts(*copy, parts, &rebuilt));
+    std::reverse(first, end);
+    rebuilt.positions.front().x += .125f;
+    CHECK(!compound_parts(*copy, parts, &rebuilt));
+    ed.command("blockout bake");
+    CHECK(scene.find(id) && scene.find(id)->get<BlockoutBaked>() && compound_parts(*scene.find(id), parts));
+    ed.command("blockout unbake");
+    ed.command("blockout wait");
+    CHECK(scene.find(id) && scene.find(id)->get<Blockout>() && compound_parts(*scene.find(id), parts));
+    if (!physics_jolt_available()) return;
+    auto *door = fit_probe(loaded, {19.125f, 1, 0}, true);
+    auto *wall = fit_probe(loaded, {20.375f, 1, 0}, true);
+    auto *lintel = fit_probe(loaded, {-19.125f, 2.6f, 0}, true);
+    step_fit_scene(loaded);
+    CHECK(door->world_position().z > 3);
+    for (auto *probe : {wall, lintel}) CHECK(probe->world_position().z > 1 && probe->world_position().z < 1.5f);
+  });
+  test("0998: automatic compounds exceed the old count and record limits without filling gaps", [] {
+    Scene scene;
+    auto *g = scene.create("Colonnade");
+    auto mesh = std::make_shared<Mesh>();
+    for (int i = 0; i < 1024; ++i) fit_box(*mesh, {2.f * i, 1, 0}, {1, 2, 1});
+    g->add<MeshFilter>()->mesh = mesh;
+    ColliderFit fit;
+    std::string error;
+    CHECK(!preview_compound(*g, 64, 0, fit, error));
+    CHECK(fit.parts.empty() && !g->get<CompoundColliderComponent>());
+    CHECK(preview_compound(*g, kCompoundLimit, 0, fit, error));
+    CHECK(!fit.sampled && fit.parts.size() == 1024);
+    CHECK(apply_compound(*g, fit, error));
+    const auto *cc = g->get<CompoundColliderComponent>();
+    CHECK(cc && cc->data.size() > 32768);
+    Scene loaded;
+    CHECK(load_scene_text(save_scene_text(scene), loaded, error));
+    const auto *copy = loaded.find(g->id);
+    std::vector<ColliderPart> parts;
+    CHECK(copy && compound_parts(*copy, parts) && parts.size() == 1024);
+    double volume = 0;
+    for (const auto &p : parts) {
+      CHECK(!p.shape && !collider_contains(p, p.center + Vec3(1, 0, 0)));
+      volume += p.size.x * p.size.y * p.size.z;
+    }
+    CHECK(volume == 2048);
+  });
+  test("0993: basic boxes preserve the actual two-room Blockout and shared doorway before and after baking", [] {
+    Editor ed;
+    ed.init_headless(1200, 2600);
+    ed.viewport_device_for_test(1);
+    ed.set_render_cache_verify(false);
+    for (const char *cmd : {"blockout draw room auto at 0 0 0 normal 0 1 0 size 4 4 2.6", "blockout wait",
+                            "blockout draw room auto at 4.2 0 0 normal 0 1 0 size 4 4 2.6", "blockout wait",
+                            "blockout add door", "blockout wait", "select Blockout"}) ed.command(cmd);
+    auto *g = ed.active_object_for_test();
+    CHECK(g && g->get<Blockout>());
+    if (!g || !g->get<Blockout>()) return;
+    const auto id = g->id;
+    auto check = [](const std::vector<ColliderPart> &parts) {
+      auto solid = [&](float x, float y, float z) {
+        for (const auto &part : parts)
+          if (collider_contains(part, {x, y, z})) return true;
+        return false;
+      };
+      CHECK(!parts.empty() && parts.size() <= 32);
+      for (const auto &part : parts) CHECK(part.shape == 0);
+      for (float x : {2.f, 4.f, 4.1f, 4.2f, 6.2f}) {
+        CHECK(!solid(x, 1, 2) && !solid(x, 1.9f, 2));
+        CHECK(solid(x, -0.1f, 2));
+      }
+      CHECK(solid(4.1f, 1, 1) && solid(4.1f, 1, 3) && solid(4.1f, 2.4f, 2));
+      CHECK(solid(-0.1f, 1, 2) && solid(8.3f, 1, 2));
+    };
+    ed.record_buttons_for_test(true);
+    for (bool bake : {false, true}) {
+      if (bake) ed.command("blockout bake");
+      r34_steps(ed, 3);
+      g = ed.scene().find(id);
+      CHECK(g && (g->get<BlockoutBaked>() != nullptr) == bake);
+      if (!g) return;
+      ColliderFit fit;
+      std::string error;
+      CHECK(!preview_compound(*g, 1, 0, fit, error) && fit.parts.empty() && !g->get<CompoundColliderComponent>());
+      if (!preview_compound(*g, 32, 0, fit, error)) {
+        std::printf("    room fit refused: %s\n", error.c_str());
+        CHECK(false);
+        return;
+      }
+      CHECK(!fit.sampled);
+      check(fit.parts);
+      if (!bake) {
+        auto *door = ed.scene().find_by_name("Door");
+        CHECK(door);
+        if (!door) return;
+        const Vec3 at = door->world_position();
+        door->set_world_position(at + Vec3(0, 0, 0.25f));
+        CHECK(!apply_compound(*g, fit, error));
+        CHECK(!preview_compound(*g, 32, 0, fit, error));
+        CHECK(!g->get<CompoundColliderComponent>());
+        door->set_world_position(at);
+      }
+      for (const char *button : {"Preview Colliders", "Apply Compound"}) {
+        Recti rect;
+        bool found = ed.button_rect_for_test(button, rect);
+        CHECK(found);
+        if (!found) return;
+        r34_click(ed, rect.x + rect.w / 2, rect.y + rect.h / 2);
+        r34_steps(ed, 2);
+      }
+      CHECK(g->get<CompoundColliderComponent>());
+      Scene restored;
+      CHECK(load_scene_text(save_scene_text(ed.scene()), restored, error));
+      auto *copy = restored.find(id);
+      std::vector<ColliderPart> parts;
+      CHECK(copy && compound_parts(*copy, parts));
+      if (copy && !parts.empty()) check(parts);
+      ed.command("undo");
+      ed.command("blockout wait");
+      g = ed.scene().find(id);
+      CHECK(g && !g->get<CompoundColliderComponent>());
+      ed.select_for_test(id, false);
+    }
+  });
+  test("0977: moving a scene transfers the physics session and replacing it clears the session", [] {
+    Scene source, dest;
+    source.jolt_session = true;
+    dest = std::move(source);
+    CHECK(dest.jolt_session && !source.jolt_session);
+    dest = Scene{};
+    CHECK(!dest.jolt_session);
+  });
+  test("0982: two saved rooms keep the shared door and outdoor exit open across collision toggles", [] {
+    Scene source;
+    auto *rooms = source.create("Adjoining rooms");
+    auto walls = std::make_shared<Mesh>();
+    rooms->add<MeshFilter>()->mesh = walls;
+    // Two 4 m interiors. Binary-exact dimensions let separate closed shells touch without overlapping.
+    fit_box(*walls, {-4.25f, 1.25f, 0}, {.25f, 2.5f, 4});
+    for (float z : {-2.125f, 2.125f})
+      fit_box(*walls, {0, 1.25f, z}, {8.75f, 2.5f, .25f});
+    for (float x : {0.f, 4.25f}) {
+      for (float z : {-1.25f, 1.25f})
+        fit_box(*walls, {x, 1.25f, z}, {.25f, 2.5f, 1.5f});
+      fit_box(*walls, {x, 2.3125f, 0}, {.25f, .375f, 1});
+    }
+    auto *floor = source.create("Indoor and outdoor ground")->add<ColliderComponent>();
+    floor->fit = false;
+    floor->center = {0, -.25f, 0};
+    floor->size = {24, .5f, 8};
+    ColliderFit fit;
+    std::string error;
+    const bool ok = preview_compound(*rooms, 9, 0, fit, error) && apply_compound(*rooms, fit, error);
+    CHECK(ok && fit.parts.size() == 9);
+    if (!ok) return;
+    const auto enabled = save_scene_text(source);
+    rooms->get<CompoundColliderComponent>()->enabled = false;
+    const auto disabled = save_scene_text(source);
+    // Fresh actors per traversal avoid cross-traffic. Test horizontal clearance separately
+    // from gravity so floor friction cannot stop a probe before it reaches the door.
+    auto traverse = [&](bool saved, bool active, float start, float z, float speed, float expected) {
+      Scene s;
+      const bool loaded = load_scene_text(saved ? enabled : disabled, s, error);
+      CHECK(loaded);
+      if (!loaded) return;
+      auto *owner = s.find(rooms->id);
+      auto *group = owner ? owner->get<CompoundColliderComponent>() : nullptr;
+      CHECK(group && group->enabled == saved);
+      if (!group) return;
+      auto *player = fit_probe(s, {start, 1, z}, true);
+      auto *body = player->get<Rigidbody>();
+      body->velocity = {speed, 0, 0};
+      body->drag = 0;
+      auto *shape = player->get<ColliderComponent>();
+      // The reduced solver uses a bounding sphere, so use the same horizontal radius there.
+      shape->shape = physics_jolt_available() ? 2 : 1;
+      shape->radius = .30f;
+      shape->height = 1.80f;
+      auto *weight = fit_probe(s, {2, 2, -1}, false);
+      PlayContext ctx;
+      ctx.dt = 1.f / 60;
+      s.start(ctx);
+      CHECK(bool(s.physics) == physics_jolt_available());
+      group->enabled = active;
+      for (int frame = 0; frame < 150; ++frame) s.update(ctx);
+      CHECK_NEAR(player->world_position().x, expected, .12f);
+      CHECK_NEAR(weight->world_position().y, .10f, .05f);
+    };
+    traverse(true, true, -2, 0, 4, 8);           // From the first room through both openings.
+    traverse(true, true, 5.5f, 0, -4, -3.825f);  // Return from outside to the back wall.
+    traverse(true, true, -2, 1, 4, -.425f);      // Shared jamb.
+    traverse(true, false, -2, 1, 4, 8);          // Drop both walls during Play.
+    traverse(false, false, -2, 1, 4, 8);         // Remain disabled after reload.
+    traverse(false, true, 2, 1, 4, 3.825f);      // Restore the outside jamb during Play.
+  });
+  test("0977: only enabled explicit components make contacts and a Rigidbody still moves without one", [] {
+    for (bool jolt : {false, true}) {
+      if (jolt && !physics_jolt_available()) continue;
+      Scene s;
+      auto *floor = s.create("Visible floor");
+      floor->add<MeshFilter>()->mesh = primitives::cube();
+      floor->add<MeshRenderer>();
+      floor->set_local_scale({12, 1, 4});
+      floor->set_local_position({0, -0.5f, 0});
+      auto *solid = fit_probe(s, {-3, 2, 0}, false);
+      auto *bare = fit_probe(s, {0, 2, 0}, false);
+      bare->add<MeshFilter>()->mesh = primitives::cube();
+      bare->remove_component(bare->get<ColliderComponent>());
+      auto *disabled = fit_probe(s, {3, 2, 0}, false);
+      disabled->get<ColliderComponent>()->enabled = false;
+      auto *kinematic = s.create("Scripted");
+      kinematic->add<Rigidbody>()->is_kinematic = true;
+      kinematic->set_local_position({0, 1, 0});
+      PlayContext ctx;
+      ctx.dt = 1.f / 60;
+      if (jolt) s.start(ctx);
+      const auto advance = [&] {
+        for (int i = 0; i < 80; ++i) {
+          if (jolt) s.update(ctx);
+          else physics_step(s, ctx.dt);
+        }
+      };
+      advance();
+      CHECK(solid->world_position().y < -1);
+      CHECK_NEAR(kinematic->world_position().y, 1.f, 1e-5f);
+      auto *base = floor->add<ColliderComponent>();
+      base->fit = false;
+      for (auto *body : {solid, bare, disabled}) {
+        body->set_local_position({body->world_position().x, 2, 0});
+        body->get<Rigidbody>()->velocity = {};
+      }
+      advance();
+      CHECK_NEAR(solid->world_position().y, 0.1f, 0.05f);
+      CHECK(bare->world_position().y < -1 && disabled->world_position().y < -1);
+      CHECK(bare->get<Rigidbody>()->velocity.y < -5 && disabled->get<Rigidbody>()->velocity.y < -5);
+      base->enabled = false;
+      advance();
+      CHECK(solid->world_position().y < -1);
+      base->enabled = true;
+      solid->set_local_position({-3, 2, 0});
+      solid->get<Rigidbody>()->velocity = {};
+      advance();
+      CHECK_NEAR(solid->world_position().y, 0.1f, 0.05f);
+      solid->remove_component(solid->get<ColliderComponent>());
+      advance();
+      CHECK(solid->world_position().y < -1);
+    }
+  });
+  test("0977: enabling the first or last body during Play restores its physics backend", [] {
+    Scene s;
+    auto *floor = s.create("Slab");
+    auto *c = floor->add<ColliderComponent>();
+    c->fit = false;
+    c->center = {0, -0.5f, 0};
+    c->size = {4, 1, 4};
+    auto *probe = fit_probe(s, {0, 2, 0}, false);
+    auto *rb = probe->get<Rigidbody>();
+    rb->enabled = false;
+    PlayContext ctx;
+    ctx.dt = 1.f / 60;
+    s.start(ctx);
+    for (int cycle = 0; cycle < 2; ++cycle) {
+      rb->enabled = false;
+      probe->set_local_position({0, 2, 0});
+      rb->velocity = {};
+      for (int frame = 0; frame < 5; ++frame) s.update(ctx);
+      CHECK_NEAR(probe->world_position().y, 2.f, 1e-5f);
+      rb->enabled = true;
+      for (int frame = 0; frame < 90; ++frame) s.update(ctx);
+      CHECK(bool(s.physics) == physics_jolt_available());
+      CHECK_NEAR(probe->world_position().y, 0.1f, 0.05f);
+    }
+    s.clear();
+    CHECK(!s.physics && !s.jolt_session);
+    fit_probe(s, {0, 2, 0}, false);
+    s.update(ctx);
+    CHECK(!s.physics);
+  });
+  test("0977: a disabled or stale compound never restores mesh collision", [] {
+    for (bool jolt : {false, true}) {
+      if (jolt && !physics_jolt_available()) continue;
+      for (int mode = 0; mode < 5; ++mode) {
+        Scene s;
+        auto *door = fit_door(s);
+        door->add<MeshRenderer>();
+        ColliderFit fit;
+        std::string error;
+        CHECK(preview_compound(*door, 3, 0, fit, error) && apply_compound(*door, fit, error));
+        auto *cc = door->get<CompoundColliderComponent>();
+        if (!cc) continue;
+        cc->enabled = mode != 1 && mode != 3;
+        if (mode == 2) door->get<MeshFilter>()->mesh = primitives::cube(3);
+        if (mode >= 3) {
+          auto *single = door->add<ColliderComponent>();
+          single->fit = false;
+          single->center = {0, 1, 0};
+          single->size = {3, 2, 0.5f};
+          single->enabled = mode == 3;
+        }
+        auto *probe = fit_probe(s, {1.25f, 1, -2}, true);
+        if (jolt) step_fit_scene(s);
+        else for (int i = 0; i < 90; ++i) physics_step(s, 1.f / 60);
+        if (mode == 0 || mode == 3) CHECK(probe->world_position().z < 0);
+        else CHECK(probe->world_position().z > 1);
+      }
+    }
+  });
   test("0871: a connected doorway keeps the opening, and a tapered mesh flags sampled coverage", [] {
     Scene s;
     auto *g = s.create("Connected");
@@ -252,9 +689,11 @@ static void physics_tests() {
     GameObject *ground = s.create("Ground");
     ground->add<MeshFilter>()->mesh = primitives::plane(10.0f, 1);
     ground->add<MeshRenderer>();
+    ground->add<ColliderComponent>()->shape = 4;
     GameObject *box = s.create("Box");
     box->add<MeshFilter>()->mesh = primitives::cube();
     box->add<MeshRenderer>();
+    box->add<ColliderComponent>()->shape = 3;
     box->add<Rigidbody>()->bounciness = 0.0f;
     box->set_local_position({0, 3, 0});
     PlayContext ctx;

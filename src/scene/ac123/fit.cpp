@@ -286,6 +286,11 @@ bool wall_openings(std::vector<Part> boxes, bool across, std::vector<Part> &out,
     levels.push_back(p.center.z + 0.5 * p.size.z);
   }
   std::sort(levels.begin(), levels.end());
+  levels.erase(std::unique(levels.begin(), levels.end()), levels.end());
+  constexpr size_t scan_budget = 8000000;
+  if (boxes.empty()) return true;
+  if (levels.size() > scan_budget / boxes.size()) return false;
+  size_t remaining = scan_budget;
   struct Gap {
     Part opening;
     double lo, hi;
@@ -305,8 +310,11 @@ bool wall_openings(std::vector<Part> boxes, bool across, std::vector<Part> &out,
       wall.back().size.z = 1;
     }
     if (wall.size() < 2) continue;
+    if (wall.size() > remaining / wall.size()) return false;
+    remaining -= wall.size() * wall.size();
     auto map = detect_openings(wall);
-    if (!map.complete) return false;
+    if (!map.complete || map.openings.size() > remaining / boxes.size()) return false;
+    remaining -= map.openings.size() * boxes.size();
     for (auto &opening : map.openings) gaps.push_back({std::move(opening), lo, hi});
   }
 
@@ -326,6 +334,10 @@ bool wall_openings(std::vector<Part> boxes, bool across, std::vector<Part> &out,
       gap.hi = gaps[++i].hi;
     auto &opening = gap.opening;
     if (backed_gap(boxes, opening, gap.lo, -1) || backed_gap(boxes, opening, gap.hi, 1)) continue;
+    // Adaptive cells store float centres and widths. Two coincident cut planes
+    // can round apart by less than a contact tolerance. Test merged runs only,
+    // so a real opening split into tiny slices still gets its full protection.
+    if (gap.hi - gap.lo <= kDistanceTolerance) continue;
     const double center = (gap.lo + gap.hi) / 2, width = gap.hi - gap.lo;
     opening.center.z = float(center);
     opening.size.z = float(width);
@@ -516,7 +528,7 @@ bool extrusion(const FitInput &surface, int axis, FitResult &result, const Cance
   if (!slope) return false;
   std::sort(cuts.begin(), cuts.end());
   cuts.erase(std::unique(cuts.begin(), cuts.end()), cuts.end());
-  if (cuts.size() > kMaxParts + 1) return false;
+  if (cuts.size() < 2 || edges.size() > surface.work_limit / (cuts.size() - 1)) return false;
   std::vector<Section> columns;
   for (size_t i = 1; i < cuts.size(); ++i) {
     const double x = cuts[i - 1], y = cuts[i];

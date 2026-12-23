@@ -1506,6 +1506,10 @@ size_t Editor::import_material_assets(ImportResult &r, const std::string &model,
       a->touch();
     }
     if (!a && !source_paths) {
+      if (fs::exists(resolve_asset_path(rel))) {
+        Log::warn("Import kept the material local because the existing asset could not be read: %s", rel.c_str());
+        continue;
+      }
       fs::make_dirs(fs::parent(resolve_asset_path(rel)));
       a = create_material_asset(*m, rel);
     }

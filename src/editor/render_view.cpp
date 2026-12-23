@@ -9,9 +9,11 @@
 #include "panoramic_view.h"
 #include "scene_splats.h"
 #include "../scene/pointcloud_object.h"
+#include "../scene/vg124/runtime.h"
 #include "../core/view_perf.h"
 #include "../core/profiling.h"
 #include "../render/dof.h"
+#include "../scene/curve.h"
 #include "../render/display.h"
 #include "../texture/paint_layer.h"
 
@@ -709,6 +711,171 @@ RenderLight to_render_light(const GameObject &g, const Light &l, bool gamma_inte
   return rl;
 }
 
+// ADR 0205. Use only light-owned stacks. A mesh on the same object retains all modifiers.
+static bool light_stage(const Component &c, bool render) {
+  return (render ? c.show_in_render : c.enabled) && c.is_modifier() &&
+         (dynamic_cast<const ArrayModifier *>(&c) || dynamic_cast<const CurveModifier *>(&c) ||
+          dynamic_cast<const MirrorModifier *>(&c));
+}
+
+uint64_t light_stack_key(const GameObject &g, bool render) {
+  if (g.components.size() < 2 || !light_stack_owner(g)) return 0;
+  uint64_t key = 0;
+  for (const auto &c : g.components) if (light_stage(*c, render)) {
+    // The eye and camera toggles are independent. Hash fields only after filtering the stage.
+    key = fnv1a_str(c->type_name(), key);
+    key = (key ^ hash_reflect([&](Reflector &r) { c->reflect(r); })) * kFnvPrime;
+    key = (key ^ c->modifier_dependency_hash()) * kFnvPrime;
+  }
+  return key;
+}
+
+// Channel assignment lives in LightingData::light_modes. Keep the owner's existing
+// slot for its first light. The others need distinct slots even for the fifth
+// Mixed light, which spills from a four-channel Shadowmask to a fully baked copy.
+LightBakeKeys::LightBakeKeys(const Scene &scene) {
+  // Normal sources use 10 | owner (52 bits) | ordinal (10 bits). Reserve the
+  // separate 11 prefix for oversized owners and blocks occupied by loaded IDs.
+  constexpr uint64_t large = uint64_t(1) << 52, escape = uint64_t(3) << 62;
+  // An imported UINT64_MAX cannot advance the next-ID counter.
+  if (scene.next_id() <= large && !scene.find(~uint64_t(0))) return;
+  std::set<uint64_t> displaced, occupied;
+  scene.for_each([&](GameObject &g) {
+    if (g.id >= large) displaced.insert(g.id);
+    if (g.id >= escape) occupied.insert(g.id & ~uint64_t(1023));
+    else if (g.id >> 63) displaced.insert((g.id >> 10) & (large-1));
+  });
+  // Reserve whole blocks in canonical order, independently of traversal, the
+  // current modifier count and the choice of viewport or render stack.
+  for (uint64_t owner : displaced) {
+    uint64_t block = escape | (fnv1a(&owner, sizeof(owner)) << 10);
+    while (!occupied.insert(block).second) block = escape | (block + 1024);
+    overflow_.emplace(owner, block);
+  }
+}
+
+uint64_t LightBakeKeys::key(uint64_t owner, size_t ordinal) const {
+  if (!ordinal) return owner;
+  const auto it = overflow_.find(owner);
+  const uint64_t block = it == overflow_.end() ? (uint64_t(1) << 63) | (owner << 10) : it->second;
+  return block | ordinal;
+}
+
+namespace {
+struct EmitterPose {
+  Vec3 p{}, forward{0,0,1}, right{1,0,0};
+  bool oriented = false;  // Translation alone keeps the authored light frame.
+};
+bool finite_pose(Vec3 p) { return finite_bits(p.x) && finite_bits(p.y) && finite_bits(p.z); }
+
+void array_emitters(std::vector<EmitterPose> &poses, const ArrayModifier &a) {
+  constexpr size_t limit = 1000;
+  const bool radial = a.mode == 1;
+  const Vec3 offset = a.relative_offset + a.constant_offset;
+  const float step = length(offset);
+  if (!finite_bits(step) || step <= 1e-6f) return;
+  int n = std::clamp(a.count, 1, int(limit));
+  if (!radial && (a.fit_type == 1 || a.fit_type == 2)) {
+    const float len = a.fit_type == 1 ? a.fit_length : array_curve_length(a);
+    if (!finite_bits(len) || len <= 0) return;
+    n = int(std::clamp(std::floor(double(len)/step + 1e-4), 1.0, double(limit)));
+  }
+  if (n == 1) return;
+  const size_t original = poses.size();
+  poses.reserve(std::min(limit, original * n));
+  Vec3 axis{};
+  axis[std::clamp(a.radial_axis, 0, 2)] = 1;
+  if (radial) {
+    if (!finite_bits(a.radial_angle) || std::fabs(a.radial_angle) < 1e-6f ||
+        length(cross(axis,offset)) <= 1e-6f) return;
+    for (auto &pose : poses) pose.p += offset;
+  }
+  for (int i = 1; i < n && poses.size() < limit; ++i) {
+    const Quat turn = radial ? Quat::axis_angle(axis, a.radial_angle*kDeg2Rad*i/n) : Quat{};
+    for (size_t j = 0; j < original && poses.size() < limit; ++j) {
+      auto pose = poses[j];
+      if (radial) {
+        pose.p = turn.rotate(pose.p);
+        pose.forward = turn.rotate(pose.forward);
+        pose.right = turn.rotate(pose.right);
+        pose.oriented = true;
+      } else pose.p += offset * float(i);
+      poses.push_back(pose);
+    }
+  }
+}
+
+void bend_emitters(std::vector<EmitterPose> &poses, const GameObject &g, const CurveModifier &bend) {
+  const auto *target = g.scene && !bend.object.empty() ? g.scene->find_by_name(bend.object) : nullptr;
+  const auto *curve = target && target != &g ? target->get<Curve>() : nullptr;
+  if (!curve) return;
+  const int k = std::clamp(bend.deform_axis, 0, 5), ax = k % 3, up = ax == 1 ? 2 : 1, side = 3-ax-up;
+  const auto path = curve_deform_path(*curve, g.world_matrix().inverse() * target->world_matrix(), k);
+  if (!path.valid()) return;
+  const float sign = k >= 3 ? -1.f : 1.f;
+  for (auto &pose : poses) {
+    Vec3 p, tangent, normal;
+    float radius;
+    path.at(sign * pose.p[ax], p, tangent, normal, radius);
+    const auto binormal = cross(tangent, normal) * (ax == 2 ? -sign : sign);
+    auto lateral = [&](Vec3 v) { return normal * v[up] + binormal * v[side]; };
+    auto rotate = [&](Vec3 v) { return tangent * (sign * v[ax]) + lateral(v); };
+    pose.p = p + lateral(pose.p) * radius;
+    pose.forward = rotate(pose.forward);
+    pose.right = rotate(pose.right);
+    pose.oriented = true;
+  }
+}
+}  // namespace
+
+void append_render_lights(std::vector<RenderLight> &out, const GameObject &g, const RenderLight &base, bool render) {
+  std::vector<EmitterPose> poses;
+  if (g.components.size() > 1 && light_stack_owner(g)) for (const auto &c : g.components) {
+    if (!light_stage(*c, render)) continue;
+    if (poses.empty()) poses.emplace_back();
+    if (auto *a = dynamic_cast<ArrayModifier *>(c.get())) array_emitters(poses, *a);
+    else if (auto *bend = dynamic_cast<CurveModifier *>(c.get())) bend_emitters(poses, g, *bend);
+    else if (auto *mirror = dynamic_cast<MirrorModifier *>(c.get())) {
+      const bool axes[] = {mirror->x, mirror->y, mirror->z};
+      for (int axis = 0; axis < 3; ++axis) if (axes[axis]) {
+        const auto original = poses.size();
+        for (size_t i = 0; i < original && poses.size() < 1000; ++i) {
+          auto copy = poses[i];
+          if (std::fabs(copy.p[axis]) <= 1e-6f) continue;  // No double intensity on the mirror plane.
+          copy.p[axis] *= -1;
+          copy.forward[axis] *= -1;
+          copy.right[axis] *= -1;
+          copy.oriented = true;
+          poses.push_back(copy);
+        }
+      }
+    }
+  }
+  const size_t before = out.size();
+  if (!poses.empty()) {
+    const auto &world = g.world_matrix();
+    for (const auto &pose : poses) {
+      auto light = base;
+      light.position = world.point(pose.p);
+      if (pose.oriented) {
+        // The path was sampled in inverse world space. Undo that full linear transform,
+        // including reflection, and rebuild a perpendicular right axis for area lights.
+        const Vec3 forward = normalize(world.dir(pose.forward));
+        const Vec3 up = cross(forward, world.dir(pose.right));
+        const Vec3 right = normalize(cross(up, forward));
+        if (length_sq(forward) > 0.5f && length_sq(right) > 0.5f) {
+          light.direction = forward;
+          light.right = right;
+        }  // A collapsed frame falls back to the source orientation.
+      }
+      if (finite_pose(light.position) && finite_pose(light.direction) && finite_pose(light.right))
+        out.push_back(light);
+    }
+  }
+  if (before == out.size()) out.push_back(base);
+}
+
+
 /* Round 415 (ADR 0109): point and spot lights whose range sphere lies wholly outside the view's frustum light nothing
  * the view shows (every visible point is in the frustum, and a lit point is within the range): left out of the view's
  * list before the CPU's per-pixel loop and the card's, so the picture is the same to the bit with fewer lights
@@ -814,7 +981,7 @@ bool same_lighting(const std::vector<RenderLight> &lights, const std::vector<Ren
 }
 }  // namespace
 
-LightingEnv Editor::make_lighting(Vec3 eye, bool use_scene_lights, bool rasterized) {
+LightingEnv Editor::make_lighting(Vec3 eye, bool use_scene_lights, bool rasterized, bool render) {
   LightingEnv env;
   const EnvironmentSettings &es = scene_->environment;
   env.sky = es.sky;
@@ -840,7 +1007,13 @@ LightingEnv Editor::make_lighting(Vec3 eye, bool use_scene_lights, bool rasteriz
    * or, when it moved only by transforms (a cube dragged: no structure bump), the placement of the lights and probes themselves -
    * walked again on an edit and, as the other walks are, on the interval. Everything made from the camera or the frame - the headlight, the exposure, the view transform - is above
    * and is made every frame. */
-  view_keeps::LightingKeep &lk = keeps_.lighting[rasterized ? 1 : 0];
+  // Scene and Game normally read identical lighting. Keep a second raster list only when a
+  // light stack has different visibility. Either view can be the first to draw after an edit.
+  using Visibility = view_keeps::LightingKeep::Visibility;
+  const Visibility requested = render ? Visibility::Render : Visibility::Scene;
+  const Visibility primary = keeps_.lighting[1].visibility;
+  const bool other = primary != Visibility::Both && primary != requested;
+  view_keeps::LightingKeep &lk = keeps_.lighting[!rasterized ? 0 : other ? 2 : 1];
   /* What the walks read beside the scene's objects: how they are asked, the gamma Unity's lights shine by, the bake shown (whose
    * light modes each light takes) and the probe bakes (their places in memory: a bake that lands is a new one). */
   const LightingData &ld = shown_lighting();
@@ -858,11 +1031,13 @@ LightingEnv Editor::make_lighting(Vec3 eye, bool use_scene_lights, bool rasteriz
     if (view_perf::stale_for_test & view_perf::kStaleTrackedBit) return true;  // (a test's)
     for (const view_keeps::LightingKeep::Tracked &t : lk.tracked) {
       GameObject *o = scene_->find(t.id);
-      if (!o || std::memcmp(o->world_matrix().m, t.world, sizeof(t.world)) != 0) return false;
+      if (!o || std::memcmp(o->world_matrix().m, t.world, sizeof(t.world)) != 0 ||
+          t.light_stack != light_stack_key(*o, render)) return false;
     }
     return true;
   };
   const bool holds = view_perf::on(view_perf::Lighting) && in_frame_ && lk.valid &&
+                     (lk.visibility == Visibility::Both || lk.visibility == requested) &&
                      (stale || (lk.stamp.scene == scene_.get() && lk.stamp.serial == scene_->serial && lk.key == key && lk.stamp.frame <= hash_frame_ &&
                                 !scene_hash_volatile() && (lk.stamp.epoch == epoch || (lk.stamp.structure == structure && tracked_stand()))));
   const bool interval = holds && !stale && hash_frame_ - lk.stamp.frame >= (uint64_t)scene_hash_check_every_;
@@ -880,13 +1055,16 @@ LightingEnv Editor::make_lighting(Vec3 eye, bool use_scene_lights, bool rasteriz
   view_perf::counters.light_walks++;
   {
     view_perf::Timed walk_time(view_perf::counters.lighting_ms);
+    const LightBakeKeys bake_keys(*scene_);
     std::vector<view_keeps::LightingKeep::Tracked> tracked;
+    bool split = false;
     bool sun_light = false;  // (an enabled Directional Light: it is the sky's sun)
     scene_->for_each([&](GameObject &g) {
       auto *l = g.get<Light>();
       if (l || g.get<ReflectionProbeComponent>()) {  // (their placement is what the keep is kept on)
         view_keeps::LightingKeep::Tracked t;
         t.id = g.id;
+        t.light_stack = light_stack_key(g, render);
         std::memcpy(t.world, g.world_matrix().m, sizeof(t.world));
         tracked.push_back(t);
       }
@@ -899,9 +1077,18 @@ LightingEnv Editor::make_lighting(Vec3 eye, bool use_scene_lights, bool rasteriz
       RenderLight rl = to_render_light(g, *l, unity_lights_gamma());  // (review 401: a Unity scene's lights shine as Unity's do)
       /* What the lightmaps hold, not the light's current mode: a light baked as Baked and switched to
        * Realtime since must not shine twice, and one added since must not vanish. */
-      auto baked = ld.light_modes.find(g.id);
-      rl.bake_mode = baked != ld.light_modes.end() && scene_->lighting.baked_gi ? baked->second : 0;
-      env.lights.push_back(rl);
+      if (!split && g.components.size() > 1 && light_stack_owner(g))
+        for (const auto &c : g.components)
+          if (light_stage(*c, false) != light_stage(*c, true)) {
+            split = true;
+            break;
+          }
+      const size_t first = env.lights.size();
+      append_render_lights(env.lights, g, rl, render);
+      for (size_t i = first; i < env.lights.size(); ++i) {
+        const auto baked = ld.light_modes.find(bake_keys.key(g.id, i-first));
+        env.lights[i].bake_mode = baked != ld.light_modes.end() && scene_->lighting.baked_gi ? baked->second : 0;
+      }
     });
     env.reflection_probes = render_reflection_probes();  // (round 401)
     Vec3 sun = lk.sun;
@@ -913,6 +1100,7 @@ LightingEnv Editor::make_lighting(Vec3 eye, bool use_scene_lights, bool rasteriz
     /* Verify mode: the walks the keep would have answered with, compared to these. */
     if (holds && !interval && !same_lighting(env.lights, env.reflection_probes, sun, lk)) note_render_cache_mismatch();
     lk.lights = env.lights, lk.probes = env.reflection_probes, lk.sun = sun, lk.key = key, lk.valid = true;
+    lk.visibility = split ? requested : Visibility::Both;
     lk.tracked = std::move(tracked);
     lk.stamp = {scene_.get(), scene_->serial, epoch, hash_frame_, structure, true};
   }
@@ -1221,6 +1409,8 @@ uint64_t Editor::object_render_hash(GameObject &g, bool memo) {
      * a change to any of them re-renders the Camera Preview and the Rendered view. */
     const uint64_t lh = hash_component(*l);
     mix(&lh, 8);
+    const uint64_t viewport = light_stack_key(g, false), render = light_stack_key(g, true);
+    if (viewport || render) { mix(&viewport, 8); mix(&render, 8); }
   }
   return h;
 }
@@ -1686,11 +1876,50 @@ void draw_mirrors(std::map<uint32_t, MirrorView> &planes, RenderTarget &rt, cons
 }
 }  // namespace
 
+// The environment mixer samples only the listener camera. Unrelated views
+// must still use the authored world, including when the listener changes.
+static const EnvironmentSettings *camera_volume_environment(const GameObject *owner) {
+  if (!owner || !owner->scene) return nullptr;
+  const auto &session = owner->scene->volume_runtime;
+  if (!session || !session->eye || session->eye != owner->id) return nullptr;
+  const auto &base = owner->scene->environment;
+  const auto &s = session->environment_frame.settings;
+  if (s.strength == base.strength && s.fog == base.fog && s.fog_mode == base.fog_mode &&
+      s.fog_density == base.fog_density && s.fog_color.x == base.fog_color.x &&
+      s.fog_color.y == base.fog_color.y && s.fog_color.z == base.fog_color.z) return nullptr;
+  return &s;
+}
+
+static void apply_volume_environment(Environment &env, const EnvironmentSettings &s) {
+  env.strength = s.strength;
+  env.fog = s.fog;
+  env.fog_mode = s.fog_mode;
+  env.fog_density = s.fog_density;
+  env.fog_color = s.fog_color;
+}
+
+// Keep the renderer's retained world pointer valid and restore on every
+// exit, including a GPU draw that skips the CPU rasterizer.
+struct CameraVolumeWorld {
+  Environment &world;
+  std::optional<Environment> saved;
+  CameraVolumeWorld(Environment &env, const GameObject *owner) : world(env) {
+    if (const auto *settings = camera_volume_environment(owner)) {
+      saved = world;
+      apply_volume_environment(world, *settings);
+    }
+  }
+  ~CameraVolumeWorld() {
+    if (saved) world = std::move(*saved);
+  }
+};
+
 void Editor::render_deferred(Renderer3D &r3d, RenderTarget &rt, const Mat4 &v, const Mat4 &p, Vec3 eye, bool game,
                              bool scene_lights, const Camera *cam, const FilterStack *filters) {
   BL_ZONE("render_deferred");
   TextureStreamScope stream(streaming_views());  // (round 447: a view frame, the gather, the card check and the draw alike; renders, bakes and exports are outside)
-  LightingEnv env = make_lighting(eye, scene_lights);
+  LightingEnv env = make_lighting(eye, scene_lights, true, game);
+  CameraVolumeWorld volume_world(env_, scene_lights && cam ? cam->owner : nullptr);
   if (cam) env.exposure += cam->exposure_stops();  // ISO, shutter and f-stop
   outline_view_ = {true, eye, 0.5f * (float)rt.height * p.m[5], p.m[15] == 1.0f};  // (task 0149: the outlines' width by distance; m[5] is the projection's focal term, m[15] 1 for an orthographic one)
   if (game && game_view_drawing_) lod_view_ = {true, eye, 0.5f * p.m[5], p.m[15] == 1.0f};  // (round 363: the LOD Groups' levels, the Game view's alone)
@@ -1880,7 +2109,19 @@ static std::vector<uint32_t> over_black(const std::vector<uint32_t> &px) {
   return out;
 }
 
-/* A camera's filter stack, kept per camera object and rebuilt when its filter components change: building
+// Keep the picture key and the pass cache in sync, even for a stationary camera
+// during a fade. Neutral frames share the authored key. Diagnostics never affect pixels.
+static const vg124::PostFxFrame *camera_volume_frame(const GameObject &owner, uint64_t &hash) {
+  if (!owner.scene || !owner.scene->volume_runtime) return nullptr;
+  const auto *f = vg124::volume_postfx(*owner.scene, owner.id);
+  if (!f || (!f->exposure && f->tint_r == 1 && f->tint_g == 1 && f->tint_b == 1 &&
+             f->contrast == 1 && f->saturation == 1 && !f->bloom && !f->vignette)) return nullptr;
+  const double values[] = {f->exposure, f->tint_r, f->tint_g, f->tint_b, f->contrast, f->saturation, f->bloom, f->vignette};
+  hash = mix_bytes(hash, values, sizeof(values));
+  return f;
+}
+
+/* A camera's filter stack, kept per camera object and rebuilt when its filters or volume settings change: building
  * one makes a std::function per pass, and every view asked for it on every render (task 0024). */
 const FilterStack &Editor::camera_filters(const GameObject *owner) {
   static const FilterStack none;
@@ -1891,11 +2132,13 @@ const FilterStack &Editor::camera_filters(const GameObject *owner) {
       const uint64_t fh = hash_component(*c) ^ (uint64_t)c->enabled;
       h = (h ^ fh) * kFnvPrime;
     }
+  const auto *volume = camera_volume_frame(*owner, h);
   FilterCacheEntry &e = filter_cache_[owner->id];  // (trimmed between frames, never here: callers hold references)
   if (!e.valid || e.hash != h) {
     e.stack = FilterStack();
     for (const auto &c : owner->components)
       if (c->render_role() == Component::RenderRole::CameraFilter && c->enabled) static_cast<const CameraFilter *>(c.get())->contribute(e.stack);
+    if (volume) e.stack = vg124::postfx_stack(e.stack, *volume);
     e.hash = h;
     e.valid = true;
     prof_.filter_stack_builds++;
@@ -2242,7 +2485,7 @@ bool Editor::start_moonray(int w, int h, const Mat4 &v, const Mat4 &p, const Cam
   if (!render_filters_.empty()) Log::info("MoonRay: the camera's filters aren't applied to its render");
   moonray::ExportScene sc;
   for (const DrawItem &it : collect_items(true, true)) sc.objects.push_back({it.mesh, it.model, it.materials});
-  sc.lights = make_lighting(eye, true, false).lights;
+  sc.lights = make_lighting(eye, true, false, true).lights;
   sc.world = &env_;
   sc.view = v;
   sc.proj = p;
@@ -2400,7 +2643,7 @@ std::unique_ptr<Editor::RenderJob> Editor::render_snapshot(bool preview, bool tr
     j->proj_filtered = !j->boxed ? p : cam ? cam->projection(a2) : cam_.proj(a2);
     target_h = j->ih;
   }
-  LightingEnv env = make_lighting(eye, true, !traced);  // the path tracer takes every light: it computes true GI
+  LightingEnv env = make_lighting(eye, true, !traced, true);  // the path tracer takes every light: it computes true GI
   if (!traced && cam) env.exposure += cam->exposure_stops();  // ISO, shutter and f-stop
   if (traced) set_flatten_view(v, p, eye, 1);  // (round 334: Camera Flatten toward the render's camera; round 339: F12's own view-shaped meshes)
   else {
@@ -2599,6 +2842,7 @@ std::unique_ptr<Editor::RenderJob> Editor::render_snapshot(bool preview, bool tr
     j->target = std::max(1, preview ? rs.preview_samples : rs.samples);
   }
   j->environment = env_;
+  if (const auto *settings = camera_volume_environment(cam ? owner : nullptr)) apply_volume_environment(j->environment, *settings);
   j->world_texture = snapshot_world_texture();
   env.environment = &j->environment;
   const char *split = traced ? nullptr : std::getenv("BLENDITY_RENDER_COMPONENTS");  // (round 451: the Unity comparison's split by component)
@@ -3205,6 +3449,12 @@ uint64_t Editor::camera_render_hash(const GameObject *owner, Camera *cam, uint64
         const uint64_t fh = hash_component(*comp) ^ (uint64_t)comp->enabled;
         h ^= fh + 0x9E3779B97F4A7C15ull + (h << 6) + (h >> 2);
       }
+    camera_volume_frame(*owner, h);
+    if (const auto *s = camera_volume_environment(owner)) {
+      const float channels[] = {s->strength, float(s->fog), float(s->fog_mode), s->fog_density,
+                                s->fog_color.x, s->fog_color.y, s->fog_color.z};
+      h = mix_bytes(h, channels, sizeof(channels));
+    }
     for (float f : w.m) {
       uint32_t b;
       std::memcpy(&b, &f, 4);
@@ -3590,7 +3840,7 @@ void Editor::draw_camera_preview(const Recti &view) {
     Image &traced_img = filters.empty() ? cam_preview_img_ : cam_preview_small_;
     if (hash != cam_preview_pt_hash_) {
       cam_preview_pt_hash_ = hash;
-      LightingEnv env = make_lighting(eye, true, false);  // every light: the path tracer computes true GI
+      LightingEnv env = make_lighting(eye, true, false, true);  // every light: the path tracer computes true GI
       set_flatten_view(v, p, eye, 2, cam);  // (round 334: Camera Flatten toward this camera; round 339: the traced preview's own view-shaped meshes)
       std::vector<DrawItem> items = collect_items(true, true);
       flatten_view_.on = false;
@@ -3601,6 +3851,7 @@ void Editor::draw_camera_preview(const Recti &view) {
       const Mat4 tp = tdst.w == w && tdst.h == h ? p : cam->projection(ta);
       retro_for_trace(filters, v, tp, tw, th, ps, items, cam_preview_snapped_);  // a filter's rasterizer stages (task 0032)
       cam_preview_pt_.set_settings(ps);
+      CameraVolumeWorld volume_world(env_, g);
       build_pt(cam_preview_pt_, *this, items, env, env_);
       cam_preview_pt_.set_camera(v, tp, tw, th, camera_lens(cam, ta));
       cam_preview_done_ = false;

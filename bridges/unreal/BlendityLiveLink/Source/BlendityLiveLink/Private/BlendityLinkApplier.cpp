@@ -82,11 +82,22 @@ AActor* FBlendityLinkApplier::FindByName(const FString& Name) const
 
 void FBlendityLinkApplier::Apply(const blendity_link::Message& M)
 {
+	if (M.type == "vg1")
+	{
+		Volumes.apply(M);
+		bVolumesDirty = true;
+		return;
+	}
+	if (!Volumes.groups.empty() &&
+		(M.type == "object" || M.type == "transform" || M.type == "pose" ||
+		 M.type == "colliderSet" || M.type == "collider" || M.type == "delete" || M.type == "sync_end"))
+		bVolumesDirty = true;
 	const blendity_link::Json& J = M.json;
 	const FString T(UTF8_TO_TCHAR(M.type.c_str()));
 	TArray<uint8> Bin(M.bin.data(), M.bin.size());
 	if (T == TEXT("sync"))
 	{
+		ClearVolumePreviews();
 		LastSet.Reset();
 		bNeedsSync = false;
 		for (const auto& Entry : Objects)
@@ -327,7 +338,9 @@ void FBlendityLinkApplier::FillDescription(const blendity_link::GlbMesh& G, FMes
 	{
 		const FPolygonGroupID Group = Desc.CreatePolygonGroup();
 		for (size_t T = 0; T + 2 < Tris.size(); T += 3)
-			Desc.CreateTriangle(Group, {Instances[Tris[T]], Instances[Tris[T + 1]], Instances[Tris[T + 2]]});
+			// The protocol keeps cross products aligned with vertex normals. Unreal mesh
+			// descriptions use clockwise front faces for rendering and Chaos queries.
+			Desc.CreateTriangle(Group, {Instances[Tris[T]], Instances[Tris[T + 2]], Instances[Tris[T + 1]]});
 	}
 	Desc.ResumeVertexInstanceIndexing();
 	Desc.ResumeEdgeIndexing();
@@ -448,8 +461,15 @@ static void LinkResponses(UStaticMeshComponent* Component, const blendity_link::
 	Component->SetGenerateOverlapEvents(true); // Both sides need events, including solid peers.
 }
 
-/* Round 380: the actor's static mesh made from its description and, with an LOD Group whose levels have all come, those
- * levels as its LODs; its collider as the body's simple collision. */
+// A render mesh alone is never collision. Keep authored simple geometry when the linked set retires.
+static void LinkCollisionMode(UStaticMeshComponent* Component, UStaticMesh* Mesh, const blendity_link::Json* Current)
+{
+	const bool bMesh = Current && (*Current)["shape"].string() == "mesh";
+	const bool bSimple = Mesh->GetBodySetup() && Mesh->GetBodySetup()->AggGeom.GetElementCount() > 0;
+	Component->SetCollisionEnabled(bMesh || bSimple ? ECollisionEnabled::QueryAndPhysics : ECollisionEnabled::NoCollision);
+}
+
+/* Round 380: rebuild the actor mesh, available LODs and its explicit collision. */
 void FBlendityLinkApplier::Rebuild(int64 Id)
 {
 	AStaticMeshActor* A = Cast<AStaticMeshActor>(Alive(Id));
@@ -496,15 +516,16 @@ void FBlendityLinkApplier::Rebuild(int64 Id)
 	DirtyMesh.Remove(Id);
 	DirtyCollision.Remove(Id);
 	LinkResponses(A->GetStaticMeshComponent(), Applied);
+	A->GetStaticMeshComponent()->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 	A->GetStaticMeshComponent()->SetStaticMesh(Mesh);
-	A->GetStaticMeshComponent()->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
+	LinkCollisionMode(A->GetStaticMeshComponent(), Mesh, Applied);
 	AssignMaterials(Id);
 }
 
 // Validate before applying any part. A malformed replacement retires the prior snapshot.
 static bool ValidCompound(const blendity_link::Json& Parts)
 {
-	if (!Parts.size() || Parts.size() > 64)
+	if (!Parts.size())
 		return false;
 	TSet<FString> SeenIds;
 	auto Scalar = [](const blendity_link::Json& V) {
@@ -636,9 +657,8 @@ const blendity_link::Json* FBlendityLinkApplier::ApplyCollision(int64 Id, UStati
 	}
 	else
 		AddLinkPrimitive(*Body, *C, Single);
-	Body->CollisionTraceFlag = Shape == TEXT("mesh") ? CTF_UseComplexAsSimple : CTF_UseDefault;
-	if (Shape == TEXT("none") || Shape.IsEmpty())
-		Body->CollisionTraceFlag = CTF_UseSimpleAndComplex;  // Avoid a project-wide complex-as-simple substitute.
+	// Project defaults may substitute render triangles in the gaps between authored primitives.
+	Body->CollisionTraceFlag = Shape == TEXT("mesh") ? CTF_UseComplexAsSimple : CTF_UseSimpleAsComplex;
 	Body->InvalidatePhysicsData();
 	Body->CreatePhysicsMeshes();
 	return C == &Empty ? nullptr : C;
@@ -659,6 +679,8 @@ void FBlendityLinkApplier::OnLod(const blendity_link::Json& J)
  * body alone for a collider. */
 void FBlendityLinkApplier::Flush()
 {
+	if (Volumes.has_pending()) Volumes.expire();
+	if (bVolumesDirty) RefreshVolumePreviews();
 	for (int64 Id : DirtyMesh.Array())
 		if (!Deforming.Contains(Id))  // (a mesh still deforming is rebuilt whole when it settles)
 			Rebuild(Id);
@@ -691,7 +713,9 @@ void FBlendityLinkApplier::UpdateCollision(int64 Id)
 	const auto* Current = ColliderMsgs.Find(Id);
 	if (Current && (*Current)["shape"].string() == "convex" && !Meshes.Contains(Id))
 		return;
-	LinkResponses(A->GetStaticMeshComponent(), ApplyCollision(Id, Mesh));
+	const auto* Applied = ApplyCollision(Id, Mesh);
+	LinkResponses(A->GetStaticMeshComponent(), Applied);
+	LinkCollisionMode(A->GetStaticMeshComponent(), Mesh, Applied);
 	A->GetStaticMeshComponent()->RecreatePhysicsState();
 	DirtyCollision.Remove(Id);
 }

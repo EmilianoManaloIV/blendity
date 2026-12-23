@@ -14,8 +14,10 @@
 //   Status bar     Status bar             space_statusbar
 //   Docking        Screen areas           screen (area split / join)
 #pragma once
+#include <limits>
 #include "../scene/colliders.h"
 #include "ac123/controller.h"
+#include "vg124/integration.h"
 
 #include "../research/sketch_lift.h"
 #include <cstdlib>
@@ -107,6 +109,8 @@ namespace bl {
 
 bool surface_stack_writes_emission(const ProceduralTexture &pt);
 struct VersionControlState;
+namespace vg124 { class VolumeAudioOutput; }
+namespace project_git { enum class Operation; }
 namespace collab {
 class EditorCollaboration;
 struct SceneBase;
@@ -413,6 +417,15 @@ struct FilterTarget {
 enum class Tool { View, Move, Rotate, Scale, Transform };
 enum class EditElement { Vertex, Edge, Face };
 /* One Edit Mode operator: which selection modes offer it (1 vertex, 2 edge, 4 face). */
+uint64_t light_stack_key(const GameObject &g, bool render);
+class LightBakeKeys {
+ public:
+  explicit LightBakeKeys(const Scene &scene);
+  uint64_t key(uint64_t owner, size_t ordinal) const;
+ private:
+  std::unordered_map<uint64_t, uint64_t> overflow_;
+};
+void append_render_lights(std::vector<RenderLight> &out, const GameObject &g, const RenderLight &base, bool render);
 RenderLight to_render_light(const GameObject &g, const Light &l, bool gamma_intensity = false);  // render_view.cpp (gamma: Unity's built-in pipeline's colour x intensity in gamma - re-check 401)
 struct EditOpInfo {
   const char *op, *label, *keys, *tip;
@@ -846,9 +859,17 @@ std::string apply_render_components(const std::string &spec, LightingEnv &env, s
 /* `lighting save <dir> overwrite`: the folder without its last word. */
 std::string trim_overwrite_word(const std::string &s);
 
+enum class CollisionType { Trigger, Primitive, Mesh, Bounds };
+
 class Editor {
   friend class ac123::Controller;
   ac123::Controller auto_colliders_;
+  vg124::EditorState volumes_;
+  std::shared_ptr<vg124::VolumeAudioOutput> volume_audio_;
+  void start_volume_audio(bool preview);
+  friend vg124::EditorState &vg124::editor_state(Editor &);
+  friend void vg124::open_editor(Editor &, vg124::EditorPage, vg124::GroupId);
+  friend void vg124::close_editor(Editor &);
   friend struct NoticeTests;
   friend struct RenderStatusTests;
   friend struct GpuViewOpenTests;
@@ -888,6 +909,9 @@ class Editor {
   /* Headless entry points used by tests and --screenshot. */
   ac123::Controller &auto_colliders() { return auto_colliders_; }
   const ac123::Controller &auto_colliders() const { return auto_colliders_; }
+  bool set_collision_enabled(uint64_t owner, bool enabled);
+  bool auto_fit_collision(uint64_t owner, std::string &result);
+  bool set_collision_type(uint64_t owner, CollisionType type, bool enabled, std::string &error);
   void init_headless(int width, int height);
   /* Task 0187: windows beside the main one (headless: framebuffers without OS windows). */
   int open_window_for_test(WindowKind k, int w, int h);
@@ -895,6 +919,13 @@ class Editor {
   size_t window_count_for_test() const { return windows_.size() + 1; }
   EditorWindow *window_for_test(int id) { return editor_window(id); }
   const Image &main_fb_for_test() const { return fb_; }
+  Renderer3D::OverlayRecord collider_lines_for_test() {
+    Renderer3D::OverlayRecord out;
+    scene_r3d_.record_overlays(&out);
+    draw_colliders();
+    scene_r3d_.record_overlays(nullptr);
+    return out;
+  }
   const Mesh *collider_wire_for_test(const GameObject &g) {  // (round 515: the collider wire's cache, for tests)
     const ColliderComponent *c = g.get<ColliderComponent>();
     return c ? collider_wire(g, *c) : nullptr;
@@ -1359,6 +1390,7 @@ class Editor {
   const std::string &card_reason_for_test() const { return card_reason_; }
   void overlays_extra_for_test(std::function<void(Renderer3D &)> fn) { overlays_extra_for_test_ = std::move(fn); }
   uint64_t overlays_kept_for_test() const { return overlays_kept_; }  // (round 449)
+  uint64_t overlay_key_for_test() const { return static_overlays_key(); }
   uint64_t instances_kept_for_test() const { return instances_kept_; }  // (round 458: GPU views whose instance array was kept)
   uint64_t instances_built_for_test() const { return instances_built_; }  // (round 458: ... and those that gathered it)
   /* Round 471: the items of a GPU view's gather whose instances were copied from the last frame's / made again, the
@@ -1498,6 +1530,15 @@ class Editor {
   void step_frame_headless(std::vector<platform::Event> events = {});
   const Image &framebuffer() const { return fb_; }
   Scene &scene() { return *scene_; }
+  const std::vector<uint64_t> &volume_selection() const { return selection_; }
+  bool volume_editable() const { return !playing_ && !edit_mode_ && notice_context(nullptr).writable; }
+  bool volume_auditioning() const;
+  void toggle_volume_audition();
+  uint64_t volume_revision() const { return notice_revision_; }
+  void volume_commit(const std::string &label) {
+    mark_changed(label);
+    commit_undo();
+  }
   /* Runs a console command (also used by --headless-screenshot and tests). */
   void command(const std::string &c) { run_console_command(c); }
   Recti scene_view_rect() const { return scene_rect_; }  // tests drive the Scene view with mouse events
@@ -1669,7 +1710,7 @@ class Editor {
   }
   void refresh_probe_for_test(uint64_t id) { bake_start(id); }
   std::map<uint64_t, ReflectionProbeBake> &reflection_probe_bakes_for_test() { return reflection_probe_bakes_; }  // (round 401)
-  LightingEnv make_lighting_for_test() { return make_lighting(cam_.position(), true, true); }
+  LightingEnv make_lighting_for_test(bool render = false) { return make_lighting(cam_.position(), true, true, render); }
   bool unity_lights_gamma() const { return scene_->unity.gamma_lights(); }  // (re-check 401: one rule for the views and the bakes)
   void reflection_probe_bakes_changed() { reflection_probe_gen_++, reflection_probe_bakes_dirty_ = true, reflection_probe_maps_.clear(), build_reflection_probe_maps(); }
   /* Round 428: a bake's probes landed with the maps its worker made; only the others' are built here. */
@@ -1914,7 +1955,7 @@ class Editor {
    * past this moment nor a Stop may bring the old reading back. How many changed. */
   size_t reread_unity_materials(const std::string &under = std::string());
   size_t apply_measured_unity_gloss(const std::map<std::string, std::map<std::string, float>> &requests);
-  void visit_material_states(const std::function<void(Material &)> &visit);
+  void visit_material_states(const std::function<void(Material &)> &visit, bool include_local = false);
   bool unity_gloss_running_for_test() const { return gloss_job_ != nullptr; }
   /* A job as a worker left it - cancelled part way, say - landed on this thread: a headless editor runs its own jobs
    * to their end before anything can cancel them. */
@@ -2826,7 +2867,7 @@ class Editor {
   void render_animation_pose(int first, int frame);
   /* `rasterized`: for the rasterizer, which leaves Baked lights out (task 0021: the bake represents them);
    * the path tracer, which computes true GI, takes every light. */
-  LightingEnv make_lighting(Vec3 eye, bool use_scene_lights, bool rasterized = true);
+  LightingEnv make_lighting(Vec3 eye, bool use_scene_lights, bool rasterized = true, bool render = false);
   /* Round 506: `sun_in` is the sun the lights' keep holds (no walk for it), `sun_out` where a walk leaves the one it found. */
   struct WorldTextureSnapshot {
     std::unique_ptr<ProceduralTexture> texture;
@@ -4477,9 +4518,10 @@ class Editor {
   ColliderFit compound_preview_;
   uint64_t compound_owner_ = 0, compound_revision_ = 0;
   std::string compound_status_;
-  int compound_limit_ = 32, compound_index_ = 1;
+  int compound_limit_ = std::numeric_limits<int>::max(), compound_index_ = 1;
   float compound_padding_ = 0;
   bool compound_remove_ = false;
+  bool compound_preview_visible_ = true;
   Vec3 compound_angles_;
 
   void draw_light_volumes();  // (round 397)
@@ -4774,7 +4816,7 @@ class Editor {
   void blockout_menu_items(bool child);  // (the GameObject menu's, the Hierarchy's + and the Tools window's: New Blockout, Add / Subtract Box, Cylinder, Sphere)
   bool blockout_box_select(GameObject &g, const Recti &view, const Recti &box);  // (a box select over a Blockout: its pieces under the box; false: none to name)
   struct BlockoutOwners;  // (the pieces a Blockout's mesh was built from, for naming a face shared by several: blockout_editor.cpp)
-  uint64_t blockout_pick_piece(GameObject &g, int view_x, int view_y, const BlockoutOwners *owners = nullptr);  // (the piece that made the face under a view pixel; 0: none)
+  uint64_t blockout_pick_piece(GameObject &g, int view_x, int view_y, const BlockoutOwners *owners = nullptr, uint32_t *picked_side = nullptr);  // (the piece that made the face under a view pixel; 0: none)
   bool blockout_hit(GameObject &g, int view_x, int view_y, BlockoutHit &out, const BlockoutOwners *owners = nullptr);  // (round 478: the face under a view pixel, with its piece, side, point and normal)
   bool blockout_wall_under_mouse(GameObject &bo, BlockoutHit &out);  // (round 478: a room's wall under the mouse in the Scene view)
   bool blockout_first_wall(GameObject &bo, const GameObject &room, BlockoutHit &out);  // (round 478; round 499: the middle of a room's most upright wall - -X of an upright room's air; false when none is within 2 degrees of vertical)
@@ -4783,6 +4825,10 @@ class Editor {
   static constexpr float kOpeningWallLean = 0.0348995f;  // (how far from vertical a wall may lean for a door or window: 2 degrees, sin 2 deg; round 513 shares it with Draw Piece)
   void blockout_set_command(const std::vector<std::string> &t);  // (round 478: blockout set wall|floor|ceiling|walls|opentop <value>)
   void draw_blockout_extras(GameObject &g, Blockout &b, ui::Layout &lay);  // (the Inspector's status lines)
+  void draw_blockout_face(GameObject &g, BlockoutPiece &bp, ui::Layout &lay);
+  uint64_t blockout_face_owner_ = 0;
+  uint32_t blockout_face_side_ = 0;
+  bool blockout_face_open_ = false;
   void draw_blockout_piece_extras(GameObject &g, BlockoutPiece &bp, ui::Layout &lay);  // (round 496: Apply Scale to Size)
   /* Round 515 (task 0497, ADR 0136): a door's leaves are objects (BlockoutLeaf) the editor makes and keeps in step with the door's numbers, on each walk of update_blockouts. */
   void blockout_sync_leaves();
@@ -5496,6 +5542,9 @@ class Editor {
   static constexpr size_t kScratchBudget = (size_t)96 << 20;
   static constexpr double kScratchHoldSeconds = 5.0;
   bool pending_change_ = false;
+  // Reset XForm carries its own per-vertex data. One entry per affected object until commit.
+  struct AppliedMeshRevision { uint64_t uid, version; };
+  std::unordered_map<uint64_t, AppliedMeshRevision> applied_meshes_;
   void reset_scene_history();
   std::vector<uint64_t> selection_before_;
   uint64_t active_before_ = 0;
@@ -8088,6 +8137,7 @@ class Editor {
   std::string create_project_folder(const std::string &dir);
   void sync_material_asset_names();  // a material's new name renames its file (Unity)
   void invalidate_project_listing();
+  void refresh_project_assets();
   void retarget_asset_references(const std::string &from, const std::string &to);
 
  private:
@@ -8137,6 +8187,8 @@ class Editor {
   /* The History window and the unsaved-changes prompt (task 0254, editor/history_window.cpp). */
   std::shared_ptr<VersionControlState> version_control_;
   VersionControlState &version_control_state();
+  int draw_branch_status(const Recti &r);
+  void draw_branch_picker(const Recti &r, const std::function<void(project_git::Operation, const std::string &, bool)> &review);
   void open_version_control_clone();
   void draw_version_control(const Recti &r);
   void draw_version_control_git(const Recti &r);
@@ -8299,7 +8351,7 @@ class Editor {
   bool blockout_stack_changes_faces(const GameObject &g) const;  // (a shown modifier that is no deformer: the drawn faces are not the pieces' own)
   bool blockout_pick_takes_whole(const GameObject &g);           // (a click on such a Blockout selects it, not a piece; says why once)
   uint64_t blockout_whole_said_ = 0;                             // the Blockout that was last told so
-  uint64_t blockout_pick_piece_shown(GameObject &g, int view_x, int view_y, const std::unique_ptr<blockout::FaceOwners> *owners = nullptr);  // (the piece of the DRAWN face under a pixel: through deformers; 0: none)
+  uint64_t blockout_pick_piece_shown(GameObject &g, int view_x, int view_y, const std::unique_ptr<blockout::FaceOwners> *owners = nullptr, uint32_t *picked_side = nullptr);  // (the piece of the DRAWN face under a pixel: through deformers; 0: none)
   bool blockout_box_select_shown(GameObject &g, const Recti &view, const Recti &box);  // (a box's pieces, through the drawn mesh)
   void blockout_stacks_settle(uint64_t obj = 0);                 // (the Blockouts' stacks brought to their pieces' meshes now: `blockout wait`)
   uint64_t eval_started_ = 0, eval_adopted_ = 0, eval_dropped_ = 0;  // (the worker's evaluations: begun, taken by the object, thrown away)
@@ -8350,6 +8402,7 @@ class Editor {
   bool eval_jobs_running_for_test() const { return !eval_jobs_.empty(); }
   /* Round 477 (ADR 0129): the live Blockout rebuild's counters - kernel calls made on the main thread (0 while workers are on),
    * builds started on a worker, meshes landed, jobs cancelled or superseded. */
+  uint32_t blockout_face_for_test(uint64_t piece) const { return piece == blockout_face_owner_ ? blockout_face_side_ : UINT32_MAX; }
   uint64_t blockout_main_builds_for_test() const { return blockout_main_builds_; }
   bool unbake_dialog_open_for_test() const { return dialog_ == Dialog::Unbake; }  // (round 482: Unbake of an edited mesh waits for the dialog's answer)
   bool blockout_baked_edited_for_test(const GameObject &g) const { return blockout_baked_edited(g); }

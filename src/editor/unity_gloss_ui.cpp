@@ -36,13 +36,13 @@ void Editor::GlossJob::run() {
 }
 
 /* Undo/Redo, Stop and the current scene can each own a different copy of the same asset. */
-void Editor::visit_material_states(const std::function<void(Material &)> &visit) {
+void Editor::visit_material_states(const std::function<void(Material &)> &visit, bool include_local) {
   auto scene_materials = [&](Scene *scene) {
     if (!scene) return;
     scene->for_each([&](GameObject &g) {
       if (auto *mr = g.get<MeshRenderer>())
         for (const MaterialPtr &m : mr->materials)
-          if (m && !m->asset_path.empty()) visit(*m);
+          if (m && (include_local || !m->asset_path.empty())) visit(*m);
     });
   };
   scene_materials(scene_.get());

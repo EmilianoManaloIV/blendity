@@ -157,7 +157,9 @@ else()
 endif()
 
 file(GLOB BLENDITY_SOURCES CONFIGURE_DEPENDS
-  src/core/*.cpp src/image/*.cpp src/render/*.cpp src/scene/*.cpp src/scene/ac123/*.cpp src/editor/ac123/*.cpp src/texture/*.cpp src/editor/*.cpp src/research/*.cpp src/deps/*.cpp)
+  src/core/*.cpp src/image/*.cpp src/render/*.cpp src/scene/*.cpp src/scene/ac123/*.cpp src/editor/ac123/*.cpp
+  src/scene/vg124/*.cpp src/editor/vg124/*.cpp src/render/vg124/*.cpp
+  src/texture/*.cpp src/editor/*.cpp src/research/*.cpp src/deps/*.cpp)
 # Blender's own bundled dependencies (extern/README.md)
 list(APPEND BLENDITY_SOURCES extern/ufbx/ufbx.c extern/monocypher/monocypher.c
   extern/monocypher/optional/monocypher-ed25519.c extern/sky/source/sky_hosek.cpp extern/sky/source/sky_multiple_scattering.cpp)
@@ -273,14 +275,27 @@ if(MSVC)
 endif()
 
 file(GLOB BL_AC123_STRESS CONFIGURE_DEPENDS stress/ac123/stress_ac123.cpp)
-add_executable(blendity_stress stress/stress_main.cpp ${BL_AC123_STRESS})
+file(GLOB BL_VG124_STRESS CONFIGURE_DEPENDS stress/vg124/*.cpp)
+string(MD5 BL_STRESS_KEY "${BL_VG124_STRESS}")
+add_executable(blendity_stress stress/stress_main.cpp ${BL_AC123_STRESS} ${BL_VG124_STRESS})
 # Refresh the optional stress entry when the provider arrives or leaves.
 set_property(SOURCE stress/stress_main.cpp APPEND PROPERTY
-  COMPILE_DEFINITIONS "BL_AC123_STRESS=$<BOOL:${BL_AC123_STRESS}>")
+  COMPILE_DEFINITIONS "BL_STRESS_${BL_STRESS_KEY}=1" "BL_AC123_STRESS=$<BOOL:${BL_AC123_STRESS}>")
 target_link_libraries(blendity_stress PRIVATE blendity_engine)
 
-file(GLOB BLENDITY_TEST_SOURCES CONFIGURE_DEPENDS tests/*.cpp tests/ac123/test_*.cpp)
+file(GLOB BLENDITY_TEST_SOURCES CONFIGURE_DEPENDS tests/*.cpp tests/ac123/test_*.cpp
+  tests/vg124/journeys/*.cpp tests/vg124/baked/*.cpp tests/vg124/accessibility/*.cpp)
+file(GLOB BL_VG124_TESTS CONFIGURE_DEPENDS tests/vg124/test_[0-9][0-9][0-9][0-9].cpp)
+set(BL_VG124_GROUPS "")
+foreach(source IN LISTS BL_VG124_TESTS)
+  get_filename_component(stem "${source}" NAME_WE)
+  string(SUBSTRING "${stem}" 5 4 id)
+  string(APPEND BL_VG124_GROUPS "VG124_TEST(${id})\n")
+endforeach()
+file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/vg124_groups.inc" CONTENT "${BL_VG124_GROUPS}")
+list(APPEND BLENDITY_TEST_SOURCES ${BL_VG124_TESTS})
 add_executable(blendity_tests ${BLENDITY_TEST_SOURCES})
+target_include_directories(blendity_tests PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 # Refresh test dispatch when optional test sources appear or disappear.
 string(MD5 BL_TEST_KEY "${BLENDITY_TEST_SOURCES}")
 set_property(SOURCE tests/test_main.cpp tests/ac123/test_build.cpp APPEND PROPERTY COMPILE_DEFINITIONS "BL_TESTS_${BL_TEST_KEY}=1")

@@ -14,6 +14,7 @@
 #include "editor.h"
 #include "scene_splats.h"
 #include "ac123/overlay.h"
+#include "vg124/overlay.h"
 #include "../core/profiling.h"
 
 #include "../core/core.h"
@@ -174,12 +175,19 @@ void Editor::draw_scene_view(const Recti &r) {
     draw_guides(view);
     draw_zfight_overlay(view);
     draw_overlap_overlay(view);
+    if (volumes_.overlay)
+      vg124::draw_overlay(u.canvas, u.font, view, scene_r3d_, *scene_, volumes_.floor_filter, volumes_.floor_y, &volumes_.browser);
     const auto &controller = auto_colliders();
     if (controller.overlay.mode != ac123::OverlayMode::Off) {
       if (GameObject *owner = active_object()) {
-        if (const auto *preview = controller.pending(owner->id))
+        if (const auto *preview = controller.pending(owner->id)) {
+          // GPU viewport rendering can defer depth readback until the first
+          // CPU consumer. X-ray and sample markers need this frame's planes.
+          if (controller.overlay.visible && controller.overlay.mode != ac123::OverlayMode::Collision)
+            ensure_scene_planes();
           ac123::draw_overlay(u.canvas, &u.font, view, scene_rt_,
                               scene_r3d_.view_proj() * owner->world_matrix(), *preview, controller.overlay);
+        }
       }
     }
   }
@@ -607,7 +615,7 @@ static LightingEnv build_env(const Scene &s, const std::vector<RenderLight> *kep
     if (!g.active_in_hierarchy()) return;
     auto *l = g.get<Light>();
     if (!l || !l->enabled || l->mode == 2) return;  // a Baked light isn't rasterized (task 0021), in Solid mode either
-    env.lights.push_back(to_render_light(g, *l, s.unity.gamma_lights()));
+    append_render_lights(env.lights, g, to_render_light(g, *l, s.unity.gamma_lights()), false);
   });
   return env;
 }

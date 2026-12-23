@@ -6,6 +6,7 @@
 #pragma once
 
 #include "BlendityLinkProtocol.h"
+#include "BlendityVolumeWire.h"
 #include "CoreMinimal.h"
 #include "UObject/StrongObjectPtr.h"
 #include "UObject/WeakObjectPtr.h"
@@ -13,6 +14,7 @@
 class AActor;
 class UWorld;
 class UStaticMesh;
+struct FBlendityVolumeMember;
 class UMaterialInstanceDynamic;
 struct FMeshDescription;
 
@@ -20,7 +22,11 @@ class FBlendityLinkApplier
 {
 public:
 	explicit FBlendityLinkApplier(UWorld* InWorld);
+	~FBlendityLinkApplier();
 	void Apply(const blendity_link::Message& M);
+	bool IsForWorld(const UWorld* InWorld) const;
+	int32 BakeVolumes();
+	void ClearVolumePreviews();
 
 	int32 ObjectCount() const { return Objects.Num(); }
 	bool IsPlaying() const { return bPlaying; }
@@ -39,6 +45,12 @@ public:
 	void Flush();
 
 private:
+	bool ResolveVolumeMembers(const blendity_link::Json& Group, TArray<FBlendityVolumeMember>& Members) const;
+	void RefreshVolumePreviews();
+	blendity_link::vg1::Receiver Volumes;
+	TMap<FString, TWeakObjectPtr<AActor>> VolumePreviews;
+	bool bVolumesDirty = false;
+
 	void OnObject(const blendity_link::Json& J);
 	void OnTransform(const blendity_link::Json& J);
 	void OnPose(const blendity_link::Json& J);

@@ -358,8 +358,7 @@ FitDistanceBounds extrusion_bounds(const std::vector<Triangle> &tris, Cuts &cuts
   std::sort(xs.begin(), xs.end());
   xs.erase(std::unique(xs.begin(), xs.end()), xs.end());
   if (xs.size() < 2) return {};
-  std::array<double, kMaxParts> excess;
-  excess.fill(Bounds::inf);
+  std::vector<double> excess(parts.size(), Bounds::inf);
   FitDistanceBounds out{Status::Ready};
   for (size_t i = 1; i < xs.size(); ++i) {
     if (!spend(tris.size() + 8 * cost)) return {Status::BudgetExceeded};
@@ -569,6 +568,7 @@ FitDistanceBounds fit_distance_bounds(const FitInput &in, const std::vector<Part
     }
     if (solid) {
       if (pos == neg) {
+        if (parts.size() > (in.byte_limit - stride * count) / sizeof(double)) return stopped();
         auto proof = extrusion_bounds(tris, cuts, parts, cost, false, cancel, spend);
         if (proof.status == Status::Unresolved)
           proof = extrusion_bounds(tris, cuts, parts, cost, true, cancel, spend);

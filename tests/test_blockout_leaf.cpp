@@ -1005,6 +1005,7 @@ static void tests_round515_review() {
     box->add<MeshRenderer>();
     box->set_local_scale(Vec3(0.2f));
     box->set_world_position(centre + Vec3(0.0f, 2.5f, 0.0f));  // (above even the fallback physics' sphere, below: it falls first)
+    box->add<ColliderComponent>();
     box->add<Rigidbody>()->bounciness = 0.0f;
     const uint64_t box_id = box->id;
     const float start_y = box->world_position().y;

@@ -27,6 +27,7 @@ def replay_passed(path):
                 "CompoundDoorwayReplaysAndRetiresOnlyOwnedCollision",
                 "UnityNamedPartImportsAsInvisibleConvexMesh",
                 "ColliderSetReplacesOneOwnerAndPreservesManualChildrenAcrossReplay",
+                "ColliderChoicesRetireDisabledRolesAndStayOffOnReconnect",
                 "ColliderSetBindsPhysicsAssetTriggerAndLayerOverrides",
                 "ParentScaleRetiresUnsupportedCompoundAndKeepsSequence",
                 "ColliderSetRejectsMalformedReplacementWithoutInstallingItsValidPrefix",

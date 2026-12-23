@@ -255,7 +255,11 @@ void Editor::pick(const Recti &view, int mx, int my, int mode) {
   /* Round 477 (ADR 0129): a click on a Blockout's mesh selects the piece that made the face under the cursor. */
   if (GameObject *bo = hit ? scene_->find(hit) : nullptr)
     if (bo->get<Blockout>() && !blockout_pick_takes_whole(*bo))  // (round 502: a stack that changes the faces leaves no piece to name)
-      if (const uint64_t piece = blockout_pick_piece_shown(*bo, mx - view.x, my - view.y)) hit = piece;
+      if (uint32_t side = 0; const uint64_t piece = blockout_pick_piece_shown(*bo, mx - view.x, my - view.y, nullptr, &side)) {
+        hit = piece;
+        blockout_face_owner_ = blockout_surface_side(side) ? piece : 0;
+        blockout_face_side_ = side;
+      }
   const uint64_t clicked = hit;
   if (hit) hit = pick_part_target(hit, mx, my);
   if (hit && hit != clicked && mode == SEL_TOGGLE && is_selected(hit)) return;  // (a click on a selected opening's frame in toggle mode keeps it: the opening stands for its parts)

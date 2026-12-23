@@ -3886,21 +3886,28 @@ static void test_physics(Report &rep, const Options &o) {
       GameObject *ground = s.create("Ground");
       ground->add<MeshFilter>()->mesh = primitives::plane(200.0f, 1);
       ground->add<MeshRenderer>();
+      ground->add<ColliderComponent>()->shape = 4;
       auto cube = primitives::cube();
       int side = (int)std::ceil(std::cbrt((double)n));
       for (int i = 0; i < n; i++) {
         GameObject *g = s.create("Box");
         g->add<MeshFilter>()->mesh = cube;
         g->add<MeshRenderer>();
+        g->add<ColliderComponent>();
         g->add<Rigidbody>();
         g->set_local_position({(i % side) * 1.1f - side * 0.55f, 1.0f + (i / (side * side)) * 1.1f, ((i / side) % side) * 1.1f - side * 0.55f});
       }
       PlayContext ctx;
       ctx.dt = 1.0f / 60.0f;
       s.start(ctx);
-      if (k == 0) s.physics.reset();  // force the fallback
+      if (k == 1 && !s.physics) continue;
+      // Scene::update can recreate Jolt after a body is re-enabled. Time
+      // the two solvers directly so the fallback column stays independent.
       ScopedTimer t;
-      for (int f = 0; f < 120; f++) s.update(ctx);
+      for (int f = 0; f < 120; f++) {
+        if (k == 0) physics_step(s, ctx.dt);
+        else physics_world_step(*s.physics, ctx.dt);
+      }
       ms[k] = t.ms() / 120.0;
     }
     rep.row({std::to_string(n), ms[0] < 0 ? "(skipped)" : f2(ms[0]), ms[1] < 0 ? "-" : f2(ms[1]),
@@ -6629,12 +6636,14 @@ void parity_uv_anim_physics(ParityRows &out, const Options &o) {
     GameObject *ground = s.create("Ground");
     ground->add<MeshFilter>()->mesh = primitives::plane(200.0f, 1);
     ground->add<MeshRenderer>();
+    ground->add<ColliderComponent>()->shape = 4;
     auto cube = primitives::cube();
     const int side = (int)std::ceil(std::cbrt((double)n));
     for (int i = 0; i < n; i++) {
       GameObject *b = s.create("Box");
       b->add<MeshFilter>()->mesh = cube;
       b->add<MeshRenderer>();
+      b->add<ColliderComponent>();
       b->add<Rigidbody>();
       b->set_local_position({(i % side) * 1.1f - side * 0.55f, 1.0f + (i / (side * side)) * 1.1f, ((i / side) % side) * 1.1f - side * 0.55f});
     }
@@ -7628,6 +7637,9 @@ static void test_looptools_stress(Report &rep, const Options &o) {
 #include "stress_splats.inc"  // (round 531: test_splats - the splat / point cloud readers on damaged files)
 #include "stress_blockout_opening_modifiers.inc"  // (round 546: test_blockout_opening_modifiers)
 
+#if __has_include("vg124/stress_vg124.cpp")
+int run_vg124_stress();
+#endif
 #if __has_include("ac123/stress_ac123.cpp")
 int run_ac123_stress();
 #endif
@@ -7730,6 +7742,18 @@ int main(int argc, char **argv) {
     ac123_problems = 1;
 #endif
   };
+  int vg124_problems = 0;
+  auto test_vg124 = [&](Report &report, const Options &) {
+#if __has_include("vg124/stress_vg124.cpp")
+    report.title("vg124", "Volume Group sessions");
+    vg124_problems = run_vg124_stress();
+    report.table({"Problems"});
+    report.row({std::to_string(vg124_problems)});
+#else
+    report.title("vg124", "Volume Group stress provider unavailable");
+    vg124_problems = 1;
+#endif
+  };
   T tests[] = {{"raster", test_raster_scaling}, {"raster_tiles", test_tile_size}, {"raster_resolution", test_resolution},
                {"hierarchy", test_hierarchy},    {"picking", test_picking},       {"subdivision", test_subdivision},
                {"edges", test_edge_building},    {"merge", test_merge},           {"serialization", test_serialization},
@@ -7747,6 +7771,7 @@ int main(int argc, char **argv) {
                {"unity_export", test_unity_export}, {"asset_windows", test_asset_windows}, {"cold_first_use", test_cold_first_use}, {"scene_views", test_scene_views},
                {"looptools", test_looptools_stress},
                {"ac123", test_ac123},
+               {"vg124", test_vg124},
                {"splat_raster", test_splat_raster}};
   // The full sweep needs one fresh project per section. Keep normal --only substring matching.
   const char *selector = std::getenv("BLENDITY_STRESS_EXACT");
@@ -7764,6 +7789,7 @@ int main(int argc, char **argv) {
   for (auto &t : tests) {
     if (exact && o.only != t.name) continue;
     if (!exact && !o.only.empty() && std::string(t.name).find(o.only) == std::string::npos) continue;
+    if (std::string(t.name) == "vg124" && o.only != "vg124") continue;
     if (std::string(t.name) == "ac123" && o.only != "ac123") continue;
     if (std::string(t.name) == "present" && o.only != "present") continue;  // (it opens a window: only when asked for)
     if (std::string(t.name) == "gpu_raster" && o.only != "gpu_raster") continue;  // (a spike with windows: only when asked for)
@@ -7789,7 +7815,7 @@ int main(int argc, char **argv) {
   fs::write_file(csv, "section,values...\n" + rep.csv);
   fs::write_file(fs::join(o.out, "latest.md"), rep.md);
   std::printf("\nReport written to %s (and latest.md)\nTotal %.1f s\n", md.c_str(), total.ms() / 1000.0);
-  return ac123_problems == 0 ? 0 : 1;
+  return ac123_problems == 0 && vg124_problems == 0 ? 0 : 1;
 }
 
 /* -------------------------------------------------- crash reports */

@@ -5,6 +5,7 @@
 
 #include <array>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <string>
 #include <vector>
@@ -18,7 +19,7 @@ using bl::Vec3;
 
 inline constexpr double kDistanceTolerance = 1e-6;
 inline constexpr double kAngleTolerance = 1e-6;
-inline constexpr int kMaxParts = 64;
+inline constexpr int kMaxParts = std::numeric_limits<int>::max();  // Automatic, never an allocation size.
 inline constexpr int kMaxHullVertices = 64;
 inline constexpr int kMaxHullTriangles = 124;
 

@@ -21,6 +21,11 @@ struct Curated {
   const char *name, *category, *help, *command;
 };
 const Curated kCurated[] = {
+    {"Volume Groups", "Windows", "Browse sensor groups and edit profiles in the Inspector.", "volume_groups"},
+    {"Select Volumes", "Volumes", "Pick regions inside a mesh.", "volume_groups pick"},
+    {"Generate Volumes From Rooms", "Volumes", "Preview room sensors.", "volume_groups generate"},
+    {"Volume Overlay", "Volumes", "Toggle group outlines independently of collision previews.", "volume_groups overlay"},
+    {"Volume Trace", "Volumes", "Inspect Play events.", "volume_groups trace"},
     {"Rig Hair from Mesh", "Rigging", "Chains of spring bones from the selected hair mesh, the mesh skinned to them (its locks and bones asked first).", "hair dialog"},
     {"Humanoid Rig", "Rigging", "A person's skeleton with IK on the hands and feet.", "rig humanoid"},
     {"Quadruped Rig", "Rigging", "A four-legged skeleton with IK on each foot.", "rig quadruped"},

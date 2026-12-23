@@ -5,7 +5,7 @@ import json
 import os
 
 PROTOCOL = "blendity-livelink/1"
-BRIDGE_VERSION = "1.2.1"
+BRIDGE_VERSION = "1.2.4"
 
 
 def path():
@@ -32,6 +32,6 @@ def hello(app):
     """Offer storage of complete collider records without claiming physics support."""
     ac = {"versions": [2], "mode": "metadata",
           "features": ["hull", "trigger", "material", "filter", "mixed", "moving"],
-          "parts": 64, "vertices": 64, "triangles": 124}
-    client = {"t": "client", "app": app, "bridge": BRIDGE_VERSION, "caps": ["skins"], "ac": ac}
+          "parts": 65535, "vertices": 64, "triangles": 124}
+    client = {"t": "client", "app": app, "bridge": BRIDGE_VERSION, "caps": ["skins"], "ac": ac, "vg": 1}
     return (json.dumps(client) + "\n").encode("utf-8")

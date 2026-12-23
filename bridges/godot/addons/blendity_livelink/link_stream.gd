@@ -30,6 +30,12 @@ func next_message():
 	if j.get("t") == "colliderSet" and (nl - _pos > 1048576 or not _valid_envelope(line, j)):
 		# No trustworthy owner. Invalidate the stream without authorizing a deletion.
 		j = {"t":"colliderSet"}
+	if j.get("t") == "vg1":
+		if nl - _pos > 1048576 or j.has("bin") or not _valid_envelope(line, j, true):
+			# No trustworthy group. Drop partial sets without touching committed ones.
+			j = {"t":"vg1"}
+		# JSON keys are strings. This local key cannot come from the wire.
+		j[0] = nl - _pos
 	var n := int(j.get("bin", 0))
 	if _buf.size() < nl + 1 + n:
 		return null
@@ -40,8 +46,22 @@ func next_message():
 
 # JSON.parse_string collapses duplicate keys. AC2 only allows objects at
 # the top level and in parts. Count key separators outside quoted strings.
-static func _valid_envelope(line: String, j: Dictionary) -> bool:
-	var expected := j.size()
+static func _key_count(value, level := 0) -> int:
+	if level > 10:
+		return -1048576
+	var total := 0
+	if value is Dictionary:
+		total = value.size()
+		for k in value:
+			total += _key_count(value[k], level + 1)
+	elif value is Array:
+		for item in value:
+			total += _key_count(item, level + 1)
+	return total
+
+
+static func _valid_envelope(line: String, j: Dictionary, vg := false) -> bool:
+	var expected := _key_count(j) if vg else j.size()
 	if j.get("parts") is Array:
 		for part in j.parts:
 			if part is Dictionary:
@@ -71,11 +91,11 @@ static func _valid_envelope(line: String, j: Dictionary) -> bool:
 				depth -= 1
 			elif c == ":":
 				expected -= 1
-				if depth == 1 and JSON.parse_string(line.substr(start, end - start)) == "id":
+				if not vg and depth == 1 and JSON.parse_string(line.substr(start, end - start)) == "id":
 					if owner_seen or not _owner_token(line, i + 1, j.get("id")):
 						return false
 					owner_seen = true
-	return owner_seen and expected == 0
+	return (vg or owner_seen) and expected == 0
 
 
 # JSON numbers become floats. A fractional token can round to a real owner,

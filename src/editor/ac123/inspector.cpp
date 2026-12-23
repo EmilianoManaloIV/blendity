@@ -90,11 +90,12 @@ std::string fit_advice(const Diagnostic &d) {
 void choose_preset(InspectorOptions &o, int preset) {
   if (preset < 0 || preset >= preset_count) return;
   load_settings(o, profile_defaults(static_cast<ProfileId>(preset)));
+  if (preset == static_cast<int>(ProfileId::Architecture)) o.limit = kMaxParts;
 }
 
 std::string inspector_problem(const InspectorOptions &o) {
   if (o.preset < 0 || o.preset >= preset_count) return "Choose a preset.";
-  if (o.limit < 1 || o.limit > 64) return "Choose 1 to 64 parts.";
+  if (o.limit < 1) return "Choose a positive part budget or Auto.";
   if (!finite_bits(o.padding) || o.padding < 0 || o.padding > 1) return "Use padding from 0 to 1 m.";
   if (o.tools.invalid_missed || !valid_distance(o.max_missed)) return "Enter missed distance from 0 to 1000000 m.";
   if (o.tools.invalid_excess || !valid_distance(o.max_excess)) return "Enter excess distance from 0 to 1000000 m.";
@@ -112,7 +113,9 @@ std::string applied_label(bool saved, int count) {
 std::string checked_geometry_label(const GameObject &owner) {
   if (owner.get<ColliderComponent>()) return "Single Collider takes priority. Remove the conflict.";
   Compound checked;
-  if (!installed_compound(owner, checked)) return "Jolt skips this object. Refit or remove the compound.";
+  bool inactive = false;
+  if (!installed_compound(owner, checked, &inactive))
+    return inactive ? "No active parts. Enable solids or triggers." : "Jolt skips this object. Refit or remove the compound.";
   const auto *body = owner.get<Rigidbody>();
   if (checked.moving != bool(body && body->enabled))
     return "Jolt skips this object. Match the Rigidbody and preset or remove the compound.";
@@ -140,7 +143,10 @@ bool draw_settings(ui::Context &u, ui::Layout &lay, InspectorOptions &o) {
   int preset = std::clamp(o.preset, 0, preset_count - 1);
   if (u.combo(u.id("profile"), field(u, lay, "Preset"), preset, names, preset_count))
     choose_preset(o, preset);
-  u.int_field(u.id("limit"), field(u, lay, "Part limit"), o.limit, 1, 64);
+  int budget = o.limit == kMaxParts ? 0 : o.limit;
+  if (u.int_field(u.id("limit"), field(u, lay, "Parts (0 auto)"), budget, 0, kMaxParts))
+    o.limit = budget ? budget : kMaxParts;
+  u.tooltip("Zero uses as many parts as needed. Enter a positive budget to limit this fit.");
   u.float_field(u.id("pad"), field(u, lay, "Padding (m)"), o.padding, 0.005f, 0, 1);
   distance_field(u, lay, "Max missed (m)", "How far the source can extend outside collision.",
                  o.max_missed, o.tools.invalid_missed);
@@ -226,7 +232,7 @@ static void segment_tools(Editor &editor, ui::Context &u, ui::Layout &lay) {
     // Only Controller::route appends transient clearance markers after them.
     auto &samples = c.overlay.samples;
     while (!samples.empty() && samples.back().mode == OverlayMode::Clearance) samples.pop_back();
-    if (c.overlay.mode == OverlayMode::Clearance) c.overlay.mode = OverlayMode::Collision;
+    if (c.overlay.mode == OverlayMode::Clearance) c.overlay.mode = OverlayMode::XRay;
   }
   if (t.start == t.end) {
     message(u, lay, "Choose two different foot positions.");
@@ -339,11 +345,17 @@ static bool region_tools(Controller &c, ui::Context &u, ui::Layout &lay, const C
   return true;
 }
 
+static void scene_parts(Controller &c, ui::Context &u, ui::Layout &lay) {
+  int count = c.scene_limit == UINT64_MAX ? 0 : int(std::min<uint64_t>(c.scene_limit, kMaxParts));
+  if (u.int_field(u.id("scene_limit"), field(u, lay, "Scene (0 auto)"), count, 0, kMaxParts))
+    c.scene_limit = count ? uint64_t(count) : UINT64_MAX;
+  u.tooltip("Zero allows any scene part count. Simulation cost is checked separately.");
+}
+
 static void scene_limits(Controller &c, ui::Context &u, ui::Layout &lay) {
   if (!u.foldout(lay.row(), "Scene limits", c.options.tools.limits)) return;
-  int parts = int(std::min<uint64_t>(c.scene_limit, 1000000));
+  scene_parts(c, u, lay);
   int cost = int(std::min<uint64_t>(c.simulation_limit, 100000000));
-  if (u.int_field(u.id("scene_limit"), field(u, lay, "Parts"), parts, 1, 1000000)) c.scene_limit = parts;
   if (u.int_field(u.id("scene_cost"), field(u, lay, "Cost"), cost, 1, 100000000)) c.simulation_limit = cost;
 }
 
@@ -352,6 +364,10 @@ static void pending_controls(Editor &editor, ui::Context &u, ui::Layout &lay, co
   message(u, lay, "Pending preview. Apply to save changes.");
   distance_summary(u, lay, c.options);
   if (set.sampled) message(u, lay, "Sampled fit. Inspect thin walls and gaps.");
+  if (u.button(lay.row(), "Apply Pending Parts")) {
+    c.apply(editor);
+    return;
+  }
   const int count = (int)set.parts.size();
   index = std::clamp(index, 1, count);
   u.int_field(u.id("part"), field(u, lay, "Part"), index, 1, count);
@@ -386,7 +402,6 @@ static void pending_controls(Editor &editor, ui::Context &u, ui::Layout &lay, co
   scene_limits(c, u, lay);
   if (c.options.tools.parts || c.options.tools.regions)
     message(u, lay, "Added or split parts may prevent later refits.");
-  if (u.button(lay.row(), "Apply Pending Parts")) c.apply(editor);
 }
 
 void draw_inspector(Editor &editor, ui::Context &u, ui::Layout &lay, uint64_t owner, int &index) {
@@ -395,12 +410,21 @@ void draw_inspector(Editor &editor, ui::Context &u, ui::Layout &lay, uint64_t ow
   if (!pending || pending->parts.empty()) message(u, lay, c.status);
   if (c.busy()) message(u, lay, "Working " + std::to_string(c.progress()) + "%. Saved parts unchanged.");
   else if (pending && !pending->parts.empty()) {
-    const char *views[] = {"Off", "Collision", "Coverage", "Excess", "Overlap", "Cost", "Clearance"};
-    int mode = (int)c.overlay.mode;
-    if (u.combo(u.id("overlay"), field(u, lay, "Preview"), mode, views, 7)) {
-      c.overlay.mode = static_cast<OverlayMode>(mode);
+    bool show = c.overlay.visible && c.overlay.mode != OverlayMode::Off;
+    if (u.toggle_row(lay.row(), "Show Preview", show)) {
+      c.overlay.visible = show;
+      if (show && c.overlay.mode == OverlayMode::Off) c.overlay.mode = OverlayMode::XRay;
       u.redraw = true;
     }
+    u.tooltip("Hide or show the pending shapes without applying or discarding them.");
+    const char *views[] = {"Off", "Collision only", "Coverage", "Excess", "Overlap", "Cost", "Clearance", "X-ray"};
+    int mode = (int)c.overlay.mode;
+    if (u.combo(u.id("overlay"), field(u, lay, "Preview"), mode, views, 8)) {
+      c.overlay.mode = static_cast<OverlayMode>(mode);
+      c.overlay.visible = true;
+      u.redraw = true;
+    }
+    u.tooltip("X-ray dims hidden edges. Collision only hides the scene.");
     pending_controls(editor, u, lay, *pending, index);
     message(u, lay, c.status);
   } else {
@@ -444,9 +468,7 @@ void draw_batch_inspector(Editor &editor, ui::Context &u, ui::Layout &lay,
   message(u, lay, c.status);
   if (!c.busy() && rows.empty()) {
     if (std::any_of(selection.begin(), selection.end(), enabled_body)) moving_preset(u, lay, c.options);
-    int limit = (int)std::min<uint64_t>(c.scene_limit, 1000000);
-    if (u.int_field(u.id("scene_limit"), field(u, lay, "Scene parts"), limit, 1, 1000000))
-      c.scene_limit = limit;
+    scene_parts(c, u, lay);
     const bool valid = draw_settings(u, lay, c.options);
     size_t incompatible = 0;
     const char *reason = nullptr;
@@ -475,6 +497,9 @@ void draw_batch_inspector(Editor &editor, ui::Context &u, ui::Layout &lay,
     return;
   }
   message(u, lay, summary);
+  if (!c.options.failures_only && std::any_of(rows.begin(), rows.end(), [](const auto *row) {
+        return row->status == Status::Ready && !row->chosen;
+      })) message(u, lay, "Check ready objects to apply.");
   distance_summary(u, lay, c.options);
   u.toggle_row(lay.row(), "Show failures only", c.options.failures_only);
   std::map<uint64_t, GameObject *> selected;

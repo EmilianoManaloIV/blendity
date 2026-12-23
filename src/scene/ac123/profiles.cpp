@@ -37,7 +37,7 @@ const Preset *lookup(ProfileId id) {
 
 bool valid(const ProfileSettings &s) {
   auto distance = [](double d) { return finite_bits(d) && d >= 0 && d <= 1000000; };
-  return lookup(s.id) && s.limit >= 1 && s.limit <= 64 && finite_bits(s.padding) &&
+  return lookup(s.id) && s.limit >= 1 && finite_bits(s.padding) &&
          s.padding >= 0 && s.padding <= 1 && distance(s.max_missed) && distance(s.max_excess);
 }
 
@@ -118,7 +118,8 @@ std::string describe_profile(const ProfileSettings &s) {
     summary += ", " + std::string(label) + " " + number(value) + unit;
     if (value != base) summary += " (was " + number(base) + unit + ")";
   };
-  field("part limit", s.limit, d.limit, "");
+  if (s.limit == std::numeric_limits<int>::max()) summary += ", automatic part count";
+  else field("part limit", s.limit, d.limit, "");
   field("padding", s.padding, d.padding, " m");
   field("max missed", s.max_missed, d.max_missed, " m");
   field("max excess", s.max_excess, d.max_excess, " m");

@@ -7,6 +7,7 @@
 #endif
 
 #include <cmath>
+#include <cctype>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -35,7 +36,7 @@ namespace {
 
 struct Parser {
   const char *p, *e;
-  bool ok = true;
+  bool ok = true, strict = true;
 
   void ws() {
     while (p < e && (*p == ' ' || *p == '\n' || *p == '\r' || *p == '\t')) p++;
@@ -55,6 +56,8 @@ struct Parser {
   uint32_t hex4() {
     if (e - p < 4) return ok = false, 0;
     char b[5] = {p[0], p[1], p[2], p[3], 0};
+    for (int i = 0; i < 4; ++i)
+      if (!std::isxdigit(static_cast<unsigned char>(p[i]))) strict = false;
     p += 4;
     return (uint32_t)std::strtoul(b, nullptr, 16);
   }
@@ -65,12 +68,16 @@ struct Parser {
     else if (c == 'r') s += '\r';
     else if (c == 'b') s += '\b';
     else if (c == 'f') s += '\f';
-    else if (c != 'u') s += c;
+    else if (c != 'u') {
+      if (c != '"' && c != '/' && c != '\\') strict = false;
+      s += c;
+    }
     else {
       uint32_t cp = hex4();
       if (cp >= 0xD800 && cp < 0xDC00 && e - p >= 6 && p[0] == '\\' && p[1] == 'u') {
         p += 2;
         const uint32_t lo = hex4();
+        if (lo < 0xdc00 || lo > 0xdfff) strict = false;
         cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
       }
       utf8(s, cp);
@@ -81,6 +88,7 @@ struct Parser {
     p++;  // (the opening quote)
     while (p < e && *p != '"') {
       if (*p != '\\') {
+        if (static_cast<unsigned char>(*p) < 32) strict = false;
         s += *p++;
         continue;
       }
@@ -107,6 +115,30 @@ struct Parser {
     if (end == p) return ok = false, v;
     v.integer_token = (end - p == 1 || *p != '0') &&
                       std::all_of(p, static_cast<const char *>(end), [](char c) { return c >= '0' && c <= '9'; });
+    const char *digits = p + (*p == '-' ? 1 : 0);
+    v.negative_integer_token = digits != p && digits < end &&
+      std::all_of(digits, static_cast<const char *>(end), [](char c) { return c >= '0' && c <= '9'; });
+    // strtod also accepts non-JSON spellings. Keep legacy parsing behaviour while
+    // recording whether the line is eligible for the stricter vg1 contract.
+    if (!v.integer_token) {
+      const char *q = digits;
+      auto digit = [&]() { return q < end && *q >= '0' && *q <= '9'; };
+      if (!digit()) strict = false;
+      else if (*q == '0') ++q;
+      else while (digit()) ++q;
+      if (q < end && *q == '.') {
+        ++q;
+        if (!digit()) strict = false;
+        while (digit()) ++q;
+      }
+      if (q < end && (*q == 'e' || *q == 'E')) {
+        ++q;
+        if (q < end && (*q == '+' || *q == '-')) ++q;
+        if (!digit()) strict = false;
+        while (digit()) ++q;
+      }
+      if (q != end) strict = false;
+    }
     p = end;
     v.type = Json::Num;
     return v;
@@ -157,18 +189,30 @@ struct Parser {
 
 }  // namespace
 
-bool parse_json(const char *text, size_t len, Json &out) {
+static bool parse_line(const char *text, size_t len, Json &out, bool &bad_frame) {
   Parser ps{text, text + len};
   out = ps.value(0);
   ps.ws();
+  if (out["t"].str == "vg1") {
+    // No binary payload exists in vg1. A declared attachment makes the next boundary
+    // ambiguous, so require a fresh connection rather than parsing payload bytes as JSON.
+    bad_frame = out.has("bin");
+    if (bad_frame || !ps.strict || ps.p != ps.e || len > (1u << 20)) ps.ok = false;
+  }
   if (out["t"].str == "colliderSet" && (ps.p != ps.e || len > (1u << 20))) ps.ok = false;
   if (!ps.ok) out = Json();
   return ps.ok;
 }
 
+bool parse_json(const char *text, size_t len, Json &out) {
+  bool bad_frame = false;
+  return parse_line(text, len, out, bad_frame);
+}
+
 /* ------------------------------------------------------------------------------------------------ framing */
 
 void Stream::feed(const uint8_t *data, size_t n) {
+  if (framing_error_) return;
   if (pos_ > 0 && pos_ >= buf_.size() / 2) {  // (what was read goes now and then: no copy per message)
     buf_.erase(buf_.begin(), buf_.begin() + (std::ptrdiff_t)pos_);
     pos_ = 0;
@@ -177,14 +221,21 @@ void Stream::feed(const uint8_t *data, size_t n) {
 }
 
 bool Stream::next(Message &out) {
+  if (framing_error_ || !pending()) return false;
   const uint8_t *start = buf_.data() + pos_, *end = buf_.data() + buf_.size();
   const uint8_t *nl = (const uint8_t *)std::memchr(start, '\n', (size_t)(end - start));
   if (!nl) return false;
   Json j;
-  parse_json((const char *)start, (size_t)(nl - start), j);
+  parse_line((const char *)start, (size_t)(nl - start), j, framing_error_);
+  if (framing_error_) {
+    buf_.clear();
+    pos_ = 0;
+    return false;
+  }
   const double bn = j["bin"].number(0);
   const size_t n = bn > 0 ? (size_t)bn : 0;
   if ((size_t)(end - nl - 1) < n) return false;
+  out.line_bytes = (size_t)(nl - start);
   out.json = std::move(j);
   out.type = out.json["t"].string();
   out.bin.assign(nl + 1, nl + 1 + n);
@@ -440,7 +491,7 @@ std::string hello(const std::string &app) {
     if ((unsigned char)c >= 32) esc += c;
   }
   return std::string("{\"t\":\"client\",\"app\":\"") + esc + "\",\"bridge\":\"" + kBridgeVersion +
-         R"(","ac":{"versions":[2],"mode":"native","features":["hull","trigger","filter"],"parts":64,"vertices":64,"triangles":124}})" + "\n";
+         R"(","ac":{"versions":[2],"mode":"native","features":["hull","trigger","filter"],"parts":65535,"vertices":64,"triangles":124},"vg":1})" + "\n";
 }
 
 }  // namespace blendity_link

@@ -2,6 +2,7 @@
 // Live Link (task 0172, ADR 0055): see livelink.h, and docs/LIVELINK.md for the protocol.
 #include "livelink.h"
 #include "ac123/sender.h"
+#include "vg124/sender.h"
 #include "../scene/ac123/save.h"
 #include <locale>
 #include <sstream>
@@ -14,6 +15,7 @@
 #include "../render/light_volume_bake.h"
 #include "../render/shading.h"
 #include "../scene/animation.h"
+#include "../scene/blockout_object.h"
 #include "../scene/export.h"
 #include "../scene/colliders.h"
 #include "../scene/lod.h"
@@ -159,6 +161,7 @@ struct CompoundStamp {
   Mat4 world;
   std::string data;
   bool pending = false, moving = false;
+  bool solids = true, triggers = true;
 };
 
 bool same_compound(const GameObject &g, std::shared_ptr<CompoundStamp> &last) {
@@ -180,8 +183,10 @@ bool same_compound(const GameObject &g, std::shared_ptr<CompoundStamp> &last) {
   const bool moving = body && body->enabled;
   const bool pending = g.evaluation_pending(0);
   if (last && last->mesh == mesh && last->moving == moving && last->pending == pending &&
+      last->solids == group->solids_enabled && last->triggers == group->triggers_enabled &&
       !std::memcmp(last->world.m, world.m, sizeof(world.m)) && last->data == group->data) return true;
-  last = std::make_shared<CompoundStamp>(CompoundStamp{mesh, world, group->data, pending, moving});
+  last = std::make_shared<CompoundStamp>(CompoundStamp{mesh, world, group->data, pending, moving,
+                                                       group->solids_enabled, group->triggers_enabled});
   return false;
 }
 
@@ -223,16 +228,30 @@ constexpr const char *kColliderShapes[] = {"box", "sphere", "capsule", "convex",
 constexpr double kLodSettle = 0.5;  // (seconds a mesh stands still before its levels are made again: a stroke doesn't decimate each tick)
 const ColliderComponent *live_collider(const GameObject &g) {
   const ColliderComponent *c = g.get<ColliderComponent>();
-  return c && c->enabled ? c : nullptr;
+  return c && c->enabled && c->shape >= 0 && c->shape <= int(ColliderShape::Mesh) ? c : nullptr;
 }
-bool collider_present(const GameObject &g) {
+bool collider_present(const GameObject &g, bool verify_parts = false) {
+  // Match Play's component priority even when the single is disabled.
+  if (g.get<ColliderComponent>())
+    return live_collider(g) && g.active_in_hierarchy() && !blockout_uses_as_piece(g);
   const auto *group = g.get<CompoundColliderComponent>();
-  return live_collider(g) || (group && group->enabled);
+  if (!group || !group->enabled || !g.active_in_hierarchy() || blockout_uses_as_piece(g)) return false;
+  if (group->data.compare(0, 4, "cc2 ") != 0) return true;
+  if (!group->solids_enabled && !group->triggers_enabled) return false;
+  // Reconnected receivers use hasCollider to clear saved shapes. Avoid a
+  // decode on idle frames; a changed set is filtered in collider_snapshot.
+  if (verify_parts && !(group->solids_enabled && group->triggers_enabled)) {
+    ac123::Compound set;
+    bool inactive = false;
+    ac123::installed_compound(g, set, &inactive);
+    if (inactive) return false;
+  }
+  return true;
 }
 std::string collider_message(const GameObject &g, const std::vector<ColliderPart> &parts) {
   const ColliderComponent *c = live_collider(g);
   JsonWriter w;
-  w.obj().key("t").str("collider").key("id").integer((int64_t)g.id).key("shape").str(c ? kColliderShapes[std::max(0, std::min(4, c->shape))] : "none");
+  w.obj().key("t").str("collider").key("id").integer((int64_t)g.id).key("shape").str(c ? kColliderShapes[c->shape] : "none");
   if (c) {
     const float center[3] = {-c->center.x, c->center.y, c->center.z}, size[3] = {c->size.x, c->size.y, c->size.z};
     w.key("center").nums(center, 3).key("size").nums(size, 3).key("radius").num(c->radius).key("height").num(c->height);
@@ -254,6 +273,14 @@ std::string collider_message(const GameObject &g, const std::vector<ColliderPart
   w.end();
   return w.out;
 }
+ac123::SenderSnapshot removed_collider(uint64_t id) {
+  ac123::SenderSnapshot removed;
+  removed.event.owner = id;
+  removed.event.op = ac123::WireOp::Remove;
+  removed.legacy = "{\"t\":\"collider\",\"id\":" + std::to_string(id) + ",\"shape\":\"none\"}";
+  return removed;
+}
+
 ac123::SenderSnapshot collider_snapshot(const GameObject &g) {
   ac123::SenderSnapshot snapshot;
   auto &event = snapshot.event;
@@ -263,13 +290,20 @@ ac123::SenderSnapshot collider_snapshot(const GameObject &g) {
   snapshot.legacy = collider_message(g, {});
   const auto *group = g.get<CompoundColliderComponent>();
   snapshot.conflict = snapshot.single && group && group->enabled;
-  if (snapshot.single || !group || !group->enabled) return snapshot;
+  if (g.get<ColliderComponent>() || !group || !group->enabled) return snapshot;
 
   event.op = ac123::WireOp::Unavailable;
   event.reason = "stale";
   if (group->data.compare(0, 4, "cc2 ") == 0) {
     ac123::Compound set;
-    if (!ac123::installed_compound(g, set)) return snapshot;
+    bool inactive = false;
+    if (!ac123::installed_compound(g, set, &inactive)) {
+      if (inactive) {
+        event.op = ac123::WireOp::Remove;
+        event.reason.clear();
+      }
+      return snapshot;
+    }
     // Current editor fits use geometry_source with no extra dependencies.
     if (!set.dependencies.empty()) {
       event.reason = "dependencies";
@@ -299,8 +333,13 @@ ac123::SenderSnapshot collider_snapshot(const GameObject &g) {
     in.imbue(std::locale::classic());
     std::string tag;
     if (!(in >> tag >> event.source)) return snapshot;
-    snapshot.legacy = collider_message(g, parts);
-    snapshot.legacy_parts = true;
+    if (parts.size() <= ac123::kWireParts) {
+      auto message = collider_message(g, parts);
+      if (message.size() <= ac123::kWireBytes) {
+        snapshot.legacy = std::move(message);
+        snapshot.legacy_parts = true;
+      }
+    }
     for (const auto &p : parts) {
       ac123::Part part;
       part.id = p.id;
@@ -1158,7 +1197,18 @@ struct Link::Impl {
   static std::string avatar_none(uint64_t id) { return strprintf("{\"t\":\"avatar\",\"id\":%lld,\"none\":true}", (long long)id); }
   static std::string springs_none(uint64_t id) { return strprintf("{\"t\":\"springs\",\"id\":%lld,\"chains\":[]}", (long long)id); }
   /* Round 380: colliders and LOD Groups. */
-  std::unordered_map<int, ac123::ColliderSender> senders;
+  struct Peer {
+    ac123::ColliderSender collision;
+    vg124::VolumeSender volumes;
+    uint64_t pending = 0;
+    bool offer(const std::string &hello) {
+      volumes.offer(hello);
+      return collision.offer(hello);
+    }
+  };
+  std::unordered_map<int, Peer> senders;
+  vg124::VolumeInputs volume_inputs;
+  void send_groups(Scene &scene, const std::vector<int> &to);
   void send_collider(const std::vector<int> &to, const ac123::SenderSnapshot &snapshot, bool recreate = false);
   void send_light_volume(const std::vector<int> &to, bool all, GameObject &g, Sent &s);
   void send_reflection_probe(const std::vector<int> &to, bool all, GameObject &g, Sent &s);  // (round 401)
@@ -1532,7 +1582,7 @@ Sent Link::Impl::capture(GameObject &g) {
 void Link::Impl::send_object(const std::vector<int> &to, bool all, GameObject &g, const Sent &s) {
   JsonWriter w;
   w.obj().key("t").str("object").key("id").integer((int64_t)g.id).key("name").str(s.name).key("parent").integer((int64_t)s.parent);
-  w.key("kind").str(s.kind).key("active").boolean(s.active).key("hasCollider").boolean(collider_present(g));
+  w.key("kind").str(s.kind).key("active").boolean(s.active).key("hasCollider").boolean(s.collider);
   if (s.armature) w.key("bone_of").integer((int64_t)s.armature);
   if (s.is_static) w.key("static").boolean(true);  // (round 381)
   write_trs(w, s.trs);
@@ -1717,6 +1767,7 @@ void Link::Impl::sync(Scene &scene, const std::vector<int> &fresh) {
     if (g.get<Armature>()) armatures.push_back(&g);
     index_skin(skinned, g);
     Sent s = capture(g);
+    s.collider = collider_present(g, true);
     materials_of(g, fresh, false, s.materials, false, !others);
     send_object(fresh, false, g, s);
     if (g.light()) send_light(fresh, false, g);
@@ -1725,7 +1776,6 @@ void Link::Impl::sync(Scene &scene, const std::vector<int> &fresh) {
     s.mesh = stamp_of(m);
     send_mesh(fresh, false, g, s, m);  // (round 378: a rig at rest with its skin; its weights after)
     if (s.rig) send_weights(g, rig_of(g), s, fresh, false);
-    s.collider = collider_present(g);
     if (s.collider) {
       same_compound(g, s.compound_stamp);
       send_collider(fresh, collider_snapshot(g));
@@ -1741,6 +1791,7 @@ void Link::Impl::sync(Scene &scene, const std::vector<int> &fresh) {
   });
   for (GameObject *g : animated) send_clip(*g, fresh, false);
   for (GameObject *a : armatures) send_avatar(scene, *a, skinned[a->name], fresh, false);  // (round 381: after the objects they name)
+  send_groups(scene, fresh);
   JsonWriter end;
   end.obj().key("t").str("sync_end").end();
   send(fresh, false, end);
@@ -1790,6 +1841,7 @@ bool Link::Impl::compare_object(GameObject &g) {
   materials_of(g, {}, true, now.materials, true, true);
   auto it = sent.find(g.id);
   if (it == sent.end() || !it->second.structure_equal(now)) {
+    now.collider = collider_present(g, true);
     send_object({}, true, g, now);
     if (g.light()) send_light({}, true, g);
     if (g.camera()) send_camera({}, true, g);
@@ -1802,6 +1854,8 @@ bool Link::Impl::compare_object(GameObject &g) {
       if (!same_kind && was.kind == "mesh") cancel_meshes(g.id, 0);
       now.collider = was.collider;
       now.recreate_collider = !same_kind;
+      if (!same_kind)
+        for (auto &peer : senders) peer.second.volumes.recreate(g.id);
       now.lod = same_kind ? was.lod : 0, now.lod_levels = same_kind ? was.lod_levels : 0;
       now.light_volume = same_kind ? was.light_volume : 0, now.light_volume_bake = same_kind ? was.light_volume_bake : 0;
       now.reflection_probe = same_kind ? was.reflection_probe : 0;  // (round 401)
@@ -1894,13 +1948,7 @@ void Link::Impl::compare(Scene &scene, double now) {
     }
     JsonWriter w;
     w.obj().key("t").str("delete").key("id").integer((int64_t)it->first).end();
-    if (it->second.collider) {
-      ac123::SenderSnapshot removed;
-      removed.event.owner = it->first;
-      removed.event.op = ac123::WireOp::Remove;
-      removed.legacy = "{\"t\":\"collider\",\"id\":" + std::to_string(it->first) + ",\"shape\":\"none\"}";
-      send_collider({}, removed);
-    }
+    if (it->second.collider) send_collider({}, removed_collider(it->first));
     if (it->second.kind == "mesh") cancel_meshes(it->first, 0);
     send({}, true, w);
     stats.deletes++;
@@ -1908,6 +1956,7 @@ void Link::Impl::compare(Scene &scene, double now) {
   }
   batching = false;
   flush();
+  send_groups(scene, {});
   stats.ticks++;
   stats.tick_ms = t.ms();
   stats.tick_ms_max = std::max(stats.tick_ms_max, stats.tick_ms);
@@ -1936,19 +1985,45 @@ void Link::Impl::forget_avatar(Scene &scene, uint64_t id, const AvatarSent &as) 
   if (as.springs) send_text({}, true, springs_none(id));
 }
 
+// Object creation and AC2 records must precede the memberships that name them.
+void Link::Impl::send_groups(Scene &scene, const std::vector<int> &to) {
+  bool checked = false, dirty = false;
+  for (auto &[client, peer] : senders) {
+    if (!peer.volumes.offered()) continue;
+    if (!to.empty() && std::find(to.begin(), to.end(), client) == to.end()) continue;
+    if (!checked) {
+      dirty = volume_inputs.refresh(scene);
+      checked = true;
+    }
+    if (!dirty && !peer.volumes.dirty()) continue;
+    auto update = peer.volumes.update(scene.volume_groups, scene.volume_profiles, volume_inputs.active());
+    // Keep multi-line sets contiguous even when the mesh worker finishes a job.
+    if (!update.lines.empty()) {
+      std::vector<net::Server::Out> batch;
+      batch.reserve(update.lines.size());
+      for (auto &line : update.lines) batch.push_back({std::move(line), {}, 0});
+      server.send_batch({client}, false, batch);
+    }
+    stats.volume_sets += update.sets;
+    stats.volume_retirements += update.retirements;
+    peer.pending = update.pending;
+  }
+}
+
 // Targeted records must follow any queued object creation and precede a queued delete.
 // Do not coalesce a retirement across a replacement or a change to a single.
 void Link::Impl::send_collider(const std::vector<int> &to, const ac123::SenderSnapshot &snapshot, bool recreate) {
   bool sent_any = false;
   for (auto &[client, sender] : senders) {
     if (!to.empty() && std::find(to.begin(), to.end(), client) == to.end()) continue;
-    auto update = sender.update(snapshot, recreate);
+    auto update = sender.collision.update(snapshot, recreate);
     if (update.status.empty()) continue;
     if (!update.lines.empty() && !outbox.empty()) {
       server.send_batch({}, true, outbox);
       outbox.clear();
     }
     for (const auto &line : update.lines) server.send_to(client, line);
+    sender.volumes.collider(snapshot.event.owner, update.lines);
     sent_any |= !update.lines.empty();
     Log::info("Live Link collider %llu, client %d: %s", (unsigned long long)snapshot.event.owner, client, update.status.c_str());
   }
@@ -2063,8 +2138,16 @@ void Link::Impl::send_lod_levels(const std::vector<int> &to, bool all, GameObjec
  * kLodSettle seconds after changing. */
 void Link::Impl::compare_kit(GameObject &g, Sent &s) {
   const bool present = collider_present(g);
-  if ((present || s.collider) && !same_compound(g, s.compound_stamp))
+  if (!present) {
+    s.compound_stamp.reset();
+    if (s.collider) {
+      // A disabled ancestor or ignored Blockout input can still have an
+      // enabled component. Never rebuild its old payload during retirement.
+      send_collider({}, removed_collider(g.id));
+    }
+  } else if (!same_compound(g, s.compound_stamp)) {
     send_collider({}, collider_snapshot(g), s.recreate_collider);
+  }
   s.recreate_collider = false;
   s.collider = present;
   if (live_volume(g) || s.light_volume) {  // (round 397)
@@ -2225,6 +2308,8 @@ void Link::stop() {
   d_->stop_worker();
   d_->server.stop();
   d_->senders.clear();
+  d_->volume_inputs = {};
+  d_->stats.volume_peers = d_->stats.volume_pending = 0;
   d_->bake_caps.clear();
   d_->baked.clear();
   d_->bake_pages.clear();
@@ -2365,12 +2450,13 @@ void Link::Impl::lightmaps(Scene &scene, const LightingData *data) {
       JsonWriter w;
       w.obj().key("t").str("lightmap").key("page").str(key).key("width").integer(page->width).key("height").integer(page->height);
       // Classify by the completed bake, including subtractive and shadowmask overflow, not live inspector settings.
+      // Generated emitters use high-bit bake keys but have no remote object (ADR 0205).
       w.key("directLights").arr();
       for (const auto &[light, mode] : data->light_modes)
-        if (mode == 2 || mode == 3) w.integer((int64_t)light);
+        if ((mode == 2 || mode == 3) && (!(light >> 63) || scene.find(light))) w.integer((int64_t)light);
       w.end().key("mixedLights").arr();
       for (const auto &[light, mode] : data->light_modes)
-        if (mode == 1 || (mode >= 4 && mode <= 7)) w.integer((int64_t)light);
+        if ((mode == 1 || (mode >= 4 && mode <= 7)) && (!(light >> 63) || scene.find(light))) w.integer((int64_t)light);
       w.end().end();
       static_assert(sizeof(Vec3) == 12, "linear RGB32F");
       server.send_to(clients, false, w.out, std::string((const char *)page->texels.data(), page->texels.size() * sizeof(Vec3)));
@@ -2391,7 +2477,7 @@ void Link::Impl::lightmaps(Scene &scene, const LightingData *data) {
   }
 }
 
-void Link::tick(Scene &scene, bool playing, double now_s, const LightingData *lighting) {
+void Link::tick(Scene &scene, bool playing, double now_s, const LightingData *lighting, uint64_t scene_identity) {
   if (!d_->server.running()) return;
   const std::vector<int> fresh = d_->server.take_new_clients();
   const auto ready = d_->server.ready_clients();
@@ -2399,6 +2485,7 @@ void Link::tick(Scene &scene, bool playing, double now_s, const LightingData *li
     if (std::find(ready.begin(), ready.end(), it->first) == ready.end()) it = d_->senders.erase(it);
     else ++it;
   }
+  d_->stats.volume_peers = d_->stats.volume_pending = 0;
   const bool any = !ready.empty();
   if (!any && fresh.empty()) return;
   if (any && playing != d_->playing) {
@@ -2408,9 +2495,20 @@ void Link::tick(Scene &scene, bool playing, double now_s, const LightingData *li
   }
   d_->playing = playing;
   if (any) d_->finished_meshes(scene);
-  const bool compare = any && (!fresh.empty() || now_s - d_->last_compare >= d_->interval);
+  // Editor identity survives undo. Direct Link callers can use the Scene instance serial.
+  bool scene_changed = false;
+  for (auto &entry : d_->senders)
+    scene_changed |= entry.second.volumes.scene(scene_identity ? scene_identity : scene.serial);
+  const bool compare = any && (scene_changed || !fresh.empty() || now_s - d_->last_compare >= d_->interval);
   if (compare) d_->compare(scene, now_s);
-  if (!fresh.empty()) d_->sync(scene, fresh);
+  if (!fresh.empty()) {
+    d_->sync(scene, fresh);
+    for (int client : fresh) d_->senders.at(client).volumes.scene(scene_identity ? scene_identity : scene.serial);
+  }
+  for (const auto &entry : d_->senders) {
+    d_->stats.volume_peers += entry.second.volumes.offered();
+    d_->stats.volume_pending += entry.second.pending;
+  }
   if (compare || !fresh.empty()) d_->lightmaps(scene, lighting);
 }
 

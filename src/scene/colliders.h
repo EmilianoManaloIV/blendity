@@ -10,6 +10,7 @@
 #include <memory>
 #include <vector>
 #include <cstdint>
+#include <limits>
 #include <string>
 
 namespace bl {
@@ -29,7 +30,7 @@ struct ColliderPart {
   float radius = 0, height = 0;
   bool manual = false;
 };
-constexpr int kCompoundLimit = 64;
+constexpr int kCompoundLimit = std::numeric_limits<int>::max();  // Automatic, never an allocation size.
 struct ColliderFit {
   uint64_t owner = 0, source = 0, mesh_uid = 0, mesh_version = 0;
   std::string previous;
@@ -40,6 +41,7 @@ struct ColliderFit {
 };
 // Export may use a different mesh when modifiers are disabled. Only emit a matching fit.
 bool compound_parts(const GameObject &g, std::vector<ColliderPart> &out, const Mesh *export_mesh = nullptr);
+bool collider_source_current(const GameObject &g);
 bool preview_compound(const GameObject &g, int limit, float padding, ColliderFit &preview, std::string &error);
 bool apply_compound(GameObject &g, const ColliderFit &preview, std::string &error);
 bool collider_contains(const ColliderPart &p, Vec3 local);

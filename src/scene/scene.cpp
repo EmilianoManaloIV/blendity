@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "scene.h"
+#include "vg124/runtime.h"
+#include "vg124/save.h"
 #include "unity_scene.h"  // (round 403: an Engine Component's fields)
 #include "unity_yaml.h"
 #include "subdiv_chain.h"
@@ -19,6 +21,7 @@
 #include "../render/colormanagement.h"
 #include "../render/shading.h"
 #include "physics.h"
+#include "colliders.h"
 #include "spring_bones.h"  // (SpringBone's registration)
 #include "footsteps.h"     // (Footprint's and Footsteps')
 #include "locomotion.h"    // (Locomotion's)
@@ -275,7 +278,7 @@ void register_builtin_components() {
                                  "Rigid Body > Collisions > Compound Parent");
   reg<ColliderComponent>("Physics", "The object's collision shape: Box, Sphere, Capsule, Convex or its Mesh - Jolt's in Play, written into exports for Unity, Unreal and Godot (round 362).",
                          "Unity's Box / Sphere / Capsule / Mesh Collider; Blender's Rigid Body > Collisions > Shape");
-  reg<Rigidbody>("Physics", "Gravity, bounciness and simple sphere collisions in Play mode.",
+  reg<Rigidbody>("Physics", "Move with gravity and velocity in Play. Add an enabled collider for contacts.",
                  "Rigid Body physics (blender/source/blender/blenkernel/intern/rigidbody.cc)");
 }
 
@@ -2073,11 +2076,12 @@ void PlayerController::reflect(Reflector &r) {
   r.help("Degrees per second. Use WASD or the arrow keys in the Game view.");
 }
 void PlayerController::update(PlayContext &ctx) {
-  if (!ctx.key_down) return;
   using namespace platform;
-  float fwd = (ctx.key_down(KEY_W) || ctx.key_down(KEY_UP) ? 1.0f : 0.0f) - (ctx.key_down(KEY_S) || ctx.key_down(KEY_DOWN) ? 1.0f : 0.0f);
-  float turn = (ctx.key_down(KEY_D) || ctx.key_down(KEY_RIGHT) ? 1.0f : 0.0f) - (ctx.key_down(KEY_A) || ctx.key_down(KEY_LEFT) ? 1.0f : 0.0f);
+  const auto down = [&](int key) { return ctx.key_down && ctx.key_down(key); };
+  float fwd = (down(KEY_W) || down(KEY_UP) ? 1.0f : 0.0f) - (down(KEY_S) || down(KEY_DOWN) ? 1.0f : 0.0f);
+  float turn = (down(KEY_D) || down(KEY_RIGHT) ? 1.0f : 0.0f) - (down(KEY_A) || down(KEY_LEFT) ? 1.0f : 0.0f);
   if (turn != 0) owner->set_local_rotation(Quat::axis_angle({0, 1, 0}, turn * turn_speed * kDeg2Rad * ctx.dt) * owner->local().rotation);
+  if (ctx.scene && ctx.scene->physics && physics_move_player(*ctx.scene->physics, *owner, fwd * move_speed, ctx.dt)) return;
   if (fwd != 0) {
     Vec3 dir = owner->local().rotation.rotate({0, 0, 1});
     owner->set_local_position(owner->local().position + dir * (fwd * move_speed * ctx.dt));
@@ -2497,11 +2501,13 @@ void EngineComponent::reflect(Reflector &r) {
 void ColliderComponent::reflect(Reflector &r) {
   static const char *const kShapes[] = {"Box", "Sphere", "Capsule", "Convex", "Mesh"};
   r.enumeration("Shape", shape, kShapes, 5);
+  if (!r.inspector()) r.field("Prior Shape", prior_shape);
   r.help("Box, Sphere and Capsule are what engines collide fastest; Convex the mesh's hull; Mesh its triangles (still objects only - a moving one takes its hull).");
-  if (shape <= 2) r.field("Center", center);  // (Convex and Mesh are the mesh's own)
-  if (shape == 0) r.field("Size", size);
-  if (shape == 1 || shape == 2) r.field("Radius", radius, 0.01f, 0.0f, 1e4f);
-  if (shape == 2) r.field("Height", height, 0.01f, 0.0f, 1e4f);
+  const int dimensions = !r.inspector() && shape == 4 && prior_shape >= 0 ? prior_shape : shape;
+  if (dimensions <= 2) r.field("Center", center);  // (Convex and Mesh are the mesh's own)
+  if (dimensions == 0) r.field("Size", size);
+  if (dimensions == 1 || dimensions == 2) r.field("Radius", radius, 0.01f, 0.0f, 1e4f);
+  if (dimensions == 2) r.field("Height", height, 0.01f, 0.0f, 1e4f);
   r.field("Fit to Mesh", fit);
   r.help("Tick it: the shape is sized to the mesh's bounds (and unticks itself).");
 }
@@ -2690,11 +2696,16 @@ uint64_t NormalTransferModifier::modifier_dependency_hash() const {
   return h;
 }
 
+bool light_stack_owner(const GameObject &g) {
+  return g.light() && !g.get<MeshFilter>() && !g.get<BlockoutPiece>();
+}
+
 void MirrorModifier::reflect(Reflector &r) {
   r.field("Axis X", x);
   r.field("Axis Y", y);
   r.field("Axis Z", z);
   r.help("Mirrors across the object's local planes (Blender: Mirror modifier). Model one half, see both.");
+  if (!r.all_fields() && owner && light_stack_owner(*owner)) return;
   r.field("Merge", merge);
   r.field("Merge Distance", merge_distance, 0.0005f, 0.0f, 1.0f);
 }
@@ -2706,9 +2717,11 @@ void ArrayModifier::reflect(Reflector &r) {
   r.help("Offset: copies in a row. Radial: copies round an axis through the origin (Plasticity / UModeler radial array;\nBlender does this with an Empty as the Object Offset).");
   r.field("Count", count, 1, 1000);
   const bool all = r.all_fields();
-  if (all || mode == 0) {
+  const bool light = !all && owner && light_stack_owner(*owner);
+  if (all || mode == 0 || light) {
     r.field("Relative Offset", relative_offset);
-    r.help("Offset as a multiple of the mesh size (Blender: Relative Offset > Factor).");
+    r.help(light ? "Lights use a unit size. Add Constant Offset for the step or first radial spoke." :
+                   "Offset as a multiple of the mesh size (Blender: Relative Offset > Factor).");
     r.field("Constant Offset", constant_offset);
   }
   if (all || mode == 1) {
@@ -2729,6 +2742,7 @@ void ArrayModifier::reflect(Reflector &r) {
       r.help("Name of the Curve object whose length the copies fill.");
     }
   }
+  if (light) return;
   r.field("Merge", merge);
   r.field("Merge Distance", merge_distance, 0.0005f, 0.0f, 1.0f);
 }
@@ -2816,6 +2830,10 @@ void CurveModifier::reflect(Reflector &r) {
   r.help("Name of the Curve object to bend along (Blender: Curve > Curve Object).");
   static const char *kAxes[] = {"X", "Y", "Z", "-X", "-Y", "-Z"};
   r.enumeration("Deform Axis", deform_axis, kAxes, 6);
+  if (!r.all_fields() && owner && light_stack_owner(*owner)) {
+    r.help("Place Array above Curve to follow the path. The chosen local axis follows the tangent.");
+    return;
+  }
   r.help("The mesh's axis that runs along the curve; the mesh's origin sits at the curve's start.");
   reflect_group_limit(r, vertex_group, invert_group);
 }
@@ -3691,6 +3709,11 @@ Scene::Scene() {
 }
 
 void Scene::move_from(Scene &o) {
+  vg124::stop_volumes(*this);
+  volume_groups = std::move(o.volume_groups);
+  volume_profiles = std::move(o.volume_profiles);
+  volume_extensions = std::move(o.volume_extensions);
+  volume_runtime = std::move(o.volume_runtime);
   serial = o.serial;
   name = std::move(o.name);
   path = std::move(o.path);
@@ -3708,6 +3731,8 @@ void Scene::move_from(Scene &o) {
   objects_ = std::move(o.objects_);
   by_id_ = std::move(o.by_id_);
   physics = std::move(o.physics);
+  jolt_session = o.jolt_session;
+  o.jolt_session = false;
   next_id_ = o.next_id_;
   for (auto &g : objects_) g->scene = this;
   o.roots.clear();
@@ -3730,6 +3755,10 @@ GameObject *Scene::adopt(std::unique_ptr<GameObject> go, uint64_t id) {
 GameObject *Scene::create(const std::string &name, GameObject *parent) {
   auto go = std::make_unique<GameObject>();
   go->name = name;
+  // Missing volume owners survive partial loads. Never attach them to a new object.
+  while (!next_id_ || by_id_.count(next_id_) ||
+         std::any_of(volume_groups.members.begin(), volume_groups.members.end(),
+                     [&](const vg124::Member &m) { return m.owner == next_id_; })) ++next_id_;
   GameObject *raw = adopt(std::move(go), next_id_);
   raw->parent = parent;
   if (parent) parent->children.push_back(raw);
@@ -3788,7 +3817,13 @@ void prefetch_scene_textures(const Scene &s) {
 }
 
 void Scene::clear() {
+  vg124::stop_volumes(*this);
+  volume_groups = {};
+  volume_profiles = {};
+  volume_extensions.clear();
   edit_epoch::bump();  // (round 436: lists kept on the counter hold pointers into the scene)
+  physics.reset();
+  jolt_session = false;
   objects_.clear();
   by_id_.clear();
   roots.clear();
@@ -3856,9 +3891,11 @@ std::vector<GameObject *> Scene::duplicate_many(const std::vector<GameObject *> 
   std::unordered_map<GameObject *, Names> names;  // per parent (nullptr: the roots)
   std::unordered_map<GameObject *, std::vector<GameObject *>> after;  // each original's copies, as they will follow it
   std::unordered_set<GameObject *> copies;
+  std::map<uint64_t, uint64_t> volume_owners;
   /* A copy of a subtree in which an earlier copy already sits after its original (one at a time, it would be there). */
   std::function<GameObject *(GameObject *, GameObject *)> copy = [&](GameObject *src, GameObject *parent) {
     GameObject *dst = create(src->name, parent);
+    if (!volume_groups.members.empty()) volume_owners.emplace(src->id, dst->id);
     dst->active = src->active;
     dst->set_local(src->local());
     for (auto &c : src->components) dst->add_component(c->clone());
@@ -3896,6 +3933,11 @@ std::vector<GameObject *> Scene::duplicate_many(const std::vector<GameObject *> 
     copies.insert(d);
     out.push_back(d);
   }
+  if (!volume_owners.empty()) {
+    std::string error;
+    if (!vg124::copy_volumes(*this, *this, volume_owners, error))
+      Log::warn("Duplicate skipped volume groups: %s", error.c_str());
+  }
   /* Each list once: the copies out of the end, each set right after its original (like Unity). */
   for (auto &kv : names) {
     auto &list = kv.first ? kv.first->children : roots;
@@ -3922,6 +3964,9 @@ std::vector<GameObject *> Scene::duplicate_many(const std::vector<GameObject *> 
 
 std::unique_ptr<Scene> Scene::clone() const {
   auto s = std::make_unique<Scene>();
+  s->volume_groups = volume_groups;
+  s->volume_profiles = volume_profiles;
+  s->volume_extensions = volume_extensions;
   s->name = name;
   s->path = path;
   s->compress = compress;
@@ -4008,12 +4053,14 @@ size_t Scene::memory_bytes() const {
 }
 
 void Scene::start(PlayContext &ctx) {
+  vg124::stop_volumes(*this);
   ctx.scene = this;
   for (auto &o : objects_)
     if (o->active_in_hierarchy())
       for (auto &c : o->components)
         if (c->enabled) c->start(ctx);
   /* Jolt world for this play session (null without Jolt or rigid bodies). */
+  jolt_session = physics_jolt_available();
   physics = physics_create(*this);
   /* The scene's sequence (task 0070): a Sequencer of the scene's own, with no object (its bars name theirs). */
   director.reset();
@@ -4036,13 +4083,45 @@ void Scene::update(PlayContext &ctx) {
       for (auto &c : o->components)
         if (c->enabled) c->update(ctx);
   if (director) director->update(ctx);  // (after the components: the scene's sequence has the last word, before IK)
-  if (physics) physics_world_step(*physics, ctx.dt);
-  else physics_step(*this, ctx.dt);
+  if (jolt_session) {
+    if (physics) physics_refresh_components(*this);
+    else physics = physics_create(*this);  // First or last body may have been enabled during Play.
+    if (physics) physics_world_step(*physics, ctx.dt);
+  } else physics_step(*this, ctx.dt);
+  vg124::step_volumes(*this, ctx.dt);
 }
 
 /* ===================================================================== */
 /* Physics (GEA Vol. II ch. 14 "Collision and Rigid Body Dynamics")       */
 /* ===================================================================== */
+
+void physics_free_step(GameObject &g, Rigidbody &rb, float dt) {
+  if (rb.is_kinematic || dt <= 0) return;
+  const float h = dt / 4;
+  Vec3 p = g.world_position();
+  for (int i = 0; i < 4; ++i) {
+    if (rb.use_gravity) rb.velocity.y -= 9.81f * h;
+    rb.velocity *= std::max(0.f, 1.f - std::max(0.f, rb.drag) * h);
+    p += rb.velocity * h;
+  }
+  if (finite_bits(p.x) && finite_bits(p.y) && finite_bits(p.z)) g.set_world_position(p);
+}
+
+namespace {
+// The dependency-free simulator approximates moving shapes by a sphere and static shapes by boxes.
+AABB simple_bounds(const GameObject &g, const ColliderComponent &c) {
+  if (!c.enabled) return {};
+  if (c.shape == 3 || c.shape == 4) {
+    const Mesh *mesh = g.evaluated_mesh();
+    if (!mesh || !mesh->face_count()) return {};
+    return mesh->bounds().transformed(g.world_matrix());
+  }
+  if (c.shape < 0 || c.shape > 2) return {};
+  Vec3 half = c.shape == 0 ? c.size * 0.5f : Vec3(c.radius);
+  if (c.shape == 2) half.y = std::max(c.radius, c.height * 0.5f);
+  return AABB{c.center - half, c.center + half}.transformed(g.world_matrix());
+}
+}  // namespace
 
 void physics_step(Scene &scene, float dt) {
   if (dt <= 0) return;
@@ -4050,6 +4129,7 @@ void physics_step(Scene &scene, float dt) {
     GameObject *go;
     Rigidbody *rb;
     Vec3 c;
+    Vec3 offset;
     float r;
   };
   std::vector<Body> bodies;
@@ -4058,9 +4138,12 @@ void physics_step(Scene &scene, float dt) {
     if (!g.active_in_hierarchy() || blockout_uses_as_piece(g)) return;  // (round 480: a mesh a Blockout uses as a piece is not collided with)
     auto *rb = g.get<Rigidbody>();
     if (!rb || !rb->enabled) return;
-    AABB b = g.world_bounds();
+    const auto *single = g.get<ColliderComponent>();
+    // Basic compounds are static. Advanced bodies and triggers require Jolt.
+    const AABB b = single ? simple_bounds(g, *single) : AABB{};
+    if (!b.valid()) return physics_free_step(g, *rb, dt);
     Vec3 e = b.extent();
-    bodies.push_back({&g, rb, b.center(), std::max({e.x, e.y, e.z, 0.05f})});
+    bodies.push_back({&g, rb, b.center(), b.center() - g.world_position(), std::max({e.x, e.y, e.z, 0.05f})});
   });
   /* Round 474: the other meshes' bounds are only what a body bounces off. With no body they are not asked for: each is an
    * evaluated mesh and a render mesh, and in Play on a posed character that was a whole build of every skin a frame, at the
@@ -4070,7 +4153,20 @@ void physics_step(Scene &scene, float dt) {
     if (!g.active_in_hierarchy() || blockout_uses_as_piece(g)) return;  // (round 480, as above: not a floor either)
     const Rigidbody *rb = g.get<Rigidbody>();
     if (rb && rb->enabled) return;
-    if (g.get<MeshFilter>() && g.get<MeshRenderer>()) statics.push_back(g.world_bounds());
+    if (const auto *single = g.get<ColliderComponent>()) {
+      const AABB bounds = simple_bounds(g, *single);
+      if (bounds.valid()) statics.push_back(bounds);
+      return;
+    }
+    const auto *cc = g.get<CompoundColliderComponent>();
+    if (!cc || !cc->enabled || cc->data.compare(0, 4, "cc1 ") != 0) return;
+    std::vector<ColliderPart> parts;
+    if (!compound_parts(g, parts)) return;
+    for (const auto &p : parts) {
+      Vec3 half = p.shape == 0 ? p.size * 0.5f : Vec3(p.radius);
+      if (p.shape == 2) half.y = std::max(p.radius, p.height * 0.5f);
+      statics.push_back(AABB{-half, half}.transformed(g.world_matrix() * Mat4::trs(p.center, p.rotation, Vec3(1))));
+    }
   });
   const float sub = 4;  // sub-steps for stability
   const float h = dt / sub;
@@ -4118,8 +4214,7 @@ void physics_step(Scene &scene, float dt) {
   }
   for (Body &b : bodies) {
     if (b.rb->is_kinematic) continue;
-    AABB cur = b.go->world_bounds();
-    b.go->set_world_position(b.go->world_position() + (b.c - cur.center()));
+    b.go->set_world_position(b.c - b.offset);
   }
 }
 

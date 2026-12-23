@@ -187,7 +187,7 @@ void jpeg_error_exit(j_common_ptr cinfo) {
 }  // namespace
 #endif
 
-bool decode_jpeg_lib(const uint8_t *data, size_t size, Bitmap &out, std::string &error) {
+bool decode_jpeg_lib(const uint8_t *data, size_t size, Bitmap &out, std::string &error, unsigned max_edge) {
 #ifdef BL_WITH_LIBJPEG
   if (!g_use_lib_codecs) return false;
   jpeg_decompress_struct cinfo;
@@ -206,6 +206,11 @@ bool decode_jpeg_lib(const uint8_t *data, size_t size, Bitmap &out, std::string 
   jpeg_create_decompress(&cinfo);
   jpeg_mem_src(&cinfo, data, (unsigned long)size);
   jpeg_read_header(&cinfo, TRUE);
+  if (max_edge && (cinfo.image_width > max_edge || cinfo.image_height > max_edge)) {
+    jpeg_destroy_decompress(&cinfo);
+    error = "libjpeg: preview dimensions exceed limit";
+    return false;
+  }
   if (cinfo.jpeg_color_space == JCS_CMYK || cinfo.jpeg_color_space == JCS_YCCK) {
     jpeg_destroy_decompress(&cinfo);
     error = "libjpeg: CMYK";
@@ -225,6 +230,7 @@ bool decode_jpeg_lib(const uint8_t *data, size_t size, Bitmap &out, std::string 
   jpeg_destroy_decompress(&cinfo);
   return true;
 #else
+  (void)max_edge;
   (void)data;
   (void)size;
   (void)out;

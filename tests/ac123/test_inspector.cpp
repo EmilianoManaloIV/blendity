@@ -13,6 +13,106 @@
 
 void run_ac123_inspector_tests() {
   using namespace bl::ac123;
+  test("0991: two pieces and their folder select the completed result without changing the cut", [] {
+    Editor ed;
+    ed.init_headless(1360, 2100);
+    ed.viewport_device_for_test(1);
+    ed.set_render_cache_verify(false);
+    auto *result = ed.scene().create("Wall");
+    result->add<Blockout>();
+    auto *folder = ed.scene().create("Wall parts", result);
+    auto *wall = ed.scene().create("Solid", folder);
+    wall->add<BlockoutPiece>()->size = {5,3,0.5f};
+    auto *slot = ed.scene().create("Doorway", folder);
+    auto *cut = slot->add<BlockoutPiece>();
+    cut->operation = (int)blockout::Op::Subtract;
+    cut->size = {1,2,1};
+    slot->set_local_position({0,-0.5f,0});
+    ed.commit_change("Wall and doorway");
+    ed.command("blockout wait");
+    ed.select_for_test(wall->id, false);
+    ed.select_for_test(slot->id, true);
+    ed.record_buttons_for_test(true);
+    r34_steps(ed, 3);
+    const auto depth = ed.undo_depth_for_test();
+    const auto input = hash_component(*cut);
+    const auto *mesh = result->mesh_filter() ? result->mesh_filter()->mesh.get() : nullptr;
+    CHECK(mesh && mesh->face_count());
+    Recti row;
+    auto click = [&](const char *label) {
+      if (!ed.button_rect_for_test(label, row) || row.empty()) return false;
+      r34_click(ed, row.x + row.w/2, row.y + row.h/2);
+      r34_steps(ed, 2);
+      return true;
+    };
+    CHECK(click("Select Blockout Result"));
+    CHECK(ed.selection_size_for_test() == 1 && ed.active_object_for_test() == result);
+    CHECK(ed.button_rect_for_test("Preview Colliders", row));
+    CHECK(!ed.button_rect_for_test("Select Blockout Result", row));
+    ed.select_for_test(folder->id, false);
+    r34_steps(ed, 2);
+    CHECK(click("Pin"));
+    CHECK(!ed.button_rect_for_test("Select Blockout Result", row));
+    CHECK(click("Pinned"));
+    CHECK(click("Select Blockout Result"));
+    CHECK(ed.selection_size_for_test() == 1 && ed.active_object_for_test() == result);
+    CHECK(hash_component(*cut) == input && ed.undo_depth_for_test() == depth);
+    CHECK(result->mesh_filter() && result->mesh_filter()->mesh.get() == mesh);
+    for (auto *object : {result, wall, slot})
+      CHECK(!object->get<ColliderComponent>() && !object->get<CompoundColliderComponent>());
+  });
+
+  test("0991: overlapping hierarchy groups select only active results and explicitly selected meshes", [] {
+    Editor ed;
+    ed.init_headless(1360, 2100);
+    ed.viewport_device_for_test(1);
+    ed.set_render_cache_verify(false);
+    auto *group = ed.scene().create("Street");
+    auto *nested = ed.scene().create("Houses", group);
+    auto make_result = [&](const char *name, GameObject *parent) {
+      auto *root = ed.scene().create(name, parent);
+      root->add<Blockout>();
+      ed.scene().create("Block", root)->add<BlockoutPiece>();
+      return root;
+    };
+    auto *one = make_result("House One", group);
+    auto *two = make_result("House Two", nested);
+    auto *inactive = ed.scene().create("Hidden folder", group);
+    make_result("Inactive House", inactive);
+    inactive->active = false;
+    make_result("Disabled House", nested)->get<Blockout>()->enabled = false;
+    make_result("Other Street", nullptr);
+    auto *prop = ed.scene().create("Unselected prop", nested);
+    prop->add<MeshFilter>()->mesh = primitives::cube();
+    auto *extra = ed.scene().create("Selected prop");
+    extra->add<MeshFilter>()->mesh = primitives::cube();
+    ed.commit_change("Grouped results");
+    ed.command("blockout wait");
+    ed.record_buttons_for_test(true);
+    ed.select_for_test(one->id, false);
+    ed.select_for_test(nested->id, true);
+    ed.select_for_test(group->id, true);
+    ed.select_for_test(extra->id, true);
+    r34_steps(ed, 3);
+    const auto before = ed.undo_depth_for_test();
+    Recti row;
+    const bool shown = ed.button_rect_for_test("Select Blockout Results", row);
+    CHECK(shown);
+    if (!shown) return;
+    r34_click(ed, row.x + row.w/2, row.y + row.h/2);
+    r34_steps(ed, 2);
+    const auto selected = ed.selected_objects_for_test();
+    CHECK(selected.size() == 3);
+    for (auto *target : {one, two, extra})
+      CHECK(std::find(selected.begin(), selected.end(), target) != selected.end());
+    CHECK(ed.button_rect_for_test("Preview Selected Objects", row));
+    CHECK(ed.undo_depth_for_test() == before);
+    ed.select_for_test(inactive->id, false);
+    r34_steps(ed, 2);
+    CHECK(!ed.button_rect_for_test("Select Blockout Results", row));
+    CHECK(!ed.button_rect_for_test("Select Blockout Result", row));
+  });
+
   test("0956: presets reset fit parameters and invalid capsules block preview", [] {
     InspectorOptions o;
     o.padding = 0.25f;
@@ -23,7 +123,9 @@ void run_ac123_inspector_tests() {
     o.padding = 0.05f;
     choose_preset(o, -1);
     CHECK(o.limit == 7 && o.padding == 0.05f && inspector_problem(o).empty());
-    for (int limit : {0, 65}) {
+    o.limit = 65;
+    CHECK(inspector_problem(o).empty());
+    for (int limit : {0, -1}) {
       o.limit = limit;
       CHECK(!inspector_problem(o).empty());
     }
@@ -311,7 +413,7 @@ void run_ac123_inspector_tests() {
     frame();
     key(platform::KEY_ENTER);
     CHECK_NEAR(tools.start.x, -2.f, 1e-5f);
-    CHECK(c.overlay.mode == OverlayMode::Collision);
+    CHECK(c.overlay.mode == OverlayMode::XRay);
     c.overlay.mode = OverlayMode::Clearance;
     frame();
     CHECK(clearance_count() == 2);  // Only the required endpoints survive.

@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "../test_common.h"
 #include "../../src/scene/ac123/profiles.h"
+#include "../../src/scene/ac123/save.h"
+#include "../../src/scene/ac123/sweep.h"
+#include "../../src/scene/blockout_object.h"
+#include "../../src/scene/colliders.h"
 
 #include <limits>
 
@@ -35,6 +39,410 @@ bool ready(Editor &ed, uint64_t id) {
 }  // namespace
 
 void run_ac123_editor_tests() {
+  test("1005: Auto chooses per mesh, preserves disabled roles and accepts overrides", [] {
+    Editor ed;
+    ed.init_headless(800, 500);
+    const auto id = add_cube(ed);
+    if (!id) return;
+    std::string report;
+    CHECK(ed.auto_fit_collision(id, report));
+    ed.step_frame_headless();
+    auto *cc = saved(ed, id);
+    CHECK(cc && cc->enabled && !ed.scene().find(id)->get<ColliderComponent>());
+    if (!cc) return;
+    const auto original = cc->data;
+    CHECK(ed.set_collision_enabled(id, false));
+    CHECK(!ed.auto_fit_collision(id, report) && !cc->enabled && cc->data == original);
+    CHECK(ed.set_collision_enabled(id, true));
+    CHECK(ed.set_collision_type(id, CollisionType::Mesh, true, report));
+    CHECK(!ed.auto_fit_collision(id, report));
+    CHECK(ed.set_collision_type(id, CollisionType::Primitive, true, report));
+    CHECK(cc->enabled && cc->data == original);
+    ed.step_frame_headless();
+    auto *floor = ed.scene().create("Open surface");
+    floor->add<MeshFilter>()->mesh = primitives::plane(2, 1);
+    ed.commit_change("Open surface");
+    ed.step_frame_headless();  // Finish creating the object before the separate Auto Fit action.
+    const auto depth = ed.undo_depth_for_test();
+    const auto fid = floor->id;
+    CHECK(ed.auto_fit_collision(fid, report));
+    auto *single = floor->get<ColliderComponent>();
+    CHECK(single && single->shape == 4 && single->enabled);
+    ed.step_frame_headless();
+    CHECK(ed.undo_depth_for_test() == depth + 1);
+    ed.command("undo");
+    CHECK(ed.scene().find(fid) && !ed.scene().find(fid)->get<ColliderComponent>());
+    ed.command("redo");
+    CHECK(ed.scene().find(fid) && ed.scene().find(fid)->get<ColliderComponent>());
+    auto *body = ed.scene().create("Moving");
+    body->add<MeshFilter>()->mesh = primitives::cube();
+    body->add<Rigidbody>();
+    CHECK(!ed.auto_fit_collision(body->id, report) && !body->get<ColliderComponent>());
+  });
+  test("1006: Auto picks exact treads for a joined flight and allows mesh overrides", [] {
+    if (!blockout::crisp_available()) return;
+    Editor ed;
+    ed.init_headless(800, 500);
+    auto *root = ed.scene().create("Flight");
+    root->add<Blockout>();
+    auto *bp = ed.scene().create("Steps", root)->add<BlockoutPiece>();
+    blockout_preset_defaults(*bp, kPresetStairsL);
+    blockout_preset_numbers(*bp, {2, 3.5f, 3.5f, 10});
+    bp->fill_under = true;
+    ed.commit_change("Build stairs");
+    ed.command("blockout wait");
+    ed.step_frame_headless();
+    std::string why;
+    CHECK(ed.auto_fit_collision(root->id, why));
+    std::printf("    %s\n", why.c_str());
+    auto *flight = saved(ed, root->id);
+    CHECK(flight && flight->enabled && !root->get<ColliderComponent>());
+    if (!flight) return;
+    const auto original = flight->data;
+    CHECK(ed.set_collision_type(root->id, CollisionType::Mesh, true, why));
+    const auto *single = root->get<ColliderComponent>();
+    CHECK(single && single->enabled && single->shape == 4);
+    CHECK(ed.set_collision_type(root->id, CollisionType::Primitive, true, why));
+    std::vector<ColliderPart> parts;
+    CHECK(flight->enabled && flight->data == original);
+    CHECK(compound_parts(*root, parts) && parts.size() == 20);
+  });
+  test("1004: a saved trigger survives a Mesh override and independent bounds sensor", [] {
+    Editor ed;
+    ed.init_headless(800, 500);
+    const auto id = add_cube(ed);
+    if (!id || !ready(ed, id)) return;
+    CHECK(ed.auto_colliders().apply(ed));
+    auto *cc = saved(ed, id);
+    if (!cc) return;
+    ac123::Compound set;
+    CHECK(ac123::decode_compound(cc->data, id, set));
+    for (auto &part : set.parts) part.trigger = true;
+    CHECK(ac123::encode_compound(set, cc->data));
+    ed.commit_change("Make trigger volume");
+    std::string error;
+    auto change = [&](CollisionType type, bool on) {
+      CHECK(ed.set_collision_type(id, type, on, error));
+      ed.step_frame_headless();
+    };
+    change(CollisionType::Bounds, true);
+    change(CollisionType::Trigger, false);
+    CHECK(ed.set_collision_enabled(id, true));
+    auto *g = ed.scene().find(id);
+    CHECK(ac123::installed_compound(*g, set));
+    change(CollisionType::Trigger, false);
+    change(CollisionType::Mesh, true);
+    change(CollisionType::Mesh, false);
+    change(CollisionType::Trigger, true);
+    CHECK(!g->get<ColliderComponent>() && ac123::installed_compound(*g, set));
+    change(CollisionType::Bounds, false);
+    CHECK(ac123::installed_compound(*g, set));
+    CHECK(g->children.size() == 1);
+    if (!g->children.empty()) CHECK(!ac123::installed_compound(*g->children.front(), set));
+  });
+  test("1004: switch fitted solids and mesh independently of one saved trigger, with Undo", [] {
+    Editor ed;
+    ed.init_headless(800, 500);
+    const auto id = add_cube(ed);
+    if (!id) return;
+    std::string error;
+    auto choose = [&](CollisionType type, bool enabled) {
+      const auto depth = ed.undo_depth_for_test();
+      const bool changed = ed.set_collision_type(id, type, enabled, error);
+      if (!changed) std::printf("    collision choice failed: %s\n", error.c_str());
+      ed.step_frame_headless();
+      CHECK(changed && ed.undo_depth_for_test() == depth + 1);
+      return changed;
+    };
+    if (!choose(CollisionType::Primitive, true)) return;
+    auto *initial = saved(ed, id);
+    CHECK(initial && initial->data.compare(0, 3, "cc1") == 0);
+    if (!initial) return;
+    const auto data = initial->data;
+    auto check_solid = [&](Scene &scene, bool mesh) {
+      auto *owner = scene.find(id);
+      auto *cc = owner ? owner->get<CompoundColliderComponent>() : nullptr;
+      CHECK(cc && cc->data == data && cc->enabled == !mesh);
+      if (!owner) return;
+      auto *single = owner->get<ColliderComponent>();
+      std::vector<ColliderPart> parts;
+      if (mesh) {
+        CHECK(single && single->enabled && single->shape == 4);
+        CHECK(!compound_parts(*owner, parts));
+      } else {
+        CHECK(!single && compound_parts(*owner, parts) && !parts.empty());
+      }
+    };
+    auto check_trigger = [&](Scene &scene, bool enabled) {
+      auto *owner = scene.find(id);
+      CHECK(owner && owner->children.size() == 1);
+      if (!owner || owner->children.size() != 1) return;
+      auto *child = owner->children.front();
+      auto *cc = child->get<CompoundColliderComponent>();
+      CHECK(cc && cc->managed_trigger);
+      ac123::Compound active;
+      CHECK(ac123::installed_compound(*child, active) == enabled);
+      if (enabled) CHECK(active.parts.size() == 1 && active.parts[0].trigger && active.parts[0].shape == ac123::Shape::Box);
+    };
+    check_solid(ed.scene(), false);
+    if (!choose(CollisionType::Trigger, true)) return;
+    check_trigger(ed.scene(), true);
+    if (!choose(CollisionType::Mesh, true)) return;
+    check_solid(ed.scene(), true);
+    check_trigger(ed.scene(), true);
+    ed.command("undo");
+    check_solid(ed.scene(), false);
+    check_trigger(ed.scene(), true);
+    ed.command("redo");
+    check_solid(ed.scene(), true);
+    if (!choose(CollisionType::Trigger, false)) return;
+    check_trigger(ed.scene(), false);
+    check_solid(ed.scene(), true);
+    if (!choose(CollisionType::Trigger, true) || !choose(CollisionType::Primitive, true)) return;
+    check_solid(ed.scene(), false);
+    check_trigger(ed.scene(), true);
+    Scene back;
+    CHECK(load_scene_text(save_scene_text(ed.scene()), back, error));
+    check_solid(back, false);
+    check_trigger(back, true);
+  });
+
+  test("1004: returning from Mesh to Primitive restores an authored single capsule", [] {
+    Editor ed;
+    ed.init_headless(800, 500);
+    const auto id = add_cube(ed);
+    if (!id) return;
+    auto *capsule = ed.scene().find(id)->add<ColliderComponent>();
+    capsule->shape = 2;
+    capsule->fit = false;
+    capsule->radius = 0.375f;
+    capsule->height = 1.75f;
+    capsule->center = {0.125f, 0.25f, -0.5f};
+    ed.commit_change("Author capsule");
+    std::string error;
+    CHECK(ed.set_collision_type(id, CollisionType::Mesh, true, error));
+    ed.step_frame_headless();
+    // Recreate the override from the saved Undo entry before switching back.
+    ed.command("undo");
+    ed.command("redo");
+    auto *owner = ed.scene().find(id);
+    CHECK(owner);
+    if (!owner) return;
+    auto *mesh = owner->get<ColliderComponent>();
+    CHECK(mesh && mesh->enabled && mesh->shape == 4);
+    CHECK(ed.set_collision_type(id, CollisionType::Primitive, true, error));
+    auto *restored = ed.scene().find(id)->get<ColliderComponent>();
+    CHECK(restored && restored->enabled && restored->shape == 2 && !restored->fit);
+    CHECK(restored && restored->radius == 0.375f && restored->height == 1.75f);
+    CHECK(restored && restored->center.x == 0.125f && restored->center.y == 0.25f && restored->center.z == -0.5f);
+    CHECK(!saved(ed, id));
+  });
+
+  test("0994: a whole folder fits two live rooms once and Undo leaves an unrelated room alone", [] {
+    using namespace ac123;
+    Editor ed;
+    ed.init_headless(1260, 2300);
+    ed.viewport_device_for_test(1);
+    ed.set_render_cache_verify(false);
+    auto *folder = ed.scene().create("Units");
+    auto unit = [&](const char *name, GameObject *parent, float x) {
+      auto *root = ed.scene().create(name, parent);
+      root->add<Blockout>();
+      root->set_world_position({x, 0, 0});
+      auto *piece = ed.scene().create("Room", root)->add<BlockoutPiece>();
+      piece->room = true;
+      piece->size = {4, 2.6f, 4};
+      piece->wall = piece->floor = piece->ceiling = 0.2f;
+      return root->id;
+    };
+    const auto a = unit("A", folder, 0), b = unit("B", folder, 6), other = unit("Other", nullptr, 12);
+    ed.commit_change("Build three units");
+    ed.command("blockout wait");
+    ed.select_for_test(folder->id, false);
+    ed.record_buttons_for_test(true);
+    r34_steps(ed, 3);
+    const auto depth = ed.undo_depth_for_test();
+    auto click = [&](const char *name) {
+      Recti r;
+      if (!ed.button_rect_for_test(name, r) || r.empty()) return false;
+      r34_click(ed, r.x + r.w / 2, r.y + r.h / 2);
+      r34_steps(ed, 2);
+      return true;
+    };
+    CHECK(click("Select Blockout Results"));
+    CHECK(ed.selection_size_for_test() == 2);
+    CHECK(click("Preview Selected Objects"));
+    finish(ed);
+    auto &batch = ed.auto_colliders().batch;
+    CHECK(batch.rows().size() == 2);
+    r34_steps(ed, 2);
+    for (auto id : {a, b}) {
+      const auto label = ed.scene().find(id)->name + " #" + std::to_string(id);
+      Recti r{};
+      for (const auto &control : ed.ui_for_test().controls)
+        if (control.label == label) r = control.r;
+      CHECK(!r.empty());
+      if (r.empty()) return;
+      r34_click(ed, r.x + r.w / 2, r.y + r.h / 2);
+      r34_steps(ed, 2);
+    }
+    CHECK(click("Apply Checked Objects"));
+    CHECK(saved(ed, a) && saved(ed, b) && !saved(ed, other));
+    CHECK(ed.undo_depth_for_test() == depth + 1);
+    for (auto id : {a, b}) {
+      Compound set;
+      auto *owner = ed.scene().find(id);
+      CHECK(owner && installed_compound(*owner, set));
+      CHECK(set.parts.size() >= 6 && set.parts.size() <= 32);
+      for (const auto &part : set.parts) CHECK(part.shape == ac123::Shape::Box && !part.trigger);
+    }
+    ed.command("undo");
+    CHECK(!saved(ed, a) && !saved(ed, b) && !saved(ed, other));
+    ed.command("redo");
+    CHECK(saved(ed, a) && saved(ed, b) && !saved(ed, other));
+    ed.command("blockout wait");
+    for (auto id : {a, b}) {
+      Compound set;
+      auto *owner = ed.scene().find(id);
+      CHECK(owner && installed_compound(*owner, set));
+      CHECK(sweep_route(set.parts, {{-1, -1.27f, 0}, {1, -1.27f, 0}}).state == SweepState::Clear);
+      CHECK(sweep_route(set.parts, {{0, -1.27f, 0}, {3, -1.27f, 0}}).state == SweepState::Blocked);
+    }
+  });
+
+  test("0990: Architecture preserves both room interiors, the doorway and solid walls before and after Apply", [] {
+    using namespace ac123;
+    for (int layout = 0; layout < 3; ++layout) {
+      const bool door = layout == 0, detached = layout == 2;
+      Editor ed;
+      ed.init_headless(800, 500);
+      ed.command("blockout draw room auto at 0 0 0 normal 0 1 0 size 4 4 2.6");
+      ed.command("blockout wait");
+      ed.command(detached ? "blockout draw room auto at 5 0 0 normal 0 1 0 size 4 4 2.6" :
+                            "blockout draw room auto at 4.2 0 0 normal 0 1 0 size 4 4 2.6");
+      ed.command("blockout wait");
+      if (door) {
+        ed.command("blockout add door");
+        ed.command("blockout wait");
+      }
+      auto *piece = ed.selected_object();
+      auto *owner = piece ? piece->parent : nullptr;
+      CHECK(owner && owner->get<Blockout>());
+      if (!owner) return;
+      const auto id = owner->id;
+      ed.command("blockout bake");
+      ed.select_for_test(id, false);
+      ed.step_frame_headless();
+      owner = ed.scene().find(id);
+      CHECK(owner && owner->get<BlockoutBaked>());
+      auto &c = ed.auto_colliders();
+      choose_preset(c.options, int(ProfileId::Architecture));
+      c.options.radius = 0.30f;
+      c.options.height = 1.80f;
+      if (!ready(ed, id)) return;
+      auto verify = [&](const Compound &set) {
+        CHECK(!set.parts.empty() && set.parts.size() <= 32);
+        for (const auto &p : set.parts) CHECK(!p.trigger && p.shape == ac123::Shape::Box);
+        auto cross = [&](float x, float end, float z, float y = 0.03f, float height = 1.8f) {
+          SweepProfile avatar;
+          avatar.height = height;
+          return sweep_route(set.parts, {{x,y,z},{end,y,z}}, avatar).state;
+        };
+        CHECK(cross(1,3,2) == SweepState::Clear);
+        CHECK(cross(6,7.5f,2) == SweepState::Clear);
+        CHECK(cross(3,6,2) == (door ? SweepState::Clear : SweepState::Blocked));
+        CHECK(cross(6,3,2) == (door ? SweepState::Clear : SweepState::Blocked));
+        CHECK(cross(3,6,1) == SweepState::Blocked);
+        CHECK(cross(3,6,3) == SweepState::Blocked);
+        CHECK(cross(3,6,2,0.03f,2.2f) == SweepState::Blocked);  // lintel
+        CHECK(cross(1,3,2,-0.05f) == SweepState::Blocked);      // floor
+        CHECK(cross(1,-1,2) == SweepState::Blocked);           // outside wall
+      };
+      verify(*c.pending(id));
+      CHECK(!saved(ed,id));
+      CHECK(c.apply(ed));
+      Compound installed;
+      owner = ed.scene().find(id);
+      CHECK(owner && installed_compound(*owner,installed));
+      verify(installed);
+    }
+  });
+
+  test("0981: the active collider has dim through-wall edges while background shapes stay depth tested", [] {
+    Editor ed;
+    ed.init_headless(800, 500);
+    const auto first = add_cube(ed);
+    if (!first) return;
+    ed.scene().find(first)->add<ColliderComponent>();
+    const auto depth = ed.undo_depth_for_test();
+    const auto lines = ed.collider_lines_for_test();
+    size_t hidden = 0;
+    for (const auto &op : lines.ops) {
+      if (!op.depth_test) { ++hidden; CHECK((op.color >> 24) < 128); }
+    }
+    CHECK(hidden && lines.ops.size() >= hidden * 2);
+    CHECK(ed.undo_depth_for_test() == depth);
+    const auto second = add_cube(ed);
+    if (!second) return;
+    const auto background = ed.collider_lines_for_test();
+    CHECK(!background.ops.empty());
+    for (const auto &op : background.ops) CHECK(op.depth_test);
+    ed.select_for_test(first, true);
+    const auto key = ed.overlay_key_for_test();
+    ed.select_for_test(second, true);
+    CHECK(ed.overlay_key_for_test() != key);
+    ed.select_for_test(second, false);
+    if (!ready(ed, second)) return;
+    CHECK(ed.auto_colliders().apply(ed));
+    const auto applied = ed.collider_lines_for_test();
+    CHECK(std::any_of(applied.ops.begin(), applied.ops.end(), [](const auto &op) { return !op.depth_test; }));
+    CHECK(ed.set_collision_enabled(second, false));
+    const auto disabled = ed.collider_lines_for_test();
+    for (const auto &op : disabled.ops) CHECK(op.depth_test);
+  });
+  test("0976: hiding a preview preserves pending data, saved collision toggles persist and undo", [] {
+    Editor ed;
+    ed.init_headless(800, 500);
+    const auto id = add_cube(ed);
+    auto &c = ed.auto_colliders();
+    if (!ready(ed, id)) return;
+    const auto depth = ed.undo_depth_for_test();
+    const auto part = c.pending(id)->parts.front().id;
+    CHECK(c.overlay.mode == ac123::OverlayMode::XRay);
+    c.overlay.mode = ac123::OverlayMode::Collision;
+    c.overlay.visible = false;
+    ed.step_frame_headless();
+    CHECK(c.pending(id) && !c.pending(id)->parts.empty() && c.pending(id)->parts.front().id == part);
+    CHECK(!saved(ed, id) && ed.undo_depth_for_test() == depth);
+    c.overlay.visible = true;
+    CHECK(c.apply(ed));
+    if (!saved(ed, id)) return;
+    const auto bytes = saved(ed, id)->data;
+    CHECK(ed.set_collision_enabled(id, false));
+    CHECK(!ed.set_collision_enabled(id, false));
+    ed.step_frame_headless();
+    CHECK(ed.undo_depth_for_test() == depth + 2);
+    Scene back;
+    std::string error;
+    CHECK(load_scene_text(save_scene_text(ed.scene()), back, error));
+    auto *owner = back.find(id);
+    auto *component = owner ? owner->get<CompoundColliderComponent>() : nullptr;
+    CHECK(component && !component->enabled && component->data == bytes);
+    ed.command("undo");
+    CHECK(saved(ed, id) && saved(ed, id)->enabled && saved(ed, id)->data == bytes);
+    ed.command("redo");
+    CHECK(saved(ed, id) && !saved(ed, id)->enabled && saved(ed, id)->data == bytes);
+    CHECK(ed.set_collision_enabled(id, true));
+    CHECK(saved(ed, id) && saved(ed, id)->enabled && saved(ed, id)->data == bytes);
+    ed.step_frame_headless();
+    auto *g = ed.scene().find(id);
+    if (!g) return;
+    auto *single = g->add<ColliderComponent>();
+    CHECK(ed.set_collision_enabled(id, false));
+    CHECK(!single->enabled && saved(ed, id) && saved(ed, id)->enabled);
+    CHECK(ed.set_collision_enabled(id, true) && single->enabled);
+  });
+
   test("0959: Preview changes nothing, Apply and replacement each take one Undo", [] {
     Editor ed;
     ed.init_headless(800, 500);

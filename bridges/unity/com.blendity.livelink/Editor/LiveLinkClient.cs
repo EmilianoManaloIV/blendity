@@ -197,6 +197,7 @@ namespace Blendity.LiveLink
             pending = null;
             net = null;
             Status = why;
+            Applier?.DisconnectVolumes();
             Applier?.FlushMeshAssets();
         }
 
@@ -226,6 +227,7 @@ namespace Blendity.LiveLink
         /// waits for meshes to settle (asset writes and collider cooking).</summary>
         static void Pump()
         {
+            Applier.ExpireVolumes(EditorApplication.timeSinceStartup);
             PumpMessages();
             Applier.Settle();
         }

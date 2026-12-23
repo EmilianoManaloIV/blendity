@@ -217,6 +217,7 @@ std::vector<PostPass> card_post_passes(const FilterStack &filters, const RenderT
 /* Why an object can't be drawn on the GPU yet, or null. */
 const char *item_unsupported(const DrawItem &it, const LightingEnv &env) {
   if (!it.mesh) return nullptr;
+  if (it.mesh->contacts && it.mesh->contacts->active(it.materials)) return "Blockout material transitions";
   if (it.flattened) return "a Camera Flatten (the card has no room for its true shape's shading)";  // (round 334)
   if (!view_perf::on(view_perf::Unsupported)) {
     for (uint32_t slot : mesh_slots(*it.mesh))

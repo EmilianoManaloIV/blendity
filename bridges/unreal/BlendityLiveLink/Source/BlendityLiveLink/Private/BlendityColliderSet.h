@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 
-#include "BlendityLinkProtocol.h"
+#include "../Public/BlendityLinkProtocol.h"
 #include <cmath>
 #include <set>
 
@@ -110,7 +110,7 @@ inline bool geometry(const Json &p) {
 inline bool supported(const Json &j) {
   const auto &parts = j["parts"];
   if (j.obj.size() != 8 || j["op"].str != "set" || j["motion"].str != "static" ||
-      !decimal(j["source"]) || !parts.size() || parts.size() > 64) return false;
+      !decimal(j["source"]) || !parts.size()) return false;
   std::string last;
   for (const auto &p : parts.arr) {
     if (p.obj.size() > 10 || !unique(p) || !decimal(p["part"]) || !before(last, p["part"].str) ||

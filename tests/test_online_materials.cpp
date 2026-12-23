@@ -34,6 +34,103 @@ const std::string archive0843 = "https://acg-download.struffelproductions.com/fi
 }  // namespace
 
 void tests_online_materials() {
+  test("0983: Poly Haven and Openverse cards show separate previews and inspect the clicked item", [] {
+    Editor ed;
+    ed.init_headless(960,640);
+    ed.record_buttons_for_test(true);
+    auto &u = ed.ui_mut_for_test();
+    Image image;
+    image.resize(960,640);
+    const int cell = u.px(180);
+    Recti grid{10,20,2*cell+u.px(14),600};
+    double now = 0;
+    for (auto provider : {online::Provider::Haven, online::Provider::Commons}) {
+      online::Result page;
+      for (int i = 0; i < 2; ++i) {
+        online::Tile t;
+        t.provider = provider;
+        t.id = std::to_string(i+1);
+        t.title = "Same name";
+        t.source = "https://example.invalid/" + t.id;
+        t.original = "candidate";
+        t.pixels.assign(128*128,0xff123456u+i);
+        page.tiles.push_back(t);
+      }
+      auto draw = [&](Recti hit = {}, bool press = false, bool busy = false) {
+        u.in = {};
+        u.in.mx = hit.x + hit.w/2;
+        u.in.my = hit.y + hit.h/2;
+        u.in.pressed[0] = u.in.down[0] = press;
+        u.in.released[0] = !hit.empty() && !press;
+        u.begin_frame(&image,now += 0.02);
+        auto action = online::draw_results(u,grid,page,busy);
+        u.end_frame();
+        return action;
+      };
+      draw();
+      const int x = grid.x+cell/2, y = grid.y+u.px(32);
+      CHECK(image.row(y)[x] == 0xff123456u);
+      CHECK(image.row(y)[x+cell] == 0xff123457u);
+      Recti source{}, inspect{};
+      for (const auto &c : u.controls) if (c.r.x >= grid.x+cell) {
+        if (c.label == "Source Page") source = c.r;
+        if (c.label == "Inspect Files") inspect = c.r;
+      }
+      CHECK(!source.empty() && !inspect.empty());
+      CHECK(source.y >= grid.y+u.px(128) && inspect.y >= source.bottom());
+      draw(source,true);
+      CHECK(draw(source).source == page.tiles[1].source);
+      draw(inspect,true);
+      CHECK(draw(inspect).inspect == 1);
+      draw(inspect,true,true);
+      CHECK(draw(inspect,false,true).inspect == -1);
+      page.tiles[1].inspected = true;
+      page.tiles[1].offers = {{1024,1048576,{}},{2048,2097152,{}}};
+      page.tiles[1].choice = 1;
+      draw();
+      Recti download{};
+      CHECK(ed.button_rect_for_test("Download 2.00 MiB",download));
+      draw(download,true);
+      CHECK(draw(download).download == 1);
+      CHECK(page.tiles[1].choice == 1);
+      page.tiles[0].pixels.clear();
+      page.tiles[1].pixels.resize(1);
+      draw();
+      CHECK(image.row(y)[x] != 0xff123456u && image.row(y)[x+cell] != 0xff123457u);
+      Recti full = grid;
+      grid.h = u.px(40);
+      page.tiles[0].pixels.assign(128*128,0xff765432u);
+      image.row(grid.bottom())[x] = 0xffaabbccu;
+      draw();
+      CHECK(image.row(y)[x] == 0xff765432u && image.row(grid.bottom())[x] == 0xffaabbccu);
+      grid = full;
+    }
+  });
+  test("0983: canceled and failed refresh keep the old page and successful navigation resets scroll", [] {
+    Editor ed;
+    ed.init_headless(960,640);
+    auto &u = ed.ui_mut_for_test();
+    online::Catalog catalog;
+    catalog.offset = 6;
+    catalog.query = "wood";
+    catalog.page.tiles.resize(1);
+    catalog.page.tiles.front().id = "previous";
+    const auto scroll = u.id("online_results");
+    u.scroll_to(scroll,200);
+    catalog.pending_query = "brick";
+    auto empty = online::browse(online::Provider::Haven,"brick",0,[](const std::string &, size_t) -> online::Reply {
+      return {200,R"({"wood":{"type":1}})"};
+    });
+    CHECK(empty.listed && empty.tiles.empty());
+    catalog.replace(u,empty,true);
+    catalog.replace(u,{"Search failed."},false);
+    CHECK(catalog.offset == 6 && catalog.query == "wood" && u.scroll_offset(scroll) == 200);
+    CHECK(catalog.page.tiles.size() == 1 && catalog.page.tiles.front().id == "previous");
+    catalog.replace(u,empty,false);
+    CHECK(catalog.offset == 0 && catalog.query == "brick" && catalog.page.tiles.empty());
+    CHECK(u.scroll_offset(scroll) == 0);
+  });
+
   test("0870: Commons grayscale and RGB transparency keys survive offline reopen", [] {
     using namespace online;
     const auto root = fs::join(test_dir(), "transparent0870");
@@ -180,6 +277,73 @@ void tests_online_materials() {
     CHECK(draw(false, true) == expected);
     CHECK(draw(false, false).empty());
   });
+  test("0984: Haven filters before fetching, binds previews to versions and tolerates missing images", [] {
+    using namespace online;
+    const std::string base = "https://cdn.polyhaven.com/asset_img/thumbs/stone984.png?width=256&height=256&format=";
+    std::string version = "381b1765";
+    int downloads = 0;
+    auto get = [&](const std::string &url, size_t limit) -> Reply {
+      if (url == "https://api.polyhaven.com/assets?type=textures") {
+        std::string rows = R"({"stone984":{"type":1,"name":"Stone tile","categories":["Brick"],"img_version":")" +
+          version + R"(","thumbnail_url":")" + base + "webp&v=" + version + R"("})";
+        for (int i = 1; i <= 6; ++i)
+          rows += ",\"misc"+std::to_string(i)+R"(":{"type":1,"tags":["brick"],"img_version":"381b1765","thumbnail_url":"https://example.org/trap.png"})";
+        return {200,rows+"}"};
+      }
+      ++downloads;
+      CHECK(url == base+"png&v="+version && limit == 1024*1024);
+      if (downloads > 1) return {404,""};
+      return {200,solid(255,256)};
+    };
+    auto page = browse(Provider::Haven,"BRICK",0,get);
+    CHECK(page.more && page.tiles.size()==6 && downloads==1);
+    if (page.tiles.size()!=6) return;
+    const auto &tile = page.tiles[0];
+    CHECK(tile.title=="Stone tile" && !tile.inspected && tile.offers.empty());
+    CHECK(tile.pixels.size()==128*128 && tile.pixels[64*128+64]==0xff442211u);
+    CHECK(page.tiles[1].pixels.empty());
+    auto last = browse(Provider::Haven,"brick",6,get);
+    CHECK(!last.more && last.tiles.size()==1 && downloads==1);
+    auto cached = browse(Provider::Haven,"tile",0,get);
+    CHECK(cached.tiles.size()==1 && cached.tiles[0].pixels==tile.pixels && downloads==1);
+    version = "abcd1234";
+    auto changed = browse(Provider::Haven,"tile",0,get);
+    CHECK(changed.tiles.size()==1 && changed.tiles[0].pixels.empty() && downloads==2);
+  });
+
+  test("0984: bounded previews reject redirects and bad images, retry and matte transparent pixels", [] {
+    using namespace online;
+    Tile t;
+    t.provider = Provider::Commons;
+    t.id = "984";
+    const std::string url = "https://upload.wikimedia.org/wikipedia/commons/thumb/a/ab/X984.png/250px-X984.png";
+    Reply reply{200,solid(4),"https://example.org"};
+    int calls = 0;
+    auto get = [&](const std::string &, size_t) { ++calls; return reply; };
+    CHECK(!load_preview(t,"https://example.org/X984.png",get) && calls==0);
+    CHECK(!load_preview(t,url,get));
+    reply = {200,solid(1025,1)};
+    CHECK(!load_preview(t,url,get));
+    reply = {200,solid(2)};
+    reply.body[32] ^= 1;
+    CHECK(!load_preview(t,url,get));
+    reply = {200,std::string(1024*1024+1,'x')};
+    CHECK(!load_preview(t,url,get));
+    uint32_t pixels[] = {0x00ffffffu,0xff995511u};
+    reply = {200,encode_png(pixels,2,1,2,true)};
+    CHECK(load_preview(t,url,get) && calls==5);
+    CHECK(t.pixels.size()==128*128 && t.pixels[127]==0xff30343au &&
+          t.pixels[64*128]==0xff30343au && t.pixels[64*128+127]==0xff995511u);
+    reply = {200,encode_jpeg(pixels,1,2,1)};
+    Bitmap b;
+    std::string error;
+    const auto *bytes = reinterpret_cast<const uint8_t *>(reply.body.data());
+    bool available = decode_jpeg_lib(bytes,reply.body.size(),b,error);
+    CHECK(!decode_jpeg_lib(bytes,reply.body.size(),b,error,1));
+    CHECK(load_preview(t,url+".jpg",get)==available);
+    CHECK(t.pixels.size()==(available ? 128*128 : 0));
+  });
+
   test("0869: Poly Haven restricts file hosts, binds GL data and saves offline credit", [] {
     using namespace online;
     auto root = fs::join(test_dir(),"haven0869");
@@ -188,7 +352,7 @@ void tests_online_materials() {
     std::string host = "https://dl.polyhaven.org";
     int files = 0;
     auto get = [&](const std::string &url,size_t) -> Reply {
-      if (url == "https://api.polyhaven.com/assets?t=textures")
+      if (url == "https://api.polyhaven.com/assets?type=textures")
         return {200,R"({"stone_1":{"type":1,"tags":["Slab"]},"../bad":{"type":1}})"};
       if (url == "https://api.polyhaven.com/files/stone_1") {
         std::string manifest;
@@ -234,10 +398,15 @@ void tests_online_materials() {
     auto png = solid(256,128);
     const std::string original = "https://upload.wikimedia.org/wikipedia/commons/a/ab/Tile.png";
     std::string license = "CC-BY", url = original;
+    int previews = 0;
     int files = 0;
     auto get = [&](const std::string &address,size_t) -> Reply {
       if (address.find("https://api.openverse.org/")==0)
         return {200,R"({"results":[{"source":"wikimedia","foreign_landing_url":"https://commons.wikimedia.org/w/index.php?curid=123","url":"https://upload.wikimedia.org/wikipedia/commons/a/ab/Tile.png","license":"cc0","license_version":"1.0","license_url":"https://creativecommons.org/publicdomain/zero/1.0/"}]})"};
+      if (address=="https://upload.wikimedia.org/wikipedia/commons/thumb/a/ab/Tile.png/250px-Tile.png") {
+        ++previews;
+        return {200,solid(250,125)};
+      }
       if (address.find("https://commons.wikimedia.org/w/api.php?")==0)
         return {200,R"({"query":{"pages":[{"pageid":123,"imageinfo":[{"mime":"image/png","url":")"+url+
                     R"(","width":256,"height":128,"size":)"+std::to_string(png.size())+
@@ -251,6 +420,7 @@ void tests_online_materials() {
     CHECK(page.tiles.size()==1);
     if (page.tiles.empty()) return;
     auto t = page.tiles.front();
+    CHECK(previews == 1 && t.pixels.size() == 128 * 128);
     auto link = inspect(t,get);
     CHECK(link.tiles.size()==1 && link.tiles[0].offers.empty() && files==0);
     license = "CC0";
@@ -264,6 +434,26 @@ void tests_online_materials() {
     CHECK(!result.image.empty() && result.material.empty() && files==1);
     CHECK(fs::exists(fs::join(root,result.image)));
     CHECK(!fs::exists(fs::join(root,"Assets/Commons_123/Commons_123.mat")));
+  });
+  test("0985: missing Commons preview keeps a source link and never downloads an original", [] {
+    using namespace online;
+    int requests = 0;
+    auto get = [&](const std::string &address, size_t) -> Reply {
+      ++requests;
+      if (address.find("https://api.openverse.org/")==0)
+        return {200,R"({"results":[{"source":"wikimedia","foreign_landing_url":"https://commons.wikimedia.org/w/index.php?curid=789","url":"https://upload.wikimedia.org/wikipedia/commons/b/b3/Sky.png","license":"cc0","license_version":"1.0","license_url":"https://creativecommons.org/publicdomain/zero/1.0/deed.en/"},{"source":"wikimedia","foreign_landing_url":"https://commons.wikimedia.org/w/index.php?curid=987","url":"https://upload.wikimedia.org/wikipedia/commons/b/b3/Unavailable.png","license":"by","license_version":"4.0"}]})"};
+      CHECK(address == "https://upload.wikimedia.org/wikipedia/commons/thumb/b/b3/Sky.png/250px-Sky.png");
+      return {404};
+    };
+    auto page = browse(Provider::Commons, "sky", 0, get);
+    CHECK(requests == 2 && page.tiles.size() == 2);
+    if (page.tiles.size() != 2) return;
+    CHECK(page.tiles[0].pixels.empty() && !page.tiles[0].source.empty() && !page.tiles[0].original.empty());
+    CHECK(page.tiles[1].pixels.empty() && page.tiles[1].original.empty());
+    auto invalid = browse(Provider::Commons, "sky", 0, [](const std::string &, size_t) -> Reply {
+      return {200, R"({"results":{}})"};
+    });
+    CHECK(invalid.message == "Unexpected catalog response.");
   });
   test("0856: offline errors leave local Slot 0 assignment usable and a downloaded material waits for assignment", [] {
     Editor ed;

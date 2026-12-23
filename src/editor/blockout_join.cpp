@@ -4,6 +4,7 @@
 // 'Name'" and a Join Blockouts button; `blockout join` moves the other Blockouts' pieces under one Blockout, each keeping its place
 // in the world, and removes the emptied objects. Nothing here builds a mesh: the join asks for the one build every Blockout command asks for.
 #include "editor.h"
+#include "vg124/remap.h"
 
 #include "../core/core.h"
 
@@ -502,6 +503,7 @@ bool Editor::blockout_join(GameObject &active, std::vector<GameObject *> others)
     if (!meets) apart.push_back("'" + o->name + "'");
   }
 
+  const vg124::VolumeRemap volumes(*scene_, list);
   Blockout *ab = active.get<Blockout>();
   const Vec3 active_axes = axis_lengths(active.world_matrix());
   std::vector<std::string> differed, dropped;
@@ -602,6 +604,7 @@ bool Editor::blockout_join(GameObject &active, std::vector<GameObject *> others)
     scene_->destroy(o);
   }
 
+  volumes.apply(*scene_, active);
   expanded_.insert(active.id);
   select(active.id);
   update_blockouts(true);

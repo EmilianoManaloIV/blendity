@@ -831,7 +831,9 @@ clip, blend seconds) jump to a clip in Play, blending from the pose of the momen
 
 ## 10. Files: import and export
 
-**Keep a doorway open.** In the Inspector, use **Auto Colliders** and **Preview Colliders** on a static mesh. Check that the amber outlines leave room to pass. Adjust individual parts before applying the compound. Enable **Apply Modifiers** when exporting a fit made on modified geometry. Older Live Link receivers may show no collision. Test passage in the destination engine before shipping.
+**Keep a doorway open.** In the Inspector, use **Auto Colliders** and **Preview Colliders** on a static mesh. Check that the red outlines leave room to pass. In the advanced **Collision** preview, green outlines mark trigger volumes. Adjust individual parts before applying the compound. Enable **Apply Modifiers** when exporting a fit made on modified geometry. Older Live Link receivers may show no collision. Test passage in the destination engine before shipping.
+
+**Show Preview** hides pending shapes without losing edits. Play requires an enabled collider component. Choose **Add Box Collider** for a simple shape or apply a compound preview. **Collision Enabled** turns the saved collider off or on and supports Undo. To remove it, choose **Remove Component** from the component header menu.
 
 ### Advanced Auto Colliders (1.2.3 supplement)
 

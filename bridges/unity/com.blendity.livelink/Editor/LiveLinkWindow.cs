@@ -39,6 +39,9 @@ namespace Blendity.LiveLink
             var a = LiveLinkClient.Applier;
             if (a == null)
                 return;
+            using (new EditorGUI.DisabledScope(Application.isPlaying || !a.HasVolumePreview))
+                if (GUILayout.Button("Persist Volume Groups"))
+                    a.PersistVolumeGroups();
             EditorGUILayout.LabelField("Messages", LiveLinkClient.Messages.ToString());
             EditorGUILayout.LabelField("Objects", a.Objects.Count.ToString());
             if (a.Playing)

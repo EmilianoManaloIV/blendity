@@ -171,8 +171,11 @@ def main():
     again.apply(dict(packet, parts=[dict(right, center=[2, 1, 0])]))
     parts = json.loads(crate["blendity_collider"])["parts"]
     check(len(parts) == 1 and parts[0]["part"] == "2" and parts[0]["center"] == [2, 1, 0], "part edit and removal")
+    many = [dict(left, part=str(i + 1)) for i in range(156)]
+    again.apply(dict(packet, parts=many))
+    check(json.loads(crate["blendity_collider"])["parts"] == many, "156 legacy parts")
     for invalid in ([left, left], [dict(left, size=[0, 1, 1])], [dict(left, rotation=[0]*4)],
-                    [dict(left, part=str(i + 1)) for i in range(65)]):
+                    many + [many[0]]):
         again.apply(packet)
         again.apply(dict(packet, parts=invalid))
         check("blendity_collider" not in crate, "malformed snapshot left a stale or partial body")

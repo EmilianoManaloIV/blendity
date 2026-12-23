@@ -8051,6 +8051,7 @@ static void tests_round362() {
     GameObject *ball2 = s.create("Ball2");
     ball2->add<MeshFilter>()->mesh = primitives::cube(0.2f);
     ball2->add<MeshRenderer>();
+    ball2->add<ColliderComponent>()->shape = 3;
     ball2->add<Rigidbody>()->bounciness = 0.0f;
     ball2->set_local_position({-6, 3, -6});
     PlayContext ctx;
@@ -8059,7 +8060,7 @@ static void tests_round362() {
     for (int i = 0; i < 240; i++) s.update(ctx);
     std::printf("    on the scaled floor 7 m out: y %.3f; over the switched-off bush: y %.3f (the floor's top at 0)\n", ball->world_position().y, ball2->world_position().y);
     CHECK_NEAR(ball->world_position().y, 0.3f, 0.05f);
-    CHECK(ball2->world_position().y < 0.5f);  // (through the bush, onto the floor)
+    CHECK_NEAR(ball2->world_position().y, 0.1f, 0.05f);  // through the bush, onto the floor
   });
   test("Colliders (round 362): in Play, a ball's Sphere collider rests on a floor's Box collider at their radii (Jolt), the floor's mesh a thin plane", [] {
     if (!physics_jolt_available()) return;
@@ -17828,7 +17829,10 @@ static void tests_interchange_0867() {
   });
 }
 
+#include "asset_recovery_0996.h"
+
 void run_assets_tests() {
+  tests_asset_recovery_0996();
   tests_interchange_0867();
   image_tests();
   import_and_material_tests();

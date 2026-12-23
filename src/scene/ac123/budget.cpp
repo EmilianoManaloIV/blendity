@@ -33,7 +33,7 @@ bool accumulate_cost(BudgetCost &total, BudgetCost cost) {
 OwnerBudget estimate_owner(const Compound &set) {
   OwnerBudget row;
   row.owner = set.owner;
-  // Validated compounds have at most 64 parts with bounded hulls.
+  // Part counts fit in an int and each hull has bounded cost.
   for (const Part &part : set.parts) {
     const uint64_t units = simulation_units(part) * (set.moving ? 2 : 1);
     ++row.requested.shapes;

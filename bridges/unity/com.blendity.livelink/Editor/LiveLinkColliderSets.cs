@@ -81,7 +81,7 @@ namespace Blendity.LiveLink
                 RequireSet(j.Count == 8 && j.GetString("motion") == "static" &&
                     !owner.GetComponentInParent<Rigidbody>(true) && !owner.GetComponentInParent<ArticulationBody>(true),
                     "requires a static owner");
-                RequireSet(parts.Count >= 1 && parts.Count <= 64, "part count");
+                RequireSet(parts.Count >= 1, "part count");
                 ulong previous = 0;
                 foreach (var item in parts)
                 {
@@ -102,6 +102,7 @@ namespace Blendity.LiveLink
                 }
                 CheckInstalledSet(owner);
                 installedSets.Add(owner);
+                volumeSources[id] = j.GetString("source");
                 Debug.Log(label + "applied");
             }
             catch (System.Exception e)

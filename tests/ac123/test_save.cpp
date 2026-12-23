@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "../test_common.h"
+#include <climits>
 #include "../../src/scene/ac123/api.h"
 #include "../../src/scene/ac123/save.h"
 #include "../../src/scene/colliders.h"
@@ -86,7 +87,40 @@ void run_ac123_save_tests() {
     CHECK(!ac::decode_compound("cc2 "
         "020000000100000009000000000000000100000000000000010000000000000000000000000000000000000000000000"
         "ffffffff6b09f87c", 8, out));
+    // INT_MAX is a valid automatic budget, never an allocation size for this empty payload.
+    CHECK(!ac::decode_compound("cc2 "
+        "020000000100000009000000000000000100000000000000ffffff7f0000000000000000000000000000000000000000"
+        "ffffff7f16ad10aa", 8, out));
     CHECK(out.owner == 7 && out.source == 9);
+  });
+
+  test("0998: automatic compound keeps 129 boxes and their source faces after reopen", [] {
+    Scene scene, reopened;
+    auto *g = scene.create("Arcade");
+    ac::Compound set;
+    set.owner = g->id;
+    set.source = 9;
+    set.limit = INT_MAX;
+    ac::Exclusions x;
+    for (uint64_t i = 1; i <= 129; ++i) {
+      ac::Part box;
+      box.id = set.high_water = i;
+      box.center = {float(i * 2), 0, 0};
+      box.size = {1, 2, 1};
+      set.parts.push_back(box);
+      x.provenance[i] = {i};
+    }
+    auto *component = g->add<CompoundColliderComponent>();
+    CHECK(ac::encode_compound(set, component->data, x));
+    std::string error;
+    CHECK(load_scene_text(save_scene_text(scene), reopened, error));
+    auto *obj = reopened.find(g->id);
+    auto *group = obj ? obj->get<CompoundColliderComponent>() : nullptr;
+    ac::Compound out;
+    ac::Exclusions actual;
+    CHECK(group && ac::decode_compound(group->data, g->id, out, &actual));
+    check_set(out, set);
+    CHECK(actual.provenance == x.provenance);
   });
 
   test("0952: duplicate and reopen keep local edits, hull topology, overrides and exclusions", [] {
@@ -120,6 +154,72 @@ void run_ac123_save_tests() {
       CHECK(actual.boxes[0].center == x.boxes[0].center && actual.boxes[0].size == x.boxes[0].size);
       CHECK(same_rotation(actual.boxes[0].rotation, x.boxes[0].rotation));
     }
+  });
+
+  test("0997: duplicated subtree colliders install under their own IDs through Undo, Redo and reopen", [] {
+    Editor ed;
+    ed.init_headless(900,600);
+    auto *root = ed.scene().create("Building997");
+    auto *folder = ed.scene().create("Wing997",root);
+    auto *wall = ed.scene().create("Wall997",folder);
+    const uint64_t original = wall->id;
+    auto mesh = primitives::cube(1);
+    wall->add<MeshFilter>()->mesh = mesh;
+    ac::FitInput input;
+    input.positions = mesh->positions;
+    input.face_offsets = mesh->face_offsets;
+    input.corner_verts = mesh->corner_verts;
+    auto expected = edited_set(original);
+    expected.source = ac::geometry_source(input);
+    ac::Exclusions exclusions;
+    exclusions.faces = {0,2};
+    auto *group = wall->add<CompoundColliderComponent>();
+    CHECK(ac::encode_compound(expected,group->data,exclusions));
+    ed.commit_change("Grouped advanced collider");
+    ed.step_frame_headless();  // Snapshot the original hierarchy before Duplicate.
+    ed.select_for_test(root->id,false);
+    ed.command("duplicate");
+    ed.step_frame_headless();
+    const auto selected = ed.selected_objects_for_test();
+    CHECK(selected.size()==1 && selected[0]!=root);
+    if (selected.size()!=1 || selected[0]==root) return;
+    const auto *copy = selected[0];
+    CHECK(copy->children.size()==1 && copy->children[0]->children.size()==1);
+    if (copy->children.size()!=1 || copy->children[0]->children.size()!=1) return;
+    const auto copied = copy->children[0]->children[0]->id;
+    CHECK(copied!=original);
+    auto verify = [&](Scene &scene, uint64_t id) {
+      auto *owner = scene.find(id);
+      ac::Compound set;
+      CHECK(owner && ac::installed_compound(*owner,set));
+      if (!owner || !owner->get<CompoundColliderComponent>()) return;
+      auto local = expected;
+      local.owner = id;
+      check_set(set,local);
+      ac::Exclusions actual;
+      CHECK(ac::decode_compound(owner->get<CompoundColliderComponent>()->data,id,set,&actual));
+      CHECK(actual.faces==exclusions.faces);
+    };
+    verify(ed.scene(),original);
+    verify(ed.scene(),copied);
+    ed.command("undo");
+    CHECK(!ed.scene().find(copied));
+    verify(ed.scene(),original);
+    ed.command("redo");
+    verify(ed.scene(),original);
+    verify(ed.scene(),copied);
+    Scene reopened;
+    std::string error;
+    CHECK(load_scene_text(save_scene_text(ed.scene()),reopened,error));
+    verify(reopened,original);
+    verify(reopened,copied);
+    auto *changed = reopened.find(copied);
+    CHECK(changed && changed->get<MeshFilter>());
+    if (!changed || !changed->get<MeshFilter>()) return;
+    changed->get<MeshFilter>()->mesh = primitives::cube(2);
+    ac::Compound set;
+    CHECK(!ac::installed_compound(*changed,set));
+    verify(reopened,original);
   });
 
   test("0952: installation requires current geometry, enabled compound and no single Collider", [] {

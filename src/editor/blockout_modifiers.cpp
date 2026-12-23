@@ -87,8 +87,8 @@ static bool base_point(const Mesh &shown, const Mesh &base, uint32_t face, const
  * pixel). A face several pieces made in one plane is named for the piece whose own face is under the pointer, as blockout_pick_piece does it:
  * the hit is taken back to the base's flat face first. `owners`: a caller that asks many times makes them once (it may hold none: the mesh
  * is not of the pieces as they are); nullptr: made here. 0: no piece to name. */
-uint64_t Editor::blockout_pick_piece_shown(GameObject &g, int view_x, int view_y, const std::unique_ptr<blockout::FaceOwners> *owners) {
-  if (!stack_shown(g)) return blockout_pick_piece(g, view_x, view_y);
+uint64_t Editor::blockout_pick_piece_shown(GameObject &g, int view_x, int view_y, const std::unique_ptr<blockout::FaceOwners> *owners, uint32_t *picked_side) {
+  if (!stack_shown(g)) return blockout_pick_piece(g, view_x, view_y, nullptr, picked_side);
   const Blockout *b = g.get<Blockout>();
   const MeshFilter *mf = g.get<MeshFilter>();
   const Mesh *shown = g.evaluated_mesh();
@@ -124,6 +124,7 @@ uint64_t Editor::blockout_pick_piece_shown(GameObject &g, int view_x, int view_y
   }
   const GameObject *piece = scene_->find(blockout_piece_owner(owner));  // (a made id - a styled window's part, an opening's copy - names its owner)
   if (!piece || !piece->get<BlockoutPiece>()) return 0;
+  if (picked_side) *picked_side = side;
   return blockout_of_piece(*piece) == &g ? piece->id : 0;
 }
 

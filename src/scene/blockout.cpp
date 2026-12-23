@@ -1119,7 +1119,7 @@ bool same_piece(const Piece &a, const Piece &b) {
          std::memcmp(&a.size, &b.size, sizeof(Vec3)) == 0 && std::memcmp(&a.radius, &b.radius, 4) == 0 && std::memcmp(&a.height, &b.height, 4) == 0 &&
          std::memcmp(&a.blend, &b.blend, 4) == 0 && std::memcmp(a.to_blockout.m, b.to_blockout.m, sizeof(a.to_blockout.m)) == 0 &&
          a.room == b.room && a.keep_walls == b.keep_walls && a.open_top == b.open_top && a.stacked_intersect == b.stacked_intersect &&
-         a.stacked_material == b.stacked_material &&
+         a.stacked_material == b.stacked_material && a.preserve_surfaces == b.preserve_surfaces &&
          std::memcmp(&a.wall, &b.wall, 4) == 0 &&
          std::memcmp(&a.floor, &b.floor, 4) == 0 && std::memcmp(&a.ceiling, &b.ceiling, 4) == 0 && a.steps == b.steps && a.fill_under == b.fill_under && a.mesh_key == b.mesh_key && !a.mesh == !b.mesh &&
          std::memcmp(&a.inner_radius, &b.inner_radius, 4) == 0 && std::memcmp(&a.angle, &b.angle, 4) == 0 && a.outline.size() == b.outline.size() &&
@@ -1138,6 +1138,7 @@ uint64_t cluster_hash(const std::vector<Piece> &pieces, const Settings &st) {
   if (blended) h = hash_mix(h, 0x481u + (uint64_t)(uint32_t)st.blend_detail + (st.fail_blends_for_test ? 0x10000u : 0u));
   for (const Piece &p : pieces) {
     h = hash_mix(h, p.id);
+    if (p.preserve_surfaces) h = hash_mix(h, 987);
     h = hash_mix(h, ((uint64_t)p.shape << 8) | (uint64_t)p.op);
     h = hash_mix(h, ((uint64_t)(uint32_t)p.segments << 32) | (uint32_t)p.rings);
     for (float f : {p.size.x, p.size.y, p.size.z, p.radius, p.height, p.blend, p.wall, p.floor, p.ceiling}) h = mix_float(h, f);
@@ -1758,6 +1759,7 @@ bool build(const std::vector<Piece> &pieces, const Settings &settings, Mesh &out
     if (bare) rep.notes.push_back({pieces[i].id, "the room has no wall, floor or ceiling thickness: it only clears the rooms it overlaps"});
     else if (pieces[i].room) walled.push_back(i);
     for (Solid &s : made) {
+      s.preserve_surfaces = pieces[i].preserve_surfaces;
       const bool trim = s.role == Role::Intersect;
       (trim ? trims : solids).push_back(std::move(s));
       (trim ? trim_piece : piece_of).push_back(i);

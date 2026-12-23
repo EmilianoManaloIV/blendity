@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "../test_common.h"
+#include "../../src/platform/platform.h"
 #include "../../src/scene/ac123/physics.h"
 #include "../../src/scene/ac123/save.h"
 
@@ -28,6 +29,19 @@ GameObject *saved_box(Scene &scene, Compound set) {
   set.source = geometry_source(input);
   CHECK(encode_compound(set, g->add<CompoundColliderComponent>()->data));
   return g;
+}
+
+Compound floor_with_sensor() {
+  auto set = unit_box();
+  set.parts.front().manual = true;
+  set.parts.front().locked = true;
+  Part sensor;
+  sensor.id = set.high_water = 2;
+  sensor.center.y = 1.5f;
+  sensor.size = {1, 0.5f, 1};
+  sensor.trigger = true;
+  set.parts.push_back(sensor);
+  return set;
 }
 
 void drop(bool sensor, uint32_t mask, bool stale = false) {
@@ -69,6 +83,150 @@ void drop(bool sensor, uint32_t mask, bool stale = false) {
 }  // namespace
 
 void run_ac123_physics_tests() {
+  test("1004: saved collision choices filter active parts without losing manual edits", [] {
+    Scene scene, back;
+    auto *g = saved_box(scene, floor_with_sensor());
+    auto *cc = g->get<CompoundColliderComponent>();
+    CHECK(cc->solids_enabled && cc->triggers_enabled && !cc->managed_trigger);
+    const auto original = cc->data;
+    cc->solids_enabled = false;
+    auto sensor = unit_box();
+    sensor.parts.front().trigger = true;
+    auto *volume = saved_box(scene, sensor);
+    auto *managed = volume->get<CompoundColliderComponent>();
+    managed->managed_trigger = true;
+    managed->triggers_enabled = false;
+    std::string error;
+    CHECK(load_scene_text(save_scene_text(scene), back, error));
+    auto *owner = back.find(g->id);
+    auto *bounds = back.find(volume->id);
+    cc = owner ? owner->get<CompoundColliderComponent>() : nullptr;
+    managed = bounds ? bounds->get<CompoundColliderComponent>() : nullptr;
+    CHECK(cc && managed);
+    if (!cc || !managed) return;
+    CHECK(!cc->solids_enabled && cc->triggers_enabled && !cc->managed_trigger);
+    CHECK(managed->solids_enabled && !managed->triggers_enabled && managed->managed_trigger);
+    Compound active;
+    CHECK(!installed_compound(*bounds, active));
+    managed->triggers_enabled = true;
+    CHECK(installed_compound(*bounds, active) && active.parts.size() == 1 && active.parts[0].trigger);
+    CHECK(installed_compound(*owner, active) && active.parts.size() == 1 && active.parts[0].id == 2);
+    cc->triggers_enabled = false;
+    CHECK(!installed_compound(*owner, active));
+    cc->solids_enabled = true;
+    CHECK(installed_compound(*owner, active) && active.parts.size() == 1 && active.parts[0].id == 1 &&
+          active.parts[0].manual && active.parts[0].locked && active.high_water == 2);
+    cc->triggers_enabled = true;
+    CHECK(installed_compound(*owner, active) && active.parts.size() == 2);
+    auto *single = owner->add<ColliderComponent>();
+    single->shape = 4;
+    CHECK(!installed_compound(*owner, active));
+    single->enabled = false;
+    CHECK(!installed_compound(*owner, active));
+    owner->remove_component(single);
+    CHECK(installed_compound(*owner, active) && active.parts.size() == 2);
+    CHECK(cc->data == original);
+    auto *mesh = owner->get<MeshFilter>();
+    CHECK(mesh);
+    if (!mesh) return;
+    mesh->mesh = primitives::cube(2);
+    cc->solids_enabled = false;
+    CHECK(!installed_compound(*owner, active));
+  });
+  test("1004: Play refreshes contact and overlap independently when a role changes", [] {
+    if (!physics_jolt_available()) return (void)std::printf("    skipped (Jolt required)\n");
+    for (bool solid : {false, true}) for (bool trigger : {false, true}) {
+      Scene scene;
+      auto *ground = saved_box(scene, floor_with_sensor());
+      auto *cc = ground->get<CompoundColliderComponent>();
+      // Cycle through the four states, changing just one flag after starting Play.
+      cc->solids_enabled = trigger;
+      cc->triggers_enabled = !solid;
+      auto *probe = scene.create("Falling probe");
+      probe->set_local_position({0, 3, 0});
+      auto *box = probe->add<ColliderComponent>();
+      box->fit = false;
+      box->size = Vec3(0.4f);
+      probe->add<Rigidbody>()->bounciness = 0;
+      PlayContext ctx;
+      ctx.dt = 1.f / 60;
+      scene.start(ctx);
+      cc->solids_enabled = solid;
+      cc->triggers_enabled = trigger;
+      for (int i = 0; i < 100; ++i) scene.update(ctx);
+      CHECK(scene.physics && (physics_overlaps(*scene.physics) > 0) == trigger);
+      if (solid) CHECK_NEAR(probe->world_position().y, 0.7f, 0.05f);
+      else CHECK(probe->world_position().y < -2);
+    }
+  });
+  test("1003: Play capsule walks up and down box stairs, passes a trigger and stops at a wall", [] {
+    if (!physics_jolt_available()) return (void)std::printf("    skipped (Jolt required)\n");
+    Scene scene;
+    auto box = [&](float begin, float end, float bottom, float top, bool trigger = false) {
+      auto set = unit_box();
+      set.parts.front().trigger = trigger;
+      auto *g = saved_box(scene, set);
+      g->set_local_scale({3, top - bottom, end - begin});
+      g->set_local_position({0, (top + bottom) / 2, (begin + end) / 2});
+    };
+    box(-8, 0, -0.2f, 0);
+    for (int i = 0; i < 4; ++i)
+      box(i * 0.35f, (i + 1) * 0.35f, 0, (i + 1) * 0.175f);
+    box(1.4f, 4, 0, 0.7f);
+    box(1.7f, 1.9f, 0.7f, 4, true);
+    box(3, 3.2f, 0.7f, 4);
+    auto *player = scene.create("Walker");
+    player->set_local_position({0, 0.905f, -1});
+    player->add<PlayerController>()->move_speed = 2;
+    auto *body = player->add<Rigidbody>();
+    body->is_kinematic = true;
+    body->use_gravity = true;
+    auto *capsule = player->add<ColliderComponent>();
+    capsule->fit = false;
+    capsule->shape = 2;
+    capsule->radius = 0.3f;
+    capsule->height = 1.8f;
+    PlayContext ctx;
+    ctx.dt = 1.f / 60;
+    scene.start(ctx);
+    CHECK(scene.physics);
+    for (int key : {platform::KEY_W, platform::KEY_S}) {
+      ctx.key_down = [key](int k) { return key == k; };
+      bool crossed_midflight = false;
+      float largest_rise_or_drop = 0;
+      for (int frame = 0; frame < 180; ++frame) {
+        const float y = player->world_position().y;
+        scene.update(ctx);
+        const auto p = player->world_position();
+        largest_rise_or_drop = std::max(largest_rise_or_drop, std::abs(p.y - y));
+        if (p.z > 0.4f && p.z < 0.6f && p.y > 1.15f && p.y < 1.5f) crossed_midflight = true;
+      }
+      CHECK(crossed_midflight);
+      CHECK(largest_rise_or_drop < 0.3f);
+      const auto p = player->world_position();
+      if (key == platform::KEY_W) {
+        CHECK_NEAR(p.z, 2.7f, 0.08f);
+        CHECK_NEAR(p.y, 1.6f, 0.05f);
+      } else {
+        CHECK(p.z < -0.5f);
+        CHECK_NEAR(p.y, 0.9f, 0.05f);
+      }
+    }
+    if (scene.physics) CHECK(physics_overlaps(*scene.physics) >= 2);
+  });
+  test("1003: a PlayerController without a capsule retains direct movement in Play", [] {
+    Scene scene;
+    saved_box(scene, unit_box())->set_local_position({0, 0, 1});
+    auto *player = scene.create("Free movement");
+    player->add<PlayerController>()->move_speed = 2;
+    PlayContext ctx;
+    ctx.dt = 1.f / 60;
+    ctx.key_down = [](int k) { return k == platform::KEY_W; };
+    scene.start(ctx);
+    for (int i = 0; i < 60; ++i) scene.update(ctx);
+    CHECK_NEAR(player->world_position().z, 2, 1e-4f);
+    CHECK_NEAR(player->world_position().y, 0, 1e-4f);
+  });
   test("0953: scale, material resolution and moving opt-in apply to the whole set", [] {
     auto set = unit_box();
     CHECK(physics_plan(set, {}, true).status == Status::Unsupported);
@@ -96,6 +254,20 @@ void run_ac123_physics_tests() {
     CHECK(physics_pair(31, 1, 0, 0x80000000u));
     CHECK(!physics_pair(31, 0, 0, UINT32_MAX));
     CHECK(!physics_pair(0, 1, 31, UINT32_MAX));
+  });
+  test("0977: a visible advanced sensor is never a solid fallback floor", [] {
+    Scene s;
+    auto sensor = unit_box();
+    sensor.parts.front().trigger = true;
+    auto *ground = saved_box(s, sensor);
+    ground->add<MeshRenderer>();
+    ground->set_local_scale({6, 2, 6});
+    auto *probe = s.create("Ball");
+    probe->set_local_position({0, 3, 0});
+    probe->add<ColliderComponent>()->fit = false;
+    probe->add<Rigidbody>()->bounciness = 0;
+    for (int i = 0; i < 100; ++i) physics_step(s, 1.f / 60);
+    CHECK(probe->world_position().y < -2);
   });
   test("0953: an explicit Collider takes precedence even when switched off", [] {
     if (!physics_jolt_available()) return;

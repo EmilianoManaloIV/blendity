@@ -236,6 +236,12 @@ namespace Blendity.LiveLink
         {
             colliderMsgs.Remove(id);
             colliderStale.Remove(id);
+            // Staged AC2 cleanup uses the same owner ID as the installed set.
+            if (Objects.TryGetValue(id, out var linked) && linked == go)
+            {
+                volumeSources.Remove(id);
+                InvalidateVolumes(go, false);
+            }
             installedSets.Remove(go);
             HashSet<Mesh> retired = null;
             for (int i = go.transform.childCount - 1; i >= 0; --i)
@@ -246,7 +252,12 @@ namespace Blendity.LiveLink
                 var owned = marker.GeneratedCollider;
                 // Migrate pre-compound holders, which only carried the role.
                 if (!owned && string.IsNullOrEmpty(marker.ColliderId)) owned = holder.GetComponent<Collider>();
-                if (owned && owned.gameObject == holder) Object.DestroyImmediate(owned);
+                if (owned && owned.gameObject == holder)
+                {
+                    var relay = holder.GetComponent<BlendityVolumeRelay>();
+                    if (relay && owned.isTrigger) Object.DestroyImmediate(relay);
+                    Object.DestroyImmediate(owned);
+                }
                 if (marker.GeneratedHull && !EditorUtility.IsPersistent(marker.GeneratedHull))
                 {
                     if (retired == null) retired = new HashSet<Mesh>();
@@ -275,7 +286,7 @@ namespace Blendity.LiveLink
         static bool ValidCompound(Dictionary<string, object> j)
         {
             var parts = j.GetList("parts");
-            if (j.GetString("shape") != "none" || parts.Count < 1 || parts.Count > 64) return false;
+            if (j.GetString("shape") != "none" || parts.Count < 1) return false;
             var ids = new HashSet<string>();
             foreach (var value in parts)
             {

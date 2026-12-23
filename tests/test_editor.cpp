@@ -12671,6 +12671,38 @@ static void r506_open(Editor &ed) {
 
 static void tests_round506() {
   std::setvbuf(stdout, nullptr, _IONBF, 0);
+  test("round 506: Scene and Game share light walks until Array visibility differs (0986)", [] {
+    Editor ed;
+    r506_open(ed);
+    ed.command("shading shaded");
+    ed.command("create Point Light");
+    auto *lamp = ed.scene().find_by_name("Point Light");
+    CHECK(lamp && lamp->get<Light>());
+    if (!lamp || !lamp->get<Light>()) return;
+    lamp->set_local_position({0.0f, 1.2f, 0.0f});
+    lamp->get<Light>()->intensity = 5;
+    auto *array = lamp->add<ArrayModifier>();
+    ed.mark_changed_for_test("Array on point light");
+    auto shared = [&]() {
+      r506_orbit(ed, 3);
+      view_perf::reset();
+      r506_orbit(ed, 4);
+      CHECK(view_perf::counters.light_walks <= 1);
+    };
+    shared();
+    auto check = [&](bool scene, bool render) {
+      const R506Result result = r506_edit(ed, [&] {
+        array->enabled = scene;
+        array->show_in_render = render;
+        ed.mark_changed_for_test("Light Array visibility");
+      });
+      CHECK(result.shown > 0 && result.kept_vs_fresh == 0);
+    };
+    check(true, false);
+    check(false, true);
+    check(true, true);
+    shared();
+  });
   test("round 506: a light moved, added or deleted shows in the Scene view and the Game view the same frame - the picture is the one drawn with every keep off, and undo takes each back; with the lighting keep's invalidation skipped it would not", [] {
     Editor ed;
     r506_open(ed);

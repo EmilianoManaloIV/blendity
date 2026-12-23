@@ -131,6 +131,7 @@ bool relative_file(const std::string& name) {
 struct Repo {
   fs::path root, dir, common;
   std::string origin, config;
+  bool has_origin = false, maps_origin = false;
 };
 Repo locate(const fs::path& input) {
   require(input.is_absolute() && fs::is_directory(input), "Open an existing absolute project directory");
@@ -174,7 +175,10 @@ void inspect_config(Repo& r) {
       else if (std::regex_match(row, m, subsection)) section = m[1] == "branch" ? "branch" : m[2].str();
       else throw std::runtime_error("Repository configuration uses an unsupported section");
       // Keep remote names distinct from our internal section names.
-      if (row.rfind("[remote ", 0) == 0) require(row == "[remote \"origin\"]", "Only origin is supported");
+      if (row.rfind("[remote ", 0) == 0) {
+        require(row == "[remote \"origin\"]", "Only origin is supported");
+        r.has_origin = true;
+      }
       continue;
     }
     auto equals = row.find('=');
@@ -190,7 +194,10 @@ void inspect_config(Repo& r) {
     if (section == "[core]" && flags.count(key) && (value == "true" || value == "false")) continue;
     if (section == "[user]" && (key == "name" || key == "email")) continue;
     if (section == "origin" && key == "url") { r.origin = value; continue; }
-    if (section == "origin" && key == "fetch" && value == "+refs/heads/*:refs/remotes/origin/*") continue;
+    if (section == "origin" && key == "fetch" && value == "+refs/heads/*:refs/remotes/origin/*") {
+      r.maps_origin = true;
+      continue;
+    }
     if (section == "branch" && ((key == "remote" && value == "origin") ||
         (key == "merge" && value.rfind("refs/heads/", 0) == 0))) continue;
     throw std::runtime_error("Repository configuration is unsupported in the editor");
@@ -277,6 +284,37 @@ std::string checked_index(Session& s) {
   }
   return index;
 }
+bool branch_name(const std::string& b);
+void inventory(const std::string& refs, Result& result, bool tracking) {
+  const std::string local = "refs/heads/", remote = "refs/remotes/origin/";
+  std::set<std::string> locals;
+  result.branches.clear();
+  std::istringstream rows(refs);
+  // Git ref names cannot contain spaces. Empty upstream and symref fields are significant.
+  for (std::string row; std::getline(rows,row);) {
+    std::istringstream fields(line(row));
+    std::string ref, id, upstream, symbolic;
+    std::getline(fields,ref,' ');
+    std::getline(fields,id,' ');
+    std::getline(fields,upstream,' ');
+    std::getline(fields,symbolic);
+    bool origin = ref.rfind(remote,0)==0;
+    if ((!origin && ref.rfind(local,0)!=0) || !oid(id)) continue;
+    auto name = ref.substr(origin ? remote.size() : local.size());
+    if (!origin) locals.insert(name);
+    if (!symbolic.empty() || (origin && name=="HEAD")) continue;
+    BranchInfo info;
+    info.name = name;
+    info.oid = id;
+    info.remote = origin;
+    info.current = !origin && name==result.branch;
+    if (upstream.rfind(remote,0)==0) info.upstream = "origin/"+upstream.substr(remote.size());
+    info.selectable = !info.current && branch_name(name);
+    result.branches.push_back(std::move(info));
+  }
+  for (auto& info : result.branches)
+    if (info.remote && (!tracking || locals.count(info.name))) info.selectable = false;
+}
 void status(Session& s, Result& result) {
   require(same_root(s.repo.root, fs::u8path(line(s.run({"rev-parse","--show-toplevel"})))), "Wrong Git root");
   auto head = s.call({"rev-parse","--verify","--quiet","HEAD"});
@@ -285,9 +323,11 @@ void status(Session& s, Result& result) {
     result.head_oid = line(head.out);
     require(oid(result.head_oid), "Unsupported Git object format");
   }
-  auto branch = s.call({"symbolic-ref","--quiet","--short","HEAD"});
+  auto branch = s.call({"symbolic-ref","--quiet","HEAD"});
   require(branch.exit_code == 0 || (branch.exit_code == 1 && !result.head_oid.empty()), "Cannot read current branch");
   result.branch = line(branch.out);
+  if (result.branch.rfind("refs/heads/",0)==0) result.branch.erase(0,11);
+  result.has_origin = s.repo.has_origin;
   result.origin_url = github(s.repo.origin) ? s.repo.origin : "";
   auto raw = s.run({"--no-literal-pathspecs","status","--porcelain=v1","-z","--untracked-files=all",
                     "--no-renames","--ignore-submodules=all","--",exclude_recovery});
@@ -316,7 +356,10 @@ void status(Session& s, Result& result) {
     stamp+=net::sha256(chunks);
   }
   if (fs::exists(s.repo.dir / "MERGE_HEAD")) stamp += read(s.repo.dir / "MERGE_HEAD", 256);
-  stamp += s.run({"for-each-ref","--format=%(refname) %(objectname)","refs/heads","refs/remotes/origin"});
+  auto refs = s.run({"for-each-ref","--format=%(refname) %(objectname) %(upstream) %(symref)",
+                     "refs/heads","refs/remotes/origin"});
+  inventory(refs,result,s.repo.maps_origin && !result.origin_url.empty());
+  stamp += refs;
   result.snapshot = net::sha256(stamp);
 }
 bool branch_name(const std::string& b) {
@@ -628,7 +671,9 @@ void perform(Session& s, const Request& q, Result& r) {
     case Op::History:
       if (r.head_oid.empty()) return;
       args = {"log","-50","--no-show-signature","--format=%h %ad %s","--date=short","HEAD","--"}; break;
-    case Op::Branches: args = {"for-each-ref","--format=%(refname:short)","refs/heads"}; break;
+    case Op::Branches:
+      for (const auto& b : r.branches) if (!b.remote) r.text += b.name + "\n";
+      return;
     case Op::Manifest: {
       require(!r.head_oid.empty(), "Commit the project before publication");
       auto data = s.run({"ls-tree","-r","-z",r.head_oid});
@@ -692,11 +737,16 @@ void perform(Session& s, const Request& q, Result& r) {
       break;
     }
     case Op::SwitchBranch: {
-      require(branch_name(q.branch), "Select an existing local branch");
-      auto target=line(s.run({"rev-parse","--verify","refs/heads/"+q.branch+"^{commit}"}));
-      require(oid(target),"Invalid target commit");
-      clean_checkout(s,q,r,target);
-      args={"switch","--no-guess","--no-overwrite-ignore","--no-recurse-submodules",q.branch}; break;
+      auto selected = std::find_if(r.branches.begin(),r.branches.end(),[&](const BranchInfo& b) {
+        return b.remote==q.remote_branch && b.name==q.branch && b.selectable;
+      });
+      require(selected!=r.branches.end(),"Select an available local or cached origin branch");
+      clean_checkout(s,q,r,selected->oid);
+      args={"switch","--no-guess","--no-overwrite-ignore","--no-recurse-submodules"};
+      if (q.remote_branch)
+        args.insert(args.end(),{"--track","-c",q.branch,"refs/remotes/origin/"+q.branch});
+      else args.push_back(q.branch);
+      break;
     }
     case Op::PullFastForward:
     case Op::PullMerge: {

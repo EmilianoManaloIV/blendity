@@ -194,6 +194,7 @@ views rtshadows
 viewscale 50
 viewshape remove 1
 visemes
+volume_groups browser
 vpaint on
 vpautomask none
 vpblend bogus

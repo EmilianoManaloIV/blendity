@@ -254,12 +254,165 @@ namespace Blendity.LiveLink.Tests
             finally { AssetDatabase.DeleteAsset(path); }
         }
 
+        const string VolumeHeader = "{\"t\":\"vg1\",\"group\":\"18446744073709551615\",\"seq\":\"";
+        const string VolumeBody = "\",\"op\":\"set\",\"name\":\"Hall\",\"enabled\":true,\"priority\":-2," +
+            "\"weight\":1,\"distance\":0,\"transition\":0,\"mask\":4294967295,\"actors\":true,\"cameras\":true," +
+            "\"listeners\":true,\"color\":[1,0,0,1],\"profiles\":[\"42\"],\"effects\":[{\"id\":\"42\",\"label\":\"Door\"," +
+            "\"purpose\":\"trigger\",\"version\":1,\"key\":\"door\",\"fields\":{}}],\"index\":0,\"count\":1,\"members\":[";
+        const string VolumePart = "{\"id\":\"9\",\"owner\":\"868\",\"part\":\"1\",\"source\":\"71\",\"enabled\":true,\"shape\":\"part\"}";
+        const string VolumeBox = "{\"id\":\"10\",\"owner\":\"868\",\"part\":\"0\",\"source\":\"0\",\"enabled\":true," +
+            "\"shape\":\"box\",\"local\":[1,0,0,0,0,1,0,0,0,0,1,0,2,3,4,1],\"half\":[1,2,3]}";
+
+        static BlendityVolumeGroup OnlyGroup()
+        {
+            return GameObject.Find(LiveLinkApplier.RootName).GetComponentsInChildren<BlendityVolumeGroup>(true).Single();
+        }
+
+        [Test]
+        public void VolumePersistReopenRefreshAndRetirePreservesLocalBindings()
+        {
+            var a = new LiveLinkApplier();
+            MakeObject(a, 868, "Door");
+            string set = SetHeader + "1" + SetBody + Jamb.Replace("false", "true") + "]}";
+            Apply(a, set);
+            const string first = VolumeHeader + "1" + VolumeBody + VolumePart + "," + VolumeBox + "]}";
+            Apply(a, first);
+            var group = OnlyGroup();
+            Assert.IsFalse(group.Active);
+            Assert.AreEqual(2, group.Triggers.Length);
+            Assert.AreEqual(new Vector3(2, 3, 4), group.Triggers.Single(c =>
+                c.GetComponent<BlendityPart>().Role == "volume").transform.localPosition);
+            var local = group.gameObject.AddComponent<AudioSource>();
+            var binding = new BlendityVolumeBinding { key = "door", audioSource = local };
+            UnityEditor.Events.UnityEventTools.AddVoidPersistentListener(binding.enter, local.Play);
+            group.bindings = new[] { binding };
+            a.PersistVolumeGroups();
+            Assert.IsTrue(group.Active);
+            SaveAndReopen();
+            group = OnlyGroup();
+            Assert.IsTrue(group.persisted && group.Active);
+            Assert.AreEqual(BlendityVolumeStatus.Ready, group.GetBindingStatus("42"));
+            Assert.AreEqual(2, group.Triggers.Count(c => c && c.GetComponent<BlendityVolumeRelay>()));
+            a = new LiveLinkApplier();
+            Apply(a, set);
+            Assert.IsFalse(group.Active);
+            Apply(a, first);
+            a.PersistVolumeGroups();
+            Assert.AreSame(group, OnlyGroup());
+            Assert.AreEqual(2, a.Objects[868].GetComponentsInChildren<BlendityVolumeRelay>().Length);
+            Apply(a, SetHeader + "2\",\"op\":\"remove\"}");
+            Assert.IsFalse(group.Active);
+            Assert.AreEqual(0, group.Triggers.Length);
+            Assert.AreEqual("door", group.bindings.Single().key);
+            Assert.IsNotNull(group.GetComponent<AudioSource>());
+            Assert.AreSame(group.GetComponent<AudioSource>(), group.bindings[0].enter.GetPersistentTarget(0));
+            Assert.AreEqual("Play", group.bindings[0].enter.GetPersistentMethodName(0));
+        }
+
+        [Test]
+        public void VolumeSourceMustMatchAndAllSkipsSolids()
+        {
+            var a = new LiveLinkApplier();
+            MakeObject(a, 868, "Door");
+            string trigger = Jamb.Replace("\"1\"", "\"2\"").Replace("false", "true");
+            Apply(a, SetHeader + "1" + SetBody + Jamb + "," + trigger + "]}");
+            string all = VolumePart.Replace("\"part\":\"1\"", "\"part\":\"0\"").Replace("\"shape\":\"part\"", "\"shape\":\"all\"");
+            Apply(a, VolumeHeader + "1" + VolumeBody + all.Replace("\"71\"", "\"72\"") + "]}");
+            Assert.IsFalse(a.HasVolumePreview);
+            Apply(a, VolumeHeader + "2" + VolumeBody + all + "]}");
+            a.PersistVolumeGroups();
+            var group = OnlyGroup();
+            Assert.AreEqual("2", group.Triggers.Single().GetComponent<BlendityPart>().ColliderId);
+            Assert.AreEqual(BlendityVolumeStatus.Unbound, group.GetBindingStatus("42"));
+            Apply(a, VolumeHeader + "3" + VolumeBody.Replace("\"enabled\":true", "\"enabled\":false") + all + "]}");
+            a.PersistVolumeGroups();
+            Assert.IsFalse(group.Active);
+            Assert.AreEqual(2, a.Objects[868].GetComponentsInChildren<Collider>().Length);
+        }
+
+        [Test]
+        public void VolumeMissingComponentsLeaveNoOrphanOnReset()
+        {
+            var a = new LiveLinkApplier();
+            MakeObject(a, 868, "Door");
+            const string first = VolumeHeader + "1" + VolumeBody + VolumeBox + "]}";
+            Apply(a, first);
+            a.PersistVolumeGroups();
+            var group = OnlyGroup();
+            var holder = group.Triggers.Single().gameObject;
+            var manual = holder.AddComponent<AudioSource>();
+            Object.DestroyImmediate(group.Triggers.Single());
+            a.ResetVolumeGroups();
+            Assert.IsTrue(manual && !holder.GetComponent<BlendityPart>());
+            Apply(a, first);
+            a.PersistVolumeGroups();
+            Object.DestroyImmediate(group);
+            a = new LiveLinkApplier();
+            Apply(a, first);
+            Assert.AreEqual(1, a.Objects[868].GetComponentsInChildren<BlendityPart>().Count(p => p.Role == "volume"));
+            Assert.IsTrue(manual);
+        }
+
+        [Test]
+        public void VolumeTransactionsRejectDuplicatesMissingSourceAndStaleSets()
+        {
+            var a = new LiveLinkApplier();
+            MakeObject(a, 868, "Door");
+            string chunks = VolumeBody.Replace("\"count\":1", "\"count\":2");
+            Apply(a, VolumeHeader + "1" + chunks + VolumeBox + "]}");
+            // Advance only the transaction deadline, without delaying the editor test.
+            typeof(LiveLinkApplier).GetMethod("ExpireVolumes",
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
+                .Invoke(a, new object[] { double.MaxValue });
+            Apply(a, VolumeHeader + "1" + chunks.Replace("\"index\":0", "\"index\":1") +
+                VolumeBox.Replace("\"10\"", "\"11\"") + "]}");
+            Assert.IsFalse(a.HasVolumePreview);
+            a.ResetVolumeGroups();
+            Apply(a, VolumeHeader + "1" + chunks + VolumeBox + "]}");
+            Assert.IsFalse(a.HasVolumePreview);
+            Apply(a, VolumeHeader + "1" + chunks.Replace("\"index\":0", "\"index\":1") +
+                VolumeBox.Replace("\"10\"", "\"11\"") + "]}");
+            a.PersistVolumeGroups();
+            var group = OnlyGroup();
+            Assert.IsTrue(group.Active);
+            Apply(a, VolumeHeader + "2" + chunks + VolumeBox + "]}");
+            Assert.IsFalse(group.Active);
+            Apply(a, VolumeHeader + "2" + chunks.Replace("\"index\":0", "\"index\":1") + VolumeBox + "]}");
+            Assert.IsFalse(a.HasVolumePreview);
+            Apply(a, VolumeHeader + "3" + VolumeBody + VolumePart + "]}");
+            Assert.IsFalse(a.HasVolumePreview);
+            Apply(a, VolumeHeader + "4\",\"op\":\"unavailable\"}");
+            Apply(a, VolumeHeader + "3" + VolumeBody + VolumeBox + "]}");
+            Assert.IsFalse(a.HasVolumePreview);
+            Assert.AreEqual(0, a.Objects[868].GetComponentsInChildren<Collider>().Length);
+        }
+
         const string SetHeader = "{\"t\":\"colliderSet\",\"v\":2,\"id\":868,\"seq\":\"";
         const string SetBody = "\",\"op\":\"set\",\"source\":\"71\",\"motion\":\"static\",\"parts\":[";
         const string Jamb = "{\"part\":\"1\",\"shape\":\"box\",\"center\":[-0.75,1,0],\"rotation\":[0,0,0,1],\"size\":[0.5,2,0.25],\"material\":\"\",\"layer\":0,\"mask\":4294967295,\"trigger\":false}";
         const string Tetra = "{\"part\":\"5\",\"shape\":\"hull\",\"center\":[0,0,0],\"rotation\":[0,0,0,1]," +
             "\"vertices\":[[0,0,0],[0,0,1],[0,1,0],[-1,0,0]],\"triangles\":[[0,2,1],[0,3,2],[0,1,3],[1,2,3]]," +
             "\"material\":\"\",\"layer\":0,\"mask\":4294967295,\"trigger\":false}";
+
+        [Test]
+        public void LargeCompoundReplacesEveryPartAndRetiresAsOneSet()
+        {
+            StringAssert.Contains("\"parts\":65535", Encoding.UTF8.GetString(LiveLinkDiscovery.Hello("Unity")));
+            var a = new LiveLinkApplier();
+            MakeObject(a, 868, "Large");
+            var owner = a.Objects[868];
+            var ids = Enumerable.Range(1, 156).Select(i => i.ToString()).ToArray();
+            var parts = ids.Select(id => Jamb.Replace("\"1\"", "\"" + id + "\""));
+            string all = SetHeader + "1" + SetBody + string.Join(",", parts) + "]}";
+            Apply(a, all);
+            Apply(a, all);
+            CollectionAssert.AreEquivalent(ids, owner.GetComponentsInChildren<BlendityPart>().Select(p => p.ColliderId));
+            Assert.AreEqual(156, owner.GetComponentsInChildren<BoxCollider>().Length);
+            Apply(a, SetHeader + "2" + SetBody + Jamb + "]}");
+            Assert.AreEqual(1, owner.GetComponentsInChildren<BoxCollider>().Length);
+            Apply(a, SetHeader + "3\",\"op\":\"remove\"}");
+            Assert.IsEmpty(owner.GetComponentsInChildren<BlendityPart>());
+        }
 
         [Test]
         public void ColliderSetReplacesOneOwnerAndPreservesManualChildrenAcrossReplay()
@@ -314,6 +467,45 @@ namespace Blendity.LiveLink.Tests
             Apply(a, SetHeader + "3\",\"op\":\"remove\"}");
             Assert.IsTrue(reused && reused.sharedMesh);
             Object.DestroyImmediate(reused.sharedMesh);
+        }
+
+        [Test]
+        public void ColliderChoicesRetireDisabledRolesAndStayOffOnReconnect()
+        {
+            var a = new LiveLinkApplier();
+            MakeObject(a, 868, "Linked");
+            var owner = a.Objects[868];
+            string trigger = Jamb.Replace("\"1\"", "\"2\"").Replace("-0.75", "0.75").Replace("false", "true");
+            string mixed = SetHeader + "1" + SetBody + Jamb + "," + trigger + "]}";
+            const string disabled = "{\"t\":\"object\",\"id\":868,\"kind\":\"mesh\",\"hasCollider\":false}";
+            void CheckRoles(bool solid, bool volume)
+            {
+                var boxes = owner.GetComponentsInChildren<BoxCollider>(true);
+                Assert.AreEqual(solid ? 1 : 0, boxes.Count(c => !c.isTrigger));
+                Assert.AreEqual(volume ? 1 : 0, boxes.Count(c => c.isTrigger));
+                Assert.IsTrue(boxes.All(c => c.enabled && c.gameObject.activeInHierarchy));
+            }
+            Apply(a, mixed);
+            CheckRoles(true, true);
+            Apply(a, SetHeader + "2" + SetBody + trigger + "]}");
+            CheckRoles(false, true);
+            Apply(a, SetHeader + "3" + SetBody + Jamb + "]}");
+            CheckRoles(true, false);
+            Apply(a, SetHeader + "4\",\"op\":\"remove\"}");
+            Apply(a, mixed);
+            CheckRoles(false, false);
+            Apply(a, mixed.Replace("\"seq\":\"1\"", "\"seq\":\"5\""));
+            CheckRoles(true, true);
+            Apply(a, disabled);
+            CheckRoles(false, false);
+            Apply(a, "{\"t\":\"collider\",\"id\":868,\"shape\":\"box\",\"center\":[0,0,0],\"size\":[1,1,1]}");
+            CheckRoles(true, false);
+            Apply(a, "{\"t\":\"sync\"}");
+            Apply(a, disabled);
+            Apply(a, "{\"t\":\"sync_end\"}");
+            CheckRoles(false, false);
+            Apply(a, mixed);
+            CheckRoles(true, true);
         }
 
         [Test]
@@ -405,6 +597,9 @@ namespace Blendity.LiveLink.Tests
             const string right = "{\"part\":\"2\",\"shape\":\"box\",\"center\":[1,1,0],\"size\":[0.2,2,0.4],\"rotation\":[0,0.70710678,0,0.70710678],\"radius\":0,\"height\":0}";
             const string top = "{\"part\":\"3\",\"shape\":\"box\",\"center\":[0,2,0],\"size\":[2,0.2,0.4],\"rotation\":[0,0,0,1],\"radius\":0,\"height\":0}";
             const string snapshot = header + left + "," + right + "," + top + "]}";
+            var bank = Enumerable.Range(1, 70).Select(i => top.Replace("\"3\"", "\"" + i + "\""));
+            Apply(a, header + string.Join(",", bank) + "]}");
+            Assert.AreEqual(70, go.GetComponentsInChildren<BoxCollider>().Length);
             Apply(a, snapshot);
             Apply(a, snapshot);
             var ids = go.GetComponentsInChildren<BlendityPart>().ToDictionary(m => m.ColliderId);

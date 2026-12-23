@@ -1,0 +1,43 @@
+name: Volume Group bridges
+
+on:
+  pull_request:
+    paths:
+      - 'bridges/**'
+      - 'tools/vg124/receivers/**'
+      - 'tests/fixtures/vg124*/**'
+      - '.github/workflows/volumes.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    name: Stage ${{ matrix.engine }} receiver
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [unity, unreal, godot, blender]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check isolated receiver packaging
+        env:
+          ENGINE: ${{ matrix.engine }}
+        run: |
+          harness=tools/vg124/receivers/harness.py
+          if [[ ! -f "$harness" && ! -f tests/vg124/test_1050.cpp ]]; then
+            echo "::notice::Receiver harness round absent"
+            exit 0
+          fi
+          out="$RUNNER_TEMP/receiver-$ENGINE"
+          python3 -B "$harness" package "$ENGINE" --out "$out"
+          case "$ENGINE" in
+            unity) source=Packages/com.blendity.livelink/Editor/LiveLinkWorld.cs ;;
+            unreal) source=Plugins/BlendityLiveLink/Source/BlendityLiveLink/Private/BlendityLinkApplier.cpp ;;
+            godot) source=addons/blendity_livelink/link_applier.gd ;;
+            blender) source=blendity_livelink/apply.py ;;
+          esac
+          test -s "$out/project/$source"
+          unzip -p "$out/$ENGINE.zip" "$source" | cmp - "$out/project/$source"

@@ -175,7 +175,7 @@ void Editor::draw_version_control_github(const Recti &r) {
   auto &s = *version_control_;
   if (!s.remote) s.remote = std::make_shared<VersionControlGithubState>();
   auto &g = *s.remote;
-  if (g.seed_origin && !s.origin_url.empty() && g.url.empty()) g.url = s.origin_url;
+  if (g.seed_origin && !g.pending) g.url = s.origin_url;
   if (s.clone) { g.page = GithubPage::Clone; g.pending.reset(); s.clone = false; }
   auto &u = ui_;
   auto sid = u.id("vc-github-scroll") ^ static_cast<ui::Id>(g.page);
@@ -242,6 +242,23 @@ void Editor::draw_version_control_github(const Recti &r) {
   const auto old_url = g.url;
   field(u, lay, "GitHub repository HTTPS URL", g.url);
   if (old_url != g.url) g.seed_origin = false;
+  if (!s.origin_url.empty() && g.url != s.origin_url && button("Use project origin")) {
+    g.url = s.origin_url;
+    g.seed_origin = true;
+  }
+  if (g.url != g.listed_url) {
+    g.pulls.clear();
+    g.detail.reset();
+    g.detail_page = 0;
+    g.listed_url.clear();
+  }
+  const auto target = gh::parse_repo(g.url);
+  if (target) {
+    lines(u, lay, (g.url == s.origin_url ? "Origin  " : "Destination  ") + target->owner + "/" + target->name);
+    if (button("Open repository on GitHub")) fs::open_external(target->url());
+  } else if (!g.url.empty()) {
+    lines(u, lay, "Use https://github.com/owner/repository");
+  }
   req.repo_url = g.url;
   switch (g.page) {
   case GithubPage::Clone:
@@ -271,6 +288,8 @@ void Editor::draw_version_control_github(const Recti &r) {
     }
     break;
   case GithubPage::Draft:
+    if (!s.branch.empty() && g.head != s.branch && g.url == s.origin_url && target &&
+        button("Use current branch")) g.head = s.branch;
     field(u, lay, "Pushed head branch", g.head);
     field(u, lay, "Base branch", g.base);
     field(u, lay, "Pull request title", g.title);
@@ -289,15 +308,16 @@ void Editor::draw_version_control_github(const Recti &r) {
     if (!g.inspected_remote.empty() && g.inspected_remote == g.url) {
       if (g.created_commit.empty())
         lines(u, lay, "Creation could not be verified. Inspect this repository on GitHub before taking further action.");
-      else if (s.origin_url.empty()) {
+      else if (!s.has_origin) {
         lines(u, lay, "The private repository is ready. Set origin, then confirm Push branch in Project Git.");
         if (button("Review setting origin")) review_origin(s, g.inspected_remote, g.created_commit);
+      } else if (s.origin_url != g.url) {
+        lines(u, lay, "The project origin differs from this destination. Check Repository Setup before pushing.");
       } else if (button("Review branch for push")) {
         s.github = false;
+        s.history_tab = false;
         s.branches_tab = true;
       }
-      const auto repo = gh::parse_repo(g.url);
-      if (repo && button("Open repository on GitHub")) fs::open_external(repo->url());
     } else if (button("Review files for private repository")) {
       if (g.account.empty() || !gh::parse_repo(g.url)) {
         s.notice = "Check your GitHub account and enter the destination HTTPS URL first.";
@@ -309,7 +329,8 @@ void Editor::draw_version_control_github(const Recti &r) {
     break;
   case GithubPage::Pulls:
     if (button("Refresh pull requests")) { req.op = gh::Op::List; run_request(s, req, "Loading pull requests"); }
-    if (g.listed_url != g.url) break;
+    if (g.listed_url.empty() || g.listed_url != g.url) break;
+    if (!g.detail && g.pulls.empty()) lines(u, lay, "No open pull requests.");
     if (g.detail) {
       const auto &pr = *g.detail;
       lines(u, lay, "#" + std::to_string(pr.number) + " " + pr.title);

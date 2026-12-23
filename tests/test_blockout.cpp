@@ -15,6 +15,7 @@
 using namespace bl;
 
 // Round 515's tests live in test_blockout_leaf.cpp (this file's object reached the MSVC section limit); run from run_blockout_tests below.
+void tests_round988();
 void tests_round515();
 void tests_round515_te();
 void tests_round547();  // (test_blockout_parts.cpp: round 547, the frame and the glass as objects, modifiers on every part)
@@ -1931,6 +1932,7 @@ static void tests_round477() {
     ed.init_headless(900, 600);
     r477_empty_scene(ed);
     GameObject *bo = r477_blockout(ed);
+    bo->add<ColliderComponent>()->shape = 4;
     r477_piece(ed, *bo, "Floor", 0, 0, {0.0f, -0.2f, 0.0f}, {6.0f, 0.4f, 6.0f});
     r477_piece(ed, *bo, "Hole", 0, 1, {0.0f, -0.2f, 0.0f}, {2.0f, 1.0f, 2.0f});
     r477_settle(ed);
@@ -1940,6 +1942,7 @@ static void tests_round477() {
       GameObject *g = ed.scene().create(name);
       g->add<MeshFilter>()->mesh = primitives::cube();
       g->add<MeshRenderer>();
+      g->add<ColliderComponent>();
       g->add<Rigidbody>()->bounciness = 0.0f;
       g->set_local_scale({0.5f, 0.5f, 0.5f});
       g->set_local_position(at);
@@ -2048,6 +2051,7 @@ static void tests_round477() {
     CHECK(ed.project_to_window({0.0f, 0.5f, 0.0f}, px, py));  // (the pocket's floor, the cylinder's bottom)
     ed.clear_selection_for_test();
     r477_click(ed, px, py);
+    CHECK(ed.blockout_face_for_test(cut->id) == 1);  // cylinder bottom, independent of its triangles
     r34_steps(ed, 2);
     CHECK(ed.selection_size_for_test() == 1 && ed.active_object_for_test() == cut);
     int tx = 0, ty = 0;
@@ -8505,6 +8509,7 @@ static void tests_round480_editor_mesh() {
     ed.init_headless(900, 600);
     r477_empty_scene(ed);
     GameObject *floor = r480e_cube(ed, "FloorMesh", {0.0f, 0.0f, 0.0f}, {4.0f, 0.4f, 4.0f});
+    floor->add<ColliderComponent>()->shape = 4;
     GameObject *other = r480e_cube(ed, "Bystander", {10.0f, 0.0f, 0.0f});
     floor->get<MeshRenderer>()->contribute_gi = other->get<MeshRenderer>()->contribute_gi = true;
     GameObject *bo = r477_blockout(ed);
@@ -8519,6 +8524,7 @@ static void tests_round480_editor_mesh() {
       GameObject *ball = ed.scene().create("Ball");
       ball->add<MeshFilter>()->mesh = primitives::cube();
       ball->add<MeshRenderer>();
+      ball->add<ColliderComponent>();
       ball->add<Rigidbody>()->bounciness = 0.0f;
       ball->set_local_scale({0.5f, 0.5f, 0.5f});
       ball->set_local_position({0.0f, 1.5f, 0.0f});
@@ -9606,6 +9612,7 @@ static void tests_round480_engineer_mesh_editor() {
     Editor ed;
     te_view(ed, "camera 10 70 14 0 0 0");
     GameObject *src = r480e_cube(ed, "Shape", {0.0f, 0.0f, 0.0f}, {4.0f, 0.4f, 4.0f});
+    src->add<ColliderComponent>()->shape = 4;
     GameObject *bo = r477_blockout(ed);
     bo->set_world_position({0.0f, 50.0f, 0.0f});
     GameObject *piece = r480e_mesh_piece(ed, *bo, "Shape");
@@ -9618,6 +9625,7 @@ static void tests_round480_engineer_mesh_editor() {
       GameObject *ball = ed.scene().create("Ball");
       ball->add<MeshFilter>()->mesh = primitives::cube();
       ball->add<MeshRenderer>();
+      ball->add<ColliderComponent>();
       ball->add<Rigidbody>()->bounciness = 0.0f;
       ball->set_local_scale({0.5f, 0.5f, 0.5f});
       ball->set_local_position({0.0f, 1.5f, 0.0f});
@@ -12761,6 +12769,37 @@ bool r482_scratch_same(const GameObject &g) {
 }  // namespace
 
 static void tests_round482() {
+  test("0989: override room faces separately, reject bad values and undo one reset", [] {
+    Editor ed;
+    ed.init_headless(900, 600);
+    r477_empty_scene(ed);
+    GameObject *bo = r477_blockout(ed);
+    GameObject *room = r482_room(ed, *bo, "SurfaceRoom", {0, 0, 0}, {4.0f, 2.6f, 4.0f}, false);
+    r495_built(ed);
+    const auto a = r482_material("R989Blue", {0, 0, 1}), b = r482_material("R989Red", {1, 0, 0});
+    ed.select_for_test(room->id, false);
+    r477_settle(ed);
+    ed.command("blockout set face 0 " + a + " 2 0.1");
+    ed.command("blockout set face 1 " + b + " 3 0");
+    ed.command("blockout set face 65536 " + b + " 4 -1");
+    r495_built(ed);
+    auto *bp = room->get<BlockoutPiece>();
+    CHECK(bp->face_surfaces.size() == 3);
+    CHECK(bp->face_surface(0) && bp->face_surface(0)->material == a && bp->face_surface(0)->blend == 0.1f);
+    CHECK(bp->face_surface(1) && bp->face_surface(1)->material == b && bp->face_surface(1)->scale == 3);
+    CHECK(bp->face_surface(65536) && bp->face_surface(65536)->scale == 4);
+    for (const char *args : {"6 none 1 0", "0 none nan 0", "0 none 2 101", "0 Missing989 1 0", "0 none 1 -0.5"})
+      ed.command(std::string("blockout set face ") + args);
+    CHECK(bp->face_surfaces.size() == 3 && bp->face_surface(0) && bp->face_surface(0)->scale == 2);
+    r477_settle(ed);
+    ed.command("blockout set face 0 none 0 -1");
+    r477_settle(ed);
+    CHECK(!bp->face_surface(0) && bp->face_surface(1) && bp->face_surface(65536));
+    ed.command("undo");
+    room = r477_find(ed, "SurfaceRoom");
+    bp = room ? room->get<BlockoutPiece>() : nullptr;
+    CHECK(bp && bp->face_surface(0) && bp->face_surface(0)->material == a && bp->face_surfaces.size() == 3);
+  });
   /* ---- Criterion 1: a material for each class of face ---- */
   test("blockout materials: each class of a room with a door takes its material, a piece's override changes its own faces only, the slots hold each used material once in the fixed order and an empty one is the default", [] {
     Editor ed;
@@ -13067,6 +13106,7 @@ static void tests_round482() {
     ed.command("blockout set material floor " + floor_mat);
     ed.command("blockout set material walls " + wall_mat);
     ed.command("blockout set texscale 0.8");
+    room->get<BlockoutPiece>()->material_blend = 0.12f;  // ADR 0207: derived only on the live object
     bo->get<Blockout>()->cell = 0.12f;
     r495_built(ed);
     ed.mark_changed_for_test("test scene");  // (hand-built: into the history first)
@@ -13082,6 +13122,7 @@ static void tests_round482() {
     bo = ed.scene().find(bo_id);
     CHECK(bo && !bo->get<Blockout>() && bo->get<BlockoutBaked>() && ed.undo_depth_for_test() == depth + 1);
     if (!bo || !bo->get<BlockoutBaked>()) return;
+    CHECK(before.contacts && !r495_mesh(*bo)->contacts);
     CHECK(r482_same_all(before, *r495_mesh(*bo)));
     CHECK(bo->get<MeshRenderer>()->materials == mats_before);
     CHECK(bo->children.size() == 1 && bo->children[0]->name == "Blockout Pieces" && !bo->children[0]->active && bo->children[0]->children.size() == 2);
@@ -13099,6 +13140,7 @@ static void tests_round482() {
     bo = ed.scene().find(bo_id);
     CHECK(bo && bo->get<Blockout>() && !bo->get<BlockoutBaked>() && ed.undo_depth_for_test() == depth + 2);
     if (!bo || !bo->get<Blockout>()) return;
+    CHECK(r495_mesh(*bo) && r495_mesh(*bo)->contacts);
     CHECK(bo->get<Blockout>()->cell == 0.12f && bo->get<Blockout>()->texture_scale == 0.8f && bo->get<Blockout>()->material[kClassFloor] == floor_mat &&
           bo->get<Blockout>()->material[kClassWalls] == wall_mat);
     CHECK(bo->children.size() == 2 && bo->children[0] == ed.scene().find(room_id) && bo->children[1] == ed.scene().find(door_id) && !r477_find(ed, "Blockout Pieces"));
@@ -13828,6 +13870,7 @@ GameObject *r482te_dropper(Editor &ed, const char *name, Vec3 at) {
   GameObject *g = ed.scene().create(name);
   g->add<MeshFilter>()->mesh = primitives::cube();
   g->add<MeshRenderer>();
+  g->add<ColliderComponent>();
   g->add<Rigidbody>()->bounciness = 0.0f;
   g->set_local_scale({0.5f, 0.5f, 0.5f});
   g->set_local_position(at);
@@ -13843,6 +13886,7 @@ static void tests_round482_te() {
     ed.init_headless(900, 600);
     r477_empty_scene(ed);
     GameObject *bo = r477_blockout(ed);
+    bo->add<ColliderComponent>()->shape = 4;
     r477_piece(ed, *bo, "Floor", 0, 0, {0.0f, -0.2f, 0.0f}, {6.0f, 0.4f, 6.0f});
     r477_piece(ed, *bo, "Hole", 0, 1, {0.0f, -0.2f, 0.0f}, {2.0f, 1.0f, 2.0f});
     r495_built(ed);
@@ -27637,5 +27681,6 @@ void run_blockout_tests() {
   tests_round547();
   tests_round655_overlaps();
   tests_round926_clearance();
+  tests_round988();
   tests_round832_architecture();
 }

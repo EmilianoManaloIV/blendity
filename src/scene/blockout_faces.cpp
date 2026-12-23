@@ -217,6 +217,13 @@ void Maker::join_regions() {
   for (size_t he = 0; he < nh; he++) {
     const uint32_t f = (uint32_t)(he / (size_t)arity), g = soup.twin[he] / (uint32_t)arity;
     if (g <= f || soup.key[f] == kNoMerge || soup.key[f] != soup.key[g]) continue;
+    const uint32_t a = soup.label[f] & ~kBlendLabel, b = soup.label[g] & ~kBlendLabel;
+    if (a != b) {
+      const Solid &sa = c.solids[c.label_solid[a]], &sb = c.solids[c.label_solid[b]];
+      if ((sa.preserve_surfaces || sb.preserve_surfaces) &&
+          (sa.piece != sb.piece || sa.side_base + sa.face_side[c.label_face[a]] != sb.side_base + sb.face_side[c.label_face[b]]))
+        continue;
+    }
     const uint32_t rf = find(f), rg = find(g);
     if (rf != rg) parent[std::max(rf, rg)] = std::min(rf, rg);  // (a region is named by its first face)
   }
@@ -239,9 +246,8 @@ void Maker::mark_borders() {
     else nreg[v] = 3;
   };
   for (size_t he = 0; he < nh; he++) {
-    /* Neighbours of one mergeable key were joined above: only the others need their regions looked up. */
+    // A material boundary can divide a single plane into two distinct regions.
     const uint32_t f = (uint32_t)(he / (size_t)arity), g = soup.twin[he] / (uint32_t)arity;
-    if (soup.key[f] == soup.key[g] && soup.key[f] != kNoMerge) continue;
     const uint32_t rf = find(f), rg = find(g);
     if (rf == rg) continue;
     border[he] = 1;

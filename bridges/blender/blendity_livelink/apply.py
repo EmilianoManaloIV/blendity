@@ -15,7 +15,7 @@ import bpy
 import numpy as np
 from mathutils import Matrix, Quaternion, Vector
 
-from . import ac123
+from . import ac123, vg124
 from .glb import MeshData
 
 COLLECTION = "Blendity Live Link"
@@ -69,7 +69,7 @@ def _compound_valid(parts):
     def vector(v, n):
         return isinstance(v, list) and len(v) == n and all(scalar(x) for x in v)
 
-    if not isinstance(parts, list) or not 1 <= len(parts) <= 64:
+    if not isinstance(parts, list) or not parts or len(parts) > 65535:
         return False
     seen = set()
     for part in parts:
@@ -119,6 +119,7 @@ class Applier:
         self.seen = None      # ids met during a sync (None: not in one)
         self.playing = False
         self.collider_events = {}
+        self.volumes = vg124.Receiver(self._get)
         self.counts = {}
         self.collection = self._collection()
         self._adopt_existing()
@@ -152,6 +153,7 @@ class Applier:
             obj.name  # (a removed object's reference raises here)
         except ReferenceError:
             del self.objects[oid]
+            self.volumes.invalidate(oid)
             return None
         return obj
 
@@ -180,6 +182,11 @@ class Applier:
             print("Blendity Live Link: unknown protocol", msg.get("protocol"))
 
     def on_sync(self, msg, att):
+        self.volumes.reset()
+        for oid in list(self.objects):
+            obj = self._get(oid)
+            if obj is not None and vg124.KEY in obj:
+                del obj[vg124.KEY]
         self.collider_events.clear()
         self.seen = set()
         self.playing = bool(msg.get("playing", False))
@@ -218,6 +225,7 @@ class Applier:
 
     def on_object(self, msg, att):
         oid = int(msg["id"])
+        first_in_sync = self.seen is not None and oid not in self.seen
         if self.seen is not None:
             self.seen.add(oid)
         obj = self._get(oid)
@@ -228,7 +236,9 @@ class Applier:
         if obj is None:
             obj = self._new_object(oid, msg)
             self.objects[oid] = obj
-        if msg.get("hasCollider") is False:
+        # A fresh sync replaces the last connection's collision. Old senders
+        # may omit hasCollider, and true only announces a following snapshot.
+        if msg.get("hasCollider") is False or (first_in_sync and "blendity_collider" in obj):
             self.on_collider({"id": oid, "shape": "none"}, b"")
         if msg.get("name") and obj.name != msg["name"]:
             obj.name = msg["name"]
@@ -309,6 +319,7 @@ class Applier:
                 self._set_trs(oid, obj, {"position": b[1:4], "rotation": b[4:8], "scale": b[8:11]})
 
     def _remove(self, oid):
+        self.volumes.invalidate(oid)
         obj = self._get(oid)
         self.objects.pop(oid, None)
         if obj is None:
@@ -674,6 +685,14 @@ class Applier:
             for m in obj.data.materials:
                 lv.data.materials.append(m)
 
+    def on_vg1(self, msg, att):
+        if att:
+            raise ValueError("unexpected vg1 attachment")
+        try:
+            self.volumes.accept(msg)
+        except ValueError as exc:
+            print("Blendity volume group rejected", msg.get("group"), exc)
+
     def on_colliderSet(self, msg, att):
         oid = msg.get("id")
         previous = self.collider_events.get(oid) if type(oid) is int else None
@@ -688,6 +707,7 @@ class Applier:
         if obj is None:
             raise ValueError("colliderSet without linked owner %s, reconnect for a fresh sync" % oid)
         if msg["op"] == "set":
+            self.volumes.invalidate(oid, collider_only=True)
             obj["blendity_collider"] = event[1]
             for child in [c for c in obj.children if _collider_preview(c, self.collection)]:
                 _drop_object(child)
@@ -705,6 +725,7 @@ class Applier:
             return
         for child in [c for c in obj.children if _collider_preview(c, self.collection)]:
             _drop_object(child)
+        self.volumes.invalidate(int(msg["id"]), collider_only=True)
         shape = str(msg.get("shape", "none"))
         if shape == "none" or "parts" in msg:
             parts = msg.get("parts") if msg.get("shape") == "none" else None

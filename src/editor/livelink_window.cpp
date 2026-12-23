@@ -114,7 +114,7 @@ void Editor::livelink_tick() {
   if (livelink_ && livelink_->running() && scene_) poll_snapshot_inbox(false);
   if (livelink_ && scene_) livelink_->set_light_volume_bakes(&light_volume_bakes_, lv_bake_gen_);  // (round 398)
   if (livelink_ && scene_) livelink_->tick(*scene_, playing_, clock_now(),
-      scene_->lighting.baked_gi && !lighting_from_unity_ ? &lighting_data_ : nullptr);
+      scene_->lighting.baked_gi && !lighting_from_unity_ ? &lighting_data_ : nullptr, scene_ident_);
 }
 
 void Editor::livelink_status() {
@@ -243,6 +243,10 @@ void Editor::draw_livelink_window(const Recti &r) {
     u.label({rr.x + rr.w / 2, rr.y, rr.w / 2, rr.h}, v);
   };
   stat("Sent", strprintf("%llu messages, %.2f MB", (unsigned long long)n.messages, n.bytes / 1048576.0));
+  stat("Volume peers / pending", strprintf("%llu / %llu", (unsigned long long)s.volume_peers,
+                                                (unsigned long long)s.volume_pending));
+  stat("Volume sets queued", strprintf("%llu (unverified)", (unsigned long long)s.volume_sets));
+  u.tooltip("Live Link sends complete groups after their colliders. Pending groups wait for valid members. Bridges do not acknowledge application.");
   stat("Objects / transforms / poses", strprintf("%llu / %llu / %llu", (unsigned long long)s.objects, (unsigned long long)s.transforms, (unsigned long long)s.poses));
   stat("Meshes / deforms", strprintf("%llu / %llu (built in %.0f ms)", (unsigned long long)s.meshes, (unsigned long long)s.deforms, s.mesh_encode_ms));
   stat("Materials / lights / cameras", strprintf("%llu / %llu / %llu", (unsigned long long)s.materials, (unsigned long long)s.lights, (unsigned long long)s.cameras));

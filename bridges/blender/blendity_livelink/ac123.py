@@ -102,7 +102,7 @@ def snapshot(msg, previous, attachment):
         _require(msg.keys() == _BASE | {"parts", "source", "motion"})
         _decimal(msg["source"])
         _require(msg["motion"] in ("moving", "static"))
-        _require(isinstance(msg["parts"], list) and 1 <= len(msg["parts"]) <= 64)
+        _require(isinstance(msg["parts"], list) and msg["parts"])
         last = 0
         for part in msg["parts"]:
             current = _part(part)

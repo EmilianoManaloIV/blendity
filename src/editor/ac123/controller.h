@@ -17,11 +17,12 @@ const char *body_problem(const GameObject &owner, int preset);
 
 class Controller {
  public:
+  Controller() { overlay.mode = OverlayMode::XRay; }
   InspectorOptions options;
   OverlayData overlay;
   BatchPreview batch;
   bool auto_refit = false;
-  uint64_t scene_limit = 4096, simulation_limit = 65536;
+  uint64_t scene_limit = UINT64_MAX, simulation_limit = 65536;
   std::string status;
 
   bool preview(Editor &, uint64_t owner);

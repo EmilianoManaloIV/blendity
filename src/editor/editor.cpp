@@ -3,6 +3,8 @@
 #include "../scene/unity_scene.h"
 #include "../scene/budget.h"
 #include "editor.h"
+#include "../scene/vg124/runtime.h"
+#include "vg124/volume_audio_output.h"
 #include "../core/project_files.h"
 #include "editor_collaboration.h"
 #include "../core/collab_project.h"
@@ -85,6 +87,7 @@ Editor::Editor() = default;
 static Editor *g_eval_hook_owner = nullptr;  // (round 413: the editor GameObject::slow_eval_hook reaches)
 
 Editor::~Editor() {
+  volume_audio_.reset();
   version_control_.reset();
   collaboration_.reset();
   livelink_remove_discovery();  // (task 0274: the bridges stop finding a Blendity that is gone)
@@ -632,6 +635,21 @@ void Editor::process_events(std::vector<Event> &events) {
   if (in.key_down[KEY_SHIFT]) in.mods |= MOD_SHIFT;
   if (in.key_down[KEY_CTRL]) in.mods |= MOD_CTRL;
   if (in.key_down[KEY_ALT]) in.mods |= MOD_ALT;
+
+  // Both main and detached Inspectors reach here before focus navigation consumes Escape.
+  if (volumes_.open && in.key_pressed[KEY_ESCAPE] && !ui_.wants_keyboard() && !ui_.any_popup_open() &&
+      !ui_.any_active() && !modal_.active && dialog_ == Dialog::None && capturing_binding_.empty()) {
+    const auto *leaf = dock_find(WindowKind::Inspector);
+    const Recti focus = ui_.focus_rect();
+    if (leaf && leaf->active >= 0 && leaf->active < (int)leaf->tabs.size() &&
+        leaf->tabs[leaf->active] == WindowKind::Inspector &&
+        (focus.empty() ? focused_ == WindowKind::Inspector : leaf->rect.contains(focus.x, focus.y))) {
+      in.key_pressed[KEY_ESCAPE] = false;
+      vg124::close_editor(*this);
+      const auto area = window_rects_.find(WindowKind::Inspector);
+      if (area != window_rects_.end()) ui_.focus_first_in(area->second);
+    }
+  }
 }
 
 void Editor::apply_ui_scale() {
@@ -741,10 +759,12 @@ void Editor::frame_body(std::vector<Event> &events) {
       ctx.dt = dt;
       ctx.key_down = [this](int k) { return (focused_ == WindowKind::Game || scene_hovered_ == false) && !ui_.wants_keyboard() && key_down_any(k); };
       scene_->update(ctx);
+      vg124::capture_trace(*scene_, volumes_.trace);
       play_dt = dt;
       step_requested_ = false;
     }
   }
+  if (playing_ && volume_audio_) volume_audio_->tick(*scene_, paused_);
   /* Locomotion's legs on the moved characters (task 0127), then IK after scripts move the targets, before anything
    * draws (task 0048); unchanged inputs cost a hash per chain. */
   if (play_dt > 0.0f && assist_on(Assist::Locomotion)) locomotion::step(*scene_, play_dt, play_ground_);
@@ -779,6 +799,11 @@ void Editor::frame_body(std::vector<Event> &events) {
   hci_log_poll();  // (the study's log, when asked for)
 
   ui_.begin_frame(&fb_, now);
+  if (volume_auditioning()) {
+    if (now_seconds() >= volume_audio_->deadline) volume_audio_.reset();
+    else if (ui_.next_wakeup <= 0 || volume_audio_->deadline < ui_.next_wakeup)
+      ui_.next_wakeup = volume_audio_->deadline;
+  }
   begin_card_frame();  // (task 0193: whether the card presents this window this frame)
   auto_generate_step();  // after begin_frame: its wake-up time must survive to the run loop
   /* While a GPU opens in the background, wake a few times a second so a waiting view takes it (task 0037; after
@@ -1293,7 +1318,7 @@ void Editor::draw_menubar(const Recti &r) {
               "The textures a material's gloss comes from are measured once, in the background.");
     if (u.menu_item("Create Material", nullptr, false, true, Icon::Plus)) new_material_asset(nullptr, false);
     u.tooltip("A new Material asset in Assets/Materials: drag it from the Project window onto objects, faces or slots.");
-    if (u.menu_item("Refresh", key("assets.refresh").c_str())) project_listed_ = -100;
+    if (u.menu_item("Refresh", key("assets.refresh").c_str())) refresh_project_assets();
     u.menu_separator();
     if (u.menu_item("Open Assets Folder")) fs::open_external(assets_dir_);
   });
@@ -1594,6 +1619,7 @@ void Editor::draw_menubar(const Recti &r) {
   });
   u.popup(u.id("Window"), u.px(250), [this] {
     auto &u = ui_;
+    if (u.menu_item("Volume Groups", nullptr, volumes_.open)) vg124::open_editor(*this);
     for (int k = 0; k < (int)WindowKind::Count; k++)
       if ((WindowKind)k != WindowKind::Research &&  // retired (task 0034): papers are cited in Learn > References
           u.menu_item(window_title((WindowKind)k), key(module_of((WindowKind)k).shortcut).c_str(), dock_find_anywhere((WindowKind)k) != nullptr, true, window_icon((WindowKind)k)))
@@ -1836,7 +1862,9 @@ void Editor::draw_statusbar(const Recti &r) {
   const int tray_w = draw_job_tray(r.right() - right_w, r.y, r.h, jobs);
   const int mid_x = x + log_w + u.px(12);
   /* The tray has its own slot (round 509): the hint is cut with its ellipsis a gap before it, never run under it. */
-  draw_statusbar_hint({mid_x, r.y, std::max(0, r.right() - right_w - tray_w - mid_x - (tray_w ? u.px(8) : 0)), r.h});
+  const int available = std::max(0, r.right() - right_w - tray_w - mid_x - (tray_w ? u.px(8) : 0));
+  const int branch_w = draw_branch_status({mid_x, r.y, available, r.h});
+  draw_statusbar_hint({mid_x, r.y, available - branch_w, r.h});
 }
 
 /* The last message: its icon and text; a click opens the Console. */
@@ -2182,6 +2210,9 @@ void Editor::dock_remove(WindowKind k) {
   DockNode *leaf = dock_find(k);
   if (!leaf) return;
   auto it = std::find(leaf->tabs.begin(), leaf->tabs.end(), k);
+  // Moving a tab also removes it from its old leaf. Only a close dismisses the preview.
+  if (k == WindowKind::Inspector && std::find(tab_close_queue_.begin(), tab_close_queue_.end(), k) != tab_close_queue_.end())
+    vg124::close_editor(*this);
   int idx = (int)(it - leaf->tabs.begin());
   leaf->tabs.erase(it);
   if (leaf->active >= idx) leaf->active = std::max(0, leaf->active - 1);
@@ -2476,6 +2507,7 @@ void Editor::commit_undo() {
     settle_watch_ = true, settle_rest_ = 0;  // (round 470: the evaluated meshes follow, at rest)
   }
   if (stable_) carry_vertex_groups(*stable_);  // before the new snapshot: it should hold them too
+  applied_meshes_.clear();
   UndoState s;
   s.scene = std::move(stable_);
   if (!selection_before_.empty()) {
@@ -2695,6 +2727,10 @@ void Editor::restore_state(UndoState s, std::vector<UndoState> &into, const char
   else cur.bytes -= std::min(cur.bytes, s.selection.capacity() * sizeof(uint64_t));
   into.push_back(std::move(cur));
   if (&into == &undo_) trim_undo();
+  vg124::cancel_pick(volumes_.pick);
+  vg124::cancel_generate(volumes_.generate);
+  ++notice_revision_;
+  volume_audio_.reset();
   scene_ = std::move(s.scene);
   // Undo and Redo restore components, but the Rigging window keeps its pending choices.
   for (auto &row : spring_.found) {
@@ -2754,7 +2790,12 @@ void Editor::redo() {
 
 // A replacement can land before the previous scene's end-of-frame Undo commit.
 void Editor::reset_scene_history() {
+  volume_audio_.reset();
+  applied_meshes_.clear();
   auto_colliders_.reset_document();
+  vg124::cancel_pick(volumes_.pick);
+  vg124::cancel_generate(volumes_.generate);
+  volumes_ = {};
   spring_ = SpringView{};  // New and Open can reuse the previous scene's bone IDs.
   stable_ = scene_->clone();
   undo_.clear();
@@ -5061,6 +5102,7 @@ void Editor::set_origin(int mode, Vec3 world_point) {
 void Editor::mesh_op(const std::string &op) {
   if ((!edit_mode_ && !sculpt_) || op == "apply_transform") fold_edit_shape();  // (round 406: an object-level tool, and Reset XForm in any mode, fold an open shape first; Edit Mode's operators carry its basis)
   int n = 0;
+  bool invalid_transform = false;
   ScopedTimer t;
   for (GameObject *g : selected_objects(false)) {
     auto *mf = g->get<MeshFilter>();
@@ -5070,15 +5112,16 @@ void Editor::mesh_op(const std::string &op) {
       /* Reset XForm (UModeler) / Apply Rotation & Scale (Blender Ctrl+A): the
        * rotation and scale go into the vertices; the object keeps its place. */
       Transform t = g->local();
-      const Mat4 rs = Mat4::trs(Vec3(0.0f), t.rotation, t.scale);
+      if (!meshops::apply_rotation_scale(mf->mesh, t.rotation, t.scale)) {
+        Log::warn("Reset XForm: '%s' needs a finite rotation and nonzero, finite scale on every axis.", g->name.c_str());
+        invalid_transform = true;
+        continue;
+      }
+      const Mesh &result = *mf->mesh;
+      if (!result.shape_keys.empty() || result.custom_normals_fit())
+        applied_meshes_[g->id] = {result.uid.v, result.version};
       std::vector<std::pair<GameObject *, Mat4>> kids;
       for (GameObject *c : g->children) kids.push_back({c, c->world_matrix()});
-      Mesh &m = *mesh_make_mutable(mf->mesh);
-      for (Vec3 &p : m.positions) p = rs.point(p);
-      for (ShapeKey &k : m.shape_keys)  // (round 358: a key's offsets turn and scale with the vertices)
-        for (Vec3 &d : k.delta) d = rs.dir(d);
-      if (t.scale.x * t.scale.y * t.scale.z < 0) meshops::flip_normals(m);  // a mirrored scale turns faces inside out
-      m.touch();
       t.rotation = Quat();
       t.euler_hint = Vec3(0.0f);
       t.scale = Vec3(1.0f);
@@ -5170,7 +5213,7 @@ void Editor::mesh_op(const std::string &op) {
     mark_changed("Mesh: " + op);
     Log::info("%s on %d mesh(es) in %.1f ms", op.c_str(), n, t.ms());
   }
-  else Log::warn("'%s' needs a selected object with a MeshFilter", op.c_str());
+  else if (!invalid_transform) Log::warn("'%s' needs a selected object with a MeshFilter", op.c_str());
 }
 
 void Editor::spawn_stress_grid(int count, const std::string &kind) {
@@ -5401,6 +5444,36 @@ int Editor::startup_check() {
   return 0;
 }
 
+bool Editor::volume_auditioning() const {
+  return volume_audio_ && volume_audio_->preview;
+}
+
+void Editor::toggle_volume_audition() {
+  if (playing_) return;
+  if (volume_auditioning()) volume_audio_.reset();
+  else start_volume_audio(true);
+}
+
+void Editor::start_volume_audio(bool preview) {
+  if (!preview && scene_->volume_groups.groups.empty()) return;
+  auto output = std::make_shared<vg124::VolumeAudioOutput>();
+  std::string why;
+  if (!vg124::load_volume_audio(project_root_, output->project, why)) {
+    if (preview) toast(LogLevel::Warning, why.empty() ? "Map WAV clips in ProjectSettings/VolumeAudio.json." : why);
+    else if (!why.empty()) Log::warn("%s", why.c_str());
+    return;
+  }
+  if (preview) {
+    GameObject *camera = nullptr;
+    main_camera(*scene_, &camera);
+    if (!camera) return toast(LogLevel::Warning, "Enable a camera to audition volume audio.");
+    const vg124::Point listener{camera->id, camera->world_position(), vg124::Target::Listener};
+    if (!output->audition(*scene_, listener, why)) return toast(LogLevel::Warning, why);
+    ui_.redraw = true;
+  }
+  volume_audio_ = std::move(output);
+}
+
 void Editor::enter_play() {
   sketch_xf_settle();  // (re-check 389: Play clones the scene - a transform is kept first)
   export_waits_drop("Play started (the jobs it waited for are stopped)");  // (review 354)
@@ -5419,6 +5492,10 @@ void Editor::enter_play() {
   blockout_jobs_wait();  // (round 477: physics reads the mesh the pieces make now; nothing rebuilds while playing)
   commit_undo();
   auto_colliders_.cancel();
+  vg124::cancel_pick(volumes_.pick);
+  vg124::cancel_generate(volumes_.generate);
+  volumes_.trace = {};
+  volume_audio_.reset();
   play_backup_ = scene_->clone();
   spring::reset(*scene_);  // (the springs start from the pose Play starts in)
   play_ground_ = assist_on(Assist::Locomotion) ? locomotion::ground_for(*scene_) : GroundGrid();
@@ -5428,18 +5505,21 @@ void Editor::enter_play() {
   last_play_tick_ = now_seconds();
   PlayContext ctx;
   scene_->start(ctx);
+  start_volume_audio(false);
   dock_open(WindowKind::Game);
   Log::info("Entered Play mode. Changes will be reverted when you press Stop.");
 }
 
 void Editor::exit_play() {
   if (!playing_) return;
+  volume_audio_.reset();
   end_play_gizmo();  // a held handle belongs to the played scene, including when Stop comes from another window
   clip_before_.clear();  // (key edits are refused in Play; nothing of it belongs to the next step)
   play_ground_ = GroundGrid();  // (Locomotion's: gathered again at the next Play)
   playing_ = false;
   paused_ = false;
   render_job_wait("Play ended");  // (round 412: a render of the played scene)
+  vg124::stop_volumes(*scene_);
   scene_ = std::move(play_backup_);
   auto_colliders_.cancel();
   stable_ = scene_->clone();
@@ -6253,8 +6333,16 @@ void Editor::carry_vertex_groups(const Scene &before) {
     const MeshFilter *of = old ? old->mesh_filter() : nullptr;
     const Mesh *om = of && of->mesh && of->mesh.get() != mf->mesh.get() ? of->mesh.get() : nullptr;
     const MeshRenderer *mr = g.get<MeshRenderer>();
-    carry_shape_keys(mf->mesh, om, mr && !mr->edit_shape.empty());  // (round 406: the open shape's basis follows too)
-    carry_custom_normals(mf->mesh, om);
+    // A mirrored Reset XForm reverses face loops, changing topology_key without
+    // renumbering vertices. Reprojecting the old data would undo its transform.
+    // A subsequent topology edit changes the revision and still gets a transfer.
+    const auto it = applied_meshes_.find(g.id);
+    const bool applied = om && it != applied_meshes_.end() && it->second.uid == mf->mesh->uid.v &&
+                         it->second.version == mf->mesh->version && om->vert_count() == mf->mesh->vert_count();
+    const bool open = mr && !mr->edit_shape.empty();
+    if (!applied || open || mf->mesh->shape_keys.empty() || !meshops::shape_keys_fit(*mf->mesh))
+      carry_shape_keys(mf->mesh, om, open);
+    if (!applied || !mf->mesh->custom_normals_fit()) carry_custom_normals(mf->mesh, om);
     carry_colors(mf->mesh, om, g.id);  // (task 0525, ADR 0152)
     /* Groups that fit were kept by the operator (a move, a weld's remap, Mirror's and Array's copies, Join, a group
      * added or removed): leave them. Only groups an operator left the wrong size are mended from the mesh before. */

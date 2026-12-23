@@ -113,6 +113,68 @@ struct Panel {
 }  // namespace
 
 void run_version_control_tests() {
+  test("0975: filter changed paths without changing the index or hiding staged edits from review", [] {
+    Panel p;
+    auto normal = p.state().git_execute;
+    p.state().git_execute = [&](const git::Request &q, const std::atomic<bool> *cancel) {
+      auto r = normal(q, cancel);
+      r.entries.push_back({'M', 'M', "Assets/Both"});
+      r.entries.push_back({'?', '?', "Assets/New"});
+      return r;
+    };
+    if (!p.click("Refresh status") || !p.click("Staged 2") || !p.click("MM  Assets/Both")) return;
+    Recti r;
+    CHECK(!p.ed.button_rect_for_test("??  Assets/New", r));
+    if (!p.click("Unstaged 3")) return;
+    CHECK(p.state().selected.empty());
+    CHECK(p.ed.button_rect_for_test("MM  Assets/Both", r));
+    if (!p.click("??  Assets/New") || !p.click("Conflicts 1") || !p.click("UD  Assets/conflict.scene")) return;
+    p.state().message = "Both staged changes";
+    p.settle();
+    if (!p.click("Commit staged")) return;
+    CHECK(p.state().commit_files.size() == 2 && !p.last(git::Operation::Stage));
+    if (!p.click("Cancel confirmation") || !p.click("Branch  topic")) return;
+    CHECK(p.state().picker_open);
+    if (!p.click("Project Git")) return;
+    CHECK(!p.state().picker_open);
+  });
+  test("0975: project origin and current branch are explicit draft choices", [] {
+    Panel p;
+    if (!p.click("Branches and sync") || !p.click("GitHub tools") || !p.click("Draft PR") ||
+        !p.click("Use current branch") || !p.type("Pull request title", "Lighting") ||
+        !p.click("Review draft pull request")) return;
+    CHECK(p.github_calls.empty());
+    if (!p.click("Confirm GitHub action")) return;
+    CHECK(p.github_calls.size() == 1);
+    if (p.github_calls.empty()) return;
+    const auto &req = p.github_calls.back();
+    CHECK(req.op == gh::Op::Draft && req.repo_url == p.repo && req.branch == "topic");
+  });
+  test("0975: an existing unsupported origin cannot be replaced from setup", [] {
+    Panel p;
+    auto normal = p.state().git_execute;
+    p.state().git_execute = [&](const git::Request &q, const std::atomic<bool> *cancel) {
+      auto r = normal(q, cancel);
+      r.origin_url.clear();
+      r.has_origin = true;
+      return r;
+    };
+    p.state().setup_url = p.repo;
+    if (!p.click("Refresh status") || !p.click("Repository Setup") || !p.click("Preview repository setup")) return;
+    CHECK(p.state().pending && p.state().pending->origin_url.empty());
+    CHECK(p.github_calls.empty());
+  });
+  test("0975: show both the original failure and the failed status refresh", [] {
+    Panel p;
+    p.state().git_execute = [](const git::Request &q, const std::atomic<bool> *) {
+      git::Result result;
+      result.error = q.operation == git::Operation::Status ? "Status unavailable" : "Fetch refused";
+      return result;
+    };
+    if (!p.click("Branches and sync") || !p.click("Fetch") || !p.click("Confirm operation")) return;
+    CHECK(p.state().notice.find("Fetch refused") != std::string::npos);
+    CHECK(p.state().notice.find("Status unavailable") != std::string::npos);
+  });
   test("0861: review identifies staged versions, hovering and cancelling do not commit or push", [] {
     Panel p;
     auto &s = p.state();
@@ -409,5 +471,54 @@ void run_version_control_tests() {
     auto apply = p.last(git::Operation::ApplySetup);
     CHECK(apply && apply->confirmed && apply->origin_url == p.repo && apply->snapshot == "reviewed-setup");
     CHECK(p.github_calls.empty() && !p.last(git::Operation::Push));
+  });
+
+  test("0974: branch search reviews the exact origin ref and cancellation never switches", [] {
+    Panel p;
+    auto &s = p.state();
+    s.head_oid = std::string(40, 'a');
+    s.entries.clear();
+    s.has_origin = true;
+    s.branches = {{"topic", s.head_oid, "", false, true, false},
+                  {"lighting", s.head_oid, "", false, false, true},
+                  {"topic", s.head_oid, "", true, false, false},
+                  {"Art/Sky", s.head_oid, "", true, false, true}};
+    if (!p.click("Git  topic")) return;
+    CHECK(s.picker_open);
+    if (!p.click("Current  topic") || !p.click("Track origin/topic")) return;
+    CHECK(!s.pending);
+    if (!p.click("Remote  origin")) return;
+    Recti rect;
+    CHECK(!p.ed.button_rect_for_test("Track origin/Art/Sky", rect));
+    if (!p.type("Search branches", "sky")) return;
+    p.settle();
+    CHECK(!p.ed.button_rect_for_test("Switch to lighting", rect));
+    if (!p.click("Track origin/Art/Sky")) return;
+    CHECK(!s.picker_open && s.pending && s.pending->operation == git::Operation::SwitchBranch &&
+          s.pending->branch == "Art/Sky" && s.pending->remote_branch && s.pending->snapshot == "reviewed-index");
+    if (!p.click("Cancel confirmation")) return;
+    CHECK(!p.last(git::Operation::SwitchBranch) && !p.last(git::Operation::Fetch));
+  });
+
+  test("0974: local switch checks index and unsaved editor state and branch creation stays separate", [] {
+    Panel p;
+    auto &s = p.state();
+    s.head_oid = std::string(40, 'a');
+    s.branches = {{"lighting", s.head_oid, "", false, false, true}};
+    if (!p.click("Git  topic") || !p.click("Switch to lighting")) return;
+    CHECK(!s.pending);
+    s.entries.clear();
+    p.ed.mark_changed_for_test("unsaved edit");
+    p.settle();
+    if (!p.click("Switch to lighting")) return;
+    CHECK(s.pending && !s.pending->remote_branch && s.pending->branch == "lighting");
+    if (!p.click("Confirm operation")) return;
+    CHECK(p.ed.scene_dirty_for_test() && !p.last(git::Operation::SwitchBranch));
+    p.ed.clear_scene_dirty_for_test();
+    if (!p.click("Git  topic") || !p.type("New local branch", "art/night") || !p.click("Create from HEAD")) return;
+    CHECK(s.pending && s.pending->operation == git::Operation::CreateBranch && s.pending->branch == "art/night");
+    if (!p.click("Confirm operation")) return;
+    const auto *created = p.last(git::Operation::CreateBranch);
+    CHECK(created && created->confirmed && created->branch == "art/night" && !p.last(git::Operation::SwitchBranch));
   });
 }

@@ -66,6 +66,29 @@ void run_ac123_adaptive_tests() {
     CHECK_NEAR(volume, .985, 1e-6);
   });
 
+  test("Automatic fit budgets output as it grows beyond 64 boxes", [] {
+    // A continuous top beam above 66 separate pillars with 65 open gaps.
+    std::vector<Vec2> outline{{0, 0}};
+    for (int i = 1; i < 131; i += 2) {
+      const float x = float(i);
+      outline.insert(outline.end(), {{x, 0}, {x, 1}, {x + 1, 1}, {x + 1, 0}});
+    }
+    outline.insert(outline.end(), {{131, 0}, {131, 2}, {0, 2}});
+    auto in = prism(outline);
+    in.work_limit = 10000000;
+    const auto result = adaptive_fit(in);
+    CHECK(result.status == Status::Ready && result.compound.parts.size() > 64);
+    float volume = 0;
+    for (const auto &box : result.compound.parts)
+      volume += box.size.x * box.size.y * box.size.z;
+    CHECK_NEAR(volume, 197, 1e-6);
+    in.limit = 64;
+    refused(adaptive_fit(in), Status::BudgetExceeded);
+    in.limit = kMaxParts;
+    in.byte_limit = 64 * sizeof(Part);
+    refused(adaptive_fit(in), Status::BudgetExceeded);
+  });
+
   test("Adaptive fit refines a bevel while retaining coarse interior boxes", [] {
     auto in = bevel();
     auto coarse = adaptive_fit(in, {}, .5f);

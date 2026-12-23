@@ -31,6 +31,20 @@ struct TexOverride {
   bool active() const { return filter >= 0 || max_size > 0 || !mipmaps; }
 };
 
+// ADR 0207: edges in object space. Project onto the adjacent UV chart unfolded around the edge.
+struct MaterialContact {
+  Vec3 origin, along, across;
+  Vec2 uv, du, dv;
+  float extent, width;
+  uint32_t slot;
+};
+
+struct MaterialContacts {
+  std::vector<MaterialContact> edges;
+  std::vector<std::vector<uint32_t>> by_face;
+  bool active(const std::vector<MaterialPtr> *slots) const;
+};
+
 /* Geometry at a shading point (world space unless noted). */
 struct SurfacePoint {
   Vec3 position;
@@ -70,6 +84,11 @@ struct SurfacePoint {
   bool has_gi = false;
   float gi_sky = 1.0f;
   Vec3 gi_bounce;
+  Vec3 contact_dx, contact_dy;
+  const Mat4 *contact_normals = nullptr;
+  const MaterialContacts *contacts = nullptr;
+  const std::vector<MaterialPtr> *slots = nullptr;
+  uint32_t face = 0;
 };
 
 /* Material inputs after texture lookups. */

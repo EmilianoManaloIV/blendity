@@ -896,7 +896,7 @@ bool Editor::run_action(const std::string &id) {
     else last_op_open_ = !last_op_open_;
   }
   else if (id == "assets.refresh") {
-    project_listed_ = -100;
+    refresh_project_assets();
   }
   else if (id == "object.join") {
     if (edit_mode_) return false;

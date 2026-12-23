@@ -230,13 +230,24 @@ LIB_SRC="$LIB_SRC $EXTRA_C_SRC"  # (round 419: Tracy's client, when asked for)
 # Optional Auto Collider providers arrive in separate rounds.
 STRESS_SRC="stress/stress_main.cpp"
 TEST_SRC="$(ls tests/*.cpp)"
-for src in src/scene/ac123/*.cpp src/editor/ac123/*.cpp; do
+for src in src/scene/ac123/*.cpp src/editor/ac123/*.cpp src/{scene,editor,render}/vg124/*.cpp; do
   [ ! -f "$src" ] || LIB_SRC+=" $src"
 done
-for src in tests/ac123/test_*.cpp; do
+for src in tests/ac123/test_*.cpp tests/vg124/{journeys,baked,accessibility}/*.cpp; do
   [ ! -f "$src" ] || TEST_SRC+=" $src"
 done
 [ ! -f stress/ac123/stress_ac123.cpp ] || STRESS_SRC+=" stress/ac123/stress_ac123.cpp"
+
+for src in stress/vg124/*.cpp; do
+  [ ! -f "$src" ] || STRESS_SRC+=" $src"
+done
+FLAGS+=" -I$OBJ"
+for src in tests/vg124/test_[0-9][0-9][0-9][0-9].cpp; do
+  [ -f "$src" ] || continue
+  TEST_SRC+=" $src"
+  id="${src##*_}"
+  echo "VG124_TEST(${id%.cpp})"
+done > "$OBJ/vg124_groups.inc"
 
 # The Workshop rounds land their *.cpp providers separately. Recompile the
 # two dispatch tables when a provider appears or disappears in this tree.
@@ -260,11 +271,11 @@ compile() {  # src -> object path (only rebuilds when the source or any header i
   local newest_header
   newest_header="$(ls -t src/*/*.h src/*/*/*.h extern/*.hh 2>/dev/null | head -1)"  # (src/render/optix/: the committed PTX)
   case "$src" in  # (round 512: a test or stress source also depends on its own headers - a helper changed there left its objects stale)
-    tests/*) newest_header="$(ls -t "$newest_header" tests/*.h tests/fixtures/*.h 2>/dev/null | head -1)" ;;
-    stress/*) newest_header="$(ls -t "$newest_header" stress/*.inc tests/fixtures/*.h 2>/dev/null | head -1)" ;;
+    tests/*) newest_header="$(ls -t "$newest_header" tests/*.h tests/vg124/*.h tests/vg124/*/*.h tests/fixtures/*.h 2>/dev/null | head -1 || true)" ;;
+    stress/*) newest_header="$(ls -t "$newest_header" stress/*.inc stress/vg124/*.h tests/fixtures/*.h 2>/dev/null | head -1 || true)" ;;
   esac
   local dispatch_dependency=""
-  case "$src" in src/scene/source_content.cpp|tests/test_main.cpp|tests/ac123/test_build.cpp|stress/stress_main.cpp) dispatch_dependency="$SOURCE_ROUNDS" ;; esac
+  case "$src" in src/scene/source_content.cpp|tests/test_main.cpp|tests/ac123/test_build.cpp|tests/vg124/test_1013.cpp|stress/stress_main.cpp) dispatch_dependency="$SOURCE_ROUNDS" ;; esac
   if [ ! -f "$obj" ] || [ "$src" -nt "$obj" ] || [ "$newest_header" -nt "$obj" ] || [ "$dispatch_dependency" -nt "$obj" ]; then
     local extra=""
     case "$src" in *.mm) extra="-fobjc-arc" ;; esac

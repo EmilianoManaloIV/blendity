@@ -1420,6 +1420,7 @@ const RenderMesh &Mesh::render_mesh(bool force_flat) const {
   if (skin_pose)
     if (const RenderMesh *posed = skinned_render_mesh(ci, force_flat, false)) return *posed;
   if (cache_version_[ci] == version && cache_deform_[ci] == deform_version && !cache_skinned_[ci]) return cache_[ci];
+  cache_[ci].contacts = deform_version ? nullptr : contacts;
   /* Only the positions changed since the build (a deform, an Edit Mode drag): follow them in place (ADR 0034). */
   const uint64_t topo = topology_serial();
   if (cache_version_[ci] != 0 && cache_topo_[ci] == topo && cache_flat_[ci] == flat && update_in_place(ci, flat)) {
@@ -2590,6 +2591,39 @@ void triangulate(Mesh &m) {
 void flip_normals(Mesh &m) {
   for (size_t f = 0; f < m.face_count(); f++) reverse_face(m, f);
   m.touch();
+}
+
+bool apply_rotation_scale(MeshPtr &mesh, Quat rotation, Vec3 scale) {
+  if (!mesh) return false;
+  for (int i = 0; i < 3; ++i)
+    if (!finite_bits(scale[i]) || scale[i] == 0) return false;
+  const Mat4 rs = Mat4::trs(Vec3(0), rotation, scale);
+  for (float value : rs.m)
+    if (!finite_bits(value)) return false;
+
+  Mesh &m = *mesh_make_mutable(mesh);
+  for (Vec3 &p : m.positions) p = rs.point(p);
+  for (ShapeKey &k : m.shape_keys)
+    for (Vec3 &d : k.delta) d = rs.dir(d);
+  if (m.custom_normals_fit()) {
+    for (Vec3 &n : m.custom_normals) {
+      // A zero normal requests the face normal (Mesh::corner_normals).
+      const float len = length(n);
+      if (!finite_bits(len) || len <= 1e-12f) {
+        n = {};
+        continue;
+      }
+      // (R S)^-T = R S^-1. Divide in double so a small but valid axis
+      // cannot overflow the squared length used for normalization.
+      const double x = double(n.x) / scale.x, y = double(n.y) / scale.y, z = double(n.z) / scale.z;
+      const double norm = std::sqrt(x*x + y*y + z*z);
+      n = rotation.rotate({float(x/norm), float(y/norm), float(z/norm)});
+    }
+  }
+  const bool mirrored = (scale.x < 0) ^ (scale.y < 0) ^ (scale.z < 0);
+  if (mirrored) flip_normals(m);  // also reverses UVs and corner colours
+  else m.touch();
+  return true;
 }
 
 /* Seams and sharp edges follow their vertices to new indices. */

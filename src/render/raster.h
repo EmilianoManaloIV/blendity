@@ -37,6 +37,7 @@ struct RenderMesh {
   std::vector<uint32_t> indices;    // 3 per triangle
   std::vector<uint32_t> tri_face;   // source polygon per triangle
   std::vector<uint16_t> tri_material;  // material slot per triangle
+  std::shared_ptr<const MaterialContacts> contacts;  // live Blockout only (ADR 0207)
   std::vector<uint32_t> tri_corner;    // 3 per triangle: the mesh corner each came from (lightmap UVs)
   AABB bounds;
   /* Different for every build (never reused, unlike a pointer + version after a free), so caches of

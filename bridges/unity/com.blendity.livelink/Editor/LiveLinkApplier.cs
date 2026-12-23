@@ -34,6 +34,7 @@ namespace Blendity.LiveLink
         {
             var go = GameObject.Find(RootName) ?? new GameObject(RootName);
             root = go.transform;
+            IndexVolumes();
             foreach (var link in go.GetComponentsInChildren<BlendityLink>(true))
             {
                 Objects[link.Id] = link.gameObject;  // (from an earlier session: the next sync updates them)
@@ -56,7 +57,8 @@ namespace Blendity.LiveLink
             var j = m.Json;
             switch (t)
             {
-                case "sync": ResetColliderSets(); ResetLightmaps(); seen = new HashSet<long>(); Playing = j.GetBool("playing"); EnsureSceneDescriptor(); break;
+                case "vg1": OnVolumeGroup(m); break;
+                case "sync": ResetVolumeGroups(); ResetColliderSets(); ResetLightmaps(); seen = new HashSet<long>(); Playing = j.GetBool("playing"); EnsureSceneDescriptor(); break;
                 case "sync_end": EndSync(); break;
                 case "play": Playing = j.GetBool("playing"); break;
                 case "object": OnObject(j); break;
@@ -240,6 +242,7 @@ namespace Blendity.LiveLink
             if (Objects.TryGetValue(id, out go) && go != null)
             {
                 ClearPage(go);
+                InvalidateVolumes(go, true);
                 RetireColliders(go, id);
                 Destroy(go);
                 MeshSceneChanged(root.gameObject);
