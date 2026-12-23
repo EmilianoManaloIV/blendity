@@ -40,7 +40,7 @@ namespace Blendity.LiveLink
 
         internal sealed class Input
         {
-            public string Pipeline = "builtin", Alpha = "OPAQUE";
+            public string Name = "", Pipeline = "builtin", Alpha = "OPAQUE";
             public float Metallic, Roughness = .5f, Cutoff = .5f, Height, Mid = .5f;
             public Color Base = Color.white, Emission = Color.black;
             public bool DoubleSided, Toon;
@@ -71,7 +71,7 @@ namespace Blendity.LiveLink
 
         static bool Same(Input a, Input b)
         {
-            return a.Pipeline == b.Pipeline && a.Alpha == b.Alpha && a.Metallic == b.Metallic &&
+            return a.Name == b.Name && a.Pipeline == b.Pipeline && a.Alpha == b.Alpha && a.Metallic == b.Metallic &&
                 a.Roughness == b.Roughness && a.Cutoff == b.Cutoff && a.Height == b.Height && a.Mid == b.Mid &&
                 a.Base.Equals(b.Base) && a.Emission.Equals(b.Emission) && a.DoubleSided == b.DoubleSided &&
                 a.Toon == b.Toon && a.Scale.Equals(b.Scale) && a.Offset.Equals(b.Offset) &&
@@ -104,7 +104,7 @@ namespace Blendity.LiveLink
                 }
                 var shader = Shader.Find(ShaderName(input.Pipeline));
                 if (!shader || !shader.isSupported) throw new FormatException("Install the active pipeline Lit shader.");
-                var material = new Material(shader) { name = "Blendity surface " + key };
+                var material = new Material(shader) { name = string.IsNullOrWhiteSpace(input.Name) ? "Blendity surface " + key : input.Name };
                 staged.Add(material);
                 report = Configure(material, input, staged);
                 entries[key] = new Entry { Source = input, Value = material, Shader = shader, Report = report };
@@ -330,6 +330,10 @@ namespace Blendity.LiveLink
         bool Translate1093(int key, Json data)
         {
             var input = Read1093(data);
+            // Explicit surface updates may omit the name carried by the original material.
+            input.Name = data.GetString("name", "");
+            if (string.IsNullOrWhiteSpace(input.Name) && materialMsgs.TryGetValue(key, out Json source))
+                input.Name = source.GetString("name", "");
             translated1093.TryGetValue(key, out Material previous);
             if (!profiles1093.TryGet(key, input, previous, out Material next, out report1093)) return false;
             translated1093[key] = next;

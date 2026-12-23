@@ -169,7 +169,7 @@ namespace Blendity.LiveLink.Tests
                         var data = TwoSubmeshes();
                         var writer = new BinaryWriter(stream);
                         writer.Write(Encoding.UTF8.GetBytes(
-                            "{\"t\":\"material\",\"key\":1,\"gltf\":{\"pbrMetallicRoughness\":{\"roughnessFactor\":0.25}}}\n" +
+                            "{\"t\":\"material\",\"key\":1,\"name\":\"Office Ceiling\",\"gltf\":{\"pbrMetallicRoughness\":{\"roughnessFactor\":0.25}}}\n" +
                             "{\"t\":\"object\",\"id\":42,\"kind\":\"mesh\",\"materials\":[1,1]}\n" +
                             "{\"t\":\"mesh\",\"id\":42,\"verts\":6,\"bin\":" + data.Length + "}\n"));
                         writer.Write(data);
@@ -227,7 +227,7 @@ namespace Blendity.LiveLink.Tests
                             Assert.AreEqual(Vector3.one * 7, go.GetComponent<BoxCollider>().size);
                             Assert.AreSame(local, mats[0]);
                         }
-                        StringAssert.StartsWith("Blendity surface", mats[1].name);
+                        Assert.AreEqual("Office Ceiling", mats[1].name);
                         Assert.AreEqual(.875f, mats[1].GetFloat(a.Pipeline == "builtin" ? "_Glossiness" : "_Smoothness"), .001f);
                         if (pass == 0)
                         {
