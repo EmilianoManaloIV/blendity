@@ -13,6 +13,19 @@ const BUDGET_MS := 20.0
 const WATCH_SECONDS := 2.0
 const CONNECT_SECONDS := 0.5
 
+const MODULES := ["materials", "lighting", "bake", "render_profile", "capture", "return_edits"]
+var profile_status := ""
+var peer_id := ""
+var binding := {}
+var _sessions := {}
+var _handlers := {}
+var _stage = null
+var _holder: Node
+var _expected := 0
+var _synced := false
+var _switching := false
+var _reconnect := false
+var _stage_bytes := 0
 var peer: StreamPeerTCP = null
 var stream = Stream.new()
 var applier = null
@@ -57,12 +70,28 @@ func disconnect_link(why := "Not connected") -> void:
 	if peer != null:
 		peer.disconnect_from_host()
 	peer = null
+	_cancel_stage()
+	_reset_features()
+	_sessions.clear()
+	_handlers.clear()
+	_synced = false
+	peer_id = ""
+	profile_status = ""
 	stream = Stream.new()
 	if applier != null:
 		applier.volumes.pending.clear()
 		applier.volumes.latest.clear()
 	_pending_since = -1.0
 	status = why
+
+
+func change_scene(scene: Node) -> void:
+	disconnect_link("Another scene is open: connecting it")
+	_switching = false
+	_reconnect = false
+	applier = null
+	scene_parent = scene
+	scene_owner = scene
 
 
 func hold() -> void:
@@ -88,7 +117,13 @@ func _finish_connect() -> void:
 	if st == StreamPeerTCP.STATUS_CONNECTED:
 		_pending_since = -1.0
 		peer.set_no_delay(true)
-		peer.put_data(Discovery.hello("Godot %s" % Engine.get_version_info().get("string", "")))
+		if not _can_adopt():
+			hold()
+			status = "Rename the unrelated Blendity Live Link node before connecting."
+			return
+		if peer.put_data(_hello()) != OK:
+			disconnect_link("Live Link handshake failed")
+			return
 		stream = Stream.new()
 		applier = Applier.new(scene_parent, scene_owner)
 		messages = 0
@@ -102,6 +137,10 @@ func _finish_connect() -> void:
 
 ## Once a frame: the watch while not connected, a pending connection, then messages for at most 20 ms.
 func poll() -> void:
+	if not is_instance_valid(scene_parent):
+		if peer != null:
+			disconnect_link("Open a scene to connect")
+		return
 	if peer == null:
 		if auto_connect and not held and _now() >= _next_watch and scene_parent != null:
 			_next_watch = _now() + WATCH_SECONDS
@@ -110,18 +149,33 @@ func poll() -> void:
 	if _pending_since >= 0.0:
 		_finish_connect()
 		return
+	if not is_instance_valid(applier.root) or applier.root.get_parent() != scene_parent:
+		hold()
+		return
 	_drain()
-	applier.flush()  # (review 378: the skins posed once for the batch)
+	if connected() and _synced and _stage == null:
+		applier.flush()
 
 
 func _drain() -> void:
 	var start := Time.get_ticks_usec()
-	while (Time.get_ticks_usec() - start) / 1000.0 < BUDGET_MS:
+	var remaining := 128
+	while remaining > 0 and (Time.get_ticks_usec() - start) / 1000.0 < BUDGET_MS:
 		var m = stream.next_message()
 		if m != null:
-			applier.apply(m[0], m[1])
+			remaining -= 1
+			if not receive(m[0], m[1]):
+				if _reconnect and peer.get_connected_port() > 0:
+					_reconnect = false
+					connect_to(peer.get_connected_port())
+				else:
+					disconnect_link("Invalid Live Link snapshot. Waiting for a fresh sync.")
+				return
 			messages += 1
 			continue
+		if not stream.error.is_empty():
+			disconnect_link(stream.error)
+			return
 		if not _read():
 			return
 
@@ -141,3 +195,187 @@ func _read() -> bool:
 		return false
 	stream.feed(got[1])
 	return true
+
+
+func _can_adopt() -> bool:
+	var old := scene_parent.get_node_or_null(Applier.ROOT_NAME)
+	if old == null:
+		return true
+	if not old is Node3D:
+		return false
+	if old.has_meta("blendity_link"):
+		return true
+	for child in old.get_children():
+		if child.has_meta("blendity_id") or (child is WorldEnvironment and child.name == Applier.WORLD_NAME):
+			return true
+	return false
+
+
+static func _renderer() -> String:
+	if RenderingServer.has_method("get_current_rendering_method"):
+		return str(RenderingServer.call("get_current_rendering_method"))
+	return "unknown"
+
+
+func _hello() -> PackedByteArray:
+	var legacy := Discovery.hello("Godot %s" % Engine.get_version_info().get("string", ""))
+	var offer: Dictionary = JSON.parse_string(legacy.get_string_from_utf8())
+	peer_id = "godot-%d-%d" % [get_instance_id(), Time.get_ticks_usec()]
+	var renderer := _renderer()
+	var features := PackedStringArray()
+	for module in MODULES:
+		var handler = Applier.optional_module(module)
+		if handler == null or not handler.has_method("ll125_features") or not handler.has_method("ll125_receive"):
+			continue
+		var supported: Dictionary = handler.ll125_features(renderer)
+		for key in supported:
+			if supported[key] == 1 and _token(key, 32) and not _handlers.has(key) and key != "transport":
+				_handlers[key] = handler
+				features.append(key + "=1")
+	offer.ll125 = "1|%s|ready|%s" % [peer_id, ",".join(features)]
+	var line := (JSON.stringify(offer) + "\n").to_utf8_buffer()
+	if line.size() > 512:
+		_handlers.clear()
+		peer_id = ""
+		profile_status = renderer + " · legacy (offer too long)"
+		return legacy
+	profile_status = renderer + " · legacy until negotiated"
+	return line
+
+
+static func _token(value, limit: int, scene := false) -> bool:
+	if not value is String or value.is_empty() or value.length() > limit:
+		return false
+	for c in value:
+		if c in "_-" or (not scene and c in ".:"):
+			continue
+		if not (c >= "0" and c <= "9" or c >= "a" and c <= "z" or c >= "A" and c <= "Z"):
+			return false
+	return true
+
+
+func _reset_features() -> void:
+	for handler in _handlers.values():
+		if handler.has_method("ll125_reset"):
+			handler.ll125_reset()
+	if applier != null and applier.mesh_assets != null:
+		applier.mesh_assets.ll125_reset()
+	binding.clear()
+
+
+func _announce(j: Dictionary) -> bool:
+	if peer_id.is_empty() or j.get("peer") != peer_id or j.get("v") != 1 or not j.ready is bool:
+		return true
+	if not _token(j.get("scene"), 128, true) or not _token(j.get("session"), 64):
+		return true
+	if _sessions.has(j.session):
+		return true
+	if not _sessions.is_empty():
+		# Ready peers get only deltas on a sender scene change. A new socket
+		# requests the full snapshot, including unchanged IDs in the new scene.
+		_switching = true
+		_reconnect = true
+		return false
+	_sessions[j.session] = true
+	var renderer := _renderer()
+	if not j.ready or _handlers.is_empty():
+		profile_status = renderer + " · legacy only"
+		return true
+	binding = {"peer":peer_id, "scene":j.scene, "session":j.session}
+	profile_status = renderer + " · " + ", ".join(PackedStringArray(_handlers.keys()))
+	return true
+
+
+func _cancel_stage() -> void:
+	_stage = null
+	if is_instance_valid(_holder):
+		_holder.free()
+	_holder = null
+
+
+func _commit_stage() -> void:
+	_stage.flush()
+	var incoming: String = _stage.root.get_meta("blendity_scene")
+	var previous: String = str(applier.root.get_meta("blendity_scene", incoming))
+	applier.transfer_local(_stage, not _switching and previous == incoming)
+	_switching = false
+	var old: Node = applier.root
+	scene_parent.remove_child(old)
+	old.queue_free()
+	applier = _stage
+	_holder.remove_child(applier.root)
+	scene_parent.add_child(applier.root)
+	applier.owner_node = scene_owner
+	applier._own_tree(applier.root)
+	_cancel_stage()
+	_synced = true
+
+
+static func _integer(value, minimum: int, maximum: int) -> bool:
+	return (value is float or value is int) and value >= minimum and value <= maximum and int(value) == value
+
+
+## False means abandon the connection. Never replay the tail of a failed snapshot as deltas.
+func receive(j: Dictionary, bin: PackedByteArray) -> bool:
+	var t = j.get("t")
+	if t == "ll125" and j.has("ready"):
+		return _announce(j)
+	if t == "sync":
+		if _stage != null or not _integer(j.get("objects"), 0, 100000):
+			return false
+		_expected = int(j.objects)
+		_stage_bytes = 0
+		_holder = Node.new()
+		_stage = Applier.new(_holder)
+		_stage.root.set_meta("blendity_scene", str(j.get("scene", "")))
+	if _stage != null:
+		_stage_bytes += stream.frame_bytes
+		if _stage_bytes > (256 << 20):
+			return false
+	var target = _stage if _stage != null else applier
+	if _stage == null and not _synced:
+		return t != "sync_end"
+	if t == "ll125" or str(t).begins_with("ll125_"):
+		if binding.is_empty() or j.get("peer") != peer_id or j.get("scene") != binding.scene or j.get("session") != binding.session:
+			return true
+		var feature = j.get("feature")
+		if t == "ll125_material" and feature == null:
+			feature = "materials"
+		if t == "ll125_material" and feature != "materials":
+			return true
+		if _handlers.has(feature) and j.get("v", 1) == 1 and j.get("version", 1) == 1:
+			if t == "ll125_material":
+				_apply_material(target, j, bin)
+			else:
+				_handlers[feature].ll125_receive(target, j, bin)
+		return true
+	if t == "object":
+		if not _integer(j.get("id"), 1, 9007199254740991):
+			return false
+		if _stage != null and (target.objects.size() >= _expected or target.objects.has(int(j.id))):
+			return false
+	if t == "sync_end" and (_stage == null or target.objects.size() != _expected):
+		return false
+	target.apply(j, bin)
+	if t == "mesh" and target.mesh_assets != null:
+		target.mesh_assets.ll125_applied(target, j)
+	if t == "sync_end":
+		_commit_stage()
+	for handler in _handlers.values():
+		if handler.has_method("ll125_applied"):
+			handler.ll125_applied(target, j)
+	return true
+
+
+func _apply_material(target, j: Dictionary, bin: PackedByteArray) -> void:
+	if not _integer(j.get("id"), 1, 2147483647) or not _integer(j.get("surface"), 0, 2147483647):
+		return
+	var node := target._alive(int(j.id)) as MeshInstance3D
+	var index := int(j.surface)
+	if node == null or index >= node.get_surface_override_material_count():
+		return
+	var old := node.get_surface_override_material(index)
+	_handlers.materials.ll125_receive(target, j, bin)
+	var current := node.get_surface_override_material(index)
+	if current != null and current != old:
+		current.set_meta("blendity_material", true)

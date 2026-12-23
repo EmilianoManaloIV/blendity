@@ -8,6 +8,8 @@ extends RefCounted
 const Glb := preload("link_glb.gd")
 const ROOT_NAME := "Blendity Live Link"
 
+var mesh_assets = optional_module("mesh_assets")
+var local_surfaces := {}
 var volumes := preload("link_volumes.gd").new()
 var ac := preload("link_colliders.gd").new()
 var root: Node3D
@@ -33,12 +35,21 @@ var playing := false
 var counts := {}
 
 
+static func optional_module(module: String):
+	var path := "res://addons/blendity_livelink/%s.gd" % module
+	if not ResourceLoader.exists(path):
+		return null
+	var script := load(path) as Script
+	return script.new() if script != null and script.can_instantiate() else null
+
+
 func _init(parent: Node, owner: Node = null) -> void:
 	owner_node = owner
 	root = parent.get_node_or_null(ROOT_NAME)
 	if root == null:
 		root = Node3D.new()
 		root.name = ROOT_NAME
+		root.set_meta("blendity_link", true)
 		parent.add_child(root)
 		_own(root)
 	_adopt(root)
@@ -238,7 +249,7 @@ func _reparent(id: int) -> void:
 		to = _alive(pid)
 		if to == null:
 			return  # (its parent comes later)
-	if n.get_parent() == to:
+	if to == n or n.is_ancestor_of(to) or n.get_parent() == to:
 		return
 	var keep := n.transform
 	n.get_parent().remove_child(n)
@@ -276,16 +287,19 @@ func _remove(id: int) -> void:
 	volumes.invalidate(id)
 	var n := _alive(id)
 	if n != null:
+		_move_children(n, root, false)
 		for c in n.get_children():  # (children of a deleted parent wait at the root for their own delete)
 			if c.has_meta("blendity_id"):
 				var keep: Transform3D = c.transform
 				n.remove_child(c)
 				root.add_child(c)
+				_own_tree(c)
 				c.transform = keep
 				_check_collision_scale(c)
 		n.get_parent().remove_child(n)
 		n.free()
 	objects.erase(id)
+	local_surfaces.erase(id)
 	kinds.erase(id)
 	parents.erase(id)
 	slots.erase(id)
@@ -306,7 +320,8 @@ func _on_mesh(j: Dictionary, bin: PackedByteArray) -> void:
 	var g := Glb.new()
 	if not g.read(bin):
 		return
-	n.mesh = g.build(j.get("shapes", []))
+	var shapes = j.get("shapes", [])
+	n.mesh = g.build(shapes)
 	meshes[id] = g
 	topology[id] = "%s/%s" % [str(j.get("topology", 0)), str(j.get("verts", 0))]
 	_assign_materials(id)
@@ -342,7 +357,13 @@ func _assign_materials(id: int) -> void:
 	for s in n.mesh.get_surface_count():
 		var slot: int = g.slots[s] if g != null and s < g.slots.size() else s
 		var key := keys[clampi(slot, 0, keys.size() - 1)] if keys.size() > 0 else 0
-		n.set_surface_override_material(s, materials.get(key))
+		var old: Material = n.get_surface_override_material(s)
+		if local_surfaces.get(id, {}).has(s):
+			n.set_surface_override_material(s, local_surfaces[id][s])
+			continue
+		if old == null or _managed_material(old):
+			n.set_surface_override_material(s, materials.get(key))
+	local_surfaces.erase(id)
 	_lod_materials(id)  # (round 380: its levels wear the same)
 
 
@@ -351,6 +372,7 @@ func _on_material(j: Dictionary) -> void:
 	var m: StandardMaterial3D = materials.get(key)
 	if m == null:
 		m = StandardMaterial3D.new()
+		m.set_meta("blendity_material", true)
 		materials[key] = m
 	m.resource_name = str(j.get("name", "Material"))
 	material_msgs[key] = j
@@ -1055,3 +1077,57 @@ func _on_set(j: Dictionary) -> void:
 		push_warning(label + result + " " + ac.error)
 	else:
 		print(label + result)
+
+
+static func _managed_material(material: Material) -> bool:
+	# Before 1.2.5 even non-toon linked materials got an empty toon tag.
+	return material.has_meta("blendity_material") or material.has_meta("blendity_toon")
+
+
+# Called only once a complete replacement is available. Mesh payloads may
+# arrive after sync_end, so hold local surface choices until their first bind.
+func transfer_local(next, same_scene: bool) -> void:
+	_move_children(root, next.root, same_scene)
+	for id in objects.keys():
+		var old := _alive(id)
+		if old == null:
+			continue
+		var replacement: Node3D = next._alive(id) if same_scene else null
+		_move_children(old, replacement if replacement != null else next.root, replacement != null)
+		if not old is MeshInstance3D or not replacement is MeshInstance3D:
+			continue
+		replacement.material_override = old.material_override
+		replacement.material_overlay = old.material_overlay
+		var keep: Dictionary = local_surfaces.get(id, {})
+		for index in old.get_surface_override_material_count():
+			var material: Material = old.get_surface_override_material(index)
+			if material != null and not _managed_material(material):
+				keep[index] = material
+		if not keep.is_empty():
+			next.local_surfaces[id] = keep
+			next._assign_materials(id)
+
+
+func _move_children(source: Node, destination: Node, overrides := true) -> void:
+	for child in source.get_children():
+		if child.has_meta("blendity_id"):
+			continue
+		var managed := child.has_meta(PART) or child.has_meta("blendity_lighting") or child.has_meta("blendity_analytic")
+		managed = managed or child.get_script() == preload("volumes/runtime.gd")
+		managed = managed or (child is Skeleton3D and child.name == SKELETON_NAME)
+		managed = managed or (child is AnimationPlayer and child.name == PLAYER_NAME)
+		managed = managed or (child is WorldEnvironment and child.name == WORLD_NAME)
+		if managed and (not overrides or not child.get_meta("blendity_override", false)):
+			continue
+		if managed:
+			for fresh in destination.get_children():
+				if fresh.has_meta("blendity_id"):
+					continue
+				if fresh is Light3D and child is Light3D and (fresh.has_meta(PART) or fresh.has_meta("blendity_lighting")):
+					fresh.free()
+				elif fresh is WorldEnvironment and child is WorldEnvironment and fresh.name == WORLD_NAME:
+					fresh.free()
+		source.remove_child(child)
+		destination.add_child(child, true)
+		if destination == root:
+			_own_tree(child)

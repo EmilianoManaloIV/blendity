@@ -76,9 +76,7 @@ func _build_dock() -> void:
 func _on_scene_changed(root: Node) -> void:
 	if client.scene_parent == root:
 		return
-	client.disconnect_link("Another scene is open: connecting it")
-	client.scene_parent = root
-	client.scene_owner = root
+	client.change_scene(root)
 
 
 func _on_auto_toggled(on: bool) -> void:
@@ -104,8 +102,9 @@ func _on_button() -> void:
 
 
 func _process(_delta: float) -> void:
+	_on_scene_changed(EditorInterface.get_edited_scene_root())
 	client.poll()
 	button.text = "Disconnect" if client.peer != null else "Connect"
-	status_label.text = client.status
+	status_label.text = client.status + "\n" + client.profile_status
 	var a = client.applier
 	counts_label.text = "" if a == null else "%d messages, %d objects%s" % [client.messages, a.objects.size(), " - Blendity is in Play mode" if a.playing else ""]
