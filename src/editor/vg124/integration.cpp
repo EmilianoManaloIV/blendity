@@ -20,6 +20,7 @@ void open_editor(Editor &editor, EditorPage page, GroupId active) {
 void close_editor(Editor &editor) {
   auto &state = editor_state(editor);
   if (!state.open) return;
+  if (editor.volume_auditioning()) editor.toggle_volume_audition();
   cancel_generate(state.generate);
   cancel_pick(state.pick);
   state.open = state.focus = false;
@@ -55,7 +56,14 @@ void draw_editor(Editor &editor, ui::Context &u, Recti r) {
   if (previous == EditorPage::Pick && (state.page != previous || !editor.volume_editable()))
     cancel_pick(state.pick);
   if (u.button(cell(2, 0), "Overlay", state.overlay)) state.overlay = !state.overlay;
-  u.label(cell(2, 1), "Volumes", u.theme.text_dim, ui::Align::Center);
+  if (state.page == EditorPage::Inspector && editor.volume_editable()) {
+    if (u.button(cell(2, 1), editor.volume_auditioning() ? "Stop audio" : "Audition"))
+      editor.toggle_volume_audition();
+    u.tooltip("Preview one second of audio at the active camera. Map WAV files in ProjectSettings/VolumeAudio.json.");
+  } else {
+    if (editor.volume_auditioning()) editor.toggle_volume_audition();
+    u.label(cell(2, 1), "Volumes", u.theme.text_dim, ui::Align::Center);
+  }
   if (u.button(cell(2, 2), "Close")) close_editor(editor);
   r.y += 3 * row;
   r.h -= 3 * row;

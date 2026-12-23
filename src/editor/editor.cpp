@@ -4,6 +4,7 @@
 #include "../scene/budget.h"
 #include "editor.h"
 #include "../scene/vg124/runtime.h"
+#include "vg124/volume_audio_output.h"
 #include "../core/project_files.h"
 #include "editor_collaboration.h"
 #include "../core/collab_project.h"
@@ -86,6 +87,7 @@ Editor::Editor() = default;
 static Editor *g_eval_hook_owner = nullptr;  // (round 413: the editor GameObject::slow_eval_hook reaches)
 
 Editor::~Editor() {
+  volume_audio_.reset();
   version_control_.reset();
   collaboration_.reset();
   livelink_remove_discovery();  // (task 0274: the bridges stop finding a Blendity that is gone)
@@ -762,6 +764,7 @@ void Editor::frame_body(std::vector<Event> &events) {
       step_requested_ = false;
     }
   }
+  if (playing_ && volume_audio_) volume_audio_->tick(*scene_, paused_);
   /* Locomotion's legs on the moved characters (task 0127), then IK after scripts move the targets, before anything
    * draws (task 0048); unchanged inputs cost a hash per chain. */
   if (play_dt > 0.0f && assist_on(Assist::Locomotion)) locomotion::step(*scene_, play_dt, play_ground_);
@@ -796,6 +799,11 @@ void Editor::frame_body(std::vector<Event> &events) {
   hci_log_poll();  // (the study's log, when asked for)
 
   ui_.begin_frame(&fb_, now);
+  if (volume_auditioning()) {
+    if (now_seconds() >= volume_audio_->deadline) volume_audio_.reset();
+    else if (ui_.next_wakeup <= 0 || volume_audio_->deadline < ui_.next_wakeup)
+      ui_.next_wakeup = volume_audio_->deadline;
+  }
   begin_card_frame();  // (task 0193: whether the card presents this window this frame)
   auto_generate_step();  // after begin_frame: its wake-up time must survive to the run loop
   /* While a GPU opens in the background, wake a few times a second so a waiting view takes it (task 0037; after
@@ -2722,6 +2730,7 @@ void Editor::restore_state(UndoState s, std::vector<UndoState> &into, const char
   vg124::cancel_pick(volumes_.pick);
   vg124::cancel_generate(volumes_.generate);
   ++notice_revision_;
+  volume_audio_.reset();
   scene_ = std::move(s.scene);
   // Undo and Redo restore components, but the Rigging window keeps its pending choices.
   for (auto &row : spring_.found) {
@@ -2781,6 +2790,7 @@ void Editor::redo() {
 
 // A replacement can land before the previous scene's end-of-frame Undo commit.
 void Editor::reset_scene_history() {
+  volume_audio_.reset();
   applied_meshes_.clear();
   auto_colliders_.reset_document();
   vg124::cancel_pick(volumes_.pick);
@@ -5434,6 +5444,36 @@ int Editor::startup_check() {
   return 0;
 }
 
+bool Editor::volume_auditioning() const {
+  return volume_audio_ && volume_audio_->preview;
+}
+
+void Editor::toggle_volume_audition() {
+  if (playing_) return;
+  if (volume_auditioning()) volume_audio_.reset();
+  else start_volume_audio(true);
+}
+
+void Editor::start_volume_audio(bool preview) {
+  if (!preview && scene_->volume_groups.groups.empty()) return;
+  auto output = std::make_shared<vg124::VolumeAudioOutput>();
+  std::string why;
+  if (!vg124::load_volume_audio(project_root_, output->project, why)) {
+    if (preview) toast(LogLevel::Warning, why.empty() ? "Map WAV clips in ProjectSettings/VolumeAudio.json." : why);
+    else if (!why.empty()) Log::warn("%s", why.c_str());
+    return;
+  }
+  if (preview) {
+    GameObject *camera = nullptr;
+    main_camera(*scene_, &camera);
+    if (!camera) return toast(LogLevel::Warning, "Enable a camera to audition volume audio.");
+    const vg124::Point listener{camera->id, camera->world_position(), vg124::Target::Listener};
+    if (!output->audition(*scene_, listener, why)) return toast(LogLevel::Warning, why);
+    ui_.redraw = true;
+  }
+  volume_audio_ = std::move(output);
+}
+
 void Editor::enter_play() {
   sketch_xf_settle();  // (re-check 389: Play clones the scene - a transform is kept first)
   export_waits_drop("Play started (the jobs it waited for are stopped)");  // (review 354)
@@ -5455,6 +5495,7 @@ void Editor::enter_play() {
   vg124::cancel_pick(volumes_.pick);
   vg124::cancel_generate(volumes_.generate);
   volumes_.trace = {};
+  volume_audio_.reset();
   play_backup_ = scene_->clone();
   spring::reset(*scene_);  // (the springs start from the pose Play starts in)
   play_ground_ = assist_on(Assist::Locomotion) ? locomotion::ground_for(*scene_) : GroundGrid();
@@ -5464,12 +5505,14 @@ void Editor::enter_play() {
   last_play_tick_ = now_seconds();
   PlayContext ctx;
   scene_->start(ctx);
+  start_volume_audio(false);
   dock_open(WindowKind::Game);
   Log::info("Entered Play mode. Changes will be reverted when you press Stop.");
 }
 
 void Editor::exit_play() {
   if (!playing_) return;
+  volume_audio_.reset();
   end_play_gizmo();  // a held handle belongs to the played scene, including when Stop comes from another window
   clip_before_.clear();  // (key edits are refused in Play; nothing of it belongs to the next step)
   play_ground_ = GroundGrid();  // (Locomotion's: gathered again at the next Play)

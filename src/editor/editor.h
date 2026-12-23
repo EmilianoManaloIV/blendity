@@ -109,6 +109,7 @@ namespace bl {
 
 bool surface_stack_writes_emission(const ProceduralTexture &pt);
 struct VersionControlState;
+namespace vg124 { class VolumeAudioOutput; }
 namespace project_git { enum class Operation; }
 namespace collab {
 class EditorCollaboration;
@@ -864,6 +865,8 @@ class Editor {
   friend class ac123::Controller;
   ac123::Controller auto_colliders_;
   vg124::EditorState volumes_;
+  std::shared_ptr<vg124::VolumeAudioOutput> volume_audio_;
+  void start_volume_audio(bool preview);
   friend vg124::EditorState &vg124::editor_state(Editor &);
   friend void vg124::open_editor(Editor &, vg124::EditorPage, vg124::GroupId);
   friend void vg124::close_editor(Editor &);
@@ -1529,6 +1532,8 @@ class Editor {
   Scene &scene() { return *scene_; }
   const std::vector<uint64_t> &volume_selection() const { return selection_; }
   bool volume_editable() const { return !playing_ && !edit_mode_ && notice_context(nullptr).writable; }
+  bool volume_auditioning() const;
+  void toggle_volume_audition();
   uint64_t volume_revision() const { return notice_revision_; }
   void volume_commit(const std::string &label) {
     mark_changed(label);
