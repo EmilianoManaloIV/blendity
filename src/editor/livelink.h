@@ -18,6 +18,7 @@
 #include <vector>
 
 namespace bl {
+namespace ll125 { class Sessions; }
 struct LightingData;
 
 class Scene;
@@ -70,7 +71,9 @@ class Link {
   /* Once a frame, on the main thread: new clients get the whole scene, every client what changed since the last
    * comparison (at most every 1/60 s). Nothing at all happens while no client is connected. */
   void tick(Scene &scene, bool playing, double now_s, const LightingData *lighting = nullptr,
-            uint64_t scene_identity = 0);
+            uint64_t scene_identity = 0, const std::string &scene_token = {});
+  // Main thread. Persistent bindings require an explicit 1064 scene token above.
+  ll125::Sessions &sessions();
   void note_surface_paint(const std::string &asset, double now_s);
 
   /* Round 398: the scene's Light Volume bakes (Blendity's, by object id) and their generation - a new number when they

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Live Link (task 0172, ADR 0055): see livelink.h, and docs/LIVELINK.md for the protocol.
 #include "livelink.h"
+#include "ll125/ll125_session.h"
+#include "../core/edit_epoch.h"
 #include "ac123/sender.h"
 #include "vg124/sender.h"
 #include "../scene/ac123/save.h"
@@ -1165,13 +1167,14 @@ struct Link::Impl {
   /* Round 378: skins. */
   struct Baked {
     MeshStamp stamp;
-    uint64_t mesh_hash = 0, serial = 0;
+    uint64_t mesh_hash = 0, page_key = 0, uv_key = 0;
+    std::string binding;
     bool bound = false;
   };
   std::unordered_map<uint64_t, Baked> baked;
   std::unordered_map<int, bool> bake_caps;
   std::vector<int> bake_clients;
-  std::unordered_map<uint64_t, bool> bake_pages;
+  std::unordered_map<uint64_t, std::vector<int>> bake_pages;
   uint64_t binding_serial = 0;
   void lightmaps(Scene &scene, const LightingData *data);
   std::unordered_map<int, int> skin_caps;  // (a client's hello said "skins": it takes a rig's skin and needs no deforms of it)
@@ -1207,6 +1210,12 @@ struct Link::Impl {
     }
   };
   std::unordered_map<int, Peer> senders;
+  ll125::Sessions sessions;
+  bool collect_lighting = false;
+  uint64_t lighting_epoch = 0;
+  bool lighting_dirty = false;
+  std::vector<GameObject *> lighting_owners;
+  uint64_t session_scene = 0;
   vg124::VolumeInputs volume_inputs;
   void send_groups(Scene &scene, const std::vector<int> &to);
   void send_collider(const std::vector<int> &to, const ac123::SenderSnapshot &snapshot, bool recreate = false);
@@ -1479,6 +1488,8 @@ void Link::Impl::queue_mesh(MeshJob job) {
     else {
       // Reposition a replacement bake behind any ordinary mesh already queued for this object.
       if (!job.binding.empty()) {
+        // A late snapshot must not displace earlier recipients of this binding.
+        if (job.binding == it->second.binding) merge_targets(job, it->second);
         order.erase(std::remove(order.begin(), order.end(), key), order.end());
         order.push_back(key);
       }
@@ -1565,6 +1576,8 @@ void Link::Impl::materials_of(GameObject &g, const std::vector<int> &to, bool al
 }
 
 Sent Link::Impl::capture(GameObject &g) {
+  if (collect_lighting && (g.light() || g.get<ReflectionProbeComponent>() || g.get<ProbeVolume>()))
+    lighting_owners.push_back(&g);
   const MeshRenderer *mr = g.mesh_renderer();
   Sent s;
   s.name = g.name;
@@ -1742,6 +1755,8 @@ void Link::Impl::sync(Scene &scene, const std::vector<int> &fresh) {
   JsonWriter hello;
   hello.obj().key("t").str("hello").key("protocol").str(kProtocol).key("app").str("Blendity").key("axes").str("gltf").key("units").str("m").end();
   send(fresh, false, hello);
+  // Sync can follow a comparison in the same tick. Keep just one set of owners.
+  lighting_owners.clear();
   JsonWriter head;
   head.obj().key("t").str("sync").key("scene").str(scene.name).key("objects").integer((int64_t)scene.object_count()).key("playing").boolean(playing).end();
   send(fresh, false, head);
@@ -2073,6 +2088,7 @@ void Link::Impl::send_light_volume(const std::vector<int> &to, bool all, GameObj
 
 /* Round 401: a Reflection Probe to `to` (or everyone), recorded as a collider is. */
 void Link::Impl::send_reflection_probe(const std::vector<int> &to, bool all, GameObject &g, Sent &s) {
+  lighting_dirty = true;
   JsonWriter w;
   w.out = reflection_probe_message(g);
   const uint64_t h = live_probe(g) ? std::hash<std::string>()(w.out) | 1 : 0;
@@ -2308,6 +2324,8 @@ void Link::stop() {
   d_->stop_worker();
   d_->server.stop();
   d_->senders.clear();
+  d_->sessions.clear();
+  d_->skin_caps.clear();
   d_->volume_inputs = {};
   d_->stats.volume_peers = d_->stats.volume_pending = 0;
   d_->bake_caps.clear();
@@ -2317,6 +2335,7 @@ void Link::stop() {
   d_->sent.clear();
 }
 
+ll125::Sessions &Link::sessions() { return d_->sessions; }
 bool Link::running() const { return d_->server.running(); }
 int Link::port() const { return d_->server.port(); }
 int Link::clients() const { return d_->server.client_count(); }
@@ -2375,7 +2394,7 @@ void Link::wait_meshes_for_test() {
 }
 
 // Only peers opting in get the additional GLB. A late hello (after initial sync) also gets a full bake.
-// Page serials identify immutable published pixels. Each binding fences asynchronous mesh completions,
+// Completed bakes carry separate pixel and UV keys. Each binding fences asynchronous mesh completions,
 // even when an object moves away and back onto the same page.
 void Link::Impl::lightmaps(Scene &scene, const LightingData *data) {
   std::vector<int> clients;
@@ -2392,7 +2411,9 @@ void Link::Impl::lightmaps(Scene &scene, const LightingData *data) {
     }
     if (it->second) clients.push_back(c);
   }
-  const bool refresh = clients != bake_clients;
+  std::vector<int> newcomers;
+  for (int c : clients)
+    if (std::find(bake_clients.begin(), bake_clients.end(), c) == bake_clients.end()) newcomers.push_back(c);
   bake_clients = clients;
   if (clients.empty()) {
     baked.clear();
@@ -2401,24 +2422,25 @@ void Link::Impl::lightmaps(Scene &scene, const LightingData *data) {
   }
   // Retire only the page references. The bridge keeps assets already saved in other scenes.
   for (auto it = bake_pages.begin(); it != bake_pages.end();) {
-    const auto serial = it->first;
-    if (!data || std::none_of(data->pages.begin(), data->pages.end(), [serial](const Lightmap &p) { return serial == p.serial; })) {
+    const auto page_key = it->first;
+    if (!data || std::none_of(data->pages.begin(), data->pages.end(), [&](const Lightmap &p) {
+          return page_key == data->link_page(size_t(&p - data->pages.data()));
+        })) {
       JsonWriter w;
-      w.obj().key("t").str("lightmapdrop").key("page").str(std::to_string(serial)).end();
-      server.send_to(clients, false, w.out);
+      w.obj().key("t").str("lightmapdrop").key("page").str(std::to_string(page_key)).end();
+      server.send_to(it->second, false, w.out);
       it = bake_pages.erase(it);
     }
     else ++it;
   }
-  if (refresh) bake_pages.clear();
-  auto bind = [&](uint64_t id, const std::string &page, const std::string &binding) {
+  auto bind = [&](const std::vector<int> &targets, uint64_t id, const std::string &page, const std::string &binding) {
     JsonWriter w;
     w.obj().key("t").str("lightmapbind").key("id").integer((int64_t)id).key("page").str(page).key("binding").str(binding).end();
-    server.send_to(clients, false, w.out);
+    server.send_to(targets, false, w.out);
   };
   for (auto it = baked.begin(); it != baked.end();) {
     if (!data || !data->entries.count(it->first)) {
-      if (it->second.bound) bind(it->first, "", "");
+      if (it->second.bound) bind(clients, it->first, "", "");
       it = baked.erase(it);
     }
     else ++it;
@@ -2440,13 +2462,20 @@ void Link::Impl::lightmaps(Scene &scene, const LightingData *data) {
         page->width > 2048 || page->height > 2048 || page->texels.size() != (size_t)page->width * page->height ||
         entry.tri_uv.empty() || entry.tri_uv.size() > (4u << 20) ||
         lightmap_placed_hash(state.mesh_hash, g->world_matrix()) != entry.hash) {
-      if (state.bound) bind(id, "", "");
+      if (state.bound) bind(clients, id, "", "");
       state.bound = false;
       continue;
     }
-    if (!refresh && !changed && state.bound && state.serial == page->serial) continue;
-    const std::string key = std::to_string(page->serial);
-    if (bake_pages.emplace(page->serial, true).second) {
+    const uint64_t page_key = data->link_page(size_t(entry.page)), uv_key = data->link_uv(id);
+    const bool update = changed || !state.bound || state.page_key != page_key || state.uv_key != uv_key;
+    const auto &targets = update ? clients : newcomers;
+    if (targets.empty()) continue;
+    const std::string key = std::to_string(page_key);
+    auto &holders = bake_pages[page_key];
+    std::vector<int> missing;
+    for (int c : targets)
+      if (std::find(holders.begin(), holders.end(), c) == holders.end()) missing.push_back(c);
+    if (!missing.empty()) {
       JsonWriter w;
       w.obj().key("t").str("lightmap").key("page").str(key).key("width").integer(page->width).key("height").integer(page->height);
       // Classify by the completed bake, including subtractive and shadowmask overflow, not live inspector settings.
@@ -2459,35 +2488,65 @@ void Link::Impl::lightmaps(Scene &scene, const LightingData *data) {
         if ((mode == 1 || (mode >= 4 && mode <= 7)) && (!(light >> 63) || scene.find(light))) w.integer((int64_t)light);
       w.end().end();
       static_assert(sizeof(Vec3) == 12, "linear RGB32F");
-      server.send_to(clients, false, w.out, std::string((const char *)page->texels.data(), page->texels.size() * sizeof(Vec3)));
+      server.send_to(missing, false, w.out,
+                     std::string((const char *)page->texels.data(), page->texels.size() * sizeof(Vec3)));
+      holders.insert(holders.end(), missing.begin(), missing.end());
     }
     MeshJob job;
     job.id = id;
     job.name = g->name;
     job.mesh = std::make_shared<Mesh>(*m);
     job.stamp = state.stamp;
-    job.clients = clients;
+    job.clients = targets;
     job.page = key;
-    job.binding = std::to_string(++binding_serial);
+    if (update) state.binding = std::to_string(++binding_serial);
+    job.binding = state.binding;
     job.baked_uv = entry.tri_uv;
-    bind(id, key, job.binding);
+    bind(targets, id, key, job.binding);
     queue_mesh(std::move(job));
-    state.serial = page->serial;
+    state.page_key = page_key;
+    state.uv_key = uv_key;
     state.bound = true;
   }
 }
 
-void Link::tick(Scene &scene, bool playing, double now_s, const LightingData *lighting, uint64_t scene_identity) {
+void Link::tick(Scene &scene, bool playing, double now_s, const LightingData *lighting,
+                uint64_t scene_identity, const std::string &scene_token) {
   if (!d_->server.running()) return;
   const std::vector<int> fresh = d_->server.take_new_clients();
   const auto ready = d_->server.ready_clients();
   for (auto it = d_->senders.begin(); it != d_->senders.end();) {
-    if (std::find(ready.begin(), ready.end(), it->first) == ready.end()) it = d_->senders.erase(it);
+    if (std::find(ready.begin(), ready.end(), it->first) == ready.end()) {
+      d_->sessions.forget(it->first);
+      d_->skin_caps.erase(it->first);
+      d_->bake_caps.erase(it->first);
+      for (auto &page : d_->bake_pages) {
+        auto &holders = page.second;
+        holders.erase(std::remove(holders.begin(), holders.end(), it->first), holders.end());
+      }
+      it = d_->senders.erase(it);
+    }
     else ++it;
   }
   d_->stats.volume_peers = d_->stats.volume_pending = 0;
   const bool any = !ready.empty();
   if (!any && fresh.empty()) return;
+  const uint64_t identity = scene_identity ? scene_identity : scene.serial;
+  if (d_->session_scene != identity) {
+    d_->sessions.clear();
+    d_->session_scene = identity;
+  }
+  const std::string scope = scene_token.empty() ? "live_" + std::to_string(identity) : scene_token;
+  auto negotiate = [&](int client) {
+    const auto line = d_->sessions.observe(client, d_->server.client_hello(client), scope);
+    if (!line.empty()) {
+      d_->server.send_to(client, line);
+      d_->lighting_dirty = true;
+    }
+  };
+  for (int client : ready) negotiate(client);
+  d_->collect_lighting = d_->sessions.wants_lighting();
+  d_->lighting_owners.clear();
   if (any && playing != d_->playing) {
     JsonWriter w;
     w.obj().key("t").str("play").key("playing").boolean(playing).end();
@@ -2500,16 +2559,33 @@ void Link::tick(Scene &scene, bool playing, double now_s, const LightingData *li
   for (auto &entry : d_->senders)
     scene_changed |= entry.second.volumes.scene(scene_identity ? scene_identity : scene.serial);
   const bool compare = any && (scene_changed || !fresh.empty() || now_s - d_->last_compare >= d_->interval);
+  auto changes = [&] {
+    const auto &s = d_->stats;
+    return s.lights + s.worlds + s.transforms + s.objects + s.deletes;
+  };
+  const auto before = changes();
   if (compare) d_->compare(scene, now_s);
   if (!fresh.empty()) {
+    // Announce after the legacy snapshot. A late hello takes the ready path next tick.
+    d_->collect_lighting = true;
     d_->sync(scene, fresh);
+    for (int client : fresh) negotiate(client);
     for (int client : fresh) d_->senders.at(client).volumes.scene(scene_identity ? scene_identity : scene.serial);
   }
   for (const auto &entry : d_->senders) {
     d_->stats.volume_peers += entry.second.volumes.offered();
     d_->stats.volume_pending += entry.second.pending;
   }
-  if (compare || !fresh.empty()) d_->lightmaps(scene, lighting);
+  if (compare || !fresh.empty()) {
+    d_->lightmaps(scene, lighting);
+    if (d_->collect_lighting && (d_->lighting_dirty || before != changes() || d_->lighting_epoch != edit_epoch::now())) {
+      d_->lighting_epoch = edit_epoch::now();
+      d_->lighting_dirty = false;
+      d_->sessions.lighting(d_->server, scene, d_->lighting_owners);
+    }
+    d_->lighting_owners.clear();
+  }
+  d_->sessions.pump(d_->server);
 }
 
 }  // namespace bl::livelink

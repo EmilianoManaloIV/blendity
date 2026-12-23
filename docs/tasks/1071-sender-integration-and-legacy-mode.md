@@ -1,0 +1,34 @@
+# 1071: Sender integration and legacy mode
+
+- **Status:** approved for dispatch
+- **Authorization:** owner-approved 1.2.5 plan, Hub 1071 on 439a18a3
+- **Requirements:** R-05, R-06, R-10, R-11 preserve rendering, exchange, camera and bake messages. Q-03 test mixed peers, Q-04 and Q-06 keep networking asynchronous, Q-05 avoid scene edits.
+- **Decisions:** ADR 0055, 0086, proposed 0211 and 0212
+- **Implementation:** sender owner
+- **PR:** Hub integration
+
+## Goal
+Allow mixed Live Link clients to connect and reconnect independently.
+
+## Scope
+Negotiate 1063 per connection, delegate extension work through bound sessions and retain legacy delivery. Receiver edits, asset persistence, queue policy and installation belong to their owners.
+
+## Likely files
+src/editor/livelink.{cpp,h}, src/editor/ll125/ll125_session.{cpp,h}, tests/ll125/test_1071.cpp
+
+## Acceptance criteria
+1. Four different offers produce only targeted announcements, including late hello.
+2. Busy, malformed and old peers cannot receive feature traffic. Disconnect, scene switch and reconnect invalidate stale work without resetting unrelated peers.
+3. Preserve legacy scene, animation, AC2 and VG1 delivery.
+
+## Tests and checks to run
+CPU session fixtures then Hub mixed socket and slow reader checks, affected Live Link groups, Windows/Linux editor stress and CI per ADR 0134.
+
+## Risks and edge cases
+Connection IDs can be reused on restart. Scene serials alone cannot establish persistent ownership. No grants from negotiation.
+
+## Documentation to update
+changelog.d/1071-sender-integration-and-legacy-mode.md
+
+## Outcome
+The candidate uses 1063 offers, 1074 queues, 1076 completed bake keys and 1079 lighting descriptors. Review identified stale probe revisions and missing retirement. Probe delivery now requires explicit lifecycle support and sends matching body and envelope revisions. Independent tests include a late hello, paused queue, stale binding, probe movement and removal. The 1127 CPU reader parsed three sample lines under three fragment patterns and rejected truncation. Joined native execution, slow readers, legacy groups, timings and CI remain Hub checks. No application acknowledgement, automatic reverse edits or persistent identity from transient scenes.
