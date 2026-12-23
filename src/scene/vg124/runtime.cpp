@@ -103,6 +103,7 @@ struct Regions {
   std::map<OwnerId, std::vector<const Member *>> triggers;
   std::map<GroupId, std::vector<BlendBox>> boxes;
   std::set<MemberId> live, analytic;
+  std::set<GroupId> non_axis;
   std::map<GroupId, const Group *> enabled;
 };
 
@@ -134,6 +135,8 @@ Regions prepare(Scene &scene, Runtime &r) {
         BlendBox box;
         if (r.index.axis_box(m.id, box.min, box.max))
           for (auto *group : regions.groups.at(m.id)) regions.boxes[group->id].push_back(box);
+        else
+          for (auto *group : regions.groups.at(m.id)) regions.non_axis.insert(group->id);
       }
       regions.live.insert(m.id);
     }
@@ -250,15 +253,14 @@ void evaluate(Scene &scene, const std::vector<Point> &points, double dt, bool pl
     auto [id, actor, target] = key;
     const Group *g = regions.enabled.at(id);
     const auto boxes = regions.boxes.find(id);
-    if (boxes != regions.boxes.end() && boxes->second.size() > 1)
-      depth = std::max(depth, union_depth(targets.at({actor, target}).position, boxes->second));
-    if (g->members.size() > 1 &&
-        (boxes == regions.boxes.end() || boxes->second.size() < g->members.size())) {
+    if (g->members.size() > 1 && regions.non_axis.count(id)) {
       std::vector<const BlendSolid *> solids;
       for (auto member : g->members)
         if (auto *s = r.index.blend_solid(member)) solids.push_back(s);
       if (solids.size() > 1)
         depth = std::max(depth, solid_union_depth(targets.at({actor, target}).position, solids));
+    } else if (boxes != regions.boxes.end() && boxes->second.size() > 1) {
+      depth = std::max(depth, union_depth(targets.at({actor, target}).position, boxes->second));
     }
     r.weights.push_back({id, actor, target, depth, blend_weight(*g, depth)});
     if (target == Target::Camera) samples[actor].push_back({g, depth});
