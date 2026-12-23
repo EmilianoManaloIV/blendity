@@ -46,3 +46,9 @@ Godot 4.7.2 ArrayMesh with explicit axis-aligned input tangent vectors reads
 back nominal zero XYZ components up to 0.000045779. Bound this fixture's
 zero components at 0.000046 for Godot panel normals and tangent XYZ only.
 Retain rejection of absent or incorrect frames, signs, and any unrelated drift.
+
+## Godot teardown regression
+Hub grants isolated headless replay with pkg-c46273b32. Test harness only.
+Keep references to active override materials until both owned nodes are freed.
+Require clean logs, successful baseline and edit, unchanged complete observations
+except process-local mesh IDs, mesh sharing, and exact generated/explicit frames.

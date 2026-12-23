@@ -83,3 +83,30 @@ For those Godot components only the verifier permits 0.000046 absolute error.
 Keep the raw arrays. Tangent W, nonzero components and other measurements
 retain 0.00001. Supply explicit glTF TANGENT data on both primitives. Missing
 tangents produced a default direction on this backend, which fails comparison.
+
+## Godot headless teardown regression
+
+Use an isolated scratch project with an empty scene and a fresh output directory.
+Copy godot_receiver.gd, geometry1138.gd, the packaged link_glb.gd and mesh_assets.gd
+into its root. Use the same two GLBs as the reference capture. panel.glb is
+the Blender regression panel without tangents. frames.glb adds explicit unit
+X tangents with signs +++--- in the two primitives, with X negative on the
+first primitive and positive on the second. Keep the unmodified reference
+baseline.json, edited.json, base2.json and edit2.json in a separate directory.
+
+Run from the scratch project with an isolated profile and a Hub slot. Require
+exit 0 for each invocation. Capture stdout and stderr together as UTF-8.
+
+    godot --headless --path . --quit-after 20 --script res://godot_receiver.gd -- generated > generated.log 2>&1
+    godot --headless --path . --quit-after 20 --script res://godot_receiver.gd -- explicit > explicit.log 2>&1
+
+Then from tools/ll125/geometry run
+
+    py -3 -B check_godot.py SCRATCH REFERENCE
+
+The harness holds active material overrides until both test nodes are freed.
+Only the two nodes it created are released. The checker requires clean logs,
+mesh sharing within each capture, correct panel values and exact raw equality
+across both modes and the reference, excluding only process-local mesh IDs.
+This check requires a receiver with generated tangent support. It covers
+the native mesh cache and override lifetime, without a live connection or render.
