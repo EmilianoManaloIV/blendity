@@ -33,3 +33,15 @@ Capture guide and changelog.d/1133-volume-collision-and-traversal-acceptance.md.
 
 ## Outcome
 Synthetic exports against pinned originals passed the CPU gate, including rejection and recovery. Independent testing and review identified Blender physics fields and inconsistent reconnect sessions, now covered by regressions. Hub retains joined live, controller, packaging, stress and CI verification.
+
+## Joined integration follow-up
+Hub authorized a live sandbox harness at 48a814e1 for j1130. Adapt the prior
+VG124 receiver probes in tools/ll125/volumes, stage them in isolated scratch,
+and exercise orchestration and rejection without launching editors. Preserve
+raw measurements and separate runtime, controller and remaining manual gates.
+Only Hub may schedule engine runs and heavy builds.
+
+The joined sandbox stages the sender and four receivers and records raw stage
+outputs. CPU preflight checked archived capture normalization, link planning,
+source hashes and malformed input rejection. Joined build, engine and
+supplemental observations require Hub slots. See tools/ll125/volumes/README.md.

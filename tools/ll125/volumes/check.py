@@ -51,13 +51,17 @@ def supplement(data, mixed, physics):
             session.strip() != mixed["session"].strip(), "reconnectedSession")
     for field, expected in observations(physics).items():
         exact(data[field], expected, field)
-    walks = data["walks"]
-    require(isinstance(walks, list), "walks")
-    expected = [[i, direction] for i in range(1, 5) for direction in ("up", "down")]
     if not physics:
         gameplay = observations(True).keys() - observations(False).keys()
         gameplay.update({"support", "rays", "events", "weights", "doorClear", "wallBlocked", "winners"})
         require(not data.keys() & gameplay, "unexpected gameplay evidence")
+    return check_walks(data["walks"], physics)
+
+
+def check_walks(walks, physics):
+    require(isinstance(walks, list), "walks")
+    expected = [[i, direction] for i in range(1, 5) for direction in ("up", "down")]
+    if not physics:
         exact(walks, [], "metadata only")
         return []
     exact([[w["stair"], w["direction"]] for w in walks], expected, "walk coverage")

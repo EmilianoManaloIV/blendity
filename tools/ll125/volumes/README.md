@@ -69,3 +69,56 @@ using the retained map. Append these top-level fields from applied state.
    `{"stair":1,"direction":"up","method":"controller","ticks":180,"reached":true}`
    per direction (up, down). Count simulated ticks to the opposite landing.
    Keep failed attempts and traces. Raycasts and teleports cannot qualify.
+
+## Joined sandbox for j1130
+
+This is a separate five-scene regression. Run from a clean joined checkout.
+Use a new short scratch directory for every attempt. The inputs below are
+hash-pinned copies in the prior agent sandbox. Python 3.11 or newer is needed.
+The first two commands only stage files and test against archived data.
+
+```powershell
+$p = 'tools/ll125/volumes'
+$d = 'D:/blab/p125/s1133/live01'
+$rev = git rev-parse HEAD
+$old = 'D:/Blendity-agent-scratch/vg124'
+py -3 -B "$p/sandbox.py" stage $d $rev --inputs C:/blab/p123/tune1006 --stairs "$old/hub-ue/stairs.txt"
+py -3 -B "$p/test_sandbox.py" $d "$old/live/e5edc13d-b"
+```
+
+Only with Hub build and editor slots, use the matching full Windows build
+with revision.txt and build/obj_release/sources.rsp. Set $build to that
+directory. Use its exact toolset, library and RTC environment. The link
+helper reads release objects, writes a local command file, and never runs a
+full project build. Abort on any nonzero exit. Set $unity, $godot and
+$blender to the approved console or editor executables.
+
+```powershell
+py -3 -B "$p/link_sender.py" $build $d
+& "$d/link.bat" release tests
+$ue = 'C:/Program Files/Epic Games/UE_5.8/Engine'
+& "$ue/Build/BatchFiles/Build.bat" LobbyEditor Win64 Development "-Project=$d/Live/Lobby.uproject" -WaitMutex -NoHotReload
+py -3 -B "$p/sandbox.py" run $d $rev --sender "$d/sender.exe" --unity $unity --unreal "$ue/Binaries/Win64/UnrealEditor-Cmd.exe" --godot $godot --blender $blender
+```
+
+Check stage.json, link.json and run/CASE for commands, logs, raw stage
+observations and process exits. The sender opens saved disposable copies,
+waits for four peers and requires each stage marker. The old engine-specific
+route scripts now run from staged joined sources. Unity uses a loopback
+LiveLinkStream and LiveLinkApplier in Play because the normal editor client
+suspends. Godot and Blender feed local streams directly to their appliers.
+Unreal uses the editor client and bakes on a new disposable map. Independently
+exercise ordinary editor connections with 1130. Unity occupancy transitions
+and Unreal Visit samples do not prove native callback delivery. Empty action
+lists on unbound probes cannot establish bound callback or sync safety.
+
+Inspect run/baseline.json and run/ENGINE.walks.json separately. Unity uses
+CharacterController.Move, Godot uses CharacterBody3D with swept steps, and
+Unreal advances CharacterMovementComponent on a spawned character in the
+editor world. These are scripted movements. Inspect tracks for grounding,
+obstructions and slide, then confirm gameplay in packaged builds. A failed
+attempt stays in the raw directory. The harness never fills in supplemental
+observations. Include observed walks in the supplements after independent
+inspection and run check.py against the run directory with --sources pointing
+to the staged sources folder. The full gate remains blocked until those
+additional receiver observations are collected.
