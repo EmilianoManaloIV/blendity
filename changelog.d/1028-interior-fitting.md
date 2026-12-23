@@ -1,0 +1,1 @@
+- Fit nonblocking Volume Group boxes to Blockout room air, excluding solid obstructions and flagging approximate boundaries for review.
