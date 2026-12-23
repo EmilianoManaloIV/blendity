@@ -57,6 +57,16 @@ static class Receiver
         Check(r.Receive(Parse(inner.Replace("}", ",'version':2}"))) == null, "conflicting version alias");
         var reconnect = new ReceiverSession(r.Peer);
         Check(reconnect.Peer == r.Peer && !reconnect.Bound, "stable peer without inherited session");
+        var probe = Parse("{'t':'ll125_lights','body':{'type':'probe','mask':-1}}");
+        Check(probe.Json.GetDict("body").GetNumber("mask") == -1, "signed reflection mask");
+        foreach (string invalid in new[] {
+            "{'t':'ll125_lights','body':{'mask':-1.5}}",
+            "{'t':'ll125_materials','key':1,'key':2}",
+            "{'t':'colliderSet','mask':-1}" })
+        {
+            try { Parse(invalid); throw new Exception("unexpected acceptance " + invalid); }
+            catch (FormatException) { Console.WriteLine("PASS rejected " + invalid); }
+        }
         var data = Encoding.UTF8.GetBytes(inner.Replace('\'', '"') + "\naaa");
         var first = Parse("{'t':'ll125_chunk','key':'room/a','rev':'1','offset':0,'codec':'raw','total':"
             + data.Length + ",'raw':" + (data.Length - 3) + ",'crc':" + Checksum(data) + binding + "}");

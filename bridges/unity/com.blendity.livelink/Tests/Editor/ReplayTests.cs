@@ -134,6 +134,136 @@ namespace Blendity.LiveLink.Tests
                 "\",\"kind\":\"mesh\",\"active\":true,\"materials\":[1,2]}");
         }
 
+        [UnityTest]
+        public IEnumerator RebindAfterInterruptedImportKeepsMeshComponentsAndLocalMaterials()
+        {
+            var server = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+            server.Start();
+            bool held = LiveLinkClient.Held;
+            Material local = null;
+            try
+            {
+                var port = ((System.Net.IPEndPoint)server.LocalEndpoint).Port;
+                string guid = null, peer = null;
+                for (int pass = 0; pass < 2; pass++)
+                {
+                    Assert.IsTrue(LiveLinkClient.Connect(port));
+                    double deadline = EditorApplication.timeSinceStartup + 10;
+                    while ((!server.Pending() || !LiveLinkClient.Connected) && EditorApplication.timeSinceStartup < deadline)
+                        yield return null;
+                    Assert.IsTrue(server.Pending() && LiveLinkClient.Connected, LiveLinkClient.Status);
+                    using (var socket = server.AcceptTcpClient())
+                    {
+                        socket.ReceiveTimeout = 2000;
+                        var stream = socket.GetStream();
+                        var reader = new StreamReader(stream);
+                        string hello = reader.ReadLine();
+                        StringAssert.Contains("ack=1", hello);
+                        StringAssert.Contains("lights=1", hello);
+                        StringAssert.Contains("materials=1", hello);
+                        StringAssert.Contains("edits=1", hello);
+                        var a = LiveLinkClient.Applier;
+                        Assert.IsFalse(a.Bound);
+                        if (pass == 0) peer = a.Peer;
+                        Assert.AreEqual(peer, a.Peer);
+                        var data = TwoSubmeshes();
+                        var writer = new BinaryWriter(stream);
+                        writer.Write(Encoding.UTF8.GetBytes(
+                            "{\"t\":\"material\",\"key\":1,\"gltf\":{\"pbrMetallicRoughness\":{\"roughnessFactor\":0.25}}}\n" +
+                            "{\"t\":\"object\",\"id\":42,\"kind\":\"mesh\",\"materials\":[1,1]}\n" +
+                            "{\"t\":\"mesh\",\"id\":42,\"verts\":6,\"bin\":" + data.Length + "}\n"));
+                        writer.Write(data);
+                        string binding = "\"peer\":\"" + peer + "\",\"scene\":\"room\",\"session\":\"s" + pass + "\"";
+                        writer.Write(Encoding.UTF8.GetBytes("{\"t\":\"ll125\",\"v\":1,\"ready\":true," + binding + "}\n" +
+                            "{\"t\":\"ll125_lights\",\"v\":1,\"feature\":\"lights\"," + binding +
+                            ",\"owner\":\"42\",\"revision\":\"1\",\"body\":{\"type\":\"probe\",\"owner\":\"42\"," +
+                            "\"revision\":\"1\",\"kind\":1,\"position\":[0,0,0],\"up\":[0,1,0],\"forward\":[0,0,1]," +
+                            "\"center\":[0,0,0],\"size_m\":[3,3,3],\"mode\":1,\"resolution\":128,\"near_m\":0.1," +
+                            "\"far_m\":100,\"projection\":true,\"hdr\":true,\"mask\":-1,\"blend_m\":0,\"intensity\":1,\"importance\":1}}\n" +
+                            "{\"t\":\"ll125_materials\",\"v\":1,\"version\":1,\"feature\":\"materials\"," + binding +
+                            ",\"owner\":\"42\",\"revision\":\"2\",\"key\":1,\"surface\":{\"version\":1}," +
+                            "\"gltf\":{\"pbrMetallicRoughness\":{\"roughnessFactor\":0.125}}}\n" +
+                            "{\"t\":\"ll125_materials\",\"v\":1,\"version\":1,\"feature\":\"materials\"," + binding +
+                            ",\"owner\":\"42\",\"revision\":\"3\",\"key\":1,\"gltf\":false}\n" +
+                            "{\"t\":\"ll125_edit_base\",\"feature\":\"edits\",\"v\":1,\"version\":1," + binding +
+                            ",\"id\":\"42\",\"target\":\"v1/room/object/42/root\",\"field\":\"transform\"," +
+                            "\"base\":\"2\",\"sequence\":\"1\"}\n"));
+                        while (LiveLinkClient.Messages < 8 && LiveLinkClient.Connected && EditorApplication.timeSinceStartup < deadline)
+                            yield return null;
+                        Assert.AreEqual(8, LiveLinkClient.Messages, LiveLinkClient.Status);
+                        for (int i = 1; i <= 3; i++)
+                        {
+                            var receipt = (Dictionary<string, object>)MiniJson.Parse(reader.ReadLine());
+                            Assert.AreEqual("ll125_ack", receipt.GetString("t"));
+                            Assert.AreEqual(i.ToString(), receipt.GetString("revision"));
+                            Assert.AreEqual("s" + pass, receipt.GetString("session"));
+                            Assert.AreEqual(i == 1 ? "lights" : "materials", receipt.GetString("feature"));
+                            Assert.AreEqual(i == 3 || (pass == 1 && i == 2) ? "rejected" : "applied", receipt.GetString("status"));
+                        }
+                        Assert.AreEqual("s" + pass, a.Session);
+                        var go = a.Objects[42];
+                        var probe = go.GetComponent<ReflectionProbe>();
+                        Assert.IsNotNull(probe, a.LightingNotice);
+                        Assert.AreEqual(-1, probe.cullingMask);
+                        var mesh = go.GetComponent<MeshFilter>().sharedMesh;
+                        var renderer = go.GetComponent<MeshRenderer>();
+                        var mats = renderer.sharedMaterials;
+                        if (pass == 0)
+                        {
+                            guid = MeshGuid(mesh);
+                            go.AddComponent<BoxCollider>().size = Vector3.one * 7;
+                            Assert.AreSame(mats[0], mats[1]);
+                            local = new Material(mats[0]);
+                            mats[0] = local;
+                            renderer.sharedMaterials = mats;
+                        }
+                        else
+                        {
+                            Assert.AreEqual(guid, MeshGuid(mesh));
+                            Assert.AreEqual(Vector3.one * 7, go.GetComponent<BoxCollider>().size);
+                            Assert.AreSame(local, mats[0]);
+                        }
+                        StringAssert.StartsWith("Blendity surface", mats[1].name);
+                        Assert.AreEqual(.875f, mats[1].GetFloat(a.Pipeline == "builtin" ? "_Glossiness" : "_Smoothness"), .001f);
+                        if (pass == 0)
+                        {
+                            Selection.activeGameObject = go;
+                            go.transform.localPosition = Vector3.right * 3;
+                            typeof(LiveLinkApplier).GetMethod("CaptureReturns",
+                                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
+                                .Invoke(a, new object[] { true, false });
+                            var proposal = (Dictionary<string, object>)MiniJson.Parse(reader.ReadLine());
+                            Assert.AreEqual("ll125_proposal", proposal.GetString("t"));
+                            Assert.AreEqual(1, proposal.GetNumber("version"));
+                            Assert.AreEqual(peer, proposal.GetString("origin"));
+                            var change = (Dictionary<string, object>)proposal.GetList("changes").Single();
+                            Assert.AreEqual("[3,0,0,0,0,0,1,1,1,1]", change.GetString("value"));
+                            writer.Write(Encoding.UTF8.GetBytes("{\"t\":\"ll125_ack\",\"feature\":\"edits\"," +
+                                "\"v\":1,\"version\":1,\"kind\":\"ack\",\"status\":\"applied\",\"sequence\":\"1\"," +
+                                "\"project\":\"room\",\"origin\":\"" + peer + "\",\"revision\":\"3\"," + binding + "}\n"));
+                            while (LiveLinkClient.Messages < 9 && EditorApplication.timeSinceStartup < deadline)
+                                yield return null;
+                            Assert.IsEmpty(SessionState.GetString("Blendity.1097.room", ""));
+                        }
+                        writer.Write(Encoding.UTF8.GetBytes("{\"t\":\"mesh\",\"id\":42,\"bin\":512}\npartial"));
+                        yield return null;
+                        yield return null;
+                        Assert.AreEqual(pass == 0 ? 9 : 8, LiveLinkClient.Messages);
+                        LiveLinkClient.Hold();
+                        Assert.IsFalse(a.Bound);
+                    }
+                }
+            }
+            finally
+            {
+                LiveLinkClient.Disconnect();
+                LiveLinkClient.Held = held;
+                SessionState.EraseString("Blendity.1097.room");
+                server.Stop();
+                if (local) Object.DestroyImmediate(local);
+            }
+        }
+
         static byte[] TwoSubmeshes()
         {
             const string document = @"{""asset"":{""version"":""2.0""},""buffers"":[{""byteLength"":84}],

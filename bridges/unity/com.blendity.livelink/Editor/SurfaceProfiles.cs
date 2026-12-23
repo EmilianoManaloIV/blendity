@@ -431,17 +431,22 @@ namespace Blendity.LiveLink
             return s;
         }
 
+        internal int resolvedKey1093;
+
         partial void Receive1093(LiveLinkMessage m, ref bool handled)
         {
             if (m.Type != "ll125_material" && m.Type != "ll125_materials") return;
             handled = true;
+            resolvedKey1093 = 0;
             try
             {
                 if (!Bound || m.Json.GetString("feature") != "materials" || m.Json.GetNumber("v") != 1)
                     throw new FormatException("Expected bound materials v1");
                 int key = SurfaceBytes.Integer(Number1093(m.Json, "key", 0), 1, int.MaxValue);
                 if (!Translate1093(key, m.Json)) return;
+                materialMsgs[key] = m.Json;
                 explicit1093.Add(key);
+                resolvedKey1093 = key;
                 foreach (var kv in slots)
                     if (Array.IndexOf(kv.Value, key) >= 0) AssignMaterials(kv.Key);
             }

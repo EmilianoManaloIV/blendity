@@ -80,12 +80,11 @@ namespace Blendity.LiveLink
         partial void Close1098();
         partial void Inspect1098();
         partial void Resolve1093(int key, Material existing, ref Material incoming);
-        partial void ApplyConvertedLight(Light light, Dictionary<string, object> j, ref bool handled);
-        partial void RestoreProbePreview();
 
         internal byte[] Hello()
         {
             var features = receiver.Features;
+            features["ack"] = 1;
             Offer1092(features);
             Offer1093(features);
             Offer1094(features);
@@ -111,7 +110,6 @@ namespace Blendity.LiveLink
 
         void CloseModules()
         {
-            RestoreProbePreview();
             Close1092();
             Close1093();
             Close1094();
@@ -158,19 +156,97 @@ namespace Blendity.LiveLink
             }
         }
 
+        [System.Serializable]
+        sealed class Receipt
+        {
+            public string t = "ll125_ack", feature, peer, scene, session, owner, revision, status;
+            public int v = 1, version = 1;
+        }
+
+        readonly Dictionary<(long owner, int key), ulong> materialRevisions = new Dictionary<(long, int), ulong>();
+
+        void Reply(LiveLinkMessage m, bool applied)
+        {
+            // Never emit a receipt for incomplete chunks or stale/unbound frames.
+            if (LiveLinkClient.Applier != this || !receiver.Matches(m.Json)) return;
+            var receipt = new Receipt {
+                feature = m.Json.GetString("feature"), peer = Peer, scene = Scene, session = Session,
+                owner = m.Json.GetString("owner"), revision = m.Json.GetString("revision"),
+                status = applied ? "applied" : "rejected"
+            };
+            if (!LiveLinkClient.SendExtension(this, JsonUtility.ToJson(receipt)))
+                receiver.Report = "Receipt could not be sent. Reconnect to refresh the session.";
+        }
+
+        bool AppliedMaterial(long owner, int key)
+        {
+            if (key <= 0 || !translated1093.TryGetValue(key, out var material) || !material ||
+                !Objects.TryGetValue(owner, out var go) || !go || !slots.TryGetValue(owner, out var keys) ||
+                keys.Length == 0 || !go.TryGetComponent<Renderer>(out var renderer)) return false;
+            meshes.TryGetValue(owner, out var mesh);
+            var assigned = renderer.sharedMaterials;
+            bool found = false;
+            for (int i = 0; i < assigned.Length; i++)
+            {
+                int slot = mesh == null ? i : mesh.Slots[i];
+                if (keys[Mathf.Clamp(slot, 0, keys.Length - 1)] != key) continue;
+                if (assigned[i] != material) return false;
+                found = true;
+            }
+            return found;
+        }
+
         public void Apply(LiveLinkMessage m)
         {
-            if (m.Type == "ll125" && Bound) CloseModules();
+            if (m.Type == "ll125")
+            {
+                if (Bound) CloseModules();
+                materialRevisions.Clear();
+                receiver.Receive(m);
+                // The source sends the initial snapshot before its session announcement.
+                if (Bound && Pipeline != "custom")
+                    foreach (long id in slots.Keys) AssignMaterials(id);
+                return;
+            }
             m = receiver.Receive(m);
             if (m == null) return;
-            if (m.Type == "sync") RestoreProbePreview();
+            if (m.Type == "ll125_lights" || m.Type == "ll125_materials" || m.Type == "ll125_material")
+            {
+                var frame = m.Json;
+                bool light = m.Type == "ll125_lights";
+                bool probe = light && frame.GetDict("body").GetString("type") == "probe";
+                var revisions = probe ? probeRevisions : lightRevisions;
+                int key = (int)frame.GetNumber("key");
+                if (!long.TryParse(frame.GetString("owner"), out long owner) || owner <= 0 ||
+                    !ulong.TryParse(frame.GetString("revision"), out ulong revision) || revision == 0 ||
+                    (light ? revisions.TryGetValue(owner, out var last) && revision <= last :
+                        key <= 0 || key != frame.GetNumber("key") ||
+                        !slots.TryGetValue(owner, out var keys) || System.Array.IndexOf(keys, key) < 0 ||
+                        materialRevisions.TryGetValue((owner, key), out var prior) && revision <= prior))
+                {
+                    Reply(m, false);
+                    return;
+                }
+                Dispatch(m);
+                bool applied = light ? revisions.TryGetValue(owner, out var current) && current == revision :
+                    resolvedKey1093 == key && AppliedMaterial(owner, key);
+                if (!light && resolvedKey1093 == key) materialRevisions[(owner, key)] = revision;
+                Reply(m, applied);
+                return;
+            }
+            Dispatch(m);
+        }
+
+        void Dispatch(LiveLinkMessage m)
+        {
             bool handled = false;
+            // Invalidate return baselines even when another module consumes the update.
+            Receive1097(m, ref handled);
             if (!handled) Receive1092(m, ref handled);
             if (!handled) Receive1093(m, ref handled);
             if (!handled) Receive1094(m, ref handled);
             if (!handled) Receive1095(m, ref handled);
             if (!handled) Receive1096(m, ref handled);
-            if (!handled) Receive1097(m, ref handled);
             if (!handled) Receive1098(m, ref handled);
             if (handled) return;
             string t = m.Type;
@@ -748,6 +824,7 @@ namespace Blendity.LiveLink
                 materials[key] = m;
             }
             m.name = j.GetString("name", "Material");
+            explicit1093.Remove(key);
             materialMsgs[key] = j;
             var gltf = j.GetDict("gltf") ?? new Dictionary<string, object>();
             var pbr = gltf.GetDict("pbrMetallicRoughness") ?? new Dictionary<string, object>();
@@ -922,9 +999,6 @@ namespace Blendity.LiveLink
             var l = go.GetComponent<Light>();
             if (l == null)
                 return;
-            bool handled = false;
-            ApplyConvertedLight(l, j, ref handled);
-            if (handled) return;
             string type = j.GetString("type", "point");
             l.type = type == "directional" ? LightType.Directional : type == "spot" ? LightType.Spot
                    : type == "area" ? (j.GetBool("disc") ? LightType.Disc : RectangleLight) : LightType.Point;

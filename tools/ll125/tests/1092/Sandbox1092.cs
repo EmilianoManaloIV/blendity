@@ -47,6 +47,15 @@ public static class Sandbox1092
 
     public static void Build()
     {
+        VerifyEditor();
+        const string scenePath = "Assets/Check1092/Scene.unity";
+        var report = BuildPipeline.BuildPlayer(new[] {scenePath}, "Build1092/Check.exe",
+            BuildTarget.StandaloneWindows64, BuildOptions.None);
+        Check(report.summary.result == BuildResult.Succeeded, "player build");
+    }
+
+    public static void VerifyEditor()
+    {
         Check(Application.isBatchMode && !AssetDatabase.IsValidFolder("Assets/Check1092"), "Use a fresh batch project");
         Run();
         AssetDatabase.CreateFolder("Assets", "Check1092");
@@ -87,8 +96,6 @@ public static class Sandbox1092
         EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
         EditorSceneManager.OpenScene(scenePath);
         Check(PrefabUtility.IsPartOfPrefabInstance(GameObject.Find("Rack1")) && expected.SequenceEqual(Inspect()), "reload");
-        var report = BuildPipeline.BuildPlayer(new[] {scenePath}, "Build1092/Check.exe",
-            BuildTarget.StandaloneWindows64, BuildOptions.None);
-        Check(report.summary.result == BuildResult.Succeeded, "player build");
+        Debug.Log("1092 mesh, UV2, prefab and reload passed");
     }
 }

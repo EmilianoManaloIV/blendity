@@ -85,6 +85,11 @@ namespace Blendity.LiveLink
                 !ulong.TryParse(body.GetString("revision"), out ulong sourceRevision) || sourceRevision != revision)
                 throw new FormatException("probe identity");
             int kind = Photometry.Code(body, "kind", 1);
+            if (kind == 1 && Objects[id].TryGetComponent<ReflectionProbe>(out var local) && !StillLinked(id, local))
+            {
+                LightingNotice = "Keeping local reflection probe.";
+                return;
+            }
             if (body.GetBool("retire"))
             {
                 if (kind == 0) ForgetProbe(id);

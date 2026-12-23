@@ -32,3 +32,9 @@ changelog.d/1091-unity-receiver-integration.md
 
 ## Outcome
 Standalone tools/ll125/tests/1091/check.ps1 passed 19 checks including legacy hello, wrong binding, feature mismatch, interrupted staging, CRC, RLE and recovery. Isolated Roslyn compilation passed against Unity 2022.3.22f1 assemblies. Independent testing identified invalid chunk reservation and additive scene selection. Both were corrected. Independent review prompted feature/type checks and a clearer initialization error. Hub still needs joined Play and pipeline changes, GUID, component retention, timing, sender acknowledgement and CI evidence. No Unity editor run or installation.
+
+## Joined integration amendment
+Hub approved 1091–1098 Unity package integration and dedicated tests at 48a814e1 in j1091. Verify an isolated package copy in a fresh Unity 2022.3 editor project under D:/blab/p125/s1091. Exercise real module dispatch, session changes, persisted mesh identity and local components. Fix compilation, wiring and test failures. Use batch mode without graphics. Exclude owner projects, publication, GPU results and native shared builds.
+
+### Joined outcome
+Unity 2022.3.22f1 EditMode passed 16 self-contained tests and both recorded server checks separately including Play. An isolated TCP test covers late translation, signed masks, interrupted binary imports, GUIDs and overrides, plural material receipts, selected transform proposal and response. All eight CPU checks and metadata passed. The real Blendity-driven test needs the joined sender. The headless probe forced an explicit null-device guard after a native render crash. Independent testing and review also prompted signed parsing, revision checks, local override protection, refresh and receipt fixes. Follow-up verification and profile logs are recorded in the Hub return.

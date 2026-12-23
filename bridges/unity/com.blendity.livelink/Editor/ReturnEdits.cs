@@ -244,8 +244,12 @@ namespace Blendity.LiveLink
                 // Invalidate before legacy imports. Never classify a remote write as a local edit.
                 switch (m.Type)
                 {
-                    case "material": case "texture":
+                    case "material": case "texture": case "ll125_material": case "ll125_materials":
                         foreach (var entry in editSources.Values) entry.Fields.Remove("material");
+                        break;
+                    case "ll125_lights":
+                        if (long.TryParse(m.Json.GetString("owner"), out long owner) &&
+                            editSources.TryGetValue(owner, out var lamp)) lamp.Fields.Remove("light");
                         break;
                     case "pose":
                         foreach (var item in m.Json.GetList("bones"))

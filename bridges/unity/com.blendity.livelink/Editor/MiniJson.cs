@@ -15,10 +15,10 @@ namespace Blendity.LiveLink
             return Parse(text, false);
         }
 
-        internal static object Parse(string text, bool colliderSet)
+        internal static object Parse(string text, bool colliderSet, bool extension = false)
         {
             int i = 0;
-            object v = Value(text, ref i, colliderSet, false, 0);
+            object v = Value(text, ref i, colliderSet, extension, false, 0);
             Space(text, ref i);
             if (i != text.Length)
                 throw new FormatException("text after the JSON value");
@@ -31,7 +31,7 @@ namespace Blendity.LiveLink
                 i++;
         }
 
-        static object Value(string s, ref int i, bool strict, bool integer, int depth)
+        static object Value(string s, ref int i, bool strict, bool extension, bool integer, int depth)
         {
             Space(s, ref i);
             if (depth > 128) throw new FormatException("JSON nesting exceeds limit");
@@ -39,9 +39,9 @@ namespace Blendity.LiveLink
                 throw new FormatException("JSON ends early");
             char c = s[i];
             if (c == '{')
-                return Obj(s, ref i, strict, depth + 1);
+                return Obj(s, ref i, strict, extension, depth + 1);
             if (c == '[')
-                return Arr(s, ref i, strict, integer, depth + 1);
+                return Arr(s, ref i, strict, extension, integer, depth + 1);
             if (c == '"')
                 return Str(s, ref i);
             if (Word(s, ref i, "true"))
@@ -54,7 +54,7 @@ namespace Blendity.LiveLink
             double number = Num(s, ref i);
             if (integer && (s[start] < '0' || s[start] > '9' || (i - start > 1 && s[start] == '0') ||
                 s.IndexOfAny(new[] { '.', 'e', 'E' }, start, i - start) >= 0))
-                throw new FormatException("Expected unsigned integer in colliderSet");
+                throw new FormatException("Expected unsigned integer");
             return number;
         }
 
@@ -66,7 +66,7 @@ namespace Blendity.LiveLink
             return true;
         }
 
-        static Dictionary<string, object> Obj(string s, ref int i, bool strict, int depth)
+        static Dictionary<string, object> Obj(string s, ref int i, bool strict, bool extension, int depth)
         {
             var d = new Dictionary<string, object>();
             i++;
@@ -85,22 +85,25 @@ namespace Blendity.LiveLink
                 Expect(s, ref i, ':');
                 // Legacy recorded frames can repeat bin. Both colliderSet and vg1 require unique keys.
                 if (strict && d.ContainsKey(k)) throw new FormatException("Duplicate Live Link key " + k);
-                bool integer = strict && (k == "v" || k == "id" || k == "layer" || k == "mask" || k == "triangles");
+                // Extensions use signed probe masks. Keep collider and volume token rules separate.
+                bool integer = extension ? depth == 1 && (k == "v" || k == "version" || k == "bin" ||
+                    k == "raw" || k == "total" || k == "crc") :
+                    strict && (k == "v" || k == "id" || k == "layer" || k == "mask" || k == "triangles");
                 // Check vg1 integer tokens before binary64 rounding can hide fractions.
                 // Profile field names can themselves be "priority", "version", etc.
-                bool signed = depth == 1 && k == "priority";
-                if (strict && ((depth == 1 && (k == "index" || k == "count")) ||
+                bool signed = extension ? k == "mask" : depth == 1 && k == "priority";
+                if (strict && !extension && ((depth == 1 && (k == "index" || k == "count")) ||
                     (depth == 3 && k == "version"))) integer = true;
                 Space(s, ref i);
                 int start = i;
-                d[k] = Value(s, ref i, strict, integer, depth);
-                if (strict && d[k] is double && (signed || (depth == 5 && k == "value")))
+                d[k] = Value(s, ref i, strict, extension, integer, depth);
+                if (strict && d[k] is double && (signed || (!extension && depth == 5 && k == "value")))
                 {
                     int digit = s[start] == '-' ? start + 1 : start;
                     bool integral = digit < i && s[digit] >= '0' && s[digit] <= '9' &&
                         (i == digit + 1 || s[digit] != '0') &&
                         s.IndexOfAny(new[] { '.', 'e', 'E' }, digit, i - digit) < 0;
-                    if (signed && !integral) throw new FormatException("Expected signed priority");
+                    if (signed && !integral) throw new FormatException("Expected signed integer");
                     decimalField = !integral;
                 }
                 Space(s, ref i);
@@ -116,7 +119,7 @@ namespace Blendity.LiveLink
             }
         }
 
-        static List<object> Arr(string s, ref int i, bool strict, bool integer, int depth)
+        static List<object> Arr(string s, ref int i, bool strict, bool extension, bool integer, int depth)
         {
             var a = new List<object>();
             i++;
@@ -128,7 +131,7 @@ namespace Blendity.LiveLink
             }
             for (;;)
             {
-                a.Add(Value(s, ref i, strict, integer, depth));
+                a.Add(Value(s, ref i, strict, extension, integer, depth));
                 Space(s, ref i);
                 if (i < s.Length && s[i] == ',')
                 {

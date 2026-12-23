@@ -90,7 +90,7 @@ namespace Blendity.LiveLink
             {
                 if (nl - start > 1048576) throw new FormatException("Oversize extension");
                 json = (Dictionary<string, object>)MiniJson.Parse(
-                    new UTF8Encoding(false, true).GetString(buf, start, nl - start), true);
+                    new UTF8Encoding(false, true).GetString(buf, start, nl - start), true, true);
             }
             double length = json.GetNumber("bin", 0);
             if ((json.ContainsKey("bin") && !(json.Get("bin") is double)) || length < 0 ||
@@ -287,7 +287,7 @@ namespace Blendity.LiveLink
             if (~job.Check != job.Expected) return Reject("Transfer checksum mismatch");
             int nl = Array.IndexOf(job.Data, (byte)10, 0, Math.Min(next, 1048576));
             if (nl < 0) return Reject("Missing transfer header");
-            var inner = MiniJson.Parse(new UTF8Encoding(false, true).GetString(job.Data, 0, nl), true)
+            var inner = MiniJson.Parse(new UTF8Encoding(false, true).GetString(job.Data, 0, nl), true, true)
                 as Dictionary<string, object>;
             if (inner == null || !inner.GetString("t").StartsWith("ll125_", StringComparison.Ordinal)
                 || inner.GetString("t") == "ll125_chunk" || inner.ContainsKey("bin") || !Supported(inner))

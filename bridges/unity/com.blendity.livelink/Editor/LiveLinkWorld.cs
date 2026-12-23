@@ -368,20 +368,20 @@ namespace Blendity.LiveLink
             var source = body.Get("lights") as List<object>;
             if (source == null || source.Count > 128) throw new System.FormatException("lights");
             var legacy = owner.GetComponent<Light>();
+            if (legacy != null && !StillLinked(id, legacy))
+            {
+                LightingNotice = "Keeping local light instead of imported emitters.";
+                return;
+            }
             if (source.Count == 0)
             {
                 RetireEmitters(id);
-                if (legacy != null && StillLinked(id, legacy))
+                if (legacy != null)
                 {
                     legacy.enabled = false;
                     Stamp(id, legacy);
                 }
                 lightRevisions[id] = revision;
-                return;
-            }
-            if (legacy != null && !StillLinked(id, legacy))
-            {
-                LightingNotice = "Keeping local light instead of imported emitters.";
                 return;
             }
             var staged = new List<GameObject>();
@@ -499,7 +499,7 @@ namespace Blendity.LiveLink
             if (!Objects.TryGetValue(id, out var go) || go == null) return false;
             var probe = go.GetComponent<ReflectionProbe>();
             if (probe == null || !StillLinked(id, probe) || !probe.isActiveAndEnabled ||
-                probe.mode != UnityEngine.Rendering.ReflectionProbeMode.Realtime || !SystemInfo.supportsRenderToCubemap)
+                probe.mode != UnityEngine.Rendering.ReflectionProbeMode.Realtime || SystemInfo.graphicsDeviceType == UnityEngine.Rendering.GraphicsDeviceType.Null)
                 return false;
             renderId = probe.RenderProbe();
             if (renderId < 0) return false;
@@ -532,8 +532,17 @@ namespace Blendity.LiveLink
             if (probe == null)
                 probe = go.AddComponent<ReflectionProbe>();
             string mode = j.GetString("mode", "baked");
+            bool headless = SystemInfo.graphicsDeviceType == UnityEngine.Rendering.GraphicsDeviceType.Null;
+            if (headless && mode == "realtime") probe.enabled = false;
+            if (mode == "realtime")
+            {
+                // Setting realtime mode with OnAwake can start a cubemap render immediately,
+                // including on a null graphics device. Only explicit capture may schedule one.
+                probe.refreshMode = UnityEngine.Rendering.ReflectionProbeRefreshMode.ViaScripting;
+            }
             probe.mode = mode == "realtime" ? UnityEngine.Rendering.ReflectionProbeMode.Realtime
                        : mode == "custom" ? UnityEngine.Rendering.ReflectionProbeMode.Custom : UnityEngine.Rendering.ReflectionProbeMode.Baked;
+            if (headless && mode != "realtime") probe.enabled = true;
             probe.size = Scale(j.GetFloats("size", 10, 10, 10));
             probe.center = Position(j.GetFloats("offset", 0, 0, 0));
             probe.boxProjection = j.GetBool("projection");
@@ -545,7 +554,6 @@ namespace Blendity.LiveLink
             probe.nearClipPlane = (float)j.GetNumber("near", 0.3);
             probe.farClipPlane = (float)j.GetNumber("far", 1000);
             if (j.ContainsKey("mask")) probe.cullingMask = (int)j.GetNumber("mask");
-            if (mode == "realtime" && j.ContainsKey("mask")) probe.refreshMode = UnityEngine.Rendering.ReflectionProbeRefreshMode.ViaScripting;
             Stamp(id, probe);
             LightingNotice = "Reflection settings imported. Recapture separately in Unity.";
         }
