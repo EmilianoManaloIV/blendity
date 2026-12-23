@@ -51,6 +51,9 @@ class Server {
   };
   void send_batch(const std::vector<int> &clients, bool and_ready, const std::vector<Out> &msgs);
 
+  /* Retry later when a frame is waiting or the byte limit would be exceeded. */
+  bool try_send_idle(int client, const std::string &line, const std::string &bin);
+
   struct Stats {
     uint64_t messages = 0, bytes = 0;  // sent (a message sent to two clients counts twice)
     uint64_t coalesced = 0;            // replaced in a queue before they went out

@@ -187,10 +187,8 @@ struct Client {
   std::condition_variable cv;
   std::deque<Msg> q;
   size_t queued = 0;
-  /* Coalescing without a search: the queue's entries are numbered head, head + 1, ...; `where` holds the number a key
-   * was last queued at, and a keyed message replaces it only while it is still queued and after `barrier` (the
-   * number after the last message without a key). */
-  uint64_t head = 0, tail = 0, barrier = 0;
+  // Only queued keys after the last unkeyed barrier have sequence numbers here.
+  uint64_t head = 0, tail = 0;
   std::unordered_map<uint64_t, uint64_t> where;
   bool ready = false;  // (guarded by the server's mutex)
   std::chrono::steady_clock::time_point poll_hello{};  // sender only
@@ -219,7 +217,6 @@ struct Server::Impl {
   void sender(const std::shared_ptr<Client> &c);
   void enqueue(Client &c, const std::shared_ptr<const std::string> &data, uint64_t key);
   void enqueue_locked(Client &c, const std::shared_ptr<const std::string> &data, uint64_t key);
-  bool try_coalesce(Client &c, const std::shared_ptr<const std::string> &data, uint64_t key);
   bool take_next(Client &c, Msg &out);
   void reap_locked();
   std::vector<std::shared_ptr<Client>> targets(const std::vector<int> &ids, bool and_ready) const;
@@ -265,6 +262,8 @@ bool Server::Impl::take_next(Client &c, Msg &out) {
     if (!c.q.empty() && !paused) {
       out = std::move(c.q.front());
       c.q.pop_front();
+      auto pos = c.where.find(out.key);
+      if (pos != c.where.end() && pos->second == c.head) c.where.erase(pos);
       c.head++;
       c.queued -= out.data->size();
       return true;
@@ -300,31 +299,40 @@ void Server::Impl::enqueue(Client &c, const std::shared_ptr<const std::string> &
   c.cv.notify_one();
 }
 
-/* Replaces the queued message with this key, when it is still queued and after the last message without a key. */
-bool Server::Impl::try_coalesce(Client &c, const std::shared_ptr<const std::string> &data, uint64_t key) {
-  auto it = c.where.find(key);
-  if (it == c.where.end() || it->second < c.head || it->second < c.barrier) return false;
-  Msg &old = c.q[(size_t)(it->second - c.head)];
-  c.queued = c.queued + data->size() - old.data->size();
-  old.data = data;
-  coalesced++;
-  return true;
-}
-
 void Server::Impl::enqueue_locked(Client &c, const std::shared_ptr<const std::string> &data, uint64_t key) {
   if (!c.alive) return;
-  if (key && try_coalesce(c, data, key)) return;
-  if (!key) c.where.clear();  // (nothing before a barrier can be replaced: its places are forgotten)
-  const uint64_t seq = c.tail++;
-  if (key) c.where[key] = seq;
-  else c.barrier = seq + 1;
-  c.q.push_back({data, key});
-  c.queued += data->size();
-  if (c.queued > limit) {  // too far behind: closed (its thread wakes from the shutdown)
+  const auto it = c.where.find(key);
+  Msg *old = it == c.where.end() ? nullptr : &c.q[(size_t)(it->second - c.head)];
+  const size_t remaining = c.queued - (old ? old->data->size() : 0);
+  const size_t cap = limit;
+  if (remaining > cap || data->size() > cap - remaining) {
     c.alive = false;
     dropped++;
     shut_sock(c.s);
+    return;
   }
+  c.queued = remaining + data->size();
+  if (old) {
+    old->data = data;
+    coalesced++;
+    return;
+  }
+  if (key) c.where[key] = c.tail;
+  else c.where.clear();  // Never replace across an unkeyed barrier.
+  ++c.tail;
+  c.q.push_back({data, key});
+}
+
+bool Server::try_send_idle(int client, const std::string &line, const std::string &bin) {
+  const auto to = d_->targets({client}, false);
+  if (to.empty()) return false;
+  const auto data = frame(line, bin);
+  auto &c = *to.front();
+  std::lock_guard<std::mutex> lk(c.m);
+  if (!c.alive || !c.q.empty() || data->size() > d_->limit) return false;
+  d_->enqueue_locked(c, data, 0);
+  c.cv.notify_one();
+  return c.alive;
 }
 
 /* Drops the clients whose threads have ended (never waits for one still sending). */
