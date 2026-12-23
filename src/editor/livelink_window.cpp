@@ -8,6 +8,8 @@
 // 40100-40109.
 #include "editor.h"
 #include "ll125/ll125_diagnostics.h"
+#include "ll125/ll125_streaming.h"
+#include <cmath>
 #include <type_traits>
 #include <utility>
 #include <functional>
@@ -55,15 +57,52 @@ template<class T> std::string peer_app(const T &peer) {
   return to_lower(peer.app.substr(0, peer.app.find(' ')));
 }
 
-template<class T> bool apply_preset(T &sessions, const ll125::SessionStatus &peer,
-                                    const ll125::presets::Preset &draft) {
-  if constexpr (JoinedSender<T>::value) return sessions.preset(peer.client, peer.binding, draft);
-  return false;
+void preset_region(ll125::Workspace &ws, ui::Context &u, ui::Layout &lay, Scene &scene,
+                   GameObject *active, const std::function<void(const std::string &)> &text) {
+  auto &p = ws.draft;
+  text("Supplemental assets: " + p.scope + ". Dependencies and global lighting can cross regions.");
+  auto choose = [&](const char *label, const char *mode, uint64_t id) {
+    if (!u.button(lay.row(), label, !ws.reselect_root && p.scope == mode && p.scope_id == id)) return;
+    ws.reselect_root = false;
+    p.scope = mode;
+    p.scope_id = id;
+  };
+  choose("Whole scene", "scene", 0);
+  choose("Follow selection", "selected", 0);
+  choose("Visible renderers", "visible", 0);
+  if (p.scope == "visible") text("Active, enabled renderers, including those outside the camera.");
+  if (p.scope == "room" || p.scope == "collection") {
+    const auto *root = scene.find(p.scope_id);
+    text("Root in this scene: " + std::to_string(p.scope_id) + (root ? " " + root->name : " (missing)"));
+  }
+  if (active) {
+    text("Use " + active->name + " and its descendants");
+    choose("Room root", "room", active->id);
+    choose("Collection root", "collection", active->id);
+    if (u.button(lay.row(), "Cell at selection")) {
+      const auto pos = active->world_position();
+      const double x = std::floor(pos.x / 32.0), z = std::floor(pos.z / 32.0);
+      if (std::abs(x) <= 1000000 && std::abs(z) <= 1000000) {
+        ws.cell_x = static_cast<int>(x);
+        ws.cell_z = static_cast<int>(z);
+        ws.reselect_root = false;
+        p.scope = "cell";
+        p.scope_id = ll125::streaming::cell_id(ws.cell_x, ws.cell_z);
+      } else ws.notice = "Selection outside the supported grid.";
+    }
+  } else text("Select a hierarchy object to choose a room or collection.");
+  choose("Grid cell", "cell", ll125::streaming::cell_id(ws.cell_x, ws.cell_z));
+  if (p.scope != "cell") return;
+  text("Cell X (32 world units)");
+  bool changed = u.int_field(u.id("cell_x"), lay.row(), ws.cell_x, -1000000, 1000000);
+  text("Cell Z");
+  changed |= u.int_field(u.id("cell_z"), lay.row(), ws.cell_z, -1000000, 1000000);
+  if (changed) p.scope_id = ll125::streaming::cell_id(ws.cell_x, ws.cell_z);
 }
 
 template<class T, class P>
 void show_session(T &sessions, const P &peer, ll125::Workspace &ws, ui::Context &u, ui::Layout &lay,
-                  bool unique, bool writable, const std::function<bool()> &can_save) {
+                  Scene &scene, GameObject *active, bool unique, bool writable, const std::function<bool()> &can_save) {
   auto text = [&](const std::string &s) {
     for (const auto &line : u.wrap_lines(s, std::max(1, lay.area.w - u.px(6))))
       u.label(lay.row(), s.substr(line.first, line.second - line.first));
@@ -90,9 +129,11 @@ void show_session(T &sessions, const P &peer, ll125::Workspace &ws, ui::Context 
   if (!unique) text("Duplicate peer ID. Project presets disabled.");
   if (unique && writable && peer.offer.ready && !ws.token.empty() && peer.binding.scene == ws.token) {
     if (u.button(lay.row(), "Load preset")) ws.preset(peer, false);
-    if (ws.preset_session == peer.binding.session) {
-      text("Extension filters only. Budgets and renderer are preferences.");
-      for (const std::string key : {"lights", "materials", "probes", "atlas"}) {
+    if (ws.editing(peer)) {
+      text("Draft filters for extensions. Apply again after reconnecting.");
+      preset_region(ws, u, lay, scene, active, text);
+      text("Extension categories. Probe placement also requires lights and receiver support.");
+      for (const std::string key : {"assets", "lights", "probes", "materials", "atlas", "edits"}) {
         auto &p = ws.draft;
         if (!u.button(lay.row(), key, p.allows(key))) continue;
         if (p.allows(key)) {
@@ -107,23 +148,25 @@ void show_session(T &sessions, const P &peer, ll125::Workspace &ws, ui::Context 
           if (!p.include.empty()) p.include.insert(key);
         }
       }
-      text("Renderer");
+      text("Renderer preference only");
       u.text_field(u.id("renderer"), lay.row(), ws.draft.renderer);
-      text("Quality");
+      text("Quality preference only");
       u.text_field(u.id("quality"), lay.row(), ws.draft.quality);
-      text("CPU % / memory MiB / KiB per second (0 inherits)");
+      text("Zero inherits. Limits exclude control messages, descriptors, bake preparation and working memory.");
+      text("Asset and atlas comparison CPU duty (%)");
       u.int_field(u.id("cpu"), lay.row(), ws.draft.cpu_percent, 0, 100);
+      text("Queue and asset cache (MiB, half each, up to 64 MiB each)");
       u.int_field(u.id("memory"), lay.row(), ws.draft.memory_mib, 0);
+      text("Framed chunks (KiB/s)");
       u.int_field(u.id("bandwidth"), lay.row(), ws.draft.bandwidth_kib_s, 0);
-      if (u.button(lay.row(), "Save preset") && can_save() && ws.preset(peer, true)) {
-        if (ws.draft.scope != "scene" || !apply_preset(sessions, peer, ws.draft))
-          ws.notice = "Saved only. Sender could not apply this scope.";
-        else ws.notice = "Saved and applied extension filters.";
-      }
+      if (u.button(lay.row(), "Save preset") && can_save()) ws.preset(peer, true);
+      const auto reason = ws.preset_blocker(peer, scene);
+      if (!reason.empty()) text(reason);
+      else if (u.button(lay.row(), "Apply to session")) ws.apply_preset(sessions, peer, scene);
     }
   }
   std::vector<ll125::DiagnosticRequest> requests;
-  for (const std::string key : {"lights", "materials", "atlas", "edits"}) {
+  for (const std::string key : {"transport", "ack", "assets", "lights", "probes", "materials", "atlas", "edits"}) {
     ll125::DiagnosticRequest request;
     request.feature = key;
     requests.push_back(request);
@@ -180,8 +223,14 @@ void atlas_control(T &sessions, const P &peer, ll125::Workspace &ws, ui::Context
 
 template<class T, class P>
 void show_sessions(T &sessions, const std::vector<P> &peers, ll125::Workspace &ws,
-                   ui::Context &u, ui::Layout &lay, bool writable, Scene &scene,
+                   ui::Context &u, ui::Layout &lay, bool writable, Scene &scene, GameObject *active,
                    const LightingData &data, bool current, const std::function<bool()> &can_save) {
+  if (!ws.preset_session.empty() && std::none_of(peers.begin(), peers.end(), [&](const auto &p) {
+        return ws.editing(p);
+      })) {
+    ws.preset_session.clear();
+    ws.notice = "Preset session ended. Reload for the new connection.";
+  }
   for (const auto &peer : peers) {
     if (!ll125::matches(peer.binding, peer.binding)) continue;
     if constexpr (JoinedSender<T>::value) {
@@ -193,7 +242,7 @@ void show_sessions(T &sessions, const std::vector<P> &peers, ll125::Workspace &w
     const bool unique = std::count_if(peers.begin(), peers.end(), [&](const auto &p) {
       return p.binding.peer == peer.binding.peer;
     }) == 1;
-    show_session(sessions, peer, ws, u, lay, unique, writable, can_save);
+    show_session(sessions, peer, ws, u, lay, scene, active, unique, writable, can_save);
     if (unique && writable) atlas_control(sessions, peer, ws, u, lay, scene, data, current);
   }
 }
@@ -630,8 +679,9 @@ void Editor::draw_livelink_workspace(ui::Layout &lay, int scroll_origin) {
     if (writable && u.button(lay.row(), "Enable identity") && !version_control_save_blocked()) workspace.enable_identity();
   } else text("Persistent scene identity");
   if (running && scene_) {
+    text("Legacy sync covers the full scene. Preset filters and limits apply only to extensions.");
     auto &sessions = livelink_->sessions();
-    show_sessions(sessions, sessions.status(), workspace, u, lay, writable, *scene_, lighting_data_, current,
+    show_sessions(sessions, sessions.status(), workspace, u, lay, writable, *scene_, active_object(), lighting_data_, current,
                   [this] { return !version_control_save_blocked(); });
   }
   if (!workspace.notice.empty()) text(workspace.notice);

@@ -42,3 +42,18 @@ after fresh staging names and per-run scratch isolation. Windows Clang 21 C++17
 syntax checks passed for module and tests. Changelog check passed. Native execution,
 joined verification and CI remain with Hub. An interrupted save may leave a staging
 directory. Subsequent saves use fresh names and leave abandoned files untouched.
+
+## Joined integration on 1d61cbe49
+Hub authorized the UI extension to the original scope. Update src/editor/livelink_window.cpp,
+ll125_presets.*, ll125_workspace.* and tests. Offer dynamic regional choices and explicit
+application to the current unique session through 1081. Show the exact scope and budget
+semantics, distinguish saved drafts from sender acceptance and explain full-scene legacy
+fallback. Never silently broaden a stale selection. Verify unsupported and legacy paths,
+switching, budgets and persisted scope identity. No builds in this slot.
+
+Joined outcome. Save and Apply to session are separate. Regions cover supplemental assets.
+Reloading a room or collection requires an explicit hierarchy choice because scene-local IDs
+can collide. Independent test-engineer added dynamic persistence and real Sessions cases.
+Reviewer requested that hierarchy guard and approved the correction with regression coverage.
+Inventory and fragment checks passed. Requires joined j1081 grid and sender changes before
+compilation. Hub to execute ll125_1081, ll125_1083, ll125_1084 and the editor checks.

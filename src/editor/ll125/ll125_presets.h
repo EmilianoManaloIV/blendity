@@ -7,8 +7,9 @@
 namespace bl::ll125::presets {
 
 struct Preset {
+  bool valid() const;
   std::set<std::string> include, exclude;  // Empty include inherits all eligible categories.
-  std::string scope = "scene";            // Or room, collection, cell with a positive 1070 ID.
+  std::string scope = "scene";            // Scene, selected and visible use zero. Room, collection and cell use IDs.
   uint64_t scope_id = 0;
   std::string renderer = "auto", quality = "auto";
   int cpu_percent = 0, memory_mib = 0, bandwidth_kib_s = 0;  // Zero inherits each limit.

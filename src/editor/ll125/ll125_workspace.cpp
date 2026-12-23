@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "ll125_workspace.h"
+#include "ll125_streaming.h"
+#include "../../scene/scene.h"
 
 #include <filesystem>
 #include <fstream>
@@ -73,21 +75,65 @@ bool Workspace::enable_identity() {
   return true;
 }
 
+bool Workspace::editing(const SessionStatus &peer) const {
+  return !token.empty() && peer.binding.scene == token && peer.offer.ready &&
+         peer.binding.peer == peer.offer.peer && matches(peer.binding, peer.binding) &&
+         preset_session == peer.binding.session && preset_peer == peer.binding.peer;
+}
+
+std::string Workspace::preset_blocker(const SessionStatus &peer, const Scene &scene) const {
+  if (!editing(peer)) return "Load the preset again for this connection.";
+  if (!draft.valid()) return "Check the scope, filters, renderer, quality and budgets.";
+  if (!peer.transport && (draft.cpu_percent || draft.memory_mib || draft.bandwidth_kib_s))
+    return "Budgets require transport v1. Use zero to inherit.";
+  if (draft.scope == "scene") return {};
+  if (!peer.persistent || !peer.transport || !check(peer.offer, "assets", 1).supported ||
+      !check(peer.offer, "ack", 1).supported || !draft.allows("assets"))
+    return "Regions require a persistent scene, enabled assets and transport, assets and ack v1.";
+  if (draft.scope == "room" || draft.scope == "collection") {
+    if (reselect_root) return "Object IDs are scene-local. Select a root and click Room root or Collection root.";
+    if (!scene.find(draft.scope_id)) return "Root missing. Select another hierarchy root.";
+  }
+  int x, z;
+  if (draft.scope == "cell" && !streaming::cell_coordinates(draft.scope_id, x, z))
+    return "Invalid cell. Choose new coordinates.";
+  return {};
+}
+
+bool Workspace::apply_preset(Sessions &sessions, const SessionStatus &peer, const Scene &scene) {
+  notice = preset_blocker(peer, scene);
+  if (!notice.empty()) return false;
+  if (token != read_token(marker(*this))) {
+    notice = "Scene identity changed. Reopen the scene.";
+    return false;
+  }
+  if (!sessions.preset(peer.client, peer.binding, draft)) {
+    notice = "Preset declined. Check the connection, finish pending transfers or raise the memory limit.";
+    return false;
+  }
+  notice = "Sender accepted " + draft.scope + " for " + preset_peer + " this session. Legacy sync continues.";
+  return true;
+}
+
 bool Workspace::preset(const SessionStatus &peer, bool save) {
   notice = "Requires a ready peer bound to this saved scene.";
   if (token.empty() || peer.binding.scene != token || !peer.offer.ready || peer.offer.peer != peer.binding.peer ||
       !matches(peer.binding, peer.binding)) return false;
   if (save) {
-    if (token != read_token(marker(*this)) || preset_session != peer.binding.session ||
+    if (token != read_token(marker(*this)) || !editing(peer) ||
         !presets::save(project, peer.binding.peer, draft, notice)) return false;
-    notice = "Project preset saved.";
+    notice = "Saved to project. Apply separately to change this session.";
     return true;
   }
   preset_session.clear();
   auto state = presets::load(project, peer.binding.peer, draft, notice);
   if (state == presets::Status::Error) return false;
   preset_session = peer.binding.session;
-  notice = state == presets::Status::Saved ? "Loaded project preset." : "Using inherited settings.";
+  preset_peer = peer.binding.peer;
+  reselect_root = draft.scope == "room" || draft.scope == "collection";
+  cell_x = cell_z = 0;
+  if (draft.scope == "cell") streaming::cell_coordinates(draft.scope_id, cell_x, cell_z);
+  notice = state == presets::Status::Saved ? "Loaded draft. Apply to change this session." : "Inherited draft. Apply to change this session.";
   return true;
 }
 

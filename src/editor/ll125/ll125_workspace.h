@@ -27,7 +27,12 @@ struct Workspace {
   bool confirm_bake = false;
   std::shared_ptr<CaptureLoad> loading;
   std::string capture_notice;
-  std::string preset_session;
+  std::string preset_session, preset_peer;
+  int cell_x = 0, cell_z = 0;
+  bool reselect_root = false;  // Saved object IDs are local to a scene.
+  bool editing(const SessionStatus &peer) const;
+  std::string preset_blocker(const SessionStatus &peer, const Scene &scene) const;
+  bool apply_preset(Sessions &sessions, const SessionStatus &peer, const Scene &scene);
   presets::Preset draft;
   void scope(const std::string &root, const std::string &file, uint64_t id);
   bool enable_identity();

@@ -21,7 +21,7 @@ bool token(const std::string &s) {
          s.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._:-") == std::string::npos;
 }
 
-bool valid(const Preset &p) {
+bool valid_fields(const Preset &p) {
   if (!token(p.renderer) || !token(p.quality) || p.cpu_percent < 0 || p.cpu_percent > 100 ||
       p.memory_mib < 0 || p.bandwidth_kib_s < 0 || p.include.size() + p.exclude.size() > 256)
     return false;
@@ -29,7 +29,7 @@ bool valid(const Preset &p) {
     if (!token(key) || p.exclude.count(key)) return false;
   for (const auto &key : p.exclude)
     if (!token(key)) return false;
-  if (p.scope == "scene") return p.scope_id == 0;
+  if (p.scope == "scene" || p.scope == "selected" || p.scope == "visible") return p.scope_id == 0;
   return p.scope_id && (p.scope == "room" || p.scope == "cell" || p.scope == "collection");
 }
 
@@ -68,7 +68,7 @@ bool decode(const std::string &data, Profiles &profiles) {
       auto &keys = field[0] == '+' ? p.include : p.exclude;
       if (!keys.insert(field.substr(1)).second || keys.size() > 256) return false;
     }
-    if (!valid(p) || !profiles.emplace(peer, std::move(p)).second) return false;
+    if (!p.valid() || !profiles.emplace(peer, std::move(p)).second) return false;
   }
   return false;
 }
@@ -103,6 +103,8 @@ bool read_profiles(const disk::path &path, Profiles &profiles, std::string &erro
 }
 }  // namespace
 
+bool Preset::valid() const { return valid_fields(*this); }
+
 Status load(const std::string &root, const std::string &peer, Preset &out, std::string &error) {
   out = {};
   Profiles profiles;
@@ -117,7 +119,7 @@ Status load(const std::string &root, const std::string &peer, Preset &out, std::
 
 bool save(const std::string &root, const std::string &peer, const Preset &preset, std::string &error) {
   error = "Invalid transfer categories, scope, renderer, quality or budget";
-  if (!valid(preset)) return false;
+  if (!preset.valid()) return false;
   Profiles profiles;
   disk::path path;
   if (!locate(root, peer, path, error)) return false;
