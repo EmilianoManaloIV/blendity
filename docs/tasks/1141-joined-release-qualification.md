@@ -58,3 +58,20 @@ The 1131 demo was rejected as a control. Release remains blocked pending the
 final Hub candidate, runtime and CI evidence, packaging and rollback. On this
 base the changelog check stops at the 1096 README directive. See the j1141
 Hub return for priorities and owner assignments.
+
+### Live receipt follow-up on 0a5b077c530539621c0545a39aa0cb35a7eb5958
+Hub requests independent CPU re-evaluation of all2, the four receiver reports
+and j1087. Reconcile audit_driver partial observations with the raw session offers
+and acknowledgements, preserving rejected, missing and stale observations.
+Require separate evidence for both Blender sessions. Never promote partial
+inspections into normalized live passes. Test a clean synthetic capture, refusals,
+omissions, revision drift and recovery. Recheck retained evidence without native jobs.
+
+### Live receipt follow-up outcome
+The candidate driver reproduced the historical audit exactly. All 50 historical
+connections lacked the new environment offer. The retained run had 40 rejected
+and 10 applied environment receipts. The normalized verifier blocked all 40 cells.
+The new receipts.py supplement gives no normalized credit. Independent testing
+found duplicate acknowledgement fields and truncated attachments. Both fixes
+passed retest. Independent review approved the supplement. Fifteen CPU tests
+passed with the joined driver staged in scratch. No candidate engine runs here.

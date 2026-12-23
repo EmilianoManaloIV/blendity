@@ -70,3 +70,32 @@ justify this decision. Keep evidence of the warning and fallback. A failed
 measurement cannot be waived. Verify the upstream commands and raw assets
 independently, including 1131 frame and offline checks. The index checks matrix
 consistency and does not rerun the producers or infer support from a preview.
+
+## Checking the live3 environment change
+
+Use the joined tree containing 1130 audit_driver.py. Run from the repository root
+against a completed scratch capture. REVISION is the full tested Git SHA. During
+collection, spot check a finished scene. After collection, keep audit.json with
+the raw run and compare it against a fresh audit.
+
+    python tools/ll125/qualification/receipts.py ROOT REVISION --scene mansion
+    python tools/ll125/live/audit_driver.py ROOT REVISION > ROOT/audit.json
+    python tools/ll125/qualification/receipts.py ROOT REVISION > receipts.json
+
+This check targets the ten gradient gallery scenes. Each scene needs one Unity,
+Unreal and Godot session plus two Blender sessions. Check both the explicit
+offer and the owner-zero application receipt in each session. A missing offer,
+unsent preview, refusal or pending receipt blocks this check. Exit zero means
+partial evidence only, including for a single-scene spot check. A legacy world
+packet or an acknowledgement cannot establish the appearance of a gradient.
+
+Retain the independently observed native world values and local control hashes.
+For full checks, use the [1130 collection guide](../live/README.md). Use separate
+folders for the original process logs and normalized JSON traces. Preserve
+the original timestamps and real reconnect identities. Missing observations
+require a new capture. Never derive receiver values from outbound packets.
+
+    python tools/ll125/live/verify.py NORMALIZED GALLERY REVISION --wire ROOT/wire > live.json
+
+Only the reviewed live.json belongs in input/1130. Neither receipts.json nor
+audit.json has the required applied states, local controls or binary lineage.
