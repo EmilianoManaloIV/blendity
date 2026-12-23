@@ -79,7 +79,7 @@ void preset_region(ll125::Workspace &ws, ui::Context &u, ui::Layout &lay, Scene 
     text("Use " + active->name + " and its descendants");
     choose("Room root", "room", active->id);
     choose("Collection root", "collection", active->id);
-    if (u.button(lay.row(), "Cell at selection")) {
+    if (u.button(lay.row(), "Cell at Selection")) {
       const auto pos = active->world_position();
       const double x = std::floor(pos.x / 32.0), z = std::floor(pos.z / 32.0);
       if (std::abs(x) <= 1000000 && std::abs(z) <= 1000000) {
@@ -128,7 +128,7 @@ void show_session(T &sessions, const P &peer, ll125::Workspace &ws, ui::Context 
   if (!peer.transport) text("Staged transfers unavailable.");
   if (!unique) text("Duplicate peer ID. Project presets disabled.");
   if (unique && writable && peer.offer.ready && !ws.token.empty() && peer.binding.scene == ws.token) {
-    if (u.button(lay.row(), "Load preset")) ws.preset(peer, false);
+    if (u.button(lay.row(), "Load Preset")) ws.preset(peer, false);
     if (ws.editing(peer)) {
       text("Draft filters for extensions. Apply again after reconnecting.");
       preset_region(ws, u, lay, scene, active, text);
@@ -159,10 +159,10 @@ void show_session(T &sessions, const P &peer, ll125::Workspace &ws, ui::Context 
       u.int_field(u.id("memory"), lay.row(), ws.draft.memory_mib, 0);
       text("Framed chunks (KiB/s)");
       u.int_field(u.id("bandwidth"), lay.row(), ws.draft.bandwidth_kib_s, 0);
-      if (u.button(lay.row(), "Save preset") && can_save()) ws.preset(peer, true);
+      if (u.button(lay.row(), "Save Preset") && can_save()) ws.preset(peer, true);
       const auto reason = ws.preset_blocker(peer, scene);
       if (!reason.empty()) text(reason);
-      else if (u.button(lay.row(), "Apply to session")) ws.apply_preset(sessions, peer, scene);
+      else if (u.button(lay.row(), "Apply to Session")) ws.apply_preset(sessions, peer, scene);
     }
   }
   std::vector<ll125::DiagnosticRequest> requests;
@@ -173,7 +173,7 @@ void show_session(T &sessions, const P &peer, ll125::Workspace &ws, ui::Context 
     text(key + (ll125::check(peer.offer, key, 1).supported ? " v1 offered" : " v1 unavailable"));
   }
   text("Renderer unverified. Offers do not establish visual fidelity.");
-  if (u.clipboard_set && u.button(lay.row(), "Copy diagnostics")) {
+  if (u.clipboard_set && u.button(lay.row(), "Copy Diagnostics")) {
     const auto rows = ll125::diagnose(peer.offer, ll125::LookProfile::Unknown, false, requests);
     u.clipboard_set(ll125::export_diagnostics(rows));
   }
@@ -188,7 +188,7 @@ void atlas_control(T &sessions, const P &peer, ll125::Workspace &ws, ui::Context
         !sessions.allows(peer.client, peer.binding, "atlas", 1) ||
         !sessions.allows(peer.client, peer.binding, "ack", 1)) return;
     u.push_id(peer.binding.session.c_str());
-    const bool submit = u.button(lay.row(), "Send scene atlas");
+    const bool submit = u.button(lay.row(), "Send Scene Atlas");
     u.tooltip("Stage all current Blendity pages. The receiver must verify geometry and protect local lighting.");
     u.pop_id();
     if (!submit) return;
@@ -641,7 +641,7 @@ void Editor::draw_livelink_workspace(ui::Layout &lay, int scroll_origin) {
                    (unsigned long long)stats.dropped));
     const Recti restart = lay.row();
     if (u.record_buttons) u.button_rects["livelink:reconnect"] = restart;
-    if (u.button(restart, u.font.text_width("Reconnect all") + u.px(12) <= restart.w ? "Reconnect all" : "Retry all")) {
+    if (u.button(restart, u.font.text_width("Reconnect All") + u.px(12) <= restart.w ? "Reconnect All" : "Retry All")) {
       livelink_command({"livelink", "reconnect", "all"});
       return;
     }
@@ -675,9 +675,9 @@ void Editor::draw_livelink_workspace(ui::Layout &lay, int scroll_origin) {
   const bool current = scene_ && scene_->lighting.baked_gi && !lighting_from_unity_ && !baking_ &&
                        !lighting_data_.empty() && !stale;
   if (workspace.token.empty()) {
-    text("Temporary scene. Enable identity to store an ID beside this saved scene for future sessions.");
+    text("Temporary scene. Enable Identity to store an ID beside this saved scene for future sessions.");
     if (writable) {
-      if (u.button(lay.row(), "Enable identity") && !version_control_save_blocked()) workspace.enable_identity();
+      if (u.button(lay.row(), "Enable Identity") && !version_control_save_blocked()) workspace.enable_identity();
       u.tooltip("Save the scene inside this project first. Create a persistent ID beside it so bridges can recognize it after reconnecting.");
     }
   } else text("Persistent scene identity");
@@ -690,20 +690,20 @@ void Editor::draw_livelink_workspace(ui::Layout &lay, int scroll_origin) {
   if (!workspace.notice.empty()) text(workspace.notice);
   if (!bake_status_.empty()) text(bake_status_);
   if (baking_) {
-    if (u.button(lay.row(), "Cancel bake")) bake_cancel();
+    if (u.button(lay.row(), "Cancel Bake")) bake_cancel();
     u.tooltip("Request cancellation of the running Blendity lighting bake.");
   } else if (writable && scene_->lighting.baked_gi && !lighting_from_unity_) {
     if (!workspace.confirm_bake) {
-      if (u.button(lay.row(), "Bake scene...")) workspace.confirm_bake = true;
-      u.tooltip("Review the whole-scene lighting bake. Nothing changes until you choose Start bake.");
+      if (u.button(lay.row(), "Bake Scene...")) workspace.confirm_bake = true;
+      u.tooltip("Review the whole-scene lighting bake. Nothing changes until you choose Start Bake.");
     } else {
       text("Generate lighting for the entire Blendity scene and replace the local bake?");
-      if (u.button(lay.row(), "Start bake")) {
+      if (u.button(lay.row(), "Start Bake")) {
         workspace.confirm_bake = false;
         if (!version_control_save_blocked()) bake_start();
       }
       u.tooltip("Bake lighting for the entire Blendity scene and replace the local bake.");
-      if (u.button(lay.row(), "Keep current")) workspace.confirm_bake = false;
+      if (u.button(lay.row(), "Keep Current")) workspace.confirm_bake = false;
       u.tooltip("Dismiss the confirmation and keep the current lighting.");
     }
   } else {
@@ -760,7 +760,7 @@ void Editor::draw_livelink_workspace(ui::Layout &lay, int scroll_origin) {
 #if __has_include("ll125/ll125_compare_ui.h")
   refresh_comparison_scope();
   if (!workspace.capture_notice.empty()) text(workspace.capture_notice);
-  if (workspace.loading && u.button(lay.row(), "Cancel load")) workspace.loading->cancel = true;
+  if (workspace.loading && u.button(lay.row(), "Cancel Load")) workspace.loading->cancel = true;
   text("Console: livelink compare load <pair folder> | <next folder>");
   ll125::draw_compare_ui(u, lay, comparison_);
 #endif

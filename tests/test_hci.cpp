@@ -793,7 +793,7 @@ void tests_round573() {
     const Recti area{10, 47, 620, 53};
     const ui::Id scroll = u.id("live_link_rows");
     const int pitch = 49;
-    const char *labels[] = {"Reconnect", "Unity", "Enable identity"};
+    const char *labels[] = {"Reconnect", "Unity", "Enable Identity"};
     std::string activated;
     double t = 0;
     auto frame = [&](int key = 0, int mods = 0) {

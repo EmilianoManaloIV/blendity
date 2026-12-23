@@ -168,22 +168,22 @@ struct Journey {
     verify(!find("livelink:selected:godot").empty(), "Godot selection");
     activate("livelink:peer:unity", "unity", true);
     verify(!find("livelink:selected:unity").empty() && !find(legacy).empty(), "legacy selection");
-    activate("Enable identity", "identity");
-    verify(find("Enable identity").empty(), "identity unavailable");
+    activate("Enable Identity", "identity");
+    verify(find("Enable Identity").empty(), "identity unavailable");
     activate("livelink:reconnect", "reconnect", true);
     verify(ed.livelink_for_test()->running() && find(legacy).empty(), "legacy still connected");
     join(fresh, R"({"t":"client","app":"Unity 6001","bridge":"1.2.5","ll125":"1|unity-a|ready|lights=1"})",
          "livelink:client Unity 6001 (bridge 1.2.5)");
     verify(find(legacy).empty(), "stale peer");
-    for (int i = 0; i < 100 && find("Copy diagnostics").empty(); ++i) step();
-    activate("Copy diagnostics", "diagnostics");
+    for (int i = 0; i < 100 && find("Copy Diagnostics").empty(); ++i) step();
+    activate("Copy Diagnostics", "diagnostics");
     verify(report.find("Live Link compatibility v1\n1. ") == 0, "no diagnostic rows");
     std::ofstream("diagnostics.txt") << report;
     report.clear();
-    activate("Bake scene...", "preflight");
-    verify(!find("Start bake").empty(), "no explicit bake confirmation");
-    activate("Keep current", "decline");
-    verify(!ed.baking_for_test() && !find("Bake scene...").empty() && find("Start bake").empty(),
+    activate("Bake Scene...", "preflight");
+    verify(!find("Start Bake").empty(), "no explicit bake confirmation");
+    activate("Keep Current", "decline");
+    verify(!ed.baking_for_test() && !find("Bake Scene...").empty() && find("Start Bake").empty(),
            "preflight dismissal started work");
     activate("Compare captures", "compare");
     activate("Zoom +", "zoom");

@@ -1107,7 +1107,7 @@ The Project, Materials and Textures windows select like the Hierarchy and Unity'
 ? Where do deleted assets go? | To the Recycle Bin (Windows) or the Trash, so a mistake can be put back. From the Materials window the slots fall back to the default material (Undo restores them); from the Project window objects keep the material as a scene material.
 # Live Link: the scene in Blender or Unity as you work
 Open Window > Live Link. Start only if stopped. Starting again interrupts connected bridges. A bridge on this computer receives the scene and follows edits from Blendity. Keep local work outside the linked objects because a fresh sync can replace them. In a test room, move a lamp and undo the move. Check both positions in the destination.
-Choose Unity, Unreal, Godot or Blender in the window to inspect its connection. The queue at the top covers all bridges. Reconnect all interrupts every transfer, so use Disconnect and Connect in one bridge to retry just that destination.
+Choose Unity, Unreal, Godot or Blender in the window to inspect its connection. The queue at the top covers all bridges. Reconnect All interrupts every transfer, so use Disconnect and Connect in one bridge to retry just that destination.
 | | Export | Live Link
 | When | once, to a file | every change, as it happens
 | What goes | meshes and materials | objects and their hierarchy, meshes, materials, lights, cameras, poses, Play
