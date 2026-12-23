@@ -1,8 +1,14 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "../test_common.h"
+#include "../../src/core/json.h"
+#include "../../src/core/net_server.h"
+#include "../../src/editor/ll125/ll125_asset_adapter.h"
 #include "../../src/editor/ll125/ll125_assets.h"
+#include "../../src/editor/ll125/ll125_delta.h"
+#include "../../src/scene/ll125/ll125_surface.h"
 
 #include <algorithm>
+#include <charconv>
 #include <set>
 #include <utility>
 
@@ -10,6 +16,47 @@ namespace {
 
 using bl::ll125::IdentityUpdate;
 using namespace bl::ll125::assets;
+
+Json asset_json(const std::string &text) {
+  JsonParser parser{text.data(), text.data() + text.size()};
+  Json json = parser.value();
+  parser.ws();
+  CHECK(parser.ok && parser.p == parser.e && json.type == Json::Obj);
+  return json;
+}
+
+Json asset_receipt(const Json &message, const char *status, const std::string &session) {
+  JsonWriter out;
+  out.obj().key("t").str("ll125_ack").key("feature").str("assets").key("v").integer(1)
+      .key("peer").str(message["peer"].str).key("scene").str(message["scene"].str)
+      .key("session").str(session).key("owner").str(message["owner"].str)
+      .key("revision").str(message["revision"].str).key("status").str(status).end();
+  return asset_json(out.out);
+}
+
+std::string asset_unhex(const std::string &hex) {
+  if (hex.size() % 2 != 0) return {};
+  std::string bytes;
+  bytes.reserve(hex.size() / 2);
+  for (size_t i = 0; i < hex.size(); i += 2) {
+    unsigned value = 0;
+    const char *last = hex.data() + i + 2;
+    const auto decoded = std::from_chars(last - 2, last, value, 16);
+    if (decoded.ec != std::errc{} || decoded.ptr != last) return {};
+    bytes.push_back(static_cast<char>(value));
+  }
+  return bytes;
+}
+
+std::vector<std::string> asset_handles(const Json &list) {
+  CHECK(list.type == Json::Arr);
+  std::vector<std::string> handles;
+  for (const auto &entry : list.arr) {
+    CHECK(entry.type == Json::Str && !entry.str.empty());
+    handles.push_back(entry.str);
+  }
+  return handles;
+}
 
 IdentityUpdate rack_update(int index, std::uint64_t revision = 1) {
   return {{"freight", "rack", "rack" + std::to_string(index), "frame"}, "blendity",
@@ -34,6 +81,201 @@ bool creates_asset(const Delta &delta, Id id, const Asset &asset) {
 }  // namespace
 
 void run_ll125_1073_tests() {
+  test("Live Link sends shared static props only after negotiation and keeps them through a rejected receipt", [] {
+    using namespace bl::ll125;
+    Scene scene;
+    const MeshPtr mesh = primitives::cube();
+    auto material = std::make_shared<Material>();
+    material->surface = int(MaterialSurface::Cutout);
+    material->alpha_clip = 0.375f;
+    material->tiling = {2, 3, 1};
+    material->double_sided = true;
+    auto prop = [&](const char *name, float x) {
+      auto *object = scene.create(name);
+      object->set_local_position({x, 0, 0});
+      object->add<MeshFilter>()->mesh = mesh;
+      auto *renderer = object->add<MeshRenderer>();
+      renderer->contribute_gi = true;
+      renderer->materials = {material};
+      return object;
+    };
+    GameObject *near_rack = prop("Near rack", 1);
+    GameObject *far_rack = prop("Far rack", 129);
+    auto *collider = near_rack->add<CompoundColliderComponent>();
+    collider->triggers_enabled = true;
+    const std::string near_id = std::to_string(near_rack->id);
+    const std::string far_id = std::to_string(far_rack->id);
+
+    const Binding binding{"peer", "freight", "s1"};
+    const Offer offer = parse_offer(R"({"t":"client","ll125":"1|peer|ready|assets=1,ack=1,transport=1"})");
+    const TransferLimits limits{1u << 20, 2, 1024};
+    TransferQueue tx(binding, limits), rx(binding, limits);
+    net::Server server;
+    AssetAdapter adapter;
+    for (const char *missing : {"assets", "ack", "transport"}) {
+      Offer unsupported = offer;
+      unsupported.features.erase(missing);
+      CHECK(!adapter.tick(scene, nullptr, unsupported, binding, server, 1, &tx));
+      CHECK(!adapter.pending() && !tx.depth());
+    }
+    auto tick = [&] { return adapter.tick(scene, nullptr, offer, binding, server, 1, &tx); };
+    auto next = [&]() -> Json {
+      // The scheduler can finish an empty or exhausted plan between sends.
+      for (int n = 0; n < 4 && !tx.depth(); ++n) tick();
+      TransferChunk part;
+      std::string complete;
+      while (tx.peek(part)) {
+        CHECK(part.cursor.revision == adapter.pending());
+        const bool transferred = rx.receive(part, complete) && tx.advance(part);
+        CHECK(transferred);
+        if (!transferred) return {};
+        CHECK(complete.empty() == (part.cursor.offset + part.raw < part.cursor.total));
+      }
+      CHECK(!complete.empty() && !rx.depth());
+      CHECK(!complete.empty() && complete.back() == '\n');
+      const Json message = asset_json(complete);
+      CHECK(message["t"].str == "ll125_assets" && message["feature"].str == "assets");
+      CHECK(message["peer"].str == binding.peer && message["scene"].str == binding.scene);
+      CHECK(message["session"].str == binding.session);
+      CHECK(message["revision"].str == std::to_string(adapter.pending()));
+      return message;
+    };
+    auto applied = [&](const Json &message) {
+      CHECK(adapter.ack(asset_receipt(message, "applied", binding.session)));
+      CHECK(!adapter.pending());
+    };
+
+    const Json refused = next();
+    CHECK(refused["body"]["create"].size() == 2);
+    CHECK(!tick() && !tx.depth());
+    CHECK(!adapter.ack(asset_receipt(refused, "applied", "foreign-session")));
+    CHECK(adapter.pending() != 0);
+    CHECK(adapter.ack(asset_receipt(refused, "rejected", binding.session)));
+    CHECK(!adapter.pending());
+
+    const Json first = next();
+    CHECK(first["owner"].str == refused["owner"].str);
+    CHECK(first["revision"].str != refused["revision"].str);
+    CHECK(!adapter.ack(asset_receipt(refused, "applied", binding.session)));
+    const auto shared = asset_handles(first["body"]["ids"]);
+    CHECK(shared.size() == 2);
+    CHECK(first["body"]["material_keys"].size() == 1);
+    if (shared.size() != 2) return;
+    const auto &creations = first["body"]["create"].arr;
+    CHECK(std::any_of(creations.begin(), creations.end(), [&](const Json &asset) {
+      return asset["id"].str == shared[0] && asset["kind"].str == "geometry" &&
+             asset["hex"].str.substr(0, 8) == "676c5446";
+    }));
+    const auto slot = std::find_if(creations.begin(), creations.end(), [&](const Json &asset) {
+      return asset["id"].str == shared[1] && asset["kind"].str == "material";
+    });
+    CHECK(creations.size() == 2 && slot != creations.end());
+    if (slot != creations.end()) {
+      const Json sent = asset_json(asset_unhex((*slot)["hex"].str));
+      const auto &surface = sent["ll125_surface"];
+      CHECK(surface["version"].integer() == 1 && surface["alpha"].integer() == int(AlphaMode::Mask));
+      CHECK(surface["cutoff"].num == 0.375 && surface["double_sided"].b);
+      const auto &scale = surface["maps"][int(Channel::BaseColor)]["scale"];
+      CHECK(scale[0].num == 2 && scale[1].num == 3);
+    }
+    applied(first);
+
+    const Json second = next();
+    CHECK(second["owner"].str != first["owner"].str);
+    CHECK(asset_handles(second["body"]["ids"]) == shared && second["body"]["create"].size() == 0);
+    for (const Json *message : {&first, &second}) {
+      const bool is_near = (*message)["owner"].str == near_id;
+      CHECK(is_near || (*message)["owner"].str == far_id);
+      const auto &body = (*message)["body"];
+      CHECK(body["world"].size() == 16 && body["world"][12].num == (is_near ? 1 : 129));
+      CHECK(body["triggers"].type == Json::Bool && body["triggers"].b == is_near);
+    }
+    applied(second);
+
+    near_rack->set_local_position({7, 0, 0});
+    collider->triggers_enabled = false;
+    const Json placement = next();
+    const auto &update = placement["body"];
+    CHECK(placement["owner"].str == near_id && update["world"][12].num == 7 && !update["triggers"].b);
+    CHECK(update["changed"].integer() == int(DeltaTransform | DeltaCollider));
+    CHECK(asset_handles(update["ids"]) == shared && update["create"].size() == 0 && update["retire"].size() == 0);
+    applied(placement);
+
+    adapter.focus(0, 0);
+    const Json far_release = next();
+    CHECK(far_release["owner"].str == far_id && far_release["body"]["remove"].b);
+    CHECK(asset_handles(far_release["body"]["retire"]).empty());
+    applied(far_release);
+    adapter.focus(12, 0);
+    const Json near_release = next();
+    CHECK(near_release["owner"].str == near_id && near_release["body"]["remove"].b);
+    const auto retired = asset_handles(near_release["body"]["retire"]);
+    CHECK(retired.size() == shared.size());
+    CHECK(std::is_permutation(retired.begin(), retired.end(), shared.begin(), shared.end()));
+    applied(near_release);
+    CHECK(scene.find(near_rack->id) == near_rack && scene.find(far_rack->id) == far_rack);
+
+    // Only one material fits. The new cell is offered before the old one retires.
+    size_t one_rack = 0;
+    for (const auto &creation : creations) one_rack += creation["hex"].str.size() / 2;
+    adapter = AssetAdapter(one_rack);
+    adapter.focus(0, 0);
+    const Json near_only = next();
+    CHECK(near_only["owner"].str == near_id);
+    applied(near_only);
+    auto other = std::make_shared<Material>(*material);
+    other->metallic = 1;
+    other->touch();
+    far_rack->mesh_renderer()->materials = {other};
+    adapter.focus(4, 0);
+    const Json evicted = next();
+    CHECK(evicted["owner"].str == near_id && evicted["body"]["remove"].b);
+    applied(evicted);
+    const Json recovered = next();
+    CHECK(recovered["owner"].str == far_id && recovered["body"]["create"].size() == 2);
+    applied(recovered);
+  });
+
+  test("Live Link distinguishes native material instances by their ordered texture handles", [] {
+    PeerAssets cache("freight", "blendity");
+    Instance prop{"matrix", "", {{Kind::Geometry, "mesh"}, {Kind::Material, "base"},
+                                  {Kind::Texture, "red"}}};
+    auto bind = [&](int i, int revision) {
+      const Delta *delta = cache.stage(rack_update(i, revision), prop);
+      CHECK(delta != nullptr);
+      if (!delta) return std::vector<std::string>{};
+      auto keys = cache.material_keys(delta->binding);
+      CHECK(cache.commit());
+      return keys;
+    };
+    const auto red = bind(1, 1);
+    CHECK(red.size() == 1 && bind(2, 1) == red);
+    prop.assets.back().bytes = "blue";
+    const auto blue = bind(2, 2);
+    CHECK(blue.size() == 1 && red != blue);
+    const auto *original = cache.find(rack_update(1).key);
+    CHECK(original && cache.material_keys(*original) == red);
+  });
+
+  test("Live Link retries after retirement even when occupied bytes stay equal", [] {
+    PeerAssets cache("freight", "blendity", 100);
+    const Instance original{"matrix", "", {{Kind::Geometry, std::string(82, 'g')},
+                                          {Kind::Material, "original"}}};
+    CHECK(cache.stage(rack_update(1), original) && cache.commit());
+    const auto deferred = cache.release_epoch();
+    const Instance desired{"matrix", "", {{Kind::Geometry, "new-mesh"}, {Kind::Material, "new-matl"}}};
+    CHECK(cache.bytes() == 90 && !cache.stage(rack_update(2), desired));
+    Instance replaced = original;
+    replaced.assets.back() = desired.assets.back();
+    CHECK(cache.stage(rack_update(1, 2), replaced));
+    cache.cancel();
+    CHECK(cache.release_epoch() == deferred);
+    CHECK(cache.stage(rack_update(1, 2), replaced) && cache.commit());
+    CHECK(cache.bytes() == 90 && cache.release_epoch() != deferred);
+    CHECK(cache.stage(rack_update(2), desired) && cache.commit());
+    CHECK(cache.bytes() == 98);
+  });
+
   test("Live Link shares a thousand racks and splits only the edited mesh", [] {
     PeerAssets cache("freight", "blendity");
     const Instance first = rack(0);

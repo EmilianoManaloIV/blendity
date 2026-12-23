@@ -58,7 +58,11 @@ class PeerAssets {
   // Only for unchanged assets and assignment slots verified by the caller.
   const Delta *stage_placement(const IdentityUpdate &update, std::string transform,
                                std::string triggers);
+  // Adapter slot layout: each template followed by its ordered texture dependencies.
+  // Native materials must be cached by this complete key, never the template ID alone.
+  std::vector<std::string> material_keys(const Assignment &binding) const;
   bool commit();
+  Id release_epoch() const { return release_epoch_; }
   void cancel();
   const Assignment *find(const IdentityKey &key) const;
   // Unique cached payload bytes. Caller budgets transport copies separately.
@@ -76,7 +80,7 @@ class PeerAssets {
 
   std::string scene_, owner_;
   std::size_t limit_, bytes_ = 0;
-  Id next_ = 1;
+  Id next_ = 1, release_epoch_ = 0;
   Content content_;
   std::map<Id, Entry> entries_;
   std::map<std::string, Assignment> bindings_;

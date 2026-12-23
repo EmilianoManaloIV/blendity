@@ -110,6 +110,19 @@ const Delta *PeerAssets::stage_placement(const IdentityUpdate &update, std::stri
   return &delta;
 }
 
+std::vector<std::string> PeerAssets::material_keys(const Assignment &binding) const
+{
+  std::vector<std::string> keys;
+  for (Id id : binding.ids) {
+    const auto found = entries_.find(id);
+    if (found == entries_.end()) return {};
+    const Kind kind = found->second.content->first.kind;
+    if (kind == Kind::Material) keys.push_back(std::to_string(id));
+    else if (kind == Kind::Texture && !keys.empty()) keys.back() += "/" + std::to_string(id);
+  }
+  return keys;
+}
+
 void PeerAssets::release(const Assignment &binding)
 {
   for (Id id : binding.ids) {
@@ -128,6 +141,7 @@ bool PeerAssets::commit()
   auto &binding = pending_->binding;
   auto &current = bindings_[identity_key(binding.update.key)];
   release(current);
+  if (!pending_->retire.empty()) ++release_epoch_;
   current = std::move(binding);
   pending_.reset();
   return true;

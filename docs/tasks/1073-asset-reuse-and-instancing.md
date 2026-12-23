@@ -38,3 +38,10 @@ Independent CPU fixtures target ll125_1073. An exhaustive Python reference-count
 64,000 combinations of prior, replacement and unrelated slots (length 0–3 over three handles).
 The changelog fragment check passed. Native execution, joined sender integration and live checks
 require the Hub slot with 1064, 1067 and 1123. Review and candidate evidence go to the Hub return.
+
+## Joined integration on 48a814e1
+Approved by Hub for j1073. Add src/editor/ll125/ll125_asset_adapter.h and .cpp.
+Use the negotiated peer session to stage static instance resources with 1072 field deltas,
+1080 material extraction and 1081 scope scheduling. Preserve legacy traffic and native overrides.
+Only commit an extension after matching application receipt. Cover shared geometry, changed
+placement, rejected delivery, unsupported peers and removal. Hub owns builds and live checks.
