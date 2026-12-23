@@ -37,3 +37,27 @@ four isolated defects, clean recovery and rejection of 103 invalid captures.
 Read-only review confirmed the defect values and recovery. The primary UV
 channel reverses columns to distinguish fallback from a V flip. Joined checks,
 native receiver captures and CI remain with the Hub.
+
+## Joined campaign amendment (j1125)
+On 0a5b077c5 extend the verification scope with tools/ll125/live/readback/blender*
+and a scratch callsite patch for the Hub. At each connected checkpoint read
+native applied Blender objects, identity, geometry, UVs, materials, lights,
+camera, groups, session, sequence and an unmanaged local control. Preserve
+disconnect and reconnect observations. Never substitute sender values for
+missing receiver data. Retain partial evidence and report gaps. Coordinate
+canonical units and comparison with 1124. Test stage changes, omissions and
+recovery with CPU scripts. Real Blender runs and joined verification need Hub slots.
+
+The Blender probe writes inline measurements at 1, 2, 4 and 5. Use
+source1.json only to select the first volume group. Check the first peer
+against the relay and retain both sessions. The sequence is the receiver's
+processed message count, reset on connection. A separate local empty tracks
+pre-connect state. Missing data blocks the comparison. The light inverse is
+specific to this white point emitter or the receiver's legacy range mapping.
+The cube signature tests vertex and UV sets only.
+
+Five CPU mock tests passed with py -3 -B tools/ll125/live/readback/blender_test.py.
+Independent testing and review caught missing-property, stale-reference and
+nonfinite partial capture failures. Retests passed. Both scratch callsite
+variants passed mock runs through the shared normalizer. Hub must apply the
+matching patch before staging and verify the native sessions and wire traces.
