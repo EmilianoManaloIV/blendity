@@ -13,6 +13,10 @@ const BUDGET_MS := 20.0
 const WATCH_SECONDS := 2.0
 const CONNECT_SECONDS := 0.5
 
+const Bulk := preload("link_bulk.gd")
+var bulk := Bulk.new()
+var undo_manager: Object
+
 const MODULES := ["materials", "lighting", "bake", "render_profile", "capture", "return_edits"]
 var profile_status := ""
 var peer_id := ""
@@ -73,6 +77,8 @@ func disconnect_link(why := "Not connected") -> void:
 		peer.disconnect_from_host()
 	peer = null
 	_cancel_stage()
+	bulk.reset()
+	bulk = Bulk.new()
 	_reset_features()
 	_sessions.clear()
 	_receipts.clear()
@@ -156,6 +162,25 @@ func poll() -> void:
 	if not is_instance_valid(applier.root) or applier.root.get_parent() != scene_parent:
 		hold()
 		return
+	if bulk.invalidated:
+		hold()
+		status = "Bulk change undone. Connect again for a fresh snapshot."
+		return
+	if bulk.worker != null:
+		peer.poll()
+		if peer.get_status() != StreamPeerTCP.STATUS_CONNECTED:
+			disconnect_link("Disconnected during transfer")
+			return
+		var receipt := bulk.finish(applier)
+		if receipt.is_empty():
+			return
+		if not receipt.applied:
+			status = "Rejected %s revision %s. Check the source mesh, placement and local overrides." % [receipt.feature, receipt.revision]
+		elif receipt.feature == "atlas":
+			status = "Atlas preview updated (%d objects). Native lighting is unchanged." % bulk.atlas.owners.size()
+		if not _receipt(receipt, receipt.feature, receipt.applied):
+			disconnect_link("Bulk receipt write failed")
+			return
 	if not _flush_receipts():
 		disconnect_link("Live Link receipt write failed")
 		return
@@ -180,6 +205,8 @@ func _drain() -> void:
 					disconnect_link("Invalid Live Link snapshot. Waiting for a fresh sync.")
 				return
 			messages += 1
+			if bulk.worker != null:
+				return
 			continue
 		if not stream.error.is_empty():
 			disconnect_link(stream.error)
@@ -243,6 +270,9 @@ func _hello() -> PackedByteArray:
 					_modules.append(handler)
 				_handlers[key] = handler
 				features.append(key + "=1")
+	if _handlers.has("materials"):
+		features.append_array(["transport=1", "assets=1", "atlas=1"])
+		bulk.history = undo_manager
 	if not features.is_empty():
 		features.append("ack=1")
 	var extension := "1|%s|ready|%s" % [peer_id, ",".join(features)]
@@ -311,6 +341,10 @@ func _cancel_stage() -> void:
 
 func _commit_stage() -> void:
 	_stage.flush()
+	if _synced:
+		var revisions := bulk.latest.duplicate()
+		bulk.reset()
+		bulk.latest = revisions
 	var incoming: String = _stage.root.get_meta("blendity_scene")
 	var previous: String = str(applier.root.get_meta("blendity_scene", incoming))
 	applier.transfer_local(_stage, not _switching and previous == incoming)
@@ -356,6 +390,9 @@ func receive(j: Dictionary, bin: PackedByteArray) -> bool:
 	if t == "ll125" or str(t).begins_with("ll125_"):
 		if binding.is_empty() or j.get("peer") != peer_id or j.get("scene") != binding.scene or j.get("session") != binding.session:
 			return true
+		if t == "ll125_chunk" and _handlers.has("materials") and _stage == null:
+			var failure := bulk.chunk(j, bin)
+			return failure.is_empty() or _receipt(failure, failure.feature, false)
 		var feature = j.get("feature")
 		if t == "ll125_material" and feature == null:
 			feature = "materials"
@@ -370,6 +407,8 @@ func receive(j: Dictionary, bin: PackedByteArray) -> bool:
 			var applied := false
 			if _stage == null:
 				applied = is_same(_handlers[feature].ll125_receive(target, j, bin), true)
+			if applied and feature in ["materials", "lights"]:
+				bulk.changed()
 			if connected():
 				return _receipt(j, feature, applied)
 		return true
@@ -380,6 +419,8 @@ func receive(j: Dictionary, bin: PackedByteArray) -> bool:
 			return false
 	if t == "sync_end" and (_stage == null or target.objects.size() != _expected):
 		return false
+	if _stage == null and t in ["object","mesh","deform","transform","delete","light","world","texture","material"]:
+		bulk.changed()
 	target.apply(j, bin)
 	if t == "mesh" and target.mesh_assets != null:
 		target.mesh_assets.ll125_applied(target, j)

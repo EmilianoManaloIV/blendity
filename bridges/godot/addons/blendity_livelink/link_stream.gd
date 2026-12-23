@@ -53,6 +53,10 @@ func next_message():
 	if not (size is float or size is int) or not (size >= 0 and size <= MAX_BIN and size == int(size)):
 		error = "Invalid Live Link attachment size"
 		return null
+	if j.get("t") == "ll125_chunk":
+		if size > 65536 or nl - _pos > 4096 or not _valid_envelope(line, j, true):
+			error = "Invalid Live Link bulk header"
+			return null
 	_length = int(size)
 	frame_bytes = nl - _pos + 1 + _length
 	if j.get("t") == "colliderSet" and (nl - _pos > 1048576 or not _valid_envelope(line, j)):

@@ -109,7 +109,7 @@ func _mesh_error(node: MeshInstance3D) -> String:
 
 # Main thread. Caller stages the returned material only on a disposable copy.
 func material_for(node: MeshInstance3D, decoded: Dictionary, current: PackedByteArray,
-		top_left_uv2: bool) -> Dictionary:
+		top_left_uv2: bool, shared_page: ImageTexture = null) -> Dictionary:
 	if decoded.get("route") != "decoded" or decoded.binding != current:
 		return _live("Refresh the preview after a binding change.")
 	var problem := _mesh_error(node)
@@ -119,7 +119,9 @@ func material_for(node: MeshInstance3D, decoded: Dictionary, current: PackedByte
 		return _live("Keep local overrides. Use a separate preview copy.")
 	var material := ShaderMaterial.new()
 	material.shader = PREVIEW
-	material.set_shader_parameter("linear_page", ImageTexture.create_from_image(decoded.image))
+	if shared_page == null:
+		shared_page = ImageTexture.create_from_image(decoded.image)
+	material.set_shader_parameter("linear_page", shared_page)
 	material.set_shader_parameter("atlas_st", Vector4(current.decode_float(40),
 			current.decode_float(44), current.decode_float(48), current.decode_float(52)))
 	material.set_shader_parameter("top_left_uv2", top_left_uv2)

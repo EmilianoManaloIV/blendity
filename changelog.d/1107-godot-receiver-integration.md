@@ -7,6 +7,8 @@
 
 - Enable material, light and reflection probe updates in the editor. Select a changed linked object and choose Stage selected transform, then Send staged transform for review. Undo cancels a staged transform before sending.
 
+- Share static mesh and material resources across linked objects. Preview transferred color atlases on verified UV2 geometry, with Undo and protection for existing LightmapGI data.
+
 **Checked:** Godot 4.7.2 headless loopback, interrupted save and offline reopen. Live sender and GPU checks remain pending.
 
 <!-- README -->

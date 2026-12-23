@@ -10,6 +10,8 @@ const ROOT_NAME := "Blendity Live Link"
 
 var mesh_assets = optional_module("mesh_assets")
 var local_surfaces := {}
+var static_owners := {}
+var managed_meshes := {}
 var volumes := preload("link_volumes.gd").new()
 var ac := preload("link_colliders.gd").new()
 var root: Node3D
@@ -222,6 +224,10 @@ func _on_object(j: Dictionary) -> void:
 		kinds[id] = kind
 	if j.get("hasCollider") is bool and not j["hasCollider"]:
 		_retire_colliders(n, id)
+	if is_same(j.get("static"), true):
+		static_owners[id] = true
+	else:
+		static_owners.erase(id)
 	n.name = str(j.get("name", "Object")).validate_node_name()
 	n.visible = bool(j.get("active", true))
 	parents[id] = int(j.get("parent", 0))
@@ -300,6 +306,8 @@ func _remove(id: int) -> void:
 		n.free()
 	objects.erase(id)
 	local_surfaces.erase(id)
+	static_owners.erase(id)
+	managed_meshes.erase(id)
 	kinds.erase(id)
 	parents.erase(id)
 	slots.erase(id)
@@ -325,6 +333,7 @@ func _on_mesh(j: Dictionary, bin: PackedByteArray) -> void:
 		n.mesh = mesh_assets.acquire(g, bin)
 	else:
 		n.mesh = g.build(shapes)
+	managed_meshes[id] = n.mesh
 	meshes[id] = g
 	topology[id] = "%s/%s" % [str(j.get("topology", 0)), str(j.get("verts", 0))]
 	_assign_materials(id)
@@ -1100,7 +1109,8 @@ func transfer_local(next, same_scene: bool) -> void:
 		_move_children(old, replacement if replacement != null else next.root, replacement != null)
 		if not old is MeshInstance3D or not replacement is MeshInstance3D:
 			continue
-		replacement.material_override = old.material_override
+		if old.material_override != null and not old.material_override.has_meta("blendity_atlas_preview"):
+			replacement.material_override = old.material_override
 		replacement.material_overlay = old.material_overlay
 		var keep: Dictionary = local_surfaces.get(id, {})
 		for index in old.get_surface_override_material_count():

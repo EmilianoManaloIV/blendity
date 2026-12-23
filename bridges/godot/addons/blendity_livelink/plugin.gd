@@ -21,6 +21,7 @@ var send_edit: Button
 
 
 func _enter_tree() -> void:
+	client.undo_manager = get_undo_redo()
 	var es := EditorInterface.get_editor_settings()
 	if not es.has_setting(SETTING_AUTO):
 		es.set_setting(SETTING_AUTO, true)
