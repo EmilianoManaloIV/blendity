@@ -11,6 +11,8 @@
 Allow mixed Live Link clients to connect and reconnect independently.
 
 ## Scope
+Environment follow-up on db998174b. Audit all 50 captured connections against native decisions. Require an explicit environment preview capability in addition to lights before sending owner-zero descriptors. Always preserve legacy world traffic. Preserve rejection and application receipts exactly for negotiated attempts, including unsupported data. Verify absence, mismatch, busy, opt-in and reconnect cases, and distinguish a skipped operation from a successful application.
+
 Joined follow-up approved on 48a814e1. Wire production sender modules to negotiated receivers, provide UI status and stable scene context, handle bound application acknowledgements and retain fallback where a receiver lacks support. Keep transient scenes distinct, never use a peer name to grant edits. Coordinate any required network changes with the owning writer.
 
 Negotiate 1063 per connection, delegate extension work through bound sessions and retain legacy delivery. Receiver edits, asset persistence, queue policy and installation belong to their owners.
@@ -35,6 +37,8 @@ Connection IDs can be reused on restart. Scene serials alone cannot establish pe
 changelog.d/1071-sender-integration-and-legacy-mode.md
 
 ## Outcome
+The db998174b driver recorded the same valid gradient on 50 connections. Each received a matching legacy world first. Unity, Godot and Blender rejected the optional preview 40 times in total. Unreal applied 10 approximate previews. The sender now requires both `lights=1` and `environment=1` for owner zero. The payload and receipt stay on the lights channel. Skipping an unnegotiated preview produces no acknowledgement. HDRI-only adapters should keep the legacy world until they support the broader preview contract. Actual rendered appearance and new live receipts require a coordinated rerun.
+
 Joined sender on 48a814e1 consumes 1074 bounded inbound lines, 1073 asset staging, 1076 explicit atlas submission and 1083 saved-scene tokens. Material extensions follow the legacy texture and mesh queue. Direct acknowledgements require matching owner, feature, session and revision. Per-peer transform review starts stopped, uses 1082 validation, and writes local decision records before applying changes. Replay after a process restart is not automatic. The joined Blender CPU parser accepted a material fixture and rejected wrong keys and stale sessions. Actual four-editor traffic and native sender execution remain Hub checks.
 
 ### Original isolated candidate

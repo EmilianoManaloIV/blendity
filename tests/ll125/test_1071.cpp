@@ -64,6 +64,76 @@ struct Observation1071 {
 }  // namespace
 
 void run_ll125_1071_tests() {
+  test("Live Link 1071: world survives mixed preview capabilities and an environment rejection", [] {
+    Scene scene;
+    scene.environment.mode = 0;  // Gradient in every db998174b four-receiver capture.
+    livelink::Link link;
+    CHECK(link.start(0));
+    if (!link.running()) return;
+    link.set_interval_for_test(0);
+    const char *offers[] = {"sky|ready|lights=1,environment=1", "lamp|ready|lights=1",
+                            "busy|busy|lights=1,environment=1", "future|ready|lights=1,environment=2",
+                            "alone|ready|environment=1"};
+    net::LineClient clients[5];
+    int worlds[5]{}, announcements[5]{}, previews = 0;
+    Json sky;
+    double now = 0;
+    auto connect = [&](int i) {
+      CHECK(clients[i].connect(link.port()));
+      CHECK(clients[i].send(std::string(R"({"t":"client","ll125":"1|)") + offers[i] + R"(,ack=1"})"));
+    };
+    auto step = [&] {
+      now += 0.05;
+      link.tick(scene, false, now, nullptr, 7, "room");
+      for (int i = 0; i < 5; ++i) {
+        std::string line, bin;
+        while (clients[i].read(line, bin, 3)) {
+          JsonParser parser{line.data(), line.data() + line.size()};
+          const auto j = parser.value();
+          if (j["t"].str == "world") {
+            CHECK(j["mode"].str == "gradient");
+            ++worlds[i];
+          }
+          if (j["t"].str == "ll125") ++announcements[i];
+          if (j["t"].str != "ll125_lights") continue;
+          CHECK(i == 0 && j["feature"].str == "lights" && j["owner"].str == "0");
+          CHECK(j["body"]["type"].str == "environment" && j["body"]["mode"].integer() == 0);
+          CHECK(j["body"]["hdri_asset"].str == "0" && worlds[i] == previews + 1);
+          sky = j;
+          ++previews;
+        }
+      }
+    };
+    for (int i = 0; i < 5; ++i) connect(i);
+    for (int n = 0; n < 100; ++n) {
+      step();
+      if (previews && announcements[0] && announcements[1] && announcements[2] && announcements[3] && announcements[4]) break;
+    }
+    CHECK(previews == 1);
+    for (int i = 0; i < 5; ++i) CHECK(worlds[i] == 1 && announcements[i] == 1);
+    for (const auto &row : link.sessions().status())
+      CHECK(row.pending == (row.binding.peer == "sky" ? 1u : 0u) && !row.applied && !row.rejected);
+    JsonWriter ack;
+    ack.obj().key("t").str("ll125_ack").key("feature").str("lights").key("v").integer(1)
+        .key("peer").str("sky").key("scene").str("room").key("session").str(sky["session"].str)
+        .key("revision").str(sky["revision"].str).key("owner").str("0").key("status").str("rejected").end();
+    CHECK(clients[0].send(ack.out));
+    bool rejected = false;
+    for (int n = 0; n < 100 && !rejected; ++n) {
+      step();
+      for (const auto &row : link.sessions().status())
+        if (row.binding.peer == "sky") rejected = row.rejected == 1 && !row.applied && !row.pending;
+    }
+    CHECK(rejected);
+    const auto old = sky["session"].str;
+    clients[0].close();
+    connect(0);
+    for (int n = 0; n < 100 && previews < 2; ++n) step();
+    CHECK(previews == 2 && worlds[0] == 2 && sky["session"].str != old);
+    for (const auto &row : link.sessions().status())
+      if (row.binding.session == sky["session"].str) CHECK(!link.sessions().receive(row.client, ack.out));
+  });
+
   test("Live Link 1071: a reviewed socket transform writes one receipt, skips the origin and supports Undo", [] {
     Editor ed;
     ed.init_headless(640, 400);

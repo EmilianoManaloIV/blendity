@@ -136,13 +136,14 @@ bool Sessions::wants_lighting() const {
 
 void Sessions::lighting(net::Server &server, Scene &scene, const std::vector<GameObject *> &owners) {
   std::vector<int> clients;
-  bool probes = false;
+  bool probes = false, environment = false;
   for (const auto &[id, peer] : peers_) {
     if (!allows(id, peer.binding, "lights", 1)) continue;
     const bool wants_probes = peer.filter.allows("probes") && allows(id, peer.binding, "probes", 1);
     if (!peer.filter.allows("lights") && !wants_probes) continue;
     clients.push_back(id);
     probes |= wants_probes;
+    environment |= peer.filter.allows("lights") && allows(id, peer.binding, "environment", 1);
   }
   if (clients.empty()) return;
 
@@ -150,7 +151,9 @@ void Sessions::lighting(net::Server &server, Scene &scene, const std::vector<Gam
   enum { Emitter, Reflection, Irradiance, Environment };
   std::map<std::pair<uint64_t, int>, std::string> current;
   std::map<std::pair<uint64_t, int>, ProbePlacement> placements;
-  current[{0, Environment}] = environment_body(scene, 0);
+  // The legacy world already goes to every receiver. Some light adapters only
+  // support resolved panoramas and cannot consume a general sky preview.
+  if (environment) current[{0, Environment}] = environment_body(scene, 0);
   for (GameObject *owner : owners) {
     GameObject &g = *owner;
     if (g.light()) current[{g.id, Emitter}] = emitter_body(g, false);
@@ -170,6 +173,7 @@ void Sessions::lighting(net::Server &server, Scene &scene, const std::vector<Gam
     const Binding &b = peer.binding;
     const bool accepts_probes = peer.filter.allows("probes") && allows(client, b, "probes", 1);
     auto enabled = [&](int role) {
+      if (role == Environment) return peer.filter.allows("lights") && allows(client, b, "environment", 1);
       return role == Reflection || role == Irradiance ? accepts_probes : peer.filter.allows("lights");
     };
     auto send = [&](uint64_t owner, const std::string &body) {
