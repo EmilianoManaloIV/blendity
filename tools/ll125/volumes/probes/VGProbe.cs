@@ -272,6 +272,19 @@ public static class VGProbe {
   groups=Groups();
   var owners=L.Applier.Objects.Where(k=>k.Value).ToDictionary(k=>k.Value.transform,k=>k.Key.ToString());
   var members=new List<string>();var parts=new List<string>();var meshes=new List<string>();
+  foreach(var pair in L.Applier.Objects){
+   var link=pair.Value?pair.Value.GetComponent<BlendityLink>():null;
+   if(!link||!link.ColliderRoot)continue;
+   string owner=pair.Key.ToString();
+   owners.Add(link.ColliderRoot,owner);
+   if(link.PackedBoxes==null||link.PackedBoxes.Length==0)continue;
+   if(link.PackedBoxIds==null||link.PackedBoxIds.Length!=link.PackedBoxes.Length)throw new Exception("Invalid box IDs");
+   for(int i=0;i<link.PackedBoxes.Length;i++){
+    var box=link.PackedBoxes[i];
+    if(!box||box.transform!=link.ColliderRoot||box.isTrigger)throw new Exception("Invalid solid box");
+    if(box.enabled&&box.gameObject.activeInHierarchy)parts.Add("["+Q(owner)+","+Q(link.PackedBoxIds[i])+",false]");
+   }
+  }
   foreach(var g in groups){
    Log("group "+g.GroupId+" active "+g.Active+" bindings "+g.bindings.Length);
    if(g.bindings.Length!=0)throw new Exception("Unexpected local binding");

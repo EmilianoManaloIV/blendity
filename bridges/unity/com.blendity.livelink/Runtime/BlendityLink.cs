@@ -20,6 +20,9 @@ namespace Blendity.LiveLink
         public long BoneOf;
         // This reference, never a name lookup, distinguishes generated collision from user children.
         [HideInInspector] public Transform ColliderRoot;
+        // Parallel references retain stable wire identities and distinguish user-added boxes.
+        [HideInInspector] public BoxCollider[] PackedBoxes;
+        [HideInInspector] public string[] PackedBoxIds;
         [SerializeField, HideInInspector]
         string[] meshAssetGuids;
 

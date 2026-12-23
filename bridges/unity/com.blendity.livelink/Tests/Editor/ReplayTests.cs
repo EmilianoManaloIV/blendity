@@ -695,19 +695,61 @@ namespace Blendity.LiveLink.Tests
             string all = SetHeader + "1" + SetBody + string.Join(",", parts) + "]}";
             Apply(a, all);
             Apply(a, all);
-            CollectionAssert.AreEquivalent(ids, owner.GetComponentsInChildren<BlendityPart>().Select(p => p.ColliderId));
+            var link = owner.GetComponent<BlendityLink>();
+            CollectionAssert.AreEqual(ids, link.PackedBoxIds);
+            Assert.AreEqual(ids.Length, link.PackedBoxes.Length);
             Assert.AreEqual(156, owner.GetComponentsInChildren<BoxCollider>().Length);
             var group = owner.GetComponent<BlendityLink>().ColliderRoot;
             Assert.AreEqual(1, owner.transform.childCount);
             Assert.AreEqual("Colliders", group.name);
             Assert.AreEqual(owner.transform, group.parent);
-            Assert.AreEqual(156, group.childCount);
-            Assert.IsTrue(owner.GetComponentsInChildren<BoxCollider>().All(c => c.transform.parent == group));
+            Assert.AreEqual(0, group.childCount);
+            Assert.IsTrue(owner.GetComponentsInChildren<BoxCollider>().All(c => c.transform == group));
+            Assert.IsTrue(link.PackedBoxes.All(c => c.center == new Vector3(0.75f, 1, 0) &&
+                c.size == new Vector3(0.5f, 2, 0.25f) && c.enabled && !c.isTrigger));
             Apply(a, SetHeader + "2" + SetBody + Jamb + "]}");
             Assert.AreEqual(1, owner.GetComponentsInChildren<BoxCollider>().Length);
             Apply(a, SetHeader + "3\",\"op\":\"remove\"}");
             Assert.IsEmpty(owner.GetComponentsInChildren<BlendityPart>());
             Assert.AreEqual(0, owner.transform.childCount);
+        }
+
+        [Test]
+        public void ColliderSetPackedBoxesPreserveManualComponentsAndFallbackForDistinctTransforms()
+        {
+            var a = new LiveLinkApplier();
+            MakeObject(a, 868, "Boxes");
+            var owner = a.Objects[868];
+            var link = owner.GetComponent<BlendityLink>();
+            string right = Jamb.Replace("\"1\"", "\"2\"").Replace("-0.75", "0.75");
+            void Send(int seq, string second) => Apply(a, SetHeader + seq + SetBody + Jamb + "," + second + "]}");
+            Send(1, right);
+            var first = link.ColliderRoot;
+            Assert.AreEqual(-0.75f, link.PackedBoxes[1].center.x);
+            var manual = first.gameObject.AddComponent<BoxCollider>();
+            a = new LiveLinkApplier();
+            Apply(a, "{\"t\":\"sync\"}");
+            MakeObject(a, 868, "Boxes");
+            Send(1, right);
+            Apply(a, "{\"t\":\"sync_end\"}");
+            Assert.AreEqual(owner, a.Objects[868]);
+            Assert.IsTrue(manual);
+            Assert.AreEqual(3, owner.GetComponentsInChildren<BoxCollider>().Length);
+            Send(2, right.Replace("false", "true"));
+            Assert.IsTrue(manual);
+            Assert.AreEqual(1, first.GetComponents<BoxCollider>().Length);
+            Assert.AreEqual(2, link.ColliderRoot.childCount);
+            Assert.AreEqual(1, link.ColliderRoot.GetComponentsInChildren<BoxCollider>().Count(b => b.isTrigger));
+            Send(3, right.Replace("[0,0,0,1]", "[0.5,0.5,0.5,0.5]"));
+            Assert.AreEqual(2, link.ColliderRoot.childCount);
+            Send(4, right.Replace("\"layer\":0", "\"layer\":1"));
+            Assert.AreEqual(2, link.ColliderRoot.childCount);
+            Assert.AreEqual(1, link.ColliderRoot.GetChild(1).gameObject.layer);
+            Send(5, right);
+            Assert.AreEqual(2, link.ColliderRoot.GetComponents<BoxCollider>().Length);
+            Send(6, right.Replace("0.25", "-0.25"));
+            Assert.IsFalse(link.ColliderRoot);
+            CollectionAssert.AreEqual(new[]{manual}, owner.GetComponentsInChildren<BoxCollider>(true));
         }
 
         [Test]

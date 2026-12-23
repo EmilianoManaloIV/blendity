@@ -592,6 +592,16 @@ namespace Blendity.LiveLink
             // Also clean flat parts left by earlier receivers, including an uncommitted stage.
             RetireParts(go.transform, ref retired);
             var group = ColliderGroup(go.transform);
+            var source = go.GetComponent<BlendityLink>();
+            if (source && source.PackedBoxes != null && source.PackedBoxes.Length != 0)
+            {
+                foreach (var box in source.PackedBoxes)
+                    if (box && group && box.transform == group) Object.DestroyImmediate(box);
+                source.PackedBoxes = null;
+                source.PackedBoxIds = null;
+                EditorUtility.SetDirty(source);
+                PrefabUtility.RecordPrefabInstancePropertyModifications(source);
+            }
             if (group)
             {
                 RetireParts(group, ref retired);
