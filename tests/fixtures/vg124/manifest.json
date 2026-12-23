@@ -1,0 +1,35 @@
+{
+  "files": {
+    "courtyard.json": "f31154db7ffc06c72ab1cc361b55407cafd03d06942bec5e220eb64035e157d6",
+    "disconnected.json": "9fbba0afbfae799a3de5793a6a0db2d47cf7c4b1b1589b50751ce9a9c97b5a79",
+    "floors.json": "a9b63d811b1742a936026e6fdb2f8de6a916cd73b7d5f0f31bee61f90fda8052",
+    "lobby.json": "67b6ef7e9ebff6b753238469ad9dba0f28d172cf8d55dfad07fdf37319fa0317",
+    "mansion.json": "ae634725571a364948ae919f1a8374c748876a5a7917c645d83d6691867f7bf4",
+    "stairs.json": "99ec5b3b38fce2ace9b50358dd3cfdc9320d93573ae253918e5f173c16aecf67",
+    "stress.json": "bda24be92e87842b1f826f6c1a3d3025501b82c3dbeae1793a17c566a3e33c9a"
+  },
+  "sources": {
+    "Cross-Dock Freight.scene": {
+      "meshes": 0,
+      "owners": 25,
+      "sha256": "658ec3cd180f4aa14eeda295dff4a0e24901d742501f0a12ae84cb73bc13b38d",
+      "solids": 643,
+      "triggers": 0
+    },
+    "Festival Square.scene": {
+      "meshes": 12,
+      "owners": 19,
+      "sha256": "77f87c19cef8fbe68b079f6661176c02ec74f106b2322e6eb94d01ffa8989236",
+      "solids": 151,
+      "triggers": 0
+    },
+    "Northlight Exchange.scene": {
+      "meshes": 12,
+      "owners": 68,
+      "sha256": "cb2f24325733761f77b7bde37eda7680eceb5bf55564ea6e774946f7003b1778",
+      "solids": 430,
+      "triggers": 41
+    }
+  },
+  "version": 1
+}
