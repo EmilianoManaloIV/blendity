@@ -48,6 +48,11 @@ AC123_GROUPS = sorted("ac123_" + path.stem[5:] for path in Path(ROOT, "tests", "
                       if path.is_file())
 SHARDS[-1].extend(AC123_GROUPS)
 
+# The runner includes generated VG124_TEST entries after the explicit table.
+VG124_GROUPS = sorted("vg124_" + path.stem[5:] for path in Path(ROOT, "tests", "vg124").glob("test_*.cpp")
+                      if path.is_file() and re.fullmatch(r"test_[0-9]{4}", path.stem))
+SHARDS[-1].extend(VG124_GROUPS)
+
 # A pull request needs no native build when every changed path is documentation or agent metadata.
 # The changes job separately validates the known Codex configuration files.
 # Anything else builds - a path this list has never heard of included. Left out on purpose, because the unit tests or
@@ -72,6 +77,8 @@ def groups_in_source(path=TEST_MAIN):
     if not table:
         sys.exit(f"test_shards: no kTestGroups table in {path}")
     names = re.findall(r'\{\s*"([a-z0-9_]+)"\s*,', table.group(1))
+    if '#include "vg124_groups.inc"' in table.group(1):
+        names.extend(VG124_GROUPS)
     # Match the runner's __has_include guards on partially integrated rounds.
     names = [g for g in names if not g.startswith("ac123_") or g in AC123_GROUPS]
     return [g for g in names if g not in WORKSHOP_GROUPS or os.path.isfile(os.path.join(ROOT, "tests", f"test_{g}.cpp"))]
