@@ -345,6 +345,8 @@ namespace Blendity.LiveLink
                 SetDirectBake(source, true);
             }
             link.BakedDirectLights = sources.ToArray();
+            Debug.Log("Live Link applied " + link.BakedPage.name + " to " + go.name +
+                " at lightmap index " + go.GetComponent<MeshRenderer>().lightmapIndex + ".", go);
             EditorUtility.SetDirty(link);
             PrefabUtility.RecordPrefabInstancePropertyModifications(link);
             MeshSceneChanged(go);
@@ -391,7 +393,11 @@ namespace Blendity.LiveLink
                 ((uint)current < maps.Length && (!restoring || maps[current]?.lightmapColor != page ||
                 maps[current].lightmapDir || maps[current].shadowMask)))
             {
-                Debug.LogWarning("Live Link kept Unity's lightmap assignment." + NativeBake.Remedy, go);
+                string assigned = (uint)current < maps.Length && maps[current]?.lightmapColor
+                    ? maps[current].lightmapColor.name : "no color page";
+                Debug.LogWarning("Live Link kept Unity's lightmap assignment on " + go.name +
+                    " (index " + current + ", " + assigned + ", scale/offset " + renderer.lightmapScaleOffset +
+                    "). Did not apply " + page.name + "." + NativeBake.Remedy, go);
                 return false;
             }
             if (maps.Length != 0 && LightmapSettings.lightmapsMode != LightmapsMode.NonDirectional)
