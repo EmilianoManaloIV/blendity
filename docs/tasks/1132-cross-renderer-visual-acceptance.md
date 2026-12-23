@@ -49,3 +49,10 @@ Joined CPU outcome: 19 checks passed including native sidecar rejection,
 PNG-to-metric and ZIP EXR round trips, and j1130 session binding. Review
 caught headless scene selection and Unreal effect mismatches. Both now
 have regression coverage. Engine and GPU qualification remains pending.
+
+## Package staging for 0a5b077c5 (approved)
+Generate and revalidate isolated camera jobs and observation sheets from
+all ten verified gallery pairs. Inventory j1130 all2 and all3 observations
+under their actual revisions. Reject mismatched package, gallery, pose
+or incomplete job sets. Preserve edit and native setup as pending gates.
+CPU only until the Hub allocates the visual slot.

@@ -71,6 +71,26 @@ def seal(folder, sheet):
         json.dump(sheet, output, allow_nan=False, indent=2)
 
 
+def template(scene, profile, eye, revision, inputs, shot):
+    sheet = dict(scene=scene, profile=profile, eye=eye, inputs=inputs, shot=shot,
+                 joined=revision, locked=False, calibrated=False, stage=None, route=None,
+                 exceptions=[], probes={key: [] for key in visual.GROUPS})
+    for side in ("reference", "destination"):
+        entry = dict(materials=[], landmarks={})
+        outputs = ["Display"]
+        if profile.startswith("Blender") and side == "reference":
+            outputs.append("Linear")
+        if profile.startswith("Blender") and side == "destination":
+            outputs.clear()
+        for output in outputs:
+            entry[output] = dict(scene=scene, profile="Blendity" if side == "reference" else profile,
+                                 version=1, width=1920, height=1080, crop=[0, 0, 1920, 1080],
+                                 output=output, eye=eye, time_us=round(shot["tick"] * 1000000 / 60),
+                                 color_space="sRGB" if output == "Display" else "Rec709")
+        sheet[side] = entry
+    return sheet
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("action", choices=["prepare", "reference", "receiver", "seal"])
@@ -90,22 +110,7 @@ def main():
     if a.action == "prepare":
         require(a.revision and len(a.revision) == 40, "supply joined SHA")
         shot = ticks[a.tick][a.eye]
-        sheet = dict(scene=a.scene, profile=a.profile, eye=a.eye, inputs=inputs, shot=shot,
-                     joined=a.revision, locked=False, calibrated=False, stage=None, route=None,
-                     exceptions=[], probes={key: [] for key in visual.GROUPS})
-        for side in ("reference", "destination"):
-            entry = dict(materials=[], landmarks={})
-            outputs = ["Display"]
-            if a.profile.startswith("Blender") and side == "reference":
-                outputs.append("Linear")
-            if a.profile.startswith("Blender") and side == "destination":
-                outputs.clear()
-            for output in outputs:
-                entry[output] = dict(scene=a.scene, profile="Blendity" if side == "reference" else a.profile,
-                                     version=1, width=1920, height=1080, crop=[0, 0, 1920, 1080],
-                                     output=output, eye=a.eye, time_us=round(a.tick * 1000000 / 60),
-                                     color_space="sRGB" if output == "Display" else "Rec709")
-            sheet[side] = entry
+        sheet = template(a.scene, a.profile, a.eye, a.revision, inputs, shot)
         folder.mkdir(parents=True)
         (folder / "sheet.json").write_text(json.dumps(sheet, indent=2), encoding="utf8")
         return

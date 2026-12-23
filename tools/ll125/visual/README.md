@@ -133,3 +133,39 @@ one. The report rolls up all ticks into 110 cells. Display-only exports
 can diagnose defects but leave the pair incomplete. Mono-only bridges
 cannot qualify stereo. Alpha must be opaque. No metadata check proves
 camera staging, provenance, or human visual approval.
+
+## Package preflight and j1130 inventory
+
+Run from a Git checkout containing the package revision. Use the verified
+1126 gallery, a clean exported package and a fresh scratch directory.
+
+    py -B tools/ll125/visual/stage_jobs.py PACKAGE SHA GALLERY STAGED
+    py -B tools/ll125/visual/stage_jobs.py PACKAGE SHA GALLERY STAGED --check
+    py -B tools/ll125/visual/inventory.py PACKAGE SHA GALLERY DRIVER_ROOT DRIVER_SHA > inventory.json
+
+The staging command checks the package visual, live, gallery and receiver
+capture sources against Git, allowing CRLF. It records byte hashes, copies
+the gallery, adds an active perspective camera to each reference copy and
+prepares a sheet per profile and shot. Check before making any edits.
+Keep STAGED as a pristine template. Use a separate working copy per run.
+Read jobs.json for paths, setup, due edits and capability limits. Use its
+gallery/ and raw/ directories for the capture commands above, skipping
+prepare. Complete the listed setup and edits in working copies first.
+The camera copies do not apply lighting, materials, animation or route edits.
+
+The camera uses +Z forward and parallel stereo offsets. Defaults are a
+36 mm horizontal gate, 0.1 m near and 1000 m far unless the fixture
+overrides them. Physical lens and horizontal angle requests are converted
+to vertical FOV at 16:9. The additional VR tick 120 copies under controls/
+use 0.03 m near. Keep them separate from the scheduled 0.2 m views.
+The requested_camera field records targets only. Blender request templates
+use the gallery tick as frame and require the actual hardware, pose,
+revision, view and sample count. Verify the frame mapping and the applied
+camera before marking any observations locked.
+
+Inventory runs the package's CPU audit on each finished driver scene.
+Supply the revision actually used for that run as DRIVER_SHA, even when
+auditing an older run. A missing partial.json is pending. An audit error
+blocks the scene. Exit 0 only indicates ten audited partial scenes.
+The report lists native controls, render flags, file candidates and
+acknowledgments. It never supplies render evidence or replaces --live.
