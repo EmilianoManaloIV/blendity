@@ -80,7 +80,8 @@ namespace Blendity.LiveLink
                 a.Relief.Equals(b.Relief) && a.Glow.Equals(b.Glow);
         }
 
-        internal bool TryGet(int key, Input input, Material current, out Material result, out string report)
+        internal bool TryGet(int key, Input input, Material current, out Material result, out string report,
+            List<UnityEngine.Object> created = null)
         {
             result = current;
             entries.TryGetValue(key, out Entry old);
@@ -107,6 +108,7 @@ namespace Blendity.LiveLink
                 staged.Add(material);
                 report = Configure(material, input, staged);
                 entries[key] = new Entry { Source = input, Value = material, Shader = shader, Report = report };
+                created?.AddRange(staged);
                 result = material;
                 return true;
             }

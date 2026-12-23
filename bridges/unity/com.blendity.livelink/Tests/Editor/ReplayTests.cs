@@ -18,7 +18,7 @@ using UnityEngine.TestTools;
 
 namespace Blendity.LiveLink.Tests
 {
-    public class ReplayTests
+    public partial class ReplayTests
     {
         const string MeshFolder = "Assets/Blendity Live Link/Meshes/";
         string wavePath;
@@ -213,6 +213,10 @@ namespace Blendity.LiveLink.Tests
                             guid = MeshGuid(mesh);
                             go.AddComponent<BoxCollider>().size = Vector3.one * 7;
                             Assert.AreSame(mats[0], mats[1]);
+                            Bulk(a, "assets", 1, AssetBody(true), System.Array.Empty<byte>());
+                            var firstReceipt = (Dictionary<string, object>)MiniJson.Parse(reader.ReadLine());
+                            Assert.AreEqual("assets", firstReceipt.GetString("feature"));
+                            Assert.AreEqual("applied", firstReceipt.GetString("status"), Diagnostic(a));
                             local = new Material(mats[0]);
                             mats[0] = local;
                             renderer.sharedMaterials = mats;
@@ -227,6 +231,12 @@ namespace Blendity.LiveLink.Tests
                         Assert.AreEqual(.875f, mats[1].GetFloat(a.Pipeline == "builtin" ? "_Glossiness" : "_Smoothness"), .001f);
                         if (pass == 0)
                         {
+                            Bulk(a, "assets", 2, AssetBody(false), System.Array.Empty<byte>());
+                            var applied = (Dictionary<string, object>)MiniJson.Parse(reader.ReadLine());
+                            Assert.AreEqual("assets", applied.GetString("feature"));
+                            // Slot zero was just replaced locally. The bridge must refuse the entire update.
+                            Assert.AreEqual("rejected", applied.GetString("status"));
+                            Assert.AreSame(local, renderer.sharedMaterials[0]);
                             Selection.activeGameObject = go;
                             go.transform.localPosition = Vector3.right * 3;
                             typeof(LiveLinkApplier).GetMethod("CaptureReturns",

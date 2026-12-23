@@ -13,6 +13,7 @@ namespace Blendity.LiveLink
         public byte[] Bin;
         internal string ColliderDigest;
         internal int VolumeBytes;
+        internal bool VerifiedTransfer;
 
         public string Type { get { return Json.GetString("t"); } }
     }
@@ -187,6 +188,11 @@ namespace Blendity.LiveLink
         public LiveLinkMessage Receive(LiveLinkMessage m)
         {
             var j = m.Json;
+            if (m.Type == "sync")
+            {
+                jobs.Clear();
+                staged = 0;
+            }
             if (m.Type == "ll125")
             {
                 Clear();
@@ -292,9 +298,14 @@ namespace Blendity.LiveLink
             if (inner == null || !inner.GetString("t").StartsWith("ll125_", StringComparison.Ordinal)
                 || inner.GetString("t") == "ll125_chunk" || inner.ContainsKey("bin") || !Supported(inner))
                 return Reject("Unsupported inner message");
+            string feature = inner.GetString("feature");
+            if ((feature == "assets" || feature == "atlas") &&
+                (inner.GetString("revision") != revision ||
+                key != (feature == "assets" ? "assets/" + inner.GetString("owner") : "atlas")))
+                return Reject("Transfer identity mismatch");
             byte[] data = new byte[next - nl - 1];
             Buffer.BlockCopy(job.Data, nl + 1, data, 0, data.Length);
-            return new LiveLinkMessage { Json = inner, Bin = data };
+            return new LiveLinkMessage { Json = inner, Bin = data, VerifiedTransfer = true };
         }
     }
 }

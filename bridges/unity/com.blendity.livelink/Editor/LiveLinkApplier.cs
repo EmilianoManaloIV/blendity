@@ -85,6 +85,11 @@ namespace Blendity.LiveLink
         {
             var features = receiver.Features;
             features["ack"] = 1;
+            if (Pipeline == "builtin" || Pipeline == "urp")
+            {
+                features["assets"] = 1;
+                features["atlas"] = 1;
+            }
             Offer1092(features);
             Offer1093(features);
             Offer1094(features);
@@ -110,6 +115,7 @@ namespace Blendity.LiveLink
 
         void CloseModules()
         {
+            ResetBulk();
             Close1092();
             Close1093();
             Close1094();
@@ -208,8 +214,14 @@ namespace Blendity.LiveLink
                     foreach (long id in slots.Keys) AssignMaterials(id);
                 return;
             }
+            if (m.Type == "sync") ResetBulk(false);
             m = receiver.Receive(m);
             if (m == null) return;
+            if (m.Type == "ll125_assets" || m.Type == "ll125_atlas")
+            {
+                Reply(m, ApplyBulk(m));
+                return;
+            }
             if (m.Type == "ll125_lights" || m.Type == "ll125_materials" || m.Type == "ll125_material")
             {
                 var frame = m.Json;
@@ -736,6 +748,7 @@ namespace Blendity.LiveLink
                 anyToon |= toon[i].Length > 0;
             }
             mr.sharedMaterials = mats;
+            RememberSlots(mr, mats);
             var bt = go.GetComponent<BlendityToon>();
             if (anyToon && bt == null)
                 bt = go.AddComponent<BlendityToon>();
