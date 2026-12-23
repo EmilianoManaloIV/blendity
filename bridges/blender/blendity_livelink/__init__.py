@@ -11,7 +11,7 @@ and a port in the preferences stay for a manual link."""
 bl_info = {
     "name": "Blendity Live Link",
     "author": "Blendity",
-    "version": (1, 2, 1),
+    "version": (1, 2, 4),
     "blender": (4, 2, 0),
     "location": "View3D > Sidebar > Blendity",
     "description": "Follow the scene open in Blendity live (blendity-livelink/1)",
@@ -19,6 +19,7 @@ bl_info = {
 }
 
 import errno
+import json
 import select
 import socket
 import time
@@ -26,6 +27,7 @@ import time
 import bpy
 
 from . import apply as _apply
+from . import vg124
 from . import discovery as _discovery
 from . import snapshot as _snapshot
 from . import stream as _stream
@@ -101,6 +103,7 @@ class _Link:
 
     def disconnect(self, why="Not connected"):
         if self.applier is not None:  # (round 376: the scene's own world and compositor back)
+            self.applier.volumes.reset()
             self.applier.restore_look()
         for s in (self.sock, self.pending[0] if self.pending else None):
             if s is None:
@@ -299,7 +302,41 @@ def _on_load_pre(*_):
     LINK.applier = None  # The next Connect must not restore the old scene after Blender frees it.
 
 
-_classes = (BLENDITY_LivelinkPreferences, BLENDITY_OT_connect, BLENDITY_OT_disconnect, BLENDITY_OT_send, BLENDITY_PT_livelink)
+class BLENDITY_PT_volume_groups(bpy.types.Panel):
+    bl_label = "Blendity Volume Groups"
+    bl_space_type = "PROPERTIES"
+    bl_region_type = "WINDOW"
+    bl_context = "object"
+    bl_options = {"DEFAULT_CLOSED"}
+
+    @classmethod
+    def poll(cls, context):
+        return context.object is not None and vg124.KEY in context.object
+
+    def draw(self, context):
+        self.layout.label(text="Metadata only (no gameplay)")
+        try:
+            record = json.loads(context.object[vg124.KEY])
+            if record["version"] != 1:
+                raise ValueError()
+            for group in record["groups"]:
+                box = self.layout.box()
+                state = "" if group["enabled"] else " (disabled)"
+                box.label(text=f'#{group["group"]} {group["name"]}{state}')
+                effects = {e["id"]: e for e in group["effects"]}
+                for key in group["profiles"]:
+                    effect = effects.get(key)
+                    detail = f'{effect["purpose"]} / {effect["key"]}' if effect else "unresolved"
+                    box.label(text=f"Profile {key}  {detail}")
+                for item in group["members"]:
+                    state = "" if item["enabled"] else " (disabled)"
+                    kind = "part " + item["part"] if item["shape"] == "part" else item["shape"]
+                    box.label(text=f'Member {item["id"]}  {kind}{state}')
+        except (KeyError, ValueError, TypeError, RecursionError):
+            self.layout.label(text="Unreadable volume metadata", icon="ERROR")
+
+
+_classes = (BLENDITY_PT_volume_groups, BLENDITY_LivelinkPreferences, BLENDITY_OT_connect, BLENDITY_OT_disconnect, BLENDITY_OT_send, BLENDITY_PT_livelink)
 
 
 def register():
