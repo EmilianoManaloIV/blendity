@@ -344,7 +344,6 @@ namespace Blendity.LiveLink
             handled = true;
             if (!Bound || j.GetString("feature") != "lights" || j.GetNumber("v") != 1) return;
             var body = j.GetDict("body") ?? j;
-            if (body.GetString("type") == "environment") return; // Legacy world settings remain authoritative.
             if (!long.TryParse(j.GetString("owner"), out long id) || id <= 0 ||
                 !ulong.TryParse(j.GetString("revision"), out ulong revision) || revision == 0 ||
                 id > 9007199254740991L || !Objects.TryGetValue(id, out var owner) || owner == null)

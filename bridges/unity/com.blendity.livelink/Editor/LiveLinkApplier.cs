@@ -206,8 +206,12 @@ namespace Blendity.LiveLink
         {
             if (m.Type == "ll125")
             {
+                // Repeating the ready announcement must not reset revision checks.
+                if (receiver.Matches(m.Json) && m.Json.GetNumber("v") == 1 && m.Json.GetBool("ready") &&
+                    !m.Json.ContainsKey("bin")) return;
                 if (Bound) CloseModules();
                 materialRevisions.Clear();
+                environmentRevision = 0;
                 receiver.Receive(m);
                 // The source sends the initial snapshot before its session announcement.
                 if (Bound && Pipeline != "custom")
@@ -217,6 +221,12 @@ namespace Blendity.LiveLink
             if (m.Type == "sync") ResetBulk(false);
             m = receiver.Receive(m);
             if (m == null) return;
+            // Owner zero describes the scene, never an object or a probe.
+            if (m.Type == "ll125_lights" && m.Json.GetDict("body").GetString("type") == "environment")
+            {
+                Reply(m, ApplyEnvironment(m));
+                return;
+            }
             if (m.Type == "ll125_assets" || m.Type == "ll125_atlas")
             {
                 Reply(m, ApplyBulk(m));

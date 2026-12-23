@@ -274,6 +274,119 @@ namespace Blendity.LiveLink.Tests
             }
         }
 
+        [Test]
+        public void EnvironmentEditsValidateBeforeWritingAndRestoreTheLocalLook()
+        {
+            var a = Session();
+            string Frame(string revision, string body, string owner = "0") =>
+                ("{'t':'ll125_lights','feature':'lights','v':1,'version':1,'scene':'room','session':'s','peer':'" +
+                a.Peer + "','owner':'" + owner + "','revision':'" + revision + "','body':{'type':'environment'," +
+                "'hdri_asset':'0','reflection_intensity':0.4,'strength':0.5," + body + "}}").Replace('\'','"');
+            const string gradient = "'mode':0,'sky':[1,0,0],'equator':[0,1,0],'ground':[0,0,1]";
+            const string flat = "'mode':3,'color':[0,1,0]";
+            RenderSettings.fog = true;
+            RenderSettings.ambientMode = UnityEngine.Rendering.AmbientMode.Flat;
+            RenderSettings.ambientLight = Color.yellow;
+            Apply(a, Frame("1", gradient));
+            Assert.AreEqual(UnityEngine.Rendering.AmbientMode.Trilight, RenderSettings.ambientMode);
+            Assert.IsTrue(RenderSettings.ambientSkyColor == new Color(.5f,0,0).gamma);
+            Assert.AreEqual(.4f, RenderSettings.reflectionIntensity, .001f);
+            Assert.IsTrue(RenderSettings.fog);
+            Apply(a, ("{'t':'ll125','v':1,'ready':true,'peer':'" + a.Peer +
+                "','scene':'room','session':'s'}").Replace('\'','"'));
+            Apply(a, Frame("1", flat));
+            Apply(a, Frame("2", flat, "42"));
+            Apply(a, Frame("2", "'mode':0,'sky':[1,1,1],'equator':[0],'ground':[1,1,1]"));
+            Assert.AreEqual(UnityEngine.Rendering.AmbientMode.Trilight, RenderSettings.ambientMode);
+            Assert.IsTrue(RenderSettings.ambientSkyColor == new Color(.5f,0,0).gamma);
+            Apply(a, Frame("2", flat).Replace("0.4", "2.0"));
+            Assert.AreEqual(2f, RenderSettings.reflectionIntensity, .001f);
+            Assert.AreEqual(UnityEngine.Rendering.AmbientMode.Flat, RenderSettings.ambientMode);
+            Assert.IsTrue(RenderSettings.ambientLight == new Color(0,.5f,0).gamma);
+            RenderSettings.ambientLight = Color.magenta;
+            Apply(a, "{\"t\":\"world\",\"mode\":\"gradient\",\"fog\":{\"enabled\":false}}");
+            Assert.IsFalse(RenderSettings.fog);
+            Apply(a, Frame("3", gradient));
+            Assert.AreEqual(Color.magenta, RenderSettings.ambientLight);
+            var look = GameObject.Find(LiveLinkApplier.LookName).GetComponent<BlendityLook>();
+            look.RestoreSceneLighting();
+            Assert.AreEqual(Color.yellow, RenderSettings.ambientLight);
+            Assert.IsTrue(RenderSettings.fog);
+            Apply(a, Frame("4", gradient));
+            Assert.AreEqual(Color.yellow, RenderSettings.ambientLight);
+        }
+
+        [UnityTest]
+        public IEnumerator CapturedEnvironmentReceiptsReflectNativeApplication()
+        {
+            string folder = System.Environment.GetEnvironmentVariable("BLENDITY_ENVIRONMENT_REPLAY");
+            if (string.IsNullOrEmpty(folder)) Assert.Ignore("Supply extracted driver captures from environments.py.");
+            string[] paths = Directory.GetFiles(folder, "*.wire");
+            Assert.AreEqual(10, paths.Length);
+            const string peerKey = "Blendity.LiveLink.Peer";
+            string saved = SessionState.GetString(peerKey, "");
+            bool held = LiveLinkClient.Held;
+            var server = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+            server.Start();
+            try
+            {
+                foreach (string path in paths)
+                {
+                    string[] lines = File.ReadAllLines(path);
+                    var frame = (Dictionary<string, object>)MiniJson.Parse(lines[2]);
+                    SessionState.SetString(peerKey, frame.GetString("peer"));
+                    Assert.IsTrue(LiveLinkClient.Connect(((System.Net.IPEndPoint)server.LocalEndpoint).Port));
+                    double deadline = EditorApplication.timeSinceStartup + 10;
+                    while ((!server.Pending() || !LiveLinkClient.Connected) && EditorApplication.timeSinceStartup < deadline)
+                        yield return null;
+                    Assert.IsTrue(LiveLinkClient.Connected && server.Pending(), LiveLinkClient.Status);
+                    using (var socket = server.AcceptTcpClient())
+                    {
+                        socket.ReceiveTimeout = 2000;
+                        var stream = socket.GetStream();
+                        var reader = new StreamReader(stream);
+                        StringAssert.Contains(frame.GetString("peer"), reader.ReadLine());
+                        byte[] bytes = File.ReadAllBytes(path);
+                        stream.Write(bytes, 0, bytes.Length);
+                        while (LiveLinkClient.Messages < 3 && EditorApplication.timeSinceStartup < deadline)
+                            yield return null;
+                        Assert.AreEqual(3, LiveLinkClient.Messages, LiveLinkClient.Status);
+                        string line = reader.ReadLine();
+                        var receipt = (Dictionary<string, object>)MiniJson.Parse(line);
+                        Assert.AreEqual("ll125_ack", receipt.GetString("t"));
+                        foreach (string key in new[] { "peer", "scene", "session", "owner", "revision", "feature" })
+                            Assert.AreEqual(frame.GetString(key), receipt.GetString(key));
+                        Assert.AreEqual("applied", receipt.GetString("status"), LiveLinkClient.Applier.LightingNotice);
+                        Assert.AreEqual(UnityEngine.Rendering.AmbientMode.Trilight, RenderSettings.ambientMode);
+                        Assert.IsTrue(RenderSettings.ambientSkyColor == new Color(.45f,.52f,.62f).gamma);
+                        Assert.IsTrue(RenderSettings.ambientEquatorColor == new Color(.32f,.34f,.36f).gamma);
+                        Assert.IsTrue(RenderSettings.ambientGroundColor == new Color(.16f,.15f,.14f).gamma);
+                        Assert.AreEqual(1f, RenderSettings.reflectionIntensity);
+                        Debug.Log("Environment replay " + Path.GetFileName(path) + " " + line);
+                        // An unsupported HDRI must get a rejection, as must a replayed revision.
+                        StringAssert.Contains("\"mode\":0", lines[2]);
+                        StringAssert.Contains("\"revision\":\"1\"", lines[2]);
+                        bytes = Encoding.UTF8.GetBytes(lines[2].Replace("\"mode\":0", "\"mode\":2")
+                            .Replace("\"revision\":\"1\"", "\"revision\":\"2\"") + "\n" + lines[2] + "\n");
+                        stream.Write(bytes, 0, bytes.Length);
+                        while (LiveLinkClient.Messages < 5 && EditorApplication.timeSinceStartup < deadline)
+                            yield return null;
+                        for (int i = 0; i < 2; i++)
+                            Assert.AreEqual("rejected", ((Dictionary<string, object>)MiniJson.Parse(reader.ReadLine())).GetString("status"));
+                        Assert.AreEqual(UnityEngine.Rendering.AmbientMode.Trilight, RenderSettings.ambientMode);
+                        LiveLinkClient.Hold();
+                    }
+                }
+            }
+            finally
+            {
+                LiveLinkClient.Disconnect();
+                LiveLinkClient.Held = held;
+                SessionState.SetString(peerKey, saved);
+                server.Stop();
+            }
+        }
+
         static byte[] TwoSubmeshes()
         {
             const string document = @"{""asset"":{""version"":""2.0""},""buffers"":[{""byteLength"":84}],

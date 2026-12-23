@@ -24,6 +24,115 @@ namespace Blendity.LiveLink
 
         static Color Col(float[] c, float strength = 1f) { return (new Color(c[0], c[1], c[2]) * strength).gamma; }
 
+        // Unity stores both Flat and Trilight ambient values in gamma space. The
+        // environment extension has no fog field and must not reset legacy fog.
+        struct AmbientState
+        {
+            public AmbientMode Mode;
+            public Color Sky, Equator, Ground;
+            public float Strength, Reflection;
+            public Material Skybox;
+
+            public static AmbientState Read() => new AmbientState {
+                Mode = RenderSettings.ambientMode, Sky = RenderSettings.ambientSkyColor,
+                Equator = RenderSettings.ambientEquatorColor, Ground = RenderSettings.ambientGroundColor,
+                Strength = RenderSettings.ambientIntensity, Reflection = RenderSettings.reflectionIntensity,
+                Skybox = RenderSettings.skybox
+            };
+
+            public void Write()
+            {
+                RenderSettings.ambientMode = Mode;
+                RenderSettings.ambientSkyColor = Sky;
+                RenderSettings.ambientEquatorColor = Equator;
+                RenderSettings.ambientGroundColor = Ground;
+                RenderSettings.ambientIntensity = Strength;
+                RenderSettings.reflectionIntensity = Reflection;
+                RenderSettings.skybox = Skybox;
+            }
+
+            public bool Matches(AmbientState other) => Mode == other.Mode && Skybox == other.Skybox &&
+                Sky == other.Sky && Equator == other.Equator && Ground == other.Ground &&
+                Mathf.Approximately(Strength, other.Strength) && Mathf.Approximately(Reflection, other.Reflection);
+        }
+
+        AmbientState? linkedAmbient;
+        ulong environmentRevision;
+
+        static Color EnvironmentColor(Dictionary<string, object> body, string key, float strength)
+        {
+            var values = body.GetList(key);
+            if (values.Count != 3) throw new System.FormatException(key);
+            var rgb = new float[3];
+            for (int i = 0; i < 3; ++i)
+            {
+                rgb[i] = Photometry.Element(values, i);
+                if (rgb[i] < 0 || rgb[i] > 10000) throw new System.FormatException(key);
+            }
+            // Strength is radiometric and must not scale the color's alpha.
+            return new Color(rgb[0] * strength, rgb[1] * strength, rgb[2] * strength).gamma;
+        }
+
+        bool ApplyEnvironment(LiveLinkMessage message)
+        {
+            var frame = message.Json;
+            var body = frame.GetDict("body");
+            if (frame.GetString("owner") != "0" || frame.ContainsKey("bin") || message.Bin?.Length > 0 ||
+                !Positive(frame.GetString("revision")) || !ulong.TryParse(frame.GetString("revision"), out var revision) ||
+                revision <= environmentRevision || !root || root.gameObject.scene != UnityEngine.SceneManagement.SceneManager.GetActiveScene() ||
+                (Pipeline != "builtin" && Pipeline != "urp") || CurrentPipeline() != Pipeline)
+                return false;
+
+            var before = AmbientState.Read();
+            if (linkedAmbient.HasValue && !linkedAmbient.Value.Matches(before))
+            {
+                LightingNotice = "Kept local environment changes. Resync to follow Blendity.";
+                return false;
+            }
+            var next = before;
+            try
+            {
+                int mode = Photometry.Code(body, "mode", 3);
+                if ((mode != 0 && mode != 3) || body.GetString("hdri_asset") != "0")
+                {
+                    LightingNotice = "Unsupported sky or HDRI environment. Keeping the existing world.";
+                    return false;
+                }
+                next.Strength = Photometry.Number(body, "strength", 0, 1000000);
+                next.Reflection = Photometry.Number(body, "reflection_intensity", 0, 8);
+                next.Mode = mode == 0 ? AmbientMode.Trilight : AmbientMode.Flat;
+                next.Skybox = null;
+                next.Sky = EnvironmentColor(body, mode == 0 ? "sky" : "color", next.Strength);
+                if (mode == 0)
+                {
+                    next.Equator = EnvironmentColor(body, "equator", next.Strength);
+                    next.Ground = EnvironmentColor(body, "ground", next.Strength);
+                }
+            }
+            catch (System.FormatException e)
+            {
+                LightingNotice = "Rejected environment field " + e.Message;
+                return false;
+            }
+
+            var look = Look();
+            if (!RenderProfiles.CanApply(look)) return false;
+            look.RememberSceneLighting();
+            next.Write();
+            var actual = AmbientState.Read();
+            if (!next.Matches(actual))
+            {
+                before.Write();
+                LightingNotice = "Unity could not retain the requested environment settings.";
+                return false;
+            }
+            linkedAmbient = actual;
+            environmentRevision = revision;
+            look.WorldStatus = "Linked ambient and reflection settings. Fog follows the world message.";
+            MeshSceneChanged(look.gameObject);
+            return true;
+        }
+
         void OnWorld(Dictionary<string, object> j)
         {
             var look = Look();
@@ -40,6 +149,24 @@ namespace Blendity.LiveLink
                 return;
             }
             look.RememberSceneLighting();
+            if (linkedAmbient.HasValue && !linkedAmbient.Value.Matches(AmbientState.Read()))
+                look.WorldStatus = "Keeping locally edited ambient lighting.";
+            else
+                ApplyLegacyAmbient(look, j);
+            var fog = j.GetDict("fog");
+            RenderSettings.fog = fog != null && fog.GetBool("enabled");
+            if (fog == null)
+                return;
+            var fogMode = fog.GetString("mode", "linear");  // (round 401: Blendity's three modes are Unity's)
+            RenderSettings.fogMode = fogMode == "exponential" ? FogMode.Exponential : fogMode == "exponential_squared" ? FogMode.ExponentialSquared : FogMode.Linear;
+            RenderSettings.fogDensity = (float)fog.GetNumber("density", 0.02);
+            RenderSettings.fogStartDistance = (float)fog.GetNumber("start", 10);
+            RenderSettings.fogEndDistance = (float)fog.GetNumber("end", 60);
+            RenderSettings.fogColor = Col(fog.GetFloats("color", 0.6f, 0.65f, 0.75f));
+        }
+
+        void ApplyLegacyAmbient(BlendityLook look, Dictionary<string, object> j)
+        {
             look.WorldStatus = "RenderSettings ambient and fog preview. Local shadow quality retained.";
             string mode = j.GetString("mode", "gradient");
             float strength = (float)j.GetNumber("strength", 1);
@@ -64,16 +191,7 @@ namespace Blendity.LiveLink
             else
                 RenderSettings.ambientMode = AmbientMode.Skybox;
             RenderSettings.reflectionIntensity = (float)j.GetNumber("reflection_intensity", 1);  // (round 401)
-            var fog = j.GetDict("fog");
-            RenderSettings.fog = fog != null && fog.GetBool("enabled");
-            if (fog == null)
-                return;
-            var fogMode = fog.GetString("mode", "linear");  // (round 401: Blendity's three modes are Unity's)
-            RenderSettings.fogMode = fogMode == "exponential" ? FogMode.Exponential : fogMode == "exponential_squared" ? FogMode.ExponentialSquared : FogMode.Linear;
-            RenderSettings.fogDensity = (float)fog.GetNumber("density", 0.02);
-            RenderSettings.fogStartDistance = (float)fog.GetNumber("start", 10);
-            RenderSettings.fogEndDistance = (float)fog.GetNumber("end", 60);
-            RenderSettings.fogColor = Col(fog.GetFloats("color", 0.6f, 0.65f, 0.75f));
+            linkedAmbient = AmbientState.Read();
         }
 
         Material SkyboxFor(string mode, Dictionary<string, object> j)
