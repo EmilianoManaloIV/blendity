@@ -39,3 +39,10 @@ Hub approved read-only native probes in tools/ll125/geometry for isolated copies
 
 ## Blender slot
 Hub assigned an isolated headless Blender slot with receiver 1a00fc99d. Exercise the probe on applied GLB corner data, material edits and a local sibling. Reopen a scratch copy in another process. Record differences and route receiver defects to 1115. No renders or live sender credit.
+
+## Exact export 0a5b077c5
+Headless Blender and Godot receiver checks only. Preserve native readbacks.
+Godot 4.7.2 ArrayMesh with explicit axis-aligned input tangent vectors reads
+back nominal zero XYZ components up to 0.000045779. Bound this fixture's
+zero components at 0.000046 for Godot panel normals and tangent XYZ only.
+Retain rejection of absent or incorrect frames, signs, and any unrelated drift.

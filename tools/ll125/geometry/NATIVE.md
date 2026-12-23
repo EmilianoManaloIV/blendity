@@ -76,3 +76,10 @@ The two independent mesh deliveries test edit isolation. Shared mesh identity
 is logged separately because these messages have no shared asset declaration.
 This is a receiver regression only. It does not certify live transfer,
 interruption, instancing, packed channels, modifiers, LOD or calibration.
+
+Godot 4.7.2 headless ArrayMesh stores the explicit axis-aligned normal and
+tangent fixture with residuals up to 0.000045779 on zero XYZ components.
+For those Godot components only the verifier permits 0.000046 absolute error.
+Keep the raw arrays. Tangent W, nonzero components and other measurements
+retain 0.00001. Supply explicit glTF TANGENT data on both primitives. Missing
+tangents produced a default direction on this backend, which fails comparison.

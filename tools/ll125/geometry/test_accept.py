@@ -15,6 +15,19 @@ class Acceptance(unittest.TestCase):
             self.report["engine"] = engine
             self.assertEqual(accept.failures(json.loads(json.dumps(self.report))), [])
 
+    def test_godot_axis_readback(self):
+        panel = self.states["baseline"]["panel"]
+        panel["normals"][0][0] = 1.5259254723787308e-5
+        panel["tangents"][4][2] = -4.57784626632929e-5
+        godot = dict(self.report, engine="Godot")
+        self.assertEqual(accept.failures(godot), [])
+        self.assertEqual(len(accept.failures(self.report)), 2)
+        panel["normals"][0][0] = 4.7e-5
+        panel["tangents"][4][3] += 2e-5
+        panel["positions"][0][0] = 2e-5
+        panel["tangents"][0][0] = 0
+        self.assertEqual(len(accept.failures(godot)), 4)
+
     def test_defects(self):
         for stage, path, value in [
             ("baseline", "panel.normals.1.2", -1),
