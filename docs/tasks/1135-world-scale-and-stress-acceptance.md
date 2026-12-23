@@ -32,3 +32,6 @@ Tool instructions and changelog fragment.
 
 ## Outcome
 Seven independent synthetic tests and a paired synthetic slow-peer run passed. Joined builds, isolated performance and receiver checks remain with Hub.
+
+## Joined integration j1135
+Approved at 0a5b077c530539621c0545a39aa0cb35a7eb5958. Add only tools/ll125/live/readback/unreal* and disposable callsite instrumentation. Collect actual Unreal component and object identity observations at all five 1130 stages. Follow j1124 canonical fields. Preserve missing values as explicit gaps and reject stale or incomplete observations. No source substitution. Test scratch staging, negative controls and recovery with CPU scripts. Hub owns native compile, live capture and joined verify.py.
