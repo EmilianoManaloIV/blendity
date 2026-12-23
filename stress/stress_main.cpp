@@ -7637,6 +7637,9 @@ static void test_looptools_stress(Report &rep, const Options &o) {
 #include "stress_splats.inc"  // (round 531: test_splats - the splat / point cloud readers on damaged files)
 #include "stress_blockout_opening_modifiers.inc"  // (round 546: test_blockout_opening_modifiers)
 
+#if __has_include("vg124/stress_vg124.cpp")
+int run_vg124_stress();
+#endif
 #if __has_include("ac123/stress_ac123.cpp")
 int run_ac123_stress();
 #endif
@@ -7739,6 +7742,18 @@ int main(int argc, char **argv) {
     ac123_problems = 1;
 #endif
   };
+  int vg124_problems = 0;
+  auto test_vg124 = [&](Report &report, const Options &) {
+#if __has_include("vg124/stress_vg124.cpp")
+    report.title("vg124", "Volume Group sessions");
+    vg124_problems = run_vg124_stress();
+    report.table({"Problems"});
+    report.row({std::to_string(vg124_problems)});
+#else
+    report.title("vg124", "Volume Group stress provider unavailable");
+    vg124_problems = 1;
+#endif
+  };
   T tests[] = {{"raster", test_raster_scaling}, {"raster_tiles", test_tile_size}, {"raster_resolution", test_resolution},
                {"hierarchy", test_hierarchy},    {"picking", test_picking},       {"subdivision", test_subdivision},
                {"edges", test_edge_building},    {"merge", test_merge},           {"serialization", test_serialization},
@@ -7756,6 +7771,7 @@ int main(int argc, char **argv) {
                {"unity_export", test_unity_export}, {"asset_windows", test_asset_windows}, {"cold_first_use", test_cold_first_use}, {"scene_views", test_scene_views},
                {"looptools", test_looptools_stress},
                {"ac123", test_ac123},
+               {"vg124", test_vg124},
                {"splat_raster", test_splat_raster}};
   // The full sweep needs one fresh project per section. Keep normal --only substring matching.
   const char *selector = std::getenv("BLENDITY_STRESS_EXACT");
@@ -7773,6 +7789,7 @@ int main(int argc, char **argv) {
   for (auto &t : tests) {
     if (exact && o.only != t.name) continue;
     if (!exact && !o.only.empty() && std::string(t.name).find(o.only) == std::string::npos) continue;
+    if (std::string(t.name) == "vg124" && o.only != "vg124") continue;
     if (std::string(t.name) == "ac123" && o.only != "ac123") continue;
     if (std::string(t.name) == "present" && o.only != "present") continue;  // (it opens a window: only when asked for)
     if (std::string(t.name) == "gpu_raster" && o.only != "gpu_raster") continue;  // (a spike with windows: only when asked for)
@@ -7798,7 +7815,7 @@ int main(int argc, char **argv) {
   fs::write_file(csv, "section,values...\n" + rep.csv);
   fs::write_file(fs::join(o.out, "latest.md"), rep.md);
   std::printf("\nReport written to %s (and latest.md)\nTotal %.1f s\n", md.c_str(), total.ms() / 1000.0);
-  return ac123_problems == 0 ? 0 : 1;
+  return ac123_problems == 0 && vg124_problems == 0 ? 0 : 1;
 }
 
 /* -------------------------------------------------- crash reports */
