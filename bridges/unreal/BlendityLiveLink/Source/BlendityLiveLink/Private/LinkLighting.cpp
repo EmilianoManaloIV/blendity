@@ -380,7 +380,7 @@ static void RefreshSun(FGroups& Groups)
 	}
 }
 
-static void Receive(FBlendityLinkApplier& Link, const blendity_link::Message& Message)
+static bool ApplyLighting(FBlendityLinkApplier& Link, const blendity_link::Message& Message)
 {
 	const Json& J = Message.json;
 	const Json& Body = J["body"];
@@ -392,14 +392,14 @@ static void Receive(FBlendityLinkApplier& Link, const blendity_link::Message& Me
 		(Type != "lights" && Type != "environment" && Type != "probe") || (Type == "environment") != (Owner == 0))
 	{
 		UE_LOG(LogTemp, Warning, TEXT("Blendity lighting rejected invalid envelope. Request a new snapshot."));
-		return;
+		return false;
 	}
 	uint64 PlacementRevision;
 	if (Type == "probe" && (Body["owner"].str != J["owner"].str ||
 		!Code(Body["kind"], 1) || !Decimal(Body["revision"], PlacementRevision) || PlacementRevision != Revision))
 	{
 		UE_LOG(LogTemp, Warning, TEXT("Blendity probe owner or placement revision invalid."));
-		return;
+		return false;
 	}
 	const FString Key = GroupKey(Type == "probe" && Body["kind"].num == 0 ? "irradiance" : Type, Owner);
 	FGroups& Groups = Sessions().FindOrAdd(&Link);
@@ -409,7 +409,7 @@ static void Receive(FBlendityLinkApplier& Link, const blendity_link::Message& Me
 		// Reflection and irradiance may coexist, but share the owner's probe revision stream.
 		const FBatch* Other = Groups.Find(GroupKey(Body["kind"].num == 0 ? "probe" : "irradiance", Owner));
 		if (Other && Revision <= Other->Revision)
-			return;
+			return false;
 	}
 	AActor* Legacy = Type == "environment" ? Link.GetSky() : Type == "lights" ? Cast<ALight>(Link.GetLightPart(Owner)) : nullptr;
 	AActor* Parent = Owner ? Link.Alive(Owner) : nullptr;
@@ -417,14 +417,14 @@ static void Receive(FBlendityLinkApplier& Link, const blendity_link::Message& Me
 		(Legacy && (!Legacy->HasAnyFlags(RF_Transient) || Legacy->ActorHasTag(TEXT("BlendityLocalOverride")))))
 	{
 		UE_LOG(LogTemp, Warning, TEXT("Blendity preserved local lighting for %s."), *Key);
-		return;
+		return false;
 	}
 	// A legacy class change can replace the companion before a rejected extension.
 	if (Old)
 	{
 		Old->Hide(Legacy);
 		if (Revision <= Old->Revision)
-			return;
+			return false;
 	}
 	FBatch Next;
 	Next.Revision = Revision;
@@ -435,7 +435,7 @@ static void Receive(FBlendityLinkApplier& Link, const blendity_link::Message& Me
 	{
 		Next.Clear();
 		UE_LOG(LogTemp, Warning, TEXT("Blendity rejected %s. Check dimensions, units and frame or reduce to 128 lights.%s"), *Key, *Notes);
-		return;
+		return false;
 	}
 	const bool SunChanged = Type == "environment" || Next.HasSun || (Old && Old->HasSun);
 	if (Old)
@@ -462,6 +462,12 @@ static void Receive(FBlendityLinkApplier& Link, const blendity_link::Message& Me
 		RefreshSun(Groups);
 	if (!Notes.IsEmpty())
 		UE_LOG(LogTemp, Warning, TEXT("Blendity %s.%s"), *Key, *Notes);
+	return true;
+}
+
+static void Receive(FBlendityLinkApplier& Link, const blendity_link::Message& Message)
+{
+	Link.Receipt(Message.json, ApplyLighting(Link, Message));
 }
 
 // 1071 v4 uses probes as a capability flag. Delivery stays on the lights envelope.

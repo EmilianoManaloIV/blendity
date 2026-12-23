@@ -235,7 +235,8 @@ void FBlendityLinkClient::Tick()
 	}
 	const double Start = FPlatformTime::Seconds();
 	blendity_link::Message M;
-	while (Socket && FPlatformTime::Seconds() - Start < BudgetSeconds)
+	// Apply backpressure rather than dropping receipts or growing the return queue.
+	while (Socket && Applier->Outbound.size() < 65536 && FPlatformTime::Seconds() - Start < BudgetSeconds)
 	{
 		if (Stream.next(M))
 		{

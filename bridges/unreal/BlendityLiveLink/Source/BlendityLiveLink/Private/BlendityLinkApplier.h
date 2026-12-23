@@ -38,6 +38,7 @@ public:
 	AActor* GetLightPart(int64 Id) const;
 	const blendity_link::Json& GetSession() const { return Session.current(); }
 	std::string Hello(const std::string& App);
+	void Receipt(const blendity_link::Json& J, bool Applied);
 	bool SendEdit(const std::string& JsonLine);
 	void ClearPreviews();
 	void Apply(const blendity_link::Message& M);
@@ -74,6 +75,7 @@ private:
 	blendity_link::ReceiverSession Session;
 	std::string Outbound;
 	int32 SentBytes = 0;
+	TMap<int32, uint64> MaterialRevisions;
 	TWeakObjectPtr<class ULevel> Destination;
 	TMap<int64, TMap<int32, TWeakObjectPtr<UMaterialInterface>>> AppliedMaterials;
 	void ResetFeatures();
@@ -88,7 +90,7 @@ private:
 	void OnPose(const blendity_link::Json& J);
 	void OnMesh(const blendity_link::Json& J, const TArray<uint8>& Bin);
 	void OnDeform(const blendity_link::Json& J, const TArray<uint8>& Bin);
-	void OnMaterial(const blendity_link::Json& J);
+	bool OnMaterial(const blendity_link::Json& J);
 	void OnTexture(const blendity_link::Json& J, const TArray<uint8>& Bin);
 	void OnLight(const blendity_link::Json& J);
 	void OnCamera(const blendity_link::Json& J);

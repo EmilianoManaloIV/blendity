@@ -7,6 +7,13 @@
 
 #ifndef BLENDITY_RETURN_PORTABLE
 #include "CoreMinimal.h"
+#include "BlendityLinkProtocol.h"
+
+class FBlendityLinkApplier;
+namespace BlendityReturnEdits
+{
+void Invalidate(FBlendityLinkApplier& App, const blendity_link::Message& M);
+}
 
 /* Writes the snapshot; true and where it went (or why not) in `Message`. */
 bool BlendityWriteSnapshot(bool bSelectedOnly, FString& Message);
@@ -136,7 +143,7 @@ struct Session
 		}
 		if (Rows.empty())
 			return {};
-		return "{\"t\":\"edit_proposal\",\"feature\":\"edits\",\"version\":1,\"kind\":\"proposal\",\"peer\":\"" + Peer +
+		return "{\"t\":\"ll125_proposal\",\"v\":1,\"feature\":\"edits\",\"version\":1,\"kind\":\"proposal\",\"peer\":\"" + Peer +
 		       "\",\"scene\":\"" + Scene + "\",\"session\":\"" + Binding + "\",\"project\":\"" + Project +
 		       "\",\"origin\":\"" + Peer + "\",\"sequence\":\"" + std::to_string(Next) + "\",\"topology\":\"" + Topology +
 		       "\",\"changes\":[" + Rows + "]}";

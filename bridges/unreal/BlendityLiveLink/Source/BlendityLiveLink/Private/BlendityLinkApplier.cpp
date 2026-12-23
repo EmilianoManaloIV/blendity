@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Live Link's messages applied to the open level (task 0277). See BlendityLinkApplier.h.
 #include "BlendityLinkApplier.h"
+#include "BlendityLinkSnapshot.h"
 #include "PhysicsEngine/BodySetup.h"
 #include "BlendityColliderSet.h"
 #include "UObject/UObjectIterator.h"
@@ -50,7 +51,7 @@ static FVector Vec(const blendity_link::Vec3& V) { return FVector(V.x, V.y, V.z)
 
 // LinkMaterials.cpp (1101), compiled into this editor module.
 bool BlendityTranslateMaterial(const blendity_link::Json&, const TMap<int32, TStrongObjectPtr<UTexture2D>>&,
-							 TStrongObjectPtr<UMaterialInstanceDynamic>&);
+							 TStrongObjectPtr<UMaterialInstanceDynamic>&, bool*);
 
 namespace
 {
@@ -132,7 +133,12 @@ AActor* FBlendityLinkApplier::GetLightPart(int64 Id) const
 bool FBlendityLinkApplier::EditorReady()
 {
 	if (!IsInGameThread() || !GEditor || GEditor->PlayWorld || GEditor->IsPlaySessionInProgress() ||
-		GIsSavingPackage || IsGarbageCollecting()) return false;
+		IsGarbageCollecting()) return false;
+#if ENGINE_MAJOR_VERSION == 5 && ENGINE_MINOR_VERSION < 8
+	if (GIsSavingPackage) return false;
+#else
+	if (UE::IsSavingPackage()) return false;
+#endif
 	UWorld* W = GEditor->GetEditorWorldContext().World();
 	ULevel* Level = IsValid(W) && W->WorldType == EWorldType::Editor && !W->bIsTearingDown ? W->GetCurrentLevel() : nullptr;
 	return IsValid(Level) && !Level->bIsBeingRemoved && !FLevelUtils::IsLevelLocked(Level);
@@ -163,19 +169,32 @@ bool FBlendityLinkApplier::CanWrite(FString& Reason) const
 
 std::string FBlendityLinkApplier::Hello(const std::string& App)
 {
-	blendity_link::ReceiverSession::Features Offers{{"materials", 1}};
+	blendity_link::ReceiverSession::Features Offers{{"materials", 1}, {"ack", 1}};
 	for (const auto& Feature : ReceiverFeatures())
 		Offers.emplace_back(Feature.Key, Feature.Version);
 	return Session.offer(App, TCHAR_TO_UTF8(*FGuid::NewGuid().ToString(EGuidFormats::Digits)), Offers);
+}
+
+void FBlendityLinkApplier::Receipt(const blendity_link::Json& J, bool Applied)
+{
+	// Session tokens and feature names are allowlisted by the protocol layer.
+	const auto& Owner = J["owner"].str;
+	const auto& Revision = J["revision"].str;
+	if (!Session.accepts(J) || (Owner != "0" && !blendity_return::revision(Owner)) ||
+		!blendity_return::revision(Revision)) return;
+	Outbound += "{\"t\":\"ll125_ack\",\"v\":1,\"version\":1,\"feature\":\"" + J["feature"].str +
+		"\",\"peer\":\"" + J["peer"].str + "\",\"scene\":\"" + J["scene"].str +
+		"\",\"session\":\"" + J["session"].str + "\",\"revision\":\"" + Revision +
+		"\",\"owner\":\"" + Owner + "\",\"status\":\"" + (Applied ? "applied" : "rejected") + "\"}\n";
 }
 
 bool FBlendityLinkApplier::SendEdit(const std::string& JsonLine)
 {
 	blendity_link::Json J;
 	FString Reason;
-	if (!Outbound.empty() || JsonLine.size() > 65535 || JsonLine.find_first_of("\r\n") != std::string::npos ||
+	if (!Outbound.empty() || JsonLine.size() > 4096 || JsonLine.find_first_of("\r\n") != std::string::npos ||
 		!CanWrite(Reason) || !blendity_link::parse_json(JsonLine.data(), JsonLine.size(), J) ||
-		J["t"].str != "edit_proposal" || J["feature"].str != "edits" || !Session.accepts(J)) return false;
+		J["t"].str != "ll125_proposal" || J["feature"].str != "edits" || !Session.accepts(J)) return false;
 	Outbound = JsonLine + "\n";
 	return true;
 }
@@ -184,6 +203,7 @@ void FBlendityLinkApplier::ResetFeatures()
 {
 	for (const auto& Feature : ReceiverFeatures())
 		if (Feature.Reset) Feature.Reset(*this);
+	MaterialRevisions.Reset();
 	Outbound.clear();
 	SentBytes = 0;
 }
@@ -249,7 +269,22 @@ void FBlendityLinkApplier::Apply(const blendity_link::Message& M)
 	{
 		if (!Session.accepts(M.json)) return;
 		if (M.json["feature"].str == "materials" && (M.type == "material" || M.type == "ll125_materials"))
-			OnMaterial(M.json);
+		{
+			const auto& Key = M.json["key"];
+			const uint64 Revision = blendity_return::revision(M.json["revision"].str);
+			bool Applied = false;
+			const uint64 Owner = blendity_return::revision(M.json["owner"].str);
+			const auto* Keys = Owner && Owner <= 9007199254740991ULL ? Slots.Find(int64(Owner)) : nullptr;
+			if (Keys && Alive(int64(Owner)) && Key.integer_token && Key.num <= MAX_int32 &&
+				Keys->Contains(int32(Key.num)) && M.json["gltf"].type == blendity_link::Json::Obj &&
+				M.json["surface"].type == blendity_link::Json::Obj && Revision > MaterialRevisions.FindRef(int32(Key.num)))
+			{
+				BlendityReturnEdits::Invalidate(*this, M);
+				Applied = OnMaterial(M.json);
+				if (Applied) MaterialRevisions.Add(int32(Key.num), Revision);
+			}
+			Receipt(M.json, Applied);
+		}
 		for (const auto& Feature : ReceiverFeatures())
 			if (M.json["feature"].str == Feature.Key) Feature.Receive(*this, M);
 		return;
@@ -264,6 +299,7 @@ void FBlendityLinkApplier::Apply(const blendity_link::Message& M)
 		(M.type == "object" || M.type == "transform" || M.type == "pose" ||
 		 M.type == "colliderSet" || M.type == "collider" || M.type == "delete" || M.type == "sync_end"))
 		bVolumesDirty = true;
+	BlendityReturnEdits::Invalidate(*this, M);
 	const blendity_link::Json& J = M.json;
 	const FString T(UTF8_TO_TCHAR(M.type.c_str()));
 	TArray<uint8> Bin(M.bin.data(), M.bin.size());
@@ -1115,15 +1151,16 @@ void FBlendityLinkApplier::OnTexture(const blendity_link::Json& J, const TArray<
 		OnMaterial(M);
 }
 
-void FBlendityLinkApplier::OnMaterial(const blendity_link::Json& J)
+bool FBlendityLinkApplier::OnMaterial(const blendity_link::Json& J)
 {
 	const int32 Key = (int32)J["key"].number(0);
-	MaterialMsgs.Add(Key, J);
-	if (BlendityTranslateMaterial(J, Textures, Materials.FindOrAdd(Key)))
+	bool Applied = false;
+	if (BlendityTranslateMaterial(J, Textures, Materials.FindOrAdd(Key), &Applied))
 	{
+		if (Applied || !J.has("feature")) MaterialMsgs.Add(Key, J);
 		for (const auto& Kv : Slots)
 			if (Kv.Value.Contains(Key)) AssignMaterials(Kv.Key);
-		return;
+		return Applied;
 	}
 	TStrongObjectPtr<UMaterialInstanceDynamic>* Found = Materials.Find(Key);
 	UMaterialInstanceDynamic* M = Found && Found->IsValid() ? Found->Get() : nullptr;
@@ -1133,7 +1170,7 @@ void FBlendityLinkApplier::OnMaterial(const blendity_link::Json& J)
 		if (!Base)
 			Base = LoadObject<UMaterialInterface>(nullptr, TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial"));
 		if (!Base)
-			return;
+			return false;
 		M = UMaterialInstanceDynamic::Create(Base, GetTransientPackage());
 		Materials.Add(Key, TStrongObjectPtr<UMaterialInstanceDynamic>(M));  // (kept while the applier lives, freed with it)
 	}
@@ -1147,6 +1184,7 @@ void FBlendityLinkApplier::OnMaterial(const blendity_link::Json& J)
 	for (const auto& Kv : Slots)
 		if (Kv.Value.Contains(Key))
 			AssignMaterials(Kv.Key);
+	return false;
 }
 
 void FBlendityLinkApplier::OnLight(const blendity_link::Json& J)

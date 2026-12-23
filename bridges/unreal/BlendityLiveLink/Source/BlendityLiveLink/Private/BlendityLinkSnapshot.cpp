@@ -172,6 +172,7 @@ struct FSource
 {
 	int64 Id = 0;
 	bool Active = true;
+	bool Inbound = false;
 	std::string Target, Topology;
 	Fields Bases, Before;
 	TWeakObjectPtr<AActor> Actor, Part;
@@ -187,6 +188,36 @@ struct FState
 };
 
 static TMap<FBlendityLinkApplier*, FState> States;
+
+// An authoritative update must never be mistaken for a local edit. Retain
+// stamps until the sender supplies a fresh base, including across full sync.
+void Invalidate(FBlendityLinkApplier& App, const blendity_link::Message& M)
+{
+	auto* State = States.Find(&App);
+	if (!State) return;
+	auto Retire = [](FSource& Source)
+	{
+		Source.Active = false;
+		Source.Inbound = true;
+	};
+	const auto& T = M.type;
+	if (T == "sync" || T == "material" || T == "ll125_materials" || T == "texture")
+	{
+		for (auto& Pair : State->Sources)
+			if (T == "sync" || Pair.Value.Bases.count("material")) Retire(Pair.Value);
+		return;
+	}
+	auto RetireOwner = [&](int64 Id)
+	{
+		if (auto* Source = State->Sources.Find(App.Alive(Id))) Retire(*Source);
+	};
+	if (T == "pose")
+	{
+		for (const auto& Bone : M.json["bones"].arr) RetireOwner(Bone[0].id());
+	}
+	else if (T == "object" || T == "transform" || T == "delete" || T == "camera" || T == "light" || T == "mesh")
+		RetireOwner(M.json["id"].id());
+}
 
 static bool Eligible(FBlendityLinkApplier& App, AActor* Actor)
 {
@@ -308,6 +339,8 @@ static bool Refresh(const FSource& Previous, FSource& Source)
 			return false;
 		if ((Base.first == "light" || Base.first == "camera") && (Previous.Part.IsStale() || Previous.Part != Source.Part))
 			return false;
+		if (Previous.Inbound && Source.Before.at(Base.first) != Previous.Before.at(Base.first))
+			return false;
 		Source.Before[Base.first] = Previous.Before.at(Base.first);
 	}
 	return true;
@@ -318,17 +351,21 @@ static void Receive(FBlendityLinkApplier& App, const blendity_link::Message& M)
 	const Json& J = M.json;
 	auto& State = States.FindOrAdd(&App);
 	auto& Wire = State.Wire;
-	if (M.type == "edit_ack")
+	if (M.type == "edit_ack" || M.type == "ll125_ack")
 	{
 		Wire.acknowledge(J);
 		return;
 	}
-	if (M.type != "edit_source")
+	const bool Joined = M.type == "ll125_edit_base";
+	if (!Joined && M.type != "edit_source")
 		return;
 	Session Offered{J["project"].string(), J["peer"].string(), J["scene"].string(), J["session"].string(),
 	                revision(J["sequence"].string())};
-	const double Id = J["id"].number();
-	if (!Wire.accepts_source(Offered) || !J["id"].integer_token || !(Id > 0 && Id <= 9007199254740991.0))
+	const double Id = Joined ? static_cast<double>(revision(J["id"].str)) : J["id"].number();
+	if (Joined && (J["origin"].str != Offered.Peer || Offered.Project != Offered.Scene ||
+		J["field"].str != "transform" || J["base"].str != J["bases"]["transform"].str ||
+		J["target"].str != "v1/" + Offered.Scene + "/object/" + J["id"].str + "/root")) return;
+	if (!Wire.accepts_source(Offered) || (!Joined && !J["id"].integer_token) || !(Id > 0 && Id <= 9007199254740991.0))
 		return;
 	FSource Source;
 	Source.Id = static_cast<int64>(Id);
@@ -344,6 +381,7 @@ static void Receive(FBlendityLinkApplier& App, const blendity_link::Message& M)
 	Source.Level = Actor->GetLevel();
 	for (const char* Field : {"transform", "hierarchy", "material", "camera", "light"})
 	{
+		if (Joined && FCStringAnsi::Strcmp(Field, "transform") != 0) continue;
 		const auto& Base = J["bases"][Field].string();
 		if (revision(Base))
 			Source.Bases.emplace(Field, Base);

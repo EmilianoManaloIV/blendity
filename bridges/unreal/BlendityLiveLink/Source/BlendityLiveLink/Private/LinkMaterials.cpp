@@ -385,7 +385,7 @@ static bool Translate(const Json& J, const FImages& Textures, TStrongObjectPtr<F
 }
 
 bool BlendityTranslateMaterial(const blendity_link::Json& J, const BlenditySurface::FImages& Textures,
-	TStrongObjectPtr<UMaterialInstanceDynamic>& Target)
+	TStrongObjectPtr<UMaterialInstanceDynamic>& Target, bool* Applied = nullptr)
 {
 	if (!J.has("surface") && !J.has("gltf"))
 	{
@@ -395,9 +395,11 @@ bool BlendityTranslateMaterial(const blendity_link::Json& J, const BlenditySurfa
 		if (!blendity_link::parse_json(Gray, sizeof(Gray) - 1, Legacy))
 			return false;
 		Legacy.obj.emplace_back("maps", J["maps"]);
-		return BlendityTranslateMaterial(Legacy, Textures, Target);
+		return BlendityTranslateMaterial(Legacy, Textures, Target, Applied);
 	}
-	if (!BlenditySurface::Translate(J, Textures, Target))
+	const bool Ok = BlenditySurface::Translate(J, Textures, Target);
+	if (Applied) *Applied = Ok;
+	if (!Ok)
 		UE_LOG(LogTemp, Warning, TEXT("Blendity material %g kept previous preview (pending maps, unsupported surface or local edits)"), J["key"].number());
 	return true;
 }

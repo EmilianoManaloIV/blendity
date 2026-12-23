@@ -398,6 +398,10 @@ static FAutoConsoleCommand CopyCommand(TEXT("Blendity.Mesh.Copy"),
 
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Misc/AutomationTest.h"
+#include "Tests/AutomationEditorCommon.h"
+#include "FileHelpers.h"
+#include "Engine/PointLight.h"
+#include "Components/PointLightComponent.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FBlendityStaticAssetTest, "Blendity.LiveLink.StaticAsset",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
@@ -436,6 +440,30 @@ bool FBlendityStaticAssetTest::RunTest(const FString&)
 	R.Lods.Add(&Desc);
 	R.Materials.Add(UMaterial::GetDefaultMaterial(MD_Surface));
 	TestTrue(TEXT("1075 custom chart"), ValidLod(&Desc, R));
+	// Stage the real asset and map only in a deliberately marked disposable project.
+	const FString Room = TEXT("/Game/BlendityStage/Room");
+	if (FParse::Param(FCommandLine::Get(), TEXT("BlendityDisposableMaps")) &&
+		FPaths::FileExists(FPaths::ProjectDir() / TEXT("Probe1131.scratch")) && !FPackageName::DoesPackageExist(Room))
+	{
+		UWorld* World = FAutomationEditorCommonUtils::CreateNewMap();
+		if (!TestNotNull(TEXT("stage world"), World)) return false;
+		R.Folder = TEXT("/Game/BlendityStage");
+		FString Error;
+		UStaticMesh* SavedMesh = Save(R, Error);
+		if (!TestNotNull(*FString(TEXT("saved mesh ") + Error), SavedMesh)) return false;
+		TestTrue(TEXT("reuse immutable asset"), Save(R, Error) == SavedMesh);
+		auto* Actor = World->SpawnActor<AStaticMeshActor>();
+		if (!Actor || !Bind(*Actor->GetStaticMeshComponent(), *SavedMesh, Error))
+		{
+			AddError(Error);
+			return false;
+		}
+		auto* Light = World->SpawnActor<APointLight>();
+		if (!Light) return false;
+		Light->SetActorLocation(FVector(0, 0, 100));
+		Light->GetRootComponent()->SetMobility(EComponentMobility::Static);
+		TestTrue(TEXT("save isolated room"), UEditorLoadingAndSavingUtils::SaveMap(World, Room));
+	}
 	const FString First = Payload(R);
 	TestTrue(TEXT("Replay matches original payload"), Payload(R).Equals(First));
 	UV.Set(Corners[2], 1, FVector2f(.25f, .25f));
