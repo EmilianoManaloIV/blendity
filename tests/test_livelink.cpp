@@ -730,6 +730,67 @@ static void livelink_fixture_tests() {
     ed.command("bake clear");
     cleared("clear");
   });
+  test("livelink: completed HDR bakes retire a shared page only after the last stale or cleared binding (1077)", [] {
+    Editor ed;
+    r35_open(ed);
+    auto *a = r35_add(ed, "Cube", "Left", {-2, 0, 0}, Vec3(1), Vec3(0.8f));
+    auto *b = r35_add(ed, "Cube", "Right", {2, 0, 0}, Vec3(1), Vec3(0.8f));
+    r35_sun_mode(ed, 2);
+    r35_bake(ed);
+    const auto &ld = ed.lighting_data_for_test();
+    CHECK(ld.entries.count(a->id) && ld.entries.count(b->id));
+    if (!ld.entries.count(a->id) || !ld.entries.count(b->id)) return;
+    CHECK(ld.entries.at(a->id).page == ld.entries.at(b->id).page);
+    const auto key = std::to_string(ld.link_page(ld.entries.at(a->id).page));
+    CHECK(ed.livelink_start(0));
+    auto *link = ed.livelink_for_test();
+    if (!link) return;
+    link->set_interval_for_test(0);
+    net::LineClient unity;
+    CHECK(unity.connect(link->port()));
+    CHECK(count_of(until(ed, unity, "sync_end"), "sync_end") == 1);
+    CHECK(unity.send(R"({"t":"client","app":"Unity","caps":["lightmaps"]})"));
+    auto initial = until(ed, unity, "lightmapbind");
+    auto rest = drain(ed, unity);
+    initial.insert(initial.end(), rest.begin(), rest.end());
+    auto bound = [&](const std::vector<Message> &messages, uint64_t id) {
+      return std::any_of(messages.begin(), messages.end(), [&](const Message &m) {
+        return m.type() == "lightmapbind" && m.j["id"].number() == double(id) &&
+               m.j["page"].str == key && !m.j["binding"].str.empty();
+      });
+    };
+    CHECK(count_of(initial, "lightmap") == 1 && count_of(initial, "lightmapdrop") == 0);
+    CHECK(bound(initial, a->id) && bound(initial, b->id));
+    auto unbound = [&](uint64_t id, bool last) {
+      auto messages = drain(ed, unity);
+      bool released = false;
+      for (const auto &m : messages) {
+        if (m.type() == "lightmapbind") {
+          CHECK(m.j["id"].number() == double(id) && m.j["page"].str.empty() && m.j["binding"].str.empty());
+          released = true;
+        }
+        if (m.type() == "lightmapdrop") CHECK(released && m.j["page"].str == key);
+      }
+      CHECK(count_of(messages, "lightmapbind") == 1);
+      CHECK(count_of(messages, "lightmapdrop") == (last ? 1 : 0));
+    };
+    a->set_local_position({-3, 0, 0});
+    ed.commit_change("move first renderer");
+    unbound(a->id, false);
+    b->set_local_position({3, 0, 0});
+    ed.commit_change("move last renderer");
+    unbound(b->id, true);
+    // Restoring the placement reuses the exact same pixels after retirement.
+    b->set_local_position({2, 0, 0});
+    ed.commit_change("restore last renderer");
+    auto restored = drain(ed, unity);
+    CHECK(count_of(restored, "lightmap") == 1 && bound(restored, b->id));
+    CHECK(std::any_of(restored.begin(), restored.end(), [&](const Message &m) {
+      return m.type() == "lightmap" && m.j["page"].str == key && !m.bin.empty();
+    }));
+    ed.command("bake clear");
+    unbound(b->id, true);
+  });
   test("livelink: the recorded session (tests/fixtures/livelink_stream.bin, the bridges' smoke tests replay it) is what the link sends now", [] {
     const Session s = record_session();
     const std::vector<std::string> now = outline(s.ms);

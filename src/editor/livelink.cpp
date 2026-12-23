@@ -1176,7 +1176,11 @@ struct Link::Impl {
   std::unordered_map<uint64_t, Baked> baked;
   std::unordered_map<int, bool> bake_caps;
   std::vector<int> bake_clients;
-  std::unordered_map<uint64_t, std::vector<int>> bake_pages;
+  struct BakePage {
+    std::vector<int> holders;
+    bool referenced = false;
+  };
+  std::unordered_map<uint64_t, BakePage> bake_pages;
   uint64_t binding_serial = 0;
   void lightmaps(Scene &scene, const LightingData *data);
   std::unordered_map<int, int> skin_caps;  // (a client's hello said "skins": it takes a rig's skin and needs no deforms of it)
@@ -2545,19 +2549,9 @@ void Link::Impl::lightmaps(Scene &scene, const LightingData *data) {
     bake_pages.clear();
     return;
   }
-  // Retire only the page references. The bridge keeps assets already saved in other scenes.
-  for (auto it = bake_pages.begin(); it != bake_pages.end();) {
-    const auto page_key = it->first;
-    if (!data || std::none_of(data->pages.begin(), data->pages.end(), [&](const Lightmap &p) {
-          return page_key == data->link_page(size_t(&p - data->pages.data()));
-        })) {
-      JsonWriter w;
-      w.obj().key("t").str("lightmapdrop").key("page").str(std::to_string(page_key)).end();
-      server.send_to(it->second, false, w.out);
-      it = bake_pages.erase(it);
-    }
-    else ++it;
-  }
+  // A completed bake can still contain pages whose placements are all stale.
+  // Count valid assignments, including unchanged owners sharing the same pixels.
+  for (auto &page : bake_pages) page.second.referenced = false;
   auto bind = [&](const std::vector<int> &targets, uint64_t id, const std::string &page, const std::string &binding) {
     JsonWriter w;
     w.obj().key("t").str("lightmapbind").key("id").integer((int64_t)id).key("page").str(page).key("binding").str(binding).end();
@@ -2570,8 +2564,7 @@ void Link::Impl::lightmaps(Scene &scene, const LightingData *data) {
     }
     else ++it;
   }
-  if (!data) return;
-  for (const auto &[id, entry] : data->entries) {
+  if (data) for (const auto &[id, entry] : data->entries) {
     Baked &state = baked[id];
     auto s = sent.find(id);
     GameObject *g = scene.find(id);
@@ -2592,11 +2585,13 @@ void Link::Impl::lightmaps(Scene &scene, const LightingData *data) {
       continue;
     }
     const uint64_t page_key = data->link_page(size_t(entry.page)), uv_key = data->link_uv(id);
+    BakePage &resident = bake_pages[page_key];
+    resident.referenced = true;
     const bool update = changed || !state.bound || state.page_key != page_key || state.uv_key != uv_key;
     const auto &targets = update ? clients : newcomers;
     if (targets.empty()) continue;
     const std::string key = std::to_string(page_key);
-    auto &holders = bake_pages[page_key];
+    auto &holders = resident.holders;
     std::vector<int> missing;
     for (int c : targets)
       if (std::find(holders.begin(), holders.end(), c) == holders.end()) missing.push_back(c);
@@ -2633,6 +2628,18 @@ void Link::Impl::lightmaps(Scene &scene, const LightingData *data) {
     state.uv_key = uv_key;
     state.bound = true;
   }
+  // Forget recipients only after checking the entire snapshot. A later bake
+  // with identical pixels must send the page again after its last unbind.
+  for (auto it = bake_pages.begin(); it != bake_pages.end();) {
+    if (it->second.referenced) {
+      ++it;
+      continue;
+    }
+    JsonWriter w;
+    w.obj().key("t").str("lightmapdrop").key("page").str(std::to_string(it->first)).end();
+    server.send_to(it->second.holders, false, w.out);
+    it = bake_pages.erase(it);
+  }
 }
 
 void Link::tick(Scene &scene, bool playing, double now_s, const LightingData *lighting,
@@ -2646,7 +2653,7 @@ void Link::tick(Scene &scene, bool playing, double now_s, const LightingData *li
       d_->skin_caps.erase(it->first);
       d_->bake_caps.erase(it->first);
       for (auto &page : d_->bake_pages) {
-        auto &holders = page.second;
+        auto &holders = page.second.holders;
         holders.erase(std::remove(holders.begin(), holders.end(), it->first), holders.end());
       }
       it = d_->senders.erase(it);
