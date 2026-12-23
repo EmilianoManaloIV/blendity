@@ -58,3 +58,5 @@ subprocess suite passed. Blender 5.2.2 reopened the saved metadata in a new
 process. Godot 4.7.2 loaded the saved scene twice headlessly and matched
 both callbacks and all weights. See the [run instructions](../../tools/vg124/packaged/README.md).
 Joined native tests and all three packaged game runs require Hub resources.
+
+The companion exports resolved fields. Verify all trigger defaults, authored gain and remaining audio defaults after the round trip. Verify that the source catalog stays unchanged.

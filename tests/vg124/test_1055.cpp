@@ -41,10 +41,15 @@ void run_vg124_1055_tests() {
     CHECK(event.group == 100 && event.settings.members == lobby.members);
     CHECK(event.settings.profile_keys == lobby.profile_keys && event.effects.size() == 3);
     if (event.effects.size() != 3) return;
+    const Fields trigger{{"enter", true}, {"stay", false}, {"exit", true}, {"cooldown", 0.0},
+                         {"once_per_visit", false}};
+    const Fields audio{{"gain", 0.5}, {"bus", std::string{}}, {"fade_in", 0.0}, {"fade_out", 0.0},
+                       {"reverb", 0.0}, {"loop", true}};
     for (size_t i = 0; i < event.effects.size(); ++i) {
       CHECK(event.effects[i].id == catalog.profiles[i].id);
       CHECK(event.effects[i].key == catalog.profiles[i].key);
-      CHECK(event.effects[i].fields == catalog.profiles[i].fields);
+      CHECK(event.effects[i].fields == (i == 2 ? audio : trigger));
+      CHECK(catalog.profiles[i].fields.size() == (i == 2 ? 1u : 0u));
     }
     CHECK(catalog.bindings.empty());
   });
