@@ -46,3 +46,27 @@ cannot authenticate identities, inspect arbitrary log semantics or prove a live 
   reviewed_digest. Rerun and retain the signed index with the review record.
   This checksum detects changes after review. It is not a digital signature.
   Recheck after every change and compare package hashes before delivery.
+
+## Required machine reports
+
+For these three input rows set report and sha256 to the producer JSON itself.
+Run each tool from the joined repository. Keep the command log, source revision,
+review and raw files beside the report. Retain diagnostic observations on the
+individual case rows. The checker reconciles the following files before counting
+any reviewed passes.
+
+| Input | Required report | Conditions |
+| --- | --- | --- |
+| input/1130 | stdout of python tools/ll125/live/verify.py RUN GALLERY JOINED_SHA | 40 passes with evidence paths and matching joined revision |
+| input/1131 | BUNDLE/manifest.json from python tools/ll125/bake_check/check.py BUNDLE | 110 capture routes on the joined revision. A refused route requires a documented exception. |
+| input/1132 | stdout of python tools/ll125/visual/visual.py CAPTURES | 110 cells. Inspect every review result and both VR eyes before granting pass. |
+
+A malformed, duplicate or incomplete matrix invalidates its entire group. The
+producer statuses constrain each human observation. Visual revision is the
+applied scene revision. Verify the build separately against the joined SHA.
+A blocked visual cell can only be recorded as unavailable after independent
+verification of an optional hardware limitation. Missing files alone never
+justify this decision. Keep evidence of the warning and fallback. A failed
+measurement cannot be waived. Verify the upstream commands and raw assets
+independently, including 1131 frame and offline checks. The index checks matrix
+consistency and does not rerun the producers or infer support from a preview.

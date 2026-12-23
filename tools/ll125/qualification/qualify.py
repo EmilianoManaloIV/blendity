@@ -4,6 +4,7 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import runpy
 import sys
 
 BASE = "439a18a37aaf1b1869e652c4be4fb89f9c56d363"
@@ -42,7 +43,7 @@ def inventory():
             for profile in profiles:
                 yield f"profile/{scene}/{app}/{profile}"
         for profile in profiles:
-            for route in "color direction mask dynamic native volume recapture partial stale cancel".split():
+            for route in ROUTES:
                 yield f"bake/{app}/{profile}/{route}"
 
 
@@ -119,6 +120,92 @@ def validate_row(key, row, sessions):
     return "requires pass or documented optional exception"
 
 
+SCENE_IDS = dict(zip("northlight freight festival mansion mixed outdoor night underwater character vr".split(),
+                     SCENES))
+PROFILE_IDS = dict(zip(("UnityBuiltin UnityUrp UnityHdrp UnrealLumen UnrealStatic UnrealPath "
+                        "GodotForwardPlus GodotMobile GodotCompatibility BlenderEevee BlenderCycles").split(),
+                       (app + "/" + p for app, profiles in PROFILES.items() for p in profiles)))
+BAKE = runpy.run_path(str(Path(__file__).resolve().parents[1] / "bake_check/check.py"))
+ROUTES = BAKE["ROUTES"]
+PRODUCERS = {"live": "input/1130", "bake": "input/1131", "profile": "input/1132"}
+
+
+def visual_status(cell):
+    eyes = cell["eyes"]
+    if set(eyes) != ({"Left", "Right"} if cell["scene"] == "vr" else {"Mono"}):
+        raise ValueError("incorrect eye inventory")
+    if any(eye.get("failures") or eye["status"] == "failed" for eye in eyes.values()):
+        return "failed"
+    if cell["status"] == "blocked" and all(
+            e["status"] == "blocked" and e.get("reason", "").startswith("[Errno 2]")
+            and "pair.json" in e["reason"] for e in eyes.values()):
+        return "unavailable"
+    for eye in eyes.values():
+        if (eye["status"] != "review" or not sha(eye["manifest"], 64)
+                or eye["failures"] != [] or not label(eye["revision"])):
+            return "failed"
+    return "pass" if cell["status"] == "review" else "failed"
+
+
+def bake_status(cell):
+    route, status = cell["route"], cell["status"]
+    if status not in (*ROUTES[route], "refused"):
+        return "failed"
+    if not all(label(cell.get(k)) for k in ("receiver_version", "hardware", "project_copy", "command", "camera")):
+        return "failed"
+    if not sha(cell.get("fixture_sha256"), 64) or cell.get("offline_restart") is not True:
+        return "failed"
+    metrics = BAKE["expected"](route, status)[2]
+    observed = cell.get("observed")
+    if (not isinstance(observed, dict) or observed.keys() != metrics.keys()
+            or not all(BAKE["matches"](observed[k], v) for k, v in metrics.items())):
+        return "failed"
+    if status == "refused":
+        return "unavailable" if label(cell["warning"]) and cell["fallback"] == "keep" else "failed"
+    return "pass"
+
+
+def producer_rows(group, doc, revision):
+    if group != "profile" and doc["revision"] != revision:
+        raise ValueError("stale producer revision")
+    if group == "live":
+        for cell in doc["cells"]:
+            key = f'live/{SCENE_IDS[cell["scene"]]}/{cell["app"].capitalize()}'
+            yield key, "pass" if cell["status"] == "pass" and label(cell.get("evidence")) else "failed"
+    elif group == "bake":
+        if doc["kind"] != "capture":
+            raise ValueError("bake controls cannot qualify")
+        for cell in doc["rows"]:
+            yield f'bake/{cell["profile"]}/{cell["route"]}', bake_status(cell)
+    else:
+        for cell in doc:
+            yield f'profile/{SCENE_IDS[cell["scene"]]}/{PROFILE_IDS[cell["profile"]]}', visual_status(cell)
+
+
+def reconcile(rows, root, revision, errors):
+    """Only read reports already checked for path containment and SHA-256."""
+    for group, source in PRODUCERS.items():
+        expected = {k for k in inventory() if k.startswith(group + "/")}
+        try:
+            if source in errors:
+                raise ValueError("missing validated producer input")
+            raw = (root / rows[source]["report"]).read_bytes()
+            doc = json.loads(raw, object_pairs_hook=unique, parse_constant=int)
+            seen = set()
+            for key, status in producer_rows(group, doc, revision):
+                if key not in expected or key in seen:
+                    raise ValueError("unexpected or duplicate producer cell " + key)
+                seen.add(key)
+                if key not in errors and (status == "failed" or status != rows[key]["status"]):
+                    errors[key] = "contradicts " + source + " (" + status + ")"
+            if seen != expected:
+                raise ValueError(f"missing {len(expected - seen)} producer cells")
+        except (KeyError, TypeError, ValueError, AttributeError, OSError, RecursionError) as exc:
+            errors.setdefault(source, "invalid matrix: " + str(exc))
+            for key in expected:
+                errors.setdefault(key, "invalid " + source)
+
+
 def qualify(data, root, revision):
     required = template()
     artifacts = set()
@@ -155,8 +242,14 @@ def qualify(data, root, revision):
                 errors[key] = "stale observation"
             elif problem := validate_row(key, item, sessions):
                 errors[key] = problem
-            elif item["status"] == "unavailable":
-                exceptions[key] = item
+    rows = data.get("rows")
+    if isinstance(rows, dict):
+        reconcile(rows, root, revision, errors)
+        for key in required["rows"]:
+            if key in errors:
+                continue
+            if rows[key]["status"] == "unavailable":
+                exceptions[key] = rows[key]
             else:
                 group = key.split("/")[0]
                 counts[group] = counts.get(group, 0) + 1

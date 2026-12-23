@@ -40,3 +40,21 @@ Both fixes passed independent retest. /root/review approved staged tree
 **Joined qualification blocked.** The initial 1132 matrix recorded 110 blocked cells.
 Hub must supply joined revisions, run reports, package hashes, migration and rollback evidence,
 CI and signed review before 1142 can use this index. No publication or installation performed.
+
+## Joined follow-up on 48a814e14367839c7c8263d4d03d0cda3d21a0c3
+Approved by Hub for j1141. Audit joined source paths and available reports against
+release gates. Route integration defects to owners. Change only qualification tools
+and this specification. Test real producer formats with isolated CPU fixtures,
+including stale, missing, blocked and recovered evidence. Prioritize blockers
+with reproducible references. No engine runs, builds, publication or installation.
+
+### Joined audit outcome
+The checker now reconciles 1130, 1131 and 1132 reports with the reviewed case rows.
+All ten Python tests passed. Independent tester /root/tester found missing bake
+metrics and a visual mismatch waiver. Both fixes passed retest. Independent
+reviewer /root/review approved the change and reran the tests and diff check.
+Actual missing-input reports blocked all 40 live and 110 profile cases.
+The 1131 demo was rejected as a control. Release remains blocked pending the
+final Hub candidate, runtime and CI evidence, packaging and rollback. On this
+base the changelog check stops at the 1096 README directive. See the j1141
+Hub return for priorities and owner assignments.
