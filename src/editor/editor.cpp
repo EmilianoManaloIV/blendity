@@ -3213,6 +3213,12 @@ bool Editor::bake_object_textures(int size, bool keep_uvs) {
     }
     todo.emplace_back(child->id, mf->mesh->uid.v);
   }
+  // Synchronous jobs finish and release their state inside start_texture_bake.
+  if (!jobs_async()) {
+    for (const auto &entry : todo)
+      if (!start_texture_bake(scene_->find(entry.first), size, keep_uvs)) return false;
+    return true;
+  }
   std::reverse(todo.begin(), todo.end());
   if (!start_texture_bake(g->children.front(), size, keep_uvs)) return false;
   todo.pop_back();

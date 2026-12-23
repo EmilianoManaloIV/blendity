@@ -13117,6 +13117,15 @@ static void tests_round482() {
     ed.select_for_test(a->id, false);
     ed.command("blockout unbake");
     CHECK(a->get<Blockout>() && a->get<Blockout>()->class_scale[kClassFloor] == 2);
+    r495_built(ed);
+    ed.command("blockout bake");
+    ed.select_for_test(section->id, false);
+    const bool baked = ed.bake_object_textures_for_test(256);
+    CHECK(baked);
+    if (!baked) return;
+    const auto ma = a->get<MeshRenderer>()->materials[0];
+    const auto mb = b->get<MeshRenderer>()->materials[0];
+    CHECK(ma && mb && ma != mb && ma->asset_path != mb->asset_path);
   });
 
   test("blockout bake: Bake to Mesh keeps the mesh, materials and UVs byte for byte, takes the component off, puts the pieces under one disabled child; Unbake gives the same mesh, materials and pieces back", [] {
