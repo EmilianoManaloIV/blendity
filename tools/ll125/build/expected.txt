@@ -56,3 +56,4 @@ src/editor/ll125/ll125_compare_ui.cpp
 tests/ll125/test_1090.cpp
 src/editor/ll125/ll125_installer.cpp
 tests/ll125/test_1129.cpp
+src/editor/ll125/ll125_bake_adapter.cpp

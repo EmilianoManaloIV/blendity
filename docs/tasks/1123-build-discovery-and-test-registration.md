@@ -34,3 +34,7 @@ changelog.d/1123-build-discovery-and-test-registration.md and owner example in t
 
 ## Outcome
 Joined qualification pending.
+
+## Joined adapter inventory
+
+Register the additional bake and asset adapters as production translation units. Verify discovery rejects omissions and does not create duplicate test groups.
