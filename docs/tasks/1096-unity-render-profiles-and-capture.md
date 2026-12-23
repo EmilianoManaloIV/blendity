@@ -34,3 +34,7 @@ At base 439a18a3 plus this round, run tools/ll125/tests/1096/check.ps1 with the 
 Independent CPU testing found a local profile replacement could be disabled. The restore and pipeline paths now check ownership. Independent review found shared profile destruction, uncleared frame data and drive-relative paths. Cleanup now checks other loaded volumes and export rejects ambiguous paths and backgrounds.
 
 Hub must run Check1096.Run in a disposable project per pipeline, verify package asmdefs without optional dependencies, replay legacy scenes, save/reopen and compare actual calibrated patches through 1068 and 1089. No Unity editor, GPU or CI evidence yet. Camera and shadow controls remain in LiveLinkApplier. Built-in post is metadata only. HDRP gradient and fog, grading and fixed exposure are previews. Unsupported skies and filters require local setup. Capture is a synchronous display export only. The observation JSON is incomplete for matching without external timing and renderer evidence.
+
+## Joined verification
+
+Validate the camera documentation fragment with the repository changelog checker before folding it into README.md. Preserve the camera instructions.

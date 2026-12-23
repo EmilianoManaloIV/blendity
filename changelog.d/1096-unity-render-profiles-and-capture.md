@@ -9,4 +9,7 @@
 **Checked** Isolated C# checks with Unity 2022.3 and Unity 6 references, paired file recovery and package metadata. Unity runtime, calibration and joined checks pending.
 
 <!-- README -->
+append:
+### Unity display capture
+
 In Unity use the Camera component menu **Blendity Capture Display PNG** for a 1920 by 1080 frame and adjacent observation JSON. Select a new file. Verify timing, exposure and output settings before comparing. Use **Restore Scene Lighting** on Blendity Look to return to local lighting. Clear **Preserve Local Look** and resync to resume.
