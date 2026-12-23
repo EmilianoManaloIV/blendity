@@ -915,6 +915,10 @@ void Editor::frame_body(std::vector<Event> &events) {
   update_probes_live();  // after the views drew: they built this frame's voxel grid
   update_realtime_lightmaps();
   lighting_update_step();
+#if __has_include("ll125/ll125_bake_ui.h")
+  if (!livelink_panel_drawn_) livelink_bake_ui_ = {};
+#endif
+  livelink_panel_drawn_ = false;
   livelink_tick();  // (task 0172: what changed this frame goes out; nothing without a client)
   vr_tick();        // (round 383: the headset's frame, when VR View runs)
   trail_refresh();  // (task 0282: a few more of the trails' frames, before the views draw them)

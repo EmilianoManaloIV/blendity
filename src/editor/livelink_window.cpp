@@ -7,6 +7,12 @@
 // connects without a port typed and finds it again after Blendity restarts. Port 40100 taken: the next free of
 // 40100-40109.
 #include "editor.h"
+#if __has_include("ll125/ll125_monitor.h")
+#include "ll125/ll125_monitor.h"
+#endif
+#if __has_include("ll125/ll125_review_ui.h")
+#include "ll125/ll125_review_ui.h"
+#endif
 
 #include "../core/json.h"
 #include "../core/releases.h"
@@ -58,7 +64,19 @@ void Editor::livelink_remove_discovery() {
   fs::remove_file(livelink_discovery_path());
 }
 
+void Editor::clear_livelink_session_ui() {
+#if __has_include("ll125/ll125_bake_ui.h")
+  livelink_bake_ui_ = {};
+#endif
+#if __has_include("ll125/ll125_compare_ui.h")
+  comparison_ = {};
+#endif
+}
+
 bool Editor::livelink_start(int port) {
+  clear_livelink_session_ui();
+  livelink_names_.clear();
+  livelink_connections_ = 0;
   if (!livelink_) livelink_ = std::make_unique<livelink::Link>();
   livelink_remove_discovery();  // (a restart on another port: the old file goes first)
   std::string err;
@@ -72,6 +90,7 @@ bool Editor::livelink_start(int port) {
     Log::warn("Live Link: couldn't listen on port %d%s: %s", port, range && port != last ? strprintf("-%d", last).c_str() : "", err.c_str());
     return false;
   }
+  livelink_requested_port_ = port;  // Reconnect preserves port 0 and the discovery range.
   livelink_error_.clear();
   livelink_note_ = tried != port ? strprintf("Port %d was taken: listening on %d (the bridges read it from the discovery file).", port, tried) : std::string();
   livelink_write_discovery();
@@ -81,6 +100,7 @@ bool Editor::livelink_start(int port) {
 }
 
 void Editor::livelink_stop() {
+  clear_livelink_session_ui();
   livelink_remove_discovery();
   if (!livelink_ || !livelink_->running()) return;
   livelink_->stop();
@@ -137,6 +157,32 @@ void Editor::livelink_status() {
 /* livelink start [port] | stop | status | install ... */
 void Editor::livelink_command(const std::vector<std::string> &t) {
   const std::string verb = t.size() > 1 ? to_lower(t[1]) : "status";
+  if (verb == "peer") {
+    if (t.size() != 3 || !livelink_workspace_.select(t[2])) {
+      Log::warn("Use livelink peer unity|unreal|godot|blender");
+      return;
+    }
+    livelink_scroll_peer_ = true;
+    dock_open(WindowKind::LiveLink);
+    return;
+  }
+  if (verb == "reconnect") {
+    if (t.size() != 3 || to_lower(t[2]) != "all") {
+      Log::warn("Use livelink reconnect all to interrupt all bridges.");
+      return;
+    }
+    livelink_start(livelink_ && livelink_->running() ? livelink_requested_port_ : livelink_port_);
+    return;
+  }
+#if __has_include("ll125/ll125_compare_ui.h")
+  if (verb == "compare" && t.size() == 3) {
+    refresh_livelink_clients();
+    refresh_comparison_scope();
+    if (t[2] == "report") Log::info("%s", comparison_.report().c_str());
+    else comparison_.command(t[2]);
+    return;
+  }
+#endif
   if (verb == "start") {
     livelink_start(t.size() > 2 ? std::atoi(t[2].c_str()) : livelink_port_);
     return;
@@ -215,6 +261,8 @@ void Editor::draw_livelink_window(const Recti &r) {
   lay.space(u.px(4));
   draw_bridge_install(lay);  // (task 0278)
   lay.space(u.px(4));
+  draw_livelink_workspace(lay, r.y - off);
+  lay.space(u.px(4));
   if (!livelink_ || !livelink_->running()) {
     u.label(lay.row(), "Off. Start it, and the bridges (Blender, Unity, Godot, Unreal) connect by themselves.", u.theme.text_dim);
     u.label(lay.row(), "The protocol is docs/LIVELINK.md: one way, lines of JSON and glTF binaries.", u.theme.text_dim);
@@ -225,7 +273,7 @@ void Editor::draw_livelink_window(const Recti &r) {
   const net::Server::Stats n = livelink_->net_stats();
   u.label(lay.row(), strprintf("Listening on 127.0.0.1:%d - %d client(s)", livelink_->port(), livelink_->clients()), u.theme.text_bright);
   if (!livelink_note_.empty()) u.label(lay.row(), livelink_note_, u.theme.text_dim);
-  for (const std::string &c : livelink_->client_names()) {
+  for (const std::string &c : livelink_names_) {
     const Recti cr = lay.row();
     if (u.record_buttons) u.button_rects["livelink:client " + c] = cr;
     u.label({cr.x + u.px(12), cr.y, cr.w - u.px(12), cr.h}, "Connected: " + c);
@@ -255,6 +303,113 @@ void Editor::draw_livelink_window(const Recti &r) {
   stat("Replaced before sending", strprintf("%llu", (unsigned long long)n.coalesced));
   stat("Comparing the scene", strprintf("%.2f ms (most %.2f)", s.tick_ms, s.tick_ms_max));
   finish();
+}
+
+#if __has_include("ll125/ll125_compare_ui.h")
+void Editor::refresh_comparison_scope() {
+  if (comparison_scene_ == scene_ident_ && comparison_project_ == project_root_) return;
+  comparison_ = {};
+  comparison_scene_ = scene_ident_;
+  comparison_project_ = project_root_;
+}
+#endif
+
+net::Server::Stats Editor::refresh_livelink_clients() {
+  const bool running = livelink_ && livelink_->running();
+  auto clients = running ? livelink_->client_names() : std::vector<std::string>{};
+  const auto stats = running ? livelink_->net_stats() : net::Server::Stats{};
+  if (livelink_connections_ != stats.accepted || clients != livelink_names_) {
+    livelink_connections_ = stats.accepted;
+    livelink_names_.swap(clients);
+    clear_livelink_session_ui();
+  }
+  return stats;
+}
+
+void Editor::draw_livelink_workspace(ui::Layout &lay, int scroll_origin) {
+  auto &u = ui_;
+  auto &workspace = livelink_workspace_;
+  const bool running = livelink_ && livelink_->running();
+  const auto stats = refresh_livelink_clients();
+  livelink_panel_drawn_ = true;
+  const auto cards = workspace.cards(livelink_names_, stats.queued_bytes, livelink_error_);
+  auto text = [&](const std::string &s) {
+    for (const auto &line : u.wrap_lines(s, std::max(1, lay.area.w - u.px(6))))
+      u.label(lay.row(), s.substr(line.first, line.second - line.first));
+  };
+  if (running) {
+    text(strprintf("All bridges: %zu B queued, %llu dropped connections", stats.queued_bytes,
+                   (unsigned long long)stats.dropped));
+    const Recti restart = lay.row();
+    if (u.record_buttons) u.button_rects["livelink:reconnect"] = restart;
+    if (u.button(restart, u.font.text_width("Reconnect all") + u.px(12) <= restart.w ? "Reconnect all" : "Retry all")) {
+      livelink_command({"livelink", "reconnect", "all"});
+      return;
+    }
+    u.tooltip("Restart the listener using the same port setting. All transfers are interrupted. Bridges must connect again.");
+  }
+  for (size_t i = 0; i < cards.size(); ++i) {
+    const auto &card = cards[i];
+    lay.space(u.px(4));
+    const Recti button = lay.row();
+    if (u.record_buttons) {
+      u.button_rects["livelink:peer:" + to_lower(card.app)] = button;
+      if (workspace.active == i) u.button_rects["livelink:selected:" + to_lower(card.app)] = button;
+    }
+    if (u.button(button, card.app, workspace.active == i)) workspace.select(card.app);
+    u.tooltip("Inspect " + card.app + " without changing any transfers.");
+    if (workspace.active == i && livelink_scroll_peer_) {
+      u.scroll_to(u.id("livelink_panel"), button.y - scroll_origin);
+      livelink_scroll_peer_ = false;
+    }
+    const std::string prefix = workspace.active == i ? "Selected - " : "";
+    text(prefix + (card.clients.empty() ? "Offline" : "Connected"));
+    if (card.clients.empty() && workspace.active == i)
+      text(running ? "Open the bridge in " + card.app + " or reconnect all." : "Start Live Link to connect.");
+    for (const auto &name : card.clients) text(name);
+    if (!card.pending.empty()) text(card.pending);
+    if (!card.error.empty()) text(card.error);
+  }
+  lay.space(u.px(6));
+#if __has_include("ll125/ll125_monitor.h")
+  // Application names do not identify a session. Leave transport actions unavailable.
+  ll125::monitor::draw_monitor(u, lay, nullptr, nullptr);
+#endif
+#if __has_include("ll125/ll125_bake_ui.h")
+  // Until a session-scoped worker is bound only reveal the current selection.
+  std::vector<ll125::BakeUiRoom> rooms;
+  // Keep rendering bounded even when an entire level is selected.
+  const bool large = selection_.size() > 16;
+  if (large) text("Bake details show the active object. Select up to 16 objects to inspect them together.");
+  const auto add_room = [&](uint64_t id) {
+    const auto *object = scene_ ? scene_->find(id) : nullptr;
+    if (!object) return;
+    auto &room = rooms.emplace_back();
+    room.owner = std::to_string(id);
+    room.scope = project_root_ + "/" + std::to_string(scene_ident_) + "/" + cards[workspace.active].app + "/" + room.owner;
+    room.name = object->name;
+    room.source = "Blendity";
+    room.skip = "No destination bake worker connected";
+  };
+  if (large) add_room(active_);
+  else for (uint64_t id : selection_) add_room(id);
+  const auto action = ll125::draw_bake_ui(u, lay, livelink_bake_ui_, rooms);
+  if (action.kind == ll125::BakeUiKind::Reveal) {
+    for (const auto &room : rooms) {
+      if (room.owner != action.owner || room.scope != action.scope) continue;
+      select(std::strtoull(room.owner.c_str(), nullptr, 10));
+      frame_selected();
+      break;
+    }
+  }
+#endif
+#if __has_include("ll125/ll125_review_ui.h")
+  ll125::draw_review(*this, u, lay, playing_);
+#endif
+#if __has_include("ll125/ll125_compare_ui.h")
+  refresh_comparison_scope();
+  ll125::draw_compare_ui(u, lay, comparison_);
+#endif
 }
 
 }  // namespace bl

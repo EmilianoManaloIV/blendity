@@ -72,6 +72,13 @@
 #include "paint_automask.h"  // (task 0525: what Weight Paint and Vertex Paint share)
 #include "ui.h"
 #include "livelink.h"
+#include "ll125/ll125_workspace.h"
+#if __has_include("ll125/ll125_compare_ui.h")
+#include "ll125/ll125_compare_ui.h"
+#endif
+#if __has_include("ll125/ll125_bake_ui.h")
+#include "ll125/ll125_bake_ui.h"
+#endif
 #include "../scene/partfield.h"
 #include "../image/edit_doc.h"
 
@@ -5557,8 +5564,26 @@ class Editor {
 
   /* ---- Live Link (task 0172) ---- */
   std::unique_ptr<livelink::Link> livelink_;
+  ll125::Workspace livelink_workspace_;
+  bool livelink_scroll_peer_ = false;
+  bool livelink_panel_drawn_ = false;
+  uint64_t livelink_connections_ = 0;
+  std::vector<std::string> livelink_names_;
+  void clear_livelink_session_ui();
+  net::Server::Stats refresh_livelink_clients();
+  void draw_livelink_workspace(ui::Layout &lay, int scroll_origin);
+#if __has_include("ll125/ll125_compare_ui.h")
+  ll125::CompareWorkspace comparison_;
+  uint64_t comparison_scene_ = 0;
+  std::string comparison_project_;
+  void refresh_comparison_scope();
+#endif
+#if __has_include("ll125/ll125_bake_ui.h")
+  ll125::BakeUiState livelink_bake_ui_;
+#endif
   int livelink_content_h_ = 0;
   int livelink_port_ = livelink::kDefaultPort;
+  int livelink_requested_port_ = livelink::kDefaultPort;
   std::string livelink_error_;
   std::string livelink_note_;        // (a fallback port said in the window)
   bool livelink_autostart_ = true;   // (task 0274: Live Link starts with Blendity unless turned off)
