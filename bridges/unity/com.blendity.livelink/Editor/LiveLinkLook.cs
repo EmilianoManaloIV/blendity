@@ -4,15 +4,12 @@
 //   JPG) as the panoramic one, a plain colour as flat ambient; its strength scaling the ambient; the distance fog as
 //   Unity's linear fog. Live Link's colours are linear, Unity's RenderSettings colours gamma: converted.
 // - The look and the filters: a "Blendity Look" object keeps them (BlendityLook) along with the scene's own lighting
-//   as it was before (its Restore Scene Lighting puts it back); in a URP project a global Volume on it carries the
+//   as it was before (its Restore Scene Lighting puts it back); in a URP or HDRP project a global Volume on it carries the
 //   exposure, tone mapping, Bloom, Vignette and Color Grading (shown by cameras with Post Processing on).
 using System.Collections.Generic;
 using System.IO;
 using UnityEngine;
 using UnityEngine.Rendering;
-#if BLENDITY_URP
-using UnityEngine.Rendering.Universal;
-#endif
 
 namespace Blendity.LiveLink
 {
@@ -29,11 +26,29 @@ namespace Blendity.LiveLink
 
         void OnWorld(Dictionary<string, object> j)
         {
-            Look().RememberSceneLighting();
+            var look = Look();
+            if (!RenderProfiles.CanApply(look))
+                return;
+            if (RenderProfiles.Profile == "UnityHdrp")
+            {
+                string kind = j.GetString("mode", "gradient");
+                look.WorldStatus = (kind == "gradient" || kind == "color" ? "HDRP gradient sky preview." :
+                    "Unsupported HDRP sky. Local sky retained.") + " Fog uses approximate attenuation.";
+                hdrWorld = j;
+
+                ApplyVolume(look);
+                return;
+            }
+            look.RememberSceneLighting();
+            look.WorldStatus = "RenderSettings ambient and fog preview. Local shadow quality retained.";
             string mode = j.GetString("mode", "gradient");
             float strength = (float)j.GetNumber("strength", 1);
             RenderSettings.ambientIntensity = strength;  // (the skybox's; Trilight and Flat take it in their colours)
-            RenderSettings.skybox = SkyboxFor(mode, j);
+            var sky = SkyboxFor(mode, j);
+            if (!sky && mode != "gradient" && mode != "color")
+                look.WorldStatus = "Sky unavailable. Use a supported PNG or JPEG panorama.";
+            else
+                RenderSettings.skybox = sky;
             if (mode == "gradient")
             {
                 RenderSettings.ambientMode = AmbientMode.Trilight;
@@ -73,7 +88,7 @@ namespace Blendity.LiveLink
                 skyKey = key;
             }
             if (skyMaterial == null)
-                return mode == "sky" || mode == "hdri" ? RenderSettings.skybox : null;
+                return null;
             if (mode == "sky")
                 skyMaterial.SetFloat("_AtmosphereThickness", Mathf.Clamp((float)j.GetNumber("turbidity", 3) / 3f, 0f, 5f));
             if (mode == "hdri")
@@ -144,51 +159,14 @@ namespace Blendity.LiveLink
             return null;
         }
 
-#if BLENDITY_URP
-        /* URP: a global Volume on the look's object with the exposure (the render's and a Color Grading's), the tone
-         * mapper, Bloom, Vignette and the grading's contrast and saturation. */
+        Dictionary<string, object> hdrWorld;
+
+
         void ApplyVolume(BlendityLook look)
         {
-            var volume = look.GetComponent<Volume>();
-            if (!volume)
-                volume = look.gameObject.AddComponent<Volume>();
-            volume.isGlobal = true;
-            if (volume.sharedProfile == null)
-                volume.sharedProfile = ScriptableObject.CreateInstance<VolumeProfile>();
-            var p = volume.sharedProfile;
-            var color = Get<ColorAdjustments>(p);
-            color.postExposure.Override(exposureStops + gradeStops);
-            var grade = Effect("Color Grading");
-            color.contrast.Override(grade != null ? 100f * (float)grade.GetNumber("Contrast", 0) : 0f);
-            color.saturation.Override(grade != null ? 100f * (float)grade.GetNumber("Saturation", 0) : 0f);
-            var tone = Get<Tonemapping>(p);
-            tone.mode.Override(viewTransform.StartsWith("ACES") ? TonemappingMode.ACES : viewTransform == "Standard" ? TonemappingMode.None : TonemappingMode.Neutral);
-            var bloomFields = Effect("Bloom");
-            var bloom = Get<Bloom>(p);
-            bloom.active = bloomFields != null;
-            if (bloomFields != null)
-            {
-                bloom.intensity.Override((float)bloomFields.GetNumber("Intensity", 0.6));
-                bloom.threshold.Override((float)bloomFields.GetNumber("Threshold", 1));
-                bloom.scatter.Override((float)bloomFields.GetNumber("Scatter", 0.7));
-            }
-            var vigFields = Effect("Vignette");
-            var vig = Get<Vignette>(p);
-            vig.active = vigFields != null;
-            if (vigFields != null)
-            {
-                vig.intensity.Override((float)vigFields.GetNumber("Intensity", 0.4));
-                vig.smoothness.Override((float)vigFields.GetNumber("Smoothness", 0.5));
-            }
+            if (RenderProfiles.CanApply(look))
+                RenderProfiles.Apply(look, exposureStops + gradeStops, viewTransform,
+                    Effect("Color Grading"), Effect("Bloom"), Effect("Vignette"), hdrWorld);
         }
-
-        static T Get<T>(VolumeProfile p) where T : VolumeComponent
-        {
-            T c;
-            return p.TryGet(out c) ? c : p.Add<T>(true);
-        }
-#else
-        void ApplyVolume(BlendityLook look) { }  // (the built-in pipeline: kept on BlendityLook only)
-#endif
     }
 }
