@@ -111,6 +111,24 @@ class BridgePackages(unittest.TestCase):
                 package_bridges.main(["--out", out])
             self.assertEqual(first, sources(out))
 
+    def test_joined_inventory(self):
+        # Omit whole modules as well as companions. A source/archive byte
+        # comparison alone would accept both sides missing the same module.
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / "bridges"
+            for folder in (UNITY, GODOT, BLENDER, UNREAL):
+                shutil.copytree(folder, root / folder.relative_to(ROOT))
+            absent = (UNITY / "Editor/Photometry.cs.meta", GODOT / "link_skin_follow.gd.uid",
+                      GODOT / "capture.gd", GODOT / "capture.gd.uid", BLENDER / "compare_capture.py",
+                      UNREAL / "Source/BlendityLiveLink/Private/LinkRender.cpp")
+            for path in absent:
+                (root / path.relative_to(ROOT)).unlink(missing_ok=True)
+            with self.assertRaises(SystemExit) as rejected:
+                package_bridges.validate(root, unity_meta, True)
+            for path in absent:
+                if path.name != "capture.gd.uid":
+                    self.assertIn(path.name, str(rejected.exception))
+
     def test_bad_sources(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp) / "bridges"

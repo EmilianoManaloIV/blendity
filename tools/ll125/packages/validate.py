@@ -5,6 +5,7 @@ import configparser
 import json
 import posixpath
 import re
+from pathlib import Path
 
 
 def require(ok, subject):
@@ -17,8 +18,33 @@ def source(path):
     return path.read_text(encoding="utf-8-sig")
 
 
-def check_unity(root, meta):
-    expected = meta.wanted(str(root))
+def check_joined_inventory(unity, unreal, godot, blender, metadata, resources):
+    """A missing optional handler silently disables a feature at runtime.
+
+    Check independently of the source walk so losing a module and its companion
+    together fails the release. Report all owners' missing inputs in one pass.
+    """
+    editor = unity / "Editor"
+    private = unreal / "Source/BlendityLiveLink/Private"
+    required = {
+        editor: ("NativeBake.cs", "Photometry.cs", "RenderProfiles.cs", "ReturnEdits.cs", "SurfaceProfiles.cs"),
+        unity / "Runtime": ("VolumeAdapters.cs", "VolumeChannels.cs"),
+        private: ("BlendityLinkSnapshot.cpp", "LinkBake.cpp", "LinkLighting.cpp",
+                  "LinkMaterials.cpp", "LinkRender.cpp", "LinkStaticAssets.cpp"),
+        godot: ("mesh_assets.gd", "materials.gd", "lighting.gd", "bake.gd", "atlas_preview.gdshader",
+                "render_profile.gd", "capture.gd", "return_edits.gd", "volumes/runtime.gd"),
+        blender: ("mesh_assets.py", "surfaces.py", "photometry.py", "lightmaps.py", "native_bake.py",
+                  "look.py", "compare_capture.py", "snapshot.py", "vg124.py", "volume_preview.py"),
+    }
+    missing = [folder / name for folder, names in required.items() for name in names
+               if not (folder / name).is_file()]
+    missing.extend(Path(path) for path in metadata if not Path(path).is_file())
+    missing.extend(godot / (name + ".uid") for name in resources
+                   if name.endswith((".gd", ".gdshader", ".gdshaderinc")) and name + ".uid" not in resources)
+    require(not missing, "missing joined files\n" + "\n".join(map(str, sorted(missing))))
+
+
+def check_unity(root, expected):
     for path, text in expected.items():
         require(source(root / path) == text, f"{path} (run tools/unity_meta.py)")
     for path in root.rglob("*.meta"):
@@ -30,9 +56,12 @@ def check_unity(root, meta):
             "Unity runtime/editor assembly boundary")
 
 
-def check_godot(root, joined):
-    paths = {p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file()
+def godot_resources(root):
+    return {p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file()
              and not any(part.startswith(".") for part in p.relative_to(root).parts)}
+
+
+def check_godot(root, paths):
     ids = set()
     for name in sorted(paths):
         if name.endswith(".uid"):
@@ -40,8 +69,6 @@ def check_godot(root, joined):
             require(name[:-4] in paths and re.fullmatch("uid://[a-z0-9]+", uid)
                     and uid not in ids, name)
             ids.add(uid)
-        if joined and name.endswith((".gd", ".gdshader", ".gdshaderinc")):
-            require(name + ".uid" in paths, name + ".uid")
         if name.endswith(".gd"):
             for ref in re.findall(r"""\bpreload\(\s*["']([^"']+)["']""", source(root / name)):
                 target = (ref[len("res://addons/blendity_livelink/"):] if ref.startswith("res://addons/blendity_livelink/")
@@ -78,9 +105,13 @@ def validate(root, meta, joined):
     init = source(blender / "__init__.py")
     functions = {n.name for n in ast.parse(init).body if isinstance(n, ast.FunctionDef)}
     require({"register", "unregister"} <= functions, "Blender registration")
-    check_unity(unity, meta)
+    metadata = meta.wanted(str(unity))
+    resources = godot_resources(godot)
+    if joined:
+        check_joined_inventory(unity, unreal, godot, blender, metadata, resources)
+    check_unity(unity, metadata)
     check_unreal(unreal, descriptor)
-    check_godot(godot, joined)
+    check_godot(godot, resources)
     if joined:
         for path, symbol in [(unity / "Editor/LiveLinkDiscovery.cs", "BridgeVersion"),
                              (godot / "link_discovery.gd", "BRIDGE_VERSION"),
