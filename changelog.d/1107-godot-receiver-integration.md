@@ -11,6 +11,8 @@
 
 - Apply linked gradient skies with neutral reflection intensity and zero rotation while keeping fog and exposure settings.
 
+- Derive tangent directions and signs on split mirrored UV islands when a mesh supplies normals and UVs without tangents.
+
 **Checked:** Godot 4.7.2 headless loopback, interrupted save and offline reopen. Live sender and GPU checks remain pending.
 
 <!-- README -->

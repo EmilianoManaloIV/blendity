@@ -44,6 +44,17 @@ func payload(case_name := "") -> PackedByteArray:
 	if case_name != "legacy":
 		attrs["TEXCOORD_1"] = 5
 		attrs["TANGENT"] = 6
+	if case_name in ["panel", "explicit_panel", "collapsed"]:
+		# j1138's two split islands. Opposite U directions and opposite W.
+		blocks[0] = PackedFloat32Array([0,0,0, -1,0,0, -1,1,0, 0,0,0, -1,1,0, 0,1,0]).to_byte_array()
+		blocks[2] = PackedFloat32Array([0,1, 1,1, 1,0, 1,1, 0,0, 1,0]).to_byte_array()
+		blocks[3] = PackedFloat32Array([0,1,2,0,2,3]).to_byte_array()
+		blocks[4] = PackedInt32Array([0,2,1,3,5,4]).to_byte_array()
+		blocks[6] = PackedFloat32Array([-1,0,0,1, -1,0,0,1, -1,0,0,1, 1,0,0,-1, 1,0,0,-1, 1,0,0,-1]).to_byte_array()
+		if case_name != "explicit_panel":
+			attrs.erase("TANGENT")
+		if case_name == "collapsed":
+			blocks[2].fill(0)
 	var primitive := {"attributes":attrs, "indices":4}
 	if case_name == "animated":
 		primitive["targets"] = [{"POSITION":1}]
@@ -84,6 +95,27 @@ func check_surface(mesh: ArrayMesh, z: float) -> bool:
 		check(a[Mesh.ARRAY_TANGENT][4*i+3] == (1 if i < 3 else -1), "sign %d" % i)
 	for i in [0,3]:
 		check(a[Mesh.ARRAY_VERTEX][i] == Vector3(0,0,z), "split corner %d" % i)
+	return true
+
+
+func check_mirrored_frames() -> bool:
+	var missing := Decoder.new()
+	var authored := Decoder.new()
+	if not check(missing.read(payload("panel")) and authored.read(payload("explicit_panel")), "panel pair"):
+		return false
+	check(missing._surface_frame(0) == authored.tangents[0], "exact derived directions and signs")
+	var a := missing.build().surface_get_arrays(0)
+	var b := authored.build().surface_get_arrays(0)
+	for channel in [Mesh.ARRAY_TANGENT, Mesh.ARRAY_TEX_UV, Mesh.ARRAY_TEX_UV2, Mesh.ARRAY_INDEX]:
+		check(a[channel] != null and a[channel] == b[channel], "exact packed channel %d" % channel)
+	check(missing.tangents[0].is_empty(), "render frame kept out of source")
+	var rotated := PackedFloat32Array([0,0,0, 0,0,1, 0,1,1, 0,1,0]).to_byte_array()
+	check(missing.deform(rotated) and authored.deform(rotated), "rotate mirrored panel")
+	check(missing._surface_frame(0) == authored.tangents[0], "regenerate on deformed plane")
+	var collapsed := Decoder.new()
+	if not check(collapsed.read(payload("collapsed")), "degenerate panel"):
+		return false
+	check(collapsed._surface_frame(0).is_empty() and collapsed.tangents[0].is_empty(), "no frame on zero UV area")
 	return true
 
 
@@ -226,6 +258,7 @@ func check_staged() -> bool:
 
 
 func _ready() -> void:
+	check(check_mirrored_frames(), "mirror checks completed")
 	check(check_updates(), "update checks completed")
 	check(check_instances(), "instance checks completed")
 	check(check_staged(), "staged checks completed")

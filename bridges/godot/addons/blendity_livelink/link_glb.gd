@@ -13,6 +13,7 @@ var normals: Array[PackedVector3Array] = []
 var uvs: Array[PackedVector2Array] = []
 var uv2s: Array[PackedVector2Array] = []
 var tangents: Array[PackedFloat32Array] = []
+var _can_derive_frame: Array[bool] = []
 var static_key := ""
 var pending_mesh: WeakRef
 var has_joints := false
@@ -205,6 +206,7 @@ func _read_primitive(doc: Dictionary, bin: PackedByteArray, prim: Dictionary) ->
 	uvs.append(uv)
 	uv2s.append(uv2)
 	tangents.append(tangent)
+	_can_derive_frame.append(not nm.is_empty() and not t.is_empty())
 	if not prim.get("extras", {}) is Dictionary:
 		return false
 	indices.append(cw)
@@ -288,8 +290,13 @@ func build(shape_names: Array = []) -> ArrayMesh:
 		arrays[Mesh.ARRAY_TEX_UV] = uvs[s]
 		if not uv2s[s].is_empty():
 			arrays[Mesh.ARRAY_TEX_UV2] = uv2s[s]
-		if not tangents[s].is_empty():
-			arrays[Mesh.ARRAY_TANGENT] = tangents[s]
+		# Godot otherwise packs an arbitrary normal-derived tangent. Keep
+		# this render fallback separate from the transmitted channels.
+		var frame := tangents[s]
+		if frame.is_empty() and _can_derive_frame[s]:
+			frame = _surface_frame(s)
+		if not frame.is_empty():
+			arrays[Mesh.ARRAY_TANGENT] = frame
 		arrays[Mesh.ARRAY_INDEX] = indices[s]
 		if s < joints.size() and joints[s].size() == positions[s].size() * 4:  # (round 378: the skin's four joints and weights)
 			arrays[Mesh.ARRAY_BONES] = joints[s]
@@ -304,8 +311,8 @@ func build(shape_names: Array = []) -> ArrayMesh:
 				p[i] += offs[i]
 			shape[Mesh.ARRAY_VERTEX] = p
 			shape[Mesh.ARRAY_NORMAL] = normals[s]
-			if not tangents[s].is_empty():
-				shape[Mesh.ARRAY_TANGENT] = tangents[s]
+			if not frame.is_empty():
+				shape[Mesh.ARRAY_TANGENT] = frame
 			shapes.append(shape)
 		mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays, shapes)
 	pending_mesh = weakref(mesh) if not static_key.is_empty() else null
@@ -336,7 +343,7 @@ func deform(data: PackedByteArray) -> bool:
 		positions[s] = pos
 		normals[s] = _smooth_normals(s)
 		if not tangents[s].is_empty():
-			_update_tangents(s)
+			tangents[s] = _surface_frame(s)
 	return true
 
 
@@ -362,14 +369,21 @@ func _smooth_normals(s: int) -> PackedVector3Array:
 	return out
 
 
-# A deform changes the tangent plane. Accumulate the U derivative only across
-# identical corners, then project onto the new plane. Keep the supplied W.
-func _update_tangents(s: int) -> void:
+# Split UV islands have separate indices even when _VERT is shared. For
+# authored frames on deform keep W. Otherwise derive W from the V derivative
+# in the received UV convention, before Godot's triangle order reversal.
+func _surface_frame(s: int) -> PackedFloat32Array:
 	var pos := positions[s]
 	var uv := uvs[s]
 	var tris := gltf_tris[s]
+	var derive := tangents[s].is_empty()
+	var values := PackedFloat32Array() if derive else tangents[s]
 	var directions := PackedVector3Array()
+	var bitangents := PackedVector3Array()
 	directions.resize(pos.size())
+	if derive:
+		bitangents.resize(pos.size())
+		values.resize(4 * pos.size())
 	for t in range(0, tris.size(), 3):
 		var a := tris[t]
 		var b := tris[t + 1]
@@ -377,18 +391,31 @@ func _update_tangents(s: int) -> void:
 		var u := uv[b] - uv[a]
 		var v := uv[c] - uv[a]
 		var determinant := u.cross(v)
-		if absf(determinant) <= 1e-12:
+		if not is_finite(determinant) or absf(determinant) <= 1e-12:
 			continue
-		var direction := ((pos[b] - pos[a]) * v.y - (pos[c] - pos[a]) * u.y) / determinant
+		var ab := pos[b] - pos[a]
+		var ac := pos[c] - pos[a]
+		var direction := (ab * v.y - ac * u.y) / determinant
+		var across := (ac * u.x - ab * v.x) / determinant if derive else Vector3.ZERO
+		if not direction.is_finite() or not across.is_finite():
+			continue
 		for corner in [a, b, c]:
 			directions[corner] += direction
-	var values := tangents[s]
+			if derive:
+				bitangents[corner] += across
 	for i in pos.size():
 		var normal := normals[s][i].normalized()
-		if normal.is_zero_approx():
+		if not normal.is_finite() or normal.is_zero_approx():
+			if derive:
+				return PackedFloat32Array()
 			continue
 		var axis := directions[i].slide(normal)
 		var k := i * 4
+		if derive:
+			var orientation := normal.cross(axis).dot(bitangents[i])
+			if not is_finite(orientation) or orientation == 0 or not is_finite(axis.length_squared()) or axis.length_squared() <= 1e-20:
+				return PackedFloat32Array()
+			values[k + 3] = -1.0 if orientation < 0 else 1.0
 		if axis.length_squared() <= 1e-20:
 			axis = Vector3(values[k], values[k + 1], values[k + 2]).slide(normal)
 		if axis.length_squared() <= 1e-20:
@@ -397,4 +424,4 @@ func _update_tangents(s: int) -> void:
 		values[k] = axis.x
 		values[k + 1] = axis.y
 		values[k + 2] = axis.z
-	tangents[s] = values
+	return values
