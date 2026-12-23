@@ -2,7 +2,9 @@
 #pragma once
 
 #include "ll125_transport.h"
+#include "ll125_presets.h"
 #include <memory>
+#include <vector>
 
 namespace bl {
 class Scene;
@@ -27,6 +29,9 @@ class AssetAdapter {
             int client, TransferQueue *);
   bool ack(const Json &line);
   uint64_t pending() const;
+  // Reconfigure only between receipts, preserving the peer's resource IDs.
+  bool configure(const presets::Preset &preset, std::size_t cache_limit);
+  void selection(const std::vector<uint64_t> &ids);
   void focus(int x, int z);
   void clear_focus();
 

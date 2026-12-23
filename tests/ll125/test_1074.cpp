@@ -2,6 +2,7 @@
 #include "../test_common.h"
 #include "../../src/core/net_server.h"
 #include "../../src/editor/ll125/ll125_transport.h"
+#include "../../src/editor/ll125/ll125_session.h"
 
 #include <chrono>
 #include <thread>
@@ -35,6 +36,32 @@ const std::string receipt = R"({"t":"ll125_ack","feature":"lights","v":1,"peer":
 
 void run_ll125_1074_tests() {
   using namespace bl::ll125;
+  test("1081: peer chunk pacing includes framing and does not drain a second job immediately", [] {
+    net::Server server;
+    net::LineClient client;
+    CHECK(server.start(0));
+    const std::string hello = R"({"t":"client","ll125":"1|slow|ready|assets=1,transport=1,ack=1"})";
+    const int id = return_peer(server, client, hello);
+    CHECK(id >= 0);
+    if (id < 0) return;
+    Sessions sessions;
+    CHECK(!sessions.observe(id, hello, "room").empty());
+    if (!sessions.binding(id)) return;
+    const Binding b = *sessions.binding(id);
+    presets::Preset preset;
+    preset.bandwidth_kib_s = 1;
+    CHECK(sessions.preset(id, b, preset));
+    CHECK(sessions.push(id, b, "assets", 1, "one", 1, "first", false));
+    CHECK(sessions.push(id, b, "assets", 1, "two", 1, "second", false));
+    sessions.pump(server);
+    sessions.pump(server);
+    CHECK(sessions.status().front().depth == 1);
+    CHECK(wait_for_return([&] {
+      sessions.pump(server);
+      return sessions.status().front().depth == 0;
+    }));
+  });
+
   test("Live Link reconnect resumes exactly the staged prefix at 10, 50 and 99 percent", [] {
     const Binding first{"unity-a", "room", "s1"}, second{"unity-a", "room", "s2"};
     std::string data;
@@ -138,12 +165,14 @@ void run_ll125_1074_tests() {
     server.send_to(id, "{}", "xy");
     TransferQueue tx({"peer", "room", "s"});
     CHECK(tx.push("map", 1, "123456789"));
-    CHECK(!tx.pump(server, id) && tx.bytes() == 9);
+    size_t wire = 99;
+    CHECK(!tx.pump(server, id, &wire) && !wire && tx.bytes() == 9);
     server.pause_sending_for_test(false);
     std::string line, bin;
     CHECK(client.read(line, bin) && line == R"({"bin":2})" && bin == "xy");
-    CHECK(tx.pump(server, id) && !tx.depth());
+    CHECK(tx.pump(server, id, &wire) && !tx.depth());
     CHECK(client.read(line, bin) && net::line_bin_size(line) == 9 && bin == "123456789");
+    CHECK(wire == line.size() + 1 + bin.size());
     server.pause_sending_for_test(true);
     server.set_queue_limit(32);
     server.send_to(id, "{}", {}, 7);

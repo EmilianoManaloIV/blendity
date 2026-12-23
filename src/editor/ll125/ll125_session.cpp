@@ -8,6 +8,7 @@
 #include "../../core/net_server.h"
 #include "../../scene/scene.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <charconv>
@@ -16,6 +17,8 @@
 namespace bl::ll125 {
 
 struct Sessions::Modules {
+  using Clock = std::chrono::steady_clock;
+  Clock::time_point next_compare{}, next_chunk{};
   AssetAdapter assets;
   BakeAdapter bake;
   EditContext edit;
@@ -135,9 +138,11 @@ void Sessions::lighting(net::Server &server, Scene &scene, const std::vector<Gam
   std::vector<int> clients;
   bool probes = false;
   for (const auto &[id, peer] : peers_) {
-    if (!allows(id, peer.binding, "lights", 1) || !peer.filter.allows("lights")) continue;
+    if (!allows(id, peer.binding, "lights", 1)) continue;
+    const bool wants_probes = peer.filter.allows("probes") && allows(id, peer.binding, "probes", 1);
+    if (!peer.filter.allows("lights") && !wants_probes) continue;
     clients.push_back(id);
-    probes |= allows(id, peer.binding, "probes", 1);
+    probes |= wants_probes;
   }
   if (clients.empty()) return;
 
@@ -163,7 +168,10 @@ void Sessions::lighting(net::Server &server, Scene &scene, const std::vector<Gam
   for (int client : clients) {
     auto &peer = peers_.at(client);
     const Binding &b = peer.binding;
-    const bool accepts_probes = allows(client, b, "probes", 1);
+    const bool accepts_probes = peer.filter.allows("probes") && allows(client, b, "probes", 1);
+    auto enabled = [&](int role) {
+      return role == Reflection || role == Irradiance ? accepts_probes : peer.filter.allows("lights");
+    };
     auto send = [&](uint64_t owner, const std::string &body) {
       JsonWriter w;
       w.obj().key("t").str("ll125_lights").key("feature").str("lights").key("v").integer(1)
@@ -175,7 +183,7 @@ void Sessions::lighting(net::Server &server, Scene &scene, const std::vector<Gam
     };
     for (auto it = peer.lighting.begin(); it != peer.lighting.end();) {
       if (!peer.available()) break;
-      if (current.count(it->first)) ++it;
+      if (!enabled(it->first.second) || current.count(it->first)) ++it;
       else {
         const auto [owner, role] = it->first;
         if (role == Emitter) send(owner, R"({"type":"lights","lights":[]})");
@@ -191,9 +199,8 @@ void Sessions::lighting(net::Server &server, Scene &scene, const std::vector<Gam
     }
     for (const auto &[key, body] : current) {
       if (!peer.available()) break;
-      if (body.empty()) continue;
+      if (body.empty() || !enabled(key.second)) continue;
       const auto placement = placements.find(key);
-      if (placement != placements.end() && !accepts_probes) continue;
       auto &last = peer.lighting[key];
       if (last == body) continue;
       if (placement == placements.end()) send(key.first, body);
@@ -214,10 +221,33 @@ const monitor::Monitor *Sessions::monitor(int client) const {
 
 bool Sessions::preset(int client, const Binding &active, const presets::Preset &preset) {
   auto it = peers_.find(client);
-  if (it == peers_.end() || !matches(it->second.binding, active) || preset.scope != "scene" ||
-      preset.scope_id || preset.cpu_percent || preset.memory_mib || preset.bandwidth_kib_s) return false;
-  it->second.filter = preset;
-  it->second.deferred = true;
+  if (it == peers_.end() || !matches(it->second.binding, active) ||
+      preset.cpu_percent < 0 || preset.cpu_percent > 100 || preset.memory_mib < 0 ||
+      preset.bandwidth_kib_s < 0) return false;
+  auto &peer = it->second;
+  if (!peer.modules || !peer.offer.ready) return false;
+  auto &m = *peer.modules;
+  const bool regional = preset.scope != "scene";
+  if ((regional || preset.cpu_percent || preset.memory_mib || preset.bandwidth_kib_s) &&
+      !peer.queue) return false;
+  if (regional && (!peer.persistent() || !preset.allows("assets") ||
+                   !allows(client, active, "assets", 1) || !allows(client, active, "ack", 1)))
+    return false;
+  if (preset.scope == "selected" && !editor_) return false;
+  if ((preset.scope == "room" || preset.scope == "collection") &&
+      (!editor_ || !editor_->scene().find(preset.scope_id))) return false;
+  if (m.assets.pending() || m.bake.pending() || (peer.queue && peer.queue->depth())) return false;
+
+  // Reserve independent halves so queue pressure cannot consume the asset
+  // cache or prevent a small retirement packet from being queued.
+  TransferLimits limits;
+  if (preset.memory_mib) limits.bytes = size_t(std::min(128, preset.memory_mib)) << 19;
+  if (preset.bandwidth_kib_s)
+    limits.chunk = size_t(std::min(256, preset.bandwidth_kib_s)) << 8;
+  if (!m.assets.configure(preset, limits.bytes)) return false;
+  if (peer.queue) peer.queue = std::make_unique<TransferQueue>(active, limits);
+  peer.filter = preset;
+  peer.deferred = true;
   return true;
 }
 
@@ -505,16 +535,32 @@ void Sessions::update(net::Server &server, Scene &scene, const LightingData *dat
     reply();
     if (!compare || !peer.persistent() || !peer.queue || peer.paused || playing ||
         !allows(client, peer.binding, "ack", 1)) continue;
-    if (peer.filter.allows("assets") && allows(client, peer.binding, "assets", 1))
+    const auto start = Modules::Clock::now();
+    const int duty = peer.filter.cpu_percent;
+    if (duty && start < m.next_compare) continue;
+    if (peer.filter.allows("assets") && allows(client, peer.binding, "assets", 1)) {
+      if (peer.filter.scope == "selected" && editor_)
+        m.assets.selection(editor_->volume_selection());
       m.assets.tick(scene, data, peer.offer, peer.binding, server, client, peer.queue.get());
+    }
     if (peer.filter.allows("atlas") && allows(client, peer.binding, "atlas", 1))
       m.bake.tick(scene, data, peer.offer, peer.binding, server, client, peer.queue.get());
+    // Charge measured work, never sleep the editor or delay application receipts.
+    if (duty) m.next_compare = start + (Modules::Clock::now() - start) * 100 / duty;
   }
 }
 
 void Sessions::pump(net::Server &server) {
   for (auto &[client, peer] : peers_) {
-    if (!peer.paused && peer.queue && peer.queue->depth()) peer.queue->pump(server, client);
+    if (!peer.paused && peer.queue && peer.queue->depth()) {
+      auto &next = peer.modules->next_chunk;
+      const auto rate = uint64_t(peer.filter.bandwidth_kib_s) * 1024;
+      size_t wire = 0;
+      if ((!rate || Modules::Clock::now() >= next) && peer.queue->pump(server, client, &wire) && rate) {
+        const auto delay = std::chrono::nanoseconds((wire * 1000000000ULL + rate - 1) / rate);
+        next = Modules::Clock::now() + std::chrono::ceil<Modules::Clock::duration>(delay);
+      }
+    }
     if (!peer.meter) continue;
     const auto stats = server.client_stats(client);
     const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(

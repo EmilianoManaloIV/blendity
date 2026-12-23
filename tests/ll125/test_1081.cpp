@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "../test_common.h"
+#include "../../src/editor/ll125/ll125_session.h"
 #include "../../src/editor/ll125/ll125_streaming.h"
 
 namespace {
@@ -24,6 +25,52 @@ bool matches1081(const std::vector<Ref> &actual, std::initializer_list<Ref> expe
 } // namespace
 
 void run_ll125_1081_tests() {
+  test("Regional preset activation validates the peer, scope and split payload budget", [] {
+    Editor editor;
+    editor.init_headless(640, 400);
+    auto *root = editor.scene().create("Gallery");
+    ll125::Sessions sessions;
+    sessions.editor_context(&editor, {});
+    const auto hello = R"({"t":"client","ll125":"1|peer|ready|assets=1,ack=1,transport=1"})";
+    CHECK(!sessions.observe(1, hello, "room").empty());
+    CHECK(!sessions.observe(2, R"({"t":"client","ll125":"1|other|ready|transport=1"})", "room").empty());
+    if (!sessions.binding(1) || !sessions.binding(2)) return;
+    const auto binding = *sessions.binding(1);
+    ll125::presets::Preset p;
+    p.scope = "room";
+    p.scope_id = root->id;
+    p.cpu_percent = 25;
+    p.memory_mib = 1;
+    p.bandwidth_kib_s = 16;
+    CHECK(!sessions.preset(2, *sessions.binding(2), p));
+    CHECK(!sessions.preset(2, binding, p));
+    CHECK(sessions.preset(1, binding, p));
+    p.scope = "collection";
+    CHECK(sessions.preset(1, binding, p));
+    p.scope_id = 0;
+    CHECK(!sessions.preset(1, binding, p));
+    p.scope = "selected";
+    CHECK(sessions.preset(1, binding, p));
+    p.scope = "visible";
+    CHECK(sessions.preset(1, binding, p));
+    p.scope = "cell";
+    CHECK(!spatial::cell_id(1000001, 0));
+    int x = 0, z = 0;
+    CHECK(!spatial::cell_coordinates(1, x, z));
+    p.scope_id = spatial::cell_id(-1000000, 1000000);
+    CHECK(spatial::cell_coordinates(p.scope_id, x, z) && x == -1000000 && z == 1000000);
+    CHECK(sessions.preset(1, binding, p));
+    p.cpu_percent = 101;
+    CHECK(!sessions.preset(1, binding, p));
+    p.cpu_percent = 25;
+    const std::string payload(65536, 'x');
+    for (int i = 0; i < 8; ++i)
+      CHECK(sessions.push(1, binding, "assets", 1, "asset/" + std::to_string(i), 1, payload, false));
+    CHECK(!sessions.push(1, binding, "assets", 1, "excess", 1, "x", false));
+    CHECK(!sessions.preset(1, binding, {}));
+    CHECK(sessions.status().front().bytes == (1u << 19));
+  });
+
   test("Walking and teleporting keep one shared trigger, parent and shadow", [] {
     spatial::Catalog c;
     const Ref mesh{Resource::Asset, 1}, sensor{Resource::Sensor, 1};

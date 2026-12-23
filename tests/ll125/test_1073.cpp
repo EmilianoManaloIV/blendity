@@ -5,6 +5,7 @@
 #include "../../src/editor/ll125/ll125_asset_adapter.h"
 #include "../../src/editor/ll125/ll125_assets.h"
 #include "../../src/editor/ll125/ll125_delta.h"
+#include "../../src/editor/ll125/ll125_streaming.h"
 #include "../../src/scene/ll125/ll125_surface.h"
 
 #include <algorithm>
@@ -234,6 +235,150 @@ void run_ll125_1073_tests() {
     const Json recovered = next();
     CHECK(recovered["owner"].str == far_id && recovered["body"]["create"].size() == 2);
     applied(recovered);
+
+    // The child's world position is in cell -1. Its local position and its
+    // parent's cell are both outside the requested neighborhood.
+    adapter = AssetAdapter();
+    far_rack->mesh_renderer()->materials = {material};
+    scene.set_parent(near_rack, far_rack, -1, false);
+    near_rack->set_local_position({-130, 0, 0});
+    GameObject *aisle = prop("Aisle", 2);
+    const auto aisle_id = std::to_string(aisle->id);
+    presets::Preset region;
+    region.scope = "cell";
+    auto focus_cell = [&](int x) {
+      region.scope_id = streaming::cell_id(x, 0);
+      CHECK(adapter.configure(region, one_rack));
+    };
+    auto quiet = [&] {
+      for (int i = 0; i < 8 && !tx.depth(); ++i) tick();
+      CHECK(!tx.depth() && !adapter.pending());
+    };
+    focus_cell(-2);
+    const Json parent = next();
+    CHECK(parent["owner"].str == far_id && parent["body"]["create"].size() == 2);
+    const auto resident = asset_handles(parent["body"]["ids"]);
+    CHECK(!adapter.configure({}, one_rack));
+    applied(parent);
+    const Json child = next();
+    CHECK(child["owner"].str == near_id && child["body"]["world"][12].num == -1);
+    CHECK(asset_handles(child["body"]["ids"]) == resident && !child["body"]["create"].size());
+    applied(child);
+    quiet();  // Never prefetch the cold aisle two cells away.
+    CHECK(!adapter.configure(region, one_rack - 1));
+    focus_cell(-3);
+    quiet();  // Keep both the warm child and its remote prerequisite.
+    focus_cell(-4);
+    const Json child_out = next();
+    CHECK(child_out["owner"].str == near_id && child_out["body"]["remove"].b);
+    CHECK(asset_handles(child_out["body"]["retire"]).empty());
+    applied(child_out);
+    const Json parent_out = next();
+    CHECK(parent_out["owner"].str == far_id && parent_out["body"]["remove"].b);
+    CHECK(parent_out["body"]["retire"].size() == 2);
+    applied(parent_out);
+
+    region.scope = "room";
+    region.scope_id = far_rack->id;
+    CHECK(adapter.configure(region, one_rack));
+    const Json room = next();
+    CHECK(room["owner"].str == far_id);
+    applied(room);
+    const Json member = next();
+    CHECK(member["owner"].str == near_id);
+    applied(member);
+    quiet();
+    region.scope = "collection";
+    region.scope_id = aisle->id;
+    CHECK(adapter.configure(region, one_rack));
+    const Json replacement = next();
+    CHECK(replacement["owner"].str == aisle_id && !replacement["body"]["remove"].b);
+    CHECK(asset_handles(replacement["body"]["ids"]) == asset_handles(room["body"]["ids"]));
+    CHECK(!replacement["body"]["create"].size());
+    applied(replacement);
+    for (const auto &id : {near_id, far_id}) {
+      const Json release = next();
+      CHECK(release["owner"].str == id && release["body"]["remove"].b);
+      CHECK(asset_handles(release["body"]["retire"]).empty());
+      applied(release);
+    }
+    quiet();
+
+    // Defer the parent and child together until their payloads fit.
+    adapter = AssetAdapter();
+    far_rack->mesh_renderer()->materials = {other};
+    region.scope = "cell";
+    region.scope_id = streaming::cell_id(-2, 0);
+    CHECK(adapter.configure(region, 1));
+    quiet();
+    CHECK(adapter.configure(region, one_rack * 3));
+    const auto unblocked = next();
+    CHECK(unblocked["owner"].str == far_id);
+    applied(unblocked);
+    const auto dependent = next();
+    CHECK(dependent["owner"].str == near_id);
+    applied(dependent);
+    far_rack->mesh_renderer()->materials = {material};
+
+    // No retirement and no budget change. The parent now fits after
+    // dropping a second material, so its unchanged child must retry too.
+    adapter = AssetAdapter();
+    far_rack->mesh_renderer()->materials = {material, other};
+    focus_cell(-2);
+    quiet();
+    far_rack->mesh_renderer()->materials = {material};
+    const auto smaller = next();
+    CHECK(smaller["owner"].str == far_id);
+    applied(smaller);
+    const auto resumed = next();
+    CHECK(resumed["owner"].str == near_id);
+    applied(resumed);
+
+    // Reverting a failed edit clears pressure without another parent packet.
+    adapter = AssetAdapter();
+    region.scope = "selected";
+    region.scope_id = 0;
+    CHECK(adapter.configure(region, one_rack));
+    adapter.selection({far_rack->id});
+    const auto original = next();
+    CHECK(original["owner"].str == far_id);
+    applied(original);
+    far_rack->mesh_renderer()->materials = {material, other};
+    adapter.selection({near_rack->id});
+    quiet();
+    far_rack->mesh_renderer()->materials = {material};
+    const auto after_revert = next();
+    CHECK(after_revert["owner"].str == near_id);
+    applied(after_revert);
+    region.scope = "cell";
+
+    // Repeated parent rejection must not publish its dependent child.
+    adapter = AssetAdapter();
+    focus_cell(-2);
+    for (int i = 0; i < 2; ++i) {
+      const auto rejected = next();
+      CHECK(rejected["owner"].str == far_id);
+      CHECK(adapter.ack(asset_receipt(rejected, "rejected", binding.session)));
+    }
+    CHECK(!tick() && !tx.depth());
+    // Recover in a new scope, then interrupt before the third receipt.
+    region.scope = "selected";
+    region.scope_id = 0;
+    CHECK(adapter.configure(region, one_rack));
+    adapter.selection({near_rack->id, aisle->id});
+    const auto recovered_parent = next();
+    CHECK(recovered_parent["owner"].str == far_id);
+    applied(recovered_parent);
+    const auto recovered_child = next();
+    CHECK(recovered_child["owner"].str == near_id);
+    applied(recovered_child);
+    adapter.selection({});
+    for (const auto &id : {near_id, far_id}) {
+      const auto retired_member = next();
+      CHECK(retired_member["owner"].str == id && retired_member["body"]["remove"].b);
+      applied(retired_member);
+    }
+    quiet();
   });
 
   test("Live Link distinguishes native material instances by their ordered texture handles", [] {

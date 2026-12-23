@@ -42,7 +42,8 @@ class TransferQueue {
   bool push(const std::string &key, uint64_t revision, const std::string &data, bool interactive = false);
   bool peek(TransferChunk &out) const;
   bool advance(const TransferChunk &sent);
-  bool pump(net::Server &server, int client);
+  // On success report the framed bytes accepted, including bin count and newline.
+  bool pump(net::Server &server, int client, size_t *wire_bytes = nullptr);
 
   // Receiver side. Complete is cleared on every call. Validate the inner
   // feature, ownership and committed revision separately before applying it.

@@ -266,9 +266,16 @@ bool TransferQueue::advance(const TransferChunk &sent) {
   return true;
 }
 
-bool TransferQueue::pump(net::Server &server, int client) {
+bool TransferQueue::pump(net::Server &server, int client, size_t *wire_bytes) {
+  if (wire_bytes) *wire_bytes = 0;
   TransferChunk part;
-  return peek(part) && server.try_send_idle(client, part.line(), part.bin) && advance(part);
+  if (!peek(part)) return false;
+  const auto line = part.line();
+  if (!server.try_send_idle(client, line, part.bin) || !advance(part)) return false;
+  // net_server.cpp frame() inserts ,"bin":N before the closing brace.
+  if (wire_bytes)
+    *wire_bytes = line.size() + 8 + std::to_string(part.bin.size()).size() + part.bin.size();
+  return true;
 }
 
 bool TransferQueue::receive(const TransferChunk &part, std::string &complete) {

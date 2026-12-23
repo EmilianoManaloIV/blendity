@@ -140,12 +140,6 @@ std::string envelope(const Binding &b, const assets::Delta &delta, const SceneDe
   return w.out;
 }
 
-// Signed grid coordinates packed into positive scope IDs, independent of object IDs.
-uint64_t cell(int64_t x, int64_t z)
-{
-  return 1 + (uint64_t(uint32_t(x + 1000001)) << 32) + uint32_t(z + 1000001);
-}
-
 struct Sample {
   DeltaFields fields;
   std::string world;
@@ -164,7 +158,7 @@ const Mesh *observe(GameObject &object, Sample &result)
   const auto world = object.world_matrix();
   for (float f : world.m) if (!finite_bits(f)) return nullptr;
   if (std::fabs(world.m[12]) > 32000000 || std::fabs(world.m[14]) > 32000000) return nullptr;
-  result.region = cell(int64_t(std::floor(world.m[12] / 32)), int64_t(std::floor(world.m[14] / 32)));
+  result.region = streaming::cell_id(int(std::floor(world.m[12] / 32)), int(std::floor(world.m[14] / 32)));
   JsonWriter w;
   w.nums(world.m, 16);
   result.world = std::move(w.out);
@@ -203,7 +197,12 @@ struct AssetAdapter::State {
   Binding binding;
   int client = 0;
   std::optional<std::pair<int, int>> focus;
+  std::string scope = "scene";
+  uint64_t root = 0;
+  std::vector<uint64_t> selected;
+  size_t budget = 64u << 20;
   std::unique_ptr<assets::PeerAssets> cache;
+
   streaming::Scheduler scheduler;
   uint64_t serial = 0, revision = 0, waiting = 0, owner = 0;
   size_t cursor = 0;
@@ -215,9 +214,31 @@ struct AssetAdapter::State {
   std::map<uint64_t, Observation> observed;
   std::map<uint64_t, DeltaFields> delivered;
   DeltaFields staged;
+  // The next scope may interrupt a plan between individual receipts.
+  // Keep the acknowledged graph separate from the proposed one.
+  std::map<uint64_t, uint64_t> parents, proposed;
+  std::set<uint64_t> blocked, keep, deferred_children;
+
+  void installed(uint64_t id) {
+    const auto it = proposed.find(id);
+    if (it == proposed.end()) parents.erase(id);
+    else parents[id] = it->second;
+  }
+
+  void failed(uint64_t id) {
+    blocked.insert(id);
+    // A child that failed to migrate or retire still needs its old chain.
+    while (parents.count(id) && keep.insert(parents.at(id)).second) id = parents.at(id);
+  }
   // An otherwise valid capture can fail while retiring assets are still held.
   std::map<uint64_t, uint64_t> pressure;
 
+  void rescope() {
+    if (scheduler.pending()) {
+      scheduler.cancel(serial);
+      reconcile = true;
+    }
+  }
 
   // After a partially rejected plan only acknowledged bindings are resident.
   // Re-seed from those bindings so a refused retirement is never lost.
@@ -226,7 +247,11 @@ struct AssetAdapter::State {
     streaming::Catalog baseline;
     streaming::Request request{streaming::Mode::Visible, {}};
     for (const auto &entry : delivered) {
-      baseline.nodes[{cells::Resource::Object, entry.first}].revision = 1;
+      auto &node = baseline.nodes[{cells::Resource::Object, entry.first}];
+      node.revision = 1;
+      const auto parent = parents.find(entry.first);
+      if (parent != parents.end() && delivered.count(parent->second))
+        node.prerequisites.push_back({cells::Resource::Object, parent->second});
       request.ids.push_back(entry.first);
     }
     streaming::Scheduler fresh;
@@ -237,6 +262,21 @@ struct AssetAdapter::State {
     return true;
   }
 
+  static void neighborhood(streaming::Catalog &catalog, int x, int z)
+  {
+    const auto center = streaming::cell_id(x, z);
+    if (!center) return;
+    catalog.members.try_emplace(cells::Scope{cells::Kind::Cell, center});
+    for (int dx = -1; dx <= 1; ++dx) {
+      for (int dz = -1; dz <= 1; ++dz) {
+        const auto adjacent = streaming::cell_id(x + dx, z + dz);
+        if (!adjacent || adjacent == center) continue;
+        catalog.members.try_emplace(cells::Scope{cells::Kind::Cell, adjacent});
+        catalog.neighbors[center].push_back(adjacent);
+      }
+    }
+  }
+
   bool schedule(Scene &scene)
   {
     if (reconcile && !rebuild_residency()) return false;
@@ -244,8 +284,44 @@ struct AssetAdapter::State {
     streaming::Request request{streaming::Mode::Cells, {}};
     ++serial;
     cursor = 0;
+    blocked.clear();
+    keep.clear();
+    proposed.clear();
     retry = false;
-    for (const auto &object : scene.objects()) {
+    // Narrow the candidate set before evaluating meshes or materials. For
+    // cells, only world positions need inspection outside the retention ring.
+    std::map<uint64_t, GameObject *> candidates;
+    auto add_chain = [&](GameObject *object) {
+      while (object && candidates.emplace(object->id, object).second) object = object->parent;
+    };
+    std::vector<uint64_t> subtree;
+    if (focus) {
+      const auto [x, z] = *focus;
+      for (const auto &object : scene.objects()) {
+        const auto &world = object->world_matrix();
+        if (std::fabs(std::floor(world.m[12] / 32) - x) <= 2 &&
+            std::fabs(std::floor(world.m[14] / 32) - z) <= 2) add_chain(object.get());
+      }
+    }
+    else if (scope == "selected") {
+      for (auto id : selected) add_chain(scene.find(id));
+    }
+    else if (root) {
+      std::vector<GameObject *> todo;
+      if (auto *object = scene.find(root)) todo.push_back(object);
+      while (!todo.empty()) {
+        auto *object = todo.back();
+        todo.pop_back();
+        add_chain(object);
+        subtree.push_back(object->id);
+        todo.insert(todo.end(), object->children.begin(), object->children.end());
+      }
+    }
+    else {
+      for (const auto &object : scene.objects()) candidates.emplace(object->id, object.get());
+    }
+    for (const auto &candidate : candidates) {
+      auto *object = candidate.second;
       Sample sample;
       if (!observe(*object, sample)) continue;
       const auto &f = sample.fields;
@@ -263,21 +339,61 @@ struct AssetAdapter::State {
     for (auto it = observed.begin(); it != observed.end();) {
       if (!catalog.nodes.count({cells::Resource::Object, it->first})) {
         pressure.erase(it->first);
+        deferred_children.erase(it->first);
         it = observed.erase(it);
       }
       else ++it;
     }
+    // World matrices already include non-rendering ancestors. Keep the closest
+    // eligible ancestor as a prerequisite, even outside the requested region.
+    for (auto &[ref, node] : catalog.nodes) {
+      const auto *object = scene.find(ref.id);
+      for (auto *parent = object->parent; parent; parent = parent->parent) {
+        const cells::Ref ancestor{cells::Resource::Object, parent->id};
+        if (!catalog.nodes.count(ancestor)) continue;
+        node.prerequisites.push_back(ancestor);
+        proposed[ref.id] = ancestor.id;
+        break;
+      }
+      // Reparenting can preserve the world matrix and all payload fields.
+      // Still advance the graph baseline before retiring the former parent.
+      const auto before = parents.find(ref.id), after = proposed.find(ref.id);
+      // A smaller replacement parent can fit without freeing any old cache
+      // bytes. Its children must resume even when release_epoch is unchanged.
+      const bool unblocked = deferred_children.count(ref.id) &&
+          (after == proposed.end() || (delivered.count(after->second) && !pressure.count(after->second)));
+      const bool reparented = (before == parents.end() ? 0 : before->second) !=
+                              (after == proposed.end() ? 0 : after->second);
+      if (unblocked || (delivered.count(ref.id) && reparented))
+        node.revision = observed.at(ref.id).version = serial;
+    }
     if (focus) {
       const auto [x, z] = *focus;
-      const auto center = cell(x, z);
-      request.ids.push_back(center);
-      catalog.members.try_emplace(cells::Scope{cells::Kind::Cell, center});
-      for (int dx = -1; dx <= 1; ++dx)
-        for (int dz = -1; dz <= 1; ++dz) {
-          const auto adjacent = cell(x + dx, z + dz);
-          if (adjacent != center && catalog.members.count({cells::Kind::Cell, adjacent}))
-            catalog.neighbors[center].push_back(adjacent);
-        }
+      request.ids.push_back(streaming::cell_id(x, z));
+      // Include empty intermediate cells so sparse terrain still has a
+      // two-hop retention ring. Only the first ring is prefetched.
+      for (int i = x - 1; i <= x + 1; ++i)
+        for (int j = z - 1; j <= z + 1; ++j)
+          neighborhood(catalog, i, j);
+    }
+    else if (scope == "selected") {
+      request.mode = streaming::Mode::Selected;
+      for (auto id : selected)
+        if (catalog.nodes.count({cells::Resource::Object, id})) request.ids.push_back(id);
+    }
+    else if (scope == "visible") {
+      request.mode = streaming::Mode::Visible;
+      for (const auto &entry : catalog.nodes) request.ids.push_back(entry.first.id);
+    }
+    else if (root) {
+      const bool room = scope == "room";
+      request.mode = room ? streaming::Mode::Room : streaming::Mode::Collection;
+      request.ids.push_back(root);
+      auto &members = catalog.members[{room ? cells::Kind::Room : cells::Kind::Collection, root}];
+      for (auto id : subtree) {
+        const cells::Ref ref{cells::Resource::Object, id};
+        if (catalog.nodes.count(ref)) members.push_back(ref);
+      }
     }
     else {
       for (const auto &entry : catalog.members) request.ids.push_back(entry.first.id);
@@ -295,6 +411,22 @@ struct AssetAdapter::State {
     }
     const bool retire = cursor >= plan.upsert.size();
     owner = retire ? plan.retire[cursor - plan.upsert.size()].id : plan.upsert[cursor].id;
+    const auto parent = proposed.find(owner);
+    if ((retire && keep.count(owner)) ||
+        (!retire && parent != proposed.end() &&
+         (blocked.count(parent->second) || pressure.count(parent->second) ||
+          !delivered.count(parent->second)))) {
+      failed(owner);
+      if (!retire && pressure.count(parent->second)) {
+        pressure[owner] = pressure.at(parent->second);
+        deferred_children.insert(owner);
+      }
+      else reconcile = true;
+      ++cursor;
+      retry = false;
+      return false;
+    }
+    deferred_children.erase(owner);
     GameObject *object = retire ? nullptr : scene.find(owner);
     Sample sample;
     const Mesh *mesh = object ? observe(*object, sample) : nullptr;
@@ -308,13 +440,16 @@ struct AssetAdapter::State {
     staged = mesh ? sample.fields : DeltaFields{};
     auto change = tracker.apply(u, staged, true);
     if (change.result != IdentityResult::Applied) return false;
+    // Reverting an over-budget edit to the acknowledged payload also
+    // clears pressure, even though it needs no new packet.
+    pressure.erase(owner);
     if (!change.changed) {
+      if (mesh) installed(owner);
       retry = false;
       ++cursor;
       return false;
     }
 
-    pressure.erase(owner);
     const assets::Delta *delta = nullptr;
     assets::Instance instance{sample.world, mesh ? (staged.collider == 2 ? "1" : "0") : "", {}};
     if (mesh && !(change.changed & ~(DeltaTransform | DeltaCollider))) {
@@ -322,7 +457,12 @@ struct AssetAdapter::State {
     }
     else if (!mesh || capture(*mesh, *object->mesh_renderer(), instance)) {
       delta = cache->stage(u, instance, true);
+      if (delta && mesh && cache->bytes() > budget) {
+        cache->cancel();
+        delta = nullptr;
+      }
       if (!delta && mesh) {
+        failed(owner);
         pressure[owner] = cache->release_epoch();
         ++cursor;
         retry = false;
@@ -340,6 +480,7 @@ struct AssetAdapter::State {
       delta = cache->stage(u, {});
     }
     if (!delta) {
+      failed(owner);
       retry = false;
       ++cursor;
       return false;
@@ -348,6 +489,7 @@ struct AssetAdapter::State {
       auto packet = envelope(binding, *delta, change, *cache);
       if (packet.size() > TransferLimits{}.chunk) {
         cache->cancel();
+        failed(owner);
         ++cursor;
         return false;
       }
@@ -372,6 +514,40 @@ AssetAdapter::~AssetAdapter() = default;
 AssetAdapter::AssetAdapter(AssetAdapter &&) noexcept = default;
 AssetAdapter &AssetAdapter::operator=(AssetAdapter &&) noexcept = default;
 
+bool AssetAdapter::configure(const presets::Preset &preset, size_t cache_limit)
+{
+  auto &s = *state_;
+  if (pending() || (s.cache && s.cache->bytes() > cache_limit)) return false;
+  int x = 0, z = 0;
+  const auto &mode = preset.scope;
+  if (mode == "cell") {
+    if (!streaming::cell_coordinates(preset.scope_id, x, z)) return false;
+  }
+  else if (mode == "room" || mode == "collection") {
+    if (!preset.scope_id) return false;
+  }
+  else if (preset.scope_id || (mode != "scene" && mode != "visible" && mode != "selected"))
+    return false;
+  s.rescope();
+  s.scope = mode;
+  s.root = preset.scope_id;
+  s.focus.reset();
+  if (mode == "cell") s.focus = {x, z};
+  if (s.budget != cache_limit) {
+    s.budget = cache_limit;
+    if (!s.pressure.empty()) s.reconcile = true;
+    s.pressure.clear();
+  }
+  return true;
+}
+
+void AssetAdapter::selection(const std::vector<uint64_t> &ids)
+{
+  if (pending() || state_->selected == ids) return;
+  state_->rescope();
+  state_->selected = ids;
+}
+
 void AssetAdapter::focus(int x, int z)
 {
   if (x >= -1000000 && x <= 1000000 && z >= -1000000 && z <= 1000000)
@@ -385,11 +561,15 @@ bool AssetAdapter::tick(Scene &scene, const LightingData *, const Offer &offer, 
                         net::Server &, int client, TransferQueue *queue)
 {
   if (!matches(state_->binding, b) || client != state_->client) {
-    const auto focus = state_->focus;
-    state_ = std::make_unique<State>();
+    auto previous = std::make_unique<State>();
+    previous.swap(state_);
     state_->binding = b;
     state_->client = client;
-    state_->focus = focus;
+    state_->focus = previous->focus;
+    state_->scope = previous->scope;
+    state_->root = previous->root;
+    state_->budget = previous->budget;
+    state_->selected = std::move(previous->selected);
   }
   if (!queue || pending() || offer.peer != b.peer || !matches(b, b) ||
       !check(offer, "assets", 1).supported || !check(offer, "ack", 1).supported ||
@@ -408,8 +588,14 @@ bool AssetAdapter::ack(const Json &line)
       !matches(s.binding, {line["peer"].str, line["scene"].str, line["session"].str}))
     return false;
   if (line["status"].str == "applied") {
-    if (s.staged.contributes_gi) s.delivered[s.owner] = s.staged;
-    else s.delivered.erase(s.owner);
+    if (s.staged.contributes_gi) {
+      s.delivered[s.owner] = s.staged;
+      s.installed(s.owner);
+    }
+    else {
+      s.delivered.erase(s.owner);
+      s.parents.erase(s.owner);
+    }
     s.cache->commit();
     s.retry = false;
     ++s.cursor;
@@ -419,6 +605,7 @@ bool AssetAdapter::ack(const Json &line)
     // Retry once with a fresh revision. A consistently rejected object must
     // not starve unrelated cells. Keep the last acknowledged baseline.
     if (s.retry) {
+      s.failed(s.owner);
       ++s.cursor;
       s.reconcile = true;
     }

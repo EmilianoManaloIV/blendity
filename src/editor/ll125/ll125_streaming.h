@@ -12,6 +12,10 @@ namespace bl::ll125::streaming {
 using cells::Id;
 using cells::Ref;
 
+// World XZ coordinates divided by 32 and rounded down. Zero is invalid.
+Id cell_id(int x, int z);
+bool cell_coordinates(Id id, int &x, int &z);
+
 enum class Mode { Selected, Visible, Collection, Room, Cells };
 struct Request {
   Mode mode;

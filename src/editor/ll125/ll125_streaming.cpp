@@ -3,6 +3,19 @@
 #include <utility>
 
 namespace bl::ll125::streaming {
+Id cell_id(int x, int z) {
+  if (x < -1000000 || x > 1000000 || z < -1000000 || z > 1000000) return 0;
+  return (Id(x + 1000001) << 32) + Id(z + 1000002);
+}
+
+bool cell_coordinates(Id id, int &x, int &z) {
+  const Id hi = id >> 32, lo = id & 0xffffffffu;
+  if (!hi || hi > 2000001 || lo < 2 || lo > 2000002) return false;
+  x = int(hi) - 1000001;
+  z = int(lo) - 1000002;
+  return true;
+}
+
 namespace {
 
 // Bound work as well as unique outputs when many scopes repeat the same refs.
