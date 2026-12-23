@@ -1,5 +1,7 @@
 # Blendity Live Link for Blender
 
+[First sync, lighting presets, recovery and downgrade](../../docs/guides/live-link-125.md#blender)
+
 An add-on that keeps a collection of the open Blender scene in step with the scene open in Blendity, as you work
 (task 0173; the protocol is [docs/LIVELINK.md](../../docs/LIVELINK.md)). One way: Blendity is the source.
 

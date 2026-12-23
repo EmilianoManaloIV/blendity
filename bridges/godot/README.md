@@ -1,5 +1,7 @@
 # Blendity Live Link for Godot
 
+[First sync, lighting presets, recovery and downgrade](../../docs/guides/live-link-125.md#godot)
+
 A Godot 4.2+ editor add-on that keeps nodes in the edited scene in step with the scene open in Blendity, as you work
 (task 0276; the protocol is [docs/LIVELINK.md](../../docs/LIVELINK.md)). One way: Blendity is the source.
 

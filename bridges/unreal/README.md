@@ -1,5 +1,7 @@
 # Blendity Live Link for Unreal
 
+[First sync, lighting presets, recovery and downgrade](../../docs/guides/live-link-125.md#unreal)
+
 An Unreal Engine 5.3+ editor plugin (C++) that keeps actors in the open level in step with the scene open in Blendity,
 as you work (task 0277; the protocol is [docs/LIVELINK.md](../../docs/LIVELINK.md)). One way: Blendity is the source.
 

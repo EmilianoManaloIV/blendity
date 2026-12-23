@@ -1,5 +1,7 @@
 # Blendity Live Link for Unity
 
+[First sync, lighting presets, recovery and downgrade](../../docs/guides/live-link-125.md#unity)
+
 A Unity Editor package that keeps GameObjects in the open scene in step with the scene open in Blendity, as you work
 (task 0174; the protocol is [docs/LIVELINK.md](../../docs/LIVELINK.md)). One way: Blendity is the source.
 

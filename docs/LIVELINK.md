@@ -1,5 +1,7 @@
 # Live Link: blendity-livelink/1
 
+[First sync, lighting presets, recovery and downgrade](guides/live-link-125.md)
+
 Unity bridge 1.2.0 saves received geometry as native Unity mesh assets under
 `Assets/Blendity Live Link/Meshes/`. The receiver tracks one asset GUID per linked object and LOD
 in the saved scene. Full mesh messages update that asset and vertex changes are saved after settling.
