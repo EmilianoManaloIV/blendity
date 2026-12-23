@@ -648,6 +648,42 @@ namespace Blendity.LiveLink.Tests
             "\"material\":\"\",\"layer\":0,\"mask\":4294967295,\"trigger\":false}";
 
         [Test]
+        public void ColliderSetDefaultMaskUsesProjectRulesWithoutOverridingThem()
+        {
+            // The disposable replay scene may already have a restricted matrix (e.g. VRChat).
+            const int blocked = 5;
+            bool wasIgnored = Physics.GetIgnoreLayerCollision(0, blocked);
+            try
+            {
+                if (!wasIgnored) Physics.IgnoreLayerCollision(0, blocked, true);
+                var a = new LiveLinkApplier();
+                MakeObject(a, 868, "Layer defaults");
+                var owner = a.Objects[868];
+                Apply(a, SetHeader + "1" + SetBody + Jamb + "]}");
+                var box = owner.GetComponentsInChildren<BoxCollider>().Single();
+                Assert.IsTrue(box.enabled && box.gameObject.activeInHierarchy);
+                Assert.IsFalse(box.isTrigger);
+                Assert.AreEqual(0, box.gameObject.layer);
+                Assert.AreEqual(0, box.includeLayers.value);
+                Assert.AreEqual(0, box.excludeLayers.value);
+                Assert.IsTrue(Physics.GetIgnoreLayerCollision(0, blocked));
+                Physics.SyncTransforms();
+                var center = box.bounds.center;
+                Assert.IsTrue(box.Raycast(new Ray(center + Vector3.up * 5, Vector3.down), out _, 10));
+                Apply(a, SetHeader + "2" + SetBody + Jamb.Replace("false", "true") + "]}");
+                Assert.IsTrue(owner.GetComponentsInChildren<BoxCollider>().Single().isTrigger);
+                Apply(a, SetHeader + "3" + SetBody + Jamb.Replace("4294967295", "32") + "]}");
+                Assert.IsEmpty(owner.GetComponentsInChildren<BoxCollider>(true));
+                Assert.IsTrue(Physics.GetIgnoreLayerCollision(0, blocked));
+            }
+            finally
+            {
+                if (!wasIgnored) Physics.IgnoreLayerCollision(0, blocked, false);
+            }
+        }
+
+
+        [Test]
         public void LargeCompoundReplacesEveryPartAndRetiresAsOneSet()
         {
             StringAssert.Contains("\"parts\":65535", Encoding.UTF8.GetString(LiveLinkDiscovery.Hello("Unity")));

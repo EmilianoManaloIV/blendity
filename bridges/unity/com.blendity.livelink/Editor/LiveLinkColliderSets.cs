@@ -100,10 +100,12 @@ namespace Blendity.LiveLink
                     child.SetParent(owner.transform, false);
                     RequireSet(child.parent == owner.transform, "cannot attach part");
                 }
-                CheckInstalledSet(owner);
+                var counts = CheckInstalledSet(owner);
                 installedSets.Add(owner);
                 volumeSources[id] = j.GetString("source");
-                Debug.Log(label + "applied");
+                Debug.Log(label + "applied in " + owner.scene.name + " on " + owner.name +
+                    ": " + parts.Count + " parts, " + counts.boxes + " BoxCollider, " +
+                    counts.active + " active solid boxes, " + counts.triggers + " trigger boxes", owner);
             }
             catch (System.Exception e)
             {
@@ -129,8 +131,9 @@ namespace Blendity.LiveLink
                     "nonuniform round shape");
         }
 
-        static void CheckInstalledSet(GameObject owner)
+        static (int boxes, int active, int triggers) CheckInstalledSet(GameObject owner)
         {
+            int boxes = 0, active = 0, triggers = 0;
             foreach (Transform child in owner.transform)
             {
                 var marker = child.GetComponent<BlendityPart>();
@@ -138,10 +141,17 @@ namespace Blendity.LiveLink
                 var collider = marker.GeneratedCollider;
                 RequireSet(collider && !collider.attachedRigidbody && !collider.attachedArticulationBody,
                     "missing collider or nonstatic owner");
+                if (collider is BoxCollider)
+                {
+                    ++boxes;
+                    if (collider.isTrigger) ++triggers;
+                    else if (collider.enabled && child.gameObject.activeInHierarchy) ++active;
+                }
                 CheckPartMatrix(child.localToWorldMatrix, collider is SphereCollider || collider is CapsuleCollider);
                 if (marker.GeneratedHull && child.gameObject.activeInHierarchy)
                     RequireSet(collider.bounds.size.sqrMagnitude > 0, "convex cooking failed");
             }
+            return (boxes, active, triggers);
         }
 
         // Transform-only updates can change a descendant's effective scale without a new set.
@@ -185,9 +195,14 @@ namespace Blendity.LiveLink
             double l = p.GetNumber("layer", -1), m = p.GetNumber("mask", -1);
             RequireSet(l >= 0 && l <= 31 && (int)l == l && m >= 0 && m <= uint.MaxValue && (uint)m == m,
                 "invalid layer or mask");
-            for (int i = 0; i < 32; ++i)
-                RequireSet(((uint)m & (1u << i)) == 0 || !Physics.GetIgnoreLayerCollision((int)l, i),
-                    "project layer matrix excludes requested collisions");
+            // The wire default imposes no extra exclusions. Unity still applies its project
+            // matrix (including VRChat's reserved layers). Never force-enable ignored pairs.
+            if ((uint)m != uint.MaxValue)
+            {
+                for (int i = 0; i < 32; ++i)
+                    RequireSet(((uint)m & (1u << i)) == 0 || !Physics.GetIgnoreLayerCollision((int)l, i),
+                        "project layer matrix excludes requested collisions");
+            }
             string key = p.GetString("material");
             Surface surface = key.Length == 0 ? null : ResolveSurface(key);
             var marker = MakeCollider(stage, p, true);
