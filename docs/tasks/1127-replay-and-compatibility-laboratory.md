@@ -36,3 +36,13 @@ On 439a18a3, py -3 -B tools/ll125/replay/test_lab.py passed six CPU tests.
 Independent testing found stale binding reuse after owner ID recycling. Retiring
 seen tokens passed independent retest and read-only review. Hub still needs
 real negotiated pairs, local override persistence, editor and CI evidence.
+
+## Joined Godot readback (j1127)
+Approved by Hub on 0a5b077c5. Add tools/ll125/live/readback/godot* and
+a scratch-only callsite patch for the j1130 campaign. Read actual applied
+Godot nodes at each of five checkpoints. Separate survivor and deletion
+target, record native mesh, UV2, material, light, camera, group, session,
+time, observation order and unmanaged control. Preserve original probe fields.
+Coordinate canonical comparison with j1124. Never infer missing receiver
+measurements from stage or sender data. Test patch application and failure
+paths with CPU scripts. Hub owns execution, normalization and verify.py.
