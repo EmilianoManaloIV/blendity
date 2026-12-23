@@ -229,7 +229,7 @@ namespace Blendity.LiveLink
             return SessionState.GetString(StampKey(id, component), "") == EditorJsonUtility.ToJson(component);
         }
 
-        partial void Offer1094(Dictionary<string, int> features) { features["lights"] = 1; features["probes"] = 1; }
+        partial void Offer1094(Dictionary<string, int> features) { features["lights"] = 1; features["probes"] = 1; features["environment"] = 1; }
 
         partial void Inspect1094()
         {

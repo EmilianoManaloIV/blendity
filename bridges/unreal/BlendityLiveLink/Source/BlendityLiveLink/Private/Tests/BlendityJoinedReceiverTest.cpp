@@ -86,7 +86,7 @@ bool FBlendityJoinedReceiver::RunTest(const FString&)
 		}
 		const auto& Offer = M.json["ll125"].str;
 		if (Offer.rfind("1|", 0) != 0 || Offer.find('|', 2) == std::string::npos) return {};
-		for (const char* Key : {"ack=1", "lights=1", "probes=1", "materials=1", "edits=1"})
+		for (const char* Key : {"ack=1", "lights=1", "environment=1", "probes=1", "materials=1", "edits=1"})
 			TestTrue(TEXT("joined capability"), Offer.find(Key) != std::string::npos);
 		return Offer.substr(2, Offer.find('|', 2) - 2);
 	};

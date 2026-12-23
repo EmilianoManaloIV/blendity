@@ -179,7 +179,7 @@ static func panorama(texture: Texture2D, strength: float) -> Sky:
 
 
 func ll125_features(_renderer: String) -> Dictionary:
-	return {"lights": 1, "probes": 1}
+	return {"lights": 1, "probes": 1, "environment": 1}
 
 
 func ll125_reset() -> void:

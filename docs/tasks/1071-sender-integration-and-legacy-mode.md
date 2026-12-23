@@ -43,3 +43,7 @@ Joined sender on 48a814e1 consumes 1074 bounded inbound lines, 1073 asset stagin
 
 ### Original isolated candidate
 The candidate uses 1063 offers, 1074 queues, 1076 completed bake keys and 1079 lighting descriptors. Review identified stale probe revisions and missing retirement. Probe delivery now requires explicit lifecycle support and sends matching body and envelope revisions. Independent tests include a late hello, paused queue, stale binding, probe movement and removal. The 1127 CPU reader parsed three sample lines under three fragment patterns and rejected truncation. Joined native execution, slow readers, legacy groups, timings and CI remain Hub checks. No application acknowledgement, automatic reverse edits or persistent identity from transient scenes.
+
+## Joined receiver capability check
+
+Have Unity, Godot and Unreal explicitly offer environment previews alongside their light handlers. Require real gallery receipts, inspect unsupported cases separately and keep legacy traffic unchanged. Verify the Unreal handshake and validate all four recorded client offers before counting coverage.

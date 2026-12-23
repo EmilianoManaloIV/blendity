@@ -472,6 +472,7 @@ static void Receive(FBlendityLinkApplier& Link, const blendity_link::Message& Me
 
 // 1071 v4 uses probes as a capability flag. Delivery stays on the lights envelope.
 static void CapabilityOnly(FBlendityLinkApplier&, const blendity_link::Message&) {}
+static const bool EnvironmentCapability = FBlendityLinkApplier::RegisterFeature("environment", 1, CapabilityOnly);
 static const bool ProbeCapability = FBlendityLinkApplier::RegisterFeature("probes", 1, CapabilityOnly);
 static const bool Registered = FBlendityLinkApplier::RegisterFeature("lights", 1, Receive, Reset);
 
