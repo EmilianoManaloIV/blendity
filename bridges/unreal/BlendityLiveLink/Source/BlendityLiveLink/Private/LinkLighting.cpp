@@ -269,6 +269,8 @@ static bool Emitters(UWorld& World, const Json& Lights, FBatch& Next, FString& N
 
 static bool Probe(UWorld& World, const Json& J, FBatch& Next, FString& Notes)
 {
+	if (J.has("retire"))
+		return J["retire"].boolean(); // Empty replacement retires only the selected kind.
 	FTransform Eye;
 	if (!Frame(J, Eye) || !Triple(J["center"], -1.e8, 1.e8) || !Triple(J["size_m"], 1.e-4, 1.e6) ||
 		!Code(J["kind"], 1))
@@ -394,7 +396,7 @@ static void Receive(FBlendityLinkApplier& Link, const blendity_link::Message& Me
 	}
 	uint64 PlacementRevision;
 	if (Type == "probe" && (Body["owner"].str != J["owner"].str ||
-		!Decimal(Body["revision"], PlacementRevision) || !PlacementRevision))
+		!Code(Body["kind"], 1) || !Decimal(Body["revision"], PlacementRevision) || PlacementRevision != Revision))
 	{
 		UE_LOG(LogTemp, Warning, TEXT("Blendity probe owner or placement revision invalid."));
 		return;
@@ -462,6 +464,9 @@ static void Receive(FBlendityLinkApplier& Link, const blendity_link::Message& Me
 		UE_LOG(LogTemp, Warning, TEXT("Blendity %s.%s"), *Key, *Notes);
 }
 
+// 1071 v4 uses probes as a capability flag. Delivery stays on the lights envelope.
+static void CapabilityOnly(FBlendityLinkApplier&, const blendity_link::Message&) {}
+static const bool ProbeCapability = FBlendityLinkApplier::RegisterFeature("probes", 1, CapabilityOnly);
 static const bool Registered = FBlendityLinkApplier::RegisterFeature("lights", 1, Receive, Reset);
 
 static void RemoveOwner(FGroups& Groups, int64 Owner)
@@ -558,6 +563,27 @@ bool FBlendityLightingConversion::RunTest(const FString&)
 		Send(5, Spot);
 		Legacy("delete", R"({"id":42})");
 		TestFalse(TEXT("deletion retires owner"), Groups.Contains(TEXT("lights_42")));
+		auto SendProbe = [&](int32 Revision, int32 Kind, bool Retire)
+		{
+			const std::string Rev = std::to_string(Revision);
+			const std::string Line = R"({"t":"ll125_lights","v":1,"owner":"42","revision":")" + Rev +
+				R"(","body":{"type":"probe","owner":"42","revision":")" + Rev + R"(","kind":)" + std::to_string(Kind) +
+				(Retire ? R"(,"retire":true}})" :
+				R"(,"position":[1,2,3],"forward":[0,0,1],"up":[0,1,0],"center":[3,2,3],"size_m":[6,4,8],"blend_m":1,"intensity":1}})");
+			blendity_link::Message Msg;
+			if (blendity_link::parse_json(Line.data(), Line.size(), Msg.json))
+				Receive(Link, Msg);
+		};
+		AActor* Authored = World->SpawnActor<ABoxReflectionCapture>();
+		SendProbe(6, 1, false);
+		auto& Boxes = Groups.FindOrAdd(TEXT("probe_42")).Actors;
+		TWeakObjectPtr<AActor> Box = Boxes.Num() ? Boxes[0].Get() : nullptr;
+		TestTrue(TEXT("reflection placement"), Box.IsValid() && Box->GetActorLocation().Equals(FVector(300,300,200)));
+		SendProbe(7, 0, true);
+		SendProbe(6, 1, true);
+		TestTrue(TEXT("other kind and stale retirement preserve box"), Box.IsValid());
+		SendProbe(8, 1, true);
+		TestTrue(TEXT("retire managed reflection only"), !Box.IsValid() && IsValid(Authored));
 		Reset(Link);
 		TestFalse(TEXT("session cleared"), Sessions().Contains(&Link));
 	}
