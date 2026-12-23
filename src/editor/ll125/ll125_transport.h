@@ -11,6 +11,10 @@ namespace bl::net { class Server; }
 
 namespace bl::ll125 {
 
+// Framing and current session only. The dispatcher must check negotiated
+// capabilities, outstanding receipts and edit permissions separately.
+bool valid_return_line(const std::string &line, const Binding &active);
+
 struct TransferLimits {
   size_t bytes = 64u << 20, jobs = 64, chunk = 65536;
 };

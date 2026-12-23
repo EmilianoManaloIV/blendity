@@ -2,6 +2,11 @@
 #include "ll125_transport.h"
 #include "../../core/net_server.h"
 
+#include "../../core/json.h"
+
+#include <charconv>
+#include <cstring>
+#include <set>
 #include <algorithm>
 #include <array>
 #include <iterator>
@@ -9,6 +14,118 @@
 
 namespace bl::ll125 {
 namespace {
+
+// Same strict lexical checks as the private hello reader in
+// scene/ll125/ll125_protocol.cpp, with the larger return-line ceiling.
+bool utf8(const std::string &s) {
+  for (size_t i = 0; i < s.size();) {
+    unsigned c = (unsigned char)s[i++];
+    if (c < 128) continue;
+    if (c < 194 || c > 244) return false;
+    int n = c < 224 ? 1 : c < 240 ? 2 : 3;
+    unsigned code = c & (63u >> n);
+    for (int j = 0; j < n; ++j) {
+      if (i == s.size() || (s[i] & 192) != 128) return false;
+      code = code * 64 + (s[i++] & 63);
+    }
+    if ((n == 2 && code < 2048) || (n == 3 && code < 65536) ||
+        (code >= 0xd800 && code <= 0xdfff) || code > 0x10ffff) return false;
+  }
+  return true;
+}
+
+bool unicode_unit(const std::string &s, size_t &i, unsigned &code) {
+  if (s.size() - i < 4) return false;
+  const char *end = s.data() + i + 4;
+  auto r = std::from_chars(s.data() + i, end, code, 16);
+  i += 4;
+  return r.ec == std::errc() && r.ptr == end;
+}
+
+bool quoted(const std::string &s, size_t &i) {
+  while (i < s.size() && s[i] != '"') {
+    if ((unsigned char)s[i] < 32) return false;
+    if (s[i++] != '\\') continue;
+    if (i == s.size() || !s[i] || !std::strchr("\"\\/bfnrtu", s[i])) return false;
+    if (s[i++] != 'u') continue;
+    unsigned code;
+    if (!unicode_unit(s, i, code) || (code >= 0xdc00 && code <= 0xdfff)) return false;
+    if (code < 0xd800 || code >= 0xdc00) continue;
+    if (s.compare(i, 2, "\\u")) return false;
+    i += 2;
+    if (!unicode_unit(s, i, code) || code < 0xdc00 || code > 0xdfff) return false;
+  }
+  if (i == s.size()) return false;
+  ++i;
+  return true;
+}
+
+// Bound the tree before allocation. The shared reader accepts some non-JSON tokens and
+// truncated containers, so require complete delimiters, valid escapes and JSON numbers here.
+bool tokens(const std::string &s) {
+  if (!utf8(s)) return false;
+  int depth = 0;
+  auto digit = [&](size_t i) { return i < s.size() && s[i] >= '0' && s[i] <= '9'; };
+  for (size_t i = 0; i < s.size();) {
+    char c = s[i++];
+    if (c == '\r' && i == s.size()) continue;
+    if (c == ' ' || c == '\t') continue;
+    if (c == '{' || c == '[') {
+      if (++depth > 10) return false;
+    } else if (c == '}' || c == ']') {
+      if (--depth < 0) return false;
+    } else if (c == '"') {
+      if (!quoted(s, i)) return false;
+    } else if (c == '-' || digit(i - 1)) {
+      if (c != '-') --i;
+      if (!digit(i)) return false;
+      if (s[i] == '0') {
+        if (digit(++i)) return false;
+      } else while (digit(i)) ++i;
+      if (i < s.size() && s[i] == '.') {
+        if (!digit(++i)) return false;
+        while (digit(i)) ++i;
+      }
+      if (i < s.size() && (s[i] == 'e' || s[i] == 'E')) {
+        ++i;
+        if (i < s.size() && (s[i] == '+' || s[i] == '-')) ++i;
+        if (!digit(i)) return false;
+        while (digit(i)) ++i;
+      }
+    } else if (c == 't' && !s.compare(i, 3, "rue")) i += 3;
+    else if (c == 'f' && !s.compare(i, 4, "alse")) i += 4;
+    else if (c == 'n' && !s.compare(i, 3, "ull")) i += 3;
+    else if (c != ',' && c != ':') return false;
+  }
+  return depth == 0;
+}
+
+bool unique(const Json &j) {
+  std::set<std::string> keys;
+  if (j.str.find('\0') != std::string::npos) return false;
+  for (const auto &kv : j.obj)
+    if (kv.first.find('\0') != std::string::npos || !keys.insert(kv.first).second || !unique(kv.second)) return false;
+  for (const auto &v : j.arr) if (!unique(v)) return false;
+  return true;
+}
+
+bool parse(const std::string &line, Json &j) {
+  if (line.empty() || line.size() > 4096 || !tokens(line)) return false;
+  JsonParser p{line.data(), line.data() + line.size()};
+  j = p.value();
+  p.ws();
+  return p.ok && p.p == p.e && j.type == Json::Obj && unique(j);
+}
+
+bool feature_name(const std::string &s) {
+  if (s.empty() || s.size() > 32) return false;
+  for (char c : s) {
+    if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) continue;
+    if (c == '_' || c == '-' || c == '.' || c == ':') continue;
+    return false;
+  }
+  return true;
+}
 
 uint32_t checksum(const std::string &data, uint32_t previous = 0) {
   static constexpr auto table = [] {
@@ -52,6 +169,25 @@ bool decode(const TransferChunk &part, std::string &out) {
 }
 
 }  // namespace
+
+bool valid_return_line(const std::string &line, const Binding &active) {
+  Json j;
+  if (!parse(line, j) || j["v"].number() != 1 || !feature_name(j["feature"].str) ||
+      !matches(active, {j["peer"].str, j["scene"].str, j["session"].str})) return false;
+  for (const auto &field : j.obj) {
+    if (field.first == "bin" || (field.first == "version" && field.second.number() != 1)) return false;
+  }
+  if (j["t"].str == "ll125_proposal")
+    return j["feature"].str == "edits" && j["kind"].str == "proposal" && j["changes"].size() > 0;
+  if (j["t"].str != "ll125_ack" || j["owner"].str.empty() ||
+      (j["status"].str != "applied" && j["status"].str != "rejected")) return false;
+  const auto &revision = j["revision"].str;
+  if (revision.empty() || revision.front() == '0') return false;
+  uint64_t number;
+  const auto end = revision.data() + revision.size();
+  auto r = std::from_chars(revision.data(), end, number);
+  return r.ec == std::errc() && r.ptr == end;
+}
 
 std::string TransferChunk::line() const {
   const auto &c = cursor;

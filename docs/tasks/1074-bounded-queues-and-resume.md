@@ -41,3 +41,22 @@ in tree 84a73ce86030bd16db34501164f33b8eddd92ad2. CPU reference vectors
 points and corruption rejection. The changelog check passed 87 fragments.
 Hub native group, mixed peers, editor stress and CI remain pending. Resume requires
 retained receiver evidence. Restart session-bound inner messages on reconnect.
+
+## Joined integration on 48a814e1
+Approved Hub assignment j1074 extends this task to inbound acknowledgements and
+return proposals. See C:/blab/p125/samples/j1071.md and j1074.md. Preserve
+the legacy hello and drain-only mode. Enable a per-connection LF channel at
+session announcement, cap each line at 4096 bytes and queued data at 64 lines
+and 128 KiB. Drop stale partial data on reset. Fail closed on overflow.
+Validate JSON, envelope and binding before dispatch. Sessions owns capability,
+receipt and edit authorization. Test fragmented and combined input, queue
+pressure, reset, invalid frames and old peers. Hub retains native slots.
+
+### Joined outcome
+Independent /root/joined_tests added three cases for ll125_1074. Independent
+/root/joined_review found no blockers on tree 803bacbefa761e3e2abadcfefc93ad502bba68ae.
+The CPU fixture script D:/blab/p125/s1074/check.py matched the ACK sample
+and Unity proposal fields and decoded all 370 split points of the paired LF
+stream. Native loopback, overflow, mixed-peer and live application checks
+await Hub slots. A peer exceeding the undrained limit disconnects. Measure
+actual ACK bursts in the joined scene tests.
