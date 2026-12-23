@@ -119,6 +119,16 @@ def _collider_preview(child, collection):
             and child.empty_display_type in ("CUBE", "SPHERE") and child.hide_render)
 
 
+def _replace_materials(mesh, materials):
+    # Clearing slots resets even indices assigned before the first material existed.
+    indices = np.empty(len(mesh.polygons), dtype=np.int32)
+    mesh.polygons.foreach_get("material_index", indices)
+    mesh.materials.clear()
+    for material in materials:
+        mesh.materials.append(material)
+    mesh.polygons.foreach_set("material_index", indices)
+
+
 class Applier:
     def __init__(self, scene):
         self.scene = scene
@@ -458,9 +468,7 @@ class Applier:
             return
         if me.users > 1 or (mesh_assets and mesh_assets.preserve_materials(obj)):
             return
-        me.materials.clear()
-        for m in mats:
-            me.materials.append(m)
+        _replace_materials(me, mats)
         if mesh_assets:
             mesh_assets.remember_materials(obj)
         self._lod_materials(obj)  # (round 380: its levels wear the same)
@@ -773,9 +781,7 @@ class Applier:
         for lv in [c for c in obj.children if c.get("blendity_lod_level")]:
             if not _owned(lv, self.collection) or lv.data.users > 1:
                 continue
-            lv.data.materials.clear()
-            for m in obj.data.materials:
-                lv.data.materials.append(m)
+            _replace_materials(lv.data, obj.data.materials)
 
     def on_vg1(self, msg, att):
         if att:
