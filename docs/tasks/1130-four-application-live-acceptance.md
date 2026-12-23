@@ -92,3 +92,5 @@ Before new build authorization integrate the five joined readbacks and
 verified camera staging. Require actual source and receiver state, native
 local controls, timestamps, bridge provenance and relay checks. Keep mismatches
 visible. CPU-only staging and checks until Hub assigns further slots.
+Mansion on ea3b5263e exposed uninitialized padding in Unreal render UV slots. Bound reads by the kept native mesh description, retain raw slot count and reject missing descriptions or channels. Rebuild the disposable probe and repeat in a fresh project.
+The actual LL1130 point color is (1, .957, .839) with unit peak. Require that observed tint and an applied photometry ID before inverting watts for that fixture. Rerun from fresh projects.

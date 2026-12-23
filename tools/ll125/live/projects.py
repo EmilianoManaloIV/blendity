@@ -11,6 +11,43 @@ HERE = Path(__file__).resolve().parent
 PROBES = HERE / "probes"
 
 
+def limit_channels(probe):
+    """Fast-built transient UE meshes can reserve uninitialized render UV slots."""
+    code = probe.read_text(encoding="utf8")
+    for old, new in (
+        ('#include "StaticMeshResources.h"', '#include "StaticMeshResources.h"\n#include "StaticMeshAttributes.h"'),
+        ("Geometry(FRow Out, AActor* Box", "Geometry(FRow Out, const FBlendityLinkApplier& Link, AActor* Box"),
+        ("Geometry(Out, Box,", "Geometry(Out, Link, Box,"),
+        ("const uint32 Count = Positions.GetNumVertices();", """const uint32 Count = Positions.GetNumVertices();
+        const auto Desc = Link.Descriptions.FindRef(Id);
+        if (!Desc.IsValid()) return;
+        const FStaticMeshConstAttributes Attributes(*Desc);
+        const auto Coords = Attributes.GetVertexInstanceUVs();
+        if (!Coords.IsValid()) return;
+        const int32 Channels = Coords.GetNumChannels();
+        Out->SetNumberField(TEXT("renderSlots"), UV.GetNumTexCoords());
+        if (Channels < 1 || uint32(Channels) > UV.GetNumTexCoords()) return;"""),
+        ("if (UV.GetNumTexCoords() < 2)", "if (Channels < 2)"),
+        ('TEXT("channels"), UV.GetNumTexCoords()', 'TEXT("channels"), Channels'),
+    ):
+        if code.count(old) != 1:
+            raise ValueError("unrecognized Unreal readback: " + old)
+        code = code.replace(old, new)
+    probe.write_text(code, encoding="utf8")
+
+
+def point_tint(probe):
+    """The campaign point is warm, with unit peak and no temperature multiplier."""
+    code = probe.read_text(encoding="utf8")
+    old = 'if native["light_color"] == [1, 1, 1]:'
+    if code.count(old) != 1:
+        raise ValueError("unrecognized Blender point conversion")
+    code = code.replace(old, 'if all(math.isclose(c, t, abs_tol=1e-6) for c, t in '
+                        'zip(native["light_color"], (1, .957, .839), strict=True)):')
+    probe.write_text(code.replace("white, untinted", "warm").replace("white candela", "unit peak candela"),
+                     encoding="utf8")
+
+
 def prepare(repo, base):
     def git(*args):
         return subprocess.check_output(["git", "-C", repo, *args], text=True).strip()
@@ -50,7 +87,9 @@ def prepare(repo, base):
         shutil.copyfile(PROBES / name, base / name)
     vg.write(base / "probe_revision.h", f'#define PROBE_REVISION "{revision}"\n')
     shutil.copyfile(live / "readback/blender_readback.py", base / "blender_readback.py")
+    point_tint(base / "blender_readback.py")
     stage_unreal(base)
+    limit_channels(plugin / "HubObserve.cpp")
     vg.write(base / "sender.version", (repo / "VERSION").read_text().strip())
     if git("rev-parse", "HEAD") != revision:
         raise ValueError("revision changed while copying")

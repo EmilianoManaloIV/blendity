@@ -2,6 +2,7 @@
 """Produce the 1130 verification inputs from independent native captures."""
 import argparse
 import json
+import math
 from pathlib import Path
 
 from native import check
@@ -13,6 +14,16 @@ def write(path, value):
         json.dump(value, stream, allow_nan=False, indent=2)
 
 
+def check_photometry(row):
+    native = row["native"]
+    require(native.get("inverse") == "unit peak candela = W * 683 / (4 pi)" and
+            native.get("light_type") == "POINT" and
+            all(math.isclose(c, t, abs_tol=1e-6) for c, t in
+                zip(native["light_color"], (1, .957, .839), strict=True)) and
+            math.isclose(row["measurements"]["intensity"], native["energy"] * 683 / (4 * math.pi)),
+            "Blender warm point photometry missing or inconsistent")
+
+
 def samples(folder, app):
     from readback.source import state
     rows, events = [], []
@@ -20,6 +31,8 @@ def samples(folder, app):
         if app == "blender" and stage == "isolated":
             continue
         row = read(folder / f"{app}{index}.json")
+        if app == "blender":
+            check_photometry(row)
         if app == "unity":
             require(row["connected"] is True, "Unity disconnected")
         if app == "godot":

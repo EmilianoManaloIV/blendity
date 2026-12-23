@@ -5,6 +5,7 @@ import unittest
 
 from audit_driver import require_applied
 from driver import inspect, commands
+from normalize import check_photometry
 
 
 class Guards(unittest.TestCase):
@@ -26,6 +27,10 @@ class Guards(unittest.TestCase):
                        {**applied, "environment/applied": 0}):
             with self.subTest(counts=counts), self.assertRaises(ValueError):
                 require_applied(counts, "blender-1")
+
+    def test_reject_legacy_photometry(self):
+        with self.assertRaises(ValueError):
+            check_photometry(dict(native=dict(inverse="legacy"), measurements=dict(intensity=2)))
 
     def test_headless_arguments_are_scoped(self):
         tools = dict.fromkeys(("blender", "godot", "unreal", "unity"), "unused")
