@@ -221,6 +221,10 @@ void draw_group_commands(Editor &editor, ui::Context &u, Recti r) {
   auto &state = editor_state(editor);
   auto &panel = state.commands;
   auto &model = editor.scene().volume_groups;
+  if (state.pick.scene_serial && state.pick.scene_serial != editor.scene().serial)
+    state.pick = {};
+  state.pick.scene = &editor.scene();
+  state.pick.scene_serial = editor.scene().serial;
   const Group *active = find_group(model, state.active);
   const Group *source = find_group(model, panel.source);
   const bool editable = editor.volume_editable();
@@ -305,7 +309,10 @@ void draw_group_commands(Editor &editor, ui::Context &u, Recti r) {
   panel.pending_revision = editor.volume_revision();
   panel.message = result.error;
   if (result.settings_conflict) panel.message = "Settings differ. Discard source settings?";
-  if (cmd.op == GroupOp::SelectAll && result.error.empty()) state.pick.members = result.selection;
+  if (cmd.op == GroupOp::SelectAll && result.error.empty()) {
+    state.pick.members = result.selection;
+    state.pick.rooms.clear();
+  }
   if (!result.changed) return;
   state.active = cmd.op == GroupOp::Delete ? 0 : result.group;
   if (cmd.op == GroupOp::Merge || (cmd.op == GroupOp::Delete && cmd.group == panel.source))
