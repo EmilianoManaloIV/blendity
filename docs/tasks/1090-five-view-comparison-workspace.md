@@ -30,3 +30,7 @@ Round fragment and Hub evidence.
 Local implementation on 439a18a3. The independent test engineer supplied four door fixtures and flagged RGB-only inputs. The independent reviewer caught an insufficient pan increment and clipped identities. Half-viewport steps, wrapped IDs and a distinct yellow silhouette marker passed repeat static review. Added linear foreground loss as a fifth case. Python arithmetic checked 4,935 normalized sample positions across 1x to 64x. py -3 tools/dev/changelog.py check passed. These checks do not execute native code.
 
 Interfaces read at 1068 888ba177, 1086 0a14a824 and 1089 fe704b27. See samples/1090.md and returns/1090.md under C:/blab/p125. The 1083 window hook exists in its working tree. Current-generation frame delivery, invalidation, native fixtures, real captures, clipboard, responsiveness, platform builds and CI await Hub integration. No installed or published head.
+
+## Joined UI sweep
+
+Add contextual help to the collapsed and expanded comparison controls. Preserve keyboard behavior and run the HCI live sweep without exceptions.

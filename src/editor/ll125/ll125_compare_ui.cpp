@@ -398,9 +398,12 @@ void draw_compare_ui(ui::Context &u, ui::Layout &lay, CompareWorkspace &w) {
   using Mode = CompareWorkspace::Mode;
   if (u.button(lay.row(), "Compare captures", w.open_))
     w.command("toggle");
-  if (w.open_ && u.button(lay.row(), u.clipboard_set ? "Copy JSON report" : "Clipboard unavailable") &&
-      u.clipboard_set)
-    w.command("copy");
+  u.tooltip("Show or hide the reference image and linked camera captures.");
+  if (w.open_) {
+    if (u.button(lay.row(), u.clipboard_set ? "Copy JSON report" : "Clipboard unavailable") && u.clipboard_set)
+      w.command("copy");
+    u.tooltip(u.clipboard_set ? "Copy the comparison report as JSON." : "This session has no clipboard service.");
+  }
   if (w.copy_) {
     w.copy_ = false;
     if (u.clipboard_set)
@@ -412,26 +415,27 @@ void draw_compare_ui(ui::Context &u, ui::Layout &lay, CompareWorkspace &w) {
   const int columns = std::clamp(width / std::max(1, u.px(86)), 1, 6);
   int col = 0;
   Recti row;
-  auto control = [&](const char *label, const char *action, bool active = false) {
+  auto control = [&](const char *label, const char *action, const char *hint, bool active = false) {
     if (!col)
       row = lay.row();
     const int stride = width / columns;
     Recti r{row.x + stride * col, row.y, std::max(1, stride - 2), row.h};
     if (u.button(r, label, active))
       w.command(action);
+    u.tooltip(hint);
     col = (col + 1) % columns;
   };
-  control("Zoom +", "zoom+");
-  control("Zoom -", "zoom-");
-  control("Left", "left");
-  control("Right", "right");
-  control("Up", "up");
-  control("Down", "down");
-  control("Normal", "normal", w.mode_ == Mode::Normal);
-  control("Wipe -", "wipe-");
-  control("Wipe +", "wipe+");
-  control("Heat", "heat", w.mode_ == Mode::Heat);
-  control("Reset", "reset");
+  control("Zoom +", "zoom+", "Zoom in on all captures.");
+  control("Zoom -", "zoom-", "Zoom out on all captures.");
+  control("Left", "left", "Pan left.");
+  control("Right", "right", "Pan right.");
+  control("Up", "up", "Pan up.");
+  control("Down", "down", "Pan down.");
+  control("Normal", "normal", "View captures without overlays.", w.mode_ == Mode::Normal);
+  control("Wipe -", "wipe-", "Move the comparison boundary left.");
+  control("Wipe +", "wipe+", "Move the comparison boundary right.");
+  control("Heat", "heat", "Highlight differences in color, depth and silhouette.", w.mode_ == Mode::Heat);
+  control("Reset", "reset", "Reset the comparison view.");
   u.label(lay.row(),
           std::to_string(w.zoom_) + "x  " +
               (w.mode_ == Mode::Wipe ? "Reference left " + std::to_string(w.wipe_ * 10) + "%" : "Shared zoom"));
