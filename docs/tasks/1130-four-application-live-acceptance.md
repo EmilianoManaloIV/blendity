@@ -73,3 +73,16 @@ It counted 760 material and 105 emitter applied receipts. Unreal accepted
 rejoins. Northlight, Freight and Festival had no group to toggle. Manual
 world, material, group, override, UV2, axis and gallery-specific checks remain
 open. These captures are partial evidence only. See the Hub j1130 return.
+
+## Coordinated native rerun 0a5b077c5
+Hub approved fresh isolated CPU headless projects and UE5.8 LobbyEditor
+with four parallel actions. Use the staged sender and preserve its source
+and stamp. Extend native inspections to report environment values, camera,
+light, mesh and volume-group state independently of acknowledgments.
+Compare baseline, edits and recovery. Expose missing or unsupported checks.
+
+All3 outcome on 0a5b077c5. All 190 snapshots and 50 connections verified.
+All 40 receiver-scene cells matched the measured native gradient, camera,
+light and retained vertex counts. Seven group-equipped scenes matched on
+all four apps. Three source scenes lacked groups. native.py exits 2 for
+those 12 gaps. No image or material fidelity claims.

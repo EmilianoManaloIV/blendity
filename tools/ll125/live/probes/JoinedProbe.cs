@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 using System;
 using System.IO;
+using System.Linq;
 using UnityEditor;
 using UnityEngine;
 using Blendity.LiveLink;
@@ -12,10 +13,18 @@ public static class JoinedProbe {
     [Serializable]
     class Row {
         public string session, material, version;
-        public float x, intensity, fov;
+        public float x, intensity, fov, strength;
         public int vertices;
+        public string ambient;
+        public float[] sky, equator, ground;
+        public string[] groups, beforePersist;
         public long ms;
         public bool victim;
+    }
+
+    static float[] Linear(Color source) {
+        Color c = source.linear;
+        return new[] { c.r, c.g, c.b };
     }
 
     public static void Start() {
@@ -41,11 +50,22 @@ public static class JoinedProbe {
         var camera = GameObject.Find("LL1130Camera")?.GetComponentInChildren<Camera>();
         var mesh = box.GetComponent<MeshFilter>()?.sharedMesh;
         var material = box.GetComponent<Renderer>()?.sharedMaterial;
+        string[] Groups() => Resources.FindObjectsOfTypeAll<BlendityVolumeGroup>()
+            .Where(g => g && g.gameObject.scene.IsValid())
+            .Select(g => g.GroupId + "=" + (g.Active ? "1" : "0")).OrderBy(id => id).ToArray();
+        var preview = Groups();
+        // Scratch scene only. Unity edit-mode previews intentionally leave triggers inert.
+        app.PersistVolumeGroups();
         var row = new Row {
             session = app.Session, x = Mathf.Abs(box.transform.localPosition.x),
             victim = GameObject.Find("LL1130Delete") != null, version = Application.unityVersion,
             intensity = light ? light.intensity : -1, fov = camera ? camera.fieldOfView : -1,
             vertices = mesh ? mesh.vertexCount : 0, material = material ? material.name : "",
+            ambient = RenderSettings.ambientMode.ToString(), strength = RenderSettings.ambientIntensity,
+            sky = Linear(RenderSettings.ambientSkyColor),
+            equator = Linear(RenderSettings.ambientEquatorColor),
+            ground = Linear(RenderSettings.ambientGroundColor),
+            groups = Groups(), beforePersist = preview,
             ms = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
         };
         File.WriteAllText(Path.Combine(root, "unity" + index + ".json"), JsonUtility.ToJson(row));

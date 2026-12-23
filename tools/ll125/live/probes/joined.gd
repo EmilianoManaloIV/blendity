@@ -14,6 +14,10 @@ func _initialize():
     if not client.connect_to(int(OS.get_environment("LL_PORT"))):
         quit(1)
 
+func linear_rgb(color: Color):
+    var c = color.srgb_to_linear()
+    return [c.r, c.g, c.b]
+
 func _process(_delta):
     if FileAccess.file_exists(folder + "done"):
         client.disconnect_link()
@@ -28,12 +32,33 @@ func _process(_delta):
             continue
         if node.name == "LL1130Box":
             row.x = abs(node.position.x)
+            if node is MeshInstance3D and node.mesh and node.mesh.get_surface_count() > 0:
+                row.vertices = node.mesh.surface_get_array_len(0)
+        if node.name == "LL1130Camera":
+            for child in node.get_children():
+                if child is Camera3D:
+                    row.fov = child.fov
+        if node.name == "LL1130Light":
+            for child in node.get_children():
+                if child is Light3D:
+                    row.intensity = child.light_energy
         if node.name == "LL1130Delete":
             row.victim = true
         if str(node.name).begins_with("LL1130"):
             row.objects.append([str(node.name),node.get_class(),str(node.position)])
     if row.has("x"):
-        row.groups = str(client.applier.volumes.groups.keys())
+        row.groups = {}
+        for key in client.applier.volumes.groups:
+            row.groups[key] = client.applier.volumes.groups[key].enabled
+        var world = client.applier.root.get_node_or_null("Blendity World")
+        if world is WorldEnvironment and world.environment:
+            var env = world.environment
+            row.strength = env.background_energy_multiplier
+            if env.sky and env.sky.sky_material is ProceduralSkyMaterial:
+                var mat = env.sky.sky_material
+                row.sky = linear_rgb(mat.sky_top_color)
+                row.equator = linear_rgb(mat.sky_horizon_color)
+                row.ground = linear_rgb(mat.ground_bottom_color)
         var file = FileAccess.open(folder + "godot" + str(sample) + ".json", FileAccess.WRITE)
         file.store_string(JSON.stringify(row))
         file.close()

@@ -215,3 +215,41 @@ An exit of zero means the partial evidence is internally consistent. Read
 rejected and unconfirmed receipts separately. In particular a refused
 environment extension may leave the legacy world active. Inspect the
 destination world before making a lighting claim.
+
+### Read native values from extended probes
+
+For captures made with the extended scratch probes, run the following after
+the applications exit. Use --scene mansion for a single archived case.
+
+    py -3 -B tools/ll125/live/native.py SCRATCH REVISION > native.json
+
+The report includes receipt counts and observations for each stage. The
+script returns 1 on a mismatch, 2 for unexercised groups with otherwise
+matching readings and 0 only when all listed checks ran and matched.
+A group-free source cannot demonstrate a group edit. Repeat with a separate
+group-equipped scratch fixture to check those actions. Keep that evidence
+distinct from the unmodified gallery.
+
+The checks use scene-linear RGB. Unity Trilight and Godot procedural sky
+colors are converted back to linear. Blender exposes its world ramp stops
+directly. Compare the three colors with absolute tolerance 0.001. Unreal
+approximates the gradient with a SkyLight. Compare only its upper and lower
+tints with tolerance 0.006 to allow for stored color quantization. Check
+the environment strength separately. Retain the actual frame and peer
+receipt for each session, including the reconnect.
+
+The camera changes from 55 to 65 degrees vertically. Convert Unreal's
+horizontal reading using its 16:9 aspect ratio. Inspect the doubled point
+light in each engine's native units. Unreal records visible light intensities
+as a list. Require one doubled intensity and unchanged remaining values.
+This does not identify the changed light by name. Mesh counts must stay
+positive and stable through motion, unrelated deletion and reconnect.
+The staged sender does not deform the cube. Counts do not establish topology,
+UV2, material color or rendered appearance.
+
+Unity edit-mode previews intentionally leave runtime groups inactive. The
+scratch probe records beforePersist, then calls PersistVolumeGroups and reads
+the active flags. This changes only the disposable scene and does not prove
+save/reopen behavior. Godot records installed group flags and Blender reads
+object metadata. Unreal records counts of colored and gray preview actors,
+not individual IDs. Inspect these limitations before making gameplay claims.
