@@ -2,6 +2,8 @@
 // Live Link (task 0172, ADR 0055): see livelink.h, and docs/LIVELINK.md for the protocol.
 #include "livelink.h"
 #include "ll125/ll125_session.h"
+#include "ll125/ll125_asset_adapter.h"
+#include "../render/display.h"
 #include "../core/edit_epoch.h"
 #include "ac123/sender.h"
 #include "vg124/sender.h"
@@ -1216,6 +1218,10 @@ struct Link::Impl {
   bool lighting_dirty = false;
   std::vector<GameObject *> lighting_owners;
   uint64_t session_scene = 0;
+  std::string session_scope;
+  bool pending_surfaces = false;
+  uint64_t surface_change = 0;
+  void send_surfaces();
   vg124::VolumeInputs volume_inputs;
   void send_groups(Scene &scene, const std::vector<int> &to);
   void send_collider(const std::vector<int> &to, const ac123::SenderSnapshot &snapshot, bool recreate = false);
@@ -1542,6 +1548,117 @@ uint64_t Link::Impl::material_hash(int key, const MaterialPtr &m) {
   const uint64_t h = hash_reflect([&](Reflector &r) { m->reflect(r); }) ^ std::hash<std::string>()(m->name);
   material_hash_now[key] = h;
   return h;
+}
+
+// Map keys reference the existing PNG stream. Never forward local paths in extension records.
+void Link::Impl::send_surfaces() {
+  const auto change = stats.materials + stats.objects + built.load() + tex_sent.load();
+  if ((!pending_surfaces && change == surface_change) || !sessions.wants_materials()) return;
+  // Order descriptors after the matching legacy geometry and texture messages. Never wait on either worker.
+  {
+    std::lock_guard<std::mutex> lock(wm);
+    if (busy || !order.empty()) return;
+  }
+  {
+    std::lock_guard<std::mutex> lock(tm);
+    if (tex_busy || !tex_order.empty()) return;
+  }
+  pending_surfaces = true;
+  int budget = 32;
+  for (const auto &[id, object] : sent) {
+    if (object.kind != "mesh") continue;
+    for (size_t slot = 0; slot < object.materials.size(); ++slot) {
+      const int key = object.materials[slot];
+      const auto &state = materials.at(key);
+      const auto m = state.ptr.lock();
+      if (!m || m->surface < 0 || m->surface > 2 || m->mapping || m->procedural || m->axis_mode) continue;
+      struct Map {
+        const TextureRef &ref;
+        const char *label, *name, *channel;
+        int texture = 0;
+      };
+      Map maps[] = {
+          {m->base_map, "Base Map", "BaseColor", "base_color"},
+          {m->metallic_map, "Metallic Map", "Metallic", "metallic"},
+          {m->roughness_map, "Roughness Map", "Roughness", "roughness"},
+          {m->normal_map, "Normal Map", "Normal", "normal"},
+          {m->emission_map, "Emission Map", "Emission", "emission"}};
+      uint64_t hash = state.hash ^ object.mesh.topology ^ (object.mesh.uid * 1099511628211ull);
+      bool available = true;
+      for (auto &map : maps) {
+        if (map.ref.empty()) continue;
+        auto found = textures.find(map.ref.path + (map.ref.non_color ? "|data" : "|color"));
+        if (found == textures.end() || !found->second.stamp) {
+          available = false;
+          break;
+        }
+        map.texture = found->second.key;
+        hash = (hash ^ found->second.stamp) * 1099511628211ull;
+      }
+      if (!available) continue;
+      const bool queued = sessions.material(server, id, int(slot), key, hash, [&](bool godot) {
+        JsonWriter w;
+        auto uv = [&] {
+          w.key("scale").arr().num(m->tiling.x).num(m->tiling.y).end()
+              .key("offset").arr().num(m->offset.x).num(m->offset.y).end();
+        };
+        w.obj().key("key").integer(key).key("gltf").raw(gltf_material_json(*m)).key("maps").obj();
+        for (const auto &map : maps)
+          if (map.texture) w.key(map.label).obj().key("texture").integer(map.texture).end();
+        w.end().key("surface");
+        if (godot) w.integer(int64_t(slot));
+        else {
+          w.obj().key("version").integer(1);
+          uv();
+          w.end();
+        }
+        if (!ll125::asset_surface(*m, w)) return std::string{};
+        auto common = [&] {
+          w.obj().key("version").integer(1).key("double_sided").boolean(m->double_sided)
+              .key("opacity").num(m->alpha).key("cutoff").num(m->alpha_clip)
+              .key("emission_strength").num(m->emission_strength);
+        };
+        w.key("slot");
+        common();
+        w.key("alpha").integer(m->surface).key("metallic").num(m->metallic).key("roughness").num(m->roughness)
+            .key("base_color").arr().num(m->base_color.x).num(m->base_color.y).num(m->base_color.z).end()
+            .key("emission").arr().num(m->emission.x).num(m->emission.y).num(m->emission.z).end().key("maps").obj();
+        for (const auto &map : maps) if (map.texture) {
+          w.key(map.channel).obj().key("texture").integer(map.texture);
+          uv();
+          w.end();
+        }
+        w.end().end().key("body").obj().key("key").integer(key).key("textures").obj();
+        for (const auto &map : maps) if (map.texture) w.key(map.name).integer(map.texture);
+        w.end().key("surface");
+        common();
+        const char *alpha[] = {"Opaque", "Mask", "Blend"};
+        w.key("alpha").str(alpha[m->surface]).key("model").str(m->unlit ? "unlit" : m->shading_model == 1 ? "toon" : "principled")
+            .key("maps").obj();
+        for (const auto &map : maps) if (map.texture) {
+          w.key(map.name).obj();
+          uv();
+          w.end();
+        }
+        w.end().key("constants").obj();
+        auto color = [&](const char *name, Vec3 c) {
+          w.key(name).arr().integer(display::linear_to_srgb8(c.x)).integer(display::linear_to_srgb8(c.y))
+              .integer(display::linear_to_srgb8(c.z)).integer(255).end();
+        };
+        auto scalar = [&](const char *name, float f) {
+          w.key(name).arr().integer(int(std::clamp(f, 0.f, 1.f) * 255.f + 0.5f)).integer(0).integer(0).integer(255).end();
+        };
+        if (!maps[0].texture) color("BaseColor", m->base_color);
+        if (!maps[1].texture) scalar("Metallic", m->metallic);
+        if (!maps[2].texture) scalar("Roughness", m->roughness);
+        if (!maps[4].texture) color("Emission", m->emission);
+        return w.end().end().end().end().out;
+      });
+      if (queued && !--budget) return;
+    }
+  }
+  pending_surfaces = false;
+  surface_change = change;
 }
 
 void Link::Impl::send_material(const std::vector<int> &to, bool all, int key, const MaterialPtr &m) {
@@ -1900,7 +2017,14 @@ void Link::Impl::send_transform(const GameObject &g, const Trs &trs) {
   w.obj().key("t").str("transform").key("id").integer((int64_t)g.id);
   write_trs(w, trs);
   w.end();
-  send({}, true, w, ckey(g.id, kTransform));
+  const int origin = sessions.origin(g);
+  if (origin) {
+    flush();
+    auto targets = server.ready_clients();
+    targets.erase(std::remove(targets.begin(), targets.end(), origin), targets.end());
+    server.send_to(targets, false, w.out, {}, ckey(g.id, kTransform));
+  }
+  else send({}, true, w, ckey(g.id, kTransform));
   stats.transforms++;
 }
 
@@ -1967,6 +2091,7 @@ void Link::Impl::compare(Scene &scene, double now) {
     if (it->second.kind == "mesh") cancel_meshes(it->first, 0);
     send({}, true, w);
     stats.deletes++;
+    sessions.removed(it->first);
     it = sent.erase(it);
   }
   batching = false;
@@ -2532,19 +2657,23 @@ void Link::tick(Scene &scene, bool playing, double now_s, const LightingData *li
   const bool any = !ready.empty();
   if (!any && fresh.empty()) return;
   const uint64_t identity = scene_identity ? scene_identity : scene.serial;
-  if (d_->session_scene != identity) {
+  const std::string scope = scene_token.empty() ? "live_" + std::to_string(identity) : scene_token;
+  if (d_->session_scene != identity || d_->session_scope != scope) {
     d_->sessions.clear();
     d_->session_scene = identity;
+    d_->session_scope = scope;
   }
-  const std::string scope = scene_token.empty() ? "live_" + std::to_string(identity) : scene_token;
   auto negotiate = [&](int client) {
     const auto line = d_->sessions.observe(client, d_->server.client_hello(client), scope);
     if (!line.empty()) {
+      d_->server.reset_lines(client);
+      d_->pending_surfaces = true;
       d_->server.send_to(client, line);
       d_->lighting_dirty = true;
     }
   };
   for (int client : ready) negotiate(client);
+  if (d_->sessions.resume_descriptors()) d_->pending_surfaces = d_->lighting_dirty = true;
   d_->collect_lighting = d_->sessions.wants_lighting();
   d_->lighting_owners.clear();
   if (any && playing != d_->playing) {
@@ -2585,6 +2714,8 @@ void Link::tick(Scene &scene, bool playing, double now_s, const LightingData *li
     }
     d_->lighting_owners.clear();
   }
+  if (compare || !fresh.empty()) d_->send_surfaces();
+  d_->sessions.update(d_->server, scene, lighting, playing, compare || !fresh.empty());
   d_->sessions.pump(d_->server);
 }
 

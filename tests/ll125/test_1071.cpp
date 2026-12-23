@@ -4,6 +4,8 @@
 #include "../../src/editor/livelink.h"
 #include "../../src/editor/ll125/ll125_session.h"
 #include <cstdlib>
+#include <chrono>
+#include <thread>
 
 namespace {
 constexpr auto ready_1071 = R"({"t":"client","app":"Unity","ll125":"1|unity-a|ready|lights=1,probes=1,transport=1"})";
@@ -62,6 +64,220 @@ struct Observation1071 {
 }  // namespace
 
 void run_ll125_1071_tests() {
+  test("Live Link 1071: a reviewed socket transform writes one receipt, skips the origin and supports Undo", [] {
+    Editor ed;
+    ed.init_headless(640, 400);
+    const auto id = ed.scene().create("Incoming transform fixture")->id;
+    const auto object = std::to_string(id);
+    const auto journal = fs::join(test_dir(), "1071-receipts");
+    livelink::Link link;
+    CHECK(link.start(0));
+    if (!link.running()) return;
+    link.set_interval_for_test(0);
+    link.sessions().editor_context(&ed, journal);
+    net::LineClient sender, observer;
+    CHECK(sender.connect(link.port()) && observer.connect(link.port()));
+    CHECK(sender.send(R"({"t":"client","app":"Unity","ll125":"1|unity-a|ready|edits=1,ack=1"})"));
+    CHECK(observer.send(legacy_1071));
+    Json base, ack;
+    int echoes = 0, forwarded = 0, receipts = 0;
+    bool synced = false;
+    double now = 0;
+    auto step = [&] {
+      now += 0.05;
+      link.tick(ed.scene(), false, now, nullptr, 7, "room");
+      for (auto *client : {&sender, &observer}) {
+        std::string line, bin;
+        while (client->read(line, bin, 5)) {
+          JsonParser parser{line.data(), line.data() + line.size()};
+          const Json j = parser.value();
+          const auto &t = j["t"].str;
+          if (client == &observer && t == "sync_end") synced = true;
+          if (t == "transform" && j["id"].number() == double(id)) {
+            if (client == &sender) ++echoes;
+            else ++forwarded;
+          }
+          if (t == "ll125_edit_base" && j["id"].str == object) {
+            CHECK(client == &sender);
+            base = j;
+          }
+          if (t == "ll125_ack") {
+            CHECK(client == &sender);
+            ack = j;
+            ++receipts;
+          }
+        }
+      }
+    };
+    for (int n = 0; n < 200 && (!link.sessions().review() || !synced); ++n) step();
+    auto *review = link.sessions().review();
+    CHECK(review && synced && base.type == Json::Null);
+    if (!review) return;
+    CHECK(review->policy() == ll125::ReviewPolicy::Stopped);
+    review->set_policy(ll125::ReviewPolicy::Review);
+    for (int n = 0; n < 100 && base.type == Json::Null; ++n) step();
+    const auto session = base["session"].str, target = base["target"].str, sequence = base["sequence"].str;
+    CHECK(!session.empty() && target == "v1/room/object/" + object + "/root");
+    if (session.empty()) return;
+    const std::string value = "[3,0,0,0,0,0,1,1,1,1]";
+    JsonWriter w;
+    w.obj().key("t").str("ll125_proposal").key("feature").str("edits").key("v").integer(1)
+        .key("version").integer(1).key("kind").str("proposal").key("peer").str("unity-a")
+        .key("origin").str("unity-a").key("scene").str("room").key("project").str("room")
+        .key("session").str(session).key("sequence").str(sequence).key("changes").arr()
+        .obj().key("target").str(target).key("field").str("transform").key("base").str(base["base"].str)
+        .key("value").str(value).end().end().end();
+    CHECK(sender.send(w.out));
+    bool staged = false;
+    for (int n = 0; n < 200 && !staged; ++n) {
+      step();
+      staged = review->select("unity-a", 0, true);
+    }
+    const auto file = fs::join(journal, session + "_1.json");
+    CHECK(staged && !receipts && !fs::exists(file));
+    CHECK(ed.scene().find(id)->local().position.x == 0);
+    if (!staged) return;
+    CHECK(review->accept("unity-a").status == ll125::EditStatus::Applied);
+    CHECK(ed.scene().find(id)->local().position.x == 3);
+    std::string saved;
+    CHECK(fs::read_file(file, saved) && !fs::exists(file + ".part"));
+    JsonParser parser{saved.data(), saved.data() + saved.size()};
+    const Json record = parser.value();
+    CHECK(record["writes"].size() == 1 && record["writes"][0]["target"].str == target);
+    CHECK(record["writes"][0]["after"].str == value && record["sequence"].str == sequence);
+    for (int n = 0; n < 100 && (!receipts || !forwarded); ++n) step();
+    step();
+    CHECK(receipts == 1 && !echoes && forwarded == 1);
+    CHECK(ack["status"].str == "applied" && ack["session"].str == session && ack["sequence"].str == sequence);
+    CHECK(ack["revision"].str == record["revision"].str);
+    CHECK(review->undo("unity-a").status == ll125::EditStatus::Applied);
+    CHECK(ed.scene().find(id)->local().position.x == 0);
+    CHECK(fs::exists(fs::join(journal, session + "_2.json")));
+  });
+
+  test("Live Link 1071: a second editing connection does not inherit pre-existing trust", [] {
+    Editor ed;
+    ed.init_headless(640, 400);
+    net::Server server;
+    ll125::Sessions sessions;
+    sessions.editor_context(&ed, fs::join(test_dir(), "1071-trust"));
+    sessions.observe(1, R"({"t":"client","ll125":"1|first|ready|edits=1"})", "room");
+    sessions.update(server, ed.scene(), nullptr, false, true);
+    auto *review = sessions.review();
+    CHECK(review);
+    if (!review) return;
+    review->set_policy(ll125::ReviewPolicy::TrustedTransforms);
+    sessions.observe(2, R"({"t":"client","ll125":"1|second|ready|edits=1"})", "room");
+    // Build a single, deterministic first field at revision two.
+    Scene &scene = ed.scene();
+    GameObject *first = nullptr;
+    scene.for_each_ordered([&](GameObject &g, int) { if (!first && g.id) first = &g; });
+    if (!first) first = scene.create("First");
+    first->set_local(Transform{});
+    sessions.update(server, scene, nullptr, false, true);
+    const auto *binding = sessions.binding(2);
+    CHECK(binding);
+    if (!binding) return;
+    const auto target = "v1/room/object/" + std::to_string(first->id) + "/root";
+    ll125::EditProposal p{1, "room", "second", 1, {{target, "transform", 2, "[321,0,0,0,0,0,1,1,1,1]"}}};
+    CHECK(review->stage(p).status == ll125::EditStatus::Review);
+    CHECK(first->local().position.x != 321);
+  });
+
+  test("Live Link 1071: saved scene tokens retain all 128 characters, invalid scopes drop the session", [] {
+    ll125::Sessions s;
+    for (int length : {65, 128}) {
+      const std::string scene(length, 'a');
+      const auto line = s.observe(1, ready_1071, scene);
+      JsonParser parser{line.data(), line.data() + line.size()};
+      CHECK(parser.value()["scene"].str == scene);
+      const auto rows = s.status();
+      CHECK(rows.size() == 1 && rows[0].persistent && rows[0].binding.scene == scene);
+    }
+    CHECK(s.observe(1, ready_1071, std::string(129, 'a')).empty());
+    CHECK(!s.binding(1));
+    CHECK(!s.observe(1, ready_1071, "live_77").empty());
+    const auto rows = s.status();
+    CHECK(rows.size() == 1 && !rows[0].persistent);
+  });
+
+  test("Live Link 1071: Unity and Godot material receipts require the current owner, session and revision", [] {
+    for (bool godot : {false, true}) {
+      net::Server server;
+      CHECK(server.start(0));
+      if (!server.running()) return;
+      net::LineClient client;
+      CHECK(client.connect(server.port()));
+      std::vector<int> ids;
+      for (int i = 0; i < 200 && ids.empty(); ++i) {
+        ids = server.take_new_clients();
+        if (ids.empty()) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+      }
+      CHECK(ids.size() == 1);
+      if (ids.size() != 1) return;
+      const int id = ids.front();
+      server.ready(id);
+      ll125::Sessions s;
+      const auto hello = godot ? R"({"t":"client","app":"Godot 4","ll125":"1|test|ready|ack=1,materials=1"})"
+                               : R"({"t":"client","app":"Unity","ll125":"1|test|ready|ack=1,materials=1"})";
+      CHECK(!s.observe(id, hello, "room").empty());
+      if (!s.binding(id)) return;
+      const auto binding = *s.binding(id);
+      auto counts = [&](uint64_t pending, uint64_t applied, uint64_t rejected) {
+        const auto rows = s.status();
+        CHECK(rows.size() == 1 && rows[0].client == id && rows[0].pending == pending &&
+              rows[0].applied == applied && rows[0].rejected == rejected);
+      };
+      auto fields = [](bool numeric) -> std::string {
+        return numeric ? R"({"key":3,"surface":2})" : R"({"key":3,"surface":{"version":1}})";
+      };
+      std::string previous;
+      CHECK(!s.material(server, 42, 2, 3, 17, [](bool) { return std::string{}; }));
+      counts(0, 0, 0);
+      for (int n = 0; n < 2; n++) {
+        CHECK(s.material(server, 42, 2, 3, 17 + n, fields));
+        CHECK(!s.material(server, 42, 2, 3, 17 + n, fields));
+        std::string line, bin;
+        CHECK(client.read(line, bin));
+        JsonParser parser{line.data(), line.data() + line.size()};
+        const auto j = parser.value();
+        CHECK(parser.ok && j["t"].str == "ll125_materials");
+        CHECK(j["feature"].str == "materials" && j["owner"].str == "42" && j["id"].integer() == 42);
+        CHECK(j["v"].integer() == 1 && j["version"].integer() == 1 && j["session"].str == binding.session);
+        CHECK(godot ? j["surface"].integer() == 2 : j["surface"]["version"].integer() == 1);
+        CHECK(j["revision"].type == Json::Str);
+        const auto revision = j["revision"].str;
+        CHECK(!revision.empty() && revision != previous);
+        previous = revision;
+        auto receipt = [&](const std::string &session, const char *owner, const char *status) {
+          JsonWriter w;
+          w.obj().key("t").str("ll125_ack").key("feature").str("materials").key("v").integer(1)
+              .key("version").integer(1).key("peer").str("test").key("scene").str("room")
+              .key("session").str(session).key("revision").str(revision).key("owner").str(owner)
+              .key("status").str(status).end();
+          return s.receive(id, w.out);
+        };
+        counts(1, n, 0);
+        CHECK(!receipt("stale", "42", "applied"));
+        CHECK(!receipt(binding.session, "41", "applied"));
+        CHECK(!receipt(binding.session, "42", "queued"));
+        counts(1, n, 0);
+        const char *status = n ? "rejected" : "applied";
+        CHECK(receipt(binding.session, "42", status));
+        CHECK(!receipt(binding.session, "42", status));
+        counts(0, 1, n);
+      }
+      CHECK(s.material(server, 42, 2, 3, 19, fields));
+      counts(1, 1, 1);
+      for (int i = 1; i < 48; ++i) CHECK(s.material(server, 100 + i, 2, 3, 19, fields));
+      CHECK(!s.material(server, 500, 2, 3, 19, fields));
+      CHECK(!s.resume_descriptors());
+      counts(48, 1, 1);
+      CHECK(!s.observe(id, hello, "gallery").empty());
+      counts(0, 0, 0);
+    }
+  });
+
   test("Live Link 1071: a reconnect or scene switch rejects stale work even with reused peer names", [] {
     ll125::Sessions s;
     CHECK(s.observe(1, "", "room").empty());

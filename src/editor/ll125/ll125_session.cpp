@@ -1,27 +1,73 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "ll125_session.h"
 #include "ll125_emitters.h"
+#include "ll125_asset_adapter.h"
+#include "ll125_bake_adapter.h"
+#include "../editor.h"
 #include "../../core/json.h"
 #include "../../core/net_server.h"
 #include "../../scene/scene.h"
 
 #include <atomic>
 #include <chrono>
+#include <charconv>
+#include <set>
 
 namespace bl::ll125 {
+
+struct Sessions::Modules {
+  AssetAdapter assets;
+  BakeAdapter bake;
+  EditContext edit;
+  std::map<std::string, IdentityRecord> records;
+  std::map<std::string, uint64_t> objects;
+  std::vector<EditAck> replies;
+  std::map<uint64_t, std::string> echo;
+  uint64_t receipts = 0, scene_serial = 0;
+  std::chrono::steady_clock::time_point started = std::chrono::steady_clock::now();
+  uint64_t sequence = 1;
+  bool connected = false, announce = true, review_only = false;
+};
+
+void Sessions::editor_context(Editor *editor, const std::string &directory) {
+  if (editor != editor_ || directory != journal_) clear();
+  editor_ = editor;
+  journal_ = directory;
+}
+
+void Sessions::forget(int client) {
+  auto it = peers_.find(client);
+  if (it == peers_.end()) return;
+  const auto &p = it->second;
+  if (review_ && p.modules && p.modules->connected) review_->disconnect(p.binding.peer);
+  peers_.erase(it);
+  if (peers_.empty()) review_.reset();
+}
+
+void Sessions::clear() {
+  review_.reset();
+  peers_.clear();
+  project_.clear();
+}
 
 std::string Sessions::observe(int client, const std::string &hello, const std::string &scene) {
   // The server exposes one immutable line. A silent client may still send it after sync.
   if (hello.empty()) return {};
   auto [it, inserted] = peers_.try_emplace(client);
   Peer &p = it->second;
-  if (inserted) p.offer = parse_offer(hello);
+  if (inserted) {
+    p.offer = parse_offer(hello);
+    JsonParser parser{hello.data(), hello.data() + hello.size()};
+    p.app = parser.value()["app"].str.substr(0, 80);
+  }
   if (!p.offer.extended || p.binding.scene == scene) return {};
-  p.queue.reset();
-  p.paused = false;
-  p.lighting.clear();
-  p.binding = {};
-  if (scene.empty() || scene.size() > 64 ||
+  if (review_ && p.modules && p.modules->connected) review_->disconnect(p.binding.peer);
+  auto offer = std::move(p.offer);
+  auto app = std::move(p.app);
+  p = Peer{};
+  p.offer = std::move(offer);
+  p.app = std::move(app);
+  if (scene.empty() || scene.size() > 128 ||
       scene.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") != std::string::npos)
     return {};
 
@@ -32,6 +78,8 @@ std::string Sessions::observe(int client, const std::string &hello, const std::s
   std::string line = session_line(p.offer, next);
   if (!line.empty()) {
     p.binding = std::move(next);
+    p.modules = std::make_shared<Modules>();
+    p.meter = std::make_unique<monitor::Monitor>(p.binding);
     if (check(p.offer, "transport", 1).supported) p.queue = std::make_unique<TransferQueue>(p.binding);
   }
   return line;
@@ -60,14 +108,20 @@ std::vector<SessionStatus> Sessions::status() const {
   std::vector<SessionStatus> rows;
   for (const auto &[id, p] : peers_) {
     const auto &q = p.queue;
-    rows.push_back({id, p.binding, p.offer, bool(q), p.paused, q ? q->depth() : 0, q ? q->bytes() : 0});
+    const auto bake = p.modules ? p.modules->bake.pending() : 0;
+    rows.push_back({id, p.binding, p.offer, bool(q), p.paused, q ? q->depth() : 0, q ? q->bytes() : 0,
+                    p.app, p.applied, p.rejected, p.pending.size() + (bake ? 1u : 0u) +
+                    (p.modules && p.modules->assets.pending() ? 1u : 0u), p.persistent(), bake});
   }
   return rows;
 }
 
 bool Sessions::pause(int client, const Binding &active, bool paused) {
   if (!allows(client, active, "transport", 1)) return false;
-  peers_.at(client).paused = paused;
+  auto &p = peers_.at(client);
+  if (paused) p.meter->pause(active);
+  else p.meter->resume(active);
+  p.paused = paused;
   return true;
 }
 
@@ -81,7 +135,7 @@ void Sessions::lighting(net::Server &server, Scene &scene, const std::vector<Gam
   std::vector<int> clients;
   bool probes = false;
   for (const auto &[id, peer] : peers_) {
-    if (!allows(id, peer.binding, "lights", 1)) continue;
+    if (!allows(id, peer.binding, "lights", 1) || !peer.filter.allows("lights")) continue;
     clients.push_back(id);
     probes |= allows(id, peer.binding, "probes", 1);
   }
@@ -117,8 +171,10 @@ void Sessions::lighting(net::Server &server, Scene &scene, const std::vector<Gam
           .key("session").str(b.session).key("owner").str(std::to_string(owner))
           .key("revision").str(std::to_string(++peer.revision)).key("body").raw(body).end();
       server.send_to(client, w.out);
+      peer.expect("lights", owner);
     };
     for (auto it = peer.lighting.begin(); it != peer.lighting.end();) {
+      if (!peer.available()) break;
       if (current.count(it->first)) ++it;
       else {
         const auto [owner, role] = it->first;
@@ -134,6 +190,7 @@ void Sessions::lighting(net::Server &server, Scene &scene, const std::vector<Gam
       }
     }
     for (const auto &[key, body] : current) {
+      if (!peer.available()) break;
       if (body.empty()) continue;
       const auto placement = placements.find(key);
       if (placement != placements.end() && !accepts_probes) continue;
@@ -150,9 +207,321 @@ void Sessions::lighting(net::Server &server, Scene &scene, const std::vector<Gam
   }
 }
 
+const monitor::Monitor *Sessions::monitor(int client) const {
+  auto it = peers_.find(client);
+  return it == peers_.end() ? nullptr : it->second.meter.get();
+}
+
+bool Sessions::preset(int client, const Binding &active, const presets::Preset &preset) {
+  auto it = peers_.find(client);
+  if (it == peers_.end() || !matches(it->second.binding, active) || preset.scope != "scene" ||
+      preset.scope_id || preset.cpu_percent || preset.memory_mib || preset.bandwidth_kib_s) return false;
+  it->second.filter = preset;
+  it->second.deferred = true;
+  return true;
+}
+
+std::string Sessions::submit_bake(int client, const Binding &active, Scene &scene, const LightingData &data,
+                                  const BakeRequest &request, float density, uint32_t padding) {
+  if (!allows(client, active, "atlas", 1) || !allows(client, active, "ack", 1))
+    return "Reconnect a receiver supporting atlas import and application receipts.";
+  Peer &p = peers_.at(client);
+  if (!p.persistent() || !p.queue || p.paused || !p.filter.allows("atlas") || playing_)
+    return "A saved, active scene and an unpaused transfer queue are required.";
+  return p.modules->bake.submit(scene, data, request, density, padding, active, p.offer, *p.queue);
+}
+
+void Sessions::Peer::expect(const std::string &feature, uint64_t owner) {
+  if (!check(offer, "ack", 1).supported) return;
+  pending.emplace(revision, std::make_pair(feature, std::to_string(owner)));
+}
+
+static uint64_t decimal_id(const std::string &value) {
+  if (value.empty() || value.front() == '0') return 0;
+  uint64_t n = 0;
+  const auto end = value.data() + value.size();
+  const auto parsed = std::from_chars(value.data(), end, n);
+  return parsed.ec == std::errc{} && parsed.ptr == end ? n : 0;
+}
+
+static void envelope(JsonWriter &w, const Binding &b, const char *type, const char *feature) {
+  w.obj().key("t").str(type).key("feature").str(feature).key("v").integer(1).key("version").integer(1)
+      .key("peer").str(b.peer).key("scene").str(b.scene).key("session").str(b.session);
+}
+
+bool Sessions::receive(int client, const std::string &line) {
+  const Binding *b = binding(client);
+  if (!b || !valid_return_line(line, *b)) return false;
+  JsonParser parser{line.data(), line.data() + line.size()};
+  const Json j = parser.value();
+  const auto &feature = j["feature"].str;
+  if (!parser.ok || !allows(client, *b, feature, 1)) return false;
+  Peer &p = peers_.at(client);
+  Modules &m = *p.modules;
+  if (j["t"].str == "ll125_proposal") {
+    if (!review_ || playing_ || !m.connected || feature != "edits" || j["kind"].str != "proposal" ||
+        j["project"].str != b->scene || j["origin"].str != b->peer || j["version"].number() != 1 ||
+        !j["changes"].size() || j["changes"].size() > 64) return false;
+    EditProposal proposal{1, b->scene, b->peer, decimal_id(j["sequence"].str), {}};
+    if (!proposal.sequence || proposal.sequence != m.sequence) return false;
+    for (const auto &row : j["changes"].arr) {
+      if (row["field"].str != "transform") return false;
+      proposal.changes.push_back({row["target"].str, "transform", decimal_id(row["base"].str), row["value"].str});
+    }
+    const auto result = review_->stage(proposal);
+    if (result.status != EditStatus::Applied && result.status != EditStatus::Unchanged &&
+        result.status != EditStatus::Review)
+      m.replies.push_back({1, b->scene, b->peer, proposal.sequence, result.status, m.edit.revision});
+    return result.status == EditStatus::Review || result.status == EditStatus::Applied ||
+           result.status == EditStatus::Unchanged;
+  }
+  if (j["t"].str != "ll125_ack" || !allows(client, *b, "ack", 1)) return false;
+  const uint64_t revision = decimal_id(j["revision"].str);
+  const bool applied = j["status"].str == "applied";
+  if (!revision || (!applied && j["status"].str != "rejected")) return false;
+  if (feature == "atlas") {
+    if (j["owner"].str != "0" || !m.bake.receipt(revision, applied)) return false;
+  }
+  else if (feature == "assets") {
+    if (!m.assets.ack(j)) return false;
+  }
+  else {
+    auto it = p.pending.find(revision);
+    if (it == p.pending.end() || it->second.first != feature || it->second.second != j["owner"].str) return false;
+    p.pending.erase(it);
+  }
+  if (applied) ++p.applied;
+  else ++p.rejected;
+  return true;
+}
+
+bool Sessions::resume_descriptors() {
+  bool resume = false;
+  for (auto &entry : peers_) {
+    auto &peer = entry.second;
+    if (peer.deferred && peer.available()) {
+      peer.deferred = false;
+      resume = true;
+    }
+  }
+  return resume;
+}
+
+void Sessions::removed(uint64_t owner) {
+  for (auto &entry : peers_) {
+    auto &slots = entry.second.materials;
+    auto it = slots.lower_bound({owner, 0});
+    while (it != slots.end() && it->first.first == owner) it = slots.erase(it);
+  }
+}
+
+bool Sessions::wants_materials() const {
+  for (const auto &[id, p] : peers_)
+    if (allows(id, p.binding, "materials", 1) && p.filter.allows("materials")) return true;
+  return false;
+}
+
+bool Sessions::material(net::Server &server, uint64_t owner, int slot, int key, uint64_t hash,
+                        const std::function<std::string(bool)> &fields) {
+  std::string payloads[2];
+  bool sent = false;
+  for (auto &[id, p] : peers_) {
+    if (!allows(id, p.binding, "materials", 1) || !p.filter.allows("materials")) continue;
+    if (!p.available()) continue;
+    auto &last = p.materials[{owner, slot}];
+    if (last.first == key && last.second == hash) continue;
+    const bool godot = p.app.find("Godot") != std::string::npos;
+    auto &payload = payloads[godot ? 1 : 0];
+    if (payload.empty()) payload = fields(godot);
+    if (payload.size() < 3) continue;
+    JsonWriter w;
+    envelope(w, p.binding, "ll125_materials", "materials");
+    w.key("owner").str(std::to_string(owner)).key("id").integer(int64_t(owner))
+        .key("revision").str(std::to_string(++p.revision)).end();
+    w.out.back() = ',';
+    w.out.append(payload, 1, std::string::npos);
+    server.send_to(id, w.out);
+    p.expect("materials", owner);
+    last = {key, hash};
+    sent = true;
+  }
+  return sent;
+}
+
+static std::string local_transform(const Transform &t) {
+  JsonWriter w;
+  const auto &p = t.position;
+  const auto &q = t.rotation;
+  const auto &s = t.scale;
+  return w.arr().num(p.x).num(p.y).num(p.z).num(q.x).num(q.y).num(q.z).num(q.w)
+      .num(s.x).num(s.y).num(s.z).end().out;
+}
+
+ReviewBinding Sessions::resolve(int client) {
+  auto it = peers_.find(client);
+  if (!editor_ || playing_ || it == peers_.end() || !editor_->volume_editable()) return {};
+  Peer &p = it->second;
+  Modules &m = *p.modules;
+  if (!m.connected || !p.filter.allows("edits") || journal_.empty() || m.scene_serial != editor_->scene().serial)
+    return {};
+  auto target = [&m](const std::string &key) -> IncomingTarget {
+    auto record = m.records.find(key);
+    if (record == m.records.end()) return {};
+    return {&record->second, m.objects.at(key)};
+  };
+  auto journal = [this, &m, &p](const EditAck &ack, const std::vector<EditWrite> &writes) {
+    // Only sender-generated identifiers enter the filename. Commit a complete record before changing the scene.
+    JsonWriter w;
+    envelope(w, p.binding, "ll125_ack", "edits");
+    w.key("sequence").str(std::to_string(ack.sequence)).key("revision").str(std::to_string(ack.revision))
+        .key("status").str(edit_status_name(ack.status)).key("writes").arr();
+    for (const auto &write : writes)
+      w.obj().key("target").str(write.target).key("field").str(write.field).key("before").str(write.before)
+          .key("after").str(write.after).end();
+    w.end().end();
+    const std::string file = fs::join(journal_, p.binding.session + "_" + std::to_string(++m.receipts) + ".json");
+    const std::string temp = file + ".part";
+    std::string readback;
+    if ((!fs::is_dir(journal_) && !fs::make_dirs(journal_)) || fs::exists(temp) || fs::exists(file) ||
+        !fs::write_file(temp, w.out) || !fs::read_file(temp, readback) || readback != w.out ||
+        !fs::move(temp, file)) return false;
+    if (ack.sequence) {
+      m.replies.push_back(ack);
+      m.sequence = ack.sequence + 1;
+      m.announce = true;
+      for (const auto &write : writes) m.echo[m.objects.at(write.target)] = write.after;
+    }
+    return true;
+  };
+  return {&m.edit, incoming_transforms(*editor_, m.edit, true, "blendity", target, journal)};
+}
+
+int Sessions::origin(const GameObject &object) {
+  for (auto &[client, p] : peers_) {
+    if (!p.modules || p.modules->echo.empty()) continue;
+    auto &echo = p.modules->echo;
+    auto found = echo.find(object.id);
+    if (found == echo.end()) continue;
+    Transform expected;
+    const bool same = incoming_transform(found->second, expected) && local_transform(expected) == local_transform(object.local());
+    echo.erase(found);
+    if (same) return client;
+  }
+  return 0;
+}
+
+void Sessions::refresh_edits(int client, Peer &p, Scene &scene, net::Server &server) {
+  Modules &m = *p.modules;
+  const Binding &b = p.binding;
+  const bool eligible = editor_ && !playing_ && &editor_->scene() == &scene && p.persistent() &&
+      p.filter.allows("edits") && !journal_.empty() && allows(client, b, "edits", 1);
+  if (!eligible) {
+    if (m.connected && review_) review_->disconnect(b.peer);
+    m.connected = false;
+    return;
+  }
+  if (!review_) {
+    project_ = b.scene;
+    review_ = std::make_unique<ReviewProject>(project_);
+  }
+  if (project_ != b.scene) return;
+  if (!m.connected) {
+    for (const auto &[other, peer] : peers_)
+      if (other != client && peer.modules && peer.modules->connected && peer.binding.peer == b.peer) return;
+    m.connected = review_->connect(b.peer, [this, client] { return resolve(client); });
+    if (!m.connected) return;
+    // A new connection cannot inherit trust granted before it joined, even if it reuses the same name.
+    m.review_only = review_->policy() == ReviewPolicy::TrustedTransforms;
+    m.edit = {true, b.scene, b.peer, m.edit.revision + 1, m.sequence - 1, {}};
+    m.announce = true;
+  }
+  m.scene_serial = scene.serial;
+  if (review_->policy() != ReviewPolicy::TrustedTransforms) m.review_only = false;
+  if (review_->policy() == ReviewPolicy::Stopped) {
+    m.announce = true;
+    return;
+  }
+  if (!editor_->volume_editable()) return;
+  auto &context = m.edit;
+  std::set<std::string> live;
+  scene.for_each_ordered([&](GameObject &g, int) {
+    if (!g.id || live.size() >= 1024) return;
+    IdentityKey id{b.scene, "object", std::to_string(g.id), "root"};
+    const auto key = identity_key(id);
+    if (key.empty()) return;
+    auto &field = context.fields[{key, "transform"}];
+    const auto authority = m.review_only ? EditAuthority::Review : EditAuthority::Trusted;
+    field.authority = authority;
+    const auto value = local_transform(g.local());
+    live.insert(key);
+    if (!m.announce && field.value == value && field.revision) return;
+    if (field.value != value || !field.revision)
+      field = {++context.revision, value, authority, false};
+    m.records[key] = {{id, "blendity", "object_" + id.instance, field.revision, false}, {}};
+    m.objects[key] = g.id;
+    JsonWriter w;
+    envelope(w, b, "ll125_edit_base", "edits");
+    w.key("project").str(b.scene).key("origin").str(b.peer).key("id").str(id.instance)
+        .key("target").str(key).key("field").str("transform").key("base").str(std::to_string(field.revision))
+        .key("bases").obj().key("transform").str(std::to_string(field.revision)).end()
+        .key("topology").str(std::to_string(field.revision))
+        .key("sequence").str(std::to_string(m.sequence)).key("value").str(value).end();
+    server.send_to(client, w.out);
+  });
+  m.announce = false;
+  for (auto it = m.objects.begin(); it != m.objects.end();) {
+    if (live.count(it->first)) ++it;
+    else {
+      m.records.erase(it->first);
+      context.fields.erase({it->first, "transform"});
+      it = m.objects.erase(it);
+    }
+  }
+}
+
+void Sessions::update(net::Server &server, Scene &scene, const LightingData *data, bool playing, bool compare) {
+  playing_ = playing;
+  for (auto &entry : peers_) {
+    const int client = entry.first;
+    auto &peer = entry.second;
+    if (!peer.modules || !peer.offer.ready) continue;
+    Modules &m = *peer.modules;
+    if (compare) m.echo.clear();
+    auto reply = [&] {
+      for (const auto &ack : m.replies) {
+        JsonWriter w;
+        envelope(w, peer.binding, "ll125_ack", "edits");
+        w.key("kind").str("ack").key("project").str(ack.project).key("origin").str(ack.origin)
+            .key("sequence").str(std::to_string(ack.sequence)).key("revision").str(std::to_string(ack.revision))
+            .key("status").str(edit_status_name(ack.status)).end();
+        server.send_to(client, w.out);
+      }
+      m.replies.clear();
+    };
+    // A decision made in the UI must arrive before a new baseline resets the receiver's pending batch.
+    reply();
+    if (compare || playing || m.announce) refresh_edits(client, peer, scene, server);
+    for (const auto &line : server.take_lines(client)) receive(client, line);
+    reply();
+    if (!compare || !peer.persistent() || !peer.queue || peer.paused || playing ||
+        !allows(client, peer.binding, "ack", 1)) continue;
+    if (peer.filter.allows("assets") && allows(client, peer.binding, "assets", 1))
+      m.assets.tick(scene, data, peer.offer, peer.binding, server, client, peer.queue.get());
+    if (peer.filter.allows("atlas") && allows(client, peer.binding, "atlas", 1))
+      m.bake.tick(scene, data, peer.offer, peer.binding, server, client, peer.queue.get());
+  }
+}
+
 void Sessions::pump(net::Server &server) {
-  for (auto &[client, peer] : peers_)
+  for (auto &[client, peer] : peers_) {
     if (!peer.paused && peer.queue && peer.queue->depth()) peer.queue->pump(server, client);
+    if (!peer.meter) continue;
+    const auto stats = server.client_stats(client);
+    const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - peer.modules->started).count();
+    peer.meter->observe(peer.binding, {uint64_t(ms), stats.bytes, peer.queue ? peer.queue->depth() : 0,
+                                       stats.dropped, false});
+  }
 }
 
 }  // namespace bl::ll125
