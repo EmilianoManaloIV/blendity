@@ -3,6 +3,10 @@
 #include <algorithm>
 #include "Editor.h"
 #include "Engine/Level.h"
+#include "Engine/StaticMesh.h"
+#include "EngineUtils.h"
+#include "FileHelpers.h"
+#include "Misc/PackageName.h"
 #include "Engine/StaticMeshActor.h"
 #include "Components/StaticMeshComponent.h"
 #include "Engine/World.h"
@@ -201,8 +205,72 @@ bool FBlendityJoinedReceiver::RunTest(const FString&)
 	TestFalse(TEXT("old peer rejected"), Client.GetApplier()->CanWrite(Reason));
 	std::string Fresh = Bind;
 	Fresh.replace(Fresh.find(Id), Id.size(), Next);
-	if (!Send(Fresh + "{\"t\":\"sync\"}\n{\"t\":\"sync_end\"}\n")) return false;
+	if (!Send(Fresh + R"({"t":"sync"}
+{"t":"object","id":42,"kind":"mesh","name":"FloorA","materials":[7]}
+{"t":"object","id":43,"kind":"mesh","name":"FloorB","materials":[7],"position":[3,0,0]}
+{"t":"sync_end"}
+)")) return false;
 	TestTrue(TEXT("fresh map recovers"), Client.GetApplier()->CanWrite(Reason));
+	// Exercise the real copy action on two previews backed by one known editor mesh.
+	World = GEditor->GetEditorWorldContext().World();
+	const FString Room = TEXT("/Game/BlendityStage/Owners_") + FGuid::NewGuid().ToString(EGuidFormats::Digits);
+	UStaticMesh* Cube = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube"));
+	if (!TestNotNull(TEXT("fixture mesh"), Cube)) return false;
+	const auto Copy = Client.GetApplier()->Actions().FindRef(TEXT("Copy selected mesh"));
+	GEditor->Exec(World, TEXT("Blendity.Mesh.Copy /Game/BlendityStage v1/room/asset/sharedfloor 1 floor1 generate classic /Engine/EngineMaterials/DefaultMaterial.DefaultMaterial"));
+	for (const int64 Owner : {42, 43})
+	{
+		auto* Floor = Cast<AStaticMeshActor>(Client.GetApplier()->Alive(Owner));
+		if (!TestNotNull(TEXT("floor preview"), Floor)) return false;
+		Floor->GetStaticMeshComponent()->SetStaticMesh(Cube);
+		Floor->Tags.Add(TEXT("GameplayFloor"));
+		Floor->Tags.Add(TEXT("BlendityId:999"));
+		GEditor->SelectNone(false, true);
+		GEditor->SelectActor(Floor, true, false);
+		const FString Status = Client.RunAction(Copy);
+		if (!TestTrue(*Status, Status.Contains(TEXT(" copied.")))) return false;
+		if (!TestTrue(TEXT("save owner"), UEditorLoadingAndSavingUtils::SaveMap(World, Room))) return false;
+		GEditor->SelectNone(false, true);
+		GEditor->SelectActor(Floor, true, false);
+		const FString Duplicate = Client.RunAction(Copy);
+		if (!TestTrue(*Duplicate, Duplicate.Contains(TEXT("Ambiguous owner")))) return false;
+	}
+	Client.Disconnect();
+	Client.Shutdown();
+	auto VerifyOwners = [this](UWorld* Level)
+	{
+		TSet<FName> Owners;
+		UStaticMesh* Shared = nullptr;
+		int32 Count = 0;
+		for (TActorIterator<AStaticMeshActor> It(Level); It; ++It)
+		{
+			++Count;
+			TestFalse(TEXT("durable"), It->HasAnyFlags(RF_Transient));
+			TestTrue(TEXT("user tag retained"), It->ActorHasTag(TEXT("GameplayFloor")));
+			TestFalse(TEXT("no preview marker"), It->ActorHasTag(TEXT("BlendityLiveLink")));
+			TestFalse(TEXT("no preview kind"), It->ActorHasTag(TEXT("BlendityKind:mesh")));
+			int32 Ids = 0;
+			for (const FName& Tag : It->Tags)
+				if (Tag.ToString().StartsWith(TEXT("BlendityId:")))
+				{
+					++Ids;
+					Owners.Add(Tag);
+				}
+			TestEqual(TEXT("single owner"), Ids, 1);
+			UStaticMesh* Mesh = It->GetStaticMeshComponent()->GetStaticMesh().Get();
+			if (!Shared) Shared = Mesh;
+			TestTrue(TEXT("shared saved asset"), Mesh && Mesh == Shared && Mesh->GetPathName().StartsWith(TEXT("/Game/BlendityStage/")));
+		}
+		TestEqual(TEXT("two durable actors"), Count, 2);
+		TestTrue(TEXT("both receiver IDs"), Owners.Contains(FName(TEXT("BlendityId:42"))) && Owners.Contains(FName(TEXT("BlendityId:43"))));
+	};
+	VerifyOwners(World);
+	if (!UEditorLoadingAndSavingUtils::SaveMap(World, Room) || !FAutomationEditorCommonUtils::CreateNewMap()) return false;
+	const FString Filename = FPackageName::LongPackageNameToFilename(Room, FPackageName::GetMapPackageExtension());
+	UWorld* Reopened = UEditorLoadingAndSavingUtils::LoadMap(Filename);
+	if (!TestNotNull(TEXT("reload saved owners"), Reopened)) return false;
+	VerifyOwners(Reopened);
+	AddInfo(Room);
 	return true;
 }
 #endif

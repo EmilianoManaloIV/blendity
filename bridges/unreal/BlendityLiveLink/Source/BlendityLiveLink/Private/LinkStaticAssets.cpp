@@ -9,6 +9,7 @@
 #include "Engine/StaticMesh.h"
 #include "Engine/StaticMeshActor.h"
 #include "Engine/World.h"
+#include "EngineUtils.h"
 #include "HAL/IConsoleManager.h"
 #include "Materials/MaterialInterface.h"
 #include "Materials/Material.h"
@@ -315,12 +316,24 @@ static bool CopySelected(const TArray<FString>& Args, FBlendityLinkApplier& Link
 	GEditor->GetSelectedActors()->GetSelectedObjects<AActor>(Selected);
 	AStaticMeshActor* Preview = Selected.Num() == 1 ? Cast<AStaticMeshActor>(Selected[0]) : nullptr;
 	UWorld* World = GEditor->GetEditorWorldContext().World();
+	const int64* FoundId = IsValid(Preview) ? Link.GetObjects().FindKey(TWeakObjectPtr<AActor>(Preview)) : nullptr;
 	if (!World || !IsValid(Preview) || Preview->GetWorld() != World ||
 		!Preview->HasAnyFlags(RF_Transient) || !Preview->ActorHasTag(TEXT("BlendityLiveLink")) ||
-		FLevelUtils::IsLevelLocked(World->GetCurrentLevel()) || !Link.GetObjects().FindKey(TWeakObjectPtr<AActor>(Preview)))
+		FLevelUtils::IsLevelLocked(World->GetCurrentLevel()) || !FoundId || *FoundId <= 0)
 	{
 		Result = TEXT("Select one Blendity mesh preview in an unlocked editor level.");
 		return false;
+	}
+	// Snapshot the receiver identity before save/spawn callbacks can change the map.
+	const int64 OwnerId = *FoundId;
+	const FName OwnerTag(*FString::Printf(TEXT("BlendityId:%lld"), OwnerId));
+	for (TActorIterator<AActor> It(World); It; ++It)
+	{
+		if (!It->HasAnyFlags(RF_Transient) && It->ActorHasTag(OwnerTag))
+		{
+			Result = FString::Printf(TEXT("Ambiguous owner %lld. A saved actor already has this ID."), OwnerId);
+			return false;
+		}
 	}
 	UStaticMeshComponent* Source = Preview->GetStaticMeshComponent();
 	UStaticMesh* Original = Source->GetStaticMesh().Get();
@@ -365,6 +378,15 @@ static bool CopySelected(const TArray<FString>& Args, FBlendityLinkApplier& Link
 		Transaction.Cancel();
 		return false;
 	}
+	// Carry user tags, never copied preview identity or receiver control markers.
+	for (const FName& Tag : Preview->Tags)
+	{
+		const FString Name = Tag.ToString();
+		if (Tag != TEXT("BlendityLiveLink") && Tag != TEXT("BlendityVolumePreview") &&
+			!Name.StartsWith(TEXT("BlendityId:")) && !Name.StartsWith(TEXT("BlendityKind:")))
+			Actor->Tags.AddUnique(Tag);
+	}
+	Actor->Tags.AddUnique(OwnerTag);
 	// Collision response and trigger ownership are per instance, never mesh defaults.
 	Target->SetCollisionObjectType(Source->GetCollisionObjectType());
 	Target->SetCollisionResponseToChannels(Source->GetCollisionResponseToChannels());
