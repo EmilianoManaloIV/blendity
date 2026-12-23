@@ -1,0 +1,39 @@
+# 1130: Four-application live acceptance
+
+- **Status:** in review
+- **Authorization:** owner 1.2.5 plan, Hub 1130 on 439a18a3
+- **Requirements:** R-01, R-06, R-07, Q-03 through Q-06
+- **Decisions:** ADR 0055, 0178, 0183, 0123
+- **Implementation:** assigned acceptance worker
+- **PR:** Hub integration
+
+## Goal
+Check independent receiver observations across ten gallery scenes with one live sender.
+
+## Scope
+Inspect editor-applied object state, asset identity and local overrides after ordinary authoring actions in scratch copies. No changes to menus, undo, network, old peers, rendering or package code. Separate tasks cover replay, performance, offline and reverse tests.
+
+## Likely files
+tools/ll125/live/verify.py, test_live.py and README.md.
+
+## Acceptance criteria
+1. Require 40 distinct live cells pinned to joined revision, sender, gallery inputs and receiver builds. Block replay and incomplete evidence.
+2. Compare receiver sequence logs and applied snapshots to independently recorded edits at initial sync, change, isolated edit, rejoin and owner deletion.
+3. Confirm three peers advance during one outage without reconnecting. Require fresh session and current state on recovery. Preserve unrelated local state.
+
+## Tests and checks to run
+Python CPU synthetic positive, stale state, bad provenance, interrupted and recovery cases. Hub schedules simultaneous real applications and full platform regression.
+
+## Risks and edge cases
+A normalized log depends on honest capture and independent review of raw evidence. No sender counters or synthetic results qualify as live.
+
+## Documentation to update
+Collection guide and changelog.d/1130-four-application-live-acceptance.md.
+
+## Outcome
+On 439a18a3 plus the scoped diff, py -3 -B tools/ll125/live/test_live.py -v
+passed five synthetic cases. Independent testing caught acceptance of an older
+bridge and unrelated trace. Both now block the scene on retest. Review found
+early automatic reconnection could evade detection. The receiver trace now
+requires connection times and rejects early or extra reconnects. See the Hub
+1130 return for final review. All 40 real observations remain pending a Hub slot.
