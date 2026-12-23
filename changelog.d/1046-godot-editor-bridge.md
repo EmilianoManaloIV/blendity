@@ -1,0 +1,1 @@
+- Godot Live Link saves volume groups with selected trigger shapes and analytic sensors. Overlapping groups keep their identities through scene reloads and owner renames.

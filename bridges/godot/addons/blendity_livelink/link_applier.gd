@@ -8,6 +8,7 @@ extends RefCounted
 const Glb := preload("link_glb.gd")
 const ROOT_NAME := "Blendity Live Link"
 
+var volumes := preload("link_volumes.gd").new()
 var ac := preload("link_colliders.gd").new()
 var root: Node3D
 var owner_node: Node = null  # (the edited scene's root in the editor: the nodes show in the Scene dock)
@@ -41,6 +42,7 @@ func _init(parent: Node, owner: Node = null) -> void:
 		parent.add_child(root)
 		_own(root)
 	_adopt(root)
+	volumes.adopt(root, objects)
 
 
 func _own(n: Node) -> void:
@@ -62,7 +64,10 @@ func apply(j: Dictionary, bin: PackedByteArray) -> void:
 	var t := str(j.get("t", ""))
 	counts[t] = counts.get(t, 0) + 1
 	match t:
+		"vg1":
+			volumes.receive(j, objects)
 		"sync":
+			volumes.reset()
 			ac.latest.clear()
 			ac.needs_sync = false
 			for id in objects.keys():
@@ -153,14 +158,21 @@ func _set_trs(n: Node3D, p, q, s) -> void:
 
 # A parent delta can invalidate a child even without a new shape snapshot.
 func _check_collision_scale(n: Node3D) -> void:
-	if ac.latest.is_empty():
+	if ac.latest.is_empty() and volumes.groups.is_empty():
 		return
 	var invalid := false
+	var invalid_sensor := false
 	for child in n.get_children():
+		if not is_instance_valid(child):
+			continue
 		if child.has_meta("blendity_id"):
 			_check_collision_scale(child)
+		elif child.has_meta(volumes.ANALYTIC) and not ac.supported(n):
+			invalid_sensor = true
 		elif child.has_meta("blendity_ac2") and not ac.supported(n):
 			invalid = true
+	if invalid_sensor:
+		volumes.invalidate(int(n.get_meta("blendity_id")))
 	if invalid:
 		var id := int(n.get_meta("blendity_id"))
 		_retire_colliders(n, id)
@@ -261,6 +273,7 @@ func _on_pose(j: Dictionary) -> void:
 
 
 func _remove(id: int) -> void:
+	volumes.invalidate(id)
 	var n := _alive(id)
 	if n != null:
 		for c in n.get_children():  # (children of a deleted parent wait at the root for their own delete)
@@ -847,6 +860,7 @@ func _lod_materials(id: int) -> void:
 
 ## Retire only shapes created by this bridge. Legacy holders had one generated shape.
 func _retire_colliders(n: Node, id: int) -> void:
+	volumes.invalidate(id, true)
 	collider_msgs.erase(id)
 	collider_stale.erase(id)
 	for body in n.get_children():
@@ -867,6 +881,7 @@ func _retire_colliders(n: Node, id: int) -> void:
 		else:
 			if body.has_meta("blendity_ac2"):
 				body.remove_meta("blendity_ac2")
+				body.remove_meta("blendity_ac2_source")
 			body.remove_meta(PART)  # keep manually added children
 
 

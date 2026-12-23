@@ -57,6 +57,10 @@ func disconnect_link(why := "Not connected") -> void:
 	if peer != null:
 		peer.disconnect_from_host()
 	peer = null
+	stream = Stream.new()
+	if applier != null:
+		applier.volumes.pending.clear()
+		applier.volumes.latest.clear()
 	_pending_since = -1.0
 	status = why
 

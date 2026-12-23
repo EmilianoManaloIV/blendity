@@ -172,4 +172,6 @@ func stage(n: Node3D, make_shape: Callable, j: Dictionary, groups: Dictionary) -
 		if not add_part(make_shape, p, groups):
 			return false
 		previous = p.part
+	for body in groups.values():
+		body.set_meta("blendity_ac2_source", j.source)
 	return true

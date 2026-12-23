@@ -71,3 +71,26 @@ Use the same layer order in both projects. Wire layer 0 is Godot layer 1. Masks 
 For keyed solid materials, set the project setting `blendity/physics_materials` to a Dictionary from exact wire keys to PhysicsMaterial resources before connecting. For example, map `stone` to the project's stone physics material. Verify its friction, bounce and combine settings in Godot. Empty keys use engine defaults. Unknown keys reject the whole set.
 
 Run `godot --headless --path bridges/godot --script res://ac123_test.gd` in a scratch checkout. The replay expects warnings for stale geometry, missing material and a scale change. Look for `AC2 failures 0`.
+
+## Volume groups
+
+With the 1.2.4 add-on installed, sync before saving the scene. Each referenced
+AC2 trigger keeps its own collision filters. A group can select individual
+parts or all triggers from one source revision. Analytic boxes and convex
+regions use separate Area3D sensors with reflected X coordinates. Keep the
+object hierarchy at positive uniform scale.
+
+The Live Link root stores group settings in `blendity_volume_groups`.
+CollisionShape3D nodes store `blendity_volume_members` by stable group ID.
+Renaming a linked owner in Godot does not change those IDs. The next object
+update can restore its Blendity name. Keep the generated BlendityVolumes
+child and the add-on scripts with the saved scene. Put local behavior in
+your own scripts and connect to `group_entered` and `group_exited`. Use
+`bind_camera(actor, camera, key)` or `bind_audio(actor, bus, key)` on that child
+for project-specific overrides. Incoming keys never load project assets.
+
+Disconnect keeps the last committed scene and discards partial transfers.
+Sync clears linked memberships before rebuilding them. Missing triggers or a
+changed source retire the affected group. Sync again after repairing the source.
+Run `godot --headless --path bridges/godot --script res://volume_editor_test.gd`
+in a scratch project. Expect one stale-source warning and zero failures.
