@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Sound for the Sequencer (round 365, task 0342): see audio.h.
 #include "audio.h"
+#include "scene.h"
+#include "vg124/audio.h"
+#include "vg124/runtime.h"
+#include "../core/audio_out.h"
 
 #include "sequence.h"
 #include "material.h"
@@ -206,4 +210,36 @@ float audio_frames(const std::string &path, float frame_rate) {
   return a ? (float)std::round(a->seconds() * (frame_rate > 0.0f ? frame_rate : 60.0f)) : 0.0f;
 }
 
+namespace vg124 {
+
+AudioMix mix_listener_audio(AudioState &state, const AudioProject &project, const Scene &scene,
+                            const Point &listener, size_t frames, int rate) {
+  const auto &runtime = scene.volume_runtime;
+  if (!runtime || listener.target != Target::Listener || runtime->listener.actor != listener.actor) {
+    state = {};
+    return mix_audio_zones(state, project, scene.volume_profiles, scene.volume_groups,
+                           {}, {}, frames, rate);
+  }
+  state.cancel_retired(runtime->events, runtime->listener_depths);
+  return mix_audio_zones(state, project, scene.volume_profiles, scene.volume_groups,
+                         runtime->listener, runtime->listener_depths, frames, rate);
+}
+
+bool audition_audio(audio_out::Stream &stream, AudioMix mix, int rate, std::string &why) {
+  stream.close();
+  if (rate <= 0 || rate > 384000 || mix.stereo.empty() || mix.stereo.size() % 2) {
+    why = "Audio preview needs a valid stereo buffer and sample rate.";
+    return false;
+  }
+  // The device thread only sees frozen samples. No project or scene lifetime dependency.
+  auto fill = [samples = std::move(mix.stereo), pos = size_t{0}](float *out, size_t frames) mutable {
+    const size_t count = std::min(frames * 2, samples.size() - pos);
+    std::copy_n(samples.data() + pos, count, out);
+    std::fill(out + count, out + frames * 2, 0.0f);
+    pos += count;
+  };
+  return stream.open(rate, std::move(fill), &why);
+}
+
+}  // namespace vg124
 }  // namespace bl
