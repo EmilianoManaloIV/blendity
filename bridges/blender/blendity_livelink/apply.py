@@ -548,7 +548,7 @@ class Applier:
     # -------------------------------------------------------------- the look (round 376)
 
     def on_world(self, msg, att):
-        apply_world(self.scene, msg)
+        apply_world(self.scene, msg, self.photometry)
         self.fog = msg.get("fog", {})
         apply_compositor(self.scene, self.fog, self.effects)
 
@@ -972,7 +972,19 @@ def _build_world(nt, msg):
         ramp = _node(nt, "ShaderNodeValToRGB", "BL Ramp")
         ramp.color_ramp.elements.new(0.5)
         nt.links.new(coord.outputs["Generated"], xyz.inputs["Vector"])
-        nt.links.new(xyz.outputs["Z"], half.inputs[0])
+        # Blendity gradient uses sqrt(Z) above the horizon and sqrt(-4Z) below.
+        elevation = _node(nt, "ShaderNodeMath", "BL Elevation")
+        elevation.operation = "SUBTRACT"
+        for index, (name, scale) in enumerate((("BL Above", 1), ("BL Below", -4))):
+            scaled = _node(nt, "ShaderNodeMath", name)
+            scaled.operation, scaled.use_clamp = "MULTIPLY", True
+            scaled.inputs[1].default_value = scale
+            root = _node(nt, "ShaderNodeMath", name + " Root")
+            root.operation = "SQRT"
+            nt.links.new(xyz.outputs["Z"], scaled.inputs[0])
+            nt.links.new(scaled.outputs[0], root.inputs[0])
+            nt.links.new(root.outputs[0], elevation.inputs[index])
+        nt.links.new(elevation.outputs[0], half.inputs[0])
         nt.links.new(half.outputs["Value"], ramp.inputs["Fac"])
         nt.links.new(ramp.outputs["Color"], bg.inputs["Color"])
     elif mode == "sky":
@@ -1008,19 +1020,26 @@ def _set_world(nt, msg):
         mapping.inputs["Rotation"].default_value[2] = -math.radians(float(msg.get("rotation", 0.0)))  # (about Y in Blendity: Z here, mirrored)
 
 
-def apply_world(scene, msg):
+def apply_world(scene, msg, photometry=None):
     """Blendity's world as a "Blendity Live Link" world (the scene's own kept for restore_look). Its fog - distance fog on
     the surfaces, as Blendity's, not a volume (review 376: a world volume swallowed the sky and the sun) - is Blender's
     mist, drawn by the compositor (apply_compositor)."""
+    def preserved(world):
+        return photometry and photometry.preserve_gradient(world)
+
+    if (preserved(scene.world) or ("blendity_prev_world" in scene.keys()
+                                   and (not scene.world or not scene.world.get("blendity_look")))):
+        return
     _take_over(scene, "blendity_prev_world", scene.world)
     w = scene.world
     if w is None or not w.get("blendity_look") or w.users > 1:
         w = next((item for item in bpy.data.worlds if not item.users and item.get("blendity_look")
-                  and not item.library), None) or bpy.data.worlds.new(WORLD)
+                  and not item.library and not preserved(item)), None) or bpy.data.worlds.new(WORLD)
         w["blendity_look"] = True
     scene.world = w
     w.use_nodes = True
-    if w.get("blendity_key") != _world_key(msg) or w.node_tree.nodes.get("BL Background") is None:
+    if (w.get("blendity_key") != _world_key(msg) or w.node_tree.nodes.get("BL Background") is None
+            or (_world_key(msg) == "gradient|" and not w.node_tree.nodes.get("BL Elevation"))):
         _build_world(w.node_tree, msg)
         w["blendity_key"] = _world_key(msg)
     _set_world(w.node_tree, msg)
@@ -1029,6 +1048,8 @@ def apply_world(scene, msg):
     w.mist_settings.depth = max(float(fog.get("end", 60.0)) - w.mist_settings.start, 0.01)
     w.mist_settings.falloff = "LINEAR"
     w["blendity_world"] = json.dumps(msg.get("fields", {}))
+    if photometry:
+        photometry.mark_gradient(w)
 
 
 def _effect(effects, name):

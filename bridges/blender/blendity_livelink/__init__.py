@@ -80,8 +80,9 @@ class _Link:
         features["transport"] = 1
         features["ack"] = 1
         if "lights" in handlers:
-            # Probe metadata travels inside ll125_lights, gated separately by the sender.
+            # Both previews travel inside ll125_lights with separate sender gates.
             features["probes"] = 1
+            features["environment"] = 1
         self.hello = _discovery.hello("Blender %s" % bpy.app.version_string, peer, features)
         s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         s.setblocking(False)

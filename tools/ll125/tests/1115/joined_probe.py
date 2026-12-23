@@ -33,7 +33,7 @@ def connect(server):
     with conn.makefile("rb") as reader:
         hello = json.loads(reader.readline())
     _, peer, ready, features = hello["ll125"].split("|")
-    assert ready == "ready" and {"ack=1", "atlas=1", "assets=1", "lights=1", "probes=1", "materials=1", "edits=1"} <= set(features.split(","))
+    assert ready == "ready" and {"ack=1", "atlas=1", "assets=1", "lights=1", "environment=1", "probes=1", "materials=1", "edits=1"} <= set(features.split(","))
     return conn, dict(peer=peer, scene="room", session="s1")
 
 

@@ -299,9 +299,80 @@ def mark_world(world, asset_id):
     world[_WORLD] = json.dumps([_id(asset_id), image.name, tuple(rotation.default_value), strength.default_value])
 
 
+_GRADIENT = "blendity_gradient"
+
+
+def _gradient_state(world):
+    tree = world.node_tree
+    _require(not tree.animation_data and len(tree.nodes) == 11 and len(tree.links) == 11
+             and tree.nodes["BL Output"].is_active_output and tree.nodes["BL Output"].target == "ALL",
+             "edited world graph")
+    ramp = tree.nodes["BL Ramp"].color_ramp
+    nodes = [(node.name, node.type, node.mute, getattr(node, "operation", None),
+              getattr(node, "use_clamp", None),
+              [socket.default_value for socket in node.inputs if socket.type == "VALUE"])
+             for node in tree.nodes]
+    links = [(link.from_node.name, link.from_socket.identifier, link.to_node.name,
+              link.to_socket.identifier, link.is_muted) for link in tree.links]
+    return json.dumps([nodes, links, ramp.color_mode, ramp.interpolation,
+                       [(e.position, tuple(e.color)) for e in ramp.elements]])
+
+
+def preserve_gradient(world):
+    if world is None or not world.get(_GRADIENT):
+        return False
+    if world.users > 1 or world.library or world.animation_data or world.get("blendity_override"):
+        return True
+    try:
+        return world[_GRADIENT] != _gradient_state(world)
+    except (AttributeError, KeyError, ValueError, TypeError):
+        return True
+
+
+def mark_gradient(world):
+    if world.get("blendity_key") == "gradient|":
+        world[_GRADIENT] = _gradient_state(world)
+    else:
+        world.pop(_GRADIENT, None)
+
+
+def _apply_gradient(world, body):
+    _require(world and world.get("blendity_look") and world.get("blendity_key") == "gradient|"
+             and world.get(_GRADIENT) and not preserve_gradient(world), "missing or edited managed gradient")
+    _editable(world)
+    fields = json.loads(world["blendity_world"])
+    _require(not fields.get("Sun Disc") and not fields.get("Horizon Band"), "unsupported gradient overlays")
+    colors = [(*_vector(body[key], 0), 1) for key in ("ground", "equator", "sky")]
+    power = _number(body["strength"])
+    nodes = world.node_tree.nodes
+    stops = nodes["BL Ramp"].color_ramp.elements
+    strength = nodes["BL Background"].inputs["Strength"]
+    old, previous = [tuple(stop.color) for stop in stops], strength.default_value
+    try:
+        strength.default_value = power
+        for stop, color in zip(stops, colors, strict=True):
+            stop.color = color
+            _require(all(math.isclose(x, y, rel_tol=1e-6) for x, y in zip(stop.color, color)),
+                     "gradient color outside Blender range")
+        _require(math.isclose(strength.default_value, power, rel_tol=1e-6), "gradient strength outside Blender range")
+        mark_gradient(world)
+    except Exception:
+        strength.default_value = previous
+        for stop, color in zip(stops, old):
+            stop.color = color
+        raise
+    return "Gradient preview, three linear colors with elevation falloff"
+
+
 def _apply_world(world, body):
-    if body.get("hdri_asset") == "0" and body.get("mode") == 2:
-        return "HDRI metadata only, unresolved asset, retain legacy world orientation"
+    mode = _enum(body["mode"], 4)
+    _require(_number(body.get("reflection_intensity", 1)) == 1, "separate reflection intensity unsupported")
+    if mode == 0:
+        _require(body["hdri_asset"] == "0" and _number(body["rotation_deg"], -3.4e38) == 0,
+                 "unsupported gradient asset or rotation")
+        return _apply_gradient(world, body)
+    if body.get("hdri_asset") == "0" and mode == 2:
+        raise ValueError("HDRI metadata only, unresolved asset, retain legacy world orientation")
     plan = environment_plan(body)
     _require(world and world.get(_WORLD), "HDRI metadata only, resolve image on a managed world")
     image, rotation, strength = _world_inputs(world)

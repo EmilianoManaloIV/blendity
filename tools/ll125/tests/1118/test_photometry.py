@@ -136,6 +136,8 @@ class TestLight(unittest.TestCase):
             "BL Environment": NS(image=NS(name="test")),
             "BL Mapping": NS(inputs={"Rotation": rotation}),
             "BL Background": NS(inputs={"Strength": strength})})
+        self.assertFalse(p.receive(self.link, message(dict(HDRI, hdri_asset="0")), b""))
+        self.assertIn("unresolved asset", self.link.status125)
         self.assertIn("metadata", self.send(HDRI))
         p.mark_world(world, 42)
         self.assertIn("skipped", self.send(dict(HDRI, hdri_asset="43")))
