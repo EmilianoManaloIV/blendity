@@ -14,6 +14,23 @@ namespace Blendity.LiveLink.Tests
     public class LightingCopyTests
     {
         [Test]
+        public void AutomaticOverrideOnlyReplacesValidatedBakesInTheSelectedScene()
+        {
+            if (!Application.isBatchMode || !File.Exists(".blendity-smoke-project"))
+                Assert.Ignore("Requires an isolated smoke project.");
+            LiveLinkClient.Hold();
+            var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+            string path = AssetDatabase.GenerateUniqueAssetPath("Assets/AutoOverrideTest.unity");
+            Assert.IsTrue(EditorSceneManager.SaveScene(scene, path));
+            try { ReplayTests.CheckAutomaticOverride(scene); }
+            finally
+            {
+                EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+                AssetDatabase.DeleteAsset(path);
+            }
+        }
+
+        [Test]
         public void LightingCopyIsolatesMeshAssetsAndRespectsLocalLightEdits()
         {
             if (!Application.isBatchMode || !File.Exists(".blendity-smoke-project"))
@@ -68,6 +85,44 @@ namespace Blendity.LiveLink.Tests
 
     public partial class ReplayTests
     {
+        internal static void CheckAutomaticOverride(UnityEngine.SceneManagement.Scene scene)
+        {
+            const BindingFlags flags = BindingFlags.NonPublic | BindingFlags.Static;
+            var set = typeof(LiveLinkApplier).GetMethod("SetOverride", flags);
+            var enabled = typeof(LiveLinkApplier).GetMethod("OverrideEnabled", flags);
+            Assert.IsFalse((bool)enabled.Invoke(null, new object[] { scene }));
+            var a = Session();
+            Apply(a, "{\"t\":\"object\",\"id\":42,\"kind\":\"mesh\",\"static\":true}");
+            ApplyMesh(a, 42);
+            var go = a.Objects[42];
+            var link = go.GetComponent<BlendityLink>();
+            var target = go.GetComponent<MeshRenderer>();
+            target.lightmapScaleOffset = Vector4.one;
+            AtlasPacket(a, 1, 2, true);
+            Assert.IsFalse(link.BakedPage);
+            try
+            {
+                set.Invoke(null, new object[] { scene, true });
+                Assert.IsTrue((bool)enabled.Invoke(null, new object[] { scene }));
+                AtlasPacket(a, 2, 2, true, true);
+                Assert.AreEqual(Vector4.one, target.lightmapScaleOffset);
+                Assert.IsFalse(link.BakedPage);
+                AtlasPacket(a, 3, 2, true);
+                Assert.IsEmpty(Diagnostic(a));
+                Assert.AreEqual(2, link.BakedPage.GetPixel(0,0).r);
+                Assert.AreEqual(new Vector4(1,1,0,0), target.lightmapScaleOffset);
+                target.lightmapScaleOffset = Vector4.one;
+                AtlasPacket(a, 4, 3, false);
+                Assert.AreEqual(3, link.BakedPage.GetPixel(0,0).r);
+                set.Invoke(null, new object[] { scene, false });
+                target.lightmapScaleOffset = Vector4.one;
+                AtlasPacket(a, 5, 4, false);
+                Assert.AreEqual(3, link.BakedPage.GetPixel(0,0).r);
+                Assert.AreEqual(Vector4.one, target.lightmapScaleOffset);
+            }
+            finally { set.Invoke(null, new object[] { scene, false }); }
+        }
+
         static LiveLinkApplier Session()
         {
             var a = new LiveLinkApplier();

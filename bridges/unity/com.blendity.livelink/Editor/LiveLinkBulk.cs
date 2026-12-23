@@ -509,6 +509,7 @@ namespace Blendity.LiveLink
             RequireBulk(input.BaseStream.Position == attachment.Length && streams.Keys.All(changes.ContainsKey), "Atlas framing");
             var direct = Items(body, "directLights").Select(x => checked((long)BulkId(x))).ToArray();
             RequireBulk(direct.Distinct().Count() == direct.Length && CompatiblePipeline(direct.Length != 0), "Unsupported direct lights");
+            bool replace = changes.Count > 0 && OverrideEnabled(root.gameObject.scene);
             var next = new Dictionary<long, Chart>(charts);
             var touched = new HashSet<long>();
             foreach (var raw in Items(body, "clears"))
@@ -548,7 +549,7 @@ namespace Blendity.LiveLink
                 if (!incoming.ContainsKey(ulong.Parse(key)))
                     RequireBulk(bulkPages.ContainsKey(key) && pages.TryGetValue(key, out var tex) && tex &&
                         directLights[key].OrderBy(x => x).SequenceEqual(direct.OrderBy(x => x)) &&
-                        SupportsDirect(key), "Missing or incompatible atlas page");
+                        SupportsDirect(key, replace), "Missing or incompatible atlas page");
             var undo = new HashSet<UObj>();
             foreach (long id in touched)
             {
@@ -558,10 +559,10 @@ namespace Blendity.LiveLink
                 var renderer = go.GetComponent<MeshRenderer>();
                 var maps = LightmapSettings.lightmaps;
                 int index = renderer.lightmapIndex;
-                RequireBulk(renderer.lightmapScaleOffset == new Vector4(1,1,0,0) &&
+                RequireBulk(((replace && next.ContainsKey(id)) || (renderer.lightmapScaleOffset == new Vector4(1,1,0,0) &&
                     ((uint)index >= maps.Length || (link.BakedPage && maps[index]?.lightmapColor == link.BakedPage &&
                     !maps[index].lightmapDir && !maps[index].shadowMask)) &&
-                    (maps.Length == 0 || LightmapSettings.lightmapsMode == LightmapsMode.NonDirectional) &&
+                    (maps.Length == 0 || LightmapSettings.lightmapsMode == LightmapsMode.NonDirectional))) &&
                     (!link.BakedPage || (link.BakedMesh == mesh && link.BakedGeometry == GeometrySignature(mesh))),
                     "Keeping native lighting or edited mesh");
                 if (next.TryGetValue(id, out var target))
@@ -582,7 +583,7 @@ namespace Blendity.LiveLink
             }
             foreach (long id in direct)
             {
-                RequireBulk(Objects.TryGetValue(id, out var lamp) && lamp && CanMix(lamp.GetComponent<BlendityLink>()),
+                RequireBulk(ValidDirectOwner(id, replace),
                     "Missing or locally baked direct light");
                 undo.Add(Objects[id].GetComponent<BlendityLink>());
                 undo.Add(Objects[id].GetComponent<Light>());
@@ -590,6 +591,9 @@ namespace Blendity.LiveLink
             var oldPages = new Dictionary<string, Texture2D>(pages);
             var oldDirect = new Dictionary<string, long[]>(directLights);
             var oldMaps = LightmapSettings.lightmaps;
+            if (replace && !NeedsSceneDetach())
+                RequireBulk(oldMaps.Length + needed.Count <= 65534, "Insufficient lightmap slots");
+            var native = replace ? new NativeLightingSnapshot(root.gameObject.scene) : null;
             var oldUsers = new Dictionary<BlendityLink,int>(lightUsers);
             if (undo.Count > 0) Undo.RegisterCompleteObjectUndo(undo.Where(o => o).ToArray(), "Import Blendity lighting");
             try
@@ -604,6 +608,7 @@ namespace Blendity.LiveLink
                     var mesh = OwnMesh(go);
                     mesh.uv2 = chart.UV;
                     MeshChanged(mesh);
+                    if (replace) OverrideNativeLighting(go, direct);
                     ApplyPage(go, mesh, chart.Page);
                     RequireBulk(go.GetComponent<BlendityLink>().BakedPage == pages[chart.Page], "Failed atlas application");
                     chart.Signature = GeometrySignature(mesh);
@@ -615,7 +620,8 @@ namespace Blendity.LiveLink
                 foreach (var item in oldPages) pages.Add(item.Key, item.Value);
                 directLights.Clear();
                 foreach (var item in oldDirect) directLights.Add(item.Key, item.Value);
-                LightmapSettings.lightmaps = oldMaps;
+                if (native != null) native.Restore();
+                else LightmapSettings.lightmaps = oldMaps;
                 lightUsers.Clear();
                 foreach (var item in oldUsers) lightUsers.Add(item.Key, item.Value);
                 throw;

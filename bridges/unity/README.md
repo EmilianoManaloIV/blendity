@@ -47,7 +47,17 @@ This transfers the colour pages of a completed Blendity bake to matching static 
 Use pages up to 2048 x 2048 and a Unity scene with no bake or non-directional lightmaps.
 A directional Unity bake or another lightmap on the same renderer takes precedence.
 
-To use Blendity instead, disconnect Live Link, save the scene and close any additive scenes.
+For automatic replacement, open **Window > Blendity Live Link** and enable **Override Unity
+Lightmaps**. This defaults to off and is stored locally for the saved scene in this project.
+Open only that scene, exit Play mode and finish any Unity bake first. Enabling the option
+does not change existing lighting until a valid Blendity bake arrives. Reconnecting can
+also send the current bake. Live Link updates linked mesh UV2 and lightmap assignments.
+Unity lighting data or directional maps can require detaching baked lighting for the
+whole scene, including unlinked objects. Keep a backup or use the scene copy command first.
+Unity lighting files remain on disk. Save the scene to keep the import. Turning the toggle
+off protects future Unity assignments and does not undo an import.
+
+To work in a separate copy, disconnect Live Link, save the scene and close any additive scenes.
 Choose **Tools > Blendity > Use Blendity Lighting in Scene Copy** in Built-in or URP.
 The new scene drops Unity baked lighting for all objects, including unlinked ones. Existing
 linked lights resume following Blendity. Reconnect, check the applied page in the Console

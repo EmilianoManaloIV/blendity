@@ -19,6 +19,18 @@ namespace Blendity.LiveLink
             bool auto = EditorGUILayout.Toggle(new GUIContent("Auto Connect", "Connect by itself whenever Blendity's Live Link runs (it writes ~/.blendity/livelink.json)."), LiveLinkClient.AutoConnect);
             if (auto != LiveLinkClient.AutoConnect)
                 LiveLinkClient.AutoConnect = auto;
+            var scene = UnityEngine.SceneManagement.SceneManager.GetActiveScene();
+            using (new EditorGUI.DisabledScope(!LiveLinkApplier.CanOverrideIn(scene)))
+            {
+                bool enabled = LiveLinkApplier.OverrideEnabled(scene);
+                bool requested = EditorGUILayout.Toggle(new GUIContent("Override Unity Lightmaps",
+                    "Apply incoming Blendity bakes automatically in this saved scene, including reconnects."), enabled);
+                if (requested != enabled && (!requested || EditorUtility.DisplayDialog("Override Unity lightmaps?",
+                    "Incoming Blendity bakes, including a reconnect, can detach Unity baked lighting for the entire scene, " +
+                    "including unlinked objects. Save a backup first. Lighting files stay on disk. Turning this off " +
+                    "stops future overrides and does not restore previous lighting.", "Enable for this scene", "Cancel")))
+                    LiveLinkApplier.SetOverride(scene, requested);
+            }
             int port = EditorPrefs.GetInt(LiveLinkClient.PortKey, 0);
             int typed = Mathf.Clamp(EditorGUILayout.IntField(new GUIContent("Port", "0: the port Blendity's discovery file names. Another: always this one."), port), 0, 65535);
             if (typed != port)

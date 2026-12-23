@@ -524,13 +524,22 @@ namespace Blendity.LiveLink
                 return;  // (a mesh for an object already gone)
             string page = j.GetString("lightmap");
             bool baked = page.Length != 0;
+            bool replace = baked && !Playing && OverrideEnabled(go.scene) && go.transform.IsChildOf(root) &&
+                go.GetComponent<MeshRenderer>() && go.GetComponent<BlendityLink>()?.Id == id;
             if (baked)
             {
                 if (!ExpectsPage(id, page, j.GetString("binding"))) return;
                 bindings.Remove(id);
                 // Supplemental GLBs rewrite the persistent mesh. Reject a foreign slot before
                 // decoding or writing anything, even if the renderer changed since the bind.
-                if (!SupportsDirect(page) || !CanInstall(go, pages[page], false)) return;
+                if (replace)
+                {
+                    if (j.GetDict("skin") != null || j.GetList("shapes")?.Count > 0) return;
+                    try { TargetMesh(id, out _); }
+                    catch (System.FormatException) { return; }
+                }
+                if (replace && !NeedsSceneDetach() && LightmapSettings.lightmaps.Length >= 65534) return;
+                if (!SupportsDirect(page, replace) || (!replace && !CanInstall(go, pages[page], false))) return;
             }
             var gm = GlbReader.ReadMesh(bin);
             if (baked && !ValidChart(gm)) return;
@@ -547,7 +556,8 @@ namespace Blendity.LiveLink
             }
             meshes[id] = gm;
             appliedMeshes[id] = OwnMesh(go);
-            if (baked && !skinned) ApplyPage(go, appliedMeshes[id], page);
+            if (replace && !skinned) OverridePage(go, appliedMeshes[id], page);
+            else if (baked && !skinned) ApplyPage(go, appliedMeshes[id], page);
             topology[id] = j.GetNumber("topology").ToString("R") + "/" + j.GetNumber("verts");
             AssignMaterials(id);
             ColliderAgain(id);
