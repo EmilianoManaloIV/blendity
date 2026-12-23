@@ -181,7 +181,7 @@ void ABlendityVolumeGroup::BeginPlay()
 
 void ABlendityVolumeGroup::UpdateCollision()
 {
-	const int32 Desired = bEnabled && bActors ? Mask : 0;
+	const int32 Desired = bCellLoaded && bEnabled && bActors ? Mask : 0;
 	if (ActiveMask == Desired) return;
 	ActiveMask = Desired;
 	FCollisionResponseContainer Responses;
@@ -198,6 +198,106 @@ void ABlendityVolumeGroup::UpdateCollision()
 	}
 }
 
+void ABlendityVolumeGroup::SetCellLoaded(bool bLoaded)
+{
+	if (bCellLoaded == bLoaded) return;
+	bCellLoaded = bLoaded;
+	if (bLoaded) bRestoreOccupancy = true;
+	if (!HasActorBegunPlay()) return;
+	UpdateCollision();
+	if (!bLoaded) ResetVisits();
+}
+
+bool ABlendityVolumeGroup::PinEffect(const FString& ProfileId)
+{
+	if (bRetiring || GroupId.IsEmpty() || ProfileId.IsEmpty()) return false;
+	for (const auto& Pin : PinnedEffects)
+		if (Pin.GroupId == GroupId && Pin.Effect.ProfileId == ProfileId) return false;
+	const FBlendityVolumeEffect* Candidate = nullptr;
+	for (const auto& Effect : Effects)
+	{
+		if (Effect.ProfileId != ProfileId) continue;
+		if (Candidate || Effect.Version != 1 || Effect.Key.IsEmpty()) return false;
+		Candidate = &Effect;
+	}
+	if (!Candidate) return false;
+	const auto Approved = *Candidate;
+#if WITH_EDITOR
+	if (!HasActorBegunPlay()) Modify();
+#endif
+	if (!bRequirePinnedBindings) ResetVisits();
+	bRequirePinnedBindings = true;
+	auto& Pin = PinnedEffects.AddDefaulted_GetRef();
+	Pin.GroupId = GroupId;
+	Pin.Effect = Approved;
+	return true;
+}
+
+bool ABlendityVolumeGroup::UnpinEffect(const FString& ProfileId)
+{
+	if (bRetiring) return false;
+	const FString Id = ProfileId;
+	const auto Matches = [&](const FBlendityPinnedEffect& Pin) {
+		return Pin.GroupId == GroupId && Pin.Effect.ProfileId == Id;
+	};
+	if (!PinnedEffects.ContainsByPredicate(Matches)) return false;
+#if WITH_EDITOR
+	if (!HasActorBegunPlay()) Modify();
+#endif
+	if (bRequirePinnedBindings)
+	{
+		TGuardValue<bool> Guard(bRetiring, true);
+		const uint64 Generation = VisitGeneration;
+		const auto Snapshot = Visits;
+		for (const auto& Pair : Snapshot)
+		{
+			if (Generation != VisitGeneration) break;
+			Notify(Pair.Key, Pair.Value.Recipient, &OnCancel, 0, &Id);
+		}
+	}
+	PinnedEffects.RemoveAll(Matches);
+	return true;
+}
+
+bool ABlendityVolumeGroup::MatchesApproval(const FBlendityVolumeEffect& Effect) const
+{
+	if (!bRequirePinnedBindings)
+		return LocalBindings.ContainsByPredicate([&](const FBlendityLocalBinding& Binding) {
+			return Binding.Version == Effect.Version && Binding.Key.Equals(Effect.Key, ESearchCase::CaseSensitive)
+				&& Binding.Purpose.Equals(Effect.Purpose, ESearchCase::CaseSensitive);
+		});
+
+	const FBlendityPinnedEffect* Match = nullptr;
+	for (const auto& Pin : PinnedEffects)
+	{
+		if (Pin.GroupId != GroupId || Pin.Effect.ProfileId != Effect.ProfileId) continue;
+		if (Match || !Pin.bEnabled) return false;
+		Match = &Pin;
+	}
+	if (!Match || GroupId.IsEmpty() || Effect.ProfileId.IsEmpty()) return false;
+	const auto& Approved = Match->Effect;
+	return Approved.Version == Effect.Version &&
+		Approved.Key.Equals(Effect.Key, ESearchCase::CaseSensitive) &&
+		Approved.Purpose.Equals(Effect.Purpose, ESearchCase::CaseSensitive) &&
+		Approved.FieldsJson.Equals(Effect.FieldsJson, ESearchCase::CaseSensitive);
+}
+
+const FBlendityWeight* ABlendityVolumeGroup::Adapter(const FString& Purpose, ERecipient& Recipient) const
+{
+	Recipient = ERecipient::Listener;
+	if (Purpose == TEXT("audio")) return &OnAudio;
+	Recipient = ERecipient::Camera;
+	if (Purpose == TEXT("post_processing")) return &OnPostProcess;
+	// Old maps used generic actor events for these purposes.
+	if (!bRequirePinnedBindings) return nullptr;
+	if (Purpose == TEXT("environment")) return &OnWeather;
+	if (Purpose == TEXT("water")) return &OnWater;
+	Recipient = ERecipient::Actor;
+	if (Purpose == TEXT("streaming")) return &OnStreaming;
+	if (Purpose == TEXT("navigation")) return &OnNavigation;
+	return nullptr;
+}
+
 bool ABlendityVolumeGroup::IsEffectBound(const FBlendityVolumeEffect& Effect) const
 {
 	static const TArray<FString> Known = {
@@ -207,12 +307,9 @@ bool ABlendityVolumeGroup::IsEffectBound(const FBlendityVolumeEffect& Effect) co
 	};
 	if (Effect.Key.IsEmpty() || Effect.Version != 1 || !Known.ContainsByPredicate(
 		[&](const FString& Purpose) { return Purpose.Equals(Effect.Purpose, ESearchCase::CaseSensitive); })) return false;
-	if (!LocalBindings.ContainsByPredicate([&](const FBlendityLocalBinding& Binding) {
-		return Binding.Version == Effect.Version && Binding.Key.Equals(Effect.Key, ESearchCase::CaseSensitive)
-			&& Binding.Purpose.Equals(Effect.Purpose, ESearchCase::CaseSensitive);
-	})) return false;
-	if (Effect.Purpose == TEXT("audio")) return OnAudio.IsBound();
-	if (Effect.Purpose == TEXT("post_processing")) return OnPostProcess.IsBound();
+	if (!MatchesApproval(Effect)) return false;
+	ERecipient Recipient;
+	if (const auto* Handler = Adapter(Effect.Purpose, Recipient)) return Handler->IsBound();
 	if (Effect.Purpose == TEXT("trigger"))
 	{
 		const auto* Policy = Triggers.Find(Effect.ProfileId);
@@ -222,23 +319,43 @@ bool ABlendityVolumeGroup::IsEffectBound(const FBlendityVolumeEffect& Effect) co
 	return OnEnter.IsBound() || OnStay.IsBound() || OnExit.IsBound();
 }
 
-void ABlendityVolumeGroup::Notify(AActor* Target, ERecipient Recipient, FBlendityVisit* Event, float Amount)
+void ABlendityVolumeGroup::Notify(TWeakObjectPtr<AActor> TargetKey, ERecipient Recipient, FBlendityVisit* Event, float Amount, const FString* Only)
 {
 	using blendity_volume::Change;
+	const uint64 Generation = VisitGeneration;
 	for (const auto& Effect : Effects)
 	{
+		if (Generation != VisitGeneration) return;
+		if (Only && Effect.ProfileId != *Only) continue;
+		AActor* Target = TargetKey.Get();
 		if (!IsEffectBound(Effect)) continue;
-		if (Effect.Purpose == TEXT("audio"))
+		ERecipient Expected;
+		if (const auto* Handler = Adapter(Effect.Purpose, Expected))
 		{
-			if (Recipient == ERecipient::Listener) OnAudio.Broadcast(Target, Effect, Amount);
-			continue;
-		}
-		if (Effect.Purpose == TEXT("post_processing"))
-		{
-			if (Recipient == ERecipient::Camera) OnPostProcess.Broadcast(Target, Effect, Amount);
+			if (Recipient != Expected) continue;
+			if (bRequirePinnedBindings)
+			{
+				// Remove before dispatch so nested unload or EndPlay cannot release twice.
+				if (Amount > 0) Applied.FindOrAdd(TargetKey).Add(Effect.ProfileId);
+				else if (auto* Active = Applied.Find(TargetKey))
+				{
+					if (!Active->Remove(Effect.ProfileId)) continue;
+				}
+				else continue;
+			}
+			Handler->Broadcast(Target, Effect, Amount);
 			continue;
 		}
 		if (Recipient != ERecipient::Actor || !Event) continue;
+		if (bRequirePinnedBindings)
+		{
+			if (Event == &OnEnter || Event == &OnStay) Applied.FindOrAdd(TargetKey).Add(Effect.ProfileId);
+			else
+			{
+				auto* Active = Applied.Find(TargetKey);
+				if (!Active || !Active->Remove(Effect.ProfileId)) continue;
+			}
+		}
 		if (Effect.Purpose == TEXT("trigger") && Event != &OnCancel)
 		{
 			if (!IsValid(Target)) continue;
@@ -254,7 +371,7 @@ void ABlendityVolumeGroup::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
 	UpdateCollision();
-	if (!bEnabled || !Mask)
+	if (!bCellLoaded || !bEnabled || !Mask)
 	{
 		ResetVisits();
 		return;
@@ -278,7 +395,7 @@ void ABlendityVolumeGroup::Tick(float DeltaSeconds)
 				Target->IsA<APlayerController>() || Target->IsA<APlayerCameraManager>()) continue;
 			Sample(Depths, Proxy, Target, Target->GetActorLocation(), true);
 		}
-		if ((!bCameras || !OnPostProcess.IsBound()) && (!bListeners || !OnAudio.IsBound())) continue;
+		if ((!bCameras || !(OnPostProcess.IsBound() || OnWeather.IsBound() || OnWater.IsBound())) && (!bListeners || !OnAudio.IsBound())) continue;
 		for (auto It = GetWorld()->GetPlayerControllerIterator(); It; ++It)
 		{
 			APlayerController* PC = It->Get();
@@ -309,8 +426,14 @@ void ABlendityVolumeGroup::Tick(float DeltaSeconds)
 		auto& State = It.Value();
 		const FSample* D = Depths.Find(It.Key());
 		const auto Delta = State.advance(D ? D->Best : -1.f, Weight, Distance, Transition, DeltaSeconds,
-			false, !It.Key().IsValid());
+			bRestoreOccupancy, !It.Key().IsValid());
 		using blendity_volume::Change;
+		if (bRestoreOccupancy && State.inside && State.Recipient == ERecipient::Actor)
+		{
+			auto& Restored = Clocks.FindOrAdd(It.Key());
+			for (const auto& Policy : Triggers)
+				if (Policy.Value.once) Restored.FindOrAdd(Policy.Key).fired = true;
+		}
 		FBlendityVisit* Event = nullptr;
 		switch (Delta)
 		{
@@ -321,29 +444,47 @@ void ABlendityVolumeGroup::Tick(float DeltaSeconds)
 		default: break;
 		}
 		Pending.Add({It.Key(), State.Recipient, Event, State.amount()});
-		if (!State.inside && State.envelope <= 0) It.RemoveCurrent();
+		// Keep final recipients reachable if a callback unloads the cell.
 	}
+	bRestoreOccupancy = false;
+	const uint64 Generation = VisitGeneration;
 	for (const auto& Item : Pending)
 	{
-		if (!HasActorBegunPlay()) break;
-		Notify(Item.Target.Get(), Item.Recipient, Item.Event, Item.Amount);
+		if (!HasActorBegunPlay() || Generation != VisitGeneration) break;
+		Notify(Item.Target, Item.Recipient, Item.Event, Item.Amount);
+		const auto* State = Visits.Find(Item.Target);
+		if (State && !State->inside && State->envelope <= 0)
+		{
+			Visits.Remove(Item.Target);
+			Applied.Remove(Item.Target);
+		}
 	}
 }
 
 void ABlendityVolumeGroup::ResetVisits()
 {
+	if (bResetting) return;
+	TGuardValue<bool> ResetGuard(bResetting, true);
+	++VisitGeneration;
+	TGuardValue<bool> Guard(bRetiring, true);
 	Clocks.Reset();
 	auto Previous = MoveTemp(Visits);
 	for (const auto& Pair : Previous)
-		Notify(Pair.Key.Get(), Pair.Value.Recipient, Pair.Value.inside ? &OnCancel : nullptr, 0);
+		Notify(Pair.Key, Pair.Value.Recipient, (bRequirePinnedBindings || Pair.Value.inside) ? &OnCancel : nullptr, 0);
+	Applied.Reset();
+	// A cancellation callback may already have run EndPlay.
+	if (bClearTriggersAfterReset) Triggers.Reset();
+	bClearTriggersAfterReset = false;
 }
 
 void ABlendityVolumeGroup::EndPlay(const EEndPlayReason::Type Reason)
 {
 	ResetVisits();
 	for (UPrimitiveComponent* Proxy : Proxies) if (IsValid(Proxy)) Proxy->DestroyComponent();
-	Triggers.Reset();
+	if (bResetting) bClearTriggersAfterReset = true;
+	else Triggers.Reset();
 	Proxies.Reset();
 	ActiveMask = 0;
+	bRestoreOccupancy = true;
 	Super::EndPlay(Reason);
 }
