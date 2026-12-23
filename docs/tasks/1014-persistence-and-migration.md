@@ -51,3 +51,7 @@ Use a single optional versioned volume_groups record in scene text, omitted for 
 The native record is a whitespace-free vg1 token with counted lists and an end marker. ID and revision fields use decimal integers. Text and opaque extension records use hex bytes. Member provenance stores edit history, including baked piece prefixes. The current model represents exclusions through the explicit member subset, target flags and layer mask. No inferred membership or separate exclusion list is introduced. Unknown catalog parameters and opaque extension records survive scene reload. Future incompatible record versions fail closed.
 
 Snapshot JSON may include a volume_groups string and volume_owner decimal strings on objects. The editor supplies the resolved owner map to apply_snapshot_volumes. Native scene duplication uses the same copy_volumes API. Scene clone and move, the snapshot editor caller and joined runtime verification have separate integration owners.
+
+## Joined snapshot owner review
+
+Preserve path presence separately from the default display name. A volume owner with an explicit path must resolve exactly once within the imported model. A missing explicit path cannot bind by name or create a replacement from its transform. An omitted path requires an unambiguous name, including root and nested objects. Continue supporting new transform-only owners with no path or name match. Keep ordinary snapshot matching unchanged. Test omitted, unique, repeated and missing paths including a namesake at another level and an explicit path with a transform.

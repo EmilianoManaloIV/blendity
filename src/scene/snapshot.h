@@ -24,6 +24,7 @@ struct SnapshotObject {
   Json light, camera;        // (Live Link's light and camera messages' fields)
   Transform transform;       // (world, Blendity's axes: left-handed, Y up, +Z forward, metres)
   vg124::OwnerId volume_owner = 0;
+  bool has_path = false;  // An omitted path defaults to the name for legacy attributes only.
 };
 
 struct Snapshot {
@@ -37,6 +38,8 @@ struct Snapshot {
 
 /* snapshot.json's text read; false (and why) when it isn't one. */
 bool read_snapshot(const std::string &text, Snapshot &out, std::string &why);
+/* Find the imported object under root. A blocked volume match must not create a substitute. */
+GameObject *resolve_snapshot_object(GameObject *root, const std::string &root_was, const SnapshotObject &s, bool &blocked);
 /* Map source owner IDs to the actual imported objects, never by display name. */
 bool apply_snapshot_volumes(const Snapshot &snapshot, Scene &scene,
                             const std::map<vg124::OwnerId, vg124::OwnerId> &owners, std::string &why);
