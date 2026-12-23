@@ -2732,6 +2732,7 @@ void Editor::draw_inspector(const Recti &r) {
     (void)add_id;
   });
   if (u.button(lay.row(), "Volume Groups")) vg124::open_editor(*this);
+  u.tooltip("Open the Volume Groups browser to inspect triggers and edit their profiles.");
   const auto targets = inspector_lock_ || g != active_object() || playing_ || edit_mode_ ?
                        BlockoutColliderSelection{} : blockout_collider_selection(multi);
   if ((targets.redirected || g->mesh_filter() || g->get<CompoundColliderComponent>() || g->get<ColliderComponent>()) &&
