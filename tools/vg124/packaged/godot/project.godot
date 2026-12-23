@@ -1,0 +1,8 @@
+config_version=5
+
+[application]
+config/name="Blendity packaged lobby"
+run/main_scene="res://lobby.tscn"
+
+[rendering]
+renderer/rendering_method="gl_compatibility"
