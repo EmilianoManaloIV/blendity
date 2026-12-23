@@ -30,7 +30,9 @@ static func read() -> Dictionary:
 
 
 ## Offer only the native features this receiver can bind.
-static func hello(app: String) -> PackedByteArray:
+static func hello(app: String, extension := "") -> PackedByteArray:
 	var offer := {"t": "client", "app": app, "bridge": BRIDGE_VERSION, "caps": ["skins"],
 		"vg": 1, "ac": preload("link_colliders.gd").OFFER}
+	if not extension.is_empty():
+		offer.ll125 = extension
 	return (JSON.stringify(offer) + "\n").to_utf8_buffer()

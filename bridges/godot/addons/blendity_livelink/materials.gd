@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Surface v1 (ADR 0215). Build a fresh resource before changing an instance.
+@tool
 extends RefCounted
 
 const COLORS := ["base_color", "emission", "detail_color"]
@@ -253,19 +254,32 @@ func ll125_reset() -> void:
 	last_error = ""
 
 
-func ll125_receive(applier, j: Dictionary, bin: PackedByteArray) -> void:
-	if j.get("t") != "ll125_material":
-		return
+func ll125_receive(applier, j: Dictionary, bin: PackedByteArray) -> bool:
+	if j.get("t") not in ["ll125_material", "ll125_materials"]:
+		return false
 	last_error = _apply(applier, j) if bin.is_empty() else "Unexpected material bytes"
 	if not last_error.is_empty():
 		push_warning("Blendity material: " + last_error)
+	return last_error.is_empty()
 
 
 func _apply(applier, j: Dictionary) -> String:
-	for field in ["id", "surface", "key", "revision"]:
+	if j.get("t") == "ll125_materials" and j.get("feature") != "materials":
+		return "Missing materials feature"
+	for field in ["id", "surface", "key"]:
 		if not _integer(j.get(field), 0 if field == "surface" else 1, 2147483647):
 			return "Invalid material " + field
 	var id := int(j.id)
+	if j.has("owner") and j.owner != str(id):
+		return "Material owner mismatch"
+	var revision := 0
+	var raw = j.get("revision")
+	if raw is String and raw.length() <= 19 and raw.is_valid_int() and str(int(raw)) == raw:
+		revision = int(raw)
+	elif _integer(raw, 1, 9007199254740991):
+		revision = int(raw)
+	if revision <= 0:
+		return "Invalid material revision"
 	var index := int(j.surface)
 	var key := int(j.key)
 	var node = applier.objects.get(id)
@@ -275,7 +289,7 @@ func _apply(applier, j: Dictionary) -> String:
 		return "Missing surface or legacy material"
 	var owned: Dictionary = _owned.get(id, {})
 	var previous: Dictionary = owned.get(index, {})
-	if j.revision <= previous.get("revision", 0):
+	if revision <= previous.get("revision", 0):
 		return "Stale material revision"
 	var current: Material = node.get_surface_override_material(index)
 	if current == null or (current != applier.materials[key] and (current != previous.get("material") or previous.get("key") != key)):
@@ -304,7 +318,7 @@ func _apply(applier, j: Dictionary) -> String:
 	result.material.resource_name = applier.materials[key].resource_name
 	result.material.set_meta("blendity_material", true)
 	_assign(applier, node, index, current, result.material)
-	owned[index] = {"key": key, "revision": j.revision, "material": result.material, "required": required}
+	owned[index] = {"key": key, "revision": revision, "material": result.material, "required": required}
 	_owned[id] = owned
 	return ""
 

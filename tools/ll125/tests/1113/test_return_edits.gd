@@ -120,6 +120,9 @@ func run() -> void:
 	room.add_child(replacement)
 	replacement.owner = scene
 	check(adapter.take().is_empty(), "replacement")
+	history.stack.clear_history()
+	history.stack.free()
+	adapter.ll125_reset()
 	scene.free()
 	if not failed:
 		print("1113 PASS")

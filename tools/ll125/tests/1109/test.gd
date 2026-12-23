@@ -128,6 +128,17 @@ func _initialize() -> void:
 		check(a.get_surface_override_material(0) == first, event + " rebind")
 		check(a.get_surface_override_material(1) == sibling, "unrelated surface")
 	check(not receiver._apply(scene, j).is_empty(), "duplicate")
+	var plural := j.duplicate(true)
+	plural.t = "ll125_materials"
+	plural.feature = "materials"
+	plural.owner = "1"
+	for invalid in ["01", "-1", "0", "1.1", "9223372036854775808"]:
+		plural.revision = invalid
+		check(receiver._apply(scene, plural) == "Invalid material revision", "reject " + invalid)
+	plural.revision = "1"
+	check(receiver._apply(scene, plural) == "Stale material revision", "cross-alias replay")
+	plural.owner = "2"
+	check(receiver._apply(scene, plural) == "Material owner mismatch", "wrong owner")
 	j.revision = 2
 	j.slot.maps.opacity.texture = 5
 	check(not receiver._apply(scene, j).is_empty(), "unresolved")

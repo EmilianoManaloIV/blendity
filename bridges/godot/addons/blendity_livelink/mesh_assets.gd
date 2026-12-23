@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # One cache per applier. Binding identities, overrides, skeletons, LOD children
 # and physics stay on their original nodes. Deforms always build a new mesh.
+@tool
 extends RefCounted
 
 const MAX_ENTRIES := 4096

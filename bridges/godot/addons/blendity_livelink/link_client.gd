@@ -19,6 +19,8 @@ var peer_id := ""
 var binding := {}
 var _sessions := {}
 var _handlers := {}
+var _modules := []
+var _receipts := PackedByteArray()
 var _stage = null
 var _holder: Node
 var _expected := 0
@@ -73,7 +75,9 @@ func disconnect_link(why := "Not connected") -> void:
 	_cancel_stage()
 	_reset_features()
 	_sessions.clear()
+	_receipts.clear()
 	_handlers.clear()
+	_modules.clear()
 	_synced = false
 	peer_id = ""
 	profile_status = ""
@@ -152,7 +156,11 @@ func poll() -> void:
 	if not is_instance_valid(applier.root) or applier.root.get_parent() != scene_parent:
 		hold()
 		return
-	_drain()
+	if not _flush_receipts():
+		disconnect_link("Live Link receipt write failed")
+		return
+	if _receipts.is_empty():
+		_drain()
 	if connected() and _synced and _stage == null:
 		applier.flush()
 
@@ -218,8 +226,7 @@ static func _renderer() -> String:
 
 
 func _hello() -> PackedByteArray:
-	var legacy := Discovery.hello("Godot %s" % Engine.get_version_info().get("string", ""))
-	var offer: Dictionary = JSON.parse_string(legacy.get_string_from_utf8())
+	var app := "Godot %s" % Engine.get_version_info().get("string", "")
 	peer_id = "godot-%d-%d" % [get_instance_id(), Time.get_ticks_usec()]
 	var renderer := _renderer()
 	var features := PackedStringArray()
@@ -228,17 +235,24 @@ func _hello() -> PackedByteArray:
 		if handler == null or not handler.has_method("ll125_features") or not handler.has_method("ll125_receive"):
 			continue
 		var supported: Dictionary = handler.ll125_features(renderer)
+		if module == "return_edits" and is_instance_valid(scene_owner):
+			supported = {"edits":1}
 		for key in supported:
 			if supported[key] == 1 and _token(key, 32) and not _handlers.has(key) and key != "transport":
+				if not _modules.has(handler):
+					_modules.append(handler)
 				_handlers[key] = handler
 				features.append(key + "=1")
-	offer.ll125 = "1|%s|ready|%s" % [peer_id, ",".join(features)]
-	var line := (JSON.stringify(offer) + "\n").to_utf8_buffer()
+	if not features.is_empty():
+		features.append("ack=1")
+	var extension := "1|%s|ready|%s" % [peer_id, ",".join(features)]
+	var line := Discovery.hello(app, extension)
 	if line.size() > 512:
 		_handlers.clear()
+		_modules.clear()
 		peer_id = ""
 		profile_status = renderer + " · legacy (offer too long)"
-		return legacy
+		return Discovery.hello(app)
 	profile_status = renderer + " · legacy until negotiated"
 	return line
 
@@ -255,7 +269,7 @@ static func _token(value, limit: int, scene := false) -> bool:
 
 
 func _reset_features() -> void:
-	for handler in _handlers.values():
+	for handler in _modules:
 		if handler.has_method("ll125_reset"):
 			handler.ll125_reset()
 	if applier != null and applier.mesh_assets != null:
@@ -282,6 +296,8 @@ func _announce(j: Dictionary) -> bool:
 		profile_status = renderer + " · legacy only"
 		return true
 	binding = {"peer":peer_id, "scene":j.scene, "session":j.session}
+	if _handlers.has("edits"):
+		_handlers.edits.start_session(applier, binding.scene, peer_id)
 	profile_status = renderer + " · " + ", ".join(PackedStringArray(_handlers.keys()))
 	return true
 
@@ -309,6 +325,8 @@ func _commit_stage() -> void:
 	applier._own_tree(applier.root)
 	_cancel_stage()
 	_synced = true
+	if edits_ready():
+		_handlers.edits.start_session(applier, binding.scene, peer_id)
 
 
 static func _integer(value, minimum: int, maximum: int) -> bool:
@@ -341,13 +359,19 @@ func receive(j: Dictionary, bin: PackedByteArray) -> bool:
 		var feature = j.get("feature")
 		if t == "ll125_material" and feature == null:
 			feature = "materials"
-		if t == "ll125_material" and feature != "materials":
+		if t in ["ll125_material", "ll125_materials"] and feature != "materials":
 			return true
 		if _handlers.has(feature) and j.get("v", 1) == 1 and j.get("version", 1) == 1:
-			if t == "ll125_material":
-				_apply_material(target, j, bin)
-			else:
-				_handlers[feature].ll125_receive(target, j, bin)
+			if feature == "edits":
+				if _stage == null and bin.is_empty():
+					_handlers.edits.receive_edit(target, j)
+				return true
+			# Only the committed scene can acknowledge an application.
+			var applied := false
+			if _stage == null:
+				applied = is_same(_handlers[feature].ll125_receive(target, j, bin), true)
+			if connected():
+				return _receipt(j, feature, applied)
 		return true
 	if t == "object":
 		if not _integer(j.get("id"), 1, 9007199254740991):
@@ -361,21 +385,55 @@ func receive(j: Dictionary, bin: PackedByteArray) -> bool:
 		target.mesh_assets.ll125_applied(target, j)
 	if t == "sync_end":
 		_commit_stage()
-	for handler in _handlers.values():
+	for handler in _modules:
 		if handler.has_method("ll125_applied"):
 			handler.ll125_applied(target, j)
 	return true
 
 
-func _apply_material(target, j: Dictionary, bin: PackedByteArray) -> void:
-	if not _integer(j.get("id"), 1, 2147483647) or not _integer(j.get("surface"), 0, 2147483647):
-		return
-	var node := target._alive(int(j.id)) as MeshInstance3D
-	var index := int(j.surface)
-	if node == null or index >= node.get_surface_override_material_count():
-		return
-	var old := node.get_surface_override_material(index)
-	_handlers.materials.ll125_receive(target, j, bin)
-	var current := node.get_surface_override_material(index)
-	if current != null and current != old:
-		current.set_meta("blendity_material", true)
+func _receipt(j: Dictionary, feature: String, applied: bool) -> bool:
+	var owner := str(j.get("owner", j.get("id", "")))
+	var revision := str(j.get("revision", ""))
+	if not owner.is_valid_int() or not revision.is_valid_int() or owner.length() > 20 or revision.length() > 20:
+		return true
+	var ack := binding.merged({"t":"ll125_ack", "feature":feature, "v":1, "version":1,
+		"owner":owner, "revision":revision, "status":"applied" if applied else "rejected"})
+	_receipts.append_array((JSON.stringify(ack) + "\n").to_utf8_buffer())
+	return _receipts.size() <= 65536 and _flush_receipts()
+
+
+func _flush_receipts() -> bool:
+	if _receipts.is_empty():
+		return true
+	var result := peer.put_partial_data(_receipts)
+	if result[0] != OK:
+		return false
+	_receipts = _receipts.slice(result[1])
+	return true
+
+
+func edits_ready() -> bool:
+	return connected() and _synced and _stage == null and not binding.is_empty() and _handlers.has("edits")
+
+
+func stage_transform(node: Node3D, history: Object) -> bool:
+	return edits_ready() and _handlers.edits.stage_transform(node, history)
+
+
+func send_transform() -> bool:
+	if not edits_ready() or not _receipts.is_empty():
+		return false
+	var proposal: Dictionary = _handlers.edits.proposal()
+	if proposal.is_empty():
+		return false
+	proposal.merge(binding)
+	proposal.merge({"t":"ll125_proposal","feature":"edits","v":1})
+	_receipts = (JSON.stringify(proposal) + "\n").to_utf8_buffer()
+	if not _flush_receipts():
+		disconnect_link("Transform proposal write failed")
+		return false
+	return true
+
+
+func edit_status() -> String:
+	return _handlers.edits.result if edits_ready() else ""

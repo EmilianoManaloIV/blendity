@@ -11,11 +11,19 @@ var _origin: String
 var _lookup: Callable
 var _epoch := 0
 var _pending: Dictionary = {}
+var _records := {}
+var _waiting := ""
+var _sent := 0
+var result := ""
 
 
 func ll125_reset() -> void:
 	_epoch += 1
 	_pending = {}
+	_records.clear()
+	_sent = 0
+	_waiting = ""
+	result = ""
 	_root = null
 	_lookup = Callable()
 
@@ -123,7 +131,7 @@ func _snapshot(node: Node3D, field: String) -> Dictionary:
 	if value.is_empty():
 		return {}
 	return {
-		"parent_key": parent_key, "id": node.get_instance_id(), "parent": node.get_parent().get_instance_id(),
+		"source_sequence": record.get("sequence", ""), "parent_key": parent_key, "id": node.get_instance_id(), "parent": node.get_parent().get_instance_id(),
 		"path": _root.get_path_to(node), "owner": node.get_path_to(_root),
 		"change": {"target": record.target, "base": bases[field], "field": field, "value": value}
 	}
@@ -171,3 +179,79 @@ func take() -> Dictionary:
 		"kind": "proposal", "version": 1, "project": _project, "origin": _origin,
 		"sequence": entry.sequence, "changes": [entry.snapshot.change.duplicate()]
 	}
+
+
+# The link root has no remote object ID. Its local sentinel is used only
+# for hierarchy checks and can never become a proposal target.
+func start_session(applier, project: String, origin: String) -> void:
+	configure(applier.owner_node, project, origin, _record, true)
+	_records[applier.root.get_instance_id()] = {"target":"v1/%s/object/0/root" % project, "editable":true}
+
+
+func _record(node: Node) -> Dictionary:
+	if node.get_meta("blendity_override", false):
+		return {}
+	return _records.get(node.get_instance_id(), {})
+
+
+func receive_edit(applier, j: Dictionary) -> void:
+	if j.get("project") != _project or j.get("origin") != _origin:
+		return
+	if j.get("t") == "ll125_ack":
+		if not _waiting.is_empty() and j.get("sequence") == _waiting and j.get("status") in ["applied", "rejected"]:
+			result = "Transform proposal " + j.status
+			_waiting = ""
+		return
+	if j.get("t") != "ll125_edit_base" or j.get("field") != "transform":
+		return
+	if not _positive(j.get("id")) or not _positive(j.get("sequence")) or not _positive(j.get("base")):
+		return
+	var target := "v1/%s/object/%s/root" % [_project, j.id]
+	if j.get("target") != target or str(int(j.id)) != j.id or str(int(j.sequence)) != j.sequence:
+		return
+	if int(j.sequence) <= _sent or str(int(j.base)) != j.base:
+		return
+	var node: Node3D = applier._alive(int(j.id))
+	if not is_instance_valid(node) or node.owner != _root:
+		return
+	var parent: Node = node.get_parent()
+	var pid: int = applier.parents.get(int(j.id), 0)
+	if parent != (applier.root if pid == 0 else applier._alive(pid)):
+		return
+	var old := _record(node)
+	if not old.is_empty() and old.bases.transform == j.base and old.sequence == j.sequence:
+		return
+	if not old.is_empty() and (int(j.base) < int(old.bases.transform) or int(j.sequence) < int(old.sequence)):
+		return
+	_records[node.get_instance_id()] = {"editable":true, "target":target, "bases":{"transform":j.base},
+		"parent":"v1/%s/object/%d/root" % [_project, pid], "sequence":j.sequence, "initial":_trs(node)}
+
+
+func stage_transform(node: Node3D, history: Object) -> bool:
+	if not _waiting.is_empty() or not is_instance_valid(node):
+		return false
+	var record := _record(node)
+	if not record.has("initial") or int(record.sequence) <= _sent or record.initial == _trs(node):
+		return false
+	return stage(node, "transform", record.sequence, history)
+
+
+func proposal() -> Dictionary:
+	var packet := take()
+	if not packet.is_empty():
+		_waiting = packet.sequence
+		_sent = int(packet.sequence)
+		result = "Waiting for Blendity review"
+	return packet
+
+
+func ll125_applied(applier, j: Dictionary) -> void:
+	if _records.is_empty() or j.get("t") not in ["object", "transform", "delete"]:
+		return
+	var id := int(j.get("id", 0))
+	var node: Node3D = applier._alive(id)
+	if node == null:
+		return
+	var record := _record(node)
+	if not record.is_empty():
+		record.initial = _trs(node)

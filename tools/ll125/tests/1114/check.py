@@ -5,6 +5,7 @@ import io
 from pathlib import Path, PurePosixPath
 import re
 import runpy
+import sys
 import zipfile
 
 HERE = Path(__file__).resolve().parent
@@ -32,7 +33,11 @@ def main():
     args = argparse.ArgumentParser(description=__doc__)
     args.add_argument("--prepare", type=Path, help="new scratch project directory")
     dest = args.parse_args().prepare
-    package = runpy.run_path(str(ROOT / "tools/package_bridges.py"))
+    sys.path.insert(0, str(ROOT / "tools"))
+    try:
+        package = runpy.run_path(str(ROOT / "tools/package_bridges.py"))
+    finally:
+        sys.path.pop(0)
     entries = [(ADDON + rel, Path(full).read_bytes()) for full, rel in
                package["files_under"](ROOT / "bridges/godot" / ADDON)]
     data = io.BytesIO()

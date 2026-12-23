@@ -5,7 +5,9 @@
 **Changed (task 1107)**
 - Stage incoming snapshots outside the edited scene until the object count matches. Limit incoming frames and negotiate renderer modules for each connection.
 
-**Checked:** The recorded Live Link fixture matches the new limits. Godot execution and live timing await joined checks.
+- Enable material, light and reflection probe updates in the editor. Select a changed linked object and choose Stage selected transform, then Send staged transform for review. Undo cancels a staged transform before sending.
+
+**Checked:** Godot 4.7.2 headless loopback, interrupted save and offline reopen. Live sender and GPU checks remain pending.
 
 <!-- README -->
 after: Godot Live Link can replace static compound collision

@@ -321,7 +321,10 @@ func _on_mesh(j: Dictionary, bin: PackedByteArray) -> void:
 	if not g.read(bin):
 		return
 	var shapes = j.get("shapes", [])
-	n.mesh = g.build(shapes)
+	if mesh_assets != null and not g.static_key.is_empty() and shapes.is_empty() and not j.has("skin"):
+		n.mesh = mesh_assets.acquire(g, bin)
+	else:
+		n.mesh = g.build(shapes)
 	meshes[id] = g
 	topology[id] = "%s/%s" % [str(j.get("topology", 0)), str(j.get("verts", 0))]
 	_assign_materials(id)
@@ -545,6 +548,7 @@ func _on_world(j: Dictionary) -> void:
 		env.fog_density = 1.0
 	else:
 		env.fog_density = 3.0 / maxf(float(fog.get("end", 60.0)), 0.1)
+	root.get_node(WORLD_NAME).set_meta("blendity_world", true)
 	env.set_meta("blendity_world", JSON.stringify(j.get("fields", {})))
 
 
@@ -1127,6 +1131,7 @@ func _move_children(source: Node, destination: Node, overrides := true) -> void:
 					fresh.free()
 				elif fresh is WorldEnvironment and child is WorldEnvironment and fresh.name == WORLD_NAME:
 					fresh.free()
+		child.owner = null
 		source.remove_child(child)
 		destination.add_child(child, true)
 		if destination == root:

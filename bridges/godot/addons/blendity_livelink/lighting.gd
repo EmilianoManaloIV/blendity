@@ -148,6 +148,10 @@ static func _light(r: Dictionary) -> Dictionary:
 
 
 static func convert(r: Dictionary) -> Dictionary:
+	return _convert_record(r)
+
+
+static func _convert_record(r: Dictionary) -> Dictionary:
 	var origin := _vector(r.get("position"))
 	var f := _vector(r.get("forward"))
 	var u := _vector(r.get("up"))
@@ -175,7 +179,7 @@ static func panorama(texture: Texture2D, strength: float) -> Sky:
 
 
 func ll125_features(_renderer: String) -> Dictionary:
-	return {"lights": 1}
+	return {"lights": 1, "probes": 1}
 
 
 func ll125_reset() -> void:
@@ -217,7 +221,7 @@ static func _stage(records: Array, family: String) -> Variant:
 		var valid := record is Dictionary
 		if valid and family == "lights":
 			valid = record.get("ordinal") == nodes.size() and not record.has("type")
-		var result := convert(record) if valid else _result(null, "Invalid emitter list.")
+		var result := _convert_record(record) if valid else _result(null, "Invalid emitter list.")
 		if result.warning != "" and not messages.has(result.warning):
 			messages.append(result.warning)
 		if result.node == null:
@@ -252,26 +256,28 @@ static func apply_panorama(world: WorldEnvironment, r: Dictionary, texture: Imag
 	return true
 
 
-func ll125_receive(applier, j: Dictionary, _bin: PackedByteArray) -> void:
+func ll125_receive(applier, j: Dictionary, bin: PackedByteArray) -> bool:
+	if not bin.is_empty():
+		return false
 	if j.get("t") != "ll125_lights" or j.get("feature") != "lights" or j.get("v") != 1:
-		return
+		return false
 	if not j.get("body") is Dictionary:
-		return
+		return false
 	var body: Dictionary = j.body
 	var family: Variant = body.get("type")
 	var id := _revision(j.get("owner"))
 	var rev := _revision(j.get("revision"))
 	if family not in ["environment", "lights", "probe"]:
-		return
+		return false
 	var key := str(family, "/", id)
 	if rev <= _latest.get(key, 0):
-		return
+		return false
 	if family == "environment" and j.get("owner") == "0":
 		if rev < _pending_sky or not _code(body.get("mode"), 3):
-			return
+			return false
 		if body.mode != 2:
 			_latest[key] = rev
-			return
+			return false
 		_pending_sky = rev
 		var asset: Variant = body.get("hdri_asset")
 		var world := applier.root.get_node_or_null("Blendity World") as WorldEnvironment
@@ -282,29 +288,41 @@ func ll125_receive(applier, j: Dictionary, _bin: PackedByteArray) -> void:
 		else:
 			_latest[key] = rev
 			push_warning("Blendity: HDR preview. Verify orientation and reflection intensity locally.")
-		return
+			return true
+		return false
 	if family == "environment" or id == 0:
-		return
-	if family == "probe" and _revision(body.get("owner")) != id:
-		return
+		return false
+	if family == "probe":
+		if _revision(body.get("owner")) != id or _revision(body.get("revision")) != rev:
+			return false
+		if body.get("kind") != 1:
+			if body.get("kind") == 0 and not body.has("retire"):
+				push_warning("Blendity: Irradiance volume unavailable. Bake LightmapGI locally.")
+			return false
 	var parent: Node3D = applier._alive(id)
 	if parent == null or parent.get_meta("blendity_override", false):
-		return
+		return false
 	for child in parent.get_children():
 		if not child.get_meta("blendity_override", false):
 			continue
 		if child.get_meta(MARK, "") == family:
-			return
+			return false
 		if family == "lights" and child is Light3D and is_same(child.get_meta("blendity_part", false), true):
-			return
+			return false
+	if family == "probe" and body.has("retire"):
+		if is_same(body.retire, true):
+			_retire(parent, family, false)
+			_latest[key] = rev
+			return true
+		return false
 	var records: Variant = body.get("lights") if family == "lights" else [body]
 	if not records is Array or records.size() > LIMIT:
 		push_warning("Blendity: malformed or oversized lighting list. Reduce to 64 emitters per owner.")
-		return
+		return false
 	if records.is_empty():
 		_retire(parent, family, true)
 		_latest[key] = rev
-		return
+		return true
 	# Staged snapshots are detached. Accumulate local transforms up to the link root.
 	var frame := parent.transform
 	var ancestor := parent.get_parent()
@@ -312,20 +330,21 @@ func ll125_receive(applier, j: Dictionary, _bin: PackedByteArray) -> void:
 		frame = ancestor.transform * frame
 		ancestor = ancestor.get_parent()
 	if not frame.is_finite() or absf(frame.basis.determinant()) < 1e-10:
-		return
+		return false
 	var nodes: Variant = _stage(records, family)
 	if nodes == null:
-		return
+		return false
 	var inverse := frame.affine_inverse()
 	for node in nodes:
 		node.transform = inverse * node.transform
 		if not node.transform.is_finite():
 			for staged in nodes:
 				staged.free()
-			return
+			return false
 	_retire(parent, family, family == "lights")
 	for node in nodes:
 		node.set_meta(MARK, family)
 		parent.add_child(node, true)
 		applier._own(node)
 	_latest[key] = rev
+	return true
