@@ -884,7 +884,14 @@ static void tests_round294() {
       std::printf("    40100 held by another %d: listening on %d ('%s'); the file: protocol '%s', port %d, app '%s', scene '%s'\n", (int)blocked, port,
                   ed.livelink_note_for_test().c_str(), j["protocol"].str.c_str(), j["port"].integer(), j["app"].str.c_str(), j["scene"].str.c_str());
       CHECK(j["protocol"].str == livelink::kProtocol && j["port"].integer() == port && j["pid"].integer() > 0 && j["app"].str == "Blendity");
-      CHECK(!blocked || (port == livelink::kDefaultPort + 1 && !ed.livelink_note_for_test().empty()));
+      // Other running editors may occupy subsequent ports. Every skipped port must be unavailable.
+      if (blocked) {
+        CHECK(port > livelink::kDefaultPort && !ed.livelink_note_for_test().empty());
+        for (int skipped = livelink::kDefaultPort + 1; skipped < port; ++skipped) {
+          net::Server probe;
+          CHECK(!probe.start(skipped));
+        }
+      }
       /* A bridge says who it is. */
       net::LineClient c;
       CHECK(c.connect(port));
