@@ -87,6 +87,8 @@ if __name__ == "__main__":
     scene.cycles.use_sample_subset = True
     scene.cycles.sample_subset_length = 1
     scene.world.mist_settings.start = 99
-    for profile in ("BlenderCycles", "BlenderEevee"):
+    profiles = ("BlenderCycles",) if "--cpu-only" in sys.argv else ("BlenderCycles", "BlenderEevee")
+    scene.cycles.device = "CPU"
+    for profile in profiles:
         run(profile)
     print("1120 Blender capture checks passed")

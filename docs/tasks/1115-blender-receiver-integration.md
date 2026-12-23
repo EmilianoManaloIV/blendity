@@ -32,3 +32,11 @@ changelog.d/1115-blender-receiver-integration.md
 
 ## Outcome
 Thirteen Python CPU checks passed on Windows, including independent test-engineer replay, mock Edit Mode and undo, shared data and handler isolation. Run py -B -m unittest discover -s tools/ll125/tests/1115 -v. The legacy fixture decoded 70 messages with no remainder. Hub runs blender_probe.py in an isolated background editor and verifies real undo, live traffic, joined modules, performance and CI. No outbound proposals over the one-way connection.
+
+## Joined acceptance on 48a814e1
+Hub approved the Blender bridge, smoke_test.py and receiver tests for 1115 through 1122. Run factory-startup background Blender with CPU only and isolated scratch. Verify real mesh and material hooks, session lighting, UV2, preview and bake isolation, capture, return proposals, volume metadata and file lifecycle. Fix failures and document outstanding interactive, GPU, live sender and packaging checks. Keep local files and selection intact. No installation or publishing.
+
+### Joined result
+69 CPU tests passed using Blender's Python. Blender 5.2.2 LTS background checks passed for legacy replay (70 messages, 23 objects), socket reconnect, two files, mesh, light and volume persistence, CPU material tile, native bake and reopen, and CPU capture. The new tools/ll125/tests/1115/joined_probe.py exercises loopback negotiation after legacy sync, probe retirement, local proposal generation, volume exposure, distinct surface and lightmap captures, rollback on frame mismatch, native undo and a fresh connection. Run with -b --factory-startup --python-exit-code 1 -P. Pass -- --cpu-only to the 1117 and 1120 render probes when GPU work is excluded.
+
+Independent tester verified the receiver and photometry suites and grant invalidation. Independent reviewer approved the joined diff. EEVEE rendering, interactive cancellation, live native sender and reverse delivery, multi-engine performance, packaging and platform checks remain Hub gates.

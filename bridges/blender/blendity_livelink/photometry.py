@@ -340,15 +340,27 @@ def _receive(applier, msg):
     _require(revision > revisions.get(key, 0), "stale lighting revision")
     if kind == "lights":
         status = _apply_light(applier, owner, body["lights"], engine)
+        # Converted power and dimensions are imported changes too. Do not
+        # report them back as local edits on the next poll.
+        grant = getattr(applier, "return_edit", None)
+        if grant and grant["oid"] == owner and grant["field"] == "light":
+            applier.return_edit = None
     elif kind == "environment":
         status = _apply_world(applier.scene.world, body)
     else:
         _require(kind == "probe" and _id(body["owner"]) == owner, "unknown lighting body or owner")
-        plan = probe_plan(body, engine)
         obj = applier._get(owner)
         _require(obj is not None and not obj.get("blendity_override"), "missing or overridden probe")
-        obj["blendity_probe_" + plan["kind"]] = json.dumps(plan)
-        status = plan["status"]
+        if "retire" in body:
+            _require(body["retire"] is True and _id(body["revision"]) == revision,
+                     "invalid probe retirement")
+            role = ("irradiance", "reflection")[_enum(body["kind"], 2)]
+            obj.pop("blendity_probe_" + role, None)
+            status = "Retired " + role + " metadata"
+        else:
+            plan = probe_plan(body, engine)
+            obj["blendity_probe_" + plan["kind"]] = json.dumps(plan)
+            status = plan["status"]
     revisions[key] = revision
     return status
 

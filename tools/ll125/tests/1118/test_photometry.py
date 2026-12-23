@@ -146,6 +146,17 @@ class TestLight(unittest.TestCase):
         self.assertIn("preserve", self.send(HDRI, 2))
         self.assertEqual(strength.default_value, 4)
 
+    def test_retire(self):
+        self.send(PROBE)
+        self.send(dict(PROBE, kind=1), 2)
+        retire = dict(type="probe", owner="7", kind=1, revision="3", retire=True)
+        self.assertIn("stale", self.send(retire, 1))
+        self.assertIn("invalid", self.send(dict(retire, revision="2"), 3))
+        self.assertIn("blendity_probe_reflection", self.obj)
+        self.assertIn("Retired", self.send(retire, 3))
+        self.assertNotIn("blendity_probe_reflection", self.obj)
+        self.assertIn("blendity_probe_irradiance", self.obj)
+
     def test_probe(self):
         self.assertIn("path tracing", self.send(PROBE))
         self.assertEqual(json.loads(self.obj["blendity_probe_irradiance"])["size"], [2, 6, 4])

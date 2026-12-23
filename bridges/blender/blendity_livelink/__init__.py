@@ -78,6 +78,9 @@ class _Link:
         self.session = _stream.Session(peer, handlers)
         features = {key: entry[0] for key, entry in handlers.items()}
         features["transport"] = 1
+        if "lights" in handlers:
+            # Probe metadata travels inside ll125_lights, gated separately by the sender.
+            features["probes"] = 1
         self.hello = _discovery.hello("Blender %s" % bpy.app.version_string, peer, features)
         s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         s.setblocking(False)
@@ -142,6 +145,7 @@ class _Link:
                 previous.volumes.reset()
                 previous.restore_look()
                 self.reset_handlers(previous)
+                previous.binding = {}
             except ReferenceError:
                 pass  # The destination scene was removed.
 

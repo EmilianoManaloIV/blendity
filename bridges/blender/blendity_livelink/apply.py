@@ -230,8 +230,12 @@ class Applier:
         self.volumes.reset()
         for oid in list(self.objects):
             obj = self._get(oid)
-            if obj is not None and vg124.KEY in obj:
-                del obj[vg124.KEY]
+            if obj is not None:
+                obj.pop(vg124.KEY, None)
+                if not obj.get("blendity_override"):
+                    # A new sender has no removal history for saved probe owners.
+                    obj.pop("blendity_probe_irradiance", None)
+                    obj.pop("blendity_probe_reflection", None)
         self.collider_events.clear()
         self.seen = set()
         self.playing = bool(msg.get("playing", False))

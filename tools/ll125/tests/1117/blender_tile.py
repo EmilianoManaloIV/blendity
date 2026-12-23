@@ -58,9 +58,11 @@ expected = s._constants(tile)["BaseColor"][:3]
 samples = []
 with tempfile.TemporaryDirectory() as folder, s.preview(obj, 0, mat):
     assert obj.material_slots[0].material == mat and shared.material_slots[0].material == original
-    for engine in ("BLENDER_EEVEE", "CYCLES"):
+    engines = ("CYCLES",) if "--cpu-only" in sys.argv else ("BLENDER_EEVEE", "CYCLES")
+    for engine in engines:
         scene.render.engine = engine
         if engine == "CYCLES":
+            scene.cycles.device = "CPU"
             scene.cycles.samples = 4
             scene.cycles.use_denoising = False
         scene.render.filepath = str(Path(folder) / (engine + ".exr"))
@@ -72,7 +74,8 @@ with tempfile.TemporaryDirectory() as folder, s.preview(obj, 0, mat):
         print(engine, rgb, "expected", expected)
         assert max(abs(a-b) for a, b in zip(rgb, expected)) < .005
         samples.append(rgb)
-assert max(abs(a-b) for a, b in zip(*samples)) < .005
+if len(samples) == 2:
+    assert max(abs(a-b) for a, b in zip(*samples)) < .005
 assert obj.material_slots[0].link == "DATA" and obj.material_slots[0].material == original
 assert mark.outputs[0].default_value == .375 and mat.users == 0
 print("1117 tile and restoration passed")

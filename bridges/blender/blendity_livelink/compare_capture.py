@@ -226,3 +226,49 @@ def capture(scene, camera, request, directory):
                 json.dumps(record, allow_nan=False, indent=2), encoding="utf-8")
         evidence.rename(target)
     return result
+
+
+def capture_receiver(applier, camera, request, directory, *, surfaces=(), atlases=(), volume=None):
+    """Explicit background capture of a bound receiver, with temporary object slots.
+
+    surfaces contains (object ID, slot) pairs. atlases contains (object ID, slot,
+    decoded Preview) triples from independently verified bindings. volume is an
+    optional (group ID, trusted bindings) pair. Never called from the socket.
+    """
+    from contextlib import ExitStack
+    import bpy
+    from . import lightmaps, surfaces as materials, volume_preview
+
+    if (not bpy.app.background or bpy.context.mode != "OBJECT" or applier.scene != bpy.context.scene
+            or not applier.binding or applier.binding.get("scene") != request["scene"]):
+        raise ValueError("Stage the matching receiver scene in background Object Mode")
+    warnings = []
+    if volume is not None:
+        report = volume_preview.inspect_group(applier.scene, *volume)
+        if not report.boundaries:
+            raise ValueError("Unavailable volume group")
+        warnings.extend(report.warnings)
+        request = dict(request, exposure_ev=request["exposure_ev"] + report.exposure_ev)
+
+    occupied = set()
+
+    def reserve(oid, slot):
+        obj = applier._get(oid)
+        if obj is None or obj.type != "MESH" or (oid, slot) in occupied:
+            raise ValueError("Missing or conflicting capture target")
+        occupied.add((oid, slot))
+        return obj
+
+    with ExitStack() as stack:
+        for oid, slot in surfaces:
+            reserve(oid, slot)
+            warnings.extend(stack.enter_context(materials.staged_preview(applier, oid, slot)))
+        for oid, slot, page in atlases:
+            obj = reserve(oid, slot)
+            mat = lightmaps.preview_material(obj, page)
+            image = next(n.image for n in mat.node_tree.nodes if n.type == "TEX_IMAGE")
+            stack.callback(bpy.data.images.remove, image)
+            stack.callback(bpy.data.materials.remove, mat)
+            stack.enter_context(materials.preview(obj, slot, mat))
+        result = capture(applier.scene, camera, request, directory)
+    return result, warnings
