@@ -18,6 +18,8 @@ _LIGHT_TYPES = {"SUN": "directional", "POINT": "point", "SPOT": "spot", "AREA": 
 
 
 def _from_live_link(obj):
+    if "blendity_preview_owner" in obj or any(col.get("blendity_mirror") for col in obj.users_collection):
+        return True
     col = bpy.data.collections.get(COLLECTION)
     return col is not None and obj.name in col.all_objects
 

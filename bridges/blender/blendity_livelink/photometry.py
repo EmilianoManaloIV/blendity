@@ -361,6 +361,8 @@ def _receive(applier, msg):
             plan = probe_plan(body, engine)
             obj["blendity_probe_" + plan["kind"]] = json.dumps(plan)
             status = plan["status"]
+    if kind in ("environment", "lights"):
+        applier.lighting_epoch = getattr(applier, "lighting_epoch", 0) + 1
     revisions[key] = revision
     return status
 

@@ -140,7 +140,8 @@ class Session:
             target.apply(msg, att)
             return
         self._check(msg)
-        if kind == "ll125_chunk":
+        outer = msg if kind == "ll125_chunk" else None
+        if outer:
             record = self._chunk(msg, att)
             if record is None:
                 return
@@ -156,7 +157,13 @@ class Session:
         entry = self.handlers.get(feature)
         if not entry:
             raise ValueError("Unsupported Live Link feature")
-        receipt = feature in ("lights", "materials") and "owner" in msg and "revision" in msg
+        if feature in ("assets", "atlas"):
+            key = "atlas" if feature == "atlas" else "assets/" + str(msg.get("owner"))
+            if (not outer or outer["key"] != key or outer["rev"] != msg.get("revision")
+                    or msg["t"] != "ll125_" + feature or msg.get("feature") != feature
+                    or "owner" not in msg or (feature == "atlas") != (msg["owner"] == "0")):
+                raise ValueError("Unbound bulk record")
+        receipt = feature in ("lights", "materials", "atlas", "assets") and "owner" in msg and "revision" in msg
         if receipt:
             revision = msg["revision"]
             if alias and type(revision) is int:
@@ -168,7 +175,7 @@ class Session:
             if any(type(v) is not int or v != entry[0] for v in (msg.get("v"), msg.get("version", entry[0]))):
                 raise ValueError("Unsupported Live Link feature version")
             result = entry[1](target, msg, att)
-        except (ValueError, TypeError, KeyError, OverflowError) as error:
+        except (ValueError, TypeError, KeyError, OverflowError, IndexError, RuntimeError, ReferenceError) as error:
             if receipt:
                 self._receipt(msg, feature, False)
             raise ValueError(str(error)) from error

@@ -66,7 +66,7 @@ class _Link:
         self.destination = bpy.context.scene
         self.endpoint = (port, scene_name)
         self.modules = [_apply.optional_module(name) for name in (
-            "mesh_assets", "surfaces", "photometry", "lightmaps", "native_bake",
+            "bulk", "mesh_assets", "surfaces", "photometry", "lightmaps", "native_bake",
             "look", "compare_capture", "snapshot", "vg124", "volume_preview")]
         handlers = {}
         for module in self.modules:

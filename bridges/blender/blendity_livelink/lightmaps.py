@@ -18,6 +18,13 @@ def decode(page_bytes, binding_bytes, trusted_binding_bytes):
         raise ValueError("Expected immutable atlas bytes")
     if len(binding_bytes) != 56 or binding_bytes != trusted_binding_bytes:
         raise ValueError("Missing or stale atlas binding")
+    return decode_bound(page_bytes, binding_bytes)
+
+
+def decode_bound(page_bytes, binding_bytes):
+    """Decode after the receiver has matched the envelope, placement and owner."""
+    if len(binding_bytes) != 56:
+        raise ValueError("Invalid atlas binding size")
     tag, page, geometry, placement, lighting, density, *st = struct.unpack("<4s4Q5f", binding_bytes)
     if (tag != b"BAB1" or not all((page, geometry, placement, lighting))
             or not np.isfinite([density, *st]).all() or density <= 0):
