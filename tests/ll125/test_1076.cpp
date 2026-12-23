@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "../test_common.h"
+#include "../../src/core/json.h"
+#include "../../src/editor/ll125/ll125_bake_adapter.h"
 #include "../../src/editor/ll125/ll125_pages.h"
 
 using namespace bl::ll125;
@@ -186,5 +188,118 @@ void run_ll125_1076_tests() {
     BakeTransfer reconnect;
     CHECK(reconnect.prepare(data, {owner}, false, false, retry));
     CHECK(retry.pages == first.pages && retry.bindings == first.bindings);
+  });
+
+  test("Explicit bake import validates the scene and retries until the matching receiver confirms", [] {
+    Scene scene;
+    auto *wall = scene.create("Wall");
+    auto mesh = std::make_shared<Mesh>();
+    mesh->add_vert({0, 0, 0});
+    mesh->add_vert({1, 0, 0});
+    mesh->add_vert({0, 1, 0});
+    mesh->add_face({0, 1, 2});
+    mesh->touch();
+    wall->add<MeshFilter>()->mesh = mesh;
+    wall->add<MeshRenderer>()->contribute_gi = true;
+    LightingData data;
+    data.scene_key = 123;
+    data.pages.resize(1);
+    data.pages[0].width = data.pages[0].height = 16;
+    data.pages[0].texels.assign(256, Vec3(2, 0, 0));
+    auto &entry = data.entries[wall->id];
+    entry.hash = lightmap_content_hash(*mesh, wall->world_matrix());
+    entry.tri_uv = {{.25f, .25f}, {.75f, .25f}, {.25f, .75f}};
+    BakeRequest request;
+    request.ready = request.static_gi = request.uv2 = request.current = true;
+    request.atlas = request.shader = request.composition = true;
+    const Binding binding{"peer", "room", "s1"};
+    Offer offer{true, true, binding.peer, {}, {{"atlas", 1}, {"transport", 1}}};
+    BakeAdapter bake;
+    TransferQueue tx(binding), rx(binding);
+    auto submit = [&] { return bake.submit(scene, data, request, 16, 2, binding, offer, tx); };
+    CHECK(!submit().empty());  // No acknowledgement capability.
+    offer.features["ack"] = 1;
+    request.protected_bake = true;
+    CHECK(!submit().empty());
+    request.protected_bake = false;
+    entry.hash ^= 1;
+    CHECK(!submit().empty());
+    entry.hash ^= 1;
+    entry.tri_uv[2].y = .25f;
+    CHECK(!submit().empty());  // Collapsed UV chart.
+    entry.tri_uv[2].y = .75f;
+    TransferQueue tiny(binding, {32, 1, 32});
+    CHECK(!bake.submit(scene, data, request, 16, 2, binding, offer, tiny).empty());
+    CHECK(!tiny.depth() && !tx.depth() && !bake.pending());
+
+    auto receive = [&] {
+      TransferChunk chunk;
+      std::string bytes;
+      CHECK(tx.peek(chunk));
+      CHECK(chunk.cursor.key == "atlas" && chunk.cursor.revision == bake.pending());
+      CHECK(rx.receive(chunk, bytes));
+      CHECK(tx.advance(chunk));
+      const auto lf = bytes.find('\n');
+      CHECK(lf != std::string::npos);
+      if (lf == std::string::npos) return Json{};
+      JsonParser parser{bytes.data(), bytes.data() + lf};
+      const auto line = parser.value();
+      CHECK(parser.ok && line["t"].str == "ll125_atlas");
+      CHECK(line["revision"].str == std::to_string(bake.pending()));
+      CHECK(line["session"].str == binding.session);
+      const auto &body = line["body"];
+      if (body["pages"].size()) {
+        CHECK(bytes.compare(lf + 1, 4, "BAP1") == 0);
+        CHECK(bytes.find("BAB1", lf + 1) != std::string::npos);
+      }
+      if (body["corners"].size()) {
+        CHECK(body["corners"][0]["owner"].str == std::to_string(wall->id));
+        CHECK(body["corners"][0]["size"].integer() == 84);
+        const size_t start = lf + 1 + body["pages"][0]["size"].integer(0) + 56;
+        CHECK(bytes.size() == start + 84);
+        const auto &rm = mesh->render_mesh();
+        for (size_t i = 0; i < 3 && bytes.size() == start + 84; ++i) {
+          const auto offset = start + i * 28;
+          CHECK(uint8_t(bytes[offset + 4]) == rm.tri_corner[i]);
+          // Little-endian IEEE .25 = 0x3e800000 and .75 = 0x3f400000.
+          CHECK(bytes.compare(offset + 20, 4, i == 1 ? "\0\0\x40\x3f" : "\0\0\x80\x3e", 4) == 0);
+          CHECK(bytes.compare(offset + 24, 4, i == 2 ? "\0\0\x40\x3f" : "\0\0\x80\x3e", 4) == 0);
+        }
+      }
+      return body;
+    };
+    CHECK(submit().empty());
+    const auto first = bake.pending();
+    CHECK(first != 0);
+    const auto body = receive();
+    CHECK(body["pages"].size() == 1 && body["bindings"].size() == 1);
+    CHECK(body["corners"].size() == 1);
+    CHECK(body["bindings"][0]["owner"].str == std::to_string(wall->id));
+    CHECK(bake.receipt(first, false));
+    CHECK(!bake.pending());
+    CHECK(submit().empty());
+    const auto retry = bake.pending();
+    CHECK(retry > first && !bake.receipt(first, true));
+    const auto retried = receive();
+    CHECK(retried["pages"].size() == 1 && retried["corners"].size() == 1);
+    CHECK(bake.receipt(retry, true));
+    CHECK(submit().empty() && !tx.depth() && !bake.pending());
+
+    data.pages[0].texels[0].x = 4;
+    CHECK(submit().empty());
+    const auto changed = receive();
+    CHECK(changed["pages"].size() == 1 && changed["corners"].size() == 0);
+    CHECK(bake.receipt(bake.pending(), true));
+    data.pages[0].texels[0].x = 5;
+    CHECK(submit().empty());
+    const auto dirty = bake.pending();
+    CHECK(dirty > retry);
+    CHECK(bake.submit(scene, {}, request, 16, 2, binding, offer, tx).empty());
+    CHECK(bake.pending() > dirty && !bake.receipt(dirty, true));
+    const auto clear = receive();
+    CHECK(clear["pages"].size() == 0 && clear["bindings"].size() == 0);
+    CHECK(clear["clears"].size() == 1 && clear["clears"][0].str == std::to_string(wall->id));
+    CHECK(bake.receipt(bake.pending(), true));
+    CHECK(!bake.pending());
   });
 }
