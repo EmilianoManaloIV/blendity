@@ -49,3 +49,7 @@ Report success means the submitted observations matched. The runner trusts the g
 checks non-interlaced RGB8 or RGBA8 PNG chunks and scanlines up to 8192 per side and cannot prove pixel fidelity, network isolation or native execution.
 Review both frames, traces and command logs before crediting any case. On interruption inspect
 for surviving engine children and retry with fresh scratch paths. Never reuse partial evidence.
+
+For the joined native drivers use [native/README.md](native/README.md).
+Their plan replaces state with native, fixture_sha256 and owners. Each engine writes
+its own inventory and event trace in observation.json. The external guard checks isolation.

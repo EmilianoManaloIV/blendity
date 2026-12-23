@@ -39,3 +39,25 @@ and fresh retry. Independent review identified weak frame and binding checks. Bo
 See tools/ll125/offline/README.md for the operator contract. No editor code or undoable change.
 Hub still needs instrumented local projects, isolation guards, actual builds and offline launches,
 human frame and trace review, joined suites and CI. No native pass inferred from controls.
+
+## Joined integration
+Hub approved native test drivers on 48a814e1. Add scratch-only engine probes and packaging
+entry points under tools/ll125/offline. Read persisted bridge identities and native resources
+directly, capture frames and traces, exercise game physics and local effects and fail closed on
+missing instrumentation. Coordinate saved scene inputs with j1130 and receiver owners.
+Check probe contracts and failure paths with small CPU tests. Engine compilation, two launches,
+actual callback coverage and capture acceptance require Hub slots.
+
+### Joined evidence
+See tools/ll125/offline/native/README.md for Unity player, Unreal subsystem, Godot
+autoload and Blender background launch instructions. The native plan pins the saved
+scene hash and owner map. Comparison uses observed resource names, counts, lighting
+descriptors, group records, frames and game visit traces. These checks do not
+establish full shader parity or controller traversal. On 48a814e1 the static copy
+in LinkStaticAssets.cpp lacks the ID tag required by the cooked inventory.
+
+Five unittest methods passed on Windows including three native data controls.
+Independent CPU tests reproduced and verified fixes for unexpected report fields
+and lost Blender group members. Read-only source review passed. Joined changelog
+validation stops at the preexisting 1096 README fragment. Native compilation,
+actual isolated launches, frame review and full 1131 and 1133 checks remain pending.

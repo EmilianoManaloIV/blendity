@@ -17,6 +17,7 @@ if sys.argv[1] == "build":
     (path(env["BLENDITY_PACKAGE"]) / "game").write_bytes(b"control")
     sys.exit(mode == "build")
 out = path(env["BLENDITY_OBSERVATION"])
+assert pathlib.Path(sys.argv[2]) == out.parent
 second = out.parent.name == "2"
 checks = dict(preview=True, metadata=True) if plan["target"] == "blender" else dict(
     movement=True, collision=True, triggers=True, effects=True)
@@ -59,7 +60,7 @@ class Offline(unittest.TestCase):
             "```json")[1].split("```")[0])
         plan.update(target=target, fixture="scene.blend", bridge="bridge", mode=mode,
                     guard=[sys.executable, "-c", "pass"],
-                    launch=[sys.executable, "probe.py", "{entry}"])
+                    launch=[sys.executable, "probe.py", "{entry}", "{run}"])
         if target == "blender":
             del plan["entry"], plan["build"]
             plan.update(bindings=[], actions=[])

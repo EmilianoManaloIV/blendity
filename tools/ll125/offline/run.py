@@ -7,9 +7,11 @@ from pathlib import Path
 import re
 import subprocess
 import sys
-import uuid
 import struct
+import uuid
 import zlib
+
+import native_check
 
 
 def require(condition, message):
@@ -63,20 +65,23 @@ def validate(plan):
     require(label(plan["profile"]) and re.fullmatch("[0-9a-f]{40}", plan["revision"]), "profile/revision")
     timeout = plan.get("timeout", 1800)
     require(type(timeout) is int and timeout > 0, "timeout")
-    state = plan["state"]
-    require(isinstance(state, dict) and state, "empty expected state")
-    for key, row in state.items():
-        require(re.fullmatch(r"v1(/[A-Za-z0-9_-]{1,128}){4}", key), key)
-        rev = row["revision"]
-        require(re.fullmatch("[1-9][0-9]{0,19}", rev) and int(rev) < 2**64, "identity revision")
-        require(label(row["geometry"]) and label(row["lighting"]), "geometry/lighting")
-        for field in ("materials", "groups", "overrides"):
-            require(isinstance(row[field], list) and all(map(label, row[field])), field)
-        require(isinstance(row["lods"], list) and
-                all(type(n) is int and n >= 0 for n in row["lods"]), "lods")
     for field in ("actions", "bindings"):
         require(isinstance(plan[field], list) and all(map(label, plan[field])), field)
     require(set(plan["actions"]) <= set(plan["bindings"]), "unbound action")
+    if "native" in plan:
+        native_check.validate_native(plan)
+    else:
+        state = plan["state"]
+        require(isinstance(state, dict) and state, "empty expected state")
+        for key, row in state.items():
+            require(re.fullmatch(r"v1(/[A-Za-z0-9_-]{1,128}){4}", key), key)
+            rev = row["revision"]
+            require(re.fullmatch("[1-9][0-9]{0,19}", rev) and int(rev) < 2**64, "identity revision")
+            require(label(row["geometry"]) and label(row["lighting"]), "geometry/lighting")
+            for field in ("materials", "groups", "overrides"):
+                require(isinstance(row[field], list) and all(map(label, row[field])), field)
+            require(isinstance(row["lods"], list) and
+                    all(type(n) is int and n >= 0 for n in row["lods"]), "lods")
     if target == "blender":
         require(not plan["bindings"] and Path(plan["fixture"]).suffix.lower() == ".blend", "metadata only")
         require("build" not in plan and "entry" not in plan, "reopen fixture directly")
@@ -127,6 +132,10 @@ def check_frame(path):
 
 def check(plan, folder, nonce):
     observed = read(folder / "observation.json")
+    if "native" in plan:
+        native_check.compare(plan, observed, nonce)
+        check_frame(folder / "frame.png")
+        return {name: digest(folder / name) for name in ("frame.png", "observation.json")}
     require(observed["nonce"] == nonce and observed["connected"] is False, "stale or connected")
     require(observed["startup_actions"] == [], "startup callbacks")
     require(observed["actions"] == plan["actions"], "unexpected local callbacks")
@@ -150,10 +159,13 @@ def execute(plan, root, report):
     entry = fixture if blender else package / plan["entry"]
     inputs = [fixture, Path(plan["bridge"]).resolve()]
     report["inputs"] = {str(p): digest(p) for p in inputs}
-    env = dict(os.environ, BLENDITY_PACKAGE=str(package))
+    env = dict(os.environ, BLENDITY_PACKAGE=str(package), BLENDITY_FIXTURE=str(fixture))
+    if "native" in plan:
+        require(digest(fixture) == plan["fixture_sha256"], "wrong saved fixture")
+        env["BLENDITY_GROUP"] = next(iter(plan["bindings"]), "")
 
     def invoke(step, log):
-        args = [s.replace("{package}", str(package)).replace("{entry}", str(entry))
+        args = [s.replace("{package}", str(package)).replace("{entry}", str(entry)).replace("{run}", str(log.parent))
                 for s in plan[step]]
         record = dict(command=args, log=str(log))
         report["commands"].append(record)
