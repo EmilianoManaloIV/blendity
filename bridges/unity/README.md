@@ -177,3 +177,11 @@ For automation, feed the usual lines through LiveLinkStream and LiveLinkApplier.
 After a complete update, check HasVolumePreview and call PersistVolumeGroups()
 in Edit Mode before saving. Inspect GetBindingStatus(effectId) on the group for
 the local binding state. Play Mode changes are temporary.
+
+### Blockout texture sections
+
+Select sibling Blockouts and use **Mesh → Group Blockouts**. With the section selected, choose **Mesh → Bake Blockout to Mesh**, then **GameObject → Bake Textures…**. Each baked child gets its own texture set. The queue runs one child at a time. Grouping keeps the geometry separate.
+
+Set the texture scale for each material slot on the Blockout parent. Zero inherits the shared scale. More specific piece and face settings take precedence. Live Link carries texture coordinates, tiling and offsets for supported materials. Bake procedural shading to image textures before transfer. Different Unity shaders or lighting can still change the result. Locally replaced materials remain in place.
+
+Update both the editor and the Unity package and resync to hide trigger helper meshes. Removing collision leaves the helper invisible. Ordinary rendered meshes retain their visibility.

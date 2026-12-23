@@ -18,6 +18,10 @@ namespace Blendity.LiveLink
         public string Kind = "empty";
         [Tooltip("The armature object this bone belongs to (0: not a bone).")]
         public long BoneOf;
+        [HideInInspector] public bool HiddenHelper;
+        // Only these exact generated materials and shaders can be replaced after a domain reload.
+        [HideInInspector] public Material[] LinkedMaterials;
+        [HideInInspector] public Shader[] LinkedShaders;
         // This reference, never a name lookup, distinguishes generated collision from user children.
         [HideInInspector] public Transform ColliderRoot;
         // Parallel references retain stable wire identities and distinguish user-added boxes.

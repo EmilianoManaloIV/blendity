@@ -496,6 +496,66 @@ namespace Blendity.LiveLink.Tests
             }
         }
 
+        [Test]
+        public void BlockoutTriggerHelperRemainsInvisibleAfterRemovalAndResync()
+        {
+            var a = new LiveLinkApplier();
+            const string helper = "{\"t\":\"object\",\"id\":868,\"kind\":\"mesh\",\"name\":\"Sensor\",\"renderMesh\":false,\"hasCollider\":true}";
+            Apply(a, helper);
+            ApplyMesh(a, 868);
+            var go = a.Objects[868];
+            var renderer = go.GetComponent<MeshRenderer>();
+            Assert.IsFalse(renderer.enabled);
+            Apply(a, SetHeader + "1" + SetBody + Jamb.Replace("false", "true") + "]}");
+            Assert.IsTrue(go.GetComponentInChildren<BoxCollider>().isTrigger);
+            Apply(a, helper.Replace("true", "false"));
+            Assert.IsEmpty(go.GetComponentsInChildren<Collider>(true));
+            Assert.IsFalse(renderer.enabled);
+            var next = new LiveLinkApplier();
+            Apply(next, helper.Replace("true", "false"));
+            Assert.IsFalse(renderer.enabled);
+            Apply(next, "{\"t\":\"object\",\"id\":868,\"name\":\"Trigger Box\",\"kind\":\"mesh\",\"renderMesh\":true,\"materials\":[1]}");
+            Assert.IsTrue(renderer.enabled);
+        }
+
+        [Test]
+        public void BlockoutTexturesKeepSlotTransformsAndLocalReplacements()
+        {
+            var a = new LiveLinkApplier();
+            const string obj = "{\"t\":\"object\",\"id\":72,\"kind\":\"mesh\",\"renderMesh\":true,\"materials\":[1,2]}";
+            Apply(a, obj);
+            ApplyMesh(a, 72);
+            var r = a.Objects[72].GetComponent<MeshRenderer>();
+            const string map = "{\"t\":\"material\",\"key\":1,\"gltf\":{},\"scale\":[2,3],\"offset\":[0.25,0.5],\"maps\":{\"Base Map\":{\"texture\":7}}}";
+            Apply(a, map);
+            Apply(a, "{\"t\":\"material\",\"key\":2,\"name\":\"Floor\",\"gltf\":{}}");
+            var t = new Texture2D(2, 2, TextureFormat.RGBA32, false);
+            t.SetPixels(new[] { Color.red, Color.green, Color.blue, Color.white });
+            t.Apply();
+            byte[] bytes = t.EncodeToPNG();
+            Object.DestroyImmediate(t);
+            Apply(a, "{\"t\":\"texture\",\"key\":7,\"bin\":" + bytes.Length + "}", bytes);
+            Assert.AreEqual(2, r.sharedMaterials.Length);
+            var wall = r.sharedMaterials[0];
+            Assert.AreEqual(new Vector2(2,3), wall.mainTextureScale);
+            Assert.AreEqual(new Vector2(.25f,.5f), wall.mainTextureOffset);
+            Assert.AreEqual(Color.red, ((Texture2D)wall.mainTexture).GetPixel(0,0));
+            Assert.AreEqual(Color.blue, ((Texture2D)wall.mainTexture).GetPixel(0,1));
+            Assert.AreEqual("Floor", r.sharedMaterials[1].name);
+            var local = new Material(wall.shader);
+            try
+            {
+                r.sharedMaterials = new[] { wall, local };
+                var fresh = new LiveLinkApplier();
+                Apply(fresh, map.Replace("[2,3]", "[4,5]"));
+                Apply(fresh, obj);
+                Assert.AreEqual(new Vector2(4,5), r.sharedMaterials[0].mainTextureScale);
+                Assert.AreSame(local, r.sharedMaterials[1]);
+            }
+            finally { Object.DestroyImmediate(local); }
+        }
+
+
         static void ApplyMesh(LiveLinkApplier applier, int id, int level = 0)
         {
             var bin = TwoSubmeshes();

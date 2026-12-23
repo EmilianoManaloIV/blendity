@@ -373,6 +373,17 @@ namespace Blendity.LiveLink
                 go = Create(id, j, kind);
                 Objects[id] = go;
             }
+            // A trigger's fitting mesh remains after its collision component is turned off.
+            // Do not infer visibility from a name, the collider state, or an empty material slot.
+            if (kind == "mesh" && j.ContainsKey("renderMesh"))
+            {
+                var marker = go.GetComponent<BlendityLink>();
+                var renderer = go.GetComponent<MeshRenderer>();
+                bool hide = !j.GetBool("renderMesh", true);
+                if (renderer && (hide || marker.HiddenHelper)) renderer.enabled = !hide;
+                marker.HiddenHelper = hide;
+                if (hide) slots.Remove(id);
+            }
             // Older senders omit this key. Only an explicit false retires offline edits.
             if (!j.GetBool("hasCollider", true))
                 RetireColliders(go, id);
@@ -674,7 +685,7 @@ namespace Blendity.LiveLink
             if (!mf)
                 mf = go.AddComponent<MeshFilter>();
             if (!go.GetComponent<MeshRenderer>())
-                go.AddComponent<MeshRenderer>();
+                go.AddComponent<MeshRenderer>().enabled = !go.GetComponent<BlendityLink>().HiddenHelper;
             return mf;
         }
 
@@ -752,6 +763,9 @@ namespace Blendity.LiveLink
             meshes.TryGetValue(id, out gm);
             int count = gm != null ? gm.Submeshes.Count : keys.Length;
             var existing = mr.sharedMaterials;
+            var owner = go.GetComponent<BlendityLink>();
+            var priorMaterials = owner.LinkedMaterials;
+            var priorShaders = owner.LinkedShaders;
             var mats = new Material[count];
             var toon = new string[count];
             bool anyToon = false;
@@ -761,13 +775,28 @@ namespace Blendity.LiveLink
                 int key = keys.Length > 0 ? keys[Mathf.Clamp(slot, 0, keys.Length - 1)] : 0;
                 Material m;
                 materials.TryGetValue(key, out m);
-                Resolve1093(key, i < existing.Length ? existing[i] : null, ref m);
+                var previous = i < existing.Length ? existing[i] : null;
+                if (previous && priorMaterials != null && priorShaders != null &&
+                    i < priorMaterials.Length && i < priorShaders.Length &&
+                    priorMaterials[i] == previous && previous.shader && priorShaders[i] == previous.shader)
+                    owned1093.GetValue(previous, mat => mat.shader);
+                Resolve1093(key, previous, ref m);
                 mats[i] = m;
                 string f;
                 toon[i] = toonFields.TryGetValue(key, out f) ? f : "";
                 anyToon |= toon[i].Length > 0;
             }
             mr.sharedMaterials = mats;
+            owner.LinkedMaterials = new Material[count];
+            owner.LinkedShaders = new Shader[count];
+            for (int i = 0; i < count; ++i)
+                if (mats[i] && owned1093.TryGetValue(mats[i], out var shader) && shader == mats[i].shader)
+                {
+                    owner.LinkedMaterials[i] = mats[i];
+                    owner.LinkedShaders[i] = shader;
+                }
+            UnityEditor.EditorUtility.SetDirty(owner);
+            UnityEditor.PrefabUtility.RecordPrefabInstancePropertyModifications(owner);
             RememberSlots(mr, mats);
             var bt = go.GetComponent<BlendityToon>();
             if (anyToon && bt == null)
@@ -882,6 +911,15 @@ namespace Blendity.LiveLink
                 m.DisableKeyword("_EMISSION");
             SetSurface(m, gltf.GetString("alphaMode", "OPAQUE"), (float)gltf.GetNumber("alphaCutoff", 0.5), gltf.GetBool("doubleSided"));
             var maps = j.GetDict("maps");
+            // The legacy path is also used while waiting for the richer material profile.
+            var scale = j.GetFloats("scale", 1, 1);
+            var offset = j.GetFloats("offset", 0, 0);
+            string main = m.HasProperty("_BaseMap") ? "_BaseMap" : "_MainTex";
+            if (m.HasProperty(main))
+            {
+                m.SetTextureScale(main, new Vector2(scale[0], scale[1]));
+                m.SetTextureOffset(main, new Vector2(offset[0], offset[1]));
+            }
             SetTexture(m, maps, "Base Map", "_BaseMap", "_MainTex", false);
             SetTexture(m, maps, "Normal Map", "_BumpMap", "_BumpMap", true);
             bool metal = SetTexture(m, maps, "Metallic Map", "_MetallicGlossMap", "_MetallicGlossMap", false);  // (round 377: every map Unity's Lit has)
