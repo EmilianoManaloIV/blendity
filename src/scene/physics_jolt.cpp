@@ -5,6 +5,7 @@
 // Without Jolt, Scene::update falls back to Blendity's sphere physics.
 // Theory: GEA Vol. II ch. 14 "Collision and Rigid Body Dynamics".
 #include "physics.h"
+#include "vg124/contacts.h"
 #include "ac123/physics.h"
 #include "ac123/save.h"
 #include "colliders.h"
@@ -17,6 +18,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <mutex>
 #include <thread>
 
@@ -33,6 +35,9 @@
 #  include <Jolt/Physics/Body/BodyFilter.h>
 #  include <Jolt/Physics/Character/CharacterVirtual.h>
 #  include <Jolt/Physics/Collision/ShapeFilter.h>
+#  include <Jolt/Physics/Collision/CollideShape.h>
+#  include <Jolt/Physics/Collision/CollisionCollectorImpl.h>
+#  include <Jolt/Physics/Collision/NarrowPhaseQuery.h>
 #  include <Jolt/Physics/Collision/Shape/BoxShape.h>
 #  include <Jolt/Physics/Collision/Shape/CapsuleShape.h>
 #  include <Jolt/Physics/Collision/Shape/RotatedTranslatedShape.h>
@@ -148,13 +153,16 @@ inline bl::Quat from_jolt(const JPH::Quat &q) {
 }  // namespace
 
 // Zero user data denotes legacy layer zero with all bits enabled.
+static bool allowed_pair(uint64_t x, uint64_t y) {
+  return ac123::physics_pair(int(x & 31), x ? uint32_t(x >> 32) : UINT32_MAX,
+                             int(y & 31), y ? uint32_t(y >> 32) : UINT32_MAX);
+}
+
 struct CompoundContacts final : JPH::ContactListener {
   std::atomic<uint64_t> overlaps{0};
   JPH::ValidateResult OnContactValidate(const Body &a, const Body &b, RVec3Arg,
                                         const CollideShapeResult &) override {
-    uint64_t x = a.GetUserData(), y = b.GetUserData();
-    bool allow = ac123::physics_pair(int(x & 31), x ? uint32_t(x >> 32) : UINT32_MAX,
-                                    int(y & 31), y ? uint32_t(y >> 32) : UINT32_MAX);
+    bool allow = allowed_pair(a.GetUserData(), b.GetUserData());
     return allow ? ValidateResult::AcceptAllContactsForThisBodyPair : ValidateResult::RejectAllContactsForThisBodyPair;
   }
   void OnContactAdded(const Body &a, const Body &b, const ContactManifold &, ContactSettings &) override {
@@ -169,10 +177,18 @@ struct PhysicsWorld {
     const Component *collider;
     int shape = -1;
     bool solids = true, triggers = true;
+    float dimensions[6]{};
+    std::string parts{};
+    uint64_t owner = 0;
+    bool kinematic = false;
+    uint64_t source = 0, generation = 0;
+    Mat4 frame{};
   };
   std::vector<Binding> bindings, free_motion;
   ac123::PhysicsDefaults defaults;
   CompoundContacts contacts;
+  std::map<uint32_t, uint64_t> sensors;
+  std::vector<vg124::TriggerPair> pairs;
   BroadPhaseLayers bp_layers;
   ObjectVsBroadPhase object_vs_bp;
   ObjectPairs object_pairs;
@@ -240,6 +256,7 @@ RefConst<JPH::Shape> group_shape(const ac123::PhysicsGroup &group) {
       }
     }
     if (!shape.IsValid() || shape.HasError()) return nullptr;
+    if (group.trigger) shape.Get()->SetUserData(p.id);
     compound.AddShape(JPH::Vec3(p.center.x, p.center.y, p.center.z), to_jolt(p.rotation), shape.Get().GetPtr());
   }
   auto result = compound.Create();
@@ -303,7 +320,9 @@ const char *bind_compound(PhysicsWorld &w, GameObject &g, Rigidbody *rb, ac123::
     for (auto id : pending) bi.DestroyBody(id);
     return "Jolt rejected shape, inertia or body allocation";
   }
-  for (auto id : pending) {
+  for (size_t i = 0; i < pending.size(); ++i) {
+    auto id = pending[i];
+    if (plan.groups[i].trigger) w.sensors.emplace(id.GetIndexAndSequenceNumber(), g.id);
     bi.AddBody(id, rb ? EActivation::Activate : EActivation::DontActivate);
     if (rb) w.links.push_back({&g, rb, id});
     else w.statics.push_back(id);
@@ -326,10 +345,23 @@ static PhysicsWorld::Binding binding(GameObject &g) {
     else if (!cc && type == typeid(CompoundColliderComponent)) cc = static_cast<CompoundColliderComponent *>(component);
   }
   PhysicsWorld::Binding result{&g, rb && rb->enabled ? rb : nullptr, nullptr};
+  result.owner = g.id;
+  result.kinematic = result.rb && result.rb->is_kinematic;
   if (single) {
     if (single->enabled) {
       result.collider = single;
       result.shape = single->shape;
+      auto &d = result.dimensions;
+      d[0] = single->center.x;
+      d[1] = single->center.y;
+      d[2] = single->center.z;
+      if (single->shape == 0) {
+        d[3] = single->size.x;
+        d[4] = single->size.y;
+        d[5] = single->size.z;
+      }
+      if (single->shape == 1 || single->shape == 2) d[3] = single->radius;
+      if (single->shape == 2) d[4] = single->height;
     }
   } else if (cc && cc->enabled) {
     if (cc->data.compare(0, 4, "cc2 ") == 0) {
@@ -337,6 +369,22 @@ static PhysicsWorld::Binding binding(GameObject &g) {
       result.triggers = cc->triggers_enabled;
     }
     if (result.solids || result.triggers) result.collider = cc;
+  }
+  if (result.collider) {
+    // Moving bodies own their rigid pose. Preserve inherited scale and shear.
+    if (!result.rb) result.frame = g.world_matrix();
+    else if (!g.parent) result.frame = Mat4::scale(g.local().scale);
+    else {
+      result.frame = g.world_matrix();
+      result.frame.m[12] = result.frame.m[13] = result.frame.m[14] = 0;
+      result.frame = Mat4::rotate(g.world_rotation().conjugate()) * result.frame;
+    }
+    if (result.shape >= 3 || result.collider == cc) {
+      uint64_t keys[3];
+      g.evaluated_keys(keys);
+      result.source = keys[0];
+      result.generation = g.eval_generation();
+    }
   }
   return result;
 }
@@ -357,6 +405,8 @@ static std::shared_ptr<PhysicsWorld> create_world(Scene &scene, const ac123::Phy
     const auto state = binding(g);
     if ((!state.rb && !state.collider) || !g.active_in_hierarchy() || blockout_uses_as_piece(g)) return;
     w->bindings.push_back(state);
+    if (auto *compound = dynamic_cast<const CompoundColliderComponent *>(state.collider))
+      w->bindings.back().parts = compound->data;
     auto *rb = state.rb;
     const auto free_motion = [&] { if (rb) w->free_motion.push_back(state); };
     if (!state.collider) return free_motion();
@@ -446,9 +496,19 @@ static std::shared_ptr<PhysicsWorld> create_world(Scene &scene, const ac123::Phy
 
 void physics_jolt_init() { jolt_init(); }
 
+static bool same_frame(const PhysicsWorld::Binding &a, const PhysicsWorld::Binding &b) {
+  if (!std::memcmp(a.frame.m, b.frame.m, sizeof(a.frame.m))) return true;
+  if (!b.rb || !b.go->parent) return false;
+  // Factoring out a changing rotation can leave floating-point noise.
+  return std::equal(a.frame.m, a.frame.m + 16, b.frame.m, [](float x, float y) {
+    if (!finite_bits(x) || !finite_bits(y)) return !std::memcmp(&x, &y, sizeof(x));
+    return std::fabs(x - y) <= 1e-5f * std::max({1.f, std::fabs(x), std::fabs(y)});
+  });
+}
+
 void physics_refresh_components(Scene &scene) {
   if (!scene.physics) return;
-  // Compare identities without dereferencing a removed component. Rebuild only when the active set changes.
+  // Compare identities without dereferencing a removed component. Rebuild for changed bindings or shapes.
   const auto &old = scene.physics->bindings;
   size_t i = 0;
   bool changed = false;
@@ -456,7 +516,12 @@ void physics_refresh_components(Scene &scene) {
     if (changed) return;
     const auto current = binding(g);
     if ((!current.rb && !current.collider) || !g.active_in_hierarchy() || blockout_uses_as_piece(g)) return;
-    changed = i >= old.size() || old[i].go != &g || old[i].rb != current.rb || old[i].collider != current.collider ||
+    const auto *compound = dynamic_cast<const CompoundColliderComponent *>(current.collider);
+    changed = i >= old.size() || old[i].owner != current.owner || old[i].kinematic != current.kinematic ||
+              std::memcmp(old[i].dimensions, current.dimensions, sizeof(current.dimensions)) ||
+              !same_frame(old[i], current) || old[i].source != current.source ||
+              old[i].generation != current.generation || (compound && old[i].parts != compound->data) ||
+              old[i].go != &g || old[i].rb != current.rb || old[i].collider != current.collider ||
               old[i].shape != current.shape || old[i].solids != current.solids || old[i].triggers != current.triggers;
     ++i;
   });
@@ -521,6 +586,43 @@ bool physics_move_player(PhysicsWorld &w, GameObject &g, float forward_speed, fl
   return true;
 }
 
+const std::vector<vg124::TriggerPair> &vg124::physics_trigger_pairs(const PhysicsWorld &world) {
+  return world.pairs;
+}
+
+// Contact callbacks can stop when bodies sleep. Query the final pose after all
+// substeps instead, without waking actors or touching the solver's manifolds.
+static void snapshot_triggers(PhysicsWorld &w) {
+  w.pairs.clear();
+  if (w.sensors.empty()) return;
+  struct Sensors final : BodyFilter {
+    uint64_t actor_bits = 0;
+    bool ShouldCollideLocked(const Body &body) const override {
+      return body.IsSensor() && allowed_pair(actor_bits, body.GetUserData());
+    }
+  } filter;
+  auto &bi = w.system.GetBodyInterface();
+  AllHitCollisionCollector<CollideShapeCollector> hits;
+  for (const auto &link : w.links) {
+    auto actor = bi.GetShape(link.id);
+    if (!actor) continue;
+    filter.actor_bits = bi.GetUserData(link.id);
+    auto pose = bi.GetCenterOfMassTransform(link.id);
+    hits.Reset();
+    w.system.GetNarrowPhaseQuery().CollideShape(actor.GetPtr(), JPH::Vec3::sReplicate(1.f), pose,
+                                               {}, pose.GetTranslation(), hits, {}, {}, filter);
+    for (const auto &hit : hits.mHits) {
+      auto owner = w.sensors.find(hit.mBodyID2.GetIndexAndSequenceNumber());
+      if (owner == w.sensors.end()) continue;
+      auto sensor = bi.GetShape(hit.mBodyID2);
+      if (!sensor) continue;
+      auto part = sensor->GetSubShapeUserData(hit.mSubShapeID2);
+      w.pairs.push_back({link.go->id, owner->second, part, uint32_t(filter.actor_bits & 31)});
+    }
+  }
+  vg124::normalize_trigger_pairs(w.pairs);
+}
+
 void physics_world_step(PhysicsWorld &w, float dt) {
   if (dt <= 0) return;
   dt = std::min(dt, 0.1f);  // a stalled frame must not explode the simulation
@@ -534,6 +636,7 @@ void physics_world_step(PhysicsWorld &w, float dt) {
     }
   const int steps = std::max(1, (int)std::ceil(dt * 60.0f));  // at least 60 Hz, like Unity's fixed step
   w.system.Update(dt, steps, w.temp.get(), w.jobs.get());
+  snapshot_triggers(w);
   for (const auto &l : w.links) {
     if (l.rb->is_kinematic) continue;
     RVec3 p;
@@ -547,6 +650,10 @@ void physics_world_step(PhysicsWorld &w, float dt) {
 }
 #else
 struct PhysicsWorld {};
+const std::vector<vg124::TriggerPair> &vg124::physics_trigger_pairs(const PhysicsWorld &) {
+  static const std::vector<TriggerPair> empty;
+  return empty;
+}
 uint64_t ac123::physics_overlaps(const PhysicsWorld &) { return 0; }
 bool ac123::physics_mass(const PhysicsWorld &, uint64_t, float &, Vec3 &) { return false; }
 static std::shared_ptr<PhysicsWorld> create_world(Scene &scene, const ac123::PhysicsDefaults &) {
