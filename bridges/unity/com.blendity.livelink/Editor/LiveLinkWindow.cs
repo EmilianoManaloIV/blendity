@@ -37,6 +37,13 @@ namespace Blendity.LiveLink
             }
             EditorGUILayout.HelpBox(LiveLinkClient.Status, MessageType.None);
             var a = LiveLinkClient.Applier;
+            if (a != null && LiveLinkClient.Connected)
+            {
+                EditorGUILayout.LabelField("Pipeline", a.Pipeline);
+                EditorGUILayout.LabelField("Session", a.Bound ? a.Scene : "Legacy or awaiting handshake");
+                if (a.Report.Length != 0) EditorGUILayout.HelpBox(a.Report, MessageType.Warning);
+                if (!EditorApplication.isPlayingOrWillChangePlaymode) a.InspectModules();
+            }
             if (a == null)
                 return;
             using (new EditorGUI.DisabledScope(Application.isPlaying || !a.HasVolumePreview))

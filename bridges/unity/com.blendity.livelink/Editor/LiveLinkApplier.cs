@@ -30,9 +30,119 @@ namespace Blendity.LiveLink
         HashSet<long> seen;
         readonly Transform root;
 
+        readonly ReceiverSession receiver;
+        public string Peer { get { return receiver.Peer; } }
+        public string Scene { get { return receiver.Scene; } }
+        public string Session { get { return receiver.Session; } }
+        public bool Bound { get { return receiver.Bound; } }
+        public string Pipeline { get; private set; }
+        internal string Report { get { return receiver.Report; } }
+
+        internal static string CurrentPipeline()
+        {
+            var asset = GraphicsSettings.currentRenderPipeline;
+            if (!asset) return "builtin";
+            switch (asset.GetType().Name)
+            {
+                case "UniversalRenderPipelineAsset": return "urp";
+                case "HDRenderPipelineAsset": return "hdrp";
+                default: return "custom";
+            }
+        }
+
+        // Optional modules share this instance, never static importer state.
+        partial void Offer1092(Dictionary<string, int> features);
+        partial void Receive1092(LiveLinkMessage m, ref bool handled);
+        partial void Close1092();
+        partial void Inspect1092();
+        partial void Offer1093(Dictionary<string, int> features);
+        partial void Receive1093(LiveLinkMessage m, ref bool handled);
+        partial void Close1093();
+        partial void Inspect1093();
+        partial void Offer1094(Dictionary<string, int> features);
+        partial void Receive1094(LiveLinkMessage m, ref bool handled);
+        partial void Close1094();
+        partial void Inspect1094();
+        partial void Offer1095(Dictionary<string, int> features);
+        partial void Receive1095(LiveLinkMessage m, ref bool handled);
+        partial void Close1095();
+        partial void Inspect1095();
+        partial void Offer1096(Dictionary<string, int> features);
+        partial void Receive1096(LiveLinkMessage m, ref bool handled);
+        partial void Close1096();
+        partial void Inspect1096();
+        partial void Offer1097(Dictionary<string, int> features);
+        partial void Receive1097(LiveLinkMessage m, ref bool handled);
+        partial void Close1097();
+        partial void Inspect1097();
+        partial void Offer1098(Dictionary<string, int> features);
+        partial void Receive1098(LiveLinkMessage m, ref bool handled);
+        partial void Close1098();
+        partial void Inspect1098();
+        partial void Resolve1093(int key, Material existing, ref Material incoming);
+        partial void ApplyConvertedLight(Light light, Dictionary<string, object> j, ref bool handled);
+        partial void RestoreProbePreview();
+
+        internal byte[] Hello()
+        {
+            var features = receiver.Features;
+            Offer1092(features);
+            Offer1093(features);
+            Offer1094(features);
+            Offer1095(features);
+            Offer1096(features);
+            Offer1097(features);
+            Offer1098(features);
+            return receiver.Hello(LiveLinkDiscovery.Hello("Unity " + Application.unityVersion), Pipeline);
+        }
+
+        internal bool Matches(Dictionary<string, object> json) { return receiver.Matches(json); }
+
+        internal void InspectModules()
+        {
+            Inspect1092();
+            Inspect1093();
+            Inspect1094();
+            Inspect1095();
+            Inspect1096();
+            Inspect1097();
+            Inspect1098();
+        }
+
+        void CloseModules()
+        {
+            RestoreProbePreview();
+            Close1092();
+            Close1093();
+            Close1094();
+            Close1095();
+            Close1096();
+            Close1097();
+            Close1098();
+        }
+
+        internal void CloseReceiver()
+        {
+            receiver.Clear();
+            CloseModules();
+        }
+
         public LiveLinkApplier()
         {
-            var go = GameObject.Find(RootName) ?? new GameObject(RootName);
+            const string peerKey = "Blendity.LiveLink.Peer";
+            string saved = UnityEditor.SessionState.GetString(peerKey, "");
+            receiver = new ReceiverSession(saved.Length == 0 ? null : saved);
+            if (saved.Length == 0) UnityEditor.SessionState.SetString(peerKey, Peer);
+            Pipeline = CurrentPipeline();
+            var scene = UnityEngine.SceneManagement.SceneManager.GetActiveScene();
+            GameObject go = null;
+            foreach (var candidate in scene.GetRootGameObjects())
+            {
+                if (candidate.name != RootName) continue;
+                if (go != null) throw new System.InvalidOperationException("Multiple Live Link roots in active scene");
+                go = candidate;
+            }
+            if (!go) go = new GameObject(RootName);
             root = go.transform;
             IndexVolumes();
             foreach (var link in go.GetComponentsInChildren<BlendityLink>(true))
@@ -50,7 +160,25 @@ namespace Blendity.LiveLink
 
         public void Apply(LiveLinkMessage m)
         {
+            if (m.Type == "ll125" && Bound) CloseModules();
+            m = receiver.Receive(m);
+            if (m == null) return;
+            if (m.Type == "sync") RestoreProbePreview();
+            bool handled = false;
+            if (!handled) Receive1092(m, ref handled);
+            if (!handled) Receive1093(m, ref handled);
+            if (!handled) Receive1094(m, ref handled);
+            if (!handled) Receive1095(m, ref handled);
+            if (!handled) Receive1096(m, ref handled);
+            if (!handled) Receive1097(m, ref handled);
+            if (!handled) Receive1098(m, ref handled);
+            if (handled) return;
             string t = m.Type;
+            if (t.StartsWith("ll125_", System.StringComparison.Ordinal))
+            {
+                receiver.Report = "No module handled this extension. Check bridge versions.";
+                return;
+            }
             int n;
             Counts.TryGetValue(t, out n);
             Counts[t] = n + 1;
@@ -515,6 +643,7 @@ namespace Blendity.LiveLink
             GlbMesh gm;
             meshes.TryGetValue(id, out gm);
             int count = gm != null ? gm.Submeshes.Count : keys.Length;
+            var existing = mr.sharedMaterials;
             var mats = new Material[count];
             var toon = new string[count];
             bool anyToon = false;
@@ -524,6 +653,7 @@ namespace Blendity.LiveLink
                 int key = keys.Length > 0 ? keys[Mathf.Clamp(slot, 0, keys.Length - 1)] : 0;
                 Material m;
                 materials.TryGetValue(key, out m);
+                Resolve1093(key, i < existing.Length ? existing[i] : null, ref m);
                 mats[i] = m;
                 string f;
                 toon[i] = toonFields.TryGetValue(key, out f) ? f : "";
@@ -792,6 +922,9 @@ namespace Blendity.LiveLink
             var l = go.GetComponent<Light>();
             if (l == null)
                 return;
+            bool handled = false;
+            ApplyConvertedLight(l, j, ref handled);
+            if (handled) return;
             string type = j.GetString("type", "point");
             l.type = type == "directional" ? LightType.Directional : type == "spot" ? LightType.Spot
                    : type == "area" ? (j.GetBool("disc") ? LightType.Disc : RectangleLight) : LightType.Point;
