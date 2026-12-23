@@ -29,6 +29,7 @@ class ReviewProject {
   static constexpr std::size_t max_peers = 16;  // One pending proposal per editing peer.
   bool connect(const std::string &origin, std::function<ReviewBinding()> resolve);
   void disconnect(const std::string &origin) { peers_.erase(origin); }
+  const std::string &project() const { return project_; }
   ReviewPolicy policy() const { return policy_; }
   void set_policy(ReviewPolicy policy);
   EditResult stage(const EditProposal &proposal);

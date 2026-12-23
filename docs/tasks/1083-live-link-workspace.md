@@ -44,3 +44,32 @@ Independent tests cover legacy clients, listener failure, invalid selection, key
 reconnect. Static review found stale session state and a missing visibility assertion. Both were
 fixed and rechecked. Changelog validation passed. The Hub owns joined builds, execution of
 ll125_1083, regression groups, editor stress, simultaneous peers, high DPI and CI.
+
+## Joined integration at 48a814e1
+Hub authorized 1083–1090 editor integration. Connect the workspace to current sessions, expose
+only supported actions, isolate by project, scene and peer, and invalidate stale jobs and evidence.
+Use actual sender and editor data. Route proposals through the review provider with explicit consent
+and valid local ownership. Legacy and disconnected peers retain informational fallback.
+Verify live selection, stale session rejection, recovery and action dispatch with isolated fixtures.
+No build or editor slot. Hub runs native groups and simultaneous application checks.
+
+### Joined candidate outcome
+The editor provides an opt-in token in a sibling directory named after the saved scene with a
+.ll125 suffix. Reopen reads the marker without creating one. Moving or copying a scene requires
+keeping its marker with it only when preserving the same identity. A new scene should use a new
+marker. The marker is not authorization to edit.
+
+The joined 1071 adapter supplies session telemetry, extension filters, atlas submission and
+the review provider. Without that adapter the session panel reports unavailable. Preset editing
+covers extension categories and saved quality, renderer and budget preferences. Regional targeting
+and budget enforcement remain sender work. Explicit whole-scene baking uses Generate Lighting.
+Current non-Unity data can be submitted to eligible receivers pending their own validation.
+
+Use the console command `livelink compare load folder1 | folder2` for up to four 1132 pair folders.
+The background worker reads locked, full-frame Display RGB up to 1920 by 1080. It validates SHA256
+and the common reference. No depth, HDR or live-scene certification is inferred.
+
+Independent tests add identity recovery, preset isolation, stale sessions and image provenance.
+The isolated 1132 Python suite passed 10 tests. Native groups, simultaneous sessions, real sender
+binding, review commits, atlas receipts, performance and CI remain Hub checks. The joined changelog
+audit stopped at the existing round 1096 README directive.

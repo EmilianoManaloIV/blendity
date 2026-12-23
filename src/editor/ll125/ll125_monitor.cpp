@@ -2,6 +2,7 @@
 #include "ll125_monitor.h"
 #include "../ui.h"
 
+#include <algorithm>
 #include <limits>
 #include <map>
 #include <sstream>
@@ -114,14 +115,15 @@ std::vector<std::string> Monitor::rows(const Preview &storage) const
   return lines;
 }
 
-Action draw_monitor(ui::Context &u, ui::Layout &lay, const Monitor *selected, const Preview *storage)
+Action draw_monitor(ui::Context &u, ui::Layout &lay, const Monitor *selected, const Preview *storage, bool retry_supported)
 {
   if (!selected || !matches(selected->binding(), selected->binding())) {
     u.label(lay.row(), "Transfer monitor unavailable", u.theme.text_dim);
     return Action::None;
   }
   for (const auto &line : storage ? selected->rows(*storage) : selected->rows()) {
-    u.label(lay.row(), line);
+    for (const auto &span : u.wrap_lines(line, std::max(1, lay.area.w - u.px(6))))
+      u.label(lay.row(), line.substr(span.first, span.second - span.first));
   }
   auto button = [&](const char *key, const char *label) {
     const auto row = lay.row();
@@ -134,7 +136,7 @@ Action draw_monitor(ui::Context &u, ui::Layout &lay, const Monitor *selected, co
   }
   else {
     if (button("pause", "Pause")) action = Action::Pause;
-    if (selected->can_retry() && button("retry", "Retry")) action = Action::Retry;
+    if (retry_supported && selected->can_retry() && button("retry", "Retry")) action = Action::Retry;
   }
   return action;
 }

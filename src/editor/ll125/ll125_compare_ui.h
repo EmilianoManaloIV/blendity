@@ -21,6 +21,10 @@ struct CompareInput {
   std::vector<unsigned char> mask;
 };
 
+// Import one locked 1132 display pair. Verify both digests and a common
+// reference before modifying inputs. No depth or live-scene claims.
+bool load_capture_pair(const std::string &dir, std::array<CompareInput, 5> &inputs);
+
 class CompareWorkspace {
 public:
   // Build a replacement off the UI thread from one current capture generation.
@@ -50,4 +54,9 @@ private:
 };
 
 void draw_compare_ui(ui::Context &, ui::Layout &, CompareWorkspace &);
+struct CaptureLoad {
+  std::atomic_bool done{false}, cancel{false};
+  CompareWorkspace prepared;
+  bool valid = false;
+};
 } // namespace bl::ll125

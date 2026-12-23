@@ -69,6 +69,6 @@ class Monitor {
 
 // Draw a read-only copy. Dispatch the action against that copy's binding.
 Action draw_monitor(ui::Context &u, ui::Layout &lay, const Monitor *selected = nullptr,
-                    const Preview *storage = nullptr);
+                    const Preview *storage = nullptr, bool retry_supported = true);
 
 }  // namespace bl::ll125::monitor

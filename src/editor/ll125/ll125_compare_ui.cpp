@@ -3,6 +3,9 @@
 #include "../../core/json.h"
 #include "../ui.h"
 
+#include "../../core/net.h"
+#include <filesystem>
+#include <fstream>
 #include <algorithm>
 #include <cmath>
 
@@ -33,6 +36,80 @@ size_t application(LookProfile p) {
   default:
     return 5;
   }
+}
+
+bool capture_file(const std::filesystem::path &path, size_t limit, std::string &out) {
+  namespace disk = std::filesystem;
+  std::error_code ec;
+  if (!disk::is_regular_file(disk::symlink_status(path, ec))) return false;
+  auto n = disk::file_size(path, ec);
+  if (ec || !n || n > limit) return false;
+  std::ifstream stream(path, std::ios::binary);
+  out.resize(size_t(n));
+  return stream.read(out.data(), std::streamsize(n)) && stream.peek() == EOF && !stream.bad();
+}
+
+bool display_capture(const Json &j, const std::filesystem::path &file, CameraFrame &frame) {
+  static constexpr const char *profiles[] = {"Unknown", "Blendity", "UnityBuiltin", "UnityUrp", "UnityHdrp",
+      "UnrealLumen", "UnrealStatic", "UnrealPath", "GodotForwardPlus", "GodotMobile",
+      "GodotCompatibility", "BlenderEevee", "BlenderCycles"};
+  auto &c = frame.look;
+  for (unsigned i = 1; i < std::size(profiles); ++i)
+    if (j["profile"].str == profiles[i]) c.profile = LookProfile(i);
+  if (j["version"].number() != 1 || j["output"].str != "Display" || j["color_space"].str != "sRGB" ||
+      j["filters"].type != Json::Arr || j["crop"].size() != 4) return false;
+  for (const char *key : {"width", "height", "frame", "time_us", "seed"}) {
+    const double n = j[key].number(-1);
+    if (!(n >= 0 && n <= 9007199254740991. && n == std::floor(n))) return false;
+  }
+  if (j["width"].num > 1920 || j["height"].num > 1080) return false;
+  c.version = 1;
+  c.width = j["width"].integer();
+  c.height = j["height"].integer();
+  c.crop = {0, 0, c.width, c.height};
+  for (int i = 0; i < 4; ++i)
+    if (j["crop"][i].number(-1) != c.crop[i]) return false;
+  c.frame = int64_t(j["frame"].num);
+  c.time_us = int64_t(j["time_us"].num);
+  c.seed = uint64_t(j["seed"].num);
+  c.build = j["build"].str;
+  c.hardware = j["hardware"].str;
+  c.scene = j["scene"].str;
+  c.revision = j["revision"].str;
+  c.image = j["image"].str;
+  c.camera = j["camera"].str;
+  c.pose = j["pose"].str;
+  c.eye = j["eye"].str == "Mono" ? LookEye::Mono : j["eye"].str == "Left" ? LookEye::Left :
+          j["eye"].str == "Right" ? LookEye::Right : LookEye::Unknown;
+  if (j["projection"].str == "Perspective") c.projection = LookProjection::Perspective;
+  if (j["projection"].str == "Orthographic") c.projection = LookProjection::Orthographic;
+  for (const char *key : {"near_m", "far_m", "lens", "sensor_mm", "pixel_aspect", "shift_x", "shift_y", "exposure_ev"})
+    if (j[key].type != Json::Num || !std::isfinite(j[key].num)) return false;
+  c.near_m = j["near_m"].num;
+  c.far_m = j["far_m"].num;
+  c.lens = j["lens"].num;
+  c.sensor_mm = j["sensor_mm"].num;
+  c.pixel_aspect = j["pixel_aspect"].num;
+  c.shift_x = j["shift_x"].num;
+  c.shift_y = j["shift_y"].num;
+  c.exposure_ev = j["exposure_ev"].num;
+  c.output = LookOutput::Display;
+  c.color_space = "sRGB";
+  c.view = j["view"].str;
+  c.quality = j["quality"].str;
+  c.jitter = j["jitter"].str;
+  c.denoise = j["denoise"].str;
+  for (const auto &filter : j["filters"].arr) c.filters.push_back(filter.str);
+  if (!valid_look(c)) return false;
+  std::string rgb;
+  const auto bytes = size_t(c.width) * c.height * 3;
+  if (!capture_file(file, bytes, rgb) || rgb.size() != bytes || net::sha256(rgb) != c.image) return false;
+  frame.has_depth = false;
+  frame.pixels.reserve(bytes / 3);
+  const auto *data = reinterpret_cast<const unsigned char *>(rgb.data());
+  for (size_t i = 0; i < bytes; i += 3)
+    frame.pixels.push_back({data[i] / 255.f, data[i + 1] / 255.f, data[i + 2] / 255.f});
+  return true;
 }
 
 std::string result_label(const CameraDifference &d) {
@@ -126,6 +203,29 @@ void metadata(JsonWriter &j, const LookCapture &a) {
   j.end().key("quality").str(a.quality).key("jitter").str(a.jitter).key("denoise").str(a.denoise).end();
 }
 } // namespace
+
+bool load_capture_pair(const std::string &dir, std::array<CompareInput, 5> &inputs) {
+  auto path = std::filesystem::u8path(dir);
+  std::string bytes;
+  if (dir.empty() || !capture_file(path / "pair.json", 256 * 1024, bytes)) return false;
+  JsonParser parser{bytes.data(), bytes.data() + bytes.size()};
+  const auto pair = parser.value();
+  parser.ws();
+  if (!parser.ok || parser.p != parser.e || !pair["locked"].b) return false;
+  CameraFrame ref, dst;
+  if (!display_capture(pair["reference"]["Display"], path / "reference.Display.rgb", ref) ||
+      ref.look.profile != LookProfile::Blendity ||
+      !display_capture(pair["destination"]["Display"], path / "destination.Display.rgb", dst)) return false;
+  const auto slot = application(dst.look.profile);
+  if (!slot || slot >= inputs.size() || !inputs[slot].frame.pixels.empty()) return false;
+  auto &first = inputs[0].frame;
+  if (first.pixels.empty()) first = std::move(ref);
+  else if (first.look.image != ref.look.image || first.look.build != ref.look.build ||
+           first.look.hardware != ref.look.hardware || compare_look(first.look, ref.look) != LookMismatch::Match)
+    return false;
+  inputs[slot].frame = std::move(dst);
+  return true;
+}
 
 void CompareWorkspace::prepare(std::array<CompareInput, 5> inputs, const std::atomic_bool *cancel) {
   views_ = {};
