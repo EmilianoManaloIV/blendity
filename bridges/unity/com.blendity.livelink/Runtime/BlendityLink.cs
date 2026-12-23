@@ -18,6 +18,8 @@ namespace Blendity.LiveLink
         public string Kind = "empty";
         [Tooltip("The armature object this bone belongs to (0: not a bone).")]
         public long BoneOf;
+        // This reference, never a name lookup, distinguishes generated collision from user children.
+        [HideInInspector] public Transform ColliderRoot;
         [SerializeField, HideInInspector]
         string[] meshAssetGuids;
 

@@ -94,16 +94,17 @@ namespace Blendity.LiveLink
                 }
                 RetireColliders(owner, id);
                 RequireSet(stage.transform.childCount == parts.Count, "incomplete staging");
+                var group = EnsureColliderGroup(owner);
                 for (int i = 0; i < parts.Count; ++i)
                 {
                     var child = stage.transform.GetChild(0);
-                    child.SetParent(owner.transform, false);
-                    RequireSet(child.parent == owner.transform, "cannot attach part");
+                    child.SetParent(group, false);
+                    RequireSet(child.parent == group, "cannot attach part");
                 }
                 var counts = CheckInstalledSet(owner);
                 installedSets.Add(owner);
                 volumeSources[id] = j.GetString("source");
-                Debug.Log(label + "applied in " + owner.scene.name + " on " + owner.name +
+                Debug.Log(label + "applied in " + owner.scene.name + " on " + owner.name + "/" + group.name +
                     ": " + parts.Count + " parts, " + counts.boxes + " BoxCollider, " +
                     counts.active + " active solid boxes, " + counts.triggers + " trigger boxes", owner);
             }
@@ -134,7 +135,7 @@ namespace Blendity.LiveLink
         static (int boxes, int active, int triggers) CheckInstalledSet(GameObject owner)
         {
             int boxes = 0, active = 0, triggers = 0;
-            foreach (Transform child in owner.transform)
+            foreach (Transform child in ColliderGroup(owner.transform) ?? owner.transform)
             {
                 var marker = child.GetComponent<BlendityPart>();
                 if (!marker || marker.Role != BlendityPart.ColliderRole) continue;

@@ -88,9 +88,10 @@ namespace Blendity.LiveLink
         void InvalidateVolumes(GameObject owner, bool deleting)
         {
             if (installedVolumes.Count == 0) return;
+            var colliders = ColliderGroup(owner.transform);
             foreach (var group in installedVolumes.Where(g => g).ToArray())
                 foreach (var c in group.Triggers)
-                    if (c && c.transform.parent == owner.transform &&
+                    if (c && (c.transform.parent == owner.transform || (colliders && c.transform.parent == colliders)) &&
                         (deleting || c.GetComponent<BlendityPart>()?.Role == BlendityPart.ColliderRole))
                     {
                         RetireVolume(group);
@@ -315,7 +316,7 @@ namespace Blendity.LiveLink
         static Dictionary<string, Collider> TriggerIndex(Transform owner)
         {
             var parts = new Dictionary<string, Collider>();
-            foreach (Transform child in owner)
+            foreach (Transform child in ColliderGroup(owner) ?? owner)
             {
                 var marker = child.GetComponent<BlendityPart>();
                 if (!marker || marker.Role != BlendityPart.ColliderRole) continue;

@@ -557,6 +557,26 @@ namespace Blendity.LiveLink
             LightingNotice = "Reflection settings imported. Recapture separately in Unity.";
         }
 
+        static Transform ColliderGroup(Transform owner)
+        {
+            var link = owner.GetComponent<BlendityLink>();
+            // Keep tracking a moved folder until its generated parts have been retired.
+            return link && link.ColliderRoot && !link.ColliderRoot.GetComponent<BlendityLink>() ? link.ColliderRoot : null;
+        }
+
+        static Transform EnsureColliderGroup(GameObject owner)
+        {
+            var existing = ColliderGroup(owner.transform);
+            if (existing) return existing;
+            var link = owner.GetComponent<BlendityLink>();
+            var group = new GameObject("Colliders").transform;
+            group.SetParent(owner.transform, false);
+            link.ColliderRoot = group;
+            EditorUtility.SetDirty(link);
+            PrefabUtility.RecordPrefabInstancePropertyModifications(link);
+            return group;
+        }
+
         void RetireColliders(GameObject go, long id)
         {
             colliderMsgs.Remove(id);
@@ -569,9 +589,38 @@ namespace Blendity.LiveLink
             }
             installedSets.Remove(go);
             HashSet<Mesh> retired = null;
-            for (int i = go.transform.childCount - 1; i >= 0; --i)
+            // Also clean flat parts left by earlier receivers, including an uncommitted stage.
+            RetireParts(go.transform, ref retired);
+            var group = ColliderGroup(go.transform);
+            if (group)
             {
-                var marker = go.transform.GetChild(i).GetComponent<BlendityPart>();
+                RetireParts(group, ref retired);
+                bool empty = group.childCount == 0 && group.GetComponents<Component>().Length == 1;
+                // A manually edited group must not silently transform or disable the next snapshot.
+                // Leave any manual contents where they are and release our reference.
+                if (empty || group.parent != go.transform || !group.gameObject.activeSelf ||
+                    group.localPosition != Vector3.zero || group.localRotation != Quaternion.identity ||
+                    group.localScale != Vector3.one || group.GetComponents<Component>().Length != 1)
+                {
+                    var link = go.GetComponent<BlendityLink>();
+                    link.ColliderRoot = null;
+                    EditorUtility.SetDirty(link);
+                    PrefabUtility.RecordPrefabInstancePropertyModifications(link);
+                    if (empty) Object.DestroyImmediate(group.gameObject);
+                }
+            }
+            if (retired == null) return;
+            // A user can reuse a generated mesh in a manual component, including in another scene.
+            foreach (var c in Resources.FindObjectsOfTypeAll<MeshCollider>()) retired.Remove(c.sharedMesh);
+            foreach (var f in Resources.FindObjectsOfTypeAll<MeshFilter>()) retired.Remove(f.sharedMesh);
+            foreach (var mesh in retired) Object.DestroyImmediate(mesh);
+        }
+
+        static void RetireParts(Transform parent, ref HashSet<Mesh> retired)
+        {
+            for (int i = parent.childCount - 1; i >= 0; --i)
+            {
+                var marker = parent.GetChild(i).GetComponent<BlendityPart>();
                 if (!marker || marker.Role != BlendityPart.ColliderRole) continue;
                 var holder = marker.gameObject;
                 var owned = marker.GeneratedCollider;
@@ -592,11 +641,6 @@ namespace Blendity.LiveLink
                     Object.DestroyImmediate(holder);
                 else Object.DestroyImmediate(marker); // preserve manual additions
             }
-            if (retired == null) return;
-            // A user can reuse a generated mesh in a manual component, including in another scene.
-            foreach (var c in Resources.FindObjectsOfTypeAll<MeshCollider>()) retired.Remove(c.sharedMesh);
-            foreach (var f in Resources.FindObjectsOfTypeAll<MeshFilter>()) retired.Remove(f.sharedMesh);
-            foreach (var mesh in retired) Object.DestroyImmediate(mesh);
         }
 
         static bool ColliderVector(Dictionary<string, object> p, string key, int count)
@@ -651,18 +695,19 @@ namespace Blendity.LiveLink
             string shape = j.GetString("shape");
             if (!compound && (shape == "none" || shape == "")) return;
             colliderMsgs[id] = j;
-            if (!compound) MakeCollider(go, j, false);
-            else foreach (Dictionary<string, object> part in j.GetList("parts")) MakeCollider(go, part, true);
+            var group = EnsureColliderGroup(go);
+            if (!compound) MakeCollider(go, j, false, group);
+            else foreach (Dictionary<string, object> part in j.GetList("parts")) MakeCollider(go, part, true, group);
         }
 
-        static BlendityPart MakeCollider(GameObject go, Dictionary<string, object> p, bool compound)
+        static BlendityPart MakeCollider(GameObject go, Dictionary<string, object> p, bool compound, Transform group = null)
         {
             string id = compound ? p.GetString("part") : "single";
             var holder = new GameObject(compound ? "Blendity Collider " + id : "Blendity Collider", typeof(BlendityPart));
             var marker = holder.GetComponent<BlendityPart>();
             marker.Role = BlendityPart.ColliderRole;
             marker.ColliderId = id;
-            holder.transform.SetParent(go.transform, false);
+            holder.transform.SetParent(group ? group : go.transform, false);
             if (compound)
             {
                 holder.transform.localPosition = Position(p.GetFloats("center"));

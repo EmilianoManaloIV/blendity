@@ -697,10 +697,73 @@ namespace Blendity.LiveLink.Tests
             Apply(a, all);
             CollectionAssert.AreEquivalent(ids, owner.GetComponentsInChildren<BlendityPart>().Select(p => p.ColliderId));
             Assert.AreEqual(156, owner.GetComponentsInChildren<BoxCollider>().Length);
+            var group = owner.GetComponent<BlendityLink>().ColliderRoot;
+            Assert.AreEqual(1, owner.transform.childCount);
+            Assert.AreEqual("Colliders", group.name);
+            Assert.AreEqual(owner.transform, group.parent);
+            Assert.AreEqual(156, group.childCount);
+            Assert.IsTrue(owner.GetComponentsInChildren<BoxCollider>().All(c => c.transform.parent == group));
             Apply(a, SetHeader + "2" + SetBody + Jamb + "]}");
             Assert.AreEqual(1, owner.GetComponentsInChildren<BoxCollider>().Length);
             Apply(a, SetHeader + "3\",\"op\":\"remove\"}");
             Assert.IsEmpty(owner.GetComponentsInChildren<BlendityPart>());
+            Assert.AreEqual(0, owner.transform.childCount);
+        }
+
+        [Test]
+        public void ColliderSetGroupsLegacyAndCurrentPartsWithoutClaimingManualChildren()
+        {
+            var a = new LiveLinkApplier();
+            MakeObject(a, 868, "Grouped");
+            var owner = a.Objects[868];
+            var manual = new GameObject("Colliders", typeof(BoxCollider));
+            manual.transform.SetParent(owner.transform, false);
+            var legacy = new GameObject("Flat", typeof(BlendityPart), typeof(BoxCollider));
+            legacy.transform.SetParent(owner.transform, false);
+            legacy.GetComponent<BlendityPart>().Role = BlendityPart.ColliderRole;
+            Apply(a, SetHeader + "1" + SetBody + Jamb + "]}");
+            Assert.IsTrue(legacy == null);
+            var group = owner.GetComponent<BlendityLink>().ColliderRoot;
+            Assert.AreNotEqual(manual.transform, group);
+            Assert.AreEqual(1, group.childCount);
+            var local = new GameObject("User child");
+            local.transform.SetParent(group, false);
+            Apply(a, SetHeader + "2" + SetBody + Jamb + "]}");
+            Assert.AreEqual(group, owner.GetComponent<BlendityLink>().ColliderRoot);
+            Assert.AreEqual(2, group.childCount);
+            Apply(a, SetHeader + "3\",\"op\":\"remove\"}");
+            Assert.IsTrue(local && manual && manual.GetComponent<BoxCollider>());
+            Assert.AreEqual(group, local.transform.parent);
+            Assert.AreEqual(1, group.childCount);
+        }
+
+        [Test]
+        public void ColliderSetRetiresMovedPartsAndPreservesManualContents()
+        {
+            var a = new LiveLinkApplier();
+            MakeObject(a, 868, "Moved");
+            MakeObject(a, 869, "Adjacent");
+            var owner = a.Objects[868];
+            var link = owner.GetComponent<BlendityLink>();
+            Apply(a, SetHeader + "1" + SetBody + Jamb + "]}");
+            var original = link.ColliderRoot;
+            var manual = new GameObject("Manual");
+            manual.transform.SetParent(original, false);
+            original.localPosition = Vector3.up;
+            original.gameObject.SetActive(false);
+            Apply(a, SetHeader + "2" + SetBody + Jamb + "]}");
+            Assert.AreEqual(original, manual.transform.parent);
+            Assert.AreEqual(Vector3.up, original.localPosition);
+            Assert.IsFalse(original.gameObject.activeSelf);
+            Assert.AreEqual(0, original.GetComponentsInChildren<BoxCollider>(true).Length);
+            var next = link.ColliderRoot;
+            Assert.AreEqual(Vector3.zero, next.localPosition);
+            Assert.AreEqual(1, next.GetComponentsInChildren<BoxCollider>().Length);
+            next.SetParent(a.Objects[869].transform, false);
+            Apply(a, SetHeader + "3" + SetBody + Jamb + "]}");
+            Assert.AreEqual(0, a.Objects[869].GetComponentsInChildren<BoxCollider>(true).Length);
+            Assert.AreEqual(owner.transform, link.ColliderRoot.parent);
+            Assert.AreEqual(1, owner.GetComponentsInChildren<BoxCollider>(true).Length);
         }
 
         [Test]
