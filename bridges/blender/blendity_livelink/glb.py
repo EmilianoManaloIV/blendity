@@ -21,6 +21,8 @@ def parse(data):
     while off + 8 <= length:
         size, kind = struct.unpack_from("<II", data, off)
         off += 8
+        if off + size > length:
+            raise ValueError("truncated glTF chunk")
         chunk = data[off:off + size]
         off += size
         if kind == 0x4E4F534A:
@@ -34,14 +36,24 @@ def parse(data):
 
 def accessor(doc, binc, index):
     """Accessor `index` as an array: shape (count,) for SCALAR, (count, n) otherwise."""
+    if type(index) is not int or not 0 <= index < len(doc["accessors"]):
+        raise ValueError("invalid accessor index")
     a = doc["accessors"][index]
+    if type(a.get("bufferView")) is not int or not 0 <= a["bufferView"] < len(doc["bufferViews"]):
+        raise ValueError("invalid buffer view index")
     view = doc["bufferViews"][a["bufferView"]]
     dtype = np.dtype(_TYPES[a["componentType"]]).newbyteorder("<")
     n = _COUNT[a["type"]]
     stride = view.get("byteStride", 0)
     if stride and stride != dtype.itemsize * n:
         raise ValueError("interleaved buffer views aren't something Blendity writes")
-    start = view.get("byteOffset", 0) + a.get("byteOffset", 0)
+    base, offset = view.get("byteOffset", 0), a.get("byteOffset", 0)
+    size = view["byteLength"]
+    if (any(type(i) is not int or i < 0 for i in (base, offset, size, a["count"]))
+            or base + size > len(binc) or offset + a["count"] * n * dtype.itemsize > size
+            or view.get("buffer", 0) != 0 or "sparse" in a or a.get("normalized")):
+        raise ValueError("unsupported or out-of-bounds accessor")
+    start = base + offset
     arr = np.frombuffer(binc, dtype=dtype, count=a["count"] * n, offset=start)
     return arr.reshape(a["count"], n) if n > 1 else arr
 
@@ -55,18 +67,32 @@ class MeshData:
         self.co = np.zeros((verts, 3), np.float32)
         self.joints, self.weights, self.targets = None, None, []
         loops, uvs, normals, slots = [], [], [], []
-        for prim in doc["meshes"][0]["primitives"]:
+        primitives = doc["meshes"][0]["primitives"]
+        uv2 = []
+        for prim in primitives:
             at = prim["attributes"]
-            idx = accessor(doc, binc, prim["indices"]).astype(np.int64)
+            idx = accessor(doc, binc, prim["indices"])
+            if prim.get("mode", 4) != 4 or idx.ndim != 1 or idx.dtype.kind != "u" or len(idx) % 3:
+                raise ValueError("expected indexed triangles")
             pos = accessor(doc, binc, at["POSITION"])
-            vid = accessor(doc, binc, at["_VERT"]).astype(np.int64) if "_VERT" in at else np.arange(len(pos))
-            if len(vid) and vid.max() >= verts:
+            if pos.shape != (len(pos), 3) or (len(idx) and idx.max() >= len(pos)):
+                raise ValueError("invalid triangle positions or indices")
+            raw = accessor(doc, binc, at["_VERT"]) if "_VERT" in at else np.arange(len(pos))
+            if raw.shape != (len(pos),) or not np.isfinite(raw).all():
+                raise ValueError("invalid vertex mapping")
+            vid = raw.astype(np.int64)
+            if not np.array_equal(raw, vid) or (len(vid) and (vid.min() < 0 or vid.max() >= verts)):
                 raise ValueError("a _VERT past the mesh's vertex count")
             self.co[vid] = pos
             self._skin_and_targets(doc, binc, at, prim, vid, verts)
             loops.append(vid[idx])
             uv = accessor(doc, binc, at["TEXCOORD_0"]) if "TEXCOORD_0" in at else np.zeros((len(pos), 2), np.float32)
             uvs.append(uv[idx])
+            if "TEXCOORD_1" in at:
+                second = accessor(doc, binc, at["TEXCOORD_1"])
+                if second.dtype != np.float32 or second.shape != (len(pos), 2) or not np.isfinite(second).all():
+                    raise ValueError("invalid lightmap coordinates")
+                uv2.append(second[idx])
             nrm = accessor(doc, binc, at["NORMAL"]) if "NORMAL" in at else np.zeros((len(pos), 3), np.float32)
             normals.append(nrm[idx])
             slots.append(np.full(len(idx) // 3, int(prim.get("extras", {}).get("slot", 0)), np.int32))
@@ -75,6 +101,9 @@ class MeshData:
         self.uv = cat(uvs, (0, 2)).astype(np.float32)
         self.normals = cat(normals, (0, 3)).astype(np.float32)
         self.slots = cat(slots, (0,)).astype(np.int32)
+        if uv2 and len(uv2) != len(primitives):
+            raise ValueError("partial lightmap coordinates")
+        self.uv2 = np.concatenate(uv2) if uv2 else None
         self._drop_degenerate()
         self.has_uv = any("TEXCOORD_0" in p["attributes"] for p in doc["meshes"][0]["primitives"])
         skins = doc.get("skins", [])
@@ -100,4 +129,6 @@ class MeshData:
             return
         corners = np.repeat(keep, 3)
         self.loops, self.uv, self.normals = self.loops[corners], self.uv[corners], self.normals[corners]
+        if self.uv2 is not None:
+            self.uv2 = self.uv2[corners]
         self.slots = self.slots[keep]
