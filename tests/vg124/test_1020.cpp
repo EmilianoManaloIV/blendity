@@ -58,6 +58,11 @@ void run_vg124_1020_tests() {
     CHECK(sample(3, .1f) > 0);
     group.enabled = false;
     CHECK(sample(3, .1f) == 0);
+    group.enabled = true;
+    CHECK(sample(0, 1) > 0);
+    CHECK(sample(3, .1f) > 0);
+    group.profile_keys.clear();
+    CHECK(sample(3, .1f) == 0);
   });
   test("Play camera crosses two boxes with one entry and restarts inside cleanly", [] {
     Scene edit;

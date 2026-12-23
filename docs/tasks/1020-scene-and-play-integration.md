@@ -58,3 +58,5 @@ Independent test-engineer fixtures cover camera Play, preview, malformed data an
 ## Camera effects during retirement
 
 Preserve a smooth exit when the camera leaves an active volume. Clear an in-progress fade on the next sample if an owner disappears, a group is disabled or the camera becomes ineligible. Check each camera independently, including an edit after exit. Verify the rendered camera filters and environment on the main view and a second preview without changing authored settings.
+
+Also retire a pending fade when its post-processing profile is detached from this group but remains in the shared catalog.

@@ -265,9 +265,12 @@ void evaluate(Scene &scene, const std::vector<Point> &points, double dt, bool pl
       auto &state = r.cameras[p.actor];
       // An ordinary exit can still be fading when a group is removed or disabled.
       for (auto it = state.layers.begin(); it != state.layers.end();) {
+        const auto profile = std::to_string(it->second.source.id);
         const auto id = (it++)->first;
         const auto group = regions.enabled.find(id);
         if (group == regions.enabled.end() || !accepts_target(*group->second, p) ||
+            std::find(group->second->profile_keys.begin(), group->second->profile_keys.end(), profile) ==
+                group->second->profile_keys.end() ||
             std::none_of(group->second->members.begin(), group->second->members.end(),
                          [&](MemberId member) { return regions.live.count(member); }))
           cancel_postfx(state, id);
