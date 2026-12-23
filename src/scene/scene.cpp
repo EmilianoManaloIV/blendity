@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "scene.h"
+#include "vg124/runtime.h"
+#include "vg124/save.h"
 #include "unity_scene.h"  // (round 403: an Engine Component's fields)
 #include "unity_yaml.h"
 #include "subdiv_chain.h"
@@ -3707,6 +3709,11 @@ Scene::Scene() {
 }
 
 void Scene::move_from(Scene &o) {
+  vg124::stop_volumes(*this);
+  volume_groups = std::move(o.volume_groups);
+  volume_profiles = std::move(o.volume_profiles);
+  volume_extensions = std::move(o.volume_extensions);
+  volume_runtime = std::move(o.volume_runtime);
   serial = o.serial;
   name = std::move(o.name);
   path = std::move(o.path);
@@ -3748,6 +3755,10 @@ GameObject *Scene::adopt(std::unique_ptr<GameObject> go, uint64_t id) {
 GameObject *Scene::create(const std::string &name, GameObject *parent) {
   auto go = std::make_unique<GameObject>();
   go->name = name;
+  // Missing volume owners survive partial loads. Never attach them to a new object.
+  while (!next_id_ || by_id_.count(next_id_) ||
+         std::any_of(volume_groups.members.begin(), volume_groups.members.end(),
+                     [&](const vg124::Member &m) { return m.owner == next_id_; })) ++next_id_;
   GameObject *raw = adopt(std::move(go), next_id_);
   raw->parent = parent;
   if (parent) parent->children.push_back(raw);
@@ -3806,6 +3817,10 @@ void prefetch_scene_textures(const Scene &s) {
 }
 
 void Scene::clear() {
+  vg124::stop_volumes(*this);
+  volume_groups = {};
+  volume_profiles = {};
+  volume_extensions.clear();
   edit_epoch::bump();  // (round 436: lists kept on the counter hold pointers into the scene)
   physics.reset();
   jolt_session = false;
@@ -3876,9 +3891,11 @@ std::vector<GameObject *> Scene::duplicate_many(const std::vector<GameObject *> 
   std::unordered_map<GameObject *, Names> names;  // per parent (nullptr: the roots)
   std::unordered_map<GameObject *, std::vector<GameObject *>> after;  // each original's copies, as they will follow it
   std::unordered_set<GameObject *> copies;
+  std::map<uint64_t, uint64_t> volume_owners;
   /* A copy of a subtree in which an earlier copy already sits after its original (one at a time, it would be there). */
   std::function<GameObject *(GameObject *, GameObject *)> copy = [&](GameObject *src, GameObject *parent) {
     GameObject *dst = create(src->name, parent);
+    if (!volume_groups.members.empty()) volume_owners.emplace(src->id, dst->id);
     dst->active = src->active;
     dst->set_local(src->local());
     for (auto &c : src->components) dst->add_component(c->clone());
@@ -3916,6 +3933,11 @@ std::vector<GameObject *> Scene::duplicate_many(const std::vector<GameObject *> 
     copies.insert(d);
     out.push_back(d);
   }
+  if (!volume_owners.empty()) {
+    std::string error;
+    if (!vg124::copy_volumes(*this, *this, volume_owners, error))
+      Log::warn("Duplicate skipped volume groups: %s", error.c_str());
+  }
   /* Each list once: the copies out of the end, each set right after its original (like Unity). */
   for (auto &kv : names) {
     auto &list = kv.first ? kv.first->children : roots;
@@ -3942,6 +3964,9 @@ std::vector<GameObject *> Scene::duplicate_many(const std::vector<GameObject *> 
 
 std::unique_ptr<Scene> Scene::clone() const {
   auto s = std::make_unique<Scene>();
+  s->volume_groups = volume_groups;
+  s->volume_profiles = volume_profiles;
+  s->volume_extensions = volume_extensions;
   s->name = name;
   s->path = path;
   s->compress = compress;
@@ -4028,6 +4053,7 @@ size_t Scene::memory_bytes() const {
 }
 
 void Scene::start(PlayContext &ctx) {
+  vg124::stop_volumes(*this);
   ctx.scene = this;
   for (auto &o : objects_)
     if (o->active_in_hierarchy())
@@ -4062,6 +4088,7 @@ void Scene::update(PlayContext &ctx) {
     else physics = physics_create(*this);  // First or last body may have been enabled during Play.
     if (physics) physics_world_step(*physics, ctx.dt);
   } else physics_step(*this, ctx.dt);
+  vg124::step_volumes(*this, ctx.dt);
 }
 
 /* ===================================================================== */

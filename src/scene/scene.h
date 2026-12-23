@@ -13,6 +13,8 @@
 #include "../core/math.h"
 #include "../core/ramp.h"
 #include "material.h"
+#include "vg124/model.h"
+#include "vg124/profiles.h"
 #include "sketch.h"
 #include "mesh.h"
 
@@ -2123,6 +2125,8 @@ struct GuideLine {
   Vec3 d{1, 0, 0};
 };
 
+namespace vg124 { struct Runtime; }
+
 class Scene {
  public:
   Scene();
@@ -2160,6 +2164,11 @@ class Scene {
   std::vector<GameObject *> roots;
   /* Play mode: the Jolt world while playing (null otherwise or without Jolt). */
   std::shared_ptr<PhysicsWorld> physics;
+
+  vg124::Model volume_groups;
+  vg124::ProfileCatalog volume_profiles;
+  std::vector<std::string> volume_extensions;
+  std::shared_ptr<vg124::Runtime> volume_runtime;  // Session only, excluded from snapshots.
   bool jolt_session = false;  // Runtime only. update() without start() uses the lightweight solver.
 
   GameObject *create(const std::string &name, GameObject *parent = nullptr);
