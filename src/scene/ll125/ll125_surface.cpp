@@ -54,8 +54,12 @@ bool decode_surface(const Surface &s, const SurfacePixels &pixels, SurfaceSample
   using C = Channel;
   auto read = [&](C c, int k) { return pixels[static_cast<unsigned>(c)][k] / 255.0f; };
   auto scalar = [&](C c) { return read(c, s.map(c).component); };
+  // Fast floating-point evaluation of the sRGB power curve can round white below 1.
+  auto linear = [&](C c, int k) {
+    return pixels[static_cast<unsigned>(c)][k] == 255 ? 1.0f : srgb_to_linear(read(c, k));
+  };
   auto rgb = [&](C c) {
-    return Vec3{srgb_to_linear(read(c, 0)), srgb_to_linear(read(c, 1)), srgb_to_linear(read(c, 2))};
+    return Vec3{linear(c, 0), linear(c, 1), linear(c, 2)};
   };
   auto normal = [&](C c) {
     float y = 2 * read(c, 1) - 1;

@@ -118,5 +118,10 @@ void run_ll125_1067_tests() {
     CHECK(!surface_uv(s.map(C::Normal), {0, std::numeric_limits<float>::infinity()}, uv));
     CHECK(uv.x == 0.25f && uv.y == 0.75f);
     CHECK(decode_surface(s, p, a) && a.base.x == 1 && a.seam_b == 1);
+    for (C c : {C::BaseColor, C::Emission, C::DetailColor}) p[slot(c)] = {255, 255, 255, 255};
+    s.emission_strength = 1;
+    CHECK(decode_surface(s, p, a));
+    for (Vec3 color : {a.base, a.emission, a.detail})
+      CHECK(color.x == 1 && color.y == 1 && color.z == 1);
   });
 }

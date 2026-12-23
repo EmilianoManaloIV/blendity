@@ -32,3 +32,7 @@ ADR 0215 and changelog.d/1067-material-channel-specification.md.
 
 ## Outcome
 Implemented with three independent tests in ll125_1067. Python checked colour and ramp arithmetic and changelog.py check passed. Native runs and joined verification remain with Hub. Review evidence follows in the Hub return.
+
+## Joined Windows endpoint regression
+
+Preserve the exact white endpoint for sRGB channels under optimized MSVC. Keep all intermediate colors on the standard conversion and retain the exact recovery assertion for the seam and base color. Verify base, emission and detail for all three components.
