@@ -216,6 +216,8 @@ class Applier:
     def apply(self, msg, att=b""):
         t = msg.get("t")
         self.counts[t] = self.counts.get(t, 0) + 1
+        if t in ("object", "transform", "delete") and hasattr(self, "transform_bases"):
+            self.transform_bases.pop(int(msg["id"]), None)
         handler = getattr(self, "on_" + str(t), None)
         if handler is not None:  # (unknown messages are ignored: the protocol grows by adding)
             handler(msg, att)
@@ -228,6 +230,7 @@ class Applier:
 
     def on_sync(self, msg, att):
         self.volumes.reset()
+        self.transform_bases = {}
         for oid in list(self.objects):
             obj = self._get(oid)
             if obj is not None:

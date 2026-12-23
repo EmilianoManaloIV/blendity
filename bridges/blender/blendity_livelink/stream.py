@@ -91,6 +91,31 @@ class Session:
         self.handlers = handlers
         self.binding = {}
         self.jobs = {}
+        self.outgoing = bytearray()
+
+    def queue(self, msg):
+        if not self.binding:
+            raise ValueError("No active receiver session")
+        line = json.dumps(dict(msg, **self.binding, v=1, version=1),
+                          allow_nan=False, separators=(",", ":")).encode() + b"\n"
+        if len(line) > 4096 or len(self.outgoing) + len(line) > 65536:
+            raise ValueError("Live Link return queue full")
+        self.outgoing.extend(line)
+
+    def flush(self, sock):
+        if self.outgoing:
+            try:
+                count = sock.send(self.outgoing)
+            except BlockingIOError:
+                return False
+            if not count:
+                raise ConnectionError("Live Link return channel closed")
+            del self.outgoing[:count]
+        return not self.outgoing
+
+    def _receipt(self, msg, feature, accepted):
+        self.queue(dict(t="ll125_ack", feature=feature, owner=msg["owner"],
+                        revision=str(msg["revision"]), status="applied" if accepted else "rejected"))
 
     def dispatch(self, target, msg, att, reset=None):
         kind = msg["t"]
@@ -100,8 +125,12 @@ class Session:
                     or not _token(msg.get("session"), r"[A-Za-z0-9_.:-]{1,64}")
                     or type(msg.get("ready")) is not bool or att):
                 raise ValueError("Invalid Live Link session")
+            if type(msg.get("version", 1)) is not int or msg.get("version", 1) != 1:
+                raise ValueError("Conflicting Live Link session version")
             if self.binding and reset:
                 reset(target)
+            if self.outgoing:
+                raise ConnectionError("Session changed with unsent returns")
             self.jobs.clear()
             self.binding = {k: msg[k] for k in ("peer", "scene", "session")} if msg["ready"] else {}
             target.binding = self.binding.copy()
@@ -118,12 +147,34 @@ class Session:
             msg, att = record
             self._check(msg)
         feature = msg.get("feature", msg.get("t"))
-        if not isinstance(feature, str) or msg.get("t") not in (feature, "ll125_" + feature):
+        if not isinstance(feature, str):
+            raise ValueError("Missing feature")
+        alias = (feature == "materials" and msg.get("t") == "ll125_material")
+        edit = feature == "edits" and msg.get("t") in ("ll125_edit_base", "ll125_ack")
+        if not alias and not edit and msg.get("t") not in (feature, "ll125_" + feature):
             raise ValueError("Mismatched feature")
         entry = self.handlers.get(feature)
-        if not entry or type(msg.get("v")) is not int or msg["v"] != entry[0]:
-            raise ValueError("Unsupported Live Link feature or version")
-        return entry[1](target, msg, att)
+        if not entry:
+            raise ValueError("Unsupported Live Link feature")
+        receipt = feature in ("lights", "materials") and "owner" in msg and "revision" in msg
+        if receipt:
+            revision = msg["revision"]
+            if alias and type(revision) is int:
+                revision = str(revision)
+            if (not _token(revision, r"[1-9][0-9]{0,19}") or int(revision) >= 2**64
+                    or not _token(msg["owner"], r"0|[1-9][0-9]{0,19}") or int(msg["owner"]) >= 2**64):
+                raise ValueError("Invalid receipt identity")
+        try:
+            if any(type(v) is not int or v != entry[0] for v in (msg.get("v"), msg.get("version", entry[0]))):
+                raise ValueError("Unsupported Live Link feature version")
+            result = entry[1](target, msg, att)
+        except (ValueError, TypeError, KeyError, OverflowError) as error:
+            if receipt:
+                self._receipt(msg, feature, False)
+            raise ValueError(str(error)) from error
+        if receipt:
+            self._receipt(msg, feature, result is not False)
+        return result
 
     def _check(self, msg):
         if not self.binding or any(msg.get(k) != v for k, v in self.binding.items()):

@@ -23,7 +23,7 @@ class Returns(unittest.TestCase):
         self.data = NS(session_uid=42, users=1, library=None, animation_data=None, shape_keys=None,
                        vertices=[NS(co=[x, 0, 0]) for x in range(3)], polygons=[NS(vertices=[0, 1, 2])],
                        edges=[], loops=range(3))
-        self.obj = NS(get=lambda k: 3, session_uid=2, name="Door", type="MESH", mode="OBJECT", library=None,
+        self.obj = NS(get=lambda k, default=None: 3, session_uid=2, name="Door", type="MESH", mode="OBJECT", library=None,
                       parent=None, animation_data=None, modifiers=[], constraints=[], data=self.data,
                       location=[0, 0, 0], scale=[1, 2, 3], rotation_mode="QUATERNION",
                       rotation_quaternion=NS(x=0, y=0, z=0, w=1))
@@ -44,6 +44,28 @@ class Returns(unittest.TestCase):
 
     def value(self):
         return json.loads(self.send("poll")["changes"][0]["value"])
+
+    def test_wire_transform_explicit_only(self):
+        queue = []
+        session = NS(binding=self.binding, queue=queue.append)
+        wire = dict(self.binding, v=1, version=1, project="house", origin="blender-a",
+                    feature="edits", sequence="9")
+        base = dict(wire, t="ll125_edit_base", field="transform", target="v1/house/object/3/root",
+                    id="3", base="7", value="[0,0,0,0,0,0,1,1,3,2]")
+        adapter.receive(self.a, base)
+        self.obj.location[0] = 3
+        self.assertFalse(queue)
+        adapter.propose_transform(self.a, session, self.obj)
+        self.assertEqual(queue[0]["changes"][0]["base"], "7")
+        with self.assertRaises(ValueError):
+            adapter.propose_transform(self.a, session, self.obj)
+        ack = dict(wire, t="ll125_ack", kind="ack", status="applied", revision="8")
+        with self.assertRaises(ValueError):
+            adapter.receive(self.a, dict(ack, revision="7"))
+        self.assertTrue(self.a.pending_transform)
+        adapter.receive(self.a, ack)
+        self.assertIsNone(self.a.pending_transform)
+        self.assertEqual(self.a.transform_bases, {})
 
     def test_commit_ack_undo(self):
         self.bind("transform")

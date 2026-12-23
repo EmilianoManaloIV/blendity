@@ -370,8 +370,10 @@ def receive(applier, msg, att):
     try:
         _require(not att, "unexpected lighting attachment")
         applier.status125 = _receive(applier, msg)
+        return True
     except (KeyError, TypeError, AttributeError, ValueError, ReferenceError, RuntimeError, OverflowError) as exc:
         applier.status125 = f"Lighting skipped: {exc}"
+        return False
 
 
 LL125_HANDLERS = {"lights": (1, receive)}

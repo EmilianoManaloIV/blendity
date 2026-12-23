@@ -127,6 +127,8 @@ def write(folder, name, selected_only=False):
 # can bind a field, after applying the authoritative snapshot for that revision.
 def reset125(applier):
     applier.return_edit = None
+    applier.transform_bases = {}
+    applier.pending_transform = None
 
 
 def _counter(value):
@@ -285,8 +287,78 @@ def _ack(applier, state, ack):
                  baseline=state["pending"], pending=None)
 
 
+def _wire_edit(applier, msg):
+    """Sender bases describe a source revision. Only a local action may propose a change."""
+    if (not applier.binding or any(msg.get(k) != v for k, v in applier.binding.items())
+            or msg.get("origin") != applier.binding["peer"] or msg.get("project") != applier.binding["scene"]
+            or bpy.context.scene != applier.scene):
+        raise ValueError("Stale edit binding")
+    if not hasattr(applier, "transform_bases"):
+        reset125(applier)
+    sequence = _counter(msg["sequence"])
+    if msg["t"] == "ll125_ack":
+        pending = getattr(applier, "pending_transform", None)
+        if not pending or pending[0] != sequence or msg.get("kind") != "ack":
+            raise ValueError("Unmatched proposal acknowledgement")
+        status = msg["status"]
+        if status not in ("invalid", "disabled", "forbidden", "conflict", "review",
+                          "rejected", "replay", "unchanged", "applied"):
+            raise ValueError("Invalid proposal status")
+        if status == "applied" and int(_counter(msg["revision"])) <= int(pending[2]):
+            raise ValueError("Stale proposal revision")
+        if status != "review":
+            applier.pending_transform = None
+            # Sender republishes bases with the next sequence after a commit.
+            applier.transform_bases = {k: v for k, v in applier.transform_bases.items()
+                                       if v["sequence"] != sequence}
+        applier.status125 = "Transform proposal: " + str(status)
+        return
+    oid = int(_counter(msg["id"]))
+    target = f'v1/{msg["scene"]}/object/{oid}/root'
+    if msg.get("field") != "transform" or msg.get("target") != target:
+        raise ValueError("Unsupported return target")
+    base = _counter(msg["base"])
+    prior = applier.transform_bases.get(oid)
+    if prior and (int(prior["base"]) > int(base) or int(prior["sequence"]) > int(sequence)):
+        raise ValueError("Stale transform base")
+    if not prior and len(applier.transform_bases) >= 1024:
+        raise ValueError("Return scope full")
+    identity, value = _capture(applier, oid, "transform")
+    source = json.loads(msg["value"])
+    if (not isinstance(source, list) or len(source) != 10
+            or any(type(x) not in (int, float) or not math.isfinite(x)
+                   or not math.isclose(x, y, rel_tol=1e-5, abs_tol=1e-6)
+                   for x, y in zip(source, json.loads(value)))):
+        applier.transform_bases.pop(oid, None)
+        raise ValueError("Transform differs from announced source")
+    applier.transform_bases[oid] = dict(identity=identity, baseline=value, base=base,
+                                        target=target, sequence=sequence)
+
+
+def propose_transform(applier, session, obj):
+    if (not applier.binding or session.binding != applier.binding or applier.scene != bpy.context.scene
+            or applier.playing or bpy.context.mode != "OBJECT" or obj is None
+            or getattr(applier, "pending_transform", None)):
+        raise ValueError("Select an idle bound object in Object Mode")
+    oid = int(obj.get("blendity_id", 0))
+    state = getattr(applier, "transform_bases", {}).get(oid)
+    if not state or applier._get(oid) != obj or sum(
+            str(o.get("blendity_id")) == str(oid) for o in applier.collection.objects.values()) != 1:
+        raise ValueError("Missing or ambiguous transform binding")
+    identity, value = _capture(applier, oid, "transform")
+    if identity != state["identity"] or value == state["baseline"]:
+        raise ValueError("Object changed identity or has no local change")
+    session.queue(dict(t="ll125_proposal", feature="edits", kind="proposal", project=applier.binding["scene"],
+                       origin=applier.binding["peer"], sequence=state["sequence"],
+                       changes=[dict(target=state["target"], base=state["base"], field="transform", value=value)]))
+    applier.pending_transform = (state["sequence"], oid, state["base"])
+    applier.status125 = "Transform proposal queued for review"
+
+
 def receive(applier, msg, att=b""):
-    """Handle an explicit edits=1 request. The transport owns delivery of the returned proposal."""
+    if (not att and isinstance(msg, dict) and msg.get("t") in ("ll125_edit_base", "ll125_ack")
+            and msg.get("feature") == "edits" and type(msg.get("v")) is int and msg["v"] == 1):
+        return _wire_edit(applier, msg)
     if (att or not isinstance(msg, dict) or msg.get("t") not in ("edits", "ll125_edits") or msg.get("feature", "edits") != "edits"
             or type(msg.get("v")) is not int or msg["v"] != 1 or not applier.binding):
         return

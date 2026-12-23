@@ -317,6 +317,7 @@ def preview(obj, index, material):
 
 def receive(applier, msg, att):
     """Dispatcher verifies session. No file paths, image loads or scene edits here."""
+    envelope = msg
     revision = msg.get("revision", 0)
     if isinstance(revision, str) and revision.isascii() and revision.isdecimal() and len(revision) <= 20:
         revision = int(revision)
@@ -328,6 +329,16 @@ def receive(applier, msg, att):
     _check(not att and _integer(key, 0, 2**64 - 1), "Invalid material key or attachment")
     _check(isinstance(keys, dict) and keys.keys() == spec.get("maps", {}).keys() and
            all(_integer(k, 0, 2**64 - 1) for k in keys.values()), "Invalid texture references")
+    if "owner" in envelope:
+        oid = int(envelope["owner"])
+        obj = applier._get(oid)
+        _check(obj is not None and obj.type == "MESH" and key in applier.slots.get(oid, ()),
+               "Surface has no matching receiver slot")
+        _check(envelope.get("key", key) == key and envelope.get("id", oid) == oid,
+               "Mismatched material identity")
+        _check(all(ref in applier.textures for ref in keys.values()), "Missing texture for preview")
+        _prepare(spec, {name: applier.textures[ref] for name, ref in keys.items()},
+                 [uv.name for uv in obj.data.uv_layers])
     if getattr(applier, "surface_binding125", None) != getattr(applier, "binding", {}):
         reset125(applier)
     _check(key in applier.surfaces125 or len(applier.surfaces125) < 4096, "Preview cache full")

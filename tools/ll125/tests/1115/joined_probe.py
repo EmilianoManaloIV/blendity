@@ -33,7 +33,7 @@ def connect(server):
     with conn.makefile("rb") as reader:
         hello = json.loads(reader.readline())
     _, peer, ready, features = hello["ll125"].split("|")
-    assert ready == "ready" and {"lights=1", "probes=1", "materials=1", "edits=1"} <= set(features.split(","))
+    assert ready == "ready" and {"ack=1", "lights=1", "probes=1", "materials=1", "edits=1"} <= set(features.split(","))
     return conn, dict(peer=peer, scene="room", session="s1")
 
 
@@ -63,7 +63,7 @@ def run(server):
         assert link.messages == count, (link.messages, link.status)
 
     def feature(name, body, rev=1):
-        return dict(binding, t="ll125_" + name, feature=name, v=1, owner="7", revision=str(rev), body=body)
+        return dict(binding, t="ll125_" + name, feature=name, v=1, version=1, owner="3" if name == "materials" else "7", revision=str(rev), body=body)
 
     send(dict(t="sync"))
     trs = dict(position=[0, 0, 0], rotation=[0, 0, 0, 1], scale=[1, 1, 1])
@@ -75,7 +75,7 @@ def run(server):
     send(dict(binding, t="ll125", v=1, ready=True))
     send(feature("lights", dict(type="lights", lights=[ROW])))
     send(feature("lights", dict(PROBE, revision="2"), 2))
-    send(feature("materials", dict(key=9, surface=dict(version=1, model="unlit"))))
+    send(feature("materials", dict(key=9, surface=dict(version=1, model="unlit")), 3))
     link.tick()
     assert link.messages == 0 and link.applier is None
     bpy.ops.object.mode_set(mode="OBJECT")
@@ -84,17 +84,27 @@ def run(server):
     lamp = a._get(7)
     assert math.isclose(lamp.data.energy, 400*math.pi/683, rel_tol=1e-5), a.status125
     assert "blendity_probe_irradiance" in lamp
-    send(feature("lights", dict(type="probe", owner="7", kind=0, revision="3", retire=True), 3))
+    send(feature("lights", dict(type="probe", owner="7", kind=0, revision="4", retire=True), 4))
     pump(11)
     assert "blendity_probe_irradiance" not in lamp
+    replies = conn.makefile("rb")
+    for i, name in enumerate(("lights", "lights", "materials", "lights"), 1):
+        ack = json.loads(replies.readline())
+        assert ack == dict(binding, t="ll125_ack", feature=name, revision=str(i), v=1, version=1,
+                           owner="3" if name == "materials" else "7", status="applied"), ack
     mesh = a._get(3)
     assert bpy.context.active_object == local and local.select_get()
-    send(feature("edits", dict(op="bind", field="transform", target="v1/room/room/i1/wall",
-                               id=3, base="7", sequence="9")))
+    send(dict(binding, t="ll125_edit_base", feature="edits", v=1, version=1, field="transform",
+              project="room", origin=binding["peer"], target="v1/room/object/3/root",
+              id="3", base="7", sequence="9", value="[0,0,0,0,0,0,1,1,1,1]"))
     pump(12)
-    assert a.return_edit, a.status125
+    assert 3 in a.transform_bases, a.status125
     mesh.location = (1, 2, 3)
-    proposal = link.session.dispatch(a, feature("edits", dict(op="poll")), b"")
+    addon._snapshot.propose_transform(a, link.session, mesh)
+    link.tick()
+    proposal = json.loads(replies.readline())
+    replies.close()
+    assert proposal["t"] == "ll125_proposal" and proposal["sequence"] == "9"
     assert json.loads(proposal["changes"][0]["value"])[:3] == [1, 3, -2]
     mesh.location = (0, 0, 0)
     q = dict(profile="BlenderCycles", hardware="CPU", scene="room", revision="r1", camera="door",

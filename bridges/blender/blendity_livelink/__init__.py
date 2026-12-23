@@ -78,6 +78,7 @@ class _Link:
         self.session = _stream.Session(peer, handlers)
         features = {key: entry[0] for key, entry in handlers.items()}
         features["transport"] = 1
+        features["ack"] = 1
         if "lights" in handlers:
             # Probe metadata travels inside ll125_lights, gated separately by the sender.
             features["probes"] = 1
@@ -177,6 +178,8 @@ class _Link:
         if self.destination != bpy.context.scene:
             self.disconnect("Scene changed. Reconnect to follow here.")
             return None
+        if not self.session.flush(self.sock):
+            return self.INTERVAL
         # Leave both complete and partial frames in place. TCP backpressure
         # keeps Edit Mode from growing an unbounded Python message queue.
         if bpy.context.mode != "OBJECT":
@@ -202,12 +205,14 @@ class _Link:
                 try:
                     result = self.session.dispatch(self.applier, msg, att, self.reset_handlers)
                     if result is not None and msg.get("feature", msg["t"]) == "edits":
-                        self.applier.status125 = "Proposal pending. Return transport unavailable."
+                        self.applier.status125 = "Use Propose Transform to submit a selected change."
                 except ValueError as error:
                     if "session" not in msg and not msg["t"].startswith("ll125"):
                         raise
                     self.applier.status125 = str(error)
                 self.messages += 1
+                if not self.session.flush(self.sock):
+                    return self.INTERVAL
                 continue
             got = self._read()
             if got is None:
@@ -340,6 +345,22 @@ class BLENDITY_OT_send(bpy.types.Operator):
         return {"FINISHED"}
 
 
+class BLENDITY_OT_propose_transform(bpy.types.Operator):
+    bl_idname = "blendity.propose_transform"
+    bl_label = "Propose Transform"
+    bl_description = "Send the active object's local transform change for source review"
+
+    def execute(self, context):
+        if LINK.applier is None:
+            return {"CANCELLED"}
+        try:
+            _snapshot.propose_transform(LINK.applier, LINK.session, context.active_object)
+        except (TypeError, ValueError, ReferenceError) as error:
+            self.report({"WARNING"}, str(error))
+            return {"CANCELLED"}
+        return {"FINISHED"}
+
+
 class BLENDITY_PT_livelink(bpy.types.Panel):
     bl_label = "Live Link"
     bl_space_type = "VIEW_3D"
@@ -360,6 +381,8 @@ class BLENDITY_PT_livelink(bpy.types.Panel):
         row.operator(BLENDITY_OT_send.bl_idname, icon="EXPORT").selected_only = False
         row.operator(BLENDITY_OT_send.bl_idname, text="Selected", icon="RESTRICT_SELECT_OFF").selected_only = True
         if LINK.applier is not None:
+            if getattr(LINK.applier, "transform_bases", None):
+                col.operator(BLENDITY_OT_propose_transform.bl_idname)
             if LINK.applier.status125:
                 col.label(text=LINK.applier.status125)
             col.label(text="%d messages, %d objects" % (LINK.messages, len(LINK.applier.objects)))
@@ -417,7 +440,7 @@ class BLENDITY_PT_volume_groups(bpy.types.Panel):
             self.layout.label(text="Unreadable volume metadata", icon="ERROR")
 
 
-_classes = (BLENDITY_PT_volume_groups, BLENDITY_LivelinkPreferences, BLENDITY_OT_connect, BLENDITY_OT_disconnect, BLENDITY_OT_send, BLENDITY_PT_livelink)
+_classes = (BLENDITY_OT_propose_transform, BLENDITY_PT_volume_groups, BLENDITY_LivelinkPreferences, BLENDITY_OT_connect, BLENDITY_OT_disconnect, BLENDITY_OT_send, BLENDITY_PT_livelink)
 
 
 def register():
