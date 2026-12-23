@@ -219,14 +219,30 @@ namespace Blendity.LiveLink
                 component.GetType().Name + "." + identity;
         }
 
+        static string LightStamp(long id, string json) => Hash128.Compute(id + ":" + json).ToString();
+
         static void Stamp(long id, Component component)
         {
-            SessionState.SetString(StampKey(id, component), EditorJsonUtility.ToJson(component));
+            string json = EditorJsonUtility.ToJson(component);
+            SessionState.SetString(StampKey(id, component), json);
+            if (!(component is Light)) return;
+            var link = component.GetComponent<BlendityLink>();
+            if (!link || link.Id != id || string.IsNullOrEmpty(link.LightingCopyStamp)) return;
+            string stamp = LightStamp(id, json);
+            if (link.LightingCopyStamp == stamp) return;
+            link.LightingCopyStamp = stamp;
+            EditorUtility.SetDirty(link);
+            PrefabUtility.RecordPrefabInstancePropertyModifications(link);
         }
 
         static bool StillLinked(long id, Component component)
         {
-            return SessionState.GetString(StampKey(id, component), "") == EditorJsonUtility.ToJson(component);
+            string json = EditorJsonUtility.ToJson(component);
+            string previous = SessionState.GetString(StampKey(id, component), "");
+            if (previous.Length != 0) return previous == json;
+            if (!(component is Light)) return false;
+            var link = component.GetComponent<BlendityLink>();
+            return link && link.Id == id && link.LightingCopyStamp == LightStamp(id, json);
         }
 
         partial void Offer1094(Dictionary<string, int> features) { features["lights"] = 1; features["probes"] = 1; features["environment"] = 1; }

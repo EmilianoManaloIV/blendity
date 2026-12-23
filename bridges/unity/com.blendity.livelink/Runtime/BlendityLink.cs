@@ -35,6 +35,8 @@ namespace Blendity.LiveLink
         // Unity may rebuild Light.bakingOutput on scene load. Keep the original non-baked
         // state separately so disconnect/reopen followed by a clear restores the same light.
         [HideInInspector] public bool UsesLinkedBake;
+        // Only a lighting copy explicitly opts into following an unchanged light across restarts.
+        [HideInInspector] public string LightingCopyStamp;
         [HideInInspector] public LightmapBakeType OriginalBakeType;
         [HideInInspector] public MixedLightingMode OriginalMixedMode;
         [HideInInspector] public int OriginalMaskChannel, OriginalProbeIndex;

@@ -46,6 +46,15 @@ again to update it. Clearing baked lighting in Blendity removes the linked assig
 This transfers the colour pages of a completed Blendity bake to matching static base meshes.
 Use pages up to 2048 x 2048 and a Unity scene with no bake or non-directional lightmaps.
 A directional Unity bake or another lightmap on the same renderer takes precedence.
+
+To use Blendity instead, disconnect Live Link, save the scene and close any additive scenes.
+Choose **Tools > Blendity > Use Blendity Lighting in Scene Copy** in Built-in or URP.
+The new scene drops Unity baked lighting for all objects, including unlinked ones. Existing
+linked lights resume following Blendity. Reconnect, check the applied page in the Console
+and save the copy. Its linked meshes acquire separate asset IDs on sync. The source scene
+and its Unity lighting assets remain available. Local light edits are protected. After
+changing a light, regenerate lighting in Blendity to update baked pixels.
+
 The bridge refuses an occupied page filename if its contents differ. Move that file and reconnect.
 
 For a linked light whose direct contribution is in the bake, the editor uses Unity's

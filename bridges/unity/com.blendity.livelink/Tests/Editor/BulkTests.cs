@@ -6,10 +6,66 @@ using System.Text;
 using System.Reflection;
 using NUnit.Framework;
 using UnityEditor;
+using UnityEditor.SceneManagement;
 using UnityEngine;
 
 namespace Blendity.LiveLink.Tests
 {
+    public class LightingCopyTests
+    {
+        [Test]
+        public void LightingCopyIsolatesMeshAssetsAndRespectsLocalLightEdits()
+        {
+            if (!Application.isBatchMode || !File.Exists(".blendity-smoke-project"))
+                Assert.Ignore("Requires an isolated smoke project.");
+            LiveLinkClient.Hold();
+            string source = AssetDatabase.GenerateUniqueAssetPath("Assets/LightingCopySource.unity");
+            string destination = null;
+            try
+            {
+                var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+                var mesh = new GameObject("Mesh", typeof(MeshFilter), typeof(MeshRenderer)).AddComponent<BlendityLink>();
+                mesh.Id = 1;
+                mesh.Kind = "mesh";
+                mesh.SetMeshAssetGuid(0, "source-mesh");
+                mesh.GetComponent<MeshRenderer>().lightmapScaleOffset = Vector4.one;
+                var lamp = new GameObject("Lamp", typeof(Light)).AddComponent<BlendityLink>();
+                var root = new GameObject(LiveLinkApplier.RootName).transform;
+                mesh.transform.SetParent(root);
+                lamp.transform.SetParent(root);
+                lamp.Id = 2;
+                lamp.Kind = "light";
+                Assert.IsTrue(EditorSceneManager.SaveScene(scene, source));
+                byte[] original = File.ReadAllBytes(source);
+                var method = typeof(NativeBake).GetMethod("CreateBlendityCopy", BindingFlags.Static | BindingFlags.NonPublic);
+                var copy = (UnityEngine.SceneManagement.Scene)method.Invoke(null, null);
+                Assert.AreNotEqual(source, copy.path);
+                destination = copy.path;
+                CollectionAssert.AreEqual(original, File.ReadAllBytes(source));
+                var a = new LiveLinkApplier();
+                var linked = a.Objects[1].GetComponent<BlendityLink>();
+                Assert.IsTrue(string.IsNullOrEmpty(linked.MeshAssetGuid(0)));
+                Assert.AreEqual(new Vector4(1,1,0,0), linked.GetComponent<MeshRenderer>().lightmapScaleOffset);
+                var light = a.Objects[2].GetComponent<Light>();
+                var stream = new LiveLinkStream();
+                var data = Encoding.UTF8.GetBytes("{\"t\":\"light\",\"id\":2,\"intensity\":3}\n");
+                stream.Feed(data, data.Length);
+                a.Apply(stream.Next());
+                Assert.AreEqual(3f, light.intensity);
+                light.intensity = 5;
+                stream.Feed(data, data.Length);
+                a.Apply(stream.Next());
+                Assert.AreEqual(5f, light.intensity);
+            }
+            finally
+            {
+                EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+                if (!string.IsNullOrEmpty(destination)) AssetDatabase.DeleteAsset(destination);
+                AssetDatabase.DeleteAsset(source);
+            }
+        }
+    }
+
     public partial class ReplayTests
     {
         static LiveLinkApplier Session()

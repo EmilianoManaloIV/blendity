@@ -66,6 +66,61 @@ namespace Blendity.LiveLink
             }
         }
 
+        internal const string ImportMenu = "Tools/Blendity/Use Blendity Lighting in Scene Copy";
+
+        [MenuItem(ImportMenu)]
+        static void UseBlendityLighting()
+        {
+            if (!CanPrepareCopy())
+            {
+                Debug.LogWarning("Disconnect Live Link, save one open scene under Assets and finish other bakes first.");
+                return;
+            }
+            if (!EditorUtility.DisplayDialog("Use Blendity lighting in a new scene?",
+                "Open a separate copy with Unity's baked lighting detached. The copy will use Blendity color lightmaps. " +
+                "Linked lights will follow Blendity again. Other objects in the copy lose Unity baked lighting. The source scene and its lighting files are preserved. " +
+                "After copying, connect Live Link and save the copy once the maps arrive.",
+                "Prepare copy", "Cancel")) return;
+            try
+            {
+                var result = CreateBlendityCopy();
+                Debug.Log("Ready for Blendity lightmaps in " + result.path +
+                    ". Connect Live Link to receive the scene, then save this copy.");
+            }
+            catch (Exception e) { Debug.LogException(e); }
+        }
+
+        static bool CanPrepareCopy()
+        {
+            var source = SceneManager.GetActiveScene();
+            return LiveLinkApplier.CompatiblePipeline(false) && path == null && !Lightmapping.isRunning && !EditorApplication.isPlayingOrWillChangePlaymode &&
+                !LiveLinkClient.Busy && SceneManager.sceneCount == 1 && source.IsValid() && source.isLoaded &&
+                !source.isDirty && source.path.StartsWith("Assets/", StringComparison.Ordinal) &&
+                source.path.EndsWith(".unity", StringComparison.OrdinalIgnoreCase) &&
+                UnityEditor.SceneManagement.PrefabStageUtility.GetCurrentPrefabStage() == null;
+        }
+
+        internal static Scene CreateBlendityCopy()
+        {
+            if (!CanPrepareCopy()) throw new InvalidOperationException("Use a saved, disconnected scene.");
+            var source = SceneManager.GetActiveScene();
+            string destination = AssetDatabase.GenerateUniqueAssetPath(
+                source.path.Substring(0, source.path.Length - 6) + " - Blendity Lighting.unity");
+            if (string.IsNullOrEmpty(destination) || destination == source.path ||
+                !AssetDatabase.CopyAsset(source.path, destination))
+                throw new InvalidOperationException("Cannot create the lighting copy.");
+            LiveLinkClient.Hold();
+            var scene = EditorSceneManager.OpenScene(destination, OpenSceneMode.Single);
+            if (!scene.isLoaded || scene.path != destination || SceneManager.GetActiveScene() != scene ||
+                SceneManager.sceneCount != 1 || Lightmapping.isRunning)
+                throw new InvalidOperationException("The lighting copy must be the only active scene.");
+            LiveLinkApplier.PrepareBlendityLighting(scene);
+            EditorSceneManager.MarkSceneDirty(scene);
+            if (!EditorSceneManager.SaveScene(scene))
+                throw new InvalidOperationException("Could not save the lighting copy.");
+            return scene;
+        }
+
         [MenuItem(Menu)]
         static void StartCopy()
         {
