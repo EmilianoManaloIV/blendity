@@ -341,7 +341,8 @@ static bool CopySelected(const TArray<FString>& Args, FBlendityLinkApplier& Link
 		Request.Materials.Add(LoadObject<UMaterialInterface>(nullptr, *Args[I]));
 	for (int32 I = 0; I < Original->GetNumLODs(); ++I)
 	{
-		Request.Lods.Add(Original->GetMeshDescription(I));
+		const auto* Imported = I == 0 && !Request.bGenerateMissing ? Link.ImportedDescription(Preview) : nullptr;
+		Request.Lods.Add(Imported ? Imported : Original->GetMeshDescription(I));
 		Request.ScreenSizes.Add(Original->GetRenderData()->ScreenSize[I].Default);
 	}
 	UStaticMesh* Saved = Save(Request, Result);

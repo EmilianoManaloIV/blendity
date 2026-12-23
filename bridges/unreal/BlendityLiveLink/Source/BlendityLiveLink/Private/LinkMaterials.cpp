@@ -260,6 +260,12 @@ static bool Unit(const Json& V)
 	return V.type == Json::Null || (V.type == Json::Num && V.num >= 0 && V.num <= 1);
 }
 
+static TMap<TWeakObjectPtr<FMid>, FValues>& Registry()
+{
+	static TMap<TWeakObjectPtr<FMid>, FValues> Values;
+	return Values;
+}
+
 static bool Translate(const Json& J, const FImages& Textures, TStrongObjectPtr<FMid>& Target)
 {
 	const auto& S = J["surface"];
@@ -288,7 +294,7 @@ static bool Translate(const Json& J, const FImages& Textures, TStrongObjectPtr<F
 			Field.first != "flip_green" && Field.first != "opacity")
 			return false;
 
-	static TMap<TWeakObjectPtr<FMid>, FValues> Applied;
+	auto& Applied = Registry();
 	static uint32 Updates = 0;
 	if (++Updates % 128 == 0)
 		for (auto It = Applied.CreateIterator(); It; ++It)
@@ -382,6 +388,12 @@ static bool Translate(const Json& J, const FImages& Textures, TStrongObjectPtr<F
 	Applied.Add(Target.Get(), MoveTemp(Next));
 	return true;
 }
+}
+
+bool BlendityUneditedMaterial(UMaterialInstanceDynamic* Material)
+{
+	const auto* Last = BlenditySurface::Registry().Find(Material);
+	return Last && !Last->Edited(Material);
 }
 
 bool BlendityTranslateMaterial(const blendity_link::Json& J, const BlenditySurface::FImages& Textures,

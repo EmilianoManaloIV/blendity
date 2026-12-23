@@ -2,6 +2,7 @@
 // Live Link's messages applied to the open level (task 0277). See BlendityLinkApplier.h.
 #include "BlendityLinkApplier.h"
 #include "BlendityLinkSnapshot.h"
+#include "BlendityLinkBulk.h"
 #include "PhysicsEngine/BodySetup.h"
 #include "BlendityColliderSet.h"
 #include "UObject/UObjectIterator.h"
@@ -169,7 +170,7 @@ bool FBlendityLinkApplier::CanWrite(FString& Reason) const
 
 std::string FBlendityLinkApplier::Hello(const std::string& App)
 {
-	blendity_link::ReceiverSession::Features Offers{{"materials", 1}, {"ack", 1}};
+	blendity_link::ReceiverSession::Features Offers{{"materials", 1}, {"ack", 1}, {"assets", 1}, {"atlas", 1}, {"transport", 1}};
 	for (const auto& Feature : ReceiverFeatures())
 		Offers.emplace_back(Feature.Key, Feature.Version);
 	return Session.offer(App, TCHAR_TO_UTF8(*FGuid::NewGuid().ToString(EGuidFormats::Digits)), Offers);
@@ -203,6 +204,9 @@ void FBlendityLinkApplier::ResetFeatures()
 {
 	for (const auto& Feature : ReceiverFeatures())
 		if (Feature.Reset) Feature.Reset(*this);
+	if (Bulk)
+		for (const auto& Item : Bulk->Instances) Bulk->Restore(*this, Item.Key);
+	Bulk.Reset();
 	MaterialRevisions.Reset();
 	Outbound.clear();
 	SentBytes = 0;
@@ -246,6 +250,12 @@ AActor* FBlendityLinkApplier::FindByName(const FString& Name) const
 
 void FBlendityLinkApplier::Apply(const blendity_link::Message& M)
 {
+	if (M.type == "ll125_chunk")
+	{
+		if (!Bulk) Bulk = MakeShared<FBlendityBulk>();
+		Bulk->Consume(*this, M);
+		return;
+	}
 	if (M.type == "ll125")
 	{
 		ResetFeatures();
@@ -305,6 +315,7 @@ void FBlendityLinkApplier::Apply(const blendity_link::Message& M)
 	TArray<uint8> Bin(M.bin.data(), M.bin.size());
 	if (T == TEXT("sync"))
 	{
+		if (Bulk) Bulk->Jobs.clear();
 		ClearVolumePreviews();
 		LastSet.Reset();
 		bNeedsSync = false;
@@ -486,6 +497,13 @@ void FBlendityLinkApplier::OnPose(const blendity_link::Json& J)
 
 void FBlendityLinkApplier::Remove(int64 Id)
 {
+	// Keep resource reference counts until the sender retires them, but never
+	// transfer an old UV grant to a recreated actor with the same numeric ID.
+	if (Bulk)
+	{
+		Bulk->Charts.Remove(Id);
+		if (auto* Instance = Bulk->Instances.Find(Id)) Instance->Mesh.Reset();
+	}
 	if (AActor* A = Alive(Id))
 	{
 		TArray<AActor*> Kids;
@@ -728,6 +746,12 @@ void FBlendityLinkApplier::Rebuild(int64 Id)
 	LinkResponses(A->GetStaticMeshComponent(), Applied);
 	A->GetStaticMeshComponent()->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 	A->GetStaticMeshComponent()->SetStaticMesh(Mesh);
+	// Collision and LOD changes rebuild the preview without changing its base geometry.
+	if (Bulk)
+		if (auto* Instance = Bulk->Instances.Find(Id))
+			if (Previous && Instance->Mesh.IsValid() && Instance->Mesh.Get() == Previous &&
+				FBlendityBulk::Matches(Bulk->Assets[Instance->Ids[0]]->Geometry, *G))
+				Instance->Mesh = Mesh;
 	LinkCollisionMode(A->GetStaticMeshComponent(), Mesh, Applied);
 	AssignMaterials(Id);
 }
@@ -1073,6 +1097,12 @@ void FBlendityLinkApplier::AssignMaterials(int64 Id)
 			auto& Previous = AppliedMaterials.FindOrAdd(Id).FindOrAdd(I);
 			if (Component->OverrideMaterials.IsValidIndex(I) && Component->OverrideMaterials[I] &&
 				Component->OverrideMaterials[I] != Previous.Get()) continue;
+			// Direct and legacy refreshes also arrive for a bulk-managed slot.
+			// Keep the exact bound instance (including local edits) until retirement.
+			if (Bulk && Previous.IsValid() && Component->GetMaterial(I) == Previous.Get())
+				if (const auto* Instance = Bulk->Instances.Find(Id))
+					if (Instance->Keys.IsValidIndex(Slot) && Bulk->Materials[Instance->Keys[Slot]].Get() == Previous.Get())
+						continue;
 			Component->SetMaterial(I, M->Get());
 			Previous = M->Get();
 		}
@@ -1360,4 +1390,12 @@ void FBlendityLinkApplier::ApplyPost()
 		if (Type == "Color Grading")
 			S.ColorContrast = FVector4(1, 1, 1, 1 + Fd["Contrast"].number(0)), S.ColorSaturation = FVector4(1, 1, 1, 1 + Fd["Saturation"].number(0));
 	}
+}
+
+const FMeshDescription* FBlendityLinkApplier::ImportedDescription(AActor* Selected)
+{
+	auto* Owner = Objects.FindKey(TWeakObjectPtr<AActor>(Selected));
+	if (!Owner || !Bulk || !Bulk->Current(*this, *Owner)) return nullptr;
+	auto* Chart = Bulk->Charts.Find(*Owner);
+	return Chart && Chart->Placement == Bulk->Instances[*Owner].Placement ? Chart->Description.Get() : nullptr;
 }

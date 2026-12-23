@@ -40,6 +40,7 @@ public:
 	std::string Hello(const std::string& App);
 	void Receipt(const blendity_link::Json& J, bool Applied);
 	bool SendEdit(const std::string& JsonLine);
+	const FMeshDescription* ImportedDescription(AActor* Selected);
 	void ClearPreviews();
 	void Apply(const blendity_link::Message& M);
 	bool IsForWorld(const UWorld* InWorld) const;
@@ -64,6 +65,8 @@ public:
 
 private:
 	friend class FBlendityLinkClient;
+	friend struct FBlendityBulk;
+	TSharedPtr<struct FBlendityBulk> Bulk;
 	// Lifetime token for handing transient references to a replacement applier.
 	struct FPreviewOwner
 	{

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #ifndef BLENDITY_BAKE_CPU_TEST
 #include "CoreMinimal.h"
+#include "BlendityLinkBulk.h"
 #include "Algo/AllOf.h"
 #include "HAL/FileManager.h"
 #include "LevelUtils.h"
@@ -74,7 +75,7 @@ struct Preview
 // Positive-height 32-bit BMP stores the bottom scanline first, just like BAP1.
 // Display-only Reinhard compression followed by the sRGB transfer function.
 const char* Inspect(const Bytes& Page, const Bytes& Binding, Expected E, Preview& Out,
-                    const std::atomic<bool>& Stop)
+                    const std::atomic<bool>& Stop, bool KnownPage = false)
 {
 	if (Binding.size() != 56 || std::memcmp(Binding.data(), "BAB1", 4)) return "Invalid BAB1";
 	const auto B = [&](size_t Offset) { return Reader{Binding.data() + Offset}; };
@@ -91,6 +92,8 @@ const char* Inspect(const Bytes& Page, const Bytes& Binding, Expected E, Preview
 		if (!(Offset >= 0 && Scale > 0 && Scale <= 1 - Offset && Offset + Scale > Offset))
 			return "Invalid atlas rectangle";
 	}
+	// Cached pages are immutable and indexed by the verified BAB1 page ID.
+	if (KnownPage) return nullptr;
 	if (Page.size() < 48 || std::memcmp(Page.data(), "BAP1", 4)) return "Invalid BAP1";
 	const auto P = [&](size_t Offset) { return Reader{Page.data() + Offset}; };
 	const uint32_t Width = P(4).Word(), Height = P(8).Word(), Flags = P(12).Word();
@@ -141,6 +144,20 @@ const char* Inspect(const Bytes& Page, const Bytes& Binding, Expected E, Preview
 
 #ifndef BLENDITY_BAKE_CPU_TEST
 DEFINE_LOG_CATEGORY_STATIC(LogBlendityBake, Log, All);
+
+// Reuse the standalone inspector. Shared pages need pixel conversion once,
+// but each owner must still pass the binding and rectangle checks.
+bool DecodeBulkPage(const Bytes& Page, const Bytes& Binding, Bytes& Bitmap)
+{
+	if (Binding.size() != 56) return false;
+	Expected E{Reader{Binding.data()+12}.Id(), Reader{Binding.data()+20}.Id(), Reader{Binding.data()+28}.Id()};
+	Preview Result;
+	const std::atomic<bool> Stop{false};
+	if (!Bitmap.empty()) return !Inspect(Page, Binding, E, Result, Stop, true);
+	if (Inspect(Page, Binding, E, Result, Stop)) return false;
+	Bitmap.swap(Result.Bitmap);
+	return true;
+}
 
 static bool EditorReady()
 {

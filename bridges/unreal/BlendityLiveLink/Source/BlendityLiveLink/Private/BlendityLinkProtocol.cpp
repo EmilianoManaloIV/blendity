@@ -198,6 +198,8 @@ static bool parse_line(const char *text, size_t len, Json &out, bool &bad_frame)
     if (!ps.ok || (out.has("bin") && (!out["bin"].integer_token || out["bin"].num > (64u << 20))))
       bad_frame = true;
   }
+  if (out["t"].str == "ll125_chunk" &&
+      (!out["bin"].integer_token || out["bin"].num < 1 || out["bin"].num > 65536)) bad_frame = true;
   if (out["t"].str == "vg1") {
     // No binary payload exists in vg1. A declared attachment makes the next boundary
     // ambiguous, so require a fresh connection rather than parsing payload bytes as JSON.
@@ -293,6 +295,9 @@ bool floats(const Json &doc, const std::vector<uint8_t> &bin, int index, std::ve
   const Json &a = doc["accessors"][(size_t)index];
   const Json &view = doc["bufferViews"][(size_t)a["bufferView"].number(-1)];
   n = components(a["type"].string());
+  if (!a["count"].integer_token || a["count"].num > bin.size() / 4 ||
+      !(view["byteOffset"].number(0) >= 0 && view["byteOffset"].number(0) <= bin.size()) ||
+      !(a["byteOffset"].number(0) >= 0 && a["byteOffset"].number(0) <= bin.size())) return false;
   const size_t count = (size_t)a["count"].number(0);
   const int type = (int)a["componentType"].number(0);
   const size_t start = (size_t)view["byteOffset"].number(0) + (size_t)a["byteOffset"].number(0);
@@ -324,6 +329,7 @@ bool read_primitive(const Json &doc, const std::vector<uint8_t> &bin, const Json
   if (!attr.has("NORMAL") || !floats(doc, bin, (int)attr["NORMAL"].number(-1), nm, n)) nm.assign(verts * 3, 0.0f);
   if (!attr.has("TEXCOORD_0") || !floats(doc, bin, (int)attr["TEXCOORD_0"].number(-1), t, n)) t.assign(verts * 2, 0.0f);
   if (attr.has("_VERT")) floats(doc, bin, (int)attr["_VERT"].number(-1), v, n);
+  if (!verts || nm.size() != verts * 3 || t.size() != verts * 2) return fail(error, "inconsistent vertex arrays");
   for (size_t i = 0; i < verts; i++) {
     const Vec3 pos = direction_to_unreal(p[i * 3], p[i * 3 + 1], p[i * 3 + 2]);
     m.positions.push_back({pos.x * 100.0, pos.y * 100.0, pos.z * 100.0});
@@ -333,6 +339,9 @@ bool read_primitive(const Json &doc, const std::vector<uint8_t> &bin, const Json
     m.vertex_of.push_back(v.size() >= verts ? (int)v[i] : (int)(first + i));
   }
   if (!floats(doc, bin, (int)prim["indices"].number(-1), idx, n)) return fail(error, "a primitive without its indices");
+  if (idx.empty() || idx.size() % 3) return fail(error, "incomplete triangle");
+  for (float index : idx)
+    if (!(index >= 0 && index < verts) || index != size_t(index)) return fail(error, "invalid triangle vertex");
   std::vector<int> tris(idx.size());
   for (size_t i = 0; i + 2 < idx.size(); i += 3) {  // (the mirror reverses the winding)
     tris[i] = (int)(first + (size_t)idx[i]);
