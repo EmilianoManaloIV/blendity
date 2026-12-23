@@ -72,3 +72,40 @@ blocked observations null. The command exits 1 for incomplete evidence.
 It checks consistency and hashes. An independent reviewer must inspect
 recordings, controls, manifest and logs before granting UI acceptance.
 Responsiveness timing and image parity have separate Hub gates.
+
+## Joined native navigation measurement
+
+Use the Hub build and editor slots. From the repository root, in scratch,
+build just the driver linked against the joined editor engine. Use a fresh
+output directory per invocation. Substitute the joined SHA for REVISION.
+
+    cmake -S tools/ll125/usability -B D:/blab/p125/s1137/build -DBLENDITY_NO_LIBS=ON -DCMAKE_BUILD_TYPE=Release
+    cmake --build D:/blab/p125/s1137/build --config Release --target ll125_journeys
+    py -B tools/ll125/usability/run.py D:/blab/p125/s1137/build/Release/ll125_journeys.exe D:/blab/p125/s1137/first --revision REVISION --case Dark-150-320-keyboard
+
+Single-configuration builds put the driver directly in the build folder.
+Omit --case for 60 serial invocations. The runner creates a new project,
+preferences, cache, AI directory and trash in each case. Use the runner
+to launch the driver. Each case starts a headless editor and a detached
+Live Link dock. Width and height are the full window including the tab
+strip. Navigation uses actual input events. Check events.tsv for frame,
+action, key, modifiers, pointer coordinates, wheel delta, focus bounds
+and undo count. Target rows identify the frame before activation.
+Inspect paired PNGs for focus rings, legible decisions and non-color cues.
+Failures retain driver.log and a failure frame when available.
+
+The driver requires joined j1083 and j1071. It selects Godot and Unity,
+enables identity on the scratch scene, restarts the listener with a connected
+legacy client, checks replacement by a current loopback hello,
+exports diagnostics, declines the bake confirmation, opens
+comparison, exercises zoom and reset, and exports all five missing-view
+statuses through a private clipboard callback. Zoom and reset input is
+recorded. Their visual effects require loaded images and manual review. Keyboard runs also test
+Escape and F6 recovery. Fixture undo, redo, save and offline reopen use
+editor commands and a second editor instance. The runner checks the trace,
+image headers and comparison export and records hashes in measurements.json.
+The supplied revision is an operator assertion. Verify it against the build.
+
+This is a navigation and recovery measurement only. No destination engines,
+loaded captures, actual rebake, proposal conflicts or timing are certified.
+Keep measurements.json separate from the guided run.json above.

@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 3.16)
+project(LiveLinkJourneys LANGUAGES C CXX)
+set(CMAKE_CXX_STANDARD 17)
+add_subdirectory("../../.." joined EXCLUDE_FROM_ALL)
+add_executable(ll125_journeys measure.cpp)
+target_link_libraries(ll125_journeys PRIVATE blendity_engine)

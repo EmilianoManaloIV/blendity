@@ -32,3 +32,10 @@ changelog.d/1137-editor-journeys-and-accessibility.md and operator guide.
 
 ## Outcome
 Independent synthetic testing exposed picture drift outside the cancellation step. The checker now requires continuity throughout. Independent review cleared the guided audit and suggested excluding the fixture itself from recordings, now covered by regression. Joined recordings, editor groups, responsiveness and CI remain pending with Hub.
+
+## Joined integration amendment
+Approved Hub assignment on 48a814e1. Extend tools/ll125/usability with executable
+measurement against the real joined Live Link workspace, including keyboard
+navigation, pointer actions and recovery. Record observed controls and outcomes,
+fail on missing signals, and keep automation separate from manual certification.
+Use isolated scratch and CPU harness tests until Hub schedules native execution.
