@@ -37,6 +37,28 @@ void one_event(const Scene &scene, vg::ActorId actor, vg::Target target, vg::Eve
 } // namespace
 
 void run_vg124_1020_tests() {
+  test("Disabling a group after camera exit cancels a pending exposure fade", [] {
+    Scene scene;
+    two_rooms(scene);
+    auto &group = scene.volume_groups.groups.front();
+    group.transition_seconds = 1;
+    group.profile_keys = {"21"};
+    vg::Profile profile;
+    profile.id = 21;
+    profile.purpose = "post_processing";
+    profile.fields["exposure"] = 2.0;
+    scene.volume_profiles.profiles.push_back(profile);
+    auto sample = [&](float x, float dt) {
+      vg::sample_volumes(scene, {{123, {x, 0, 0}, vg::Target::Camera}}, dt);
+      const auto *frame = vg::volume_postfx(scene, 123);
+      CHECK(frame);
+      return frame ? frame->exposure : -1.;
+    };
+    CHECK(sample(0, 1) > 0);
+    CHECK(sample(3, .1f) > 0);
+    group.enabled = false;
+    CHECK(sample(3, .1f) == 0);
+  });
   test("Play camera crosses two boxes with one entry and restarts inside cleanly", [] {
     Scene edit;
     two_rooms(edit);

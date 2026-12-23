@@ -54,3 +54,7 @@ Test a two-box walk with one Enter, seam Stay and final Exit, a missing owner, i
 Use the installed AC2 trigger set and reject mismatched source revisions. Cache decoded membership against the component record, enabled flags and evaluated mesh identity, version and deformation. Preserve the accepted contact layer for retirement. Reserve unresolved volume owners when allocating new scene IDs. A restored snapshot suppresses one-shot callbacks. The environment prefers the first enabled player, then the first active body. Axis-aligned boxes supply union depth and outside preload distances. Other geometry supplies individual analytic depths or native inside contact only.
 
 Independent test-engineer fixtures cover camera Play, preview, malformed data and duplication. Additional regressions cover restored local actions, player selection, owner allocation, layer-three AC2 exit and stale trigger cancellation. Independent code review requested trigger and layer validation, owner reservation and enabled-player selection, and approved those fixes on recheck. Joined runs remain with the Hub.
+
+## Camera effects during retirement
+
+Preserve a smooth exit when the camera leaves an active volume. Clear an in-progress fade on the next sample if an owner disappears, a group is disabled or the camera becomes ineligible. Check each camera independently, including an edit after exit. Verify the rendered camera filters and environment on the main view and a second preview without changing authored settings.

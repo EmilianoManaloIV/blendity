@@ -9,6 +9,7 @@
 #include "panoramic_view.h"
 #include "scene_splats.h"
 #include "../scene/pointcloud_object.h"
+#include "../scene/vg124/runtime.h"
 #include "../core/view_perf.h"
 #include "../core/profiling.h"
 #include "../render/dof.h"
@@ -1875,11 +1876,50 @@ void draw_mirrors(std::map<uint32_t, MirrorView> &planes, RenderTarget &rt, cons
 }
 }  // namespace
 
+// The environment mixer samples only the listener camera. Unrelated views
+// must still use the authored world, including when the listener changes.
+static const EnvironmentSettings *camera_volume_environment(const GameObject *owner) {
+  if (!owner || !owner->scene) return nullptr;
+  const auto &session = owner->scene->volume_runtime;
+  if (!session || !session->eye || session->eye != owner->id) return nullptr;
+  const auto &base = owner->scene->environment;
+  const auto &s = session->environment_frame.settings;
+  if (s.strength == base.strength && s.fog == base.fog && s.fog_mode == base.fog_mode &&
+      s.fog_density == base.fog_density && s.fog_color.x == base.fog_color.x &&
+      s.fog_color.y == base.fog_color.y && s.fog_color.z == base.fog_color.z) return nullptr;
+  return &s;
+}
+
+static void apply_volume_environment(Environment &env, const EnvironmentSettings &s) {
+  env.strength = s.strength;
+  env.fog = s.fog;
+  env.fog_mode = s.fog_mode;
+  env.fog_density = s.fog_density;
+  env.fog_color = s.fog_color;
+}
+
+// Keep the renderer's retained world pointer valid and restore on every
+// exit, including a GPU draw that skips the CPU rasterizer.
+struct CameraVolumeWorld {
+  Environment &world;
+  std::optional<Environment> saved;
+  CameraVolumeWorld(Environment &env, const GameObject *owner) : world(env) {
+    if (const auto *settings = camera_volume_environment(owner)) {
+      saved = world;
+      apply_volume_environment(world, *settings);
+    }
+  }
+  ~CameraVolumeWorld() {
+    if (saved) world = std::move(*saved);
+  }
+};
+
 void Editor::render_deferred(Renderer3D &r3d, RenderTarget &rt, const Mat4 &v, const Mat4 &p, Vec3 eye, bool game,
                              bool scene_lights, const Camera *cam, const FilterStack *filters) {
   BL_ZONE("render_deferred");
   TextureStreamScope stream(streaming_views());  // (round 447: a view frame, the gather, the card check and the draw alike; renders, bakes and exports are outside)
   LightingEnv env = make_lighting(eye, scene_lights, true, game);
+  CameraVolumeWorld volume_world(env_, scene_lights && cam ? cam->owner : nullptr);
   if (cam) env.exposure += cam->exposure_stops();  // ISO, shutter and f-stop
   outline_view_ = {true, eye, 0.5f * (float)rt.height * p.m[5], p.m[15] == 1.0f};  // (task 0149: the outlines' width by distance; m[5] is the projection's focal term, m[15] 1 for an orthographic one)
   if (game && game_view_drawing_) lod_view_ = {true, eye, 0.5f * p.m[5], p.m[15] == 1.0f};  // (round 363: the LOD Groups' levels, the Game view's alone)
@@ -2069,7 +2109,19 @@ static std::vector<uint32_t> over_black(const std::vector<uint32_t> &px) {
   return out;
 }
 
-/* A camera's filter stack, kept per camera object and rebuilt when its filter components change: building
+// Keep the picture key and the pass cache in sync, even for a stationary camera
+// during a fade. Neutral frames share the authored key. Diagnostics never affect pixels.
+static const vg124::PostFxFrame *camera_volume_frame(const GameObject &owner, uint64_t &hash) {
+  if (!owner.scene || !owner.scene->volume_runtime) return nullptr;
+  const auto *f = vg124::volume_postfx(*owner.scene, owner.id);
+  if (!f || (!f->exposure && f->tint_r == 1 && f->tint_g == 1 && f->tint_b == 1 &&
+             f->contrast == 1 && f->saturation == 1 && !f->bloom && !f->vignette)) return nullptr;
+  const double values[] = {f->exposure, f->tint_r, f->tint_g, f->tint_b, f->contrast, f->saturation, f->bloom, f->vignette};
+  hash = mix_bytes(hash, values, sizeof(values));
+  return f;
+}
+
+/* A camera's filter stack, kept per camera object and rebuilt when its filters or volume settings change: building
  * one makes a std::function per pass, and every view asked for it on every render (task 0024). */
 const FilterStack &Editor::camera_filters(const GameObject *owner) {
   static const FilterStack none;
@@ -2080,11 +2132,13 @@ const FilterStack &Editor::camera_filters(const GameObject *owner) {
       const uint64_t fh = hash_component(*c) ^ (uint64_t)c->enabled;
       h = (h ^ fh) * kFnvPrime;
     }
+  const auto *volume = camera_volume_frame(*owner, h);
   FilterCacheEntry &e = filter_cache_[owner->id];  // (trimmed between frames, never here: callers hold references)
   if (!e.valid || e.hash != h) {
     e.stack = FilterStack();
     for (const auto &c : owner->components)
       if (c->render_role() == Component::RenderRole::CameraFilter && c->enabled) static_cast<const CameraFilter *>(c.get())->contribute(e.stack);
+    if (volume) e.stack = vg124::postfx_stack(e.stack, *volume);
     e.hash = h;
     e.valid = true;
     prof_.filter_stack_builds++;
@@ -2788,6 +2842,7 @@ std::unique_ptr<Editor::RenderJob> Editor::render_snapshot(bool preview, bool tr
     j->target = std::max(1, preview ? rs.preview_samples : rs.samples);
   }
   j->environment = env_;
+  if (const auto *settings = camera_volume_environment(cam ? owner : nullptr)) apply_volume_environment(j->environment, *settings);
   j->world_texture = snapshot_world_texture();
   env.environment = &j->environment;
   const char *split = traced ? nullptr : std::getenv("BLENDITY_RENDER_COMPONENTS");  // (round 451: the Unity comparison's split by component)
@@ -3394,6 +3449,12 @@ uint64_t Editor::camera_render_hash(const GameObject *owner, Camera *cam, uint64
         const uint64_t fh = hash_component(*comp) ^ (uint64_t)comp->enabled;
         h ^= fh + 0x9E3779B97F4A7C15ull + (h << 6) + (h >> 2);
       }
+    camera_volume_frame(*owner, h);
+    if (const auto *s = camera_volume_environment(owner)) {
+      const float channels[] = {s->strength, float(s->fog), float(s->fog_mode), s->fog_density,
+                                s->fog_color.x, s->fog_color.y, s->fog_color.z};
+      h = mix_bytes(h, channels, sizeof(channels));
+    }
     for (float f : w.m) {
       uint32_t b;
       std::memcpy(&b, &f, 4);
@@ -3790,6 +3851,7 @@ void Editor::draw_camera_preview(const Recti &view) {
       const Mat4 tp = tdst.w == w && tdst.h == h ? p : cam->projection(ta);
       retro_for_trace(filters, v, tp, tw, th, ps, items, cam_preview_snapped_);  // a filter's rasterizer stages (task 0032)
       cam_preview_pt_.set_settings(ps);
+      CameraVolumeWorld volume_world(env_, g);
       build_pt(cam_preview_pt_, *this, items, env, env_);
       cam_preview_pt_.set_camera(v, tp, tw, th, camera_lens(cam, ta));
       cam_preview_done_ = false;

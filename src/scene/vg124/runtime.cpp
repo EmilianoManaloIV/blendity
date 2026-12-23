@@ -256,10 +256,24 @@ void evaluate(Scene &scene, const std::vector<Point> &points, double dt, bool pl
     if (target == Target::Camera) samples[actor].push_back({g, depth});
     if (target == Target::Listener && actor == r.listener.actor) r.listener_depths[id] = depth;
   }
+  for (const auto &event : r.events)
+    if (event.target == Target::Camera && event.kind == EventKind::Cancel)
+      cancel_postfx(r.cameras[event.actor], event.group);
   r.postfx.clear();
   for (const auto &[key, p] : targets)
-    if (p.target == Target::Camera)
-      r.postfx[p.actor] = sample_postfx(r.cameras[p.actor], scene.volume_profiles, samples[p.actor], dt);
+    if (p.target == Target::Camera) {
+      auto &state = r.cameras[p.actor];
+      // An ordinary exit can still be fading when a group is removed or disabled.
+      for (auto it = state.layers.begin(); it != state.layers.end();) {
+        const auto id = (it++)->first;
+        const auto group = regions.enabled.find(id);
+        if (group == regions.enabled.end() || !accepts_target(*group->second, p) ||
+            std::none_of(group->second->members.begin(), group->second->members.end(),
+                         [&](MemberId member) { return regions.live.count(member); }))
+          cancel_postfx(state, id);
+      }
+      r.postfx[p.actor] = sample_postfx(state, scene.volume_profiles, samples[p.actor], dt);
+    }
   for (auto it = r.cameras.begin(); it != r.cameras.end();)
     if (!r.postfx.count(it->first)) it = r.cameras.erase(it);
     else ++it;
