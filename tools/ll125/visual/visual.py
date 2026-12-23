@@ -193,6 +193,19 @@ def compare(folder, scene, profile, eye):
                 manifest=hashlib.sha256(raw).hexdigest())
 
 
+def eye_status(eyes):
+    if "Left" in eyes and "Right" in eyes and all("run" in e for e in eyes.values()):
+        left, right = eyes["Left"], eyes["Right"]
+        if (left["run"] != right["run"] or left["pose"] == right["pose"]
+                or left["route"] != right["route"]
+                or left["calibrated"] != right["calibrated"]):
+            for item in eyes.values():
+                if item["status"] == "review":
+                    item["status"] = "blocked"
+                item["reason"] = (item["reason"] + " stereo run or pose mismatch").strip()
+    return min((e["status"] for e in eyes.values()), key=["failed", "blocked", "review"].index)
+
+
 def matrix(root):
     for scene in SCENES:
         for profile in PROFILES:
@@ -203,16 +216,7 @@ def matrix(root):
                 except (OSError, ValueError, TypeError, KeyError, OverflowError,
                         AttributeError, RecursionError, struct.error) as error:
                     eyes[eye] = dict(status="blocked", reason=str(error))
-            if scene == "vr" and all("run" in e for e in eyes.values()):
-                left, right = eyes["Left"], eyes["Right"]
-                if (left["run"] != right["run"] or left["pose"] == right["pose"]
-                        or left["route"] != right["route"]
-                        or left["calibrated"] != right["calibrated"]):
-                    for item in eyes.values():
-                        if item["status"] == "review":
-                            item["status"] = "blocked"
-                        item["reason"] = (item["reason"] + " stereo run or pose mismatch").strip()
-            status = min((e["status"] for e in eyes.values()), key=["failed", "blocked", "review"].index)
+            status = eye_status(eyes)
             yield dict(scene=scene, profile=profile, status=status, eyes=eyes)
 
 

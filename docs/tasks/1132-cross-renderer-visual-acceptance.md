@@ -35,3 +35,17 @@ CPU fixtures exercise deliberate regressions, metadata, loss and recovery.
 Independent review identified mixed stereo runs. Added a cross-eye identity
 check and regression. All 110 real cells remain blocked awaiting joined
 captures, repeatability and human review. See the Hub return for evidence.
+
+## Joined integration on 48a814e1 (approved)
+Collect native Unity, Unreal, Godot and Blender evidence from isolated runs,
+pair with actual Blendity frames and observed probe sheets, and automate the
+ten-scene report. Bind evidence to gallery inputs, joined revision, stage and
+eye. Cross-check j1130 live observations where available. Fail closed on
+missing provenance, unsupported exports and stale captures. CPU-test native
+formats and intentional failures. Engine work requires a Hub slot. No edits
+outside visual tooling and this specification.
+
+Joined CPU outcome: 19 checks passed including native sidecar rejection,
+PNG-to-metric and ZIP EXR round trips, and j1130 session binding. Review
+caught headless scene selection and Unreal effect mismatches. Both now
+have regression coverage. Engine and GPU qualification remains pending.
