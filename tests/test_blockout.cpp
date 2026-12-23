@@ -13094,6 +13094,31 @@ static void tests_round482() {
   });
 
   /* ---- Criterion 5: Bake to Mesh and Unbake ---- */
+  test("1153: group sibling Blockouts and batch bake without merging their meshes", [] {
+    Editor ed;
+    ed.init_headless(900, 600);
+    r477_empty_scene(ed);
+    auto *a = r477_blockout(ed, "Kitchen");
+    auto *b = r477_blockout(ed, "Hall");
+    b->set_local_position({8, 0, 0});
+    r482_room(ed, *a, "A", {0, 0, 0}, {4, 3, 4}, false);
+    r482_room(ed, *b, "B", {0, 0, 0}, {4, 3, 4}, false);
+    a->get<Blockout>()->class_scale[kClassFloor] = 2;
+    r495_built(ed);
+    ed.select_for_test(a->id, false);
+    ed.select_for_test(b->id, true);
+    ed.command("blockout group");
+    auto *section = a->parent;
+    CHECK(section && b->parent == section && b->local().position.x == 8);
+    ed.command("blockout bake");
+    CHECK(a->get<BlockoutBaked>() && b->get<BlockoutBaked>());
+    CHECK(a->get<BlockoutBaked>()->class_scale[kClassFloor] == 2);
+    CHECK(a->mesh_filter()->mesh != b->mesh_filter()->mesh);
+    ed.select_for_test(a->id, false);
+    ed.command("blockout unbake");
+    CHECK(a->get<Blockout>() && a->get<Blockout>()->class_scale[kClassFloor] == 2);
+  });
+
   test("blockout bake: Bake to Mesh keeps the mesh, materials and UVs byte for byte, takes the component off, puts the pieces under one disabled child; Unbake gives the same mesh, materials and pieces back", [] {
     Editor ed;
     ed.init_headless(900, 600);

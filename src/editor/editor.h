@@ -3876,6 +3876,7 @@ class Editor {
   /* Object > Bake Textures (task 0036): the active object's look baked into Assets/Textures/Baked, its mesh on the
    * baked UVs and a "<Object> Baked" material on every slot; one undo step. False when nothing was baked. */
   bool bake_object_textures(int size, bool keep_uvs = false);
+  bool start_texture_bake(GameObject *g, int size, bool keep_uvs);
   /* The Textures window (task 0028, texture_window.cpp). */
   void draw_textures_window(const Recti &r);
   /* The Rigging window (task 0052, rigging_window.cpp). */
@@ -7215,6 +7216,8 @@ class Editor {
   struct TexBakeJob {
     uint64_t notice_id = 0;
     uint64_t obj = 0, mesh_uid = 0, version = 0, deform_version = 0;
+    uint64_t section = 0;
+    std::vector<std::pair<uint64_t, uint64_t>> remaining;
     std::shared_ptr<Mesh> input;
     Mat4 model;
     std::vector<MaterialPtr> materials;

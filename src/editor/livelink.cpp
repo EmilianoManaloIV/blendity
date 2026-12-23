@@ -1669,6 +1669,8 @@ void Link::Impl::send_material(const std::vector<int> &to, bool all, int key, co
   JsonWriter w;
   w.obj().key("t").str("material").key("key").integer(key).key("name").str(m->name);
   w.key("gltf").raw(gltf_material_json(*m));
+  w.key("scale").arr().num(m->tiling.x).num(m->tiling.y).end()
+      .key("offset").arr().num(m->offset.x).num(m->offset.y).end();
   w.key("maps").obj();
   MapCollector maps(w, [&](const TextureRef &t) { return texture_key(t); });
   m->reflect(maps);
@@ -1717,6 +1719,8 @@ void Link::Impl::send_object(const std::vector<int> &to, bool all, GameObject &g
   JsonWriter w;
   w.obj().key("t").str("object").key("id").integer((int64_t)g.id).key("name").str(s.name).key("parent").integer((int64_t)s.parent);
   w.key("kind").str(s.kind).key("active").boolean(s.active).key("hasCollider").boolean(s.collider);
+  // A managed trigger keeps its fitting mesh even after the collider is removed.
+  if (s.kind == "mesh") w.key("renderMesh").boolean(g.mesh_renderer() != nullptr);
   if (s.armature) w.key("bone_of").integer((int64_t)s.armature);
   if (s.is_static) w.key("static").boolean(true);  // (round 381)
   write_trs(w, s.trs);

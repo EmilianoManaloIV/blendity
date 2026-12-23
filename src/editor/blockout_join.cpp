@@ -536,6 +536,13 @@ bool Editor::blockout_join(GameObject &active, std::vector<GameObject *> others)
     std::vector<GameObject *> pieces;
     collect_pieces(*o, pieces);
     for (int k = 0; k < kBlockoutClasses; k++) {
+      const float from = ob->class_scale[k] > 0 ? ob->class_scale[k] : ob->safe_texture_scale();
+      const float to = ab->class_scale[k] > 0 ? ab->class_scale[k] : ab->safe_texture_scale();
+      if (from != to)
+        for (GameObject *p : pieces) {
+          auto *bp = p->get<BlockoutPiece>();
+          if (bp->has_class(k) && !bp->class_scale[k] && !bp->texture_scale) bp->class_scale[k] = from;
+        }
       if (ob->material[k] == ab->material[k]) continue;
       differ(true, "class materials");
       for (GameObject *p : pieces) {
