@@ -33,3 +33,18 @@ changelog.d/1134-return-edit-and-recovery-acceptance.md and operator instruction
 
 ## Outcome
 Five Python tests passed independently and on rerun. Independent review approved the offline checker and requested clarification of the crash target, now specified as Blendity. CLI probes accepted synthetic observations and rejected incomplete and mutated destination forms for all four peers. Fragment validation passed. Joined editor, durable restart and CI results remain with Hub.
+
+## Joined integration on 48a814e1
+Hub authorized automation under tools/ll125/conflicts for the actual sender
+and receiver. Use an explicit isolated loopback port and scene, negotiate
+two peers, derive edits from live transform grants, check wrong-session,
+competing bases, duplicate delivery, partial-line abort and fresh reconnect.
+Require wire evidence of accepted state and unchanged revision after refusal.
+Exercise the real Blender return adapter with isolated CPU doubles and test
+framing and failure paths without builds. Hub retains editor and build gates.
+
+Seven CPU tests passed including loopback delivery through Blender Stream and
+snapshot.receive, cached and silent duplicates and eight sender fault cases.
+Independent review approved after a duplicate receipt validation fix.
+Live sender and editor gates remain pending. Joined fragment validation
+stopped at the unrelated README directive in the 1096 fragment.

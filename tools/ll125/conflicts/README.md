@@ -69,3 +69,39 @@ restored for Undo or disk recovery, synced for source propagation, duplicate
 for replay refusal or a cached receipt, rejected for explicit decline,
 blocked for authoring or validation refusal and suppressed for no send.
 These are observed outcomes, independent of wire status spelling.
+
+## Joined loopback probe
+
+Run only against an isolated Blendity sender with the joined 1071, 1074 and
+1083 changes. This command **changes the scratch scene**. Use a saved project
+with a single editable managed mesh at identity, no animation, parent or
+constraints. Enable negotiated edits and trusted transforms for the scratch
+project. Keep other editors disconnected. Substitute the actual port, scene
+token and object ID. Choose a new log path for each run.
+
+    py -3 -B tools/ll125/conflicts/joined.py --port 43210 --scene scratch --id 42 --trace D:/blab/p125/s1134/run1.jsonl
+
+The driver connects to IPv4 loopback only. It checks the legacy object
+snapshot (including the mirrored X coordinate), negotiated scene and transform
+grant, then invokes Blender snapshot.py with a stand-in object API. The driver
+adapts decimal ID strings to the integer bind operation and wraps the returned
+proposal in the 1071 envelope. It checks that the adapter stays quiet after
+import, while waiting and after the receipt. The live server must issue
+correlated terminal receipts. A stopped or review-only sender cannot pass.
+
+1. Disconnect probe-a after a complete proposal without the LF delimiter.
+   Reconnect the same peer and require a new session with unchanged state.
+2. Replay the aborted proposal under its old session and an unrelated session.
+   Send a valid proposal at the same sequence, moving X to 1.
+3. Reject probe-b's competing move to 2 from the same base. Probe-c must
+   independently observe X=1 and the committed revision.
+4. Repeat the original valid proposal, then move X to 3 on the same socket.
+   Allow a cached receipt, replay refusal or silence for the duplicate.
+   Require exactly one further revision and the next sequence on reconnect.
+
+The JSONL log records selected inbound headers and all outbound operations,
+including the unterminated send. It is separate from the manual forms above.
+Keep logs from failures. A successful run covers the sender and Blender
+return logic. Native engine import, editor Undo, durable process restart,
+other destinations and user review remain separate checks. Offline unit
+tests substitute a small socket server and do not need a running editor.
