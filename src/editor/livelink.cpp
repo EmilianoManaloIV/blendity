@@ -2,6 +2,7 @@
 // Live Link (task 0172, ADR 0055): see livelink.h, and docs/LIVELINK.md for the protocol.
 #include "livelink.h"
 #include "ac123/sender.h"
+#include "vg124/sender.h"
 #include "../scene/ac123/save.h"
 #include <locale>
 #include <sstream>
@@ -1196,7 +1197,18 @@ struct Link::Impl {
   static std::string avatar_none(uint64_t id) { return strprintf("{\"t\":\"avatar\",\"id\":%lld,\"none\":true}", (long long)id); }
   static std::string springs_none(uint64_t id) { return strprintf("{\"t\":\"springs\",\"id\":%lld,\"chains\":[]}", (long long)id); }
   /* Round 380: colliders and LOD Groups. */
-  std::unordered_map<int, ac123::ColliderSender> senders;
+  struct Peer {
+    ac123::ColliderSender collision;
+    vg124::VolumeSender volumes;
+    uint64_t pending = 0;
+    bool offer(const std::string &hello) {
+      volumes.offer(hello);
+      return collision.offer(hello);
+    }
+  };
+  std::unordered_map<int, Peer> senders;
+  vg124::VolumeInputs volume_inputs;
+  void send_groups(Scene &scene, const std::vector<int> &to);
   void send_collider(const std::vector<int> &to, const ac123::SenderSnapshot &snapshot, bool recreate = false);
   void send_light_volume(const std::vector<int> &to, bool all, GameObject &g, Sent &s);
   void send_reflection_probe(const std::vector<int> &to, bool all, GameObject &g, Sent &s);  // (round 401)
@@ -1779,6 +1791,7 @@ void Link::Impl::sync(Scene &scene, const std::vector<int> &fresh) {
   });
   for (GameObject *g : animated) send_clip(*g, fresh, false);
   for (GameObject *a : armatures) send_avatar(scene, *a, skinned[a->name], fresh, false);  // (round 381: after the objects they name)
+  send_groups(scene, fresh);
   JsonWriter end;
   end.obj().key("t").str("sync_end").end();
   send(fresh, false, end);
@@ -1841,6 +1854,8 @@ bool Link::Impl::compare_object(GameObject &g) {
       if (!same_kind && was.kind == "mesh") cancel_meshes(g.id, 0);
       now.collider = was.collider;
       now.recreate_collider = !same_kind;
+      if (!same_kind)
+        for (auto &peer : senders) peer.second.volumes.recreate(g.id);
       now.lod = same_kind ? was.lod : 0, now.lod_levels = same_kind ? was.lod_levels : 0;
       now.light_volume = same_kind ? was.light_volume : 0, now.light_volume_bake = same_kind ? was.light_volume_bake : 0;
       now.reflection_probe = same_kind ? was.reflection_probe : 0;  // (round 401)
@@ -1941,6 +1956,7 @@ void Link::Impl::compare(Scene &scene, double now) {
   }
   batching = false;
   flush();
+  send_groups(scene, {});
   stats.ticks++;
   stats.tick_ms = t.ms();
   stats.tick_ms_max = std::max(stats.tick_ms_max, stats.tick_ms);
@@ -1969,19 +1985,45 @@ void Link::Impl::forget_avatar(Scene &scene, uint64_t id, const AvatarSent &as) 
   if (as.springs) send_text({}, true, springs_none(id));
 }
 
+// Object creation and AC2 records must precede the memberships that name them.
+void Link::Impl::send_groups(Scene &scene, const std::vector<int> &to) {
+  bool checked = false, dirty = false;
+  for (auto &[client, peer] : senders) {
+    if (!peer.volumes.offered()) continue;
+    if (!to.empty() && std::find(to.begin(), to.end(), client) == to.end()) continue;
+    if (!checked) {
+      dirty = volume_inputs.refresh(scene);
+      checked = true;
+    }
+    if (!dirty && !peer.volumes.dirty()) continue;
+    auto update = peer.volumes.update(scene.volume_groups, scene.volume_profiles, volume_inputs.active());
+    // Keep multi-line sets contiguous even when the mesh worker finishes a job.
+    if (!update.lines.empty()) {
+      std::vector<net::Server::Out> batch;
+      batch.reserve(update.lines.size());
+      for (auto &line : update.lines) batch.push_back({std::move(line), {}, 0});
+      server.send_batch({client}, false, batch);
+    }
+    stats.volume_sets += update.sets;
+    stats.volume_retirements += update.retirements;
+    peer.pending = update.pending;
+  }
+}
+
 // Targeted records must follow any queued object creation and precede a queued delete.
 // Do not coalesce a retirement across a replacement or a change to a single.
 void Link::Impl::send_collider(const std::vector<int> &to, const ac123::SenderSnapshot &snapshot, bool recreate) {
   bool sent_any = false;
   for (auto &[client, sender] : senders) {
     if (!to.empty() && std::find(to.begin(), to.end(), client) == to.end()) continue;
-    auto update = sender.update(snapshot, recreate);
+    auto update = sender.collision.update(snapshot, recreate);
     if (update.status.empty()) continue;
     if (!update.lines.empty() && !outbox.empty()) {
       server.send_batch({}, true, outbox);
       outbox.clear();
     }
     for (const auto &line : update.lines) server.send_to(client, line);
+    sender.volumes.collider(snapshot.event.owner, update.lines);
     sent_any |= !update.lines.empty();
     Log::info("Live Link collider %llu, client %d: %s", (unsigned long long)snapshot.event.owner, client, update.status.c_str());
   }
@@ -2266,6 +2308,8 @@ void Link::stop() {
   d_->stop_worker();
   d_->server.stop();
   d_->senders.clear();
+  d_->volume_inputs = {};
+  d_->stats.volume_peers = d_->stats.volume_pending = 0;
   d_->bake_caps.clear();
   d_->baked.clear();
   d_->bake_pages.clear();
@@ -2433,7 +2477,7 @@ void Link::Impl::lightmaps(Scene &scene, const LightingData *data) {
   }
 }
 
-void Link::tick(Scene &scene, bool playing, double now_s, const LightingData *lighting) {
+void Link::tick(Scene &scene, bool playing, double now_s, const LightingData *lighting, uint64_t scene_identity) {
   if (!d_->server.running()) return;
   const std::vector<int> fresh = d_->server.take_new_clients();
   const auto ready = d_->server.ready_clients();
@@ -2441,6 +2485,7 @@ void Link::tick(Scene &scene, bool playing, double now_s, const LightingData *li
     if (std::find(ready.begin(), ready.end(), it->first) == ready.end()) it = d_->senders.erase(it);
     else ++it;
   }
+  d_->stats.volume_peers = d_->stats.volume_pending = 0;
   const bool any = !ready.empty();
   if (!any && fresh.empty()) return;
   if (any && playing != d_->playing) {
@@ -2450,9 +2495,20 @@ void Link::tick(Scene &scene, bool playing, double now_s, const LightingData *li
   }
   d_->playing = playing;
   if (any) d_->finished_meshes(scene);
-  const bool compare = any && (!fresh.empty() || now_s - d_->last_compare >= d_->interval);
+  // Editor identity survives undo. Direct Link callers can use the Scene instance serial.
+  bool scene_changed = false;
+  for (auto &entry : d_->senders)
+    scene_changed |= entry.second.volumes.scene(scene_identity ? scene_identity : scene.serial);
+  const bool compare = any && (scene_changed || !fresh.empty() || now_s - d_->last_compare >= d_->interval);
   if (compare) d_->compare(scene, now_s);
-  if (!fresh.empty()) d_->sync(scene, fresh);
+  if (!fresh.empty()) {
+    d_->sync(scene, fresh);
+    for (int client : fresh) d_->senders.at(client).volumes.scene(scene_identity ? scene_identity : scene.serial);
+  }
+  for (const auto &entry : d_->senders) {
+    d_->stats.volume_peers += entry.second.volumes.offered();
+    d_->stats.volume_pending += entry.second.pending;
+  }
   if (compare || !fresh.empty()) d_->lightmaps(scene, lighting);
 }
 

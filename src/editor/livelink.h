@@ -37,6 +37,8 @@ struct Stats {
   uint64_t colliders = 0, lods = 0;               // (round 380: collider and LOD Group messages)
   uint64_t light_volumes = 0;                     // (round 397: VRC Light Volume messages)
   uint64_t light_volume_bakes = 0;                // (round 398: their bakes)
+  uint64_t volume_sets = 0, volume_retirements = 0; // Queued per connection, no receiver ack.
+  uint64_t volume_peers = 0, volume_pending = 0; // Current peers and pending group/peer pairs.
   uint64_t avatars = 0;                           // (round 381: avatar messages)
   uint64_t ticks = 0;          // ticks that compared the scene (at most 60 a second, none without a client)
   double tick_ms = 0;          // the last one's time on the main thread
@@ -67,7 +69,8 @@ class Link {
 
   /* Once a frame, on the main thread: new clients get the whole scene, every client what changed since the last
    * comparison (at most every 1/60 s). Nothing at all happens while no client is connected. */
-  void tick(Scene &scene, bool playing, double now_s, const LightingData *lighting = nullptr);
+  void tick(Scene &scene, bool playing, double now_s, const LightingData *lighting = nullptr,
+            uint64_t scene_identity = 0);
   void note_surface_paint(const std::string &asset, double now_s);
 
   /* Round 398: the scene's Light Volume bakes (Blendity's, by object id) and their generation - a new number when they
