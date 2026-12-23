@@ -9,4 +9,5 @@
 **Checked:** All 87 checks in eight focused Windows model tests passed. Joined persistence and editor checks belong to the integration pass.
 
 <!-- docs/ARCHITECTURE.md -->
+append:
 The scene stores Volume Groups as independent group and member lists (ADR 0208). Group references use stable member IDs and decimal profile IDs. Resolve source revisions and geometry before use. The records never create collision components.
