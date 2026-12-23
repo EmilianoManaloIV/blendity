@@ -8,6 +8,8 @@ A Blendity camera or light looks along its +Z (Unity's forward, kept by the mirr
 one onto the other (its scale stays glTF's own: the turned frame's axes are glTF's), and the children of a camera or
 light undo the turn through their parent inverse."""
 import json
+import importlib
+import uuid
 import math
 import os
 
@@ -18,6 +20,16 @@ from mathutils import Matrix, Quaternion, Vector
 from . import ac123, vg124
 from .glb import MeshData
 
+def optional_module(name):
+    try:
+        return importlib.import_module("." + name, __package__)
+    except ModuleNotFoundError as error:
+        if error.name != __package__ + "." + name:
+            raise
+        return None
+
+
+mesh_assets = optional_module("mesh_assets")
 COLLECTION = "Blendity Live Link"
 SKIN_MODIFIER = "Blendity Skin"  # (round 378: a skinned mesh's Armature modifier)
 JOINT_GROUP = "joint_"  # (...its bones and vertex groups: joint_0, joint_1...)
@@ -94,16 +106,25 @@ def _compound_valid(parts):
     return True
 
 
+def _owned(obj, collection):
+    return (obj is not None and not obj.library and collection.users == 1
+            and collection.objects.get(obj.name) == obj
+            and (obj.users == 1 or len(obj.users_collection) == 1))
+
+
 def _collider_preview(child, collection):
     # Actual linked objects can themselves carry collider JSON, including on reconnect.
     return (child.type == "EMPTY" and child.get("blendity_collider") == True
-            and "blendity_id" not in child and child.name in collection.objects
+            and "blendity_id" not in child and _owned(child, collection)
             and child.empty_display_type in ("CUBE", "SPHERE") and child.hide_render)
 
 
 class Applier:
     def __init__(self, scene):
         self.scene = scene
+        self.binding = {}
+        self.photometry = optional_module("photometry")
+        self.status125 = ""
         self.textures = {}  # (round 377: texture key -> image, from its PNG bytes)
         self.shape_weights = {}  # (round 378: a keyed mesh's last weights)
         self.pending_skins = {}  # (review 378: id -> (mesh data, joints) of a skin waiting for Object Mode)
@@ -127,21 +148,30 @@ class Applier:
     # -------------------------------------------------------------- bookkeeping
 
     def _collection(self):
-        col = bpy.data.collections.get(COLLECTION)
-        if col is None:
-            col = bpy.data.collections.new(COLLECTION)
-        if col.name not in self.scene.collection.children:
-            self.scene.collection.children.link(col)
+        children = self.scene.collection.children
+        for col in children:
+            # A linked copy shares the collection. Never write through it.
+            if col.library or col.users != 1:
+                continue
+            if col.get("blendity_mirror") or (col.name == COLLECTION and any(
+                    "blendity_id" in obj and "blendity_kind" in obj for obj in col.objects)):
+                return col
+        col = bpy.data.collections.new(COLLECTION)
+        col["blendity_mirror"] = uuid.uuid4().hex
+        children.link(col)
         return col
 
     def _adopt_existing(self):
-        """Objects from an earlier session (a saved file): found again by their ids, updated by the next sync."""
-        for obj in self.collection.all_objects:
-            if "blendity_id" in obj:
-                self.objects[int(obj["blendity_id"])] = obj
-        for mat in bpy.data.materials:
-            if "blendity_key" in mat:
-                self.materials[int(mat["blendity_key"])] = mat
+        """Only direct members, excluding objects also linked outside the mirror."""
+        for obj in self.collection.objects:
+            if (not _owned(obj, self.collection) or "blendity_id" not in obj
+                    or "blendity_kind" not in obj):
+                continue
+            self.objects.setdefault(int(obj["blendity_id"]), obj)
+            for slot in obj.material_slots:
+                mat = slot.material
+                if mat and not mat.library and "blendity_key" in mat:
+                    self.materials[int(mat["blendity_key"])] = mat
 
     def _get(self, oid):
         """The object for an id, or None - also when the user deleted it in Blender (or undo removed it): then it is
@@ -150,12 +180,27 @@ class Applier:
         if obj is None:
             return None
         try:
-            obj.name  # (a removed object's reference raises here)
+            if _owned(obj, self.collection) and self.scene.collection.children.get(self.collection.name) == self.collection:
+                return obj
         except ReferenceError:
-            del self.objects[oid]
-            self.volumes.invalidate(oid)
-            return None
-        return obj
+            pass
+        del self.objects[oid]
+        self.volumes.invalidate(oid)
+        return None
+
+    def _exclusive_material(self, mat):
+        """Account for every material user before rebuilding its nodes in place."""
+        remaining = mat.users
+        if not remaining:
+            return True
+        for oid in list(self.objects):
+            obj = self._get(oid)
+            if obj is None or obj.type != "MESH" or obj.data.users != 1:
+                continue
+            remaining -= sum(slot.material == mat and slot.link == "DATA" for slot in obj.material_slots)
+            if not remaining:
+                return True
+        return False
 
     def _material(self, key):
         mat = self.materials.get(key)
@@ -220,6 +265,8 @@ class Applier:
         obj["blendity_id"] = oid if oid < 2**31 else str(oid)
         obj["blendity_kind"] = kind
         self.collection.objects.link(obj)
+        if kind == "light" and self.photometry:
+            self.photometry.mark_light(obj)
         obj.rotation_mode = "QUATERNION"
         return obj
 
@@ -293,7 +340,7 @@ class Applier:
         s = msg["scale"]
         obj.scale = Vector((s[0], s[1], s[2])) if turned else to_scale(s)
         if turned and oid in self.lights:
-            apply_light(obj, self.lights[oid])  # (an area light's power over its scaled panel)
+            self._legacy_light(obj, self.lights[oid])  # (an area light's power over its scaled panel)
 
     def _parent(self, oid):
         obj = self._get(oid)
@@ -356,6 +403,8 @@ class Applier:
         obj = self._get(oid)
         if obj is None or obj.type != "MESH":
             return  # (a mesh for an object already gone)
+        if mesh_assets and mesh_assets.preserve_existing(obj, msg, att):
+            return
         md = MeshData(att, int(msg["verts"]))
         me = bpy.data.meshes.new(obj.name)
         fill_mesh(me, md)
@@ -369,6 +418,9 @@ class Applier:
         self._skin(obj, md, msg)  # (round 378)
         self._apply_weights(oid)
 
+        if mesh_assets:
+            mesh_assets.remember(obj, msg, att)
+
     def on_deform(self, msg, att):
         obj = self._get(int(msg["id"]))
         if obj is None or obj.type != "MESH":
@@ -378,9 +430,14 @@ class Applier:
             return  # (a newer mesh is on its way; a deform follows it)
         if obj.modifiers.get(SKIN_MODIFIER) is not None or obj.data.shape_keys is not None:
             return  # (round 378: it moves by its skin and shape keys)
+        if obj.data.users > 1 or (mesh_assets and mesh_assets.preserve_deform(obj)):
+            return
         co = to_blender(np.frombuffer(att, dtype="<f4").reshape(-1, 3))
         obj.data.vertices.foreach_set("co", co.ravel())
         obj.data.update()  # (normals follow: smooth faces, the binary's hard edges marked sharp)
+
+        if mesh_assets:
+            mesh_assets.deformed(obj)
 
     # -------------------------------------------------------------- materials
 
@@ -392,15 +449,19 @@ class Applier:
         me = obj.data
         if [m for m in me.materials] == mats:
             return
+        if me.users > 1 or (mesh_assets and mesh_assets.preserve_materials(obj)):
+            return
         me.materials.clear()
         for m in mats:
             me.materials.append(m)
+        if mesh_assets:
+            mesh_assets.remember_materials(obj)
         self._lod_materials(obj)  # (round 380: its levels wear the same)
 
     def on_material(self, msg, att):
         key = int(msg["key"])
         mat = self._material(key)
-        if mat is None:
+        if mat is None or not self._exclusive_material(mat):
             mat = bpy.data.materials.new(msg.get("name", "Material"))
             mat["blendity_key"] = key
             self.materials[key] = mat
@@ -448,13 +509,22 @@ class Applier:
         if obj is None or obj.type != "LIGHT":
             return
         self.lights[oid] = msg
-        apply_light(obj, msg)
+        self._legacy_light(obj, msg)
+
+    def _legacy_light(self, obj, msg):
+        if obj.data.users > 1:
+            return
+        if self.photometry:
+            self.photometry.legacy_light(obj, msg, apply_light)
+        else:
+            apply_light(obj, msg)
 
     def on_camera(self, msg, att):
         obj = self._get(int(msg["id"]))
         if obj is None or obj.type != "CAMERA":
             return
-        apply_camera(obj.data, msg)
+        if obj.data.users == 1:
+            apply_camera(obj.data, msg)
 
     # -------------------------------------------------------------- the look (round 376)
 
@@ -503,10 +573,13 @@ class Applier:
 
     def _unskin(self, obj):
         for mod in [m for m in obj.modifiers if m.type == "ARMATURE" and m.name.startswith(SKIN_MODIFIER)]:
-            _drop_armature(mod.object)
+            if _owned(mod.object, self.collection):
+                _drop_armature(mod.object)
             obj.modifiers.remove(mod)
-        for child in [c for c in obj.children if c.type == "ARMATURE" and c.get("blendity_skin")]:
+        for child in [c for c in obj.children if c.type == "ARMATURE" and c.get("blendity_skin") and _owned(c, self.collection)]:
             _drop_armature(child)
+        if obj.data is None or obj.data.users > 1:
+            return
         for vg in [g for g in obj.vertex_groups if g.name.startswith(JOINT_GROUP)]:
             obj.vertex_groups.remove(vg)
 
@@ -550,15 +623,26 @@ class Applier:
         self.scene.collection.objects.link(arm)
         layer = bpy.context.view_layer
         was = layer.objects.active
-        layer.objects.active = arm  # (only ever in Object Mode: _armature_when_possible)
-        bpy.ops.object.mode_set(mode="EDIT")
-        for b, rest in enumerate(rests):
-            eb = arm.data.edit_bones.new(JOINT_GROUP + str(b))
-            eb.head, eb.tail = (0.0, 0.0, 0.0), (0.0, 0.1, 0.0)
-            eb.matrix = rest.normalized()
-        bpy.ops.object.mode_set(mode="OBJECT")
-        layer.objects.active = was
-        self.scene.collection.objects.unlink(arm)
+        selected = list(bpy.context.selected_objects)
+        try:
+            for other in selected:
+                other.select_set(False)
+            arm.select_set(True)
+            layer.objects.active = arm
+            bpy.ops.object.mode_set(mode="EDIT")
+            try:
+                for b, rest in enumerate(rests):
+                    eb = arm.data.edit_bones.new(JOINT_GROUP + str(b))
+                    eb.head, eb.tail = (0.0, 0.0, 0.0), (0.0, 0.1, 0.0)
+                    eb.matrix = rest.normalized()
+            finally:
+                bpy.ops.object.mode_set(mode="OBJECT")
+        finally:
+            arm.select_set(False)
+            for other in selected:
+                other.select_set(True)
+            layer.objects.active = was
+            self.scene.collection.objects.unlink(arm)
 
     @staticmethod
     def _follow(pb, target, rest):
@@ -652,7 +736,7 @@ class Applier:
             return
         levels = len(msg.get("screen", []))
         obj["blendity_lod"] = json.dumps({"screen": msg.get("screen", []), "ratio": msg.get("ratio", []), "cull": bool(msg.get("cull", False))})
-        for child in [c for c in obj.children if c.get("blendity_lod_level", 0) >= max(levels, 1)]:
+        for child in [c for c in obj.children if _owned(c, self.collection) and c.get("blendity_lod_level", 0) >= max(levels, 1)]:
             _drop_object(child)
 
     def on_lodmesh(self, msg, att):
@@ -664,7 +748,7 @@ class Applier:
             return  # (a level the group no longer has: built before it shrank or went - review 380)
         me = bpy.data.meshes.new("%s_LOD%d" % (obj.name, level))
         fill_mesh(me, MeshData(att, int(msg["verts"])))
-        lv = next((c for c in obj.children if c.get("blendity_lod_level") == level), None)
+        lv = next((c for c in obj.children if _owned(c, self.collection) and c.get("blendity_lod_level") == level), None)
         if lv is None:
             lv = bpy.data.objects.new("%s_LOD%d" % (obj.name, level), me)
             lv["blendity_lod_level"] = level
@@ -678,9 +762,10 @@ class Applier:
                 bpy.data.meshes.remove(old)
         self._lod_materials(obj)
 
-    @staticmethod
-    def _lod_materials(obj):
+    def _lod_materials(self, obj):
         for lv in [c for c in obj.children if c.get("blendity_lod_level")]:
+            if not _owned(lv, self.collection) or lv.data.users > 1:
+                continue
             lv.data.materials.clear()
             for m in obj.data.materials:
                 lv.data.materials.append(m)
@@ -750,7 +835,7 @@ class Applier:
         empty.parent = obj
 
     def _drop_kit(self, obj):
-        for child in [c for c in obj.children if c.get("blendity_lod_level") or _collider_preview(c, self.collection)]:
+        for child in [c for c in obj.children if (_owned(c, self.collection) and c.get("blendity_lod_level")) or _collider_preview(c, self.collection)]:
             _drop_object(child)
 
     def restore_look(self):
@@ -818,7 +903,7 @@ _VIEWS = {"ACES": "ACES 1.3"}  # (Blendity's built-in ACES; Standard and Filmic 
 def _take_over(scene, key, current):
     """The scene's own world or compositor, kept the first time Blendity's goes on (a fake user: saved with the file
     even while unused), so restore_look() can put it back (review 376: it was lost on save)."""
-    if key in scene.keys() or (current is not None and current.name == WORLD):
+    if key in scene.keys() or (current is not None and current.get("blendity_look")):
         return
     if current is None:  # (none of its own: none back)
         scene[key] = ""
@@ -834,7 +919,9 @@ def restore_look(scene):
         if key not in scene.keys():
             continue
         prev = coll.get(scene[key]) if scene[key] else None
-        setattr(scene, attr, prev)
+        current = getattr(scene, attr)
+        if current is not None and (current.get("blendity_look") or current.name == WORLD):
+            setattr(scene, attr, prev)
         if prev is not None:
             prev.use_fake_user = bool(scene.get(key + "_fake", False))
         del scene[key]
@@ -909,7 +996,11 @@ def apply_world(scene, msg):
     the surfaces, as Blendity's, not a volume (review 376: a world volume swallowed the sky and the sun) - is Blender's
     mist, drawn by the compositor (apply_compositor)."""
     _take_over(scene, "blendity_prev_world", scene.world)
-    w = bpy.data.worlds.get(WORLD) or bpy.data.worlds.new(WORLD)
+    w = scene.world
+    if w is None or not w.get("blendity_look") or w.users > 1:
+        w = next((item for item in bpy.data.worlds if not item.users and item.get("blendity_look")
+                  and not item.library), None) or bpy.data.worlds.new(WORLD)
+        w["blendity_look"] = True
     scene.world = w
     w.use_nodes = True
     if w.get("blendity_key") != _world_key(msg) or w.node_tree.nodes.get("BL Background") is None:
@@ -950,7 +1041,11 @@ def apply_compositor(scene, fog, effects):
         restore_look_compositor(scene)
         return
     _take_over(scene, "blendity_prev_compositor", scene.compositing_node_group)
-    g = bpy.data.node_groups.get(WORLD) or bpy.data.node_groups.new(WORLD, "CompositorNodeTree")
+    g = scene.compositing_node_group
+    if g is None or not g.get("blendity_look") or g.users > 1:
+        g = next((item for item in bpy.data.node_groups if not item.users and item.get("blendity_look")
+                  and not item.library), None) or bpy.data.node_groups.new(WORLD, "CompositorNodeTree")
+        g["blendity_look"] = True
     g.nodes.clear()
     if not any(s.item_type == "SOCKET" and s.in_out == "OUTPUT" for s in g.interface.items_tree):
         g.interface.new_socket("Image", in_out="OUTPUT", socket_type="NodeSocketColor")
@@ -996,7 +1091,9 @@ def restore_look_compositor(scene):
     if "blendity_prev_compositor" not in scene.keys():
         return
     prev = bpy.data.node_groups.get(scene["blendity_prev_compositor"]) if scene["blendity_prev_compositor"] else None
-    scene.compositing_node_group = prev
+    current = scene.compositing_node_group
+    if current is not None and (current.get("blendity_look") or current.name == WORLD):
+        scene.compositing_node_group = prev
     if prev is not None:
         prev.use_fake_user = bool(scene.get("blendity_prev_compositor_fake", False))
     del scene["blendity_prev_compositor"]
@@ -1022,6 +1119,8 @@ def fill_mesh(me, md):
         uv = md.uv.copy()
         uv[:, 1] = 1.0 - uv[:, 1]  # (glTF's V runs down the image)
         me.uv_layers.new(name="UVMap").data.foreach_set("uv", uv.ravel())
+    if mesh_assets:
+        mesh_assets.write_uv2(me, md)
     me.update(calc_edges=True)
     if not nt:
         return
