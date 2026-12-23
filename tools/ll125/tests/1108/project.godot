@@ -1,0 +1,7 @@
+; SPDX-License-Identifier: GPL-2.0-or-later
+config_version=5
+[application]
+config/name="Blendity1108Scratch"
+run/main_scene="res://test.tscn"
+[rendering]
+renderer/rendering_method="gl_compatibility"

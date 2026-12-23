@@ -11,6 +11,11 @@ const COUNT := {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4, "MAT4": 16}
 var positions: Array[PackedVector3Array] = []
 var normals: Array[PackedVector3Array] = []
 var uvs: Array[PackedVector2Array] = []
+var uv2s: Array[PackedVector2Array] = []
+var tangents: Array[PackedFloat32Array] = []
+var static_key := ""
+var pending_mesh: WeakRef
+var has_joints := false
 var indices: Array[PackedInt32Array] = []     # Godot's clockwise order
 var gltf_tris: Array[PackedInt32Array] = []   # glTF's order (the face normals' sign)
 var vertex_of: Array[PackedInt32Array] = []
@@ -28,11 +33,15 @@ static func _parse(glb: PackedByteArray) -> Array:
 	var doc = null
 	var bin := PackedByteArray()
 	var off := 12
-	var length := mini(glb.decode_u32(8), glb.size())
+	var length := glb.decode_u32(8)
+	if length != glb.size():
+		return []
 	while off + 8 <= length:
 		var size := glb.decode_u32(off)
 		var kind := glb.decode_u32(off + 4)
 		off += 8
+		if size > length - off:
+			return []
 		if kind == 0x4E4F534A:
 			doc = JSON.parse_string(glb.slice(off, off + size).get_string_from_utf8())
 		elif kind == 0x004E4942:
@@ -43,20 +52,62 @@ static func _parse(glb: PackedByteArray) -> Array:
 	return [doc, bin]
 
 
-## Accessor `index` as floats (float or unsigned-int components): [values, components per element].
-static func _floats(doc: Dictionary, bin: PackedByteArray, index: int) -> Array:
-	var a: Dictionary = doc["accessors"][index]
-	var view: Dictionary = doc["bufferViews"][int(a["bufferView"])]
-	var n: int = COUNT[a["type"]]
-	var count := int(a["count"])
-	var type := int(a["componentType"])
-	var start := int(view.get("byteOffset", 0)) + int(a.get("byteOffset", 0))
+static func _uint(value: Variant) -> int:
+	if typeof(value) in [TYPE_INT, TYPE_FLOAT] and value >= 0 and value <= 4294967295 and int(value) == value:
+		return int(value)
+	return -1
+
+
+static func _entry(items: Variant, key: Variant) -> Dictionary:
+	var i := _uint(key)
+	if items is Array and i >= 0 and i < items.size() and items[i] is Dictionary:
+		return items[i]
+	return {}
+
+
+# Check the entire dense accessor against its own view before allocating.
+static func _floats(doc: Dictionary, bin: PackedByteArray, index: Variant, kind: String,
+		types: Array = [5126], expected := -1) -> PackedFloat32Array:
 	var r := PackedFloat32Array()
-	r.resize(count * n)
-	for i in count * n:  # (round 378: bytes and shorts too - a skin's joints)
-		r[i] = bin.decode_float(start + i * 4) if type == 5126 else float(bin.decode_u32(start + i * 4)) if type == 5125 \
-			else float(bin.decode_u16(start + i * 2)) if type == 5123 else float(bin.decode_u8(start + i))
-	return [r, n]
+	var a := _entry(doc.get("accessors"), index)
+	if a.get("type") != kind or a.has("sparse"):
+		return r
+	var view := _entry(doc.get("bufferViews"), a.get("bufferView"))
+	var count := _uint(a.get("count"))
+	var component := _uint(a.get("componentType"))
+	if not types.has(component) or count <= 0 or (expected >= 0 and count != expected):
+		return r
+	var normalized: bool = a.get("normalized", false) == true
+	if normalized != (kind == "VEC2" and component != 5126):
+		return r
+	var n: int = COUNT[kind]
+	var width: int = {5121: 1, 5123: 2, 5125: 4, 5126: 4}[component]
+	var base := _uint(view.get("byteOffset", 0))
+	var offset := _uint(a.get("byteOffset", 0))
+	var length := _uint(view.get("byteLength"))
+	var stride := _uint(view.get("byteStride", n * width))
+	if view.get("buffer", 0) != 0 or base < 0 or offset < 0 or base + length > bin.size():
+		return r
+	if stride < n * width or stride > 252 or offset + (count - 1) * stride + n * width > length:
+		return r
+	if r.resize(count * n) != OK:
+		return PackedFloat32Array()
+	for i in count:
+		var start := base + i * stride + offset
+		for c in n:
+			var pos := start + c * width
+			var value := 0.0
+			match component:
+				5126: value = bin.decode_float(pos)
+				5125: value = bin.decode_u32(pos)
+				5123: value = bin.decode_u16(pos)
+				5121: value = bin.decode_u8(pos)
+			if not is_finite(value):
+				return PackedFloat32Array()
+			if normalized:
+				value /= 255.0 if width == 1 else 65535.0
+			r[i * n + c] = value
+	return r
 
 
 ## The mesh read, or false when the binary isn't one.
@@ -66,12 +117,24 @@ func read(glb: PackedByteArray) -> bool:
 		return false
 	var doc: Dictionary = parsed[0]
 	var bin: PackedByteArray = parsed[1]
-	var prims: Array = doc["meshes"][0]["primitives"]
+	var prims: Variant = _entry(doc.get("meshes"), 0).get("primitives")
+	if not positions.is_empty() or not prims is Array or prims.is_empty() or prims.size() > 256:
+		return false
 	for prim in prims:
-		_read_primitive(doc, bin, prim)
-	var skins: Array = doc.get("skins", [])
+		if not prim is Dictionary or not _read_primitive(doc, bin, prim):
+			return false
+	var skins: Variant = doc.get("skins", [])
+	if not skins is Array:
+		return false
+	if skins.is_empty() and targets.is_empty() and not has_joints:
+		var digest := HashingContext.new()
+		digest.start(HashingContext.HASH_SHA256)
+		digest.update(glb)
+		static_key = digest.finish().hex_encode()
 	if not skins.is_empty():
-		var m: PackedFloat32Array = _floats(doc, bin, int(skins[0]["inverseBindMatrices"]))[0]
+		var m := _floats(doc, bin, _entry(skins, 0).get("inverseBindMatrices"), "MAT4")
+		if m.is_empty():
+			return false
 		for b in m.size() / 16:
 			var o := b * 16  # (column-major: each column the basis's x, y, z, then the origin)
 			inverse_binds.append(Transform3D(Basis(Vector3(m[o], m[o + 1], m[o + 2]), Vector3(m[o + 4], m[o + 5], m[o + 6]), Vector3(m[o + 8], m[o + 9], m[o + 10])),
@@ -79,13 +142,28 @@ func read(glb: PackedByteArray) -> bool:
 	return true
 
 
-func _read_primitive(doc: Dictionary, bin: PackedByteArray, prim: Dictionary) -> void:
+func _read_primitive(doc: Dictionary, bin: PackedByteArray, prim: Dictionary) -> bool:
+	if prim.get("mode", 4) != 4 or not prim.get("attributes") is Dictionary:
+		return false
 	var at: Dictionary = prim["attributes"]
-	var p: PackedFloat32Array = _floats(doc, bin, int(at["POSITION"]))[0]
+	var p := _floats(doc, bin, at.get("POSITION"), "VEC3")
 	var verts := p.size() / 3
-	var nm: PackedFloat32Array = _floats(doc, bin, int(at["NORMAL"]))[0] if at.has("NORMAL") else PackedFloat32Array()
-	var t: PackedFloat32Array = _floats(doc, bin, int(at["TEXCOORD_0"]))[0] if at.has("TEXCOORD_0") else PackedFloat32Array()
-	var v: PackedFloat32Array = _floats(doc, bin, int(at["_VERT"]))[0] if at.has("_VERT") else PackedFloat32Array()
+	if verts == 0:
+		return false
+	var nm := _floats(doc, bin, at.get("NORMAL"), "VEC3", [5126], verts)
+	var t := _floats(doc, bin, at.get("TEXCOORD_0"), "VEC2", [5126, 5121, 5123], verts)
+	var chart := _floats(doc, bin, at.get("TEXCOORD_1"), "VEC2", [5126, 5121, 5123], verts)
+	var tangent := _floats(doc, bin, at.get("TANGENT"), "VEC4", [5126], verts)
+	var v := _floats(doc, bin, at.get("_VERT"), "SCALAR", [5126, 5125], verts)
+	if (at.has("NORMAL") and nm.is_empty()) or (at.has("TEXCOORD_0") and t.is_empty()):
+		return false
+	if (at.has("TEXCOORD_1") and chart.is_empty()) or (at.has("TANGENT") and tangent.is_empty()):
+		return false
+	if at.has("_VERT") and v.is_empty():
+		return false
+	var uv2 := PackedVector2Array()
+	if not chart.is_empty():
+		uv2.resize(verts)
 	var pos := PackedVector3Array()
 	var nrm := PackedVector3Array()
 	var uv := PackedVector2Array()
@@ -95,11 +173,22 @@ func _read_primitive(doc: Dictionary, bin: PackedByteArray, prim: Dictionary) ->
 	uv.resize(verts)
 	vof.resize(verts)
 	for i in verts:
+		if not chart.is_empty():
+			uv2[i] = Vector2(chart[i * 2], chart[i * 2 + 1])
+		if not tangent.is_empty() and absf(tangent[i * 4 + 3]) != 1.0:
+			return false
 		pos[i] = Vector3(p[i * 3], p[i * 3 + 1], p[i * 3 + 2])
 		nrm[i] = Vector3(nm[i * 3], nm[i * 3 + 1], nm[i * 3 + 2]) if nm.size() >= verts * 3 else Vector3.UP
 		uv[i] = Vector2(t[i * 2], t[i * 2 + 1]) if t.size() >= verts * 2 else Vector2.ZERO
-		vof[i] = int(v[i]) if v.size() >= verts else i
-	var idx: PackedFloat32Array = _floats(doc, bin, int(prim["indices"]))[0]
+		if not v.is_empty() and (v[i] < 0 or v[i] > 2147483647 or floorf(v[i]) != v[i]):
+			return false
+		vof[i] = int(v[i]) if not v.is_empty() else i
+	var idx: PackedFloat32Array = _floats(doc, bin, prim.get("indices"), "SCALAR", [5121, 5123, 5125])
+	if idx.is_empty() or idx.size() % 3 != 0:
+		return false
+	for index in idx:
+		if index >= verts:
+			return false
 	var cw := PackedInt32Array()
 	var ccw := PackedInt32Array()
 	cw.resize(idx.size())
@@ -114,30 +203,44 @@ func _read_primitive(doc: Dictionary, bin: PackedByteArray, prim: Dictionary) ->
 	positions.append(pos)
 	normals.append(nrm)
 	uvs.append(uv)
+	uv2s.append(uv2)
+	tangents.append(tangent)
+	if not prim.get("extras", {}) is Dictionary:
+		return false
 	indices.append(cw)
 	gltf_tris.append(ccw)
 	vertex_of.append(vof)
 	normal_group.append(_normal_groups(vof, nrm))
 	var extras: Dictionary = prim.get("extras", {})
-	slots.append(int(extras.get("slot", slots.size())))
-	_read_skin_and_targets(doc, bin, prim, at, verts)
+	var slot := _uint(extras.get("slot", slots.size()))
+	if slot < 0 or slot > 2147483647:
+		return false
+	slots.append(slot)
+	return _read_skin_and_targets(doc, bin, prim, at, verts)
 
 
 ## Round 378: a primitive's joints and weights, and its morph targets' offsets.
-func _read_skin_and_targets(doc: Dictionary, bin: PackedByteArray, prim: Dictionary, at: Dictionary, verts: int) -> void:
+func _read_skin_and_targets(doc: Dictionary, bin: PackedByteArray, prim: Dictionary, at: Dictionary, verts: int) -> bool:
 	var jt := PackedInt32Array()
 	var wt := PackedFloat32Array()
-	if at.has("JOINTS_0") and at.has("WEIGHTS_0"):
-		var jf: PackedFloat32Array = _floats(doc, bin, int(at["JOINTS_0"]))[0]
+	if at.has("JOINTS_0") or at.has("WEIGHTS_0"):
+		var jf: PackedFloat32Array = _floats(doc, bin, at.get("JOINTS_0"), "VEC4", [5121, 5123], verts)
+		wt = _floats(doc, bin, at.get("WEIGHTS_0"), "VEC4", [5126], verts)
+		if jf.is_empty() or wt.is_empty():
+			return false
+		has_joints = true
 		jt.resize(jf.size())
 		for i in jf.size():
 			jt[i] = int(jf[i])
-		wt = _floats(doc, bin, int(at["WEIGHTS_0"]))[0]
 	joints.append(jt)
 	weights.append(wt)
-	var list: Array = prim.get("targets", [])
+	var list: Variant = prim.get("targets", [])
+	if not list is Array or (positions.size() > 1 and targets.size() != list.size()):
+		return false
 	for t in list.size():
-		var d: PackedFloat32Array = _floats(doc, bin, int(list[t]["POSITION"]))[0]
+		var d: PackedFloat32Array = _floats(doc, bin, _entry(list, t).get("POSITION"), "VEC3", [5126], verts)
+		if d.is_empty():
+			return false
 		var offs := PackedVector3Array()
 		offs.resize(verts)
 		for i in verts:
@@ -145,6 +248,7 @@ func _read_skin_and_targets(doc: Dictionary, bin: PackedByteArray, prim: Diction
 		if targets.size() <= t:
 			targets.append([])
 		targets[t].append(offs)
+	return true
 
 
 ## Each vertex's group: the first vertex with its mesh vertex and its normal (a split by UV alone stays smooth across;
@@ -182,6 +286,10 @@ func build(shape_names: Array = []) -> ArrayMesh:
 		arrays[Mesh.ARRAY_VERTEX] = positions[s]
 		arrays[Mesh.ARRAY_NORMAL] = normals[s]
 		arrays[Mesh.ARRAY_TEX_UV] = uvs[s]
+		if not uv2s[s].is_empty():
+			arrays[Mesh.ARRAY_TEX_UV2] = uv2s[s]
+		if not tangents[s].is_empty():
+			arrays[Mesh.ARRAY_TANGENT] = tangents[s]
 		arrays[Mesh.ARRAY_INDEX] = indices[s]
 		if s < joints.size() and joints[s].size() == positions[s].size() * 4:  # (round 378: the skin's four joints and weights)
 			arrays[Mesh.ARRAY_BONES] = joints[s]
@@ -196,8 +304,11 @@ func build(shape_names: Array = []) -> ArrayMesh:
 				p[i] += offs[i]
 			shape[Mesh.ARRAY_VERTEX] = p
 			shape[Mesh.ARRAY_NORMAL] = normals[s]
+			if not tangents[s].is_empty():
+				shape[Mesh.ARRAY_TANGENT] = tangents[s]
 			shapes.append(shape)
 		mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays, shapes)
+	pending_mesh = weakref(mesh) if not static_key.is_empty() else null
 	return mesh
 
 
@@ -205,16 +316,27 @@ func build(shape_names: Array = []) -> ArrayMesh:
 ## out again: false when a vertex names a mesh vertex the deform doesn't have.
 func deform(data: PackedByteArray) -> bool:
 	var count := data.size() / 12
+	if data.size() % 12 != 0:
+		return false
+	for offset in range(0, data.size(), 4):
+		if not is_finite(data.decode_float(offset)):
+			return false
+	for surface in vertex_of:
+		for vertex in surface:
+			if vertex < 0 or vertex >= count:
+				return false
+	static_key = ""
+	pending_mesh = null
 	for s in positions.size():
 		var pos: PackedVector3Array = positions[s]
 		var vof: PackedInt32Array = vertex_of[s]
 		for i in vof.size():
 			var v := vof[i]
-			if v < 0 or v >= count:
-				return false
 			pos[i] = Vector3(data.decode_float(v * 12), data.decode_float(v * 12 + 4), data.decode_float(v * 12 + 8))
 		positions[s] = pos
 		normals[s] = _smooth_normals(s)
+		if not tangents[s].is_empty():
+			_update_tangents(s)
 	return true
 
 
@@ -238,3 +360,41 @@ func _smooth_normals(s: int) -> PackedVector3Array:
 		var g := sum[groups[i]]
 		out[i] = g.normalized() if g.length_squared() > 1e-20 else normals[s][i]
 	return out
+
+
+# A deform changes the tangent plane. Accumulate the U derivative only across
+# identical corners, then project onto the new plane. Keep the supplied W.
+func _update_tangents(s: int) -> void:
+	var pos := positions[s]
+	var uv := uvs[s]
+	var tris := gltf_tris[s]
+	var directions := PackedVector3Array()
+	directions.resize(pos.size())
+	for t in range(0, tris.size(), 3):
+		var a := tris[t]
+		var b := tris[t + 1]
+		var c := tris[t + 2]
+		var u := uv[b] - uv[a]
+		var v := uv[c] - uv[a]
+		var determinant := u.cross(v)
+		if absf(determinant) <= 1e-12:
+			continue
+		var direction := ((pos[b] - pos[a]) * v.y - (pos[c] - pos[a]) * u.y) / determinant
+		for corner in [a, b, c]:
+			directions[corner] += direction
+	var values := tangents[s]
+	for i in pos.size():
+		var normal := normals[s][i].normalized()
+		if normal.is_zero_approx():
+			continue
+		var axis := directions[i].slide(normal)
+		var k := i * 4
+		if axis.length_squared() <= 1e-20:
+			axis = Vector3(values[k], values[k + 1], values[k + 2]).slide(normal)
+		if axis.length_squared() <= 1e-20:
+			axis = Vector3.RIGHT.slide(normal) if absf(normal.x) < 0.9 else Vector3.UP.slide(normal)
+		axis = axis.normalized()
+		values[k] = axis.x
+		values[k + 1] = axis.y
+		values[k + 2] = axis.z
+	tangents[s] = values
