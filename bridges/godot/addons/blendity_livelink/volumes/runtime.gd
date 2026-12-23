@@ -90,6 +90,10 @@ func _enter(rid: RID, body: Node3D, other: int, local: int, area: Area3D) -> voi
 	while actor and not actor.is_in_group("blendity_actor"):
 		actor = actor.get_parent()
 	if not actor:
+		# Floors and walls often intersect sensors. AnimatableBody3D inherits
+		# StaticBody3D but still participates as a moving actor.
+		if body is StaticBody3D and not body is AnimatableBody3D:
+			return
 		actor = body
 	var ids := []
 	for id in refs:

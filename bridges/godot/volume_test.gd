@@ -26,7 +26,39 @@ func box(parent: Node3D, x: float, size: float) -> CollisionShape3D:
 	return shape
 
 
+func check_actor_fallback() -> void:
+	var scene := Node3D.new()
+	var area := Area3D.new()
+	box(area, 0, 6).set_meta("blendity_volume_members", {"2": ["1"]})
+	scene.add_child(area)
+	scene.set_meta("blendity_volume_groups", {"2": {"group":"2", "enabled":true, "actors":true,
+		"mask":1, "members":[{"id":"1","enabled":true}]}})
+	var parent := Node3D.new()
+	parent.add_to_group("blendity_actor")
+	scene.add_child(parent)
+	var wall := StaticBody3D.new()
+	var tagged := StaticBody3D.new()
+	tagged.add_to_group("blendity_actor")
+	var child := StaticBody3D.new()
+	var moving := AnimatableBody3D.new()
+	var player := CharacterBody3D.new()
+	for body in [wall, tagged, child, moving, player]:
+		box(body, 0, 0.2)
+		(parent if body == child else scene).add_child(body)
+	var runtime := Runtime.new()
+	scene.add_child(runtime)
+	var entered := []
+	runtime.group_entered.connect(func(_id, actor): entered.append(actor))
+	add_child(scene)
+	await settle()
+	check(area.overlaps_body(wall) and not entered.has(wall), "ignore overlapping static architecture")
+	check(entered.has(tagged) and entered.has(parent) and not entered.has(child), "explicit static actors")
+	check(entered.has(moving) and entered.has(player) and entered.size() == 4, "moving actor fallback")
+	scene.free()
+
+
 func _ready() -> void:
+	await check_actor_fallback()
 	var scene := Node3D.new()
 	var runtime := Runtime.new()
 	var actor := Node3D.new()

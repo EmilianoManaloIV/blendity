@@ -44,3 +44,7 @@ Keep this spec and its changelog fragment current. Hand off integration and user
 ## Implementation and verification plan
 
 Use the persisted Live Link root and shape metadata from 1046. Reduce Area3D body shape contacts by numeric group ID and logical actor at physics boundaries. Emit typed enter, stay, exit and cancellation signals. A missing last sensor cancels. Scene teardown restores owned channels. Match version-one effects by explicit local key and purpose. Duplicate camera environments only while active and use named project audio buses. Exercise two shapes, adjacent sensors, teleport, disabled or missing metadata, unload, local isolation and baseline restoration in volume_test.gd under headless Godot. Request exported and joined checks from Hub. Independent test engineer and reviewer follow implementation.
+
+## Joined Freight receiver review
+
+Untagged StaticBody3D architecture must not count as gameplay actors when it intersects a received trigger. Preserve AnimatableBody3D and other moving body fallbacks and honor an explicit blendity_actor group on a static body or ancestor. Check actual overlapping bodies in headless Godot and replay the transferred Freight scene to verify the 48 crossings.
