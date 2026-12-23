@@ -17,6 +17,7 @@
 #include <limits>
 #include "../scene/colliders.h"
 #include "ac123/controller.h"
+#include "vg124/integration.h"
 
 #include "../research/sketch_lift.h"
 #include <cstdlib>
@@ -862,6 +863,10 @@ enum class CollisionType { Trigger, Primitive, Mesh, Bounds };
 class Editor {
   friend class ac123::Controller;
   ac123::Controller auto_colliders_;
+  vg124::EditorState volumes_;
+  friend vg124::EditorState &vg124::editor_state(Editor &);
+  friend void vg124::open_editor(Editor &, vg124::EditorPage, vg124::GroupId);
+  friend void vg124::close_editor(Editor &);
   friend struct NoticeTests;
   friend struct RenderStatusTests;
   friend struct GpuViewOpenTests;
@@ -1522,6 +1527,13 @@ class Editor {
   void step_frame_headless(std::vector<platform::Event> events = {});
   const Image &framebuffer() const { return fb_; }
   Scene &scene() { return *scene_; }
+  const std::vector<uint64_t> &volume_selection() const { return selection_; }
+  bool volume_editable() const { return !playing_ && !edit_mode_ && notice_context(nullptr).writable; }
+  uint64_t volume_revision() const { return notice_revision_; }
+  void volume_commit(const std::string &label) {
+    mark_changed(label);
+    commit_undo();
+  }
   /* Runs a console command (also used by --headless-screenshot and tests). */
   void command(const std::string &c) { run_console_command(c); }
   Recti scene_view_rect() const { return scene_rect_; }  // tests drive the Scene view with mouse events

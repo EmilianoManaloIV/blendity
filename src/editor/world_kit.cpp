@@ -461,6 +461,7 @@ void Editor::draw_compound_tools(GameObject &g, ui::Layout &lay) {
       u.push_id("advanced");
       const auto before = controller.overlay.mode;
       const bool visible = controller.overlay.visible;
+      if (u.button(lay.row(), "Select Volumes")) vg124::open_editor(*this, vg124::EditorPage::Pick);
       ac123::draw_inspector(*this, u, lay, g.id, compound_index_);
       if (before != controller.overlay.mode || visible != controller.overlay.visible) invalidate_wires();
       u.pop_id();

@@ -1792,6 +1792,7 @@ void Editor::draw_inspector(const Recti &r) {
    * between) is dropped rather than kept for later. */
   if (inspector_action_.obj && u.frame_number() > inspector_action_.frame + 2) inspector_action_ = {};
   expire_field_reset();
+  if (volumes_.open) return vg124::draw_editor(*this, u, r);
   GameObject *g = inspector_object();
   if (!g) {
     /* Project file selected? Show file info, like Unity's asset inspector. */
@@ -2730,6 +2731,7 @@ void Editor::draw_inspector(const Recti &r) {
     }
     (void)add_id;
   });
+  if (u.button(lay.row(), "Volume Groups")) vg124::open_editor(*this);
   const auto targets = inspector_lock_ || g != active_object() || playing_ || edit_mode_ ?
                        BlockoutColliderSelection{} : blockout_collider_selection(multi);
   if ((targets.redirected || g->mesh_filter() || g->get<CompoundColliderComponent>() || g->get<ColliderComponent>()) &&

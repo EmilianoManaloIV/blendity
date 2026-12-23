@@ -3,6 +3,7 @@
 // tool is reachable from (task 0177: moved out of editor.cpp as they were).
 #include "../scene/curve.h"
 #include "editor.h"
+#include "vg124/manifest.h"
 #include "scene_splats.h"
 #include "../core/allocator.h"
 #include "learn.h"
@@ -30,7 +31,7 @@
 
 namespace bl {
 
-static const char *const kConsoleCommands[] = {"board", "paper", "sketch", "sketchguide", "sketchstroke", "sketchcanvas", "sketchlift", "sketchline", "sketchcircle", "sketchbuild", "sketchproject", "sketchtrace", "activecamera", "ai", "aimlight", "alignview", "alltools", "anim", "animemat", "applymods", "armature", "assignmat", "assist", "autopose", "autorig", "autosmooth", "avatar", "bake", "bakedialog", "baketex", "bench", "benchscene", "bevelprofile", "body", "bone", "boolean", "budget", "camera", "camerapreview", "clear", "clearguides", "component", "create", "curve", "customnormals", "delete", "deleteasset", "deletemat", "develop", "device", "dock", "draw", "drawfillet", "drawmode", "drawpoint", "drawproject", "droponsurface", "duplicate", "edit", "editop", "edittool", "engine", "esel", "export", "exportoptions", "facemat", "facenormals", "favorite", "feel", "filter", "filters", "fk", "flatten", "focus", "fps", "fsel", "gpu", "guide", "guides", "guidesfromedges", "hair", "help", "hs", "ik", "import", "insetmode", "inspector", "jobs", "join", "keymap", "layout", "layoutguide", "lesson", "libs", "lighting", "livelink", "loopcuts", "manual", "matdelete", "material", "matset", "meshdeform", "meshmaps", "meshop", "mkfolder", "moonray", "motioncheck", "moveasset", "navbuttons", "newmat", "newscene", "newslotmat", "newtex", "ngon", "origin", "overlaps", "overlay", "paint", "palette", "panel", "pickfocus", "pilot", "play", "points", "position", "preferences", "preview", "probes", "proportional", "pushpull", "quality", "quickmenu", "raster", "redo", "redraw", "references", "refimage", "removeslot", "removeunusedslots", "renameasset", "render", "renderanim", "rendersequence", "report", "research", "rig", "samples", "saverender", "scale", "scatter", "screenshot", "sculpt", "seam", "select", "selectadd", "selectall", "separate", "seq", "set", "set_extrude_individual", "settex", "shading", "shape", "shortcut", "skin", "smat", "smooth", "spring", "stats", "stop", "stress", "strokeobj", "subdivide", "surface", "surfacealign", "tabletmode", "tabs", "texdelete", "texlayer", "texlist", "texture", "theme", "threads", "toast", "tool", "toonstyle", "ui", "undo", "unity", "update", "uv", "uvsel", "uvxf", "vgroup", "viewport", "views", "viewscale", "viewshape", "visemes", "vsel", "walk", "weightpaint", "wheel", "where", "perf", "window", "world", "wpautomask", "wpbrush", "wpclean", "wpfalloff", "wpfront", "wpmirror", "wpnormalize", "wpstroke", "zfight", "new", "open", "save", "rotate", "vr", "blockout", "pointcloud", "splat", "snap", "vpaint", "vpbrush", "vpblend", "vpcolor", "vpset", "vpautomask", "vpstroke", "colorattr", "brush", "pose"};
+static const char *const kConsoleCommands[] = {"volume_groups", "board", "paper", "sketch", "sketchguide", "sketchstroke", "sketchcanvas", "sketchlift", "sketchline", "sketchcircle", "sketchbuild", "sketchproject", "sketchtrace", "activecamera", "ai", "aimlight", "alignview", "alltools", "anim", "animemat", "applymods", "armature", "assignmat", "assist", "autopose", "autorig", "autosmooth", "avatar", "bake", "bakedialog", "baketex", "bench", "benchscene", "bevelprofile", "body", "bone", "boolean", "budget", "camera", "camerapreview", "clear", "clearguides", "component", "create", "curve", "customnormals", "delete", "deleteasset", "deletemat", "develop", "device", "dock", "draw", "drawfillet", "drawmode", "drawpoint", "drawproject", "droponsurface", "duplicate", "edit", "editop", "edittool", "engine", "esel", "export", "exportoptions", "facemat", "facenormals", "favorite", "feel", "filter", "filters", "fk", "flatten", "focus", "fps", "fsel", "gpu", "guide", "guides", "guidesfromedges", "hair", "help", "hs", "ik", "import", "insetmode", "inspector", "jobs", "join", "keymap", "layout", "layoutguide", "lesson", "libs", "lighting", "livelink", "loopcuts", "manual", "matdelete", "material", "matset", "meshdeform", "meshmaps", "meshop", "mkfolder", "moonray", "motioncheck", "moveasset", "navbuttons", "newmat", "newscene", "newslotmat", "newtex", "ngon", "origin", "overlaps", "overlay", "paint", "palette", "panel", "pickfocus", "pilot", "play", "points", "position", "preferences", "preview", "probes", "proportional", "pushpull", "quality", "quickmenu", "raster", "redo", "redraw", "references", "refimage", "removeslot", "removeunusedslots", "renameasset", "render", "renderanim", "rendersequence", "report", "research", "rig", "samples", "saverender", "scale", "scatter", "screenshot", "sculpt", "seam", "select", "selectadd", "selectall", "separate", "seq", "set", "set_extrude_individual", "settex", "shading", "shape", "shortcut", "skin", "smat", "smooth", "spring", "stats", "stop", "stress", "strokeobj", "subdivide", "surface", "surfacealign", "tabletmode", "tabs", "texdelete", "texlayer", "texlist", "texture", "theme", "threads", "toast", "tool", "toonstyle", "ui", "undo", "unity", "update", "uv", "uvsel", "uvxf", "vgroup", "viewport", "views", "viewscale", "viewshape", "visemes", "vsel", "walk", "weightpaint", "wheel", "where", "perf", "window", "world", "wpautomask", "wpbrush", "wpclean", "wpfalloff", "wpfront", "wpmirror", "wpnormalize", "wpstroke", "zfight", "new", "open", "save", "rotate", "vr", "blockout", "pointcloud", "splat", "snap", "vpaint", "vpbrush", "vpblend", "vpcolor", "vpset", "vpautomask", "vpstroke", "colorattr", "brush", "pose"};
 // (The names above: the sketch families dispatched before the chain, then this file's `c == "..."` cases as generated by
 // round 280's patch; regenerate when commands change - nothing checks the list against the dispatcher yet.)
 
@@ -1385,6 +1386,41 @@ void Editor::run_console_command(const std::string &line) {
     }
     if (!bench_scene(which))
       Log::warn("benchscene sphere50k|sphere500k|million|cubes10k|cubes50k|keyed1k|worldlike|avatarlike|avatarworld|blockout [400] (and the quick ones: worldlikequick, avatarlikequick, avatarworldquick): the scenes tools/bench_blender.py --parity-ui builds (and round 433's 50,000 cubes)");
+    return;
+  }
+  if (c == "volume_groups") {
+    using Page = vg124::EditorPage;
+    const auto action = to_lower(arg(1, "browser"));
+    if (action == "manifest_export" || action == "manifest_preview") {
+      const auto args = split_quoted(line);
+      if (args.size() != 3 || args[2].empty() || std::count(line.begin(), line.end(), '"') % 2)
+        return Log::warn("Expected one .vgmanifest path. Quote paths containing spaces.");
+      const auto objects = vg124::manifest_meshes(*scene_);
+      if (action == "manifest_export") {
+        if (vg124::export_manifest(*scene_, objects, args[2])) Log::info("Volume manifest exported.");
+        else Log::warn("Volume manifest export failed.");
+      }
+      else {
+        const auto report = vg124::preview_manifest(args[2], objects);
+        Log::info("Volume manifest valid=%s owners=%zu issues=%zu", report.valid ? "yes" : "no",
+                  report.owners.size(), report.issues.size());
+        for (const auto &issue : report.issues) Log::warn("%s", issue.c_str());
+      }
+      return;
+    }
+    if (t.size() > 2) return Log::warn("Expected one Volume Groups action.");
+    if (action == "browser") vg124::open_editor(*this);
+    else if (action == "manage") vg124::open_editor(*this, Page::Manage);
+    else if (action == "inspector") vg124::open_editor(*this, Page::Inspector);
+    else if (action == "trace") vg124::open_editor(*this, Page::Trace);
+    else if (action == "pick") vg124::open_editor(*this, Page::Pick);
+    else if (action == "generate") vg124::open_editor(*this, Page::Generate);
+    else if (action == "close") vg124::close_editor(*this);
+    else if (action == "overlay") {
+      volumes_.overlay = !volumes_.overlay;
+      ui_.redraw = true;
+    }
+    else Log::warn("volume_groups [browser|manage|inspector|trace|pick|generate|overlay|close]");
     return;
   }
   if (c == "manual") {

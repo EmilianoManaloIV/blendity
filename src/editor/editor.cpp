@@ -3,6 +3,7 @@
 #include "../scene/unity_scene.h"
 #include "../scene/budget.h"
 #include "editor.h"
+#include "../scene/vg124/runtime.h"
 #include "../core/project_files.h"
 #include "editor_collaboration.h"
 #include "../core/collab_project.h"
@@ -632,6 +633,21 @@ void Editor::process_events(std::vector<Event> &events) {
   if (in.key_down[KEY_SHIFT]) in.mods |= MOD_SHIFT;
   if (in.key_down[KEY_CTRL]) in.mods |= MOD_CTRL;
   if (in.key_down[KEY_ALT]) in.mods |= MOD_ALT;
+
+  // Both main and detached Inspectors reach here before focus navigation consumes Escape.
+  if (volumes_.open && in.key_pressed[KEY_ESCAPE] && !ui_.wants_keyboard() && !ui_.any_popup_open() &&
+      !ui_.any_active() && !modal_.active && dialog_ == Dialog::None && capturing_binding_.empty()) {
+    const auto *leaf = dock_find(WindowKind::Inspector);
+    const Recti focus = ui_.focus_rect();
+    if (leaf && leaf->active >= 0 && leaf->active < (int)leaf->tabs.size() &&
+        leaf->tabs[leaf->active] == WindowKind::Inspector &&
+        (focus.empty() ? focused_ == WindowKind::Inspector : leaf->rect.contains(focus.x, focus.y))) {
+      in.key_pressed[KEY_ESCAPE] = false;
+      vg124::close_editor(*this);
+      const auto area = window_rects_.find(WindowKind::Inspector);
+      if (area != window_rects_.end()) ui_.focus_first_in(area->second);
+    }
+  }
 }
 
 void Editor::apply_ui_scale() {
@@ -741,6 +757,7 @@ void Editor::frame_body(std::vector<Event> &events) {
       ctx.dt = dt;
       ctx.key_down = [this](int k) { return (focused_ == WindowKind::Game || scene_hovered_ == false) && !ui_.wants_keyboard() && key_down_any(k); };
       scene_->update(ctx);
+      vg124::capture_trace(*scene_, volumes_.trace);
       play_dt = dt;
       step_requested_ = false;
     }
@@ -1594,6 +1611,7 @@ void Editor::draw_menubar(const Recti &r) {
   });
   u.popup(u.id("Window"), u.px(250), [this] {
     auto &u = ui_;
+    if (u.menu_item("Volume Groups", nullptr, volumes_.open)) vg124::open_editor(*this);
     for (int k = 0; k < (int)WindowKind::Count; k++)
       if ((WindowKind)k != WindowKind::Research &&  // retired (task 0034): papers are cited in Learn > References
           u.menu_item(window_title((WindowKind)k), key(module_of((WindowKind)k).shortcut).c_str(), dock_find_anywhere((WindowKind)k) != nullptr, true, window_icon((WindowKind)k)))
@@ -2184,6 +2202,9 @@ void Editor::dock_remove(WindowKind k) {
   DockNode *leaf = dock_find(k);
   if (!leaf) return;
   auto it = std::find(leaf->tabs.begin(), leaf->tabs.end(), k);
+  // Moving a tab also removes it from its old leaf. Only a close dismisses the preview.
+  if (k == WindowKind::Inspector && std::find(tab_close_queue_.begin(), tab_close_queue_.end(), k) != tab_close_queue_.end())
+    vg124::close_editor(*this);
   int idx = (int)(it - leaf->tabs.begin());
   leaf->tabs.erase(it);
   if (leaf->active >= idx) leaf->active = std::max(0, leaf->active - 1);
@@ -2698,6 +2719,9 @@ void Editor::restore_state(UndoState s, std::vector<UndoState> &into, const char
   else cur.bytes -= std::min(cur.bytes, s.selection.capacity() * sizeof(uint64_t));
   into.push_back(std::move(cur));
   if (&into == &undo_) trim_undo();
+  vg124::cancel_pick(volumes_.pick);
+  vg124::cancel_generate(volumes_.generate);
+  ++notice_revision_;
   scene_ = std::move(s.scene);
   // Undo and Redo restore components, but the Rigging window keeps its pending choices.
   for (auto &row : spring_.found) {
@@ -2759,6 +2783,9 @@ void Editor::redo() {
 void Editor::reset_scene_history() {
   applied_meshes_.clear();
   auto_colliders_.reset_document();
+  vg124::cancel_pick(volumes_.pick);
+  vg124::cancel_generate(volumes_.generate);
+  volumes_ = {};
   spring_ = SpringView{};  // New and Open can reuse the previous scene's bone IDs.
   stable_ = scene_->clone();
   undo_.clear();
@@ -5425,6 +5452,9 @@ void Editor::enter_play() {
   blockout_jobs_wait();  // (round 477: physics reads the mesh the pieces make now; nothing rebuilds while playing)
   commit_undo();
   auto_colliders_.cancel();
+  vg124::cancel_pick(volumes_.pick);
+  vg124::cancel_generate(volumes_.generate);
+  volumes_.trace = {};
   play_backup_ = scene_->clone();
   spring::reset(*scene_);  // (the springs start from the pose Play starts in)
   play_ground_ = assist_on(Assist::Locomotion) ? locomotion::ground_for(*scene_) : GroundGrid();
@@ -5446,6 +5476,7 @@ void Editor::exit_play() {
   playing_ = false;
   paused_ = false;
   render_job_wait("Play ended");  // (round 412: a render of the played scene)
+  vg124::stop_volumes(*scene_);
   scene_ = std::move(play_backup_);
   auto_colliders_.cancel();
   stable_ = scene_->clone();

@@ -14,6 +14,7 @@
 #include "editor.h"
 #include "scene_splats.h"
 #include "ac123/overlay.h"
+#include "vg124/overlay.h"
 #include "../core/profiling.h"
 
 #include "../core/core.h"
@@ -174,6 +175,8 @@ void Editor::draw_scene_view(const Recti &r) {
     draw_guides(view);
     draw_zfight_overlay(view);
     draw_overlap_overlay(view);
+    if (volumes_.overlay)
+      vg124::draw_overlay(u.canvas, u.font, view, scene_r3d_, *scene_, volumes_.floor_filter, volumes_.floor_y, &volumes_.browser);
     const auto &controller = auto_colliders();
     if (controller.overlay.mode != ac123::OverlayMode::Off) {
       if (GameObject *owner = active_object()) {
