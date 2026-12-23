@@ -9,6 +9,8 @@
 #include "../core/json.h"
 #include "scene.h"
 
+#include <map>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -21,6 +23,7 @@ struct SnapshotObject {
   bool has_light = false, has_camera = false, has_transform = false;
   Json light, camera;        // (Live Link's light and camera messages' fields)
   Transform transform;       // (world, Blendity's axes: left-handed, Y up, +Z forward, metres)
+  vg124::OwnerId volume_owner = 0;
 };
 
 struct Snapshot {
@@ -29,10 +32,14 @@ struct Snapshot {
   std::string name, model;
   Quat model_rotation;  // (the turn from the model's import frame to the snapshot's: Unreal's FBX, 90 degrees about Y)
   std::vector<SnapshotObject> objects;
+  std::shared_ptr<const Scene> volumes;  // Optional registry only, without imported geometry.
 };
 
 /* snapshot.json's text read; false (and why) when it isn't one. */
 bool read_snapshot(const std::string &text, Snapshot &out, std::string &why);
+/* Map source owner IDs to the actual imported objects, never by display name. */
+bool apply_snapshot_volumes(const Snapshot &snapshot, Scene &scene,
+                            const std::map<vg124::OwnerId, vg124::OwnerId> &owners, std::string &why);
 /* The engine a snapshot came from ("Unreal", "Blender"): its source's first word. */
 std::string snapshot_engine(const Snapshot &s);
 

@@ -4,6 +4,7 @@
 // (blender/source/blender/blenloader/intern/writefile.cc) and
 // blender/source/blender/io/wavefront_obj.
 #include "scene.h"
+#include "vg124/save.h"
 #include "pointcloud.h"  // (round 530, ADR 0147: the point clouds' datablocks)
 #include "spring_bones.h"
 #include "unity_scene.h"  // (round 455: Light Probe Groups kept as Engine Components)
@@ -756,6 +757,9 @@ std::string save_scene_text(const Scene &scene) {
   os.s.reserve(1 << 16);
   os << "blendity_scene 1\n";
   os << "scene " << quote(scene.name) << "\n";
+  const auto volumes = vg124::save_volumes(scene);
+  if (volumes == "invalid") return {};
+  if (!volumes.empty()) os << "volume_groups " << volumes << "\n";
   {
     /* World and render settings, written with the same reflection as components. */
     std::unordered_map<const Mesh *, int> none;
@@ -1154,6 +1158,7 @@ bool load_scene_text(const std::string &text, Scene &scene, std::string &error) 
   int lineno = 1;
   GameObject *cur = nullptr;
   Component *comp = nullptr;
+  bool volumes_seen = false, invalid_object_ids = false;
   bool compound_block = false;
   MaterialPtr pending_mat;
   std::function<void(Reflector &)> pending_block;
@@ -1216,7 +1221,15 @@ bool load_scene_text(const std::string &text, Scene &scene, std::string &error) 
       rr = std::make_unique<ReadReflector>(meshes, &materials);
       continue;
     }
-    if (k == "scene" && t.size() >= 2) fresh.name = t[1];
+    if (k == "volume_groups") {
+      if (volumes_seen || t.size() != 2 || t[1].empty() || line.find('"') != std::string_view::npos) {
+        error = "Invalid volume_groups record at line " + std::to_string(lineno);
+        return false;
+      }
+      volumes_seen = true;
+      if (!vg124::load_volumes(t[1], fresh, error)) return false;
+    }
+    else if (k == "scene" && t.size() >= 2) fresh.name = t[1];
     else if (k == "environment" && t.size() >= 10) {
       auto f = [&](int i) { return std::strtof(t[i].c_str(), nullptr); };
       fresh.environment.sky = {f(1), f(2), f(3)};
@@ -1540,7 +1553,11 @@ bool load_scene_text(const std::string &text, Scene &scene, std::string &error) 
       pc->touch();
       clouds[id] = pc;
     }
-    else if (k == "object" && t.size() >= 5) {
+    else if (k == "object" && t.size() < 5) invalid_object_ids = true;
+    else if (k == "object") {
+      // The registry may come after the objects. Preserve the legacy reader for files without one.
+      vg124::OwnerId owner;
+      if (!vg124::parse_id(t[1], owner) || fresh.find(owner)) invalid_object_ids = true;
       uint64_t id = std::strtoull(t[1].c_str(), nullptr, 10), pid = std::strtoull(t[2].c_str(), nullptr, 10);
       auto go = std::make_unique<GameObject>();
       go->name = t[3];
@@ -1608,6 +1625,10 @@ bool load_scene_text(const std::string &text, Scene &scene, std::string &error) 
   }
   if (compound_block) {
     error = "Unterminated compound collider";
+    return false;
+  }
+  if (volumes_seen && invalid_object_ids) {
+    error = "Malformed or duplicate object ID in a scene with Volume Groups";
     return false;
   }
   fresh.path = scene.path;
@@ -2356,6 +2377,7 @@ bool scene_compression_available() {
 
 std::string scene_file_bytes(const Scene &scene) {
   std::string text = save_scene_text(scene);
+  if (text.empty()) return {};
 #ifdef BL_WITH_ZSTD
   if (scene.compress) {
     /* Level 3, as Blender's writefile.cc (ZSTD_COMPRESSION_LEVEL). */
@@ -2371,7 +2393,8 @@ std::string scene_file_bytes(const Scene &scene) {
 }
 
 bool save_scene(const Scene &scene, const std::string &path) {
-  return fs::write_file(path, scene_file_bytes(scene));
+  const auto bytes = scene_file_bytes(scene);
+  return !bytes.empty() && fs::write_file(path, bytes);
 }
 
 static bool read_scene_file(const std::string &path, std::string &text, bool &compressed, std::string &error) {

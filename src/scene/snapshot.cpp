@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Send to Blendity's snapshot.json (round 374, task 0351): see snapshot.h.
 #include "snapshot.h"
+#include "vg124/save.h"
+
+#include <set>
 
 #include "../core/core.h"
 
@@ -46,10 +49,23 @@ bool read_transform(const Json &t, Transform &out) {
 
 }  // namespace
 
-bool read_snapshot(const std::string &text, Snapshot &out, std::string &why) {
+bool read_snapshot(const std::string &text, Snapshot &destination, std::string &why) {
+  Snapshot out;
   JsonParser p{text.data(), text.data() + text.size()};
   const Json j = p.value();
-  if (!p.ok || j.type != Json::Obj || j["snapshot"].integer(0) != 1) return why = "not a Blendity snapshot (snapshot.json with \"snapshot\": 1)", false;
+  // JsonParser can reach EOF just after an object separator without flagging an error.
+  if (p.p == text.data() || p.p[-1] != '}') return why = "incomplete snapshot object", false;
+  p.ws();
+  if (!p.ok || p.p != p.e || j.type != Json::Obj || j["snapshot"].number() != 1) return why = "not a Blendity snapshot (snapshot.json with \"snapshot\": 1)", false;
+  for (const auto &[key, data] : j.obj) {
+    if (key != "volume_groups") continue;
+    if (out.volumes || data.type != Json::Str || data.str.empty()) return why = "invalid snapshot volume_groups", false;
+    auto registry = std::make_shared<Scene>();
+    if (!vg124::load_volumes(data.str, *registry, why)) return false;
+    out.volumes = std::move(registry);
+  }
+  if (out.volumes && j["objects"].size() > Snapshot::kMaxObjects) return why = "too many snapshot objects for volume remap", false;
+  std::set<vg124::OwnerId> owners;
   out.source = j["source"].str, out.name = j["name"].str, out.model = j["model"].str;
   if (out.model.empty() || out.model.find("..") != std::string::npos || out.model.find_first_of("/\\:") != std::string::npos)
     return why = "its model isn't a file beside snapshot.json", false;  // (only a name: nothing outside the folder)
@@ -59,6 +75,11 @@ bool read_snapshot(const std::string &text, Snapshot &out, std::string &why) {
   for (const Json &o : j["objects"].arr) {
     if (out.objects.size() >= Snapshot::kMaxObjects) break;
     SnapshotObject s;
+    for (const auto &[key, value] : o.obj) {
+      if (key != "volume_owner") continue;
+      if (s.volume_owner || !vg124::parse_id(value.str, s.volume_owner) || !owners.insert(s.volume_owner).second)
+        return why = "invalid or repeated snapshot volume_owner", false;
+    }
     s.name = o["name"].str, s.path = o["path"].str.empty() ? s.name : o["path"].str, s.engine_class = o["class"].str;
     for (const auto &[k, v] : o["props"].obj) s.props += k + " = " + value_text(v) + "\n";
     s.has_light = o["light"].type == Json::Obj, s.light = o["light"];
@@ -67,7 +88,14 @@ bool read_snapshot(const std::string &text, Snapshot &out, std::string &why) {
     if (!s.name.empty()) out.objects.push_back(std::move(s));
   }
   if (out.name.empty()) out.name = fs::stem(out.model);
+  destination = std::move(out);
   return true;
+}
+
+bool apply_snapshot_volumes(const Snapshot &snapshot, Scene &scene,
+                            const std::map<vg124::OwnerId, vg124::OwnerId> &owners, std::string &why) {
+  if (!snapshot.volumes) return true;
+  return vg124::copy_volumes(*snapshot.volumes, scene, owners, why);
 }
 
 std::string snapshot_engine(const Snapshot &s) {
