@@ -6,6 +6,9 @@
 #include "FileHelpers.h"
 #include "HAL/IConsoleManager.h"
 #include "Misc/FileHelper.h"
+#include "Misc/App.h"
+#include "Misc/Paths.h"
+#include "UObject/Package.h"
 
 // In a disposable blank editor world only. The wrapper must check VG_RESULT before cooking.
 static FAutoConsoleCommand BakeLobby(TEXT("Blendity.BakeLobby"), TEXT("Bake verification map"),
@@ -13,7 +16,18 @@ static FAutoConsoleCommand BakeLobby(TEXT("Blendity.BakeLobby"), TEXT("Bake veri
         if (FPlatformMisc::GetEnvironmentVariable(TEXT("VG_PHASE")) != TEXT("bake")) return;
         TArray<uint8> Bytes;
         if (!FFileHelper::LoadFileToArray(Bytes, *FPlatformMisc::GetEnvironmentVariable(TEXT("VG_STREAM")))) return;
-        UWorld* World = GEditor->GetEditorWorldContext().World();
+        // The engine Entry level owns private model data and cannot be saved into a game.
+        // Only replace a clean startup map in the unattended project created by build.py.
+        const FString Scratch = FPlatformMisc::GetEnvironmentVariable(TEXT("VG_BAKE_PROJECT"));
+        if (!GEditor || !FApp::IsUnattended() || Scratch.IsEmpty() ||
+            !FPaths::IsSamePath(Scratch, FPaths::GetProjectFilePath())) return;
+        UWorld* Startup = GEditor->GetEditorWorldContext().World();
+        TArray<UPackage*> DirtyMaps;
+        UEditorLoadingAndSavingUtils::GetDirtyMapPackages(DirtyMaps);
+        if (!Startup || Startup->GetPackage()->GetName() != TEXT("/Engine/Maps/Entry") ||
+            Startup->GetPackage()->IsDirty() || !DirtyMaps.IsEmpty()) return;
+        UWorld* World = UEditorLoadingAndSavingUtils::NewBlankMap(true);
+        if (!World || World->IsPartitionedWorld()) return;
         FBlendityLinkApplier Link(World);
         blendity_link::Stream Stream;
         Stream.feed(Bytes.GetData(), Bytes.Num());

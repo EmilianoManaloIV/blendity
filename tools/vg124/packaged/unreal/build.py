@@ -27,7 +27,8 @@ def main(engine, template):
                     "-Project=" + str(project), "-WaitMutex"], check=True)
     subprocess.run([engine / "Binaries/Win64/UnrealEditor-Cmd.exe", project,
                     "/Engine/Maps/Entry", "-unattended", "-nullrhi", "-nosplash",
-                    "-ExecCmds=Blendity.BakeLobby,QUIT"], check=True)
+                    "-ExecCmds=Blendity.BakeLobby,QUIT_EDITOR"], check=True,
+                   env=dict(os.environ, VG_BAKE_PROJECT=str(project.resolve())))
     if not Path(os.environ["VG_RESULT"]).is_file():
         raise RuntimeError("editor did not finish BakeLobby")
     archive = artifact.parent / "archive"

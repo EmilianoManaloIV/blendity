@@ -60,3 +60,7 @@ both callbacks and all weights. See the [run instructions](../../tools/vg124/pac
 Joined native tests and all three packaged game runs require Hub resources.
 
 The companion exports resolved fields. Verify all trigger defaults, authored gain and remaining audio defaults after the round trip. Verify that the source catalog stays unchanged.
+
+## Unreal scratch map verification
+
+The hub reproduced a UE 5.8.4 save failure when the packaged probe tried to reuse the engine Entry map. Start in a fresh copied project, verify its identity and reject dirty maps before creating a blank nonpartitioned level for the two bakes. Keep map creation confined to that unattended probe. Verify profile persistence and the single bound trigger crossing after cooking, then repeat without editor input.
