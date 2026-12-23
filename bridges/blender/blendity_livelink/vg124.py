@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Volume group snapshots. No gameplay dispatch or asset lookup."""
+import hashlib
 import json
 import math
 import re
@@ -117,6 +118,12 @@ def encode(data):
     return json.dumps(data, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
 
 
+def fingerprint(header, members):
+    """A saved subset alone cannot tell whether another owner disappeared offline."""
+    ordered = sorted(members, key=lambda item: item["id"])
+    return hashlib.sha256(encode([header, ordered]).encode()).hexdigest()
+
+
 class Receiver:
     def __init__(self, get_object):
         self.get = get_object
@@ -127,22 +134,29 @@ class Receiver:
         self.pending = None
         self.by_owner = {}
         self.owners = {}
+        self.fingerprints = {}
 
     def _write(self, oid):
         obj = self.get(oid)
+        groups = self.by_owner.get(oid)
+        if not groups:
+            self.by_owner.pop(oid, None)
         if obj is None:
             return
-        groups = self.by_owner[oid]
         if groups:
-            obj[KEY] = encode({"version": 1, "groups": list(groups.values())})
-        else:
-            del self.by_owner[oid]
-            if KEY in obj:
-                del obj[KEY]
+            obj[KEY] = encode({"version": 1, "groups": list(groups.values()),
+                               "complete": {gid: self.fingerprints[gid] for gid in groups}})
+        elif KEY in obj:
+            del obj[KEY]
 
     def _drop(self, gid):
-        for oid in self.owners.pop(gid, ()):
+        # _write can discover another deletion and recursively invalidate shared owners.
+        # Detach the entire group before resolving any Blender objects.
+        self.fingerprints.pop(gid, None)
+        owners = self.owners.pop(gid, ())
+        for oid in owners:
             del self.by_owner[oid][gid]
+        for oid in owners:
             self._write(oid)
 
     def invalidate(self, oid, collider_only=False):
@@ -214,6 +228,9 @@ class Receiver:
         # Shared settings are copied to every Blender owner. Bound that
         # expansion separately from the wire budget before writing any copy.
         require(len(encode(data).encode()) * len(subsets) <= 16 << 20)
+        if not subsets:
+            return
+        self.fingerprints[gid] = fingerprint(data, members)
         self.owners[gid] = set(subsets)
         for oid, subset in subsets.items():
             self.by_owner.setdefault(oid, {})[gid] = dict(data, members=subset)
