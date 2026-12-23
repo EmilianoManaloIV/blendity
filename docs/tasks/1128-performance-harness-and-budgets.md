@@ -38,3 +38,21 @@ from tools/ll125/metrics produced 12 raw records (two warm-ups) and fixture Unit
 latency median and p95 of 27 ms. This is simulated data. Run py -B -m unittest
 discover -s tools/ll125/metrics -v from the root for independent cases. Hub return
 1128 tracks review, joined timing and CI. No live performance claim.
+
+## Joined follow-up j1128 (approved by Hub at 0a5b077c5)
+Implement Unity scratch-only native stage readback under tools/ll125/live/readback/unity*
+and supply call-site patch separately. Observe survivor and deletion target separately,
+native transform, material, camera, light, groups, mesh and UV2, identity, local control
+and sequence. Coordinate canonical representation via j1124. Preserve incomplete
+evidence and block unverifiable claims. No sender values as substitutes. CPU-only
+contract, patch and negative tests here. Hub reserves Unity compilation and five live
+observations on isolated project copies, followed by normalized verification.
+
+The scratch adapter writes canonical measurements inside each unityN.json. The
+source group ID selects a receiver group. Only its Unity Active value is recorded.
+Editor ticks order observations and LiveLinkClient.Messages is retained separately.
+The control digest covers an independent local object before connection and at
+every read. Missing identity, absent control or missing telemetry blocks qualification.
+Hub applies D:/blab/p125/s1128/unity.patch to the j1130 call sites. CPU checks use
+UNITY_PROBE pointing at patched JoinedProbe.cs and py -B tools/ll125/live/readback/unity_test.py.
+Three static tests passed. No Unity compile or observed stage result is claimed.
