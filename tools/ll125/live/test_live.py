@@ -35,7 +35,7 @@ def fixture(root, scene):
                   revision=REV, hardware="test", version="1", command="synthetic")
     times = dict(zip("initial changed down isolated up rejoined deleted end".split(),
                      range(10, 90, 10)))
-    baseline = dict(owner="victim", asset="wall", mesh="triangles", uv2="uv",
+    baseline = dict(owner="13", asset="12", mesh="triangles", uv2="uv",
                     transform="0", material="red", light="5", camera="35", group="on")
     changed = dict(baseline, transform="1", material="blue", light="4", camera="50", group="off")
     isolated = dict(changed, transform="2")
@@ -116,7 +116,7 @@ class Live(unittest.TestCase):
         path = self.root / "mansion/unity.json"
         original = v.read(path)
         data = v.read(path)
-        data["events"][-1]["state"]["owner"] = "victim"
+        data["events"][-1]["state"]["owner"] = "13"
         export(path, data)
         self.assertEqual(self.passes(), 0)
         export(path, original)

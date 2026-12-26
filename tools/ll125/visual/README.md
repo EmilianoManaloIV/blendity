@@ -25,6 +25,10 @@ against the joined run independently. A matched stale pair cannot be detected
 by pairwise comparison. Freeze exposure, time, seed and camera. Record jitter,
 denoise, filters in order with parameters, quality and the actual eye pose.
 
+This applies to Look v1 pairs. For a Mansion capture with different seed
+semantics, use the [frozen diagnostic](frozen.md#reading-sampler-controls).
+Keep its sampler record out of locked pairs.
+
 * Set locked to true only after verifying the controls. Set calibrated to true
   only for calibrated patches. Record route as native, imported or preview
   and exceptions as an array of warning and substitution descriptions.
@@ -71,7 +75,7 @@ without starting engines. SHA is the full lowercase joined Git revision.
 
 Repeat prepare for each scheduled scene, profile, tick and eye. Each
 RAW/scene/profile/tick/eye/sheet.json starts with the gallery hashes,
-camera target and clock. Use a fresh scratch copy staged at the given shot.
+camera target and requested tick. Use a fresh scratch copy staged at the given shot.
 Apply the gallery setup and edits up through the tick and evaluate the
 active camera with its actual eye offset. Keep each project frozen for
 capture. Record the observed 1068 fields as above, with scene revision
@@ -89,9 +93,9 @@ The following uses the same four positional shot arguments as prepare.
     py -B tools/ll125/visual/capture.py seal GALLERY RAW mansion UnityUrp 0 Mono
 
 * Blendity renders the staged active camera with Rasterized for display
-  receivers and Path for Blender. Before launching, set reference_camera
+  receivers and Path for Blender and UnityUrp. Before launching, set reference_camera
   to the native active camera name or fill in reference.Display.camera. Verify reference.log and actual output
-  settings. The Blender pair needs scanline RGB EXR support (including Blendity ZIP compression).
+  settings. The Blender and URP pairs need scanline RGB EXR support (including Blendity ZIP compression).
 * Unity needs VisualShot.cs.txt copied to Assets/Editor/VisualShot.cs in
   the scratch project. Set native_scene to the Assets path. Set native_camera
   for names with spaces. For camera, hardware, build and quality labels
@@ -169,3 +173,34 @@ auditing an older run. A missing partial.json is pending. An audit error
 blocks the scene. Exit 0 only indicates ten audited partial scenes.
 The report lists native controls, render flags, file candidates and
 acknowledgments. It never supplies render evidence or replaces --live.
+
+## Unity 6 URP diagnostics (1336–1338)
+
+Use a fresh Mono job from the joined tools. Copy the updated VisualShot
+script and use the matching 1337 bridge. Specify both native_scene and
+native_camera. Use the staged reference camera and a full CPU Path build
+with Embree and EXR support. The reference command saves PNG and half EXR
+from one job. It creates a random run ID in reference.json and passes it
+to the child as BLENDITY_REFERENCE_ID. Keep both BLENDITY_REFERENCE_V1 log
+lines. The collector checks the two file hashes and identical job settings.
+
+Use linear project colour, HDR, scale 1, MSAA 1, no anti-aliasing or post
+processing. Keep image.png, image.png.json, image.linear.json and the
+top-left RGB32F_LE image.linear.rgb together. Do not convert a PNG.
+Keep locked false and leave the generated output descriptors in place.
+Before sealing, fill in destination.Display with camera, hardware, build,
+quality, near_m, far_m, projection, sensor_mm and lens. Use the observed
+labels and raw clipping values. For this nonphysical perspective camera
+use the equivalent 36 mm horizontal gate and compute lens as
+10.125 / tan(verticalFov / 2) with the angle converted to radians.
+The collector checks this representation against the measured FOV,
+matrices and gallery. It preserves the original nonphysical camera data.
+
+Leave playback time, applied Unity exposure and other unknown settings
+absent. A bypassed volume value cannot establish exposure. A successful
+decode produces four RGB files and diagnostic.json with raw and decoded
+hashes. The eye stays blocked, including when the local clocks agree.
+The two Unity requests cannot establish shared playback, sampling,
+ordered filters or a matched display transform. No pair.json is produced.
+Retain the sealed originals for the next investigation and obtain new
+native observations before attempting qualification.

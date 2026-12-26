@@ -10,7 +10,8 @@ $dir = Join-Path $PSScriptRoot ([guid]::NewGuid().ToString())
 New-Item -ItemType Directory $dir | Out-Null
 try {
     $argsList = @('-nologo','-nostdlib','-target:library','-define:UNITY_EDITOR,UNITY_2022_3_OR_NEWER',"-out:$dir/check.dll")
-    if ($Editor -match '6000\.') { $argsList += '-define:UNITY_6000_0_OR_NEWER,UNITY_2023_1_OR_NEWER' }
+    $symbols = @(& "$PSScriptRoot/../unity_version_symbols.ps1" $Editor)
+    if ($symbols) { $argsList += '-define:' + ($symbols -join ',') }
     $argsList += $refs | ForEach-Object { '-r:"' + $_.FullName + '"' }
     $argsList += $sources.FullName
     $argsList += '"' + "$PSScriptRoot/Check1096.cs" + '"'

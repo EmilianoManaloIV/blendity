@@ -28,7 +28,7 @@ def unpack_zip(payload, length):
     return pixels
 
 
-def exr(path):
+def exr(path, reference_half=False):
     data = path.read_bytes()
     require(data[:8] == struct.pack("<II", 20000630, 2), "expected scanline EXR v2")
     at = 8
@@ -43,6 +43,9 @@ def exr(path):
         at += size+4
     at += 1
     require(struct.unpack("<4i", attrs[b"dataWindow"]) == (0, 0, 1919, 1079), "EXR size")
+    if reference_half:
+        require(attrs[b"displayWindow"] == attrs[b"dataWindow"] and attrs[b"lineOrder"] == bytes(1)
+                and attrs[b"pixelAspectRatio"] == struct.pack("<f", 1), "reference EXR geometry")
     lines = {b"\x03": 16, b"\x02": 1, b"\x00": 1}[attrs[b"compression"]]
     channels = attrs[b"channels"]
     names = []
@@ -57,6 +60,8 @@ def exr(path):
         precision = kind
         offset = end+17
     require(names in ([b"B", b"G", b"R"], [b"A", b"B", b"G", b"R"]), "EXR channels")
+    if reference_half:
+        require(precision == 1 and offset+1 == len(channels), "reference EXR precision")
     row = struct.Struct("<1920" + ("e" if precision == 1 else "f"))
     output = array.array("f")
     for y in range(0, 1080, lines):

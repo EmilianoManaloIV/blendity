@@ -349,6 +349,9 @@ namespace Blendity.LiveLink
             CheckOwner(id);
             if (!Objects.TryGetValue(id, out var go) || !go) return;
             bindings.Remove(id);
+            // A committed atlas owns this renderer until its clear or a full sync.
+            // Even a legacy unbind would detach the page before delta validation.
+            if (charts.ContainsKey(id)) return;
             // Only an explicit empty page clears lighting. A replacement must first
             // pass OnMesh's token, direct light, chart and renderer checks.
             if (!(j.Get("page") is string page)) return;

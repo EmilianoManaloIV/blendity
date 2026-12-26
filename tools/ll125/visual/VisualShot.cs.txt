@@ -29,6 +29,10 @@ public static class VisualShot
                     if (selected) throw new InvalidOperationException("Ambiguous gallery camera");
                     selected = camera;
                 }
-        RenderProfiles.Capture(selected, Path.Combine(root, "image.png"), 1920, 1080);
+        string path = Path.Combine(root, "image.png");
+        if (sheet.profile == "UnityUrp")
+            RenderProfiles.CaptureLinear(selected, path, 1920, 1080);
+        else
+            RenderProfiles.Capture(selected, path, 1920, 1080);
     }
 }

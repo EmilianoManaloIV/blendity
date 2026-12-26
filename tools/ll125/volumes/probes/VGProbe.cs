@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+using UnityEditor.SceneManagement;
+using System.Text;
 using System;
 using System.Linq;
 using System.IO;
@@ -21,12 +24,15 @@ public static class VGProbe {
   public static bool Connected=>socket!=null && socket.Connected;
   public static string Status=>Connected?"connected":"closed";
 
+  public static bool Eof=>socket.Client.Poll(0,SelectMode.SelectRead)&&socket.Available==0
+   &&socket.GetStream().Read(chunk,0,1)==0;
   public static bool Connect(int port){
    socket=new TcpClient("127.0.0.1",port);
    stream=new LiveLinkStream();
    Applier=new LiveLinkApplier();
    Messages=0;
    byte[] hello=Applier.Hello();
+   if(Evidence.Enabled)hello=Evidence.Begin(hello);
    socket.GetStream().Write(hello,0,hello.Length);
    return true;
   }
@@ -37,10 +43,11 @@ public static class VGProbe {
    var timer=System.Diagnostics.Stopwatch.StartNew();
    while(timer.ElapsedMilliseconds<20){
     var msg=stream.Next();
-    if(msg!=null){Applier.Apply(msg);Messages++;continue;}
+    if(msg!=null){Applier.Apply(msg);Messages++;if(Evidence.Enabled)Evidence.Message(msg);continue;}
     if(!net.DataAvailable)break;
     int n=net.Read(chunk,0,chunk.Length);
     if(n==0)throw new EndOfStreamException();
+    if(Evidence.Enabled)Evidence.Wire(chunk,n);
     stream.Feed(chunk,n);
    }
    Applier.ExpireVolumes(EditorApplication.timeSinceStartup);
@@ -68,11 +75,13 @@ public static class VGProbe {
  static bool Safe=>Application.isBatchMode&&root!=null&&File.Exists(Path.Combine(Path.GetDirectoryName(Application.dataPath),".blendity-smoke-project"));
  public static void Start(){
   if(!Safe)throw new Exception("scratch only");
+  if(Evidence.Prepare())return;
   SessionState.SetBool("VGProbe",true);
   EditorApplication.EnterPlaymode();
  }
  [InitializeOnLoadMethod]static void Reload(){
   if(!Safe||!SessionState.GetBool("VGProbe",false))return;
+  if(Evidence.Enabled)Evidence.Initialize();
   start=EditorApplication.timeSinceStartup;
   EditorApplication.update+=Update;
  }
@@ -85,12 +94,16 @@ public static class VGProbe {
  }
  static void Update(){
   try{
-   if(!Application.isPlaying||!EditorApplication.isPlaying)return;
+   if(!Evidence.Edit&&(!Application.isPlaying||!EditorApplication.isPlaying))return;
    double now=EditorApplication.timeSinceStartup;
-   if(now-start>600 || (state==0&&now-start>240))throw new Exception("timed out "+L.Status);
-   if(File.Exists(FileAt("done.txt"))){Log("done");End(0);return;}
+   if(Evidence.Extra?now-start>420:now-start>600 || (state==0&&now-start>240))throw new Exception("timed out "+L.Status);
+   if(Evidence.Extra&&Evidence.Barrier())return;
+   if(File.Exists(FileAt("done.txt"))){
+    if(Evidence.Enabled&&!Evidence.Extra&&tick!=(name=="mixed"?7:3))throw new InvalidDataException("early baseline done");
+    Log("done");End(0);return;
+   }
    if(state==0){
-    if(!Read("port.txt",out port))return;
+    if(!Read(Evidence.Generation==2?"port2.txt":"port.txt",out port))return;
     Log("connecting "+port+" "+name);
     if(!L.Connect(port))throw new Exception("connect");
     state=1;return;
@@ -104,6 +117,7 @@ public static class VGProbe {
    if(!Read("tick.txt",out int t)||t!=tick){last=now;return;}
    if(msgs!=L.Messages){msgs=L.Messages;last=now;return;}
    if(now-last<1)return;
+   if(Evidence.Extra){Evidence.Observe();return;}
    if(name=="mansion"&&!rejoined){
     Log("initial "+Snapshot());rejoined=true;
     L.Disconnect();state=0;msgs=-1;return;
@@ -112,6 +126,7 @@ public static class VGProbe {
    var snap=Snapshot();
    var f="unity-"+tick;
    File.WriteAllText(FileAt(f+".json"),snap);Log(f+" messages "+msgs);
+   if(Evidence.Enabled)Evidence.Baseline();
    File.WriteAllText(FileAt(f+".ok"),"");tick++;
   }catch(Exception ex){Log(ex.ToString());End(2);}
  }
@@ -120,6 +135,19 @@ public static class VGProbe {
   public int stair,ticks;
   public string direction,method="controller";
   public bool reached;
+ }
+ // The controller stands in for Northlight's Walker on its own landing.
+ static CapsuleCollider LandingWalker(){
+  if(!L.Applier.Objects.TryGetValue(305,out var owner)||!owner||owner.name!="Walker")return null;
+  var link=owner.GetComponent<BlendityLink>();
+  if(!link||!link.ColliderRoot||link.ColliderRoot.parent!=owner.transform)return null;
+  var solids=link.ColliderRoot.GetComponentsInChildren<Collider>(true);
+  if(solids.Length!=1||!(solids[0] is CapsuleCollider c)||!c.enabled||c.isTrigger||!c.gameObject.activeInHierarchy)return null;
+  var part=c.GetComponent<BlendityPart>();
+  if(!part||part.Role!=BlendityPart.ColliderRole||part.ColliderId!="single"||part.GeneratedCollider!=c)return null;
+  if(c.direction!=1||!Mathf.Approximately(c.radius,.3f)||!Mathf.Approximately(c.height,1.8f))return null;
+  if(c.transform.lossyScale!=Vector3.one||c.transform.up!=Vector3.up)return null;
+  return c.transform.TransformPoint(c.center)==new Vector3(26,.905f,-9.5f)?c:null;
  }
  static string Support(){
   var paths=new[]{
@@ -171,6 +199,7 @@ public static class VGProbe {
     report.Add(ok?"true":"false");
    }
   }
+  var walker=LandingWalker();
   var walks=new List<string>();
   using(var trace=new StreamWriter(FileAt("unity-walks.txt"))){
    for(int i=0;i<paths.Length;i++)foreach(int sign in new[]{1,-1}){
@@ -182,6 +211,10 @@ public static class VGProbe {
     motor.height=1.7f; motor.radius=.18f; motor.center=Vector3.up*.85f;
     motor.stepOffset=.26f; motor.skinWidth=.02f; motor.minMoveDistance=0;
     Physics.SyncTransforms();
+    if(i==0){
+     if(walker)Physics.IgnoreCollision(motor,walker);
+     Log("Stair 1 "+sign+" Walker 305 pair ignored "+(walker && Physics.GetIgnoreCollision(motor,walker)));
+    }
     int ticks=0;
     bool reached=true;
     foreach(var target in way){
@@ -192,7 +225,8 @@ public static class VGProbe {
       ticks++;
       var pos=actor.transform.position;
       trace.WriteLine(i+" "+sign+" "+ticks+" "+pos.ToString("F5"));
-      if(delta.magnitude<.045f && motor.isGrounded && Mathf.Abs(pos.y-target.y)<.27f){
+      var remaining=target-pos; remaining.y=0;
+      if(delta.magnitude<.045f && remaining.magnitude<.045f && motor.isGrounded && Mathf.Abs(pos.y-target.y)<.27f){
        reached=true; break;
       }
      }
@@ -345,5 +379,376 @@ public static class VGProbe {
   }
   ++step;if(step==path.Length)return true;
   rb.position=new Vector3(path[step],2,2);stamp=Time.fixedTime;return false;
+ }
+
+ // Separate receipts never supply values to the original baseline.
+ static class Evidence {
+  static VGPlan plan;
+  static string Env(string key)=>Environment.GetEnvironmentVariable("VG_"+key);
+  static bool Offline=>name=="offline";
+  public static bool Edit=>name=="wall"||Offline;
+  public static bool Extra=>Edit||name=="controls"||name=="effects"||name=="legacy";
+  public static bool Enabled=>Env("SUPPLEMENT")=="1"&&(Extra||name=="mixed"||name=="freight");
+  public static int Generation=1;
+  static string Phase=>Offline?"offline":Extra?plan.phases[tick-1]:name;
+  static string Token=>Offline?"offline":!Extra?root.Replace('\\','/'):Generation==1?plan.session:plan.reconnectedSession;
+  static string Dir(string path)=>FileAt("unity/"+path);
+  static string Project=>Path.GetDirectoryName(Application.dataPath);
+  static int Pid=>System.Diagnostics.Process.GetCurrentProcess().Id;
+  static int sequence;
+  static bool closing,syncEnd;
+  static string hello;
+  static BoxCollider independent;
+  static readonly List<string> frames=new List<string>();
+  static readonly UTF8Encoding utf=new UTF8Encoding(false);
+  static void Require(bool ok,string why){if(!ok)throw new InvalidDataException(why);}
+  static void Create(string path,string body){
+   using(var file=new StreamWriter(new FileStream(path,FileMode.CreateNew),utf))file.Write(body);
+  }
+  static void Publish(string path,string body){
+   Create(path+".tmp",body);
+   File.Move(path+".tmp",path);
+  }
+  [Serializable] class TextValue {public string value;}
+  static string Str(string value){
+   var json=JsonUtility.ToJson(new TextValue{value=value});
+   return json.Substring(9,json.Length-10);
+  }
+  static string Bool(bool value)=>value?"true":"false";
+  static void Record(string topic,string data,string details){
+   string raw="unity/"+tick+"-"+(++sequence)+"-"+topic+".raw";
+   Create(FileAt(raw),details);
+   string line="{\"engine\":\"unity\",\"case\":"+Str(Offline?"wall":name)+",\"phase\":"+Str(Phase)+
+    ",\"tick\":"+tick+",\"session\":"+Str(Token)+",\"generation\":"+Generation+",\"pid\":"+Pid+
+    ",\"raw\":"+Str(raw)+",\"data\":"+data+"}";
+   File.AppendAllText(Dir(topic+".jsonl"),line+"\n",utf);
+  }
+  static void Gap(string reason,string detail)=>Record("gaps","{\"reason\":"+Str(reason)+"}",detail);
+
+  // Suppress editor discovery from assembly initialization, including offline import.
+  [InitializeOnLoadMethod]static void Hold(){
+   if(Safe&&(Enabled||Env("OFFLINE")!=null))LiveLinkClient.Held=true;
+  }
+  public static bool Prepare(){
+   Require(Env("OFFLINE")==null||Offline,"unexpected offline flag");
+   if(!Extra&&!Enabled)return false;
+   Require(Enabled&&!LiveLinkClient.Busy,"requires supplemental isolated project");
+   LiveLinkClient.Held=true;
+   Require(Path.IsPathRooted(root)&&Path.GetFullPath(root)==Path.GetFullPath(Env("RUN")),"run folder");
+   Require(Offline?Env("OFFLINE")=="1":!Directory.Exists(Dir("")),"stale journal or missing offline flag");
+   if(!Offline)Require(!File.Exists(FileAt("done.txt"))&&!File.Exists(FileAt("unity.closed"))
+     &&!Directory.EnumerateFiles(root,"unity-*.ok").Any(),"stale barrier files");
+   if(!Edit)return false;
+   Initialize();
+   if(Offline){
+    tick=4;Generation=0;
+    Reopen();
+    Wall();
+    Log("offline done");EditorApplication.Exit(0);return true;
+   }
+   Require(!File.Exists(ScenePath),"existing wall scene");
+   EditorSceneManager.NewScene(NewSceneSetup.EmptyScene,NewSceneMode.Single);
+   start=EditorApplication.timeSinceStartup;
+   EditorApplication.update+=Update;
+   return true;
+  }
+  public static void Initialize(){
+   if(Extra){
+    plan=VGPlan.Parse(File.ReadAllText(FileAt("plan.json")),name,
+      File.ReadAllText(Path.Combine(Project,".blendity-smoke-project")).Trim());
+   }
+   Directory.CreateDirectory(Dir(""));
+  }
+  public static byte[] Begin(byte[] bytes){
+   // Create after the Play scene has loaded, before the first receiver apply.
+   if(name=="mixed"){
+    independent=new GameObject("Local Mixed control").AddComponent<BoxCollider>();
+    independent.center=new Vector3(30,1,0);independent.size=new Vector3(1,2,1);
+   }
+   hello=utf.GetString(bytes);
+   Require(hello.Contains("\"vg\":1"),"unexpected Unity hello");
+   if(name=="legacy")hello=hello.Replace(",\"vg\":1","");
+   Require(hello.Contains("\"vg\":1")==(name!="legacy"),"legacy negotiation");
+   syncEnd=false;frames.Clear();
+   Create(Dir(Generation+".hello"),hello);
+   return utf.GetBytes(hello);
+  }
+  public static void Wire(byte[] bytes,int n){
+   using(var file=new FileStream(Dir(Generation+".wire"),FileMode.Append))file.Write(bytes,0,n);
+  }
+  public static void Message(LiveLinkMessage m){
+   frames.Add(m.Type);
+   if(m.Type=="sync")syncEnd=false;
+   if(m.Type=="sync_end")syncEnd=true;
+   if(name=="controls"&&m.Type=="vg1")Bind();
+  }
+  static void Receipt(){
+   var caps=new List<string>();
+   if(hello.Contains("\"vg\":1"))caps.Add("vg124");
+   if(hello.Contains("\"ac\":"))caps.Add("ac");
+   if(hello.Contains("\"ll125\":"))caps.Add("ll125");
+   Record("sessions","{\"port\":"+port+",\"capabilities\":"+A(caps.Select(Str))+
+    ",\"syncEnd\":"+Bool(syncEnd)+",\"messages\":"+L.Messages+",\"receiverSession\":"+Str(L.Applier.Session??"")+"}",
+    hello+string.Join("\n",frames));
+   Require(syncEnd&&frames.Contains("sync"),"missing snapshot");
+   if(tick==1||Phase=="disabledReconnect"||Phase=="reconnected")
+    Gap("No complete pre-apply callback window",string.Join("\n",frames));
+  }
+  public static bool Barrier(){
+   if(File.Exists(FileAt("done.txt")))Require(tick==plan.phases.Length+1,"premature done");
+   if(!closing)return false;
+   if(!L.Eof){L.Pump();return true;}
+   L.Disconnect();
+   Log("EOF generation "+Generation);
+   Publish(FileAt("unity.closed"),Token);
+   Generation++;closing=false;state=0;msgs=-1;
+   start=EditorApplication.timeSinceStartup;
+   return true;
+  }
+  public static void Observe(){
+   Require(tick<=plan.phases.Length,"extra tick");
+   L.Applier.Settle();
+   Receipt();
+   if(Edit)Wall();
+   else if(name=="effects"||Phase=="mansion")Profiles();
+   else Cross();
+   closing=Phase=="disabled"||Phase=="before";
+   Publish(FileAt("unity-"+tick+".ok"),Token);
+   tick++;start=EditorApplication.timeSinceStartup;
+  }
+  public static void Baseline(){
+   Receipt();
+   Physics.SyncTransforms();
+   if(name=="mixed"){
+    var hits=Physics.RaycastAll(new Vector3(30,1,-2),Vector3.forward,4,~0,QueryTriggerInteraction.Ignore);
+    bool hit=independent&&hits.Any(h=>h.collider==independent);
+    Record("mixed","{\"independentSolid\":"+Bool(hit)+"}",JsonUtility.ToJson(independent.bounds)+"\n"+
+      string.Join("\n",hits.Select(h=>h.collider.GetInstanceID()+" "+h.point))+"\nlocal "+independent.GetInstanceID());
+   }else if(tick==2)Cross();
+  }
+
+  const string ScenePath="Assets/VGWall.unity";
+  const string CopyPath="unity/VGWall.unity";
+  static string manualId;
+  static BoxCollider manual;
+  static string Digest(string path){
+   using(var hash=System.Security.Cryptography.SHA256.Create())
+   using(var file=File.OpenRead(path))
+    return BitConverter.ToString(hash.ComputeHash(file)).Replace("-","").ToLowerInvariant();
+  }
+  [Serializable] class Seal {public string id,sha,session;public int pid;}
+  static void Reopen(){
+   var seal=JsonUtility.FromJson<Seal>(File.ReadAllText(Dir("seal.json")));
+   Require(seal.pid!=Pid&&seal.session==plan.reconnectedSession,"fresh process and matching wall required");
+   Require(seal.sha==Digest(ScenePath)&&seal.sha==Digest(FileAt(CopyPath)),"saved scene changed");
+   manualId=seal.id;
+   EditorSceneManager.NewScene(NewSceneSetup.EmptyScene,NewSceneMode.Single);
+   AssetDatabase.ImportAsset(ScenePath,ImportAssetOptions.ForceUpdate|ImportAssetOptions.ForceSynchronousImport);
+   EditorSceneManager.OpenScene(ScenePath,OpenSceneMode.Single);
+   Require(!LiveLinkClient.Busy&&!L.Connected&&LiveLinkClient.Held&&seal.sha==Digest(ScenePath),"offline isolation");
+  }
+  static void Solid(BoxCollider box,Transform parent,Vector3 center,Vector3 size){
+   Require(box&&box.transform==parent&&box.enabled&&!box.isTrigger&&box.gameObject.activeInHierarchy
+    &&!box.attachedRigidbody&&box.center==center&&box.size==size,"wrong box "+center);
+  }
+  static void Identity(Transform t){
+   Require(t.localPosition==Vector3.zero&&t.localRotation==Quaternion.identity&&t.localScale==Vector3.one,"wall transform");
+  }
+  static void Wall(){
+   var scene=UnityEngine.SceneManagement.SceneManager.GetActiveScene();
+   var owner=scene.GetRootGameObjects().SelectMany(o=>o.GetComponentsInChildren<BlendityLink>(true)).Single(o=>o.Id==10);
+   var generated=owner.ColliderRoot;
+   Require(generated&&generated.parent==owner.transform&&owner.PackedBoxes.Length==66
+    &&owner.PackedBoxIds.Length==66&&owner.PackedBoxes.Distinct().Count()==66,"packed inventory");
+   Identity(owner.transform);Identity(generated);
+   if(tick==1){
+    Require(owner.GetComponents<Collider>().Length==0,"unexpected local shape");
+    manual=owner.gameObject.AddComponent<BoxCollider>();
+    manual.center=new Vector3(.125f,0,0);manual.size=Vector3.one*.1f;
+   }
+   if(!Offline){
+    Require(owner.gameObject==L.Applier.Objects[10],"wrong installed owner");
+    L.Applier.FlushMeshAssets();
+    EditorSceneManager.MarkSceneDirty(scene);
+    Require(EditorSceneManager.SaveScene(scene,ScenePath),"save failed");
+   }
+   var local=owner.GetComponents<BoxCollider>().Single();
+   var gid=GlobalObjectId.GetGlobalObjectIdSlow(local);
+   string id=gid.ToString();
+   if(tick==1)manualId=id;
+   Require(gid.targetObjectId!=0&&id==manualId&&(Offline||manual==local),"replaced manual collider");
+   Solid(local,owner.transform,new Vector3(.125f,0,0),Vector3.one*.1f);
+   bool managed=owner.PackedBoxes.Contains(local)||owner.GetComponentsInChildren<BlendityPart>(true).Any(p=>p.GeneratedCollider==local);
+   Require(!managed&&owner.GetComponentsInChildren<Collider>(true).Length==67,"extra or managed local collider");
+   var details=new StringBuilder();
+   details.AppendLine(Path.GetFullPath(ScenePath)+" "+Digest(ScenePath));
+   details.AppendLine("owner "+owner.Id+" "+owner.transform.localToWorldMatrix.ToString("F7"));
+   details.AppendLine("root "+generated.localToWorldMatrix.ToString("F7"));
+   details.AppendLine("manual "+id+" "+local.center.ToString("F7")+" "+local.size.ToString("F7"));
+   for(int i=0;i<66;i++){
+    var box=owner.PackedBoxes[i];
+    float x=i%11-5-(tick>=3&&i%11==0?.25f:0);
+    Require(owner.PackedBoxIds[i]==(i+1).ToString(),"part order");
+    Solid(box,generated,new Vector3(x,i/11+.5f,0),new Vector3(.75f,.75f,.25f));
+    details.AppendLine(owner.PackedBoxIds[i]+" "+GlobalObjectId.GetGlobalObjectIdSlow(box)+" "+
+      box.center.ToString("F7")+" "+box.size.ToString("F7")+" "+box.enabled+" "+box.isTrigger);
+   }
+   string saved="";
+   if(tick==3){
+    File.Copy(ScenePath,FileAt(CopyPath));
+    Create(Dir("seal.json"),JsonUtility.ToJson(new Seal{id=id,sha=Digest(ScenePath),pid=Pid,session=Token}));
+   }
+   if(tick>=3)saved=",\"savedPath\":"+Str(CopyPath)+",\"savedSha256\":"+Str(Digest(ScenePath));
+   Record("wall","{\"parts\":"+A(owner.PackedBoxIds.Select(Str))+",\"manualId\":"+Str(id)+
+    ",\"manualCenterMm\":"+Mathf.RoundToInt(local.center.x*1000)+",\"manualManaged\":"+Bool(managed)+
+    ",\"firstXmm\":"+Mathf.RoundToInt(owner.PackedBoxes[0].center.x*1000)+
+    ",\"networkConnected\":"+Bool(L.Connected||LiveLinkClient.Busy)+saved+"}",details.ToString());
+  }
+
+  static readonly BindingFlags hidden=BindingFlags.Instance|BindingFlags.NonPublic;
+  static readonly List<string> callbacks=new List<string>();
+  static BlendityVolumeEffect[] Effects(G group)=>
+   (BlendityVolumeEffect[])typeof(G).GetField("effects",hidden).GetValue(group);
+  static void Bind(){
+   foreach(var group in Groups()){
+    foreach(var effect in Effects(group)){
+     if(effect.purpose!="trigger"||string.IsNullOrEmpty(effect.key)||group.bindings.Any(b=>b.key==effect.key))continue;
+     var binding=new BlendityVolumeBinding{key=effect.key};
+     void Capture(string kind,GameObject actor){
+      var row=Row(DateTime.UtcNow.ToString("o"),tick.ToString(),group.GroupId,binding.key,kind,actor?actor.name:"<removed>");
+      File.AppendAllText(Dir("callbacks.txt"),row+"\n",utf);
+      callbacks.Add(kind);
+     }
+     binding.enter.AddListener(a=>Capture("Enter",a));
+     binding.stay.AddListener(a=>Capture("Stay",a));
+     binding.exit.AddListener(a=>Capture("Exit",a));
+     binding.cancel.AddListener(a=>Capture("Cancel",a));
+     group.bindings=group.bindings.Concat(new[]{binding}).ToArray();
+    }
+   }
+  }
+  static void Profiles(){
+   var pairs=new List<string>();
+   var raw=new StringBuilder();
+   foreach(var group in Groups()){
+    raw.AppendLine(group.name+" active="+group.Active);
+    foreach(var effect in Effects(group)){
+     pairs.Add(Row(group.GroupId,effect.id));
+     raw.AppendLine(JsonUtility.ToJson(effect)+" "+group.GetBindingStatus(effect.id));
+    }
+   }
+   string detail="Unity groups\n"+raw;
+   Record(name=="effects"?"effects":"mansion","{\"profiles\":"+A(pairs)+"}",detail);
+   Gap(name=="effects"?"No bound render volume, water, weather or settled navigation route in disposable project":
+    "Member labels unavailable in VG1",detail);
+  }
+
+  static bool Site(int id,Vector3 center,StringBuilder raw){
+   var origin=center-Vector3.forward*3;
+   var hits=Physics.RaycastAll(origin,Vector3.forward,6,~0,QueryTriggerInteraction.Collide);
+   raw.AppendLine("site "+id+" ray "+origin+" +z 6 count "+hits.Length);
+   foreach(var hit in hits)raw.AppendLine("hit "+hit.collider.GetInstanceID()+" "+hit.point.ToString("F7"));
+   if(!L.Applier.Objects.TryGetValue(id,out var owner)||!owner){
+    raw.AppendLine("owner missing");return false;
+   }
+   bool found=false;
+   foreach(var c in owner.GetComponentsInChildren<Collider>(true)){
+    var part=c.GetComponent<BlendityPart>();
+    raw.AppendLine(c.GetInstanceID()+" "+c.GetType().Name+" "+c.bounds+" enabled="+c.enabled+
+     " active="+c.gameObject.activeInHierarchy+" trigger="+c.isTrigger+" part="+(part?part.ColliderId:"none"));
+    if(c.GetComponentInParent<BlendityLink>()!=owner.GetComponent<BlendityLink>()||!hits.Any(h=>h.collider==c))continue;
+    if(!part||part.Role!=BlendityPart.ColliderRole||part.GeneratedCollider!=c)continue;
+    if(id==20?c.isTrigger&&part.ColliderId=="1":!c.isTrigger&&(id==22?c is MeshCollider:c is BoxCollider))
+     found=true;
+   }
+   return found;
+  }
+  static void Cross(){
+   var raw=new StringBuilder();
+   var current=Groups();
+   bool ready=false;
+   foreach(var g in current){
+    raw.AppendLine(g.name+" active="+g.Active);
+    foreach(var e in Effects(g)){
+     var status=g.GetBindingStatus(e.id);
+     raw.AppendLine(JsonUtility.ToJson(e)+" "+status);
+     ready|=g.GroupId=="200"&&e.purpose=="trigger"&&status==BlendityVolumeStatus.Ready;
+    }
+   }
+   int first=callbacks.Count;
+   var actor=new GameObject("Crossing");
+   var body=actor.AddComponent<Rigidbody>();body.isKinematic=true;
+   actor.AddComponent<SphereCollider>().radius=.05f;
+   var old=Physics.simulationMode;
+   Physics.simulationMode=SimulationMode.Script;
+   bool[] hit=new bool[3];
+   try{
+    var advance=typeof(G).GetMethod("AdvanceContacts",hidden);
+    for(int i=0;i<(name=="freight"?2:3);i++){
+     bool freight=name=="freight";
+     var center=new Vector3(i*(freight?10:5),1,freight?10:0);
+     Physics.SyncTransforms();
+     if(!freight)hit[i]=Site(20+i,center,raw);
+     else{
+      var sensor=L.Applier.Objects[9001+i].GetComponentsInChildren<BlendityPart>()
+       .Single(p=>p.ColliderId=="2").GeneratedCollider;
+      Require(sensor&&sensor.isTrigger&&!current.Any(g=>g.Triggers.Contains(sensor))&&
+       Physics.OverlapSphere(center,.05f,~0,QueryTriggerInteraction.Collide).Contains(sensor),"untagged site");
+      raw.AppendLine("untagged "+sensor.GetInstanceID()+" "+sensor.bounds);
+     }
+     for(int step=-12;step<=12;step++){
+      body.position=center+Vector3.forward*(step*.25f);
+      Physics.SyncTransforms();Physics.Simulate(.02f);
+      foreach(var g in current)advance.Invoke(g,null);
+      raw.AppendLine(body.position.ToString("F7")+" occupied "+string.Join(",",current.Where(g=>g.IsOccupied(actor)).Select(g=>g.GroupId)));
+     }
+    }
+   }finally{
+    Physics.simulationMode=old;actor.SetActive(false);UnityEngine.Object.Destroy(actor);
+   }
+   var kinds=callbacks.Skip(first).ToArray();
+   raw.AppendLine("crossing callbacks "+string.Join(",",kinds));
+   if(name=="controls")Record("toggles","{\"trigger\":"+Bool(hit[0])+",\"primitive\":"+Bool(hit[1])+
+     ",\"mesh\":"+Bool(hit[2])+"}",raw.ToString());
+   if(name=="legacy"){
+    Record("legacy","{\"traffic\":"+Bool(L.Messages>0&&L.Applier.Objects.Count>0)+
+     ",\"vgFrames\":"+frames.Count(f=>f=="vg1")+"}",raw.ToString());
+    Gap("No bound legacy actions observer",raw.ToString());
+   }else if(ready)Record("events","{\"events\":"+A(kinds.Select(Str))+",\"observed\":true}",raw.ToString());
+   else Gap("No ready trigger callback for crossing",raw.ToString());
+  }
+ }
+}
+
+// Keep the disposable plan reader independent of editor state for CPU protocol checks.
+public sealed class VGPlan {
+ public string session,reconnectedSession;
+ public string[] phases;
+
+ static bool Token(string value)=>value!=null&&value.Length==32&&
+  value.All(c=>(c>='0'&&c<='9')||(c>='a'&&c<='f'));
+
+ public static VGPlan Parse(string json,string launch,string revision){
+  var row=MiniJson.Parse(json,true) as Dictionary<string,object>;
+  string scenario=launch=="offline"?"wall":launch;
+  string expected;
+  switch(scenario){
+   case "controls":expected="mansion enabled triggerOff primitiveOff meshOff disabled disabledReconnect restored";break;
+   case "wall":expected="before reconnected refreshed";break;
+   case "legacy":expected="legacy";break;
+   case "effects":expected="effects changed";break;
+   default:throw new InvalidDataException("unknown Unity plan");
+  }
+  var phases=row.GetList("phases").Select(p=>p as string).ToArray();
+  if(row.GetString("case")!=scenario||!phases.SequenceEqual(expected.Split(' ')))
+   throw new InvalidDataException("wrong plan");
+  if(string.IsNullOrEmpty(revision)||row.GetString("revision")!=revision)
+   throw new InvalidDataException("revision");
+
+  string first=row.GetString("session",null),second=row.GetString("reconnectedSession",null);
+  bool restart=scenario=="controls"||scenario=="wall";
+  if(!Token(first)||(restart?(!Token(second)||first==second):second!=""))
+   throw new InvalidDataException("session tokens");
+  return new VGPlan{session=first,reconnectedSession=second,phases=phases};
  }
 }

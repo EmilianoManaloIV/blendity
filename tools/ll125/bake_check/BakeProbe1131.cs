@@ -28,7 +28,8 @@ public static class BakeProbe1131
         var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive);
         try
         {
-            if (!SceneManager.SetActiveScene(scene)) throw new Exception("Cannot activate probe");
+            if (SceneManager.GetActiveScene() != scene) SceneManager.SetActiveScene(scene);
+            if (SceneManager.GetActiveScene() != scene) throw new Exception("Cannot activate probe");
             var go = new GameObject("Probe",
                 typeof(MeshRenderer), typeof(MeshFilter), typeof(BlendityLink));
             if (go.scene != scene) UnityEngine.SceneManagement.SceneManager.MoveGameObjectToScene(go, scene);

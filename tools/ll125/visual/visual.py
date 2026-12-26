@@ -91,7 +91,33 @@ def pixels(path, digest, linear, coords):
     return result
 
 
+def validate_sampler_evidence(value):
+    """Validate only the observed Mansion pilot policy. No Look match is implied."""
+    expected = dict(version=2, policy="center1-ev0-v1",
+                    reference=dict(algorithm="path-center", samples=1, seed_state="applied", seed=1),
+                    destination=dict(algorithm="urp-center", samples=1, seed_state="inapplicable", seed=None))
+    # Plain dict equality would allow true and 1.0 in integer fields.
+    require(json.dumps(value, sort_keys=True, allow_nan=False) ==
+            json.dumps(expected, sort_keys=True), "unsupported sampler evidence")
+
+
+def sampler_evidence(transaction):
+    """Project a validated 1365 transaction without defaulting missing seeds to null."""
+    result = dict(version=2, policy="center1-ev0-v1")
+    for role, side, state in (("sender", "reference", "applied"),
+                              ("receiver", "destination", "inapplicable")):
+        receipt = transaction.get(role) if isinstance(transaction, dict) else None
+        require(isinstance(receipt, dict) and receipt.get("scene") == "mansion"
+                and receipt.get("eye") == "Mono" and receipt.get("policy") == result["policy"]
+                and {"algorithm", "samples", "seed"} <= receipt.keys(), "missing sampler control " + role)
+        result[side] = dict(algorithm=receipt["algorithm"], samples=receipt["samples"],
+                            seed_state=state, seed=receipt["seed"])
+    validate_sampler_evidence(result)
+    return result
+
+
 def validate(m, scene, profile, eye, output):
+    require("sampler" not in m and "seed_state" not in m, "diagnostic sampler on v1 output")
     linear = output == "Linear"
     expected = dict(version=1, scene=scene, profile=profile, eye=eye, output=output,
                     width=1920, height=1080, crop=[0, 0, 1920, 1080],
@@ -116,23 +142,20 @@ def validate(m, scene, profile, eye, output):
 
 def compare(folder, scene, profile, eye):
     raw = (folder / "pair.json").read_bytes()
-    pair = json.loads(raw)
+    def unique(fields):
+        record = dict(fields)
+        require(len(record) == len(fields), "duplicate capture field")
+        return record
+
+    pair = json.loads(raw, object_pairs_hook=unique)
+    require(all("sampler" not in entry and "seed_state" not in entry
+                for entry in (pair, pair["reference"], pair["destination"])),
+            "diagnostic sampler cannot lock a v1 pair")
     require(pair["route"] in ("native", "imported", "preview"), "unsupported route")
     require(type(pair["calibrated"]) is bool and pair["locked"] is True, "capture controls")
     require(isinstance(pair["exceptions"], list) and all(map(label, pair["exceptions"])), "exceptions")
 
-    def point(p):
-        return (isinstance(p, list) and len(p) == 2 and all(map(number, p))
-                and 0 <= p[0] < 1920 and 0 <= p[1] < 1080)
-
-    coords, ranges = [], {}
-    for group in GROUPS:
-        points = pair["probes"][group]
-        require(isinstance(points, list) and points and all(point(p) and
-                all(type(v) is int for v in p) for p in points), group)
-        ranges[group] = slice(len(coords), len(coords)+len(points))
-        coords.extend(points)
-    require(len(set(map(tuple, coords))) == len(coords), "duplicate probe")
+    coords, ranges = probe_points(pair["probes"])
     display_only = all("Linear" not in pair[side] for side in ("reference", "destination"))
     outputs = ("Display",) if display_only else ("Linear", "Display")
     shared = None
@@ -159,6 +182,37 @@ def compare(folder, scene, profile, eye):
             frames[side, output] = pixels(folder / f"{side}.{output}.rgb", m["image"],
                                           output == "Linear", coords)
 
+    metrics, failures, missing = measure(pair, inventory, frames, ranges, display_only)
+    status = "blocked" if display_only else "review"
+    run = {k: shared[k] for k in ("revision", "frame", "time_us", "seed", "exposure_ev",
+                                  "quality", "filters", "jitter", "denoise")}
+    for side in ("reference", "destination"):
+        run[side] = {k: pair[side]["Display"][k] for k in ("hardware", "build", "view")}
+    return dict(run=run, pose=shared["pose"], status="failed" if failures else status,
+                reason="missing scene-linear pair" if display_only else "", metrics=metrics, missing=missing,
+                failures=failures, route=pair["route"], exceptions=pair["exceptions"],
+                calibrated=pair["calibrated"], revision=shared["revision"],
+                manifest=hashlib.sha256(raw).hexdigest())
+
+
+def point(p):
+    return (isinstance(p, list) and len(p) == 2 and all(map(number, p))
+            and 0 <= p[0] < 1920 and 0 <= p[1] < 1080)
+
+
+def probe_points(probes):
+    coords, ranges = [], {}
+    for group in GROUPS:
+        points = probes[group]
+        require(isinstance(points, list) and points and all(point(p) and
+                all(type(v) is int for v in p) for p in points), group)
+        ranges[group] = slice(len(coords), len(coords)+len(points))
+        coords.extend(points)
+    require(len(set(map(tuple, coords))) == len(coords), "duplicate probe")
+    return coords, ranges
+
+
+def measure(pair, inventory, frames, ranges, display_only):
     require(inventory["reference"], "missing reference inventory")
     marks = pair["reference"]["landmarks"]
     observed = pair["destination"]["landmarks"]
@@ -181,16 +235,7 @@ def compare(folder, scene, profile, eye):
     missing = sorted(inventory["reference"] - inventory["destination"])
     if missing:
         failures.append("missing_material")
-    status = "blocked" if display_only else "review"
-    run = {k: shared[k] for k in ("revision", "frame", "time_us", "seed", "exposure_ev",
-                                  "quality", "filters", "jitter", "denoise")}
-    for side in ("reference", "destination"):
-        run[side] = {k: pair[side]["Display"][k] for k in ("hardware", "build", "view")}
-    return dict(run=run, pose=shared["pose"], status="failed" if failures else status,
-                reason="missing scene-linear pair" if display_only else "", metrics=metrics, missing=missing,
-                failures=failures, route=pair["route"], exceptions=pair["exceptions"],
-                calibrated=pair["calibrated"], revision=shared["revision"],
-                manifest=hashlib.sha256(raw).hexdigest())
+    return metrics, failures, missing
 
 
 def eye_status(eyes):

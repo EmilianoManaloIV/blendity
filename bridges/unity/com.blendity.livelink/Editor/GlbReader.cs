@@ -178,7 +178,7 @@ namespace Blendity.LiveLink
             float[] p = Channel(doc, bin, at, "POSITION", 3);
             int verts = p.Length / 3;
             float[] nm = at.ContainsKey("NORMAL") ? Channel(doc, bin, at, "NORMAL", 3, verts) : new float[verts * 3];
-            float[] t = at.ContainsKey("TEXCOORD_0") ? Channel(doc, bin, at, "TEXCOORD_0", 2, verts) : new float[verts * 2];
+            float[] t = at.ContainsKey("TEXCOORD_0") ? Channel(doc, bin, at, "TEXCOORD_0", 2, verts) : null;
             // Unity stores one chart value per split vertex across all submeshes.
             bool charted = at.ContainsKey("TEXCOORD_1");
             if (first != 0 && charted != (mesh.LightmapUvs.Count != 0))
@@ -200,7 +200,9 @@ namespace Blendity.LiveLink
             {
                 pos.Add(-p[i * 3]); pos.Add(p[i * 3 + 1]); pos.Add(p[i * 3 + 2]);
                 nrm.Add(-nm[i * 3]); nrm.Add(nm[i * 3 + 1]); nrm.Add(nm[i * 3 + 2]);
-                uv.Add(t[i * 2]); uv.Add(1.0f - t[i * 2 + 1]);
+                // Missing UVs default to Unity zero, just like the synthetic UV0 in lightmapped exports.
+                uv.Add(t == null ? 0f : t[i * 2]);
+                uv.Add(t == null ? 0f : 1f - t[i * 2 + 1]);
                 if (v != null && (v[i] < 0 || v[i] >= 2147483648f || v[i] != (int)v[i]))
                     throw new FormatException("Invalid source vertex");
                 vof.Add(v != null ? (int)v[i] : first + i);

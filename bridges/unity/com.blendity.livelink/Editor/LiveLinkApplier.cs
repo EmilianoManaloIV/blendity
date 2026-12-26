@@ -129,6 +129,7 @@ namespace Blendity.LiveLink
 
         internal void CloseReceiver()
         {
+            AbortMansionCapture();
             ClearPreview();
             receiver.Clear();
             CloseModules();
@@ -220,6 +221,8 @@ namespace Blendity.LiveLink
 
         public void Apply(LiveLinkMessage m)
         {
+            if (mansion != null && (mansion.Frozen || m.Type == "sync" || m.Type == "ll125"))
+                AbortMansionCapture();
             if (RouteProject(m)) return;
             if (m.Type == "ll125")
             {

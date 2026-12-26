@@ -7,7 +7,7 @@ from pathlib import Path
 
 from driver import inspect
 from relay import STEPS, offer
-from verify import APPS, SCENES, STAGES, check_wire, digest, read, require
+from verify import APPS, SCENES, STAGES, check_wire, driver_ids, digest, read, require
 
 
 def receipts(folder, app, index, connection, box, victim):
@@ -58,15 +58,17 @@ def require_applied(counts, session):
             f"{session} missing or unsuccessful receipts {dict(counts)}")
 
 
-def audit(root, scene, revision, *, strict=False):
+def audit(root, scene, revision, *, strict=False, wire_root=None, gallery=None):
     folder = root / "run" / scene
-    wire = root / "wire" / scene
+    wire = (wire_root if wire_root is not None else root / "wire") / scene
+    if gallery is None:
+        gallery = root / "gallery"
     raw = read(folder / "partial.json")
     trace = read(wire / "end.json")
     require(raw["scene"] == scene and raw["revision"] == revision ==
             (folder / "revision").read_text().strip(), "wrong run identity")
     require(read(folder / "exit.json") == dict.fromkeys(APPS + ["sender"], 0), "bad exit")
-    require(digest(folder / "input.scene") == digest(root / "gallery" / (scene+".scene")),
+    require(digest(folder / "input.scene") == digest(gallery / (scene+".scene")),
             "wrong captured input")
     ms = trace["ms"]
     require(ms == raw["ms"] and trace["drop"] == "blender", "wrong timeline")
@@ -75,8 +77,7 @@ def audit(root, scene, revision, *, strict=False):
     sessions = [c for group in trace["connections"].values() for c in group]
     require(len({c["session"] for c in sessions}) == 5 and
             len({c["scene"] for c in sessions}) == 1, "bad bindings")
-    box, victim = map(int, (folder / "ids").read_text().split())
-    require(box != victim, "ambiguous probe IDs")
+    box, victim = driver_ids(folder)
     result = {}
     for app in APPS:
         connections = trace["connections"][app]
@@ -91,7 +92,7 @@ def audit(root, scene, revision, *, strict=False):
             require(ms[stage] <= event["ms"] < ms[STEPS[STEPS.index(stage)+1]], "late snapshot")
             inspect(event, index, connections[-1 if index >= 4 else 0])
         check_wire(wire, dict(ms=ms, drop="blender", binding=connections[0]["scene"]),
-                   dict(app=app, peer=connections[0]["peer"], events=events))
+                   dict(app=app, peer=connections[0]["peer"], events=events), victim)
         tally = Counter()
         for i, connection in enumerate(connections):
             counts = receipts(wire, app, i, connection, box, victim)

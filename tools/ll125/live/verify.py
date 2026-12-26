@@ -147,7 +147,25 @@ def receiver(folder, src, app, relayed=False):
     return record
 
 
-def check_frames(path, conn, checkpoints):
+def probe_ids(asset, owner):
+    for value in (asset, owner):
+        require(isinstance(value, str) and re.fullmatch(r"[1-9][0-9]{0,19}", value)
+                and int(value) < 2**64, "invalid probe ID")
+    require(asset != owner, "ambiguous probe IDs")
+    return int(asset), int(owner)
+
+
+def driver_ids(folder):
+    asset, owner = (folder / "ids").read_text().split()
+    return probe_ids(asset, owner)
+
+
+def source_ids(src):
+    state = src["states"]["initial"]
+    return probe_ids(state["asset"], state["owner"])
+
+
+def check_frames(path, conn, checkpoints, victim):
     """Recompute the relevant stage prefixes from captured bytes."""
     checksum = hashlib.sha256()
     transforms = deletes = 0
@@ -163,7 +181,7 @@ def check_frames(path, conn, checkpoints):
                 line = stream.readline((4 << 20) + 1)
                 require(line.endswith(b"\n"), "partial wire frame")
                 checksum.update(line)
-                msg = json.loads(line)
+                msg = json.loads(line, object_pairs_hook=unique)
                 require(isinstance(msg, dict), "invalid wire frame")
                 size = msg.get("bin", 0)
                 require(type(size) is int and size >= 0, "invalid binary length")
@@ -173,7 +191,10 @@ def check_frames(path, conn, checkpoints):
                     checksum.update(chunk)
                     size -= len(chunk)
                 transforms += msg["t"] == "transform"
-                deletes += msg["t"] == "delete"
+                if msg["t"] == "delete":
+                    require(type(msg.get("id")) is int and msg["id"] == victim,
+                            "wrong deletion target")
+                    deletes += 1
                 frames += 1
             require(checksum.hexdigest() == checkpoint["sha256"], "wire digest mismatch")
             require((transforms, deletes) == (checkpoint["transforms"], checkpoint["deletes"]),
@@ -181,7 +202,7 @@ def check_frames(path, conn, checkpoints):
         require(not stream.read(1), "trailing wire data")
 
 
-def check_wire(folder, src, record):
+def check_wire(folder, src, record, victim):
     app = record["app"]
     end = read(folder / "end.json")
     require(end["ms"] == src["ms"] and end["drop"] == src["drop"], "wrong relay run")
@@ -200,7 +221,9 @@ def check_wire(folder, src, record):
         cuts = [checkpoints["isolated"], checkpoints["up"]] if index == 0 else []
         if index == len(connections) - 1:
             cuts.append(checkpoints["deleted"])
-        check_frames(folder / f"{app}-{index}.bin", conn, cuts)
+        check_frames(folder / f"{app}-{index}.bin", conn, cuts, victim)
+        require(conn["deletes"] == int(index == len(connections) - 1),
+                "expected one deletion on final connection only")
     for event in record["events"]:
         recovered = dropped and event["stage"] in ("rejoined", "deleted")
         conn = connections[int(recovered)]
@@ -210,8 +233,25 @@ def check_wire(folder, src, record):
         before = checkpoints["isolated"]
         after = checkpoints["up"]
         require(after["transforms"] > before["transforms"], "no isolated transform")
-    previous = checkpoints["deleted"]
-    require(connections[-1]["deletes"] > previous["deletes"], "no deletion on wire")
+    require(checkpoints["deleted"]["deletes"] == 0, "premature deletion on wire")
+
+
+def check_driver(wire, gallery, scene, revision, src):
+    base = wire.parent
+    # Qualification loads this script by path, outside the live script directory.
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    try:
+        from audit_driver import audit
+    finally:
+        sys.path.pop(0)
+    require(driver_ids(base / "run" / scene) == source_ids(src), "driver probe IDs disagree")
+    result = audit(base, scene, revision, strict=True, wire_root=wire, gallery=gallery)
+    path = base / "audit.json"
+    if path.exists():
+        saved = read(path)
+        require(saved["revision"] == revision and
+                json.dumps(saved["cases"][scene], sort_keys=True) == json.dumps(result, sort_keys=True),
+                "driver audit disagrees with retained result")
 
 
 def verify(root, gallery, revision, wire=None):
@@ -227,18 +267,28 @@ def verify(root, gallery, revision, wire=None):
             require(builds.setdefault("sender", src["binary"]) == src["binary"],
                     "sender build changed")
             seen = set()
+            if wire is not None:
+                base = wire.parent
+                raw = base / "run" / scene
+                driver = any(path.exists() for path in
+                             (raw / "ids", raw / "partial.json", base / "audit.json"))
+                victim = source_ids(src)[1]
             for row in rows:
                 active = app = row["app"]
                 record = receiver(folder, src, app, wire is not None)
                 if wire is not None:
-                    check_wire(wire / scene, src, record)
+                    check_wire(wire / scene, src, record, victim)
+                    driver = driver or "files" in read(folder / f"{app}.log")
                 require(builds.setdefault(app, record["binary"]) == record["binary"],
                         f"{app} build changed")
                 identities = {(key, record[key]) for key in ("peer", "project", "raw")}
                 require(not seen.intersection(identities), "duplicate receiver evidence")
                 seen.update(identities)
                 row["evidence"] = str(folder / f"{app}.json")
-        except (OSError, ValueError, KeyError, TypeError, IndexError, RecursionError) as exc:
+            if wire is not None and driver:
+                active = "driver"
+                check_driver(wire, gallery, scene, revision, src)
+        except (OSError, ValueError, KeyError, TypeError, IndexError, RecursionError, OverflowError) as exc:
             for item in rows:
                 item["reason"] = f"{active} {type(exc).__name__} {exc}"
         else:

@@ -6,7 +6,7 @@ import math
 from pathlib import Path
 
 from native import check
-from verify import APPS, SCENES, STAGES, check_wire, digest, read, receiver, require, source
+from verify import APPS, SCENES, STAGES, check_wire, digest, read, receiver, require, source, source_ids, driver_ids
 
 
 def write(path, value):
@@ -73,6 +73,7 @@ def export(root, scene, revision, dest):
     write(dest / "source.json", dict(provenance("sender"), version=meta["version"],
           inputs=inputs, ms=ms, drop=trace["drop"], states=source_states(folder, ms)))
     src = source(dest, gallery, scene, revision)
+    require(source_ids(src) == driver_ids(folder), "driver probe IDs disagree")
     errors = []
     for app in APPS:
         try:
@@ -95,7 +96,7 @@ def export(root, scene, revision, dest):
                     reconnects=rows[-1]["reconnects"] if app == "blender" else []))
             write(dest / f"{app}.json", dict(common, events=events, raw=digest(log)))
             record = receiver(dest, src, app, relayed=True)
-            check_wire(wire, src, record)
+            check_wire(wire, src, record, source_ids(src)[1])
         except (ValueError, KeyError, TypeError, OSError) as exc:
             errors.append(f"{app}: {exc}")
     require(not errors, " | ".join(errors))

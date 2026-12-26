@@ -20,7 +20,7 @@ foreach ($pipeline in '', 'UniversalRenderPipelineAsset', 'HDRenderPipelineAsset
 '32 policy cases passed'
 if (!$Data) { return }
 $defines = @('UNITY_EDITOR','UNITY_2022_3_OR_NEWER')
-if ($Data -match '6000\.') { $defines += 'UNITY_2023_1_OR_NEWER','UNITY_6000_0_OR_NEWER' }
+$defines += @(& "$PSScriptRoot/../unity_version_symbols.ps1" $Data)
 $parse = [Microsoft.CodeAnalysis.CSharp.CSharpParseOptions]::Default.WithPreprocessorSymbols([string[]]$defines)
 $trees = foreach ($file in (Get-ChildItem "$package/Editor","$package/Runtime",$PSScriptRoot -Recurse -Filter *.cs)) {
     [Microsoft.CodeAnalysis.CSharp.CSharpSyntaxTree]::ParseText(

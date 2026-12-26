@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
 extends SceneTree
 const Applier = preload("res://addons/blendity_livelink/link_applier.gd")
 const Stream = preload("res://addons/blendity_livelink/link_stream.gd")
@@ -28,19 +29,38 @@ func snapshot():
 	return ret
 func _initialize():
 	run.call_deferred()
+var extra
 func run():
+	var mode=OS.get_environment("VG_CASE")
+	var offline=OS.get_environment("VG_OFFLINE")=="1"
+	if offline or mode in ["offline","controls","effects","wall","legacy"] or (OS.get_environment("VG_SUPPLEMENT")=="1" and mode in ["mixed","freight"]):
+		if OS.get_environment("VG_SUPPLEMENT")!="1" or offline!=(mode=="offline"):
+			quit(6)
+			return
+		extra=load("res://godot_volume.gd").new()
+		if not extra.setup(self,mode):
+			quit(7)
+			return
+		if mode not in ["mixed","freight"]:
+			quit(0 if await extra.execute() else 8)
+			return
 	var start = Time.get_ticks_msec()
 	while not read("port.txt"):
 		if Time.get_ticks_msec()-start>240000: quit(1); return
 		await process_frame
 	a=Applier.new(root)
+	if extra:extra.watch(a.root)
 	var stream=Stream.new()
 	var peer=StreamPeerTCP.new()
 	if peer.connect_to_host("127.0.0.1",read("port.txt"))!=OK: quit(2);return
 	while peer.get_status()==StreamPeerTCP.STATUS_CONNECTING:
 		peer.poll()
 		await process_frame
-	if peer.put_data(Discovery.hello("Godot"))!=OK:quit(3);return
+	var hello=Discovery.hello("Godot")
+	if peer.put_data(hello)!=OK:quit(3);return
+	if extra and not extra.baseline_hello(peer.get_connected_port(),hello):
+		quit(11)
+		return
 	var tick=0
 	var sample=0
 	var count=0
@@ -65,11 +85,16 @@ func run():
 				var pair=stream.next_message()
 				if not pair:break
 				a.apply(pair[0],pair[1])
+				if extra:extra.received(pair[0])
 				if pair[0].t=="vg1" and a.root.has_node("BlendityVolumes"):
 					bind_events(a.root.get_node("BlendityVolumes"))
 				count+=1
 			quiet=Time.get_ticks_msec()
-		if tick>sample and count and not stream.pending_bytes() and Time.get_ticks_msec()-quiet>650:
+		if extra and (extra.failed or not stream.error.is_empty()):
+			quit(10)
+			return
+		var complete=not extra or (extra.synced and stream._header.is_empty())
+		if tick>sample and count and complete and not stream.pending_bytes() and Time.get_ticks_msec()-quiet>650:
 			var state=snapshot()
 			state.syncEvents=events.duplicate(true)
 			state.actions=actions.duplicate(true)
@@ -84,6 +109,9 @@ func run():
 			state.actions=actions.duplicate(true)
 			state.worldEvents=world_events.duplicate(true)
 			save("godot-%s.json"%tick,state)
+			if extra and not await extra.baseline(tick):
+				quit(9)
+				return
 			save("godot-%s.ok"%tick,true)
 			sample=tick
 		await process_frame
@@ -222,7 +250,27 @@ func traverse(state):
 	save("godot-support.json",trace)
 	controller_walks(courses)
 
+# A body exception covers every shape. Only accept the single generated Walker.
+func landing_walker():
+	var walker=a.objects.get(305)
+	if not is_instance_valid(walker) or walker.name!="Walker" or not walker.is_visible_in_tree(): return null
+	var candidate=null
+	for solid in walker.get_children():
+		if not solid is StaticBody3D or solid.get_meta("blendity_part","")!="collider": continue
+		if candidate or not solid.get_meta("blendity_generated",false): return null
+		if solid.get_child_count()!=1 or solid.get_shape_owners().size()!=1: return null
+		if solid.shape_owner_get_shape_count(solid.get_shape_owners()[0])!=1: return null
+		var shape=solid.get_child(0)
+		if not shape is CollisionShape3D or shape.disabled or not shape.shape is CapsuleShape3D: return null
+		if shape.get_meta("blendity_collider_id","missing")!="": return null
+		if not is_equal_approx(shape.shape.radius,.3) or not is_equal_approx(shape.shape.height,1.8): return null
+		if not shape.global_basis.is_equal_approx(Basis.IDENTITY): return null
+		if not shape.global_position.is_equal_approx(Vector3(-26,.905,-9.5)): return null
+		candidate=solid
+	return candidate
+
 func controller_walks(courses):
+	var walker=landing_walker()
 	var walks=[]
 	var samples=[]
 	for i in courses.size():
@@ -238,6 +286,9 @@ func controller_walks(courses):
 			body.add_child(capsule)
 			body.position=path.front()+Vector3.UP*.04
 			root.add_child(body)
+			if i==0:
+				if walker: body.add_collision_exception_with(walker)
+				print("Stair 1 ",direction," Walker 305 pair ignored ",walker!=null and body.get_collision_exceptions().has(walker))
 			var ticks=0
 			var reached=false
 			for target in path:
@@ -252,7 +303,9 @@ func controller_walks(courses):
 					ticks+=1
 					samples.append([i,direction,ticks,body.position])
 					if not floor_hit:break
-					if delta.length()<.045 and abs(target.y-body.position.y)<.27:
+					var remaining=target-body.position
+					remaining.y=0
+					if delta.length()<.045 and remaining.length()<.045 and abs(target.y-body.position.y)<.27:
 						reached=true
 						break
 				if not reached:break

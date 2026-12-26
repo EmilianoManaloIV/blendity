@@ -454,6 +454,13 @@ namespace Blendity.LiveLink.Tests
             Assert.AreEqual(2, link.BakedPage.GetPixel(0,0).r);
             Assert.AreEqual(mesh.vertexCount, mesh.uv2.Length);
             Assert.AreEqual(guid, MeshGuid(mesh));
+            // The legacy stream can bind a new page before the atlas delta arrives.
+            // The old assignment must survive even when the delta is rejected below.
+            var previous = link.BakedPage;
+            Apply(a, @"{""t"":""lightmap"",""page"":""73"",""width"":1,""height"":1,""bin"":12}", new byte[12]);
+            Apply(a, @"{""t"":""lightmapbind"",""id"":42,""page"":""73"",""binding"":""late""}");
+            Assert.AreSame(previous, link.BakedPage);
+            Assert.AreSame(previous, LightmapSettings.lightmaps[target.lightmapIndex].lightmapColor);
             go.transform.position = Vector3.one;
             AtlasPacket(a, 3, 3, false);
             Assert.AreEqual(2, link.BakedPage.GetPixel(0,0).r);

@@ -6,6 +6,7 @@
 #include "../../src/editor/ll125/ll125_assets.h"
 #include "../../src/editor/ll125/ll125_delta.h"
 #include "../../src/editor/ll125/ll125_streaming.h"
+#include "../../src/scene/material.h"
 #include "../../src/scene/ll125/ll125_surface.h"
 
 #include <algorithm>
@@ -107,7 +108,7 @@ void run_ll125_1073_tests() {
     const std::string near_id = std::to_string(near_rack->id);
     const std::string far_id = std::to_string(far_rack->id);
 
-    const Binding binding{"peer", "freight", "s1"};
+    Binding binding{"peer", "freight", "s1"};
     const Offer offer = parse_offer(R"({"t":"client","ll125":"1|peer|ready|assets=1,ack=1,transport=1"})");
     const TransferLimits limits{1u << 20, 2, 1024};
     TransferQueue tx(binding, limits), rx(binding, limits);
@@ -361,6 +362,9 @@ void run_ll125_1073_tests() {
       CHECK(adapter.ack(asset_receipt(rejected, "rejected", binding.session)));
     }
     CHECK(!tick() && !tx.depth());
+    quiet();
+    invalidate_material_textures();  // A global refresh leaves this untextured rack unchanged.
+    quiet();
     // Recover in a new scope, then interrupt before the third receipt.
     region.scope = "selected";
     region.scope_id = 0;
@@ -378,6 +382,92 @@ void run_ll125_1073_tests() {
       CHECK(retired_member["owner"].str == id && retired_member["body"]["remove"].b);
       applied(retired_member);
     }
+    quiet();
+
+    // 1321. Each refusal allows exactly one retry, even after reconciliation.
+    auto refuse_twice = [&](const std::string &owner, bool remove) {
+      const auto attempt = next();
+      CHECK(attempt["owner"].str == owner && attempt["body"]["remove"].b == remove);
+      CHECK(adapter.ack(asset_receipt(attempt, "rejected", binding.session)));
+      const auto retry = next();
+      CHECK(retry["owner"].str == owner && retry["body"]["remove"].b == remove);
+      CHECK(retry["revision"].str != attempt["revision"].str);
+      CHECK(!adapter.ack(asset_receipt(attempt, "applied", binding.session)));
+      CHECK(adapter.ack(asset_receipt(retry, "rejected", binding.session)));
+      CHECK(!adapter.ack(asset_receipt(retry, "applied", binding.session)));
+    };
+    adapter = AssetAdapter();
+    const size_t budget = one_rack * 4;
+    CHECK(adapter.configure(region, budget));
+    adapter.selection({near_rack->id, aisle->id});
+    refuse_twice(far_id, false);
+    const auto independent = next();
+    CHECK(independent["owner"].str == aisle_id);
+    applied(independent);
+    quiet();  // Neither a third parent attempt nor an orphaned child.
+    far_rack->mesh_filter()->mesh = primitives::cube(2);
+    refuse_twice(far_id, false);
+    quiet();
+    CHECK(adapter.configure(region, budget));
+    refuse_twice(far_id, false);
+    quiet();
+
+    // A new session starts fresh. A late refusal must charge the old
+    // geometry, even if the mesh has already changed on the sender.
+    binding.session = "s2";
+    CHECK(tx.rebind(binding) && rx.rebind(binding));
+    const auto fresh = next();
+    CHECK(fresh["owner"].str == far_id);
+    CHECK(!adapter.ack(asset_receipt(fresh, "applied", "s1")));
+    far_rack->mesh_filter()->mesh = primitives::cube(3);
+    CHECK(adapter.ack(asset_receipt(fresh, "rejected", binding.session)));
+    const auto edited = next();
+    CHECK(edited["owner"].str == far_id && edited["revision"].str != fresh["revision"].str);
+    CHECK(adapter.ack(asset_receipt(edited, "rejected", binding.session)));
+    // Repeated edits must not starve the next independent object.
+    const auto fresh_aisle = next();
+    CHECK(fresh_aisle["owner"].str == aisle_id);
+    applied(fresh_aisle);
+    const auto edited_retry = next();
+    CHECK(edited_retry["owner"].str == far_id && edited_retry["revision"].str != edited["revision"].str);
+    CHECK(!adapter.ack(asset_receipt(edited, "applied", binding.session)));
+    CHECK(adapter.ack(asset_receipt(edited_retry, "rejected", binding.session)));
+    quiet();
+
+    far_rack->mesh_filter()->mesh = mesh;
+    const auto restored_parent = next();
+    CHECK(restored_parent["owner"].str == far_id);
+    applied(restored_parent);
+    const auto restored_child = next();
+    CHECK(restored_child["owner"].str == near_id);
+    applied(restored_child);
+    quiet();
+    adapter.selection({aisle->id});
+    refuse_twice(near_id, true);
+    quiet();  // The rejected child still needs its parent.
+    CHECK(adapter.configure(region, budget));
+    refuse_twice(near_id, true);
+    quiet();
+    CHECK(adapter.configure(region, budget));
+    for (const auto &id : {near_id, far_id}) {
+      const auto release = next();
+      CHECK(release["owner"].str == id && release["body"]["remove"].b);
+      CHECK(asset_handles(release["body"]["retire"]).empty());
+      applied(release);
+    }
+    quiet();
+
+    // A refused replacement keeps the original handles usable.
+    aisle->mesh_filter()->mesh = primitives::cube(4);
+    refuse_twice(aisle_id, false);
+    quiet();
+    aisle->mesh_filter()->mesh = mesh;
+    aisle->set_local_position({3, 0, 0});
+    const auto still_resident = next();
+    CHECK(still_resident["owner"].str == aisle_id);
+    CHECK(asset_handles(still_resident["body"]["ids"]) == asset_handles(fresh_aisle["body"]["ids"]));
+    CHECK(still_resident["body"]["changed"].integer() == int(DeltaTransform));
+    applied(still_resident);
     quiet();
   });
 

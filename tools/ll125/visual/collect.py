@@ -18,6 +18,8 @@ TOOLS = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(TOOLS))
 from ll125.live import verify
 import image_compare
+import urp_evidence
+import frozen
 
 ERRORS = (ValueError, TypeError, KeyError, IndexError, OSError, OverflowError,
           AttributeError, RecursionError, struct.error, zlib.error, ZeroDivisionError)
@@ -46,7 +48,7 @@ def png(path):
     # Guard the shared renderer reader against wrong dimensions, damaged chunks
     # and unsupported files. Native RGBA exports require an opaque background.
     raw = path.read_bytes()
-    require(raw[:8] == b"\x89PNG\r\n\x1a\n", "PNG signature")
+    require(len(raw) > 8 and raw[:8] == b"\x89PNG\r\n\x1a\n", "PNG signature")
     at, compressed = 8, bytearray()
     while at < len(raw):
         size, tag = struct.unpack_from(">I4s", raw, at)
@@ -103,7 +105,7 @@ def check_reference(folder, pair):
             "unverified reference camera")
 
 
-def receipts(folder, profile):
+def receipts(folder, profile, paired=False):
     names = ["reference.png", "reference.log", "reference.json"]
     if profile.startswith("Blender"):
         names += ["reference.exr", "native/destination.json", "native/destination.Linear.rgb",
@@ -112,6 +114,8 @@ def receipts(folder, profile):
         names += ["native/image.png", "native/manifest.json"]
     else:
         names += ["image.png", "image.txt" if profile.startswith("Unreal") else "image.png.json"]
+    if profile == "UnityUrp" and (paired or any((folder / n).exists() for n in urp_evidence.EXTRA)):
+        names.extend(urp_evidence.EXTRA)
     return {n: verify.digest(folder / n) for n in names}
 
 
@@ -181,31 +185,118 @@ def native(folder, profile, eye, pair):
             require(info[k] == m[k], "Godot " + k)
         require(info["profile"] == profile, "Godot profile")
         pair["exceptions"].append("Godot comparison requires independent verification")
+    if profile == "UnityUrp" and "Linear" in dest:
+        return urp_evidence.unity(folder, pair, verify)
     require("Linear" not in dest, "unexpected linear claim")
 
 
-def bind_live(root, gallery, scene, profile, revision, link):
+def check_blender_session(path, connection):
+    # check_wire has already validated frame boundaries, counts and digests.
+    # Check the recorded identities against the protocol bytes as relay.forward does.
+    bound = synced = frames = 0
+    with path.open("rb") as stream:
+        while line := stream.readline((4 << 20) + 1):
+            msg = json.loads(line, object_pairs_hook=verify.unique)
+            stream.seek(msg.get("bin", 0), 1)
+            frames += 1
+            kind = msg["t"]
+            if kind == "sync_end":
+                synced = synced or frames
+            if kind == "ll125":
+                require(not bound and msg["ready"] is True and type(msg["v"]) is int
+                        and msg["v"] == 1, "invalid Blender wire binding")
+                bound = frames
+            if kind == "ll125" or kind.startswith("ll125_"):
+                require(bound and all(msg[k] == connection[k] for k in ("session", "peer", "scene")),
+                        "wrong Blender wire identity")
+    require(bound, "missing Blender wire binding")
+    require(synced, "missing Blender wire sync")
+    return max(bound, synced)
+
+
+def check_blender(folder, wire, src, receiver, connections, profile):
+    # normalize.export indexes the original scene.render.engine observations.
+    log = verify.read(folder / "blender.log")
+    run = wire.parent / "run" / src["scene"]
+    ready = []
+    for index, connection in enumerate(connections):
+        connected = verify.number(connection["connected"], "connected")
+        if index:
+            require(src["ms"]["up"] <= connected <= log["reconnects"][0],
+                    "Blender relay outside recovery window")
+        path = wire / src["scene"] / f"blender-{index}.bin"
+        ready.append(check_blender_session(path, connection))
+    engines = {"BlenderEevee": "BLENDER_EEVEE", "BlenderCycles": "CYCLES"}
+    require(log["profile"] == receiver["profile"] == engines[profile], "Blender engine mismatch")
+    for event in receiver["events"]:
+        stage = event["stage"]
+        name = f"blender{verify.STAGES.index(stage) + 1}.json"
+        path = run / name
+        require(verify.digest(path) == log["files"][name], "Blender readback digest mismatch")
+        row = verify.read(path)
+        require(all(row[k] == receiver[k] == log[k] for k in
+                    ("profile", "binding", "version", "bridgeVersion", "project")),
+                "Blender readback metadata mismatch")
+        require(all(type(row[k]) is type(event[k]) and row[k] == event[k]
+                    for k in ("ms", "session", "seq", "local")),
+                "Blender readback event mismatch")
+        recovered = len(connections) == 2 and stage in ("rejoined", "deleted")
+        index = int(recovered)
+        require(row["peer"] == connections[index]["peer"], "Blender readback peer mismatch")
+        # The Blender link counts each dispatched frame once per connection.
+        messages = verify.number(row["native"]["messages"], "Blender messages")
+        require(ready[index] <= messages == event["seq"] <= connections[index]["frames"],
+                "Blender sequence outside bound wire")
+        for key in ("disconnects", "reconnects"):
+            require(row[key] == (log[key] if recovered else [])
+                    and all(type(ms) is int for ms in row[key]), "Blender connection history mismatch")
+
+
+def bind_live(root, gallery, scene, profile, revision, link, wire=None):
     app = next(a for a in verify.APPS if profile.lower().startswith(a))
-    src = verify.source(root / scene, gallery, scene, revision)
-    receiver = verify.receiver(root / scene, src, app)
-    require(receiver["profile"] == profile and link["sender"] == src["sender"]
-            and link["binding"] == src["binding"] and receiver["peer"] == link["peer"]
+    folder = root / scene
+    src = verify.source(folder, gallery, scene, revision)
+    require(app != "blender" or wire is not None, "Blender live evidence requires wire")
+    receiver = verify.receiver(folder, src, app, relayed=wire is not None)
+    peer = receiver["peer"]
+    if wire is not None:
+        verify.check_wire(wire / scene, src, receiver, verify.source_ids(src)[1])
+        connections = verify.read(wire / scene / "end.json")["connections"][app]
+        # The export header identifies the first peer, even after reconnection.
+        if app == src["drop"] and link["stage"] in ("rejoined", "deleted"):
+            peer = verify.label(connections[1], "peer", verify.TOKEN)
+        if app == "blender":
+            check_blender(folder, wire, src, receiver, connections, profile)
+    if app != "blender":
+        require(receiver["profile"] == profile, "live profile mismatch")
+    verify.number(link["seq"], "live sequence")
+    require(link["sender"] == src["sender"] and link["binding"] == src["binding"]
+            and peer == link["peer"]
             and any(all(event[k] == link[k] for k in ("stage", "seq", "session"))
                     for event in receiver["events"]), "live capture mismatch")
 
 
-def collect(folder, target, gallery, scene, profile, revision, inputs, pose, eye, live):
+def collect(folder, target, gallery, scene, profile, revision, inputs, pose, eye, live, wire=None):
     pair = verify.read(folder / "observations.json")
     require(pair["joined"] == revision and pair["inputs"] == inputs and pair["shot"] == pose
             and pair["stage"] in verify.STAGES and pair["profile"] == profile
             and pair["scene"] == scene and pair["eye"] == eye, "stale observation")
-    if live or "live" in pair:
+    if live or wire is not None or "live" in pair:
         require(live and pair["stage"] == pair["live"]["stage"], "live evidence required")
-        bind_live(live, gallery, scene, profile, revision, pair["live"])
-    require(pair["files"] == receipts(folder, profile), "capture digest mismatch")
+        bind_live(live, gallery, scene, profile, revision, pair["live"], wire)
+    if "frozen" in pair:
+        require((scene, profile, eye) == ("mansion", "UnityUrp", "Mono"), "frozen route")
+        return frozen.ingest(folder, target, gallery, pair, revision, pose)
+    paired = profile == "UnityUrp" and "Linear" in pair["destination"]
+    require(pair["files"] == receipts(folder, profile, paired), "capture digest mismatch")
     check_reference(folder, pair)
     receiver = native_dir(folder, profile)
-    native(receiver, profile, eye, pair)
+    record = native(receiver, profile, eye, pair)
+    if paired:
+        plan = verify.read(gallery / (scene + ".json"))
+        return urp_evidence.ingest(folder, target, pair, plan, record, verify, png, exr)
+    if profile == "UnityUrp":
+        require("image.linear.json" not in pair["files"], "incomplete Unity evidence")
     target.mkdir(parents=True)
     for side in ("reference", "destination"):
         entry = pair[side]
@@ -232,7 +323,7 @@ def collect(folder, target, gallery, scene, profile, revision, inputs, pose, eye
     return result
 
 
-def matrix(gallery, root, revision, out=None, live=None):
+def matrix(gallery, root, revision, out=None, live=None, wire=None):
     require(re.fullmatch("[0-9a-f]{40}", revision), "joined SHA")
     for scene in visual.SCENES:
         try:
@@ -252,7 +343,7 @@ def matrix(gallery, root, revision, out=None, live=None):
                         continue
                     try:
                         eyes[eye] = collect(root / relative, out / relative, gallery, scene,
-                                            profile, revision, inputs, pose, eye, live)
+                                            profile, revision, inputs, pose, eye, live, wire)
                     except ERRORS as error:
                         eyes[eye] = dict(status="blocked", reason=str(error))
                 status = visual.eye_status(eyes) if out else "planned"
@@ -268,11 +359,15 @@ if __name__ == "__main__":
     parser.add_argument("--raw", type=Path)
     parser.add_argument("--out", type=Path)
     parser.add_argument("--live", type=Path)
+    parser.add_argument("--wire", type=Path, help="Relay wire directory alongside run/ "
+                        "(required for live Blender). Use the peer for the observed session.")
     args = parser.parse_args()
+    if args.wire and not args.live:
+        parser.error("--wire requires --live")
     if bool(args.raw) != bool(args.out) or (args.live and not args.raw):
         parser.error("provide --raw and --out together to collect")
     if args.out:
         args.out.mkdir()
-    rows = list(matrix(args.gallery, args.raw, args.revision, args.out, args.live))
+    rows = list(matrix(args.gallery, args.raw, args.revision, args.out, args.live, args.wire))
     print(json.dumps(dict(revision=args.revision, cells=rows), indent=2, allow_nan=False))
     sys.exit(int(any(row["status"] in ("failed", "blocked") for row in rows)))

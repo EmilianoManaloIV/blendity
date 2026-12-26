@@ -35,6 +35,10 @@ namespace Blendity.LiveLink
         readonly Dictionary<long, Texture2D> installed = new Dictionary<long, Texture2D>();
         bool undoWatching, bulkDetached;
 
+        // Unity broadcasts the group revert to every watcher. A retained local
+        // material can differ from the imported slots without any operator Undo.
+        static int bulkRollbackDepth;
+
         // Renderer.lightmapIndex is runtime state. Unity restores the serialized link on
         // Undo but leaves the renderer pointing at the last submitted page.
         void WatchBulkUndo()
@@ -49,7 +53,7 @@ namespace Blendity.LiveLink
                     Undo.undoRedoPerformed -= Restore;
                     return;
                 }
-                owner.ReconcileUndo();
+                if (bulkRollbackDepth == 0) owner.ReconcileUndo();
             }
             Undo.undoRedoPerformed += Restore;
         }
@@ -210,7 +214,12 @@ namespace Blendity.LiveLink
             }
             catch (Exception ex)
             {
-                if (undo >= 0) Undo.RevertAllDownToGroup(undo);
+                if (undo >= 0)
+                {
+                    ++bulkRollbackDepth;
+                    try { Undo.RevertAllDownToGroup(undo); }
+                    finally { --bulkRollbackDepth; }
+                }
                 receiver.Report = "Rejected transfer. " + ex.Message;
                 return false;
             }
@@ -669,7 +678,12 @@ namespace Blendity.LiveLink
                 throw;
             }
             foreach (long id in touched)
+            {
+                // Retire pending supplemental GLBs only after the atlas succeeded.
+                // Their V round trip can change exact UV2 bits on the shared mesh.
+                if (next.ContainsKey(id)) bindings.Remove(id);
                 if (Objects.TryGetValue(id, out var go) && go) installed[id] = go.GetComponent<BlendityLink>().BakedPage;
+            }
             charts = next;
             foreach (var key in bulkPages.Keys) if (!needed.Contains(key)) DropPage(key);
             bulkPages.Clear();

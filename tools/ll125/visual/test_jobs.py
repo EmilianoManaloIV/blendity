@@ -7,6 +7,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import capture
 import inventory
 import stage_jobs as jobs
 
@@ -27,6 +28,22 @@ class Jobs(unittest.TestCase):
         record = dict(id="mansion", version=1, hz=60, camera=DEFAULTS, captures=[shot],
                       setup=["light"], edits=[], sha256=jobs.verify.digest(source))
         (self.gallery / "mansion.json").write_text(json.dumps(record), encoding="utf8")
+
+    @patch.object(capture, "launch")
+    def test_urp_reference_is_one_cpu_job(self, launch):
+        shot = dict(tick=66)
+        sheet = capture.template("mansion", "UnityUrp", "Mono", SHA, {}, shot)
+        for side in ("reference", "destination"):
+            for output in ("Linear", "Display"):
+                self.assertNotIn("time_us", sheet[side][output])
+        capture.reference("app", self.root / "scene", self.root, True, "a"*32, -1)
+        args, _, _, nonce = launch.call_args.args
+        self.assertEqual(nonce, "a"*32)
+        self.assertEqual(args.count("render wait"), 1)
+        for command in ("device cpu", "set Render.Exposure -1", "set Render.RenderEngine Path"):
+            self.assertLess(args.index(command), args.index("render wait"))
+        self.assertEqual(args[-3:], ["saverender " + str(self.root / "reference.png"),
+                                     "--cmd", "saverender " + str(self.root / "reference.exr")])
 
     def test_aim_and_stereo(self):
         shot = dict(xyz=[0, 0, 0], target=[3, -4, -12], lens_mm=50)

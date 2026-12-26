@@ -13,7 +13,7 @@ import subprocess
 import time
 
 from relay import Relay, HOST, STEPS
-from verify import APPS, SCENES, STAGES, digest, read, require, check_wire
+from verify import APPS, SCENES, STAGES, digest, read, require, check_wire, driver_ids
 
 
 def preflight(base, scratch, gallery):
@@ -210,10 +210,11 @@ async def run(args, revision):
         await capture.finish()
     lost = int((folder / "lost").read_text())
     require(r.ms["down"] <= lost < r.ms["isolated"], "wrong disconnect time")
+    _, victim = driver_ids(folder)
     for app in APPS:
         first = r.history[app][0]
         record = dict(app=app, events=capture.events[app], peer=first["peer"])
-        check_wire(wire, dict(ms=r.ms, drop=r.drop, binding=first["scene"]), record)
+        check_wire(wire, dict(ms=r.ms, drop=r.drop, binding=first["scene"]), record, victim)
     (folder / "partial.json").write_text(json.dumps(dict(
         revision=revision, scene=scene, status="manual checks required",
         events=capture.events, ms=r.ms), indent=2))

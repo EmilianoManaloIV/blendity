@@ -3,12 +3,12 @@
 import argparse
 import hashlib
 import json
-import math
 from pathlib import Path
 import re
 import subprocess
 
 from capture import template
+from gallery_camera import camera
 from collect import require, schedule, verify, visual
 
 
@@ -17,7 +17,7 @@ def package_files(package, revision):
     paths = ["tools/ll125/visual", "tools/ll125/live", "tools/ll125/gallery",
              "tools/image_compare.py", "bridges/blender/blendity_livelink/compare_capture.py",
              "bridges/godot/addons/blendity_livelink/capture.gd",
-             "bridges/unity/com.blendity.livelink/Editor/RenderProfiles.cs",
+             "bridges/unity/com.blendity.livelink/Editor",
              "bridges/unreal/BlendityLiveLink/Source/BlendityLiveLink/Private/LinkRender.cpp"]
     listing = subprocess.check_output(["git", "ls-tree", "-r", revision, "--", *paths],
                                       cwd=Path(__file__).resolve().parents[3], text=True)
@@ -32,38 +32,6 @@ def package_files(package, revision):
     for path in paths:
         require(any(k == path or k.startswith(path + "/") for k in hashes), path)
     return hashes
-
-
-def camera(shot, defaults):
-    for key in ("xyz", "target"):
-        require(len(shot[key]) == 3 and all(map(visual.number, shot[key])), "invalid " + key)
-    for v in (defaults["verticalFov"], shot.get("horizontal_fov_deg", 60)):
-        require(visual.number(v) and 1 <= v <= 179, "invalid field of view")
-    for v in (shot.get("near_m", .1), shot.get("lens_mm", 50)):
-        require(visual.number(v) and v > 0, "invalid near or focal length")
-    require(.001 <= shot.get("near_m", .1) <= 100, "near outside camera range")
-    require(visual.number(shot.get("eye_offset_local_x_m", 0)), "invalid offset")
-    dx, dy, dz = (t-p for t, p in zip(shot["target"], shot["xyz"]))
-    require(math.hypot(dx, dz) > 1e-8, "undefined yaw")
-    yaw = math.atan2(dx, dz)
-    pitch = -math.atan2(dy, math.hypot(dx, dz))
-    # Blendity local +Z, Y up. Shift parallel eyes along camera-local X.
-    offset = shot.get("eye_offset_local_x_m", 0)
-    x, y, z = shot["xyz"]
-    position = [x + offset*math.cos(yaw), y, z - offset*math.sin(yaw)]
-    sx, cx = math.sin(pitch/2), math.cos(pitch/2)
-    sy, cy = math.sin(yaw/2), math.cos(yaw/2)
-    quat = [cy*sx, sy*cx, -sy*sx, cy*cx]
-    span = 36*1080/1920
-    lens = span / (2*math.tan(math.radians(defaults["verticalFov"])/2))
-    if "horizontal_fov_deg" in shot:
-        lens = 18/math.tan(math.radians(shot["horizontal_fov_deg"])/2)
-    lens = shot.get("lens_mm", lens)
-    require(1 <= math.degrees(2*math.atan(span/(2*lens))) <= 179, "unsupported camera lens")
-    return dict(position=position, quaternion=quat, euler=[math.degrees(pitch), math.degrees(yaw), 0],
-                vertical_fov_deg=math.degrees(2*math.atan(span/(2*lens))),
-                sensor_mm=36, lens=lens, near_m=shot.get("near_m", .1), far_m=1000,
-                exposure_ev=shot.get("exposure_ev", defaults["exposureEV"]))
 
 
 def reference_copy(raw, name, cam):
@@ -132,7 +100,7 @@ def stage(package, revision, gallery, root, check):
                                      scene=scene, profile=profile, setup=plan["setup"],
                                      edits=[e for e in plan["edits"] if e["tick"] <= tick],
                                      mono_only=eye != "Mono" and not profile.startswith("Blender"),
-                                     display_only=not profile.startswith("Blender")))
+                                     display_only=profile != "UnityUrp" and not profile.startswith("Blender")))
     emit("jobs.json", dict(revision=revision, package=hashes, jobs=jobs))
     if check:
         require({p for p in root.rglob("*") if p.is_file()} == expected, "unexpected staging files")
