@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "editor.h"
 #include "version_control.h"
+#include "artist126/accounts/a126_accounts_auth.h"
 #include "editor_collaboration.h"
 
 #include <algorithm>
@@ -12,11 +13,44 @@ using Op = project_git::Operation;
 using Request = project_git::Request;
 using Result = project_git::Result;
 using State = VersionControlState;
+namespace visual = artist126::visualgit;
+namespace scopes = artist126::git;
+
+void draw_thumbnail(ui::Context &u, Recti box, const visual::Preview &image) {
+  if (image.pixels.size() != 32 * 32) return;
+  const int size = std::min(box.w, box.h);
+  const int left = box.x + (box.w - size) / 2;
+  for (int y = 0; y < 32; ++y) {
+    for (int x = 0; x < 32; ++x) {
+      const int x0 = x * size / 32, y0 = y * size / 32;
+      u.canvas.fill_rect({left + x0, box.y + y0, (x + 1) * size / 32 - x0, (y + 1) * size / 32 - y0},
+                         image.pixels[y * 32 + x]);
+    }
+  }
+}
+
+visual::Preview thumbnail(const std::string &path, const project_git::Version &version,
+                          const char *title) {
+  visual::Preview image;
+  if (!version.present) image.label = "Absent";
+  else if (version.metadata_only) image.label = "Preview unavailable (over 8 MiB)";
+  else image = visual::preview(path, version.bytes);
+  image.label = std::string(title) + "  " + image.label;
+  return image;
+}
 
 std::string canonical_project(const std::string &path) {
   std::error_code ec;
   auto root = std::filesystem::canonical(std::filesystem::u8path(path), ec);
   return ec ? std::string{} : root.u8string();
+}
+
+bool bound_project(const State &s) {
+  const auto project = std::filesystem::u8path(canonical_project(s.project));
+  if (s.commit_scope.project_prefix.empty()) return project.u8string() == s.root;
+  const auto root = scopes::repository_root(project);
+  return !root.empty() && root.u8string() == s.root &&
+         project.lexically_relative(root).generic_u8string() == s.commit_scope.project_prefix;
 }
 
 std::string display(std::string_view value) {
@@ -29,17 +63,51 @@ std::string display(std::string_view value) {
   return shown;
 }
 
+bool thumbnail_supported(std::string_view path) {
+  const auto dot = path.find_last_of('.');
+  if (dot == path.npos || path.size() - dot > 6) return false;
+  std::string extension(path.substr(dot));
+  for (char &c : extension)
+    if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+  return extension == ".obj" || extension == ".mat" || extension == ".mtl" ||
+         extension == ".scene" || extension == ".png" || extension == ".bmp" ||
+         extension == ".tga" || extension == ".jpg" || extension == ".jpeg";
+}
+
+const visual::Panel *cached_thumbnail(const State &s, const std::string &path) {
+  const auto it = std::find_if(s.thumbnails.begin(), s.thumbnails.end(),
+                              [&](const auto &item) { return item.path == path; });
+  return it == s.thumbnails.end() ? nullptr : &*it;
+}
+
 bool reads_only(Op op) {
   return op == Op::Status || op == Op::History || op == Op::Diff || op == Op::Branches ||
-         op == Op::ConflictVersions || op == Op::HistoryGraph || op == Op::PreviewSetup;
+         op == Op::ConflictVersions || op == Op::HistoryGraph || op == Op::PreviewSetup || op == Op::Inventory;
 }
+bool workspace_action(Op op) {
+  return op == Op::SaveWorkspace || op == Op::RestoreWorkspace;
+}
+
 bool writes_tree(Op op) {
   return op == Op::PullFastForward || op == Op::PullMerge || op == Op::SwitchBranch ||
-         op == Op::Resolve;
+         workspace_action(op) || op == Op::Resolve;
 }
 
 void accept_status(State &s, Result result) {
+  s.visual = {};
+  s.thumbnails.clear();
+  s.preserve_as.clear();
+  if (result.ok && !s.branch.empty() && s.branch != result.branch) s.excluded.clear();
+  s.candidates = visual::changes(result, {}, s.commit_scope);
+  s.eligible = {s.candidates.paths.begin(), s.candidates.paths.end()};
+  if (result.ok && !s.excluded.empty()) {
+    std::unordered_set<std::string> keep;
+    for (const auto &entry : result.entries)
+      if (s.excluded.count(entry.path)) keep.insert(entry.path);
+    s.excluded = std::move(keep);
+  }
   s.inspected = true;
+  s.merge_pending = result.ok && result.merge_pending;
   s.snapshot = result.ok ? std::move(result.snapshot) : "";
   s.repository = result.ok && result.has_repository;
   s.has_origin = result.has_origin || !result.origin_url.empty();
@@ -61,7 +129,6 @@ void accept_status(State &s, Result result) {
   s.branch = std::move(result.branch);
   s.origin_url = std::move(result.origin_url);
   s.head_oid = std::move(result.head_oid);
-  s.conflict_reviewed = false;
   s.history_loaded = false;
   s.history.clear();
   s.history_selection.clear();
@@ -207,10 +274,15 @@ std::optional<std::string> saved_scene_bytes(const std::string &path) {
   return bytes;
 }
 
-void run_git(State &s, Request request, std::string label) {
+void run_git(State &s, Request request, std::string label, bool thumbnail_only = false) {
   const Op op = request.operation;
-  s.start(label, writes_tree(op) || op == Op::Stage, [run = s.git_execute, scene_path = writes_tree(op) ? s.review_path : std::string{},
-                                   request = std::move(request), op, label](const std::atomic<bool> *cancel) {
+  if (op == Op::ConflictVersions) {
+    s.visual = {};
+    s.details.clear();
+    s.detail_page = 0;
+  }
+  s.start(label, writes_tree(op) || op == Op::Stage || request.auto_stage, [run = s.git_execute, scene_path = writes_tree(op) ? s.review_path : std::string{},
+                                   request = std::move(request), op, label, thumbnail_only](const std::atomic<bool> *cancel) {
     auto before = saved_scene_bytes(scene_path);
     auto result = run(request, cancel);
     const bool same_scene = before && before == saved_scene_bytes(scene_path);
@@ -221,13 +293,68 @@ void run_git(State &s, Request request, std::string label) {
       fresh = run(status, cancel);
     }
     std::vector<std::string> lines;
-    if (result.ok && op != Op::Status)
+    if (result.ok && op == Op::Inventory) {
+      lines.reserve(result.ignored_paths.size() + 1);
+      lines.push_back("Ignored files  " + std::to_string(result.ignored_paths.size()));
+      for (const auto &path : result.ignored_paths) lines.push_back(display(path));
+    } else if (result.ok && op != Op::Status && !thumbnail_only)
       lines = op == Op::ConflictVersions ? version_rows(result) : text_rows(result.text);
+    visual::Panel comparison;
+    if (op == Op::Diff && result.ok && !cancel->load()) {
+      comparison.path = request.path;
+      comparison.left = thumbnail(request.path, result.local, request.staged ? "HEAD" : "Index");
+      comparison.right = thumbnail(request.path, result.incoming, request.staged ? "Index" : "Working");
+    }
+    if (op == Op::ConflictVersions && result.ok && !cancel->load()) {
+      comparison.path = request.path;
+      comparison.conflict_snapshot = result.snapshot;
+      comparison.base = {result.base.present, result.base.metadata_only};
+      comparison.local = {result.local.present, result.local.metadata_only};
+      comparison.incoming = {result.incoming.present, result.incoming.metadata_only};
+      comparison.left = thumbnail(request.path, result.local, "Local");
+      comparison.right = thumbnail(request.path, result.incoming, "Incoming");
+    }
     result.base = result.local = result.incoming = {};
-    return [result = std::move(result), fresh = std::move(fresh), request, op, label, same_scene,
-            lines = std::move(lines)](State &s) mutable {
+    return [result = std::move(result), fresh = std::move(fresh), request, op, label, same_scene, thumbnail_only,
+            comparison = std::move(comparison), lines = std::move(lines)](State &s) mutable {
+      if (op == Op::Diff && result.ok &&
+          (result.snapshot != request.snapshot || request.snapshot != s.snapshot ||
+           request.path != s.selected || s.cancelled.load())) {
+        s.visual = {};
+        s.notice = s.cancelled.load() ? "Comparison canceled." : "Changes are out of date. Refresh status.";
+        return;
+      }
+      if (thumbnail_only) {
+        if (!result.ok) {
+          s.notice = s.cancelled.load() ? "Thumbnail canceled." : result.error;
+          return;
+        }
+        constexpr size_t cache_capacity = 24;
+        if (s.thumbnails.size() == cache_capacity) s.thumbnails.pop_front();
+        s.thumbnails.push_back(comparison);
+        s.visual = std::move(comparison);
+        s.notice.clear();
+        return;
+      }
+      if (op == Op::Diff || !reads_only(op)) s.visual = std::move(comparison);
       if (same_scene) s.review_path.clear();
       s.notice = result.ok ? label + " complete." : result.error;
+      if (op == Op::Push) {
+        s.failed_push = result.ok ? std::nullopt : std::optional<Request>{request};
+        if (!result.ok) s.notice = "Push not confirmed. Local commits retained. " + result.error;
+      }
+      if (op == Op::ConflictVersions) {
+        if (s.cancelled.load()) {
+          s.notice = "Conflict comparison canceled. Compare again to review your choices.";
+          return;
+        }
+        if (!result.ok) return;
+        if (result.snapshot != request.snapshot || !comparison.reviewed_conflict(s.selected, s.snapshot)) {
+          s.notice = "Conflict comparison is out of date. Refresh status and compare again.";
+          return;
+        }
+        s.visual = std::move(comparison);
+      }
       if (op == Op::Status) { accept_status(s, std::move(result)); return; }
       if (op == Op::PreviewSetup) {
         if (!result.ok) return;
@@ -255,19 +382,17 @@ void run_git(State &s, Request request, std::string label) {
       }
       if (!reads_only(op)) {
         s.snapshot.clear();
-        s.conflict_reviewed = false;
         s.history_loaded = false;
         s.history.clear();
         s.history_selection.clear();
         s.history_page = 0;
-        if (op == Op::Commit && result.ok) s.message.clear();
+        if (op == Op::Commit && result.ok) { s.message.clear(); s.excluded.clear(); }
         if (fresh) {
           const bool both_failed = !result.ok && !fresh->ok;
           accept_status(s, std::move(*fresh));
           if (both_failed) s.notice = result.error + "  Refresh failed. " + s.notice;
         }
       }
-      if (op == Op::ConflictVersions) s.conflict_reviewed = result.ok;
       if (op == Op::ApplySetup && result.ok) { s.setup = false; s.setup_url.clear(); }
       s.details = std::move(lines);
       s.detail_page = 0;
@@ -284,7 +409,7 @@ VersionControlState::~VersionControlState() {
 
 void VersionControlState::start(const std::string &name, bool changes_worktree, Work work) {
   if (busy() || root.empty()) return;
-  if (!project.empty() && canonical_project(project) != root) {
+  if (!project.empty() && !bound_project(*this)) {
     notice = "Project directory changed. Reopen Version Control.";
     return;
   }
@@ -318,6 +443,35 @@ VersionControlState &Editor::version_control_state() {
     version_control_ = std::make_shared<State>();
     version_control_->project = project_root_;
     version_control_->root = canonical_project(project_root_);
+    auto &s = *version_control_;
+    const auto enclosing = scopes::repository_root(std::filesystem::u8path(s.root));
+    if (!enclosing.empty() && enclosing.u8string() != s.root) s.containing_repository = enclosing.u8string();
+    s.commit_scope.feature = "modeling";
+    s.commit_scope.scope = scopes::scope_from_setting(artist_local_.get(
+        artist126::settings::Scope::Repository, s.root, "commit")).value_or(scopes::Scope::All);
+    if (!headless_ || prefs_for_test_) {
+      auto prefs = std::filesystem::u8path(prefs_path_).parent_path();
+      version_control_->git_execute = [prefs, run = version_control_->git_execute](
+          const Request &q, const std::atomic<bool> *cancel) -> Result {
+        if (q.operation == Op::Push || q.operation == Op::Fetch) {
+          Request inspect;
+          inspect.root = q.root;
+          auto status = run(inspect, cancel);
+          if (!status.ok) return status;
+          const auto preferred = artist126::accounts::load_preference(prefs, status.origin_url);
+          if (!preferred.empty()) {
+            const auto verified = artist126::accounts::Cli().active(cancel);
+            if (verified.state != project_github::State::Ok ||
+                !artist126::accounts::matches_preference(verified.active, preferred)) {
+              Result refused;
+              refused.error = "Check GitHub and switch to the preferred repository account first.";
+              return refused;
+            }
+          }
+        }
+        return run(q, cancel);
+      };
+    }
     if (version_control_->root.empty()) version_control_->notice = "The project directory is unavailable.";
   }
   return *version_control_;
@@ -331,7 +485,7 @@ void Editor::version_control_poll() {
   if (!version_control_) return;
   auto &s = *version_control_;
   const bool ready = s.busy() && s.job.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
-  if (s.project != project_root_ || (ready && s.root != canonical_project(project_root_))) {
+  if (s.project != project_root_ || (ready && !bound_project(s))) {
     s.cancel();
     if (s.busy() && !ready) return;
     s.poll(false);
@@ -435,6 +589,10 @@ void Editor::draw_version_control(const Recti &r) {
   }
   Recti body{r.x, r.y + head*h, r.w, r.h - head*h};
   if (body.h <= 0) return;
+  if (!s.commit_scope.project_prefix.empty() && (s.github || s.setup)) {
+    u.label(row(head), "Open the repository root project for setup and GitHub publishing.", u.theme.text);
+    return;
+  }
   if (s.github) draw_version_control_github(body);
   else draw_version_control_git(body);
 }
@@ -471,9 +629,12 @@ void Editor::draw_version_control_git(const Recti &r) {
   }
   const int h = u.row_h() + u.px(4);
   const auto commit_details = s.history_tab ? history_details(s) : std::vector<std::string>{};
+  const bool reviewed_conflict = s.visual.reviewed_conflict(s.selected, s.snapshot);
   int rows = 6;
-  if (s.repository) rows += s.branches_tab ? 10 : 17 + static_cast<int>(std::min<size_t>(12, s.entries.size()));
+  if (s.repository) rows += s.branches_tab ? 15 : 27 + static_cast<int>(std::min<size_t>(12, s.entries.size()));
   rows += static_cast<int>(std::min<size_t>(12, s.details.size())) + 2;
+  if (!s.visual.path.empty()) rows += 5;
+  if (reviewed_conflict) rows += 2;
   if (s.setup) rows = 11;
   if (s.history_tab && !s.setup) {
     const auto drawn = std::min(history_page_size, s.history.size() - std::min(s.history.size(), s.history_page * history_page_size));
@@ -481,7 +642,8 @@ void Editor::draw_version_control_git(const Recti &r) {
   }
   if (s.pending) {
     rows = s.pending->operation == Op::ApplySetup ? 5 + static_cast<int>(s.setup_preview.size()) : 5;
-    if (s.pending->operation == Op::Commit) rows += 2 + (int)std::min<size_t>(12, s.commit_files.size());
+    if (!s.commit_scope.project_prefix.empty()) ++rows;
+    if (s.pending->operation == Op::Commit) rows += 2 + static_cast<int>(s.merge_pending) + static_cast<int>(std::min<size_t>(12, s.commit_files.size()));
   }
   const int offset = u.begin_scroll(u.id(s.pending ? "vcs_confirm" : s.setup ? "vcs_setup" : s.history_tab ? "vcs_history" :
                                         s.branches_tab ? "vcs_sync" : "vcs_files"), r, rows*h);
@@ -518,22 +680,54 @@ void Editor::draw_version_control_git(const Recti &r) {
       s.confirmation += " - " + display(req.message);
       s.commit_files.clear();
       s.commit_page = 0;
+      const bool finish_merge = s.merge_pending;
+      if (finish_merge && !s.conflicts.empty()) {
+        s.notice = "Resolve every conflict before finishing the merge.";
+        return;
+      }
+      const bool manual = finish_merge || !s.staged.empty();
+      req.auto_stage = !manual;
+      req.branch = s.branch;
+      req.origin_url = s.origin_url;
       for (const auto &entry : s.entries) {
-        if (entry.conflicted() || entry.index == ' ' || entry.index == '?' || entry.index == '!') continue;
-        s.commit_files.push_back(std::string(1, entry.index) + "  " + display(entry.path) +
+        if (!finish_merge && s.excluded.count(entry.path)) continue;
+        if (!finish_merge && s.conflicts.empty() && !s.eligible.count(entry.path)) continue;
+        if (manual && (entry.conflicted() || entry.index == ' ' || entry.index == '?' || entry.index == '!')) continue;
+        req.paths.push_back(entry.path);
+        s.commit_files.push_back(std::string(1, manual ? entry.index : entry.working_tree) + "  " + display(entry.path) +
                                  (entry.original_path.empty() ? "" : " (from " + display(entry.original_path) + ")"));
       }
+      if (req.paths.empty() && !finish_merge) { s.notice = "No changes selected."; return; }
+      // A merge requires the entire index. Partial selections must never imply all.
+      if (finish_merge || (manual && req.paths.size() == s.staged.size())) req.paths.clear();
     }
     if (req.operation == Op::SwitchBranch || req.operation == Op::CreateBranch) s.confirmation += " - " + display(req.branch);
-    if (req.operation == Op::Push) s.confirmation += " - " + display(s.branch) + " to " + display(s.origin_url);
-    if (!req.preserve_as.empty()) s.confirmation += " (keep opposite version at " + display(req.preserve_as) + ")";
+    if (req.operation == Op::Push) {
+      req.branch = s.branch;
+      req.expected_head = s.head_oid;
+      req.origin_url = s.origin_url;
+      s.confirmation += " - " + display(s.branch) + " to " + display(s.origin_url) +
+                        "  " + display(s.head_oid.substr(0, 12));
+    }
+    if (workspace_action(req.operation)) {
+      req.branch = s.branch;
+      s.confirmation += " - " + display(s.branch) + " (stops Live Link and changes project files)";
+    }
     s.pending = std::move(req);
   };
   if (s.pending) {
+    if (!s.commit_scope.project_prefix.empty()) {
+      label("Repository  " + display(s.root));
+      u.tooltip(display(s.root));
+    }
     label(s.confirmation);
     u.tooltip(s.confirmation);
     if (s.pending->operation == Op::Commit) {
-      label(std::to_string(s.commit_files.size()) + " staged files for this local commit");
+      if (s.merge_pending) {
+        label("Full index. Includes all staged files, regardless of scope or exclusions.");
+        u.tooltip("Commit scope and file exclusions do not apply when finishing a merge.");
+      }
+      label(std::to_string(s.commit_files.size()) + (s.pending->auto_stage ? " working files for this local commit" : " staged files for this local commit"));
       const size_t first = s.commit_page * 12;
       for (size_t i = first; i < std::min(first + 12, s.commit_files.size()); ++i) {
         const Recti line = row();
@@ -560,8 +754,11 @@ void Editor::draw_version_control_git(const Recti &r) {
       Request request = std::move(*s.pending);
       s.pending.reset();
       const bool changes = writes_tree(request.operation);
-      const bool holds_files = changes || request.operation == Op::Stage;
-      if (canonical_project(project_root_) != s.root) s.notice = "Project directory changed. Reopen Version Control.";
+      const bool holds_files = changes || request.operation == Op::Stage || request.auto_stage;
+      if (!bound_project(s)) s.notice = "Project directory changed. Reopen Version Control.";
+      else if (request.operation == Op::Resolve &&
+               (request.path != s.selected || request.snapshot != s.snapshot || !reviewed_conflict))
+        s.notice = "Conflict comparison is out of date. Refresh status and compare again.";
       else if (holds_files && (!version_control_documents_ready() || file_jobs_running() || dialog_ == Dialog::SaveAs || collab_follow_ || collab_dirty_ || collab_capture_serial_))
         s.notice = "Finish pending saves and collaboration work before changing repository files.";
       else if (changes && (scene_dirty_ || pending_change_ || playing_ || !s.review_path.empty()))
@@ -581,6 +778,7 @@ void Editor::draw_version_control_git(const Recti &r) {
           s.review_scene = scene_ident_;
           s.review_path = scene_->path;
         }
+        if (workspace_action(request.operation)) livelink_stop();
         if (changes) version_control_close_documents();
         run_git(s, std::move(request), s.confirmation);
       }
@@ -609,7 +807,23 @@ void Editor::draw_version_control_git(const Recti &r) {
   }
   if (button("Refresh status")) run_git(s, make(Op::Status), "Refresh status");
   if (!s.repository) {
-    if (button("Initialize project repository")) s.setup = true;
+    if (!s.containing_repository.empty()) {
+      label("Containing Git repository  " + display(s.containing_repository));
+      u.tooltip(display(s.containing_repository));
+      if (button("Review containing repository")) {
+        const auto project = std::filesystem::u8path(canonical_project(s.project));
+        const auto root = scopes::repository_root(project);
+        if (root.empty() || root.u8string() != s.containing_repository) {
+          s.notice = "Repository changed. Reopen Version Control.";
+        } else {
+          s.root = root.u8string();
+          s.commit_scope.project_prefix = project.lexically_relative(root).generic_u8string();
+          s.commit_scope.scope = scopes::scope_from_setting(artist_local_.get(
+              artist126::settings::Scope::Repository, s.root, "commit")).value_or(scopes::Scope::All);
+          run_git(s, make(Op::Status), "Inspect containing repository");
+        }
+      }
+    } else if (button("Initialize project repository")) s.setup = true;
     u.end_scroll();
     return;
   }
@@ -649,16 +863,47 @@ void Editor::draw_version_control_git(const Recti &r) {
     label(!s.has_origin ? "No origin configured" : s.origin_url.empty() ? "Origin outside GitHub HTTPS" :
           "Origin  " + display(s.origin_url));
     if (!s.origin_url.empty()) u.tooltip(display(s.origin_url));
-    if (!s.has_origin && button("Link repository")) s.setup = true;
+    if (s.commit_scope.project_prefix.empty() && !s.has_origin && button("Link repository")) s.setup = true;
     const bool linked = !s.origin_url.empty();
-    if (linked && button("GitHub tools")) s.github = true;
+    if (s.commit_scope.project_prefix.empty() && linked && button("GitHub tools")) s.github = true;
     const char *why = "Link a GitHub HTTPS origin in Repository Setup to sync.";
+    if (!s.branch.empty() && !s.head_oid.empty()) {
+      if (s.entries.empty()) action("Restore branch work", Op::RestoreWorkspace);
+      else action("Save work with branch", Op::SaveWorkspace, s.conflicts.empty(),
+                  "Resolve conflicts before saving branch work.");
+    }
+    const bool failed = s.failed_push && s.failed_push->branch == s.branch &&
+                        s.failed_push->origin_url == s.origin_url;
+    if (failed) {
+      label("Push not confirmed. Fetch and review upstream before retrying.");
+      u.tooltip("Keep local commits. Resolve divergence before pushing again. No force push is used.");
+    }
     action("Fetch", Op::Fetch, linked, why);
     action("Pull fast-forward", Op::PullFastForward, linked, why);
     action("Merge upstream", Op::PullMerge, linked, why);
-    action("Push branch", Op::Push, linked, why);
+    action(failed && s.failed_push->expected_head == s.head_oid ? "Retry push" : "Push branch",
+           Op::Push, linked && !s.branch.empty() && !s.snapshot.empty(),
+           "Refresh and select a named branch with a GitHub origin.");
   } else {
     using Files = State::Files;
+    action("Inspect ignored files", Op::Inventory);
+    const auto mode = s.commit_scope.scope;
+    const std::string mode_label = "Commit scope  " + std::string(scopes::scope_setting(mode));
+    if (button(mode_label.c_str())) {
+      const auto next = mode == scopes::Scope::All ? scopes::Scope::Project :
+                        mode == scopes::Scope::Project ? scopes::Scope::Feature : scopes::Scope::All;
+      if (edit_artist_setting(artist126::settings::Scope::Repository, s.root, "commit",
+                              std::string(scopes::scope_setting(next)))) {
+        s.commit_scope.scope = next;
+        run_git(s, make(Op::Status), "Refresh commit scope");
+      } else s.notice = "Could not save the repository commit scope.";
+    }
+    u.tooltip("Cycle all changes, active project and feature. Manual staging takes priority.");
+    if (mode == scopes::Scope::Feature && button(("Feature  " + s.commit_scope.feature).c_str())) {
+      auto &feature = s.commit_scope.feature;
+      feature = feature == "modeling" ? "materials" : feature == "materials" ? "lighting" : "modeling";
+      run_git(s, make(Op::Status), "Refresh feature selection");
+    }
     const std::vector<std::string> filters{"All " + std::to_string(s.entries.size()),
         "Staged " + std::to_string(s.staged.size()), "Unstaged " + std::to_string(s.unstaged.size()),
         "Conflicts " + std::to_string(s.conflicts.size())};
@@ -669,28 +914,64 @@ void Editor::draw_version_control_git(const Recti &r) {
         s.files = static_cast<Files>(i);
         s.page = 0;
         s.selected.clear();
+        s.visual = {};
         s.details.clear();
-        s.conflict_reviewed = false;
+        s.preserve_as.clear();
       }
     }
     y = lay.y;
     const auto *subset = s.files == Files::Staged ? &s.staged : s.files == Files::Unstaged ? &s.unstaged :
                          s.files == Files::Conflicts ? &s.conflicts : nullptr;
     const size_t count = subset ? subset->size() : s.entries.size();
-    if (s.entries.empty()) label("Working tree clean");
+    const size_t omitted_count = std::count_if(s.excluded.begin(), s.excluded.end(),
+        [&](const auto &path) { return s.eligible.count(path); });
+    if (s.merge_pending) label("Merge pending  /  " + std::to_string(s.staged.size()) + " staged");
+    else if (s.entries.empty()) label("Working tree clean");
     else if (!count) label("No files in this view");
-    else label("Index / working tree");
+    else {
+      label(s.candidates.error.empty() ?
+            std::to_string(s.candidates.paths.size() - omitted_count) +
+              (s.candidates.manual ? " staged for commit" : " changes for commit") +
+              "  /  " + std::to_string(omitted_count) + " excluded" : s.candidates.error);
+    }
     const auto first = std::min(s.page * 12, count);
     const auto end = std::min(first + 12, count);
+    std::string previous_group;
     for (size_t i = first; i < end; ++i) {
-      const auto &entry = s.entries[subset ? (*subset)[i] : i];
+      const size_t index = subset ? (*subset)[i] :
+          (s.candidates.grouped.size() == count ? s.candidates.grouped[i] : i);
+      const auto &entry = s.entries[index];
+      const auto group = visual::group_label(entry.path);
+      if (!subset && group != previous_group) label(group);
+      previous_group = group;
       const auto text = std::string{entry.index, entry.working_tree} + "  " + display(entry.path) +
                         (entry.original_path.empty() ? "" : " (from " + display(entry.original_path) + ")");
-      if (u.button(row(), text, s.selected == entry.path)) {
+      auto file = row();
+      const bool selected = s.selected == entry.path;
+      const auto *comparison = selected && s.visual.path == entry.path ? &s.visual : cached_thumbnail(s, entry.path);
+      if (comparison) {
+        const auto &image = comparison->right.pixels.empty() ? comparison->left : comparison->right;
+        if (!image.pixels.empty()) {
+          draw_thumbnail(u, {file.x, file.y, file.h, file.h}, image);
+          file.x += file.h;
+          file.w = std::max(1, file.w - file.h);
+        }
+      }
+      if (u.button(file, !s.merge_pending && s.excluded.count(entry.path) ? "[Excluded] " + text : text, selected)) {
         s.selected = entry.path;
+        s.visual = {};
         s.details.clear();
-        s.conflict_reviewed = false;
+        s.detail_page = 0;
         s.preserve_as.clear();
+        if (const auto *cached = cached_thumbnail(s, entry.path)) {
+          s.visual = *cached;
+        } else if (!entry.conflicted() && entry.index != '!' && entry.working_tree != '!' &&
+                   thumbnail_supported(entry.path)) {
+          auto request = make(Op::Diff);
+          request.paths = {entry.path};
+          request.staged = entry.index != ' ' && entry.index != '?';
+          run_git(s, std::move(request), "Load thumbnail", true);
+        }
       }
       u.tooltip("Inspect " + display(entry.path));
     }
@@ -700,18 +981,38 @@ void Editor::draw_version_control_git(const Recti &r) {
       const auto it = std::find_if(s.entries.begin(), s.entries.end(), [&](const auto &entry) { return entry.path == s.selected; });
       if (it != s.entries.end() && it->conflicted()) {
         action("Compare conflict", Op::ConflictVersions);
-        if (s.conflict_reviewed) {
+        if (s.visual.reviewed_conflict(s.selected, s.snapshot)) {
+          const auto &base = s.visual.base;
+          const auto &local = s.visual.local;
+          const auto &incoming = s.visual.incoming;
+          if (local.present && incoming.present) label("Preserve both versions with an unused copy path");
+          else if (local.present || incoming.present) label("Keep a copy when choosing a deletion");
+          if (!local.present || !incoming.present || !base.present) {
+            const std::string deletions = std::string("Deletes file when choosing") +
+                (!base.present ? "  Base" : "") + (!local.present ? "  Local" : "") +
+                (!incoming.present ? "  Incoming" : "");
+            label(deletions);
+            u.tooltip(deletions);
+          }
           field("vcs_preserve", s.preserve_as, "Optional unused path for the opposite version");
-          const auto resolve = [&](const char *what, project_git::Side side) {
-            if (!button(what, side != project_git::Side::Base || s.preserve_as.empty(), "Choose local or incoming to keep the opposite version.")) return;
+          const auto resolve = [&](const char *what, project_git::Side side, const visual::ConflictSide &chosen,
+                                   const visual::ConflictSide &other) {
+            const bool copy = !s.preserve_as.empty();
+            const char *why = chosen.metadata_only || (copy && other.metadata_only) ? "Resolution exceeds the 8 MiB limit." :
+                copy && (side == project_git::Side::Base || !other.present) ? "This choice has no opposite version to preserve." : "";
+            if (!button(what, !*why, why)) return;
             auto req = make(Op::Resolve);
             req.side = side;
             req.preserve_as = s.preserve_as;
+            const auto copy_path = display(req.preserve_as);
             queue(std::move(req), what);
+            if (!chosen.present) s.confirmation += " (delete file)";
+            if (copy) s.confirmation += (chosen.present ? " (preserve both, copy opposite version to " :
+                                                         " (keep opposite version at ") + copy_path + ")";
           };
-          resolve("Use base", project_git::Side::Base);
-          resolve("Use local", project_git::Side::Local);
-          resolve("Use incoming", project_git::Side::Incoming);
+          resolve("Use base", project_git::Side::Base, base, {});
+          resolve("Use local", project_git::Side::Local, local, incoming);
+          resolve("Use incoming", project_git::Side::Incoming, incoming, local);
         }
       } else {
         const auto selected_action = [&](const char *what, Op op, bool staged) {
@@ -721,6 +1022,12 @@ void Editor::draw_version_control_git(const Recti &r) {
           req.paths = {s.selected};
           queue(std::move(req), what);
         };
+        const bool excluded = s.excluded.count(s.selected) != 0;
+        if (!s.merge_pending && s.eligible.count(s.selected) &&
+            button(excluded ? "Include in commit" : "Exclude from commit")) {
+          if (excluded) s.excluded.erase(s.selected);
+          else s.excluded.insert(s.selected);
+        }
         selected_action("Working diff", Op::Diff, false);
         selected_action("Staged diff", Op::Diff, true);
         selected_action("Stage selected", Op::Stage, false);
@@ -730,11 +1037,32 @@ void Editor::draw_version_control_git(const Recti &r) {
     field("vcs_author", s.author_name, "Commit author name (optional)");
     field("vcs_email", s.author_email, "Commit author email (optional)");
     field("vcs_commit", s.message, "Commit message");
-    action("Commit staged", Op::Commit, !s.message.empty(), "Enter a commit message.");
+    const bool manual = !s.staged.empty();
+    const bool any = s.eligible.size() > omitted_count;
+    if (s.merge_pending) {
+      action("Finish merge", Op::Commit, !s.message.empty() && s.conflicts.empty(),
+             "Resolve every conflict and enter a commit message.");
+    } else {
+      action(manual ? "Commit staged" : "Review commit", Op::Commit,
+             !s.message.empty() && (any || (manual && !s.conflicts.empty())),
+             "Enter a commit message and include at least one eligible file.");
+    }
   }
   if (button("History")) {
     s.history_tab = true;
     run_git(s, make(Op::HistoryGraph), "Refresh history");
+  }
+  if (!s.branches_tab && !s.visual.path.empty() && s.visual.path == s.selected) {
+    const auto header = row();
+    const int width = header.w / 2;
+    int x = header.x;
+    for (const auto *side : {&s.visual.left, &s.visual.right}) {
+      u.label({x, header.y, width, header.h}, side->label, u.theme.text);
+      u.tooltip(side->label);
+      draw_thumbnail(u, {x, y, width, 4 * h}, *side);
+      x += width;
+    }
+    y += 4 * h;
   }
   const auto start = std::min(s.detail_page * 12, s.details.size());
   for (size_t i = start; i < std::min(start + 12, s.details.size()); ++i) {
