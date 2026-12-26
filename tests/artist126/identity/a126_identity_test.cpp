@@ -5,6 +5,7 @@
 #include "../../../src/scene/ll125/ll125_identity.h"
 
 void test_a126_identity_model();
+void test_a126_identity_revision();
 
 void test_a126_identity()
 {
@@ -94,4 +95,5 @@ void test_a126_identity()
     CHECK(!reopened.register_existing("o2"));
   });
   test_a126_identity_model();
+  test_a126_identity_revision();
 }
