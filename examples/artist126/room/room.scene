@@ -1,0 +1,605 @@
+blendity_scene 1
+scene "Artist 1.2.6 Room"
+render
+Resolution_X 640
+Resolution_Y 360
+View_Transform 0
+end
+active_camera 40
+material 0 "Assets/room/materials/floor.mat"
+Name "Floor"
+Base_Color 0.32 0.28 0.24
+Filter 0
+Unlit 0
+end
+material 1 "Assets/room/materials/walls.mat"
+Name "Room Walls"
+Base_Color 1 1 1
+Filter 0
+Unlit 0
+Base_Map "Assets/room/wall/albedo.png" 0
+Normal_Map "Assets/room/wall/normal.png" 1
+Roughness_Map "Assets/room/wall/roughness.png" 1
+end
+material 2 "Assets/room/materials/office-ceiling.mat"
+Name "Office Ceiling"
+Base_Color 1 1 1
+Filter 0
+Unlit 1
+Base_Map "Assets/room/ceiling/albedo.png" 0
+end
+material 3 "Assets/room/materials/exterior.mat"
+Name "Room Exterior"
+Base_Color 0.58 0.62 0.68
+Filter 0
+Unlit 0
+end
+material 4 "Assets/room/materials/stairs.mat"
+Name "Stair Finish"
+Base_Color 0.52 0.25 0.1
+Filter 0
+Unlit 0
+end
+material 5 "Assets/room/materials/ramp.mat"
+Name "Ramp Finish"
+Base_Color 0.34 0.62 0.25
+Filter 0
+Unlit 0
+end
+material 6 "Assets/room/materials/walls-copy.mat"
+Name "Room Walls Copy"
+Base_Color 1 1 1
+Filter 0
+Unlit 0
+Base_Map "Assets/room/wall/albedo.png" 0
+Normal_Map "Assets/room/wall/normal.png" 1
+Roughness_Map "Assets/room/wall/roughness.png" 1
+end
+mesh 0 "Editable Room Cache" 1 32 22
+v -4.25 -0.25 -3.25
+v 4.25 -0.25 -3.25
+v 4.25 -0.25 3.25
+v -4.25 -0.25 3.25
+v -4.25 3.75 -3.25
+v 4.25 3.75 -3.25
+v 4.25 3.75 3.25
+v -4.25 3.75 3.25
+v -4 0 -3
+v 4 0 -3
+v 4 0 3
+v -4 0 3
+v -4 3.5 -3
+v 4 3.5 -3
+v 4 3.5 3
+v -4 3.5 3
+v 4.75 0 -1.5
+v 4.75 0 1.5
+v 4.75 1.5 1.5
+v 4.75 1.5 0.5
+v 4.75 1 0.5
+v 4.75 1 -0.5
+v 4.75 0.5 -0.5
+v 4.75 0.5 -1.5
+v 5.75 0 -1.5
+v 5.75 0 1.5
+v 5.75 1.5 1.5
+v 5.75 1.5 0.5
+v 5.75 1 0.5
+v 5.75 1 -0.5
+v 5.75 0.5 -0.5
+v 5.75 0.5 -1.5
+f 4 0 1 2 3
+f 4 4 7 6 5
+f 4 0 3 7 4
+f 4 1 5 6 2
+f 4 0 4 5 1
+f 4 3 2 6 7
+f 4 11 10 9 8
+f 4 13 14 15 12
+f 4 12 15 11 8
+f 4 10 14 13 9
+f 4 9 13 12 8
+f 4 15 14 10 11
+f 8 16 17 18 19 20 21 22 23
+f 8 31 30 29 28 27 26 25 24
+f 4 17 16 24 25
+f 4 18 17 25 26
+f 4 19 18 26 27
+f 4 20 19 27 28
+f 4 21 20 28 29
+f 4 22 21 29 30
+f 4 23 22 30 31
+f 4 16 23 31 24
+angle 40
+t 4.25 -3.25
+t -4.25 -3.25
+t -4.25 3.25
+t 4.25 3.25
+t 4.25 3.25
+t 4.25 -3.25
+t -4.25 -3.25
+t -4.25 3.25
+t -3.25 -0.25
+t 3.25 -0.25
+t 3.25 3.75
+t -3.25 3.75
+t 3.25 -0.25
+t 3.25 3.75
+t -3.25 3.75
+t -3.25 -0.25
+t 4.25 -0.25
+t 4.25 3.75
+t -4.25 3.75
+t -4.25 -0.25
+t -4.25 -0.25
+t 4.25 -0.25
+t 4.25 3.75
+t -4.25 3.75
+t 4 -3
+t -4 -3
+t -4 3
+t 4 3
+t -4 -3
+t -4 3
+t 4 3
+t 4 -3
+t 3 3.5
+t -3 3.5
+t -3 0
+t 3 0
+t 3 0
+t 3 3.5
+t -3 3.5
+t -3 0
+t 4 0
+t 4 3.5
+t -4 3.5
+t -4 0
+t 4 3.5
+t -4 3.5
+t -4 0
+t 4 0
+t -1.5 0
+t 1.5 0
+t 1.5 1.5
+t 0.5 1.5
+t 0.5 1
+t -0.5 1
+t -0.5 0.5
+t -1.5 0.5
+t 1.5 0.5
+t 0.5 0.5
+t 0.5 1
+t -0.5 1
+t -0.5 1.5
+t -1.5 1.5
+t -1.5 0
+t 1.5 0
+t -4.75 1.5
+t -4.75 -1.5
+t -5.75 -1.5
+t -5.75 1.5
+t 4.75 1.5
+t 4.75 0
+t 5.75 0
+t 5.75 1.5
+t -4.75 -0.5
+t -4.75 -1.5
+t -5.75 -1.5
+t -5.75 -0.5
+t -4.75 1
+t -4.75 1.5
+t -5.75 1.5
+t -5.75 1
+t -4.75 0.5
+t -4.75 -0.5
+t -5.75 -0.5
+t -5.75 0.5
+t -4.75 0.5
+t -4.75 1
+t -5.75 1
+t -5.75 0.5
+t -4.75 1.5
+t -4.75 0.5
+t -5.75 0.5
+t -5.75 1.5
+t -4.75 0
+t -4.75 0.5
+t -5.75 0.5
+t -5.75 0
+g 3
+g 3
+g 3
+g 3
+g 3
+g 3
+g 0
+g 2
+g 1
+g 1
+g 1
+g 1
+g 4
+g 4
+g 4
+g 4
+g 4
+g 4
+g 4
+g 4
+g 4
+g 4
+fs 0
+fs 0
+fs 0
+fs 0
+fs 0
+fs 0
+fs 0
+fs 0
+fs 0
+fs 0
+fs 0
+fs 0
+fs 0
+fs 0
+fs 0
+fs 0
+fs 0
+fs 0
+fs 0
+fs 0
+fs 0
+fs 0
+end
+mesh 1 "Baked Room Mesh" 1 32 22
+v -4.25 -0.25 -3.25
+v 4.25 -0.25 -3.25
+v 4.25 -0.25 3.25
+v -4.25 -0.25 3.25
+v -4.25 3.75 -3.25
+v 4.25 3.75 -3.25
+v 4.25 3.75 3.25
+v -4.25 3.75 3.25
+v -4 0 -3
+v 4 0 -3
+v 4 0 3
+v -4 0 3
+v -4 3.5 -3
+v 4 3.5 -3
+v 4 3.5 3
+v -4 3.5 3
+v 4.75 0 -1.5
+v 4.75 0 1.5
+v 4.75 1.5 1.5
+v 4.75 1.5 0.5
+v 4.75 1 0.5
+v 4.75 1 -0.5
+v 4.75 0.5 -0.5
+v 4.75 0.5 -1.5
+v 5.75 0 -1.5
+v 5.75 0 1.5
+v 5.75 1.5 1.5
+v 5.75 1.5 0.5
+v 5.75 1 0.5
+v 5.75 1 -0.5
+v 5.75 0.5 -0.5
+v 5.75 0.5 -1.5
+f 4 0 1 2 3
+f 4 4 7 6 5
+f 4 0 3 7 4
+f 4 1 5 6 2
+f 4 0 4 5 1
+f 4 3 2 6 7
+f 4 11 10 9 8
+f 4 13 14 15 12
+f 4 12 15 11 8
+f 4 10 14 13 9
+f 4 9 13 12 8
+f 4 15 14 10 11
+f 8 16 17 18 19 20 21 22 23
+f 8 31 30 29 28 27 26 25 24
+f 4 17 16 24 25
+f 4 18 17 25 26
+f 4 19 18 26 27
+f 4 20 19 27 28
+f 4 21 20 28 29
+f 4 22 21 29 30
+f 4 23 22 30 31
+f 4 16 23 31 24
+angle 40
+t 4.25 -3.25
+t -4.25 -3.25
+t -4.25 3.25
+t 4.25 3.25
+t 4.25 3.25
+t 4.25 -3.25
+t -4.25 -3.25
+t -4.25 3.25
+t -3.25 -0.25
+t 3.25 -0.25
+t 3.25 3.75
+t -3.25 3.75
+t 3.25 -0.25
+t 3.25 3.75
+t -3.25 3.75
+t -3.25 -0.25
+t 4.25 -0.25
+t 4.25 3.75
+t -4.25 3.75
+t -4.25 -0.25
+t -4.25 -0.25
+t 4.25 -0.25
+t 4.25 3.75
+t -4.25 3.75
+t 4 -3
+t -4 -3
+t -4 3
+t 4 3
+t -4 -3
+t -4 3
+t 4 3
+t 4 -3
+t 3 3.5
+t -3 3.5
+t -3 0
+t 3 0
+t 3 0
+t 3 3.5
+t -3 3.5
+t -3 0
+t 4 0
+t 4 3.5
+t -4 3.5
+t -4 0
+t 4 3.5
+t -4 3.5
+t -4 0
+t 4 0
+t -1.5 0
+t 1.5 0
+t 1.5 1.5
+t 0.5 1.5
+t 0.5 1
+t -0.5 1
+t -0.5 0.5
+t -1.5 0.5
+t 1.5 0.5
+t 0.5 0.5
+t 0.5 1
+t -0.5 1
+t -0.5 1.5
+t -1.5 1.5
+t -1.5 0
+t 1.5 0
+t -4.75 1.5
+t -4.75 -1.5
+t -5.75 -1.5
+t -5.75 1.5
+t 4.75 1.5
+t 4.75 0
+t 5.75 0
+t 5.75 1.5
+t -4.75 -0.5
+t -4.75 -1.5
+t -5.75 -1.5
+t -5.75 -0.5
+t -4.75 1
+t -4.75 1.5
+t -5.75 1.5
+t -5.75 1
+t -4.75 0.5
+t -4.75 -0.5
+t -5.75 -0.5
+t -5.75 0.5
+t -4.75 0.5
+t -4.75 1
+t -5.75 1
+t -5.75 0.5
+t -4.75 1.5
+t -4.75 0.5
+t -5.75 0.5
+t -5.75 1.5
+t -4.75 0
+t -4.75 0.5
+t -5.75 0.5
+t -5.75 0
+g 3
+g 3
+g 3
+g 3
+g 3
+g 3
+g 0
+g 2
+g 1
+g 1
+g 1
+g 1
+g 4
+g 4
+g 4
+g 4
+g 4
+g 4
+g 4
+g 4
+g 4
+g 4
+fs 0
+fs 0
+fs 0
+fs 0
+fs 0
+fs 0
+fs 0
+fs 0
+fs 0
+fs 0
+fs 0
+fs 0
+fs 0
+fs 0
+fs 0
+fs 0
+fs 0
+fs 0
+fs 0
+fs 0
+fs 0
+fs 0
+end
+mesh 2 "Handmade Ramp" 1 6 5
+v -0.5 0 -1
+v -0.5 0 1
+v -0.5 0.75 1
+v 0.5 0 -1
+v 0.5 0 1
+v 0.5 0.75 1
+f 3 0 1 2
+f 3 5 4 3
+f 4 1 0 3 4
+f 4 2 1 4 5
+f 4 0 2 5 3
+angle 40
+t -1 0
+t 1 0
+t 1 0.75
+t -1 0.75
+t -1 0
+t 1 0
+t 0.5 1
+t 0.5 -1
+t -0.5 -1
+t -0.5 1
+t -0.5 0.75
+t -0.5 0
+t 0.5 0
+t 0.5 0.75
+t 0.5 -0.936329178
+t 0.5 1.19967176
+t -0.5 1.19967176
+t -0.5 -0.936329178
+g 0
+g 0
+g 0
+g 0
+g 0
+fs 0
+fs 0
+fs 0
+fs 0
+fs 0
+end
+object 10 0 "Editable Room" 1
+transform 0 0 0 0 0 0 1 1 1 1 0 0 0
+component MeshFilter 1
+Mesh 0
+end
+component MeshRenderer 1
+Materials 6 0 1 2 3 4 -1
+end
+component Blockout 1
+Method 2
+Field_Cell 0.125
+Texture_Scale 1
+Slots_Set 1
+Floor_Material "Assets/room/materials/floor.mat"
+Walls_Material "Assets/room/materials/walls.mat"
+Ceiling_Material "Assets/room/materials/office-ceiling.mat"
+Outside_Material "Assets/room/materials/exterior.mat"
+Solid_Material "Assets/room/materials/stairs.mat"
+end
+end
+object 11 10 "Room Shell" 1
+transform 0 1.75 0 0 0 0 1 1 1 1 0 0 0
+component BlockoutPiece 1
+Shape 0
+Room 1
+Size 8 3.5 6
+Wall 0.25
+Floor 0.25
+Ceiling 0.25
+end
+end
+object 12 10 "Staircase" 1
+transform 5.25 0.75 0 0 0 0 1 1 1 1 0 0 0
+component BlockoutPiece 1
+Shape 4
+Size 1 1.5 3
+Steps 3
+Fill_Under 1
+end
+end
+object 20 0 "Baked Room" 1
+transform 12 0 0 0 0 0 1 1 1 1 0 0 0
+component MeshFilter 1
+Mesh 1
+end
+component MeshRenderer 1
+Materials 6 0 6 2 3 4 -1
+end
+component BlockoutBaked 1
+Method 2
+Field_Cell 0.125
+Texture_Scale 1
+Slots_Set 1
+Floor_Material "Assets/room/materials/floor.mat"
+Walls_Material "Assets/room/materials/walls-copy.mat"
+Ceiling_Material "Assets/room/materials/office-ceiling.mat"
+Outside_Material "Assets/room/materials/exterior.mat"
+Solid_Material "Assets/room/materials/stairs.mat"
+Pieces_Id "21"
+Baked_Mesh "5926797169452202211"
+end
+end
+object 21 20 "Blockout Pieces" 0
+transform 0 0 0 0 0 0 1 1 1 1 0 0 0
+end
+object 22 21 "Baked Room Shell" 1
+transform 0 1.75 0 0 0 0 1 1 1 1 0 0 0
+component BlockoutPiece 1
+Shape 0
+Room 1
+Size 8 3.5 6
+Wall 0.25
+Floor 0.25
+Ceiling 0.25
+end
+end
+object 23 21 "Baked Staircase" 1
+transform 5.25 0.75 0 0 0 0 1 1 1 1 0 0 0
+component BlockoutPiece 1
+Shape 4
+Size 1 1.5 3
+Steps 3
+Fill_Under 1
+end
+end
+object 30 0 "Handmade Ramp" 1
+transform -1.5 0 0 0 0 0 1 1 1 1 0 0 0
+component MeshFilter 1
+Mesh 2
+end
+component MeshRenderer 1
+Materials 1 5
+end
+end
+object 40 0 "Editable Room Camera" 1
+transform 0 1.5 -2.5 -0.173648178 0 0 0.984807753 1 1 1 -20 0 0
+component Camera 1
+Physical_Camera 0
+Field_Of_View 58
+Clear_Flags 1
+Background 0.05 0.05 0.05
+end
+end
+object 41 0 "Baked Room Camera" 1
+transform 12 1.5 -2.5 -0.173648178 0 0 0.984807753 1 1 1 -20 0 0
+component Camera 1
+Physical_Camera 0
+Field_Of_View 58
+Clear_Flags 1
+Background 0.05 0.05 0.05
+end
+end
