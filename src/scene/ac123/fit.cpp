@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "fit.h"
+#include "../../editor/artist126/physics/a126_physics_angles.h"
 
 #include <algorithm>
 #include <cmath>
@@ -105,7 +106,8 @@ FitInput triangles(const FitInput &in, const Cancellation &cancel) {
 
 // All producers and manual edits converge here. Do not pad a retained part again.
 FitResult evaluate(const FitInput &in, FitResult r, const ProfileSettings &profile, const FitInput &surface,
-                   bool solid, const Cancellation &cancel, const RouteCheck &check_route) {
+                   bool solid, const Cancellation &cancel, const RouteCheck &check_route,
+                   const InputAnalysis *angled = nullptr) {
   auto &set = r.compound;
   if (r.token != in.token || set.owner != in.token.owner || set.source != in.token.source ||
       set.limit != in.limit || set.padding != in.padding || set.moving != in.moving ||
@@ -132,7 +134,9 @@ FitResult evaluate(const FitInput &in, FitResult r, const ProfileSettings &profi
       return failure(in, Status::Unresolved, "blocked", "Keep the required passage open.");
     // The sampled missed fraction and excess volume are display metrics.
     // Profile limits are distances in local metres, including padded corners.
-    const auto bounds = fit_distance_bounds(surface, set.parts, solid, cancel);
+    FitDistanceBounds bounds{Status::Unsupported};
+    if (angled) bounds = artist126::physics::angled_distance_bounds(in, *angled, set.parts, cancel);
+    if (bounds.status == Status::Unsupported) bounds = fit_distance_bounds(surface, set.parts, solid, cancel);
     if (bounds.status != Status::Ready)
       return failure(in, bounds.status, "distance_bounds",
                      "Cannot bound fitting distances. Check the geometry and work limits.");
@@ -233,7 +237,7 @@ FitResult cancelled_fit(const FitInput &in) {
 }
 
 std::string cache_options(const FitOptions &o) {
-  std::string key = "fit-v3";
+  std::string key = "fit-v4";
   key.append(reinterpret_cast<const char *>(&o.resolution), sizeof(float));
   key.append(reinterpret_cast<const char *>(&o.sheet_thickness), sizeof(float));
   key.push_back(char(o.sheet_side));
@@ -636,7 +640,7 @@ FitResult check_edited_fit(const FitInput &in, FitResult edited, const Cancellat
     return failure(in, Status::Unsupported, "excluded", "Exclude complete independent shells before fitting.");
   auto surface = triangles(in, cancel);
   if (cancel.cancelled()) return cancelled_fit(in);
-  return evaluate(in, std::move(edited), profile, surface, analysis.solid(), cancel, check_route);
+  return evaluate(in, std::move(edited), profile, surface, analysis.solid(), cancel, check_route, &analysis);
 }
 
 FitResult fit(const FitInput &in, const Cancellation &cancel, const FitOptions &o) {
@@ -687,7 +691,7 @@ FitResult fit(const FitInput &in, const Cancellation &cancel, const FitOptions &
     r.compound = {};
     best = std::move(r);
   };
-  auto consider = [&](FitResult r) {
+  auto consider = [&](FitResult r, const InputAnalysis *angled = nullptr) {
     if (cancel.cancelled()) return;
     if (r.status != Status::Ready) return reject(std::move(r));
     auto &set = r.compound;
@@ -723,8 +727,14 @@ FitResult fit(const FitInput &in, const Cancellation &cancel, const FitOptions &
     } else if (o.result_faces) {
       faces = provenance(in, set, cancel);
     }
-    r.protected_volumes.insert(r.protected_volumes.end(), protected_space.begin(), protected_space.end());
-    auto candidate = evaluate(in, std::move(r), profile, surface, analysis.solid(), cancel, o.check_route);
+    // Sampled wall gaps can cut through the surface of a pitched roof. Only a
+    // proven, unpadded one-to-one reconstruction can replace that approximation.
+    // Explicit exclusions and route checks always apply in evaluate().
+    if (!angled || in.padding ||
+        artist126::physics::angled_distance_bounds(in, *angled, set.parts, cancel).status != Status::Ready)
+      r.protected_volumes.insert(r.protected_volumes.end(), protected_space.begin(), protected_space.end());
+    auto candidate =
+        evaluate(in, std::move(r), profile, surface, analysis.solid(), cancel, o.check_route, angled);
     if (candidate.status != Status::Ready) return reject(std::move(candidate));
     // Equal scores keep the first producer in the fixed traversal below.
     auto score = [](const FitResult &v) {
@@ -803,6 +813,8 @@ FitResult fit(const FitInput &in, const Cancellation &cancel, const FitOptions &
         }
       }
     }
+    auto angled = artist126::physics::fit_angled_validated(in, analysis, cancel);
+    if (angled.status == Status::Ready) consider(std::move(angled), &analysis);
     consider(std::move(cells));
 
     if (single && convex(surface, cancel)) {
