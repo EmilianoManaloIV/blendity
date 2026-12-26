@@ -448,16 +448,17 @@ bool Sessions::wants_materials() const {
 
 bool Sessions::material(net::Server &server, uint64_t owner, int slot, int key, uint64_t hash,
                         const std::function<std::string(bool)> &fields, const std::function<void(int)> &before,
-                        bool alpha) {
+                        bool alpha, const std::function<uint64_t(int)> &godot_surface) {
   std::string payloads[2];
   bool sent = false;
   for (auto &[id, p] : peers_) {
     if (!allows(id, p.binding, "materials", 1) || !p.filter.allows("materials")) continue;
     if (before && !policy_material(id, true, alpha)) continue;
-    if (!p.available()) continue;
-    auto &last = p.materials[{owner, slot}];
-    if (last.first == key && last.second == hash) continue;
     const bool godot = p.app.find("Godot") != std::string::npos;
+    const uint64_t surface = godot && godot_surface ? godot_surface(id) : 1;
+    if (!surface || !p.available()) continue;
+    auto &last = p.materials[{owner, slot}];
+    if (last.key == key && last.hash == hash && last.surface == surface) continue;
     auto &payload = payloads[godot ? 1 : 0];
     if (payload.empty()) payload = fields(godot);
     if (payload.size() < 3) continue;
@@ -470,7 +471,7 @@ bool Sessions::material(net::Server &server, uint64_t owner, int slot, int key, 
     if (before) before(id);
     server.send_to(id, w.out);
     p.expect("materials", owner);
-    last = {key, hash};
+    last = {key, hash, surface};
     sent = true;
   }
   return sent;

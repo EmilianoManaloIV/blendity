@@ -2,6 +2,9 @@
 #include "../../test_common.h"
 #include "../../../src/editor/artist126/syncsender/a126_syncsender.h"
 #include "../../../src/editor/artist126/syncsender/a126_syncsender_snapshot.h"
+#include "../../../src/editor/artist126/syncsender/a126_syncsender_surfaces.h"
+
+#include <memory>
 
 namespace {
 namespace identity = bl::artist126::identity;
@@ -27,6 +30,23 @@ Mesh snapshot_triangle() {
   mesh.uvs = {{0, 0}, {1, 0}, {0, 1}};
   mesh.face_material = {0};
   return mesh;
+}
+
+// A GLB fixture with the exporter's primitive metadata and an empty BIN chunk.
+std::string surface_glb(std::string json) {
+  while (json.size() % 4) json.push_back(' ');
+  std::string glb = "glTF";
+  auto append_word = [&](uint32_t value) {
+    for (unsigned byte = 0; byte < 4; ++byte)
+      glb.push_back(char((value >> (8 * byte)) & 0xff));
+  };
+  append_word(2);
+  append_word(uint32_t(28 + json.size()));
+  append_word(uint32_t(json.size()));
+  glb += "JSON" + json;
+  append_word(0);
+  glb.append("BIN\0", 4);
+  return glb;
 }
 
 Json read(const std::string &line) {
@@ -378,5 +398,144 @@ void test_a126_syncsender() {
     // Only the newcomer needs the explicit unchanged-pixel delivery.
     CHECK(explicit_clients == std::vector<int>{newcomer});
     CHECK(missing.ids.empty());
+  });
+
+  test("Godot routes the occupied source slots of a six-slot renderer (1305)", [] {
+    const auto slots = sender::surface_slots(surface_glb(
+        R"({"meshes":[{"primitives":[{"extras":{"slot":0}},{"extras":{"slot":2}},{"extras":{"slot":4}}]}]})"));
+    const sender::SurfaceSlots expected{{0, 0}, {2, 1}, {4, 2}};
+    CHECK(slots == expected);
+
+    sender::SurfaceRoutes routes;
+    routes.reset(11);
+    routes.delivered(11, 20, std::make_shared<const sender::SurfaceSlots>(slots));
+    // Source 1 is an interior hole. Source 5 has a material but no primitive.
+    CHECK(routes.generation(11, 20, 0) != 0);
+    CHECK(routes.generation(11, 20, 1) == 0);
+    CHECK(routes.generation(11, 20, 2) != 0);
+    CHECK(routes.generation(11, 20, 3) == 0);
+    CHECK(routes.generation(11, 20, 4) != 0);
+    CHECK(routes.generation(11, 20, 5) == 0);
+  });
+
+  test("Godot routes no descriptor for a missing or ambiguous GLB slot mapping (1305)", [] {
+    const char *const ambiguous[] = {
+        R"({"meshes":[{"primitives":[{"extras":{"slot":2}},{"extras":{"slot":2}}]}]})",
+        R"({"meshes":[{"primitives":[{"extras":{"slot":2}},{"extras":{}}]}]})",
+        R"({"meshes":[{"primitives":[{"extras":{"slot":2}},{"extras":{"slot":-1}}]}]})",
+        R"({"meshes":[{"primitives":[{"extras":{"slot":2}},{"extras":{"slot":2.5}}]}]})",
+        R"({"meshes":[{"primitives":[{"extras":{"slot":2}},{"extras":{"slot":2147483648}}]}]})",
+        R"({"meshes":[{"primitives":[{"extras":{"slot":2}}]},{"primitives":[{"extras":{"slot":7}}]}]})",
+        R"({"meshes":[]})",
+    };
+    sender::SurfaceRoutes routes;
+    routes.reset(11);
+    const auto valid = std::make_shared<const sender::SurfaceSlots>(sender::SurfaceSlots{{2, 0}});
+    for (const char *json : ambiguous) {
+      routes.delivered(11, 20, valid);
+      CHECK(routes.generation(11, 20, 2) != 0);
+      const auto slots = sender::surface_slots(surface_glb(json));
+      CHECK(slots.empty());
+      routes.delivered(11, 20, std::make_shared<const sender::SurfaceSlots>(slots));
+      CHECK(routes.generation(11, 20, 2) == 0);
+    }
+    auto truncated = surface_glb(R"({"meshes":[{"primitives":[{"extras":{"slot":2}}]}]})");
+    truncated.pop_back();
+    CHECK(sender::surface_slots(truncated).empty());
+    CHECK(sender::surface_slots({}).empty());
+  });
+
+  test("Godot refreshes descriptors for every base mesh replacement (1305)", [] {
+    const auto initial = std::make_shared<const sender::SurfaceSlots>(
+        sender::SurfaceSlots{{0, 0}, {2, 1}, {4, 2}});
+    sender::SurfaceRoutes routes;
+    routes.reset(11);
+    routes.delivered(11, 20, initial);
+    const auto base = routes.generation(11, 20, 0);
+    const auto moving = routes.generation(11, 20, 2);
+    const auto returning = routes.generation(11, 20, 4);
+    CHECK(base && moving && returning);
+
+    const auto reduced = std::make_shared<const sender::SurfaceSlots>(sender::SurfaceSlots{{0, 0}, {2, 1}});
+    routes.delivered(11, 20, reduced);
+    const auto reduced_base = routes.generation(11, 20, 0);
+    const auto reduced_moving = routes.generation(11, 20, 2);
+    CHECK(reduced_base && reduced_base != base);
+    CHECK(reduced_moving && reduced_moving != moving);
+    CHECK(routes.generation(11, 20, 4) == 0);
+
+    routes.delivered(11, 20, initial);
+    const auto restored_base = routes.generation(11, 20, 0);
+    const auto restored_moving = routes.generation(11, 20, 2);
+    const auto after_return = routes.generation(11, 20, 4);
+    CHECK(restored_base && restored_base != reduced_base);
+    CHECK(restored_moving && restored_moving != reduced_moving);
+    CHECK(after_return && after_return != returning);
+
+    const auto remapped = std::make_shared<const sender::SurfaceSlots>(sender::SurfaceSlots{{2, 0}, {4, 1}});
+    routes.delivered(11, 20, remapped);
+    const auto remapped_moving = routes.generation(11, 20, 2);
+    const auto remapped_returning = routes.generation(11, 20, 4);
+    CHECK(remapped_moving && remapped_moving != restored_moving);
+    CHECK(remapped_returning && remapped_returning != after_return);
+    CHECK(routes.generation(11, 20, 0) == 0);
+
+    routes.delivered(11, 20, remapped);
+    const auto repeated_moving = routes.generation(11, 20, 2);
+    const auto repeated_returning = routes.generation(11, 20, 4);
+    CHECK(repeated_moving && repeated_moving != remapped_moving);
+    CHECK(repeated_returning && repeated_returning != remapped_returning);
+    // Polls between deliveries use the same key for duplicate suppression.
+    CHECK(routes.generation(11, 20, 2) == repeated_moving);
+    CHECK(routes.generation(11, 20, 4) == repeated_returning);
+  });
+
+  test("Godot forgets retired owner and session surfaces independently (1305)", [] {
+    sender::SurfaceRoutes routes;
+    routes.reset(11);
+    routes.reset(22);
+    const auto slot_two = std::make_shared<const sender::SurfaceSlots>(sender::SurfaceSlots{{2, 0}});
+    const auto slot_five = std::make_shared<const sender::SurfaceSlots>(sender::SurfaceSlots{{5, 0}});
+    routes.delivered(11, 20, slot_two);
+    routes.delivered(11, 40, slot_five);
+    routes.delivered(22, 20, slot_five);
+    const auto first_owner = routes.generation(11, 20, 2);
+    const auto second_owner = routes.generation(11, 40, 5);
+    const auto second_peer = routes.generation(22, 20, 5);
+    CHECK(first_owner && second_owner && second_peer);
+    CHECK(routes.generation(11, 20, 5) == 0);
+    CHECK(routes.generation(11, 40, 2) == 0);
+    CHECK(routes.generation(22, 20, 2) == 0);
+    CHECK(routes.generation(22, 40, 5) == 0);
+
+    routes.delivered(11, 20, slot_two);
+    const auto replacement = routes.generation(11, 20, 2);
+    CHECK(replacement && replacement != first_owner);
+    CHECK(routes.generation(11, 40, 5) == second_owner);
+    CHECK(routes.generation(22, 20, 5) == second_peer);
+
+    routes.remove(20);
+    CHECK(routes.generation(11, 20, 2) == 0);
+    CHECK(routes.generation(22, 20, 5) == 0);
+    CHECK(routes.generation(11, 40, 5) == second_owner);
+    routes.delivered(11, 20, slot_two);
+    const auto restored = routes.generation(11, 20, 2);
+    CHECK(restored && restored != replacement);
+
+    routes.delivered(22, 20, slot_five);
+    routes.forget(11);
+    routes.delivered(11, 20, slot_two);  // An outgoing job finished after disconnect.
+    CHECK(routes.generation(11, 20, 2) == 0);
+    CHECK(routes.generation(22, 20, 5) != 0);
+    routes.reset(11);
+    routes.delivered(11, 20, slot_two);
+    const auto reconnect = routes.generation(11, 20, 2);
+    CHECK(reconnect && reconnect != restored);
+    routes.reset(11);  // A fresh sync can reuse a connected client.
+    CHECK(routes.generation(11, 20, 2) == 0);
+    CHECK(routes.generation(22, 20, 5) != 0);
+
+    routes = {};
+    CHECK(routes.generation(22, 20, 5) == 0);
   });
 }

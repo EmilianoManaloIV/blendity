@@ -4,6 +4,7 @@
 #include "materialwire.h"
 #include "artist126/syncsender/a126_syncsender.h"
 #include "artist126/syncsender/a126_syncsender_snapshot.h"
+#include "artist126/syncsender/a126_syncsender_surfaces.h"
 #include "artist126/material/a126_material_transfer.h"
 #include "artist126/material/a126_material_slots.h"
 #include "artist126/material/a126_material_surfaces.h"
@@ -953,6 +954,7 @@ struct Lane126 {
     Link::Stamp stamp;
     std::string preview, final;
     im::Estimate sizes{};
+    std::shared_ptr<const sync126::SurfaceSlots> slots;
   };
   std::map<tr126::Key, Metadata> lines;
   std::set<tr126::Key> retry;
@@ -968,7 +970,7 @@ struct Delivery126 {
   std::vector<int> legacy;
   bool refused = false;
   void publish(tr126::Bytes exact, std::string line, tr126::Bytes preview, std::string small,
-               im::Estimate sizes = {}) const {
+               im::Estimate sizes = {}, std::shared_ptr<const sync126::SurfaceSlots> slots = {}) const {
     for (auto &lane : lanes) {
       std::lock_guard<std::mutex> lock(lane->mutex);
       tr126::Transfer p{key, stamp.revision, tr126::Stage::Preview, preview};
@@ -979,7 +981,7 @@ struct Delivery126 {
                 p.bytes ? lane->queue.enqueue_pair(p, f) : lane->queue.enqueue(f);
       if (ok) {
         lane->retry.erase(key);
-        lane->lines[key] = {stamp, small, line, sizes};
+        lane->lines[key] = {stamp, small, line, sizes, slots};
       }
       else if (exact && exact->size() <= (256u << 20) && lane->queue.size()) lane->retry.insert(key);
       else if (exact) Log::info("Live Link transfer refused. Re-sync the affected asset.");
@@ -1367,7 +1369,16 @@ struct Link::Impl {
       }
       if (!m.stamp.exact_only)
         sync126::stamp(line, lane.binding, preview ? m.stamp.preview : m.stamp.final);
-      bool accepted = server.try_send_idle(peer.client, line, *t.bytes);
+      bool accepted;
+      if (!preview && m.slots) {
+        std::lock_guard<std::mutex> guard(surface_mutex);
+        accepted = server.try_send_idle(peer.client, line, *t.bytes);
+        if (accepted) {
+          surfaces.delivered(peer.client, t.key.id, m.slots);
+          pending_surfaces = true;
+        }
+      }
+      else accepted = server.try_send_idle(peer.client, line, *t.bytes);
       if (accepted && !preview && t.key.stream == tr126::Stream::Mesh) {
         // A queued regular final can land after the separate UV1 GLB. Revalidate
         // the placement and replay the bound mesh after the last exact edit.
@@ -1543,6 +1554,10 @@ struct Link::Impl {
   std::string session_scope;
   std::function<std::string(const std::string &)> policy;
   std::string material_peers;
+  // Serialize direct worker sends and negotiated finals in socket order.
+  // Never acquire a lane or worker lock while holding this mutex.
+  std::mutex surface_mutex;
+  sync126::SurfaceRoutes surfaces;
   bool pending_surfaces = false;
   uint64_t surface_change = 0;
   void send_surfaces();
@@ -2086,6 +2101,8 @@ void Link::Impl::worker_loop() {
     item.link_tangents = mesh126::triangle_tangents;
     if (!job.binding.empty()) item.baked_uv = &job.baked_uv;
     const std::string glb = export_gltf({item}, o, true, "", nullptr);
+    const auto slots = job.level || job.transient ? nullptr :
+        std::make_shared<const sync126::SurfaceSlots>(sync126::surface_slots(glb));
     JsonWriter w;
     w.obj().key("t").str(job.level ? "lodmesh" : "mesh").key("id").integer((int64_t)job.id).key("topology").integer((int64_t)job.stamp.topology);
     if (!job.binding.empty()) w.key("lightmap").str(job.page).key("binding").str(job.binding);
@@ -2110,14 +2127,25 @@ void Link::Impl::worker_loop() {
     }
     active_mesh = 0;
     const bool scheduled = !job.delivery.lanes.empty();
+    // Freeze broadcast targets so the layout follows exactly the same
+    // barrier as the base GLB, including late snapshots merged into a job.
+    auto direct = [&](std::vector<int> clients, bool broadcast) {
+      if (broadcast)
+        for (int client : server.ready_clients()) clients.push_back(client);
+      if (clients.empty()) return;
+      std::lock_guard<std::mutex> guard(surface_mutex);
+      server.send_to(clients, false, w.out, glb);
+      if (slots)
+        for (int client : clients) surfaces.delivered(client, job.id, slots);
+    };
     if (scheduled) {
-      if (!job.transient && !job.delivery.legacy.empty()) server.send_to(job.delivery.legacy, false, w.out, glb);
-      if (!job.clients.empty()) server.send_to(job.clients, false, w.out, glb);
+      if (!job.transient) direct(job.delivery.legacy, false);
+      direct(job.clients, false);
       auto bytes = std::make_shared<const std::string>(glb);
       if (job.transient) job.delivery.publish({}, {}, bytes, w.out);
-      else job.delivery.publish(bytes, w.out, {}, {});
+      else job.delivery.publish(bytes, w.out, {}, {}, {}, slots);
     }
-    else server.send_to(job.clients, job.broadcast, w.out, glb);  // (no key: a barrier, so no newer deform goes ahead of it)
+    else direct(job.clients, job.broadcast);
     encode_us += (uint64_t)(t.ms() * 1000.0);
     built++;
     if (!scheduled && !job.level) done.push_back({job.id, job.rig ? MeshStamp() : job.stamp});  // (a rig went at rest: its posed vertices always follow, to who needs them)
@@ -2448,7 +2476,18 @@ void Link::Impl::send_surfaces() {
         if (!maps[2].texture) scalar("Roughness", m->roughness);
         if (!maps[4].texture) color("Emission", m->emission);
         return w.end().end().end().end().out;
-      }, before, baked_key && needs_alpha);
+      }, before, baked_key && needs_alpha, [this, owner = id, slot](int client) {
+        // Only the editor thread can queue new work after the idle check above.
+        // A negotiated final may still be waiting behind socket backpressure.
+        auto peer = lanes.find(client);
+        if (peer != lanes.end()) {
+          std::lock_guard<std::mutex> guard(peer->second->mutex);
+          const auto &lines = peer->second->lines;
+          auto pending = lines.find({owner, tr126::Stream::Mesh});
+          if (pending != lines.end() && pending->second.slots) return uint64_t(0);
+        }
+        return surfaces.generation(client, owner, int(slot));
+      });
       if (queued && !--budget) return;
     }
   }
@@ -2753,6 +2792,10 @@ void Link::Impl::sync(Scene &scene, const std::vector<int> &fresh, const std::ve
   std::vector<GameObject *> armatures;  // (round 381)
   SkinIndex skinned;
   if (!others) avatars.clear();
+  {
+    std::lock_guard<std::mutex> guard(surface_mutex);
+    for (int client : fresh) surfaces.reset(client);
+  }
   for (int client : fresh) senders[client].offer(server.client_hello(client));
   for (GameObject *owner : owners) {
     GameObject &g = *owner;
@@ -2827,7 +2870,10 @@ void Link::Impl::compare_mesh(GameObject &g, Sent &s) {
     return;
   }
   s.retry_rig_final = false;
-  if (!m) {
+  if (!m || !m->face_count()) {
+    // No base GLB will be queued. Retire its former slots and force a full
+    // resend even if Undo restores the same mesh identity and topology.
+    if (s.kind == "mesh" && s.mesh.uid) cancel_meshes(g.id, 0);
     s.mesh = {};
     s.rig = s.preview_dirty = false;
     mesh126::invalidate(s.geometry);
@@ -3242,6 +3288,10 @@ void Link::Impl::send_lod(const std::vector<int> &to, bool all, GameObject &g, S
 void Link::Impl::cancel_meshes(uint64_t id, int first_level) {
   std::lock_guard<std::mutex> lk(wm);
   if (!first_level) {
+    {
+      std::lock_guard<std::mutex> guard(surface_mutex);
+      surfaces.remove(id);
+    }
     outstanding.erase({id, tr126::Stream::Mesh});
     if (active_mesh == id) active_mesh = 0;
     // Work already encoded may be waiting for an idle peer. Retire its
@@ -3467,6 +3517,7 @@ bool Link::start(int port, std::string *error) {
 void Link::stop() {
   transport_scope({});
   d_->stop_worker();
+  d_->surfaces = {};
   d_->server.stop();
   d_->waiting_pairs.clear();
   d_->pending_snapshot = {};
@@ -3831,6 +3882,10 @@ void Link::tick(Scene &scene, bool playing, double now_s, const LightingData *li
       d_->volume_routes.erase(it->first);
       d_->paired.erase(it->first);
       d_->introductions.erase(it->first);
+      {
+        std::lock_guard<std::mutex> guard(d_->surface_mutex);
+        d_->surfaces.forget(it->first);
+      }
       d_->sessions.forget(it->first);
       d_->skin_caps.erase(it->first);
       d_->bake_caps.erase(it->first);

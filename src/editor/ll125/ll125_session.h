@@ -47,7 +47,7 @@ class Sessions {
   void removed(uint64_t owner);
   bool material(net::Server &server, uint64_t owner, int slot, int key, uint64_t hash,
                 const std::function<std::string(bool)> &fields, const std::function<void(int)> &before = {},
-                bool alpha = false);
+                bool alpha = false, const std::function<uint64_t(int)> &godot_surface = {});
   std::string observe(int client, const std::string &hello, const std::string &scene);
   void legacy_project(int client);
   bool allows(int client, const Binding &binding, const std::string &feature, int version) const;
@@ -78,7 +78,11 @@ class Sessions {
     bool paused = false;
     std::unique_ptr<monitor::Monitor> meter;
     presets::Preset filter;
-    std::map<std::pair<uint64_t, int>, std::pair<int, uint64_t>> materials;
+    struct Descriptor {
+      int key = 0;
+      uint64_t hash = 0, surface = 0;
+    };
+    std::map<std::pair<uint64_t, int>, Descriptor> materials;
     std::map<uint64_t, std::pair<std::string, std::string>> pending;
     uint64_t applied = 0, rejected = 0;
     bool deferred = false;
