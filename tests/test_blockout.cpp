@@ -2589,6 +2589,27 @@ std::string te_scene_path(Editor &ed, const char *file) {
   return fs::join(dir, file);
 }
 
+// Worker completion can precede the editor poll that reports a failed write or installs a scene.
+// Keep pumping through that poll. The deadline guards a stalled job, independent of frame rate.
+template<class Pending, class Expired, class Step>
+bool te_wait_file_jobs(Pending pending, Expired expired, Step step) {
+  while (pending()) {
+    if (expired()) return false;
+    step();
+  }
+  return true;
+}
+
+bool te_wait_file_jobs(Editor &ed) {
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+  return te_wait_file_jobs([&] { return ed.file_jobs_running(); },
+                           [&] { return std::chrono::steady_clock::now() >= deadline; },
+                           [&] {
+                             ed.step_frame_headless();
+                             if (ed.file_jobs_running()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                           });
+}
+
 /* A window sized for picking, an empty scene and the camera (yaw pitch distance pivot). */
 void te_view(Editor &ed, const char *camera) {
   ed.init_headless(1600, 1000);
@@ -3311,25 +3332,39 @@ static void tests_round477_te() {
     const size_t npieces = r477_all_pieces(*bo).size();
     const std::string path = te_scene_path(ed, "r477te_save.scene");
     fs::remove_file(path);
+    const bool fresh = !fs::exists(path);
+    CHECK(fresh);
     const size_t mark = r477_mark();
-    ed.command("save " + path);
-    // The reserved name can exist before the worker publishes any bytes.
-    for (int i = 0; i < 400 && ed.save_job_running_for_test(); i++) ed.step_frame_headless();
+    if (fresh) ed.command("save " + path);
+    const bool landed = fresh && te_wait_file_jobs(ed);
+    // No further edits here. A rejected save leaves the scene dirty and a failed write restores it.
+    const bool saved = landed && !ed.scene_dirty_for_test();
     r477_settle(ed, 3);
     ed.hold_blockout_landing_for_test(false);
     ed.command("blockout wait");
     CHECK(r477_matches(ed));
-    std::string bytes;
-    const bool saved = !ed.save_job_running_for_test() && fs::read_file(path,bytes) && !bytes.empty();
+    if (!fresh) return;
     CHECK(saved);
-    if (!saved) {
-      std::printf("    Incomplete Blockout save at %s: %s\n",path.c_str(),r477_log_since(mark).c_str());
+    std::string bytes;
+    const bool readable = saved && fs::read_file(path, bytes);
+    if (saved) CHECK(readable);
+    if (readable) CHECK(!bytes.empty());
+    if (bytes.empty() || !readable) {
+      const char *reason = !landed ? "save timed out" : !saved ? "save failed or refused" :
+                           !readable ? "file unreadable" : "empty file";
+      std::printf("    Blockout %s at %s: %s\n", reason, path.c_str(), r477_log_since(mark).c_str());
       return;
     }
     ed.command("newscene");
     const bool opened = ed.open_scene_for_test(path);
     CHECK(opened);
-    for (int i = 0; opened && i < 400 && !r477_find(ed); i++) ed.step_frame_headless();
+    if (!opened) return;
+    const bool reopened = te_wait_file_jobs(ed);
+    CHECK(reopened);
+    if (!reopened) {
+      std::printf("    Blockout reopen timed out at %s: %s\n", path.c_str(), r477_log_since(mark).c_str());
+      return;
+    }
     GameObject *loaded = r477_find(ed);
     CHECK(loaded && r477_all_pieces(*loaded).size() == npieces);
     if (!loaded) {
@@ -27657,6 +27692,49 @@ void tests_round855() {
   });
 }
 
+/* ---- Round 1362: wait for the editor to consume file-job results ---- */
+static void tests_round1362() {
+  using Clock = std::chrono::steady_clock;
+
+  test("blockout: file wait keeps polling past 400 frames until the editor lands the result", [] {
+    auto now = Clock::time_point{};
+    const auto deadline = now + std::chrono::seconds(30);
+    const int worker_done_frame = 420;
+    int frames = 0;
+    bool worker_done = false;
+    bool file_landed = false;
+    const bool finished = te_wait_file_jobs([&] { return !file_landed; },
+                                            [&] { return now >= deadline; },
+                                            [&] {
+                                              // The editor polls before the worker finishes this frame.
+                                              if (worker_done) file_landed = true;
+                                              if (++frames == worker_done_frame) worker_done = true;
+                                              now += std::chrono::milliseconds(1);
+                                            });
+    CHECK(finished);
+    CHECK(worker_done && file_landed);
+    CHECK(frames == worker_done_frame + 1);
+  });
+
+  test("blockout: file wait reports a stalled job when the watchdog expires", [] {
+    auto now = Clock::time_point{};
+    const auto deadline = now + std::chrono::seconds(3);
+    int frames = 0;
+    bool pending = true;
+    const auto poll = [&] {
+      now += std::chrono::seconds(1);
+      // The job is still pending at the deadline and can land during cleanup.
+      if (++frames == 4) pending = false;
+    };
+    const bool finished = te_wait_file_jobs([&] { return pending; },
+                                            [&] { return now >= deadline; }, poll);
+    CHECK(!finished);
+    CHECK(pending && frames == 3);
+    poll();
+    CHECK(!pending && !finished);
+  });
+}
+
 }  // namespace
 
 void run_blockout_tests() {
@@ -27717,4 +27795,5 @@ void run_blockout_tests() {
   tests_round926_clearance();
   tests_round988();
   tests_round832_architecture();
+  tests_round1362();
 }
