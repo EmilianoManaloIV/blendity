@@ -6,13 +6,13 @@ Resolution_Y 360
 View_Transform 0
 end
 active_camera 40
-material 0 "Assets/room/materials/floor.mat"
+material 0 "Assets/room/materials/Floor.mat"
 Name "Floor"
 Base_Color 0.32 0.28 0.24
 Filter 0
 Unlit 0
 end
-material 1 "Assets/room/materials/walls.mat"
+material 1 "Assets/room/materials/Room Walls.mat"
 Name "Room Walls"
 Base_Color 1 1 1
 Filter 0
@@ -21,32 +21,32 @@ Base_Map "Assets/room/wall/albedo.png" 0
 Normal_Map "Assets/room/wall/normal.png" 1
 Roughness_Map "Assets/room/wall/roughness.png" 1
 end
-material 2 "Assets/room/materials/office-ceiling.mat"
+material 2 "Assets/room/materials/Office Ceiling.mat"
 Name "Office Ceiling"
 Base_Color 1 1 1
 Filter 0
 Unlit 1
 Base_Map "Assets/room/ceiling/albedo.png" 0
 end
-material 3 "Assets/room/materials/exterior.mat"
+material 3 "Assets/room/materials/Room Exterior.mat"
 Name "Room Exterior"
 Base_Color 0.58 0.62 0.68
 Filter 0
 Unlit 0
 end
-material 4 "Assets/room/materials/stairs.mat"
+material 4 "Assets/room/materials/Stair Finish.mat"
 Name "Stair Finish"
 Base_Color 0.52 0.25 0.1
 Filter 0
 Unlit 0
 end
-material 5 "Assets/room/materials/ramp.mat"
+material 5 "Assets/room/materials/Ramp Finish.mat"
 Name "Ramp Finish"
 Base_Color 0.34 0.62 0.25
 Filter 0
 Unlit 0
 end
-material 6 "Assets/room/materials/walls-copy.mat"
+material 6 "Assets/room/materials/Room Walls Copy.mat"
 Name "Room Walls Copy"
 Base_Color 1 1 1
 Filter 0
@@ -504,11 +504,11 @@ Method 2
 Field_Cell 0.125
 Texture_Scale 1
 Slots_Set 1
-Floor_Material "Assets/room/materials/floor.mat"
-Walls_Material "Assets/room/materials/walls.mat"
-Ceiling_Material "Assets/room/materials/office-ceiling.mat"
-Outside_Material "Assets/room/materials/exterior.mat"
-Solid_Material "Assets/room/materials/stairs.mat"
+Floor_Material "Assets/room/materials/Floor.mat"
+Walls_Material "Assets/room/materials/Room Walls.mat"
+Ceiling_Material "Assets/room/materials/Office Ceiling.mat"
+Outside_Material "Assets/room/materials/Room Exterior.mat"
+Solid_Material "Assets/room/materials/Stair Finish.mat"
 end
 end
 object 11 10 "Room Shell" 1
@@ -544,11 +544,11 @@ Method 2
 Field_Cell 0.125
 Texture_Scale 1
 Slots_Set 1
-Floor_Material "Assets/room/materials/floor.mat"
-Walls_Material "Assets/room/materials/walls-copy.mat"
-Ceiling_Material "Assets/room/materials/office-ceiling.mat"
-Outside_Material "Assets/room/materials/exterior.mat"
-Solid_Material "Assets/room/materials/stairs.mat"
+Floor_Material "Assets/room/materials/Floor.mat"
+Walls_Material "Assets/room/materials/Room Walls Copy.mat"
+Ceiling_Material "Assets/room/materials/Office Ceiling.mat"
+Outside_Material "Assets/room/materials/Room Exterior.mat"
+Solid_Material "Assets/room/materials/Stair Finish.mat"
 Pieces_Id "21"
 Baked_Mesh "5926797169452202211"
 end

@@ -18,7 +18,7 @@ SCRIPT = ROOT / "tools/artist126/room/a126_room_fixture.py"
 
 
 def files(directory):
-    return {path.relative_to(directory): path.read_bytes()
+    return {path.relative_to(directory).as_posix(): path.read_bytes()
             for path in directory.rglob("*") if path.is_file()}
 
 
@@ -163,13 +163,41 @@ class RoomFixtureTest(unittest.TestCase):
         self.assertIn((-0.5, 0.75, 1.0), ramp["v"])
         self.assertIn((0.5, 0.0, -1.0), ramp["v"])
 
+    def test_authored_material_names_match_every_native_reference(self):
+        names = ("Floor", "Room Walls", "Office Ceiling", "Room Exterior",
+                 "Stair Finish", "Ramp Finish", "Room Walls Copy")
+        paths = [f"Assets/room/materials/{name}.mat" for name in names]
+        # Use strings for inventory keys so Windows path equality cannot mask a case mismatch.
+        material_files = {path for path in files(self.room) if path.lower().endswith(".mat")}
+        self.assertEqual(material_files, set(paths))
+
+        manifest = json.loads((self.room / "room.json").read_bytes())
+        self.assertEqual(manifest["materials"].keys(), {str(index) for index in range(len(paths))})
+        for index, (name, path) in enumerate(zip(names, paths)):
+            with self.subTest(material=name):
+                record = manifest["materials"][str(index)]
+                self.assertEqual(record["name"], name)
+                self.assertEqual(record["path"], path)
+                contents = (self.room / path).read_text(encoding="utf-8")
+                self.assertIn(f'Name "{name}"', contents.splitlines())
+
+        scene = (self.room / "room.scene").read_text(encoding="utf-8")
+        material_lines = [shlex.split(line) for line in scene.splitlines() if line.startswith("material ")]
+        self.assertEqual(material_lines, [["material", str(index), path] for index, path in enumerate(paths)])
+        overrides = ["Floor_Material", "Walls_Material", "Ceiling_Material",
+                     "Outside_Material", "Solid_Material"]
+        override_lines = [tuple(shlex.split(line)) for line in scene.splitlines() if "_Material " in line]
+        editable = paths[:5]
+        baked = [paths[0], paths[6], *paths[2:5]]
+        self.assertEqual(override_lines, list(zip(overrides, editable)) + list(zip(overrides, baked)))
+
     def test_distinct_image_bytes_and_shared_wall_paths(self):
         manifest = json.loads((self.room / "room.json").read_bytes())
         self.assertEqual(manifest["version"], 1)
         ceiling = self.room / "Assets/room/ceiling/albedo.png"
         wall = self.room / "Assets/room/wall/albedo.png"
         self.assertNotEqual(ceiling.read_bytes(), wall.read_bytes())
-        for name in ("walls", "walls-copy"):
+        for name in ("Room Walls", "Room Walls Copy"):
             material = self.room / f"Assets/room/materials/{name}.mat"
             fields = material.read_text(encoding="utf-8")
             self.assertIn('Base_Map "Assets/room/wall/albedo.png" 0\n', fields)
@@ -191,7 +219,7 @@ class RoomFixtureTest(unittest.TestCase):
             self.assertEqual(list(rows[offset:offset + 3]), sample["rgb"])
 
     def test_missing_corrupt_or_stale_content_fails_verification_without_rewriting(self):
-        for relative in ("Assets/room/wall/normal.png", "Assets/room/materials/walls.mat",
+        for relative in ("Assets/room/wall/normal.png", "Assets/room/materials/Room Walls.mat",
                          "room.scene", "room.json"):
             path = self.room / relative
             with self.subTest(path=relative):
