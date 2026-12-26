@@ -32,7 +32,7 @@ namespace Blendity.LiveLink
         void FinishColliderSync()
         {
             foreach (var owner in Objects)
-                if (owner.Value && !colliderMsgs.ContainsKey(owner.Key) && !colliderVersions.ContainsKey(owner.Key))
+                if ((scope == null || participants.Contains(owner.Key)) && owner.Value && !colliderMsgs.ContainsKey(owner.Key) && !colliderVersions.ContainsKey(owner.Key))
                     RetireColliders(owner.Value, owner.Key);
         }
 

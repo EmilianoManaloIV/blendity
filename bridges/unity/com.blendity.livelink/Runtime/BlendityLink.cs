@@ -14,6 +14,10 @@ namespace Blendity.LiveLink
     {
         [Tooltip("The object's id in Blendity (stable through undo and Play).")]
         public long Id;
+        [HideInInspector] public string ProjectScope;
+        [HideInInspector] public bool ArchivedByLink;
+        [HideInInspector] public Texture[] ProjectTextures;
+        [HideInInspector] public string ProjectSurfaceState;
         [Tooltip("mesh, light, camera, armature or empty.")]
         public string Kind = "empty";
         [Tooltip("The armature object this bone belongs to (0: not a bone).")]
