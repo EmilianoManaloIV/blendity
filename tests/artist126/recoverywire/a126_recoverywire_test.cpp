@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "../../test_common.h"
-#include "editor/artist126/recoverywire/a126_recoverywire_jobs.h"
-#include "editor/artist126/recoverywire/a126_recoverywire_manifest.h"
+#include "../../../src/editor/artist126/recoverywire/a126_recoverywire_jobs.h"
+#include "../../../src/editor/artist126/recoverywire/a126_recoverywire_manifest.h"
 
 namespace {
 namespace recovery = bl::artist126::recoverywire;
