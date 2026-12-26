@@ -5,6 +5,8 @@ from copy import deepcopy
 import hashlib
 import json
 from pathlib import Path
+import shutil
+import subprocess
 import sys
 import tempfile
 from types import SimpleNamespace
@@ -30,18 +32,22 @@ def proof_sample():
     info = dict(v=1, run="a" * 32, sender=135, port=49751, project="b" * 32,
                 branch="c" * 32, scene="d" * 32, mode="protect")
     info["pair126"] = "/".join(info[key] for key in ("project", "branch", "scene"))
-    receipt = dict(token="e" * 32, pids=[283, 322])
+    receipt = dict(token="e" * 32, pids=[283, 322], sameUpdate=False)
     room = [letter * 32 + ":" + "AB" * 32 + ":" + "CD" * 32 for letter in "bcd"]
     assets = [letter * 32 + ":" + "BE" * 32 + ":" + "EF" * 32 for letter in "ace"]
     owners = [10, 11, 12, 20, 21, 22, 23, 30, 40, 41]
     live = dict(token=receipt["token"], pid=283, run=info["run"], pair=info["pair126"],
                 session="paired-peer", revision="1", days=7, owners=owners, room=room)
-    first = dict(token=receipt["token"], pid=283, bundle="AC" * 32, assets=assets,
+    removals = [dict(owner=owner, instance=-owner, observed=-owner, matches=1,
+                     session="trial1", revision="1", before="0", after="1") for owner in (71, 72)]
+    first = dict(sameUpdate=False, deletions=removals, token=receipt["token"], pid=283, bundle="AC" * 32, assets=assets,
                  state="interrupted-restored-unlinked-packed", destination="unity_" + "a" * 32)
     reverse = dict(t="catalog126", v=1, project="fixture", branch="local", scene="cases",
                    peer="unity-batch", session="reload", destination=first["destination"],
                    revision="5", action="reverse", owner="71", event="2")
     reload = dict(first, pid=322, state="committed-pinned-reverse-cancel", owners=owners, room=room,
+                  deletions=[dict(removals[0], instance=855, observed=855, session="reload",
+                                  revision="5", before="1", after="2")],
                   events=[json.dumps(reverse), json.dumps(dict(reverse, action="cancel"))])
     return deepcopy(receipt), deepcopy(info), deepcopy(live), deepcopy(first), deepcopy(reload)
 
@@ -100,9 +106,100 @@ class PairedUnityStagingTest(unittest.TestCase):
                 self.assertFalse(trial.exists())
 
 
+class PairedUnityRemovalTest(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("pwsh"), "PowerShell with Roslyn required")
+    def test_only_a_witnessed_durable_removal_can_advance(self):
+        # Compile just the actual pure decision, without loading Unity or any project.
+        probe = paired.PROBE.read_text(encoding="utf-8")
+        start = probe.index("internal static string Decision(")
+        decision = probe[start:probe.index("static IEnumerator Remove(", start)]
+        script = """$ErrorActionPreference = "Stop"
+Add-Type -TypeDefinition @'
+public static class Control {
+""" + decision + """
+    public static void Run() {
+        void Expect(string result, bool valid=true, bool pending=false, bool alive=false,
+                    double time=1, int matches=1, string persisted="2", string receipt="2", bool missing=true) {
+            var actual = Decision(valid, pending, alive, time, matches, "1", "2", persisted, receipt, missing);
+            if (actual != result) throw new System.Exception("Expected " + result + ", got " + actual);
+        }
+        Expect("waiting", matches:0, persisted:"1", receipt:null, missing:false);
+        Expect("waiting", matches:0);
+        Expect("missing destruction event", matches:0, time:5);
+        Expect("waiting", receipt:null, persisted:"1", missing:false);
+        Expect("missing durable receipt", time:5, receipt:null, persisted:"1", missing:false);
+        Expect("missing durable receipt", time:5.1);
+        Expect("lost session or inventory", valid:false);
+        Expect("pending local choice", pending:true, valid:false);
+        Expect("pending local choice", pending:true);
+        Expect("still present or undone", alive:true);
+        Expect("restored or conflicting owner", missing:false);
+        Expect("ambiguous receipt", matches:2);
+        Expect("ambiguous receipt", receipt:"1");
+        Expect("ambiguous receipt", persisted:"1");
+        Expect("ambiguous receipt", persisted:"3");
+        Expect("accepted", time:4.99);
+    }
+}
+'@
+[Control]::Run()
+"""
+        result = subprocess.run(["pwsh", "-NoProfile", "-NonInteractive", "-Command", script],
+                                capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_probe_gates_reverse_on_completion_and_removes_the_observer_on_exit(self):
+        probe = paired.PROBE.read_text(encoding="utf-8")
+        self.assertNotIn("ObserveDestruction(", probe)
+        self.assertEqual(probe.count('Submit("reverse"'), 1)
+        reload = probe[probe.index("Recovery(a, proof, false);"):probe.index('a.Submit("reverse"')]
+        self.assertIn("Remove(a, 71, proof, false)", reload)
+        self.assertIn("while (removal.MoveNext()) yield return null;", reload)
+        remove = probe[probe.index("static IEnumerator Remove("):probe.index("static void DestroyLeaf(")]
+        order = ["Save(Cases)", "previous == a.nextCheck", "changesPublished += Trace", "DestroyLeaf(",
+                 "Decision(", "changesPublished -= Trace", 'Check(result == "accepted"', "proof.deletions"]
+        positions = [remove.index(item) for item in order]
+        self.assertEqual(positions, sorted(positions))
+        finish = probe[probe.index("static void Finish("):probe.index("static void Save(")]
+        self.assertIn("changesPublished -= Trace", finish)
+        self.assertIn("Undo.IncrementCurrentGroup()", probe)
+        self.assertIn("p.sameUpdate && i == 0 ? 72 : 71", probe)
+        self.assertIn('Check(!a.Objects.ContainsKey(71), "comparison leaf already present")', probe)
+
+
 class PairedUnityEvidenceTest(unittest.TestCase):
     def test_valid_evidence_binds_live_and_restart_processes_to_one_trial(self):
         paired.validate(*proof_sample())
+
+    def test_comparison_mode_must_match_both_processes(self):
+        sample = proof_sample()
+        for index in (0, 3, 4):
+            sample[index]["sameUpdate"] = True
+        paired.validate(*sample)
+        for index in (0, 3, 4):
+            changed = deepcopy(sample)
+            changed[index]["sameUpdate"] = False
+            with self.subTest(index=index), self.assertRaisesRegex(ValueError, "comparison mode"):
+                paired.validate(*changed)
+
+    def test_requires_distinct_ordered_destructions_and_durable_restart_increment(self):
+        for index, change in ((3, lambda rows: rows[::-1]), (3, lambda rows: rows[1:]),
+                              (3, lambda rows: [rows[0], dict(rows[1], instance=-71, observed=-71)]),
+                              (4, lambda rows: []), (4, lambda rows: rows * 2)):
+            sample = proof_sample()
+            sample[index]["deletions"] = change(sample[index]["deletions"])
+            with self.subTest(index=index, rows=sample[index]["deletions"]), self.assertRaises(ValueError):
+                paired.validate(*sample)
+        for index, field, value in (
+            (3, "owner", 71.0), (3, "instance", 0), (3, "observed", -73),
+            (3, "matches", True), (3, "matches", 0), (3, "matches", 2),
+            (3, "session", "trial0"), (3, "after", "0"), (3, "revision", "2"),
+            (4, "before", "0"), (4, "after", "3"), (4, "session", "trial1"),
+        ):
+            sample = proof_sample()
+            sample[index]["deletions"][0][field] = value
+            with self.subTest(index=index, field=field, value=value), self.assertRaises(ValueError):
+                paired.validate(*sample)
 
     def test_malformed_connection_identity_and_stale_processes_are_rejected(self):
         for report, field, value in (
