@@ -74,7 +74,12 @@ func _process(_delta: float) -> void:
 		get_tree().quit(2)
 		return
 	if not client.connected() or not client._synced or client._stage != null:
+		quiet = 0
 		return
+	for field in ["session", "peer", "scene"]:
+		if not client.binding.get(field, ""):
+			quiet = 0
+			return
 	var app = client.applier
 	if stage < 2 and app.counts.get("delete", 0) > 0:
 		print("Stairs deleted before capture. Increase --frames in a fresh trial.")
