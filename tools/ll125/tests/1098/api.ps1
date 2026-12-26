@@ -9,7 +9,7 @@ $failed = $false
 foreach ($version in '2022.3.22f1','6000.6.7f1') {
 $d="C:/Program Files/Unity/Hub/Editor/$version/Editor/Data"
 $files=Get-ChildItem "$u/Runtime","$u/Editor" -Recurse -Filter '*.cs'
-$symbols=@('UNITY_EDITOR'); if ($version.StartsWith('6')) { $symbols+='UNITY_6000_0_OR_NEWER','UNITY_2023_1_OR_NEWER' }
+$symbols=@('UNITY_EDITOR') + @(& "$PSScriptRoot/../unity_version_symbols.ps1" $version)
 $options=[Microsoft.CodeAnalysis.CSharp.CSharpParseOptions]::Default.WithPreprocessorSymbols([string[]]$symbols)
 $trees=[Microsoft.CodeAnalysis.SyntaxTree[]]@($files | ForEach-Object { [Microsoft.CodeAnalysis.CSharp.CSharpSyntaxTree]::ParseText([IO.File]::ReadAllText($_.FullName),$options,$_.Name) })
 $refs=[Microsoft.CodeAnalysis.MetadataReference[]]@(Get-ChildItem "$d/NetStandard/ref/*/netstandard.dll","$d/Managed/UnityEngine/*.dll","$d/Managed/Newtonsoft.Json.dll" | ForEach-Object { [Microsoft.CodeAnalysis.MetadataReference]::CreateFromFile($_.FullName) })
