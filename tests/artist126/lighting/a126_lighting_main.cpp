@@ -1,0 +1,8 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#include "../../test_common.h"
+
+void test_a126_lighting_policy();
+
+void test_a126_lighting() {
+  test_a126_lighting_policy();
+}
