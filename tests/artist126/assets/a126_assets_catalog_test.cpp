@@ -129,7 +129,9 @@ void test_asset_catalog() {
 }
 
 void test_asset_layout();
+void test_asset_cleanup();
 void test_a126_assets() {
   test_asset_catalog();
   test_asset_layout();
+  test_asset_cleanup();
 }
