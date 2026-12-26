@@ -158,6 +158,9 @@ GALLERY = {
 }
 
 
+LIVE_PLANS = {scene: plan for scene, (_, plan) in GALLERY.items()}
+
+
 def load_collector():
     # collect.py imports its sibling scripts and adds tools to sys.path.
     original = sys.path[:]
@@ -304,9 +307,9 @@ def producer_rows(group, doc, revision, report=None, digest=None, visual_receipt
     if doc["revision"] != revision:
         raise ValueError("stale producer revision")
     if group == "live":
-        for cell in doc["cells"]:
-            key = f'live/{SCENE_IDS[cell["scene"]]}/{cell["app"].capitalize()}'
-            yield key, "pass" if cell["status"] == "pass" and label(cell.get("evidence")) else "failed"
+        replay = runpy.run_path(str(Path(__file__).with_name("live_replay.py")))
+        for cell in replay["verified_cells"](doc, revision, report, digest, LIVE_PLANS):
+            yield f'live/{SCENE_IDS[cell["scene"]]}/{cell["app"].capitalize()}', "pass"
     elif group == "bake":
         yield from bake_rows(report, digest, revision)
     else:
@@ -324,6 +327,8 @@ def reconcile(rows, root, revision, errors):
             report = root / rows[source]["report"]
             digest = rows[source]["sha256"]
             raw = report.read_bytes()
+            if group == "live" and hashlib.sha256(raw).hexdigest() != digest:
+                raise ValueError("changed live report")
             if group == "bake" and hashlib.sha256(raw).hexdigest() != digest:
                 raise ValueError("bake exception manifest digest mismatch")
             if group == "profile" and hashlib.sha256(raw).hexdigest() != digest:

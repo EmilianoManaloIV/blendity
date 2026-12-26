@@ -10,6 +10,7 @@ import unittest
 from unittest.mock import patch
 
 import bake_fixture
+import live_fixture
 import qualify as q
 
 HEAD = "a" * 40
@@ -39,6 +40,10 @@ class Qualification(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         cls.addClassCleanup(folder.cleanup)
         cls.root = Path(folder.name).resolve()
+        pins = patch.object(q, "LIVE_PLANS", live_fixture.plans())
+        pins.start()
+        cls.addClassCleanup(pins.stop)
+        cls.matrix = live_fixture.capture(cls.root / "visual")
         cls.capture = bake_fixture.capture(cls.root / "1131", HEAD)
 
     def setUp(self):
@@ -55,15 +60,13 @@ class Qualification(unittest.TestCase):
             if key.startswith("input/"):
                 row.update(source="b"*40, author="writer", tester="engineer", reviewer="reader")
 
-        self.live = dict(revision=HEAD, cells=[
-            dict(scene=scene, app=app.lower(), status="pass", evidence=app + ".json")
-            for scene in q.SCENE_IDS for app in q.PROFILES])
+        self.live = copy.deepcopy(self.matrix)
         self.bake = copy.deepcopy(self.capture)
         for cell in self.bake["rows"]:
             if cell["status"] == "refused":
                 self.rows[f'bake/{cell["profile"]}/{cell["route"]}'].update(
                     status="unavailable", reason="probe", warning="unsupported", fallback="keep", approved_by="Hub")
-        # Unit matrix isolates the raw collector. The subprocess below has no mocks.
+        # Unit matrix isolates the raw collector. The CLI uses only synthetic live plan pins.
         mock = patch.object(q, "replay_eye", replay_fixture)
         mock.start()
         self.addCleanup(mock.stop)
@@ -188,8 +191,9 @@ class Qualification(unittest.TestCase):
         self.publish()
         result = self.result()
         self.assertEqual(set(result["errors"]), {
-            "live/Northlight/Unity", "bake/Unity/Built-in/color", "profile/Northlight/Unity/Built-in"})
-        self.assertEqual(result["passes"]["live"], 39)
+            "input/1130", *(k for k in self.rows if k.startswith("live/")),
+            "bake/Unity/Built-in/color", "profile/Northlight/Unity/Built-in"})
+        self.assertNotIn("live", result["passes"])
 
     def test_refusal_cannot_be_promoted_or_misreported(self):
         direction = "bake/Unity/Built-in/direction"
@@ -244,7 +248,7 @@ class Qualification(unittest.TestCase):
         path.write_text(json.dumps(self.data))
 
         def run(code):
-            proc = subprocess.run([sys.executable, "-B", q.__file__, path, "--revision", HEAD],
+            proc = subprocess.run([sys.executable, "-B", live_fixture.__file__, path, "--revision", HEAD],
                                   capture_output=True)
             self.assertEqual(proc.returncode, code, proc.stderr)
             return json.loads(proc.stdout)["errors"]

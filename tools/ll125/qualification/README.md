@@ -82,8 +82,12 @@ the visual report. Use the pinned gallery described below.
 
     python tools/ll125/live/verify.py E/visual/strict E/visual/gallery REVISION --wire E/visual/wire > E/live.json
 
-Inspect every evidence path. Qualification reads this matrix without rerunning
-the full live verifier. For live visual collection supply both `--live` and
+Use an absolute path for E. Qualification reruns the pinned verifier with
+mandatory wire data, verifies the pinned plan and scene hashes, and checks
+all 40 scene, app, status and evidence records.
+A matrix directly beside strict/, gallery/ and wire/ also works. Keep only
+one strict tree in these two locations. Preserve the paths recorded at capture.
+Inspect every evidence path. For live visual collection supply both `--live` and
 `--wire` for relayed sessions. Direct non-Blender sessions can omit wire.
 Live Blender always requires wire. Preserve the native timestamps and reconnect
 windows even when the receiver notices a disconnect after the relay cut.
