@@ -529,6 +529,79 @@ namespace Blendity.LiveLink.Tests
         }
 
         [Test]
+        public void PendingLightmapKeepsInstalledHdrPageUntilItsMatchingMeshArrives()
+        {
+            if (NativeBake.ImportIssue(UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline ?
+                UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline.GetType().Name : "", false, false, false) != null)
+                Assert.Ignore("Color page import is not supported in this pipeline.");
+            var a = new LiveLinkApplier();
+            MakeObject(a, 17, "Ceiling");
+            ApplyMesh(a, 17);
+            var link = a.Objects[17].GetComponent<BlendityLink>();
+            var renderer = link.GetComponent<MeshRenderer>();
+            var pixels = new byte[12];
+            System.Buffer.BlockCopy(new float[] { 8, 2, .5f }, 0, pixels, 0, 12);
+            const string page = "{\"t\":\"lightmap\",\"page\":\"3\",\"width\":1,\"height\":1,\"bin\":12}";
+            const string bind = "{\"t\":\"lightmapbind\",\"id\":17,\"page\":\"3\",\"binding\":\"7\"}";
+            var chart = TwoSubmeshes(true);
+            string mesh = "{\"t\":\"mesh\",\"id\":17,\"verts\":6,\"lightmap\":\"3\",\"binding\":\"7\",\"bin\":" + chart.Length + "}";
+            Apply(a, page, pixels);
+            Apply(a, bind);
+            Apply(a, mesh, chart);
+            var original = link.BakedPage;
+            Assert.IsTrue(original);
+            Assert.AreEqual(8f, original.GetPixel(0, 0).r);
+            string path = AssetDatabase.GetAssetPath(original);
+            StringAssert.StartsWith("Assets/Blendity Live Link/Lightmaps/", path);
+            string guid = AssetDatabase.AssetPathToGUID(path);
+            Assert.IsNotEmpty(guid);
+            SaveAndReopen();
+            a = new LiveLinkApplier();
+            link = a.Objects[17].GetComponent<BlendityLink>();
+            renderer = link.GetComponent<MeshRenderer>();
+            original = link.BakedPage;
+            Assert.AreEqual(guid, AssetDatabase.AssetPathToGUID(AssetDatabase.GetAssetPath(original)));
+            int slot = renderer.lightmapIndex;
+            Assert.AreSame(original, LightmapSettings.lightmaps[slot].lightmapColor);
+            Apply(a, page, pixels);
+            Apply(a, bind.Replace("\"3\"", "\"9\""));
+            Assert.AreSame(original, link.BakedPage);
+            Apply(a, bind);
+            Apply(a, mesh.Replace("\"7\"", "\"6\""), chart);
+            Assert.AreEqual(slot, renderer.lightmapIndex);
+            Assert.AreSame(original, link.BakedPage);
+            Apply(a, mesh, chart);
+            Assert.AreEqual(guid, AssetDatabase.AssetPathToGUID(AssetDatabase.GetAssetPath(link.BakedPage)));
+            Apply(a, bind);
+            Apply(a, "{\"t\":\"lightmapdrop\",\"page\":\"3\"}");
+            Apply(a, page, pixels);
+            // A retired binding must be rejected before even attempting GLB decode.
+            Apply(a, mesh, new byte[chart.Length]);
+            Apply(a, bind);
+            Assert.Throws<System.FormatException>(() => Apply(a, page.Replace("\"width\":1", "\"width\":2"), pixels));
+            Apply(a, mesh, new byte[chart.Length]);
+            Assert.AreSame(original, link.BakedPage);
+            Apply(a, "{\"t\":\"lightmapbind\",\"id\":17,\"page\":\"\"}");
+            Assert.IsFalse(link.BakedPage);
+            Apply(a, mesh, chart);
+            Assert.IsFalse(link.BakedPage);
+        }
+
+        [Test]
+        public void UnavailableVolumePackageLeavesTheObjectAlone()
+        {
+            if (LiveLinkApplier.FindType(LiveLinkApplier.LightVolumeType) != null)
+                Assert.Ignore("Run on a scratch project without VRC Light Volumes.");
+            var a = new LiveLinkApplier();
+            MakeObject(a, 17, "Hall");
+            var owner = a.Objects[17];
+            var before = owner.GetComponents<Component>();
+            Apply(a, "{\"t\":\"lightvolume\",\"id\":17}");
+            CollectionAssert.AreEqual(before, owner.GetComponents<Component>());
+            StringAssert.Contains("3.0.1", a.LightingNotice);
+        }
+
+        [Test]
         public void RenderedMeshUsesNewLightmapChannelAfterInPlaceUpdate()
         {
             if (SystemInfo.graphicsDeviceType == UnityEngine.Rendering.GraphicsDeviceType.Null ||

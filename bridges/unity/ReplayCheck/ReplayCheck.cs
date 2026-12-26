@@ -75,6 +75,39 @@ static class ReplayCheck
                 Console.WriteLine("  normals worked out again agree with the file's at {0} of {1} vertices", agree, gm.VertexCount);
                 Console.WriteLine("mesh {0}: {1} vertices ({2} in the mesh), {3} triangles, {4} submeshes", m.Json.GetId("id"), gm.VertexCount, verts, tris, gm.Submeshes.Count);
             }
+            if (m.Type == "lightvolume" && !m.Json.GetBool("none"))
+            {
+                bool source;
+                if (!ReceiverSession.VolumeSettings(m.Json, out source) ||
+                    source != m.Json.GetBool("bake_in_blendity")) failures++;
+                var local = new Dictionary<string, object>(m.Json);
+                local["bake_in_blendity"] = false;
+                local["bake"] = true;
+                if (!ReceiverSession.VolumeSettings(local, out source) || source) failures++;
+                foreach (var key in new[] { "resolution", "color", "intensity", "bake" })
+                {
+                    var invalid = new Dictionary<string, object>(m.Json);
+                    invalid[key] = key == "resolution" ? (object)new List<object> { 1d, 2d, 3.5 } : "bad";
+                    if (ReceiverSession.VolumeSettings(invalid, out source) || source) failures++;
+                }
+            }
+            if (m.Type == "lightvolumebake")
+            {
+                if (ReceiverSession.CheckVolumeBake(m.Json, m.Bin) != null) failures++;
+                var bad = new Dictionary<string, object>(m.Json);
+                bad["resolution"] = new List<object> { 6.5, 3d, 6d };
+                if (ReceiverSession.CheckVolumeBake(bad, m.Bin) == null) failures++;
+                bad["resolution"] = m.Json["resolution"];
+                bad["rotation"] = new List<object> { 0d, 0d, 0d, 0d };
+                if (ReceiverSession.CheckVolumeBake(bad, m.Bin) == null) failures++;
+                var corrupt = (byte[])m.Bin.Clone();
+                corrupt[0] ^= 1;
+                if (ReceiverSession.CheckVolumeBake(m.Json, corrupt) == null) failures++;
+                Buffer.BlockCopy(BitConverter.GetBytes(float.NaN), 0, corrupt, 0, 4);
+                bad["rotation"] = m.Json["rotation"];
+                bad["crc"] = (double)ReceiverSession.Crc32(corrupt);
+                if (ReceiverSession.CheckVolumeBake(bad, corrupt) == null) failures++;
+            }
             if (m.Type == "deform")
             {
                 GlbMesh gm;

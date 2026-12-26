@@ -251,8 +251,9 @@ namespace Blendity.LiveLink
             {
                 var frame = m.Json;
                 bool light = m.Type == "ll125_lights";
-                bool probe = light && frame.GetDict("body").GetString("type") == "probe";
-                var revisions = probe ? probeRevisions : lightRevisions;
+                string type = light ? frame.GetDict("body").GetString("type") : "";
+                var revisions = type == "probe_group" ? groupRevisions :
+                    type == "probe" ? probeRevisions : lightRevisions;
                 int key = (int)frame.GetNumber("key");
                 if (!long.TryParse(frame.GetString("owner"), out long owner) || owner <= 0 ||
                     !ulong.TryParse(frame.GetString("revision"), out ulong revision) || revision == 0 ||

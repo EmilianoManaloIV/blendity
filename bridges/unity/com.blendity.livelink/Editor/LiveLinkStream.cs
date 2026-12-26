@@ -246,6 +246,72 @@ namespace Blendity.LiveLink
             return table;
         }
 
+        internal static uint Crc32(byte[] data)
+        {
+            uint crc = uint.MaxValue;
+            foreach (byte x in data) crc = Table[(crc ^ x) & 255] ^ (crc >> 8);
+            return ~crc;
+        }
+
+        static bool VolumeNumber(object value)
+        {
+            return value is double && Math.Abs((double)value) <= float.MaxValue;
+        }
+
+        internal static bool VolumeSettings(Dictionary<string, object> j, out bool sourceBake)
+        {
+            sourceBake = false;
+            foreach (var key in new[] { "dynamic", "additive", "bake", "bake_in_blendity", "adaptive" })
+                if (!(j.Get(key) is bool)) return false;
+            foreach (var key in new[] { "intensity", "smooth_blending", "exposure", "shadows", "highlights", "voxels_per_unit" })
+                if (!VolumeNumber(j.Get(key))) return false;
+            var color = j.GetList("color");
+            var grid = j.GetList("resolution");
+            if (color.Count != 3 || grid.Count != 3 || j.GetNumber("voxels_per_unit") <= 0) return false;
+            for (int i = 0; i < 3; i++)
+            {
+                double axis = grid[i] is double ? (double)grid[i] : 0;
+                if (!VolumeNumber(color[i]) || !(axis >= 1 && axis <= 65536 && axis == (int)axis)) return false;
+            }
+            if (j.GetBool("bake_in_blendity") && j.GetBool("bake")) return false;
+            sourceBake = j.GetBool("bake_in_blendity");
+            return true;
+        }
+
+        // Check the entire payload before refreshing the destination package.
+        internal static string CheckVolumeBake(Dictionary<string, object> j, byte[] bin)
+        {
+            var rotation = j.GetList("rotation");
+            if (rotation.Count != 4) return "missing bake rotation";
+            double norm = 0;
+            foreach (var part in rotation)
+            {
+                if (!(part is double)) return "invalid bake rotation";
+                norm += (double)part * (double)part;
+            }
+            if (!(Math.Abs(norm - 1) <= .001)) return "invalid bake rotation";
+            var grid = j.GetList("resolution");
+            if (grid.Count != 3) return "missing volume grid";
+            foreach (var axis in grid)
+            {
+                double value = axis is double ? (double)axis : 0;
+                if (!(value >= 1 && value <= 65536 && value == (int)value))
+                    return "invalid volume grid";
+            }
+            double checksum = j.GetNumber("crc", -1);
+            if (!(checksum >= 0 && checksum <= uint.MaxValue && checksum == (uint)checksum))
+                return "invalid volume checksum";
+            long n = (long)(double)grid[0] * (long)(double)grid[1] * (long)(double)grid[2];
+            if (bin == null || n < 1 || bin.LongLength != n * 13 * 4)
+                return "its data isn't its grid's size";
+            if (Crc32(bin) != (uint)checksum)
+                return "its data doesn't match its checksum";
+            for (int i = 0; i < bin.Length; i += 4)
+                if (float.IsNaN(BitConverter.ToSingle(bin, i)) || float.IsInfinity(BitConverter.ToSingle(bin, i)))
+                    return "it holds a value that isn't a number";
+            return null;
+        }
+
         LiveLinkMessage Chunk(LiveLinkMessage m)
         {
             var j = m.Json;

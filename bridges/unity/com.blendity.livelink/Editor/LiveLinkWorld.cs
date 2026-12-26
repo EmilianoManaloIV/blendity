@@ -252,7 +252,12 @@ namespace Blendity.LiveLink
             return link && link.Id == id && link.LightingCopyStamp == LightStamp(id, json);
         }
 
-        partial void Offer1094(Dictionary<string, int> features) { features["lights"] = 1; features["probes"] = 1; features["environment"] = 1; }
+        partial void Offer1094(Dictionary<string, int> features)
+        {
+            features["lights"] = features["probes"] = features["environment"] = 1;
+            features["lighting126"] = 1;
+            if (SupportsVolumePackage()) features["volumes126"] = 1;
+        }
 
         partial void Inspect1094()
         {
@@ -283,6 +288,8 @@ namespace Blendity.LiveLink
             lightRevisions.Clear();
             newLights.Clear();
             probeRevisions.Clear();
+            groupRevisions.Clear();
+            volumeTargets.Clear();
             probeBounds.Clear();
             ImportedProbeBounds = default;
             pendingOwner = 0;
@@ -337,6 +344,8 @@ namespace Blendity.LiveLink
                 lightRevisions.Remove(key);
                 newLights.Remove(key);
                 ForgetProbe(key);
+                groupRevisions.Remove(key);
+                volumeTargets.Remove(key);
                 return;
             }
             if (m.Type == "light")
@@ -377,6 +386,7 @@ namespace Blendity.LiveLink
             try
             {
                 if (body.GetString("type") == "probe") ReceiveProbe(id, revision, body);
+                else if (body.GetString("type") == "probe_group") ReceiveGroup(id, revision, owner, body);
                 else if (body.GetString("type") == "lights") ReceiveEmitters(id, revision, owner, body);
                 else LightingNotice = "Unsupported lighting record. Keeping native settings.";
             }

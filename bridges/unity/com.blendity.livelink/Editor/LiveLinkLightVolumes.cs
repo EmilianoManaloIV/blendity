@@ -8,7 +8,9 @@
 // through UdonSharp's own Undo helper and their fields copied to Udon, as the package does.
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Reflection;
+using UnityEditor.SceneManagement;
 using UnityEditor;
 using UnityEngine;
 using UnityEngine.Rendering;
@@ -223,6 +225,131 @@ namespace Blendity.LiveLink
             previewOwner = null;
         }
 
+        readonly Dictionary<long, ulong> groupRevisions = new Dictionary<long, ulong>();
+
+        static bool GroupFlag(Dictionary<string, object> body, string name, bool fallback)
+        {
+            if (!body.TryGetValue(name, out var value)) return fallback;
+            return value is bool flag ? flag : throw new FormatException(name);
+        }
+
+        static bool GroupUnchanged(BlendityLink link, LightProbeGroup group)
+        {
+            if (!link.HasLinkedProbeGroup) return !group && !link.LinkedProbeGroup;
+            return group && group == link.LinkedProbeGroup && group.enabled == link.LinkedProbeEnabled &&
+                group.dering == link.LinkedProbeDering && link.LinkedProbePositions != null &&
+                group.probePositions.SequenceEqual(link.LinkedProbePositions);
+        }
+
+        // Match probe_sh.h::window_factors before converting to Unity polynomial weights.
+        static SphericalHarmonicsL2[] GroupSamples(List<object> rows, int count, int mode, float width)
+        {
+            if (rows.Count == 0) return null;
+            if (rows.Count != count) throw new FormatException("group SH count");
+            var weights = (float[])SHFactors.Clone();
+            for (int k = 1; k < 9 && mode != 0; k++)
+            {
+                float angle = Mathf.PI * (k < 4 ? 1 : 2) / width;
+                weights[k] *= mode == 1 ? (1 + Mathf.Cos(angle)) * .5f : Mathf.Sin(angle) / angle;
+            }
+            var result = new SphericalHarmonicsL2[count];
+            for (int i = 0; i < count; i++)
+            {
+                if (!(rows[i] is List<object> row) || row.Count != 27) throw new FormatException("group SH");
+                for (int j = 0; j < 27; j++)
+                {
+                    float value = Photometry.Element(row, j) * weights[j / 3];
+                    if (float.IsInfinity(value)) throw new FormatException("group SH overflow");
+                    result[i][j % 3, j / 3] = value;
+                }
+            }
+            return result;
+        }
+
+        void ReceiveGroup(long id, ulong revision, GameObject owner, Dictionary<string, object> body)
+        {
+            if (!receiver.Features.ContainsKey("lighting126") || !receiver.Features.ContainsKey("probes") ||
+                !GroupFlag(body, "create_native", true)) throw new FormatException("group capability");
+            var link = owner.GetComponent<BlendityLink>();
+            var group = owner.GetComponent<LightProbeGroup>();
+            if (!link || link.Id != id || !root || !owner.transform.IsChildOf(root) || !GroupUnchanged(link, group))
+            {
+                LightingNotice = "Keeping local probe group changes.";
+                return;
+            }
+
+            bool retire = GroupFlag(body, "retire", false);
+            bool enabled = GroupFlag(body, "enabled", true);
+            bool transfer = GroupFlag(body, "transfer", true);
+            var settings = body.GetDict("dering");
+            if (settings == null && body.ContainsKey("dering")) throw new FormatException("dering");
+            int mode = settings == null ? 0 : Photometry.Code(settings, "mode", 2);
+            float width = settings == null ? 4 : Photometry.Number(settings, "width", 3, 16);
+            if ((!retire && !(body.Get("positions") is List<object>)) ||
+                (body.ContainsKey("sh") && !(body.Get("sh") is List<object>)) ||
+                (retire && (body.ContainsKey("positions") || body.ContainsKey("sh"))))
+                throw new FormatException("group payload");
+
+            var points = body.GetList("positions");
+            if (points.Count > MaxImportedProbes || (points.Count > 0 && owner.transform.localToWorldMatrix.determinant == 0))
+                throw new FormatException("group layout");
+            var world = new Vector3[points.Count];
+            var local = new Vector3[points.Count];
+            var bounds = new Bounds();
+            for (int i = 0; i < points.Count; i++)
+            {
+                if (!(points[i] is List<object> p) || p.Count != 3) throw new FormatException("group position");
+                world[i] = new Vector3(Photometry.Element(p, 0), Photometry.Element(p, 1), Photometry.Element(p, 2));
+                local[i] = owner.transform.InverseTransformPoint(world[i]);
+                if (!(local[i].sqrMagnitude <= float.MaxValue)) throw new FormatException("group transform");
+                if (i == 0) bounds.center = world[i];
+                else bounds.Encapsulate(world[i]);
+            }
+            var samples = GroupSamples(body.GetList("sh"), points.Count, mode, width);
+            if (!transfer || !enabled) samples = null;
+
+            const string action = "Update Blendity probe group";
+            Undo.RecordObject(link, action);
+            if (retire)
+            {
+                if (group) Undo.DestroyObjectImmediate(group);
+                group = null;
+            }
+            else
+            {
+                if (!group) group = Undo.AddComponent<LightProbeGroup>(owner);
+                if (!group) throw new FormatException("native probe group");
+                Undo.RecordObject(group, action);
+                group.enabled = enabled;
+                group.dering = mode != 0;
+                group.probePositions = local;
+                PrefabUtility.RecordPrefabInstancePropertyModifications(group);
+            }
+            link.LinkedProbeGroup = group;
+            link.HasLinkedProbeGroup = !retire;
+            link.LinkedProbeEnabled = enabled;
+            link.LinkedProbeDering = mode != 0;
+            link.LinkedProbePositions = local;
+            PrefabUtility.RecordPrefabInstancePropertyModifications(link);
+            EditorSceneManager.MarkSceneDirty(owner.scene);
+
+            if (activeProbeOwner == id) EndProbePreview();
+            if (pendingOwner == id || samples != null)
+            {
+                pendingOwner = samples == null ? 0 : id;
+                pendingSH = samples;
+                pendingPositions = samples == null ? null : world;
+            }
+            if (world.Length == 0) probeBounds.Remove(id);
+            else probeBounds[id] = bounds;
+            ImportedProbeBounds = bounds;
+            LightingNotice = retire ? "Removed linked probe group." : !enabled ? "Probe group disabled." :
+                world.Length == 0 ? "Cleared linked probe positions." :
+                samples == null ? "Probe group imported. Bake probes locally." :
+                "Probe group imported. Preview SH with a matching Unity bake.";
+            groupRevisions[id] = revision;
+        }
+
         public const string LightVolumeType = "VRCLightVolumes.LightVolumeInstance";
         public const string PointLightVolumeType = "VRCLightVolumes.PointLightVolumeInstance";
         const BindingFlags AnyStatic = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static;
@@ -237,6 +364,28 @@ namespace Blendity.LiveLink
                 found = found ?? asm.GetType(fullName);
             return anyTypes[fullName] = found;
         }
+
+        // Re-evaluate at hello and before application. The editor can refresh
+        // packages between connections. A matching type name alone is insufficient.
+        static MethodInfo VolumeWriter(Type volume)
+        {
+            if (volume == null) return null;
+            var baker = FindAnyType("VRCLightVolumes.LightVolumeBaker");
+            if (baker == null) return null;
+            var package = UnityEditor.PackageManager.PackageInfo.FindForAssembly(volume.Assembly);
+            var editor = UnityEditor.PackageManager.PackageInfo.FindForAssembly(baker.Assembly);
+            if (package == null || package.name != "red.sim.lightvolumes" || package.version != "3.0.1" ||
+                editor == null || editor.packageId != package.packageId) return null;
+            var vectors = typeof(Vector3[]);
+            var method = baker.GetMethod("SaveCustomProbesBaked", AnyStatic, null,
+                new[] { volume, vectors, vectors, vectors, vectors, typeof(float[]), typeof(bool) }, null);
+            return method != null && method.ReturnType == typeof(bool) ? method : null;
+        }
+
+        readonly Dictionary<long, (Component volume, Matrix4x4 transform)> volumeTargets =
+            new Dictionary<long, (Component, Matrix4x4)>();
+
+        static bool SupportsVolumePackage() => VolumeWriter(FindType(LightVolumeType)) != null;
 
         /* The package's component on `go`: found, or added as the package adds it (UdonSharp's Undo helper in a world
          * project, Unity's otherwise); `added` says which. */
@@ -331,16 +480,31 @@ namespace Blendity.LiveLink
                 Debug.LogWarning("Blendity Live Link: a Light Volume bake came, and VRC Light Volumes isn't in this project - nothing written");
                 return;
             }
-            if (!Objects.TryGetValue(j.GetId("id"), out go) || go == null)
+            if (!SupportsVolumePackage())
+            {
+                LastBakeRefusal = LightingNotice = "Use VRC Light Volumes 3.0.1 with its custom bake API. Kept the current bake.";
+                return;
+            }
+            long id = SceneNumber(j, "id");
+            CheckOwner(id);
+            if (!Objects.TryGetValue(id, out go) || go == null)
                 return;  // (its object isn't here yet: it comes again at the next sync)
             var v = go.GetComponent(type);
-            string why = v == null ? "no Light Volume on " + go.name : CheckBake(j, bin, v);
+            string why = v == null ? "no Light Volume on " + go.name :
+                !Equals(Member(v, "Bake"), false) ? "Unity controls this volume's bake" :
+                !volumeTargets.TryGetValue(id, out var target) || target.volume != v ||
+                !target.transform.Equals(go.transform.localToWorldMatrix) || !go.transform.localToWorldMatrix.ValidTRS()
+                    ? "the destination volume or transform changed. Reconnect before importing its bake"
+                    : CheckBake(j, bin, v);
             if (why == null && string.IsNullOrEmpty(go.scene.path))
                 why = "save the Unity scene first (the package writes its bake beside the scene)";
             if (why == null && Member(v, "LightVolumeManager") == null)
                 why = "the volume has no Light Volume Manager yet (the package's setup makes one: save the scene and send again)";
             uint crc = (uint)(long)j.GetNumber("crc");
-            if (why == null && LandedCrc(v) == crc)
+            // The CRC covers only the voxel bytes. Rotation is independent metadata
+            // and can differ from the object's current pose (ADR 0097).
+            if (why == null && LandedCrc(v) == crc && Member(v, "InvBakedRotation") is Quaternion prior &&
+                prior == Quaternion.Inverse(Rotation(j.GetFloats("rotation", 0, 0, 0, 1))))
             {
                 BakesLanded[j.GetId("id")] = crc;  // (review 398: already there - a reconnect's resend writes nothing)
                 LastBakeRefusal = "";
@@ -369,20 +533,14 @@ namespace Blendity.LiveLink
         /* Why a bake can't be taken, or null: the grid, the size, the checksum, the numbers. */
         static string CheckBake(Dictionary<string, object> j, byte[] bin, Component v)
         {
+            string error = ReceiverSession.CheckVolumeBake(j, bin);
+            if (error != null) return error;
             var r = j.GetFloats("resolution", 0, 0, 0);
             int rx = (int)r[0], ry = (int)r[1], rz = (int)r[2];
             Refresh(v);  // (an adaptive grid made from the box as it is here)
             var have = (Vector3Int)v.GetType().GetField("Resolution").GetValue(v);
             if (have != new Vector3Int(rx, ry, rz))
                 return "it was baked at " + rx + " x " + ry + " x " + rz + " voxels, the volume here has " + have.x + " x " + have.y + " x " + have.z + " (bake again in Blendity)";
-            long n = (long)rx * ry * rz;
-            if (bin == null || n < 1 || bin.LongLength != n * 13 * 4)
-                return "its data isn't its grid's size";
-            if (Crc32(bin) != (uint)(long)j.GetNumber("crc"))
-                return "its data doesn't match its checksum";
-            for (int i = 0; i < bin.Length; i += 4)
-                if (float.IsNaN(BitConverter.ToSingle(bin, i)) || float.IsInfinity(BitConverter.ToSingle(bin, i)))
-                    return "it holds a value that isn't a number";
             return null;
         }
 
@@ -396,11 +554,10 @@ namespace Blendity.LiveLink
             var l1b = Vectors(bin, n * 36, n);
             var validity = new float[n];
             Buffer.BlockCopy(bin, n * 48, validity, 0, n * 4);
-            BackUp(v);
-            var baker = FindAnyType("VRCLightVolumes.LightVolumeBaker");
-            var save = baker != null ? baker.GetMethod("SaveCustomProbesBaked", AnyStatic) : null;
+            var save = VolumeWriter(v.GetType());
             if (save == null)
                 throw new MissingMethodException("VRCLightVolumes.LightVolumeBaker", "SaveCustomProbesBaked");
+            BackUp(v);
             /* The Manager's own settings, as the package's bake takes them (review 398): its dilation and its denoise. */
             var manager = Member(v, "LightVolumeManager");
             object dilate = Member(manager, "DilateInvalidProbes"), denoise = Member(manager, "Denoise");
@@ -433,7 +590,7 @@ namespace Blendity.LiveLink
         }
 
         /* Which of Blendity's bakes a volume's textures hold: its checksum, kept in the project's Library (never in
-         * Assets) by Texture0's GUID; 0 when they aren't one of Blendity's (Unity's own bake, or none). */
+         * Assets) by Texture0's GUID; null when they aren't one of Blendity's (Unity's own bake, or none). */
         static string LandedPath(Component v)
         {
             var tex = Member(v, "Texture0") as UnityEngine.Object;
@@ -456,14 +613,14 @@ namespace Blendity.LiveLink
             return string.Join(",", parts);
         }
 
-        static uint LandedCrc(Component v)
+        static uint? LandedCrc(Component v)
         {
             string path = LandedPath(v);
             if (path.Length == 0 || !System.IO.File.Exists(path))
-                return 0;
+                return null;
             var lines = System.IO.File.ReadAllLines(path);
             uint crc;
-            return lines.Length == 2 && lines[1] == Fingerprint(v) && uint.TryParse(lines[0].Trim(), out crc) ? crc : 0;
+            return lines.Length == 2 && lines[1] == Fingerprint(v) && uint.TryParse(lines[0].Trim(), out crc) ? crc : (uint?)null;
         }
 
         static void RecordLanded(Component v, uint crc)
@@ -479,7 +636,7 @@ namespace Blendity.LiveLink
          * deleted; an earlier bake of Blendity's isn't (review 398: every resend had added three copies). */
         static void BackUp(Component v)
         {
-            if (LandedCrc(v) != 0)
+            if (LandedCrc(v).HasValue)
                 return;
             string stamp = DateTime.Now.ToString("yyyyMMdd-HHmmss");
             for (int k = 0; k < 3; k++)
@@ -491,30 +648,14 @@ namespace Blendity.LiveLink
                 string dir = System.IO.Path.GetDirectoryName(path).Replace('\\', '/');
                 if (!AssetDatabase.IsValidFolder(dir + "/Backup"))
                     AssetDatabase.CreateFolder(dir, "Backup");
-                AssetDatabase.CopyAsset(path, dir + "/Backup/" + System.IO.Path.GetFileNameWithoutExtension(path) + "_" + stamp + System.IO.Path.GetExtension(path));
+                string backup = AssetDatabase.GenerateUniqueAssetPath(dir + "/Backup/" +
+                    System.IO.Path.GetFileNameWithoutExtension(path) + "_" + stamp + System.IO.Path.GetExtension(path));
+                if (!AssetDatabase.CopyAsset(path, backup))
+                    throw new System.IO.IOException("Could not back up " + path + ". Kept the existing volume.");
             }
         }
 
-        static uint[] crcTable;
-        /* CRC-32 (IEEE, as Blendity's crc32 and zip's). */
-        public static uint Crc32(byte[] data)
-        {
-            if (crcTable == null)
-            {
-                crcTable = new uint[256];
-                for (uint i = 0; i < 256; i++)
-                {
-                    uint c = i;
-                    for (int b = 0; b < 8; b++)
-                        c = (c & 1) != 0 ? 0xEDB88320u ^ (c >> 1) : c >> 1;
-                    crcTable[i] = c;
-                }
-            }
-            uint crc = 0xFFFFFFFFu;
-            foreach (byte x in data)
-                crc = crcTable[(crc ^ x) & 0xFF] ^ (crc >> 8);
-            return crc ^ 0xFFFFFFFFu;
-        }
+        public static uint Crc32(byte[] data) { return ReceiverSession.Crc32(data); }
 
         /* A linked object moved: its volume's or light's package data with it. */
         static void RefreshMoved(GameObject go)
@@ -534,8 +675,26 @@ namespace Blendity.LiveLink
         {
             GameObject go;
             var type = FindType(LightVolumeType);
-            if (type == null || !Objects.TryGetValue(j.GetId("id"), out go) || go == null || j.GetBool("none"))
-                return;  // (taken off in Blendity: the volume stays - it may hold Unity's bake; the user removes it)
+            long id = SceneNumber(j, "id");
+            CheckOwner(id);
+            volumeTargets.Remove(id);
+            if (j.GetBool("none")) return;
+            if (type == null)
+            {
+                LightingNotice = "VRC Light Volumes is missing. Install version 3.0.1 and reconnect.";
+                return;
+            }
+            if (!SupportsVolumePackage())
+            {
+                LightingNotice = "VRC Light Volumes 3.0.1 and its custom bake API are required. Kept existing settings.";
+                return;
+            }
+            if (!Objects.TryGetValue(id, out go) || go == null) return;
+            if (!ReceiverSession.VolumeSettings(j, out bool sourceBake))
+            {
+                LightingNotice = "Invalid Light Volume settings. Kept the current volume.";
+                return;
+            }
             try
             {
                 bool added;
@@ -557,6 +716,8 @@ namespace Blendity.LiveLink
                 var r = j.GetFloats("resolution", 16, 16, 16);
                 SetMember(v, "Resolution", new Vector3Int(Mathf.Max(1, (int)r[0]), Mathf.Max(1, (int)r[1]), Mathf.Max(1, (int)r[2])));
                 Register(v, added);
+                if (sourceBake && Equals(Member(v, "Bake"), false))
+                    volumeTargets[id] = (v, go.transform.localToWorldMatrix);
             }
             catch (Exception e)
             {
@@ -572,7 +733,7 @@ namespace Blendity.LiveLink
         {
             var fields = j.GetDict("fields");
             var plType = FindType(PointLightVolumeType);
-            if (plType == null || fields == null)
+            if (plType == null || fields == null || !SupportsVolumePackage())
                 return;
             bool on = fields.GetBool("Light Volume") && type != "directional";
             var have = go.GetComponent(plType) as Behaviour;
