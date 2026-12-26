@@ -3253,9 +3253,11 @@ void Editor::draw_lighting_window(const Recti &r) {
     u.canvas.fill_rect({r.x, h.y, r.w, h.h}, u.theme.header);
     u.label({h.x + u.px(4), h.y, h.w, h.h}, t, u.theme.text_bright);
   };
-  if (u.button_enabled(lay.row(), "Add Reflection Probe", !playing_ && !baking_ && !collaboration_view_only(),
+  const bool can_add_probe = !playing_ && !baking_ && !collaboration_view_only();
+  if (u.button_enabled(lay.row(), "Add Reflection Probe", can_add_probe,
                        "Adding a reflection probe requires an editable scene outside playback and baking."))
     create_object("Reflection Probe");
+  if (can_add_probe) u.tooltip("Add a reflection probe to capture the surroundings for reflective surfaces.");
   /* Round 509: the two buttons go side by side when their labels fit so, one under the other when they do not. */
   const std::vector<Recti> bc = u.button_cells(lay, {baking_ ? "Cancel" : "Generate Lighting", "Clear Baked Data"}, u.row_h() + u.px(8), 0, u.row_h() + u.px(6));
   const Recti &gen_r = bc[0], &clear_r = bc[1];
@@ -3318,6 +3320,19 @@ void Editor::draw_lighting_window(const Recti &r) {
             u.theme.text_dim);
     u.tooltip(status);
   }
+  // Keep the counts beside the update status, ahead of output paths and transient bake messages.
+  {
+    size_t contributing = 0;
+    scene_->for_each([&](GameObject &g) {
+      if (auto *mr = g.get<MeshRenderer>())
+        if (mr->enabled && mr->contribute_gi && g.active_in_hierarchy()) contributing++;
+    });
+    int side = lighting_data_.pages.empty() ? 0 : lighting_data_.pages[0].width;
+    const std::string summary = strprintf("Contribute GI: %zu objects   Lightmaps: %zu x %d px   Baked: %zu objects", contributing,
+                                          lighting_data_.pages.size(), side, lighting_data_.entries.size());
+    u.label(lay.row(), summary, u.theme.text_dim);
+    u.tooltip(summary);
+  }
   const std::string dir = lighting_dir();
   output_row(u, lay, dir.empty() ? "Bake output: save the scene to keep it" : "Bake output: " + dir);
   output_row(u, lay, strprintf("Current data: %zu lightmaps, %zu probes", lighting_data_.pages.size(), probes_.probe_count()));
@@ -3340,18 +3355,6 @@ void Editor::draw_lighting_window(const Recti &r) {
     u.label(lay.row(), why, live ? u.theme.text : u.theme.text_dim);
     u.tooltip("Realtime GI only traces what the bake doesn't hold: no bake, objects or lights changed since it\n"
               "(Auto Generate re-bakes), or a Realtime Directional Light. Otherwise the views cost what a bake does.");
-  }
-  {
-    size_t contributing = 0;
-    scene_->for_each([&](GameObject &g) {
-      if (auto *mr = g.get<MeshRenderer>())
-        if (mr->enabled && mr->contribute_gi && g.active_in_hierarchy()) contributing++;
-    });
-    int side = lighting_data_.pages.empty() ? 0 : lighting_data_.pages[0].width;
-    const std::string summary = strprintf("Contribute GI: %zu objects   Lightmaps: %zu x %d px   Baked: %zu objects", contributing,
-                                          lighting_data_.pages.size(), side, lighting_data_.entries.size());
-    u.label(lay.row(), summary, u.theme.text_dim);
-    u.tooltip(summary);
   }
   lay.space(u.px(6));
   header("Lightmapping Settings");

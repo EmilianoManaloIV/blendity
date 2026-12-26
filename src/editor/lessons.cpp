@@ -2852,9 +2852,9 @@ Review the affected files and confirm the switch. Reload the scene if prompted. 
 Open History to see merge parents, branch labels and commit authors. Choose Load older commits to continue browsing.
 Sign in with GitHub CLI opens the device page and copies the terminal command. Enter the code on GitHub. After the terminal confirms sign-in, enter the expected login and choose Verify completed sign-in. Manage GitHub accounts lets you switch the CLI account and set a preferred login for this repository.
 ? Where do you enter a GitHub device code? | On GitHub's device page. Your terminal shows the code.
-Choose Repositories and Refresh repositories. Check visibility, access and the destination outside your current project before opening a copy. Create private repository starts a publication review. Adding origin and pushing each require confirmation.
+Choose Repositories and Refresh Repositories. Check visibility, access and the destination outside your current project before opening a copy. Create Private Repository starts a publication review. Adding origin and pushing each require confirmation.
 In GitHub, check your account, enter the repository's HTTPS URL and refresh Pull requests. To propose your work, push the branch first, then review and confirm a Draft PR.
-Select a pull request to see its review decision, files, commits and checks. If a decision is unavailable, check GitHub. For recent account events, choose Activity and Refresh account activity.
+Select a pull request to see its review decision, files, commits and checks. If a decision is unavailable, check GitHub. For recent account events, choose Activity and Refresh Account Activity.
 ? A scene has an incoming deletion. What happens if you use incoming? | The scene file is removed from the project. To keep the local version too, enter an unused copy path before confirming.
 ? Does Fetch replace your open scene? | Fetch updates the remote branch information. Pull fast-forward, merging and switching branches can change files on disk. Review the reload prompt for your open scene.
 )", "version-control"},

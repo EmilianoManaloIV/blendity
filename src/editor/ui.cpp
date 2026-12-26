@@ -529,10 +529,9 @@ bool Context::button_enabled(const Recti &r, const std::string &label, bool enab
     if (cut && label != reason_text_) tooltip_text_ = reason_text_.empty() ? label : label + "\n" + reason_text_;
     tooltip_anchor_ = r;
   }
-  if (hovered(r)) {
-    if (!reason_text_.empty()) tooltip(reason_text_);
-    if (in.pressed[0]) consume_click();  // (the click goes nowhere: the reason is the answer)
-  }
+  // Register help every frame. tooltip() handles hover and dwell using note_widget above.
+  if (!reason_text_.empty()) tooltip(reason_text_);
+  if (last_hovered_ && in.pressed[0]) consume_click();  // The reason is the answer.
   return false;
 }
 

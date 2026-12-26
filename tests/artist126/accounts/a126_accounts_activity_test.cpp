@@ -336,7 +336,7 @@ void test_a126_accounts_activity() {
   test("Version Control opens a read-only repository and reviews private creation from Repositories", [] {
     AccountsPanel panel;
     if (!panel.click("Refresh status") || !panel.click("GitHub") || !panel.click("Check GitHub account") ||
-        !panel.click("Repositories") || !panel.click("Refresh repositories") || !panel.click("Open Studio/Room")) return;
+        !panel.click("Repositories") || !panel.click("Refresh Repositories") || !panel.click("Open Studio/Room")) return;
     if (!panel.click("Review clone")) return;
     CHECK(panel.state().notice.find("absolute destination") != std::string::npos);
     CHECK(!panel.shows("Confirm GitHub action"));
@@ -355,7 +355,7 @@ void test_a126_accounts_activity() {
     CHECK(!panel.shows("Open cloned project in new editor"));
     CHECK(panel.requests(github::Op::Clone) == 1);
 
-    if (!panel.click("Repositories") || !panel.click("Create private repository") ||
+    if (!panel.click("Repositories") || !panel.click("Create Private Repository") ||
         !panel.type_at_end("GitHub repository HTTPS URL", "lighting") ||
         !panel.click("Review files for private repository")) return;
     const auto &preview = panel.github_calls.back();
@@ -374,7 +374,7 @@ void test_a126_accounts_activity() {
     AccountsPanel panel;
     if (!panel.click("Refresh status") || !panel.click("GitHub") || !panel.click("Check GitHub account")) return;
     panel.cli.calls.clear();
-    if (!panel.click("Activity") || !panel.click("Refresh account activity")) return;
+    if (!panel.click("Activity") || !panel.click("Refresh Account Activity")) return;
     CHECK(panel.state().notice == "Account activity refreshed.");
     CHECK(panel.cli.calls.size() == 3);
     if (!panel.click("Pull requests") || !panel.click("Refresh pull requests") || !panel.click("#12  Lighting")) return;
@@ -390,7 +390,7 @@ void test_a126_accounts_activity() {
     panel.cli.active = "artist-a";
     panel.cli.active_after_read.clear();
     panel.cli.event_reply = {1, diagnostic};
-    if (!panel.click("Check GitHub account") || !panel.click("Activity") || !panel.click("Refresh account activity")) return;
+    if (!panel.click("Check GitHub account") || !panel.click("Activity") || !panel.click("Refresh Account Activity")) return;
     CHECK(panel.state().notice.find("connectivity") != std::string::npos);
     CHECK(panel.state().notice.find(diagnostic) == std::string::npos);
     if (!panel.click("Project Git") || !panel.click("Refresh status")) return;
