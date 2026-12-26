@@ -4,9 +4,12 @@
 
 namespace {
 namespace transport = bl::artist126::transport;
+using transport::Adaptive;
+using transport::Budget;
 using transport::Bytes;
 using transport::Chunk;
 using transport::Key;
+using transport::Profile;
 using transport::Queue;
 using transport::Replica;
 using transport::Result;
@@ -130,8 +133,102 @@ void tests_round1175() {
   });
 }
 
+// Round 1176: Adaptive profiles.
+void tests_round1176() {
+  test("1176 transport: artist profiles trade preview rate and memory for quality", [] {
+    Adaptive tuning;
+    tuning.configure(Profile::Efficient);
+    const Budget efficient = tuning.budget();
+    tuning.configure(Profile::Balanced);
+    const Budget balanced = tuning.budget();
+    tuning.configure(Profile::Maximum);
+    const Budget maximum = tuning.budget();
+    CHECK(efficient.preview_interval_ms > balanced.preview_interval_ms);
+    CHECK(balanced.preview_interval_ms > maximum.preview_interval_ms);
+    CHECK(efficient.queue_bytes < balanced.queue_bytes && balanced.queue_bytes < maximum.queue_bytes);
+    CHECK(efficient.preview_bytes < balanced.preview_bytes && balanced.preview_bytes < maximum.preview_bytes);
+    CHECK(efficient.geometry_faces < balanced.geometry_faces && balanced.geometry_faces < maximum.geometry_faces);
+    CHECK(efficient.texture_edge < balanced.texture_edge && balanced.texture_edge < maximum.texture_edge);
+
+    tuning.configure(Profile::Custom, {75, 3u << 20, 1u << 18, 500, 64});
+    const Budget custom = tuning.budget();
+    CHECK(custom.preview_interval_ms == 75 && custom.queue_bytes == (3u << 20));
+    CHECK(custom.preview_bytes == (1u << 18) && custom.geometry_faces == 500 && custom.texture_edge == 64);
+    CHECK(tuning.allow_preview(Stream::Mesh, 0, custom.preview_bytes));
+    tuning.note_preview(Stream::Mesh, 0);
+    CHECK(!tuning.allow_preview(Stream::Mesh, 74, custom.preview_bytes));
+    CHECK(tuning.allow_preview(Stream::Mesh, 75, custom.preview_bytes));
+    CHECK(tuning.allow_preview(Stream::Map, 0, custom.preview_bytes));
+    CHECK(!tuning.allow_preview(Stream::Map, 75, custom.preview_bytes + 1));
+
+    tuning.configure(Profile::Custom, {0, 0, SIZE_MAX, SIZE_MAX, SIZE_MAX});
+    CHECK(tuning.budget().preview_interval_ms > 0 && tuning.budget().queue_bytes > 0);
+    CHECK(tuning.budget().preview_bytes <= tuning.budget().queue_bytes);
+    CHECK(tuning.budget().geometry_faces < SIZE_MAX && tuning.budget().texture_edge < SIZE_MAX);
+    CHECK(tuning.allow_preview(Stream::Mesh, 0, 1));
+  });
+
+  test("1176 transport: slow samples explain throttling and stable samples restore quality", [] {
+    Adaptive tuning;
+    for (Profile profile : {Profile::Balanced, Profile::Maximum, Profile::Efficient, Profile::Custom}) {
+      tuning.configure(profile);
+      const Budget base = tuning.budget();
+      const auto slow = tuning.update({45.0, 0, SIZE_MAX});
+      CHECK(slow.changed && std::string(slow.reason).find("frame") != std::string::npos);
+      CHECK(slow.budget.preview_interval_ms > base.preview_interval_ms);
+      CHECK(slow.budget.queue_bytes < base.queue_bytes && slow.budget.preview_bytes < base.preview_bytes);
+      CHECK(slow.budget.geometry_faces < base.geometry_faces && slow.budget.texture_edge < base.texture_edge);
+      const auto busy = tuning.update({15.0, slow.budget.queue_bytes, SIZE_MAX});
+      CHECK(busy.changed && std::string(busy.reason).find("backlog") != std::string::npos);
+      CHECK(busy.budget.queue_bytes < slow.budget.queue_bytes);
+      const auto memory = tuning.update({15.0, 0, 1});
+      CHECK(memory.changed && std::string(memory.reason).find("memory") != std::string::npos);
+      CHECK(memory.budget.queue_bytes < busy.budget.queue_bytes);
+      const auto invalid = tuning.update({kNaN, 0, 0});
+      CHECK(!invalid.changed && invalid.budget.queue_bytes == memory.budget.queue_bytes);
+
+      CHECK(!tuning.update({12.0, 0, SIZE_MAX}).changed);
+      size_t recoveries = 0;
+      for (unsigned i = 0; i < 48; ++i) {
+        const auto calm = tuning.update({12.0, 0, SIZE_MAX});
+        if (!calm.changed) continue;
+        ++recoveries;
+        CHECK(std::string(calm.reason).find("stable") != std::string::npos);
+      }
+      CHECK(recoveries > 0);
+      CHECK(tuning.budget().queue_bytes == base.queue_bytes);
+      CHECK(tuning.budget().preview_interval_ms == base.preview_interval_ms);
+    }
+  });
+
+  test("1176 transport: exact edit still ships when previews are paused and the soft limit falls", [] {
+    Adaptive tuning;
+    tuning.configure(Profile::Custom, {500, 64u << 10, 0, 0, 0});
+    CHECK(!tuning.allow_preview(Stream::Mesh, 500, 1));
+    Queue queue({128u << 10, 4, 16u << 10});
+    const Key mesh{12, Stream::Mesh};
+    const auto exact = payload(std::string(96u << 10, 'm'));
+    CHECK(queue.reset(2, true));
+    queue.set_byte_budget(tuning.update({65.0, 0, 100}).budget.queue_bytes);
+    CHECK(!queue.enqueue({mesh, 1, Stage::Preview, exact}));
+    CHECK(queue.enqueue({mesh, 1, Stage::Final, exact}));
+    queue.set_byte_budget(0);
+    size_t offset = 0;
+    for (unsigned i = 0; i < 6; ++i) {
+      const auto next = queue.peek();
+      CHECK(next && next->transfer.stage == Stage::Final && next->transfer.bytes == exact);
+      if (!next) return;
+      CHECK(next->offset == offset);
+      offset += next->size;
+      CHECK(queue.finish(*next, Result::Sent));
+    }
+    CHECK(offset == exact->size() && !queue.peek());
+  });
+}
+
 }  // namespace
 
 void test_a126_transport() {
   tests_round1175();
+  tests_round1176();
 }
