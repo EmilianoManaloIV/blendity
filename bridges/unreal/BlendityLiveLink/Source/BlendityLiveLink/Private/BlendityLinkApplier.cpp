@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Live Link's messages applied to the open level (task 0277). See BlendityLinkApplier.h.
 #include "BlendityLinkApplier.h"
+#include "BlendityProjectSync.h"
+#include "Misc/Paths.h"
 #include "BlendityLinkSnapshot.h"
 #include "BlendityLinkBulk.h"
 #include "PhysicsEngine/BodySetup.h"
@@ -125,6 +127,7 @@ FBlendityLinkApplier::FBlendityLinkApplier(UWorld* InWorld)
 		const auto Previous = Token.Pin();
 		const auto& Old = *Previous->Source;
 		if (!InWorld || Old.World != World || Old.Destination != Destination) continue;
+		InheritedPair = Old.InheritedPair;
 		Objects = Old.Objects;
 		Kinds = Old.Kinds;
 		Parts = Old.Parts;
@@ -169,6 +172,8 @@ bool FBlendityLinkApplier::CanWrite(FString& Reason) const
 {
 	if (!IsCurrent())
 		Reason = TEXT("Stop Play and reconnect in the unlocked destination level.");
+	else if (ProjectSync && (ProjectSync->State.mode.empty() || ProjectSync->bFailed || ProjectSync->Overlays.Num()))
+		Reason = TEXT("Check project pairing and wait for exact delivery.");
 	else if (!bSynchronized || Seen || bNeedsSync || bPlaying)
 		Reason = TEXT("Finish syncing and stop Blendity Play first.");
 	else if (bAnnounced && GetSession().type == blendity_link::Json::Null)
@@ -187,7 +192,19 @@ std::string FBlendityLinkApplier::Hello(const std::string& App)
 	blendity_link::ReceiverSession::Features Offers{{"materials", 1}, {"ack", 1}, {"assets", 1}, {"atlas", 1}, {"transport", 1}};
 	for (const auto& Feature : ReceiverFeatures())
 		Offers.emplace_back(Feature.Key, Feature.Version);
-	return Session.offer(App, TCHAR_TO_UTF8(*FGuid::NewGuid().ToString(EGuidFormats::Digits)), Offers);
+	const std::string Peer = TCHAR_TO_UTF8(*FGuid::NewGuid().ToString(EGuidFormats::Digits));
+	const FString Local = FPaths::ProjectSavedDir() / TEXT("BlendityPair126.txt");
+	const bool bInherited = Objects.Num() || Parts.Num() || Sky.IsValid() || Fog.IsValid() || Post.IsValid();
+	if (FPaths::FileExists(Local))
+	{
+		auto Candidate = MakeShared<FBlendityProjectSync>();
+		if (!Candidate->Open(Local) ||
+			!blendity_link::project126::adopt(InheritedPair,bInherited,Candidate->State.pair)) return {};
+		ProjectSync = Candidate;
+		return blendity_link::project126::offer(Session, App, Peer, Offers, ProjectSync->State.pair);
+	}
+	if (!blendity_link::project126::adopt(InheritedPair,bInherited,{})) return {};
+	return Session.offer(App, Peer, Offers);
 }
 
 void FBlendityLinkApplier::Receipt(const blendity_link::Json& J, bool Applied)
@@ -216,6 +233,11 @@ bool FBlendityLinkApplier::SendEdit(const std::string& JsonLine)
 
 void FBlendityLinkApplier::ResetFeatures()
 {
+	if (ProjectSync)
+	{
+		ProjectSync->Save();
+		ProjectSync->Reset();
+	}
 	for (const auto& Feature : ReceiverFeatures())
 		if (Feature.Reset) Feature.Reset(*this);
 	if (Bulk)
@@ -268,6 +290,7 @@ AActor* FBlendityLinkApplier::FindByName(const FString& Name) const
 
 void FBlendityLinkApplier::Apply(const blendity_link::Message& M)
 {
+	if (ProjectSync && ProjectSync->Consume(*this, M)) return;
 	// A scoped revision requires a trusted project/branch binding. Never fall back to a legacy numeric ID.
 	if (M.type == "revision126" || M.json["type"].str == "revision126" ||
 		std::any_of(M.json.obj.begin(), M.json.obj.end(), [](const auto& Field) { return Field.first == "revision126"; }))
@@ -312,7 +335,11 @@ void FBlendityLinkApplier::Apply(const blendity_link::Message& M)
 				M.json["surface"].type == blendity_link::Json::Obj && Revision > MaterialRevisions.FindRef(int32(Key.num)))
 			{
 				BlendityReturnEdits::Invalidate(*this, M);
-				Applied = OnMaterial(M.json);
+				auto Message = M.json;
+				if (ProjectSync && !Message.has("material126"))
+					if (const auto* Previous = MaterialMsgs.Find(int32(Key.num)); Previous && Previous->has("material126"))
+						Message.obj.emplace_back("material126", (*Previous)["material126"]);
+				Applied = OnMaterial(Message);
 				if (Applied) MaterialRevisions.Add(int32(Key.num), Revision);
 			}
 			Receipt(M.json, Applied);
@@ -378,7 +405,7 @@ void FBlendityLinkApplier::EndSync()
 		return;
 	TArray<int64> Gone;
 	for (const auto& Kv : Objects)
-		if (!Seen->Contains(Kv.Key))
+		if (!ProjectSync && !Seen->Contains(Kv.Key))
 			Gone.Add(Kv.Key);
 	for (int64 Id : Gone)
 		Remove(Id);
@@ -674,6 +701,7 @@ void FBlendityLinkApplier::OnMesh(const blendity_link::Json& J, const TArray<uin
 	if (!Rebuild(Id, Desc, &G)) return;
 	Deforming.Remove(Id);
 	Topology.Add(Id, FString::Printf(TEXT("%.17g/%.17g"), J["topology"].number(0), J["verts"].number(0)));
+	if (ProjectSync) ProjectSync->MeshReady(*this,Id);
 }
 
 static bool IsLinkBody(UStaticMesh* Mesh, int64 Id)
@@ -1000,6 +1028,7 @@ void FBlendityLinkApplier::OnLod(const blendity_link::Json& J)
  * body alone for a collider. */
 void FBlendityLinkApplier::Flush()
 {
+	if (ProjectSync) ProjectSync->Save();
 	if (Volumes.has_pending()) Volumes.expire();
 	if (bVolumesDirty) RefreshVolumePreviews();
 	for (int64 Id : DirtyMesh.Array())
@@ -1502,4 +1531,18 @@ const FMeshDescription* FBlendityLinkApplier::ImportedDescription(AActor* Select
 	if (!Owner || !Bulk || !Bulk->Current(*this, *Owner)) return nullptr;
 	auto* Chart = Bulk->Charts.Find(*Owner);
 	return Chart && Chart->Placement == Bulk->Instances[*Owner].Placement ? Chart->Description.Get() : nullptr;
+}
+
+namespace
+{
+const bool RestoreMissing126 = FBlendityLinkApplier::RegisterAction(TEXT("Restore all missing paired previews"),
+	[](FBlendityLinkApplier& Link, FString& Result) { return Link.ResolveMissing126(true,Result); });
+const bool UnlinkMissing126 = FBlendityLinkApplier::RegisterAction(TEXT("Unlink all missing paired previews"),
+	[](FBlendityLinkApplier& Link, FString& Result) { return Link.ResolveMissing126(false,Result); });
+}
+
+bool FBlendityLinkApplier::ResolveMissing126(bool bRestore, FString& Result)
+{
+	Result = TEXT("Pair this project with a saved Blendity workspace first.");
+	return ProjectSync && ProjectSync->Resolve(*this,bRestore,Result);
 }

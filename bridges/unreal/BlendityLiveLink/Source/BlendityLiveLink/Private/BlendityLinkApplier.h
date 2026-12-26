@@ -42,6 +42,7 @@ public:
 	bool SendEdit(const std::string& JsonLine);
 	const FMeshDescription* ImportedDescription(AActor* Selected);
 	void ClearPreviews();
+	bool ResolveMissing126(bool bRestore, FString& Result);
 	void Apply(const blendity_link::Message& M);
 	bool IsForWorld(const UWorld* InWorld) const;
 	int32 BakeVolumes();
@@ -65,6 +66,9 @@ public:
 
 private:
 	friend class FBlendityLinkClient;
+	friend struct FBlendityProjectSync;
+	TSharedPtr<struct FBlendityProjectSync> ProjectSync;
+	std::string InheritedPair;
 	friend struct FBlendityBulk;
 	TSharedPtr<struct FBlendityBulk> Bulk;
 	// Lifetime token for handing transient references to a replacement applier.

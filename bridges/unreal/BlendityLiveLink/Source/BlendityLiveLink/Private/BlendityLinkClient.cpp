@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // The connection (task 0277). See BlendityLinkClient.h.
 #include "BlendityLinkClient.h"
+#include "BlendityProjectSync.h"
 
 #include "Editor.h"
 #include "IPAddress.h"
@@ -194,6 +195,8 @@ void FBlendityLinkClient::Tick()
 		Applier.Reset();
 		bResume = Socket != nullptr;
 	}
+	if (IsConnected() && Applier && Applier->ProjectSync && Applier->ProjectSync->Poll(*Applier))
+		bResume = true;
 	if (bResume)
 	{
 		ConnectTo(Port, PendingScene);
