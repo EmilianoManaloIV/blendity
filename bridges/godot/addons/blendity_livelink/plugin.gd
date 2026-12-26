@@ -14,6 +14,10 @@ const SETTING_PORT := "blendity_livelink/port"
 var client = Client.new()
 var dock: VBoxContainer
 var recovery: HFlowContainer
+var remove_local: Button
+var keep_local: Button
+var reverse_dialog: ConfirmationDialog
+var reverse_ticket := {}
 var status_label: Label
 var counts_label: Label
 var auto_box: CheckBox
@@ -91,6 +95,21 @@ func _build_dock() -> void:
 		action.text = "Unlink missing" if unlink else "Restore missing"
 		action.pressed.connect(client.decide_missing.bind(unlink))
 		recovery.add_child(action)
+	remove_local = Button.new()
+	remove_local.text = "Remove selected link locally..."
+	remove_local.pressed.connect(_remove_selected)
+	dock.add_child(remove_local)
+	keep_local = Button.new()
+	keep_local.text = "Keep source and choose Restore or Unlink"
+	keep_local.pressed.connect(client.keep_source)
+	dock.add_child(keep_local)
+	reverse_dialog = ConfirmationDialog.new()
+	reverse_dialog.title = "Also delete in Blendity?"
+	reverse_dialog.ok_button_text = "Request source deletion"
+	reverse_dialog.cancel_button_text = "Keep source"
+	reverse_dialog.confirmed.connect(_confirm_reverse)
+	reverse_dialog.canceled.connect(_keep_source)
+	dock.add_child(reverse_dialog)
 	stage = Button.new()
 	stage.text = "Stage selected transform"
 	stage.pressed.connect(_stage_transform)
@@ -179,6 +198,8 @@ func _process(_delta: float) -> void:
 	bake_confirm.disabled = bake_pending
 	button.text = "Disconnect" if client.peer != null else "Connect"
 	recovery.visible = not client.missing_owners.is_empty() and client.peer == null
+	remove_local.visible = client.project.mode == "two_way" and client.removal.is_empty() and client.catalog.current(client)
+	keep_local.visible = not client.removal.is_empty()
 	stage.visible = client.edits_ready()
 	send_edit.visible = stage.visible
 	var a = client.applier
@@ -266,3 +287,25 @@ func _send_transform() -> void:
 func _removed(node: Node) -> void:
 	if node.has_meta("blendity_pair126") and node.has_meta("blendity_id"):
 		client.check_presence = true
+
+
+func _remove_selected() -> void:
+	var nodes := EditorInterface.get_selection().get_selected_nodes()
+	if nodes.size() != 1 or not client.remove_selected(nodes[0]):
+		client.status = "Select one linked top-level object without children after a complete two-way sync."
+		return
+	reverse_ticket = client.removal.duplicate()
+	reverse_dialog.dialog_text = "Removed %s (ID %s) locally. Request deletion of its source in %s? Blendity will ask again." % [
+		nodes[0].name, reverse_ticket.owner, client.project.pair]
+	reverse_dialog.popup_centered()
+
+
+func _confirm_reverse() -> void:
+	client.confirm_reverse(reverse_ticket)
+	reverse_ticket.clear()
+
+
+func _keep_source() -> void:
+	if reverse_ticket == client.removal:
+		client.keep_source()
+	reverse_ticket.clear()
