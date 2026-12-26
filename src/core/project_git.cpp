@@ -371,7 +371,7 @@ void status(Session& s, Result& result) {
   }
   if (fs::exists(s.repo.dir / "MERGE_HEAD")) stamp += read(s.repo.dir / "MERGE_HEAD", 256);
   auto refs = s.run({"for-each-ref","--format=%(refname) %(objectname) %(upstream) %(symref)",
-                     "refs/heads","refs/remotes/origin"});
+                     "refs/heads","refs/remotes/origin","refs/blendity/workspaces"});
   inventory(refs,result,s.repo.maps_origin && !result.origin_url.empty());
   stamp += refs;
   result.snapshot = net::sha256(stamp);
@@ -727,6 +727,61 @@ void commit_working(Session& s,const Request& q,Result& r,Args args) {
   }
 }
 
+void workspace(Session& s,const Request& q,Result& r) {
+  require(q.confirmed && q.editor_ready && branch_name(r.branch) && !r.head_oid.empty() &&
+          !fs::exists(s.repo.dir/"MERGE_HEAD"),"Save the scene and confirm a committed, named branch");
+  visible_index(s);
+  require(!fs::exists(s.repo.common/"info"/"attributes"), "Repository attributes require external checkout");
+  auto ref="refs/blendity/workspaces/"+net::sha256(r.branch);
+  auto saved=s.call({"rev-parse","--verify","--quiet",ref});
+  auto id=line(saved.out);
+  bool saving=q.operation==Op::SaveWorkspace;
+  if (saving) {
+    require(saved.exit_code==1 && !r.entries.empty(),"Restore the previous snapshot first or make changes");
+    for (const auto& e:r.entries) {
+      require(!e.conflicted(),"Resolve conflicts before saving a workspace");
+      for (const auto& part:fs::u8path(e.path)) {
+        auto name=part.u8string();
+        std::transform(name.begin(),name.end(),name.begin(),[](unsigned char c){return char(std::tolower(c));});
+        require(!recovery_path(name) && name!=".gitattributes" && name!=".gitmodules",
+                "Exclude recovery data and handle attributes or submodules before saving a workspace");
+      }
+    }
+  } else {
+    require(saved.exit_code==0 && oid(id) && r.entries.empty(),"Return to a clean branch with a saved workspace");
+    safe_checkout_tree(s,id);
+    safe_checkout_tree(s,id+"^1");
+    safe_checkout_tree(s,id+"^2");
+    safe_checkout_tree(s,id+"^3");
+  }
+  safe_checkout_tree(s,r.head_oid);
+  Result current;
+  status(s,current);
+  require(current.snapshot==q.snapshot,"Workspace changed. Refresh and review again.");
+  if (saving) {
+    auto message="Blendity workspace "+r.branch;
+    auto args=identity(q);
+    args.insert(args.end(),{"--no-literal-pathspecs","stash","push","--include-untracked",
+                            "-m",message,"--",exclude_recovery});
+    s.run(std::move(args));
+    // Keep the ordinary stash for independent recovery even after a successful restore.
+    id=line(s.run({"rev-parse","--verify","refs/stash"}));
+    require(oid(id) && line(s.run({"rev-parse",id+"^1"}))==r.head_oid &&
+            line(s.run({"log","-1","--format=%s",id}))=="On "+r.branch+": "+message,
+            "Verify the new stash in Git before switching branches");
+    s.run({"update-ref",ref,id,std::string(40,'0')});
+    Result after;
+    status(s,after);
+    require(after.entries.empty(),"Snapshot saved in Git. Review remaining files before switching.");
+    r.text="Workspace saved on "+r.branch;
+  } else {
+    auto applied=s.call({"-c","merge.default=binary","stash","apply","--index",id});
+    require(applied.exit_code==0,"Restore stopped. Snapshot retained. Review conflicts before retrying.");
+    s.run({"update-ref","-d",ref,id});
+    r.text="Workspace restored. A backup remains in Git stash.";
+  }
+}
+
 void perform(Session& s, const Request& q, Result& r) {
   if (q.operation == Op::Status) return;
   if (q.operation == Op::Inventory) {
@@ -827,6 +882,10 @@ void perform(Session& s, const Request& q, Result& r) {
                               "--cleanup=verbatim","-m",q.message});
       if (q.auto_stage) commit_working(s,q,r,std::move(args));
       else commit_index(s,q,r,std::move(args));
+      return;
+    case Op::SaveWorkspace:
+    case Op::RestoreWorkspace:
+      workspace(s,q,r);
       return;
     case Op::CreateBranch:
       require(branch_name(q.branch), "Invalid branch name");

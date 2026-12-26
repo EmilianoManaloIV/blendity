@@ -14,7 +14,7 @@ namespace bl::project_git {
 enum class Operation { Status, History, Branches, Diff, Init, Stage, Unstage, Commit,
                        Fetch, Push, CreateBranch, SwitchBranch, PullFastForward,
                        PullMerge, ConflictVersions, Resolve, Manifest, AttachRemote, BindOrigin = AttachRemote,
-                       HistoryGraph, PreviewSetup, ApplySetup, Inventory };
+                       HistoryGraph, PreviewSetup, ApplySetup, Inventory, SaveWorkspace, RestoreWorkspace };
 enum class Side { Base, Local, Incoming };
 
 struct Request {
