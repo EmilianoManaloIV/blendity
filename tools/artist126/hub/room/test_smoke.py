@@ -2,6 +2,7 @@
 """Synthetic observations for the verifier only. Never write a live receipt."""
 
 import base64
+from copy import deepcopy
 import os
 from pathlib import Path
 import tempfile
@@ -72,6 +73,91 @@ class EvidenceTests(unittest.TestCase):
 
     def check(self):
         return evidence.check(self.manifest, self.receipt, self.reports, self.frames)
+
+    def snapshots(self):
+        final = self.reports[-1]
+        values = []
+        for item in final["items"]:
+            size = 20 * item["vertices"]
+            for slot in item["slots"]:
+                size += 4 + 12 * (slot["up"] + slot["down"] + slot["sides"])
+            values.append(base64.b64encode(bytes(size)).decode())
+        saved = dict(pid=44, run="synthetic", offline=False, path="Assets/Room126.unity",
+                     sceneGuid="1" * 32, items=deepcopy(final["items"]), geometry=values,
+                     scopes=["10:mesh", "20:mesh", "30:mesh"], hierarchy=["room", "baked", "ramp"])
+        reopened = dict(deepcopy(saved), pid=99, offline=True)
+        for obj in reopened["items"]:
+            obj["instance"] += 500
+        return final, saved, reopened
+
+    def test_offline_preserves_assets_across_instance_renumbering(self):
+        final, saved, reopened = self.snapshots()
+        evidence.persistence(self.receipt, final, 99, saved, reopened)
+        for key, value in (("run", "old"), ("offline", False), ("pid", 44), ("sceneGuid", "2" * 32),
+                           ("path", "other"), ("scopes", ["10:other", "20:mesh", "30:mesh"]),
+                           ("hierarchy", reopened["hierarchy"] + ["helper"])):
+            with self.subTest(key=key), patch.dict(reopened, {key: value}), self.assertRaises(ValueError):
+                evidence.persistence(self.receipt, final, 99, saved, reopened)
+        for pid in (44, 51, 52):
+            with self.assertRaises(ValueError):
+                evidence.persistence(self.receipt, final, pid, saved, dict(reopened, pid=pid))
+
+    def test_reject_offline_mesh_uv_index_owner_stair_material_and_pixel_drift(self):
+        final, saved, reopened = self.snapshots()
+        for index in (0, 32 * 12, -1):
+            changed = deepcopy(reopened)
+            data = bytearray(base64.b64decode(changed["geometry"][0]))
+            data[index] ^= 1
+            changed["geometry"][0] = base64.b64encode(data).decode()
+            with self.assertRaisesRegex(ValueError, "geometry"):
+                evidence.persistence(self.receipt, final, 99, saved, changed)
+        room = reopened["items"][0]
+        slots = room["slots"]
+        for obj, change in ((room, dict(owner="")), (room, dict(id=12)), (room, dict(uv=0)),
+                            (slots[1], dict(pixels="")), (slots[2], dict(pixels=slots[1]["pixels"])),
+                            (slots[0], dict(name="Stair Finish"))):
+            with patch.dict(obj, change), self.assertRaises(ValueError):
+                evidence.persistence(self.receipt, final, 99, saved, reopened)
+
+    def test_verify_cannot_skip_persistence_or_accept_modified_scene(self):
+        final, saved, reopened = self.snapshots()
+        with tempfile.TemporaryDirectory(dir=smoke.HERE) as folder:
+            root = Path(folder)
+            (root / "unity/Assets").mkdir(parents=True)
+            scene = root / "unity/Assets/Room126.unity"
+            scene.write_bytes(b"scene")
+            (root / "source").mkdir()
+            smoke.publish(root / "source/room.json", self.manifest)
+            for name in ("run", "ready"):
+                (root / name).write_text("synthetic")
+            for index, report in enumerate(self.reports):
+                smoke.publish(root / f"{index}.json", report)
+            for stage, pair in enumerate(self.frames, 1):
+                for mode, data in zip(("actual", "flat"), pair):
+                    for ext in ("rgb", "png"):
+                        (root / f"{stage}{mode}.{ext}").write_bytes(data)
+            probe = smoke.HERE / "RoomProbe.cs"
+            self.receipt.update(sender=smoke.digest(probe), unity=smoke.digest(probe),
+                                probe=smoke.digest(probe), bridge=smoke.hashes(smoke.BRIDGE),
+                                source=smoke.hashes(root / "source"), evidence=smoke.captures(root))
+            smoke.publish(root / "receipt.json", self.receipt)
+            with patch.object(smoke, "fixture"):
+                self.assertEqual(smoke.verify(root, probe, probe), self.check())
+                with self.assertRaisesRegex(ValueError, "not requested"):
+                    smoke.verify(root, probe, probe, persist=True)
+                (root / "receipt.json").unlink()
+                smoke.publish(root / "receipt.json", dict(self.receipt, persist=True))
+                with self.assertRaises(FileNotFoundError):
+                    smoke.verify(root, probe, probe)
+                smoke.publish(root / "saved.json", saved)
+                smoke.publish(root / "reopened.json", reopened)
+                smoke.publish(root / "offline-receipt.json", dict(
+                    pid=99, run="synthetic", scene=smoke.digest(scene),
+                    saved=smoke.digest(root / "saved.json"), reopened=smoke.digest(root / "reopened.json")))
+                self.assertEqual(smoke.verify(root, probe, probe, persist=True), self.check())
+                scene.write_bytes(b"changed")
+                with self.assertRaisesRegex(ValueError, "stale persistence"):
+                    smoke.verify(root, probe, probe)
 
     def test_repeated_destination_refused(self):
         data = self.ceiling.read_bytes()

@@ -59,3 +59,39 @@ class LifecycleTests(unittest.TestCase):
         self.assertIn("perf frames 10500", launch.call_args.args[0])
         self.sender.terminate.assert_not_called()
         self.sender.kill.assert_not_called()
+
+    def test_offline_launch_after_live_receipt_preserves_failed_trial(self):
+        project = self.root / "unity"
+        (project / "Assets").mkdir(parents=True)
+        (project / "Assets/Room126.unity").write_bytes(b"scene")
+        (self.root / "saved.json").write_bytes(b"saved")
+        ceiling = self.root / "sender" / smoke.CEILING
+        ceiling.parent.mkdir(parents=True)
+        ceiling.write_bytes(b"image")
+        self.unity.wait.side_effect = [0]
+        self.unity.poll.return_value = 0
+        offline = Mock(pid=456)
+        offline.wait.return_value = 1
+        offline.poll.return_value = 1
+
+        def launch(args, **kwargs):
+            if "RoomProbe.Run" in args:
+                self.assertEqual(kwargs["env"]["ROOM126_PERSIST"], "1")
+                return self.unity
+            self.unity.wait.assert_called_once_with(timeout=60)
+            self.assertEqual(send.call_count, 2)
+            self.assertIn("RoomProbe.Reopen", args)
+            self.assertIn(project, args)
+            self.assertEqual(kwargs["env"]["BLENDITY_PREFS_DIR"], str(self.root / "offline-prefs"))
+            self.assertTrue((self.root / "receipt.json").is_file())
+            return offline
+
+        with patch.object(smoke, "prepare", return_value={}), patch.object(smoke, "hashes", return_value={}), \
+                patch.object(smoke, "fixture"), patch.object(smoke, "captures", return_value={}), \
+                patch.object(smoke, "wait"), patch.object(smoke, "send") as send, \
+                patch.object(smoke.subprocess, "Popen", side_effect=launch) as popen:
+            with self.assertRaisesRegex(ValueError, "offline receiver failed"):
+                smoke.run(self.root, Path(smoke.__file__), Path(smoke.__file__), 3000, persist=True)
+        self.assertEqual(popen.call_count, 2)
+        self.assertTrue(smoke.read(self.root / "receipt.json")["persist"])
+        self.assertFalse((self.root / "offline-receipt.json").exists())

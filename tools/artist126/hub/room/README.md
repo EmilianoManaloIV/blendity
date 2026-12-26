@@ -25,3 +25,20 @@ The runner creates separate source, sender and Unity projects, embeds the checko
 Inspect the three JSON snapshots and the two actual/flat pairs. The camera looks straight up at the editable room from a fixed point. Each 128×128 frame must differ from its flat material control at 1,024 or more pixels by at least eight channel levels and show red-channel variation. The ceiling must stay unchanged after deletion. This narrow framing complements the fixture's 640×360 camera checks. The verifier compares imported submesh directions, UV counts, X bounds, owned mesh GUIDs, decoded RGBA samples and tracked stair descendants. It allows one mesh message for the rebuild, one delete, no extra sync and no new material or texture messages. The bridge's legacy counters omit handled extensions. Inspect the transport trace separately before claiming a minimal byte count.
 
 The receipt binds build, bridge, probe, source and capture hashes. This checks accidental drift. Only credit captures witnessed from the reserved run. The connection ordinal is local to the trial. Keep these observations separate from task 007 JSONL events. Only instrumented sender and receiver events with real object aliases, revisions, transfer sizes and monotonic timestamps qualify for those measurements.
+
+## Save and reopen without a sender (097)
+
+Use a new path for each attempt. Reserve both Unity launches in the same Hub window. From the joined checkout, use the executable variables above and a pinned candidate including the Unity material name fix.
+
+```powershell
+$probe = 'tools/artist126/hub/room/smoke.py'
+$trial = 'D:/blab/rooms126/trial-unity-persist-' + [guid]::NewGuid().ToString('N')
+py -B $probe run $trial $sender $unity --frames 30000 --persist
+py -B $probe verify $trial $sender $unity --persist
+```
+
+Without the flag, run keeps the original three captures and one Unity launch. Verify launches no editor and always checks the extra evidence for a marked trial. Explicit --persist rejects an ordinary trial. Use the original checkout for older receipts because they pin the probe digest.
+
+After capture 2 the probe records the live scene, saves Assets/Room126.unity through Unity's scene-saving hook and saves assets. Once both senders and Unity exit successfully, the runner retains receipt.json and starts Unity again on the same scratch project with empty discovery preferences and Live Link held. It explicitly opens that scene without a sender or fixture imports. Review unity.log, offline.log, saved.json, reopened.json and offline-receipt.json alongside the original evidence. Compare all linked objects, hierarchy and local transforms (five decimal places) including inactive helpers, project scope, material and shader ownership, external material and texture IDs or embedded sharing patterns, mesh GUIDs, vertex positions, UV0, per-slot indices, assignments and main texture RGBA. Only process-local instance numbers may change. The baked room keeps its staircase. The editable staircase and descendants must stay deleted.
+
+Keep failed trials intact. Missing offline evidence fails verification. A passing offline control suite alone earns no Unity acceptance. Reopen checks scene contents and does not repeat the live render comparisons.

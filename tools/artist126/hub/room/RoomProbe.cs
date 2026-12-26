@@ -65,7 +65,135 @@ public static class RoomProbe
             LiveLinkClient.Hold();
     }
 
-    public static void Run()
+    const string Destination = "Assets/Room126.unity";
+
+    [Serializable] class Snapshot
+    {
+        public string run, path, sceneGuid;
+        public int pid;
+        public bool offline;
+        public Item[] items;
+        public string[] hierarchy, scopes, geometry;
+    }
+
+    static string Hierarchy(Transform t)
+    {
+        // Include unlinked helpers, even inactive ones. Sibling order may change.
+        return (t.parent ? Hierarchy(t.parent) : "") + "/" + t.name.Length + ":" + t.name;
+    }
+
+    static string Geometry(BlendityLink link)
+    {
+        var filter = link.GetComponent<MeshFilter>();
+        if (!filter || !filter.sharedMesh) return "";
+        var mesh = filter.sharedMesh;
+        using (var stream = new MemoryStream())
+        using (var writer = new BinaryWriter(stream))
+        {
+            foreach (var p in mesh.vertices) { writer.Write(p.x); writer.Write(p.y); writer.Write(p.z); }
+            foreach (var uv in mesh.uv) { writer.Write(uv.x); writer.Write(uv.y); }
+            for (int slot = 0; slot < mesh.subMeshCount; ++slot)
+            {
+                var indices = mesh.GetTriangles(slot);
+                writer.Write(indices.Length);
+                foreach (int index in indices) writer.Write(index);
+            }
+            return Convert.ToBase64String(stream.ToArray());
+        }
+    }
+
+    // Scene-embedded materials and textures have no asset GUID before saving.
+    // Track their sharing pattern in deterministic link and slot order.
+    static string ReferenceKey(Object obj, List<Object> embedded)
+    {
+        if (!obj) return "none";
+        string path = AssetDatabase.GetAssetPath(obj);
+        if (!string.IsNullOrEmpty(path) && path != Destination &&
+            AssetDatabase.TryGetGUIDAndLocalFileIdentifier(obj, out string guid, out long local))
+            return guid + "/" + local;
+        int index = embedded.IndexOf(obj);
+        if (index < 0) { index = embedded.Count; embedded.Add(obj); }
+        return "embedded/" + index;
+    }
+
+    static string Ownership(BlendityLink link, List<Object> embedded)
+    {
+        var value = link.Id + ":" + link.Kind + ":" + link.ProjectScope + ":" +
+            link.ArchivedByLink + ":" + Hierarchy(link.transform);
+        var renderer = link.GetComponent<MeshRenderer>();
+        if (!renderer) return value;
+        var materials = renderer.sharedMaterials;
+        for (int i = 0; i < materials.Length; i++)
+        {
+            var mat = materials[i];
+            if (!mat || !mat.shader) throw new IOException("Missing material on " + link.name);
+            bool owned = link.LinkedMaterials != null && i < link.LinkedMaterials.Length &&
+                link.LinkedMaterials[i] == mat;
+            bool shader = link.LinkedShaders != null && i < link.LinkedShaders.Length &&
+                link.LinkedShaders[i] == mat.shader;
+            value += ":" + mat.shader.name + ":" + owned + ":" + shader +
+                ":" + ReferenceKey(mat, embedded) + ":" + ReferenceKey(mat.mainTexture, embedded);
+        }
+        return value;
+    }
+
+    static Snapshot Capture(Scene scene, bool offline)
+    {
+        var transforms = scene.GetRootGameObjects()
+            .SelectMany(g => g.GetComponentsInChildren<Transform>(true)).ToArray();
+        var links = transforms.Select(t => t.GetComponent<BlendityLink>()).Where(l => l)
+            .OrderBy(l => l.Id).ToArray();
+        var embedded = new List<Object>();
+        return new Snapshot {
+            run = run, pid = System.Diagnostics.Process.GetCurrentProcess().Id, offline = offline,
+            hierarchy = transforms.Select(t => Hierarchy(t) + ":" + t.localPosition.ToString("F5") +
+                t.localRotation.ToString("F5") + t.localScale.ToString("F5"))
+                .OrderBy(s => s, StringComparer.Ordinal).ToArray(),
+            items = links.Select(Inspect).ToArray(),
+            scopes = links.Select(l => Ownership(l, embedded)).ToArray(),
+            geometry = links.Select(Geometry).ToArray()
+        };
+    }
+
+    static void Record(Scene scene, Snapshot snapshot)
+    {
+        if (scene.path != Destination || scene != SceneManager.GetActiveScene())
+            throw new IOException("Wrong persistence scene");
+        snapshot.path = scene.path;
+        snapshot.sceneGuid = AssetDatabase.AssetPathToGUID(scene.path);
+        Publish(snapshot.offline ? "reopened.json" : "saved.json", JsonUtility.ToJson(snapshot, true));
+    }
+
+    static void Save()
+    {
+        var scene = SceneManager.GetActiveScene();
+        var before = Capture(scene, false);
+        // Keep the applier attached for the receiver's sceneSaving mesh flush.
+        if (File.Exists(PathOf("unity/" + Destination)) ||
+            !UnityEditor.SceneManagement.EditorSceneManager.SaveScene(scene, Destination))
+            throw new IOException("Could not save a new room scene");
+        AssetDatabase.SaveAssets();
+        Record(scene, before);
+    }
+
+    public static void Reopen()
+    {
+        Initialize();
+        RequireOffline();
+        var scene = UnityEditor.SceneManagement.EditorSceneManager.OpenScene(
+            Destination, UnityEditor.SceneManagement.OpenSceneMode.Single);
+        var after = Capture(scene, true);
+        RequireOffline();
+        Record(scene, after);
+    }
+
+    static void RequireOffline()
+    {
+        if (!LiveLinkClient.Held || LiveLinkClient.Busy || LiveLinkClient.Applier != null)
+            throw new IOException("Offline discovery was not held");
+    }
+
+    static void Initialize()
     {
         dir = Environment.GetEnvironmentVariable("ROOM126_DIR");
         if (!Application.isBatchMode || string.IsNullOrEmpty(dir) ||
@@ -73,6 +201,11 @@ public static class RoomProbe
             throw new InvalidOperationException("Requires a new room smoke project");
         run = File.ReadAllText(PathOf("run"));
         LiveLinkClient.Hold();
+    }
+
+    public static void Run()
+    {
+        Initialize();
         deadline = EditorApplication.timeSinceStartup + 360;
         EditorApplication.update += Tick;
         Publish("ready", run);
@@ -114,6 +247,8 @@ public static class RoomProbe
             var report = Observe(a);
             if (stage == 0) { LiveLinkClient.Hold(); request = null; source = null; }
             Publish(stage + ".json", JsonUtility.ToJson(report, true));
+            if (stage == 2 && Environment.GetEnvironmentVariable("ROOM126_PERSIST") == "1")
+                Save();
             if (++stage == 3) Finish(0);
         }
         catch (Exception e) { Debug.LogException(e); Finish(1); }
