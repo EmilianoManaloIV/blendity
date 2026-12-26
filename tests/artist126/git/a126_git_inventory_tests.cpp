@@ -4,6 +4,7 @@
 
 void test_a126_git_defaults();
 void test_a126_git_scopes();
+void test_a126_git_commit();
 
 void test_a126_git() {
   namespace pg = bl::project_git;
@@ -98,4 +99,5 @@ void test_a126_git() {
   });
   test_a126_git_defaults();
   test_a126_git_scopes();
+  test_a126_git_commit();
 }

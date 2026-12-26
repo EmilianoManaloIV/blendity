@@ -30,6 +30,7 @@ struct Request {
   bool confirmed = false;         // Explicit push, divergent merge or resolution.
   Side side = Side::Local;
   std::string preserve_as;        // Optional new relative filename for the opposite side.
+  bool auto_stage = false;  // Commit exact reviewed working files when nothing is staged.
   bool remote_branch = false;     // SwitchBranch creates a tracking branch from cached origin/<branch>.
 };
 

@@ -260,6 +260,20 @@ struct Session {
 bool oid(const std::string& s) {
   return s.size() == 40 && s.find_first_not_of("0123456789abcdef") == s.npos;
 }
+std::string committed_oid(const Result& result) {
+  // Git's C-locale commit summary identifies the commit created by this process.
+  // The current ref can already point elsewhere by the time the command returns.
+  auto prefix="["+(result.branch.empty() ? "detached HEAD" : result.branch);
+  if (result.head_oid.empty()) prefix+=" (root-commit)";
+  prefix+=" ";
+  const auto end=prefix.size()+40;
+  const auto& text=result.text;
+  if (text.size()<end+2 || text.compare(0,prefix.size(),prefix)!=0 ||
+      text[end]!=']' || (text[end+1]!=' ' && text[end+1]!='\r' && text[end+1]!='\n'))
+    return {};
+  auto candidate=text.substr(prefix.size(),40);
+  return oid(candidate) ? candidate : std::string{};
+}
 void checked_file(const Repo& r, const std::string& name) {
   require(relative_file(name), "Invalid project-relative path");
   auto p = r.root;
@@ -627,20 +641,24 @@ Args identity(const Request& q) {
   args.insert(args.end(),{"-c","user.name="+q.author_name,"-c","user.email="+q.author_email});
   return args;
 }
-void commit_selected(Session& s,const Request& q,Result& r,Args args) {
-  require(!fs::exists(s.repo.dir/"MERGE_HEAD") && q.paths.size()<=256 &&
-          std::none_of(r.entries.begin(),r.entries.end(),[](const StatusEntry& e){return e.conflicted();}),
-          "Commit the full index to finish a merge, or select up to 256 staged files");
+void commit_index(Session& s,const Request& q,Result& r,Args args) {
+  if (!q.paths.empty())
+    require(!fs::exists(s.repo.dir/"MERGE_HEAD") && q.paths.size()<=256 &&
+            std::none_of(r.entries.begin(),r.entries.end(),[](const StatusEntry& e){return e.conflicted();}),
+            "Commit the full index to finish a merge, or select up to 256 staged files");
   auto lock=s.repo.dir/"index.lock";
   s.revalidate();
   exclusive_file(lock,{});
   Temporary cleanup{lock};
-  // Keep the real index byte-for-byte. Git builds the chosen tree in its lock file
-  // while ordinary Git writers are excluded by that same lock.
-  fs::copy_file(s.repo.dir/"index",lock,fs::copy_options::overwrite_existing);
+  // Keep the real index byte-for-byte. Ordinary Git writers are excluded by
+  // its lock while Git commits either the copied index or the selected entries.
+  const auto index=s.repo.dir/"index";
+  const bool existing=fs::exists(index);
+  if (existing) fs::copy_file(index,lock,fs::copy_options::overwrite_existing);
   Session partial=s;
   partial.env["GIT_INDEX_FILE"]=lock.u8string();
-  partial.run({"read-tree",r.head_oid.empty() ? "--empty" : r.head_oid});
+  if (!q.paths.empty() || !existing)
+    partial.run({"read-tree",r.head_oid.empty() ? "--empty" : r.head_oid});
   for (const auto& path:q.paths) {
     checked_file(s.repo,path);
     auto entry=std::find_if(r.entries.begin(),r.entries.end(),[&](const StatusEntry& e){return e.path==path;});
@@ -663,6 +681,52 @@ void commit_selected(Session& s,const Request& q,Result& r,Args args) {
   checked_index(partial);
   r.text=partial.run(std::move(args));
 }
+void commit_working(Session& s,const Request& q,Result& r,Args args) {
+  require(!q.paths.empty() && !fs::exists(s.repo.dir/"MERGE_HEAD"),
+          "Review changed files before committing");
+  visible_index(s);
+  std::set<std::string> eligible;
+  for (const auto& e:r.entries) {
+    require(!e.conflicted() && (e.index==' ' || e.index=='?'), "Review staged files first");
+    eligible.insert(e.path);
+  }
+  for (const auto& path:q.paths) {
+    require(eligible.erase(path)==1,"Select each changed file only once");
+    checked_file(s.repo,path);
+  }
+  // A failed add or commit must leave the artist's index untouched.
+  auto lock=s.repo.dir/"index.lock";
+  s.revalidate();
+  exclusive_file(lock,{});
+  Temporary cleanup{lock};
+  Session staged=s;
+  staged.env["GIT_INDEX_FILE"]=lock.u8string();
+  staged.run({"read-tree",r.head_oid.empty() ? "--empty" : r.head_oid});
+  for (size_t first=0;first<q.paths.size();) {
+    Args batch{"add","--"};
+    size_t bytes=0;
+    while (first<q.paths.size() && bytes<12000) {
+      bytes+=q.paths[first].size()+3;
+      batch.push_back(q.paths[first++]);
+    }
+    staged.run(std::move(batch));
+  }
+  checked_index(staged);
+  Result current;
+  status(s,current);
+  if (current.snapshot!=q.snapshot) {
+    r.stale=true;
+    throw std::runtime_error("Files changed while preparing the commit. Review again.");
+  }
+  r.text=staged.run(std::move(args));
+  cleanup.path.clear();
+  try {
+    replace_file(lock,s.repo.dir/"index");
+  } catch (const std::exception&) {
+    r.error="Commit saved. Index replacement failed. Inspect index.lock in Git before continuing.";
+  }
+}
+
 void perform(Session& s, const Request& q, Result& r) {
   if (q.operation == Op::Status) return;
   if (q.operation == Op::Inventory) {
@@ -759,10 +823,11 @@ void perform(Session& s, const Request& q, Result& r) {
     case Op::Commit:
       require(!q.message.empty() && q.message.find('\0') == q.message.npos, "Enter a commit message");
       args=identity(q);
-      args.insert(args.end(),{"commit","--no-gpg-sign","--no-verify",
+      args.insert(args.end(),{"-c","core.abbrev=40","commit","--no-gpg-sign","--no-verify",
                               "--cleanup=verbatim","-m",q.message});
-      if (!q.paths.empty()) { commit_selected(s,q,r,std::move(args)); return; }
-      break;
+      if (q.auto_stage) commit_working(s,q,r,std::move(args));
+      else commit_index(s,q,r,std::move(args));
+      return;
     case Op::CreateBranch:
       require(branch_name(q.branch), "Invalid branch name");
       args = {"branch","--no-track",q.branch,"HEAD"}; break;
@@ -776,6 +841,9 @@ void perform(Session& s, const Request& q, Result& r) {
       auto ref="refs/heads/"+r.branch;
       if (q.operation == Op::Push) {
         require(q.confirmed, "Confirm the branch and GitHub push destination");
+        if (!q.expected_head.empty())
+          require(q.expected_head==r.head_oid && q.branch==r.branch && q.origin_url==r.origin_url,
+                  "Push target changed. Review the branch and destination again.");
         args.insert(args.end(),{"push","--no-verify","--recurse-submodules=no","--",r.origin_url,r.head_oid+":"+ref});
       } else {
         args.insert(args.end(),{"fetch","--no-tags","--no-recurse-submodules","--",r.origin_url,
@@ -876,6 +944,25 @@ Result execute(const Request& q, const std::atomic<bool>* cancel, Runner runner)
         status(s,r);
         if (q.operation == Op::PreviewSetup || q.operation == Op::ApplySetup) setup(s,q,r);
         else perform(s,q,r);
+        if (q.operation==Op::Commit) {
+          // The commit succeeded. An interrupted refresh must never trigger another commit.
+          const auto actual=committed_oid(r);
+          r.head_oid.clear();
+          r.snapshot.clear();
+          if (!r.error.empty()) { r.ok=true; return r; }
+          try {
+            Result refreshed;
+            if (!actual.empty()) status(s,refreshed);
+            if (!actual.empty() && refreshed.head_oid==actual && refreshed.branch==r.branch) {
+              r.head_oid=actual;
+              r.snapshot=refreshed.snapshot;
+            } else {
+              r.error="Commit saved. Could not verify the current branch points to that commit.";
+            }
+          } catch (const std::exception&) {
+            r.error="Commit saved. Refresh to inspect the committed revision.";
+          }
+        }
       }
     }
     r.ok = true;
