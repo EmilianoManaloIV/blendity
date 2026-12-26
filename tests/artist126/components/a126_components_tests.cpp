@@ -7,6 +7,8 @@
 
 namespace rules = bl::artist126::components;
 
+void test_a126_components_picker();
+
 void test_a126_components() {
   register_builtin_components();
 
@@ -111,4 +113,5 @@ void test_a126_components() {
     CHECK(!rules::add_component(leaf, BevelModifier::kName, false));
     CHECK(!leaf.get<BevelModifier>());
   });
+  test_a126_components_picker();
 }
