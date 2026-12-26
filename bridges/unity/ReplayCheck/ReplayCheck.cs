@@ -18,6 +18,30 @@ static class ReplayCheck
     {
         if (args.Length >= 3 && args[0] == "--live")
             return DiscoveryCheck.Run(args[1], args[2]);
+        var receiver = new ReceiverSession("unity-check");
+        foreach (string type in new[] { "mesh", "delete", "object" })
+        {
+            var frame = new LiveLinkMessage { Json = new Dictionary<string, object> {
+                { "t", type }, { "id", 42d }, { "revision126", new Dictionary<string, object> {
+                    { "type", "revision126" }, { "object", "42" }, { "branch", "other" } } }
+            } };
+            try { receiver.Receive(frame); return 1; }
+            catch (FormatException) { }
+            frame.Json.Remove("revision126");
+            if (receiver.Receive(frame) != frame) return 1;
+        }
+        // Valid single raw chunk with a revision control record in its inner header.
+        receiver.Scene = "s";
+        receiver.Session = "c";
+        receiver.Features.Add("transport", 1);
+        receiver.Features.Add("lights", 1);
+        var inner = System.Text.Encoding.UTF8.GetBytes("{\"t\":\"ll125_lights\",\"feature\":\"lights\",\"v\":1,\"peer\":\"unity-check\",\"scene\":\"s\",\"session\":\"c\",\"type\":\"revision126\"}\n");
+        var chunk = new LiveLinkMessage { Bin = inner, Json = new Dictionary<string, object> {
+            { "t", "ll125_chunk" }, { "peer", receiver.Peer }, { "scene", "s" }, { "session", "c" },
+            { "key", "lights" }, { "rev", "1" }, { "codec", "raw" }, { "offset", 0d },
+            { "total", (double)inner.Length }, { "raw", (double)inner.Length }, { "crc", 1957663238d }
+        } };
+        if (receiver.Receive(chunk) != null || receiver.Report != "Unsupported inner message") return 1;
         var data = File.ReadAllBytes(args.Length > 0 ? args[0] : Path.Combine("..", "..", "..", "tests", "fixtures", "livelink_stream.bin"));
         var s = new LiveLinkStream();
         s.Feed(data, data.Length);
@@ -50,6 +74,39 @@ static class ReplayCheck
                     failures++;
                 Console.WriteLine("  normals worked out again agree with the file's at {0} of {1} vertices", agree, gm.VertexCount);
                 Console.WriteLine("mesh {0}: {1} vertices ({2} in the mesh), {3} triangles, {4} submeshes", m.Json.GetId("id"), gm.VertexCount, verts, tris, gm.Submeshes.Count);
+            }
+            if (m.Type == "lightvolume" && !m.Json.GetBool("none"))
+            {
+                bool source;
+                if (!ReceiverSession.VolumeSettings(m.Json, out source) ||
+                    source != m.Json.GetBool("bake_in_blendity")) failures++;
+                var local = new Dictionary<string, object>(m.Json);
+                local["bake_in_blendity"] = false;
+                local["bake"] = true;
+                if (!ReceiverSession.VolumeSettings(local, out source) || source) failures++;
+                foreach (var key in new[] { "resolution", "color", "intensity", "bake" })
+                {
+                    var invalid = new Dictionary<string, object>(m.Json);
+                    invalid[key] = key == "resolution" ? (object)new List<object> { 1d, 2d, 3.5 } : "bad";
+                    if (ReceiverSession.VolumeSettings(invalid, out source) || source) failures++;
+                }
+            }
+            if (m.Type == "lightvolumebake")
+            {
+                if (ReceiverSession.CheckVolumeBake(m.Json, m.Bin) != null) failures++;
+                var bad = new Dictionary<string, object>(m.Json);
+                bad["resolution"] = new List<object> { 6.5, 3d, 6d };
+                if (ReceiverSession.CheckVolumeBake(bad, m.Bin) == null) failures++;
+                bad["resolution"] = m.Json["resolution"];
+                bad["rotation"] = new List<object> { 0d, 0d, 0d, 0d };
+                if (ReceiverSession.CheckVolumeBake(bad, m.Bin) == null) failures++;
+                var corrupt = (byte[])m.Bin.Clone();
+                corrupt[0] ^= 1;
+                if (ReceiverSession.CheckVolumeBake(m.Json, corrupt) == null) failures++;
+                Buffer.BlockCopy(BitConverter.GetBytes(float.NaN), 0, corrupt, 0, 4);
+                bad["rotation"] = m.Json["rotation"];
+                bad["crc"] = (double)ReceiverSession.Crc32(corrupt);
+                if (ReceiverSession.CheckVolumeBake(bad, corrupt) == null) failures++;
             }
             if (m.Type == "deform")
             {

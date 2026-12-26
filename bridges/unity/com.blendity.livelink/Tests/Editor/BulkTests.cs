@@ -85,6 +85,114 @@ namespace Blendity.LiveLink.Tests
 
     public partial class ReplayTests
     {
+        static LiveLinkApplier ProbeSession()
+        {
+            var a = new LiveLinkApplier();
+            var hello = (byte[])typeof(LiveLinkApplier).GetMethod("Hello", BindingFlags.NonPublic | BindingFlags.Instance)
+                .Invoke(a, null);
+            foreach (string capability in new[] { "lighting126=1", "lights=1", "probes=1" })
+                StringAssert.Contains(capability, Encoding.UTF8.GetString(hello));
+            Apply(a, ("{'t':'ll125','v':1,'ready':true,'peer':'" + a.Peer +
+                "','scene':'room','session':'s'}").Replace('\'','"'));
+            Apply(a, "{\"t\":\"object\",\"id\":42,\"kind\":\"empty\"}");
+            return a;
+        }
+
+        static void GroupFrame(LiveLinkApplier a, int revision, string fields)
+        {
+            Apply(a, ("{'t':'ll125_lights','v':1,'feature':'lights','peer':'" + a.Peer +
+                "','scene':'room','session':'s','owner':'42','revision':'" + revision +
+                "','body':{'type':'probe_group'," + fields + "}}").Replace('\'','"'));
+        }
+
+        [Test]
+        public void GroupPreservesWorldPositionsAndRejectsStaleOrMalformedReplacements()
+        {
+            var a = ProbeSession();
+            var owner = a.Objects[42];
+            owner.transform.position = Vector3.right;
+            owner.transform.localScale = Vector3.one * 2;
+            GroupFrame(a, 2, "'positions':[[1,2,0],[3,0,0]],'enabled':false,'dering':{'mode':2,'width':4}");
+            var group = owner.GetComponent<LightProbeGroup>();
+            Assert.AreEqual(owner.GetComponent<BlendityLink>().LinkedProbeGroup, group);
+            Assert.IsFalse(group.enabled);
+            Assert.IsTrue(group.dering);
+            GroupFrame(a, 1, "'retire':true");
+            GroupFrame(a, 3, "'positions':[[1,2]]");
+            GroupFrame(a, 3, "'positions':[[2,2,2]],'sh':[[1]]");
+            GroupFrame(a, 3, "'positions':[],'dering':{'mode':1,'width':17}");
+            GroupFrame(a, 3, "'positions':[],'enabled':1");
+            GroupFrame(a, 3, "'positions':[],'create_native':false");
+            CollectionAssert.AreEqual(new[] { Vector3.up, Vector3.right }, group.probePositions);
+            GroupFrame(a, 3, "'positions':[]");
+            Assert.IsEmpty(group.probePositions);
+            Assert.IsTrue(group.enabled);
+            GroupFrame(a, 4, "'retire':true");
+            GroupFrame(a, 3, "'positions':[[0,0,0]]");
+            Assert.IsFalse(owner.GetComponent<LightProbeGroup>());
+        }
+
+        [Test]
+        public void ImportedGroupCannotReplaceAnEditedOrSubstitutedUnityGroup()
+        {
+            var a = ProbeSession();
+            var owner = a.Objects[42];
+            GroupFrame(a, 1, "'positions':[[0,0,0]]");
+            var group = owner.GetComponent<LightProbeGroup>();
+            group.probePositions = new[] { Vector3.forward };
+            GroupFrame(a, 2, "'positions':[]");
+            GroupFrame(a, 3, "'retire':true");
+            CollectionAssert.AreEqual(new[] { Vector3.forward }, group.probePositions);
+            UnityEngine.Object.DestroyImmediate(group);
+            GroupFrame(a, 4, "'positions':[[1,2,3]]");
+            Assert.IsFalse(owner.GetComponent<LightProbeGroup>());
+            var replacement = owner.AddComponent<LightProbeGroup>();
+            GroupFrame(a, 5, "'retire':true");
+            Assert.IsTrue(replacement);
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void ReopenedProbeGroupAcceptsUpdatesOnlyWhenStillUnedited(bool edited)
+        {
+            var a = ProbeSession();
+            GroupFrame(a, 1, "'positions':[[1,0,0]],'dering':{'mode':1,'width':4}");
+            var group = a.Objects[42].GetComponent<LightProbeGroup>();
+            Assert.IsTrue(group);
+            if (edited) group.probePositions = new[] { Vector3.forward };
+            SaveAndReopen();
+
+            var reopened = testScene.GetRootGameObjects().SelectMany(root =>
+                root.GetComponentsInChildren<LightProbeGroup>(true)).Single();
+            var link = reopened.GetComponent<BlendityLink>();
+            Assert.AreEqual(42, link.Id);
+            Assert.AreEqual(reopened, link.LinkedProbeGroup);
+            CollectionAssert.AreEqual(new[] { Vector3.right }, link.LinkedProbePositions);
+            Assert.IsTrue(reopened.dering);
+            a = ProbeSession();
+            Assert.AreEqual(reopened.gameObject, a.Objects[42]);
+            GroupFrame(a, 2, "'positions':[[0,1,0]],'enabled':false");
+            Assert.AreEqual(reopened, a.Objects[42].GetComponents<LightProbeGroup>().Single());
+            CollectionAssert.AreEqual(new[] { edited ? Vector3.forward : Vector3.up }, reopened.probePositions);
+            Assert.AreEqual(edited, reopened.enabled);
+            Assert.AreEqual(edited, reopened.dering);
+        }
+
+        [Test]
+        public void GroupPreviewUsesWindowedRgbAndHonorsTransferPolicy()
+        {
+            var a = ProbeSession();
+            var field = typeof(LiveLinkApplier).GetField("pendingSH", BindingFlags.Instance | BindingFlags.NonPublic);
+            string packet = "'positions':[[0,1,2]],'dering':{'mode':1,'width':4},'sh':[[" +
+                string.Join(",", Enumerable.Range(1, 27)) + "]]";
+            GroupFrame(a, 1, packet);
+            var sh = (UnityEngine.Rendering.SphericalHarmonicsL2[])field.GetValue(a);
+            Assert.AreEqual(.282095f, sh[0][0, 0], .00001f);
+            Assert.AreEqual(27 * .546274f * .5f, sh[0][2, 8], .00001f);
+            GroupFrame(a, 2, packet + ",'transfer':false");
+            Assert.IsNull(field.GetValue(a));
+        }
+
         internal static void CheckAutomaticOverride(UnityEngine.SceneManagement.Scene scene)
         {
             const BindingFlags flags = BindingFlags.NonPublic | BindingFlags.Static;

@@ -30,6 +30,11 @@ namespace Blendity.LiveLink
         [SerializeField, HideInInspector]
         string[] meshAssetGuids;
 
+        // Only update the original generated component while its last imported settings match.
+        [HideInInspector] public Component LinkedProbeGroup;
+        [HideInInspector] public Vector3[] LinkedProbePositions;
+        [HideInInspector] public bool HasLinkedProbeGroup, LinkedProbeEnabled, LinkedProbeDering;
+
         // The renderer index is scene-global and transient. Persist the pair, never a slot number.
         [HideInInspector] public Texture2D BakedPage;
         [HideInInspector] public Mesh BakedMesh;

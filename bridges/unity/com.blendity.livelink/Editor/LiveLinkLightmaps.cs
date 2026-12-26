@@ -26,7 +26,12 @@ namespace Blendity.LiveLink
 
         void DropPage(string key)
         {
-            pages.Remove(key);
+            // A future reuse of this page ID cannot authorize an older pending mesh.
+            if (!pages.Remove(key)) return;
+            var stale = new List<long>();
+            foreach (var pair in bindings)
+                if (pair.Value.page == key) stale.Add(pair.Key);
+            foreach (long id in stale) bindings.Remove(id);
             directLights.Remove(key);
         }
 
@@ -340,12 +345,16 @@ namespace Blendity.LiveLink
 
         void BindPage(Dictionary<string, object> j)
         {
-            long id = j.GetId("id");
-            bindings.Remove(id);
+            long id = SceneNumber(j, "id");
+            CheckOwner(id);
             if (!Objects.TryGetValue(id, out var go) || !go) return;
-            ClearPage(go);
-            string page = j.GetString("page"), token = j.GetString("binding");
-            if (page.Length > 0 && token.Length > 0 && pages.ContainsKey(page))
+            bindings.Remove(id);
+            // Only an explicit empty page clears lighting. A replacement must first
+            // pass OnMesh's token, direct light, chart and renderer checks.
+            if (!(j.Get("page") is string page)) return;
+            if (page.Length == 0) { ClearPage(go); return; }
+            string token = j.GetString("binding");
+            if (token.Length > 0 && pages.ContainsKey(page))
                 bindings[id] = (page, token);
         }
 
@@ -367,10 +376,13 @@ namespace Blendity.LiveLink
         {
             string key = j.GetString("page");
             double w = j.GetNumber("width"), h = j.GetNumber("height");
-            if (key.Length == 0 || key.Length > 20 || !(w >= 1 && w <= 2048 && h >= 1 && h <= 2048) ||
+            if (key.Length == 0 || key.Length > 20) throw new FormatException("Invalid lightmap page");
+            // Retire the pending association only. Installed textures remain on
+            // their renderers until a matching replacement mesh is ready.
+            DropPage(key);
+            if (!(w >= 1 && w <= 2048 && h >= 1 && h <= 2048) ||
                 w != (int)w || h != (int)h || bytes == null || bytes.Length != w * h * 12)
                 throw new FormatException("Invalid Live Link lightmap dimensions");
-            DropPage(key);
             var ids = new HashSet<long>();
             if (j.TryGetValue("directLights", out var raw) && !(raw is List<object>))
                 throw new FormatException("Invalid Live Link direct light list");
@@ -382,7 +394,6 @@ namespace Blendity.LiveLink
             }
             var direct = new long[ids.Count];
             ids.CopyTo(direct);
-            directLights[key] = direct;
             // Native Lightmap::sample and Unity texture memory both address row zero at v = 0.
             // Preserve linear radiance above one. Alpha is one, never an RGBM multiplier.
             var rgba = new byte[bytes.Length / 12 * 16];
@@ -412,12 +423,12 @@ namespace Blendity.LiveLink
                 texture.format == TextureFormat.RGBAFloat && texture.wrapMode == TextureWrapMode.Clamp &&
                 texture.filterMode == FilterMode.Bilinear && SamePixels(texture.GetRawTextureData(), rgba))
             {
+                directLights[key] = direct;
                 pages[key] = texture;
                 return;
             }
             if (File.Exists(path) || Directory.Exists(path) || AssetDatabase.GenerateUniqueAssetPath(path) != path)
             {
-                DropPage(key);
                 Debug.LogWarning("Live Link kept an existing file at " + path + ". Move it before reconnecting to import this page.");
                 return;
             }
@@ -432,6 +443,7 @@ namespace Blendity.LiveLink
                 AssetDatabase.CreateAsset(texture, path);
                 if (AssetDatabase.LoadMainAssetAtPath(path) != texture)
                     throw new IOException("Could not store " + path);
+                directLights[key] = direct;
                 pages[key] = texture;
             }
             finally
@@ -577,8 +589,10 @@ namespace Blendity.LiveLink
             var maps = LightmapSettings.lightmaps;
             // Do not displace a Unity bake or reinterpret another scene's directional slots.
             int current = renderer.lightmapIndex;
+            var link = go.GetComponent<BlendityLink>();
+            var expected = restoring ? page : link ? link.BakedPage : null;
             if (renderer.lightmapScaleOffset != new Vector4(1, 1, 0, 0) ||
-                ((uint)current < maps.Length && (!restoring || maps[current]?.lightmapColor != page ||
+                ((uint)current < maps.Length && (!expected || maps[current]?.lightmapColor != expected ||
                 maps[current].lightmapDir || maps[current].shadowMask)))
             {
                 string assigned = (uint)current < maps.Length && maps[current]?.lightmapColor
