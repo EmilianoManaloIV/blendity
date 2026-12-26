@@ -69,6 +69,9 @@ struct ExportItem {
   bool collider = false;             // (round 362) a Collider's mesh: no textures baked, not in the budget's counts
   const std::vector<Vec2> *baked_uv = nullptr;  // Live Link GLB only, in source render-triangle order
   std::shared_ptr<const ac123::ExportSnapshot> collision;  // Installed compound on its render item
+  // Optional per-triangle-corner tangent builder for Live Link GLBs.
+  using LinkTangents = std::vector<Vec4> (*)(const Mesh &, const std::vector<Vec3> &, const std::vector<uint32_t> &);
+  LinkTangents link_tangents = nullptr;
 };
 
 enum class ExportFormat { OBJ = 0, FBX, GLB, GLTF, STL, PLY, USD, Count };
