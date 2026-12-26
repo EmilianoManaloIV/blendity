@@ -22,6 +22,7 @@
 
 namespace bl {
 namespace ll125 { class Sessions; }
+namespace artist126::material { struct EffectRevision; }
 struct LightingData;
 
 class Scene;
@@ -90,6 +91,9 @@ class Link {
             artist126::mesh::Event mesh_event = artist126::mesh::Event::Edit,
             const std::function<bool(uint64_t)> &allow_atlas = {});
   // Main thread. Persistent bindings require an explicit 1064 scene token above.
+  void set_material_policy(std::function<std::string(const std::string &)> lookup);
+  void material_policy_changed();
+  bool material_prompt(const std::string &id, artist126::material::EffectRevision &shown, int answer = 0);
   ll125::Sessions &sessions();
   void note_surface_paint(const std::string &asset, double now_s);
 

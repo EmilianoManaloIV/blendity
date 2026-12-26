@@ -2062,10 +2062,10 @@ void preload_material_assets(const std::vector<std::string> &paths) {
   }
 }
 
-MaterialPtr create_material_asset(const Material &src, const std::string &path_in) {
+MaterialPtr create_material_asset(const Material &src, const std::string &path_in, bool promote_inline) {
   const std::string path = asset_key(path_in);
   auto m = std::make_shared<Material>(src);
-  m->renew_live_link_id();
+  if (!promote_inline || !src.asset_path.empty() || src.live_link_token().empty()) m->renew_live_link_id();
   m->asset_path = path;
   m->foreign = false, m->import_outline = 0.0f;  // (review 371: a copy of a Unity material is Blendity's own - its edits are saved)
   if (m->name.empty() || m->name == "Material") m->name = fs::stem(path);

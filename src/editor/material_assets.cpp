@@ -27,7 +27,7 @@ MaterialPtr Editor::new_material_asset(const MaterialPtr &src, bool replace_in_s
   fs::make_dirs(dir);
   const Material base = src ? *src : *make_material("New Material", Vec3(0.8f));
   const std::string abs = unique_path(dir, base.name == "Material" ? "New Material" : base.name, ".mat");
-  MaterialPtr m = create_material_asset(base, make_asset_relative(abs));
+  MaterialPtr m = create_material_asset(base, make_asset_relative(abs), replace_in_scene && src != nullptr);
   if (!m) {
     Log::error("Could not write %s", abs.c_str());
     return nullptr;

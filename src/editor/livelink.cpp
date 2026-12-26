@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Live Link (task 0172, ADR 0055): see livelink.h, and docs/LIVELINK.md for the protocol.
 #include "livelink.h"
+#include "materialwire.h"
+#include "artist126/material/a126_material_transfer.h"
+#include "artist126/material/a126_material_slots.h"
+#include "artist126/material/a126_material_surfaces.h"
 #include "artist126/mesh/a126_mesh_channels.h"
 #include "ll125/ll125_session.h"
 #include "ll125/ll125_asset_adapter.h"
@@ -842,7 +846,9 @@ void bake_target(const ClipTarget &t, int frames, float *out) {
 
 struct MaterialSent {
   std::weak_ptr<Material> ptr;
-  std::string name;
+  std::string identity;
+  artist126::material::Transfer fallback;
+  std::set<int> baked_clients;
   uint64_t hash = 0;
 };
 
@@ -1060,6 +1066,7 @@ struct TexSent {
 /* A texture's first level copied as it is (at most kMaxTextureSide a side, every n-th texel past it) for the worker,
  * which turns it into PNG pixels: the main thread only copies (review 377). */
 struct TexJob {
+  std::function<void()> bake_work;
   Delivery126 delivery;
   int key = 0;
   std::string name;
@@ -1283,7 +1290,6 @@ struct Link::Impl {
     clip_deferred.clear();
   }
   int material_key_of(const MaterialPtr &m);
-  int expired_key(const std::string &name) const;
   uint64_t material_hash(int key, const MaterialPtr &m);
   void send_material(const std::vector<int> &to, bool all, int key, const MaterialPtr &m);
   Sent capture(GameObject &g);
@@ -1349,6 +1355,8 @@ struct Link::Impl {
   std::vector<GameObject *> lighting_owners;
   uint64_t session_scene = 0;
   std::string session_scope;
+  std::function<std::string(const std::string &)> policy;
+  std::string material_peers;
   bool pending_surfaces = false;
   uint64_t surface_change = 0;
   void send_surfaces();
@@ -1407,7 +1415,7 @@ void Link::Impl::start_worker() {
 
 /* A texture slot's key: the same path in the same colour space is one texture, whatever material uses it. */
 int Link::Impl::texture_key(const TextureRef &t) {
-  TexSent &ts = textures[t.path + (t.non_color ? "|data" : "|color")];
+  TexSent &ts = textures[artist126::material::map_key(t.path, t.non_color)];
   if (!ts.key) {
     ts.key = next_texture++, ts.ref = t;
     int output;
@@ -1420,7 +1428,11 @@ int Link::Impl::texture_key(const TextureRef &t) {
 /* Its texels copied for the worker (to everyone, or to `to` only when a client is new). */
 void Link::Impl::queue_texture(TexSent &ts, const std::vector<int> &to, bool all, double now, bool seed_hash) {
   TexturePtr tex = resolve_texture_ref(ts.ref);
-  if (!tex || tex->levels.empty() || tex->levels[0].w <= 0) return;
+  if (!tex || tex->levels.empty() || tex->levels[0].w <= 0) {
+    ts.recheck = true;
+    ts.last = now;
+    return;
+  }
   const Texture::Level &l = tex->levels[0];
   const int step = std::max(1, (std::max(l.w, l.h) + kMaxTextureSide - 1) / kMaxTextureSide);
   TexJob job;
@@ -1453,7 +1465,7 @@ void Link::Impl::compare_textures(double now) {
   for (auto &[name, ts] : textures) ts.live = false;
   RefCollector rc;
   for (auto &[key, ms] : materials)
-    if (MaterialPtr m = ms.ptr.lock()) m->reflect(rc);
+    if (MaterialPtr m = ms.ptr.lock(); m && m->live_link_token() == ms.identity) m->reflect(rc);
   for (const TextureRef &r : rc.refs) texture_key(r);
   for (auto it = paint_bursts.begin(); it != paint_bursts.end();) {
     if (now >= it->second.until) it = paint_bursts.erase(it);
@@ -1500,6 +1512,13 @@ void Link::Impl::tex_loop() {
       tex_pending.erase(it);
       tex_cancelled = false;
       tex_busy++;
+    }
+    if (job.bake_work) {
+      job.bake_work();
+      std::lock_guard<std::mutex> lock(tm);
+      --tex_busy;
+      tcv.notify_all();
+      continue;
     }
     const std::vector<uint32_t> px = png_pixels(job);
     uint64_t h = kFnvOffset ^ ((uint64_t)job.w << 32 | (uint32_t)job.h);
@@ -1725,25 +1744,12 @@ void Link::Impl::request_mesh(const std::vector<int> &to, bool all, GameObject &
 
 /* ------------------------------------------------------------ Messages */
 
-int Link::Impl::expired_key(const std::string &name) const {
-  int best = 0;  // (the smallest such key: two materials of one name - Undo, Play's restore - find theirs again the same way on every platform)
-  for (auto &[k, ms] : materials)
-    if (ms.ptr.expired() && ms.name == name && (!best || k < best)) best = k;
-  return best;
-}
-
 int Link::Impl::material_key_of(const MaterialPtr &m) {
-  auto it = material_key.find(m.get());
-  if (it != material_key.end() && materials[it->second].ptr.lock() == m) return it->second;
-  /* A material the scene replaced with a copy (undo, Stop, a reload) keeps its key: one gone, of the same name. */
-  int key = expired_key(m->name);
-  if (!key) key = next_material++;
-  if (it != material_key.end()) material_key.erase(it);
-  material_key[m.get()] = key;
-  MaterialSent &ms = materials[key];
-  ms.ptr = m;
-  ms.name = m->name;
-  return key;
+  const auto token = m->live_link_token();
+  auto cached = material_key.find(m.get());
+  if (cached != material_key.end() && materials.at(cached->second).identity != token)
+    material_key.erase(cached);
+  return artist126::material::bind_material_key(materials, material_key, next_material, m, token);
 }
 
 uint64_t Link::Impl::material_hash(int key, const MaterialPtr &m) {
@@ -1755,8 +1761,46 @@ uint64_t Link::Impl::material_hash(int key, const MaterialPtr &m) {
 }
 
 // Map keys reference the existing PNG stream. Never forward local paths in extension records.
+void Link::set_material_policy(std::function<std::string(const std::string &)> lookup) {
+  d_->policy = std::move(lookup);
+}
+
+bool Link::material_prompt(const std::string &id, artist126::material::EffectRevision &shown, int answer) {
+  if (id.empty() || !running() || !clients()) return false;
+  for (auto &[key, state] : d_->materials) {
+    if (state.identity != id || !state.fallback.asking) continue;
+    auto source = state.ptr.lock();
+    if (!source || source->live_link_token() != id || !d_->policy || d_->policy(id) != "ask") continue;
+    if (answer) {
+      if (!state.fallback.answer(shown, answer > 0)) return false;
+      d_->pending_surfaces = true;
+    } else shown = state.fallback.ticket;
+    return true;
+  }
+  return false;
+}
+
+void Link::material_policy_changed() { d_->pending_surfaces = true; }
+
 void Link::Impl::send_surfaces() {
   const auto change = stats.materials + stats.objects + built.load() + tex_sent.load();
+  std::string destinations, alpha_destinations;
+  for (const auto &peer : sessions.status()) {
+    if (!sessions.policy_material(peer.client, true)) continue;
+    const auto binding = std::to_string(peer.client) + "/" + peer.binding.scene + "/" +
+                         peer.binding.peer + "/" + peer.binding.session + ";";
+    destinations += binding;
+    if (sessions.policy_material(peer.client, true, true)) alpha_destinations += binding;
+  }
+  if (material_peers != destinations) {
+    material_peers = destinations;
+    pending_surfaces = true;
+    for (auto &[key, state] : materials) {
+      if (!state.fallback.ticket.source_revision) continue;
+      if (auto source = state.ptr.lock())
+        state.fallback.refresh(*source, state.identity, state.hash, {}, {});
+    }
+  }
   if ((!pending_surfaces && change == surface_change) || !sessions.wants_materials()) return;
   // Order descriptors after the matching legacy geometry and texture messages. Never wait on either worker.
   {
@@ -1768,14 +1812,84 @@ void Link::Impl::send_surfaces() {
     if (tex_busy || !tex_order.empty()) return;
   }
   pending_surfaces = true;
+  bool waiting = false;
   int budget = 32;
   for (const auto &[id, object] : sent) {
     if (object.kind != "mesh") continue;
     for (size_t slot = 0; slot < object.materials.size(); ++slot) {
       const int key = object.materials[slot];
-      const auto &state = materials.at(key);
-      const auto m = state.ptr.lock();
-      if (!m || m->surface < 0 || m->surface > 2 || m->mapping || m->procedural || m->axis_mode) continue;
+      auto &state = materials.at(key);
+      auto m = state.ptr.lock();
+      if (!m || m->live_link_token() != state.identity) continue;
+      const bool needs_alpha = !m->opaque() || m->alpha != 1;
+      int baked_key = 0;
+      uint64_t variant = 0;
+      using namespace artist126::material;
+      if (state.fallback.ticket.source_revision && (!unsupported_effects(*m) || destinations.empty()))
+        state.fallback.refresh(*m, state.identity, state.hash, {}, {});
+      if (policy && unsupported_effects(*m)) {
+        if (destinations.empty()) continue;
+        auto &fallback = state.fallback;
+        const auto preference = policy(state.identity);
+        // Checker and noise use the material colors. Grid modes supply their own image.
+        const auto &audience = needs_alpha && m->procedural && preference != "editable"
+                                   ? alpha_destinations : destinations;
+        auto choice = fallback.refresh(*m, state.identity, state.hash, preference, audience);
+        if ((choice.action == EffectAction::Ask || choice.action == EffectAction::Bake) &&
+            !can_bake_uv(*m)) {
+          fallback.asking = false;
+          continue;
+        }
+        variant = fallback.ticket.source_revision;
+        if (choice.action == EffectAction::Ask || choice.action == EffectAction::KeepPrevious) continue;
+        if (choice.action == EffectAction::Bake) {
+          if (!fallback.texture && fallback.finish()) {
+            fallback.texture = next_texture++;
+            state.baked_clients.clear();
+          }
+          if (!fallback.texture) {
+            if (fallback.pending.valid()) {
+              waiting = true;
+              continue;
+            }
+            auto enqueue = [&](std::function<void()> work) {
+              std::lock_guard<std::mutex> lock(tm);
+              const int job_key = -key;
+              if (!tex_pending.count(job_key)) tex_order.push_back(job_key);
+              tex_pending[job_key].bake_work = std::move(work);
+              tcv.notify_all();
+            };
+            const bool started = fallback.start(*m, enqueue, [](const ll125::BakedTexture &texture) {
+              TexJob temp;
+              temp.w = temp.h = texture.size;
+              temp.pxf.reserve(texture.pixels.size());
+              for (int y = temp.h; y-- > 0;) {
+                auto begin = texture.pixels.begin() + y * temp.w;
+                temp.pxf.insert(temp.pxf.end(), begin, begin + temp.w);
+              }
+              const auto pixels = png_pixels(temp);
+              return encode_png(pixels.data(), temp.w, temp.h, temp.w, true);
+            });
+            if (started) {
+              waiting = true;
+              if (!--budget) return;
+            }
+            continue;
+          }
+          baked_key = fallback.texture;
+        }
+        if (choice.action == EffectAction::ClosestNative || baked_key) {
+          auto native = closest_native_surface(*m);
+          if (!native) continue;
+          m = std::make_shared<Material>(std::move(*native));
+          if (baked_key) {
+            m->base_color = Vec3(1);
+            m->alpha = 1;
+            m->tiling = Vec3(1);
+            m->offset = Vec3(0);
+          }
+        }
+      } else if (!valid_surface_source(*m) || m->mapping || m->procedural || m->axis_mode) continue;
       struct Map {
         const TextureRef &ref;
         const char *label, *name, *channel;
@@ -1787,11 +1901,12 @@ void Link::Impl::send_surfaces() {
           {m->roughness_map, "Roughness Map", "Roughness", "roughness"},
           {m->normal_map, "Normal Map", "Normal", "normal"},
           {m->emission_map, "Emission Map", "Emission", "emission"}};
-      uint64_t hash = state.hash ^ object.mesh.topology ^ (object.mesh.uid * 1099511628211ull);
+      maps[0].texture = baked_key;
+      uint64_t hash = state.hash ^ (variant * 1099511628211ull) ^ object.mesh.topology ^ (object.mesh.uid * 1099511628211ull);
       bool available = true;
       for (auto &map : maps) {
         if (map.ref.empty()) continue;
-        auto found = textures.find(map.ref.path + (map.ref.non_color ? "|data" : "|color"));
+        auto found = textures.find(artist126::material::map_key(map.ref.path, map.ref.non_color));
         if (found == textures.end() || !found->second.stamp) {
           available = false;
           break;
@@ -1800,6 +1915,15 @@ void Link::Impl::send_surfaces() {
         hash = (hash ^ found->second.stamp) * 1099511628211ull;
       }
       if (!available) continue;
+      std::function<void(int)> before;
+      if (variant) before = [&](int client) {
+        if (!baked_key || !state.baked_clients.insert(client).second) return;
+        JsonWriter image;
+        image.obj().key("t").str("texture").key("key").integer(baked_key)
+            .key("name").str("Baked Base Color").key("width").integer(256).key("height").integer(256)
+            .key("non_color").boolean(false).key("hash").str(strprintf("%016llx", (unsigned long long)state.fallback.hash)).end();
+        server.send_to(client, image.out, *state.fallback.images.saved(), ckey(uint64_t(baked_key), kTexture));
+      };
       const bool queued = sessions.material(server, id, int(slot), key, hash, [&](bool godot) {
         JsonWriter w;
         auto uv = [&] {
@@ -1857,11 +1981,11 @@ void Link::Impl::send_surfaces() {
         if (!maps[2].texture) scalar("Roughness", m->roughness);
         if (!maps[4].texture) color("Emission", m->emission);
         return w.end().end().end().end().out;
-      });
+      }, before, baked_key && needs_alpha);
       if (queued && !--budget) return;
     }
   }
-  pending_surfaces = false;
+  pending_surfaces = waiting;
   surface_change = change;
 }
 
@@ -1875,7 +1999,17 @@ void Link::Impl::send_material(const std::vector<int> &to, bool all, int key, co
   MapCollector maps(w, [&](const TextureRef &t) { return texture_key(t); });
   m->reflect(maps);
   w.end().end();
-  send(to, all, w, ckey((uint64_t)key, kMaterial));
+  if (policy && artist126::material::unsupported_effects(*m)) {
+    auto recipients = to;
+    if (all) for (int client : server.ready_clients())
+      if (std::find(recipients.begin(), recipients.end(), client) == recipients.end()) recipients.push_back(client);
+    recipients.erase(std::remove_if(recipients.begin(), recipients.end(), [&](int client) {
+      const bool alpha = m->procedural && (!m->opaque() || m->alpha != 1) &&
+                         policy(std::string(m->live_link_token())) != "editable";
+      return sessions.policy_material(client, false, alpha);
+    }), recipients.end());
+    if (!recipients.empty()) send(recipients, false, w, ckey((uint64_t)key, kMaterial));
+  } else send(to, all, w, ckey((uint64_t)key, kMaterial));
   stats.materials++;
 }
 
@@ -2130,11 +2264,14 @@ void Link::Impl::sync(Scene &scene, const std::vector<int> &fresh) {
     index_skin(skinned, g);
     Sent s = capture(g);
     s.collider = collider_present(g, true);
+    const Mesh *m = s.kind == "mesh" ? g.evaluated_mesh(0) : nullptr;
+    if (!artist126::material::transferable(g.mesh_renderer()) ||
+        (m && (g.get<Blockout>() || g.get<BlockoutBaked>()) &&
+         !artist126::material::valid_blockout_surface(m, g.mesh_renderer()))) return;
     materials_of(g, fresh, false, s.materials, false, !others);
     send_object(fresh, false, g, s);
     if (g.light()) send_light(fresh, false, g);
     if (g.camera()) send_camera(fresh, false, g);
-    const Mesh *m = s.kind == "mesh" ? g.evaluated_mesh(0) : nullptr;
     s.mesh = stamp_of(m);
     const Rig sync_rig = m ? rig_of(g) : Rig{};
     const bool valid_rest = !sync_rig.on() || (mesh126::valid_geometry(*sync_rig.base) &&
@@ -2234,9 +2371,22 @@ void Link::Impl::compare_mesh(GameObject &g, Sent &s) {
 
 /* Sends what changed about one object; true when it is a bone that moved (its rig's pose is sent once, after). */
 bool Link::Impl::compare_object(GameObject &g) {
-  Sent now = capture(g);
-  materials_of(g, {}, true, now.materials, true, true);
   auto it = sent.find(g.id);
+  const auto *renderer = g.mesh_renderer();
+  Sent now = capture(g);
+  // Validate before publishing even the slot array. Keep the previous snapshot until repaired.
+  bool valid = artist126::material::transferable(renderer);
+  if (valid && now.kind == "mesh" && (g.get<Blockout>() || g.get<BlockoutBaked>())) {
+    const auto *mesh = g.evaluated_mesh(0);
+    if (!renderer || it == sent.end() || it->second.materials.size() != renderer->materials.size() ||
+        !(it->second.mesh == stamp_of(mesh)) || mesh_event != mesh126::Event::Edit || released == g.id)
+      valid = artist126::material::valid_blockout_surface(mesh, renderer);
+  }
+  if (!valid) {
+    if (it != sent.end()) it->second.seen = true;
+    return false;
+  }
+  materials_of(g, {}, true, now.materials, true, true);
   if (it == sent.end() || !it->second.structure_equal(now)) {
     now.collider = collider_present(g, true);
     send_object({}, true, g, now);
@@ -2324,7 +2474,9 @@ void Link::Impl::compare(Scene &scene, double now) {
     if (g.get<Armature>()) armatures.push_back(&g);
     index_skin(skinned, g);
     const bool bone_moved = compare_object(g);
-    const uint64_t arm = sent[g.id].armature;
+    auto object = sent.find(g.id);
+    if (object == sent.end()) return;
+    const uint64_t arm = object->second.armature;
     if (!arm) return;
     bones[arm].push_back(&g);
     if (bone_moved && std::find(moved.begin(), moved.end(), arm) == moved.end()) moved.push_back(arm);
@@ -2735,6 +2887,7 @@ bool Link::start(int port, std::string *error) {
   if (!d_->server.start(port, error)) return false;
   d_->sent.clear();
   d_->materials.clear();
+  d_->material_peers.clear();
   d_->material_key.clear();
   d_->textures.clear(), d_->tex_hash_sent.clear(), d_->next_texture = 1;  // (round 377: a new session's own)
   d_->paint_bursts.clear();
@@ -2752,6 +2905,8 @@ void Link::stop() {
   d_->active = d_->editing = d_->released = 0;
   d_->senders.clear();
   d_->sessions.clear();
+  d_->materials.clear();
+  d_->material_key.clear();
   d_->skin_caps.clear();
   d_->volume_inputs = {};
   d_->stats.volume_peers = d_->stats.volume_pending = 0;
@@ -3021,13 +3176,15 @@ void Link::tick(Scene &scene, bool playing, double now_s, const LightingData *li
     d_->session_scene = identity;
     d_->session_scope = scope;
   }
-  auto negotiate = [&](int client) {
+  std::vector<std::pair<int, std::string>> announcements;
+  auto negotiate = [&](int client, bool defer = false) {
     const auto line = d_->sessions.observe(client, d_->server.client_hello(client), scope);
     if (!line.empty()) {
       d_->lanes.erase(client);
       d_->server.reset_lines(client);
       d_->pending_surfaces = true;
-      d_->server.send_to(client, line);
+      if (defer) announcements.emplace_back(client, line);
+      else d_->server.send_to(client, line);
       d_->lighting_dirty = true;
     }
   };
@@ -3069,10 +3226,12 @@ void Link::tick(Scene &scene, bool playing, double now_s, const LightingData *li
     d_->released = 0;
   }
   if (!fresh.empty()) {
-    // Announce after the legacy snapshot. A late hello takes the ready path next tick.
+    // Respect an offered material policy during sync, preserving the legacy handshake order.
+    // A silent client still receives legacy data and a late hello is observed next tick.
+    for (int client : fresh) negotiate(client, true);
     d_->collect_lighting = true;
     d_->sync(scene, fresh);
-    for (int client : fresh) negotiate(client);
+    for (const auto &[client, line] : announcements) d_->server.send_to(client, line);
     for (int client : fresh) d_->senders.at(client).volumes.scene(scene_identity ? scene_identity : scene.serial);
   }
   for (const auto &entry : d_->senders) {

@@ -3,6 +3,7 @@
 // Project (Blender: File/Asset Browser), Console (Blender: Info editor),
 // Profiler (Blender: Statistics overlay / --debug timings).
 #include "editor.h"
+#include "materialwire.h"
 #include "artist126/components/a126_components_picker.h"
 #include "ac123/inspector.h"
 #include "../core/edit_epoch.h"
@@ -3988,6 +3989,35 @@ void Editor::draw_material_fields(ui::Layout &lay, const MaterialPtr &m, const s
     u.tooltip("Unity's multi-object editing for materials (task 0147): a toon field reaches the toon materials among them, an\n"
               "axis field the axis ones, Shading Model all of them. A dash: their values differ; what you type lands on all.\n"
               "+=0.1 or *=2 changes each from its own value. Console: matset <Field> <value>.");
+  }
+  if (!many && m->live_link_token().empty()) {
+    u.label(lay.row(), "Live Link paused for conflicting material IDs", u.theme.warning);
+  } else if (!many && artist126::material::unsupported_effects(*m)) {
+    using namespace artist126::material;
+    using artist126::settings::Scope;
+    const std::string id(m->live_link_token());
+    const auto preference = artist_project_.get(Scope::Material, id, "unsupported");
+    int pick = preference == "ask" ? 1 : preference == "editable" ? 2 : 0;
+    const char *labels[] = {"Auto Bake", "Ask", "Closest Native"};
+    u.label(lay.row(), "Live Link unsupported effects", u.theme.accent);
+    if (u.combo(u.id("material_fallback"), lay.row(), pick, labels, 3)) {
+      if (!edit_artist_setting(Scope::Material, id, "unsupported", std::string(unsupported_effect_options[pick].setting)))
+        Log::error("Could not save the Live Link material setting.");
+      else if (livelink_) livelink_->material_policy_changed();
+    }
+    EffectRevision shown;
+    if (pick == 1 && livelink_ && livelink_->material_prompt(id, shown)) {
+      u.push_id(shown.binding_generation);
+      u.push_id(shown.source_revision);
+      if (u.button(lay.row(), "Bake for Live Link")) livelink_->material_prompt(id, shown, 1);
+      if (u.button(lay.row(), "Cancel Bake")) livelink_->material_prompt(id, shown, -1);
+      u.pop_id();
+      u.pop_id();
+    }
+    const auto preview = decide_effects(*m, true, unsupported_effect_options[pick].setting, {id, 1, 1});
+    if ((preview.action == EffectAction::Bake || preview.action == EffectAction::Ask) && !can_bake_uv(*m))
+      u.label(lay.row(), "This effect needs a custom bake. Choose Closest Native to transfer.", u.theme.warning);
+    else if (!preview.limitation.empty()) u.label(lay.row(), preview.limitation, u.theme.warning);
   }
   const std::string note = volume_mesh_note(m);
   if (!note.empty()) {

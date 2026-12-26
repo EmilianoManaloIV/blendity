@@ -2275,7 +2275,7 @@ void preload_material_assets(const std::vector<std::string> &paths);
  * written over a file that has appeared at its path (a Unity package imported again): it is not. */
 using ForeignMaterialLoader = std::function<bool(const std::string &text, const std::string &path, Material &m)>;
 void set_foreign_material_loader(ForeignMaterialLoader loader, std::function<bool(const std::string &text)> is_foreign = {});
-MaterialPtr create_material_asset(const Material &src, const std::string &path);  // writes it, returns the shared instance
+MaterialPtr create_material_asset(const Material &src, const std::string &path, bool promote_inline = false);  // writes it, returns the shared instance
 // Resolve a historical scene copy through moves and deletions since its creation.
 std::string material_history_path(const Material &m);
 // Explicit Refresh updates clean native materials in place and reports their previous version for Undo copies.

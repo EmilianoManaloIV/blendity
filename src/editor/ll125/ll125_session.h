@@ -40,10 +40,12 @@ class Sessions {
   bool receive(int client, const std::string &line);
   int origin(const GameObject &object);
   bool wants_materials() const;
+  bool policy_material(int client, bool active_only, bool alpha = false) const;
   bool resume_descriptors();
   void removed(uint64_t owner);
   bool material(net::Server &server, uint64_t owner, int slot, int key, uint64_t hash,
-                const std::function<std::string(bool)> &fields);
+                const std::function<std::string(bool)> &fields, const std::function<void(int)> &before = {},
+                bool alpha = false);
   std::string observe(int client, const std::string &hello, const std::string &scene);
   bool allows(int client, const Binding &binding, const std::string &feature, int version) const;
   const Binding *binding(int client) const;
