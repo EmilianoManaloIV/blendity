@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 void test_a126_image_inspect();
+void test_a126_image_resolution();
 
 void test_a126_image() {
   test_a126_image_inspect();
+  test_a126_image_resolution();
 }
