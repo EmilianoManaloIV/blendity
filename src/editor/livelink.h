@@ -89,6 +89,9 @@ class Link {
   size_t queued_meshes_for_test() const;
   bool capture_meshes_idle() const;  // Diagnostic snapshot, editor thread.
 
+  // Frozen diagnostic only. Resolve an already sent single default slot without allocating a key.
+  int capture_default_slot(uint64_t owner, uint64_t &stamp) const;
+
   struct Impl;
 
  private:
