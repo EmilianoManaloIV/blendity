@@ -143,11 +143,15 @@ namespace Blendity.LiveLink
             SaveMesh(row);
         }
 
-        // Unity can mark its built-in inspector scripts dirty. Only skip these script
-        // resources, never project scripts, unknown objects or the rest of the scan.
-        static bool IsDefaultEditorScript(UnityEngine.Object obj) =>
-            obj.GetType() == typeof(MonoScript) && obj.hideFlags == HideFlags.HideAndDontSave &&
-            string.Equals(AssetDatabase.GetAssetPath(obj), "Library/unity default resources", StringComparison.Ordinal);
+        // Built-in script metadata and 2D pixel data have no mesh reference slot.
+        // Do not infer that from a resource name, a base class or a path alone.
+        static bool IsDefaultLeaf(UnityEngine.Object obj)
+        {
+            var type = obj.GetType();
+            return (type == typeof(MonoScript) || type == typeof(Texture2D)) &&
+                obj.hideFlags == HideFlags.HideAndDontSave &&
+                string.Equals(AssetDatabase.GetAssetPath(obj), "Library/unity default resources", StringComparison.Ordinal);
+        }
 
         static bool Unused(NativeMesh row)
         {
@@ -166,7 +170,7 @@ namespace Blendity.LiveLink
                 return false;
             foreach (var obj in Resources.FindObjectsOfTypeAll<UnityEngine.Object>())
                 if (obj && EditorUtility.IsPersistent(obj) && EditorUtility.IsDirty(obj) &&
-                    !IsDefaultEditorScript(obj)) return false;
+                    !IsDefaultLeaf(obj)) return false;
             foreach (string path in AssetDatabase.GetAllAssetPaths())
             {
                 if (path == row.Path || AssetDatabase.IsValidFolder(path) ||
