@@ -124,7 +124,7 @@ def start(root, exe, frames=30000):
         watchdog = Timer(budget, process.kill)
         try:
             watchdog.start()
-            deadline = time.monotonic() + min(60, budget)
+            deadline = time.monotonic() + min(180, budget)
             while process.poll() is None and time.monotonic() < deadline:
                 scope = _scope(root)
                 if scope:
