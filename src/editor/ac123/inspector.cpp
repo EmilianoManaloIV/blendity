@@ -450,7 +450,14 @@ void draw_inspector(Editor &editor, ui::Context &u, ui::Layout &lay, uint64_t ow
       u.redraw = true;
     }
     if (enabled_body(object)) moving_preset(u, lay, c.options);
-    u.toggle_row(lay.row(), "Automatic refit preview", c.auto_refit);
+    if (!saved) u.toggle_row(lay.row(), "Automatic refit preview", c.auto_refit);
+    else {
+      const char *timings[] = {"Adaptive", "Continuous", "Manual"};
+      int timing = std::clamp(saved->collision_timing, 0, 2);
+      if (u.combo(u.id("timing"), field(u, lay, "Collision updates"), timing, timings, 3) &&
+          c.set_timing(editor, owner, timing)) return;
+      if (timing == 2) message(u, lay, c.collision_stale(owner) ? "Outdated. Regenerate and Apply." : "Manual. Regenerate after editing.");
+    }
     const bool valid = draw_settings(u, lay, c.options);
     const bool stairs = c.options.preset == static_cast<int>(ProfileId::Stairs);
     if (stairs) {
@@ -474,7 +481,7 @@ void draw_inspector(Editor &editor, ui::Context &u, ui::Layout &lay, uint64_t ow
         }
         c.status = error.empty() ? "Mesh collision is already active." : error;
       }
-    } else if (valid && u.button(lay.row(), "Generate Preview")) {
+    } else if (valid && u.button(lay.row(), saved && saved->collision_timing == 2 ? "Regenerate" : "Generate Preview")) {
       index = 1;
       c.preview(editor, owner);
     }

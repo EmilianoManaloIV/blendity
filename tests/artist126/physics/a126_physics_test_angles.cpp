@@ -113,9 +113,11 @@ void check_ramp(bool reflected, bool triangles, float pitch) {
 }  // namespace
 
 void test_a126_physics_stairs();
+void test_a126_physics_timing();
 
 void test_a126_physics() {
   test_a126_physics_stairs();
+  test_a126_physics_timing();
 
   test("angled fits: pitched ramp clearance survives mirrored objects and triangulation", [] {
     check_ramp(false, false, kPi / 6);
