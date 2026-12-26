@@ -247,9 +247,12 @@ struct FGameplayWindow
     bool Healthy = true;
     int32 WireGeneration = 0;
     std::string AlarmState;
+    int32 InitialPort = 0;
+    TWeakObjectPtr<AActor> LastSpawn;
 
     void Spawned(AActor* Actor)
     {
+        LastSpawn = Actor;
         if (auto* G = Cast<ABlendityVolumeGroup>(Actor)) {
             if (G->HasActorBegunPlay() || Sink->Source.IsValid()) Healthy = false;
             Sink->Listen(G);
@@ -308,6 +311,25 @@ struct FGameplayWindow
         if (!Healthy || !Subscription.IsValid()) return;
         Log += FString::Printf(TEXT("game-%s %d %d %d %u %u %d\n"), What, Generation, Value, Frame,
             Game.GetTestWorld()->GetUniqueID(), Sink->GetUniqueID(), int32(Sink->Listening()));
+    }
+
+    // Exercise the actual pre-spawn subscription while no alarm exists.
+    // A handle alone stays valid even if its delegate was removed.
+    bool Watch(int32 Count)
+    {
+        if (!Healthy || !Subscription.IsValid() || !Pawn.IsValid()) return false;
+        auto* World = Game.GetTestWorld();
+        if (!Pawn->IsPhysicsStateCreated() || !World->HasBegunPlay() ||
+            Sink->Source.IsValid() || !AlarmState.empty()) return false;
+        LastSpawn.Reset();
+        auto* Witness = World->SpawnActor<AActor>();
+        if (!Witness || LastSpawn.Get() != Witness || !Witness->Destroy() || !Advance()) return false;
+        TActorIterator<ABlendityVolumeGroup> Existing(World);
+        if (Existing || !Healthy || Sink->Source.IsValid() || !Pawn.IsValid()) return false;
+        Log += FString::Printf(TEXT("game-watch %d %d %d %u %u %llu %s\n"),
+            WireGeneration, Count, InitialPort, World->GetUniqueID(), Sink->GetUniqueID(),
+            (unsigned long long)RuntimeFrame, *Pawn->GetOwner()->GetName());
+        return true;
     }
 
     // Called synchronously by the disposable client after each native
@@ -372,10 +394,13 @@ struct FGameplayWindow
                     if (!Current->PinEffect(Effect.ProfileId)) return false;
                     Pins = Current->PinnedEffects;
                 } else Current->PinnedEffects = Pins;
+                Log += FString::Printf(TEXT("game-bind %d %d %u %u %s %s\n"), WireGeneration,
+                    Count, Current->GetUniqueID(), Sink->GetUniqueID(), *Current->GroupId, *Effect.ProfileId);
                 Current->FinishSpawning(FTransform::Identity);
                 if (Current->Effects.Num() != 1 || !Current->IsEffectBound(Current->Effects[0])) return false;
             }
         } else if (Current || Volumes.has_pending() || Volumes.retired.count("101")) return false;
+        if (!Current && !Watch(Count)) return false;
         if (Current && (!Current->HasActorBegunPlay() || !Sink->Listening())) return false;
         if (Current) {
             // Tick the real group between frames, including transient states.
@@ -791,6 +816,10 @@ static FAutoConsoleCommand HubObserve(TEXT("Blendity.ObserveHub"),TEXT("Isolated
             HubVolumes::Gameplay->Healthy = HubVolumes::Gameplay->Start();
         }
         HubVolumes::Gameplay->WireGeneration = Generation;
+        if (Generation == 1) {
+            HubVolumes::Gameplay->InitialPort = FCString::Atoi(*Port);
+            HubVolumes::Gameplay->Healthy = HubVolumes::Gameplay->Watch(0);
+        }
         HubVolumes::Gameplay->Mark(TEXT("open"), Generation, FCString::Atoi(*Port));
     }
     if (Supplement && (Case == TEXT("mixed") || Case == TEXT("freight") || Case == TEXT("controls") ||

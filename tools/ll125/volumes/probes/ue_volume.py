@@ -348,12 +348,42 @@ def gameplay_window(case, step, rows, generation, session, previous):
     wire_window = step in (1, 7)
     last_pump = None
     floor = previous["messages"] if previous else 0
+    watched = step == 1 and lines[0][0] == "game-watch"
+    if watched:
+        markers = [n for p, n in session["sync"]]
+        require(all(p == port and 0 < n <= count for p, n in session["sync"]) and
+                markers == sorted(set(markers)), "stale initial gameplay sync")
+    binding = activation = callback_frame = None
     for index, r in enumerate(lines):
         kind = r[0]
+        if callback_frame is not None and kind != "game-event":
+            # Receive advances the world within a pump. Only Tick advances
+            # the sink frame, immediately before a pump or ready receipt.
+            require(kind in ("game-wire", "game-pump", "game-ready") and
+                    callback_frame == frame + int(kind != "game-wire"), "misordered gameplay callback")
+            callback_frame = None
+        if binding and receiver is None:
+            require(kind in ("game-event", "game-wire"), "interrupted gameplay binding")
         if kind in ("game-open", "game-closed", "game-pump", "game-pending", "game-seal"):
             require(len(r) == 7 and r[4:6] == identity, "gameplay listener changed")
             require(r[6] == str(int(step != 1 or receiver is not None)), "lost gameplay binding")
-        if kind == "game-closed":
+        if kind == "game-watch":
+            # Count zero brackets connection. Every subsequent witness pairs
+            # with exactly one inactive apply, including any initial marker.
+            require(watched and receiver is None and len(r) == 8 and
+                    r[1:6] == ["1", str(wire_count + int(opened)), str(port), *identity] and
+                    int(r[6]) > completed_frame and r[7] == lines[0][7] and
+                    index + 1 < len(lines) and
+                    ((index == 0 and lines[1][0] == "game-open") or
+                     (opened and lines[index+1][0] == "game-wire" and lines[index+1][4:5] == ["0"])),
+                    "missing or stale gameplay watch")
+            completed_frame = int(r[6])
+        elif kind == "game-bind":
+            require(watched and opened and receiver is None and len(r) == 7 and
+                    r[1:3] == ["1", str(wire_count+1)] and int(r[3]) > 0 and
+                    r[4:] == [identity[1], group, profile], "wrong gameplay binding")
+            binding = r[3]
+        elif kind == "game-closed":
             require(step == 7 and not closed and not opened and last_pump is not None and
                     r[1:4] == ["1", str(previous["port"]), str(frame)], "gameplay closure")
             closed = True
@@ -368,15 +398,20 @@ def gameplay_window(case, step, rows, generation, session, previous):
                     "missing or stale gameplay apply")
             sync_end = [port, wire_count] in session["sync"]
             require(r[3] == str(int(sync_end)), "gameplay sync marker")
-            require(not sync_end or receiver is not None, "late gameplay activation")
+            if sync_end and receiver is None:
+                require(watched and r[4] == "0", "late gameplay activation")
             if r[4] != "0":
+                if receiver is None:
+                    require(not watched or binding == r[4], "missing gameplay binding")
+                    activation = wire_count
                 require(int(r[4]) > 0 and (receiver is None or receiver == r[4]),
                         "gameplay receiver replaced")
                 require(int(r[6]) > completed_frame, "missing or repeated gameplay tick")
                 completed_frame = int(r[6])
                 receiver = r[4]
             else:
-                require(receiver is None and not sync_end and r[6] == "0", "missing receiver during sync")
+                require(receiver is None and binding is None and r[6] == "0" and
+                        (not watched or lines[index-1][0] == "game-watch"), "missing receiver during sync")
         elif kind == "game-pending":
             frame += 1
             require(step in (1, 7) and opened and not wire_count and last_pump is None and
@@ -404,9 +439,15 @@ def gameplay_window(case, step, rows, generation, session, previous):
             require(attached and not ready and len(r) == 8 and
                     r[1:7] == [str(step), group, *flags, str(frame)] and
                     (not previous or previous["actor"] == r[7]), "gameplay snapshot")
+            require(not watched or r[7] == lines[0][7], "gameplay watch target changed")
             actor, ready = r[7], True
         elif kind == "game-event":
             require(not ready and len(r) == 7, "unbracketed gameplay callback")
+            if watched:
+                require(binding and callback_frame in (None, int(r[1])) and
+                        r[2] in ("Enter", "Stay", "Exit", "Cancel") and
+                        r[3:6] == [group, lines[0][7], profile], "stale gameplay callback")
+                callback_frame = int(r[1])
             events.append(r[2])
         elif kind == "game-site":
             require(ready and not retired and not site and
@@ -428,7 +469,7 @@ def gameplay_window(case, step, rows, generation, session, previous):
                 1 <= controls[0][0] <= 3 and 4 <= controls[1][0] <= 6, "gameplay positive control")
     return dict(identity=identity, frame=frame, generation=generation, port=port,
                 step=step, actor=actor, events=events, messages=count, receiver=receiver,
-                completed_frame=completed_frame)
+                completed_frame=completed_frame, watched=watched, activation=activation)
 
 
 class Journal:
@@ -526,6 +567,10 @@ class Journal:
                     if data is None:
                         data = {}
                         records.append(("events", data))
+                    if self.gameplay["watched"]:
+                        session["gameplayWindow"] = dict(
+                            watchedBeforeConnect=True, alarmFirstBound=self.gameplay["activation"],
+                            syncEnds=[n for p, n in session["sync"] if p == session["port"]])
                     data.update(syncObserved=True, syncEvents=self.gameplay["events"])
                 if self.gameplay["events"]:
                     records.append(("gaps", dict(reason="Unexpected gameplay callback during apply")))
