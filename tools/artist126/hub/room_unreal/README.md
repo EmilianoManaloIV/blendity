@@ -36,12 +36,12 @@ A receipt detects accidental drift. Credit only a witnessed live run on the reco
 
 Round 1307 requires a fresh stage and editor build. Each snapshot records the GUID of the sole transient sky in the current receiver's `environment_0` group as `environment`. The probe requires that exact actor in the editor world, separate from the legacy sky. Its first weak reference must expire on reconnect. The replacement must survive stair deletion. Any unmatched actor still fails the trial, including another sky. Older captures lack this evidence and cannot qualify.
 
-## Opt-in level persistence (1312)
+## Opt-in scene bake and level persistence (1312, 1314)
 
-For the Hub only, reserve the same slots as above. Use a fresh path outside all projects and a fresh editor build. Set $ue, $editor, $sender and $p as above. Do not open this staged plugin in another project. Leave earlier trials intact.
+Use a joined checkout containing the round 1313 Unreal bridge and 1314 probe. For the Hub only, reserve the same slots as above. Use a fresh path outside all projects and a fresh editor build. Set $ue, $editor, $sender and $p as above. Do not open this staged plugin in another project. Leave earlier trials intact.
 
 ```powershell
-$t = 'D:/scratch/room1312-01'
+$t = 'D:/scratch/room1314-01'
 py -B $p stage $t
 if ($LASTEXITCODE) { throw 'stage failed' }
 & "$ue/Build/BatchFiles/Build.bat" LobbyEditor Win64 Development "-Project=$t/Live/Lobby.uproject" -WaitMutex -NoHotReload
@@ -52,8 +52,10 @@ py -B $p verify $t --sender $sender --editor $editor --persist
 if ($LASTEXITCODE) { throw 'offline verification failed' }
 ```
 
-Staging and verify never launch an editor. Without --persist the runner checks only the three live snapshots. The opt-in run starts on a new blank editor level, performs the original missing, restored and deleted observations, then calls Unreal SaveMap for /Game/Room1312. A successful save records the trial token in saved.txt. After both senders and the first editor exit and live verification passes, the runner opens Live/Content/Room1312.umap in the same Lobby project with separate preferences. The offline module skips client tick and connection requests. It reads level actors and native assets without using the live applier or replaying messages.
+Staging and verify never launch an editor. Without --persist the runner checks only the three live snapshots. The opt-in run creates and saves a blank /Game/Room1312 level before connecting. After the missing, restored and deleted observations it calls the same BakeScene operation as **Bake Scene Assets and Disconnect**. The bridge writes generated assets under /Game/Blendity. The probe records baked.json after disconnect, saves the level and records the trial token in saved.txt. A refused bake must stop the trial. Inspect Live/Saved/Logs/Lobby.log for the reported reason.
 
-Keep receipt.json, the three live captures, saved.txt, the map, offline.json, offline-receipt.json, offline.log and Live/Saved/Logs/RoomOffline.log. The offline receipt binds the map and original receipt before reopen and the new capture after exit. Use verify without --persist to isolate live failures. Inspect offline extras for invalid components and unexpected meshes. An empty items array fails even if the map saved successfully. Owner 12 and slot 4 on mesh 10 must be absent. The baked stair on mesh 20 stays. Surviving tags, actor GUIDs, labels, parents, positions, UV0, per-slot material paths, colors and supported BGRA8 maps must survive. A changed material path or unsupported pixel format blocks credit. This check does not qualify offline lighting or camera components.
+After both senders and the first editor exit, the runner validates live evidence and the baked assets. It opens Live/Content/Room1312.umap in the same Lobby project with separate preferences. The offline module skips client tick and connection requests. It reads level actors and native assets without the live applier or replaying messages.
 
-The current bridge spawns transient actors and creates transient meshes and dynamic materials (BlendityLinkApplier.cpp). Expect lost owners on ordinary save until verified otherwise. Copy selected mesh in LinkStaticAssets.cpp needs pre-saved materials and creates a separate actor. The probe never substitutes those copies or synthesizes assets. Report the live and offline results separately to the receiver owner.
+Keep receipt.json, all three live captures, baked.json, saved.txt, Live/Content, offline.json, offline-receipt.json, offline.log and Live/Saved/Logs/RoomOffline.log. The offline receipt binds the level, original receipt, generated packages and baked snapshot before reopen and the offline capture after exit. Use verify without --persist to isolate live failures. Keep the earlier UE P1 failure intact. That trial saved previews directly and lost all nine owners.
+
+Compare 2.json, baked.json and offline.json. Owner 12 and slot 4 on mesh 10 must disappear. The baked stair on mesh 20 stays. Expect the same nine owner tags, GUIDs, labels and parents throughout. The two camera actors must keep their GUIDs and remain attached to owners 40 and 41. No other generated helpers may survive. Check extras for invalid components or leaked helpers. The probe maps live materials to baked packages by owner and slot, checks shared bindings and independently compares native positions, UV0, color and BGRA8 pixels with the source. Mesh, material and texture package paths must remain stable across reopen. This check does not qualify offline lighting, camera component details or rendering.

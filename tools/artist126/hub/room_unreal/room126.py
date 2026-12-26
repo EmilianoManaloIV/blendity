@@ -194,16 +194,33 @@ def check(source, receipt, reports):
 
 MAP = "/Game/Room1312"
 LEVEL = "Live/Content/Room1312.umap"
+ASSETS = "Live/Content/Blendity"
 
 
-def check_offline(source, receipt, final, proof, report):
+def asset_file(path):
+    match = re.fullmatch(r"/Game/Blendity/((?:[A-Za-z0-9_]+/)*([A-Za-z0-9_]+))\.\2", path)
+    require(match, f"invalid durable asset {path}")
+    return f"{ASSETS}/{match[1]}.uasset"
+
+
+def check_offline(source, receipt, final, proof, report, baked):
     pid = proof["pid"]
     require(proof["run"] == receipt["run"] == report["run"] and
             report["pid"] == pid > 0 and pid != receipt["pid"] and
             all(pid != r["sender"] for r in receipt["connections"]) and
             report["map"] == MAP and report["connections"] == report["messages"] == 0,
             "wrong offline session")
-    require(report["extras"] == [], "unexpected offline actors or invalid components")
+    require(baked["run"] == receipt["run"] and baked["pid"] == receipt["pid"] and
+            baked["map"] == MAP and baked["connections"] == 2 and
+            baked["messages"] == final["messages"], "wrong bake session")
+    require(not (Counter(report["background"]) - Counter(baked["background"])), "unexpected offline helper")
+    expected = durable(source, final, baked)
+    require(durable(source, final, report) == expected, "changed durable binding or mesh")
+
+
+def durable(source, final, report):
+    require(report["extras"] == [], "unexpected actors or invalid components")
+    paths = {}
     before = {row["id"]: row for row in final["items"]}
     after = {row["id"]: row for row in report["items"]}
     labels, meshes, images = reference(source)
@@ -211,25 +228,49 @@ def check_offline(source, receipt, final, proof, report):
     del meshes[10][4]
     require(len(after) == len(report["items"]) and after.keys() == before.keys() == labels.keys(),
             "lost or duplicate offline owner or retained staircase")
-    material_names = {}
+    cameras = {row["parent"]: row["actor"] for row in final["cameras"]}
+    require(len(final["cameras"]) == len(report["cameras"]) == 2 and cameras.keys() == {40, 41} and
+            cameras == {row["parent"]: row["actor"] for row in report["cameras"]} and
+            all(re.fullmatch("[0-9A-Fa-f]{32}", guid) and int(guid, 16) for guid in cameras.values()) and
+            len(set(cameras.values()) | {row["actor"] for row in after.values()}) == len(after) + 2,
+            "missing, duplicate or changed camera helper")
+    material_names, live_bindings = {}, {}
     for owner, item in after.items():
         live = before[owner]
         require(all(item[k] == live[k] for k in ("actor", "parent", "label")), "offline owner changed")
         if owner not in meshes:
             continue
-        require(item["asset"].startswith("/Game/"), "unsaved mesh")
+        paths[owner] = asset_file(item["asset"])
         # Resolve the native binding against the sender-validated live section, never by tint alone.
         bindings = {part["slot"]: part for part in live["sections"]}
         sections = []
         for part in item["sections"]:
             original = bindings.get(part["slot"])
-            require(original and part["binding"].startswith("/Game/") and
-                    part["binding"] == original["binding"], "changed offline material assignment")
+            require(original, "unexpected durable slot")
             name = original["name"]
-            require(material_names.setdefault(part["binding"], name) == name, "ambiguous material binding")
+            key = (owner, part["slot"])
+            binding = part["binding"]
+            paths[key] = asset_file(binding)
+            require(material_names.setdefault(binding, name) == name and
+                    live_bindings.setdefault(original["binding"], binding) == binding, "ambiguous material binding")
+            for field, pixels_field in (("BaseMapAsset", "pixels"), ("NormalMapAsset", "normal"), ("ORMAsset", "orm")):
+                if original.get(pixels_field, "white") != "white":
+                    paths[key, field] = asset_file(part[field])
             sections.append(dict(part, name=name))
         geometry(dict(item, sections=sections), meshes[owner], images, 2)
     require(len({after[k]["asset"] for k in meshes}) == 3, "shared offline mesh")
+    return paths
+
+
+def bake_files(root):
+    baked = smoke.read(root / "baked.json")
+    paths = durable(root / "source", smoke.read(root / "2.json"), baked)
+    files = {f"{ASSETS}/{name}": digest for name, digest in smoke.hashes(root / ASSETS).items()}
+    for name in set(paths.values()):
+        require(name in files and (root / name).stat().st_size, f"missing baked asset {name}")
+    for name in (LEVEL, "receipt.json", "baked.json", "saved.txt"):
+        files[name] = smoke.digest(root / name)
+    return files
 
 
 def verify(root, sender, editor, persist=False):
@@ -246,9 +287,11 @@ def verify(root, sender, editor, persist=False):
     if persist:
         require((root / "saved.txt").read_text(encoding="utf8") == receipt["run"], "level save failed")
         proof = smoke.read(root / "offline-receipt.json")
-        for name in (LEVEL, "offline.json", "receipt.json"):
-            require(smoke.digest(root / name) == proof["files"][name], f"changed {name}")
-        check_offline(root / "source", receipt, reports[2], proof, smoke.read(root / "offline.json"))
+        files = bake_files(root)
+        files["offline.json"] = smoke.digest(root / "offline.json")
+        require(files == proof["files"], "changed map, package or capture")
+        check_offline(root / "source", receipt, reports[2], proof, smoke.read(root / "offline.json"),
+                      smoke.read(root / "baked.json"))
 
 
 def reopen(root, args, receipt):
@@ -256,7 +299,7 @@ def reopen(root, args, receipt):
             "stale offline evidence")
     level = root / LEVEL
     require(level.is_file() and level.stat().st_size > 0, "missing saved room")
-    files = {name: smoke.digest(root / name) for name in (LEVEL, "receipt.json")}
+    files = bake_files(root)
     # Use a separate preferences directory. The offline ticker bypasses discovery and the client.
     prefs = root / "offline-prefs"
     prefs.mkdir()
@@ -283,7 +326,7 @@ def run(root, sender, editor, frames, persist=False):
     args = [editor, root / "Live/Lobby.uproject", "/Engine/Maps/Entry", "-unattended", "-nosplash",
             "-NoSound", "-NoSourceControl", "-NoLiveCoding", "-NoAssetRegistryCache"]
     if persist:
-        require(not (root / LEVEL).exists(), "stale room map")
+        require(not (root / LEVEL).exists() and not (root / ASSETS).exists(), "stale room map or assets")
     with (root / "editor.log").open("wb") as log, smoke.child(
             args + (["-RoomSave"] if persist else []), cwd=root, stdout=log, stderr=subprocess.STDOUT,
             env=dict(os.environ, BLENDITY_PREFS_DIR=str(root / "prefs"))) as process:
