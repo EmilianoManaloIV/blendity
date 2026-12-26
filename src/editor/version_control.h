@@ -67,7 +67,6 @@ struct VersionControlState {
   std::string picker_filter, picker_create;
   bool picker_local = true, picker_origin = true;
   size_t picker_local_page = 0, picker_origin_page = 0;
-  bool conflict_reviewed = false;
   artist126::visualgit::Panel visual;
   artist126::visualgit::Changes candidates;
   std::unordered_set<std::string> eligible, excluded;
