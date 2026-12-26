@@ -82,13 +82,14 @@ class UrpEvidence(unittest.TestCase):
         self.write("image.png.json", self.info)
         obs = dict(frame=21, renderedFrame=20, timeSeconds=2.75, hdr=True, msaa=1, renderScale=1,
                    postProcessing=False, antialiasing="None", nonJitteredProjection=projection,
-                   passFormat="R16G16B16A16_SFloat", volumeStack="None", volumePostExposure=1.5)
+                   volumeStack="None", volumePostExposure=1.5)
         self.unity = dict(schema=1, image=self.raw.name, sha256=self.digest(self.raw.name),
                           displaySha256=self.digest("image.png"), displayMetadataSha256=self.digest("image.png.json"),
                           stage="URP post disabled", encoding="RGB32F_LE", origin="top-left",
                           colorSpace="Linear Rec709", targetFormat="R32G32B32A32_SFloat", locked=False,
-                          display=dict(obs, camera=self.info),
-                          linear=dict(obs, camera=dict(self.info, output="Scene Linear", image=self.raw.name)))
+                          display=dict(obs, passFormat="R8G8B8A8_SRGB", camera=self.info),
+                          linear=dict(obs, passFormat="R32G32B32A32_SFloat",
+                                      camera=dict(self.info, output="Scene Linear", image=self.raw.name)))
         self.write("image.linear.json", self.unity)
         self.source = dict(version=1, run="1"*32, job=1, profile="Blendity", width=1920, height=1080,
                            eye="Mono", origin="top-left", transparent=False, playing=False, play_time_s=0,
@@ -120,9 +121,12 @@ class UrpEvidence(unittest.TestCase):
         return collect.collect(self.root, self.out, self.root, "mansion", "UnityUrp", "a"*40,
                                self.pair["inputs"], self.pair["shot"], "Mono", None)
 
-    def reject(self):
+    def reseal(self):
         # Independently seal each synthetic case so a stale outer hash cannot mask a bad observation.
         self.write("observations.json", dict(self.pair, files=collect.receipts(self.root, "UnityUrp")))
+
+    def reject(self):
+        self.reseal()
         with self.assertRaises((KeyError, ValueError)):
             self.ingest()
         self.assertFalse(self.out.exists())
@@ -149,6 +153,36 @@ class UrpEvidence(unittest.TestCase):
         for name, digest in result["decoded"].items():
             self.assertEqual(self.digest(self.out / name), digest)
         self.assertEqual(collect.receipts(self.root, "UnityUrp"), self.pair["files"])
+
+    def test_bgra_srgb_display_with_float32_linear_stays_diagnostic(self):
+        self.unity["display"]["passFormat"] = "B8G8R8A8_SRGB"
+        self.write("image.linear.json", self.unity)
+        self.reseal()
+        result = self.ingest()
+        self.assertEqual(result["status"], "blocked")
+        self.assertEqual(result["unity"], self.unity)
+        self.assertFalse((self.out / "pair.json").exists())
+        self.assertEqual(collect.verify.read(self.out / "diagnostic.json"), result)
+
+    def test_resealed_incompatible_display_and_linear_formats_produce_no_output(self):
+        srgb = "R8G8B8A8_SRGB"
+        half = "R16G16B16A16_SFloat"
+        full = "R32G32B32A32_SFloat"
+        packed = "B10G11R11_UFloatPack32"
+        for display, linear, target in (
+                (full, srgb, full), (full, full, full), (half, half, full),
+                (half, full, full), (packed, full, full),
+                ("R8G8B8A8_UNorm", full, full), ("B8G8R8A8_UNorm", full, full),
+                ("RGBA8", full, full), (srgb, srgb, full),
+                (srgb, half, full), (srgb, packed, full),
+                (srgb, full, half), (srgb, half, half)):
+            with self.subTest(display=display, linear=linear, target=target):
+                data = deepcopy(self.unity)
+                data["display"]["passFormat"] = display
+                data["linear"]["passFormat"] = linear
+                data["targetFormat"] = target
+                self.write("image.linear.json", data)
+                self.reject()
 
     def test_unity_mismatches(self):
         for key, value in (("stage", "Display"), ("origin", "bottom-left"), ("encoding", "RGB8"),

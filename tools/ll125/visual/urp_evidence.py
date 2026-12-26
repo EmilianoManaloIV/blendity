@@ -89,12 +89,14 @@ def unity(folder, pair, verify):
                 and number(obs["renderScale"]) and obs["renderScale"] == 1
                 and type(obs["msaa"]) is int and obs["msaa"] == 1
                 and obs["antialiasing"] == "None", "Unity pass controls")
-        require(obs["passFormat"] in ("R16G16B16A16_SFloat", "R32G32B32A32_SFloat",
-                                      "B10G11R11_UFloatPack32"), "Unity pass precision")
         exact(obs["nonJitteredProjection"], info["projection"], "Unity jitter")
         require(label(obs["volumeStack"]) and number(obs["volumePostExposure"]), "Unity volume")
         require(all(type(obs[k]) is int and obs[k] >= 0 for k in ("frame", "renderedFrame"))
                 and number(obs["timeSeconds"]) and obs["timeSeconds"] >= 0, "Unity clock")
+    # CaptureLinear binds each descriptor to its target. Only the linear target is repeated.
+    require(data["display"]["passFormat"] in ("R8G8B8A8_SRGB", "B8G8R8A8_SRGB"),
+            "Unity display pass format")
+    exact(data["linear"]["passFormat"], data["targetFormat"], "Unity linear pass format")
     for key in ("frame", "renderedFrame", "timeSeconds", "volumeStack", "volumePostExposure"):
         exact(data["display"][key], data["linear"][key], "Unity " + key)
     return data
