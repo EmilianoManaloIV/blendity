@@ -206,7 +206,26 @@ struct AssetAdapter::State {
   streaming::Scheduler scheduler;
   uint64_t serial = 0, revision = 0, waiting = 0, owner = 0;
   size_t cursor = 0;
-  bool retry = false, reconcile = false;
+  std::optional<size_t> retry_cursor;
+  bool reconcile = false;
+  // Reconciliation discards catalog versions. Count refusals against the
+  // source actually sent, including when capture falls back to removal.
+  struct Refusal {
+    DeltaFields source;
+    unsigned count = 0;
+  };
+  std::map<uint64_t, Refusal> refusals;
+  DeltaFields source;
+
+  // Image generations are global. A refresh elsewhere must not restart a
+  // refused owner. For an image-only fix, reapply the preset to retry.
+  static bool same_owner_fields(const DeltaFields &a, const DeltaFields &b)
+  {
+    return a.mesh == b.mesh && a.uv == b.uv && a.transform == b.transform &&
+           a.shader == b.shader && a.collider == b.collider &&
+           a.contributes_gi == b.contributes_gi;
+  }
+
   struct Observation {
     DeltaFields fields;
     uint64_t version;
@@ -280,14 +299,18 @@ struct AssetAdapter::State {
   bool schedule(Scene &scene)
   {
     if (reconcile && !rebuild_residency()) return false;
+    for (auto it = refusals.begin(); it != refusals.end();) {
+      if (!delivered.count(it->first) && !scene.find(it->first)) it = refusals.erase(it);
+      else ++it;
+    }
     streaming::Catalog catalog;
     streaming::Request request{streaming::Mode::Cells, {}};
     ++serial;
     cursor = 0;
+    retry_cursor.reset();
     blocked.clear();
     keep.clear();
     proposed.clear();
-    retry = false;
     // Narrow the candidate set before evaluating meshes or materials. For
     // cells, only world positions need inspection outside the retention ring.
     std::map<uint64_t, GameObject *> candidates;
@@ -329,8 +352,7 @@ struct AssetAdapter::State {
       const auto &old = record.fields;
       const auto deferred = pressure.find(object->id);
       const bool retry_space = deferred != pressure.end() && cache->release_epoch() != deferred->second;
-      if (retry_space || !record.version || old.mesh != f.mesh || old.uv != f.uv || old.transform != f.transform ||
-          old.shader != f.shader || old.image != f.image || old.collider != f.collider)
+      if (retry_space || !record.version || old.image != f.image || !same_owner_fields(old, f))
         record = {f, serial};
       const cells::Ref ref{cells::Resource::Object, object->id};
       catalog.nodes[ref].revision = record.version;
@@ -423,13 +445,23 @@ struct AssetAdapter::State {
       }
       else reconcile = true;
       ++cursor;
-      retry = false;
       return false;
     }
     deferred_children.erase(owner);
     GameObject *object = retire ? nullptr : scene.find(owner);
     Sample sample;
     const Mesh *mesh = object ? observe(*object, sample) : nullptr;
+    source = mesh ? sample.fields : DeltaFields{};
+    const auto refused = refusals.find(owner);
+    if (refused != refusals.end()) {
+      if (!same_owner_fields(refused->second.source, source)) refusals.erase(refused);
+      else if (refused->second.count >= 2) {
+        failed(owner);
+        reconcile = true;
+        ++cursor;
+        return false;
+      }
+    }
     const std::string token = std::to_string(owner);
     IdentityUpdate u{{binding.scene, "object", token, "root"}, "blendity", "mesh_" + token,
                      ++revision, !mesh};
@@ -437,7 +469,7 @@ struct AssetAdapter::State {
     // Rebuild just this binding's previous baseline. Rejection must not advance it.
     DeltaTracker tracker(binding.scene, u.owner);
     if (old) tracker.apply(old->update, old->update.tombstone ? DeltaFields{} : delivered.at(owner));
-    staged = mesh ? sample.fields : DeltaFields{};
+    staged = source;
     auto change = tracker.apply(u, staged, true);
     if (change.result != IdentityResult::Applied) return false;
     // Reverting an over-budget edit to the acknowledged payload also
@@ -445,7 +477,6 @@ struct AssetAdapter::State {
     pressure.erase(owner);
     if (!change.changed) {
       if (mesh) installed(owner);
-      retry = false;
       ++cursor;
       return false;
     }
@@ -465,7 +496,6 @@ struct AssetAdapter::State {
         failed(owner);
         pressure[owner] = cache->release_epoch();
         ++cursor;
-        retry = false;
         return false;
       }
     }
@@ -481,7 +511,6 @@ struct AssetAdapter::State {
     }
     if (!delta) {
       failed(owner);
-      retry = false;
       ++cursor;
       return false;
     }
@@ -528,7 +557,9 @@ bool AssetAdapter::configure(const presets::Preset &preset, size_t cache_limit)
   }
   else if (preset.scope_id || (mode != "scene" && mode != "visible" && mode != "selected"))
     return false;
+  // Applying a preset explicitly retries even if the scope is unchanged.
   s.rescope();
+  s.refusals.clear();
   s.scope = mode;
   s.root = preset.scope_id;
   s.focus.reset();
@@ -597,19 +628,24 @@ bool AssetAdapter::ack(const Json &line)
       s.parents.erase(s.owner);
     }
     s.cache->commit();
-    s.retry = false;
+    s.refusals.erase(s.owner);
     ++s.cursor;
   }
   else if (line["status"].str == "rejected") {
     s.cache->cancel();
     // Retry once with a fresh revision. A consistently rejected object must
     // not starve unrelated cells. Keep the last acknowledged baseline.
-    if (s.retry) {
+    auto &refused = s.refusals[s.owner];
+    refused.source = s.source;
+    ++refused.count;
+    // Edits between receipts reset the source limit, but cannot keep this
+    // owner at the front of the plan. Resume its new source next plan.
+    if (refused.count >= 2 || s.retry_cursor == s.cursor) {
       s.failed(s.owner);
       ++s.cursor;
       s.reconcile = true;
     }
-    s.retry = !s.retry;
+    else s.retry_cursor = s.cursor;
   }
   else return false;
   const auto &plan = *s.scheduler.pending();
