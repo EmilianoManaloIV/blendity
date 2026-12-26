@@ -62,6 +62,7 @@ class Controller {
     Snapshot input;
     std::string saved;
     bool had_component = false;
+    int saved_choice = 0, stair_choice = 0;
     Exclusions exclusions;
     std::shared_ptr<PartFaces> faces;
   };

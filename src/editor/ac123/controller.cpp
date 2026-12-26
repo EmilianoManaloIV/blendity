@@ -129,7 +129,7 @@ void fail_row(FitResult &result, const std::string &why) {
 }
 
 bool same_settings(const InspectorOptions &a, const InspectorOptions &b) {
-  return a.limit == b.limit && a.padding == b.padding && a.preset == b.preset &&
+  return a.limit == b.limit && a.padding == b.padding && a.preset == b.preset && a.stair_choice == b.stair_choice &&
          a.max_missed == b.max_missed && a.max_excess == b.max_excess &&
          !b.tools.invalid_missed && !b.tools.invalid_excess &&
          a.radius == b.radius && a.height == b.height;
@@ -203,6 +203,7 @@ bool Controller::refuse(const std::string &why) {
 void Controller::reset_document() {
   cancel();
   committed_floors_.clear();
+  options.choice_owner = 0;
 }
 
 void Controller::remember_replaced(const GameObject &old_owner, const GameObject *replacement) {
@@ -305,6 +306,7 @@ bool Controller::snapshot(Editor &ed, uint64_t id) {
   source.body_frame = body_frame(*g);
   if (auto *saved = g->get<CompoundColliderComponent>()) {
     source.saved = saved->data;
+    source.saved_choice = saved->stair_choice;
     source.had_component = true;
     if (!source.saved.empty()) {
       in.previous.emplace();
@@ -324,6 +326,8 @@ bool Controller::snapshot(Editor &ed, uint64_t id) {
   }
   if (in.options.empty() || validate_input(in) != Status::Ready)
     return refuse("Check evaluated geometry, exclusions and preset limits.");
+  if (profile.id == ProfileId::Stairs)
+    source.stair_choice = multiple_ ? source.saved_choice : requested_.stair_choice;
   source.input = input;
   source.faces = std::make_shared<PartFaces>();
   retained_ += bytes;
@@ -353,10 +357,12 @@ void Controller::submit_next(Editor &ed) {
 }
 
 void Controller::submit(const Source &source) {
-  auto run = [faces = source.faces, previous = source.exclusions.provenance, cache = cache_, check = verifier(requested_)](
+  auto run = [faces = source.faces, previous = source.exclusions.provenance, cache = cache_,
+              choice = source.stair_choice, check = verifier(requested_)](
                  const FitInput &input, const Cancellation &stop, const JobProgress &progress) {
     FitOptions settings;
     settings.cache = cache.get();
+    settings.stair_choice = choice;
     settings.check_route = check;
     settings.result_faces = faces.get();
     settings.previous_faces = previous;
@@ -378,7 +384,8 @@ bool Controller::current(Editor &ed, const Source &source, bool deep) const {
   if (!g || body_problem(*g, options.preset) || !source.body.matches(*g)) return false;
   if (deep && !collider_source_current(*g)) return false;
   const auto *saved = g->get<CompoundColliderComponent>();
-  if (source.had_component != bool(saved) || (saved && saved->data != source.saved)) return false;
+  if (source.had_component != bool(saved) || (saved && (saved->data != source.saved ||
+      saved->stair_choice != source.saved_choice))) return false;
   auto *m = g->evaluated_mesh();
   if (!m || g->evaluation_pending(0) || m->uid.v != in.token.mesh_uid || m->version != in.token.mesh_version ||
       std::memcmp(in.world.m, g->world_matrix().m, sizeof(in.world.m))) return false;
@@ -488,6 +495,8 @@ void Controller::refresh() {
     status = unresolved;
     return;
   }
+  for (const auto &d : result_.diagnostics)
+    if (d.code == "stairs.hybrid_shared") status += ". " + d.repair;
   const auto &faces = *sources_.at(result_.token.owner).faces;
   for (const auto &part : result_.compound.parts) {
     const auto it = faces.find(part.id);
@@ -667,6 +676,8 @@ bool Controller::install(Editor &ed, const BatchPreview::Rows &rows) {
     auto *component = g->get<CompoundColliderComponent>();
     if (!component) component = g->add<CompoundColliderComponent>();
     component->data = std::move(entry.second);
+    if (requested_.preset == static_cast<int>(ProfileId::Stairs))
+      component->stair_choice = sources_.at(entry.first).stair_choice;
   }
   ed.mark_changed("Apply Auto Colliders");
   ed.commit_undo();
