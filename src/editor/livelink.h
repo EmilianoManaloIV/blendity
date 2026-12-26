@@ -66,6 +66,8 @@ class Link {
   };
   using Reserve = std::function<Stamp(artist126::transport::Key)>;
   void transport_scope(Reserve reserve);
+  void revision_context(const std::string &storage, const std::string &project, const std::string &file,
+                        const std::string &scene, uint64_t generation);
   void transport_edit(uint64_t active, bool dragging, artist126::transport::Profile profile,
                       artist126::transport::MeshMode mode, artist126::transport::Budget custom = {});
   Link();

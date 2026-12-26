@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Live Link (task 0172, ADR 0055): see livelink.h, and docs/LIVELINK.md for the protocol.
 #include "livelink.h"
+#include "artist126/revisionwire/a126_revisionwire_provider.h"
 #include "artist126/mesh/a126_mesh_channels.h"
 #include "ll125/ll125_session.h"
 #include "ll125/ll125_asset_adapter.h"
@@ -46,6 +47,8 @@
 #include <set>
 namespace bl::livelink {
 namespace mesh126 = artist126::mesh;
+namespace rw126 = artist126::revisionwire;
+namespace id126 = artist126::identity;
 namespace tr126 = artist126::transport;
 
 namespace {
@@ -927,6 +930,7 @@ bool rel_close(const Mat4 &a, const Mat4 &b) {
 
 // One atomic frame per GLB or PNG. Chunking a legacy attachment breaks framing.
 struct Lane126 {
+  ll125::Binding binding;
   std::mutex mutex;
   tr126::Queue queue{{256u << 20, 64, 256u << 20}};
   struct Metadata {
@@ -944,6 +948,8 @@ struct Delivery126 {
   tr126::Key key;
   tr126::Budget budget;
   std::vector<std::shared_ptr<Lane126>> lanes;
+  std::vector<int> legacy;
+  bool refused = false;
   void publish(tr126::Bytes exact, std::string line, tr126::Bytes preview, std::string small) const {
     for (auto &lane : lanes) {
       std::lock_guard<std::mutex> lock(lane->mutex);
@@ -1046,8 +1052,15 @@ uint64_t texture_stamp(const Texture *t) {
   return h;
 }
 
+// The sampled legacy stamp cannot see every edit. A production refresh or
+// a procedural replacement also retires negotiated pixels at dispatch.
+static auto texture_generation126() {
+  return std::make_pair(material_textures_generation(), texture_assets_generation());
+}
+
 /* What every client was last told of one texture slot (a path in a colour space). */
 struct TexSent {
+  decltype(texture_generation126()) generation{};
   int key = 0;
   TextureRef ref;
   std::string procedural_asset;
@@ -1121,6 +1134,45 @@ struct Link::Impl {
   net::Server server;
   mutable Stats stats;
   Reserve reserve;
+  rw126::Context context;
+  rw126::Provider provider;
+  bool attempted = false, geometry = false, maps = false;
+  Scene *source = nullptr;  // Only accessed during this editor tick.
+  std::map<tr126::Key, rw126::Outstanding> outstanding;
+  std::map<int, rw126::Alias> aliases;
+  bool indexed = false;
+
+  rw126::Alias resolve(tr126::Key key);
+  Stamp stamp(tr126::Key key) {
+    const auto alias = resolve(key);
+    const auto target = alias.target(provider.scope(), key);
+    auto revision = provider.reserve(target);
+    if (!revision) return {};
+    const bool transient = key.stream == tr126::Stream::Mesh && editing == key.id &&
+                           mesh_event == mesh126::Event::Edit;
+    outstanding[key].issue(*revision, transient);
+    return {*revision, id126::encode({target, *revision, id126::Op::Preview}),
+            id126::encode({target, *revision, id126::Op::Final}),
+            [this, key, alias, transient, n = *revision] {
+              const auto it = outstanding.find(key);
+              return it != outstanding.end() && it->second.current(n, transient) &&
+                     resolve(key) == alias;
+            }};
+  }
+  void negotiate_revisions(const std::vector<int> &ready) {
+    if (context.scene.empty() || context.scene != session_scope || context.generation != session_scene) return;
+    geometry = maps = false;
+    for (int client : ready) {
+      const auto *b = sessions.binding(client);
+      if (!b || b->scene != context.scene) continue;
+      geometry |= sessions.allows(client, *b, "geometry126", 1);
+      maps |= sessions.allows(client, *b, "texture126", 1);
+    }
+    if (attempted || (!geometry && !maps)) return;
+    attempted = true;
+    if (provider.open(context)) reserve = [this](tr126::Key key) { return stamp(key); };
+    else Log::warn("Live Link revisions unavailable. Verify scene identity, project storage and Git branch.");
+  }
   std::map<int, std::shared_ptr<Lane126>> lanes;
   tr126::Adaptive adaptive;
   tr126::Profile profile = tr126::Profile::Balanced;
@@ -1130,29 +1182,42 @@ struct Link::Impl {
   double previous_frame = 0;
   Delivery126 route(tr126::Key key) {
     Delivery126 result;
-    if (!reserve || !key.id) return result;
+    if ((!reserve && !attempted) || !key.id) return result;
     const char *feature = key.stream == tr126::Stream::Mesh ? "geometry126" : "texture126";
     for (int id : server.ready_clients()) {
       auto b = sessions.binding(id);
-      if (!b || !sessions.allows(id, *b, feature, 1)) return {};
+      if (!b || !sessions.allows(id, *b, feature, 1)) {
+        result.legacy.push_back(id);
+        continue;
+      }
       auto &lane = lanes[id];
-      if (!lane) lane = std::make_shared<Lane126>();
+      if (!lane || !ll125::matches(lane->binding, *b)) {
+        lane = std::make_shared<Lane126>();
+        lane->binding = *b;
+      }
       result.lanes.push_back(lane);
     }
     if (result.lanes.empty()) return {};
     result.key = key;
     result.budget = adaptive.budget();
-    result.stamp = reserve(key);
+    if (reserve) result.stamp = reserve(key);
     if (!result.stamp.revision || !result.stamp.current || result.stamp.preview.empty() ||
-        result.stamp.final.empty()) return {};
+        result.stamp.final.empty()) {
+      // A missing reservation is never permission for an unversioned
+      // broadcast to a revision-aware peer.
+      result.lanes.clear();
+      result.refused = true;
+      outstanding.erase(key);
+    }
     return result;
   }
   void pump_transport(double frame_ms, size_t headroom) {
+    std::optional<bool> verified;
     for (const auto &peer : sessions.status()) {
       auto it = lanes.find(peer.client);
       if (peer.paused || it == lanes.end()) continue;
       auto &lane = *it->second;
-      std::lock_guard<std::mutex> lock(lane.mutex);
+      std::unique_lock<std::mutex> lock(lane.mutex);
       lane.queue.set_active_mesh(active);
       if (lane.configure) {
         lane.pace.configure(profile, custom);
@@ -1179,11 +1244,20 @@ struct Link::Impl {
       const auto &t = chunk->transfer;
       auto meta = lane.lines.find(t.key);
       if (meta == lane.lines.end()) { lane.queue.finish(*chunk, tr126::Result::Failed); continue; }
+      // The worker may replace a frame while storage or source aliases are
+      // checked. Never hold a lane mutex during file access or reflection.
+      const auto stamp = meta->second.stamp;
+      lock.unlock();
+      if (!verified) verified = !attempted || provider.current();
+      const bool valid = *verified && stamp.current();
+      lock.lock();
+      meta = lane.lines.find(t.key);
+      if (meta == lane.lines.end() || meta->second.stamp.revision != t.revision) continue;
       const auto &m = meta->second;
       const bool preview = t.stage == tr126::Stage::Preview;
       std::string line = preview ? m.preview : m.final;
       const char *feature = t.key.stream == tr126::Stream::Mesh ? "geometry126" : "texture126";
-      if (!sessions.allows(peer.client, peer.binding, feature, 1) || !m.stamp.current() ||
+      if (!sessions.allows(peer.client, lane.binding, feature, 1) || !valid ||
           line.empty() || line.back() != '}') {
         lane.queue.finish(*chunk, tr126::Result::Failed);
         lane.lines.erase(meta);
@@ -1392,6 +1466,45 @@ struct Link::Impl {
   void finished_meshes(Scene &scene);
 };
 
+rw126::Alias Link::Impl::resolve(tr126::Key key) {
+  if (!source) return {};
+  if (key.stream == tr126::Stream::Mesh) {
+    auto *g = source->find(key.id);
+    return g && g->evaluated_mesh(0) ? rw126::Alias{key.id, {}, {}} : rw126::Alias{};
+  }
+  // Index the live scene lazily, once per tick with map traffic. Stale
+  // material cache entries cannot establish ownership after deletion or Undo.
+  if (!indexed) {
+    indexed = true;
+    aliases.clear();
+    struct Collector : NoOpReflector {
+      Impl *link = nullptr;
+      rw126::Alias alias;
+      void texture(const char *label, TextureRef &ref) override {
+        if (ref.empty()) return;
+        auto found = link->textures.find(ref.path + (ref.non_color ? "|data" : "|color"));
+        if (found == link->textures.end()) return;
+        alias.channel = label;
+        std::replace(alias.channel.begin(), alias.channel.end(), ' ', '_');
+        auto [it, fresh] = link->aliases.emplace(found->second.key, alias);
+        if (!fresh && !(it->second == alias)) it->second = {};
+      }
+    } visitor;
+    visitor.link = this;
+    source->for_each_ordered([&](GameObject &g, int) {
+      auto *renderer = g.mesh_renderer();
+      if (!renderer) return;
+      for (auto &material : renderer->materials) {
+        if (!material) continue;
+        visitor.alias = {g.id, std::string(material->live_link_token()), {}};
+        material->reflect(visitor);
+      }
+    });
+  }
+  const auto it = aliases.find(int(key.id));
+  return it == aliases.end() ? rw126::Alias{} : it->second;
+}
+
 /* ------------------------------------------------------------ The worker */
 
 void Link::Impl::start_worker() {
@@ -1424,10 +1537,25 @@ void Link::Impl::queue_texture(TexSent &ts, const std::vector<int> &to, bool all
   const Texture::Level &l = tex->levels[0];
   const int step = std::max(1, (std::max(l.w, l.h) + kMaxTextureSide - 1) / kMaxTextureSide);
   TexJob job;
-  if (all) job.delivery = route({uint64_t(ts.key), tr126::Stream::Map});
+  if (all) {
+    job.delivery = route({uint64_t(ts.key), tr126::Stream::Map});
+    if (!job.delivery.lanes.empty()) {
+      auto current = job.delivery.stamp.current;
+      job.delivery.stamp.current = [current, ref = ts.ref, stamp = texture_stamp(tex.get()),
+                                    generation = texture_generation126()] {
+        return current() && texture_stamp(resolve_texture_ref(ref).get()) == stamp &&
+               texture_generation126() == generation;
+      };
+    }
+  }
+  if (job.delivery.refused && job.delivery.legacy.empty()) return;
   job.key = ts.key, job.name = texture_ref_label(ts.ref), job.non_color = ts.ref.non_color;
   job.seed_hash = seed_hash;
   job.w = (l.w + step - 1) / step, job.h = (l.h + step - 1) / step, job.clients = to, job.broadcast = all;
+  if (job.delivery.refused) {
+    job.clients = job.delivery.legacy;
+    job.broadcast = false;
+  }
   if (!l.px8.empty()) copy_texels(l.px8, l.w, step, job.w, job.h, job.px8);
   else copy_texels(l.pxf, l.w, step, job.w, job.h, job.pxf);
   if (all) ts.last = now;
@@ -1437,9 +1565,18 @@ void Link::Impl::queue_texture(TexSent &ts, const std::vector<int> &to, bool all
     auto it = tex_pending.find(job.key);
     if (it == tex_pending.end()) tex_order.push_back(job.key);
     else {
+      if (!all && !it->second.delivery.lanes.empty()) {
+        // Keep the exact pixels that were reserved. A late snapshot joins
+        // those recipients and the next comparison checks for newer pixels.
+        auto &clients = it->second.clients;
+        for (int c : to)
+          if (std::find(clients.begin(), clients.end(), c) == clients.end()) clients.push_back(c);
+        ts.recheck = true;
+        return;
+      }
       for (int c : it->second.clients)
         if (std::find(job.clients.begin(), job.clients.end(), c) == job.clients.end()) job.clients.push_back(c);
-      job.broadcast = job.broadcast || it->second.broadcast;
+      if (!job.delivery.refused) job.broadcast = job.broadcast || it->second.broadcast;
       job.seed_hash = job.seed_hash || it->second.seed_hash;
     }
     tex_pending[job.key] = std::move(job);
@@ -1477,7 +1614,9 @@ void Link::Impl::compare_textures(double now) {
     }
     if (now - ts.last < gap) continue;
     const uint64_t stamp = texture_stamp(resolve_texture_ref(ts.ref).get());
-    if (stamp == ts.stamp && !ts.recheck) continue;
+    const auto generation = maps ? texture_generation126() : decltype(ts.generation){};
+    if (stamp == ts.stamp && generation == ts.generation && !ts.recheck) continue;
+    ts.generation = generation;
     ts.stamp = stamp;
     queue_texture(ts, {}, true, now);
   }
@@ -1517,7 +1656,7 @@ void Link::Impl::tex_loop() {
       delivery = texture_delivery(job.broadcast, !job.clients.empty(), common, h);
       // Reserving a newer revision invalidates the previous queued result.
       // A matching worker hash alone does not establish delivery to the peer.
-      if (job.broadcast && !job.delivery.lanes.empty() && job.clients.empty()) {
+      if (job.broadcast && !job.delivery.lanes.empty()) {
         delivery = TextureDelivery::Broadcast;
         tex_hash_sent.erase(job.key);
       }
@@ -1530,7 +1669,9 @@ void Link::Impl::tex_loop() {
       JsonWriter w;
       w.obj().key("t").str("texture").key("key").integer(job.key).key("name").str(job.name).key("width").integer(job.w).key("height").integer(job.h);
       w.key("non_color").boolean(job.non_color).key("hash").str(strprintf("%016llx", (unsigned long long)h)).end();
-      if (delivery == TextureDelivery::Broadcast && !job.delivery.lanes.empty() && job.clients.empty()) {
+      if (delivery == TextureDelivery::Broadcast && !job.delivery.lanes.empty()) {
+        if (!job.delivery.legacy.empty()) server.send_to(job.delivery.legacy, false, w.out, png, ckey(job.key, kTexture));
+        if (!job.clients.empty()) server.send_to(job.clients, false, w.out, png, ckey(job.key, kTexture));
         Bitmap bitmap;
         bitmap.width = job.w;
         bitmap.height = job.h;
@@ -1651,8 +1792,10 @@ void Link::Impl::worker_loop() {
       continue;
     }
     active_mesh = 0;
-    const bool scheduled = !job.delivery.lanes.empty() && job.clients.empty();
+    const bool scheduled = !job.delivery.lanes.empty();
     if (scheduled) {
+      if (!job.transient && !job.delivery.legacy.empty()) server.send_to(job.delivery.legacy, false, w.out, glb);
+      if (!job.clients.empty()) server.send_to(job.clients, false, w.out, glb);
       auto bytes = std::make_shared<const std::string>(glb);
       if (job.transient) job.delivery.publish({}, {}, bytes, w.out);
       else job.delivery.publish(bytes, w.out, {}, {});
@@ -1691,7 +1834,18 @@ void Link::Impl::queue_mesh(MeshJob job) {
         order.erase(std::remove(order.begin(), order.end(), key), order.end());
         order.push_back(key);
       }
-      else merge_targets(job, it->second);
+      else {
+        // A new drag must not replace a queued exact release or a full snapshot.
+        if (job.transient && !it->second.transient) return;
+        if (!job.broadcast && !job.delivery.refused && !it->second.delivery.lanes.empty() && !it->second.transient) {
+          // A fresh snapshot can arrive during the next drag. Never stamp
+          // its uncommitted vertices with the previous release's revision.
+          merge_targets(it->second, job);
+          return;
+        }
+        if (!it->second.transient || job.broadcast) merge_targets(job, it->second);
+        if (job.delivery.refused) job.broadcast = false;
+      }
       it->second = std::move(job);
     }
   }
@@ -1703,22 +1857,37 @@ void Link::Impl::request_mesh(const std::vector<int> &to, bool all, GameObject &
   MeshJob job;
   job.id = g.id;
   if (all && to.empty()) {
+    const bool preview = editing == g.id && mesh_event == mesh126::Event::Edit;
+    const auto ms = uint64_t(std::max(0.0, previous_frame) * 1000);
+    if (geometry && preview &&
+        (mode == tr126::MeshMode::LastAccurate || !adaptive.allow_preview(tr126::Stream::Mesh, ms, 0))) return;
     job.delivery = route({g.id, tr126::Stream::Mesh});
+    if (job.delivery.refused && (preview || job.delivery.legacy.empty())) return;
     if (!job.delivery.lanes.empty()) {
       auto action = tr126::mesh_delivery(mode, editing == g.id && mesh_event == mesh126::Event::Edit, true);
       if (action == tr126::MeshDelivery::Skip) return;
       job.transient = action != tr126::MeshDelivery::Exact;
       job.proxy = action == tr126::MeshDelivery::Proxy;
-      const auto ms = uint64_t(std::max(0.0, previous_frame) * 1000);
-      if (job.transient && !adaptive.allow_preview(tr126::Stream::Mesh, ms, 0)) return;
+      auto current = job.delivery.stamp.current;
+      auto dependency = mesh126::revision_of(g.id, *m, g.world_matrix());
+      job.delivery.stamp.current = [this, current, dependency, preview] {
+        if (!current()) return false;
+        // A newer drag may run while the last committed release is in flight.
+        // A newer release invalidates it via the outstanding ticket.
+        if (!preview && editing == dependency.object) return true;
+        auto *object = source->find(dependency.object);
+        auto *mesh = object ? object->evaluated_mesh(0) : nullptr;
+        return mesh && mesh126::same_revision(dependency,
+            mesh126::revision_of(dependency.object, *mesh, object->world_matrix()));
+      };
       if (job.transient) adaptive.note_preview(tr126::Stream::Mesh, ms);
     }
   }
   job.mesh = std::make_shared<Mesh>(*m);
   job.name = g.name;
   job.stamp = stamp_of(m);
-  job.clients = to;
-  job.broadcast = all;
+  job.clients = job.delivery.refused ? job.delivery.legacy : to;
+  job.broadcast = all && !job.delivery.refused;
   if (batching) deferred.push_back(std::move(job));
   else queue_mesh(std::move(job));
 }
@@ -2226,7 +2395,7 @@ void Link::Impl::compare_mesh(GameObject &g, Sent &s) {
   s.rig = false;
   if (action == mesh126::Update::None) return;
   s.preview_dirty = !finish;
-  if (action == mesh126::Update::Positions && !(reserve && editing == g.id)) return send_deform(g, *m);
+  if (action == mesh126::Update::Positions && !geometry && !(reserve && editing == g.id)) return send_deform(g, *m);
   // A regular GLB carries no baked channel. Queue the current valid binding after it.
   if (auto it = baked.find(g.id); it != baked.end()) it->second.stamp = {};
   send_mesh({}, true, g, s, m);
@@ -2530,6 +2699,7 @@ void Link::Impl::send_lod(const std::vector<int> &to, bool all, GameObject &g, S
 void Link::Impl::cancel_meshes(uint64_t id, int first_level) {
   std::lock_guard<std::mutex> lk(wm);
   if (!first_level) {
+    outstanding.erase({id, tr126::Stream::Mesh});
     if (active_mesh == id) active_mesh = 0;
     // Work already encoded may be waiting for an idle peer. Retire its
     // metadata so the pump drops those bytes even after Undo reuses the ID.
@@ -2743,6 +2913,7 @@ bool Link::start(int port, std::string *error) {
 }
 
 void Link::stop() {
+  transport_scope({});
   d_->stop_worker();
   d_->server.stop();
   d_->lanes.clear();
@@ -2965,7 +3136,20 @@ void Link::Impl::lightmaps(Scene &scene, const LightingData *data,
   }
 }
 
+void Link::revision_context(const std::string &storage, const std::string &project, const std::string &file,
+                            const std::string &scene, uint64_t generation) {
+  rw126::Context next{storage, project, file, scene, generation};
+  if (d_->context == next) return;
+  transport_scope({});
+  d_->context = std::move(next);
+}
+
 void Link::transport_scope(Reserve reserve) {
+  d_->context = {};
+  d_->provider = {};
+  d_->attempted = d_->geometry = d_->maps = false;
+  d_->outstanding.clear();
+  d_->aliases.clear();
   d_->lanes.clear();
   d_->reserve = std::move(reserve);
 }
@@ -3032,6 +3216,9 @@ void Link::tick(Scene &scene, bool playing, double now_s, const LightingData *li
     }
   };
   for (int client : ready) negotiate(client);
+  d_->source = &scene;
+  d_->indexed = false;
+  d_->negotiate_revisions(ready);
   if (d_->sessions.resume_descriptors()) d_->pending_surfaces = d_->lighting_dirty = true;
   d_->collect_lighting = d_->sessions.wants_lighting();
   d_->lighting_owners.clear();
@@ -3090,7 +3277,9 @@ void Link::tick(Scene &scene, bool playing, double now_s, const LightingData *li
   }
   if (compare || !fresh.empty()) d_->send_surfaces();
   d_->sessions.update(d_->server, scene, lighting, playing, compare || !fresh.empty());
+  d_->indexed = false;  // The session may have applied a material edit.
   d_->pump_transport(frame_ms, headroom);
+  d_->source = nullptr;
   d_->sessions.pump(d_->server);
 }
 
