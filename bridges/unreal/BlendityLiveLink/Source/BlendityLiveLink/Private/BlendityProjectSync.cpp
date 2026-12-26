@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "BlendityProjectSync.h"
 #include "BlendityLinkSnapshot.h"
+#include "LinkCatalogWire.h"
 #include "Components/StaticMeshComponent.h"
 #include "Engine/StaticMeshActor.h"
 #include "Engine/StaticMesh.h"
@@ -74,6 +75,11 @@ void FBlendityProjectSync::Reset()
 	WaitingBytes = 0;
 	State.pending.clear();
 	State.mode.clear();
+	bAwaitMesh = bCollect = bReady = false; RequestedOwner = 0;
+	ConfirmOwner = 0;
+	Checkpoint.clear();
+	PendingRequest.clear();
+	Cancellation.clear();
 }
 
 void FBlendityProjectSync::Forget(int64 Id)
@@ -88,6 +94,7 @@ void FBlendityProjectSync::Forget(int64 Id)
 
 void FBlendityProjectSync::MeshReady(FBlendityLinkApplier& Link, int64 Id)
 {
+	bAwaitMesh = false;
 	// A texture can beat the first GLB. Repeat every session, revision and native binding check.
 	auto It = Waiting.lower_bound({Id,{}});
 	while (It != Waiting.end() && It->first.first == Id)
@@ -112,8 +119,10 @@ void FBlendityProjectSync::Missing(FBlendityLinkApplier& Link, int64 Id)
 
 bool FBlendityProjectSync::Poll(FBlendityLinkApplier& Link)
 {
+	Revalidate(Link);
 	if (bFailed || State.mode.empty() || !Link.bSynchronized || Link.Seen) return false;
 	if (bRestart) return Save();
+	if (bCollect && !bAwaitMesh && Link.Outbound.empty() && Save()) Inventory(Link);
 	// Bound native liveness checks even while the sender is idle.
 	auto It = State.records.upper_bound(Cursor);
 	for (int32 Count = 0; Count < 64 && It != State.records.end(); ++Count, ++It)
@@ -121,7 +130,7 @@ bool FBlendityProjectSync::Poll(FBlendityLinkApplier& Link)
 		Cursor = It->first;
 		Missing(Link, Cursor);
 		auto& R = It->second;
-		if (R.source && R.missing && !R.deleted && !R.unlinked && bAutomatic && State.mode == "automatic")
+		if (R.source && R.missing && !R.deleted && !Link.bNeedsSync && Link.IsCurrent() && !R.unlinked && bAutomatic && State.mode == "automatic")
 		{
 			R.missing = false;
 			Link.Objects.Remove(Cursor);
@@ -134,7 +143,8 @@ bool FBlendityProjectSync::Poll(FBlendityLinkApplier& Link)
 
 bool FBlendityProjectSync::Resolve(FBlendityLinkApplier& Link, bool bRestore, FString& Result)
 {
-	if (State.mode.empty() || bFailed) return false;
+	if (State.mode.empty() || bFailed || RequestedOwner || !Link.IsCurrent() || !Link.bSynchronized || Link.Seen) return false;
+	ConfirmOwner = 0;
 	int32 Count = 0;
 	for (auto& Item : State.records)
 	{
@@ -173,12 +183,23 @@ bool FBlendityProjectSync::Consume(FBlendityLinkApplier& Link, const FMessage& M
 		return true;
 	}
 	if (State.mode.empty() || !Link.IsCurrent()) return true;
+	if (T == "sync" || T == "inventory126") Revalidate(Link,true);
+	else if (T == "delete") Revalidate(Link);
 	if (T == "inventory126")
 	{
-		if (State.reconcile(J, Link.GetSession()))
+		bAwaitMesh = bCollect = bReady = false;
+		ConfirmOwner = 0;
+		if (Link.bSynchronized && !Link.Seen && !Link.bNeedsSync && State.reconcile(J, Link.GetSession()))
 		{
 			bDirty = true;
-			Save();
+			const auto& Retention = J["retention_days"];
+			const auto& Version = J["catalog126"];
+			if (Save() && Version.integer_token && Version.num == 1 &&
+				(!J.has("retention_days") || (Retention.integer_token && Retention.num >= 0 && Retention.num <= 36500)))
+			{
+				Days = J.has("retention_days") ? int32(Retention.num) : 7;
+				bCollect = true;
+			}
 		}
 		return true;
 	}
@@ -188,9 +209,20 @@ bool FBlendityProjectSync::Consume(FBlendityLinkApplier& Link, const FMessage& M
 		if (!State.read(J, Link.GetSession(), Change)) return true;
 		if (Change.component == "root")
 		{
+			bAwaitMesh = bCollect = bReady = false;
+			ConfirmOwner = 0;
+			const auto Known = State.records.find(Change.id);
+			if (Known != State.records.end() && Known->second.unlinked) return true;
 			auto* Actor = Link.Alive(Change.id);
 			auto* Part = Link.GetLightPart(Change.id);
-			if ((Actor && !Actor->HasAnyFlags(RF_Transient)) || (Part && !Part->HasAnyFlags(RF_Transient))) return true;
+			if (Change.op == "delete" && !ProjectWire::current_delete(State,Change.id,Change.revision,Actor || Part)) return true;
+			if ((Actor && (!Actor->HasAnyFlags(RF_Transient) || Actor->ActorHasTag(TEXT("BlendityLocalOverride")))) ||
+				(Part && !Part->HasAnyFlags(RF_Transient))) return true;
+			if (Change.id == RequestedOwner && Change.op == "delete")
+			{
+				RequestedOwner = 0;
+				State.records[Change.id].missing = false;
+			}
 			State.commit(Change);
 			bDirty = true;
 			if (!Save()) return true;
@@ -222,6 +254,7 @@ bool FBlendityProjectSync::Consume(FBlendityLinkApplier& Link, const FMessage& M
 	if (T == "delete" || T == "restore126" || T == "revision126") return true;
 	if (T == "sync")
 	{
+		bAwaitMesh = bCollect = bReady = false; ConfirmOwner = 0;
 		Waiting.clear();
 		WaitingBytes = 0;
 	}
