@@ -524,6 +524,9 @@ void Editor::livelink_tick() {
                        performance == "custom" ? Profile::Custom : Profile::Balanced;
   const auto mode = preview == "last" ? MeshMode::LastAccurate : preview == "full" ? MeshMode::Full : MeshMode::Simplified;
   livelink_->transport_edit(id, dragging && event == MeshEvent::Edit, profile, mode);
+  livelink_->set_material_policy([this](const std::string &id) {
+    return artist_project_.get(artist126::settings::Scope::Material, id, "unsupported");
+  });
   livelink_->tick(*scene_, playing_, clock_now(),
       scene_->lighting.baked_gi && !lighting_from_unity_ ? &lighting_data_ : nullptr, scene_ident_, livelink_workspace_.token, event,
       [this](uint64_t id) { return linked_lighting_transfer(id); });

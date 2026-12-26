@@ -371,6 +371,16 @@ void Sessions::removed(uint64_t owner) {
   }
 }
 
+bool Sessions::policy_material(int client, bool active_only, bool alpha) const {
+  auto it = peers_.find(client);
+  if (it == peers_.end()) return false;
+  const auto &p = it->second;
+  return (!active_only || (!p.paused && p.filter.allows("materials"))) &&
+         allows(client, p.binding, "materials", 1) && allows(client, p.binding, "material126", 1) &&
+         allows(client, p.binding, "texture126", 1) &&
+         (!alpha || allows(client, p.binding, "alpha126", 1));
+}
+
 bool Sessions::wants_materials() const {
   for (const auto &[id, p] : peers_)
     if (allows(id, p.binding, "materials", 1) && p.filter.allows("materials")) return true;
@@ -378,11 +388,13 @@ bool Sessions::wants_materials() const {
 }
 
 bool Sessions::material(net::Server &server, uint64_t owner, int slot, int key, uint64_t hash,
-                        const std::function<std::string(bool)> &fields) {
+                        const std::function<std::string(bool)> &fields, const std::function<void(int)> &before,
+                        bool alpha) {
   std::string payloads[2];
   bool sent = false;
   for (auto &[id, p] : peers_) {
     if (!allows(id, p.binding, "materials", 1) || !p.filter.allows("materials")) continue;
+    if (before && !policy_material(id, true, alpha)) continue;
     if (!p.available()) continue;
     auto &last = p.materials[{owner, slot}];
     if (last.first == key && last.second == hash) continue;
@@ -396,6 +408,7 @@ bool Sessions::material(net::Server &server, uint64_t owner, int slot, int key, 
         .key("revision").str(std::to_string(++p.revision)).end();
     w.out.back() = ',';
     w.out.append(payload, 1, std::string::npos);
+    if (before) before(id);
     server.send_to(id, w.out);
     p.expect("materials", owner);
     last = {key, hash};

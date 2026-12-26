@@ -66,6 +66,7 @@ void Editor::refresh_project_assets() {
     const Material &fresh = *it->second.first;
     if (m.asset_redirect_start == fresh.asset_redirect_start) m = fresh;
   });
+  if (scene_ && !refreshed.empty()) reconcile_live_link_material_ids(*scene_);
   invalidate_material_textures();
   ui_.redraw = true;
 }
