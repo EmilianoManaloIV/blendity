@@ -4,7 +4,19 @@ from pathlib import Path
 root=Path(os.environ["VG_FOLDER"])
 case=os.environ["VG_CASE"]
 levels=ue.get_editor_subsystem(ue.LevelEditorSubsystem)
-if not levels.new_level("/Game/Probe_"+case):
+offline=os.environ.get("VG_OFFLINE")=="1"
+supplement=os.environ.get("VG_SUPPLEMENT")=="1" and case in ("mixed","freight","controls","wall","offline","legacy","effects")
+if offline!=(case=="offline") or (offline and not supplement):
+ raise RuntimeError("wrong offline launch")
+if supplement:
+ import runpy
+ helpers=runpy.run_path(str(Path(os.environ["VG_ROOT"])/"ue_volume.py"))
+ journal=helpers["Journal"](root,case)
+ atomic=helpers["atomic"]
+ map_file=Path(os.environ["VG_ROOT"])/"Live/Content/Probe_wall.umap"
+if offline:
+ if not levels.load_level("/Game/Probe_wall"):raise RuntimeError("cannot reopen wall")
+elif not levels.new_level("/Game/Probe_"+case):
  raise RuntimeError("cannot create disposable level")
 world=ue.get_editor_subsystem(ue.UnrealEditorSubsystem).get_editor_world()
 def cmd():
@@ -56,11 +68,37 @@ def walk(step,rows,result,byid):
  result['events']=sorted(events)
  if case=='festival':result['winners']=[max(strength[t])[1] for t in sorted(strength)]
 
+def capture(step):
+ native=root/'ue-native.txt'
+ native.unlink(missing_ok=True)
+ marker=root/'ue-step'
+ with marker.open('x') as f:f.write(str(step))
+ try:
+  if offline:
+   ue.SystemLibrary.execute_console_command(world,'Blendity.ObserveHub')
+   rows=[]
+  else:
+   req=root/'unreal-request'
+   req.touch(exist_ok=False)
+   try:cmd()
+   finally:req.unlink()
+   rows=(root/'state-unreal.txt').read_text(encoding='utf8').splitlines()
+   if case=='wall' and step==3 and not levels.save_current_level():
+    raise RuntimeError("cannot save refreshed wall")
+  return journal.record(step,rows,map_file)
+ finally:marker.unlink()
+
 def obs(step):
+ if supplement:
+  capture(step)
+  return baseline(step)
  req=root/'unreal-request'
  req.touch()
  try:cmd()
  finally:req.unlink()
+ return baseline(step)
+
+def baseline(step):
  f=root/'state-unreal.txt'
  rows=f.read_text().splitlines()
  (root/f'unreal-{step}.txt').write_text('\n'.join(rows))
@@ -111,6 +149,10 @@ def obs(step):
  return result
 def run():
  global actorid
+ if offline:
+  capture(4)
+  (root/'unreal-offline.finished').touch()
+  return
  if case=='northlight':(root/'ue-stairs.txt').write_bytes((Path(os.environ['VG_ROOT'])/'stairs.txt').read_bytes())
  if case=='mansion':
   a=json.loads(Path(os.environ["VG_MANSION"]).read_text())["actors"][0];actorid=a["id"]
@@ -130,9 +172,21 @@ def run():
     r=root/'unreal-reconnect';r.touch();cmd();r.unlink()
     start=time.monotonic()
     while time.monotonic()-start<1.6:cmd();yield
-   result=obs(step)
-   (root/f'unreal-{step}.json').write_text(json.dumps(result))
-   (root/f'unreal-{step}.ok').touch()
+   if supplement and case not in ("mixed","freight"):
+    token=capture(step)
+    reconnect=(case,step) in (("wall",1),("controls",6))
+    if reconnect:(root/'ue-wait-close').touch(exist_ok=False)
+    atomic(root/f'unreal-{step}.ok',token)
+    if reconnect:
+     while not (root/'ue-closed.txt').exists():
+      cmd();yield
+     (root/'ue-wait-close').unlink()
+     atomic(root/'unreal.closed',token)
+     while not (root/'port2.txt').exists():yield
+   else:
+    result=obs(step)
+    (root/f'unreal-{step}.json').write_text(json.dumps(result))
+    (root/f'unreal-{step}.ok').touch()
    last=step
   yield
  cmd()

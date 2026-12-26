@@ -9,6 +9,15 @@
 #include "BlendityVolumeGroup.h"
 #include "EngineUtils.h"
 #include "Editor.h"
+#if __has_include("HubVolumeHandler.h")
+#include "HubVolumeHandler.h"
+#define HUB_HAS_VOLUME_HANDLER 1
+#else
+#define HUB_HAS_VOLUME_HANDLER 0
+#endif
+#include "Camera/PlayerCameraManager.h"
+#include "GameFramework/PlayerController.h"
+#include "PhysicsEngine/BodySetup.h"
 #include "HAL/IConsoleManager.h"
 #include "Misc/FileHelper.h"
 
@@ -149,6 +158,257 @@ static void ProbeWalks(UWorld* World, const FString& Folder, const TArray<FStrin
     FFileHelper::SaveStringToFile(Samples, *(Folder / TEXT("unreal-track.txt")));
 }
 
+namespace HubVolumes
+{
+static void Save(const FString& Folder, const TCHAR* Name, const FString& Data)
+{
+    FFileHelper::SaveStringToFile(Data, *(Folder / Name), FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM);
+}
+
+#if HUB_HAS_VOLUME_HANDLER
+static bool Play(UWorld* EditorWorld, const FString& Case, int32 Step, FString& Log)
+{
+    // Only the initial disposable fixture is approved. Carry its exact pins
+    // into the changed-profile window, never approve edits on receipt.
+    static TMap<FString, TArray<FBlendityPinnedEffect>> Pins;
+    TArray<TStrongObjectPtr<UHubVolumeHandler>> Listeners;
+    FTestWorldWrapper Game;
+    if (!Game.CreateTestWorld(EWorldType::Game)) return false;
+    UWorld* World = Game.GetTestWorld();
+    TArray<ABlendityVolumeGroup*> Groups;
+    for (TActorIterator<ABlendityVolumeGroup> It(EditorWorld); It; ++It) {
+        if (It->HasAnyFlags(RF_Transient)) continue;
+        auto* G = World->SpawnActor<ABlendityVolumeGroup>();
+        if (!G) return false;
+        Groups.Add(G);
+        G->GroupId = It->GroupId;
+        G->Members = It->Members;
+        for (auto& M : G->Members) M.SourceActor = nullptr;
+        G->Effects = It->Effects;
+        G->bEnabled = It->bEnabled;
+        G->bActors = It->bActors;
+        G->bCameras = It->bCameras;
+        G->bListeners = It->bListeners;
+        G->Mask = It->Mask;
+        G->Priority = It->Priority;
+        G->Distance = It->Distance;
+        G->Transition = It->Transition;
+        G->Weight = It->Weight;
+        G->bRequirePinnedBindings = true;
+        auto* Sink = NewObject<UHubVolumeHandler>();
+        Listeners.Emplace(Sink);
+        Sink->Journal = &Log;
+        Sink->Listen(G);
+    }
+    if (!Game.BeginPlayInTestWorld() || !World->HasBegunPlay()) return false;
+    Log += FString::Printf(TEXT("begin %d\n"), Groups.Num());
+    for (auto* G : Groups) {
+        for (const auto& E : G->Effects) {
+            const bool Missing = G->IsEffectBound(E);
+            const bool Gallery = Case == TEXT("controls") && Step == 1;
+            const bool Sites = Case == TEXT("controls") && Step == 2;
+            const bool Effects = Case == TEXT("effects") && Step == 1;
+            const bool Hall = G->GroupId == TEXT("100") && E.ProfileId == TEXT("42") &&
+                              E.Purpose == TEXT("post_processing") && E.Key == TEXT("hall");
+            const bool Alarm = E.ProfileId == TEXT("43") && E.Purpose == TEXT("trigger") && E.Key == TEXT("alarm");
+            const bool Local = (Gallery && (Hall || (G->GroupId == TEXT("101") && Alarm))) ||
+                (Sites && G->GroupId == TEXT("200") && Alarm) ||
+                (Effects && (Hall || (G->GroupId == TEXT("100") &&
+                    ((E.ProfileId == TEXT("44") && E.Purpose == TEXT("environment") && E.Key == TEXT("rain")) ||
+                     (E.ProfileId == TEXT("45") && E.Purpose == TEXT("navigation") && E.Key == TEXT("blocked")))) ||
+                    (G->GroupId == TEXT("102") && E.ProfileId == TEXT("46") &&
+                     E.Purpose == TEXT("water") && E.Key == TEXT("pool"))));
+            if (Local) {
+                if (G->PinEffect(E.ProfileId)) Pins.Add(G->GroupId, G->PinnedEffects);
+            } else if (!Gallery && !Sites && !Effects) {
+                G->PinnedEffects = Pins.FindRef(G->GroupId);
+            }
+            Log += FString::Printf(TEXT("binding %s %s %d %d\n"), *G->GroupId, *E.ProfileId,
+                                   int32(Missing), int32(G->IsEffectBound(E)));
+        }
+    }
+    auto* Body = World->SpawnActor<AActor>();
+    if (!Body) return false;
+    auto* Box = NewObject<UBoxComponent>(Body);
+    Body->SetRootComponent(Box);
+    Box->SetBoxExtent(FVector(10));
+    Box->SetCollisionObjectType(ECC_Pawn);
+    Box->SetCollisionResponseToAllChannels(ECR_Overlap);
+    Box->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
+    Box->SetGenerateOverlapEvents(true);
+    const FVector Out(0,-2000,100);
+    Box->SetWorldLocation(Out);
+    Box->RegisterComponent();
+    if (!Box->IsRegistered() || !Box->IsPhysicsStateCreated()) return false;
+    UCameraComponent* Camera = nullptr;
+    APlayerController* PC = nullptr;
+    if (Case == TEXT("effects") || (Case == TEXT("controls") && Step == 1)) {
+        Camera = NewObject<UCameraComponent>(Body);
+        Camera->SetupAttachment(Box);
+        Camera->SetPostProcessBlendWeight(0);
+        Camera->RegisterComponent();
+        for (auto& Sink : Listeners) Sink->Camera = Camera;
+        PC = World->SpawnActor<APlayerController>();
+        if (PC) PC->SetViewTarget(Body);
+    }
+    TArray<FVector> Route{Out, FVector(0,0,100), FVector(0,0,100), Out};
+    if (Case == TEXT("effects"))
+        Route.Append({FVector(0,1000,100), FVector(0,1150,100), FVector(0,1300,100), Out});
+    if (Case == TEXT("controls"))
+        Route.Append({FVector(0,500,100), Out, FVector(0,1000,100), Out});
+    if (Case == TEXT("effects") && Step == 1) Route.Add(FVector(0,0,100));
+    int32 Frame = 0;
+    for (const FVector& Point : Route) {
+        if (Camera && Step == 1 && Frame == 24) {
+            for (auto* G : Groups)
+                if (G->GroupId == TEXT("100"))
+                    Log += FString::Printf(TEXT("unpin %d\n"), int32(G->UnpinEffect(TEXT("42"))));
+        }
+        Box->SetWorldLocation(Point);
+        for (int32 I = 0; I < 3; ++I) {
+            ++Frame;
+            for (auto& Sink : Listeners) Sink->Frame = Frame;
+            if (!Game.TickTestWorld(1.f/60.f) || !Body->GetActorLocation().Equals(Point, 0.1)) return false;
+            Log += FString::Printf(TEXT("target %d %s %s\n"), Frame, *Body->GetName(), *Body->GetActorLocation().ToString());
+            if (PC && PC->IsLocalController() && PC->PlayerCameraManager && PC->GetViewTarget() == Body) {
+                const FVector View = PC->PlayerCameraManager->GetCameraLocation();
+                Log += FString::Printf(TEXT("camera %d %.8f %d %s\n"), Frame, Camera->PostProcessBlendWeight,
+                    int32(View.Equals(Point, 0.1) && Camera->IsActive()), *View.ToString());
+            }
+        }
+    }
+    Log += TEXT("local-unload\n");
+    for (auto* G : Groups) {
+        G->SetCellLoaded(false);
+        G->Destroy();
+    }
+    return true;
+}
+
+static UBoxComponent* LocalBox(AActor* Owner, const FVector& Center, const FVector& Half)
+{
+    auto* Box = NewObject<UBoxComponent>(Owner, TEXT("HubLocalBox"), RF_Transactional);
+    Owner->AddInstanceComponent(Box);
+    if (Owner->GetRootComponent()) Box->SetupAttachment(Owner->GetRootComponent());
+    else Owner->SetRootComponent(Box);
+    Box->SetMobility(EComponentMobility::Static);
+    Box->SetRelativeLocation(Center);
+    Box->SetBoxExtent(Half);
+    Box->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
+    Box->SetCollisionResponseToAllChannels(ECR_Block);
+    Box->ComponentTags.Add(FName(*FGuid::NewGuid().ToString(EGuidFormats::Digits)));
+    Box->RegisterComponent();
+    Owner->MarkPackageDirty();
+    return Box;
+}
+
+static void Wall(UWorld* World, FBlendityLinkClient& Client, int32 Step, FString& Log)
+{
+    if (Step == 1 || Step == 3) {
+        auto* Preview = Cast<AStaticMeshActor>(Client.GetApplier()->Alive(10));
+        if (Preview && Preview->HasAnyFlags(RF_Transient)) {
+            auto Action = FBlendityLinkApplier::Actions().FindRef(TEXT("Copy selected mesh"));
+            FString Args = FString::Printf(TEXT("Blendity.Mesh.Copy /Game/Hub v1/hub/asset/wall %d wall%d generate classic"), Step, Step);
+            for (int32 I = 0; I < Preview->GetStaticMeshComponent()->GetNumMaterials(); ++I)
+                Args += TEXT(" /Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial");
+            GEditor->SelectNone(false, true);
+            GEditor->SelectActor(Preview, true, false);
+            GEditor->Exec(World, *Args);
+            Log += TEXT("copy ") + Client.RunAction(Action) + TEXT("\n");
+            GEditor->SelectNone(false, true);
+        }
+    }
+    for (TActorIterator<AStaticMeshActor> It(World); It; ++It) {
+        if (!It->ActorHasTag(TEXT("BlendityId:10"))) continue;
+        const bool Live = It->HasAnyFlags(RF_Transient);
+        auto* Mesh = It->GetStaticMeshComponent();
+        const TCHAR* Kind = Live ? TEXT("preview") : TEXT("saved");
+        Log += FString::Printf(TEXT("owner %s %s %s %d %d %s\n"), Kind, *It->GetName(),
+            *GetPathNameSafe(Mesh->GetStaticMesh().Get()), int32(Mesh->GetCollisionEnabled()),
+            int32(Mesh->GetCollisionResponseToChannel(ECC_Pawn)), *Mesh->GetComponentTransform().ToString());
+        if (auto* Body = Mesh->GetBodySetup()) {
+            for (const auto& B : Body->AggGeom.BoxElems)
+                Log += FString::Printf(TEXT("box %s %s %.9f %.9f %.9f %.9f %.9f %.9f %s\n"), Kind,
+                    *B.GetName().ToString(), B.Center.X, B.Center.Y, B.Center.Z, B.X, B.Y, B.Z, *B.Rotation.ToString());
+        }
+        if (Live) continue;
+        if (Step == 1) LocalBox(*It, FVector(0,12.5,0), FVector(5));
+        TInlineComponentArray<UBoxComponent*> Boxes;
+        It->GetComponents(Boxes);
+        for (auto* B : Boxes)
+            Log += FString::Printf(TEXT("manual %s %s %.9f %d %s %s\n"), *B->GetName(),
+                B->ComponentTags.Num() ? *B->ComponentTags[0].ToString() : TEXT("-"),
+                B->GetRelativeLocation().Y, int32(B->IsRegistered()), *B->GetRelativeTransform().ToString(),
+                *B->GetUnscaledBoxExtent().ToString());
+    }
+}
+
+static bool Observe(UWorld* World, FBlendityLinkClient& Client, const FString& Folder)
+{
+    FString Request;
+    if (!FFileHelper::LoadFileToString(Request, *(Folder / TEXT("ue-step")))) return false;
+    const int32 Step = FCString::Atoi(*Request);
+    const FString Case = FPlatformMisc::GetEnvironmentVariable(TEXT("VG_CASE"));
+    FString Log = FString::Printf(TEXT("step %d %s %d %d\n"), Step, *Case, int32(Client.HasSocket()), Client.Messages);
+    if (Case == TEXT("wall") || Case == TEXT("offline")) Wall(World, Client, Step, Log);
+    if (Case == TEXT("mixed")) {
+        if (Step == 1) {
+            auto* Owner = World->SpawnActor<AActor>();
+            if (!Owner) return false;
+            Owner->Tags.Add(TEXT("HubIndependent"));
+            LocalBox(Owner, FVector(0,3000,100), FVector(50,50,100));
+        }
+        FHitResult Hit;
+        const bool Blocked = World->LineTraceSingleByChannel(Hit, FVector(-150,3000,100),
+                                                             FVector(150,3000,100), ECC_Pawn);
+        Log += FString::Printf(TEXT("mixed %d %s %s\n"), int32(Blocked && Hit.GetActor() &&
+            Hit.GetActor()->ActorHasTag(TEXT("HubIndependent"))), *GetNameSafe(Hit.GetActor()), *Hit.ImpactPoint.ToString());
+    }
+    if (Case == TEXT("controls") && Step >= 2) {
+        for (int32 Id = 20; Id <= 22; ++Id) {
+            auto* Owner = Cast<AStaticMeshActor>(Client.GetApplier()->Alive(Id));
+            if (!Owner) continue;
+            auto* C = Owner->GetStaticMeshComponent();
+            const FVector Site(0, (Id-20)*500, 100);
+            auto* Setup = C->GetBodySetup();
+            Log += FString::Printf(TEXT("shape %d %d %d %d %s\n"), Id, Setup ? int32(Setup->CollisionTraceFlag) : -1,
+                Setup ? Setup->AggGeom.GetElementCount() : -1, int32(C->IsPhysicsStateCreated()),
+                *C->GetComponentTransform().ToString());
+            if (Setup) {
+                for (const auto& Part : Setup->AggGeom.BoxElems)
+                    Log += FString::Printf(TEXT("part %d %s %s\n"), Id, *Part.GetName().ToString(), *Part.Center.ToString());
+            }
+            FHitResult Hit;
+            const bool Intersect = C->LineTraceComponent(Hit, Site-FVector(200,0,0), Site+FVector(200,0,0),
+                                                         FCollisionQueryParams::DefaultQueryParam);
+            Log += FString::Printf(TEXT("site %d %d %d %d %d %s %s\n"), Id, int32(Intersect),
+                int32(C->IsQueryCollisionEnabled()), int32(C->GetCollisionResponseToChannel(ECC_Pawn)),
+                int32(C->IsRegistered()), *C->GetPathName(), *Hit.ImpactPoint.ToString());
+        }
+    }
+    for (TActorIterator<ABlendityVolumeGroup> It(World); It; ++It) {
+        if (It->HasAnyFlags(RF_Transient)) continue;
+        for (const auto& E : It->Effects)
+            Log += FString::Printf(TEXT("profile %s %s %s %s %lld %s\n"), *It->GroupId, *E.ProfileId,
+                *E.Purpose, *E.Key, (long long)E.Version, *E.FieldsJson);
+    }
+    if (Case == TEXT("controls") || Case == TEXT("effects") || Case == TEXT("legacy") ||
+        (Case == TEXT("freight") && Step == 2)) {
+        const bool Complete = Play(World, Case, Step, Log);
+        Log += Complete ? TEXT("end\n") : TEXT("incomplete\n");
+    }
+    Save(Folder, TEXT("ue-native.txt"), Log);
+    return true;
+}
+#else
+static bool Observe(UWorld*, FBlendityLinkClient&, const FString&)
+{
+    UE_LOG(LogTemp, Error, TEXT("Supplement requested without staged handler"));
+    return false;
+}
+#endif
+} // namespace HubVolumes
+
 static FAutoConsoleCommand HubObserve(TEXT("Blendity.ObserveHub"),TEXT("Isolated handshake"),
  FConsoleCommandDelegate::CreateLambda([]{
   static FBlendityLinkClient Client;
@@ -157,12 +417,21 @@ static FAutoConsoleCommand HubObserve(TEXT("Blendity.ObserveHub"),TEXT("Isolated
   const FString File = Folder / TEXT("state-unreal.txt");
   if (Folder.IsEmpty()) return;
   Client.bAutoConnect = false;
+  const bool Supplement = FPlatformMisc::GetEnvironmentVariable(TEXT("VG_SUPPLEMENT")) == TEXT("1");
+  UWorld* World=GEditor->GetEditorWorldContext().World();
+  if (FPlatformMisc::GetEnvironmentVariable(TEXT("VG_OFFLINE")) == TEXT("1")) {
+    if (Supplement && !Client.HasSocket() && FPlatformMisc::GetEnvironmentVariable(TEXT("VG_CASE")) == TEXT("offline"))
+      HubVolumes::Observe(World, Client, Folder);
+    return;
+  }
+  static int32 Generation = 1;
+  static int32 ActivePort = 0;
   if (FPaths::FileExists(Folder / TEXT("done.txt"))) {Client.Disconnect();return;}
   if(!bStarted) {
     FString Port;
-    if(!FFileHelper::LoadFileToString(Port,*(Folder / TEXT("port.txt")))) return;
+    if(!FFileHelper::LoadFileToString(Port,*(Folder / (Generation == 1 ? TEXT("port.txt") : TEXT("port2.txt"))))) return;
     if(!Client.ConnectTo(FCString::Atoi(*Port))) return;
-    bStarted=true;
+    ActivePort = FCString::Atoi(*Port); bStarted=true;
   }
   if(FPaths::FileExists(Folder / TEXT("unreal-reconnect"))){
     Client.Disconnect();
@@ -170,6 +439,13 @@ static FAutoConsoleCommand HubObserve(TEXT("Blendity.ObserveHub"),TEXT("Isolated
     return;
   }
   Client.Tick();
+  if (Supplement && FPaths::FileExists(Folder / TEXT("ue-wait-close")) && !Client.HasSocket() &&
+      Generation == 1 && Client.Status == TEXT("Blendity closed the connection")) {
+    HubVolumes::Save(Folder, TEXT("ue-closed.txt"), FString::Printf(TEXT("%d %d %s"), Generation, ActivePort, *Client.Status));
+    bStarted = false;
+    ++Generation;
+    return;
+  }
   if(!Client.IsConnected()) return;
   if(!FPaths::FileExists(Folder / TEXT("unreal-request"))) return;
   const FString Status=Client.BakeVolumes();
@@ -179,7 +455,7 @@ static FAutoConsoleCommand HubObserve(TEXT("Blendity.ObserveHub"),TEXT("Isolated
   }
   const int32 Baked=FCString::Atoi(*Status);
   FString S=FString::Printf(TEXT("%d %d\n"),Client.Messages,Baked);
-  UWorld* World=GEditor->GetEditorWorldContext().World();
+
   for(TActorIterator<ABlendityVolumeGroup> A(World);A;++A){
     if(A->HasAnyFlags(RF_Transient)) continue;
     S+=FString::Printf(TEXT("group %s %d %d %d\n"),*A->GroupId,int32(A->bEnabled),A->OnEnter.IsBound()?1:0,A->LocalBindings.Num());
@@ -230,6 +506,10 @@ static FAutoConsoleCommand HubObserve(TEXT("Blendity.ObserveHub"),TEXT("Isolated
         S+=FString::Printf(TEXT("sample %s %d %.8f %s\n"),*A->GroupId,Index/3,Visit.amount(),Label);
       }
     }
+  }
+  if (Supplement && FPaths::FileExists(Folder / TEXT("ue-step"))) {
+    if (!HubVolumes::Observe(World, Client, Folder)) return;
+    S += FString::Printf(TEXT("transport %d %d %d\n"), Generation, ActivePort, Client.Messages);
   }
   FFileHelper::SaveStringToFile(S,*File,FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM);
  }));
