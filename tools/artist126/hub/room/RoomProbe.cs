@@ -125,7 +125,8 @@ public static class RoomProbe
         foreach (long id in new long[] { 10, 20, 30 })
         {
             if (!a.Objects.TryGetValue(id, out var obj) || !obj) return false;
-            var mesh = obj.GetComponent<MeshFilter>()?.sharedMesh;
+            var filter = obj.GetComponent<MeshFilter>();
+            var mesh = filter ? filter.sharedMesh : null;
             var renderer = obj.GetComponent<MeshRenderer>();
             if (!mesh || !renderer || mesh.subMeshCount == 0) return false;
             if (id == 30) continue;
@@ -174,7 +175,8 @@ public static class RoomProbe
     static Item Inspect(BlendityLink link)
     {
         var item = new Item { id = link.Id, name = link.name, instance = link.gameObject.GetInstanceID() };
-        var mesh = link.GetComponent<MeshFilter>()?.sharedMesh;
+        var filter = link.GetComponent<MeshFilter>();
+        var mesh = filter ? filter.sharedMesh : null;
         var renderer = link.GetComponent<MeshRenderer>();
         if (!mesh || !renderer) return item;
         item.guid = AssetDatabase.AssetPathToGUID(AssetDatabase.GetAssetPath(mesh));
