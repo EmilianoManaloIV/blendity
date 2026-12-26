@@ -2,6 +2,7 @@
 #pragma once
 
 #include "../core/project_git.h"
+#include "artist126/visualgit/a126_visualgit_panel.h"
 #include "../core/project_github.h"
 
 #include <future>
@@ -59,6 +60,7 @@ struct VersionControlState {
   bool picker_local = true, picker_origin = true;
   size_t picker_local_page = 0, picker_origin_page = 0;
   bool conflict_reviewed = false;
+  artist126::visualgit::Panel visual;
 };
 
 }  // namespace bl

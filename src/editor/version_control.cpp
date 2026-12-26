@@ -12,6 +12,30 @@ using Op = project_git::Operation;
 using Request = project_git::Request;
 using Result = project_git::Result;
 using State = VersionControlState;
+namespace visual = artist126::visualgit;
+
+void draw_thumbnail(ui::Context &u, Recti box, const visual::Preview &image) {
+  if (image.pixels.size() != 32 * 32) return;
+  const int size = std::min(box.w, box.h);
+  const int left = box.x + (box.w - size) / 2;
+  for (int y = 0; y < 32; ++y) {
+    for (int x = 0; x < 32; ++x) {
+      const int x0 = x * size / 32, y0 = y * size / 32;
+      u.canvas.fill_rect({left + x0, box.y + y0, (x + 1) * size / 32 - x0, (y + 1) * size / 32 - y0},
+                         image.pixels[y * 32 + x]);
+    }
+  }
+}
+
+visual::Preview thumbnail(const std::string &path, const project_git::Version &version,
+                          const char *title) {
+  visual::Preview image;
+  if (!version.present) image.label = "Absent";
+  else if (version.metadata_only) image.label = "Preview unavailable (over 8 MiB)";
+  else image = visual::preview(path, version.bytes);
+  image.label = std::string(title) + "  " + image.label;
+  return image;
+}
 
 std::string canonical_project(const std::string &path) {
   std::error_code ec;
@@ -39,6 +63,7 @@ bool writes_tree(Op op) {
 }
 
 void accept_status(State &s, Result result) {
+  s.visual = {};
   s.inspected = true;
   s.snapshot = result.ok ? std::move(result.snapshot) : "";
   s.repository = result.ok && result.has_repository;
@@ -223,9 +248,16 @@ void run_git(State &s, Request request, std::string label) {
     std::vector<std::string> lines;
     if (result.ok && op != Op::Status)
       lines = op == Op::ConflictVersions ? version_rows(result) : text_rows(result.text);
+    visual::Panel comparison;
+    if (op == Op::Diff && result.ok && !cancel->load()) {
+      comparison.path = request.path;
+      comparison.left = thumbnail(request.path, result.local, request.staged ? "HEAD" : "Index");
+      comparison.right = thumbnail(request.path, result.incoming, request.staged ? "Index" : "Working");
+    }
     result.base = result.local = result.incoming = {};
     return [result = std::move(result), fresh = std::move(fresh), request, op, label, same_scene,
-            lines = std::move(lines)](State &s) mutable {
+            comparison = std::move(comparison), lines = std::move(lines)](State &s) mutable {
+      if (op == Op::Diff || !reads_only(op)) s.visual = std::move(comparison);
       if (same_scene) s.review_path.clear();
       s.notice = result.ok ? label + " complete." : result.error;
       if (op == Op::Status) { accept_status(s, std::move(result)); return; }
@@ -474,6 +506,7 @@ void Editor::draw_version_control_git(const Recti &r) {
   int rows = 6;
   if (s.repository) rows += s.branches_tab ? 10 : 17 + static_cast<int>(std::min<size_t>(12, s.entries.size()));
   rows += static_cast<int>(std::min<size_t>(12, s.details.size())) + 2;
+  if (!s.visual.path.empty()) rows += 5;
   if (s.setup) rows = 11;
   if (s.history_tab && !s.setup) {
     const auto drawn = std::min(history_page_size, s.history.size() - std::min(s.history.size(), s.history_page * history_page_size));
@@ -669,6 +702,7 @@ void Editor::draw_version_control_git(const Recti &r) {
         s.files = static_cast<Files>(i);
         s.page = 0;
         s.selected.clear();
+        s.visual = {};
         s.details.clear();
         s.conflict_reviewed = false;
       }
@@ -688,6 +722,7 @@ void Editor::draw_version_control_git(const Recti &r) {
                         (entry.original_path.empty() ? "" : " (from " + display(entry.original_path) + ")");
       if (u.button(row(), text, s.selected == entry.path)) {
         s.selected = entry.path;
+        s.visual = {};
         s.details.clear();
         s.conflict_reviewed = false;
         s.preserve_as.clear();
@@ -735,6 +770,18 @@ void Editor::draw_version_control_git(const Recti &r) {
   if (button("History")) {
     s.history_tab = true;
     run_git(s, make(Op::HistoryGraph), "Refresh history");
+  }
+  if (!s.branches_tab && !s.visual.path.empty() && s.visual.path == s.selected) {
+    const auto header = row();
+    const int width = header.w / 2;
+    int x = header.x;
+    for (const auto *side : {&s.visual.left, &s.visual.right}) {
+      u.label({x, header.y, width, header.h}, side->label, u.theme.text);
+      u.tooltip(side->label);
+      draw_thumbnail(u, {x, y, width, 4 * h}, *side);
+      x += width;
+    }
+    y += 4 * h;
   }
   const auto start = std::min(s.detail_page * 12, s.details.size());
   for (size_t i = start; i < std::min(start + 12, s.details.size()); ++i) {
