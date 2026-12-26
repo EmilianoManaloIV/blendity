@@ -57,8 +57,10 @@ A shared, linked, overridden or Edit Mode datablock keeps its last complete data
 outside the mirror collection stays under local control. A copy of the mesh outside the mirror collection can
 be edited independently with **Object > Relations > Make Single User > Object & Data**. A rejected replacement
 leaves the last complete geometry available. Undo refreshes the connection and reopening adopts saved mirror
-objects on the next connection. Replaced or deleted generated data is retired when the bridge can verify its
-ownership and Blender has no users for it. Blender manages other orphan datablocks.
+objects on the next connection. When the sender omits its slot list, local materials on a saved mesh do
+not constrain incoming face slot indices. A declared sender list must cover the face slots of each mesh the bridge applies.
+The bridge ignores updates to protected or shared LOD children.
+Replaced or deleted generated data is retired when the bridge can verify its ownership and Blender has no users for it. Blender manages other orphan datablocks.
 
 For an isolated background check of the receiver, run
 `blender -b --factory-startup --python-exit-code 1 -P tests/artist126/blender/scene_native.py`.

@@ -347,6 +347,8 @@ class Applier:
         if "materials" in msg:
             self.slots[oid] = [int(k) for k in msg["materials"]]
             self._assign_materials(oid)
+        else:
+            self.slots.pop(oid, None)
 
     def _set_parent_id(self, oid, pid):
         old = self.parents.get(oid, 0)
@@ -456,7 +458,7 @@ class Applier:
             md = MeshData(att, msg["verts"])
             rests = _validate_rig(md, msg)
             keys = self.slots.get(oid)
-            _validate_mesh_slots(md, len(obj.data.materials if keys is None else keys))
+            _validate_mesh_slots(md, keys)
         except (TypeError, KeyError, IndexError, OverflowError) as error:
             raise ValueError("invalid Live Link mesh") from error
         if mesh_assets and (mesh_assets.protect_binding(obj) or mesh_assets.preserve_existing(obj, msg, att)):
@@ -885,7 +887,8 @@ class Applier:
             _drop_object(child)
 
     def on_lodmesh(self, msg, att):
-        obj = self._get(int(msg["id"]))
+        oid = int(msg["id"])
+        obj = self._get(oid)
         level = int(msg.get("level", 0))
         if obj is None or obj.type != "MESH" or level < 1:
             return
@@ -897,7 +900,7 @@ class Applier:
             return
         name = "%s_LOD%d" % (obj.name, level)
         md = MeshData(att, msg["verts"])
-        _validate_mesh_slots(md, len(obj.data.materials))
+        _validate_mesh_slots(md, self.slots.get(oid))
         me = _stage_mesh(name, md, obj.data.materials)
         if lv is None:
             lv = bpy.data.objects.new(name, me)
@@ -1311,10 +1314,10 @@ def _validate_rig(md, msg):
     return rests
 
 
-def _validate_mesh_slots(md, slot_count):
-    # With an explicit slot list, None is a valid empty slot. Old packets can
-    # also arrive without any slot list, including unrendered fitting meshes.
-    if slot_count and md.slots.size and md.slots.max() >= slot_count:
+def _validate_mesh_slots(md, keys):
+    # Only the sender's list defines wire bounds. A reopened or unrendered
+    # mesh may have local material assignments without any sender list.
+    if keys is not None and md.slots.size and md.slots.max() >= len(keys):
         raise ValueError("mesh face names a missing material slot")
 
 

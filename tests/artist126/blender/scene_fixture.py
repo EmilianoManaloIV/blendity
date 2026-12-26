@@ -19,7 +19,7 @@ def revision_header(op):
                 component=component, asset=asset, revision="42", op=op)
 
 
-def room_glb(x=0, failure=None, uv2=True, rig=False):
+def room_glb(x=0, failure=None, uv2=True, rig=False, slots=(0, 1)):
     views, accessors, primitives = [], [], []
     binary = bytearray()
 
@@ -42,7 +42,7 @@ def room_glb(x=0, failure=None, uv2=True, rig=False):
         if uv2:
             attributes["TEXCOORD_1"] = add(UV1[start:start + 3], "VEC2")
         indices = add([0, 1, 3 if failure == "index" else 2], "SCALAR", 5125)
-        wire_slot = {"slot": -1, "missing_slot": 9}.get(failure, slot)
+        wire_slot = {"slot": -1, "missing_slot": 9}.get(failure, slots[slot])
         primitive = dict(attributes=attributes, indices=indices, extras=dict(slot=wire_slot))
         if rig and failure != "missing_joints":
             index = 7 if failure == "invalid_joint" else 0
