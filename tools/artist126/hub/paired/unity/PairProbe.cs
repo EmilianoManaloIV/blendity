@@ -519,7 +519,8 @@ namespace Blendity.LiveLink
                         return "scene dependency " + scene.path;
                 }
                 foreach (var obj in Resources.FindObjectsOfTypeAll<UnityEngine.Object>())
-                    if (obj && EditorUtility.IsPersistent(obj) && EditorUtility.IsDirty(obj))
+                    if (obj && EditorUtility.IsPersistent(obj) && EditorUtility.IsDirty(obj) &&
+                        !IsDefaultEditorScript(obj))
                         return "dirty persistent " + Describe(obj);
                 foreach (string path in AssetDatabase.GetAllAssetPaths())
                 {

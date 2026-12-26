@@ -143,6 +143,12 @@ namespace Blendity.LiveLink
             SaveMesh(row);
         }
 
+        // Unity can mark its built-in inspector scripts dirty. Only skip these script
+        // resources, never project scripts, unknown objects or the rest of the scan.
+        static bool IsDefaultEditorScript(UnityEngine.Object obj) =>
+            obj.GetType() == typeof(MonoScript) && obj.hideFlags == HideFlags.HideAndDontSave &&
+            string.Equals(AssetDatabase.GetAssetPath(obj), "Library/unity default resources", StringComparison.Ordinal);
+
         static bool Unused(NativeMesh row)
         {
             // Never rely on the receiver's current object dictionary for offline references.
@@ -159,7 +165,8 @@ namespace Blendity.LiveLink
                 Array.IndexOf(EditorUtility.CollectDependencies(SceneManager.GetActiveScene().GetRootGameObjects()), mesh) >= 0))
                 return false;
             foreach (var obj in Resources.FindObjectsOfTypeAll<UnityEngine.Object>())
-                if (obj && EditorUtility.IsPersistent(obj) && EditorUtility.IsDirty(obj)) return false;
+                if (obj && EditorUtility.IsPersistent(obj) && EditorUtility.IsDirty(obj) &&
+                    !IsDefaultEditorScript(obj)) return false;
             foreach (string path in AssetDatabase.GetAllAssetPaths())
             {
                 if (path == row.Path || AssetDatabase.IsValidFolder(path) ||
