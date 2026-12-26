@@ -635,6 +635,31 @@ namespace Blendity.LiveLink
         [InitializeOnLoadMethod]
         static void WatchBakedScenes()
         {
+            // Activating an additively opened scene can reset the mode after
+            // sceneOpened restored the pages. Only correct an entirely owned atlas.
+            EditorSceneManager.activeSceneChangedInEditMode += (previous, active) =>
+            {
+                if (appended.Count == 0 || Lightmapping.isRunning || Lightmapping.lightingDataAsset ||
+                    LightmapSettings.lightmapsMode == LightmapsMode.NonDirectional) return;
+                var maps = LightmapSettings.lightmaps;
+                if (maps.Length == 0) return;
+                for (int i = 0; i < maps.Length; i++)
+                {
+                    var map = maps[i];
+                    if (!appended.TryGetValue(i, out var page) || !page || map == null ||
+                        map.lightmapColor != page || map.lightmapDir || map.shadowMask) return;
+                }
+                LightmapSettings.lightmapsMode = LightmapsMode.NonDirectional;
+            };
+            // Closing an additive scene can reset Unity's mode while leaving our
+            // color slots behind. Release only unused bridge-owned trailing pages
+            // before a synchronous reopen checks for directional lighting.
+            EditorSceneManager.sceneClosed += scene =>
+            {
+                if (appended.Count == 0 || Lightmapping.isRunning) return;
+                EditorApplication.delayCall -= TrimUnusedPages;
+                TrimUnusedPages();
+            };
             EditorSceneManager.sceneOpened += (scene, mode) =>
             {
                 if (mode == OpenSceneMode.Single) appended.Clear();

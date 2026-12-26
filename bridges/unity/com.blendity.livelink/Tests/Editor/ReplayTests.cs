@@ -24,6 +24,8 @@ namespace Blendity.LiveLink.Tests
         string wavePath;
         Scene testScene;
         Scene originalScene;
+        LightmapData[] originalMaps;
+        LightmapsMode originalMode;
         string scenePath;
         string manualMeshPath;
 
@@ -56,6 +58,10 @@ namespace Blendity.LiveLink.Tests
                 string startup = AssetDatabase.GenerateUniqueAssetPath("Assets/BlendityReplayStartup.unity");
                 Assert.IsTrue(EditorSceneManager.SaveScene(originalScene, startup));
             }
+            // Atlas Undo can leave shared pages installed even after the additive
+            // scratch scene closes and Unity restores the startup mode.
+            originalMaps = LightmapSettings.lightmaps;
+            originalMode = LightmapSettings.lightmapsMode;
             testScene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive);
             if (SceneManager.GetActiveScene() != testScene)
                 SceneManager.SetActiveScene(testScene);
@@ -69,6 +75,12 @@ namespace Blendity.LiveLink.Tests
                 SceneManager.SetActiveScene(originalScene);
             if (testScene.IsValid() && testScene.isLoaded)
                 EditorSceneManager.CloseScene(testScene, true);
+            if (originalMaps != null)
+            {
+                LightmapSettings.lightmapsMode = originalMode;
+                LightmapSettings.lightmaps = originalMaps;
+                originalMaps = null;
+            }
             if (!string.IsNullOrEmpty(scenePath))
                 AssetDatabase.DeleteAsset(scenePath);
             if (!string.IsNullOrEmpty(manualMeshPath))
@@ -531,6 +543,17 @@ namespace Blendity.LiveLink.Tests
         [Test]
         public void PendingLightmapKeepsInstalledHdrPageUntilItsMatchingMeshArrives()
         {
+            ReplayPendingLightmap(false);
+        }
+
+        [Test]
+        public void ImportedColorPagePreservesLocalDirectionalLighting()
+        {
+            ReplayPendingLightmap(true);
+        }
+
+        void ReplayPendingLightmap(bool directional)
+        {
             if (NativeBake.ImportIssue(UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline ?
                 UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline.GetType().Name : "", false, false, false) != null)
                 Assert.Ignore("Color page import is not supported in this pipeline.");
@@ -545,9 +568,28 @@ namespace Blendity.LiveLink.Tests
             const string bind = "{\"t\":\"lightmapbind\",\"id\":17,\"page\":\"3\",\"binding\":\"7\"}";
             var chart = TwoSubmeshes(true);
             string mesh = "{\"t\":\"mesh\",\"id\":17,\"verts\":6,\"lightmap\":\"3\",\"binding\":\"7\",\"bin\":" + chart.Length + "}";
+            if (directional)
+            {
+                LightmapSettings.lightmapsMode = LightmapsMode.CombinedDirectional;
+                LightmapSettings.lightmaps = new[] { new LightmapData {
+                    lightmapColor = Texture2D.whiteTexture, lightmapDir = Texture2D.grayTexture
+                } };
+                LogAssert.Expect(LogType.Warning, new System.Text.RegularExpressions.Regex(
+                    "^Live Link kept Unity's directional lighting"));
+            }
             Apply(a, page, pixels);
             Apply(a, bind);
             Apply(a, mesh, chart);
+            if (directional)
+            {
+                Assert.IsFalse(link.BakedPage);
+                Assert.AreEqual(LightmapsMode.CombinedDirectional, LightmapSettings.lightmapsMode);
+                var local = LightmapSettings.lightmaps;
+                Assert.AreEqual(1, local.Length);
+                Assert.AreSame(Texture2D.whiteTexture, local[0].lightmapColor);
+                Assert.AreSame(Texture2D.grayTexture, local[0].lightmapDir);
+                return;
+            }
             var original = link.BakedPage;
             Assert.IsTrue(original);
             Assert.AreEqual(8f, original.GetPixel(0, 0).r);
@@ -562,7 +604,10 @@ namespace Blendity.LiveLink.Tests
             original = link.BakedPage;
             Assert.AreEqual(guid, AssetDatabase.AssetPathToGUID(AssetDatabase.GetAssetPath(original)));
             int slot = renderer.lightmapIndex;
+            Assert.That(slot, Is.InRange(0, LightmapSettings.lightmaps.Length - 1),
+                $"Restored slot {slot}, count {LightmapSettings.lightmaps.Length}, mode {LightmapSettings.lightmapsMode}");
             Assert.AreSame(original, LightmapSettings.lightmaps[slot].lightmapColor);
+            Assert.AreEqual(LightmapsMode.NonDirectional, LightmapSettings.lightmapsMode);
             Apply(a, page, pixels);
             Apply(a, bind.Replace("\"3\"", "\"9\""));
             Assert.AreSame(original, link.BakedPage);
