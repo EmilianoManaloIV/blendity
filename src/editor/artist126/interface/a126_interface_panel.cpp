@@ -9,7 +9,7 @@ namespace {
 bool draw_action(ui::Context &ui, const Recti &rect, const Control &control, ui::Icon icon) {
   const ui::Id id = ui.id(control.id);
   if ((!control.enabled || ui.in.cancelled) && ui.is_active(id)) ui.clear_active();
-  const int focus = control.enabled ? ui.focus_stop(id, rect) : 0;
+  const int focus = control.enabled ? ui.focus_stop(id, rect, ui::Context::StopStable) : 0;
   const bool hot = ui.hovered(rect);
   if (hot && ui.in.pressed[0]) {
     if (control.enabled) ui.set_active(id);

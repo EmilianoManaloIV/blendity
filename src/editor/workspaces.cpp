@@ -122,6 +122,42 @@ void Editor::draw_guidance_settings() {
   save_prefs();
 }
 
+std::string Editor::workspace_controls(ui::Layout &lay, const std::string &panel,
+                                       const std::vector<artist126::ui126::Control> &controls) {
+  using artist126::settings::Scope;
+  using namespace artist126::ui126;
+  const auto bytes = artist_local_.get(Scope::Workspace, workspace_, "layout");
+  if (control_workspace_ != workspace_ || control_bytes_ != bytes) {
+    control_workspace_ = workspace_;
+    control_bytes_ = bytes;
+    control_states_.clear();
+    control_layout_ = {};
+    control_valid_ = control_layout_.load(bytes);
+  }
+  Mode mode = artist_local_.get(Scope::Workspace, workspace_, "mode") == "advanced" ? Mode::Advanced : Mode::Simple;
+  if (!control_valid_) {
+    ui_.label(lay.row(), "Layout unreadable. Using defaults.", ui_.theme.warning);
+    if (ui_.button(lay.row(), "Reset unreadable layout") &&
+        !edit_artist_setting(Scope::Workspace, workspace_, "layout", "", true))
+      refuse("Could not reset layout. Reopen preferences.", "", "");
+  }
+  auto result = draw_accessible_panel(ui_, lay, control_states_[panel], mode, control_layout_, workspace_, panel, controls);
+  if (result.mode_changed && !edit_artist_setting(Scope::Workspace, workspace_, "mode",
+                                                  mode == Mode::Advanced ? "advanced" : "simple"))
+    refuse("Could not save interface mode. Reopen preferences.", "", "");
+  if (result.layout_changed) {
+    const auto next = control_layout_.save();
+    if (control_valid_ && edit_artist_setting(Scope::Workspace, workspace_, "layout", next, next.empty()))
+      control_bytes_ = next;
+    else {
+      control_layout_ = {};
+      if (control_valid_) control_layout_.load(bytes);
+      refuse("Could not save this layout. Check preferences.", "", "");
+    }
+  }
+  return result.activated;
+}
+
 bool Editor::apply_workspace(const std::string &name) {
   const Workspace *w = find_workspace(name);
   if (!w) return false;

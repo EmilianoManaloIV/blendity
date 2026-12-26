@@ -4562,7 +4562,8 @@ void Editor::draw_bake_dialog(const std::function<void()> &close) {
   const Recti go{b.right() - u.px(184), b.y + u.px(4), u.px(84), b.h - u.px(8)}, cancel{b.right() - u.px(92), b.y + u.px(4), u.px(80), b.h - u.px(8)};
   if (u.record_buttons) u.button_rects["bake:Bake"] = go, u.button_rects["bake:Cancel"] = cancel;
   if (u.button(cancel, "Cancel")) return close();
-  if (!u.button(go, "Bake")) return;
+  if (!artist126::ui126::draw_accessible_control(u, go,
+      {"bake.start", "Bake", "Bake with the size and UV settings shown."})) return;
   close();
   if (bake_mode_ == 1) return (void)bake_object_textures(bake_size_, bake_keep_uvs_textures_);
   MeshMapsSettings s = meshmaps_settings_;

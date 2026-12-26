@@ -1867,8 +1867,9 @@ void Editor::draw_inspector(const Recti &r) {
                             : "Pin this Inspector to the object shown (a second Inspector can then follow the selection).");
   /* Task 0235: every component folded to its header line, or opened, with one button; the folds are kept. */
   const bool any_open = inspector_any_open(g);
-  if (u.button({pb.x - fold_w - u.px(4), pb.y, fold_w, pb.h}, any_open ? "Fold" : "Unfold")) inspector_fold_all(g, !any_open);
-  u.tooltip("Fold every component to its header line (the Transform stays), or open them all; the folds are kept in the preferences.");
+  if (artist126::ui126::draw_accessible_control(u, {pb.x - fold_w - u.px(4), pb.y, fold_w, pb.h},
+       {"inspector.fold", any_open ? "Fold" : "Unfold", "Fold or expand all components except Transform. Blendity remembers the folds."}))
+    inspector_fold_all(g, !any_open);
   const ui::Id query_id = u.id("find_properties");
   if (ui_.inspector_find) {
     Recti search = lay.row();
@@ -3201,18 +3202,19 @@ void Editor::draw_lighting_window(const Recti &r) {
     std::string update_label = lighting_update_requested_ ? std::string("Updating...") : with_key("Update Lighting", "lighting.update");
     const bool pv = scene_->lighting.preview;
     const std::string preview_label = pv ? "Preview Lighting: On" : "Preview Lighting: Off";
-    const std::vector<Recti> pc = u.button_cells(lay, {update_label, preview_label}, u.row_h() + u.px(4), 0, u.row_h() + u.px(4));
-    /* Round 509: in a pane too narrow for the label with its key, the key moves to the tooltip. */
-    if (!lighting_update_requested_ && u.font.text_width(update_label) > pc[0].w - u.px(8)) update_label = "Update Lighting";
-    if (u.button(pc[0], update_label, lighting_update_requested_, Icon::Lightbulb)) lighting_update();
+    if (!lighting_update_requested_ && u.font.text_width(update_label) > lay.area.w - lay.indent - u.px(8))
+      update_label = "Update Lighting";
     const std::string update_key = key("lighting.update");
-    u.tooltip("Runs Realtime GI once now" + (update_key.empty() ? std::string() : " (" + update_key + ")") +
-              ": realtime lightmaps and live probes catch up, then stay as they are\n"
-              "(Lighting Updates: Manual). Generate Lighting makes the real bake.");
-    const bool flip_preview = u.button(pc[1], preview_label, pv, Icon::Lightbulb);
-    u.tooltip("A rough bake while you edit, refining 32 -> 64 -> 256 samples half a second after changes stop;\n"
-              "shown instead of the bake and never saved (like Bakery's Realtime Preview).");
-    if (flip_preview) command(pv ? "lighting preview off" : "lighting preview on");
+    std::string update_help = lighting_update_requested_ ? "A lighting update is already queued"
+                                                         : "Refresh realtime lightmaps and live probes";
+    if (!update_key.empty()) update_help += " (" + update_key + ")";
+    const auto action = workspace_controls(lay, "lighting", {
+      {"update", update_label, update_help + ".", false, lighting_update_requested_, !lighting_update_requested_},
+      {"preview", preview_label, "Preview a rough bake while editing. This preview is never saved.", false, pv},
+      {"render", "Open Render", "Inspect the camera output and render settings.", true}});
+    if (action == "update") lighting_update();
+    if (action == "preview") command(pv ? "lighting preview off" : "lighting preview on");
+    if (action == "render") dock_open(WindowKind::Render);
     std::string status = lighting_manual() ? "Manual lighting updates (lighting stays as last computed until you update)"
                                            : "Automatic lighting updates (Realtime GI follows every change)";
     const bool preview_baking = pv && preview_running_;

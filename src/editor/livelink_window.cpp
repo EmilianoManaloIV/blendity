@@ -691,8 +691,9 @@ void Editor::draw_livelink_window(const Recti &r) {
   const bool wrap_start = row.w < u.px(232);
   const Recti sb = wrap_start ? lay.row() : Recti{row.x + u.px(142), row.y, u.px(90), row.h};
   if (u.record_buttons) u.button_rects["livelink:start"] = sb;
-  const bool hit = u.button(sb, on ? "Stop" : "Start");
-  u.tooltip(on ? "Stop listening: the bridges lose the link (they wait and connect again when it starts)." : "Listen on the port: the bridges in Blender, Unity, Godot and Unreal connect by themselves.");
+  const bool hit = artist126::ui126::draw_accessible_control(u, sb,
+      {on ? "link.stop" : "link.start", on ? "Stop" : "Start", on ? "Stop listening. Bridges reconnect when you start again."
+                                                      : "Listen on this computer. Blender, Unity, Godot and Unreal bridges connect automatically."});
   if (hit) {
     if (on) livelink_stop();
     else livelink_start(livelink_port_);
