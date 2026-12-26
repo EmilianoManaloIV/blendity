@@ -42,6 +42,11 @@ namespace Blendity.LiveLink
         public static LiveLinkApplier Applier { get; private set; }
         public static string Status = "Not connected";
         public static int Messages;
+
+        // Diagnostic boundary only. Readability also signals a closed socket.
+        internal static bool MansionDrained(LiveLinkApplier owner) =>
+            Connected && owner == Applier && stream.PendingBytes == 0 &&
+            !client.Client.Poll(0, SelectMode.SelectRead);
         public static bool Connected { get { return client != null; } }
         public static bool Busy { get { return client != null || pending != null; } }
 

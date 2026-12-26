@@ -124,6 +124,7 @@ namespace Blendity.LiveLink
         public string Scene = "", Session = "", Report = "";
         public readonly Dictionary<string, int> Features = new Dictionary<string, int>();
         public bool Bound { get { return Session.Length != 0; } }
+        internal bool HasPendingTransfer => jobs.Count != 0;
 
         static bool Token(string value, int max, string extra)
         {
