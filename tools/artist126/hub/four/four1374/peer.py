@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """One listening socket per native lane. Never synthesize receiver traffic."""
 import asyncio
+import hashlib
 import json
 
 HOST = "127.0.0.1"
@@ -19,6 +20,7 @@ class Peer:
         self.error = None
         self.clean = False
         self.deleted = []
+        self.scenes = []
         self.gate = asyncio.Event()
         self.gate.set()
         self.blocked = asyncio.Event()
@@ -118,6 +120,8 @@ class Peer:
                 await writer.drain()
                 length -= len(data)
             await writer.drain()
+            if self.name == "unreal" and msg["t"] == "ll125":
+                self.scenes.append((self.connected, hashlib.sha256(msg["scene"].encode("utf8")).hexdigest()))
             if msg["t"] == "sync_end":
                 self.synced = True
                 self.log("sync", self.name, self.connected)

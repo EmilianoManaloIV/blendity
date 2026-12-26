@@ -80,6 +80,15 @@ def prepare(root):
     publish(root / "changed.json", data)
 
 
+def identity_digest(root):
+    marker = root / "sender/room.scene.ll125/identity"
+    require(marker.is_file() and marker.resolve() == marker.absolute() and marker.stat().st_nlink == 1
+            and marker.stat().st_size == 32, "missing or linked sender identity")
+    value = marker.read_bytes()
+    require(re.fullmatch(rb"[0-9a-f]{32}", value), "invalid sender identity")
+    return hashlib.sha256(value).hexdigest()
+
+
 def receipt(path, run, pid, phase=None):
     obj = read(path)
     require(obj["run"] == run and type(obj["pid"]) is int and obj["pid"] == pid,
@@ -212,6 +221,12 @@ class Trial:
             return not pending
 
         await self.wait(complete, phase)
+        if phase in ("initial", "reconnect", "deleted", "saved", "clean") and "unreal" in names:
+            count = 1 if phase in ("initial", "clean") else 2
+            peer = self.peers["unreal"]
+            require(peer.scenes == [(i, self.identity) for i in range(1, count + 1)],
+                    f"wrong Unreal scene identity at {phase}")
+            self.log("unreal-identity", phase, count, self.identity)
         if phase not in ("saved", "reopened", "clean"):
             for peer in self.peers.values():
                 peer.barrier(phase == "deleted")
@@ -239,7 +254,11 @@ class Trial:
         self.peers.clear()
 
     async def run(self, exe, dlls):
+        directory = self.root / "sender/room.scene.ll125"
+        require(not os.path.lexists(directory), "stale sender identity")
         await self.sender(exe, dlls)
+        self.identity = identity_digest(self.root)
+        self.log("identity", self.identity)
         await self.start("live")
         await self.phase("initial")
         slow = self.peers[SLOW]
@@ -274,6 +293,7 @@ class Trial:
                     f"{name} missing verification")
             self.health()
             self.log("verified", name)
+        require(identity_digest(self.root) == self.identity, "sender identity changed")
         for path, expected in self.evidence.items():
             require(digest(path) == expected, f"result changed after barrier {path}")
         module(FIXTURE).verify(self.root / "source")

@@ -39,6 +39,8 @@ int main(int argc, char **argv) {
   ed.viewport_device_for_test(1);
   ed.command("open " + (dir / "sender/room.scene").generic_string());
   ed.command("blockout wait");
+  // A saved path alone still negotiates a preview-only live_ scene.
+  ed.command("livelink identity enable");
   auto &scene = ed.scene();
   if (!scene.find(12) || !scene.find(23) || !ed.livelink_start(0)) return 3;
   auto *link = ed.livelink_for_test();
