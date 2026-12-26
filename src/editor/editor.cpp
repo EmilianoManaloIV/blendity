@@ -184,6 +184,7 @@ void Editor::resolve_project_paths(const std::string &near) {
   if (const char *env = std::getenv("BLENDITY_PREFS_DIR")) prefs_dir = env;  // (a check or a test: scratch preferences, task 0193)
   fs::make_dirs(prefs_dir);
   prefs_path_ = fs::join(prefs_dir, "prefs.txt");
+  load_artist_settings(false);
   set_asset_root(project_root_);  // material texture paths are project-relative
   set_foreign_material_loader(load_unity_material, unity_material_text);  // (round 371: a Unity .mat loads converted; 485: and is never written over)
   clear_material_assets();  // assets belong to one project
@@ -6043,7 +6044,34 @@ void Editor::draw_dialogs() {
 /* Preferences                                                            */
 /* ===================================================================== */
 
+void Editor::load_artist_settings(bool local) {
+  auto &store = local ? artist_local_ : artist_project_;
+  store = artist126::settings::Store(local);
+  auto &raw = artist_raw_[local];
+  const auto dir = local ? fs::parent(prefs_path_) : project_root_;
+  artist_ready_[local] = project_files::read_artist_settings(dir, raw) && store.load(raw);
+  if (!artist_ready_[local]) Log::warn("Cannot read %s settings. Original preserved.", local ? "local" : "project");
+}
+
+bool Editor::edit_artist_setting(artist126::settings::Scope scope, const std::string &id, const std::string &key,
+                                 const std::string &value, bool reset) {
+  using artist126::settings::Scope;
+  const bool local = scope == Scope::Workspace || scope == Scope::Repository;
+  if (!artist_ready_[local]) return false;
+  auto &store = local ? artist_local_ : artist_project_;
+  auto next = store;
+  if (!(reset ? next.reset(scope, id, key) : next.set(scope, id, key, value))) return false;
+  auto bytes = next.save();
+  auto &raw = artist_raw_[local];
+  const auto dir = local ? fs::parent(prefs_path_) : project_root_;
+  if (!project_files::save_artist_settings(dir, raw, bytes)) return false;
+  raw.swap(bytes);
+  store = std::move(next);
+  return true;
+}
+
 void Editor::load_prefs() {
+  load_artist_settings(true);
   std::string active_panel;
   guidance_ = {};
   apply_guidance();

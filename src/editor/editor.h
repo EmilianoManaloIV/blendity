@@ -112,6 +112,8 @@
 #include "brush_slots.h"
 #include "view_keeps.h"
 
+#include "artist126/settings/a126_settings_store.h"
+
 namespace bl {
 
 bool surface_stack_writes_emission(const ProceduralTexture &pt);
@@ -4694,6 +4696,7 @@ class Editor {
   MaterialPtr new_slot_material(const MaterialPtr &cur, const std::string &preset);  // Inspector > New Material: saved as an asset  // Edit Mode: the material itself, not a slot number
 
  private:
+  void draw_modeling_toolbar(ui::Layout &lay);
   void draw_tools_window(const Recti &r);  // Modeling Tools window (UModeler's tool panel)
   MaterialPtr material_selected_;
   MaterialPtr material_delete_;  // waiting for Delete Material's confirmation
@@ -4943,7 +4946,7 @@ class Editor {
   void room_draw(const Recti &view);
   void room_draw_preview(const Recti &view, int op);  // (round 496: the piece the drags describe, as a wireframe; `op` the operation it will have)
   bool room_surface_hit(const Recti &view, int mx, int my, Vec3 &p, Vec3 &n);
-  Vec3 room_snap_point(Vec3 p, Vec3 n) const;
+  Vec3 room_snap_point(Vec3 p, Vec3 n);
   void room_extent(float &du, float &dz) const;  // the footprint's size so far: along u and the third axis (a circle: its radius, 0)
   std::vector<Vec3> room_outline(float height) const;  // the footprint's corners (a circle's 32 points) lifted `height` along the normal
   GameObject *room_make(Vec3 origin, Vec3 u, Vec3 normal, float du, float dz, float height, bool circle);
@@ -5080,6 +5083,12 @@ class Editor {
 
   /* ---- prefs ---- */
   void load_prefs();
+  artist126::settings::Store artist_project_, artist_local_{true};
+  std::string artist_raw_[2];
+  bool artist_ready_[2] = {};
+  void load_artist_settings(bool local);
+  bool edit_artist_setting(artist126::settings::Scope scope, const std::string &id, const std::string &key,
+                           const std::string &value, bool reset = false);
   void save_prefs();
   void apply_ui_scale();
   void resolve_project_paths(const std::string &near = "");  // near: a file whose project to look for first
@@ -5600,6 +5609,7 @@ class Editor {
   bool pivot_center_ = false;  // Pivot (the origin) by default, as Blender transforms one object about its origin
   bool space_local_ = false;
   bool snap_ = false;
+  bool snap_vertices_ = false, snap_edges_ = false, snap_faces_ = false;
   float snap_move_ = 0.25f, snap_rot_ = 15.0f, snap_scale_ = 0.1f;
 
   /* ---- scene view ---- */
