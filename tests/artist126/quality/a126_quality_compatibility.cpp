@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "../../test_common.h"
-#include "core/project_files.h"
-#include "editor/artist126/capabilities/a126_capabilities_exchange.h"
-#include "editor/artist126/settings/a126_settings_store.h"
-#include "scene/ll125/ll125_protocol.h"
+#include "../../../src/core/project_files.h"
+#include "../../../src/editor/artist126/capabilities/a126_capabilities_exchange.h"
+#include "../../../src/editor/artist126/settings/a126_settings_store.h"
+#include "../../../src/scene/ll125/ll125_protocol.h"
 
 namespace {
 

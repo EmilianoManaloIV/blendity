@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "../../test_common.h"
-#include "editor/artist126/transport/a126_transport.h"
+#include "../../../src/editor/artist126/transport/a126_transport.h"
 
 namespace {
 namespace transport = bl::artist126::transport;
