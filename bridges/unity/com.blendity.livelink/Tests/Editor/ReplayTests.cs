@@ -780,8 +780,82 @@ namespace Blendity.LiveLink.Tests
                 Assert.AreSame(local, r.sharedMaterials[1]);
             }
             finally { Object.DestroyImmediate(local); }
+
+            CheckExplicitSurfaceNames(bytes);
         }
 
+        static void CheckExplicitSurfaceNames(byte[] bytes)
+        {
+            var a = Session();
+            Apply(a, "{\"t\":\"object\",\"id\":74,\"kind\":\"mesh\",\"materials\":[4,5]}");
+            ApplyMesh(a, 74);
+            var renderer = a.Objects[74].GetComponent<MeshRenderer>();
+            string texture = "{\"t\":\"texture\",\"key\":7,\"bin\":" + bytes.Length;
+            Apply(a, texture + "}", bytes);
+
+            void Surface(int key, int revision, string gltfName = null, string topName = null,
+                         string roughness = "0.25", bool textured = true)
+            {
+                string binding = ",'peer':'" + a.Peer + "','scene':'" + a.Scene + "','session':'" + a.Session + "'";
+                string name = topName == null ? "" : ",'name':'" + topName + "'";
+                string gltf = gltfName == null ? "" : "'name':'" + gltfName + "',";
+                string maps = textured ? "{'Base Map':{'texture':7}}" : "{}";
+                string frame = "{'t':'ll125_materials','v':1,'version':1,'feature':'materials'" + binding +
+                    ",'owner':'74','key':" + key + ",'revision':'" + revision + "'" + name +
+                    ",'gltf':{" + gltf + "'pbrMetallicRoughness':{'baseColorFactor':[0.25,0.5,0.75,1]," +
+                    "'metallicFactor':0.625,'roughnessFactor':" + roughness + "}}," +
+                    "'surface':{'version':1,'scale':[2,3],'offset':[0.25,0.5]}," +
+                    "'maps':" + maps + "}";
+                Apply(a, frame.Replace('\'','"'));
+            }
+
+            Surface(4, 1, "Room Exterior", textured: false);
+            Assert.AreEqual("Room Exterior", renderer.sharedMaterials[0].name);
+            Surface(4, 2, "Ignored glTF Name", "Room Exterior Painted Oak");
+            Assert.AreEqual("Room Exterior Painted Oak", renderer.sharedMaterials[0].name);
+            Surface(4, 3, "Room Exterior  Brushed Stone", "  ");
+            Assert.AreEqual("Room Exterior  Brushed Stone", renderer.sharedMaterials[0].name);
+            Surface(4, 4);
+            Assert.AreEqual("Room Exterior  Brushed Stone", renderer.sharedMaterials[0].name);
+
+            var valid = renderer.sharedMaterials[0];
+            Surface(4, 5, "Rejected Name", roughness: "2");
+            Assert.AreSame(valid, renderer.sharedMaterials[0]);
+
+            Surface(4, 6, roughness: "0.125");
+            Assert.AreEqual("Room Exterior  Brushed Stone", renderer.sharedMaterials[0].name);
+            Surface(5, 1);
+            Apply(a, texture + ",\"name\":\"Refreshed Base Map\"}", bytes);
+            var mats = renderer.sharedMaterials;
+            Assert.AreEqual("Room Exterior  Brushed Stone", mats[0].name);
+            Assert.AreEqual("Blendity surface 5", mats[1].name);
+            Assert.AreEqual(.875f, mats[0].GetFloat(a.Pipeline == "builtin" ? "_Glossiness" : "_Smoothness"), .001f);
+            Assert.AreEqual(.625f, mats[0].GetFloat("_Metallic"), .001f);
+            Assert.AreEqual(Mathf.LinearToGammaSpace(.25f), mats[0].color.r, .001f);
+            Assert.AreEqual(new Vector2(2,3), mats[0].mainTextureScale);
+            Assert.AreEqual(new Vector2(.25f,.5f), mats[0].mainTextureOffset);
+            var baseMap = mats[0].mainTexture as Texture2D;
+            Assert.IsNotNull(baseMap);
+            Assert.AreEqual("Refreshed Base Map", baseMap.name);
+            Assert.AreEqual(Color.red, baseMap.GetPixel(0,0));
+
+            var localShader = Shader.Find("Unlit/Color");
+            Assert.IsNotNull(localShader);
+            mats[0].shader = localShader;
+            var local = new Material(mats[1]) { name = "Local Floor" };
+            try
+            {
+                renderer.sharedMaterials = new[] { mats[0], local };
+                Surface(4, 7, "Remote Exterior");
+                Surface(5, 2, "Remote Floor");
+                Assert.AreSame(mats[0], renderer.sharedMaterials[0]);
+                Assert.AreSame(localShader, renderer.sharedMaterials[0].shader);
+                Assert.AreEqual("Room Exterior  Brushed Stone", renderer.sharedMaterials[0].name);
+                Assert.AreSame(local, renderer.sharedMaterials[1]);
+                Assert.AreEqual("Local Floor", renderer.sharedMaterials[1].name);
+            }
+            finally { Object.DestroyImmediate(local); }
+        }
 
         [TestCase("tint")]
         [TestCase("queue")]

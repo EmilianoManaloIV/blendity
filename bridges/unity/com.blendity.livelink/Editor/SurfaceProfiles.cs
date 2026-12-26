@@ -327,13 +327,27 @@ namespace Blendity.LiveLink
             if (translated1093.TryGetValue(key, out Material replacement)) incoming = replacement;
         }
 
+        static string MaterialName1093(Json frame)
+        {
+            string name = frame.GetString("name");
+            return string.IsNullOrWhiteSpace(name) ? frame.GetDict("gltf").GetString("name") : name;
+        }
+
+        // Explicit updates carry the author name inside glTF or omit it entirely.
+        // Keep the resolved name on the cached frame for subsequent updates and texture replay.
+        Json NamedSurface1093(int key, Json frame)
+        {
+            if (!string.IsNullOrWhiteSpace(frame.GetString("name"))) return frame;
+            string name = frame.GetDict("gltf").GetString("name");
+            if (string.IsNullOrWhiteSpace(name) && materialMsgs.TryGetValue(key, out Json source))
+                name = MaterialName1093(source);
+            return string.IsNullOrWhiteSpace(name) ? frame : new Json(frame) { ["name"] = name };
+        }
+
         bool Translate1093(int key, Json data)
         {
             var input = Read1093(data);
-            // Explicit surface updates may omit the name carried by the original material.
-            input.Name = data.GetString("name", "");
-            if (string.IsNullOrWhiteSpace(input.Name) && materialMsgs.TryGetValue(key, out Json source))
-                input.Name = source.GetString("name", "");
+            input.Name = MaterialName1093(data);
             translated1093.TryGetValue(key, out Material previous);
             if (!profiles1093.TryGet(key, input, previous, out Material next, out report1093)) return false;
             if (scope != null && Pipeline == "builtin" && input.Alpha == "OPAQUE")
@@ -451,8 +465,9 @@ namespace Blendity.LiveLink
                 if (!Bound || m.Json.GetString("feature") != "materials" || m.Json.GetNumber("v") != 1)
                     throw new FormatException("Expected bound materials v1");
                 int key = SurfaceBytes.Integer(Number1093(m.Json, "key", 0), 1, int.MaxValue);
-                if (!Translate1093(key, m.Json)) return;
-                materialMsgs[key] = m.Json;
+                var frame = NamedSurface1093(key, m.Json);
+                if (!Translate1093(key, frame)) return;
+                materialMsgs[key] = frame;
                 explicit1093.Add(key);
                 resolvedKey1093 = key;
                 foreach (var kv in slots)
