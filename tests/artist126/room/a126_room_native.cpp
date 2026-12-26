@@ -53,7 +53,7 @@ void test_a126_room() {
   test("Office Ceiling material opens with the patterned map instead of the wall map", [] {
     Material ceiling;
     std::string text, error;
-    CHECK(fs::read_file(fs::join(room_root, "Assets/room/materials/office-ceiling.mat"), text));
+    CHECK(fs::read_file(fs::join(room_root, "Assets/room/materials/Office Ceiling.mat"), text));
     CHECK(load_material_text(text, ceiling));
     CHECK(ceiling.base_map.path == "Assets/room/ceiling/albedo.png");
     Bitmap image;

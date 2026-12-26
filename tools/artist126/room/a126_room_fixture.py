@@ -102,14 +102,14 @@ def verify_png(path, pixels):
 @dataclass(frozen=True)
 class Material:
     name: str
-    file: str
     color: tuple
     maps: tuple = ()
     unlit: bool = False
 
     @property
     def path(self):
-        return f"Assets/room/materials/{self.file}.mat"
+        # Native material loading uses the file stem as the displayed name.
+        return f"Assets/room/materials/{self.name}.mat"
 
     def records(self):
         yield f"Name {quote(self.name)}"
@@ -123,13 +123,13 @@ class Material:
 WALL_MAPS = (("Base_Map", WALL_MAP, 0), ("Normal_Map", WALL_NORMAL, 1),
              ("Roughness_Map", WALL_ROUGHNESS, 1))
 MATERIALS = (
-    Material("Floor", "floor", (0.32, 0.28, 0.24)),
-    Material("Room Walls", "walls", (1, 1, 1), WALL_MAPS),
-    Material("Office Ceiling", "office-ceiling", (1, 1, 1), (("Base_Map", CEILING_MAP, 0),), True),
-    Material("Room Exterior", "exterior", (0.58, 0.62, 0.68)),
-    Material("Stair Finish", "stairs", (0.52, 0.25, 0.1)),
-    Material("Ramp Finish", "ramp", (0.34, 0.62, 0.25)),
-    Material("Room Walls Copy", "walls-copy", (1, 1, 1), WALL_MAPS),
+    Material("Floor", (0.32, 0.28, 0.24)),
+    Material("Room Walls", (1, 1, 1), WALL_MAPS),
+    Material("Office Ceiling", (1, 1, 1), (("Base_Map", CEILING_MAP, 0),), True),
+    Material("Room Exterior", (0.58, 0.62, 0.68)),
+    Material("Stair Finish", (0.52, 0.25, 0.1)),
+    Material("Ramp Finish", (0.34, 0.62, 0.25)),
+    Material("Room Walls Copy", (1, 1, 1), WALL_MAPS),
 )
 EDITABLE_SLOTS = (0, 1, 2, 3, 4, -1)
 BAKED_SLOTS = (0, 6, 2, 3, 4, -1)

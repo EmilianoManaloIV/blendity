@@ -106,12 +106,12 @@
   "materials": {
     "0": {
       "name": "Floor",
-      "path": "Assets/room/materials/floor.mat",
+      "path": "Assets/room/materials/Floor.mat",
       "maps": {}
     },
     "1": {
       "name": "Room Walls",
-      "path": "Assets/room/materials/walls.mat",
+      "path": "Assets/room/materials/Room Walls.mat",
       "maps": {
         "Base_Map": "Assets/room/wall/albedo.png",
         "Normal_Map": "Assets/room/wall/normal.png",
@@ -120,29 +120,29 @@
     },
     "2": {
       "name": "Office Ceiling",
-      "path": "Assets/room/materials/office-ceiling.mat",
+      "path": "Assets/room/materials/Office Ceiling.mat",
       "maps": {
         "Base_Map": "Assets/room/ceiling/albedo.png"
       }
     },
     "3": {
       "name": "Room Exterior",
-      "path": "Assets/room/materials/exterior.mat",
+      "path": "Assets/room/materials/Room Exterior.mat",
       "maps": {}
     },
     "4": {
       "name": "Stair Finish",
-      "path": "Assets/room/materials/stairs.mat",
+      "path": "Assets/room/materials/Stair Finish.mat",
       "maps": {}
     },
     "5": {
       "name": "Ramp Finish",
-      "path": "Assets/room/materials/ramp.mat",
+      "path": "Assets/room/materials/Ramp Finish.mat",
       "maps": {}
     },
     "6": {
       "name": "Room Walls Copy",
-      "path": "Assets/room/materials/walls-copy.mat",
+      "path": "Assets/room/materials/Room Walls Copy.mat",
       "maps": {
         "Base_Map": "Assets/room/wall/albedo.png",
         "Normal_Map": "Assets/room/wall/normal.png",
