@@ -3,6 +3,7 @@
 #include "../../src/scene/ac123/fit.h"
 #include "../../src/scene/ac123/metrics.h"
 #include "../../src/scene/ac123/profiles.h"
+#include "../../src/scene/ac123/sweep.h"
 #include "../test_common.h"
 
 namespace {
@@ -465,11 +466,42 @@ void run_ac123_fit_tests() {
     CHECK(preview.status == ac::Status::Ready);
     if (preview.status != ac::Status::Ready) return;
     auto &parts = preview.compound.parts;
+    const ac::SweepProfile probe{.05f, .25f, .01f};
+    const std::vector<Vec3> passage{{.75f, .125f, -.125f}, {.75f, .125f, .75f}};
+    CHECK(!preview.protected_volumes.empty());
+    CHECK(ac::sweep_route(parts, passage, probe).state == ac::SweepState::Clear);
+    CHECK(ac::sweep_route(parts, {{.25f, .125f, .25f}}, probe).state == ac::SweepState::Blocked);
+    CHECK(ac::sweep_route(parts, {{.75f, .125f, 1.25f}}, probe).state == ac::SweepState::Blocked);
     auto left = std::find_if(parts.begin(), parts.end(), [](const ac::Part &p) {
       return p.center.x > 0 && p.center.x < .5f && p.center.z < .5f && p.center.y > 0;
     });
     CHECK(left != parts.end());
     if (left == parts.end()) return;
+
+    const auto left_index = size_t(left - parts.begin());
+    // The detached side panel leaves a second protected gap to the left.
+    auto side_edit = preview;
+    auto &side_left = side_edit.compound.parts[left_index];
+    side_left.manual = true;
+    side_left.center.x -= .03125f;
+    side_left.size.x += .0625f;
+    const auto side_blocked = ac::check_edited_fit(in, side_edit);
+    refused(side_blocked);
+    CHECK(!side_blocked.diagnostics.empty() && side_blocked.diagnostics.front().code == "protected");
+
+    // The front panel can grow upward, keeping its footprint and bottom edge.
+    auto safe_edit = preview;
+    auto &safe_left = safe_edit.compound.parts[left_index];
+    safe_left.manual = true;
+    safe_left.center.y += .03125f;
+    safe_left.size.y += .0625f;
+    const auto safe = ac::check_edited_fit(in, safe_edit);
+    CHECK(safe.status == ac::Status::Ready && safe.compound.parts.size() == parts.size());
+    CHECK(std::any_of(safe.compound.parts.begin(), safe.compound.parts.end(), [&](const ac::Part &p) {
+      return p.id == safe_left.id && p.manual && p.center.y == safe_left.center.y && p.size.y == safe_left.size.y;
+    }));
+    CHECK(ac::sweep_route(safe.compound.parts, passage, probe).state == ac::SweepState::Clear);
+
     left->manual = true;
     left->center.x += .25f;
     left->size.x += .5f;
