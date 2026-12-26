@@ -24,7 +24,7 @@ def stage_client(plugin):
             "expected fresh disposable Lobby plugin")
     source = path.read_text(encoding="utf8")
     changes = [
-        ('#include "Editor.h"', '#include "Editor.h"\n#include "Misc/FileHelper.h"'),
+        ('#include "Editor.h"', '#include "Editor.h"\n#include "Misc/FileHelper.h"\n#include "BlendityVolumeGroup.h"'),
         ('const std::string Hello =', 'std::string Hello ='),
         ('int32 Sent = 0;', r'''if (FPlatformMisc::GetEnvironmentVariable(TEXT("VG_SUPPLEMENT")) == TEXT("1") &&
             FPlatformMisc::GetEnvironmentVariable(TEXT("VG_CASE")) == TEXT("legacy"))
@@ -41,6 +41,14 @@ def stage_client(plugin):
                 *(FPlatformMisc::GetEnvironmentVariable(TEXT("VG_FOLDER")) / TEXT("ue-hello.jsonl")),
                 FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM, &IFileManager::Get(), FILEWRITE_Append);'''),
         ('Applier->Apply(M);', r'''Applier->Apply(M);
+            // The disposable gameplay observer consumes each applied state
+            // before another frame can replace or retire it.
+            extern void HubGameplayApplied(const blendity_link::vg1::Receiver&, int32, bool,
+                TFunctionRef<bool(const blendity_link::Json&, TArray<FBlendityVolumeMember>&)>);
+            HubGameplayApplied(Applier->Volumes, Messages + 1, M.type == "sync_end",
+                [this](const blendity_link::Json& Group, TArray<FBlendityVolumeMember>& Members) {
+                    return Applier->ResolveVolumeMembers(Group, Members);
+                });
             if (M.type == "sync_end" && FPlatformMisc::GetEnvironmentVariable(TEXT("VG_SUPPLEMENT")) == TEXT("1"))
                 FFileHelper::SaveStringToFile(FString::Printf(TEXT("%d %d\n"), Port, Messages + 1),
                     *(FPlatformMisc::GetEnvironmentVariable(TEXT("VG_FOLDER")) / TEXT("ue-sync.txt")),
@@ -240,8 +248,6 @@ def observations(case, step, rows, prior_positive=False):
         yield "gaps", dict(reason="Missing alarm gameplay window")
     if select("incomplete"):
         yield "gaps", dict(reason="Begun-play probe did not complete")
-    if step == 1 or (case, step) in (("wall", 2), ("controls", 7)):
-        yield "gaps", dict(reason="Editor listeners cannot establish begun-play sync callbacks")
     if case == "legacy":
         yield "legacy", dict(traffic=int(rows[0][4]) > 0)
         yield "gaps", dict(reason="No instrumented legacy action consumer")
@@ -253,6 +259,116 @@ def observations(case, step, rows, prior_positive=False):
         yield "gaps", dict(reason="Camera weights only. Local render, audio, weather, water and navigation outcomes unverified")
     if case == "freight" and step == 2:
         yield "gaps", dict(reason="Untagged architecture crossing unverified. Pawn route lacks authored trigger effects")
+
+
+def gameplay_window(case, step, rows, generation, session, previous):
+    """Check the persistent alarm listener separately from the editor and route."""
+    lines = [r for r in rows if r[0].startswith("game-")]
+    require(lines and not any(r[0] == "game-failed" for r in lines), "missing gameplay window")
+    require(step == 1 or (previous and previous["step"] == step-1), "broken gameplay lifetime")
+    require(generation == (2 if step >= 7 else 1) and
+            any(p == session["port"] and 0 < n <= session["messages"] for p, n in session["sync"]),
+            "missing gameplay sync receipt")
+    identity = previous["identity"] if previous else lines[0][4:6]
+    require(len(identity) == 2 and all(int(v) > 0 for v in identity), "gameplay identity")
+    frame = previous["frame"] if previous else 0
+    current = 1 if step == 1 else previous["generation"]
+    port = session["port"]
+    count = session["messages"]
+    opened = step != 1 and current == generation
+    closed = False
+    attached = ready = site = False
+    group = "101" if step == 1 else "200"
+    profile = "42" if case == "mixed" else "43"
+    retired = step in (3, 6, 7)
+    events, controls = [], []
+    wire_count = 0
+    completed_frame = previous["completed_frame"] if previous else 0
+    receiver = previous["receiver"] if step == 7 else None
+    wire_window = step in (1, 7)
+    last_pump = None
+    floor = previous["messages"] if previous else 0
+    for index, r in enumerate(lines):
+        kind = r[0]
+        if kind in ("game-open", "game-closed", "game-pump", "game-pending", "game-seal"):
+            require(len(r) == 7 and r[4:6] == identity, "gameplay listener changed")
+            require(r[6] == str(int(step != 1 or receiver is not None)), "lost gameplay binding")
+        if kind == "game-closed":
+            require(step == 7 and not closed and not opened and last_pump is not None and
+                    r[1:4] == ["1", str(previous["port"]), str(frame)], "gameplay closure")
+            closed = True
+        elif kind == "game-open":
+            require(not opened and (step == 1 or (step == 7 and closed)) and
+                    r[1:4] == [str(generation), str(port), str(frame)], "gameplay connection")
+            current, opened, last_pump, floor = generation, True, None, 0
+        elif kind == "game-wire":
+            wire_count += 1
+            require(wire_window and opened and not attached and len(r) == 7 and
+                    r[1:3] == [str(generation), str(wire_count)] and r[5] == identity[1],
+                    "missing or stale gameplay apply")
+            sync_end = [port, wire_count] in session["sync"]
+            require(r[3] == str(int(sync_end)), "gameplay sync marker")
+            require(not sync_end or receiver is not None, "late gameplay activation")
+            if r[4] != "0":
+                require(int(r[4]) > 0 and (receiver is None or receiver == r[4]),
+                        "gameplay receiver replaced")
+                require(int(r[6]) > completed_frame, "missing or repeated gameplay tick")
+                completed_frame = int(r[6])
+                receiver = r[4]
+            else:
+                require(receiver is None and not sync_end and r[6] == "0", "missing receiver during sync")
+        elif kind == "game-pending":
+            frame += 1
+            require(step in (1, 7) and opened and not wire_count and last_pump is None and
+                    int(r[1]) == generation and int(r[3]) == frame, "late pending connection")
+        elif kind == "game-pump":
+            frame += 1
+            require(not attached and (opened or (step == 7 and not closed)) and
+                    int(r[1]) == current and int(r[3]) == frame, "missing gameplay tick")
+            last_pump = int(r[2])
+            if wire_window and opened:
+                require(wire_count == last_pump, "unmonitored gameplay traffic")
+            require(last_pump >= floor, "stale gameplay transport")
+            floor = last_pump
+        elif kind == "game-attach":
+            require(not attached and opened and last_pump == count and
+                    r[1:3] == [str(step), str(frame)] and int(r[3]) > 0 and r[4:] == identity[1:],
+                    "incomplete gameplay apply")
+            if wire_window:
+                require(wire_count == count and r[3] == receiver, "missing gameplay receiver continuity")
+            receiver = r[3]
+            attached = True
+        elif kind == "game-ready":
+            frame += 1
+            flags = ["0", "0", "-"] if retired else ["1", "1", profile]
+            require(attached and not ready and len(r) == 8 and
+                    r[1:7] == [str(step), group, *flags, str(frame)] and
+                    (not previous or previous["actor"] == r[7]), "gameplay snapshot")
+            actor, ready = r[7], True
+        elif kind == "game-event":
+            require(not ready and len(r) == 7, "unbracketed gameplay callback")
+            events.append(r[2])
+        elif kind == "game-site":
+            require(ready and not retired and not site and
+                    r[1:3] == (["10", "2"] if step == 1 else ["20", "1"]), "wrong gameplay site")
+            site = True
+        elif kind == "game-control":
+            require(site and ready and not retired and len(r) == 7 and r[3:6] == [group, actor, profile],
+                    "wrong gameplay control target")
+            controls.append((int(r[1])-frame, r[2]))
+        elif kind == "game-seal":
+            frame += 0 if retired else 6
+            require(ready and index == len(lines)-1 and r[1:4] == [str(step), str(count), str(frame)],
+                    "gameplay seal")
+        else:
+            raise RuntimeError("unknown gameplay record")
+    require(lines[-1][0] == "game-seal", "missing gameplay seal")
+    if not retired:
+        require(len(controls) == 2 and controls[0][1] == "Enter" and controls[1][1] == "Exit" and
+                1 <= controls[0][0] <= 3 and 4 <= controls[1][0] <= 6, "gameplay positive control")
+    return dict(identity=identity, frame=frame, generation=generation, port=port,
+                step=step, actor=actor, events=events, messages=count, receiver=receiver,
+                completed_frame=completed_frame)
 
 
 class Journal:
@@ -268,6 +384,7 @@ class Journal:
                 require(not (root/name).exists(), "stale transport file " + name)
         self.previous = None
         self.alarm_positive = False
+        self.gameplay = None
         self.plan = None
         self.last = 3 if self.offline else 0
 
@@ -333,6 +450,23 @@ class Journal:
             if step == 3 and any("refused" in r.lower() for r in native):
                 records.append(("gaps", dict(reason="Native copy refused saved owner refresh")))
         records.extend(observations(self.case, step, rows, self.alarm_positive))
+        if self.case == "controls" or (self.case == "mixed" and step == 1):
+            try:
+                self.gameplay = gameplay_window(self.case, step, rows, generation, session, self.gameplay)
+            except (RuntimeError, IndexError, ValueError) as error:
+                self.gameplay = None
+                records.append(("gaps", dict(reason="Gameplay listener unavailable - " + str(error))))
+            else:
+                if step in (1, 7):
+                    data = next((data for topic, data in records if topic == "events"), None)
+                    if data is None:
+                        data = {}
+                        records.append(("events", data))
+                    data.update(syncObserved=True, syncEvents=self.gameplay["events"])
+                if self.gameplay["events"]:
+                    records.append(("gaps", dict(reason="Unexpected gameplay callback during apply")))
+        elif step == 1 or (self.case == "wall" and step == 2):
+            records.append(("gaps", dict(reason="No monitored gameplay alarm receiver during sync")))
         with raw.open("x", encoding="utf8") as stream:
             json.dump(dict(native=native, state=state, session=session, plan=self.plan,
                            mapSha256=digest if self.root.name == "wall" and step >= 3 else None,

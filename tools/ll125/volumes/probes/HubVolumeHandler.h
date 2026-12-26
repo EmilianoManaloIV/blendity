@@ -6,6 +6,21 @@
 #include "Camera/CameraComponent.h"
 #include "HubVolumeHandler.generated.h"
 
+// Receipt only after the production group's post-physics Tick returned.
+UCLASS(Transient)
+class AHubGameplayGroup : public ABlendityVolumeGroup
+{
+    GENERATED_BODY()
+public:
+    uint64 CompletedFrame = 0;
+
+    virtual void Tick(float DeltaSeconds) override
+    {
+        Super::Tick(DeltaSeconds);
+        CompletedFrame = GFrameCounter;
+    }
+};
+
 // One sink per group. The journal lives through EndPlay in the disposable world.
 UCLASS(Transient)
 class UHubVolumeHandler : public UObject
@@ -15,6 +30,8 @@ public:
     FString GroupId;
     TWeakObjectPtr<ABlendityVolumeGroup> Source;
     bool bEditorWindow = false;
+    bool bSyncWindow = false;
+    bool bControl = false;
 
     bool Listening()
     {
@@ -33,7 +50,9 @@ public:
     {
         if (Journal)
             *Journal += FString::Printf(TEXT("%s %d %s %s %s %s %.8f\n"),
-                bEditorWindow ? TEXT("editor-callback") : TEXT("callback"), Frame, Kind,
+                bEditorWindow ? TEXT("editor-callback") :
+                    bSyncWindow ? (bControl ? TEXT("game-control") : TEXT("game-event")) : TEXT("callback"),
+                Frame, Kind,
                 bEditorWindow ? *GetNameSafe(Source.Get()) : *GroupId, *GetNameSafe(Target), *Effect.ProfileId, Amount);
     }
 
