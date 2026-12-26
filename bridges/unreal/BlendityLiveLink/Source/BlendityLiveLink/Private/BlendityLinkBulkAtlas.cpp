@@ -71,6 +71,7 @@ bool Corners(const GlbMesh& G, const FBytes& Data, GlbMesh& Split, TArray<FVecto
 		}
 		if (!Faces.emplace(Face, Ordered).second) return false;
 	}
+	Split.slots = G.slots;
 	for (const auto& Section : G.sections)
 	{
 		auto& Tris = Split.sections.emplace_back();

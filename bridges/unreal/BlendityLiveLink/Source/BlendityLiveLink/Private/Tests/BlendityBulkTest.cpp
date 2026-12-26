@@ -82,8 +82,20 @@ bool FBlendityBulk::Exercise(FBlendityLinkApplier& Link, UWorld* World, FAutomat
 	auto* Other = CastChecked<AStaticMeshActor>(Link.Alive(43));
 	Test.TestTrue(TEXT("material and texture tuple shared"), Link.Bulk->Materials.Num() == 1 &&
 		First->GetStaticMeshComponent()->GetMaterial(0) == Other->GetStaticMeshComponent()->GetMaterial(0));
-	if (!Run(TEXT("early"), "rejected") || !Run(TEXT("release"), "applied") ||
-		!Run(TEXT("atlas"), "applied")) return false;
+	if (!Run(TEXT("early"), "rejected")) return false;
+	blendity_link::Message Delete;
+	Delete.type = "delete";
+	static constexpr char RemoveOwner[] = R"({"id":43})";
+	if (!Test.TestTrue(TEXT("delete fixture decodes"),
+		blendity_link::parse_json(RemoveOwner, sizeof(RemoveOwner) - 1, Delete.json))) return false;
+	Link.Apply(Delete);
+	Link.Apply(Delete);
+	Link.Flush();
+	const auto* Retiring = Link.Bulk->Instances.Find(43);
+	Test.TestTrue(TEXT("deleted owner releases its preview without dropping shared handles"),
+		!Link.Alive(43) && Retiring && !Retiring->Mesh.IsValid() && Link.Bulk->Materials.Num() == 1 &&
+		First->GetStaticMeshComponent()->GetMaterial(0));
+	if (!Run(TEXT("release"), "applied") || !Run(TEXT("atlas"), "applied")) return false;
 	const auto* Original = Link.ImportedDescription(First);
 	if (!Test.TestNotNull(TEXT("verified UV2"), Original)) return false;
 	const auto UV = FStaticMeshConstAttributes(*Original).GetVertexInstanceUVs();
@@ -121,6 +133,34 @@ bool FBlendityBulk::Exercise(FBlendityLinkApplier& Link, UWorld* World, FAutomat
 	Test.TestNull(TEXT("old placement unavailable"), Link.ImportedDescription(First));
 	if (!Run(TEXT("rebake"), "applied")) return false;
 	Test.TestTrue(TEXT("placement-only rebake reuses UV2"), Original == Link.ImportedDescription(First));
+	const auto* PreviousGeometry = Link.Meshes.Find(42);
+	if (!Test.TestNotNull(TEXT("accepted geometry"), PreviousGeometry)) return false;
+	auto ExtraUV = *PreviousGeometry;
+	ExtraUV.uvs1.resize(ExtraUV.uvs.size(), .25f);
+	Test.TestTrue(TEXT("legacy bulk geometry may omit secondary UVs"),
+		Matches(*PreviousGeometry, ExtraUV) && !SameChartAttributes(*PreviousGeometry, ExtraUV));
+
+	blendity_link::Message Replacement;
+	Replacement.type = "mesh";
+	static constexpr char MeshOwner[] = R"({"id":42})";
+	if (!Test.TestTrue(TEXT("replacement fixture decodes"),
+		blendity_link::parse_json(MeshOwner, sizeof(MeshOwner) - 1, Replacement.json))) return false;
+	Replacement.bin = Link.Bulk->Assets.FindChecked(1)->Bytes;
+	const auto Word = [](const uint8* P)
+	{
+		return uint32(P[0]) | uint32(P[1]) << 8 | uint32(P[2]) << 16 | uint32(P[3]) << 24;
+	};
+	// The 1099 fixture writes three positions, three float normals, then the indices.
+	const size_t Normal = 28 + Word(Replacement.bin.data() + 12) + 36;
+	if (!Test.TestTrue(TEXT("replacement fixture has a normal stream"), Normal + 12 <= Replacement.bin.size()))
+		return false;
+	const uint8 NewNormal[] = {0, 0, 128, 63, 0, 0, 0, 0, 0, 0, 0, 0};
+	FMemory::Memcpy(Replacement.bin.data() + Normal, NewNormal, sizeof(NewNormal));
+	Link.Apply(Replacement);
+	Link.Flush();
+	Test.TestNull(TEXT("changed normals discard the old chart"), Link.ImportedDescription(First));
+	Test.TestTrue(TEXT("normal-only replacement keeps the bulk material binding"),
+		Link.Bulk->Current(Link, 42) && Link.Bulk->Charts.IsEmpty() && Link.Bulk->Pages.IsEmpty());
 	if (!Run(TEXT("clear"), "applied")) return false;
 	auto* Local = Cast<UMaterialInstanceDynamic>(First->GetStaticMeshComponent()->GetMaterial(0));
 	if (!Test.TestNotNull(TEXT("generated preview"), Local)) return false;

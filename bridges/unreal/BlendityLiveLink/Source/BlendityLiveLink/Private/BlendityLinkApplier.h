@@ -84,6 +84,7 @@ private:
 	void ResetFeatures();
 	bool ResolveVolumeMembers(const blendity_link::Json& Group, TArray<FBlendityVolumeMember>& Members) const;
 	void RefreshVolumePreviews();
+	void InvalidateVolumeOwner(int64 Id);
 	blendity_link::vg1::Receiver Volumes;
 	TMap<FString, TWeakObjectPtr<AActor>> VolumePreviews;
 	bool bVolumesDirty = false;
@@ -106,19 +107,19 @@ private:
 	TMap<int64, blendity_link::Json> LastSet;
 	bool bNeedsSync = false;
 	void OnCollider(const blendity_link::Json& J);
-	void Rebuild(int64 Id);
+	bool Rebuild(int64 Id, TSharedPtr<FMeshDescription> IncomingDesc = {}, blendity_link::GlbMesh* Incoming = nullptr);
 	void UpdateCollision(int64 Id);
 	const blendity_link::Json* ApplyCollision(int64 Id, UStaticMesh* Mesh) const;
 	AActor* LookActor(TWeakObjectPtr<AActor>& Slot, UClass* Class, const TCHAR* Label);
 	void ApplyPost();
-	void Remove(int64 Id);
+	void Remove(int64 Id, bool bReplacing = false);
 	void EndSync();
 	void Reparent(int64 Id);
 	void AssignMaterials(int64 Id);
 	AActor* Spawn(int64 Id, const FString& Kind);
 	static void FillDescription(const blendity_link::GlbMesh& G, FMeshDescription& Desc);
 	static bool DeformDescription(const blendity_link::GlbMesh& G, FMeshDescription& Desc);
-	UStaticMesh* BuildMesh(const FMeshDescription& Desc, int32 Sections, const FString& Name, bool bCollision = true) const;
+	UStaticMesh* BuildMesh(const FMeshDescription& Desc, const blendity_link::GlbMesh& G, const FString& Name, bool bCollision = true) const;
 	static void SetTrs(AActor* A, const blendity_link::Json& P, const blendity_link::Json& Q, const blendity_link::Json& S);
 
 	TWeakObjectPtr<UWorld> World;
@@ -128,7 +129,12 @@ private:
 	TMap<int64, TArray<int32>> Slots;
 	TMap<int64, blendity_link::GlbMesh> Meshes;
 	TMap<int64, FString> Topology;
-	TMap<int64, double> Deforming;  // (the time of each deforming mesh's last deform: Settle)
+	struct FDeformation
+	{
+		double Time;
+		TStrongObjectPtr<UStaticMesh> Original;
+	};
+	TMap<int64, FDeformation> Deforming;
 	TMap<int64, TSharedPtr<FMeshDescription>> Descriptions;  // (round 318: a deform changes the positions in place)
 	TMap<int64, blendity_link::Json> LodMsgs;                           // (round 380: each LOD Group's last message)
 	TMap<int64, TMap<int32, TSharedPtr<FMeshDescription>>> LodDescs;    // (...its levels past 0)

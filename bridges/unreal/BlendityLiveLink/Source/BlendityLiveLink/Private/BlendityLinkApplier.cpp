@@ -41,10 +41,24 @@
 #include "StaticMeshResources.h"
 #include "StaticMeshAttributes.h"
 
+#include <algorithm>
+
 namespace
 {
 const FName FolderName(TEXT("Blendity Live Link"));
 const FName IdTag(TEXT("BlendityLiveLink"));
+
+FName SectionSlotName(int32 Slot)
+{
+	return FName(*FString::Printf(TEXT("BlenditySlot_%d"), Slot));
+}
+
+void DetachChildren(AActor& Actor)
+{
+	TArray<AActor*> Children;
+	Actor.GetAttachedActors(Children);
+	for (AActor* Child : Children) Child->DetachFromActor(FDetachmentTransformRules::KeepWorldTransform);
+}
 }
 
 // (FVector from the protocol's Vec3)
@@ -222,7 +236,11 @@ void FBlendityLinkApplier::ClearPreviews()
 		auto Discard = [W](TWeakObjectPtr<AActor> Ref)
 		{
 			if (AActor* A = Ref.Get())
-				if (A->HasAnyFlags(RF_Transient) && A->GetWorld() == W) W->DestroyActor(A, false, false);
+				if (A->HasAnyFlags(RF_Transient) && A->GetWorld() == W)
+				{
+					DetachChildren(*A);
+					W->DestroyActor(A, false, false);
+				}
 		};
 		for (const auto& Item : Parts) Discard(Item.Value);
 		for (const auto& Item : Objects) Discard(Item.Value);
@@ -250,6 +268,10 @@ AActor* FBlendityLinkApplier::FindByName(const FString& Name) const
 
 void FBlendityLinkApplier::Apply(const blendity_link::Message& M)
 {
+	// A scoped revision requires a trusted project/branch binding. Never fall back to a legacy numeric ID.
+	if (M.type == "revision126" || M.json["type"].str == "revision126" ||
+		std::any_of(M.json.obj.begin(), M.json.obj.end(), [](const auto& Field) { return Field.first == "revision126"; }))
+		return;
 	if (M.type == "ll125_chunk")
 	{
 		if (!Bulk) Bulk = MakeShared<FBlendityBulk>();
@@ -411,12 +433,12 @@ void FBlendityLinkApplier::OnObject(const blendity_link::Json& J)
 	const FString* Was = Kinds.Find(Id);
 	if (A && (!Was || *Was != Kind))
 	{
-		Remove(Id);
+		Remove(Id, true);
 		A = nullptr;
 	}
 	if (!A)
 	{
-		if (Objects.Contains(Id)) Remove(Id);  // manually deleted parent
+		if (Objects.Contains(Id)) Remove(Id, true);  // manually deleted parent
 		A = Spawn(Id, Kind);
 		if (!A)
 			return;
@@ -495,25 +517,37 @@ void FBlendityLinkApplier::OnPose(const blendity_link::Json& J)
 	}
 }
 
-void FBlendityLinkApplier::Remove(int64 Id)
+void FBlendityLinkApplier::Remove(int64 Id, bool bReplacing)
 {
-	// Keep resource reference counts until the sender retires them, but never
-	// transfer an old UV grant to a recreated actor with the same numeric ID.
+	// The sender retires bulk handles explicitly. Stop exposing the old native asset and chart now.
 	if (Bulk)
 	{
-		Bulk->Charts.Remove(Id);
-		if (auto* Instance = Bulk->Instances.Find(Id)) Instance->Mesh.Reset();
+		Bulk->InvalidateGeometry(Id);
+		Bulk->Jobs.erase("assets/" + std::to_string(Id));
+	}
+	if (AActor* Part = Parts.FindRef(Id).Get())
+	{
+		DetachChildren(*Part);
+		Part->Destroy(false, false);
 	}
 	if (AActor* A = Alive(Id))
 	{
 		TArray<AActor*> Kids;
 		A->GetAttachedActors(Kids);
 		for (AActor* K : Kids)
-			K->DetachFromActor(K->HasAnyFlags(RF_Transient) ? FDetachmentTransformRules::KeepRelativeTransform :
+		{
+			bool bLinkedChild = false;
+			if (bReplacing)
+				for (const auto& Link : Parents)
+					if (Link.Value == Id && Alive(Link.Key) == K) { bLinkedChild = true; break; }
+			K->DetachFromActor(bLinkedChild ? FDetachmentTransformRules::KeepRelativeTransform :
 				FDetachmentTransformRules::KeepWorldTransform);
+		}
 		A->Destroy(false, false);
 	}
-	if (AActor* Part = Parts.FindRef(Id).Get()) Part->Destroy(false, false);
+	if (!bReplacing)
+		for (auto It = Parents.CreateIterator(); It; ++It)
+			if (It.Value() == Id) It.RemoveCurrent();
 	Objects.Remove(Id);
 	Kinds.Remove(Id);
 	Parents.Remove(Id);
@@ -526,7 +560,11 @@ void FBlendityLinkApplier::Remove(int64 Id)
 	LodMsgs.Remove(Id);
 	LodDescs.Remove(Id);
 	ColliderMsgs.Remove(Id);
+	DirtyMesh.Remove(Id);
+	DirtyCollision.Remove(Id);
 	Parts.Remove(Id);
+	if (!bReplacing) InvalidateVolumeOwner(Id);
+	else bVolumesDirty |= !Volumes.groups.empty();
 }
 
 /* A mesh's description from its glTF: every vertex its own instance (the glTF's split vertices), a polygon group a section.
@@ -538,6 +576,7 @@ void FBlendityLinkApplier::FillDescription(const blendity_link::GlbMesh& G, FMes
 	TVertexAttributesRef<FVector3f> Positions = Attr.GetVertexPositions();
 	TVertexInstanceAttributesRef<FVector3f> Normals = Attr.GetVertexInstanceNormals();
 	TVertexInstanceAttributesRef<FVector2f> Uvs = Attr.GetVertexInstanceUVs();
+	if (!G.uvs1.empty()) Uvs.SetNumChannels(2);
 	size_t Triangles = 0;
 	for (const std::vector<int>& Tris : G.sections)
 		Triangles += Tris.size() / 3;
@@ -559,12 +598,16 @@ void FBlendityLinkApplier::FillDescription(const blendity_link::GlbMesh& G, FMes
 		Positions[V] = FVector3f(Vec(G.positions[I]));
 		const FVertexInstanceID VI = Desc.CreateVertexInstance(V);
 		Normals[VI] = FVector3f(Vec(G.normals[I]));
-		Uvs[VI] = FVector2f(G.uvs[I * 2], G.uvs[I * 2 + 1]);
+		Uvs.Set(VI, 0, FVector2f(G.uvs[I * 2], G.uvs[I * 2 + 1]));
+		if (!G.uvs1.empty()) Uvs.Set(VI, 1, FVector2f(G.uvs1[I * 2], G.uvs1[I * 2 + 1]));
 		Instances.Add(VI);
 	}
-	for (const std::vector<int>& Tris : G.sections)
+	auto SlotNames = Attr.GetPolygonGroupMaterialSlotNames();
+	for (size_t Section = 0; Section < G.sections.size(); ++Section)
 	{
+		const auto& Tris = G.sections[Section];
 		const FPolygonGroupID Group = Desc.CreatePolygonGroup();
+		SlotNames[Group] = SectionSlotName(G.slots[Section]);
 		for (size_t T = 0; T + 2 < Tris.size(); T += 3)
 			// The protocol keeps cross products aligned with vertex normals. Unreal mesh
 			// descriptions use clockwise front faces for rendering and Chaos queries.
@@ -594,11 +637,15 @@ bool FBlendityLinkApplier::DeformDescription(const blendity_link::GlbMesh& G, FM
 	return true;
 }
 
-UStaticMesh* FBlendityLinkApplier::BuildMesh(const FMeshDescription& Desc, int32 Sections, const FString& Name, bool bCollision) const
+UStaticMesh* FBlendityLinkApplier::BuildMesh(const FMeshDescription& Desc, const blendity_link::GlbMesh& G, const FString& Name, bool bCollision) const
 {
 	UStaticMesh* Mesh = NewObject<UStaticMesh>(GetTransientPackage(), MakeUniqueObjectName(GetTransientPackage(), UStaticMesh::StaticClass(), FName(*Name)), RF_Transient);
-	for (int32 S = 0; S < Sections; S++)
-		Mesh->GetStaticMaterials().Add(FStaticMaterial());
+	for (int32 Slot : G.slots)
+	{
+		const FName SlotName = SectionSlotName(Slot);
+		Mesh->GetStaticMaterials().Add(FStaticMaterial(nullptr, SlotName, SlotName));
+	}
+	if (!G.uvs1.empty()) Mesh->SetLightMapCoordinateIndex(1);
 	if (!bCollision)
 	{
 		Mesh->CreateBodySetup();  // (a deforming mesh: no triangles for collision to read, so none asked for)
@@ -624,12 +671,9 @@ void FBlendityLinkApplier::OnMesh(const blendity_link::Json& J, const TArray<uin
 		return;
 	TSharedRef<FMeshDescription> Desc = MakeShared<FMeshDescription>();
 	FillDescription(G, *Desc);
-	Descriptions.Add(Id, Desc);
+	if (!Rebuild(Id, Desc, &G)) return;
 	Deforming.Remove(Id);
-	Meshes.Add(Id, MoveTemp(G));
 	Topology.Add(Id, FString::Printf(TEXT("%.17g/%.17g"), J["topology"].number(0), J["verts"].number(0)));
-	LodDescs.Remove(Id);  // (review 380: levels of the old mesh - its slots may differ; the new ones follow it)
-	Rebuild(Id);
 }
 
 static bool IsLinkBody(UStaticMesh* Mesh, int64 Id)
@@ -698,34 +742,68 @@ static void LinkCollisionMode(UStaticMeshComponent* Component, UStaticMesh* Mesh
 }
 
 /* Round 380: rebuild the actor mesh, available LODs and its explicit collision. */
-void FBlendityLinkApplier::Rebuild(int64 Id)
+bool FBlendityLinkApplier::Rebuild(int64 Id, TSharedPtr<FMeshDescription> IncomingDesc,
+	blendity_link::GlbMesh* Incoming)
 {
 	AStaticMeshActor* A = Cast<AStaticMeshActor>(Alive(Id));
-	const TSharedPtr<FMeshDescription>* Desc = Descriptions.Find(Id);
-	const blendity_link::GlbMesh* G = Meshes.Find(Id);
+	const TSharedPtr<FMeshDescription>* Desc = Incoming ? &IncomingDesc : Descriptions.Find(Id);
+	const blendity_link::GlbMesh* PreviousGeometry = Meshes.Find(Id);
+	const blendity_link::GlbMesh* G = Incoming ? Incoming : PreviousGeometry;
 	if (!A || !Desc || !G)
-		return;
+		return false;
 	TArray<const FMeshDescription*> Levels{Desc->Get()};
 	const blendity_link::Json* Lod = LodMsgs.Find(Id);
-	const TMap<int32, TSharedPtr<FMeshDescription>>* More = LodDescs.Find(Id);
+	const TMap<int32, TSharedPtr<FMeshDescription>>* More = Incoming ? nullptr : LodDescs.Find(Id);
 	const int32 N = Lod ? (int32)(*Lod)["screen"].size() : 0;
 	for (int32 L = 1; L < N && More && More->Contains(L); L++)
 		Levels.Add((*More)[L].Get());
 	if (Levels.Num() < N)
 		Levels.SetNum(1);  // (a level still on its way: the mesh alone until it comes)
+	UStaticMeshComponent* Component = A->GetStaticMeshComponent();
+	if (G->sections.empty())
+	{
+		if (Incoming)
+		{
+			Descriptions.Add(Id, MoveTemp(IncomingDesc));
+			Meshes.Add(Id, MoveTemp(*Incoming));
+			LodDescs.Remove(Id);
+		}
+		if (Bulk) Bulk->InvalidateGeometry(Id);
+		DirtyMesh.Remove(Id);
+		DirtyCollision.Remove(Id);
+		LinkResponses(Component, nullptr);
+		Component->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		Component->SetStaticMesh(nullptr);
+		AssignMaterials(Id);
+		return true;
+	}
 	UStaticMesh* Mesh = NewObject<UStaticMesh>(GetTransientPackage(), MakeUniqueObjectName(GetTransientPackage(), UStaticMesh::StaticClass(), FName(*FString::Printf(TEXT("BlendityBody_%lld_Mesh"), Id))), RF_Transient);
-	for (int32 S = 0; S < (int32)G->sections.size(); S++)
-		Mesh->GetStaticMaterials().Add(FStaticMaterial());
+	for (int32 Slot : G->slots)
+	{
+		const FName SlotName = SectionSlotName(Slot);
+		Mesh->GetStaticMaterials().Add(FStaticMaterial(nullptr, SlotName, SlotName));
+	}
+	if (!G->uvs1.empty()) Mesh->SetLightMapCoordinateIndex(1);
 	UStaticMesh::FBuildMeshDescriptionsParams Params;
 	Params.bBuildSimpleCollision = false;
 	Params.bFastBuild = true;
 	Params.bAllowCpuAccess = true;  // (collision reads the triangles on the CPU: traces and clicks in Play)
 	Params.bMarkPackageDirty = false;
-	Mesh->BuildFromMeshDescriptions(Levels, Params);
+	if (!Mesh->BuildFromMeshDescriptions(Levels, Params)) return false;
+	if (Incoming)
+	{
+		if (Bulk && Bulk->Charts.Contains(Id) &&
+			(!PreviousGeometry || !FBlendityBulk::SameChartAttributes(*PreviousGeometry, *Incoming)))
+			Bulk->InvalidateChart(Id);
+		Descriptions.Add(Id, MoveTemp(IncomingDesc));
+		G = &Meshes.Add(Id, MoveTemp(*Incoming));
+		LodDescs.Remove(Id); // Inbound LODs belong to the new base mesh.
+	}
 	for (int32 L = 1; L < Levels.Num() && Mesh->GetRenderData(); L++)  // (LOD L from where the object stands Blendity's screen[L-1])
 		Mesh->GetRenderData()->ScreenSize[L].Default = (float)(*Lod)["screen"][L - 1].number(0);
 	// A full sync rebuilds the transient mesh. Carry over manual simple shapes on that same actor.
-	UStaticMesh* Previous = A->GetStaticMeshComponent()->GetStaticMesh().Get();
+	UStaticMesh* Previous = Component->GetStaticMesh().Get();
+	if (const auto* Deformation = Deforming.Find(Id)) Previous = Deformation->Original.Get();
 	if (IsLinkBody(Previous, Id) && Previous->GetBodySetup())
 	{
 		if (!Mesh->GetBodySetup()) Mesh->CreateBodySetup();
@@ -743,20 +821,29 @@ void FBlendityLinkApplier::Rebuild(int64 Id)
 	const auto* Applied = ApplyCollision(Id, Mesh);
 	DirtyMesh.Remove(Id);
 	DirtyCollision.Remove(Id);
-	LinkResponses(A->GetStaticMeshComponent(), Applied);
-	A->GetStaticMeshComponent()->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-	A->GetStaticMeshComponent()->SetStaticMesh(Mesh);
-	// Collision and LOD changes rebuild the preview without changing its base geometry.
+	// Preserve a bulk binding only when both its native mesh and decoded geometry still match.
 	if (Bulk)
-		if (auto* Instance = Bulk->Instances.Find(Id))
-			if (Previous && Instance->Mesh.IsValid() && Instance->Mesh.Get() == Previous &&
-				FBlendityBulk::Matches(Bulk->Assets[Instance->Ids[0]]->Geometry, *G))
+	{
+		if (auto* Instance = Bulk->Instances.Find(Id); Instance && Instance->Mesh.IsValid())
+		{
+			const auto* Asset = Instance->Ids.IsEmpty() ? nullptr : Bulk->Assets.Find(Instance->Ids[0]);
+			if (Previous && Instance->Mesh.Get() == Previous && Asset && FBlendityBulk::Matches((*Asset)->Geometry, *G))
 				Instance->Mesh = Mesh;
-	LinkCollisionMode(A->GetStaticMeshComponent(), Mesh, Applied);
+			else
+			{
+				Bulk->Restore(*this, Id);
+				Bulk->InvalidateGeometry(Id);
+			}
+		}
+	}
+	LinkResponses(Component, Applied);
+	Component->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	Component->SetStaticMesh(Mesh);
+	LinkCollisionMode(Component, Mesh, Applied);
 	AssignMaterials(Id);
+	return true;
 }
 
-// Validate before applying any part. A malformed replacement retires the prior snapshot.
 static bool ValidCompound(const blendity_link::Json& Parts)
 {
 	if (!Parts.size())
@@ -958,12 +1045,15 @@ void FBlendityLinkApplier::OnLodMesh(const blendity_link::Json& J, const TArray<
 {
 	const int64 Id = J["id"].id();
 	const int32 Level = (int32)J["level"].number(0);
+	const auto* Base = Meshes.Find(Id);
 	blendity_link::GlbMesh G;
 	const blendity_link::Json* Lod = LodMsgs.Find(Id);
 	if (Level < 1 || !Lod || Level >= (int32)(*Lod)["screen"].size())
 		return;  // (a level the group no longer has: built before it shrank or went - review 380)
-	if (!Alive(Id) || !blendity_link::read_glb(Bin.GetData(), Bin.Num(), G))
+	if (!Alive(Id) || !blendity_link::read_glb(Bin.GetData(), Bin.Num(), G) || G.sections.empty())
 		return;
+	for (int32 Slot : G.slots)
+		if (Base && std::find(Base->slots.begin(), Base->slots.end(), Slot) == Base->slots.end()) return;
 	TSharedPtr<FMeshDescription> Desc = MakeShared<FMeshDescription>();
 	FillDescription(G, *Desc);
 	LodDescs.FindOrAdd(Id).Add(Level, Desc);
@@ -982,6 +1072,7 @@ void FBlendityLinkApplier::OnColliderSet(const blendity_link::Json& J)
 		return;
 	}
 	const int64 Id = J["id"].id();
+	if (!Cast<AStaticMeshActor>(Alive(Id))) return;
 	const auto& Seq = J["seq"].str;
 	if (const auto* Old = LastSet.Find(Id))
 	{
@@ -1017,6 +1108,7 @@ void FBlendityLinkApplier::OnColliderSet(const blendity_link::Json& J)
 void FBlendityLinkApplier::OnCollider(const blendity_link::Json& J)
 {
 	const int64 Id = J["id"].id();
+	if (!Cast<AStaticMeshActor>(Alive(Id))) return;
 	if (LastSet.Contains(Id) && J.has("parts")) return;
 	if (const auto* Active = ColliderMsgs.Find(Id))
 		if ((*Active)["t"].str == "colliderSet") return; // Singles require a prior retirement.
@@ -1044,7 +1136,7 @@ void FBlendityLinkApplier::OnDeform(const blendity_link::Json& J, const TArray<u
 	AStaticMeshActor* A = Cast<AStaticMeshActor>(Alive(Id));
 	blendity_link::GlbMesh* G = Meshes.Find(Id);
 	const FString* Topo = Topology.Find(Id);
-	if (!A || !G || !Topo)
+	if (!A || !G || G->sections.empty() || !Topo || J["verts"].number() != Bin.Num() / 12.)
 		return;
 	if (*Topo != FString::Printf(TEXT("%.17g/%.17g"), J["topology"].number(0), J["verts"].number(0)))
 		return;  // (a newer mesh is on its way; a deform follows it)
@@ -1053,9 +1145,11 @@ void FBlendityLinkApplier::OnDeform(const blendity_link::Json& J, const TArray<u
 	TSharedPtr<FMeshDescription>* Desc = Descriptions.Find(Id);
 	if (!Desc || !DeformDescription(*G, **Desc))
 		return;
+	if (!Deforming.Contains(Id))
+		Deforming.Add(Id, FDeformation{0.0, TStrongObjectPtr<UStaticMesh>(A->GetStaticMeshComponent()->GetStaticMesh().Get())});
 	A->GetStaticMeshComponent()->SetCollisionEnabled(ECollisionEnabled::NoCollision);  // (first: setting the mesh would ask for its collision)
-	A->GetStaticMeshComponent()->SetStaticMesh(BuildMesh(**Desc, (int32)G->sections.size(), A->GetActorLabel(), false));  // (no CPU copy, no cooking: Settle)
-	Deforming.Add(Id, FPlatformTime::Seconds());
+	A->GetStaticMeshComponent()->SetStaticMesh(BuildMesh(**Desc, *G, A->GetActorLabel(), false));  // (no CPU copy, no cooking: Settle)
+	Deforming.FindChecked(Id).Time = FPlatformTime::Seconds();
 	AssignMaterials(Id);
 }
 
@@ -1064,16 +1158,10 @@ void FBlendityLinkApplier::Settle()
 	const double Now = FPlatformTime::Seconds();
 	for (auto It = Deforming.CreateIterator(); It; ++It)
 	{
-		if (Now - It.Value() < 0.5)
+		if (Now - It.Value().Time < 0.5)
 			continue;
-		const int64 Id = It.Key();
+		Rebuild(It.Key());  // (round 380: its LODs and collider with it)
 		It.RemoveCurrent();
-		AStaticMeshActor* A = Cast<AStaticMeshActor>(Alive(Id));
-		const blendity_link::GlbMesh* G = Meshes.Find(Id);
-		const TSharedPtr<FMeshDescription>* Desc = Descriptions.Find(Id);
-		if (!A || !G || !Desc)
-			continue;
-		Rebuild(Id);  // (round 380: its LODs and collider with it)
 	}
 	Flush();  // (round 380)
 }
@@ -1082,18 +1170,33 @@ void FBlendityLinkApplier::AssignMaterials(int64 Id)
 {
 	AStaticMeshActor* A = Cast<AStaticMeshActor>(Alive(Id));
 	const TArray<int32>* Keys = Slots.Find(Id);
-	if (!A || !Keys || Keys->Num() == 0)
+	if (!A)
 		return;
 	const blendity_link::GlbMesh* G = Meshes.Find(Id);
-	const int32 Count = G ? (int32)G->sections.size() : Keys->Num();
+	const int32 Count = G ? (int32)G->sections.size() : Keys ? Keys->Num() : 0;
+	UStaticMeshComponent* Component = A->GetStaticMeshComponent();
+	if (auto* Applied = AppliedMaterials.Find(Id))
+		for (auto It = Applied->CreateIterator(); It; ++It)
+		{
+			const int32 Section = It.Key();
+			if (Section < Count && Keys && !Keys->IsEmpty())
+			{
+				const int32 Slot = G ? G->slots[Section] : Section;
+				if (Keys->IsValidIndex(Slot)) continue;
+			}
+			if (Component->OverrideMaterials.IsValidIndex(Section) && Component->OverrideMaterials[Section] == It.Value().Get())
+				Component->SetMaterial(Section, nullptr);
+			It.RemoveCurrent();
+		}
+	if (!Keys || Keys->IsEmpty()) return;
 	for (int32 I = 0; I < Count; I++)
 	{
 		const int32 Slot = G ? G->slots[I] : I;
-		const int32 Key = (*Keys)[FMath::Clamp(Slot, 0, Keys->Num() - 1)];
+		if (!Keys->IsValidIndex(Slot)) continue;
+		const int32 Key = (*Keys)[Slot];
 		const TStrongObjectPtr<UMaterialInstanceDynamic>* M = Materials.Find(Key);
 		if (M && M->IsValid())
 		{
-			UStaticMeshComponent* Component = A->GetStaticMeshComponent();
 			auto& Previous = AppliedMaterials.FindOrAdd(Id).FindOrAdd(I);
 			if (Component->OverrideMaterials.IsValidIndex(I) && Component->OverrideMaterials[I] &&
 				Component->OverrideMaterials[I] != Previous.Get()) continue;
@@ -1101,7 +1204,8 @@ void FBlendityLinkApplier::AssignMaterials(int64 Id)
 			// Keep the exact bound instance (including local edits) until retirement.
 			if (Bulk && Previous.IsValid() && Component->GetMaterial(I) == Previous.Get())
 				if (const auto* Instance = Bulk->Instances.Find(Id))
-					if (Instance->Keys.IsValidIndex(Slot) && Bulk->Materials[Instance->Keys[Slot]].Get() == Previous.Get())
+					if (Instance->Mesh.IsValid() && Instance->Keys.IsValidIndex(Slot) &&
+						Bulk->Materials[Instance->Keys[Slot]].Get() == Previous.Get())
 						continue;
 			Component->SetMaterial(I, M->Get());
 			Previous = M->Get();

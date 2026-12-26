@@ -99,6 +99,19 @@ bool FBlendityVolumeBakeTest::RunTest(const FString&)
 	SendGroup("5", "Hall Restored");
 	Applier.Flush();
 	TestEqual(TEXT("preview restored"), PreviewCount(), 1);
+	Apply(R"({"t":"delete","id":4})");
+	Apply(R"({"t":"delete","id":4})");
+	Applier.Flush();
+	TestEqual(TEXT("owner deletion retires its transient volume"), PreviewCount(), 0);
+	TestEqual(TEXT("missing owner cannot rebake an unresolved group"), Applier.BakeVolumes(), 0);
+	if (IsValid(Baked))
+		TestTrue(TEXT("saved group retirement and local binding remain intact"),
+			!Baked->bEnabled && Baked->Members.IsEmpty() && Baked->LocalBindings.Num() == 1);
+	Apply(R"({"t":"object","id":4,"name":"Owner","kind":"mesh","position":[-1,0,0],"rotation":[0,0,0,1],"scale":[1,1,1]})");
+	TestEqual(TEXT("numeric ID reuse does not revive a stale group"), PreviewCount(), 0);
+	SendGroup("6", "Hall Resynced");
+	Applier.Flush();
+	TestEqual(TEXT("authoritative replay recreates the preview"), PreviewCount(), 1);
 	Applier.ClearVolumePreviews();
 	TestEqual(TEXT("disconnect removes previews"), PreviewCount(), 0);
 	TestEqual(TEXT("disconnect clears bake input"), Applier.BakeVolumes(), 0);
