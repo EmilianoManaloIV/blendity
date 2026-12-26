@@ -94,7 +94,96 @@ def audit_baselines(run):
         check_handshake(hello, raw, data)
 
 
+def check_crossing(events, window, group, enabled):
+    start, stop = window["start"], window["stop"]
+    require(0 <= start <= stop <= len(events) and window["fromFrame"] < window["toFrame"], "bounds")
+    require(window["group"] == group and window["actor"], "window identity")
+    kinds = []
+    for frame, observed, actor, kind in events[start:stop]:
+        require(window["fromFrame"] <= frame <= window["toFrame"], "frame")
+        require(observed == group and actor == window["actor"], "signal identity")
+        kinds.append(kind)
+    if enabled:
+        require(kinds == ["Enter"] + ["Stay"] * (len(kinds)-2) + ["Exit"], "trigger edges")
+    else:
+        require(not kinds, "disabled trigger")
+
+
+def audit_windows(run):
+    from journal_inputs import Case, Evidence, PHASES
+    evidence = Evidence(run)
+    mixed = evidence.record(evidence.run, "godot.mixed.json")
+    for name, count in (("freight", 2), ("controls", 8)):
+        case = Case(evidence, "godot", name, mixed)
+        case.transport()
+        identity = None
+        for tick in range(1, count+1):
+            data = case.get("events", tick)
+            path = f"godot/{tick}.raw.json"
+            location = (case.folder / path).relative_to(evidence.run).as_posix()
+            require(evidence.fields[f"godot/{name}/events/{tick}"][1] == location, "events sidecar")
+            raw = evidence.record(case.folder, path)
+            require(raw["generation"] == (2 if tick >= 7 else 1), "generation")
+            require(data["observed"] is True and raw["listeners"], "missing listener")
+            if tick == 1:
+                identity = raw["listenerId"]
+                require(0 < raw["listeningSinceUsec"] <= raw["frames"][0][0], "late listener")
+            require(identity and identity == raw["listenerId"] and
+                    all(item[1] == identity for item in raw["listeners"]), "replacement")
+            require(raw["pid"] == case.pids[False] and raw["phase"] == PHASES[name][tick-1],
+                    "capture identity")
+            events, windows = raw["signals"], raw["triggerWindows"]
+            if tick in (1, 7):
+                require([kind for _, kind in raw["frames"] if kind in ("sync", "sync_end")]
+                        == ["sync", "sync_end"], "sync frames")
+                require(data["syncObserved"] is True and data["syncEvents"] == [], "sync")
+            if tick == 1:
+                require(not events and not windows, "load signals")
+                continue
+            freight = name == "freight"
+            require(len(windows) == (48 if freight else 1), "window count")
+            index = 0
+            for window in windows:
+                require(window["start"] == index, "unattributed signals")
+                check_crossing(events, window, "300" if freight else "200",
+                               freight or tick in (2, 4, 5, 8))
+                index = window["stop"]
+            require(index == len(events), "trailing signals")
+            require(data["boundary"] == (index if freight else 0), "event boundary")
+            kinds = [row[3] for row in events[data["boundary"]:]]
+            if tick == 8:
+                require(data["stays"] == kinds.count("Stay"), "stay count")
+                kinds = [kind for kind in kinds if kind != "Stay"]
+            require(data["events"] == kinds, "journal events")
+            if freight:
+                require([q["overlap"] for q in raw["queries"] if "untagged" in q] == [True],
+                        "missing untagged overlap")
+
+
 class Controls(unittest.TestCase):
+    def test_freight_listener_precedes_connection(self):
+        self.assertLess(ENTRY.index("extra.watch(a.root)"), ENTRY.index("peer.connect_to_host"))
+        self.assertLess(function("execute").index("watch(tree.a.root)"),
+                        function("execute").index("open_generation()"))
+        self.assertIn("Runtime.new()", function("watch"))
+        self.assertIn("runtime.is_connected", function("attached"))
+        self.assertIn("extra.begin_trigger(actor)", ENTRY)
+        self.assertIn('extra.end_trigger("300",true)', ENTRY)
+        self.assertIn("area.overlaps_body(actor)", function("baseline"))
+        self.assertIn("windows.size() != 48", function("callbacks"))
+        self.assertIn("and window_valid", function("callbacks"))
+
+    def test_reject_missing_or_unrelated_callbacks(self):
+        window = dict(start=0, stop=1, fromFrame=5, toFrame=10, actor="a", group="300")
+        for row in ([6, "300", "a", "Enter"], [6, "300", "b", "Exit"],
+                    [6, "200", "a", "Enter"], [11, "300", "a", "Enter"]):
+            with self.assertRaises(ValueError):
+                check_crossing([row], window, "300", True)
+        with self.assertRaisesRegex(ValueError, "disabled trigger"):
+            check_crossing([[6, "300", "a", "Cancel"]], window, "300", False)
+        with self.assertRaisesRegex(ValueError, "trigger edges"):
+            check_crossing([], dict(window, stop=0), "300", True)
+
     def test_baseline_transport_before_ack(self):
         self.assertIn('mode in ["mixed","freight"]', ENTRY)
         route = ['var hello=Discovery.hello("Godot")', 'peer.put_data(hello)!=OK',
@@ -179,8 +268,11 @@ class Controls(unittest.TestCase):
         self.assertIn("collide_with_areas = areas", function("ray"))
         self.assertIn("collide_with_bodies = not areas", function("ray"))
         self.assertIn("cs == mixed_box", function("ray"))
-        self.assertIn("group_stayed", function("listen"))
-        self.assertIn("group_cancelled", function("listen"))
+        # Connection and verification now share the same four channels.
+        for method in ("listen", "attached"):
+            self.assertIn("for pair in channels()", function(method))
+        self.assertIn("group_stayed", function("channels"))
+        self.assertIn("group_cancelled", function("channels"))
         self.assertIn("runtime.bind_local", function("camera_samples"))
         self.assertIn("map_get_path", function("routes"))
         self.assertIn("gaps", function("observe"))
@@ -209,6 +301,8 @@ class Controls(unittest.TestCase):
 if __name__ == "__main__":
     if len(sys.argv) == 3 and sys.argv[1] == "--baselines":
         audit_baselines(Path(sys.argv[2]))
+    elif len(sys.argv) == 3 and sys.argv[1] == "--windows":
+        audit_windows(Path(sys.argv[2]))
     elif len(sys.argv) == 3 and sys.argv[1] == "--wall":
         audit(Path(sys.argv[2]))
     else:

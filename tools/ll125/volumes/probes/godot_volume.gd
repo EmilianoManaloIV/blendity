@@ -29,6 +29,10 @@ var synced = false
 var frames = []
 var signals = []
 var listeners = []
+var listener_id = ""
+var listening_since = 0
+var windows = []
+var window_valid = true
 var queries = []
 var mixed_box
 var failed = false
@@ -95,16 +99,68 @@ func record(topic, data):
 
 func watch(link):
 	link.child_entered_tree.connect(listen)
+	if kind not in ["freight","controls"]: return
+	# Freight has no VG1 until the edit. Use the real component that the
+	# applier reuses, without creating any groups or registering any sensors.
+	var runtime = Runtime.new()
+	runtime.name = "BlendityVolumes"
+	link.add_child(runtime)
+	runtime.owner = link.owner
+	listener_id = str(runtime.get_instance_id())
+	if not attached(): failed = true
+	listening_since = Time.get_ticks_usec()
+
+
+func channels():
+	return [["group_entered","Enter"],["group_stayed","Stay"],["group_exited","Exit"],["group_cancelled","Cancel"]]
+
+
+func attached():
+	var runtime = tree.a.root.get_node_or_null("BlendityVolumes")
+	if not runtime or runtime.get_script() != Runtime or not runtime.is_inside_tree(): return false
+	if listener_id != "" and listener_id != str(runtime.get_instance_id()): return false
+	for pair in channels():
+		if not runtime.is_connected(pair[0],contact.bind(pair[1])): return false
+	return true
 
 
 func listen(node):
-	if node.get_script() != Runtime:
-		return
-	for pair in [["group_entered","Enter"],["group_stayed","Stay"],["group_exited","Exit"],["group_cancelled","Cancel"]]:
-		var callback = contact.bind(pair[1])
-		if not node.is_connected(pair[0],callback) and node.connect(pair[0],callback) != OK:
-			failed = true
+	if node.get_script() != Runtime: return
+	# Re-entry rebuilds the runtime membership index. Never repair lost
+	# subscriptions mid-window and then present the interval as observed.
+	if listener_id != "":
+		if not attached(): failed = true
+	else:
+		for pair in channels():
+			var callback = contact.bind(pair[1])
+			if not node.is_connected(pair[0],callback) and node.connect(pair[0],callback) != OK:
+				failed = true
 	listeners.append([Engine.get_physics_frames(),str(node.get_instance_id())])
+
+
+func begin_trigger(actor):
+	if not attached(): window_valid = false
+	windows.append({"actor":str(actor.get_instance_id()),"start":signals.size(),
+		"fromFrame":Engine.get_physics_frames()})
+
+
+func end_trigger(group, enabled):
+	var window = windows.back()
+	window.stop = signals.size()
+	window.toFrame = Engine.get_physics_frames()
+	window.group = group
+	if not attached() or window.toFrame <= window.fromFrame: window_valid = false
+	var events = []
+	for entry in signals.slice(window.start,window.stop):
+		if entry[1] != group or entry[2] != window.actor: window_valid = false
+		events.append(entry[3])
+	if enabled:
+		if events.size() < 2 or events.front() != "Enter" or events.back() != "Exit":
+			window_valid = false
+		elif events.count("Stay") != events.size()-2:
+			window_valid = false
+	elif window.stop != window.start:
+		window_valid = false
 
 
 func contact(group,actor,event):
@@ -356,9 +412,12 @@ func toggles():
 	record("toggles",{"trigger":ray(0,true,"20","BoxShape3D"),
 		"primitive":ray(-5,false,"21","BoxShape3D"),"mesh":ray(-10,false,"22","ConcavePolygonShape3D")})
 	var actor = actor_at_rest()
+	begin_trigger(actor)
 	for x in [0,-5,-10]:
 		for z in range(-3,4):
 			await move_actor(actor,Vector3(x,1,z))
+		if x == 0:
+			end_trigger("200",phase in ["enabled","primitiveOff","meshOff","restored"])
 	actor.free()
 	await settle()
 
@@ -367,6 +426,9 @@ func finish(raw):
 	raw.frames = frames
 	raw.signals = signals
 	raw.listeners = listeners
+	raw.listenerId = listener_id
+	raw.listeningSinceUsec = listening_since
+	raw.triggerWindows = windows
 	raw.queries = queries
 	raw.phase = phase
 	raw.generation = generation
@@ -374,16 +436,23 @@ func finish(raw):
 	var ok = publish(raw_path().trim_prefix(folder),JSON.stringify(raw))
 	frames.clear()
 	signals.clear()
+	windows.clear()
+	window_valid = true
 	queries.clear()
 	return ok and not failed
 
 
 func callbacks(boundary):
 	var kinds = signals.map(func(entry): return entry[3])
-	var runtime = tree.a.root.get_node_or_null("BlendityVolumes")
-	var attached = runtime != null and not listeners.is_empty() and listeners[-1][1] == str(runtime.get_instance_id())
+	if kind == "freight" and tick == 2:
+		if windows.size() != 48 or windows[0].start != 0 or windows[-1].stop != boundary:
+			window_valid = false
+	if kind == "controls" and tick >= 2:
+		if windows.size() != 1 or windows[0].start != boundary or windows[0].stop != signals.size():
+			window_valid = false
+	var observed = attached() and not failed and window_valid
 	var window = kinds.slice(boundary)
-	var data = {"observed":attached,"events":window,"boundary":boundary}
+	var data = {"observed":observed,"events":window,"boundary":boundary}
 	if phase == "restored":
 		data.stays = window.count("Stay")
 		data.events = window.filter(func(event): return event != "Stay")
@@ -391,7 +460,7 @@ func callbacks(boundary):
 		data.syncObserved = data.observed
 		data.syncEvents = kinds.slice(0,boundary)
 	record("events",data)
-	if not data.observed: record("gaps",{"reason":"No volume runtime listener in this window"})
+	if not data.observed: record("gaps",{"reason":"Missing runtime listener or invalid trigger window"})
 
 
 func baseline_hello(connected_port, hello):
@@ -439,8 +508,13 @@ func baseline(number):
 			if not area is Area3D: continue
 			for cs in area.get_children():
 				if cs.get_meta("blendity_collider_id","") != "2": continue
+				if not cs is CollisionShape3D or cs.disabled or not cs.shape: return false
+				if not cs.get_meta("blendity_volume_members",{}).is_empty(): return false
 				await move_actor(actor,cs.global_position+Vector3.UP*5)
 				await move_actor(actor,cs.global_position)
+				var overlap = area.overlaps_body(actor)
+				queries.append({"untagged":str(cs.get_path()),"overlap":overlap})
+				if not overlap: window_valid = false
 				await move_actor(actor,cs.global_position+Vector3.UP*5)
 		actor.free()
 		if queries.size() == previous: return false
