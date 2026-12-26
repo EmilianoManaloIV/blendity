@@ -881,12 +881,23 @@ FitResult fit(const FitInput &in, const Cancellation &cancel, const FitOptions &
     } else if (o.result_faces) {
       faces = associations(in, set, cancel, hybrid);
     }
-    // Sampled wall gaps can cut through the surface of a pitched roof. Only a
-    // proven, unpadded one-to-one reconstruction can replace that approximation.
-    // Explicit exclusions and route checks always apply in evaluate().
-    if (!angled || in.padding ||
-        artist126::physics::angled_distance_bounds(in, *angled, set.parts, cancel).status != Status::Ready)
+    // A sampled gap can cut through a pitched roof. For a proven unpadded
+    // reconstruction, discard only those conflicts. Keep every clear gap
+    // so later manual edits still have to preserve it.
+    if (angled && !in.padding && !protected_space.empty() &&
+        artist126::physics::angled_distance_bounds(in, *angled, set.parts, cancel).status == Status::Ready) {
+      VoidMap sample;
+      sample.complete = true;
+      for (const auto &gap : protected_space) {
+        if (cancel.cancelled()) return;
+        sample.openings.assign(1, gap);
+        if (std::all_of(set.parts.begin(), set.parts.end(),
+                        [&](const Part &part) { return preserves_openings(sample, part); }))
+          r.protected_volumes.push_back(gap);
+      }
+    } else {
       r.protected_volumes.insert(r.protected_volumes.end(), protected_space.begin(), protected_space.end());
+    }
     const auto *proof = stair_proof(analysis, stairs);
     auto candidate = evaluate(in, std::move(r), profile, surface, solid, cancel, o.check_route,
                               angled, proof, hybrid);
