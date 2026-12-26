@@ -1,0 +1,38 @@
+# Frozen Mansion proof
+
+Use only in trusted disposable scratch. Preserve the completed pilot directory. From the
+visual tools, call `frozen.audit(run, gallery)` with Paths as the 1371 pilot does. It checks
+both 1365 transactions, 1366 saves, 1367 application receipts, 1368 sampling and 1369 transfer.
+It raises on incomplete or inconsistent inputs. Its JSON report stays blocked pending scene
+measurements and Look support. Do not patch values into an old diagnostic.
+
+## Optional offline measurement bundle
+
+Use a fresh copy of the pilot's run directory as `raw/mansion/UnityUrp` beside the gallery.
+Keep `reference.log` and both entire tick directories. Copy the pilot's `pilot.json`,
+`build.json`, `Gallery_mansion_0_Mono.scene` and `card/` into that run copy.
+Inside each tick make a new `Mono` directory. The four files below are local to it.
+
+- Copy the pilot's measured `observed.json` as `card.json`. The verifier replays the raw
+  card and checks the staged scene against the gallery.
+- Use the common identity fields `joined` (full Git SHA), `scene` (mansion), `profile`
+  (UnityUrp), `eye` (Mono), `inputs` (pilot input hashes), and `shot` (scheduled pose).
+  In `reference.json` add `run` (capture ID), `receipt` (sender.json object), `binary`
+  (editor digest), `staged` (pilot scene digest), and observed `hardware` ID.
+- Supply independent `reference.observed.json` and `destination.observed.json` with version 1,
+  joined SHA in `joined`, the respective sender or receiver object in `receipt`, distinct `observer` IDs,
+  measured `card` digest, bound source `materials` ID list, checked `overrides` list (must be
+  empty), and observed `landmarks` keyed by stable ID with pixel [x,y] values. Both must
+  include material ID `1`. The single Unity slot permits only that ID. Both must
+  identify the same distinct integer pixel lists in `probes` for lit, shadow, sky, neutral
+  and color. Do not use card coordinates or infer visibility. Missing groups block comparison.
+
+Write `observations.json` with the common identity, frozen 1, locked false, route native,
+stage initial at 0 and changed at 66, and `files` mapping names to SHA-256. Combine
+`frozen.receipts(run)`, the run-relative names in `frozen.PILOT_FILES` and the four
+local names above. Use the existing collect.py raw and out arguments or
+`qualify.replay_eye(base, "mansion", "UnityUrp", tick, "Mono", revision)`.
+The latter reopens all originals into temporary output and returns the source digest.
+The collector writes diagnostic.json, never pair.json. Threshold violations are failures.
+Even zero error stays blocked. A raster seed is null and cannot enter the unsigned Look v1
+field or match the Path seed. Never assert a lock, hardware exception or human acceptance.

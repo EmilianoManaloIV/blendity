@@ -19,6 +19,7 @@ sys.path.insert(0, str(TOOLS))
 from ll125.live import verify
 import image_compare
 import urp_evidence
+import frozen
 
 ERRORS = (ValueError, TypeError, KeyError, IndexError, OSError, OverflowError,
           AttributeError, RecursionError, struct.error, zlib.error, ZeroDivisionError)
@@ -259,7 +260,7 @@ def bind_live(root, gallery, scene, profile, revision, link, wire=None):
     receiver = verify.receiver(folder, src, app, relayed=wire is not None)
     peer = receiver["peer"]
     if wire is not None:
-        verify.check_wire(wire / scene, src, receiver)
+        verify.check_wire(wire / scene, src, receiver, verify.source_ids(src)[1])
         connections = verify.read(wire / scene / "end.json")["connections"][app]
         # The export header identifies the first peer, even after reconnection.
         if app == src["drop"] and link["stage"] in ("rejoined", "deleted"):
@@ -283,6 +284,9 @@ def collect(folder, target, gallery, scene, profile, revision, inputs, pose, eye
     if live or wire is not None or "live" in pair:
         require(live and pair["stage"] == pair["live"]["stage"], "live evidence required")
         bind_live(live, gallery, scene, profile, revision, pair["live"], wire)
+    if "frozen" in pair:
+        require((scene, profile, eye) == ("mansion", "UnityUrp", "Mono"), "frozen route")
+        return frozen.ingest(folder, target, gallery, pair, revision, pose)
     paired = profile == "UnityUrp" and "Linear" in pair["destination"]
     require(pair["files"] == receipts(folder, profile, paired), "capture digest mismatch")
     check_reference(folder, pair)

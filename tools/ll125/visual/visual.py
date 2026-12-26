@@ -121,18 +121,7 @@ def compare(folder, scene, profile, eye):
     require(type(pair["calibrated"]) is bool and pair["locked"] is True, "capture controls")
     require(isinstance(pair["exceptions"], list) and all(map(label, pair["exceptions"])), "exceptions")
 
-    def point(p):
-        return (isinstance(p, list) and len(p) == 2 and all(map(number, p))
-                and 0 <= p[0] < 1920 and 0 <= p[1] < 1080)
-
-    coords, ranges = [], {}
-    for group in GROUPS:
-        points = pair["probes"][group]
-        require(isinstance(points, list) and points and all(point(p) and
-                all(type(v) is int for v in p) for p in points), group)
-        ranges[group] = slice(len(coords), len(coords)+len(points))
-        coords.extend(points)
-    require(len(set(map(tuple, coords))) == len(coords), "duplicate probe")
+    coords, ranges = probe_points(pair["probes"])
     display_only = all("Linear" not in pair[side] for side in ("reference", "destination"))
     outputs = ("Display",) if display_only else ("Linear", "Display")
     shared = None
@@ -159,6 +148,37 @@ def compare(folder, scene, profile, eye):
             frames[side, output] = pixels(folder / f"{side}.{output}.rgb", m["image"],
                                           output == "Linear", coords)
 
+    metrics, failures, missing = measure(pair, inventory, frames, ranges, display_only)
+    status = "blocked" if display_only else "review"
+    run = {k: shared[k] for k in ("revision", "frame", "time_us", "seed", "exposure_ev",
+                                  "quality", "filters", "jitter", "denoise")}
+    for side in ("reference", "destination"):
+        run[side] = {k: pair[side]["Display"][k] for k in ("hardware", "build", "view")}
+    return dict(run=run, pose=shared["pose"], status="failed" if failures else status,
+                reason="missing scene-linear pair" if display_only else "", metrics=metrics, missing=missing,
+                failures=failures, route=pair["route"], exceptions=pair["exceptions"],
+                calibrated=pair["calibrated"], revision=shared["revision"],
+                manifest=hashlib.sha256(raw).hexdigest())
+
+
+def point(p):
+    return (isinstance(p, list) and len(p) == 2 and all(map(number, p))
+            and 0 <= p[0] < 1920 and 0 <= p[1] < 1080)
+
+
+def probe_points(probes):
+    coords, ranges = [], {}
+    for group in GROUPS:
+        points = probes[group]
+        require(isinstance(points, list) and points and all(point(p) and
+                all(type(v) is int for v in p) for p in points), group)
+        ranges[group] = slice(len(coords), len(coords)+len(points))
+        coords.extend(points)
+    require(len(set(map(tuple, coords))) == len(coords), "duplicate probe")
+    return coords, ranges
+
+
+def measure(pair, inventory, frames, ranges, display_only):
     require(inventory["reference"], "missing reference inventory")
     marks = pair["reference"]["landmarks"]
     observed = pair["destination"]["landmarks"]
@@ -181,16 +201,7 @@ def compare(folder, scene, profile, eye):
     missing = sorted(inventory["reference"] - inventory["destination"])
     if missing:
         failures.append("missing_material")
-    status = "blocked" if display_only else "review"
-    run = {k: shared[k] for k in ("revision", "frame", "time_us", "seed", "exposure_ev",
-                                  "quality", "filters", "jitter", "denoise")}
-    for side in ("reference", "destination"):
-        run[side] = {k: pair[side]["Display"][k] for k in ("hardware", "build", "view")}
-    return dict(run=run, pose=shared["pose"], status="failed" if failures else status,
-                reason="missing scene-linear pair" if display_only else "", metrics=metrics, missing=missing,
-                failures=failures, route=pair["route"], exceptions=pair["exceptions"],
-                calibrated=pair["calibrated"], revision=shared["revision"],
-                manifest=hashlib.sha256(raw).hexdigest())
+    return metrics, failures, missing
 
 
 def eye_status(eyes):

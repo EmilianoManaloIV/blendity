@@ -67,32 +67,13 @@ def unity(folder, pair, verify):
     for key, value in expected.items():
         exact(data[key], value, "Unity " + key)
     info = verify.read(folder / "image.png.json")
-    require(set(info) == {"profile", "build", "hardware", "scene", "camera", "quality",
-                          "colorSpace", "image", "output", "width", "height", "orthographic",
-                          "physical", "near", "far", "verticalFov", "orthoSize", "focalLength",
-                          "aspect", "sensor", "shift", "projection", "worldToCamera", "pending"}
-            and label(info["pending"]) and number(info["orthoSize"]) and info["orthoSize"] > 0
-            and type(info["width"]) is int and type(info["height"]) is int, "Unity observation")
-    require(info["colorSpace"] == "Linear" and info["profile"] == "UnityUrp"
-            and info["camera"] == pair["native_camera"] and label(info["scene"])
-            and info["build"].startswith("6000."), "Unity source")
+    unity_info(info, pair["native_camera"])
     exact(data["display"]["camera"], info, "display observation")
     exact(data["linear"]["camera"], dict(info, image=data["image"], output="Scene Linear"),
           "linear observation")
     for key in ("display", "linear"):
         obs = data[key]
-        require(set(obs) == {"camera", "frame", "renderedFrame", "timeSeconds", "postProcessing",
-                             "hdr", "renderScale", "msaa", "antialiasing", "passFormat",
-                             "nonJitteredProjection", "volumeStack", "volumePostExposure"},
-                "Unity pass keys")
-        require(obs["postProcessing"] is False and obs["hdr"] is True
-                and number(obs["renderScale"]) and obs["renderScale"] == 1
-                and type(obs["msaa"]) is int and obs["msaa"] == 1
-                and obs["antialiasing"] == "None", "Unity pass controls")
-        exact(obs["nonJitteredProjection"], info["projection"], "Unity jitter")
-        require(label(obs["volumeStack"]) and number(obs["volumePostExposure"]), "Unity volume")
-        require(all(type(obs[k]) is int and obs[k] >= 0 for k in ("frame", "renderedFrame"))
-                and number(obs["timeSeconds"]) and obs["timeSeconds"] >= 0, "Unity clock")
+        unity_pass(obs, info)
     # CaptureLinear binds each descriptor to its target. Only the linear target is repeated.
     require(data["display"]["passFormat"] in ("R8G8B8A8_SRGB", "B8G8R8A8_SRGB"),
             "Unity display pass format")
@@ -100,6 +81,33 @@ def unity(folder, pair, verify):
     for key in ("frame", "renderedFrame", "timeSeconds", "volumeStack", "volumePostExposure"):
         exact(data["display"][key], data["linear"][key], "Unity " + key)
     return data
+
+
+def unity_info(info, camera_name):
+    require(set(info) == {"profile", "build", "hardware", "scene", "camera", "quality",
+                          "colorSpace", "image", "output", "width", "height", "orthographic",
+                          "physical", "near", "far", "verticalFov", "orthoSize", "focalLength",
+                          "aspect", "sensor", "shift", "projection", "worldToCamera", "pending"}
+            and label(info["pending"]) and number(info["orthoSize"]) and info["orthoSize"] > 0
+            and type(info["width"]) is int and type(info["height"]) is int, "Unity observation")
+    require(info["colorSpace"] == "Linear" and info["profile"] == "UnityUrp"
+            and info["camera"] == camera_name and label(info["scene"])
+            and info["build"].startswith("6000."), "Unity source")
+
+
+def unity_pass(obs, info):
+    require(set(obs) == {"camera", "frame", "renderedFrame", "timeSeconds", "postProcessing",
+                         "hdr", "renderScale", "msaa", "antialiasing", "passFormat",
+                         "nonJitteredProjection", "volumeStack", "volumePostExposure"},
+            "Unity pass keys")
+    require(obs["postProcessing"] is False and obs["hdr"] is True
+            and number(obs["renderScale"]) and obs["renderScale"] == 1
+            and type(obs["msaa"]) is int and obs["msaa"] == 1
+            and obs["antialiasing"] == "None", "Unity pass controls")
+    exact(obs["nonJitteredProjection"], info["projection"], "Unity jitter")
+    require(label(obs["volumeStack"]) and number(obs["volumePostExposure"]), "Unity volume")
+    require(all(type(obs[k]) is int and obs[k] >= 0 for k in ("frame", "renderedFrame"))
+            and number(obs["timeSeconds"]) and obs["timeSeconds"] >= 0, "Unity clock")
 
 
 def source_camera(info, cam):
@@ -134,6 +142,10 @@ def source(folder, files, cam, verify):
     lines = (folder / "reference.log").read_text(encoding="utf8").splitlines()
     records = [json.loads(line[len(marker):], object_pairs_hook=verify.unique)
                for line in lines if line.startswith(marker)]
+    return reference_records(records, stamp["run"], files, cam)
+
+
+def reference_records(records, run, files, cam, *, centered=False):
     require(len(records) == 2, "expected two completed reference saves")
     for record, output, fmt, name in zip(records, ("Display", "Linear"), ("PNG8", "EXR-half"),
                                          ("reference.png", "reference.exr")):
@@ -141,7 +153,7 @@ def source(folder, files, cam, verify):
               [output, fmt, files[name]], "reference file")
     data = records[0]
     exact(data, records[1], "reference job changed")
-    expected = dict(version=1, run=stamp["run"], profile="Blendity", width=1920, height=1080,
+    expected = dict(version=1, run=run, profile="Blendity", width=1920, height=1080,
                     eye="Mono", origin="top-left", transparent=False, playing=False,
                     view="Standard", filtered=False, filters=[])
     require(set(data) == {*expected, "job", "play_time_s", "animation_frame", "exposure_ev",
@@ -157,6 +169,9 @@ def source(folder, files, cam, verify):
     sampling = data["sampling"]
     fixed = dict(engine="Path", device="CPU", width=1920, height=1080, denoise="off",
                  seed=None, seed_rule="pcg_hash(pixel*9781+sample*6271+1)", jitter="pcg-xy")
+    if centered:
+        fixed.update(seed=1, jitter="center", algorithm="path-center", samples=1, target=1,
+                     guiding_updates=0)
     require(set(sampling) == {*fixed, "backend", "samples", "target", "max_bounces",
                               "guiding_updates", "clamp_indirect", "aperture_radius_m",
                               "focus_distance_m"}, "sampling keys")

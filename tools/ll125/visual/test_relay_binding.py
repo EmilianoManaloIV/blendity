@@ -34,7 +34,7 @@ class RelayBinding(unittest.TestCase):
                      camera={"resolution": [1920, 1080]}, captures=[{"tick": 0}]))
         self.times = dict(zip("initial changed down isolated up rejoined deleted end".split(),
                               range(10, 90, 10)))
-        initial = dict(owner="wall", asset="cube", mesh="box", uv2="uv", transform="0",
+        initial = dict(owner="10", asset="11", mesh="box", uv2="uv", transform="0",
                        material="red", light="1", camera="50", group="on")
         changed = dict(initial, transform="1", material="blue", light="2", camera="35", group="off")
         isolated = dict(changed, transform="2")
@@ -63,7 +63,7 @@ class RelayBinding(unittest.TestCase):
         self.export()
         self.trace()
 
-    def trace(self, connected=51, synced=True, **changes):
+    def trace(self, connected=51, synced=True, victim=10, **changes):
         def handshake(session, peer):
             msg = dict(t="ll125", v=1, ready=True, session=session, peer=peer, scene="room")
             if session == "new":
@@ -71,7 +71,7 @@ class RelayBinding(unittest.TestCase):
             return json.dumps(msg).encode() + b"\n"
 
         frame = b'{"t":"transform","bin":2}\n\x00\xff'
-        delete = b'{"t":"delete"}\n'
+        delete = json.dumps(dict(t="delete", id=victim)).encode() + b"\n"
         sync = b'{"t":"sync_end"}\n'
         before = sync + handshake("old", "first") + frame
         marker = sync if synced else b'{"t":"unrelated"}\n'
@@ -99,6 +99,11 @@ class RelayBinding(unittest.TestCase):
     def bind(self, profile="BlenderEevee", **changes):
         collect.bind_live(self.strict.parent, self.root, SCENE, profile, REV,
                           dict(self.link, **changes), self.wire.parent)
+
+    def test_rehashed_delete_must_target_source_owner(self):
+        self.trace(victim=11)
+        with self.assertRaises(ValueError):
+            self.bind()
 
     def test_stage_peer_and_observation_identity(self):
         self.bind()
