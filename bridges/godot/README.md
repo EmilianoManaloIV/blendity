@@ -125,3 +125,34 @@ The Blendity dock saves its local bake guidance with the scene. After placement 
 **Cancel bake check** clears the dock's staged check. Cancel an active bake in Godot itself. A scene change, scene path change or Live Link reconnect also clears the pending check. After a failed check, stage a fresh destination if Godot already wrote the previous file.
 
 Legacy image fallbacks can use an existing project-local `res://` image. Save local textures and HDR skies in the Godot project and reference them through the Inspector. The bridge uses received image bytes when available. Native bake destinations use a fresh `.lmbake` file under an existing project folder.
+
+## Pair one saved Blendity project
+
+In a fresh Godot scene, add a String project setting named
+`blendity/sync/pair126`. Paste the exact `project/branch/scene` string shown
+by the paired sender. Reconnect. Wait for **Paired** in the dock before
+editing. Save the scene to keep its scope, owner inventory and revision
+records. A different scope requires a different destination scene. Never
+reuse an existing unpaired Live Link tree for a new pairing.
+
+Leaving the setting empty keeps the original protocol on unpaired scenes.
+The paired profile uses standard material records, PNG maps and static GLB
+edits. It reserves hello space for AC2 and skips optional descriptor,
+lighting, bake, bulk and return-edit extensions. Rigs and unsupported maps
+need exact sender fallback. Preview nodes are temporary and excluded from
+scene saves. Disconnect before baking. Reconnect for a fresh exact snapshot
+if a transfer fails.
+
+Removing linked nodes locally pauses sync. Choose **Restore missing** to
+request a new snapshot or **Unlink missing** to ignore those owners in this
+scene. Save to persist the decision. The buttons apply to all missing owners.
+Automatic restore requires both automatic mode on the sender and a Boolean
+`blendity/sync/automatic_restore126` enabled here. Two-way requests use the
+protected prompt. Godot never requests deletion in Blendity.
+
+Explicit source removals block further edits until a newer explicit restore.
+The native copy stays in place. Set Boolean `blendity/sync/archive126` to true
+to allow reversible hiding of generated mesh leaves in automatic or two-way
+mode. Parents, local overrides and physics children remain visible. Inventory
+absence alone never hides an object. Inspect `blendity_inventory126` metadata
+on the link root for missing and retained IDs from the last inventory.

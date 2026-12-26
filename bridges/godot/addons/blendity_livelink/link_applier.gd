@@ -29,6 +29,7 @@ var meshes := {}     # id -> Glb (for deforms)
 var topology := {}   # id -> "topology/verts" of its last mesh
 var materials := {}  # key -> StandardMaterial3D
 var textures := {}   # path -> Texture2D
+var texture_routes := {} # negotiated PNG key -> binding within this snapshot
 var tex_by_key := {} # (round 377) a texture key -> ImageTexture, from its PNG bytes
 var material_msgs := {}  # (round 377) a material key -> its last message (built again when its texture arrives)
 var skins := {}          # (round 378) a skinned mesh's id -> its joints' ids
@@ -375,15 +376,15 @@ func _replace_mesh(id: int, n: MeshInstance3D, fresh: ArrayMesh, mapping: Packed
 	_assign_materials(id)
 
 
-func _on_mesh(j: Dictionary, bin: PackedByteArray) -> bool:
+func _on_mesh(j: Dictionary, bin: PackedByteArray, parsed: Glb = null) -> bool:
 	if not ac.integer(j.get("id"), 1, 9007199254740991):
 		return false
 	var id := int(j.get("id", 0))
 	var n := _alive(id)
 	if n == null or not (n is MeshInstance3D):
 		return false  # (a mesh for an object already gone)
-	var g := Glb.new()
-	if not g.read(bin):
+	var g := parsed if parsed != null else Glb.new()
+	if parsed == null and not g.read(bin):
 		return false
 	var shapes = j.get("shapes", [])
 	var skin = j.get("skin", {})
@@ -476,7 +477,7 @@ func _on_material(j: Dictionary) -> void:
 	var strength := float(ext.get("KHR_materials_emissive_strength", {}).get("emissiveStrength", 1.0))
 	var emission := Color(float(e[0]), float(e[1]), float(e[2])).linear_to_srgb()
 	var maps: Dictionary = j.get("maps", {})
-	var emit_map := _texture(maps.get("Emission Map", {}))
+	var emit_map := _texture(maps.get("Emission Map", {}), j, "Emission Map")
 	m.emission_enabled = emission.r + emission.g + emission.b > 0.0  # (Blendity's: colour x strength x map - a map alone gives none)
 	m.emission = emission
 	m.emission_texture = emit_map
@@ -486,11 +487,11 @@ func _on_material(j: Dictionary) -> void:
 	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA if mode == "BLEND" else BaseMaterial3D.TRANSPARENCY_ALPHA_SCISSOR if mode == "MASK" else BaseMaterial3D.TRANSPARENCY_DISABLED
 	m.alpha_scissor_threshold = float(gltf.get("alphaCutoff", 0.5))
 	m.cull_mode = BaseMaterial3D.CULL_DISABLED if bool(gltf.get("doubleSided", false)) else BaseMaterial3D.CULL_BACK
-	var base := _texture(maps.get("Base Map", {}))
+	var base := _texture(maps.get("Base Map", {}), j, "Base Map")
 	m.albedo_texture = base
-	m.metallic_texture = _texture(maps.get("Metallic Map", {}))  # (round 377: every map)
-	m.roughness_texture = _texture(maps.get("Roughness Map", {}))
-	var normal := _texture(maps.get("Normal Map", {}))
+	m.metallic_texture = _texture(maps.get("Metallic Map", {}), j, "Metallic Map")  # (round 377: every map)
+	m.roughness_texture = _texture(maps.get("Roughness Map", {}), j, "Roughness Map")
+	var normal := _texture(maps.get("Normal Map", {}), j, "Normal Map")
 	m.normal_enabled = normal != null
 	m.normal_texture = normal
 	m.set_meta("blendity_toon", JSON.stringify(ext.get("BLENDITY_toon", {})) if ext.has("BLENDITY_toon") else "")
@@ -500,11 +501,16 @@ func _on_material(j: Dictionary) -> void:
 
 
 ## Use received pixels first, then a matching project-local image if available.
-func _texture(entry) -> Texture2D:
+func _texture(entry, message := {}, label := "") -> Texture2D:
 	if not (entry is Dictionary):
 		return null
 	if tex_by_key.has(int(entry.get("texture", 0))):
-		return tex_by_key[int(entry.get("texture", 0))]
+		var key := int(entry.get("texture", 0))
+		if texture_routes.has(key):
+			var route: Dictionary = texture_routes[key]
+			if route.token != message.get("material126") or route.label != label or route.key != message.get("key") or route.data != entry.get("non_color"):
+				return null
+		return tex_by_key[key]
 	var path: Variant = entry.get("path")
 	if not path is String:
 		return null
@@ -716,6 +722,10 @@ func _on_texture(j: Dictionary, bin: PackedByteArray) -> void:
 	if img.load_png_from_buffer(bin) != OK:
 		return
 	img.generate_mipmaps()
+	# A legacy exact fallback may be shared. Retire the scoped cache
+	# entry without modifying the old resource in other materials.
+	if texture_routes.erase(key):
+		tex_by_key.erase(key)
 	var tex: ImageTexture = tex_by_key.get(key)
 	if tex != null and tex.get_width() == img.get_width() and tex.get_height() == img.get_height():
 		tex.update(img)
