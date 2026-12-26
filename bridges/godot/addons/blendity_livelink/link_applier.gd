@@ -6,7 +6,9 @@
 extends RefCounted
 
 const Glb := preload("link_glb.gd")
+const ResourcePaths := preload("resource_paths.gd")
 const ROOT_NAME := "Blendity Live Link"
+const LOCAL_PROBE_BAKE := &"blendity_local_probe_bake"
 
 # GLB primitives omit empty slots. Persist the mapping and temporarily
 # unused local overrides on the instance, never on a shared mesh.
@@ -64,6 +66,16 @@ func _init(parent: Node, owner: Node = null) -> void:
 func _own(n: Node) -> void:
 	if owner_node != null and n != owner_node:
 		n.owner = owner_node
+
+
+func mark_local_probe_bake() -> void:
+	root.set_meta(LOCAL_PROBE_BAKE, true)
+
+
+static func local_probe_bake_status(link_root: Node) -> String:
+	if is_instance_valid(link_root) and is_same(link_root.get_meta(LOCAL_PROBE_BAKE, false), true):
+		return "Linked probe placements use Godot lighting. Bake or rebake LightmapGI locally after placement changes."
+	return ""
 
 
 ## Nodes of an earlier session (a saved scene): found again by their ids, updated by the next sync.
@@ -487,20 +499,18 @@ func _on_material(j: Dictionary) -> void:
 			_assign_materials(id)
 
 
-## A map's texture: the one Live Link sent its bytes for (round 377), else the file at its path.
+## Use received pixels first, then a matching project-local image if available.
 func _texture(entry) -> Texture2D:
 	if not (entry is Dictionary):
 		return null
 	if tex_by_key.has(int(entry.get("texture", 0))):
 		return tex_by_key[int(entry.get("texture", 0))]
-	if not entry.has("path"):
+	var path: Variant = entry.get("path")
+	if not path is String:
 		return null
-	var path := str(entry["path"])
 	if textures.has(path):
 		return textures[path]
-	if not FileAccess.file_exists(path):
-		return null  # (a path this computer doesn't have)
-	var img := Image.load_from_file(path)
+	var img := ResourcePaths.load_image(path)
 	if img == null:
 		return null
 	img.generate_mipmaps()
@@ -645,8 +655,8 @@ func _set_sky(env: Environment, mode: String, j: Dictionary) -> void:
 func _sky_material(mode: String, j: Dictionary) -> Material:
 	if mode == "sky":
 		return PhysicalSkyMaterial.new()
-	if mode == "hdri" and str(j.get("hdri", "")) != "":
-		var img := Image.load_from_file(str(j.get("hdri")))
+	if mode == "hdri":
+		var img := ResourcePaths.load_image(j.get("hdri"))
 		if img != null:
 			var pano := PanoramaSkyMaterial.new()
 			pano.panorama = ImageTexture.create_from_image(img)
@@ -1173,6 +1183,8 @@ static func _managed_material(material: Material) -> bool:
 # Called only once a complete replacement is available. Mesh payloads may
 # arrive after sync_end, so hold local surface choices until their first bind.
 func transfer_local(next, same_scene: bool) -> void:
+	if same_scene and is_same(root.get_meta(LOCAL_PROBE_BAKE, false), true):
+		next.mark_local_probe_bake()
 	_move_children(root, next.root, same_scene)
 	for id in objects.keys():
 		var old := _alive(id)
@@ -1182,6 +1194,8 @@ func transfer_local(next, same_scene: bool) -> void:
 		# hand-authored children now follows the same path as a local body.
 		_retire_colliders(old, id)
 		var replacement: Node3D = next._alive(id) if same_scene else null
+		if replacement != null and is_same(old.get_meta("blendity_override", false), true):
+			replacement.set_meta("blendity_override", true)
 		_move_children(old, replacement if replacement != null else next.root, replacement != null)
 		if not old is MeshInstance3D or not replacement is MeshInstance3D:
 			continue
@@ -1194,8 +1208,23 @@ func transfer_local(next, same_scene: bool) -> void:
 		next._assign_materials(id)
 
 
-func _move_children(source: Node, destination: Node, overrides := true) -> void:
-	for child in source.get_children():
+func _move_children(source: Node, destination: Node3D, overrides := true) -> void:
+	var children := source.get_children()
+	var protected_probes := {}
+	if overrides:
+		var owner_override: bool = source.get_meta("blendity_override", false)
+		for child in children:
+			var family: Variant = child.get_meta("blendity_lighting", "")
+			if child.has_meta("blendity_id") or family not in ["probe", "probe_group"]:
+				continue
+			if owner_override or child.get_meta("blendity_override", false) or child.get_child_count() > 0:
+				protected_probes[family] = true
+		# An override protects the same full family as it does during a live update.
+		if not protected_probes.is_empty():
+			for fresh in destination.get_children():
+				if not fresh.has_meta("blendity_id") and protected_probes.has(fresh.get_meta("blendity_lighting", "")):
+					fresh.free()
+	for child in children:
 		if child.has_meta("blendity_id"):
 			continue
 		var managed := child.has_meta(PART) or child.has_meta("blendity_lighting") or child.has_meta("blendity_analytic")
@@ -1203,9 +1232,15 @@ func _move_children(source: Node, destination: Node, overrides := true) -> void:
 		managed = managed or (child is Skeleton3D and child.name == SKELETON_NAME)
 		managed = managed or (child is AnimationPlayer and child.name == PLAYER_NAME)
 		managed = managed or (child is WorldEnvironment and child.name == WORLD_NAME)
-		if managed and (not overrides or not child.get_meta("blendity_override", false)):
+		var family: Variant = child.get_meta("blendity_lighting", "")
+		var probe: bool = family in ["probe", "probe_group"]
+		if probe and not overrides and child is Node3D and child.get_child_count() > 0:
+			_rescue_probe_children(child, destination)
 			continue
-		if managed:
+		var keep: bool = protected_probes.has(family) if probe else child.get_meta("blendity_override", false)
+		if managed and (not overrides or not keep):
+			continue
+		if managed and not probe:
 			for fresh in destination.get_children():
 				if fresh.has_meta("blendity_id"):
 					continue
@@ -1218,3 +1253,28 @@ func _move_children(source: Node, destination: Node, overrides := true) -> void:
 		destination.add_child(child, true)
 		if destination == root:
 			_own_tree(child)
+
+
+func _rescue_probe_children(probe: Node3D, destination: Node3D) -> void:
+	# The plain wrapper keeps the local hierarchy without leaving a retired probe active.
+	var wrapper := Node3D.new()
+	wrapper.name = probe.name
+	var placement := probe.transform
+	var ancestor := probe.get_parent()
+	while ancestor is Node3D and ancestor != root:
+		placement = ancestor.transform * placement
+		ancestor = ancestor.get_parent()
+	if ancestor == root and destination != root:
+		# The incoming link root is detached until the snapshot commits.
+		var target := destination.transform
+		var determinant := target.basis.determinant()
+		if target.is_finite() and is_finite(determinant) and not is_zero_approx(determinant):
+			placement = target.affine_inverse() * root.transform * placement
+	if ancestor == root and placement.is_finite():
+		wrapper.transform = placement
+	destination.add_child(wrapper, true)
+	for child in probe.get_children():
+		probe.remove_child(child)
+		wrapper.add_child(child)
+	if destination == root:
+		_own_tree(wrapper)

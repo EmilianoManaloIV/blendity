@@ -372,7 +372,7 @@ func receive(j: Dictionary, bin: PackedByteArray) -> bool:
 	var t = j.get("t")
 	# Revisioned previews and controls are never ordinary scene updates.
 	# A skipped snapshot member would leave an incomplete replacement.
-	var legacy_feature := j.has("feature") and t != "ll125" and not str(t).begins_with("ll125_")
+	var legacy_feature: bool = j.has("feature") and t != "ll125" and not str(t).begins_with("ll125_")
 	if j.has("revision126") or j.get("type") == "revision126" or t == "revision126" or legacy_feature:
 		if _stage != null or t == "sync":
 			_cancel_stage()
@@ -413,7 +413,10 @@ func receive(j: Dictionary, bin: PackedByteArray) -> bool:
 				return true
 			# Only the committed scene can acknowledge an application.
 			var applied := false
-			if _stage == null:
+			var group: bool = t == "ll125_lights" and j.get("body") is Dictionary \
+					and j.body.get("type") == "probe_group"
+			var group_supported: bool = feature == "lights" and _handlers.has("probes") and _handlers.has("lighting126")
+			if _stage == null and (not group or group_supported):
 				applied = is_same(_handlers[feature].ll125_receive(target, j, bin), true)
 			if applied and feature in ["materials", "lights"]:
 				bulk.changed()
