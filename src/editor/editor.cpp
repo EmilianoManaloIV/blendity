@@ -3,6 +3,7 @@
 #include "../scene/unity_scene.h"
 #include "../scene/budget.h"
 #include "editor.h"
+#include "artist126/components/a126_components_picker.h"
 #include "../scene/vg124/runtime.h"
 #include "vg124/volume_audio_output.h"
 #include "../core/project_files.h"
@@ -2724,6 +2725,7 @@ void Editor::restore_state(UndoState s, std::vector<UndoState> &into, const char
   scene_->for_each([&](GameObject &g) {
     if (g.get<CompoundColliderComponent>()) auto_colliders_.remember_replaced(g, s.scene->find(g.id));
   });
+  if (!livelink_workspace_.token.empty()) s.scene->reserve_owner_floor(scene_->next_id());
   cur.scene = std::move(scene_);
   detach_material_assets(*cur.scene);  // (its .mat slots: its own values, whatever the restored state writes)
   cur.active = active_;
@@ -3712,6 +3714,7 @@ void Editor::assign_texture_asset(GameObject *g, const std::string &asset_path) 
     if (!first) first = make_material(pt->name, Vec3(1.0f));
     else if (!first->asset_path.empty() || first.use_count() > 1) {
       auto copy = std::make_shared<Material>(*first);
+      copy->renew_live_link_id();
       if (!copy->asset_path.empty()) {
         copy->asset_path.clear();
         copy->name = pt->name;
@@ -4997,26 +5000,64 @@ void Editor::delete_selected() {
   finish_object_change("Delete", {});
 }
 
-void Editor::add_component_to_selection(const std::string &name) {
-  if (!selected_objects(false).empty() && (name == "Retro Console Filter" || find_component_info(name))) {  // (Add Component's Recent: what was added, task 0189)
-    auto &recent = add_component_recent_;
-    recent.erase(std::remove(recent.begin(), recent.end(), name), recent.end());
-    recent.insert(recent.begin(), name);
-    if (recent.size() > 5) recent.resize(5);
+// Managed trigger children are controlled by the owner's collision tools.
+static std::vector<uint64_t> component_locks(const std::vector<GameObject *> &targets) {
+  std::vector<uint64_t> ids;
+  for (auto *item : targets) {
+    const auto *compound = item ? item->get<CompoundColliderComponent>() : nullptr;
+    if (compound && compound->managed_trigger) ids.push_back(item->id);
   }
-  if (name == "Retro Console Filter") {  // task 0004's component: now an effect in the filter stack
-    for (GameObject *g : selected_objects(false)) filter_stack_op(g->id, "add", 0, 0, RetroConsoleFilter::kName);
+  return ids;
+}
+
+void Editor::add_component_to_selection(const std::string &name) {
+  request_components(name, 0);
+}
+
+void Editor::request_components(const std::string &name, uint64_t pin, uint64_t source, size_t index) {
+  if (!scene_ || dialog_ != Dialog::None) return;
+  auto targets = pin ? std::vector<GameObject *>{scene_->find(pin)} : selected_objects(false);
+  if (targets.empty() || !targets.front()) return;
+  if (!source && (name == "Auto Colliders" || name == CompoundColliderComponent::kName)) {
+    setup_scene_ = scene_->serial;
+    setup_selection_.clear();
+    for (auto *item : targets) setup_selection_.push_back(item->id);
+    ui_.redraw = true;
     return;
   }
-  int n = 0;
-  for (GameObject *g : selected_objects(false)) {
-    auto c = create_component(name);
-    if (!c) continue;
-    if (name == "MeshRenderer" && !g->get<MeshFilter>()) g->add<MeshFilter>();
-    g->add_component(std::move(c));
-    n++;
+  component_pin_ = pin;
+  component_review_ = artist126::components::review(targets, name, scene_->serial, notice_revision_, playing_ || edit_mode_, source, index, component_locks(targets));
+  if (component_review_.rows.empty()) return;
+  if (targets.size() > 1) {
+    component_page_ = 0;
+    dialog_ = Dialog::ReviewComponents;
+    ui_.redraw = true;
+    return;
   }
-  if (n) mark_changed("Add " + name);
+  if (!component_review_.rows.front().reason.empty()) {
+    toast(LogLevel::Warning, component_review_.rows.front().reason);
+    component_review_ = {};
+    return;
+  }
+  finish_components();
+}
+
+void Editor::finish_components() {
+  auto plan = std::move(component_review_);
+  component_review_ = {};
+  if (!scene_ || (component_pin_ && component_pin_ != inspector_lock_)) return;
+  auto targets = component_pin_ ? std::vector<GameObject *>{scene_->find(component_pin_)} : selected_objects(false);
+  if (!artist126::components::apply_review(plan, targets, scene_->serial, notice_revision_, playing_ || edit_mode_, true, component_locks(targets))) {
+    toast(LogLevel::Warning, "The selection or scene changed. Review the components again.");
+    return;
+  }
+  if (!plan.source) {
+    auto &recent = add_component_recent_;
+    recent.erase(std::remove(recent.begin(), recent.end(), plan.name), recent.end());
+    recent.insert(recent.begin(), plan.name);
+    if (recent.size() > 5) recent.resize(5);
+  }
+  mark_changed(std::string(plan.source ? "Copy " : "Add ") + plan.name);
 }
 
 bool Editor::filter_stack_op(uint64_t object_id, const std::string &op, int i, int j, const std::string &name) {
@@ -5610,6 +5651,7 @@ void Editor::draw_dialogs() {
   if (!u.popup_open(id)) {
     if (dialog_shown_ == (int)dialog_) {  // was open and got closed by a click outside
       dialog_shown_ = 0;
+      if (dialog_ == Dialog::ReviewComponents) component_review_ = {};
       if (dialog_ == Dialog::SourceImport) source_picker_cancel();
       dialog_ = Dialog::None;
       return;
@@ -5729,6 +5771,36 @@ void Editor::draw_dialogs() {
         break;
       case Dialog::ImportPreview: {
         draw_import_preview_dialog(close);
+        break;
+      }
+      case Dialog::ReviewComponents: {
+        const auto &plan = component_review_;
+        title(plan.source ? "Copy to Selected" : "Add Component");
+        u.label(u.popup_row(), plan.name + " (" + std::to_string(plan.compatible) + " compatible of " +
+                std::to_string(plan.rows.size()) + ")");
+        const size_t page = 6;
+        for (size_t i = component_page_; i < std::min(component_page_ + page, plan.rows.size()); ++i) {
+          const auto &row = plan.rows[i];
+          const std::string label = row.name + " (#" + std::to_string(row.id) + ")  " +
+                                    (row.reason.empty() ? "Compatible" : row.reason);
+          u.label(u.popup_row(), label, row.reason.empty() ? u.theme.text : u.theme.warning);
+          u.tooltip(label);
+        }
+        if (plan.rows.size() > page) {
+          Recti r = u.popup_row();
+          if (component_page_ && u.button({r.x, r.y, r.w / 2, r.h}, "Previous")) component_page_ -= page;
+          if (component_page_ + page < plan.rows.size() && u.button({r.x + r.w / 2, r.y, r.w / 2, r.h}, "Next"))
+            component_page_ += page;
+        }
+        Recti r = u.popup_row(u.row_h() + u.px(6));
+        if (plan.compatible && u.button({r.x, r.y, r.w * 2 / 3, r.h}, "Apply to Compatible")) {
+          close();
+          finish_components();
+        }
+        else if (u.button({r.x + r.w * 2 / 3, r.y, r.w / 3, r.h}, "Cancel")) {
+          component_review_ = {};
+          close();
+        }
         break;
       }
       case Dialog::ConfirmExport: {
