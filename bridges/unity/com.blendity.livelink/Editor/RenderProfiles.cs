@@ -325,6 +325,7 @@ namespace Blendity.LiveLink
         [Serializable]
         sealed class Pass
         {
+            [NonSerialized] public FrozenRoute route;
             public Observation camera;
             public int frame, renderedFrame, msaa;
             public double timeSeconds;
@@ -417,6 +418,19 @@ namespace Blendity.LiveLink
             pass.camera.projection = Matrix("GetProjectionMatrix");
             pass.camera.worldToCamera = Matrix("GetViewMatrix");
             pass.nonJitteredProjection = Matrix("GetProjectionMatrixNoJitter");
+            if (pass.route != null && (pass.antialiasing != "None" || camera.allowMSAA ||
+                camera.allowDynamicResolution || camera.stereoEnabled || desc.useDynamicScale ||
+                !(bool)Read(data, "isDefaultViewport") || (bool)Read(data, "isDitheringEnabled") ||
+                (bool)Read(data, "isStopNaNEnabled")))
+                throw new NotSupportedException("Requires a fixed, centered, unfiltered mono pass.");
+            if (pass.route != null)
+            {
+                pass.route.Observe(GraphicsSettings.currentRenderPipeline, renderer, Read(data, "renderer"));
+                var baseline = camera.nonJitteredProjectionMatrix;
+                for (int i = 0; i < 16; ++i)
+                    FrozenRoute.CheckElement(pass.camera.projection[i], pass.nonJitteredProjection[i],
+                                             baseline[i], pass.camera.worldToCamera[i]);
+            }
             // The blended volume settings are bypassed. They are not applied EV or a filter order.
             var manager = Type.GetType("UnityEngine.Rendering.VolumeManager, Unity.RenderPipelines.Core.Runtime", true)
                 .GetProperty("instance", BindingFlags.Static | BindingFlags.Public | BindingFlags.FlattenHierarchy);
@@ -521,6 +535,134 @@ namespace Blendity.LiveLink
             receipt.displayMetadataSha256 = Digest(display);
             SaveBundle(new[] { path, path + ".json", raw, metadata },
                        new[] { png, display, rgb, Encoding.UTF8.GetBytes(JsonUtility.ToJson(receipt, true)) });
+        }
+
+        [Serializable]
+        sealed class FrozenReceipt
+        {
+            public int schema = 2;
+            public string capture_id, image, sha256, displaySha256, displayMetadataSha256, targetFormat;
+            public string encoding = "RGB32F_LE", origin = "top-left", colorSpace = "Linear Rec709";
+            public Pass linear;
+            public FrozenDisplay controls;
+        }
+
+        // One preflight per shot, outside the receiver freeze. Never use a
+        // previous camera's observations or reuse them after a failed attempt.
+        static Camera calibratedCamera;
+        static RenderPipelineAsset calibratedPipeline;
+        static FrozenRoute calibratedRoute;
+        static FrozenDisplay calibration;
+
+        static void RequireFrozenCamera(Camera camera)
+        {
+            if (!camera || camera.cameraType != CameraType.Game || camera.stereoEnabled ||
+                camera.rect != new Rect(0, 0, 1, 1) || !camera.allowHDR || camera.allowMSAA ||
+                camera.allowDynamicResolution || Profile != "UnityUrp" ||
+                QualitySettings.activeColorSpace != ColorSpace.Linear ||
+                !SystemInfo.SupportsRenderTextureFormat(RenderTextureFormat.ARGBFloat) ||
+                !SystemInfo.SupportsTextureFormat(TextureFormat.RGBAFloat))
+                throw new NotSupportedException("Requires a fixed Linear URP HDR game camera.");
+        }
+
+        public static void CalibrateFrozen(Camera camera)
+        {
+            calibration = null;
+            RequireFrozenCamera(camera);
+            var pipeline = GraphicsSettings.currentRenderPipeline;
+            var route = new FrozenRoute(pipeline);
+            var clear = camera.clearFlags;
+            var background = camera.backgroundColor;
+            int mask = camera.cullingMask;
+            var samples = new float[12];
+            try
+            {
+                camera.cullingMask = 0;
+                camera.clearFlags = CameraClearFlags.SolidColor;
+                for (int i = 0; i < samples.Length; i += 3)
+                {
+                    // URP converts the camera's sRGB background to the active space.
+                    camera.backgroundColor = new Color(FrozenDisplay.Input(i), FrozenDisplay.Input(i + 1),
+                                                       FrozenDisplay.Input(i + 2), 1).gamma;
+                    var rgb = ObservedRender(camera, "clear.rgb", 32, 18, true, new Pass { route = route });
+                    for (int c = 0; c < 3; ++c)
+                    {
+                        samples[i + c] = BitConverter.ToSingle(rgb, 4 * c);
+                        for (int j = 12 + 4 * c; j < rgb.Length; j += 12)
+                            if (BitConverter.ToSingle(rgb, j) != samples[i + c])
+                                throw new InvalidDataException("Nonuniform URP calibration patch.");
+                    }
+                }
+            }
+            finally
+            {
+                if (camera)
+                {
+                    camera.backgroundColor = background;
+                    camera.clearFlags = clear;
+                    camera.cullingMask = mask;
+                }
+            }
+            calibratedCamera = camera;
+            calibratedPipeline = pipeline;
+            calibratedRoute = route;
+            calibration = FrozenDisplay.Calibrate(samples);
+        }
+
+        static byte[] EncodeVerified(byte[] bytes, int width, int height)
+        {
+            var texture = new Texture2D(width, height, TextureFormat.RGB24, false, true);
+            try
+            {
+                texture.LoadRawTextureData(bytes);
+                byte[] png = texture.EncodeToPNG();
+                if (png == null || png.Length == 0 || !texture.LoadImage(png) ||
+                    texture.width != width || texture.height != height)
+                    throw new InvalidDataException("Invalid frozen PNG.");
+                var pixels = texture.GetPixels32();
+                for (int i = 0; i < width * height; ++i)
+                    if (pixels[i].r != bytes[3 * i] || pixels[i].g != bytes[3 * i + 1] ||
+                        pixels[i].b != bytes[3 * i + 2])
+                        throw new InvalidDataException("Frozen PNG changed display bytes.");
+                return png;
+            }
+            finally { Object.DestroyImmediate(texture); }
+        }
+
+        // Diagnostic caller owns the trusted scratch directory, transaction,
+        // clocks, evaluated scene and freeze through acknowledgement.
+        public static void CaptureFrozen(Camera camera, string path, string captureId)
+        {
+            const int width = 1920, height = 1080;
+            var controls = calibration;
+            calibration = null;
+            Validate(camera, path, width, height);
+            RequireFrozenCamera(camera);
+            if (controls == null || camera != calibratedCamera || !calibratedPipeline ||
+                GraphicsSettings.currentRenderPipeline != calibratedPipeline ||
+                captureId == null || captureId.Length != 32 ||
+                !System.Text.RegularExpressions.Regex.IsMatch(captureId, "^[0-9a-f]{32}$"))
+                throw new InvalidOperationException("Missing matching URP calibration or capture ID.");
+
+            string raw = Path.ChangeExtension(path, "linear.rgb");
+            string metadata = Path.ChangeExtension(path, "linear.json");
+            if (File.Exists(raw) || File.Exists(metadata)) throw new IOException("Choose new linear paths.");
+            var pass = new Pass { route = calibratedRoute };
+            var rgb = ObservedRender(camera, raw, width, height, true, pass);
+            if (GraphicsSettings.currentRenderPipeline != calibratedPipeline)
+                throw new InvalidOperationException("URP changed during capture.");
+            var png = EncodeVerified(controls.BottomUp(rgb, width, height), width, height);
+            var display = JsonUtility.FromJson<Observation>(JsonUtility.ToJson(pass.camera));
+            display.image = Path.GetFileName(path);
+            display.output = "Derived Standard-sRGB";
+            var sidecar = Encoding.UTF8.GetBytes(JsonUtility.ToJson(display, true));
+            var receipt = new FrozenReceipt {
+                capture_id = captureId, image = Path.GetFileName(raw), linear = pass, controls = controls,
+                sha256 = Digest(rgb), displaySha256 = Digest(png), displayMetadataSha256 = Digest(sidecar),
+                targetFormat = pass.passFormat
+            };
+            SaveBundle(new[] { path, path + ".json", raw, metadata },
+                       new[] { png, sidecar, rgb, Encoding.UTF8.GetBytes(JsonUtility.ToJson(receipt, true)) });
         }
 
         static void SaveBundle(string[] paths, byte[][] contents)
