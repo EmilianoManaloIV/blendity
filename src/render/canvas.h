@@ -183,6 +183,7 @@ class Canvas {
 /* alpha: an RGBA PNG from the pixels' top byte (a transparent render, task 0035); otherwise RGB. */
 bool write_png(const std::string &path, const uint32_t *pixels, int width, int height, int stride, bool alpha = false);
 /* The same file's bytes (a glTF exporter embeds a packed image, task 0036). */
+std::string encode_png_copy(const uint32_t *pixels, int width, int height, int stride, bool alpha, int level, bool srgb);
 std::string encode_png(const uint32_t *pixels, int width, int height, int stride, bool alpha = false);
 
 }  // namespace bl

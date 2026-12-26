@@ -15,6 +15,7 @@
 // (forward -Z, up Y  ->  forward Y, up Z).
 #pragma once
 
+#include "../texture/artist126/a126_codec_outputs.h"
 #include "material.h"
 #include "mesh.h"
 
@@ -103,6 +104,7 @@ struct ExportOptions {
   /* (not reflected; task 0172, Live Link) glTF: each vertex's index in the mesh as an attribute _VERT (a float),
    * so a client can move the file's split vertices from the mesh's positions alone. */
   bool vertex_ids = false;
+  artist126::codec::Compression texture_compression;  // per-job snapshot, not reflected
   void reflect(Reflector &r);
 };
 

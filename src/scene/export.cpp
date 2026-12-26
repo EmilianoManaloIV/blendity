@@ -4,6 +4,7 @@
 
 #include "../core/core.h"
 #include "../image/image.h"
+#include "../texture/artist126/a126_codec_canvas.h"
 #include "../render/canvas.h"
 #include "../render/lightmapper.h"
 #include "scene.h"
@@ -1937,6 +1938,7 @@ std::string export_gltf(const std::vector<ExportItem> &items, const ExportOption
     return it->second;
   };
   /* glTF keeps roughness (G) and metallic (B) in one image: the two maps packed into a PNG in the buffer (task 0036). */
+  bool conversion_failed = false;
   auto metal_rough_of = [&](const Material &m) -> int {
     const std::string rp = image_file(m.roughness_map), mp = image_file(m.metallic_map);
     if (rp.empty() && mp.empty()) return -1;
@@ -1958,7 +1960,14 @@ std::string export_gltf(const std::vector<ExportItem> &items, const ExportOption
         const float k = mt ? mt->sample_level(uv, 0, TexWrap::Repeat, TexFilter::Linear).x : 1.0f;
         px[(size_t)y * w + x] = 0xFFFF0000u | byte(r) << 8 | byte(k);
       }
-    const std::string png = encode_png(px.data(), w, h, w, false);
+    const int compression = std::max(artist126::codec::compression_for(o.texture_compression, m.roughness_map.path),
+                                     artist126::codec::compression_for(o.texture_compression, m.metallic_map.path));
+    const auto copy = artist126::codec::png_output(px, w, h, false, true, compression);
+    if (!copy.error.empty()) {
+      conversion_failed = true;
+      return -1;
+    }
+    const std::string &png = copy.bytes;
     const int view = add_view(png.data(), png.size(), 0);
     images.push_back(strprintf("{\"bufferView\":%d,\"mimeType\":\"image/png\"}", view));
     textures.push_back(strprintf("{\"source\":%zu}", images.size() - 1));
@@ -2209,6 +2218,7 @@ std::string export_gltf(const std::vector<ExportItem> &items, const ExportOption
     for (size_t i = 0; i < v.size(); i++) r += (i ? "," : "") + v[i];
     return r + "]";
   };
+  if (conversion_failed) return {};
   std::string scene_nodes = "[";
   for (size_t i = 0; i < roots.size(); i++) scene_nodes += (i ? "," : "") + std::to_string(roots[i]);
   std::string json = "{\"asset\":{\"version\":\"2.0\",\"generator\":\"Blendity\"}";
@@ -2279,11 +2289,18 @@ bool export_file(const std::string &path, const std::vector<ExportItem> &input, 
       ok = fs::write_file(path, export_fbx(items, oo));
       break;
     }
-    case ExportFormat::GLB: ok = fs::write_file(path, export_gltf(items, o, true, "", nullptr)); break;
+    case ExportFormat::GLB: {
+      const auto data = export_gltf(items, o, true, "", nullptr);
+      if (data.empty()) return fail("Could not encode the packed metallic and roughness texture.");
+      ok = fs::write_file(path, data);
+      break;
+    }
     case ExportFormat::GLTF: {
       std::string bin;
       std::vector<std::pair<std::string, std::string>> tex;
-      ok = fs::write_file(path, export_gltf(items, o, false, stem + ".bin", &bin, &tex)) && fs::write_file(fs::join(dir, stem + ".bin"), bin);
+      const auto data = export_gltf(items, o, false, stem + ".bin", &bin, &tex);
+      if (data.empty()) return fail("Could not encode the packed metallic and roughness texture.");
+      ok = fs::write_file(path, data) && fs::write_file(fs::join(dir, stem + ".bin"), bin);
       for (auto &t : tex)
         if (fs::normalize(t.first) != fs::normalize(fs::join(dir, t.second))) fs::copy_file(t.first, fs::join(dir, t.second));
       break;

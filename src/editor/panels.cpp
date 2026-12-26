@@ -3,6 +3,7 @@
 // Project (Blender: File/Asset Browser), Console (Blender: Info editor),
 // Profiler (Blender: Statistics overlay / --debug timings).
 #include "editor.h"
+#include "artist126/imagewire/a126_imagewire.h"
 #include "artist126/components/a126_components_picker.h"
 #include "ac123/inspector.h"
 #include "../core/edit_epoch.h"
@@ -1145,6 +1146,75 @@ struct InspectorReflector : Reflector {
     groups_open.pop_back();
   }
 
+  void texture_copy(const char *slot, const TextureRef &ref, const TexturePtr &tex) {
+    using namespace artist126;
+    using settings::Scope;
+    if (ref.empty() || !ed.artist_ready_[0] || !material) return;
+    bool &open = ed.foldouts_.emplace(group_key(slot) + "_copy", false).first->second;
+    u.push_id(slot);
+    u.foldout(lay.row(), "Texture copy", open);
+    if (open) {
+      auto save = [&](const char *key, const std::string &value) {
+        if (ed.version_control_save_blocked() ||
+            !ed.edit_artist_setting(Scope::Texture, ref.path, key, value, value == "auto"))
+          ed.toast(LogLevel::Warning, "Could not save texture settings. Check project access.");
+      };
+      auto setting = [&](const char *key) { return ed.artist_project_.get(Scope::Texture, ref.path, key); };
+      auto select = [&](const char *key, const char *label, const char *const *names,
+                        const char *const *values, int count) {
+        const auto value = setting(key);
+        int index = 0;
+        while (index < count - 1 && value != values[index]) ++index;
+        const auto row = lay.row();
+        u.label(label_rect(row), label);
+        if (u.combo(u.id(key), field_rect(row), index, names, count))
+          save(key, values[index]);
+      };
+      const char *formats[] = {"Automatic", "PNG", "JPEG", "EXR"};
+      const char *values[] = {"auto", "png", "jpeg", "exr"};
+      select("format", "Live Link", formats, values, 4);
+      const char *sizes[] = {"Automatic", "Original", "256", "512", "1024", "2048", "4096", "8192", "Custom"};
+      const char *edges[] = {"auto", "original", "256", "512", "1024", "2048", "4096", "8192", "1536"};
+      select("resolution", "Long edge", sizes, edges, 9);
+      auto request = imagewire::preferences(ed.artist_project_, ref.path, imagewire::role(slot, ref.non_color));
+      if (request.custom_edge) {
+        const auto row = lay.row();
+        u.label(label_rect(row), "Pixels");
+        if (u.int_field(u.id("pixels"), field_rect(row), request.custom_edge, 1, 8192))
+          save("resolution", std::to_string(request.custom_edge));
+      }
+      const bool jpeg = request.requested == image::Format::JPEG;
+      const bool floating = tex && !tex->levels.empty() && !tex->levels.front().pxf.empty();
+      if (request.requested == image::Format::EXR || (floating && request.requested == image::Format::Auto))
+        u.label(lay.row(), "EXR uses lossless ZIP for float pixels.");
+      else {
+        auto row = lay.row();
+        u.label(label_rect(row), jpeg ? "JPEG quality" : "PNG effort");
+        if (u.int_field(u.id("compression"), field_rect(row), request.compression, -1, 100))
+          save("compression", request.compression < 0 ? "auto" : std::to_string(request.compression));
+        u.tooltip(jpeg ? "Automatic at -1. Quality 0 maps to 1. JPEG loses color detail." :
+                         "Automatic at -1. Effort 0 to 100 maps to PNG level 0 to 9 for transfers and PNG exports.");
+      }
+      if (tex && !tex->levels.empty()) {
+        const auto &level = tex->levels.front();
+        const auto size = image::resolve(level.w, level.h, request.preset, request.custom_edge);
+        auto estimate = image::estimate(size, 0, 0, floating ? 16 : 4);
+        if (estimate.valid)
+          u.label(lay.row(), strprintf("%d x %d up to %.2f MiB with mips", size.width, size.height,
+                                       double(estimate.gpu_bytes) / 1048576.0));
+        u.tooltip("Estimated GPU storage before receiver limits. Assumes RGBA8 or RGBA32F and a full mip chain.");
+        if (floating && (jpeg || request.requested == image::Format::PNG))
+          u.label(lay.row(), "Precision loss. Choose EXR to send.", u.theme.error);
+        else if (!floating && request.requested == image::Format::EXR)
+          u.label(lay.row(), "Byte image. Choose PNG to send.", u.theme.error);
+        else if (jpeg)
+          u.label(lay.row(), "JPEG needs opaque color. PNG keeps alpha and data.");
+      }
+      u.label(lay.row(), "Unsupported copies stay on hold.");
+    }
+    u.pop_id();
+  }
+
   /* Texture slot: thumbnail + name; click for a picker (Unity's object field /
    * Blender's image browse menu). Popup results arrive on the next frame. */
   void texture(const char *n, TextureRef &t) override {
@@ -1210,6 +1280,7 @@ struct InspectorReflector : Reflector {
       for (const std::string &p : imgs)
         if (uc->menu_item(p, nullptr, p == cur.path, true, Icon::Eye)) pick(p, cur.non_color);
     });
+    texture_copy(n, t, tex);
   }
 
   /* Unity's MeshRenderer > Materials array + inline material inspectors. */
