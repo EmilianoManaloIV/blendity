@@ -44,3 +44,5 @@ Candidate based on `727fe12adfed8370659e21271e9b94654251219c`. Catalog version 1
 The focused Clang C++17 syntax check passed for `a126_assets_catalog.cpp` and `a126_assets_catalog_test.cpp`. Fixtures cover rename, cross-scene release, duplicate native IDs, path aliases, stale revisions, restart and rejection of corrupt or wrong-scope snapshots. Joined Windows and Linux group execution and native bridge transactions remain pending.
 
 The Windows Clang C++17 focused harness passed 338 checks across rounds 1188, 1189, 1193 and 1194 before independent test additions. Run "pwsh -NoProfile -File tools/artist126/assets_checks/check.ps1" from the worktree root. See the assets handoff for final candidate evidence and independent review. No geometry or timed stress workload applies.
+
+Review follow-up limits snapshot loading to a fresh catalog. Successful insertion or loading ends initialization, including after an empty load or after the last asset is erased. Tests exercise same-scope stale snapshots, corruption on fresh instances, and successful initialization after a rejected load.

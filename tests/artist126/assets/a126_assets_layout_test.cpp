@@ -144,6 +144,40 @@ void test_asset_layout() {
     }
   });
 
+  test("Asset folder migration accepts unmanaged native names and guards unsafe paths", [] {
+    MigrationFixture fixture;
+    fixture.add(asset("color", Kind::TextureColor, "Legacy/Wall.png"));
+    fixture.files.emplace(u8"Art/Caf\u00e9.png", NativeFile{"local pixels", "local metadata"});
+    fixture.files.emplace(u8"Blendity/Textures/Color/Caf\u00e9.png", NativeFile{"other", "metadata"});
+    fixture.files.emplace("Blendity/Textures/Color/WALL.png", NativeFile{"occupied", "metadata"});
+    std::string longPath = "Art/";
+    for (int i = 0; i < 5; ++i) longPath += std::string(210, 'x') + "/";
+    longPath += "Oak.png";
+    for (const auto &path : {"Art/Oak~backup.png", "Samples~/Example.png", ".git/config"}) {
+      fixture.files.emplace(path, NativeFile{"unmanaged", "metadata"});
+    }
+    fixture.files.emplace(longPath, NativeFile{"unmanaged", "metadata"});
+    LayoutPreview preview;
+    CHECK(preview_layout(fixture.catalog, fixture.inventory(), preview));
+    CHECK(preview.moves().size() == 1);
+    if (preview.moves().size() != 1) return;
+    CHECK(preview.moves()[0].path == "Blendity/Textures/Color/Wall_2.png");
+    const LayoutResult result = fixture.apply(preview);
+    CHECK(result.status == LayoutStatus::Complete && result.moved == 1);
+    CHECK(fixture.files.at(u8"Art/Caf\u00e9.png").bytes == "local pixels");
+    CHECK(!fixture.catalog.put(asset("utf8", Kind::TextureColor, u8"Art/Caf\u00e9.png")));
+
+    CHECK(fixture.files.count("Art/Oak~backup.png") && fixture.files.count("Samples~/Example.png") &&
+          fixture.files.count(".git/config") && fixture.files.count(longPath));
+    for (const auto &invalid : {u8"../Caf\u00e9.png", "Art/../Wall.png", "Art/./Wall.png",
+                                "/Art/Wall.png", "Art//Wall.png", "Art/Wall.png/",
+                                "C:/Wall.png", "Art/Wall:other.png", "Art\\Wall.png", "Art/Wall\n.png"}) {
+      auto occupied = fixture.inventory();
+      occupied.push_back({invalid});
+      CHECK(!preview_layout(fixture.catalog, occupied, preview));
+    }
+  });
+
   test("Asset folder migration rejects stale collision choices, changed references and missing inputs", [] {
     MigrationFixture fixture;
     fixture.add(asset("mesh", Kind::Mesh, "Legacy/Wall.asset"));

@@ -26,11 +26,32 @@ const char *folder_for(Kind kind) {
   return nullptr;
 }
 
+bool inventory_key(std::string_view path, std::string &key) {
+  // Reservations describe existing native files. The adapter checks any native
+  // aliases that preserving bytes and folding ASCII here cannot identify.
+  std::size_t start = 0;
+  while (true) {
+    const std::size_t end = path.find('/', start);
+    const auto part = path.substr(start, end - start);
+    if (part.empty() || part == "." || part == "..") return false;
+    if (end == std::string_view::npos) break;
+    start = end + 1;
+  }
+
+  key.clear();
+  key.reserve(path.size());
+  for (const unsigned char ch : path) {
+    if (ch < 0x20 || ch == 0x7f || ch == '\\' || ch == ':') return false;
+    key += ch >= 'A' && ch <= 'Z' ? static_cast<char>(ch - 'A' + 'a') : static_cast<char>(ch);
+  }
+  return true;
+}
+
 class Inventory {
  public:
   bool add(const LayoutEntry &entry) {
     std::string key;
-    if (!path_key(entry.path, key)) return false;
+    if (!inventory_key(entry.path, key)) return false;
     std::size_t slash = entry.path.find('/');
     while (slash != std::string::npos) {
       if (!add_one(key.substr(0, slash), {entry.path.substr(0, slash), true})) return false;

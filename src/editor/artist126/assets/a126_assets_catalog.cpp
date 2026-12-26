@@ -169,6 +169,7 @@ bool Catalog::insert(Asset asset) {
     entries_.erase(item);
     throw;
   }
+  fresh_ = false;
   return true;
 }
 
@@ -259,7 +260,7 @@ bool Catalog::save(std::string &bytes) const {
 }
 
 bool Catalog::load(std::string_view bytes) {
-  if (!valid_scope() || bytes.size() > maxBytes) return false;
+  if (!fresh_ || !valid_scope() || bytes.size() > maxBytes) return false;
   const auto snapshot = bytes;
   std::array<std::string_view, 6> header;
   uint64_t count = 0;
@@ -279,6 +280,7 @@ bool Catalog::load(std::string_view bytes) {
   entries_.swap(staged.entries_);
   engineIds_.swap(staged.engineIds_);
   paths_.swap(staged.paths_);
+  fresh_ = false;
   return true;
 }
 

@@ -55,7 +55,7 @@ class Catalog {
   bool relocate(const Asset &expected, std::string path, uint64_t recoveredAt);
   bool erase_recovered(const Asset &expected);
 
-  // Encode/decode one complete snapshot. A rejected load preserves the current catalog.
+  // Encode one complete snapshot. Load initializes a fresh catalog, even for an empty snapshot.
   // The native caller publishes the encoded bytes in the same transaction as its file changes.
   bool save(std::string &bytes) const;
   bool load(std::string_view bytes);
@@ -65,6 +65,7 @@ class Catalog {
   std::string project_, destination_, branch_;
   Entries entries_;
   Index engineIds_, paths_;
+  bool fresh_ = true;
 
   bool valid_scope() const;
   bool path_available(const std::string &key, std::string_view sameId) const;

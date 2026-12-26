@@ -65,9 +65,6 @@ void catalog_snapshot_round_trip() {
                  "A\toak-01\toak\tguid1\tBlendity/Textures/Color/Oak.png\tbytes1\t4\t2\t\t0\t2\n"
                  "U\thall\tdoor\nU\troom\tstairs\nC\t8188591612853732928\n");
   Catalog reopened("project", "blender", "mainBranch");
-  CHECK(reopened.load(bytes));
-  std::string after;
-  CHECK(reopened.save(after) && after == bytes);
   CHECK(!reopened.load(bytes.substr(0, bytes.size() - 1)));
   CHECK(!reopened.load(bytes + "junk\n"));
   auto altered = bytes;
@@ -78,13 +75,47 @@ void catalog_snapshot_round_trip() {
     CHECK(!reopened.load(altered));
   }
   CHECK(!reopened.load("BLASSET\t2\tproject\tblender\tmainBranch\t0\n"));
-  CHECK(!reopened.load("BLASSET\t1\tother\tblender\tmainBranch\t0\n"));
-  CHECK(!reopened.load("BLASSET\t1\tproject\tunity\tmainBranch\t0\n"));
-  CHECK(!reopened.load("BLASSET\t1\tproject\tblender\totherBranch\t0\n"));
+  Catalog otherProject("other", "blender", "mainBranch");
+  Catalog otherDestination("project", "unity", "mainBranch");
+  Catalog otherBranch("project", "blender", "otherBranch");
+  CHECK(!otherProject.load(bytes));
+  CHECK(!otherDestination.load(bytes));
+  CHECK(!otherBranch.load(bytes));
   CHECK(!reopened.load("BLASSET\t1\tproject\tblender\tmainBranch\t18446744073709551616\n"));
-  CHECK(!reopened.load("BLASSET\t1\tproject\tblender\tmainBranch\t2\n" +
-                       bytes.substr(bytes.find('\n') + 1) + bytes.substr(bytes.find('\n') + 1)));
+  const auto firstRow = bytes.find('\n') + 1;
+  const auto rows = bytes.substr(firstRow, bytes.find("C\t") - firstRow);
+  CHECK(!reopened.load("BLASSET\t1\tproject\tblender\tmainBranch\t2\n" + rows + rows +
+                       "C\t11262418761206785991\n"));
+  CHECK(reopened.entries().empty());
+  CHECK(reopened.load(bytes));
+  std::string after;
   CHECK(reopened.save(after) && after == bytes);
+}
+
+void catalog_rejects_stale_snapshot() {
+  Catalog catalog("project", "unity", "mainBranch");
+  std::string empty;
+  CHECK(catalog.save(empty));
+  auto texture = oak();
+  CHECK(catalog.put(texture));
+  std::string older;
+  CHECK(catalog.save(older));
+  CHECK(catalog.release(texture.id, hall));
+  CHECK(!catalog.load(older));
+  const auto *stored = catalog.find(texture.id);
+  CHECK(stored && stored->users.size() == 1 && stored->users.count(room) == 1);
+  CHECK(catalog.release(texture.id, room));
+  texture.users.clear();
+  CHECK(catalog.relocate(texture, "oak-01/Oak.png", 100));
+  CHECK(stored && catalog.erase_recovered(*stored));
+  CHECK(catalog.entries().empty());
+  CHECK(!catalog.load(older));
+  CHECK(catalog.entries().empty());
+
+  Catalog reopenedEmpty("project", "unity", "mainBranch");
+  CHECK(reopenedEmpty.load(empty));
+  CHECK(!reopenedEmpty.load(older));
+  CHECK(reopenedEmpty.entries().empty());
 }
 
 void catalog_recovery_state_round_trip() {
@@ -100,13 +131,14 @@ void catalog_recovery_state_round_trip() {
   std::string snapshot;
   CHECK(catalog.save(snapshot));
   Catalog reopened("project", "unreal", "mainBranch");
-  CHECK(reopened.load(snapshot));
   const auto stamp = snapshot.find("\t100\t");
   CHECK(stamp != snapshot.npos);
   if (stamp != snapshot.npos) {
-    snapshot[stamp + 1] = '2';
-    CHECK(!reopened.load(snapshot));
+    auto altered = snapshot;
+    altered[stamp + 1] = '2';
+    CHECK(!reopened.load(altered));
   }
+  CHECK(reopened.load(snapshot));
   const auto *stored = reopened.find(texture.id);
   CHECK(stored && stored->recoveredAt == 100 && stored->originalPath == texture.path && stored->engineId == "guid1");
   if (!stored) return;
@@ -124,14 +156,21 @@ void catalog_recovery_state_round_trip() {
 void test_asset_catalog() {
   test("artist126 shared texture keeps scene users after a rename", shared_texture_rename);
   test("artist126 catalog rejects duplicate native IDs and unsafe path aliases", reject_duplicate_or_unsafe_paths);
-  test("artist126 catalog reload preserves its previous data after malformed or mismatched input", catalog_snapshot_round_trip);
+  test("artist126 catalog opens a valid snapshot after rejecting malformed and mismatched input", catalog_snapshot_round_trip);
+  test("artist126 snapshots cannot replace initialized catalogs or resurrect erased assets", catalog_rejects_stale_snapshot);
   test("artist126 recovered asset preserves native identity and original path through restart", catalog_recovery_state_round_trip);
 }
 
 void test_asset_layout();
 void test_asset_cleanup();
+void test_asset_retention();
+void test_asset_service();
+void test_asset_independent();
 void test_a126_assets() {
   test_asset_catalog();
   test_asset_layout();
   test_asset_cleanup();
+  test_asset_retention();
+  test_asset_service();
+  test_asset_independent();
 }
