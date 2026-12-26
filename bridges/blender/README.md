@@ -47,6 +47,23 @@ date (and removes what Blendity deleted meanwhile).
 | LODs and colliders (round 380) | the group and collider as custom properties; levels as hidden children `<name>_LOD<n>`; a wire empty for a box or sphere collider |
 | VRChat setup (round 381) | not taken (VRChat is Unity's) |
 
+### Exact mesh updates and shared data
+
+The linked object stays in its collection when an exact mesh update replaces its data. Inspect the material
+assignments in **Material Properties** and the corner maps in **Object Data Properties > UV Maps**. The bridge
+uses `UVMap` for the primary map and `Blendity UV2` for a received lightmap map.
+
+A shared, linked, overridden or Edit Mode datablock keeps its last complete data. A Blender object relinked
+outside the mirror collection stays under local control. A copy of the mesh outside the mirror collection can
+be edited independently with **Object > Relations > Make Single User > Object & Data**. A rejected replacement
+leaves the last complete geometry available. Undo refreshes the connection and reopening adopts saved mirror
+objects on the next connection. Replaced or deleted generated data is retired when the bridge can verify its
+ownership and Blender has no users for it. Blender manages other orphan datablocks.
+
+For an isolated background check of the receiver, run
+`blender -b --factory-startup --python-exit-code 1 -P tests/artist126/blender/scene_native.py`.
+The fixture uses a temporary .blend and includes an Undo, save and reopen sequence.
+
 ## Send to Blendity (round 374)
 
 The sidebar panel's **Send to Blendity** (or **Selected**) writes this scene as a snapshot into the inbox Blendity's
