@@ -86,6 +86,7 @@ void Editor::draw_tools_window(const Recti &r) {
   const int off = u.begin_scroll(sid, r, content_h);
   ui::Layout lay{{r.x + u.px(6), r.y, r.w - u.px(18), r.h}, r.y + u.px(6) - off};
   lay.row_h = u.row_h();
+  draw_modeling_toolbar(lay);
   GameObject *a = active_object();
   const bool mesh = a && a->get<MeshFilter>() && a->get<MeshFilter>()->mesh;
   const bool has_sel = !selection_.empty();
