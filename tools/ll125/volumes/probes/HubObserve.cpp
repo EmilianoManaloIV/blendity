@@ -1,3 +1,10 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#include "Components/BoxComponent.h"
+#include "Components/StaticMeshComponent.h"
+#include "Engine/StaticMeshActor.h"
+#include "Engine/StaticMesh.h"
+#include "Tests/AutomationCommon.h"
+#include "Misc/ScopeExit.h"
 #include "BlendityLinkClient.h"
 #include "BlendityVolumeGroup.h"
 #include "EngineUtils.h"
@@ -8,6 +15,100 @@
 #include "GameFramework/Character.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "Components/CapsuleComponent.h"
+
+// The receiver builds collision on its static mesh actors. Share their mesh
+// (including BodySetup), without moving editor actors or creating a second
+// controller for the empty Walker object. Copy every linked colliding mesh.
+static bool CopyWalkCollision(UWorld* EditorWorld, UWorld* Game)
+{
+    int32 Count = 0;
+    for (TActorIterator<AStaticMeshActor> Actor(EditorWorld); Actor; ++Actor) {
+        if (!Actor->ActorHasTag(TEXT("BlendityLiveLink")) || !Actor->GetActorEnableCollision()) continue;
+        auto* Source = Actor->GetStaticMeshComponent();
+        if (!Source->IsQueryCollisionEnabled()) continue;
+        const auto Failed = [&]() {
+            UE_LOG(LogTemp, Error, TEXT("Walk collision setup failed for %s (%s)"),
+                   *Actor->GetActorLabel(), *Actor->GetName());
+            return false;
+        };
+        if (!Source->GetStaticMesh() || !Source->IsRegistered()) return Failed();
+
+        auto* Owner = Game->SpawnActor<AActor>();
+        if (!Owner) return Failed();
+        auto* Copy = NewObject<UStaticMeshComponent>(Owner);
+        Owner->SetRootComponent(Copy);
+        Copy->SetWorldTransform(Source->GetComponentTransform());
+        if (!Copy->SetStaticMesh(Source->GetStaticMesh())) return Failed();
+        Copy->SetCollisionObjectType(Source->GetCollisionObjectType());
+        Copy->SetCollisionResponseToChannels(Source->GetCollisionResponseToChannels());
+        Copy->SetCollisionEnabled(Source->GetCollisionEnabled());
+        Copy->CanCharacterStepUpOn = Source->CanCharacterStepUpOn;
+        Copy->RegisterComponent();
+        if (!Copy->IsRegistered() || !Copy->IsPhysicsStateCreated()) return Failed();
+        ++Count;
+    }
+    if (!Count) UE_LOG(LogTemp, Error, TEXT("No linked query collision for stair walks"));
+    return Count > 0;
+}
+
+static bool WalkPath(FTestWorldWrapper& Game, const TArray<FVector>& Path, int32 Index,
+                     FString& Samples, int32& Ticks)
+{
+    if (Path.IsEmpty()) return false;
+    FActorSpawnParameters Params;
+    Params.ObjectFlags = RF_Transient;
+    Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+    const FVector Start = Path[0] + FVector(0,0,100);
+    auto* Body = Game.GetTestWorld()->SpawnActor<ACharacter>(Start, FRotator::ZeroRotator, Params);
+    if (!Body) return false;
+    ON_SCOPE_EXIT { if (IsValid(Body)) Body->Destroy(); };
+    Body->GetCapsuleComponent()->SetCapsuleSize(18, 85);
+    auto* Motor = Body->GetCharacterMovement();
+    Motor->bRunPhysicsWithNoController = true;
+    Motor->MaxStepHeight = 26;
+    Motor->MaxWalkSpeed = 180;
+    Motor->SetMovementMode(MOVE_Walking);
+    bool Moved = false;
+    for (const auto& Goal : Path) {
+        bool Reached = false;
+        for (int32 T = 0; T < 60; ++T) {
+            FVector Delta = Goal - Body->GetActorLocation();
+            Delta.Z = 0;
+            Body->AddMovementInput(Delta.GetSafeNormal(), 1.f, true);
+            if (!Game.TickTestWorld(1.f/60.f) || !IsValid(Body)) return false;
+            const FVector Feet = Body->GetActorLocation() - FVector(0,0,85);
+            Samples += FString::Printf(TEXT("%d %d %s\n"), Index, ++Ticks, *Feet.ToString());
+            Moved |= FVector::Dist2D(Feet, Start) > 4.5;
+            if (Motor->IsMovingOnGround() && Motor->CurrentFloor.IsWalkableFloor() &&
+                FVector::Dist2D(Feet,Goal)<4.5 && FMath::Abs(Feet.Z-Goal.Z)<27.) {
+                Reached = true;
+                break;
+            }
+        }
+        if (!Reached) return false;
+    }
+    return Moved;
+}
+
+static bool WalkFlat(FTestWorldWrapper& Game, const FString& Folder)
+{
+    auto* Floor = Game.GetTestWorld()->SpawnActor<AActor>();
+    if (!Floor) return false;
+    ON_SCOPE_EXIT { Floor->Destroy(); };
+    auto* Box = NewObject<UBoxComponent>(Floor);
+    Floor->SetRootComponent(Box);
+    Box->InitBoxExtent(FVector(200,100,10));
+    Box->SetWorldLocation(FVector(0,0,-10));
+    Box->SetCollisionProfileName(TEXT("BlockAll"));
+    Box->RegisterComponent();
+    const TArray<FVector> Flat{FVector(-60,0,0), FVector(60,0,0)};
+    FString Samples;
+    int32 Ticks = 0;
+    const bool Passed = WalkPath(Game, Flat, -1, Samples, Ticks);
+    Samples += Passed ? TEXT("PASS\n") : TEXT("FAIL\n");
+    return FFileHelper::SaveStringToFile(Samples, *(Folder / TEXT("unreal-flat.txt")),
+        FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM) && Passed;
+}
 
 static void ProbeWalks(UWorld* World, const FString& Folder, const TArray<FString>& Rows)
 {
@@ -21,42 +122,24 @@ static void ProbeWalks(UWorld* World, const FString& Folder, const TArray<FStrin
         Paths[Index].Emplace(FCString::Atod(*V[3])*100., FCString::Atod(*V[1])*100.,
                              FCString::Atod(*V[2])*100.);
     }
+    // A test world starts a game mode and advances Unreal's frame counter
+    // between synchronous ticks. Its destructor ends play and restores it.
+    FTestWorldWrapper Game;
+    const bool Ready = Game.CreateTestWorld(EWorldType::Game) && Game.BeginPlayInTestWorld() &&
+        Game.GetTestWorld()->HasBegunPlay() && WalkFlat(Game, Folder) &&
+        CopyWalkCollision(World, Game.GetTestWorld());
+    if (!Ready) {
+        TArray<FString> Errors;
+        Game.AppendErrorMessages(Errors);
+        UE_LOG(LogTemp, Error, TEXT("Walk setup failed (begun play: %d). Check unreal-flat.txt and collision logs. %s"),
+               Game.GetTestWorld() && Game.GetTestWorld()->HasBegunPlay() ? 1 : 0,
+               *FString::Join(Errors, TEXT(" | ")));
+    }
     FString Results = TEXT("[");
     FString Samples;
     for (int32 I = 0; I < 8; ++I) {
-        const auto& Path = Paths[I];
-        if (Path.IsEmpty()) return;
-        FActorSpawnParameters Params;
-        Params.ObjectFlags = RF_Transient;
-        Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
-        ACharacter* Body = World->SpawnActor<ACharacter>(Path[0]+FVector(0,0,100), FRotator::ZeroRotator, Params);
-        if (!Body) return;
-        Body->GetCapsuleComponent()->SetCapsuleSize(18, 85);
-        auto* Motor = Body->GetCharacterMovement();
-        Motor->bRunPhysicsWithNoController = true;
-        Motor->MaxStepHeight = 26;
-        Motor->MaxWalkSpeed = 180;
-        Motor->SetMovementMode(MOVE_Walking);
-        bool Reached = false;
         int32 Ticks = 0;
-        for (const auto& Goal : Path) {
-            Reached = false;
-            for (int32 T = 0; T < 60; ++T) {
-                FVector Delta = Goal - Body->GetActorLocation();
-                Delta.Z = 0;
-                Motor->RequestDirectMove((Delta*30.).GetClampedToMaxSize(180.), false);
-                Motor->TickComponent(1.f/60.f, LEVELTICK_All, nullptr);
-                const FVector Feet = Body->GetActorLocation() - FVector(0,0,85);
-                Samples += FString::Printf(TEXT("%d %d %s\n"), I, ++Ticks, *Feet.ToString());
-                if (Motor->IsMovingOnGround() && FVector::Dist2D(Feet,Goal)<4.5 &&
-                    FMath::Abs(Feet.Z-Goal.Z)<27.) {
-                    Reached = true;
-                    break;
-                }
-            }
-            if (!Reached) break;
-        }
-        Body->Destroy();
+        const bool Reached = Ready && WalkPath(Game, Paths[I], I, Samples, Ticks);
         Results += FString::Printf(TEXT("%s{\"stair\":%d,\"direction\":\"%s\",\"method\":\"controller\",\"ticks\":%d,\"reached\":%s}"),
             I ? TEXT(",") : TEXT(""), 1+I/2, I%2 ? TEXT("down") : TEXT("up"), Ticks,
             Reached ? TEXT("true") : TEXT("false"));
