@@ -148,7 +148,8 @@ void Editor::draw_report_dialog(const std::function<void()> &close) {
   const Recti b = u.popup_row(u.row_h() + u.px(10));
   const Recti copy{b.right() - u.px(184), b.y + u.px(4), u.px(84), b.h - u.px(8)}, shut{b.right() - u.px(92), b.y + u.px(4), u.px(80), b.h - u.px(8)};
   if (u.record_buttons) u.button_rects["report:Copy"] = copy, u.button_rects["report:Close"] = shut;
-  if (u.button(copy, "Copy")) {
+  if (artist126::ui126::draw_accessible_control(u, copy,
+      {"report.copy", "Copy", "Copy every report line, including hidden rows."})) {
     std::string all;
     for (const std::string &l : report_lines_) all += l + "\n";
     if (u.clipboard_set) u.clipboard_set(all);

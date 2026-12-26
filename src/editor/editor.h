@@ -73,6 +73,7 @@
 #include "../scene/skin_render.h"  // (round 519: SkinBinding, the card's weights and boxes)
 #include "paint_automask.h"  // (task 0525: what Weight Paint and Vertex Paint share)
 #include "ui.h"
+#include "artist126/interface/a126_interface_access.h"
 #include "livelink.h"
 #include "ll125/ll125_workspace.h"
 #include "artist126/lighting/a126_lighting_timing.h"
@@ -8003,6 +8004,12 @@ class Editor {
   uint32_t focus_ = FocusAll;
   bool show_all_tools_ = false;
   std::string workspace_ = "Default";
+  std::string control_workspace_, control_bytes_;
+  bool control_valid_ = true;
+  artist126::ui126::WorkspaceLayout control_layout_;
+  std::unordered_map<std::string, artist126::ui126::PanelState> control_states_;
+  std::string workspace_controls(ui::Layout &lay, const std::string &panel,
+                                 const std::vector<artist126::ui126::Control> &controls);
   bool layout_save_open_ = false, layout_delete_open_ = false;
   bool prefs_for_test_ = false;
   std::string layout_save_name_;
