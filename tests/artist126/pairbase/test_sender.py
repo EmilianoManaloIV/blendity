@@ -161,6 +161,18 @@ class ProtectedRoom(unittest.TestCase):
         timer.return_value.start.assert_called_once()
         timer.return_value.cancel.assert_called_once()
 
+    def test_editor_lost_during_sender_startup(self):
+        self.delayed_pairing(179, 240)
+        guard = Mock(side_effect=[None, RuntimeError("editor exited")])
+        with self.assertRaisesRegex(RuntimeError, "editor exited"), pairbase.start(
+                self.root, self.exe, check_peer=guard):
+            self.fail("paired after editor exit")
+        pairbase.time.sleep.assert_not_called()
+        self.child.kill.assert_called_once()
+        self.child.wait.assert_called_once()
+        self.assertFalse(self.connect.exists())
+        self.assertFalse(self.receipt.exists())
+
     def assert_startup_timeout(self, seconds, budget):
         self.delayed_pairing(seconds, budget)
         with self.assertRaisesRegex(RuntimeError, "no live PAIR126 response"), pairbase.start(self.root, self.exe):

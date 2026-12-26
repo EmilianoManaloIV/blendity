@@ -5,6 +5,7 @@
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
 #include "HAL/PlatformMisc.h"
+#include "HAL/FileManager.h"
 
 struct FPair1335
 {
@@ -14,7 +15,7 @@ struct FPair1335
     std::string Report, Destination, FirstSession;
     TWeakObjectPtr<UStaticMeshComponent> Edited;
     uint64 Epoch = 0;
-    bool Started = false, Finished = false;
+    bool Started = false, Connecting = false, Finished = false;
 
     bool Authorized()
     {
@@ -148,9 +149,23 @@ struct FPair1335
             Started = true;
             if (!Authorized() || Client.HasSocket()) return End(false);
             if (FParse::Param(FCommandLine::Get(), TEXT("Cold1335"))) return End(Reopen(), true);
-            int32 Port = 0;
-            if (!FParse::Value(FCommandLine::Get(), TEXT("Port1335="), Port) || !Client.ConnectTo(Port))
-                return End(false);
+            const FString Temp = Root / TEXT("ready1335.part");
+            const FString Ready = Root / TEXT("ready1335.txt");
+            if (!FFileHelper::SaveStringToFile(Run, *Temp, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM) ||
+                !IFileManager::Get().Move(*Ready, *Temp, false)) return End(false);
+        }
+        if (!Connecting)
+        {
+            const FString File = Root / TEXT("port1335.txt");
+            if (!FPaths::FileExists(File)) return;
+            FString Ticket;
+            if (!Authorized() || Client.HasSocket() || !FPaths::FileExists(PairFile) ||
+                !FFileHelper::LoadFileToString(Ticket, *File)) return End(false);
+            const FString Digits = Ticket.Mid(Run.Len() + 1);
+            const int32 Port = FCString::Atoi(*Digits);
+            if (Port < 1 || Port > 65535 || Ticket != Run + TEXT(":") + FString::FromInt(Port) ||
+                !Client.ConnectTo(Port)) return End(false);
+            Connecting = true;
         }
         Client.Tick();
         if (!Client.IsConnected() || !Client.Applier) return;

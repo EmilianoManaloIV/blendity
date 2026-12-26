@@ -10,7 +10,9 @@ py -B -m unittest discover -s tests/artist126/pairunreal -v
 ## Hub procedure
 
 Use a joined checkout with 1331 pairbase and its registered pairing command, a matching full sender
-and UE 5.8. Reserve build, editor and GPU time through Hub. Record revision, binaries, slot and logs.
+and UE 5.8. Follow the [verification-only sender instructions](../sender/README.md)
+if the joined build lacks the local pairing command. Pin the overlay and binaries.
+Reserve build, editor and GPU time through Hub. Record revision, binaries, slot and logs.
 Set ROOM126_SLOT_END to the granted ISO timestamp with timezone. Pick an unused short absolute path
 under an existing scratch directory outside any project. Keep this local directory private.
 
@@ -39,6 +41,16 @@ if ($LASTEXITCODE) { throw 'Evidence failed' }
 ~~~
 
 ## Evidence and limits
+
+Round 1373 requires a new stage, rebuilt module and matching pairbase helper. Discard old
+watcher assumptions about sender-first order. The live editor writes Live/ready1335.txt
+after authorization and editor readiness. Only then does the 90,000-frame sender start.
+The launcher checks editor liveness during pairing and publishes Live/port1335.txt by
+rename after writing the validated pairing. Retain both handshake files. Allow up to
+360 seconds for readiness, 180 for sender pairing, 360 for capture, 300 for clean sender
+exit and 360 for cold reload, all subject to the slot deadline. Keep external job containment.
+Prelaunch Content must be empty. Recheck under the same account. Only empty Collections
+and Developers/<local user>/Collections trees may remain there.
 
 The copied module connects to the pairbase loopback port. Pair1335.inl checks the production
 Inventory checkpoint and outgoing ready for ten owners and three mesh snapshots. It interrupts

@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Offline controls for 1335. Sender and UE outputs here are synthetic."""
 from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
+import getpass
 import json
 import os
 from pathlib import Path
@@ -8,7 +10,7 @@ import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tools/artist126/hub/paired/unreal"))
 import pairunreal as ue
@@ -36,6 +38,7 @@ class Trial(unittest.TestCase):
         self.cold = self.token + "\nlobby\n10\nunlinked 30 retained 10\n"
         self.catalog = self.live / "Saved/Blendity126" / self.info["pair126"]
         self.events = []
+        self.enterContext(patch.dict(os.environ, ROOM126_SLOT_END="2099-01-01T00:00:00+00:00"))
 
     def report(self):
         return "\n".join([self.token, json.dumps(self.first), "interrupted restore retained",
@@ -72,6 +75,53 @@ class Trial(unittest.TestCase):
         with self.assertRaises(ValueError):
             ue.staged(self.root, self.token)
 
+    def test_stale_handshake_blocks_launch(self):
+        sender, child = Mock(), Mock()
+        with patch.dict(sys.modules, pairbase=sender), patch.object(ue.smoke, "child", child):
+            for name in ("ready1335.txt", "ready1335.part", "port1335.txt", "port1335.part"):
+                with self.subTest(name=name):
+                    marker = self.live / name
+                    marker.write_text(self.token)
+                    with self.assertRaisesRegex(ValueError, "stale trial"):
+                        ue.run(self.root, self.sender, self.editor, self.token)
+                    marker.unlink()
+        self.assertFalse((self.live / "approval.txt").exists())
+        child.assert_not_called()
+        sender.start.assert_not_called()
+
+    def test_verification_refuses_nonempty_or_unrelated_content(self):
+        content = self.live / "Content"
+        developer = content / "Developers" / getpass.getuser()
+        allowed = developer / "Collections"
+        allowed.mkdir(parents=True)
+        (content / "Collections").mkdir()
+        for folder in (content / "Assets", developer / "Unexpected", allowed / "Nested",
+                       developer.with_name(developer.name + "-other")):
+            with self.subTest(folder=folder):
+                folder.mkdir()
+                with self.assertRaisesRegex(ValueError, "expected blank Lobby"):
+                    ue.staged(self.root, after_launch=True)
+                folder.rmdir()
+        (allowed / "local.uasset").touch()
+        with self.assertRaisesRegex(ValueError, "expected blank Lobby"):
+            ue.staged(self.root, after_launch=True)
+
+    def test_verification_refuses_linked_content(self):
+        directory = self.live / "Content/Collections"
+        target = self.root.parent / "outside-content"
+        target.mkdir()
+        try:
+            directory.symlink_to(target, target_is_directory=True)
+        except OSError as error:
+            if getattr(error, "winerror", None) != 1314:
+                raise
+            directory.mkdir()
+            original = target / "asset"
+            original.touch()
+            (directory / "asset").hardlink_to(original)
+        with self.assertRaisesRegex(ValueError, "linked trial file"):
+            ue.staged(self.root, after_launch=True)
+
     def test_only_scoped_protected_sender(self):
         for changes in (dict(mode="two-way"), dict(scene="d"*32), dict(port=True), dict(port=65536)):
             with self.subTest(changes=changes), self.assertRaises(ValueError):
@@ -93,7 +143,10 @@ class Trial(unittest.TestCase):
                 ue.reports(self.token, self.info, live, cold)
 
     @contextmanager
-    def start(self, folder, exe, frames):
+    def start(self, folder, exe, frames, *, check_peer):
+        check_peer()
+        self.assertEqual((self.live / "ready1335.txt").read_text(), self.token)
+        self.assertEqual(frames, 90000)
         self.events.append("start")
         folder.mkdir()
         ue.smoke.publish(folder / "connect.json", self.info)
@@ -105,30 +158,151 @@ class Trial(unittest.TestCase):
     def child(self, args, **kwargs):
         self.assertIn("-Pair1335=" + self.token, args)
         self.assertEqual((self.live / "approval.txt").read_text(), self.token)
-        self.assertEqual((self.root / ue.PAIR).read_text(), self.info["pair126"])
         if "-Cold1335" in args:
             self.events.append("cold")
             self.assertFalse(any(str(arg).startswith("-Port1335") for arg in args))
             (self.live / "cold.txt").write_text(self.cold)
         else:
             self.events.append("live")
-            self.assertIn("-Port1335=12345", args)
+            self.assertFalse((self.root / ue.PAIR).exists())
+            self.assertFalse(any(str(arg).startswith("-Port1335") for arg in args))
+            ready = self.live / "ready1335.txt"
+            port = self.live / "port1335.txt"
+
+            def poll():
+                if not port.exists():
+                    return None
+                self.assertEqual((self.root / ue.PAIR).read_text(), self.info["pair126"])
+                self.assertEqual(port.read_text(), self.token + ":12345")
+                return 0
+
+            ready.write_text(self.token)
             (self.live / "live-report.txt").write_text(self.report())
             self.catalog.mkdir(parents=True)
             (self.catalog / "catalog126.bin").write_bytes(b"catalog")
             (self.catalog / "live.txt").write_bytes(b"records")
+            yield SimpleNamespace(poll=poll)
+            return
+        self.assertEqual((self.root / ue.PAIR).read_text(), self.info["pair126"])
         yield SimpleNamespace(wait=lambda timeout: 0)
+
+    @contextmanager
+    def simulate(self, child, sender, tick=None):
+        elapsed = 0
+
+        def monotonic():
+            return elapsed
+
+        def sleep(seconds):
+            nonlocal elapsed
+            self.assertGreater(seconds, 0)
+            elapsed += 100
+            if tick is not None:
+                tick(elapsed)
+
+        clock = SimpleNamespace(monotonic=monotonic, sleep=sleep)
+        with patch.dict(sys.modules, pairbase=sender), patch.object(ue.smoke, "child", child), \
+                patch.object(ue, "time", clock):
+            yield
+
+    def test_delayed_editor_does_not_spend_sender_frames_before_ready(self):
+        ready = self.live / "ready1335.txt"
+        pending = ready.with_suffix(".part")
+
+        @contextmanager
+        def child(args, **kwargs):
+            with self.child(args, **kwargs) as process:
+                if "-Cold1335" not in args:
+                    ready.unlink()
+                    pending.write_text(self.token[:8])
+                yield process
+
+        def tick(elapsed):
+            self.assertEqual(self.events, ["live"])
+            self.assertFalse((self.root / "sender").exists())
+            self.assertFalse((self.root / ue.PAIR).exists())
+            self.assertFalse((self.live / "port1335.txt").exists())
+            if elapsed == 200:
+                pending.write_text(self.token)
+                pending.rename(ready)
+
+        sender = SimpleNamespace(start=self.start, check=lambda info: self.events.append("check"),
+                                 verify=lambda folder, exe: ue.smoke.read(folder / "receipt.json"))
+        with self.simulate(child, sender, tick):
+            ue.run(self.root, self.sender, self.editor, self.token)
+        self.assertEqual(self.events, ["live", "start", "check", "check", "exit", "cold"])
+
+    def refuse_before_pairing(self, poll, error, message, *, marker=None, tick=None):
+        editor_closed = Mock()
+
+        @contextmanager
+        def child(args, **kwargs):
+            self.assertNotIn("-Cold1335", args)
+            if marker is not None:
+                (self.live / "ready1335.txt").write_text(marker)
+            try:
+                yield SimpleNamespace(poll=poll)
+            finally:
+                editor_closed()
+
+        sender = Mock()
+        with self.simulate(child, sender, tick), self.assertRaisesRegex(error, message):
+            ue.run(self.root, self.sender, self.editor, self.token)
+        sender.start.assert_not_called()
+        editor_closed.assert_called_once_with()
+        self.assertFalse((self.live / "port1335.txt").exists())
+        self.assertFalse((self.root / "proof.json").exists())
+
+    def test_wrong_editor_readiness_cannot_start_sender(self):
+        self.refuse_before_pairing(lambda: None, ValueError, "wrong editor readiness",
+                                   marker="0" * 32)
+
+    def test_editor_exit_before_pairing_fails_without_waiting(self):
+        no_wait = Mock(side_effect=AssertionError("waited after editor exited"))
+        self.refuse_before_pairing(lambda: 0, ValueError, "editor exited before pairing", tick=no_wait)
+
+    def test_editor_readiness_is_bounded_by_slot(self):
+        end = datetime.now(timezone.utc) + timedelta(seconds=30)
+        with patch.dict(os.environ, ROOM126_SLOT_END=end.isoformat()):
+            poll = Mock(return_value=None)
+            self.refuse_before_pairing(poll, TimeoutError, "editor readiness")
+        poll.assert_called_once_with()
+
+    def test_sender_exit_during_live_capture_fails_before_cold(self):
+        editor_closed = Mock()
+
+        @contextmanager
+        def child(args, **kwargs):
+            self.assertNotIn("-Cold1335", args)
+            (self.live / "ready1335.txt").write_text(self.token)
+            try:
+                yield SimpleNamespace(poll=lambda: None)
+            finally:
+                editor_closed()
+
+        def check(info):
+            if (self.live / "port1335.txt").exists():
+                raise RuntimeError("sender changed or exited before capture")
+
+        sender = SimpleNamespace(start=self.start, check=check)
+        no_wait = Mock(side_effect=AssertionError("waited after sender exited"))
+        with self.simulate(child, sender, no_wait), self.assertRaisesRegex(RuntimeError, "sender .* exited"):
+            ue.run(self.root, self.sender, self.editor, self.token)
+        self.assertEqual(self.events, ["start"])
+        editor_closed.assert_called_once_with()
+        self.assertFalse((self.root / "sender/receipt.json").exists())
+        self.assertFalse((self.root / "proof.json").exists())
 
     def test_cold_after_exit_and_modification_invalidates_evidence(self):
         sender = SimpleNamespace(start=self.start, check=lambda info: self.events.append("check"),
                                  verify=lambda folder, exe: ue.smoke.read(folder / "receipt.json"))
-        with patch.dict(sys.modules, pairbase=sender), patch.object(ue.smoke, "child", self.child), \
-                patch.dict(os.environ, ROOM126_SLOT_END="2099-01-01T00:00:00+00:00"):
+        with self.simulate(self.child, sender):
             ue.run(self.root, self.sender, self.editor, self.token)
-            self.assertEqual(self.events, ["start", "live", "check", "exit", "cold"])
+            self.assertEqual(self.events, ["live", "start", "check", "check", "exit", "cold"])
             with self.assertRaises(ValueError):
                 ue.staged(self.root, self.token)
-            for file in (self.sender, self.editor, self.catalog / "catalog126.bin",
+            for file in (self.live / "ready1335.txt", self.live / "port1335.txt",
+                         self.sender, self.editor, self.catalog / "catalog126.bin",
                          self.catalog / "live.txt", self.live / "cold.txt",
                          self.live / "live-report.txt", self.live / "approval.txt", self.root / ue.PAIR):
                 with self.subTest(file=file):
@@ -137,7 +311,16 @@ class Trial(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         ue.verify(self.root, self.sender, self.editor)
                     file.write_bytes(original)
+            content = self.live / "Content"
+            (content / "Collections").mkdir()
+            (content / "Developers" / getpass.getuser() / "Collections").mkdir(parents=True)
             ue.verify(self.root, self.sender, self.editor)
+
+    def test_editor_folders_cannot_bypass_prelaunch_empty_content(self):
+        (self.live / "Content/Collections").mkdir()
+        for allow_cache in (False, True):
+            with self.subTest(allow_cache=allow_cache), self.assertRaisesRegex(ValueError, "expected blank Lobby"):
+                ue.staged(self.root, self.token, after_launch=allow_cache)
 
 
 if __name__ == "__main__":
