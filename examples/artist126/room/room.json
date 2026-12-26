@@ -1,0 +1,605 @@
+{
+  "version": 1,
+  "scene": "room.scene",
+  "objects": {
+    "editable_room": {
+      "id": 10,
+      "name": "Editable Room",
+      "mesh": 0,
+      "staircase_id": 12
+    },
+    "baked_room": {
+      "id": 20,
+      "name": "Baked Room",
+      "mesh": 1,
+      "pieces_id": 21,
+      "staircase_id": 23
+    },
+    "handmade_ramp": {
+      "id": 30,
+      "name": "Handmade Ramp",
+      "mesh": 2
+    }
+  },
+  "meshes": {
+    "0": {
+      "face_slots": [
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        0,
+        2,
+        1,
+        1,
+        1,
+        1,
+        4,
+        4,
+        4,
+        4,
+        4,
+        4,
+        4,
+        4,
+        4,
+        4
+      ],
+      "material_ids": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        -1
+      ]
+    },
+    "1": {
+      "face_slots": [
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        0,
+        2,
+        1,
+        1,
+        1,
+        1,
+        4,
+        4,
+        4,
+        4,
+        4,
+        4,
+        4,
+        4,
+        4,
+        4
+      ],
+      "material_ids": [
+        0,
+        6,
+        2,
+        3,
+        4,
+        -1
+      ]
+    },
+    "2": {
+      "face_slots": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "material_ids": [
+        5
+      ]
+    }
+  },
+  "materials": {
+    "0": {
+      "name": "Floor",
+      "path": "Assets/room/materials/floor.mat",
+      "maps": {}
+    },
+    "1": {
+      "name": "Room Walls",
+      "path": "Assets/room/materials/walls.mat",
+      "maps": {
+        "Base_Map": "Assets/room/wall/albedo.png",
+        "Normal_Map": "Assets/room/wall/normal.png",
+        "Roughness_Map": "Assets/room/wall/roughness.png"
+      }
+    },
+    "2": {
+      "name": "Office Ceiling",
+      "path": "Assets/room/materials/office-ceiling.mat",
+      "maps": {
+        "Base_Map": "Assets/room/ceiling/albedo.png"
+      }
+    },
+    "3": {
+      "name": "Room Exterior",
+      "path": "Assets/room/materials/exterior.mat",
+      "maps": {}
+    },
+    "4": {
+      "name": "Stair Finish",
+      "path": "Assets/room/materials/stairs.mat",
+      "maps": {}
+    },
+    "5": {
+      "name": "Ramp Finish",
+      "path": "Assets/room/materials/ramp.mat",
+      "maps": {}
+    },
+    "6": {
+      "name": "Room Walls Copy",
+      "path": "Assets/room/materials/walls-copy.mat",
+      "maps": {
+        "Base_Map": "Assets/room/wall/albedo.png",
+        "Normal_Map": "Assets/room/wall/normal.png",
+        "Roughness_Map": "Assets/room/wall/roughness.png"
+      }
+    }
+  },
+  "images": {
+    "Assets/room/ceiling/albedo.png": {
+      "width": 4,
+      "height": 4,
+      "pixels_rgb": [
+        [
+          [
+            240,
+            30,
+            22
+          ],
+          [
+            225,
+            195,
+            163
+          ],
+          [
+            70,
+            51,
+            44
+          ],
+          [
+            29,
+            210,
+            48
+          ]
+        ],
+        [
+          [
+            188,
+            158,
+            127
+          ],
+          [
+            70,
+            51,
+            44
+          ],
+          [
+            225,
+            195,
+            163
+          ],
+          [
+            188,
+            158,
+            127
+          ]
+        ],
+        [
+          [
+            70,
+            51,
+            44
+          ],
+          [
+            225,
+            195,
+            163
+          ],
+          [
+            70,
+            51,
+            44
+          ],
+          [
+            225,
+            195,
+            163
+          ]
+        ],
+        [
+          [
+            35,
+            65,
+            236
+          ],
+          [
+            178,
+            146,
+            112
+          ],
+          [
+            225,
+            195,
+            163
+          ],
+          [
+            242,
+            211,
+            25
+          ]
+        ]
+      ]
+    },
+    "Assets/room/wall/albedo.png": {
+      "width": 4,
+      "height": 4,
+      "pixels_rgb": [
+        [
+          [
+            70,
+            135,
+            170
+          ],
+          [
+            70,
+            135,
+            170
+          ],
+          [
+            68,
+            119,
+            146
+          ],
+          [
+            68,
+            119,
+            146
+          ]
+        ],
+        [
+          [
+            85,
+            157,
+            186
+          ],
+          [
+            85,
+            157,
+            186
+          ],
+          [
+            72,
+            138,
+            171
+          ],
+          [
+            72,
+            138,
+            171
+          ]
+        ],
+        [
+          [
+            68,
+            119,
+            146
+          ],
+          [
+            68,
+            119,
+            146
+          ],
+          [
+            70,
+            135,
+            170
+          ],
+          [
+            70,
+            135,
+            170
+          ]
+        ],
+        [
+          [
+            72,
+            138,
+            171
+          ],
+          [
+            72,
+            138,
+            171
+          ],
+          [
+            85,
+            157,
+            186
+          ],
+          [
+            85,
+            157,
+            186
+          ]
+        ]
+      ]
+    },
+    "Assets/room/wall/normal.png": {
+      "width": 4,
+      "height": 4,
+      "pixels_rgb": [
+        [
+          [
+            128,
+            128,
+            255
+          ],
+          [
+            128,
+            128,
+            255
+          ],
+          [
+            128,
+            128,
+            255
+          ],
+          [
+            128,
+            128,
+            255
+          ]
+        ],
+        [
+          [
+            128,
+            128,
+            255
+          ],
+          [
+            128,
+            128,
+            255
+          ],
+          [
+            128,
+            128,
+            255
+          ],
+          [
+            128,
+            128,
+            255
+          ]
+        ],
+        [
+          [
+            128,
+            128,
+            255
+          ],
+          [
+            128,
+            128,
+            255
+          ],
+          [
+            128,
+            128,
+            255
+          ],
+          [
+            128,
+            128,
+            255
+          ]
+        ],
+        [
+          [
+            128,
+            128,
+            255
+          ],
+          [
+            128,
+            128,
+            255
+          ],
+          [
+            128,
+            128,
+            255
+          ],
+          [
+            128,
+            128,
+            255
+          ]
+        ]
+      ]
+    },
+    "Assets/room/wall/roughness.png": {
+      "width": 4,
+      "height": 4,
+      "pixels_rgb": [
+        [
+          [
+            192,
+            192,
+            192
+          ],
+          [
+            192,
+            192,
+            192
+          ],
+          [
+            192,
+            192,
+            192
+          ],
+          [
+            192,
+            192,
+            192
+          ]
+        ],
+        [
+          [
+            192,
+            192,
+            192
+          ],
+          [
+            192,
+            192,
+            192
+          ],
+          [
+            192,
+            192,
+            192
+          ],
+          [
+            192,
+            192,
+            192
+          ]
+        ],
+        [
+          [
+            192,
+            192,
+            192
+          ],
+          [
+            192,
+            192,
+            192
+          ],
+          [
+            192,
+            192,
+            192
+          ],
+          [
+            192,
+            192,
+            192
+          ]
+        ],
+        [
+          [
+            192,
+            192,
+            192
+          ],
+          [
+            192,
+            192,
+            192
+          ],
+          [
+            192,
+            192,
+            192
+          ],
+          [
+            192,
+            192,
+            192
+          ]
+        ]
+      ]
+    }
+  },
+  "camera_comparison": {
+    "editable_camera_id": 40,
+    "baked_camera_id": 41,
+    "render_size": [
+      640,
+      360
+    ],
+    "ceiling_face": 7,
+    "uv_u": "-X",
+    "uv_v": "+Z",
+    "tile_metres": 1,
+    "samples": [
+      {
+        "screen_xy": [
+          309,
+          118
+        ],
+        "image_xy": [
+          0,
+          0
+        ],
+        "rgb": [
+          240,
+          30,
+          22
+        ]
+      },
+      {
+        "screen_xy": [
+          246,
+          118
+        ],
+        "image_xy": [
+          3,
+          0
+        ],
+        "rgb": [
+          29,
+          210,
+          48
+        ]
+      },
+      {
+        "screen_xy": [
+          307,
+          78
+        ],
+        "image_xy": [
+          0,
+          3
+        ],
+        "rgb": [
+          35,
+          65,
+          236
+        ]
+      },
+      {
+        "screen_xy": [
+          229,
+          78
+        ],
+        "image_xy": [
+          3,
+          3
+        ],
+        "rgb": [
+          242,
+          211,
+          25
+        ]
+      }
+    ]
+  }
+}
