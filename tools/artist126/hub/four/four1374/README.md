@@ -79,3 +79,11 @@ Delaying delivery tests receiver lag. It does not measure saturated socket
 backpressure or input-to-display latency. Room observations leave matched renders
 and manual visual review, moved lights, populated UV2, collision and asset
 retirement, pairing, performance, other pipelines and release acceptance open.
+
+## Persistent identity for the shared sender
+
+Round 1399 requires a fresh stage and relink of the verification sender. An older sender that only opens room.scene negotiates a temporary scene. Unreal accepts previews from that source and refuses BakeScene.
+
+Use the disposable sender copy only. The sender enables identity once before listening. The coordinator rejects pre-existing identity directories and checks sender/room.scene.ll125/identity before launching any editors. Preserve this file with the trial. Compare the identity SHA-256 in timeline.jsonl with unreal-identity rows for initial, reconnect, deleted, saved and clean. The relay reads each Unreal ll125 scene announcement without changing the bytes. The clean relay starts a new connection count. A new session must still announce the same scene. The coordinator checks the marker again before success.
+
+Keep the original slot and watchdog requirements. A failed identity check requires investigation and a fresh trial. Do not substitute an identity manually or bypass the native save and offline verification.

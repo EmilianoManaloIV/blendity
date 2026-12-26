@@ -135,6 +135,9 @@ class Controls(unittest.IsolatedAsyncioTestCase):
 
         async def sender(*_):
             spawn("sender", "live")
+            marker = self.root / "sender/room.scene.ll125/identity"
+            marker.parent.mkdir()
+            marker.write_bytes(b"a" * 32)
 
         async def edit(action, phase):
             for peer in t.peers.values():
@@ -154,6 +157,8 @@ class Controls(unittest.IsolatedAsyncioTestCase):
                 peer = t.peers[name]
                 if phase in ("initial", "reconnect", "clean"):
                     peer.connected += 1
+                    if name == "unreal":
+                        peer.scenes.append((peer.connected, room.identity_digest(self.root)))
                     peer.active = peer.synced = True
             room.publish(path.with_name(f"{phase}.result.json"), data | dict(pid=t.jobs[name].pid))
             if phase in ("saved", "reopened", "clean"):
