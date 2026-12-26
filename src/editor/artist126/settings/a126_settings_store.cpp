@@ -2,8 +2,8 @@
 #include "a126_settings_store.h"
 
 #include <algorithm>
+#include <array>
 #include <charconv>
-#include <initializer_list>
 #include <iterator>
 #include <limits>
 #include <utility>
@@ -25,12 +25,10 @@ struct Setting {
   Scope scope;
   std::string_view key;
   std::string_view default_value;
-  std::initializer_list<std::string_view> choices;
+  // Keep the views inline. MSVC can lose the backing arrays of nested initializer lists.
+  std::array<std::string_view, 5> choices;
   ValueKind kind = ValueKind::Choice;
 };
-
-// Give the texture format list its own backing storage on MSVC.
-constexpr std::initializer_list<std::string_view> texture_formats = {"auto", "png", "jpeg", "exr"};
 
 constexpr Setting settings[] = {
   {Scope::Project, "deletion", "protected", {"protected", "two_way", "restore"}},
@@ -45,7 +43,7 @@ constexpr Setting settings[] = {
   {Scope::Object, "collision", "adaptive", {"adaptive", "continuous", "manual"}},
   {Scope::Material, "unsupported", "automatic", {"automatic", "ask", "editable"}},
   {Scope::Texture, "resolution", "auto", {}, ValueKind::Resolution},
-  {Scope::Texture, "format", "auto", texture_formats},
+  {Scope::Texture, "format", "auto", {"auto", "png", "jpeg", "exr"}},
   {Scope::Texture, "compression", "auto", {}, ValueKind::Compression},
   {Scope::Repository, "commit", "all", {"all", "project", "feature"}},
   {Scope::Repository, "account", "", {}, ValueKind::Account},
@@ -78,7 +76,8 @@ bool valid_value(const Setting &setting, std::string_view value)
   if (value.size() > max_value_bytes) return false;
   switch (setting.kind) {
     case ValueKind::Choice:
-      return std::find(setting.choices.begin(), setting.choices.end(), value) != setting.choices.end();
+      return !value.empty() &&  // Unused choice slots are empty.
+             std::find(setting.choices.begin(), setting.choices.end(), value) != setting.choices.end();
     case ValueKind::Days:
       return decimal_in_range(value, 0, std::numeric_limits<int>::max());
     case ValueKind::Resolution:
