@@ -108,6 +108,21 @@ void test_a126_settings()
   });
 
 
+  test("artist settings preserve the last valid choice after empty or unknown input", [] {
+    Store project;
+    CHECK(project.set(Scope::Project, "", "deletion", "two_way"));
+    CHECK(project.set(Scope::Object, "stairs", "stairs", "mesh"));
+    const auto saved = project.save();
+    CHECK(!project.set(Scope::Project, "", "deletion", ""));
+    CHECK(!project.set(Scope::Project, "", "deletion", "mesh"));
+    CHECK(!project.set(Scope::Object, "stairs", "stairs", "two_way"));
+    CHECK(project.save() == saved);
+    Store reopened;
+    CHECK(reopened.load(saved));
+    CHECK(reopened.get(Scope::Project, "", "deletion") == "two_way");
+    CHECK(reopened.get(Scope::Object, "stairs", "stairs") == "mesh");
+  });
+
   test("artist settings resolve defaults and round-trip choices for every scope", [] {
     struct SettingChoice {
       Scope scope;
