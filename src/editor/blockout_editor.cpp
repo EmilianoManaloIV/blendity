@@ -2865,9 +2865,8 @@ bool material_is_ours(const MeshRenderer &mr, const std::string &last) {
 
 }  // namespace
 
-/* The part's mesh, renderer, collider and key, made from the plan. A leaf: a mesh in the Leaf material, not Contribute GI (it moves, so the lightmap is baked with the doorway open and probes light
- * the leaf), a Box collider fitted to the slab(s) and a kinematic Rigidbody. A Frame: a static mesh in the Solid material, Contribute GI on, no collider (the wall's hole is what is walked through); a
- * Glass: the same in the Glass material, Contribute GI off (a transparent sheet), no collider. The object and what the user put on it stay: only the mesh is replaced. */
+/* Regenerate the part's mesh and update its generated material. Door leaves and glass
+ * stay out of Contribute GI. Physics components belong to the artist and survive mesh rebuilds. */
 void Editor::blockout_leaf_made(GameObject &leaf, const BlockoutLeafPlan &plan, const std::string &material, float texture_scale, uint64_t key) {
   MeshFilter *mf = leaf.get<MeshFilter>();
   if (!mf) mf = leaf.add<MeshFilter>();
@@ -2884,19 +2883,6 @@ void Editor::blockout_leaf_made(GameObject &leaf, const BlockoutLeafPlan &plan, 
     if (!material.empty()) mr->materials.push_back(material_asset(material));
   }
   mark->material = material.empty() ? "-" : material;
-  if (plan.part == kPartKindLeaf) {
-    ColliderComponent *col = leaf.get<ColliderComponent>();
-    if (!col) col = leaf.add<ColliderComponent>();
-    Vec3 lo(1e30f), hi(-1e30f);
-    for (const auto &box : plan.boxes)
-      for (int a = 0; a < 3; a++) lo[a] = std::min(lo[a], box.first[a]), hi[a] = std::max(hi[a], box.second[a]);
-    col->shape = 0, col->center = (lo + hi) * 0.5f, col->size = hi - lo, col->fit = true;
-    /* Kinematic in Play mode: a body that moves when its transform does (a script, an animation), and pushes nothing by gravity. One the user changed is kept; one the user removed comes back when the leaf is made again. */
-    if (!leaf.get<Rigidbody>()) {
-      Rigidbody *rb = leaf.add<Rigidbody>();
-      rb->is_kinematic = true, rb->use_gravity = false;
-    }
-  }
   mark->kind = plan.part, mark->copy = plan.copy;
   mark->index = plan.index, mark->made_from = std::to_string(key);
 }
