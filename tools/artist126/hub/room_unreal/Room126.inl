@@ -8,6 +8,7 @@
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
 #include "StaticMeshCompiler.h"
+#include "TextureCompiler.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/Texture2D.h"
 #include "EngineUtils.h"
@@ -48,8 +49,9 @@ struct FRoom126
     const bool Offline = FParse::Value(FCommandLine::Get(), TEXT("RoomOffline="), OfflineRun);
     static constexpr const TCHAR* MapName = TEXT("/Game/Room1312");
 
-    static FString Pixels(UMaterialInterface* Mid, FName Name)
+    static FString Pixels(UMaterialInterface* Mid, const TCHAR* Parameter, FRow Part, bool Durable)
     {
+        const FName Name(Parameter);
         UTexture* Texture = nullptr;
         if (auto* Dynamic = Cast<UMaterialInstanceDynamic>(Mid))
             Texture = Dynamic->K2_GetTextureParameterValue(Name);
@@ -58,6 +60,13 @@ struct FRoom126
         if (!Image) return TEXT("invalid");
         if (Image->GetPathName() == TEXT("/Engine/EngineResources/WhiteSquareTexture.WhiteSquareTexture"))
             return TEXT("white");
+        if (Durable)
+        {
+            UTexture* Pending[] = {Image};
+            FTextureCompilingManager::Get().FinishCompilation(Pending);
+            if (Image->HasAnyFlags(RF_Transient) || Image->GetPackage()->IsDirty()) return TEXT("invalid");
+            Part->SetStringField(FString(Parameter) + TEXT("Asset"), Image->GetPathName());
+        }
         auto* Data = Image->GetPlatformData();
         if (!Data || Data->PixelFormat != PF_B8G8R8A8 || !Data->Mips.Num()) return TEXT("invalid");
         auto& Mip = Data->Mips[0];
@@ -80,6 +89,7 @@ struct FRoom126
         const auto* Mesh = Link ? Link->Meshes.Find(Id) : nullptr;
         if (!Asset || !Desc || (Link && (!Keys || !Mesh)) || !Asset->GetRenderData() || !Asset->GetNumLODs() ||
             !Component->IsVisible() || Component->GetOwner()->IsTemporarilyHiddenInEditor()) return false;
+        if (!Link && (Asset->HasAnyFlags(RF_Transient) || Asset->GetPackage()->IsDirty())) return false;
         const auto& Lod = Asset->GetRenderData()->LODResources[0];
         const auto& Positions = Lod.VertexBuffers.PositionVertexBuffer;
         const auto& UV = Lod.VertexBuffers.StaticMeshVertexBuffer;
@@ -111,7 +121,7 @@ struct FRoom126
             }
             if (SlotName != FName(*FString::Printf(TEXT("BlenditySlot_%d"), Slot))) return false;
             UMaterialInterface* Mid = Component->GetMaterial(Index);
-            if (!Mid) return false;
+            if (!Mid || (!Link && (Mid->HasAnyFlags(RF_Transient) || Mid->GetPackage()->IsDirty()))) return false;
             auto Part = MakeShared<FJsonObject>();
             if (Link)
             {
@@ -130,11 +140,11 @@ struct FRoom126
             for (float Value : {Color.R, Color.G, Color.B}) Tint.Add(MakeShared<FJsonValueNumber>(Value));
             Part->SetArrayField(TEXT("color"), Tint);
             Part->SetNumberField(TEXT("slot"), Slot);
-            Part->SetStringField(TEXT("pixels"), Pixels(Mid, TEXT("BaseMap")));
+            Part->SetStringField(TEXT("pixels"), Pixels(Mid, TEXT("BaseMap"), Part, !Link));
             if (Slot == 1)
             {
-                Part->SetStringField(TEXT("normal"), Pixels(Mid, TEXT("NormalMap")));
-                Part->SetStringField(TEXT("orm"), Pixels(Mid, TEXT("ORM")));
+                Part->SetStringField(TEXT("normal"), Pixels(Mid, TEXT("NormalMap"), Part, !Link));
+                Part->SetStringField(TEXT("orm"), Pixels(Mid, TEXT("ORM"), Part, !Link));
             }
             FList Corners;
             if (uint64(Section.FirstIndex) + uint64(Section.NumTriangles) * 3 > uint64(Lod.IndexBuffer.GetNumIndices()))
@@ -156,6 +166,14 @@ struct FRoom126
         }
         Row->SetArrayField(TEXT("sections"), Sections);
         return true;
+    }
+
+    static void Camera(FList& Cameras, int64 Parent, AActor* Actor)
+    {
+        auto Row = MakeShared<FJsonObject>();
+        Row->SetNumberField(TEXT("parent"), Parent);
+        Row->SetStringField(TEXT("actor"), Actor->GetActorGuid().ToString());
+        Cameras.Add(MakeShared<FJsonValueObject>(Row));
     }
 
     bool Capture(const FBlendityLinkApplier& Link, int32 Count)
@@ -193,13 +211,16 @@ struct FRoom126
             Items.Add(MakeShared<FJsonValueObject>(Item));
         }
         Report->SetArrayField(TEXT("items"), Items);
+        FList Cameras;
         if (Link.Parts.Num() != 2) return false;
         for (const auto& Part : Link.Parts)
         {
             if ((Part.Key != 40 && Part.Key != 41) || !Cast<ACameraActor>(Part.Value.Get()) ||
                 Part.Value->GetAttachParentActor() != Link.Alive(Part.Key)) return false;
             Known.Add(Part.Value.Get());
+            if (SaveRoom) Camera(Cameras, Part.Key, Part.Value.Get());
         }
+        if (SaveRoom) Report->SetArrayField(TEXT("cameras"), Cameras);
         Known.Add(Link.GetSky());
         Known.Add(Link.GetFog());
         Known.Add(Link.GetPost());
@@ -244,30 +265,44 @@ struct FRoom126
         return Id;
     }
 
-    void ReadLevel(FBlendityLinkClient& Client)
+    bool ReadLevel(FBlendityLinkClient& Client)
     {
         UWorld* Loaded = GEditor->GetEditorWorldContext().World();
-        if (!Loaded || Loaded->WorldType != EWorldType::Editor || Loaded->GetPackage()->GetName() != MapName) return;
+        if (!Loaded || Loaded->WorldType != EWorldType::Editor || Loaded->GetPackage()->GetName() != MapName) return false;
         Finished = true;
         FStaticMeshCompilingManager::Get().FinishAllCompilation();
         auto Report = MakeShared<FJsonObject>();
-        Report->SetStringField(TEXT("run"), OfflineRun);
+        Report->SetStringField(TEXT("run"), Offline ? OfflineRun : Request->GetStringField(TEXT("run")));
         Report->SetStringField(TEXT("map"), Loaded->GetPackage()->GetName());
         Report->SetNumberField(TEXT("pid"), FPlatformProcess::GetCurrentProcessId());
         Report->SetNumberField(TEXT("connections"), Client.RoomConnections);
         Report->SetNumberField(TEXT("messages"), Client.Messages);
-        FList Items, Extras;
+        FList Items, Extras, Background, Cameras;
         for (TActorIterator<AActor> It(Loaded); It; ++It)
         {
             AActor* Actor = *It;
             const int64 Id = OwnerId(Actor);
             TInlineComponentArray<UStaticMeshComponent*> Components(Actor);
-            if (!Id && !Components.Num() && !Actor->ActorHasTag(TEXT("BlendityLiveLink")) &&
-                !Actor->GetActorLabel().Contains(TEXT("Stair"))) continue;
-            auto Item = MakeShared<FJsonObject>();
-            const bool IsMesh = Id == 10 || Id == 20 || Id == 30;
             AActor* Parent = Actor->GetAttachParentActor();
             const int64 ParentId = Parent ? OwnerId(Parent) : 0;
+            if (!Id && Cast<ACameraActor>(Actor) && !Actor->HasAnyFlags(RF_Transient) &&
+                !Actor->Tags.Num() && (ParentId == 40 || ParentId == 41))
+            {
+                Camera(Cameras, ParentId, Actor);
+                continue;
+            }
+            if (!Id && !Components.Num() && !Actor->ActorHasTag(TEXT("BlendityLiveLink")) &&
+                !Actor->GetActorLabel().Contains(TEXT("Stair")) && !Actor->GetAttachParentActor() &&
+                !Actor->Tags.Num() && (Offline || Initial.Contains(TWeakObjectPtr<AActor>(Actor))))
+            {
+                FString Identity = Actor->GetClass()->GetPathName();
+                if (!Actor->HasAnyFlags(RF_Transient) && Actor->GetActorGuid().IsValid())
+                    Identity += FString::Printf(TEXT(":%s"), *Actor->GetActorGuid().ToString());
+                Background.Add(MakeShared<FJsonValueString>(Identity));
+                continue;
+            }
+            auto Item = MakeShared<FJsonObject>();
+            const bool IsMesh = Id == 10 || Id == 20 || Id == 30;
             if (Id <= 0 || !Actor->ActorHasTag(TEXT("BlendityLiveLink")) ||
                 Actor->HasAnyFlags(RF_Transient) || (Parent && ParentId <= 0) ||
                 Components.Num() != int32(IsMesh) || (IsMesh && !Geometry(nullptr, Id, Components[0], Item)))
@@ -283,7 +318,25 @@ struct FRoom126
         }
         Report->SetArrayField(TEXT("items"), Items);
         Report->SetArrayField(TEXT("extras"), Extras);
-        if (Write(Report, Root / TEXT("offline.json"))) FPlatformMisc::RequestExit(false);
+        Report->SetArrayField(TEXT("background"), Background);
+        Report->SetArrayField(TEXT("cameras"), Cameras);
+        return Write(Report, Root / (Offline ? TEXT("offline.json") : TEXT("baked.json")));
+    }
+
+    void SaveLevel(FBlendityLinkClient& Client)
+    {
+        FString Error;
+        if (!Client.BakeScene(Error))
+        {
+            UE_LOG(LogTemp, Error, TEXT("Room1314 BakeScene failed: %s"), *Error);
+            return;
+        }
+        // Observe the disconnect as delivered. Probe-side cleanup would hide leaked previews.
+        if (Client.bHeld && !Client.HasSocket() && !Client.GetApplier() && World.IsValid() &&
+            World.Get() == GEditor->GetEditorWorldContext().World() && ReadLevel(Client) &&
+            UEditorLoadingAndSavingUtils::SaveMap(World.Get(), MapName))
+            FFileHelper::SaveStringToFile(Request->GetStringField(TEXT("run")), *(Root / TEXT("saved.txt")),
+                FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM);
     }
 
     void Tick(FBlendityLinkClient& Client)
@@ -291,7 +344,8 @@ struct FRoom126
         if (Finished || !GIsRunning || !FBlendityLinkApplier::EditorReady()) return;
         if (Offline)
         {
-            if (!Client.HasSocket() && !Client.GetApplier()) ReadLevel(Client);
+            if (!Client.HasSocket() && !Client.GetApplier() && ReadLevel(Client))
+                FPlatformMisc::RequestExit(false);
             return;
         }
         if (!World.IsValid() || (!Request && !Stage && World.Get() != GEditor->GetEditorWorldContext().World()))
@@ -300,7 +354,12 @@ struct FRoom126
             Initial.Reset();
             World = SaveRoom ? UEditorLoadingAndSavingUtils::NewBlankMap(false) :
                 GEditor->GetEditorWorldContext().World();
-            if (SaveRoom && !World.IsValid()) Finished = true;
+            if (SaveRoom && (!World.IsValid() || !UEditorLoadingAndSavingUtils::SaveMap(World.Get(), MapName)))
+            {
+                Finished = true;
+                FPlatformMisc::RequestExit(false);
+                return;
+            }
             if (!World.IsValid() || World->WorldType != EWorldType::Editor) return;
             for (TActorIterator<AActor> It(World.Get()); It; ++It) Initial.Add(TWeakObjectPtr<AActor>(*It));
             FFileHelper::SaveStringToFile(TEXT("ready"), *(Root / TEXT("ready")));
@@ -333,9 +392,7 @@ struct FRoom126
         if (++Stage == 3)
         {
             Finished = true;
-            if (SaveRoom && UEditorLoadingAndSavingUtils::SaveMap(World.Get(), MapName))
-                FFileHelper::SaveStringToFile(Request->GetStringField(TEXT("run")), *(Root / TEXT("saved.txt")),
-                    FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM);
+            if (SaveRoom) SaveLevel(Client);
             FPlatformMisc::RequestExit(false);
         }
     }

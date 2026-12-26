@@ -13,6 +13,10 @@ import room126 as probe
 SOURCE = probe.REPO / "examples/artist126/room"
 
 
+def package(name):
+    return f"/Game/Blendity/{name}.{name}"
+
+
 def world(stage):
     labels, meshes, images = probe.reference(SOURCE)
     if stage == 2:
@@ -24,7 +28,7 @@ def world(stage):
     packed = [[[255, r, 255] for r, _, _ in line] for line in rough["pixels_rgb"]]
     for owner, slots in meshes.items():
         sections = []
-        rows[owner].update(asset=f"/Game/Mesh_{owner}", channels=1, sections=sections)
+        rows[owner].update(asset=f"/Engine/Transient.Mesh_{owner}", channels=1, sections=sections)
         for slot, (name, faces, color) in slots.items():
             corners = []
             for index, face in enumerate(faces):
@@ -34,7 +38,7 @@ def world(stage):
                     face = face[pivot:] + face[:pivot]
                 for i in range(1, len(face)-1):
                     corners.extend([list(face[0]), list(face[i+1]), list(face[i])])
-            part = dict(name=name, slot=slot, binding="/Game/" + name.replace(" ", "_"),
+            part = dict(name=name, slot=slot, binding="/Engine/Transient." + name.replace(" ", "_"),
                         color=color, pixels="white", corners=corners)
             if slot == 1:
                 part.update(pixels=probe.pixels(images["Assets/room/wall/albedo.png"]),
@@ -55,16 +59,27 @@ class Persistence(unittest.TestCase):
     def setUp(self):
         self.requests = [dict(sender=i, port=12345, run="trial") for i in (2, 3)]
         self.receipt = dict(run="trial", pid=1, connections=self.requests)
-        self.final = dict(items=world(2))
+        cameras = [dict(parent=i, actor=f"{100+i:032X}") for i in (40, 41)]
+        self.final = dict(items=world(2), messages=52, cameras=cameras)
         self.proof = dict(run="trial", pid=4)
         self.report = dict(run="trial", pid=4, map="/Game/Room1312", connections=0,
-                           messages=0, extras=[], items=deepcopy(self.final["items"])[::-1])
+                           messages=0, extras=[], background=[], cameras=deepcopy(cameras),
+                           items=deepcopy(self.final["items"])[::-1])
         for row in self.report["items"]:
+            if "asset" in row:
+                row["asset"] = package(f"Mesh_{row['id']}")
             for part in row.get("sections", []):
+                part["binding"] = package(part["name"].replace(" ", "_"))
+                if part["pixels"] != "white":
+                    part["BaseMapAsset"] = package(f"Albedo_{part['slot']}")
+                if part["slot"] == 1:
+                    part.update(NormalMapAsset=package("Normal"), ORMAsset=package("Packed"))
                 del part["name"]  # Offline editor cannot read sender names.
 
+        self.baked = dict(deepcopy(self.report), pid=1, messages=52, connections=2)
+
     def check(self, **changes):
-        probe.check_offline(SOURCE, self.receipt, self.final, self.proof, dict(self.report, **changes))
+        probe.check_offline(SOURCE, self.receipt, self.final, self.proof, dict(self.report, **changes), self.baked)
 
     def test_reordered_survivors_with_baked_stairs_and_recovered_ceiling(self):
         self.check()
@@ -87,6 +102,12 @@ class Persistence(unittest.TestCase):
                 self.check(items=rows)
         with self.assertRaises(ValueError):
             self.check(extras=["Orphan"])
+
+    def test_durable_camera_parts_are_exact(self):
+        left, right = self.report["cameras"]
+        for cameras in ([left], [left, left], [left, right, right], [left, dict(right, actor="C"*32)]):
+            with self.assertRaisesRegex(ValueError, "camera"):
+                self.check(cameras=cameras)
 
     def test_changed_guid_label_or_parent(self):
         items = self.report["items"]
@@ -113,6 +134,76 @@ class Persistence(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.check()
 
+    def test_bake_must_match_final_live_session_and_owners(self):
+        for changes in (dict(run="old"), dict(pid=4), dict(map="/Engine/Maps/Entry"),
+                        dict(messages=51), dict(connections=1), dict(extras=["Preview"])):
+            with self.subTest(changes=changes), patch.dict(self.baked, changes), self.assertRaises(ValueError):
+                self.check()
+        # Even identical save and reopen captures cannot legitimize a replacement actor.
+        for capture in (self.baked, self.report):
+            capture["items"][0]["actor"] = "F"*32
+        with self.assertRaises(ValueError):
+            self.check()
+
+    def test_camera_parts_must_remain_unique_and_attached_to_their_live_owners(self):
+        a, b = self.report["cameras"]
+        for cameras in ([a, dict(b, actor=a["actor"])],
+                        [dict(a, parent=b["parent"]), dict(b, parent=a["parent"])]):
+            with self.subTest(cameras=cameras), self.assertRaises(ValueError):
+                self.check(cameras=cameras)
+        for capture in (self.baked, self.report):
+            capture["cameras"][0]["actor"] = "E"*32
+        with self.assertRaises(ValueError):
+            self.check()
+
+    def test_background_helper_cannot_hide_behind_an_existing_class(self):
+        self.baked["background"] = ["Actor"]
+        with self.assertRaises(ValueError):
+            self.check(background=["Actor", "Actor"])
+        self.baked["background"] = ["Actor:" + "A"*32]
+        with self.assertRaises(ValueError):
+            self.check(background=["Actor:" + "B"*32])
+
+    def test_baked_mesh_material_and_texture_must_keep_their_packages(self):
+        rows = self.report["items"]
+        mesh = next(row for row in rows if row["id"] == 10)
+        for target, key in [(mesh, "asset"), (section(rows, 2), "binding"),
+                            (section(rows, 2), "BaseMapAsset"), (section(rows, 1), "NormalMapAsset"),
+                            (section(rows, 1), "ORMAsset")]:
+            with self.subTest(key=key), patch.dict(target, {key: package("Other")}), self.assertRaises(ValueError):
+                self.check()
+
+    def test_even_matching_captures_require_saved_recovered_texture(self):
+        baked = section(self.baked["items"], 2)
+        offline = section(self.report["items"], 2)
+        for path in ("/Engine/Transient.Ceiling", "/Game/Other.Other",
+                     "/Game/Blendity/../Old.Old", "/Game/Blendity/Old.New"):
+            baked["BaseMapAsset"] = offline["BaseMapAsset"] = path
+            with self.subTest(path=path), self.assertRaises(ValueError):
+                self.check()
+
+    def test_missing_or_empty_package_blocks_reopen(self):
+        with TemporaryDirectory() as folder, patch.object(probe.smoke, "child") as child:
+            root = Path(folder) / "trial"
+            probe.stage(root)
+            level = root / probe.LEVEL
+            level.parent.mkdir(exist_ok=True)
+            level.write_bytes(b"map")
+            probe.smoke.publish(root / "2.json", self.final)
+            probe.smoke.publish(root / "baked.json", self.baked)
+            for name in probe.durable(SOURCE, self.final, self.baked).values():
+                path = root / name
+                path.parent.mkdir(exist_ok=True, parents=True)
+                path.write_bytes(b"package")
+            ceiling = root / probe.ASSETS / "Albedo_2.uasset"
+            ceiling.unlink()
+            for empty in (False, True):
+                if empty:
+                    ceiling.touch()
+                with self.subTest(empty=empty), self.assertRaisesRegex(ValueError, "Albedo_2"):
+                    probe.reopen(root, [], self.receipt)
+                child.assert_not_called()
+
     def test_stale_offline_capture_blocks_launch(self):
         with TemporaryDirectory() as folder, patch.object(probe.smoke, "child") as child:
             root = Path(folder)
@@ -132,6 +223,11 @@ class Persistence(unittest.TestCase):
             events = []
 
             def send(base, binary, index, receipt, frames):
+                if index:
+                    probe.smoke.publish(root / "baked.json", dict(self.baked, run=run))
+                    for path in probe.durable(SOURCE, self.final, self.baked).values():
+                        (root / path).parent.mkdir(exist_ok=True, parents=True)
+                        (root / path).write_bytes(b"mock package")
                 events.append(f"send{index}")
                 request = dict(self.requests[index], run=run)
                 receipt["connections"].append(request)
@@ -139,7 +235,7 @@ class Persistence(unittest.TestCase):
                     probe.smoke.publish(root / f"{stage}.json", dict(
                         pid=1, request=request, stage=stage, messages=50+stage, sync=1,
                         deletes=int(stage == 2), items=world(stage), extras=[],
-                        environment=("B" if stage else "A")*32))
+                        environment=("B" if stage else "A")*32, cameras=self.final["cameras"]))
 
             @contextmanager
             def child(args, **kwargs):
@@ -170,7 +266,7 @@ class Persistence(unittest.TestCase):
                 probe.run(root, sender, editor, 1, persist=True)
             self.assertEqual(events[-1], "exit4")
             probe.verify(root, sender, editor, persist=True)
-            for name in (probe.LEVEL, "offline.json"):
+            for name in (probe.LEVEL, "offline.json", "baked.json", probe.ASSETS + "/Albedo_2.uasset"):
                 path = root / name
                 original = path.read_bytes()
                 path.write_bytes(original + b" ")
