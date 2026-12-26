@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "../../test_common.h"
 #include "../../../src/editor/artist126/syncsender/a126_syncsender.h"
+#include "../../../src/editor/artist126/syncsender/a126_syncsender_snapshot.h"
 
 namespace {
 namespace identity = bl::artist126::identity;
@@ -16,6 +17,16 @@ std::string hello(const ll125::Binding &peer, const std::string &code, const std
   if (!code.empty()) w.key("pair126").str(code);
   if (png) w.key("png126").boolean(true);
   return w.end().out;
+}
+
+Mesh snapshot_triangle() {
+  Mesh mesh;
+  mesh.positions = {{0, 0, 0}, {1, 0, 0}, {0, 1, 0}};
+  mesh.face_offsets = {0, 3};
+  mesh.corner_verts = {0, 1, 2};
+  mesh.uvs = {{0, 0}, {1, 0}, {0, 1}};
+  mesh.face_material = {0};
+  return mesh;
 }
 
 Json read(const std::string &line) {
@@ -224,5 +235,148 @@ void test_a126_syncsender() {
     CHECK(receiver.apply(*undo, true, commit) == ApplyResult::Applied);
     CHECK(receiver.apply({mesh, 3, Op::Final}, true, commit) == ApplyResult::Stale);
     CHECK(receiver.apply({mesh, 5, Op::Final}, true, commit) == ApplyResult::Applied);
+  });
+
+  test("Live Link defers the whole snapshot until a Blockout corner is repaired (1295)", [] {
+    const Mesh mesh = snapshot_triangle();
+    Mesh blockout = snapshot_triangle();
+    blockout.uvs.pop_back();
+    const Mat4 world = Mat4::identity();
+    sender::Snapshot incomplete;
+    CHECK(incomplete.accept(17, true, &mesh, false, 1, nullptr, world));
+    CHECK(!incomplete.accept(42, true, &blockout, true, 1, nullptr, world));
+    CHECK(!incomplete.accept(64, true, nullptr, false, std::nullopt, nullptr, world));
+    CHECK(!incomplete.complete(1));  // A reduced count must never commit the partial snapshot.
+    CHECK(!incomplete.complete(3));
+    CHECK(incomplete.error.find("owner 42") != std::string::npos);
+    CHECK(incomplete.error.find("corner UV") != std::string::npos);
+
+    blockout.uvs.push_back(mesh.uvs.back());
+    sender::Snapshot repaired;
+    CHECK(repaired.accept(17, true, &mesh, false, 1, nullptr, world));
+    CHECK(repaired.accept(42, true, &blockout, true, 1, nullptr, world));
+    CHECK(repaired.accept(64, true, nullptr, false, std::nullopt, nullptr, world));
+    CHECK(repaired.complete(3));
+    CHECK(repaired.error.empty());
+  });
+
+  test("Live Link reports bad Blockout slots, material tokens, and hierarchy counts (1295)", [] {
+    Mesh mesh = snapshot_triangle();
+    mesh.face_material[0] = 1;
+    const Mat4 world = Mat4::identity();
+    sender::Snapshot slot;
+    CHECK(!slot.accept(42, true, &mesh, true, 1, nullptr, world));
+    CHECK(slot.error.find("owner 42") != std::string::npos);
+    CHECK(slot.error.find("material slots") != std::string::npos);
+    CHECK(!slot.complete(1));
+    sender::Snapshot two_slots;
+    CHECK(two_slots.accept(42, true, &mesh, true, 2, nullptr, world));
+    CHECK(two_slots.complete(1));
+    sender::Snapshot no_renderer;
+    CHECK(!no_renderer.accept(42, true, &mesh, true, std::nullopt, nullptr, world));
+
+    sender::Snapshot unresolved_material;
+    CHECK(!unresolved_material.accept(17, false, &mesh, false, 2, nullptr, world));
+    CHECK(unresolved_material.error.find("owner 17") != std::string::npos);
+    CHECK(unresolved_material.error.find("material identity") != std::string::npos);
+    sender::Snapshot no_id;
+    CHECK(!no_id.accept(0, true, nullptr, false, std::nullopt, nullptr, world));
+    sender::Snapshot numeric;
+    CHECK(numeric.accept(9007199254740991ULL, true, nullptr, false, std::nullopt, nullptr, world));
+    CHECK(numeric.complete(1));
+    CHECK(!numeric.accept(9007199254740992ULL, true, nullptr, false, std::nullopt, nullptr, world));
+    CHECK(!numeric.complete(2));
+    sender::Snapshot duplicate;
+    CHECK(duplicate.accept(17, true, &mesh, false, 2, nullptr, world));
+    CHECK(!duplicate.accept(17, true, nullptr, false, std::nullopt, nullptr, world));
+    CHECK(!duplicate.complete(1));
+    CHECK(duplicate.error.find("owner 17") != std::string::npos);
+    CHECK(duplicate.error.find("identity") != std::string::npos);
+    sender::Snapshot hierarchy;
+    CHECK(hierarchy.accept(17, true, &mesh, false, 2, nullptr, world));
+    CHECK(!hierarchy.complete(2));
+    CHECK(hierarchy.error.find("hierarchy") != std::string::npos);
+    CHECK(sender::Snapshot{}.complete(0));
+  });
+
+  test("Live Link preflights the exact mesh and its separate rig source (1295)", [] {
+    const Mesh mesh = snapshot_triangle();
+    Mesh invalid = snapshot_triangle();
+    invalid.corner_verts.back() = uint32_t(invalid.vert_count());
+    const Mat4 world = Mat4::identity();
+    sender::Snapshot bad_mesh;
+    CHECK(!bad_mesh.accept(17, true, &invalid, false, 1, nullptr, world));
+    CHECK(bad_mesh.error.find("owner 17") != std::string::npos);
+    CHECK(bad_mesh.error.find("geometry") != std::string::npos);
+    sender::Snapshot rest;
+    CHECK(!rest.accept(42, true, &mesh, false, 1, &invalid, world));
+    CHECK(rest.error.find("owner 42") != std::string::npos);
+    CHECK(rest.error.find("rig geometry") != std::string::npos);
+    invalid = snapshot_triangle();
+    invalid.uvs.back().x = kNaN;
+    sender::Snapshot rig_uvs;
+    CHECK(!rig_uvs.accept(42, true, &mesh, false, 1, &invalid, world));
+    Mat4 bad_transform = world;
+    bad_transform.m[0] = kNaN;
+    sender::Snapshot transform;
+    CHECK(!transform.accept(42, true, &mesh, false, 1, &mesh, bad_transform));
+    sender::Snapshot repaired;
+    CHECK(repaired.accept(42, true, &mesh, false, 1, &mesh, world));
+    CHECK(repaired.complete(1));
+
+    const Mesh empty;
+    sender::Snapshot empty_owner;
+    CHECK(empty_owner.accept(64, true, &empty, true, std::nullopt, nullptr, world));
+    CHECK(empty_owner.complete(1));
+    invalid = snapshot_triangle();
+    invalid.face_offsets = {0};  // Still has corners, so it cannot be emitted as an empty owner.
+    sender::Snapshot bad_empty;
+    CHECK(!bad_empty.accept(64, true, &invalid, true, 1, nullptr, world));
+    CHECK(!bad_empty.complete(1));
+    CHECK(bad_empty.error.find("owner 64") != std::string::npos);
+  });
+
+  test("Live Link retries a waiting silent client after repair and retires disconnects (1295)", [] {
+    const int silent = 17, paired = 42, disconnected = 64;
+    sender::SnapshotRetry retry;
+    CHECK(!retry.waiting(0.0));
+    retry = {"bad UV", 2.0};
+    CHECK(retry.waiting(2.0));
+    CHECK(retry.waiting(2.249));
+    CHECK(!retry.waiting(2.25));
+    CHECK(!retry.waiting(1.0));
+    sender::PendingClients deferred;
+    deferred.remember({silent, paired, disconnected});
+    deferred.remember({paired, silent});
+    std::vector<int> recipients{paired};
+    deferred.resume(recipients, [&](int client) { return client != disconnected; });
+    const std::vector<int> expected{paired, silent};
+    CHECK(recipients == expected);
+    CHECK(deferred.ids.empty());
+    deferred.remember(recipients);  // Another invalid tick postpones the same clients again.
+    recipients.clear();
+    deferred.resume(recipients, [&](int client) { return client == silent; });
+    CHECK(recipients == std::vector<int>{silent});
+    CHECK(deferred.ids.empty());
+  });
+
+  test("Live Link keeps missing map recipients eligible until all pixels load (1295)", [] {
+    CHECK(!sender::complete_pixels(0, 0, 0));
+    CHECK(!sender::complete_pixels(4, 0, 0));
+    CHECK(!sender::complete_pixels(-4, 8, 32));
+    CHECK(!sender::complete_pixels(4, 8, 0));
+    CHECK(!sender::complete_pixels(4, 8, 31));
+    CHECK(!sender::complete_pixels(4, 8, 33));
+    CHECK(sender::complete_pixels(4, 8, 32));
+
+    const int existing = 11, newcomer = 22, departed = 33;
+    sender::PendingClients missing;
+    missing.remember({newcomer, departed});
+    missing.remember({newcomer});
+    std::vector<int> explicit_clients;
+    missing.resume(explicit_clients, [&](int id) { return id == existing || id == newcomer; });
+    // Only the newcomer needs the explicit unchanged-pixel delivery.
+    CHECK(explicit_clients == std::vector<int>{newcomer});
+    CHECK(missing.ids.empty());
   });
 }
