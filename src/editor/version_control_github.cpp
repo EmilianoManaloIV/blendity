@@ -369,11 +369,11 @@ void draw_repositories(ui::Context &u, ui::Layout &lay, VersionControlState &s) 
     lines(u, lay, "Check your GitHub account to list its repositories.");
     return;
   }
-  if (u.button(lay.row(), "Refresh repositories")) {
+  if (u.button(lay.row(), "Refresh Repositories")) {
     run_repositories(s, 1);
     return;
   }
-  if (u.button(lay.row(), "Create private repository")) {
+  if (u.button(lay.row(), "Create Private Repository")) {
     g.url = "https://github.com/" + g.account + "/";
     g.seed_origin = false;
     clear_repository_selection(g);
@@ -383,11 +383,11 @@ void draw_repositories(ui::Context &u, ui::Layout &lay, VersionControlState &s) 
   const auto &page = g.repositories;
   if (page.state != gh::State::Ok || !auth::matches_preference(g.account, page.account)) return;
   lines(u, lay, "Repository page " + std::to_string(page.page));
-  if (page.page > 1 && u.button(lay.row(), "Previous repository page")) {
+  if (page.page > 1 && u.button(lay.row(), "Previous Repository Page")) {
     run_repositories(s, page.page - 1);
     return;
   }
-  if (page.has_next && page.page < std::numeric_limits<int>::max() && u.button(lay.row(), "Next repository page")) {
+  if (page.has_next && page.page < std::numeric_limits<int>::max() && u.button(lay.row(), "Next Repository Page")) {
     run_repositories(s, page.page + 1);
     return;
   }
@@ -414,7 +414,7 @@ void draw_activity(ui::Context &u, ui::Layout &lay, VersionControlState &s) {
     lines(u, lay, "Check your GitHub account to see recent activity.");
     return;
   }
-  if (u.button(lay.row(), "Refresh account activity")) {
+  if (u.button(lay.row(), "Refresh Account Activity")) {
     run_activity(s);
     return;
   }
