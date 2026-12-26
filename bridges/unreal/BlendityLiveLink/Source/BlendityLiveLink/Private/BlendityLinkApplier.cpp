@@ -5,6 +5,7 @@
 #include "BlendityLinkBulk.h"
 #include "PhysicsEngine/BodySetup.h"
 #include "BlendityColliderSet.h"
+#include "Misc/SecureHash.h"
 #include "UObject/UObjectIterator.h"
 
 #include "Camera/CameraActor.h"
@@ -215,6 +216,7 @@ void FBlendityLinkApplier::ResetFeatures()
 void FBlendityLinkApplier::ClearPreviews()
 {
 	ResetFeatures();
+	RefreshMeshes.Reset();
 	Session = {};
 	OwnerToken.Reset();
 	if (UWorld* W = World.Get())
@@ -317,6 +319,7 @@ void FBlendityLinkApplier::Apply(const blendity_link::Message& M)
 	{
 		if (Bulk) Bulk->Jobs.clear();
 		ClearVolumePreviews();
+		RefreshMeshes.Reset();
 		LastSet.Reset();
 		bNeedsSync = false;
 		for (const auto& Entry : Objects)
@@ -519,6 +522,7 @@ void FBlendityLinkApplier::Remove(int64 Id)
 	Parents.Remove(Id);
 	Slots.Remove(Id);
 	AppliedMaterials.Remove(Id);
+	RefreshMeshes.Remove(Id);
 	Meshes.Remove(Id);
 	Topology.Remove(Id);
 	Descriptions.Remove(Id);
@@ -619,6 +623,7 @@ void FBlendityLinkApplier::OnMesh(const blendity_link::Json& J, const TArray<uin
 	AStaticMeshActor* A = Cast<AStaticMeshActor>(Alive(Id));
 	if (!A)
 		return;  // (a mesh for an object already gone)
+	RefreshMeshes.Remove(Id);
 	blendity_link::GlbMesh G;
 	if (!blendity_link::read_glb(Bin.GetData(), Bin.Num(), G))
 		return;
@@ -628,6 +633,7 @@ void FBlendityLinkApplier::OnMesh(const blendity_link::Json& J, const TArray<uin
 	Deforming.Remove(Id);
 	Meshes.Add(Id, MoveTemp(G));
 	Topology.Add(Id, FString::Printf(TEXT("%.17g/%.17g"), J["topology"].number(0), J["verts"].number(0)));
+	RefreshMeshes.Add(Id);
 	LodDescs.Remove(Id);  // (review 380: levels of the old mesh - its slots may differ; the new ones follow it)
 	Rebuild(Id);
 }
@@ -636,6 +642,36 @@ static bool IsLinkBody(UStaticMesh* Mesh, int64 Id)
 {
 	return Mesh && Mesh->HasAnyFlags(RF_Transient) && Mesh->GetOuter() == GetTransientPackage() &&
 		Mesh->GetName().StartsWith(FString::Printf(TEXT("BlendityBody_%lld_Mesh"), Id));
+}
+
+// Mesh and collision messages may arrive in either order, even across reconnect.
+// A new collider source by itself must not advance the old vertex positions.
+std::string FBlendityLinkApplier::PositionStamp(int64 Id) const
+{
+	const auto* G = Meshes.Find(Id);
+	if (!G || G->positions.empty() || G->positions.size() > MAX_int32 / sizeof(blendity_link::Vec3)) return {};
+	const auto Bytes = static_cast<int32>(G->positions.size() * sizeof(blendity_link::Vec3));
+	const FString Stamp = FMD5::HashBytes(reinterpret_cast<const uint8*>(G->positions.data()), Bytes);
+	return TCHAR_TO_UTF8(*Stamp);
+}
+
+std::string FBlendityLinkApplier::CompoundSource(int64 Id) const
+{
+	const auto* Applied = ColliderMsgs.Find(Id);
+	return Applied && (*Applied)["t"].str == "colliderSet" ? (*Applied)["source"].str : std::string{};
+}
+
+bool FBlendityLinkApplier::CurrentRefreshMesh(int64 Id, UStaticMesh* Mesh) const
+{
+	if (!IsLinkBody(Mesh, Id) || RefreshMeshes.FindRef(Id).Get() != Mesh ||
+		DirtyMesh.Contains(Id) || DirtyCollision.Contains(Id) || Deforming.Contains(Id)) return false;
+	if (const auto* Set = LastSet.Find(Id))
+	{
+		const auto* Applied = ColliderMsgs.Find(Id);
+		if (!Applied || (*Applied)["t"].str != "colliderSet" || !Mesh->GetBodySetup() ||
+			(*Set)["parts"].size() != size_t(Mesh->GetBodySetup()->AggGeom.GetElementCount())) return false;
+	}
+	return true;
 }
 
 static bool IsLinkPrimitive(const FKShapeElem& Elem)
@@ -746,6 +782,7 @@ void FBlendityLinkApplier::Rebuild(int64 Id)
 	LinkResponses(A->GetStaticMeshComponent(), Applied);
 	A->GetStaticMeshComponent()->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 	A->GetStaticMeshComponent()->SetStaticMesh(Mesh);
+	if (auto* Current = RefreshMeshes.Find(Id)) *Current = Mesh;
 	// Collision and LOD changes rebuild the preview without changing its base geometry.
 	if (Bulk)
 		if (auto* Instance = Bulk->Instances.Find(Id))
@@ -1044,6 +1081,7 @@ void FBlendityLinkApplier::OnDeform(const blendity_link::Json& J, const TArray<u
 	AStaticMeshActor* A = Cast<AStaticMeshActor>(Alive(Id));
 	blendity_link::GlbMesh* G = Meshes.Find(Id);
 	const FString* Topo = Topology.Find(Id);
+	const bool bCurrent = RefreshMeshes.Remove(Id) > 0;
 	if (!A || !G || !Topo)
 		return;
 	if (*Topo != FString::Printf(TEXT("%.17g/%.17g"), J["topology"].number(0), J["verts"].number(0)))
@@ -1055,6 +1093,7 @@ void FBlendityLinkApplier::OnDeform(const blendity_link::Json& J, const TArray<u
 		return;
 	A->GetStaticMeshComponent()->SetCollisionEnabled(ECollisionEnabled::NoCollision);  // (first: setting the mesh would ask for its collision)
 	A->GetStaticMeshComponent()->SetStaticMesh(BuildMesh(**Desc, (int32)G->sections.size(), A->GetActorLabel(), false));  // (no CPU copy, no cooking: Settle)
+	if (bCurrent) RefreshMeshes.Add(Id);
 	Deforming.Add(Id, FPlatformTime::Seconds());
 	AssignMaterials(Id);
 }

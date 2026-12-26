@@ -368,14 +368,14 @@ static void Wall(UWorld* World, FBlendityLinkClient& Client, int32 Step, FString
     if (Step == 1 || Step == 3) {
         auto* Preview = Cast<AStaticMeshActor>(Client.GetApplier()->Alive(10));
         if (Preview && Preview->HasAnyFlags(RF_Transient)) {
-            auto Action = FBlendityLinkApplier::Actions().FindRef(TEXT("Copy selected mesh"));
+            auto Action = FBlendityLinkApplier::Actions().FindRef(Step == 1 ? TEXT("Copy selected mesh") : TEXT("Refresh saved mesh"));
             FString Args = FString::Printf(TEXT("Blendity.Mesh.Copy /Game/Hub v1/hub/asset/wall %d wall%d generate classic"), Step, Step);
             for (int32 I = 0; I < Preview->GetStaticMeshComponent()->GetNumMaterials(); ++I)
                 Args += TEXT(" /Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial");
             GEditor->SelectNone(false, true);
             GEditor->SelectActor(Preview, true, false);
             GEditor->Exec(World, *Args);
-            Log += TEXT("copy ") + Client.RunAction(Action) + TEXT("\n");
+            Log += TEXT("copy ") + (Action ? Client.RunAction(Action) : FString(TEXT("Action refused. Missing mesh action."))) + TEXT("\n");
             GEditor->SelectNone(false, true);
         }
     }

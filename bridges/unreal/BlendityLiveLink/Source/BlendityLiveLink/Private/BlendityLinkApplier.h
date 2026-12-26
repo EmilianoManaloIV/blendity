@@ -41,6 +41,9 @@ public:
 	void Receipt(const blendity_link::Json& J, bool Applied);
 	bool SendEdit(const std::string& JsonLine);
 	const FMeshDescription* ImportedDescription(AActor* Selected);
+	std::string PositionStamp(int64 Id) const;
+	std::string CompoundSource(int64 Id) const;
+	bool CurrentRefreshMesh(int64 Id, UStaticMesh* Mesh) const;
 	void ClearPreviews();
 	void Apply(const blendity_link::Message& M);
 	bool IsForWorld(const UWorld* InWorld) const;
@@ -127,6 +130,8 @@ private:
 	TMap<int64, int64> Parents;
 	TMap<int64, TArray<int32>> Slots;
 	TMap<int64, blendity_link::GlbMesh> Meshes;
+	// Only a successful mesh frame in the current sync can authorize a saved refresh.
+	TMap<int64, TWeakObjectPtr<UStaticMesh>> RefreshMeshes;
 	TMap<int64, FString> Topology;
 	TMap<int64, double> Deforming;  // (the time of each deforming mesh's last deform: Settle)
 	TMap<int64, TSharedPtr<FMeshDescription>> Descriptions;  // (round 318: a deform changes the positions in place)
