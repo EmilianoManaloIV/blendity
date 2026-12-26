@@ -53,6 +53,8 @@ enum class Result : uint8_t { Sent, Blocked, Failed };
 // finish only after that frame is accepted atomically by the underlying sender.
 // Never hold a scheduler lock across blocking I/O. Keep at most one leased
 // Chunk per session: its bytes can outlive an entry superseded during I/O.
+// An admitted final stays queued ahead of standalone previews for the same key.
+// A newer final or deletion can still supersede it.
 class Queue {
  public:
   explicit Queue(Limits limits = {});

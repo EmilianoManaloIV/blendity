@@ -133,6 +133,55 @@ void tests_round1175() {
     CHECK(queue.reset(5, true));
     CHECK(queue.enqueue({other, 1, Stage::Final, payload("third")}));
   });
+
+  test("1175 transport: canceling a newer preview retains the blocked exact edit", [] {
+    const Key mesh{23, Stream::Mesh};
+    const auto previous = payload("old mesh"), exact = payload("released edit");
+    Queue sender({64, 4, 8});
+    Replica receiver;
+    CHECK(sender.reset(5, true));
+    CHECK(receiver.reset(5, true));
+    CHECK(receiver.apply(5, {mesh, 40, Stage::Final, previous}));
+    CHECK(sender.enqueue({mesh, 41, Stage::Final, exact}));
+    const auto first = sender.peek();
+    CHECK(first && first->offset == 0 && first->size == 8 && !first->last());
+    if (!first) return;
+    std::string wire = first->transfer.bytes->substr(first->offset, first->size);
+    CHECK(sender.finish(*first, Result::Sent));
+
+    const auto blocked = sender.peek();
+    CHECK(blocked && blocked->offset == first->size && blocked->last());
+    if (!blocked) return;
+    CHECK(sender.finish(*blocked, Result::Blocked));
+    CHECK(!sender.enqueue({mesh, 42, Stage::Preview, payload("next edit")}));
+    CHECK(!receiver.discard_preview(5, mesh, 42));
+    CHECK(receiver.displayed(mesh) == previous && receiver.committed(mesh) == previous);
+
+    const auto resume = sender.peek();
+    CHECK(resume && resume->token == blocked->token && resume->offset == blocked->offset);
+    CHECK(resume && resume->transfer.revision == 41 && resume->transfer.stage == Stage::Final);
+    if (!resume) return;
+    wire.append(*resume->transfer.bytes, resume->offset, resume->size);
+    CHECK(wire == *exact);
+    CHECK(sender.finish(*resume, Result::Sent));
+    CHECK(!sender.peek());
+    CHECK(receiver.apply(5, {mesh, resume->transfer.revision, Stage::Final, payload(wire)}));
+    CHECK(receiver.displayed(mesh) && *receiver.displayed(mesh) == *exact);
+    CHECK(receiver.committed(mesh) && *receiver.committed(mesh) == *exact);
+
+    CHECK(sender.enqueue({mesh, 43, Stage::Final, payload("earlier exact")}));
+    const auto earlier = sender.peek();
+    CHECK(sender.enqueue({mesh, 44, Stage::Final, payload("latest exact")}));
+    CHECK(earlier && !sender.finish(*earlier, Result::Sent));
+    const auto latest = sender.peek();
+    CHECK(latest && latest->transfer.revision == 44 && latest->transfer.stage == Stage::Final);
+    CHECK(sender.enqueue({mesh, 45, Stage::Delete, {}}));
+    CHECK(latest && !sender.finish(*latest, Result::Sent));
+    const auto deletion = sender.peek();
+    CHECK(deletion && deletion->transfer.revision == 45 && deletion->transfer.stage == Stage::Delete);
+    CHECK(deletion && sender.finish(*deletion, Result::Sent));
+    CHECK(!sender.peek());
+  });
 }
 
 // Round 1176: Adaptive profiles.

@@ -73,6 +73,7 @@ bool Queue::admit(Transfer transfer, std::optional<Transfer> preview) {
   size_t kept_bytes = bytes_, kept_items = items_.size();
   for (const Entry &item : items_) {
     if (!(item.transfer.key == transfer.key)) continue;
+    if (transfer.stage == Stage::Preview && item.transfer.stage == Stage::Final) return false;
     kept_bytes -= byte_count(item.transfer);
     --kept_items;
   }

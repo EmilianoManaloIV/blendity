@@ -7,7 +7,7 @@
 - Added per-session queue state with byte, entry and revision-key limits. Revisions supersede older queued data for the same stream. Each receiver advances its own bounded chunks.
 - Track transient display data separately from completed assets when applying decoded transfers.
 
-**Checked:** The focused transport suite passed 264 checks across four rounds. Joined sender and receiver verification is pending.
+**Checked:** The focused transport suite passed 292 checks across four rounds, including cancellation during an interrupted accurate transfer. Joined sender and receiver verification is pending.
 
 <!-- README -->
 after: Unreal Live Link accepts static Auto Collider sets

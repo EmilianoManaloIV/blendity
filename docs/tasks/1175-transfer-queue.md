@@ -39,8 +39,10 @@ Use changelog.d/1175-transfer-queue.md with the relevant guide changes under ADR
 
 ## Outcome
 
-Focused Windows Clang C++17 transport suite passed 264 checks across 12 tests for rounds 1175, 1176, 1177 and 1179. The isolated harness used the Mesh::Uid::next definition from src/scene/mesh.cpp. See C:/blab/p126/returns/transport.md for the reviewed revision, reviewer and integration gates. Joined builds and actual receivers remain unverified.
+Focused Windows Clang C++17 transport suite passed 292 checks across 13 tests for rounds 1175, 1176, 1177 and 1179. The isolated harness used the Mesh::Uid::next definition from src/scene/mesh.cpp. See C:/blab/p126/returns/transport.md for the reviewed revision, reviewer and integration gates. Joined builds and actual receivers remain unverified.
 
 ## Transport verification
 
 Use src/editor/artist126/transport/a126_transport.h and tests/artist126/transport/a126_transport_tests.cpp. Queue two sessions, stall one, interrupt map chunks with active mesh, invalidate stale work at delete and reconnect. Check bounded admission and retry. Run isolated CPU checks locally. Hub verifies joined editor and endpoint matrix.
+
+Review regression. A newer preview alone must never remove a pending accurate result. Reject that optional preview while the exact transfer is queued, including after an interrupted chunk. A newer exact result or deletion may supersede both.
