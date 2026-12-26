@@ -235,4 +235,52 @@ void test_a126_probes_1201() {
     CHECK(!legacy.bake && !legacy.local_bake && legacy.reason.find("original placement") != std::string::npos);
     CHECK(found->second.valid(why) && found->second.bytes() == previous.bytes());
   });
+
+  test("VRChat Light Volume accepts equivalent rotations and rejects nonfinite rotations", [] {
+    Scene scene;
+    auto *owner = scene.create("Rotated volume");
+    owner->set_local_scale({2, 1, 1});
+    owner->set_local_rotation(Quat::euler({20, 35, 50}));
+    auto *volume = owner->add<LightVolumeComponent>();
+    volume->bake_in_blendity = true;
+    volume->voxels_per_unit = 1.0f;
+    const auto start = begin_light_volume_bake(*owner, 43);
+    CHECK(start.has_value());
+    if (!start) return;
+
+    const auto bake = completed_bake(*start);
+    const auto proof = finish_light_volume_bake(*start, bake);
+    CHECK(proof.has_value());
+    if (!proof) return;
+
+    const auto scaled_rotation = [rotation = start->rotation](float scale) {
+      return Quat{rotation.x * scale, rotation.y * scale, rotation.z * scale, rotation.w * scale};
+    };
+    auto changed = bake;
+    changed.rotation = scaled_rotation(-1.0f);
+    CHECK(finish_light_volume_bake(*start, changed).has_value());
+    CHECK(validate_light_volume_transfer(true, true, *owner, 43, &changed, &*proof).bake == &changed);
+
+    auto rounded = *start;
+    rounded.rotation = scaled_rotation(1.000025f);
+    changed.rotation = rounded.rotation;
+    CHECK(finish_light_volume_bake(rounded, changed).has_value());
+    rounded.rotation = scaled_rotation(1.000075f);
+    changed.rotation = rounded.rotation;
+    CHECK(!finish_light_volume_bake(rounded, changed));
+
+    for (auto component : {&Quat::x, &Quat::y, &Quat::z, &Quat::w}) {
+      for (float invalid : {std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::infinity(),
+                            -std::numeric_limits<float>::infinity()}) {
+        auto invalid_start = *start;
+        invalid_start.rotation.*component = invalid;
+        changed.rotation = invalid_start.rotation;
+        CHECK(!finish_light_volume_bake(invalid_start, changed));
+        CHECK(!finish_light_volume_bake(invalid_start, bake));
+        CHECK(!finish_light_volume_bake(*start, changed));
+        const auto refused = validate_light_volume_transfer(true, true, *owner, 43, &changed, &*proof);
+        CHECK(!refused.bake && !refused.local_bake && refused.reason.find("world transform") != std::string::npos);
+      }
+    }
+  });
 }
