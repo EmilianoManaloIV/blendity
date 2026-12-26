@@ -11,13 +11,12 @@ import json
 import importlib
 import uuid
 import math
-import os
 
 import bpy
 import numpy as np
 from mathutils import Matrix, Quaternion, Vector
 
-from . import ac123, vg124
+from . import ac123, texture_files, vg124
 from .glb import MeshData
 from .stream import reject_revision126
 
@@ -152,7 +151,9 @@ class Applier:
         self.binding = {}
         self.photometry = optional_module("photometry")
         self.status125 = ""
-        self.textures = {}  # (round 377: texture key -> image, from its PNG bytes)
+        self.textures = {}  # Sender texture key -> packed image.
+        self.external_images = {}  # (path, color role) -> source stamp and external image.
+        self.retired_images = []  # Previous receiver-created images still in use.
         self.shape_weights = {}  # (round 378: a keyed mesh's last weights)
         self.pending_skins = {}  # id -> (message, attachment) waiting for Object Mode
         self.material_msgs = {}  # (round 377: each material key's last message)
@@ -274,10 +275,8 @@ class Applier:
             obj = self._get(oid)
             if obj is not None:
                 obj.pop(vg124.KEY, None)
-                if not obj.get("blendity_override"):
-                    # A new sender has no removal history for saved probe owners.
-                    obj.pop("blendity_probe_irradiance", None)
-                    obj.pop("blendity_probe_reflection", None)
+                if self.photometry:
+                    self.photometry.clear_probe_metadata(obj)
         self.collider_events.clear()
         self.seen = set()
         self.playing = bool(msg.get("playing", False))
@@ -561,11 +560,42 @@ class Applier:
 
     def on_material(self, msg, att):
         key = int(msg["key"])
+        maps = msg.get("maps", {})
+        images = {}
+        missing = []
+        for name in _MATERIAL_MAPS:
+            if name not in maps:
+                continue
+            ref = maps[name]
+            non_color = bool(ref.get("non_color", False))
+            image = self.textures.get(ref.get("texture"))
+            color_space = "Non-Color" if non_color else "sRGB"
+            if not texture_files.available(image, bpy.data.images, color_space) or not image.packed_file:
+                path = ref.get("path", "")
+                image = texture_files.resolve_external(bpy.data.images, self.external_images, self.retired_images,
+                                                       bpy.path.abspath(path) if path else "", non_color)
+            if image is None:
+                missing.append(name)
+            else:
+                images[name] = image
+        # Remember the incoming request even when the named texture has yet
+        # to arrive. Leave a usable previous graph in place until all maps resolve.
+        self.material_msgs[key] = msg
         mat = self._material(key)
+        unavailable = f"Texture unavailable ({key}): "
+        if missing:
+            self.status125 = unavailable + ", ".join(missing)
+            if mat is not None:
+                self._retire_images(images.values())
+                return
+        elif self.status125.startswith(unavailable):
+            self.status125 = ""
         if mat is None or not self._exclusive_material(mat):
             mat = bpy.data.materials.new(msg.get("name", "Material"))
             mat["blendity_key"] = key
             self.materials[key] = mat
+        prior_images = ({node.image for node in mat.node_tree.nodes if node.type == "TEX_IMAGE" and node.image}
+                        if mat.node_tree else ())
         if msg.get("name") and mat.name != msg["name"]:
             # Update the slot stamp only where the old stamp still matches.
             # Re-stamping a local replacement would give up its protection.
@@ -581,36 +611,29 @@ class Applier:
         gltf = msg.get("gltf", {})
         toon = gltf.get("extensions", {}).get("BLENDITY_toon")
         mat["blendity_toon"] = json.dumps(toon) if toon else ""
-        self.material_msgs[key] = msg  # (round 377: built again when one of its textures arrives)
-        TEXTURES.clear()
-        TEXTURES.update(self.textures)  # (this session's keys only: a restarted Blendity numbers them from 1 again - review 377)
-        build_material(mat, gltf, msg.get("maps", {}), toon)
+        build_material(mat, gltf, images, toon)
         for oid, keys in self.slots.items():
             if key in keys:
                 self._assign_materials(oid)
+        self._retire_images(prior_images)
+
+    def _retire_images(self, prior=()):
+        texture_files.retire_unused(bpy.data.images, self.external_images, self.textures, self.retired_images,
+                                    prior, bpy.path.abspath)
 
     def on_texture(self, msg, att):
-        """Round 377: a texture's pixels as PNG bytes (painted, generated or a file's): an image of its own, written to
-        Blender's temporary folder and loaded from there (reloaded when it comes again); the materials naming its key
-        built again."""
+        """Stage and pack a new image before any linked material can use it."""
         key = int(msg["key"])
-        path = os.path.join(bpy.app.tempdir or os.environ.get("TEMP", "."), "blendity_texture_%d.png" % key)
-        with open(path, "wb") as f:
-            f.write(att)
-        name = "Blendity %s" % msg.get("name", key)
-        img = self.textures.get(key)
-        if img is None or img.name not in bpy.data.images:
-            img = bpy.data.images.load(path)
-            self.textures[key] = img
-        else:
-            img.filepath = path
-            img.reload()
-        img.name = name
-        img.colorspace_settings.name = "Non-Color" if msg.get("non_color") else "sRGB"
-        img["blendity_texture"] = key
-        for mkey, mmsg in list(self.material_msgs.items()):
-            if any(isinstance(m, dict) and m.get("texture") == key for m in mmsg.get("maps", {}).values()):
+        images = bpy.data.images
+        old = self.textures.get(key)
+        incoming = texture_files.packed_png(images, bpy.app.tempdir, msg, att, key)
+        self.textures[key] = incoming
+        if old is not None:
+            self.retired_images.append(old)
+        for mmsg in list(self.material_msgs.values()):
+            if any(isinstance(ref, dict) and ref.get("texture") == key for ref in mmsg.get("maps", {}).values()):
                 self.on_material(mmsg, b"")
+        self._retire_images()
 
     # -------------------------------------------------------------- lights and cameras
 
@@ -1367,28 +1390,11 @@ def sharp_edges(md):
 
 # ------------------------------------------------------------------ materials
 
-def _image(path, non_color):
-    try:
-        img = bpy.data.images.load(path, check_existing=True)
-    except RuntimeError:
-        return None  # (a path this computer doesn't have)
-    if non_color:
-        img.colorspace_settings.name = "Non-Color"
-    return img
-
-
-TEXTURES = {}  # (round 377: the current session's texture keys -> images; an Applier's own, set while it builds)
+_MATERIAL_MAPS = ("Base Map", "Roughness Map", "Metallic Map", "Emission Map", "Normal Map")
 
 
 def _texture(nt, maps, name, x, y):
-    """A map's image: the one Live Link sent its bytes for (round 377), else the file at its path."""
-    m = maps.get(name)
-    if not m:
-        return None
-    img = TEXTURES.get(m.get("texture"))
-    if img is not None and img.name not in bpy.data.images:
-        img = None
-    img = img or _image(m.get("path", ""), bool(m.get("non_color", False)))
+    img = maps.get(name)
     if img is None:
         return None
     node = nt.nodes.new("ShaderNodeTexImage")
@@ -1446,8 +1452,8 @@ def _alpha(nt, bsdf, gltf, base, base_tex):
         nt.links.new(source, bsdf.inputs["Alpha"])
 
 
-def build_material(mat, gltf, maps, toon):
-    """Principled BSDF from the glTF material and its texture paths; a Toon material as a cel setup (Shader to RGB
+def build_material(mat, gltf, images, toon):
+    """Principled BSDF from the glTF material and its resolved images; a Toon material as a cel setup (Shader to RGB
     and a constant ramp: EEVEE's toon recipe - Cycles has no Shader to RGB and shows the ramp's flat colour)."""
     mat.use_nodes = True
     nt = mat.node_tree
@@ -1463,22 +1469,22 @@ def build_material(mat, gltf, maps, toon):
     strength = gltf.get("extensions", {}).get("KHR_materials_emissive_strength", {}).get("emissiveStrength", 1.0)
     bsdf.inputs["Emission Color"].default_value = (e[0], e[1], e[2], 1.0)
     bsdf.inputs["Emission Strength"].default_value = strength if any(e) else 0.0
-    base_tex = _texture(nt, maps, "Base Map", -500, 300)
+    base_tex = _texture(nt, images, "Base Map", -500, 300)
     tinted = _base_color(nt, bsdf, base, base_tex)
     _alpha(nt, bsdf, gltf, base, base_tex)
-    rough = _texture(nt, maps, "Roughness Map", -500, 0)
+    rough = _texture(nt, images, "Roughness Map", -500, 0)
     if rough is not None:
         nt.links.new(rough.outputs["Color"], bsdf.inputs["Roughness"])
-    metal = _texture(nt, maps, "Metallic Map", -500, -250)
+    metal = _texture(nt, images, "Metallic Map", -500, -250)
     if metal is not None:
         nt.links.new(metal.outputs["Color"], bsdf.inputs["Metallic"])
-    emit = _texture(nt, maps, "Emission Map", -500, -750)  # (round 377: every map)
+    emit = _texture(nt, images, "Emission Map", -500, -750)  # (round 377: every map)
     if emit is not None and any(e):  # (Blendity's: colour x strength x map - a map alone gives none: review 377)
         times = _mix(nt, "MULTIPLY", -250, -750)
         nt.links.new(emit.outputs["Color"], _socket(times, "A", "RGBA"))
         _socket(times, "B", "RGBA").default_value = (e[0], e[1], e[2], 1.0)
         nt.links.new(_output(times, "RGBA"), bsdf.inputs["Emission Color"])
-    normal = _texture(nt, maps, "Normal Map", -500, -500)
+    normal = _texture(nt, images, "Normal Map", -500, -500)
     if normal is not None:
         nm = nt.nodes.new("ShaderNodeNormalMap")
         nm.location = (-200, -500)

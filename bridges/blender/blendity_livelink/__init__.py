@@ -79,10 +79,9 @@ class _Link:
         features = {key: entry[0] for key, entry in handlers.items()}
         features["transport"] = 1
         features["ack"] = 1
-        if "lights" in handlers:
-            # Both previews travel inside ll125_lights with separate sender gates.
-            features["probes"] = 1
-            features["environment"] = 1
+        photometry = _apply.optional_module("photometry")
+        if photometry:
+            features.update(photometry.offer_features(handlers))
         self.hello = _discovery.hello("Blender %s" % bpy.app.version_string, peer, features)
         s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         s.setblocking(False)
