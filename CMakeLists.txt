@@ -158,6 +158,7 @@ endif()
 
 file(GLOB BLENDITY_SOURCES CONFIGURE_DEPENDS
   src/core/*.cpp src/image/*.cpp src/render/*.cpp src/scene/*.cpp src/scene/ac123/*.cpp src/editor/ac123/*.cpp
+  src/editor/artist126/*/a126_*.cpp src/image/artist126/*/a126_*.cpp src/texture/artist126/*/a126_*.cpp
   src/scene/ll125/ll125_*.cpp src/editor/ll125/ll125_*.cpp
   src/scene/vg124/*.cpp src/editor/vg124/*.cpp src/render/vg124/*.cpp
   src/texture/*.cpp src/editor/*.cpp src/research/*.cpp src/deps/*.cpp)
@@ -277,8 +278,9 @@ endif()
 
 file(GLOB BL_AC123_STRESS CONFIGURE_DEPENDS stress/ac123/stress_ac123.cpp)
 file(GLOB BL_VG124_STRESS CONFIGURE_DEPENDS stress/vg124/*.cpp)
-string(MD5 BL_STRESS_KEY "${BL_VG124_STRESS}")
-add_executable(blendity_stress stress/stress_main.cpp ${BL_AC123_STRESS} ${BL_VG124_STRESS})
+file(GLOB BL_A126_STRESS CONFIGURE_DEPENDS stress/artist126/*/a126_*.cpp)
+string(MD5 BL_STRESS_KEY "${BL_VG124_STRESS};${BL_A126_STRESS}")
+add_executable(blendity_stress stress/stress_main.cpp ${BL_AC123_STRESS} ${BL_VG124_STRESS} ${BL_A126_STRESS})
 # Refresh the optional stress entry when the provider arrives or leaves.
 set_property(SOURCE stress/stress_main.cpp APPEND PROPERTY
   COMPILE_DEFINITIONS "BL_STRESS_${BL_STRESS_KEY}=1" "BL_AC123_STRESS=$<BOOL:${BL_AC123_STRESS}>")
@@ -304,6 +306,21 @@ foreach(source IN LISTS BL_LL125_TESTS)
 endforeach()
 file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/ll125_groups.inc" CONTENT "${BL_LL125_GROUPS}")
 list(APPEND BLENDITY_TEST_SOURCES ${BL_LL125_TESTS})
+file(GLOB BL_A126_TESTS CONFIGURE_DEPENDS tests/artist126/*/a126_*.cpp)
+set(BL_A126_OWNERS "")
+foreach(source IN LISTS BL_A126_TESTS)
+  get_filename_component(dir "${source}" DIRECTORY)
+  get_filename_component(owner "${dir}" NAME)
+  list(APPEND BL_A126_OWNERS "${owner}")
+endforeach()
+list(REMOVE_DUPLICATES BL_A126_OWNERS)
+list(SORT BL_A126_OWNERS)
+set(BL_A126_GROUPS "")
+foreach(owner IN LISTS BL_A126_OWNERS)
+  string(APPEND BL_A126_GROUPS "A126_TEST(${owner})\n")
+endforeach()
+file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/a126_groups.inc" CONTENT "${BL_A126_GROUPS}")
+list(APPEND BLENDITY_TEST_SOURCES ${BL_A126_TESTS})
 add_executable(blendity_tests ${BLENDITY_TEST_SOURCES})
 target_include_directories(blendity_tests PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 # Refresh test dispatch when optional test sources appear or disappear.

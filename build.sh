@@ -230,7 +230,7 @@ LIB_SRC="$LIB_SRC $EXTRA_C_SRC"  # (round 419: Tracy's client, when asked for)
 # Optional Auto Collider providers arrive in separate rounds.
 STRESS_SRC="stress/stress_main.cpp"
 TEST_SRC="$(ls tests/*.cpp)"
-for src in src/scene/ac123/*.cpp src/editor/ac123/*.cpp src/{scene,editor,render}/vg124/*.cpp src/{scene,editor}/ll125/ll125_*.cpp; do
+for src in src/scene/ac123/*.cpp src/editor/ac123/*.cpp src/{scene,editor,render}/vg124/*.cpp src/{scene,editor}/ll125/ll125_*.cpp src/{editor,image,texture}/artist126/*/a126_*.cpp; do
   [ ! -f "$src" ] || LIB_SRC+=" $src"
 done
 for src in tests/ac123/test_*.cpp tests/vg124/{journeys,baked,accessibility}/*.cpp; do
@@ -238,7 +238,7 @@ for src in tests/ac123/test_*.cpp tests/vg124/{journeys,baked,accessibility}/*.c
 done
 [ ! -f stress/ac123/stress_ac123.cpp ] || STRESS_SRC+=" stress/ac123/stress_ac123.cpp"
 
-for src in stress/vg124/*.cpp; do
+for src in stress/vg124/*.cpp stress/artist126/*/a126_*.cpp; do
   [ ! -f "$src" ] || STRESS_SRC+=" $src"
 done
 FLAGS+=" -I$OBJ"
@@ -254,6 +254,16 @@ for src in tests/ll125/test_[0-9][0-9][0-9][0-9].cpp; do
   id="${src##*_}"
   echo "LL125_TEST(${id%.cpp})"
 done > "$OBJ/ll125_groups.inc"
+for dir in tests/artist126/*; do
+  registered=
+  for src in "$dir"/a126_*.cpp; do
+    [ -f "$src" ] || continue
+    TEST_SRC+=" $src"
+    [ -z "$registered" ] || continue
+    echo "A126_TEST(${dir##*/})"
+    registered=1
+  done
+done > "$OBJ/a126_groups.inc"
 
 # The Workshop rounds land their *.cpp providers separately. Recompile the
 # two dispatch tables when a provider appears or disappears in this tree.
@@ -275,10 +285,10 @@ compile() {  # src -> object path (only rebuilds when the source or any header i
   local src="$1"
   local obj="$OBJ/$(echo "$src" | tr '/' '_').o"
   local newest_header
-  newest_header="$(ls -t src/*/*.h src/*/*/*.h extern/*.hh 2>/dev/null | head -1)"  # (src/render/optix/: the committed PTX)
+  newest_header="$(ls -t src/*/*.h src/*/*/*.h src/*/artist126/*/*.h extern/*.hh 2>/dev/null | head -1 || true)"  # (src/render/optix/: the committed PTX)
   case "$src" in  # (round 512: a test or stress source also depends on its own headers - a helper changed there left its objects stale)
-    tests/*) newest_header="$(ls -t "$newest_header" tests/*.h tests/ll125/*.h tests/vg124/*.h tests/vg124/*/*.h tests/fixtures/*.h 2>/dev/null | head -1 || true)" ;;
-    stress/*) newest_header="$(ls -t "$newest_header" stress/*.inc stress/vg124/*.h tests/fixtures/*.h 2>/dev/null | head -1 || true)" ;;
+    tests/*) newest_header="$(ls -t "$newest_header" tests/*.h tests/artist126/*/*.h tests/ll125/*.h tests/vg124/*.h tests/vg124/*/*.h tests/fixtures/*.h 2>/dev/null | head -1 || true)" ;;
+    stress/*) newest_header="$(ls -t "$newest_header" stress/*.inc stress/artist126/*/*.h stress/vg124/*.h tests/fixtures/*.h 2>/dev/null | head -1 || true)" ;;
   esac
   local dispatch_dependency=""
   case "$src" in src/scene/source_content.cpp|tests/test_main.cpp|tests/ac123/test_build.cpp|tests/vg124/test_1013.cpp|stress/stress_main.cpp) dispatch_dependency="$SOURCE_ROUNDS" ;; esac
