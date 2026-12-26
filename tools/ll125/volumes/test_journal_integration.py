@@ -21,6 +21,7 @@ import journal
 import journal_inputs as reader
 import sandbox
 import supplement
+import sync_proof
 from check import exact, require
 from probes.ue_volume import Journal
 
@@ -135,17 +136,15 @@ class Integration(unittest.TestCase):
 
 def replay(run):
     """Historical wire is evidence of framing and owner delivery only."""
-    stream = runpy.run_path(str(sandbox.ROOT/"bridges/blender/blendity_livelink/stream.py"))["Stream"]
     evidence = reader.Evidence(run)
     for case in ("mixed", "freight"):
         inventories = []
         for engine in ("godot", "blender"):
-            decoder, sync = stream(), blive.Sync()
-            decoder.feed(evidence.read(evidence.run/case, engine + ".wire"))
-            for message, _ in decoder.messages():
-                sync.accept(message)
-            require(not decoder.pending_bytes() and sync.complete and sync.owners, engine + " sync")
-            inventories.append(sync.owners)
+            wire = evidence.read(evidence.run/case, engine + ".wire")
+            replayed = sync_proof.BlenderWire(wire, blive.Sync())
+            replayed.advance(len(wire))
+            replayed.finish()
+            inventories.append(replayed.sync.owners)
         require(inventories[0] == inventories[1], case + " wire owner disagreement")
         print(case, len(inventories[0]), "owners in both retained streams")
 
@@ -198,6 +197,11 @@ def handshakes(peer):
             require("vg" not in hello, "legacy hello")
         else:
             exact(hello["vg"], 1, "VG1 hello")
+
+    if peer.engine == "blender":
+        sync_proof.blender(peer, blive.Sync)
+    elif peer.engine == "unreal":
+        sync_proof.unreal(peer)
 
 
 def receipts(run, revision):
