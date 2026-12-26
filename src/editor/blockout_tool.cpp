@@ -830,15 +830,22 @@ void Editor::room_draw(const Recti &view) {
     u.canvas.fill_round_rect(box, u.px(3), Color::hex(0x202020, 230));
     u.label(box, label, u.theme.text_bright, ui::Align::Center);
   }
-  const auto selected = room_placement(artist_project_);
+  auto selected = room_placement(artist_project_);
   const Recti bar = placement_bar(u, view);
   Recti button{bar.x, bar.y, bar.w / 3, bar.h};
   for (const auto &choice : artist126::placement::choices) {
     const bool current = choice.id == selected;
-    if (u.button(button, choice.label, current) && !current)
+    if (u.button(button, choice.label, current) && !current) {
       room_options_command({"blockout", "roomopt", "placement", choice.key});
+      selected = room_placement(artist_project_);
+    }
     u.tooltip(choice.tip);
-    if (current) {
+    button.x += button.w;
+  }
+  // Mark the committed choice after all buttons have handled release, including failed saves.
+  button.x = bar.x;
+  for (const auto &choice : artist126::placement::choices) {
+    if (choice.id == selected) {
       // Distinguish the selected button from the one being pressed even without colour.
       const int mark = u.px(2);
       u.canvas.fill_rect({button.x, button.bottom() - mark, button.w, mark}, u.theme.text_bright);

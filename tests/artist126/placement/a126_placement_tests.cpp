@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "../../test_common.h"
+#include "../../../src/core/project_files.h"
+#include "../../../src/editor/artist126/settings/a126_settings_store.h"
 #include "../../../src/editor/artist126/placement/a126_placement_mode.h"
 
 namespace {
@@ -12,6 +14,22 @@ struct PlacementProject {
     set_asset_root(root);
   }
 };
+
+using bl::artist126::settings::Scope;
+using bl::artist126::settings::Store;
+
+void click_placement(Editor &ed, Recti r, const char *expected) {
+  using ET = platform::EventType;
+  for (ET type : {ET::MouseMove, ET::MouseDown, ET::MouseUp}) {
+    platform::Event event{};
+    event.type = type;
+    event.x = r.x + r.w / 2;
+    event.y = r.y + r.h / 2;
+    ed.step_frame_headless({event});
+    CHECK(ed.room_tool_stage_for_test() == 0);
+  }
+  CHECK(ed.room_tool_label_for_test() == expected);
+}
 
 void visit_placement(const std::string &path, const char *expected, const char *choose) {
   set_env("BLENDITY_PROJECT", path);
@@ -29,14 +47,7 @@ void visit_placement(const std::string &path, const char *expected, const char *
     const bool found = ed.button_rect_for_test(label, r);
     CHECK(found);
     if (!found || !choose || std::string(label) != choose) continue;
-    for (ET type : {ET::MouseMove, ET::MouseDown, ET::MouseUp}) {
-      platform::Event event{};
-      event.type = type;
-      event.x = r.x + r.w / 2;
-      event.y = r.y + r.h / 2;
-      ed.step_frame_headless({event});
-      CHECK(ed.room_tool_stage_for_test() == 0);
-    }
+    click_placement(ed, r, choose);
     ed.step_frame_headless();
     CHECK(ed.room_tool_label_for_test() == choose);
   }
@@ -73,6 +84,7 @@ void test_a126_placement() {
     visit_placement(base + "-b", "Blockout", "Editor");
     visit_placement(base + "-a", "Free", "Blockout");
     visit_placement(base + "-b", "Editor", nullptr);
+    visit_placement(base + "-a", "Blockout", nullptr);
   });
   test("Free, Ctrl and Editor with snaps off keep the same off-grid footprint and Esc cancels it", [] {
     PlacementProject restore;
@@ -118,5 +130,48 @@ void test_a126_placement() {
     CHECK_NEAR(drag("editor", 0), raw, 1e-4f);
     CHECK_NEAR(drag("blockout", platform::MOD_CTRL), raw, 1e-4f);
     CHECK_NEAR(drag("blockout", 0), 4.0f, 1e-4f);
+  });
+  test("Draw Piece saves and reloads all three placement choices as project settings", [] {
+    for (const char *key : {"free", "blockout", "editor"}) {
+      Store settings;
+      CHECK(settings.set(Scope::Project, "", "placement", key));
+      Store reopened;
+      CHECK(reopened.load(settings.save()));
+      CHECK(reopened.has_override(Scope::Project, "", "placement"));
+      CHECK(reopened.get(Scope::Project, "", "placement") == key);
+    }
+  });
+  test("Draw Piece keeps the current placement and preserves another editor's newer settings", [] {
+    PlacementProject restore;
+    const auto path = fs::join(test_dir(), "placement-stale-" + std::to_string(test_run_stamp()));
+    set_env("BLENDITY_PROJECT", path);
+    Editor ed;
+    ed.init_headless(1366, 768);
+    ed.ui_mut_for_test().record_buttons = true;
+    ed.command("blockout roomopt placement free");
+    ed.command("tool room");
+    ed.step_frame_headless();
+    ed.step_frame_headless();
+    CHECK(ed.room_tool_label_for_test() == "Free");
+
+    std::string previous;
+    CHECK(project_files::read_artist_settings(path, previous));
+    Store external;
+    CHECK(external.load(previous));
+    CHECK(external.get(Scope::Project, "", "placement") == "free");
+    CHECK(external.set(Scope::Project, "", "placement", "editor"));
+    CHECK(external.set(Scope::Project, "", "retention_days", "14"));
+    const auto newer = external.save();
+    CHECK(project_files::save_artist_settings(path, previous, newer));
+
+    Recti r{};
+    const bool found = ed.button_rect_for_test("Blockout", r);
+    CHECK(found);
+    if (found) click_placement(ed, r, "Free");
+    ed.step_frame_headless();
+    CHECK(ed.room_tool_label_for_test() == "Free");
+    std::string after;
+    CHECK(project_files::read_artist_settings(path, after));
+    CHECK(after == newer);
   });
 }
