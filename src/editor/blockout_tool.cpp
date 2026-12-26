@@ -14,6 +14,7 @@
 // a quarter round the surface's normal, and by default they rise (an arch spans) along the rectangle's longer side.
 #include "editor.h"
 
+#include "artist126/placement/a126_placement_snap.h"
 #include "blockout_pick.h"
 
 #include "../core/core.h"
@@ -27,6 +28,15 @@
 namespace bl {
 
 namespace {
+
+artist126::placement::Mode room_placement(const artist126::settings::Store &settings) {
+  return artist126::placement::mode(settings.get(artist126::settings::Scope::Project, "", "placement"));
+}
+
+Recti placement_bar(ui::Context &u, const Recti &view) {
+  const int width = std::min(view.w / 3, std::max(u.px(78), u.font.text_width("Blockout") + u.px(16))) * 3;
+  return {view.x + (view.w - width) / 2, std::max(view.y, view.bottom() - u.row_h() - u.px(8)), width, u.row_h()};
+}
 
 /* The axis a footprint's first side lies along: a horizontal one on a wall, the world's X laid into a floor or a ceiling. */
 Vec3 surface_axis(Vec3 n) {
@@ -299,13 +309,6 @@ OpeningPlan plan_opening(const OpeningEnv &env, GameObject &bo, int kind, Vec3 a
   return plan;
 }
 
-/* The grid, in the wall's own frame: the two coordinates in the wall (along it and up it) rounded to `step`. (room_snap_point snaps only a
- * surface that lies square to a world axis; a turned room's wall or a turned Blockout's does not.) */
-Vec3 snap_in_wall(Vec3 p, Vec3 u, Vec3 up, float step) {
-  const float su = dot(p, u), sv = dot(p, up);
-  return p + u * (std::round(su / step) * step - su) + up * (std::round(sv / step) * step - sv);
-}
-
 /* The console's words for a drag, which the tool sends when the button is let go (so that what the tool makes is what `blockout draw door` makes). */
 std::vector<std::string> opening_words(int kind, Vec3 at, Vec3 normal, float du, float dv) {
   auto f = [](float v) { return strprintf("%.9g", (double)v); };
@@ -314,9 +317,9 @@ std::vector<std::string> opening_words(int kind, Vec3 at, Vec3 normal, float du,
 
 /* A press for a door or window: on a wall face of `bo` (the Blockout under the pointer, nullptr: none) at the world point `p` with the surface's normal `n`.
  * The footprint then lies in the wall: width along it, height up the Blockout's up, held inside the face (a press snapped past the face's edge is not on it).
- * The wall found is kept for the preview and the release (wall_at). `step` the grid, 0 for none. False with `why`: nothing began. */
+ * Find the wall at the raw press before constraining the snapped point to it. False with `why`: nothing began. */
 template <class Tool>
-bool begin_opening_drag(Tool &r, const OpeningEnv &env, GameObject *bo, Vec3 p, Vec3 n, float step, std::string &why) {
+bool begin_opening_drag(Tool &r, const OpeningEnv &env, GameObject *bo, Vec3 p, Vec3 n, Vec3 at, std::string &why) {
   OpeningWall wall;
   if (!bo) return why = kNoWall, false;
   if (!find_opening_wall(env, *bo, p, n, wall, why)) return false;
@@ -324,7 +327,6 @@ bool begin_opening_drag(Tool &r, const OpeningEnv &env, GameObject *bo, Vec3 p, 
   const Vec3 wn = normalize(m.dir(wall.normal));
   Vec3 u, up;
   if (!wall_axes(*bo, wn, u, up)) return why = kNoWall, false;
-  Vec3 at = step > 0.0f ? snap_in_wall(p, u, up, step) : p;
   const Vec3 l = m.inverse().point(at);
   const float inset = 1e-3f;
   auto inside = [&](float v, float lo, float hi) { return hi - lo > 4.0f * inset ? std::max(lo + inset, std::min(hi - inset, v)) : 0.5f * (lo + hi); };
@@ -463,17 +465,60 @@ bool Editor::room_surface_hit(const Recti &view, int mx, int my, Vec3 &p, Vec3 &
   return finite_bits(p.x) && finite_bits(p.y) && finite_bits(p.z);
 }
 
-/* The grid, on a surface that lies square to a world axis (the ground, a wall of a room): the two coordinates in the surface. Ctrl: none. */
-Vec3 Editor::room_snap_point(Vec3 p, Vec3 n) const {
-  if (ui_.in.ctrl()) return p;
-  const float step = std::max(1e-3f, snap_move_);
-  for (int a = 0; a < 3; a++) {
-    if (std::fabs(n[a]) < 0.9999f) continue;
-    /* (Each coordinate written out, not through operator[] on the local: see along_axis in blockout_object.cpp.) */
-    auto snapped = [&](int b, float v) { return b == a ? v : std::round(v / step) * step; };
-    return Vec3(snapped(0, p.x), snapped(1, p.y), snapped(2, p.z));
+/* Test only nearby, visible evaluated meshes. The active drawing plane stays fixed even
+ * when an editor edge crosses it or the user toggles a snap during a drag. */
+static void placement_mesh_targets(const Scene &scene, artist126::placement::Targets &targets,
+                                   bool vertices, bool edges, bool faces) {
+  for (const auto &object : scene.objects()) {
+    const GameObject &g = *object;
+    const MeshRenderer *mr = g.get<MeshRenderer>();
+    if (!mr || !mr->enabled || mr->display_as != 0 || !g.active_in_hierarchy() || blockout_uses_as_piece(g)) continue;
+    const AABB bounds = g.world_bounds();
+    if (!bounds.valid() || length(vmax(bounds.min, vmin(bounds.max, targets.raw)) - targets.raw) > targets.reach) continue;
+    const Mesh *m = g.evaluated_mesh();
+    if (!m) continue;
+    const Mat4 world = g.world_matrix();
+    if (vertices)
+      for (Vec3 p : m->positions) targets.consider(world.point(p), true);
+    if (!edges && !faces) continue;
+    if (edges) {
+      for (uint64_t key : m->loose_edges) {
+        const uint32_t a = uint32_t(key >> 32), b = uint32_t(key);
+        if (a < m->positions.size() && b < m->positions.size())
+          targets.edge(world.point(m->positions[a]), world.point(m->positions[b]));
+      }
+    }
+    for (size_t f = 0; f < m->face_count(); ++f) {
+      const uint32_t count = m->face_size(f);
+      if (count < 3) continue;
+      if (faces) targets.consider(world.point(m->face_center(f)), true);
+      if (!edges) continue;
+      const uint32_t *ids = m->face_verts(f);
+      Vec3 prev = world.point(m->positions[ids[count - 1]]);
+      for (uint32_t i = 0; i < count; ++i) {
+        const Vec3 next = world.point(m->positions[ids[i]]);
+        targets.edge(prev, next);
+        prev = next;
+      }
+    }
   }
-  return p;
+}
+
+Vec3 Editor::room_snap_point(Vec3 p, Vec3 n) {
+  namespace placement = artist126::placement;
+  if (ui_.in.ctrl() || !scene_ || !finite3(p) || !finite3(n) || length_sq(n) < 0.5f) return p;
+  const auto mode = room_placement(artist_project_);
+  if (mode == placement::Mode::Free) return p;
+  placement::Targets targets{p, n};
+  if (mode == placement::Mode::Blockout) {
+    // Same transformed room interiors, shells and opening boxes as the Move tool.
+    const auto &points = blockout_targets({});
+    for (size_t i = 0; i + 8 <= points.size(); i += 8) targets.box(&points[i]);
+    return targets.result(placement::architectural_grid, surface_axis(n));
+  }
+  const bool vertex = snap_vertices_ || ui_.in.key_down[platform::KEY_V];
+  if (vertex || snap_edges_ || snap_faces_) placement_mesh_targets(*scene_, targets, vertex, snap_edges_, snap_faces_);
+  return targets.result(snap_ ? snap_move_ : 0.0f, surface_axis(n));
 }
 
 void Editor::room_extent(float &du, float &dz) const {
@@ -537,6 +582,11 @@ bool Editor::room_update(const Recti &view) {
     drop_wall_cache();
     return true;
   }
+  // Leave the press for the buttons drawn over the scene. A release still completes a footprint drag.
+  if (in.pressed[0] && u.hovered(placement_bar(u, view))) {
+    in.double_clicked[0] = false;
+    return true;
+  }
   /* Round 496: R turns the piece's direction a quarter round the surface's normal while one is in progress (elsewhere R keeps its keymap meaning;
    * Shift+R is the tool's own switch). Only a wedge, stairs and an arch face a way; the choice is kept for the next piece of that shape. */
   const bool plain_r = in.chord_mods(platform::KEY_R) == 0;  // (round 548: R's own chord - a quick Shift+R, Shift let go in the frame, turned the piece instead of switching the tool off)
@@ -550,6 +600,8 @@ bool Editor::room_update(const Recti &view) {
   if (r.stage == 0) {
     if (!(scene_hovered_ && in.pressed[0] && !in.alt() && !u.any_active() && !qm_.open)) return false;
     Vec3 p, n;
+    // consume_click clears the press that normally invalidates the Move target cache.
+    blockout_cross_.frame = -10;
     u.consume_click();
     if (!room_surface_hit(view, in.mx, in.my, p, n)) {
       Log::warn("Room: click on a surface or the ground");
@@ -564,7 +616,7 @@ bool Editor::room_update(const Recti &view) {
       /* Round 513: a door or window starts on a wall face of a Blockout and says why when the press is anywhere else. */
       std::string why;
       const OpeningEnv env{*scene_, &room_, false, kOpeningWallLean, nullptr};  // (the press needs no floor)
-      if (!begin_opening_drag(r, env, face ? scene_->find(under.object->id) : nullptr, p, n, u.in.ctrl() ? 0.0f : std::max(1e-3f, snap_move_), why)) Log::warn("%s", why.c_str());
+      if (!begin_opening_drag(r, env, face ? scene_->find(under.object->id) : nullptr, p, n, room_snap_point(p, n), why)) Log::warn("%s", why.c_str());
       return true;
     }
     r.normal = n;
@@ -612,7 +664,7 @@ bool Editor::room_update(const Recti &view) {
     const Vec3 up = cross(r.normal, r.u);  // (an opening's: the Blockout's up; the footprint of any other piece has no up)
     if (ray_plane(ray, r.origin, r.normal, t)) {
       const Vec3 on_plane = ray.origin + ray.dir * t;
-      r.corner = !opening ? room_snap_point(on_plane, r.normal) : in.ctrl() ? on_plane : snap_in_wall(on_plane, r.u, up, std::max(1e-3f, snap_move_));
+      r.corner = room_snap_point(on_plane, r.normal);
     }
     u.redraw = true;
     if (in.down[0]) return true;
@@ -656,7 +708,13 @@ bool Editor::room_update(const Recti &view) {
   if (!r.typed.empty() && ui::eval_number(r.typed, typed)) h = (float)typed;
   else {
     h = closest_on_line_to_ray(centre, r.normal, ray);
-    if (!in.ctrl()) h = std::round(h / std::max(1e-3f, snap_move_)) * std::max(1e-3f, snap_move_);
+    if (!in.ctrl() && finite_bits(h)) {
+      const auto mode = room_placement(artist_project_);
+      if (mode == artist126::placement::Mode::Blockout)
+        h = artist126::placement::snap_height(h, centre, r.normal, blockout_targets({}));
+      else if (mode == artist126::placement::Mode::Editor && snap_ && finite_bits(snap_move_) && snap_move_ > 0.0f)
+        h = std::round(h / snap_move_) * snap_move_;
+    }
   }
   r.height = finite_bits(h) ? h : 0.0f;
   u.redraw = true;
@@ -697,11 +755,11 @@ void Editor::room_draw(const Recti &view) {
   const uint32_t yellow = Color::hex(0xFFD040), blue = Color::hex(0x4A8CFF);
   std::string label;
   const int opening = r.solid ? opening_of(r.piece) : 0;
-  if (r.stage == 0 && scene_hovered_ && !opening) {  // (an opening starts on a wall, not on the ground: no ground marker for it)
-    const Ray ray = scene_r3d_.screen_ray((float)(u.in.mx - view.x), (float)(u.in.my - view.y));
-    float t;
+  if (r.stage == 0 && scene_hovered_ && !u.hovered(placement_bar(u, view))) {
+    Vec3 p, n;
     Vec2 s;
-    if (ray_plane(ray, Vec3(0.0f), Vec3(0.0f, 1.0f, 0.0f), t) && project_to_view(view, room_snap_point(ray.origin + ray.dir * t, Vec3(0.0f, 1.0f, 0.0f)), s)) {
+    if (room_surface_hit(view, u.in.mx, u.in.my, p, n) && (!opening || std::fabs(n.y) < 0.9f) &&
+        project_to_view(view, room_snap_point(p, n), s)) {
       u.canvas.fill_circle(s.x, s.y, (float)u.px(5.5f), 0xFF000000);
       u.canvas.fill_circle(s.x, s.y, (float)u.px(4), yellow);
     }
@@ -771,6 +829,22 @@ void Editor::room_draw(const Recti &view) {
     const Recti box{u.in.mx + u.px(16), u.in.my + u.px(12), tw, u.row_h()};
     u.canvas.fill_round_rect(box, u.px(3), Color::hex(0x202020, 230));
     u.label(box, label, u.theme.text_bright, ui::Align::Center);
+  }
+  const auto selected = room_placement(artist_project_);
+  const Recti bar = placement_bar(u, view);
+  Recti button{bar.x, bar.y, bar.w / 3, bar.h};
+  for (const auto &choice : artist126::placement::choices) {
+    const bool current = choice.id == selected;
+    if (u.button(button, choice.label, current) && !current)
+      room_options_command({"blockout", "roomopt", "placement", choice.key});
+    u.tooltip(choice.tip);
+    if (current) {
+      // Distinguish the selected button from the one being pressed even without colour.
+      const int mark = u.px(2);
+      u.canvas.fill_rect({button.x, button.bottom() - mark, button.w, mark}, u.theme.text_bright);
+      if (label.empty()) label = choice.label;
+    }
+    button.x += button.w;
   }
   room_.shown = label;
   u.canvas.pop_clip();
@@ -954,13 +1028,21 @@ void Editor::room_options_command(const std::vector<std::string> &t) {
   DropOnSwitch<decltype(room_)> drop(room_);  // (a choice that turns a door or window on or off drops the footprint in progress)
   const std::string key = t.size() > 2 ? to_lower(t[2]) : "", value = t.size() > 3 ? to_lower(t[3]) : "";
   const bool on = value == "on" || value == "true" || value == "1" || value == "yes", off = value == "off" || value == "false" || value == "0" || value == "no";
+  if (key == "placement") {
+    if (t.size() != 4 || (value != "free" && value != "blockout" && value != "editor"))
+      return Log::warn("blockout roomopt placement free|blockout|editor");
+    if (!edit_artist_setting(artist126::settings::Scope::Project, "", "placement", value))
+      return Log::warn("Could not save placement. Check project access and reopen the project to load any external changes.");
+    ui_.redraw = true;
+    return;
+  }
   if (key == "wall") {
     const float m = (float)std::atof(value.c_str());
     if (!is_number_word(value) || !finite_bits(m) || m < 0.0f || m > 1000.0f) return Log::warn("blockout roomopt wall <metres>: 0 to 1000");
     room_.wall = m;
     return;
   }
-  const char *usage = "blockout roomopt circle|polyline|solid|subtract on|off | piece room|solid|wedge|stairs|arch|door|window | operation auto|add|subtract|intersect | wall <metres>";
+  const char *usage = "blockout roomopt circle|polyline|solid|subtract on|off | piece room|solid|wedge|stairs|arch|door|window | operation auto|add|subtract|intersect | wall <metres> | placement free|blockout|editor";
   if (key == "piece" || key == "operation") {
     /* Round 495: what is drawn, and what a solid does to its Blockout (an operation holds while a solid is the piece). */
     const bool known = key == "piece" ? set_draw_piece(value, room_) : set_draw_operation(value, room_);
