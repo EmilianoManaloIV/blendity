@@ -131,6 +131,8 @@ private:
 	TMap<int64, FString> Kinds;
 	TMap<int64, int64> Parents;
 	TMap<int64, TArray<int32>> Slots;
+	// The exact body installed by this session. A name or copied actor tag cannot establish ownership.
+	TMap<int64, TWeakObjectPtr<UStaticMesh>> AppliedBodies;
 	TMap<int64, blendity_link::GlbMesh> Meshes;
 	TMap<int64, FString> Topology;
 	struct FDeformation

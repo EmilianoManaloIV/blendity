@@ -580,6 +580,7 @@ void FBlendityLinkApplier::Remove(int64 Id, bool bReplacing)
 	Parents.Remove(Id);
 	Slots.Remove(Id);
 	AppliedMaterials.Remove(Id);
+	AppliedBodies.Remove(Id);
 	Meshes.Remove(Id);
 	Topology.Remove(Id);
 	Descriptions.Remove(Id);
@@ -843,6 +844,7 @@ bool FBlendityLinkApplier::Rebuild(int64 Id, TSharedPtr<FMeshDescription> Incomi
 		DirtyCollision.Remove(Id);
 		LinkResponses(Component, nullptr);
 		Component->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		AppliedBodies.Remove(Id);
 		Component->SetStaticMesh(nullptr);
 		AssignMaterials(Id);
 		return true;
@@ -907,6 +909,7 @@ bool FBlendityLinkApplier::Rebuild(int64 Id, TSharedPtr<FMeshDescription> Incomi
 	LinkResponses(Component, Applied);
 	Component->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 	Component->SetStaticMesh(Mesh);
+	AppliedBodies.Add(Id, Mesh);
 	LinkCollisionMode(Component, Mesh, Applied);
 	AssignMaterials(Id);
 	return true;
