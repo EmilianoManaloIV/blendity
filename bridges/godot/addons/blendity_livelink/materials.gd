@@ -327,7 +327,8 @@ static func _preflight(applier, node: MeshInstance3D, index: int, current: Mater
 	if not _compatible(node, index, required):
 		return "Missing requested texture coordinates or tangents"
 	for child in node.get_children():
-		if _matching_lod(applier, child, index, current) and not _compatible(child, index, required):
+		var lod_index := _matching_lod(applier, node, child, index, current)
+		if lod_index >= 0 and not _compatible(child, lod_index, required):
 			return "Missing requested LOD texture coordinates or tangents"
 	return ""
 
@@ -339,16 +340,24 @@ static func _compatible(node: MeshInstance3D, index: int, required: int) -> bool
 	return (flags & required) == required
 
 
-static func _matching_lod(applier, child: Node, index: int, old: Material) -> bool:
-	return child is MeshInstance3D and child.mesh != null and applier._has_role(child, "lod") \
-			and index < child.mesh.get_surface_count() and child.get_surface_override_material(index) == old
+static func _matching_lod(applier, node: MeshInstance3D, child: Node, index: int, old: Material) -> int:
+	if not child is MeshInstance3D or child.mesh == null or not applier._has_role(child, "lod"):
+		return -1
+	# Legacy scenes without slot metadata used surface order at both levels.
+	var slot: int = applier._surface_slot(node, index) if node.has_meta("blendity_surface_slots") else index
+	for lod_index in child.mesh.get_surface_count():
+		var candidate: int = applier._surface_slot(child, lod_index) if child.has_meta("blendity_surface_slots") else lod_index
+		if candidate == slot and child.get_surface_override_material(lod_index) == old:
+			return lod_index
+	return -1
 
 
 static func _assign(applier, node: MeshInstance3D, index: int, old: Material, material: Material) -> void:
 	node.set_surface_override_material(index, material)
 	for child in node.get_children():
-		if _matching_lod(applier, child, index, old):
-			child.set_surface_override_material(index, material)
+		var lod_index := _matching_lod(applier, node, child, index, old)
+		if lod_index >= 0:
+			child.set_surface_override_material(lod_index, material)
 
 
 # Deformation rebuilds the mesh and restores legacy materials without a new
