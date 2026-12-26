@@ -2,6 +2,7 @@
 // Live Link (task 0172, ADR 0055): see livelink.h, and docs/LIVELINK.md for the protocol.
 #include "livelink.h"
 #include "materialwire.h"
+#include "artist126/syncsender/a126_syncsender.h"
 #include "artist126/material/a126_material_transfer.h"
 #include "artist126/material/a126_material_slots.h"
 #include "artist126/material/a126_material_surfaces.h"
@@ -53,6 +54,7 @@
 
 #include <set>
 namespace bl::livelink {
+namespace sync126 = artist126::syncsender;
 namespace mesh126 = artist126::mesh;
 namespace rw126 = artist126::revisionwire;
 namespace id126 = artist126::identity;
@@ -1031,10 +1033,13 @@ struct NoOpReflector : Reflector {
 struct MapCollector : NoOpReflector {
   JsonWriter &w;
   std::function<int(const TextureRef &, const char *)> key_of;
+  bool local_paths = true;
   MapCollector(JsonWriter &w_, std::function<int(const TextureRef &, const char *)> k) : w(w_), key_of(std::move(k)) {}
   void texture(const char *n, TextureRef &t) override {
     if (t.empty()) return;
-    w.key(n).obj().key("path").str(resolve_asset_path(t.path)).key("non_color").boolean(t.non_color).key("texture").integer(key_of(t, n)).end();
+    w.key(n).obj();
+    if (local_paths) w.key("path").str(resolve_asset_path(t.path));
+    w.key("non_color").boolean(t.non_color).key("texture").integer(key_of(t, n)).end();
   }
 };
 
@@ -1076,6 +1081,7 @@ static auto texture_generation126() {
 
 /* What every client was last told of one texture slot (a path in a colour space). */
 struct TexSent {
+  std::vector<rw126::Alias> queued_owners;
   decltype(texture_generation126()) generation{};
   int key = 0;
   TextureRef ref;
@@ -1163,15 +1169,84 @@ struct Link::Impl {
   std::atomic<uint64_t> texture_revision{0};
   rw126::Context context;
   rw126::Provider provider;
+  std::map<int, sync126::Peer> paired;
+  std::map<int, std::string> introductions;
+  std::string destination;
+  bool membership_changed = false, root_failed = false;
+  std::vector<uint64_t> members, previous_members;
+  std::vector<int> waiting_pairs;
+
+  bool recovery_peer(int client, const sync126::Peer &peer) const {
+    const auto *b = sessions.binding(client);
+    return b && peer.accepts(*b) && sessions.allows(client, *b, "recovery126", 1);
+  }
+  void inventory(Scene &scene) {
+    std::set<uint64_t> ids;
+    std::optional<uint64_t> revision;
+    for (auto &[client, peer] : paired) {
+      if (!recovery_peer(client, peer) || (!membership_changed && !peer.inventory_due)) continue;
+      peer.inventory_due = true;
+      if (playing) continue;
+      if (!revision) {
+        scene.for_each_ordered([&](GameObject &g, int) { ids.insert(g.id); });
+        if (ids.size() != scene.object_count()) return;
+        revision = provider.reserve({provider.scope(), "inventory", "root", {}});
+        if (!revision) return;
+      }
+      const auto line = peer.inventory(destination, *revision, ids);
+      if (line.empty()) continue;
+      server.send_to(client, line);
+      peer.inventory_due = false;
+    }
+    membership_changed = false;
+  }
+  void root_change(uint64_t id, bool restore, const std::string &legacy = {}) {
+    membership_changed = true;
+    if (paired.empty()) return;
+    std::optional<uint64_t> revision;
+    for (int client : server.ready_clients()) {
+      auto it = paired.find(client);
+      if (it == paired.end() || !recovery_peer(client, it->second)) {
+        if (!restore) server.send_to(client, legacy);
+        continue;
+      }
+      auto &peer = it->second;
+      if (playing || bool(peer.removed.count(id)) != restore) continue;
+      if (!revision) revision = provider.reserve({provider.scope(), std::to_string(id), "root", {}});
+      if (!revision) {
+        root_failed = true;
+        continue;
+      }
+      auto line = peer.root(destination, *revision, id, restore);
+      if (line.empty()) root_failed = true;
+      else server.send_to(client, line);
+    }
+  }
   bool attempted = false, geometry = false, maps = false;
   Scene *source = nullptr;  // Only accessed during this editor tick.
   std::map<tr126::Key, rw126::Outstanding> outstanding;
-  std::map<int, rw126::Alias> aliases;
+  std::map<int, std::vector<rw126::Alias>> aliases;
   bool indexed = false;
 
+  const std::vector<rw126::Alias> &map_owners(int key);
   rw126::Alias resolve(tr126::Key key);
   Stamp stamp(tr126::Key key) {
     const auto alias = resolve(key);
+    if (key.stream == tr126::Stream::Map && !alias.owner) {
+      const auto &owners = map_owners(int(key.id));
+      if (owners.size() < 2) return {};
+      for (const auto &owner : owners)
+        if (!id126::valid_target(owner.target(provider.scope(), key))) return {};
+      // The exact image belongs to a session texture key shared by several
+      // live bindings. Never assign all its pixels to an arbitrary owner.
+      auto ticket = provider.reserve({provider.scope(), "inventory", "root", {}});
+      if (!ticket) return {};
+      outstanding[key].issue(*ticket, false);
+      return {*ticket, {}, {}, [this, key, owners, n = *ticket] {
+        auto it = outstanding.find(key);
+        return it != outstanding.end() && it->second.current(n, false) && map_owners(int(key.id)) == owners;
+      }, true};
+    }
     const auto target = alias.target(provider.scope(), key);
     auto revision = provider.reserve(target);
     if (!revision) return {};
@@ -1195,10 +1270,6 @@ struct Link::Impl {
       geometry |= sessions.allows(client, *b, "geometry126", 1);
       maps |= sessions.allows(client, *b, "texture126", 1);
     }
-    if (attempted || (!geometry && !maps)) return;
-    attempted = true;
-    if (provider.open(context)) reserve = [this](tr126::Key key) { return stamp(key); };
-    else Log::warn("Live Link revisions unavailable. Verify scene identity, project storage and Git branch.");
   }
   std::map<int, std::shared_ptr<Lane126>> lanes;
   tr126::Adaptive adaptive;
@@ -1290,9 +1361,15 @@ struct Link::Impl {
         lane.lines.erase(meta);
         continue;
       }
-      line.pop_back();
-      line += R"(,"revision126":)" + (preview ? m.stamp.preview : m.stamp.final) + "}";
+      if (!m.stamp.exact_only)
+        sync126::stamp(line, lane.binding, preview ? m.stamp.preview : m.stamp.final);
       bool accepted = server.try_send_idle(peer.client, line, *t.bytes);
+      if (accepted && !preview && t.key.stream == tr126::Stream::Mesh) {
+        // A queued regular final can land after the separate UV1 GLB. Revalidate
+        // the placement and replay the bound mesh after the last exact edit.
+        auto it = baked.find(t.key.id);
+        if (it != baked.end() && it->second.bound) it->second.stamp = {};
+      }
       if (accepted && t.key.stream == tr126::Stream::Map) {
         // net::frame inserts ,"bin":N and a newline. Blocked attempts queue no bytes.
         m.sizes.transfer_bytes += line.size() + 8 + std::to_string(t.bytes->size()).size() + t.bytes->size();
@@ -1535,6 +1612,11 @@ rw126::Alias Link::Impl::resolve(tr126::Key key) {
     auto *g = source->find(key.id);
     return g && g->evaluated_mesh(0) ? rw126::Alias{key.id, {}, {}} : rw126::Alias{};
   }
+  const auto &owners = map_owners(int(key.id));
+  return owners.size() == 1 ? owners.front() : rw126::Alias{};
+}
+
+const std::vector<rw126::Alias> &Link::Impl::map_owners(int key) {
   // Index the live scene lazily, once per tick with map traffic. Stale
   // material cache entries cannot establish ownership after deletion or Undo.
   if (!indexed) {
@@ -1549,8 +1631,8 @@ rw126::Alias Link::Impl::resolve(tr126::Key key) {
         if (found == link->textures.end()) return;
         alias.channel = label;
         std::replace(alias.channel.begin(), alias.channel.end(), ' ', '_');
-        auto [it, fresh] = link->aliases.emplace(found->second.key, alias);
-        if (!fresh && !(it->second == alias)) it->second = {};
+        auto &owners = link->aliases[found->second.key];
+        if (owners.empty() || !(owners.back() == alias)) owners.push_back(alias);
       }
     } visitor;
     visitor.link = this;
@@ -1564,8 +1646,7 @@ rw126::Alias Link::Impl::resolve(tr126::Key key) {
       }
     });
   }
-  const auto it = aliases.find(int(key.id));
-  return it == aliases.end() ? rw126::Alias{} : it->second;
+  return aliases[key];
 }
 
 /* ------------------------------------------------------------ The worker */
@@ -1629,7 +1710,7 @@ void Link::Impl::queue_texture(TexSent &ts, const std::vector<int> &to, bool all
   Link::Stamp stamp;
   bool reserved = false;
   for (const auto &peer : sessions.status()) {
-    if (!peer.offer.features.count("texture126")) continue;
+    if (!sessions.allows(peer.client, peer.binding, "texture126", 1)) continue;
     const int id = peer.client;
     auto remove = [id](auto &ids) { ids.erase(std::remove(ids.begin(), ids.end(), id), ids.end()); };
     {
@@ -1645,12 +1726,20 @@ void Link::Impl::queue_texture(TexSent &ts, const std::vector<int> &to, bool all
       Log::warn("Live Link texture held. Check destination permissions and HDR support.");
       continue;
     }
+    auto pairing = paired.find(id);
+    if (pairing != paired.end() && pairing->second.png_only) {
+      if (!l.pxf.empty()) continue;
+      request.receiver.jpeg = request.receiver.exr = false;
+    }
     if (!reserved) {
       stamp = reserve(key);
       reserved = true;
     }
-    if (!stamp.revision || !stamp.current || stamp.preview.empty() || stamp.final.empty() || !stamp.current()) {
-      Log::warn("Live Link texture held. Check project identity and revision storage.");
+    const bool exact_png = stamp.exact_only && pairing != paired.end() && pairing->second.png_only &&
+                           request.alpha_supported && l.pxf.empty();
+    if (!stamp.revision || !stamp.current || !stamp.current() ||
+        (!exact_png && (stamp.preview.empty() || stamp.final.empty()))) {
+      Log::warn("Live Link texture held. Verify identity and storage or use separate map sources for this bridge.");
       continue;
     }
     auto &lane = lanes[id];
@@ -1685,6 +1774,7 @@ void Link::Impl::queue_texture(TexSent &ts, const std::vector<int> &to, bool all
   job.w = (l.w + step - 1) / step, job.h = (l.h + step - 1) / step, job.broadcast = all;
   if (!l.px8.empty()) copy_texels(l.px8, l.w, step, job.w, job.h, job.px8);
   else copy_texels(l.pxf, l.w, step, job.w, job.h, job.pxf);
+  if (maps) ts.queued_owners = map_owners(ts.key);
   ts.queued_role = ts.role;
   if (all) ts.last = now;
   ts.recheck = !all && !seed_hash;
@@ -1734,7 +1824,8 @@ void Link::Impl::compare_textures(double now) {
     if (now - ts.last < gap) continue;
     const uint64_t stamp = texture_stamp(resolve_texture_ref(ts.ref).get());
     const auto generation = maps ? texture_generation126() : decltype(ts.generation){};
-    if (stamp == ts.stamp && generation == ts.generation && ts.queued_role == ts.role && !ts.recheck) continue;
+    if (stamp == ts.stamp && generation == ts.generation && ts.queued_role == ts.role && !ts.recheck &&
+        (!maps || ts.queued_owners == map_owners(ts.key))) continue;
     ts.generation = generation;
     ts.stamp = stamp;
     queue_texture(ts, {}, true, now);
@@ -1802,7 +1893,7 @@ void Link::Impl::tex_loop() {
       tr126::Bytes preview;
       std::string small;
       const int edge = int(target.delivery.budget.texture_edge);
-      if (edge > 0 && std::max(copy.choice.size.width, copy.choice.size.height) > edge) {
+      if (!target.delivery.stamp.exact_only && edge > 0 && std::max(copy.choice.size.width, copy.choice.size.height) > edge) {
         auto request = target.request;
         request.preset = im::Preset::Custom;
         request.custom_edge = edge;
@@ -2357,26 +2448,43 @@ void Link::Impl::send_surfaces() {
 }
 
 void Link::Impl::send_material(const std::vector<int> &to, bool all, int key, const MaterialPtr &m) {
-  JsonWriter w;
-  w.obj().key("t").str("material").key("key").integer(key).key("name").str(m->name);
-  w.key("gltf").raw(gltf_material_json(*m));
-  w.key("scale").arr().num(m->tiling.x).num(m->tiling.y).end()
-      .key("offset").arr().num(m->offset.x).num(m->offset.y).end();
-  w.key("maps").obj();
-  MapCollector maps(w, [&](const TextureRef &t, const char *slot) { return texture_key(t, slot); });
-  m->reflect(maps);
-  w.end().end();
-  if (policy && artist126::material::unsupported_effects(*m)) {
-    auto recipients = to;
-    if (all) for (int client : server.ready_clients())
+  auto recipients = to;
+  const bool unsupported = policy && artist126::material::unsupported_effects(*m);
+  if (all && (unsupported || !paired.empty())) {
+    for (int client : server.ready_clients())
       if (std::find(recipients.begin(), recipients.end(), client) == recipients.end()) recipients.push_back(client);
+  }
+  if (unsupported) {
     recipients.erase(std::remove_if(recipients.begin(), recipients.end(), [&](int client) {
       const bool alpha = m->procedural && (!m->opaque() || m->alpha != 1) &&
                          policy(std::string(m->live_link_token())) != "editable";
       return sessions.policy_material(client, false, alpha);
     }), recipients.end());
-    if (!recipients.empty()) send(recipients, false, w, ckey((uint64_t)key, kMaterial));
-  } else send(to, all, w, ckey((uint64_t)key, kMaterial));
+  }
+  const auto coalesce = ckey((uint64_t)key, kMaterial);
+  auto emit = [&](const std::vector<int> &targets, bool broadcast, bool scoped) {
+    JsonWriter w;
+    w.obj().key("t").str("material").key("key").integer(key).key("name").str(m->name);
+    if (scoped && id126::valid_token(m->live_link_token()))
+      w.key("material126").str(std::string(m->live_link_token()));
+    w.key("gltf").raw(gltf_material_json(*m));
+    w.key("scale").arr().num(m->tiling.x).num(m->tiling.y).end()
+        .key("offset").arr().num(m->offset.x).num(m->offset.y).end();
+    w.key("maps").obj();
+    MapCollector collector(w, [&](const TextureRef &t, const char *slot) { return texture_key(t, slot); });
+    collector.local_paths = !scoped;
+    m->reflect(collector);
+    w.end().end();
+    if (broadcast || !targets.empty()) send(targets, broadcast, w, coalesce);
+  };
+  std::vector<int> scoped;
+  recipients.erase(std::remove_if(recipients.begin(), recipients.end(), [&](int id) {
+    if (!paired.count(id)) return false;
+    scoped.push_back(id);
+    return true;
+  }), recipients.end());
+  if (!scoped.empty()) emit(scoped, false, true);
+  if (scoped.empty() || !recipients.empty()) emit(recipients, all && paired.empty() && !unsupported, false);
   stats.materials++;
 }
 
@@ -2585,7 +2693,18 @@ void Link::Impl::sync(Scene &scene, const std::vector<int> &fresh) {
   material_hash_now.clear();  // (this moment's hashes: what the new clients get is what is recorded)
   JsonWriter hello;
   hello.obj().key("t").str("hello").key("protocol").str(kProtocol).key("app").str("Blendity").key("axes").str("gltf").key("units").str("m").end();
-  send(fresh, false, hello);
+  for (int client : fresh) {
+    auto peer = paired.find(client);
+    if (peer != paired.end() && peer->second.replay) peer->second.replay = false;
+    else server.send_to(client, hello.out);
+  }
+  for (int client : fresh) {
+    auto intro = introductions.find(client);
+    if (intro == introductions.end()) continue;
+    server.send_to(client, intro->second);
+    server.send_to(client, paired.at(client).announcement(destination));
+    introductions.erase(intro);
+  }
   // Sync can follow a comparison in the same tick. Keep just one set of owners.
   lighting_owners.clear();
   JsonWriter head;
@@ -2748,6 +2867,8 @@ bool Link::Impl::compare_object(GameObject &g) {
     if (it != sent.end()) it->second.seen = true;
     return false;
   }
+  if (it == sent.end() && (mesh_event == mesh126::Event::Undo || mesh_event == mesh126::Event::Redo))
+    root_change(g.id, true);
   materials_of(g, {}, true, now.materials, true, true);
   if (it == sent.end() || !it->second.structure_equal(now)) {
     now.collider = collider_present(g, true);
@@ -2822,7 +2943,7 @@ void Link::Impl::compare(Scene &scene, double now) {
   material_hash_now.clear();
   for (auto &[id, s] : sent) s.seen = false;
   send_look(scene, {}, true);  // (round 376: the world and the look, when they changed)
-  compare_textures(now);       // (round 377: a texture painted, baked or reloaded)
+  if (!maps) compare_textures(now);  // (round 377: a texture painted, baked or reloaded)
   /* Each rig's bones as they are met; a rig with a moved bone is sent whole, once. */
   std::unordered_map<uint64_t, std::vector<GameObject *>> bones;
   std::vector<uint64_t> moved;
@@ -2831,7 +2952,9 @@ void Link::Impl::compare(Scene &scene, double now) {
   std::vector<GameObject *> armatures;  // (round 381)
   SkinIndex skinned;
   for (auto &[id, a] : avatars) a.seen = false;
+  members.clear();
   scene.for_each_ordered([&](GameObject &g, int) {
+    if (!paired.empty()) members.push_back(g.id);
     if (g.get<Animation>()) animated.push_back(&g);
     if (g.get<Armature>()) armatures.push_back(&g);
     index_skin(skinned, g);
@@ -2843,6 +2966,9 @@ void Link::Impl::compare(Scene &scene, double now) {
     bones[arm].push_back(&g);
     if (bone_moved && std::find(moved.begin(), moved.end(), arm) == moved.end()) moved.push_back(arm);
   });
+  // Invalid renderers still belong to the source inventory. Reuse both buffers.
+  membership_changed |= members != previous_members;
+  previous_members.swap(members);
   for (uint64_t arm : moved)
     if (GameObject *a = scene.find(arm)) send_pose(*a, bones[arm]);
   for (GameObject *g : animated) compare_clip(*g, now);
@@ -2878,13 +3004,24 @@ void Link::Impl::compare(Scene &scene, double now) {
       artist126::recoverywire::retire_clips(it->first, active_clip, clip_order, clip_pending, clip_deferred, clips);
       ccv.notify_all();
     }
-    send({}, true, w);
+    if (paired.empty()) send({}, true, w);
+    else if (!scene.find(it->first)) {
+      // Preserve the ordering of earlier broadcasts before splitting by destination.
+      server.send_batch({}, true, outbox);
+      outbox.clear();
+      root_change(it->first, false, w.out);
+    }
     stats.deletes++;
     sessions.removed(it->first);
     it = sent.erase(it);
   }
   batching = false;
   flush();
+  if (maps) {
+    // Resolve against the complete slot array, even if only the owner changed.
+    indexed = false;
+    compare_textures(now);
+  }
   send_groups(scene, {});
   stats.ticks++;
   stats.tick_ms = t.ms();
@@ -3328,6 +3465,7 @@ void Link::stop() {
   transport_scope({});
   d_->stop_worker();
   d_->server.stop();
+  d_->waiting_pairs.clear();
   d_->lanes.clear();
   d_->volume_routes.clear();
   d_->late_volumes.clear();
@@ -3355,11 +3493,31 @@ ll125::Sessions &Link::sessions() { return d_->sessions; }
 
 // A cached hello can survive until the next tick. Require the live transport
 // and a bound revision provider without spending an identity revision.
-bool Link::recovery_ready(int client, uint64_t generation, const std::string &scene) const {
-  if (!running() || !d_->reserve || generation != d_->session_scene ||
+bool Link::recovery_ready(int client, uint64_t generation, const std::string &scene,
+                          const std::string &project, const std::string &branch) const {
+  if (project != d_->provider.scope().project || branch != d_->provider.scope().branch) return false;
+  auto it = d_->paired.find(client);
+  if (it == d_->paired.end() || !d_->recovery_peer(client, it->second) || !d_->provider.current() ||
+      !running() || !d_->reserve || generation != d_->session_scene ||
       scene.empty() || scene != d_->session_scope) return false;
   const auto ready = d_->server.ready_clients();
   return std::find(ready.begin(), ready.end(), client) != ready.end();
+}
+
+bool Link::restore_linked(int client, const std::string &session, uint64_t generation, uint64_t owner) {
+  const auto &scope = d_->provider.scope();
+  if (d_->playing || d_->editing || !d_->sent.count(owner) ||
+      !recovery_ready(client, generation, scope.scene, scope.project, scope.branch)) return false;
+  auto &peer = d_->paired.at(client);
+  if (session != peer.binding.session) return false;
+  const auto revision = d_->provider.reserve({scope, std::to_string(owner), "root", {}});
+  if (!revision) return false;
+  // Only a local, explicit selection can ask a reconnected receiver to reopen its tombstone.
+  const auto line = peer.root(d_->destination, *revision, owner, true, true);
+  if (line.empty()) return false;
+  d_->server.send_to(client, line);
+  peer.replay = true;
+  return true;
 }
 
 void Link::lighting_policy_changed() { d_->lighting_dirty = true; }
@@ -3564,10 +3722,32 @@ void Link::Impl::lightmaps(Scene &scene, const LightingData *data,
   }
 }
 
+std::string Link::enable_pairing() {
+  if (!running()) return {};
+  if (!d_->attempted) {
+    if (!d_->provider.open(d_->context)) return {};
+    d_->attempted = true;
+    d_->reserve = [this](tr126::Key key) { return d_->stamp(key); };
+  }
+  return d_->provider.current() ? sync126::code(d_->provider.scope()) : std::string{};
+}
+
+void Link::destination_policy(const std::string &policy) {
+  // Receivers pin the policy at sync126. Never mix a new deletion mode into
+  // the old session, particularly on a switch back to Protected Sync.
+  if (!d_->paired.empty() && sync126::mode(d_->destination) != sync126::mode(policy)) stop();
+  d_->destination = policy;
+}
+
 void Link::revision_context(const std::string &storage, const std::string &project, const std::string &file,
                             const std::string &scene, uint64_t generation) {
   rw126::Context next{storage, project, file, scene, generation};
   if (d_->context == next) return;
+  if (!d_->paired.empty()) {
+    // Never allow an already paired socket to inherit another workspace's legacy stream.
+    stop();
+    Log::warn("Live Link stopped. Pair again after switching the saved scene.");
+  }
   transport_scope({});
   d_->context = std::move(next);
 }
@@ -3575,6 +3755,10 @@ void Link::revision_context(const std::string &storage, const std::string &proje
 void Link::transport_scope(Reserve reserve) {
   d_->context = {};
   d_->provider = {};
+  d_->paired.clear();
+  d_->introductions.clear();
+  d_->membership_changed = d_->root_failed = false;
+  d_->previous_members.clear();
   d_->attempted = d_->geometry = d_->maps = false;
   d_->outstanding.clear();
   d_->aliases.clear();
@@ -3625,7 +3809,10 @@ void Link::tick(Scene &scene, bool playing, double now_s, const LightingData *li
   if (!d_->server.running()) return;
   d_->transfer_lighting = allow_atlas;
   d_->sessions.allow_probe_data = allow_atlas;
-  const std::vector<int> fresh = d_->server.take_new_clients();
+  auto fresh = d_->server.take_new_clients();
+  for (int id : d_->waiting_pairs)
+    if (!d_->server.client_hello(id).empty()) fresh.push_back(id);
+  d_->waiting_pairs.clear();
   const auto ready = d_->server.ready_clients();
   for (auto it = d_->senders.begin(); it != d_->senders.end();) {
     if (std::find(ready.begin(), ready.end(), it->first) == ready.end()) {
@@ -3635,6 +3822,7 @@ void Link::tick(Scene &scene, bool playing, double now_s, const LightingData *li
         d_->negotiated_textures.erase(it->first);
       }
       d_->volume_routes.erase(it->first);
+      d_->paired.erase(it->first);
       d_->sessions.forget(it->first);
       d_->skin_caps.erase(it->first);
       d_->bake_caps.erase(it->first);
@@ -3651,6 +3839,12 @@ void Link::tick(Scene &scene, bool playing, double now_s, const LightingData *li
   if (!any && fresh.empty()) return;
   const uint64_t identity = scene_identity ? scene_identity : scene.serial;
   const std::string scope = scene_token.empty() ? "live_" + std::to_string(identity) : scene_token;
+  if (!d_->paired.empty() && (identity != d_->context.generation || scope != d_->context.scene ||
+      ((now_s - d_->last_compare >= d_->interval || !fresh.empty()) && !d_->provider.current()))) {
+    stop();
+    Log::warn("Live Link stopped. Project identity, branch or revision storage changed.");
+    return;
+  }
   if (d_->session_scene != identity || d_->session_scope != scope) {
     d_->sessions.clear();
     d_->lanes.clear();
@@ -3658,12 +3852,31 @@ void Link::tick(Scene &scene, bool playing, double now_s, const LightingData *li
     d_->session_scope = scope;
   }
   std::vector<std::pair<int, std::string>> announcements;
+  using Admission = sync126::Admission;
   auto negotiate = [&](int client, bool defer = false) {
-    const auto line = d_->sessions.observe(client, d_->server.client_hello(client), scope);
+    if (d_->sessions.binding(client)) return Admission::Legacy;
+    const auto hello = d_->server.client_hello(client);
+    if (hello.empty()) return Admission::Legacy;
+    const auto line = d_->sessions.observe(client, hello, scope);
+    const auto *binding = d_->sessions.binding(client);
+    auto peer = binding && d_->attempted && identity == d_->context.generation && d_->provider.current()
+        ? sync126::pair(d_->provider.scope(), *binding, hello) : std::nullopt;
+    const auto admission = sync126::admit(hello, peer.has_value(), !defer, d_->editing != 0);
+    if (admission == Admission::Refuse || admission == Admission::Stop || admission == Admission::Wait) {
+      d_->sessions.forget(client);
+      return admission;
+    }
     if (!line.empty()) {
       d_->lanes.erase(client);
+      if (peer) {
+        d_->paired[client] = std::move(*peer);
+        d_->introductions[client] = line;
+      } else {
+        d_->paired.erase(client);
+        d_->sessions.legacy_project(client);
+      }
       for (const auto &peer : d_->sessions.status())
-        if (peer.client == client && peer.offer.features.count("texture126")) {
+        if (peer.client == client && d_->sessions.allows(client, peer.binding, "texture126", 1)) {
           std::lock_guard<std::mutex> lock(d_->tm);
           d_->negotiated_textures.insert(client);
         }
@@ -3671,17 +3884,24 @@ void Link::tick(Scene &scene, bool playing, double now_s, const LightingData *li
         for (auto &entry : d_->textures) entry.second.recheck = true;
       d_->server.reset_lines(client);
       d_->pending_surfaces = true;
+      d_->lighting_dirty = true;
+      if (peer) return admission;
       if (defer) announcements.emplace_back(client, line);
       else d_->server.send_to(client, line);
-      d_->lighting_dirty = true;
     }
+    return admission;
   };
   d_->volume_scene_key.reset();
   d_->late_volumes.clear();
   for (int client : fresh)
     d_->volume_routes[client] = {artist126::probes::volume_route(d_->server.client_hello(client)), {}};
   for (int client : ready) {
-    negotiate(client);
+    if (negotiate(client) == Admission::Stop) {
+      // The transport has no per-client revoke once ready. Stop before broadcasting again.
+      stop();
+      Log::warn("Live Link stopped. A late pairing request did not match the local project.");
+      return;
+    }
     auto &peer = d_->volume_routes.at(client);
     if (peer.route == Impl::VolumeRoute::PendingHello)
       peer.route = artist126::probes::volume_route(d_->server.client_hello(client));
@@ -3700,6 +3920,19 @@ void Link::tick(Scene &scene, bool playing, double now_s, const LightingData *li
   d_->source = &scene;
   d_->indexed = false;
   d_->negotiate_revisions(ready);
+  // A late offer on an already ready connection must get its binding before
+  // comparison can send any revision, descriptor or root operation.
+  std::vector<int> late;
+  for (int id : ready) {
+    auto peer = d_->paired.find(id);
+    if (!d_->editing && peer != d_->paired.end() && (d_->introductions.count(id) || peer->second.replay))
+      late.push_back(id);
+  }
+  if (!late.empty()) {
+    d_->sync(scene, late);
+    for (auto &entry : d_->textures) entry.second.recheck = true;
+    d_->indexed = false;
+  }
   if (d_->sessions.resume_descriptors()) d_->pending_surfaces = d_->lighting_dirty = true;
   d_->collect_lighting = d_->sessions.wants_lighting();
   d_->lighting_owners.clear();
@@ -3726,7 +3959,7 @@ void Link::tick(Scene &scene, bool playing, double now_s, const LightingData *li
   for (auto &entry : d_->senders)
     scene_changed |= entry.second.volumes.scene(scene_identity ? scene_identity : scene.serial);
   d_->mesh_event = mesh_event;
-  const bool compare = any && (!d_->late_volumes.empty() || (d_->lighting_dirty && d_->collect_lighting) ||
+  const bool compare = any && (!late.empty() || !d_->late_volumes.empty() || (d_->lighting_dirty && d_->collect_lighting) ||
       d_->released || mesh_event != mesh126::Event::Edit || scene_changed || !fresh.empty() ||
       now_s - d_->last_compare >= d_->interval);
   auto changes = [&] {
@@ -3736,19 +3969,34 @@ void Link::tick(Scene &scene, bool playing, double now_s, const LightingData *li
   const auto before = changes();
   if (compare) {
     d_->compare(scene, now_s);
+    if (d_->root_failed) {
+      stop();
+      Log::warn("Live Link stopped. Could not reserve a removal or restore. Verify revision storage.");
+      return;
+    }
     d_->released = 0;
   }
   if (!fresh.empty()) {
     // Respect an offered material policy during sync, preserving the legacy handshake order.
     // A silent client still receives legacy data and a late hello is observed next tick.
-    for (int client : fresh) negotiate(client, true);
+    fresh.erase(std::remove_if(fresh.begin(), fresh.end(), [&](int client) {
+      const auto decision = negotiate(client, true);
+      if (decision != Admission::Refuse && decision != Admission::Wait) return false;
+      d_->volume_routes.erase(client);
+      if (decision == Admission::Wait) d_->waiting_pairs.push_back(client);
+      else Log::warn("Live Link project pairing refused. Verify the local pairing code and reconnect.");
+      return true;
+    }), fresh.end());
+  }
+  if (!fresh.empty()) {
     d_->collect_lighting = true;
     auto recipients = ready;
     recipients.insert(recipients.end(), fresh.begin(), fresh.end());
     d_->negotiate_revisions(recipients);
     d_->sync(scene, fresh);
     d_->indexed = false;  // Sync may have introduced additional texture keys.
-    for (const auto &[client, line] : announcements) d_->server.send_to(client, line);
+    for (const auto &[client, line] : announcements)
+      if (d_->sessions.binding(client)) d_->server.send_to(client, line);
     // Wait for the session offer before deciding who may receive a legacy PNG.
     for (auto &[name, ts] : d_->textures) {
       if (!ts.live) continue;
@@ -3774,6 +4022,7 @@ void Link::tick(Scene &scene, bool playing, double now_s, const LightingData *li
     d_->lighting_owners.clear();
   }
   if (compare || !fresh.empty()) d_->send_surfaces();
+  if (!d_->paired.empty()) d_->inventory(scene);
   d_->sessions.update(d_->server, scene, lighting, playing, compare || !fresh.empty());
   d_->indexed = false;  // The session may have applied a material edit.
   d_->pump_transport(frame_ms, headroom);

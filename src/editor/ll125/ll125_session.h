@@ -49,6 +49,7 @@ class Sessions {
                 const std::function<std::string(bool)> &fields, const std::function<void(int)> &before = {},
                 bool alpha = false);
   std::string observe(int client, const std::string &hello, const std::string &scene);
+  void legacy_project(int client);
   bool allows(int client, const Binding &binding, const std::string &feature, int version) const;
   const Binding *binding(int client) const;
   bool push(int client, const Binding &binding, const std::string &feature, int version,

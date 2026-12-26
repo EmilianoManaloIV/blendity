@@ -514,7 +514,8 @@ bool Editor::recovery_current() {
       !version_control_save_blocked() && livelink_ && livelink_->running() &&
       ws.project == project_root_ && ws.path == scene_->path && ws.generation == scene_ident_ &&
       r.generation == scene_ident_ && ws.active < ws.apps.size() &&
-      livelink_->recovery_ready(r.manifest.client, scene_ident_, ws.token) &&
+      livelink_->recovery_ready(r.manifest.client, scene_ident_, ws.token,
+                                r.manifest.inventory.project, r.manifest.inventory.branch) &&
       r.policy == artist_project_.get(Scope::Project, "", "deletion") &&
       r.days == artist_project_.get(Scope::Project, "", "retention_days")) {
     if (r.manifest.accepts(livelink_->sessions().status(), ws.token, ws.apps[ws.active])) return true;
@@ -551,6 +552,33 @@ void Editor::draw_recovery(ui::Layout &lay) {
   using artist126::settings::Scope;
   auto &u = ui_;
   const auto policy = artist_project_.get(Scope::Project, "", "deletion");
+  if (!livelink_workspace_.token.empty() && livelink_ && livelink_->running() && u.clipboard_set) {
+    if (u.button(lay.row(), "Enable Pairing and Copy Code")) {
+      const auto code = livelink_->enable_pairing();
+      if (code.empty()) livelink_error_ = "Save the project scene and verify its branch before pairing.";
+      else {
+        u.clipboard_set(code);
+        livelink_note_ = "Paste the code in the destination project and reconnect.";
+        livelink_error_.clear();
+      }
+    }
+    u.tooltip("Enable project sync for this scene until Live Link stops. Pair only trusted projects.");
+  }
+  if (livelink_ && active_object() && livelink_workspace_.active < livelink_workspace_.apps.size()) {
+    const auto &ws = livelink_workspace_;
+    for (const auto &peer : livelink_->sessions().status()) {
+      if (peer.paused || peer_app(peer) != to_lower(ws.apps[ws.active]) ||
+          !livelink_->sessions().allows(peer.client, peer.binding, "recovery126", 1)) continue;
+      u.push_id(peer.binding.session.c_str());
+      const auto label = "Restore Selected in " + peer.binding.peer;
+      if (u.button(lay.row(), label.c_str())) {
+        const bool sent = livelink_->restore_linked(peer.client, peer.binding.session, scene_ident_, active_object()->id);
+        livelink_note_ = sent ? "Restore requested. Check the destination." : "Pair again before restoring.";
+      }
+      u.tooltip("Ask this paired destination to restore the selected linked object after reconnecting.");
+      u.pop_id();
+    }
+  }
   u.label(lay.row(), "When deleted in a destination", u.theme.text_dim);
   auto choose = [&](const char *value, const char *label, const char *hint) {
     const Recti button = lay.row();
@@ -623,6 +651,12 @@ void Editor::livelink_tick() {
   livelink_workspace_.scope(project_root_, scene_->path, scene_ident_);
   livelink_->revision_context(fs::join(fs::parent(prefs_path_), "ll126-revisions"), project_root_,
                               scene_->path, livelink_workspace_.token, scene_ident_);
+  livelink_->destination_policy(artist_project_.get(artist126::settings::Scope::Project, "", "deletion"));
+  if (!livelink_->running()) {
+    livelink_stop();
+    livelink_note_ = "Scene or sync policy changed. Restart Live Link and pair again.";
+    return;
+  }
   bind_editor(livelink_->sessions(), this, fs::join(fs::parent(prefs_path_), "ll125-receipts"));
   using MeshEvent = artist126::mesh::Event;
   MeshEvent event = link_history_;
@@ -657,6 +691,11 @@ void Editor::livelink_tick() {
   livelink_->tick(*scene_, playing_, clock_now(),
       scene_->lighting.baked_gi && !lighting_from_unity_ ? &lighting_data_ : nullptr, scene_ident_, livelink_workspace_.token, event,
       [this](uint64_t id) { return linked_lighting_transfer(id); });
+  if (!livelink_->running()) {
+    livelink_stop();
+    livelink_note_ = "Sync stopped. Check pairing, the saved scene and revision storage.";
+    return;
+  }
   if (recovery_current() && recovery_->verified->load()) {
     auto &r = *recovery_;
     if (const auto event = r.manifest.removal())
@@ -865,6 +904,7 @@ void Editor::draw_livelink_window(const Recti &r) {
   draw_livelink_workspace(lay, r.y - off);
   lay.space(u.px(4));
   if (!livelink_ || !livelink_->running()) {
+    if (!livelink_note_.empty()) u.label(lay.row(), livelink_note_, u.theme.accent);
     u.label(lay.row(), "Off. Start it, and the bridges (Blender, Unity, Godot, Unreal) connect by themselves.", u.theme.text_dim);
     u.label(lay.row(), "The protocol is docs/LIVELINK.md: one way, lines of JSON and glTF binaries.", u.theme.text_dim);
     finish();
