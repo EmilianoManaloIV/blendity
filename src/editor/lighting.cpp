@@ -363,6 +363,7 @@ void Editor::load_lighting_data() {
   light_volume_bakes_.clear();  // (round 398: the scene's, loaded below)
   reflection_probe_bakes_.clear(), reflection_probe_maps_.clear(), reflection_probe_bakes_dirty_ = false, reflection_probe_gen_++;  // (review 401: never the last scene's)
   light_volume_bakes_dirty_ = false;
+  linked_volumes_.clear();
   linked_reflections_.clear();
   linked_groups_.clear();
   probes_ = ProbeVolumeData{};
@@ -690,6 +691,12 @@ void Editor::bake_start(uint64_t probe_only) {
   job->indirect_samples = ls.indirect_samples, job->bounces = ls.bounces, job->indirect_intensity = ls.indirect_intensity;
   part(3);
   if (!probe_only) bake_gather_volumes(*job);
+  for (const auto &volume : job->volumes) {
+    auto *g = scene_->find(volume.id);
+    if (!g) continue;
+    if (auto start = artist126::probes::begin_light_volume_bake(*g, job->key))
+      job->volume_starts.emplace(volume.id, *start);
+  }
   bake_gather_reflection_probes(*job);
   if (!job->probes.empty()) {
     const uint64_t key = probe_only ? job->key : lightmap_scene_key(true);
@@ -863,6 +870,13 @@ void Editor::bake_job_run(BakeJob &j) {
   j.progress.store(-1.0f);
   bake_volumes_on_worker(j);  // (round 398: the Light Volumes Blendity bakes)
   if (j.cancel.load()) return;
+  for (const auto &[id, start] : j.volume_starts) {
+    if (j.cancel.load()) return;
+    auto found = j.volume_bakes.find(id);
+    if (found == j.volume_bakes.end()) continue;
+    if (auto proof = artist126::probes::finish_light_volume_bake(start, found->second))
+      j.volume_proofs.emplace(id, std::move(*proof));
+  }
   phase_done(2);
   j.phase.store(3);
   capture_reflections();  // (round 401: the Reflection Probes, their six faces each)
@@ -911,6 +925,7 @@ void Editor::bake_clear() {
   reflection_probe_bakes_.clear(), reflection_probe_bakes_changed();  // (round 401)
   lighting_data_ = LightingData{};
   lighting_from_unity_ = false;  // (round 400)
+  linked_volumes_.clear();
   linked_reflections_.clear();
   linked_groups_.clear();
   edit_epoch::bump();
@@ -1113,6 +1128,9 @@ void Editor::bake_job_land(BakeJob &j) {
     for (auto &kv : j.probe_bakes) reflection_probe_bakes_[kv.first] = std::move(kv.second);
     land_reflection_probe_maps(j.probe_maps);
   }
+  // Cancelled local jobs may retain completed previews but never authorize replacement transfers.
+  if (!cancelled) linked_volumes_ = std::move(j.volume_proofs);
+  else for (const auto &entry : j.volume_bakes) linked_volumes_.erase(entry.first);
   bool volumes_changed = !j.volume_bakes.empty();
   for (auto &kv : j.volume_bakes) light_volume_bakes_[kv.first] = std::move(kv.second);
   if (!cancelled)
