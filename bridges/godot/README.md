@@ -101,3 +101,9 @@ Sync clears linked memberships before rebuilding them. Missing triggers or a
 changed source retire the affected group. Sync again after repairing the source.
 Run `godot --headless --path bridges/godot --script res://volume_editor_test.gd`
 in a scratch project. Expect one stale-source warning and zero failures.
+
+## Keep local work through a mesh update
+
+Set a surface override on the linked MeshInstance3D using a local material. Save the scene before closing Godot. When the same scene reconnects, the bridge restores the override by Blendity material slot, even when an empty slot temporarily drops out of the mesh. Older saved scenes use surface order until the first updated mesh arrives. Keep the same slot numbers in Blendity to retain those assignments.
+
+A mesh can arrive after the scene hierarchy. Wait for it before checking UVs, tangents or mesh collision. An invalid replacement leaves the last accepted live mesh intact. If the source deletes a linked object, local children move to the Live Link root. Local nodes under a generated physics body stay with that body while the bridge removes its generated shapes.

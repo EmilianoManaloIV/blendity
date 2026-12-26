@@ -8,8 +8,11 @@ extends RefCounted
 const Glb := preload("link_glb.gd")
 const ROOT_NAME := "Blendity Live Link"
 
+# GLB primitives omit empty slots. Persist the mapping and temporarily
+# unused local overrides on the instance, never on a shared mesh.
+const SURFACE_SLOTS := "blendity_surface_slots"
+const UNUSED_OVERRIDES := "blendity_unused_overrides"
 var mesh_assets = optional_module("mesh_assets")
-var local_surfaces := {}
 var static_owners := {}
 var managed_meshes := {}
 var volumes := preload("link_volumes.gd").new()
@@ -73,7 +76,7 @@ func _adopt(n: Node) -> void:
 		_adopt(c)
 
 
-func apply(j: Dictionary, bin: PackedByteArray) -> void:
+func apply(j: Dictionary, bin: PackedByteArray) -> bool:
 	var t := str(j.get("t", ""))
 	counts[t] = counts.get(t, 0) + 1
 	match t:
@@ -107,9 +110,9 @@ func apply(j: Dictionary, bin: PackedByteArray) -> void:
 		"delete":
 			_remove(int(j.get("id", 0)))
 		"mesh":
-			_on_mesh(j, bin)
+			return _on_mesh(j, bin)
 		"deform":
-			_on_deform(j, bin)
+			return _on_deform(j, bin)
 		"material":
 			_on_material(j)
 		"light":
@@ -136,6 +139,7 @@ func apply(j: Dictionary, bin: PackedByteArray) -> void:
 			_on_set(j)
 		"collider":
 			_on_collider(j)
+	return true
 
 
 ## After a batch of messages: the skins posed from their bones, once (review 378).
@@ -293,6 +297,7 @@ func _remove(id: int) -> void:
 	volumes.invalidate(id)
 	var n := _alive(id)
 	if n != null:
+		_retire_colliders(n, id)
 		_move_children(n, root, false)
 		for c in n.get_children():  # (children of a deleted parent wait at the root for their own delete)
 			if c.has_meta("blendity_id"):
@@ -305,7 +310,6 @@ func _remove(id: int) -> void:
 		n.get_parent().remove_child(n)
 		n.free()
 	objects.erase(id)
-	local_surfaces.erase(id)
 	static_owners.erase(id)
 	managed_meshes.erase(id)
 	kinds.erase(id)
@@ -320,62 +324,122 @@ func _remove(id: int) -> void:
 	collider_stale.erase(id)
 
 
-func _on_mesh(j: Dictionary, bin: PackedByteArray) -> void:
+static func _surface_slot(n: MeshInstance3D, index: int) -> int:
+	var mapping = n.get_meta(SURFACE_SLOTS, PackedInt32Array())
+	return mapping[index] if mapping is PackedInt32Array and index < mapping.size() else index
+
+
+static func _local_choices(n: MeshInstance3D) -> Dictionary:
+	var saved = n.get_meta(UNUSED_OVERRIDES, {})
+	var keep: Dictionary = saved.duplicate() if saved is Dictionary else {}
+	for index in n.get_surface_override_material_count():
+		var material := n.get_surface_override_material(index)
+		if material != null and not _managed_material(material):
+			keep[_surface_slot(n, index)] = material
+	return keep
+
+
+static func _restore_choices(n: MeshInstance3D, keep: Dictionary) -> void:
+	for index in n.get_surface_override_material_count():
+		var slot := _surface_slot(n, index)
+		if keep.get(slot) is Material:
+			n.set_surface_override_material(index, keep[slot])
+			keep.erase(slot)
+	if not keep.is_empty():
+		n.set_meta(UNUSED_OVERRIDES, keep)
+	elif n.has_meta(UNUSED_OVERRIDES):
+		n.remove_meta(UNUSED_OVERRIDES)
+
+
+func _replace_mesh(id: int, n: MeshInstance3D, fresh: ArrayMesh, mapping: PackedInt32Array) -> void:
+	var keep := _local_choices(n)
+	n.mesh = fresh
+	managed_meshes[id] = fresh
+	n.set_meta(SURFACE_SLOTS, mapping)
+	# Godot can retain old overrides by surface index after mesh assignment.
+	for index in n.get_surface_override_material_count():
+		n.set_surface_override_material(index, null)
+	_restore_choices(n, keep)
+	_assign_materials(id)
+
+
+func _on_mesh(j: Dictionary, bin: PackedByteArray) -> bool:
+	if not ac.integer(j.get("id"), 1, 9007199254740991):
+		return false
 	var id := int(j.get("id", 0))
 	var n := _alive(id)
 	if n == null or not (n is MeshInstance3D):
-		return  # (a mesh for an object already gone)
+		return false  # (a mesh for an object already gone)
 	var g := Glb.new()
 	if not g.read(bin):
-		return
+		return false
 	var shapes = j.get("shapes", [])
+	var skin = j.get("skin", {})
+	if not shapes is Array or not skin is Dictionary or not skin.get("joints", []) is Array:
+		return false
+	if j.has("shapes") and shapes.size() != g.targets.size():
+		return false
+	if j.has("skin") and skin.get("joints", []).size() != g.inverse_binds.size():
+		return false
+	if j.has("verts"):
+		if not ac.integer(j.verts, 1, 2147483647):
+			return false
+		for surface in g.vertex_of:
+			for vertex in surface:
+				if vertex >= j.verts:
+					return false
+	var fresh: ArrayMesh
 	if mesh_assets != null and not g.static_key.is_empty() and shapes.is_empty() and not j.has("skin"):
-		n.mesh = mesh_assets.acquire(g, bin)
+		fresh = mesh_assets.acquire(g, bin)
 	else:
-		n.mesh = g.build(shapes)
-	managed_meshes[id] = n.mesh
+		fresh = g.build(shapes)
+	if fresh == null or fresh.get_surface_count() != g.slots.size():
+		return false
 	meshes[id] = g
 	topology[id] = "%s/%s" % [str(j.get("topology", 0)), str(j.get("verts", 0))]
-	_assign_materials(id)
-	_set_skin(id, n, g, j.get("skin", {}))
+	_replace_mesh(id, n, fresh, g.slots)
+	_set_skin(id, n, g, skin)
 	_apply_weights(id)
 	if collider_msgs.has(id):
 		_on_collider(collider_msgs[id])  # (round 380: a Convex or Mesh collider is the mesh's)
+	return true
 
 
-func _on_deform(j: Dictionary, bin: PackedByteArray) -> void:
+func _on_deform(j: Dictionary, bin: PackedByteArray) -> bool:
+	if not ac.integer(j.get("id"), 1, 9007199254740991):
+		return false
+	if j.has("verts") and (not ac.integer(j.verts, 1, 2147483647) or bin.size() != int(j.verts) * 12):
+		return false
 	var id := int(j.get("id", 0))
 	var n := _alive(id)
 	if n == null or not meshes.has(id):
-		return
+		return false
 	if topology.get(id, "") != "%s/%s" % [str(j.get("topology", 0)), str(j.get("verts", 0))]:
-		return  # (a newer mesh is on its way; a deform follows it)
+		return false  # (a newer mesh is on its way; a deform follows it)
 	if skins.has(id) or (n is MeshInstance3D and n.mesh != null and n.mesh.get_blend_shape_count() > 0):
-		return  # (round 378: it moves by its skin and shapes itself)
+		return false  # (round 378: it moves by its skin and shapes itself)
 	var g = meshes[id]
 	if not g.deform(bin):
-		return
-	n.mesh = g.build()
-	_assign_materials(id)
+		return false
+	_replace_mesh(id, n, g.build(), g.slots)
 	_collider_deformed(id)  # (review 380: a convex or trimesh shape made again once it stands still)
+	return true
 
 
 func _assign_materials(id: int) -> void:
 	var n := _alive(id)
-	if n == null or not (n is MeshInstance3D) or n.mesh == null or not slots.has(id):
+	if not n is MeshInstance3D:
+		return
+	if n.mesh == null or not slots.has(id):
+		_lod_materials(id)
 		return
 	var keys: PackedInt32Array = slots[id]
-	var g = meshes.get(id)
 	for s in n.mesh.get_surface_count():
-		var slot: int = g.slots[s] if g != null and s < g.slots.size() else s
+		var slot := _surface_slot(n, s)
 		var key := keys[clampi(slot, 0, keys.size() - 1)] if keys.size() > 0 else 0
 		var old: Material = n.get_surface_override_material(s)
-		if local_surfaces.get(id, {}).has(s):
-			n.set_surface_override_material(s, local_surfaces[id][s])
-			continue
 		if old == null or _managed_material(old):
 			n.set_surface_override_material(s, materials.get(key))
-	local_surfaces.erase(id)
 	_lod_materials(id)  # (round 380: its levels wear the same)
 
 
@@ -848,6 +912,7 @@ func _on_lodmesh(j: Dictionary, bin: PackedByteArray) -> void:
 		_own(lv)
 	lv.name = "%s_LOD%d" % [n.name, level]
 	lv.mesh = g.build()
+	lv.set_meta(SURFACE_SLOTS, g.slots)
 	_lod_materials(id)
 	_lod_ranges(id)
 
@@ -887,10 +952,18 @@ func _lod_materials(id: int) -> void:
 	var n := _alive(id)
 	if not (n is MeshInstance3D):
 		return
+	# Levels can omit different empty slots and emit primitives in any order.
+	var saved = n.get_meta(UNUSED_OVERRIDES, {})
+	var by_slot: Dictionary = saved.duplicate() if saved is Dictionary else {}
+	for index in n.get_surface_override_material_count():
+		by_slot[_surface_slot(n, index)] = n.get_surface_override_material(index)
+	var keys: PackedInt32Array = slots.get(id, PackedInt32Array())
 	for c in n.get_children():
 		if c is MeshInstance3D and _has_role(c, "lod") and c.mesh != null:
-			for s in mini(c.mesh.get_surface_count(), n.get_surface_override_material_count()):
-				c.set_surface_override_material(s, n.get_surface_override_material(s))
+			for index in c.mesh.get_surface_count():
+				var slot := _surface_slot(c, index)
+				var fallback: Material = materials.get(keys[slot]) if slot >= 0 and slot < keys.size() else null
+				c.set_surface_override_material(index, by_slot.get(slot, fallback))
 
 
 ## Retire only shapes created by this bridge. Legacy holders had one generated shape.
@@ -1105,6 +1178,9 @@ func transfer_local(next, same_scene: bool) -> void:
 		var old := _alive(id)
 		if old == null:
 			continue
+		# Strip generated shapes before moving children. A body containing
+		# hand-authored children now follows the same path as a local body.
+		_retire_colliders(old, id)
 		var replacement: Node3D = next._alive(id) if same_scene else null
 		_move_children(old, replacement if replacement != null else next.root, replacement != null)
 		if not old is MeshInstance3D or not replacement is MeshInstance3D:
@@ -1112,14 +1188,10 @@ func transfer_local(next, same_scene: bool) -> void:
 		if old.material_override != null and not old.material_override.has_meta("blendity_atlas_preview"):
 			replacement.material_override = old.material_override
 		replacement.material_overlay = old.material_overlay
-		var keep: Dictionary = local_surfaces.get(id, {})
-		for index in old.get_surface_override_material_count():
-			var material: Material = old.get_surface_override_material(index)
-			if material != null and not _managed_material(material):
-				keep[index] = material
-		if not keep.is_empty():
-			next.local_surfaces[id] = keep
-			next._assign_materials(id)
+		# The worker can finish after sync_end. Preserve choices as metadata
+		# without lending stale geometry to the new session's physics.
+		_restore_choices(replacement, _local_choices(old))
+		next._assign_materials(id)
 
 
 func _move_children(source: Node, destination: Node, overrides := true) -> void:

@@ -370,6 +370,14 @@ static func _integer(value, minimum: int, maximum: int) -> bool:
 ## False means abandon the connection. Never replay the tail of a failed snapshot as deltas.
 func receive(j: Dictionary, bin: PackedByteArray) -> bool:
 	var t = j.get("t")
+	# Revisioned previews and controls are never ordinary scene updates.
+	# A skipped snapshot member would leave an incomplete replacement.
+	var legacy_feature := j.has("feature") and t != "ll125" and not str(t).begins_with("ll125_")
+	if j.has("revision126") or j.get("type") == "revision126" or t == "revision126" or legacy_feature:
+		if _stage != null or t == "sync":
+			_cancel_stage()
+			return false
+		return true
 	if t == "ll125" and j.has("ready"):
 		return _announce(j)
 	if t == "sync":
@@ -419,9 +427,14 @@ func receive(j: Dictionary, bin: PackedByteArray) -> bool:
 			return false
 	if t == "sync_end" and (_stage == null or target.objects.size() != _expected):
 		return false
-	if _stage == null and t in ["object","mesh","deform","transform","delete","light","world","texture","material"]:
+	if _stage == null and t in ["object","transform","delete","light","world","texture","material"]:
 		bulk.changed()
-	target.apply(j, bin)
+	if not target.apply(j, bin):
+		# Failed geometry cannot invalidate managed material revisions or
+		# replace the live scene with an incomplete staged snapshot.
+		return _stage == null or t == "deform"
+	if _stage == null and t in ["mesh", "deform"]:
+		bulk.changed()
 	if t == "mesh" and target.mesh_assets != null:
 		target.mesh_assets.ll125_applied(target, j)
 	if t == "sync_end":
