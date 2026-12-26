@@ -2,6 +2,7 @@
 #include "../test_common.h"
 #include "../../src/core/json.h"
 #include "../../src/core/net_server.h"
+#include "../../src/editor/livelink.h"
 #include "../../src/editor/ll125/ll125_asset_adapter.h"
 #include "../../src/editor/ll125/ll125_assets.h"
 #include "../../src/editor/ll125/ll125_delta.h"
@@ -79,6 +80,112 @@ bool creates_asset(const Delta &delta, Id id, const Asset &asset) {
     return created.id == id && created.asset.kind == asset.kind && created.asset.bytes == asset.bytes;
   });
 }
+
+MeshPtr checker_squares(bool mirrored, int count = 1) {
+  auto mesh = std::make_shared<Mesh>();
+  const Vec2 uvs[] = {{0, 0}, {1, 0}, {1, 1}, mirrored ? Vec2(1, 0) : Vec2(0, 1)};
+  for (int i = 0; i < count; ++i) {
+    const float x = 2.0f * i;
+    const uint32_t first = uint32_t(mesh->positions.size());
+    const uint32_t face[] = {first, first + 1, first + 2, first + 3};
+    mesh->positions.insert(mesh->positions.end(), {{x, 0, 0}, {x + 1, 0, 0}, {x + 1, 1, 0}, {x, 1, 0}});
+    mesh->add_face(face, 4, uvs);
+  }
+  return mesh;
+}
+
+GameObject &checker_prop(Scene &scene, const MeshPtr &mesh) {
+  auto &object = *scene.create("Checker square");
+  object.add<MeshFilter>()->mesh = mesh;
+  auto *renderer = object.add<MeshRenderer>();
+  renderer->materials = {std::make_shared<Material>()};
+  renderer->contribute_gi = true;
+  return object;
+}
+
+std::string checker_asset_glb(Scene &scene) {
+  using namespace bl::ll125;
+  const Binding binding{"peer", "checker", "s1"};
+  const Offer offer = parse_offer(R"({"t":"client","ll125":"1|peer|ready|assets=1,ack=1,transport=1"})");
+  const TransferLimits limits{1u << 20, 2, 1024};
+  TransferQueue tx(binding, limits), rx(binding, limits);
+  net::Server server;
+  AssetAdapter adapter;
+  for (int i = 0; i < 4 && !tx.depth(); ++i) adapter.tick(scene, nullptr, offer, binding, server, 1, &tx);
+  if (!tx.depth()) {
+    CHECK(!adapter.pending());
+    return {};
+  }
+  TransferChunk part;
+  std::string complete;
+  while (tx.peek(part)) {
+    const bool advanced = rx.receive(part, complete) && tx.advance(part);
+    CHECK(advanced);
+    if (!advanced) return {};
+  }
+  CHECK(!complete.empty() && !rx.depth());
+  const Json message = asset_json(complete);
+  CHECK(message["t"].str == "ll125_assets");
+  const auto &creates = message["body"]["create"].arr;
+  const auto geometry = std::find_if(creates.begin(), creates.end(), [](const Json &asset) {
+    return asset["kind"].str == "geometry";
+  });
+  CHECK(geometry != creates.end());
+  return geometry == creates.end() ? std::string{} : asset_unhex((*geometry)["hex"].str);
+}
+
+std::array<std::string, 2> checker_worker_glbs(Scene &scene, uint64_t owner, const LightingData &lighting) {
+  std::array<std::string, 2> glbs;
+  livelink::Link link;
+  CHECK(link.start(0));
+  if (!link.running()) return glbs;
+  link.set_interval_for_test(0);
+  net::LineClient client;
+  CHECK(client.connect(link.port()));
+  const bool sent = client.send(R"({"t":"client","app":"Unity","caps":["lightmaps"]})");
+  CHECK(sent);
+  if (!sent) return glbs;
+  for (int i = 1; i <= 200 && (glbs[0].empty() || glbs[1].empty()); ++i) {
+    link.tick(scene, false, i * 0.05, &lighting, 7, "checker");
+    link.wait_meshes_for_test();
+    std::string line, bin;
+    while (client.read(line, bin, 5)) {
+      const Json message = asset_json(line);
+      if (message["t"].str == "mesh" && message["id"].number() == double(owner))
+        glbs[message["lightmap"].str.empty() ? 0 : 1] = std::move(bin);
+    }
+  }
+  CHECK(!glbs[0].empty() && !glbs[1].empty());
+  return glbs;
+}
+
+struct CheckerGlb {
+  const std::string &bytes;
+  Json json;
+  size_t bin = 0;
+
+  explicit CheckerGlb(const std::string &data) : bytes(data) {
+    if (bytes.size() < 28 || bytes.compare(0, 4, "glTF") != 0) return;
+    uint32_t json_size = 0;
+    std::memcpy(&json_size, bytes.data() + 12, sizeof(json_size));
+    if (json_size > bytes.size() - 28) return;
+    json = asset_json(bytes.substr(20, json_size));
+    bin = 28 + size_t(json_size);
+  }
+
+  template<class T> std::vector<T> read(const Json &index, int component, const char *type) const {
+    if (!bin || index.type != Json::Num) return {};
+    const Json &accessor = json["accessors"][size_t(index.integer())];
+    if (accessor["componentType"].integer() != component || accessor["type"].str != type) return {};
+    const Json &view = json["bufferViews"][size_t(accessor["bufferView"].integer())];
+    const size_t offset = bin + size_t(view["byteOffset"].integer(0)) + size_t(accessor["byteOffset"].integer(0));
+    const size_t count = size_t(accessor["count"].integer(0));
+    if (!count || offset > bytes.size() || count > (bytes.size() - offset) / sizeof(T)) return {};
+    std::vector<T> out(count);
+    std::memcpy(out.data(), bytes.data() + offset, count * sizeof(T));
+    return out;
+  }
+};
 
 }  // namespace
 
@@ -818,5 +925,89 @@ void run_ll125_1073_tests() {
       CHECK(id > 0 && !generated.count(id));
     }
     CHECK(cache.commit());
+  });
+
+  test("1407: reusable, ordinary and baked Live Link geometry keeps mirrored checker tangent splits", [] {
+    constexpr uint32_t source_ids[] = {0, 2, 1, 0, 3, 2};
+    constexpr Vec2 chart[] = {{0.125f, 0.25f}, {0.625f, 0.25f}, {0.625f, 0.75f}, {0.125f, 0.75f}};
+    for (bool mirrored : {true, false}) {
+      Scene scene;
+      const auto mesh = checker_squares(mirrored);
+      const auto &object = checker_prop(scene, mesh);
+      LightingData lighting;
+      auto &page = lighting.pages.emplace_back();
+      page.width = page.height = 1;
+      page.texels.emplace_back(0.5f);
+      auto &entry = lighting.entries[object.id];
+      entry.hash = lightmap_content_hash(*mesh, object.world_matrix());
+      for (uint32_t corner : mesh->render_mesh().tri_corner) entry.tri_uv.push_back(chart[mesh->corner_verts[corner]]);
+      lighting.prepare_link_keys();
+
+      const std::string asset = checker_asset_glb(scene);
+      const auto worker = checker_worker_glbs(scene, object.id, lighting);
+      const size_t vertex_count = mirrored ? 6 : 4;
+      std::vector<uint32_t> base_indices;
+      std::vector<std::array<float, 4>> base_tangents;
+      for (const auto *bytes : {&worker[0], &asset, &worker[1]}) {
+        const CheckerGlb glb(*bytes);
+        const Json &primitives = glb.json["meshes"][0]["primitives"];
+        CHECK(primitives.size() == 1 && primitives[0]["extras"]["slot"].integer() == 0);
+        const auto &p = primitives[0];
+        const auto &attrs = p["attributes"];
+        const auto indices = glb.read<uint32_t>(p["indices"], 5125, "SCALAR");
+        const auto ids = glb.read<float>(attrs["_VERT"], 5126, "SCALAR");
+        const auto positions = glb.read<Vec3>(attrs["POSITION"], 5126, "VEC3");
+        const auto normals = glb.read<Vec3>(attrs["NORMAL"], 5126, "VEC3");
+        const auto uvs = glb.read<Vec2>(attrs["TEXCOORD_0"], 5126, "VEC2");
+        const auto tangents = glb.read<std::array<float, 4>>(attrs["TANGENT"], 5126, "VEC4");
+        const auto uv2 = glb.read<Vec2>(attrs["TEXCOORD_1"], 5126, "VEC2");
+        const bool supplemental = bytes == &worker[1];
+        CHECK(uv2.size() == (supplemental ? vertex_count : 0));
+        if (bytes == &worker[0]) {
+          base_indices = indices;
+          base_tangents = tangents;
+        } else {
+          CHECK(indices == base_indices);
+          CHECK(tangents == base_tangents);
+        }
+        const bool complete = indices.size() == std::size(source_ids) && ids.size() == vertex_count &&
+                              positions.size() == vertex_count && normals.size() == vertex_count &&
+                              uvs.size() == vertex_count && tangents.size() == vertex_count;
+        CHECK(complete);
+        if (!complete) continue;
+        CHECK(std::set<uint32_t>(indices.begin(), indices.end()).size() == vertex_count);
+        for (size_t i = 0; i < indices.size(); ++i) {
+          const uint32_t v = indices[i], source = source_ids[i];
+          CHECK(v < vertex_count);
+          if (v >= vertex_count) continue;
+          const Vec3 pos = mesh->positions[source];
+          CHECK(ids[v] == float(source));
+          CHECK(positions[v] == Vec3(-pos.x, pos.y, pos.z));
+          CHECK(normals[v] == Vec3(0, 0, 1));
+          const Vec2 uv = mesh->uvs[source];
+          CHECK(uvs[v].x == uv.x && uvs[v].y == 1.0f - uv.y);
+          const auto &tangent = tangents[v];
+          const Vec3 direction(tangent[0], tangent[1], tangent[2]);
+          CHECK_NEAR(length(direction), 1.0f, 0.00001f);
+          CHECK_NEAR(dot(direction, normals[v]), 0.0f, 0.00001f);
+          CHECK(tangent[3] == (mirrored && i >= 3 ? -1.0f : 1.0f));
+          if (supplemental && uv2.size() == vertex_count)
+            CHECK(uv2[v].x == chart[source].x && uv2[v].y == 1.0f - chart[source].y);
+        }
+      }
+    }
+  });
+
+  test("1407: reusable Live Link geometry keeps its payload and mesh eligibility limits", [] {
+    Scene scene;
+    auto &object = checker_prop(scene, checker_squares(false, 104));
+    CHECK(!checker_asset_glb(scene).empty());
+    // 624 mirrored vertices at 52 bytes each exceed 28 KiB before indices or headers.
+    object.mesh_filter()->mesh = checker_squares(true, 104);
+    CHECK(checker_asset_glb(scene).empty());
+    object.mesh_filter()->mesh = checker_squares(false);
+    auto &materials = object.mesh_renderer()->materials;
+    materials.resize(9, materials.front());
+    CHECK(checker_asset_glb(scene).empty());
   });
 }

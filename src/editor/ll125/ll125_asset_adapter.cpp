@@ -4,6 +4,7 @@
 #include "ll125_delta.h"
 #include "ll125_streaming.h"
 #include "ll125_textures.h"
+#include "../artist126/mesh/a126_mesh_channels.h"
 #include "../../core/json.h"
 #include "../../scene/export.h"
 #include "../../scene/scene.h"
@@ -88,6 +89,8 @@ bool capture(const Mesh &mesh, const MeshRenderer &renderer, assets::Instance &i
   item.name = "Static";
   item.mesh = &mesh;
   item.world = Mat4::identity();
+  // Match the mesh worker: opposite tangent signs split otherwise identical vertices.
+  item.link_tangents = artist126::mesh::triangle_tangents;
   auto glb = export_gltf({item}, opts, true, "", nullptr);
   if (glb.empty() || glb.size() > payload_limit) return false;
   size_t remaining = payload_limit - glb.size();
