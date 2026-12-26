@@ -7,6 +7,7 @@ import re
 import runpy
 import subprocess
 import sys
+import tempfile
 
 BASE = "439a18a37aaf1b1869e652c4be4fb89f9c56d363"
 SCENES = ("Northlight", "Freight", "Festival", "Mansion", "Mixed", "Outdoor landscape",
@@ -132,21 +133,134 @@ ROUTES = BAKE["ROUTES"]
 PRODUCERS = {"live": "input/1130", "bake": "input/1131", "profile": "input/1132"}
 
 
-def visual_status(cell):
-    eyes = cell["eyes"]
-    if set(eyes) != ({"Left", "Right"} if cell["scene"] == "vr" else {"Mono"}):
-        raise ValueError("incorrect eye inventory")
-    if any(eye.get("failures") or eye["status"] == "failed" for eye in eyes.values()):
-        return "failed"
-    if cell["status"] == "blocked" and all(
-            e["status"] == "blocked" and e.get("reason", "").startswith("[Errno 2]")
-            and "pair.json" in e["reason"] for e in eyes.values()):
-        return "unavailable"
-    for eye in eyes.values():
-        if (eye["status"] != "review" or not sha(eye["manifest"], 64)
-                or eye["failures"] != [] or not label(eye["revision"])):
+# Task 1126 gallery.py canonical plans. Re-pin if the shot schedule changes.
+GALLERY = {
+    "character": ((0, 60, 120, 180, 240, 300),
+                 "7b3d547fe31a807b7355a729c14cc96853d0c9e8d7a82b6e8af83b72f8b15eda"),
+    "festival": ((0, 503),
+                 "1464d5edf73a51ad3d543db1d2b712b95f8a8d3171bcbc608241d3cb0ada3375"),
+    "freight": ((0, 371),
+                 "af9d09e8fe9662034cc1e47af440566b5eca18b1650923c2008249160c6d353a"),
+    "mansion": ((0, 66),
+                 "bdea7a440f3db389a80277abab5a263faaf26766ee9c6aceee5ac968624ad97c"),
+    "mixed": ((0, 300),
+                 "f13067a5c47a13c350a3b95338d70bf120f044b4e25dd89b5513f9c995b2fd87"),
+    "night": ((0, 60, 120, 180, 240, 300),
+                 "d5c81da844b2af4fc77423eb3de9b54e6e33aaa2815e822646f95e57b2ae6b0b"),
+    "northlight": ((0, 123),
+                 "3abcebfa740e0d388d4f516bc5c1717ac222ac1279f9b525323ac8dd09ec0794"),
+    "outdoor": ((300, 360, 420),
+                 "a93efb018c41ea0174593db62c4adad78c82b13bf104edeb95364593eac8ac58"),
+    "underwater": ((0, 60, 120, 180, 240, 300, 360, 420, 480),
+                 "37764c4ec09cf37f43191d054faa388373f0bd68cb9f6b2c20e328bccd39277e"),
+    "vr": ((0, 60, 120, 180, 240, 300),
+                 "543814ca99d363f9d4437c616adb0e149bb034151b8543ee1c7265b4b4ea40e5"),
+}
+
+
+def load_collector():
+    # collect.py imports its sibling scripts and adds tools to sys.path.
+    original = sys.path[:]
+    try:
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "visual"))
+        import collect
+        return collect
+    finally:
+        sys.path[:] = original
+
+
+COLLECT = load_collector()
+
+
+def replay_eye(base, scene, profile, tick, eye, revision):
+    """Rebuild the manifest from the exact raw job, never writing into the bundle."""
+    gallery = base / "gallery"
+    folder = base / "raw" / scene / profile / str(tick) / eye
+    for path in (gallery / (scene + ".json"), gallery / (scene + ".scene"), folder):
+        if path.resolve() != path:
+            raise ValueError("redirected visual evidence")
+    for directory in (folder, folder / "native"):
+        if directory.is_dir() and any(item.resolve() != item for item in directory.iterdir()):
+            raise ValueError("redirected capture file")
+    if COLLECT.verify.digest(gallery / (scene + ".json")) != GALLERY[scene][1]:
+        raise ValueError("wrong gallery plan")
+    inputs, shots = COLLECT.schedule(gallery, scene)
+    observation = COLLECT.verify.read(folder / "observations.json")
+    if inputs["json"] != GALLERY[scene][1] or type(observation["shot"]["tick"]) is not int:
+        raise ValueError("changed plan or invalid shot clock")
+    live = base / "strict" if "live" in observation else None
+    options = {"wire": base / "wire"} if live and (base / "wire").exists() else {}
+    with tempfile.TemporaryDirectory() as scratch:
+        result = COLLECT.collect(folder, Path(scratch) / "pair", gallery, scene, profile,
+                                 revision, inputs, shots[tick][eye], eye, live, **options)
+    source = COLLECT.verify.digest(folder / "reference.json")
+    if observation["files"]["reference.json"] != source:
+        raise ValueError("changed source receipt")
+    return result, source
+
+
+def visual_status(cell, base, revision, receipts):
+    scene, profile = cell["scene"], cell["profile"]
+    frames = cell["frames"]
+    ticks = GALLERY[scene][0]
+    required = {"Left", "Right"} if scene == "vr" else {"Mono"}
+    if (set(cell) != {"scene", "profile", "status", "frames"} or not isinstance(frames, list)
+            or any(type(f["tick"]) is not int for f in frames)
+            or tuple(f["tick"] for f in frames) != ticks):
+        raise ValueError("incorrect gallery schedule")
+    states = set()
+    for frame in frames:
+        tick, eyes = frame["tick"], frame["eyes"]
+        if (set(frame) != {"tick", "eyes", "status"} or not isinstance(eyes, dict)
+                or set(eyes) != required):
+            raise ValueError("incorrect eye inventory")
+        for eye, result in eyes.items():
+            folder = base / "raw" / scene / profile / str(tick) / eye
+            if result["status"] == "blocked":
+                # Only a completely absent job may accompany a reviewed hardware exception.
+                reason = result.get("reason", "")
+                suffix = "/".join((scene, profile, str(tick), eye, "observations.json"))
+                normalized = reason.replace(r"\\", "/")
+                if (set(result) != {"status", "reason"} or folder.exists()
+                        or not reason.startswith("[Errno 2]")
+                        or not normalized.endswith(suffix + "'")):
+                    return "failed"
+                states.add("blocked")
+                continue
+            if (result["status"] != "review" or result["failures"] != [] or result["missing"] != []
+                    or result["calibrated"] is not True or result["route"] not in ("native", "imported")
+                    or not label(result["revision"]) or result["revision"] != result["run"]["revision"]
+                    or type(result["run"]["frame"]) is not int
+                    or type(result["run"]["time_us"]) is not int
+                    or result["run"]["frame"] != tick
+                    or result["run"]["time_us"] != round(tick * 1000000 / 60)):
+                return "failed"
+            actual, source = replay_eye(base, scene, profile, tick, eye, revision)
+            if json.dumps(actual, sort_keys=True, allow_nan=False) != json.dumps(
+                    result, sort_keys=True, allow_nan=False):
+                return "failed"
+            for digest in (source, result["manifest"]):
+                if not sha(digest, 64) or digest in receipts:
+                    raise ValueError("invalid or reused visual receipt")
+                receipts.add(digest)
+            states.add("review")
+        if frame["status"] != cell["status"] or COLLECT.visual.eye_status(eyes) != frame["status"]:
             return "failed"
-    return "pass" if cell["status"] == "review" else "failed"
+    if states == {"blocked"} and cell["status"] == "blocked":
+        return "unavailable"
+    return "pass" if states == {"review"} and cell["status"] == "review" else "failed"
+
+
+def visual_rows(doc, report, receipts):
+    if set(doc) != {"revision", "cells"} or not isinstance(doc["cells"], list):
+        raise ValueError("expected gallery collector report")
+    base = report.resolve().parent
+    for cell in doc["cells"]:
+        key = f'profile/{SCENE_IDS[cell["scene"]]}/{PROFILE_IDS[cell["profile"]]}'
+        try:
+            yield key, visual_status(cell, base, doc["revision"], receipts)
+        except COLLECT.ERRORS + (RuntimeError,) as exc:
+            raise ValueError(f"{key}: {exc}") from exc
 
 
 def bake_rows(report, digest, revision):
@@ -186,8 +300,8 @@ def reconcile_bake_refusals(doc, rows, errors):
             errors[key] = "exception contradicts 1131 warning or fallback"
 
 
-def producer_rows(group, doc, revision, report=None, digest=None):
-    if group != "profile" and doc["revision"] != revision:
+def producer_rows(group, doc, revision, report=None, digest=None, visual_receipts=None):
+    if doc["revision"] != revision:
         raise ValueError("stale producer revision")
     if group == "live":
         for cell in doc["cells"]:
@@ -196,8 +310,7 @@ def producer_rows(group, doc, revision, report=None, digest=None):
     elif group == "bake":
         yield from bake_rows(report, digest, revision)
     else:
-        for cell in doc:
-            yield f'profile/{SCENE_IDS[cell["scene"]]}/{PROFILE_IDS[cell["profile"]]}', visual_status(cell)
+        yield from visual_rows(doc, report, visual_receipts if visual_receipts is not None else set())
 
 
 def reconcile(rows, root, revision, errors):
@@ -208,12 +321,28 @@ def reconcile(rows, root, revision, errors):
             if source in errors:
                 raise ValueError("missing validated producer input")
             report = root / rows[source]["report"]
+            digest = rows[source]["sha256"]
             raw = report.read_bytes()
-            if group == "bake" and hashlib.sha256(raw).hexdigest() != rows[source]["sha256"]:
+            if group == "bake" and hashlib.sha256(raw).hexdigest() != digest:
                 raise ValueError("bake exception manifest digest mismatch")
+            if group == "profile" and hashlib.sha256(raw).hexdigest() != digest:
+                raise ValueError("changed visual report")
             doc = json.loads(raw, object_pairs_hook=unique, parse_constant=int)
             seen = set()
-            for key, status in producer_rows(group, doc, revision, report, rows[source]["sha256"]):
+            receipts = set()
+            if group == "profile":
+                # Review records cannot double as capture manifests or source receipts.
+                receipts.update(row["sha256"] for key, row in rows.items()
+                                if key not in errors and key not in expected)
+                raw_root = report.resolve().parent / "raw"
+                for key in expected - errors.keys():
+                    if (root / rows[key]["report"]).resolve().is_relative_to(raw_root):
+                        raise ValueError("raw capture used as review evidence")
+                    review = rows[key]["sha256"]
+                    if review in receipts:
+                        raise ValueError("reused visual review evidence")
+                    receipts.add(review)
+            for key, status in producer_rows(group, doc, revision, report, digest, receipts):
                 if key not in expected or key in seen:
                     raise ValueError("unexpected or duplicate producer cell " + key)
                 seen.add(key)

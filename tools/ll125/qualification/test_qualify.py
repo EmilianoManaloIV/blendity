@@ -7,12 +7,30 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import bake_fixture
 import qualify as q
 
 HEAD = "a" * 40
 LIVE = "live/Mansion/Unity"
+
+
+def replay_fixture(base, scene, profile, tick, eye, revision):
+    job = f"{scene}/{profile}/{tick}/{eye}".encode()
+    run = dict(frame=tick, revision="scene1", time_us=round(tick * 1000000 / 60))
+    return (dict(status="review", manifest=hashlib.sha256(job).hexdigest(), failures=[],
+                 missing=[], revision="scene1", pose=eye, calibrated=True, route="native", run=run),
+            hashlib.sha256(b"source" + job).hexdigest())
+
+
+def absent(cell):
+    cell["status"] = "blocked"
+    for frame in cell["frames"]:
+        frame["status"] = "blocked"
+        for eye in frame["eyes"]:
+            path = f'{cell["scene"]}/{cell["profile"]}/{frame["tick"]}/{eye}/observations.json'
+            frame["eyes"][eye] = dict(status="blocked", reason=f"[Errno 2] missing '{path}'")
 
 
 class Qualification(unittest.TestCase):
@@ -45,10 +63,22 @@ class Qualification(unittest.TestCase):
             if cell["status"] == "refused":
                 self.rows[f'bake/{cell["profile"]}/{cell["route"]}'].update(
                     status="unavailable", reason="probe", warning="unsupported", fallback="keep", approved_by="Hub")
-        self.visual = [dict(scene=scene, profile=profile, status="review", eyes={
-            eye: dict(status="review", manifest="f"*64, failures=[], revision="scene1")
-            for eye in (["Left", "Right"] if scene == "vr" else ["Mono"])})
-            for scene in q.SCENE_IDS for profile in q.PROFILE_IDS]
+        # Unit matrix isolates the raw collector. The subprocess below has no mocks.
+        mock = patch.object(q, "replay_eye", replay_fixture)
+        mock.start()
+        self.addCleanup(mock.stop)
+        self.visual = dict(revision=HEAD, cells=[])
+        for scene in q.SCENE_IDS:
+            ticks = q.GALLERY[scene][0]
+            for profile in q.PROFILE_IDS:
+                frames = [dict(tick=t, status="review", eyes={
+                    eye: replay_fixture(self.root, scene, profile, t, eye, HEAD)[0]
+                    for eye in (["Left", "Right"] if scene == "vr" else ["Mono"])})
+                    for t in ticks]
+                self.visual["cells"].append(dict(scene=scene, profile=profile,
+                                                 frames=frames, status="review"))
+                key = f"profile/{q.SCENE_IDS[scene]}/{q.PROFILE_IDS[profile]}"
+                self.rows[key].update(self.file(scene + profile))
         self.publish()
 
     def publish(self):
@@ -102,8 +132,8 @@ class Qualification(unittest.TestCase):
         self.rows[key].update(status="unavailable", reason="GPU", warning="unsupported", fallback="Lumen")
         self.assertIn(key, self.result()["errors"])
         self.rows[key].update(approved_by="Hub")
-        cell = next(c for c in self.visual if c["scene"] == "mansion" and c["profile"] == "UnrealPath")
-        cell.update(status="blocked", eyes={"Mono": dict(status="blocked", reason="[Errno 2] missing pair.json")})
+        cell = next(c for c in self.visual["cells"] if c["scene"] == "mansion" and c["profile"] == "UnrealPath")
+        absent(cell)
         self.publish()
         result = self.result()
         self.assertEqual(result["status"], "qualified")
@@ -114,7 +144,7 @@ class Qualification(unittest.TestCase):
         self.live["cells"][0]["status"] = "blocked"
         self.rows["bake/Unity/Built-in/color"].update(
             status="unavailable", reason="probe", warning="unsafe", fallback="keep", approved_by="Hub")
-        self.visual[0]["eyes"]["Mono"]["failures"] = ["sky"]
+        self.visual["cells"][0]["frames"][0]["eyes"]["Mono"]["failures"] = ["sky"]
         self.publish()
         result = self.result()
         self.assertEqual(set(result["errors"]), {
@@ -136,7 +166,7 @@ class Qualification(unittest.TestCase):
     def test_missing_measurements_and_bad_capture_cannot_be_waived(self):
         del self.bake["rows"][0]["observed"]
         self.bake["rows"][1]["observed"]["static_direct"][0] = 0
-        self.visual[0].update(status="blocked", eyes={"Mono": dict(status="blocked", reason="bad pose")})
+        self.visual["cells"][0]["frames"][0].update(status="blocked", eyes={"Mono": dict(status="blocked", reason="bad pose")})
         self.rows["profile/Northlight/Unity/Built-in"].update(
             status="unavailable", reason="device", warning="missing", fallback="keep", approved_by="Hub")
         self.publish()
@@ -146,7 +176,7 @@ class Qualification(unittest.TestCase):
     def test_duplicate_control_and_missing_eye(self):
         self.live["cells"].append(self.live["cells"][0])
         self.bake["kind"] = "control"
-        del self.visual[-1]["eyes"]["Right"]
+        del self.visual["cells"][-1]["frames"][-1]["eyes"]["Right"]
         self.publish()
         result = self.result()
         for group, source in q.PRODUCERS.items():
@@ -156,11 +186,19 @@ class Qualification(unittest.TestCase):
     def test_stale_and_incomplete_producers(self):
         self.live["revision"] = "e"*40
         self.bake["rows"].pop()
-        self.visual.pop()
+        self.visual["cells"].pop()
         self.publish()
         self.assertTrue(set(q.PRODUCERS.values()).issubset(self.result()["errors"]))
 
     def test_package_recovery_and_duplicate_keys_on_disk(self):
+        # Exercise actual CLI exception handling without manufacturing a capture pass.
+        for cell in self.visual["cells"]:
+            absent(cell)
+        for key, row in self.rows.items():
+            if key.startswith("profile/"):
+                row.update(status="unavailable", reason="device", warning="unsupported",
+                           fallback="keep", approved_by="Hub")
+        self.publish()
         path = self.root / "candidate.json"
         self.result()
         path.write_text(json.dumps(self.data))
