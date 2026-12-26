@@ -167,6 +167,24 @@ void test_a126_interface_access() {
     CHECK(fixture.key(KEY_ENTER).activated == "retry");
   });
 
+  test("1.2.6 accessibility: Lighting discloses Open Render and Enter activates it", [] {
+    using namespace platform;
+    AccessFixture fixture(Mode::Simple, ui::theme_named(ui::kThemeNames[0]), 1, 240,
+                          {{"render", "Open Render", "Inspect the camera output and render settings.", true}});
+    fixture.panel = "lighting";
+    fixture.frame();
+    CHECK(fixture.rect("Open Render").empty());
+    fixture.context.focus_first_in(fixture.rect("Show details"));
+    fixture.frame();
+    CHECK(fixture.key(KEY_ENTER).activated.empty());
+    fixture.frame();
+    CHECK(!fixture.rect("Open Render").empty());
+    fixture.context.focus_first_in(fixture.rect("Open Render"));
+    fixture.frame();
+    CHECK(fixture.context.focus_rect_for_test() == fixture.rect("Open Render"));
+    CHECK(fixture.key(KEY_ENTER).activated == "render");
+  });
+
   test("1.2.6 accessibility: material action IDs and saved preferences survive a dock resize", [] {
     using namespace platform;
     const std::string workspace = "test-workspace";

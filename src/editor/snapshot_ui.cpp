@@ -129,6 +129,8 @@ void Editor::run_blend_job(BlendJob &job, const std::string &blender, const std:
 
 /* import <file>.blend: Blender in the background (a toast meanwhile; at once headless). */
 bool Editor::import_blend(const std::string &path) {
+  if (version_control_mutating() || branch_ticket_)
+    return refuse("Finish the branch review before importing a .blend file.", "", ""), false;
   if (blend_job_) return refuse("Import .blend: Blender is still reading " + fs::filename(blend_job_->blend), "", ""), false;
   if (!fs::exists(path)) return Log::warn("Import .blend: no file %s", path.c_str()), false;
   std::string version;

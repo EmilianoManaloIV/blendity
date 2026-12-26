@@ -1,18 +1,170 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "editor.h"
 #include "version_control.h"
+#include "artist126/interface/a126_interface_access.h"
 #include "artist126/accounts/a126_accounts_auth.h"
 #include "editor_collaboration.h"
 
 #include <algorithm>
 #include <chrono>
+#include <fstream>
+#include <iomanip>
+#include <sstream>
+#include <utility>
+
+#ifdef _WIN32
+#  ifndef NOMINMAX
+#    define NOMINMAX
+#  endif
+#  include <windows.h>
+#else
+#  include <fcntl.h>
+#  include <sys/file.h>
+#  include <unistd.h>
+#endif
 
 namespace bl {
+
+// Keep a second editor from verifying the pre-checkout tree and removing the
+// review while Git is still writing. The OS releases ownership on process exit.
+class BranchReviewLock {
+ public:
+  explicit BranchReviewLock(const std::filesystem::path &file) {
+    auto path = file;
+    path += ".lock";
+#ifdef _WIN32
+    handle_ = CreateFileW(path.c_str(), DELETE, 0, nullptr, CREATE_NEW,
+                          FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
+#else
+    fd_ = ::open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
+    if (fd_ >= 0 && ::flock(fd_, LOCK_EX | LOCK_NB) != 0) {
+      ::close(fd_);
+      fd_ = -1;
+    }
+#endif
+  }
+  BranchReviewLock(const BranchReviewLock &) = delete;
+  BranchReviewLock &operator=(const BranchReviewLock &) = delete;
+#ifdef _WIN32
+  ~BranchReviewLock() { if (held()) CloseHandle(handle_); }
+  bool held() const { return handle_ != INVALID_HANDLE_VALUE; }
+ private:
+  HANDLE handle_;
+#else
+  ~BranchReviewLock() { if (held()) ::close(fd_); }
+  bool held() const { return fd_ >= 0; }
+ private:
+  int fd_;
+#endif
+};
+
 namespace {
 using Op = project_git::Operation;
 using Request = project_git::Request;
 using Result = project_git::Result;
 using State = VersionControlState;
+namespace br = artist126::branch;
+namespace stdfs = std::filesystem;
+constexpr size_t max_branch_review_bytes = 16 * 1024 * 1024;
+
+std::string branch_review_path(const std::string &prefs) {
+  return prefs.empty() ? std::string{} : prefs + ".branch-review";
+}
+
+bool lock_branch_review(State &s, const std::string &prefs) {
+  const auto path = branch_review_path(prefs);
+  if (!path.empty()) {
+    auto lock = std::make_shared<BranchReviewLock>(stdfs::u8path(path));
+    if (lock->held()) {
+      s.review_lock = std::move(lock);
+      return true;
+    }
+  }
+  s.notice = "Branch review busy or unavailable. Wait for other editors, then refresh.";
+  return false;
+}
+
+template<class Review> std::string branch_review_text(const Review &review) {
+  std::ostringstream out;
+  out << "blendity-branch-review-1\n" << std::quoted(review.root) << '\n'
+      << std::quoted(review.before) << '\n' << std::quoted(review.step_before) << '\n'
+      << std::quoted(review.source) << '\n' << std::quoted(review.target) << '\n'
+      << std::quoted(review.expected) << '\n'
+      << review.restart << ' ' << review.workspace << ' ' << review.saving << ' '
+      << review.scene_required << ' ' << review.port << '\n';
+  for (const auto *group : {&review.saved.additions, &review.saved.changes, &review.saved.deletions}) {
+    out << group->size() << '\n';
+    for (const auto &path : *group) out << std::quoted(path) << '\n';
+  }
+  return out.str();
+}
+
+bool load_branch_review_text(const std::string &path, std::string &bytes) {
+  std::error_code ec;
+  const auto size = stdfs::file_size(stdfs::u8path(path), ec);
+  return !ec && size > 0 && size <= max_branch_review_bytes &&
+         fs::read_prefix(path, static_cast<size_t>(size) + 1, bytes) && bytes.size() == size;
+}
+
+bool branch_review_digest(const std::string &value, size_t length) {
+  return value.size() == length && value.find_first_not_of("0123456789abcdef") == value.npos;
+}
+
+template<class Review> bool read_branch_review(std::istream &in, Review &review) {
+  std::string format;
+  in >> format >> std::quoted(review.root) >> std::quoted(review.before) >> std::quoted(review.step_before)
+     >> std::quoted(review.source) >> std::quoted(review.target) >> std::quoted(review.expected)
+     >> review.restart >> review.workspace >> review.saving >> review.scene_required >> review.port;
+  if (!in || format != "blendity-branch-review-1" || review.root.empty() ||
+      !branch_review_digest(review.before, 64) || !branch_review_digest(review.step_before, 64) ||
+      !branch_review_digest(review.source, 40) || !branch_review_digest(review.target, 40) ||
+      review.port < 0 || review.port > 65535) return false;
+  for (auto *group : {&review.saved.additions, &review.saved.changes, &review.saved.deletions}) {
+    size_t count;
+    if (!(in >> count) || count > 200000) return false;
+    for (size_t i = 0; i < count; ++i) {
+      std::string path;
+      if (!(in >> std::quoted(path)) || path.empty()) return false;
+      group->push_back(std::move(path));
+    }
+  }
+  in >> std::ws;
+  return in.eof();
+}
+
+bool branch_action(Op op) {
+  return op == Op::SwitchBranch || op == Op::CreateBranch || op == Op::MergeBranch;
+}
+
+br::AssetDelta workspace_edits(const State &s, bool reverse) {
+  br::AssetDelta delta;
+  for (const auto &e : s.entries) {
+    const bool added = e.index == '?' || e.index == 'A';
+    const bool deleted = e.index == 'D' || e.working_tree == 'D';
+    auto &paths = added == deleted ? delta.changes :
+                  added != reverse ? delta.additions : delta.deletions;
+    paths.push_back(e.path);
+  }
+  return delta;
+}
+
+void review_branch(State &s, Request req) {
+  s.start("Preview branch changes", false,
+          [req, run = s.git_execute](const std::atomic<bool> *cancel) {
+    auto preview = br::preview_action(req, run, cancel);
+    return [req, preview = std::move(preview)](State &s) mutable {
+      if (!preview.ok || s.cancelled.load() || s.snapshot != req.snapshot) {
+        s.notice = preview.error.empty() ? "Refresh before reviewing this branch." : preview.error;
+        return;
+      }
+      s.branch_preview = std::move(preview);
+      s.delta_page = 0;
+      s.pending = req;
+      s.pending->expected_branch_tip = s.branch_preview.target;
+      s.notice = "Review affected files before confirming.";
+    };
+  });
+}
 namespace visual = artist126::visualgit;
 namespace scopes = artist126::git;
 
@@ -90,7 +242,7 @@ bool workspace_action(Op op) {
 
 bool writes_tree(Op op) {
   return op == Op::PullFastForward || op == Op::PullMerge || op == Op::SwitchBranch ||
-         workspace_action(op) || op == Op::Resolve;
+         op == Op::MergeBranch || workspace_action(op) || op == Op::Resolve;
 }
 
 void accept_status(State &s, Result result) {
@@ -107,8 +259,10 @@ void accept_status(State &s, Result result) {
     s.excluded = std::move(keep);
   }
   s.inspected = true;
+  s.delta_ticket = 0;
   s.merge_pending = result.ok && result.merge_pending;
   s.snapshot = result.ok ? std::move(result.snapshot) : "";
+  s.checkout_snapshot = result.ok ? std::move(result.checkout_snapshot) : "";
   s.repository = result.ok && result.has_repository;
   s.has_origin = result.has_origin || !result.origin_url.empty();
   s.branches = std::move(result.branches);
@@ -129,10 +283,15 @@ void accept_status(State &s, Result result) {
   s.branch = std::move(result.branch);
   s.origin_url = std::move(result.origin_url);
   s.head_oid = std::move(result.head_oid);
+  if (result.ok && !s.branch.empty() && !s.head_oid.empty())
+    s.branch_picker.model.record_visit("refs/heads/" + s.branch);
   s.history_loaded = false;
   s.history.clear();
   s.history_selection.clear();
   s.history_page = 0;
+  s.history_more = false;
+  s.history_anchor.clear();
+  s.history_graph = {};
   s.files = State::Files::All;
   s.page = std::min(s.page, s.entries.empty() ? size_t(0) : (s.entries.size() - 1) / 12);
   const auto selected = std::find_if(s.entries.begin(), s.entries.end(), [&](const auto &e) { return e.path == s.selected; });
@@ -174,69 +333,6 @@ std::vector<std::string> history_details(const State &s) {
     return lines;
   }
   return {};
-}
-
-void draw_history_graph(ui::Context &u, State &s, Recti first_row, int row_step) {
-  const size_t first = s.history_page * history_page_size;
-  const size_t end = std::min(first + history_page_size, s.history.size());
-  const int graph_width = std::max(1, std::min(u.px(116), first_row.w / 3));
-  const uint32_t colors[]{Color::hex(0x71b7ff), Color::hex(0x67ca91), Color::hex(0xf2ad65),
-                          Color::hex(0xdba0fb), Color::hex(0xf684aa), Color::hex(0x68d7df)};
-  std::vector<std::string> lanes;
-  const auto lane_for = [&](const std::string &oid) {
-    auto lane = std::find(lanes.begin(), lanes.end(), oid);
-    if (lane != lanes.end()) return static_cast<size_t>(lane - lanes.begin());
-    lane = std::find(lanes.begin(), lanes.end(), std::string{});
-    if (lane == lanes.end()) { lanes.push_back(oid); return lanes.size() - 1; }
-    *lane = oid;
-    return static_cast<size_t>(lane - lanes.begin());
-  };
-  const auto x = [&](size_t lane) { return first_row.x + u.px(8) + static_cast<int>(lane) * u.px(10); };
-  std::map<std::string, size_t> positions;
-  for (size_t i = 0; i < s.history.size(); ++i) positions.emplace(s.history[i].oid, i);
-  for (size_t i = 0; i < end; ++i) {
-    const auto &commit = s.history[i];
-    const auto incoming = lanes;
-    const auto lane = lane_for(commit.oid);
-    lanes[lane].clear();
-    std::vector<size_t> outgoing;
-    std::vector<size_t> boundary;
-    for (const auto &parent : commit.parents) {
-      const auto parent_position = positions.find(parent);
-      if (parent_position != positions.end() && parent_position->second > i) outgoing.push_back(lane_for(parent));
-      else { boundary.push_back(lane_for(parent)); }
-    }
-    for (auto n : boundary) lanes[n].clear();
-    if (i < first) continue;
-    Recti row = first_row;
-    row.y += static_cast<int>(i - first) * row_step;
-    const int mid = row.y + row_step / 2;
-    u.canvas.push_clip({row.x, row.y, graph_width, row_step});
-    for (size_t n = 0; n < incoming.size(); ++n) {
-      if (incoming[n].empty()) continue;
-      u.canvas.line(x(n), row.y, x(n), n == lane ? mid : row.y + row_step, colors[n % 6], u.px(2));
-    }
-    for (auto parent : outgoing)
-      u.canvas.line(x(lane), mid, x(parent), row.y + row_step, colors[parent % 6], u.px(2));
-    for (auto parent : boundary)
-      u.canvas.line(x(lane), mid, x(parent), row.y + row_step - u.px(3), colors[parent % 6], u.px(2));
-    u.canvas.fill_circle(x(lane), mid, u.px(commit.parents.size() > 1 ? 5 : 4), colors[lane % 6]);
-    u.canvas.pop_clip();
-    row.x += graph_width;
-    row.w = std::max(1, row.w - graph_width);
-    const auto refs = ref_labels(commit);
-    const auto clipped = [&](size_t n) { return x(n) + u.px(5) >= first_row.x + graph_width; };
-    bool overflow = clipped(lane) || std::any_of(outgoing.begin(), outgoing.end(), clipped) ||
-                    std::any_of(boundary.begin(), boundary.end(), clipped);
-    for (size_t n = 0; !overflow && n < incoming.size(); ++n)
-      overflow = !incoming[n].empty() && clipped(n);
-    const auto title = commit.oid.substr(0, 12) + (overflow ? "  [more lanes]  " : "  ") +
-                       (refs.empty() ? "" : "[" + refs + "]  ") + display(commit.subject);
-    u.push_id(commit.oid.c_str());
-    if (u.button(row, title, commit.oid == s.history_selection)) s.history_selection = commit.oid;
-    u.tooltip(title);
-    u.pop_id();
-  }
 }
 
 std::vector<std::string> version_rows(const Result &result) {
@@ -369,9 +465,25 @@ void run_git(State &s, Request request, std::string label, bool thumbnail_only =
         return;
       }
       if (op == Op::HistoryGraph) {
+        if (request.history_offset) {
+          if (!result.ok) {
+            if (result.stale) s.history_more = false;
+            return;
+          }
+          if (request.history_offset != s.history.size() || result.history_anchor != s.history_anchor) return;
+          s.history_graph.append(result.history);
+          for (auto &commit : result.history) s.history.push_back(std::move(commit));
+          s.history_more = result.history_more;
+          if (request.history_offset < s.history.size()) ++s.history_page;
+          return;
+        }
         s.history_loaded = result.ok;
         s.history_limited = result.history_limited;
+        s.history_more = result.ok && result.history_more;
+        s.history_anchor = std::move(result.history_anchor);
         s.history = result.ok ? std::move(result.history) : std::vector<project_git::HistoryCommit>{};
+        s.history_graph = {};
+        s.history_graph.append(s.history);
         s.history_page = 0;
         const auto selected = std::find_if(s.history.begin(), s.history.end(), [&](const auto &commit) {
           return commit.oid == s.history_selection;
@@ -386,6 +498,9 @@ void run_git(State &s, Request request, std::string label, bool thumbnail_only =
         s.history.clear();
         s.history_selection.clear();
         s.history_page = 0;
+        s.history_more = false;
+        s.history_anchor.clear();
+        s.history_graph = {};
         if (op == Op::Commit && result.ok) { s.message.clear(); s.excluded.clear(); }
         if (fresh) {
           const bool both_failed = !result.ok && !fresh->ok;
@@ -401,6 +516,70 @@ void run_git(State &s, Request request, std::string label, bool thumbnail_only =
 }
 
 }  // namespace
+
+bool Editor::write_branch_review(const BranchReview &review, bool continuing) {
+  const auto file = branch_review_path(prefs_path_);
+  if (file.empty()) return false;
+  const auto bytes = branch_review_text(review);
+  if (bytes.size() > max_branch_review_bytes) return false;
+  for (const auto *group : {&review.saved.additions, &review.saved.changes, &review.saved.deletions}) {
+    if (group->size() > 200000) return false;
+  }
+  if (continuing) {
+    std::string prior;
+    if (!load_branch_review_text(file, prior) || prior != branch_review_text(branch_review_)) return false;
+  }
+  const auto path = stdfs::u8path(file);
+  const auto unique = std::chrono::steady_clock::now().time_since_epoch().count();
+  const auto staging = stdfs::u8path(file + ".stage-" + std::to_string(unique));
+  const auto temporary = staging / "review";
+  std::error_code ec;
+  if (!stdfs::create_directory(staging, ec)) return false;
+  std::ofstream out(temporary, std::ios::binary);
+  out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+  out.close();
+  bool installed = false;
+  if (out) {
+    if (continuing) stdfs::rename(temporary, path, ec);
+    else stdfs::create_hard_link(temporary, path, ec);  // Never replace another editor's paused review.
+    installed = !ec;
+  }
+  stdfs::remove(temporary, ec);
+  stdfs::remove(staging, ec);
+  return installed;
+}
+
+void Editor::restore_branch_review() {
+  if (branch_ticket_ || prefs_path_.empty()) return;
+  const auto path = branch_review_path(prefs_path_);
+  std::error_code ec;
+  if (!stdfs::exists(stdfs::u8path(path), ec) && !ec) return;
+  branch_ticket_ = branch_gate_.begin();
+  branch_gate_.drained(branch_ticket_);
+  std::string bytes;
+  BranchReview review;
+  if (load_branch_review_text(path, bytes)) {
+    std::istringstream input(bytes);
+    if (read_branch_review(input, review)) {
+      branch_review_ = std::move(review);
+      auto &state = version_control_state();
+      state.branch_preview.ok = true;
+      state.notice = "Live Link paused. Review the saved checkout before syncing.";
+      return;
+    }
+  }
+  branch_gate_.fail(branch_ticket_);
+  version_control_state().notice =
+      "Live Link paused because the saved branch review could not be read. Inspect " + path;
+}
+
+bool Editor::clear_branch_review() {
+  const auto file = branch_review_path(prefs_path_);
+  std::string current;
+  if (!load_branch_review_text(file, current) || current != branch_review_text(branch_review_)) return false;
+  std::error_code ec;
+  return stdfs::remove(stdfs::u8path(file), ec) && !ec;
+}
 
 VersionControlState::~VersionControlState() {
   cancel();
@@ -473,6 +652,10 @@ VersionControlState &Editor::version_control_state() {
       };
     }
     if (version_control_->root.empty()) version_control_->notice = "The project directory is unavailable.";
+    else if (branch_ticket_ && version_control_->root == branch_review_.root)
+      version_control_->branch_preview.ok = true;
+    else if (branch_ticket_ && !branch_review_.root.empty())
+      version_control_->notice = "Live Link paused for a branch review in " + branch_review_.root;
   }
   return *version_control_;
 }
@@ -493,6 +676,39 @@ void Editor::version_control_poll() {
     return;
   }
   if (!s.busy() || ready) s.poll(true);
+  if (s.resume_ticket) {
+    const auto ticket = std::exchange(s.resume_ticket, 0);
+    if (ticket == branch_ticket_ && s.resume_scene == scene_ident_ && branch_review_.root == s.root && s.review_path.empty() &&
+        !scene_dirty_ && !pending_change_ && !playing_ && !file_jobs_running() && !blend_job_ &&
+        (!branch_review_.scene_required || (scene_ && !scene_->path.empty()))) {
+      const auto gate = branch_gate_.state();
+      const bool original = s.resume_original && s.checkout_snapshot == branch_review_.before;
+
+      const bool saved = s.resume_saved && s.checkout_snapshot == branch_review_.step_before &&
+                         s.checkout_snapshot != branch_review_.before && s.entries.empty();
+      const bool ready_sync = !s.resume_original && (!s.resume_saved || saved) &&
+          (gate == br::State::AwaitingSync || ((branch_review_.workspace || saved) && gate == br::State::Checkout));
+      if ((original && gate != br::State::Live) || ready_sync) {
+        if (!clear_branch_review()) {
+          s.notice = "Could not clear the saved branch review. Live Link remains paused.";
+        } else {
+          if (original) {
+            branch_gate_.fail(ticket);
+            branch_gate_.rollback(ticket, true);
+          } else {
+            if (gate == br::State::Checkout) branch_gate_.ready(ticket, {});
+            branch_gate_.sync(ticket);
+          }
+          branch_ticket_ = 0;
+          const auto restart = branch_review_.restart;
+          const auto port = branch_review_.port;
+          branch_review_ = {};
+          s.notice = restart && !livelink_start(port) ? livelink_error_ : "Branch review complete.";
+        }
+      }
+    }
+  }
+  if (!s.busy()) s.review_lock.reset();
   if (s.review_scene != scene_ident_ || !scene_ || s.review_path != scene_->path) s.review_path.clear();
 }
 
@@ -577,15 +793,21 @@ void Editor::draw_version_control(const Recti &r) {
     u.label(row(head++), "Git may have changed " + display(fs::filename(s.review_path)), u.theme.text_bright);
     if (u.button(row(head++), "Reload Scene from Disk")) {
       const auto path = s.review_path;
-      if (!fs::exists(path)) s.notice = "The scene was deleted on disk. Keep the editor copy to save it again.";
+      if (!fs::exists(path)) s.notice = branch_ticket_ ?
+          "Scene deleted on disk. Open a saved scene from this branch before syncing." :
+          "The scene was deleted on disk. Keep the editor copy to save it again.";
       else defer([this, path, scene = s.review_scene] {
         if (version_control_ && scene_ident_ == scene && version_control_->review_path == path)
           open_scene_asked(path);
       });
     }
     u.tooltip("Open the version saved on disk and review any unsaved editor changes first.");
-    if (u.button(row(head++), "Keep Editor Copy for Next Save")) s.review_path.clear();
-    u.tooltip("Keep the current scene open so you can save it again.");
+    if (branch_ticket_) {
+      u.label(row(head++), "Reload or open a saved scene from this branch before syncing.");
+    } else {
+      if (u.button(row(head++), "Keep Editor Copy for Next Save")) s.review_path.clear();
+      u.tooltip("Keep the current scene open so you can save it again.");
+    }
   }
   Recti body{r.x, r.y + head*h, r.w, r.h - head*h};
   if (body.h <= 0) return;
@@ -595,6 +817,27 @@ void Editor::draw_version_control(const Recti &r) {
   }
   if (s.github) draw_version_control_github(body);
   else draw_version_control_git(body);
+}
+
+void Editor::refresh_branch_picker() {
+  auto &s = version_control_state();
+  Request request;
+  request.root = std::filesystem::u8path(s.root);
+  run_git(s, std::move(request), "Read branches");
+}
+
+void Editor::review_picker_branch(Op op, const std::string &name, bool remote) {
+  auto &s = version_control_state();
+  s.new_branch = name;
+  Request req;
+  req.operation = op;
+  req.root = std::filesystem::u8path(s.root);
+  req.snapshot = s.snapshot;
+  req.branch = name;
+  req.remote_branch = remote && op == Op::SwitchBranch;
+  s.confirmation = (op == Op::CreateBranch ? "Create branch - " :
+                    req.remote_branch ? "Track and switch to origin/" : "Switch branch - ") + display(name);
+  review_branch(s, std::move(req));
 }
 
 void Editor::draw_version_control_git(const Recti &r) {
@@ -616,14 +859,44 @@ void Editor::draw_version_control_git(const Recti &r) {
     run_git(s, make(Op::Status), "Refresh status");
     return;
   }
-  if (s.picker_open && s.repository && !s.pending && !s.setup) {
-    draw_branch_picker(r, [&](Op op, const std::string &name, bool remote) {
-      s.new_branch = name;
-      auto req = make(op);
-      req.remote_branch = remote && op == Op::SwitchBranch;
-      s.confirmation = (op == Op::CreateBranch ? "Create branch - " :
-                        req.remote_branch ? "Track and switch to origin/" : "Switch branch - ") + display(name);
-      s.pending = std::move(req);
+
+  const bool paused_saved = branch_ticket_ && branch_review_.root == s.root && branch_review_.saving &&
+                            !branch_review_.workspace && !s.checkout_snapshot.empty() && s.entries.empty() &&
+                            s.checkout_snapshot == branch_review_.step_before && s.checkout_snapshot != branch_review_.before;
+  const bool can_choose_branch = branch_review_.saving && (branch_review_.workspace || paused_saved);
+  if (branch_ticket_ && branch_review_.root == s.root && !s.setup && !s.pending) {
+    if (!can_choose_branch || !s.entries.empty()) s.picker_open = false;
+    if (branch_review_.workspace && s.delta_ticket != branch_ticket_ && !s.snapshot.empty() &&
+        !s.checkout_snapshot.empty() && s.checkout_snapshot != branch_review_.step_before &&
+        s.head_oid == branch_review_.target && s.branch == branch_review_.expected && s.review_path.empty() &&
+        s.conflicts.empty() && (!branch_review_.saving || s.entries.empty())) {
+      if (!branch_review_.saving) s.branch_preview.delta = workspace_edits(s, false);
+      s.delta_ticket = branch_ticket_;
+    }
+    if (!branch_review_.workspace && branch_gate_.state() == br::State::Checkout && s.review_path.empty() &&
+        !s.snapshot.empty() && !s.checkout_snapshot.empty() && s.head_oid == branch_review_.target && s.branch == branch_review_.expected && s.entries.empty() &&
+        s.checkout_snapshot != branch_review_.step_before && s.delta_ticket != branch_ticket_ && s.branch_preview.ok) {
+      s.branch_preview.ok = false;
+      s.start("Review checked-out files", false,
+              [req = make(Op::Status), source = branch_review_.source, ticket = branch_ticket_,
+               run = s.git_execute](const std::atomic<bool> *cancel) {
+        auto result = br::actual_delta(req, source, run, cancel);
+        return [ticket, result = std::move(result)](State &s) mutable {
+          s.notice = result.ok ? "Live Link paused. Review changes before syncing." : result.error;
+          s.branch_preview = std::move(result);
+          s.delta_page = 0;
+          s.delta_ticket = ticket;
+        };
+      });
+      return;
+    }
+    if (!branch_review_.workspace && branch_gate_.state() == br::State::Checkout && s.delta_ticket == branch_ticket_ && s.branch_preview.ok &&
+        s.branch_preview.source == branch_review_.source && s.branch_preview.target == branch_review_.target && s.review_path.empty())
+      branch_gate_.ready(branch_ticket_, s.branch_preview.delta);
+  }
+  if (s.picker_open && !s.picker_popup_open && s.repository && !s.pending && !s.setup) {
+    draw_branch_picker(r, [this](Op op, const std::string &name, bool remote) {
+      review_picker_branch(op, name, remote);
     });
     return;
   }
@@ -631,7 +904,7 @@ void Editor::draw_version_control_git(const Recti &r) {
   const auto commit_details = s.history_tab ? history_details(s) : std::vector<std::string>{};
   const bool reviewed_conflict = s.visual.reviewed_conflict(s.selected, s.snapshot);
   int rows = 6;
-  if (s.repository) rows += s.branches_tab ? 15 : 27 + static_cast<int>(std::min<size_t>(12, s.entries.size()));
+  if (s.repository) rows += s.branches_tab ? 17 : 27 + static_cast<int>(std::min<size_t>(12, s.entries.size()));
   rows += static_cast<int>(std::min<size_t>(12, s.details.size())) + 2;
   if (!s.visual.path.empty()) rows += 5;
   if (reviewed_conflict) rows += 2;
@@ -642,9 +915,11 @@ void Editor::draw_version_control_git(const Recti &r) {
   }
   if (s.pending) {
     rows = s.pending->operation == Op::ApplySetup ? 5 + static_cast<int>(s.setup_preview.size()) : 5;
+    if (branch_action(s.pending->operation)) rows += 16;
     if (!s.commit_scope.project_prefix.empty()) ++rows;
     if (s.pending->operation == Op::Commit) rows += 2 + static_cast<int>(s.merge_pending) + static_cast<int>(std::min<size_t>(12, s.commit_files.size()));
   }
+  if (branch_ticket_ && branch_review_.root == s.root) rows += 40;
   const int offset = u.begin_scroll(u.id(s.pending ? "vcs_confirm" : s.setup ? "vcs_setup" : s.history_tab ? "vcs_history" :
                                         s.branches_tab ? "vcs_sync" : "vcs_files"), r, rows*h);
   int y = r.y - offset;
@@ -655,22 +930,103 @@ void Editor::draw_version_control_git(const Recti &r) {
   };
   const auto label = [&](const std::string &text) { u.label(row(), text, u.theme.text); };
   const auto button = [&](const char *text, bool enabled = true, const char *why = "") {
-    const bool clicked = u.button_enabled(row(), text, enabled, why);
-    if (enabled) {
-      const std::string_view action(text);
-      if (action == "Refresh status") u.tooltip("Read the current branch, index and project files again.");
-      else if (action == "Initialize project repository") u.tooltip("Start a local history in this folder and ignore generated output.");
-      else if (action == "Push branch") u.tooltip("Review sending committed history to origin. Working files and staged changes are excluded.");
-      else if (action == "Commit staged") u.tooltip("Review the staged files for a local commit. No push is made.");
-      else if (action == "Confirm operation") u.tooltip(s.confirmation);
-      else if (action == "Cancel confirmation") u.tooltip("Return without starting the operation.");
-      else u.tooltip("Applies to this project. Changes to the checkout require confirmation.");
-    }
-    return clicked;
+    const auto rect = row();
+    // Disabled Git operations remain keyboard stops so the reason can be read.
+    if (!enabled) return u.button_enabled(rect, text, false, why);
+    const std::string action(text);
+    std::string help = "Applies to this project. Changes to the checkout require confirmation.";
+    if (action == "Refresh status") help = "Read the current branch, index and project files again.";
+    else if (action == "Initialize project repository") help = "Start a local history in this folder and ignore generated output.";
+    else if (action == "Push branch") help = "Review sending committed history to origin. Working files and staged changes are excluded.";
+    else if (action == "Commit staged") help = "Review the staged files for a local commit. No push is made.";
+    else if (action == "Confirm operation") help = s.confirmation;
+    else if (action == "Cancel confirmation") help = "Return without starting the operation.";
+    const std::string id = "git." + action + (action == "Confirm operation" ? "." + s.confirmation : "");
+    return artist126::ui126::draw_accessible_control(u, rect, {id, action, help, false, true});
   };
   const auto field = [&](const char *id, std::string &value, const char *hint) {
     u.text_field(u.id(id), row(), value, nullptr, hint);
   };
+  const auto show_delta = [&](const br::AssetDelta &d) {
+    label("Added " + std::to_string(d.additions.size()) + "   Edited " +
+          std::to_string(d.changes.size()) + "   Removed " + std::to_string(d.deletions.size()));
+    const auto total = d.additions.size() + d.changes.size() + d.deletions.size();
+    if (s.delta_page * 12 >= total) s.delta_page = 0;
+    const auto first = s.delta_page * 12;
+    size_t base = 0;
+    const auto group = [&](const char *prefix, const std::vector<std::string> &paths) {
+      for (size_t i = first > base ? first - base : 0; i < paths.size() && base + i < first + 12; ++i) {
+        label(prefix + display(paths[i]));
+        u.tooltip(paths[i]);
+      }
+      base += paths.size();
+    };
+    group("+ ", d.additions);
+    group("~ ", d.changes);
+    group("- ", d.deletions);
+    if (first && button("Previous changes")) --s.delta_page;
+    if (first + 12 < total && button("More changes")) ++s.delta_page;
+  };
+  if (branch_ticket_ && branch_review_.root == s.root && !s.setup && !s.pending &&
+      !(branch_review_.workspace && !branch_review_.saving && !s.conflicts.empty())) {
+    label("Live Link paused for branch review");
+    const bool reviewed = s.review_path.empty() && !scene_dirty_ && !pending_change_ &&
+                          (!branch_review_.scene_required || (scene_ && !scene_->path.empty())) &&
+                          !playing_ && !file_jobs_running() && !blend_job_ && !s.snapshot.empty() &&
+                          !s.checkout_snapshot.empty() && s.conflicts.empty() &&
+                          (s.entries.empty() || (branch_review_.workspace && !branch_review_.saving) ||
+                           s.checkout_snapshot == branch_review_.before);
+    const bool restored = reviewed && s.checkout_snapshot == branch_review_.before;
+
+    const bool ready = reviewed && (paused_saved ||
+                       ((branch_review_.workspace ? s.delta_ticket == branch_ticket_ :
+                         branch_gate_.state() == br::State::AwaitingSync) &&
+                        s.head_oid == branch_review_.target && s.branch == branch_review_.expected));
+    if (!paused_saved && (ready || restored) && branch_review_.saving && !branch_review_.workspace) {
+      label("Work set aside before checkout");
+      u.push_id("saved-work");
+      std::swap(s.delta_page, branch_saved_page_);
+      show_delta(branch_review_.saved);
+      std::swap(s.delta_page, branch_saved_page_);
+      u.pop_id();
+      label("Branch changes");
+    }
+    if (ready) {
+
+      if (paused_saved || (branch_review_.workspace && branch_review_.saving)) show_delta(branch_review_.saved);
+      else if (branch_review_.workspace) show_delta(s.branch_preview.delta);
+      else if (const auto preview = branch_gate_.preview_view()) show_delta(*preview);
+    }
+    else if (!restored) label("Review the scene or restore the original checkout, then refresh.");
+    if (ready && can_choose_branch && button("Choose branch while paused")) {
+      s.picker_open = true;
+    } else if (button("Refresh branch status")) {
+      s.branch_preview.ok = true;
+      s.delta_ticket = 0;
+      run_git(s, make(Op::Status), "Check branch");
+    } else if ((ready && button("Sync branch changes")) ||
+               (restored && button("Resume restored branch"))) {
+      if (!lock_branch_review(s, prefs_path_)) { u.end_scroll(); return; }
+      s.resume_scene = scene_ident_;
+      s.start("Verify branch before resuming", false,
+              [req = make(Op::Status), run = s.git_execute, restored, paused_saved,
+               ticket = branch_ticket_](const std::atomic<bool> *cancel) {
+        auto current = run(req, cancel);
+        return [req, restored, paused_saved, ticket, current = std::move(current)](State &s) {
+          if (!current.ok || s.cancelled.load() || current.snapshot != req.snapshot) {
+            s.notice = "Branch changed or verification stopped. Refresh before syncing.";
+            s.snapshot.clear();
+            return;
+          }
+          s.resume_ticket = ticket;
+          s.resume_original = restored;
+          s.resume_saved = paused_saved;
+        };
+      });
+    }
+    u.end_scroll();
+    return;
+  }
   const auto queue = [&](Request req, const char *what) {
     if (reads_only(req.operation)) return run_git(s, std::move(req), what);
     s.confirmation = what;
@@ -701,7 +1057,7 @@ void Editor::draw_version_control_git(const Recti &r) {
       // A merge requires the entire index. Partial selections must never imply all.
       if (finish_merge || (manual && req.paths.size() == s.staged.size())) req.paths.clear();
     }
-    if (req.operation == Op::SwitchBranch || req.operation == Op::CreateBranch) s.confirmation += " - " + display(req.branch);
+    if (branch_action(req.operation)) s.confirmation += " - " + display(req.branch);
     if (req.operation == Op::Push) {
       req.branch = s.branch;
       req.expected_head = s.head_oid;
@@ -713,6 +1069,7 @@ void Editor::draw_version_control_git(const Recti &r) {
       req.branch = s.branch;
       s.confirmation += " - " + display(s.branch) + " (stops Live Link and changes project files)";
     }
+    if (branch_action(req.operation)) return review_branch(s, std::move(req));
     s.pending = std::move(req);
   };
   if (s.pending) {
@@ -721,6 +1078,7 @@ void Editor::draw_version_control_git(const Recti &r) {
       u.tooltip(display(s.root));
     }
     label(s.confirmation);
+    if (branch_action(s.pending->operation)) show_delta(s.branch_preview.delta);
     u.tooltip(s.confirmation);
     if (s.pending->operation == Op::Commit) {
       if (s.merge_pending) {
@@ -759,7 +1117,14 @@ void Editor::draw_version_control_git(const Recti &r) {
       else if (request.operation == Op::Resolve &&
                (request.path != s.selected || request.snapshot != s.snapshot || !reviewed_conflict))
         s.notice = "Conflict comparison is out of date. Refresh status and compare again.";
-      else if (holds_files && (!version_control_documents_ready() || file_jobs_running() || dialog_ == Dialog::SaveAs || collab_follow_ || collab_dirty_ || collab_capture_serial_))
+      else if (branch_ticket_ && changes &&
+               !(branch_review_.workspace && !branch_review_.saving && branch_review_.root == s.root &&
+                 !s.conflicts.empty() && request.operation == Op::Resolve) &&
+               !(can_choose_branch && branch_review_.root == s.root &&
+                 request.operation == Op::SwitchBranch && s.entries.empty() &&
+                 (paused_saved || s.delta_ticket == branch_ticket_)))
+        s.notice = "Review the paused branch before another checkout.";
+      else if (holds_files && (!version_control_documents_ready() || file_jobs_running() || blend_job_ || dialog_ == Dialog::SaveAs || collab_follow_ || collab_dirty_ || collab_capture_serial_))
         s.notice = "Finish pending saves and collaboration work before changing repository files.";
       else if (changes && (scene_dirty_ || pending_change_ || playing_ || !s.review_path.empty()))
         s.notice = "Save the scene, finish pending jobs and leave collaboration before changing project files.";
@@ -774,11 +1139,61 @@ void Editor::draw_version_control_git(const Recti &r) {
         }
         request.confirmed = true;
         request.editor_ready = true;
+        const bool workspace = workspace_action(request.operation);
+        if (changes && (branch_action(request.operation) || workspace)) {
+          const bool continuing = branch_ticket_ != 0;
+          if (s.checkout_snapshot.empty() || (!continuing && branch_gate_.state() != br::State::Live)) {
+            s.notice = "Refresh the checkout status before changing branches.";
+            u.end_scroll();
+            return;
+          }
+          auto review = continuing ? branch_review_ : BranchReview{};
+          review.root = s.root;
+          review.step_before = s.checkout_snapshot;
+          review.workspace = workspace;
+          if (!continuing) {
+            review.before = s.checkout_snapshot;
+            review.saving = request.operation == Op::SaveWorkspace;
+            review.restart = livelink_ && livelink_->running();
+            review.scene_required = scene_ && !scene_->path.empty();
+            review.port = livelink_requested_port_;
+          }
+          if (workspace && review.saving) {
+            review.saved = workspace_edits(s, true);
+            branch_saved_page_ = 0;
+          }
+          review.source = workspace ? s.head_oid : s.branch_preview.source;
+          review.target = workspace ? s.head_oid : s.branch_preview.target;
+          review.expected = request.operation == Op::SwitchBranch ? request.branch : s.branch;
+          if (!lock_branch_review(s, prefs_path_)) { u.end_scroll(); return; }
+          if (!write_branch_review(review, continuing)) {
+            s.notice = "Could not save the branch review beside Preferences. Checkout has not started.";
+            u.end_scroll();
+            return;
+          }
+          branch_review_ = std::move(review);
+          if (!continuing) branch_ticket_ = branch_gate_.begin();
+          s.delta_ticket = 0;
+          livelink_stop();
+          branch_gate_.drained(branch_ticket_);
+          s.delta_page = 0;
+          s.snapshot.clear();
+          s.checkout_snapshot.clear();
+        }
+        if (branch_ticket_ && request.operation == Op::Resolve) {
+          if (!lock_branch_review(s, prefs_path_)) { u.end_scroll(); return; }
+          std::string current;
+          if (!load_branch_review_text(branch_review_path(prefs_path_), current) ||
+              current != branch_review_text(branch_review_)) {
+            s.notice = "The saved branch review changed. Refresh before resolving conflicts.";
+            u.end_scroll();
+            return;
+          }
+        }
         if (changes && scene_) {
           s.review_scene = scene_ident_;
           s.review_path = scene_->path;
         }
-        if (workspace_action(request.operation)) livelink_stop();
         if (changes) version_control_close_documents();
         run_git(s, std::move(request), s.confirmation);
       }
@@ -842,11 +1257,17 @@ void Editor::draw_version_control_git(const Recti &r) {
     else {
       const size_t first = s.history_page * history_page_size;
       const auto count = std::min(history_page_size, s.history.size() - first);
-      draw_history_graph(u, s, row(), h);
+      artist126::branch::draw_history(u, s.history_graph, s.history, first, count, row(), h, s.history_selection);
       y += static_cast<int>(count - 1) * h;
       if (first && button("Newer commits")) --s.history_page;
       if (first + count < s.history.size() && button("Older commits")) ++s.history_page;
-      if (s.history_limited) label("Recent history only. Older commits or refs are available in Git.");
+      else if (first + count == s.history.size() && s.history_more && button("Load older commits")) {
+        auto request = make(Op::HistoryGraph);
+        request.history_offset = s.history.size();
+        request.history_anchor = s.history_anchor;
+        run_git(s, std::move(request), "Load older commits");
+      }
+      if (s.history_limited) label("Some refs are available only in Git.");
       for (const auto &entry : commit_details) { label(entry); u.tooltip(entry); }
     }
     u.end_scroll();
@@ -867,6 +1288,8 @@ void Editor::draw_version_control_git(const Recti &r) {
     const bool linked = !s.origin_url.empty();
     if (s.commit_scope.project_prefix.empty() && linked && button("GitHub tools")) s.github = true;
     const char *why = "Link a GitHub HTTPS origin in Repository Setup to sync.";
+    field("vcs_merge_local", s.new_branch, "Local branch to merge");
+    action("Merge local branch", Op::MergeBranch, !s.new_branch.empty(), "Choose a local branch.");
     if (!s.branch.empty() && !s.head_oid.empty()) {
       if (s.entries.empty()) action("Restore branch work", Op::RestoreWorkspace);
       else action("Save work with branch", Op::SaveWorkspace, s.conflicts.empty(),

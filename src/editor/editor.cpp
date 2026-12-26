@@ -2,6 +2,7 @@
 #include "../scene/curve.h"
 #include "../scene/unity_scene.h"
 #include "../scene/budget.h"
+#include "../core/edit_epoch.h"
 #include "editor.h"
 #include "artist126/components/a126_components_picker.h"
 #include "../scene/vg124/runtime.h"
@@ -849,7 +850,7 @@ void Editor::frame_body(std::vector<Event> &events) {
   sync_material_asset_names();
   keymap_capture_frame();  // (task 0231: a key being assigned is taken before any window or the Wheel sees it)
   wheel_frame();  // (task 0230: a held pen or finger opens the Wheel; an open one takes the press before any window)
-  draw_toolbar(toolbar);
+  const bool branch_in_toolbar = draw_toolbar(toolbar);
   dock_area = draw_layout_guide(dock_area);  // (task 0190: the layout's first-run guide, until dismissed)
   dock_layout(dock_.get(), dock_area);
   if (held_pose && playing_) {
@@ -887,7 +888,7 @@ void Editor::frame_body(std::vector<Event> &events) {
   draw_drop_hint();  // (task 0232)
   for (WindowKind k : tab_close_queue_) dock_remove(k);
   tab_close_queue_.clear();
-  draw_statusbar(status);
+  draw_statusbar(status, !branch_in_toolbar);
   draw_menubar(menubar);  // last so its popups are declared after windows (they draw on top anyway)
   draw_command_palette();  // (task 0189: Ctrl+K, Shift+Q)
   draw_dialogs();
@@ -1696,7 +1697,7 @@ void Editor::draw_menubar(const Recti &r) {
 /* Toolbar / status bar                                                   */
 /* ===================================================================== */
 
-void Editor::draw_toolbar(const Recti &r) {
+bool Editor::draw_toolbar(const Recti &r) {
   auto &u = ui_;
   u.canvas.fill_rect(r, u.theme.toolbar);
   int bh = r.h - u.px(8), y = r.y + u.px(4);
@@ -1795,7 +1796,7 @@ void Editor::draw_toolbar(const Recti &r) {
     step_requested_ = true;
   }
 
-  /* Right side: Learn + layout dropdown. */
+  /* Right side: branch picker, Learn and layout dropdown. */
   /* The Layout dropdown (Unity's place): every layout, then Save / Delete Layout (task 0055). */
   std::vector<std::string> names = workspace_names();
   int layout_idx = -1;
@@ -1814,10 +1815,13 @@ void Editor::draw_toolbar(const Recti &r) {
    * book alone, then the dropdown narrows again; each is a control that still reads at that width. */
   const int learn_full = u.font.text_width("Learn") + bh + u.px(14);
   const int room = r.right() - u.px(8) - (cx + transport_w + u.px(14)) - u.px(8);
+  const int branch_min = u.px(84);
+  const bool branch_fits = room >= u.px(70) + u.px(8) + bh + branch_min;
+  const int right_room = room - (branch_fits ? branch_min : 0);
   struct Fit { int combo, learn; };
   Fit fit{u.px(70), bh};
   for (const Fit &f : {Fit{u.px(170), learn_full}, Fit{u.px(110), learn_full}, Fit{u.px(110), bh}})
-    if (f.combo + u.px(8) + f.learn <= room) {
+    if (f.combo + u.px(8) + f.learn <= right_room) {
       fit = f;
       break;
     }
@@ -1835,6 +1839,9 @@ void Editor::draw_toolbar(const Recti &r) {
             "shows everything. Unity: the Layout dropdown; Blender: Workspaces.");
   const int learn_w = fit.learn;
   rx -= learn_w + u.px(8);
+  const int branch_x = cx + transport_w + u.px(14);
+  const bool branch_in_toolbar = branch_fits &&
+      draw_branch_status({branch_x, y, rx - u.px(8) - branch_x, bh}, true) != 0;
   Recti lr{rx, y, learn_w, bh};
   bool hot = u.hovered(lr);
   u.frame(lr, hot ? Color::mix(u.theme.accent, 0xFFFFFFFF, 0.15f) : u.theme.accent, 0, u.px(3));
@@ -1849,11 +1856,12 @@ void Editor::draw_toolbar(const Recti &r) {
   if (hot && u.in.pressed[0]) open_hint_lesson();
   if (playing_) u.canvas.fill_rect({r.x, r.bottom() - u.px(2), r.w, u.px(2)}, u.theme.focus);
   draw_layout_dialogs();  // Save / Delete Layout (task 0055)
+  return branch_in_toolbar;
 }
 
 /* The status bar: the last message (left), what the mouse does and the last action's Undo (middle), the frame's numbers
  * (right). The right part is measured first; the hint gets what is left between and is cut with an ellipsis. */
-void Editor::draw_statusbar(const Recti &r) {
+void Editor::draw_statusbar(const Recti &r, bool branch_fallback) {
   auto &u = ui_;
   u.canvas.fill_rect(r, u.theme.tabbar);
   u.canvas.hline(r.x, r.right(), r.y, u.theme.border);
@@ -1874,7 +1882,9 @@ void Editor::draw_statusbar(const Recti &r) {
   const int mid_x = x + log_w + u.px(12);
   /* The tray has its own slot (round 509): the hint is cut with its ellipsis a gap before it, never run under it. */
   const int available = std::max(0, r.right() - right_w - tray_w - mid_x - (tray_w ? u.px(8) : 0));
-  const int branch_w = draw_branch_status({mid_x, r.y, available, r.h});
+  const int hint_min = std::min(u.px(undo_.empty() ? 90 : 200), std::max(0, available - u.px(84)));
+  const int branch_w = branch_fallback ?
+      draw_branch_status({mid_x + hint_min, r.y, available - hint_min, r.h}, false) : 0;
   draw_statusbar_hint({mid_x, r.y, available - branch_w, r.h});
 }
 
@@ -6201,7 +6211,10 @@ bool Editor::edit_artist_setting(artist126::settings::Scope scope, const std::st
   raw.swap(bytes);
   store = std::move(next);
   if (scope == Scope::Texture) ++texture_settings_revision_;
-  if (!local && key == "lighting" && livelink_) livelink_->lighting_policy_changed();
+  if (!local && key == "lighting") {
+    edit_epoch::bump();
+    if (livelink_) livelink_->lighting_policy_changed();
+  }
   return true;
 }
 

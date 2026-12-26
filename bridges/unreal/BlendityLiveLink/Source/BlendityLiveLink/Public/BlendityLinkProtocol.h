@@ -108,6 +108,7 @@ struct GlbMesh {
   std::vector<Vec3> positions;  // Unreal's axes and centimetres
   std::vector<Vec3> normals;
   std::vector<float> uvs;       // u, v per vertex (glTF's and Unreal's V both run down)
+  std::vector<float> uvs1;      // optional secondary UV channel in the same split-vertex order
   std::vector<int> vertex_of;   // each vertex's mesh vertex (_VERT): what a deform's positions are indexed by
   std::vector<int> normal_group;
   std::vector<std::vector<int>> sections;  // triangles per material slot, in Unreal's winding

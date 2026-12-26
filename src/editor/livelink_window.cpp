@@ -6,6 +6,7 @@
 // file - ~/.blendity/livelink.json, beside the preferences - says where, so a bridge in Blender, Unity, Godot or Unreal
 // connects without a port typed and finds it again after Blendity restarts. Port 40100 taken: the next free of
 // 40100-40109.
+#include "ll125/ll125_session.h"
 #include "editor.h"
 #include "artist126/capabilities/a126_capabilities_exchange.h"
 #include "../core/hash.h"
@@ -340,6 +341,12 @@ void Editor::clear_livelink_session_ui() {
 }
 
 bool Editor::livelink_start(int port) {
+  // Explicit starts (including headless commands) can skip startup preferences.
+  restore_branch_review();
+  if (branch_gate_.state() != artist126::branch::State::Live) {
+    livelink_error_ = "Review the branch in Version Control before restarting Live Link.";
+    return false;
+  }
   clear_livelink_session_ui();
   livelink_names_.clear();
   livelink_connections_ = 0;
@@ -377,6 +384,8 @@ void Editor::livelink_stop() {
 
 /* At start: on unless the preference is off; a check or a test only when asked (BLENDITY_LIVELINK_AUTOSTART=1). */
 void Editor::livelink_autostart() {
+  restore_branch_review();
+  if (branch_ticket_) return;
   const char *env = std::getenv("BLENDITY_LIVELINK_AUTOSTART");
   const bool asked = env && std::atoi(env) != 0;
   if (headless_ && !asked) return;
@@ -604,6 +613,7 @@ void Editor::draw_recovery(ui::Layout &lay) {
 void Editor::livelink_tick() {
   bridge_job_poll();  // (task 0278)
   blend_job_poll();   // (round 374)
+  if (branch_gate_.state() != artist126::branch::State::Live) return;
   if (livelink_ && livelink_->running() && scene_) poll_snapshot_inbox(false);
   if (livelink_ && scene_) livelink_->set_light_volume_bakes(&light_volume_bakes_, lv_bake_gen_);  // (round 398)
   if (!livelink_ || !scene_ || !livelink_->running()) {
@@ -639,6 +649,11 @@ void Editor::livelink_tick() {
   livelink_->set_material_policy([this](const std::string &id) {
     return artist_project_.get(artist126::settings::Scope::Material, id, "unsupported");
   });
+  livelink_->sessions().hybrid_probe = [this](uint64_t object) {
+    const auto key = lighting_owner(livelink_workspace_, object);
+    return (key.empty() ? artist_project_.get(Scope::Project, "", "lighting")
+                        : artist_project_.get(Scope::Object, key, "lighting")) == "hybrid";
+  };
   livelink_->tick(*scene_, playing_, clock_now(),
       scene_->lighting.baked_gi && !lighting_from_unity_ ? &lighting_data_ : nullptr, scene_ident_, livelink_workspace_.token, event,
       [this](uint64_t id) { return linked_lighting_transfer(id); });

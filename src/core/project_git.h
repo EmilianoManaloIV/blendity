@@ -14,7 +14,7 @@ namespace bl::project_git {
 enum class Operation { Status, History, Branches, Diff, Init, Stage, Unstage, Commit,
                        Fetch, Push, CreateBranch, SwitchBranch, PullFastForward,
                        PullMerge, ConflictVersions, Resolve, Manifest, AttachRemote, BindOrigin = AttachRemote,
-                       HistoryGraph, PreviewSetup, ApplySetup, Inventory, SaveWorkspace, RestoreWorkspace };
+                       HistoryGraph, PreviewSetup, ApplySetup, Inventory, SaveWorkspace, RestoreWorkspace, PreviewBranch, BranchDelta, MergeBranch };
 enum class Side { Base, Local, Incoming };
 
 struct Request {
@@ -30,6 +30,10 @@ struct Request {
   bool confirmed = false;         // Explicit push, divergent merge or resolution.
   Side side = Side::Local;
   std::string preserve_as;        // Optional new relative filename for the opposite side.
+  Operation branch_action = Operation::Status;
+  std::string expected_branch_tip;
+  size_t history_offset = 0;
+  std::string history_anchor;
   bool auto_stage = false;  // Commit exact reviewed working files when nothing is staged.
   bool remote_branch = false;     // SwitchBranch creates a tracking branch from cached origin/<branch>.
 };
@@ -48,20 +52,23 @@ struct HistoryCommit {
 struct BranchInfo {
   std::string name, oid, upstream;  // Short name, tip and optional origin/<name>.
   bool remote = false, current = false, selectable = false;
+  std::optional<std::pair<unsigned, unsigned>> tracking;  // Ahead, behind upstream.
 };
 struct Result {
   bool ok = false, stale = false, has_repository = false;
-  std::string error, snapshot, branch, text, head_oid, origin_url;
+  std::string error, snapshot, checkout_snapshot, branch, text, head_oid, origin_url;
   std::vector<std::string> tracked_paths;  // Manifest returns paths in head_oid.
   bool initial_publish_safe = false;  // Manifest verified one parentless commit and regular files.
   std::vector<StatusEntry> entries;
   std::vector<HistoryCommit> history;
-  bool history_limited = false;
+  std::string branch_target_oid, history_anchor;
+  bool history_limited = false, history_more = false;
   bool keep_gitignore = false;  // PreviewSetup preserves an existing .gitignore verbatim.
   Version base, local, incoming;
   bool has_origin = false;  // May be true even when the URL cannot be displayed.
   std::vector<BranchInfo> branches;
-  std::vector<std::string> ignored_paths;  // Inventory only.
+  std::vector<std::string> ignored_paths;  // Status checks tracked names. Inventory adds ignored-only files.
+  bool merge_pending = false;
 };
 
 struct CommandResult {

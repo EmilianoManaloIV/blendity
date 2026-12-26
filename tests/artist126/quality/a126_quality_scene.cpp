@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "../../test_common.h"
-#include "core/project_files.h"
+#include "../../../src/core/project_files.h"
 
 void test_a126_quality_policy();
 

@@ -8,10 +8,12 @@
 #include "ll125_presets.h"
 #include "ll125_routing.h"
 
+#include <functional>
+#include <optional>
 #include <memory>
 #include <vector>
 
-namespace bl { class Scene; class GameObject; struct LightingData; struct Json; }
+namespace bl { class Scene; class GameObject; struct LightingData; struct LightVolumeSH; struct Json; }
 
 namespace bl::ll125 {
 
@@ -51,6 +53,9 @@ class Sessions {
   const Binding *binding(int client) const;
   bool push(int client, const Binding &binding, const std::string &feature, int version,
             const std::string &key, uint64_t revision, const std::string &bytes, bool interactive);
+  std::function<bool(uint64_t)> allow_probe_data, hybrid_probe;
+  std::string volume_error(const GameObject &owner, const LightVolumeSH &bake,
+                           std::optional<uint64_t> &scene_key) const;
   bool wants_lighting() const;
   void lighting(net::Server &server, Scene &scene, const std::vector<GameObject *> &owners);
   std::vector<SessionStatus> status() const;

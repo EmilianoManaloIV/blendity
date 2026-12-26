@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "fit.h"
+#include "../../editor/artist126/physics/a126_physics_angles.h"
+#include "../../editor/artist126/physics/a126_physics_stairs.h"
 
 #include <algorithm>
 #include <cmath>
@@ -17,11 +19,11 @@
 #include "metrics.h"
 #include "oriented.h"
 #include "profiles.h"
-#include "stairs.h"
 #include "voids.h"
 
 namespace bl::ac123 {
 namespace {
+using artist126::physics::StairChoice;
 
 FitResult failure(const FitInput &in, Status status, const char *code, std::string repair,
                   const Part *part = nullptr) {
@@ -105,7 +107,9 @@ FitInput triangles(const FitInput &in, const Cancellation &cancel) {
 
 // All producers and manual edits converge here. Do not pad a retained part again.
 FitResult evaluate(const FitInput &in, FitResult r, const ProfileSettings &profile, const FitInput &surface,
-                   bool solid, const Cancellation &cancel, const RouteCheck &check_route) {
+                   bool solid, const Cancellation &cancel, const RouteCheck &check_route,
+                   const InputAnalysis *angled = nullptr, const std::vector<Part> *stairs = nullptr,
+                   const std::optional<std::array<uint32_t, 2>> &hybrid = {}) {
   auto &set = r.compound;
   if (r.token != in.token || set.owner != in.token.owner || set.source != in.token.source ||
       set.limit != in.limit || set.padding != in.padding || set.moving != in.moving ||
@@ -123,8 +127,18 @@ FitResult evaluate(const FitInput &in, FitResult r, const ProfileSettings &profi
       return failure(in, Status::Unresolved, "protected",
                      "Move the part or reduce padding to preserve the opening.", &part);
   }
+  std::vector<Part> player, props;
+  if (hybrid) {
+    for (const auto &p : set.parts) {
+      if (p.mask == (*hybrid)[0]) player.push_back(p);
+      else if (p.mask == (*hybrid)[1]) props.push_back(p);
+      else return failure(in, Status::Unresolved, "stairs.hybrid_filters",
+                          "Keep separate player and prop filters on the stair parts.");
+    }
+  }
   {
-    const auto m = measure_fit(surface, set.parts, solid, 12, cancel);
+    const auto &walking_parts = hybrid ? player : set.parts;
+    const auto m = measure_fit(surface, walking_parts, solid, 12, cancel);
     // Sheets have measurable coverage but no interior volume.
     if (m.status != Status::Ready && (solid || m.status != Status::Unresolved))
       return failure(in, m.status, "measurement", "Check geometry and sampling limits.");
@@ -132,7 +146,30 @@ FitResult evaluate(const FitInput &in, FitResult r, const ProfileSettings &profi
       return failure(in, Status::Unresolved, "blocked", "Keep the required passage open.");
     // The sampled missed fraction and excess volume are display metrics.
     // Profile limits are distances in local metres, including padded corners.
-    const auto bounds = fit_distance_bounds(surface, set.parts, solid, cancel);
+    FitDistanceBounds bounds{Status::Unsupported};
+    if (angled) bounds = artist126::physics::angled_distance_bounds(in, *angled, set.parts, cancel);
+    auto distance = [&](const std::vector<Part> &parts) {
+      if (stairs) {
+        auto proof = artist126::physics::stair_distance_bounds(in, *stairs, parts, cancel);
+        if ((proof.status == Status::Ready && proof.missed <= profile.max_missed &&
+             proof.excess <= profile.max_excess) || proof.status == Status::Cancelled) return proof;
+        // The generic proof can be tighter at exact limits.
+        auto generic = fit_distance_bounds(surface, parts, solid, cancel);
+        if (generic.status == Status::Ready && proof.status == Status::Ready) {
+          generic.missed = std::min(proof.missed, generic.missed);
+          generic.excess = std::min(proof.excess, generic.excess);
+        }
+        return generic.status == Status::Ready || proof.status != Status::Ready ? generic : proof;
+      }
+      return fit_distance_bounds(surface, parts, solid, cancel);
+    };
+    if (bounds.status == Status::Unsupported) bounds = distance(walking_parts);
+    if (hybrid && bounds.status == Status::Ready) {
+      auto second = distance(props);
+      bounds.status = second.status;
+      bounds.missed = std::max(bounds.missed, second.missed);
+      bounds.excess = std::max(bounds.excess, second.excess);
+    }
     if (bounds.status != Status::Ready)
       return failure(in, bounds.status, "distance_bounds",
                      "Cannot bound fitting distances. Check the geometry and work limits.");
@@ -155,11 +192,16 @@ FitResult evaluate(const FitInput &in, FitResult r, const ProfileSettings &profi
   // A sampled volume estimate never certifies a route. Require fresh sweep
   // evidence for each candidate and discard previous evidence after edits.
   r.route_checks.clear();
+  Compound player_set;
+  if (hybrid && !in.routes.empty()) {
+    player_set = set;
+    player_set.parts = std::move(player);
+  }
   for (size_t i = 0; i < in.routes.size(); ++i) {
     if (!check_route)
       return failure(in, Status::Unsupported, "route_verifier",
                      "Supply an avatar sweep for each required route.");
-    auto verdict = check_route(in, set, i, cancel);
+    auto verdict = check_route(in, hybrid ? player_set : set, i, cancel);
     if (cancel.cancelled()) return failure(in, Status::Cancelled, "cancelled", "Request a fresh preview.");
     if (verdict != Observation::Pass)
       return failure(in, Status::Unresolved, "route", "Resolve blocked or uncertain route clearance.");
@@ -228,16 +270,75 @@ PartFaces provenance(const FitInput &in, const Compound &set, const Cancellation
   return result;
 }
 
+using StairMasks = std::optional<std::array<uint32_t, 2>>;
+
+// The same landing belongs to both audiences. Match its source faces once
+// per filter and allocate both channels from the same owner high-water mark.
+Compound channel(Compound set, uint32_t mask) {
+  auto &parts = set.parts;
+  parts.erase(std::remove_if(parts.begin(), parts.end(), [mask](const Part &p) {
+    return p.mask != mask;
+  }), parts.end());
+  return set;
+}
+
+PartFaces associations(const FitInput &in, const Compound &set, const Cancellation &cancel,
+                       const StairMasks &masks) {
+  if (!masks) return provenance(in, set, cancel);
+  PartFaces faces;
+  for (auto mask : *masks) faces.merge(provenance(in, channel(set, mask), cancel));
+  return faces;
+}
+
+RefitResult reconcile_stairs(const FitInput &in, const PartFaces &previous, const Compound &set,
+                             const Cancellation &cancel, const StairMasks &masks) {
+  if (!masks) return refit(in, previous, set, provenance(in, set, cancel));
+  RefitResult joined;
+  joined.diagnostic.code = "stairs.filters";
+  joined.diagnostic.repair = "The saved fit needs matching player and prop filters. Keep shared collision or generate a new filtered fit on a duplicate.";
+  if (!in.previous || previous.size() != in.previous->parts.size()) return joined;
+  auto input = in;
+  input.allocation_floor = std::max(in.allocation_floor, in.previous->high_water);
+  joined.compound = set;
+  joined.compound.parts.clear();
+  size_t matched = 0;
+  for (auto mask : *masks) {
+    input.previous = channel(*in.previous, mask);
+    PartFaces before;
+    for (const auto &part : input.previous->parts) {
+      const auto it = previous.find(part.id);
+      if (it == previous.end()) return joined;
+      before.emplace(*it);
+    }
+    if (before.empty()) return joined;
+    matched += before.size();
+    auto next = channel(set, mask);
+    auto result = refit(input, before, next, provenance(in, next, cancel));
+    if (result.status != Status::Ready) return result;
+    input.allocation_floor = result.compound.high_water;
+    joined.faces.merge(result.faces);
+    for (auto &p : result.compound.parts) joined.compound.parts.push_back(std::move(p));
+  }
+  if (matched != previous.size()) return joined;
+  joined.compound.high_water = input.allocation_floor;
+  joined.status = Status::Ready;
+  return joined;
+}
+
 FitResult cancelled_fit(const FitInput &in) {
   return failure(in, Status::Cancelled, "cancelled", "Request a fresh preview.");
 }
 
 std::string cache_options(const FitOptions &o) {
-  std::string key = "fit-v3";
+  std::string key = "fit-v5";
   key.append(reinterpret_cast<const char *>(&o.resolution), sizeof(float));
   key.append(reinterpret_cast<const char *>(&o.sheet_thickness), sizeof(float));
   key.push_back(char(o.sheet_side));
   key.push_back(char(o.convert_to_ramp));
+  key.push_back(char(o.stair_choice));
+  if (o.stair_hybrid_masks)
+    for (const auto &mask : *o.stair_hybrid_masks)
+      key.append(reinterpret_cast<const char *>(&mask), sizeof mask);
   return key;
 }
 
@@ -616,6 +717,33 @@ bool extrusion(const FitInput &surface, int axis, FitResult &result, const Cance
   return true;
 }
 
+// A stair parser result plus disjoint box interiors proves that touching
+// shells still describe a solid union.
+bool stair_solid(const InputAnalysis &analysis, const FitInput &surface, const FitResult &exact,
+                 const Cancellation &cancel) {
+  return analysis.solid() ||
+         ((analysis.issue == InputIssue::Intersection || analysis.issue == InputIssue::Ambiguous) &&
+          exact.status == Status::Ready &&
+          artist126::physics::disjoint_stair_shells(surface, exact.compound.parts, cancel));
+}
+
+const std::vector<Part> *stair_proof(const InputAnalysis &analysis, const FitResult &exact) {
+  if (exact.status != Status::Ready ||
+      std::any_of(analysis.shells.begin(), analysis.shells.end(),
+                  [](const InputShell &shell) { return shell.depth != 0; }))
+    return nullptr;
+  return &exact.compound.parts;
+}
+
+void shared_stair_warning(const FitInput &in, FitResult &candidate) {
+  Diagnostic d;
+  d.stage = "stairs";
+  d.code = "stairs.hybrid_shared";
+  d.owner = in.token.owner;
+  d.severity = Severity::Warning;
+  d.repair = "Separate player and prop filters are unavailable. Both use the same stair collision.";
+  candidate.diagnostics.push_back(std::move(d));
+}
 }  // namespace
 
 FitResult check_edited_fit(const FitInput &in, FitResult edited, const Cancellation &cancel,
@@ -630,13 +758,23 @@ FitResult check_edited_fit(const FitInput &in, FitResult edited, const Cancellat
   if (cancel.cancelled()) return cancelled_fit(in);
   if (analysis.issue == InputIssue::Budget)
     return failure(in, Status::BudgetExceeded, "analysis", "Increase the analysis budget or split the mesh.");
-  if (!analysis.solid() && analysis.issue != InputIssue::Open)
-    return failure(in, Status::Unsupported, "surface", "Repair ambiguous or intersecting shells.");
   if (!complete_regions(in, analysis))
     return failure(in, Status::Unsupported, "excluded", "Exclude complete independent shells before fitting.");
   auto surface = triangles(in, cancel);
+  FitResult stairs;
+  if (profile.id == ProfileId::Stairs && in.selected_faces.empty() && in.excluded_faces.empty())
+    stairs = artist126::physics::stair_candidate(surface, false, kMaxParts, cancel);
+  const bool solid = stair_solid(analysis, surface, stairs, cancel);
   if (cancel.cancelled()) return cancelled_fit(in);
-  return evaluate(in, std::move(edited), profile, surface, analysis.solid(), cancel, check_route);
+  if (!solid && analysis.issue != InputIssue::Open)
+    return failure(in, Status::Unsupported, "surface", "Repair ambiguous or intersecting shells.");
+  const auto *proof = stair_proof(analysis, stairs);
+  // Detached edits have no target capability context. Do not approve a
+  // combined set by checking prop treads as if they were player collision.
+  for (const auto &d : edited.diagnostics)
+    if (d.code == "stairs.filtered")
+      return failure(in, Status::Unsupported, "stairs.filtered", "Regenerate filtered stairs after editing.");
+  return evaluate(in, std::move(edited), profile, surface, solid, cancel, check_route, &analysis, proof);
 }
 
 FitResult fit(const FitInput &in, const Cancellation &cancel, const FitOptions &o) {
@@ -646,9 +784,19 @@ FitResult fit(const FitInput &in, const Cancellation &cancel, const FitOptions &
   ProfileSettings profile;
   if (!settings(in, profile) || !finite_bits(o.resolution) || !finite_bits(o.sheet_thickness) ||
       !(o.resolution > 0 && o.resolution <= 1e6f) || !(o.sheet_thickness >= 0 && o.sheet_thickness <= 1e6f) ||
-      (o.convert_to_ramp && profile.id != ProfileId::Stairs))
+      !artist126::physics::valid_stair_choice(o.stair_choice) ||
+      ((o.convert_to_ramp || o.stair_choice != int(StairChoice::Automatic)) && profile.id != ProfileId::Stairs))
     return failure(in, Status::Invalid, "options",
                    "Check the profile, resolution, thickness and ramp selection.");
+
+  StairChoice stair_choice = static_cast<StairChoice>(o.stair_choice);
+  if (stair_choice == StairChoice::Automatic && o.convert_to_ramp) stair_choice = StairChoice::Ramp;
+  if (stair_choice == StairChoice::Mesh)
+    return failure(in, Status::Unsupported, "stairs.mesh", "Use the explicit static Mesh Collider switch.");
+  const auto hybrid = (stair_choice == StairChoice::Hybrid && !in.moving && o.stair_hybrid_masks &&
+                       (*o.stair_hybrid_masks)[0] && (*o.stair_hybrid_masks)[1] &&
+                       !((*o.stair_hybrid_masks)[0] & (*o.stair_hybrid_masks)[1]))
+                          ? o.stair_hybrid_masks : std::nullopt;
 
   FitResult best;
   const auto key = cache_options(o);
@@ -656,7 +804,7 @@ FitResult fit(const FitInput &in, const Cancellation &cancel, const FitOptions &
       o.cache && in.routes.empty() && !in.previous && in.selected_faces.empty() && in.excluded_faces.empty();
   if (reuse && o.cache->lookup(in, best, 1, key) && check_apply(in, best, in.token, cancel) == Status::Ready) {
     if (o.result_faces) {
-      auto faces = provenance(in, best.compound, cancel);
+      auto faces = associations(in, best.compound, cancel, hybrid);
       if (cancel.cancelled()) return cancelled_fit(in);
       *o.result_faces = std::move(faces);
     }
@@ -667,14 +815,19 @@ FitResult fit(const FitInput &in, const Cancellation &cancel, const FitOptions &
   if (cancel.cancelled()) return cancelled_fit(in);
   if (analysis.issue == InputIssue::Budget)
     return failure(in, Status::BudgetExceeded, "analysis", "Increase the analysis budget or split the mesh.");
-  if (!analysis.solid() && analysis.issue != InputIssue::Open)
-    return failure(in, Status::Unsupported, "surface",
-                   "Repair nonmanifold, degenerate or intersecting shells.");
-
   if (!complete_regions(in, analysis))
     return failure(in, Status::Unsupported, "excluded", "Exclude complete independent shells before fitting.");
   auto surface = triangles(in, cancel);
+  FitResult stairs;
+  if (profile.id == ProfileId::Stairs) {
+    if (!in.excluded_faces.empty() || !in.selected_faces.empty())
+      return failure(in, Status::Unsupported, "stairs.selection", "Fit complete stairs with zero padding.");
+    stairs = artist126::physics::stair_candidate(surface, false, kMaxParts, cancel);
+  }
+  const bool solid = stair_solid(analysis, surface, stairs, cancel);
   if (cancel.cancelled()) return cancelled_fit(in);
+  if (!solid && analysis.issue != InputIssue::Open)
+    return failure(in, Status::Unsupported, "surface", "Repair nonmanifold, degenerate or intersecting shells.");
   PartFaces winner;
   std::vector<Part> protected_space;
   auto reject = [&](FitResult r) {
@@ -687,13 +840,18 @@ FitResult fit(const FitInput &in, const Cancellation &cancel, const FitOptions &
     r.compound = {};
     best = std::move(r);
   };
-  auto consider = [&](FitResult r) {
+  auto consider = [&](FitResult r, const InputAnalysis *angled = nullptr) {
     if (cancel.cancelled()) return;
     if (r.status != Status::Ready) return reject(std::move(r));
     auto &set = r.compound;
-    auto merged = simplify_parts(set.parts, in.limit);
-    if (!merged.ok) return reject(failure(in, Status::BudgetExceeded, "simplify", merged.reason));
-    set.parts = std::move(merged.parts);
+    if (profile.id == ProfileId::Stairs && solid) {
+      if (set.parts.size() > size_t(in.limit))
+        return reject(failure(in, Status::BudgetExceeded, "stairs.limit", "Increase the stair part limit."));
+    } else {
+      auto merged = simplify_parts(set.parts, in.limit);
+      if (!merged.ok) return reject(failure(in, Status::BudgetExceeded, "simplify", merged.reason));
+      set.parts = std::move(merged.parts);
+    }
     set.owner = in.token.owner;
     set.source = in.token.source;
     set.limit = in.limit;
@@ -712,7 +870,7 @@ FitResult fit(const FitInput &in, const Cancellation &cancel, const FitOptions &
     }
     PartFaces faces;
     if (reconcile) {
-      auto matched = refit(in, o.previous_faces, set, provenance(in, set, cancel));
+      auto matched = reconcile_stairs(in, o.previous_faces, set, cancel, hybrid);
       if (matched.status != Status::Ready) {
         r.status = matched.status;
         r.diagnostics = {matched.diagnostic};
@@ -721,10 +879,17 @@ FitResult fit(const FitInput &in, const Cancellation &cancel, const FitOptions &
       set = std::move(matched.compound);
       faces = std::move(matched.faces);
     } else if (o.result_faces) {
-      faces = provenance(in, set, cancel);
+      faces = associations(in, set, cancel, hybrid);
     }
-    r.protected_volumes.insert(r.protected_volumes.end(), protected_space.begin(), protected_space.end());
-    auto candidate = evaluate(in, std::move(r), profile, surface, analysis.solid(), cancel, o.check_route);
+    // Sampled wall gaps can cut through the surface of a pitched roof. Only a
+    // proven, unpadded one-to-one reconstruction can replace that approximation.
+    // Explicit exclusions and route checks always apply in evaluate().
+    if (!angled || in.padding ||
+        artist126::physics::angled_distance_bounds(in, *angled, set.parts, cancel).status != Status::Ready)
+      r.protected_volumes.insert(r.protected_volumes.end(), protected_space.begin(), protected_space.end());
+    const auto *proof = stair_proof(analysis, stairs);
+    auto candidate = evaluate(in, std::move(r), profile, surface, solid, cancel, o.check_route,
+                              angled, proof, hybrid);
     if (candidate.status != Status::Ready) return reject(std::move(candidate));
     // Equal scores keep the first producer in the fixed traversal below.
     auto score = [](const FitResult &v) {
@@ -736,7 +901,9 @@ FitResult fit(const FitInput &in, const Cancellation &cancel, const FitOptions &
     }
   };
 
-  if (!analysis.solid()) {
+  if (!solid) {
+    if (stair_choice != StairChoice::Automatic)
+      return failure(in, Status::Unsupported, "stairs.open", "Close the stair surface before fitting.");
     if (!o.sheet_thickness)
       return failure(in, Status::Unsupported, "open", "Choose an explicit sheet thickness and side.");
     auto sheet = in;
@@ -745,10 +912,39 @@ FitResult fit(const FitInput &in, const Cancellation &cancel, const FitOptions &
     sheet.selected_faces.clear();
     consider(fit_sheets(sheet, o.sheet_thickness, o.sheet_side, cancel));
   } else if (profile.id == ProfileId::Stairs) {
-    auto stairs = in;
-    stairs.previous.reset();
-    stairs.allocation_floor = 0;
-    consider(fit_stairs(stairs, cancel, o.convert_to_ramp));
+    auto attempt = [&](FitResult candidate, const InputAnalysis *angled = nullptr) {
+      if (stair_choice == StairChoice::Hybrid && candidate.status == Status::Ready && !hybrid)
+        shared_stair_warning(in, candidate);
+      consider(std::move(candidate), angled);
+    };
+    if (stair_choice != StairChoice::IndividualSteps) {
+      auto ramp = artist126::physics::stair_candidate(surface, true, in.limit, cancel);
+      if (hybrid && ramp.status == Status::Ready) {
+        if (stairs.status != Status::Ready) return stairs;
+        Diagnostic filtered;
+        filtered.code = "stairs.filtered";
+        filtered.stage = "stairs";
+        filtered.owner = in.token.owner;
+        filtered.severity = Severity::Info;
+        filtered.repair = "Player and prop filters are separate. Regenerate to change the fit.";
+        ramp.diagnostics.push_back(std::move(filtered));
+        for (auto &p : ramp.compound.parts) p.mask = (*hybrid)[0];
+        for (auto p : stairs.compound.parts) {
+          p.mask = (*hybrid)[1];
+          ramp.compound.parts.push_back(std::move(p));
+        }
+      }
+      attempt(std::move(ramp));
+    }
+    if (best.status != Status::Ready &&
+        (stair_choice == StairChoice::Automatic || stair_choice == StairChoice::IndividualSteps ||
+         (stair_choice == StairChoice::Hybrid && !hybrid))) {
+      attempt(stairs);
+      if (best.status != Status::Ready && stairs.status == Status::Unsupported && analysis.solid()) {
+        auto individual = artist126::physics::fit_angled_validated(in, analysis, cancel);
+        if (individual.status == Status::Ready) attempt(std::move(individual), &analysis);
+      }
+    }
   } else {
     const bool single = analysis.shells.size() == 1 && !analysis.shells.front().holes;
     // A sampled cell boundary can lie inside the actual wall. For a proven
@@ -803,6 +999,8 @@ FitResult fit(const FitInput &in, const Cancellation &cancel, const FitOptions &
         }
       }
     }
+    auto angled = artist126::physics::fit_angled_validated(in, analysis, cancel);
+    if (angled.status == Status::Ready) consider(std::move(angled), &analysis);
     consider(std::move(cells));
 
     if (single && convex(surface, cancel)) {

@@ -7,6 +7,7 @@
 #include "artist126/material/a126_material_surfaces.h"
 #include "artist126/recoverywire/a126_recoverywire_jobs.h"
 #include "artist126/revisionwire/a126_revisionwire_provider.h"
+#include "artist126/probes/a126_probes_1201.h"
 #include "artist126/mesh/a126_mesh_channels.h"
 #include "ll125/ll125_session.h"
 #include "ll125/ll125_asset_adapter.h"
@@ -571,7 +572,7 @@ const LightVolumeComponent *live_volume(const GameObject &g) {
   const LightVolumeComponent *v = g.get<LightVolumeComponent>();
   return v && v->enabled ? v : nullptr;
 }
-std::string light_volume_message(const GameObject &g) {
+std::string light_volume_message(const GameObject &g, bool local) {
   const LightVolumeComponent *v = live_volume(g);
   JsonWriter w;
   w.obj().key("t").str("lightvolume").key("id").integer((int64_t)g.id);
@@ -579,7 +580,7 @@ std::string light_volume_message(const GameObject &g) {
   const float res[3] = {(float)v->resolution[0], (float)v->resolution[1], (float)v->resolution[2]};
   w.key("dynamic").boolean(v->dynamic).key("additive").boolean(v->additive).key("color").nums(&v->color.x, 3).key("intensity").num(v->intensity);
   w.key("smooth_blending").num(v->smooth_blending).key("exposure").num(v->exposure).key("shadows").num(v->shadows).key("highlights").num(v->highlights);
-  w.key("bake").boolean(v->bake && !v->bake_in_blendity).key("bake_in_blendity").boolean(v->bake_in_blendity);
+  w.key("bake").boolean(local || (v->bake && !v->bake_in_blendity)).key("bake_in_blendity").boolean(!local && v->bake_in_blendity);
   w.key("adaptive").boolean(v->adaptive_resolution).key("voxels_per_unit").num(v->voxels_per_unit).key("resolution").nums(res, 3);
   w.end();
   return w.out;
@@ -1474,6 +1475,30 @@ struct Link::Impl {
   const LightVolumeSH *baked_volume(const GameObject &g) const;
   std::function<bool(uint64_t)> transfer_lighting;
   const std::map<uint64_t, LightVolumeSH> *lv_bakes = nullptr;  // (round 398: the editor's; not owned)
+  // Snapshot once per client. A hello arriving during sync takes effect on the next comparison.
+  using VolumeRoute = artist126::probes::VolumeRoute;
+  struct VolumePeer {
+    VolumeRoute route;
+    std::string session;  // Empty until the exact offer is bound and its announcement is queued.
+  };
+  std::map<int, VolumePeer> volume_routes;
+  std::optional<uint64_t> volume_scene_key;  // One scene walk across all verified transfers this tick.
+  std::vector<int> late_volumes;
+  bool destination_volume(const GameObject &g) const {
+    const auto *volume = live_volume(g);
+    if (!volume || !volume->bake_in_blendity) return false;
+    return artist126::probes::prefer_local_volume(
+        sessions.allow_probe_data && !sessions.allow_probe_data(g.id),
+        sessions.hybrid_probe && sessions.hybrid_probe(g.id), !lv_bakes || !lv_bakes->count(g.id));
+  }
+  uint64_t volume_signature(const GameObject &g) const {
+    if (!live_volume(g)) return 0;
+    uint64_t h = std::hash<std::string>()(light_volume_message(g, false));
+    const bool local = destination_volume(g);
+    mix_key(h, &local, sizeof(local));
+    mix_key(h, g.world_matrix().m, sizeof(g.world_matrix().m));
+    return h | 1;
+  }
   uint64_t lv_generation = 0;
   void send_lod(const std::vector<int> &to, bool all, GameObject &g, Sent &s);
   void send_lod_levels(const std::vector<int> &to, bool all, GameObject &g, Sent &s);
@@ -2629,7 +2654,7 @@ void Link::Impl::sync(Scene &scene, const std::vector<int> &fresh) {
     if (live_volume(g)) send_light_volume(fresh, false, g, s);  // (round 397)
     if (live_probe(g)) send_reflection_probe(fresh, false, g, s);  // (round 401)
     if (has_avatar_components(g)) send_avatar_components(fresh, false, g, s);  // (round 402)
-    if (baked_volume(g)) send_light_volume_bake(fresh, false, g, s);  // (round 398: after it - the bridge needs the volume)
+    if (live_volume(g)) send_light_volume_bake(fresh, false, g, s);  // (round 398: after it - the bridge needs the volume)
     if (live_lod(g)) send_lod(fresh, false, g, s);
     if (const Animation *a = g.get<Animation>(); a && !a->clip.empty()) animated.push_back(&g);
     s.seen = true;
@@ -2949,8 +2974,39 @@ const LightVolumeSH *Link::Impl::baked_volume(const GameObject &g) const {
 /* ...sent as the package stores it: in Unity's axes and voxel order, its floats attached, with their checksum and the
  * grid they are for - the bridge checks all three before anything is written. */
 void Link::Impl::send_light_volume_bake(const std::vector<int> &to, bool all, GameObject &g, Sent &s) {
+  const bool allowed = !sessions.allow_probe_data || sessions.allow_probe_data(g.id);
+  if (all || server.ready_clients().empty()) s.light_volume_bake = allowed ? lv_generation : 0;
+  if (!allowed) return;
+  const auto *volume = live_volume(g);
+  if (!volume || !volume->bake_in_blendity || !lv_bakes) return;
+  const auto raw = lv_bakes->find(g.id);
+  if (raw == lv_bakes->end()) return;
   const LightVolumeSH *sh = baked_volume(g);
-  if (!sh) return;
+  std::vector<int> targets, waiting, verified;
+  std::optional<std::string> error;
+  for (int client : all ? server.ready_clients() : to) {
+    const auto &peer = volume_routes.at(client);
+    const auto route = peer.route;
+    if (route == VolumeRoute::Verified && peer.session.empty()) continue;
+    if (route == VolumeRoute::PendingHello) {
+      waiting.push_back(client);
+      continue;
+    }
+    if (route == VolumeRoute::Refused) {
+      Log::warn("Live Link needs VRChat Light Volumes 3.0.1 and a compatible Unity bridge for client %d.", client);
+      continue;
+    }
+    if (route == VolumeRoute::Verified) {
+      if (!error) error = sessions.volume_error(g, raw->second, volume_scene_key);
+      if (!error->empty()) {
+        Log::warn("Live Link Light Volume %llu: %s", (unsigned long long)g.id, error->c_str());
+        continue;
+      }
+      verified.push_back(client);
+    }
+    targets.push_back(client);
+  }
+  if (!sh || (targets.empty() && waiting.empty())) return;
   const LightVolumeSH unity = light_volume_to_unity(*sh);
   const std::string bin = unity.bytes();
   const float res[3] = {(float)unity.res[0], (float)unity.res[1], (float)unity.res[2]};
@@ -2960,18 +3016,49 @@ void Link::Impl::send_light_volume_bake(const std::vector<int> &to, bool all, Ga
   w.obj().key("t").str("lightvolumebake").key("id").integer((int64_t)g.id).key("resolution").nums(res, 3).key("rotation").nums(rot, 4);
   w.key("crc").integer((int64_t)crc32(bin));
   w.end();
-  if (all || server.ready_clients().empty()) s.light_volume_bake = lv_generation;
-  send(to, all, w, ckey(g.id, kLightVolumeBake), bin);
+  // A filtered send must follow the object's queued transform and authoring fields.
+  if (batching && !outbox.empty()) {
+    server.send_batch({}, true, outbox);
+    outbox.clear();
+  }
+  if (all && !verified.empty()) {
+    JsonWriter config;
+    config.out = light_volume_message(g, destination_volume(g));
+    send(verified, false, config);
+  }
+  if (!targets.empty()) send(targets, false, w, ckey(g.id, kLightVolumeBake), bin);
+  if (!waiting.empty()) {
+    w.out.pop_back();
+    w.out += R"(,"await_volume_hello":true})";
+    send(waiting, false, w, ckey(g.id, kLightVolumeBake), bin);
+  }
   stats.light_volume_bakes++;
 }
 
 /* Round 397: a VRC Light Volume to `to` (or everyone), recorded as a collider is. */
 void Link::Impl::send_light_volume(const std::vector<int> &to, bool all, GameObject &g, Sent &s) {
-  JsonWriter w;
-  w.out = light_volume_message(g);
-  const uint64_t h = live_volume(g) ? std::hash<std::string>()(w.out) | 1 : 0;
-  if (all || server.ready_clients().empty()) s.light_volume = h;
-  send(to, all, w, ckey(g.id, kLightVolume));
+  if (all || server.ready_clients().empty()) s.light_volume = volume_signature(g);
+  std::vector<int> legacy, local;
+  const bool prefer_local = destination_volume(g);
+  for (int client : all ? server.ready_clients() : to) {
+    const auto &peer = volume_routes.at(client);
+    if (peer.route == VolumeRoute::Verified && peer.session.empty()) continue;
+    if (peer.route == VolumeRoute::Verified && prefer_local) local.push_back(client);
+    else legacy.push_back(client);
+  }
+  if (batching && !outbox.empty()) {
+    server.send_batch({}, true, outbox);
+    outbox.clear();
+  }
+  auto configure = [&](const std::vector<int> &clients, bool local_bake) {
+    if (clients.empty()) return;
+    JsonWriter w;
+    w.out = light_volume_message(g, local_bake);
+    // Keep configuration after the current world transform and before its bake, even on a slow socket.
+    send(clients, false, w);
+  };
+  configure(legacy, false);
+  configure(local, true);
   stats.light_volumes++;
 }
 
@@ -3068,11 +3155,18 @@ void Link::Impl::compare_kit(GameObject &g, Sent &s) {
   }
   s.recreate_collider = false;
   s.collider = present;
-  if (live_volume(g) || s.light_volume) {  // (round 397)
-    const uint64_t h = live_volume(g) ? std::hash<std::string>()(light_volume_message(g)) | 1 : 0;
-    if (h != s.light_volume) send_light_volume({}, true, g, s);
+  if (live_volume(g) || s.light_volume) {
+    const auto *volume = live_volume(g);
+    const bool changed = volume_signature(g) != s.light_volume;
+    if (changed) send_light_volume({}, true, g, s);
+    else if (!late_volumes.empty()) send_light_volume(late_volumes, false, g, s);
+    if (!volume || !volume->bake_in_blendity || (transfer_lighting && !transfer_lighting(g.id)))
+      s.light_volume_bake = 0;
+    else if (s.light_volume_bake != lv_generation)
+      send_light_volume_bake({}, true, g, s);
+    else if (!late_volumes.empty())
+      send_light_volume_bake(late_volumes, false, g, s);
   }
-  if (baked_volume(g) && s.light_volume_bake != lv_generation) send_light_volume_bake({}, true, g, s);  // (round 398)
   if (live_probe(g) || s.reflection_probe) {  // (round 401)
     const uint64_t h = live_probe(g) ? std::hash<std::string>()(reflection_probe_message(g)) | 1 : 0;
     if (h != s.reflection_probe) send_reflection_probe({}, true, g, s);
@@ -3235,6 +3329,10 @@ void Link::stop() {
   d_->stop_worker();
   d_->server.stop();
   d_->lanes.clear();
+  d_->volume_routes.clear();
+  d_->late_volumes.clear();
+  d_->sessions.allow_probe_data = {};
+  d_->sessions.hybrid_probe = {};
   d_->transfer_lighting = {};
   d_->reserve = {};
   d_->previous_frame = 0;
@@ -3526,6 +3624,7 @@ void Link::tick(Scene &scene, bool playing, double now_s, const LightingData *li
                 const std::function<bool(uint64_t)> &allow_atlas) {
   if (!d_->server.running()) return;
   d_->transfer_lighting = allow_atlas;
+  d_->sessions.allow_probe_data = allow_atlas;
   const std::vector<int> fresh = d_->server.take_new_clients();
   const auto ready = d_->server.ready_clients();
   for (auto it = d_->senders.begin(); it != d_->senders.end();) {
@@ -3535,6 +3634,7 @@ void Link::tick(Scene &scene, bool playing, double now_s, const LightingData *li
         std::lock_guard<std::mutex> lock(d_->tm);
         d_->negotiated_textures.erase(it->first);
       }
+      d_->volume_routes.erase(it->first);
       d_->sessions.forget(it->first);
       d_->skin_caps.erase(it->first);
       d_->bake_caps.erase(it->first);
@@ -3576,7 +3676,27 @@ void Link::tick(Scene &scene, bool playing, double now_s, const LightingData *li
       d_->lighting_dirty = true;
     }
   };
-  for (int client : ready) negotiate(client);
+  d_->volume_scene_key.reset();
+  d_->late_volumes.clear();
+  for (int client : fresh)
+    d_->volume_routes[client] = {artist126::probes::volume_route(d_->server.client_hello(client)), {}};
+  for (int client : ready) {
+    negotiate(client);
+    auto &peer = d_->volume_routes.at(client);
+    if (peer.route == Impl::VolumeRoute::PendingHello)
+      peer.route = artist126::probes::volume_route(d_->server.client_hello(client));
+    if (peer.route != Impl::VolumeRoute::Verified) continue;
+    // Fresh sync defers announcements. Replay once on the first ready tick and on each rebind.
+    const auto *binding = d_->sessions.binding(client);
+    if (!binding || binding->scene != scope ||
+        !d_->sessions.allows(client, *binding, "lighting126", 1) ||
+        !d_->sessions.allows(client, *binding, "volumes126", 1)) {
+      peer.session.clear();
+    } else if (peer.session != binding->session) {
+      peer.session = binding->session;
+      d_->late_volumes.push_back(client);
+    }
+  }
   d_->source = &scene;
   d_->indexed = false;
   d_->negotiate_revisions(ready);
@@ -3606,7 +3726,9 @@ void Link::tick(Scene &scene, bool playing, double now_s, const LightingData *li
   for (auto &entry : d_->senders)
     scene_changed |= entry.second.volumes.scene(scene_identity ? scene_identity : scene.serial);
   d_->mesh_event = mesh_event;
-  const bool compare = any && ((d_->lighting_dirty && d_->collect_lighting) || d_->released || mesh_event != mesh126::Event::Edit || scene_changed || !fresh.empty() || now_s - d_->last_compare >= d_->interval);
+  const bool compare = any && (!d_->late_volumes.empty() || (d_->lighting_dirty && d_->collect_lighting) ||
+      d_->released || mesh_event != mesh126::Event::Edit || scene_changed || !fresh.empty() ||
+      now_s - d_->last_compare >= d_->interval);
   auto changes = [&] {
     const auto &s = d_->stats;
     return s.lights + s.worlds + s.transforms + s.objects + s.deletes;

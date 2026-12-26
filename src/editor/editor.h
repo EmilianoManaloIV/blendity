@@ -34,6 +34,8 @@
 #include "../render/gsplat_raster.h"  // (round 532: RenderJob::splats)
 #include "../render/lightmapper.h"
 #include "../render/voxel_gi.h"
+#include "artist126/probes/a126_probes_1201.h"
+#include "artist126/probes/a126_probes_1200.h"
 #include "artist126/probes/a126_probes_1199.h"
 #include "../render/probe_volume.h"
 #include "../render/light_volume_bake.h"
@@ -76,6 +78,7 @@
 #include "artist126/interface/a126_interface_access.h"
 #include "livelink.h"
 #include "artist126/recoverywire/a126_recoverywire_manifest.h"
+#include "artist126/branch/a126_branch_barrier.h"
 #include "ll125/ll125_workspace.h"
 #include "artist126/lighting/a126_lighting_timing.h"
 #if __has_include("ll125/ll125_compare_ui.h")
@@ -1711,6 +1714,9 @@ class Editor {
   uint64_t voxelized_for_test() const { return vgi_[0].voxelized + vgi_[1].voxelized; }
   uint64_t rsm_renders_for_test() const { return vgi_[0].rsm_renders + vgi_[1].rsm_renders; }
   /* Probe volumes (task 0014). */
+  uint64_t linked_reflection_generation() const { return reflection_probe_gen_; }
+  const auto &linked_volumes() const { return linked_volumes_; }
+  const auto &linked_reflections() const { return linked_reflections_; }
   const auto &linked_groups() const { return linked_groups_; }
   uint64_t linked_probe_key(bool reflection) { return lightmap_scene_key(reflection); }
   const ProbeVolumeData &probes_for_test() const { return probes_; }
@@ -1732,7 +1738,7 @@ class Editor {
   std::map<uint64_t, ReflectionProbeBake> &reflection_probe_bakes_for_test() { return reflection_probe_bakes_; }  // (round 401)
   LightingEnv make_lighting_for_test(bool render = false) { return make_lighting(cam_.position(), true, true, render); }
   bool unity_lights_gamma() const { return scene_->unity.gamma_lights(); }  // (re-check 401: one rule for the views and the bakes)
-  void reflection_probe_bakes_changed() { reflection_probe_gen_++, reflection_probe_bakes_dirty_ = true, reflection_probe_maps_.clear(), build_reflection_probe_maps(); }
+  void reflection_probe_bakes_changed() { linked_reflections_.clear(); reflection_probe_gen_++, reflection_probe_bakes_dirty_ = true, reflection_probe_maps_.clear(), build_reflection_probe_maps(); }
   /* Round 428: a bake's probes landed with the maps its worker made; only the others' are built here. */
   void land_reflection_probe_maps(std::map<uint64_t, TexturePtr> &maps) {
     reflection_probe_gen_++, reflection_probe_bakes_dirty_ = true;  // (only the landed probes' maps replaced: the others keep theirs - review 428)
@@ -2591,8 +2597,8 @@ class Editor {
   void frame(std::vector<platform::Event> &events);
   void process_events(std::vector<platform::Event> &events);
   void draw_menubar(const Recti &r);
-  void draw_toolbar(const Recti &r);
-  void draw_statusbar(const Recti &r);
+  bool draw_toolbar(const Recti &r);
+  void draw_statusbar(const Recti &r, bool branch_fallback);
   void handle_shortcuts();
   void handle_drop();
   bool wants_continuous_redraw() const;
@@ -5595,6 +5601,19 @@ class Editor {
   std::string pending_label_;
 
   /* ---- Live Link (task 0172) ---- */
+  artist126::branch::Barrier branch_gate_;
+  artist126::branch::Ticket branch_ticket_ = 0;
+  struct BranchReview {
+    std::string root, before, step_before, source, target, expected;
+    bool restart = false, workspace = false, saving = false, scene_required = false;
+    int port = 0;
+    artist126::branch::AssetDelta saved;
+  };
+  BranchReview branch_review_;
+  size_t branch_saved_page_ = 0;
+  bool write_branch_review(const BranchReview &review, bool continuing);
+  void restore_branch_review();
+  bool clear_branch_review();
   std::unique_ptr<livelink::Link> livelink_;
   ll125::Workspace livelink_workspace_;
   struct Recovery {
@@ -7039,6 +7058,8 @@ class Editor {
   bool baking_ = false;
   std::string bake_status_;
   double bake_start_ = 0;
+  std::map<uint64_t, artist126::probes::LightVolumeBakeProof> linked_volumes_;
+  std::map<uint64_t, artist126::probes::ReflectionCapture> linked_reflections_;
   std::map<uint64_t, artist126::probes::LightProbeGroupBake> linked_groups_;
   uint64_t bake_key_ = 0, lighting_gen_ = 0;
   std::weak_ptr<ProceduralTexture> lightmap_painted_world_;
@@ -7168,6 +7189,10 @@ class Editor {
     bool probe_box_ok = false;
     AABB probe_box;
     std::vector<std::pair<uint64_t, size_t>> group_counts;
+    std::map<uint64_t, artist126::probes::ReflectionCaptureStart> capture_starts;
+    std::map<uint64_t, artist126::probes::ReflectionCapture> captures;
+    std::map<uint64_t, artist126::probes::LightVolumeBakeStart> volume_starts;
+    std::map<uint64_t, artist126::probes::LightVolumeBakeProof> volume_proofs;
     std::vector<ProbeSH> group_samples;
     std::vector<Vec3> group_points;  // (round 455: the Light Probe Groups' probes in the world: bake there instead of a grid)
     float probe_min_spacing = 1.0f, probe_max_spacing = 4.0f, indirect_intensity = 1.0f;
@@ -8275,8 +8300,11 @@ class Editor {
   /* The History window and the unsaved-changes prompt (task 0254, editor/history_window.cpp). */
   std::shared_ptr<VersionControlState> version_control_;
   VersionControlState &version_control_state();
-  int draw_branch_status(const Recti &r);
-  void draw_branch_picker(const Recti &r, const std::function<void(project_git::Operation, const std::string &, bool)> &review);
+  int draw_branch_status(const Recti &r, bool toolbar);
+  void refresh_branch_picker();
+  void review_picker_branch(project_git::Operation op, const std::string &name, bool remote);
+  void draw_branch_picker(const Recti &r, const std::function<void(project_git::Operation, const std::string &, bool)> &review,
+                          const std::function<void()> &back = {});
   void open_version_control_clone();
   void draw_version_control(const Recti &r);
   void draw_version_control_git(const Recti &r);

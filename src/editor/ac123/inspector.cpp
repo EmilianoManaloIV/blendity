@@ -91,6 +91,8 @@ void choose_preset(InspectorOptions &o, int preset) {
   if (preset < 0 || preset >= preset_count) return;
   load_settings(o, profile_defaults(static_cast<ProfileId>(preset)));
   if (preset == static_cast<int>(ProfileId::Architecture)) o.limit = kMaxParts;
+  // A new stair preset allows one ordinary rise. Loading saved settings keeps the stored limits.
+  if (preset == static_cast<int>(ProfileId::Stairs)) o.max_missed = 0.2;
 }
 
 std::string inspector_problem(const InspectorOptions &o) {
@@ -430,6 +432,11 @@ void draw_inspector(Editor &editor, ui::Context &u, ui::Layout &lay, uint64_t ow
   } else {
     const auto *object = editor.scene().find(owner);
     const auto *saved = object ? object->get<CompoundColliderComponent>() : nullptr;
+    const int saved_choice = saved ? saved->stair_choice : 0;
+    if (owner != c.options.choice_owner || saved_choice != c.options.saved_choice) {
+      c.options.choice_owner = owner;
+      c.options.stair_choice = c.options.saved_choice = saved_choice;
+    }
     if (saved && saved->data.compare(0, 4, "cc2 ") == 0 && u.button(lay.row(), "Load Saved Fit Settings")) {
       Compound set;
       ProfileSettings settings;
@@ -437,16 +444,44 @@ void draw_inspector(Editor &editor, ui::Context &u, ui::Layout &lay, uint64_t ow
           settings.moving == profile_defaults(settings.id).moving && settings.moving == set.moving &&
           settings.limit == set.limit && settings.padding == set.padding) {
         load_settings(c.options, settings);
+        c.options.stair_choice = saved->stair_choice;
         c.status = "Saved fit settings loaded.";
       } else c.status = "Cannot read saved settings. Choose a preset.";
       u.redraw = true;
     }
     if (enabled_body(object)) moving_preset(u, lay, c.options);
-    u.toggle_row(lay.row(), "Automatic refit preview", c.auto_refit);
+    if (!saved) u.toggle_row(lay.row(), "Automatic refit preview", c.auto_refit);
+    else {
+      const char *timings[] = {"Adaptive", "Continuous", "Manual"};
+      int timing = std::clamp(saved->collision_timing, 0, 2);
+      if (u.combo(u.id("timing"), field(u, lay, "Collision updates"), timing, timings, 3) &&
+          c.set_timing(editor, owner, timing)) return;
+      if (timing == 2) message(u, lay, c.collision_stale(owner) ? "Outdated. Regenerate and Apply." : "Manual. Regenerate after editing.");
+    }
     const bool valid = draw_settings(u, lay, c.options);
+    const bool stairs = c.options.preset == static_cast<int>(ProfileId::Stairs);
+    if (stairs) {
+      const char *choices[] = {"Automatic", "Ramp", "Individual Steps", "Hybrid", "Mesh"};
+      int choice = std::clamp(c.options.stair_choice, 0, 4);
+      if (u.combo(u.id("stairs"), field(u, lay, "Stair shape"), choice, choices, 5))
+        c.options.stair_choice = choice;
+      if (choice == 3)
+        message(u, lay, "Separate player and prop filters unavailable. Use one shared shape.");
+      if (choice == 0 || choice == 1)
+        message(u, lay, "For a ramp, allow enough missed distance for one rise.");
+    }
     const char *problem = object ? body_problem(*object, c.options.preset) : "Select the mesh again.";
     if (problem) message(u, lay, problem);
-    else if (valid && u.button(lay.row(), "Generate Preview")) {
+    else if (stairs && c.options.stair_choice == 4) {
+      if (u.button(lay.row(), "Use Mesh Collider")) {
+        std::string error;
+        if (editor.set_collision_type(owner, CollisionType::Mesh, true, error)) {
+          c.cancel();
+          return;
+        }
+        c.status = error.empty() ? "Mesh collision is already active." : error;
+      }
+    } else if (valid && u.button(lay.row(), saved && saved->collision_timing == 2 ? "Regenerate" : "Generate Preview")) {
       index = 1;
       c.preview(editor, owner);
     }
@@ -518,6 +553,8 @@ void draw_batch_inspector(Editor &editor, ui::Context &u, ui::Layout &lay,
       for (const auto &d : row->result.diagnostics) message(u, lay, fit_advice(d));
       continue;
     }
+    for (const auto &d : row->result.diagnostics)
+      if (d.code == "stairs.hybrid_shared") message(u, lay, name + ". " + d.repair);
     if (c.options.failures_only) continue;
     bool include = row->chosen;
     u.push_id(id);

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "../../test_common.h"
-#include "editor/artist126/assets/a126_assets_cleanup.h"
+#include "../../../src/editor/artist126/assets/a126_assets_cleanup.h"
 
 using namespace bl::artist126::assets;
 
