@@ -110,6 +110,21 @@ void test_a126_accounts_repos() {
     check_empty(fixture.load(2), github::State::Failed);
   });
 
+  test("GitHub repository pages retain display-only names and paginate normally", [] {
+    RepositoryFixture fixture;
+    fixture.reply.out = page_rows(account::repository_page_size);
+    fixture.reply.out.replace(fixture.reply.out.find("Scene0"), 6, "-exports");
+    const auto page = fixture.load();
+    CHECK(page.state == github::State::Ok && page.has_next && page.rows.size() == account::repository_page_size);
+    if (page.rows.size() < 2) return;
+    CHECK(page.rows[0].repo.url() == "https://github.com/Studio/-exports");
+    CHECK(!github::parse_repo(page.rows[0].repo.url()));
+    CHECK(github::parse_repo(page.rows[1].repo.url()).has_value());
+
+    fixture.reply.out.replace(fixture.reply.out.find("Studio/Scene1"), 13, "studio/-EXPORTS");
+    check_empty(fixture.load(), github::State::Failed);
+  });
+
   test("GitHub repositories are withheld when the account changes before or during refresh", [] {
     RepositoryFixture fixture;
     fixture.before = "artist-b";

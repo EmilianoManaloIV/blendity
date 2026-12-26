@@ -23,6 +23,8 @@ struct RepositoryPage {
 };
 
 inline constexpr int repository_page_size = 12;
+// Parse a projected API full_name for display. Operations must still validate with project_github::parse_repo.
+std::optional<project_github::Repo> parse_display_repository(const std::string &name);
 const char *visibility_label(RepoVisibility visibility);
 const char *access_label(RepoAccess access);
 

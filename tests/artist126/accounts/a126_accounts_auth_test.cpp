@@ -60,9 +60,11 @@ struct AccountFixture {
 }  // namespace
 
 void test_a126_accounts_repos();
+void test_a126_accounts_activity();
 
 void test_a126_accounts() {
   test_a126_accounts_repos();
+  test_a126_accounts_activity();
 
   test("GitHub browser sign-in expires, cancels and can restart", [] {
     using namespace std::chrono_literals;

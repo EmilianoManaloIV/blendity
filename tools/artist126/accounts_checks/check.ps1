@@ -7,7 +7,7 @@ $flags = @("-std=c++17", "-D_CRT_SECURE_NO_WARNINGS", "-ffunction-sections", "-I
 $sources = @("src/core/core.cpp", "src/core/command_capture.cpp", "src/core/project_github.cpp",
              "src/core/project_git_status.cpp", "tests/test_project_github.cpp", "$PSScriptRoot/main.cpp")
 $sources += (Get-ChildItem src/editor/artist126/accounts,tests/artist126/accounts -Filter "a126_accounts_*.cpp").FullName
-& clang++ @flags @sources -o "$out/check.exe" -Xlinker /OPT:REF -lshell32 -lpsapi
+& clang++ @flags -DA126_ACCOUNTS_SERVICE_ONLY @sources -o "$out/check.exe" -Xlinker /OPT:REF -lshell32 -lpsapi
 if ($LASTEXITCODE) { throw "Accounts test compilation failed" }
 $variables = @("BLENDITY_TEST_DIR", "BLENDITY_PROJECT", "BLENDITY_TRASH", "BLENDITY_PREFS_DIR",
                "BLENDITY_TEST_FILTER", "BLENDITY_TEST_RANGE", "BLENDITY_TEST_ALSO")

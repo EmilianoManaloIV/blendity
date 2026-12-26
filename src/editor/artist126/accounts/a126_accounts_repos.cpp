@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "a126_accounts_repos.h"
 
+#include "../../../core/core.h"
 #include "../../../core/json.h"
 
 #include <set>
@@ -35,9 +36,8 @@ std::optional<std::vector<RepositoryRow>> read_page(const gh::Output &output) {
     if (name.type != Json::Str || !visibility || (pull.type != Json::Bool && pull.type != Json::Null) ||
         (push.type != Json::Bool && push.type != Json::Null))
       return {};
-    const auto url = "https://github.com/" + name.str;
-    const auto repo = gh::parse_repo(url);
-    if (!repo || repo->url() != url || !seen.insert(repository_key(url)).second) return {};
+    const auto repo = parse_display_repository(name.str);
+    if (!repo || !seen.insert(to_lower(name.str)).second) return {};
     auto access = RepoAccess::Unknown;
     if (push.b) access = RepoAccess::Write;
     else if (pull.b && push.type == Json::Bool) access = RepoAccess::ReadOnly;
@@ -55,6 +55,21 @@ bool matches(const AccountResult &checked, const std::string &expected) {
 }
 
 }  // namespace
+
+std::optional<gh::Repo> parse_display_repository(const std::string &name) {
+  constexpr const char *prefix = "https://github.com/";
+  const auto separator = name.find('/');
+  if (separator == std::string::npos || separator + 1 == name.size()) return {};
+  // GitHub allows a leading dash. Use the existing URL parser to validate the rest of the display name.
+  auto checked_name = name;
+  const bool leading_dash = checked_name[separator + 1] == '-';
+  if (leading_dash) checked_name[separator + 1] = '_';
+  const auto url = prefix + checked_name;
+  auto repository = gh::parse_repo(url);
+  if (!repository || repository->url() != url) return {};
+  if (leading_dash) repository->name.front() = '-';
+  return repository;
+}
 
 const char *visibility_label(RepoVisibility visibility) {
   switch (visibility) {
