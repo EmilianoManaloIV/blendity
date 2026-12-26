@@ -15,6 +15,7 @@ import argparse
 import collections
 import json
 import os
+from pathlib import Path
 import re
 import sys
 
@@ -75,6 +76,14 @@ def widgets():
         t = read(os.path.join(SRC, n))
         for m in re.finditer(r'\bu\.button(?:_enabled)?\(\{[^}]*\},\s*"([^"\\%]{1,40})"', t): out.add(("button", m.group(1)))  # (the label as the second argument, not a format string)
         for m in re.finditer(r'\bbr\.(?:field|color|enumeration|text)\("([^"\\%]{1,40})"', t): out.add(("field", m.group(1)))
+        # Workspace Control rows hold {id, label, detail, ...}. Only the label is a button.
+        # Strip complete commented calls too. Preserve quoted URLs in descriptions.
+        source = re.sub(r'"(?:\\.|[^"\\])*"|/\*.*?\*/|//[^\n]*',
+                        lambda m: m[0] if m[0].startswith('"') else ' ', t, flags=re.S)
+        for call in re.finditer(r'\bworkspace_controls\(\s*\w+,\s*"[^"]+",\s*\{(.*?)\}\s*\)\s*;', source, re.S):
+            rows = call.group(1)
+            for label in re.findall(r'\{\s*"[^"]+"\s*,\s*"([^"\\%]{1,40})"\s*[,}]', rows):
+                out.add(("button", label))
     return sorted(out)  # (the Tools window's section headers are labels with a hover press, not in button_rects: no row for them yet)
 
 def reach_rows():
@@ -84,11 +93,21 @@ def reach_rows():
     if not m: return []
     return re.findall(r'\{"([^"]+)", "[^"]*", "([^"]+)"\}', m.group(1))
 
+def test_sources():
+    """Mirror the VG124 and A126 test source lists in build.sh and build.bat."""
+    root = Path(TESTS)
+    patterns = ("test_*.cpp", "vg124/test_[0-9][0-9][0-9][0-9].cpp",
+                "vg124/journeys/*.cpp", "vg124/baked/*.cpp", "vg124/accessibility/*.cpp",
+                "artist126/*/a126_*.cpp")
+    for pattern in patterns:
+        for path in sorted(root.glob(pattern)):
+            if path.is_file():
+                yield path.relative_to(root).as_posix()
+
 def test_index():
-    """test name -> its text, over every tests/test_*.cpp."""
+    """Keep separate witnesses when test titles repeat across source files."""
     tests = {}
-    for n in sorted(os.listdir(TESTS)):
-        if not (n.startswith("test_") and n.endswith(".cpp")): continue
+    for n in test_sources():
         t = read(os.path.join(TESTS, n))
         for m in re.finditer(r'^  test\("((?:[^"\\]|\\.)*)"', t, re.M):
             start = m.end()  # (the body, not the title: a title that names a command is not a test of it)
@@ -96,7 +115,7 @@ def test_index():
             body = t[start:end if end > 0 else len(t)]
             body = re.sub(r"/\*.*?\*/", "", body, flags=re.S)
             body = re.sub(r"//[^\n]*", "", body)
-            tests[m.group(1)] = (n, body)
+            tests[n, m.group(1)] = body
     return tests
 
 def read_widget_baseline():
@@ -146,7 +165,7 @@ def main():
     def users(patterns):
         found = []
         rx = re.compile("|".join(patterns))
-        for name, (f, text) in tests.items():
+        for (_, name), text in tests.items():
             if rx.search(text): found.append(name)
         return found
     for c in console_commands():
@@ -167,6 +186,8 @@ def main():
     widget_empty = set()
     for kind, label in widgets():
         pats = [r'click_until\([^,]+,\s*"' + re.escape(label) + r'"', r'button_rect_for_test\("' + re.escape(label) + r'"', r'"field:' + re.escape(label) + r'"', r'"menu:' + re.escape(label) + r'"']
+        if kind == "button":
+            pats.append(r'focus_first_in\(fixture\.rect\("' + re.escape(label) + r'"\)\)')
         test_users = users(pats)
         widget_rows.append(("widget:" + kind, label, test_users))
         if not test_users:

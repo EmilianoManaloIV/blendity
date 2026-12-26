@@ -58,6 +58,69 @@ class CoverageMapTest(unittest.TestCase):
         self.audit("--check", "--widget-baseline")
         self.audit("--check", "--widgets", status=1)
 
+    def nested_test(self, relative, body):
+        path = self.witnesses.parent / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(f'  test("fixture interaction", [] {{\n{body}\n  }});\n', encoding="utf-8")
+        return path
+
+    def test_registered_sources_share_titles_and_keep_independent_witnesses(self):
+        self.write_witnesses("")
+        volume = self.nested_test("vg124/test_1026.cpp", 'ed.command("focus");')
+        artist = self.nested_test("artist126/components/a126_components_acceptance.cpp",
+                                  'ed.button_rect_for_test("Existing Button", rect);')
+        self.write_baseline(self.known[1:])
+        result = self.audit("--check", "--widget-baseline")
+        self.assertIn("| command | `focus` | 1 | fixture interaction", result.stdout)
+        self.assertIn("| widget:button | `Existing Button` | 1 | fixture interaction", result.stdout)
+        volume.unlink()
+        artist.unlink()
+        result = self.audit("--check", "--widget-baseline", status=1)
+        self.assertIn("| command | `focus` | 0 |", result.stdout)
+        self.assertIn("New uncovered widget: button 'Existing Button'", result.stderr)
+
+    def test_volume_support_sources_match_the_build_list(self):
+        self.write_witnesses("")
+        for group in ("journeys", "baked", "accessibility"):
+            self.nested_test(f"vg124/{group}/helper.cpp", 'ed.command("focus");')
+        result = self.audit("--check")
+        self.assertIn("| command | `focus` | 3 |", result.stdout)
+
+    def test_unbuilt_sources_and_comments_cannot_cover_required_routes(self):
+        self.write_witnesses("")
+        for path in ("vg124/test_123.cpp", "vg124/test_123x.cpp", "vg124/test_12345.cpp",
+                     "vg124/other/test_1026.cpp", "artist126/a126_root.cpp",
+                     "artist126/a/test_example.cpp", "artist126/a/sub/a126_example.cpp",
+                     "fixtures/test_example.cpp"):
+            self.nested_test(path, 'ed.command("focus");')
+        self.nested_test("vg124/test_1000.cpp", '// ed.command("focus");')
+        self.nested_test("artist126/a/a126_tests.cpp", '/* ed.command("focus"); */')
+        result = self.audit("--check", "--widget-baseline", status=1)
+        self.assertIn("| command | `focus` | 0 |", result.stdout)
+        self.assertIn("3 tests read", result.stdout)
+
+    def test_workspace_labels_are_tracked_across_layout_changes(self):
+        original = self.controls.read_text(encoding="utf-8")
+        rows = ('workspace_controls(lay, "materials", {\n'
+                '  {"uv", "Edit UVs", "Help text."},\n'
+                '  {"preview", dynamic_label, "Preview."},\n'
+                '  // {"hidden", "Comment", ""},\n'
+                '  {"render", "Open Render", "More help.", true}});\n'
+                '// workspace_controls(lay, "old", {{"dead", "Comment", ""}});\n'
+                '/* workspace_controls(lay, "old", {{"dead", "Comment", ""}}); */\n'
+                'other(lay, "other", {{"other", "Unrelated", ""}});\n')
+        self.controls.write_text(original + rows, encoding="utf-8")
+        self.write_baseline(self.known + [["button", "Edit UVs"]])
+        self.write_witnesses('ed.command("focus");\nCHECK(fixture.rect("Open Render").empty());')
+        failed = self.audit("--check", "--widget-baseline", status=1)
+        self.assertIn("New uncovered widget: button 'Open Render'", failed.stderr)
+        self.write_witnesses('ed.command("focus");\nfixture.context.focus_first_in(fixture.rect("Open Render"));')
+        passed = self.audit("--check", "--widget-baseline")
+        self.assertIn("5 widgets, 4 not driven by label", passed.stdout)
+        self.controls.write_text(original, encoding="utf-8")
+        stale = self.audit("--check", "--widget-baseline", status=1)
+        self.assertIn("Stale widget baseline entry: button 'Edit UVs'", stale.stderr)
+
     def test_matching_widget_baseline_keeps_required_route_gate(self):
         self.write_witnesses("")
         for args in ((), ("--widget-baseline",)):
