@@ -37,7 +37,7 @@ Group asset_group(std::string_view path) {
   if (lower_prefix.compare(0, 9, "lightmap-") == 0 || lower_prefix.compare(0, 11, "shadowmask-") == 0 ||
       (filename.size() == lower_prefix.size() && lower_prefix == "lightingdata.bin")) return Lighting;
 
-  if (extension == ".mat" || extension == ".mtl" || extension == ".ptex" ||
+  if (extension == ".sbsar" || extension == ".mat" || extension == ".mtl" || extension == ".ptex" ||
       extension == ".png" || extension == ".jpg" || extension == ".jpeg" ||
       extension == ".bmp" || extension == ".tga" || extension == ".dds" ||
       extension == ".psd") return Materials;
@@ -46,8 +46,19 @@ Group asset_group(std::string_view path) {
 
 }  // namespace
 
-Changes changes(const project_git::Result &status, const std::vector<std::string> &excluded) {
-  auto selection = git::select_changes(status, excluded);
+Changes changes(const project_git::Result &status, const std::vector<std::string> &excluded,
+                git::ScopeRequest scope) {
+  scope.excluded.insert(scope.excluded.end(), excluded.begin(), excluded.end());
+  if (scope.scope == git::Scope::Feature) {
+    // Keep feature membership consistent with the heading, including PNG lightmaps.
+    for (const auto &entry : status.entries) {
+      const auto group = asset_group(entry.path);
+      if (group == Modeling) scope.features.emplace(entry.path, "modeling");
+      if (group == Materials) scope.features.emplace(entry.path, "materials");
+      if (group == Lighting) scope.features.emplace(entry.path, "lighting");
+    }
+  }
+  auto selection = git::preview_scope(status, scope).selection;
   Changes result{selection.manual, std::move(selection.paths), std::move(selection.error), {}};
   if (!status.ok) return result;
 

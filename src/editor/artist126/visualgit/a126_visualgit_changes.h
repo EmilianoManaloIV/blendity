@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 
-#include "../../../core/project_git.h"
+#include "../git/a126_git_scopes.h"
 
 #include <cstddef>
 #include <string>
@@ -17,7 +17,8 @@ struct Changes {
   std::vector<std::size_t> grouped;  // Display order, indexing the original status entries.
 };
 
-Changes changes(const project_git::Result &status, const std::vector<std::string> &excluded);
+Changes changes(const project_git::Result &status, const std::vector<std::string> &excluded,
+                git::ScopeRequest scope = {});
 std::string group_label(std::string_view path);
 
 }  // namespace bl::artist126::visualgit

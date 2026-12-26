@@ -39,4 +39,5 @@ Use changelog.d/1225-conflict-resolution.md with the relevant guide changes unde
 
 ## Outcome
 
-The disposable binary conflict fixture at `tools/artist126/visualgit_checks/conflict.py` passed against the Git producer core via `a126_visualgit_conflict.cpp`. It checks canceled and stale requests, refusal to overwrite an existing copy, and the resolved index after preserving the opposite side. The Version Control panel retains the controls and metadata covered by `tests/test_version_control.cpp`. Joined editor execution and independent review remain pending.
+The disposable binary conflict fixture at `tools/artist126/visualgit_checks/conflict.py` passed against the Git producer core via `a126_visualgit_conflict.cpp`. It checks canceled and stale requests, refusal to overwrite an existing copy, and the resolved index after preserving the opposite side. The Version Control panel retains the controls and metadata covered by `tests/test_version_control.cpp`. Independent review accepted the correction for empty merges. Joined editor execution remains pending.
+- Review regression passed with the combined Git producer, adapted branch core and requested merge_pending patch. Keeping local for the sole binary conflict left zero changed paths. The fixture confirmed a two-parent full-index merge with unchanged pixels. It also checked the separate ignored inventory.

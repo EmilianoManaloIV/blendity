@@ -40,4 +40,4 @@ Use changelog.d/1224-changes-panel.md with the relevant guide changes under ADR 
 
 ## Outcome
 
-Grouped rows remain inspectable. Working diff or Staged diff supplies the selected thumbnail. Review commit uses the exact eligible working paths with auto_stage, and Commit staged uses the reviewed index. Clang syntax checked the editor and grouping code against the Git producer overlay. See the visualgit handoff for final checks and remaining joined coverage.
+Grouped rows remain inspectable. Selecting a supported row requests its thumbnail and caches up to 24 results until refresh. Inspect ignored files pages through the Git inventory separately. Working diff and Staged diff remain available. Review commit uses the exact eligible working paths with auto_stage, and Commit staged uses the reviewed index. Clang syntax checked the editor and grouping code against the Git producer overlay. See the visualgit handoff for final checks and remaining joined coverage.

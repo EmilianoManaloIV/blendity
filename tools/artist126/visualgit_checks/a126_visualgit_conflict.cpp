@@ -15,7 +15,7 @@ std::string bytes(const std::filesystem::path &path) {
   std::ifstream in(path, std::ios::binary);
   return {std::istreambuf_iterator<char>(in), {}};
 }
-void exercise(const std::filesystem::path &root) {
+void exercise(const std::filesystem::path &root, bool local_only) {
   Request q;
   q.root = root;
   q.path = "tile.png";
@@ -30,6 +30,36 @@ void exercise(const std::filesystem::path &root) {
   q.side = Side::Incoming;
   q.snapshot = compared.snapshot;
   q.editor_ready = true;
+  if (local_only) {
+    q.confirmed = true;
+    q.side = Side::Local;
+    const auto resolved = execute(q);
+    check(resolved.ok, resolved.error);
+    auto state = execute(Request{root});
+    check(state.ok && state.merge_pending && state.entries.empty(), "Lost an empty pending merge");
+    Request finish;
+    finish.root = root;
+    finish.operation = Operation::Commit;
+    finish.confirmed = true;
+    finish.message = "Keep local pixels";
+    finish.author_name = "Fixture";
+    finish.author_email = "fixture@example.invalid";
+    finish.snapshot = state.snapshot;
+    const auto commit = execute(finish);
+    check(commit.ok, commit.error);
+    state = execute(Request{root});
+    check(state.ok && !state.merge_pending && state.entries.empty(), "Merge still pending");
+    std::ofstream(root / ".gitignore") << "cache.tmp\n";
+    std::ofstream(root / "cache.tmp") << "generated";
+    Request inspect;
+    inspect.root = root;
+    const auto normal = execute(inspect);
+    inspect.operation = Operation::Inventory;
+    const auto full = execute(inspect);
+    check(normal.ok && normal.ignored_paths.empty() && full.ok && full.entries.size() == 1 &&
+          full.ignored_paths == std::vector<std::string>{"cache.tmp"}, "Ignored inventory differs");
+    return;
+  }
   q.preserve_as = "copy.png";
   check(!execute(q).ok, "Unconfirmed resolution accepted");
   q.confirmed = true;
@@ -51,10 +81,11 @@ void exercise(const std::filesystem::path &root) {
 }  // namespace
 
 int main(int argc, char **argv) {
-  if (argc != 2) return 2;
+  if (argc != 2 && argc != 3) return 2;
   try {
-    exercise(std::filesystem::u8path(argv[1]));
-    std::cout << "PASS conflict versions, confirmation, cancel, stale, collision and preserve both\n";
+    exercise(std::filesystem::u8path(argv[1]), argc == 3);
+    if (argc == 3) std::cout << "PASS local-only merge and ignored inventory\n";
+    else std::cout << "PASS conflict versions, confirmation, cancel, stale, collision and preserve both\n";
   } catch (const std::exception &error) {
     std::cerr << error.what() << '\n';
     return 1;

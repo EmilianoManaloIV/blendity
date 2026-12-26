@@ -7,6 +7,7 @@
 
 #include "artist126/visualgit/a126_visualgit_changes.h"
 
+#include <deque>
 #include <future>
 #include <unordered_set>
 #include <memory>
@@ -31,11 +32,6 @@ struct VersionControlState {
   std::function<void(const std::string &)> open_clone_for_test;
   std::function<project_github::Result(const project_github::Request &, const std::atomic<bool> *)> github_execute;
   Git git_execute = [](const project_git::Request &request, const std::atomic<bool> *cancel) {
-    if (request.operation == project_git::Operation::Status && std::filesystem::exists(request.root / ".git")) {
-      auto inventory = request;
-      inventory.operation = project_git::Operation::Inventory;
-      return project_git::execute(inventory, cancel);
-    }
     return project_git::execute(request, cancel);
   };
 
@@ -46,7 +42,7 @@ struct VersionControlState {
   void cancel() { cancelled.store(true); }
   void leave_github_review();
 
-  bool writing = false, repository = false, inspected = false;
+  bool writing = false, repository = false, inspected = false, merge_pending = false;
   uint64_t operation_id = 0, review_scene = 0;
   std::string label, review_path;
   std::atomic<bool> cancelled{false};
@@ -56,7 +52,7 @@ struct VersionControlState {
   enum class Files { All, Staged, Unstaged, Conflicts };
   Files files = Files::All;
   std::vector<size_t> staged, unstaged, conflicts;
-  std::optional<project_git::Request> pending;
+  std::optional<project_git::Request> pending, failed_push;
   std::string confirmation, selected, message, author_name, author_email, new_branch, preserve_as;
   std::vector<std::string> details, commit_files;
   size_t commit_page = 0;
@@ -68,7 +64,10 @@ struct VersionControlState {
   bool picker_local = true, picker_origin = true;
   size_t picker_local_page = 0, picker_origin_page = 0;
   artist126::visualgit::Panel visual;
+  std::deque<artist126::visualgit::Panel> thumbnails;
   artist126::visualgit::Changes candidates;
+  artist126::git::ScopeRequest commit_scope;
+  std::string containing_repository;
   std::unordered_set<std::string> eligible, excluded;
 };
 
