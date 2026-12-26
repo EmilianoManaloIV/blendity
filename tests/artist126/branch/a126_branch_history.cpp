@@ -91,4 +91,58 @@ void test_a126_branch_history() {
     CHECK(u.controls.empty());
     CHECK(selected == "old-selection");
   });
+
+  test("History rows show available metadata and select the full commit ID", [] {
+    const branch::Commit base{"bbbbbbbbbbbb" + std::string(28, '1'), {}, {}, "Base scene", {}, {}, {}};
+    const branch::Commit author_only{"bbbbbbbbbbbb" + std::string(28, '2'), "Jo\tArtist", {}, "Lighting",
+                                     {}, {base.oid}, {}};
+    const branch::Commit date_only{std::string(40, 'a'), {}, "2026-01-05T12:00:00Z", "New room",
+                                   {}, {author_only.oid}, {"tag: rooms"}};
+    const std::vector<branch::Commit> commits{date_only, author_only, base};
+    const std::array<std::string, 3> labels{
+        "aaaaaaaaaaaa  New room  2026-01-05T12:00:00Z  [tag: rooms]",
+        "bbbbbbbbbbbb  Lighting  Jo Artist",
+        "bbbbbbbbbbbb  Base scene",
+    };
+    branch::HistoryGraph graph;
+    graph.append(commits);
+
+    ui::Context u;
+    Image image;
+    image.resize(600, 100);
+    u.record_buttons = true;
+    std::string selected;
+    double time = 0;
+    const auto draw_frame = [&] {
+      u.begin_frame(&image, time += 1.0 / 60.0);
+      branch::draw_history(u, graph, commits, 0, commits.size(), {0, 0, 600, 20}, 24, selected);
+      u.end_frame();
+    };
+    draw_frame();
+    CHECK(u.controls.size() == labels.size());
+    if (u.controls.size() != labels.size()) return;
+    for (size_t i = 0; i < labels.size(); ++i) {
+      const auto &row = u.controls[i];
+      CHECK(row.label == labels[i]);
+      const Recti &r = row.r;
+      const auto tooltip = u.tooltip_texts.find(std::to_string(r.x) + "," + std::to_string(r.y) + "," +
+                                               std::to_string(r.w) + "," + std::to_string(r.h));
+      CHECK(tooltip != u.tooltip_texts.end() && tooltip->second == labels[i]);
+    }
+
+    const auto click = [&](Recti row) {
+      u.in.mx = row.x + row.w / 2;
+      u.in.my = row.y + row.h / 2;
+      u.in.down[0] = u.in.pressed[0] = true;
+      draw_frame();
+      u.in.down[0] = u.in.pressed[0] = false;
+      u.in.released[0] = true;
+      draw_frame();
+      u.in.released[0] = false;
+    };
+    click(u.controls[2].r);
+    CHECK(selected == base.oid);
+    click(u.controls[1].r);
+    CHECK(selected == author_only.oid);
+  });
 }

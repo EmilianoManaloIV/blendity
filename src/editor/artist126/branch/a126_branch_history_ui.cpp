@@ -41,11 +41,12 @@ void draw_history(ui::Context &u, const HistoryGraph &graph, const std::vector<C
     u.canvas.pop_clip();
     row.x += graph_width;
     row.w = std::max(1, row.w - graph_width);
+    std::string title = commit.oid.substr(0, 12) + (commit.parents.size() > 1 ? "  Merge  " : "  ") +
+                        (overflow ? "[more lanes]  " : "") + history_display(commit.subject);
+    if (!commit.author.empty()) title += "  " + history_display(commit.author);
+    if (!commit.date.empty()) title += "  " + history_display(commit.date);
     const auto refs = history_refs(commit);
-    const std::string title = commit.oid.substr(0, 12) + (commit.parents.size() > 1 ? "  Merge  " : "  ") +
-                              (overflow ? "[more lanes]  " : "") + history_display(commit.subject) +
-                              "  " + history_display(commit.author) + "  " + history_display(commit.date) +
-                              (refs.empty() ? "" : "  [" + refs + "]");
+    if (!refs.empty()) title += "  [" + refs + "]";
     u.push_id(commit.oid.c_str());
     if (u.button(row, title, commit.oid == selection)) selection = commit.oid;
     u.tooltip(title);
