@@ -67,6 +67,11 @@ def run(unity, work, base_manifest):
         out = os.path.join(work, name + "_results.xml")
         if os.path.exists(out):
             os.remove(out)
+        if urp:
+            # Installing Universal RP alone leaves a fresh project on Built-in.
+            subprocess.run([unity, "-batchmode", "-nographics", "-projectPath", proj,
+                            "-executeMethod", "Blendity.Replay.ConfigureUrp.Run", "-quit",
+                            "-logFile", os.path.join(work, name + "_pipeline.log")], check=True)
         r = subprocess.run([unity, "-batchmode", "-nographics", "-projectPath", proj, "-runTests", "-testPlatform", "EditMode",
                             "-testFilter", "Blendity.LiveLink.Tests.ReplayTests", "-testResults", out, "-logFile", os.path.join(work, name + "_test.log")], check=False)
         text = open(out, encoding="utf-8").read() if os.path.exists(out) else ""
