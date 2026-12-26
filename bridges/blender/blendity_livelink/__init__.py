@@ -192,6 +192,18 @@ class _Link:
         if self.destination != bpy.context.scene:
             self.disconnect("Scene changed. Reconnect to follow here.")
             return None
+        if self.mirror126:
+            if _pair() != "/".join(self.mirror126.scope):
+                self.disconnect("Project pairing changed")
+                return None
+            catalog = self.mirror126.catalog
+            if catalog.pending:
+                catalog.current(self.mirror126, self.applier, self.session)
+                oid = int(catalog.pending["owner"])
+                record, obj = self.mirror126.check(self.applier, oid)
+                if obj is not None or not catalog.removed(oid, record):
+                    self.disconnect("Local removal changed. Reconnect to refresh.")
+                    return None
         if not self.session.flush(self.sock):
             return self.INTERVAL
         # Leave both complete and partial frames in place. TCP backpressure
@@ -211,10 +223,9 @@ class _Link:
             self.disconnect("Mirror moved or shared. Reconnect to create a scene-local mirror.")
             return None
         if self.mirror126:
-            if _pair() != "/".join(self.mirror126.scope):
-                self.disconnect("Project pairing changed")
-                return None
             self.mirror126.tick(self.applier)
+            catalog = self.mirror126.catalog
+            catalog.refresh(self.mirror126, self.applier, self.session)
             if self.mirror126.reconnect:
                 endpoint = self.endpoint
                 self.disconnect("Requesting a fresh project snapshot")
@@ -411,8 +422,87 @@ class BLENDITY_OT_missing(bpy.types.Operator):
         mirror = LINK.mirror126
         if not mirror or context.scene != LINK.destination:
             return {"CANCELLED"}
-        mirror.resolve(LINK.applier, int(self.owner), self.choice)
+        if _pair() != "/".join(mirror.scope) or LINK.session.binding != mirror.binding:
+            return {"CANCELLED"}
+        mirror.catalog.cancel(LINK.session)
+        try:
+            mirror.resolve(LINK.applier, int(self.owner), self.choice)
+        except ValueError as error:
+            self.report({"WARNING"}, str(error))
+            return {"CANCELLED"}
         return {"FINISHED"}
+
+
+class BLENDITY_OT_catalog(bpy.types.Operator):
+    bl_idname = "blendity.catalog_action"
+    bl_label = "Confirm Blender recovery action"
+    action: bpy.props.StringProperty()
+    key: bpy.props.StringProperty()
+    ticket: bpy.props.StringProperty()
+
+    def invoke(self, context, event):
+        if self.action in ("reverse", "expire", "automatic"):
+            self.confirmed = self.ticket, self.action, self.key
+            message = (f"I removed object {self.key}. Request deletion in Blendity?"
+                       if self.action == "reverse" else
+                       "Permanently delete this mesh? Confirm no other file uses it.")
+            if self.action == "automatic":
+                message = f"I removed object {self.key}. Apply automatic restore?"
+            return context.window_manager.invoke_confirm(self, event, message=message)
+        return self.execute(context)
+
+    def execute(self, context):
+        mirror = LINK.mirror126
+        if (not mirror or not mirror.binding or context.scene != LINK.destination or context.mode != "OBJECT"
+                or _pair() != "/".join(mirror.scope) or not LINK.sock
+                or self.ticket != json.dumps(mirror.catalog.receipt)):
+            return {"CANCELLED"}
+        if self.action in ("reverse", "expire", "automatic") and getattr(self, "confirmed", None) != (
+                self.ticket, self.action, self.key):
+            return {"CANCELLED"}
+        self.confirmed = None
+        catalog = mirror.catalog
+        try:
+            if self.action in ("reverse", "automatic"):
+                catalog.request(mirror, LINK.applier, LINK.session, int(self.key), self.action == "automatic")
+            elif self.action == "cancel":
+                catalog.cancel(LINK.session)
+            elif self.action in ("restore", "expire"):
+                catalog.resolve(mirror, LINK.applier, LINK.session, self.key, self.action == "expire")
+            else:
+                return {"CANCELLED"}
+        except (ValueError, KeyError, RuntimeError, ReferenceError) as error:
+            self.report({"WARNING"}, str(error))
+            return {"CANCELLED"}
+        return {"FINISHED"}
+
+
+def _catalog_controls(col, mirror):
+    catalog = mirror.catalog
+    if not catalog.receipt:
+        return
+
+    def button(row, text, action, key=""):
+        op = row.operator(BLENDITY_OT_catalog.bl_idname, text=text)
+        op.ticket, op.action, op.key = json.dumps(catalog.receipt), action, key
+
+    if catalog.pending:
+        col.label(text="Awaiting confirmation in Blendity")
+        button(col, "Cancel request", "cancel")
+    elif mirror.mode in ("automatic", "two_way") and mirror.missing:
+        oid = min(mirror.missing)
+        if oid in catalog.live and mirror.mode == "automatic":
+            button(col, f"Confirm removal of {oid} for auto restore", "automatic", str(oid))
+        elif oid in catalog.live:
+            button(col, f"I removed {oid} — request source deletion", "reverse", str(oid))
+    if catalog.recovery:
+        col.label(text=f"Recovery / Meshes ({catalog.days} days)")
+        for key, (name, at) in catalog.recovery.items():
+            col.label(text=name)
+            row = col.row()
+            button(row, "Keep in Meshes", "restore", key)
+            if time.time() >= at + catalog.days * 86400:
+                button(row, "Permanently delete", "expire", key)
 
 
 class BLENDITY_PT_livelink(bpy.types.Panel):
@@ -434,6 +524,8 @@ class BLENDITY_PT_livelink(bpy.types.Panel):
             col.operator(BLENDITY_OT_disconnect.bl_idname, icon="UNLINKED")
         col.label(text=LINK.status)
         mirror = LINK.mirror126
+        if mirror and mirror.binding:
+            _catalog_controls(col, mirror)
         if mirror and mirror.binding and mirror.missing:
             oid = min(mirror.missing)
             col.label(text=f"Linked object {oid} missing")
@@ -506,7 +598,7 @@ class BLENDITY_PT_volume_groups(bpy.types.Panel):
             self.layout.label(text="Unreadable volume metadata", icon="ERROR")
 
 
-_classes = (BLENDITY_OT_missing, BLENDITY_OT_propose_transform, BLENDITY_PT_volume_groups, BLENDITY_LivelinkPreferences, BLENDITY_OT_connect, BLENDITY_OT_disconnect, BLENDITY_OT_send, BLENDITY_PT_livelink)
+_classes = (BLENDITY_OT_catalog, BLENDITY_OT_missing, BLENDITY_OT_propose_transform, BLENDITY_PT_volume_groups, BLENDITY_LivelinkPreferences, BLENDITY_OT_connect, BLENDITY_OT_disconnect, BLENDITY_OT_send, BLENDITY_PT_livelink)
 
 
 def register():

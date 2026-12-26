@@ -7,7 +7,7 @@ from collections import deque
 
 from . import apply
 from . import discovery
-from . import overlay126
+from . import overlay126, catalog126
 
 PAIR = "blendity_pair126"
 OWNER = "blendity_owner126"
@@ -74,12 +74,23 @@ class Mirror:
         self.saved_materials = {}
         self.snapshot = False
         self.reconnect = False
+        self.catalog = catalog126.Catalog()
+        self.negotiated = False
 
     def close(self):
         self.overlay.clear()
+        self.catalog.reset()
         self.binding = None
 
     def dispatch(self, session, target, msg, att):
+        try:
+            return self._dispatch(session, target, msg, att)
+        except Exception:
+            self.catalog.cancel(session)
+            self.catalog.reset()
+            raise
+
+    def _dispatch(self, session, target, msg, att):
         kind = msg["t"]
         if kind == "ll125":
             self.close()
@@ -91,6 +102,7 @@ class Mirror:
             session._check(msg)
             require(not att and "revision126" not in msg and not self.binding and _scope(msg) == self.scope and msg["mode"] in MODES)
             self.mode = msg["mode"]
+            target.catalog126 = bool(target.collection.get(catalog126.DEST))
             require(target.collection.get(PAIR) == "/".join(self.scope))
             self.reconcile(target)
             self.sources.clear()
@@ -132,18 +144,45 @@ class Mirror:
                 except Exception:
                     self.close()
                     raise
+                if "catalog126" in msg:
+                    require(type(msg["catalog126"]) is int and msg["catalog126"] == 1 and msg["mode"] == self.mode)
+                    self.negotiated = True
+                else:
+                    require(not self.negotiated)
+                previous_sources = self.sources
                 self.sources = set(owners)
-                target.collection[INVENTORY] = json.dumps([revision, owners])
-                self.mode = msg["mode"]
+                if self.negotiated:
+                    previous = target.collection.get(INVENTORY)
+                    try:
+                        target.collection[INVENTORY] = json.dumps([revision, owners])
+                        self.catalog.ready(self, target, session, msg)
+                    except Exception:
+                        self.sources = previous_sources
+                        if previous is None:
+                            target.collection.pop(INVENTORY, None)
+                        else:
+                            target.collection[INVENTORY] = previous
+                        raise
+                else:
+                    target.collection[INVENTORY] = json.dumps([revision, owners])
+                    self.catalog.receipt = None
+                    self.mode = msg["mode"]
             else:
                 self.revision(target, msg, att)
             return
         require("session" not in msg and "peer" not in msg and kind != "delete")
         if kind == "sync":
+            self.catalog.cancel(session)
+            self.catalog.begin()
             self.snapshot = True
             self.overlay.clear()
         if self.snapshot:
             self.exact(target, msg, att)
+            if kind == "object":
+                self.catalog.seen.add(msg["id"])
+            if kind == "sync_end":
+                self.catalog.complete = self.catalog.collecting
+                self.catalog.collecting = False
 
     def reconcile(self, target):
         """Never infer an authorized deletion from absence in either inventory."""
@@ -179,7 +218,9 @@ class Mirror:
         if self.binding and self.poll:
             self.check(target, self.poll[0])
             self.poll.rotate(-1)
-            if self.mode == "automatic" and self.missing:
+            # Catalog v1 waits for an explicit original removal event. A missing
+            # token alone can also mean the artist moved or retagged the object.
+            if self.mode == "automatic" and self.missing and not self.negotiated:
                 oid = self.poll[-1]
                 if oid in self.missing and oid in self.sources:
                     self.resolve(target, oid, "restore")
@@ -187,6 +228,8 @@ class Mirror:
     def resolve(self, target, oid, choice):
         record, obj = self.check(target, oid)
         require(self.binding and oid in self.missing and obj is None and choice in ("restore", "unlink"))
+        require(not self.negotiated or (self.catalog.receipt and oid in self.sources
+                and not any(o.get(OWNER) == record["token"] for o in apply.bpy.data.objects)))
         record["state"] = choice
         target.collection[PREFIX + str(oid)] = json.dumps(record)
         self.missing.remove(oid)
@@ -262,6 +305,11 @@ class Mirror:
                     and (msg["t"], op) in (("delete", "delete"), ("restore126", "restore"))
                     and all(rev > value[0] for value in stamps.values()))
             self.overlay.drop(oid)
+            if op == "delete":
+                self.catalog.seen.discard(oid)
+            else:
+                self.catalog.seen.add(oid)
+            self.catalog.receipt = self.catalog.pending = None
             if op == "delete":
                 require(record["state"] == "live")
                 if obj is not None:

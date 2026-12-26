@@ -381,6 +381,8 @@ class Applier:
         obj = bpy.data.objects.new(name, data)
         if kind == "mesh" and mesh_assets:
             mesh_assets.mark_generated(data)
+            if getattr(self, "catalog126", False):
+                optional_module("catalog126").mark(self, data, "Meshes", oid, placeholder=True)
             mesh_assets.bind_generated(obj)
         if data is None:
             obj.empty_display_type = "ARROWS" if kind == "armature" else "SPHERE" if "bone_of" in msg else "PLAIN_AXES"
@@ -565,6 +567,8 @@ class Applier:
     def _install_mesh(self, obj, md, msg, att, rests, materials, weights):
         old = obj.data
         retire = _retirable_mesh(obj)
+        if getattr(self, "catalog126", False):
+            optional_module("catalog126").before_change(self, old)
         old_mods, old_arms = ([], []) if getattr(self, "pair", "") else self._skin_parts(obj)
         mesh = _stage_mesh(obj.name, md, materials)
         staged, arm, modifier = None, None, None
@@ -583,6 +587,8 @@ class Applier:
                 mesh_assets.remember_static(mesh, msg, att)
             if getattr(self, "pair", ""):
                 mesh["blendity_geometry126"] = _geometry_stamp(mesh)
+                if getattr(self, "catalog126", False):
+                    optional_module("catalog126").mark(self, mesh, "Meshes", obj["blendity_id"])
             obj.data = mesh
         except Exception:
             if modifier is not None:
@@ -608,7 +614,10 @@ class Applier:
         obj["blendity_topology"] = str(msg.get("topology", ""))
         obj["blendity_verts"] = msg["verts"]
         if retire and not old.users:
-            bpy.data.meshes.remove(old)
+            if getattr(self, "catalog126", False):
+                optional_module("catalog126").supersede(self, old, mesh)
+            else:
+                bpy.data.meshes.remove(old)
 
     def on_deform(self, msg, att):
         obj = self._get(int(msg["id"]))
@@ -627,6 +636,9 @@ class Applier:
             return
         if getattr(self, "pair", ""):
             _check_geometry(obj)
+        catalog = optional_module("catalog126") if getattr(self, "catalog126", False) else None
+        if catalog:
+            before = catalog.before_change(self, obj.data)
         positions = mesh_assets.deform_positions(att, verts) if mesh_assets else np.frombuffer(att, dtype="<f4").reshape(verts, 3)
         co = to_blender(positions)
         obj.data.vertices.foreach_set("co", co.ravel())
@@ -635,6 +647,8 @@ class Applier:
             mesh_assets.deformed(obj)
         if getattr(self, "pair", ""):
             obj.data["blendity_geometry126"] = _geometry_stamp(obj.data)
+        if catalog:
+            catalog.changed(obj.data, before)
 
     # -------------------------------------------------------------- materials
 
@@ -650,9 +664,14 @@ class Applier:
             return
         if not _editable_mesh_slots(obj):
             return
+        catalog = optional_module("catalog126") if getattr(self, "catalog126", False) else None
+        if catalog:
+            before = catalog.before_change(self, me)
         _replace_materials(me, mats)
         if mesh_assets:
             mesh_assets.remember_materials(obj)
+        if catalog:
+            catalog.changed(me, before)
         self._lod_materials(obj)  # (round 380: its levels wear the same)
 
     def on_material(self, msg, att):
@@ -699,6 +718,8 @@ class Applier:
                 build_material(fresh, gltf, images, toon)
                 _paired_uvs(fresh.node_tree, msg)
                 fresh["blendity_graph126"] = _graph_stamp(fresh)
+                if getattr(self, "catalog126", False):
+                    optional_module("catalog126").mark(self, fresh, "Materials", fresh["material126"])
             except Exception:
                 bpy.data.materials.remove(fresh)
                 raise
@@ -711,7 +732,10 @@ class Applier:
             if (previous and mat is not None and previous[0] == mat and not mat.users
                     and not mat.use_fake_user and not _protected_material(mat)
                     and mat.name_full == previous[1] and mat.get("blendity_graph126") == _graph_stamp(mat)):
-                bpy.data.materials.remove(mat)
+                if getattr(self, "catalog126", False):
+                    mat.use_fake_user = True
+                else:
+                    bpy.data.materials.remove(mat)
             return
         if mat is None or not self._exclusive_material(mat):
             mat = bpy.data.materials.new(msg.get("name", "Material"))
@@ -753,6 +777,8 @@ class Applier:
         self.textures[key] = incoming
         if getattr(self, "pair", ""):
             try:
+                if getattr(self, "catalog126", False):
+                    optional_module("catalog126").mark(self, incoming, "Textures", msg.get("hash", ""))
                 for material in list(self.material_msgs.values()):
                     if any(ref.get("texture") == key for ref in material.get("maps", {}).values()):
                         self.on_material(material, b"")
@@ -765,7 +791,12 @@ class Applier:
                     images.remove(incoming)
                 raise
             if old is not None:
-                self.retired_images.append(old)
+                if getattr(self, "catalog126", False):
+                    if (not old.users and old.packed_file and texture_files._is_clean_generated(old, bpy.path.abspath)
+                            and optional_module("catalog126").entry_for(self, old)):
+                        old.use_fake_user = True
+                else:
+                    self.retired_images.append(old)
             self._retire_images()
             return
         if old is not None:
