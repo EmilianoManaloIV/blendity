@@ -11,6 +11,8 @@ void test_a126_components_picker();
 
 void test_a126_components_review();
 
+void test_a126_components_acceptance();
+
 void test_a126_components() {
   register_builtin_components();
 
@@ -117,4 +119,5 @@ void test_a126_components() {
   });
   test_a126_components_picker();
   test_a126_components_review();
+  test_a126_components_acceptance();
 }
