@@ -2,7 +2,9 @@
 #include "../../test_common.h"
 
 void test_a126_lighting_policy();
+void test_a126_lighting_binding();
 
 void test_a126_lighting() {
   test_a126_lighting_policy();
+  test_a126_lighting_binding();
 }
