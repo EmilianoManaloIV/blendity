@@ -4,6 +4,7 @@
 
 namespace branch = bl::artist126::branch;
 
+void test_a126_branch_picker();
 
 void test_a126_branch() {
   test("Branch sync waits for sender drain, checkout and explicit Sync", [] {
@@ -99,4 +100,5 @@ void test_a126_branch() {
     CHECK(barrier.sync(admitted));
   });
 
+  test_a126_branch_picker();
 }
