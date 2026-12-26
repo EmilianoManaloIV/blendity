@@ -99,3 +99,48 @@ class LiveReplay(unittest.TestCase):
         path.write_bytes(raw.replace(b"delete", b"update"))
         with self.assertRaisesRegex(ValueError, "wire digest mismatch"):
             self.replay()
+
+    def test_resealed_wrong_target_on_continuous_and_reconnected_streams(self):
+        folder = self.base / "wire/mansion"
+        end = folder / "end.json"
+        original = end.read_bytes()
+        for app, index in (("godot", 0), ("unity", 1)):
+            path = folder / f"{app}-{index}.bin"
+            raw = path.read_bytes()
+            try:
+                changed = raw.replace(b'"id":13', b'"id":12')
+                self.assertNotEqual(changed, raw)
+                path.write_bytes(changed)
+                trace = json.loads(original)
+                trace["connections"][app][index]["sha256"] = hashlib.sha256(changed).hexdigest()
+                end.write_text(json.dumps(trace))
+                with self.subTest(app=app), self.assertRaisesRegex(ValueError, "wrong deletion target"):
+                    self.replay()
+            finally:
+                path.write_bytes(raw)
+                end.write_bytes(original)
+
+    def test_driver_audits_selected_wire_and_gallery(self):
+        import sys
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "live"))
+        try:
+            import audit_driver
+        finally:
+            sys.path.pop(0)
+        raw = self.base / "run/mansion"
+        raw.mkdir(parents=True)
+        self.addCleanup(raw.rmdir)
+        ids = raw / "ids"
+        ids.write_text("12 13")
+        self.addCleanup(ids.unlink)
+        alternate = self.base / "alternate"
+        wire = self.base / "wire"
+        wire.rename(alternate)
+        self.addCleanup(alternate.rename, wire)
+        with patch.object(audit_driver, "audit", side_effect=ValueError("selected capture")) as audit:
+            cells = live_fixture.v.verify(self.base / "strict", self.base / "gallery",
+                                          live_fixture.REV, alternate)["cells"]
+            audit.assert_called_once_with(self.base, "mansion", live_fixture.REV, strict=True,
+                                          wire_root=alternate, gallery=self.base / "gallery")
+            mansion = [row for row in cells if row["scene"] == "mansion"]
+            self.assertTrue(all("selected capture" in row["reason"] for row in mansion))

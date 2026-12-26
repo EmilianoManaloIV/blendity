@@ -96,18 +96,18 @@ class TestRelay(unittest.IsolatedAsyncioTestCase):
         for app in verify.APPS:
             record = dict(app=app, peer=app, events=[dict(stage="initial", session="s-"+app,
                                                           ms=src["ms"]["initial"])])
-            verify.check_wire(folder, src, record)
+            verify.check_wire(folder, src, record, victim=4)
         up = verify.read(folder / "up.json")
         up["connections"]["blender"][0]["transforms"] += 1
         (folder / "up.json").write_text(json.dumps(up))
         with self.assertRaisesRegex(ValueError, "counters"):
-            verify.check_wire(folder, src, record)
+            verify.check_wire(folder, src, record, victim=4)
         up["connections"]["blender"][0]["transforms"] -= 1
         (folder / "up.json").write_text(json.dumps(up))
         path = folder / "blender-0.bin"
         path.write_bytes(path.read_bytes().replace(b"mesh", b"fish"))
         with self.assertRaisesRegex(ValueError, "digest"):
-            verify.check_wire(folder, src, record)
+            verify.check_wire(folder, src, record, victim=4)
         self.assertEqual(len(result["connections"]["unity"]), 2)
         for app in verify.APPS[1:]:
             self.assertEqual(result["connections"][app][0]["frames"], 6)

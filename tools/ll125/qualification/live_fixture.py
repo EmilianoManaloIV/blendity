@@ -13,7 +13,8 @@ finally:
 
 
 def connection(folder, app, index, types):
-    data = b"".join(b'{"t":"' + kind.encode() + b'"}\n' for kind in types)
+    data = b"".join(b'{"t":"delete","id":13}\n' if kind == "delete" else
+                    b'{"t":"' + kind.encode() + b'"}\n' for kind in types)
     (folder / f"{app}-{index}.bin").write_bytes(data)
     return dict(peer=app, scene="b-" + folder.name, connected=1, session=app + str(index),
                 sync=True, frames=len(types), transforms=types.count("transform"),

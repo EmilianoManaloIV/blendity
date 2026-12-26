@@ -279,3 +279,14 @@ the active flags. This changes only the disposable scene and does not prove
 save/reopen behavior. Godot records installed group flags and Blender reads
 object metadata. Unreal records counts of colored and gray preview actors,
 not individual IDs. Inspect these limitations before making gameplay claims.
+
+### Deletion evidence
+
+With --wire, source states identify the surviving asset and the owner to delete
+by distinct positive decimal IDs. Each receiver must show exactly one integer
+delete ID matching that owner after the deleted checkpoint, on its final session.
+Keep the driver run directory beside wire and gallery. Receiver logs indexing
+native files require the original driver inputs even if audit.json is missing.
+Verification and qualification rerun audit_driver.audit with strict receipts,
+compare run/<scene>/ids to the source and check any retained audit.json against
+the fresh result. Keep the original evidence unchanged.
