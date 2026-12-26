@@ -230,7 +230,7 @@ LIB_SRC="$LIB_SRC $EXTRA_C_SRC"  # (round 419: Tracy's client, when asked for)
 # Optional Auto Collider providers arrive in separate rounds.
 STRESS_SRC="stress/stress_main.cpp"
 TEST_SRC="$(ls tests/*.cpp)"
-for src in src/scene/ac123/*.cpp src/editor/ac123/*.cpp src/{scene,editor,render}/vg124/*.cpp src/{scene,editor}/ll125/ll125_*.cpp src/{editor,image,texture}/artist126/*/a126_*.cpp; do
+for src in src/scene/ac123/*.cpp src/editor/ac123/*.cpp src/{scene,editor,render}/vg124/*.cpp src/{scene,editor}/ll125/ll125_*.cpp src/{image,texture}/artist126/a126_*.cpp src/{editor,image,texture}/artist126/*/a126_*.cpp; do
   [ ! -f "$src" ] || LIB_SRC+=" $src"
 done
 for src in tests/ac123/test_*.cpp tests/vg124/{journeys,baked,accessibility}/*.cpp; do

@@ -406,8 +406,17 @@ echo [blendity] Done. Binaries are in dist\windows\
 endlocal
 exit /b 0
 
+:artist_root
+for /f %%f in ('dir /b /a-d /on %1\artist126\a126_*.cpp 2^>nul') do (
+  > "%AC_DIR%\%2_root_%%f" echo #include "../../%1/artist126/%%f"|| exit /b 1
+  echo %AC_DIR%\%2_root_%%f
+)
+exit /b 0
+
 :artist_sources
 rem One group per test owner, even when several translation units implement it.
+if "%2"=="image" call :artist_root %1 %2 || exit /b 1
+if "%2"=="texture" call :artist_root %1 %2 || exit /b 1
 for /f %%d in ('dir /b /ad /on %1\artist126\* 2^>nul') do (
   set "registered="
   for /f %%f in ('dir /b /a-d /on %1\artist126\%%d\a126_*.cpp 2^>nul') do (

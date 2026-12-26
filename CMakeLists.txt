@@ -158,6 +158,7 @@ endif()
 
 file(GLOB BLENDITY_SOURCES CONFIGURE_DEPENDS
   src/core/*.cpp src/image/*.cpp src/render/*.cpp src/scene/*.cpp src/scene/ac123/*.cpp src/editor/ac123/*.cpp
+  src/image/artist126/a126_*.cpp src/texture/artist126/a126_*.cpp
   src/editor/artist126/*/a126_*.cpp src/image/artist126/*/a126_*.cpp src/texture/artist126/*/a126_*.cpp
   src/scene/ll125/ll125_*.cpp src/editor/ll125/ll125_*.cpp
   src/scene/vg124/*.cpp src/editor/vg124/*.cpp src/render/vg124/*.cpp
