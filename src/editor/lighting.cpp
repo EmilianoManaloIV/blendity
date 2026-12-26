@@ -363,6 +363,7 @@ void Editor::load_lighting_data() {
   light_volume_bakes_.clear();  // (round 398: the scene's, loaded below)
   reflection_probe_bakes_.clear(), reflection_probe_maps_.clear(), reflection_probe_bakes_dirty_ = false, reflection_probe_gen_++;  // (review 401: never the last scene's)
   light_volume_bakes_dirty_ = false;
+  linked_reflections_.clear();
   linked_groups_.clear();
   probes_ = ProbeVolumeData{};
   probe_live_ready_ = false;
@@ -690,6 +691,15 @@ void Editor::bake_start(uint64_t probe_only) {
   part(3);
   if (!probe_only) bake_gather_volumes(*job);
   bake_gather_reflection_probes(*job);
+  if (!job->probes.empty()) {
+    const uint64_t key = probe_only ? job->key : lightmap_scene_key(true);
+    for (const auto &probe : job->probes) {
+      auto *g = scene_->find(probe.id);
+      if (!g) continue;
+      if (auto start = artist126::probes::begin_reflection_capture(*g, key))
+        job->capture_starts.emplace(probe.id, *start);
+    }
+  }
   if (probe_only && job->probes.empty()) return refuse("Select an enabled native Reflection Probe.", "", "");
   part(4);
   last_bake_start_ms_ = start_t.ms();
@@ -729,11 +739,27 @@ void Editor::bake_job_run(BakeJob &j) {
     std::lock_guard<std::mutex> lock(j.mutex);
     j.status = text;
   };
+  auto capture_reflections = [&]() {
+    bake_reflection_probes_on_worker(j);
+    // Splat tails have no finite mesh extent for the far-plane compatibility check.
+    if (j.capture_starts.empty() || j.cancel.load() || !j.settings.splats.empty()) return;
+    AABB bounds;
+    for (const auto &object : j.objects)
+      if (object.mesh) bounds.add(object.mesh->bounds().transformed(object.model));
+    for (auto &[id, start] : j.capture_starts) {
+      start.geometry = bounds;
+      if (j.cancel.load()) return;
+      auto found = j.probe_bakes.find(id);
+      if (found == j.probe_bakes.end()) continue;
+      if (auto cube = artist126::probes::finish_reflection_capture(start, found->second))
+        j.captures.emplace(id, std::move(*cube));
+    }
+  };
   j.world_texture.finish(j.env);
   if (j.probe_only) {
     // A standalone refresh path traces one cube without mutating the current lightmaps.
     j.phase.store(3);
-    bake_reflection_probes_on_worker(j);
+    capture_reflections();
     j.ms = whole.ms();
     return;
   }
@@ -839,7 +865,7 @@ void Editor::bake_job_run(BakeJob &j) {
   if (j.cancel.load()) return;
   phase_done(2);
   j.phase.store(3);
-  bake_reflection_probes_on_worker(j);  // (round 401: the Reflection Probes, their six faces each)
+  capture_reflections();  // (round 401: the Reflection Probes, their six faces each)
   phase_done(3);
   if (!j.cancel.load() && !j.save_dir.empty()) {
     /* Written into a folder beside the scene's (<name>.baking) and moved over when the bake lands, so a save on the
@@ -885,6 +911,7 @@ void Editor::bake_clear() {
   reflection_probe_bakes_.clear(), reflection_probe_bakes_changed();  // (round 401)
   lighting_data_ = LightingData{};
   lighting_from_unity_ = false;  // (round 400)
+  linked_reflections_.clear();
   linked_groups_.clear();
   edit_epoch::bump();
   probes_ = ProbeVolumeData{};
@@ -1024,6 +1051,9 @@ void Editor::bake_job_land(BakeJob &j) {
         length(g->world_position() - found->second.capture_eye) < 1e-5f &&
         std::clamp(probe->resolution, 16, 512) == found->second.size &&
         std::max(0.01f, probe->near_clip) == found->second.capture_near && std::max(1.0f, probe->far_clip) == found->second.capture_far) {
+      linked_reflections_.erase(g->id);
+      linked_reflections_.merge(j.captures);
+      edit_epoch::bump();
       reflection_probe_bakes_[g->id] = std::move(found->second);
       land_reflection_probe_maps(j.probe_maps);
       lighting_gen_++;
@@ -1078,6 +1108,7 @@ void Editor::bake_job_land(BakeJob &j) {
     ui_.redraw = true;
     return;
   }
+  if (!cancelled) linked_reflections_ = std::move(j.captures);
   if (!j.probe_bakes.empty()) {
     for (auto &kv : j.probe_bakes) reflection_probe_bakes_[kv.first] = std::move(kv.second);
     land_reflection_probe_maps(j.probe_maps);
