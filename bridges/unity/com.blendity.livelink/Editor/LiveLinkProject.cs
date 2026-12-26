@@ -42,18 +42,16 @@ namespace Blendity.LiveLink
                 if (!EditorPrefs.HasKey(pending)) return;
                 string id = EditorPrefs.GetString(pending);
                 EditorGUILayout.HelpBox("Missing linked object " + id +
-                    ". Restore on reconnect or unlink this scene and stay disconnected. Source deletion is unavailable.",
+                    ". Restore on reconnect or unlink this object. Offline absence cannot request source deletion.",
                     MessageType.Warning);
                 if (GUILayout.Button("Restore on reconnect"))
                 {
                     EditorPrefs.SetBool(pending + "." + id, true);
                     EditorPrefs.DeleteKey(pending);
                 }
-                if (GUILayout.Button("Unlink scene and disconnect"))
+                if (GUILayout.Button("Unlink this object"))
                 {
-                    LiveLinkClient.AutoConnect = false;
-                    LiveLinkClient.Hold();
-                    EditorPrefs.DeleteKey(key);
+                    EditorPrefs.SetBool(key + "." + Hash128.Compute(pair) + "." + SyncScope.Owner(id) + ".unlink", true);
                     EditorPrefs.DeleteKey(pending);
                 }
             }
@@ -133,7 +131,7 @@ namespace Blendity.LiveLink
 
         void CheckMissing(long id)
         {
-            if (Objects.TryGetValue(id, out var go) && go) return;
+            if (Unlinked(id) || Objects.TryGetValue(id, out var go) && go) return;
             if (!EditorPrefs.GetBool(journal + id + ".created", false) || scope.Mode == "automatic") return;
             string pending = localKey + ".missing." + Hash128.Compute(scope.Pair);
             if (EditorPrefs.GetBool(pending + "." + id, false)) return;
@@ -158,9 +156,18 @@ namespace Blendity.LiveLink
                 EditorApplication.timeSinceStartup < nextCheck) return false;
             nextCheck = EditorApplication.timeSinceStartup + 1;
             CheckLocal();
+            if (catalogRevision != null && EditorApplication.timeSinceStartup >= nextMaintenance && Current())
+                MaintainRecovery();
             foreach (var item in Objects)
             {
                 if (!participants.Contains(item.Key) || retired.Contains(item.Key)) continue;
+                if (Unlinked(item.Key)) continue;
+                if (removals.ContainsKey(item.Key))
+                {
+                    if (MissingNow(item.Key)) continue;
+                    InvalidateCatalog();
+                    return true;
+                }
                 if (item.Value) { CheckOwner(item.Key); continue; }
                 CheckMissing(item.Key);
                 return true;
@@ -170,10 +177,13 @@ namespace Blendity.LiveLink
 
         void Reconcile(Json j)
         {
+            InvalidateCatalog();
             var ids = scope.Inventory(j);
             ulong revision = SyncScope.Number(j.GetString("revision"));
             string prior = EditorPrefs.GetString(journal + "inventory", "");
             if (prior != "" && revision <= SyncScope.Number(prior.Split('/')[0])) return;
+            bool complete = participants.SetEquals(ids);
+            if (!complete) expectedObjects = -1;
             int omitted = 0;
             foreach (long id in Objects.Keys)
             {
@@ -190,7 +200,9 @@ namespace Blendity.LiveLink
                 slots.Remove(id);
                 if (previewId == id) ClearPreview();
             }
-            EditorPrefs.SetString(journal + "inventory", revision + "/" + string.Join(",", ids));
+            string receipt = revision + "/" + string.Join(",", ids);
+            EditorPrefs.SetString(journal + "inventory", receipt);
+            if (complete) AcceptCatalog(j, ids, receipt);
             receiver.Report = ids.Count + " source objects. " + omitted + " omitted objects retained.";
         }
 
@@ -229,11 +241,12 @@ namespace Blendity.LiveLink
             if (m.Type == "sync")
             {
                 if (seen != null) throw new FormatException("Incomplete paired snapshot.");
+                InvalidateCatalog();
                 participants.Clear();
                 snapshotStarted = true;
                 ClearPreview();
             }
-            if (!snapshotStarted) throw new FormatException("Missing paired snapshot.");
+            if (!snapshotStarted && m.Type != "delete" && m.Type != "restore126") throw new FormatException("Missing paired snapshot.");
             if (j.ContainsKey("revision126"))
             {
                 if (seen != null) throw new FormatException("Unexpected revision inside a snapshot.");
@@ -251,6 +264,16 @@ namespace Blendity.LiveLink
                 j.ContainsKey("peer") && j.GetString("peer") != Peer)
                 throw new FormatException("Foreign paired frame.");
             long id = j.GetId("id");
+            if (id > 0 && (Unlinked(id) || removals.ContainsKey(id)))
+            {
+                if (m.Type == "object")
+                {
+                    CheckSceneTarget(m);
+                    seen?.Add(id);
+                    participants.Add(id);
+                }
+                return true;
+            }
             if (id > 0 && omittedOwners.Contains(id) && m.Type != "object") return true;
             if (id > 0 && (retired.Contains(id) || Deleted(id)))
             {
@@ -275,6 +298,7 @@ namespace Blendity.LiveLink
             }
             if (m.Type == "object")
             {
+                if (!participants.Contains(id)) InvalidateCatalog();
                 CheckMissing(SceneNumber(j, "id"));
                 omittedOwners.Remove(id);
                 participants.Add(id);
@@ -292,6 +316,7 @@ namespace Blendity.LiveLink
         {
             Json j = scope.Envelope(m.Json);
             long id = SyncScope.Owner(j.GetString("object"));
+            if (Unlinked(id)) return;
             string op = j.GetString("op"), component = j.GetString("component");
             string key = journal + id + ".", lane = key + component;
             ulong n = SyncScope.Number(j.GetString("revision"));
@@ -304,6 +329,8 @@ namespace Blendity.LiveLink
             if (component == "root")
             {
                 if (high != "" && n <= SyncScope.Number(high)) return;
+                if (requested == id && op == "delete") requested = 0;
+                InvalidateCatalog();
                 ClearPreview();
                 if (op == "delete")
                 {
@@ -341,6 +368,7 @@ namespace Blendity.LiveLink
             }
             EditorPrefs.SetString(lane, n + "/" + op + "/" + component);
             if (high == "" || n > SyncScope.Number(high)) EditorPrefs.SetString(key + "max", n.ToString());
+            if (component == "root") RecordRoot(id, n, op);
         }
     }
 }

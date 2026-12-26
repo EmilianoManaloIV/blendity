@@ -48,11 +48,23 @@ namespace Blendity.LiveLink.Tests
                 MakeObject(a, 71, "Replacement");
                 Assert.IsTrue(a.Objects[71]);
                 Assert.IsFalse(EditorPrefs.HasKey(pending + ".71"));
+                UnityEngine.Object.DestroyImmediate(a.Objects[71]);
+                EditorPrefs.SetBool(journal + "71.unlink", true);
+                Send("{'t':'sync','objects':2}");
+                MakeObject(a, 71, "Unlinked");
+                MakeObject(a, 72, "Neighbor");
+                Send("{'t':'sync_end'}");
+                Send("{'t':'inventory126','catalog126':1,'retention_days':7,'objects':['71','72']," +
+                    "'project':'p','branch':'b','mode':'" + mode + "','revision':'4'," + peer + "}");
+                Assert.IsFalse(a.Objects[71]);
+                Assert.IsTrue(a.Objects[72]);
+                Assert.IsNull(type.GetField("catalogRevision", method).GetValue(a), "Offline replay cannot authorize recovery");
             }
             finally
             {
                 type.GetMethod("CloseReceiver", method).Invoke(a, null);
-                foreach (string item in new[] { key, pending, pending + ".71", journal + "71.created" })
+                foreach (string item in new[] { key, pending, pending + ".71", journal + "71.created",
+                    journal + "71.unlink", journal + "72.created", journal + "inventory" })
                     EditorPrefs.DeleteKey(item);
             }
         }
@@ -96,6 +108,59 @@ namespace Blendity.LiveLink.Tests
                 var filter = go.GetComponent<MeshFilter>();
                 var native = filter.sharedMesh;
                 manualMeshPath = AssetDatabase.GetAssetPath(native);
+                string nativeGuid = AssetDatabase.AssetPathToGUID(manualMeshPath);
+                StringAssert.StartsWith("Assets/Blendity Live Link/Meshes/", manualMeshPath);
+                Assert.AreEqual(nativeGuid, EditorPrefs.GetString(journal + "nativeMeshes"));
+                string catalog = journal + "nativeMeshes";
+                string conflict = Guid.NewGuid().ToString("N");
+                try
+                {
+                    EditorPrefs.SetString(catalog, nativeGuid + "," + conflict);
+                    string inventory = "{'t':'inventory126'," + session +
+                        ",'revision':'1','catalog126':1,'retention_days':7,'objects':['42']}";
+                    Assert.Throws<System.IO.IOException>(() => Send(inventory), "Missing second catalog row");
+                    EditorPrefs.SetString(journal + "mesh." + conflict,
+                        EditorPrefs.GetString(journal + "mesh." + nativeGuid).Replace(nativeGuid, conflict));
+                    Assert.Throws<System.IO.IOException>(() => Send(inventory.Replace("'1'", "'2'")), "Duplicate slot");
+                    Assert.IsNull(type.GetField("catalogRevision", method).GetValue(a));
+                }
+                finally
+                {
+                    EditorPrefs.DeleteKey(journal + "mesh." + conflict);
+                    EditorPrefs.SetString(catalog, nativeGuid);
+                }
+                var child = new GameObject("Artist child", typeof(MeshFilter));
+                child.transform.SetParent(go.transform, false);
+                child.GetComponent<MeshFilter>().sharedMesh = native;
+                try
+                {
+                    Assert.Throws<InvalidOperationException>(() =>
+                        Send("{'t':'mesh','id':42,'bin':" + mesh.Length + "}", mesh));
+                    Assert.AreSame(native, child.GetComponent<MeshFilter>().sharedMesh);
+                }
+                finally { UnityEngine.Object.DestroyImmediate(child); }
+                Send("{'t':'lod','id':42,'screen':[1,0.2]}");
+                string lodHeader = "{'t':'lodmesh','id':42,'level':1,'bin':" + mesh.Length + "}";
+                Send(lodHeader, mesh);
+                string levelGuid = go.GetComponent<BlendityLink>().MeshAssetGuid(1);
+                var levelFilter = Array.Find(go.GetComponentsInChildren<MeshFilter>(true), f =>
+                    AssetDatabase.GetAssetPath(f.sharedMesh) == AssetDatabase.GUIDToAssetPath(levelGuid));
+                try
+                {
+                    Assert.IsNotEmpty(levelGuid);
+                    levelFilter.sharedMesh = native;
+                    Assert.Throws<InvalidOperationException>(() => Send(lodHeader, mesh));
+                    Assert.AreSame(native, levelFilter.sharedMesh);
+                }
+                finally
+                {
+                    if (levelFilter) levelFilter.sharedMesh = null;
+                    string levelPath = AssetDatabase.GUIDToAssetPath(levelGuid);
+                    if (!string.IsNullOrEmpty(levelPath) && levelGuid != nativeGuid &&
+                        EditorPrefs.HasKey(journal + "mesh." + levelGuid)) AssetDatabase.DeleteAsset(levelPath);
+                    EditorPrefs.DeleteKey(journal + "mesh." + levelGuid);
+                    EditorPrefs.SetString(catalog, nativeGuid);
+                }
                 string Frame(string op, string revision, string component, string asset, string header) =>
                     "{" + header + "," + peer + ",'revision126':{'type':'revision126'," + source +
                     ",'object':'42','component':'" + component + "','asset':'" + asset +
@@ -106,6 +171,7 @@ namespace Blendity.LiveLink.Tests
                 Assert.AreEqual(0, filter.sharedMesh.uv2.Length);
                 Send(Frame("final", "2", "mesh", "", head), exact);
                 Assert.AreSame(native, filter.sharedMesh);
+                Assert.AreEqual(nativeGuid, AssetDatabase.AssetPathToGUID(AssetDatabase.GetAssetPath(native)));
                 Assert.AreEqual(new Vector2(.25f, .5f), native.uv2[0]);
                 Send(Frame("preview", "2", "mesh", "", head), exact);
                 Assert.IsNull(type.GetField("previewMaterials", method).GetValue(a));
@@ -155,7 +221,8 @@ namespace Blendity.LiveLink.Tests
             {
                 type.GetMethod("CloseReceiver", method).Invoke(a, null);
                 EditorPrefs.DeleteKey(key);
-                foreach (string item in new[] { "42.created", "42.root", "42.mesh", "42.max", "42.map_2_aa_Base_Map", "inventory" })
+                EditorPrefs.DeleteKey(journal + "mesh." + EditorPrefs.GetString(journal + "nativeMeshes"));
+                foreach (string item in new[] { "nativeMeshes", "42.created", "42.root", "42.mesh", "42.max", "42.map_2_aa_Base_Map", "inventory" })
                     EditorPrefs.DeleteKey(journal + item);
             }
         }

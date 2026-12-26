@@ -43,6 +43,18 @@ namespace Blendity.LiveLink
         public static string Status = "Not connected";
         public static int Messages;
         public static bool Connected { get { return client != null; } }
+        internal static bool Drained(LiveLinkApplier owner)
+        {
+            try
+            {
+                return Connected && owner == Applier && stream != null && stream.PendingBytes == 0 &&
+                    client.Connected && !client.Client.Poll(0, SelectMode.SelectRead) &&
+                    !client.Client.Poll(0, SelectMode.SelectError);
+            }
+            catch (SocketException) { return false; }
+            catch (ObjectDisposedException) { return false; }
+        }
+
         public static bool Busy { get { return client != null || pending != null; } }
 
         public static bool AutoConnect
@@ -61,6 +73,7 @@ namespace Blendity.LiveLink
         {
             AssemblyReloadEvents.beforeAssemblyReload += BeforeReload;
             EditorApplication.update += Watch;
+            ObjectChangeEvents.changesPublished += OnChanges;
             EditorApplication.playModeStateChanged += state =>
             {
                 if (state == PlayModeStateChange.ExitingEditMode && Busy)
@@ -246,8 +259,23 @@ namespace Blendity.LiveLink
             Held = true;
         }
 
+        static void OnChanges(ref ObjectChangeEventStream changes)
+        {
+            if (Applier == null) return;
+            for (int i = 0; i < changes.length; i++)
+                if (changes.GetEventType(i) == ObjectChangeKind.DestroyGameObjectHierarchy)
+                {
+                    changes.GetDestroyGameObjectHierarchyEvent(i, out var change);
+                    Applier.ObserveDestruction(change.instanceId);
+                }
+        }
+
+        internal static bool SendCatalog(LiveLinkApplier owner, string line) => Send(owner, line, true);
+
         // Called by editor modules only. Keep submissions on the owning live socket.
-        public static bool SendExtension(LiveLinkApplier owner, string line)
+        public static bool SendExtension(LiveLinkApplier owner, string line) => Send(owner, line, false);
+
+        static bool Send(LiveLinkApplier owner, string line, bool catalog)
         {
             if (!Connected || Paused || owner == null || owner != Applier || !owner.Bound ||
                 owner.Pipeline != LiveLinkApplier.CurrentPipeline() || string.IsNullOrEmpty(line) ||
@@ -255,7 +283,8 @@ namespace Blendity.LiveLink
             try
             {
                 var json = MiniJson.Parse(line, true) as System.Collections.Generic.Dictionary<string, object>;
-                if (!owner.Matches(json) || !json.GetString("t").StartsWith("ll125_", StringComparison.Ordinal)
+                if (!owner.Matches(json) || (catalog ? json.GetString("t") != "catalog126" :
+                    !json.GetString("t").StartsWith("ll125_", StringComparison.Ordinal))
                     || json.ContainsKey("bin")) return false;
                 var bytes = System.Text.Encoding.UTF8.GetBytes(line + "\n");
                 if (bytes.Length > 4096) return false;

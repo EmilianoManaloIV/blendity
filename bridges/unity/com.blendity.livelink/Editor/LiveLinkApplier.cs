@@ -828,12 +828,18 @@ namespace Blendity.LiveLink
             var into = new float[gm.Positions.Length];
             if (!GlbReader.Deform(gm, bin, into))
                 return;
+            NativeMesh row = null;
+            if (scope != null)
+            {
+                row = ReadMesh(go.GetComponent<BlendityLink>().MeshAssetGuid(0));
+                if (row == null || row.owner != id || row.level != 0 || !CanUpdate(row, go, mesh)) return;
+            }
             bindings.Remove(id);
             ClearPage(go);
             mesh.vertices = ToVectors(into);
             mesh.normals = ToVectors(GlbReader.SmoothNormals(gm, into));  // (not RecalculateNormals: UV seams stay smooth)
             mesh.RecalculateBounds();
-            MeshChanged(mesh);
+            PersistChange(row, mesh);
             ColliderDeformed(id);  // (review 380: a Mesh or Convex collider cooked again once it stands still)
         }
 
