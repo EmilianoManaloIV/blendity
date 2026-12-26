@@ -215,19 +215,24 @@ class UnrealVolumeProbe(unittest.TestCase):
         self.assertFalse(any(topic == "events" for topic, _ in sampled))
         self.assertTrue(any("did not complete" in data["reason"] for topic, data in sampled if topic == "gaps"))
 
-        targets = [f"target {frame} Pawn X=0" for frame in range(1, 25)]
+        route = (-2000, 0, 0, -2000, 500, -2000, 1000, -2000)
+        targets = [f"target {frame} Pawn X=0 Y={route[(frame-1)//3]} Z=100" for frame in range(1, 25)]
         callbacks = [
             "callback 4 Enter 200 Pawn 43 -1", "callback 5 Stay 200 Pawn 43 -1",
-            "callback 6 Stay 200 Pawn 43 -1", "callback 7 Exit 200 Pawn 43 -1",
+            "callback 6 Stay 200 Pawn 43 -1", "callback 10 Exit 200 Pawn 43 -1",
         ]
+        for row in reversed(callbacks):
+            targets.insert(int(row.split()[1])-1, row)
         for end, is_complete in (("incomplete", False), ("end", True)):
             with self.subTest(end=end):
-                records = outputs("begin 1", "binding 200 43 0 1", *targets, *callbacks, end)
+                records = outputs("begin 1", "binding 200 43 0 1", "alarm 1 1 1 1 1",
+                                  "profile 200 43 trigger alarm 1 {}", *targets, "alarm-end 1", end)
                 events = [data for topic, data in records if topic == "events"]
                 self.assertEqual(events, [{"events": ["Enter", "Stay", "Stay", "Exit"], "observed": is_complete}])
 
     def test_unrelated_binding_target_or_callback_cannot_complete_restored_crossing(self):
-        targets = [f"target {frame} Pawn X=0" for frame in range(1, 25)]
+        route = (-2000, 0, 0, -2000, 500, -2000, 1000, -2000)
+        targets = [f"target {frame} Pawn X=0 Y={route[(frame-1)//3]} Z=100" for frame in range(1, 25)]
         binding = "binding 200 43 0 1"
         callback = "callback 4 Enter 200 Pawn 43 -1"
         cases = {
@@ -237,14 +242,15 @@ class UnrealVolumeProbe(unittest.TestCase):
             "binding remained unavailable": ("binding 200 43 0 0", targets, [callback]),
             "missing target frame": (binding, targets[:-1], [callback]),
             "reordered target frames": (binding, targets[::-1], [callback]),
-            "target changed actors": (binding, [*targets[:-1], "target 24 OtherPawn X=0"], [callback]),
+            "target changed actors": (binding, [*targets[:-1], "target 24 OtherPawn X=0 Y=-2000 Z=100"], [callback]),
             "unrelated callback group": (binding, targets, ["callback 4 Enter 201 Pawn 43 -1"]),
             "unrelated callback target": (binding, targets, ["callback 4 Enter 200 OtherPawn 43 -1"]),
             "unrelated callback profile": (binding, targets, ["callback 4 Enter 200 Pawn 42 -1"]),
         }
         for name, (bound, poses, delegates) in cases.items():
             with self.subTest(name=name):
-                native = ["begin 1", bound, *poses, *delegates, "end"]
+                native = ["begin 1", bound, "alarm 1 1 1 1 1", "profile 200 43 trigger alarm 1 {}",
+                          *poses[:3], *delegates, *poses[3:], "alarm-end 1", "end"]
                 observed = list(HELPERS["observations"]("controls", 8, [
                     line.split() for line in native
                 ]))

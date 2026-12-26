@@ -13,6 +13,18 @@ class UHubVolumeHandler : public UObject
     GENERATED_BODY()
 public:
     FString GroupId;
+    TWeakObjectPtr<ABlendityVolumeGroup> Source;
+    bool bEditorWindow = false;
+
+    bool Listening()
+    {
+        auto* G = Source.Get();
+        return G && G->OnEnter.IsAlreadyBound(this, &UHubVolumeHandler::HandleEnter) &&
+            G->OnStay.IsAlreadyBound(this, &UHubVolumeHandler::HandleStay) &&
+            G->OnExit.IsAlreadyBound(this, &UHubVolumeHandler::HandleExit) &&
+            G->OnCancel.IsAlreadyBound(this, &UHubVolumeHandler::HandleCancel);
+    }
+
     FString* Journal = nullptr;
     int32 Frame = 0;
     TWeakObjectPtr<UCameraComponent> Camera;
@@ -20,8 +32,9 @@ public:
     void Record(const TCHAR* Kind, AActor* Target, const FBlendityVolumeEffect& Effect, float Amount)
     {
         if (Journal)
-            *Journal += FString::Printf(TEXT("callback %d %s %s %s %s %.8f\n"),
-                Frame, Kind, *GroupId, *GetNameSafe(Target), *Effect.ProfileId, Amount);
+            *Journal += FString::Printf(TEXT("%s %d %s %s %s %s %.8f\n"),
+                bEditorWindow ? TEXT("editor-callback") : TEXT("callback"), Frame, Kind,
+                bEditorWindow ? *GetNameSafe(Source.Get()) : *GroupId, *GetNameSafe(Target), *Effect.ProfileId, Amount);
     }
 
     UFUNCTION()
@@ -80,6 +93,7 @@ public:
 
     void Listen(ABlendityVolumeGroup* Group)
     {
+        Source = Group;
         GroupId = Group->GroupId;
         Group->OnEnter.AddDynamic(this, &UHubVolumeHandler::HandleEnter);
         Group->OnStay.AddDynamic(this, &UHubVolumeHandler::HandleStay);
@@ -91,5 +105,22 @@ public:
         Group->OnWater.AddDynamic(this, &UHubVolumeHandler::HandleWater);
         Group->OnAudio.AddDynamic(this, &UHubVolumeHandler::HandleAudio);
         Group->OnStreaming.AddDynamic(this, &UHubVolumeHandler::HandleStreaming);
+    }
+
+    void Detach()
+    {
+        Journal = nullptr;
+        if (auto* G = Source.Get()) {
+            G->OnEnter.RemoveAll(this);
+            G->OnStay.RemoveAll(this);
+            G->OnExit.RemoveAll(this);
+            G->OnCancel.RemoveAll(this);
+            G->OnPostProcess.RemoveAll(this);
+            G->OnWeather.RemoveAll(this);
+            G->OnWater.RemoveAll(this);
+            G->OnAudio.RemoveAll(this);
+            G->OnNavigation.RemoveAll(this);
+            G->OnStreaming.RemoveAll(this);
+        }
     }
 };

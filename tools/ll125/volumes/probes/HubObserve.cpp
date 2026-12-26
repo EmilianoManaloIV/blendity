@@ -166,6 +166,56 @@ static void Save(const FString& Folder, const TCHAR* Name, const FString& Data)
 }
 
 #if HUB_HAS_VOLUME_HANDLER
+// The editor has no begun-play actors during the wire sync. Watch its
+// existing actors and the ones created by BakeVolumes, without pinning them.
+struct FEditorWindow
+{
+    FString Lines;
+    TWeakObjectPtr<UWorld> Watched;
+    FDelegateHandle Spawn;
+    TArray<TStrongObjectPtr<UHubVolumeHandler>> Sinks;
+
+    void Attach(AActor* Actor)
+    {
+        auto* Group = Cast<ABlendityVolumeGroup>(Actor);
+        if (!Group || Group->HasAnyFlags(RF_Transient)) return;
+        auto* Sink = NewObject<UHubVolumeHandler>();
+        Sinks.Emplace(Sink);
+        Sink->bEditorWindow = true;
+        Sink->Journal = &Lines;
+        Sink->Listen(Group);
+        Lines += FString::Printf(TEXT("editor-attach %s %d\n"), *Group->GetName(), int32(Sink->Listening()));
+    }
+
+    void Start(UWorld* World, int32 Generation, int32 Port)
+    {
+        Watched = World;
+        Spawn = World->AddOnActorSpawnedHandler(FOnActorSpawned::FDelegate::CreateRaw(this, &FEditorWindow::Attach));
+        Lines = FString::Printf(TEXT("editor-start %d %d %d\n"), Generation, Port, int32(Spawn.IsValid()));
+        for (TActorIterator<ABlendityVolumeGroup> It(World); It; ++It) Attach(*It);
+        Lines += TEXT("editor-connect\n");
+    }
+
+    FString Finish(int32 Messages)
+    {
+        if (!Spawn.IsValid()) return {};
+        if (Watched.IsValid()) Watched->RemoveOnActorSpawnedHandler(Spawn);
+        Spawn.Reset();
+        for (auto& Sink : Sinks) {
+            auto* Group = Sink->Source.Get();
+            Lines += FString::Printf(TEXT("editor-detach %s %s %d\n"), *GetNameSafe(Group),
+                Group ? *Group->GroupId : TEXT("-"), int32(Sink->Listening()));
+            Sink->Detach();
+        }
+        Lines += FString::Printf(TEXT("editor-end %d %d\n"), Messages, Sinks.Num());
+        Sinks.Reset();
+        return MoveTemp(Lines);
+    }
+};
+static FEditorWindow EditorWindow;
+static FAutoConsoleCommand AbortWindow(TEXT("Blendity.EndHubListeners"), TEXT("Release aborted probe listeners"),
+    FConsoleCommandDelegate::CreateLambda([] { EditorWindow.Finish(0); }));
+
 static bool Play(UWorld* EditorWorld, const FString& Case, int32 Step, FString& Log)
 {
     // Only the initial disposable fixture is approved. Carry its exact pins
@@ -227,6 +277,14 @@ static bool Play(UWorld* EditorWorld, const FString& Case, int32 Step, FString& 
                                    int32(Missing), int32(G->IsEffectBound(E)));
         }
     }
+    for (auto& Sink : Listeners) {
+        auto* G = Sink->Source.Get();
+        if (!G || G->GroupId != TEXT("200")) continue;
+        const bool Site = G->Members.Num() == 1 && G->Members[0].OwnerId == TEXT("20") &&
+            G->Members[0].PartId == TEXT("1") && G->Members[0].bEnabled;
+        Log += FString::Printf(TEXT("alarm %d %d %d %d %d\n"), int32(G->bEnabled),
+            G->Members.Num(), G->Effects.Num(), int32(Site), int32(Sink->Listening()));
+    }
     auto* Body = World->SpawnActor<AActor>();
     if (!Body) return false;
     auto* Box = NewObject<UBoxComponent>(Body);
@@ -277,6 +335,9 @@ static bool Play(UWorld* EditorWorld, const FString& Case, int32 Step, FString& 
             }
         }
     }
+    for (auto& Sink : Listeners)
+        if (Sink->GroupId == TEXT("200"))
+            Log += FString::Printf(TEXT("alarm-end %d\n"), int32(Sink->Listening()));
     Log += TEXT("local-unload\n");
     for (auto* G : Groups) {
         G->SetCellLoaded(false);
@@ -343,13 +404,14 @@ static void Wall(UWorld* World, FBlendityLinkClient& Client, int32 Step, FString
     }
 }
 
-static bool Observe(UWorld* World, FBlendityLinkClient& Client, const FString& Folder)
+static bool Observe(UWorld* World, FBlendityLinkClient& Client, const FString& Folder, const FString& Early = FString())
 {
     FString Request;
     if (!FFileHelper::LoadFileToString(Request, *(Folder / TEXT("ue-step")))) return false;
     const int32 Step = FCString::Atoi(*Request);
     const FString Case = FPlatformMisc::GetEnvironmentVariable(TEXT("VG_CASE"));
     FString Log = FString::Printf(TEXT("step %d %s %d %d\n"), Step, *Case, int32(Client.HasSocket()), Client.Messages);
+    Log += Early;
     if (Case == TEXT("wall") || Case == TEXT("offline")) Wall(World, Client, Step, Log);
     if (Case == TEXT("mixed")) {
         if (Step == 1) {
@@ -401,7 +463,7 @@ static bool Observe(UWorld* World, FBlendityLinkClient& Client, const FString& F
     return true;
 }
 #else
-static bool Observe(UWorld*, FBlendityLinkClient&, const FString&)
+static bool Observe(UWorld*, FBlendityLinkClient&, const FString&, const FString& = FString())
 {
     UE_LOG(LogTemp, Error, TEXT("Supplement requested without staged handler"));
     return false;
@@ -426,11 +488,28 @@ static FAutoConsoleCommand HubObserve(TEXT("Blendity.ObserveHub"),TEXT("Isolated
   }
   static int32 Generation = 1;
   static int32 ActivePort = 0;
-  if (FPaths::FileExists(Folder / TEXT("done.txt"))) {Client.Disconnect();return;}
+  if (FPaths::FileExists(Folder / TEXT("done.txt"))) {
+#if HUB_HAS_VOLUME_HANDLER
+    HubVolumes::EditorWindow.Finish(Client.Messages);
+#endif
+    Client.Disconnect();
+    return;
+  }
   if(!bStarted) {
     FString Port;
     if(!FFileHelper::LoadFileToString(Port,*(Folder / (Generation == 1 ? TEXT("port.txt") : TEXT("port2.txt"))))) return;
-    if(!Client.ConnectTo(FCString::Atoi(*Port))) return;
+#if HUB_HAS_VOLUME_HANDLER
+    const FString Case = FPlatformMisc::GetEnvironmentVariable(TEXT("VG_CASE"));
+    if (Supplement && (Case == TEXT("mixed") || Case == TEXT("freight") || Case == TEXT("controls") ||
+        Case == TEXT("effects") || Case == TEXT("legacy") || Case == TEXT("wall")))
+        HubVolumes::EditorWindow.Start(World, Generation, FCString::Atoi(*Port));
+#endif
+    if(!Client.ConnectTo(FCString::Atoi(*Port))) {
+#if HUB_HAS_VOLUME_HANDLER
+        HubVolumes::EditorWindow.Finish(0);
+#endif
+        return;
+    }
     ActivePort = FCString::Atoi(*Port); bStarted=true;
   }
   if(FPaths::FileExists(Folder / TEXT("unreal-reconnect"))){
@@ -453,6 +532,10 @@ static FAutoConsoleCommand HubObserve(TEXT("Blendity.ObserveHub"),TEXT("Isolated
     UE_LOG(LogTemp, Error, TEXT("Volume probe: %s"),*Status);
     return;
   }
+  FString Early;
+#if HUB_HAS_VOLUME_HANDLER
+  Early = HubVolumes::EditorWindow.Finish(Client.Messages);
+#endif
   const int32 Baked=FCString::Atoi(*Status);
   FString S=FString::Printf(TEXT("%d %d\n"),Client.Messages,Baked);
 
@@ -508,7 +591,7 @@ static FAutoConsoleCommand HubObserve(TEXT("Blendity.ObserveHub"),TEXT("Isolated
     }
   }
   if (Supplement && FPaths::FileExists(Folder / TEXT("ue-step"))) {
-    if (!HubVolumes::Observe(World, Client, Folder)) return;
+    if (!HubVolumes::Observe(World, Client, Folder, Early)) return;
     S += FString::Printf(TEXT("transport %d %d %d\n"), Generation, ActivePort, Client.Messages);
   }
   FFileHelper::SaveStringToFile(S,*File,FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM);

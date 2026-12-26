@@ -109,7 +109,88 @@ def wall_data(rows):
     return data
 
 
-def observations(case, step, rows):
+def editor_window(rows, generation, session):
+    """Summarize editor attachment, never substitute it for a gameplay sync."""
+    early = [r for r in rows if r[0].startswith("editor-")]
+    if not early:
+        return None
+    attached = [r[1] for r in early if r[0] == "editor-attach" and r[-1] == "1"]
+    detached = [r[1] for r in early if r[0] == "editor-detach" and r[-1] == "1"]
+    callbacks = [r[2:] for r in early if r[0] == "editor-callback"]
+    boundary = early.index(["editor-connect"]) if ["editor-connect"] in early else 0
+    existing = [r[1] for r in early[:boundary] if r[0] == "editor-attach" and r[-1] == "1"]
+    order = [r[0] for r in early]
+    expected = (["editor-start"] + ["editor-attach"]*len(existing) + ["editor-connect"] +
+                ["editor-callback"]*len(callbacks) + ["editor-detach"]*len(detached) + ["editor-end"])
+    covered = (order == expected and early[0] == ["editor-start", str(generation), str(session["port"]), "1"] and
+               early[-1] == ["editor-end", str(session["messages"]), str(len(attached))] and
+               len(early) == 3 + len(callbacks) + 2*len(attached) and
+               len(set(attached)) == len(attached) and attached == detached and
+               all(len(r) == 5 and r[1] in attached for r in callbacks))
+    return dict(attached=attached, beforeConnect=existing, callbacks=callbacks,
+                complete=bool(covered and existing and existing == attached))
+
+
+def alarm_route(rows):
+    order = [r[0] for r in rows if r[0] in ("begin", "alarm", "target", "alarm-end", "end")]
+    if order != ["begin", "alarm"] + ["target"]*24 + ["alarm-end", "end"]:
+        return False
+    route_y = (-2000, 0, 0, -2000, 500, -2000, 1000, -2000)
+    for index, row in enumerate(r for r in rows if r[0] == "target"):
+        if len(row) != 6 or [field[:2] for field in row[3:]] != ["X=", "Y=", "Z="]:
+            return False
+        try:
+            if tuple(float(field[2:]) for field in row[3:]) != (0, route_y[index//3], 100):
+                return False
+        except ValueError:
+            return False
+    return True
+
+
+def alarm_window(step, rows, prior_positive):
+    def select(key):
+        return [r for r in rows if r[0] == key]
+
+    targets = select("target")
+    callbacks = select("callback")
+    disabled = step in (3, 6, 7)
+    shape = ["0", "0", "0", "0", "1"] if disabled else ["1"]*5
+    bindings = [r[1:] for r in select("binding") if r[1] == "200"]
+    profiles = [r[1:6] for r in select("profile") if r[1] == "200"]
+    ready = (prior_positive and not bindings and not profiles if disabled else
+             bindings == [["200", "43", "0", "1"]] and
+             profiles == [["200", "43", "trigger", "alarm", "1"]])
+    # The group broadcasts during TickTestWorld, immediately before that
+    # frame's target sample. Teardown events remain raw, outside the route.
+    frame = None
+    for row in rows:
+        if row[0] == "alarm":
+            frame = 1
+        elif row[0] == "alarm-end":
+            frame = None
+        elif row[0] == "target" and frame is not None:
+            frame += 1
+        elif row[0] == "callback":
+            if frame is None or row[1] != str(frame) or frame > 24:
+                return False
+            if row[2] in ("Enter", "Stay") and not 4 <= frame <= 9:
+                return False
+            if row[2] == "Exit" and not 10 <= frame <= 12:
+                return False
+    active = [r[1:3] for r in select("binding") if r[4] == "1"]
+    return bool(ready and alarm_route(rows) and active == ([] if disabled else [["200", "43"]]) and
+                select("alarm") == [["alarm", *shape]] and
+                select("alarm-end") == [["alarm-end", "1"]] and
+                len(select("begin")) == 1 and int(select("begin")[0][1]) > 0 and
+                rows[-1] == ["end"] and len(select("end")) == 1 and not select("incomplete") and
+                [int(r[1]) for r in targets] == list(range(1, 25)) and
+                len({r[2] for r in targets}) == 1 and
+                all(len(r) == 7 and r[2] in ("Enter", "Stay", "Exit", "Cancel") and
+                    r[3:6] == ["200", targets[0][2], "43"] and 1 <= int(r[1]) <= 24
+                    for r in callbacks))
+
+
+def observations(case, step, rows, prior_positive=False):
     """Return measured fields only. Never promote a Visit sample to a callback."""
     def select(key):
         return [r for r in rows if r[0] == key]
@@ -150,19 +231,17 @@ def observations(case, step, rows):
             if not complete:
                 yield "gaps", dict(reason="Gallery or Alarm missing its initial binding control")
         if case == "controls" and step >= 2:
-            targets = select("target")
-            complete = (complete and [r[1:3] for r in bound] == [["200", "43"]] and
-                        [int(r[1]) for r in targets] == list(range(1, 25)) and
-                        len({r[2] for r in targets}) == 1 and
-                        all(r[3:6] == ["200", targets[0][2], "43"] for r in callbacks))
+            complete = alarm_window(step, rows, prior_positive)
             if not complete:
-                yield "gaps", dict(reason="Incomplete alarm binding or target crossing")
+                yield "gaps", dict(reason="Unverified alarm binding, retirement or crossing")
         if callbacks or complete:
             yield "events", dict(events=[r[2] for r in callbacks], observed=complete)
+    if case == "controls" and step >= 2 and not select("begin"):
+        yield "gaps", dict(reason="Missing alarm gameplay window")
     if select("incomplete"):
         yield "gaps", dict(reason="Begun-play probe did not complete")
     if step == 1 or (case, step) in (("wall", 2), ("controls", 7)):
-        yield "gaps", dict(reason="Editor sync precedes game delegates. Sync callbacks unobserved")
+        yield "gaps", dict(reason="Editor listeners cannot establish begun-play sync callbacks")
     if case == "legacy":
         yield "legacy", dict(traffic=int(rows[0][4]) > 0)
         yield "gaps", dict(reason="No instrumented legacy action consumer")
@@ -188,6 +267,7 @@ class Journal:
             for name in ("ue-hello.jsonl", "ue-sync.txt", "ue-closed.txt", "ue-wait-close", "ue-step"):
                 require(not (root/name).exists(), "stale transport file " + name)
         self.previous = None
+        self.alarm_positive = False
         self.plan = None
         self.last = 3 if self.offline else 0
 
@@ -223,6 +303,12 @@ class Journal:
                 changed = self.case in ("controls", "effects", "wall")
                 require(session["messages"] >= self.previous[1] + int(changed),
                         "stale applied message count")
+            if not self.previous or self.previous[0] != generation:
+                window = editor_window(rows, generation, session)
+                if window:
+                    session["editorWindow"] = window
+                if not window or not window["complete"] or window["callbacks"]:
+                    records.append(("gaps", dict(reason="Review missing editor listener coverage or editor callbacks")))
             records.append(("sessions", session))
         if self.root.name == "wall":
             data = wall_data(rows)
@@ -246,7 +332,7 @@ class Journal:
                 records.append(("gaps", dict(reason="Incomplete saved wall or manual component")))
             if step == 3 and any("refused" in r.lower() for r in native):
                 records.append(("gaps", dict(reason="Native copy refused saved owner refresh")))
-        records.extend(observations(self.case, step, rows))
+        records.extend(observations(self.case, step, rows, self.alarm_positive))
         with raw.open("x", encoding="utf8") as stream:
             json.dump(dict(native=native, state=state, session=session, plan=self.plan,
                            mapSha256=digest if self.root.name == "wall" and step >= 3 else None,
@@ -259,5 +345,10 @@ class Journal:
                 stream.write(json.dumps(row, allow_nan=False)+"\n")
         if session:
             self.previous = generation, session["messages"]
+        if self.case == "controls" and step == 2:
+            edges = [int(r[1]) for r in rows if r[0] == "callback"]
+            self.alarm_positive = (any(topic == "events" and data["observed"] and
+                                       data["events"] == ["Enter", "Exit"] for topic, data in records)
+                                   and 4 <= edges[0] <= 9 and 10 <= edges[1] <= 12)
         self.last = step
         return token
