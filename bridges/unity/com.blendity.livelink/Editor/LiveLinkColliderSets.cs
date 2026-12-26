@@ -23,8 +23,17 @@ namespace Blendity.LiveLink
         {
             colliderVersions.Clear();
             installedSets.Clear();
+            // Clear the old replay cache immediately. Wait for a complete snapshot
+            // before treating an omitted collider as a removal.
+            colliderMsgs.Clear();
+            colliderStale.Clear();
+        }
+
+        void FinishColliderSync()
+        {
             foreach (var owner in Objects)
-                if (owner.Value) RetireColliders(owner.Value, owner.Key);
+                if (owner.Value && !colliderMsgs.ContainsKey(owner.Key) && !colliderVersions.ContainsKey(owner.Key))
+                    RetireColliders(owner.Value, owner.Key);
         }
 
         static void RequireSet(bool valid, string reason)

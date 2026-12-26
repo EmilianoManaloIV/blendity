@@ -18,6 +18,30 @@ static class ReplayCheck
     {
         if (args.Length >= 3 && args[0] == "--live")
             return DiscoveryCheck.Run(args[1], args[2]);
+        var receiver = new ReceiverSession("unity-check");
+        foreach (string type in new[] { "mesh", "delete", "object" })
+        {
+            var frame = new LiveLinkMessage { Json = new Dictionary<string, object> {
+                { "t", type }, { "id", 42d }, { "revision126", new Dictionary<string, object> {
+                    { "type", "revision126" }, { "object", "42" }, { "branch", "other" } } }
+            } };
+            try { receiver.Receive(frame); return 1; }
+            catch (FormatException) { }
+            frame.Json.Remove("revision126");
+            if (receiver.Receive(frame) != frame) return 1;
+        }
+        // Valid single raw chunk with a revision control record in its inner header.
+        receiver.Scene = "s";
+        receiver.Session = "c";
+        receiver.Features.Add("transport", 1);
+        receiver.Features.Add("lights", 1);
+        var inner = System.Text.Encoding.UTF8.GetBytes("{\"t\":\"ll125_lights\",\"feature\":\"lights\",\"v\":1,\"peer\":\"unity-check\",\"scene\":\"s\",\"session\":\"c\",\"type\":\"revision126\"}\n");
+        var chunk = new LiveLinkMessage { Bin = inner, Json = new Dictionary<string, object> {
+            { "t", "ll125_chunk" }, { "peer", receiver.Peer }, { "scene", "s" }, { "session", "c" },
+            { "key", "lights" }, { "rev", "1" }, { "codec", "raw" }, { "offset", 0d },
+            { "total", (double)inner.Length }, { "raw", (double)inner.Length }, { "crc", 1957663238d }
+        } };
+        if (receiver.Receive(chunk) != null || receiver.Report != "Unsupported inner message") return 1;
         var data = File.ReadAllBytes(args.Length > 0 ? args[0] : Path.Combine("..", "..", "..", "tests", "fixtures", "livelink_stream.bin"));
         var s = new LiveLinkStream();
         s.Feed(data, data.Length);

@@ -166,8 +166,14 @@ namespace Blendity.LiveLink
                 j.GetString("session") == Session;
         }
 
+        static bool HasRevision(Dictionary<string, object> j)
+        {
+            return j.ContainsKey("revision126") || j.GetString("type") == "revision126";
+        }
+
         bool Supported(Dictionary<string, object> j)
         {
+            if (HasRevision(j)) return false; // Includes reassembled transfers.
             int version;
             string feature = j.GetString("feature");
             if (feature == "transport" || feature.StartsWith("unity_", StringComparison.Ordinal)) return false;
@@ -188,6 +194,10 @@ namespace Blendity.LiveLink
         public LiveLinkMessage Receive(LiveLinkMessage m)
         {
             var j = m.Json;
+            // The legacy scene stream has no trusted project/branch binding. Do not
+            // downgrade a negotiated preview, tombstone or restore into a legacy edit.
+            if (HasRevision(j))
+                throw new FormatException("Revision scope unavailable. Reconnect with legacy scene updates.");
             if (m.Type == "sync")
             {
                 jobs.Clear();

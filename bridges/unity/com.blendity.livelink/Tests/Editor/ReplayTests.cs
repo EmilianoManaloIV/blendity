@@ -387,34 +387,143 @@ namespace Blendity.LiveLink.Tests
             }
         }
 
-        static byte[] TwoSubmeshes()
+        [Test]
+        public void ReconnectPreservesBothUvChannelsMeshColliderAndLocalComponents()
         {
-            const string document = @"{""asset"":{""version"":""2.0""},""buffers"":[{""byteLength"":84}],
+            var a = new LiveLinkApplier();
+            MakeObject(a, 71, "Wall");
+            MakeObject(a, 72, "Wall");
+            ApplyMesh(a, 71);
+            var go = a.Objects[71];
+            var local = go.AddComponent<AudioSource>();
+            var guid = MeshGuid(go.GetComponent<MeshFilter>().sharedMesh);
+            var sibling = a.Objects[72];
+            a = new LiveLinkApplier();
+            Apply(a, "{\"t\":\"sync\",\"objects\":1}");
+            Apply(a, "{\"t\":\"material\",\"key\":1,\"name\":\"Brick\",\"gltf\":{}}");
+            Apply(a, "{\"t\":\"material\",\"key\":2,\"name\":\"Plaster\",\"gltf\":{}}");
+            MakeObject(a, 71, "Exterior");
+            Apply(a, "{\"t\":\"collider\",\"id\":71,\"shape\":\"mesh\"}");
+            Apply(a, "{\"t\":\"sync_end\"}");
+            var bytes = TwoSubmeshes(true);
+            Apply(a, "{\"t\":\"mesh\",\"id\":71,\"verts\":6,\"bin\":" + bytes.Length + "}", bytes);
+            Assert.IsTrue(sibling == null);
+            Assert.AreSame(go, a.Objects[71]);
+            Assert.AreSame(local, go.GetComponent<AudioSource>());
+            var mesh = go.GetComponent<MeshFilter>().sharedMesh;
+            Assert.AreEqual(guid, MeshGuid(mesh));
+            Assert.AreSame(mesh, go.GetComponentInChildren<MeshCollider>().sharedMesh);
+            Assert.AreEqual(2, mesh.subMeshCount);
+            Assert.AreEqual(6, mesh.uv2.Length);
+            Assert.AreEqual(new Vector2(0, 1), mesh.uv[3]);
+            Assert.AreEqual(new Vector2(.25f, .5f), mesh.uv2[3]);
+            var slots = go.GetComponent<MeshRenderer>().sharedMaterials;
+            Assert.AreEqual(2, slots.Length);
+            Assert.IsTrue(slots[0] && slots[1] && slots[0] != slots[1]);
+        }
+
+        [Test]
+        public void CopiedLinksCannotCompeteForAnIdOrMeshOnReconnect()
+        {
+            var a = new LiveLinkApplier();
+            MakeObject(a, 71, "Panel");
+            ApplyMesh(a, 71);
+            var go = a.Objects[71];
+            var copy = Object.Instantiate(go, go.transform.parent);
+            copy.SetActive(false);
+            Assert.Throws<System.InvalidOperationException>(() => new LiveLinkApplier());
+            copy.GetComponent<BlendityLink>().Id = 72;
+            Assert.Throws<System.InvalidOperationException>(() => new LiveLinkApplier());
+            Assert.AreSame(go.GetComponent<MeshFilter>().sharedMesh, copy.GetComponent<MeshFilter>().sharedMesh);
+            Object.DestroyImmediate(copy);
+            Assert.AreSame(go, new LiveLinkApplier().Objects[71]);
+        }
+
+        [Test]
+        public void PartialSyncAndInvalidDeletesKeepTheLastColliderAndItsOwner()
+        {
+            var a = new LiveLinkApplier();
+            MakeObject(a, 71, "Panel");
+            Apply(a, "{\"t\":\"collider\",\"id\":71,\"shape\":\"box\",\"center\":[0,0,0],\"size\":[1,1,1]}");
+            var go = a.Objects[71];
+            var box = go.GetComponentInChildren<BoxCollider>();
+            Assert.IsTrue(box);
+            Apply(a, "{\"t\":\"sync\",\"objects\":2}");
+            MakeObject(a, 71, "Panel");
+            Assert.Throws<System.FormatException>(() => MakeObject(a, 71, "Duplicate"));
+            Assert.AreEqual("Panel", go.name);
+            Assert.Throws<System.FormatException>(() => Apply(a, "{\"t\":\"sync_end\"}"));
+            Assert.IsTrue(box);
+            a = new LiveLinkApplier();
+            Assert.Throws<System.FormatException>(() => Apply(a, "{\"t\":\"delete\",\"id\":71.5}"));
+            go.GetComponent<BlendityLink>().Id = 72;
+            Assert.Throws<System.InvalidOperationException>(() => Apply(a, "{\"t\":\"delete\",\"id\":71}"));
+            Assert.IsTrue(go && box);
+            a = new LiveLinkApplier();
+            Apply(a, "{\"t\":\"sync\",\"objects\":1}");
+            MakeObject(a, 72, "Panel");
+            Apply(a, "{\"t\":\"sync_end\"}");
+            Assert.IsTrue(go && box == null);
+        }
+
+        [Test]
+        public void LegacySyncChecksAllOwnersBeforePruningAnySibling()
+        {
+            var a = new LiveLinkApplier();
+            MakeObject(a, 71, "Wall");
+            MakeObject(a, 72, "Stairs");
+            var wall = a.Objects[71];
+            var stairs = a.Objects[72];
+            Apply(a, "{\"t\":\"sync\"}");
+            MakeObject(a, 71, "Wall");
+            wall.GetComponent<BlendityLink>().Id = 73;
+            Assert.Throws<System.InvalidOperationException>(() => Apply(a, "{\"t\":\"sync_end\"}"));
+            Assert.IsTrue(wall && stairs);
+            wall.GetComponent<BlendityLink>().Id = 71;
+            a = new LiveLinkApplier();
+            Apply(a, "{\"t\":\"sync\"}");
+            MakeObject(a, 71, "Wall");
+            Apply(a, "{\"t\":\"sync_end\"}");
+            Assert.IsTrue(wall && stairs == null);
+        }
+
+        static byte[] TwoSubmeshes(bool charts = false)
+        {
+            int size = charts ? 132 : 84;
+            string view = charts ? @",{""buffer"":0,""byteOffset"":84,""byteLength"":48}" : "";
+            string channels = charts ? @",
+                {""bufferView"":3,""componentType"":5126,""count"":3,""type"":""VEC2""},
+                {""bufferView"":3,""byteOffset"":24,""componentType"":5126,""count"":3,""type"":""VEC2""}" : "";
+            string uv = charts ? @",""TEXCOORD_0"":4,""TEXCOORD_1"":5" : "";
+            string document = @"{""asset"":{""version"":""2.0""},""buffers"":[{""byteLength"":" + size + @"}],
                 ""bufferViews"":[{""buffer"":0,""byteOffset"":0,""byteLength"":72},
                                   {""buffer"":0,""byteOffset"":72,""byteLength"":6},
-                                  {""buffer"":0,""byteOffset"":78,""byteLength"":6}],
+                                  {""buffer"":0,""byteOffset"":78,""byteLength"":6}" + view + @"],
                 ""accessors"":[{""bufferView"":0,""componentType"":5126,""count"":3,""type"":""VEC3""},
                                {""bufferView"":0,""byteOffset"":36,""componentType"":5126,""count"":3,""type"":""VEC3""},
                                {""bufferView"":1,""componentType"":5123,""count"":3,""type"":""SCALAR""},
-                               {""bufferView"":2,""componentType"":5123,""count"":3,""type"":""SCALAR""}],
-                ""meshes"":[{""primitives"":[{""attributes"":{""POSITION"":0},""indices"":2,""extras"":{""slot"":0}},
-                                           {""attributes"":{""POSITION"":1},""indices"":3,""extras"":{""slot"":1}}]}]}";
+                               {""bufferView"":2,""componentType"":5123,""count"":3,""type"":""SCALAR""}" + channels + @"],
+                ""meshes"":[{""primitives"":[{""attributes"":{""POSITION"":0" + uv + @"},""indices"":2,""extras"":{""slot"":0}},
+                                           {""attributes"":{""POSITION"":1" + uv + @"},""indices"":3,""extras"":{""slot"":1}}]}]}";
             var json = Encoding.UTF8.GetBytes(document.PadRight((document.Length + 3) & ~3));
             using (var stream = new MemoryStream())
             using (var writer = new BinaryWriter(stream))
             {
                 writer.Write(0x46546C67u);
                 writer.Write(2u);
-                writer.Write(28 + json.Length + 84);
+                writer.Write(28 + json.Length + size);
                 writer.Write(json.Length);
                 writer.Write(0x4E4F534Au);
                 writer.Write(json);
-                writer.Write(84);
+                writer.Write(size);
                 writer.Write(0x004E4942u);
                 foreach (var p in new float[] { 0, 0, 0, 1, 0, 0, 0, 1, 0, 2, 0, 0, 3, 0, 0, 2, 1, 0 })
                     writer.Write(p);
                 foreach (var i in new ushort[] { 0, 1, 2, 0, 1, 2 })
                     writer.Write(i);
+                if (charts)
+                    foreach (var v in new float[] { 0, 0, 1, 0, 0, 1, .25f, .5f, .75f, .5f, .25f, .75f })
+                        writer.Write(v);
                 return stream.ToArray();
             }
         }
