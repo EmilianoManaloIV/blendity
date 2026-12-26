@@ -266,7 +266,11 @@ namespace Blendity.LiveLink
                 if (changes.GetEventType(i) == ObjectChangeKind.DestroyGameObjectHierarchy)
                 {
                     changes.GetDestroyGameObjectHierarchyEvent(i, out var change);
+#if UNITY_6000_5_OR_NEWER
+                    Applier.ObserveDestruction(change.entityId);
+#else
                     Applier.ObserveDestruction(change.instanceId);
+#endif
                 }
         }
 

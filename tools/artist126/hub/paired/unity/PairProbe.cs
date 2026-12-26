@@ -11,6 +11,11 @@ using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
 using UnityEngine.SceneManagement;
+#if UNITY_6000_5_OR_NEWER
+using RecordedId = System.UInt64;
+#else
+using RecordedId = System.Int32;
+#endif
 using Client = Blendity.LiveLink.LiveLinkClient;
 
 namespace Blendity.LiveLink
@@ -277,9 +282,19 @@ namespace Blendity.LiveLink
 
             [Serializable] class Removal
             {
-                public int owner, instance, observed, matches;
+                public int owner, matches;
+                public RecordedId instance, observed;
                 public string session, revision, before, after;
             }
+
+            // Keep the full native identifier in the numeric evidence fields.
+#if UNITY_6000_5_OR_NEWER
+            static EntityId NativeId(UnityEngine.Object obj) => obj.GetEntityId();
+            static RecordedId RecordId(EntityId id) => EntityId.ToULong(id);
+#else
+            static int NativeId(UnityEngine.Object obj) => obj.GetInstanceID();
+            static RecordedId RecordId(int id) => id;
+#endif
 
             static Removal active;
             static LiveLinkApplier watched;
@@ -304,12 +319,17 @@ namespace Blendity.LiveLink
                 {
                     if (changes.GetEventType(i) != ObjectChangeKind.DestroyGameObjectHierarchy) continue;
                     changes.GetDestroyGameObjectHierarchyEvent(i, out var change);
-                    if (change.instanceId == active.instance)
+#if UNITY_6000_5_OR_NEWER
+                    var observed = RecordId(change.entityId);
+#else
+                    var observed = RecordId(change.instanceId);
+#endif
+                    if (observed == active.instance)
                     {
-                        active.observed = change.instanceId;
+                        active.observed = observed;
                         active.matches++;
                     }
-                    Debug.Log($"destroy id={change.instanceId} index={i}/{changes.length} " + State());
+                    Debug.Log($"destroy id={observed} index={i}/{changes.length} " + State());
                 }
             }
 
@@ -334,7 +354,8 @@ namespace Blendity.LiveLink
                 started = EditorApplication.timeSinceStartup;
                 counter = a.journal + id + ".event";
                 pending = a.PendingRemovalKey;
-                var row = active = new Removal { owner = id, instance = a.Objects[id].GetInstanceID(),
+                var key = NativeId(a.Objects[id]);
+                var row = active = new Removal { owner = id, instance = RecordId(key),
                     session = a.Session, revision = a.catalogRevision, before = EditorPrefs.GetString(counter, "0") };
                 bool first = phase == "first";
                 string expected = first ? "1" : "2";
@@ -342,7 +363,7 @@ namespace Blendity.LiveLink
                 bool Valid() => Client.Connected && Client.Applier == a && a.Current() &&
                     a.Session == row.session && a.catalogRevision == row.revision && a.inventoryReceipt == inventory &&
                     a.scope.Pair == Pair && a.scope.Mode == (first ? "protect" : "two_way") &&
-                    a.liveOwners.TryGetValue(row.instance, out var owner) && owner == id &&
+                    a.liveOwners.TryGetValue(key, out var owner) && owner == id &&
                     a.participants.Contains(id) && !a.Unlinked(id) && !a.Deleted(id);
                 Debug.Log("baseline " + State());
                 if (!immediate)
@@ -356,7 +377,7 @@ namespace Blendity.LiveLink
                             throw new InvalidOperationException("baseline poll failed " + State());
                     } while (previous == a.nextCheck);
                 }
-                Check(Valid() && a.Objects[id] && a.Objects[id].GetInstanceID() == row.instance &&
+                Check(Valid() && a.Objects[id] && RecordId(NativeId(a.Objects[id])) == row.instance &&
                     !a.removals.ContainsKey(id) && !EditorPrefs.HasKey(pending) &&
                     row.before == (first ? "0" : "1") && EditorPrefs.GetString(counter, "0") == row.before,
                     "unsafe baseline " + State());
@@ -471,7 +492,7 @@ namespace Blendity.LiveLink
                 string path = AssetDatabase.GetAssetPath(obj);
                 string attributes = path.StartsWith("Assets/", StringComparison.Ordinal) && File.Exists(path)
                     ? File.GetAttributes(path).ToString() : "unknown";
-                return obj.GetType().Name + " id=" + obj.GetInstanceID() + " name=" + obj.name +
+                return obj.GetType().Name + " id=" + RecordId(NativeId(obj)) + " name=" + obj.name +
                     " path=" + path + " flags=" + obj.hideFlags + " attributes=" + attributes;
             }
 
