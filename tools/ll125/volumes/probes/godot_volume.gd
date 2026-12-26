@@ -387,8 +387,25 @@ func callbacks(boundary):
 	if not data.observed: record("gaps",{"reason":"No volume runtime listener in this window"})
 
 
+func baseline_hello(connected_port, hello):
+	port = connected_port
+	var text = hello.get_string_from_utf8()
+	offer = JSON.parse_string(text)
+	if port < 1 or port > 65535 or not offer is Dictionary or offer.get("vg") != 1:
+		return false
+	return text.to_utf8_buffer() == hello and publish("godot/1.hello",text)
+
+
+func record_session():
+	var caps = offer.caps.duplicate()
+	if offer.get("vg") == 1: caps.append("vg124")
+	record("sessions",{"port":port,"capabilities":caps,"syncEnd":synced})
+
+
 func baseline(number):
 	tick = number
+	if not synced or not offer or failed: return false
+	if tick == 1: record_session()
 	if kind == "mixed":
 		await settle()
 		record("mixed",{"independentSolid":ray(-30,false,"mixed","BoxShape3D")})
@@ -424,7 +441,7 @@ func baseline(number):
 		callbacks(boundary)
 	else:
 		callbacks(signals.size() if tick == 1 else 0)
-	return finish({"snapshot":tree.snapshot()})
+	return finish({"snapshot":tree.snapshot(),"offer":offer,"port":port})
 
 
 func observe():
@@ -439,9 +456,7 @@ func observe():
 	var boundary = signals.size()
 	var rows = inventory()
 	var groups = link.get_meta("blendity_volume_groups",{})
-	var caps = offer.caps.duplicate()
-	if offer.get("vg") == 1: caps.append("vg124")
-	record("sessions",{"port":port,"capabilities":caps,"syncEnd":synced})
+	record_session()
 	match phase:
 		"mansion":
 			var profiles = []

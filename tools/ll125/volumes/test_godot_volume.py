@@ -68,7 +68,58 @@ def function(name):
     return SOURCE.split("func " + name + "(", 1)[1].split("\nfunc ", 1)[0]
 
 
+def check_handshake(hello, raw, data):
+    require(hello.get("app") == "Godot" and hello.get("t") == "client"
+            and type(hello.get("vg")) is int and hello["vg"] == 1, "hello")
+    require(raw["offer"] == hello and raw["port"] == data["port"], "connection")
+    require(data["capabilities"] == hello["caps"] + ["vg124"], "offer capabilities")
+    require(data["syncEnd"] is True and
+            [kind for _, kind in raw["frames"] if kind in ("sync", "sync_end")]
+            == ["sync", "sync_end"], "sync frames")
+
+
+def audit_baselines(run):
+    from journal_inputs import Case, Evidence
+    evidence = Evidence(run)
+    for name in ("mixed", "freight"):
+        case = Case(evidence, "godot", name, None)
+        case.transport()
+        data = case.get("sessions", 1)
+        require(evidence.fields[f"godot/{name}/sessions/1"][1] == f"{name}/godot/1.raw.json",
+                "session sidecar")
+        raw = evidence.record(case.folder, "godot/1.raw.json")
+        require(raw["phase"] == name and raw["pid"] == case.pids[False]
+                and raw["generation"] == 1, "baseline identity")
+        hello = evidence.record(case.folder, "godot/1.hello")
+        check_handshake(hello, raw, data)
+
+
 class Controls(unittest.TestCase):
+    def test_baseline_transport_before_ack(self):
+        self.assertIn('mode in ["mixed","freight"]', ENTRY)
+        route = ['var hello=Discovery.hello("Godot")', 'peer.put_data(hello)!=OK',
+                 'if extra and not extra.baseline_hello(peer.get_connected_port(),hello)',
+                 'extra.received(pair[0])', 'extra.baseline(tick)', 'save("godot-%s.ok"']
+        positions = [ENTRY.index(step) for step in route]
+        self.assertEqual(positions, sorted(positions))
+        self.assertIn('publish("godot/1.hello",text)', function("baseline_hello"))
+        self.assertIn('if tick == 1: record_session()', function("baseline"))
+        self.assertIn('"offer":offer,"port":port', function("baseline"))
+        self.assertIn('if offer.get("vg") == 1: caps.append("vg124")', function("record_session"))
+        self.assertIn('record("sessions",{"port":port,"capabilities":caps,"syncEnd":synced})',
+                      function("record_session"))
+
+    def test_reject_unproven_handshake(self):
+        hello = dict(t="client", app="Godot", vg=1, caps=["skins"])
+        raw = dict(offer=hello, port=1234, frames=[[1, "sync"]])
+        data = dict(port=1234, capabilities=["skins", "vg124"], syncEnd=True)
+        for change, reason in [({"port": 23}, "connection"), ({"capabilities": ["vg"]}, "capabilities"),
+                               ({"syncEnd": False}, "sync frames"), ({}, "sync frames")]:
+            with self.assertRaisesRegex(ValueError, reason):
+                check_handshake(hello, raw, {**data, **change})
+        with self.assertRaisesRegex(ValueError, "hello"):
+            check_handshake(dict(hello, vg=0), raw, data)
+
     def test_opt_in_and_offline(self):
         self.assertIn('OS.get_environment("VG_SUPPLEMENT")', ENTRY)
         self.assertLess(ENTRY.index("extra.execute()"), ENTRY.index('read("port.txt")'))
@@ -125,7 +176,9 @@ class Controls(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) == 3 and sys.argv[1] == "--wall":
+    if len(sys.argv) == 3 and sys.argv[1] == "--baselines":
+        audit_baselines(Path(sys.argv[2]))
+    elif len(sys.argv) == 3 and sys.argv[1] == "--wall":
         audit(Path(sys.argv[2]))
     else:
         unittest.main()

@@ -56,7 +56,11 @@ func run():
 	while peer.get_status()==StreamPeerTCP.STATUS_CONNECTING:
 		peer.poll()
 		await process_frame
-	if peer.put_data(Discovery.hello("Godot"))!=OK:quit(3);return
+	var hello=Discovery.hello("Godot")
+	if peer.put_data(hello)!=OK:quit(3);return
+	if extra and not extra.baseline_hello(peer.get_connected_port(),hello):
+		quit(11)
+		return
 	var tick=0
 	var sample=0
 	var count=0
