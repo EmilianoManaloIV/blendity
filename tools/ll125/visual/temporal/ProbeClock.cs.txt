@@ -1,0 +1,63 @@
+        // SPDX-License-Identifier: GPL-2.0-or-later
+        // Only in the instrumented disposable package. The main URP readback is complete.
+        void ProbeClock1409(string folder, string id)
+        {
+            var before = ReadClock();
+            var original = Shader.GetGlobalFloat(ClockName);
+            var shader = AssetDatabase.LoadAssetAtPath<Shader>("Assets/Temporal1409.shader");
+            ExpectShot(shader && shader.isSupported && shader.name == "Hidden/Blendity/Temporal1409" &&
+                       SystemInfo.SupportsRenderTextureFormat(RenderTextureFormat.ARGBFloat) &&
+                       SystemInfo.SupportsTextureFormat(TextureFormat.RGBAFloat), "clock shader unavailable");
+            var tags = new float[8];
+            for (int lane = 0; lane < 8; ++lane)
+                tags[lane] = (65535 - Convert.ToInt32(id.Substring(lane * 4, 4), 16)) / 65536f;
+            var previous = RenderTexture.active;
+            bool srgb = GL.sRGBWrite;
+            RenderTexture target = null;
+            Texture2D pixels = null;
+            Material material = null;
+            using var bytes = new MemoryStream();
+            using var output = new BinaryWriter(bytes);
+            output.Write(Encoding.ASCII.GetBytes("T1409/1 receiver " + id + "\n"));
+            try
+            {
+                material = new Material(shader) { hideFlags = HideFlags.HideAndDontSave };
+                material.SetFloatArray("_TemporalTags", tags);
+                target = RenderTexture.GetTemporary(8, 1, 0, RenderTextureFormat.ARGBFloat, RenderTextureReadWrite.Linear, 1);
+                pixels = new Texture2D(8, 1, TextureFormat.RGBAFloat, false, true);
+                ExpectShot(target.format == RenderTextureFormat.ARGBFloat && !target.sRGB, "clock target");
+                GL.sRGBWrite = false;
+                for (int step = 0; step < 4; ++step)
+                {
+                    // First draw consumes the existing capture global without setting it.
+                    if (step == 1) Shader.SetGlobalFloat(ClockName, before.tick == 0 ? 1.1f : 0f);
+                    if (step == 2) Shader.SetGlobalFloat(ClockName, .375f);
+                    if (step == 3) Shader.SetGlobalFloat(ClockName, original);
+                    output.Write(Shader.GetGlobalFloat(ClockName));
+                    RenderTexture.active = target;
+                    GL.Clear(false, true, Color.magenta);
+                    Graphics.Blit(Texture2D.blackTexture, target, material, 0);
+                    RenderTexture.active = target;
+                    pixels.ReadPixels(new Rect(0, 0, 8, 1), 0, 0, false);
+                    foreach (var pixel in pixels.GetPixels())
+                    {
+                        output.Write(pixel.r);
+                        output.Write(pixel.g);
+                        output.Write(pixel.b);
+                    }
+                }
+            }
+            finally
+            {
+                Shader.SetGlobalFloat(ClockName, original);
+                RenderTexture.active = previous;
+                GL.sRGBWrite = srgb;
+                if (target) RenderTexture.ReleaseTemporary(target);
+                if (pixels) UnityEngine.Object.DestroyImmediate(pixels);
+                if (material) UnityEngine.Object.DestroyImmediate(material);
+            }
+            ExpectShot(before == ReadClock() && !ShaderUtil.anythingCompiling, "clock restore");
+            output.Flush();
+            using var file = new FileStream(Path.Combine(folder, "receiver-clock.bin"), FileMode.CreateNew);
+            bytes.WriteTo(file);
+        }
