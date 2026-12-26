@@ -10,7 +10,8 @@ import time
 import bpy
 
 HERE = Path(__file__).resolve().parent
-ROOT = Path(sys.argv[sys.argv.index("--") + 1])
+TRIAL_ARGS = sys.argv[sys.argv.index("--") + 1:]
+ROOT = Path(TRIAL_ARGS[0])
 sys.dont_write_bytecode = True
 sys.path[:0] = [str(HERE), str(ROOT / "bridge")]
 from blendity_livelink import LINK, apply, discovery, mesh_assets
@@ -34,10 +35,12 @@ def source(socket):
     return link.from_node
 
 
-def sample(node, color, receiver):
+def sample(node, color, receiver, images):
     image = node.image
     require(node.type == "TEX_IMAGE" and image and image.packed_file
-            and receiver.textures.get(image["blendity_texture"]) == image, "untransferred texture")
+            and (receiver is None or receiver.textures.get(image["blendity_texture"]) == image), "untransferred texture")
+    if images is not None:
+        require(images.setdefault(image["blendity_texture"], image) == image, "split packed image")
     require(image.colorspace_settings.name == ("sRGB" if color else "Non-Color"), "wrong color space")
     require(not image.is_float, "fixture requires byte-backed PNG")
     width, height = image.size
@@ -47,7 +50,7 @@ def sample(node, color, receiver):
     return dict(texture=image["blendity_texture"], size=[width, height], pixels=[rgb[i:i+width] for i in range(0, len(rgb), width)])
 
 
-def maps(mat, receiver):
+def maps(mat, receiver, images):
     nodes = mat.node_tree.nodes
     out, = [n for n in nodes if n.type == "OUTPUT_MATERIAL" and n.is_active_output]
     shader = source(out.inputs["Surface"])
@@ -63,14 +66,16 @@ def maps(mat, receiver):
         elif role == "Normal_Map":
             require(node.type == "NORMAL_MAP", "wrong normal graph")
             node = source(node.inputs["Color"])
-        found[role] = sample(node, role == "Base_Map", receiver)
+        found[role] = sample(node, role == "Base_Map", receiver, images)
+        if receiver is None:
+            continue
         requested = receiver.material_msgs[mat["blendity_key"]]["maps"][role.replace("_", " ")]
         require(found[role]["texture"] == requested["texture"] > 0, "wrong packed texture key")
     require(len(found) == sum(n.type == "TEX_IMAGE" for n in nodes), "unbound map")
     return found
 
 
-def observe_mesh(receiver, oid, wire):
+def observe_mesh(receiver, oid, wire, images=None):
     obj = receiver.objects[oid]
     mesh = obj.data
     require(mesh_assets.owned_data(obj) and mesh.users == 1 and obj.visible_get()
@@ -81,13 +86,16 @@ def observe_mesh(receiver, oid, wire):
         slot = obj.material_slots[index]
         mat = slot.material
         key = mat["blendity_key"]
-        require(slot.link == "DATA" and receiver.slots[oid][index] == key
-                and receiver.materials[key] == mat and key in receiver.material_msgs, "unowned material")
-        if mat.name == "Office Ceiling":
+        require(slot.link == "DATA" and receiver.materials.get(key) == mat,
+                f"{oid} slot {index} unowned material {mat.name} key {key}")
+        if wire is not None:
+            require(receiver.slots[oid][index] == key and key in receiver.material_msgs, "unowned material")
+        if wire is not None and mat.name == "Office Ceiling":
             ref = receiver.material_msgs[key]["maps"]["Base Map"]
             require(ref["texture"] > 0, "missing ceiling map request")
         if mat.name not in slots:
-            slots[mat.name] = dict(key=key, index=index, maps=maps(mat, receiver), directions=[0, 0, 0], corners=[])
+            slots[mat.name] = dict(key=key, index=index, maps=maps(mat, receiver if wire is not None else None, images),
+                                   directions=[0, 0, 0], corners=[])
         entry = slots[mat.name]
         require(entry["index"] == index and face.loop_total == 3 and face.area > 0, "invalid triangle")
         for loop in face.loop_indices:
@@ -102,7 +110,38 @@ def observe_mesh(receiver, oid, wire):
     binding = "blendity_mesh_binding_126"
     return dict(binding=mesh[binding], owner=obj[binding], left=min(xs), right=max(xs), slots=slots,
                 uv={layer.name: [list(item.vector) for item in layer.uv] for layer in mesh.uv_layers},
-                wire=wire[oid])
+                wire=wire[oid] if wire is not None else None)
+
+
+def durable(receiver):
+    return dict(pair=receiver.collection.get("blendity_pair126", ""),
+                owners={str(k): [o.type, o["blendity_kind"], o.get("blendity_owner126", "")]
+                        for k, o in receiver.objects.items()},
+                geometry={str(k): apply._geometry_stamp(receiver.objects[k].data) for k in (10, 20, 30)})
+
+
+def reopen():
+    # No discovery, connect, tick or sender data. Exercise native adoption from disk.
+    path = ROOT / "room.blend"
+    require(bpy.app.background and not bpy.data.filepath and ROOT.is_absolute(), "expected fresh Blender")
+    require(not any((ROOT / name).exists() for name in ("source", "sender")), "sources still attached")
+    result = bpy.ops.wm.open_mainfile(filepath=str(path), load_ui=False, use_scripts=False)
+    require(result == {"FINISHED"} and Path(bpy.data.filepath).samefile(path), "wrong project")
+    bpy.context.view_layer.update()
+    scene = bpy.context.scene
+    collection, = [c for c in scene.collection.children if c.get("blendity_mirror")]
+    receiver = apply.Applier(scene, collection.get("blendity_pair126", ""))
+    require(receiver.collection == collection and len(receiver.objects) == len(bpy.data.objects),
+            "lost mirror, duplicate owner or unexpected helper")
+    objects = {}
+    for oid, obj in receiver.objects.items():
+        require(tuple(obj.users_collection) == (collection,), "detached owner")
+        objects[str(oid)] = dict(name=obj.name, parent=int(obj.parent["blendity_id"]) if obj.parent else 0)
+    images = {}
+    report = dict(run=(ROOT / "run").read_text(), pid=os.getpid(), version=bpy.app.version_string,
+                  mirror=collection["blendity_mirror"], objects=objects, durable=durable(receiver),
+                  meshes={str(i): observe_mesh(receiver, i, None, images) for i in (10, 20, 30)})
+    publish("offline.json", json.dumps(report, allow_nan=False))
 
 
 def capture(stage, request, wire, family):
@@ -171,6 +210,8 @@ def follow(stage, request, manifest, wire, family, reports):
         reports.append(report)
         if stage == 2:
             check_history(reports)
+            if TRIAL_ARGS[1:] == ["--persist"]:
+                report["durable"] = durable(receiver)
         publish(f"{stage}.json", json.dumps(report, allow_nan=False))
         return
     raise RuntimeError(f"phase {stage}: {reason}")
@@ -213,10 +254,18 @@ def run():
             if epoch:
                 follow(2, request, manifest, wire, family, reports)
             LINK.disconnect()
+        if TRIAL_ARGS[1:] == ["--persist"]:
+            path = ROOT / "room.blend"
+            require(not path.exists(), "existing project")
+            result = bpy.ops.wm.save_as_mainfile(filepath=str(path), check_existing=True)
+            require(result == {"FINISHED"} and Path(bpy.data.filepath).samefile(path), "save failed")
     finally:
         apply.Applier.on_mesh = original
         LINK.disconnect()
 
 
 if __name__ == "__main__":
-    run()
+    if TRIAL_ARGS[1:] == ["--reopen"]:
+        reopen()
+    else:
+        run()
