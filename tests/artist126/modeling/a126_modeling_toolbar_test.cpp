@@ -49,6 +49,8 @@ const Mesh *object_mesh(Editor &editor, uint64_t object_id) {
 
 }  // namespace
 
+void test_a126_modeling_search();
+
 void test_a126_modeling() {
   using namespace bl::artist126::modeling;
   test("Modeling toolbar ignores stale selected vertices, edges and faces", [] {
@@ -226,4 +228,5 @@ void test_a126_modeling() {
     CHECK(mesh && mesh->face_offsets == pentagon->face_offsets && mesh->corner_verts == pentagon->corner_verts);
     CHECK(editor.favorites_for_test() == std::vector<std::string>{"Triangulate"});
   });
+  test_a126_modeling_search();
 }
