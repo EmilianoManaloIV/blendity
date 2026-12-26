@@ -28,7 +28,7 @@ import uuid
 import bpy
 
 from . import apply as _apply
-from . import vg124
+from . import vg124, sync126
 from . import discovery as _discovery
 from . import snapshot as _snapshot
 from . import stream as _stream
@@ -47,6 +47,7 @@ class _Link:
 
     def __init__(self):
         self.session = None
+        self.mirror126 = None
         self.modules = []
         self.destination = None
         self.endpoint = None
@@ -82,7 +83,17 @@ class _Link:
         photometry = _apply.optional_module("photometry")
         if photometry:
             features.update(photometry.offer_features(handlers))
-        self.hello = _discovery.hello("Blender %s" % bpy.app.version_string, peer, features)
+        pair = _pair()
+        app = "Blender %s" % bpy.app.version_string
+        if pair:
+            try:
+                self.hello = sync126.hello(app, peer, pair)
+            except ValueError as error:
+                self.status = str(error)
+                return False
+            self.mirror126 = sync126.Mirror(pair)
+        else:
+            self.hello = _discovery.hello(app, peer, features)
         s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         s.setblocking(False)
         err = s.connect_ex(("127.0.0.1", port))
@@ -128,6 +139,9 @@ class _Link:
 
     def disconnect(self, why="Not connected"):
         self.resume = None
+        if self.mirror126:
+            self.mirror126.close()
+            self.mirror126 = None
         previous, self.applier = self.applier, None
         self.session = self.destination = None
         self.stream = _stream.Stream()
@@ -186,7 +200,8 @@ class _Link:
             self.status = "Paused until Object Mode"
             return self.INTERVAL
         if self.applier is None:
-            self.applier = _apply.Applier(self.destination)
+            pair = "/".join(self.mirror126.scope) if self.mirror126 else ""
+            self.applier = _apply.Applier(self.destination, pair)
         mirror = self.applier.collection
         try:
             owned = mirror.users == 1 and self.destination.collection.children.get(mirror.name) == mirror
@@ -195,6 +210,16 @@ class _Link:
         if not owned:
             self.disconnect("Mirror moved or shared. Reconnect to create a scene-local mirror.")
             return None
+        if self.mirror126:
+            if _pair() != "/".join(self.mirror126.scope):
+                self.disconnect("Project pairing changed")
+                return None
+            self.mirror126.tick(self.applier)
+            if self.mirror126.reconnect:
+                endpoint = self.endpoint
+                self.disconnect("Requesting a fresh project snapshot")
+                self.resume = endpoint
+                return None
         if self.status.startswith("Paused"):
             self.status = "Connected to Blendity"
         start = time.perf_counter()
@@ -203,12 +228,18 @@ class _Link:
             if m is not None:
                 msg, att = m
                 try:
-                    result = self.session.dispatch(self.applier, msg, att, self.reset_handlers)
+                    if self.mirror126:
+                        result = self.mirror126.dispatch(self.session, self.applier, msg, att)
+                    else:
+                        result = self.session.dispatch(self.applier, msg, att, self.reset_handlers)
                     if result is not None and msg.get("feature", msg["t"]) == "edits":
                         self.applier.status125 = "Use Propose Transform to submit a selected change."
                 except ValueError as error:
-                    if "session" not in msg and not msg["t"].startswith("ll125"):
+                    if not self.mirror126 and "session" not in msg and not msg["t"].startswith("ll125"):
                         raise
+                    if self.mirror126 and msg["t"] in ("sync126", "ll125", "inventory126"):
+                        self.disconnect(str(error))
+                        return None
                     self.applier.status125 = str(error)
                 self.messages += 1
                 if not self.session.flush(self.sock):
@@ -232,7 +263,13 @@ def _prefs():
     return addon.preferences if addon is not None else None
 
 
+def _pair():
+    return getattr(_prefs(), "pair126", "").strip()
+
+
 def auto_connect():
+    if _pair():
+        return False
     p = _prefs()
     return True if p is None else p.auto_connect
 
@@ -283,6 +320,8 @@ def _watch():
 class BLENDITY_LivelinkPreferences(bpy.types.AddonPreferences):
     bl_idname = __package__
 
+    pair126: bpy.props.StringProperty(
+        name="Project pairing", default="", description="Project/branch/scene from Blendity. Blank uses legacy sync")
     auto_connect: bpy.props.BoolProperty(
         name="Auto Connect", default=True,
         description="Connect by itself whenever Blendity's Live Link is running (it writes ~/.blendity/livelink.json)")
@@ -294,6 +333,7 @@ class BLENDITY_LivelinkPreferences(bpy.types.AddonPreferences):
         col = self.layout.column()
         col.prop(self, "auto_connect")
         col.prop(self, "port")
+        col.prop(self, "pair126")
         col.label(text="Discovery file: %s" % _discovery.path())
 
 
@@ -361,6 +401,20 @@ class BLENDITY_OT_propose_transform(bpy.types.Operator):
         return {"FINISHED"}
 
 
+class BLENDITY_OT_missing(bpy.types.Operator):
+    bl_idname = "blendity.missing_owner"
+    bl_label = "Resolve missing object"
+    owner: bpy.props.StringProperty()
+    choice: bpy.props.StringProperty()
+
+    def execute(self, context):
+        mirror = LINK.mirror126
+        if not mirror or context.scene != LINK.destination:
+            return {"CANCELLED"}
+        mirror.resolve(LINK.applier, int(self.owner), self.choice)
+        return {"FINISHED"}
+
+
 class BLENDITY_PT_livelink(bpy.types.Panel):
     bl_label = "Live Link"
     bl_space_type = "VIEW_3D"
@@ -373,10 +427,22 @@ class BLENDITY_PT_livelink(bpy.types.Panel):
         if p is not None:
             col.prop(p, "auto_connect")
         if LINK.sock is None and LINK.pending is None:
+            if p is not None:
+                col.prop(p, "pair126")
             col.operator(BLENDITY_OT_connect.bl_idname, icon="LINKED")
         else:
             col.operator(BLENDITY_OT_disconnect.bl_idname, icon="UNLINKED")
         col.label(text=LINK.status)
+        mirror = LINK.mirror126
+        if mirror and mirror.binding and mirror.missing:
+            oid = min(mirror.missing)
+            col.label(text=f"Linked object {oid} missing")
+            if mirror.mode == "two_way":
+                col.label(text="Confirm source changes in Blendity")
+            row = col.row()
+            for choice in ("restore", "unlink"):
+                op = row.operator(BLENDITY_OT_missing.bl_idname, text=choice.title())
+                op.owner, op.choice = str(oid), choice
         row = col.row(align=True)
         row.operator(BLENDITY_OT_send.bl_idname, icon="EXPORT").selected_only = False
         row.operator(BLENDITY_OT_send.bl_idname, text="Selected", icon="RESTRICT_SELECT_OFF").selected_only = True
@@ -440,7 +506,7 @@ class BLENDITY_PT_volume_groups(bpy.types.Panel):
             self.layout.label(text="Unreadable volume metadata", icon="ERROR")
 
 
-_classes = (BLENDITY_OT_propose_transform, BLENDITY_PT_volume_groups, BLENDITY_LivelinkPreferences, BLENDITY_OT_connect, BLENDITY_OT_disconnect, BLENDITY_OT_send, BLENDITY_PT_livelink)
+_classes = (BLENDITY_OT_missing, BLENDITY_OT_propose_transform, BLENDITY_PT_volume_groups, BLENDITY_LivelinkPreferences, BLENDITY_OT_connect, BLENDITY_OT_disconnect, BLENDITY_OT_send, BLENDITY_PT_livelink)
 
 
 def register():
