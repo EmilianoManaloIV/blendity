@@ -1833,8 +1833,13 @@ int PathTracer::render_cpu(double budget_ms, int max_samples, std::atomic<int> *
       uint64_t local = 0;
       for (int64_t y = y0; y < y1; y++)
         for (int x = 0; x < w_; x++) {
-          uint32_t rng = pcg_hash((uint32_t)(y * w_ + x) * 9781u + (uint32_t)s * 6271u + 1u);
-          float jx = rnd(rng), jy = rnd(rng);
+          uint32_t rng = pcg_hash((uint32_t)(y * w_ + x) * 9781u + (uint32_t)s * 6271u + PTSettings::path_seed);
+          // The paired reference leaves the first PCG draws for shading.
+          float jx = 0.5f, jy = 0.5f;
+          if (!settings_.centered_reference) {
+            jx = rnd(rng);
+            jy = rnd(rng);
+          }
           float nx = 2.0f * (x + jx) / w_ - 1.0f, ny = 1.0f - 2.0f * (y + jy) / h_;
           Vec4 a = inv_vp_ * Vec4(nx, ny, 0.0f, 1.0f), b = inv_vp_ * Vec4(nx, ny, 1.0f, 1.0f);
           Vec3 pa = a.xyz() / a.w, pb = b.xyz() / b.w;

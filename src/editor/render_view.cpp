@@ -3248,7 +3248,20 @@ void Editor::snapshot_reference(RenderJob &j, const GameObject &owner, const Cam
     }
     out << ']';
   }
-  if (out) j.reference_snapshot = out.str();
+  if (!out) return;
+  // Only opt in after validating the reference snapshot. Refuse incompatible
+  // jobs without changing the scene or giving a fallback render a receipt.
+  if (const char *mode = std::getenv("BLENDITY_REFERENCE_SAMPLING")) {
+    const RenderSettings &rs = scene_->render;
+    const PTSettings &ps = j.ps;
+    if (std::strcmp(mode, "center-v1") != 0 || !j.traced || rs.engine != 1 || rs.device != 0 ||
+        !ps.use_cpu || !ps.gpus.empty() || ps.use_guiding || j.denoise || ps.denoise || j.transparent ||
+        rs.samples != 1 || j.target != 1 || rs.percent != 100 || j.tw != j.w || j.th != j.h ||
+        j.aa != 1 || j.filtered || !j.filters.empty() || cam.dof || j.lens.radius != 0 ||
+        !finite_bits(ps.exposure) || ps.exposure != 0 || ps.view_transform != ViewTransform::Standard) return;
+    j.ps.centered_reference = true;
+  }
+  j.reference_snapshot = out.str();
 }
 
 std::string Editor::completed_reference(const RenderJob &j) const {
@@ -3277,9 +3290,15 @@ std::string Editor::completed_reference(const RenderJob &j) const {
         << ",\"samples\":" << j.samples << ",\"target\":" << j.target << ",\"max_bounces\":" << ps.max_bounces
         << ",\"clamp_indirect\":" << ps.clamp_indirect << ",\"guiding_updates\":" << j.stats.guiding_updates
         << ",\"aperture_radius_m\":" << j.lens.radius << ",\"focus_distance_m\":" << j.lens.focus_distance
-        << ",\"denoise\":" << (j.denoise ? "\"on\"" : "\"off\"")
-        // PathTracer::render_cpu seeds each pixel and sample independently.
-        << ",\"seed\":null,\"seed_rule\":\"pcg_hash(pixel*9781+sample*6271+1)\",\"jitter\":\"pcg-xy\"";
+        << ",\"denoise\":" << (j.denoise ? "\"on\"" : "\"off\"");
+    if (j.ps.centered_reference != ps.centered_reference) return {};
+    if (ps.centered_reference) {
+      if (j.samples != 1 || j.stats.guiding_updates != 0 || final_pt_.width() != j.tw || final_pt_.height() != j.th) return {};
+      out << ",\"algorithm\":\"path-center\",\"seed\":" << PTSettings::path_seed;
+    }
+    else out << ",\"seed\":null";
+    out << ",\"seed_rule\":\"pcg_hash(pixel*9781+sample*6271+" << PTSettings::path_seed
+        << ")\",\"jitter\":\"" << (ps.centered_reference ? "center" : "pcg-xy") << "\"";
   }
   else {
     out << "\"Rasterized\",\"width\":" << (j.filtered ? j.iw : j.w * j.aa) << ",\"height\":" << (j.filtered ? j.ih : j.h * j.aa)

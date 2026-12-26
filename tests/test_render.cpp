@@ -14810,6 +14810,129 @@ static void tests_reference_1336() {
   });
 }
 
+namespace r1368 {
+constexpr const char *mode = "BLENDITY_REFERENCE_SAMPLING";
+struct Centered : r1336::Reference {
+  std::string prior = std::getenv(mode) ? std::getenv(mode) : "";
+  Centered() {
+    RenderSettings &rs = ed.scene().render;
+    rs.percent = 100;
+    rs.samples = 1;
+    rs.exposure = 0;
+    set_env(mode, "center-v1");
+  }
+  ~Centered() {
+    if (prior.empty()) clear_env(mode);
+    else set_env(mode, prior);
+  }
+};
+}  // namespace r1368
+
+static void tests_reference_1368() {
+  using namespace r1368;
+  test("1368: the CPU reference hits pixel centers while normal Path retains its PCG sample positions", [] {
+    // One world unit per pixel. Place tiny targets at the first and last centers
+    // and at pixel 6's original sample-zero PCG offsets (0.731939, 0.225154).
+    auto cube = primitives::cube(0.02f);
+    const RenderMesh &mesh = cube->render_mesh_tangents();
+    // Pixel 5 draws 0.777 and 0.887 for the two faces, so both pass
+    // through at half opacity. Spending two draws on jitter would hit (0.215).
+    std::vector<MaterialPtr> veil{make_material("veil", {1, 1, 1})};
+    veil[0]->surface = (int)MaterialSurface::Transparent;
+    veil[0]->double_sided = true;
+    veil[0]->alpha = 0.5f;
+    auto coverage = [&](PTSettings ps) {
+      PathTracer pt;
+      ps.use_embree = false;
+      ps.denoise = false;
+      pt.set_settings(ps);
+      pt.build({{&mesh, Mat4::translate({-1.5f, 0.5f, 2}), nullptr, 1},
+                {&mesh, Mat4::translate({1.5f, -0.5f, 2}), nullptr, 2},
+                {&mesh, Mat4::translate({0.731939f, -0.225154f, 2}), nullptr, 3},
+                {&mesh, Mat4::translate({-0.5f, -0.5f, 2}), &veil, 4}}, {}, Environment{});
+      pt.set_camera(Mat4::identity(), Mat4::ortho(1, 2, 0.1f, 4), 4, 2);
+      CHECK(pt.render(0, 1) == 1);
+      return pt.coverage();
+    };
+    PTSettings ps;
+    CHECK(coverage(ps) == std::vector<float>({0, 0, 0, 0, 0, 0, 1, 0}));
+    ps.centered_reference = true;
+    CHECK(coverage(ps) == std::vector<float>({1, 0, 0, 0, 0, 0, 0, 1}));
+    veil[0]->alpha = 1.0f;
+    CHECK(coverage(ps) == std::vector<float>({1, 0, 0, 0, 0, 1, 0, 1}));
+  });
+
+  test("1368: one centered sample repeats exactly and keeps its seed after the opt-in is cleared", [] {
+    Centered f;
+    f.ed.command("render wait");
+    clear_env(mode);
+    const Json first = f.save("center1368.png");
+    const Json &sampling = first["sampling"];
+    CHECK(sampling["samples"].integer() == 1 && sampling["target"].integer() == 1);
+    CHECK(sampling["algorithm"].str == "path-center" && sampling["jitter"].str == "center");
+    CHECK(sampling["seed"].number() == 1 && sampling["seed_rule"].str == "pcg_hash(pixel*9781+sample*6271+1)");
+    CHECK(sampling["device"].str == "CPU" && sampling["denoise"].str == "off");
+    f.ed.command("render wait");
+    const Json legacy = f.save("legacy1368.png");
+    CHECK(legacy["sampling"]["jitter"].str == "pcg-xy" && legacy["sampling"]["seed"].type == Json::Null);
+    CHECK(first["sha256"].str != legacy["sha256"].str);
+    set_env(mode, "center-v1");
+    f.ed.command("render wait");
+    const Json repeat = f.save("repeat1368.png");
+    CHECK(first["job"].integer() != repeat["job"].integer() && first["sha256"].str == repeat["sha256"].str);
+    clear_env(r1336::key);
+    f.ed.command("render wait");
+    f.save("ordinary1368.png", false);
+    std::string bytes;
+    CHECK(fs::read_file(fs::join(test_dir(), "ordinary1368.png"), bytes) && net::sha256(bytes) == legacy["sha256"].str);
+  });
+
+  test("1368: incompatible or incomplete centered renders cannot issue a reference receipt", [] {
+    Centered f;
+    RenderSettings &rs = f.ed.scene().render;
+    const RenderSettings valid = rs;
+    auto refuse = [&] {
+      f.ed.command("render wait");
+      f.save("refused1368.png", false);
+      rs = valid;
+    };
+    f.ed.command("render");
+    f.save("unfinished1368.png", false);
+    f.ed.command("render wait");
+    f.save("complete1368.png");
+    set_env(mode, "center-v2");
+    refuse();
+    set_env(mode, "center-v1");
+    rs.samples = 2;
+    refuse();
+    rs.percent = 50;
+    refuse();
+    rs.exposure = 1;
+    refuse();
+    rs.view_transform = 1;
+    refuse();
+    rs.transparent = true;
+    refuse();
+    rs.engine = 0;
+    refuse();
+    rs.denoise = true;
+    rs.denoiser = 1;  // CPU A-Trous only.
+    refuse();
+    rs.path_guiding = true;
+    refuse();
+    GameObject *owner = f.ed.scene().find_by_name("Main Camera");
+    Camera *cam = owner ? owner->get<Camera>() : nullptr;
+    CHECK(cam);
+    if (!cam) return;
+    cam->dof = true;
+    refuse();
+    cam->dof = false;
+    f.ed.command("select Main Camera");
+    f.ed.command("filter add Film Grain");
+    refuse();
+  });
+}
+
 void run_render_tests() {
   tests_paint_mips_0919();
   tests_paint_mips_0921();
@@ -14936,4 +15059,5 @@ void run_render_tests() {
   });
   tests_sampling_0922();
   tests_reference_1336();
+  tests_reference_1368();
 }
