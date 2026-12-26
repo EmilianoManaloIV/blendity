@@ -1,0 +1,37 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+using UnityEngine;
+using UnityEngine.Rendering.Universal;
+using System.IO;
+using Blendity.LiveLink;
+public static class Card {
+ public static void Configure(Camera c){
+   c.allowHDR=true;c.allowMSAA=false;c.allowDynamicResolution=false;
+   var a=c.GetUniversalAdditionalCameraData();
+   a.renderPostProcessing=false;a.antialiasing=AntialiasingMode.None;
+ }
+ [System.Serializable] class Probes {public float[] camera;}
+ public static void Run(string f){
+    var c=new GameObject("Controls1125").AddComponent<Camera>();
+    c.fieldOfView=90;c.aspect=1920f/1080;c.clearFlags=CameraClearFlags.SolidColor;c.backgroundColor=Color.black;
+    Configure(c);
+    var obj=new GameObject("UV2");
+    var mesh=new Mesh();
+    mesh.vertices=new[]{new Vector3(-2,-2,4),new Vector3(2,-2,4),new Vector3(2,2,4),new Vector3(-2,2,4)};
+    mesh.triangles=new[]{0,2,1,0,3,2};
+    mesh.uv=new[]{Vector2.right,Vector2.zero,Vector2.up,Vector2.one};
+    mesh.uv2=new[]{Vector2.zero,Vector2.right,Vector2.one,Vector2.up};
+    obj.AddComponent<MeshFilter>().sharedMesh=mesh;
+    var shader=Shader.Find("Hidden/Control1125");
+    if(!shader||!shader.isSupported)throw new System.Exception("Control shader unavailable");
+    var mat=new Material(shader);
+    var page=new Texture2D(2,2,TextureFormat.RGBAFloat,false,true);
+    page.filterMode=FilterMode.Point;
+    page.SetPixels(new[]{Color.white,Color.white*2,Color.white*3,Color.white*4});page.Apply();
+    mat.SetTexture("_Page",page);
+    obj.AddComponent<MeshRenderer>().sharedMaterial=mat;
+    var a=c.WorldToViewportPoint(new Vector3(0,0,4));
+    var b=c.WorldToViewportPoint(new Vector3(2,1,4));
+    File.WriteAllText(Path.Combine(f,"project.json"),JsonUtility.ToJson(new Probes{camera=new[]{1920*a.x,1080*(1-a.y),1920*b.x,1080*(1-b.y)}}));
+    RenderProfiles.CaptureLinear(c,Path.Combine(f,"image.png"),1920,1080);
+ }
+}
