@@ -571,12 +571,15 @@ void FBlendityLinkApplier::Remove(int64 Id, bool bReplacing)
  * Indexing is suspended while it fills - creating each triangle's edges one by one took 88 ms for 46,000 vertices. */
 void FBlendityLinkApplier::FillDescription(const blendity_link::GlbMesh& G, FMeshDescription& Desc)
 {
+	const bool bHasUV1 = !G.uvs1.empty();
+	const int32 NumUVs = bHasUV1 ? 2 : 1;
+	Desc.SetNumUVChannels(NumUVs);
 	FStaticMeshAttributes Attr(Desc);
 	Attr.Register();
 	TVertexAttributesRef<FVector3f> Positions = Attr.GetVertexPositions();
 	TVertexInstanceAttributesRef<FVector3f> Normals = Attr.GetVertexInstanceNormals();
 	TVertexInstanceAttributesRef<FVector2f> Uvs = Attr.GetVertexInstanceUVs();
-	if (!G.uvs1.empty()) Uvs.SetNumChannels(2);
+	Uvs.SetNumChannels(NumUVs);
 	size_t Triangles = 0;
 	for (const std::vector<int>& Tris : G.sections)
 		Triangles += Tris.size() / 3;
@@ -599,7 +602,7 @@ void FBlendityLinkApplier::FillDescription(const blendity_link::GlbMesh& G, FMes
 		const FVertexInstanceID VI = Desc.CreateVertexInstance(V);
 		Normals[VI] = FVector3f(Vec(G.normals[I]));
 		Uvs.Set(VI, 0, FVector2f(G.uvs[I * 2], G.uvs[I * 2 + 1]));
-		if (!G.uvs1.empty()) Uvs.Set(VI, 1, FVector2f(G.uvs1[I * 2], G.uvs1[I * 2 + 1]));
+		if (bHasUV1) Uvs.Set(VI, 1, FVector2f(G.uvs1[I * 2], G.uvs1[I * 2 + 1]));
 		Instances.Add(VI);
 	}
 	auto SlotNames = Attr.GetPolygonGroupMaterialSlotNames();
@@ -637,7 +640,49 @@ bool FBlendityLinkApplier::DeformDescription(const blendity_link::GlbMesh& G, FM
 	return true;
 }
 
-UStaticMesh* FBlendityLinkApplier::BuildMesh(const FMeshDescription& Desc, const blendity_link::GlbMesh& G, const FString& Name, bool bCollision) const
+static bool BuildPreviewMesh(UStaticMesh& Mesh, const TArray<FMeshDescription*>& Levels, bool bAllowCpuAccess)
+{
+	const int32 Count = Levels.Num();
+	if (Count < 1 || Count > MAX_STATIC_MESH_LODS) return false;
+
+	UStaticMesh::FBuildMeshDescriptionsParams Params;
+	Params.bBuildSimpleCollision = false;
+	Params.bFastBuild = true;
+	Params.bAllowCpuAccess = bAllowCpuAccess;
+	Params.bMarkPackageDirty = false;
+	TArray<const FMeshDescription*> BuildLevels;
+	BuildLevels.Reserve(Count);
+	for (int32 LOD = 0; LOD < Count; ++LOD)
+		BuildLevels.Add(Levels[LOD]);
+
+#if ENGINE_MAJOR_VERSION == 5 && ENGINE_MINOR_VERSION == 8
+	// UE 5.8's fast vertex buffer reads all eight UVs from each build vertex.
+	// Commit the authored data first, then zero-fill the extra render channels.
+	Mesh.SetNumSourceModels(Count);
+	UStaticMesh::FCommitMeshDescriptionParams Commit;
+	Commit.bMarkPackageDirty = false;
+	TArray<int32, TInlineAllocator<MAX_STATIC_MESH_LODS>> AuthoredChannels;
+	for (int32 LOD = 0; LOD < Count; ++LOD)
+	{
+		FMeshDescription& Desc = *Levels[LOD];
+		Mesh.CreateMeshDescription(LOD, Desc);
+		Mesh.CommitMeshDescription(LOD, Commit);
+		auto UVs = FStaticMeshAttributes(Desc).GetVertexInstanceUVs();
+		AuthoredChannels.Add(UVs.GetNumChannels());
+		UVs.SetNumChannels(MAX_STATIC_TEXCOORDS);
+	}
+	Params.bCommitMeshDescription = false;
+#endif
+
+	const bool bBuilt = Mesh.BuildFromMeshDescriptions(BuildLevels, Params);
+#if ENGINE_MAJOR_VERSION == 5 && ENGINE_MINOR_VERSION == 8
+	for (int32 LOD = 0; LOD < Count; ++LOD)
+		FStaticMeshAttributes(*Levels[LOD]).GetVertexInstanceUVs().SetNumChannels(AuthoredChannels[LOD]);
+#endif
+	return bBuilt;
+}
+
+UStaticMesh* FBlendityLinkApplier::BuildMesh(FMeshDescription& Desc, const blendity_link::GlbMesh& G, const FString& Name, bool bCollision) const
 {
 	UStaticMesh* Mesh = NewObject<UStaticMesh>(GetTransientPackage(), MakeUniqueObjectName(GetTransientPackage(), UStaticMesh::StaticClass(), FName(*Name)), RF_Transient);
 	for (int32 Slot : G.slots)
@@ -651,12 +696,7 @@ UStaticMesh* FBlendityLinkApplier::BuildMesh(const FMeshDescription& Desc, const
 		Mesh->CreateBodySetup();  // (a deforming mesh: no triangles for collision to read, so none asked for)
 		Mesh->GetBodySetup()->CollisionTraceFlag = CTF_UseSimpleAsComplex;
 	}
-	UStaticMesh::FBuildMeshDescriptionsParams Params;
-	Params.bBuildSimpleCollision = false;
-	Params.bFastBuild = true;
-	Params.bAllowCpuAccess = bCollision;  // (collision reads the triangles on the CPU: traces and clicks in Play)
-	Params.bMarkPackageDirty = false;  // (transient: nothing to save)
-	Mesh->BuildFromMeshDescriptions({&Desc}, Params);
+	BuildPreviewMesh(*Mesh, {&Desc}, bCollision);
 	return Mesh;
 }
 
@@ -751,10 +791,12 @@ bool FBlendityLinkApplier::Rebuild(int64 Id, TSharedPtr<FMeshDescription> Incomi
 	const blendity_link::GlbMesh* G = Incoming ? Incoming : PreviousGeometry;
 	if (!A || !Desc || !G)
 		return false;
-	TArray<const FMeshDescription*> Levels{Desc->Get()};
+	TArray<FMeshDescription*> Levels{Desc->Get()};
 	const blendity_link::Json* Lod = LodMsgs.Find(Id);
 	const TMap<int32, TSharedPtr<FMeshDescription>>* More = Incoming ? nullptr : LodDescs.Find(Id);
-	const int32 N = Lod ? (int32)(*Lod)["screen"].size() : 0;
+	const size_t ScreenCount = Lod ? (*Lod)["screen"].size() : 0;
+	if (ScreenCount > MAX_STATIC_MESH_LODS) return false;
+	const int32 N = int32(ScreenCount);
 	for (int32 L = 1; L < N && More && More->Contains(L); L++)
 		Levels.Add((*More)[L].Get());
 	if (Levels.Num() < N)
@@ -784,12 +826,12 @@ bool FBlendityLinkApplier::Rebuild(int64 Id, TSharedPtr<FMeshDescription> Incomi
 		Mesh->GetStaticMaterials().Add(FStaticMaterial(nullptr, SlotName, SlotName));
 	}
 	if (!G->uvs1.empty()) Mesh->SetLightMapCoordinateIndex(1);
-	UStaticMesh::FBuildMeshDescriptionsParams Params;
-	Params.bBuildSimpleCollision = false;
-	Params.bFastBuild = true;
-	Params.bAllowCpuAccess = true;  // (collision reads the triangles on the CPU: traces and clicks in Play)
-	Params.bMarkPackageDirty = false;
-	if (!Mesh->BuildFromMeshDescriptions(Levels, Params)) return false;
+	if (!BuildPreviewMesh(*Mesh, Levels, true)) return false;
+	FStaticMeshRenderData* Render = Mesh->GetRenderData();
+	if (!Render || Render->LODResources.Num() != Levels.Num()) return false;
+	for (int32 L = 1; L < Render->LODResources.Num(); ++L)
+		Render->ScreenSize[L].Default = (float)(*Lod)["screen"][L - 1].number(0);
+
 	if (Incoming)
 	{
 		if (Bulk && Bulk->Charts.Contains(Id) &&
@@ -799,8 +841,6 @@ bool FBlendityLinkApplier::Rebuild(int64 Id, TSharedPtr<FMeshDescription> Incomi
 		G = &Meshes.Add(Id, MoveTemp(*Incoming));
 		LodDescs.Remove(Id); // Inbound LODs belong to the new base mesh.
 	}
-	for (int32 L = 1; L < Levels.Num() && Mesh->GetRenderData(); L++)  // (LOD L from where the object stands Blendity's screen[L-1])
-		Mesh->GetRenderData()->ScreenSize[L].Default = (float)(*Lod)["screen"][L - 1].number(0);
 	// A full sync rebuilds the transient mesh. Carry over manual simple shapes on that same actor.
 	UStaticMesh* Previous = Component->GetStaticMesh().Get();
 	if (const auto* Deformation = Deforming.Find(Id)) Previous = Deformation->Original.Get();
@@ -987,11 +1027,13 @@ const blendity_link::Json* FBlendityLinkApplier::ApplyCollision(int64 Id, UStati
 
 void FBlendityLinkApplier::OnLod(const blendity_link::Json& J)
 {
+	const size_t Count = J["screen"].size();
+	if (Count > MAX_STATIC_MESH_LODS) return;
 	const int64 Id = J["id"].id();
 	LodMsgs.Add(Id, J);
 	if (TMap<int32, TSharedPtr<FMeshDescription>>* More = LodDescs.Find(Id))
 		for (auto It = More->CreateIterator(); It; ++It)
-			if (It.Key() >= (int32)J["screen"].size())
+			if (It.Key() >= int32(Count))
 				It.RemoveCurrent();
 	DirtyMesh.Add(Id);
 }
@@ -1044,12 +1086,13 @@ void FBlendityLinkApplier::UpdateCollision(int64 Id)
 void FBlendityLinkApplier::OnLodMesh(const blendity_link::Json& J, const TArray<uint8>& Bin)
 {
 	const int64 Id = J["id"].id();
-	const int32 Level = (int32)J["level"].number(0);
+	const double WireLevel = J["level"].number(0);
+	const blendity_link::Json* Lod = LodMsgs.Find(Id);
+	if (!Lod || !(WireLevel >= 1 && WireLevel < MAX_STATIC_MESH_LODS)) return;
+	const int32 Level = int32(WireLevel);
+	if (WireLevel != Level || size_t(Level) >= (*Lod)["screen"].size()) return;
 	const auto* Base = Meshes.Find(Id);
 	blendity_link::GlbMesh G;
-	const blendity_link::Json* Lod = LodMsgs.Find(Id);
-	if (Level < 1 || !Lod || Level >= (int32)(*Lod)["screen"].size())
-		return;  // (a level the group no longer has: built before it shrank or went - review 380)
 	if (!Alive(Id) || !blendity_link::read_glb(Bin.GetData(), Bin.Num(), G) || G.sections.empty())
 		return;
 	for (int32 Slot : G.slots)

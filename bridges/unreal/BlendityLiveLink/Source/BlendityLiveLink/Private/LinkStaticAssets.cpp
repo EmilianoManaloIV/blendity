@@ -183,31 +183,52 @@ static bool BuiltCharts(const FStaticMeshLODResources& Level)
 	return true;
 }
 
-static bool MatchesMaterials(const UStaticMesh& Mesh, const FRequest& R)
+static FString MaterialMismatch(const UStaticMesh& Mesh, const FRequest& R)
 {
-	if (Mesh.IsCompiling() || !Mesh.GetRenderData() || Mesh.GetNumLODs() != R.Lods.Num() ||
-		Mesh.GetStaticMaterials().Num() != R.Materials.Num()) return false;
+	const FStaticMeshRenderData* Render = Mesh.GetRenderData();
+	if (Mesh.IsCompiling() || !Render)
+		return TEXT("Mesh has no completed render data.");
+	if (Render->LODResources.Num() != R.Lods.Num() || Mesh.GetNumSourceModels() != R.Lods.Num())
+		return FString::Printf(TEXT("Expected %d authored LODs, found %d source and %d render LODs."),
+			R.Lods.Num(), Mesh.GetNumSourceModels(), Render->LODResources.Num());
+	if (Mesh.GetStaticMaterials().Num() != R.Materials.Num())
+		return FString::Printf(TEXT("Expected %d material slots, found %d."),
+			R.Materials.Num(), Mesh.GetStaticMaterials().Num());
 	for (int32 Index = 0; Index < R.Materials.Num(); ++Index)
 	{
 		const FStaticMaterial& Slot = Mesh.GetStaticMaterials()[Index];
-		if (Slot.MaterialInterface != R.Materials[Index] || Slot.MaterialSlotName != SlotName(R, Index) ||
-			Slot.ImportedMaterialSlotName != Slot.MaterialSlotName) return false;
+		const FName Name = SlotName(R, Index);
+		if (Slot.MaterialInterface != R.Materials[Index] || Slot.MaterialSlotName != Name ||
+			Slot.ImportedMaterialSlotName != Name)
+			return FString::Printf(TEXT("Slot %d expected %s (%s), found %s imported as %s (%s)."),
+				Index, *Name.ToString(), *GetPathNameSafe(R.Materials[Index]),
+				*Slot.MaterialSlotName.ToString(), *Slot.ImportedMaterialSlotName.ToString(),
+				*GetPathNameSafe(Slot.MaterialInterface.Get()));
 	}
-	for (int32 I = 0; I < R.Lods.Num(); ++I)
+	const auto& Current = Mesh.GetSectionInfoMap();
+	const auto& Original = Mesh.GetOriginalSectionInfoMap();
+	for (int32 LOD = 0; LOD < R.Lods.Num(); ++LOD)
 	{
-		const auto Names = FStaticMeshConstAttributes(*R.Lods[I]).GetPolygonGroupMaterialSlotNames();
-		const auto& Sections = Mesh.GetRenderData()->LODResources[I].Sections;
-		if (Sections.Num() != R.Lods[I]->PolygonGroups().Num()) return false;
+		const auto Names = FStaticMeshConstAttributes(*R.Lods[LOD]).GetPolygonGroupMaterialSlotNames();
+		const auto& Sections = Render->LODResources[LOD].Sections;
+		const int32 Expected = R.Lods[LOD]->PolygonGroups().Num();
+		if (Sections.Num() != Expected)
+			return FString::Printf(TEXT("LOD %d expected %d sections, found %d."), LOD, Expected, Sections.Num());
 		int32 Section = 0;
-		for (FPolygonGroupID Group : R.Lods[I]->PolygonGroups().GetElementIDs())
+		for (FPolygonGroupID Group : R.Lods[LOD]->PolygonGroups().GetElementIDs())
 		{
 			const int32 Slot = MaterialIndex(R, Names[Group], Group.GetValue());
-			if (Sections[Section].MaterialIndex != Slot || Mesh.GetSectionInfoMap().Get(I, Section).MaterialIndex != Slot)
-				return false;
+			const int32 CurrentSlot = Current.IsValidSection(LOD, Section) ?
+				Current.Get(LOD, Section).MaterialIndex : INDEX_NONE;
+			const int32 OriginalSlot = Original.IsValidSection(LOD, Section) ?
+				Original.Get(LOD, Section).MaterialIndex : INDEX_NONE;
+			if (Sections[Section].MaterialIndex != Slot || CurrentSlot != Slot || OriginalSlot != Slot)
+				return FString::Printf(TEXT("LOD %d section %d expected slot %d, found render %d, current %d, original %d."),
+					LOD, Section, Slot, Sections[Section].MaterialIndex, CurrentSlot, OriginalSlot);
 			++Section;
 		}
 	}
-	return true;
+	return {};
 }
 
 static void Build(UStaticMesh& Mesh, const FRequest& R, FString& Error)
@@ -224,6 +245,9 @@ static void Build(UStaticMesh& Mesh, const FRequest& R, FString& Error)
 	for (int32 I = 0; I < R.Lods.Num(); ++I)
 	{
 		FStaticMeshSourceModel& Source = Mesh.GetSourceModel(I);
+		// SetNumSourceModels seeds generated LODs with reduction from the base mesh.
+		Source.ReductionSettings = FMeshReductionSettings();
+		Source.ReductionSettings.BaseLODModel = I;
 		if (!R.ScreenSizes.IsEmpty()) Source.ScreenSize.Default = R.ScreenSizes[I];
 		FMeshDescription* Desc = Mesh.CreateMeshDescription(I, *R.Lods[I]);
 		FStaticMeshAttributes Attributes(*Desc);
@@ -265,9 +289,8 @@ static void Build(UStaticMesh& Mesh, const FRequest& R, FString& Error)
 	if (!Problems.IsEmpty()) Error = Problems[0].ToString();
 	else if (R.bNanite && !Mesh.HasValidNaniteData()) Error = TEXT("Nanite build unavailable for this mesh.");
 	else if (Mesh.GetLightMapCoordinateIndex() != 1) Error = TEXT("Mesh build changed the lightmap channel.");
-	else if (!MatchesMaterials(Mesh, R))
-		Error = TEXT("Mesh build changed the source material assignments or LODs.");
-	else
+	else Error = MaterialMismatch(Mesh, R);
+	if (Error.IsEmpty())
 		for (const FStaticMeshLODResources& Level : Mesh.GetRenderData()->LODResources)
 			if (!BuiltCharts(Level))
 				Error = TEXT("Mesh build lost triangles or UV2.");
@@ -401,7 +424,7 @@ UStaticMesh* Save(const FRequest& R, FString& Error)
 		{
 			UStaticMesh* Pending[] = {Existing};
 			FStaticMeshCompilingManager::Get().FinishCompilation(Pending);
-			if (MatchesMaterials(*Existing, R) && MatchesSavedNativeState(*Existing) &&
+			if (MaterialMismatch(*Existing, R).IsEmpty() && MatchesSavedNativeState(*Existing) &&
 				!Existing->GetPackage()->IsDirty()) return Existing;
 		}
 		Error = TEXT("Asset revision occupied or modified. Choose a new revision.");
