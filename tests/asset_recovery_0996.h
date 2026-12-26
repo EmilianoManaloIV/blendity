@@ -84,12 +84,18 @@ static void tests_asset_recovery_0996() {
     relink_material_assets(ed.scene(), false);
     second->roughness = 0.125f;
     second->touch();
+    // Native reconstruction persists First's ID. The returning Second file carries only the values.
+    const auto original_id = first->live_link_id;
+    const auto reconstructed = save_material_text(*first, true);
     const auto replacement = save_material_text(*first);
+    CHECK(reconstructed != replacement);
     CHECK(fs::write_file(resolve_asset_path(second->asset_path), replacement));
     CHECK(ed.run_action_for_test("assets.refresh"));
     save_dirty_material_assets();
     std::string disk;
-    CHECK(fs::read_file(resolve_asset_path(first->asset_path), disk) && disk == replacement);
+    CHECK(fs::read_file(resolve_asset_path(first->asset_path), disk) && disk == reconstructed);
+    Material restored;
+    CHECK(load_material_text(disk, restored) && restored.live_link_id_persisted && restored.live_link_id == original_id);
     CHECK(second->roughness == 0.125f && fs::read_file(resolve_asset_path(second->asset_path), disk) && disk == replacement);
   });
 
