@@ -27447,7 +27447,7 @@ bool r855_label(Editor &ed, const char *handle, const std::string &expected) {
 }
 
 void tests_round855() {
-  test("Modeling (0855): Apply All explains empty, disabled and shape key stacks before dispatch", [] {
+  test("Modeling (0855): Inspector explains empty, disabled and shape key stacks before dispatch", [] {
     Editor ed;
     ed.init_headless(1600, 1400);
     ed.command("select Cube");
@@ -27462,7 +27462,13 @@ void tests_round855() {
       CHECK(ed.button_rect_for_test("Apply All", r));
       return ed.button_disabled_why_for_test("Apply All");
     };
-    CHECK(reason().find("Add a modifier") != std::string::npos);
+    // 1.2.6 hides empty stacks. Mesh Tools still explains the same action before the first modifier.
+    r477_settle(ed, 3);
+    Recti r;
+    CHECK(!ed.button_rect_for_test("Add Modifier", r));
+    CHECK(!ed.button_rect_for_test("Apply All", r));
+    CHECK(ed.button_rect_for_test("Apply Modifiers", r));
+    CHECK(ed.button_disabled_why_for_test("Apply Modifiers").find("Add a modifier") != std::string::npos);
     auto *mod = g->add<BevelModifier>();
     mod->enabled = false;
     ed.mark_changed_for_test("Disabled bevel");
