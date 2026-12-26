@@ -87,6 +87,7 @@ class Link {
   void wait_meshes_for_test();
   void pause_meshes_for_test(bool paused);
   size_t queued_meshes_for_test() const;
+  bool capture_meshes_idle() const;  // Diagnostic snapshot, editor thread.
 
   struct Impl;
 

@@ -2,6 +2,7 @@
 // blendity_tests: Live Link (task 0172, ADR 0055) - the server, the protocol, the editor's link - with a real client
 // on 127.0.0.1, as a bridge would connect.
 #include "test_common.h"
+#include "../src/editor/ll125/mansion_sender.h"
 #include "../src/scene/ac123/api.h"
 #include "../src/scene/ac123/save.h"
 #include "../src/scene/colliders.h"
@@ -3006,6 +3007,84 @@ static void tests_round0961() {
   });
 }
 
+static void tests_round1366() {
+  test("1366: Mansion requires a frozen applied frame and a later edit on the same connection", [] {
+    using mansion::Boundary;
+    const Boundary first{"wire", "rev0", "frozen0", 41, 5};
+    CHECK(first.matches(first));
+    CHECK(!first.matches({"wire", "rev0", "edit", 41, 5}));
+    CHECK(!first.matches({"wire", "rev1", "frozen0", 41, 5}));
+    CHECK(!first.matches({"reconnect", "rev0", "frozen0", 41, 5}));
+    CHECK(!first.matches({"wire", "rev0", "frozen0", 42, 5}));
+    CHECK(!first.matches({"wire", "rev0", "frozen0", 41, 6}));
+    const Boundary unconfirmed{"wire", "rev0", "frozen0", 41, 0};
+    CHECK(!unconfirmed.matches(unconfirmed));
+    Boundary next{"wire", "rev1", "frozen66", 50, 6};
+    CHECK(next.follows(first));
+    CHECK(!next.follows({"wire", "rev0", "frozen0", 50, 5}));
+    CHECK(!next.follows({"wire", "rev1", "frozen0", 41, 5}));
+    CHECK(!next.follows({"reconnect", "rev0", "frozen0", 41, 5}));
+    CHECK(!next.follows({"wire", "rev0", "frozen0", 41, 7}));
+  });
+
+  test("1366: Mansion checks the completed camera, both clocks and applied sampling before saving", [] {
+    // completed_reference_ is an open JSON object until saverender appends its output fields.
+    const std::string id = "0123456789abcdef0123456789abcdef";
+    const std::string frame =
+        R"({"run":"0123456789abcdef0123456789abcdef","camera":{"id":"12"},"eye":"Mono","playing":false,)"
+        R"("width":1920,"height":1080,"animation_frame":66,"play_time_s":1.100000023841858,)"
+        R"("filtered":false,"filters":[],"transparent":false,"exposure_ev":0,"view":"Standard",)"
+        R"("sampling":{"engine":"Path","device":"CPU","width":1920,"height":1080,"samples":1,"target":1,)"
+        R"("jitter":"center","algorithm":"path-center","seed":1,"denoise":"off","guiding_updates":0,"aperture_radius_m":0})";
+    auto accepts = [&](const std::string &value, int tick) {
+      try { mansion::check_render(value, id, tick); }
+      catch (const std::runtime_error &) { return false; }
+      return true;
+    };
+    auto changed = [&](const std::string &from, const std::string &to) {
+      return std::string(frame).replace(frame.find(from), from.size(), to);
+    };
+    CHECK(accepts(frame, 66));
+    CHECK(accepts(changed(R"(66,"play_time_s":1.100000023841858)", R"(0,"play_time_s":0)"), 0));
+    CHECK(!accepts(changed("1.100000023841858", "0"), 66));
+    CHECK(!accepts(changed("66", "0"), 66));
+    CHECK(!accepts(changed(id, std::string(32, 'b')), 66));
+    CHECK(!accepts(changed(R"("12")", R"("11")"), 66));
+    CHECK(!accepts(changed("[]", "[{}]"), 66));
+    CHECK(!accepts(changed(R"("exposure_ev":0)", R"("exposure_ev":1)"), 66));
+    CHECK(!accepts(changed("Standard", "Filmic"), 66));
+    CHECK(!accepts(changed(R"("samples":1)", R"("samples":2)"), 66));
+    CHECK(!accepts(changed(R"("seed":1)", R"("seed":null)"), 66));
+    CHECK(!accepts(changed(R"("center")", R"("pcg-xy")"), 66));
+    CHECK(!accepts(changed("off", "on"), 66));
+    CHECK(!accepts(changed(R"("aperture_radius_m":0)", R"("aperture_radius_m":0.1)"), 66));
+  });
+
+  test("1366: Mansion requires fresh scratch shots and preserves the original receipt on retry", [] {
+    namespace disk = std::filesystem;
+    const auto project = disk::canonical(disk::u8path(test_dir())) / ("mansion-" + std::to_string(test_run_stamp()));
+    const auto root = project / "run";
+    auto rejects = [](auto action) {
+      try { action(); }
+      catch (const std::runtime_error &) { return true; }
+      return false;
+    };
+    CHECK(disk::create_directories(root / "0"));
+    CHECK(rejects([&] { mansion::check_root(project, root); }));
+    CHECK(disk::create_directory(root / "66"));
+    CHECK(!rejects([&] { mansion::check_root(project, root); }));
+    CHECK(rejects([&] { mansion::check_root(project.parent_path(), root); }));
+    CHECK(rejects([&] { mansion::check_root(project, root / ".." / "run"); }));
+    const auto file = root / "66" / "prepare.json";
+    CHECK(!rejects([&] { mansion::publish(file, "original"); }));
+    CHECK(rejects([&] { mansion::check_root(project, root); }));
+    CHECK(rejects([&] { mansion::publish(file, "replacement"); }));
+    std::string body;
+    std::getline(std::ifstream(file), body);
+    CHECK(body == "original");
+  });
+}
+
 void run_livelink_tests() {
   test("0861: Live Link reports the current bridge only and reconnects after Stop", [] {
     Editor ed;
@@ -3137,4 +3216,5 @@ void run_livelink_tests() {
   tests_round397();
   tests_round639_live_paint();
   tests_round0961();
+  tests_round1366();
 }

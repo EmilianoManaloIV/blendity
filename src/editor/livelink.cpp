@@ -2504,6 +2504,11 @@ void Link::pause_meshes_for_test(bool paused) {
   d_->wcv.notify_all();
 }
 
+bool Link::capture_meshes_idle() const {
+  std::lock_guard<std::mutex> lk(d_->wm);
+  return d_->order.empty() && !d_->busy && d_->done.empty() && !d_->pending_surfaces;
+}
+
 size_t Link::queued_meshes_for_test() const {
   std::lock_guard<std::mutex> lk(d_->wm);
   return d_->order.size();

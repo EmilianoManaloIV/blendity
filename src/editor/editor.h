@@ -1487,6 +1487,7 @@ class Editor {
     return n ? n->rect : Recti{0, 0, 0, 0};
   }
   /* Live Link (task 0172): start on a port (0: any free one), stop; the link for tests. */
+  bool capture_mansion(const std::string &directory);  // headless app only (1366)
   bool livelink_start(int port);
   void livelink_stop();
   livelink::Link *livelink_for_test() { return livelink_.get(); }
@@ -2921,7 +2922,7 @@ class Editor {
   uint64_t camera_render_hash(const GameObject *owner, Camera *cam, uint64_t scene_hash);
   void draw_camera_preview(const Recti &view);  // Unity's Camera Preview inset
   void step_final_render();
-  void save_render(const std::string &to = "");
+  void save_render(const std::string &to = "", std::string *reference_digest = nullptr);
   uint64_t scene_render_hash(bool memo = true);
   uint64_t scene_render_hash_walk(bool memo);  // (round 435: every object, every time - what the kept hash is checked against)
   uint64_t scene_hash_tail();                  // (the environment and the editor's generations: cheap, read every call)
@@ -7511,6 +7512,7 @@ class Editor {
    * copy), the materials copied and resolved, the lights, the world, the shadow map and the realtime lightmaps copied -
    * and points at the lightmaps, the probes and the GI grid, which the main thread leaves alone while a job holds them
    * (render_job_holds_lighting / _gi). The worker publishes its picture, status and stats under `mutex`. ---- */
+  std::string mansion_reference_id_;
   uint64_t reference_serial_ = 0;
   std::string completed_reference_;
   struct RenderJob {

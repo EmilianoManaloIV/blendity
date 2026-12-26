@@ -3201,7 +3201,7 @@ static void reference_array(std::ostream &out, const float *values, int count) {
 }
 
 void Editor::snapshot_reference(RenderJob &j, const GameObject &owner, const Camera &cam) {
-  const char *run = std::getenv("BLENDITY_REFERENCE_ID");
+  const char *run = mansion_reference_id_.empty() ? std::getenv("BLENDITY_REFERENCE_ID") : mansion_reference_id_.c_str();
   if (!run || std::strlen(run) != 32 || std::strspn(run, "0123456789abcdef") != 32) return;
   const float aspect = j.filtered && j.dst.h > 0 ? float(j.dst.w) / j.dst.h : float(j.w) / j.h;
   const bool physical = cam.physical && !cam.orthographic;
@@ -3479,7 +3479,8 @@ static std::string typed_render_path(const std::string &to, const std::string &o
   return "";
 }
 
-void Editor::save_render(const std::string &to) {
+void Editor::save_render(const std::string &to, std::string *reference_digest) {
+  if (reference_digest) reference_digest->clear();
   if (render_job_ && !render_job_->traced) render_job_wait("saverender");  // (round 412: a rasterized render still drawing is waited for - a script's `render` then `saverender`)
   if (!render_has_result_ || render_img_.width == 0) {
     Log::warn("Nothing rendered yet - press Render Image (F12) first");
@@ -3541,6 +3542,7 @@ void Editor::save_render(const std::string &to) {
   if (ok && !to.empty() && !completed_reference_.empty() && !render_prefetch_ && !render_job_ && !rendering_ &&
       path == chosen && ((fmt == 0 && fs::extension(path) == ".png") || (fmt == 3 && fs::extension(path) == ".exr"))) {
     const std::string digest = net::sha256_file(path);
+    if (reference_digest) *reference_digest = digest;
     if (digest.size() == 64)
       Log::info("BLENDITY_REFERENCE_V1 %s,\"output\":\"%s\",\"format\":\"%s\",\"sha256\":\"%s\"}", completed_reference_.c_str(),
                 fmt == 0 ? "Display" : "Linear", fmt == 0 ? "PNG8" : "EXR-half", digest.c_str());
