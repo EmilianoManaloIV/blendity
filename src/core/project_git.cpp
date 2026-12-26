@@ -367,7 +367,7 @@ bool branch_name(const std::string& b) {
   return b.size() < 240 && std::regex_match(b, name) && b != "HEAD" && b.find("..") == b.npos;
 }
 bool writer(Op op) {
-  return op != Op::Status && op != Op::Diff && op != Op::History && op != Op::Branches &&
+  return op != Op::Inventory && op != Op::Status && op != Op::Diff && op != Op::History && op != Op::Branches &&
          op != Op::ConflictVersions && op != Op::Manifest && op != Op::HistoryGraph && op != Op::PreviewSetup;
 }
 void versions(Session& s, const Request& q, Result& r) {
@@ -587,6 +587,14 @@ void safe_checkout_tree(Session& s, const std::string& revision) {
     p=end+1;
   }
 }
+void visible_index(Session& s) {
+  auto flags=s.run({"ls-files","-v","-z"});
+  for (size_t i=0;i<flags.size();) {
+    auto end=flags.find('\0',i);
+    require(flags[i]=='H' && end!=flags.npos, "Hidden or sparse index entries require external checkout");
+    i=end+1;
+  }
+}
 void clean_checkout(Session& s, const Request& q, const Result& r, const std::string& target) {
   require(q.editor_ready && r.entries.empty() && !fs::exists(s.repo.dir/"MERGE_HEAD") && !r.head_oid.empty(),
           "Save the scene and start from a clean working tree and index");
@@ -594,12 +602,7 @@ void clean_checkout(Session& s, const Request& q, const Result& r, const std::st
   require(s.run({"--no-literal-pathspecs","ls-files","--others","--ignored","--exclude-standard",
                  "-z","--",exclude_recovery}).empty(),
           "Move ignored project files aside before switching or pulling in the editor");
-  auto flags=s.run({"ls-files","-v","-z"});
-  for (size_t i=0;i<flags.size();) {
-    auto end=flags.find('\0',i);
-    require(flags[i]=='H' && end!=flags.npos, "Hidden or sparse index entries require external checkout");
-    i=end+1;
-  }
+  visible_index(s);
   safe_checkout_tree(s,r.head_oid);
   safe_checkout_tree(s,target);
 }
@@ -662,6 +665,17 @@ void commit_selected(Session& s,const Request& q,Result& r,Args args) {
 }
 void perform(Session& s, const Request& q, Result& r) {
   if (q.operation == Op::Status) return;
+  if (q.operation == Op::Inventory) {
+    auto raw=s.run({"ls-files","--others","--ignored","--exclude-standard","-z"});
+    raw+=s.run({"ls-files","--cached","--ignored","--exclude-standard","-z"});
+    for (size_t p=0;p<raw.size();) {
+      auto end=raw.find('\0',p);
+      require(end!=raw.npos && end>p, "Incomplete ignored path list");
+      r.ignored_paths.push_back(raw.substr(p,end-p));
+      p=end+1;
+    }
+    return;
+  }
   if (writer(q.operation) && (q.snapshot.empty() || q.snapshot != r.snapshot)) {
     r.stale = true;
     throw std::runtime_error("Project changed. Refresh and review before retrying.");
@@ -693,6 +707,39 @@ void perform(Session& s, const Request& q, Result& r) {
     }
     case Op::Diff:
       checked_file(s.repo,q.path);
+      if (!q.paths.empty()) {
+        constexpr size_t limit = 8 * 1024 * 1024;
+        auto blob = [&](Version& v, const std::string& rev) {
+          auto resolved = s.call({"rev-parse","--verify","--quiet",rev});
+          if (resolved.exit_code) return;
+          v.oid = line(resolved.out);
+          if (!oid(v.oid) || line(s.run({"cat-file","-t",v.oid})) != "blob") return;
+          v.present = true;
+          v.size = std::stoull(line(s.run({"cat-file","-s",v.oid})));
+          v.metadata_only = v.size > limit;
+          if (!v.metadata_only) {
+            v.bytes = s.run({"cat-file","blob",v.oid});
+            require(v.bytes.size() == v.size, "Incomplete preview");
+          }
+        };
+        if (q.staged) {
+          if (!r.head_oid.empty()) blob(r.local,r.head_oid + ":" + q.path);
+          blob(r.incoming,":" + q.path);
+        } else {
+          blob(r.local,":" + q.path);
+          const auto file = s.repo.root / fs::u8path(q.path);
+          if (fs::is_regular_file(file)) {
+            r.incoming.present = true;
+            r.incoming.size = fs::file_size(file);
+            r.incoming.metadata_only = r.incoming.size > limit;
+            if (!r.incoming.metadata_only) r.incoming.bytes = read(file,limit);
+          }
+        }
+        if (r.local.metadata_only || r.incoming.metadata_only) {
+          r.text = "File exceeds the visual preview limit.";
+          return;
+        }
+      }
       args = {"diff","--no-ext-diff","--no-textconv","--ignore-submodules=all"};
       if (q.staged) args.push_back("--cached");
       args.insert(args.end(),{"--",q.path}); break;
@@ -766,7 +813,17 @@ void perform(Session& s, const Request& q, Result& r) {
       }
       break;
     }
-    case Op::ConflictVersions: versions(s,q,r); return;
+    case Op::ConflictVersions: {
+      versions(s,q,r);
+      Result current;
+      status(s,current);
+      if (current.snapshot!=r.snapshot) {
+        r.base=r.local=r.incoming={};
+        r.stale=true;
+        throw std::runtime_error("Conflict versions changed. Refresh before reviewing them.");
+      }
+      return;
+    }
     case Op::Resolve: resolve(s,q,r); return;
     default: throw std::runtime_error("This operation requires external Git until its safety checks are verified");
   }
