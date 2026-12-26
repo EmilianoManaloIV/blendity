@@ -1,4 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+#include "LinkSceneMaterials.h"
+#include "AssetRegistry/AssetRegistryModule.h"
+#include "HAL/FileManager.h"
+#include "Materials/MaterialInstanceConstant.h"
+#include "Misc/PackageName.h"
+#include "TextureCompiler.h"
+#include "UObject/Package.h"
+#include "UObject/SavePackage.h"
 #include "BlendityLinkProtocol.h"
 #include "CoreMinimal.h"
 #include "Engine/Texture2D.h"
@@ -482,3 +490,138 @@ bool FBlenditySurfaceTest::RunTest(const FString&)
 	return true;
 }
 #endif
+namespace BlenditySurface
+{
+// A bake uses one new directory. Neither the folder nor any package name comes from the sender.
+struct FSceneAssets
+{
+	FString Folder;
+	int32 Serial = 0;
+	TMap<UTexture2D*, UTexture2D*> Images;
+	TMap<UMaterial*, UMaterial*> Parents;
+
+	template<class T> T* Create(const TCHAR* Prefix)
+	{
+		const FString Name = FString::Printf(TEXT("%s_%d"), Prefix, ++Serial);
+		const FString Path = Folder / Name;
+		if (FindPackage(nullptr, *Path) || FPackageName::DoesPackageExist(Path)) return nullptr;
+		UPackage* Package = CreatePackage(*Path);
+		Package->FullyLoad();
+		return NewObject<T>(Package, *Name, RF_Public | RF_Standalone | RF_Transactional);
+	}
+
+	static bool Write(UObject* Asset)
+	{
+		UPackage* Package = Asset->GetPackage();
+		FString Filename;
+		FSavePackageArgs Args;
+		Args.TopLevelFlags = RF_Public | RF_Standalone;
+		if (FPackageName::TryConvertLongPackageNameToFilename(Package->GetName(), Filename,
+				FPackageName::GetAssetPackageExtension()) && !IFileManager::Get().FileExists(*Filename) &&
+			UPackage::SavePackage(Package, Asset, *Filename, Args))
+		{
+			FAssetRegistryModule::AssetCreated(Asset);
+			return true;
+		}
+		Asset->ClearFlags(RF_Public | RF_Standalone);
+		Asset->MarkAsGarbage();
+		Package->SetDirtyFlag(false);
+		return false;
+	}
+
+	UTexture2D* SaveImage(UTexture2D* Source)
+	{
+		if (!Source) return nullptr;
+		if (auto* Existing = Images.Find(Source)) return *Existing;
+		if (Source->GetOuter() != GetTransientPackage()) return nullptr;
+		auto* Data = Source->GetPlatformData();
+		if (!Data || Data->PixelFormat != PF_B8G8R8A8 || Data->Mips.IsEmpty()) return nullptr;
+		auto& Mip = Data->Mips[0];
+		auto& Bulk = Mip.BulkData;
+		if (Mip.SizeX <= 0 || Mip.SizeY <= 0 || Bulk.GetBulkDataSize() != int64(Mip.SizeX) * Mip.SizeY * 4)
+			return nullptr;
+		auto* Image = Create<UTexture2D>(TEXT("T"));
+		if (!Image) return nullptr;
+		const auto* Bytes = static_cast<const uint8*>(Bulk.LockReadOnly());
+		if (Bytes) Image->Source.Init(Mip.SizeX, Mip.SizeY, 1, 1, TSF_BGRA8, Bytes);
+		Bulk.Unlock();
+		if (!Bytes)
+		{
+			Image->ClearFlags(RF_Public | RF_Standalone);
+			Image->MarkAsGarbage();
+			return nullptr;
+		}
+		Image->SRGB = Source->SRGB;
+		Image->CompressionSettings = TC_EditorIcon;
+		Image->MipGenSettings = TMGS_NoMipmaps;
+		Image->NeverStream = true;
+		Image->PostEditChange();
+		UTexture* Pending[] = {Image};
+		FTextureCompilingManager::Get().FinishCompilation(Pending);
+		if (!Write(Image)) return nullptr;
+		Images.Add(Source, Image);
+		return Image;
+	}
+
+	bool Save(const FValues& Values, UMaterialInterface*& Out)
+	{
+		TMap<FName, UTexture2D*> Maps;
+		for (const auto& Pair : Values.Images)
+		{
+			auto* Texture = SaveImage(Cast<UTexture2D>(Pair.Value.Get()));
+			if (!Texture) return false;
+			Maps.Add(Pair.Key, Texture);
+		}
+		auto* Graph = Values.Graph.Get();
+		auto*& Saved = Parents.FindOrAdd(Graph);
+		if (!Saved)
+		{
+			auto* Base = Maps.FindRef(TEXT("BaseMap"));
+			auto* Linear = Maps.FindRef(TEXT("ORM"));
+			if (!Graph || !Base || !Linear) return false;
+			Saved = Create<UMaterial>(TEXT("M"));
+			if (!Saved) return false;
+			Saved->BlendMode = Graph->BlendMode;
+			Saved->TwoSided = Graph->TwoSided;
+			FGraph{Saved}.Build(Base, Linear);
+			if (!Write(Saved)) return false;
+		}
+		auto* Instance = Create<UMaterialInstanceConstant>(TEXT("MI"));
+		if (!Instance) return false;
+		Instance->SetParentEditorOnly(Saved);
+		for (const auto& Pair : Values.Vectors)
+			Instance->SetVectorParameterValueEditorOnly(FMaterialParameterInfo(Pair.Key), Pair.Value);
+		for (const auto& Pair : Values.Scalars)
+			Instance->SetScalarParameterValueEditorOnly(FMaterialParameterInfo(Pair.Key), Pair.Value);
+		for (const auto& Pair : Maps)
+			Instance->SetTextureParameterValueEditorOnly(FMaterialParameterInfo(Pair.Key), Pair.Value);
+		Instance->PostEditChange();
+		if (!Write(Instance)) return false;
+		Out = Instance;
+		return true;
+	}
+};
+
+bool SaveInstances(const FString& Folder, TMap<FMid*, UMaterialInterface*>& Instances, FString& Error)
+{
+	auto* White = LoadObject<UTexture2D>(nullptr, TEXT("/Engine/EngineResources/WhiteSquareTexture.WhiteSquareTexture"));
+	if (!White)
+	{
+		Error = TEXT("Missing engine fallback texture.");
+		return false;
+	}
+	FSceneAssets Assets;
+	Assets.Folder = Folder;
+	Assets.Images.Add(White, White);
+	for (auto& Pair : Instances)
+	{
+		const auto* Values = Registry().Find(Pair.Key);
+		if (!Values || Values->Edited(Pair.Key) || !Assets.Save(*Values, Pair.Value))
+		{
+			Error = TEXT("Could not save the linked material or its texture sources.");
+			return false;
+		}
+	}
+	return true;
+}
+}
