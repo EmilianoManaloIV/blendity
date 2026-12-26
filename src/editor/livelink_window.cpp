@@ -523,6 +523,7 @@ void Editor::livelink_tick() {
   const auto profile = performance == "maximum" ? Profile::Maximum : performance == "efficient" ? Profile::Efficient :
                        performance == "custom" ? Profile::Custom : Profile::Balanced;
   const auto mode = preview == "last" ? MeshMode::LastAccurate : preview == "full" ? MeshMode::Full : MeshMode::Simplified;
+  livelink_->texture_settings(artist_project_, texture_settings_revision_, artist_ready_[0]);
   livelink_->transport_edit(id, dragging && event == MeshEvent::Edit, profile, mode);
   livelink_->set_material_policy([this](const std::string &id) {
     return artist_project_.get(artist126::settings::Scope::Material, id, "unsupported");
@@ -812,6 +813,11 @@ void Editor::draw_livelink_workspace(ui::Layout &lay, int scroll_origin) {
   if (running) {
     text(strprintf("All bridges: %zu B queued, %llu dropped connections", stats.queued_bytes,
                    (unsigned long long)stats.dropped));
+    const auto &transfer = livelink_->stats();
+    if (transfer.texture_file)
+      text(strprintf("Last texture copy %llu B, queued frames %llu B, estimated GPU %llu B (RGBA8 or RGBA32F with mips)",
+                     (unsigned long long)transfer.texture_file, (unsigned long long)transfer.texture_frames,
+                     (unsigned long long)transfer.texture_gpu));
     const Recti restart = lay.row();
     if (u.record_buttons) u.button_rects["livelink:reconnect"] = restart;
     if (u.button(restart, u.font.text_width("Reconnect All") + u.px(12) <= restart.w ? "Reconnect All" : "Retry All")) {

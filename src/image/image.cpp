@@ -1563,6 +1563,7 @@ static void filter_mip_rows(const Texture::Level &p, Texture::Level &l, int begi
 }
 
 void Texture::build(const Bitmap &bmp, bool srgb_data) {
+  ++pixel_revision;
   srgb = srgb_data;
   is_float = bmp.is_float;
   width = bmp.width;
@@ -1598,7 +1599,9 @@ void Texture::build(const Bitmap &bmp, bool srgb_data) {
 void Texture::refresh_mip_rows(int y0, int y1) {
   y0 = std::max(0, y0);
   y1 = std::min(height, y1);
-  if (y0 >= y1 || width <= 0 || levels.size() < 2) return;
+  if (y0 >= y1 || width <= 0 || levels.empty()) return;
+  ++pixel_revision;
+  if (levels.size() < 2) return;
   // Validate before writing so a malformed lower level cannot leave a partially refreshed chain.
   int w = width, h = height;
   for (const Level &l : levels) {

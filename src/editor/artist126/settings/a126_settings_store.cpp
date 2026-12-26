@@ -29,6 +29,9 @@ struct Setting {
   ValueKind kind = ValueKind::Choice;
 };
 
+// Give the texture format list its own backing storage on MSVC.
+constexpr std::initializer_list<std::string_view> texture_formats = {"auto", "png", "jpeg", "exr"};
+
 constexpr Setting settings[] = {
   {Scope::Project, "deletion", "protected", {"protected", "two_way", "restore"}},
   {Scope::Project, "retention_days", "7", {}, ValueKind::Days},
@@ -42,7 +45,7 @@ constexpr Setting settings[] = {
   {Scope::Object, "collision", "adaptive", {"adaptive", "continuous", "manual"}},
   {Scope::Material, "unsupported", "automatic", {"automatic", "ask", "editable"}},
   {Scope::Texture, "resolution", "auto", {}, ValueKind::Resolution},
-  {Scope::Texture, "format", "auto", {"auto", "png", "jpeg", "exr"}},
+  {Scope::Texture, "format", "auto", texture_formats},
   {Scope::Texture, "compression", "auto", {}, ValueKind::Compression},
   {Scope::Repository, "commit", "all", {"all", "project", "feature"}},
   {Scope::Repository, "account", "", {}, ValueKind::Account},

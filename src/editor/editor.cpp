@@ -3163,11 +3163,23 @@ static std::string file_safe(std::string s) {
   return s.empty() ? std::string("Object") : s;
 }
 
-void Editor::bake_textures_for_export(std::vector<ExportItem> &items, const std::string &path, const ExportOptions &o,
+static void collect_png_overrides(const artist126::settings::Store &store, const std::vector<MaterialPtr> &materials,
+                                  artist126::codec::Compression &out) {
+  for (const auto &m : materials) {
+    if (!m) continue;
+    for (const auto *map : {&m->base_map, &m->roughness_map, &m->metallic_map, &m->normal_map, &m->emission_map}) {
+      if (map->empty()) continue;
+      const auto value = store.get(artist126::settings::Scope::Texture, map->path, "compression");
+      if (!value.empty() && value != "auto") out[map->path] = std::atoi(value.c_str());
+    }
+  }
+}
+
+bool Editor::bake_textures_for_export(std::vector<ExportItem> &items, const std::string &path, ExportOptions &o,
                                       std::vector<std::shared_ptr<Mesh>> &keep, std::vector<std::string> *forget_later) {
   const ExportFormat f = (ExportFormat)o.format;
   if (!o.bake_textures || !o.materials || (f != ExportFormat::OBJ && f != ExportFormat::FBX && f != ExportFormat::GLB && f != ExportFormat::GLTF))
-    return;
+    return true;
   const std::string dir = fs::parent(path), stem = fs::stem(path);
   std::unordered_map<std::string, int> used;
   TextureBakeSettings s;
@@ -3184,9 +3196,10 @@ void Editor::bake_textures_for_export(std::vector<ExportItem> &items, const std:
     if (n) name += "_" + std::to_string(n + 1);
     const std::string base = fs::join(dir, stem + "_" + name);
     std::string err;
-    if (!write_baked_textures(r, base, &err)) {
+    const auto levels = artist126::codec::bake_compression(o.texture_compression, it.materials);
+    if (!write_baked_textures(r, base, &err, levels)) {
       Log::error("Bake Textures: %s", err.c_str());
-      continue;
+      return false;
     }
     for (const char *m : {"_albedo.png", "_roughness.png", "_metallic.png", "_normal.png"}) {
       if (forget_later) forget_later->push_back(base + m);  // (round 413: the cache is the main thread's)
@@ -3200,10 +3213,14 @@ void Editor::bake_textures_for_export(std::vector<ExportItem> &items, const std:
     auto mat = std::make_shared<Material>(baked_material(it.name + " Baked", base, like, alpha_like));
     it.mesh = mesh.get();
     keep.push_back(mesh);
+    size_t channel = 0;
+    for (const auto *map : {&mat->base_map, &mat->roughness_map, &mat->metallic_map, &mat->normal_map})
+      o.texture_compression[map->path] = levels[channel++];
     it.materials.assign(std::max<size_t>(1, it.materials.size()), mat);
     baked++;
   }
   Log::info("Bake Textures: %d object%s at %d x %d in %.0f ms", baked, baked == 1 ? "" : "s", s.size, s.size, timer.ms());
+  return true;
 }
 
 bool Editor::bake_object_textures(int size, bool keep_uvs) {
@@ -3279,13 +3296,16 @@ bool Editor::start_texture_bake(GameObject *g, int size, bool keep_uvs) {
   job->rel = "Assets/Textures/Baked/" + name;
   job->abs = resolve_asset_path(job->rel);
   TexBakeJob *raw = job.get();
-  auto run = [raw] {
+  artist126::codec::Compression values;
+  collect_png_overrides(artist_project_, raw->materials, values);
+  const auto compression = artist126::codec::bake_compression(values, raw->materials);
+  auto run = [raw, compression] {
     ScopedTimer timer;
-    JobSystem::global().run_background([raw] {
+    JobSystem::global().run_background([raw, compression] {
       raw->result = bake_textures(*raw->input, raw->model, raw->materials, raw->settings, &raw->cancel, &raw->progress);
       if (raw->cancel.load()) return;
       if (!raw->result.texels) raw->why = "no surface to bake";
-      else if (!write_baked_textures(raw->result, raw->abs, &raw->why)) raw->result.texels = 0;
+      else if (!write_baked_textures(raw->result, raw->abs, &raw->why, compression)) raw->result.texels = 0;
       else raw->ok = true;
     });
     raw->result.ms = timer.ms();
@@ -3531,11 +3551,11 @@ void Editor::texbake_cancel() {
 }
 
 /* Round 353: a generated image (UV Grid, Color Grid) written once as a PNG beside the exported file and the slot
- * pointed at it (other programs have no "generated:" images). False when the slot isn't one. */
-static bool write_generated_png(TextureRef &t, const std::string &path, std::unordered_map<std::string, std::string> &written) {
+ * pointed at it (other programs have no "generated:" images). Called for generated references only. */
+static bool write_generated_png(TextureRef &t, int compression, const std::string &key, const std::string &suffix,
+                                const std::string &path, std::unordered_map<std::string, std::string> &written) {
   static const std::string kGenerated = "generated:";
-  if (!starts_with(t.path, kGenerated)) return false;
-  const auto wi = written.find(t.path);
+  const auto wi = written.find(key);
   if (wi != written.end()) {
     t.path = wi->second;
     return true;
@@ -3554,20 +3574,28 @@ static bool write_generated_png(TextureRef &t, const std::string &path, std::uno
   std::string stem = t.path.substr(kGenerated.size());
   for (char &ch : stem) ch = ch == ' ' ? '_' : ch;
   /* "Blendity_" first: a picture of the user's own named UV_Grid.png beside the file is never overwritten. */
-  const std::string png = fs::join(fs::parent(path), "Blendity_" + stem + ".png");
-  if (!write_png(png, px.data(), l.w, l.h, l.w)) {
-    Log::warn("Export: could not write %s - the map is left out", png.c_str());
-    return true;
+  const std::string png = fs::join(fs::parent(path), "Blendity_" + stem + suffix + ".png");
+  const auto encoded = artist126::codec::png_output(px, l.w, l.h, false, t.non_color, compression);
+  if (!encoded.error.empty() || !fs::write_file(png, encoded.bytes)) {
+    Log::error("Export: could not write %s", png.c_str());
+    return false;
   }
-  t.path = written.emplace(t.path, png).first->second;
+  t.path = written.emplace(key, png).first->second;
   return true;
 }
 
-void Editor::bake_texture_assets_for_export(std::vector<ExportItem> &items, const std::string &path, const ExportOptions &o) {
+bool Editor::bake_texture_assets_for_export(std::vector<ExportItem> &items, const std::string &path, ExportOptions &o) {
   /* Only the formats whose writers reference textures (OBJ / MTL, glTF, FBX - round 353), and only with materials. */
   const ExportFormat f = (ExportFormat)o.format;
-  if (!o.materials || (f != ExportFormat::OBJ && f != ExportFormat::GLB && f != ExportFormat::GLTF && f != ExportFormat::FBX)) return;
-  std::unordered_map<std::string, std::string> written;  // "X.ptex#albedo" -> the PNG's absolute path
+  if (!o.materials || (f != ExportFormat::OBJ && f != ExportFormat::GLB && f != ExportFormat::GLTF && f != ExportFormat::FBX)) return true;
+  // Keep established filenames unless one image needs both a display profile and a data copy.
+  std::unordered_map<std::string, int> roles;
+  for (const auto &item : items)
+    for (const auto &m : item.materials)
+      if (m)
+        for (const auto *map : {&m->base_map, &m->metallic_map, &m->roughness_map, &m->normal_map, &m->emission_map})
+          if (!map->empty()) roles[map->path] |= map->non_color ? 2 : 1;
+  std::unordered_map<std::string, std::string> written;
   std::unordered_map<std::string, std::string> stem_of;  // asset path -> the PNGs' stem (unique beside the file)
   std::unordered_map<std::string, int> stems_used;
   std::unordered_map<std::string, TexPlanes> planes;      // each asset evaluated once
@@ -3588,9 +3616,16 @@ void Editor::bake_texture_assets_for_export(std::vector<ExportItem> &items, cons
         for (TextureRef *t : {&copy->base_map, &copy->metallic_map, &copy->roughness_map, &copy->normal_map, &copy->emission_map}) {
           std::string asset;
           int out = 0;
-          if (write_generated_png(*t, path, written)) continue;  // (round 353: UV Grid, Color Grid)
+          const int compression = artist126::codec::compression_for(o.texture_compression, t->path);
+          const std::string key = (t->non_color ? "data:" : "color:") + t->path;
+          const std::string suffix = t->non_color && roles[t->path] == 3 ? "_data" : "";
+          if (starts_with(t->path, "generated:")) {
+            if (!write_generated_png(*t, compression, key, suffix, path, written)) return false;
+            o.texture_compression[t->path] = compression;
+            continue;
+          }  // (round 353: UV Grid, Color Grid)
           if (!split_texture_ref(t->path, asset, out)) continue;
-          auto wi = written.find(t->path);
+          auto wi = written.find(key);
           if (wi == written.end()) {
             ProceduralTexturePtr pt = texture_asset(asset);
             if (!pt) continue;
@@ -3606,14 +3641,19 @@ void Editor::bake_texture_assets_for_export(std::vector<ExportItem> &items, cons
               pi = planes.emplace(asset, TexPlanes()).first;
               pt->evaluate(pi->second);
             }
-            const std::string png = fs::join(fs::parent(path), si->second + "_" + texture_output_name(out) + ".png");
+            const std::string png = fs::join(fs::parent(path), si->second + "_" + texture_output_name(out) + suffix + ".png");
             const Bitmap b = pt->output(out, pi->second);
             std::vector<uint32_t> px((size_t)b.width * b.height);
             for (size_t i = 0; i < px.size(); i++)
               px[i] = 0xFF000000u | (uint32_t)b.rgba8[i * 4] << 16 | (uint32_t)b.rgba8[i * 4 + 1] << 8 | (uint32_t)b.rgba8[i * 4 + 2];
-            if (!write_png(png, px.data(), b.width, b.height, b.width)) continue;
-            wi = written.emplace(t->path, png).first;
+            const auto encoded = artist126::codec::png_output(px, b.width, b.height, false, t->non_color, compression);
+            if (!encoded.error.empty() || !fs::write_file(png, encoded.bytes)) {
+              Log::error("Export: could not write %s", png.c_str());
+              return false;
+            }
+            wi = written.emplace(key, png).first;
           }
+          o.texture_compression[wi->second] = compression;
           t->path = wi->second;  // absolute: the exporters resolve it as such
         }
         ci = copies.emplace(mp.get(), copy).first;
@@ -3621,6 +3661,7 @@ void Editor::bake_texture_assets_for_export(std::vector<ExportItem> &items, cons
       mp = ci->second;
     }
   if (!written.empty()) Log::info("Export: %zu generated or procedural texture image(s) written beside the file", written.size());
+  return true;
 }
 
 bool Editor::texture_stack_op(const std::string &asset, const std::string &op, int i, int j, const std::string &name, int outer, const std::string &which) {
@@ -4055,6 +4096,7 @@ std::string Editor::export_objects(const std::vector<GameObject *> &objects, con
     job->path = path;
     job->items = std::move(items);
     job->options = o;
+    for (const auto &it : job->items) collect_png_overrides(artist_project_, it.materials, job->options.texture_compression);
     if (job->options.bake_textures && job->options.materials) job->options.uvs = true;  // the baked images need the baked UVs
     job->keep = std::move(keep);
     job->held = std::move(held);
@@ -4070,11 +4112,14 @@ std::string Editor::export_objects(const std::vector<GameObject *> &objects, con
       }
       for (MaterialPtr &mp : it.materials) mp = snapshot_material(mp);
     }
-    bake_texture_assets_for_export(job->items, job->path, job->options);
+    if (!bake_texture_assets_for_export(job->items, job->path, job->options)) return "";
     FileExportJob *raw = job.get();
     raw->thread = std::thread([this, raw] {
       JobSystem::global().run_background([this, raw] {
-        if (raw->options.bake_textures && raw->options.materials) bake_textures_for_export(raw->items, raw->path, raw->options, raw->keep, &raw->forget);
+        if (!bake_textures_for_export(raw->items, raw->path, raw->options, raw->keep, &raw->forget)) {
+          raw->err = "Could not encode baked textures.";
+          return;
+        }
         raw->ok = export_file(raw->path, raw->items, raw->options, &raw->err);
       });
       raw->done.store(true, std::memory_order_release);
@@ -4086,11 +4131,12 @@ std::string Editor::export_objects(const std::vector<GameObject *> &objects, con
   std::string err;
   std::vector<std::shared_ptr<Mesh>> baked_meshes;
   ExportOptions eo = o;
+  for (const auto &it : items) collect_png_overrides(artist_project_, it.materials, eo.texture_compression);
   if (eo.bake_textures && eo.materials) {
     eo.uvs = true;  // the baked images need the baked UVs
-    bake_textures_for_export(items, path, eo, baked_meshes);
+    if (!bake_textures_for_export(items, path, eo, baked_meshes)) return "";
   }
-  bake_texture_assets_for_export(items, path, eo);
+  if (!bake_texture_assets_for_export(items, path, eo)) return "";
   if (!export_file(path, items, eo, &err)) {
     Log::error("Export failed: %s", err.c_str());
     return "";
@@ -6136,6 +6182,7 @@ void Editor::load_artist_settings(bool local) {
   auto &raw = artist_raw_[local];
   const auto dir = local ? fs::parent(prefs_path_) : project_root_;
   artist_ready_[local] = project_files::read_artist_settings(dir, raw) && store.load(raw);
+  if (!local) ++texture_settings_revision_;
   if (!artist_ready_[local]) Log::warn("Cannot read %s settings. Original preserved.", local ? "local" : "project");
 }
 
@@ -6153,6 +6200,7 @@ bool Editor::edit_artist_setting(artist126::settings::Scope scope, const std::st
   if (!project_files::save_artist_settings(dir, raw, bytes)) return false;
   raw.swap(bytes);
   store = std::move(next);
+  if (scope == Scope::Texture) ++texture_settings_revision_;
   if (!local && key == "lighting" && livelink_) livelink_->lighting_policy_changed();
   return true;
 }

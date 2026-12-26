@@ -8,6 +8,7 @@
 // deformer) as one `deform`, new faces as a whole `mesh` (a glTF binary built on a worker thread, so a big mesh never
 // stalls the frame), materials, lights and cameras as they change. A new client first gets the whole scene.
 #pragma once
+#include "artist126/settings/a126_settings_store.h"
 #include "artist126/mesh/a126_mesh_updates.h"
 
 #include "../core/net_server.h"
@@ -36,6 +37,7 @@ struct Stats {
   uint64_t syncs = 0, objects = 0, transforms = 0, poses = 0, meshes = 0, deforms = 0, materials = 0, lights = 0,
            cameras = 0, deletes = 0;
   uint64_t worlds = 0, renders = 0, filters = 0;  // (round 376: the world, the render's look, a camera's filters)
+  uint64_t texture_file = 0, texture_frames = 0, texture_gpu = 0;
   uint64_t textures = 0, textures_same = 0;       // (round 377: images sent; looked at again but their pixels the same)
   uint64_t rigs = 0, weights = 0;                 // (round 378: skinned / keyed meshes sent with their skin; shape weights)
   uint64_t clips = 0, clips_too_big = 0;          // (round 379: clips baked and sent; over the size cap, not sent)
@@ -67,6 +69,7 @@ class Link {
   };
   using Reserve = std::function<Stamp(artist126::transport::Key)>;
   void transport_scope(Reserve reserve);
+  void texture_settings(const artist126::settings::Store &settings, uint64_t revision, bool readable);
   void transport_edit(uint64_t active, bool dragging, artist126::transport::Profile profile,
                       artist126::transport::MeshMode mode, artist126::transport::Budget custom = {});
   Link();

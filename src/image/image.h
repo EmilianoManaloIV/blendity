@@ -93,6 +93,7 @@ class Texture {
     std::vector<Vec4> pxf;      // linear float (HDR images)
   };
   std::vector<Level> levels;
+  uint64_t pixel_revision = 0;  // includes small changes between Live Link stamp samples
 
   /* Builds the mip chain (box filter in linear space). */
   void build(const Bitmap &bmp, bool srgb_data);

@@ -3879,10 +3879,10 @@ class Editor {
   void assign_texture_asset_to_selection(const std::string &asset_path);
   /* Procedural texture outputs referenced by the items' materials written as PNGs beside `path`; the
    * items get material copies that point at those files, so every exporter sees ordinary images. */
-  void bake_texture_assets_for_export(std::vector<ExportItem> &items, const std::string &path, const ExportOptions &o);
+  bool bake_texture_assets_for_export(std::vector<ExportItem> &items, const std::string &path, ExportOptions &o);
   /* Export > Bake Textures (task 0036): each item baked on a copy (kept alive in `keep`), the images written beside
    * `path`, the copies' materials naming them. */
-  void bake_textures_for_export(std::vector<ExportItem> &items, const std::string &path, const ExportOptions &o,
+  bool bake_textures_for_export(std::vector<ExportItem> &items, const std::string &path, ExportOptions &o,
                                 std::vector<std::shared_ptr<Mesh>> &keep, std::vector<std::string> *forget_later = nullptr);  // (round 413: on a worker, the cache forgotten when it lands)
   /* Object > Bake Textures (task 0036): the active object's look baked into Assets/Textures/Baked, its mesh on the
    * baked UVs and a "<Object> Baked" material on every slot; one undo step. False when nothing was baked. */
@@ -5102,6 +5102,7 @@ class Editor {
   void load_prefs();
   artist126::settings::Store artist_project_, artist_local_{true};
   std::string artist_raw_[2];
+  uint64_t texture_settings_revision_ = 1;
   bool artist_ready_[2] = {};
   void load_artist_settings(bool local);
   bool edit_artist_setting(artist126::settings::Scope scope, const std::string &id, const std::string &key,

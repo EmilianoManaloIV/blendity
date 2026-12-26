@@ -19,6 +19,7 @@
 #include "../core/core.h"
 #include "../core/json.h"
 #include "../image/image.h"
+#include "artist126/imagewire/a126_imagewire.h"
 #include "../render/canvas.h"
 #include "../render/lightmapper.h"
 #include "../render/light_volume_bake.h"
@@ -931,6 +932,10 @@ bool rel_close(const Mat4 &a, const Mat4 &b) {
   return true;
 }
 
+namespace iw = artist126::imagewire;
+namespace im = artist126::image;
+namespace codec = artist126::codec;
+
 // One atomic frame per GLB or PNG. Chunking a legacy attachment breaks framing.
 struct Lane126 {
   std::mutex mutex;
@@ -938,6 +943,7 @@ struct Lane126 {
   struct Metadata {
     Link::Stamp stamp;
     std::string preview, final;
+    im::Estimate sizes{};
   };
   std::map<tr126::Key, Metadata> lines;
   std::set<tr126::Key> retry;
@@ -950,7 +956,8 @@ struct Delivery126 {
   tr126::Key key;
   tr126::Budget budget;
   std::vector<std::shared_ptr<Lane126>> lanes;
-  void publish(tr126::Bytes exact, std::string line, tr126::Bytes preview, std::string small) const {
+  void publish(tr126::Bytes exact, std::string line, tr126::Bytes preview, std::string small,
+               im::Estimate sizes = {}) const {
     for (auto &lane : lanes) {
       std::lock_guard<std::mutex> lock(lane->mutex);
       tr126::Transfer p{key, stamp.revision, tr126::Stage::Preview, preview};
@@ -961,7 +968,7 @@ struct Delivery126 {
                 p.bytes ? lane->queue.enqueue_pair(p, f) : lane->queue.enqueue(f);
       if (ok) {
         lane->retry.erase(key);
-        lane->lines[key] = {stamp, small, line};
+        lane->lines[key] = {stamp, small, line, sizes};
       }
       else if (exact && exact->size() <= (256u << 20) && lane->queue.size()) lane->retry.insert(key);
       else if (exact) Log::info("Live Link transfer refused. Re-sync the affected asset.");
@@ -1015,19 +1022,19 @@ struct NoOpReflector : Reflector {
  * round 377 the key of the `texture` message carrying their pixels. */
 struct MapCollector : NoOpReflector {
   JsonWriter &w;
-  std::function<int(const TextureRef &)> key_of;
-  MapCollector(JsonWriter &w_, std::function<int(const TextureRef &)> k) : w(w_), key_of(std::move(k)) {}
+  std::function<int(const TextureRef &, const char *)> key_of;
+  MapCollector(JsonWriter &w_, std::function<int(const TextureRef &, const char *)> k) : w(w_), key_of(std::move(k)) {}
   void texture(const char *n, TextureRef &t) override {
     if (t.empty()) return;
-    w.key(n).obj().key("path").str(resolve_asset_path(t.path)).key("non_color").boolean(t.non_color).key("texture").integer(key_of(t)).end();
+    w.key(n).obj().key("path").str(resolve_asset_path(t.path)).key("non_color").boolean(t.non_color).key("texture").integer(key_of(t, n)).end();
   }
 };
 
 /* A material's texture slots, collected (round 377: their pixels are looked at each comparison). */
 struct RefCollector : NoOpReflector {
-  std::vector<TextureRef> refs;
-  void texture(const char *, TextureRef &t) override {
-    if (!t.empty()) refs.push_back(t);
+  std::vector<std::pair<TextureRef, std::string>> refs;
+  void texture(const char *n, TextureRef &t) override {
+    if (!t.empty()) refs.emplace_back(t, n);
   }
 };
 
@@ -1043,10 +1050,11 @@ uint64_t texture_stamp(const Texture *t) {
   if (!t || t->levels.empty()) return 0;
   const Texture::Level &l = t->levels[0];
   uint64_t h = kFnvOffset ^ (uint64_t)(uintptr_t)t ^ ((uint64_t)l.w << 32) ^ (uint64_t)l.h ^ (uint64_t)t->mtime * 31;
+  h = (h ^ t->pixel_revision) * kFnvPrime;
   const size_t n = l.px8.empty() ? l.pxf.size() : l.px8.size();
   const size_t step = std::max<size_t>(1, n / kStampSamples);
   for (size_t i = 0; i < n; i += step) {
-    const uint64_t v = l.px8.empty() ? (uint64_t)std::hash<float>()(l.pxf[i].x + 2 * l.pxf[i].y + 3 * l.pxf[i].z) : l.px8[i];
+    const uint64_t v = l.px8.empty() ? (uint64_t)std::hash<float>()(l.pxf[i].x + 2 * l.pxf[i].y + 3 * l.pxf[i].z + 4 * l.pxf[i].w) : l.px8[i];
     h = (h ^ v) * kFnvPrime;
   }
   return h;
@@ -1056,6 +1064,7 @@ uint64_t texture_stamp(const Texture *t) {
 struct TexSent {
   int key = 0;
   TextureRef ref;
+  im::Role role = im::Role::Color, queued_role = im::Role::Color;
   std::string procedural_asset;
   uint64_t stamp = 0;
   double last = -1e30;  // (when it was last sent: at most 4 a second while it keeps changing)
@@ -1063,11 +1072,17 @@ struct TexSent {
   bool recheck = false;  // a late snapshot can see pixels the other clients have yet to receive
 };
 
-/* A texture's first level copied as it is (at most kMaxTextureSide a side, every n-th texel past it) for the worker,
- * which turns it into PNG pixels: the main thread only copies (review 377). */
+struct TexturePeer {
+  Delivery126 delivery;
+  codec::Request request;
+};
+
 struct TexJob {
   std::function<void()> bake_work;
-  Delivery126 delivery;
+  std::vector<TexturePeer> peers;
+  codec::Request options;
+  uint64_t settings_revision = 0;
+  std::vector<int> legacy;
   int key = 0;
   std::string name;
   bool non_color = false;
@@ -1128,6 +1143,9 @@ struct Link::Impl {
   net::Server server;
   mutable Stats stats;
   Reserve reserve;
+  artist126::settings::Store texture_options;
+  bool texture_readable = true;
+  std::atomic<uint64_t> texture_revision{0};
   std::map<int, std::shared_ptr<Lane126>> lanes;
   tr126::Adaptive adaptive;
   tr126::Profile profile = tr126::Profile::Balanced;
@@ -1186,7 +1204,7 @@ struct Link::Impl {
       const auto &t = chunk->transfer;
       auto meta = lane.lines.find(t.key);
       if (meta == lane.lines.end()) { lane.queue.finish(*chunk, tr126::Result::Failed); continue; }
-      const auto &m = meta->second;
+      auto &m = meta->second;
       const bool preview = t.stage == tr126::Stage::Preview;
       std::string line = preview ? m.preview : m.final;
       const char *feature = t.key.stream == tr126::Stream::Mesh ? "geometry126" : "texture126";
@@ -1199,6 +1217,16 @@ struct Link::Impl {
       line.pop_back();
       line += R"(,"revision126":)" + (preview ? m.stamp.preview : m.stamp.final) + "}";
       bool accepted = server.try_send_idle(peer.client, line, *t.bytes);
+      if (accepted && t.key.stream == tr126::Stream::Map) {
+        // net::frame inserts ,"bin":N and a newline. Blocked attempts queue no bytes.
+        m.sizes.transfer_bytes += line.size() + 8 + std::to_string(t.bytes->size()).size() + t.bytes->size();
+        if (!preview) {
+          tex_sent++;
+          stats.texture_file = m.sizes.file_bytes;
+          stats.texture_frames = m.sizes.transfer_bytes;
+          stats.texture_gpu = m.sizes.gpu_bytes;
+        }
+      }
       lane.queue.finish(*chunk, accepted ? tr126::Result::Sent : tr126::Result::Blocked);
       if (accepted && (!preview || m.final.empty())) lane.lines.erase(meta);
     }
@@ -1228,8 +1256,9 @@ struct Link::Impl {
   std::unordered_map<int, uint64_t> tex_hash_sent;  // by key: pixels known common to all clients, maintained by the worker
   bool tex_quit = false;
   int tex_busy = 0;
+  std::set<int> negotiated_textures;  // under tm, excludes late offers from pending legacy frames
   bool tex_cancelled = false;  // under tm, for the current worker job
-  int texture_key(const TextureRef &t);
+  int texture_key(const TextureRef &t, const char *slot);
   void queue_texture(TexSent &ts, const std::vector<int> &to, bool all, double now, bool seed_hash = false);
   void compare_textures(double now);
   void tex_loop();
@@ -1414,13 +1443,17 @@ void Link::Impl::start_worker() {
 /* ------------------------------------------------------------ Textures (round 377) */
 
 /* A texture slot's key: the same path in the same colour space is one texture, whatever material uses it. */
-int Link::Impl::texture_key(const TextureRef &t) {
+int Link::Impl::texture_key(const TextureRef &t, const char *slot) {
   TexSent &ts = textures[artist126::material::map_key(t.path, t.non_color)];
   if (!ts.key) {
     ts.key = next_texture++, ts.ref = t;
     int output;
     split_texture_ref(t.path, ts.procedural_asset, output);
   }
+  auto role = iw::role(slot, t.non_color);
+  // A shared key must preserve every channel when bindings disagree.
+  if (ts.live && role != ts.role) role = im::Role::Packed;
+  ts.role = role;
   ts.live = true;
   return ts.key;
 }
@@ -1434,14 +1467,70 @@ void Link::Impl::queue_texture(TexSent &ts, const std::vector<int> &to, bool all
     return;
   }
   const Texture::Level &l = tex->levels[0];
-  const int step = std::max(1, (std::max(l.w, l.h) + kMaxTextureSide - 1) / kMaxTextureSide);
+  if (!texture_readable || l.h <= 0 || (l.px8.empty() ? l.pxf.size() : l.px8.size()) != size_t(l.w) * l.h) return;
   TexJob job;
-  if (all) job.delivery = route({uint64_t(ts.key), tr126::Stream::Map});
+  job.options = iw::preferences(texture_options, ts.ref.path, ts.role);
+  job.settings_revision = texture_revision;
+  job.legacy = server.ready_clients();
+  job.clients = to;
+  const tr126::Key key{uint64_t(ts.key), tr126::Stream::Map};
+  Link::Stamp stamp;
+  bool reserved = false;
+  for (const auto &peer : sessions.status()) {
+    if (!peer.offer.features.count("texture126")) continue;
+    const int id = peer.client;
+    auto remove = [id](auto &ids) { ids.erase(std::remove(ids.begin(), ids.end(), id), ids.end()); };
+    {
+      std::lock_guard<std::mutex> lock(tm);
+      negotiated_textures.insert(id);
+    }
+    remove(job.legacy);
+    remove(job.clients);
+    auto request = job.options;
+    if (!reserve || !sessions.allows(id, peer.binding, "texture126", 1) ||
+        !iw::receiver(request, peer.offer, peer.app) ||
+        (!l.pxf.empty() && (!request.receiver.exr || !request.exr_zip))) {
+      Log::warn("Live Link texture held. Check destination permissions and HDR support.");
+      continue;
+    }
+    if (!reserved) {
+      stamp = reserve(key);
+      reserved = true;
+    }
+    if (!stamp.revision || !stamp.current || stamp.preview.empty() || stamp.final.empty() || !stamp.current()) {
+      Log::warn("Live Link texture held. Check project identity and revision storage.");
+      continue;
+    }
+    auto &lane = lanes[id];
+    if (!lane) lane = std::make_shared<Lane126>();
+    Delivery126 target{stamp, key, adaptive.budget(), {lane}};
+    // Called by pump_transport on the editor thread, including blocked retries.
+    target.stamp.current = [this, current = stamp.current, id, binding = peer.binding,
+                            revision = job.settings_revision, request, ref = ts.ref,
+                            slot = ts.ref.path + (ts.ref.non_color ? "|data" : "|color"),
+                            key, source_stamp = texture_stamp(tex.get())] {
+      const auto live = textures.find(slot);
+      if (live == textures.end() || !live->second.live || uint64_t(live->second.key) != key.id ||
+          live->second.role != request.role) return false;
+      return revision == texture_revision && current() &&
+             texture_stamp(resolve_texture_ref(ref).get()) == source_stamp &&
+             sessions.allows(id, binding, "texture126", 1) &&
+             (!request.alpha_supported || sessions.allows(id, binding, "alpha126", 1)) &&
+             (!request.receiver.exr || sessions.allows(id, binding, "hdr126", 1)) &&
+             (!request.exr_zip || sessions.allows(id, binding, "exrzip", 1)) &&
+             (!request.receiver.jpeg || sessions.allows(id, binding, "jpeg", 1));
+    };
+    job.peers.push_back({std::move(target), request});
+  }
+  const bool custom = job.options.preset != im::Preset::Auto || job.options.requested != im::Format::Auto;
+  const int step = job.peers.empty() && !custom ?
+      1 + (std::max(l.w, l.h) - 1) / kMaxTextureSide : 1;
   job.key = ts.key, job.name = texture_ref_label(ts.ref), job.non_color = ts.ref.non_color;
   job.seed_hash = seed_hash;
-  job.w = (l.w + step - 1) / step, job.h = (l.h + step - 1) / step, job.clients = to, job.broadcast = all;
+  job.w = (l.w + step - 1) / step, job.h = (l.h + step - 1) / step, job.broadcast = all;
   if (!l.px8.empty()) copy_texels(l.px8, l.w, step, job.w, job.h, job.px8);
   else copy_texels(l.pxf, l.w, step, job.w, job.h, job.pxf);
+  ts.queued_role = ts.role;
   if (all) ts.last = now;
   ts.recheck = !all && !seed_hash;
   {
@@ -1466,7 +1555,7 @@ void Link::Impl::compare_textures(double now) {
   RefCollector rc;
   for (auto &[key, ms] : materials)
     if (MaterialPtr m = ms.ptr.lock(); m && m->live_link_token() == ms.identity) m->reflect(rc);
-  for (const TextureRef &r : rc.refs) texture_key(r);
+  for (const auto &r : rc.refs) texture_key(r.first, r.second.c_str());
   for (auto it = paint_bursts.begin(); it != paint_bursts.end();) {
     if (now >= it->second.until) it = paint_bursts.erase(it);
     else it->second.maps = 0, ++it;
@@ -1489,7 +1578,7 @@ void Link::Impl::compare_textures(double now) {
     }
     if (now - ts.last < gap) continue;
     const uint64_t stamp = texture_stamp(resolve_texture_ref(ts.ref).get());
-    if (stamp == ts.stamp && !ts.recheck) continue;
+    if (stamp == ts.stamp && ts.queued_role == ts.role && !ts.recheck) continue;
     ts.stamp = stamp;
     queue_texture(ts, {}, true, now);
   }
@@ -1520,6 +1609,108 @@ void Link::Impl::tex_loop() {
       tcv.notify_all();
       continue;
     }
+    const bool custom = job.options.preset != im::Preset::Auto || job.options.requested != im::Format::Auto;
+    Bitmap source;
+    if (!job.peers.empty() || custom) {
+      source.width = job.w;
+      source.height = job.h;
+      source.is_float = !job.pxf.empty();
+      source.rgba8.reserve(job.px8.size() * 4);
+      for (uint32_t p : job.px8)
+        for (unsigned shift : {0, 8, 16, 24}) source.rgba8.push_back(uint8_t(p >> shift));
+      source.rgbaf.reserve(job.pxf.size() * 4);
+      for (const auto &p : job.pxf) source.rgbaf.insert(source.rgbaf.end(), {p.x, p.y, p.z, p.w});
+    }
+    auto report = [&](const std::string &reason) {
+      Log::warn("Live Link texture %s held. %s", job.name.c_str(), reason.c_str());
+    };
+    for (const auto &target : job.peers) {
+      if (job.settings_revision != texture_revision) break;
+      auto copy = codec::prepare(source, target.request);
+      if (copy.payload.bytes.empty()) {
+        report(copy.payload.error);
+        continue;
+      }
+      auto header = [&](const codec::Copy &c) {
+        JsonWriter w;
+        const auto format = c.choice.format;
+        uint64_t hash = kFnvOffset;
+        for (unsigned char b : c.payload.bytes) hash = (hash ^ b) * kFnvPrime;
+        w.obj().key("t").str("texture").key("key").integer(job.key).key("name").str(job.name)
+            .key("width").integer(c.choice.size.width).key("height").integer(c.choice.size.height)
+            .key("format").str(format == im::Format::JPEG ? "jpeg" : format == im::Format::EXR ? "exr" : "png")
+            .key("non_color").boolean(job.non_color).key("hash").str(strprintf("%016llx", (unsigned long long)hash)).end();
+        return w.out;
+      };
+      tr126::Bytes preview;
+      std::string small;
+      const int edge = int(target.delivery.budget.texture_edge);
+      if (edge > 0 && std::max(copy.choice.size.width, copy.choice.size.height) > edge) {
+        auto request = target.request;
+        request.preset = im::Preset::Custom;
+        request.custom_edge = edge;
+        request.requested = copy.choice.format;
+        auto thumb = codec::prepare(source, request);
+        if (!thumb.payload.bytes.empty() && thumb.payload.bytes.size() < copy.payload.bytes.size()) {
+          small = header(thumb);
+          preview = std::make_shared<const std::string>(std::move(thumb.payload.bytes));
+        }
+      }
+      auto line = header(copy);
+      target.delivery.publish(std::make_shared<const std::string>(std::move(copy.payload.bytes)), line, preview, small, copy.sizes);
+    }
+
+    auto finish = [&] {
+      std::lock_guard<std::mutex> lk{this->tm};
+      tex_busy--;
+      tcv.notify_all();
+    };
+    if (job.clients.empty() && (!job.broadcast || job.legacy.empty())) {
+      finish();
+      continue;
+    }
+    // Legacy recipients always get the existing RGBA PNG framing. A selected
+    // non-PNG format or out-of-range size must never fall back silently.
+    if (custom) {
+      if (job.options.requested == im::Format::JPEG || job.options.requested == im::Format::EXR || source.is_float) {
+        report(source.is_float ? "Preserving float precision needs an EXR receiver." :
+                                 "Legacy transfers require PNG. Choose PNG to send.");
+        finish();
+        continue;
+      }
+      job.options.receiver.max_edge = kMaxTextureSide;
+      const auto chosen = im::choose(source, job.options.role, job.options.receiver, job.options.requested,
+                                     job.options.preset, job.options.custom_edge);
+      if (!chosen.ready) {
+        report(chosen.reason);
+        finish();
+        continue;
+      }
+      if (chosen.size.width != job.w || chosen.size.height != job.h) {
+        Bitmap resized;
+        if (!im::resize(source, job.options.role, chosen.size, resized)) {
+          report("Unable to resize the selected copy.");
+          finish();
+          continue;
+        }
+        job.w = chosen.size.width;
+        job.h = chosen.size.height;
+        job.px8.resize(size_t(job.w) * job.h);
+        for (size_t i = 0; i < job.px8.size(); ++i) {
+          const auto *p = resized.rgba8.data() + i * 4;
+          job.px8[i] = p[0] | uint32_t(p[1]) << 8 | uint32_t(p[2]) << 16 | uint32_t(p[3]) << 24;
+        }
+      }
+    } else if (std::max(job.w, job.h) > kMaxTextureSide) {
+      const int step = 1 + (std::max(job.w, job.h) - 1) / kMaxTextureSide;
+      const int width = job.w;
+      job.w = 1 + (width - 1) / step;
+      job.h = 1 + (job.h - 1) / step;
+      auto bytes = std::move(job.px8);
+      auto floats = std::move(job.pxf);
+      if (!bytes.empty()) copy_texels(bytes, width, step, job.w, job.h, job.px8);
+      else copy_texels(floats, width, step, job.w, job.h, job.pxf);
+    }
     const std::vector<uint32_t> px = png_pixels(job);
     uint64_t h = kFnvOffset ^ ((uint64_t)job.w << 32 | (uint32_t)job.h);
     for (uint32_t p : px) h = (h ^ p) * kFnvPrime;
@@ -1534,51 +1725,42 @@ void Link::Impl::tex_loop() {
       const auto previous = tex_hash_sent.find(job.key);
       const std::optional<uint64_t> common = previous == tex_hash_sent.end() ? std::nullopt : std::optional<uint64_t>{previous->second};
       delivery = texture_delivery(job.broadcast, !job.clients.empty(), common, h);
-      // Reserving a newer revision invalidates the previous queued result.
-      // A matching worker hash alone does not establish delivery to the peer.
-      if (job.broadcast && !job.delivery.lanes.empty() && job.clients.empty()) {
-        delivery = TextureDelivery::Broadcast;
-        tex_hash_sent.erase(job.key);
-      }
-      else if (delivery == TextureDelivery::Broadcast || job.seed_hash) tex_hash_sent[job.key] = h;
-      // If a late client saw different pixels, even a return to the previous broadcast must go out again.
-      else if (previous != tex_hash_sent.end() && previous->second != h) tex_hash_sent.erase(previous);
     }
     if (delivery != TextureDelivery::Skip) {
-      const std::string png = encode_png(px.data(), job.w, job.h, job.w, true);
+      // The legacy wire still expects an sRGB-tagged RGBA PNG, including for non_color.
+      codec::Settings settings;
+      settings.png_level = codec::png_level(job.options.compression);
+      const auto copy = codec::convert_canvas(px, job.w, job.h, true, settings);
+      if (copy.bytes.empty()) {
+        Log::warn("Live Link texture: %s", copy.error.c_str());
+        std::lock_guard<std::mutex> lk(tm);
+        tex_busy--;
+        tcv.notify_all();
+        continue;
+      }
+      const std::string &png = copy.bytes;
       JsonWriter w;
       w.obj().key("t").str("texture").key("key").integer(job.key).key("name").str(job.name).key("width").integer(job.w).key("height").integer(job.h);
       w.key("non_color").boolean(job.non_color).key("hash").str(strprintf("%016llx", (unsigned long long)h)).end();
-      if (delivery == TextureDelivery::Broadcast && !job.delivery.lanes.empty() && job.clients.empty()) {
-        Bitmap bitmap;
-        bitmap.width = job.w;
-        bitmap.height = job.h;
-        bitmap.rgba8.reserve(px.size() * 4);
-        for (uint32_t p : px)
-          for (int shift : {16, 8, 0, 24}) bitmap.rgba8.push_back(uint8_t(p >> shift));
-        JsonWriter small;
-        auto encode = [&](const Bitmap &b) {
-          std::vector<uint32_t> pixels;
-          for (size_t i = 0; i < b.rgba8.size(); i += 4) {
-            const auto *v = b.rgba8.data() + i;
-            pixels.push_back(uint32_t(v[3]) << 24 | uint32_t(v[0]) << 16 | uint32_t(v[1]) << 8 | v[2]);
+      std::lock_guard<std::mutex> lk(tm);
+      if (!tex_cancelled) {
+        if (delivery == TextureDelivery::Broadcast)
+          job.clients.insert(job.clients.end(), job.legacy.begin(), job.legacy.end());
+        job.clients.erase(std::remove_if(job.clients.begin(), job.clients.end(),
+                                         [&](int id) { return negotiated_textures.count(id); }), job.clients.end());
+        if (!job.clients.empty()) {
+          server.send_to(job.clients, false, w.out, png, ckey((uint64_t)job.key, kTexture));
+          if (delivery == TextureDelivery::Broadcast || job.seed_hash) tex_hash_sent[job.key] = h;
+          else {
+            // A late client may see pixels that differ from the last common snapshot.
+            auto previous = tex_hash_sent.find(job.key);
+            if (previous != tex_hash_sent.end() && previous->second != h) tex_hash_sent.erase(previous);
           }
-          small.obj().key("t").str("texture").key("key").integer(job.key).key("name").str(job.name)
-              .key("width").integer(b.width).key("height").integer(b.height)
-              .key("non_color").boolean(job.non_color).end();
-          return encode_png(pixels.data(), b.width, b.height, b.width, true);
-        };
-        auto preview = tr126::texture_preview(bitmap, job.delivery.budget.texture_edge, encode);
-        job.delivery.publish(std::make_shared<const std::string>(png), w.out,
-                             preview && preview->size() < png.size() ? preview : nullptr, small.out);
-      }
-      else {
-        std::lock_guard<std::mutex> lk(tm);
-        if (!tex_cancelled)
-          server.send_to(job.clients, delivery == TextureDelivery::Broadcast, w.out, png, ckey((uint64_t)job.key, kTexture));
+          tex_sent++;
+        }
       }
     }
-    (delivery == TextureDelivery::Skip ? tex_same : tex_sent)++;
+    else tex_same++;
     std::lock_guard<std::mutex> lk(tm);
     tex_busy--;
     tcv.notify_all();
@@ -1996,7 +2178,7 @@ void Link::Impl::send_material(const std::vector<int> &to, bool all, int key, co
   w.key("scale").arr().num(m->tiling.x).num(m->tiling.y).end()
       .key("offset").arr().num(m->offset.x).num(m->offset.y).end();
   w.key("maps").obj();
-  MapCollector maps(w, [&](const TextureRef &t) { return texture_key(t); });
+  MapCollector maps(w, [&](const TextureRef &t, const char *slot) { return texture_key(t, slot); });
   m->reflect(maps);
   w.end().end();
   if (policy && artist126::material::unsupported_effects(*m)) {
@@ -2299,11 +2481,6 @@ void Link::Impl::sync(Scene &scene, const std::vector<int> &fresh) {
   JsonWriter end;
   end.obj().key("t").str("sync_end").end();
   send(fresh, false, end);
-  for (auto &[name, ts] : textures) {  // (round 377: every texture its materials name, to the new clients; encoded on the worker)
-    if (!ts.live) continue;
-    if (!others) ts.stamp = texture_stamp(resolve_texture_ref(ts.ref).get());  // (with others there, compare() still owes them a change - review 377)
-    queue_texture(ts, fresh, false, last_compare, !others);
-  }
   for (int c : fresh) server.ready(c);
   stats.syncs++;
 }
@@ -2889,6 +3066,7 @@ bool Link::start(int port, std::string *error) {
   d_->materials.clear();
   d_->material_peers.clear();
   d_->material_key.clear();
+  d_->negotiated_textures.clear();
   d_->textures.clear(), d_->tex_hash_sent.clear(), d_->next_texture = 1;  // (round 377: a new session's own)
   d_->paint_bursts.clear();
   d_->start_worker();
@@ -3125,6 +3303,19 @@ void Link::transport_scope(Reserve reserve) {
   d_->reserve = std::move(reserve);
 }
 
+void Link::texture_settings(const artist126::settings::Store &settings, uint64_t revision, bool readable) {
+  if (revision == d_->texture_revision && readable == d_->texture_readable) return;
+  d_->texture_options = settings;
+  d_->texture_readable = readable;
+  d_->texture_revision = revision;
+  for (auto &entry : d_->textures) entry.second.recheck = true;
+  std::lock_guard<std::mutex> lock(d_->tm);
+  d_->tex_hash_sent.clear();
+  d_->tex_cancelled = true;
+  d_->tex_pending.clear();
+  d_->tex_order.clear();
+}
+
 void Link::transport_edit(uint64_t active, bool dragging, tr126::Profile profile,
                           tr126::MeshMode mode, tr126::Budget custom) {
   d_->active = active;
@@ -3154,6 +3345,10 @@ void Link::tick(Scene &scene, bool playing, double now_s, const LightingData *li
   for (auto it = d_->senders.begin(); it != d_->senders.end();) {
     if (std::find(ready.begin(), ready.end(), it->first) == ready.end()) {
       d_->lanes.erase(it->first);
+      {
+        std::lock_guard<std::mutex> lock(d_->tm);
+        d_->negotiated_textures.erase(it->first);
+      }
       d_->sessions.forget(it->first);
       d_->skin_caps.erase(it->first);
       d_->bake_caps.erase(it->first);
@@ -3181,6 +3376,13 @@ void Link::tick(Scene &scene, bool playing, double now_s, const LightingData *li
     const auto line = d_->sessions.observe(client, d_->server.client_hello(client), scope);
     if (!line.empty()) {
       d_->lanes.erase(client);
+      for (const auto &peer : d_->sessions.status())
+        if (peer.client == client && peer.offer.features.count("texture126")) {
+          std::lock_guard<std::mutex> lock(d_->tm);
+          d_->negotiated_textures.insert(client);
+        }
+      if (std::find(ready.begin(), ready.end(), client) != ready.end())
+        for (auto &entry : d_->textures) entry.second.recheck = true;
       d_->server.reset_lines(client);
       d_->pending_surfaces = true;
       if (defer) announcements.emplace_back(client, line);
@@ -3232,6 +3434,12 @@ void Link::tick(Scene &scene, bool playing, double now_s, const LightingData *li
     d_->collect_lighting = true;
     d_->sync(scene, fresh);
     for (const auto &[client, line] : announcements) d_->server.send_to(client, line);
+    // Wait for the session offer before deciding who may receive a legacy PNG.
+    for (auto &[name, ts] : d_->textures) {
+      if (!ts.live) continue;
+      if (ready.empty()) ts.stamp = texture_stamp(resolve_texture_ref(ts.ref).get());
+      d_->queue_texture(ts, fresh, false, d_->last_compare, ready.empty());
+    }
     for (int client : fresh) d_->senders.at(client).volumes.scene(scene_identity ? scene_identity : scene.serial);
   }
   for (const auto &entry : d_->senders) {
