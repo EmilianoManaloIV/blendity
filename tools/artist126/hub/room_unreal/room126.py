@@ -54,7 +54,7 @@ def stage(root):
     plugin = private / "BlendityLiveLinkModule.cpp"
     replace(plugin, '#include "BlendityLinkSnapshot.h"', '#include "BlendityLinkSnapshot.h"\n#include "Room126.inl"')
     replace(plugin, "Client.Tick();",
-            "static FRoom126 Probe;\n\t\tClient.bAutoConnect = false;\n\t\tClient.Tick();\n\t\tProbe.Tick(Client);")
+            "static FRoom126 Probe;\n\t\tClient.bAutoConnect = false;\n\t\tif (!Probe.Offline) Client.Tick();\n\t\tProbe.Tick(Client);")
     smoke.publish(root / "stage.json", dict(files=smoke.hashes(root), run=secrets.token_hex(16)))
 
 
@@ -192,7 +192,47 @@ def check(source, receipt, reports):
     check_environment(reports, actors.values())
 
 
-def verify(root, sender, editor):
+MAP = "/Game/Room1312"
+LEVEL = "Live/Content/Room1312.umap"
+
+
+def check_offline(source, receipt, final, proof, report):
+    pid = proof["pid"]
+    require(proof["run"] == receipt["run"] == report["run"] and
+            report["pid"] == pid > 0 and pid != receipt["pid"] and
+            all(pid != r["sender"] for r in receipt["connections"]) and
+            report["map"] == MAP and report["connections"] == report["messages"] == 0,
+            "wrong offline session")
+    require(report["extras"] == [], "unexpected offline actors or invalid components")
+    before = {row["id"]: row for row in final["items"]}
+    after = {row["id"]: row for row in report["items"]}
+    labels, meshes, images = reference(source)
+    del labels[12]
+    del meshes[10][4]
+    require(len(after) == len(report["items"]) and after.keys() == before.keys() == labels.keys(),
+            "lost or duplicate offline owner or retained staircase")
+    material_names = {}
+    for owner, item in after.items():
+        live = before[owner]
+        require(all(item[k] == live[k] for k in ("actor", "parent", "label")), "offline owner changed")
+        if owner not in meshes:
+            continue
+        require(item["asset"].startswith("/Game/"), "unsaved mesh")
+        # Resolve the native binding against the sender-validated live section, never by tint alone.
+        bindings = {part["slot"]: part for part in live["sections"]}
+        sections = []
+        for part in item["sections"]:
+            original = bindings.get(part["slot"])
+            require(original and part["binding"].startswith("/Game/") and
+                    part["binding"] == original["binding"], "changed offline material assignment")
+            name = original["name"]
+            require(material_names.setdefault(part["binding"], name) == name, "ambiguous material binding")
+            sections.append(dict(part, name=name))
+        geometry(dict(item, sections=sections), meshes[owner], images, 2)
+    require(len({after[k]["asset"] for k in meshes}) == 3, "shared offline mesh")
+
+
+def verify(root, sender, editor, persist=False):
     receipt = smoke.read(root / "receipt.json")
     stage_info = smoke.read(root / "stage.json")
     require(receipt["run"] == stage_info["run"] and receipt["sender"] == smoke.digest(sender)
@@ -201,10 +241,35 @@ def verify(root, sender, editor):
         require(smoke.digest(root / file) == digest, f"changed {file}")
     smoke.fixture("verify", root / "source")
     smoke.fixture("verify", root / "sender")
-    check(root / "source", receipt, [smoke.read(root / f"{i}.json") for i in range(3)])
+    reports = [smoke.read(root / f"{i}.json") for i in range(3)]
+    check(root / "source", receipt, reports)
+    if persist:
+        require((root / "saved.txt").read_text(encoding="utf8") == receipt["run"], "level save failed")
+        proof = smoke.read(root / "offline-receipt.json")
+        for name in (LEVEL, "offline.json", "receipt.json"):
+            require(smoke.digest(root / name) == proof["files"][name], f"changed {name}")
+        check_offline(root / "source", receipt, reports[2], proof, smoke.read(root / "offline.json"))
 
 
-def run(root, sender, editor, frames):
+def reopen(root, args, receipt):
+    require(not (root / "offline.json").exists() and not (root / "offline-receipt.json").exists(),
+            "stale offline evidence")
+    level = root / LEVEL
+    require(level.is_file() and level.stat().st_size > 0, "missing saved room")
+    files = {name: smoke.digest(root / name) for name in (LEVEL, "receipt.json")}
+    # Use a separate preferences directory. The offline ticker bypasses discovery and the client.
+    prefs = root / "offline-prefs"
+    prefs.mkdir()
+    command = [*args[:2], MAP, *args[3:], "-RoomOffline=" + receipt["run"], "-Log=RoomOffline.log"]
+    with (root / "offline.log").open("xb") as log, smoke.child(
+            command, cwd=root, stdout=log, stderr=subprocess.STDOUT,
+            env=dict(os.environ, BLENDITY_PREFS_DIR=str(prefs))) as process:
+        require(process.wait(timeout=300) == 0, "offline editor failed")
+    files["offline.json"] = smoke.digest(root / "offline.json")
+    smoke.publish(root / "offline-receipt.json", dict(run=receipt["run"], pid=process.pid, files=files))
+
+
+def run(root, sender, editor, frames, persist=False):
     require(1 <= frames <= 1000000, "invalid frames")
     stage_info = smoke.read(root / "stage.json")
     for file, digest in stage_info["files"].items():
@@ -217,8 +282,10 @@ def run(root, sender, editor, frames):
     receipt = dict(run=stage_info["run"], connections=[], sender=smoke.digest(sender), editor=smoke.digest(editor))
     args = [editor, root / "Live/Lobby.uproject", "/Engine/Maps/Entry", "-unattended", "-nosplash",
             "-NoSound", "-NoSourceControl", "-NoLiveCoding", "-NoAssetRegistryCache"]
+    if persist:
+        require(not (root / LEVEL).exists(), "stale room map")
     with (root / "editor.log").open("wb") as log, smoke.child(
-            args, cwd=root, stdout=log, stderr=subprocess.STDOUT,
+            args + (["-RoomSave"] if persist else []), cwd=root, stdout=log, stderr=subprocess.STDOUT,
             env=dict(os.environ, BLENDITY_PREFS_DIR=str(root / "prefs"))) as process:
         receipt["pid"] = process.pid
         smoke.wait(root / "ready", process, 300)
@@ -232,6 +299,10 @@ def run(root, sender, editor, frames):
         require(process.wait(timeout=90) == 0, "editor failed")
     receipt["captures"] = {f"{i}.json": smoke.digest(root / f"{i}.json") for i in range(3)}
     smoke.publish(root / "receipt.json", receipt)
+    if persist:
+        verify(root, sender, editor)
+        require((root / "saved.txt").read_text(encoding="utf8") == receipt["run"], "level save failed")
+        reopen(root, args, receipt)
 
 
 if __name__ == "__main__":
@@ -241,6 +312,7 @@ if __name__ == "__main__":
     parser.add_argument("--sender", type=Path)
     parser.add_argument("--editor", type=Path)
     parser.add_argument("--frames", type=int, default=3000)
+    parser.add_argument("--persist", action="store_true", help="save and verify a separate offline editor reopen")
     args = parser.parse_args()
     root = args.root.resolve()
     if args.action == "stage":
@@ -250,6 +322,6 @@ if __name__ == "__main__":
             parser.error("run and verify require --sender and --editor")
         sender, editor = args.sender.resolve(strict=True), args.editor.resolve(strict=True)
         if args.action == "run":
-            run(root, sender, editor, args.frames)
-        verify(root, sender, editor)
+            run(root, sender, editor, args.frames, args.persist)
+        verify(root, sender, editor, args.persist)
         print("Unreal room snapshots verified. Native credit requires a witnessed Hub run.")

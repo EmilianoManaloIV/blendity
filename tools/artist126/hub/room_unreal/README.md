@@ -35,3 +35,25 @@ A receipt detects accidental drift. Credit only a witnessed live run on the reco
 ## Environment ownership
 
 Round 1307 requires a fresh stage and editor build. Each snapshot records the GUID of the sole transient sky in the current receiver's `environment_0` group as `environment`. The probe requires that exact actor in the editor world, separate from the legacy sky. Its first weak reference must expire on reconnect. The replacement must survive stair deletion. Any unmatched actor still fails the trial, including another sky. Older captures lack this evidence and cannot qualify.
+
+## Opt-in level persistence (1312)
+
+For the Hub only, reserve the same slots as above. Use a fresh path outside all projects and a fresh editor build. Set $ue, $editor, $sender and $p as above. Do not open this staged plugin in another project. Leave earlier trials intact.
+
+```powershell
+$t = 'D:/scratch/room1312-01'
+py -B $p stage $t
+if ($LASTEXITCODE) { throw 'stage failed' }
+& "$ue/Build/BatchFiles/Build.bat" LobbyEditor Win64 Development "-Project=$t/Live/Lobby.uproject" -WaitMutex -NoHotReload
+if ($LASTEXITCODE) { throw 'editor build failed' }
+py -B $p run $t --sender $sender --editor $editor --frames 18000 --persist
+if ($LASTEXITCODE) { throw 'inspect saved evidence before any fresh attempt' }
+py -B $p verify $t --sender $sender --editor $editor --persist
+if ($LASTEXITCODE) { throw 'offline verification failed' }
+```
+
+Staging and verify never launch an editor. Without --persist the runner checks only the three live snapshots. The opt-in run starts on a new blank editor level, performs the original missing, restored and deleted observations, then calls Unreal SaveMap for /Game/Room1312. A successful save records the trial token in saved.txt. After both senders and the first editor exit and live verification passes, the runner opens Live/Content/Room1312.umap in the same Lobby project with separate preferences. The offline module skips client tick and connection requests. It reads level actors and native assets without using the live applier or replaying messages.
+
+Keep receipt.json, the three live captures, saved.txt, the map, offline.json, offline-receipt.json, offline.log and Live/Saved/Logs/RoomOffline.log. The offline receipt binds the map and original receipt before reopen and the new capture after exit. Use verify without --persist to isolate live failures. Inspect offline extras for invalid components and unexpected meshes. An empty items array fails even if the map saved successfully. Owner 12 and slot 4 on mesh 10 must be absent. The baked stair on mesh 20 stays. Surviving tags, actor GUIDs, labels, parents, positions, UV0, per-slot material paths, colors and supported BGRA8 maps must survive. A changed material path or unsupported pixel format blocks credit. This check does not qualify offline lighting or camera components.
+
+The current bridge spawns transient actors and creates transient meshes and dynamic materials (BlendityLinkApplier.cpp). Expect lost owners on ordinary save until verified otherwise. Copy selected mesh in LinkStaticAssets.cpp needs pre-saved materials and creates a separate actor. The probe never substitutes those copies or synthesizes assets. Report the live and offline results separately to the receiver owner.
