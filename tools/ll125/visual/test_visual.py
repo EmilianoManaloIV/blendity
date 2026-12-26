@@ -79,6 +79,18 @@ class VisualAcceptance(unittest.TestCase):
         path.write_bytes(data)
         self.assertEqual(self.result(), baseline)
 
+    def test_diagnostic_sampler_cannot_lock_a_v1_pair(self):
+        self.images()
+        for entry in (self.pair, self.dest, self.dest["Display"]):
+            for field, value in (("sampler", {"version": 2}), ("seed_state", "inapplicable")):
+                entry[field] = value
+                self.assertEqual(self.result()["status"], "blocked")
+                del entry[field]
+        for value in (None, 0, True):
+            for output in ("Linear", "Display"):
+                self.dest[output]["seed"] = value
+            self.assertEqual(self.result()["status"], "blocked")
+
     def test_capture_mismatch(self):
         self.images()
         for key, value in dict(frame=43, revision="rev2", pose="pose2", eye="Left",

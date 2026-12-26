@@ -25,6 +25,10 @@ against the joined run independently. A matched stale pair cannot be detected
 by pairwise comparison. Freeze exposure, time, seed and camera. Record jitter,
 denoise, filters in order with parameters, quality and the actual eye pose.
 
+This applies to Look v1 pairs. For a Mansion capture with different seed
+semantics, use the [frozen diagnostic](frozen.md#reading-sampler-controls).
+Keep its sampler record out of locked pairs.
+
 * Set locked to true only after verifying the controls. Set calibrated to true
   only for calibrated patches. Record route as native, imported or preview
   and exceptions as an array of warning and substitution descriptions.

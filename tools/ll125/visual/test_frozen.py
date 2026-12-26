@@ -121,6 +121,12 @@ class Frozen(unittest.TestCase):
         report = frozen.audit(root, root)
         self.assertEqual(report["status"], "blocked")
         self.assertEqual(len(report["frames"]), 2)
+        self.assertEqual(report["version"], 2)
+        legacy = frozen.audit(root, root, version=1)
+        self.assertEqual(legacy["version"], 1)
+        for frame, old in zip(report["frames"], legacy["frames"]):
+            self.assertNotIn("sampler", old)
+            self.assertEqual(frame, dict(old, sampler=frozen.visual.sampler_evidence(old["transaction"])))
         self.assertIsNone(report["frames"][1]["transaction"]["receiver"]["seed"])
         self.assertFalse((root / "pair.json").exists())
         for role in ("sender", "receiver"):
@@ -194,8 +200,9 @@ class Frozen(unittest.TestCase):
             folder.mkdir(parents=True)
             identity = dict(joined="a"*40, scene="mansion", eye="Mono", profile="UnityUrp",
                             inputs=inputs, shot=pose)
-            transaction = dict(sender=dict(capture_id="b"*32, seed=1),
-                               receiver=dict(capture_id="b"*32, seed=None))
+            controls = dict(capture_id="b"*32, policy="center1-ev0-v1", scene="mansion", eye="Mono", samples=1)
+            transaction = dict(sender=dict(controls, algorithm="path-center", seed=1),
+                               receiver=dict(controls, algorithm="urp-center", seed=None))
             write(folder / "reference.json", dict(identity, run="b"*32, receipt=transaction["sender"],
                   binary="e"*64, staged="d"*64, hardware="cpu"))
             write(folder / "card.json", calibrate.sample(calibrate.scene()))
@@ -207,7 +214,8 @@ class Frozen(unittest.TestCase):
                       probes={k: [[i, 0]] for i, k in enumerate(frozen.visual.GROUPS)}))
                 images[side + ".Linear.rgb"] = struct.pack("<f", .5)*(1920*1080*3)
                 images[side + ".Display.rgb"] = bytes([188])*(1920*1080*3)
-            frame = dict(transaction=transaction, applied=dict(materialKey=1),
+            frame = dict(transaction=transaction, sampler=frozen.visual.sampler_evidence(transaction),
+                         applied=dict(materialKey=1),
                          decoded={k: frozen.hashlib.sha256(v).hexdigest() for k, v in images.items()})
             report = dict(inputs=inputs, files={}, frames=[frame])
             pair = dict(identity, frozen=1, route="native", stage="initial", locked=False,
@@ -230,6 +238,11 @@ class Frozen(unittest.TestCase):
                 self.assertEqual(result["status"], "blocked")
                 self.assertEqual(result["failures"], [])
                 self.assertEqual(result["metrics"]["exposure"], 0)
+                self.assertEqual(result["sampler"], frame["sampler"])
+                frame["sampler"]["destination"]["seed"] = 1
+                with self.assertRaisesRegex(ValueError, "unbound sampler"):
+                    replay()
+                frame["sampler"]["destination"]["seed"] = None
                 for change in (dict(locked=True), dict(frozen=True)):
                     write(folder / "observations.json", dict(pair, **change))
                     with self.assertRaises(ValueError):

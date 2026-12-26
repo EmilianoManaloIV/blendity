@@ -98,8 +98,9 @@ def decode(folder, files):
             "destination.Display.rgb": collect.png(folder / "receiver.png")}
 
 
-def audit(root, gallery, *, save_tick=None):
+def audit(root, gallery, *, save_tick=None, version=2):
     """Return JSON-ready control evidence. Optionally retain a shot's decoded bytes for collection."""
+    require(type(version) is int and version in (1, 2), "unsupported control audit version")
     require(validate_run is not None, "1365 transaction validator unavailable")
     inputs, shots = collect.schedule(gallery, "mansion")
     require(tuple(shots) == TICKS, "Mansion schedule")
@@ -145,7 +146,10 @@ def audit(root, gallery, *, save_tick=None):
         require(frames[0]["unity"]["linear"]["camera"][key] ==
                 frames[1]["unity"]["linear"]["camera"][key], "Unity drift " + key)
     require(files == receipts(root) and transactions == validate_run(root), "run changed during decode")
-    report = dict(version=1, status="blocked", reason="control audit only", inputs=inputs,
+    if version == 2:
+        for frame in frames:
+            frame["sampler"] = visual.sampler_evidence(frame["transaction"])
+    report = dict(version=version, status="blocked", reason="control audit only", inputs=inputs,
                   files=files, frames=frames)
     return report if save_tick is None else (report, saved)
 
@@ -288,6 +292,8 @@ def ingest(folder, target, gallery, pair, revision, pose):
     files.update({name: digest(root / name) for name in PILOT_FILES})
     report, images = audit(root, gallery, save_tick=tick)
     frame = report["frames"][TICKS.index(tick)]
+    sampler = visual.sampler_evidence(frame["transaction"])
+    urp.exact(frame["sampler"], sampler, "unbound sampler evidence")
     receipt = frame["transaction"]["sender"]
     files.update(report["files"])
     identity = dict(joined=revision, scene="mansion", eye="Mono", profile="UnityUrp",
@@ -306,10 +312,9 @@ def ingest(folder, target, gallery, pair, revision, pose):
             and all(files[name] == digest(root / name) for name in PILOT_FILES)
             and manifest == digest(folder / "observations.json"), "observations changed")
     metrics, failures, missing = measure(target, images, frame, proof, inventory)
-    # The validated policy retains a null raster seed. LookCapture v1 requires uint64_t
-    # and compare_look requires exact seed equality. Never export a locked pair here.
-    result = dict(frozen=1, status="failed" if failures else "blocked",
-                  reason="Look v1 cannot represent the inapplicable URP seed",
+    # A supported sampling policy is not a native Look lock or a review verdict.
+    result = dict(frozen=1, sampler=sampler, status="failed" if failures else "blocked",
+                  reason="distinct samplers documented, native Look lock and review pending",
                   manifest=manifest, metrics=metrics, failures=failures, missing=missing,
                   transaction=frame["transaction"], decoded=frame["decoded"])
     (target / "diagnostic.json").write_text(json.dumps(result, allow_nan=False), encoding="utf8")

@@ -6,6 +6,28 @@ both 1365 transactions, 1366 saves, 1367 application receipts, 1368 sampling and
 It raises on incomplete or inconsistent inputs. Its JSON report stays blocked pending scene
 measurements and Look support. Do not patch values into an old diagnostic.
 
+## Reading sampler controls
+
+By default the control audit writes version 2. Each frame includes a separate
+`sampler` record derived from its validated sender and receiver. The same record
+appears in the measured diagnostic. The transaction and observations stay at v1.
+
+```json
+{
+  "version": 2, "policy": "center1-ev0-v1",
+  "reference": {"algorithm": "path-center", "samples": 1, "seed_state": "applied", "seed": 1},
+  "destination": {"algorithm": "urp-center", "samples": 1, "seed_state": "inapplicable", "seed": null}
+}
+```
+
+Only the pinned Mansion Mono policy supports these values. Explicit null means
+the centered raster has no seed. An absent field, unknown sampler or substitute
+number blocks validation. To check a saved report, recompute `frozen.audit(run,
+gallery)` and compare the entire result using `urp_evidence.exact`. For a v1
+archive use `frozen.audit(run, gallery, version=1)` and preserve the originals.
+`visual.validate_sampler_evidence` checks only the nested schema. It cannot
+establish provenance, shader clock consumption or visual agreement.
+
 ## Optional offline measurement bundle
 
 Use a fresh copy of the pilot's run directory as `raw/mansion/UnityUrp` beside the gallery.

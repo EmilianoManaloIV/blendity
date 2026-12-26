@@ -91,7 +91,33 @@ def pixels(path, digest, linear, coords):
     return result
 
 
+def validate_sampler_evidence(value):
+    """Validate only the observed Mansion pilot policy. No Look match is implied."""
+    expected = dict(version=2, policy="center1-ev0-v1",
+                    reference=dict(algorithm="path-center", samples=1, seed_state="applied", seed=1),
+                    destination=dict(algorithm="urp-center", samples=1, seed_state="inapplicable", seed=None))
+    # Plain dict equality would allow true and 1.0 in integer fields.
+    require(json.dumps(value, sort_keys=True, allow_nan=False) ==
+            json.dumps(expected, sort_keys=True), "unsupported sampler evidence")
+
+
+def sampler_evidence(transaction):
+    """Project a validated 1365 transaction without defaulting missing seeds to null."""
+    result = dict(version=2, policy="center1-ev0-v1")
+    for role, side, state in (("sender", "reference", "applied"),
+                              ("receiver", "destination", "inapplicable")):
+        receipt = transaction.get(role) if isinstance(transaction, dict) else None
+        require(isinstance(receipt, dict) and receipt.get("scene") == "mansion"
+                and receipt.get("eye") == "Mono" and receipt.get("policy") == result["policy"]
+                and {"algorithm", "samples", "seed"} <= receipt.keys(), "missing sampler control " + role)
+        result[side] = dict(algorithm=receipt["algorithm"], samples=receipt["samples"],
+                            seed_state=state, seed=receipt["seed"])
+    validate_sampler_evidence(result)
+    return result
+
+
 def validate(m, scene, profile, eye, output):
+    require("sampler" not in m and "seed_state" not in m, "diagnostic sampler on v1 output")
     linear = output == "Linear"
     expected = dict(version=1, scene=scene, profile=profile, eye=eye, output=output,
                     width=1920, height=1080, crop=[0, 0, 1920, 1080],
@@ -117,6 +143,9 @@ def validate(m, scene, profile, eye, output):
 def compare(folder, scene, profile, eye):
     raw = (folder / "pair.json").read_bytes()
     pair = json.loads(raw)
+    require(all("sampler" not in entry and "seed_state" not in entry
+                for entry in (pair, pair["reference"], pair["destination"])),
+            "diagnostic sampler cannot lock a v1 pair")
     require(pair["route"] in ("native", "imported", "preview"), "unsupported route")
     require(type(pair["calibrated"]) is bool and pair["locked"] is True, "capture controls")
     require(isinstance(pair["exceptions"], list) and all(map(label, pair["exceptions"])), "exceptions")
