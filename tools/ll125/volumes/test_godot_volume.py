@@ -137,6 +137,37 @@ class Controls(unittest.TestCase):
         self.assertIn("stream.error.is_empty()", function("drain"))
         self.assertIn('offer.erase("vg")', function("open_generation"))
 
+    def test_reconnect_poll_can_close_socket(self):
+        # n83fix controls tick 6: poll delivered FIN. The old loop queried
+        # Winsock after close, got -1 and aborted before publishing the receipt.
+        body = function("reconnect")
+        expected = [
+            "if peer.get_status() != StreamPeerTCP.STATUS_CONNECTED: return false",
+            "while true:",
+            "if Time.get_ticks_msec()-start > 420000: return false",
+            "if peer.poll() != OK: return false",
+            "var status = peer.get_status()",
+            "if status == StreamPeerTCP.STATUS_NONE: break",
+            "if status != StreamPeerTCP.STATUS_CONNECTED: return false",
+            "if peer.get_available_bytes() != 0: return false",
+            "await tree.process_frame",
+            "wire.close()",
+        ]
+        lines = [line.strip() for line in body.splitlines() if line.strip() and not line.strip().startswith("#")]
+        self.assertEqual(lines[2:2+len(expected)], expected)
+        self.assertEqual(body.count("get_available_bytes()"), 1)
+        self.assertLess(body.index("wire.close()"), body.index("godot.closed"))
+        self.assertLess(body.index("godot.closed"), body.index("open_generation()"))
+
+    def test_barrier_reads_one_valid_count(self):
+        body = function("barrier")
+        self.assertLess(body.index("peer.get_status() != StreamPeerTCP.STATUS_CONNECTED"),
+                        body.index("peer.get_available_bytes()"))
+        self.assertIn("if available < 0: return false", body)
+        self.assertIn("if not drain(available): return false", body)
+        self.assertIn("peer.get_data(available)", function("drain"))
+        self.assertNotIn("get_available_bytes", function("drain"))
+
     def test_attachment_split_after_header(self):
         # link_stream consumes the newline before any binary payload arrives.
         # A zero unread byte count alone does not establish a frame boundary.

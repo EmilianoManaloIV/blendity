@@ -148,8 +148,8 @@ func open_generation():
 	return wire != null and publish("godot/%s.hello"%generation,hello.get_string_from_utf8())
 
 
-func drain():
-	var packet = peer.get_data(peer.get_available_bytes())
+func drain(available):
+	var packet = peer.get_data(available)
 	if packet[0] != OK: return false
 	wire.store_buffer(packet[1])
 	stream.feed(packet[1])
@@ -170,8 +170,10 @@ func barrier():
 		var current = tree.read("tick.txt")
 		if current > tick: return false
 		if current != tick: quiet = Time.get_ticks_msec()
-		if peer.get_available_bytes():
-			if not drain(): return false
+		var available = peer.get_available_bytes()
+		if available < 0: return false
+		if available > 0:
+			if not drain(available): return false
 			quiet = Time.get_ticks_msec()
 		# A binary header may consume the last available byte before its payload arrives.
 		if current == tick and synced and not stream.pending_bytes() and stream._header.is_empty() and Time.get_ticks_msec()-quiet > 650:
@@ -183,11 +185,16 @@ func barrier():
 
 func reconnect():
 	var start = Time.get_ticks_msec()
-	while peer.get_status() == StreamPeerTCP.STATUS_CONNECTED:
-		peer.poll()
-		if peer.get_available_bytes() or Time.get_ticks_msec()-start > 420000: return false
+	if peer.get_status() != StreamPeerTCP.STATUS_CONNECTED: return false
+	while true:
+		if Time.get_ticks_msec()-start > 420000: return false
+		if peer.poll() != OK: return false
+		# FIN can close the socket inside poll. Only a live socket can report trailing bytes.
+		var status = peer.get_status()
+		if status == StreamPeerTCP.STATUS_NONE: break
+		if status != StreamPeerTCP.STATUS_CONNECTED: return false
+		if peer.get_available_bytes() != 0: return false
 		await tree.process_frame
-	if peer.get_status() != StreamPeerTCP.STATUS_NONE: return false
 	wire.close()
 	frames.append([Time.get_ticks_usec(),"EOF"])
 	if not publish("godot.closed",session): return false
