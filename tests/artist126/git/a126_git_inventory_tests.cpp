@@ -3,6 +3,7 @@
 #include "../../../src/editor/artist126/git/a126_git_inventory.h"
 
 void test_a126_git_defaults();
+void test_a126_git_scopes();
 
 void test_a126_git() {
   namespace pg = bl::project_git;
@@ -96,4 +97,5 @@ void test_a126_git() {
     CHECK(!deleted.incoming.present && deleted.incoming.bytes.empty());
   });
   test_a126_git_defaults();
+  test_a126_git_scopes();
 }
