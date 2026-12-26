@@ -36,12 +36,19 @@ bool valid_world(const Mat4 &world) {
   return std::abs(dot(cross(axes[0], axes[1]), axes[2])) > 1e-6f;
 }
 
+// Fast floating-point builds can treat NaN as equal in both the norm and component checks.
+bool finite_rotation(Quat q) {
+  return finite_bits(q.x) && finite_bits(q.y) && finite_bits(q.z) && finite_bits(q.w);
+}
+
 bool valid_rotation(Quat q) {
+  if (!finite_rotation(q)) return false;
   const float length_squared = q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w;
   return std::abs(length_squared - 1.0f) <= 1e-4f;
 }
 
 bool same_rotation(Quat a, Quat b) {
+  if (!finite_rotation(a) || !finite_rotation(b)) return false;
   return (a.x == b.x && a.y == b.y && a.z == b.z && a.w == b.w) ||
          (a.x == -b.x && a.y == -b.y && a.z == -b.z && a.w == -b.w);
 }
