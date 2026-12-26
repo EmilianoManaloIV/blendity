@@ -9,6 +9,8 @@ using transport::Budget;
 using transport::Bytes;
 using transport::Chunk;
 using transport::Key;
+using transport::MeshDelivery;
+using transport::MeshMode;
 using transport::Profile;
 using transport::Queue;
 using transport::Replica;
@@ -226,9 +228,126 @@ void tests_round1176() {
   });
 }
 
+// Round 1177: Geometry previews.
+Mesh curved_mesh(float scale = 1.0f) {
+  constexpr uint32_t side = 24;
+  Mesh mesh;
+  mesh.name = "Cabinet handle";
+  for (uint32_t y = 0; y <= side; ++y) {
+    for (uint32_t x = 0; x <= side; ++x) {
+      const float u = float(x) / side, v = float(y) / side;
+      mesh.positions.emplace_back(scale * u, scale * v, scale * u * v * 0.1f);
+    }
+  }
+  for (uint32_t y = 0; y < side; ++y) {
+    for (uint32_t x = 0; x < side; ++x) {
+      const uint32_t corner = y * (side + 1) + x;
+      const uint32_t face[] = {corner, corner + 1, corner + side + 2, corner + side + 1};
+      const int32_t material = x < side / 2 ? 0 : 2;
+      mesh.face_material.push_back(material);
+      for (uint32_t vertex : face) {
+        mesh.corner_verts.push_back(vertex);
+        // Each slot uses its own UV tile, including both sides of the seam.
+        mesh.uvs.emplace_back(float(material) + float(vertex % (side + 1)) / side,
+                              float(vertex / (side + 1)) / side);
+      }
+      mesh.face_offsets.push_back(static_cast<uint32_t>(mesh.corner_verts.size()));
+    }
+  }
+  return mesh;
+}
+
+void tests_round1177() {
+  test("1177 transport: per-object modes choose a proxy, held accurate view, or full display", [] {
+    CHECK(transport::mesh_delivery(MeshMode::Simplified, true, true) == MeshDelivery::Proxy);
+    CHECK(transport::mesh_delivery(MeshMode::LastAccurate, true, true) == MeshDelivery::Skip);
+    CHECK(transport::mesh_delivery(MeshMode::Full, true, true) == MeshDelivery::AccuratePreview);
+    for (MeshMode mode : {MeshMode::Simplified, MeshMode::LastAccurate, MeshMode::Full}) {
+      CHECK(transport::mesh_delivery(mode, true, false) == MeshDelivery::Skip);
+      CHECK(transport::mesh_delivery(mode, false, false) == MeshDelivery::Exact);
+      CHECK(transport::mesh_delivery(mode, false, true) == MeshDelivery::Exact);
+    }
+
+    const Key active{8, Stream::Mesh}, other{9, Stream::Mesh};
+    const auto before = payload("saved handle"), proxy = payload("temporary handle"), end = payload("edited handle");
+    Replica receiver;
+    CHECK(receiver.reset(7, true));
+    CHECK(receiver.apply(7, {active, 1, Stage::Final, before}));
+    CHECK(receiver.apply(7, {other, 1, Stage::Final, payload("other object")}));
+    const auto other_mesh = receiver.committed(other);
+    CHECK(receiver.apply(7, {active, 2, Stage::Preview, proxy}));
+    CHECK(receiver.displayed(active) == proxy && receiver.committed(active) == before);
+    CHECK(receiver.displayed(other) == other_mesh && receiver.committed(other) == other_mesh);
+    CHECK(!receiver.discard_preview(7, active, 1));
+    CHECK(receiver.discard_preview(7, active, 2));
+    CHECK(receiver.displayed(active) == before);
+    CHECK(!receiver.apply(7, {active, 2, Stage::Preview, proxy}));
+    CHECK(receiver.apply(7, {active, 3, Stage::Final, end}));
+    CHECK(!receiver.apply(7, {active, 2, Stage::Final, before}));
+    CHECK(receiver.displayed(active) == end && receiver.committed(active) == end);
+
+    CHECK(receiver.reset(8, false));
+    CHECK(!receiver.apply(7, {active, 3, Stage::Final, end}));
+    CHECK(!receiver.apply(8, {active, 1, Stage::Preview, proxy}));
+    CHECK(receiver.apply(8, {active, 1, Stage::Final, before}));
+    CHECK(receiver.displayed(active) == before && receiver.committed(active) == before);
+  });
+
+  test("1177 transport: curved proxy keeps the material slots and UV tiles of the original", [] {
+    const Mesh source = curved_mesh();
+    const size_t original_faces = source.face_count();
+    constexpr size_t target = 48;
+    const auto proxy = transport::simplify_mesh(source, target);
+    CHECK(proxy && proxy->face_count() > 0 && proxy->face_count() <= target);
+    if (!proxy) return;
+    CHECK(proxy->name == source.name);
+    CHECK(structurally_valid(*proxy));
+    CHECK(proxy->positions.size() < source.positions.size());
+    CHECK(proxy->has_uvs());
+    CHECK(std::find(proxy->face_material.begin(), proxy->face_material.end(), 0) != proxy->face_material.end());
+    CHECK(std::find(proxy->face_material.begin(), proxy->face_material.end(), 2) != proxy->face_material.end());
+    bool correct_tiles = proxy->has_uvs();
+    for (size_t face = 0; correct_tiles && face < proxy->face_count(); ++face) {
+      const int32_t slot = proxy->material_of(face);
+      for (size_t corner = proxy->face_offsets[face]; corner < proxy->face_offsets[face + 1]; ++corner) {
+        const Vec2 uv = proxy->uvs[corner];
+        correct_tiles = correct_tiles && uv.x >= slot && uv.x <= slot + 1 && uv.y >= 0 && uv.y <= 1;
+      }
+    }
+    CHECK(correct_tiles);
+    CHECK(source.face_count() == original_faces && original_faces > target);
+    CHECK(source.has_uvs());
+    CHECK(source.positions.back().x == 1.0f && source.positions.back().y == 1.0f);
+  });
+
+  test("1177 transport: unsafe geometry leaves accurate data eligible for delivery", [] {
+    constexpr size_t target = 48;
+    CHECK(!transport::simplify_mesh(Mesh{}, target));
+    Mesh no_area = curved_mesh();
+    for (Vec3 &point : no_area.positions) point = Vec3(point.x, 0.0f, 0.0f);
+    CHECK(!transport::simplify_mesh(no_area, target));
+    Mesh invalid = curved_mesh();
+    invalid.positions.back().z = kNaN;
+    CHECK(!transport::simplify_mesh(invalid, target));
+    invalid = curved_mesh();
+    invalid.corner_verts.back() = static_cast<uint32_t>(invalid.positions.size());
+    CHECK(!transport::simplify_mesh(invalid, target));
+    invalid = curved_mesh();
+    invalid.uvs.pop_back();
+    CHECK(!transport::simplify_mesh(invalid, target));
+    CHECK(transport::mesh_delivery(MeshMode::Simplified, false, true) == MeshDelivery::Exact);
+
+    for (float scale : {1e-20f, 1e20f}) {
+      const auto proxy = transport::simplify_mesh(curved_mesh(scale), target);
+      CHECK(!proxy || (proxy->face_count() > 0 && proxy->face_count() <= target && structurally_valid(*proxy)));
+    }
+  });
+}
+
 }  // namespace
 
 void test_a126_transport() {
   tests_round1175();
   tests_round1176();
+  tests_round1177();
 }
