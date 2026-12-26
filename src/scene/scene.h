@@ -810,6 +810,8 @@ struct ColliderComponent : ComponentBase<ColliderComponent> {
   static constexpr const char *kName = "Collider";
   int shape = 0;  // ColliderShape: Box, Sphere, Capsule, Convex, Mesh
   int prior_shape = -1;  // Primitive temporarily replaced by Mesh, or -2 for a Mesh over a saved compound.
+  int fitted_shape = -1;  // Last explicit Fit to Mesh, absent on legacy records.
+  Vec3 fitted_center, fitted_dimensions;
   int collision_timing = 0;
   Vec3 center;
   Vec3 size{1, 1, 1};     // (Box)

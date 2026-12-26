@@ -2506,6 +2506,11 @@ void ColliderComponent::reflect(Reflector &r) {
   static const char *const timings[] = {"Adaptive", "Continuous", "Manual"};
   r.enumeration("Collision Timing", collision_timing, timings, 3);
   r.help("Choose when to update this collider during edits.");
+  if (!r.inspector()) {
+    r.field("Fitted Shape", fitted_shape);
+    r.field("Fitted Center", fitted_center);
+    r.field("Fitted Dimensions", fitted_dimensions);
+  }
   const int dimensions = !r.inspector() && shape == 4 && prior_shape >= 0 ? prior_shape : shape;
   if (dimensions <= 2) r.field("Center", center);  // (Convex and Mesh are the mesh's own)
   if (dimensions == 0) r.field("Size", size);

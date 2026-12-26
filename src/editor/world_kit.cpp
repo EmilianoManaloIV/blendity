@@ -43,10 +43,12 @@ void Editor::update_collider_fits() {
   scene_->for_each([&](GameObject &g) {
     ColliderComponent *c = g.get<ColliderComponent>();
     if (!c || !c->fit) return;
-    c->fit = false;
     const Mesh *m = g.evaluated_mesh();
-    if (!m) return;
+    if (g.evaluation_pending(0) || !collider_source_current(g)) return;
+    c->fit = false;
+    if (!m || !m->bounds().valid()) return;
     fit_collider(*c, *m);
+    auto_colliders_.primitive_fitted(g);
     any = true;
   });
   if (any) scene_dirty_ = true;
@@ -348,6 +350,14 @@ void Editor::draw_compound_tools(GameObject &g, ui::Layout &lay) {
   auto *saved = g.get<CompoundColliderComponent>();
   auto *single = g.get<ColliderComponent>();
   auto &controller = auto_colliders();
+  if (single && single->enabled && single->collision_timing == 2 && controller.collision_stale(g.id)) {
+    u.label(lay.row(), "Collision is outdated.");
+    if (u.button(lay.row(), "Regenerate") && !playing_ && !collaboration_view_only()) {
+      single->fit = true;
+      mark_changed("Regenerate primitive collider");
+      return;
+    }
+  }
   if (fit.parts.empty() && !controller.pending(g.id) && !controller.busy()) {
     if (!single && (!saved || (saved->enabled && saved->data.compare(0, 4, "cc1 ") == 0))) {
       if (u.button(lay.row(), "Auto Fit Collision")) {
