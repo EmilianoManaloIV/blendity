@@ -134,6 +134,48 @@ class ProtectedRoom(unittest.TestCase):
         self.reject_start()
         self.child.kill.assert_not_called()
 
+    def delayed_pairing(self, seconds, budget):
+        # Simulate a suspended polling thread waking as the sender flushes its line.
+        clock = self.enterContext(patch.object(pairbase, "time"))
+        clock.monotonic.return_value = 1000
+        self.enterContext(patch.object(pairbase, "_remaining", return_value=budget))
+        timer = self.enterContext(patch.object(pairbase, "Timer"))
+        response, self.response = self.response, "opening GPU"
+
+        def wake(interval):
+            self.assertEqual(clock.monotonic.return_value, 1000)
+            clock.monotonic.return_value += seconds
+            log = self.options["stdout"]
+            log.write((response + "\n").encode())
+            log.flush()
+
+        clock.sleep.side_effect = wake
+        return timer
+
+    def test_cold_sender_can_pair_before_three_minutes(self):
+        timer = self.delayed_pairing(179, 240)
+        with pairbase.start(self.root, self.exe) as info:
+            self.assertEqual(info["pair126"], CODE)
+        self.assertTrue(self.receipt.exists())
+        timer.assert_called_once_with(240, self.child.kill)
+        timer.return_value.start.assert_called_once()
+        timer.return_value.cancel.assert_called_once()
+
+    def assert_startup_timeout(self, seconds, budget):
+        self.delayed_pairing(seconds, budget)
+        with self.assertRaisesRegex(RuntimeError, "no live PAIR126 response"), pairbase.start(self.root, self.exe):
+            self.fail("late pairing accepted")
+        self.child.kill.assert_called_once()
+        self.child.wait.assert_called_once()
+        self.assertFalse(self.connect.exists())
+        self.assertFalse(self.receipt.exists())
+
+    def test_cold_sender_rejected_at_three_minutes(self):
+        self.assert_startup_timeout(180, 240)
+
+    def test_short_slot_limits_cold_sender(self):
+        self.assert_startup_timeout(35, 35)
+
     def test_receiver_error_reaps_child(self):
         with self.assertRaisesRegex(RuntimeError, "capture"), pairbase.start(self.root, self.exe):
             raise RuntimeError("capture failed")
