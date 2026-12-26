@@ -3,6 +3,7 @@
 #include "livelink.h"
 #include "materialwire.h"
 #include "artist126/syncsender/a126_syncsender.h"
+#include "artist126/syncsender/a126_syncsender_snapshot.h"
 #include "artist126/material/a126_material_transfer.h"
 #include "artist126/material/a126_material_slots.h"
 #include "artist126/material/a126_material_surfaces.h"
@@ -1081,6 +1082,7 @@ static auto texture_generation126() {
 
 /* What every client was last told of one texture slot (a path in a colour space). */
 struct TexSent {
+  sync126::PendingClients missing;
   std::vector<rw126::Alias> queued_owners;
   decltype(texture_generation126()) generation{};
   int key = 0;
@@ -1175,6 +1177,8 @@ struct Link::Impl {
   bool membership_changed = false, root_failed = false;
   std::vector<uint64_t> members, previous_members;
   std::vector<int> waiting_pairs;
+  sync126::PendingClients pending_snapshot;
+  sync126::SnapshotRetry snapshot_retry;
 
   bool recovery_peer(int client, const sync126::Peer &peer) const {
     const auto *b = sessions.binding(client);
@@ -1598,7 +1602,7 @@ struct Link::Impl {
   void queue_clip(ClipJob job);
   void clip_loop();
 
-  void sync(Scene &scene, const std::vector<int> &fresh);
+  void sync(Scene &scene, const std::vector<int> &fresh, const std::vector<GameObject *> &owners);
   mesh126::Event mesh_event = mesh126::Event::Edit;
   void compare(Scene &scene, double now);
   bool compare_object(GameObject &g);
@@ -1681,13 +1685,15 @@ int Link::Impl::texture_key(const TextureRef &t, const char *slot) {
 /* Its texels copied for the worker (to everyone, or to `to` only when a client is new). */
 void Link::Impl::queue_texture(TexSent &ts, const std::vector<int> &to, bool all, double now, bool seed_hash) {
   TexturePtr tex = resolve_texture_ref(ts.ref);
-  if (!tex || tex->levels.empty() || tex->levels[0].w <= 0) {
+  const auto *level = tex && !tex->levels.empty() ? &tex->levels.front() : nullptr;
+  if (!texture_readable || !level || !sync126::complete_pixels(level->w, level->h,
+          level->px8.empty() ? level->pxf.size() : level->px8.size())) {
+    ts.missing.remember(to);
     ts.recheck = true;
     ts.last = now;
     return;
   }
-  const Texture::Level &l = tex->levels[0];
-  if (!texture_readable || l.h <= 0 || (l.px8.empty() ? l.pxf.size() : l.px8.size()) != size_t(l.w) * l.h) return;
+  const Texture::Level &l = *level;
   TexJob job;
   // Check before reserving. A new revision would invalidate the pending pixels.
   if (!all) {
@@ -1706,6 +1712,9 @@ void Link::Impl::queue_texture(TexSent &ts, const std::vector<int> &to, bool all
   job.settings_revision = texture_revision;
   job.legacy = server.ready_clients();
   job.clients = to;
+  ts.missing.resume(job.clients, [&](int id) {
+    return std::find(job.legacy.begin(), job.legacy.end(), id) != job.legacy.end();
+  });
   const tr126::Key key{uint64_t(ts.key), tr126::Stream::Map};
   Link::Stamp stamp;
   bool reserved = false;
@@ -2689,13 +2698,13 @@ void Link::Impl::send_pose(const GameObject &armature, const std::vector<GameObj
 
 /* New clients get the scene: materials before the objects using them, parents before children, the meshes from the
  * worker. Those already connected are not sent anything here (compare() keeps them up to date). */
-void Link::Impl::sync(Scene &scene, const std::vector<int> &fresh) {
+void Link::Impl::sync(Scene &scene, const std::vector<int> &fresh, const std::vector<GameObject *> &owners) {
   material_hash_now.clear();  // (this moment's hashes: what the new clients get is what is recorded)
   JsonWriter hello;
   hello.obj().key("t").str("hello").key("protocol").str(kProtocol).key("app").str("Blendity").key("axes").str("gltf").key("units").str("m").end();
   for (int client : fresh) {
     auto peer = paired.find(client);
-    if (peer != paired.end() && peer->second.replay) peer->second.replay = false;
+    if (peer != paired.end() && peer->second.restore_owner) peer->second.restore_owner = 0;
     else server.send_to(client, hello.out);
   }
   for (int client : fresh) {
@@ -2708,7 +2717,7 @@ void Link::Impl::sync(Scene &scene, const std::vector<int> &fresh) {
   // Sync can follow a comparison in the same tick. Keep just one set of owners.
   lighting_owners.clear();
   JsonWriter head;
-  head.obj().key("t").str("sync").key("scene").str(scene.name).key("objects").integer((int64_t)scene.object_count()).key("playing").boolean(playing).end();
+  head.obj().key("t").str("sync").key("scene").str(scene.name).key("objects").integer((int64_t)owners.size()).key("playing").boolean(playing).end();
   send(fresh, false, head);
   send_look(scene, fresh, false);  // (round 376: the world and the look before the objects)
   const bool others = !server.ready_clients().empty();
@@ -2745,26 +2754,20 @@ void Link::Impl::sync(Scene &scene, const std::vector<int> &fresh) {
   SkinIndex skinned;
   if (!others) avatars.clear();
   for (int client : fresh) senders[client].offer(server.client_hello(client));
-  scene.for_each_ordered([&](GameObject &g, int) {
+  for (GameObject *owner : owners) {
+    GameObject &g = *owner;
     if (g.get<Armature>()) armatures.push_back(&g);
     index_skin(skinned, g);
     Sent s = capture(g);
     s.collider = collider_present(g, true);
     const Mesh *m = s.kind == "mesh" ? g.evaluated_mesh(0) : nullptr;
-    if (!artist126::material::transferable(g.mesh_renderer()) ||
-        (m && (g.get<Blockout>() || g.get<BlockoutBaked>()) &&
-         !artist126::material::valid_blockout_surface(m, g.mesh_renderer()))) return;
     materials_of(g, fresh, false, s.materials, false, !others);
     send_object(fresh, false, g, s);
     if (g.light()) send_light(fresh, false, g);
     if (g.camera()) send_camera(fresh, false, g);
     s.mesh = stamp_of(m);
-    const Rig sync_rig = m ? rig_of(g) : Rig{};
-    const bool valid_rest = !sync_rig.on() || (mesh126::valid_geometry(*sync_rig.base) &&
-                                               mesh126::valid_corner_uv(*sync_rig.base, nullptr));
-    if (!m || (valid_rest && mesh126::update(s.geometry, g.id, *m, g.world_matrix(),
-                                            mesh126::Event::Reconnect) == mesh126::Update::Full))
-      send_mesh(fresh, false, g, s, m);  // (round 378: a rig at rest with its skin; its weights after)
+    if (m) mesh126::update(s.geometry, g.id, *m, g.world_matrix(), mesh126::Event::Reconnect);
+    send_mesh(fresh, false, g, s, m);
     if (s.rig) send_weights(g, rig_of(g), s, fresh, false);
     if (s.collider) {
       same_compound(g, s.compound_stamp);
@@ -2778,7 +2781,7 @@ void Link::Impl::sync(Scene &scene, const std::vector<int> &fresh) {
     if (const Animation *a = g.get<Animation>(); a && !a->clip.empty()) animated.push_back(&g);
     s.seen = true;
     if (!others) sent[g.id] = std::move(s);  // (with clients already there, `sent` is what they have: compare() moves it)
-  });
+  }
   for (GameObject *g : animated) send_clip(*g, fresh, false);
   for (GameObject *a : armatures) send_avatar(scene, *a, skinned[a->name], fresh, false);  // (round 381: after the objects they name)
   send_groups(scene, fresh);
@@ -3466,6 +3469,8 @@ void Link::stop() {
   d_->stop_worker();
   d_->server.stop();
   d_->waiting_pairs.clear();
+  d_->pending_snapshot = {};
+  d_->snapshot_retry = {};
   d_->lanes.clear();
   d_->volume_routes.clear();
   d_->late_volumes.clear();
@@ -3510,13 +3515,9 @@ bool Link::restore_linked(int client, const std::string &session, uint64_t gener
       !recovery_ready(client, generation, scope.scene, scope.project, scope.branch)) return false;
   auto &peer = d_->paired.at(client);
   if (session != peer.binding.session) return false;
-  const auto revision = d_->provider.reserve({scope, std::to_string(owner), "root", {}});
-  if (!revision) return false;
-  // Only a local, explicit selection can ask a reconnected receiver to reopen its tombstone.
-  const auto line = peer.root(d_->destination, *revision, owner, true, true);
-  if (line.empty()) return false;
-  d_->server.send_to(client, line);
-  peer.replay = true;
+  // Do not reopen a receiver tombstone until its full replacement is available.
+  if (peer.restore_owner) return false;
+  peer.restore_owner = owner;
   return true;
 }
 
@@ -3810,6 +3811,8 @@ void Link::tick(Scene &scene, bool playing, double now_s, const LightingData *li
   d_->transfer_lighting = allow_atlas;
   d_->sessions.allow_probe_data = allow_atlas;
   auto fresh = d_->server.take_new_clients();
+  // Silent legacy sockets have no hello to use as a liveness check.
+  d_->pending_snapshot.resume(fresh, [&](int id) { return d_->server.client_stats(id).accepted != 0; });
   for (int id : d_->waiting_pairs)
     if (!d_->server.client_hello(id).empty()) fresh.push_back(id);
   d_->waiting_pairs.clear();
@@ -3821,8 +3824,13 @@ void Link::tick(Scene &scene, bool playing, double now_s, const LightingData *li
         std::lock_guard<std::mutex> lock(d_->tm);
         d_->negotiated_textures.erase(it->first);
       }
+      for (auto &entry : d_->textures) {
+        auto &ids = entry.second.missing.ids;
+        ids.erase(std::remove(ids.begin(), ids.end(), it->first), ids.end());
+      }
       d_->volume_routes.erase(it->first);
       d_->paired.erase(it->first);
+      d_->introductions.erase(it->first);
       d_->sessions.forget(it->first);
       d_->skin_caps.erase(it->first);
       d_->bake_caps.erase(it->first);
@@ -3836,7 +3844,10 @@ void Link::tick(Scene &scene, bool playing, double now_s, const LightingData *li
   }
   d_->stats.volume_peers = d_->stats.volume_pending = 0;
   const bool any = !ready.empty();
-  if (!any && fresh.empty()) return;
+  if (!any && fresh.empty()) {
+    d_->snapshot_retry = {};
+    return;
+  }
   const uint64_t identity = scene_identity ? scene_identity : scene.serial;
   const std::string scope = scene_token.empty() ? "live_" + std::to_string(identity) : scene_token;
   if (!d_->paired.empty() && (identity != d_->context.generation || scope != d_->context.scene ||
@@ -3891,17 +3902,68 @@ void Link::tick(Scene &scene, bool playing, double now_s, const LightingData *li
     }
     return admission;
   };
+  std::vector<int> late;
+  for (int client : ready) {
+    if (negotiate(client) == Admission::Stop) {
+      stop();
+      Log::warn("Live Link stopped. A late pairing request did not match the local project.");
+      return;
+    }
+    auto peer = d_->paired.find(client);
+    if (peer == d_->paired.end()) continue;
+    auto &restore = peer->second.restore_owner;
+    if (restore && (playing || !scene.find(restore))) restore = 0;
+    if (d_->introductions.count(client) || restore) late.push_back(client);
+  }
+  // Preflight before either sync, comparison, root controls, or publication of
+  // the inventory. No scene edits can intervene on this editor-thread tick.
+  std::vector<GameObject *> owners;
+  if (!fresh.empty() || !late.empty()) {
+    if ((!late.empty() && d_->editing) || d_->snapshot_retry.waiting(now_s)) {
+      d_->pending_snapshot.remember(fresh);
+      return;
+    }
+    sync126::Snapshot snapshot;
+    owners.reserve(scene.object_count());
+    scene.for_each_ordered([&](GameObject &g, int) {
+      if (!snapshot.error.empty()) return;
+      const auto *renderer = g.mesh_renderer();
+      const auto *filter = g.mesh_filter();
+      const Mesh *m = filter && filter->mesh ? g.evaluated_mesh(0) : nullptr;
+      // A zero-face mesh becomes an empty owner only after its offsets and channels validate.
+      const auto rig = m && m->face_offsets.size() > 1 ? rig_of(g) : Rig{};
+      if (snapshot.accept(g.id, artist126::material::transferable(renderer), m,
+                          g.get<Blockout>() || g.get<BlockoutBaked>(),
+                          renderer ? std::optional<size_t>(renderer->materials.size()) : std::nullopt,
+                          rig.base, g.world_matrix())) owners.push_back(&g);
+    });
+    if (!snapshot.complete(scene.object_count())) {
+      if (d_->snapshot_retry.error != snapshot.error)
+        Log::warn("Live Link snapshot deferred. %s. Repair the scene to retry.", snapshot.error.c_str());
+      d_->snapshot_retry = {snapshot.error, now_s};
+      d_->pending_snapshot.remember(fresh);
+      return;
+    }
+  }
+  d_->snapshot_retry = {};
+  for (int client : late) {
+    auto &peer = d_->paired.at(client);
+    const auto owner = peer.restore_owner;
+    if (!owner) continue;
+    const auto revision = d_->provider.reserve({peer.scope, std::to_string(owner), "root", {}});
+    const auto line = revision ? peer.root(d_->destination, *revision, owner, true, true) : std::string{};
+    if (line.empty()) {
+      stop();
+      Log::warn("Live Link stopped. Cannot reserve a restore revision.");
+      return;
+    }
+    d_->server.send_to(client, line);
+  }
   d_->volume_scene_key.reset();
   d_->late_volumes.clear();
   for (int client : fresh)
     d_->volume_routes[client] = {artist126::probes::volume_route(d_->server.client_hello(client)), {}};
   for (int client : ready) {
-    if (negotiate(client) == Admission::Stop) {
-      // The transport has no per-client revoke once ready. Stop before broadcasting again.
-      stop();
-      Log::warn("Live Link stopped. A late pairing request did not match the local project.");
-      return;
-    }
     auto &peer = d_->volume_routes.at(client);
     if (peer.route == Impl::VolumeRoute::PendingHello)
       peer.route = artist126::probes::volume_route(d_->server.client_hello(client));
@@ -3920,17 +3982,12 @@ void Link::tick(Scene &scene, bool playing, double now_s, const LightingData *li
   d_->source = &scene;
   d_->indexed = false;
   d_->negotiate_revisions(ready);
-  // A late offer on an already ready connection must get its binding before
-  // comparison can send any revision, descriptor or root operation.
-  std::vector<int> late;
-  for (int id : ready) {
-    auto peer = d_->paired.find(id);
-    if (!d_->editing && peer != d_->paired.end() && (d_->introductions.count(id) || peer->second.replay))
-      late.push_back(id);
-  }
   if (!late.empty()) {
-    d_->sync(scene, late);
-    for (auto &entry : d_->textures) entry.second.recheck = true;
+    d_->sync(scene, late, owners);
+    for (auto &entry : d_->textures) {
+      entry.second.missing.remember(late);
+      entry.second.recheck = true;
+    }
     d_->indexed = false;
   }
   if (d_->sessions.resume_descriptors()) d_->pending_surfaces = d_->lighting_dirty = true;
@@ -3993,7 +4050,7 @@ void Link::tick(Scene &scene, bool playing, double now_s, const LightingData *li
     auto recipients = ready;
     recipients.insert(recipients.end(), fresh.begin(), fresh.end());
     d_->negotiate_revisions(recipients);
-    d_->sync(scene, fresh);
+    d_->sync(scene, fresh, owners);
     d_->indexed = false;  // Sync may have introduced additional texture keys.
     for (const auto &[client, line] : announcements)
       if (d_->sessions.binding(client)) d_->server.send_to(client, line);

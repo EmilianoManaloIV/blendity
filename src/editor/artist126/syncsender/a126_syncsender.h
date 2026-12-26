@@ -23,7 +23,7 @@ struct Peer {
   bool png_only = false;
   std::set<uint64_t> removed;
   bool inventory_due = true;
-  bool replay = false;
+  uint64_t restore_owner = 0;
 
   bool accepts(const ll125::Binding &active) const {
     return identity::valid_scope(scope) && scope.scene == active.scene && ll125::matches(binding, active);
