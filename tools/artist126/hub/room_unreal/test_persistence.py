@@ -222,7 +222,13 @@ class Persistence(unittest.TestCase):
             run = probe.smoke.read(root / "stage.json")["run"]
             events = []
 
-            def send(base, binary, index, receipt, frames):
+            def send(base, binary, index, receipt, frames, *, enable_identity=False):
+                self.assertEqual(enable_identity, index == 0)
+                if enable_identity:
+                    (base / "sender/Assets/Scenes").mkdir()
+                    marker = base / "sender" / probe.MARKER
+                    marker.parent.mkdir()
+                    marker.write_bytes(b"a" * 32)
                 if index:
                     probe.smoke.publish(root / "baked.json", dict(self.baked, run=run))
                     for path in probe.durable(SOURCE, self.final, self.baked).values():
