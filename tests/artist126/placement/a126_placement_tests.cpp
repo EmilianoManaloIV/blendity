@@ -53,7 +53,10 @@ void visit_placement(const std::string &path, const char *expected, const char *
 
 }  // namespace
 
+void test_a126_placement_snap();
+
 void test_a126_placement() {
+  test_a126_placement_snap();
   test("Placement choices keep their project keys and unknown values fall back to Blockout", [] {
     namespace placement = bl::artist126::placement;
     CHECK(placement::mode("") == placement::Mode::Blockout);
@@ -70,5 +73,50 @@ void test_a126_placement() {
     visit_placement(base + "-b", "Blockout", "Editor");
     visit_placement(base + "-a", "Free", "Blockout");
     visit_placement(base + "-b", "Editor", nullptr);
+  });
+  test("Free, Ctrl and Editor with snaps off keep the same off-grid footprint and Esc cancels it", [] {
+    PlacementProject restore;
+    set_env("BLENDITY_PROJECT", fs::join(test_dir(), "drag-" + std::to_string(test_run_stamp())));
+    Editor ed;
+    ed.init_headless(1600, 1000);
+    std::vector<GameObject *> roots;
+    ed.scene().for_each([&](GameObject &g) { if (!g.parent) roots.push_back(&g); });
+    ed.scene().destroy(roots);
+    ed.clear_selection_for_test();
+    ed.command("camera 10 70 14 0 0 0");
+    ed.step_frame_headless();
+    ed.step_frame_headless();
+    int ax = 0, ay = 0, bx = 0, by = 0;
+    CHECK(ed.project_to_window({-2, 0, -1}, ax, ay));
+    CHECK(ed.project_to_window({2.09f, 0, 1}, bx, by));
+    using ET = platform::EventType;
+    auto drag = [&](const char *mode, int mods) {
+      ed.command(std::string("blockout roomopt placement ") + mode);
+      ed.command("tool room");
+      ed.step_frame_headless();
+      auto send = [&](ET type, int x, int y) {
+        platform::Event e{};
+        e.type = type, e.x = x, e.y = y, e.mods = mods;
+        ed.step_frame_headless({e});
+      };
+      send(ET::MouseMove, ax, ay);
+      send(ET::MouseDown, ax, ay);
+      send(ET::MouseMove, bx, by);
+      CHECK(ed.room_tool_stage_for_test() == 1);
+      const float width = ed.room_tool_preview_for_test().size.x;
+      send(ET::MouseUp, bx, by);
+      platform::Event esc{};
+      esc.type = ET::KeyDown, esc.key = platform::KEY_ESCAPE;
+      ed.step_frame_headless({esc});
+      esc.type = ET::KeyUp;
+      ed.step_frame_headless({esc});
+      CHECK(!ed.room_tool_active_for_test() && ed.scene().object_count() == 0);
+      return width;
+    };
+    const float raw = drag("free", 0);
+    CHECK_NEAR(raw, 4.09f, 0.04f);
+    CHECK_NEAR(drag("editor", 0), raw, 1e-4f);
+    CHECK_NEAR(drag("blockout", platform::MOD_CTRL), raw, 1e-4f);
+    CHECK_NEAR(drag("blockout", 0), 4.0f, 1e-4f);
   });
 }
