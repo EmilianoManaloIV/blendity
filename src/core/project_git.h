@@ -14,7 +14,7 @@ namespace bl::project_git {
 enum class Operation { Status, History, Branches, Diff, Init, Stage, Unstage, Commit,
                        Fetch, Push, CreateBranch, SwitchBranch, PullFastForward,
                        PullMerge, ConflictVersions, Resolve, Manifest, AttachRemote, BindOrigin = AttachRemote,
-                       HistoryGraph, PreviewSetup, ApplySetup };
+                       HistoryGraph, PreviewSetup, ApplySetup, Inventory, SaveWorkspace, RestoreWorkspace };
 enum class Side { Base, Local, Incoming };
 
 struct Request {
@@ -30,6 +30,7 @@ struct Request {
   bool confirmed = false;         // Explicit push, divergent merge or resolution.
   Side side = Side::Local;
   std::string preserve_as;        // Optional new relative filename for the opposite side.
+  bool auto_stage = false;  // Commit exact reviewed working files when nothing is staged.
   bool remote_branch = false;     // SwitchBranch creates a tracking branch from cached origin/<branch>.
 };
 
@@ -60,6 +61,7 @@ struct Result {
   Version base, local, incoming;
   bool has_origin = false;  // May be true even when the URL cannot be displayed.
   std::vector<BranchInfo> branches;
+  std::vector<std::string> ignored_paths;  // Inventory only.
 };
 
 struct CommandResult {

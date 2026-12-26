@@ -260,6 +260,20 @@ struct Session {
 bool oid(const std::string& s) {
   return s.size() == 40 && s.find_first_not_of("0123456789abcdef") == s.npos;
 }
+std::string committed_oid(const Result& result) {
+  // Git's C-locale commit summary identifies the commit created by this process.
+  // The current ref can already point elsewhere by the time the command returns.
+  auto prefix="["+(result.branch.empty() ? "detached HEAD" : result.branch);
+  if (result.head_oid.empty()) prefix+=" (root-commit)";
+  prefix+=" ";
+  const auto end=prefix.size()+40;
+  const auto& text=result.text;
+  if (text.size()<end+2 || text.compare(0,prefix.size(),prefix)!=0 ||
+      text[end]!=']' || (text[end+1]!=' ' && text[end+1]!='\r' && text[end+1]!='\n'))
+    return {};
+  auto candidate=text.substr(prefix.size(),40);
+  return oid(candidate) ? candidate : std::string{};
+}
 void checked_file(const Repo& r, const std::string& name) {
   require(relative_file(name), "Invalid project-relative path");
   auto p = r.root;
@@ -357,7 +371,7 @@ void status(Session& s, Result& result) {
   }
   if (fs::exists(s.repo.dir / "MERGE_HEAD")) stamp += read(s.repo.dir / "MERGE_HEAD", 256);
   auto refs = s.run({"for-each-ref","--format=%(refname) %(objectname) %(upstream) %(symref)",
-                     "refs/heads","refs/remotes/origin"});
+                     "refs/heads","refs/remotes/origin","refs/blendity/workspaces"});
   inventory(refs,result,s.repo.maps_origin && !result.origin_url.empty());
   stamp += refs;
   result.snapshot = net::sha256(stamp);
@@ -367,7 +381,7 @@ bool branch_name(const std::string& b) {
   return b.size() < 240 && std::regex_match(b, name) && b != "HEAD" && b.find("..") == b.npos;
 }
 bool writer(Op op) {
-  return op != Op::Status && op != Op::Diff && op != Op::History && op != Op::Branches &&
+  return op != Op::Inventory && op != Op::Status && op != Op::Diff && op != Op::History && op != Op::Branches &&
          op != Op::ConflictVersions && op != Op::Manifest && op != Op::HistoryGraph && op != Op::PreviewSetup;
 }
 void versions(Session& s, const Request& q, Result& r) {
@@ -587,6 +601,14 @@ void safe_checkout_tree(Session& s, const std::string& revision) {
     p=end+1;
   }
 }
+void visible_index(Session& s) {
+  auto flags=s.run({"ls-files","-v","-z"});
+  for (size_t i=0;i<flags.size();) {
+    auto end=flags.find('\0',i);
+    require(flags[i]=='H' && end!=flags.npos, "Hidden or sparse index entries require external checkout");
+    i=end+1;
+  }
+}
 void clean_checkout(Session& s, const Request& q, const Result& r, const std::string& target) {
   require(q.editor_ready && r.entries.empty() && !fs::exists(s.repo.dir/"MERGE_HEAD") && !r.head_oid.empty(),
           "Save the scene and start from a clean working tree and index");
@@ -594,12 +616,7 @@ void clean_checkout(Session& s, const Request& q, const Result& r, const std::st
   require(s.run({"--no-literal-pathspecs","ls-files","--others","--ignored","--exclude-standard",
                  "-z","--",exclude_recovery}).empty(),
           "Move ignored project files aside before switching or pulling in the editor");
-  auto flags=s.run({"ls-files","-v","-z"});
-  for (size_t i=0;i<flags.size();) {
-    auto end=flags.find('\0',i);
-    require(flags[i]=='H' && end!=flags.npos, "Hidden or sparse index entries require external checkout");
-    i=end+1;
-  }
+  visible_index(s);
   safe_checkout_tree(s,r.head_oid);
   safe_checkout_tree(s,target);
 }
@@ -624,20 +641,24 @@ Args identity(const Request& q) {
   args.insert(args.end(),{"-c","user.name="+q.author_name,"-c","user.email="+q.author_email});
   return args;
 }
-void commit_selected(Session& s,const Request& q,Result& r,Args args) {
-  require(!fs::exists(s.repo.dir/"MERGE_HEAD") && q.paths.size()<=256 &&
-          std::none_of(r.entries.begin(),r.entries.end(),[](const StatusEntry& e){return e.conflicted();}),
-          "Commit the full index to finish a merge, or select up to 256 staged files");
+void commit_index(Session& s,const Request& q,Result& r,Args args) {
+  if (!q.paths.empty())
+    require(!fs::exists(s.repo.dir/"MERGE_HEAD") && q.paths.size()<=256 &&
+            std::none_of(r.entries.begin(),r.entries.end(),[](const StatusEntry& e){return e.conflicted();}),
+            "Commit the full index to finish a merge, or select up to 256 staged files");
   auto lock=s.repo.dir/"index.lock";
   s.revalidate();
   exclusive_file(lock,{});
   Temporary cleanup{lock};
-  // Keep the real index byte-for-byte. Git builds the chosen tree in its lock file
-  // while ordinary Git writers are excluded by that same lock.
-  fs::copy_file(s.repo.dir/"index",lock,fs::copy_options::overwrite_existing);
+  // Keep the real index byte-for-byte. Ordinary Git writers are excluded by
+  // its lock while Git commits either the copied index or the selected entries.
+  const auto index=s.repo.dir/"index";
+  const bool existing=fs::exists(index);
+  if (existing) fs::copy_file(index,lock,fs::copy_options::overwrite_existing);
   Session partial=s;
   partial.env["GIT_INDEX_FILE"]=lock.u8string();
-  partial.run({"read-tree",r.head_oid.empty() ? "--empty" : r.head_oid});
+  if (!q.paths.empty() || !existing)
+    partial.run({"read-tree",r.head_oid.empty() ? "--empty" : r.head_oid});
   for (const auto& path:q.paths) {
     checked_file(s.repo,path);
     auto entry=std::find_if(r.entries.begin(),r.entries.end(),[&](const StatusEntry& e){return e.path==path;});
@@ -660,8 +681,120 @@ void commit_selected(Session& s,const Request& q,Result& r,Args args) {
   checked_index(partial);
   r.text=partial.run(std::move(args));
 }
+void commit_working(Session& s,const Request& q,Result& r,Args args) {
+  require(!q.paths.empty() && !fs::exists(s.repo.dir/"MERGE_HEAD"),
+          "Review changed files before committing");
+  visible_index(s);
+  std::set<std::string> eligible;
+  for (const auto& e:r.entries) {
+    require(!e.conflicted() && (e.index==' ' || e.index=='?'), "Review staged files first");
+    eligible.insert(e.path);
+  }
+  for (const auto& path:q.paths) {
+    require(eligible.erase(path)==1,"Select each changed file only once");
+    checked_file(s.repo,path);
+  }
+  // A failed add or commit must leave the artist's index untouched.
+  auto lock=s.repo.dir/"index.lock";
+  s.revalidate();
+  exclusive_file(lock,{});
+  Temporary cleanup{lock};
+  Session staged=s;
+  staged.env["GIT_INDEX_FILE"]=lock.u8string();
+  staged.run({"read-tree",r.head_oid.empty() ? "--empty" : r.head_oid});
+  for (size_t first=0;first<q.paths.size();) {
+    Args batch{"add","--"};
+    size_t bytes=0;
+    while (first<q.paths.size() && bytes<12000) {
+      bytes+=q.paths[first].size()+3;
+      batch.push_back(q.paths[first++]);
+    }
+    staged.run(std::move(batch));
+  }
+  checked_index(staged);
+  Result current;
+  status(s,current);
+  if (current.snapshot!=q.snapshot) {
+    r.stale=true;
+    throw std::runtime_error("Files changed while preparing the commit. Review again.");
+  }
+  r.text=staged.run(std::move(args));
+  cleanup.path.clear();
+  try {
+    replace_file(lock,s.repo.dir/"index");
+  } catch (const std::exception&) {
+    r.error="Commit saved. Index replacement failed. Inspect index.lock in Git before continuing.";
+  }
+}
+
+void workspace(Session& s,const Request& q,Result& r) {
+  require(q.confirmed && q.editor_ready && branch_name(r.branch) && !r.head_oid.empty() &&
+          !fs::exists(s.repo.dir/"MERGE_HEAD"),"Save the scene and confirm a committed, named branch");
+  visible_index(s);
+  require(!fs::exists(s.repo.common/"info"/"attributes"), "Repository attributes require external checkout");
+  auto ref="refs/blendity/workspaces/"+net::sha256(r.branch);
+  auto saved=s.call({"rev-parse","--verify","--quiet",ref});
+  auto id=line(saved.out);
+  bool saving=q.operation==Op::SaveWorkspace;
+  if (saving) {
+    require(saved.exit_code==1 && !r.entries.empty(),"Restore the previous snapshot first or make changes");
+    for (const auto& e:r.entries) {
+      require(!e.conflicted(),"Resolve conflicts before saving a workspace");
+      for (const auto& part:fs::u8path(e.path)) {
+        auto name=part.u8string();
+        std::transform(name.begin(),name.end(),name.begin(),[](unsigned char c){return char(std::tolower(c));});
+        require(!recovery_path(name) && name!=".gitattributes" && name!=".gitmodules",
+                "Exclude recovery data and handle attributes or submodules before saving a workspace");
+      }
+    }
+  } else {
+    require(saved.exit_code==0 && oid(id) && r.entries.empty(),"Return to a clean branch with a saved workspace");
+    safe_checkout_tree(s,id);
+    safe_checkout_tree(s,id+"^1");
+    safe_checkout_tree(s,id+"^2");
+    safe_checkout_tree(s,id+"^3");
+  }
+  safe_checkout_tree(s,r.head_oid);
+  Result current;
+  status(s,current);
+  require(current.snapshot==q.snapshot,"Workspace changed. Refresh and review again.");
+  if (saving) {
+    auto message="Blendity workspace "+r.branch;
+    auto args=identity(q);
+    args.insert(args.end(),{"--no-literal-pathspecs","stash","push","--include-untracked",
+                            "-m",message,"--",exclude_recovery});
+    s.run(std::move(args));
+    // Keep the ordinary stash for independent recovery even after a successful restore.
+    id=line(s.run({"rev-parse","--verify","refs/stash"}));
+    require(oid(id) && line(s.run({"rev-parse",id+"^1"}))==r.head_oid &&
+            line(s.run({"log","-1","--format=%s",id}))=="On "+r.branch+": "+message,
+            "Verify the new stash in Git before switching branches");
+    s.run({"update-ref",ref,id,std::string(40,'0')});
+    Result after;
+    status(s,after);
+    require(after.entries.empty(),"Snapshot saved in Git. Review remaining files before switching.");
+    r.text="Workspace saved on "+r.branch;
+  } else {
+    auto applied=s.call({"-c","merge.default=binary","stash","apply","--index",id});
+    require(applied.exit_code==0,"Restore stopped. Snapshot retained. Review conflicts before retrying.");
+    s.run({"update-ref","-d",ref,id});
+    r.text="Workspace restored. A backup remains in Git stash.";
+  }
+}
+
 void perform(Session& s, const Request& q, Result& r) {
   if (q.operation == Op::Status) return;
+  if (q.operation == Op::Inventory) {
+    auto raw=s.run({"ls-files","--others","--ignored","--exclude-standard","-z"});
+    raw+=s.run({"ls-files","--cached","--ignored","--exclude-standard","-z"});
+    for (size_t p=0;p<raw.size();) {
+      auto end=raw.find('\0',p);
+      require(end!=raw.npos && end>p, "Incomplete ignored path list");
+      r.ignored_paths.push_back(raw.substr(p,end-p));
+      p=end+1;
+    }
+    return;
+  }
   if (writer(q.operation) && (q.snapshot.empty() || q.snapshot != r.snapshot)) {
     r.stale = true;
     throw std::runtime_error("Project changed. Refresh and review before retrying.");
@@ -693,6 +826,39 @@ void perform(Session& s, const Request& q, Result& r) {
     }
     case Op::Diff:
       checked_file(s.repo,q.path);
+      if (!q.paths.empty()) {
+        constexpr size_t limit = 8 * 1024 * 1024;
+        auto blob = [&](Version& v, const std::string& rev) {
+          auto resolved = s.call({"rev-parse","--verify","--quiet",rev});
+          if (resolved.exit_code) return;
+          v.oid = line(resolved.out);
+          if (!oid(v.oid) || line(s.run({"cat-file","-t",v.oid})) != "blob") return;
+          v.present = true;
+          v.size = std::stoull(line(s.run({"cat-file","-s",v.oid})));
+          v.metadata_only = v.size > limit;
+          if (!v.metadata_only) {
+            v.bytes = s.run({"cat-file","blob",v.oid});
+            require(v.bytes.size() == v.size, "Incomplete preview");
+          }
+        };
+        if (q.staged) {
+          if (!r.head_oid.empty()) blob(r.local,r.head_oid + ":" + q.path);
+          blob(r.incoming,":" + q.path);
+        } else {
+          blob(r.local,":" + q.path);
+          const auto file = s.repo.root / fs::u8path(q.path);
+          if (fs::is_regular_file(file)) {
+            r.incoming.present = true;
+            r.incoming.size = fs::file_size(file);
+            r.incoming.metadata_only = r.incoming.size > limit;
+            if (!r.incoming.metadata_only) r.incoming.bytes = read(file,limit);
+          }
+        }
+        if (r.local.metadata_only || r.incoming.metadata_only) {
+          r.text = "File exceeds the visual preview limit.";
+          return;
+        }
+      }
       args = {"diff","--no-ext-diff","--no-textconv","--ignore-submodules=all"};
       if (q.staged) args.push_back("--cached");
       args.insert(args.end(),{"--",q.path}); break;
@@ -712,10 +878,15 @@ void perform(Session& s, const Request& q, Result& r) {
     case Op::Commit:
       require(!q.message.empty() && q.message.find('\0') == q.message.npos, "Enter a commit message");
       args=identity(q);
-      args.insert(args.end(),{"commit","--no-gpg-sign","--no-verify",
+      args.insert(args.end(),{"-c","core.abbrev=40","commit","--no-gpg-sign","--no-verify",
                               "--cleanup=verbatim","-m",q.message});
-      if (!q.paths.empty()) { commit_selected(s,q,r,std::move(args)); return; }
-      break;
+      if (q.auto_stage) commit_working(s,q,r,std::move(args));
+      else commit_index(s,q,r,std::move(args));
+      return;
+    case Op::SaveWorkspace:
+    case Op::RestoreWorkspace:
+      workspace(s,q,r);
+      return;
     case Op::CreateBranch:
       require(branch_name(q.branch), "Invalid branch name");
       args = {"branch","--no-track",q.branch,"HEAD"}; break;
@@ -729,6 +900,9 @@ void perform(Session& s, const Request& q, Result& r) {
       auto ref="refs/heads/"+r.branch;
       if (q.operation == Op::Push) {
         require(q.confirmed, "Confirm the branch and GitHub push destination");
+        if (!q.expected_head.empty())
+          require(q.expected_head==r.head_oid && q.branch==r.branch && q.origin_url==r.origin_url,
+                  "Push target changed. Review the branch and destination again.");
         args.insert(args.end(),{"push","--no-verify","--recurse-submodules=no","--",r.origin_url,r.head_oid+":"+ref});
       } else {
         args.insert(args.end(),{"fetch","--no-tags","--no-recurse-submodules","--",r.origin_url,
@@ -766,7 +940,17 @@ void perform(Session& s, const Request& q, Result& r) {
       }
       break;
     }
-    case Op::ConflictVersions: versions(s,q,r); return;
+    case Op::ConflictVersions: {
+      versions(s,q,r);
+      Result current;
+      status(s,current);
+      if (current.snapshot!=r.snapshot) {
+        r.base=r.local=r.incoming={};
+        r.stale=true;
+        throw std::runtime_error("Conflict versions changed. Refresh before reviewing them.");
+      }
+      return;
+    }
     case Op::Resolve: resolve(s,q,r); return;
     default: throw std::runtime_error("This operation requires external Git until its safety checks are verified");
   }
@@ -819,6 +1003,25 @@ Result execute(const Request& q, const std::atomic<bool>* cancel, Runner runner)
         status(s,r);
         if (q.operation == Op::PreviewSetup || q.operation == Op::ApplySetup) setup(s,q,r);
         else perform(s,q,r);
+        if (q.operation==Op::Commit) {
+          // The commit succeeded. An interrupted refresh must never trigger another commit.
+          const auto actual=committed_oid(r);
+          r.head_oid.clear();
+          r.snapshot.clear();
+          if (!r.error.empty()) { r.ok=true; return r; }
+          try {
+            Result refreshed;
+            if (!actual.empty()) status(s,refreshed);
+            if (!actual.empty() && refreshed.head_oid==actual && refreshed.branch==r.branch) {
+              r.head_oid=actual;
+              r.snapshot=refreshed.snapshot;
+            } else {
+              r.error="Commit saved. Could not verify the current branch points to that commit.";
+            }
+          } catch (const std::exception&) {
+            r.error="Commit saved. Refresh to inspect the committed revision.";
+          }
+        }
       }
     }
     r.ok = true;
