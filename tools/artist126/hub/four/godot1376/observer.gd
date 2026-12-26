@@ -4,6 +4,7 @@ extends "res://addons/room/probe.gd"
 
 var phases: Array = ["initial", "changed", "reconnect", "deleted", "saved"]
 var reconnect_at := 0
+var save_started := false
 var token := OS.get_environment("ROOM126_TOKEN")
 
 
@@ -22,6 +23,8 @@ func fail(reason: String) -> void:
 
 
 func _process(_delta: float) -> void:
+	if save_started:
+		return
 	if FileAccess.file_exists(trial.path_join("abort")):
 		fail("Hub abort")
 		return
@@ -113,9 +116,13 @@ func _process(_delta: float) -> void:
 				matched = true
 		if not matched:
 			return
-	if phase == "saved" and EditorInterface.save_scene() != OK:
-		fail("Save failed")
-		return
+	if phase == "saved":
+		# Saving pumps editor frames. This final request must never be retried.
+		save_started = true
+		set_process(false)
+		if EditorInterface.save_scene() != OK:
+			fail("Save failed")
+			return
 	finish(phase, report)
 
 
