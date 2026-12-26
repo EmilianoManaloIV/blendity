@@ -559,19 +559,35 @@ static void livelink_tests() {
     link->set_interval_for_test(0);
     net::LineClient a, b;
     CHECK(a.connect(link->port()));
-    until(ed, a, "sync_end");
+    CHECK(count_of(until(ed, a, "sync_end"), "sync_end") == 1);
     CHECK(b.connect(link->port()));
-    until(ed, b, "sync_end");
+    CHECK(count_of(until(ed, b, "sync_end"), "sync_end") == 1);
     drain(ed, a);
     drain(ed, b);
     std::vector<std::string> la, lb;
+    /* Each sender may coalesce unsent edits independently. Read both copies before reusing
+     * either key so exact stream equality does not depend on which sender ran first (1348). */
+    auto receive_edit = [&](net::LineClient &client, std::vector<std::string> &lines, int y, float roughness) {
+      const auto ms = until(ed, client, "transform");
+      for (const Message &m : ms) lines.push_back(m.line);
+      CHECK(ms.size() == 2);
+      if (ms.size() != 2) return;
+      CHECK(ms[0].type() == "material");
+      CHECK_NEAR(ms[0].j["gltf"]["pbrMetallicRoughness"]["roughnessFactor"].number(-1), roughness, 1e-6);
+      CHECK(ms[1].type() == "transform" && ms[1].j["id"].number() == (double)g->id);
+      CHECK(ms[1].j["position"][1].number() == y);
+    };
+    Material &mat = *g->mesh_renderer()->materials[0];
     for (int i = 0; i < 5; i++) {
-      g->set_local_position(Vec3(0, (float)i, 0));
-      g->mesh_renderer()->materials[0]->roughness = 0.1f * i;
-      ed.step_frame_headless();
+      g->set_local_position(Vec3(0, (float)(i + 1), 0));
+      mat.roughness = 0.1f * i;
+      mat.touch();
+      receive_edit(a, la, i + 1, mat.roughness);
+      receive_edit(b, lb, i + 1, mat.roughness);
     }
     for (const Message &m : drain(ed, a)) la.push_back(m.line);
     for (const Message &m : drain(ed, b, 0)) lb.push_back(m.line);
+    CHECK(la.size() == 10 && lb.size() == 10);
     CHECK(!la.empty() && la == lb);
     /* A big mesh, and a client that leaves while it goes out. */
     ed.command("create Sphere");
