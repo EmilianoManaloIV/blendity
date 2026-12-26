@@ -141,3 +141,13 @@ Select a linked object and expand **Object Properties → Blendity Volume Groups
 
 Saving the .blend keeps the last received metadata offline. A new sync replaces it, including when connecting to an older sender without groups. Removal or loss of an owner retires the affected group across linked objects. Blender does not run gameplay, open profile assets or create physics from these records. Run `vg124_test.py` with Python for protocol checks or with factory background Blender for save and reopen coverage.
 To bound memory use, the bridge rejects a group if copying its shared settings across its owners would exceed 16 MiB. The console reports rejected groups.
+
+## Paired project sync (1.2.6)
+
+Disconnect first. In the Blendity sidebar, paste the project/branch/scene code displayed by Blendity into **Project pairing** and choose **Connect**. Use a trusted local sender. This is a scope check, not authentication. Pairing disables automatic discovery connections. Clear the field to return to legacy delivery. The paired collection is separate, so hide any older mirror when comparing.
+
+A cyan wire overlay or a small PNG swatch shows the latest preview in the viewport. The last complete mesh and material stay in the scene until the replacement arrives. Save the file to retain the paired inventory and revision history. Paired mode uses editable glTF material fallback with PNG maps, including alpha. Shared or ambiguous map routes need sender fallback. It does not offer HDR, negotiated effect baking, bulk extensions or reverse deletion.
+
+When a linked object is missing, **Restore** reconnects to request the current source snapshot. **Unlink** stops following that owner. Automatic restore needs a current inventory naming the source object. Two-way mode keeps these protected choices. Review any source deletion separately in Blendity. A scoped source deletion hides the owned object for an explicit restore. Absence from a snapshot never authorizes removal. No purge runs here. Use the blendity_override custom property on a linked object before local edits you want to retain.
+
+Use the legacy connection for animation, rigs, LOD children, colliders, lighting and scene look. Those handlers can affect data outside the paired mesh and material inventory. A source Undo after reconnect requires the sender to issue an explicit restore for a previously archived owner.
