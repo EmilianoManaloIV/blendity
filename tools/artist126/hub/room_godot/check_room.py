@@ -117,7 +117,7 @@ def geometry(manifest, key, surfaces, stage, strict):
                     "wrong ceiling UV projection")
 
 
-def inventory(report, stage):
+def owned_nodes(report, stage):
     rows = report["nodes"]
     nodes = {n["instance"]: n for n in rows}
     require(len(nodes) == len(rows) and all(n["owned"] is True for n in rows), "duplicate or unowned node")
@@ -135,10 +135,15 @@ def inventory(report, stage):
     require(links.keys() == parents.keys() and all(nodes[links[k]]["parent"] == links.get(v, root)
                                                  for k, v in parents.items()), "wrong fixture hierarchy")
     require(all(nodes[links[k]]["kind"] == "MeshInstance3D" for k in ("10", "20", "30")), "wrong mesh node")
+    return nodes
+
+
+def inventory(report, stage):
+    nodes = owned_nodes(report, stage)
     family = set(report["family"])
     if stage < 2:
-        require(links["12"] in family, "untracked stairs")
-        for n in rows:
+        require(report["links"]["12"] in family, "untracked stairs")
+        for n in report["nodes"]:
             if n["parent"] in family:
                 require(n["instance"] in family, "untracked helper")
     else:
@@ -182,3 +187,29 @@ def check(manifest, receipt, reports, strict=False):
                 "geometry or slots changed on reconnect")
         survivors = [s for s in surfaces if key != "10" or s["slot"] != 4]
         require(survivors == final["meshes"][key], "surviving surfaces changed")
+
+
+def hierarchy(report):
+    # walk() emits parents first. Replace process-local IDs with preorder indices.
+    indices = {report["scene"]: -1}
+    rows = []
+    for index, node in enumerate(report["nodes"]):
+        require(node["parent"] in indices and node["instance"] not in indices, "invalid node tree")
+        rows.append((indices[node["parent"]], node["id"], node["name"], node["kind"], node["pair"]))
+        indices[node["instance"]] = index
+    return rows
+
+
+def check_reopen(receipt, final, pid, offline):
+    previous = {receipt["pid"], *(conn["sender"] for conn in receipt["connections"])}
+    require(type(pid) is int and pid > 0 and pid not in previous and offline.get("pid") == pid
+            and offline["run"] == receipt["run"] and offline["editor"] is True
+            and offline["offline"] is True, "wrong offline editor")
+    # No tracked live instance IDs can be tested in the fresh editor.
+    owned_nodes(offline, 2)
+    require(offline["title"] == final["title"] and hierarchy(offline) == hierarchy(final),
+            "saved hierarchy or owner changed")
+    require(offline["meshes"].keys() == final["meshes"].keys(), "saved mesh owners changed")
+    for key, surfaces in final["meshes"].items():
+        expected = [dict(s, uv=s["uv"][0], uv2=s["uv2"][0]) for s in surfaces]
+        require(offline["meshes"][key] == expected, f"saved surfaces changed for owner {key}")
