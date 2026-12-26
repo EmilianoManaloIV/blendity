@@ -25,7 +25,12 @@ struct Panel {
       git::Result r;
       r.ok = r.has_repository = true;
       r.snapshot = "reviewed-index";
+      r.checkout_snapshot = std::string(64, 'c');
       r.branch = "topic";
+      if (q.operation == git::Operation::PreviewBranch) {
+        r.head_oid = r.branch_target_oid = std::string(40, 'a');
+        return r;
+      }
       r.origin_url = repo;
       r.entries = {{' ', 'M', "Assets/Scene A"}, {'M', ' ', "Assets/Already staged"},
                    {'U', 'D', "Assets/conflict.scene"}};
@@ -504,6 +509,7 @@ void run_version_control_tests() {
     Panel p;
     auto &s = p.state();
     s.head_oid = std::string(40, 'a');
+    p.ed.prefs_for_test(fs::join(test_dir(), "vc-create-prefs.txt"));
     s.branches = {{"lighting", s.head_oid, "", false, false, true}};
     if (!p.click("Git  topic") || !p.click("Switch to lighting")) return;
     CHECK(!s.pending);
@@ -520,5 +526,189 @@ void run_version_control_tests() {
     if (!p.click("Confirm operation")) return;
     const auto *created = p.last(git::Operation::CreateBranch);
     CHECK(created && created->confirmed && created->branch == "art/night" && !p.last(git::Operation::SwitchBranch));
+  });
+
+  test("1224: review eligible changes without staging and cancel safely", [] {
+    Panel p;
+    auto normal = p.state().git_execute;
+    p.state().git_execute = [&](const git::Request &q, const std::atomic<bool> *cancel) {
+      auto r = normal(q, cancel);
+      r.entries = {{' ', 'M', "wall.obj"}, {'?', '?', "lamp.png"}};
+      return r;
+    };
+    if (!p.click("Refresh status") || !p.click("??  lamp.png") || !p.click("Exclude from commit")) return;
+    p.state().message = "Wall";
+    p.settle();
+    if (!p.click("Review commit")) return;
+    CHECK(p.state().pending && p.state().pending->auto_stage &&
+          p.state().pending->paths == std::vector<std::string>{"wall.obj"});
+    if (!p.click("Cancel confirmation")) return;
+    CHECK(!p.last(git::Operation::Commit) && !p.last(git::Operation::Stage));
+  });
+  test("1225: changed conflict stages invalidate displayed choices", [] {
+    Panel p;
+    auto normal = p.state().git_execute;
+    p.state().git_execute = [&](const git::Request &q, const std::atomic<bool> *cancel) {
+      auto r = normal(q, cancel);
+      if (q.operation == git::Operation::ConflictVersions) r.snapshot = "different";
+      return r;
+    };
+    if (!p.click("UD  Assets/conflict.scene") || !p.click("Compare conflict")) return;
+    Recti row;
+    CHECK(!p.ed.button_rect_for_test("Use incoming", row));
+    CHECK(!p.last(git::Operation::Resolve));
+  });
+
+  test("1225: finish a pending merge after keeping the local version", [] {
+    Panel p;
+    auto normal = p.state().git_execute;
+    p.state().git_execute = [&](const git::Request &q, const std::atomic<bool> *cancel) {
+      auto r = normal(q, cancel);
+      r.entries.clear();
+      r.merge_pending = true;
+      return r;
+    };
+    if (!p.click("Refresh status")) return;
+    p.state().message = "Keep local pixels";
+    p.settle();
+    if (!p.click("Finish merge")) return;
+    CHECK(p.state().pending && !p.state().pending->auto_stage && p.state().pending->paths.empty());
+    if (!p.click("Cancel confirmation")) return;
+    CHECK(!p.last(git::Operation::Commit));
+  });
+
+  test("1269: saving and restoring branch work each require confirmation and a separate sync", [] {
+    Panel p;
+    auto &s = p.state();
+    p.ed.prefs_for_test(fs::join(test_dir(), "vc-workspace-prefs.txt"));
+    const auto marker = p.ed.prefs_path_for_test() + ".branch-review";
+    bool saved = false;
+    s.git_execute = [&, normal = s.git_execute](const git::Request &q, const std::atomic<bool> *cancel) {
+      auto r = normal(q, cancel);
+      if (q.operation == git::Operation::SaveWorkspace) saved = true;
+      if (q.operation == git::Operation::RestoreWorkspace) saved = false;
+      r.head_oid = std::string(40, 'a');
+      r.snapshot = saved ? "clean" : "work";
+      r.checkout_snapshot = std::string(64, saved ? 'a' : 'b');
+      r.entries.clear();
+      if (!saved) r.entries = {{'?', '?', "new.obj"}, {' ', 'M', "wall.obj"}, {' ', 'D', "old.obj"}};
+      return r;
+    };
+    if (!p.click("Refresh status") || !p.click("Branches and sync") ||
+        !p.click("Save work with branch") || !p.click("Cancel confirmation")) return;
+    CHECK(!p.last(git::Operation::SaveWorkspace) && !fs::exists(marker));
+    if (!p.click("Save work with branch") || !p.click("Confirm operation")) return;
+    const auto save = p.last(git::Operation::SaveWorkspace);
+    CHECK(save && save->confirmed && save->editor_ready && save->branch == "topic" &&
+          save->root == std::filesystem::u8path(s.root) && save->snapshot == "work");
+    std::string review;
+    CHECK(fs::read_file(marker, review));
+    CHECK(review.find("old.obj") != review.npos && review.find("wall.obj") != review.npos &&
+          review.find("new.obj") != review.npos);
+    Recti row;
+    CHECK(p.ed.button_rect_for_test("Choose branch while paused", row));
+    CHECK(!p.ed.button_rect_for_test("Restore branch work", row));
+    if (!p.click("Sync branch changes") || !p.click("Restore branch work")) return;
+    CHECK(!p.last(git::Operation::RestoreWorkspace) && !fs::exists(marker));
+    if (!p.click("Confirm operation")) return;
+    const auto restore = p.last(git::Operation::RestoreWorkspace);
+    CHECK(restore && restore->confirmed && restore->editor_ready && restore->branch == "topic" &&
+          restore->root == std::filesystem::u8path(s.root) && restore->snapshot == "clean");
+    CHECK(s.branch_preview.delta.additions == std::vector<std::string>{"new.obj"});
+    CHECK(s.branch_preview.delta.changes == std::vector<std::string>{"wall.obj"});
+    CHECK(s.branch_preview.delta.deletions == std::vector<std::string>{"old.obj"});
+    if (!p.click("Sync branch changes")) return;
+    CHECK(p.ed.button_rect_for_test("Save work with branch", row) && !fs::exists(marker));
+    for (auto op : {git::Operation::SaveWorkspace, git::Operation::RestoreWorkspace})
+      CHECK(std::count_if(p.git_calls.begin(), p.git_calls.end(),
+                          [op](const auto &q) { return q.operation == op; }) == 1);
+  });
+
+  test("1269: a moved merge target keeps Live Link paused until the original checkout is reviewed", [] {
+    Panel p;
+    p.ed.prefs_for_test(fs::join(test_dir(), "vc-merge-prefs.txt"));
+    const auto main_thread = std::this_thread::get_id();
+    bool preview_on_worker = false;
+    p.state().git_execute = [&, normal = p.state().git_execute](const git::Request &q, const std::atomic<bool> *cancel) {
+      auto r = normal(q, cancel);
+      r.entries.clear();
+      r.head_oid = std::string(40, 'a');
+      if (q.operation == git::Operation::PreviewBranch) {
+        preview_on_worker = std::this_thread::get_id() != main_thread;
+        r.branch_target_oid = std::string(40, 'b');
+      }
+      if (q.operation == git::Operation::MergeBranch) {
+        r.ok = false;
+        r.stale = true;
+        r.error = "Branch target moved";
+      }
+      return r;
+    };
+    if (!p.click("Refresh status") || !p.click("Branches and sync") ||
+        !p.type("Local branch to merge", "lighting") || !p.click("Merge local branch")) return;
+    const auto preview = p.last(git::Operation::PreviewBranch);
+    CHECK(preview_on_worker && preview && preview->branch_action == git::Operation::MergeBranch &&
+          preview->branch == "lighting" && !p.last(git::Operation::MergeBranch));
+    if (!p.click("Confirm operation")) return;
+    const auto merge = p.last(git::Operation::MergeBranch);
+    CHECK(merge && merge->confirmed && merge->expected_branch_tip == std::string(40, 'b'));
+    Recti row;
+    CHECK(!p.ed.button_rect_for_test("Sync branch changes", row));
+    if (!p.click("Resume restored branch")) return;
+    CHECK(p.ed.button_rect_for_test("Merge local branch", row));
+  });
+
+  test("1269: set aside work and switch branches under one Live Link pause across editors", [] {
+    Panel p;
+    auto &s = p.state();
+    const auto prefs = fs::join(test_dir(), "vc-paused-switch-prefs.txt");
+    p.ed.prefs_for_test(prefs);
+    const auto marker = prefs + ".branch-review";
+    const std::string source(40, 'a'), target(40, 'b');
+    bool saved = false, switched = false;
+    s.git_execute = [&, normal = s.git_execute](const git::Request &q, const std::atomic<bool> *cancel) {
+      auto r = normal(q, cancel);
+      if (q.operation == git::Operation::SaveWorkspace) saved = true;
+      if (q.operation == git::Operation::SwitchBranch) switched = true;
+      r.head_oid = switched ? target : source;
+      r.branch = switched ? "lighting" : "topic";
+      r.snapshot = switched ? "switched" : saved ? "clean" : "work";
+      r.checkout_snapshot = std::string(64, switched ? 'c' : saved ? 'b' : 'a');
+      r.entries.clear();
+      if (!saved) r.entries = {{' ', 'M', "unfinished.obj"}};
+      r.branches = {{"lighting", target, "", false, switched, !switched}};
+      if (q.operation == git::Operation::PreviewBranch || q.operation == git::Operation::BranchDelta) {
+        r.branch_target_oid = target;
+        constexpr char files[] = "M\0lighting.scene\0";
+        r.text.assign(files, sizeof(files) - 1);
+      }
+      return r;
+    };
+    if (!p.click("Refresh status") || !p.click("Branches and sync") ||
+        !p.click("Save work with branch") || !p.click("Confirm operation")) return;
+    CHECK(fs::exists(marker));
+    if (!p.click("Choose branch while paused") || !p.click("Switch to lighting")) return;
+    CHECK(s.pending && s.pending->expected_branch_tip == target && !p.last(git::Operation::SwitchBranch));
+    if (!p.click("Confirm operation")) return;
+    const auto checkout = p.last(git::Operation::SwitchBranch);
+    CHECK(checkout && checkout->confirmed && checkout->snapshot == "clean" && checkout->branch == "lighting");
+    const auto delta = p.last(git::Operation::BranchDelta);
+    CHECK(delta && delta->expected_head == source && delta->snapshot == "switched");
+    CHECK(s.branch_preview.delta.changes == std::vector<std::string>{"lighting.scene"});
+    std::string review;
+    CHECK(fs::read_file(marker, review));
+    if (review.empty()) return;
+    CHECK(review.find("unfinished.obj") != review.npos && review.find(target) != review.npos);
+    {
+      auto second = std::make_unique<Editor>();
+      second->init_headless(800, 600);
+      second->prefs_for_test(prefs);
+      second->command("livelink start 0");
+      CHECK(!second->livelink_for_test());
+      CHECK(second->version_control_for_test().notice.find("Review the saved checkout") != std::string::npos);
+    }
+    CHECK(fs::exists(marker));
+    if (!p.click("Sync branch changes")) return;
+    CHECK(!fs::exists(marker) && s.branch == "lighting" && !p.last(git::Operation::RestoreWorkspace));
   });
 }

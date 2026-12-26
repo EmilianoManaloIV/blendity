@@ -340,6 +340,12 @@ void Editor::clear_livelink_session_ui() {
 }
 
 bool Editor::livelink_start(int port) {
+  // Explicit starts (including headless commands) can skip startup preferences.
+  restore_branch_review();
+  if (branch_gate_.state() != artist126::branch::State::Live) {
+    livelink_error_ = "Review the branch in Version Control before restarting Live Link.";
+    return false;
+  }
   clear_livelink_session_ui();
   livelink_names_.clear();
   livelink_connections_ = 0;
@@ -376,6 +382,8 @@ void Editor::livelink_stop() {
 
 /* At start: on unless the preference is off; a check or a test only when asked (BLENDITY_LIVELINK_AUTOSTART=1). */
 void Editor::livelink_autostart() {
+  restore_branch_review();
+  if (branch_ticket_) return;
   const char *env = std::getenv("BLENDITY_LIVELINK_AUTOSTART");
   const bool asked = env && std::atoi(env) != 0;
   if (headless_ && !asked) return;
@@ -498,6 +506,7 @@ void Editor::poll_linked_bake() {
 void Editor::livelink_tick() {
   bridge_job_poll();  // (task 0278)
   blend_job_poll();   // (round 374)
+  if (branch_gate_.state() != artist126::branch::State::Live) return;
   if (livelink_ && livelink_->running() && scene_) poll_snapshot_inbox(false);
   if (livelink_ && scene_) livelink_->set_light_volume_bakes(&light_volume_bakes_, lv_bake_gen_);  // (round 398)
   if (!livelink_ || !scene_ || !livelink_->running()) return;

@@ -75,6 +75,7 @@
 #include "ui.h"
 #include "artist126/interface/a126_interface_access.h"
 #include "livelink.h"
+#include "artist126/branch/a126_branch_barrier.h"
 #include "ll125/ll125_workspace.h"
 #include "artist126/lighting/a126_lighting_timing.h"
 #if __has_include("ll125/ll125_compare_ui.h")
@@ -2587,8 +2588,8 @@ class Editor {
   void frame(std::vector<platform::Event> &events);
   void process_events(std::vector<platform::Event> &events);
   void draw_menubar(const Recti &r);
-  void draw_toolbar(const Recti &r);
-  void draw_statusbar(const Recti &r);
+  bool draw_toolbar(const Recti &r);
+  void draw_statusbar(const Recti &r, bool branch_fallback);
   void handle_shortcuts();
   void handle_drop();
   bool wants_continuous_redraw() const;
@@ -5590,6 +5591,19 @@ class Editor {
   std::string pending_label_;
 
   /* ---- Live Link (task 0172) ---- */
+  artist126::branch::Barrier branch_gate_;
+  artist126::branch::Ticket branch_ticket_ = 0;
+  struct BranchReview {
+    std::string root, before, step_before, source, target, expected;
+    bool restart = false, workspace = false, saving = false, scene_required = false;
+    int port = 0;
+    artist126::branch::AssetDelta saved;
+  };
+  BranchReview branch_review_;
+  size_t branch_saved_page_ = 0;
+  bool write_branch_review(const BranchReview &review, bool continuing);
+  void restore_branch_review();
+  bool clear_branch_review();
   std::unique_ptr<livelink::Link> livelink_;
   ll125::Workspace livelink_workspace_;
   artist126::lighting::BakeQueue linked_bakes_;
@@ -8259,8 +8273,11 @@ class Editor {
   /* The History window and the unsaved-changes prompt (task 0254, editor/history_window.cpp). */
   std::shared_ptr<VersionControlState> version_control_;
   VersionControlState &version_control_state();
-  int draw_branch_status(const Recti &r);
-  void draw_branch_picker(const Recti &r, const std::function<void(project_git::Operation, const std::string &, bool)> &review);
+  int draw_branch_status(const Recti &r, bool toolbar);
+  void refresh_branch_picker();
+  void review_picker_branch(project_git::Operation op, const std::string &name, bool remote);
+  void draw_branch_picker(const Recti &r, const std::function<void(project_git::Operation, const std::string &, bool)> &review,
+                          const std::function<void()> &back = {});
   void open_version_control_clone();
   void draw_version_control(const Recti &r);
   void draw_version_control_git(const Recti &r);

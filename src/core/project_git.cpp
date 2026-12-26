@@ -369,7 +369,9 @@ void status(Session& s, Result& result) {
     require(file.eof() && !file.bad(),"Could not read changed file");
     stamp+=net::sha256(chunks);
   }
-  if (fs::exists(s.repo.dir / "MERGE_HEAD")) stamp += read(s.repo.dir / "MERGE_HEAD", 256);
+  result.merge_pending = fs::exists(s.repo.dir / "MERGE_HEAD");
+  if (result.merge_pending) stamp += read(s.repo.dir / "MERGE_HEAD", 256);
+  result.checkout_snapshot = net::sha256(stamp);
   auto refs = s.run({"for-each-ref","--format=%(refname) %(objectname) %(upstream) %(symref)",
                      "refs/heads","refs/remotes/origin","refs/blendity/workspaces"});
   inventory(refs,result,s.repo.maps_origin && !result.origin_url.empty());
@@ -382,7 +384,8 @@ bool branch_name(const std::string& b) {
 }
 bool writer(Op op) {
   return op != Op::Inventory && op != Op::Status && op != Op::Diff && op != Op::History && op != Op::Branches &&
-         op != Op::ConflictVersions && op != Op::Manifest && op != Op::HistoryGraph && op != Op::PreviewSetup;
+         op != Op::ConflictVersions && op != Op::Manifest && op != Op::HistoryGraph && op != Op::PreviewSetup &&
+         op != Op::PreviewBranch && op != Op::BranchDelta;
 }
 void versions(Session& s, const Request& q, Result& r) {
   checked_file(s.repo,q.path);
@@ -463,7 +466,7 @@ void setup(Session& s, const Request& q, Result& r) {
   r.has_repository = true;
 }
 
-void history_graph(Session& s, Result& r) {
+void history_graph(Session& s, const Request& q, Result& r) {
   const Args head_args{"rev-parse","--verify","--quiet","HEAD"};
   const Args ref_args{"for-each-ref","--format=%(objectname) %(refname)","refs/heads","refs/remotes/origin"};
   const auto head = s.call(head_args);
@@ -471,6 +474,13 @@ void history_graph(Session& s, Result& r) {
   r.head_oid = line(head.out);
   require(r.head_oid.empty() || oid(r.head_oid), "Unsupported Git object format");
   auto raw_refs = s.run(ref_args);
+  r.history_anchor = net::sha256(r.head_oid + '\0' + raw_refs);
+  if ((!q.history_anchor.empty() && q.history_anchor != r.history_anchor) ||
+      (q.history_offset != 0 && q.history_anchor.empty())) {
+    r.stale = true;
+    throw std::runtime_error("History changed while loading. Refresh history to try again.");
+  }
+  require(q.history_offset <= 2147483647, "History offset exceeds Git's supported range");
   std::map<std::string, Args> refs;
   if (!r.head_oid.empty()) refs[r.head_oid].push_back("HEAD");
   std::istringstream rows(raw_refs);
@@ -483,7 +493,7 @@ void history_graph(Session& s, Result& r) {
     refs[row.substr(0,40)].push_back(row.substr(local ? 52 : 54));
   }
   if (refs.empty()) return;
-  Args args{"log","--topo-order","-65","--no-show-signature","--no-decorate","-z",
+  Args args{"log","--topo-order","--skip="+std::to_string(q.history_offset),"-61","--no-show-signature","--no-decorate","-z",
             "--format=tformat:%H%x00%P%x00%an%x00%aI%x00%s%x00%B"};
   for (const auto& ref : refs) args.push_back(ref.first);
   args.push_back("--");
@@ -496,7 +506,7 @@ void history_graph(Session& s, Result& r) {
     pos = end+1;
     return value;
   };
-  while (pos < data.size() && r.history.size() < 64) {
+  while (pos < data.size() && r.history.size() < 60) {
     HistoryCommit commit;
     commit.oid = field();
     require(oid(commit.oid), "Invalid history commit");
@@ -513,7 +523,7 @@ void history_graph(Session& s, Result& r) {
     if (auto found = refs.find(commit.oid); found != refs.end()) commit.refs = std::move(found->second);
     r.history.push_back(std::move(commit));
   }
-  r.history_limited |= pos < data.size();
+  r.history_more = pos < data.size();
   const auto current = s.call(head_args);
   if (current.exit_code != head.exit_code || current.out != head.out || s.run(ref_args) != raw_refs) {
     r.history.clear();
@@ -782,11 +792,103 @@ void workspace(Session& s,const Request& q,Result& r) {
   }
 }
 
+const BranchInfo& selected_branch(const Request& q, const Result& r, bool switching) {
+  const auto selected = std::find_if(r.branches.begin(), r.branches.end(), [&](const BranchInfo& b) {
+    return b.remote == q.remote_branch && b.name == q.branch && (!switching || b.selectable);
+  });
+  require(selected != r.branches.end(), "Select an available local or cached origin branch");
+  return *selected;
+}
+
+std::string merge_target(Session& s, const Request& q, const Result& r) {
+  require(!r.branch.empty(), "Switch to a named branch before merging");
+  auto destination = r.branch;
+  std::transform(destination.begin(), destination.end(), destination.begin(),
+                 [](unsigned char c) { return char(std::tolower(c)); });
+  require(destination != "main" && destination != "master",
+          "Merge to the protected branch through your normal Git review workflow");
+  const auto tip = selected_branch(q, r, false).oid;
+  const auto already_merged = s.call({"merge-base", "--is-ancestor", tip, r.head_oid});
+  require(already_merged.exit_code <= 1, "Cannot compare branch histories");
+  if (already_merged.exit_code == 0) return r.head_oid;
+  const auto fast_forward = s.call({"merge-base", "--is-ancestor", r.head_oid, tip});
+  require(fast_forward.exit_code <= 1, "Cannot compare branch histories");
+  require(fast_forward.exit_code == 0, "Branches have divergent history. Merge in Git and refresh Blendity.");
+  return tip;
+}
+
+std::string asset_delta(Session& s, const std::string& before, const std::string& after) {
+  if (before == after) return {};
+  return s.run({"diff", "--name-status", "-z", "--no-renames", "--no-ext-diff",
+                "--no-textconv", before, after, "--"});
+}
+
+void require_branch_tip(const Request& q, Result& r, const std::string& target) {
+  if (!q.expected_branch_tip.empty() && q.expected_branch_tip != target) {
+    r.stale = true;
+    throw std::runtime_error("Branch target moved. Refresh and review before retrying.");
+  }
+}
+
+void preview_branch(Session& s, const Request& q, Result& r) {
+  require(!r.head_oid.empty(), "Commit the project before reviewing branch actions");
+  auto target = r.head_oid;
+  if (q.branch_action == Op::CreateBranch) {
+    require(branch_name(q.branch), "Invalid branch name");
+    s.run({"check-ref-format", "refs/heads/"+q.branch});
+    for (const auto& b : r.branches) {
+      if (b.remote) continue;
+      require(b.name != q.branch && b.name.rfind(q.branch+"/", 0) != 0 &&
+              q.branch.rfind(b.name+"/", 0) != 0, "A local branch already uses this name");
+    }
+  } else {
+    require(r.entries.empty() && !fs::exists(s.repo.dir/"MERGE_HEAD"),
+            "Commit or set aside project changes before switching or merging");
+    if (q.branch_action == Op::SwitchBranch) target = selected_branch(q, r, true).oid;
+    else if (q.branch_action == Op::MergeBranch) target = merge_target(s, q, r);
+    else throw std::runtime_error("Invalid branch preview operation");
+  }
+  r.branch_target_oid = target;
+  r.text = asset_delta(s, r.head_oid, target);
+  Result current;
+  status(s, current);
+  if (r.snapshot != current.snapshot) {
+    r.stale = true;
+    throw std::runtime_error("Project changed while reviewing branch assets. Refresh and try again.");
+  }
+}
+
+void load_tracking(Session& s, Result& r) {
+  const auto data = s.run({"for-each-ref", "--format=%(refname) %(upstream:track,nobracket)",
+                           "refs/heads"});
+  std::map<std::string, std::pair<unsigned, unsigned>> counts;
+  std::istringstream rows(data);
+  for (std::string row; std::getline(rows, row);) {
+    const auto space = row.find(' ');
+    if (space == row.npos || space < 11) continue;
+    const auto track = std::string_view(row).substr(space + 1);
+    if (track == "gone") continue;
+    std::pair<unsigned, unsigned> pair{};
+    std::istringstream fields{std::string(track)};
+    for (std::string word; fields >> word;) {
+      if (word == "ahead") fields >> pair.first;
+      if (word == "behind") fields >> pair.second;
+    }
+    counts.emplace(row.substr(11, space - 11), pair);
+  }
+  for (auto& branch : r.branches) {
+    if (branch.upstream.empty() || branch.remote) continue;
+    if (const auto count = counts.find(branch.name); count != counts.end()) branch.tracking = count->second;
+  }
+}
+
 void perform(Session& s, const Request& q, Result& r) {
-  if (q.operation == Op::Status) return;
-  if (q.operation == Op::Inventory) {
-    auto raw=s.run({"ls-files","--others","--ignored","--exclude-standard","-z"});
-    raw+=s.run({"ls-files","--cached","--ignored","--exclude-standard","-z"});
+  if (q.operation == Op::Status || q.operation == Op::Inventory) {
+    load_tracking(s, r);
+    std::string raw;
+    if (q.operation == Op::Inventory)
+      raw = s.run({"ls-files","--others","--ignored","--exclude-standard","-z"});
+    raw += s.run({"ls-files","--cached","--ignored","--exclude-standard","-z"});
     for (size_t p=0;p<raw.size();) {
       auto end=raw.find('\0',p);
       require(end!=raw.npos && end>p, "Incomplete ignored path list");
@@ -795,7 +897,7 @@ void perform(Session& s, const Request& q, Result& r) {
     }
     return;
   }
-  if (writer(q.operation) && (q.snapshot.empty() || q.snapshot != r.snapshot)) {
+  if ((writer(q.operation) || q.operation == Op::PreviewBranch) && (q.snapshot.empty() || q.snapshot != r.snapshot)) {
     r.stale = true;
     throw std::runtime_error("Project changed. Refresh and review before retrying.");
   }
@@ -804,6 +906,19 @@ void perform(Session& s, const Request& q, Result& r) {
     case Op::History:
       if (r.head_oid.empty()) return;
       args = {"log","-50","--no-show-signature","--format=%h %ad %s","--date=short","HEAD","--"}; break;
+    case Op::PreviewBranch:
+      preview_branch(s, q, r);
+      return;
+    case Op::BranchDelta:
+      require(oid(q.expected_head) && oid(r.head_oid), "Both branch commits are required");
+      r.branch_target_oid = r.head_oid;
+      require_branch_tip(q, r, r.head_oid);
+      r.text = asset_delta(s, q.expected_head, r.head_oid);
+      if (line(s.run({"rev-parse", "--verify", "HEAD"})) != r.head_oid) {
+        r.stale = true;
+        throw std::runtime_error("HEAD moved while reading the branch diff. Refresh and try again.");
+      }
+      return;
     case Op::Branches:
       for (const auto& b : r.branches) if (!b.remote) r.text += b.name + "\n";
       return;
@@ -889,6 +1004,7 @@ void perform(Session& s, const Request& q, Result& r) {
       return;
     case Op::CreateBranch:
       require(branch_name(q.branch), "Invalid branch name");
+      require_branch_tip(q, r, r.head_oid);
       args = {"branch","--no-track",q.branch,"HEAD"}; break;
     case Op::AttachRemote:
       require(q.confirmed && github(q.origin_url) && !r.head_oid.empty() && q.expected_head==r.head_oid &&
@@ -911,15 +1027,21 @@ void perform(Session& s, const Request& q, Result& r) {
       break;
     }
     case Op::SwitchBranch: {
-      auto selected = std::find_if(r.branches.begin(),r.branches.end(),[&](const BranchInfo& b) {
-        return b.remote==q.remote_branch && b.name==q.branch && b.selectable;
-      });
-      require(selected!=r.branches.end(),"Select an available local or cached origin branch");
-      clean_checkout(s,q,r,selected->oid);
+      const auto& selected = selected_branch(q, r, true);
+      require_branch_tip(q, r, selected.oid);
+      clean_checkout(s,q,r,selected.oid);
       args={"switch","--no-guess","--no-overwrite-ignore","--no-recurse-submodules"};
       if (q.remote_branch)
         args.insert(args.end(),{"--track","-c",q.branch,"refs/remotes/origin/"+q.branch});
       else args.push_back(q.branch);
+      break;
+    }
+    case Op::MergeBranch: {
+      require(q.confirmed && !q.expected_branch_tip.empty(), "Review and confirm the branch merge");
+      const auto target = merge_target(s, q, r);
+      require_branch_tip(q, r, target);
+      clean_checkout(s, q, r, target);
+      args = {"merge", "--ff-only", "--no-overwrite-ignore", target};
       break;
     }
     case Op::PullFastForward:
@@ -998,7 +1120,7 @@ Result execute(const Request& q, const std::atomic<bool>* cancel, Runner runner)
       r.has_repository = true;
       inspect_layout(s.repo,cancel);
       inspect_config(s.repo);
-      if (q.operation == Op::HistoryGraph) history_graph(s,r);
+      if (q.operation == Op::HistoryGraph) history_graph(s,q,r);
       else {
         status(s,r);
         if (q.operation == Op::PreviewSetup || q.operation == Op::ApplySetup) setup(s,q,r);
