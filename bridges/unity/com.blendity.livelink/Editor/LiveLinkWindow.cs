@@ -32,6 +32,7 @@ namespace Blendity.LiveLink
                     LiveLinkApplier.SetOverride(scene, requested);
             }
             LiveLinkApplier.PairSettings();
+            LiveLinkClient.Applier?.CatalogSettings();
             int port = EditorPrefs.GetInt(LiveLinkClient.PortKey, 0);
             int typed = Mathf.Clamp(EditorGUILayout.IntField(new GUIContent("Port", "0: the port Blendity's discovery file names. Another: always this one."), port), 0, 65535);
             if (typed != port)

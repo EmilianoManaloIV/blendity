@@ -34,6 +34,14 @@ namespace Blendity.LiveLink
                             path.EndsWith(".asset", System.StringComparison.OrdinalIgnoreCase)
                     ? AssetDatabase.LoadMainAssetAtPath(path) as Mesh
                     : null;
+                NativeMesh row = null;
+                if (scope != null && !string.IsNullOrEmpty(guid))
+                {
+                    row = ReadMesh(guid);
+                    if (row == null || row.owner != link.Id || row.level != level || !owned ||
+                        !CanUpdate(row, go, owned))
+                        throw new System.InvalidOperationException("Keeping an edited or unverified Unity mesh.");
+                }
                 if (owned)
                 {
                     // After the base mesh has rendered, CopySerialized can leave Unity drawing
@@ -44,17 +52,28 @@ namespace Blendity.LiveLink
                     EditorUtility.CopySerialized(mesh, owned);
                     if (mesh.HasVertexAttribute(chart)) owned.uv2 = mesh.uv2;
                     else if (hadChart) owned.uv2 = System.Array.Empty<Vector2>();
-                    MeshChanged(owned);
+                    PersistChange(row, owned);
                     return owned;
                 }
 
                 EnsureAssetFolder("Assets", "Blendity Live Link");
                 EnsureAssetFolder("Assets/Blendity Live Link", "Meshes");
-                path = AssetDatabase.GenerateUniqueAssetPath(MeshFolder + "/Mesh " + link.Id + " LOD " + level + ".asset");
+                if (scope == null)
+                    path = AssetDatabase.GenerateUniqueAssetPath(MeshFolder + "/Mesh " + link.Id + " LOD " + level + ".asset");
+                else
+                {
+                    row = new NativeMesh { owner = link.Id, level = level, scope = journal, token = System.Guid.NewGuid().ToString("N") };
+                    path = row.Path;
+                    RecoveryBundle.CheckPath(path);
+                    if (System.IO.File.Exists(path) || System.IO.File.Exists(path + ".meta") ||
+                        AssetDatabase.GenerateUniqueAssetPath(path) != path)
+                        throw new System.IO.IOException("Occupied Unity mesh path.");
+                }
                 AssetDatabase.CreateAsset(mesh, path);
                 guid = AssetDatabase.AssetPathToGUID(path);
                 if (string.IsNullOrEmpty(guid) || AssetDatabase.LoadMainAssetAtPath(path) != mesh)
                     throw new System.IO.IOException("Live Link could not create a mesh asset at " + path);
+                if (row != null) RegisterMesh(row, guid);
                 link.SetMeshAssetGuid(level, guid);
                 EditorUtility.SetDirty(link);
                 PrefabUtility.RecordPrefabInstancePropertyModifications(link);
