@@ -13,6 +13,7 @@ const SETTING_PORT := "blendity_livelink/port"
 
 var client = Client.new()
 var dock: VBoxContainer
+var recovery: HFlowContainer
 var status_label: Label
 var counts_label: Label
 var auto_box: CheckBox
@@ -41,6 +42,7 @@ func _enter_tree() -> void:
 	client.manual_port = int(es.get_setting(SETTING_PORT))
 	_build_dock()
 	add_control_to_dock(DOCK_SLOT_RIGHT_UL, dock)
+	get_tree().node_removed.connect(_removed)
 	scene_changed.connect(_on_scene_changed)
 	_on_scene_changed(EditorInterface.get_edited_scene_root())
 	set_process(true)
@@ -48,6 +50,7 @@ func _enter_tree() -> void:
 
 func _exit_tree() -> void:
 	set_process(false)
+	get_tree().node_removed.disconnect(_removed)
 	_bake.cancel()
 	_bake_revision = ""
 	client.disconnect_link()
@@ -81,6 +84,13 @@ func _build_dock() -> void:
 	button = Button.new()
 	button.pressed.connect(_on_button)
 	dock.add_child(button)
+	recovery = HFlowContainer.new()
+	dock.add_child(recovery)
+	for unlink in [false, true]:
+		var action := Button.new()
+		action.text = "Unlink missing" if unlink else "Restore missing"
+		action.pressed.connect(client.decide_missing.bind(unlink))
+		recovery.add_child(action)
 	stage = Button.new()
 	stage.text = "Stage selected transform"
 	stage.pressed.connect(_stage_transform)
@@ -168,6 +178,7 @@ func _process(_delta: float) -> void:
 	bake_path.editable = not bake_pending
 	bake_confirm.disabled = bake_pending
 	button.text = "Disconnect" if client.peer != null else "Connect"
+	recovery.visible = not client.missing_owners.is_empty() and client.peer == null
 	stage.visible = client.edits_ready()
 	send_edit.visible = stage.visible
 	var a = client.applier
@@ -250,3 +261,8 @@ func _send_transform() -> void:
 		client.status = "Submitted transform"
 	else:
 		client.status = "No current staged transform. Check the selection and base."
+
+
+func _removed(node: Node) -> void:
+	if node.has_meta("blendity_pair126") and node.has_meta("blendity_id"):
+		client.check_presence = true

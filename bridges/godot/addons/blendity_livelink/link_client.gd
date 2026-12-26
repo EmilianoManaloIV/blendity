@@ -5,6 +5,11 @@
 # closes or restarts waits for it again; Disconnect holds it off until Connect.
 extends RefCounted
 
+const ProjectSync := preload("project_sync.gd")
+var project := ProjectSync.new()
+var missing_owners := []
+var check_presence := false
+
 const Stream := preload("link_stream.gd")
 const Applier := preload("link_applier.gd")
 const Discovery := preload("link_discovery.gd")
@@ -76,6 +81,8 @@ func disconnect_link(why := "Not connected") -> void:
 	if peer != null:
 		peer.disconnect_from_host()
 	peer = null
+	project.display.reset()
+	project = ProjectSync.new()
 	_cancel_stage()
 	bulk.reset()
 	bulk = Bulk.new()
@@ -99,6 +106,8 @@ func change_scene(scene: Node) -> void:
 	disconnect_link("Another scene is open: connecting it")
 	_switching = false
 	_reconnect = false
+	missing_owners.clear()
+	check_presence = false
 	applier = null
 	scene_parent = scene
 	scene_owner = scene
@@ -131,7 +140,12 @@ func _finish_connect() -> void:
 			hold()
 			status = "Rename the unrelated Blendity Live Link node before connecting."
 			return
-		if peer.put_data(_hello()) != OK:
+		var hello := _hello()
+		if hello.is_empty():
+			hold()
+			status = "Check the Blendity project pairing and saved destination scope."
+			return
+		if peer.put_data(hello) != OK:
 			disconnect_link("Live Link handshake failed")
 			return
 		stream = Stream.new()
@@ -162,6 +176,10 @@ func poll() -> void:
 	if not is_instance_valid(applier.root) or applier.root.get_parent() != scene_parent:
 		hold()
 		return
+	if check_presence and _synced and not project.pair.is_empty():
+		check_presence = false
+		if _pause_missing():
+			return
 	if bulk.invalidated:
 		hold()
 		status = "Bulk change undone. Connect again for a fresh snapshot."
@@ -203,6 +221,8 @@ func _drain() -> void:
 					connect_to(peer.get_connected_port())
 				else:
 					disconnect_link("Invalid Live Link snapshot. Waiting for a fresh sync.")
+				return
+			if peer == null:
 				return
 			messages += 1
 			if bulk.worker != null:
@@ -256,6 +276,22 @@ func _hello() -> PackedByteArray:
 	var app := "Godot %s" % Engine.get_version_info().get("string", "")
 	peer_id = "godot-%d-%d" % [get_instance_id(), Time.get_ticks_usec()]
 	var renderer := _renderer()
+	if not project.configure():
+		return PackedByteArray()
+	if is_instance_valid(scene_parent):
+		var root := scene_parent.get_node_or_null(Applier.ROOT_NAME)
+		if root != null and root.get_meta(ProjectSync.SCOPE, project.pair) != project.pair:
+			return PackedByteArray()
+	if not project.pair.is_empty():
+		# Reserve room for the local scope and AC2. Use standard material
+		# records so descriptor overrides cannot mask newer map pixels.
+		var offer: Dictionary = JSON.parse_string(Discovery.hello(app).get_string_from_utf8())
+		offer.ll125 = "1|%s|ready|geometry126=1,texture126=1,recovery126=1,alpha126=1" % peer_id
+		offer.pair126 = project.pair
+		offer.png126 = true
+		var paired := (JSON.stringify(offer) + "\n").to_utf8_buffer()
+		profile_status = "Waiting for paired project"
+		return paired if paired.size() <= 512 else PackedByteArray()
 	var features := PackedStringArray()
 	for module in MODULES:
 		var handler = Applier.optional_module(module)
@@ -322,7 +358,7 @@ func _announce(j: Dictionary) -> bool:
 		return false
 	_sessions[j.session] = true
 	var renderer := _renderer()
-	if not j.ready or _handlers.is_empty():
+	if not j.ready or (_handlers.is_empty() and project.pair.is_empty()):
 		profile_status = renderer + " · legacy only"
 		return true
 	binding = {"peer":peer_id, "scene":j.scene, "session":j.session}
@@ -347,7 +383,12 @@ func _commit_stage() -> void:
 		bulk.latest = revisions
 	var incoming: String = _stage.root.get_meta("blendity_scene")
 	var previous: String = str(applier.root.get_meta("blendity_scene", incoming))
-	applier.transfer_local(_stage, not _switching and previous == incoming)
+	# The legacy scene field is a display name. A verified pairing survives
+	# renames and can only adopt owners checked by project.prepare.
+	var same_scene := not _switching and previous == incoming
+	if not project.pair.is_empty():
+		same_scene = applier.root.get_meta(ProjectSync.SCOPE, "") == project.pair
+	applier.transfer_local(_stage, same_scene)
 	_switching = false
 	var old: Node = applier.root
 	scene_parent.remove_child(old)
@@ -370,6 +411,52 @@ static func _integer(value, minimum: int, maximum: int) -> bool:
 ## False means abandon the connection. Never replay the tail of a failed snapshot as deltas.
 func receive(j: Dictionary, bin: PackedByteArray) -> bool:
 	var t = j.get("t")
+	if not project.pair.is_empty():
+		if ProjectSettings.get_setting(ProjectSync.PAIR, "") != project.pair:
+			return false
+		if t == "ll125" and j.has("ready"):
+			return _announce(j)
+		if t == "sync126":
+			if not bin.is_empty() or not project.start(j, binding, applier):
+				return false
+			if _pause_missing(true):
+				return true
+			profile_status = "Paired · " + project.mode
+			return true
+		# A late hello can follow an unsolicited legacy snapshot.
+		if project.mode.is_empty():
+			return true
+		if j.has("revision126") or t in ["inventory126", "restore126", "delete"]:
+			if _stage != null:
+				_cancel_stage()
+				return false
+			if not _synced or not project.session(j, binding):
+				return true
+			if t == "inventory126" and bin.is_empty() and not j.has("revision126"):
+				project.inventory(j, applier)
+			elif j.has("revision126"):
+				project.apply(j, bin, applier)
+			return true
+		if t == "sync":
+			project.display.reset()
+		if _stage == null and _synced:
+			if j.has("id"):
+				if not _integer(j.id, 1, 9007199254740991):
+					return true
+				var id := int(j.id)
+				if applier.root.get_meta(ProjectSync.UNLINKED, {}).has(str(id)):
+					return true
+				if t == "object" and applier.root.get_meta(ProjectSync.PRESENT, {}).has(str(id)) and not project.owned(applier, id):
+					check_presence = true
+					return true
+				if project.deleted(applier, id) or (applier.objects.has(id) and not project.owned(applier, id)):
+					return true
+				if t == "object" and applier.kinds.get(id, j.get("kind", "empty")) != j.get("kind", "empty"):
+					return false
+				if t in ["mesh", "deform", "object"]:
+					project.display.clear(id)
+			if t in ["material", "texture"]:
+				project.display.reset()
 	# Revisioned previews and controls are never ordinary scene updates.
 	# A skipped snapshot member would leave an incomplete replacement.
 	var legacy_feature: bool = j.has("feature") and t != "ll125" and not str(t).begins_with("ll125_")
@@ -436,6 +523,17 @@ func receive(j: Dictionary, bin: PackedByteArray) -> bool:
 		# Failed geometry cannot invalidate managed material revisions or
 		# replace the live scene with an incomplete staged snapshot.
 		return _stage == null or t == "deform"
+	if not project.pair.is_empty():
+		if t == "object":
+			target.objects[int(j.id)].set_meta(ProjectSync.SCOPE, project.pair)
+			ProjectSync.note_owner(target, int(j.id))
+		if t == "material" and ProjectSync.token(j.get("material126")):
+			target.materials[int(j.key)].set_meta("blendity_material126", j.material126)
+		if t == "sync_end" and _pause_missing(true):
+			return true
+		if t == "sync_end" and not project.prepare(applier, _stage):
+			_cancel_stage()
+			return false
 	if _stage == null and t in ["mesh", "deform"]:
 		bulk.changed()
 	if t == "mesh" and target.mesh_assets != null:
@@ -494,3 +592,32 @@ func send_transform() -> bool:
 
 func edit_status() -> String:
 	return _handlers.edits.result if edits_ready() else ""
+
+
+func _pause_missing(snapshot := false) -> bool:
+	missing_owners = ProjectSync.missing_local(applier)
+	if missing_owners.is_empty():
+		return false
+	if project.automatic():
+		if snapshot:
+			missing_owners.clear()
+			return false
+		var port := peer.get_connected_port()
+		connect_to(port)
+		return true
+	var two_way := project.mode == "two_way"
+	hold()
+	status = "Missing local owners %s. Restore from Blendity or unlink here." % str(missing_owners.slice(0, 8))
+	if two_way:
+		status += " Reverse deletion unavailable. Source preserved."
+	return true
+
+
+func decide_missing(unlink: bool) -> void:
+	if peer != null or not ProjectSync.resolve_local(applier, missing_owners, unlink):
+		status = "Local ownership changed. Reconnect to check again."
+		return
+	missing_owners.clear()
+	held = false
+	if not try_auto_connect():
+		connect_to(40100)
