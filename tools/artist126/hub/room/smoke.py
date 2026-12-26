@@ -14,7 +14,7 @@ import subprocess
 import sys
 import time
 
-from evidence import check, require
+from evidence import check, persistence, require
 
 HERE = Path(__file__).resolve().parent
 FIXTURE = HERE.parents[1] / "room/a126_room_fixture.py"
@@ -145,7 +145,7 @@ def send(root, sender, stage, receipt, frames):
             receipt["pre_delete_frames"] = min(1000000, max(frames, math.ceil(budget)))
 
 
-def run(root, sender, unity, frames):
+def run(root, sender, unity, frames, persist=False):
     require(1 <= frames <= 1000000, "invalid frame budget")
     source = prepare(root)
     token = secrets.token_hex(16)
@@ -156,6 +156,9 @@ def run(root, sender, unity, frames):
     args = [unity, "-batchmode", "-projectPath", root / "unity",
             "-executeMethod", "RoomProbe.Run", "-logFile", root / "unity.log"]
     env = dict(os.environ, ROOM126_DIR=str(root), BLENDITY_PREFS_DIR=str(root / "prefs"))
+    env["ROOM126_PERSIST"] = "1" if persist else "0"
+    if persist:
+        receipt["persist"] = True
     with child(args, abort=root / "abort", cwd=root, env=env) as process:
         receipt["pid"] = process.pid
         wait(root / "ready", process, 240)
@@ -170,6 +173,23 @@ def run(root, sender, unity, frames):
         fixture("verify", root / "sender")
         receipt["evidence"] = captures(root)
         publish(root / "receipt.json", receipt)
+    if persist:
+        reopen(root, unity, receipt)
+
+
+def reopen(root, unity, receipt):
+    scene = root / "unity/Assets/Room126.unity"
+    proof = dict(run=receipt["run"], scene=digest(scene), saved=digest(root / "saved.json"))
+    prefs = root / "offline-prefs"
+    prefs.mkdir()
+    env = dict(os.environ, ROOM126_DIR=str(root), BLENDITY_PREFS_DIR=str(prefs), ROOM126_PERSIST="0")
+    args = [unity, "-batchmode", "-quit", "-projectPath", root / "unity",
+            "-executeMethod", "RoomProbe.Reopen", "-logFile", root / "offline.log"]
+    with child(args, cwd=root, env=env) as process:
+        proof["pid"] = process.pid
+        require(process.wait(timeout=240) == 0, "offline receiver failed")
+    proof["reopened"] = digest(root / "reopened.json")
+    publish(root / "offline-receipt.json", proof)
 
 
 def captures(root):
@@ -178,7 +198,7 @@ def captures(root):
     return {name: digest(root / name) for name in files}
 
 
-def verify(root, sender, unity):
+def verify(root, sender, unity, persist=False):
     fixture("verify", root / "source")
     receipt = read(root / "receipt.json")
     require(receipt["run"] == (root / "run").read_text() == (root / "ready").read_text(),
@@ -190,7 +210,15 @@ def verify(root, sender, unity):
     reports = [read(root / f"{stage}.json") for stage in range(3)]
     frames = [[(root / f"{stage}{mode}.rgb").read_bytes() for mode in ("actual", "flat")]
               for stage in (1, 2)]
-    return check(read(root / "source/room.json"), receipt, reports, frames)
+    changed = check(read(root / "source/room.json"), receipt, reports, frames)
+    if persist or receipt.get("persist"):
+        require(receipt.get("persist") is True, "persistence was not requested for this trial")
+        proof = read(root / "offline-receipt.json")
+        require(proof["run"] == receipt["run"] and proof["scene"] == digest(root / "unity/Assets/Room126.unity")
+                and proof["saved"] == digest(root / "saved.json")
+                and proof["reopened"] == digest(root / "reopened.json"), "stale persistence evidence")
+        persistence(receipt, reports[-1], proof["pid"], read(root / "saved.json"), read(root / "reopened.json"))
+    return changed
 
 
 if __name__ == "__main__":
@@ -200,10 +228,11 @@ if __name__ == "__main__":
     parser.add_argument("sender", type=Path)
     parser.add_argument("unity", type=Path)
     parser.add_argument("--frames", type=int, default=3000)
+    parser.add_argument("--persist", action="store_true", help="require an offline Unity scene reopen")
     args = parser.parse_args()
     root = args.directory.resolve()
     sender = args.sender.resolve(strict=True)
     unity = args.unity.resolve(strict=True)
     if args.action == "run":
-        run(root, sender, unity, args.frames)
-    print("Changed pixels before and after deletion:", verify(root, sender, unity))
+        run(root, sender, unity, args.frames, args.persist)
+    print("Changed pixels before and after deletion:", verify(root, sender, unity, args.persist))

@@ -130,3 +130,35 @@ def check(manifest, receipt, reports, frames):
     changed = [visible(*pair) for pair in frames]
     require(frames[0][0] == frames[1][0], "ceiling image changed after deleting stairs")
     return changed
+
+
+def persistence(receipt, final, pid, saved, reopened):
+    """Compare the pre-save scene with a fresh disk load, ignoring only transient IDs."""
+    require(type(pid) is int and pid > 0 and pid != receipt["pid"] and
+            all(pid != c["sender"] for c in receipt["connections"]), "wrong offline process")
+    require(re.fullmatch("[0-9a-f]{32}", saved["sceneGuid"]) and
+            saved["sceneGuid"] == reopened["sceneGuid"], "wrong scene asset")
+    expected = sorted(final["items"], key=lambda item: item["id"])
+    require(12 not in {item["id"] for item in expected} and saved["items"] == expected,
+            "saved links differ from final capture")
+    require(len(saved["hierarchy"]) == len(final["instances"]), "incomplete scene inventory")
+    for offline, snapshot in enumerate((saved, reopened)):
+        require(snapshot["offline"] is bool(offline) and snapshot["run"] == receipt["run"] and
+                snapshot["path"] == "Assets/Room126.unity" and
+                snapshot["pid"] == (pid if offline else receipt["pid"]), "wrong persistence capture")
+        instances = {i["instance"] for i in snapshot["items"]}
+        require(len(instances) == len(expected) and 0 not in instances, "invalid link instances")
+        require(len(snapshot["geometry"]) == len(snapshot["scopes"]) == len(expected),
+                "incomplete owner inventory")
+        for item, scope, data in zip(expected, snapshot["scopes"], snapshot["geometry"]):
+            require(scope.startswith(str(item["id"]) + ":"), "missing owner scope")
+            if item["id"] in (10, 20, 30):
+                faces = sum(slot["up"] + slot["down"] + slot["sides"] for slot in item["slots"])
+                size = 20 * item["vertices"] + 4 * len(item["slots"]) + 12 * faces
+                require(len(base64.b64decode(data, validate=True)) == size,
+                        "missing vertex, UV or index data")
+    for key in ("hierarchy", "scopes", "geometry"):
+        require(saved[key] == reopened[key], f"offline {key} changed")
+    for before, after in zip(expected, reopened["items"], strict=True):
+        require(before == dict(after, instance=before["instance"]),
+                f"offline link {before['id']} mesh, owner, slots or pixels changed")
