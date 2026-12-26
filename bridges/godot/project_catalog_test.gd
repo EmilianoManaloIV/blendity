@@ -15,6 +15,7 @@ var scope := {}
 var pair := ""
 var destination := ""
 var scene_paths: Array[String] = []
+var fixture_undo: FixtureUndo
 
 
 # Real receive() and native filesystem code with a captured outbound transport.
@@ -33,6 +34,7 @@ class FixtureClient extends "res://addons/blendity_livelink/link_client.gd":
 # Adapt the editor manager's context argument to native headless UndoRedo.
 class FixtureUndo extends RefCounted:
 	var history := UndoRedo.new()
+	var removed: WeakRef
 
 	func create_action(label: String, merge: int, _context: Object) -> void:
 		history.create_action(label, merge)
@@ -45,6 +47,7 @@ class FixtureUndo extends RefCounted:
 		history.add_undo_method(callable.bind(first) if second == null else callable.bind(first, second))
 
 	func add_undo_reference(node: Object) -> void:
+		removed = weakref(node)
 		history.add_undo_reference(node)
 
 	func commit_action() -> void:
@@ -266,8 +269,8 @@ func local_decisions(holder: Node3D) -> void:
 	if not snapshot(client):
 		return
 	var wall := owned_node(client)
-	var history := FixtureUndo.new()
-	client.undo_manager = history
+	fixture_undo = FixtureUndo.new()
+	client.undo_manager = fixture_undo
 	send(client, inventory(client, "first", "100", [str(ID)]))
 	var copy := wall.duplicate() as MeshInstance3D
 	client.applier.root.add_child(copy)
@@ -285,7 +288,7 @@ func local_decisions(holder: Node3D) -> void:
 	check(client.sent.size() == 2 and client.sent[1].action == "reverse"
 		and client.sent[1].event == current.event and client.sent[1].owner == str(ID)
 		and client.sent[1].revision == "100", "separate confirmation sends one exact current reverse request")
-	check(history.history.undo() and wall.get_parent() == client.applier.root, "undo restores the native object")
+	check(fixture_undo.history.undo() and wall.get_parent() == client.applier.root, "undo restores the native object")
 	client.keep_source()
 	check(client.sent.size() == 3 and client.sent[2].action == "cancel"
 		and client.sent[2].event == current.event, "undo and keep source revoke the exact outstanding event")
@@ -327,7 +330,8 @@ func reverse_result(holder: Node3D) -> void:
 	var client := fixture_client(holder, "two_way", "first")
 	if not snapshot(client):
 		return
-	client.undo_manager = FixtureUndo.new()
+	fixture_undo = FixtureUndo.new()
+	client.undo_manager = fixture_undo
 	var wall := owned_node(client)
 	send(client, inventory(client, "first", "100", [str(ID)]))
 	if not check(client.remove_selected(wall), "stage reverse test through explicit native removal"):
@@ -447,6 +451,21 @@ func legacy(holder: Node3D) -> void:
 		"unpaired legacy sync still updates geometry without cataloging files")
 
 
+func release_fixture_undo() -> void:
+	if fixture_undo == null:
+		return
+	# UndoRedo is a manual-lifetime Object. It owns the detached wall until
+	# the action is undone or the history is destroyed.
+	var history := fixture_undo.history
+	var removed := fixture_undo.removed
+	var wall: Node = removed.get_ref() if removed != null else null
+	var detached := is_instance_valid(wall) and wall.get_parent() == null
+	history.free()
+	fixture_undo = null
+	check(not is_instance_valid(history), "catalog fixture releases its native Undo history")
+	check(detached and removed.get_ref() == null, "discarding the applied removal releases its detached wall")
+
+
 func run() -> void:
 	project_token = "fixture1317_" + Crypto.new().generate_random_bytes(12).hex_encode()
 	destination = "godot_" + project_token
@@ -468,6 +487,7 @@ func run() -> void:
 				fresh.free()
 			continue
 		test.call(holder)
+		release_fixture_undo()
 		if is_instance_valid(holder):
 			holder.free()
 	for path in scene_paths:
