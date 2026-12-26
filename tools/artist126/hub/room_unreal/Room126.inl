@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Included only by the disposable editor module. Observe after its normal client tick.
 #include "Camera/CameraActor.h"
+#include "Camera/CameraComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Dom/JsonObject.h"
 #include "Editor.h"
@@ -278,6 +279,7 @@ struct FRoom126
         Report->SetNumberField(TEXT("connections"), Client.RoomConnections);
         Report->SetNumberField(TEXT("messages"), Client.Messages);
         FList Items, Extras, Background, Cameras;
+        bool Durable = true;
         for (TActorIterator<AActor> It(Loaded); It; ++It)
         {
             AActor* Actor = *It;
@@ -285,9 +287,44 @@ struct FRoom126
             TInlineComponentArray<UStaticMeshComponent*> Components(Actor);
             AActor* Parent = Actor->GetAttachParentActor();
             const int64 ParentId = Parent ? OwnerId(Parent) : 0;
-            if (!Id && Cast<ACameraActor>(Actor) && !Actor->HasAnyFlags(RF_Transient) &&
-                !Actor->Tags.Num() && (ParentId == 40 || ParentId == 41))
+            auto Reject = [&](const TCHAR* Reason)
             {
+                UE_LOG(LogTemp, Error, TEXT("Room1339 %s owner %lld parent %lld: %s"),
+                    *Actor->GetPathName(), Id, ParentId, Reason);
+                Extras.Add(MakeShared<FJsonValueString>(Actor->GetPathName()));
+                Durable = false;
+            };
+            auto SavedComponent = [Actor](USceneComponent* Component)
+            {
+                return IsValid(Component) && Component->GetOuter() == Actor && Component->GetOwner() == Actor &&
+                    !Component->HasAnyFlags(RF_Transient);
+            };
+            auto* RootComponent = Actor->GetRootComponent();
+            auto* CameraActor = Cast<ACameraActor>(Actor);
+            if (Id || CameraActor)
+            {
+                UE_LOG(LogTemp, Display, TEXT("Room1339 %s %s owner %lld parent %lld root %s flags %x"),
+                    *Actor->GetPathName(), *Actor->GetActorGuid().ToString(), Id, ParentId,
+                    *GetPathNameSafe(RootComponent), RootComponent ? uint32(RootComponent->GetFlags()) : 0u);
+            }
+            if ((Id || CameraActor) && (!SavedComponent(RootComponent) ||
+                (Parent && RootComponent->GetAttachParent() != Parent->GetRootComponent())))
+            {
+                Reject(TEXT("invalid root ownership, flags or attachment"));
+                continue;
+            }
+            if (CameraActor)
+            {
+                auto* Lens = CameraActor->GetCameraComponent();
+                UE_LOG(LogTemp, Display, TEXT("Room1339 camera %s flags %x attached to %s"),
+                    *GetPathNameSafe(Lens), Lens ? uint32(Lens->GetFlags()) : 0u,
+                    *GetPathNameSafe(Lens ? Lens->GetAttachParent() : nullptr));
+                if (!SavedComponent(Lens) || Lens->GetAttachParent() != RootComponent || Id ||
+                    Actor->HasAnyFlags(RF_Transient) || Actor->Tags.Num() || (ParentId != 40 && ParentId != 41))
+                {
+                    Reject(TEXT("invalid camera component or owner attachment"));
+                    continue;
+                }
                 Camera(Cameras, ParentId, Actor);
                 continue;
             }
@@ -305,9 +342,14 @@ struct FRoom126
             const bool IsMesh = Id == 10 || Id == 20 || Id == 30;
             if (Id <= 0 || !Actor->ActorHasTag(TEXT("BlendityLiveLink")) ||
                 Actor->HasAnyFlags(RF_Transient) || (Parent && ParentId <= 0) ||
-                Components.Num() != int32(IsMesh) || (IsMesh && !Geometry(nullptr, Id, Components[0], Item)))
+                Components.Num() != int32(IsMesh) || (IsMesh && Components[0] != RootComponent))
             {
-                Extras.Add(MakeShared<FJsonValueString>(Actor->GetPathName()));
+                Reject(TEXT("invalid owner, attachment or component count"));
+                continue;
+            }
+            if (IsMesh && !Geometry(nullptr, Id, Components[0], Item))
+            {
+                Reject(TEXT("invalid mesh geometry, package or material"));
                 continue;
             }
             Item->SetNumberField(TEXT("id"), Id);
@@ -320,7 +362,7 @@ struct FRoom126
         Report->SetArrayField(TEXT("extras"), Extras);
         Report->SetArrayField(TEXT("background"), Background);
         Report->SetArrayField(TEXT("cameras"), Cameras);
-        return Write(Report, Root / (Offline ? TEXT("offline.json") : TEXT("baked.json")));
+        return Write(Report, Root / (Offline ? TEXT("offline.json") : TEXT("baked.json"))) && (Offline || Durable);
     }
 
     void SaveLevel(FBlendityLinkClient& Client)

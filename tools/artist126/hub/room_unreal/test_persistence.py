@@ -13,6 +13,18 @@ import room126 as probe
 SOURCE = probe.REPO / "examples/artist126/room"
 
 
+class NativeComponentChecks(unittest.TestCase):
+    def test_invalid_components_block_save_and_remain_offline_extras(self):
+        observer = Path(__file__).with_name("Room126.inl").read_text(encoding="utf-8")
+        read = observer.split("bool ReadLevel(", 1)[1].split("void SaveLevel(", 1)[0]
+        for check in ("Component->GetOuter() == Actor", "!Component->HasAnyFlags(RF_Transient)",
+                      "!SavedComponent(RootComponent)", "Components[0] != RootComponent",
+                      "!SavedComponent(Lens)", "Lens->GetAttachParent() != RootComponent",
+                      "Extras.Add(", "Durable = false", "&& (Offline || Durable)"):
+            self.assertIn(check, read)
+        self.assertIn("ReadLevel(Client) &&", observer)
+
+
 def package(name):
     return f"/Game/Blendity/{name}.{name}"
 

@@ -77,6 +77,33 @@ class SceneBake(unittest.TestCase):
                      "SetScalarParameterValueEditorOnly", "SetTextureParameterValueEditorOnly",
                      "if (!Write(Instance)) return false")
 
+    def test_native_components_survive_explicit_bake_without_promoting_helpers(self):
+        self.ordered(self.bake, "Component->GetOuter() == Actor", "Component->GetOwner() == Actor",
+                     "EComponentCreationMethod::Native", "Root->GetAttachParent() != (Parent ? Parent->GetRootComponent()",
+                     "Out.Add(Root)", "AActor::StaticClass()",
+                     "Root->HasAllFlags(RF_Transient | RF_DefaultSubObject)",
+                     "GetStaticMeshComponent() == Root", "GetCameraComponent()", "!Owned(Camera)",
+                     "Camera->HasAllFlags(RF_Transient | RF_DefaultSubObject)",
+                     "Camera->GetAttachParent() != Root", "Out.Add(Camera)")
+        self.assertNotIn("GetComponents(", self.bake)
+        self.ordered(self.bake, "SceneComponents(Actor, false, Components)", "SceneComponents(Part, true, Components)",
+                     "BlenditySurface::SaveInstances", "BlendityStaticAssets::Save",
+                     "SceneComponents(Actor, false, Current)", "SceneComponents(Part, true, Current)",
+                     "Current != Components", "Body.Component->OverrideMaterials[I]", "StillOwned(false)", "SetStaticMesh(Body.Saved)", "StillOwned(true)",
+                     "Bodies[I].Component->GetStaticMesh() == Bodies[I].Saved", "EmptyOverrideMaterials()",
+                     "Entry : Components", "Entry->ClearFlags(RF_Transient)", "Entry->SetFlags(RF_Transactional)",
+                     "Actor->GetClass() == AActor::StaticClass()) Actor->AddInstanceComponent(Root)",
+                     "MarkPackageDirty()")
+        self.assertEqual(self.bake.count("AddInstanceComponent("), 1)
+
+    def test_local_slot_overlays_and_callback_ownership_edits_block_promotion(self):
+        self.ordered(self.bake, "GetComponentMaterialSlotsOverlayMaterial()", "if (Overlay) return true",
+                     "OriginalTags.Add(Actor, Actor->Tags)", "HasSlotOverlay(Component, 0)",
+                     "OriginalTags.Add(Part, Part->Tags)", "Pair.Key->Tags != Pair.Value",
+                     "OwnerTags.Contains(Tag)", "!NoConflicts()", "BlenditySurface::SaveInstances",
+                     "Current != Components || !NoConflicts()", "HasSlotOverlay(Body.Component, 0)",
+                     "StillOwned(false)", "SetStaticMesh(Body.Saved)", "StillOwned(true)", "EmptyOverrideMaterials()")
+
     def test_save_failures_stop_promotion_and_cleanup_spares_baked_actors(self):
         self.ordered(self.bake, "if (!BlenditySurface::SaveInstances(Folder, Instances, Error)) return false",
                      "if (!Body.Saved) return false", "!Link->CanWrite(Error)",
