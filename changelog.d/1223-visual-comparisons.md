@@ -6,7 +6,7 @@
 - Review OBJ silhouettes, Blendity material base color, MTL diffuse colors, image thumbnails and Blendity scene object layouts side by side.
 - Show a reason when a file is missing, beyond preview limits or in an unsupported format. Previewing leaves the project and Git index as they were.
 
-**Checked:** Focused fixture and joined-suite results are tracked in task 1223.
+**Checked:** 17 dependency-free Windows preview checks passed. Joined verification is tracked in task 1223.
 
 <!-- README -->
 after: Project Git tracks staged and working files and exposes whole-file conflict versions.

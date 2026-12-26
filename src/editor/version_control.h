@@ -5,7 +5,10 @@
 #include "artist126/visualgit/a126_visualgit_panel.h"
 #include "../core/project_github.h"
 
+#include "artist126/visualgit/a126_visualgit_changes.h"
+
 #include <future>
+#include <unordered_set>
 #include <memory>
 
 namespace bl {
@@ -28,6 +31,11 @@ struct VersionControlState {
   std::function<void(const std::string &)> open_clone_for_test;
   std::function<project_github::Result(const project_github::Request &, const std::atomic<bool> *)> github_execute;
   Git git_execute = [](const project_git::Request &request, const std::atomic<bool> *cancel) {
+    if (request.operation == project_git::Operation::Status && std::filesystem::exists(request.root / ".git")) {
+      auto inventory = request;
+      inventory.operation = project_git::Operation::Inventory;
+      return project_git::execute(inventory, cancel);
+    }
     return project_git::execute(request, cancel);
   };
 
@@ -61,6 +69,8 @@ struct VersionControlState {
   size_t picker_local_page = 0, picker_origin_page = 0;
   bool conflict_reviewed = false;
   artist126::visualgit::Panel visual;
+  artist126::visualgit::Changes candidates;
+  std::unordered_set<std::string> eligible, excluded;
 };
 
 }  // namespace bl

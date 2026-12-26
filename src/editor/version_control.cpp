@@ -64,6 +64,15 @@ bool writes_tree(Op op) {
 
 void accept_status(State &s, Result result) {
   s.visual = {};
+  if (result.ok && s.branch != result.branch) s.excluded.clear();
+  s.candidates = visual::changes(result, {});
+  s.eligible = {s.candidates.paths.begin(), s.candidates.paths.end()};
+  if (result.ok) {
+    for (auto i = s.excluded.begin(); i != s.excluded.end();) {
+      if (!s.eligible.count(*i)) i = s.excluded.erase(i);
+      else ++i;
+    }
+  }
   s.inspected = true;
   s.snapshot = result.ok ? std::move(result.snapshot) : "";
   s.repository = result.ok && result.has_repository;
@@ -234,7 +243,7 @@ std::optional<std::string> saved_scene_bytes(const std::string &path) {
 
 void run_git(State &s, Request request, std::string label) {
   const Op op = request.operation;
-  s.start(label, writes_tree(op) || op == Op::Stage, [run = s.git_execute, scene_path = writes_tree(op) ? s.review_path : std::string{},
+  s.start(label, writes_tree(op) || op == Op::Stage || request.auto_stage, [run = s.git_execute, scene_path = writes_tree(op) ? s.review_path : std::string{},
                                    request = std::move(request), op, label](const std::atomic<bool> *cancel) {
     auto before = saved_scene_bytes(scene_path);
     auto result = run(request, cancel);
@@ -292,7 +301,7 @@ void run_git(State &s, Request request, std::string label) {
         s.history.clear();
         s.history_selection.clear();
         s.history_page = 0;
-        if (op == Op::Commit && result.ok) s.message.clear();
+        if (op == Op::Commit && result.ok) { s.message.clear(); s.excluded.clear(); }
         if (fresh) {
           const bool both_failed = !result.ok && !fresh->ok;
           accept_status(s, std::move(*fresh));
@@ -504,7 +513,7 @@ void Editor::draw_version_control_git(const Recti &r) {
   const int h = u.row_h() + u.px(4);
   const auto commit_details = s.history_tab ? history_details(s) : std::vector<std::string>{};
   int rows = 6;
-  if (s.repository) rows += s.branches_tab ? 10 : 17 + static_cast<int>(std::min<size_t>(12, s.entries.size()));
+  if (s.repository) rows += s.branches_tab ? 10 : 25 + static_cast<int>(std::min<size_t>(12, s.entries.size()));
   rows += static_cast<int>(std::min<size_t>(12, s.details.size())) + 2;
   if (!s.visual.path.empty()) rows += 5;
   if (s.setup) rows = 11;
@@ -551,11 +560,21 @@ void Editor::draw_version_control_git(const Recti &r) {
       s.confirmation += " - " + display(req.message);
       s.commit_files.clear();
       s.commit_page = 0;
+      const bool manual = !s.staged.empty();
+      req.auto_stage = !manual;
+      req.branch = s.branch;
+      req.origin_url = s.origin_url;
       for (const auto &entry : s.entries) {
-        if (entry.conflicted() || entry.index == ' ' || entry.index == '?' || entry.index == '!') continue;
-        s.commit_files.push_back(std::string(1, entry.index) + "  " + display(entry.path) +
+        if (s.excluded.count(entry.path)) continue;
+        if (s.conflicts.empty() && !s.eligible.count(entry.path)) continue;
+        if (manual && (entry.conflicted() || entry.index == ' ' || entry.index == '?' || entry.index == '!')) continue;
+        req.paths.push_back(entry.path);
+        s.commit_files.push_back(std::string(1, manual ? entry.index : entry.working_tree) + "  " + display(entry.path) +
                                  (entry.original_path.empty() ? "" : " (from " + display(entry.original_path) + ")"));
       }
+      if (req.paths.empty()) { s.notice = "No changes selected."; return; }
+      // A merge requires the entire index. Partial selections must never imply all.
+      if (manual && req.paths.size() == s.staged.size()) req.paths.clear();
     }
     if (req.operation == Op::SwitchBranch || req.operation == Op::CreateBranch) s.confirmation += " - " + display(req.branch);
     if (req.operation == Op::Push) s.confirmation += " - " + display(s.branch) + " to " + display(s.origin_url);
@@ -566,7 +585,7 @@ void Editor::draw_version_control_git(const Recti &r) {
     label(s.confirmation);
     u.tooltip(s.confirmation);
     if (s.pending->operation == Op::Commit) {
-      label(std::to_string(s.commit_files.size()) + " staged files for this local commit");
+      label(std::to_string(s.commit_files.size()) + (s.pending->auto_stage ? " working files for this local commit" : " staged files for this local commit"));
       const size_t first = s.commit_page * 12;
       for (size_t i = first; i < std::min(first + 12, s.commit_files.size()); ++i) {
         const Recti line = row();
@@ -593,7 +612,7 @@ void Editor::draw_version_control_git(const Recti &r) {
       Request request = std::move(*s.pending);
       s.pending.reset();
       const bool changes = writes_tree(request.operation);
-      const bool holds_files = changes || request.operation == Op::Stage;
+      const bool holds_files = changes || request.operation == Op::Stage || request.auto_stage;
       if (canonical_project(project_root_) != s.root) s.notice = "Project directory changed. Reopen Version Control.";
       else if (holds_files && (!version_control_documents_ready() || file_jobs_running() || dialog_ == Dialog::SaveAs || collab_follow_ || collab_dirty_ || collab_capture_serial_))
         s.notice = "Finish pending saves and collaboration work before changing repository files.";
@@ -713,14 +732,34 @@ void Editor::draw_version_control_git(const Recti &r) {
     const size_t count = subset ? subset->size() : s.entries.size();
     if (s.entries.empty()) label("Working tree clean");
     else if (!count) label("No files in this view");
-    else label("Index / working tree");
+    else {
+      const size_t omitted = std::min(s.eligible.size(), s.excluded.size());
+      label(s.candidates.error.empty() ?
+            std::to_string(s.candidates.paths.size() - omitted) +
+              (s.candidates.manual ? " staged for commit" : " changes for commit") +
+              "  /  " + std::to_string(omitted) + " excluded" : s.candidates.error);
+    }
     const auto first = std::min(s.page * 12, count);
     const auto end = std::min(first + 12, count);
+    std::string previous_group;
     for (size_t i = first; i < end; ++i) {
-      const auto &entry = s.entries[subset ? (*subset)[i] : i];
+      const size_t index = subset ? (*subset)[i] :
+          (s.candidates.grouped.size() == count ? s.candidates.grouped[i] : i);
+      const auto &entry = s.entries[index];
+      const auto group = visual::group_label(entry.path);
+      if (!subset && group != previous_group) label(group);
+      previous_group = group;
       const auto text = std::string{entry.index, entry.working_tree} + "  " + display(entry.path) +
                         (entry.original_path.empty() ? "" : " (from " + display(entry.original_path) + ")");
-      if (u.button(row(), text, s.selected == entry.path)) {
+      auto file = row();
+      const bool selected = s.selected == entry.path;
+      const auto &image = s.visual.right.pixels.empty() ? s.visual.left : s.visual.right;
+      if (selected && s.visual.path == entry.path && !image.pixels.empty()) {
+        draw_thumbnail(u, {file.x, file.y, file.h, file.h}, image);
+        file.x += file.h;
+        file.w = std::max(1, file.w - file.h);
+      }
+      if (u.button(file, s.excluded.count(entry.path) ? "[Excluded] " + text : text, selected)) {
         s.selected = entry.path;
         s.visual = {};
         s.details.clear();
@@ -756,6 +795,12 @@ void Editor::draw_version_control_git(const Recti &r) {
           req.paths = {s.selected};
           queue(std::move(req), what);
         };
+        const bool excluded = s.excluded.count(s.selected) != 0;
+        if (s.eligible.count(s.selected) &&
+            button(excluded ? "Include in commit" : "Exclude from commit")) {
+          if (excluded) s.excluded.erase(s.selected);
+          else s.excluded.insert(s.selected);
+        }
         selected_action("Working diff", Op::Diff, false);
         selected_action("Staged diff", Op::Diff, true);
         selected_action("Stage selected", Op::Stage, false);
@@ -765,7 +810,11 @@ void Editor::draw_version_control_git(const Recti &r) {
     field("vcs_author", s.author_name, "Commit author name (optional)");
     field("vcs_email", s.author_email, "Commit author email (optional)");
     field("vcs_commit", s.message, "Commit message");
-    action("Commit staged", Op::Commit, !s.message.empty(), "Enter a commit message.");
+    const bool manual = !s.staged.empty();
+    const bool any = s.eligible.size() > s.excluded.size();
+    action(manual ? "Commit staged" : "Review commit", Op::Commit,
+           !s.message.empty() && (any || (manual && !s.conflicts.empty())),
+           "Enter a commit message and include at least one eligible file.");
   }
   if (button("History")) {
     s.history_tab = true;

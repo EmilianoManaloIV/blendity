@@ -45,3 +45,5 @@ Clang C++17 checked version_control.cpp. A linked project_git::execute fixture w
 ### Implementation evidence
 
 The CPU preview accepts at most 8 MiB per version and returns 32 × 32 pixels or an unavailable reason. OBJ compares projected face silhouettes. Blendity materials show base color and opacity, MTL shows diffuse swatches, and a native scene shows object locations and facing markers derived from saved transforms. Image previews support bounded PNG, BMP and TGA and use bounded JPEG when that codec is available. Compressed scenes require the existing Zstandard codec. The preview only reads supplied bytes and does not resolve referenced assets. Joined editor and platform verification remains with the workstream and Hub.
+
+Dependency-free Windows MSVC 14.51 smoke test passed all 17 assertions across OBJ, materials, scene transforms, PNG, BMP, TGA, malformed data and the byte cap. Fixture and output are in the worktree under build/preview1223/smoke.cpp and smoke.log. Fragment validation passed with py tools/dev/changelog.py check.
