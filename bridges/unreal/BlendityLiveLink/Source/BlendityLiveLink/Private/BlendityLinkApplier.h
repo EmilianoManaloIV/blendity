@@ -119,7 +119,7 @@ private:
 	AActor* Spawn(int64 Id, const FString& Kind);
 	static void FillDescription(const blendity_link::GlbMesh& G, FMeshDescription& Desc);
 	static bool DeformDescription(const blendity_link::GlbMesh& G, FMeshDescription& Desc);
-	UStaticMesh* BuildMesh(const FMeshDescription& Desc, const blendity_link::GlbMesh& G, const FString& Name, bool bCollision = true) const;
+	UStaticMesh* BuildMesh(FMeshDescription& Desc, const blendity_link::GlbMesh& G, const FString& Name, bool bCollision = true) const;
 	static void SetTrs(AActor* A, const blendity_link::Json& P, const blendity_link::Json& Q, const blendity_link::Json& S);
 
 	TWeakObjectPtr<UWorld> World;

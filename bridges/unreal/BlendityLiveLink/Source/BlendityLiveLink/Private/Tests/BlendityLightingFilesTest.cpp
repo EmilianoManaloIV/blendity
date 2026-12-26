@@ -90,6 +90,9 @@ void CheckReferences(FAutomationTestBase& Test, UStaticMesh& Mesh)
 	{
 		Test.TestEqual(TEXT("wall material reference"), GetPathNameSafe(Materials[0].MaterialInterface.Get()), FString(Wall));
 		Test.TestEqual(TEXT("ceiling material reference"), GetPathNameSafe(Materials[1].MaterialInterface.Get()), FString(Ceiling));
+		Test.TestEqual(TEXT("wall slot name"), Materials[0].MaterialSlotName, WallSlot);
+		Test.TestEqual(TEXT("wall source slot name"), Materials[0].ImportedMaterialSlotName, WallSlot);
+		Test.TestEqual(TEXT("ceiling slot name"), Materials[1].MaterialSlotName, CeilingSlot);
 		Test.TestEqual(TEXT("ceiling source slot name"), Materials[1].ImportedMaterialSlotName, CeilingSlot);
 	}
 	const auto* Render = Mesh.GetRenderData();
@@ -104,7 +107,18 @@ void CheckReferences(FAutomationTestBase& Test, UStaticMesh& Mesh)
 		const auto& Lower = Render->LODResources[1].Sections;
 		if (Test.TestEqual(TEXT("lower LOD has a single ceiling section"), Lower.Num(), 1))
 			Test.TestEqual(TEXT("lower LOD retains second-slot index"), Lower[0].MaterialIndex, 1);
-		Test.TestEqual(TEXT("persistent lower LOD section mapping"), Mesh.GetSectionInfoMap().Get(1, 0).MaterialIndex, 1);
+		for (const FMeshSectionInfoMap* Sections : {&Mesh.GetSectionInfoMap(), &Mesh.GetOriginalSectionInfoMap()})
+		{
+			const TCHAR* Kind = Sections == &Mesh.GetSectionInfoMap() ? TEXT("current") : TEXT("original");
+			Test.TestTrue(*FString::Printf(TEXT("%s map stores both base sections and the lower section"), Kind),
+				Sections->IsValidSection(0, 0) && Sections->IsValidSection(0, 1) && Sections->IsValidSection(1, 0));
+			Test.TestEqual(*FString::Printf(TEXT("%s wall base section mapping"), Kind),
+				Sections->Get(0, 0).MaterialIndex, 0);
+			Test.TestEqual(*FString::Printf(TEXT("%s ceiling base section mapping"), Kind),
+				Sections->Get(0, 1).MaterialIndex, 1);
+			Test.TestEqual(*FString::Printf(TEXT("%s lower LOD section mapping"), Kind),
+				Sections->Get(1, 0).MaterialIndex, 1);
+		}
 	}
 }
 }
@@ -122,6 +136,8 @@ bool FBlendityStage1207::RunTest(const FString&)
 	UWorld* World = FAutomationEditorCommonUtils::CreateNewMap();
 	if (!TestNotNull(TEXT("temporary fixture map"), World)) return false;
 	FMeshDescription Base, Lower;
+	Base.SetNumUVChannels(2);
+	Lower.SetNumUVChannels(2);
 	FStaticMeshAttributes(Base).Register();
 	FStaticMeshAttributes(Lower).Register();
 	Triangle(Base, WallSlot, 0, .125f);

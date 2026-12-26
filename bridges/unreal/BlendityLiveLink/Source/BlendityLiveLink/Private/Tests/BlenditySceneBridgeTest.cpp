@@ -1,19 +1,137 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "BlenditySceneFixture.h"
 #include "BlendityLinkApplier.h"
+#include "Algo/IndexOf.h"
 #include "Components/StaticMeshComponent.h"
 #include "Engine/Engine.h"
 #include "Engine/Level.h"
+#include "Engine/StaticMesh.h"
 #include "Engine/StaticMeshActor.h"
 #include "Engine/World.h"
 #include "Materials/MaterialInterface.h"
 #include "Misc/AutomationTest.h"
 #include "PhysicsEngine/BodySetup.h"
 #include "StaticMeshResources.h"
+#include "StaticMeshAttributes.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FBlenditySceneBridgeTest, "Blendity.LiveLink.SceneBridge",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+namespace
+{
+template<typename FPosition, typename FUV>
+void CheckStairTriangle(FAutomationTestBase& Test, const TCHAR* Kind, int32 Section, float Width,
+	int32 Authored, int32 Stored, FPosition Position, FUV UV)
+{
+	const float Z = 100.f * Section;
+	const FVector3f Positions[] = {{0.f, 0.f, Z}, {0.f, -100.f * Width, Z}, {100.f, 0.f, Z}};
+	const FVector2f UV0[] = {{0.f, 0.f}, {1.f, 0.f}, {0.f, 1.f}};
+	const float U = Section ? .625f : .125f;
+	const FVector2f UV1[] = {{U, .25f}, {U + .25f, .25f}, {U, .5f}};
+	uint8 Seen = 0;
+	for (int32 Corner = 0; Corner < 3; ++Corner)
+	{
+		const FString Label = FString::Printf(TEXT("%s section %d corner %d"), Kind, Section, Corner);
+		const int32 Match = Algo::IndexOfByPredicate(Positions,
+			[&](const FVector3f& Expected) { return Expected.Equals(Position(Corner)); });
+		if (!Test.TestTrue(*(Label + TEXT(" position matches a unique transmitted corner")),
+			Match != INDEX_NONE && !(Seen & (1u << Match)))) continue;
+		Seen |= uint8(1u << Match);
+		Test.TestTrue(*(Label + TEXT(" UV0")), UV(Corner, 0).Equals(UV0[Match]));
+		if (Authored == 2)
+			Test.TestTrue(*(Label + TEXT(" UV1")), UV(Corner, 1).Equals(UV1[Match]));
+		for (int32 Channel = Authored; Channel < Stored; ++Channel)
+			Test.TestTrue(*FString::Printf(TEXT("%s padding UV%d is zero"), *Label, Channel),
+				UV(Corner, Channel).Equals(FVector2f::ZeroVector));
+	}
+	Test.TestEqual(*FString::Printf(TEXT("%s section %d contains all transmitted corners"), Kind, Section),
+		int32(Seen), 7);
+}
+
+void CheckStairUVs(FAutomationTestBase& Test, UStaticMesh& Mesh, int32 Sections, float Width, int32 Authored)
+{
+	const FMeshDescription* Source = Mesh.GetMeshDescription(0);
+	if (Test.TestNotNull(TEXT("preview retains the authored mesh description"), Source))
+	{
+		const FStaticMeshConstAttributes Attributes(*Source);
+		const auto UV = Attributes.GetVertexInstanceUVs();
+		Test.TestEqual(TEXT("authored UV element channel count"), Source->GetNumUVElementChannels(), Authored);
+		if (Test.TestEqual(TEXT("authored vertex instance UV channel count"), UV.GetNumChannels(), Authored) &&
+			Test.TestEqual(TEXT("authored section count"), Source->PolygonGroups().Num(), Sections))
+		{
+			int32 Section = 0;
+			for (const FPolygonGroupID Group : Source->PolygonGroups().GetElementIDs())
+			{
+				const auto Triangle = Source->GetPolygonGroupTriangles(Group);
+				if (Test.TestEqual(TEXT("authored triangles per section"), Triangle.Num(), 1))
+				{
+					const auto Corners = Source->GetTriangleVertexInstances(Triangle[0]);
+					CheckStairTriangle(Test, TEXT("authored"), Section, Width, Authored, Authored,
+						[&](int32 Corner) { return Attributes.GetVertexPositions()[Source->GetVertexInstanceVertex(Corners[Corner])]; },
+						[&](int32 Corner, int32 Channel) { return UV.Get(Corners[Corner], Channel); });
+				}
+				++Section;
+			}
+		}
+	}
+
+	const auto& Render = Mesh.GetRenderData()->LODResources[0];
+	const auto& UV = Render.VertexBuffers.StaticMeshVertexBuffer;
+	const int32 Stored = int32(UV.GetNumTexCoords());
+	if (!Test.TestTrue(TEXT("render storage contains authored UVs or Unreal's padded channels"),
+		Stored == Authored || Stored == MAX_STATIC_TEXCOORDS) ||
+		!Test.TestEqual(TEXT("rendered section count"), Render.Sections.Num(), Sections)) return;
+	const auto Indices = Render.IndexBuffer.GetArrayView();
+	if (!Test.TestEqual(TEXT("rendered index count"), Indices.Num(), Sections * 3)) return;
+	const auto& Positions = Render.VertexBuffers.PositionVertexBuffer;
+	for (int32 I = 0; I < Sections; ++I)
+	{
+		const auto& Section = Render.Sections[I];
+		if (!Test.TestEqual(TEXT("rendered triangles per section"), int32(Section.NumTriangles), 1) ||
+			!Test.TestTrue(TEXT("valid render section offset"), Section.FirstIndex <= uint32(Indices.Num() - 3))) continue;
+		const auto Vertex = [&](int32 Corner) { return Indices[Section.FirstIndex + Corner]; };
+		const uint32 Count = FMath::Min(Positions.GetNumVertices(), UV.GetNumVertices());
+		if (!Test.TestTrue(TEXT("valid rendered corner indices"), Vertex(0) < Count &&
+			Vertex(1) < Count && Vertex(2) < Count)) continue;
+		CheckStairTriangle(Test, TEXT("rendered"), I, Width, Authored, Stored,
+			[&](int32 Corner) { return Positions.VertexPosition(Vertex(Corner)); },
+			[&](int32 Corner, int32 Channel) { return UV.GetVertexUV(Vertex(Corner), Channel); });
+	}
+}
+template<typename FApply>
+void CheckLodBounds(FAutomationTestBase& Test, FApply Apply, UStaticMeshComponent& Component)
+{
+	using BlenditySceneFixture::Stairs;
+	const char* LodMesh = R"({"t":"lodmesh","id":42,"level":1})";
+	Apply(R"({"t":"lod","id":42,"screen":[0.75,0.25]})");
+	Apply(LodMesh, Stairs(1.f, false, false));
+	auto* WithLod = Component.GetStaticMesh().Get();
+	if (!Test.TestNotNull(TEXT("valid LOD group builds"), WithLod) ||
+		!Test.TestEqual(TEXT("valid LOD group builds two levels"), WithLod->GetNumLODs(), 2)) return;
+
+	Test.TestEqual(TEXT("initial LOD1 threshold"), WithLod->GetRenderData()->ScreenSize[1].Default, .75f);
+	std::string TooMany = R"({"t":"lod","id":42,"screen":[0.5)";
+	for (int32 L = 0; L < MAX_STATIC_MESH_LODS; ++L) TooMany += ",0.25";
+	Apply(TooMany + "]}");
+	Test.TestTrue(TEXT("oversized LOD group retains the valid native preview"),
+		Component.GetStaticMesh().Get() == WithLod);
+
+	Apply(R"({"t":"lodmesh","id":42,"level":1.5})", Stairs(2.f, false, false));
+	Apply(R"({"t":"lodmesh","id":42,"level":1e100})", Stairs(2.f, false, false));
+	Apply(R"({"t":"lodmesh","id":42,"level":2})", Stairs(2.f, false, false));
+	Test.TestTrue(TEXT("invalid LOD indices retain the valid native preview"),
+		Component.GetStaticMesh().Get() == WithLod);
+
+	Apply(LodMesh, Stairs(2.f, false, false));
+	auto* ReplacedLod = Component.GetStaticMesh().Get();
+	if (!Test.TestNotNull(TEXT("LOD1 replacement builds after invalid frames"), ReplacedLod) ||
+		!Test.TestEqual(TEXT("replacement retains the valid LOD group"), ReplacedLod->GetNumLODs(), 2)) return;
+	Test.TestTrue(TEXT("valid replacement rebuilds"), ReplacedLod != WithLod);
+	Test.TestEqual(TEXT("replacement uses the original accepted LOD1 threshold"),
+		ReplacedLod->GetRenderData()->ScreenSize[1].Default, .75f);
+}
+}
 
 bool FBlenditySceneBridgeTest::RunTest(const FString&)
 {
@@ -56,15 +174,7 @@ bool FBlenditySceneBridgeTest::RunTest(const FString&)
 				TestEqual(TEXT("first section's native material index"), LOD.Sections[0].MaterialIndex, 0);
 				TestEqual(TEXT("second section's native material index"), LOD.Sections[1].MaterialIndex, 1);
 			}
-			const auto& UV = LOD.VertexBuffers.StaticMeshVertexBuffer;
-			if (TestEqual(TEXT("two UV channels"), (int32)UV.GetNumTexCoords(), 2))
-			{
-				bool bIndependent = false;
-				for (uint32 Vertex = 0; Vertex < UV.GetNumVertices(); ++Vertex)
-					bIndependent |= UV.GetVertexUV(Vertex, 0).Equals(FVector2f::ZeroVector) &&
-						UV.GetVertexUV(Vertex, 1).Equals(FVector2f(.125f, .25f));
-				TestTrue(TEXT("independent UV1 survives the native build"), bIndependent);
-			}
+			CheckStairUVs(*this, *Initial, 2, 1.f, 2);
 			TestTrue(TEXT("distinct materials are assigned"), Component->GetMaterial(0) &&
 				Component->GetMaterial(1) && Component->GetMaterial(0) != Component->GetMaterial(1));
 			UMaterialInterface* Green = Component->GetMaterial(0);
@@ -88,6 +198,7 @@ bool FBlenditySceneBridgeTest::RunTest(const FString&)
 			{
 				TestTrue(TEXT("replacement updates geometry in place"), Updated != Initial &&
 					Updated->GetBoundingBox().GetSize().Y > 150.f && Link.Alive(42) == Actor);
+				CheckStairUVs(*this, *Updated, 1, 2.f, 2);
 				TestEqual(TEXT("unused generated material section is retired"), Updated->GetStaticMaterials().Num(), 1);
 				TestTrue(TEXT("remaining section keeps its source material"), Component->GetMaterial(0) == Green);
 				TestTrue(TEXT("replacement retains current collision"), Updated->GetBodySetup() &&
@@ -109,8 +220,9 @@ bool FBlenditySceneBridgeTest::RunTest(const FString&)
 			{
 				TestTrue(TEXT("legacy replay does not inherit the retired collider"), RestoredMesh->GetBodySetup() &&
 					RestoredMesh->GetBodySetup()->AggGeom.BoxElems.IsEmpty());
-				TestEqual(TEXT("legacy UV0 stays a single channel"),
-					(int32)RestoredMesh->GetRenderData()->LODResources[0].VertexBuffers.StaticMeshVertexBuffer.GetNumTexCoords(), 1);
+				CheckStairUVs(*this, *RestoredMesh, 2, 1.f, 1);
+
+				CheckLodBounds(*this, Apply, *Restored->GetStaticMeshComponent());
 			}
 		}
 	}

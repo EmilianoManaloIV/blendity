@@ -123,6 +123,34 @@ void test_deform_preserves_seam() {
   check_section_uvs(mesh);
 }
 
+void test_staircase_uv_replay() {
+  GlbMesh mesh;
+  const std::vector<float> uv0{0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1};
+  const std::vector<float> uv1{.125f, .25f, .375f, .25f, .125f, .5f,
+                              .625f, .25f, .875f, .25f, .625f, .5f};
+  const auto check_corners = [&]() {
+    CHECK(mesh.uvs == uv0);
+    CHECK(mesh.sections == (std::vector<std::vector<int>>{{0, 2, 1}, {3, 5, 4}}));
+    CHECK(mesh.positions.size() == 6);
+    if (mesh.positions.size() != 6) return;
+    for (int section = 0; section < 2; ++section) {
+      for (int corner = 0; corner < 3; ++corner) {
+        const auto pos = mesh.positions[section * 3 + corner];
+        CHECK(pos.x == (corner == 2 ? 100.0 : 0.0));
+        CHECK(pos.y == (corner == 1 ? -100.0 : 0.0));
+        CHECK(pos.z == section * 100.0);
+      }
+    }
+  };
+
+  CHECK(read_landing(BlenditySceneFixture::Stairs(1.f), mesh));
+  check_corners();
+  CHECK(mesh.uvs1 == uv1);
+  CHECK(read_landing(BlenditySceneFixture::Stairs(1.f, true, false), mesh));
+  check_corners();
+  CHECK(mesh.uvs1.empty());
+}
+
 void test_glb_json_tail() {
   GlbMesh mesh;
   CHECK(read_landing(linked_landing(1.f), mesh));
@@ -146,6 +174,7 @@ void test_lighting();
 void test_a126_unreal() {
   test("Unreal scene bridge applies complete replacement and keeps last good sections and UVs", test_mesh_replacement);
   test("Unreal scene bridge deforms shared source vertices without losing their UV seam", test_deform_preserves_seam);
+  test("Unreal scene staircase replay retains every position and UV and retires UV1", test_staircase_uv_replay);
   test("Unreal scene bridge rejects junk after the GLB JSON object", test_glb_json_tail);
   bl::artist126::unreal::test_lighting();
 }
