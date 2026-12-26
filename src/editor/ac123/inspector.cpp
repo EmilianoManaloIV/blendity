@@ -91,8 +91,6 @@ void choose_preset(InspectorOptions &o, int preset) {
   if (preset < 0 || preset >= preset_count) return;
   load_settings(o, profile_defaults(static_cast<ProfileId>(preset)));
   if (preset == static_cast<int>(ProfileId::Architecture)) o.limit = kMaxParts;
-  // A new stair preset allows one ordinary rise. Loading saved settings keeps the stored limits.
-  if (preset == static_cast<int>(ProfileId::Stairs)) o.max_missed = 0.2;
 }
 
 std::string inspector_problem(const InspectorOptions &o) {
