@@ -24,7 +24,9 @@ Mesh seamed_surface() {
 
 std::string surface_asset(const char *file, const Vec3 &colour) {
   const std::string path = std::string("Assets/Materials/A126Surface/") + file + ".mat";
-  create_material_asset(*make_material("Paint", colour), path);
+  // Editor frames sync material names to filenames. Keep this a surface test across the dialog frames.
+  const auto asset = create_material_asset(*make_material(file, colour), path);
+  CHECK(asset && asset->asset_path == path && asset->name == file);
   return path;
 }
 
