@@ -131,14 +131,54 @@ class Qualification(unittest.TestCase):
         key = "profile/Mansion/Unreal/Path tracing"
         self.rows[key].update(status="unavailable", reason="GPU", warning="unsupported", fallback="Lumen")
         self.assertIn(key, self.result()["errors"])
-        self.rows[key].update(approved_by="Hub")
+        self.rows[key].update(approved_by="reader")
         cell = next(c for c in self.visual["cells"] if c["scene"] == "mansion" and c["profile"] == "UnrealPath")
         absent(cell)
         self.publish()
-        result = self.result()
+        self.assertIn(key, self.result()["errors"])  # Generic review file.
+        row = self.rows[key]
+        decision = dict(key=key, revision=HEAD, decision="hardware-unavailable",
+                        hardware="test adapter", capability="DXR", probe=self.file("probe"),
+                        reason="GPU", warning="unsupported", fallback="Lumen", approved_by="reader")
+
+        def review(**changes):
+            raw = json.dumps(dict(decision, **changes)).encode()
+            (self.root / row["report"]).write_bytes(raw)
+            row["sha256"] = hashlib.sha256(raw).hexdigest()
+            return self.result()
+
+        for change in (dict(key="other"), dict(revision="b"*40), dict(fallback="keep"),
+                       dict(decision="unimplemented"), dict(capability=""), dict(probe={})):
+            with self.subTest(change=change):
+                self.assertIn(key, review(**change)["errors"])
+        package = self.data["packages"]["full"]
+        reused = {k: package[k] for k in ("report", "sha256")}
+        self.assertIn(key, review(probe=reused)["errors"])
+        # A copied reference receipt still belongs to a successful eye.
+        source = self.file("sourcenorthlight-duplicate")
+        raw = b"sourcenorthlight/UnityBuiltin/0/Mono"
+        (self.root / source["report"]).write_bytes(raw)
+        source["sha256"] = hashlib.sha256(raw).hexdigest()
+        self.assertIn(key, review(probe=source)["errors"])
+        (self.root / "raw").mkdir(exist_ok=True)
+        self.assertIn(key, review(probe=self.file("raw/log"))["errors"])
+        row["approved_by"] = "Hub"
+        self.assertIn(key, review(approved_by="Hub")["errors"])
+        row["approved_by"] = "reader"
+        result = review()
         self.assertEqual(result["status"], "qualified")
         self.assertIn(key, result["exceptions"])
         self.assertEqual(result["passes"]["profile"], 109)
+
+    def test_single_required_profile_cannot_be_waived(self):
+        key = "profile/Northlight/Unity/Built-in"
+        absent(self.visual["cells"][0])
+        self.rows[key].update(status="unavailable", reason="GPU", warning="unsupported",
+                              fallback="keep", approved_by="reader")
+        self.publish()
+        result = self.result()
+        self.assertEqual(result["errors"], {key: "required visual profile needs a capture"})
+        self.assertNotIn(key, result["exceptions"])
 
     def test_signed_claims_cannot_override_producers(self):
         self.live["cells"][0]["status"] = "blocked"
@@ -209,11 +249,17 @@ class Qualification(unittest.TestCase):
             self.assertEqual(proc.returncode, code, proc.stderr)
             return json.loads(proc.stdout)["errors"]
 
-        self.assertFalse(run(0))
+        # Missing captures used to allow exit 0. Check visual errors independently
+        # of any other producer failures in this synthetic CLI bundle.
+        profiles = {k for k in self.rows if k.startswith("profile/")}
+        self.assertEqual(len(profiles), 110)
+        initial = run(1)
+        self.assertTrue(profiles.issubset(initial))
+        self.assertNotIn("godot", initial)
         (self.root / "godot").write_bytes(b"changed")
         self.assertIn("godot", run(1))
         self.file("godot")
-        self.assertFalse(run(0))
+        self.assertEqual(run(1), initial)
         path.write_text('{"critical":[],' + path.read_text()[1:])
         self.assertIn("duplicate", run(1)["input"])
 

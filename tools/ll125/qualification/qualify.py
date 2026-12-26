@@ -315,6 +315,7 @@ def producer_rows(group, doc, revision, report=None, digest=None, visual_receipt
 
 def reconcile(rows, root, revision, errors):
     """Only read reports already checked for path containment and SHA-256."""
+    visual_receipts = set()
     for group, source in PRODUCERS.items():
         expected = {k for k in inventory() if k.startswith(group + "/")}
         try:
@@ -329,7 +330,7 @@ def reconcile(rows, root, revision, errors):
                 raise ValueError("changed visual report")
             doc = json.loads(raw, object_pairs_hook=unique, parse_constant=int)
             seen = set()
-            receipts = set()
+            receipts = visual_receipts if group == "profile" else set()
             if group == "profile":
                 # Review records cannot double as capture manifests or source receipts.
                 receipts.update(row["sha256"] for key, row in rows.items()
@@ -356,6 +357,38 @@ def reconcile(rows, root, revision, errors):
             errors.setdefault(source, "invalid matrix: " + str(exc))
             for key in expected:
                 errors.setdefault(key, "invalid " + source)
+    return visual_receipts
+
+
+def visual_exception(data, root, key, evidence_digests):
+    """A missing job establishes absence only. Check the independent decision too."""
+    if key.split("/", 2)[2] != "Unreal/Path tracing":
+        return "required visual profile needs a capture"
+    rows = data["rows"]
+    row = rows[key]
+    reviewer = rows["input/1132"]["reviewer"]
+    if row["approved_by"] != reviewer or not independent(reviewer, data.get("prepared_by")):
+        return "independent 1132 reviewer must approve hardware exception"
+    try:
+        raw = (root / row["report"]).read_bytes()
+        if hashlib.sha256(raw).hexdigest() != row["sha256"]:
+            return "changed hardware decision"
+        record = json.loads(raw, object_pairs_hook=unique, parse_constant=int)
+        expected = {k: row[k] for k in ("revision", "reason", "warning", "fallback", "approved_by")}
+        expected.update(key=key, decision="hardware-unavailable")
+        if (not isinstance(record, dict) or set(record) != set(expected) | {"hardware", "capability", "probe"}
+                or any(record[k] != value for k, value in expected.items())
+                or not label(record["hardware"]) or not label(record["capability"])):
+            return "missing or inconsistent hardware decision"
+        raw_root = (root / rows["input/1132"]["report"]).resolve().parent / "raw"
+        probe = record["probe"]
+        if (not isinstance(probe, dict) or set(probe) != {"report", "sha256"}
+                or not evidence(root, probe, {})
+                or (root / probe["report"]).resolve().is_relative_to(raw_root)
+                or probe["sha256"] in evidence_digests):
+            return "separate hardware probe required"
+    except (OSError, ValueError, RecursionError):
+        return "invalid hardware decision or probe"
 
 
 def qualify(data, root, revision):
@@ -396,11 +429,15 @@ def qualify(data, root, revision):
                 errors[key] = problem
     rows = data.get("rows")
     if isinstance(rows, dict):
-        reconcile(rows, root, revision, errors)
+        receipts = reconcile(rows, root, revision, errors)
+        receipts.update(cache.values())
         for key in required["rows"]:
             if key in errors:
                 continue
             if rows[key]["status"] == "unavailable":
+                if key.startswith("profile/") and (problem := visual_exception(data, root, key, receipts)):
+                    errors[key] = problem
+                    continue
                 exceptions[key] = rows[key]
             else:
                 group = key.split("/")[0]

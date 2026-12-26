@@ -167,6 +167,37 @@ Retain run/ there for Blender. Keep input/1130 independent of profile review.
   evidence of eligibility, warning and fallback. Partial jobs, diagnostics
   and failed measurements block qualification. Never remove a failed capture.
 
+#### Migrating visual exceptions
+
+Keep the candidate fields unchanged. Require all ten scenes for each standard
+profile. Only Unreal Path tracing can be unavailable for hardware reasons.
+For each such scene replace the old free-text review with a distinct JSON file
+like this one. Replace the example values and hash the file again in the row.
+
+```json
+{
+  "key": "profile/Mansion/Unreal/Path tracing",
+  "revision": "JOINED_SHA",
+  "decision": "hardware-unavailable",
+  "hardware": "adapter model and driver",
+  "capability": "DXR",
+  "probe": {"report": "logs/dxr.log", "sha256": "PROBE_SHA256"},
+  "reason": "Adapter lacks DXR",
+  "warning": "Path tracing unavailable",
+  "fallback": "Lumen",
+  "approved_by": "1132 reviewer name"
+}
+```
+
+Use exactly these fields. Copy revision, reason, warning, fallback and approved_by
+verbatim from the row. The input/1132 reviewer must approve independently of the
+candidate preparer. Keep a separate nonempty hardware probe log relative to E,
+outside the visual raw directory. It cannot duplicate a package, row report,
+eye manifest or reference receipt.
+Recheck the probe, observed warning and working fallback before signing the new
+digest. The tool cannot verify the truth of a hardware claim. A missing renderer
+implementation or skipped run never qualifies as a hardware limitation.
+
 For paired Unity URP diagnostics verify display passFormat is
 `R8G8B8A8_SRGB` or `B8G8R8A8_SRGB` and linear passFormat equals targetFormat
 `R32G32B32A32_SFloat`. Successful decoding with locked false writes
