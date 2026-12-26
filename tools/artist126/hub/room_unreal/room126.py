@@ -41,6 +41,9 @@ def stage(root):
     # Replace the copied volume probe, leaving only the room observer.
     (private / "HubObserve.cpp").unlink()
     shutil.copyfile(HERE / "Room126.inl", private / "Room126.inl")
+    close = "} // namespace BlendityLighting"
+    observer = (HERE / "RoomEnvironment.inl").read_text(encoding="utf8")
+    replace(private / "LinkLighting.cpp", close, observer + "\n" + close)
     replace(module / "BlendityLiveLink.Build.cs", '"Renderer",', '"Json", "Renderer",')
     replace(private / "BlendityLinkApplier.h", "friend struct FBlendityBulk;",
             "friend struct FBlendityBulk;\n\tfriend struct FRoom126;\n\tint32 RoomSync = 0, RoomDeletes = 0;")
@@ -146,6 +149,18 @@ def geometry(item, expected, images, stage):
                     math.isclose(sum(area(t) for t in triangles), -polygon), f"{name} winding or overlap")
 
 
+def check_environment(reports, actors):
+    identities = []
+    for report in reports:
+        guid = report.get("environment")
+        require(isinstance(guid, str) and re.fullmatch("[0-9a-fA-F]{32}", guid) and int(guid, 16),
+                "missing environment identity")
+        identities.append(int(guid, 16))
+    first, restored, final = identities
+    require(first != restored and restored == final, "environment lifecycle")
+    require(set(identities).isdisjoint(int(actor, 16) for actor in actors), "environment aliases owner")
+
+
 def check(source, receipt, reports):
     labels, meshes, images = reference(source)
     requests = receipt["connections"]
@@ -174,6 +189,7 @@ def check(source, receipt, reports):
         for owner in meshes:
             geometry(items[owner], meshes[owner], images, stage)
         require(len({items[k]["asset"] for k in meshes}) == 3, "shared mesh asset")
+    check_environment(reports, actors.values())
 
 
 def verify(root, sender, editor):

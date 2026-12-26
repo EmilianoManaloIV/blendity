@@ -76,6 +76,26 @@ class Controls(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "lost or replaced actor"):
             probe.check(self.source, receipt, [row, {}, {}])
 
+    def test_environment_rejections(self):
+        a, b, c = ("a"*32, "b"*32, "c"*32)
+        for ids, reason in [
+                ((None, b, b), "missing environment"),
+                (("0"*32, b, b), "missing environment"),
+                (("SkyLight_1", b, b), "missing environment"),
+                ((a, a.upper(), a), "environment lifecycle"),
+                ((a, b, c), "environment lifecycle"),
+                ((a, c, c), "aliases owner")]:
+            with self.subTest(ids=ids), self.assertRaisesRegex(ValueError, reason):
+                probe.check_environment([dict(environment=i) for i in ids], [c.upper()])
+
+    def test_extra_sky_still_rejected(self):
+        request = dict(run="trial", sender=2, port=12345)
+        receipt = dict(run="trial", connections=[request, dict(request, sender=3)], pid=1)
+        row = dict(request=request, pid=1, stage=0, messages=48, sync=1, deletes=0, items=[],
+                   environment="a"*32, extras=["/Engine/Maps/Entry.Entry:PersistentLevel.SkyLight_1"])
+        with self.assertRaisesRegex(ValueError, "unexpected world actors"):
+            probe.check(self.source, receipt, [row, {}, {}])
+
     def test_stage_once(self):
         with tempfile.TemporaryDirectory() as scratch:
             root = Path(scratch) / "fresh"
@@ -83,6 +103,10 @@ class Controls(unittest.TestCase):
             module = root / "Live/Plugins/BlendityLiveLink/Source/BlendityLiveLink/Private"
             self.assertFalse((module / "HubObserve.cpp").exists())
             self.assertEqual((module / "Room126.inl").read_bytes(), (probe.HERE / "Room126.inl").read_bytes())
+            lighting = (module / "LinkLighting.cpp").read_text()
+            helper = (probe.HERE / "RoomEnvironment.inl").read_text()
+            self.assertEqual(lighting.count(helper), 1)
+            self.assertLess(lighting.index(helper), lighting.index("} // namespace BlendityLighting"))
             text = (module / "BlendityLiveLinkModule.cpp").read_text()
             self.assertIn("Client.bAutoConnect = false;", text)
             self.assertIn("Probe.Tick(Client);", text)

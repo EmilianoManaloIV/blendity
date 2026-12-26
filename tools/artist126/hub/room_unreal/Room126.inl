@@ -18,6 +18,11 @@
 #include "StaticMeshAttributes.h"
 #include "StaticMeshResources.h"
 
+namespace BlendityLighting
+{
+    AActor* RoomEnvironment(const FBlendityLinkApplier& Link);
+}
+
 struct FRoom126
 {
     using FRow = TSharedPtr<FJsonObject>;
@@ -25,6 +30,8 @@ struct FRoom126
     FString Root = FPaths::ConvertRelativePathToFull(FPaths::ProjectDir() / TEXT("../"));
     TWeakObjectPtr<UWorld> World;
     TSet<TWeakObjectPtr<AActor>> Initial;
+    TWeakObjectPtr<AActor> FirstSky;
+    TWeakObjectPtr<AActor> RestoredSky;
     FRow Request;
     int32 Stage = 0;
     int32 LastCount = -1;
@@ -168,6 +175,13 @@ struct FRoom126
         Known.Add(Link.GetFog());
         Known.Add(Link.GetPost());
         Known.Remove(nullptr);
+        AActor* Environment = BlendityLighting::RoomEnvironment(Link);
+        if (!Environment || Known.Contains(Environment) || Initial.Contains(TWeakObjectPtr<AActor>(Environment)) ||
+            !Environment->GetActorGuid().IsValid()) return false;
+        if (Stage > 0 && FirstSky.IsValid()) return false;
+        if (Stage == 2 && RestoredSky.Get() != Environment) return false;
+        Known.Add(Environment);
+        Report->SetStringField(TEXT("environment"), Environment->GetActorGuid().ToString());
         FList Extras;
         for (TActorIterator<AActor> It(World.Get()); It; ++It)
             if (!Known.Remove(*It) && !Initial.Contains(TWeakObjectPtr<AActor>(*It)))
@@ -178,6 +192,8 @@ struct FRoom126
         auto Writer = TJsonWriterFactory<>::Create(&Text);
         const FString File = Root / FString::Printf(TEXT("%d.json"), Stage);
         const FString Temp = File + TEXT(".tmp");
+        if (Stage == 0) FirstSky = Environment;
+        if (Stage == 1) RestoredSky = Environment;
         return FJsonSerializer::Serialize(Report, Writer) &&
             FFileHelper::SaveStringToFile(Text, *Temp, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM) &&
             IFileManager::Get().Move(*File, *Temp, false);
