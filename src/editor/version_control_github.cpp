@@ -2,12 +2,14 @@
 #include "editor.h"
 #include "version_control.h"
 #include "../core/project_github.h"
+#include "artist126/accounts/a126_accounts_auth.h"
 
 #include <algorithm>
 #include <optional>
 
 namespace bl {
 namespace gh = project_github;
+namespace auth = artist126::accounts;
 
 enum class GithubPage { Pulls, Draft, Clone, Publish };
 
@@ -23,7 +25,11 @@ struct VersionControlGithubState {
   size_t file_page = 0, detail_page = 0;
   std::string inspected_remote, created_commit, cloned_folder;
   bool seed_origin = true;
-  bool login_help = false;
+  auth::BrowserSignIn sign_in;
+  std::filesystem::path preferences;
+  std::string preferred_repository, preferred_account;
+  std::vector<auth::Account> accounts;
+  bool show_accounts = false;
   int height = 0;
 };
 
@@ -50,12 +56,60 @@ bool separate_clone_folder(const gh::Request &request, const std::string &projec
   return true;
 }
 
+void update_active(VersionControlGithubState &g, const std::string &account) {
+  if (g.account != account) {
+    g.detail.reset();
+    g.pulls.clear();
+    g.listed_url.clear();
+  }
+  g.account = account;
+}
+
+enum class AccountAction { Refresh, Switch, Remember };
+
+void run_accounts(VersionControlState &s, AccountAction action, std::string login = {}) {
+  const auto preferences = s.remote->preferences;
+  const auto url = s.remote->url;
+  s.start("Checking GitHub accounts", false,
+          [action, login = std::move(login), preferences, url](const std::atomic<bool> *cancel) {
+    const auth::Cli cli;
+    auto result = action == AccountAction::Switch ? cli.switch_account(login, cancel) :
+                  action == AccountAction::Remember ? cli.active(cancel) : cli.accounts(cancel);
+    if (action == AccountAction::Remember && result.state == gh::State::Ok) {
+      if (!auth::matches_preference(result.active, login))
+        result.message = "The active GitHub account changed. Check the account before saving your preference.";
+      else if (cancel->load())
+        result.message = "Cancelled.";
+      else if (!auth::save_preference(preferences, url, result.active))
+        result.message = "Could not save the local repository account preference.";
+      else
+        result.message = "Preferred GitHub account saved for this repository.";
+    }
+    auto preferred = auth::load_preference(preferences, url);
+    return [action, url, preferred = std::move(preferred), result = std::move(result)](VersionControlState &current) {
+      auto &g = *current.remote;
+      current.notice = result.message;
+      update_active(g, result.active);
+      if (action == AccountAction::Refresh) g.accounts = result.accounts;
+      for (auto &row : g.accounts) row.active = auth::matches_preference(result.active, row.login);
+      g.preferred_repository = auth::repository_key(url);
+      g.preferred_account = std::move(preferred);
+      if (action == AccountAction::Refresh && result.state == gh::State::Ok)
+        g.sign_in.complete(std::chrono::steady_clock::now());
+    };
+  });
+}
+
 void run_request(VersionControlState &s, gh::Request request, const char *label) {
   const auto root = s.root;
   auto execute = s.github_execute;
-  s.start(label, false, [request, root, execute, git = s.git_execute, generation = s.remote->review_generation](const std::atomic<bool> *cancel) -> VersionControlState::Apply {
+  const auto preferences = s.remote->preferences;
+  s.start(label, false, [request, root, execute, preferences, git = s.git_execute, generation = s.remote->review_generation](const std::atomic<bool> *cancel) -> VersionControlState::Apply {
     gh::Result result;
-    if (request.op == gh::Op::Clone && !separate_clone_folder(request, root))
+    const auto preferred = auth::load_preference(preferences, request.repo_url);
+    if (!preferred.empty() && !auth::matches_preference(request.account, preferred))
+      result.message = "Switch to the repository's preferred GitHub account before proceeding.";
+    else if (request.op == gh::Op::Clone && !separate_clone_folder(request, root))
       result.message = "Choose an absolute destination outside the active project.";
     else
       result = execute ? execute(request, cancel) : gh::execute(request, cancel);
@@ -69,18 +123,14 @@ void run_request(VersionControlState &s, gh::Request request, const char *label)
         result.message = reviewed.ok ? "Initial publication requires one parentless commit containing only regular files." : reviewed.error;
       }
     }
-    return [request, generation, result = std::move(result)](VersionControlState &current) mutable {
+    return [request, generation, preferred, result = std::move(result)](VersionControlState &current) mutable {
       auto &g = *current.remote;
       if (request.op == gh::Op::PreparePublish && (generation != g.review_generation || !current.github)) return;
       current.notice = result.message;
-      if (request.op == gh::Op::Account) {
-        if (g.account != result.account) {
-          g.detail.reset();
-          g.pulls.clear();
-          g.listed_url.clear();
-        }
-        g.account = result.account;
-        g.login_help = result.state == gh::State::SignIn;
+      if (request.op == gh::Op::Account) update_active(g, result.account);
+      if (!request.repo_url.empty()) {
+        g.preferred_repository = auth::repository_key(request.repo_url);
+        g.preferred_account = preferred;
       }
       if (request.op == gh::Op::CreatePrivate &&
           (result.state == gh::State::VerifyRemote || result.state == gh::State::PushRequired)) {
@@ -173,7 +223,11 @@ void VersionControlState::leave_github_review() {
 
 void Editor::draw_version_control_github(const Recti &r) {
   auto &s = *version_control_;
-  if (!s.remote) s.remote = std::make_shared<VersionControlGithubState>();
+  if (!s.remote) {
+    s.remote = std::make_shared<VersionControlGithubState>();
+    if (!headless_ || prefs_for_test_)
+      s.remote->preferences = std::filesystem::u8path(prefs_path_).parent_path();
+  }
   auto &g = *s.remote;
   if (g.seed_origin && !g.pending) g.url = s.origin_url;
   if (s.clone) { g.page = GithubPage::Clone; g.pending.reset(); s.clone = false; }
@@ -232,12 +286,41 @@ void Editor::draw_version_control_github(const Recti &r) {
   req.project = std::filesystem::u8path(s.root);
   req.account = g.account;
   if (!g.account.empty()) u.label(lay.row(), "Signed in as " + g.account);
-  if (button("Check GitHub account")) { req.op = gh::Op::Account; run_request(s, req, "Checking GitHub account"); }
-  if (button("Sign in with GitHub CLI")) g.login_help = !g.login_help;
-  if (g.login_help) {
-    lines(u, lay, "Run this command in your terminal, finish browser sign-in, then check your account.");
+  if (button("Check GitHub account")) {
+    if (s.github_execute) { req.op = gh::Op::Account; run_request(s, req, "Checking GitHub account"); }
+    else run_accounts(s, AccountAction::Refresh);
+  }
+  const auto now = std::chrono::steady_clock::now();
+  auto sign_in = g.sign_in.state(now);
+  if (sign_in != auth::BrowserSignIn::State::Waiting && button("Sign in with GitHub CLI")) {
+    g.sign_in.begin(now);
+    sign_in = g.sign_in.state(now);
+  }
+  if (sign_in == auth::BrowserSignIn::State::Waiting) {
+    lines(u, lay, "Run the command in your terminal. Enter its device code on GitHub. Check your account after the terminal confirms sign-in.");
     lines(u, lay, gh::browser_login);
+    lines(u, lay, "GitHub CLI uses your system credential store when available and can fall back to a local credentials file.");
     if (button("Copy sign-in command") && u.clipboard_set) u.clipboard_set(gh::browser_login);
+    if (button("Open GitHub device sign-in") && !headless_) fs::open_external(auth::device_url);
+    if (button("Cancel sign-in")) {
+      g.sign_in.cancel();
+      s.notice = "Sign-in instructions closed. Stop the sign-in command from your terminal.";
+    }
+  } else if (sign_in == auth::BrowserSignIn::State::Expired) {
+    lines(u, lay, "Sign-in window expired. Stop the old terminal command and start again for a fresh code.");
+  }
+  if (button("Manage GitHub accounts")) g.show_accounts = !g.show_accounts;
+  if (g.show_accounts) {
+    lines(u, lay, "Switching accounts changes the active account for GitHub CLI on this computer.");
+    for (const auto &account : g.accounts) {
+      if (account.active || !account.valid) {
+        lines(u, lay, account.login + (account.active ? " (active)" : " (sign in again)"));
+        continue;
+      }
+      if (u.button(lay.row(), "Switch to " + account.login))
+        run_accounts(s, AccountAction::Switch, account.login);
+      u.tooltip("Switch the active GitHub CLI account and verify it.");
+    }
   }
   const auto old_url = g.url;
   field(u, lay, "GitHub repository HTTPS URL", g.url);
@@ -260,6 +343,13 @@ void Editor::draw_version_control_github(const Recti &r) {
     lines(u, lay, "Use https://github.com/owner/repository");
   }
   req.repo_url = g.url;
+  const auto repository = auth::repository_key(g.url);
+  if (g.show_accounts && !repository.empty()) {
+    if (repository == g.preferred_repository && !g.preferred_account.empty())
+      lines(u, lay, "Preferred account for this repository: " + g.preferred_account);
+    if (!g.account.empty() && button("Remember active account for this repository"))
+      run_accounts(s, AccountAction::Remember, g.account);
+  }
   switch (g.page) {
   case GithubPage::Clone:
     field(u, lay, "New or empty destination folder", g.destination);
