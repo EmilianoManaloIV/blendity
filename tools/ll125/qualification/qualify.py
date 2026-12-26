@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import re
 import runpy
+import subprocess
 import sys
 
 BASE = "439a18a37aaf1b1869e652c4be4fb89f9c56d363"
@@ -125,7 +126,8 @@ SCENE_IDS = dict(zip("northlight freight festival mansion mixed outdoor night un
 PROFILE_IDS = dict(zip(("UnityBuiltin UnityUrp UnityHdrp UnrealLumen UnrealStatic UnrealPath "
                         "GodotForwardPlus GodotMobile GodotCompatibility BlenderEevee BlenderCycles").split(),
                        (app + "/" + p for app, profiles in PROFILES.items() for p in profiles)))
-BAKE = runpy.run_path(str(Path(__file__).resolve().parents[1] / "bake_check/check.py"))
+BAKE_CHECK = Path(__file__).resolve().parents[1] / "bake_check/check.py"
+BAKE = runpy.run_path(str(BAKE_CHECK))
 ROUTES = BAKE["ROUTES"]
 PRODUCERS = {"live": "input/1130", "bake": "input/1131", "profile": "input/1132"}
 
@@ -147,25 +149,44 @@ def visual_status(cell):
     return "pass" if cell["status"] == "review" else "failed"
 
 
-def bake_status(cell):
-    route, status = cell["route"], cell["status"]
-    if status not in (*ROUTES[route], "refused"):
-        return "failed"
-    if not all(label(cell.get(k)) for k in ("receiver_version", "hardware", "project_copy", "command", "camera")):
-        return "failed"
-    if not sha(cell.get("fixture_sha256"), 64) or cell.get("offline_restart") is not True:
-        return "failed"
-    metrics = BAKE["expected"](route, status)[2]
-    observed = cell.get("observed")
-    if (not isinstance(observed, dict) or observed.keys() != metrics.keys()
-            or not all(BAKE["matches"](observed[k], v) for k, v in metrics.items())):
-        return "failed"
-    if status == "refused":
-        return "unavailable" if label(cell["warning"]) and cell["fallback"] == "keep" else "failed"
-    return "pass"
+def bake_rows(report, digest, revision):
+    """Only classify rows from the exact manifest validated by 1131."""
+    if report is None or report.name != "manifest.json" or report.resolve() != report.absolute():
+        raise ValueError("expected original bake manifest.json")
+    raw = report.read_bytes()
+    if hashlib.sha256(raw).hexdigest() != digest:
+        raise ValueError("bake manifest digest mismatch")
+    doc = json.loads(raw, object_pairs_hook=unique, parse_constant=int)
+    if doc["kind"] != "capture" or doc["revision"] != revision:
+        raise ValueError("expected joined bake capture")
+    # Use the checker entry point so its sibling probes module resolves as in 1131.
+    result = subprocess.run([sys.executable, "-B", "-E", "-s", str(BAKE_CHECK), str(report.parent)],
+                            capture_output=True)
+    if result.returncode:
+        raise ValueError("1131 rejected bundle: " + result.stderr.decode(errors="replace").strip())
+    if report.read_bytes() != raw:
+        raise ValueError("bake manifest changed during validation")
+    for cell in doc["rows"]:
+        key = f'bake/{cell["profile"]}/{cell["route"]}'
+        fields = ("receiver_version", "hardware", "project_copy", "command", "camera")
+        if not all(label(cell.get(k)) for k in fields) or not sha(cell.get("fixture_sha256"), 64):
+            yield key, "failed"
+        elif cell["status"] == "refused":
+            yield key, "unavailable" if label(cell["warning"]) else "failed"
+        else:
+            yield key, "pass"
 
 
-def producer_rows(group, doc, revision):
+def reconcile_bake_refusals(doc, rows, errors):
+    for cell in doc["rows"]:
+        if cell["status"] != "refused":
+            continue
+        key = f'bake/{cell["profile"]}/{cell["route"]}'
+        if key not in errors and any(rows[key].get(k) != cell[k] for k in ("warning", "fallback")):
+            errors[key] = "exception contradicts 1131 warning or fallback"
+
+
+def producer_rows(group, doc, revision, report=None, digest=None):
     if group != "profile" and doc["revision"] != revision:
         raise ValueError("stale producer revision")
     if group == "live":
@@ -173,10 +194,7 @@ def producer_rows(group, doc, revision):
             key = f'live/{SCENE_IDS[cell["scene"]]}/{cell["app"].capitalize()}'
             yield key, "pass" if cell["status"] == "pass" and label(cell.get("evidence")) else "failed"
     elif group == "bake":
-        if doc["kind"] != "capture":
-            raise ValueError("bake controls cannot qualify")
-        for cell in doc["rows"]:
-            yield f'bake/{cell["profile"]}/{cell["route"]}', bake_status(cell)
+        yield from bake_rows(report, digest, revision)
     else:
         for cell in doc:
             yield f'profile/{SCENE_IDS[cell["scene"]]}/{PROFILE_IDS[cell["profile"]]}', visual_status(cell)
@@ -189,10 +207,13 @@ def reconcile(rows, root, revision, errors):
         try:
             if source in errors:
                 raise ValueError("missing validated producer input")
-            raw = (root / rows[source]["report"]).read_bytes()
+            report = root / rows[source]["report"]
+            raw = report.read_bytes()
+            if group == "bake" and hashlib.sha256(raw).hexdigest() != rows[source]["sha256"]:
+                raise ValueError("bake exception manifest digest mismatch")
             doc = json.loads(raw, object_pairs_hook=unique, parse_constant=int)
             seen = set()
-            for key, status in producer_rows(group, doc, revision):
+            for key, status in producer_rows(group, doc, revision, report, rows[source]["sha256"]):
                 if key not in expected or key in seen:
                     raise ValueError("unexpected or duplicate producer cell " + key)
                 seen.add(key)
@@ -200,6 +221,8 @@ def reconcile(rows, root, revision, errors):
                     errors[key] = "contradicts " + source + " (" + status + ")"
             if seen != expected:
                 raise ValueError(f"missing {len(expected - seen)} producer cells")
+            if group == "bake":
+                reconcile_bake_refusals(doc, rows, errors)
         except (KeyError, TypeError, ValueError, AttributeError, OSError, RecursionError) as exc:
             errors.setdefault(source, "invalid matrix: " + str(exc))
             for key in expected:

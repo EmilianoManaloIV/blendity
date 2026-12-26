@@ -1,4 +1,5 @@
 """Synthetic qualification bundles only. No application results."""
+import copy
 import hashlib
 import json
 from pathlib import Path
@@ -7,6 +8,7 @@ import sys
 import tempfile
 import unittest
 
+import bake_fixture
 import qualify as q
 
 HEAD = "a" * 40
@@ -14,10 +16,14 @@ LIVE = "live/Mansion/Unity"
 
 
 class Qualification(unittest.TestCase):
-    def setUp(self):
+    @classmethod
+    def setUpClass(cls):
         folder = tempfile.TemporaryDirectory()
-        self.addCleanup(folder.cleanup)
-        self.root = Path(folder.name).resolve()
+        cls.addClassCleanup(folder.cleanup)
+        cls.root = Path(folder.name).resolve()
+        cls.capture = bake_fixture.capture(cls.root / "1131", HEAD)
+
+    def setUp(self):
         self.data = q.template()
         self.data.update(revision=HEAD, prepared_by="Hub", signed_by="Audit")
         self.rows = self.data["rows"]
@@ -34,12 +40,11 @@ class Qualification(unittest.TestCase):
         self.live = dict(revision=HEAD, cells=[
             dict(scene=scene, app=app.lower(), status="pass", evidence=app + ".json")
             for scene in q.SCENE_IDS for app in q.PROFILES])
-        self.bake = dict(revision=HEAD, kind="capture", rows=[
-            dict(profile=profile, route=route, status=values[0],
-                 observed=q.BAKE["expected"](route, values[0])[2], fixture_sha256="c"*64,
-                 receiver_version="1.2.5", hardware="cpu", camera="room", command="test",
-                 project_copy="scratch", offline_restart=True)
-            for profile in q.PROFILE_IDS.values() for route, values in q.ROUTES.items()])
+        self.bake = copy.deepcopy(self.capture)
+        for cell in self.bake["rows"]:
+            if cell["status"] == "refused":
+                self.rows[f'bake/{cell["profile"]}/{cell["route"]}'].update(
+                    status="unavailable", reason="probe", warning="unsupported", fallback="keep", approved_by="Hub")
         self.visual = [dict(scene=scene, profile=profile, status="review", eyes={
             eye: dict(status="review", manifest="f"*64, failures=[], revision="scene1")
             for eye in (["Left", "Right"] if scene == "vr" else ["Mono"])})
@@ -49,8 +54,9 @@ class Qualification(unittest.TestCase):
     def publish(self):
         for name, report in zip(("1130", "1131", "1132"), (self.live, self.bake, self.visual)):
             raw = json.dumps(report).encode()
-            (self.root / name).write_bytes(raw)
-            self.rows["input/" + name].update(report=name, sha256=hashlib.sha256(raw).hexdigest())
+            filename = "1131/manifest.json" if name == "1131" else name
+            (self.root / filename).write_bytes(raw)
+            self.rows["input/" + name].update(report=filename, sha256=hashlib.sha256(raw).hexdigest())
 
     def file(self, name):
         path = self.root / name
@@ -67,7 +73,8 @@ class Qualification(unittest.TestCase):
         self.assertEqual(result["errors"], {})
         self.assertEqual(result["passes"]["live"], 40)
         self.assertEqual(result["passes"]["profile"], 110)
-        self.assertEqual(result["passes"]["bake"], 110)
+        self.assertEqual(result["passes"]["bake"], 85)
+        self.assertEqual(sum(k.startswith("bake/") for k in result["exceptions"]), 25)
 
     def test_missing_and_stale_results_even_after_signoff(self):
         del self.rows["native/macOS/ci"]
@@ -105,7 +112,8 @@ class Qualification(unittest.TestCase):
 
     def test_signed_claims_cannot_override_producers(self):
         self.live["cells"][0]["status"] = "blocked"
-        self.bake["rows"][0].update(status="refused", warning="unsafe", fallback="keep")
+        self.rows["bake/Unity/Built-in/color"].update(
+            status="unavailable", reason="probe", warning="unsafe", fallback="keep", approved_by="Hub")
         self.visual[0]["eyes"]["Mono"]["failures"] = ["sky"]
         self.publish()
         result = self.result()
@@ -113,15 +121,27 @@ class Qualification(unittest.TestCase):
             "live/Northlight/Unity", "bake/Unity/Built-in/color", "profile/Northlight/Unity/Built-in"})
         self.assertEqual(result["passes"]["live"], 39)
 
+    def test_refusal_cannot_be_promoted_or_misreported(self):
+        direction = "bake/Unity/Built-in/direction"
+        mask = "bake/Unity/Built-in/mask"
+        other = "bake/Unity/URP/mask"
+        self.rows[direction] = dict(self.rows["bake/Unity/Built-in/color"])
+        self.rows[mask]["fallback"] = "replace"
+        self.rows[other]["warning"] = "different"
+        result = self.result()
+        self.assertEqual(set(result["errors"]), {direction, mask, other})
+        self.assertEqual(result["passes"]["bake"], 85)
+        self.assertFalse({direction, mask, other}.intersection(result["exceptions"]))
+
     def test_missing_measurements_and_bad_capture_cannot_be_waived(self):
         del self.bake["rows"][0]["observed"]
-        self.bake["rows"][1]["observed"]["incoming_rgba"][0] = 1
+        self.bake["rows"][1]["observed"]["static_direct"][0] = 0
         self.visual[0].update(status="blocked", eyes={"Mono": dict(status="blocked", reason="bad pose")})
         self.rows["profile/Northlight/Unity/Built-in"].update(
             status="unavailable", reason="device", warning="missing", fallback="keep", approved_by="Hub")
         self.publish()
         self.assertEqual(set(self.result()["errors"]), {
-            "bake/Unity/Built-in/color", "bake/Unity/Built-in/direction", "profile/Northlight/Unity/Built-in"})
+            "input/1131", *(k for k in self.rows if k.startswith("bake/")), "profile/Northlight/Unity/Built-in"})
 
     def test_duplicate_control_and_missing_eye(self):
         self.live["cells"].append(self.live["cells"][0])
