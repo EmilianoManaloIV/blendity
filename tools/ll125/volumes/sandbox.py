@@ -6,6 +6,8 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
+import supplement
 import secrets
 import shutil
 import subprocess
@@ -61,7 +63,7 @@ public class Lobby : ModuleRules {
     shutil.copyfile(PROBES/"HubObserve.cpp", plugin/"Source/BlendityLiveLink/Private/HubObserve.cpp")
 
 
-def stage(base, revision, inputs, stairs):
+def stage(base, revision, inputs, stairs, supplemental=False):
     exact(sha(stairs), STAIRS, "Northlight UE routes")
     base.mkdir()
     write(base/"probe_revision.h", f'#define PROBE_REVISION "{revision}"\n')
@@ -72,6 +74,8 @@ def stage(base, revision, inputs, stairs):
         shutil.copyfile(inputs/f"case{i}-auto.scene", sources/name)
     vg.references(sources, FIXTURES)
     project(base/"Live")
+    plugin = base/"Live/Plugins/BlendityLiveLink"
+    private = plugin/"Source/BlendityLiveLink/Private"
     package = "com.blendity.livelink"
     unity = base/"Unity"
     write(unity/".blendity-smoke-project", revision)
@@ -88,6 +92,12 @@ def stage(base, revision, inputs, stairs):
     shutil.copyfile(PROBES/"glive.gd", base/"bridges/godot/glive.gd")
     for name in ("live.py", "blive.py", "sender.cpp"):
         shutil.copyfile(PROBES/name, base/name)
+    for name, dest in (("HubVolumeHandler.h", private), ("ue_volume.py", base),
+                       ("godot_volume.gd", base/"bridges/godot")):
+        if supplemental or (PROBES/name).is_file():
+            shutil.copyfile(PROBES/name, dest/name)
+    if supplemental:
+        runpy.run_path(str(PROBES/"ue_volume.py"))["stage_client"](plugin)
     (base/"tools/vg124/live").mkdir(parents=True)
     shutil.copyfile(ROOT/"tools/vg124/live/blender_probe.py", base/"tools/vg124/live/blender_probe.py")
     shutil.copyfile(FIXTURES/"mansion.json", base/"mansion.json")
@@ -97,7 +107,7 @@ def stage(base, revision, inputs, stairs):
     exact(read(unity/"Packages"/package/"package.json")["version"], "1.2.5", "Unity")
     exact(read(base/"Live/Plugins/BlendityLiveLink/BlendityLiveLink.uplugin")["VersionName"],
           "1.2.5", "Unreal")
-    write(base/"stage.json", dict(revision=revision, files={
+    write(base/"stage.json", dict(revision=revision, supplemental=supplemental, files={
         str(p.relative_to(base)): sha(p) for p in base.rglob("*") if p.is_file()}))
 
 
@@ -199,16 +209,37 @@ def prepare_case(base, folder):
         write(marker/"identity", secrets.token_hex(16))
 
 
-def launch(args, folder):
-    prepare_case(args.base, folder)
+def launch(args, folder, *, binary=None, offline=False):
+    enabled = getattr(args, "supplement", False)
+    require(not (binary or offline) or enabled, "supplement opt-in")
+    if offline:
+        require(folder == args.base/"run/supplement/wall" and folder.resolve() == folder,
+                "offline wall only")
+        exact(read(folder/"exit.json"), dict.fromkeys(("sender", *vg.ENGINES), 0), "wall exit")
+        require((folder/"fixtures.json").is_file(), "wall barriers")
+    else:
+        prepare_case(args.base, folder)
+    plan = supplement.create_plan(folder, args.revision, binary, write) if binary else None
+    logs = folder/"offline" if offline else folder
+    if offline:
+        logs.mkdir()
+    commands_by_name = commands(args, logs)
+    if offline:
+        del commands_by_name["sender"]
     jobs = {}
     deadline = time.monotonic() + 900
     with ExitStack() as files:
         try:
-            for name, cmd in commands(args, folder).items():
+            for name, cmd in commands_by_name.items():
                 env = dict(os.environ, VG_ROOT=str(args.base), VG_RUN=str(folder), VG_FOLDER=str(folder),
-                           VG_MANSION=str(args.base/"mansion.json"), VG_CASE=folder.name,
+                           VG_MANSION=str(args.base/"mansion.json"), VG_CASE="offline" if offline else folder.name,
                            PYTHONDONTWRITEBYTECODE="1")
+                env.pop("VG_SUPPLEMENT", None)
+                env.pop("VG_OFFLINE", None)
+                if enabled:
+                    env["VG_SUPPLEMENT"] = "1"
+                if offline:
+                    env["VG_OFFLINE"] = "1"
                 keys = ["BLENDITY_" + k for k in ("PREFS_DIR", "PROJECT", "TEST_DIR", "TRASH", "CACHE_DIR", "AI_DIR")]
                 if name == "sender":
                     keys.remove("BLENDITY_PROJECT")
@@ -217,21 +248,25 @@ def launch(args, folder):
                 if name in ("blender", "godot"):
                     keys.extend("APPDATA LOCALAPPDATA HOME USERPROFILE BLENDER_USER_CONFIG BLENDER_USER_SCRIPTS BLENDER_USER_DATAFILES BLENDER_USER_EXTENSIONS".split())
                 for key in keys + ["TEMP", "TMP"]:
-                    path = folder/"env"/name/key
+                    path = logs/"env"/name/key
                     path.mkdir(parents=True)
                     env[key] = str(path)
-                write(folder/(name+".command.json"), list(map(str, cmd)))
+                write(logs/(name+".command.json"), list(map(str, cmd)))
                 jobs[name] = subprocess.Popen(cmd, env=env, cwd=folder,
-                    stdout=files.enter_context((folder/(name+".log")).open("xb")),
+                    stdout=files.enter_context((logs/(name+".log")).open("xb")),
                     stderr=subprocess.STDOUT, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
                 if name == "sender":
                     while not (folder/"port.txt").is_file():
                         require(jobs[name].poll() is None and time.monotonic() < deadline, "sender startup")
                         time.sleep(.2)
                     exact((folder/"probe-revision.txt").read_text().strip(), args.revision, "linked sender")
+            if enabled:
+                write(logs/"pids.json", {name: job.pid for name, job in jobs.items()})
             while any(job.poll() is None for job in jobs.values()):
                 require(time.monotonic() < deadline, "case timeout")
                 for name, job in jobs.items():
+                    if plan and job.poll() == 0:
+                        require((folder/"done.txt").is_file(), f"{name} exited before done")
                     require(job.poll() in (None, 0), f"{name} failed in {folder}")
                 time.sleep(.25)
         finally:
@@ -239,12 +274,15 @@ def launch(args, folder):
                 if job.poll() is None:
                     job.kill()
                 job.wait()
-            write(folder/"exit.json", {name: job.returncode for name, job in jobs.items()})
+            write(logs/"exit.json", {name: job.returncode for name, job in jobs.items()})
     require(all(job.returncode == 0 for job in jobs.values()), "nonzero process exit")
+    if plan:
+        supplement.verify_sender(folder, plan, sha, write)
 
 
 def run(args):
     stage_info = read(args.base/"stage.json")
+    exact(stage_info.get("supplemental", False), args.supplement, "stage mode")
     exact(stage_info["revision"], args.revision, "staged revision")
     require((args.base/"Live/Binaries/Win64/UnrealEditor-Lobby.dll").is_file(), "build LobbyEditor")
     for path, digest in stage_info["files"].items():
@@ -283,6 +321,8 @@ def run(args):
             errors[engine+".walks"] = str(exc)
     write(target/"baseline.json", dict(errors=errors, revision=args.revision, binary=binary,
           scope="five scenes and controller walks only", supplements="pending"))
+    if args.supplement and not errors:
+        supplement.schedule(args, target, binary, launch, sha)
     return errors
 
 
@@ -295,6 +335,8 @@ def main():
     for sub in (prepare, execute, audit):
         sub.add_argument("base", type=Path)
         sub.add_argument("revision")
+    for sub in (prepare, execute):
+        sub.add_argument("--supplement", action="store_true")
     prepare.add_argument("--inputs", required=True, type=Path)
     prepare.add_argument("--stairs", required=True, type=Path)
     audit.add_argument("--archive", required=True, type=Path)
@@ -310,7 +352,7 @@ def main():
         exact(head, args.revision, "joined checkout")
         require(" " not in str(args.base), "use a short scratch path without spaces")
         if args.action == "stage":
-            stage(args.base, args.revision, args.inputs, args.stairs)
+            stage(args.base, args.revision, args.inputs, args.stairs, args.supplement)
             print("Staged", args.base)
             return 0
         errors = run(args)

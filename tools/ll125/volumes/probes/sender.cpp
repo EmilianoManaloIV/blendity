@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#include "src/scene/colliders.h"
 #include "tests/test_common.h"
 #include "probe_revision.h"
 #include "src/scene/ac123/api.h"
@@ -113,13 +115,174 @@ static void edited(Editor& ed,string kind){
  vol.revision=1;require_ok(v::valid_model(vol),"edited model");ed.volume_commit("Edited");
 }
 
+static GameObject *owner_at(Editor &ed,uint64_t id,const char *name,Vec3 position){
+ auto &s=ed.scene();
+ while(s.next_id()<id){auto *skip=s.create("skip");s.destroy(skip);}
+ auto *g=s.create(name);
+ require_ok(g->id==id,"fixture owner");
+ g->set_local_position(position);
+ g->add<MeshFilter>()->mesh=primitives::cube(2.f);
+ g->add<MeshRenderer>();
+ return g;
+}
+
+static uint64_t geometry(const Mesh &mesh){
+ ac123::FitInput input;
+ input.positions=mesh.positions;
+ input.corner_verts=mesh.corner_verts;
+ input.face_offsets=mesh.face_offsets;
+ return ac123::geometry_source(input);
+}
+
+// Fit each disconnected brick separately. Whole-wall simplification can
+// merge adjacent rows and would no longer exercise a 66-part snapshot.
+static void wall(Editor &ed,bool refresh){
+ auto *g=refresh?ed.scene().find(10):owner_at(ed,10,"Wall66",{});
+ require_ok(g!=nullptr,"wall owner");
+ auto mesh=make_shared<Mesh>();
+ ac123::Compound cc;
+ cc.owner=10;cc.limit=66;
+ for(int i=0;i<66;i++){
+  // Retain the reference input's winding and vertex order for geometry_source.
+  Mesh brick;
+  const float x=float(i%11-5)-(refresh&&i%11==0?.25f:0.f);
+  const float y=float(i/11)+.5f;
+  const auto offset=uint32_t(mesh->positions.size());
+  for(float z:{-.125f,.125f}){
+   brick.add_vert({x-.375f,y-.375f,z});
+   brick.add_vert({x+.375f,y-.375f,z});
+   brick.add_vert({x+.375f,y+.375f,z});
+   brick.add_vert({x-.375f,y+.375f,z});
+  }
+  for(auto point:brick.positions)mesh->add_vert(point);
+  constexpr uint32_t faces[][4]={{0,3,2,1},{4,5,6,7},{0,1,5,4},{1,2,6,5},{2,3,7,6},{3,0,4,7}};
+  for(auto &f:faces)mesh->add_face({offset+f[0],offset+f[1],offset+f[2],offset+f[3]});
+  ColliderComponent box;
+  fit_collider(box,brick);
+  require_ok(box.size.x==.75f&&box.size.y==.75f&&box.size.z==.25f,"brick dimensions");
+  ac123::Part part;
+  part.id=++cc.high_water;part.center=box.center;part.size=box.size;
+  cc.parts.push_back(part);
+ }
+ g->get<MeshFilter>()->mesh=mesh;
+ cc.source=geometry(*mesh);
+ require_ok(cc.source==(refresh?7881721945798892143ull:13908540345111435887ull),"wall geometry");
+ auto *component=refresh?g->get<CompoundColliderComponent>():g->add<CompoundColliderComponent>();
+ require_ok(component&&ac123::encode_compound(cc,component->data),"wall bake");
+}
+
+static v::Profile profile(uint64_t id,const string &key,const string &purpose){
+ v::Profile p;
+ p.id=id;p.label=p.key=key;p.purpose=purpose;
+ return p;
+}
+
+static v::Profile hall(double exposure){
+ auto p=profile(42,"hall","post_processing");
+ p.fields["exposure"]=exposure;
+ return p;
+}
+
+static void commit_fixture(Editor &ed,int tick){
+ auto &model=ed.scene().volume_groups;
+ model.revision=tick;
+ require_ok(v::valid_model(model),"fixture model");
+ ed.volume_commit("Supplemental volume fixture");
+}
+
+static void gallery(Editor &ed){
+ mansion(ed,true);
+ auto &s=ed.scene();
+ auto &model=s.volume_groups;
+ model.members.pop_back();
+ model.groups[1].members.pop_back();
+ for(auto &m:model.members)m.label=string(1,char('A'+m.id-1));
+ model.groups[0].label="Gallery";
+ model.groups[0].profile_keys={"42"};
+ model.groups[1].profile_keys={"43"};
+ s.volume_profiles.profiles={hall(2),profile(43,"alarm","trigger")};
+ commit_fixture(ed,1);
+}
+
+static void sites(Editor &ed){
+ ed.select_for_test(0,false);
+ auto &s=ed.scene();
+ s.clear();
+ auto *sensor=owner_at(ed,20,"Trigger",{0,1,0});
+ ac123::Compound cc;
+ cc.owner=20;cc.high_water=1;cc.source=geometry(*sensor->get<MeshFilter>()->mesh);
+ ac123::Part p;
+ p.id=1;p.size=Vec3(2);p.trigger=true;
+ cc.parts.push_back(p);
+ require_ok(ac123::encode_compound(cc,sensor->add<CompoundColliderComponent>()->data),"site trigger");
+ v::Member m;
+ m.id=1;m.owner=20;m.shape=v::Shape::TriggerPart;m.part=1;m.source_revision=cc.source;
+ v::Group group;
+ group.id=200;group.label="Crossing";group.members={1};group.profile_keys={"43"};
+ s.volume_groups.members={m};
+ s.volume_groups.groups={group};
+ s.volume_profiles.profiles={profile(43,"alarm","trigger")};
+ for(int i=1;i<=2;i++){
+  auto *g=owner_at(ed,20+i,i==1?"Primitive":"Mesh",{5.f*i,1,0});
+  auto *c=g->add<ColliderComponent>();
+  c->fit=false;c->size=Vec3(2);c->shape=i==1?0:int(ColliderShape::Mesh);
+ }
+ commit_fixture(ed,2);
+}
+
+static void effects(Editor &ed){
+ auto &s=ed.scene();
+ v::Group room,pool;
+ room.id=100;room.label="Gallery";room.members={31};room.profile_keys={"42","44","45"};
+ pool.id=102;pool.label="Pool";pool.members={32,33};pool.profile_keys={"46"};
+ s.volume_groups.groups={room,pool};
+ for(int i=31;i<=33;i++){
+  auto *g=owner_at(ed,i,"Room",{i==31?0.f:i==32?10.f:13.f,1,0});
+  v::Member m;
+  m.id=m.owner=g->id;m.half_extents=Vec3(2);
+  s.volume_groups.members.push_back(m);
+ }
+ auto rain=profile(44,"rain","environment"),nav=profile(45,"blocked","navigation"),water=profile(46,"pool","water");
+ rain.fields["fog_density"]=.1;nav.fields["exclude"]=true;water.fields["surface"]=2.;
+ s.volume_profiles.profiles={hall(2),rain,nav,water};
+ commit_fixture(ed,1);
+}
+
+static void advance(Editor &ed,const string &kind,int tick){
+ auto &s=ed.scene();
+ if(kind=="wall"&&tick==3)wall(ed,true);
+ if(kind=="effects"&&tick==2){
+  s.volume_profiles.profiles.front()=hall(3);
+  commit_fixture(ed,tick);
+ }
+ if(kind!="controls"||tick<2)return;
+ if(tick==2)sites(ed);
+ bool disabled=tick==6||tick==7;
+ s.find(20)->get<CompoundColliderComponent>()->triggers_enabled=!disabled&&tick!=3;
+ s.find(21)->get<ColliderComponent>()->enabled=!disabled&&tick!=4;
+ s.find(22)->get<ColliderComponent>()->enabled=!disabled&&tick!=5;
+}
+
+static string token(const string &path){
+ ifstream file(path);
+ string value,extra;
+ require_ok(bool(file>>value)&&!(file>>extra)&&value.size()==32,"invalid session token");
+ return value;
+}
+
 int main(int argc,char**argv){
  if(argc<4)return 1;
  register_builtin_components();research::register_features();Log::echo_stdout=false;
  string kind=argv[1],dir=string(argv[2])+"/";bool mixed=kind=="mixed";
  ofstream(dir+"probe-revision.txt") << PROBE_REVISION << endl;
  Editor ed;ed.init_headless(1100,800);ed.viewport_device_for_test(1);ed.set_render_cache_verify(false);
- if(mixed||kind=="mansion")mansion(ed,mixed);
+ bool extra=kind=="controls"||kind=="legacy"||kind=="wall"||kind=="effects";
+ if(extra)ed.scene().clear();
+ if(kind=="controls")gallery(ed);
+ else if(kind=="legacy")sites(ed);
+ else if(kind=="wall")wall(ed,false);
+ else if(kind=="effects")effects(ed);
+ else if(mixed||kind=="mansion")mansion(ed,mixed);
  else{
   require_ok(exists_file(dir+"input.scene"),"missing scene");
   ed.command("open "+dir+"input.scene");ed.command("blockout wait");ed.step_frame_headless();
@@ -132,6 +295,76 @@ int main(int argc,char**argv){
  auto pump=[&](){ed.step_frame_headless();this_thread::sleep_for(chrono::milliseconds(50));};
  auto until=[&](auto ready){auto limit=chrono::steady_clock::now()+chrono::minutes(7);while(!ready()){require_ok(chrono::steady_clock::now()<limit,"timeout");pump();}};
  until([&]{return l->clients()>=argc-3;});
+ if(extra){
+  require_ok(argc==7,"four receivers required");
+  const int last=kind=="controls"?8:kind=="wall"?3:kind=="effects"?2:1;
+  const int restart=kind=="controls"?7:kind=="wall"?2:0;
+  string session=token(dir+"session.txt");
+  ofstream journal(dir+"sessions.jsonl");
+  auto record=[&](int tick,const char *event){
+   auto net=l->net_stats();
+   journal<<"{\"tick\":"<<tick<<",\"event\":\""<<event<<"\",\"session\":\""<<session
+          <<"\",\"port\":"<<l->port()<<",\"clients\":"<<l->clients()<<",\"accepted\":"<<net.accepted
+          <<",\"bytes\":"<<net.bytes<<",\"volumePeers\":"<<l->stats().volume_peers<<"}"<<endl;
+   require_ok(journal.good(),"session journal");
+  };
+  // Server counters survive stop/start on this Link.
+  uint64_t accepted=4,bytes_before=0;
+  auto check_peers=[&](){
+   require_ok(l->clients()==4&&l->net_stats().accepted==accepted,"lost or replaced receiver");
+  };
+  auto barrier=[&](string suffix,bool online){
+   until([&]{
+    if(online)check_peers();
+    for(int i=3;i<argc;i++){
+     auto path=dir+argv[i]+suffix;
+     if(!exists_file(path))return false;
+     require_ok(token(path)==session,"stale acknowledgement");
+    }
+    return true;
+   });
+  };
+  for(int tick=1;tick<=last;tick++){
+   string suffix="-"+to_string(tick)+".ok";
+   if(tick==restart){
+    for(int i=3;i<argc;i++)require_ok(!exists_file(dir+argv[i]+".closed"),"early close");
+    const auto old_port=l->port();
+    ed.livelink_stop();
+    require_ok(!l->running()&&l->clients()==0,"stop");
+    record(tick,"stopped");
+    bytes_before=l->net_stats().bytes;
+    accepted+=4;
+    barrier(".closed",false);
+    string next=token(dir+"reconnect.txt");
+    require_ok(next!=session,"reused session");
+    session=next;
+    require_ok(ed.livelink_start(0),"restart");
+    l=ed.livelink_for_test();
+    l->set_interval_for_test(0);
+    require_ok(l->port()!=old_port,"reused listener port");
+    put(dir+"port2.txt",l->port());
+    until([&]{return l->clients()>=4;});
+   }
+   check_peers();
+   advance(ed,kind,tick);
+   for(int i=0;i<20;i++)pump();
+   until([&]{
+    check_peers();
+    return l->stats().volume_peers==(kind=="legacy"?0:4)&&l->net_stats().bytes>bytes_before;
+   });
+   ofstream snapshot(dir+"source-"+to_string(tick)+".scene",ios::binary);
+   snapshot<<save_scene_text(s);
+   snapshot.close();
+   require_ok(snapshot.good(),"source snapshot");
+   for(int i=3;i<argc;i++)require_ok(!exists_file(dir+argv[i]+suffix),"early receipt");
+   record(tick,"ready");
+   put(dir+"tick.txt",tick);
+   barrier(suffix,true);
+   record(tick,"ack");
+  }
+  put(dir+"done.txt",1);
+  return 0;
+ }
  for(int tick=1;tick<=(mixed?6:kind=="mansion"?1:2);++tick){
   auto&vol=s.volume_groups;
   if(tick==2&&!mixed)edited(ed,kind);
