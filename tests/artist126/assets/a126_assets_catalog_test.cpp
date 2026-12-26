@@ -128,6 +128,8 @@ void test_asset_catalog() {
   test("artist126 recovered asset preserves native identity and original path through restart", catalog_recovery_state_round_trip);
 }
 
+void test_asset_layout();
 void test_a126_assets() {
   test_asset_catalog();
+  test_asset_layout();
 }
