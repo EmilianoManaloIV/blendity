@@ -5,6 +5,7 @@
 #include "artist126/material/a126_material_transfer.h"
 #include "artist126/material/a126_material_slots.h"
 #include "artist126/material/a126_material_surfaces.h"
+#include "artist126/recoverywire/a126_recoverywire_jobs.h"
 #include "artist126/mesh/a126_mesh_channels.h"
 #include "ll125/ll125_session.h"
 #include "ll125/ll125_asset_adapter.h"
@@ -1410,7 +1411,7 @@ struct Link::Impl {
   void compare_clip(GameObject &g, double now);
   std::thread clip_worker;
   std::mutex cm;
-  uint64_t active_clip = 0;  // under cm
+  const ClipJob *active_clip = nullptr;  // under cm
   std::condition_variable ccv;
   std::deque<uint64_t> clip_order;
   std::unordered_map<uint64_t, ClipJob> clip_pending;  // (the newest job per root)
@@ -2420,7 +2421,7 @@ void Link::Impl::sync(Scene &scene, const std::vector<int> &fresh) {
     }
     {
       std::lock_guard<std::mutex> lk(cm);
-      active_clip = 0;
+      active_clip = nullptr;
       clip_pending.clear();
       clip_order.clear();
       ccv.notify_all();
@@ -2690,12 +2691,8 @@ void Link::Impl::compare(Scene &scene, double now) {
     cancel_meshes(it->first, 0);
     {
       std::lock_guard<std::mutex> lk(cm);
-      const uint64_t root = it->first;
-      if (active_clip == root) active_clip = 0;
-      if (clip_pending.erase(root)) {
-        clip_order.erase(std::remove(clip_order.begin(), clip_order.end(), root), clip_order.end());
-        ccv.notify_all();
-      }
+      artist126::recoverywire::retire_clips(it->first, active_clip, clip_order, clip_pending, clip_deferred, clips);
+      ccv.notify_all();
     }
     send({}, true, w);
     stats.deletes++;
@@ -3009,7 +3006,7 @@ void Link::Impl::clip_loop() {
       if (it == clip_pending.end()) continue;
       job = std::move(it->second);
       clip_pending.erase(it);
-      active_clip = job.root;
+      active_clip = &job;
       clip_busy++;
     }
     std::string bin(job.targets.size() * (size_t)job.frames * kClipFloats * sizeof(float), '\0');
@@ -3021,11 +3018,11 @@ void Link::Impl::clip_loop() {
     for (const ClipTarget &t : job.targets) w.integer((int64_t)t.id);
     w.end().key("bin").integer((int64_t)bin.size()).end();
     std::lock_guard<std::mutex> lk(cm);
-    if (active_clip == job.root) {
+    if (active_clip == &job) {
       server.send_to(job.clients, job.broadcast, w.out, bin, ckey(job.root, kClip));
       clips_sent++;
     }
-    active_clip = 0;
+    active_clip = nullptr;
     clip_busy--;
     ccv.notify_all();
   }
@@ -3096,6 +3093,16 @@ void Link::stop() {
 }
 
 ll125::Sessions &Link::sessions() { return d_->sessions; }
+
+// A cached hello can survive until the next tick. Require the live transport
+// and a bound revision provider without spending an identity revision.
+bool Link::recovery_ready(int client, uint64_t generation, const std::string &scene) const {
+  if (!running() || !d_->reserve || generation != d_->session_scene ||
+      scene.empty() || scene != d_->session_scope) return false;
+  const auto ready = d_->server.ready_clients();
+  return std::find(ready.begin(), ready.end(), client) != ready.end();
+}
+
 void Link::lighting_policy_changed() { d_->lighting_dirty = true; }
 
 bool Link::running() const { return d_->server.running(); }

@@ -75,6 +75,7 @@
 #include "ui.h"
 #include "artist126/interface/a126_interface_access.h"
 #include "livelink.h"
+#include "artist126/recoverywire/a126_recoverywire_manifest.h"
 #include "ll125/ll125_workspace.h"
 #include "artist126/lighting/a126_lighting_timing.h"
 #if __has_include("ll125/ll125_compare_ui.h")
@@ -916,6 +917,9 @@ class Editor {
  public:
   Editor();
   ~Editor();
+  // Editor thread, once per committed inventory. nullopt means verified journal absence.
+  bool asset_sync_complete(artist126::recoverywire::Manifest manifest, uint64_t utc_now,
+                           std::optional<std::string_view> checkpoint);
   bool init(int argc, char **argv);
   int run();
 
@@ -5593,6 +5597,17 @@ class Editor {
   /* ---- Live Link (task 0172) ---- */
   std::unique_ptr<livelink::Link> livelink_;
   ll125::Workspace livelink_workspace_;
+  struct Recovery {
+    artist126::recoverywire::Manifest manifest;
+    artist126::deletion::DestinationLedger choices;
+    std::shared_ptr<const artist126::assets::Dispatch> dispatch;
+    uint64_t generation;
+    std::string policy, days;
+    std::shared_ptr<std::atomic<bool>> verified = std::make_shared<std::atomic<bool>>(false);
+  };
+  std::optional<Recovery> recovery_;
+  bool recovery_current();
+  void draw_recovery(ui::Layout &lay);
   artist126::lighting::BakeQueue linked_bakes_;
   uint64_t linked_scene_ = 0, linked_key_ = 0, linked_revision_ = 0, linked_active_ = 0;
   uint64_t linked_approval_ = 0;
