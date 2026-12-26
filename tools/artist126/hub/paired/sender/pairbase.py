@@ -103,7 +103,7 @@ def check(info):
 
 
 @contextmanager
-def start(root, exe, frames=30000):
+def start(root, exe, frames=30000, *, check_peer=None):
     """Enter after explicit native pairing. Exit after a bounded clean shutdown."""
     _remaining()
     root, exe = Path(root), Path(exe)
@@ -120,12 +120,16 @@ def start(root, exe, frames=30000):
     run = uuid.uuid4().hex
     with (root / "sender.log").open("xb") as log:
         budget = _remaining()
+        if check_peer is not None:
+            check_peer()
         process = subprocess.Popen(args, cwd=project, env=env, stdout=log, stderr=subprocess.STDOUT)
         watchdog = Timer(budget, process.kill)
         try:
             watchdog.start()
             deadline = time.monotonic() + min(180, budget)
             while process.poll() is None and time.monotonic() < deadline:
+                if check_peer is not None:
+                    check_peer()
                 scope = _scope(root)
                 if scope:
                     break

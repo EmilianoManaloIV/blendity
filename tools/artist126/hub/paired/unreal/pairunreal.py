@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Hub-only disposable paired UE 5.8 trial."""
 import argparse
+from contextlib import contextmanager
 import datetime
+import getpass
 import json
 import os
 from pathlib import Path
@@ -10,6 +12,7 @@ import secrets
 import stat
 import subprocess
 import sys
+import time
 
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE.parent / "sender"), str(HERE.parents[1] / "room_unreal"),
@@ -54,7 +57,22 @@ def stage(root):
     return token
 
 
-def staged(root, approval=None):
+def blank(content, after_launch):
+    if not after_launch:
+        return not any(content.iterdir())
+    developer = Path("Developers") / getpass.getuser()
+    allowed = {p.as_posix() for p in (Path("Collections"), Path("Developers"),
+                                     developer, developer / "Collections")}
+    pending = [content]
+    while pending:
+        for child in pending.pop().iterdir():
+            if not child.is_dir() or child.relative_to(content).as_posix() not in allowed:
+                return False
+            pending.append(child)
+    return True
+
+
+def staged(root, approval=None, *, after_launch=False):
     isolated(root)
     for path in [root, *root.rglob("*")]:
         meta = path.lstat()
@@ -65,13 +83,14 @@ def staged(root, approval=None):
     require(data["root"] == str(root) and re.fullmatch("[0-9a-f]{32}", token), "wrong trial")
     live = root / "Live"
     require("Lobby.uproject" in data["files"] and "Content" in os.listdir(live) and
-            not any((live / "Content").iterdir()), "expected blank Lobby")
+            blank(live / "Content", after_launch and approval is None), "expected blank Lobby")
     for name, digest in data["files"].items():
         file = live / name
         require(file.resolve().is_relative_to(live) and smoke.digest(file) == digest, f"changed {name}")
     if approval is not None:
         require(approval == token and set(os.listdir(root)) == {"Live", "stage.json"}, "approval or reuse")
         require(not any((live / name).exists() for name in ("approval.txt", "cold.txt", "live-report.txt",
+                "ready1335.txt", "ready1335.part", "port1335.txt", "port1335.part",
                 "Saved/Blendity126", "Saved/BlendityPair126.txt", "Saved/BlendityExpire126.txt")), "stale trial")
     return token
 
@@ -109,19 +128,21 @@ def reports(token, info, live, cold):
 
 def evidence(root, info):
     folder = PAIR.parent / "Blendity126" / scope(info)
-    files = [PAIR, "Live/approval.txt", "stage.json", "sender/connect.json", "sender/receipt.json", "Live/live-report.txt",
+    files = [PAIR, "Live/ready1335.txt", "Live/port1335.txt", "Live/approval.txt", "stage.json", "sender/connect.json", "sender/receipt.json", "Live/live-report.txt",
              folder / "catalog126.bin", folder / "live.txt"]
     return {str(f): smoke.digest(root / f) for f in files}
 
 
 def verify(root, sender, editor):
-    token = staged(root)
+    token = staged(root, after_launch=True)
     info = smoke.read(root / "sender/connect.json")
     import pairbase
     receipt = pairbase.verify(root / "sender", sender)
     require((root / "Live/approval.txt").read_text() == token and
             receipt["exit"] == 0 and all(receipt[k] == v for k, v in info.items()) and
             (root / PAIR).read_text() == scope(info), "wrong sender receipt")
+    require((root / "Live/ready1335.txt").read_bytes() == token.encode() and
+            (root / "Live/port1335.txt").read_bytes() == f"{token}:{info['port']}".encode(), "wrong handshake")
     proof = smoke.read(root / "proof.json")
     require(proof == dict(token=token, sender=smoke.digest(sender), editor=smoke.digest(editor),
             files=evidence(root, info), cold=smoke.digest(root / "Live/cold.txt")), "changed evidence")
@@ -129,10 +150,16 @@ def verify(root, sender, editor):
                             for name in ("live-report.txt", "cold.txt")))
 
 
-def launch(root, editor, token, *flags):
+def budget():
     remaining = (datetime.datetime.fromisoformat(os.environ["ROOM126_SLOT_END"]) -
                  datetime.datetime.now(datetime.timezone.utc)).total_seconds()
     require(remaining > 10, "slot ended")
+    return min(360, remaining - 5)
+
+
+@contextmanager
+def launch(root, editor, token, *flags):
+    budget()
     label = "cold" if "-Cold1335" in flags else "live"
     profile = root / ("prefs-" + label)
     profile.mkdir()
@@ -142,24 +169,63 @@ def launch(root, editor, token, *flags):
     with (root / (label + ".log")).open("xb") as log, smoke.child(
             args, cwd=root, stdout=log, stderr=subprocess.STDOUT,
             env=dict(os.environ, BLENDITY_PREFS_DIR=str(profile))) as process:
-        require(process.wait(timeout=min(360, remaining - 5)) == 0, "editor failed")
+        yield process
+
+
+def alive(process):
+    require(process.poll() is None, "editor exited before pairing")
+
+
+def wait_ready(root, process, token):
+    ready = root / "Live/ready1335.txt"
+    deadline = time.monotonic() + budget()
+    while time.monotonic() < deadline:
+        alive(process)
+        try:
+            data = ready.read_bytes()
+        except FileNotFoundError:
+            pass
+        else:
+            require(data == token.encode(), "wrong editor readiness")
+            return
+        time.sleep(.1)
+    raise TimeoutError("editor readiness")
+
+
+def capture(root, process, token, info, check):
+    pair = scope(info)
+    alive(process)
+    check(info)
+    (root / PAIR).parent.mkdir(exist_ok=True)
+    with (root / PAIR).open("x", encoding="ascii") as file:
+        file.write(pair)
+    port = root / "Live/port1335.txt"
+    with port.with_suffix(".part").open("x", encoding="ascii") as file:
+        file.write(f"{token}:{info['port']}")
+    port.with_suffix(".part").rename(port)
+    deadline = time.monotonic() + budget()
+    while process.poll() is None:
+        check(info)
+        if time.monotonic() >= deadline:
+            raise TimeoutError("live editor capture")
+        time.sleep(.1)
+    require(process.poll() == 0 and (root / "Live/live-report.txt").is_file(), "live editor failed")
+    check(info)
 
 
 def run(root, sender, editor, approval):
     token = staged(root, approval or "")
     import pairbase
     proof = dict(token=token, sender=smoke.digest(sender), editor=smoke.digest(editor))
-    with pairbase.start(root / "sender", sender, frames=30000) as info:
-        pair = scope(info)
-        (root / PAIR).parent.mkdir(exist_ok=True)
-        with (root / PAIR).open("x", encoding="ascii") as file:
-            file.write(pair)
-        with (root / "Live/approval.txt").open("x", encoding="ascii") as file:
-            file.write(token)
-        launch(root, editor, token, f"-Port1335={info['port']}")
-        pairbase.check(info)
+    with (root / "Live/approval.txt").open("x", encoding="ascii") as file:
+        file.write(token)
+    with launch(root, editor, token) as process:
+        wait_ready(root, process, token)
+        with pairbase.start(root / "sender", sender, frames=90000, check_peer=lambda: alive(process)) as info:
+            capture(root, process, token, info, pairbase.check)
     proof["files"] = evidence(root, info)
-    launch(root, editor, token, "-Cold1335")
+    with launch(root, editor, token, "-Cold1335") as process:
+        require(process.wait(timeout=budget()) == 0, "cold editor failed")
     proof["cold"] = smoke.digest(root / "Live/cold.txt")
     smoke.publish(root / "proof.json", proof)
     verify(root, sender, editor)
