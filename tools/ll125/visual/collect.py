@@ -18,6 +18,7 @@ TOOLS = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(TOOLS))
 from ll125.live import verify
 import image_compare
+import urp_evidence
 
 ERRORS = (ValueError, TypeError, KeyError, IndexError, OSError, OverflowError,
           AttributeError, RecursionError, struct.error, zlib.error, ZeroDivisionError)
@@ -46,7 +47,7 @@ def png(path):
     # Guard the shared renderer reader against wrong dimensions, damaged chunks
     # and unsupported files. Native RGBA exports require an opaque background.
     raw = path.read_bytes()
-    require(raw[:8] == b"\x89PNG\r\n\x1a\n", "PNG signature")
+    require(len(raw) > 8 and raw[:8] == b"\x89PNG\r\n\x1a\n", "PNG signature")
     at, compressed = 8, bytearray()
     while at < len(raw):
         size, tag = struct.unpack_from(">I4s", raw, at)
@@ -103,7 +104,7 @@ def check_reference(folder, pair):
             "unverified reference camera")
 
 
-def receipts(folder, profile):
+def receipts(folder, profile, paired=False):
     names = ["reference.png", "reference.log", "reference.json"]
     if profile.startswith("Blender"):
         names += ["reference.exr", "native/destination.json", "native/destination.Linear.rgb",
@@ -112,6 +113,8 @@ def receipts(folder, profile):
         names += ["native/image.png", "native/manifest.json"]
     else:
         names += ["image.png", "image.txt" if profile.startswith("Unreal") else "image.png.json"]
+    if profile == "UnityUrp" and (paired or any((folder / n).exists() for n in urp_evidence.EXTRA)):
+        names.extend(urp_evidence.EXTRA)
     return {n: verify.digest(folder / n) for n in names}
 
 
@@ -181,6 +184,8 @@ def native(folder, profile, eye, pair):
             require(info[k] == m[k], "Godot " + k)
         require(info["profile"] == profile, "Godot profile")
         pair["exceptions"].append("Godot comparison requires independent verification")
+    if profile == "UnityUrp" and "Linear" in dest:
+        return urp_evidence.unity(folder, pair, verify)
     require("Linear" not in dest, "unexpected linear claim")
 
 
@@ -202,10 +207,16 @@ def collect(folder, target, gallery, scene, profile, revision, inputs, pose, eye
     if live or "live" in pair:
         require(live and pair["stage"] == pair["live"]["stage"], "live evidence required")
         bind_live(live, gallery, scene, profile, revision, pair["live"])
-    require(pair["files"] == receipts(folder, profile), "capture digest mismatch")
+    paired = profile == "UnityUrp" and "Linear" in pair["destination"]
+    require(pair["files"] == receipts(folder, profile, paired), "capture digest mismatch")
     check_reference(folder, pair)
     receiver = native_dir(folder, profile)
-    native(receiver, profile, eye, pair)
+    record = native(receiver, profile, eye, pair)
+    if paired:
+        plan = verify.read(gallery / (scene + ".json"))
+        return urp_evidence.ingest(folder, target, pair, plan, record, verify, png, exr)
+    if profile == "UnityUrp":
+        require("image.linear.json" not in pair["files"], "incomplete Unity evidence")
     target.mkdir(parents=True)
     for side in ("reference", "destination"):
         entry = pair[side]
