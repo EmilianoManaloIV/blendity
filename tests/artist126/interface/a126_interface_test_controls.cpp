@@ -5,6 +5,7 @@
 namespace controls126 = bl::artist126::ui126;
 
 void test_a126_interface_workspace();
+void test_a126_interface_panel();
 
 void test_a126_interface() {
   using controls126::Control;
@@ -53,4 +54,5 @@ void test_a126_interface() {
   });
 
   test_a126_interface_workspace();
+  test_a126_interface_panel();
 }
