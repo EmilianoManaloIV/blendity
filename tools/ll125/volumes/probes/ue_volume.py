@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 
@@ -101,20 +102,79 @@ def transport(root, generation, count):
 
 
 def wall_data(rows):
-    saved = [r for r in rows if r[:2] == ["owner", "saved"]]
-    manual = [r for r in rows if r[0] == "manual"]
-    boxes = [r for r in rows if r[:2] == ["box", "saved"] and r[2].startswith("BlendityLink:")]
-    data = {}
-    if len(saved) == 1 and saved[0][4] in ("1", "3") and saved[0][5] == "2":
-        data["parts"] = [r[2].split(":")[1] for r in boxes]
-        first = [float(r[4])*10 for r in boxes if r[2] == "BlendityLink:1"]
-        if len(first) == 1:
-            data["firstXmm"] = first[0]
-        if len(manual) == 1:
-            _, name, tag, y, registered, *_ = manual[0]
-            if name == "HubLocalBox" and len(tag) == 32 and registered == "1":
-                data.update(manualId=tag, manualCenterMm=float(y)*10, manualManaged=False)
-    return data
+    """Parse a single saved wall checkpoint. Keep invalid captures as gaps."""
+    def one(key):
+        row, = [r for r in rows if r[0] == key]
+        return row
+
+    def guid(value):
+        return re.fullmatch("[0-9a-fA-F]{32}", value) and int(value, 16) != 0
+
+    header = one("step")
+    step = int(header[1])
+    if step == 4:
+        require(header == ["step", "4", "offline", "0", "0"] and
+                not any(r[0] == "transport" for r in rows), "offline transport")
+    else:
+        require(len(header) == 5 and header[2:4] == ["wall", "1"] and
+                int(header[4]) > 0, "online transport")
+    require(1 <= step <= 4, "wall step")
+    rev = 1 if step < 3 else 3
+    owner, = [r for r in rows if r[:2] == ["owner", "saved"]]
+    _, _, actor, mesh, collision, pawn, *transform = owner
+    require(list(map(float, transform)) == [0]*6 + [1]*3, "wall transform")
+    require(collision in ("1", "3") and pawn == "2", "wall collision")
+    _, actor_id, component, actor_uid, root_uid, ready, elements, slots, stamp = one("saved-root")
+    require(guid(actor_id) and ready == "1" and elements == "66", "saved root")
+    key = "v1/hub/asset/wall"
+    digest = hashlib.md5(key.encode("ascii"), usedforsecurity=False).hexdigest()
+    name = mesh.split("/")[-1].split(".")[0]
+    require(name.lower() == f"sm_blendity_{digest}_{rev}" and
+            mesh == f"/Game/Hub/{name}.{name}", "wall mesh revision")
+    material = "/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial"
+    fields = stamp.split(":")
+    require(int(slots) > 0 and len(fields) == int(slots)+4 and
+            fields[:3] == [key, str(rev), f"wall{rev}"] and guid(fields[-1]) and
+            all(m == material for m in fields[3:-1]), "wall asset metadata")
+    actions = [" ".join(r[1:]) for r in rows if r[0] == "copy"]
+    expected = {1: " copied. Disconnect previews and save the level to retain the new actor.",
+                3: " refreshed. Save the level to retain the change."}
+    require(actions == ([mesh + expected[step]] if step in expected else []), "wall action")
+    _, local_uid, attached = one("saved-local")
+    ids = [actor_uid, root_uid, local_uid]
+    require(attached == "1" and len(set(ids)) == 3 and
+            all(re.fullmatch("[1-9][0-9]*", i) for i in ids), "wall component identity")
+    _, box, tag, y, registered, *local = one("manual")
+    require(box == "HubLocalBox" and guid(tag) and float(y) == 12.5 and
+            registered == "1" and list(map(float, local)) ==
+            [0, 12.5, 0, 0, 0, 0, 1, 1, 1, 5, 5, 5], "manual wall box")
+    boxes = [r for r in rows if r[:2] == ["box", "saved"]]
+    require(len(boxes) == 66, "saved box count")
+    parts = []
+    for i, row in enumerate(boxes):
+        level, col = divmod(i, 11)
+        x = (col-5)*100 - (25 if rev == 3 and col == 0 else 0)
+        require(row[2] == f"BlendityLink:{i+1}" and list(map(float, row[3:])) ==
+                [0, x, 50+level*100, 25, 75, 75, 0, 0, 0], f"saved box {i+1}")
+        parts.append(row[2].split(":")[1])
+    return dict(parts=parts, firstXmm=float(boxes[0][4])*10, manualId=tag,
+                manualCenterMm=float(y)*10, manualManaged=False, mesh=mesh, stamp=stamp,
+                savedIdentity=[actor, actor_id, component, collision, slots],
+                runtimeIds=ids, meshPath=f"unreal/{name}.uasset")
+
+
+def archive_mesh(data, content, out, step):
+    filename = Path(data["meshPath"]).name
+    source = content/"Hub"/filename
+    target = out/filename
+    require(source.resolve() == source.absolute() and source.is_file() and
+            source.stat().st_size > 0, "missing mesh package")
+    if step in (1, 3):
+        with source.open("rb") as src, target.open("xb") as dst:
+            shutil.copyfileobj(src, dst)
+    digest = hashlib.sha256(source.read_bytes()).hexdigest()
+    require(digest == hashlib.sha256(target.read_bytes()).hexdigest(), "changed mesh package")
+    data["meshSha256"] = digest
 
 
 def editor_window(rows, generation, session):
@@ -428,7 +488,13 @@ class Journal:
                     records.append(("gaps", dict(reason="Review missing editor listener coverage or editor callbacks")))
             records.append(("sessions", session))
         if self.root.name == "wall":
-            data = wall_data(rows)
+            data = {}
+            try:
+                data = wall_data(rows)
+                require(map_file is not None, "missing wall project path")
+                archive_mesh(data, map_file.parent, self.out, step)
+            except (RuntimeError, ValueError, IndexError, OSError) as exc:
+                records.append(("gaps", dict(reason=f"Saved wall proof: {exc}")))
             if self.offline:
                 data["networkConnected"] = bool(int(rows[0][3]))
             if step >= 3:
@@ -447,8 +513,6 @@ class Journal:
             records.append(("wall", data))
             if "manualId" not in data or len(data.get("parts", [])) != 66:
                 records.append(("gaps", dict(reason="Incomplete saved wall or manual component")))
-            if step == 3 and any("refused" in r.lower() for r in native):
-                records.append(("gaps", dict(reason="Native copy refused saved owner refresh")))
         records.extend(observations(self.case, step, rows, self.alarm_positive))
         if self.case == "controls" or (self.case == "mixed" and step == 1):
             try:
@@ -469,6 +533,7 @@ class Journal:
             records.append(("gaps", dict(reason="No monitored gameplay alarm receiver during sync")))
         with raw.open("x", encoding="utf8") as stream:
             json.dump(dict(native=native, state=state, session=session, plan=self.plan,
+                           meshSha256=data.get("meshSha256") if self.root.name == "wall" else None,
                            mapSha256=digest if self.root.name == "wall" and step >= 3 else None,
                            pid=os.getpid(), tick=step), stream)
         for topic, data in records:

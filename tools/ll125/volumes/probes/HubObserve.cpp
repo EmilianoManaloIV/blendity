@@ -20,6 +20,8 @@
 #include "PhysicsEngine/BodySetup.h"
 #include "HAL/IConsoleManager.h"
 #include "Misc/FileHelper.h"
+#include "UObject/MetaData.h"
+#include "UObject/Package.h"
 
 #include "GameFramework/Character.h"
 #include "GameFramework/CharacterMovementComponent.h"
@@ -600,6 +602,14 @@ static UBoxComponent* LocalBox(AActor* Owner, const FVector& Center, const FVect
     return Box;
 }
 
+static FString WallTransform(const FTransform& Transform)
+{
+    const FVector P = Transform.GetTranslation(), S = Transform.GetScale3D();
+    const FRotator R = Transform.Rotator();
+    return FString::Printf(TEXT("%.9f %.9f %.9f %.9f %.9f %.9f %.9f %.9f %.9f"),
+        P.X, P.Y, P.Z, R.Pitch, R.Yaw, R.Roll, S.X, S.Y, S.Z);
+}
+
 static void Wall(UWorld* World, FBlendityLinkClient& Client, int32 Step, FString& Log)
 {
     if (Step == 1 || Step == 3) {
@@ -623,21 +633,40 @@ static void Wall(UWorld* World, FBlendityLinkClient& Client, int32 Step, FString
         const TCHAR* Kind = Live ? TEXT("preview") : TEXT("saved");
         Log += FString::Printf(TEXT("owner %s %s %s %d %d %s\n"), Kind, *It->GetName(),
             *GetPathNameSafe(Mesh->GetStaticMesh().Get()), int32(Mesh->GetCollisionEnabled()),
-            int32(Mesh->GetCollisionResponseToChannel(ECC_Pawn)), *Mesh->GetComponentTransform().ToString());
+            int32(Mesh->GetCollisionResponseToChannel(ECC_Pawn)), *WallTransform(Mesh->GetComponentTransform()));
         if (auto* Body = Mesh->GetBodySetup()) {
             for (const auto& B : Body->AggGeom.BoxElems)
-                Log += FString::Printf(TEXT("box %s %s %.9f %.9f %.9f %.9f %.9f %.9f %s\n"), Kind,
-                    *B.GetName().ToString(), B.Center.X, B.Center.Y, B.Center.Z, B.X, B.Y, B.Z, *B.Rotation.ToString());
+                Log += FString::Printf(TEXT("box %s %s %.9f %.9f %.9f %.9f %.9f %.9f %.9f %.9f %.9f\n"), Kind,
+                    *B.GetName().ToString(), B.Center.X, B.Center.Y, B.Center.Z, B.X, B.Y, B.Z,
+                    double(B.Rotation.Pitch), double(B.Rotation.Yaw), double(B.Rotation.Roll));
         }
         if (Live) continue;
+        auto* Asset = Mesh->GetStaticMesh().Get();
+        if (Asset && Asset->IsAsset() && Mesh->GetBodySetup()) {
+            const FString Stamp = Asset->GetPackage()->GetMetaData().GetValue(Asset, TEXT("BlendityStaticAssetV1"));
+            const bool Root = It->GetRootComponent() == Mesh && Mesh->IsRegistered() &&
+                Mesh->GetComponentTransform().Equals(FTransform::Identity, 0.000001) &&
+                !Asset->GetPackage()->IsDirty();
+            Log += FString::Printf(TEXT("saved-root %s %s %u %u %d %d %d %s\n"),
+                *It->GetActorGuid().ToString(EGuidFormats::Digits), *Mesh->GetName(),
+                It->GetUniqueID(), Mesh->GetUniqueID(), int32(Root),
+                Mesh->GetBodySetup()->AggGeom.GetElementCount(), Asset->GetStaticMaterials().Num(), *Stamp);
+        }
         if (Step == 1) LocalBox(*It, FVector(0,12.5,0), FVector(5));
         TInlineComponentArray<UBoxComponent*> Boxes;
         It->GetComponents(Boxes);
-        for (auto* B : Boxes)
-            Log += FString::Printf(TEXT("manual %s %s %.9f %d %s %s\n"), *B->GetName(),
+        for (auto* B : Boxes) {
+            const bool Local = B->GetAttachParent() == Mesh && B->ComponentTags.Num() == 1 &&
+                B->GetRelativeTransform().Equals(FTransform(FVector(0,12.5,0)), 0.000001) &&
+                B->GetUnscaledBoxExtent().Equals(FVector(5), 0.000001) &&
+                B->GetCollisionEnabled() == ECollisionEnabled::QueryAndPhysics &&
+                B->GetCollisionResponseToChannel(ECC_Pawn) == ECR_Block;
+            Log += FString::Printf(TEXT("saved-local %u %d\n"), B->GetUniqueID(), int32(Local));
+            Log += FString::Printf(TEXT("manual %s %s %.9f %d %s %.9f %.9f %.9f\n"), *B->GetName(),
                 B->ComponentTags.Num() ? *B->ComponentTags[0].ToString() : TEXT("-"),
-                B->GetRelativeLocation().Y, int32(B->IsRegistered()), *B->GetRelativeTransform().ToString(),
-                *B->GetUnscaledBoxExtent().ToString());
+                B->GetRelativeLocation().Y, int32(B->IsRegistered()), *WallTransform(B->GetRelativeTransform()),
+                B->GetUnscaledBoxExtent().X, B->GetUnscaledBoxExtent().Y, B->GetUnscaledBoxExtent().Z);
+        }
     }
 }
 

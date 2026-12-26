@@ -316,13 +316,13 @@ site 22 0 0 0 0 component point
             mapSha256=hashlib.sha256(saved).hexdigest(),
         )))
         (base / "ue_volume.py").write_bytes((PROBES / "ue_volume.py").read_bytes())
-        native = ["step 4 offline 0 0", "owner saved Wall /Game/Wall.Wall 3 2 transform"]
-        native += [
-            f"box saved BlendityLink:{part} 0 -25.125 0 5 5 5 rotation"
-            for part in range(1, 67)
-        ]
+        with patch.object(sys, "path", [str(PROBES.parent), *sys.path]):
+            native = runpy.run_path(str(PROBES.parent/"test_journal.py"))["native_wall"](4)
         manual_id = "a" * 32
-        native.append(f"manual HubLocalBox {manual_id} 12.5 1 transform extent")
+        asset = "SM_Blendity_616ec9a899a4f75ee5ace7e86db5dacf_3.uasset"
+        (project/"Hub").mkdir()
+        (project/"Hub"/asset).write_bytes(b"mesh")
+        (out/asset).write_bytes(b"mesh")
 
         load, new, save = Mock(return_value=True), Mock(return_value=True), Mock(return_value=True)
         loop = Mock()
@@ -358,7 +358,7 @@ site 22 0 0 0 0 component point
         data = observed["data"]
         self.assertEqual((observed["phase"], observed["session"], observed["generation"]), ("offline", "offline", 0))
         self.assertEqual(data["parts"], [str(part) for part in range(1, 67)])
-        self.assertEqual((data["manualId"], data["manualCenterMm"], data["firstXmm"]), (manual_id, 125, -251.25))
+        self.assertEqual((data["manualId"], data["manualCenterMm"], data["firstXmm"]), (manual_id, 125, -5250))
         self.assertEqual(data["savedSha256"], hashlib.sha256(saved).hexdigest())
         self.assertEqual(json.loads((wall / observed["raw"]).read_text(encoding="utf8"))["native"], native)
         self.assertFalse(data["networkConnected"])
