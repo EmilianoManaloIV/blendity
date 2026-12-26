@@ -78,11 +78,9 @@ def inventory(data, index, manifest):
     items = {item["id"]: item for item in snap["items"]}
     expected = [10, 11] + ([12] if index < 3 else []) + [20, 21, 22, 23, 30, 40, 41]
     require([i["id"] for i in snap["items"]] == expected, "wrong links")
-    scene = set(data["instances"])
-    linked = {item["instance"] for item in items.values()}
-    require(len(scene) == len(data["instances"]) == len(snap["hierarchy"]) and
-            len(linked) == len(items) and linked <= scene and
-            all(type(i) is int and i != 0 for i in scene), "invalid scene inventory")
+    scene = P4["native_ids"](data["instances"])
+    linked = P4["native_ids"](item["instance"] for item in items.values())
+    require(len(scene) == len(snap["hierarchy"]) and linked <= scene, "invalid scene inventory")
     require(len(snap["geometry"]) == len(snap["scopes"]) == len(items) and
             len(data["lighting"]) == 3 and isinstance(data["collision"], list), "native inventory")
     for key, scope, payload in zip(expected, snap["scopes"], snap["geometry"]):
@@ -94,7 +92,7 @@ def inventory(data, index, manifest):
             size = 20 * item["vertices"] + 4 * len(item["slots"]) + 12 * faces
             require(len(base64.b64decode(payload, validate=True)) == size, "missing geometry")
     require(len({items[k]["guid"] for k in (10, 20, 30)}) == 3, "shared mesh GUID")
-    family = set(data["stairFamily"])
+    family = P4["native_ids"](data["stairFamily"])
     if index == 0:
         require(family <= scene, "unknown stair instance")
     if index < 3:

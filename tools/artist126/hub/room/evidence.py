@@ -10,6 +10,15 @@ def require(ok, why):
         raise ValueError(why)
 
 
+def native_ids(values):
+    # Old captures use Int32. EntityId.ToULong supplies the entire unsigned range.
+    ids = list(values)
+    require(all(type(i) is int and -(1 << 31) <= i < (1 << 64) and i != 0 for i in ids),
+            "invalid native object ID")
+    require(len(set(ids)) == len(ids), "duplicate native object ID")
+    return set(ids)
+
+
 def rgba(image):
     # Unity reads rows from the bottom. Keep alpha and all corner samples.
     data = bytes(channel for row in reversed(image["pixels_rgb"])
@@ -98,10 +107,10 @@ def check(manifest, receipt, reports, frames):
         items = {x["id"]: x for x in report["items"]}
         require(len(items) == len(report["items"]) and (12 in items) == (stage < 2),
                 f"{stage}: duplicate or stale links")
-        scene = set(report["instances"])
-        linked = {x["instance"] for x in items.values()}
-        require(len(scene) == len(report["instances"]) and len(linked) == len(items)
-                and all(type(i) is int and i != 0 for i in scene) and linked <= scene,
+        scene = native_ids(report["instances"])
+        native_ids(report["stairFamily"])
+        linked = native_ids(x["instance"] for x in items.values())
+        require(linked <= scene,
                 f"{stage}: missing or duplicate scene instance")
         if stage < 2:
             require(items[12]["instance"] in report["stairFamily"], "missing stair ownership")
@@ -146,7 +155,7 @@ def persistence(receipt, final, pid, saved, reopened):
         require(snapshot["offline"] is bool(offline) and snapshot["run"] == receipt["run"] and
                 snapshot["path"] == "Assets/Room126.unity" and
                 snapshot["pid"] == (pid if offline else receipt["pid"]), "wrong persistence capture")
-        instances = {i["instance"] for i in snapshot["items"]}
+        instances = native_ids(i["instance"] for i in snapshot["items"])
         require(len(instances) == len(expected) and 0 not in instances, "invalid link instances")
         require(len(snapshot["geometry"]) == len(snapshot["scopes"]) == len(expected),
                 "incomplete owner inventory")

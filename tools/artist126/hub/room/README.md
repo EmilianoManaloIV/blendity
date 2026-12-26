@@ -42,3 +42,26 @@ Without the flag, run keeps the original three captures and one Unity launch. Ve
 After capture 2 the probe records the live scene, saves Assets/Room126.unity through Unity's scene-saving hook and saves assets. Once both senders and Unity exit successfully, the runner retains receipt.json and starts Unity again on the same scratch project with empty discovery preferences and Live Link held. It explicitly opens that scene without a sender or fixture imports. Review unity.log, offline.log, saved.json, reopened.json and offline-receipt.json alongside the original evidence. Compare all linked objects, hierarchy and local transforms (five decimal places) including inactive helpers, project scope, material and shader ownership, external material and texture IDs or embedded sharing patterns, mesh GUIDs, vertex positions, UV0, per-slot indices, assignments and main texture RGBA. Only process-local instance numbers may change. The baked room keeps its staircase. The editable staircase and descendants must stay deleted.
 
 Keep failed trials intact. Missing offline evidence fails verification. A passing offline control suite alone earns no Unity acceptance. Reopen checks scene contents and does not repeat the live render comparisons.
+
+## Native object IDs
+
+Keep instance, instances and stairFamily as JSON integers. Unity 2022.3
+uses signed 32-bit instance IDs. Starting with UNITY_6000_5_OR_NEWER the
+probe writes EntityId.ToULong as an unsigned 64-bit integer. Read the
+original JSON with Python's integer decoder. A float conversion can merge
+different objects. IDs are local to the running editor. After reopening,
+compare persistent scene and mesh ownership separately.
+
+For offline compatibility checks stage smoke.prepare and the four-editor
+adapter in separate disposable directories. Compile package Runtime, then
+Editor referencing Runtime, then each staged Assets/Editor separately
+referencing both assemblies. Use the target editor's Managed/UnityEngine
+UnityEngine and UnityEditor DLLs and NetStandard/ref/2.1.0/netstandard.dll.
+Define UNITY_EDITOR and UNITY_2022_3_OR_NEWER. For 6000.6.7f1 also define
+UNITY_2023_1_OR_NEWER and the 6000.0, 6000.5 and 6000.6 OR_NEWER symbols.
+Run both the room controls above and the shared identity tests with
+`py -B -m unittest discover -s tests/artist126/unity1375`.
+
+Compilation against 2022.3.22f1 and 6000.6.7f1 does not verify native
+JsonUtility serialization. In a reserved editor run compare the emitted
+integers with native IDs, including the deleted staircase and its helpers.

@@ -64,3 +64,7 @@ Unity holds discovery and yields editor updates for one second before
 reconnecting. Hub must serialize the scheduled second connection after
 the first relay closes. The grace period alone cannot guarantee ordering
 under load. Treat any overlapping or rejected connection as a failed trial.
+
+The shared room probe and Four.cs also compile offline against 6000.6.7f1.
+Keep the 2022.3.22f1 runtime gate for this lane. Preserve native object
+IDs as exact JSON integers as described in ../../room/README.md.
