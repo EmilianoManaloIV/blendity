@@ -43,7 +43,7 @@ def budget(seconds):
     return min(seconds, remaining - 10)
 
 
-def run(root, sender, unity, authorize, frames):
+def run(root, sender, unity, authorize, frames, same_update=False):
     require(authorize is True, "explicit local --authorize-fixture required")
     budget(1)
     import pairbase
@@ -51,12 +51,13 @@ def run(root, sender, unity, authorize, frames):
     project = root / "room/unity"
     token = secrets.token_hex(16)
     receipt = dict(token=token, bridge=hashes(smoke.BRIDGE), probe=digest(PROBE),
-                   unity=digest(unity), sender=digest(sender), pids=[])
+                   unity=digest(unity), sender=digest(sender), pids=[], sameUpdate=same_update)
     for phase in ("first", "reload"):
         budget(1)
         env = dict(os.environ, ROOM126_DIR=str(root), PAIR126_LOCAL=token, PAIR126_PHASE=phase,
                    BLENDITY_PREFS_DIR=str(root / "room/prefs"))
-        publish(root / (phase + ".permit"), dict(token=token, project=project.as_posix()))
+        publish(root / (phase + ".permit"), dict(token=token, project=project.as_posix(),
+                                                 sameUpdate=same_update))
         args = [unity, "-batchmode", "-projectPath", project, "-executeMethod",
                 "Blendity.LiveLink.PairEntry.Run", "-logFile", root / (phase + ".log")]
         with smoke.child(args, cwd=root, env=env) as process:
@@ -114,6 +115,23 @@ def validate(r, info, live, first, reload):
             reload["state"] == "committed-pinned-reverse-cancel" and
             first["bundle"] == reload["bundle"] and re.fullmatch("[0-9A-F]{64}", first["bundle"]),
             "incomplete recovery")
+    require(type(r["sameUpdate"]) is bool and first["sameUpdate"] is reload["sameUpdate"]
+            is r["sameUpdate"], "comparison mode")
+    for report, ids, session, revision, before, after in (
+            (first, (71, 72), "trial1", "1", "0", "1"),
+            (reload, (71,), "reload", "5", "1", "2")):
+        rows = report["deletions"]
+        require(type(rows) is list and len(rows) == len(ids), "missing destruction")
+        instances = set()
+        for row, owner in zip(rows, ids):
+            instance = row["instance"]
+            require(type(instance) is int and instance != 0 and instance not in instances and
+                    type(row["matches"]) is int and type(row["owner"]) is int and
+                    type(row["observed"]) is int and row["observed"] == instance and
+                    row == dict(owner=owner, instance=instance, observed=instance, matches=1,
+                                session=session, revision=revision, before=before, after=after),
+                    "wrong destruction receipt")
+            instances.add(instance)
     reverse, cancel = map(json.loads, reload["events"])
     require(reverse["t"] == "catalog126" and reverse["v"] == 1 and reverse["action"] == "reverse"
             and reverse["owner"] == "71" and reverse["event"] == "2" and reverse["revision"] == "5"
@@ -141,6 +159,7 @@ if __name__ == "__main__":
     parser.add_argument("action", choices=["stage", "run", "verify"])
     parser.add_argument("root", type=Path)
     parser.add_argument("--authorize-fixture", action="store_true")
+    parser.add_argument("--same-update", action="store_true")
     parser.add_argument("--frames", type=int, default=30000)
     for key in ("sender", "unity"):
         parser.add_argument("--" + key, type=Path)
@@ -152,7 +171,7 @@ if __name__ == "__main__":
             parser.error("provide --sender and --unity")
         paths = args.root, args.sender.resolve(strict=True), args.unity.resolve(strict=True)
         if args.action == "run":
-            run(*paths, args.authorize_fixture, args.frames)
+            run(*paths, args.authorize_fixture, args.frames, args.same_update)
         else:
             verify(*paths)
     print(args.action, "passed", args.root)

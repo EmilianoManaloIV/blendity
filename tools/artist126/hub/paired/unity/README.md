@@ -62,3 +62,34 @@ A missing receipt, timeout, mismatch or failed process invalidates the trial.
 - The interruption is a controlled transaction boundary. This does not test a disk
   fault, dialog clicks, source confirmation or deletion, live two-way delivery, expiry,
   rendering, or performance. A successful offline test suite gives no native credit.
+
+## Isolating a missed removal (1363)
+
+Run the normal command first. In Cases the probe saves the intact baseline and
+waits for a new receiver poll before deleting 71. It waits for another poll
+before 72. Each deletion uses a separate Undo group. The baseline poll and
+the event receipt each have a five second limit within the overall deadline.
+A disconnect, pending decision or invalid inventory ends the trial. Keep the
+failed directory intact. Never set preferences or replay a missing event to resume.
+
+For a separately reserved comparison, create a new project and remove 71 in
+the same update as its creation and the initial complete inventory. The interrupted
+replay omits 71 in this mode and the first deletion skips the save and poll. The remaining proof requirements are identical.
+
+~~~powershell
+$compare = 'D:/blab/rooms126/unity-pair-fast-' + [guid]::NewGuid().ToString('N')
+py -B $tool run $compare --sender $sender --unity $unity --authorize-fixture --frames 30000 --same-update
+py -B $tool verify $compare --sender $sender --unity $unity
+~~~
+
+Filter first.log and reload.log for PairRemoval. Compare now and nextPoll
+across baseline, undo destroy, destroy id, poll and accepted lines. The receiver
+subscribes first. The observer samples state after its handler. A pending owner
+with zero matches means no matching publication was observed before the hold.
+A matching ID without an increment warrants investigation of the receiver guards.
+Neither observation alone establishes why the event was missed. Compare deletions
+in first.json (71 and 72, each 0 to 1) and reload.json (71, 1 to 2).
+The separate pending-choice EditMode control is ReplayTests.
+PairedDestinationRemovalRequiresLocalDecisionUnlessAutomatic in ProjectSyncTests.cs.
+Run it only in a reserved disposable test project. Offline controls exercise
+decision inputs and saved reports. They cannot establish native callback timing.

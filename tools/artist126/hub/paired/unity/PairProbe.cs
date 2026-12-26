@@ -24,7 +24,7 @@ namespace Blendity.LiveLink
     {
         internal static class PairProbe
         {
-            [Serializable] class Permit { public string token = "", project = ""; }
+            [Serializable] class Permit { public bool sameUpdate = false; public string token = "", project = ""; }
             [Serializable] class Info { public string pair126 = "", run = "", mode = ""; public int port = 0; }
             [Serializable] class Proof
             {
@@ -32,6 +32,8 @@ namespace Blendity.LiveLink
                 public string token = local, run, pair, revision, session, state, bundle, destination;
                 public long[] owners;
                 public string[] room, assets, events;
+                public Removal[] deletions;
+                public bool sameUpdate;
             }
 
             const string Room = "Assets/Room.unity", Cases = "Assets/Cases.unity";
@@ -69,7 +71,8 @@ namespace Blendity.LiveLink
             {
                 try
                 {
-                    Check(EditorApplication.timeSinceStartup < deadline, "Timeout " + Client.Status);
+                    if (EditorApplication.timeSinceStartup >= deadline)
+                        throw new TimeoutException("Timeout " + (active == null ? Client.Status : State()));
                     if (steps.MoveNext()) return;
                     Finish(0);
                 }
@@ -79,6 +82,7 @@ namespace Blendity.LiveLink
             static void Finish(int code)
             {
                 EditorApplication.update -= Tick;
+                ObjectChangeEvents.changesPublished -= Trace;
                 Client.Hold();
                 sink?.Close();
                 listener?.Stop();
@@ -129,7 +133,7 @@ namespace Blendity.LiveLink
                     p.project == FileAt("room/unity").Replace('\\', '/'), "wrong project");
                 File.Move(FileAt(permit), FileAt(permit + ".used"));
                 bool first = phase == "first";
-                var proof = new Proof();
+                var proof = new Proof { sameUpdate = p.sameUpdate, deletions = new Removal[first ? 2 : 1] };
                 if (first)
                 {
                     Write("waiting", proof);
@@ -191,7 +195,12 @@ namespace Blendity.LiveLink
                     Frame("'t':'sync126'," + scopeFields);
                     int count = first ? 5 : 2;
                     Frame("'t':'sync','objects':" + count);
-                    for (int id = 71; id < 71 + count; ++id)
+                    // The interrupted replay can leave objects in the scene across reconnect.
+                    // Reserve 71 for real same-update creation in the comparison run.
+                    if (p.sameUpdate && i == 1)
+                        Check(!a.Objects.ContainsKey(71), "comparison leaf already present");
+                    int start = p.sameUpdate && i == 0 ? 72 : 71;
+                    for (int id = start; id < 71 + count; ++id)
                         Frame("'t':'object','kind':'mesh','name':'Leaf" + id + "','id':" + id);
                     if (i == 0)
                     {
@@ -213,12 +222,12 @@ namespace Blendity.LiveLink
                     Inventory(first ? i : 5, count);
                     if (i == 1)
                     {
-                        yield return null; // Let the client poll the intact scene before local edits.
                         foreach (int id in new[] { 71, 72 })
                         {
-                            DestroyLeaf(a, id);
-                            while (!a.MissingNow(id)) yield return null;
+                            var removal = Remove(a, id, proof, p.sameUpdate && id == 71);
+                            while (removal.MoveNext()) yield return null;
                         }
+                        Check(a.MissingNow(71) && a.MissingNow(72), "protected removals changed");
                         Check(a.scope.Mode == "protect" && sink.Available == 0, "unexpected request");
                         EditorPrefs.SetBool(a.PendingRemovalKey + ".71", true);
                         EditorPrefs.SetBool(a.journal + "72.unlink", true);
@@ -226,7 +235,9 @@ namespace Blendity.LiveLink
                     else
                     {
                         Check(a.Objects[71] && a.Unlinked(72) && !a.Objects.ContainsKey(72) &&
-                            !EditorPrefs.HasKey(a.PendingRemovalKey + ".71"), "Restore/Unlink");
+                            !EditorPrefs.HasKey(a.PendingRemovalKey + ".71") &&
+                            EditorPrefs.GetString(a.journal + "71.event") == "1" &&
+                            EditorPrefs.GetString(a.journal + "72.event") == "1", "Restore/Unlink");
                         if (first)
                         {
                             Seed(a);
@@ -246,9 +257,8 @@ namespace Blendity.LiveLink
                         {
                             if (SceneManager.GetActiveScene().isDirty) Save(Cases);
                             Recovery(a, proof, false);
-                            yield return null;
-                            DestroyLeaf(a, 71);
-                            while (!a.MissingNow(71)) yield return null;
+                            var removal = Remove(a, 71, proof, false);
+                            while (removal.MoveNext()) yield return null;
                             Check(a.scope.Mode == "two_way" && sink.Available == 0 && local == p.token &&
                                 Client.Drained(a) && a.Submit("reverse", 71), "local request");
                             a.requested = 71;
@@ -265,6 +275,120 @@ namespace Blendity.LiveLink
                 Write(phase + ".json", proof);
             }
 
+            [Serializable] class Removal
+            {
+                public int owner, instance, observed, matches;
+                public string session, revision, before, after;
+            }
+
+            static Removal active;
+            static LiveLinkApplier watched;
+            static double started;
+            static string counter, pending;
+            static string State()
+            {
+                var a = watched;
+                a.removals.TryGetValue(active.owner, out var removal);
+                return $"PairRemoval phase={phase} leaf={active.owner} instance={active.instance} " +
+                    $"session={active.session} revision={active.revision} elapsed={EditorApplication.timeSinceStartup - started:F4} " +
+                    $"status={Client.Status} connected={Client.Connected} same={Client.Applier == a} current={a.Current()} " +
+                    $"pending={EditorPrefs.GetString(pending)} removal={removal} before={active.before} " +
+                    $"counter={EditorPrefs.GetString(counter, "0")} matches={active.matches} nextPoll={a.nextCheck:F4} " +
+                    $"now={EditorApplication.timeSinceStartup:F4} updating={EditorApplication.isUpdating} " +
+                    $"compiling={EditorApplication.isCompiling} alive={a.Objects.TryGetValue(active.owner, out var go) && go}";
+            }
+
+            static void Trace(ref ObjectChangeEventStream changes)
+            {
+                for (int i = 0; i < changes.length; i++)
+                {
+                    if (changes.GetEventType(i) != ObjectChangeKind.DestroyGameObjectHierarchy) continue;
+                    changes.GetDestroyGameObjectHierarchyEvent(i, out var change);
+                    if (change.instanceId == active.instance)
+                    {
+                        active.observed = change.instanceId;
+                        active.matches++;
+                    }
+                    Debug.Log($"destroy id={change.instanceId} index={i}/{changes.length} " + State());
+                }
+            }
+
+            // Pure decision for offline controls. A missing object alone can never advance the trial.
+            internal static string Decision(bool valid, bool pendingChoice, bool alive, double elapsed,
+                int matches, string before, string expected, string persisted, string removal, bool missing)
+            {
+                if (pendingChoice) return "pending local choice";
+                if (!valid) return "lost session or inventory";
+                if (alive) return "still present or undone";
+                if (elapsed >= 5) return matches == 0 ? "missing destruction event" : "missing durable receipt";
+                if (matches > 1 || persisted != before && persisted != expected ||
+                    removal != null && (removal != expected || persisted != expected)) return "ambiguous receipt";
+                if (matches == 1 && removal == expected)
+                    return missing ? "accepted" : "restored or conflicting owner";
+                return "waiting";
+            }
+
+            static IEnumerator Remove(LiveLinkApplier a, int id, Proof proof, bool immediate)
+            {
+                watched = a;
+                started = EditorApplication.timeSinceStartup;
+                counter = a.journal + id + ".event";
+                pending = a.PendingRemovalKey;
+                var row = active = new Removal { owner = id, instance = a.Objects[id].GetInstanceID(),
+                    session = a.Session, revision = a.catalogRevision, before = EditorPrefs.GetString(counter, "0") };
+                bool first = phase == "first";
+                string expected = first ? "1" : "2";
+                string inventory = a.inventoryReceipt;
+                bool Valid() => Client.Connected && Client.Applier == a && a.Current() &&
+                    a.Session == row.session && a.catalogRevision == row.revision && a.inventoryReceipt == inventory &&
+                    a.scope.Pair == Pair && a.scope.Mode == (first ? "protect" : "two_way") &&
+                    a.liveOwners.TryGetValue(row.instance, out var owner) && owner == id &&
+                    a.participants.Contains(id) && !a.Unlinked(id) && !a.Deleted(id);
+                Debug.Log("baseline " + State());
+                if (!immediate)
+                {
+                    if (id == 71) Save(Cases);
+                    double previous = a.nextCheck;
+                    do
+                    {
+                        yield return null;
+                        if (!Valid() || EditorApplication.timeSinceStartup - started >= 5)
+                            throw new InvalidOperationException("baseline poll failed " + State());
+                    } while (previous == a.nextCheck);
+                }
+                Check(Valid() && a.Objects[id] && a.Objects[id].GetInstanceID() == row.instance &&
+                    !a.removals.ContainsKey(id) && !EditorPrefs.HasKey(pending) &&
+                    row.before == (first ? "0" : "1") && EditorPrefs.GetString(counter, "0") == row.before,
+                    "unsafe baseline " + State());
+                started = EditorApplication.timeSinceStartup;
+                double poll = a.nextCheck;
+                ObjectChangeEvents.changesPublished += Trace;
+                Debug.Log("undo destroy " + State());
+                DestroyLeaf(a, id);
+                while (true)
+                {
+                    yield return null;
+                    if (poll != a.nextCheck)
+                    {
+                        poll = a.nextCheck;
+                        Debug.Log("poll " + State());
+                    }
+                    a.removals.TryGetValue(id, out var removal);
+                    row.after = EditorPrefs.GetString(counter, "0");
+                    string result = Decision(Valid(), EditorPrefs.HasKey(pending),
+                        !a.Objects.TryGetValue(id, out var go) || go, EditorApplication.timeSinceStartup - started,
+                        row.matches, row.before, expected, row.after, removal, row.matches == 1 && a.MissingNow(id));
+                    if (result == "waiting") continue;
+                    ObjectChangeEvents.changesPublished -= Trace;
+                    Check(result == "accepted", result + " " + State());
+                    Debug.Log("accepted " + State());
+                    proof.deletions[id - 71] = row;
+                    active = null;
+                    watched = null;
+                    yield break;
+                }
+            }
+
             static void DestroyLeaf(LiveLinkApplier a, int id)
             {
                 Check(Client.Applier == a && a.scope.Pair == Pair, "lost local session");
@@ -272,7 +396,10 @@ namespace Blendity.LiveLink
                 a.CheckOwner(id);
                 Check(SceneManager.GetActiveScene().path == Cases && go.name == "Leaf" + id &&
                     go.transform.childCount == 0 && go.scene == SceneManager.GetActiveScene(), "wrong leaf");
+                Undo.IncrementCurrentGroup();
+                Undo.SetCurrentGroupName("Remove fixture leaf " + id);
                 Undo.DestroyObjectImmediate(go);
+                Undo.IncrementCurrentGroup();
             }
 
             static void Seed(LiveLinkApplier a)
