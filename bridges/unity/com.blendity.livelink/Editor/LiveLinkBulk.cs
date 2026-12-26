@@ -627,7 +627,12 @@ namespace Blendity.LiveLink
                 throw;
             }
             foreach (long id in touched)
+            {
+                // Retire pending supplemental GLBs only after the atlas succeeded.
+                // Their V round trip can change exact UV2 bits on the shared mesh.
+                if (next.ContainsKey(id)) bindings.Remove(id);
                 if (Objects.TryGetValue(id, out var go) && go) installed[id] = go.GetComponent<BlendityLink>().BakedPage;
+            }
             charts = next;
             foreach (var key in bulkPages.Keys) if (!needed.Contains(key)) DropPage(key);
             bulkPages.Clear();

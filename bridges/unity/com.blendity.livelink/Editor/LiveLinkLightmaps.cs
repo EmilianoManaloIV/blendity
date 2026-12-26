@@ -342,6 +342,9 @@ namespace Blendity.LiveLink
         {
             long id = j.GetId("id");
             bindings.Remove(id);
+            // A committed atlas owns this renderer until its clear or a full sync.
+            // Even a legacy unbind would detach the page before delta validation.
+            if (charts.ContainsKey(id)) return;
             if (!Objects.TryGetValue(id, out var go) || !go) return;
             ClearPage(go);
             string page = j.GetString("page"), token = j.GetString("binding");
