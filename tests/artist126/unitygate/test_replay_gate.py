@@ -74,17 +74,16 @@ class ReplayGate(unittest.TestCase):
             self.assertCountEqual(lines, [f"scratch.xml headless skip {n} {r}" for n, r in skips.items()])
 
     def test_wrong_reason_or_unexpected_skip(self):
-        for skips in ({GPU: OMISSIONS[ENV]}, {ENV: "other"},
-                      {"RecordedSessionLeavesTheScene": OMISSIONS[GPU]}):
+        for name in sorted(runner.REQUIRED_CASES - OMISSIONS.keys()):
+            self.check(self.report({name: OMISSIONS[GPU]}), headless=True)
+        for skips in ({GPU: OMISSIONS[ENV]}, {ENV: "other"}):
             self.check(self.report(skips), headless=True)
         root = self.report(OMISSIONS)
         root.find("./test-case[@name='" + ENV + "']").set("label", "Explicit")
         self.check(root, headless=True)
 
     def test_filtered_fixture_even_with_matching_totals(self):
-        for name in (ENV, GPU, "PendingLightmapKeepsInstalledHdrPageUntilItsMatchingMeshArrives",
-                     "ImportedColorPagePreservesLocalDirectionalLighting", "RecordedSessionLeavesTheScene",
-                     "BulkAssetsReplaceUntouchedMaterialOnBothSlots", "BulkAssetsKeepLocallyAssignedTexture"):
+        for name in sorted(runner.REQUIRED_CASES):
             self.check(self.report(missing=name), headless=True)
 
     def test_failed_or_inconsistent_report(self):
