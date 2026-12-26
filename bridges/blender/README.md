@@ -47,6 +47,53 @@ date (and removes what Blendity deleted meanwhile).
 | LODs and colliders (round 380) | the group and collider as custom properties; levels as hidden children `<name>_LOD<n>`; a wire empty for a box or sphere collider |
 | VRChat setup (round 381) | not taken (VRChat is Unity's) |
 
+### Exact mesh updates and shared data
+
+The linked object stays in its collection when an exact mesh update replaces its data. Inspect the material
+assignments in **Material Properties** and the corner maps in **Object Data Properties > UV Maps**. The bridge
+uses `UVMap` for the primary map and `Blendity UV2` for a received lightmap map.
+
+A shared, linked, overridden or Edit Mode datablock keeps its last complete data. A Blender object relinked
+outside the mirror collection stays under local control. A copy of the mesh outside the mirror collection can
+be edited independently with **Object > Relations > Make Single User > Object & Data**. A rejected replacement
+leaves the last complete geometry available. Undo refreshes the connection and reopening adopts saved mirror
+objects on the next connection. When the sender omits its slot list, local materials on a saved mesh do
+not constrain incoming face slot indices. A declared sender list must cover the face slots of each mesh the bridge applies.
+The bridge ignores updates to protected or shared LOD children.
+Replaced or deleted generated data is retired when the bridge can verify its ownership and Blender has no users for it. Blender manages other orphan datablocks.
+
+For an isolated background check of the receiver, run
+`blender -b --factory-startup --python-exit-code 1 -P tests/artist126/blender/scene_native.py`.
+The fixture uses a temporary .blend and includes an Undo, save and reopen sequence.
+
+### Probe metadata and texture files
+
+View the most recent lighting result in **View3D > Sidebar > Blendity**. On the linked object, **Object
+Properties > Custom Properties** contains `blendity_probe_reflection`, `blendity_probe_irradiance` or
+`blendity_probe_group` as JSON. Positions use Blender world coordinates in metres. Groups keep their
+authored order, enabled state and deringing settings. Reflections retain their placement, influence
+and capture settings. A sync clears old bridge-owned probe metadata before the sender replays it.
+Set the object's `blendity_override` property to keep its local probe metadata.
+
+| Render engine | How to use the placement metadata |
+|---|---|
+| EEVEE | Place a local Sphere probe for reflections or a Volume probe for diffuse light. Capture or bake in EEVEE. |
+| Cycles | Use path-traced lighting and reflections. The imported placement is reference metadata. |
+
+The bridge stores placement metadata and skips source probe samples. The VRChat Light Volumes bake
+format is available through the Unity bridge. Blender's legacy light and lightmap paths still apply
+through their existing receiver handlers.
+
+A received PNG is packed into the Blender file. If the sender supplies a file path and no image bytes
+are available for that map, the image stays external and the file must remain accessible. Data maps
+such as normals use their own Non-Color image. If a replacement map cannot be loaded, the sidebar
+reports it and the previous material remains assigned. A material arriving for the first time uses its
+available maps and factors until the missing image arrives.
+
+For an isolated check of metadata, packed-image reopen and external files, run
+`blender -b --factory-startup --python-exit-code 1 -P tests/artist126/blender/lighting_native.py`.
+The fixture uses a temporary .blend and compares the status for the same probe group in both engines.
+
 ## Send to Blendity (round 374)
 
 The sidebar panel's **Send to Blendity** (or **Selected**) writes this scene as a snapshot into the inbox Blendity's
