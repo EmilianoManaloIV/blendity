@@ -490,63 +490,139 @@ namespace Blendity.LiveLink
             static string Describe(UnityEngine.Object obj)
             {
                 string path = AssetDatabase.GetAssetPath(obj);
-                string attributes = path.StartsWith("Assets/", StringComparison.Ordinal) && File.Exists(path)
+                string attributes = !string.IsNullOrEmpty(path) && path.StartsWith("Assets/", StringComparison.Ordinal) && File.Exists(path)
                     ? File.GetAttributes(path).ToString() : "unknown";
                 return obj.GetType().Name + " id=" + RecordId(NativeId(obj)) + " name=" + obj.name +
                     " path=" + path + " flags=" + obj.hideFlags + " attributes=" + attributes;
+            }
+
+            // A flood of dirty defaults must not hide a loaded link or saved dependency.
+            sealed class Blockers
+            {
+                readonly StringBuilder details = new StringBuilder();
+                int count;
+
+                public void Add(string reason)
+                {
+                    if (++count > 8) return;
+                    if (details.Length > 0) details.Append(" | ");
+                    if (reason.Length > 240) reason = reason.Substring(0, 237) + "...";
+                    details.Append(reason.Replace('\r', ' ').Replace('\n', ' '));
+                }
+
+                public T[] Inspect<T>(string group, Func<T[]> read)
+                {
+                    try { return read() ?? throw new InvalidOperationException(); }
+                    catch (Exception error)
+                    {
+                        Add(group + " enumeration failed " + error.GetType().Name);
+                        return Array.Empty<T>();
+                    }
+                }
+
+                public override string ToString() => details.ToString() +
+                    (count > 8 ? " (+" + (count - 8) + " omitted)" : "");
             }
 
             static string Usage(NativeMesh row)
             {
                 RecoveryBundle.CheckPath(row.Path);
                 RecoveryBundle.CheckPath(row.Path + ".meta");
-                if (EditorSettings.serializationMode != SerializationMode.ForceText)
-                    return "serialization=" + EditorSettings.serializationMode;
-                if (SceneManager.sceneCount != 1) return "scene count=" + SceneManager.sceneCount;
-                var scene = SceneManager.GetActiveScene();
-                if (scene.isDirty) return "dirty scene " + scene.path;
-                if (PrefabStageUtility.GetCurrentPrefabStage() != null) return "prefab stage";
-                foreach (var link in Resources.FindObjectsOfTypeAll<BlendityLink>())
-                    for (int i = 0; i < MaxLevels; ++i)
-                        if (link.MeshAssetGuid(i) == row.guid)
-                            return "loaded link level=" + i + " scene=" + link.gameObject.scene.path + " " + Describe(link);
-                var mesh = AssetDatabase.LoadMainAssetAtPath(row.Path) as Mesh;
-                if (mesh)
+                var state = new Blockers();
+                var links = new Blockers();
+                var dirty = new Blockers();
+                var files = new Blockers();
+                try
                 {
-                    if (EditorUtility.IsDirty(mesh)) return "dirty mesh";
-                    if (AssetDatabase.LoadAllAssetsAtPath(row.Path).Length != 1) return "asset count";
-                    if (Array.IndexOf(EditorUtility.CollectDependencies(scene.GetRootGameObjects()), mesh) >= 0)
-                        return "scene dependency " + scene.path;
+                    if (EditorSettings.serializationMode != SerializationMode.ForceText)
+                        state.Add("serialization=" + EditorSettings.serializationMode);
+                    if (SceneManager.sceneCount != 1) state.Add("scene count=" + SceneManager.sceneCount);
+                    var scene = SceneManager.GetActiveScene();
+                    if (scene.isDirty) state.Add("dirty scene " + scene.path);
+                    if (PrefabStageUtility.GetCurrentPrefabStage() != null) state.Add("prefab stage");
                 }
-                foreach (var obj in Resources.FindObjectsOfTypeAll<UnityEngine.Object>())
-                    if (obj && EditorUtility.IsPersistent(obj) && EditorUtility.IsDirty(obj) &&
-                        !IsDefaultEditorScript(obj))
-                        return "dirty persistent " + Describe(obj);
-                foreach (string path in AssetDatabase.GetAllAssetPaths())
+                catch (Exception error) { state.Add("scene inspection failed " + error.GetType().Name); }
+                foreach (var link in links.Inspect("link", () => Resources.FindObjectsOfTypeAll<BlendityLink>()))
                 {
-                    if (path == row.Path || AssetDatabase.IsValidFolder(path)) continue;
-                    bool asset = path.StartsWith("Assets/", StringComparison.Ordinal);
-                    if (!asset && !path.StartsWith("Packages/", StringComparison.Ordinal)) continue;
-                    if (Array.IndexOf(AssetDatabase.GetDependencies(path, false), row.Path) >= 0)
-                        return "asset dependency " + path;
-                    if (!asset) continue;
-                    switch (Path.GetExtension(path).ToLowerInvariant())
+                    for (int i = 0; i < MaxLevels; ++i)
                     {
-                        case ".unity": case ".prefab": case ".asset": case ".mat": case ".anim": case ".controller":
-                            RecoveryBundle.CheckPath(path);
-                            using (var reader = File.OpenText(path))
-                            {
-                                string line = reader.ReadLine();
-                                if (line == null || !line.StartsWith("%YAML", StringComparison.Ordinal))
-                                    return "non-YAML " + path;
-                                while ((line = reader.ReadLine()) != null)
-                                    if (line.IndexOf(row.guid, StringComparison.OrdinalIgnoreCase) >= 0)
-                                        return "serialized GUID " + path;
-                            }
-                            break;
+                        bool matched = false;
+                        try
+                        {
+                            matched = link.MeshAssetGuid(i) == row.guid;
+                            if (matched)
+                                links.Add("loaded link level=" + i + " scene=" + link.gameObject.scene.path + " " + Describe(link));
+                        }
+                        catch (Exception error)
+                        {
+                            links.Add((matched ? "loaded link" : "link") + " level=" + i +
+                                " inspection failed " + error.GetType().Name);
+                        }
                     }
                 }
-                return Changed;
+                try
+                {
+                    var mesh = AssetDatabase.LoadMainAssetAtPath(row.Path) as Mesh;
+                    if (mesh)
+                    {
+                        if (EditorUtility.IsDirty(mesh)) state.Add("dirty mesh");
+                        if (AssetDatabase.LoadAllAssetsAtPath(row.Path).Length != 1) state.Add("asset count");
+                        var scene = SceneManager.GetActiveScene();
+                        if (Array.IndexOf(EditorUtility.CollectDependencies(scene.GetRootGameObjects()), mesh) >= 0)
+                            state.Add("scene dependency " + scene.path);
+                    }
+                }
+                catch (Exception error) { state.Add("mesh inspection failed " + error.GetType().Name); }
+                foreach (var obj in dirty.Inspect("object", () => Resources.FindObjectsOfTypeAll<UnityEngine.Object>()))
+                {
+                    try
+                    {
+                        if (obj && EditorUtility.IsPersistent(obj) && EditorUtility.IsDirty(obj) &&
+                            !IsDefaultLeaf(obj))
+                            dirty.Add("dirty persistent " + Describe(obj));
+                    }
+                    catch (Exception error) { dirty.Add("object inspection failed " + error.GetType().Name); }
+                }
+                foreach (string path in files.Inspect("file", () => AssetDatabase.GetAllAssetPaths()))
+                {
+                    try
+                    {
+                        if (path == row.Path || AssetDatabase.IsValidFolder(path)) continue;
+                        bool asset = path.StartsWith("Assets/", StringComparison.Ordinal);
+                        if (!asset && !path.StartsWith("Packages/", StringComparison.Ordinal)) continue;
+                        if (Array.IndexOf(AssetDatabase.GetDependencies(path, false), row.Path) >= 0)
+                        {
+                            files.Add("asset dependency " + path);
+                            continue;
+                        }
+                        if (!asset) continue;
+                        switch (Path.GetExtension(path).ToLowerInvariant())
+                        {
+                            case ".unity": case ".prefab": case ".asset": case ".mat": case ".anim": case ".controller":
+                                RecoveryBundle.CheckPath(path);
+                                using (var reader = File.OpenText(path))
+                                {
+                                    string line = reader.ReadLine();
+                                    if (line == null || !line.StartsWith("%YAML", StringComparison.Ordinal))
+                                    {
+                                        files.Add("non-YAML " + path);
+                                        break;
+                                    }
+                                    while ((line = reader.ReadLine()) != null)
+                                        if (line.IndexOf(row.guid, StringComparison.OrdinalIgnoreCase) >= 0)
+                                        {
+                                            files.Add("serialized GUID " + path);
+                                            break;
+                                        }
+                                }
+                                break;
+                        }
+                    }
+                    catch (Exception error) { files.Add("file inspection failed " + error.GetType().Name + " " + path); }
+                }
+                var report = string.Join(" | ", new[] { state, links, dirty, files }
+                    .Select(group => group.ToString()).Where(text => text.Length > 0));
+                return report.Length == 0 ? Changed : report;
             }
 
             static void Recovery(LiveLinkApplier a, Proof proof, bool first)

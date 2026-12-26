@@ -109,11 +109,16 @@ For owner 75 the first rejected or throwing production guard stops the trial
 in order Retired, Imported, Unused. Only a false result triggers a read-only
 replay of that guard. The replay describes a later observation and can differ
 from the original failure. Never treat it as authorization to continue.
-The scan continues past a dirty persistent MonoScript only for the exact
-`Library/unity default resources` path and exact `HideAndDontSave` flags.
-Script names and instance IDs are irrelevant. Every other dirty persistent
-object blocks recovery, including one with no
-ordinary file path. Record its type, name, flags, path and file attributes.
+The dirty-object scan continues past exact MonoScript and Texture2D types
+only with the exact `Library/unity default resources` path and exact
+`HideAndDontSave` flags. Names and instance IDs confer no trust. Every
+other dirty persistent object blocks recovery, even without a file path.
+
+After Unused rejects, keep the complete PairRecovery line. Its read-only
+replay lists up to eight findings each for scene/mesh state, loaded links,
+dirty objects and saved files. Each detail is capped at 240 characters.
+An omitted count marks additional findings in that group. Inspection errors
+are diagnostic failures. A clean replay cannot resume a rejected operation.
 Unknown attributes do not establish writability. Do not clear flags, force a
 save, change serialization or ignore packages. Saved YAML alone cannot exclude
 loaded links or scene dependencies. Keep the full exception stack and both
