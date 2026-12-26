@@ -2,6 +2,7 @@
 #include "../scene/curve.h"
 #include "../scene/unity_scene.h"
 #include "../scene/budget.h"
+#include "../core/edit_epoch.h"
 #include "editor.h"
 #include "artist126/components/a126_components_picker.h"
 #include "../scene/vg124/runtime.h"
@@ -6162,7 +6163,10 @@ bool Editor::edit_artist_setting(artist126::settings::Scope scope, const std::st
   if (!project_files::save_artist_settings(dir, raw, bytes)) return false;
   raw.swap(bytes);
   store = std::move(next);
-  if (!local && key == "lighting" && livelink_) livelink_->lighting_policy_changed();
+  if (!local && key == "lighting") {
+    edit_epoch::bump();
+    if (livelink_) livelink_->lighting_policy_changed();
+  }
   return true;
 }
 

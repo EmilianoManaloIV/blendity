@@ -134,6 +134,17 @@ bool Sessions::pause(int client, const Binding &active, bool paused) {
   return true;
 }
 
+std::string Sessions::volume_error(const GameObject &owner, const LightVolumeSH &bake,
+                                   std::optional<uint64_t> &scene_key) const {
+  if (!editor_) return "Rebake in Blendity to verify the Light Volume placement.";
+  if (!scene_key) scene_key = editor_->linked_probe_key(false);
+  const auto &proofs = editor_->linked_volumes();
+  auto found = proofs.find(owner.id);
+  const auto *proof = found == proofs.end() ? nullptr : &found->second;
+  return artist126::probes::validate_light_volume_transfer(
+      true, true, owner, *scene_key, &bake, proof).reason;
+}
+
 bool Sessions::wants_lighting() const {
   for (const auto &[id, peer] : peers_)
     if (allows(id, peer.binding, "lights", 1)) return true;
@@ -142,14 +153,17 @@ bool Sessions::wants_lighting() const {
 
 void Sessions::lighting(net::Server &server, Scene &scene, const std::vector<GameObject *> &owners) {
   std::vector<int> clients;
-  bool groups = false, probes = false, environment = false;
+  bool groups = false, godot_groups_needed = false, probes = false, environment = false;
   for (const auto &[id, peer] : peers_) {
     if (!allows(id, peer.binding, "lights", 1)) continue;
     const bool wants_probes = peer.filter.allows("probes") && allows(id, peer.binding, "probes", 1);
     if (!peer.filter.allows("lights") && !wants_probes) continue;
     clients.push_back(id);
     probes |= wants_probes;
-    groups |= wants_probes && allows(id, peer.binding, "lighting126", 1);
+    if (wants_probes && allows(id, peer.binding, "lighting126", 1)) {
+      groups = true;
+      godot_groups_needed |= peer.app.find("Godot") != std::string::npos;
+    }
     environment |= peer.filter.allows("lights") && allows(id, peer.binding, "environment", 1);
   }
   if (clients.empty()) return;
@@ -161,6 +175,18 @@ void Sessions::lighting(net::Server &server, Scene &scene, const std::vector<Gam
   // The legacy world already goes to every receiver. Some light adapters only
   // support resolved panoramas and cannot consume a general sky preview.
   if (environment) current[{0, Environment}] = environment_body(scene, 0);
+  std::map<uint64_t, std::string> godot_groups;
+  auto source_allowed = [&](uint64_t owner) {
+    return editor_ && editor_->linked_lighting_transfer(owner) && (!allow_probe_data || allow_probe_data(owner));
+  };
+  const uint64_t reflection_key = probes && editor_ && !editor_->linked_reflections().empty()
+      ? editor_->linked_probe_key(true) : 0;
+  auto reflection = [&](const ProbePlacement &p) -> const artist126::probes::ReflectionCapture * {
+    if (!reflection_key || !source_allowed(p.owner)) return nullptr;
+    const auto &cubes = editor_->linked_reflections();
+    auto found = cubes.find(p.owner);
+    return found == cubes.end() ? nullptr : &found->second;
+  };
   const uint64_t group_key = groups && editor_ && !editor_->linked_groups().empty()
       ? editor_->linked_probe_key(false) : 0;
   for (GameObject *owner : owners) {
@@ -169,13 +195,16 @@ void Sessions::lighting(net::Server &server, Scene &scene, const std::vector<Gam
     if (!probes) continue;
     if (groups && g.probe_group() && g.probe_group()->enabled && g.active_in_hierarchy()) {
       const artist126::probes::LightProbeGroupBake *bake = nullptr;
-      if (group_key && editor_->linked_lighting_transfer(g.id)) {
+      if (group_key && source_allowed(g.id)) {
         const auto &records = editor_->linked_groups();
         auto found = records.find(g.id);
         if (found != records.end()) bake = &found->second;
       }
       current[{g.id, Group}] = artist126::probes::light_probe_group_body(
           *g.probe_group(), g.world_matrix(), scene.lighting, group_key, bake);
+      if (godot_groups_needed && g.probe_group()->positions.size() <= 4096)
+        godot_groups[g.id] = bake ? artist126::probes::light_probe_group_body(
+            *g.probe_group(), g.world_matrix(), scene.lighting, 0, nullptr) : current[{g.id, Group}];
     }
     auto probe = [&](ProbeKind kind, int role) {
       // Compare with a normalized revision. Only send a freshly numbered placement.
@@ -184,12 +213,16 @@ void Sessions::lighting(net::Server &server, Scene &scene, const std::vector<Gam
         placements.emplace(std::make_pair(g.id, role), *p);
       }
     };
-    if (g.get<ReflectionProbeComponent>()) probe(ProbeKind::Reflection, Reflection);
+    if (auto *r = g.get<ReflectionProbeComponent>(); r && r->enabled && g.active_in_hierarchy()) {
+      current[{g.id, Reflection}] = {};  // malformed placement leaves previous copy intact
+      probe(ProbeKind::Reflection, Reflection);
+    }
     if (g.get<ProbeVolume>()) probe(ProbeKind::Irradiance, Irradiance);
   }
   for (int client : clients) {
     auto &peer = peers_.at(client);
     const Binding &b = peer.binding;
+    const bool godot = peer.app.find("Godot") != std::string::npos;
     const bool accepts_probes = peer.filter.allows("probes") && allows(client, b, "probes", 1);
     auto enabled = [&](int role) {
       if (role == Group) return accepts_probes && allows(client, b, "lighting126", 1);
@@ -226,15 +259,33 @@ void Sessions::lighting(net::Server &server, Scene &scene, const std::vector<Gam
       if (!peer.available()) break;
       if (body.empty() || !enabled(key.second)) continue;
       const auto placement = placements.find(key);
+      if (godot && key.second == Group) {
+        auto group = godot_groups.find(key.first);
+        if (group == godot_groups.end() || group->second.empty()) continue;
+        auto &last = peer.lighting[key];
+        if (last != group->second) {
+          send(key.first, group->second);
+          last = group->second;
+        }
+        continue;
+      }
       auto &last = peer.lighting[key];
-      if (last == body) continue;
+      const bool enhanced = !godot && key.second == Reflection && allows(client, b, "lighting126", 1);
+      const auto *cube = enhanced ? reflection(placement->second) : nullptr;
+      std::string signature;
+      if (cube && cube->matches(reflection_key, body))
+        signature = body + "#" + std::to_string(editor_->linked_reflection_generation());
+      const auto &comparison = signature.empty() ? body : signature;
+      if (last == comparison) continue;
       if (placement == placements.end()) send(key.first, body);
+      else if (enhanced) send(key.first, artist126::probes::reflection_probe_transfer(
+          placement->second, reflection_key, peer.revision + 1, cube).body);
       else {
         auto p = placement->second;
         p.spec.revision = peer.revision + 1;
         send(key.first, probe_body(p));
       }
-      last = body;
+      last = comparison;
     }
   }
 }

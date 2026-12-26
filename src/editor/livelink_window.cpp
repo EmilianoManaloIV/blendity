@@ -6,6 +6,7 @@
 // file - ~/.blendity/livelink.json, beside the preferences - says where, so a bridge in Blender, Unity, Godot or Unreal
 // connects without a port typed and finds it again after Blendity restarts. Port 40100 taken: the next free of
 // 40100-40109.
+#include "ll125/ll125_session.h"
 #include "editor.h"
 #include "artist126/capabilities/a126_capabilities_exchange.h"
 #include "../core/hash.h"
@@ -536,6 +537,11 @@ void Editor::livelink_tick() {
   livelink_->set_material_policy([this](const std::string &id) {
     return artist_project_.get(artist126::settings::Scope::Material, id, "unsupported");
   });
+  livelink_->sessions().hybrid_probe = [this](uint64_t object) {
+    const auto key = lighting_owner(livelink_workspace_, object);
+    return (key.empty() ? artist_project_.get(Scope::Project, "", "lighting")
+                        : artist_project_.get(Scope::Object, key, "lighting")) == "hybrid";
+  };
   livelink_->tick(*scene_, playing_, clock_now(),
       scene_->lighting.baked_gi && !lighting_from_unity_ ? &lighting_data_ : nullptr, scene_ident_, livelink_workspace_.token, event,
       [this](uint64_t id) { return linked_lighting_transfer(id); });

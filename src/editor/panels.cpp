@@ -3182,6 +3182,9 @@ void Editor::draw_lighting_window(const Recti &r) {
     u.canvas.fill_rect({r.x, h.y, r.w, h.h}, u.theme.header);
     u.label({h.x + u.px(4), h.y, h.w, h.h}, t, u.theme.text_bright);
   };
+  if (u.button_enabled(lay.row(), "Add Reflection Probe", !playing_ && !baking_ && !collaboration_view_only(),
+                       "Adding a reflection probe requires an editable scene outside playback and baking."))
+    create_object("Reflection Probe");
   /* Round 509: the two buttons go side by side when their labels fit so, one under the other when they do not. */
   const std::vector<Recti> bc = u.button_cells(lay, {baking_ ? "Cancel" : "Generate Lighting", "Clear Baked Data"}, u.row_h() + u.px(8), 0, u.row_h() + u.px(6));
   const Recti &gen_r = bc[0], &clear_r = bc[1];

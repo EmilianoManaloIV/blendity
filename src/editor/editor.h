@@ -34,6 +34,8 @@
 #include "../render/gsplat_raster.h"  // (round 532: RenderJob::splats)
 #include "../render/lightmapper.h"
 #include "../render/voxel_gi.h"
+#include "artist126/probes/a126_probes_1201.h"
+#include "artist126/probes/a126_probes_1200.h"
 #include "artist126/probes/a126_probes_1199.h"
 #include "../render/probe_volume.h"
 #include "../render/light_volume_bake.h"
@@ -1708,6 +1710,9 @@ class Editor {
   uint64_t voxelized_for_test() const { return vgi_[0].voxelized + vgi_[1].voxelized; }
   uint64_t rsm_renders_for_test() const { return vgi_[0].rsm_renders + vgi_[1].rsm_renders; }
   /* Probe volumes (task 0014). */
+  uint64_t linked_reflection_generation() const { return reflection_probe_gen_; }
+  const auto &linked_volumes() const { return linked_volumes_; }
+  const auto &linked_reflections() const { return linked_reflections_; }
   const auto &linked_groups() const { return linked_groups_; }
   uint64_t linked_probe_key(bool reflection) { return lightmap_scene_key(reflection); }
   const ProbeVolumeData &probes_for_test() const { return probes_; }
@@ -1729,7 +1734,7 @@ class Editor {
   std::map<uint64_t, ReflectionProbeBake> &reflection_probe_bakes_for_test() { return reflection_probe_bakes_; }  // (round 401)
   LightingEnv make_lighting_for_test(bool render = false) { return make_lighting(cam_.position(), true, true, render); }
   bool unity_lights_gamma() const { return scene_->unity.gamma_lights(); }  // (re-check 401: one rule for the views and the bakes)
-  void reflection_probe_bakes_changed() { reflection_probe_gen_++, reflection_probe_bakes_dirty_ = true, reflection_probe_maps_.clear(), build_reflection_probe_maps(); }
+  void reflection_probe_bakes_changed() { linked_reflections_.clear(); reflection_probe_gen_++, reflection_probe_bakes_dirty_ = true, reflection_probe_maps_.clear(), build_reflection_probe_maps(); }
   /* Round 428: a bake's probes landed with the maps its worker made; only the others' are built here. */
   void land_reflection_probe_maps(std::map<uint64_t, TexturePtr> &maps) {
     reflection_probe_gen_++, reflection_probe_bakes_dirty_ = true;  // (only the landed probes' maps replaced: the others keep theirs - review 428)
@@ -7037,6 +7042,8 @@ class Editor {
   bool baking_ = false;
   std::string bake_status_;
   double bake_start_ = 0;
+  std::map<uint64_t, artist126::probes::LightVolumeBakeProof> linked_volumes_;
+  std::map<uint64_t, artist126::probes::ReflectionCapture> linked_reflections_;
   std::map<uint64_t, artist126::probes::LightProbeGroupBake> linked_groups_;
   uint64_t bake_key_ = 0, lighting_gen_ = 0;
   std::weak_ptr<ProceduralTexture> lightmap_painted_world_;
@@ -7166,6 +7173,10 @@ class Editor {
     bool probe_box_ok = false;
     AABB probe_box;
     std::vector<std::pair<uint64_t, size_t>> group_counts;
+    std::map<uint64_t, artist126::probes::ReflectionCaptureStart> capture_starts;
+    std::map<uint64_t, artist126::probes::ReflectionCapture> captures;
+    std::map<uint64_t, artist126::probes::LightVolumeBakeStart> volume_starts;
+    std::map<uint64_t, artist126::probes::LightVolumeBakeProof> volume_proofs;
     std::vector<ProbeSH> group_samples;
     std::vector<Vec3> group_points;  // (round 455: the Light Probe Groups' probes in the world: bake there instead of a grid)
     float probe_min_spacing = 1.0f, probe_max_spacing = 4.0f, indirect_intensity = 1.0f;
