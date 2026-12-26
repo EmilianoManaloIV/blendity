@@ -5,6 +5,15 @@ namespace {
 
 using namespace platform;
 
+// Cube creation records its Undo step at frame end. Finish setup before measuring F3 and Enter.
+void create_cube_for_search(Editor &ed) {
+  const auto before = ed.undo_steps_for_test();
+  ed.command("create Cube");
+  ed.step_frame_headless();
+  CHECK(ed.undo_steps_for_test() == before + 1);
+  CHECK(ed.undo_label_for_test(0) == "Create Cube");
+}
+
 void press(Editor &ed, int key, int mods = 0) {
   Event event{};
   event.type = EventType::KeyDown;
@@ -112,7 +121,7 @@ void test_a126_modeling_search() {
     Editor ed;
     ed.init_headless(1200, 800);
     ed.record_buttons_for_test(true);
-    ed.command("create Cube");
+    create_cube_for_search(ed);
     GameObject *cube = ed.active_object_for_test();
     CHECK(cube && cube->mesh_filter() && cube->mesh_filter()->mesh);
     if (!cube || !cube->mesh_filter() || !cube->mesh_filter()->mesh) return;
@@ -134,7 +143,8 @@ void test_a126_modeling_search() {
     CHECK(ed.button_rect_for_test("palette:Poke Faces", row));
     CHECK(ed.button_rect_for_test("palette:Switch to Face Select Mode.", row));
     CHECK(ed.ui_for_test().any_popup_open() && ed.last_palette_command_for_test().empty());
-    CHECK(face_count() == initial_faces && ed.undo_steps_for_test() == undo_before_refusal);
+    CHECK(face_count() == initial_faces);
+    CHECK(ed.undo_steps_for_test() == undo_before_refusal);
     press(ed, KEY_ESCAPE);
     CHECK(!ed.ui_for_test().any_popup_open() && face_count() == initial_faces);
     ed.command("fsel 0");
@@ -146,6 +156,7 @@ void test_a126_modeling_search() {
     CHECK(ed.button_rect_for_test("palette:No face selected. Select a face.", row));
     CHECK(ed.ui_for_test().any_popup_open() && ed.last_palette_command_for_test().empty());
     CHECK(face_count() == initial_faces);
+    CHECK(ed.undo_steps_for_test() == undo_before_refusal);
     ed.command("fsel 0");
     press(ed, KEY_ENTER);
     CHECK(!ed.ui_for_test().any_popup_open());
@@ -192,7 +203,7 @@ void test_a126_modeling_search() {
     Editor ed;
     ed.init_headless(1200, 800);
     ed.record_buttons_for_test(true);
-    ed.command("create Cube");
+    create_cube_for_search(ed);
     const auto refuse = [&](const char *query, const char *reason) {
       const auto undo = ed.undo_steps_for_test();
       const auto previous = ed.last_palette_command_for_test();
@@ -203,7 +214,8 @@ void test_a126_modeling_search() {
       Recti footer;
       CHECK(ed.button_rect_for_test(std::string("palette:") + reason, footer));
       CHECK(ed.ui_for_test().any_popup_open());
-      CHECK(ed.last_palette_command_for_test() == previous && ed.undo_steps_for_test() == undo);
+      CHECK(ed.last_palette_command_for_test() == previous);
+      CHECK(ed.undo_steps_for_test() == undo);
       CHECK(ed.palette_names_for_test("") == recent);
       press(ed, KEY_ESCAPE);
     };
