@@ -56,6 +56,7 @@ MaterialPtr Editor::new_slot_material(const MaterialPtr &cur, const std::string 
                   : cur           ? std::make_shared<Material>(*cur)
                                   : make_material("New Material", Vec3(0.8f));
   m->name = !preset.empty() ? preset : cur ? cur->name + " Copy" : "New Material";
+  if (cur && preset.empty()) m->renew_live_link_id();
   m->asset_path.clear();
   MaterialPtr a = new_material_asset(m, false);
   return a ? a : m;

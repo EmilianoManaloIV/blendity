@@ -55,6 +55,7 @@
 #include "../scene/import.h"
 #include "../scene/source_content.h"
 #include "../scene/scene.h"
+#include "artist126/components/a126_components_review.h"
 #include "../scene/blockout_object.h"  // (round 477)
 #include "blockout_pick.h"             // (round 496: DrawnPiece, the Draw Piece tool's preview)
 #include "../scene/pose_counts.h"
@@ -4532,6 +4533,9 @@ class Editor {
   float compound_padding_ = 0;
   bool compound_remove_ = false;
   bool compound_preview_visible_ = true;
+  bool show_applied_colliders_ = true;
+  uint64_t setup_scene_ = 0;
+  std::vector<uint64_t> setup_selection_;
   Vec3 compound_angles_;
 
   void draw_light_volumes();  // (round 397)
@@ -4651,6 +4655,11 @@ class Editor {
   void duplicate_selected();
   void delete_selected();
   void add_component_to_selection(const std::string &name);
+  void request_components(const std::string &name, uint64_t pin, uint64_t source = 0, size_t index = 0);
+  void finish_components();
+  artist126::components::Review component_review_;
+  size_t component_page_ = 0;
+  uint64_t component_pin_ = 0;
   void mesh_op(const std::string &op);
   /* object_ops.cpp: Join (Ctrl+J), Boolean (0 Difference, 1 Union, 2 Intersect; apply = Bool Tool's
    * Auto, else a live modifier), Separate ("selection" in Edit Mode, "loose"). */
@@ -8279,7 +8288,7 @@ class Editor {
   int stress_kind_ = 0;
 
   /* ---- dialogs ---- */
-  enum class Dialog { None, SaveAs, OpenScene, ImportObj, About, Preferences, Export, FirstRunTier, Update, History, Libraries, MoonRay, Ai, ImportPreview, UnsavedChanges, Boolean, ExportTextures, Report, Bake, SaveSmat, HairRig, Unbake, SourceImport, Collaboration, ProjectHome, ConfirmExport } dialog_ = Dialog::None;
+  enum class Dialog { None, SaveAs, OpenScene, ImportObj, About, Preferences, Export, FirstRunTier, Update, History, Libraries, MoonRay, Ai, ImportPreview, UnsavedChanges, Boolean, ExportTextures, Report, Bake, SaveSmat, HairRig, Unbake, SourceImport, Collaboration, ProjectHome, ConfirmExport, ReviewComponents } dialog_ = Dialog::None;
   int dialog_shown_ = 0;  // which dialog has had its popup opened (task 0290: this editor's own - a file static carried one editor's open dialog into the next)
   /* Updates (task 0079, updater.cpp): the releases list asked for in the background, the build offered or picked,
    * and an installer being downloaded. */

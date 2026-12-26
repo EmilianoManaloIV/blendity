@@ -3,6 +3,7 @@
 // Project (Blender: File/Asset Browser), Console (Blender: Info editor),
 // Profiler (Blender: Statistics overlay / --debug timings).
 #include "editor.h"
+#include "artist126/components/a126_components_picker.h"
 #include "ac123/inspector.h"
 #include "../core/edit_epoch.h"
 #include "../texture/procedural_texture.h"
@@ -1727,14 +1728,7 @@ void Editor::inspector_fold_all(GameObject *g, bool open) {
 // Same prerequisites in the popup and at the later component copy. A
 // Blockout operand can own a modifier stack without owning a MeshFilter.
 static std::string modifier_copy_refusal(GameObject &target, const char *type) {
-  if (auto *piece = target.get<BlockoutPiece>()) {
-    const std::string kind = blockout_piece_modifier_refusal(type);
-    return kind.empty() ? blockout_piece_stack_refusal(*piece) : kind;
-  }
-  if (light_stack_owner(target))
-    return std::strcmp(type, "ArrayModifier") && std::strcmp(type, "CurveModifier") && std::strcmp(type, "MirrorModifier") ?
-           "Lights support Array, Curve and Mirror." : "";
-  return target.get<MeshFilter>() ? "" : "Select another mesh, light or supported Blockout piece.";
+  return artist126::components::check_choice(target, type, false).reason;
 }
 
 // A piece contributes to the evaluated mesh of its nearest owning Blockout.
@@ -2063,6 +2057,8 @@ void Editor::draw_inspector(const Recti &r) {
   if (inspector_action_.obj == g->id && inspector_action_.act >= kCompRemove) {
     for (size_t ci = 0; ci < g->components.size(); ci++)
       if (g->components[ci].get() == inspector_action_.comp) {
+        const auto *compound = dynamic_cast<CompoundColliderComponent *>(g->components[ci].get());
+        if (compound && compound->managed_trigger && inspector_action_.act != kCompMoveUp) break;
         if (inspector_action_.act == kCompRemove) remove_idx = (int)ci;
         if (inspector_action_.act == kCompMoveUp) move_up = (int)ci;
         if (inspector_action_.act == kCompReset) reset_idx = (int)ci;
@@ -2100,14 +2096,16 @@ void Editor::draw_inspector(const Recti &r) {
     u.push_id((uint64_t)ci + 1000);
     bool en = c->enabled;
     size_t idx = ci;
-    bool open = searching || section(c->type_name(), std::string(c->type_name()) + std::to_string(ci), &en, icon, tip, [this, gid = g->id, c, idx] {
+    const auto *compound = dynamic_cast<CompoundColliderComponent *>(c);
+    const bool managed = compound && compound->managed_trigger;
+    bool open = searching || section(c->type_name(), std::string(c->type_name()) + std::to_string(ci), &en, icon, tip, [this, gid = g->id, c, idx, managed] {
       auto choose = [&](int act) {
         inspector_action_ = {gid, c, act, ui_.frame_number()};
         ui_.redraw = true;
       };
-      if (ui_.menu_item("Remove Component")) choose(kCompRemove);
+      if (ui_.menu_item("Remove Component", nullptr, false, !managed)) choose(kCompRemove);
       if (ui_.menu_item("Move Up", nullptr, false, idx > 0)) choose(kCompMoveUp);
-      if (ui_.menu_item("Reset")) choose(kCompReset);
+      if (ui_.menu_item("Reset", nullptr, false, !managed)) choose(kCompReset);
     });
     if (en != c->enabled) c->enabled = en;
     if (open) {
@@ -2379,7 +2377,7 @@ void Editor::draw_inspector(const Recti &r) {
     for (size_t ci = 0; ci < g->components.size(); ci++)
       if (g->components[ci]->is_modifier()) mods.push_back(ci);
     const std::string title = mods.empty() ? std::string("Modifiers") : strprintf("Modifiers (%zu)", mods.size());
-    if (section(title, "ModifierStack", nullptr, Icon::Gear,
+    if (mods.empty() ? (mod_piece || mod_light || g->get<Blockout>()) : section(title, "ModifierStack", nullptr, Icon::Gear,
                 mod_light ? "Place lights from top to bottom. Add Array above Curve for a row along a path." :
                 "Non-destructive changes to the mesh, applied from the top down (Blender: Modifier Properties).\n"
                 "Edit the mesh underneath any time; Apply makes a modifier's result permanent.",
@@ -2410,19 +2408,19 @@ void Editor::draw_inspector(const Recti &r) {
       };
       // A live Blockout stack has an existing refusal that offers Bake to Mesh.
       const auto apply = on_blockout && !mods.empty() ? ActionAvailability{} : apply_modifiers_availability(g);
-      if (!mod_light && u.button_enabled({ab2.right() + u.px(4), ar2.y, half, ar2.h}, "Apply All", apply.enabled(),
+      if (!mods.empty() && !mod_light && u.button_enabled({ab2.right() + u.px(4), ar2.y, half, ar2.h}, "Apply All", apply.enabled(),
                            apply.explanation().c_str(), false, Icon::Check)) {
         if (on_blockout) refuse_apply_on_blockout("Apply All");
         else apply_all = true;
       }
-      if (mod_light) {
+      if (mod_light && !mods.empty()) {
         u.label(lay.row(), "Array above Curve follows a path.", u.theme.text_dim);
         u.tooltip("One unit of Relative Offset equals one local unit. Radial uses the offset as its first spoke. Up to 1000 lights per stack.");
-      } else u.tooltip(mod_piece ? "Refused on a Blockout piece: Bake the Blockout to Mesh to keep the result as a mesh."
+      } else if (!mods.empty()) u.tooltip(mod_piece ? "Refused on a Blockout piece: Bake the Blockout to Mesh to keep the result as a mesh."
                 : on_blockout ? "Refused on a Blockout: Bake to Mesh first (Mesh > Bake Blockout to Mesh), then Apply works on the baked mesh."
                             : "Bake the whole stack into the mesh (Blender: Ctrl+A on each, top first).");
-      if (mod_piece && mod_piece->opening != 0) draw_opening_modifier_rows(u, lay, *g, shortcut_text("edit.adjust_last"));  // (round 546: a door's or window's own lines)
-      else if (mod_piece) {  // (round 514: what a piece's stack does, or why this piece takes none - on screen, not only in the console)
+      if (!mods.empty() && mod_piece && mod_piece->opening != 0) draw_opening_modifier_rows(u, lay, *g, shortcut_text("edit.adjust_last"));  // (round 546: a door's or window's own lines)
+      else if (!mods.empty() && mod_piece) {  // (round 514: what a piece's stack does, or why this piece takes none - on screen, not only in the console)
         const std::string why = blockout_piece_stack_refusal(*mod_piece);
         const bool live = mods.empty() || blockout_piece_stack_live(*g);  // (no modifiers yet: nothing to warn of)
         Recti nr = lay.row();
@@ -2458,7 +2456,7 @@ void Editor::draw_inspector(const Recti &r) {
           u.menu_label(name);
           for (size_t i = 0; i < n; i++) {
             const std::string no = for_piece ? blockout_piece_modifier_refusal(items[i].type) : std::string();  // (round 514: off for a piece, with the reason)
-            if (u.menu_item(items[i].label, nullptr, false, no.empty(), Icon::Gear)) add_component_to_selection(items[i].type);
+            if (u.menu_item(items[i].label, nullptr, false, no.empty(), Icon::Gear)) request_components(items[i].type, inspector_lock_);
             if (!no.empty()) u.tooltip("Off for a Blockout piece: " + no + ".");
             else if (const ComponentInfo *info = find_component_info(items[i].type)) u.tooltip(info->help + "\nBlender: " + info->blender);
           }
@@ -2593,10 +2591,6 @@ void Editor::draw_inspector(const Recti &r) {
         }
         u.pop_id();
       }
-      if (mods.empty()) {
-        Recti er = lay.row();
-        u.label({er.x + u.px(8), er.y, er.w - u.px(16), er.h}, "No modifiers. Add Modifier to start a stack.", u.theme.text_dim);
-      }
       int drag_from = 0, drag_to = 0;  // a header dragged to another place (task 0071)
       if (stack_drag_end("mods:" + std::to_string(g->id), drag_from, drag_to) && (size_t)drag_from < mods.size())
         act = DragTo, act_ci = mods[(size_t)drag_from], act_to = (size_t)drag_to;
@@ -2649,20 +2643,7 @@ void Editor::draw_inspector(const Recti &r) {
           }
           case CopyToSelected: {
             if (selection_.size() < 2 || !is_selected(g->id)) break;
-            int n = 0;
-            const char *type = g->components[act_ci]->type_name();
-            for (GameObject *o : selected_objects(false)) {
-              if (o == g || (!o->get<MeshFilter>() && !o->get<BlockoutPiece>() && !light_stack_owner(*o))) continue;
-              const std::string no = modifier_copy_refusal(*o, type);
-              if (!no.empty()) {
-                Log::warn("Copy to Selected: not to '%s' - %s", o->name.c_str(), no.c_str());
-                continue;
-              }
-              o->add_component(g->components[act_ci]->clone());
-              n++;
-            }
-            Log::info("Copied %s to %d object(s)", g->components[act_ci]->type_name(), n);
-            if (n) mark_changed("Copy Modifier to Selected");
+            request_components(g->components[act_ci]->type_name(), 0, g->id, act_ci);
             break;
           }
           case Up: if (pos > 0) move_to(pos - 1); mark_changed("Move Modifier"); break;
@@ -2712,21 +2693,31 @@ void Editor::draw_inspector(const Recti &r) {
     if (!u.editing(fid) && add_component_search_.empty()) u.begin_edit(fid, "", false);
     u.text_field(fid, sr.shrink(u.px(3)), add_component_search_, nullptr, "Search");
     std::string f = to_lower(add_component_search_);
+    if (auto *target = inspector_object()) {
+      const auto extras = artist126::components::picker_extras(*target, f);
+      if (!extras.empty()) u.menu_label("Presets and setup");
+      for (const auto &choice : extras) {
+        if (u.menu_item(choice)) request_components(choice, inspector_lock_);
+        u.tooltip(choice == "Physics Door" ? "Fit a box and add a kinematic Rigidbody to a door leaf." :
+                  "Open setup. Preview shapes before applying them.");
+      }
+    }
     if (f.empty() && !add_component_recent_.empty()) {  // (task 0189: the last ones added first, as Unity's search shows)
       u.menu_label("Recent");
       for (const std::string &name : std::vector<std::string>(add_component_recent_))
-        if (u.menu_item(name)) add_component_to_selection(name);
+        if (u.menu_item(name)) request_components(name, inspector_lock_);
     }
     std::string last_cat;
     for (auto &ci : component_registry()) {
-      if (!f.empty() && to_lower(ci.name).find(f) == std::string::npos) continue;
+      if (ci.name == CompoundColliderComponent::kName || ci.name == BlockoutLeaf::kName || ci.name == BlockoutBaked::kName) continue;
+      if (!f.empty() && to_lower(ci.name + " " + ci.category).find(f) == std::string::npos) continue;
       /* Another stage's components (task 0055) show only when searched for by name. */
       if (f.empty() && ci.category == "Rigging" && !shows(FocusRig)) continue;  // (task 0256: the Rendering components in every layout)
       if (ci.category != last_cat) {
         u.menu_label(ci.category);
         last_cat = ci.category;
       }
-      if (u.menu_item(ci.name)) add_component_to_selection(ci.name);
+      if (u.menu_item(ci.name)) request_components(ci.name, inspector_lock_);
       u.tooltip(ci.help + "\nBlender: " + ci.blender);
     }
     (void)add_id;
@@ -2735,7 +2726,13 @@ void Editor::draw_inspector(const Recti &r) {
   u.tooltip("Open the Volume Groups browser to inspect triggers and edit their profiles.");
   const auto targets = inspector_lock_ || g != active_object() || playing_ || edit_mode_ ?
                        BlockoutColliderSelection{} : blockout_collider_selection(multi);
-  if ((targets.redirected || g->mesh_filter() || g->get<CompoundColliderComponent>() || g->get<ColliderComponent>()) &&
+  const bool setup_open = setup_scene_ == scene_->serial && setup_selection_.size() == multi.size() &&
+      std::equal(multi.begin(), multi.end(), setup_selection_.begin(), [](const GameObject *o, uint64_t id) { return o->id == id; });
+  const bool basic_pending = compound_preview_.owner == g->id && !compound_preview_.parts.empty() &&
+                             compound_revision_ == notice_revision_;
+  if (setup_open && !basic_pending && !auto_colliders_.busy() && !auto_colliders_.pending(g->id) &&
+      u.button(lay.row(), "Close Auto Collider Setup")) setup_selection_.clear();
+  if ((setup_open || basic_pending || auto_colliders_.pending(g->id) || g->get<CompoundColliderComponent>() || g->get<ColliderComponent>()) &&
       section("Auto Colliders", "AutoColliders", nullptr, Icon::Gear,
               "Preview collision shapes on the evaluated mesh. Check openings before applying.", nullptr)) {
     if (edit_mode_ || playing_) u.label(lay.row(), "Exit Edit Mode and Play to preview.");
@@ -2747,27 +2744,16 @@ void Editor::draw_inspector(const Recti &r) {
         clear_selection();
         for (auto id : targets.meshes) select(id, SEL_ADD);
         for (auto id : targets.roots) select(id, SEL_ADD);
+        setup_scene_ = scene_->serial;
+        setup_selection_.clear();
+        for (auto *item : selected_objects(false)) setup_selection_.push_back(item->id);
         u.redraw = true;
       }
       u.tooltip("Select each completed Blockout once, including all its pieces and openings. "
                 "Keep selected meshes. Preview and apply colliders separately.");
     }
     else if (multi.size() > 1) {
-      if (!auto_colliders_.busy() && u.button(lay.row(), "Auto Fit Unassigned")) {
-        size_t simple = 0, mesh = 0;
-        std::string result;
-        for (auto *item : multi) {
-          if (!item || item->get<ColliderComponent>() || item->get<CompoundColliderComponent>()) continue;
-          if (auto_fit_collision(item->id, result)) {
-            if (item->get<ColliderComponent>()) ++mesh;
-            else ++simple;
-          }
-        }
-        toast(LogLevel::Info, strprintf("Auto Fit applied %zu simple sets and %zu meshes. Skipped %zu.",
-                                       simple, mesh, multi.size() - simple - mesh));
-        return;
-      }
-      u.tooltip("Choose per static object. Preserve assigned colliders, including disabled ones.");
+      // Batch preview lists incompatible objects before a single checked Apply.
       ac123::draw_batch_inspector(*this, u, lay, multi);
     }
     else draw_compound_tools(*g, lay);

@@ -239,7 +239,7 @@ void Editor::project_recovery_tick(double now) {
       std::string error;
       try {
         JobSystem::global().run_background([&] {
-          project_files::checkpoint(root, snapshot->name, save_scene_text(*snapshot), error);
+          project_files::checkpoint(root, snapshot->name, save_scene_text(*snapshot, true), error);
         });
       } catch (...) { error = "Could not serialize the recovery scene."; }
       return error;
