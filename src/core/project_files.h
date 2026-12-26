@@ -7,6 +7,10 @@ namespace bl::project_files {
 constexpr int interval_seconds = 600;
 constexpr int retained = 24;
 
+// The caller supplies the project directory or local preferences directory. Missing means defaults.
+bool read_artist_settings(const std::string &dir, std::string &bytes, bool local = false);
+bool save_artist_settings(const std::string &dir, const std::string &expected, const std::string &bytes, bool local = false);
+
 // A project is a folder. The relative entry scene is the only thing the manifest needs to locate.
 bool create(const std::string &folder, std::string &error);
 bool remember(const std::string &folder, const std::string &scene, std::string &error);
