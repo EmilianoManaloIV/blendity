@@ -420,11 +420,120 @@ namespace Blendity.LiveLink
                 }
             }
 
+            // Only replay the failed predicate. A different observation can never resume recovery.
+            static void Guard(string name, Func<bool> predicate, Func<string> explain)
+            {
+                string label = "PairRecovery owner=75 phase=" + phase + " guard=" + name;
+                bool passed;
+                try { passed = predicate(); }
+                catch (Exception e) { throw new InvalidOperationException(label + " threw", e); }
+                if (passed) return;
+                string reason;
+                try { reason = explain(); }
+                catch (Exception e) { throw new InvalidOperationException(label + " rejected, replay threw", e); }
+                throw new InvalidOperationException(label + " rejected, replay=" + reason);
+            }
+
+            const string Changed = "rejection not reproduced";
+
+            static string Retirement(LiveLinkApplier a, NativeMesh row)
+            {
+                string key = a.journal + row.owner + ".";
+                if (!a.Current()) return "catalog not current";
+                if (!Client.Drained(a)) return "transport not drained";
+                if (row.pinned) return "pinned";
+                if (row.superseded) return "superseded";
+                if (a.participants.Contains(row.owner)) return "participant";
+                if (a.Unlinked(row.owner)) return "unlinked";
+                if (string.IsNullOrEmpty(row.retired)) return "no retirement";
+                if (SyncScope.Number(row.retired) >= SyncScope.Number(a.catalogRevision))
+                    return "retired=" + row.retired + " inventory=" + a.catalogRevision;
+                if (EditorPrefs.GetString(key + "root") != row.retired + "/delete/root") return "root mismatch";
+                if (EditorPrefs.GetString(key + "max") != row.retired) return "max mismatch";
+                return EditorPrefs.GetString(a.MeshKey(row.guid)) != JsonUtility.ToJson(row) ? "record mismatch" : Changed;
+            }
+
+            static string Import(LiveLinkApplier a, NativeMesh row)
+            {
+                if (AssetDatabase.GUIDToAssetPath(row.guid) != row.Path) return "path mismatch";
+                if (AssetDatabase.AssetPathToGUID(row.Path) != row.guid) return "GUID mismatch";
+                if (!(AssetDatabase.LoadMainAssetAtPath(row.Path) is Mesh mesh)) return "missing mesh";
+                if (a.meshStale.ContainsKey(mesh)) return "pending mesh";
+                if (EditorUtility.IsDirty(mesh)) return "dirty mesh";
+                if (!File.Exists(row.Path)) return "missing data";
+                if (!File.Exists(row.Path + ".meta")) return "missing meta";
+                if (RecoveryBundle.Digest(row.Path) != row.data) return "data digest";
+                return RecoveryBundle.Digest(row.Path + ".meta") != row.meta ? "meta digest" : Changed;
+            }
+
+            static string Describe(UnityEngine.Object obj)
+            {
+                string path = AssetDatabase.GetAssetPath(obj);
+                string attributes = path.StartsWith("Assets/", StringComparison.Ordinal) && File.Exists(path)
+                    ? File.GetAttributes(path).ToString() : "unknown";
+                return obj.GetType().Name + " id=" + obj.GetInstanceID() + " name=" + obj.name +
+                    " path=" + path + " flags=" + obj.hideFlags + " attributes=" + attributes;
+            }
+
+            static string Usage(NativeMesh row)
+            {
+                RecoveryBundle.CheckPath(row.Path);
+                RecoveryBundle.CheckPath(row.Path + ".meta");
+                if (EditorSettings.serializationMode != SerializationMode.ForceText)
+                    return "serialization=" + EditorSettings.serializationMode;
+                if (SceneManager.sceneCount != 1) return "scene count=" + SceneManager.sceneCount;
+                var scene = SceneManager.GetActiveScene();
+                if (scene.isDirty) return "dirty scene " + scene.path;
+                if (PrefabStageUtility.GetCurrentPrefabStage() != null) return "prefab stage";
+                foreach (var link in Resources.FindObjectsOfTypeAll<BlendityLink>())
+                    for (int i = 0; i < MaxLevels; ++i)
+                        if (link.MeshAssetGuid(i) == row.guid)
+                            return "loaded link level=" + i + " scene=" + link.gameObject.scene.path + " " + Describe(link);
+                var mesh = AssetDatabase.LoadMainAssetAtPath(row.Path) as Mesh;
+                if (mesh)
+                {
+                    if (EditorUtility.IsDirty(mesh)) return "dirty mesh";
+                    if (AssetDatabase.LoadAllAssetsAtPath(row.Path).Length != 1) return "asset count";
+                    if (Array.IndexOf(EditorUtility.CollectDependencies(scene.GetRootGameObjects()), mesh) >= 0)
+                        return "scene dependency " + scene.path;
+                }
+                foreach (var obj in Resources.FindObjectsOfTypeAll<UnityEngine.Object>())
+                    if (obj && EditorUtility.IsPersistent(obj) && EditorUtility.IsDirty(obj))
+                        return "dirty persistent " + Describe(obj);
+                foreach (string path in AssetDatabase.GetAllAssetPaths())
+                {
+                    if (path == row.Path || AssetDatabase.IsValidFolder(path)) continue;
+                    bool asset = path.StartsWith("Assets/", StringComparison.Ordinal);
+                    if (!asset && !path.StartsWith("Packages/", StringComparison.Ordinal)) continue;
+                    if (Array.IndexOf(AssetDatabase.GetDependencies(path, false), row.Path) >= 0)
+                        return "asset dependency " + path;
+                    if (!asset) continue;
+                    switch (Path.GetExtension(path).ToLowerInvariant())
+                    {
+                        case ".unity": case ".prefab": case ".asset": case ".mat": case ".anim": case ".controller":
+                            RecoveryBundle.CheckPath(path);
+                            using (var reader = File.OpenText(path))
+                            {
+                                string line = reader.ReadLine();
+                                if (line == null || !line.StartsWith("%YAML", StringComparison.Ordinal))
+                                    return "non-YAML " + path;
+                                while ((line = reader.ReadLine()) != null)
+                                    if (line.IndexOf(row.guid, StringComparison.OrdinalIgnoreCase) >= 0)
+                                        return "serialized GUID " + path;
+                            }
+                            break;
+                    }
+                }
+                return Changed;
+            }
+
             static void Recovery(LiveLinkApplier a, Proof proof, bool first)
             {
                 NativeMesh Row(int id) => a.NativeInventory().Single(r => r.owner == id);
                 var row = Row(75);
-                Check(a.Retired(row) && a.Imported(row) && Unused(row), "private mesh not eligible");
+                Guard("Retired", () => a.Retired(row), () => Retirement(a, row));
+                Guard("Imported", () => a.Imported(row), () => Import(a, row));
+                Guard("Unused", () => Unused(row), () => Usage(row));
                 if (first)
                 {
                     // Stop between durable package write and CommitRecovery, then restart Unity.
