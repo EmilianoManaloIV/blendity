@@ -472,6 +472,7 @@ namespace Blendity.LiveLink
          * nothing is written, and the console says why. */
         void OnLightVolumeBake(Dictionary<string, object> j, byte[] bin)
         {
+            if (j.GetBool("await_volume_hello")) return;
             GameObject go;
             var type = FindType(LightVolumeType);
             if (type == null)
