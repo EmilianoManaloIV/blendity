@@ -105,7 +105,7 @@ func prepare(old, fresh) -> bool:
 	for id in fresh.objects:
 		fresh.objects[id].set_meta(SCOPE, pair)
 	fresh.root.set_meta(SCOPE, pair)
-	for key in [RECORDS, INVENTORY]:
+	for key in [RECORDS, INVENTORY, "blendity_files1317"]:
 		if old.root.has_meta(key):
 			fresh.root.set_meta(key, old.root.get_meta(key))
 	# Preserve missing native subtrees. Separate surviving descendants so

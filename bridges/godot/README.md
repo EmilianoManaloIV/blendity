@@ -147,8 +147,12 @@ Removing linked nodes locally pauses sync. Choose **Restore missing** to
 request a new snapshot or **Unlink missing** to ignore those owners in this
 scene. Save to persist the decision. The buttons apply to all missing owners.
 Automatic restore requires both automatic mode on the sender and a Boolean
-`blendity/sync/automatic_restore126` enabled here. Two-way requests use the
-protected prompt. Godot never requests deletion in Blendity.
+`blendity/sync/automatic_restore126` enabled here. Ordinary Scene Tree removal always keeps the source safe.
+For a two-way connection with a complete catalog, select one top-level linked
+leaf and use **Remove selected link locally...**. This removes it in Godot
+with editor Undo. Choose **Keep source** for Restore or Unlink. To also
+request source deletion, confirm here and separately in Blendity. A pending
+request has no effect on the source until Blendity approves it.
 
 Explicit source removals block further edits until a newer explicit restore.
 The native copy stays in place. Set Boolean `blendity/sync/archive126` to true
@@ -156,3 +160,30 @@ to allow reversible hiding of generated mesh leaves in automatic or two-way
 mode. Parents, local overrides and physics children remain visible. Inventory
 absence alone never hides an object. Inspect `blendity_inventory126` metadata
 on the link root for missing and retained IDs from the last inventory.
+
+
+### Paired Recovery
+
+Save the Godot scene first. After a complete catalog126 inventory, the receiver stores private copies
+of validated final GLB and PNG updates up to 16 MiB each (up to 512
+active files and 256 MiB per saved catalog, 4096 files and 1 GiB including
+Recovery) under
+`user://Blendity126/<scope>/Meshes` or `Textures/{Color,Normal,Masks}`.
+The project directory, saved scene path and pair determine the scope.
+A copied scene cannot manage the original's files. Save the scene to
+retain the link root's `blendity_files1317` records across editor restarts.
+Embedded materials and original project files stay where they are.
+
+Enable `blendity/sync/archive126` locally to move these copies into
+`Recovery` on the next complete inventory following an explicit source
+delete. A verified replacement final also moves earlier private versions
+to Recovery. Undo the deletion in Blendity to restore the active copies on
+sync. Godot renders the embedded resources from the live stream or saved
+scene. These private payloads are separate from the rendered resources. Permanent
+expiry also requires local Boolean `blendity/sync/expire126`. It runs on
+later complete syncs after the Blendity project's retention period (default
+seven days). Set the local integer `blendity/sync/retention_days` to
+override it in this project. Zero permits expiry at the next check.
+Edited bytes, conflicts and interrupted writes are left alone. Moving a
+project directory or losing unsaved scene metadata can leave private
+copies outside automatic management.

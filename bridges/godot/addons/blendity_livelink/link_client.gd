@@ -7,6 +7,9 @@ extends RefCounted
 
 const ProjectSync := preload("project_sync.gd")
 var project := ProjectSync.new()
+const Catalog := preload("project_catalog.gd")
+var catalog := Catalog.new()
+var removal := {}
 var missing_owners := []
 var check_presence := false
 
@@ -82,6 +85,8 @@ func disconnect_link(why := "Not connected") -> void:
 		peer.disconnect_from_host()
 	peer = null
 	project.display.reset()
+	catalog = Catalog.new()
+	removal.clear()
 	project = ProjectSync.new()
 	_cancel_stage()
 	bulk.reset()
@@ -176,7 +181,12 @@ func poll() -> void:
 	if not is_instance_valid(applier.root) or applier.root.get_parent() != scene_parent:
 		hold()
 		return
-	if check_presence and _synced and not project.pair.is_empty():
+	if not removal.is_empty() and not _pending_current():
+		_cancel_removal()
+		if peer == null:
+			return
+		check_presence = true
+	if check_presence and removal.is_empty() and _synced and not project.pair.is_empty():
 		check_presence = false
 		if _pause_missing():
 			return
@@ -430,20 +440,49 @@ func receive(j: Dictionary, bin: PackedByteArray) -> bool:
 			if _stage != null:
 				_cancel_stage()
 				return false
-			if not _synced or not project.session(j, binding):
+			if not project.session(j, binding):
 				return true
-			if t == "inventory126" and bin.is_empty() and not j.has("revision126"):
-				project.inventory(j, applier)
-			elif j.has("revision126"):
-				project.apply(j, bin, applier)
+			if t in ["delete", "restore126"]:
+				# A durable replay may precede a snapshot of a saved pair.
+				if not _synced and (applier.root.get_meta(ProjectSync.SCOPE, "") != project.pair or not Catalog.unique(applier)):
+					return true
+				if j.has("revision126") and project.apply(j, bin, applier):
+					if not removal.is_empty() and removal.owner == str(int(j.id)) and t == "delete" and _pending_current():
+						# Undo history owns the detached node. Never free it.
+						applier.objects.erase(int(j.id))
+						applier._remove(int(j.id))
+						removal.clear()
+					else:
+						_cancel_removal()
+					catalog.ready.clear()
+					check_presence = true
+				return true
+			if not _synced:
+				return true
+			if t == "inventory126":
+				catalog.ready.clear()
+				if bin.is_empty() and not j.has("revision126") and project.inventory(j, applier) and catalog.admit(self, j):
+					catalog.flush_pending(self)
+					catalog.maintain(self, int(Time.get_unix_time_from_system()))
+					if not catalog.current(self) or not _catalog_send(catalog.ready):
+						return false
+			elif j.has("revision126") and project.apply(j, bin, applier):
+				catalog.capture(self, j, bin)
 			return true
 		if t == "sync":
+			_cancel_removal()
+			catalog.ready.clear()
+			catalog.reset_pending()
 			project.display.reset()
 		if _stage == null and _synced:
 			if j.has("id"):
 				if not _integer(j.id, 1, 9007199254740991):
 					return true
 				var id := int(j.id)
+				if not removal.is_empty() and removal.owner == str(id):
+					return true
+				if t == "object" and not applier.objects.has(id):
+					catalog.ready.clear()
 				if applier.root.get_meta(ProjectSync.UNLINKED, {}).has(str(id)):
 					return true
 				if t == "object" and applier.root.get_meta(ProjectSync.PRESENT, {}).has(str(id)) and not project.owned(applier, id):
@@ -621,3 +660,72 @@ func decide_missing(unlink: bool) -> void:
 	held = false
 	if not try_auto_connect():
 		connect_to(40100)
+
+
+func _catalog_send(frame: Dictionary) -> bool:
+	if not connected() or peer.get_status() != StreamPeerTCP.STATUS_CONNECTED:
+		return false
+	_receipts.append_array((JSON.stringify(frame) + "\n").to_utf8_buffer())
+	return _flush_receipts()
+
+
+# Only this undoable local action can originate a reverse request.
+func remove_selected(node: Node) -> bool:
+	if not connected() or undo_manager == null or not removal.is_empty() or project.mode != "two_way":
+		return false
+	if not is_instance_valid(node) or not catalog.current(self) or not Catalog.unique(applier):
+		return false
+	var id = node.get_meta("blendity_id", 0)
+	if not id is int or applier.objects.get(id) != node or not catalog.ready_owner(self, str(id)):
+		return false
+	if node.get_child_count(true) != 0 or node.owner != scene_owner or node.get_parent() != applier.root:
+		return false
+	var event := catalog.reserve_event(project.pair)
+	if event.is_empty():
+		return false
+	removal = {"node":node, "owner":str(id), "event":event, "ready":catalog.ready.duplicate(), "sent":false}
+	undo_manager.create_action("Remove linked object locally", UndoRedo.MERGE_DISABLE, scene_owner)
+	undo_manager.add_do_method(applier.root, "remove_child", node)
+	undo_manager.add_undo_method(applier.root, "add_child", node)
+	undo_manager.add_undo_method(applier.root, "move_child", node, node.get_index())
+	undo_manager.add_undo_method(node, "set_owner", scene_owner)
+	undo_manager.add_undo_reference(node)
+	undo_manager.commit_action()
+	return _pending_current()
+
+
+func _pending_current() -> bool:
+	if removal.is_empty() or not catalog.current(self) or removal.ready != catalog.ready or project.mode != "two_way":
+		return false
+	var n = removal.node
+	if not is_instance_valid(n) or n.get_parent() != null or applier.objects.get(int(removal.owner)) != n:
+		return false
+	return n.get_meta(ProjectSync.SCOPE, "") == project.pair and str(n.get_meta("blendity_id", 0)) == removal.owner
+
+
+func _cancel_removal() -> void:
+	if not removal.is_empty() and removal.sent:
+		if not _catalog_send(removal.ready.merged({"action":"cancel", "owner":removal.owner, "event":removal.event}, true)):
+			hold()
+	removal.clear()
+
+
+func confirm_reverse(ticket: Dictionary) -> void:
+	if not _pending_current() or ticket != removal or removal.sent or ProjectSync.missing_local(applier) != [removal.owner]:
+		status = "Local removal changed. Source request declined."
+		return
+	for other in applier.root.find_children("*", "", true, false):
+		if str(other.get_meta("blendity_id", 0)) == removal.owner:
+			status = "Duplicate local ID. Source request declined."
+			return
+	var frame: Dictionary = removal.ready.merged({"action":"reverse", "owner":removal.owner, "event":removal.event}, true)
+	if not _catalog_send(frame):
+		hold()
+		return
+	removal.sent = true
+	status = "Waiting for separate confirmation in Blendity. Undo here or disconnect to stop waiting."
+
+
+func keep_source() -> void:
+	_cancel_removal()
+	check_presence = true
