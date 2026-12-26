@@ -109,7 +109,10 @@ For owner 75 the first rejected or throwing production guard stops the trial
 in order Retired, Imported, Unused. Only a false result triggers a read-only
 replay of that guard. The replay describes a later observation and can differ
 from the original failure. Never treat it as authorization to continue.
-A dirty persistent object can be an editor default, including one with no
+The scan continues past a dirty persistent MonoScript only for the exact
+`Library/unity default resources` path and exact `HideAndDontSave` flags.
+Script names and instance IDs are irrelevant. Every other dirty persistent
+object blocks recovery, including one with no
 ordinary file path. Record its type, name, flags, path and file attributes.
 Unknown attributes do not establish writability. Do not clear flags, force a
 save, change serialization or ignore packages. Saved YAML alone cannot exclude
