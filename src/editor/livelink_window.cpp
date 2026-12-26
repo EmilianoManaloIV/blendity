@@ -601,8 +601,58 @@ void Editor::draw_recovery(ui::Layout &lay) {
       !edit_artist_setting(Scope::Project, "", "retention_days", values[selected]))
     Log::warn("Cannot save Recovery retention.");
   u.tooltip("Unused generated files are permanently removed after this period. Set other durations with preferences project retention_days.");
+  bool native = false;
+  const auto &ws = livelink_workspace_;
+  if (scene_ && artist_ready_[0] && livelink_ && livelink_->running() && !playing_ &&
+      !collaboration_view_only() && !version_control_save_blocked() &&
+      branch_gate_.state() == artist126::branch::State::Live && ws.active < ws.apps.size() &&
+      ws.generation == scene_ident_ && ws.project == project_root_ && ws.path == scene_->path) {
+    for (const auto &peer : livelink_->sessions().status()) {
+      if (peer.paused || peer_app(peer) != to_lower(ws.apps[ws.active])) continue;
+      const auto request = livelink_->catalog(peer.client, peer.binding.session, notice_revision_);
+      if (!request.epoch) continue;
+      native = true;
+      u.label(lay.row(), "Native Recovery in " + peer.binding.peer + " / " + request.destination);
+      if (!request.owner || policy != "two_way") continue;
+      auto *object = scene_->find(request.owner);
+      if (!object) continue;
+      const auto id = peer.binding.session + "/" + std::to_string(request.epoch) + "/" +
+                      std::to_string(request.owner) + "/" + std::to_string(request.event);
+      u.push_id(id.c_str());
+      u.label(lay.row(), "Remove source " + object->name + " (#" + std::to_string(request.owner) + ")?");
+      const bool keep = u.button(lay.row(), "Keep Source");
+      const bool eligible = !pending_change_ && !edit_mode_ && !interacting() && !collab_follow_ &&
+                            selection_.size() == 1 && active_object() == object &&
+                            selection_.front() == request.owner && object->children.empty();
+      if (!eligible) u.label(lay.row(), "Select only this object. Parents must be handled manually.");
+      const bool remove = eligible && !keep && u.button(lay.row(), "Confirm Delete Source");
+      u.pop_id();
+      if (!keep && !remove) continue;
+      if (remove) {
+        size_t matches = 0;
+        scene_->for_each([&](GameObject &candidate) { matches += candidate.id == request.owner; });
+        if (matches != 1) {
+          livelink_note_ = "Ambiguous source identity. Repair the scene before syncing.";
+          return;
+        }
+      }
+      const auto history = livelink_->root_scope(project_root_, scene_->path, ws.token, scene_ident_);
+      if (history.empty() || !livelink_->resolve(peer.client, peer.binding.session, scene_ident_, notice_revision_, request, remove)) {
+        livelink_note_ = "Request changed. Reconnect and check the linked copy.";
+        return;
+      }
+      if (remove) {
+        linked_scope_ = history;
+        linked_deletes_.push_back(request.owner);
+        scene_->destroy(object);
+        finish_object_change("Delete Linked Source", {});
+        commit_undo();
+      }
+      return;
+    }
+  }
   if (!recovery_current() || !recovery_->verified->load()) {
-    u.label(lay.row(), "Waiting for verified Recovery sync", u.theme.text_dim);
+    if (!native) u.label(lay.row(), "Waiting for verified Recovery sync", u.theme.text_dim);
     return;
   }
   if (u.button(lay.row(), "List Managed Assets")) livelink_command({"livelink", "assets"});
@@ -651,6 +701,8 @@ void Editor::livelink_tick() {
   livelink_workspace_.scope(project_root_, scene_->path, scene_ident_);
   livelink_->revision_context(fs::join(fs::parent(prefs_path_), "ll126-revisions"), project_root_,
                               scene_->path, livelink_workspace_.token, scene_ident_);
+  livelink_->catalog_context(notice_revision_, artist_ready_[0] ?
+      artist_project_.get(artist126::settings::Scope::Project, "", "retention_days") : "");
   livelink_->destination_policy(artist_project_.get(artist126::settings::Scope::Project, "", "deletion"));
   if (!livelink_->running()) {
     livelink_stop();

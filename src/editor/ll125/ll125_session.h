@@ -54,12 +54,14 @@ class Sessions {
   const Binding *binding(int client) const;
   bool push(int client, const Binding &binding, const std::string &feature, int version,
             const std::string &key, uint64_t revision, const std::string &bytes, bool interactive);
+  std::function<bool(int, const std::string &)> catalog_line;
   std::function<bool(uint64_t)> allow_probe_data, hybrid_probe;
   std::string volume_error(const GameObject &owner, const LightVolumeSH &bake,
                            std::optional<uint64_t> &scene_key) const;
   bool wants_lighting() const;
   void lighting(net::Server &server, Scene &scene, const std::vector<GameObject *> &owners);
   std::vector<SessionStatus> status() const;
+  bool unpaused(int client) const;
   bool pause(int client, const Binding &active, bool paused);
   void pump(net::Server &server);
   void forget(int client);

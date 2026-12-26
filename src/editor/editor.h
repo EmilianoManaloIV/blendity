@@ -852,6 +852,8 @@ constexpr int kVrPaletteSize = 8;  // (round 385: VR sketching's colours)
 Vec3 vr_palette_colour(int i);
 
 struct UndoState {
+  std::string linked_scope;
+  std::vector<uint64_t> linked_deletes;
   std::unique_ptr<Scene> scene;
   std::shared_ptr<SculptDelta> delta;  // (set: a delta step; `scene` is empty)
   std::shared_ptr<PaintDelta> paint;   // (set: a paint step - tiles in place; task 0245)
@@ -4671,6 +4673,8 @@ class Editor {
   static std::string known_create_kind(const std::string &kind);  // (round 367)
   std::string unique_object_name(const std::string &base) const;
   void duplicate_selected();
+  std::string linked_scope_;
+  std::vector<uint64_t> linked_deletes_;
   void delete_selected();
   void add_component_to_selection(const std::string &name);
   void request_components(const std::string &name, uint64_t pin, uint64_t source = 0, size_t index = 0);

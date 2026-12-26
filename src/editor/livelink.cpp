@@ -3,6 +3,7 @@
 #include "livelink.h"
 #include "materialwire.h"
 #include "artist126/syncsender/a126_syncsender.h"
+#include "artist126/recoverywire/a126_recoverywire_remote.h"
 #include "artist126/syncsender/a126_syncsender_snapshot.h"
 #include "artist126/syncsender/a126_syncsender_surfaces.h"
 #include "artist126/material/a126_material_transfer.h"
@@ -1176,7 +1177,11 @@ struct Link::Impl {
   std::map<int, sync126::Peer> paired;
   std::map<int, std::string> introductions;
   std::string destination;
-  bool membership_changed = false, root_failed = false;
+  std::map<int, artist126::recoverywire::Remote> catalogs;
+  std::set<uint64_t> dirty_roots;
+  uint64_t change = 0;
+  int days = 7;
+  bool membership_changed = false;
   std::vector<uint64_t> members, previous_members;
   std::vector<int> waiting_pairs;
   sync126::PendingClients pending_snapshot;
@@ -1186,47 +1191,41 @@ struct Link::Impl {
     const auto *b = sessions.binding(client);
     return b && peer.accepts(*b) && sessions.allows(client, *b, "recovery126", 1);
   }
+  void replay(Scene &scene, int client, bool all) {
+    auto &peer = paired.at(client);
+    if (playing || !sessions.unpaused(client)) return;
+    peer.replay_due = false;
+    if (!recovery_peer(client, peer)) return;
+    for (const auto &[owner, op] : provider.roots()) {
+      if (!all && !dirty_roots.count(owner)) continue;
+      // A saved scene may have been reopened without saving the last edit.
+      if (bool(scene.find(owner)) != op.restore) continue;
+      auto line = peer.root(destination, op.revision, owner, op.restore, true);
+      if (!line.empty()) server.send_to(client, line);
+    }
+  }
+
   void inventory(Scene &scene) {
     std::set<uint64_t> ids;
     std::optional<uint64_t> revision;
     for (auto &[client, peer] : paired) {
       if (!recovery_peer(client, peer) || (!membership_changed && !peer.inventory_due)) continue;
       peer.inventory_due = true;
-      if (playing) continue;
+      catalogs[client].manifest.inventory.complete = false;
+      if (playing || editing || days < 0 || !sessions.unpaused(client)) continue;
       if (!revision) {
         scene.for_each_ordered([&](GameObject &g, int) { ids.insert(g.id); });
         if (ids.size() != scene.object_count()) return;
         revision = provider.reserve({provider.scope(), "inventory", "root", {}});
         if (!revision) return;
       }
-      const auto line = peer.inventory(destination, *revision, ids);
+      const auto line = peer.inventory(destination, *revision, ids, days);
       if (line.empty()) continue;
       server.send_to(client, line);
+      catalogs[client].begin(client, peer, *revision, ids);
       peer.inventory_due = false;
     }
     membership_changed = false;
-  }
-  void root_change(uint64_t id, bool restore, const std::string &legacy = {}) {
-    membership_changed = true;
-    if (paired.empty()) return;
-    std::optional<uint64_t> revision;
-    for (int client : server.ready_clients()) {
-      auto it = paired.find(client);
-      if (it == paired.end() || !recovery_peer(client, it->second)) {
-        if (!restore) server.send_to(client, legacy);
-        continue;
-      }
-      auto &peer = it->second;
-      if (playing || bool(peer.removed.count(id)) != restore) continue;
-      if (!revision) revision = provider.reserve({provider.scope(), std::to_string(id), "root", {}});
-      if (!revision) {
-        root_failed = true;
-        continue;
-      }
-      auto line = peer.root(destination, *revision, id, restore);
-      if (line.empty()) root_failed = true;
-      else server.send_to(client, line);
-    }
   }
   bool attempted = false, geometry = false, maps = false;
   Scene *source = nullptr;  // Only accessed during this editor tick.
@@ -2751,6 +2750,7 @@ void Link::Impl::sync(Scene &scene, const std::vector<int> &fresh, const std::ve
     if (intro == introductions.end()) continue;
     server.send_to(client, intro->second);
     server.send_to(client, paired.at(client).announcement(destination));
+    replay(scene, client, true);
     introductions.erase(intro);
   }
   // Sync can follow a comparison in the same tick. Keep just one set of owners.
@@ -2916,8 +2916,6 @@ bool Link::Impl::compare_object(GameObject &g) {
     if (it != sent.end()) it->second.seen = true;
     return false;
   }
-  if (it == sent.end() && (mesh_event == mesh126::Event::Undo || mesh_event == mesh126::Event::Redo))
-    root_change(g.id, true);
   materials_of(g, {}, true, now.materials, true, true);
   if (it == sent.end() || !it->second.structure_equal(now)) {
     now.collider = collider_present(g, true);
@@ -3058,7 +3056,9 @@ void Link::Impl::compare(Scene &scene, double now) {
       // Preserve the ordering of earlier broadcasts before splitting by destination.
       server.send_batch({}, true, outbox);
       outbox.clear();
-      root_change(it->first, false, w.out);
+      // Only the explicit editor action journals a paired root operation.
+      for (int client : server.ready_clients())
+        if (!paired.count(client) || !recovery_peer(client, paired.at(client))) server.send_to(client, w.out);
     }
     stats.deletes++;
     sessions.removed(it->first);
@@ -3553,7 +3553,7 @@ bool Link::recovery_ready(int client, uint64_t generation, const std::string &sc
                           const std::string &project, const std::string &branch) const {
   if (project != d_->provider.scope().project || branch != d_->provider.scope().branch) return false;
   auto it = d_->paired.find(client);
-  if (it == d_->paired.end() || !d_->recovery_peer(client, it->second) || !d_->provider.current() ||
+  if (!d_->sessions.unpaused(client) || it == d_->paired.end() || !d_->recovery_peer(client, it->second) || !d_->provider.current() ||
       !running() || !d_->reserve || generation != d_->session_scene ||
       scene.empty() || scene != d_->session_scope) return false;
   const auto ready = d_->server.ready_clients();
@@ -3784,6 +3784,55 @@ std::string Link::enable_pairing() {
   return d_->provider.current() ? sync126::code(d_->provider.scope()) : std::string{};
 }
 
+void Link::catalog_context(uint64_t change, const std::string &days) {
+  auto n = artist126::recoverywire::number(days);
+  int value = days == "0" ? 0 : n && n <= INT_MAX ? int(n) : -1;
+  if (d_->change == change && d_->days == value) return;
+  d_->change = change;
+  d_->days = value;
+  for (auto &[client, peer] : d_->paired) peer.inventory_due = true;
+}
+
+Link::Request Link::catalog(int client, const std::string &session, uint64_t change) const {
+  auto it = d_->catalogs.find(client);
+  if (it == d_->catalogs.end() || d_->change != change || d_->playing || d_->editing ||
+      d_->paired.at(client).inventory_due) return {};
+  const auto &r = it->second;
+  const auto &s = r.manifest.inventory;
+  if (!s.complete || r.manifest.binding.session != session) return {};
+  const bool reverse = r.reverse_allowed(d_->destination == "two_way");
+  return {s.epoch, reverse ? r.owner : 0, reverse ? r.event : 0, s.destination};
+}
+
+bool Link::resolve(int client, const std::string &session, uint64_t generation, uint64_t change,
+                   const Request &request, bool remove) {
+  auto current = catalog(client, session, change);
+  const auto &s = d_->provider.scope();
+  if (!current.owner || d_->server.client_stats(client).inbound_bytes || request.owner != current.owner || request.event != current.event ||
+      request.epoch != current.epoch || request.destination != current.destination ||
+      !recovery_ready(client, generation, s.scene, s.project, s.branch)) return false;
+  if (remove && !record_roots(generation, {request.owner}, false)) return false;
+  d_->catalogs.at(client).clear();
+  return true;
+}
+
+std::string Link::root_scope(const std::string &project, const std::string &path,
+                             const std::string &scene, uint64_t generation) const {
+  return d_->attempted ? d_->provider.history_scope(project, path, scene, generation) : std::string{};
+}
+
+bool Link::record_roots(uint64_t generation, const std::vector<uint64_t> &ids, bool restore) {
+  if (!d_->attempted || generation != d_->context.generation || ids.empty()) return false;
+  if (!d_->provider.record(ids, restore)) {
+    Log::warn("Live Link stopped. Could not persist a paired root operation.");
+    stop();
+    return false;
+  }
+  d_->dirty_roots.insert(ids.begin(), ids.end());
+  d_->membership_changed = true;
+  return true;
+}
+
 void Link::destination_policy(const std::string &policy) {
   // Receivers pin the policy at sync126. Never mix a new deletion mode into
   // the old session, particularly on a switch back to Protected Sync.
@@ -3807,9 +3856,11 @@ void Link::revision_context(const std::string &storage, const std::string &proje
 void Link::transport_scope(Reserve reserve) {
   d_->context = {};
   d_->provider = {};
+  d_->catalogs.clear();
+  d_->dirty_roots.clear();
   d_->paired.clear();
   d_->introductions.clear();
-  d_->membership_changed = d_->root_failed = false;
+  d_->membership_changed = false;
   d_->previous_members.clear();
   d_->attempted = d_->geometry = d_->maps = false;
   d_->outstanding.clear();
@@ -3880,6 +3931,7 @@ void Link::tick(Scene &scene, bool playing, double now_s, const LightingData *li
         ids.erase(std::remove(ids.begin(), ids.end(), it->first), ids.end());
       }
       d_->volume_routes.erase(it->first);
+      d_->catalogs.erase(it->first);
       d_->paired.erase(it->first);
       d_->introductions.erase(it->first);
       {
@@ -3935,6 +3987,7 @@ void Link::tick(Scene &scene, bool playing, double now_s, const LightingData *li
     if (!line.empty()) {
       d_->lanes.erase(client);
       if (peer) {
+        peer->replay_due = playing;
         d_->paired[client] = std::move(*peer);
         d_->introductions[client] = line;
       } else {
@@ -3957,6 +4010,18 @@ void Link::tick(Scene &scene, bool playing, double now_s, const LightingData *li
     }
     return admission;
   };
+  // Keep native requests bound to the original receipt through snapshot retries.
+  // Only a local Restore Selected action can set restore_owner ahead of preflight.
+  auto native_restore = [&](int client) -> uint64_t {
+    auto it = d_->catalogs.find(client);
+    if (it == d_->catalogs.end() || !it->second.restore || playing || d_->editing) return 0;
+    const auto &remote = it->second;
+    auto &peer = d_->paired.at(client);
+    if (!remote.pending_restore(peer, d_->server.client_stats(client).inbound_bytes != 0) ||
+        !scene.find(remote.owner) || !d_->sent.count(remote.owner) ||
+        !recovery_ready(client, identity, scope, peer.scope.project, peer.scope.branch)) return 0;
+    return remote.owner;
+  };
   std::vector<int> late;
   for (int client : ready) {
     if (negotiate(client) == Admission::Stop) {
@@ -3966,9 +4031,13 @@ void Link::tick(Scene &scene, bool playing, double now_s, const LightingData *li
     }
     auto peer = d_->paired.find(client);
     if (peer == d_->paired.end()) continue;
+    if (playing || !d_->sessions.unpaused(client)) {
+      peer->second.inventory_due = peer->second.replay_due = true;
+      peer->second.restore_owner = 0;
+    }
     auto &restore = peer->second.restore_owner;
     if (restore && (playing || !scene.find(restore))) restore = 0;
-    if (d_->introductions.count(client) || restore) late.push_back(client);
+    if (d_->introductions.count(client) || restore || native_restore(client)) late.push_back(client);
   }
   // Preflight before either sync, comparison, root controls, or publication of
   // the inventory. No scene edits can intervene on this editor-thread tick.
@@ -4001,6 +4070,12 @@ void Link::tick(Scene &scene, bool playing, double now_s, const LightingData *li
     }
   }
   d_->snapshot_retry = {};
+  late.erase(std::remove_if(late.begin(), late.end(), [&](int client) {
+    auto &peer = d_->paired.at(client);
+    if (peer.restore_owner || d_->introductions.count(client)) return false;
+    peer.restore_owner = native_restore(client);
+    return !peer.restore_owner;
+  }), late.end());
   for (int client : late) {
     auto &peer = d_->paired.at(client);
     const auto owner = peer.restore_owner;
@@ -4037,6 +4112,9 @@ void Link::tick(Scene &scene, bool playing, double now_s, const LightingData *li
   d_->source = &scene;
   d_->indexed = false;
   d_->negotiate_revisions(ready);
+  // Late replay must see the current Play state, including the transition tick.
+  const bool changed_play = playing != d_->playing;
+  d_->playing = playing;
   if (!late.empty()) {
     d_->sync(scene, late, owners);
     for (auto &entry : d_->textures) {
@@ -4048,12 +4126,11 @@ void Link::tick(Scene &scene, bool playing, double now_s, const LightingData *li
   if (d_->sessions.resume_descriptors()) d_->pending_surfaces = d_->lighting_dirty = true;
   d_->collect_lighting = d_->sessions.wants_lighting();
   d_->lighting_owners.clear();
-  if (any && playing != d_->playing) {
+  if (any && changed_play) {
     JsonWriter w;
     w.obj().key("t").str("play").key("playing").boolean(playing).end();
     d_->send({}, true, w);
   }
-  d_->playing = playing;
   if (any) d_->finished_meshes(scene);
   size_t headroom = SIZE_MAX;
   double frame_ms = 0;
@@ -4079,13 +4156,19 @@ void Link::tick(Scene &scene, bool playing, double now_s, const LightingData *li
     return s.lights + s.worlds + s.transforms + s.objects + s.deletes;
   };
   const auto before = changes();
-  if (compare) {
-    d_->compare(scene, now_s);
-    if (d_->root_failed) {
+  if (!playing && (!d_->dirty_roots.empty() || std::any_of(d_->paired.begin(), d_->paired.end(),
+      [&](const auto &entry) { return entry.second.replay_due && d_->sessions.unpaused(entry.first); }))) {
+    if (!d_->provider.current()) {
       stop();
-      Log::warn("Live Link stopped. Could not reserve a removal or restore. Verify revision storage.");
       return;
     }
+    for (const auto &[client, peer] : d_->paired)
+      if (!d_->introductions.count(client) && (peer.replay_due || !d_->dirty_roots.empty()))
+        d_->replay(scene, client, peer.replay_due);
+    d_->dirty_roots.clear();
+  }
+  if (compare) {
+    d_->compare(scene, now_s);
     d_->released = 0;
   }
   if (!fresh.empty()) {
@@ -4135,7 +4218,19 @@ void Link::tick(Scene &scene, bool playing, double now_s, const LightingData *li
   }
   if (compare || !fresh.empty()) d_->send_surfaces();
   if (!d_->paired.empty()) d_->inventory(scene);
+  d_->sessions.catalog_line = [&](int client, const std::string &line) {
+    auto it = d_->catalogs.find(client);
+    if (it == d_->catalogs.end() || line.find("catalog126") == line.npos ||
+        artist126::recoverywire::fields(line)["t"] != "catalog126") return false;
+    auto &remote = it->second;
+    auto &peer = d_->paired.at(client);
+    // Revocation remains valid during a drag, even if the edit is later cancelled.
+    if (!playing && !peer.inventory_due && d_->sessions.unpaused(client) && d_->recovery_peer(client, peer))
+      remote.receive(line, peer, d_->destination == "two_way", d_->editing != 0);
+    return true;
+  };
   d_->sessions.update(d_->server, scene, lighting, playing, compare || !fresh.empty());
+  d_->sessions.catalog_line = {};
   d_->indexed = false;  // The session may have applied a material edit.
   d_->pump_transport(frame_ms, headroom);
   d_->source = nullptr;

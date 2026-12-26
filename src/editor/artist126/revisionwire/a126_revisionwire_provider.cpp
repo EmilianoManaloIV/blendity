@@ -81,9 +81,14 @@ std::string branch(const Context &context) {
 }
 
 std::string serialize(const Context &context, const std::string &project, uint64_t ceiling,
-                      const std::map<std::string, std::string> &branches) {
+                      const std::map<std::string, std::string> &branches, const Roots &roots) {
   std::string body = "revision126\n" + context.root + "\n" + project + "\n" + std::to_string(ceiling) + "\n";
   for (const auto &[name, id] : branches) body += name + " " + id + "\n";
+  for (const auto &[key, op] : roots) {
+    const auto &[branch, scene, id] = key;
+    body += "root " + branch + " " + scene + " " + std::to_string(id) + " " +
+            std::to_string(op.revision) + (op.restore ? " restore\n" : " delete\n");
+  }
   return body + "end " + checksum(body) + "\n";
 }
 }  // namespace
@@ -121,9 +126,19 @@ bool Provider::open(const Context &context) try {
     if (!std::getline(input, header) || !std::getline(input, root) ||
         !(input >> scope_.project >> ceiling_) || !opaque(scope_.project) || !ceiling_) return false;
     while (input >> name >> id && name != "end") {
+      if (name == "root") {
+        std::string scene, op;
+        uint64_t owner, revision;
+        if (!(input >> scene >> owner >> revision >> op) || !opaque(id) || !opaque(scene) ||
+            !owner || owner > INT64_MAX || !revision || revision > ceiling_ ||
+            (op != "restore" && op != "delete") ||
+            !roots_.emplace(std::make_tuple(id, scene, owner), Root{revision, op == "restore"}).second)
+          return false;
+        continue;
+      }
       if (!opaque(id) || !branches_.emplace(name, id).second) return false;
     }
-    if (branches_.empty() || serialize(context_, scope_.project, ceiling_, branches_) != snapshot_) return false;
+    if (branches_.empty() || serialize(context_, scope_.project, ceiling_, branches_, roots_) != snapshot_) return false;
   }
   issued_ = ceiling_;
   auto &id = branches_[branch_];
@@ -143,11 +158,51 @@ bool Provider::extend() {
   // object, including shared maps, deletes and restores. Amortize disk sync.
   if (ceiling_ == UINT64_MAX) return false;
   const auto high = ceiling_ + std::min<uint64_t>(256, UINT64_MAX - ceiling_);
-  auto next = serialize(context_, scope_.project, high, branches_);
+  auto next = serialize(context_, scope_.project, high, branches_, roots_);
   if (!project_files::save_artist_settings(directory_, snapshot_, next, true)) return false;
   snapshot_ = std::move(next);
   ceiling_ = high;
   return true;
+}
+
+// History lives longer than a link session. Include the local scene path so
+// even a copied identity marker cannot carry an Undo step across Save As.
+std::string Provider::history_scope(const std::string &root, const std::string &file,
+                                    const std::string &scene, uint64_t generation) const try {
+  if (!identity::valid_scope(scope_) || context_.generation != generation || context_.file != file ||
+      context_.scene != scene || root.empty() || context_.root != disk::canonical(disk::u8path(root)).u8string()) return {};
+  return scope_.project + "/" + scope_.branch + "/" + scope_.scene + "/" + file;
+} catch (...) { return {}; }
+
+// Persist the entire editor action with its high water in one local CAS.
+bool Provider::record(const std::vector<uint64_t> &owners, bool restore) {
+  if (owners.empty() || !current() || owners.size() > UINT64_MAX - issued_) return false;
+  auto next = roots_;
+  auto revision = issued_;
+  for (auto owner : owners) {
+    if (!owner || owner > 9007199254740991ULL) return false;
+    auto key = std::make_tuple(scope_.branch, scope_.scene, owner);
+    auto found = next.find(key);
+    if (restore && (found == next.end() || found->second.restore)) return false;
+    next[key] = {++revision, restore};
+  }
+  auto high = std::max(ceiling_, revision);
+  auto bytes = serialize(context_, scope_.project, high, branches_, next);
+  if (!project_files::save_artist_settings(directory_, snapshot_, bytes, true)) return false;
+  snapshot_ = std::move(bytes);
+  roots_ = std::move(next);
+  issued_ = revision;
+  ceiling_ = high;
+  return true;
+}
+
+std::map<uint64_t, Root> Provider::roots() const {
+  std::map<uint64_t, Root> result;
+  for (const auto &[key, op] : roots_) {
+    const auto &[branch, scene, owner] = key;
+    if (branch == scope_.branch && scene == scope_.scene) result.emplace(owner, op);
+  }
+  return result;
 }
 
 bool Provider::current() const try {

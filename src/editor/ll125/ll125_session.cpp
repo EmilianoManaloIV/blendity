@@ -133,6 +133,11 @@ std::vector<SessionStatus> Sessions::status() const {
   return rows;
 }
 
+bool Sessions::unpaused(int client) const {
+  auto it = peers_.find(client);
+  return it != peers_.end() && it->second.persistent() && !it->second.paused;
+}
+
 bool Sessions::pause(int client, const Binding &active, bool paused) {
   if (!allows(client, active, "transport", 1)) return false;
   auto &p = peers_.at(client);
@@ -630,7 +635,8 @@ void Sessions::update(net::Server &server, Scene &scene, const LightingData *dat
     // A decision made in the UI must arrive before a new baseline resets the receiver's pending batch.
     reply();
     if (compare || playing || m.announce) refresh_edits(client, peer, scene, server);
-    for (const auto &line : server.take_lines(client)) receive(client, line);
+    for (const auto &line : server.take_lines(client))
+      if (!catalog_line || !catalog_line(client, line)) receive(client, line);
     reply();
     if (!compare || !peer.persistent() || !peer.queue || peer.paused || playing ||
         !allows(client, peer.binding, "ack", 1)) continue;
