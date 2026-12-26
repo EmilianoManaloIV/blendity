@@ -276,18 +276,67 @@ namespace Blendity.LiveLink.Tests
 
         static string Hex(byte[] bytes) => BitConverter.ToString(bytes).Replace("-", "").ToLowerInvariant();
 
-        static string AssetBody(bool create)
+        static string AssetBody(bool create, bool replaceMaterial = false)
         {
             const string surface = "{'ll125_surface':{'version':1,'alpha':0,'roughness':0.25,'base':[1,1,1]," +
                 "'maps':[{'srgb':true,'component':0,'uv':0,'radians':0}]},'channels':[0]}";
             var tex = Encoding.ASCII.GetBytes("1 1 1\n").Concat(new byte[] { 255, 128, 0, 255 }).ToArray();
-            string items = !create ? "" :
+            var material = "{'id':'" + (replaceMaterial ? "4" : "2") + "','kind':'material','hex':'" +
+                Hex(Encoding.UTF8.GetBytes(surface.Replace('\'','"'))) + "'}";
+            string items = replaceMaterial ? material : !create ? "" :
                 "{'id':'1','kind':'geometry','hex':'" + Hex(TwoSubmeshes()) + "'}," +
-                "{'id':'2','kind':'material','hex':'" + Hex(Encoding.UTF8.GetBytes(surface.Replace('\'','"'))) + "'}," +
+                material + "," +
                 "{'id':'3','kind':'texture','hex':'" + Hex(tex) + "'}";
+            var id = replaceMaterial ? "4" : "2";
             return "{'remove':false,'changed':1,'invalidated':0,'triggers':false," +
-                "'world':[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1],'material_keys':['2/3','2/3']," +
-                "'ids':['1','2','3','2','3'],'create':[" + items + "],'retire':[]}";
+                "'world':[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1],'material_keys':['" + id + "/3','" + id + "/3']," +
+                "'ids':['1','" + id + "','3','" + id + "','3'],'create':[" + items + "],'retire':[" +
+                (replaceMaterial ? "'2'" : "") + "]}";
+        }
+
+        [Test]
+        public void BulkAssetsReplaceUntouchedMaterialOnBothSlots()
+        {
+            var a = Session();
+            MakeObject(a, 42, "Owner");
+            var renderer = a.Objects[42].GetComponent<MeshRenderer>();
+            Bulk(a, "assets", 1, AssetBody(true), Array.Empty<byte>());
+            Assert.IsEmpty(Diagnostic(a));
+            var first = renderer.sharedMaterial;
+            Assert.AreEqual(1, first.mainTexture.width);
+            Bulk(a, "assets", 2, AssetBody(false), Array.Empty<byte>());
+            Assert.IsEmpty(Diagnostic(a));
+            Assert.AreSame(first, renderer.sharedMaterial);
+            Bulk(a, "assets", 3, AssetBody(false, replaceMaterial:true), Array.Empty<byte>());
+            Assert.IsEmpty(Diagnostic(a));
+            Assert.IsTrue(renderer.sharedMaterial && renderer.sharedMaterial != first);
+            Assert.AreSame(renderer.sharedMaterial, renderer.sharedMaterials[1]);
+        }
+
+        [Test]
+        public void BulkAssetsKeepLocallyAssignedTexture()
+        {
+            var a = Session();
+            MakeObject(a, 42, "Owner");
+            var renderer = a.Objects[42].GetComponent<MeshRenderer>();
+            Bulk(a, "assets", 1, AssetBody(true), Array.Empty<byte>());
+            Assert.IsEmpty(Diagnostic(a));
+            var first = renderer.sharedMaterial;
+            var source = first.mainTexture;
+            var local = new Texture2D(2, 2);
+            try
+            {
+                first.mainTexture = local;
+                Bulk(a, "assets", 3, AssetBody(false, replaceMaterial:true), Array.Empty<byte>());
+                StringAssert.Contains("local", Diagnostic(a));
+                Assert.AreSame(first, renderer.sharedMaterial);
+                Assert.AreSame(local, first.mainTexture);
+            }
+            finally
+            {
+                first.mainTexture = source;
+                UnityEngine.Object.DestroyImmediate(local);
+            }
         }
 
         [Test]
@@ -331,9 +380,17 @@ namespace Blendity.LiveLink.Tests
             Bulk(a, "assets", 5, AssetBody(false), Array.Empty<byte>());
             StringAssert.Contains("geometry", Diagnostic(a));
             mesh.uv = originalUV;
+            applied.SetFloat("_Metallic", .4f);
+            EditorUtility.SetDirty(applied);
+            Bulk(a, "assets", 5, AssetBody(false), Array.Empty<byte>());
+            Assert.IsEmpty(Diagnostic(a));
+            Bulk(a, "assets", 6, AssetBody(false, replaceMaterial:true), Array.Empty<byte>());
+            StringAssert.Contains("local", Diagnostic(a));
+            Assert.AreSame(applied, renderer.sharedMaterial);
+            Assert.AreEqual(.4f, applied.GetFloat("_Metallic"), .001f);
             var local = new Material(applied);
             renderer.sharedMaterial = local;
-            Bulk(a, "assets", 5, AssetBody(false), Array.Empty<byte>());
+            Bulk(a, "assets", 6, AssetBody(false), Array.Empty<byte>());
             StringAssert.Contains("local", Diagnostic(a));
             Assert.AreSame(local, renderer.sharedMaterial);
             UnityEngine.Object.DestroyImmediate(local);

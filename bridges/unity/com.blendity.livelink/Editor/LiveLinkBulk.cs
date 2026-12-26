@@ -5,6 +5,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Runtime.CompilerServices;
 using UnityEditor;
 using UnityEngine;
 using Json = System.Collections.Generic.Dictionary<string, object>;
@@ -111,14 +112,42 @@ namespace Blendity.LiveLink
         }
 
         readonly Dictionary<Renderer, Material[]> importedSlots = new Dictionary<Renderer, Material[]>();
-        readonly Dictionary<Material, int> materialStamps = new Dictionary<Material, int>();
+        // URP can change the dirty count on an untouched Lit material. Editor JSON
+        // records properties and keywords but can omit transient texture references.
+        sealed class MaterialStamp
+        {
+            readonly string state;
+            readonly int[] properties;
+            readonly Texture[] textures;
+
+            public MaterialStamp(Material material)
+            {
+                state = EditorJsonUtility.ToJson(material);
+                properties = material.GetTexturePropertyNameIDs();
+                textures = properties.Select(id => material.GetTexture(id)).ToArray();
+            }
+
+            public bool Matches(Material material)
+            {
+                if (string.IsNullOrEmpty(state) || state != EditorJsonUtility.ToJson(material)) return false;
+                for (int i = 0; i < properties.Length; i++)
+                {
+                    var original = textures[i];
+                    if ((!ReferenceEquals(original, null) && !original) ||
+                        original != material.GetTexture(properties[i])) return false;
+                }
+                return true;
+            }
+        }
+
+        readonly ConditionalWeakTable<Material, MaterialStamp> materialStamps = new ConditionalWeakTable<Material, MaterialStamp>();
 
         void RememberSlots(Renderer renderer, Material[] materials)
         {
             importedSlots[renderer] = materials;
             foreach (var mat in materials)
-                if (mat && owned1093.TryGetValue(mat, out _) && !materialStamps.ContainsKey(mat))
-                    materialStamps.Add(mat, EditorUtility.GetDirtyCount(mat));
+                if (mat && owned1093.TryGetValue(mat, out _))
+                    materialStamps.GetValue(mat, m => new MaterialStamp(m));
         }
 
         static void RequireBulk(bool ok, string reason)
@@ -290,6 +319,10 @@ namespace Blendity.LiveLink
             }
             var profiles = new SurfaceProfiles();
             if (!profiles.TryGet(1, input, null, out var result, out string report, staged)) throw new FormatException(report);
+            // Standard clears redundant opaque overrides during editor validation.
+            // Use its native opaque tag from the outset, before recording ownership.
+            if (input.Pipeline == "builtin" && input.Alpha == "OPAQUE")
+                result.SetOverrideTag("RenderType", "");
             return result;
         }
 
@@ -375,8 +408,17 @@ namespace Blendity.LiveLink
                 var previous = renderer.sharedMaterials;
                 RequireBulk(previous.Length == geometry.Submeshes.Count && importedSlots.TryGetValue(renderer, out var known) &&
                     previous.SequenceEqual(known) && previous.All(m => !m ||
-                    (owned1093.TryGetValue(m, out var shader) && shader == m.shader &&
-                     materialStamps.TryGetValue(m, out var stamp) && stamp == EditorUtility.GetDirtyCount(m))), "Keeping local material");
+                    (owned1093.TryGetValue(m, out var shader) && shader == m.shader)), "Keeping local material");
+                // Repeated immutable handles need no renderer write. Leave the original
+                // stamps intact so a later replacement still detects any in-place edits.
+                if (!first && assignments.TryGetValue(owner, out var current) &&
+                    current.Ids.SequenceEqual(ids) && current.Keys.SequenceEqual(keys) &&
+                    geometry.Slots.Select(slot => instances[keys[slot]]).SequenceEqual(previous) &&
+                    previous.All(m => m))
+                    return;
+                foreach (var mat in previous.Distinct())
+                    RequireBulk(!mat || (materialStamps.TryGetValue(mat, out var stamp) && stamp.Matches(mat)),
+                        "Keeping local material");
                 foreach (string key in keys)
                     if (!materialsByKey.ContainsKey(key)) materialsByKey[key] = BulkMaterial(key, cache, staged);
                 var result = geometry.Slots.Select(slot => materialsByKey[keys[slot]]).ToArray();
