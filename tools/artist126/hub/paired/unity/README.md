@@ -1,0 +1,64 @@
+<!-- SPDX-License-Identifier: GPL-2.0-or-later -->
+# Paired Unity room
+
+Run from the joined checkout using Python 3.11+. Stage and verify launch no editors.
+Stage creates a new inspection copy. Run always stages a different fresh copy.
+Use a scratch volume outside other projects, without redirected paths.
+
+~~~powershell
+$tool = 'tools/artist126/hub/paired/unity/paired.py'
+$trial = 'D:/blab/rooms126/unity-pair-' + [guid]::NewGuid().ToString('N')
+py -B $tool stage "$trial-inspect"
+py -B -m unittest discover -s tests/artist126/pairunity -v
+~~~
+
+## Hub reservation
+
+Use an isolated licensed test profile, idle editors and an exclusive Hub grant covering
+one Blendity run and two Unity launches. Set ROOM126_SLOT_END to the grant end in ISO
+format with timezone. Use the pinned joined executable with the 1331 paired command
+and adjacent sender/pairbase.py. Use Unity 2022.3.22f1. At the original base the bridge
+uses instance ID APIs rejected by the Unity 6000.6.7f1 reference assemblies.
+
+The flag below authorizes local removal of disposable leaves 71–75, simulated
+confirmation of a request for 71 to a local recording socket, cancellation, packaging,
+asset removal and restore in the fixture. Only pass it for that purpose. Never reuse
+a project, run the entry method by hand or copy the probe into a real installation.
+The bridge stores project-specific EditorPrefs and writes under the test account's
+LocalApplicationData/Blendity/UnityRecovery. Keep that profile for evidence.
+Permanent expiry stays off. Replace the executable path below with the pinned build.
+
+~~~powershell
+$unity = 'C:/Program Files/Unity/Hub/Editor/2022.3.22f1/Editor/Unity.exe'
+$sender = 'D:/build/Blendity-full.exe'
+py -B $tool run $trial --sender $sender --unity $unity --authorize-fixture --frames 30000
+py -B $tool verify $trial --sender $sender --unity $unity
+~~~
+
+## Evidence
+
+Preserve the trial at its original path. Record the joined commit, binary hashes,
+grant and observed launches. Inspect first.log and reload.log even on success.
+A missing receipt, timeout, mismatch or failed process invalidates the trial.
+
+- **Room.unity** uses the standard room project setup and discovery hold. The
+  receiver connects to the protected sender from pairbase only. live.json requires
+  a complete current inventory and successful ready submission. reload.json checks
+  offline membership and the owned meshes of 10, 20 and 30 by GUID and file and
+  metadata digests. These digests describe the two captures. Later verification
+  rechecks the saved scenes and reports but does not reread individual mesh files
+  or establish that the sender accepted ready.
+- **Cases.unity** uses a separate local pairing. Like ProjectSyncTests it feeds fixed
+  frames through LiveLinkStream and Apply. The local TCP listener only records replies.
+  The first session stops before sync_end. Subsequent sessions use actual Unity
+  destruction events and the preference choices from CatalogSettings to restore 71
+  and unlink 72. The probe creates native meshes via StoreMesh and supplies scoped
+  tombstones for 73–75. Local fixture actions remove the linked leaves.
+  first.json records an edited mesh, an independent MeshFilter reference, and a private
+  recovery bundle saved before CommitRecovery. On restart the probe checks the scene
+  before replay, retries maintenance, restores the private GUID and checks its pin.
+  It then uses the locally authorized two-way branch and compares the emitted reverse
+  and cancel lines for the same durable event. Review both receipts and receipt.json.
+- The interruption is a controlled transaction boundary. This does not test a disk
+  fault, dialog clicks, source confirmation or deletion, live two-way delivery, expiry,
+  rendering, or performance. A successful offline test suite gives no native credit.
