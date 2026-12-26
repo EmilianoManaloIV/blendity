@@ -344,10 +344,156 @@ void tests_round1177() {
   });
 }
 
+// Round 1179: Texture previews.
+Bitmap two_color_map() {
+  Bitmap map;
+  map.width = 8;
+  map.height = 4;
+  const uint8_t left[] = {0, 17, 88, 220}, right[] = {200, 90, 22, 50};
+  for (int y = 0; y < map.height; ++y) {
+    for (int x = 0; x < map.width; ++x) {
+      const uint8_t *pixel = x < map.width / 2 ? left : right;
+      map.rgba8.insert(map.rgba8.end(), pixel, pixel + 4);
+    }
+  }
+  return map;
+}
+
+// Use uncompressed TGA to verify the encoded dimensions, channel order and
+// alpha bytes. The joined tests exercise the editor's production codecs.
+std::string encode_test_map(const Bitmap &map) {
+  std::string bytes(18, '\0');
+  bytes[2] = 2;  // Uncompressed true color.
+  bytes[12] = static_cast<char>(map.width & 255);
+  bytes[13] = static_cast<char>(map.width >> 8);
+  bytes[14] = static_cast<char>(map.height & 255);
+  bytes[15] = static_cast<char>(map.height >> 8);
+  bytes[16] = 32;
+  bytes[17] = 0x28;  // Top-left origin, 8 bits of alpha.
+  for (size_t pixel = 0; pixel < map.rgba8.size(); pixel += 4) {
+    bytes += static_cast<char>(map.rgba8[pixel + 2]);
+    bytes += static_cast<char>(map.rgba8[pixel + 1]);
+    bytes += static_cast<char>(map.rgba8[pixel]);
+    bytes += static_cast<char>(map.rgba8[pixel + 3]);
+  }
+  return bytes;
+}
+
+void tests_round1179() {
+  test("1179 transport: a small RGBA map appears before the chosen exact bytes", [] {
+    const Bitmap artist_map = two_color_map();
+    const auto final = payload(encode_test_map(artist_map));
+    const Key map{11, Stream::Map};
+    Queue sender({1024, 4, 256});
+    Replica receiver;
+    CHECK(sender.reset(13, true) && receiver.reset(13, true));
+    CHECK(transport::queue_texture(sender, map, 1, artist_map, final, 2, encode_test_map));
+    const auto preview = sender.peek();
+    CHECK(preview && preview->transfer.stage == Stage::Preview && preview->last());
+    if (!preview || !preview->transfer.bytes) return;
+    const uint8_t expected_preview[] = {
+        0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 1, 0, 32, 0x28,
+        88, 17, 0, 220, 22, 90, 200, 50};
+    const std::string expected(reinterpret_cast<const char *>(expected_preview), sizeof(expected_preview));
+    CHECK(*preview->transfer.bytes == expected);
+    CHECK(preview->size < final->size());
+    CHECK(receiver.apply(preview->session, preview->transfer));
+    CHECK(receiver.displayed(map) == preview->transfer.bytes && !receiver.committed(map));
+    CHECK(sender.finish(*preview, Result::Sent));
+
+    const auto exact = sender.peek();
+    CHECK(exact && exact->last() && exact->transfer.stage == Stage::Final);
+    if (!exact) return;
+    CHECK(exact->transfer.revision == preview->transfer.revision && exact->transfer.key == map);
+    CHECK(exact->transfer.bytes == final);
+    CHECK(receiver.apply(exact->session, exact->transfer));
+    CHECK(sender.finish(*exact, Result::Sent));
+    CHECK(!sender.peek());
+    CHECK(!receiver.apply(preview->session, preview->transfer));
+    CHECK(receiver.displayed(map) == final && receiver.committed(map) == final);
+  });
+
+  test("1179 transport: failed texture preview and unsupported peer keep exact quality", [] {
+    const Key map{5, Stream::Map};
+    const Bitmap source = two_color_map();
+    const auto previous = payload("previous exact");
+    const auto final = payload(encode_test_map(source));
+    Queue sender({1024, 4, 256});
+    Replica receiver;
+    CHECK(sender.reset(9, true) && receiver.reset(9, true));
+    CHECK(receiver.apply(9, {map, 6, Stage::Final, previous}));
+    CHECK(transport::queue_texture(sender, map, 7, source, final, 2, encode_test_map));
+    const auto failed_preview = sender.peek();
+    CHECK(failed_preview && failed_preview->transfer.stage == Stage::Preview);
+    if (!failed_preview) return;
+    CHECK(sender.finish(*failed_preview, Result::Failed));
+    CHECK(receiver.displayed(map) == previous && receiver.committed(map) == previous);
+    const auto chosen = sender.peek();
+    CHECK(chosen && chosen->transfer.stage == Stage::Final && chosen->transfer.bytes == final);
+    if (!chosen) return;
+    CHECK(receiver.apply(chosen->session, chosen->transfer));
+    CHECK(sender.finish(*chosen, Result::Sent));
+
+    const auto redraft = transport::texture_preview(source, 2, encode_test_map);
+    CHECK(receiver.apply(9, {map, 8, Stage::Preview, redraft}));
+    CHECK(receiver.displayed(map) == redraft && receiver.committed(map) == final);
+    CHECK(receiver.discard_preview(9, map, 8));
+    CHECK(!receiver.apply(9, {map, 8, Stage::Preview, redraft}));
+    CHECK(!receiver.apply(failed_preview->session, failed_preview->transfer));
+    CHECK(receiver.displayed(map) == final && receiver.committed(map) == final);
+
+    size_t encode_calls = 0;
+    const auto failed_encoder = [&](const Bitmap &) {
+      ++encode_calls;
+      return std::string{};
+    };
+    CHECK(transport::queue_texture(sender, map, 8, source, final, 2, failed_encoder));
+    CHECK(encode_calls == 1 && sender.size() == 1);
+    const auto fallback = sender.peek();
+    CHECK(fallback && fallback->transfer.stage == Stage::Final && fallback->transfer.bytes == final);
+
+    CHECK(sender.reset(10, false));
+    CHECK(transport::queue_texture(sender, map, 1, source, final, 2, failed_encoder));
+    CHECK(encode_calls == 1 && sender.size() == 1);
+    const auto unsupported = sender.peek();
+    CHECK(unsupported && unsupported->transfer.stage == Stage::Final && unsupported->transfer.bytes == final);
+  });
+
+  test("1179 transport: float data maintains HDR channels and invalid input can use the final", [] {
+    Bitmap data;
+    data.width = 1;
+    data.height = 4;
+    data.is_float = true;
+    data.rgbaf = {8.5f, -0.5f, 0.4f, 0.9f, 8.5f, -0.5f, 0.4f, 0.9f,
+                  9.25f, 0.6f, -2.0f, 1.0f, 9.25f, 0.6f, -2.0f, 1.0f};
+    const std::vector<float> expected{8.5f, -0.5f, 0.4f, 0.9f, 9.25f, 0.6f, -2.0f, 1.0f};
+    size_t calls = 0;
+    const auto encoder = [&](const Bitmap &small) {
+      ++calls;
+      CHECK(small.is_float && small.width == 1 && small.height == 2);
+      CHECK(small.rgba8.empty() && small.rgbaf == expected);
+      return std::string(reinterpret_cast<const char *>(small.rgbaf.data()), small.rgbaf.size() * sizeof(float));
+    };
+    CHECK(transport::texture_preview(data, 2, encoder));
+    CHECK(!transport::texture_preview(data, 4, encoder));
+    CHECK(calls == 1);
+    data.rgbaf.pop_back();
+    CHECK(!transport::texture_preview(data, 2, encoder));
+    const auto exact = payload("selected float map");
+    Queue sender;
+    CHECK(sender.reset(1, true));
+    CHECK(transport::queue_texture(sender, {1, Stream::Map}, 1, data, exact, 2, encoder));
+    CHECK(calls == 1);
+    const auto fallback = sender.peek();
+    CHECK(fallback && fallback->transfer.stage == Stage::Final && fallback->transfer.bytes == exact);
+  });
+}
+
 }  // namespace
 
 void test_a126_transport() {
   tests_round1175();
   tests_round1176();
   tests_round1177();
+  tests_round1179();
 }
