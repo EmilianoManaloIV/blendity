@@ -87,7 +87,8 @@ namespace Blendity.LiveLink
                     digest = Convert.ToBase64String(hash.ComputeHash(buf, start, nl - start));
             }
             string type = json.GetString("t");
-            if (type == "ll125" || type.StartsWith("ll125_", StringComparison.Ordinal))
+            if (type == "ll125" || type.StartsWith("ll125_", StringComparison.Ordinal) ||
+                json.ContainsKey("revision126") || type == "sync126" || type == "inventory126")
             {
                 if (nl - start > 1048576) throw new FormatException("Oversize extension");
                 json = (Dictionary<string, object>)MiniJson.Parse(

@@ -336,6 +336,8 @@ namespace Blendity.LiveLink
                 input.Name = source.GetString("name", "");
             translated1093.TryGetValue(key, out Material previous);
             if (!profiles1093.TryGet(key, input, previous, out Material next, out report1093)) return false;
+            if (scope != null && Pipeline == "builtin" && input.Alpha == "OPAQUE")
+                next.SetOverrideTag("RenderType", "");
             translated1093[key] = next;
             owned1093.GetValue(next, material => material.shader);
             return true;

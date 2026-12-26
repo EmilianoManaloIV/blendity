@@ -99,7 +99,7 @@ namespace Blendity.LiveLink
             Offer1096(features);
             Offer1097(features);
             Offer1098(features);
-            return receiver.Hello(LiveLinkDiscovery.Hello("Unity " + Application.unityVersion), Pipeline);
+            return ProjectHello(LiveLinkDiscovery.Hello("Unity " + Application.unityVersion));
         }
 
         internal bool Matches(Dictionary<string, object> json) { return receiver.Matches(json); }
@@ -129,6 +129,7 @@ namespace Blendity.LiveLink
 
         internal void CloseReceiver()
         {
+            ClearPreview();
             receiver.Clear();
             CloseModules();
         }
@@ -219,6 +220,7 @@ namespace Blendity.LiveLink
 
         public void Apply(LiveLinkMessage m)
         {
+            if (RouteProject(m)) return;
             if (m.Type == "ll125")
             {
                 // Repeating the ready announcement must not reset revision checks.
@@ -346,7 +348,8 @@ namespace Blendity.LiveLink
         {
             if (!Objects.TryGetValue(id, out var go) || !go) return;
             var link = go.GetComponent<BlendityLink>();
-            if (!link || link.Id != id || !root || !go.transform.IsChildOf(root))
+            if (!link || link.Id != id || !root || !go.transform.IsChildOf(root) ||
+                (scope != null && link.ProjectScope != journal))
                 throw new System.InvalidOperationException("Linked object " + id + " changed ownership. Reconnect.");
         }
 
@@ -382,9 +385,24 @@ namespace Blendity.LiveLink
             expectedObjects = j.ContainsKey("objects") ? checked((int)SceneNumber(j, "objects", true)) : -1;
             foreach (var id in Objects.Keys)
                 CheckOwner(id);
-            ResetVolumeGroups();
+            // A paired snapshot can omit protected owners. Never reset their saved lighting or volume groups.
+            if (scope == null)
+            {
+                ResetVolumeGroups();
+                ResetLightmaps();
+            }
+            else
+            {
+                // Material frames precede membership. Discard all previous snapshot aliases
+                // before any of those frames can target omitted renderers.
+                slots.Clear();
+                materialMsgs.Clear();
+                materials.Clear();
+                texByKey.Clear();
+                toonFields.Clear();
+                Close1093();
+            }
             ResetColliderSets();
-            ResetLightmaps();
             seen = new HashSet<long>();
             Playing = j.GetBool("playing");
             EnsureSceneDescriptor();
@@ -402,8 +420,8 @@ namespace Blendity.LiveLink
                     gone.Add(id);
             foreach (var id in Objects.Keys)
                 CheckOwner(id);
-            foreach (var id in gone)
-                Remove(id);
+            if (scope == null)
+                foreach (var id in gone) Remove(id);
             FinishColliderSync();
             seen = null;
         }
@@ -413,6 +431,7 @@ namespace Blendity.LiveLink
             var go = new GameObject(j.GetString("name", "Object"));
             var link = go.AddComponent<BlendityLink>();
             link.Id = id;
+            MarkCreated(id, link);
             link.Kind = kind;
             link.BoneOf = j.GetId("bone_of");
             if (kind == "mesh")
@@ -599,7 +618,7 @@ namespace Blendity.LiveLink
 
         // ------------------------------------------------------------ meshes
 
-        void OnMesh(Dictionary<string, object> j, byte[] bin)
+        void OnMesh(Dictionary<string, object> j, byte[] bin, GlbMesh decoded = null)
         {
             long id = j.GetId("id");
             GameObject go;
@@ -624,7 +643,7 @@ namespace Blendity.LiveLink
                 if (replace && !NeedsSceneDetach() && LightmapSettings.lightmaps.Length >= 65534) return;
                 if (!SupportsDirect(page, replace) || (!replace && !CanInstall(go, pages[page], false))) return;
             }
-            var gm = GlbReader.ReadMesh(bin);
+            var gm = decoded ?? GlbReader.ReadMesh(bin);
             if (baked && !ValidChart(gm)) return;
             ClearPage(go);
 
@@ -855,6 +874,7 @@ namespace Blendity.LiveLink
             int count = gm != null ? gm.Submeshes.Count : keys.Length;
             var existing = mr.sharedMaterials;
             var owner = go.GetComponent<BlendityLink>();
+            CheckProjectMaterials(go);
             var priorMaterials = owner.LinkedMaterials;
             var priorShaders = owner.LinkedShaders;
             var mats = new Material[count];
@@ -892,6 +912,11 @@ namespace Blendity.LiveLink
                 }
             UnityEditor.EditorUtility.SetDirty(owner);
             UnityEditor.PrefabUtility.RecordPrefabInstancePropertyModifications(owner);
+            if (scope != null)
+            {
+                owner.ProjectTextures = ProjectMaps(mats);
+                owner.ProjectSurfaceState = SurfaceState(mats);
+            }
             RememberSlots(mr, mats);
             var bt = go.GetComponent<BlendityToon>();
             if (anyToon && bt == null)
@@ -974,8 +999,13 @@ namespace Blendity.LiveLink
         void OnMaterial(Dictionary<string, object> j)
         {
             int key = (int)j.GetNumber("key");
+            if (scope != null)
+                foreach (var owner in slots)
+                    if (System.Array.IndexOf(owner.Value, key) >= 0 && Objects.TryGetValue(owner.Key, out var target))
+                        CheckProjectMaterials(target);
             Material m;
-            if (!materials.TryGetValue(key, out m) || m == null)
+            // A retired renderer can still display the old material. Never mutate it in place.
+            if (scope != null || !materials.TryGetValue(key, out m) || m == null)
             {
                 m = new Material(LitShader());
                 materials[key] = m;
@@ -1069,7 +1099,7 @@ namespace Blendity.LiveLink
             }
             Texture2D tex;
             if (!texByKey.TryGetValue((int)entry.GetNumber("texture", 0), out tex) || tex == null)
-                tex = LoadTexture(entry.GetString("path"), normal || entry.GetBool("non_color"));
+                tex = scope == null ? LoadTexture(entry.GetString("path"), normal || entry.GetBool("non_color")) : null;
             if (tex == null)
                 return false;
             m.SetTexture(urp, tex);
@@ -1086,7 +1116,7 @@ namespace Blendity.LiveLink
             int key = (int)j.GetNumber("key");
             bool linear = j.GetBool("non_color");
             Texture2D tex;
-            if (!texByKey.TryGetValue(key, out tex) || tex == null || tex.isDataSRGB == linear)
+            if (scope != null || !texByKey.TryGetValue(key, out tex) || tex == null || tex.isDataSRGB == linear)
             {
                 tex = new Texture2D(2, 2, TextureFormat.RGBA32, true, linear);
                 texByKey[key] = tex;

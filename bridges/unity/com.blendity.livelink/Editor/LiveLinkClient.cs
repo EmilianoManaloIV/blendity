@@ -282,6 +282,11 @@ namespace Blendity.LiveLink
                     Suspend("Play or render pipeline changed. Waiting to resync.");
                     return;
                 }
+                if (Applier.NeedsSnapshot())
+                {
+                    Suspend("Restoring missing linked objects from Blendity.");
+                    return;
+                }
                 Pump();
             }
             catch (Exception e)
