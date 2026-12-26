@@ -114,11 +114,14 @@ def child(args, *, abort=None, **kwargs):
                     process.wait(timeout=5)
 
 
-def send(root, sender, stage, receipt, frames):
+def send(root, sender, stage, receipt, frames, *, enable_identity=False):
     project = root / "sender"
     env = dict(os.environ, BLENDITY_PROJECT=str(project), BLENDITY_TRASH=str(root / "trash"),
                BLENDITY_PREFS_DIR=str(root / "prefs"), BLENDITY_CACHE_DIR=str(root / "cache"))
-    commands = ["open " + (project / "room.scene").as_posix(), "blockout wait", "livelink start 0"]
+    commands = ["open " + (project / "room.scene").as_posix(), "blockout wait"]
+    if enable_identity and not stage:
+        commands.append("livelink identity enable")
+    commands.append("livelink start 0")
     if stage:
         commands += [f"perf frames {receipt['pre_delete_frames']}", "select Staircase", "delete", "blockout wait"]
     args = [sender, "--headless-screenshot", root / f"sender{stage}.png", "--size", "420x300",

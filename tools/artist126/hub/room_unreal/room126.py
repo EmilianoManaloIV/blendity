@@ -2,6 +2,7 @@
 """Stage, run or recheck an isolated Unreal 5.8 Office Ceiling trial."""
 import argparse
 from collections import Counter, defaultdict
+import hashlib
 from itertools import combinations
 import math
 import os
@@ -273,6 +274,47 @@ def bake_files(root):
     return files
 
 
+MARKER = "room.scene.ll125/identity"
+
+
+def verify_copy(folder, stage_info, *, identity=False):
+    """The fixture verifier checks known records. Also reject unexpected entries and links."""
+    expected = {name.removeprefix("source/"): digest for name, digest in stage_info["files"].items()
+                if name.startswith("source/")}
+    require(MARKER not in expected, "unexpected staged scene identity")
+    identity_digest = None
+    if identity:
+        expected[MARKER] = None
+    directories = {parent.as_posix() for name in expected for parent in Path(name).parents}
+    if identity:
+        # Editor startup creates this empty directory (editor.cpp). No files are allowed in it.
+        directories.add("Assets/Scenes")
+    pending = [folder]
+    while pending:
+        directory = pending.pop()
+        require(not directory.is_symlink() and directory.resolve() == directory.absolute(), "linked room directory")
+        for path in directory.iterdir():
+            name = path.relative_to(folder).as_posix()
+            require(not path.is_symlink(), f"linked {name}")
+            if path.is_dir():
+                require(name in directories, f"unexpected directory {name}")
+                pending.append(path)
+                continue
+            require(name in expected and path.is_file(), f"unexpected file {name}")
+            digest = expected.pop(name)
+            info = path.stat()
+            require(info.st_nlink == 1, f"linked {name}")
+            if name == MARKER:
+                require(info.st_size == 32, "invalid scene identity size")
+                token = path.read_bytes()
+                require(re.fullmatch(rb"[0-9a-f]{32}", token), "invalid scene identity")
+                identity_digest = hashlib.sha256(token).hexdigest()
+            else:
+                require(smoke.digest(path) == digest, f"changed {name}")
+    require(not expected, f"missing room files {sorted(expected)}")
+    return identity_digest
+
+
 def verify(root, sender, editor, persist=False):
     receipt = smoke.read(root / "receipt.json")
     stage_info = smoke.read(root / "stage.json")
@@ -280,6 +322,10 @@ def verify(root, sender, editor, persist=False):
             and receipt["editor"] == smoke.digest(editor), "changed trial or binaries")
     for file, digest in {**stage_info["files"], **receipt["captures"]}.items():
         require(smoke.digest(root / file) == digest, f"changed {file}")
+    if persist or "identity_sha256" in receipt:
+        verify_copy(root / "source", stage_info)
+        require(verify_copy(root / "sender", stage_info, identity=True) == receipt.get("identity_sha256"),
+                "changed scene identity")
     smoke.fixture("verify", root / "source")
     smoke.fixture("verify", root / "sender")
     reports = [smoke.read(root / f"{i}.json") for i in range(3)]
@@ -319,6 +365,8 @@ def run(root, sender, editor, frames, persist=False):
         require(smoke.digest(root / file) == digest, f"changed {file}")
     require({p.name for p in root.iterdir()} == {"stage.json", "source", "Live"}, "reuse or stale files")
     smoke.fixture("verify", root / "source")
+    if persist:
+        verify_copy(root / "source", stage_info)
     shutil.copytree(root / "source", root / "sender")
     for name in ("prefs", "trash", "cache"):
         (root / name).mkdir()
@@ -333,12 +381,19 @@ def run(root, sender, editor, frames, persist=False):
         receipt["pid"] = process.pid
         smoke.wait(root / "ready", process, 300)
         ceiling = root / "sender" / smoke.CEILING
+        if persist:
+            verify_copy(root / "sender", stage_info)
         ceiling.rename(root / "withheld.png")
-        smoke.send(root, sender, 0, receipt, frames)
+        smoke.send(root, sender, 0, receipt, frames, enable_identity=persist)
         require(not ceiling.exists(), "unexpected ceiling recovery")
         (root / "withheld.png").rename(ceiling)
         smoke.fixture("verify", root / "sender")
+        if persist:
+            receipt["identity_sha256"] = verify_copy(root / "sender", stage_info, identity=True)
         smoke.send(root, sender, 1, receipt, frames)
+        if persist:
+            require(verify_copy(root / "sender", stage_info, identity=True) == receipt["identity_sha256"],
+                    "changed scene identity on reconnect")
         require(process.wait(timeout=90) == 0, "editor failed")
     receipt["captures"] = {f"{i}.json": smoke.digest(root / f"{i}.json") for i in range(3)}
     smoke.publish(root / "receipt.json", receipt)
