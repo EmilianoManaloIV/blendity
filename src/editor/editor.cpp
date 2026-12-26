@@ -806,7 +806,7 @@ void Editor::frame_body(std::vector<Event> &events) {
       ui_.next_wakeup = volume_audio_->deadline;
   }
   begin_card_frame();  // (task 0193: whether the card presents this window this frame)
-  auto_generate_step();  // after begin_frame: its wake-up time must survive to the run loop
+  poll_linked_bake();  // One scheduler after begin_frame so its wake-up survives.
   /* While a GPU opens in the background, wake a few times a second so a waiting view takes it (task 0037; after
    * begin_frame, which clears the wake-up). */
   if (gpu::renderers_opening()) {
@@ -2708,6 +2708,7 @@ void Editor::undo() {
   sculpt_abort_stroke();
   commit_undo();
   if (undo_.empty()) return;
+  link_history_ = artist126::mesh::Event::Undo;
   UndoState s = std::move(undo_.back());
   undo_.pop_back();
   if (s.delta) return apply_sculpt_delta(std::move(s), redo_, "Undo", true);  // (task 0236: in place, no scene swap)
@@ -2787,6 +2788,7 @@ void Editor::redo() {
   seq_set_preview(false);
   wp_abort_stroke();
   sculpt_abort_stroke();
+  link_history_ = artist126::mesh::Event::Redo;
   UndoState s = std::move(redo_.back());
   redo_.pop_back();
   if (s.delta) return apply_sculpt_delta(std::move(s), undo_, "Redo", false);
@@ -6067,6 +6069,7 @@ bool Editor::edit_artist_setting(artist126::settings::Scope scope, const std::st
   if (!project_files::save_artist_settings(dir, raw, bytes)) return false;
   raw.swap(bytes);
   store = std::move(next);
+  if (!local && key == "lighting" && livelink_) livelink_->lighting_policy_changed();
   return true;
 }
 

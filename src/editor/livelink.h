@@ -8,10 +8,13 @@
 // deformer) as one `deform`, new faces as a whole `mesh` (a glTF binary built on a worker thread, so a big mesh never
 // stalls the frame), materials, lights and cameras as they change. A new client first gets the whole scene.
 #pragma once
+#include "artist126/mesh/a126_mesh_updates.h"
 
 #include "../core/net_server.h"
+#include "artist126/transport/a126_transport.h"
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <map>
 #include <string>
@@ -54,6 +57,17 @@ namespace livelink {
 
 class Link {
  public:
+  // Allocate once on the editor thread for each scoped change. Headers contain
+  // trusted revision126 JSON. current() rechecks dependencies before delivery.
+  struct Stamp {
+    uint64_t revision = 0;
+    std::string preview, final;
+    std::function<bool()> current;
+  };
+  using Reserve = std::function<Stamp(artist126::transport::Key)>;
+  void transport_scope(Reserve reserve);
+  void transport_edit(uint64_t active, bool dragging, artist126::transport::Profile profile,
+                      artist126::transport::MeshMode mode, artist126::transport::Budget custom = {});
   Link();
   ~Link();
   Link(const Link &) = delete;
@@ -62,6 +76,7 @@ class Link {
   bool start(int port, std::string *error = nullptr);  // 0: a free port (port() says which)
   void stop();
   bool running() const;
+  void lighting_policy_changed();
   int port() const;
   int clients() const;
   /* The connected clients by the `app` (and `bridge`) of their hello line - {"t":"client","app":"Unity 6000.0",
@@ -71,7 +86,9 @@ class Link {
   /* Once a frame, on the main thread: new clients get the whole scene, every client what changed since the last
    * comparison (at most every 1/60 s). Nothing at all happens while no client is connected. */
   void tick(Scene &scene, bool playing, double now_s, const LightingData *lighting = nullptr,
-            uint64_t scene_identity = 0, const std::string &scene_token = {});
+            uint64_t scene_identity = 0, const std::string &scene_token = {},
+            artist126::mesh::Event mesh_event = artist126::mesh::Event::Edit,
+            const std::function<bool(uint64_t)> &allow_atlas = {});
   // Main thread. Persistent bindings require an explicit 1064 scene token above.
   ll125::Sessions &sessions();
   void note_surface_paint(const std::string &asset, double now_s);

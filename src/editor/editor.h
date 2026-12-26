@@ -34,6 +34,7 @@
 #include "../render/gsplat_raster.h"  // (round 532: RenderJob::splats)
 #include "../render/lightmapper.h"
 #include "../render/voxel_gi.h"
+#include "artist126/probes/a126_probes_1199.h"
 #include "../render/probe_volume.h"
 #include "../render/light_volume_bake.h"
 #include "../render/reflection_probe.h"  // (round 401)
@@ -73,6 +74,7 @@
 #include "ui.h"
 #include "livelink.h"
 #include "ll125/ll125_workspace.h"
+#include "artist126/lighting/a126_lighting_timing.h"
 #if __has_include("ll125/ll125_compare_ui.h")
 #include "ll125/ll125_compare_ui.h"
 #endif
@@ -1672,6 +1674,7 @@ class Editor {
   bool cam_preview_done_for_test() const { return cam_preview_done_; }
   /* Baked lighting (task 0012). */
   bool baking_for_test() const { return baking_; }
+  bool linked_lighting_transfer(uint64_t owner) const;
   const LightingData &lighting_data_for_test() const { return lighting_data_; }
   LightingData &lighting_data_mut_for_test() { lighting_gen_++; return lighting_data_; }  // (round 454: a test drops a mask page)
   bool lighting_out_of_date_for_test() { return lighting_out_of_date(); }
@@ -1702,6 +1705,8 @@ class Editor {
   uint64_t voxelized_for_test() const { return vgi_[0].voxelized + vgi_[1].voxelized; }
   uint64_t rsm_renders_for_test() const { return vgi_[0].rsm_renders + vgi_[1].rsm_renders; }
   /* Probe volumes (task 0014). */
+  const auto &linked_groups() const { return linked_groups_; }
+  uint64_t linked_probe_key(bool reflection) { return lightmap_scene_key(reflection); }
   const ProbeVolumeData &probes_for_test() const { return probes_; }
   const std::array<float, 3> &probe_window_for_test() const { return probe_window_; }
   std::vector<Vec3> probe_group_points_for_test() { return probe_group_points(); }  // (round 455)
@@ -3486,6 +3491,8 @@ class Editor {
   bool partfield_features(const Mesh &m, std::vector<float> &features, int &dims);
   void livelink_command(const std::vector<std::string> &t);
   void livelink_status();
+  artist126::mesh::Event link_history_ = artist126::mesh::Event::Edit;
+  bool link_drag_ = false;
   void livelink_tick();  // once a frame, after the scene's changes
   /* Round 383: VR View (render/xr.h) - a headset sees the scene at 1:1, its stage at y = 0 below where the Scene view
    * looks, facing as it faces; each eye drawn as the Game view draws (render_deferred, at vr_resolution_). */
@@ -5575,6 +5582,14 @@ class Editor {
   /* ---- Live Link (task 0172) ---- */
   std::unique_ptr<livelink::Link> livelink_;
   ll125::Workspace livelink_workspace_;
+  artist126::lighting::BakeQueue linked_bakes_;
+  uint64_t linked_scene_ = 0, linked_key_ = 0, linked_revision_ = 0, linked_active_ = 0;
+  uint64_t linked_approval_ = 0;
+  double linked_settle_ = 0;
+  uint64_t linked_empty_view_ = 0, linked_empty_key_ = 0;
+  bool linked_initial_ = false;
+  void poll_linked_bake();
+  bool linked_scene_bake_allowed();
   bool livelink_scroll_peer_ = false;
   bool livelink_panel_drawn_ = false;
   uint64_t livelink_connections_ = 0;
@@ -6998,6 +7013,7 @@ class Editor {
   bool baking_ = false;
   std::string bake_status_;
   double bake_start_ = 0;
+  std::map<uint64_t, artist126::probes::LightProbeGroupBake> linked_groups_;
   uint64_t bake_key_ = 0, lighting_gen_ = 0;
   std::weak_ptr<ProceduralTexture> lightmap_painted_world_;
   uint64_t lightmap_paint_version_ = 0, lightmap_paint_hash_ = 0;
@@ -7106,7 +7122,7 @@ class Editor {
   /* ---- probe volumes (lighting.cpp, task 0014) ---- */
   ProbeVolumeData probes_;
   ProbeFrame probe_frame_;
-  std::vector<Vec3> probe_group_points();  // (round 455: every enabled, active Light Probe Group's probes, in the world)
+  std::vector<Vec3> probe_group_points(std::vector<std::pair<uint64_t, size_t>> *counts = nullptr);  // (round 455: every enabled, active Light Probe Group's probes, in the world)
   std::array<float, 3> probe_window_ = {1.0f, 1.0f, 1.0f};  // (round 455: main thread only; frames copy it)
   void update_probe_window();  // (round 455: probes_.sh_window from the Lighting settings; none for Unity's own probes)
   size_t probe_cursor_ = 0, probe_live_left_ = 0;
@@ -7125,6 +7141,8 @@ class Editor {
     /* The probe volume (task 0014). */
     bool probe_box_ok = false;
     AABB probe_box;
+    std::vector<std::pair<uint64_t, size_t>> group_counts;
+    std::vector<ProbeSH> group_samples;
     std::vector<Vec3> group_points;  // (round 455: the Light Probe Groups' probes in the world: bake there instead of a grid)
     float probe_min_spacing = 1.0f, probe_max_spacing = 4.0f, indirect_intensity = 1.0f;
     int indirect_samples = 512, bounces = 2;

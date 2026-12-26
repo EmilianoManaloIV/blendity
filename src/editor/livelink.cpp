@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Live Link (task 0172, ADR 0055): see livelink.h, and docs/LIVELINK.md for the protocol.
 #include "livelink.h"
+#include "artist126/mesh/a126_mesh_channels.h"
 #include "ll125/ll125_session.h"
 #include "ll125/ll125_asset_adapter.h"
 #include "../render/display.h"
@@ -42,7 +43,10 @@
 #include <unordered_map>
 #include <vector>
 
+#include <set>
 namespace bl::livelink {
+namespace mesh126 = artist126::mesh;
+namespace tr126 = artist126::transport;
 
 namespace {
 
@@ -204,6 +208,9 @@ struct Sent {
   std::vector<int> materials;
   uint64_t light = 0, camera = 0;
   MeshStamp mesh;
+  mesh126::State geometry;
+  bool preview_dirty = false;
+  bool retry_rig_final = false;
   bool rig = false;           // (round 378: sent at rest with its skin / keys)
   MeshStamp base;             // (...the rest mesh it was built from)
   uint64_t rig_key = 0;       // (...its armature, skeleton and Skin settings)
@@ -918,8 +925,47 @@ bool rel_close(const Mat4 &a, const Mat4 &b) {
   return true;
 }
 
-/* A glTF binary to build off the main thread: the mesh is a copy, so the scene can go on changing. */
+// One atomic frame per GLB or PNG. Chunking a legacy attachment breaks framing.
+struct Lane126 {
+  std::mutex mutex;
+  tr126::Queue queue{{256u << 20, 64, 256u << 20}};
+  struct Metadata {
+    Link::Stamp stamp;
+    std::string preview, final;
+  };
+  std::map<tr126::Key, Metadata> lines;
+  std::set<tr126::Key> retry;
+  tr126::Adaptive pace;
+  bool configure = true;
+  Lane126() { queue.reset(1, true); }
+};
+struct Delivery126 {
+  Link::Stamp stamp;
+  tr126::Key key;
+  tr126::Budget budget;
+  std::vector<std::shared_ptr<Lane126>> lanes;
+  void publish(tr126::Bytes exact, std::string line, tr126::Bytes preview, std::string small) const {
+    for (auto &lane : lanes) {
+      std::lock_guard<std::mutex> lock(lane->mutex);
+      tr126::Transfer p{key, stamp.revision, tr126::Stage::Preview, preview};
+      tr126::Transfer f{key, stamp.revision, tr126::Stage::Final, exact};
+      if (preview && preview->size() > budget.preview_bytes) p.bytes.reset();
+      if (!exact && !p.bytes) continue;
+      bool ok = !exact ? lane->queue.enqueue(p) :
+                p.bytes ? lane->queue.enqueue_pair(p, f) : lane->queue.enqueue(f);
+      if (ok) {
+        lane->retry.erase(key);
+        lane->lines[key] = {stamp, small, line};
+      }
+      else if (exact && exact->size() <= (256u << 20) && lane->queue.size()) lane->retry.insert(key);
+      else if (exact) Log::info("Live Link transfer refused. Re-sync the affected asset.");
+    }
+  }
+};
+/* The worker owns its mesh copy so the scene can keep changing. */
 struct MeshJob {
+  Delivery126 delivery;
+  bool proxy = false, transient = false;
   uint64_t id = 0;
   std::shared_ptr<Mesh> mesh;
   std::vector<Vec2> baked_uv;
@@ -1014,6 +1060,7 @@ struct TexSent {
 /* A texture's first level copied as it is (at most kMaxTextureSide a side, every n-th texel past it) for the worker,
  * which turns it into PNG pixels: the main thread only copies (review 377). */
 struct TexJob {
+  Delivery126 delivery;
   int key = 0;
   std::string name;
   bool non_color = false;
@@ -1073,6 +1120,82 @@ void copy_texels(const std::vector<T> &src, int w, int step, int ow, int oh, std
 struct Link::Impl {
   net::Server server;
   mutable Stats stats;
+  Reserve reserve;
+  std::map<int, std::shared_ptr<Lane126>> lanes;
+  tr126::Adaptive adaptive;
+  tr126::Profile profile = tr126::Profile::Balanced;
+  tr126::MeshMode mode = tr126::MeshMode::Simplified;
+  tr126::Budget custom;
+  uint64_t active = 0, editing = 0, released = 0;
+  double previous_frame = 0;
+  Delivery126 route(tr126::Key key) {
+    Delivery126 result;
+    if (!reserve || !key.id) return result;
+    const char *feature = key.stream == tr126::Stream::Mesh ? "geometry126" : "texture126";
+    for (int id : server.ready_clients()) {
+      auto b = sessions.binding(id);
+      if (!b || !sessions.allows(id, *b, feature, 1)) return {};
+      auto &lane = lanes[id];
+      if (!lane) lane = std::make_shared<Lane126>();
+      result.lanes.push_back(lane);
+    }
+    if (result.lanes.empty()) return {};
+    result.key = key;
+    result.budget = adaptive.budget();
+    result.stamp = reserve(key);
+    if (!result.stamp.revision || !result.stamp.current || result.stamp.preview.empty() ||
+        result.stamp.final.empty()) return {};
+    return result;
+  }
+  void pump_transport(double frame_ms, size_t headroom) {
+    for (const auto &peer : sessions.status()) {
+      auto it = lanes.find(peer.client);
+      if (peer.paused || it == lanes.end()) continue;
+      auto &lane = *it->second;
+      std::lock_guard<std::mutex> lock(lane.mutex);
+      lane.queue.set_active_mesh(active);
+      if (lane.configure) {
+        lane.pace.configure(profile, custom);
+        lane.configure = false;
+      }
+      auto adj = lane.pace.update({frame_ms, lane.queue.queued_bytes(), headroom});
+      if (adj.changed) Log::info("Live Link peer %d (%s)", peer.client, adj.reason);
+      lane.queue.set_byte_budget(adj.budget.queue_bytes);
+      if (!lane.queue.size() && !lane.retry.empty()) {
+        const auto retry = *lane.retry.begin();
+        lane.retry.erase(lane.retry.begin());
+        if (retry.stream == tr126::Stream::Mesh) {
+          auto obj = sent.find(retry.id);
+          if (obj != sent.end()) mesh126::invalidate(obj->second.geometry);
+        } else {
+          std::lock_guard<std::mutex> jobs(tm);
+          tex_hash_sent.erase(int(retry.id));
+          for (auto &entry : textures)
+            if (entry.second.key == int(retry.id)) entry.second.recheck = true;
+        }
+      }
+      auto chunk = lane.queue.peek();
+      if (!chunk) continue;
+      const auto &t = chunk->transfer;
+      auto meta = lane.lines.find(t.key);
+      if (meta == lane.lines.end()) { lane.queue.finish(*chunk, tr126::Result::Failed); continue; }
+      const auto &m = meta->second;
+      const bool preview = t.stage == tr126::Stage::Preview;
+      std::string line = preview ? m.preview : m.final;
+      const char *feature = t.key.stream == tr126::Stream::Mesh ? "geometry126" : "texture126";
+      if (!sessions.allows(peer.client, peer.binding, feature, 1) || !m.stamp.current() ||
+          line.empty() || line.back() != '}') {
+        lane.queue.finish(*chunk, tr126::Result::Failed);
+        lane.lines.erase(meta);
+        continue;
+      }
+      line.pop_back();
+      line += R"(,"revision126":)" + (preview ? m.stamp.preview : m.stamp.final) + "}";
+      bool accepted = server.try_send_idle(peer.client, line, *t.bytes);
+      lane.queue.finish(*chunk, accepted ? tr126::Result::Sent : tr126::Result::Blocked);
+      if (accepted && (!preview || m.final.empty())) lane.lines.erase(meta);
+    }
+  }
   double interval = 1.0 / 60.0, last_compare = -1e30;
   bool playing = false;
   std::unordered_map<uint64_t, Sent> sent;
@@ -1098,6 +1221,7 @@ struct Link::Impl {
   std::unordered_map<int, uint64_t> tex_hash_sent;  // by key: pixels known common to all clients, maintained by the worker
   bool tex_quit = false;
   int tex_busy = 0;
+  bool tex_cancelled = false;  // under tm, for the current worker job
   int texture_key(const TextureRef &t);
   void queue_texture(TexSent &ts, const std::vector<int> &to, bool all, double now, bool seed_hash = false);
   void compare_textures(double now);
@@ -1106,6 +1230,8 @@ struct Link::Impl {
   /* The mesh worker. */
   std::thread worker;
   std::mutex wm;
+  uint64_t active_mesh = 0;  // under wm
+  bool active_bake = false;
   std::condition_variable wcv;
   std::deque<uint64_t> order;                    // ids waiting, oldest first
   std::unordered_map<uint64_t, MeshJob> pending;  // the newest job per id
@@ -1182,7 +1308,7 @@ struct Link::Impl {
   };
   std::unordered_map<uint64_t, BakePage> bake_pages;
   uint64_t binding_serial = 0;
-  void lightmaps(Scene &scene, const LightingData *data);
+  void lightmaps(Scene &scene, const LightingData *data, const std::function<bool(uint64_t)> &allow);
   std::unordered_map<int, int> skin_caps;  // (a client's hello said "skins": it takes a rig's skin and needs no deforms of it)
   bool skins(int client);
   std::vector<int> deform_clients();
@@ -1234,6 +1360,7 @@ struct Link::Impl {
   void send_avatar_components(const std::vector<int> &to, bool all, GameObject &g, Sent &s);  // (round 402)
   void send_light_volume_bake(const std::vector<int> &to, bool all, GameObject &g, Sent &s);
   const LightVolumeSH *baked_volume(const GameObject &g) const;
+  std::function<bool(uint64_t)> transfer_lighting;
   const std::map<uint64_t, LightVolumeSH> *lv_bakes = nullptr;  // (round 398: the editor's; not owned)
   uint64_t lv_generation = 0;
   void send_lod(const std::vector<int> &to, bool all, GameObject &g, Sent &s);
@@ -1246,6 +1373,7 @@ struct Link::Impl {
   void compare_clip(GameObject &g, double now);
   std::thread clip_worker;
   std::mutex cm;
+  uint64_t active_clip = 0;  // under cm
   std::condition_variable ccv;
   std::deque<uint64_t> clip_order;
   std::unordered_map<uint64_t, ClipJob> clip_pending;  // (the newest job per root)
@@ -1257,6 +1385,7 @@ struct Link::Impl {
   void clip_loop();
 
   void sync(Scene &scene, const std::vector<int> &fresh);
+  mesh126::Event mesh_event = mesh126::Event::Edit;
   void compare(Scene &scene, double now);
   bool compare_object(GameObject &g);
   void compare_mesh(GameObject &g, Sent &s);
@@ -1295,6 +1424,7 @@ void Link::Impl::queue_texture(TexSent &ts, const std::vector<int> &to, bool all
   const Texture::Level &l = tex->levels[0];
   const int step = std::max(1, (std::max(l.w, l.h) + kMaxTextureSide - 1) / kMaxTextureSide);
   TexJob job;
+  if (all) job.delivery = route({uint64_t(ts.key), tr126::Stream::Map});
   job.key = ts.key, job.name = texture_ref_label(ts.ref), job.non_color = ts.ref.non_color;
   job.seed_hash = seed_hash;
   job.w = (l.w + step - 1) / step, job.h = (l.h + step - 1) / step, job.clients = to, job.broadcast = all;
@@ -1368,6 +1498,7 @@ void Link::Impl::tex_loop() {
       if (it == tex_pending.end()) continue;
       job = std::move(it->second);
       tex_pending.erase(it);
+      tex_cancelled = false;
       tex_busy++;
     }
     const std::vector<uint32_t> px = png_pixels(job);
@@ -1376,10 +1507,21 @@ void Link::Impl::tex_loop() {
     TextureDelivery delivery;
     {
       std::lock_guard<std::mutex> lk(tm);
+      if (tex_cancelled) {
+        tex_busy--;
+        tcv.notify_all();
+        continue;
+      }
       const auto previous = tex_hash_sent.find(job.key);
       const std::optional<uint64_t> common = previous == tex_hash_sent.end() ? std::nullopt : std::optional<uint64_t>{previous->second};
       delivery = texture_delivery(job.broadcast, !job.clients.empty(), common, h);
-      if (delivery == TextureDelivery::Broadcast || job.seed_hash) tex_hash_sent[job.key] = h;
+      // Reserving a newer revision invalidates the previous queued result.
+      // A matching worker hash alone does not establish delivery to the peer.
+      if (job.broadcast && !job.delivery.lanes.empty() && job.clients.empty()) {
+        delivery = TextureDelivery::Broadcast;
+        tex_hash_sent.erase(job.key);
+      }
+      else if (delivery == TextureDelivery::Broadcast || job.seed_hash) tex_hash_sent[job.key] = h;
       // If a late client saw different pixels, even a return to the previous broadcast must go out again.
       else if (previous != tex_hash_sent.end() && previous->second != h) tex_hash_sent.erase(previous);
     }
@@ -1388,7 +1530,34 @@ void Link::Impl::tex_loop() {
       JsonWriter w;
       w.obj().key("t").str("texture").key("key").integer(job.key).key("name").str(job.name).key("width").integer(job.w).key("height").integer(job.h);
       w.key("non_color").boolean(job.non_color).key("hash").str(strprintf("%016llx", (unsigned long long)h)).end();
-      server.send_to(job.clients, delivery == TextureDelivery::Broadcast, w.out, png, ckey((uint64_t)job.key, kTexture));
+      if (delivery == TextureDelivery::Broadcast && !job.delivery.lanes.empty() && job.clients.empty()) {
+        Bitmap bitmap;
+        bitmap.width = job.w;
+        bitmap.height = job.h;
+        bitmap.rgba8.reserve(px.size() * 4);
+        for (uint32_t p : px)
+          for (int shift : {16, 8, 0, 24}) bitmap.rgba8.push_back(uint8_t(p >> shift));
+        JsonWriter small;
+        auto encode = [&](const Bitmap &b) {
+          std::vector<uint32_t> pixels;
+          for (size_t i = 0; i < b.rgba8.size(); i += 4) {
+            const auto *v = b.rgba8.data() + i;
+            pixels.push_back(uint32_t(v[3]) << 24 | uint32_t(v[0]) << 16 | uint32_t(v[1]) << 8 | v[2]);
+          }
+          small.obj().key("t").str("texture").key("key").integer(job.key).key("name").str(job.name)
+              .key("width").integer(b.width).key("height").integer(b.height)
+              .key("non_color").boolean(job.non_color).end();
+          return encode_png(pixels.data(), b.width, b.height, b.width, true);
+        };
+        auto preview = tr126::texture_preview(bitmap, job.delivery.budget.texture_edge, encode);
+        job.delivery.publish(std::make_shared<const std::string>(png), w.out,
+                             preview && preview->size() < png.size() ? preview : nullptr, small.out);
+      }
+      else {
+        std::lock_guard<std::mutex> lk(tm);
+        if (!tex_cancelled)
+          server.send_to(job.clients, delivery == TextureDelivery::Broadcast, w.out, png, ckey((uint64_t)job.key, kTexture));
+      }
     }
     (delivery == TextureDelivery::Skip ? tex_same : tex_sent)++;
     std::lock_guard<std::mutex> lk(tm);
@@ -1437,9 +1606,15 @@ void Link::Impl::worker_loop() {
       if (it == pending.end()) continue;
       job = std::move(it->second);
       pending.erase(it);
+      active_mesh = job.id;
+      active_bake = !job.binding.empty();
       busy++;
     }
     ScopedTimer t;
+    if (job.proxy && job.clients.empty()) {
+      if (auto display = tr126::simplify_mesh(*job.mesh, job.delivery.budget.geometry_faces))
+        job.mesh = std::move(display);
+    }
     if (job.joints) skin_weights(*job.joints, *job.mesh, *job.joints->skin), job.skin = job.joints->skin;  // (review 378: off the main thread)
     if (job.level) job.mesh = decimated(*job.mesh, job.ratio);  // (round 380: an LOD level)
     ExportOptions o = export_defaults((int)ExportFormat::GLB);
@@ -1450,6 +1625,7 @@ void Link::Impl::worker_loop() {
     o.triangulate = false;
     ExportItem item;
     item.name = job.name, item.mesh = job.mesh.get(), item.world = Mat4::identity(), item.skin = job.skin, item.shape_weights = job.shape_weights;
+    item.link_tangents = mesh126::triangle_tangents;
     if (!job.binding.empty()) item.baked_uv = &job.baked_uv;
     const std::string glb = export_gltf({item}, o, true, "", nullptr);
     JsonWriter w;
@@ -1468,11 +1644,23 @@ void Link::Impl::worker_loop() {
       w.end();
     }
     w.end();
-    server.send_to(job.clients, job.broadcast, w.out, glb);  // (no key: a barrier, so no newer deform goes ahead of it)
+    std::lock_guard<std::mutex> lk(wm);
+    if (active_mesh != job.id) {
+      busy--;
+      wcv.notify_all();
+      continue;
+    }
+    active_mesh = 0;
+    const bool scheduled = !job.delivery.lanes.empty() && job.clients.empty();
+    if (scheduled) {
+      auto bytes = std::make_shared<const std::string>(glb);
+      if (job.transient) job.delivery.publish({}, {}, bytes, w.out);
+      else job.delivery.publish(bytes, w.out, {}, {});
+    }
+    else server.send_to(job.clients, job.broadcast, w.out, glb);  // (no key: a barrier, so no newer deform goes ahead of it)
     encode_us += (uint64_t)(t.ms() * 1000.0);
     built++;
-    std::lock_guard<std::mutex> lk(wm);
-    if (!job.level) done.push_back({job.id, job.rig ? MeshStamp() : job.stamp});  // (a rig went at rest: its posed vertices always follow, to who needs them)
+    if (!scheduled && !job.level) done.push_back({job.id, job.rig ? MeshStamp() : job.stamp});  // (a rig went at rest: its posed vertices always follow, to who needs them)
     busy--;
     wcv.notify_all();
   }
@@ -1514,6 +1702,18 @@ void Link::Impl::request_mesh(const std::vector<int> &to, bool all, GameObject &
   if (!m || !m->face_count()) return;  // (glTF has no mesh without triangles)
   MeshJob job;
   job.id = g.id;
+  if (all && to.empty()) {
+    job.delivery = route({g.id, tr126::Stream::Mesh});
+    if (!job.delivery.lanes.empty()) {
+      auto action = tr126::mesh_delivery(mode, editing == g.id && mesh_event == mesh126::Event::Edit, true);
+      if (action == tr126::MeshDelivery::Skip) return;
+      job.transient = action != tr126::MeshDelivery::Exact;
+      job.proxy = action == tr126::MeshDelivery::Proxy;
+      const auto ms = uint64_t(std::max(0.0, previous_frame) * 1000);
+      if (job.transient && !adaptive.allow_preview(tr126::Stream::Mesh, ms, 0)) return;
+      if (job.transient) adaptive.note_preview(tr126::Stream::Mesh, ms);
+    }
+  }
   job.mesh = std::make_shared<Mesh>(*m);
   job.name = g.name;
   job.stamp = stamp_of(m);
@@ -1699,12 +1899,17 @@ void Link::Impl::materials_of(GameObject &g, const std::vector<int> &to, bool al
 }
 
 Sent Link::Impl::capture(GameObject &g) {
-  if (collect_lighting && (g.light() || g.get<ReflectionProbeComponent>() || g.get<ProbeVolume>()))
+  if (collect_lighting && (g.light() || g.probe_group() || g.get<ReflectionProbeComponent>() || g.get<ProbeVolume>()))
     lighting_owners.push_back(&g);
   const MeshRenderer *mr = g.mesh_renderer();
   Sent s;
   s.name = g.name;
   s.kind = kind_of(g);
+  if (s.kind == "mesh") {
+    const Mesh *evaluated = g.evaluated_mesh(0);
+    // A GLB cannot replace the old renderer with zero faces. Retire it by changing kind.
+    if (!evaluated || evaluated->face_offsets.size() <= 1) s.kind = "empty";
+  }
   s.parent = g.parent ? g.parent->id : 0;
   s.armature = armature_id(g);
   s.active = g.active;
@@ -1891,9 +2096,26 @@ void Link::Impl::sync(Scene &scene, const std::vector<int> &fresh) {
     // No previous recipient remains. The full sync below supplies the current meshes.
     {
       std::lock_guard<std::mutex> lk(wm);
+      active_mesh = 0;
       pending.clear();
       order.clear();
+      done.clear();
       wcv.notify_all();
+    }
+    {
+      std::lock_guard<std::mutex> lk(cm);
+      active_clip = 0;
+      clip_pending.clear();
+      clip_order.clear();
+      ccv.notify_all();
+    }
+    {
+      std::lock_guard<std::mutex> lk(tm);
+      tex_cancelled = true;
+      tex_hash_sent.clear();
+      tex_pending.clear();
+      tex_order.clear();
+      tcv.notify_all();
     }
     sent.clear();
     clips.clear();
@@ -1914,7 +2136,12 @@ void Link::Impl::sync(Scene &scene, const std::vector<int> &fresh) {
     if (g.camera()) send_camera(fresh, false, g);
     const Mesh *m = s.kind == "mesh" ? g.evaluated_mesh(0) : nullptr;
     s.mesh = stamp_of(m);
-    send_mesh(fresh, false, g, s, m);  // (round 378: a rig at rest with its skin; its weights after)
+    const Rig sync_rig = m ? rig_of(g) : Rig{};
+    const bool valid_rest = !sync_rig.on() || (mesh126::valid_geometry(*sync_rig.base) &&
+                                               mesh126::valid_corner_uv(*sync_rig.base, nullptr));
+    if (!m || (valid_rest && mesh126::update(s.geometry, g.id, *m, g.world_matrix(),
+                                            mesh126::Event::Reconnect) == mesh126::Update::Full))
+      send_mesh(fresh, false, g, s, m);  // (round 378: a rig at rest with its skin; its weights after)
     if (s.rig) send_weights(g, rig_of(g), s, fresh, false);
     if (s.collider) {
       same_compound(g, s.compound_stamp);
@@ -1947,32 +2174,62 @@ void Link::Impl::sync(Scene &scene, const std::vector<int> &fresh) {
 void Link::Impl::compare_mesh(GameObject &g, Sent &s) {
   const Mesh *m = s.kind == "mesh" ? g.evaluated_mesh(0) : nullptr;
   const Rig r = s.kind == "mesh" ? rig_of(g) : Rig{};
-  if (r.on() && m) {  // (round 378: its rest mesh again only when it or its rig changed; its weights; deforms to who needs them)
-    if (!s.rig || !(stamp_of(r.base) == s.base) || rig_key_of(r) != s.rig_key || !rel_close(rig_rel_of(g, r), s.rig_rel)) {
+  if (r.on() && m && r.base->positions.size() == m->positions.size()) {
+    const auto world = g.world_matrix();
+    const bool rest_changed = !s.rig || !(stamp_of(r.base) == s.base) ||
+                              rig_key_of(r) != s.rig_key || !rel_close(rig_rel_of(g, r), s.rig_rel);
+    const bool final_rig = s.retry_rig_final || released == g.id || mesh_event != mesh126::Event::Edit;
+    const bool changed = rest_changed || !mesh126::matches_revision(s.geometry, g.id, *m, world);
+    if (changed || s.retry_rig_final || (final_rig && s.preview_dirty)) {
+      s.retry_rig_final = final_rig;  // Keep pending through either validation failure.
+      if ((rest_changed || final_rig) &&
+          (!mesh126::valid_geometry(*r.base) || !mesh126::valid_corner_uv(*r.base, nullptr))) return;
+      const auto next = mesh126::update(s.geometry, g.id, *m, world, final_rig ? mesh126::Event::Release : mesh_event);
+      if (next == mesh126::Update::Invalid) {
+        if (final_rig) mesh126::invalidate(s.geometry);
+        return;
+      }
       s.mesh = stamp_of(m);
-      return send_mesh({}, true, g, s, m);
+      s.preview_dirty = !final_rig;
+      if (rest_changed || final_rig) {
+        s.retry_rig_final = false;
+        send_mesh({}, true, g, s, m);  // Rest pose and current shape weights. Legacy posed vertices follow completion.
+        send_weights(g, r, s, {}, true);
+        return;
+      }
+      const auto need = deform_clients();
+      if (!need.empty()) send_deform(g, *m, &need);
     }
+    const auto previous_weights = s.weights;
     send_weights(g, r, s, {}, true);
-    const MeshStamp now = stamp_of(m);
-    if (now == s.mesh) return;
-    s.mesh = now;
-    const std::vector<int> need = deform_clients();
-    if (!need.empty()) send_deform(g, *m, &need);
+    if (s.weights != previous_weights && !final_rig) s.preview_dirty = true;
     return;
   }
-  if (s.rig) {  // (review 378: a rig no more - the engines' skin taken off by a whole mesh, never a deform they'd ignore)
-    s.mesh = stamp_of(m);
-    if (m) send_mesh({}, true, g, s, m);
-    s.rig = false;
+  s.retry_rig_final = false;
+  if (!m) {
+    s.mesh = {};
+    s.rig = s.preview_dirty = false;
+    mesh126::invalidate(s.geometry);
     return;
   }
-  const MeshStamp now = stamp_of(m);
-  if (now == s.mesh) return;
-  const bool same_faces = m && s.mesh.topology == now.topology && s.mesh.verts == now.verts;
-  s.mesh = now;
-  if (!m) return;
-  if (same_faces) send_deform(g, *m);
-  else send_mesh({}, true, g, s, m);
+  const Mat4 world = g.world_matrix();
+  const bool finish = released == g.id || mesh_event != mesh126::Event::Edit;
+  if (!s.rig && !(finish && s.preview_dirty) && mesh126::matches_revision(s.geometry, g.id, *m, world)) return;
+  const auto action = mesh126::update(s.geometry, g.id, *m, world,
+                                     s.rig ? mesh126::Event::Reconnect : released == g.id ? mesh126::Event::Release : mesh_event);
+  if (action == mesh126::Update::Invalid) {
+    // Keep the previous receiver snapshot and retry a rejected final in full.
+    if (finish) mesh126::invalidate(s.geometry);
+    return;
+  }
+  s.mesh = stamp_of(m);
+  s.rig = false;
+  if (action == mesh126::Update::None) return;
+  s.preview_dirty = !finish;
+  if (action == mesh126::Update::Positions && !(reserve && editing == g.id)) return send_deform(g, *m);
+  // A regular GLB carries no baked channel. Queue the current valid binding after it.
+  if (auto it = baked.find(g.id); it != baked.end()) it->second.stamp = {};
+  send_mesh({}, true, g, s, m);
 }
 
 /* Sends what changed about one object; true when it is a bone that moved (its rig's pose is sent once, after). */
@@ -1992,6 +2249,11 @@ bool Link::Impl::compare_object(GameObject &g) {
       now.mesh = was.mesh, now.rig = was.rig, now.base = was.base, now.rig_key = was.rig_key, now.rig_rel = was.rig_rel, now.weights = was.weights;
       const bool same_kind = was.kind == now.kind;  // (a kind change makes the object again in the bridges: its collider and levels go again - review 380)
       if (!same_kind && was.kind == "mesh") cancel_meshes(g.id, 0);
+      if (same_kind) {
+        now.geometry = std::move(it->second.geometry);
+        now.retry_rig_final = was.retry_rig_final;
+        now.preview_dirty = was.preview_dirty || now.materials != was.materials;
+      }
       now.collider = was.collider;
       now.recreate_collider = !same_kind;
       if (!same_kind)
@@ -2096,7 +2358,16 @@ void Link::Impl::compare(Scene &scene, double now) {
     JsonWriter w;
     w.obj().key("t").str("delete").key("id").integer((int64_t)it->first).end();
     if (it->second.collider) send_collider({}, removed_collider(it->first));
-    if (it->second.kind == "mesh") cancel_meshes(it->first, 0);
+    cancel_meshes(it->first, 0);
+    {
+      std::lock_guard<std::mutex> lk(cm);
+      const uint64_t root = it->first;
+      if (active_clip == root) active_clip = 0;
+      if (clip_pending.erase(root)) {
+        clip_order.erase(std::remove(clip_order.begin(), clip_order.end(), root), clip_order.end());
+        ccv.notify_all();
+      }
+    }
     send({}, true, w);
     stats.deletes++;
     sessions.removed(it->first);
@@ -2182,7 +2453,7 @@ void Link::Impl::send_collider(const std::vector<int> &to, const ac123::SenderSn
  * nor one for another grid than the volume has now (review 398). */
 const LightVolumeSH *Link::Impl::baked_volume(const GameObject &g) const {
   const LightVolumeComponent *v = live_volume(g);
-  if (!v || !v->bake_in_blendity || !lv_bakes) return nullptr;
+  if (!v || !v->bake_in_blendity || !lv_bakes || (transfer_lighting && !transfer_lighting(g.id))) return nullptr;
   const auto it = lv_bakes->find(g.id);
   if (it == lv_bakes->end() || it->second.from_unity) return nullptr;
   int res[3];
@@ -2258,6 +2529,18 @@ void Link::Impl::send_lod(const std::vector<int> &to, bool all, GameObject &g, S
  * when the object goes away. The worker may already be encoding one snapshot. */
 void Link::Impl::cancel_meshes(uint64_t id, int first_level) {
   std::lock_guard<std::mutex> lk(wm);
+  if (!first_level) {
+    if (active_mesh == id) active_mesh = 0;
+    // Work already encoded may be waiting for an idle peer. Retire its
+    // metadata so the pump drops those bytes even after Undo reuses the ID.
+    for (auto &entry : lanes) {
+      auto &lane = *entry.second;
+      std::lock_guard<std::mutex> guard(lane.mutex);
+      const tr126::Key key{id, tr126::Stream::Mesh};
+      lane.retry.erase(key);
+      lane.lines.erase(key);
+    }
+  }
   if (!first_level && pending.erase(MeshJob::baked_key(id))) cancelled_meshes = true;
   for (int level = first_level; level < LODGroupComponent::kMax; level++) {
     MeshJob probe;
@@ -2397,6 +2680,7 @@ void Link::Impl::clip_loop() {
       if (it == clip_pending.end()) continue;
       job = std::move(it->second);
       clip_pending.erase(it);
+      active_clip = job.root;
       clip_busy++;
     }
     std::string bin(job.targets.size() * (size_t)job.frames * kClipFloats * sizeof(float), '\0');
@@ -2407,9 +2691,12 @@ void Link::Impl::clip_loop() {
     w.key("fps").num(job.fps).key("frames").integer(job.frames).key("loop").boolean(job.loop).key("tracks").arr();
     for (const ClipTarget &t : job.targets) w.integer((int64_t)t.id);
     w.end().key("bin").integer((int64_t)bin.size()).end();
-    server.send_to(job.clients, job.broadcast, w.out, bin, ckey(job.root, kClip));
-    clips_sent++;
     std::lock_guard<std::mutex> lk(cm);
+    if (active_clip == job.root) {
+      server.send_to(job.clients, job.broadcast, w.out, bin, ckey(job.root, kClip));
+      clips_sent++;
+    }
+    active_clip = 0;
     clip_busy--;
     ccv.notify_all();
   }
@@ -2428,11 +2715,13 @@ void Link::Impl::finished_meshes(Scene &scene) {
     if (it == sent.end() || !g || it->second.mesh == built) continue;
     const Mesh *m = it->second.kind == "mesh" ? g->evaluated_mesh(0) : nullptr;
     if (m && it->second.rig) {  // (round 378: a rig went at rest - its posed vertices to the clients that move them by deforms)
+      if (!mesh126::matches_revision(it->second.geometry, id, *m, g->world_matrix())) continue;
       const std::vector<int> need = deform_clients();
       if (!need.empty()) send_deform(*g, *m, &need);
       continue;
     }
-    if (m && m->topology_serial() == built.topology && m->positions.size() == built.verts) send_deform(*g, *m);
+    if (m && mesh126::matches_revision(it->second.geometry, id, *m, g->world_matrix()) &&
+        m->topology_serial() == built.topology && m->positions.size() == built.verts) send_deform(*g, *m);
   }
 }
 
@@ -2456,6 +2745,11 @@ bool Link::start(int port, std::string *error) {
 void Link::stop() {
   d_->stop_worker();
   d_->server.stop();
+  d_->lanes.clear();
+  d_->transfer_lighting = {};
+  d_->reserve = {};
+  d_->previous_frame = 0;
+  d_->active = d_->editing = d_->released = 0;
   d_->senders.clear();
   d_->sessions.clear();
   d_->skin_caps.clear();
@@ -2469,6 +2763,8 @@ void Link::stop() {
 }
 
 ll125::Sessions &Link::sessions() { return d_->sessions; }
+void Link::lighting_policy_changed() { d_->lighting_dirty = true; }
+
 bool Link::running() const { return d_->server.running(); }
 int Link::port() const { return d_->server.port(); }
 int Link::clients() const { return d_->server.client_count(); }
@@ -2529,7 +2825,8 @@ void Link::wait_meshes_for_test() {
 // Only peers opting in get the additional GLB. A late hello (after initial sync) also gets a full bake.
 // Completed bakes carry separate pixel and UV keys. Each binding fences asynchronous mesh completions,
 // even when an object moves away and back onto the same page.
-void Link::Impl::lightmaps(Scene &scene, const LightingData *data) {
+void Link::Impl::lightmaps(Scene &scene, const LightingData *data,
+                            const std::function<bool(uint64_t)> &allow) {
   std::vector<int> clients;
   for (int c : server.ready_clients()) {
     auto it = bake_caps.find(c);
@@ -2562,13 +2859,30 @@ void Link::Impl::lightmaps(Scene &scene, const LightingData *data) {
     server.send_to(targets, false, w.out);
   };
   for (auto it = baked.begin(); it != baked.end();) {
-    if (!data || !data->entries.count(it->first)) {
+    if (allow && !allow(it->first) && sent.count(it->first)) {
+      // Keep existing pages even if the new snapshot omits this owner.
+      auto page = bake_pages.find(it->second.page_key);
+      if (page != bake_pages.end()) page->second.referenced = true;
+      it->second.stamp = {};
+      {
+        std::lock_guard<std::mutex> lock(wm);
+        if (active_bake && active_mesh == it->first) active_mesh = 0;
+        const auto key = MeshJob::baked_key(it->first);
+        if (pending.erase(key)) {
+          order.erase(std::remove(order.begin(), order.end(), key), order.end());
+          wcv.notify_all();
+        }
+      }
+      ++it;
+    }
+    else if (!data || !data->entries.count(it->first)) {
       if (it->second.bound) bind(clients, it->first, "", "");
       it = baked.erase(it);
     }
     else ++it;
   }
   if (data) for (const auto &[id, entry] : data->entries) {
+    if (allow && !allow(id)) continue;
     Baked &state = baked[id];
     auto s = sent.find(id);
     GameObject *g = scene.find(id);
@@ -2594,6 +2908,11 @@ void Link::Impl::lightmaps(Scene &scene, const LightingData *data) {
     const bool update = changed || !state.bound || state.page_key != page_key || state.uv_key != uv_key;
     const auto &targets = update ? clients : newcomers;
     if (targets.empty()) continue;
+    if (!mesh126::valid_baked_uv(*m, m->render_mesh(), entry.tri_uv)) {
+      if (state.bound) bind(clients, id, "", "");
+      state.bound = false;
+      continue;
+    }
     const std::string key = std::to_string(page_key);
     auto &holders = resident.holders;
     std::vector<int> missing;
@@ -2646,13 +2965,40 @@ void Link::Impl::lightmaps(Scene &scene, const LightingData *data) {
   }
 }
 
+void Link::transport_scope(Reserve reserve) {
+  d_->lanes.clear();
+  d_->reserve = std::move(reserve);
+}
+
+void Link::transport_edit(uint64_t active, bool dragging, tr126::Profile profile,
+                          tr126::MeshMode mode, tr126::Budget custom) {
+  d_->active = active;
+  const uint64_t editing = dragging ? active : 0;
+  if (editing != d_->editing) d_->released = d_->editing;
+  d_->editing = editing;
+  d_->mode = mode;
+  const auto &old = d_->custom;
+  if (profile != d_->profile || old.preview_interval_ms != custom.preview_interval_ms ||
+      old.queue_bytes != custom.queue_bytes || old.preview_bytes != custom.preview_bytes ||
+      old.geometry_faces != custom.geometry_faces || old.texture_edge != custom.texture_edge) {
+    d_->adaptive.configure(profile, custom);
+    for (auto &entry : d_->lanes) entry.second->configure = true;
+    d_->profile = profile;
+    d_->custom = custom;
+    Log::info("Live Link transfer profile changed");
+  }
+}
+
 void Link::tick(Scene &scene, bool playing, double now_s, const LightingData *lighting,
-                uint64_t scene_identity, const std::string &scene_token) {
+                uint64_t scene_identity, const std::string &scene_token, mesh126::Event mesh_event,
+                const std::function<bool(uint64_t)> &allow_atlas) {
   if (!d_->server.running()) return;
+  d_->transfer_lighting = allow_atlas;
   const std::vector<int> fresh = d_->server.take_new_clients();
   const auto ready = d_->server.ready_clients();
   for (auto it = d_->senders.begin(); it != d_->senders.end();) {
     if (std::find(ready.begin(), ready.end(), it->first) == ready.end()) {
+      d_->lanes.erase(it->first);
       d_->sessions.forget(it->first);
       d_->skin_caps.erase(it->first);
       d_->bake_caps.erase(it->first);
@@ -2671,12 +3017,14 @@ void Link::tick(Scene &scene, bool playing, double now_s, const LightingData *li
   const std::string scope = scene_token.empty() ? "live_" + std::to_string(identity) : scene_token;
   if (d_->session_scene != identity || d_->session_scope != scope) {
     d_->sessions.clear();
+    d_->lanes.clear();
     d_->session_scene = identity;
     d_->session_scope = scope;
   }
   auto negotiate = [&](int client) {
     const auto line = d_->sessions.observe(client, d_->server.client_hello(client), scope);
     if (!line.empty()) {
+      d_->lanes.erase(client);
       d_->server.reset_lines(client);
       d_->pending_surfaces = true;
       d_->server.send_to(client, line);
@@ -2694,17 +3042,32 @@ void Link::tick(Scene &scene, bool playing, double now_s, const LightingData *li
   }
   d_->playing = playing;
   if (any) d_->finished_meshes(scene);
+  size_t headroom = SIZE_MAX;
+  double frame_ms = 0;
+  if (d_->previous_frame > 0 && now_s >= d_->previous_frame && !d_->lanes.empty()) {
+    static const uint64_t installed = sys::physical_memory_bytes();
+    const uint64_t used = sys::working_set_bytes();
+    headroom = installed ? installed - std::min(installed, used) : SIZE_MAX;
+    frame_ms = (now_s - d_->previous_frame) * 1000;
+    auto adjustment = d_->adaptive.update({frame_ms, 0, headroom});
+    if (adjustment.changed) Log::info("Live Link transfer budget changed (%s)", adjustment.reason);
+  }
+  d_->previous_frame = now_s;
   // Editor identity survives undo. Direct Link callers can use the Scene instance serial.
   bool scene_changed = false;
   for (auto &entry : d_->senders)
     scene_changed |= entry.second.volumes.scene(scene_identity ? scene_identity : scene.serial);
-  const bool compare = any && (scene_changed || !fresh.empty() || now_s - d_->last_compare >= d_->interval);
+  d_->mesh_event = mesh_event;
+  const bool compare = any && ((d_->lighting_dirty && d_->collect_lighting) || d_->released || mesh_event != mesh126::Event::Edit || scene_changed || !fresh.empty() || now_s - d_->last_compare >= d_->interval);
   auto changes = [&] {
     const auto &s = d_->stats;
     return s.lights + s.worlds + s.transforms + s.objects + s.deletes;
   };
   const auto before = changes();
-  if (compare) d_->compare(scene, now_s);
+  if (compare) {
+    d_->compare(scene, now_s);
+    d_->released = 0;
+  }
   if (!fresh.empty()) {
     // Announce after the legacy snapshot. A late hello takes the ready path next tick.
     d_->collect_lighting = true;
@@ -2717,7 +3080,7 @@ void Link::tick(Scene &scene, bool playing, double now_s, const LightingData *li
     d_->stats.volume_pending += entry.second.pending;
   }
   if (compare || !fresh.empty()) {
-    d_->lightmaps(scene, lighting);
+    d_->lightmaps(scene, lighting, allow_atlas);
     if (d_->collect_lighting && (d_->lighting_dirty || before != changes() || d_->lighting_epoch != edit_epoch::now())) {
       d_->lighting_epoch = edit_epoch::now();
       d_->lighting_dirty = false;
@@ -2727,6 +3090,7 @@ void Link::tick(Scene &scene, bool playing, double now_s, const LightingData *li
   }
   if (compare || !fresh.empty()) d_->send_surfaces();
   d_->sessions.update(d_->server, scene, lighting, playing, compare || !fresh.empty());
+  d_->pump_transport(frame_ms, headroom);
   d_->sessions.pump(d_->server);
 }
 
