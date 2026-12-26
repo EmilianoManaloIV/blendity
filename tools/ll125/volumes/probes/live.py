@@ -140,6 +140,8 @@ def run():
 steps=run()
 deadline=time.monotonic()+540
 def tick(delta):
+ # Saving the level can pump another Slate tick inside next(steps).
+ if steps.gi_running:return
  try:
   if time.monotonic()>deadline:raise TimeoutError()
   next(steps);return

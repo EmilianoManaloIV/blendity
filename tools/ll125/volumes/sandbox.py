@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import secrets
 import shutil
 import subprocess
 import time
@@ -178,7 +179,28 @@ def commands(args, folder):
     }
 
 
+def prepare_case(base, folder):
+    root = base.resolve(strict=True)
+    relative = folder.absolute().relative_to(base.absolute())
+    require(relative.parts and ".." not in relative.parts and
+            folder.resolve() == root/relative, "expected isolated scratch case")
+    folder.mkdir(exist_ok=True)
+    source = folder/"input.scene"
+    require(all(p.name == "input.scene" and not p.is_symlink() and p.is_file()
+                and p.stat().st_nlink == 1 for p in folder.iterdir()), "expected fresh scratch case")
+
+    # Workspace discovers opt-in markers beside the copied and saved scenes.
+    scenes = ["source.scene"]
+    if source.exists():
+        scenes.append(source.name)
+    for scene in scenes:
+        marker = folder/(scene+".ll125")
+        marker.mkdir()
+        write(marker/"identity", secrets.token_hex(16))
+
+
 def launch(args, folder):
+    prepare_case(args.base, folder)
     jobs = {}
     deadline = time.monotonic() + 900
     with ExitStack() as files:
@@ -189,6 +211,8 @@ def launch(args, folder):
                            PYTHONDONTWRITEBYTECODE="1")
                 keys = ["BLENDITY_" + k for k in ("PREFS_DIR", "PROJECT", "TEST_DIR", "TRASH", "CACHE_DIR", "AI_DIR")]
                 if name == "sender":
+                    keys.remove("BLENDITY_PROJECT")
+                    env["BLENDITY_PROJECT"] = str(folder.resolve())
                     env["PATH"] = str(args.dlls) + os.pathsep + os.environ["PATH"]
                 if name in ("blender", "godot"):
                     keys.extend("APPDATA LOCALAPPDATA HOME USERPROFILE BLENDER_USER_CONFIG BLENDER_USER_SCRIPTS BLENDER_USER_DATAFILES BLENDER_USER_EXTENSIONS".split())
