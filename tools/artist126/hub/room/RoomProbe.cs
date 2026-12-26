@@ -8,6 +8,11 @@ using Blendity.LiveLink;
 using UnityEditor;
 using UnityEngine;
 using UnityEngine.SceneManagement;
+#if UNITY_6000_5_OR_NEWER
+using RecordedId = System.UInt64;
+#else
+using RecordedId = System.Int32;
+#endif
 using Object = UnityEngine.Object;
 
 public static class RoomProbe
@@ -28,7 +33,8 @@ public static class RoomProbe
     {
         public long id;
         public string name, guid, owner;
-        public int instance, vertices, uv;
+        public RecordedId instance;
+        public int vertices, uv;
         public float minX, maxX;
         public bool visible;
         public Slot[] slots;
@@ -39,7 +45,7 @@ public static class RoomProbe
         public Request request;
         public int pid, epoch, stage, sync, deletes, meshes, textures, materials;
         public string scene, session, peer, ceiling, wall;
-        public int[] stairFamily, instances;
+        public RecordedId[] stairFamily, instances;
         public Item[] items;
     }
 
@@ -48,7 +54,13 @@ public static class RoomProbe
     static double deadline;
     static Request request;
     static LiveLinkApplier source;
-    static readonly HashSet<int> family = new HashSet<int>();
+    static readonly HashSet<RecordedId> family = new HashSet<RecordedId>();
+
+#if UNITY_6000_5_OR_NEWER
+    static RecordedId RecordId(Object obj) => EntityId.ToULong(obj.GetEntityId());
+#else
+    static RecordedId RecordId(Object obj) => obj.GetInstanceID();
+#endif
 
     static string PathOf(string file) => Path.Combine(dir, file);
 
@@ -292,7 +304,7 @@ public static class RoomProbe
             throw new IOException("Scene and receiver ownership disagree");
         if (stage < 2)
             foreach (var child in a.Objects[12].GetComponentsInChildren<Transform>(true))
-                family.Add(child.gameObject.GetInstanceID());
+                family.Add(RecordId(child.gameObject));
 
         var report = new Report {
             pid = System.Diagnostics.Process.GetCurrentProcess().Id, request = request,
@@ -300,7 +312,7 @@ public static class RoomProbe
             stage = stage, epoch = stage == 0 ? 1 : 2, scene = a.Scene, session = a.Session, peer = a.Peer,
             sync = Count(a, "sync"), deletes = Count(a, "delete"), meshes = Count(a, "mesh"),
             materials = Count(a, "material"), textures = Count(a, "texture"),
-            instances = transforms.Select(t => t.gameObject.GetInstanceID()).ToArray(),
+            instances = transforms.Select(t => RecordId(t.gameObject)).ToArray(),
             stairFamily = family.ToArray(), items = links.Select(Inspect).ToArray()
         };
         if (stage > 0) RenderPair(a.Objects[10].GetComponent<MeshRenderer>());
@@ -309,7 +321,7 @@ public static class RoomProbe
 
     static Item Inspect(BlendityLink link)
     {
-        var item = new Item { id = link.Id, name = link.name, instance = link.gameObject.GetInstanceID() };
+        var item = new Item { id = link.Id, name = link.name, instance = RecordId(link.gameObject) };
         var filter = link.GetComponent<MeshFilter>();
         var mesh = filter ? filter.sharedMesh : null;
         var renderer = link.GetComponent<MeshRenderer>();

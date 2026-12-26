@@ -5,8 +5,10 @@ import json
 from pathlib import Path
 import runpy
 import struct
+import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
 LANE = HERE.parents[2] / "tools/artist126/hub/four/unity1375"
@@ -62,6 +64,46 @@ def scene(index, pid):
     return dict(run=RUN, pid=pid, offline=offline, sceneGuid="a" * 32, path="Assets/Room126.unity",
                 items=items, hierarchy=[str(o["id"]) for o in items], geometry=geometry,
                 scopes=[str(o["id"]) + ":owner" for o in items])
+
+
+class RoomIdentity(unittest.TestCase):
+    def test_p4_deletion_tracks_the_high_bit(self):
+        # Reuse the original missing-map fixture without leaking its local imports.
+        with patch.dict(sys.modules), patch.object(sys, "path", [str(adapter["ROOM"]), *sys.path]):
+            sys.modules.pop("evidence", None)
+            sys.modules.pop("smoke", None)
+            synthetic = runpy.run_path(str(adapter["ROOM"] / "test_smoke.py"))["synthetic"]
+        manifest = dict(version=1, images={WALL: image([1, 2, 3]), CEILING: image([10, 20, 30])})
+        receipt, reports, frames = synthetic(manifest)
+        removed, kept = (1 << 64) - 1, (1 << 63) - 1
+        ids = {112: removed, 110: kept}
+        for report in reports:
+            for item in report["items"]:
+                item["instance"] = ids.get(item["instance"], item["instance"])
+            for key in ("instances", "stairFamily"):
+                report[key] = [ids.get(n, n) for n in report[key]]
+        check = adapter["P4"]["check"]
+        check(manifest, receipt, reports, frames)
+        reports[2]["instances"].append(removed)
+        with self.assertRaises(ValueError):
+            check(manifest, receipt, reports, frames)
+        reports[2]["instances"].pop()
+        reports[1]["stairFamily"][1] = 201.0
+        with self.assertRaises(ValueError):
+            check(manifest, receipt, reports, frames)
+
+    def test_p4_offline_renumbering_requires_native_integer_ids(self):
+        saved, cold = scene(4, 11), scene(5, 22)
+        receipt = dict(run=RUN, pid=11, connections=[dict(sender=77)])
+        final = dict(items=saved["items"], instances=[item["instance"] for item in saved["items"]])
+        check = adapter["P4"]["persistence"]
+        cold["items"][0]["instance"] = (1 << 64) - 1
+        cold["items"][1]["instance"] = (1 << 63) - 1
+        check(receipt, final, 22, saved, cold)
+        for value in (0, False, True, 23.0, "45", -(1 << 31) - 1, 1 << 64):
+            cold["items"][0]["instance"] = value
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                check(receipt, final, 22, saved, cold)
 
 
 class Scratch(unittest.TestCase):
@@ -139,6 +181,27 @@ class Observations(unittest.TestCase):
 
     def verify(self):
         return adapter["verify"](self.live, self.clean, RUN)
+
+    def test_four_inventory_preserves_signed_and_full_width_stair_ids(self):
+        manifest = json.loads((self.live.parent / "source/room.json").read_bytes())
+        for stair, kept in ((-(1 << 31), -1), ((1 << 64) - 1, (1 << 63) - 1)):
+            data = json.loads((self.live / "initial.result.json").read_bytes())
+            ids = {1112: stair, 1123: kept}
+            for item in data["snapshot"]["items"]:
+                item["instance"] = ids.get(item["instance"], item["instance"])
+            data["instances"] = [ids.get(n, n) for n in data["instances"]]
+            data["stairFamily"] = [stair]
+            adapter["inventory"](data, 0, manifest)
+            data["stairFamily"] = [kept]
+            with self.assertRaises(ValueError):
+                adapter["inventory"](data, 0, manifest)
+
+    def test_four_cold_link_cannot_alias_an_integer_with_a_float(self):
+        data = json.loads((self.live / "reopened.result.json").read_bytes())
+        item = data["snapshot"]["items"][0]
+        item["instance"] = float(item["instance"])
+        with self.assertRaises(ValueError):
+            adapter["inventory"](data, 5, adapter["manifests"](self.live.parent)[1])
 
     def test_reconnect_delete_cold_and_new_project_with_distinct_guids(self):
         self.assertIs(self.verify(), True)

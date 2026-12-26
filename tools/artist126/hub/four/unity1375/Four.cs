@@ -8,6 +8,11 @@ using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
 using UnityEngine.SceneManagement;
+#if UNITY_6000_5_OR_NEWER
+using RecordedId = System.UInt64;
+#else
+using RecordedId = System.Int32;
+#endif
 
 public static partial class RoomProbe
 {
@@ -23,7 +28,7 @@ public static partial class RoomProbe
         public int pid, sync, deletes, meshes, textures, materials;
         public Barrier command;
         public Snapshot snapshot;
-        public int[] instances, stairFamily;
+        public RecordedId[] instances, stairFamily;
         public string[] collision, lighting;
     }
 
@@ -182,7 +187,7 @@ public static partial class RoomProbe
             throw new IOException("Scene and receiver disagree");
         if (stage < 3)
             foreach (var t in source.Objects[12].GetComponentsInChildren<Transform>(true))
-                family.Add(t.gameObject.GetInstanceID());
+                family.Add(RecordId(t.gameObject));
 
         var snapshot = Capture(scene, stage == 5);
         Camera40(links.Single(l => l.Id == 40).GetComponent<Camera>());
@@ -190,7 +195,7 @@ public static partial class RoomProbe
         var data = new Observation {
             run = run, phase = pending.phase, command = pending, pid = snapshot.pid,
             version = Application.unityVersion, snapshot = snapshot,
-            instances = transforms.Select(t => t.gameObject.GetInstanceID()).ToArray(),
+            instances = transforms.Select(t => RecordId(t.gameObject)).ToArray(),
             stairFamily = family.ToArray(),
             collision = transforms.SelectMany(t => t.GetComponents<Collider>())
                 .Select(c => Hierarchy(c.transform) + ":" + c.GetType().Name + ":" + c.enabled +
