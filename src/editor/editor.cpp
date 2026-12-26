@@ -5019,6 +5019,17 @@ void Editor::request_components(const std::string &name, uint64_t pin, uint64_t 
   auto targets = pin ? std::vector<GameObject *>{scene_->find(pin)} : selected_objects(false);
   if (targets.empty() || !targets.front()) return;
   if (!source && (name == "Auto Colliders" || name == CompoundColliderComponent::kName)) {
+    if (playing_ || edit_mode_ || (targets.size() == 1 && !component_locks(targets).empty())) {
+      toast(LogLevel::Warning, "Exit Play or Edit Mode and select editable objects to set up collision.");
+      return;
+    }
+    if (targets.size() == 1 && !targets.front()->get<BlockoutPiece>() && targets.front()->children.empty()) {
+      auto result = artist126::components::check_choice(*targets.front(), "Auto Colliders", false);
+      if (!result.allowed()) {
+        toast(LogLevel::Warning, result.reason);
+        return;
+      }
+    }
     setup_scene_ = scene_->serial;
     setup_selection_.clear();
     for (auto *item : targets) setup_selection_.push_back(item->id);

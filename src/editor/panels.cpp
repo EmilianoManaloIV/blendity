@@ -2730,9 +2730,10 @@ void Editor::draw_inspector(const Recti &r) {
       std::equal(multi.begin(), multi.end(), setup_selection_.begin(), [](const GameObject *o, uint64_t id) { return o->id == id; });
   const bool basic_pending = compound_preview_.owner == g->id && !compound_preview_.parts.empty() &&
                              compound_revision_ == notice_revision_;
-  if (setup_open && !basic_pending && !auto_colliders_.busy() && !auto_colliders_.pending(g->id) &&
+  const bool batch_pending = multi.size() > 1 && !auto_colliders_.batch.rows().empty();
+  if (setup_open && !basic_pending && !batch_pending && !auto_colliders_.busy() && !auto_colliders_.pending(g->id) &&
       u.button(lay.row(), "Close Auto Collider Setup")) setup_selection_.clear();
-  if ((setup_open || basic_pending || auto_colliders_.pending(g->id) || g->get<CompoundColliderComponent>() || g->get<ColliderComponent>()) &&
+  if ((setup_open || basic_pending || batch_pending || auto_colliders_.pending(g->id) || g->get<CompoundColliderComponent>() || g->get<ColliderComponent>()) &&
       section("Auto Colliders", "AutoColliders", nullptr, Icon::Gear,
               "Preview collision shapes on the evaluated mesh. Check openings before applying.", nullptr)) {
     if (edit_mode_ || playing_) u.label(lay.row(), "Exit Edit Mode and Play to preview.");
@@ -2754,7 +2755,21 @@ void Editor::draw_inspector(const Recti &r) {
     }
     else if (multi.size() > 1) {
       // Batch preview lists incompatible objects before a single checked Apply.
-      ac123::draw_batch_inspector(*this, u, lay, multi);
+      std::vector<GameObject *> candidates;
+      candidates.reserve(multi.size());
+      for (auto *item : multi) {
+        const auto *saved = item->get<CompoundColliderComponent>();
+        const bool locked = saved && saved->managed_trigger;
+        const auto eligibility = artist126::components::check_choice(*item, "Auto Colliders", locked);
+        if (eligibility.allowed()) candidates.push_back(item);
+        else {
+          const auto text = item->name + " (#" + std::to_string(item->id) + ")  " + eligibility.reason;
+          u.label(lay.row(), text, u.theme.warning);
+          u.tooltip(text);
+        }
+      }
+      if (!candidates.empty() || batch_pending || auto_colliders_.busy())
+        ac123::draw_batch_inspector(*this, u, lay, candidates);
     }
     else draw_compound_tools(*g, lay);
   }
