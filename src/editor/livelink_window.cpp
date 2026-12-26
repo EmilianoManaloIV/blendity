@@ -611,6 +611,8 @@ void Editor::livelink_tick() {
     return;
   }
   livelink_workspace_.scope(project_root_, scene_->path, scene_ident_);
+  livelink_->revision_context(fs::join(fs::parent(prefs_path_), "ll126-revisions"), project_root_,
+                              scene_->path, livelink_workspace_.token, scene_ident_);
   bind_editor(livelink_->sessions(), this, fs::join(fs::parent(prefs_path_), "ll125-receipts"));
   using MeshEvent = artist126::mesh::Event;
   MeshEvent event = link_history_;
