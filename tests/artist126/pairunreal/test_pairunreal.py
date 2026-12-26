@@ -6,6 +6,7 @@ import getpass
 import json
 import os
 from pathlib import Path
+import re
 import sys
 import tempfile
 from types import SimpleNamespace
@@ -44,6 +45,67 @@ class Trial(unittest.TestCase):
         return "\n".join([self.token, json.dumps(self.first), "interrupted restore retained",
                           json.dumps(self.second), json.dumps(self.request),
                           json.dumps(self.cancel), "cancelled unlink retained"]) + "\n"
+
+    def probe_body(self, name):
+        # The staged C++ hooks can be checked for wiring without launching Unreal.
+        staged = (self.root / ue.PRIVATE / "Pair1335.inl").read_text(encoding="utf8")
+        method = re.search(r"^    (?:bool|void) " + name + r"\([^\n]*\)\n    \{\n(.*?)^    \}",
+                           staged, re.MULTILINE | re.DOTALL)
+        self.assertIsNotNone(method, name)
+        return method[1]
+
+    def test_staged_probe_checks_events_at_each_recovery_phase(self):
+        live = self.probe_body("Exercise")
+        ready = "if (!CheckEvent(Catalog, 0)) return false;"
+        self.assertLess(live.index(ready), live.index("Epoch = Catalog.epoch"))
+        self.assertLess(live.index("Epoch = Catalog.epoch"), live.index("!Restore && !Reverse("))
+
+        reverse = self.probe_body("Reverse")
+        protected = reverse.index('Stage = TEXT("protected refusal")')
+        confirm = reverse.index('Stage = TEXT("local confirmation")')
+        confirmed = reverse.index('Stage = TEXT("confirmed reverse")')
+        event = reverse.index("!CheckEvent(Confirmed, 1)")
+        cancel = reverse.index("Sync.Revalidate(Link, true)")
+        self.assertLess(protected, confirm)
+        self.assertLess(confirm, confirmed)
+        self.assertLess(confirmed, event)
+        self.assertLess(event, cancel)
+        self.assertIn("Sync.Checkpoint != Before", reverse[protected:confirm])
+        self.assertIn("Sync.Checkpoint != Before", reverse[confirm:confirmed])
+        self.assertIn("Sync.Checkpoint != After", reverse[cancel:])
+        self.assertIn("if (!CheckEvent(Catalog, 1)) return false;", self.probe_body("Reopen"))
+
+    def test_staged_probe_names_failure_phase_and_catalog_values_without_token(self):
+        tick = self.probe_body("Tick")
+        self.assertIn('Epoch ? TEXT("replay") : TEXT("initial")', tick)
+        self.assertIn("if (!Exercise(Link, *Sync)) return End(false);", tick)
+        self.assertIn('Pass = TEXT("cold")', self.probe_body("Reopen"))
+        event = self.probe_body("CheckEvent")
+        self.assertIn("epoch=%llu event=%llu expected=%llu", event)
+        self.assertIn("Pass, Stage, Catalog.epoch, Catalog.event, Expected", event)
+        self.assertIn("return Catalog.event == Expected;", event)
+        failure = self.probe_body("End").split("if (!Ok)", 1)[1]
+        self.assertIn("pass=%s stage=%s", failure)
+        self.assertNotRegex(failure, r"\b(?:Run|Approval)\b")
+        self.assertNotIn(self.token, event + failure)
+
+    def test_replay_reports_keep_revision_and_event_distinct(self):
+        self.first["revision"] = "5"
+        ue.reports(self.token, self.info, self.report(), self.cold)
+        for row, mutation, error in (
+                (self.first, {"event": "1"}, "invalid ready"),
+                (self.second, {"event": "1"}, "invalid ready"),
+                (self.request, {"event": "0"}, "confirmation or cancellation mismatch"),
+                (self.request, {"event": "10"}, "confirmation or cancellation mismatch"),
+                (self.cancel, {"event": "0"}, "confirmation or cancellation mismatch"),
+                (self.cancel, {"event": "10"}, "confirmation or cancellation mismatch")):
+            with self.subTest(mutation=mutation, action=row["action"], revision=row["revision"]), \
+                    patch.dict(row, mutation), self.assertRaisesRegex(ValueError, error):
+                ue.reports(self.token, self.info, self.report(), self.cold)
+        live = self.report().splitlines()
+        live[4], live[5] = live[5], live[4]
+        with self.assertRaisesRegex(ValueError, "confirmation or cancellation mismatch"):
+            ue.reports(self.token, self.info, "\n".join(live), self.cold)
 
     def test_only_new_disposable_projects(self):
         self.assertEqual(ue.staged(self.root, self.token), self.token)
@@ -291,6 +353,21 @@ class Trial(unittest.TestCase):
         self.assertEqual(self.events, ["start"])
         editor_closed.assert_called_once_with()
         self.assertFalse((self.root / "sender/receipt.json").exists())
+        self.assertFalse((self.root / "proof.json").exists())
+
+    def test_native_failure_with_clean_exit_cannot_start_cold_or_write_proof(self):
+        @contextmanager
+        def child(args, **kwargs):
+            self.assertNotIn("-Cold1335", args)
+            (self.live / "ready1335.txt").write_text(self.token)
+            yield SimpleNamespace(poll=lambda: 0 if (self.live / "port1335.txt").exists() else None)
+
+        sender = SimpleNamespace(start=self.start, check=Mock())
+        with self.simulate(child, sender), self.assertRaisesRegex(ValueError, "live editor failed"):
+            ue.run(self.root, self.sender, self.editor, self.token)
+        self.assertEqual(self.events, ["start"])
+        self.assertTrue((self.live / "port1335.txt").is_file())
+        self.assertFalse((self.root / "prefs-cold").exists())
         self.assertFalse((self.root / "proof.json").exists())
 
     def test_cold_after_exit_and_modification_invalidates_evidence(self):

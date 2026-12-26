@@ -69,3 +69,16 @@ Keep stage.json, proof.json, sender receipts, Live/live-report.txt, Live/cold.tx
 logs in place. Inspect Live/Saved/Logs/Lobby*.log on failure. Verification checks local evidence
 and binaries. It cannot attest source receipt of ready, source confirmation or Undo, automatic
 restore, expiry, physical crashes, arbitrary asset edits, baked packages or saved level persistence.
+## Round 1394 retry
+
+In pairue3, Lobby.log tick 406 ended after ready revision 5 and local Restore.
+The saved inventory advanced to 10 with event 0. The previous second-ready check
+required event 1 before the confirmed reverse request could commit it. The combined
+failure message did not identify the first failed predicate.
+
+Under a fresh Hub reservation, repeat the entire procedure above with a new path,
+token, compiled module and matching pinned helpers. Preserve pairue3 unchanged.
+In Lobby.log inspect Pair1335 pass and stage on failure. Expect ready event 0 twice
+with advancing epochs, reverse event 1 and cold event 1. Revisions depend on the run.
+Require the exact reverse and cancel payloads and both run and verify to succeed.
+A local ready log alone gives no recovery or sender acknowledgement credit.
