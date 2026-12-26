@@ -121,6 +121,19 @@ public static class VGProbe {
   public string direction,method="controller";
   public bool reached;
  }
+ // The controller stands in for Northlight's Walker on its own landing.
+ static CapsuleCollider LandingWalker(){
+  if(!L.Applier.Objects.TryGetValue(305,out var owner)||!owner||owner.name!="Walker")return null;
+  var link=owner.GetComponent<BlendityLink>();
+  if(!link||!link.ColliderRoot||link.ColliderRoot.parent!=owner.transform)return null;
+  var solids=link.ColliderRoot.GetComponentsInChildren<Collider>(true);
+  if(solids.Length!=1||!(solids[0] is CapsuleCollider c)||!c.enabled||c.isTrigger||!c.gameObject.activeInHierarchy)return null;
+  var part=c.GetComponent<BlendityPart>();
+  if(!part||part.Role!=BlendityPart.ColliderRole||part.ColliderId!="single"||part.GeneratedCollider!=c)return null;
+  if(c.direction!=1||!Mathf.Approximately(c.radius,.3f)||!Mathf.Approximately(c.height,1.8f))return null;
+  if(c.transform.lossyScale!=Vector3.one||c.transform.up!=Vector3.up)return null;
+  return c.transform.TransformPoint(c.center)==new Vector3(26,.905f,-9.5f)?c:null;
+ }
  static string Support(){
   var paths=new[]{
    new List<Vector3>{new Vector3(26,0,-9.5f)},
@@ -171,6 +184,7 @@ public static class VGProbe {
     report.Add(ok?"true":"false");
    }
   }
+  var walker=LandingWalker();
   var walks=new List<string>();
   using(var trace=new StreamWriter(FileAt("unity-walks.txt"))){
    for(int i=0;i<paths.Length;i++)foreach(int sign in new[]{1,-1}){
@@ -182,6 +196,10 @@ public static class VGProbe {
     motor.height=1.7f; motor.radius=.18f; motor.center=Vector3.up*.85f;
     motor.stepOffset=.26f; motor.skinWidth=.02f; motor.minMoveDistance=0;
     Physics.SyncTransforms();
+    if(i==0){
+     if(walker)Physics.IgnoreCollision(motor,walker);
+     Log("Stair 1 "+sign+" Walker 305 pair ignored "+(walker && Physics.GetIgnoreCollision(motor,walker)));
+    }
     int ticks=0;
     bool reached=true;
     foreach(var target in way){
@@ -192,7 +210,8 @@ public static class VGProbe {
       ticks++;
       var pos=actor.transform.position;
       trace.WriteLine(i+" "+sign+" "+ticks+" "+pos.ToString("F5"));
-      if(delta.magnitude<.045f && motor.isGrounded && Mathf.Abs(pos.y-target.y)<.27f){
+      var remaining=target-pos; remaining.y=0;
+      if(delta.magnitude<.045f && remaining.magnitude<.045f && motor.isGrounded && Mathf.Abs(pos.y-target.y)<.27f){
        reached=true; break;
       }
      }

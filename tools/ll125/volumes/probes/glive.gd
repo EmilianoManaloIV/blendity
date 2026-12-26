@@ -222,7 +222,27 @@ func traverse(state):
 	save("godot-support.json",trace)
 	controller_walks(courses)
 
+# A body exception covers every shape. Only accept the single generated Walker.
+func landing_walker():
+	var walker=a.objects.get(305)
+	if not is_instance_valid(walker) or walker.name!="Walker" or not walker.is_visible_in_tree(): return null
+	var candidate=null
+	for solid in walker.get_children():
+		if not solid is StaticBody3D or solid.get_meta("blendity_part","")!="collider": continue
+		if candidate or not solid.get_meta("blendity_generated",false): return null
+		if solid.get_child_count()!=1 or solid.get_shape_owners().size()!=1: return null
+		if solid.shape_owner_get_shape_count(solid.get_shape_owners()[0])!=1: return null
+		var shape=solid.get_child(0)
+		if not shape is CollisionShape3D or shape.disabled or not shape.shape is CapsuleShape3D: return null
+		if shape.get_meta("blendity_collider_id","missing")!="": return null
+		if not is_equal_approx(shape.shape.radius,.3) or not is_equal_approx(shape.shape.height,1.8): return null
+		if not shape.global_basis.is_equal_approx(Basis.IDENTITY): return null
+		if not shape.global_position.is_equal_approx(Vector3(-26,.905,-9.5)): return null
+		candidate=solid
+	return candidate
+
 func controller_walks(courses):
+	var walker=landing_walker()
 	var walks=[]
 	var samples=[]
 	for i in courses.size():
@@ -238,6 +258,9 @@ func controller_walks(courses):
 			body.add_child(capsule)
 			body.position=path.front()+Vector3.UP*.04
 			root.add_child(body)
+			if i==0:
+				if walker: body.add_collision_exception_with(walker)
+				print("Stair 1 ",direction," Walker 305 pair ignored ",walker!=null and body.get_collision_exceptions().has(walker))
 			var ticks=0
 			var reached=false
 			for target in path:
@@ -252,7 +275,9 @@ func controller_walks(courses):
 					ticks+=1
 					samples.append([i,direction,ticks,body.position])
 					if not floor_hit:break
-					if delta.length()<.045 and abs(target.y-body.position.y)<.27:
+					var remaining=target-body.position
+					remaining.y=0
+					if delta.length()<.045 and remaining.length()<.045 and abs(target.y-body.position.y)<.27:
 						reached=true
 						break
 				if not reached:break
