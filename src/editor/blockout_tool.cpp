@@ -14,6 +14,7 @@
 // a quarter round the surface's normal, and by default they rise (an arch spans) along the rectangle's longer side.
 #include "editor.h"
 
+#include "artist126/placement/a126_placement_mode.h"
 #include "blockout_pick.h"
 
 #include "../core/core.h"
@@ -27,6 +28,15 @@
 namespace bl {
 
 namespace {
+
+artist126::placement::Mode room_placement(const artist126::settings::Store &settings) {
+  return artist126::placement::mode(settings.get(artist126::settings::Scope::Project, "", "placement"));
+}
+
+Recti placement_bar(ui::Context &u, const Recti &view) {
+  const int width = std::min(view.w / 3, std::max(u.px(78), u.font.text_width("Blockout") + u.px(16))) * 3;
+  return {view.x + (view.w - width) / 2, std::max(view.y, view.bottom() - u.row_h() - u.px(8)), width, u.row_h()};
+}
 
 /* The axis a footprint's first side lies along: a horizontal one on a wall, the world's X laid into a floor or a ceiling. */
 Vec3 surface_axis(Vec3 n) {
@@ -537,6 +547,11 @@ bool Editor::room_update(const Recti &view) {
     drop_wall_cache();
     return true;
   }
+  // Leave the press for the buttons drawn over the scene. A release still completes a footprint drag.
+  if (in.pressed[0] && u.hovered(placement_bar(u, view))) {
+    in.double_clicked[0] = false;
+    return true;
+  }
   /* Round 496: R turns the piece's direction a quarter round the surface's normal while one is in progress (elsewhere R keeps its keymap meaning;
    * Shift+R is the tool's own switch). Only a wedge, stairs and an arch face a way; the choice is kept for the next piece of that shape. */
   const bool plain_r = in.chord_mods(platform::KEY_R) == 0;  // (round 548: R's own chord - a quick Shift+R, Shift let go in the frame, turned the piece instead of switching the tool off)
@@ -772,6 +787,22 @@ void Editor::room_draw(const Recti &view) {
     u.canvas.fill_round_rect(box, u.px(3), Color::hex(0x202020, 230));
     u.label(box, label, u.theme.text_bright, ui::Align::Center);
   }
+  const auto selected = room_placement(artist_project_);
+  const Recti bar = placement_bar(u, view);
+  Recti button{bar.x, bar.y, bar.w / 3, bar.h};
+  for (const auto &choice : artist126::placement::choices) {
+    const bool current = choice.id == selected;
+    if (u.button(button, choice.label, current) && !current)
+      room_options_command({"blockout", "roomopt", "placement", choice.key});
+    u.tooltip(choice.tip);
+    if (current) {
+      // Distinguish the selected button from the one being pressed even without colour.
+      const int mark = u.px(2);
+      u.canvas.fill_rect({button.x, button.bottom() - mark, button.w, mark}, u.theme.text_bright);
+      if (label.empty()) label = choice.label;
+    }
+    button.x += button.w;
+  }
   room_.shown = label;
   u.canvas.pop_clip();
 }
@@ -954,13 +985,21 @@ void Editor::room_options_command(const std::vector<std::string> &t) {
   DropOnSwitch<decltype(room_)> drop(room_);  // (a choice that turns a door or window on or off drops the footprint in progress)
   const std::string key = t.size() > 2 ? to_lower(t[2]) : "", value = t.size() > 3 ? to_lower(t[3]) : "";
   const bool on = value == "on" || value == "true" || value == "1" || value == "yes", off = value == "off" || value == "false" || value == "0" || value == "no";
+  if (key == "placement") {
+    if (t.size() != 4 || (value != "free" && value != "blockout" && value != "editor"))
+      return Log::warn("blockout roomopt placement free|blockout|editor");
+    if (!edit_artist_setting(artist126::settings::Scope::Project, "", "placement", value))
+      return Log::warn("Could not save placement. Check project access and reopen the project to load any external changes.");
+    ui_.redraw = true;
+    return;
+  }
   if (key == "wall") {
     const float m = (float)std::atof(value.c_str());
     if (!is_number_word(value) || !finite_bits(m) || m < 0.0f || m > 1000.0f) return Log::warn("blockout roomopt wall <metres>: 0 to 1000");
     room_.wall = m;
     return;
   }
-  const char *usage = "blockout roomopt circle|polyline|solid|subtract on|off | piece room|solid|wedge|stairs|arch|door|window | operation auto|add|subtract|intersect | wall <metres>";
+  const char *usage = "blockout roomopt circle|polyline|solid|subtract on|off | piece room|solid|wedge|stairs|arch|door|window | operation auto|add|subtract|intersect | wall <metres> | placement free|blockout|editor";
   if (key == "piece" || key == "operation") {
     /* Round 495: what is drawn, and what a solid does to its Blockout (an operation holds while a solid is the piece). */
     const bool known = key == "piece" ? set_draw_piece(value, room_) : set_draw_operation(value, room_);
