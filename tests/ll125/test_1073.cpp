@@ -159,6 +159,86 @@ std::array<std::string, 2> checker_worker_glbs(Scene &scene, uint64_t owner, con
   return glbs;
 }
 
+// Opt-in stdio relay for the isolated Unity trial. Unity supplies the offer and
+// every receipt. Keep the ordinary group and the 1407 assertions independent.
+void transfer_checker(Scene &scene, uint64_t owner, const std::array<std::string, 2> &worker,
+                      const std::string &mode, const std::string &expected_asset) {
+  using namespace bl::ll125;
+  auto read_line = [] {
+    char line[4098];
+    if (!std::fgets(line, sizeof(line), stdin) || !std::strchr(line, '\n')) return std::string{};
+    return std::string(line, std::strcspn(line, "\r\n"));
+  };
+  auto send = [](const char *label, const std::string &data) {
+    static constexpr char digits[] = "0123456789abcdef";
+    std::string hex;
+    for (unsigned char c : data) {
+      hex += digits[c >> 4];
+      hex += digits[c & 15];
+    }
+    std::printf("1413 %s %s\n", label, hex.c_str());
+    std::fflush(stdout);
+  };
+  const Offer offer = parse_offer(read_line());
+  const Binding binding{offer.peer, "checker", mode};
+  const bool ready = offer.ready && check(offer, "assets", 1).supported && check(offer, "ack", 1).supported &&
+                     check(offer, "transport", 1).supported;
+  CHECK(ready);
+  if (!ready) return;
+  send("session", session_line(offer, binding));
+  send("owner", std::to_string(owner));
+  send("ordinary", worker[0]);
+  send("chart", worker[1]);
+  TransferQueue queue(binding, {1u << 20, 2, 1024}), mirror(binding, {1u << 20, 2, 1024});
+  net::Server server;
+  AssetAdapter adapter;
+  auto tick = [&] { adapter.tick(scene, nullptr, offer, binding, server, 1, &queue); };
+  uint64_t previous = 0;
+  Json rejected;
+  for (int attempt = 0; attempt < 2; ++attempt) {
+    for (int i = 0; i < 8 && !queue.depth(); ++i) tick();
+    const auto revision = adapter.pending();
+    CHECK(queue.depth() == 1 && revision > previous);
+    if (!queue.depth() || revision <= previous) return;
+    if (attempt) CHECK(!adapter.ack(rejected));
+    TransferChunk part;
+    std::string complete;
+    while (queue.peek(part)) {
+      CHECK(mirror.receive(part, complete));
+      CHECK(part.cursor.revision == revision);
+      send("chunk", part.line());
+      send("bytes", part.bin);
+      if (!queue.advance(part)) {
+        CHECK(false);
+        return;
+      }
+    }
+    const auto packet = asset_json(complete);
+    int found = 0;
+    for (const auto &item : packet["body"]["create"].arr) {
+      if (item["kind"].str != "geometry") continue;
+      ++found;
+      CHECK(asset_unhex(item["hex"].str) == expected_asset);
+    }
+    CHECK(found == 1 && !expected_asset.empty());
+    send("receipt", std::to_string(revision));
+    const auto line = read_line();
+    CHECK(!line.empty());
+    if (line.empty()) return;
+    const Json receipt = asset_json(line);
+    const bool reject = mode == "retry" && !attempt;
+    CHECK(receipt["status"].str == (reject ? "rejected" : "applied"));
+    const bool accepted = adapter.ack(receipt);
+    CHECK(accepted && !adapter.pending() && !adapter.ack(receipt));
+    if (!accepted) return;
+    if (!reject) break;
+    previous = revision;
+    rejected = receipt;
+  }
+  for (int i = 0; i < 8; ++i) tick();
+  CHECK(!queue.depth() && !adapter.pending());
+}
+
 struct CheckerGlb {
   const std::string &bytes;
   Json json;
@@ -930,7 +1010,11 @@ void run_ll125_1073_tests() {
   test("1407: reusable, ordinary and baked Live Link geometry keeps mirrored checker tangent splits", [] {
     constexpr uint32_t source_ids[] = {0, 2, 1, 0, 3, 2};
     constexpr Vec2 chart[] = {{0.125f, 0.25f}, {0.625f, 0.25f}, {0.625f, 0.75f}, {0.125f, 0.75f}};
-    for (bool mirrored : {true, false}) {
+    const char *trial = std::getenv("BLENDITY_TRANSFER1413");
+    // Keep both original controls. The interactive case also separates UV2
+    // across the shared diagonal, independently of the mirrored UV0 split.
+    for (int variant = 0; variant < (trial && *trial ? 3 : 2); ++variant) {
+      const bool mirrored = variant != 1, seam = variant == 2;
       Scene scene;
       const auto mesh = checker_squares(mirrored);
       const auto &object = checker_prop(scene, mesh);
@@ -940,11 +1024,16 @@ void run_ll125_1073_tests() {
       page.texels.emplace_back(0.5f);
       auto &entry = lighting.entries[object.id];
       entry.hash = lightmap_content_hash(*mesh, object.world_matrix());
-      for (uint32_t corner : mesh->render_mesh().tri_corner) entry.tri_uv.push_back(chart[mesh->corner_verts[corner]]);
+      for (uint32_t corner : mesh->render_mesh().tri_corner) {
+        Vec2 uv = chart[mesh->corner_verts[corner]];
+        if (seam && entry.tri_uv.size() >= 3) uv.y += 0.125f;
+        entry.tri_uv.push_back(uv);
+      }
       lighting.prepare_link_keys();
 
       const std::string asset = checker_asset_glb(scene);
       const auto worker = checker_worker_glbs(scene, object.id, lighting);
+      if (seam) transfer_checker(scene, object.id, worker, trial, asset);
       const size_t vertex_count = mirrored ? 6 : 4;
       std::vector<uint32_t> base_indices;
       std::vector<std::array<float, 4>> base_tangents;
@@ -992,7 +1081,7 @@ void run_ll125_1073_tests() {
           CHECK_NEAR(dot(direction, normals[v]), 0.0f, 0.00001f);
           CHECK(tangent[3] == (mirrored && i >= 3 ? -1.0f : 1.0f));
           if (supplemental && uv2.size() == vertex_count)
-            CHECK(uv2[v].x == chart[source].x && uv2[v].y == 1.0f - chart[source].y);
+            CHECK(uv2[v].x == chart[source].x && uv2[v].y == 1.0f - chart[source].y - (seam && i >= 3 ? 0.125f : 0.0f));
         }
       }
     }
