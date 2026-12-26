@@ -37,6 +37,14 @@ struct FBlendityProjectSync
 
 private:
 	friend class FBlendityProjectSyncTest;
+	bool bCollect = false, bReady = false, bAwaitMesh = false;
+	int32 Days = 7;
+	int64 ConfirmOwner = 0, RequestedOwner = 0;
+	std::string Checkpoint, PendingRequest, Cancellation;
+	void Revalidate(FBlendityLinkApplier& Link, bool bInvalidate = false);
+	void Inventory(FBlendityLinkApplier& Link);
+	static bool Request(FBlendityLinkApplier& Link, FString& Result);
+	static const bool Registered;
 	blendity_link::project126::WaitingMaps Waiting;
 	size_t WaitingBytes = 0;
 	void Forget(int64 Id);
