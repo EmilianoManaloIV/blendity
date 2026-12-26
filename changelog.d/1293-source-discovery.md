@@ -6,3 +6,4 @@
 - Windows, shell and CMake builds now discover eight image and codec files directly inside their production folders. Windows uses distinct names for test and production objects.
 
 **Checked:** Audited source locations against six missing Windows symbols. Clean rebuild pending.
+All four discovery and include checks passed, including flat image and texture folders in Windows, Bash and CMake.

@@ -42,7 +42,7 @@ class Discovery(unittest.TestCase):
             self.write("list.bat", "@echo off\nsetlocal enabledelayedexpansion\nset CONFIG=test\n"
                        "set OBJ=batch\nif not exist batch mkdir batch\n"
                        + section("build.bat", 'set "AC_DIR=', "set LIBSRC=@")
-                       + "exit /b 0\n" + section("build.bat", ":artist_sources\n", ":object_lists\n"))
+                       + "exit /b 0\n" + section("build.bat", ":artist_root\n", ":object_lists\n"))
 
     def write(self, path, contents=""):
         target = self.base / path
@@ -77,6 +77,13 @@ class Discovery(unittest.TestCase):
         self.assertEqual([g for row in shards["SHARDS"] for g in row if g.startswith("a126_")],
                          ["a126_" + owner for owner in owners])
         self.assertEqual(shards["problems"](shards["groups_in_source"](), shards["SHARDS"]), [])
+
+    def test_image_and_codec_roots(self):
+        sources = ["src/image/artist126/a126_image_resize.cpp",
+                   "src/texture/artist126/a126_codec_convert.cpp"]
+        for path in sources:
+            self.write(path)
+        self.check_lists([], sources=sources)
 
     def test_discovery_and_dispatch(self):
         self.check_lists([])
