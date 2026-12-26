@@ -5,6 +5,11 @@ using System.Globalization;
 using UnityEditor;
 using UnityEngine;
 using UnityEngine.SceneManagement;
+#if UNITY_6000_5_OR_NEWER
+using OwnerKey = UnityEngine.EntityId;
+#else
+using OwnerKey = System.Int32;
+#endif
 using Json = System.Collections.Generic.Dictionary<string, object>;
 
 namespace Blendity.LiveLink
@@ -13,7 +18,7 @@ namespace Blendity.LiveLink
     {
         string catalogRevision, inventoryReceipt;
         int days;
-        readonly Dictionary<int, long> liveOwners = new Dictionary<int, long>();
+        readonly Dictionary<OwnerKey, long> liveOwners = new Dictionary<OwnerKey, long>();
         readonly Dictionary<long, string> removals = new Dictionary<long, string>();
         long requested;
         string PendingRemovalKey => localKey + ".missing." + Hash128.Compute(scope.Pair);
@@ -59,7 +64,11 @@ namespace Blendity.LiveLink
             {
                 if (Unlinked(id)) continue;
                 if (Deleted(id) || !Objects.TryGetValue(id, out var go) || !go) return;
+#if UNITY_6000_5_OR_NEWER
+                liveOwners.Add(go.GetEntityId(), id);
+#else
                 liveOwners.Add(go.GetInstanceID(), id);
+#endif
             }
             NativeInventory(); // Validate every record before announcing readiness.
             days = (int)retention;
@@ -69,7 +78,7 @@ namespace Blendity.LiveLink
             nextMaintenance = 0; // Wait for the scoped replay and any buffered root operations to drain.
         }
 
-        internal void ObserveDestruction(int instance)
+        internal void ObserveDestruction(OwnerKey instance)
         {
             if (scope == null || scope.Mode == "automatic" || !Current() ||
                 !liveOwners.TryGetValue(instance, out long id) || !participants.Contains(id) ||

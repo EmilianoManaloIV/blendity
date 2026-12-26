@@ -171,6 +171,26 @@ class PairedUnityEvidenceTest(unittest.TestCase):
     def test_valid_evidence_binds_live_and_restart_processes_to_one_trial(self):
         paired.validate(*proof_sample())
 
+    def test_full_width_numeric_destruction_ids_survive_json_and_match_exactly(self):
+        sample = proof_sample()
+        ids = [(1 << 63) - 1, (1 << 64) - 1]  # Same low bits, different native keys.
+        for row, value in zip(sample[3]["deletions"], ids):
+            row.update(instance=value, observed=value)
+        sample[4]["deletions"][0].update(instance=-(1 << 31), observed=-(1 << 31))
+        decoded = json.loads(json.dumps(sample))
+        paired.validate(*decoded)
+        for field, value in (("observed", ids[0]), ("observed", ids[1] & 0xffffffff),
+                             ("observed", str(ids[1])), ("instance", str(ids[1]))):
+            changed = deepcopy(decoded)
+            changed[3]["deletions"][1][field] = value
+            with self.subTest(field=field, value=value), self.assertRaisesRegex(ValueError, "wrong destruction"):
+                paired.validate(*changed)
+        for invalid in (float(ids[1]), str(ids[1]), True):
+            changed = deepcopy(decoded)
+            changed[3]["deletions"][1].update(instance=invalid, observed=invalid)
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, "wrong destruction"):
+                paired.validate(*changed)
+
     def test_comparison_mode_must_match_both_processes(self):
         sample = proof_sample()
         for index in (0, 3, 4):
