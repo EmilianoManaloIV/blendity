@@ -2,6 +2,7 @@
 // blendity_tests: the render tests (task 0177: one file a subsystem; the groups keep their rounds' order).
 #include <set>
 #include "test_common.h"
+#include "../src/core/json.h"
 #include "../src/texture/smart_material.h"
 #include "../src/texture/paint_layer.h"
 #include <map>
@@ -14661,6 +14662,154 @@ static void tests_paint_mips_0921() {
   });
 }
 
+namespace r1336 {
+constexpr const char *key = "BLENDITY_REFERENCE_ID";
+constexpr const char *nonce = "0123456789abcdef0123456789abcdef";
+struct Reference {
+  std::string old = std::getenv(key) ? std::getenv(key) : "";
+  Editor ed;
+  Reference() {
+    r57_open(ed);
+    RenderSettings &rs = ed.scene().render;
+    rs.width = 80;
+    rs.height = 64;
+    rs.percent = 50;
+    rs.samples = 2;
+    rs.engine = 1;
+    rs.use_embree = false;
+    rs.view_transform = 0;
+    rs.exposure = 1.25f;
+    rs.shadows = false;
+    set_env(key, nonce);
+  }
+  ~Reference() {
+    if (old.empty()) clear_env(key);
+    else set_env(key, old);
+  }
+  Json save(const std::string &name, bool expect = true) {
+    std::vector<LogEntry> log;
+    const size_t start = Log::fetch(0, log);
+    log.clear();
+    const std::string path = fs::join(test_dir(), name);
+    ed.command("saverender " + path);
+    Log::fetch(start, log);
+    const std::string prefix = "BLENDITY_REFERENCE_V1 ";
+    Json receipt;
+    int count = 0;
+    for (const LogEntry &entry : log) {
+      if (entry.text.rfind(prefix, 0) != 0) continue;
+      ++count;
+      CHECK(entry.text.find(name) == std::string::npos && entry.text.find(test_dir()) == std::string::npos);
+      JsonParser parser{entry.text.data() + prefix.size(), entry.text.data() + entry.text.size()};
+      receipt = parser.value();
+      CHECK(parser.ok && parser.p == parser.e);
+    }
+    CHECK(count == (expect ? 1 : 0));
+    if (expect) {
+      std::string bytes;
+      CHECK(fs::read_file(path, bytes) && !bytes.empty());
+      CHECK(receipt["sha256"].str == net::sha256(bytes));
+      CHECK(receipt["sha256"].str != net::sha256(bytes + "changed"));
+      CHECK(receipt["run"].str == nonce && receipt["version"].integer() == 1 && receipt["job"].integer() > 0);
+    }
+    return receipt;
+  }
+};
+}  // namespace r1336
+
+static void tests_reference_1336() {
+  using namespace r1336;
+  test("1336: ordinary saves, invalid IDs, incomplete renders and previews have no reference receipt", [] {
+    Reference f;
+    clear_env(key);
+    f.ed.command("render wait");
+    f.save("ordinary1336.png", false);
+    set_env(key, "0123456789abcdef0123456789abcdeZ");
+    f.ed.command("render wait");
+    set_env(key, nonce);  // Enabling diagnostics after rendering cannot certify old pixels.
+    f.save("invalid1336.png", false);
+    f.ed.command("render");
+    f.save("partial1336.png", false);
+    f.ed.command("render wait");
+    f.save("explicit1336.png");
+    std::string ordinary, diagnostic;
+    CHECK(fs::read_file(fs::join(test_dir(), "ordinary1336.png"), ordinary));
+    CHECK(fs::read_file(fs::join(test_dir(), "explicit1336.png"), diagnostic) && ordinary == diagnostic);
+    f.save("explicit1336.png/blocked.png", false);  // A file cannot be a parent directory.
+    f.ed.scene().render.engine = 0;
+    f.ed.command("preview");
+    f.save("preview1336.png", false);
+  });
+
+  test("1336: saved reference pixels retain the completed camera and CPU sampling after scene edits", [] {
+    Reference f;
+    GameObject *owner = f.ed.scene().find_by_name("Main Camera");
+    Camera *cam = owner ? owner->get<Camera>() : nullptr;
+    CHECK(cam);
+    if (!cam) return;
+    cam->fov = 47;
+    const Mat4 proj = cam->projection(40.0f / 32);
+    const Vec3 eye = owner->world_position();
+    const Quat q = owner->world_rotation();
+    const Mat4 view = Mat4::look_at(eye, eye + q.rotate({0, 0, 1}), q.rotate({0, 1, 0}));
+    f.ed.command("render wait");
+    CHECK(!f.ed.rendering_for_test());
+    cam->orthographic = true;
+    owner->set_world_position({0, 2, -4});
+    RenderSettings &rs = f.ed.scene().render;
+    rs.samples = 7;
+    rs.width = 120;
+    rs.exposure = -2;
+    rs.view_transform = 1;
+    const Json png = f.save("paired1336.png");
+    CHECK(png["format"].str == "PNG8" && png["output"].str == "Display");
+    CHECK(png["width"].integer() == 40 && png["height"].integer() == 32);
+    CHECK(png["view"].str == "Standard" && png["exposure_ev"].number() == 1.25);
+    CHECK(png["play_time_s"].number(-1) == 0 && png["filters"].type == Json::Arr && png["filters"].size() == 0);
+    const Json &camera = png["camera"], &sampling = png["sampling"];
+    CHECK(camera["id"].str == std::to_string(owner->id) && camera["projection"].str == "Perspective");
+    CHECK(camera["vertical_fov_deg"].number() == 47 && camera["lens_mm"].type == Json::Null);
+    CHECK(camera["view_matrix"].size() == 16 && camera["projection_matrix"].size() == 16);
+    for (int i = 0; i < 16; ++i) {
+      CHECK_NEAR(camera["view_matrix"][i].number(), view.m[i], 1e-5);
+      CHECK_NEAR(camera["projection_matrix"][i].number(), proj.m[i], 1e-5);
+    }
+    CHECK(sampling["device"].str == "CPU" && sampling["engine"].str == "Path" && sampling["backend"].str == "Blendity BVH");
+    CHECK(sampling["samples"].integer() == 2 && sampling["target"].integer() == 2 && sampling["denoise"].str == "off");
+    CHECK(sampling["seed"].type == Json::Null && sampling["seed_rule"].str == "pcg_hash(pixel*9781+sample*6271+1)");
+    const Json exr = f.save("paired1336.exr", exr_available());
+    if (exr_available()) {
+      CHECK(exr["format"].str == "EXR-half" && exr["output"].str == "Linear");
+      CHECK(exr["job"].integer() == png["job"].integer() && exr["sha256"].str != png["sha256"].str);
+    }
+    f.ed.command("render wait");
+    const Json next = f.save("next1336.png");
+    CHECK(next["job"].integer() != png["job"].integer() && next["camera"]["projection"].str == "Orthographic");
+    CHECK(next["sampling"]["samples"].integer() == 7);
+  });
+
+  test("1336: a raster reference retains camera filter order at render time", [] {
+    Reference f;
+    f.ed.scene().render.engine = 0;
+    f.ed.command("select Main Camera");
+    f.ed.command("filter add Vignette");
+    f.ed.command("filter add Film Grain");
+    f.ed.command("render wait");
+    f.ed.command("filter remove 0");
+    const Json png = f.save("filters1336.png");
+    CHECK(png["filtered"].b && png["filters"].size() == 2);
+    CHECK(png["filters"][0]["kind"].integer() == PostPass::Vignette);
+    CHECK(png["filters"][1]["kind"].integer() == PostPass::FilmGrain);
+    CHECK(png["sampling"]["engine"].str == "Rasterized");
+    f.ed.command("select Main Camera");
+    f.ed.command("filter add Grayscale / Sepia");
+    f.ed.command("render wait");
+    const Json opaque = f.save("opaque1336.png");
+    CHECK(opaque["filtered"].b && opaque["filters"].type == Json::Null);
+    if (exr_available()) f.save("fallback1336.exr", false);  // No linear plane. A fallback PNG is not a paired EXR.
+  });
+}
+
 void run_render_tests() {
   tests_paint_mips_0919();
   tests_paint_mips_0921();
@@ -14786,4 +14935,5 @@ void run_render_tests() {
     CHECK(im.cover == std::vector<uint8_t>(6, 192));
   });
   tests_sampling_0922();
+  tests_reference_1336();
 }

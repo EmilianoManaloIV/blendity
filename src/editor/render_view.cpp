@@ -5,6 +5,10 @@
 //   * Rendered viewport + final render: progressive path tracer (Blender: Cycles)
 //   * World environment: gradient / Hosek-Wilkie sky / HDRI / colour
 #include "editor.h"
+#include "../core/net.h"
+#include <iomanip>
+#include <locale>
+#include <sstream>
 #include "view_keeps.h"
 #include "panoramic_view.h"
 #include "scene_splats.h"
@@ -259,6 +263,7 @@ bool Editor::render_prefetch_start(bool preview, bool open_window) {
     });
     raw->done.store(true, std::memory_order_release);
   });
+  completed_reference_.clear();  // A cancelled prefetch must not certify the previous picture.
   render_prefetch_ = std::move(pf);
   render_prefetches_++;
   rendering_ = true;
@@ -3163,6 +3168,7 @@ void Editor::start_final_render(bool preview, bool open_window) {
   Mat4 v, p;
   camera_for_render(v, p, w / (float)h);
   Vec3 eye = owner ? owner->world_position() : cam_.position();
+  completed_reference_.clear();
   render_img_.resize(w, h);
   render_linear_.clear();
   render_alpha_lin_.clear();
@@ -3176,9 +3182,111 @@ void Editor::start_final_render(bool preview, bool open_window) {
   render_filtered_ = !render_filters_.empty();
   if (rs.engine == 2 && !preview && start_moonray(w, h, v, p, cam, eye)) return;  // (task 0114; else the path tracer)
   std::unique_ptr<RenderJob> job = render_snapshot(preview, rs.engine != 0, w, h, v, p, eye, owner, cam);
+  if (headless_ && !preview && owner && cam && cam->panoramic_type == 0) snapshot_reference(*job, *owner, *cam);
   render_status_ = job->traced ? strprintf("%s %dx%d: building the scene...", preview ? "Preview" : "Path tracing", w, h)
                                : strprintf("%s %dx%d...", preview ? "Preview (rasterizing)" : "Rasterizing", w, h);
   render_job_start(std::move(job));
+}
+
+// Round 1336. Freeze the evaluated camera now. Neither completion nor a later
+// saverender may consult the current scene to describe these pixels.
+static void reference_array(std::ostream &out, const float *values, int count) {
+  out << '[';
+  for (int i = 0; i < count; ++i) {
+    if (!finite_bits(values[i])) out.setstate(std::ios::failbit);
+    if (i) out << ',';
+    out << values[i];
+  }
+  out << ']';
+}
+
+void Editor::snapshot_reference(RenderJob &j, const GameObject &owner, const Camera &cam) {
+  const char *run = std::getenv("BLENDITY_REFERENCE_ID");
+  if (!run || std::strlen(run) != 32 || std::strspn(run, "0123456789abcdef") != 32) return;
+  const float aspect = j.filtered && j.dst.h > 0 ? float(j.dst.w) / j.dst.h : float(j.w) / j.h;
+  const bool physical = cam.physical && !cam.orthographic;
+  const float fov = cam.orthographic ? 0 : cam.vertical_fov_deg(aspect);
+  if (!finite_bits(j.play_time) || !finite_bits(anim_.frame) || !finite_bits(cam.near_clip) || !finite_bits(cam.far_clip) ||
+      !finite_bits(fov) || (physical && (!finite_bits(cam.focal_length) || cam.focal_length < 0.1f || !finite_bits(cam.sensor_width) || !finite_bits(cam.sensor_height) ||
+                                         !finite_bits(cam.shift_x) || !finite_bits(cam.shift_y)))) return;
+
+  std::ostringstream out;
+  out.imbue(std::locale::classic());
+  out << std::boolalpha << std::setprecision(17)
+      << "{\"version\":1,\"run\":\"" << run << "\",\"job\":" << ++reference_serial_
+      << ",\"profile\":\"Blendity\",\"width\":" << j.w << ",\"height\":" << j.h
+      << ",\"eye\":\"Mono\",\"origin\":\"top-left\",\"transparent\":" << j.transparent
+      << ",\"play_time_s\":" << j.play_time << ",\"playing\":" << playing_ << ",\"animation_frame\":" << anim_.frame
+      << ",\"camera\":{\"id\":\"" << owner.id << "\",\"projection\":\"" << (cam.orthographic ? "Orthographic" : "Perspective")
+      << "\",\"view_matrix\":";
+  reference_array(out, j.view.m, 16);
+  out << ",\"projection_matrix\":";
+  reference_array(out, j.proj_filtered.m, 16);
+  out << ",\"near_m\":" << cam.near_clip << ",\"far_m\":" << cam.far_clip << ",\"physical\":" << physical;
+  if (cam.orthographic) out << ",\"vertical_fov_deg\":null";
+  else out << ",\"vertical_fov_deg\":" << fov;
+  if (physical) {
+    out << ",\"lens_mm\":" << cam.focal_length << ",\"sensor_width_mm\":" << cam.sensor_width
+        << ",\"sensor_height_mm\":" << cam.sensor_height << ",\"sensor_fit\":" << cam.sensor_fit;
+  }
+  else out << ",\"lens_mm\":null,\"sensor_width_mm\":null,\"sensor_height_mm\":null,\"sensor_fit\":null";
+  out << ",\"shift_x\":" << (physical ? cam.shift_x : 0) << ",\"shift_y\":" << (physical ? cam.shift_y : 0)
+      << "},\"filtered\":" << j.filtered << ",\"filters\":";
+  // CPU passes are opaque closures. Only report the ordered descriptors
+  // when every pass has one. A partially described stack is unknown.
+  const FilterStack &stack = j.filters;
+  const bool raster_filter = stack.vertex_snap > 0 || stack.affine_uv || stack.tex.active() || stack.screen_door || stack.height > 0;
+  if (raster_filter || stack.card.size() != stack.passes.size() || stack.card.size() > 32) out << "null";
+  else {
+    out << '[';
+    for (size_t i = 0; i < stack.card.size(); ++i) {
+      const PostPass &pass = stack.card[i];
+      if (i) out << ',';
+      out << "{\"kind\":" << pass.kind << ",\"parameters\":";
+      reference_array(out, pass.p, 20);
+      out << '}';
+    }
+    out << ']';
+  }
+  if (out) j.reference_snapshot = out.str();
+}
+
+std::string Editor::completed_reference(const RenderJob &j) const {
+  if (j.reference_snapshot.empty() || !render_has_result_ || render_partial_) return {};
+  if (j.traced && (j.samples != j.target || final_pt_.gpu_async() || !j.stats.gpu_samples.empty() || !j.gpu_error.empty())) return {};
+  const PTSettings &ps = final_pt_.settings();
+  const float ev = j.traced ? ps.exposure : j.env.exposure;
+  const ViewTransform view = j.traced ? ps.view_transform : j.env.view_transform;
+  if (!finite_bits(ev)) return {};
+  std::ostringstream out;
+  out.imbue(std::locale::classic());
+  out << std::setprecision(17) << j.reference_snapshot << ",\"exposure_ev\":" << ev << ",\"view\":";
+  switch (view) {
+    case ViewTransform::Standard: out << "\"Standard\""; break;
+    case ViewTransform::Filmic: out << "\"Filmic\""; break;
+    case ViewTransform::ACES: out << "\"ACES\""; break;
+    case ViewTransform::AcesFull: out << "\"AcesFull\""; break;
+    default: out << "null"; break;  // No observed OCIO view identity.
+  }
+  out << ",\"sampling\":{\"device\":\"CPU\",\"engine\":";
+  if (j.traced) {
+    // set_camera sanitizes invalid lens values internally. Do not report the input in that case.
+    if (!finite_bits(ps.clamp_indirect) || !finite_bits(j.lens.radius) || j.lens.radius < 0 ||
+        !finite_bits(j.lens.focus_distance) || j.lens.focus_distance < 1e-4f) return {};
+    out << "\"Path\",\"backend\":\"" << final_pt_.ray_backend() << "\",\"width\":" << j.tw << ",\"height\":" << j.th
+        << ",\"samples\":" << j.samples << ",\"target\":" << j.target << ",\"max_bounces\":" << ps.max_bounces
+        << ",\"clamp_indirect\":" << ps.clamp_indirect << ",\"guiding_updates\":" << j.stats.guiding_updates
+        << ",\"aperture_radius_m\":" << j.lens.radius << ",\"focus_distance_m\":" << j.lens.focus_distance
+        << ",\"denoise\":" << (j.denoise ? "\"on\"" : "\"off\"")
+        // PathTracer::render_cpu seeds each pixel and sample independently.
+        << ",\"seed\":null,\"seed_rule\":\"pcg_hash(pixel*9781+sample*6271+1)\",\"jitter\":\"pcg-xy\"";
+  }
+  else {
+    out << "\"Rasterized\",\"width\":" << (j.filtered ? j.iw : j.w * j.aa) << ",\"height\":" << (j.filtered ? j.ih : j.h * j.aa)
+        << ",\"ssaa_axis\":" << (j.filtered ? 1 : j.aa) << ",\"dof_samples\":" << (j.dof ? j.dof_params.samples : 0);
+  }
+  out << '}';
+  return out.str();
 }
 
 /* The job's worker started (or, for a rasterized render in a headless editor that didn't ask for workers, run here:
@@ -3272,6 +3380,7 @@ void Editor::render_job_finish() {
   render_has_result_ = !render_img_.pixels.empty() && (!j->traced || j->samples > 0);
   // Raster jobs finish the whole image even when a synchronous save had to wait.
   render_partial_ = j->traced && stopped;
+  completed_reference_ = completed_reference(*j);
   if (render_has_result_ && !render_partial_)
     last_completed_render_ = render_source_ + " - " + (j->traced ? j->device : "CPU raster");
   rendering_ = false;
@@ -3429,6 +3538,13 @@ void Editor::save_render(const std::string &to) {
                        : write_exr(path, render_linear_.data(), w, h, true, alpha);
   if (ok) Log::info("Saved render: %s", path.c_str());
   else Log::error("Could not write %s", path.c_str());
+  if (ok && !to.empty() && !completed_reference_.empty() && !render_prefetch_ && !render_job_ && !rendering_ &&
+      path == chosen && ((fmt == 0 && fs::extension(path) == ".png") || (fmt == 3 && fs::extension(path) == ".exr"))) {
+    const std::string digest = net::sha256_file(path);
+    if (digest.size() == 64)
+      Log::info("BLENDITY_REFERENCE_V1 %s,\"output\":\"%s\",\"format\":\"%s\",\"sha256\":\"%s\"}", completed_reference_.c_str(),
+                fmt == 0 ? "Display" : "Linear", fmt == 0 ? "PNG8" : "EXR-half", digest.c_str());
+  }
   project_listed_ = -100;
 }
 

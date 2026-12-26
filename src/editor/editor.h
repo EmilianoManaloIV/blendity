@@ -7511,7 +7511,10 @@ class Editor {
    * copy), the materials copied and resolved, the lights, the world, the shadow map and the realtime lightmaps copied -
    * and points at the lightmaps, the probes and the GI grid, which the main thread leaves alone while a job holds them
    * (render_job_holds_lighting / _gi). The worker publishes its picture, status and stats under `mutex`. ---- */
+  uint64_t reference_serial_ = 0;
+  std::string completed_reference_;
   struct RenderJob {
+    std::string reference_snapshot;
     std::vector<DrawItem> items;
     std::vector<SplatDraw> splats;  // (round 532: the point clouds, their arrays held - drawn by the worker's rasterizer)
     std::vector<std::shared_ptr<const Mesh>> meshes;
@@ -7585,6 +7588,8 @@ class Editor {
   float render_progress();  // negative when the job has no measurable fraction
   uint64_t render_img_serial_ = 0;  // (the published picture render_img_ holds)
   int render_shadow_res_ = 0;        // (the last F12's shadow map resolution; a test's)
+  void snapshot_reference(RenderJob &job, const GameObject &owner, const Camera &camera);
+  std::string completed_reference(const RenderJob &job) const;
   std::unique_ptr<RenderJob> render_snapshot(bool preview, bool traced, int w, int h, const Mat4 &v, const Mat4 &p, Vec3 eye, GameObject *owner, Camera *cam);
   void render_job_start(std::unique_ptr<RenderJob> job);
   void render_job_poll();    // (each frame: the worker's picture and status taken; its end landed)
