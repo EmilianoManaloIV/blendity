@@ -13,7 +13,8 @@ const BLACK := [0, 0, 0]
 
 var last_error := ""
 var _profile := ""
-var _owned := {}
+var _owned := {} # Native surface indices for the current mesh.
+var _slot_revisions := {} # Source slots survive a GLB rebuild.
 
 
 static func _number(x, low := -1.0e18, high := 1.0e18) -> bool:
@@ -251,6 +252,7 @@ func ll125_features(renderer: String) -> Dictionary:
 
 func ll125_reset() -> void:
 	_owned.clear()
+	_slot_revisions.clear()
 	last_error = ""
 
 
@@ -280,16 +282,29 @@ func _apply(applier, j: Dictionary) -> String:
 		revision = int(raw)
 	if revision <= 0:
 		return "Invalid material revision"
-	var index := int(j.surface)
+	var source_slot := int(j.surface)
 	var key := int(j.key)
 	var node = applier.objects.get(id)
 	if not is_instance_valid(node) or not node is MeshInstance3D or node.mesh == null:
 		return "Missing mesh instance"
-	if index >= node.mesh.get_surface_count() or not applier.materials.has(key):
-		return "Missing surface or legacy material"
+	# The sender writes the renderer slot. GLB omits slots without faces,
+	# so indexing the native mesh directly can target a different material.
+	var index := source_slot
+	if node.has_meta("blendity_surface_slots"):
+		var mapping = node.get_meta("blendity_surface_slots")
+		if not mapping is PackedInt32Array or mapping.size() != node.mesh.get_surface_count():
+			return "Invalid surface slots for owner %d" % id
+		index = mapping.find(source_slot)
+		if index >= 0 and mapping.rfind(source_slot) != index:
+			return "Ambiguous slot %d for owner %d" % [source_slot, id]
+	if index < 0 or index >= node.mesh.get_surface_count():
+		return "Missing surface for owner %d slot %d" % [id, source_slot]
+	if not applier.materials.has(key):
+		return "Missing legacy material %d for owner %d slot %d" % [key, id, source_slot]
 	var owned: Dictionary = _owned.get(id, {})
 	var previous: Dictionary = owned.get(index, {})
-	if revision <= previous.get("revision", 0):
+	var revisions: Dictionary = _slot_revisions.get(id, {})
+	if revision <= revisions.get(source_slot, 0):
 		return "Stale material revision"
 	var current: Material = node.get_surface_override_material(index)
 	if current == null or (current != applier.materials[key] and (current != previous.get("material") or previous.get("key") != key)):
@@ -320,6 +335,8 @@ func _apply(applier, j: Dictionary) -> String:
 	_assign(applier, node, index, current, result.material)
 	owned[index] = {"key": key, "revision": revision, "material": result.material, "required": required}
 	_owned[id] = owned
+	revisions[source_slot] = revision
+	_slot_revisions[id] = revisions
 	return ""
 
 
@@ -373,14 +390,11 @@ func ll125_applied(applier, j: Dictionary) -> void:
 		return
 	var id := int(j.get("id", 0))
 	if j.t == "delete":
+		_slot_revisions.erase(id)
+	if j.t in ["delete", "mesh"]:
 		_owned.erase(id)
 		return
 	if not _owned.has(id):
-		return
-	if j.t == "mesh":
-		# Drop bindings on topology changes but keep the revision watermark.
-		for entry in _owned[id].values():
-			entry.material = null
 		return
 	_rebind(applier, id)
 
