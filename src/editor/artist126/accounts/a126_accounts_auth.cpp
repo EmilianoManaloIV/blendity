@@ -40,6 +40,8 @@ gh::Output installed_run(const std::vector<std::string> &argv, const gh::Env &en
 
 std::optional<std::vector<Account>> parse_accounts(const gh::Output &output) {
   if (output.code != 0 || output.truncated || output.out.size() > 64 * 1024) return {};
+  const auto last = output.out.find_last_not_of(" \t\r\n");
+  if (last == std::string::npos || output.out[last] != ']') return {};
   JsonParser parser{output.out.data(), output.out.data() + output.out.size()};
   const auto data = parser.value();
   parser.ws();
