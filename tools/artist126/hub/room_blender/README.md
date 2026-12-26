@@ -23,3 +23,9 @@ The runner prepares the task 1157 room, copies the bridge and starts one factory
 Inspect blender.log, both sender logs, connect0/1.json and snapshots 0/1/2.json for missing, restored and deleted states. Compare native mesh ownership, UVMap and any transmitted Blendity UV2 against the decoded GLB, active shader links and packed texture pixels against room.json, then check the stair family and surviving assignments. Absence of a second transmitted layer provides no proof of UV2 transfer. A missed stage fails the run. Retry with a fresh path and a larger --frames budget if necessary.
 
 Keep the receipt with the entire trial. Rechecking verifies hashes and observations against the same candidate. Credit only a witnessed native trial. This probe covers editor data. Render comparisons, timing and broader four-engine qualification remain separate Hub checks.
+
+## Diagnosing active surfaces
+
+In blender.log, each changed `active slots` record lists the polygon count and native and sender material keys and names by owner and active index, plus requested maps. A null entry indicates an incomplete assignment. These lines are diagnostics only. A disconnect repeats the last rejected observation.
+
+Blendity loads material assets under their filename stems. Use the aligned task 1298 fixture in the joined checkout for the next native trial. For example, owner 10 slot 2 needs `Office Ceiling.mat` to produce the expected `Office Ceiling` name. The old `office-ceiling.mat` stem remains a mismatch. Use a fresh trial directory.

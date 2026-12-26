@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Offline checks for observations taken by the native Blender probe."""
 
+from collections import Counter
 import math
 
 
@@ -39,6 +40,26 @@ def check_uv(native, wire, loops):
         require(all(max(axis) - min(axis) > 1e-6 for axis in zip(*values)), f"collapsed {name}")
 
 
+def active_slots(receiver, owner):
+    """Keep incomplete assignments visible even if ownership or shader validation fails."""
+    obj = receiver.objects.get(owner)
+    if obj is None or obj.type != "MESH":
+        return {"error": "missing mesh"}
+    indices = Counter(p.material_index for p in obj.data.polygons)
+    keys = receiver.slots.get(owner, ())
+    rows = []
+    for index, count in sorted(indices.items()):
+        slot = obj.material_slots[index] if index < len(obj.material_slots) else None
+        mat = slot.material if slot else None
+        key = keys[index] if index < len(keys) else None
+        msg = receiver.material_msgs.get(key, {})
+        rows.append(dict(index=index, faces=count, sender_key=key, sender=msg.get("name"),
+                         native_key=mat.get("blendity_key") if mat else None,
+                         native=mat.name if mat else None, link=slot.link if slot else None,
+                         requested=sorted(msg.get("maps", {}))))
+    return rows
+
+
 def check_maps(manifest, name, images, stage):
     material, = [m for m in manifest["materials"].values() if m["name"] == name]
     maps = {} if stage == 0 and name == "Office Ceiling" else material["maps"]
@@ -60,7 +81,7 @@ def check_mesh(item, key, stage, manifest):
     if key == "20" or (key == "10" and stage < 2):
         expected.add("Stair Finish")
     slots = item["slots"]
-    require(set(slots) == expected, f"{key} wrong surfaces")
+    require(set(slots) == expected, f"{key} wrong surfaces, expected {sorted(expected)}, got {sorted(slots)}")
     loops = 0
     for name, slot in slots.items():
         counts = slot["directions"]
