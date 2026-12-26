@@ -158,3 +158,21 @@ def check_history(reports):
                 require(after["slots"][name] == slot, "surviving surface changed")
         if key != "10":
             require(item == after, "unrelated mesh changed")
+
+
+def check_reopen(final, offline, pid, senders):
+    require(type(pid) is int and pid > 0 and pid != final["pid"] and pid not in senders
+            and offline["pid"] == pid and offline["run"] == final["request"]["run"],
+            "wrong offline process or trial")
+    expected = {key: dict(name=obj["name"], parent=obj["parent"]) for key, obj in final["objects"].items()}
+    check_inventory(offline["objects"], 2)
+    require(offline["objects"] == expected and offline["mirror"] == final["mirror"]
+            and offline["version"] == final["version"], "changed offline identity")
+    durable = final["durable"]
+    require(durable == offline["durable"] and durable["owners"].keys() == expected.keys()
+            and durable["geometry"].keys() == final["meshes"].keys()
+            and all(durable["geometry"].values()), "changed ownership or geometry")
+    # Live wire arrays were checked against native UVs in check_stage. Offline has no wire.
+    require(offline["meshes"].keys() == final["meshes"].keys(), "missing offline mesh")
+    for key, mesh in final["meshes"].items():
+        require(offline["meshes"][key] == dict(mesh, wire=None), f"{key} changed offline mesh or maps")
