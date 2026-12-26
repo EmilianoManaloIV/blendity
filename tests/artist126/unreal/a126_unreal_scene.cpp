@@ -139,8 +139,13 @@ void test_glb_json_tail() {
 
 }  // namespace
 
+namespace bl::artist126::unreal {
+void test_lighting();
+}
+
 void test_a126_unreal() {
   test("Unreal scene bridge applies complete replacement and keeps last good sections and UVs", test_mesh_replacement);
   test("Unreal scene bridge deforms shared source vertices without losing their UV seam", test_deform_preserves_seam);
   test("Unreal scene bridge rejects junk after the GLB JSON object", test_glb_json_tail);
+  bl::artist126::unreal::test_lighting();
 }

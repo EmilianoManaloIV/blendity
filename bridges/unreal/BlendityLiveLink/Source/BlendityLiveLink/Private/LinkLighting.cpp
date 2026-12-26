@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Optional lights=1. Frames here are evaluated Blendity world axes, not legacy glTF.
 #include "BlendityLinkApplier.h"
+#include "BlendityLinkReflection.h"
 #include "Components/BoxReflectionCaptureComponent.h"
 #include "Components/DirectionalLightComponent.h"
 #include "Components/PointLightComponent.h"
@@ -36,6 +37,16 @@ static bool Code(const Json& Value, int32 Max)
 static bool Triple(const Json& V, double Low, double High)
 {
 	return V.size() == 3 && Between(V[0], Low, High) && Between(V[1], Low, High) && Between(V[2], Low, High);
+}
+
+static XYZ SourceXYZ(const Json& V)
+{
+	return {V[0].num, V[1].num, V[2].num};
+}
+
+static FVector Vector(const XYZ& V)
+{
+	return FVector(V[0], V[1], V[2]);
 }
 
 static FVector Axes(const Json& V)
@@ -267,7 +278,21 @@ static bool Emitters(UWorld& World, const Json& Lights, FBatch& Next, FString& N
 	return true;
 }
 
-static bool Probe(UWorld& World, const Json& J, FBatch& Next, FString& Notes)
+static FName ProbeOwnerTag(uint64 Owner)
+{
+	return FName(*FString::Printf(TEXT("BlendityProbeOwner:%llu"), Owner));
+}
+
+static bool ProtectedProbe(UWorld& World, uint64 Owner)
+{
+	const FName Tag = ProbeOwnerTag(Owner);
+	for (TActorIterator<ABoxReflectionCapture> It(&World); It; ++It)
+		if (It->ActorHasTag(Tag) && (!It->HasAnyFlags(RF_Transient) || It->ActorHasTag(TEXT("BlendityLocalOverride"))))
+			return true;
+	return false;
+}
+
+static bool Probe(UWorld& World, const Json& J, uint64 Owner, FBatch& Next, FString& Notes)
 {
 	if (J.has("retire"))
 		return J["retire"].boolean(); // Empty replacement retires only the selected kind.
@@ -278,23 +303,28 @@ static bool Probe(UWorld& World, const Json& J, FBatch& Next, FString& Notes)
 	if (J["kind"].num == 0)
 	{
 		Notes += TEXT(" Irradiance volumes require native GI. No samples imported.");
-		return true;
+		return false;
 	}
 	if (!Between(J["blend_m"], 0, 1.e6) || !Between(J["intensity"], 0, 1.e6))
 		return false;
 	// 1079 supplies a world AABB and an independent capture eye. UE scale is half extent.
-	const FVector Center = Axes(J["center"]) * 100;
-	const FVector Extent = Axes(J["size_m"]) * 50;
-	AActor* Actor = Next.Add(World, ABoxReflectionCapture::StaticClass(), FTransform(FQuat::Identity, Center, Extent));
+	const auto Placement = PlaceBox(SourceXYZ(J["center"]), SourceXYZ(J["size_m"]), SourceXYZ(J["position"]), J["blend_m"].num);
+	const FVector Extent = Vector(Placement.HalfExtent);
+	AActor* Actor = Next.Add(World, ABoxReflectionCapture::StaticClass(),
+		FTransform(FQuat::Identity, Vector(Placement.Center), Extent));
 	auto* Box = Actor ? Actor->FindComponentByClass<UBoxReflectionCaptureComponent>() : nullptr;
 	if (!Box)
 		return false;
+	Actor->Tags.Add(ProbeOwnerTag(Owner));
 	Box->SetWorldScale3D(Extent);
-	Box->CaptureOffset = Eye.GetTranslation() - Center;
-	Box->BoxTransitionDistance = FMath::Min(J["blend_m"].num * 100, Extent.GetMin());
+	Box->CaptureOffset = Vector(Placement.EyeOffset);
+	Box->BoxTransitionDistance = Placement.Transition;
 	Box->Brightness = J["intensity"].num;
 	Box->MarkRenderStateDirty();
-	Notes += TEXT(" Box placement only. Rebuild reflections locally. Capture samples and projection settings ignored.");
+	// The new transient capture has no saved cubemap. Queue its native render
+	// update without generating another build-data ID or dirtying the map.
+	Box->MarkDirtyForRecaptureOrUpload();
+	Notes += TEXT(" Queued a native box reflection recapture. Source samples and projection settings ignored.");
 	return true;
 }
 
@@ -380,6 +410,34 @@ static void RefreshSun(FGroups& Groups)
 	}
 }
 
+static bool Recapture(FBlendityLinkApplier& Link, FString& Result)
+{
+	UWorld* World = Link.GetWorld();
+	if (!Link.CanWrite(Result) || !World || World->WorldType != EWorldType::Editor)
+		return false;
+	int32 Count = 0;
+	if (const FGroups* Groups = Sessions().Find(&Link))
+	{
+		for (const auto& Pair : *Groups)
+		{
+			if (Pair.Value.Protected()) continue;
+			for (const auto& Actor : Pair.Value.Actors)
+			{
+				auto* Box = Actor.IsValid() ? Actor->FindComponentByClass<UBoxReflectionCaptureComponent>() : nullptr;
+				if (!Box || !Box->IsRegistered() || !Box->IsVisible()) continue;
+				Box->MarkDirtyForRecaptureOrUpload();
+				++Count;
+			}
+		}
+	}
+	Result = Count ? FString::Printf(TEXT("Queued %d linked native box captures."), Count) :
+		TEXT("No receiver-owned box reflection captures to rebuild.");
+	return Count > 0;
+}
+
+static const bool RegisteredRecapture =
+	FBlendityLinkApplier::RegisterAction(TEXT("Recapture linked reflections"), Recapture);
+
 static bool ApplyLighting(FBlendityLinkApplier& Link, const blendity_link::Message& Message)
 {
 	const Json& J = Message.json;
@@ -413,7 +471,8 @@ static bool ApplyLighting(FBlendityLinkApplier& Link, const blendity_link::Messa
 	}
 	AActor* Legacy = Type == "environment" ? Link.GetSky() : Type == "lights" ? Cast<ALight>(Link.GetLightPart(Owner)) : nullptr;
 	AActor* Parent = Owner ? Link.Alive(Owner) : nullptr;
-	if ((Old && Old->Protected()) || (Parent && Parent->ActorHasTag(TEXT("BlendityLocalOverride"))) ||
+	const bool LocalProbe = Type == "probe" && Body["kind"].num == 1 && ProtectedProbe(*World, Owner);
+	if (LocalProbe || (Old && Old->Protected()) || (Parent && Parent->ActorHasTag(TEXT("BlendityLocalOverride"))) ||
 		(Legacy && (!Legacy->HasAnyFlags(RF_Transient) || Legacy->ActorHasTag(TEXT("BlendityLocalOverride")))))
 	{
 		UE_LOG(LogTemp, Warning, TEXT("Blendity preserved local lighting for %s."), *Key);
@@ -430,7 +489,7 @@ static bool ApplyLighting(FBlendityLinkApplier& Link, const blendity_link::Messa
 	Next.Revision = Revision;
 	FString Notes;
 	const bool Ok = Type == "lights" ? Emitters(*World, Body["lights"], Next, Notes) :
-		Type == "probe" ? Probe(*World, Body, Next, Notes) : Environment(*World, Body, Legacy, Old, Next, Notes);
+		Type == "probe" ? Probe(*World, Body, Owner, Next, Notes) : Environment(*World, Body, Legacy, Old, Next, Notes);
 	if (!Ok)
 	{
 		Next.Clear();
@@ -585,14 +644,36 @@ bool FBlendityLightingConversion::RunTest(const FString&)
 		SendProbe(6, 1, false);
 		auto& Boxes = Groups.FindOrAdd(TEXT("probe_42")).Actors;
 		TWeakObjectPtr<AActor> Box = Boxes.Num() ? Boxes[0].Get() : nullptr;
-		TestTrue(TEXT("reflection placement"), Box.IsValid() && Box->GetActorLocation().Equals(FVector(300,300,200)));
+		auto* Capture = Box.IsValid() ? Box->FindComponentByClass<UBoxReflectionCaptureComponent>() : nullptr;
+		TestTrue(TEXT("native reflection center, extent, eye and transition"), Capture &&
+			Box->GetActorLocation().Equals(FVector(300,300,200)) &&
+			Capture->GetComponentTransform().GetScale3D().Equals(FVector(400,300,200)) &&
+			Capture->CaptureOffset.Equals(FVector(0,-200,0)) && Capture->BoxTransitionDistance == 100);
 		SendProbe(7, 0, true);
 		SendProbe(6, 1, true);
 		TestTrue(TEXT("other kind and stale retirement preserve box"), Box.IsValid());
 		SendProbe(8, 1, true);
 		TestTrue(TEXT("retire managed reflection only"), !Box.IsValid() && IsValid(Authored));
+		SendProbe(9, 0, false);
+		TestTrue(TEXT("unsupported irradiance leaves prior retirement"), Groups.FindChecked(TEXT("irradiance_42")).Revision == 7);
+		SendProbe(10, 1, false);
+		const FBatch* Updated = Groups.Find(TEXT("probe_42"));
+		TWeakObjectPtr<AActor> Local = Updated && Updated->Actors.Num() == 1 ? Updated->Actors[0] : nullptr;
+		if (TestTrue(TEXT("reflection can rebuild after retirement"), Local.IsValid()))
+		{
+			Local->Tags.Add(TEXT("BlendityLocalOverride"));
+			SendProbe(11, 1, false);
+			SendProbe(12, 1, true);
+			const auto* Managed = Groups.Find(TEXT("probe_42"));
+			TestTrue(TEXT("local override survives replacement and retirement"),
+				Local.IsValid() && Managed && Managed->Actors.Contains(Local));
+		}
 		Reset(Link);
+		TestTrue(TEXT("local override survives disconnect"), Local.IsValid());
 		TestFalse(TEXT("session cleared"), Sessions().Contains(&Link));
+		SendProbe(13, 1, false);
+		TestTrue(TEXT("reconnect preserves local capture without a duplicate"),
+			Local.IsValid() && !Sessions().FindChecked(&Link).Contains(TEXT("probe_42")));
 	}
 	GEngine->DestroyWorldContext(World);
 	World->DestroyWorld(false);
