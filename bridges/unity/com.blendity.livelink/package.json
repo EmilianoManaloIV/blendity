@@ -4,6 +4,12 @@
   "displayName": "Blendity Live Link",
   "description": "Follow the scene open in Blendity live in the Unity Editor (blendity-livelink/1: objects, meshes, moving vertices, materials, lights, cameras, poses). One way: Blendity is the source.",
   "unity": "2022.3",
+  "dependencies": {
+    "com.unity.modules.animation": "1.0.0",
+    "com.unity.modules.audio": "1.0.0",
+    "com.unity.modules.imageconversion": "1.0.0",
+    "com.unity.modules.physics": "1.0.0"
+  },
   "license": "GPL-2.0-or-later",
   "author": {
     "name": "Blendity"
