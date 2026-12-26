@@ -59,6 +59,7 @@ def audit(folder):
         if tick >= 3:
             require(data["savedPath"] == "godot/wall.tscn" and data["savedSha256"] == digest, "scene")
         if tick == 4:
+            require(raw["runtimePath"] == "Blendity Live Link/BlendityVolumes", "saved runtime")
             require(raw["sha256"] == digest and data["networkConnected"] is False
                     and not raw["frames"], "offline")
     require(journal[0]["session"] != journal[1]["session"] == journal[2]["session"], "reconnect")
@@ -133,6 +134,13 @@ def audit_windows(run):
             require(raw["pid"] == case.pids[False] and raw["phase"] == PHASES[name][tick-1],
                     "capture identity")
             events, windows = raw["signals"], raw["triggerWindows"]
+            if name == "controls":
+                if tick == 1:
+                    alarm = raw["alarmId"]
+                require(alarm and raw["alarmId"] == alarm and raw["alarmVisible"] is False,
+                        "lost alarm target")
+                expected = [[0, "Enter", False, True], [len(events)-1, "Exit", True, False]]
+                require(raw["actions"] == (expected if tick in (2, 4, 5, 8) else []), "alarm control")
             if tick in (1, 7):
                 require([kind for _, kind in raw["frames"] if kind in ("sync", "sync_end")]
                         == ["sync", "sync_end"], "sync frames")
@@ -160,7 +168,81 @@ def audit_windows(run):
                         "missing untagged overlap")
 
 
+def check_quiet(raw, data, identity, sync):
+    require(identity and raw["listenerId"] == identity and raw["listeners"] and
+            all(item[1] == identity for item in raw["listeners"]), "listener replacement")
+    require(raw["groups"] == {} and all(t != "vg1" for _, t in raw["frames"]), "unexpected group")
+    require(data["observed"] is True and data["boundary"] == 0 and data["events"] == []
+            and raw["signals"] == [] and raw["actions"] == [], "unexpected callbacks")
+    stages = raw["coverage"]
+    require(all(ok is True for _, _, ok in stages), "lost subscription")
+    require([name for name, _, _ in stages] ==
+            (["connect", "sync", "sync_end", "settled"] if sync else ["settled"]), "coverage")
+    times = [time for _, time, _ in stages]
+    require(0 < raw["listeningSinceUsec"] <= times[0] and times == sorted(times), "late listener")
+    frames = [(time, kind) for time, kind in raw["frames"] if kind in ("sync", "sync_end")]
+    require([kind for _, kind in frames] == (["sync", "sync_end"] if sync else []), "sync frames")
+    if sync:
+        require(data["syncObserved"] is True and data["syncEvents"] == [], "sync silence")
+        require(times[1] <= frames[0][0] <= times[2] <= frames[1][0] <= times[3], "sync interval")
+
+
+def audit_silence(run):
+    from journal_inputs import Case, Evidence, PHASES
+    # Positive group-200 visits must exercise the same local alarm implementation.
+    audit_windows(run)
+    evidence = Evidence(run)
+    mixed = evidence.record(evidence.run, "godot.mixed.json")
+    for name in ("legacy", "wall"):
+        case = Case(evidence, "godot", name, mixed)
+        case.transport()
+        for tick, phase in enumerate(PHASES[name], 1):
+            data = case.get("events", tick)
+            path = f"godot/{tick}.raw.json"
+            location = (case.folder / path).relative_to(evidence.run).as_posix()
+            require(evidence.fields[f"godot/{name}/events/{tick}"][1] == location, "events sidecar")
+            raw = evidence.record(case.folder, path)
+            require(raw["phase"] == phase and raw["pid"] == case.pids[False] and
+                    raw["generation"] == min(tick, 2), "capture identity")
+            if tick == 1:
+                identity = raw["listenerId"]
+            check_quiet(raw, data, identity, tick <= 2)
+            if name == "legacy":
+                legacy = case.get("legacy", 1)
+                require(evidence.fields["godot/legacy/legacy/1"][1] == location, "legacy sidecar")
+                require(legacy["traffic"] is True and legacy["actions"] == [] and
+                        raw["alarmId"] and raw["alarmVisible"] is False, "legacy action")
+                require("vg" not in raw["offer"] and
+                        [q["overlaps"] for q in raw["queries"] if "sensor" in q]
+                        == [[False, True, False]], "legacy crossing")
+        if name == "wall":
+            audit(case.folder)
+
+
 class Controls(unittest.TestCase):
+    def test_group_free_listener(self):
+        self.assertIn('"wall","legacy"', function("watch"))
+        self.assertNotIn("set_meta", function("watch"))
+        drain = function("drain")
+        self.assertLess(drain.index('checkpoint("sync")'), drain.index("tree.a.apply"))
+        self.assertLess(drain.index("tree.a.apply"), drain.index('checkpoint("sync_end")'))
+        self.assertIn("attached()", function("checkpoint"))
+        self.assertIn("sensor.overlaps_body(actor)", function("legacy_crossing"))
+        self.assertIn("alarm.visible =", function("contact"))
+        self.assertIn("runtime.owner != scene", function("reopen"))
+        self.assertNotIn("Runtime.new()", function("reopen"))
+
+    def test_reject_false_silence(self):
+        raw = dict(listenerId="42", listeners=[[1, "42"]], groups={}, frames=[], signals=[],
+                   actions=[], coverage=[], listeningSinceUsec=4)
+        data = dict(observed=True, boundary=0, events=[])
+        for change, reason in [({"listeners": []}, "replacement"), ({"listenerId": "43"}, "replacement"),
+                               ({"frames": [[5, "vg1"]]}, "group"), ({"signals": ["Stay"]}, "callbacks"),
+                               ({"actions": ["Enter"]}, "callbacks"), ({}, "coverage"),
+                               ({"coverage": [["connect", 6, False]]}, "subscription")]:
+            with self.assertRaisesRegex(ValueError, reason):
+                check_quiet(dict(raw, **change), data, "42", True)
+
     def test_freight_listener_precedes_connection(self):
         self.assertLess(ENTRY.index("extra.watch(a.root)"), ENTRY.index("peer.connect_to_host"))
         self.assertLess(function("execute").index("watch(tree.a.root)"),
@@ -303,6 +385,8 @@ if __name__ == "__main__":
         audit_baselines(Path(sys.argv[2]))
     elif len(sys.argv) == 3 and sys.argv[1] == "--windows":
         audit_windows(Path(sys.argv[2]))
+    elif len(sys.argv) == 3 and sys.argv[1] == "--silence":
+        audit_silence(Path(sys.argv[2]))
     elif len(sys.argv) == 3 and sys.argv[1] == "--wall":
         audit(Path(sys.argv[2]))
     else:

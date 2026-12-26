@@ -29,6 +29,9 @@ var synced = false
 var frames = []
 var signals = []
 var listeners = []
+var alarm
+var actions = []
+var coverage = []
 var listener_id = ""
 var listening_since = 0
 var windows = []
@@ -99,7 +102,12 @@ func record(topic, data):
 
 func watch(link):
 	link.child_entered_tree.connect(listen)
-	if kind not in ["freight","controls"]: return
+	if kind not in ["freight","controls","wall","legacy"]: return
+	if kind in ["controls","legacy"]:
+		# Project-local action target. Only native callbacks may turn it on.
+		alarm = Node3D.new()
+		alarm.visible = false
+		tree.root.add_child(alarm)
 	# Freight has no VG1 until the edit. Use the real component that the
 	# applier reuses, without creating any groups or registering any sensors.
 	var runtime = Runtime.new()
@@ -115,7 +123,16 @@ func channels():
 	return [["group_entered","Enter"],["group_stayed","Stay"],["group_exited","Exit"],["group_cancelled","Cancel"]]
 
 
+func checkpoint(stage):
+	if kind not in ["wall","legacy"]: return
+	var ready = attached()
+	coverage.append([stage,Time.get_ticks_usec(),ready])
+	if not ready: failed = true
+
+
 func attached():
+	if kind in ["controls","legacy"] and (not is_instance_valid(alarm) or not alarm.is_inside_tree()):
+		return false
 	var runtime = tree.a.root.get_node_or_null("BlendityVolumes")
 	if not runtime or runtime.get_script() != Runtime or not runtime.is_inside_tree(): return false
 	if listener_id != "" and listener_id != str(runtime.get_instance_id()): return false
@@ -166,6 +183,10 @@ func end_trigger(group, enabled):
 func contact(group,actor,event):
 	var id = str(actor.get_instance_id()) if is_instance_valid(actor) else "freed"
 	signals.append([Engine.get_physics_frames(),group,id,event])
+	if not alarm or group != "200" or event == "Stay": return
+	var before = alarm.visible
+	alarm.visible = event == "Enter"
+	actions.append([signals.size()-1,event,before,alarm.visible])
 
 
 func received(header):
@@ -181,6 +202,8 @@ func received(header):
 
 
 func open_generation():
+	checkpoint("connect")
+	if failed: return false
 	var start = Time.get_ticks_msec()
 	var name = "port.txt" if generation == 1 else "port2.txt"
 	while not tree.read(name):
@@ -212,7 +235,9 @@ func drain(available):
 	while stream.pending_bytes():
 		var pair = stream.next_message()
 		if not pair: break
+		if pair[0].t == "sync": checkpoint("sync")
 		tree.a.apply(pair[0],pair[1])
+		if pair[0].t == "sync_end": checkpoint("sync_end")
 		received(pair[0])
 	tree.a.flush()
 	return stream.error.is_empty() and not failed and wire.get_error() == OK
@@ -354,11 +379,14 @@ func reopen():
 	if not packed is PackedScene: return false
 	scene = packed.instantiate()
 	if not scene: return false
+	# Inspect the actual packed component before tree entry. Do not repair it.
+	var runtime = scene.get_node_or_null("Blendity Live Link/BlendityVolumes")
+	if not runtime or runtime.get_script() != Runtime or runtime.owner != scene: return false
 	tree.root.add_child(scene)
 	await settle()
 	var rows = inventory()
 	wall(rows)
-	return finish({"shapes":rows,"sha256":FileAccess.get_sha256(folder+SCENE)})
+	return finish({"shapes":rows,"sha256":FileAccess.get_sha256(folder+SCENE),"runtimePath":str(scene.get_path_to(runtime))})
 
 
 func settle():
@@ -424,6 +452,11 @@ func toggles():
 
 func finish(raw):
 	raw.frames = frames
+	raw.coverage = coverage
+	raw.actions = actions
+	if alarm:
+		raw.alarmId = str(alarm.get_instance_id())
+		raw.alarmVisible = alarm.visible
 	raw.signals = signals
 	raw.listeners = listeners
 	raw.listenerId = listener_id
@@ -435,6 +468,8 @@ func finish(raw):
 	raw.pid = OS.get_process_id()
 	var ok = publish(raw_path().trim_prefix(folder),JSON.stringify(raw))
 	frames.clear()
+	coverage.clear()
+	actions.clear()
 	signals.clear()
 	windows.clear()
 	window_valid = true
@@ -450,6 +485,12 @@ func callbacks(boundary):
 	if kind == "controls" and tick >= 2:
 		if windows.size() != 1 or windows[0].start != boundary or windows[0].stop != signals.size():
 			window_valid = false
+		var enabled = phase in ["enabled","primitiveOff","meshOff","restored"]
+		if enabled and actions != [[boundary,"Enter",false,true],[signals.size()-1,"Exit",true,false]]:
+			window_valid = false
+		if not enabled and not actions.is_empty(): window_valid = false
+	if kind in ["wall","legacy"] and not signals.is_empty():
+		record("gaps",{"reason":"Unexpected callback in group-free trial"})
 	var observed = attached() and not failed and window_valid
 	var window = kinds.slice(boundary)
 	var data = {"observed":observed,"events":window,"boundary":boundary}
@@ -525,6 +566,30 @@ func baseline(number):
 	return finish({"snapshot":tree.snapshot(),"offer":offer,"port":port})
 
 
+func legacy_crossing():
+	# Same owner and physical trigger as controls, but no VG1 membership.
+	var owner = tree.a.objects.get(20)
+	if not owner: return false
+	var sensor
+	for area in owner.get_children():
+		if not area is Area3D: continue
+		for cs in area.get_children():
+			if cs.get_meta("blendity_collider_id","") != "1": continue
+			if sensor or not cs is CollisionShape3D or cs.disabled or not cs.shape: return false
+			if not cs.get_meta("blendity_volume_members",{}).is_empty(): return false
+			sensor = area
+	if not sensor: return false
+	var actor = actor_at_rest()
+	var overlaps = []
+	for z in [-3,0,3]:
+		await move_actor(actor,Vector3(0,1,z))
+		overlaps.append(sensor.overlaps_body(actor))
+	queries.append({"sensor":str(sensor.get_path()),"overlaps":overlaps})
+	actor.free()
+	await settle()
+	return overlaps == [false,true,false] and attached()
+
+
 func observe():
 	if kind == "wall" and tick == 1:
 		if not tree.a.objects.has(10): return false
@@ -537,6 +602,11 @@ func observe():
 	var boundary = signals.size()
 	var rows = inventory()
 	var groups = link.get_meta("blendity_volume_groups",{})
+	if kind in ["legacy","wall"]:
+		checkpoint("settled")
+		if not groups.is_empty() or frames.any(func(entry): return entry[1] == "vg1"):
+			window_valid = false
+			record("gaps",{"reason":"Unexpected volume group in group-free trial"})
 	record_session()
 	match phase:
 		"mansion":
@@ -546,8 +616,11 @@ func observe():
 			record("mansion",{"profiles":profiles})
 			record("gaps",{"reason":"No applied member label channel or installed cell scope ledger"})
 		"legacy":
-			record("legacy",{"traffic":not tree.a.objects.is_empty()})
-			record("gaps",{"reason":"No instrumented legacy action binding"})
+			if await legacy_crossing():
+				record("legacy",{"traffic":not tree.a.objects.is_empty(),"actions":actions})
+			else:
+				window_valid = false
+				record("gaps",{"reason":"Unverified legacy trigger crossing or alarm connection"})
 		"before","reconnected","refreshed":
 			if tick == 3:
 				var packed = PackedScene.new()
