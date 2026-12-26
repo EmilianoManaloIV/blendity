@@ -14,7 +14,7 @@ ROOT = Path(sys.argv[sys.argv.index("--") + 1])
 sys.dont_write_bytecode = True
 sys.path[:0] = [str(HERE), str(ROOT / "bridge")]
 from blendity_livelink import LINK, apply, discovery, mesh_assets
-from checks import png_byte, check_stage, check_history, require
+from checks import active_slots, png_byte, check_stage, check_history, require
 
 
 def read(name):
@@ -129,13 +129,14 @@ def capture(stage, request, wire, family):
 def follow(stage, request, manifest, wire, family, reports):
     deadline = time.monotonic() + 115
     previous = -1
+    last_slots = None
     reason = "no complete sync"
     while time.monotonic() < deadline and not (ROOT / "abort").exists():
         LINK.tick()
         time.sleep(.01)
         if LINK.pending:
             continue
-        require(LINK.sock is not None, LINK.status)
+        require(LINK.sock is not None, f"{LINK.status}, phase {stage} last observation {reason}")
         receiver = LINK.applier
         if not receiver:
             continue
@@ -154,6 +155,10 @@ def follow(stage, request, manifest, wire, family, reports):
             raise RuntimeError("missed pre-delete capture")
         if stage == 2 and not receiver.counts.get("delete"):
             continue
+        diagnostic = {str(i): active_slots(receiver, i) for i in (10, 20, 30)}
+        if diagnostic != last_slots:
+            print(stage, "active slots", json.dumps(diagnostic), flush=True)
+            last_slots = diagnostic
         try:
             report = capture(stage, request, wire, family)
             check_stage(report, stage, manifest)
