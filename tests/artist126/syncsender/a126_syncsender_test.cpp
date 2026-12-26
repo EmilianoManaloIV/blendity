@@ -190,7 +190,10 @@ void test_a126_syncsender() {
     CHECK(paired.has_value());
     if (!paired) return;
     constexpr uint64_t high = 9007199254740993ull;
-    const std::set<uint64_t> objects{high, 42, 17};
+    // Inventory owners must also survive numeric scene frames and journal replay.
+    // Revisions travel as decimal strings and can exceed that safe integer range.
+    constexpr uint64_t max_owner = 9007199254740991ull;
+    const std::set<uint64_t> objects{max_owner, 42, 17};
     const std::pair<const char *, const char *> policies[] = {
         {"", "protect"}, {"protected", "protect"}, {"forgotten-policy", "protect"},
         {"restore", "automatic"}, {"two_way", "two_way"},
@@ -200,10 +203,23 @@ void test_a126_syncsender() {
       check_scope(line, binding);
       CHECK(line["t"].str == "inventory126" && line["mode"].str == mode);
       CHECK(line["revision"].type == Json::Str && line["revision"].str == "9007199254740993");
+      CHECK(line["catalog126"].number() == 1);
+      CHECK(line["retention_days"].number() == 7);
       CHECK(line["objects"].size() == 3);
       CHECK(line["objects"][0].str == "17" && line["objects"][1].str == "42");
-      CHECK(line["objects"][2].str == "9007199254740993");
+      CHECK(line["objects"][2].str == "9007199254740991");
+      CHECK(paired->inventory(saved, high, {high, 42, 17}).empty());
     }
+    CHECK(paired->inventory("two_way", high, {1, max_owner, max_owner + 1}).empty());
+    CHECK(paired->inventory("two_way", high, objects, -1).empty());
+
+    const auto custom = read(paired->inventory("two_way", UINT64_MAX, {1}, 29));
+    check_scope(custom, binding);
+    CHECK(custom["t"].str == "inventory126" && custom["mode"].str == "two_way");
+    CHECK(custom["catalog126"].number() == 1 && custom["retention_days"].number() == 29);
+    CHECK(custom["revision"].str == "18446744073709551615");
+    CHECK(custom["objects"].size() == 1 && custom["objects"][0].str == "1");
+
     const auto empty = read(paired->inventory("protected", high + 1, {}));
     CHECK(empty["objects"].type == Json::Arr && empty["objects"].size() == 0);
     CHECK(empty["revision"].str == "9007199254740994" && empty["mode"].str == "protect");
