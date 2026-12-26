@@ -93,3 +93,25 @@ The separate pending-choice EditMode control is ReplayTests.
 PairedDestinationRemovalRequiresLocalDecisionUnlessAutomatic in ProjectSyncTests.cs.
 Run it only in a reserved disposable test project. Offline controls exercise
 decision inputs and saved reports. They cannot establish native callback timing.
+
+## Private mesh diagnostics
+
+Use the fresh normal and separately reserved comparison commands above. Preserve
+each failed scratch tree. After each run inspect the logs that exist, replacing
+$trial with $compare for the comparison.
+
+~~~powershell
+Get-ChildItem -LiteralPath $trial -Filter '*.log' |
+    Select-String -Pattern 'PairRemoval|PairRecovery|Exception' -Context 0,3
+~~~
+
+For owner 75 the first rejected or throwing production guard stops the trial
+in order Retired, Imported, Unused. Only a false result triggers a read-only
+replay of that guard. The replay describes a later observation and can differ
+from the original failure. Never treat it as authorization to continue.
+A dirty persistent object can be an editor default, including one with no
+ordinary file path. Record its type, name, flags, path and file attributes.
+Unknown attributes do not establish writability. Do not clear flags, force a
+save, change serialization or ignore packages. Saved YAML alone cannot exclude
+loaded links or scene dependencies. Keep the full exception stack and both
+phase logs if present. Only a completed run and successful verify count.
