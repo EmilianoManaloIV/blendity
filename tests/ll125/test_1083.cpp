@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "../test_common.h"
+#include <utility>
 
 #include "../../src/editor/ll125/ll125_compare_ui.h"
 #include "../../src/editor/ll125/ll125_workspace.h"
@@ -145,6 +146,25 @@ void run_ll125_1083_tests() {
     write_pair(dir, "UnityUrp", "rev1", true);
     std::ofstream(dir / "destination.Display.rgb", std::ios::binary) << "xnopqrstuvwx";
     CHECK(!ll125::load_capture_pair(dir.u8string(), frames));
+    for (const auto &injection : {std::pair{"{", R"("sampler":null,)"},
+                                  std::pair{R"("destination":{)", R"("seed_state":"unknown",)"},
+                                  std::pair{R"("seed":7,)", R"("seed":null,)"},
+                                  std::pair{R"("Display":{)", R"("sampler":{"version":2},)"}}) {
+      write_pair(dir, "UnityUrp", "rev1", true);
+      const auto file = dir / "pair.json";
+      std::ifstream input(file);
+      std::string bytes;
+      std::getline(input, bytes);
+      input.close();
+      const std::string prefix = injection.first;
+      const auto pos = bytes.find(prefix);
+      CHECK(pos != std::string::npos);
+      if (pos != std::string::npos) {
+        bytes.insert(pos + prefix.size(), injection.second);
+        std::ofstream(file) << bytes;
+        CHECK(!ll125::load_capture_pair(dir.u8string(), frames));
+      }
+    }
     write_pair(dir, "UnityUrp", "rev1", true);
     CHECK(ll125::load_capture_pair(dir.u8string(), frames));
     CHECK(frames[0].frame.pixels.size() == 4 && frames[1].frame.pixels.size() == 4);

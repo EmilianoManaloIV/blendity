@@ -6,6 +6,7 @@
 #include "../../core/net.h"
 #include <filesystem>
 #include <fstream>
+#include <set>
 #include <algorithm>
 #include <cmath>
 
@@ -47,6 +48,14 @@ bool capture_file(const std::filesystem::path &path, size_t limit, std::string &
   std::ifstream stream(path, std::ios::binary);
   out.resize(size_t(n));
   return stream.read(out.data(), std::streamsize(n)) && stream.peek() == EOF && !stream.bad();
+}
+
+bool conflicting_v1_fields(const Json &record) {
+  std::set<std::string_view> keys;
+  for (const auto &field : record.obj)
+    if (field.first == "sampler" || field.first == "seed_state" || !keys.insert(field.first).second)
+      return true;
+  return false;
 }
 
 bool display_capture(const Json &j, const std::filesystem::path &file, CameraFrame &frame) {
@@ -211,7 +220,12 @@ bool load_capture_pair(const std::string &dir, std::array<CompareInput, 5> &inpu
   JsonParser parser{bytes.data(), bytes.data() + bytes.size()};
   const auto pair = parser.value();
   parser.ws();
-  if (!parser.ok || parser.p != parser.e || !pair["locked"].b) return false;
+  if (!parser.ok || parser.p != parser.e || !pair["locked"].b || conflicting_v1_fields(pair)) return false;
+  for (const char *side : {"reference", "destination"}) {
+    const auto &entry = pair[side];
+    if (conflicting_v1_fields(entry) || conflicting_v1_fields(entry["Display"]) || conflicting_v1_fields(entry["Linear"]))
+      return false;
+  }
   CameraFrame ref, dst;
   if (!display_capture(pair["reference"]["Display"], path / "reference.Display.rgb", ref) ||
       ref.look.profile != LookProfile::Blendity ||

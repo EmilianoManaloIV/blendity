@@ -25,6 +25,31 @@ bool differs(const LookCapture &b, Reason reason)
 void run_ll125_1068_tests()
 {
     using namespace bl::ll125;
+    test("Mansion Path and URP sampling is diagnostic only and rejects altered settings", [] {
+        using S = LookSamplingResult;
+        const auto path = look_sampling_policy(LookProfile::Blendity);
+        const auto urp = look_sampling_policy(LookProfile::UnityUrp);
+        CHECK(look_sampling_policy(LookProfile::UnityHdrp).empty());
+        CHECK(compare_look_sampling(path, urp) == S::ControlsOnly);
+        CHECK(compare_look_sampling(urp, path) == S::Invalid);
+        CHECK(compare_look_sampling({}, urp) == S::Invalid);
+        CHECK(compare_look_sampling(path, path) == S::Invalid);
+        CHECK(path.find(R"("seed":1,"seed_state":"applied")") != std::string_view::npos);
+        CHECK(urp.find(R"("seed":null,"seed_state":"inapplicable")") != std::string_view::npos);
+        auto change = [](std::string_view record, std::string_view field, const char *value) {
+            std::string changed(record);
+            const auto pos = changed.find(field);
+            CHECK(pos != std::string::npos);
+            if (pos != std::string::npos) changed.replace(pos, field.size(), value);
+            return changed;
+        };
+        CHECK(compare_look_sampling(change(path, "path-center", "urp-center"), urp) == S::Invalid);
+        CHECK(compare_look_sampling(change(path, "bounces\":4", "bounces\":5"), urp) == S::Invalid);
+        CHECK(compare_look_sampling(path, change(urp, "null", "1")) == S::Invalid);
+        CHECK(compare_look_sampling(path, change(urp, "msaa\":1", "msaa\":2")) == S::Invalid);
+        CHECK(compare_look_sampling(path, change(urp, "inapplicable", "unknown")) == S::Invalid);
+    });
+
     test("Cross-renderer recapture matches again after the eye is corrected", [] {
         const auto a = capture();
         auto b = a;

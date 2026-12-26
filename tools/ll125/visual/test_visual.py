@@ -91,6 +91,13 @@ class VisualAcceptance(unittest.TestCase):
                 self.dest[output]["seed"] = value
             self.assertEqual(self.result()["status"], "blocked")
 
+    def test_duplicate_seed_cannot_hide_a_v1_conflict(self):
+        self.images()
+        raw = json.dumps(self.pair).replace('"seed": 7', '"seed": null, "seed": 7', 1)
+        (self.folder / "pair.json").write_text(raw, encoding="utf8")
+        with self.assertRaisesRegex(ValueError, "duplicate capture field"):
+            visual.compare(self.folder, "mansion", "UnityUrp", "Mono")
+
     def test_capture_mismatch(self):
         self.images()
         for key, value in dict(frame=43, revision="rev2", pose="pose2", eye="Left",

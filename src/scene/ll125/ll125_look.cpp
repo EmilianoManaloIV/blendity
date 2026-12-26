@@ -83,6 +83,37 @@ LookPolicy look_policy(LookProfile profile, LookFeature feature)
             route == 'B' ? LookRoute::VerifyBaked : LookRoute::Unsupported, fallbacks[i]};
 }
 
+std::string_view look_sampling_policy(LookProfile profile)
+{
+    // Exactly one measured Mansion policy. Compare the complete canonical records,
+    // including JSON types, so absent, null and numeric seeds cannot alias each other.
+    using P = LookProfile;
+    if (profile == P::Blendity)
+        return R"json({"exposure_ev":0,"eye":"Mono","policy":"center1-ev0-v1","profile":"Blendity",)json"
+               R"json("sampler":{"algorithm":"path-center","samples":1,"seed":1,"seed_state":"applied"},)json"
+               R"json("scene":"mansion","settings":{"algorithm":"path-center","aperture_radius_m":0,)json"
+               R"json("backend":"Embree","clamp_indirect":10,"denoise":"off","device":"CPU","engine":"Path",)json"
+               R"json("focus_distance_m":10,"guiding_updates":0,"height":1080,"jitter":"center","max_bounces":4,)json"
+               R"json("samples":1,"seed":1,"seed_rule":"pcg_hash(pixel*9781+sample*6271+1)","target":1,)json"
+               R"json("width":1920},"version":2,"view":"Standard-sRGB"})json";
+    if (profile == P::UnityUrp)
+        return R"json({"exposure_ev":0,"eye":"Mono","policy":"center1-ev0-v1","profile":"UnityUrp",)json"
+               R"json("sampler":{"algorithm":"urp-center","samples":1,"seed":null,"seed_state":"inapplicable"},)json"
+               R"json("scene":"mansion","settings":{"antialiasing":"None","gain":1,"hdr":true,"msaa":1,)json"
+               R"json("order":"gain,clamp01,sRGB,round8","passFormat":"R32G32B32A32_SFloat",)json"
+               R"json("postProcessing":false,"quality":"Ultra","renderScale":1,"volumePostExposure":0,)json"
+               R"json("volumeStack":"None"},"version":2,"view":"Standard-sRGB"})json";
+    return {};
+}
+
+LookSamplingResult compare_look_sampling(std::string_view reference, std::string_view destination)
+{
+    if (reference == look_sampling_policy(LookProfile::Blendity) &&
+        destination == look_sampling_policy(LookProfile::UnityUrp))
+        return LookSamplingResult::ControlsOnly;
+    return LookSamplingResult::Invalid;
+}
+
 bool valid_look(const LookCapture &c)
 {
     if (c.version != 1 || !known(c.profile) || !valid_camera(c) || !std::isfinite(c.exposure_ev))

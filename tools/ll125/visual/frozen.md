@@ -58,3 +58,52 @@ The latter reopens all originals into temporary output and returns the source di
 The collector writes diagnostic.json, never pair.json. Threshold violations are failures.
 Even zero error stays blocked. A raster seed is null and cannot enter the unsigned Look v1
 field or match the Path seed. Never assert a lock, hardware exception or human acceptance.
+
+## Native sampling replay for Mansion
+
+In trusted scratch, preserve the pilot directory and its 1126 gallery. Obtain the
+joined revision and both SHA-256 digests from the independent build and launcher
+records. Use absolute paths. From the repository root, Python alone can verify
+the raw inputs, project the controls and report native status `unverified`.
+
+```sh
+python -B tools/ll125/visual/look_proof.py "$pilot" "$gallery" \
+  --revision "$joined" --editor "$editor_sha" --unity "$unity_sha"
+```
+
+For the Hub's next authorized CPU build, compile the helper from the reviewed
+tree, record its revision and binary hash independently, then run the same
+command with the two extra options below. Use a trusted helper only. The hash
+checks identity, and cannot establish the origin of a binary or archive.
+On Windows, use the actual .exe filename for both the digest and --native.
+
+```sh
+clang++ -std=c++17 tools/ll125/visual/look_probe.cpp src/scene/ll125/ll125_look.cpp -o "$scratch/look_probe"
+python -B tools/ll125/visual/look_proof.py "$pilot" "$gallery" \
+  --revision "$joined" --editor "$editor_sha" --unity "$unity_sha" \
+  --native "$scratch/look_probe" --native-sha "$probe_sha"
+```
+
+Python reopens the transaction, images, applied camera and calibration card,
+recomputes the archived v1 or v2 report and checks the hashes again after replay.
+For each tick (0 and 66) it projects the validated sampler and the actual settings
+as sorted compact ASCII JSON. The helper receives a SHA-256 identifier for the
+evidence set and four lines in tick order, Path then URP. It compares each
+directed pair against the exact native allowlist and echoes the identifier
+and records on success. The identifier correlates responses. It is not a
+signature. Reject altered, stale, missing or additional lines. A nonzero exit
+means no usable proof. Recompute from originals before using any saved report.
+
+This policy is limited to the observed single-sample CPU Embree Path configuration
+and the unjittered Ultra URP floating-point pass with post-processing disabled.
+The applied camera matrices are verified against the fixture. A nonphysical
+camera supplies no measured physical lens. The proof never fabricates one.
+Other renderer settings require a separate policy and new evidence.
+
+Even `sampling-controls-only` leaves the result blocked. No locked pair is
+exported. Retain the independent material, override, landmark and scene probe
+requirements above. To establish temporal consumption, use a future capture with
+a visible time-dependent shader on both renderers, matched times and a negative
+control varying only the supplied clock. A global value, a changed wall or a
+moving editor clock alone cannot establish that the shader used it. Full Look
+validation, calibrated measurements, repeat and human review remain separate.

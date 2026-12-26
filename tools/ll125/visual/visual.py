@@ -142,7 +142,12 @@ def validate(m, scene, profile, eye, output):
 
 def compare(folder, scene, profile, eye):
     raw = (folder / "pair.json").read_bytes()
-    pair = json.loads(raw)
+    def unique(fields):
+        record = dict(fields)
+        require(len(record) == len(fields), "duplicate capture field")
+        return record
+
+    pair = json.loads(raw, object_pairs_hook=unique)
     require(all("sampler" not in entry and "seed_state" not in entry
                 for entry in (pair, pair["reference"], pair["destination"])),
             "diagnostic sampler cannot lock a v1 pair")

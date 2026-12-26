@@ -4,6 +4,7 @@
 #include <array>
 #include <cstdint>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace bl::ll125 {
@@ -42,6 +43,12 @@ enum class LookMismatch {
 };
 bool valid_look(const LookCapture &capture);
 LookMismatch compare_look(const LookCapture &a, const LookCapture &b);
+
+// V2 sampler evidence is separate from a complete v1 LookCapture. These records
+// are canonical JSON from the frozen pilot. A controls check never grants Match.
+enum class LookSamplingResult { Invalid, ControlsOnly };
+std::string_view look_sampling_policy(LookProfile profile);
+LookSamplingResult compare_look_sampling(std::string_view reference, std::string_view destination);
 
 enum class LookFeature {
     Indirect, AmbientOcclusion, ContactShadows, Reflections, Volumetrics, Sky,
