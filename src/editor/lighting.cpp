@@ -5,6 +5,7 @@
 #include "editor.h"
 #include "ll125/ll125_dirty.h"
 
+#include "../core/edit_epoch.h"
 #include "../core/core.h"
 #include "../core/jobs.h"
 #include "../core/view_perf.h"
@@ -243,16 +244,18 @@ bool Editor::wants_directions() const {
 }
 
 /* Round 455 (ADR 0119): the probes of every enabled Light Probe Group in an active object, in the world, in the scene's order. */
-std::vector<Vec3> Editor::probe_group_points() {
+std::vector<Vec3> Editor::probe_group_points(std::vector<std::pair<uint64_t, size_t>> *counts) {
   std::vector<Vec3> out;
   scene_->for_each([&](GameObject &g) {
     const LightProbeGroupComponent *pg = g.active_in_hierarchy() ? g.probe_group() : nullptr;
     if (!pg || !pg->enabled) return;
+    const size_t first = out.size();
     const Mat4 &w = g.world_matrix();
     for (const Vec3 &p : pg->positions) {
       const Vec3 q = w.point(p);
       if (finite_bits(q.x) && finite_bits(q.y) && finite_bits(q.z)) out.push_back(q);
     }
+    if (counts) counts->emplace_back(g.id, out.size() - first);
   });
   return out;
 }
@@ -360,6 +363,9 @@ void Editor::load_lighting_data() {
   light_volume_bakes_.clear();  // (round 398: the scene's, loaded below)
   reflection_probe_bakes_.clear(), reflection_probe_maps_.clear(), reflection_probe_bakes_dirty_ = false, reflection_probe_gen_++;  // (review 401: never the last scene's)
   light_volume_bakes_dirty_ = false;
+  linked_volumes_.clear();
+  linked_reflections_.clear();
+  linked_groups_.clear();
   probes_ = ProbeVolumeData{};
   probe_live_ready_ = false;
   probe_live_left_ = 0;
@@ -679,13 +685,28 @@ void Editor::bake_start(uint64_t probe_only) {
     settle_since_ = -1;  // suppress automatic retry after manual cancellation too
   }
   job->probe_box_ok = probe_volume_box(job->probe_box);
-  job->group_points = probe_group_points();  // (round 455, ADR 0119: hand-placed probes replace the grid)
+  job->group_points = probe_group_points(&job->group_counts);  // Count only points accepted by the bake.
   if (!job->group_points.empty() && job->probe_box_ok) Log::info("Generate Lighting: Light Probe Groups bake the probes; the Probe Volume component is ignored");
   job->probe_min_spacing = ls.probe_min_spacing, job->probe_max_spacing = ls.probe_max_spacing;
   job->indirect_samples = ls.indirect_samples, job->bounces = ls.bounces, job->indirect_intensity = ls.indirect_intensity;
   part(3);
   if (!probe_only) bake_gather_volumes(*job);
+  for (const auto &volume : job->volumes) {
+    auto *g = scene_->find(volume.id);
+    if (!g) continue;
+    if (auto start = artist126::probes::begin_light_volume_bake(*g, job->key))
+      job->volume_starts.emplace(volume.id, *start);
+  }
   bake_gather_reflection_probes(*job);
+  if (!job->probes.empty()) {
+    const uint64_t key = probe_only ? job->key : lightmap_scene_key(true);
+    for (const auto &probe : job->probes) {
+      auto *g = scene_->find(probe.id);
+      if (!g) continue;
+      if (auto start = artist126::probes::begin_reflection_capture(*g, key))
+        job->capture_starts.emplace(probe.id, *start);
+    }
+  }
   if (probe_only && job->probes.empty()) return refuse("Select an enabled native Reflection Probe.", "", "");
   part(4);
   last_bake_start_ms_ = start_t.ms();
@@ -725,11 +746,27 @@ void Editor::bake_job_run(BakeJob &j) {
     std::lock_guard<std::mutex> lock(j.mutex);
     j.status = text;
   };
+  auto capture_reflections = [&]() {
+    bake_reflection_probes_on_worker(j);
+    // Splat tails have no finite mesh extent for the far-plane compatibility check.
+    if (j.capture_starts.empty() || j.cancel.load() || !j.settings.splats.empty()) return;
+    AABB bounds;
+    for (const auto &object : j.objects)
+      if (object.mesh) bounds.add(object.mesh->bounds().transformed(object.model));
+    for (auto &[id, start] : j.capture_starts) {
+      start.geometry = bounds;
+      if (j.cancel.load()) return;
+      auto found = j.probe_bakes.find(id);
+      if (found == j.probe_bakes.end()) continue;
+      if (auto cube = artist126::probes::finish_reflection_capture(start, found->second))
+        j.captures.emplace(id, std::move(*cube));
+    }
+  };
   j.world_texture.finish(j.env);
   if (j.probe_only) {
     // A standalone refresh path traces one cube without mutating the current lightmaps.
     j.phase.store(3);
-    bake_reflection_probes_on_worker(j);
+    capture_reflections();
     j.ms = whole.ms();
     return;
   }
@@ -818,6 +855,7 @@ void Editor::bake_job_run(BakeJob &j) {
       if (j.cancel.load()) return;
       if (grouped) {
         probe_volume_from_points(pv.position, pv.sh, pv.baked, j.probe_volume);
+        j.group_samples = std::move(pv.sh);
         j.probe_volume.sky_in_sh = pv.sky_in_sh, j.probe_volume.has_baked_sky = pv.has_baked_sky, j.probe_volume.baked_sky = pv.baked_sky;
       }
       j.probe_volume.scene_key = j.key;  // (the last slice dilated the invalid probes)
@@ -832,9 +870,16 @@ void Editor::bake_job_run(BakeJob &j) {
   j.progress.store(-1.0f);
   bake_volumes_on_worker(j);  // (round 398: the Light Volumes Blendity bakes)
   if (j.cancel.load()) return;
+  for (const auto &[id, start] : j.volume_starts) {
+    if (j.cancel.load()) return;
+    auto found = j.volume_bakes.find(id);
+    if (found == j.volume_bakes.end()) continue;
+    if (auto proof = artist126::probes::finish_light_volume_bake(start, found->second))
+      j.volume_proofs.emplace(id, std::move(*proof));
+  }
   phase_done(2);
   j.phase.store(3);
-  bake_reflection_probes_on_worker(j);  // (round 401: the Reflection Probes, their six faces each)
+  capture_reflections();  // (round 401: the Reflection Probes, their six faces each)
   phase_done(3);
   if (!j.cancel.load() && !j.save_dir.empty()) {
     /* Written into a folder beside the scene's (<name>.baking) and moved over when the bake lands, so a save on the
@@ -880,6 +925,10 @@ void Editor::bake_clear() {
   reflection_probe_bakes_.clear(), reflection_probe_bakes_changed();  // (round 401)
   lighting_data_ = LightingData{};
   lighting_from_unity_ = false;  // (round 400)
+  linked_volumes_.clear();
+  linked_reflections_.clear();
+  linked_groups_.clear();
+  edit_epoch::bump();
   probes_ = ProbeVolumeData{};
   probe_live_ready_ = false;
   probe_live_left_ = 0;
@@ -1017,6 +1066,9 @@ void Editor::bake_job_land(BakeJob &j) {
         length(g->world_position() - found->second.capture_eye) < 1e-5f &&
         std::clamp(probe->resolution, 16, 512) == found->second.size &&
         std::max(0.01f, probe->near_clip) == found->second.capture_near && std::max(1.0f, probe->far_clip) == found->second.capture_far) {
+      linked_reflections_.erase(g->id);
+      linked_reflections_.merge(j.captures);
+      edit_epoch::bump();
       reflection_probe_bakes_[g->id] = std::move(found->second);
       land_reflection_probe_maps(j.probe_maps);
       lighting_gen_++;
@@ -1063,16 +1115,22 @@ void Editor::bake_job_land(BakeJob &j) {
     jobs_note_cancelled(kBakeJobKey);
     bake_status_ = "Lighting changed during bake. Previous lighting kept.";
   }
+  // A cancelled linked replacement must not publish even partially captured probes.
+  if (cancelled && linked_active_ && linked_scene_ == j.scene_ident) j.discard = true;
   if (j.discard || j.scene_ident != scene_ident_) {  // (Clear Baked Data, or another scene since: nothing of it lands - review 412)
     if (!j.saved_tmp.empty()) std::filesystem::remove_all(std::filesystem::u8path(j.saved_tmp), ec);
     baking_ = false;
     ui_.redraw = true;
     return;
   }
+  if (!cancelled) linked_reflections_ = std::move(j.captures);
   if (!j.probe_bakes.empty()) {
     for (auto &kv : j.probe_bakes) reflection_probe_bakes_[kv.first] = std::move(kv.second);
     land_reflection_probe_maps(j.probe_maps);
   }
+  // Cancelled local jobs may retain completed previews but never authorize replacement transfers.
+  if (!cancelled) linked_volumes_ = std::move(j.volume_proofs);
+  else for (const auto &entry : j.volume_bakes) linked_volumes_.erase(entry.first);
   bool volumes_changed = !j.volume_bakes.empty();
   for (auto &kv : j.volume_bakes) light_volume_bakes_[kv.first] = std::move(kv.second);
   if (!cancelled)
@@ -1096,6 +1154,23 @@ void Editor::bake_job_land(BakeJob &j) {
   lm_mesh_baked_.clear();
   for (size_t i = 0; i < j.objects.size(); i++)
     lm_mesh_baked_[j.objects[i].id] = i < j.mesh_hashes.size() ? j.mesh_hashes[i] : lightmap_mesh_hash(*j.objects[i].mesh);
+  linked_groups_.clear();
+  if (!j.group_samples.empty() && j.group_samples.size() == j.group_points.size()) {
+    size_t first = 0;
+    for (const auto &[id, count] : j.group_counts) {
+      if (count > j.group_points.size() - first) {
+        linked_groups_.clear();
+        break;
+      }
+      auto &data = linked_groups_[id];
+      data.scene_key = j.key;
+      data.positions.assign(j.group_points.begin() + first, j.group_points.begin() + first + count);
+      data.sh.assign(j.group_samples.begin() + first, j.group_samples.begin() + first + count);
+      first += count;
+    }
+    if (first != j.group_points.size()) linked_groups_.clear();
+  }
+  edit_epoch::bump();
   probes_ = std::move(j.probe_volume);
   probe_live_ready_ = false;
   probe_live_left_ = 0;
