@@ -383,11 +383,7 @@ public static class VGProbe {
 
  // Separate receipts never supply values to the original baseline.
  static class Evidence {
-  [Serializable] class Plan {
-   public string @case,revision,session,reconnectedSession;
-   public string[] phases;
-  }
-  static Plan plan;
+  static VGPlan plan;
   static string Env(string key)=>Environment.GetEnvironmentVariable("VG_"+key);
   static bool Offline=>name=="offline";
   public static bool Edit=>name=="wall"||Offline;
@@ -458,13 +454,8 @@ public static class VGProbe {
   }
   public static void Initialize(){
    if(Extra){
-    plan=JsonUtility.FromJson<Plan>(File.ReadAllText(FileAt("plan.json")));
-    string expected=Edit?"before reconnected refreshed":name=="effects"?"effects changed":
-      name=="legacy"?"legacy":"mansion enabled triggerOff primitiveOff meshOff disabled disabledReconnect restored";
-    Require(plan.@case==(Offline?"wall":name)&&string.Join(" ",plan.phases)==expected,"wrong plan");
-    Require(!string.IsNullOrEmpty(plan.session)&&!string.IsNullOrEmpty(plan.reconnectedSession)
-      &&plan.session!=plan.reconnectedSession,"session tokens");
-    Require(plan.revision==File.ReadAllText(Path.Combine(Project,".blendity-smoke-project")).Trim(),"revision");
+    plan=VGPlan.Parse(File.ReadAllText(FileAt("plan.json")),name,
+      File.ReadAllText(Path.Combine(Project,".blendity-smoke-project")).Trim());
    }
    Directory.CreateDirectory(Dir(""));
   }
@@ -726,5 +717,38 @@ public static class VGProbe {
    }else if(ready)Record("events","{\"events\":"+A(kinds.Select(Str))+",\"observed\":true}",raw.ToString());
    else Gap("No ready trigger callback for crossing",raw.ToString());
   }
+ }
+}
+
+// Keep the disposable plan reader independent of editor state for CPU protocol checks.
+public sealed class VGPlan {
+ public string session,reconnectedSession;
+ public string[] phases;
+
+ static bool Token(string value)=>value!=null&&value.Length==32&&
+  value.All(c=>(c>='0'&&c<='9')||(c>='a'&&c<='f'));
+
+ public static VGPlan Parse(string json,string launch,string revision){
+  var row=MiniJson.Parse(json,true) as Dictionary<string,object>;
+  string scenario=launch=="offline"?"wall":launch;
+  string expected;
+  switch(scenario){
+   case "controls":expected="mansion enabled triggerOff primitiveOff meshOff disabled disabledReconnect restored";break;
+   case "wall":expected="before reconnected refreshed";break;
+   case "legacy":expected="legacy";break;
+   case "effects":expected="effects changed";break;
+   default:throw new InvalidDataException("unknown Unity plan");
+  }
+  var phases=row.GetList("phases").Select(p=>p as string).ToArray();
+  if(row.GetString("case")!=scenario||!phases.SequenceEqual(expected.Split(' ')))
+   throw new InvalidDataException("wrong plan");
+  if(string.IsNullOrEmpty(revision)||row.GetString("revision")!=revision)
+   throw new InvalidDataException("revision");
+
+  string first=row.GetString("session",null),second=row.GetString("reconnectedSession",null);
+  bool restart=scenario=="controls"||scenario=="wall";
+  if(!Token(first)||(restart?(!Token(second)||first==second):second!=""))
+   throw new InvalidDataException("session tokens");
+  return new VGPlan{session=first,reconnectedSession=second,phases=phases};
  }
 }
