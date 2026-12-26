@@ -71,6 +71,17 @@ class Link {
   using Reserve = std::function<Stamp(artist126::transport::Key)>;
   void transport_scope(Reserve reserve);
   std::string enable_pairing();
+  void catalog_context(uint64_t change, const std::string &days);
+  struct Request {
+    uint64_t epoch = 0, owner = 0, event = 0;
+    std::string destination;
+  };
+  Request catalog(int client, const std::string &session, uint64_t change) const;
+  bool resolve(int client, const std::string &session, uint64_t generation, uint64_t change,
+               const Request &request, bool remove);
+  std::string root_scope(const std::string &project, const std::string &path,
+                         const std::string &scene, uint64_t generation) const;
+  bool record_roots(uint64_t generation, const std::vector<uint64_t> &ids, bool restore);
   void destination_policy(const std::string &policy);
   void texture_settings(const artist126::settings::Store &settings, uint64_t revision, bool readable);
   void revision_context(const std::string &storage, const std::string &project, const std::string &file,

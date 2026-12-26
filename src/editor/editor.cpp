@@ -2541,6 +2541,9 @@ void Editor::commit_undo() {
   }
   s.bytes += s.selection.capacity() * sizeof(uint64_t);
   s.label = pending_label_;
+  s.linked_scope.swap(linked_scope_);
+  s.linked_deletes.swap(linked_deletes_);
+  s.bytes += s.linked_deletes.capacity() * sizeof(uint64_t);
   s.edit_sel = std::move(edit_sel_before_);
   edit_sel_before_ = EditSelection{};
   // The layer edit owns its material changes. Cache misses and late worker results never change links.
@@ -2740,6 +2743,18 @@ void Editor::restore_state(UndoState s, std::vector<UndoState> &into, const char
   detach_material_assets(*cur.scene);  // (its .mat slots: its own values, whatever the restored state writes)
   cur.active = active_;
   cur.label = s.label;
+  cur.linked_scope = std::move(s.linked_scope);
+  cur.linked_deletes = std::move(s.linked_deletes);
+  if (livelink_ && !cur.linked_scope.empty() && !cur.linked_deletes.empty() &&
+      branch_gate_.state() == artist126::branch::State::Live && !collaboration_view_only() &&
+      cur.scene->path == s.scene->path && cur.linked_scope == livelink_->root_scope(
+          project_root_, cur.scene->path, livelink_workspace_.token, scene_ident_)) {
+    const bool restore = &into == &redo_;
+    std::vector<uint64_t> changed;
+    for (auto id : cur.linked_deletes)
+      if (bool(s.scene->find(id)) == restore && bool(cur.scene->find(id)) != restore) changed.push_back(id);
+    if (!changed.empty()) livelink_->record_roots(scene_ident_, changed, restore);
+  }
   cur.edit_sel = edit_selection();
   restore_texture_texts(s.textures, &cur.textures);
   restore_clip_texts(s.clips, &cur.clips);
@@ -2814,6 +2829,8 @@ void Editor::redo() {
 
 // A replacement can land before the previous scene's end-of-frame Undo commit.
 void Editor::reset_scene_history() {
+  linked_scope_.clear();
+  linked_deletes_.clear();
   volume_audio_.reset();
   applied_meshes_.clear();
   auto_colliders_.reset_document();
@@ -5053,6 +5070,24 @@ void Editor::delete_selected() {
   if (co && co->probe_group() && probe_group_delete(co, pts)) return;  // (round 455: a Light Probe Group's selected probes)
   auto list = selected_objects(true);
   if (list.empty()) return;
+  const auto scope = livelink_ ? livelink_->root_scope(project_root_, scene_->path, livelink_workspace_.token,
+                                                     scene_ident_) : std::string{};
+  if (!playing_ && !scope.empty() && (linked_scope_.empty() || scope == linked_scope_) &&
+      branch_gate_.state() == artist126::branch::State::Live && !collaboration_view_only()) {
+    // Match Scene::destroy's subtree semantics. Never recover the list by
+    // comparing snapshots, which also misses unsent and disconnected owners.
+    auto subtree = list;
+    std::vector<uint64_t> ids;
+    for (size_t i = 0; i < subtree.size(); ++i) {
+      const auto *g = subtree[i];
+      ids.push_back(g->id);
+      subtree.insert(subtree.end(), g->children.begin(), g->children.end());
+    }
+    if (livelink_->record_roots(scene_ident_, ids, false)) {
+      linked_scope_ = scope;
+      linked_deletes_.insert(linked_deletes_.end(), ids.begin(), ids.end());
+    }
+  }
   scene_->destroy(list);  // (round 433: in one pass - 50,000 deleted one by one had been quadratic)
   finish_object_change("Delete", {});
 }

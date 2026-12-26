@@ -24,6 +24,7 @@ struct Peer {
   std::set<uint64_t> removed;
   bool inventory_due = true;
   uint64_t restore_owner = 0;
+  bool replay_due = false;
 
   bool accepts(const ll125::Binding &active) const {
     return identity::valid_scope(scope) && scope.scene == active.scene && ll125::matches(binding, active);
@@ -41,10 +42,12 @@ struct Peer {
     return w.end().out;
   }
 
-  std::string inventory(const std::string &policy, uint64_t revision, const std::set<uint64_t> &ids) const {
-    if (!revision || ids.count(0) || !accepts(binding)) return {};
+  std::string inventory(const std::string &policy, uint64_t revision, const std::set<uint64_t> &ids, int days = 7) const {
+    if (days < 0 || !revision || ids.count(0) || !accepts(binding) ||
+        (!ids.empty() && *ids.rbegin() > 9007199254740991ULL)) return {};
     JsonWriter w;
     header(w, "inventory126", policy);
+    w.key("catalog126").integer(1).key("retention_days").integer(days);
     w.key("revision").str(std::to_string(revision)).key("objects").arr();
     for (auto id : ids) w.str(std::to_string(id));
     return w.end().end().out;
