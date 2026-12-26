@@ -102,3 +102,58 @@ missing render or timing observations as unavailable. Candidate-only
 previews or profiles absent from the baseline get an unsupported row.
 Report a recorded package inventory and verified source pins even when
 live evidence is blocked.
+
+## Candidate observation streams (schema v1)
+
+Give each trial one positive integer run ID for its project, branch and
+scene. Assign one numeric alias to each persistent object and component
+tuple for the entire trial. Keep the alias map out of the trace. Increment
+the destination's connection epoch on reconnect. The first input in the new
+epoch ends the old epoch for that trial and destination. The sender, receiver and
+frame observer carry the same run, destination, epoch, alias and logical
+edit number in their diagnostic context. Decode the negotiated revision
+losslessly as a positive uint64. Use the same host monotonic nanosecond
+clock and verify the clock origin when combining runtimes.
+
+Write each producer's observations to a separate UTF-8 JSONL file. Serialize
+one dictionary from `a126_baseline_trace.stamp(...)` per line. The observer
+can supply `ns` from its native clock or use the Python monotonic default.
+
+| Producer event | Stage and revision |
+| --- | --- |
+| Input accepted by the edit driver | `input`, initial revision |
+| Complex drag released | `release`, final revision |
+| Preview or exact payload sent | `preview_transfer` or `transfer`, respectively; record the payload bytes once |
+| Destination commits the observed native revision | `preview_applied` or `applied` |
+| First correct displayed frame verified against the expected revision and fixture | `preview_rendered` or `rendered` |
+
+Use the initial revision on all preview stages and the final revision on
+release and all exact stages. A revision advance is permitted after a
+preview. A complex preview must be sent by release. Its verified frame can
+follow release and must precede the exact apply. Once a newer preview or exact revision applies, credit only
+frames matching that applied revision, edit and phase. Keep only completed edits
+in the observation streams. Report cancellations, interruptions and misses
+in the run manifest so they remain visible when aggregating completed rows.
+
+~~~powershell
+py -3 -B tools/artist126/metrics/a126_baseline_trace.py sender.jsonl receiver.jsonl frames.jsonl
+py -3 -B -m unittest discover -s tests/artist126/baseline -p test_baseline_trace.py -v
+~~~
+
+The merged rows give input-to-first-correct-frame and input-to-exact-frame
+durations as `first_ns` and `final_ns`. A completed preview also has
+`preview_ns`. A complex edit reports `after_release_ns` from release to its
+exact frame. `bytes` sums the exact and optional preview payloads. Invalid,
+incomplete or stale observations give a nonzero status and an error with
+no input path or event content. Keep the historical 1.2.5 capture with its
+original tools under `tools/ll125/metrics`.
+
+The process-boundary fixture transfers disposable bytes and verifies the
+merge using scripted observations. A successful merge establishes event
+consistency. Native callbacks, frame comparisons and the approved
+receiver timing matrix still require the coordinated scratch runs above.
+
+When timestamps tie, the merger orders events by epoch, then edit number,
+then stage within the edit. Allocate increasing edit numbers in input order.
+A tie gives a deterministic result but cannot establish the actual order of
+two callbacks. Keep a higher-resolution capture if that distinction matters.
