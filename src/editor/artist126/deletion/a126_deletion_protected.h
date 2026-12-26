@@ -50,6 +50,8 @@ class DestinationLedger {
   std::optional<Prompt> pending(const Key &key, uint64_t current_source_revision) const;
   bool linked(const Key &key) const;
   std::string save() const;
+  // Default-construct when a legacy project has no checkpoint.
+  // A malformed checkpoint, including a zero-byte file, leaves existing records intact.
   bool load(std::string_view checkpoint);
 
  private:

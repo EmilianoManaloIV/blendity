@@ -1,11 +1,26 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "../../test_common.h"
+#include "../../../src/editor/artist126/deletion/a126_deletion_clip.h"
 #include "../../../src/editor/artist126/deletion/a126_deletion_source.h"
 
 using namespace bl::artist126::deletion;
 
 void test_a126_deletion_source()
 {
+  test("Source deletion cancels pending clips that animate the deleted object", [] {
+    struct Target {
+      uint64_t id;
+    };
+    struct Job {
+      uint64_t root;
+      std::vector<Target> targets;
+    };
+    const Job parent_animation{7, {{9}, {11}}};
+    const Job unrelated_animation{13, {{15}}};
+    CHECK(clip_references(parent_animation, 7));
+    CHECK(clip_references(parent_animation, 9));
+    CHECK(!clip_references(unrelated_animation, 9));
+  });
   test("Live Link retires a staircase and rejects late jobs after restart", [] {
     const Key stairs{"project", "main", "room", "unity1", "stairs"};
     const Key door{"project", "main", "room", "unity1", "door"};
@@ -56,6 +71,10 @@ void test_a126_deletion_source()
     SourceLedger reopened;
     CHECK(reopened.load(durable));
     CHECK(!reopened.load(durable.substr(0, durable.size() - 4)));
+    // Treat a zero-byte checkpoint as damaged to keep the tombstone blocking late updates.
+    CHECK(!reopened.load({}));
+    CHECK(reopened.save() == durable);
+    CHECK(reopened.apply(stairs, 43, SourceOp::live, committed, inventory, commit) == Result::stale);
     CHECK(!reopened.allows_work(stairs, 42, true));
     CHECK(reopened.apply(stairs, 44, SourceOp::remove, committed, inventory, commit) == Result::stale);
     CHECK(reopened.apply(stairs, 45, SourceOp::live, committed, inventory, commit) ==
@@ -75,7 +94,6 @@ void test_a126_deletion_source()
     const Authority committed{true, true, true};
     const SourceCommit save = [](auto, const auto &) { return true; };
     SourceLedger source;
-    CHECK(source.load({}));
     CHECK(source.apply(stairs, 43, SourceOp::live, committed, {}, save) == Result::applied);
     CHECK(source.apply(door, 19, SourceOp::live, committed, {}, save) == Result::applied);
 

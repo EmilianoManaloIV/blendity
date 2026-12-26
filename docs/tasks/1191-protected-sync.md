@@ -31,7 +31,7 @@ Use a126_deletion_protected.h and .cpp with a126_deletion_protected.cpp tests. C
 
 ## Risks and edge cases
 
-Check stale inputs, re-entry, missing resources, persistence, Undo and compatibility where applicable. Never substitute simulated output for a real transfer.
+Reject zero-byte checkpoint data. Start a fresh ledger only for a verified absent legacy record. Check stale inputs, re-entry, missing resources, persistence, Undo and compatibility where applicable. Never substitute simulated output for a real transfer.
 
 ## Documentation to update
 

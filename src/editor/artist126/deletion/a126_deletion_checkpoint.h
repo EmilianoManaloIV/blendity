@@ -50,7 +50,6 @@ inline std::vector<std::string_view> split_row(std::string_view row)
 template<typename ReadRow>
 bool read_checkpoint(std::string_view bytes, std::string_view header, const ReadRow &read)
 {
-  if (bytes.empty()) return true;
   if (bytes.substr(0, header.size()) != header) return false;
   bytes.remove_prefix(header.size());
   while (bytes != "END\n") {

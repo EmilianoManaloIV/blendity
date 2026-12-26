@@ -52,7 +52,8 @@ class SourceLedger {
                const std::vector<Part> &inventory, const SourceCommit &commit);
   bool allows_work(const Key &key, uint64_t revision, bool unpaused) const;
   std::string save() const;
-  // Empty input initializes an older project. Malformed input leaves the current checkpoint intact.
+  // Default-construct when a legacy project has no checkpoint.
+  // A malformed checkpoint, including a zero-byte file, leaves existing records intact.
   bool load(std::string_view checkpoint);
 
  private:

@@ -7,3 +7,7 @@
 - Automatic restore requests recreation once for each proven local removal.
 
 **Checked:** Focused rejection, confirmation, offline observation and replay fixtures. Joined destination checks are pending.
+
+<!-- README -->
+after: MikuMikuDance characters; **Live Link** to Blender, Unity, Godot and Unreal.
+  Projects can also ask before deleting the source or restore a missing copy automatically (round 1192).

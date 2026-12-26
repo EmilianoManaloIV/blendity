@@ -11,3 +11,7 @@
 <!-- docs/USABILITY.md -->
 after: | Live output, shared edits and Git publication have different destinations.
 | A local deletion needs a destination-specific choice. | Protected Sync offers Restore or Unlink for the affected destination. Closed scenes and incomplete updates leave links alone (round 1191). |
+
+<!-- README -->
+after: MikuMikuDance characters; **Live Link** to Blender, Unity, Godot and Unreal.
+  Protected Sync lets you restore a deleted copy or unlink it in one destination (round 1191).

@@ -54,6 +54,9 @@ void test_a126_deletion_protected()
           Result::applied);
     CHECK(effects.back() == Effect::unlink_destination);
     CHECK(reopened.load(durable));
+    // Keep the unlink when an existing checkpoint cannot be read.
+    CHECK(!reopened.load({}));
+    CHECK(reopened.save() == durable);
     CHECK(!reopened.linked(godot));
     CHECK(reopened.linked(unity));
     CHECK(reopened.observe_removal(godot, evidence, Policy::protected_sync, commit) == Result::stale);

@@ -27,11 +27,11 @@ Plan 035 covers source deletion. Coordinate with 005 Revision rules, 033 Asset c
 
 ## Tests and checks to run
 
-Use a126_deletion_source.h and .cpp with a126_deletion_source.cpp tests. Check staircase retirement and queued results at revisions 43, 44 and Undo 45 across reload, branch pause and ambiguous ownership. Reject duplicate native IDs before removal or explicit restoration. Follow ADR 0055 for compatibility. Add focused tests and run applicable checks on isolated data. Verify the relevant group and editor on the joined Windows and Linux builds and run affected stress checks. Reserve cross-application and GPU tests with the hub.
+Use a126_deletion_source.h and .cpp with a126_deletion_source.cpp tests. Check staircase retirement and queued results at revisions 43, 44 and Undo 45 across reload, branch pause and ambiguous ownership. Use a126_deletion_clip.h to cancel a pending, deferred or active clip when any captured target is retired. Reject duplicate native IDs before removal or explicit restoration. Follow ADR 0055 for compatibility. Add focused tests and run applicable checks on isolated data. Verify the relevant group and editor on the joined Windows and Linux builds and run affected stress checks. Reserve cross-application and GPU tests with the hub.
 
 ## Risks and edge cases
 
-Check stale inputs, re-entry, missing resources, persistence, Undo and compatibility where applicable. Never substitute simulated output for a real transfer.
+Reject zero-byte checkpoint data. Start a fresh ledger only for a verified absent legacy record. Check stale inputs, re-entry, missing resources, persistence, Undo and compatibility where applicable. Never substitute simulated output for a real transfer.
 
 ## Documentation to update
 
