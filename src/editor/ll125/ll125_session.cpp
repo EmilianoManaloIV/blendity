@@ -94,6 +94,14 @@ const Binding *Sessions::binding(int client) const {
   return it == peers_.end() || it->second.binding.session.empty() ? nullptr : &it->second.binding;
 }
 
+// Retain unrelated lighting, collision and legacy offers on an unpaired connection.
+void Sessions::legacy_project(int client) {
+  auto it = peers_.find(client);
+  if (it == peers_.end()) return;
+  for (auto feature : {"geometry126", "texture126", "material126", "recovery126"})
+    it->second.offer.features.erase(feature);
+}
+
 bool Sessions::allows(int client, const Binding &active, const std::string &feature, int version) const {
   auto it = peers_.find(client);
   if (it == peers_.end()) return false;

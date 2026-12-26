@@ -66,9 +66,12 @@ class Link {
     uint64_t revision = 0;
     std::string preview, final;
     std::function<bool()> current;
+    bool exact_only = false;  // Shared maps use a local ordering ticket, never a fabricated owner.
   };
   using Reserve = std::function<Stamp(artist126::transport::Key)>;
   void transport_scope(Reserve reserve);
+  std::string enable_pairing();
+  void destination_policy(const std::string &policy);
   void texture_settings(const artist126::settings::Store &settings, uint64_t revision, bool readable);
   void revision_context(const std::string &storage, const std::string &project, const std::string &file,
                         const std::string &scene, uint64_t generation);
@@ -100,7 +103,9 @@ class Link {
   void material_policy_changed();
   bool material_prompt(const std::string &id, artist126::material::EffectRevision &shown, int answer = 0);
   ll125::Sessions &sessions();
-  bool recovery_ready(int client, uint64_t generation, const std::string &scene) const;
+  bool recovery_ready(int client, uint64_t generation, const std::string &scene,
+                      const std::string &project, const std::string &branch) const;
+  bool restore_linked(int client, const std::string &session, uint64_t generation, uint64_t owner);
   void note_surface_paint(const std::string &asset, double now_s);
 
   /* Round 398: the scene's Light Volume bakes (Blendity's, by object id) and their generation - a new number when they
