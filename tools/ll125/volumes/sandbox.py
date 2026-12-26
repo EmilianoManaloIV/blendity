@@ -76,7 +76,8 @@ def stage(base, revision, inputs, stairs):
     write(unity/".blendity-smoke-project", revision)
     modules = "ai animation assetbundle audio imageconversion imgui jsonserialize particlesystem physics terrain terrainphysics ui uielements unitywebrequest video xr"
     write(unity/"Packages/manifest.json", dict(dependencies={
-        "com.unity.modules."+x: "1.0.0" for x in modules.split()}))
+        **{"com.unity.modules."+x: "1.0.0" for x in modules.split()},
+        "com.unity.test-framework": "1.1.33"}))
     write(unity/"ProjectSettings/ProjectVersion.txt", "m_EditorVersion: 2022.3.22f1\n")
     shutil.copytree(ROOT/"bridges/unity"/package, unity/"Packages"/package)
     (unity/"Assets/Editor").mkdir(parents=True)
