@@ -35,12 +35,26 @@ namespace Blendity.LiveLink
         static IAsyncResult pendingResult;
         static double pendingDeadline;
         static int pendingPort;
+        static int resumePort;
+        static bool Paused { get { return EditorApplication.isPlayingOrWillChangePlaymode || Application.isPlaying; } }
         static string pendingScene = "";
 
         public static LiveLinkApplier Applier { get; private set; }
         public static string Status = "Not connected";
         public static int Messages;
         public static bool Connected { get { return client != null; } }
+        internal static bool Drained(LiveLinkApplier owner)
+        {
+            try
+            {
+                return Connected && owner == Applier && stream != null && stream.PendingBytes == 0 &&
+                    client.Connected && !client.Client.Poll(0, SelectMode.SelectRead) &&
+                    !client.Client.Poll(0, SelectMode.SelectError);
+            }
+            catch (SocketException) { return false; }
+            catch (ObjectDisposedException) { return false; }
+        }
+
         public static bool Busy { get { return client != null || pending != null; } }
 
         public static bool AutoConnect
@@ -59,6 +73,13 @@ namespace Blendity.LiveLink
         {
             AssemblyReloadEvents.beforeAssemblyReload += BeforeReload;
             EditorApplication.update += Watch;
+            ObjectChangeEvents.changesPublished += OnChanges;
+            EditorApplication.playModeStateChanged += state =>
+            {
+                if (state == PlayModeStateChange.ExitingEditMode && Busy)
+                    Suspend("Live Link paused during Play");
+            };
+            EditorSceneManager.activeSceneChangedInEditMode += (oldScene, newScene) => SceneChanged();
             EditorApplication.quitting += () => Disconnect();
             EditorSceneManager.sceneSaving += (scene, path) => Applier?.FlushMeshAssets();
             EditorSceneManager.sceneOpened += (scene, mode) => SceneChanged();
@@ -67,7 +88,7 @@ namespace Blendity.LiveLink
             if (port == 0)
                 return;
             SessionState.EraseInt(ReconnectKey);
-            EditorApplication.delayCall += () => Connect(port);
+            resumePort = port;
         }
 
         /// <summary>Another scene opened (task 0295): the linked objects went with the old one, so the link starts again and
@@ -76,21 +97,33 @@ namespace Blendity.LiveLink
         {
             if (!Busy)
                 return;
-            Disconnect("The scene changed - connecting again");
+            Suspend("The scene changed - connecting again");
             nextWatch = 0;  // (the poll reconnects at once, not in 2 s)
+        }
+
+        static void Suspend(string reason)
+        {
+            Disconnect(reason);
+            resumePort = pendingPort;
         }
 
         static void BeforeReload()
         {
-            if (client == null)
-                return;
-            SessionState.SetInt(ReconnectKey, ((System.Net.IPEndPoint)client.Client.RemoteEndPoint).Port);
+            int port = Busy ? pendingPort : resumePort;
+            if (port == 0 || Held) return;
+            SessionState.SetInt(ReconnectKey, port);
             Disconnect("Reconnecting after the reload");
         }
 
         /// <summary>Every 2 s while not connected: Blendity found through its discovery file (or the typed port).</summary>
         static void Watch()
         {
+            if (Paused) return;
+            if (resumePort != 0 && !Held)
+            {
+                Connect(resumePort);
+                return;
+            }
             if (pending != null)
             {
                 FinishPending();
@@ -123,6 +156,7 @@ namespace Blendity.LiveLink
         /// <summary>Starts connecting to `port`; the Editor's updates finish it (a refused port never holds the Editor).</summary>
         public static bool Connect(int port, string scene = "")
         {
+            if (Paused) { Status = "Exit Play mode to connect"; return false; }
             Disconnect(Status);
             if (port < 1 || port > 65535)
             {
@@ -153,18 +187,27 @@ namespace Blendity.LiveLink
             if (!pendingResult.IsCompleted && EditorApplication.timeSinceStartup < pendingDeadline)
                 return;
             var c = pending;
+            bool opened = false;
             pending = null;
             try
             {
                 if (!pendingResult.IsCompleted)
                     throw new SocketException((int)SocketError.TimedOut);
                 c.EndConnect(pendingResult);
-                var hello = LiveLinkDiscovery.Hello("Unity " + Application.unityVersion);
+                opened = true;
+                c.SendTimeout = 20;
+                Applier = new LiveLinkApplier();
+                var hello = Applier.Hello();
                 c.GetStream().Write(hello, 0, hello.Length);
             }
-            catch (Exception)
+            catch (Exception error)
             {
                 c.Close();
+                if (opened)
+                {
+                    Disconnect("Unity receiver failed to start. " + error.Message);
+                    return;
+                }
                 Status = AutoConnect ? "Waiting for Blendity... (port " + pendingPort + " not answering)"
                                      : "Couldn't connect to 127.0.0.1:" + pendingPort + ". Start Live Link in Blendity first.";
                 return;
@@ -178,7 +221,6 @@ namespace Blendity.LiveLink
             client.NoDelay = true;
             net = client.GetStream();
             stream = new LiveLinkStream();
-            Applier = new LiveLinkApplier();
             Messages = 0;
             Held = false;
             Status = scene.Length > 0 ? "Connected to Blendity (" + scene + ")" : "Connected to 127.0.0.1:" + port;
@@ -189,6 +231,7 @@ namespace Blendity.LiveLink
         public static void Disconnect(string why = "Not connected")
         {
             EditorApplication.update -= Tick;
+            resumePort = 0;
             if (client != null)
                 client.Close();
             if (pending != null)
@@ -197,8 +240,16 @@ namespace Blendity.LiveLink
             pending = null;
             net = null;
             Status = why;
-            Applier?.DisconnectVolumes();
-            Applier?.FlushMeshAssets();
+            stream = null;
+            var previous = Applier;
+            Applier = null;
+            if (previous == null) return;
+            try { previous.CloseReceiver(); }
+            finally
+            {
+                try { previous.DisconnectVolumes(); }
+                finally { previous.FlushMeshAssets(); }
+            }
         }
 
         /// <summary>Disconnect pressed: no auto-connect until Connect.</summary>
@@ -208,12 +259,67 @@ namespace Blendity.LiveLink
             Held = true;
         }
 
+        static void OnChanges(ref ObjectChangeEventStream changes)
+        {
+            if (Applier == null) return;
+            for (int i = 0; i < changes.length; i++)
+                if (changes.GetEventType(i) == ObjectChangeKind.DestroyGameObjectHierarchy)
+                {
+                    changes.GetDestroyGameObjectHierarchyEvent(i, out var change);
+#if UNITY_6000_5_OR_NEWER
+                    Applier.ObserveDestruction(change.entityId);
+#else
+                    Applier.ObserveDestruction(change.instanceId);
+#endif
+                }
+        }
+
+        internal static bool SendCatalog(LiveLinkApplier owner, string line) => Send(owner, line, true);
+
+        // Called by editor modules only. Keep submissions on the owning live socket.
+        public static bool SendExtension(LiveLinkApplier owner, string line) => Send(owner, line, false);
+
+        static bool Send(LiveLinkApplier owner, string line, bool catalog)
+        {
+            if (!Connected || Paused || owner == null || owner != Applier || !owner.Bound ||
+                owner.Pipeline != LiveLinkApplier.CurrentPipeline() || string.IsNullOrEmpty(line) ||
+                line.Length >= 4096 || line.Contains("\n") || line.Contains("\r")) return false;
+            try
+            {
+                var json = MiniJson.Parse(line, true) as System.Collections.Generic.Dictionary<string, object>;
+                if (!owner.Matches(json) || (catalog ? json.GetString("t") != "catalog126" :
+                    !json.GetString("t").StartsWith("ll125_", StringComparison.Ordinal))
+                    || json.ContainsKey("bin")) return false;
+                var bytes = System.Text.Encoding.UTF8.GetBytes(line + "\n");
+                if (bytes.Length > 4096) return false;
+                net.Write(bytes, 0, bytes.Length);
+                return true;
+            }
+            catch (System.IO.IOException)
+            {
+                Disconnect("Submission interrupted. Reconnect to refresh the session.");
+                return false;
+            }
+            catch (FormatException) { return false; }
+            catch (OverflowException) { return false; }
+        }
+
         static void Tick()
         {
             if (client == null)
                 return;
             try
             {
+                if (Paused || Applier.Pipeline != LiveLinkApplier.CurrentPipeline())
+                {
+                    Suspend("Play or render pipeline changed. Waiting to resync.");
+                    return;
+                }
+                if (Applier.NeedsSnapshot())
+                {
+                    Suspend("Restoring missing linked objects from Blendity.");
+                    return;
+                }
                 Pump();
             }
             catch (Exception e)
@@ -229,13 +335,13 @@ namespace Blendity.LiveLink
         {
             Applier.ExpireVolumes(EditorApplication.timeSinceStartup);
             PumpMessages();
-            Applier.Settle();
+            Applier?.Settle();
         }
 
         static void PumpMessages()
         {
             var clock = Stopwatch.StartNew();
-            while (clock.Elapsed.TotalMilliseconds < BudgetMs)
+            while (Connected && !Paused && clock.Elapsed.TotalMilliseconds < BudgetMs)
             {
                 var m = stream.Next();
                 if (m != null)

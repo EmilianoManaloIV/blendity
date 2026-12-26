@@ -1,9 +1,16 @@
 # Blendity Live Link for Unity
 
+[First sync, lighting presets, recovery and downgrade](../../docs/guides/live-link-125.md#unity)
+
 A Unity Editor package that keeps GameObjects in the open scene in step with the scene open in Blendity, as you work
 (task 0174; the protocol is [docs/LIVELINK.md](../../docs/LIVELINK.md)). One way: Blendity is the source.
 
 ## Install
+
+In Blendity, open **Window > Live Link > Preview Bridge Changes** and choose the destination
+to inspect versions and file changes before installing. To check the connection afterwards,
+enter `livelink peer unity` in the Blendity console. Verify a lamp move in the destination.
+**Reconnect all** interrupts the other bridges too.
 
 Unity 2022.3 LTS or newer.
 
@@ -39,6 +46,25 @@ again to update it. Clearing baked lighting in Blendity removes the linked assig
 This transfers the colour pages of a completed Blendity bake to matching static base meshes.
 Use pages up to 2048 x 2048 and a Unity scene with no bake or non-directional lightmaps.
 A directional Unity bake or another lightmap on the same renderer takes precedence.
+
+For automatic replacement, open **Window > Blendity Live Link** and enable **Override Unity
+Lightmaps**. This defaults to off and is stored locally for the saved scene in this project.
+Open only that scene, exit Play mode and finish any Unity bake first. Enabling the option
+does not change existing lighting until a valid Blendity bake arrives. Reconnecting can
+also send the current bake. Live Link updates linked mesh UV2 and lightmap assignments.
+Unity lighting data or directional maps can require detaching baked lighting for the
+whole scene, including unlinked objects. Keep a backup or use the scene copy command first.
+Unity lighting files remain on disk. Save the scene to keep the import. Turning the toggle
+off protects future Unity assignments and does not undo an import.
+
+To work in a separate copy, disconnect Live Link, save the scene and close any additive scenes.
+Choose **Tools > Blendity > Use Blendity Lighting in Scene Copy** in Built-in or URP.
+The new scene drops Unity baked lighting for all objects, including unlinked ones. Existing
+linked lights resume following Blendity. Reconnect, check the applied page in the Console
+and save the copy. Its linked meshes acquire separate asset IDs on sync. The source scene
+and its Unity lighting assets remain available. Local light edits are protected. After
+changing a light, regenerate lighting in Blendity to update baked pixels.
+
 The bridge refuses an occupied page filename if its contents differ. Move that file and reconnect.
 
 For a linked light whose direct contribution is in the bake, the editor uses Unity's
@@ -151,3 +177,11 @@ For automation, feed the usual lines through LiveLinkStream and LiveLinkApplier.
 After a complete update, check HasVolumePreview and call PersistVolumeGroups()
 in Edit Mode before saving. Inspect GetBindingStatus(effectId) on the group for
 the local binding state. Play Mode changes are temporary.
+
+### Blockout texture sections
+
+Select sibling Blockouts and use **Mesh → Group Blockouts**. With the section selected, choose **Mesh → Bake Blockout to Mesh**, then **GameObject → Bake Textures…**. Each baked child gets its own texture set. The queue runs one child at a time. Grouping keeps the geometry separate.
+
+Set the texture scale for each material slot on the Blockout parent. Zero inherits the shared scale. More specific piece and face settings take precedence. Live Link carries texture coordinates, tiling and offsets for supported materials. Bake procedural shading to image textures before transfer. Different Unity shaders or lighting can still change the result. Locally replaced materials remain in place.
+
+Update both the editor and the Unity package and resync to hide trigger helper meshes. Removing collision leaves the helper invisible. Ordinary rendered meshes retain their visibility.

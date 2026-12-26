@@ -205,7 +205,7 @@ void register_builtin_components() {
   reg<BlockoutPiece>("Mesh", "A shape that adds to the Blockout above it or cuts from it (a door, a window). It has no mesh of its own: the\n"
                              "Blockout's mesh is its result.",
                      "a Boolean object (Union / Difference) or a ProBuilder shape in a CSG blockout");
-  reg<BlockoutLeaf>("Mesh", "A part of a door or window, made and kept by the editor under it: a door's leaf (a mesh, a collider, its pivot at the hinge: Open Amount or the Rotate tool swings it\n"
+  reg<BlockoutLeaf>("Mesh", "A part of a door or window, made and kept by the editor under it: a door's leaf (a mesh with optional physics, its pivot at the hinge: Open Amount or the Rotate tool swings it\n"
                             "without building the Blockout again), or the opening's Frame or Glass. Its shape follows the opening's numbers; the modifiers on it are yours and stay.",
                     "a door prefab's leaf, turned about its hinge by an Animator");
   reg<BlockoutBaked>("Mesh", "What Bake to Mesh leaves on a Blockout turned into a plain mesh: its settings, so Unbake can bring the Blockout back from the pieces under\n"
@@ -2503,6 +2503,14 @@ void ColliderComponent::reflect(Reflector &r) {
   r.enumeration("Shape", shape, kShapes, 5);
   if (!r.inspector()) r.field("Prior Shape", prior_shape);
   r.help("Box, Sphere and Capsule are what engines collide fastest; Convex the mesh's hull; Mesh its triangles (still objects only - a moving one takes its hull).");
+  static const char *const timings[] = {"Adaptive", "Continuous", "Manual"};
+  r.enumeration("Collision Timing", collision_timing, timings, 3);
+  r.help("Choose when to update this collider during edits.");
+  if (!r.inspector()) {
+    r.field("Fitted Shape", fitted_shape);
+    r.field("Fitted Center", fitted_center);
+    r.field("Fitted Dimensions", fitted_dimensions);
+  }
   const int dimensions = !r.inspector() && shape == 4 && prior_shape >= 0 ? prior_shape : shape;
   if (dimensions <= 2) r.field("Center", center);  // (Convex and Mesh are the mesh's own)
   if (dimensions == 0) r.field("Size", size);

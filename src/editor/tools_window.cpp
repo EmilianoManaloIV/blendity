@@ -86,6 +86,7 @@ void Editor::draw_tools_window(const Recti &r) {
   const int off = u.begin_scroll(sid, r, content_h);
   ui::Layout lay{{r.x + u.px(6), r.y, r.w - u.px(18), r.h}, r.y + u.px(6) - off};
   lay.row_h = u.row_h();
+  draw_modeling_toolbar(lay);
   GameObject *a = active_object();
   const bool mesh = a && a->get<MeshFilter>() && a->get<MeshFilter>()->mesh;
   const bool has_sel = !selection_.empty();
@@ -120,11 +121,7 @@ void Editor::draw_tools_window(const Recti &r) {
     Recti h = lay.row(u.row_h() + u.px(2));
     u.canvas.fill_rect({r.x, h.y, r.w, h.h}, u.theme.header);
     bool &open = foldouts_.emplace(std::string("tools_") + title, true).first->second;
-    const int a2 = u.font.line_height() - u.px(4);
-    u.draw_icon(open ? Icon::ArrowDown : Icon::ArrowRight, {h.x, h.y + (h.h - a2) / 2, a2, a2}, u.theme.text);
-    u.label({h.x + a2 + u.px(6), h.y, h.w, h.h}, title, u.theme.text_bright);
-    if (u.hovered(h) && u.in.pressed[0]) open = !open;
-    return open;
+    return u.foldout(h, title, open);
   };
   auto grid = [&](const std::vector<GridButton> &bs, int per) { button_grid(lay, bs, per); };
   if (section("Create", FocusCreate)) {
@@ -318,6 +315,13 @@ void Editor::draw_tools_window(const Recti &r) {
     if (u.button({row.x + u.px(4), row.y, row.w - u.px(8), row.h}, snap_origins_ ? "Snap to Object Origins (on)" : "Snap to Object Origins (off)", snap_origins_))
       snap_origins_ = !snap_origins_;
     u.tooltip("Other objects' origins are snap targets: the Move gizmo with V held, a modal G with Ctrl, and the drawing tools' points.");
+    auto target = [&](const char *label, bool &enabled) {
+      Recti item = lay.row(u.row_h() + u.px(2));
+      if (u.button(item, label, enabled)) enabled = !enabled;
+    };
+    target("Editor placement: vertices", snap_vertices_);
+    target("Editor placement: edges", snap_edges_);
+    target("Editor placement: face centres", snap_faces_);
   }
   content_h = lay.y + off - r.y + u.px(20);
   u.end_scroll();

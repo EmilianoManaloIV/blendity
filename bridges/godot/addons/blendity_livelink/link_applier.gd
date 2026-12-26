@@ -6,8 +6,17 @@
 extends RefCounted
 
 const Glb := preload("link_glb.gd")
+const ResourcePaths := preload("resource_paths.gd")
 const ROOT_NAME := "Blendity Live Link"
+const LOCAL_PROBE_BAKE := &"blendity_local_probe_bake"
 
+# GLB primitives omit empty slots. Persist the mapping and temporarily
+# unused local overrides on the instance, never on a shared mesh.
+const SURFACE_SLOTS := "blendity_surface_slots"
+const UNUSED_OVERRIDES := "blendity_unused_overrides"
+var mesh_assets = optional_module("mesh_assets")
+var static_owners := {}
+var managed_meshes := {}
 var volumes := preload("link_volumes.gd").new()
 var ac := preload("link_colliders.gd").new()
 var root: Node3D
@@ -20,6 +29,7 @@ var meshes := {}     # id -> Glb (for deforms)
 var topology := {}   # id -> "topology/verts" of its last mesh
 var materials := {}  # key -> StandardMaterial3D
 var textures := {}   # path -> Texture2D
+var texture_routes := {} # negotiated PNG key -> binding within this snapshot
 var tex_by_key := {} # (round 377) a texture key -> ImageTexture, from its PNG bytes
 var material_msgs := {}  # (round 377) a material key -> its last message (built again when its texture arrives)
 var skins := {}          # (round 378) a skinned mesh's id -> its joints' ids
@@ -33,12 +43,21 @@ var playing := false
 var counts := {}
 
 
+static func optional_module(module: String):
+	var path := "res://addons/blendity_livelink/%s.gd" % module
+	if not ResourceLoader.exists(path):
+		return null
+	var script := load(path) as Script
+	return script.new() if script != null and script.can_instantiate() else null
+
+
 func _init(parent: Node, owner: Node = null) -> void:
 	owner_node = owner
 	root = parent.get_node_or_null(ROOT_NAME)
 	if root == null:
 		root = Node3D.new()
 		root.name = ROOT_NAME
+		root.set_meta("blendity_link", true)
 		parent.add_child(root)
 		_own(root)
 	_adopt(root)
@@ -48,6 +67,16 @@ func _init(parent: Node, owner: Node = null) -> void:
 func _own(n: Node) -> void:
 	if owner_node != null and n != owner_node:
 		n.owner = owner_node
+
+
+func mark_local_probe_bake() -> void:
+	root.set_meta(LOCAL_PROBE_BAKE, true)
+
+
+static func local_probe_bake_status(link_root: Node) -> String:
+	if is_instance_valid(link_root) and is_same(link_root.get_meta(LOCAL_PROBE_BAKE, false), true):
+		return "Linked probe placements use Godot lighting. Bake or rebake LightmapGI locally after placement changes."
+	return ""
 
 
 ## Nodes of an earlier session (a saved scene): found again by their ids, updated by the next sync.
@@ -60,7 +89,7 @@ func _adopt(n: Node) -> void:
 		_adopt(c)
 
 
-func apply(j: Dictionary, bin: PackedByteArray) -> void:
+func apply(j: Dictionary, bin: PackedByteArray) -> bool:
 	var t := str(j.get("t", ""))
 	counts[t] = counts.get(t, 0) + 1
 	match t:
@@ -94,9 +123,9 @@ func apply(j: Dictionary, bin: PackedByteArray) -> void:
 		"delete":
 			_remove(int(j.get("id", 0)))
 		"mesh":
-			_on_mesh(j, bin)
+			return _on_mesh(j, bin)
 		"deform":
-			_on_deform(j, bin)
+			return _on_deform(j, bin)
 		"material":
 			_on_material(j)
 		"light":
@@ -123,6 +152,7 @@ func apply(j: Dictionary, bin: PackedByteArray) -> void:
 			_on_set(j)
 		"collider":
 			_on_collider(j)
+	return true
 
 
 ## After a batch of messages: the skins posed from their bones, once (review 378).
@@ -211,6 +241,10 @@ func _on_object(j: Dictionary) -> void:
 		kinds[id] = kind
 	if j.get("hasCollider") is bool and not j["hasCollider"]:
 		_retire_colliders(n, id)
+	if is_same(j.get("static"), true):
+		static_owners[id] = true
+	else:
+		static_owners.erase(id)
 	n.name = str(j.get("name", "Object")).validate_node_name()
 	n.visible = bool(j.get("active", true))
 	parents[id] = int(j.get("parent", 0))
@@ -238,7 +272,7 @@ func _reparent(id: int) -> void:
 		to = _alive(pid)
 		if to == null:
 			return  # (its parent comes later)
-	if n.get_parent() == to:
+	if to == n or n.is_ancestor_of(to) or n.get_parent() == to:
 		return
 	var keep := n.transform
 	n.get_parent().remove_child(n)
@@ -276,16 +310,21 @@ func _remove(id: int) -> void:
 	volumes.invalidate(id)
 	var n := _alive(id)
 	if n != null:
+		_retire_colliders(n, id)
+		_move_children(n, root, false)
 		for c in n.get_children():  # (children of a deleted parent wait at the root for their own delete)
 			if c.has_meta("blendity_id"):
 				var keep: Transform3D = c.transform
 				n.remove_child(c)
 				root.add_child(c)
+				_own_tree(c)
 				c.transform = keep
 				_check_collision_scale(c)
 		n.get_parent().remove_child(n)
 		n.free()
 	objects.erase(id)
+	static_owners.erase(id)
+	managed_meshes.erase(id)
 	kinds.erase(id)
 	parents.erase(id)
 	slots.erase(id)
@@ -298,51 +337,122 @@ func _remove(id: int) -> void:
 	collider_stale.erase(id)
 
 
-func _on_mesh(j: Dictionary, bin: PackedByteArray) -> void:
+static func _surface_slot(n: MeshInstance3D, index: int) -> int:
+	var mapping = n.get_meta(SURFACE_SLOTS, PackedInt32Array())
+	return mapping[index] if mapping is PackedInt32Array and index < mapping.size() else index
+
+
+static func _local_choices(n: MeshInstance3D) -> Dictionary:
+	var saved = n.get_meta(UNUSED_OVERRIDES, {})
+	var keep: Dictionary = saved.duplicate() if saved is Dictionary else {}
+	for index in n.get_surface_override_material_count():
+		var material := n.get_surface_override_material(index)
+		if material != null and not _managed_material(material):
+			keep[_surface_slot(n, index)] = material
+	return keep
+
+
+static func _restore_choices(n: MeshInstance3D, keep: Dictionary) -> void:
+	for index in n.get_surface_override_material_count():
+		var slot := _surface_slot(n, index)
+		if keep.get(slot) is Material:
+			n.set_surface_override_material(index, keep[slot])
+			keep.erase(slot)
+	if not keep.is_empty():
+		n.set_meta(UNUSED_OVERRIDES, keep)
+	elif n.has_meta(UNUSED_OVERRIDES):
+		n.remove_meta(UNUSED_OVERRIDES)
+
+
+func _replace_mesh(id: int, n: MeshInstance3D, fresh: ArrayMesh, mapping: PackedInt32Array) -> void:
+	var keep := _local_choices(n)
+	n.mesh = fresh
+	managed_meshes[id] = fresh
+	n.set_meta(SURFACE_SLOTS, mapping)
+	# Godot can retain old overrides by surface index after mesh assignment.
+	for index in n.get_surface_override_material_count():
+		n.set_surface_override_material(index, null)
+	_restore_choices(n, keep)
+	_assign_materials(id)
+
+
+func _on_mesh(j: Dictionary, bin: PackedByteArray, parsed: Glb = null) -> bool:
+	if not ac.integer(j.get("id"), 1, 9007199254740991):
+		return false
 	var id := int(j.get("id", 0))
 	var n := _alive(id)
 	if n == null or not (n is MeshInstance3D):
-		return  # (a mesh for an object already gone)
-	var g := Glb.new()
-	if not g.read(bin):
-		return
-	n.mesh = g.build(j.get("shapes", []))
+		return false  # (a mesh for an object already gone)
+	var g := parsed if parsed != null else Glb.new()
+	if parsed == null and not g.read(bin):
+		return false
+	var shapes = j.get("shapes", [])
+	var skin = j.get("skin", {})
+	if not shapes is Array or not skin is Dictionary or not skin.get("joints", []) is Array:
+		return false
+	if j.has("shapes") and shapes.size() != g.targets.size():
+		return false
+	if j.has("skin") and skin.get("joints", []).size() != g.inverse_binds.size():
+		return false
+	if j.has("verts"):
+		if not ac.integer(j.verts, 1, 2147483647):
+			return false
+		for surface in g.vertex_of:
+			for vertex in surface:
+				if vertex >= j.verts:
+					return false
+	var fresh: ArrayMesh
+	if mesh_assets != null and not g.static_key.is_empty() and shapes.is_empty() and not j.has("skin"):
+		fresh = mesh_assets.acquire(g, bin)
+	else:
+		fresh = g.build(shapes)
+	if fresh == null or fresh.get_surface_count() != g.slots.size():
+		return false
 	meshes[id] = g
 	topology[id] = "%s/%s" % [str(j.get("topology", 0)), str(j.get("verts", 0))]
-	_assign_materials(id)
-	_set_skin(id, n, g, j.get("skin", {}))
+	_replace_mesh(id, n, fresh, g.slots)
+	_set_skin(id, n, g, skin)
 	_apply_weights(id)
 	if collider_msgs.has(id):
 		_on_collider(collider_msgs[id])  # (round 380: a Convex or Mesh collider is the mesh's)
+	return true
 
 
-func _on_deform(j: Dictionary, bin: PackedByteArray) -> void:
+func _on_deform(j: Dictionary, bin: PackedByteArray) -> bool:
+	if not ac.integer(j.get("id"), 1, 9007199254740991):
+		return false
+	if j.has("verts") and (not ac.integer(j.verts, 1, 2147483647) or bin.size() != int(j.verts) * 12):
+		return false
 	var id := int(j.get("id", 0))
 	var n := _alive(id)
 	if n == null or not meshes.has(id):
-		return
+		return false
 	if topology.get(id, "") != "%s/%s" % [str(j.get("topology", 0)), str(j.get("verts", 0))]:
-		return  # (a newer mesh is on its way; a deform follows it)
+		return false  # (a newer mesh is on its way; a deform follows it)
 	if skins.has(id) or (n is MeshInstance3D and n.mesh != null and n.mesh.get_blend_shape_count() > 0):
-		return  # (round 378: it moves by its skin and shapes itself)
+		return false  # (round 378: it moves by its skin and shapes itself)
 	var g = meshes[id]
 	if not g.deform(bin):
-		return
-	n.mesh = g.build()
-	_assign_materials(id)
+		return false
+	_replace_mesh(id, n, g.build(), g.slots)
 	_collider_deformed(id)  # (review 380: a convex or trimesh shape made again once it stands still)
+	return true
 
 
 func _assign_materials(id: int) -> void:
 	var n := _alive(id)
-	if n == null or not (n is MeshInstance3D) or n.mesh == null or not slots.has(id):
+	if not n is MeshInstance3D:
+		return
+	if n.mesh == null or not slots.has(id):
+		_lod_materials(id)
 		return
 	var keys: PackedInt32Array = slots[id]
-	var g = meshes.get(id)
 	for s in n.mesh.get_surface_count():
-		var slot: int = g.slots[s] if g != null and s < g.slots.size() else s
+		var slot := _surface_slot(n, s)
 		var key := keys[clampi(slot, 0, keys.size() - 1)] if keys.size() > 0 else 0
-		n.set_surface_override_material(s, materials.get(key))
+		var old: Material = n.get_surface_override_material(s)
+		if old == null or _managed_material(old):
+			n.set_surface_override_material(s, materials.get(key))
 	_lod_materials(id)  # (round 380: its levels wear the same)
 
 
@@ -351,6 +461,7 @@ func _on_material(j: Dictionary) -> void:
 	var m: StandardMaterial3D = materials.get(key)
 	if m == null:
 		m = StandardMaterial3D.new()
+		m.set_meta("blendity_material", true)
 		materials[key] = m
 	m.resource_name = str(j.get("name", "Material"))
 	material_msgs[key] = j
@@ -366,7 +477,7 @@ func _on_material(j: Dictionary) -> void:
 	var strength := float(ext.get("KHR_materials_emissive_strength", {}).get("emissiveStrength", 1.0))
 	var emission := Color(float(e[0]), float(e[1]), float(e[2])).linear_to_srgb()
 	var maps: Dictionary = j.get("maps", {})
-	var emit_map := _texture(maps.get("Emission Map", {}))
+	var emit_map := _texture(maps.get("Emission Map", {}), j, "Emission Map")
 	m.emission_enabled = emission.r + emission.g + emission.b > 0.0  # (Blendity's: colour x strength x map - a map alone gives none)
 	m.emission = emission
 	m.emission_texture = emit_map
@@ -376,11 +487,11 @@ func _on_material(j: Dictionary) -> void:
 	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA if mode == "BLEND" else BaseMaterial3D.TRANSPARENCY_ALPHA_SCISSOR if mode == "MASK" else BaseMaterial3D.TRANSPARENCY_DISABLED
 	m.alpha_scissor_threshold = float(gltf.get("alphaCutoff", 0.5))
 	m.cull_mode = BaseMaterial3D.CULL_DISABLED if bool(gltf.get("doubleSided", false)) else BaseMaterial3D.CULL_BACK
-	var base := _texture(maps.get("Base Map", {}))
+	var base := _texture(maps.get("Base Map", {}), j, "Base Map")
 	m.albedo_texture = base
-	m.metallic_texture = _texture(maps.get("Metallic Map", {}))  # (round 377: every map)
-	m.roughness_texture = _texture(maps.get("Roughness Map", {}))
-	var normal := _texture(maps.get("Normal Map", {}))
+	m.metallic_texture = _texture(maps.get("Metallic Map", {}), j, "Metallic Map")  # (round 377: every map)
+	m.roughness_texture = _texture(maps.get("Roughness Map", {}), j, "Roughness Map")
+	var normal := _texture(maps.get("Normal Map", {}), j, "Normal Map")
 	m.normal_enabled = normal != null
 	m.normal_texture = normal
 	m.set_meta("blendity_toon", JSON.stringify(ext.get("BLENDITY_toon", {})) if ext.has("BLENDITY_toon") else "")
@@ -389,20 +500,23 @@ func _on_material(j: Dictionary) -> void:
 			_assign_materials(id)
 
 
-## A map's texture: the one Live Link sent its bytes for (round 377), else the file at its path.
-func _texture(entry) -> Texture2D:
+## Use received pixels first, then a matching project-local image if available.
+func _texture(entry, message := {}, label := "") -> Texture2D:
 	if not (entry is Dictionary):
 		return null
 	if tex_by_key.has(int(entry.get("texture", 0))):
-		return tex_by_key[int(entry.get("texture", 0))]
-	if not entry.has("path"):
+		var key := int(entry.get("texture", 0))
+		if texture_routes.has(key):
+			var route: Dictionary = texture_routes[key]
+			if route.token != message.get("material126") or route.label != label or route.key != message.get("key") or route.data != entry.get("non_color"):
+				return null
+		return tex_by_key[key]
+	var path: Variant = entry.get("path")
+	if not path is String:
 		return null
-	var path := str(entry["path"])
 	if textures.has(path):
 		return textures[path]
-	if not FileAccess.file_exists(path):
-		return null  # (a path this computer doesn't have)
-	var img := Image.load_from_file(path)
+	var img := ResourcePaths.load_image(path)
 	if img == null:
 		return null
 	img.generate_mipmaps()
@@ -523,6 +637,7 @@ func _on_world(j: Dictionary) -> void:
 		env.fog_density = 1.0
 	else:
 		env.fog_density = 3.0 / maxf(float(fog.get("end", 60.0)), 0.1)
+	root.get_node(WORLD_NAME).set_meta("blendity_world", true)
 	env.set_meta("blendity_world", JSON.stringify(j.get("fields", {})))
 
 
@@ -546,8 +661,8 @@ func _set_sky(env: Environment, mode: String, j: Dictionary) -> void:
 func _sky_material(mode: String, j: Dictionary) -> Material:
 	if mode == "sky":
 		return PhysicalSkyMaterial.new()
-	if mode == "hdri" and str(j.get("hdri", "")) != "":
-		var img := Image.load_from_file(str(j.get("hdri")))
+	if mode == "hdri":
+		var img := ResourcePaths.load_image(j.get("hdri"))
 		if img != null:
 			var pano := PanoramaSkyMaterial.new()
 			pano.panorama = ImageTexture.create_from_image(img)
@@ -607,6 +722,10 @@ func _on_texture(j: Dictionary, bin: PackedByteArray) -> void:
 	if img.load_png_from_buffer(bin) != OK:
 		return
 	img.generate_mipmaps()
+	# A legacy exact fallback may be shared. Retire the scoped cache
+	# entry without modifying the old resource in other materials.
+	if texture_routes.erase(key):
+		tex_by_key.erase(key)
 	var tex: ImageTexture = tex_by_key.get(key)
 	if tex != null and tex.get_width() == img.get_width() and tex.get_height() == img.get_height():
 		tex.update(img)
@@ -813,6 +932,7 @@ func _on_lodmesh(j: Dictionary, bin: PackedByteArray) -> void:
 		_own(lv)
 	lv.name = "%s_LOD%d" % [n.name, level]
 	lv.mesh = g.build()
+	lv.set_meta(SURFACE_SLOTS, g.slots)
 	_lod_materials(id)
 	_lod_ranges(id)
 
@@ -852,10 +972,18 @@ func _lod_materials(id: int) -> void:
 	var n := _alive(id)
 	if not (n is MeshInstance3D):
 		return
+	# Levels can omit different empty slots and emit primitives in any order.
+	var saved = n.get_meta(UNUSED_OVERRIDES, {})
+	var by_slot: Dictionary = saved.duplicate() if saved is Dictionary else {}
+	for index in n.get_surface_override_material_count():
+		by_slot[_surface_slot(n, index)] = n.get_surface_override_material(index)
+	var keys: PackedInt32Array = slots.get(id, PackedInt32Array())
 	for c in n.get_children():
 		if c is MeshInstance3D and _has_role(c, "lod") and c.mesh != null:
-			for s in mini(c.mesh.get_surface_count(), n.get_surface_override_material_count()):
-				c.set_surface_override_material(s, n.get_surface_override_material(s))
+			for index in c.mesh.get_surface_count():
+				var slot := _surface_slot(c, index)
+				var fallback: Material = materials.get(keys[slot]) if slot >= 0 and slot < keys.size() else null
+				c.set_surface_override_material(index, by_slot.get(slot, fallback))
 
 
 ## Retire only shapes created by this bridge. Legacy holders had one generated shape.
@@ -1055,3 +1183,108 @@ func _on_set(j: Dictionary) -> void:
 		push_warning(label + result + " " + ac.error)
 	else:
 		print(label + result)
+
+
+static func _managed_material(material: Material) -> bool:
+	# Before 1.2.5 even non-toon linked materials got an empty toon tag.
+	return material.has_meta("blendity_material") or material.has_meta("blendity_toon")
+
+
+# Called only once a complete replacement is available. Mesh payloads may
+# arrive after sync_end, so hold local surface choices until their first bind.
+func transfer_local(next, same_scene: bool) -> void:
+	if same_scene and is_same(root.get_meta(LOCAL_PROBE_BAKE, false), true):
+		next.mark_local_probe_bake()
+	_move_children(root, next.root, same_scene)
+	for id in objects.keys():
+		var old := _alive(id)
+		if old == null:
+			continue
+		# Strip generated shapes before moving children. A body containing
+		# hand-authored children now follows the same path as a local body.
+		_retire_colliders(old, id)
+		var replacement: Node3D = next._alive(id) if same_scene else null
+		if replacement != null and is_same(old.get_meta("blendity_override", false), true):
+			replacement.set_meta("blendity_override", true)
+		_move_children(old, replacement if replacement != null else next.root, replacement != null)
+		if not old is MeshInstance3D or not replacement is MeshInstance3D:
+			continue
+		if old.material_override != null and not old.material_override.has_meta("blendity_atlas_preview"):
+			replacement.material_override = old.material_override
+		replacement.material_overlay = old.material_overlay
+		# The worker can finish after sync_end. Preserve choices as metadata
+		# without lending stale geometry to the new session's physics.
+		_restore_choices(replacement, _local_choices(old))
+		next._assign_materials(id)
+
+
+func _move_children(source: Node, destination: Node3D, overrides := true) -> void:
+	var children := source.get_children()
+	var protected_probes := {}
+	if overrides:
+		var owner_override: bool = source.get_meta("blendity_override", false)
+		for child in children:
+			var family: Variant = child.get_meta("blendity_lighting", "")
+			if child.has_meta("blendity_id") or family not in ["probe", "probe_group"]:
+				continue
+			if owner_override or child.get_meta("blendity_override", false) or child.get_child_count() > 0:
+				protected_probes[family] = true
+		# An override protects the same full family as it does during a live update.
+		if not protected_probes.is_empty():
+			for fresh in destination.get_children():
+				if not fresh.has_meta("blendity_id") and protected_probes.has(fresh.get_meta("blendity_lighting", "")):
+					fresh.free()
+	for child in children:
+		if child.has_meta("blendity_id"):
+			continue
+		var managed := child.has_meta(PART) or child.has_meta("blendity_lighting") or child.has_meta("blendity_analytic")
+		managed = managed or child.get_script() == preload("volumes/runtime.gd")
+		managed = managed or (child is Skeleton3D and child.name == SKELETON_NAME)
+		managed = managed or (child is AnimationPlayer and child.name == PLAYER_NAME)
+		managed = managed or (child is WorldEnvironment and child.name == WORLD_NAME)
+		var family: Variant = child.get_meta("blendity_lighting", "")
+		var probe: bool = family in ["probe", "probe_group"]
+		if probe and not overrides and child is Node3D and child.get_child_count() > 0:
+			_rescue_probe_children(child, destination)
+			continue
+		var keep: bool = protected_probes.has(family) if probe else child.get_meta("blendity_override", false)
+		if managed and (not overrides or not keep):
+			continue
+		if managed and not probe:
+			for fresh in destination.get_children():
+				if fresh.has_meta("blendity_id"):
+					continue
+				if fresh is Light3D and child is Light3D and (fresh.has_meta(PART) or fresh.has_meta("blendity_lighting")):
+					fresh.free()
+				elif fresh is WorldEnvironment and child is WorldEnvironment and fresh.name == WORLD_NAME:
+					fresh.free()
+		child.owner = null
+		source.remove_child(child)
+		destination.add_child(child, true)
+		if destination == root:
+			_own_tree(child)
+
+
+func _rescue_probe_children(probe: Node3D, destination: Node3D) -> void:
+	# The plain wrapper keeps the local hierarchy without leaving a retired probe active.
+	var wrapper := Node3D.new()
+	wrapper.name = probe.name
+	var placement := probe.transform
+	var ancestor := probe.get_parent()
+	while ancestor is Node3D and ancestor != root:
+		placement = ancestor.transform * placement
+		ancestor = ancestor.get_parent()
+	if ancestor == root and destination != root:
+		# The incoming link root is detached until the snapshot commits.
+		var target := destination.transform
+		var determinant := target.basis.determinant()
+		if target.is_finite() and is_finite(determinant) and not is_zero_approx(determinant):
+			placement = target.affine_inverse() * root.transform * placement
+	if ancestor == root and placement.is_finite():
+		wrapper.transform = placement
+	destination.add_child(wrapper, true)
+	for child in probe.get_children():
+		probe.remove_child(child)
+		wrapper.add_child(child)
+	if destination == root:
+		_own_tree(wrapper)

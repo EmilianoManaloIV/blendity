@@ -2,7 +2,9 @@
 #include "../scene/curve.h"
 #include "../scene/unity_scene.h"
 #include "../scene/budget.h"
+#include "../core/edit_epoch.h"
 #include "editor.h"
+#include "artist126/components/a126_components_picker.h"
 #include "../scene/vg124/runtime.h"
 #include "vg124/volume_audio_output.h"
 #include "../core/project_files.h"
@@ -184,6 +186,7 @@ void Editor::resolve_project_paths(const std::string &near) {
   if (const char *env = std::getenv("BLENDITY_PREFS_DIR")) prefs_dir = env;  // (a check or a test: scratch preferences, task 0193)
   fs::make_dirs(prefs_dir);
   prefs_path_ = fs::join(prefs_dir, "prefs.txt");
+  load_artist_settings(false);
   set_asset_root(project_root_);  // material texture paths are project-relative
   set_foreign_material_loader(load_unity_material, unity_material_text);  // (round 371: a Unity .mat loads converted; 485: and is never written over)
   clear_material_assets();  // assets belong to one project
@@ -805,7 +808,7 @@ void Editor::frame_body(std::vector<Event> &events) {
       ui_.next_wakeup = volume_audio_->deadline;
   }
   begin_card_frame();  // (task 0193: whether the card presents this window this frame)
-  auto_generate_step();  // after begin_frame: its wake-up time must survive to the run loop
+  poll_linked_bake();  // One scheduler after begin_frame so its wake-up survives.
   /* While a GPU opens in the background, wake a few times a second so a waiting view takes it (task 0037; after
    * begin_frame, which clears the wake-up). */
   if (gpu::renderers_opening()) {
@@ -847,7 +850,7 @@ void Editor::frame_body(std::vector<Event> &events) {
   sync_material_asset_names();
   keymap_capture_frame();  // (task 0231: a key being assigned is taken before any window or the Wheel sees it)
   wheel_frame();  // (task 0230: a held pen or finger opens the Wheel; an open one takes the press before any window)
-  draw_toolbar(toolbar);
+  const bool branch_in_toolbar = draw_toolbar(toolbar);
   dock_area = draw_layout_guide(dock_area);  // (task 0190: the layout's first-run guide, until dismissed)
   dock_layout(dock_.get(), dock_area);
   if (held_pose && playing_) {
@@ -885,7 +888,7 @@ void Editor::frame_body(std::vector<Event> &events) {
   draw_drop_hint();  // (task 0232)
   for (WindowKind k : tab_close_queue_) dock_remove(k);
   tab_close_queue_.clear();
-  draw_statusbar(status);
+  draw_statusbar(status, !branch_in_toolbar);
   draw_menubar(menubar);  // last so its popups are declared after windows (they draw on top anyway)
   draw_command_palette();  // (task 0189: Ctrl+K, Shift+Q)
   draw_dialogs();
@@ -915,6 +918,10 @@ void Editor::frame_body(std::vector<Event> &events) {
   update_probes_live();  // after the views drew: they built this frame's voxel grid
   update_realtime_lightmaps();
   lighting_update_step();
+#if __has_include("ll125/ll125_bake_ui.h")
+  if (!livelink_panel_drawn_) livelink_bake_ui_ = {};
+#endif
+  livelink_panel_drawn_ = false;
   livelink_tick();  // (task 0172: what changed this frame goes out; nothing without a client)
   vr_tick();        // (round 383: the headset's frame, when VR View runs)
   trail_refresh();  // (task 0282: a few more of the trails' frames, before the views draw them)
@@ -1528,6 +1535,11 @@ void Editor::draw_menubar(const Recti &r) {
       const GameObject *bo = active_object();
       bool bakeable = false;
       for (const GameObject *s : selected_objects(false)) bakeable = bakeable || s->get<Blockout>() || (s->get<BlockoutPiece>() && blockout_of_piece(*s));
+      if (u.menu_item("Group Blockouts", nullptr, false, selected_objects(false).size() >= 2))
+        run_console_command("blockout group");
+      u.tooltip("Group sibling Blockouts without joining geometry. Bake the group to meshes, then use GameObject > Bake Textures on the group for one texture set per child.");
+      if (bo && bo->components.empty())
+        for (const auto *child : bo->children) bakeable = bakeable || child->get<Blockout>();
       if (u.menu_item("Bake Blockout to Mesh", nullptr, false, bakeable)) run_console_command("blockout bake");
       u.tooltip(bakeable ? "The selected Blockout (or the Blockout of the selected piece) becomes an ordinary mesh you can edit (Edit Mode, sculpting, modifiers); its pieces go\n"
                            "under a disabled child. Unbake brings the Blockout back. Console: blockout bake."
@@ -1685,7 +1697,7 @@ void Editor::draw_menubar(const Recti &r) {
 /* Toolbar / status bar                                                   */
 /* ===================================================================== */
 
-void Editor::draw_toolbar(const Recti &r) {
+bool Editor::draw_toolbar(const Recti &r) {
   auto &u = ui_;
   u.canvas.fill_rect(r, u.theme.toolbar);
   int bh = r.h - u.px(8), y = r.y + u.px(4);
@@ -1784,7 +1796,7 @@ void Editor::draw_toolbar(const Recti &r) {
     step_requested_ = true;
   }
 
-  /* Right side: Learn + layout dropdown. */
+  /* Right side: branch picker, Learn and layout dropdown. */
   /* The Layout dropdown (Unity's place): every layout, then Save / Delete Layout (task 0055). */
   std::vector<std::string> names = workspace_names();
   int layout_idx = -1;
@@ -1803,10 +1815,13 @@ void Editor::draw_toolbar(const Recti &r) {
    * book alone, then the dropdown narrows again; each is a control that still reads at that width. */
   const int learn_full = u.font.text_width("Learn") + bh + u.px(14);
   const int room = r.right() - u.px(8) - (cx + transport_w + u.px(14)) - u.px(8);
+  const int branch_min = u.px(84);
+  const bool branch_fits = room >= u.px(70) + u.px(8) + bh + branch_min;
+  const int right_room = room - (branch_fits ? branch_min : 0);
   struct Fit { int combo, learn; };
   Fit fit{u.px(70), bh};
   for (const Fit &f : {Fit{u.px(170), learn_full}, Fit{u.px(110), learn_full}, Fit{u.px(110), bh}})
-    if (f.combo + u.px(8) + f.learn <= room) {
+    if (f.combo + u.px(8) + f.learn <= right_room) {
       fit = f;
       break;
     }
@@ -1824,6 +1839,9 @@ void Editor::draw_toolbar(const Recti &r) {
             "shows everything. Unity: the Layout dropdown; Blender: Workspaces.");
   const int learn_w = fit.learn;
   rx -= learn_w + u.px(8);
+  const int branch_x = cx + transport_w + u.px(14);
+  const bool branch_in_toolbar = branch_fits &&
+      draw_branch_status({branch_x, y, rx - u.px(8) - branch_x, bh}, true) != 0;
   Recti lr{rx, y, learn_w, bh};
   bool hot = u.hovered(lr);
   u.frame(lr, hot ? Color::mix(u.theme.accent, 0xFFFFFFFF, 0.15f) : u.theme.accent, 0, u.px(3));
@@ -1838,11 +1856,12 @@ void Editor::draw_toolbar(const Recti &r) {
   if (hot && u.in.pressed[0]) open_hint_lesson();
   if (playing_) u.canvas.fill_rect({r.x, r.bottom() - u.px(2), r.w, u.px(2)}, u.theme.focus);
   draw_layout_dialogs();  // Save / Delete Layout (task 0055)
+  return branch_in_toolbar;
 }
 
 /* The status bar: the last message (left), what the mouse does and the last action's Undo (middle), the frame's numbers
  * (right). The right part is measured first; the hint gets what is left between and is cut with an ellipsis. */
-void Editor::draw_statusbar(const Recti &r) {
+void Editor::draw_statusbar(const Recti &r, bool branch_fallback) {
   auto &u = ui_;
   u.canvas.fill_rect(r, u.theme.tabbar);
   u.canvas.hline(r.x, r.right(), r.y, u.theme.border);
@@ -1863,7 +1882,9 @@ void Editor::draw_statusbar(const Recti &r) {
   const int mid_x = x + log_w + u.px(12);
   /* The tray has its own slot (round 509): the hint is cut with its ellipsis a gap before it, never run under it. */
   const int available = std::max(0, r.right() - right_w - tray_w - mid_x - (tray_w ? u.px(8) : 0));
-  const int branch_w = draw_branch_status({mid_x, r.y, available, r.h});
+  const int hint_min = std::min(u.px(undo_.empty() ? 90 : 200), std::max(0, available - u.px(84)));
+  const int branch_w = branch_fallback ?
+      draw_branch_status({mid_x + hint_min, r.y, available - hint_min, r.h}, false) : 0;
   draw_statusbar_hint({mid_x, r.y, available - branch_w, r.h});
 }
 
@@ -2520,6 +2541,9 @@ void Editor::commit_undo() {
   }
   s.bytes += s.selection.capacity() * sizeof(uint64_t);
   s.label = pending_label_;
+  s.linked_scope.swap(linked_scope_);
+  s.linked_deletes.swap(linked_deletes_);
+  s.bytes += s.linked_deletes.capacity() * sizeof(uint64_t);
   s.edit_sel = std::move(edit_sel_before_);
   edit_sel_before_ = EditSelection{};
   // The layer edit owns its material changes. Cache misses and late worker results never change links.
@@ -2698,6 +2722,7 @@ void Editor::undo() {
   sculpt_abort_stroke();
   commit_undo();
   if (undo_.empty()) return;
+  link_history_ = artist126::mesh::Event::Undo;
   UndoState s = std::move(undo_.back());
   undo_.pop_back();
   if (s.delta) return apply_sculpt_delta(std::move(s), redo_, "Undo", true);  // (task 0236: in place, no scene swap)
@@ -2713,10 +2738,23 @@ void Editor::restore_state(UndoState s, std::vector<UndoState> &into, const char
   scene_->for_each([&](GameObject &g) {
     if (g.get<CompoundColliderComponent>()) auto_colliders_.remember_replaced(g, s.scene->find(g.id));
   });
+  if (!livelink_workspace_.token.empty()) s.scene->reserve_owner_floor(scene_->next_id());
   cur.scene = std::move(scene_);
   detach_material_assets(*cur.scene);  // (its .mat slots: its own values, whatever the restored state writes)
   cur.active = active_;
   cur.label = s.label;
+  cur.linked_scope = std::move(s.linked_scope);
+  cur.linked_deletes = std::move(s.linked_deletes);
+  if (livelink_ && !cur.linked_scope.empty() && !cur.linked_deletes.empty() &&
+      branch_gate_.state() == artist126::branch::State::Live && !collaboration_view_only() &&
+      cur.scene->path == s.scene->path && cur.linked_scope == livelink_->root_scope(
+          project_root_, cur.scene->path, livelink_workspace_.token, scene_ident_)) {
+    const bool restore = &into == &redo_;
+    std::vector<uint64_t> changed;
+    for (auto id : cur.linked_deletes)
+      if (bool(s.scene->find(id)) == restore && bool(cur.scene->find(id)) != restore) changed.push_back(id);
+    if (!changed.empty()) livelink_->record_roots(scene_ident_, changed, restore);
+  }
   cur.edit_sel = edit_selection();
   restore_texture_texts(s.textures, &cur.textures);
   restore_clip_texts(s.clips, &cur.clips);
@@ -2777,6 +2815,7 @@ void Editor::redo() {
   seq_set_preview(false);
   wp_abort_stroke();
   sculpt_abort_stroke();
+  link_history_ = artist126::mesh::Event::Redo;
   UndoState s = std::move(redo_.back());
   redo_.pop_back();
   if (s.delta) return apply_sculpt_delta(std::move(s), undo_, "Redo", false);
@@ -2790,6 +2829,8 @@ void Editor::redo() {
 
 // A replacement can land before the previous scene's end-of-frame Undo commit.
 void Editor::reset_scene_history() {
+  linked_scope_.clear();
+  linked_deletes_.clear();
   volume_audio_.reset();
   applied_meshes_.clear();
   auto_colliders_.reset_document();
@@ -3149,11 +3190,23 @@ static std::string file_safe(std::string s) {
   return s.empty() ? std::string("Object") : s;
 }
 
-void Editor::bake_textures_for_export(std::vector<ExportItem> &items, const std::string &path, const ExportOptions &o,
+static void collect_png_overrides(const artist126::settings::Store &store, const std::vector<MaterialPtr> &materials,
+                                  artist126::codec::Compression &out) {
+  for (const auto &m : materials) {
+    if (!m) continue;
+    for (const auto *map : {&m->base_map, &m->roughness_map, &m->metallic_map, &m->normal_map, &m->emission_map}) {
+      if (map->empty()) continue;
+      const auto value = store.get(artist126::settings::Scope::Texture, map->path, "compression");
+      if (!value.empty() && value != "auto") out[map->path] = std::atoi(value.c_str());
+    }
+  }
+}
+
+bool Editor::bake_textures_for_export(std::vector<ExportItem> &items, const std::string &path, ExportOptions &o,
                                       std::vector<std::shared_ptr<Mesh>> &keep, std::vector<std::string> *forget_later) {
   const ExportFormat f = (ExportFormat)o.format;
   if (!o.bake_textures || !o.materials || (f != ExportFormat::OBJ && f != ExportFormat::FBX && f != ExportFormat::GLB && f != ExportFormat::GLTF))
-    return;
+    return true;
   const std::string dir = fs::parent(path), stem = fs::stem(path);
   std::unordered_map<std::string, int> used;
   TextureBakeSettings s;
@@ -3170,9 +3223,10 @@ void Editor::bake_textures_for_export(std::vector<ExportItem> &items, const std:
     if (n) name += "_" + std::to_string(n + 1);
     const std::string base = fs::join(dir, stem + "_" + name);
     std::string err;
-    if (!write_baked_textures(r, base, &err)) {
+    const auto levels = artist126::codec::bake_compression(o.texture_compression, it.materials);
+    if (!write_baked_textures(r, base, &err, levels)) {
       Log::error("Bake Textures: %s", err.c_str());
-      continue;
+      return false;
     }
     for (const char *m : {"_albedo.png", "_roughness.png", "_metallic.png", "_normal.png"}) {
       if (forget_later) forget_later->push_back(base + m);  // (round 413: the cache is the main thread's)
@@ -3186,14 +3240,43 @@ void Editor::bake_textures_for_export(std::vector<ExportItem> &items, const std:
     auto mat = std::make_shared<Material>(baked_material(it.name + " Baked", base, like, alpha_like));
     it.mesh = mesh.get();
     keep.push_back(mesh);
+    size_t channel = 0;
+    for (const auto *map : {&mat->base_map, &mat->roughness_map, &mat->metallic_map, &mat->normal_map})
+      o.texture_compression[map->path] = levels[channel++];
     it.materials.assign(std::max<size_t>(1, it.materials.size()), mat);
     baked++;
   }
   Log::info("Bake Textures: %d object%s at %d x %d in %.0f ms", baked, baked == 1 ? "" : "s", s.size, s.size, timer.ms());
+  return true;
 }
 
 bool Editor::bake_object_textures(int size, bool keep_uvs) {
   GameObject *g = active_object();
+  if (!g || !g->components.empty() || g->children.empty()) return start_texture_bake(g, size, keep_uvs);
+  std::vector<std::pair<uint64_t, uint64_t>> todo;
+  for (auto *child : g->children) {
+    auto *mf = child->get<MeshFilter>();
+    if (!child->get<BlockoutBaked>() || !mf || !mf->mesh || !mf->mesh->face_count()) {
+      Log::warn("Bake Textures: select a group of baked Blockouts. Use Mesh > Bake Blockout to Mesh first.");
+      return false;
+    }
+    todo.emplace_back(child->id, mf->mesh->uid.v);
+  }
+  // Synchronous jobs finish and release their state inside start_texture_bake.
+  if (!jobs_async()) {
+    for (const auto &entry : todo)
+      if (!start_texture_bake(scene_->find(entry.first), size, keep_uvs)) return false;
+    return true;
+  }
+  std::reverse(todo.begin(), todo.end());
+  if (!start_texture_bake(g->children.front(), size, keep_uvs)) return false;
+  todo.pop_back();
+  texbake_job_->section = g->id;
+  texbake_job_->remaining = std::move(todo);
+  return true;
+}
+
+bool Editor::start_texture_bake(GameObject *g, int size, bool keep_uvs) {
   auto *mf = g ? g->get<MeshFilter>() : nullptr;
   if (!g || !mf || !mf->mesh || !mf->mesh->face_count()) {
     Log::warn("Bake Textures: select an object with a mesh");
@@ -3240,13 +3323,16 @@ bool Editor::bake_object_textures(int size, bool keep_uvs) {
   job->rel = "Assets/Textures/Baked/" + name;
   job->abs = resolve_asset_path(job->rel);
   TexBakeJob *raw = job.get();
-  auto run = [raw] {
+  artist126::codec::Compression values;
+  collect_png_overrides(artist_project_, raw->materials, values);
+  const auto compression = artist126::codec::bake_compression(values, raw->materials);
+  auto run = [raw, compression] {
     ScopedTimer timer;
-    JobSystem::global().run_background([raw] {
+    JobSystem::global().run_background([raw, compression] {
       raw->result = bake_textures(*raw->input, raw->model, raw->materials, raw->settings, &raw->cancel, &raw->progress);
       if (raw->cancel.load()) return;
       if (!raw->result.texels) raw->why = "no surface to bake";
-      else if (!write_baked_textures(raw->result, raw->abs, &raw->why)) raw->result.texels = 0;
+      else if (!write_baked_textures(raw->result, raw->abs, &raw->why, compression)) raw->result.texels = 0;
       else raw->ok = true;
     });
     raw->result.ms = timer.ms();
@@ -3313,6 +3399,20 @@ void Editor::texbake_poll() {
             job->rel.c_str());
   mark_changed("Bake Textures");
   ui_.redraw = true;
+  if (!job->remaining.empty()) {
+    const auto next = job->remaining.back();
+    auto *child = scene_->find(next.first);
+    auto *filter = child ? child->get<MeshFilter>() : nullptr;
+    if (!filter || !filter->mesh || filter->mesh->uid.v != next.second || !child->get<BlockoutBaked>() ||
+        !child->parent || child->parent->id != job->section) {
+      Log::warn("Bake Textures: section changed. Remaining children skipped.");
+      return;
+    }
+    if (!start_texture_bake(child, job->settings.size, job->settings.keep_uvs)) return;
+    job->remaining.pop_back();
+    texbake_job_->section = job->section;
+    texbake_job_->remaining = std::move(job->remaining);
+  }
 }
 
 /* Round 412 (ADR 0106): a material for a worker - copied, its textures resolved here (a surface's whole images, never
@@ -3478,11 +3578,11 @@ void Editor::texbake_cancel() {
 }
 
 /* Round 353: a generated image (UV Grid, Color Grid) written once as a PNG beside the exported file and the slot
- * pointed at it (other programs have no "generated:" images). False when the slot isn't one. */
-static bool write_generated_png(TextureRef &t, const std::string &path, std::unordered_map<std::string, std::string> &written) {
+ * pointed at it (other programs have no "generated:" images). Called for generated references only. */
+static bool write_generated_png(TextureRef &t, int compression, const std::string &key, const std::string &suffix,
+                                const std::string &path, std::unordered_map<std::string, std::string> &written) {
   static const std::string kGenerated = "generated:";
-  if (!starts_with(t.path, kGenerated)) return false;
-  const auto wi = written.find(t.path);
+  const auto wi = written.find(key);
   if (wi != written.end()) {
     t.path = wi->second;
     return true;
@@ -3501,20 +3601,28 @@ static bool write_generated_png(TextureRef &t, const std::string &path, std::uno
   std::string stem = t.path.substr(kGenerated.size());
   for (char &ch : stem) ch = ch == ' ' ? '_' : ch;
   /* "Blendity_" first: a picture of the user's own named UV_Grid.png beside the file is never overwritten. */
-  const std::string png = fs::join(fs::parent(path), "Blendity_" + stem + ".png");
-  if (!write_png(png, px.data(), l.w, l.h, l.w)) {
-    Log::warn("Export: could not write %s - the map is left out", png.c_str());
-    return true;
+  const std::string png = fs::join(fs::parent(path), "Blendity_" + stem + suffix + ".png");
+  const auto encoded = artist126::codec::png_output(px, l.w, l.h, false, t.non_color, compression);
+  if (!encoded.error.empty() || !fs::write_file(png, encoded.bytes)) {
+    Log::error("Export: could not write %s", png.c_str());
+    return false;
   }
-  t.path = written.emplace(t.path, png).first->second;
+  t.path = written.emplace(key, png).first->second;
   return true;
 }
 
-void Editor::bake_texture_assets_for_export(std::vector<ExportItem> &items, const std::string &path, const ExportOptions &o) {
+bool Editor::bake_texture_assets_for_export(std::vector<ExportItem> &items, const std::string &path, ExportOptions &o) {
   /* Only the formats whose writers reference textures (OBJ / MTL, glTF, FBX - round 353), and only with materials. */
   const ExportFormat f = (ExportFormat)o.format;
-  if (!o.materials || (f != ExportFormat::OBJ && f != ExportFormat::GLB && f != ExportFormat::GLTF && f != ExportFormat::FBX)) return;
-  std::unordered_map<std::string, std::string> written;  // "X.ptex#albedo" -> the PNG's absolute path
+  if (!o.materials || (f != ExportFormat::OBJ && f != ExportFormat::GLB && f != ExportFormat::GLTF && f != ExportFormat::FBX)) return true;
+  // Keep established filenames unless one image needs both a display profile and a data copy.
+  std::unordered_map<std::string, int> roles;
+  for (const auto &item : items)
+    for (const auto &m : item.materials)
+      if (m)
+        for (const auto *map : {&m->base_map, &m->metallic_map, &m->roughness_map, &m->normal_map, &m->emission_map})
+          if (!map->empty()) roles[map->path] |= map->non_color ? 2 : 1;
+  std::unordered_map<std::string, std::string> written;
   std::unordered_map<std::string, std::string> stem_of;  // asset path -> the PNGs' stem (unique beside the file)
   std::unordered_map<std::string, int> stems_used;
   std::unordered_map<std::string, TexPlanes> planes;      // each asset evaluated once
@@ -3535,9 +3643,16 @@ void Editor::bake_texture_assets_for_export(std::vector<ExportItem> &items, cons
         for (TextureRef *t : {&copy->base_map, &copy->metallic_map, &copy->roughness_map, &copy->normal_map, &copy->emission_map}) {
           std::string asset;
           int out = 0;
-          if (write_generated_png(*t, path, written)) continue;  // (round 353: UV Grid, Color Grid)
+          const int compression = artist126::codec::compression_for(o.texture_compression, t->path);
+          const std::string key = (t->non_color ? "data:" : "color:") + t->path;
+          const std::string suffix = t->non_color && roles[t->path] == 3 ? "_data" : "";
+          if (starts_with(t->path, "generated:")) {
+            if (!write_generated_png(*t, compression, key, suffix, path, written)) return false;
+            o.texture_compression[t->path] = compression;
+            continue;
+          }  // (round 353: UV Grid, Color Grid)
           if (!split_texture_ref(t->path, asset, out)) continue;
-          auto wi = written.find(t->path);
+          auto wi = written.find(key);
           if (wi == written.end()) {
             ProceduralTexturePtr pt = texture_asset(asset);
             if (!pt) continue;
@@ -3553,14 +3668,19 @@ void Editor::bake_texture_assets_for_export(std::vector<ExportItem> &items, cons
               pi = planes.emplace(asset, TexPlanes()).first;
               pt->evaluate(pi->second);
             }
-            const std::string png = fs::join(fs::parent(path), si->second + "_" + texture_output_name(out) + ".png");
+            const std::string png = fs::join(fs::parent(path), si->second + "_" + texture_output_name(out) + suffix + ".png");
             const Bitmap b = pt->output(out, pi->second);
             std::vector<uint32_t> px((size_t)b.width * b.height);
             for (size_t i = 0; i < px.size(); i++)
               px[i] = 0xFF000000u | (uint32_t)b.rgba8[i * 4] << 16 | (uint32_t)b.rgba8[i * 4 + 1] << 8 | (uint32_t)b.rgba8[i * 4 + 2];
-            if (!write_png(png, px.data(), b.width, b.height, b.width)) continue;
-            wi = written.emplace(t->path, png).first;
+            const auto encoded = artist126::codec::png_output(px, b.width, b.height, false, t->non_color, compression);
+            if (!encoded.error.empty() || !fs::write_file(png, encoded.bytes)) {
+              Log::error("Export: could not write %s", png.c_str());
+              return false;
+            }
+            wi = written.emplace(key, png).first;
           }
+          o.texture_compression[wi->second] = compression;
           t->path = wi->second;  // absolute: the exporters resolve it as such
         }
         ci = copies.emplace(mp.get(), copy).first;
@@ -3568,6 +3688,7 @@ void Editor::bake_texture_assets_for_export(std::vector<ExportItem> &items, cons
       mp = ci->second;
     }
   if (!written.empty()) Log::info("Export: %zu generated or procedural texture image(s) written beside the file", written.size());
+  return true;
 }
 
 bool Editor::texture_stack_op(const std::string &asset, const std::string &op, int i, int j, const std::string &name, int outer, const std::string &which) {
@@ -3661,6 +3782,7 @@ void Editor::assign_texture_asset(GameObject *g, const std::string &asset_path) 
     if (!first) first = make_material(pt->name, Vec3(1.0f));
     else if (!first->asset_path.empty() || first.use_count() > 1) {
       auto copy = std::make_shared<Material>(*first);
+      copy->renew_live_link_id();
       if (!copy->asset_path.empty()) {
         copy->asset_path.clear();
         copy->name = pt->name;
@@ -4001,6 +4123,7 @@ std::string Editor::export_objects(const std::vector<GameObject *> &objects, con
     job->path = path;
     job->items = std::move(items);
     job->options = o;
+    for (const auto &it : job->items) collect_png_overrides(artist_project_, it.materials, job->options.texture_compression);
     if (job->options.bake_textures && job->options.materials) job->options.uvs = true;  // the baked images need the baked UVs
     job->keep = std::move(keep);
     job->held = std::move(held);
@@ -4016,11 +4139,14 @@ std::string Editor::export_objects(const std::vector<GameObject *> &objects, con
       }
       for (MaterialPtr &mp : it.materials) mp = snapshot_material(mp);
     }
-    bake_texture_assets_for_export(job->items, job->path, job->options);
+    if (!bake_texture_assets_for_export(job->items, job->path, job->options)) return "";
     FileExportJob *raw = job.get();
     raw->thread = std::thread([this, raw] {
       JobSystem::global().run_background([this, raw] {
-        if (raw->options.bake_textures && raw->options.materials) bake_textures_for_export(raw->items, raw->path, raw->options, raw->keep, &raw->forget);
+        if (!bake_textures_for_export(raw->items, raw->path, raw->options, raw->keep, &raw->forget)) {
+          raw->err = "Could not encode baked textures.";
+          return;
+        }
         raw->ok = export_file(raw->path, raw->items, raw->options, &raw->err);
       });
       raw->done.store(true, std::memory_order_release);
@@ -4032,11 +4158,12 @@ std::string Editor::export_objects(const std::vector<GameObject *> &objects, con
   std::string err;
   std::vector<std::shared_ptr<Mesh>> baked_meshes;
   ExportOptions eo = o;
+  for (const auto &it : items) collect_png_overrides(artist_project_, it.materials, eo.texture_compression);
   if (eo.bake_textures && eo.materials) {
     eo.uvs = true;  // the baked images need the baked UVs
-    bake_textures_for_export(items, path, eo, baked_meshes);
+    if (!bake_textures_for_export(items, path, eo, baked_meshes)) return "";
   }
-  bake_texture_assets_for_export(items, path, eo);
+  if (!bake_texture_assets_for_export(items, path, eo)) return "";
   if (!export_file(path, items, eo, &err)) {
     Log::error("Export failed: %s", err.c_str());
     return "";
@@ -4508,7 +4635,8 @@ void Editor::draw_bake_dialog(const std::function<void()> &close) {
   const Recti go{b.right() - u.px(184), b.y + u.px(4), u.px(84), b.h - u.px(8)}, cancel{b.right() - u.px(92), b.y + u.px(4), u.px(80), b.h - u.px(8)};
   if (u.record_buttons) u.button_rects["bake:Bake"] = go, u.button_rects["bake:Cancel"] = cancel;
   if (u.button(cancel, "Cancel")) return close();
-  if (!u.button(go, "Bake")) return;
+  if (!artist126::ui126::draw_accessible_control(u, go,
+      {"bake.start", "Bake", "Bake with the size and UV settings shown."})) return;
   close();
   if (bake_mode_ == 1) return (void)bake_object_textures(bake_size_, bake_keep_uvs_textures_);
   MeshMapsSettings s = meshmaps_settings_;
@@ -4942,30 +5070,97 @@ void Editor::delete_selected() {
   if (co && co->probe_group() && probe_group_delete(co, pts)) return;  // (round 455: a Light Probe Group's selected probes)
   auto list = selected_objects(true);
   if (list.empty()) return;
+  const auto scope = livelink_ ? livelink_->root_scope(project_root_, scene_->path, livelink_workspace_.token,
+                                                     scene_ident_) : std::string{};
+  if (!playing_ && !scope.empty() && (linked_scope_.empty() || scope == linked_scope_) &&
+      branch_gate_.state() == artist126::branch::State::Live && !collaboration_view_only()) {
+    // Match Scene::destroy's subtree semantics. Never recover the list by
+    // comparing snapshots, which also misses unsent and disconnected owners.
+    auto subtree = list;
+    std::vector<uint64_t> ids;
+    for (size_t i = 0; i < subtree.size(); ++i) {
+      const auto *g = subtree[i];
+      ids.push_back(g->id);
+      subtree.insert(subtree.end(), g->children.begin(), g->children.end());
+    }
+    if (livelink_->record_roots(scene_ident_, ids, false)) {
+      linked_scope_ = scope;
+      linked_deletes_.insert(linked_deletes_.end(), ids.begin(), ids.end());
+    }
+  }
   scene_->destroy(list);  // (round 433: in one pass - 50,000 deleted one by one had been quadratic)
   finish_object_change("Delete", {});
 }
 
-void Editor::add_component_to_selection(const std::string &name) {
-  if (!selected_objects(false).empty() && (name == "Retro Console Filter" || find_component_info(name))) {  // (Add Component's Recent: what was added, task 0189)
-    auto &recent = add_component_recent_;
-    recent.erase(std::remove(recent.begin(), recent.end(), name), recent.end());
-    recent.insert(recent.begin(), name);
-    if (recent.size() > 5) recent.resize(5);
+// Managed trigger children are controlled by the owner's collision tools.
+static std::vector<uint64_t> component_locks(const std::vector<GameObject *> &targets) {
+  std::vector<uint64_t> ids;
+  for (auto *item : targets) {
+    const auto *compound = item ? item->get<CompoundColliderComponent>() : nullptr;
+    if (compound && compound->managed_trigger) ids.push_back(item->id);
   }
-  if (name == "Retro Console Filter") {  // task 0004's component: now an effect in the filter stack
-    for (GameObject *g : selected_objects(false)) filter_stack_op(g->id, "add", 0, 0, RetroConsoleFilter::kName);
+  return ids;
+}
+
+void Editor::add_component_to_selection(const std::string &name) {
+  request_components(name, 0);
+}
+
+void Editor::request_components(const std::string &name, uint64_t pin, uint64_t source, size_t index) {
+  if (!scene_ || dialog_ != Dialog::None) return;
+  auto targets = pin ? std::vector<GameObject *>{scene_->find(pin)} : selected_objects(false);
+  if (targets.empty() || !targets.front()) return;
+  if (!source && (name == "Auto Colliders" || name == CompoundColliderComponent::kName)) {
+    if (playing_ || edit_mode_ || (targets.size() == 1 && !component_locks(targets).empty())) {
+      toast(LogLevel::Warning, "Exit Play or Edit Mode and select editable objects to set up collision.");
+      return;
+    }
+    if (targets.size() == 1 && !targets.front()->get<BlockoutPiece>() && targets.front()->children.empty()) {
+      auto result = artist126::components::check_choice(*targets.front(), "Auto Colliders", false);
+      if (!result.allowed()) {
+        toast(LogLevel::Warning, result.reason);
+        return;
+      }
+    }
+    setup_scene_ = scene_->serial;
+    setup_selection_.clear();
+    for (auto *item : targets) setup_selection_.push_back(item->id);
+    ui_.redraw = true;
     return;
   }
-  int n = 0;
-  for (GameObject *g : selected_objects(false)) {
-    auto c = create_component(name);
-    if (!c) continue;
-    if (name == "MeshRenderer" && !g->get<MeshFilter>()) g->add<MeshFilter>();
-    g->add_component(std::move(c));
-    n++;
+  component_pin_ = pin;
+  component_review_ = artist126::components::review(targets, name, scene_->serial, notice_revision_, playing_ || edit_mode_, source, index, component_locks(targets));
+  if (component_review_.rows.empty()) return;
+  if (targets.size() > 1) {
+    component_page_ = 0;
+    dialog_ = Dialog::ReviewComponents;
+    ui_.redraw = true;
+    return;
   }
-  if (n) mark_changed("Add " + name);
+  if (!component_review_.rows.front().reason.empty()) {
+    toast(LogLevel::Warning, component_review_.rows.front().reason);
+    component_review_ = {};
+    return;
+  }
+  finish_components();
+}
+
+void Editor::finish_components() {
+  auto plan = std::move(component_review_);
+  component_review_ = {};
+  if (!scene_ || (component_pin_ && component_pin_ != inspector_lock_)) return;
+  auto targets = component_pin_ ? std::vector<GameObject *>{scene_->find(component_pin_)} : selected_objects(false);
+  if (!artist126::components::apply_review(plan, targets, scene_->serial, notice_revision_, playing_ || edit_mode_, true, component_locks(targets))) {
+    toast(LogLevel::Warning, "The selection or scene changed. Review the components again.");
+    return;
+  }
+  if (!plan.source) {
+    auto &recent = add_component_recent_;
+    recent.erase(std::remove(recent.begin(), recent.end(), plan.name), recent.end());
+    recent.insert(recent.begin(), plan.name);
+    if (recent.size() > 5) recent.resize(5);
+  }
+  mark_changed(std::string(plan.source ? "Copy " : "Add ") + plan.name);
 }
 
 bool Editor::filter_stack_op(uint64_t object_id, const std::string &op, int i, int j, const std::string &name) {
@@ -5559,6 +5754,7 @@ void Editor::draw_dialogs() {
   if (!u.popup_open(id)) {
     if (dialog_shown_ == (int)dialog_) {  // was open and got closed by a click outside
       dialog_shown_ = 0;
+      if (dialog_ == Dialog::ReviewComponents) component_review_ = {};
       if (dialog_ == Dialog::SourceImport) source_picker_cancel();
       dialog_ = Dialog::None;
       return;
@@ -5678,6 +5874,36 @@ void Editor::draw_dialogs() {
         break;
       case Dialog::ImportPreview: {
         draw_import_preview_dialog(close);
+        break;
+      }
+      case Dialog::ReviewComponents: {
+        const auto &plan = component_review_;
+        title(plan.source ? "Copy to Selected" : "Add Component");
+        u.label(u.popup_row(), plan.name + " (" + std::to_string(plan.compatible) + " compatible of " +
+                std::to_string(plan.rows.size()) + ")");
+        const size_t page = 6;
+        for (size_t i = component_page_; i < std::min(component_page_ + page, plan.rows.size()); ++i) {
+          const auto &row = plan.rows[i];
+          const std::string label = row.name + " (#" + std::to_string(row.id) + ")  " +
+                                    (row.reason.empty() ? "Compatible" : row.reason);
+          u.label(u.popup_row(), label, row.reason.empty() ? u.theme.text : u.theme.warning);
+          u.tooltip(label);
+        }
+        if (plan.rows.size() > page) {
+          Recti r = u.popup_row();
+          if (component_page_ && u.button({r.x, r.y, r.w / 2, r.h}, "Previous")) component_page_ -= page;
+          if (component_page_ + page < plan.rows.size() && u.button({r.x + r.w / 2, r.y, r.w / 2, r.h}, "Next"))
+            component_page_ += page;
+        }
+        Recti r = u.popup_row(u.row_h() + u.px(6));
+        if (plan.compatible && u.button({r.x, r.y, r.w * 2 / 3, r.h}, "Apply to Compatible")) {
+          close();
+          finish_components();
+        }
+        else if (u.button({r.x + r.w * 2 / 3, r.y, r.w / 3, r.h}, "Cancel")) {
+          component_review_ = {};
+          close();
+        }
         break;
       }
       case Dialog::ConfirmExport: {
@@ -5995,7 +6221,40 @@ void Editor::draw_dialogs() {
 /* Preferences                                                            */
 /* ===================================================================== */
 
+void Editor::load_artist_settings(bool local) {
+  auto &store = local ? artist_local_ : artist_project_;
+  store = artist126::settings::Store(local);
+  auto &raw = artist_raw_[local];
+  const auto dir = local ? fs::parent(prefs_path_) : project_root_;
+  artist_ready_[local] = project_files::read_artist_settings(dir, raw) && store.load(raw);
+  if (!local) ++texture_settings_revision_;
+  if (!artist_ready_[local]) Log::warn("Cannot read %s settings. Original preserved.", local ? "local" : "project");
+}
+
+bool Editor::edit_artist_setting(artist126::settings::Scope scope, const std::string &id, const std::string &key,
+                                 const std::string &value, bool reset) {
+  using artist126::settings::Scope;
+  const bool local = scope == Scope::Workspace || scope == Scope::Repository;
+  if (!artist_ready_[local]) return false;
+  auto &store = local ? artist_local_ : artist_project_;
+  auto next = store;
+  if (!(reset ? next.reset(scope, id, key) : next.set(scope, id, key, value))) return false;
+  auto bytes = next.save();
+  auto &raw = artist_raw_[local];
+  const auto dir = local ? fs::parent(prefs_path_) : project_root_;
+  if (!project_files::save_artist_settings(dir, raw, bytes)) return false;
+  raw.swap(bytes);
+  store = std::move(next);
+  if (scope == Scope::Texture) ++texture_settings_revision_;
+  if (!local && key == "lighting") {
+    edit_epoch::bump();
+    if (livelink_) livelink_->lighting_policy_changed();
+  }
+  return true;
+}
+
 void Editor::load_prefs() {
+  load_artist_settings(true);
   std::string active_panel;
   guidance_ = {};
   apply_guidance();

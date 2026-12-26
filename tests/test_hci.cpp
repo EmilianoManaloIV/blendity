@@ -785,6 +785,43 @@ void tests_round573() {
     CHECK(!whole_in_area());
   });
 
+  test("hci: Shift+Tab reveals Unity and Enter activates it when Reconnect moves into its old bounds", [] {
+    ui::Context u;
+    u.scale = 2.0f;
+    Image img;
+    img.resize(640, 160);
+    const Recti area{10, 47, 620, 53};
+    const ui::Id scroll = u.id("live_link_rows");
+    const int pitch = 49;
+    const char *labels[] = {"Reconnect", "Unity", "Enable Identity"};
+    std::string activated;
+    double t = 0;
+    auto frame = [&](int key = 0, int mods = 0) {
+      if (key) {
+        u.in.key_pressed[key] = true;
+        u.in.key_mods[key] = u.in.mods = mods;
+      }
+      u.begin_frame(&img, t += 0.1);
+      const int y = area.y + u.px(2) - u.begin_scroll(scroll, area, area.h + 2 * pitch);
+      for (int i = 0; i < 3; ++i)
+        if (u.button({20, y + i * pitch, 600, 39}, labels[i])) activated += labels[i];
+      u.end_scroll();
+      u.end_frame();
+      u.in = {};
+    };
+    u.scroll_to(scroll, 2 * pitch);
+    u.focus_first_in(area);
+    frame();
+    CHECK(u.focus_rect_for_test().y == 51);
+    frame(platform::KEY_TAB, platform::MOD_SHIFT);
+    // Unity moves from y=2 to y=51. Reconnect now occupies Unity's former rectangle.
+    for (int i = 0; i < 6; ++i) frame();
+    CHECK(u.scroll_offset(scroll) == pitch);
+    CHECK(u.focus_rect_for_test().y == 51);
+    frame(platform::KEY_ENTER);
+    CHECK(activated == "Unity");
+  });
+
   test("hci: layout changes keep keyboard editing visible and preserve the caret, selection and walk (round 611)", [] {
     ui::Context u;
     Image img;
@@ -3758,6 +3795,8 @@ void run_hci_tests() {
     u.color_ramp(u.id("d"), rp, stops, 0, sel_r);
     u.mark_widget(mk);  // (half on the curve and half off it: a cover finding - first drawn wholly inside it, which the sweep rightly takes for a row and its own button)
     u.button_enabled(dis, "Off", false, "Because.");
+    const auto reason = u.tooltip_texts.find(rect_str(dis));
+    CHECK(reason != u.tooltip_texts.end() && reason->second == "Because.");
     u.end_frame();
     std::map<std::string, std::vector<Recti>> by_kind;
     for (const auto &c : u.controls) by_kind[c.kind].push_back(c.r);

@@ -4,6 +4,7 @@
 #include "../core/core.h"
 #include "../core/jobs.h"
 #include "../image/image.h"
+#include "../texture/artist126/a126_codec_canvas.h"
 #include "../scene/mesh.h"
 #include "../scene/skin_render.h"
 #include "canvas.h"
@@ -402,7 +403,8 @@ TextureBakeResult bake_textures(const Mesh &mesh, const Mat4 &model, const std::
   return r;
 }
 
-bool write_baked_textures(const TextureBakeResult &r, const std::string &base, std::string *error) {
+bool write_baked_textures(const TextureBakeResult &r, const std::string &base, std::string *error,
+                          artist126::codec::BakeCompression compression) {
   if (r.size <= 0 || r.albedo.size() != (size_t)r.size * r.size) {
     if (error) *error = "nothing was baked";
     return false;
@@ -415,11 +417,23 @@ bool write_baked_textures(const TextureBakeResult &r, const std::string &base, s
     bool alpha;
   } maps[] = {{"_albedo.png", &r.albedo, r.any_alpha}, {"_roughness.png", &r.roughness, false},
               {"_metallic.png", &r.metallic, false}, {"_normal.png", &r.normal, false}};
-  for (const auto &m : maps)
-    if (!write_png(base + m.suffix, m.px->data(), r.size, r.size, r.size, m.alpha)) {
-      if (error) *error = "could not write " + base + m.suffix;
+  // A failed conversion, including the last normal map, must keep the old set intact.
+  std::array<std::string, 4> encoded;
+  for (size_t i = 0; i < encoded.size(); ++i) {
+    const auto &m = maps[i];
+    auto copy = artist126::codec::png_output(*m.px, r.size, r.size, m.alpha, m.px != &r.albedo, compression[i]);
+    if (copy.bytes.empty()) {
+      if (error) *error = copy.error;
       return false;
     }
+    encoded[i] = std::move(copy.bytes);
+  }
+  for (size_t i = 0; i < encoded.size(); ++i) {
+    if (!fs::write_file(base + maps[i].suffix, encoded[i])) {
+      if (error) *error = "could not write " + base + maps[i].suffix;
+      return false;
+    }
+  }
   return true;
 }
 

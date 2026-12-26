@@ -17,24 +17,107 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 PACKAGE = os.path.join(HERE, "com.blendity.livelink").replace("\\", "/")
 
 
-def replay_passed(path):
+# Pin the replay inventory independently of Unity discovery. A filtered or
+# partially discovered fixture can still have internally consistent totals.
+FIXTURE = "Blendity.LiveLink.Tests.ReplayTests."
+REQUIRED_CASES = {
+    'BlockoutReconnectRecoversBlankLegacySurfaceOnlyAfterTextureArrives("instancing")',
+    'BlockoutReconnectRecoversBlankLegacySurfaceOnlyAfterTextureArrives("queue")',
+    'BlockoutReconnectRecoversBlankLegacySurfaceOnlyAfterTextureArrives("tint")',
+    'BlockoutTexturesKeepSlotTransformsAndLocalReplacements',
+    'BlockoutTriggerHelperRemainsInvisibleAfterRemovalAndResync',
+    'BulkAssetsKeepLocallyAssignedTexture',
+    'BulkAssetsRejectIncompleteAndSupersededRevisionsAndPreserveNativeSlots',
+    'BulkAssetsReplaceUntouchedMaterialOnBothSlots',
+    'BulkAtlasChecksPlacementAndCornersBeforeApplicationAndSupportsDeltaAndUndo',
+    'CapturedEnvironmentReceiptsReflectNativeApplication',
+    'ColliderChoicesRetireDisabledRolesAndStayOffOnReconnect',
+    'ColliderSetBindsPhysicsAssetTriggerAndLayerOverrides',
+    'ColliderSetDefaultMaskUsesProjectRulesWithoutOverridingThem',
+    'ColliderSetGroupsLegacyAndCurrentPartsWithoutClaimingManualChildren',
+    'ColliderSetPackedBoxesPreserveManualComponentsAndFallbackForDistinctTransforms',
+    'ColliderSetRejectsMalformedReplacementWithoutInstallingItsValidPrefix',
+    'ColliderSetReplacesOneOwnerAndPreservesManualChildrenAcrossReplay',
+    'ColliderSetRetiresMovedPartsAndPreservesManualContents',
+    'CompoundDoorwayReplaysAndRetiresOnlyOwnedCollision',
+    'CopiedLinksCannotCompeteForAnIdOrMeshOnReconnect',
+    'EnvironmentEditsValidateBeforeWritingAndRestoreTheLocalLook',
+    'GroupPreservesWorldPositionsAndRejectsStaleOrMalformedReplacements',
+    'GroupPreviewUsesWindowedRgbAndHonorsTransferPolicy',
+    'ImportedColorPagePreservesLocalDirectionalLighting',
+    'ImportedGroupCannotReplaceAnEditedOrSubstitutedUnityGroup',
+    'LargeCompoundReplacesEveryPartAndRetiresAsOneSet',
+    'LegacySyncChecksAllOwnersBeforePruningAnySibling',
+    'PairedDestinationRemovalRequiresLocalDecisionUnlessAutomatic("automatic")',
+    'PairedDestinationRemovalRequiresLocalDecisionUnlessAutomatic("protect")',
+    'PairedDestinationRemovalRequiresLocalDecisionUnlessAutomatic("two_way")',
+    'PairedPreviewKeepsNativeMeshUntilExactAndProtectsOmittedOwners',
+    'ParentScaleRetiresUnsupportedCompoundAndKeepsSequence',
+    'PartialSyncAndInvalidDeletesKeepTheLastColliderAndItsOwner',
+    'PendingLightmapKeepsInstalledHdrPageUntilItsMatchingMeshArrives',
+    'RebindAfterInterruptedImportKeepsMeshComponentsAndLocalMaterials',
+    'ReconnectPreservesBothUvChannelsMeshColliderAndLocalComponents',
+    'RecordedSessionLeavesTheScene',
+    'RenderedMeshUsesNewLightmapChannelAfterInPlaceUpdate',
+    'ReopenedProbeGroupAcceptsUpdatesOnlyWhenStillUnedited(False)',
+    'ReopenedProbeGroupAcceptsUpdatesOnlyWhenStillUnedited(True)',
+    'SameNamesAndRemotePathsKeepSeparateAssetsAndLeaveReplacedMeshesAlone',
+    'UnavailableVolumePackageLeavesTheObjectAlone',
+    'UnityNamedPartImportsAsInvisibleConvexMesh',
+    'VertexEditsStayLiveAndSaveTogetherWithColliderAndSubmeshes',
+    'VolumeMissingComponentsLeaveNoOrphanOnReset',
+    'VolumePersistReopenRefreshAndRetirePreservesLocalBindings',
+    'VolumeSourceMustMatchAndAllSkipsSolids',
+    'VolumeTransactionsRejectDuplicatesMissingSourceAndStaleSets',
+}
+HEADLESS_SKIPS = {
+    "CapturedEnvironmentReceiptsReflectNativeApplication":
+        "Supply extracted driver captures from environments.py.",
+    "RenderedMeshUsesNewLightmapChannelAfterInPlaceUpdate":
+        "Requires a graphics device and the built-in Standard shader.",
+}
+
+
+def replay_passed(path, *, headless=False):
+    """Require a full pass by default, including for run_sdk_tests.py."""
     try:
         root = ET.parse(path).getroot()
-    except (ET.ParseError, OSError):
+    except (ET.ParseError, OSError, LookupError, ValueError):
         return False
-    cases = list(root.iter("test-case"))
-    required = {"RecordedSessionLeavesTheScene",
-                "CompoundDoorwayReplaysAndRetiresOnlyOwnedCollision",
-                "UnityNamedPartImportsAsInvisibleConvexMesh",
-                "ColliderSetReplacesOneOwnerAndPreservesManualChildrenAcrossReplay",
-                "ColliderChoicesRetireDisabledRolesAndStayOffOnReconnect",
-                "ColliderSetBindsPhysicsAssetTriggerAndLayerOverrides",
-                "ParentScaleRetiresUnsupportedCompoundAndKeepsSequence",
-                "ColliderSetRejectsMalformedReplacementWithoutInstallingItsValidPrefix",
-                "VertexEditsStayLiveAndSaveTogetherWithColliderAndSubmeshes",
-                "SameNamesAndRemotePathsKeepSeparateAssetsAndLeaveReplacedMeshesAlone"}
-    return (root.get("result") == "Passed" and required <= {c.get("name") for c in cases}
-            and all(c.get("result") == "Passed" for c in cases))
+    if root.tag != "test-run" or root.find(".//failure") is not None:
+        return False
+    for suite in root.iter("test-suite"):
+        if suite.get("result") != "Passed" and not (
+                headless and root.get("result") == "Skipped:Ignored"
+                and suite.get("result") == "Skipped" and suite.get("label") == "Ignored"):
+            return False
+
+    seen = set()
+    skipped = {}
+    for case in root.iter("test-case"):
+        name = case.get("name")
+        if not name or name in seen or case.get("fullname") != FIXTURE + name:
+            return False
+        seen.add(name)
+        if case.get("result") == "Passed":
+            continue
+        reason = case.findtext("reason/message")
+        if not (headless and case.get("result") == "Skipped" and case.get("label") == "Ignored"
+                and name in HEADLESS_SKIPS and reason == HEADLESS_SKIPS[name]):
+            return False
+        skipped[name] = reason
+
+    counts = {"total": len(seen), "passed": len(seen) - len(skipped),
+              "skipped": len(skipped), "failed": 0, "inconclusive": 0}
+    if "testcasecount" in root.attrib:
+        counts["testcasecount"] = len(seen)
+    if not REQUIRED_CASES <= seen or any(root.get(k) != str(v) for k, v in counts.items()):
+        return False
+    if root.get("result") != ("Skipped:Ignored" if skipped else "Passed"):
+        return False
+    for name, reason in skipped.items():
+        print(os.path.basename(path), "headless skip", name, reason)
+    return True
 
 
 def run(unity, work, base_manifest):
@@ -67,11 +150,16 @@ def run(unity, work, base_manifest):
         out = os.path.join(work, name + "_results.xml")
         if os.path.exists(out):
             os.remove(out)
+        if urp:
+            # Installing Universal RP alone leaves a fresh project on Built-in.
+            subprocess.run([unity, "-batchmode", "-nographics", "-projectPath", proj,
+                            "-executeMethod", "Blendity.Replay.ConfigureUrp.Run", "-quit",
+                            "-logFile", os.path.join(work, name + "_pipeline.log")], check=True)
         r = subprocess.run([unity, "-batchmode", "-nographics", "-projectPath", proj, "-runTests", "-testPlatform", "EditMode",
                             "-testFilter", "Blendity.LiveLink.Tests.ReplayTests", "-testResults", out, "-logFile", os.path.join(work, name + "_test.log")], check=False)
         text = open(out, encoding="utf-8").read() if os.path.exists(out) else ""
         i = text.find("<test-run")
-        results[name] = (r.returncode or int(not replay_passed(out)), text[i:i + 400] if i >= 0 else "no results")
+        results[name] = (r.returncode or int(not replay_passed(out, headless=True)), text[i:i + 400] if i >= 0 else "no results")
     for k, v in results.items():
         print(k, "exit", v[0], v[1])
     return int(any(v[0] for v in results.values()))

@@ -53,6 +53,14 @@ VG124_GROUPS = sorted("vg124_" + path.stem[5:] for path in Path(ROOT, "tests", "
                       if path.is_file() and re.fullmatch(r"test_[0-9]{4}", path.stem))
 SHARDS[-1].extend(VG124_GROUPS)
 
+LL125_GROUPS = sorted("ll125_" + path.stem[5:] for path in Path(ROOT, "tests", "ll125").glob("*.cpp")
+                      if path.is_file() and re.fullmatch(r"test_[0-9]{4}", path.stem))
+SHARDS[-1].extend(LL125_GROUPS)
+
+A126_GROUPS = sorted({"a126_" + path.parent.name for path in Path(ROOT, "tests", "artist126").glob("*/a126_*.cpp")
+                      if path.is_file()})
+SHARDS[-1].extend(A126_GROUPS)
+
 # A pull request needs no native build when every changed path is documentation or agent metadata.
 # The changes job separately validates the known Codex configuration files.
 # Anything else builds - a path this list has never heard of included. Left out on purpose, because the unit tests or
@@ -72,13 +80,17 @@ GITHUB_FILE_LIMIT = 3000  # (the pull request files API lists no more: a list th
 
 def groups_in_source(path=TEST_MAIN):
     """The names in kTestGroups, in order."""
-    text = open(path, encoding="utf-8").read()
+    text = Path(path).read_text(encoding="utf-8")
     table = re.search(r"kTestGroups\[\]\s*=\s*\{(.*?)\n\};", text, re.S)
     if not table:
         sys.exit(f"test_shards: no kTestGroups table in {path}")
     names = re.findall(r'\{\s*"([a-z0-9_]+)"\s*,', table.group(1))
     if '#include "vg124_groups.inc"' in table.group(1):
         names.extend(VG124_GROUPS)
+    if '#include "ll125_groups.inc"' in table.group(1):
+        names.extend(LL125_GROUPS)
+    if '#include "a126_groups.inc"' in table.group(1):
+        names.extend(A126_GROUPS)
     # Match the runner's __has_include guards on partially integrated rounds.
     names = [g for g in names if not g.startswith("ac123_") or g in AC123_GROUPS]
     return [g for g in names if g not in WORKSHOP_GROUPS or os.path.isfile(os.path.join(ROOT, "tests", f"test_{g}.cpp"))]
@@ -146,6 +158,8 @@ def self_test():
     expect("the real table", problems(real, SHARDS), [])
     expect("one runner entry per Auto Collider provider",
            sorted(g for g in real if g.startswith("ac123_")), AC123_GROUPS)
+    expect("one runner entry per artist test owner",
+           [g for g in real if g.startswith("a126_")], A126_GROUPS)
     expect("at least the 17 groups of round 492", len(real) >= 17, True)
     without = [[g for g in shard if g != "blockout"] or ["x"] for shard in SHARDS]
     expect("blockout removed is caught", any("'blockout' is in no shard" in p for p in problems(real, without)), True)

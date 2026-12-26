@@ -23,8 +23,17 @@ namespace Blendity.LiveLink
         {
             colliderVersions.Clear();
             installedSets.Clear();
+            // Clear the old replay cache immediately. Wait for a complete snapshot
+            // before treating an omitted collider as a removal.
+            colliderMsgs.Clear();
+            colliderStale.Clear();
+        }
+
+        void FinishColliderSync()
+        {
             foreach (var owner in Objects)
-                if (owner.Value) RetireColliders(owner.Value, owner.Key);
+                if ((scope == null || participants.Contains(owner.Key)) && owner.Value && !colliderMsgs.ContainsKey(owner.Key) && !colliderVersions.ContainsKey(owner.Key))
+                    RetireColliders(owner.Value, owner.Key);
         }
 
         static void RequireSet(bool valid, string reason)
@@ -38,6 +47,25 @@ namespace Blendity.LiveLink
             RequireSet(ulong.TryParse(s, out value) && value != 0 &&
                 value.ToString(System.Globalization.CultureInfo.InvariantCulture) == s, "invalid decimal ID");
             return value;
+        }
+
+        // Component centers express translation, but independent rotations, layers and
+        // per-trigger callbacks need the original child transforms.
+        static bool PackSolidBoxes(List<object> parts)
+        {
+            if (parts.Count < 2) return false;
+            double layer = -1;
+            foreach (var item in parts)
+            {
+                var p = item as JsonObject;
+                if (p == null || p.GetString("shape") != "box" || p.GetBool("trigger") ||
+                    !ColliderVector(p, "rotation", 4)) return false;
+                var q = p.GetFloats("rotation");
+                if (q[0] != 0 || q[1] != 0 || q[2] != 0) return false;
+                if (layer < 0) layer = p.GetNumber("layer", -1);
+                if (layer != p.GetNumber("layer", -1)) return false;
+            }
+            return true;
         }
 
         void OnColliderSet(LiveLinkMessage message)
@@ -82,6 +110,10 @@ namespace Blendity.LiveLink
                     !owner.GetComponentInParent<Rigidbody>(true) && !owner.GetComponentInParent<ArticulationBody>(true),
                     "requires a static owner");
                 RequireSet(parts.Count >= 1, "part count");
+                bool packed = PackSolidBoxes(parts);
+                var boxes = packed ? new BoxCollider[parts.Count] : null;
+                var ids = packed ? new string[parts.Count] : null;
+                int index = 0;
                 ulong previous = 0;
                 foreach (var item in parts)
                 {
@@ -90,20 +122,49 @@ namespace Blendity.LiveLink
                     ulong key = DecimalId(p.GetString("part"));
                     RequireSet(key > previous, "unordered or duplicate parts");
                     previous = key;
-                    StagePart(stage, owner.transform, p);
+                    var box = StagePart(stage, owner.transform, p, packed);
+                    if (packed)
+                    {
+                        boxes[index] = box;
+                        ids[index++] = p.GetString("part");
+                    }
                 }
                 RetireColliders(owner, id);
-                RequireSet(stage.transform.childCount == parts.Count, "incomplete staging");
-                for (int i = 0; i < parts.Count; ++i)
+                Transform group;
+                if (packed)
                 {
-                    var child = stage.transform.GetChild(0);
-                    child.SetParent(owner.transform, false);
-                    RequireSet(child.parent == owner.transform, "cannot attach part");
+                    var link = owner.GetComponent<BlendityLink>();
+                    RequireSet(link && index == parts.Count, "incomplete box set");
+                    group = stage.transform;
+                    group.SetParent(owner.transform, false);
+                    RequireSet(group.parent == owner.transform, "cannot attach colliders");
+                    stage.name = "Colliders";
+                    link.ColliderRoot = group;
+                    link.PackedBoxes = boxes;
+                    link.PackedBoxIds = ids;
+                    stage.SetActive(true);
+                    stage = null; // The owner now handles cleanup, including failed validation.
+                    EditorUtility.SetDirty(link);
+                    PrefabUtility.RecordPrefabInstancePropertyModifications(link);
                 }
-                CheckInstalledSet(owner);
+                else
+                {
+                    RequireSet(stage.transform.childCount == parts.Count, "incomplete staging");
+                    group = EnsureColliderGroup(owner);
+                    for (int i = 0; i < parts.Count; ++i)
+                    {
+                        var child = stage.transform.GetChild(0);
+                        child.SetParent(group, false);
+                        RequireSet(child.parent == group, "cannot attach part");
+                    }
+                }
+                var counts = CheckInstalledSet(owner);
                 installedSets.Add(owner);
                 volumeSources[id] = j.GetString("source");
-                Debug.Log(label + "applied");
+                Debug.Log(label + "applied in " + owner.scene.name + " on " + owner.name + "/" + group.name +
+                    ": " + parts.Count + " parts, " + counts.boxes + " BoxCollider, " +
+                    counts.active + " active solid boxes, " + counts.triggers + " trigger boxes" +
+                    (packed ? ", one GameObject" : ""), owner);
             }
             catch (System.Exception e)
             {
@@ -112,8 +173,11 @@ namespace Blendity.LiveLink
             }
             finally
             {
-                RetireColliders(stage, id);
-                Object.DestroyImmediate(stage);
+                if (stage)
+                {
+                    RetireColliders(stage, id);
+                    Object.DestroyImmediate(stage);
+                }
             }
         }
 
@@ -129,19 +193,41 @@ namespace Blendity.LiveLink
                     "nonuniform round shape");
         }
 
-        static void CheckInstalledSet(GameObject owner)
+        static (int boxes, int active, int triggers) CheckInstalledSet(GameObject owner)
         {
-            foreach (Transform child in owner.transform)
+            int boxes = 0, active = 0, triggers = 0;
+            var group = ColliderGroup(owner.transform);
+            var link = owner.GetComponent<BlendityLink>();
+            if (link && link.PackedBoxes != null && link.PackedBoxes.Length > 0)
+            {
+                RequireSet(group && group.parent == owner.transform, "missing box group");
+                CheckPartMatrix(group.localToWorldMatrix, false);
+                foreach (var box in link.PackedBoxes)
+                {
+                    RequireSet(box && box.transform == group && !box.attachedRigidbody &&
+                        !box.attachedArticulationBody && !box.isTrigger, "missing or nonstatic box");
+                    ++boxes;
+                    if (box.enabled && group.gameObject.activeInHierarchy) ++active;
+                }
+            }
+            foreach (Transform child in group ?? owner.transform)
             {
                 var marker = child.GetComponent<BlendityPart>();
                 if (!marker || marker.Role != BlendityPart.ColliderRole) continue;
                 var collider = marker.GeneratedCollider;
                 RequireSet(collider && !collider.attachedRigidbody && !collider.attachedArticulationBody,
                     "missing collider or nonstatic owner");
+                if (collider is BoxCollider)
+                {
+                    ++boxes;
+                    if (collider.isTrigger) ++triggers;
+                    else if (collider.enabled && child.gameObject.activeInHierarchy) ++active;
+                }
                 CheckPartMatrix(child.localToWorldMatrix, collider is SphereCollider || collider is CapsuleCollider);
                 if (marker.GeneratedHull && child.gameObject.activeInHierarchy)
                     RequireSet(collider.bounds.size.sqrMagnitude > 0, "convex cooking failed");
             }
+            return (boxes, active, triggers);
         }
 
         // Transform-only updates can change a descendant's effective scale without a new set.
@@ -160,7 +246,7 @@ namespace Blendity.LiveLink
             }
         }
 
-        static void StagePart(GameObject stage, Transform owner, JsonObject p)
+        static BoxCollider StagePart(GameObject stage, Transform owner, JsonObject p, bool packed)
         {
             RequireSet(ColliderVector(p, "center", 3) && ColliderVector(p, "rotation", 4) &&
                 p.Get("trigger") is bool && p.Get("material") is string, "invalid part fields");
@@ -185,16 +271,35 @@ namespace Blendity.LiveLink
             double l = p.GetNumber("layer", -1), m = p.GetNumber("mask", -1);
             RequireSet(l >= 0 && l <= 31 && (int)l == l && m >= 0 && m <= uint.MaxValue && (uint)m == m,
                 "invalid layer or mask");
-            for (int i = 0; i < 32; ++i)
-                RequireSet(((uint)m & (1u << i)) == 0 || !Physics.GetIgnoreLayerCollision((int)l, i),
-                    "project layer matrix excludes requested collisions");
+            // The wire default imposes no extra exclusions. Unity still applies its project
+            // matrix (including VRChat's reserved layers). Never force-enable ignored pairs.
+            if ((uint)m != uint.MaxValue)
+            {
+                for (int i = 0; i < 32; ++i)
+                    RequireSet(((uint)m & (1u << i)) == 0 || !Physics.GetIgnoreLayerCollision((int)l, i),
+                        "project layer matrix excludes requested collisions");
+            }
             string key = p.GetString("material");
             Surface surface = key.Length == 0 ? null : ResolveSurface(key);
-            var marker = MakeCollider(stage, p, true);
-            marker.gameObject.layer = (int)l;
-            marker.GeneratedCollider.excludeLayers = unchecked((int)~(uint)m);
-            marker.GeneratedCollider.sharedMaterial = surface;
-            marker.GeneratedCollider.isTrigger = p.GetBool("trigger");
+            Collider collider;
+            if (packed)
+            {
+                stage.layer = (int)l;
+                var box = stage.AddComponent<BoxCollider>();
+                box.center = Position(p.GetFloats("center"));
+                box.size = Scale(p.GetFloats("size"));
+                collider = box;
+            }
+            else
+            {
+                var marker = MakeCollider(stage, p, true);
+                marker.gameObject.layer = (int)l;
+                collider = marker.GeneratedCollider;
+            }
+            collider.excludeLayers = unchecked((int)~(uint)m);
+            collider.sharedMaterial = surface;
+            collider.isTrigger = p.GetBool("trigger");
+            return collider as BoxCollider;
         }
 
         // Labels opt an asset into a cross-engine key. Never select by display name or search order.

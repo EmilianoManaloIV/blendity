@@ -5,6 +5,7 @@
 // (Blender 2.8's status bar). The commands are the keymap's actions and the console's lines: nothing new to wire.
 #include "editor.h"
 #include "learn.h"
+#include "artist126/modeling/a126_modeling_toolbar.h"
 
 #include <algorithm>
 #include <cstdlib>
@@ -40,6 +41,12 @@ const Curated kCurated[] = {
     {"Generate Lighting", "Lighting", "Bake the scene's lightmaps.", "bake start"},
     {"Develop the Last Render", "Editing", "Open the last render in the Editing tab.", "develop open render"},
     {"Use as Camera Look", "Editing", "Give the Main Camera the Editing tab's look.", "develop look"},
+    {"Inspect Unity Live Link", "Live Link", "Show the Unity bridge status.", "livelink peer unity"},
+    {"Inspect Unreal Live Link", "Live Link", "Show the Unreal bridge status.", "livelink peer unreal"},
+    {"Inspect Godot Live Link", "Live Link", "Show the Godot bridge status.", "livelink peer godot"},
+    {"Inspect Blender Live Link", "Live Link", "Show the Blender bridge status.", "livelink peer blender"},
+    {"Reconnect All Live Link Bridges", "Live Link", "Restart the listener and interrupt all transfers.", "livelink reconnect all"},
+    {"Stop Live Link", "Live Link", "Disconnect all local bridges.", "livelink stop"},
     {"Start Live Link", "Live Link", "Send the scene to Blender, Unity, Godot or Unreal live.", "livelink start"},
     {"Install a Bridge...", "Live Link", "Put the Live Link bridge into Blender, or a Unity, Godot or Unreal project (Window > Live Link).", "window Live Link"},
     {"Subdivide", "Mesh", "Split every face of the selected mesh.", "subdivide"},
@@ -68,21 +75,89 @@ std::string lower(std::string s) {
   return s;
 }
 
-/* How well `name` answers `query` (lower case): -1 no match; lower is better - the name starts with it, a word of it
- * does, it is inside; every word of the query must be in the name or the category. */
-int match_score(const PaletteEntry &e, const std::string &query) {
-  if (query.empty()) return 3;
-  const std::string name = lower(e.name), all = name + " " + lower(e.category);
+bool contains_words(const std::string &text, const std::string &query,
+                    const std::vector<std::string> &chords = {}) {
   size_t at = 0;
   while (at < query.size()) {
     const size_t sp = std::min(query.size(), query.find(' ', at));
     const std::string word = query.substr(at, sp - at);
-    if (!word.empty() && all.find(word) == std::string::npos) return -1;
     at = sp + 1;
+    if (word.empty() || text.find(word) != std::string::npos) continue;
+    const std::string canonical = word.find('+') == std::string::npos ? "" : chord_text(parse_chord(word));
+    if (std::none_of(chords.begin(), chords.end(), [&](const std::string &c) { return c == canonical || lower(c) == word; }))
+      return false;
   }
-  if (name.compare(0, query.size(), query) == 0) return 0;
-  if (name.find(" " + query) != std::string::npos) return 1;
-  return 2;
+  return true;
+}
+
+/* Both name and action are saved identities. Look up operation metadata without rewriting either. */
+const EditOpInfo *palette_edit_op(const PaletteEntry &e, EditElement element) {
+  if (e.command.compare(0, 9, "edittool ") == 0) return find_edit_op(e.command.substr(9));
+  if (e.action.empty()) return nullptr;
+  if (e.action == "mesh.extrude") return find_edit_op(element == EditElement::Face ? "extrude" : "extrude_edges");
+  if (e.action == "mesh.dissolve")
+    return find_edit_op(element == EditElement::Vertex ? "dissolve_vertices" :
+                        element == EditElement::Edge ? "dissolve" : "dissolve_faces");
+  if (e.action == "mesh.merge_distance") return find_edit_op("merge_distance");
+  if (e.action == "edit.delete") return nullptr;  // The Delete action also works on objects.
+  for (const EditOpInfo &op : edit_op_table())
+    if (e.action == op.keys) return &op;
+  return nullptr;
+}
+
+template<class UserActions>
+std::vector<std::string> palette_chords(const PaletteEntry &e, const Keymap &keymap,
+                                        const UserActions &user_actions, const EditOpInfo *op) {
+  std::vector<std::string> chords;
+  const auto append = [&](const std::string &id) {
+    const auto binding = keymap.find(id);
+    if (binding == keymap.end()) return;
+    for (const KeyChord &chord : binding->second) {
+      const auto label = chord_text(chord);
+      if (!label.empty() && std::find(chords.begin(), chords.end(), label) == chords.end()) chords.push_back(label);
+    }
+  };
+  append(e.action);
+  if (e.action.empty() && op) {
+    if (std::string(op->op) == "extrude_edges") append("mesh.extrude");
+    else append(op->keys);
+  }
+  if (!e.command.empty()) {
+    const auto command = lower(e.command);
+    for (const auto &user : user_actions)
+      if (lower(user.command) == command) append(user.id);
+  }
+  return chords;
+}
+
+std::string join_chords(const std::vector<std::string> &chords) {
+  std::string text;
+  for (const auto &chord : chords) text += (text.empty() ? "" : " / ") + chord;
+  return text;
+}
+
+/* Aliases and live bindings match after the existing name and category ranks. */
+template<class UserActions>
+int match_score(const PaletteEntry &e, const std::string &query, const EditOpInfo *op,
+                const Keymap &keymap, const UserActions &user_actions) {
+  if (query.empty()) return 4;
+  const std::string name = lower(e.name), all = name + " " + lower(e.category);
+  if (contains_words(all, query)) {
+    if (name == query) return 0;
+    if (name.compare(0, query.size(), query) == 0) return 1;
+    if (name.find(" " + query) != std::string::npos) return 2;
+    return 3;
+  }
+  std::string terms = all;
+  if (op) terms += " " + lower(op->label);
+  if (e.action == "mesh.merge_center" || e.action == "mesh.merge_distance") terms += " weld";
+  if (e.action == "mesh.merge_distance") terms += " remove doubles";
+  if (e.action == "mesh.merge_center") terms += " centre";
+  if (e.action == "mesh.dissolve") terms += " edges";
+  if (e.action == "mesh.fill") terms += " fill holes";
+  if (e.action == "mesh.push_pull") terms += " push pull";
+  if (e.action == "mesh.triangulate") terms += " triangles";
+  return contains_words(terms, query, palette_chords(e, keymap, user_actions, op)) ? 4 : -1;
 }
 
 }  // namespace
@@ -114,6 +189,22 @@ const std::vector<PaletteEntry> &Editor::palette_entries() {
   }
   /* Add the preset names after user actions so saved labels such as "quality low" still resolve in favorites and tools. */
   for (const Curated &c : kViewportQuality) add({c.name, c.category, c.help, c.command, ""});
+  for (const EditOpInfo &op : edit_op_table()) {
+    const std::string id = op.op;
+    // Existing actions retain their contextual behavior. Shared bindings still get specific named commands.
+    if (id == "merge_distance") continue;
+    const auto shortcut = std::find_if(shortcut_actions().begin(), shortcut_actions().end(),
+                                      [&](const ShortcutAction &a) { return std::string(a.id) == op.keys; });
+    if (shortcut != shortcut_actions().end() && id != "delete" && id != "dissolve_vertices" && id != "dissolve_faces")
+      continue;
+    std::string name = op.label;
+    if (id == "subdivide_edges") name = "Subdivide Edges";
+    if (id == "delete") name = "Delete Elements";
+    if (palette_find_built(name)) name += " (Edit Mode)";
+    // User commands can have arbitrary names. Find an unused label without reassigning an existing favorite.
+    for (int n = 2; palette_find_built(name); ++n) name = std::string(op.label) + " (Edit Mode " + std::to_string(n) + ")";
+    add({name, "Edit Mesh", op.tip, "edittool " + id, ""});
+  }
   return palette_entries_;
 }
 
@@ -133,7 +224,7 @@ std::vector<const PaletteEntry *> Editor::palette_matches(const std::string &que
   const std::string q = lower(query);
   std::vector<std::pair<int, const PaletteEntry *>> scored;
   for (const PaletteEntry &e : palette_entries()) {
-    const int s = match_score(e, q);
+    const int s = match_score(e, q, palette_edit_op(e, elem_), keymap_, user_actions_);
     if (s < 0) continue;
     const auto recent = std::find(palette_recent_.begin(), palette_recent_.end(), e.name);
     const int boost = recent == palette_recent_.end() ? 0 : -10 + (int)(recent - palette_recent_.begin());  // (used lately: first)
@@ -147,7 +238,81 @@ std::vector<const PaletteEntry *> Editor::palette_matches(const std::string &que
 
 ActionAvailability Editor::palette_availability(const PaletteEntry &e) {
   if (e.command == "applymods") return apply_modifiers_availability();
-  return e.command == "uv unwrap" ? unwrap_availability() : ActionAvailability{};
+  if (e.command == "uv unwrap") return unwrap_availability();
+  const EditOpInfo *op = palette_edit_op(e, elem_);
+  const auto action = std::find_if(shortcut_actions().begin(), shortcut_actions().end(),
+                                   [&](const ShortcutAction &a) { return e.action == a.id; });
+  // An explicit palette choice works outside the Scene focus. The edit context still requires a live mesh.
+  const bool edit_context = action != shortcut_actions().end() && (action->context == 1 || action->context == 3);
+  if (!op && !edit_context) return {};
+  if (playing_) return {"The scene is in Play mode.", "Stop Play mode to edit.", ""};
+  if (collaboration_view_only()) return {"This scene is view only.", "Request edit access.", ""};
+  const GameObject *editing = edit_object();
+  if (!edit_mode_ || !editing) return {"This command needs Edit Mode.", "Enter Edit Mode on a mesh first.", ""};
+  if (!op) {
+    if (e.action == "select.linked_pick" && !scene_hovered_)
+      return {"The pointer is outside the Scene view.", "Move it over the mesh.", ""};
+    return {};
+  }
+  if (!edit_op_available(op->op)) {
+    const char *mode = (op->elements & 4) ? "Face" : (op->elements & 2) ? "Edge" : "Vertex";
+    return {std::string("Switch to ") + mode, "Select Mode.", ""};
+  }
+  if (modal_.active || pp_.active || xf_.active || knife_.active)
+    return {"A modeling tool is in progress.", "Finish it or press Esc.", ""};
+
+  using namespace artist126::modeling;
+  const Mesh &mesh = *editing->mesh_filter()->mesh;
+  const std::string id = op->op;
+  const auto selected_faces_of_size = [&](uint32_t corners, size_t minimum) {
+    for (size_t i = 0; i < std::min(mesh.face_count(), face_sel_.size()); ++i)
+      if (face_sel_[i] && mesh.face_size(i) == corners && --minimum == 0) return true;
+    return false;
+  };
+  if (id == "merge_center" || id == "connect") {
+    if (!has_selected_vertices(vert_sel_, mesh.vert_count(), 2))
+      return {"Too few vertices selected.", "Select at least two vertices.", ""};
+  }
+  if (id == "loopcut") {
+    if (edge_sel_.size() != 1 || !has_selected_edge(edge_sel_, mesh.edge_cache(), mesh.vert_count()))
+      return {"Loop Cut needs one edge.", "Select exactly one edge.", ""};
+  }
+  if (id == "follow" && elem_ == EditElement::Edge && (!follow_pick_.active || follow_pick_.obj != editing->id))
+    return {"No sweep face picked.", "Pick a face with Follow in Face Select Mode first.", ""};
+  if (id == "bevel" || id == "subdivide_edges" || id == "select_loop" || id == "select_ring" || id == "edge_split" ||
+      id == "collapse" ||
+      (elem_ == EditElement::Edge && (id == "dissolve" || id == "extrude_edges" || id == "spin" || id == "pipe" ||
+                                    id == "bridge" || id == "follow" || id == "delete"))) {
+    if (edge_sel_.empty() || !has_selected_edge(edge_sel_, mesh.edge_cache(), mesh.vert_count()))
+      return {"No edge selected.", "Select an edge.", ""};
+  }
+  if (id == "shrink_fatten" || id == "to_sphere" || id == "randomize" || id == "origin_to_selection") {
+    if (!has_selected_vertices(vert_sel_, mesh.vert_count(), 1))
+      return {"No mesh elements selected.", "Select vertices, edges or faces.", ""};
+  }
+  if (elem_ == EditElement::Vertex &&
+      (id == "dissolve_vertices" || id == "extrude_edges" || id == "spin" || id == "smooth" || id == "delete")) {
+    if (!has_selected_vertices(vert_sel_, mesh.vert_count(), 1)) return {"No vertex selected.", "Select a vertex.", ""};
+  }
+  if (id == "pipe" && elem_ == EditElement::Vertex && !has_selected_vertices(vert_sel_, mesh.vert_count(), 2))
+    return {"No path selected.", "Select at least two connected vertices.", ""};
+  if (id == "tris_to_quads" && !selected_faces_of_size(3, 2))
+    return {"Too few triangles selected.", "Select at least two adjacent triangles.", ""};
+  if (id == "grid" && !selected_faces_of_size(4, 1))
+    return {"No quad selected.", "Select a four-sided face.", ""};
+  if (id == "bridge" && elem_ == EditElement::Face) {
+    const auto end = face_sel_.begin() + std::min(mesh.face_count(), face_sel_.size());
+    if (std::count(face_sel_.begin(), end, 1) < 2)
+      return {"Too few faces selected.", "Select faces in two separate regions.", ""};
+  }
+  if (id == "triangulate_faces") {
+    if (!has_selected_face(face_sel_, mesh.face_offsets, 4))
+      return {"No polygon selected.", "Select a face with at least four corners.", ""};
+  }
+  else if (elem_ == EditElement::Face && (op->elements == 4 || id == "follow" || id == "delete") &&
+           id != "shade_smooth" && id != "shade_flat" && !has_selected_face(face_sel_, mesh.face_offsets, 3))
+    return {"No face selected.", "Select a face.", ""};
+  return {};
 }
 
 void Editor::palette_run(const PaletteEntry &e) {
@@ -160,7 +325,8 @@ void Editor::palette_run(const PaletteEntry &e) {
   palette_recent_.insert(palette_recent_.begin(), e.name);
   if (palette_recent_.size() > 10) palette_recent_.resize(10);
   last_palette_command_ = e.action.empty() ? e.command : "action " + e.action;
-  if (!e.action.empty()) {
+  if (e.action == "mesh.loop_cut") edit_tool("loopcut");  // A named command uses the selected edge.
+  else if (!e.action.empty()) {
     action_asked_for_ = true;  // (task 0260: an action named here is meant, whatever window has the keyboard)
     run_action(e.action);
     action_asked_for_ = false;
@@ -268,7 +434,7 @@ void Editor::draw_command_palette() {
     for (const std::string &n : std::vector<std::string>(favorites())) {
       const PaletteEntry *e = palette_find(n);
       if (!e) continue;
-      const std::string keys = e->action.empty() ? std::string() : shortcut_text(e->action);
+      const auto keys = join_chords(palette_chords(*e, keymap_, user_actions_, palette_edit_op(*e, elem_)));
       const auto state = palette_availability(*e);
       if (u.menu_item(e->name, keys.empty() ? nullptr : keys.c_str(), false, state.enabled(), ui::Icon::None,
                       state.explanation().c_str())) {
@@ -303,7 +469,7 @@ void Editor::draw_palette_body() {
   const int count = (int)found.size();
   if (!count) {
     const Recti empty = u.popup_row();
-    u.label(empty, "0 matches. Try another name or category.", u.theme.text_dim, ui::Align::Center);
+    u.label(empty, "0 matches. Try another name, category or shortcut.", u.theme.text_dim, ui::Align::Center);
     if (u.record_buttons) u.button_rects["palette:0 matches"] = empty;
     return;
   }
@@ -338,20 +504,22 @@ void Editor::draw_palette_body() {
   if (u.record_buttons) u.button_rects["palette:" + count_text] = summary;
   for (int i = palette_first_; i < palette_first_ + shown; i++) {
     const PaletteEntry &e = *found[(size_t)i];
-    const std::string keys = e.action.empty() ? std::string() : shortcut_text(e.action);
+    const EditOpInfo *op = palette_edit_op(e, elem_);
+    const auto keys = join_chords(palette_chords(e, keymap_, user_actions_, op));
     const bool fav = std::find(favorites().begin(), favorites().end(), e.name) != favorites().end();
     Recti row = u.popup_row();
     const auto availability = palette_availability(e);
     if (u.record_buttons) u.button_rects["palette:" + e.name] = row;
     if (i == palette_sel_) u.canvas.fill_rect(row, u.theme.selection);
-    const std::string right = availability.enabled() ? e.category + (keys.empty() ? "" : "   " + keys) : "Unavailable";
+    const std::string right = (availability.enabled() ? e.category : "Unavailable") + (keys.empty() ? "" : "   " + keys);
     const int pad = u.px(10), rw = std::min(row.w / 2, u.font.text_width(right));
     u.label({row.x + pad, row.y, std::max(0, row.w - rw - 3 * pad), row.h}, (fav ? "* " : "") + e.name,
             availability.enabled() ? u.theme.text_bright : u.theme.text_dim);
     u.label({row.right() - pad - rw, row.y, rw, row.h}, right, u.theme.text_dim, ui::Align::Right);
     u.mark_widget(row);
-    const auto help = e.help.empty() ? e.category + ": " + e.name + "." : e.help;
-    u.tooltip((availability.enabled() ? help : availability.explanation()) + "\nRight-click: Quick Favorites or the Wheel.");
+    const auto help = !e.help.empty() ? e.help : op ? std::string(op->tip) : e.category + ": " + e.name + ".";
+    const std::string shortcut = keys.empty() ? "" : "\nShortcuts: " + keys;
+    u.tooltip((availability.enabled() ? help : availability.explanation()) + shortcut + "\nRight-click: Quick Favorites or the Wheel.");
     if (u.hovered(row) && u.in.pressed[1]) { open_command_ctx(e.name); return; }
     if (!u.hovered(row) || !u.in.released[0]) continue;
     palette_sel_ = i;
@@ -384,9 +552,12 @@ void Editor::palette_command(const std::vector<std::string> &t, const std::strin
     palette_run(*found[0]);
     return;
   }
-  for (size_t i = 0; i < found.size() && i < 10; i++)
-    Log::info("  %s  (%s)%s", found[i]->name.c_str(), found[i]->category.c_str(),
-              found[i]->action.empty() ? ("   console: " + found[i]->command).c_str() : ("   " + shortcut_text(found[i]->action)).c_str());
+  for (size_t i = 0; i < found.size() && i < 10; i++) {
+    const auto &e = *found[i];
+    const auto keys = join_chords(palette_chords(e, keymap_, user_actions_, palette_edit_op(e, elem_)));
+    const auto detail = keys.empty() && !e.command.empty() ? "console: " + e.command : keys;
+    Log::info("  %s  (%s)   %s", e.name.c_str(), e.category.c_str(), detail.c_str());
+  }
   if (found.empty()) Log::info("palette: nothing matches \"%s\"", q.c_str());
 }
 

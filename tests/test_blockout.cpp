@@ -13094,6 +13094,40 @@ static void tests_round482() {
   });
 
   /* ---- Criterion 5: Bake to Mesh and Unbake ---- */
+  test("1153: group sibling Blockouts and batch bake without merging their meshes", [] {
+    Editor ed;
+    ed.init_headless(900, 600);
+    r477_empty_scene(ed);
+    auto *a = r477_blockout(ed, "Kitchen");
+    auto *b = r477_blockout(ed, "Hall");
+    b->set_local_position({8, 0, 0});
+    r482_room(ed, *a, "A", {0, 0, 0}, {4, 3, 4}, false);
+    r482_room(ed, *b, "B", {0, 0, 0}, {4, 3, 4}, false);
+    a->get<Blockout>()->class_scale[kClassFloor] = 2;
+    r495_built(ed);
+    ed.select_for_test(a->id, false);
+    ed.select_for_test(b->id, true);
+    ed.command("blockout group");
+    auto *section = a->parent;
+    CHECK(section && b->parent == section && b->local().position.x == 8);
+    ed.command("blockout bake");
+    CHECK(a->get<BlockoutBaked>() && b->get<BlockoutBaked>());
+    CHECK(a->get<BlockoutBaked>()->class_scale[kClassFloor] == 2);
+    CHECK(a->mesh_filter()->mesh != b->mesh_filter()->mesh);
+    ed.select_for_test(a->id, false);
+    ed.command("blockout unbake");
+    CHECK(a->get<Blockout>() && a->get<Blockout>()->class_scale[kClassFloor] == 2);
+    r495_built(ed);
+    ed.command("blockout bake");
+    ed.select_for_test(section->id, false);
+    const bool baked = ed.bake_object_textures_for_test(256);
+    CHECK(baked);
+    if (!baked) return;
+    const auto ma = a->get<MeshRenderer>()->materials[0];
+    const auto mb = b->get<MeshRenderer>()->materials[0];
+    CHECK(ma && mb && ma != mb && ma->asset_path != mb->asset_path);
+  });
+
   test("blockout bake: Bake to Mesh keeps the mesh, materials and UVs byte for byte, takes the component off, puts the pieces under one disabled child; Unbake gives the same mesh, materials and pieces back", [] {
     Editor ed;
     ed.init_headless(900, 600);
@@ -27413,7 +27447,7 @@ bool r855_label(Editor &ed, const char *handle, const std::string &expected) {
 }
 
 void tests_round855() {
-  test("Modeling (0855): Apply All explains empty, disabled and shape key stacks before dispatch", [] {
+  test("Modeling (0855): Inspector explains empty, disabled and shape key stacks before dispatch", [] {
     Editor ed;
     ed.init_headless(1600, 1400);
     ed.command("select Cube");
@@ -27428,7 +27462,13 @@ void tests_round855() {
       CHECK(ed.button_rect_for_test("Apply All", r));
       return ed.button_disabled_why_for_test("Apply All");
     };
-    CHECK(reason().find("Add a modifier") != std::string::npos);
+    // 1.2.6 hides empty stacks. Mesh Tools still explains the same action before the first modifier.
+    r477_settle(ed, 3);
+    Recti r;
+    CHECK(!ed.button_rect_for_test("Add Modifier", r));
+    CHECK(!ed.button_rect_for_test("Apply All", r));
+    CHECK(ed.button_rect_for_test("Apply Modifiers", r));
+    CHECK(ed.button_disabled_why_for_test("Apply Modifiers").find("Add a modifier") != std::string::npos);
     auto *mod = g->add<BevelModifier>();
     mod->enabled = false;
     ed.mark_changed_for_test("Disabled bevel");

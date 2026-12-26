@@ -1,0 +1,8 @@
+blendity_material 1
+Name "Room Walls Copy"
+Base_Color 1 1 1
+Filter 0
+Unlit 0
+Base_Map "Assets/room/wall/albedo.png" 0
+Normal_Map "Assets/room/wall/normal.png" 1
+Roughness_Map "Assets/room/wall/roughness.png" 1

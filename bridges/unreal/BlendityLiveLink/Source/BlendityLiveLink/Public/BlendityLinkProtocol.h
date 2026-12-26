@@ -19,7 +19,7 @@
 namespace blendity_link {
 
 constexpr const char *kProtocol = "blendity-livelink/1";
-constexpr const char *kBridgeVersion = "1.2.4";
+constexpr const char *kBridgeVersion = "1.2.5";
 
 /* ------------------------------------------------------------------------------------------------ JSON */
 
@@ -59,6 +59,21 @@ struct Message {
   size_t line_bytes = 0;
 };
 
+class ReceiverSession {
+ public:
+  using Features = std::vector<std::pair<std::string, int>>;
+  std::string offer(const std::string &app, const std::string &peer, const Features &features);
+  void bind(const Json &announcement);
+  bool accepts(const Json &message) const;
+  const Json &current() const { return binding_; }
+
+ private:
+  std::string peer_;
+  Features features_;
+  std::vector<std::string> sessions_;
+  Json binding_;
+};
+
 class Stream {
  public:
   void feed(const uint8_t *data, size_t n);
@@ -93,6 +108,7 @@ struct GlbMesh {
   std::vector<Vec3> positions;  // Unreal's axes and centimetres
   std::vector<Vec3> normals;
   std::vector<float> uvs;       // u, v per vertex (glTF's and Unreal's V both run down)
+  std::vector<float> uvs1;      // optional secondary UV channel in the same split-vertex order
   std::vector<int> vertex_of;   // each vertex's mesh vertex (_VERT): what a deform's positions are indexed by
   std::vector<int> normal_group;
   std::vector<std::vector<int>> sections;  // triangles per material slot, in Unreal's winding

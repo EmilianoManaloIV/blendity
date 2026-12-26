@@ -154,6 +154,7 @@ struct LightingData {
    * mean of the incoming directions (a vector: its length says how much one way, 0 from all around). Empty for a
    * non-directional bake. The renderers rebalance the light for a normal-mapped surface with it
    * (lightmap_direction_factor, Unity's DecodeDirectionalLightmap). */
+  // Fresh bakes keep the half-Lambert divisor in alpha for Live Link. Saved RGB maps lack it.
   std::vector<Lightmap> dir_pages;
   /* Round 444: beside each page in a Shadowmask bake, the Mixed lights' visibility from the static scene, one channel a
    * light (light_modes says which: 4 + channel). Empty otherwise. Round 454: four channels (the colours and Lightmap::alpha),
@@ -166,6 +167,12 @@ struct LightingData {
    * Realtime GI (task 0013) adds what isn't here. */
   std::map<uint64_t, int> light_modes;
   uint64_t scene_key = 0;  // lightmap_scene_key() when baked: a different one is "out of date"
+  // Transient Unity colour-path keys, prepared once before publishing an immutable bake.
+  void prepare_link_keys();
+  uint64_t link_page(size_t index) const;
+  uint64_t link_uv(uint64_t owner) const;
+  std::vector<std::pair<uint64_t, uint64_t>> link_pages;  // source serial, content
+  std::map<uint64_t, uint64_t> link_uvs;
   bool empty() const { return pages.empty(); }
   /* <dir>/Lightmap-N.hdr (Radiance RGBE, readable without extra libraries) and LightingData.bin. */
   bool save(const std::string &dir, std::string &error) const;

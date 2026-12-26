@@ -14,12 +14,30 @@ namespace Blendity.LiveLink
     {
         [Tooltip("The object's id in Blendity (stable through undo and Play).")]
         public long Id;
+        [HideInInspector] public string ProjectScope;
+        [HideInInspector] public bool ArchivedByLink;
+        [HideInInspector] public Texture[] ProjectTextures;
+        [HideInInspector] public string ProjectSurfaceState;
         [Tooltip("mesh, light, camera, armature or empty.")]
         public string Kind = "empty";
         [Tooltip("The armature object this bone belongs to (0: not a bone).")]
         public long BoneOf;
+        [HideInInspector] public bool HiddenHelper;
+        // Only these exact generated materials and shaders can be replaced after a domain reload.
+        [HideInInspector] public Material[] LinkedMaterials;
+        [HideInInspector] public Shader[] LinkedShaders;
+        // This reference, never a name lookup, distinguishes generated collision from user children.
+        [HideInInspector] public Transform ColliderRoot;
+        // Parallel references retain stable wire identities and distinguish user-added boxes.
+        [HideInInspector] public BoxCollider[] PackedBoxes;
+        [HideInInspector] public string[] PackedBoxIds;
         [SerializeField, HideInInspector]
         string[] meshAssetGuids;
+
+        // Only update the original generated component while its last imported settings match.
+        [HideInInspector] public Component LinkedProbeGroup;
+        [HideInInspector] public Vector3[] LinkedProbePositions;
+        [HideInInspector] public bool HasLinkedProbeGroup, LinkedProbeEnabled, LinkedProbeDering;
 
         // The renderer index is scene-global and transient. Persist the pair, never a slot number.
         [HideInInspector] public Texture2D BakedPage;
@@ -30,6 +48,8 @@ namespace Blendity.LiveLink
         // Unity may rebuild Light.bakingOutput on scene load. Keep the original non-baked
         // state separately so disconnect/reopen followed by a clear restores the same light.
         [HideInInspector] public bool UsesLinkedBake;
+        // Only a lighting copy explicitly opts into following an unchanged light across restarts.
+        [HideInInspector] public string LightingCopyStamp;
         [HideInInspector] public LightmapBakeType OriginalBakeType;
         [HideInInspector] public MixedLightingMode OriginalMixedMode;
         [HideInInspector] public int OriginalMaskChannel, OriginalProbeIndex;

@@ -339,6 +339,7 @@ class MapImport {
     if (!inserted) return found->second;
 
     auto variant = std::make_shared<Material>(*base);
+    variant->renew_live_link_id();
     // Preserve exact tint bits in the source identity so nearby colors remain separate on reimport.
     static_assert(sizeof(float) == sizeof(uint32_t));
     uint32_t bits[4];

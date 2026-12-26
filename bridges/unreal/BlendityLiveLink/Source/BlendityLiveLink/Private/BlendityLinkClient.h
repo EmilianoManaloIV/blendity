@@ -19,9 +19,12 @@ public:
 	bool TryAutoConnect();
 	void Disconnect(const FString& Why = TEXT("Not connected"));
 	void Hold();
+	void Shutdown();
 
 	bool IsConnected() const { return Socket != nullptr && !bPending; }
-	int32 BakeVolumes() { return IsConnected() && Applier ? Applier->BakeVolumes() : 0; }
+	bool BakeScene(FString& Error);
+	FString BakeVolumes();
+	FString RunAction(FBlendityLinkApplier::FRun Run);
 	bool HasSocket() const { return Socket != nullptr; }
 	FString Status = TEXT("Not connected");
 	int32 Messages = 0;
@@ -35,6 +38,9 @@ private:
 	bool ReadSome();
 
 	FSocket* Socket = nullptr;
+	void RetireSession();
+	bool bRetirePending = false;
+	bool bResume = false;
 	bool bPending = false;
 	double PendingSince = 0;
 	double NextWatch = 0;

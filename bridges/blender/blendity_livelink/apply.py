@@ -8,21 +8,34 @@ A Blendity camera or light looks along its +Z (Unity's forward, kept by the mirr
 one onto the other (its scale stays glTF's own: the turned frame's axes are glTF's), and the children of a camera or
 light undo the turn through their parent inverse."""
 import json
+import importlib
+import uuid
 import math
-import os
 
 import bpy
 import numpy as np
 from mathutils import Matrix, Quaternion, Vector
 
-from . import ac123, vg124
+from . import ac123, texture_files, vg124
 from .glb import MeshData
+from .stream import reject_revision126
 
+def optional_module(name):
+    try:
+        return importlib.import_module("." + name, __package__)
+    except ModuleNotFoundError as error:
+        if error.name != __package__ + "." + name:
+            raise
+        return None
+
+
+mesh_assets = optional_module("mesh_assets")
 COLLECTION = "Blendity Live Link"
 SKIN_MODIFIER = "Blendity Skin"  # (round 378: a skinned mesh's Armature modifier)
 JOINT_GROUP = "joint_"  # (...its bones and vertex groups: joint_0, joint_1...)
 _LINEAR = 1  # (a keyframe's interpolation, as foreach_set takes it: 'LINEAR')
 SAMPLE_FLOATS = 10  # (a clip's sample: position 3, rotation 4, scale 3)
+_MAX_FLOAT32 = float.fromhex("0x1.fffffep127")
 CONV = Matrix(((1.0, 0.0, 0.0, 0.0), (0.0, 0.0, -1.0, 0.0), (0.0, 1.0, 0.0, 0.0), (0.0, 0.0, 0.0, 1.0)))  # (glTF's axes to Blender's)
 CONV_INV = CONV.inverted()
 FIX = Matrix(((-1.0, 0.0, 0.0), (0.0, 0.0, 1.0), (0.0, 1.0, 0.0))).to_quaternion()
@@ -94,19 +107,126 @@ def _compound_valid(parts):
     return True
 
 
+def _owned(obj, collection):
+    return (obj is not None and not obj.library and collection.users == 1
+            and collection.objects.get(obj.name) == obj
+            and (obj.users == 1 or len(obj.users_collection) == 1))
+
+
 def _collider_preview(child, collection):
     # Actual linked objects can themselves carry collider JSON, including on reconnect.
     return (child.type == "EMPTY" and child.get("blendity_collider") == True
-            and "blendity_id" not in child and child.name in collection.objects
+            and "blendity_id" not in child and _owned(child, collection)
             and child.empty_display_type in ("CUBE", "SPHERE") and child.hide_render)
 
 
+def _protected_material(material):
+    property_value = getattr(material, "get", None)
+    return bool(getattr(material, "library", None) or getattr(material, "override_library", None)
+                or (property_value and property_value("blendity_override")))
+
+
+def _geometry_stamp(mesh):
+    """Detect local vertex, face and UV edits before a paired mesh swap."""
+    import hashlib
+    digest = hashlib.sha256()
+    def add(items, name, width, dtype):
+        values = np.empty(len(items) * width, dtype=dtype)
+        items.foreach_get(name, values)
+        digest.update(values)
+    add(mesh.vertices, "co", 3, np.float32)
+    add(mesh.loops, "vertex_index", 1, np.int32)
+    add(mesh.polygons, "material_index", 1, np.int32)
+    for layer in mesh.uv_layers:
+        digest.update(layer.name.encode())
+        add(layer.uv, "vector", 2, np.float32)
+    return digest.hexdigest()
+
+
+def _check_geometry(obj):
+    if obj.get("blendity_owner126") and "blendity_geometry126" in obj.data:
+        if obj.data["blendity_geometry126"] != _geometry_stamp(obj.data):
+            raise ValueError("Preserving local geometry changes")
+
+
+def _paired_uvs(tree, msg):
+    scale, offset = msg.get("scale", [1, 1]), msg.get("offset", [0, 0])
+    if scale == [1, 1] and offset == [0, 0]:
+        return
+    for pair in (scale, offset):
+        if len(pair) != 2 or not all(type(v) in (float, int) and math.isfinite(v) for v in pair):
+            raise ValueError("Invalid paired material UV transform")
+    textures = [node for node in tree.nodes if node.type == "TEX_IMAGE"]
+    if textures:
+        uv = tree.nodes.new("ShaderNodeUVMap")
+        uv.uv_map = "UVMap"
+        mapping = tree.nodes.new("ShaderNodeMapping")
+        mapping.vector_type = "POINT"
+        mapping.inputs["Scale"].default_value = (*scale, 1)
+        mapping.inputs["Location"].default_value = (*offset, 0)
+        tree.links.new(uv.outputs[0], mapping.inputs["Vector"])
+        for node in textures:
+            tree.links.new(mapping.outputs[0], node.inputs["Vector"])
+
+
+def _graph_stamp(mat):
+    """Check shader values, nodes, links and images before replacing a generated graph."""
+    import hashlib
+    tree = mat.node_tree
+    if not tree:
+        return ""
+    parts = []
+    for node in tree.nodes:
+        image = getattr(node, "image", None)
+        parts.append((node.name, node.type, node.mute, image.name_full if image else None,
+                      getattr(node, "operation", None), getattr(node, "blend_type", None)))
+        for socket in (*node.inputs, *node.outputs):
+            value = getattr(socket, "default_value", None)
+            parts.append(tuple(value) if hasattr(value, "__iter__") else value)
+    parts.extend((l.from_node.name, l.from_socket.identifier, l.to_node.name, l.to_socket.identifier)
+                 for l in tree.links)
+    return hashlib.sha256(repr(parts).encode()).hexdigest()
+
+
+def _editable_mesh_slots(obj):
+    if obj.type != "MESH" or obj.data.users != 1:
+        return False
+    if hasattr(obj, "get") and obj.get("blendity_owner126"):
+        for mat in obj.data.materials:
+            if mat and any(getattr(node, "image", None) and node.image.is_dirty
+                           for node in (mat.node_tree.nodes if mat.node_tree else ())):
+                return False
+            if mat and (_protected_material(mat) or mat.get("blendity_graph126") != _graph_stamp(mat)):
+                return False
+    # RNA mesh and object IDs expose custom properties. A lightweight data
+    # user without that interface has no persisted slot stamp to compare.
+    return not (mesh_assets and hasattr(obj, "get") and hasattr(obj.data, "get")
+                and (mesh_assets.protect_binding(obj) or mesh_assets.preserve_materials(obj)))
+
+
+def _replace_materials(mesh, materials):
+    # Clearing slots resets even indices assigned before the first material existed.
+    indices = np.empty(len(mesh.polygons), dtype=np.int32)
+    mesh.polygons.foreach_get("material_index", indices)
+    mesh.materials.clear()
+    for material in materials:
+        mesh.materials.append(material)
+    mesh.polygons.foreach_set("material_index", indices)
+
+
 class Applier:
-    def __init__(self, scene):
+    def __init__(self, scene, pair=""):
+        self.pair = pair
+        self.generated_materials = {}
         self.scene = scene
-        self.textures = {}  # (round 377: texture key -> image, from its PNG bytes)
+        self.binding = {}
+        self.photometry = optional_module("photometry")
+        self.status125 = ""
+        self.textures = {}  # Sender texture key -> packed image.
+        self.external_images = {}  # (path, color role) -> source stamp and external image.
+        self.retired_images = []  # Previous receiver-created images still in use.
         self.shape_weights = {}  # (round 378: a keyed mesh's last weights)
-        self.pending_skins = {}  # (review 378: id -> (mesh data, joints) of a skin waiting for Object Mode)
+        self.pending_skins = {}  # id -> (message, attachment) waiting for Object Mode
         self.material_msgs = {}  # (round 377: each material key's last message)
         self.fog, self.effects = {}, []  # (round 376: the look the compositor draws)
         self.objects = {}     # id -> bpy object
@@ -127,21 +247,38 @@ class Applier:
     # -------------------------------------------------------------- bookkeeping
 
     def _collection(self):
-        col = bpy.data.collections.get(COLLECTION)
-        if col is None:
-            col = bpy.data.collections.new(COLLECTION)
-        if col.name not in self.scene.collection.children:
-            self.scene.collection.children.link(col)
+        children = self.scene.collection.children
+        for col in children:
+            if col.get("blendity_pair126", "") != self.pair:
+                continue
+            # A linked copy shares the collection. Never write through it.
+            if col.library or col.users != 1:
+                continue
+            if col.get("blendity_mirror") or (col.name == COLLECTION and any(
+                    "blendity_id" in obj and "blendity_kind" in obj for obj in col.objects)):
+                return col
+        col = bpy.data.collections.new(COLLECTION)
+        col["blendity_mirror"] = uuid.uuid4().hex
+        if self.pair:
+            col["blendity_pair126"] = self.pair
+        children.link(col)
         return col
 
     def _adopt_existing(self):
-        """Objects from an earlier session (a saved file): found again by their ids, updated by the next sync."""
-        for obj in self.collection.all_objects:
-            if "blendity_id" in obj:
-                self.objects[int(obj["blendity_id"])] = obj
-        for mat in bpy.data.materials:
-            if "blendity_key" in mat:
-                self.materials[int(mat["blendity_key"])] = mat
+        """Only direct members, excluding objects also linked outside the mirror."""
+        for obj in self.collection.objects:
+            if (not _owned(obj, self.collection) or "blendity_id" not in obj
+                    or "blendity_kind" not in obj):
+                continue
+            self.objects.setdefault(int(obj["blendity_id"]), obj)
+            # A local copy inherits blendity_key. Only clean data slots are
+            # evidence for re-adopting a material after reopening.
+            if not _editable_mesh_slots(obj):
+                continue
+            for slot in obj.material_slots:
+                mat = slot.material
+                if mat and not _protected_material(mat) and "blendity_key" in mat:
+                    self.materials.setdefault(int(mat["blendity_key"]), mat)
 
     def _get(self, oid):
         """The object for an id, or None - also when the user deleted it in Blender (or undo removed it): then it is
@@ -150,12 +287,29 @@ class Applier:
         if obj is None:
             return None
         try:
-            obj.name  # (a removed object's reference raises here)
+            if _owned(obj, self.collection) and self.scene.collection.children.get(self.collection.name) == self.collection:
+                return obj
         except ReferenceError:
-            del self.objects[oid]
-            self.volumes.invalidate(oid)
-            return None
-        return obj
+            pass
+        del self.objects[oid]
+        self.volumes.invalidate(oid)
+        return None
+
+    def _exclusive_material(self, mat):
+        """Account for every material user before rebuilding its nodes in place."""
+        if _protected_material(mat):
+            return False
+        remaining = mat.users
+        if not remaining:
+            return True
+        for oid in list(self.objects):
+            obj = self._get(oid)
+            if obj is None or not _editable_mesh_slots(obj):
+                continue
+            remaining -= sum(slot.material == mat and slot.link == "DATA" for slot in obj.material_slots)
+            if not remaining:
+                return True
+        return False
 
     def _material(self, key):
         mat = self.materials.get(key)
@@ -169,8 +323,13 @@ class Applier:
         return mat
 
     def apply(self, msg, att=b""):
+        reject_revision126(msg)
         t = msg.get("t")
         self.counts[t] = self.counts.get(t, 0) + 1
+        if t in ("world", "light"):
+            self.lighting_epoch = getattr(self, "lighting_epoch", 0) + 1
+        if t in ("object", "transform", "delete") and hasattr(self, "transform_bases"):
+            self.transform_bases.pop(int(msg["id"]), None)
         handler = getattr(self, "on_" + str(t), None)
         if handler is not None:  # (unknown messages are ignored: the protocol grows by adding)
             handler(msg, att)
@@ -182,11 +341,17 @@ class Applier:
             print("Blendity Live Link: unknown protocol", msg.get("protocol"))
 
     def on_sync(self, msg, att):
+        self.pending_skins.clear()
         self.volumes.reset()
+        self.transform_bases = {}
+        if hasattr(self, "instances") or hasattr(self, "atlas_items"):
+            optional_module("bulk").reset125(self)
         for oid in list(self.objects):
             obj = self._get(oid)
-            if obj is not None and vg124.KEY in obj:
-                del obj[vg124.KEY]
+            if obj is not None:
+                obj.pop(vg124.KEY, None)
+                if self.photometry:
+                    self.photometry.clear_probe_metadata(obj)
         self.collider_events.clear()
         self.seen = set()
         self.playing = bool(msg.get("playing", False))
@@ -214,12 +379,19 @@ class Applier:
         elif kind == "camera":
             data = bpy.data.cameras.new(name)
         obj = bpy.data.objects.new(name, data)
+        if kind == "mesh" and mesh_assets:
+            mesh_assets.mark_generated(data)
+            if getattr(self, "catalog126", False):
+                optional_module("catalog126").mark(self, data, "Meshes", oid, placeholder=True)
+            mesh_assets.bind_generated(obj)
         if data is None:
             obj.empty_display_type = "ARROWS" if kind == "armature" else "SPHERE" if "bone_of" in msg else "PLAIN_AXES"
             obj.empty_display_size = 0.05 if "bone_of" in msg else 0.5
         obj["blendity_id"] = oid if oid < 2**31 else str(oid)
         obj["blendity_kind"] = kind
         self.collection.objects.link(obj)
+        if kind == "light" and self.photometry:
+            self.photometry.mark_light(obj)
         obj.rotation_mode = "QUATERNION"
         return obj
 
@@ -238,7 +410,8 @@ class Applier:
             self.objects[oid] = obj
         # A fresh sync replaces the last connection's collision. Old senders
         # may omit hasCollider, and true only announces a following snapshot.
-        if msg.get("hasCollider") is False or (first_in_sync and "blendity_collider" in obj):
+        if not getattr(self, "pair", "") and (
+                msg.get("hasCollider") is False or (first_in_sync and "blendity_collider" in obj)):
             self.on_collider({"id": oid, "shape": "none"}, b"")
         if msg.get("name") and obj.name != msg["name"]:
             obj.name = msg["name"]
@@ -252,6 +425,8 @@ class Applier:
         if "materials" in msg:
             self.slots[oid] = [int(k) for k in msg["materials"]]
             self._assign_materials(oid)
+        else:
+            self.slots.pop(oid, None)
 
     def _set_parent_id(self, oid, pid):
         old = self.parents.get(oid, 0)
@@ -270,12 +445,19 @@ class Applier:
             oid = self.parents.get(oid, 0)
         return True
 
+    def _protected_child(self, obj):
+        return getattr(self, "pair", "") and (obj.get("blendity_override") or obj.get("blendity_archived126"))
+
     def _refresh_visibility(self, oid):
         stack = [oid]
+        visited = set()
         while stack:
             i = stack.pop()
+            if i in visited:
+                continue
+            visited.add(i)
             obj = self._get(i)
-            if obj is not None:
+            if obj is not None and not self._protected_child(obj):
                 hidden = not self._visible(i)
                 if obj.hide_viewport != hidden:
                     obj.hide_viewport = obj.hide_render = hidden
@@ -293,13 +475,13 @@ class Applier:
         s = msg["scale"]
         obj.scale = Vector((s[0], s[1], s[2])) if turned else to_scale(s)
         if turned and oid in self.lights:
-            apply_light(obj, self.lights[oid])  # (an area light's power over its scaled panel)
+            self._legacy_light(obj, self.lights[oid])  # (an area light's power over its scaled panel)
 
     def _parent(self, oid):
         obj = self._get(oid)
         pid = self.parents.get(oid, 0)
         parent = self._get(pid) if pid else None
-        if obj is None or (pid and parent is None):
+        if obj is None or self._protected_child(obj) or (pid and parent is None):
             return  # (its parent comes later)
         if obj.parent != parent:
             obj.parent = parent
@@ -319,18 +501,20 @@ class Applier:
                 self._set_trs(oid, obj, {"position": b[1:4], "rotation": b[4:8], "scale": b[8:11]})
 
     def _remove(self, oid):
+        self.pending_skins.pop(oid, None)
         self.volumes.invalidate(oid)
         obj = self._get(oid)
         self.objects.pop(oid, None)
         if obj is None:
             return
+        retire_mesh = obj.type == "MESH" and _retirable_mesh(obj)
         self._unskin(obj)  # (review 378: its armature with it)
         self._drop_kit(obj)  # (round 380: its levels and collider)
         data = obj.data
         bpy.data.objects.remove(obj)
         if data is None or data.users:
             return
-        if isinstance(data, bpy.types.Mesh):
+        if retire_mesh:
             bpy.data.meshes.remove(data)
         elif isinstance(data, bpy.types.Light):
             bpy.data.lights.remove(data)
@@ -347,7 +531,6 @@ class Applier:
         self.slots.pop(oid, None)
         self.lights.pop(oid, None)
         self.shape_weights.pop(oid, None)
-        self.pending_skins.pop(oid, None)
 
     # -------------------------------------------------------------- meshes
 
@@ -356,31 +539,116 @@ class Applier:
         obj = self._get(oid)
         if obj is None or obj.type != "MESH":
             return  # (a mesh for an object already gone)
-        md = MeshData(att, int(msg["verts"]))
-        me = bpy.data.meshes.new(obj.name)
-        fill_mesh(me, md)
+        try:
+            md = MeshData(att, msg["verts"])
+            rests = _validate_rig(md, msg)
+            keys = self.slots.get(oid)
+            _validate_mesh_slots(md, keys)
+        except (TypeError, KeyError, IndexError, OverflowError) as error:
+            raise ValueError("invalid Live Link mesh") from error
+        if getattr(self, "pair", ""):
+            _check_geometry(obj)
+            if rests or msg.get("shapes") or obj.data.shape_keys or any(m.type == "ARMATURE" for m in obj.modifiers):
+                raise ValueError("Use legacy sync for rigged meshes")
+            if not _editable_mesh_slots(obj):
+                raise ValueError("Preserving local mesh slots")
+        if mesh_assets and (mesh_assets.protect_binding(obj) or mesh_assets.preserve_existing(obj, msg, att)):
+            # A valid replay supersedes any earlier deferred mesh.
+            self.pending_skins.pop(oid, None)
+            return
+        if rests and bpy.context.mode != "OBJECT":
+            self.pending_skins[oid] = (msg, att)
+            return
+        materials = obj.data.materials if keys is None else [self._material(k) for k in keys]
+        self._install_mesh(obj, md, msg, att, rests, materials, self.shape_weights.get(oid, ()))
+        self.pending_skins.pop(oid, None)
+        self._lod_materials(obj)
+
+    def _install_mesh(self, obj, md, msg, att, rests, materials, weights):
         old = obj.data
-        obj.data = me
-        if old is not None and old.users == 0:
-            bpy.data.meshes.remove(old)
+        retire = _retirable_mesh(obj)
+        if getattr(self, "catalog126", False):
+            optional_module("catalog126").before_change(self, old)
+        old_mods, old_arms = ([], []) if getattr(self, "pair", "") else self._skin_parts(obj)
+        mesh = _stage_mesh(obj.name, md, materials)
+        staged, arm, modifier = None, None, None
+        try:
+            if rests or msg.get("shapes"):
+                staged = bpy.data.objects.new(obj.name + " Pending Mesh", mesh)
+                arm = self._skin(staged, md, msg, rests, obj.name + " Skin")
+                self._apply_weights(staged, weights)
+                if arm is not None:
+                    modifier = obj.modifiers.new(SKIN_MODIFIER, "ARMATURE")
+                    modifier.object = arm
+                    arm.parent = obj
+            if mesh_assets and staged is not None:
+                mesh_assets.remember(staged, msg, att)
+            elif mesh_assets:
+                mesh_assets.remember_static(mesh, msg, att)
+            if getattr(self, "pair", ""):
+                mesh["blendity_geometry126"] = _geometry_stamp(mesh)
+                if getattr(self, "catalog126", False):
+                    optional_module("catalog126").mark(self, mesh, "Meshes", obj["blendity_id"])
+            obj.data = mesh
+        except Exception:
+            if modifier is not None:
+                obj.modifiers.remove(modifier)
+            if arm is not None:
+                _drop_armature(arm)
+            if staged is not None:
+                if staged.data.shape_keys is not None:
+                    staged.shape_key_clear()
+                bpy.data.objects.remove(staged)
+            bpy.data.meshes.remove(mesh)
+            raise
+        if staged is not None:
+            bpy.data.objects.remove(staged)
+
+        self._remove_skin_parts(obj, old_mods, old_arms)
+        if modifier is not None:
+            modifier.name = SKIN_MODIFIER
+            if mesh_assets:
+                mesh_assets.remember_modifier_links(obj)
+        if mesh_assets:
+            mesh_assets.bind_generated(obj)
         obj["blendity_topology"] = str(msg.get("topology", ""))
-        obj["blendity_verts"] = int(msg["verts"])
-        self._assign_materials(oid)
-        self._skin(obj, md, msg)  # (round 378)
-        self._apply_weights(oid)
+        obj["blendity_verts"] = msg["verts"]
+        if retire and not old.users:
+            if getattr(self, "catalog126", False):
+                optional_module("catalog126").supersede(self, old, mesh)
+            else:
+                bpy.data.meshes.remove(old)
 
     def on_deform(self, msg, att):
         obj = self._get(int(msg["id"]))
         if obj is None or obj.type != "MESH":
             return
-        same = obj.get("blendity_topology") == str(msg.get("topology")) and obj.get("blendity_verts") == int(msg["verts"])
-        if not same or len(obj.data.vertices) != int(msg["verts"]):
+        verts = msg["verts"]
+        if type(verts) is not int:
+            raise ValueError("invalid deform vertex count")
+        same = obj.get("blendity_topology") == str(msg.get("topology")) and obj.get("blendity_verts") == verts
+        if not same or len(obj.data.vertices) != verts:
             return  # (a newer mesh is on its way; a deform follows it)
         if obj.modifiers.get(SKIN_MODIFIER) is not None or obj.data.shape_keys is not None:
             return  # (round 378: it moves by its skin and shape keys)
-        co = to_blender(np.frombuffer(att, dtype="<f4").reshape(-1, 3))
+        if obj.data.users > 1 or (mesh_assets and (
+                mesh_assets.protect_binding(obj) or mesh_assets.preserve_deform(obj))):
+            return
+        if getattr(self, "pair", ""):
+            _check_geometry(obj)
+        catalog = optional_module("catalog126") if getattr(self, "catalog126", False) else None
+        if catalog:
+            before = catalog.before_change(self, obj.data)
+        positions = mesh_assets.deform_positions(att, verts) if mesh_assets else np.frombuffer(att, dtype="<f4").reshape(verts, 3)
+        co = to_blender(positions)
         obj.data.vertices.foreach_set("co", co.ravel())
         obj.data.update()  # (normals follow: smooth faces, the binary's hard edges marked sharp)
+        if mesh_assets:
+            mesh_assets.deformed(obj)
+        if getattr(self, "pair", ""):
+            obj.data["blendity_geometry126"] = _geometry_stamp(obj.data)
+        if catalog:
+            catalog.changed(obj.data, before)
 
     # -------------------------------------------------------------- materials
 
@@ -388,57 +656,155 @@ class Applier:
         obj = self._get(oid)
         if obj is None or obj.type != "MESH":
             return
-        mats = [self._material(k) for k in self.slots.get(oid, [])]
+        if oid not in self.slots:
+            return
+        mats = [self._material(k) for k in self.slots[oid]]
         me = obj.data
         if [m for m in me.materials] == mats:
             return
-        me.materials.clear()
-        for m in mats:
-            me.materials.append(m)
+        if not _editable_mesh_slots(obj):
+            return
+        catalog = optional_module("catalog126") if getattr(self, "catalog126", False) else None
+        if catalog:
+            before = catalog.before_change(self, me)
+        _replace_materials(me, mats)
+        if mesh_assets:
+            mesh_assets.remember_materials(obj)
+        if catalog:
+            catalog.changed(me, before)
         self._lod_materials(obj)  # (round 380: its levels wear the same)
 
     def on_material(self, msg, att):
         key = int(msg["key"])
+        maps = msg.get("maps", {})
+        images = {}
+        missing = []
+        for name in _MATERIAL_MAPS:
+            if name not in maps:
+                continue
+            ref = maps[name]
+            non_color = bool(ref.get("non_color", False))
+            image = self.textures.get(ref.get("texture"))
+            color_space = "Non-Color" if non_color else "sRGB"
+            if not texture_files.available(image, bpy.data.images, color_space) or not image.packed_file:
+                path = ref.get("path", "")
+                image = texture_files.resolve_external(bpy.data.images, self.external_images, self.retired_images,
+                                                       bpy.path.abspath(path) if path else "", non_color)
+            if image is None:
+                missing.append(name)
+            else:
+                images[name] = image
+        # Remember the incoming request even when the named texture has yet
+        # to arrive. Leave a usable previous graph in place until all maps resolve.
+        self.material_msgs[key] = msg
         mat = self._material(key)
-        if mat is None:
+        unavailable = f"Texture unavailable ({key}): "
+        if missing:
+            self.status125 = unavailable + ", ".join(missing)
+            if mat is not None:
+                self._retire_images(images.values())
+                return
+        elif self.status125.startswith(unavailable):
+            self.status125 = ""
+        if getattr(self, "pair", ""):
+            # Failed builds cannot clear a previously working graph.
+            fresh = bpy.data.materials.new(msg.get("name", "Material"))
+            try:
+                fresh["blendity_key"] = key
+                fresh["material126"] = msg.get("material126", "")
+                gltf = msg.get("gltf", {})
+                toon = gltf.get("extensions", {}).get("BLENDITY_toon")
+                fresh["blendity_toon"] = json.dumps(toon) if toon else ""
+                build_material(fresh, gltf, images, toon)
+                _paired_uvs(fresh.node_tree, msg)
+                fresh["blendity_graph126"] = _graph_stamp(fresh)
+                if getattr(self, "catalog126", False):
+                    optional_module("catalog126").mark(self, fresh, "Materials", fresh["material126"])
+            except Exception:
+                bpy.data.materials.remove(fresh)
+                raise
+            self.materials[key] = fresh
+            for oid, keys in self.slots.items():
+                if key in keys:
+                    self._assign_materials(oid)
+            previous = self.generated_materials.get(key)
+            self.generated_materials[key] = fresh, fresh.name_full
+            if (previous and mat is not None and previous[0] == mat and not mat.users
+                    and not mat.use_fake_user and not _protected_material(mat)
+                    and mat.name_full == previous[1] and mat.get("blendity_graph126") == _graph_stamp(mat)):
+                if getattr(self, "catalog126", False):
+                    mat.use_fake_user = True
+                else:
+                    bpy.data.materials.remove(mat)
+            return
+        if mat is None or not self._exclusive_material(mat):
             mat = bpy.data.materials.new(msg.get("name", "Material"))
             mat["blendity_key"] = key
             self.materials[key] = mat
+        prior_images = ({node.image for node in mat.node_tree.nodes if node.type == "TEX_IMAGE" and node.image}
+                        if mat.node_tree else ())
         if msg.get("name") and mat.name != msg["name"]:
+            # Update the slot stamp only where the old stamp still matches.
+            # Re-stamping a local replacement would give up its protection.
+            renamed_slots = []
+            if mesh_assets:
+                for oid in list(self.objects):
+                    obj = self._get(oid)
+                    if obj is not None and _editable_mesh_slots(obj) and mat in list(obj.data.materials):
+                        renamed_slots.append(obj)
             mat.name = msg["name"]
+            for obj in renamed_slots:
+                mesh_assets.remember_materials(obj)
         gltf = msg.get("gltf", {})
         toon = gltf.get("extensions", {}).get("BLENDITY_toon")
         mat["blendity_toon"] = json.dumps(toon) if toon else ""
-        self.material_msgs[key] = msg  # (round 377: built again when one of its textures arrives)
-        TEXTURES.clear()
-        TEXTURES.update(self.textures)  # (this session's keys only: a restarted Blendity numbers them from 1 again - review 377)
-        build_material(mat, gltf, msg.get("maps", {}), toon)
+        build_material(mat, gltf, images, toon)
         for oid, keys in self.slots.items():
             if key in keys:
                 self._assign_materials(oid)
+        self._retire_images(prior_images)
+
+    def _retire_images(self, prior=()):
+        texture_files.retire_unused(bpy.data.images, self.external_images, self.textures, self.retired_images,
+                                    prior, bpy.path.abspath)
 
     def on_texture(self, msg, att):
-        """Round 377: a texture's pixels as PNG bytes (painted, generated or a file's): an image of its own, written to
-        Blender's temporary folder and loaded from there (reloaded when it comes again); the materials naming its key
-        built again."""
+        """Stage and pack a new image before any linked material can use it."""
         key = int(msg["key"])
-        path = os.path.join(bpy.app.tempdir or os.environ.get("TEMP", "."), "blendity_texture_%d.png" % key)
-        with open(path, "wb") as f:
-            f.write(att)
-        name = "Blendity %s" % msg.get("name", key)
-        img = self.textures.get(key)
-        if img is None or img.name not in bpy.data.images:
-            img = bpy.data.images.load(path)
-            self.textures[key] = img
-        else:
-            img.filepath = path
-            img.reload()
-        img.name = name
-        img.colorspace_settings.name = "Non-Color" if msg.get("non_color") else "sRGB"
-        img["blendity_texture"] = key
-        for mkey, mmsg in list(self.material_msgs.items()):
-            if any(isinstance(m, dict) and m.get("texture") == key for m in mmsg.get("maps", {}).values()):
+        images = bpy.data.images
+        old = self.textures.get(key)
+        incoming = texture_files.packed_png(images, bpy.app.tempdir, msg, att, key)
+        self.textures[key] = incoming
+        if getattr(self, "pair", ""):
+            try:
+                if getattr(self, "catalog126", False):
+                    optional_module("catalog126").mark(self, incoming, "Textures", msg.get("hash", ""))
+                for material in list(self.material_msgs.values()):
+                    if any(ref.get("texture") == key for ref in material.get("maps", {}).values()):
+                        self.on_material(material, b"")
+            except Exception:
+                if old is None:
+                    self.textures.pop(key, None)
+                else:
+                    self.textures[key] = old
+                if not incoming.users:
+                    images.remove(incoming)
+                raise
+            if old is not None:
+                if getattr(self, "catalog126", False):
+                    if (not old.users and old.packed_file and texture_files._is_clean_generated(old, bpy.path.abspath)
+                            and optional_module("catalog126").entry_for(self, old)):
+                        old.use_fake_user = True
+                else:
+                    self.retired_images.append(old)
+            self._retire_images()
+            return
+        if old is not None:
+            self.retired_images.append(old)
+        for mmsg in list(self.material_msgs.values()):
+            if any(isinstance(ref, dict) and ref.get("texture") == key for ref in mmsg.get("maps", {}).values()):
                 self.on_material(mmsg, b"")
+        self._retire_images()
 
     # -------------------------------------------------------------- lights and cameras
 
@@ -448,18 +814,27 @@ class Applier:
         if obj is None or obj.type != "LIGHT":
             return
         self.lights[oid] = msg
-        apply_light(obj, msg)
+        self._legacy_light(obj, msg)
+
+    def _legacy_light(self, obj, msg):
+        if obj.data.users > 1:
+            return
+        if self.photometry:
+            self.photometry.legacy_light(obj, msg, apply_light)
+        else:
+            apply_light(obj, msg)
 
     def on_camera(self, msg, att):
         obj = self._get(int(msg["id"]))
         if obj is None or obj.type != "CAMERA":
             return
-        apply_camera(obj.data, msg)
+        if obj.data.users == 1:
+            apply_camera(obj.data, msg)
 
     # -------------------------------------------------------------- the look (round 376)
 
     def on_world(self, msg, att):
-        apply_world(self.scene, msg)
+        apply_world(self.scene, msg, self.photometry)
         self.fog = msg.get("fog", {})
         apply_compositor(self.scene, self.fog, self.effects)
 
@@ -483,66 +858,76 @@ class Applier:
 
     # -------------------------------------------------------------- skins (round 378)
 
-    def _skin(self, obj, md, msg):
-        """A skinned mesh: an armature under it (its bones at the joints' rest, each following its joint's object - the
-        bone empties Live Link sends), vertex groups of the joints' weights and an Armature modifier; each key a shape
-        key on a Basis. A mesh sent again, or no longer a rig, loses what the last one made first (review 378)."""
-        oid = int(obj.get("blendity_id", 0))
-        self._unskin(obj)
-        self.pending_skins.pop(oid, None)
-        joints = msg.get("skin", {}).get("joints", [])
-        if joints and md.joints is not None and md.inverse_binds is not None and len(md.inverse_binds) == len(joints):
-            self._armature_when_possible(oid, obj, md, joints)
+    def _skin(self, obj, md, msg, rests, arm_name):
+        """Prepare shape keys and a native rig on a disposable object."""
         shapes = msg.get("shapes", [])
-        if shapes and len(md.targets) == len(shapes):
+        if shapes:
             obj.shape_key_add(name="Basis", from_mix=False)
             base = to_blender(md.co)
             for name, delta in zip(shapes, md.targets):
-                kb = obj.shape_key_add(name=str(name), from_mix=False)
-                kb.data.foreach_set("co", (base + to_blender(delta)).ravel())
+                with np.errstate(over="ignore"):
+                    positions = base + to_blender(delta)
+                if not np.isfinite(positions).all():
+                    raise ValueError("invalid mesh shape coordinates")
+                kb = obj.shape_key_add(name=name, from_mix=False)
+                kb.data.foreach_set("co", positions.ravel())
+        return self._armature(obj, md, msg["skin"]["joints"], rests, arm_name) if rests else None
+
+    def _skin_parts(self, obj):
+        mods = [m for m in obj.modifiers if m.type == "ARMATURE" and m.name.startswith(SKIN_MODIFIER)]
+        arms = {m.object for m in mods if _owned(m.object, self.collection)}
+        arms.update(c for c in obj.children if c.type == "ARMATURE" and c.get("blendity_skin")
+                    and _owned(c, self.collection))
+        return mods, arms
 
     def _unskin(self, obj):
-        for mod in [m for m in obj.modifiers if m.type == "ARMATURE" and m.name.startswith(SKIN_MODIFIER)]:
-            _drop_armature(mod.object)
-            obj.modifiers.remove(mod)
-        for child in [c for c in obj.children if c.type == "ARMATURE" and c.get("blendity_skin")]:
-            _drop_armature(child)
-        for vg in [g for g in obj.vertex_groups if g.name.startswith(JOINT_GROUP)]:
-            obj.vertex_groups.remove(vg)
+        self._remove_skin_parts(obj, *self._skin_parts(obj))
 
-    def _armature_when_possible(self, oid, obj, md, joints):
-        """The bones are made in Edit Mode: a user in another mode (sculpting, editing) isn't taken out of it - the skin
-        waits for Object Mode (flush_skins)."""
-        if bpy.context.mode != "OBJECT":
-            self.pending_skins[oid] = (md, joints)
-            return
-        self._armature(obj, md, joints)
+    @staticmethod
+    def _remove_skin_parts(obj, mods, arms):
+        for mod in mods:
+            obj.modifiers.remove(mod)
+        for arm in arms:
+            _drop_armature(arm)
 
     def flush_skins(self):
-        """The skins that waited for Object Mode, once it's back."""
+        """Apply a complete deferred mesh once Blender is back in Object Mode."""
         if not self.pending_skins or bpy.context.mode != "OBJECT":
             return
-        waiting, self.pending_skins = self.pending_skins, {}
-        for oid, (md, joints) in waiting.items():
-            obj = self._get(oid)
-            if obj is not None and obj.type == "MESH" and len(obj.data.vertices) == len(md.co):
-                self._armature(obj, md, joints)
+        for oid in list(self.pending_skins):
+            packet = self.pending_skins.pop(oid, None)
+            if packet is None:
+                continue
+            try:
+                self.on_mesh(*packet)
+            except Exception as error:
+                self.status125 = f"Deferred mesh {oid} failed: {error}"
+                print("Blendity Live Link:", self.status125)
 
-    def _armature(self, obj, md, joints):
-        arm = bpy.data.objects.new(obj.name + " Skin", bpy.data.armatures.new(obj.name + " Skin"))
-        arm["blendity_skin"] = True
-        arm.parent = obj  # (at the mesh, unturned: the armature's space is the mesh's, as the inverse binds are)
-        rests = [CONV @ _matrix(md.inverse_binds[b]).inverted() @ CONV_INV for b in range(len(joints))]
-        self._bones(arm, rests)
-        self.collection.objects.link(arm)
-        arm.hide_set(True)  # (hidden in the view, still evaluated: hide_viewport would stop its constraints)
-        arm.hide_render = True
-        for b, jid in enumerate(joints):
-            self._follow(arm.pose.bones[JOINT_GROUP + str(b)], self._get(int(jid)), rests[b])
-        for b in range(len(joints)):
-            _weigh(obj.vertex_groups.new(name=JOINT_GROUP + str(b)), md, b)
-        mod = obj.modifiers.new(SKIN_MODIFIER, "ARMATURE")
-        mod.object = arm
+    def _armature(self, obj, md, joints, rests, name):
+        data = bpy.data.armatures.new(name)
+        try:
+            arm = bpy.data.objects.new(name, data)
+        except Exception:
+            bpy.data.armatures.remove(data)
+            raise
+        try:
+            arm["blendity_skin"] = True
+            arm.parent = obj
+            self._bones(arm, rests)
+            self.collection.objects.link(arm)
+            arm.hide_set(True)
+            arm.hide_render = True
+            for b, jid in enumerate(joints):
+                self._follow(arm.pose.bones[JOINT_GROUP + str(b)], self._get(int(jid)), rests[b])
+            for b in range(len(joints)):
+                _weigh(obj.vertex_groups.new(name=JOINT_GROUP + str(b)), md, b)
+            mod = obj.modifiers.new(SKIN_MODIFIER, "ARMATURE")
+            mod.object = arm
+        except Exception:
+            _drop_armature(arm)
+            raise
+        return arm
 
     def _bones(self, arm, rests):
         """The bones at the joints' rest (their scale apart: a bone's rest holds none), made in Edit Mode through the
@@ -550,15 +935,26 @@ class Applier:
         self.scene.collection.objects.link(arm)
         layer = bpy.context.view_layer
         was = layer.objects.active
-        layer.objects.active = arm  # (only ever in Object Mode: _armature_when_possible)
-        bpy.ops.object.mode_set(mode="EDIT")
-        for b, rest in enumerate(rests):
-            eb = arm.data.edit_bones.new(JOINT_GROUP + str(b))
-            eb.head, eb.tail = (0.0, 0.0, 0.0), (0.0, 0.1, 0.0)
-            eb.matrix = rest.normalized()
-        bpy.ops.object.mode_set(mode="OBJECT")
-        layer.objects.active = was
-        self.scene.collection.objects.unlink(arm)
+        selected = list(bpy.context.selected_objects)
+        try:
+            for other in selected:
+                other.select_set(False)
+            arm.select_set(True)
+            layer.objects.active = arm
+            bpy.ops.object.mode_set(mode="EDIT")
+            try:
+                for b, rest in enumerate(rests):
+                    eb = arm.data.edit_bones.new(JOINT_GROUP + str(b))
+                    eb.head, eb.tail = (0.0, 0.0, 0.0), (0.0, 0.1, 0.0)
+                    eb.matrix = rest.normalized()
+            finally:
+                bpy.ops.object.mode_set(mode="OBJECT")
+        finally:
+            arm.select_set(False)
+            for other in selected:
+                other.select_set(True)
+            layer.objects.active = was
+            self.scene.collection.objects.unlink(arm)
 
     @staticmethod
     def _follow(pb, target, rest):
@@ -577,17 +973,21 @@ class Applier:
     def on_weights(self, msg, att):
         """A keyed mesh's shape weights, in its keys' order; kept, set again when its mesh comes."""
         oid = int(msg["id"])
-        self.shape_weights[oid] = msg.get("weights", [])
-        self._apply_weights(oid)
-
-    def _apply_weights(self, oid):
+        weights = msg.get("weights", [])
+        if not isinstance(weights, list) or any(
+                type(w) not in (int, float) or not -_MAX_FLOAT32 <= w <= _MAX_FLOAT32 for w in weights):
+            raise ValueError("invalid shape weights")
         obj = self._get(oid)
-        keys = obj.data.shape_keys if obj is not None and obj.type == "MESH" else None
-        if keys is None or oid not in self.shape_weights:
-            return
-        for i, w in enumerate(self.shape_weights[oid]):
-            if i + 1 < len(keys.key_blocks):
-                keys.key_blocks[i + 1].value = float(w)
+        if obj is not None and obj.type == "MESH" and (not mesh_assets or mesh_assets.may_animate_shapes(obj)):
+            self._apply_weights(obj, weights)
+        self.shape_weights[oid] = weights
+
+    @staticmethod
+    def _apply_weights(obj, weights):
+        keys = obj.data.shape_keys
+        if keys is not None:
+            for key, weight in zip(list(keys.key_blocks)[1:], weights):
+                key.value = weight
 
     # -------------------------------------------------------------- clips (round 379)
 
@@ -652,38 +1052,52 @@ class Applier:
             return
         levels = len(msg.get("screen", []))
         obj["blendity_lod"] = json.dumps({"screen": msg.get("screen", []), "ratio": msg.get("ratio", []), "cull": bool(msg.get("cull", False))})
-        for child in [c for c in obj.children if c.get("blendity_lod_level", 0) >= max(levels, 1)]:
+        for child in [c for c in obj.children if _owned(c, self.collection) and c.get("blendity_lod_level", 0) >= max(levels, 1)]:
             _drop_object(child)
 
     def on_lodmesh(self, msg, att):
-        obj = self._get(int(msg["id"]))
+        oid = int(msg["id"])
+        obj = self._get(oid)
         level = int(msg.get("level", 0))
         if obj is None or obj.type != "MESH" or level < 1:
             return
         if level >= len(json.loads(obj.get("blendity_lod", "{}")).get("screen", [])):
             return  # (a level the group no longer has: built before it shrank or went - review 380)
-        me = bpy.data.meshes.new("%s_LOD%d" % (obj.name, level))
-        fill_mesh(me, MeshData(att, int(msg["verts"])))
-        lv = next((c for c in obj.children if c.get("blendity_lod_level") == level), None)
+        lv = next((c for c in obj.children if _owned(c, self.collection) and c.get("blendity_lod_level") == level), None)
+        if lv is not None and (lv.data.users > 1 or (mesh_assets and (
+                mesh_assets.protect_binding(lv) or mesh_assets.preserve_materials(lv)))):
+            return
+        name = "%s_LOD%d" % (obj.name, level)
+        md = MeshData(att, msg["verts"])
+        _validate_mesh_slots(md, self.slots.get(oid))
+        me = _stage_mesh(name, md, obj.data.materials)
         if lv is None:
-            lv = bpy.data.objects.new("%s_LOD%d" % (obj.name, level), me)
+            lv = bpy.data.objects.new(name, me)
             lv["blendity_lod_level"] = level
             self.collection.objects.link(lv)
             lv.parent = obj
             lv.hide_set(True)
             lv.hide_render = True
         else:
-            old, lv.data = lv.data, me
-            if old.users == 0:
+            old = lv.data
+            retire = _retirable_mesh(lv)
+            lv.data = me
+            if retire and old.users == 0:
                 bpy.data.meshes.remove(old)
-        self._lod_materials(obj)
+        if mesh_assets:
+            mesh_assets.bind_generated(lv)
+            mesh_assets.remember_materials(lv)
 
-    @staticmethod
-    def _lod_materials(obj):
+    def _lod_materials(self, obj):
+        if getattr(self, "pair", ""):
+            return
         for lv in [c for c in obj.children if c.get("blendity_lod_level")]:
-            lv.data.materials.clear()
-            for m in obj.data.materials:
-                lv.data.materials.append(m)
+            if not _owned(lv, self.collection) or lv.data.users > 1 or (mesh_assets and (
+                    mesh_assets.protect_binding(lv) or mesh_assets.preserve_materials(lv))):
+                continue
+            _replace_materials(lv.data, obj.data.materials)
+            if mesh_assets:
+                mesh_assets.remember_materials(lv)
 
     def on_vg1(self, msg, att):
         if att:
@@ -750,12 +1164,13 @@ class Applier:
         empty.parent = obj
 
     def _drop_kit(self, obj):
-        for child in [c for c in obj.children if c.get("blendity_lod_level") or _collider_preview(c, self.collection)]:
+        for child in [c for c in obj.children if (_owned(c, self.collection) and c.get("blendity_lod_level")) or _collider_preview(c, self.collection)]:
             _drop_object(child)
 
     def restore_look(self):
         """The scene's own world and compositor back (the link stopped)."""
-        restore_look(self.scene)
+        if not getattr(self, "pair", ""):
+            restore_look(self.scene)
 
 
 def _clip_action(asset, name):
@@ -784,10 +1199,16 @@ def _matrix(column_major):
     return Matrix([column_major[c * 4:c * 4 + 4] for c in range(4)]).transposed()
 
 
+def _retirable_mesh(obj):
+    return bool(mesh_assets and mesh_assets.owned_data(obj) and not mesh_assets.protect_binding(obj)
+                and not mesh_assets.preserve_weights(obj) and not mesh_assets.preserve_materials(obj))
+
+
 def _drop_object(obj):
     data = obj.data
+    retire_mesh = obj.type == "MESH" and _retirable_mesh(obj)
     bpy.data.objects.remove(obj)
-    if isinstance(data, bpy.types.Mesh) and data.users == 0:
+    if retire_mesh and data.users == 0:
         bpy.data.meshes.remove(data)
 
 
@@ -818,7 +1239,7 @@ _VIEWS = {"ACES": "ACES 1.3"}  # (Blendity's built-in ACES; Standard and Filmic 
 def _take_over(scene, key, current):
     """The scene's own world or compositor, kept the first time Blendity's goes on (a fake user: saved with the file
     even while unused), so restore_look() can put it back (review 376: it was lost on save)."""
-    if key in scene.keys() or (current is not None and current.name == WORLD):
+    if key in scene.keys() or (current is not None and current.get("blendity_look")):
         return
     if current is None:  # (none of its own: none back)
         scene[key] = ""
@@ -834,7 +1255,9 @@ def restore_look(scene):
         if key not in scene.keys():
             continue
         prev = coll.get(scene[key]) if scene[key] else None
-        setattr(scene, attr, prev)
+        current = getattr(scene, attr)
+        if current is not None and (current.get("blendity_look") or current.name == WORLD):
+            setattr(scene, attr, prev)
         if prev is not None:
             prev.use_fake_user = bool(scene.get(key + "_fake", False))
         del scene[key]
@@ -868,7 +1291,19 @@ def _build_world(nt, msg):
         ramp = _node(nt, "ShaderNodeValToRGB", "BL Ramp")
         ramp.color_ramp.elements.new(0.5)
         nt.links.new(coord.outputs["Generated"], xyz.inputs["Vector"])
-        nt.links.new(xyz.outputs["Z"], half.inputs[0])
+        # Blendity gradient uses sqrt(Z) above the horizon and sqrt(-4Z) below.
+        elevation = _node(nt, "ShaderNodeMath", "BL Elevation")
+        elevation.operation = "SUBTRACT"
+        for index, (name, scale) in enumerate((("BL Above", 1), ("BL Below", -4))):
+            scaled = _node(nt, "ShaderNodeMath", name)
+            scaled.operation, scaled.use_clamp = "MULTIPLY", True
+            scaled.inputs[1].default_value = scale
+            root = _node(nt, "ShaderNodeMath", name + " Root")
+            root.operation = "SQRT"
+            nt.links.new(xyz.outputs["Z"], scaled.inputs[0])
+            nt.links.new(scaled.outputs[0], root.inputs[0])
+            nt.links.new(root.outputs[0], elevation.inputs[index])
+        nt.links.new(elevation.outputs[0], half.inputs[0])
         nt.links.new(half.outputs["Value"], ramp.inputs["Fac"])
         nt.links.new(ramp.outputs["Color"], bg.inputs["Color"])
     elif mode == "sky":
@@ -904,15 +1339,26 @@ def _set_world(nt, msg):
         mapping.inputs["Rotation"].default_value[2] = -math.radians(float(msg.get("rotation", 0.0)))  # (about Y in Blendity: Z here, mirrored)
 
 
-def apply_world(scene, msg):
+def apply_world(scene, msg, photometry=None):
     """Blendity's world as a "Blendity Live Link" world (the scene's own kept for restore_look). Its fog - distance fog on
     the surfaces, as Blendity's, not a volume (review 376: a world volume swallowed the sky and the sun) - is Blender's
     mist, drawn by the compositor (apply_compositor)."""
+    def preserved(world):
+        return photometry and photometry.preserve_gradient(world)
+
+    if (preserved(scene.world) or ("blendity_prev_world" in scene.keys()
+                                   and (not scene.world or not scene.world.get("blendity_look")))):
+        return
     _take_over(scene, "blendity_prev_world", scene.world)
-    w = bpy.data.worlds.get(WORLD) or bpy.data.worlds.new(WORLD)
+    w = scene.world
+    if w is None or not w.get("blendity_look") or w.users > 1:
+        w = next((item for item in bpy.data.worlds if not item.users and item.get("blendity_look")
+                  and not item.library and not preserved(item)), None) or bpy.data.worlds.new(WORLD)
+        w["blendity_look"] = True
     scene.world = w
     w.use_nodes = True
-    if w.get("blendity_key") != _world_key(msg) or w.node_tree.nodes.get("BL Background") is None:
+    if (w.get("blendity_key") != _world_key(msg) or w.node_tree.nodes.get("BL Background") is None
+            or (_world_key(msg) == "gradient|" and not w.node_tree.nodes.get("BL Elevation"))):
         _build_world(w.node_tree, msg)
         w["blendity_key"] = _world_key(msg)
     _set_world(w.node_tree, msg)
@@ -921,6 +1367,8 @@ def apply_world(scene, msg):
     w.mist_settings.depth = max(float(fog.get("end", 60.0)) - w.mist_settings.start, 0.01)
     w.mist_settings.falloff = "LINEAR"
     w["blendity_world"] = json.dumps(msg.get("fields", {}))
+    if photometry:
+        photometry.mark_gradient(w)
 
 
 def _effect(effects, name):
@@ -950,7 +1398,11 @@ def apply_compositor(scene, fog, effects):
         restore_look_compositor(scene)
         return
     _take_over(scene, "blendity_prev_compositor", scene.compositing_node_group)
-    g = bpy.data.node_groups.get(WORLD) or bpy.data.node_groups.new(WORLD, "CompositorNodeTree")
+    g = scene.compositing_node_group
+    if g is None or not g.get("blendity_look") or g.users > 1:
+        g = next((item for item in bpy.data.node_groups if not item.users and item.get("blendity_look")
+                  and not item.library), None) or bpy.data.node_groups.new(WORLD, "CompositorNodeTree")
+        g["blendity_look"] = True
     g.nodes.clear()
     if not any(s.item_type == "SOCKET" and s.in_out == "OUTPUT" for s in g.interface.items_tree):
         g.interface.new_socket("Image", in_out="OUTPUT", socket_type="NodeSocketColor")
@@ -996,7 +1448,9 @@ def restore_look_compositor(scene):
     if "blendity_prev_compositor" not in scene.keys():
         return
     prev = bpy.data.node_groups.get(scene["blendity_prev_compositor"]) if scene["blendity_prev_compositor"] else None
-    scene.compositing_node_group = prev
+    current = scene.compositing_node_group
+    if current is not None and (current.get("blendity_look") or current.name == WORLD):
+        scene.compositing_node_group = prev
     if prev is not None:
         prev.use_fake_user = bool(scene.get("blendity_prev_compositor_fake", False))
     del scene["blendity_prev_compositor"]
@@ -1005,6 +1459,55 @@ def restore_look_compositor(scene):
 
 
 # ------------------------------------------------------------------ meshes
+
+def _validate_rig(md, msg):
+    shapes, skin = msg.get("shapes", []), msg.get("skin", {})
+    if not isinstance(shapes, list) or not all(isinstance(name, str) for name in shapes) or not isinstance(skin, dict):
+        raise ValueError("invalid mesh rig declaration")
+    if len(md.targets) != len(shapes) or any(targets != len(shapes) for _, targets in md.rig_layout):
+        raise ValueError("mesh shape declaration does not match attachment")
+    joints = skin.get("joints", [])
+    if not isinstance(joints, list) or any(type(joint) is not int for joint in joints):
+        raise ValueError("invalid mesh joints")
+    if not joints:
+        if "skin" in msg or md.joints is not None or md.inverse_binds is not None:
+            raise ValueError("mesh skin declaration does not match attachment")
+        return []
+    if (md.joints is None or md.weights is None or md.inverse_binds is None
+            or len(md.inverse_binds) != len(joints) or not all(skin for skin, _ in md.rig_layout)):
+        raise ValueError("missing mesh skin data")
+    if ((md.weights < 0).any() or (md.weights > 1).any()
+            or (md.joints[md.weights > 0] >= len(joints)).any()):
+        raise ValueError("invalid mesh skin weights or indices")
+    # Compute first so singular input cannot discard the last working rig.
+    rests = [CONV @ _matrix(bind).inverted() @ CONV_INV for bind in md.inverse_binds]
+    if any(not all(math.isfinite(v) and v > 0.0 for v in rest.to_scale()) for rest in rests):
+        raise ValueError("invalid mesh inverse bind")
+    return rests
+
+
+def _validate_mesh_slots(md, keys):
+    # Only the sender's list defines wire bounds. A reopened or unrendered
+    # mesh may have local material assignments without any sender list.
+    if keys is not None and md.slots.size and md.slots.max() >= len(keys):
+        raise ValueError("mesh face names a missing material slot")
+
+
+def _stage_mesh(name, md, materials):
+    me = bpy.data.meshes.new(name)
+    try:
+        fill_mesh(me, md)
+        for material in materials:
+            me.materials.append(material)
+        # Assign once the slot list exists, including empty referenced slots.
+        me.polygons.foreach_set("material_index", md.slots)
+        if mesh_assets:
+            mesh_assets.mark_generated(me)
+    except Exception:
+        bpy.data.meshes.remove(me)
+        raise
+    return me
+
 
 def fill_mesh(me, md):
     """Blendity's vertices, the triangles as loops, material slots, UVs; every face smooth and the edges where the
@@ -1022,6 +1525,8 @@ def fill_mesh(me, md):
         uv = md.uv.copy()
         uv[:, 1] = 1.0 - uv[:, 1]  # (glTF's V runs down the image)
         me.uv_layers.new(name="UVMap").data.foreach_set("uv", uv.ravel())
+    if mesh_assets:
+        mesh_assets.write_uv2(me, md)
     me.update(calc_edges=True)
     if not nt:
         return
@@ -1060,28 +1565,11 @@ def sharp_edges(md):
 
 # ------------------------------------------------------------------ materials
 
-def _image(path, non_color):
-    try:
-        img = bpy.data.images.load(path, check_existing=True)
-    except RuntimeError:
-        return None  # (a path this computer doesn't have)
-    if non_color:
-        img.colorspace_settings.name = "Non-Color"
-    return img
-
-
-TEXTURES = {}  # (round 377: the current session's texture keys -> images; an Applier's own, set while it builds)
+_MATERIAL_MAPS = ("Base Map", "Roughness Map", "Metallic Map", "Emission Map", "Normal Map")
 
 
 def _texture(nt, maps, name, x, y):
-    """A map's image: the one Live Link sent its bytes for (round 377), else the file at its path."""
-    m = maps.get(name)
-    if not m:
-        return None
-    img = TEXTURES.get(m.get("texture"))
-    if img is not None and img.name not in bpy.data.images:
-        img = None
-    img = img or _image(m.get("path", ""), bool(m.get("non_color", False)))
+    img = maps.get(name)
     if img is None:
         return None
     node = nt.nodes.new("ShaderNodeTexImage")
@@ -1139,8 +1627,8 @@ def _alpha(nt, bsdf, gltf, base, base_tex):
         nt.links.new(source, bsdf.inputs["Alpha"])
 
 
-def build_material(mat, gltf, maps, toon):
-    """Principled BSDF from the glTF material and its texture paths; a Toon material as a cel setup (Shader to RGB
+def build_material(mat, gltf, images, toon):
+    """Principled BSDF from the glTF material and its resolved images; a Toon material as a cel setup (Shader to RGB
     and a constant ramp: EEVEE's toon recipe - Cycles has no Shader to RGB and shows the ramp's flat colour)."""
     mat.use_nodes = True
     nt = mat.node_tree
@@ -1156,22 +1644,22 @@ def build_material(mat, gltf, maps, toon):
     strength = gltf.get("extensions", {}).get("KHR_materials_emissive_strength", {}).get("emissiveStrength", 1.0)
     bsdf.inputs["Emission Color"].default_value = (e[0], e[1], e[2], 1.0)
     bsdf.inputs["Emission Strength"].default_value = strength if any(e) else 0.0
-    base_tex = _texture(nt, maps, "Base Map", -500, 300)
+    base_tex = _texture(nt, images, "Base Map", -500, 300)
     tinted = _base_color(nt, bsdf, base, base_tex)
     _alpha(nt, bsdf, gltf, base, base_tex)
-    rough = _texture(nt, maps, "Roughness Map", -500, 0)
+    rough = _texture(nt, images, "Roughness Map", -500, 0)
     if rough is not None:
         nt.links.new(rough.outputs["Color"], bsdf.inputs["Roughness"])
-    metal = _texture(nt, maps, "Metallic Map", -500, -250)
+    metal = _texture(nt, images, "Metallic Map", -500, -250)
     if metal is not None:
         nt.links.new(metal.outputs["Color"], bsdf.inputs["Metallic"])
-    emit = _texture(nt, maps, "Emission Map", -500, -750)  # (round 377: every map)
+    emit = _texture(nt, images, "Emission Map", -500, -750)  # (round 377: every map)
     if emit is not None and any(e):  # (Blendity's: colour x strength x map - a map alone gives none: review 377)
         times = _mix(nt, "MULTIPLY", -250, -750)
         nt.links.new(emit.outputs["Color"], _socket(times, "A", "RGBA"))
         _socket(times, "B", "RGBA").default_value = (e[0], e[1], e[2], 1.0)
         nt.links.new(_output(times, "RGBA"), bsdf.inputs["Emission Color"])
-    normal = _texture(nt, maps, "Normal Map", -500, -500)
+    normal = _texture(nt, images, "Normal Map", -500, -500)
     if normal is not None:
         nm = nt.nodes.new("ShaderNodeNormalMap")
         nm.location = (-200, -500)

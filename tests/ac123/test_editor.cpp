@@ -269,6 +269,12 @@ void run_ac123_editor_tests() {
       r34_steps(ed, 2);
       return true;
     };
+    Recti row;
+    CHECK(!ed.button_rect_for_test("Select Blockout Results", row));
+    ed.command("component Auto Colliders");
+    r34_steps(ed, 2);
+    CHECK(!saved(ed, a) && !saved(ed, b) && !saved(ed, other));
+    CHECK(ed.undo_depth_for_test() == depth);
     CHECK(click("Select Blockout Results"));
     CHECK(ed.selection_size_for_test() == 2);
     CHECK(click("Preview Selected Objects"));

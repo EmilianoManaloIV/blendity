@@ -1808,7 +1808,10 @@ bool Editor::blockout_bake(GameObject &g) {
   BlockoutBaked *bk = g.add<BlockoutBaked>();
   bk->cell = b->cell, bk->method = b->method, bk->blend_detail = b->blend_detail, bk->default_wall = b->default_wall, bk->texture_scale = b->texture_scale;
   bk->slots_set = b->slots_set;
-  for (int k = 0; k < kBlockoutClasses; k++) bk->material[k] = b->material[k];
+  for (int k = 0; k < kBlockoutClasses; k++) {
+    bk->material[k] = b->material[k];
+    bk->class_scale[k] = b->class_scale[k];
+  }
   // A baked mesh stores discrete slots. Keep the live contact table on Undo's original.
   if (mf->mesh->contacts) {
     MeshCopyBare bare;
@@ -1856,7 +1859,10 @@ bool Editor::blockout_unbake(GameObject &g, bool force) {
   Blockout *b = g.add<Blockout>();
   vg124::restore_baked_volumes(*scene_, g);
   b->cell = bk->cell, b->method = bk->method, b->blend_detail = bk->blend_detail, b->default_wall = bk->default_wall, b->texture_scale = bk->texture_scale;
-  for (int k = 0; k < kBlockoutClasses; k++) b->material[k] = bk->material[k];
+  for (int k = 0; k < kBlockoutClasses; k++) {
+    b->material[k] = bk->material[k];
+    b->class_scale[k] = bk->class_scale[k];
+  }
   b->slots_set = bk->slots_set;
   size_t pieces = 0;
   if (holder) {
@@ -2604,6 +2610,21 @@ void Editor::blockout_command(const std::vector<std::string> &t) {
     if (roots.empty()) roots = command_blockouts(*scene_,{},true);
     return roots;
   };
+  if (sub == "group") {
+    if (playing_ || edit_mode_) return Log::warn("Group Blockouts: use Object Mode outside Play.");
+    auto roots = selected_objects(false);
+    if (roots.size() < 2) return Log::warn("Group Blockouts: select at least two sibling Blockouts.");
+    auto *parent = roots.front()->parent;
+    for (auto *g : roots)
+      if (g->parent != parent || (!g->get<Blockout>() && !g->get<BlockoutBaked>()))
+        return Log::warn("Group Blockouts: select only Blockouts under the same parent.");
+    commit_undo();
+    auto *section = scene_->create(unique_object_name("Texture Section"), parent);
+    for (auto *g : roots) scene_->set_parent(g, section, -1, false);
+    select(section->id);
+    mark_changed("Group Blockouts");
+    return;
+  }
   if (sub == "new") {
     create_object("Blockout");
   }
@@ -2664,7 +2685,10 @@ void Editor::blockout_command(const std::vector<std::string> &t) {
   else if (sub == "bake") {  // (round 482)
     const auto targets = command_blockouts(*scene_,selected_objects(false),false);
     if (targets.empty()) return Log::warn("blockout bake: select a Blockout (or one of its pieces) first");
+    auto *group = active_object();
+    const bool grouped = group && group->components.empty() && selected_objects(false).size() == 1;
     for (GameObject *g : targets) blockout_bake(*g);
+    if (grouped) select(group->id);
   }
   else if (sub == "unbake") {
     const bool force = t.size() > 2 && to_lower(t[2]) == "force";
@@ -2841,9 +2865,8 @@ bool material_is_ours(const MeshRenderer &mr, const std::string &last) {
 
 }  // namespace
 
-/* The part's mesh, renderer, collider and key, made from the plan. A leaf: a mesh in the Leaf material, not Contribute GI (it moves, so the lightmap is baked with the doorway open and probes light
- * the leaf), a Box collider fitted to the slab(s) and a kinematic Rigidbody. A Frame: a static mesh in the Solid material, Contribute GI on, no collider (the wall's hole is what is walked through); a
- * Glass: the same in the Glass material, Contribute GI off (a transparent sheet), no collider. The object and what the user put on it stay: only the mesh is replaced. */
+/* Regenerate the part's mesh and update its generated material. Door leaves and glass
+ * stay out of Contribute GI. Physics components belong to the artist and survive mesh rebuilds. */
 void Editor::blockout_leaf_made(GameObject &leaf, const BlockoutLeafPlan &plan, const std::string &material, float texture_scale, uint64_t key) {
   MeshFilter *mf = leaf.get<MeshFilter>();
   if (!mf) mf = leaf.add<MeshFilter>();
@@ -2860,19 +2883,6 @@ void Editor::blockout_leaf_made(GameObject &leaf, const BlockoutLeafPlan &plan, 
     if (!material.empty()) mr->materials.push_back(material_asset(material));
   }
   mark->material = material.empty() ? "-" : material;
-  if (plan.part == kPartKindLeaf) {
-    ColliderComponent *col = leaf.get<ColliderComponent>();
-    if (!col) col = leaf.add<ColliderComponent>();
-    Vec3 lo(1e30f), hi(-1e30f);
-    for (const auto &box : plan.boxes)
-      for (int a = 0; a < 3; a++) lo[a] = std::min(lo[a], box.first[a]), hi[a] = std::max(hi[a], box.second[a]);
-    col->shape = 0, col->center = (lo + hi) * 0.5f, col->size = hi - lo, col->fit = true;
-    /* Kinematic in Play mode: a body that moves when its transform does (a script, an animation), and pushes nothing by gravity. One the user changed is kept; one the user removed comes back when the leaf is made again. */
-    if (!leaf.get<Rigidbody>()) {
-      Rigidbody *rb = leaf.add<Rigidbody>();
-      rb->is_kinematic = true, rb->use_gravity = false;
-    }
-  }
   mark->kind = plan.part, mark->copy = plan.copy;
   mark->index = plan.index, mark->made_from = std::to_string(key);
 }
@@ -2949,7 +2959,8 @@ void Editor::blockout_sync_door(GameObject &door) {
   for (size_t i = 0; i < plans.size(); i++) {
     const BlockoutLeafPlan &plan = plans[i];
     const int cls = plan.part == kPartKindFrame ? kClassSolid : plan.part == kPartKindGlass ? kClassGlass : kClassLeaf;
-    const float scale = bp->class_scale[cls] > 0 ? bp->class_scale[cls] : bp->texture_scale > 0 ? bp->texture_scale : bo->safe_texture_scale();
+    const float scale = bp->class_scale[cls] > 0 ? bp->class_scale[cls] : bp->texture_scale > 0 ? bp->texture_scale :
+                        bo->class_scale[cls] > 0 ? bo->class_scale[cls] : bo->safe_texture_scale();
     const std::string material = part_material(*bp, *bo, plan.part);
     const uint64_t key = blockout_leaf_key(plan, scale, material);
     if (!slot[i]) {

@@ -15,6 +15,7 @@
 // (forward -Z, up Y  ->  forward Y, up Z).
 #pragma once
 
+#include "../texture/artist126/a126_codec_outputs.h"
 #include "material.h"
 #include "mesh.h"
 
@@ -69,6 +70,9 @@ struct ExportItem {
   bool collider = false;             // (round 362) a Collider's mesh: no textures baked, not in the budget's counts
   const std::vector<Vec2> *baked_uv = nullptr;  // Live Link GLB only, in source render-triangle order
   std::shared_ptr<const ac123::ExportSnapshot> collision;  // Installed compound on its render item
+  // Optional per-triangle-corner tangent builder for Live Link GLBs.
+  using LinkTangents = std::vector<Vec4> (*)(const Mesh &, const std::vector<Vec3> &, const std::vector<uint32_t> &);
+  LinkTangents link_tangents = nullptr;
 };
 
 enum class ExportFormat { OBJ = 0, FBX, GLB, GLTF, STL, PLY, USD, Count };
@@ -100,6 +104,7 @@ struct ExportOptions {
   /* (not reflected; task 0172, Live Link) glTF: each vertex's index in the mesh as an attribute _VERT (a float),
    * so a client can move the file's split vertices from the mesh's positions alone. */
   bool vertex_ids = false;
+  artist126::codec::Compression texture_compression;  // per-job snapshot, not reflected
   void reflect(Reflector &r);
 };
 

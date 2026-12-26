@@ -220,14 +220,23 @@ set "AC_DIR=build\ac123_%CONFIG%"
 if not exist "%AC_DIR%" mkdir "%AC_DIR%" || exit /b 1
 set "FLAGS=%FLAGS% /I%AC_DIR%"
 type nul > "%AC_DIR%\vg124_groups.inc" || exit /b 1
+type nul > "%AC_DIR%\ll125_groups.inc" || exit /b 1
+type nul > "%AC_DIR%\a126_groups.inc" || exit /b 1
 set "TEST_SRC=@%OBJ%\tests.rsp"
 > "%OBJ%\tests.rsp" (
   for %%f in (tests\*.cpp) do echo %%f
+  call :artist_sources tests tests || exit /b 1
   for /f %%f in ('dir /b /on tests\vg124\test_????.cpp 2^>nul ^| findstr /r /x "test_[0-9][0-9][0-9][0-9]\.cpp"') do (
     set "stem=%%~nf"
     >> "%AC_DIR%\vg124_groups.inc" echo VG124_TEST^(!stem:~5!^)|| exit /b 1
     > "%AC_DIR%\vg124_%%f" echo #include "../../tests/vg124/%%f"|| exit /b 1
     echo %AC_DIR%\vg124_%%f
+  )
+  for /f %%f in ('dir /b /on tests\ll125\test_????.cpp 2^>nul ^| findstr /r /x "test_[0-9][0-9][0-9][0-9]\.cpp"') do (
+    set "stem=%%~nf"
+    >> "%AC_DIR%\ll125_groups.inc" echo LL125_TEST^(!stem:~5!^)|| exit /b 1
+    > "%AC_DIR%\ll125_%%f" echo #include "../../tests/ll125/%%f"|| exit /b 1
+    echo %AC_DIR%\ll125_%%f
   )
   for %%d in (journeys baked accessibility) do (
     for %%f in (tests\vg124\%%d\*.cpp) do (
@@ -246,6 +255,11 @@ for %%f in (stress\vg124\*.cpp) do (
   > "%AC_DIR%\vg124_stress_%%~nxf" echo #include "../../%%f"|| exit /b 1
   set "STRESS_SRC=!STRESS_SRC! %AC_DIR%\vg124_stress_%%~nxf"
 )
+> "%OBJ%\stress.rsp" (
+  for %%f in (%STRESS_SRC%) do echo %%f
+  call :artist_sources stress stress || exit /b 1
+)
+set "STRESS_SRC=@%OBJ%\stress.rsp"
 set SRCRSP=%OBJ%\sources.rsp
 > "%SRCRSP%" (
   for %%d in (core image render scene texture editor research platform deps) do (
@@ -262,7 +276,12 @@ set SRCRSP=%OBJ%\sources.rsp
       > "%AC_DIR%\ac123_%%d_%%~nxf" echo #include "../../%%f"|| exit /b 1
       echo %AC_DIR%\ac123_%%d_%%~nxf
     )
+    for %%f in (src\%%d\ll125\ll125_*.cpp) do (
+      > "%AC_DIR%\ll125_%%d_%%~nxf" echo #include "../../%%f"|| exit /b 1
+      echo %AC_DIR%\ll125_%%d_%%~nxf
+    )
   )
+  for %%d in (editor image texture) do call :artist_sources src\%%d %%d || exit /b 1
   rem Blender's own bundled dependencies (see extern\README.md)
   echo extern\ufbx\ufbx.c
   echo extern\monocypher\monocypher.c
@@ -387,6 +406,30 @@ echo [blendity] Done. Binaries are in dist\windows\
 endlocal
 exit /b 0
 
+:artist_root
+for /f %%f in ('dir /b /a-d /on %1\artist126\a126_*.cpp 2^>nul') do (
+  > "%AC_DIR%\%2_root_%%f" echo #include "../../%1/artist126/%%f"|| exit /b 1
+  echo %AC_DIR%\%2_root_%%f
+)
+exit /b 0
+
+:artist_sources
+rem One group per test owner, even when several translation units implement it.
+if "%2"=="image" call :artist_root %1 %2 || exit /b 1
+if "%2"=="texture" call :artist_root %1 %2 || exit /b 1
+for /f %%d in ('dir /b /ad /on %1\artist126\* 2^>nul') do (
+  set "registered="
+  for /f %%f in ('dir /b /a-d /on %1\artist126\%%d\a126_*.cpp 2^>nul') do (
+    if "%2"=="tests" if not defined registered (
+      >> "%AC_DIR%\a126_groups.inc" echo A126_TEST^(%%d^)|| exit /b 1
+      set "registered=1"
+    )
+    > "%AC_DIR%\%2_%%d_%%f" echo #include "../../%1/artist126/%%d/%%f"|| exit /b 1
+    echo %AC_DIR%\%2_%%d_%%f
+  )
+)
+exit /b 0
+
 rem call :object_lists - each program's objects in a response file, as the sources are (the command line has an
 rem 8191-character limit): what `all` and `check` link after their one compile. An object is named for its source's
 rem file name alone (cl's /Fo<folder>), so no two sources may share one.
@@ -404,7 +447,7 @@ set STRESSRSP=%OBJ%\stress_objects.rsp
 )
 > "%STRESSRSP%" (
   for /f "usebackq delims=" %%f in ("%SRCRSP%") do echo %OBJ%\%%~nf.obj
-  for %%f in (%STRESS_SRC%) do echo %OBJ%\%%~nf.obj
+  for /f "usebackq delims=" %%f in ("%OBJ%\stress.rsp") do echo %OBJ%\%%~nf.obj
 )
 exit /b 0
 

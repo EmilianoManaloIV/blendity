@@ -730,6 +730,67 @@ static void livelink_fixture_tests() {
     ed.command("bake clear");
     cleared("clear");
   });
+  test("livelink: completed HDR bakes retire a shared page only after the last stale or cleared binding (1077)", [] {
+    Editor ed;
+    r35_open(ed);
+    auto *a = r35_add(ed, "Cube", "Left", {-2, 0, 0}, Vec3(1), Vec3(0.8f));
+    auto *b = r35_add(ed, "Cube", "Right", {2, 0, 0}, Vec3(1), Vec3(0.8f));
+    r35_sun_mode(ed, 2);
+    r35_bake(ed);
+    const auto &ld = ed.lighting_data_for_test();
+    CHECK(ld.entries.count(a->id) && ld.entries.count(b->id));
+    if (!ld.entries.count(a->id) || !ld.entries.count(b->id)) return;
+    CHECK(ld.entries.at(a->id).page == ld.entries.at(b->id).page);
+    const auto key = std::to_string(ld.link_page(ld.entries.at(a->id).page));
+    CHECK(ed.livelink_start(0));
+    auto *link = ed.livelink_for_test();
+    if (!link) return;
+    link->set_interval_for_test(0);
+    net::LineClient unity;
+    CHECK(unity.connect(link->port()));
+    CHECK(count_of(until(ed, unity, "sync_end"), "sync_end") == 1);
+    CHECK(unity.send(R"({"t":"client","app":"Unity","caps":["lightmaps"]})"));
+    auto initial = until(ed, unity, "lightmapbind");
+    auto rest = drain(ed, unity);
+    initial.insert(initial.end(), rest.begin(), rest.end());
+    auto bound = [&](const std::vector<Message> &messages, uint64_t id) {
+      return std::any_of(messages.begin(), messages.end(), [&](const Message &m) {
+        return m.type() == "lightmapbind" && m.j["id"].number() == double(id) &&
+               m.j["page"].str == key && !m.j["binding"].str.empty();
+      });
+    };
+    CHECK(count_of(initial, "lightmap") == 1 && count_of(initial, "lightmapdrop") == 0);
+    CHECK(bound(initial, a->id) && bound(initial, b->id));
+    auto unbound = [&](uint64_t id, bool last) {
+      auto messages = drain(ed, unity);
+      bool released = false;
+      for (const auto &m : messages) {
+        if (m.type() == "lightmapbind") {
+          CHECK(m.j["id"].number() == double(id) && m.j["page"].str.empty() && m.j["binding"].str.empty());
+          released = true;
+        }
+        if (m.type() == "lightmapdrop") CHECK(released && m.j["page"].str == key);
+      }
+      CHECK(count_of(messages, "lightmapbind") == 1);
+      CHECK(count_of(messages, "lightmapdrop") == (last ? 1 : 0));
+    };
+    a->set_local_position({-3, 0, 0});
+    ed.commit_change("move first renderer");
+    unbound(a->id, false);
+    b->set_local_position({3, 0, 0});
+    ed.commit_change("move last renderer");
+    unbound(b->id, true);
+    // Restoring the placement reuses the exact same pixels after retirement.
+    b->set_local_position({2, 0, 0});
+    ed.commit_change("restore last renderer");
+    auto restored = drain(ed, unity);
+    CHECK(count_of(restored, "lightmap") == 1 && bound(restored, b->id));
+    CHECK(std::any_of(restored.begin(), restored.end(), [&](const Message &m) {
+      return m.type() == "lightmap" && m.j["page"].str == key && !m.bin.empty();
+    }));
+    ed.command("bake clear");
+    unbound(b->id, true);
+  });
   test("livelink: the recorded session (tests/fixtures/livelink_stream.bin, the bridges' smoke tests replay it) is what the link sends now", [] {
     const Session s = record_session();
     const std::vector<std::string> now = outline(s.ms);
@@ -823,7 +884,14 @@ static void tests_round294() {
       std::printf("    40100 held by another %d: listening on %d ('%s'); the file: protocol '%s', port %d, app '%s', scene '%s'\n", (int)blocked, port,
                   ed.livelink_note_for_test().c_str(), j["protocol"].str.c_str(), j["port"].integer(), j["app"].str.c_str(), j["scene"].str.c_str());
       CHECK(j["protocol"].str == livelink::kProtocol && j["port"].integer() == port && j["pid"].integer() > 0 && j["app"].str == "Blendity");
-      CHECK(!blocked || (port == livelink::kDefaultPort + 1 && !ed.livelink_note_for_test().empty()));
+      // Other running editors may occupy subsequent ports. Every skipped port must be unavailable.
+      if (blocked) {
+        CHECK(port > livelink::kDefaultPort && !ed.livelink_note_for_test().empty());
+        for (int skipped = livelink::kDefaultPort + 1; skipped < port; ++skipped) {
+          net::Server probe;
+          CHECK(!probe.start(skipped));
+        }
+      }
       /* A bridge says who it is. */
       net::LineClient c;
       CHECK(c.connect(port));
@@ -952,7 +1020,7 @@ static void tests_round297() {
     CHECK(!ul::read_discovery(file, ep));
     const std::string h = ul::hello("Unreal 5.4 \"Editor\"");
     ul::Json hj;
-    CHECK(ul::parse_json(h.data(), h.size() - 1, hj) && hj["t"].string() == "client" && hj["app"].string() == "Unreal 5.4 \"Editor\"" && hj["bridge"].string() == "1.2.4" &&
+    CHECK(ul::parse_json(h.data(), h.size() - 1, hj) && hj["t"].string() == "client" && hj["app"].string() == "Unreal 5.4 \"Editor\"" && hj["bridge"].string() == "1.2.5" &&
           hj["vg"].number() == 1 && hj["ac"]["parts"].number() == 65535);
   });
   test("the Unreal plugin's protocol (round 317): a JSON array indexed by a literal, a negative number and any integer type - as the plugin's applier does (B[0] didn't compile in Unreal 5.8)", [] {
@@ -2398,13 +2466,16 @@ static void tests_round382() {
     const int frames = 120;
     for (int f = 0; f < frames; f++) {
       MeshPtr d = mesh_make_mutable(dense->mesh_filter()->mesh);
-      const float s = 1.0f + 0.001f * (float)(f % 10);
+      // Start one step past the synced sphere. A version bump alone leaves positions unchanged.
+      const float s = 1.0f + 0.001f * (float)((f + 1) % 10);
       for (size_t v = 0; v < verts; v++) d->positions[v] = base->positions[v] * s;
       d->deform_version++;
       for (GameObject *b : bones) b->set_local_rotation(Quat::euler(Vec3(0, 0, (float)(f % 30))));
       clip->track("Bone 0", "Rotation", 2).set_key((float)(f % 600), (float)f);
       clip->touch();
+      const auto deforms_before = ed.livelink_for_test()->stats().deforms;
       ed.livelink_for_test()->tick(ed.scene(), false, 1e7 + f / 60.0);  // (a clock past any real one: the suite may have run for minutes)
+      CHECK(ed.livelink_for_test()->stats().deforms > deforms_before);
       const double ms = ed.livelink_for_test()->stats().tick_ms;
       total += ms;
       worst = std::max(worst, ms);

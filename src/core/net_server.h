@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Live Link's transport (task 0172, ADR 0055): a TCP server on 127.0.0.1 that sends lines of JSON, each one optionally
 // followed by a binary attachment, to every connected client - on threads of its own, so the editor's frame never
-// waits for a socket. One way: what a client sends is read and dropped, except its first line (a bridge's hello). LineClient is the other end (the tests, tools).
+// waits for a socket.
+// After hello, only explicitly enabled sessions collect bounded JSON lines.
 #pragma once
 
 #include <cstdint>
@@ -51,14 +52,24 @@ class Server {
   };
   void send_batch(const std::vector<int> &clients, bool and_ready, const std::vector<Out> &msgs);
 
+  /* Retry later when a frame is waiting or the byte limit would be exceeded. */
+  bool try_send_idle(int client, const std::string &line, const std::string &bin);
+
   struct Stats {
     uint64_t messages = 0, bytes = 0;  // sent (a message sent to two clients counts twice)
     uint64_t coalesced = 0;            // replaced in a queue before they went out
     uint64_t dropped = 0;              // clients closed for falling too far behind (the queue limit)
     uint64_t accepted = 0;             // clients since start()
     size_t queued_bytes = 0;           // waiting in the queues now
+    size_t inbound_lines = 0;          // complete lines available to take_lines
+    size_t inbound_bytes = 0;          // staged return lines and partial data, excluding LF
   };
   Stats stats() const;
+  Stats client_stats(int client) const;
+  // Enable before announcing a session. Discard queued and partial input
+  // on replacement. The caller must validate each line against that session.
+  void reset_lines(int client);
+  std::vector<std::string> take_lines(int client);
   /* A client whose queue holds more than this is closed (default 256 MB): a stuck client can't eat the memory. */
   void set_queue_limit(size_t bytes);
   /* Tests: hold every client's queue (nothing is sent) until called with false. */
@@ -80,7 +91,8 @@ class LineClient {
   LineClient &operator=(const LineClient &) = delete;
   bool connect(int port, int timeout_ms = 2000);
   bool read(std::string &line, std::string &bin, int timeout_ms = 2000);
-  bool send(const std::string &line);  // (task 0274: a hello)
+  bool send(const std::string &line);
+  bool send_bytes(const std::string &bytes);  // no newline, e.g. a fragmented frame
   void close();
   bool connected() const { return sock_ != -1; }
 

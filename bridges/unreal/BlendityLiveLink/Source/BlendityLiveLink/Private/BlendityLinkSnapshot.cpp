@@ -3,6 +3,9 @@
 #include "BlendityLinkSnapshot.h"
 
 #include "BlendityLinkProtocol.h"
+#include "BlendityLinkApplier.h"
+#include "Engine/StaticMesh.h"
+#include "Materials/MaterialInstanceDynamic.h"
 #include "AssetExportTask.h"
 #include "Camera/CameraComponent.h"
 #include "Components/SkeletalMeshComponent.h"
@@ -159,4 +162,264 @@ bool BlendityWriteSnapshot(bool bSelectedOnly, FString& Message)
 	Message = bLinked ? FString::Printf(TEXT("Sent to Blendity: %s (%d actors)"), *Name, (int)Actors.size())
 	                  : FString::Printf(TEXT("Blendity's Live Link isn't running: the snapshot is in %s - drop it on Blendity"), *Folder);
 	return true;
+}
+
+// Return proposals are a separate, explicitly initiated path. The legacy snapshot never grants write access.
+namespace BlendityReturnEdits
+{
+using namespace blendity_return;
+struct FSource
+{
+	int64 Id = 0;
+	bool Active = true;
+	bool Inbound = false;
+	std::string Target, Topology;
+	Fields Bases, Before;
+	TWeakObjectPtr<AActor> Actor, Part;
+	TWeakObjectPtr<ULevel> Level;
+	TWeakObjectPtr<UStaticMesh> Mesh;
+	TWeakObjectPtr<UMaterialInstanceDynamic> Material;
+};
+
+struct FState
+{
+	Session Wire;
+	TMap<AActor*, FSource> Sources;
+};
+
+static TMap<FBlendityLinkApplier*, FState> States;
+
+// An authoritative update must never be mistaken for a local edit. Retain
+// stamps until the sender supplies a fresh base, including across full sync.
+void Invalidate(FBlendityLinkApplier& App, const blendity_link::Message& M)
+{
+	auto* State = States.Find(&App);
+	if (!State) return;
+	auto Retire = [](FSource& Source)
+	{
+		Source.Active = false;
+		Source.Inbound = true;
+	};
+	const auto& T = M.type;
+	if (T == "sync" || T == "material" || T == "ll125_materials" || T == "texture")
+	{
+		for (auto& Pair : State->Sources)
+			if (T == "sync" || Pair.Value.Bases.count("material")) Retire(Pair.Value);
+		return;
+	}
+	auto RetireOwner = [&](int64 Id)
+	{
+		if (auto* Source = State->Sources.Find(App.Alive(Id))) Retire(*Source);
+	};
+	if (T == "pose")
+	{
+		for (const auto& Bone : M.json["bones"].arr) RetireOwner(Bone[0].id());
+	}
+	else if (T == "object" || T == "transform" || T == "delete" || T == "camera" || T == "light" || T == "mesh")
+		RetireOwner(M.json["id"].id());
+}
+
+static bool Eligible(FBlendityLinkApplier& App, AActor* Actor)
+{
+	return App.GetWorld() && IsValid(Actor) && !Actor->IsEditorOnly() && Actor->GetWorld() == App.GetWorld() &&
+	       Actor->GetLevel() == App.GetWorld()->GetCurrentLevel() && Actor->ActorHasTag(LiveLinkTag) &&
+	       Actor->HasAnyFlags(RF_Transient) && Actor->GetRootComponent();
+}
+
+static bool ReadPart(FBlendityLinkApplier& App, FSource& Source, Fields& Values, bool Initial)
+{
+	const bool Light = Source.Bases.count("light") != 0;
+	if (!Light && !Source.Bases.count("camera"))
+		return true;
+	AActor* Part = App.GetLightPart(Source.Id);
+	if (!IsValid(Part) || Part->IsEditorOnly() || !Part->HasAnyFlags(RF_Transient) ||
+	    Part->GetAttachParentActor() != Source.Actor.Get() || Part->GetLevel() != Source.Level.Get() ||
+	    (!Initial && Source.Part.Get() != Part))
+		return false;
+	if (Initial)
+		Source.Part = Part;
+	if (Light)
+	{
+		auto* L = Part->FindComponentByClass<ULightComponent>();
+		if (!L || Source.Bases.count("camera"))
+			return false;
+		auto* Point = Cast<UPointLightComponent>(L);
+		auto* Spot = Cast<USpotLightComponent>(L);
+		if (!Point && !Cast<UDirectionalLightComponent>(L))
+			return false;
+		const FLinearColor C = L->GetLightColor();
+		Values["light"] = numbers({L->Intensity / (Point ? 1000.0 : 3.14159265), C.R, C.G, C.B,
+		                           Point ? Point->AttenuationRadius / 100.0 : 0.0,
+		                           Spot ? Spot->OuterConeAngle * 2.0 : 0.0, Spot ? Spot->InnerConeAngle * 2.0 : 0.0});
+		return !Values["light"].empty();
+	}
+	auto* Camera = Part->FindComponentByClass<UCameraComponent>();
+	if (!Camera || !FMath::IsNearlyEqual(Camera->AspectRatio, 16.f / 9.f) ||
+	    Camera->FieldOfView <= 0 || Camera->FieldOfView >= 180 || Camera->OrthoWidth <= 0)
+		return false;
+	const double Vertical = 2.0 * FMath::Atan(FMath::Tan(FMath::DegreesToRadians(Camera->FieldOfView * .5)) * 9.0 / 16.0);
+	Values["camera"] = numbers({Camera->ProjectionMode == ECameraProjectionMode::Orthographic ? 1.0 : 0.0,
+	                            FMath::RadiansToDegrees(Vertical), Camera->OrthoWidth * 9.0 / 3200.0});
+	return !Values["camera"].empty();
+}
+
+static bool Capture(FBlendityLinkApplier& App, FState& State, FSource& Source, Fields& Values, bool Initial)
+{
+	AActor* Actor = Source.Actor.Get();
+	if (!Eligible(App, Actor) || App.Alive(Source.Id) != Actor || Actor->GetLevel() != Source.Level.Get())
+		return false;
+	auto* Root = Actor->GetRootComponent();
+	if (!Root->GetAttachSocketName().IsNone() || Root->IsUsingAbsoluteLocation() ||
+	    Root->IsUsingAbsoluteRotation() || Root->IsUsingAbsoluteScale())
+		return false;
+	Values["hierarchy"] = "root";
+	if (auto* Parent = Actor->GetAttachParentActor())
+	{
+		auto* Binding = State.Sources.Find(Parent);
+		if (!Binding || !Binding->Active || !Eligible(App, Parent) || Binding->Actor.Get() != Parent || App.Alive(Binding->Id) != Parent ||
+		    Root->GetAttachParent() != Parent->GetRootComponent() || Parent->IsAttachedTo(Actor))
+			return false;
+		Values["hierarchy"] = Binding->Target;
+	}
+	const auto T = Root->GetRelativeTransform();
+	const auto P = T.GetLocation(), S = T.GetScale3D();
+	const auto Q = T.GetRotation();
+	Values["transform"] = transform(P.X, P.Y, P.Z, Q.X, Q.Y, Q.Z, Q.W, S.X, S.Y, S.Z);
+	if (Values["transform"].empty())
+		return false;
+
+	// The applier allocates a new transient mesh on every topology rebuild.
+	auto* Component = Cast<UStaticMeshComponent>(Root);
+	UStaticMesh* Mesh = Component ? Component->GetStaticMesh() : nullptr;
+	if (Component && (!IsValid(Mesh) || !Mesh->HasAnyFlags(RF_Transient)))
+		return false;
+	if (Initial)
+		Source.Mesh = Mesh;
+	else if (Source.Mesh.IsStale() || Source.Mesh.Get() != Mesh)
+		return false;
+	if (Source.Bases.count("material"))
+	{
+		auto* Mat = Component ? Cast<UMaterialInstanceDynamic>(Component->GetMaterial(0)) : nullptr;
+		if (!IsValid(Mat) || (!Initial && Source.Material.Get() != Mat))
+			return false;
+		if (Initial)
+			Source.Material = Mat;
+		const FLinearColor Color = Mat->K2_GetVectorParameterValue(TEXT("Color"));
+		Values["material"] = numbers({0, Color.R, Color.G, Color.B, Color.A});
+		if (Values["material"].empty())
+			return false;
+	}
+	return ReadPart(App, Source, Values, Initial);
+}
+
+static void Reset(FBlendityLinkApplier& App)
+{
+	States.Remove(&App);
+}
+
+// Keep the prior weak references even when refreshing fails. Repeating the same
+// source packet must never bless a replacement mesh, material or attached part.
+static bool Refresh(const FSource& Previous, FSource& Source)
+{
+	if (Previous.Target != Source.Target || Previous.Level != Source.Level ||
+	    revision(Previous.Topology) > revision(Source.Topology))
+		return false;
+	if (Previous.Topology == Source.Topology && (Previous.Mesh.IsStale() || Previous.Mesh != Source.Mesh))
+		return false;
+	for (const auto& Base : Source.Bases)
+	{
+		auto Old = Previous.Bases.find(Base.first);
+		if (Old == Previous.Bases.end())
+			continue;
+		if (revision(Old->second) > revision(Base.second))
+			return false;
+		if (Old->second != Base.second)
+			continue;
+		if (Base.first == "material" && (Previous.Material.IsStale() || Previous.Material != Source.Material))
+			return false;
+		if ((Base.first == "light" || Base.first == "camera") && (Previous.Part.IsStale() || Previous.Part != Source.Part))
+			return false;
+		if (Previous.Inbound && Source.Before.at(Base.first) != Previous.Before.at(Base.first))
+			return false;
+		Source.Before[Base.first] = Previous.Before.at(Base.first);
+	}
+	return true;
+}
+
+static void Receive(FBlendityLinkApplier& App, const blendity_link::Message& M)
+{
+	const Json& J = M.json;
+	auto& State = States.FindOrAdd(&App);
+	auto& Wire = State.Wire;
+	if (M.type == "edit_ack" || M.type == "ll125_ack")
+	{
+		Wire.acknowledge(J);
+		return;
+	}
+	const bool Joined = M.type == "ll125_edit_base";
+	if (!Joined && M.type != "edit_source")
+		return;
+	Session Offered{J["project"].string(), J["peer"].string(), J["scene"].string(), J["session"].string(),
+	                revision(J["sequence"].string())};
+	const double Id = Joined ? static_cast<double>(revision(J["id"].str)) : J["id"].number();
+	if (Joined && (J["origin"].str != Offered.Peer || Offered.Project != Offered.Scene ||
+		J["field"].str != "transform" || J["base"].str != J["bases"]["transform"].str ||
+		J["target"].str != "v1/" + Offered.Scene + "/object/" + J["id"].str + "/root")) return;
+	if (!Wire.accepts_source(Offered) || (!Joined && !J["id"].integer_token) || !(Id > 0 && Id <= 9007199254740991.0))
+		return;
+	FSource Source;
+	Source.Id = static_cast<int64>(Id);
+	AActor* Actor = App.Alive(Source.Id);
+	auto* Previous = State.Sources.Find(Actor);
+	if (Previous)
+		Previous->Active = false;
+	Source.Target = J["target"].string();
+	Source.Topology = J["topology"].string();
+	if (!Eligible(App, Actor) || !identity(Source.Target, Offered.Scene) || !revision(Source.Topology))
+		return;
+	Source.Actor = Actor;
+	Source.Level = Actor->GetLevel();
+	for (const char* Field : {"transform", "hierarchy", "material", "camera", "light"})
+	{
+		if (Joined && FCStringAnsi::Strcmp(Field, "transform") != 0) continue;
+		const auto& Base = J["bases"][Field].string();
+		if (revision(Base))
+			Source.Bases.emplace(Field, Base);
+	}
+	if (Source.Bases.empty() || !Capture(App, State, Source, Source.Before, true))
+		return;
+	// A repeated source stamp must not turn an unsent local change into the new baseline.
+	if (Previous && Previous->Actor.Get() == Actor && !Refresh(*Previous, Source))
+		return;
+	Wire = Offered;
+	State.Sources.Add(Actor, MoveTemp(Source));
+}
+
+static bool Propose(FBlendityLinkApplier& App, FString& Result)
+{
+	auto* State = States.Find(&App);
+	if (!App.CanWrite(Result))
+		return false;
+	if (!GEditor || !State || State->Wire.Pending || App.IsPlaying() || GEditor->PlayWorld)
+		return Result = TEXT("Wait for an active edit source outside Play and any pending decision."), false;
+	TArray<AActor*> Selected;
+	GEditor->GetSelectedActors()->GetSelectedObjects<AActor>(Selected);
+	auto* Source = Selected.Num() == 1 ? State->Sources.Find(Selected[0]) : nullptr;
+	Fields Now;
+	if (!Source || !Source->Active || !Capture(App, *State, *Source, Now, false))
+		return Result = TEXT("Select one current generated actor. Refresh changed meshes, levels or attachments."), false;
+	const auto Line = State->Wire.proposal(Source->Target, Source->Topology, Source->Bases, Source->Before, Now);
+	if (Line.empty())
+		return Result = TEXT("No supported change with current source revisions."), false;
+	if (!App.SendEdit(Line))
+		return Result = TEXT("Proposal could not be queued. Check the connection."), false;
+	// Retire only this actor until its authoritative refresh. Other actors may have unsent edits.
+	Source->Active = false;
+	State->Wire.Pending = true;
+	Result = TEXT("Sent for Blendity review. Local changes retained.");
+	return true;
+}
+
+static const bool Registered = FBlendityLinkApplier::RegisterFeature("edits", 1, Receive, Reset) &&
+                               FBlendityLinkApplier::RegisterAction(TEXT("Propose selected actor edits"), Propose);
 }

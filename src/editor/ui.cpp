@@ -395,8 +395,15 @@ int Context::focus_stop(Id i, const Recti &r, StopKind kind) {
   /* A button named by its label changes its name when a press changes the label (Fold / Unfold, Pin / Pinned): the stop
    * drawn in the focused one's place, before the focused one is seen, is that control - the focus stays on it. */
   const bool same_place = r.x == focus_rect_.x && r.y == focus_rect_.y && r.w == focus_rect_.w && r.h == focus_rect_.h && current_layer_ == focus_layer_;
-  if (focus_id_ && focus_id_ != i && !focus_seen_ && focus_start_id_ == focus_id_ && same_place) focus_id_ = focus_start_id_ = i;
+  // A reveal can move the preceding row exactly onto the focused row's old bounds.
+  // Stable actions can move or disappear during customization. Never transfer focus by position
+  // when either stop has its own stable ID, even after the scroll reveal has finished.
+  if (focus_id_ && focus_id_ != i && !focus_seen_ && focus_start_id_ == focus_id_ && same_place &&
+      kind != StopStable && focus_id_ != stable_focus_ && reveal_id_ != focus_id_) {
+    focus_id_ = focus_start_id_ = i;
+  }
   if (focus_id_ != i) return 0;
+  stable_focus_ = kind == StopStable ? i : 0;
   focus_seen_ = true;
   focus_rect_ = r;
   focus_layer_ = current_layer_;
@@ -522,10 +529,9 @@ bool Context::button_enabled(const Recti &r, const std::string &label, bool enab
     if (cut && label != reason_text_) tooltip_text_ = reason_text_.empty() ? label : label + "\n" + reason_text_;
     tooltip_anchor_ = r;
   }
-  if (hovered(r)) {
-    if (!reason_text_.empty()) tooltip(reason_text_);
-    if (in.pressed[0]) consume_click();  // (the click goes nowhere: the reason is the answer)
-  }
+  // Register help every frame. tooltip() handles hover and dwell using note_widget above.
+  if (!reason_text_.empty()) tooltip(reason_text_);
+  if (last_hovered_ && in.pressed[0]) consume_click();  // The reason is the answer.
   return false;
 }
 

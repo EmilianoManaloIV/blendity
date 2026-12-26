@@ -34,6 +34,9 @@
 #include "../render/gsplat_raster.h"  // (round 532: RenderJob::splats)
 #include "../render/lightmapper.h"
 #include "../render/voxel_gi.h"
+#include "artist126/probes/a126_probes_1201.h"
+#include "artist126/probes/a126_probes_1200.h"
+#include "artist126/probes/a126_probes_1199.h"
 #include "../render/probe_volume.h"
 #include "../render/light_volume_bake.h"
 #include "../render/reflection_probe.h"  // (round 401)
@@ -55,6 +58,7 @@
 #include "../scene/import.h"
 #include "../scene/source_content.h"
 #include "../scene/scene.h"
+#include "artist126/components/a126_components_review.h"
 #include "../scene/blockout_object.h"  // (round 477)
 #include "blockout_pick.h"             // (round 496: DrawnPiece, the Draw Piece tool's preview)
 #include "../scene/pose_counts.h"
@@ -71,7 +75,18 @@
 #include "../scene/skin_render.h"  // (round 519: SkinBinding, the card's weights and boxes)
 #include "paint_automask.h"  // (task 0525: what Weight Paint and Vertex Paint share)
 #include "ui.h"
+#include "artist126/interface/a126_interface_access.h"
 #include "livelink.h"
+#include "artist126/recoverywire/a126_recoverywire_manifest.h"
+#include "artist126/branch/a126_branch_barrier.h"
+#include "ll125/ll125_workspace.h"
+#include "artist126/lighting/a126_lighting_timing.h"
+#if __has_include("ll125/ll125_compare_ui.h")
+#include "ll125/ll125_compare_ui.h"
+#endif
+#if __has_include("ll125/ll125_bake_ui.h")
+#include "ll125/ll125_bake_ui.h"
+#endif
 #include "../scene/partfield.h"
 #include "../image/edit_doc.h"
 
@@ -104,6 +119,8 @@
 
 #include "brush_slots.h"
 #include "view_keeps.h"
+
+#include "artist126/settings/a126_settings_store.h"
 
 namespace bl {
 
@@ -835,6 +852,8 @@ constexpr int kVrPaletteSize = 8;  // (round 385: VR sketching's colours)
 Vec3 vr_palette_colour(int i);
 
 struct UndoState {
+  std::string linked_scope;
+  std::vector<uint64_t> linked_deletes;
   std::unique_ptr<Scene> scene;
   std::shared_ptr<SculptDelta> delta;  // (set: a delta step; `scene` is empty)
   std::shared_ptr<PaintDelta> paint;   // (set: a paint step - tiles in place; task 0245)
@@ -903,6 +922,9 @@ class Editor {
  public:
   Editor();
   ~Editor();
+  // Editor thread, once per committed inventory. nullopt means verified journal absence.
+  bool asset_sync_complete(artist126::recoverywire::Manifest manifest, uint64_t utc_now,
+                           std::optional<std::string_view> checkpoint);
   bool init(int argc, char **argv);
   int run();
 
@@ -1663,6 +1685,7 @@ class Editor {
   bool cam_preview_done_for_test() const { return cam_preview_done_; }
   /* Baked lighting (task 0012). */
   bool baking_for_test() const { return baking_; }
+  bool linked_lighting_transfer(uint64_t owner) const;
   const LightingData &lighting_data_for_test() const { return lighting_data_; }
   LightingData &lighting_data_mut_for_test() { lighting_gen_++; return lighting_data_; }  // (round 454: a test drops a mask page)
   bool lighting_out_of_date_for_test() { return lighting_out_of_date(); }
@@ -1693,6 +1716,11 @@ class Editor {
   uint64_t voxelized_for_test() const { return vgi_[0].voxelized + vgi_[1].voxelized; }
   uint64_t rsm_renders_for_test() const { return vgi_[0].rsm_renders + vgi_[1].rsm_renders; }
   /* Probe volumes (task 0014). */
+  uint64_t linked_reflection_generation() const { return reflection_probe_gen_; }
+  const auto &linked_volumes() const { return linked_volumes_; }
+  const auto &linked_reflections() const { return linked_reflections_; }
+  const auto &linked_groups() const { return linked_groups_; }
+  uint64_t linked_probe_key(bool reflection) { return lightmap_scene_key(reflection); }
   const ProbeVolumeData &probes_for_test() const { return probes_; }
   const std::array<float, 3> &probe_window_for_test() const { return probe_window_; }
   std::vector<Vec3> probe_group_points_for_test() { return probe_group_points(); }  // (round 455)
@@ -1712,7 +1740,7 @@ class Editor {
   std::map<uint64_t, ReflectionProbeBake> &reflection_probe_bakes_for_test() { return reflection_probe_bakes_; }  // (round 401)
   LightingEnv make_lighting_for_test(bool render = false) { return make_lighting(cam_.position(), true, true, render); }
   bool unity_lights_gamma() const { return scene_->unity.gamma_lights(); }  // (re-check 401: one rule for the views and the bakes)
-  void reflection_probe_bakes_changed() { reflection_probe_gen_++, reflection_probe_bakes_dirty_ = true, reflection_probe_maps_.clear(), build_reflection_probe_maps(); }
+  void reflection_probe_bakes_changed() { linked_reflections_.clear(); reflection_probe_gen_++, reflection_probe_bakes_dirty_ = true, reflection_probe_maps_.clear(), build_reflection_probe_maps(); }
   /* Round 428: a bake's probes landed with the maps its worker made; only the others' are built here. */
   void land_reflection_probe_maps(std::map<uint64_t, TexturePtr> &maps) {
     reflection_probe_gen_++, reflection_probe_bakes_dirty_ = true;  // (only the landed probes' maps replaced: the others keep theirs - review 428)
@@ -2571,8 +2599,8 @@ class Editor {
   void frame(std::vector<platform::Event> &events);
   void process_events(std::vector<platform::Event> &events);
   void draw_menubar(const Recti &r);
-  void draw_toolbar(const Recti &r);
-  void draw_statusbar(const Recti &r);
+  bool draw_toolbar(const Recti &r);
+  void draw_statusbar(const Recti &r, bool branch_fallback);
   void handle_shortcuts();
   void handle_drop();
   bool wants_continuous_redraw() const;
@@ -3477,6 +3505,8 @@ class Editor {
   bool partfield_features(const Mesh &m, std::vector<float> &features, int &dims);
   void livelink_command(const std::vector<std::string> &t);
   void livelink_status();
+  artist126::mesh::Event link_history_ = artist126::mesh::Event::Edit;
+  bool link_drag_ = false;
   void livelink_tick();  // once a frame, after the scene's changes
   /* Round 383: VR View (render/xr.h) - a headset sees the scene at 1:1, its stage at y = 0 below where the Scene view
    * looks, facing as it faces; each eye drawn as the Game view draws (render_deferred, at vr_resolution_). */
@@ -3861,14 +3891,15 @@ class Editor {
   void assign_texture_asset_to_selection(const std::string &asset_path);
   /* Procedural texture outputs referenced by the items' materials written as PNGs beside `path`; the
    * items get material copies that point at those files, so every exporter sees ordinary images. */
-  void bake_texture_assets_for_export(std::vector<ExportItem> &items, const std::string &path, const ExportOptions &o);
+  bool bake_texture_assets_for_export(std::vector<ExportItem> &items, const std::string &path, ExportOptions &o);
   /* Export > Bake Textures (task 0036): each item baked on a copy (kept alive in `keep`), the images written beside
    * `path`, the copies' materials naming them. */
-  void bake_textures_for_export(std::vector<ExportItem> &items, const std::string &path, const ExportOptions &o,
+  bool bake_textures_for_export(std::vector<ExportItem> &items, const std::string &path, ExportOptions &o,
                                 std::vector<std::shared_ptr<Mesh>> &keep, std::vector<std::string> *forget_later = nullptr);  // (round 413: on a worker, the cache forgotten when it lands)
   /* Object > Bake Textures (task 0036): the active object's look baked into Assets/Textures/Baked, its mesh on the
    * baked UVs and a "<Object> Baked" material on every slot; one undo step. False when nothing was baked. */
   bool bake_object_textures(int size, bool keep_uvs = false);
+  bool start_texture_bake(GameObject *g, int size, bool keep_uvs);
   /* The Textures window (task 0028, texture_window.cpp). */
   void draw_textures_window(const Recti &r);
   /* The Rigging window (task 0052, rigging_window.cpp). */
@@ -4522,6 +4553,9 @@ class Editor {
   float compound_padding_ = 0;
   bool compound_remove_ = false;
   bool compound_preview_visible_ = true;
+  bool show_applied_colliders_ = true;
+  uint64_t setup_scene_ = 0;
+  std::vector<uint64_t> setup_selection_;
   Vec3 compound_angles_;
 
   void draw_light_volumes();  // (round 397)
@@ -4639,8 +4673,15 @@ class Editor {
   static std::string known_create_kind(const std::string &kind);  // (round 367)
   std::string unique_object_name(const std::string &base) const;
   void duplicate_selected();
+  std::string linked_scope_;
+  std::vector<uint64_t> linked_deletes_;
   void delete_selected();
   void add_component_to_selection(const std::string &name);
+  void request_components(const std::string &name, uint64_t pin, uint64_t source = 0, size_t index = 0);
+  void finish_components();
+  artist126::components::Review component_review_;
+  size_t component_page_ = 0;
+  uint64_t component_pin_ = 0;
   void mesh_op(const std::string &op);
   /* object_ops.cpp: Join (Ctrl+J), Boolean (0 Difference, 1 Union, 2 Intersect; apply = Bool Tool's
    * Auto, else a live modifier), Separate ("selection" in Edit Mode, "loose"). */
@@ -4686,6 +4727,7 @@ class Editor {
   MaterialPtr new_slot_material(const MaterialPtr &cur, const std::string &preset);  // Inspector > New Material: saved as an asset  // Edit Mode: the material itself, not a slot number
 
  private:
+  void draw_modeling_toolbar(ui::Layout &lay);
   void draw_tools_window(const Recti &r);  // Modeling Tools window (UModeler's tool panel)
   MaterialPtr material_selected_;
   MaterialPtr material_delete_;  // waiting for Delete Material's confirmation
@@ -4935,7 +4977,7 @@ class Editor {
   void room_draw(const Recti &view);
   void room_draw_preview(const Recti &view, int op);  // (round 496: the piece the drags describe, as a wireframe; `op` the operation it will have)
   bool room_surface_hit(const Recti &view, int mx, int my, Vec3 &p, Vec3 &n);
-  Vec3 room_snap_point(Vec3 p, Vec3 n) const;
+  Vec3 room_snap_point(Vec3 p, Vec3 n);
   void room_extent(float &du, float &dz) const;  // the footprint's size so far: along u and the third axis (a circle: its radius, 0)
   std::vector<Vec3> room_outline(float height) const;  // the footprint's corners (a circle's 32 points) lifted `height` along the normal
   GameObject *room_make(Vec3 origin, Vec3 u, Vec3 normal, float du, float dz, float height, bool circle);
@@ -5072,6 +5114,13 @@ class Editor {
 
   /* ---- prefs ---- */
   void load_prefs();
+  artist126::settings::Store artist_project_, artist_local_{true};
+  std::string artist_raw_[2];
+  uint64_t texture_settings_revision_ = 1;
+  bool artist_ready_[2] = {};
+  void load_artist_settings(bool local);
+  bool edit_artist_setting(artist126::settings::Scope scope, const std::string &id, const std::string &key,
+                           const std::string &value, bool reset = false);
   void save_prefs();
   void apply_ui_scale();
   void resolve_project_paths(const std::string &near = "");  // near: a file whose project to look for first
@@ -5556,9 +5605,59 @@ class Editor {
   std::string pending_label_;
 
   /* ---- Live Link (task 0172) ---- */
+  artist126::branch::Barrier branch_gate_;
+  artist126::branch::Ticket branch_ticket_ = 0;
+  struct BranchReview {
+    std::string root, before, step_before, source, target, expected;
+    bool restart = false, workspace = false, saving = false, scene_required = false;
+    int port = 0;
+    artist126::branch::AssetDelta saved;
+  };
+  BranchReview branch_review_;
+  size_t branch_saved_page_ = 0;
+  bool write_branch_review(const BranchReview &review, bool continuing);
+  void restore_branch_review();
+  bool clear_branch_review();
   std::unique_ptr<livelink::Link> livelink_;
+  ll125::Workspace livelink_workspace_;
+  struct Recovery {
+    artist126::recoverywire::Manifest manifest;
+    artist126::deletion::DestinationLedger choices;
+    std::shared_ptr<const artist126::assets::Dispatch> dispatch;
+    uint64_t generation;
+    std::string policy, days;
+    std::shared_ptr<std::atomic<bool>> verified = std::make_shared<std::atomic<bool>>(false);
+  };
+  std::optional<Recovery> recovery_;
+  bool recovery_current();
+  void draw_recovery(ui::Layout &lay);
+  artist126::lighting::BakeQueue linked_bakes_;
+  uint64_t linked_scene_ = 0, linked_key_ = 0, linked_revision_ = 0, linked_active_ = 0;
+  uint64_t linked_approval_ = 0;
+  double linked_settle_ = 0;
+  uint64_t linked_empty_view_ = 0, linked_empty_key_ = 0;
+  bool linked_initial_ = false;
+  void poll_linked_bake();
+  bool linked_scene_bake_allowed();
+  bool livelink_scroll_peer_ = false;
+  bool livelink_panel_drawn_ = false;
+  uint64_t livelink_connections_ = 0;
+  std::vector<std::string> livelink_names_;
+  void clear_livelink_session_ui();
+  net::Server::Stats refresh_livelink_clients();
+  void draw_livelink_workspace(ui::Layout &lay, int scroll_origin);
+#if __has_include("ll125/ll125_compare_ui.h")
+  ll125::CompareWorkspace comparison_;
+  uint64_t comparison_scene_ = 0;
+  std::string comparison_project_;
+  void refresh_comparison_scope();
+#endif
+#if __has_include("ll125/ll125_bake_ui.h")
+  ll125::BakeUiState livelink_bake_ui_;
+#endif
   int livelink_content_h_ = 0;
   int livelink_port_ = livelink::kDefaultPort;
+  int livelink_requested_port_ = livelink::kDefaultPort;
   std::string livelink_error_;
   std::string livelink_note_;        // (a fallback port said in the window)
   bool livelink_autostart_ = true;   // (task 0274: Live Link starts with Blendity unless turned off)
@@ -5574,6 +5673,7 @@ class Editor {
   bool pivot_center_ = false;  // Pivot (the origin) by default, as Blender transforms one object about its origin
   bool space_local_ = false;
   bool snap_ = false;
+  bool snap_vertices_ = false, snap_edges_ = false, snap_faces_ = false;
   float snap_move_ = 0.25f, snap_rot_ = 15.0f, snap_scale_ = 0.1f;
 
   /* ---- scene view ---- */
@@ -6962,6 +7062,9 @@ class Editor {
   bool baking_ = false;
   std::string bake_status_;
   double bake_start_ = 0;
+  std::map<uint64_t, artist126::probes::LightVolumeBakeProof> linked_volumes_;
+  std::map<uint64_t, artist126::probes::ReflectionCapture> linked_reflections_;
+  std::map<uint64_t, artist126::probes::LightProbeGroupBake> linked_groups_;
   uint64_t bake_key_ = 0, lighting_gen_ = 0;
   std::weak_ptr<ProceduralTexture> lightmap_painted_world_;
   uint64_t lightmap_paint_version_ = 0, lightmap_paint_hash_ = 0;
@@ -7070,7 +7173,7 @@ class Editor {
   /* ---- probe volumes (lighting.cpp, task 0014) ---- */
   ProbeVolumeData probes_;
   ProbeFrame probe_frame_;
-  std::vector<Vec3> probe_group_points();  // (round 455: every enabled, active Light Probe Group's probes, in the world)
+  std::vector<Vec3> probe_group_points(std::vector<std::pair<uint64_t, size_t>> *counts = nullptr);  // (round 455: every enabled, active Light Probe Group's probes, in the world)
   std::array<float, 3> probe_window_ = {1.0f, 1.0f, 1.0f};  // (round 455: main thread only; frames copy it)
   void update_probe_window();  // (round 455: probes_.sh_window from the Lighting settings; none for Unity's own probes)
   size_t probe_cursor_ = 0, probe_live_left_ = 0;
@@ -7089,6 +7192,12 @@ class Editor {
     /* The probe volume (task 0014). */
     bool probe_box_ok = false;
     AABB probe_box;
+    std::vector<std::pair<uint64_t, size_t>> group_counts;
+    std::map<uint64_t, artist126::probes::ReflectionCaptureStart> capture_starts;
+    std::map<uint64_t, artist126::probes::ReflectionCapture> captures;
+    std::map<uint64_t, artist126::probes::LightVolumeBakeStart> volume_starts;
+    std::map<uint64_t, artist126::probes::LightVolumeBakeProof> volume_proofs;
+    std::vector<ProbeSH> group_samples;
     std::vector<Vec3> group_points;  // (round 455: the Light Probe Groups' probes in the world: bake there instead of a grid)
     float probe_min_spacing = 1.0f, probe_max_spacing = 4.0f, indirect_intensity = 1.0f;
     int indirect_samples = 512, bounces = 2;
@@ -7190,6 +7299,8 @@ class Editor {
   struct TexBakeJob {
     uint64_t notice_id = 0;
     uint64_t obj = 0, mesh_uid = 0, version = 0, deform_version = 0;
+    uint64_t section = 0;
+    std::vector<std::pair<uint64_t, uint64_t>> remaining;
     std::shared_ptr<Mesh> input;
     Mat4 model;
     std::vector<MaterialPtr> materials;
@@ -7938,6 +8049,12 @@ class Editor {
   uint32_t focus_ = FocusAll;
   bool show_all_tools_ = false;
   std::string workspace_ = "Default";
+  std::string control_workspace_, control_bytes_;
+  bool control_valid_ = true;
+  artist126::ui126::WorkspaceLayout control_layout_;
+  std::unordered_map<std::string, artist126::ui126::PanelState> control_states_;
+  std::string workspace_controls(ui::Layout &lay, const std::string &panel,
+                                 const std::vector<artist126::ui126::Control> &controls);
   bool layout_save_open_ = false, layout_delete_open_ = false;
   bool prefs_for_test_ = false;
   std::string layout_save_name_;
@@ -8187,8 +8304,11 @@ class Editor {
   /* The History window and the unsaved-changes prompt (task 0254, editor/history_window.cpp). */
   std::shared_ptr<VersionControlState> version_control_;
   VersionControlState &version_control_state();
-  int draw_branch_status(const Recti &r);
-  void draw_branch_picker(const Recti &r, const std::function<void(project_git::Operation, const std::string &, bool)> &review);
+  int draw_branch_status(const Recti &r, bool toolbar);
+  void refresh_branch_picker();
+  void review_picker_branch(project_git::Operation op, const std::string &name, bool remote);
+  void draw_branch_picker(const Recti &r, const std::function<void(project_git::Operation, const std::string &, bool)> &review,
+                          const std::function<void()> &back = {});
   void open_version_control_clone();
   void draw_version_control(const Recti &r);
   void draw_version_control_git(const Recti &r);
@@ -8241,7 +8361,7 @@ class Editor {
   int stress_kind_ = 0;
 
   /* ---- dialogs ---- */
-  enum class Dialog { None, SaveAs, OpenScene, ImportObj, About, Preferences, Export, FirstRunTier, Update, History, Libraries, MoonRay, Ai, ImportPreview, UnsavedChanges, Boolean, ExportTextures, Report, Bake, SaveSmat, HairRig, Unbake, SourceImport, Collaboration, ProjectHome, ConfirmExport } dialog_ = Dialog::None;
+  enum class Dialog { None, SaveAs, OpenScene, ImportObj, About, Preferences, Export, FirstRunTier, Update, History, Libraries, MoonRay, Ai, ImportPreview, UnsavedChanges, Boolean, ExportTextures, Report, Bake, SaveSmat, HairRig, Unbake, SourceImport, Collaboration, ProjectHome, ConfirmExport, ReviewComponents } dialog_ = Dialog::None;
   int dialog_shown_ = 0;  // which dialog has had its popup opened (task 0290: this editor's own - a file static carried one editor's open dialog into the next)
   /* Updates (task 0079, updater.cpp): the releases list asked for in the background, the build offered or picked,
    * and an installer being downloaded. */

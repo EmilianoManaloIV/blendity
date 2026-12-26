@@ -1037,6 +1037,17 @@ void Editor::run_console_command(const std::string &line) {
   Log::info("> %s", line.c_str());
   const std::string &c = t[0];
   auto arg = [&](size_t i, const std::string &def) { return t.size() > i ? t[i] : def; };
+  if (c == "preferences" && arg(1, "") == "project") {
+    using artist126::settings::Scope;
+    if (t.size() < 3 || t.size() > 4) return Log::warn("preferences project <key> [value|reset]");
+    if (!artist_ready_[0]) return Log::warn("Project settings unavailable. Check the settings file and reopen.");
+    if (t.size() == 4 && !edit_artist_setting(Scope::Project, "", t[2], t[3], t[3] == "reset"))
+      return Log::warn("Invalid setting or project settings unavailable or changed. Reopen and check before retrying.");
+    const auto value = artist_project_.get(Scope::Project, "", t[2]);
+    if (value.empty()) return Log::warn("Unknown project setting");
+    Log::info("%s = %s", t[2].c_str(), value.c_str());
+    return;
+  }
   if (c == "gpu" && arg(1, "") == "list") {  // (task 0169; up here: the chain below is at MSVC's nesting limit)
     gpu_list();
     return;
@@ -1609,7 +1620,7 @@ void Editor::run_console_command(const std::string &line) {
     Log::info("  set <Component>.<Field> <value> (e.g. set Camera.FStop 1.4, set Render.Samples 64), origin <bounds|median|surface|volume|bottom|selection|pivot|geometry|point x y z>");
     Log::info("  curve|points add|move|delete|select <object> [index] [x y z] (a Curve's or Lattice's points), create Curve: Bezier|Circle|Path, create Lattice");
     Log::info("  meshdeform bind|unbind [object] (a Mesh Deform modifier's cage)");
-    Log::info("  livelink start [port]|stop|status (send the scene live to Blender, Unity, Godot or Unreal: docs/LIVELINK.md)");
+    Log::info("  livelink start [port]|stop|status|peer unity|unreal|godot|blender|reconnect all (send the scene live to Blender, Unity, Godot or Unreal: docs/LIVELINK.md)");
     Log::info("  overlay list | all|bones|controls|icons|points|origins|footprints|outline|grid|gizmos|stats [on|off] (the Scene view's layers)");
     Log::info("  matset <Field> <value> (the selected materials, where the field applies: matset ToonThreshold 0.4)");
     Log::info("  toonstyle <Classic|Guilty Gear|Soft Anime|Painterly|Manga> (the selected materials' toon preset)");

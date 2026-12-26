@@ -4,6 +4,7 @@
 
 #include "../core/core.h"
 #include "../image/image.h"
+#include "../texture/artist126/a126_codec_canvas.h"
 #include "../render/canvas.h"
 #include "../render/lightmapper.h"
 #include "scene.h"
@@ -269,6 +270,7 @@ template<class T> static void dedupe_corner_values(const Mesh &m, const std::vec
 Vec3 to_out(Vec3 v, int up) { return up ? Vec3(-v.x, -v.z, v.y) : Vec3(-v.x, v.y, v.z); }
 
 struct Prepared {
+  ExportItem::LinkTangents link_tangents = nullptr;
   std::string name;
   bool has_node = false;  // (round 375: Keep Transforms) the object's world, in the file's space, on its node
   Mat4 node;
@@ -439,6 +441,7 @@ std::vector<Prepared> prepare(const std::vector<ExportItem> &items, const Export
     const Mesh folded = open_shape ? shape_edit_folded(*it.mesh) : Mesh();
     const Mesh &src = open_shape ? folded : *it.mesh;
     Prepared p;
+    p.link_tangents = it.link_tangents;
     p.name = it.name.empty() ? src.name : it.name;
     p.materials = it.materials;
     p.skin = it.skin;
@@ -541,6 +544,7 @@ const MaterialPtr &slot_material(const Prepared &p, int slot) {
 /* Vertices for formats with per-vertex attributes (glTF, PLY): one per
  * distinct (position, normal, UV) combination. */
 struct SplitKey {
+  float tangent[4];
   uint32_t v;
   float n[3], t[2], t2[2];  // (t2: round 353's lightmap UVs)
   float c[4];                // (task 0525: the render colour layer's, per vertex or per corner)
@@ -559,6 +563,7 @@ static Vec4 finite_colour(Vec4 c) {
 }
 
 struct SplitVerts {
+  std::vector<Vec4> tangents;
   std::vector<Vec3> pos, nrm;
   std::vector<Vec2> uv, uv2;
   std::vector<Vec4> col;   // (task 0525) the render colour layer, when the mesh has one
@@ -567,10 +572,16 @@ struct SplitVerts {
   std::vector<uint32_t> src;  // each vertex's index in the mesh (task 0268: its joints and weights)
   bool ids = false;
   std::unordered_map<SplitKey, uint32_t, SplitKeyHash> index;
-  uint32_t add(const Prepared &p, uint32_t corner, bool normals, bool uvs, const Vec2 *chart = nullptr) {
+  uint32_t add(const Prepared &p, uint32_t corner, bool normals, bool uvs, const Vec2 *chart = nullptr, const Vec4 *tangent = nullptr) {
     SplitKey k;
     std::memset(&k, 0, sizeof(k));
     k.v = p.mesh.corner_verts[corner];
+    if (tangent) {
+      k.tangent[0] = tangent->x;
+      k.tangent[1] = tangent->y;
+      k.tangent[2] = tangent->z;
+      k.tangent[3] = tangent->w;
+    }
     if (normals) {
       const Vec3 n = p.normals[corner];
       k.n[0] = n.x, k.n[1] = n.y, k.n[2] = n.z;
@@ -591,6 +602,7 @@ struct SplitVerts {
     if (normals) nrm.push_back(p.normals[corner]);
     if (uvs) uv.push_back(p.mesh.uvs[corner]);
     if (chart) uv2.push_back(*chart);
+    if (tangent) tangents.emplace_back(tangent->x, tangent->y, tangent->z, -tangent->w);  // glTF flips V below
     if (ca) col.push_back(colour);
     if (ids) vid.push_back((float)k.v);
     src.push_back(k.v);
@@ -1926,6 +1938,7 @@ std::string export_gltf(const std::vector<ExportItem> &items, const ExportOption
     return it->second;
   };
   /* glTF keeps roughness (G) and metallic (B) in one image: the two maps packed into a PNG in the buffer (task 0036). */
+  bool conversion_failed = false;
   auto metal_rough_of = [&](const Material &m) -> int {
     const std::string rp = image_file(m.roughness_map), mp = image_file(m.metallic_map);
     if (rp.empty() && mp.empty()) return -1;
@@ -1947,7 +1960,14 @@ std::string export_gltf(const std::vector<ExportItem> &items, const ExportOption
         const float k = mt ? mt->sample_level(uv, 0, TexWrap::Repeat, TexFilter::Linear).x : 1.0f;
         px[(size_t)y * w + x] = 0xFFFF0000u | byte(r) << 8 | byte(k);
       }
-    const std::string png = encode_png(px.data(), w, h, w, false);
+    const int compression = std::max(artist126::codec::compression_for(o.texture_compression, m.roughness_map.path),
+                                     artist126::codec::compression_for(o.texture_compression, m.metallic_map.path));
+    const auto copy = artist126::codec::png_output(px, w, h, false, true, compression);
+    if (!copy.error.empty()) {
+      conversion_failed = true;
+      return -1;
+    }
+    const std::string &png = copy.bytes;
     const int view = add_view(png.data(), png.size(), 0);
     images.push_back(strprintf("{\"bufferView\":%d,\"mimeType\":\"image/png\"}", view));
     textures.push_back(strprintf("{\"source\":%zu}", images.size() - 1));
@@ -1983,30 +2003,54 @@ std::string export_gltf(const std::vector<ExportItem> &items, const ExportOption
         if (slot >= 0) groups[slot].push_back(i);
       }
     }
+    // A slot boundary need not be a tangent seam. Generate the complete frame
+    // field once in source record order before grouping material primitives.
+    constexpr size_t winding[] = {0, 2, 1};
+    auto walk_record = [&](size_t record, auto append) {
+      if (p.baked) {
+        const uint32_t f = p.baked->tri_face[record];
+        // prepare reversed each polygon. Mirror its corner addresses and reverse triangle winding once.
+        for (size_t k : winding) {
+          const size_t i = 3 * record + k;
+          const uint32_t c = m.face_offsets[f] + (m.face_offsets[f + 1] - 1 - p.baked->tri_corner[i]);
+          append(c, &(*p.baked_uv)[i]);
+        }
+      }
+      else {
+        meshops::triangulate_face_local(m, record, local);
+        for (uint32_t l : local) append(m.face_offsets[record] + l, nullptr);
+      }
+    };
+    std::vector<uint32_t> corners;
+    std::vector<size_t> offsets;
+    std::vector<Vec4> tangents;
+    if (p.link_tangents && uv && o.normals) {
+      offsets.reserve(records + 1);
+      offsets.push_back(0);
+      for (size_t r = 0; r < records; ++r) {
+        walk_record(r, [&](uint32_t c, const Vec2 *) { corners.push_back(c); });
+        offsets.push_back(corners.size());
+      }
+      tangents = p.link_tangents(m, p.normals, corners);
+      if (tangents.size() != corners.size()) tangents.clear();
+    }
     auto write_slot = [&](int slot, const std::vector<size_t> *group) {
       const size_t count = group ? group->size() : records;
       SplitVerts sv;
       sv.ids = o.vertex_ids;
       sv.ca = m.render_colors();  // (task 0525)
       std::vector<uint32_t> idx;
-      if (p.baked) {
-        for (size_t r = 0; r < count; r++) {
-          const size_t t = group ? (*group)[r] : r;
-          const size_t f = p.baked->tri_face[t];
-          if (!group && m.material_of(f) != slot) continue;
-          // prepare reversed each polygon. Mirror its corner addresses and reverse triangle winding once.
-          for (size_t k : {0u, 2u, 1u}) {
-            const size_t i = 3 * t + k;
-            const uint32_t c = m.face_offsets[f] + (m.face_offsets[f + 1] - 1 - p.baked->tri_corner[i]);
-            idx.push_back(sv.add(p, c, o.normals, uv, &(*p.baked_uv)[i]));
-          }
+      for (size_t r = 0; r < count; ++r) {
+        const size_t record = group ? (*group)[r] : r;
+        if (!group && m.material_of(p.baked ? p.baked->tri_face[record] : record) != slot) continue;
+        if (offsets.empty()) {
+          walk_record(record, [&](uint32_t c, const Vec2 *chart) { idx.push_back(sv.add(p, c, o.normals, uv, chart)); });
+          continue;
         }
-      }
-      else for (size_t r = 0; r < count; r++) {
-        const size_t f = group ? (*group)[r] : r;
-        if (!group && m.material_of(f) != slot) continue;
-        meshops::triangulate_face_local(m, f, local);
-        for (uint32_t l : local) idx.push_back(sv.add(p, m.face_offsets[f] + l, o.normals, uv));
+        for (size_t i = offsets[record]; i < offsets[record + 1]; ++i) {
+          const Vec2 *chart = p.baked ? &(*p.baked_uv)[3 * record + winding[i % 3]] : nullptr;
+          idx.push_back(sv.add(p, corners[i], true, true, chart, tangents.empty() ? nullptr : &tangents[i]));
+        }
       }
       if (idx.empty()) return;
       const int pa = vec_accessor(sv.pos, true);
@@ -2018,6 +2062,11 @@ std::string export_gltf(const std::vector<ExportItem> &items, const ExportOption
         const int view = add_view(t.data(), t.size() * sizeof(Vec2), 34962);
         accessors.push_back(strprintf("{\"bufferView\":%d,\"componentType\":5126,\"count\":%zu,\"type\":\"VEC2\"}", view, t.size()));
         attrs += strprintf(",\"TEXCOORD_0\":%zu", accessors.size() - 1);
+      }
+      if (!sv.tangents.empty()) {
+        const int view = add_view(sv.tangents.data(), sv.tangents.size() * sizeof(Vec4), 34962);
+        accessors.push_back(strprintf("{\"bufferView\":%d,\"componentType\":5126,\"count\":%zu,\"type\":\"VEC4\"}", view, sv.tangents.size()));
+        attrs += strprintf(",\"TANGENT\":%zu", accessors.size() - 1);
       }
       if (!sv.uv2.empty()) {  // (round 353: the lightmap UVs)
         std::vector<Vec2> &t = sv.uv2;
@@ -2169,6 +2218,7 @@ std::string export_gltf(const std::vector<ExportItem> &items, const ExportOption
     for (size_t i = 0; i < v.size(); i++) r += (i ? "," : "") + v[i];
     return r + "]";
   };
+  if (conversion_failed) return {};
   std::string scene_nodes = "[";
   for (size_t i = 0; i < roots.size(); i++) scene_nodes += (i ? "," : "") + std::to_string(roots[i]);
   std::string json = "{\"asset\":{\"version\":\"2.0\",\"generator\":\"Blendity\"}";
@@ -2239,11 +2289,18 @@ bool export_file(const std::string &path, const std::vector<ExportItem> &input, 
       ok = fs::write_file(path, export_fbx(items, oo));
       break;
     }
-    case ExportFormat::GLB: ok = fs::write_file(path, export_gltf(items, o, true, "", nullptr)); break;
+    case ExportFormat::GLB: {
+      const auto data = export_gltf(items, o, true, "", nullptr);
+      if (data.empty()) return fail("Could not encode the packed metallic and roughness texture.");
+      ok = fs::write_file(path, data);
+      break;
+    }
     case ExportFormat::GLTF: {
       std::string bin;
       std::vector<std::pair<std::string, std::string>> tex;
-      ok = fs::write_file(path, export_gltf(items, o, false, stem + ".bin", &bin, &tex)) && fs::write_file(fs::join(dir, stem + ".bin"), bin);
+      const auto data = export_gltf(items, o, false, stem + ".bin", &bin, &tex);
+      if (data.empty()) return fail("Could not encode the packed metallic and roughness texture.");
+      ok = fs::write_file(path, data) && fs::write_file(fs::join(dir, stem + ".bin"), bin);
       for (auto &t : tex)
         if (fs::normalize(t.first) != fs::normalize(fs::join(dir, t.second))) fs::copy_file(t.first, fs::join(dir, t.second));
       break;

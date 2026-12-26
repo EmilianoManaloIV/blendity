@@ -791,12 +791,15 @@ struct CompoundColliderComponent : ComponentBase<CompoundColliderComponent> {
   // Keep the original Parts string, including unknown versions. Decode cc2 with the current owner ID.
   std::string data;
   bool solids_enabled = true, triggers_enabled = true, managed_trigger = false;
+  int stair_choice = 0, collision_timing = 0;
   void reflect(Reflector &r) override {
     if (r.inspector()) return;
     r.text("Parts", data);
     r.field("Solids Enabled", solids_enabled);
     r.field("Triggers Enabled", triggers_enabled);
     r.field("Managed Trigger", managed_trigger);
+    r.field("Stair Choice", stair_choice);
+    r.field("Collision Timing", collision_timing);
   }
 };
 
@@ -807,6 +810,9 @@ struct ColliderComponent : ComponentBase<ColliderComponent> {
   static constexpr const char *kName = "Collider";
   int shape = 0;  // ColliderShape: Box, Sphere, Capsule, Convex, Mesh
   int prior_shape = -1;  // Primitive temporarily replaced by Mesh, or -2 for a Mesh over a saved compound.
+  int fitted_shape = -1;  // Last explicit Fit to Mesh, absent on legacy records.
+  Vec3 fitted_center, fitted_dimensions;
+  int collision_timing = 0;
   Vec3 center;
   Vec3 size{1, 1, 1};     // (Box)
   float radius = 0.5f;    // (Sphere, Capsule)
@@ -2195,6 +2201,7 @@ class Scene {
   void for_each_ordered(const std::function<void(GameObject &, int depth)> &fn) const;
   size_t memory_bytes() const;
   uint64_t next_id() const { return next_id_; }
+  void reserve_owner_floor(uint64_t floor) { if (floor > next_id_) next_id_ = floor; }
 
   /* Play mode. */
   void start(PlayContext &ctx);
@@ -2226,7 +2233,7 @@ void build_starter_scene(Scene &scene);
 GameObject *create_primitive(Scene &scene, const std::string &kind, GameObject *parent = nullptr);
 
 /* ------------------------------------------------------------------- IO */
-std::string save_scene_text(const Scene &scene);
+std::string save_scene_text(const Scene &scene, bool with_live_link_ids = false);
 /* Round 417 (ADR 0111): a mesh with kBinaryMeshFrom or more vertices and corners together is written as one binary chunk
  * inside the text (its arrays as they are in memory, little-endian), the rest of the file text as before; smaller
  * meshes stay text. The test switch keeps every mesh text (the two forms are compared). */
@@ -2258,7 +2265,7 @@ std::string export_obj(const std::vector<std::pair<const Mesh *, Mat4>> &meshes)
 /* Material assets (.mat; Unity's Material asset, Blender's material datablock
  * kept in a library): a text file of the Material's fields. Paths are
  * project-relative (Assets/Materials/Red.mat). One shared instance per file. */
-std::string save_material_text(Material &m);
+std::string save_material_text(Material &m, bool with_live_link_id = false);
 bool load_material_text(const std::string &text, Material &m);
 MaterialPtr material_asset(const std::string &path);  // cached; null when the file is missing
 /* Round 418: the materials of these paths that aren't loaded yet, read and parsed on every core, then put in the cache
@@ -2270,7 +2277,7 @@ void preload_material_assets(const std::vector<std::string> &paths);
  * written over a file that has appeared at its path (a Unity package imported again): it is not. */
 using ForeignMaterialLoader = std::function<bool(const std::string &text, const std::string &path, Material &m)>;
 void set_foreign_material_loader(ForeignMaterialLoader loader, std::function<bool(const std::string &text)> is_foreign = {});
-MaterialPtr create_material_asset(const Material &src, const std::string &path);  // writes it, returns the shared instance
+MaterialPtr create_material_asset(const Material &src, const std::string &path, bool promote_inline = false);  // writes it, returns the shared instance
 // Resolve a historical scene copy through moves and deletions since its creation.
 std::string material_history_path(const Material &m);
 // Explicit Refresh updates clean native materials in place and reports their previous version for Undo copies.
@@ -2304,6 +2311,8 @@ size_t retarget_scene_files(const std::string &dir, const std::string &from, con
 /* take_scene_values: true after undo / redo (the restored values win), false after
  * loading a scene (the .mat file wins, as in Unity). */
 void relink_material_assets(Scene &scene, bool take_scene_values);
+// Fence ambiguous identities after resolved assets or their tokens change.
+void reconcile_live_link_material_ids(Scene &scene);
 void detach_material_assets(Scene &scene);  // an undo / redo state set aside keeps its own copies (task 0081)
 void clear_material_assets();  // a different project
 /* Procedural texture assets (ADR 0017): Assets/Textures/<name>.ptex, kept in a library by path like the

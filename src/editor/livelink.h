@@ -8,16 +8,22 @@
 // deformer) as one `deform`, new faces as a whole `mesh` (a glTF binary built on a worker thread, so a big mesh never
 // stalls the frame), materials, lights and cameras as they change. A new client first gets the whole scene.
 #pragma once
+#include "artist126/settings/a126_settings_store.h"
+#include "artist126/mesh/a126_mesh_updates.h"
 
 #include "../core/net_server.h"
+#include "artist126/transport/a126_transport.h"
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <map>
 #include <string>
 #include <vector>
 
 namespace bl {
+namespace ll125 { class Sessions; }
+namespace artist126::material { struct EffectRevision; }
 struct LightingData;
 
 class Scene;
@@ -31,6 +37,7 @@ struct Stats {
   uint64_t syncs = 0, objects = 0, transforms = 0, poses = 0, meshes = 0, deforms = 0, materials = 0, lights = 0,
            cameras = 0, deletes = 0;
   uint64_t worlds = 0, renders = 0, filters = 0;  // (round 376: the world, the render's look, a camera's filters)
+  uint64_t texture_file = 0, texture_frames = 0, texture_gpu = 0;
   uint64_t textures = 0, textures_same = 0;       // (round 377: images sent; looked at again but their pixels the same)
   uint64_t rigs = 0, weights = 0;                 // (round 378: skinned / keyed meshes sent with their skin; shape weights)
   uint64_t clips = 0, clips_too_big = 0;          // (round 379: clips baked and sent; over the size cap, not sent)
@@ -53,6 +60,34 @@ namespace livelink {
 
 class Link {
  public:
+  // Allocate once on the editor thread for each scoped change. Headers contain
+  // trusted revision126 JSON. current() rechecks dependencies before delivery.
+  struct Stamp {
+    uint64_t revision = 0;
+    std::string preview, final;
+    std::function<bool()> current;
+    bool exact_only = false;  // Shared maps use a local ordering ticket, never a fabricated owner.
+  };
+  using Reserve = std::function<Stamp(artist126::transport::Key)>;
+  void transport_scope(Reserve reserve);
+  std::string enable_pairing();
+  void catalog_context(uint64_t change, const std::string &days);
+  struct Request {
+    uint64_t epoch = 0, owner = 0, event = 0;
+    std::string destination;
+  };
+  Request catalog(int client, const std::string &session, uint64_t change) const;
+  bool resolve(int client, const std::string &session, uint64_t generation, uint64_t change,
+               const Request &request, bool remove);
+  std::string root_scope(const std::string &project, const std::string &path,
+                         const std::string &scene, uint64_t generation) const;
+  bool record_roots(uint64_t generation, const std::vector<uint64_t> &ids, bool restore);
+  void destination_policy(const std::string &policy);
+  void texture_settings(const artist126::settings::Store &settings, uint64_t revision, bool readable);
+  void revision_context(const std::string &storage, const std::string &project, const std::string &file,
+                        const std::string &scene, uint64_t generation);
+  void transport_edit(uint64_t active, bool dragging, artist126::transport::Profile profile,
+                      artist126::transport::MeshMode mode, artist126::transport::Budget custom = {});
   Link();
   ~Link();
   Link(const Link &) = delete;
@@ -61,6 +96,7 @@ class Link {
   bool start(int port, std::string *error = nullptr);  // 0: a free port (port() says which)
   void stop();
   bool running() const;
+  void lighting_policy_changed();
   int port() const;
   int clients() const;
   /* The connected clients by the `app` (and `bridge`) of their hello line - {"t":"client","app":"Unity 6000.0",
@@ -70,7 +106,17 @@ class Link {
   /* Once a frame, on the main thread: new clients get the whole scene, every client what changed since the last
    * comparison (at most every 1/60 s). Nothing at all happens while no client is connected. */
   void tick(Scene &scene, bool playing, double now_s, const LightingData *lighting = nullptr,
-            uint64_t scene_identity = 0);
+            uint64_t scene_identity = 0, const std::string &scene_token = {},
+            artist126::mesh::Event mesh_event = artist126::mesh::Event::Edit,
+            const std::function<bool(uint64_t)> &allow_atlas = {});
+  // Main thread. Persistent bindings require an explicit 1064 scene token above.
+  void set_material_policy(std::function<std::string(const std::string &)> lookup);
+  void material_policy_changed();
+  bool material_prompt(const std::string &id, artist126::material::EffectRevision &shown, int answer = 0);
+  ll125::Sessions &sessions();
+  bool recovery_ready(int client, uint64_t generation, const std::string &scene,
+                      const std::string &project, const std::string &branch) const;
+  bool restore_linked(int client, const std::string &session, uint64_t generation, uint64_t owner);
   void note_surface_paint(const std::string &asset, double now_s);
 
   /* Round 398: the scene's Light Volume bakes (Blendity's, by object id) and their generation - a new number when they

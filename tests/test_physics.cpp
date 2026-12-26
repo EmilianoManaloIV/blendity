@@ -277,6 +277,8 @@ static void physics_tests() {
         CHECK(!g->get<CompoundColliderComponent>());
         door->set_world_position(at);
       }
+      ed.command("component Auto Colliders");
+      r34_steps(ed, 2);
       for (const char *button : {"Preview Colliders", "Apply Compound"}) {
         Recti rect;
         bool found = ed.button_rect_for_test(button, rect);
@@ -668,6 +670,11 @@ static void physics_tests() {
     r34_steps(ed, 2);
     CHECK((r34_totals(ed) - moved).renders == 0);
     const auto before = ed.undo_depth_for_test();
+    Recti row;
+    CHECK(!ed.button_rect_for_test("Preview Colliders", row));
+    ed.command("component Auto Colliders");
+    r34_steps(ed, 2);
+    CHECK(!installed() && !g->get<ColliderComponent>() && ed.undo_depth_for_test() == before);
     click("Preview Colliders");
     click("Cancel Preview");
     CHECK(!installed() && ed.undo_depth_for_test() == before);

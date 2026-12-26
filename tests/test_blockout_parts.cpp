@@ -661,7 +661,7 @@ static void tests_round547_look() {
     CHECK(holds(pe_part(*s.opening, kPartKindFrame), hand) && holds(pe_part(*s.opening, kPartKindGlass), glass));
   });
 
-  test("blockout parts (547): a window's Frame and a door's Frame are Contribute GI, a Glass is not, and neither takes a collider; a door's leaf keeps its collider and body", [] {
+  test("blockout parts (547): a window's Frame and a door's Frame are Contribute GI, a Glass is not, and a new leaf, frame, and glass have no default physics", [] {
     Editor ed;
     const PartScene w = pe_make(ed, "window single");
     CHECK(w.opening != nullptr);
@@ -677,7 +677,10 @@ static void tests_round547_look() {
     if (!d.opening) return;
     CHECK(pe_part(*d.opening, kPartKindFrame) && pe_part(*d.opening, kPartKindFrame)->get<MeshRenderer>()->contribute_gi && !pe_part(*d.opening, kPartKindFrame)->get<ColliderComponent>());
     const GameObject *leaf = pe_part(*d.opening, kPartKindLeaf);
-    CHECK(leaf && leaf->get<ColliderComponent>() && leaf->get<Rigidbody>() && !leaf->get<MeshRenderer>()->contribute_gi);
+    CHECK(leaf && leaf->get<MeshFilter>() && leaf->get<MeshRenderer>() && !leaf->get<MeshRenderer>()->contribute_gi);
+    if (!leaf) return;
+    CHECK(leaf->components.size() == 3 && leaf->get<BlockoutLeaf>());
+    CHECK(!leaf->get<ColliderComponent>() && !leaf->get<CompoundColliderComponent>() && !leaf->get<Rigidbody>());
   });
 
   test("blockout parts (547): the Blockout's mesh of a styled window or door is the plain hole's, byte for byte - Single, Double, Fixed, Grid windows and Single, Double, Sliding doors; a changed Frame Width, Panes or Glass asks for no build of the Blockout", [] {
@@ -2223,6 +2226,12 @@ static void tests_round987_surfaces() {
       blockout_snapshot(*bo,pieces,settings,&notes);
       return blockout_snapshot_hash(pieces,settings,&notes);
     };
+    const auto shared = snapshot();
+    owner->class_scale[kClassSolid] = 3;
+    CHECK(snapshot() != shared);
+    CHECK(notes.surface.class_scale[kClassSolid] == 3);
+    owner->class_scale[kClassSolid] = 0;
+    CHECK(snapshot() == shared);
     auto prior = snapshot();
     CHECK(a->set_face_surface(3,"Tile.mat",0.5f));
     auto assigned = snapshot();

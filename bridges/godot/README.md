@@ -1,5 +1,7 @@
 # Blendity Live Link for Godot
 
+[First sync, lighting presets, recovery and downgrade](../../docs/guides/live-link-125.md#godot)
+
 A Godot 4.2+ editor add-on that keeps nodes in the edited scene in step with the scene open in Blendity, as you work
 (task 0276; the protocol is [docs/LIVELINK.md](../../docs/LIVELINK.md)). One way: Blendity is the source.
 
@@ -7,6 +9,11 @@ A Godot 4.2+ editor add-on that keeps nodes in the edited scene in step with the
 to a running Blendity through the discovery file and built its sample scene.
 
 ## Install
+
+In Blendity, open **Window > Live Link > Preview Bridge Changes** and choose the destination
+to inspect versions and file changes before installing. To check the connection afterwards,
+enter `livelink peer godot` in the Blendity console. Verify a lamp move in the destination.
+**Reconnect all** interrupts the other bridges too.
 
 - **From Blendity:** Window > Live Link > Install a Bridge > Godot Project..., and pick the project's folder: the add-on
   goes into `addons/blendity_livelink` and is enabled in `project.godot`.
@@ -94,3 +101,89 @@ Sync clears linked memberships before rebuilding them. Missing triggers or a
 changed source retire the affected group. Sync again after repairing the source.
 Run `godot --headless --path bridges/godot --script res://volume_editor_test.gd`
 in a scratch project. Expect one stale-source warning and zero failures.
+
+## Keep local work through a mesh update
+
+Set a surface override on the linked MeshInstance3D using a local material. Save the scene before closing Godot. When the same scene reconnects, the bridge restores the override by Blendity material slot, even when an empty slot temporarily drops out of the mesh. Older saved scenes use surface order until the first updated mesh arrives. Keep the same slot numbers in Blendity to retain those assignments.
+
+A mesh can arrive after the scene hierarchy. Wait for it before checking UVs, tangents or mesh collision. An invalid replacement leaves the last accepted live mesh intact. If the source deletes a linked object, local children move to the Live Link root. Local nodes under a generated physics body stay with that body while the bridge removes its generated shapes.
+
+## Reflection and light probes
+
+Linked reflection boxes become ReflectionProbe nodes that capture the Godot scene once. A compatible sender can also place up to 4,096 native LightmapProbe nodes for each probe group. The bridge uses the current Live Link session and preserves authored order. Godot captures reflections and bakes its own global illumination.
+
+Set `blendity_override` to `true` on a linked probe or its owner to keep your Godot placement through updates and same-scene reconnects. A marked probe protects its entire group from source replacement. If the source removes an owner, local children of its generated probes move under plain nodes in the Live Link root. Check any affected bake paths after the move.
+
+### Check a local LightmapGI bake
+
+The Blendity dock saves its local bake guidance with the scene. After placement changes, save a staging copy and disconnect Live Link or turn off Auto Connect. Keep that copy disconnected until you finish. In an editor with a supported rendering device, use one LightmapGI directly under the staged scene root and verify the stationary meshes have non-overlapping padded UV2 charts. Keep existing native bake data in the original scene.
+
+1. Select the staging copy's LightmapGI in the Scene dock. In the Blendity dock, enter a fresh `res://` `.lmbake` path and confirm **Saved copy and verified static UV2**. Select **Stage bake**.
+2. Use **Bake Lightmaps** in the Godot inspector and save the data to the exact staged path. Keep the scene and its contributors fixed while the bake runs.
+3. After Godot finishes, select **Check bake** in the Blendity dock. This rejects changes to staged geometry, materials, transforms, lights, probes or LightmapGI settings. It checks the staged resource and its contributor paths on Godot versions exposing native lightmap textures and users. Save and reopen the staged scene to verify the result before adopting it.
+
+**Cancel bake check** clears the dock's staged check. Cancel an active bake in Godot itself. A scene change, scene path change or Live Link reconnect also clears the pending check. After a failed check, stage a fresh destination if Godot already wrote the previous file.
+
+Legacy image fallbacks can use an existing project-local `res://` image. Save local textures and HDR skies in the Godot project and reference them through the Inspector. The bridge uses received image bytes when available. Native bake destinations use a fresh `.lmbake` file under an existing project folder.
+
+## Pair one saved Blendity project
+
+In a fresh Godot scene, add a String project setting named
+`blendity/sync/pair126`. Paste the exact `project/branch/scene` string shown
+by the paired sender. Reconnect. Wait for **Paired** in the dock before
+editing. Save the scene to keep its scope, owner inventory and revision
+records. A different scope requires a different destination scene. Never
+reuse an existing unpaired Live Link tree for a new pairing.
+
+Leaving the setting empty keeps the original protocol on unpaired scenes.
+The paired profile uses standard material records, PNG maps and static GLB
+edits. It reserves hello space for AC2 and skips optional descriptor,
+lighting, bake, bulk and return-edit extensions. Rigs and unsupported maps
+need exact sender fallback. Preview nodes are temporary and excluded from
+scene saves. Disconnect before baking. Reconnect for a fresh exact snapshot
+if a transfer fails.
+
+Removing linked nodes locally pauses sync. Choose **Restore missing** to
+request a new snapshot or **Unlink missing** to ignore those owners in this
+scene. Save to persist the decision. The buttons apply to all missing owners.
+Automatic restore requires both automatic mode on the sender and a Boolean
+`blendity/sync/automatic_restore126` enabled here. Ordinary Scene Tree removal always keeps the source safe.
+For a two-way connection with a complete catalog, select one top-level linked
+leaf and use **Remove selected link locally...**. This removes it in Godot
+with editor Undo. Choose **Keep source** for Restore or Unlink. To also
+request source deletion, confirm here and separately in Blendity. A pending
+request has no effect on the source until Blendity approves it.
+
+Explicit source removals block further edits until a newer explicit restore.
+The native copy stays in place. Set Boolean `blendity/sync/archive126` to true
+to allow reversible hiding of generated mesh leaves in automatic or two-way
+mode. Parents, local overrides and physics children remain visible. Inventory
+absence alone never hides an object. Inspect `blendity_inventory126` metadata
+on the link root for missing and retained IDs from the last inventory.
+
+
+### Paired Recovery
+
+Save the Godot scene first. After a complete catalog126 inventory, the receiver stores private copies
+of validated final GLB and PNG updates up to 16 MiB each (up to 512
+active files and 256 MiB per saved catalog, 4096 files and 1 GiB including
+Recovery) under
+`user://Blendity126/<scope>/Meshes` or `Textures/{Color,Normal,Masks}`.
+The project directory, saved scene path and pair determine the scope.
+A copied scene cannot manage the original's files. Save the scene to
+retain the link root's `blendity_files1317` records across editor restarts.
+Embedded materials and original project files stay where they are.
+
+Enable `blendity/sync/archive126` locally to move these copies into
+`Recovery` on the next complete inventory following an explicit source
+delete. A verified replacement final also moves earlier private versions
+to Recovery. Undo the deletion in Blendity to restore the active copies on
+sync. Godot renders the embedded resources from the live stream or saved
+scene. These private payloads are separate from the rendered resources. Permanent
+expiry also requires local Boolean `blendity/sync/expire126`. It runs on
+later complete syncs after the Blendity project's retention period (default
+seven days). Set the local integer `blendity/sync/retention_days` to
+override it in this project. Zero permits expiry at the next check.
+Edited bytes, conflicts and interrupted writes are left alone. Moving a
+project directory or losing unsaved scene metadata can leave private
+copies outside automatic management.
