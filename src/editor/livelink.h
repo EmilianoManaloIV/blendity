@@ -91,6 +91,7 @@ class Link {
             const std::function<bool(uint64_t)> &allow_atlas = {});
   // Main thread. Persistent bindings require an explicit 1064 scene token above.
   ll125::Sessions &sessions();
+  bool recovery_ready(int client, uint64_t generation, const std::string &scene) const;
   void note_surface_paint(const std::string &asset, double now_s);
 
   /* Round 398: the scene's Light Volume bakes (Blendity's, by object id) and their generation - a new number when they
