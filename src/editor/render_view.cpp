@@ -16,6 +16,7 @@
 #include "../scene/curve.h"
 #include "../render/display.h"
 #include "../texture/paint_layer.h"
+#include "../texture/artist126/a126_codec_canvas.h"
 
 #include "../core/core.h"
 #include "../core/jobs.h"
@@ -2098,6 +2099,22 @@ static void combine_black_white(const uint32_t *black, uint32_t *white_out, size
   });
 }
 
+static bool save_render_color(const std::string &path, const std::vector<uint32_t> &pixels, int w, int h,
+                              bool alpha, bool jpeg, int quality) {
+  namespace codec = artist126::codec;
+  codec::Settings settings;
+  if (jpeg) {
+    settings.format = codec::Format::Jpeg;
+    settings.jpeg_quality = std::clamp(quality, 1, 100);
+  }
+  const auto copy = codec::convert_canvas(pixels, w, h, alpha, settings);
+  if (!copy.error.empty()) {
+    Log::error("%s", copy.error.c_str());
+    return false;
+  }
+  return fs::write_file(path, copy.bytes);
+}
+
 /* A transparent render's pixels over black (a JPEG has no alpha; task 0035). */
 static std::vector<uint32_t> over_black(const std::vector<uint32_t> &px) {
   std::vector<uint32_t> out(px.size());
@@ -3423,8 +3440,8 @@ void Editor::save_render(const std::string &to) {
   const float *alpha = render_transparent_ && render_alpha_lin_.size() == (size_t)w * h ? render_alpha_lin_.data() : nullptr;
   if (render_transparent_ && (fmt == 1 || fmt == 2))
     Log::info("%s has no alpha: the transparent background is saved black (PNG or EXR keep it)", fmt == 1 ? "JPEG" : "Radiance HDR");
-  bool ok = fmt == 0   ? write_png(path, render_img_.pixels.data(), w, h, w, render_transparent_)
-            : fmt == 1 ? write_jpeg(path, jpg.empty() ? render_img_.pixels.data() : jpg.data(), w, h, w, scene_->render.jpeg_quality)
+  bool ok = fmt <= 1   ? save_render_color(path, jpg.empty() ? render_img_.pixels : jpg, w, h,
+                                           render_transparent_, fmt == 1, scene_->render.jpeg_quality)
             : fmt == 2 ? write_hdr(path, render_linear_.data(), w, h)
                        : write_exr(path, render_linear_.data(), w, h, true, alpha);
   if (ok) Log::info("Saved render: %s", path.c_str());
@@ -3990,8 +4007,8 @@ bool Editor::write_render_file(const std::string &base, std::string *written) {
   const std::string path = base + exts[fmt];
   const std::vector<uint32_t> jpg = render_transparent_ && fmt == 1 ? over_black(render_img_.pixels) : std::vector<uint32_t>();
   const float *alpha = render_transparent_ && render_alpha_lin_.size() == (size_t)w * h ? render_alpha_lin_.data() : nullptr;
-  const bool ok = fmt == 0   ? write_png(path, render_img_.pixels.data(), w, h, w, render_transparent_)
-                  : fmt == 1 ? write_jpeg(path, jpg.empty() ? render_img_.pixels.data() : jpg.data(), w, h, w, scene_->render.jpeg_quality)
+  const bool ok = fmt <= 1   ? save_render_color(path, jpg.empty() ? render_img_.pixels : jpg, w, h,
+                                                 render_transparent_, fmt == 1, scene_->render.jpeg_quality)
                   : fmt == 2 ? write_hdr(path, render_linear_.data(), w, h)
                              : write_exr(path, render_linear_.data(), w, h, true, alpha);
   if (ok && written) *written = path;
