@@ -9,7 +9,9 @@
 #include "spring_bones.h"
 #include "unity_scene.h"  // (round 455: Light Probe Groups kept as Engine Components)
 #include "../texture/procedural_texture.h"
+#include "../editor/artist126/identity/a126_identity.h"
 
+#include "../core/collab_project.h"
 #include "../core/core.h"
 #include "../core/jobs.h"
 #include "../core/profiling.h"
@@ -31,6 +33,7 @@
 #include <type_traits>
 #include <sstream>
 #include <unordered_map>
+#include <unordered_set>
 
 #ifdef BL_WITH_ZSTD
 #  include <zstd.h>
@@ -38,7 +41,44 @@
 
 namespace bl {
 
+std::string Material::new_live_link_id()
+{
+  // One random process prefix distinguishes resources independently created by different runs.
+  static const std::string prefix = "material-" + collab::new_collaboration_id() + "-";
+  static std::atomic<uint64_t> sequence{1};
+  return prefix + std::to_string(sequence.fetch_add(1, std::memory_order_relaxed));
+}
+
 namespace {
+
+constexpr uint64_t kMaxLiveLinkOwnerFloor = 9007199254740992ULL;  // One past the greatest safe wire integer.
+
+bool read_material_live_link_id(const std::vector<std::string> &tokens, std::string &id,
+                                bool &seen)
+{
+  if (seen || tokens.size() != 2 || !artist126::identity::valid_token(tokens[1])) return false;
+  id = tokens[1];
+  seen = true;
+  return true;
+}
+
+// Multiple fallbacks for the same file belong to one resource. Distinct inline materials
+// or files with the same token may still load, but cannot send that token on Live Link.
+struct MaterialClaims {
+  void add(const Material &material) {
+    if (material.live_link_id.empty()) return;
+    const auto [claim, first] = paths.try_emplace(material.live_link_id, material.asset_path);
+    if (!first && (claim->second.empty() || claim->second != material.asset_path))
+      conflicts.insert(material.live_link_id);
+  }
+
+  bool ambiguous(const Material &material) const {
+    return material.live_link_id_conflicted || conflicts.count(material.live_link_id) != 0;
+  }
+
+  std::unordered_map<std::string, std::string> paths;
+  std::unordered_set<std::string> conflicts;
+};
 
 std::string quote(const std::string &s) {
   std::string o = "\"";
@@ -752,11 +792,13 @@ static void write_sketch_lines(Out &os, const Sketch &sk) {
   }
 }
 
-std::string save_scene_text(const Scene &scene) {
+std::string save_scene_text(const Scene &scene, bool with_live_link_ids) {
   Out os;
   os.s.reserve(1 << 16);
   os << "blendity_scene 1\n";
   os << "scene " << quote(scene.name) << "\n";
+  if (with_live_link_ids && scene.next_id() > 1 && !scene.find(scene.next_id() - 1))
+    os << "owner_floor126 " << std::min(scene.next_id(), kMaxLiveLinkOwnerFloor) << "\n";
   const auto volumes = vg124::save_volumes(scene);
   if (volumes == "invalid") return {};
   if (!volumes.empty()) os << "volume_groups " << volumes << "\n";
@@ -833,11 +875,16 @@ std::string save_scene_text(const Scene &scene) {
         }
     }
   });
+  MaterialClaims material_claims;
+  if (with_live_link_ids)
+    for (const auto &material : mat_order) material_claims.add(*material);
   for (size_t i = 0; i < mat_order.size(); i++) {
     os << "material " << i;
     if (!mat_order[i]->asset_path.empty()) os << " " << quote(mat_order[i]->asset_path);  // a Material asset (values kept as a fallback)
     os << "\n";
     WriteReflector wr(os, mesh_ids, &mat_ids);
+    if (with_live_link_ids && !mat_order[i]->live_link_id.empty() && !material_claims.ambiguous(*mat_order[i]))
+      os << "live_link_id126 " << mat_order[i]->live_link_id << "\n";
     mat_order[i]->reflect(wr);
     os << "end\n";
   }
@@ -1155,10 +1202,12 @@ bool load_scene_text(const std::string &text, Scene &scene, std::string &error) 
   std::unordered_map<int, MeshPtr> meshes;
   std::unordered_map<int, PointCloudPtr> clouds;  // (round 530, ADR 0147)
   std::unordered_map<int, MaterialPtr> materials;
+  MaterialClaims material_claims;
   int lineno = 1;
   GameObject *cur = nullptr;
   Component *comp = nullptr;
-  bool volumes_seen = false, invalid_object_ids = false;
+  bool volumes_seen = false, invalid_object_ids = false, floor_seen = false;
+  bool material_id_seen = false;
   bool compound_block = false;
   MaterialPtr pending_mat;
   std::function<void(Reflector &)> pending_block;
@@ -1203,6 +1252,15 @@ bool load_scene_text(const std::string &text, Scene &scene, std::string &error) 
         error = "Duplicate or malformed compound collider Parts at line " + std::to_string(lineno);
         return false;
       }
+      if (pending_mat && k == "live_link_id126") {
+        if (!read_material_live_link_id(t, pending_mat->live_link_id, material_id_seen)) {
+          error = "Invalid material Live Link ID at line " + std::to_string(lineno);
+          return false;
+        }
+        material_claims.add(*pending_mat);
+        pending_mat->live_link_id_persisted = true;
+        continue;
+      }
       rr->values[k].assign(std::make_move_iterator(t.begin() + 1), std::make_move_iterator(t.end()));
       continue;
     }
@@ -1216,6 +1274,7 @@ bool load_scene_text(const std::string &text, Scene &scene, std::string &error) 
     }
     if (k == "material" && t.size() >= 2) {
       pending_mat = std::make_shared<Material>();
+      material_id_seen = false;
       if (t.size() >= 3) pending_mat->asset_path = t[2];
       materials[std::atoi(t[1].c_str())] = pending_mat;
       rr = std::make_unique<ReadReflector>(meshes, &materials);
@@ -1230,6 +1289,15 @@ bool load_scene_text(const std::string &text, Scene &scene, std::string &error) 
       if (!vg124::load_volumes(t[1], fresh, error)) return false;
     }
     else if (k == "scene" && t.size() >= 2) fresh.name = t[1];
+    else if (k == "owner_floor126") {
+      vg124::OwnerId floor = 0;
+      if (floor_seen || t.size() != 2 || !vg124::parse_id(t[1], floor) || floor > kMaxLiveLinkOwnerFloor) {
+        error = "Invalid Live Link object allocation floor";
+        return false;
+      }
+      floor_seen = true;
+      fresh.reserve_owner_floor(floor);
+    }
     else if (k == "environment" && t.size() >= 10) {
       auto f = [&](int i) { return std::strtof(t[i].c_str(), nullptr); };
       fresh.environment.sky = {f(1), f(2), f(3)};
@@ -1631,6 +1699,12 @@ bool load_scene_text(const std::string &text, Scene &scene, std::string &error) 
     error = "Malformed or duplicate object ID in a scene with Volume Groups";
     return false;
   }
+  if (floor_seen && invalid_object_ids) {
+    error = "Malformed or duplicate object ID in a scene with a Live Link allocation floor";
+    return false;
+  }
+  for (const auto &item : materials)
+    item.second->live_link_id_conflicted = material_claims.ambiguous(*item.second);
   fresh.path = scene.path;
   if (fresh.active_camera && !fresh.find(fresh.active_camera)) fresh.active_camera = 0;  // a camera deleted after the id was written
   for (size_t i = 0; i < fresh.sketch.layers.size(); i++) {  // (task 0234: a layer's group names another layer that is a group, or none)
@@ -1648,9 +1722,10 @@ bool load_scene_text(const std::string &text, Scene &scene, std::string &error) 
 /* Material assets (.mat)                                                 */
 /* ===================================================================== */
 
-std::string save_material_text(Material &m) {
+std::string save_material_text(Material &m, bool with_live_link_id) {
   Out os;
   os << "blendity_material 1\n";
+  if (with_live_link_id && !m.live_link_id.empty()) os << "live_link_id126 " << m.live_link_id << "\n";
   const std::unordered_map<const Mesh *, int> no_meshes;
   WriteReflector wr(os, no_meshes);
   m.reflect(wr);
@@ -1720,13 +1795,20 @@ bool load_material_text(const std::string &text, Material &m) {
   if (header.size() != 2 || header[0] != "blendity_material" || header[1] != "1") return false;
   const std::unordered_map<int, MeshPtr> no_meshes;
   MaterialReader rr(no_meshes);
+  Material candidate = m;
+  bool material_id_seen = false;
   while (is.next(line)) {
     auto t = tokenize(line);
     if (t.empty()) continue;
+    if (t[0] == "live_link_id126") {
+      if (!read_material_live_link_id(t, candidate.live_link_id, material_id_seen)) return false;
+      candidate.live_link_id_persisted = true;
+      candidate.live_link_id_conflicted = false;
+      continue;
+    }
     rr.values[t[0]] = std::vector<std::string>(t.begin() + 1, t.end());
   }
   if (rr.values.empty()) return false;  // a header alone cannot replace the scene's material
-  Material candidate = m;
   candidate.reflect(rr);
   if (!rr.matched_field || !rr.valid) return false;
   m = std::move(candidate);
@@ -1740,6 +1822,7 @@ struct AssetEntry {
   mutable uint64_t saved_version = 0;
   mutable size_t disk_hash = 0;  // session-local change detector for a loaded native file
   uint64_t fallback_version = 0;  // a scene copy may acquire local edits before the file returns
+  mutable std::string indexed_live_link_id;
 };
 
 class MaterialAssetLibrary {
@@ -1752,22 +1835,42 @@ class MaterialAssetLibrary {
   void set(const std::string &path, AssetEntry entry) {
     auto [at, inserted] = entries_.try_emplace(path, std::move(entry));
     if (inserted) {
-      if (at->second.m) catalog_dirty_ = true;
+      if (at->second.m) {
+        index(at->second);
+        catalog_dirty_ = true;
+      }
       return;
     }
     const MaterialPtr &previous = at->second.m;
     if (previous != entry.m || previous.owner_before(entry.m) || entry.m.owner_before(previous))
       catalog_dirty_ = true;
+    unindex(at->second);
     at->second = std::move(entry);
+    index(at->second);
+  }
+
+  void bind_identity(const AssetEntry &asset, const Material &source) {
+    Material &material = *asset.m;
+    if (asset.indexed_live_link_id != source.live_link_id || material.live_link_id != source.live_link_id) {
+      unindex(asset);
+      material.live_link_id = source.live_link_id;
+      material.live_link_id_conflicted = source.live_link_id_conflicted;
+      index(asset);
+    }
+    material.live_link_id_persisted = source.live_link_id_persisted;
   }
 
   Entries::const_iterator erase(Entries::const_iterator at) {
-    if (at->second.m) catalog_dirty_ = true;
+    if (at->second.m) {
+      unindex(at->second);
+      catalog_dirty_ = true;
+    }
     return entries_.erase(at);
   }
 
   void clear() {
     if (!entries_.empty()) {
+      identities_.clear();
       entries_.clear();
       catalog_dirty_ = true;
     }
@@ -1785,7 +1888,29 @@ class MaterialAssetLibrary {
   }
 
  private:
+  void index(const AssetEntry &asset) {
+    if (!asset.m || asset.m->live_link_id.empty()) return;
+    asset.indexed_live_link_id = asset.m->live_link_id;
+    auto &owners = identities_[asset.indexed_live_link_id];
+    owners.insert(&asset);
+    if (owners.size() == 2) {
+      for (const AssetEntry *owner : owners) owner->m->live_link_id_conflicted = true;
+    }
+    else if (owners.size() > 2) asset.m->live_link_id_conflicted = true;
+  }
+
+  void unindex(const AssetEntry &asset) {
+    if (asset.indexed_live_link_id.empty()) return;
+    const auto found = identities_.find(asset.indexed_live_link_id);
+    asset.indexed_live_link_id.clear();
+    if (found == identities_.end()) return;
+    auto &owners = found->second;
+    owners.erase(&asset);
+    if (owners.empty()) identities_.erase(found);
+  }
+
   Entries entries_;
+  std::unordered_map<std::string, std::unordered_set<const AssetEntry *>> identities_;
   Catalog catalog_;
   bool catalog_dirty_ = false;
 };
@@ -1879,12 +2004,14 @@ static MaterialPtr load_material_asset_at(const std::string &path) {
   if (!fs::read_file(resolve_asset_path(path), text)) return nullptr;
   auto m = std::make_shared<Material>();
   m->name = fs::stem(path);
+  m->live_link_id.clear();
   const bool own = load_material_text(text, *m);
   m->foreign = !own && foreign_loader() && foreign_loader()(text, path, *m);  // (round 371: a Unity .mat)
   if (!own && !m->foreign) return nullptr;
   m->name = fs::stem(path);  // Unity: the file's name is the material's name (a copied file keeps the old one inside)
   m->asset_path = path;
   m->asset_redirect_start = current_material_redirect_start(path);
+  m->ensure_live_link_id();
   asset_library().set(path, {m, m->version, std::hash<std::string>{}(text)});
   return m;
 }
@@ -1914,6 +2041,7 @@ void preload_material_assets(const std::vector<std::string> &paths) {
       if (!fs::read_file(resolve_asset_path(todo[(size_t)i]), text)) continue;
       auto m = std::make_shared<Material>();
       m->name = fs::stem(todo[(size_t)i]);
+      m->live_link_id.clear();
       if (!load_material_text(text, *m)) continue;  // (not Blendity's text: material_asset tries the foreign loader)
       m->name = fs::stem(todo[(size_t)i]);  // (as material_asset: the file's name is the material's - a copied file keeps the old one inside)
       m->asset_path = todo[(size_t)i];
@@ -1928,6 +2056,7 @@ void preload_material_assets(const std::vector<std::string> &paths) {
     }
     if (lib.find(todo[i]) == lib.end()) {
       made[i]->asset_redirect_start = current_material_redirect_start(todo[i]);
+      made[i]->ensure_live_link_id();
       asset_library().set(todo[i], {made[i], made[i]->version, hashes[i]});
     }
   }
@@ -1936,13 +2065,15 @@ void preload_material_assets(const std::vector<std::string> &paths) {
 MaterialPtr create_material_asset(const Material &src, const std::string &path_in) {
   const std::string path = asset_key(path_in);
   auto m = std::make_shared<Material>(src);
+  m->renew_live_link_id();
   m->asset_path = path;
   m->foreign = false, m->import_outline = 0.0f;  // (review 371: a copy of a Unity material is Blendity's own - its edits are saved)
   if (m->name.empty() || m->name == "Material") m->name = fs::stem(path);
   const std::string file = resolve_asset_path(path);
   fs::make_dirs(fs::parent(file));
-  const std::string text = save_material_text(*m);
+  const std::string text = save_material_text(*m, true);
   if (!fs::write_file(file, text)) return nullptr;
+  m->live_link_id_persisted = true;
   // Only an exact deletion is superseded, and only for the new material and future path lookups.
   // Historical copies still see the original redirect. A rename or folder redirect keeps its meaning.
   m->asset_redirect_start = current_material_redirect_start(path);
@@ -2172,7 +2303,12 @@ void refresh_native_material_assets(const std::function<void(const Material &, u
     const size_t hash = std::hash<std::string>{}(text);
     if (entry.saved_version && entry.disk_hash == hash) continue;
     Material fresh;
+    fresh.live_link_id.clear();
     if (!load_material_text(text, fresh)) continue;
+    if (!fresh.live_link_id.empty()) asset_library().bind_identity(entry, fresh);
+    fresh.live_link_id = m.live_link_id;
+    fresh.live_link_id_persisted = m.live_link_id_persisted;
+    fresh.live_link_id_conflicted = m.live_link_id_conflicted;
     fresh.name = fs::stem(path);
     fresh.asset_path = path;
     fresh.asset_redirect_start = m.asset_redirect_start;
@@ -2191,7 +2327,7 @@ size_t save_dirty_material_assets() {
     if (!e.m || e.m->version == e.saved_version) continue;
     if (e.m->foreign) continue;  // (round 371: Unity's own file stays Unity's - an edit lasts the session; Save As keeps it)
     const std::string path = resolve_asset_path(kv.first);
-    const std::string text = save_material_text(*e.m);
+    const std::string text = save_material_text(*e.m, true);
     std::string current;
     const bool missing = !fs::exists(path);
     if (!missing && (!e.saved_version || !fs::read_file(path, current) || std::hash<std::string>{}(current) != e.disk_hash)) {
@@ -2202,12 +2338,30 @@ size_t save_dirty_material_assets() {
     if (missing ? restore_missing_material(path, text) : fs::write_file(path, text)) {
       e.disk_hash = std::hash<std::string>{}(text);
       e.saved_version = e.m->version;
+      e.m->live_link_id_persisted = true;
       n++;
     }
     else if (e.saved_version || e.m->version != e.fallback_version)
       Log::warn("Could not save %s. Use Materials > Duplicate as Asset to keep local edits.", kv.first.c_str());
   }
   return n;
+}
+
+void reconcile_live_link_material_ids(Scene &scene) {
+  std::unordered_map<std::string_view, Material *> owners;
+  scene.for_each([&](GameObject &object) {
+    const auto *renderer = object.get<MeshRenderer>();
+    if (!renderer) return;
+    for (const auto &material : renderer->materials) {
+      if (!material || material->live_link_id.empty()) continue;
+      // Count ownership claims even when an earlier pass already fenced one claimant.
+      const auto [owner, first] = owners.try_emplace(material->live_link_id, material.get());
+      if (!first && owner->second != material.get()) {
+        owner->second->live_link_id_conflicted = true;
+        material->live_link_id_conflicted = true;
+      }
+    }
+  });
 }
 
 void relink_material_assets(Scene &scene, bool take_scene_values) {
@@ -2237,6 +2391,8 @@ void relink_material_assets(Scene &scene, bool take_scene_values) {
       }
       const MaterialPtr &shared = it->second.m;
       if (shared != m) {
+        if (!take_scene_values && !shared->live_link_id_persisted && m->live_link_id_persisted &&
+            !m->live_link_token().empty()) asset_library().bind_identity(it->second, *m);
         if (take_scene_values && shared->asset_redirect_start > m->asset_redirect_start) {
           // Package revival can remove a deletion redirect while a pre-deletion snapshot still exists.
           m->asset_path.clear();
@@ -2245,13 +2401,20 @@ void relink_material_assets(Scene &scene, bool take_scene_values) {
         if (take_scene_values && shared->version != m->version) {
           /* An undo / redo brought back other values: the asset takes them. */
           const uint64_t v = std::max(shared->version, m->version) + 1;
+          const auto asset_id = shared->live_link_id;
+          const bool persisted = shared->live_link_id_persisted;
+          const bool conflicted = shared->live_link_id_conflicted;
           *shared = *m;
+          shared->live_link_id = asset_id;
+          shared->live_link_id_persisted = persisted;
+          shared->live_link_id_conflicted = conflicted;
           shared->version = v;
         }
         m = shared;
       }
     }
   });
+  reconcile_live_link_material_ids(scene);
 }
 
 /* An undo or redo state being set aside (task 0081): its slots linked to a .mat get copies of their own. Restoring the
@@ -2342,6 +2505,9 @@ size_t reload_foreign_materials(const std::string &under_in, std::vector<Materia
     if (!foreign_loader()(text, kv.first, fresh)) continue;
     fresh.name = fs::stem(kv.first), fresh.asset_path = kv.first, fresh.foreign = true;
     fresh.asset_redirect_start = e.m->asset_redirect_start;  // Same asset, with its values replaced by the file.
+    fresh.live_link_id = e.m->live_link_id;
+    fresh.live_link_id_persisted = e.m->live_link_id_persisted;
+    fresh.live_link_id_conflicted = e.m->live_link_id_conflicted;
     if (reread) reread->push_back(e.m);  // historical copies can differ even when the library asset matches the file
     if (!stand_in && save_material_text(fresh) == save_material_text(*e.m)) continue;  // (read as before: nothing to tell its users)
     const uint64_t version = std::max(e.m->version, fresh.version) + 1;
@@ -2376,7 +2542,7 @@ bool scene_compression_available() {
 }
 
 std::string scene_file_bytes(const Scene &scene) {
-  std::string text = save_scene_text(scene);
+  std::string text = save_scene_text(scene, true);
   if (text.empty()) return {};
 #ifdef BL_WITH_ZSTD
   if (scene.compress) {
