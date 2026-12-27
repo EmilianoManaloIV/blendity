@@ -430,6 +430,24 @@ namespace Blendity.LiveLink.Tests
             Bulk(a, "atlas", revision, body, stream.ToArray());
         }
 
+        static void AssertAtlasPage(Texture2D expected, MeshRenderer renderer, float red)
+        {
+            // On first import Unity can return a second managed wrapper for the
+            // same native texture through LightmapSettings. Check the asset itself.
+            var actual = LightmapSettings.lightmaps[renderer.lightmapIndex].lightmapColor;
+            Assert.IsTrue(expected && actual);
+            Assert.IsTrue(expected == actual);
+            Assert.AreEqual(expected.GetInstanceID(), actual.GetInstanceID());
+            Assert.IsTrue(AssetDatabase.TryGetGUIDAndLocalFileIdentifier(expected, out string guid, out long local));
+            Assert.IsTrue(AssetDatabase.TryGetGUIDAndLocalFileIdentifier(actual, out string actualGuid, out long actualLocal));
+            Assert.AreEqual(guid, actualGuid);
+            Assert.AreEqual(local, actualLocal);
+            var disk = AssetDatabase.LoadMainAssetAtPath(AssetDatabase.GetAssetPath(expected)) as Texture2D;
+            Assert.IsTrue(disk && disk == expected);
+            Assert.AreEqual(new Color(red, 0, 0, 1), actual.GetPixel(0, 0));
+            CollectionAssert.AreEqual(expected.GetRawTextureData(), actual.GetRawTextureData());
+        }
+
         [Test]
         public void BulkAtlasChecksPlacementAndCornersBeforeApplicationAndSupportsDeltaAndUndo()
         {
@@ -457,27 +475,37 @@ namespace Blendity.LiveLink.Tests
             // The legacy stream can bind a new page before the atlas delta arrives.
             // The old assignment must survive even when the delta is rejected below.
             var previous = link.BakedPage;
+            AssertAtlasPage(previous, target, 2);
             Apply(a, @"{""t"":""lightmap"",""page"":""73"",""width"":1,""height"":1,""bin"":12}", new byte[12]);
             Apply(a, @"{""t"":""lightmapbind"",""id"":42,""page"":""73"",""binding"":""late""}");
             Assert.AreSame(previous, link.BakedPage);
-            Assert.AreSame(previous, LightmapSettings.lightmaps[target.lightmapIndex].lightmapColor);
+            AssertAtlasPage(previous, target, 2);
             go.transform.position = Vector3.one;
             AtlasPacket(a, 3, 3, false);
             Assert.AreEqual(2, link.BakedPage.GetPixel(0,0).r);
+            Assert.AreSame(previous, link.BakedPage);
+            AssertAtlasPage(previous, target, 2);
             go.transform.position = Vector3.zero;
             AtlasPacket(a, 4, 3, false);
             Assert.IsEmpty(Diagnostic(a));
             Assert.AreEqual(3, link.BakedPage.GetPixel(0,0).r);
+            var updated = link.BakedPage;
+            AssertAtlasPage(updated, target, 3);
             AtlasPacket(a, 2, 2, true);
+            Assert.IsTrue(updated == link.BakedPage);
+            AssertAtlasPage(updated, target, 3);
             Assert.AreEqual(3, link.BakedPage.GetPixel(0,0).r);
             Bulk(a, "atlas", 5, "{'pages':[],'bindings':[],'corners':[],'clears':['42'],'directLights':[]}", Array.Empty<byte>());
             Assert.IsFalse(link.BakedPage);
             Undo.PerformUndo();
             Assert.AreEqual(3, link.BakedPage.GetPixel(0,0).r);
+            Assert.IsTrue(updated == link.BakedPage);
+            AssertAtlasPage(updated, go.GetComponent<MeshRenderer>(), 3);
             Undo.PerformUndo();
             Assert.AreEqual(2, link.BakedPage.GetPixel(0,0).r);
             var renderer = go.GetComponent<MeshRenderer>();
-            Assert.AreSame(link.BakedPage, LightmapSettings.lightmaps[renderer.lightmapIndex].lightmapColor);
+            Assert.IsTrue(previous == link.BakedPage);
+            AssertAtlasPage(previous, renderer, 2);
             renderer.lightmapScaleOffset = Vector4.one;
             AtlasPacket(a, 5, 4, true);
             Assert.AreEqual(2, link.BakedPage.GetPixel(0,0).r);
