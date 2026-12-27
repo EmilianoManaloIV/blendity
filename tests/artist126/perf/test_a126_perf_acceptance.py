@@ -10,6 +10,7 @@ import tempfile
 import unittest
 
 from test_a126_perf_report import MS, TOOLS, cell, make_capture, manifest
+from a126_perf_plan import PROFILES
 from a126_perf_report import report
 from a126_perf_trace import validate_event
 
@@ -110,6 +111,102 @@ class PerfAcceptanceTest(unittest.TestCase):
         stale = report(manifest(row), events)["runs"][0]
         self.assertFalse(stale["verified"])
         self.assertIn("stale final for object 1", stale["destinations"]["unity"]["issues"])
+
+    def test_reconnect_during_upload_excludes_only_stale_run_from_comparisons(self):
+        rows, events = {}, []
+        for run, profile in enumerate(PROFILES, 1):
+            row, capture = make_capture(cell(workload="interrupted", topology="all", profile=profile),
+                                        run, evidence="live")
+            rows[str(run)] = row
+            for event in capture:
+                if run == 1 and event["destination"] == "unity" and event["kind"] == "transform":
+                    event["epoch"] = 2
+            events.extend(capture)
+        summary = report(dict(v=1, runs=rows), reversed(events))
+        stale, *controls = summary["runs"]
+        self.assertEqual(stale["evidence"], "partial")
+        self.assertIn("stale receiver epoch", stale["destinations"]["unity"]["issues"])
+        self.assertFalse(any(stale["destinations"][peer]["issues"] for peer in RECEIVERS[1:]))
+        self.assertTrue(all(run["verified"] for run in controls))
+        self.assertEqual(summary["matched_live_cells"], 0)
+        self.assertEqual(summary["comparisons"][0]["missing_profiles"], [PROFILES[0]])
+
+    def test_epoch_tie_allows_reconnect_but_late_old_frame_does_not(self):
+        row, events = make_capture(cell(workload="architecture"))
+        for event in events:
+            if event["kind"] == "complex":
+                event["epoch"] = 2
+        frame = edit_stage(events, "transform", "rendered")
+        frame["ns"] = edit_stage(events, "complex", "input")["ns"]
+        row["final"]["unity"][0]["ns"] = frame["ns"] + MS
+        self.assertTrue(report(manifest(row), reversed(events))["runs"][0]["verified"])
+        frame["ns"] += MS
+        run = report(manifest(row), reversed(events))["runs"][0]
+        self.assertFalse(run["verified"])
+        self.assertIn("stale receiver epoch", run["destinations"]["unity"]["issues"])
+
+    def test_incomplete_edit_still_exposes_old_epoch_callbacks(self):
+        row, events = make_capture(cell(workload="architecture"))
+        for event in events:
+            if event["kind"] == "transform":
+                event["epoch"] = 2
+        events.remove(edit_stage(events, "complex", "rendered"))
+        run = report(manifest(row), reversed(events))["runs"][0]
+        issues = run["destinations"]["unity"]["issues"]
+        self.assertFalse(run["verified"])
+        self.assertIn("stale receiver epoch", issues)
+        self.assertIn("complex: missing stages: rendered", issues)
+
+    def test_every_lone_callback_after_reconnect_flags_the_old_epoch(self):
+        row, events = make_capture(cell(workload="architecture"))
+        current = [dict(event, epoch=2) for event in events if event["kind"] == "transform"]
+        for callback in events:
+            if callback["kind"] != "complex":
+                continue
+            with self.subTest(stage=callback["stage"]):
+                # The only old observation falls between two new ones.
+                old = dict(callback, ns=current[0]["ns"] + 1)
+                run = report(manifest(row), [*reversed(current), old])["runs"][0]
+                self.assertEqual(run["evidence"], "partial")
+                self.assertIn("stale receiver epoch", run["destinations"]["unity"]["issues"])
+
+    def test_both_clis_reject_stale_epochs_and_advanced_texture_with_matching_readback(self):
+        trace = [sys.executable, "-B", str(TOOLS.parent / "metrics" / "a126_baseline_trace.py")]
+        with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as scratch:
+            runs = Path(scratch) / "runs.json"
+            capture = Path(scratch) / "trace.jsonl"
+            for case in ("control", "epoch-regression", "texture-advance"):
+                with self.subTest(case=case):
+                    row, events = make_capture(cell(workload="interrupted", topology="all", slow="godot"))
+                    if case == "epoch-regression":
+                        for event in events:
+                            if event["destination"] == "unity" and event["kind"] == "transform":
+                                event["epoch"] = 2
+                    if case == "texture-advance":
+                        for event in events:
+                            if event["kind"] == "texture" and event["stage"] in ("transfer", "applied", "rendered"):
+                                event["revision"] = 9
+                        for peer in RECEIVERS:
+                            row["final"][peer][0]["revision"] = 9
+                    runs.write_text(json.dumps(manifest(row)), encoding="utf-8")
+                    capture.write_text("".join(json.dumps(event) + "\n" for event in reversed(events)),
+                                       encoding="utf-8")
+                    baseline = subprocess.run([*trace, str(capture)], capture_output=True, text=True)
+                    perf = subprocess.run([*REPORT_COMMAND, str(runs), str(capture)],
+                                          capture_output=True, text=True)
+                    expected = int(case != "control")
+                    self.assertEqual(baseline.returncode, expected, baseline.stderr)
+                    self.assertEqual(perf.returncode, expected, perf.stderr)
+                    run = json.loads(perf.stdout)["runs"][0]
+                    self.assertEqual(run["evidence"], "fixture" if not expected else "partial")
+                    if case == "epoch-regression":
+                        self.assertIn("stale receiver epoch", baseline.stderr)
+                        self.assertIn("stale receiver epoch", run["destinations"]["unity"]["issues"])
+                    if case == "texture-advance":
+                        self.assertIn("invalid final revision", baseline.stderr)
+                        for peer in RECEIVERS:
+                            self.assertIn("upload: unexpected release or revision change",
+                                          run["destinations"][peer]["issues"])
 
     def test_slow_receiver_applies_previews_through_the_same_delayed_path(self):
         row, events = make_capture(cell(workload="architecture", slow="unity"))

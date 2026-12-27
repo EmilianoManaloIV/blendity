@@ -16,6 +16,9 @@ from a126_perf_plan import (
 )
 from a126_perf_trace import PREVIEW, check_edit, integer, validate_event
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "metrics"))
+from a126_baseline_trace import check_receiver_epochs
+
 
 # Transform has a proposed 16–33 ms range; only its upper bound counts as a miss.
 # The other matrix targets are strict upper bounds.
@@ -200,6 +203,13 @@ def summarize_peer(row, peer, groups):
     issues, complete, actions = [], [], {}
     samples = defaultdict(list)
     total_bytes = 0
+    # Include incomplete edits too. A reconnect invalidates later callbacks on every alias.
+    history = sorted((event["ns"], event["epoch"])
+                     for stages in groups.values() for event in stages.values())
+    try:
+        check_receiver_epochs(history)
+    except ValueError as error:
+        issues.append(str(error))
     for pair, stages in sorted(groups.items()):
         action = action_by_edit.get(pair)
         if action is None:

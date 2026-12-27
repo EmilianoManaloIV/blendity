@@ -128,8 +128,9 @@ can supply `ns` from its native clock or use the Python monotonic default.
 | First correct displayed frame verified against the expected revision and fixture | `preview_rendered` or `rendered` |
 
 Use the initial revision on all preview stages and the final revision on
-release and all exact stages. A revision advance is permitted after a
-preview. A complex preview must be sent by release. Its verified frame can
+release and all exact stages. Only a complex edit with a preview may advance
+its revision at release. A texture preview and its exact payload share one
+revision under 024. A complex preview must be sent by release. Its verified frame can
 follow release and must precede the exact apply. Once a newer preview or exact revision applies, credit only
 frames matching that applied revision, edit and phase. Keep only completed edits
 in the observation streams. Report cancellations, interruptions and misses

@@ -76,6 +76,11 @@ class TraceRows(unittest.TestCase):
                 for revision in (8, 9):
                     with self.subTest(destination=destination, kind=kind, revision=revision):
                         rows = preview(kind=kind, final_revision=revision, destination=destination)
+                        # 024 queues both texture payloads at the same revision.
+                        if kind == "texture" and revision == 9:
+                            with self.assertRaisesRegex(ValueError, "invalid final revision"):
+                                trace.summarize(reversed(rows))
+                            continue
                         [result] = trace.summarize(reversed(rows))
                         self.assertEqual(result, dict(
                             run=1, destination=destination, epoch=1, object=42, edit=1,
