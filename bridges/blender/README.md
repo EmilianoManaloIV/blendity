@@ -84,6 +84,12 @@ The bridge stores placement metadata and skips source probe samples. The VRChat 
 format is available through the Unity bridge. Blender's legacy light and lightmap paths still apply
 through their existing receiver handlers.
 
+For atlas previews and local lightmap bakes, inspect the lightmap UV layer in the **UV Editor**. Each triangle
+must have area inside the unit square. Triangles on the same object can touch at an edge or point.
+If Blender reports overlapping or degenerate UV2 triangles, correct the lightmap unwrap and retry.
+A rejected atlas update keeps the previous preview. The bridge checks up to 100,000 triangles per
+object and stops if a dense layout exceeds eight million bounding box and triangle checks.
+
 A received PNG is packed into the Blender file. If the sender supplies a file path and no image bytes
 are available for that map, the image stays external and the file must remain accessible. Data maps
 such as normals use their own Non-Color image. If a replacement map cannot be loaded, the sidebar
