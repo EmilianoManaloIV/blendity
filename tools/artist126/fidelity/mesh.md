@@ -12,7 +12,7 @@ python -B tools/artist126/fidelity/mesh.py --fixture > synthetic.json
 
 `--fixture` writes deterministic synthetic checker data. `fixture()` returns the
 same data as a Python dictionary for mutation tests. Put generated files in a
-disposable evidence directory. The checker reads the capture exclusively and
+disposable evidence directory. The checker reads the capture and the checked-in room scene. It
 exits nonzero on malformed, incomplete or mismatched evidence. The Hub gate can
 pass `--candidate` to require native evidence for a specific revision.
 
@@ -84,6 +84,42 @@ repeatable edit and collect the phases. The changed-topology case must change
 triangle count. Retain fixture recipes and native inventories to substantiate
 each variant.
 
+## Editable room source check
+
+For `editable-blockout`, isolate the original unbaked room at identity. Edit
+a material parameter, such as the ceiling tint, while preserving bindings,
+positions and UVs. Keep sample locations fixed and require at least one displayed RGBA change. Use object `"10"` and zero-based face IDs `"0"` through
+`"21"` as decimal strings. The checker reads the editable mesh cache and
+renderer from [room.scene](../../../examples/artist126/room/room.scene)
+in this checkout. It checks the clean import and receiver separately at
+every phase in both modes.
+
+| Faces | Surface | Slot | Material ID |
+| --- | --- | --- | --- |
+| 0–5 | `exterior` | 3 | `"3"` |
+| 6 | `floor` | 0 | `"0"` |
+| 7 | `ceiling` | 2 | `"2"` |
+| 8–11 | `wall` | 1 | `"1"` |
+| 12–21 | `stair` | 4 | `"4"` |
+
+The renderer maps slots to `[0, 1, 2, 3, 4, -1]`. Match each world corner
+and its source UV0 within 0.00005 per component. Face 7, Office Ceiling,
+also requires UV0 `(-X, +Z)` at the measured corner position within that
+tolerance. Every face needs its original wound boundary. For a face with
+N corners, supply N - 2 oriented triangles with distinct corners. Shared
+diagonals must cancel in opposite directions. This permits different
+diagonals, including on the concave stair profiles, subject to the matched
+tessellation rule below. Other scenarios retain their own UV expectations,
+including constant UVs where appropriate.
+
+Earlier v1 captures may contain abbreviated geometry or arbitrary IDs.
+Regenerate synthetic data with `--fixture`. For native evidence, recover
+the original face and material identities from retained source records and
+normalize the measured corners. Recapture missing evidence. Verify the
+evaluated room after rebuilding, editing, saving, reconnecting and cold
+reopening on each native receiver. The cached source and synthetic fixture
+provide checker inputs only.
+
 ## Snapshot fields
 
 Record `baseline` from the existing fixture before edits. Record `edit` after
@@ -124,8 +160,10 @@ Choose coordinates before the run, include each surface and align display
 resolution, camera, exposure, color transform and lighting in the clean
 import, Live Link capture and flat control. Preserve transparency. Use the
 same expected and observed locations, display values and flat control values.
-Each surface needs a displayed sample distinct from its flat control. Retain
-rendered images and inspect seams, shadows and partially transparent regions.
+Each surface needs a displayed sample distinct from its flat control.
+For `editable-blockout`, sample exactly the interior ceiling, wall and floor
+regions. The exterior and stairs are geometry-only regions outside that view.
+Retain rendered images and inspect seams, shadows and partially transparent regions.
 
 ## Evidence limits
 
