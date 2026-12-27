@@ -3615,7 +3615,7 @@ int Link::capture_default_slot(uint64_t owner, uint64_t &stamp) const {
   const int key = object.materials.front();
   const auto &sent = d_->materials.at(key);
   const auto material = sent.ptr.lock();
-  if (!material || material != default_material() || material->name != sent.name) return 0;
+  if (!material || material != default_material() || material->live_link_token() != sent.identity) return 0;
   // Recompute the same stamp as material_hash without consulting its per-tick cache.
   stamp = hash_reflect([&](Reflector &r) { material->reflect(r); }) ^ std::hash<std::string>()(material->name);
   return stamp == sent.hash ? key : 0;
