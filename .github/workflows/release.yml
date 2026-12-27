@@ -128,6 +128,10 @@ jobs:
             else
               test ! -e "$APP/datachannel.dll" || exit 1
             fi
+            editor=Blendity.exe
+            if [ "$type" = full ]; then editor=Blendity-full.exe; fi
+            digest=$(sha256sum < "$APP/$editor") || exit 1
+            printf 'BLENDITY_INSTALLED_SHA256 %s %s %s\n' "$type" "$editor" "${digest%% *}"
             SHOT="$PWD/installed-windows-$type.png"
             (cd "$RUNNER_TEMP" && "$APP/Blendity.exe" --headless-screenshot "$(cygpath -w "$SHOT")")  # (away from the repo: a fresh project)
             for i in $(seq 1 30); do [ -e "$SHOT" ] && break; sleep 1; done  # (the full install hands over: the picture comes from Blendity-full)
