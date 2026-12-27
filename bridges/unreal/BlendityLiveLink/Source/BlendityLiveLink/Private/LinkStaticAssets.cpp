@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "LinkStaticAssets.h"
+#include "LinkUntexturedCharts.h"
 #include "LinkRefreshIdentity.h"
 
 #include "Components/StaticMeshComponent.h"
@@ -135,12 +136,13 @@ static bool BuiltCharts(const FStaticMeshLODResources& Level)
 	const auto& Buffer = Level.VertexBuffers.StaticMeshVertexBuffer;
 	if (!Level.GetNumTriangles() || Buffer.GetNumTexCoords() < 2) return false;
 	const auto Indices = Level.IndexBuffer.GetArrayView();
-	if (!Indices.Num() || Indices.Num() % 3) return false;
+	if (!Indices.Num() || Indices.Num() % 3 || Indices.Num() / 3 != Level.GetNumTriangles()) return false;
 	for (int32 I = 0; I < Indices.Num(); I += 3)
 	{
 		FVector2f UV[3];
 		for (int32 J = 0; J < 3; ++J)
 		{
+			if (Indices[I + J] >= Buffer.GetNumVertices()) return false;
 			const FVector2f P = Buffer.GetVertexUV(Indices[I + J], 1);
 			if (P.ContainsNaN() || P.X < 0 || P.Y < 0 || P.X > 1 || P.Y > 1) return false;
 			UV[J] = P;
@@ -175,6 +177,13 @@ static void Build(UStaticMesh& Mesh, const FRequest& R, FString& Error)
 		Source.BuildSettings.bRecomputeNormals = false;
 		Source.BuildSettings.bRecomputeTangents = true;
 		Source.BuildSettings.bUseFullPrecisionUVs = true;
+		int32 Resolution = Mesh.GetLightMapResolution();
+		if (R.bGenerateMissing && !PrepareUntexturedCharts(*Desc, Resolution))
+		{
+			Error = FString::Printf(TEXT("LOD %d needs usable UV0 or supplied UV2 for this geometry."), I);
+			return;
+		}
+		if (Resolution != Mesh.GetLightMapResolution()) Mesh.SetLightMapResolution(Resolution);
 		Source.BuildSettings.bGenerateLightmapUVs = Attributes.GetVertexInstanceUVs().GetNumChannels() == 1;
 		Source.BuildSettings.SrcLightmapIndex = 0;
 		Source.BuildSettings.DstLightmapIndex = 1;
@@ -196,6 +205,7 @@ static void Build(UStaticMesh& Mesh, const FRequest& R, FString& Error)
 	Mesh.Build(true, &Problems);
 	UStaticMesh* Pending[] = {&Mesh};
 	FStaticMeshCompilingManager::Get().FinishCompilation(Pending);
+	int32 LOD = 0;
 	if (!Problems.IsEmpty()) Error = Problems[0].ToString();
 	else if (R.bNanite && !Mesh.HasValidNaniteData()) Error = TEXT("Nanite build unavailable for this mesh.");
 	else if (Mesh.GetLightMapCoordinateIndex() != 1) Error = TEXT("Mesh build changed the lightmap channel.");
@@ -203,8 +213,16 @@ static void Build(UStaticMesh& Mesh, const FRequest& R, FString& Error)
 		Error = TEXT("Mesh build lost LODs.");
 	else
 		for (const FStaticMeshLODResources& Level : Mesh.GetRenderData()->LODResources)
-			if (!BuiltCharts(Level))
-				Error = TEXT("Mesh build lost triangles or UV2.");
+		{
+			const int32 Expected = R.Lods[LOD]->Triangles().Num();
+			if ((!R.bNanite && Level.GetNumTriangles() != Expected) || !BuiltCharts(Level))
+			{
+				Error = FString::Printf(TEXT("LOD %d failed chart validation (%d source triangles, %d built, %d UV channels)."),
+					LOD, Expected, Level.GetNumTriangles(), int32(Level.VertexBuffers.StaticMeshVertexBuffer.GetNumTexCoords()));
+				return;
+			}
+			++LOD;
+		}
 }
 
 // Compare the actual payload as well as the sender's revision. A second instance
@@ -634,6 +652,25 @@ bool FBlendityStaticAssetTest::RunTest(const FString&)
 	TestFalse(TEXT("Preserve requires UV2"), ValidLod(&Desc, R));
 	R.bGenerateMissing = true;
 	TestTrue(TEXT("Native generation accepts UV0 only"), ValidLod(&Desc, R));
+	int32 Resolution = 64;
+	TestTrue(TEXT("Keep native repacking"), PrepareUntexturedCharts(Desc, Resolution));
+	TestEqual(TEXT("Usable UV0 stays single channel"), UV.GetNumChannels(), 1);
+	const FVertexID Fourth = Desc.CreateVertex();
+	Attributes.GetVertexPositions()[Fourth] = FVector3f(.75f, .75f, 0);
+	Corners.Add(Desc.CreateVertexInstance(Fourth));
+	Desc.CreateTriangle(Desc.CreatePolygonGroup(), {Corners[1], Corners[3], Corners[2]});
+	for (auto V : Corners) UV.Set(V, 0, FVector2f::ZeroVector);
+	FMeshDescription Folded(Desc);
+	FStaticMeshAttributes(Folded).GetVertexPositions()[Fourth] = FVector3f(.35f, .35f, 0);
+	TestFalse(TEXT("Refuse folded face"), PrepareUntexturedCharts(Folded, Resolution));
+	TestTrue(TEXT("Project shared diagonal"), PrepareUntexturedCharts(Desc, Resolution));
+	TestEqual(TEXT("Generated channel count"), UV.GetNumChannels(), 2);
+	TestEqual(TEXT("Keep both triangles"), Desc.Triangles().Num(), 2);
+	for (auto V : Corners)
+		TestTrue(TEXT("Keep constant material UV"), UV.Get(V, 0) == FVector2f::ZeroVector);
+	const FString Projected = Payload(R);
+	TestTrue(TEXT("Accept supplied charts"), PrepareUntexturedCharts(Desc, Resolution));
+	TestTrue(TEXT("Do not rewrite UV2"), Payload(R).Equals(Projected));
 	return true;
 }
 #endif
