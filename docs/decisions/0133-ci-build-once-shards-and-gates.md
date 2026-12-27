@@ -116,3 +116,11 @@ together, the number the `linux`, `windows` and `macos` test jobs each ran. The 
   with the reason nothing reads it.
 - `build.bat release all` no longer writes the editor first and the tests last from separate compiles: a source
   that does not compile stops all three programs.
+
+## Amendment 2026-12-27 (task 1453)
+
+Repeated macOS arm64 capacity cancellations left completed builds without a unit or stress result.
+On macOS only, keep the build and both suites in one macos-15 job. Give each a separate
+checkout. Each suite downloads the packaged binaries, and stress can still run after a unit
+failure. This trades parallel execution for one runner allocation. The protected macos gate
+requires a successful build job and both suite outcomes when a build is required.
