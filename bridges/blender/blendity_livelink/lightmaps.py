@@ -55,22 +55,130 @@ def decode_bound(page_bytes, binding_bytes):
     return Preview(rgba, tuple(st), bool(flags))
 
 
+_MAX_TRIANGLES = 100000
+_MAX_WORK = 8000000
+
+
+def _side(a, b, p):
+    return (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])
+
+
+def _separates(tri, other):
+    # Both triangles are counterclockwise. A supporting edge separates their
+    # interiors even if the other triangle touches it at a point or along a run.
+    for i, a in enumerate(tri):
+        b = tri[i - 1]
+        if all(_side(b, a, p) <= 0 for p in other):
+            return True
+    return False
+
+
+def _bounds(tri):
+    xs, ys = zip(*tri)
+    return min(xs), min(ys), max(xs), max(ys)
+
+
+def _intersects(a, b):
+    return a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3]
+
+
+def _index(boxes, start, end):
+    # Split at the median along the widest spread of centers. This separates
+    # stacked full-width strips even when their union is wider than tall.
+    group = boxes[start:end]
+    x0 = min(box[0] for box in group)
+    y0 = min(box[1] for box in group)
+    x1 = max(box[2] for box in group)
+    y1 = max(box[3] for box in group)
+    children = ()
+    if end - start > 8:
+        xs = [box[0] + box[2] for box in group]
+        ys = [box[1] + box[3] for box in group]
+        axis = int(max(ys) - min(ys) > max(xs) - min(xs))
+        group.sort(key=lambda box: box[axis] + box[axis + 2])
+        boxes[start:end] = group
+        middle = (start + end) // 2
+        children = (_index(boxes, start, middle), _index(boxes, middle, end))
+    return (x0, y0, x1, y1), start, end, children
+
+
+def _check_overlap(boxes):
+    tree = _index(boxes, 0, len(boxes))
+    work = _MAX_WORK
+    for i, box in enumerate(boxes):
+        pending = [tree]
+        while pending:
+            bounds, start, end, children = pending.pop()
+            work -= 1
+            if work < 0:
+                raise ValueError("UV2 overlap check exceeds work limit")
+            if end <= i + 1 or not _intersects(box, bounds):
+                continue
+            if children:
+                pending.extend(children)
+                continue
+            first = max(i + 1, start)
+            work -= end - first
+            if work < 0:
+                raise ValueError("UV2 overlap check exceeds work limit")
+            for j in range(first, end):
+                other = boxes[j]
+                if (_intersects(box, other) and not _separates(box[4], other[4])
+                        and not _separates(other[4], box[4])):
+                    raise ValueError("Overlapping UV2 triangles")
+
+
+def validate_charts(uv):
+    """Check one owner's float32 triangle corners in the unit square."""
+    if not uv.size or uv.size % 6 or uv.size > 6 * _MAX_TRIANGLES:
+        raise ValueError("Invalid UV2 triangle count or triangle limit exceeded")
+    if not ((uv >= 0) & (uv <= 1)).all():
+        raise ValueError("UV2 outside atlas domain")
+    # Every float32 is a multiple of 2^-149. Scaling in float64 is exact,
+    # then Python integers preserve the sign even for near-collinear edges.
+    points = uv.reshape(-1, 3, 2).astype(np.float64) * (2.0 ** 149)
+    boxes = []
+    for corners in points:
+        tri = tuple((int(x), int(y)) for x, y in corners)
+        area = _side(*tri)
+        if not area:
+            raise ValueError("Degenerate UV2 triangle")
+        if area < 0:
+            tri = tri[::-1]
+        boxes.append((*_bounds(tri), tri))
+    _check_overlap(boxes)
+
+
 def check_uv(obj, uv_name):
     if obj.type != 'MESH' or obj.mode != 'OBJECT' or obj.modifiers or obj.data.shape_keys:
         raise ValueError("Requires static mesh in Object Mode")
     layer = obj.data.uv_layers.get(uv_name)
     if not layer or not len(obj.data.loops):
         raise ValueError("Missing lightmap UV layer " + uv_name)
+    if len(obj.data.loops) > 3 * _MAX_TRIANGLES:
+        raise ValueError("UV2 loop limit exceeded")
+    obj.data.calc_loop_triangles()
+    triangles = obj.data.loop_triangles
+    if not 0 < len(triangles) <= _MAX_TRIANGLES:
+        raise ValueError("Invalid UV2 triangle count or triangle limit exceeded")
     coords = np.empty(len(obj.data.loops) * 2, np.float32)
     layer.uv.foreach_get("vector", coords)
-    if not ((coords >= 0) & (coords <= 1)).all():
-        raise ValueError("UV2 outside atlas domain")
+    loops = np.empty(len(triangles) * 3, np.int32)
+    triangles.foreach_get("loops", loops)
+    if loops.min() < 0 or loops.max() >= len(obj.data.loops):
+        raise ValueError("Invalid UV2 loop triangles")
+    validate_charts(coords.reshape(-1, 2)[loops])
 
 
 def preview_material(obj, preview, uv_name="Blendity UV2"):
     """Return an unattached material for a disposable copy. No live BSDF contribution."""
-    import bpy
     check_uv(obj, uv_name)
+    return _preview_material(preview, uv_name)
+
+
+def _preview_material(preview, uv_name):
+    """Build only after validating the native or transmitted triangles."""
+    import bpy
     h, w, _ = preview.rgba.shape
     name = "Blendity lighting " + ("direct + indirect" if preview.direct else "indirect only")
     image = bpy.data.images.new(name, w, h, float_buffer=True)

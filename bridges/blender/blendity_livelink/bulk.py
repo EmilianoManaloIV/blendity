@@ -262,8 +262,8 @@ def _uv(mesh, data):
     # Geometry is in native axes. Legacy GLB reverses winding and groups by
     # material, so match each triangle by vertex IDs, then scatter to loops.
     check(v.max() < len(xyz) and np.allclose(records["xyz"] * (-1, 1, 1), xyz[v][:, (0, 2, 1)] * (1, 1, -1),
-          atol=1e-5) and np.isfinite(uv).all() and uv.min() >= 0 and uv.max() <= 1,
-          "Stale corner geometry or invalid UV2")
+          atol=1e-5), "Stale corner geometry")
+    lightmaps.validate_charts(uv)
     source = {}
     for i, tri in enumerate(loops.reshape(-1, 3)):
         source[tuple(sorted(tri))] = i * 3
@@ -281,15 +281,15 @@ def _uv(mesh, data):
     return out
 
 
-def _atlas_object(stack, obj, corners, preview):
-    uv = _uv(obj.data, corners)
+def _atlas_object(stack, obj, uv, preview):
     mesh = _new(stack, bpy.data.meshes, obj.data.copy())
     name = mesh_assets.UV2_NAME
     layer = mesh.uv_layers.get(name) or mesh.uv_layers.new(name=name, do_init=False)
     layer.uv.foreach_set("vector", uv.ravel())
     item = _new(stack, bpy.data.objects, bpy.data.objects.new("Atlas " + obj.name, mesh))
     item.matrix_world = obj.matrix_world
-    mat = lightmaps.preview_material(item, preview, name)
+    # _uv already validated the same triangles before scattering to this copy.
+    mat = lightmaps._preview_material(preview, name)
     image = next(n.image for n in mat.node_tree.nodes if n.type == "TEX_IMAGE")
     # On rollback the copied mesh must lose its material before its image is freed.
     _new(stack, bpy.data.images, image)
@@ -340,33 +340,37 @@ def atlas(a, msg, att):
           "Oversized atlas update")
     # Each preview has a packed image, even when owners share a page.
     total = sum(len(cache[row[0]]) for oid, row in active.items() if oid not in bindings)
+    ready = {}
+    for oid, binding in bindings.items():
+        check(len(binding) == 56, "Invalid BAB1 length")
+        page, geometry_id, placed, lighting = struct.unpack_from("<4Q", binding, 4)
+        obj = owner(a, oid)
+        check(page in cache and placement(world(obj)) == placed, "Missing page or stale placement")
+        old = active.get(oid)
+        stream = corners.get(oid)
+        if old and old[1] == geometry_id:
+            check(stream is None or stream == old[4], "Conflicting UV revision")
+            stream = old[4]
+        check(stream is not None, "Missing atlas corners")
+        check(previous != lighting or a.atlas_epoch == lighting_epoch, "Stale lighting revision")
+        total += len(cache[page])
+        check(total <= 64 << 20, "Decoded preview budget exceeded")
+        preview = lightmaps.decode_bound(cache[page], binding)
+        check(preview.direct == bool(lights), "Mismatched direct lighting")
+        ready[oid] = (obj, _uv(obj.data, stream), preview)
+        if old:
+            retired.append(old)
+        active[oid] = (page, geometry_id, placed, lighting, stream)
+    used = {item[0] for item in active.values()}
+    check(pages.keys() <= used and len({item[3] for item in active.values()}) <= 1,
+          "Unbound page or inconsistent lighting")
+    check(sum(len(cache[i]) for i in used) + sum(len(v[4]) for v in active.values()) <= 64 << 20,
+          "Atlas cache full")
     with ExitStack() as stack:
-        for oid, binding in bindings.items():
-            check(len(binding) == 56, "Invalid BAB1 length")
-            page, geometry_id, placed, lighting = struct.unpack_from("<4Q", binding, 4)
-            obj = owner(a, oid)
-            check(page in cache and placement(world(obj)) == placed, "Missing page or stale placement")
-            old = active.get(oid)
-            stream = corners.get(oid)
-            if old and old[1] == geometry_id:
-                check(stream is None or stream == old[4], "Conflicting UV revision")
-                stream = old[4]
-            check(stream is not None, "Missing atlas corners")
-            check(previous != lighting or a.atlas_epoch == lighting_epoch, "Stale lighting revision")
-            total += len(cache[page])
-            check(total <= 64 << 20, "Decoded preview budget exceeded")
-            preview = lightmaps.decode_bound(cache[page], binding)
-            check(preview.direct == bool(lights), "Mismatched direct lighting")
-            resources = _atlas_object(stack, obj, stream, preview)
+        for oid, (obj, uv, preview) in ready.items():
+            resources = _atlas_object(stack, obj, uv, preview)
             staged[oid] = resources[0]
-            if old:
-                retired.append(old)
-            active[oid] = (page, geometry_id, placed, lighting, stream, resources)
-        used = {item[0] for item in active.values()}
-        check(pages.keys() <= used and len({item[3] for item in active.values()}) <= 1,
-              "Unbound page or inconsistent lighting")
-        check(sum(len(cache[i]) for i in used) + sum(len(v[4]) for v in active.values()) <= 64 << 20,
-              "Atlas cache full")
+            active[oid] += (resources,)
         publish(a, "atlas", staged, [row[5][0] for row in retired], revision)
         stack.pop_all()
     a.atlas_lighting = next((v[3] for v in active.values()), None)
