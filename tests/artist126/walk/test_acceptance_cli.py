@@ -79,6 +79,65 @@ class WalkAcceptanceCliTest(unittest.TestCase):
             [f"{case}: {field} invalid or differs from fixture" for case, field in expected],
         )
 
+    def test_reordered_capture_rejects_changed_stair_parts_across_retained_stages(self):
+        data = capture_fixture()
+        data["captures"].reverse()
+        changed = [
+            ("unity", "solo", "stairs/straight/automatic/down", 66),
+            ("unreal", "reopen", "stairs/l_turn/manual/up", 7),
+            ("unreal", "reopen", "stairs/l_turn/manual/down", 7),
+            ("blender", "clean_import", "stairs/spiral/automatic", 8),
+        ]
+        for receiver, stage, case, count in changed:
+            select(data, case, receiver, stage)["owned_count"] = count
+        exit_code, result = self.run_capture(data)
+        self.assertEqual((exit_code, result["status"], result["measurements"]), (1, "failed", []))
+        self.assertEqual(len(result["issues"]), len(changed))
+        for receiver, stage, case, count in changed:
+            prefix = f"{receiver}/{stage}/{case}: owned_count {count}"
+            self.assertTrue(any(issue.startswith(prefix) for issue in result["issues"]), prefix)
+
+    def test_stair_measurements_preserve_distinct_fits_and_unequal_walk_durations(self):
+        data = capture_fixture()
+        for entry in data["captures"]:
+            for row in entry["rows"]:
+                if row["id"].startswith("stairs/spiral/manual"):
+                    row["owned_count"] = 9 if entry["receiver"] == "godot" else 6
+        up = select(data, "stairs/spiral/manual/up", "godot", "reconnect")
+        down = select(data, "stairs/spiral/manual/down", "godot", "reconnect")
+        up.update(ticks=191, physics_step_ns=[12, 13, 14])
+        down.update(ticks=450, physics_step_ns=[40, 30, 20, 10])
+        exit_code, result = self.run_capture(data)
+        self.assertEqual((exit_code, result["status"], result["issues"]), (1, "fixture", []))
+        walks = [
+            (row["case"], row["owned_count"], row["ticks"], row["physics_step_ns"]["sample_count"])
+            for row in result["measurements"]
+            if row["receiver"] == "godot" and row["stage"] == "reconnect"
+            and row["case"].startswith("stairs/spiral/manual/")
+        ]
+        self.assertCountEqual(walks, [
+            (up["id"], 9, 191, 3),
+            (down["id"], 9, 450, 4),
+        ])
+
+    def test_invalid_walk_durations_fail_even_with_valid_timing_samples(self):
+        data = capture_fixture()
+        cases = {
+            "stairs/straight/automatic/down": 1,
+            "stairs/l_turn/manual/up": 71,
+            "stairs/u_turn/automatic/up": 72.0,
+            "stairs/spiral/manual/down": "191",
+        }
+        for case, duration in cases.items():
+            select(data, case, "unreal", "slow")["ticks"] = duration
+        missing = "stairs/spiral/automatic/up"
+        del select(data, missing, "unreal", "slow")["ticks"]
+        exit_code, result = self.run_capture(data)
+        self.assertEqual((exit_code, result["status"], result["measurements"]), (1, "failed", []))
+        for case in [*cases, missing]:
+            prefix = f"unreal/slow/{case}: ticks"
+            self.assertTrue(any(issue.startswith(prefix) for issue in result["issues"]), prefix)
+
     def test_compound_cost_uses_nearest_rank_percentile_and_keeps_the_worst(self):
         data = capture_fixture()
         compound = select(data, "architecture/compound_65", "unreal", "slow")

@@ -178,6 +178,48 @@ project, and keep both mode state readbacks.
   resumed connection and any applicable reopen. Keep unrelated scene
   objects and user-authored native collision in place.
 
+## Stair counts and movement
+
+Within one run use the same stair geometry, transforms, fit inputs, authored
+manual parts, filters and receiver representation for each route and fit.
+Keep the automatic choice and any fallback fixed. The validator compares
+`owned_count` across both directions and all six stages for each receiver,
+route and fit, including Blender metadata across stages. Record the actual
+owned parts after application. Keep changed inputs or representations in a
+separate run with a new ID. Preserve a mismatch in the original run if a
+receiver changes representation unexpectedly. The v1 rows identify the fit
+by case ID. Inspect the raw setup and shape records to verify its identity.
+
+Start with the capsule centre over the first landing and finish over the
+opposite landing. Count a landing visit when the centre crosses onto that
+level surface. Verify each flight in order, from the first to the last
+riser plane on a straight run and between the two radial boundaries on a
+quarter turn. For the spiral the centre stays within the stair width at
+radius at least 1.5 m. Count all simulated ticks from departure through
+arrival, including the ticks containing the crossings.
+
+Use a stationary scene and cap total horizontal centre travel at 2 m/s
+at 60 Hz, including any controller corrections. This allows 1/30 m per
+tick. Inspect the native trace for this cap, the crossings and continuous
+support. If corrections, moving surfaces or other motion violate the cap,
+retain that trace and repeat under the specified conditions.
+
+- Straight has nine 300 mm gaps between ten risers, giving 2700 mm and
+  at least 81 ticks.
+- L and U turns each have two flights of four gaps, giving 2400 mm and
+  at least 72 ticks. A change in heading cannot cancel distance already
+  travelled on a previous flight.
+- Each spiral quarter turn spans at least the chord between the inner
+  endpoints, 1500 mm times the square root of two. Round down to 2121 mm
+  per flight. Three flights give 6363 mm and at least 191 ticks.
+
+The validator rounds the total distance times the tick rate divided by
+speed up to whole ticks. It allows zero extra distance on endpoint and
+intermediate landings, and accepts longer walks and different durations
+in each direction. Timing sample counts and support gaps remain separate
+observations. The totals alone cannot establish the path, speed or support
+history. Review the per-tick records before accepting a live result.
+
 ## Report
 
 Run `py -3 -B tools/artist126/walk/check.py walk-capture.json --revision FULL_SHA --run RUN_ID`.

@@ -38,6 +38,8 @@ def capture_fixture():
             row["evidence"] = f"fixture/{receiver}/{stage}/{row['id']}"
             for key, value in cases(receiver)[row["id"]].items():
                 row[key] = VALUES.get(value, value) if isinstance(value, str) else value
+            if "ticks" in row:
+                row["ticks"] = 240
     return data
 
 
@@ -190,6 +192,74 @@ class WalkGateTest(unittest.TestCase):
         self.assertTrue(any("automatic/up: landing_visits" in issue for issue in issues))
         self.assertTrue(any("blender/solo/stairs/straight/manual: missing or unexpected fields" == issue
                             for issue in issues))
+
+    def test_straight_automatic_descent_cannot_gain_61_parts(self):
+        row = select(self.data, "stairs/straight/automatic/down")
+        row["owned_count"] = 66
+        self.data["captures"].reverse()
+        for entry in self.data["captures"]:
+            entry["rows"].reverse()
+        result = self.result()
+        self.assertEqual((result["status"], result["measurements"]), ("failed", []))
+        self.assertEqual(result["issues"], [
+            "unity/solo/stairs/straight/automatic/down: owned_count 66 differs from "
+            "unity/solo/stairs/straight/automatic/up (5)",
+        ])
+
+    def test_unchanged_fit_counts_survive_every_stage_including_metadata(self):
+        for entry in self.data["captures"]:
+            case = "stairs/u_turn/manual"
+            if entry["receiver"] != "blender":
+                case += "/down"
+            with self.subTest(receiver=entry["receiver"], stage=entry["stage"]):
+                row = select(self.data, case, entry["receiver"], entry["stage"])
+                row["owned_count"] = 9
+                self.assertEqual(self.result()["status"], "failed")
+                row["owned_count"] = 5
+
+    def test_both_directions_changing_together_still_fail_after_reconnect(self):
+        for direction in ("up", "down"):
+            select(self.data, f"stairs/l_turn/automatic/{direction}", "godot", "reconnect")["owned_count"] = 6
+        self.assertEqual(self.result()["status"], "failed")
+
+    def test_distinct_fits_routes_and_receivers_can_have_distinct_counts(self):
+        for entry in self.data["captures"]:
+            for row in entry["rows"]:
+                if not row["id"].startswith("stairs/"):
+                    continue
+                _, stair, fit, *_ = row["id"].split("/")
+                row["owned_count"] = (5 + RECEIVERS.index(entry["receiver"])
+                                      + 4 * (stair == "spiral") + 8 * (fit == "manual"))
+        self.assertEqual(self.result()["status"], "fixture")
+
+    def test_controller_walks_need_enough_ticks_for_each_flight(self):
+        for stair, minimum in (("straight", 81), ("l_turn", 72), ("u_turn", 72), ("spiral", 191)):
+            with self.subTest(stair=stair):
+                up = select(self.data, f"stairs/{stair}/automatic/up")
+                down = select(self.data, f"stairs/{stair}/automatic/down")
+                up["ticks"] = minimum
+                down["ticks"] = minimum + 1
+                self.assertEqual(self.result()["status"], "fixture")
+                for invalid in (1, minimum - 1):
+                    down["ticks"] = invalid
+                    self.assertEqual(self.result()["issues"], [
+                        f"unity/solo/stairs/{stair}/automatic/down: ticks below minimum {minimum}",
+                    ])
+                down["ticks"] = minimum + 1
+
+    def test_missing_or_malformed_walk_counts_and_ticks_fail_cleanly(self):
+        row = select(self.data, "stairs/straight/manual/up")
+        for field in ("owned_count", "ticks"):
+            with self.subTest(field=field):
+                original = row.pop(field)
+                self.assertEqual(self.result()["status"], "failed")
+                for value in (None, True, 5.0, [], {}, 2**64):
+                    row[field] = value
+                    self.assertEqual(self.result()["status"], "failed")
+                row[field] = original
+        metadata = select(self.data, "stairs/straight/manual", "blender")
+        del metadata["owned_count"]
+        self.assertEqual(self.result()["status"], "failed")
 
     def test_stair_clearance_and_compound_shape_count_fail_independently(self):
         stairs = select(self.data, "stairs/l_turn/automatic/up")
