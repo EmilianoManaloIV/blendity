@@ -650,14 +650,20 @@ namespace Blendity.LiveLink
             if (baked && !ValidChart(gm)) return;
             ClearPage(go);
 
-            var mesh = BuildMesh(gm, go.name);
-            bool skinned = Skin(go, j, gm, mesh);
-            if (!skinned)
+            // An ordinary GLB precedes the optional lightmap binding. Do not destroy
+            // a Unity bake before that later message gets its own admission check.
+            bool skinned = false;
+            if (baked || !KeepNativeMesh(id, go, gm))
             {
-                var ownedMesh = StoreMesh(go, 0, mesh);
-                var filter = Unskin(go);
-                filter.sharedMesh = ownedMesh;
-                UnityEditor.PrefabUtility.RecordPrefabInstancePropertyModifications(filter);
+                var mesh = BuildMesh(gm, go.name);
+                skinned = Skin(go, j, gm, mesh);
+                if (!skinned)
+                {
+                    var ownedMesh = StoreMesh(go, 0, mesh);
+                    var filter = Unskin(go);
+                    filter.sharedMesh = ownedMesh;
+                    UnityEditor.PrefabUtility.RecordPrefabInstancePropertyModifications(filter);
+                }
             }
             meshes[id] = gm;
             appliedMeshes[id] = OwnMesh(go);

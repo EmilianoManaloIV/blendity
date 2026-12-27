@@ -945,6 +945,65 @@ namespace Blendity.LiveLink.Tests
                 ",\"topology\":42,\"verts\":6,\"bin\":" + bytes.Length + "}", bytes);
         }
 
+        [TestCase(false)]
+        [TestCase(true)]
+        public void OrdinaryReconnectPreservesNativeChartUntilGeometryChanges(bool renumber)
+        {
+            var applier = new LiveLinkApplier();
+            MakeObject(applier, 71, "Native chart");
+            ApplyMesh(applier, 71);
+            var go = applier.Objects[71];
+            var filter = go.GetComponent<MeshFilter>();
+            var renderer = go.GetComponent<MeshRenderer>();
+            var mesh = filter.sharedMesh;
+            manualMeshPath = AssetDatabase.GetAssetPath(mesh);
+            var maps = LightmapSettings.lightmaps;
+            var page = new Texture2D(2, 2);
+            try
+            {
+                if (renumber)
+                {
+                    var p = mesh.vertices;
+                    (p[1], p[2]) = (p[2], p[1]);
+                    mesh.vertices = p;
+                    mesh.SetTriangles(new[] { 0, 1, 2 }, 0);
+                }
+                var chart = Enumerable.Range(0, 6).Select(i => new Vector2(i / 8f, 1 - i / 8f)).ToArray();
+                mesh.uv2 = chart;
+                var originalUV = mesh.uv;
+                mesh.uv = Enumerable.Repeat(Vector2.one, 6).ToArray();
+                var xyz = mesh.vertices;
+                var indices = mesh.triangles;
+                LightmapSettings.lightmaps = new[] { new LightmapData { lightmapColor = page } };
+                renderer.lightmapIndex = 0;
+                var st = new Vector4(.5f, .5f, .25f, .25f);
+                renderer.lightmapScaleOffset = st;
+
+                var again = new LiveLinkApplier();
+                Apply(again, "{\"t\":\"sync\"}");
+                MakeObject(again, 71, "Native chart");
+                ApplyMesh(again, 71);
+                Apply(again, "{\"t\":\"sync_end\"}");
+                Assert.AreSame(mesh, filter.sharedMesh);
+                Assert.AreSame(page, LightmapSettings.lightmaps[renderer.lightmapIndex].lightmapColor);
+                Assert.AreEqual(st, renderer.lightmapScaleOffset);
+                CollectionAssert.AreEqual(chart, mesh.uv2);
+                CollectionAssert.AreEqual(xyz, mesh.vertices);
+                CollectionAssert.AreEqual(indices, mesh.triangles);
+                CollectionAssert.AreEqual(originalUV, mesh.uv);
+
+                Deform(again, 71, 2f);
+                Assert.AreEqual(3f, mesh.vertices[renumber ? 1 : 2].y);
+                ApplyMesh(again, 71);
+                Assert.IsEmpty(mesh.uv2, "A different surface must not keep the old chart.");
+            }
+            finally
+            {
+                LightmapSettings.lightmaps = maps;
+                Object.DestroyImmediate(page);
+            }
+        }
+
         [Test]
         public void SameNamesAndRemotePathsKeepSeparateAssetsAndLeaveReplacedMeshesAlone()
         {

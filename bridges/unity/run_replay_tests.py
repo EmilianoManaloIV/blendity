@@ -48,6 +48,8 @@ REQUIRED_CASES = {
     'ImportedGroupCannotReplaceAnEditedOrSubstitutedUnityGroup',
     'LargeCompoundReplacesEveryPartAndRetiresAsOneSet',
     'LegacySyncChecksAllOwnersBeforePruningAnySibling',
+    'OrdinaryReconnectPreservesNativeChartUntilGeometryChanges(False)',
+    'OrdinaryReconnectPreservesNativeChartUntilGeometryChanges(True)',
     'PairedDestinationRemovalRequiresLocalDecisionUnlessAutomatic("automatic")',
     'PairedDestinationRemovalRequiresLocalDecisionUnlessAutomatic("protect")',
     'PairedDestinationRemovalRequiresLocalDecisionUnlessAutomatic("two_way")',

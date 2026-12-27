@@ -4,6 +4,7 @@
 // Sphere, Capsule or Mesh Collider. The bridge's children carry a BlendityPart, so a rename or the user's own children
 // and colliders never confuse them (review 380).
 using System.Collections.Generic;
+using System.Linq;
 using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
@@ -22,6 +23,121 @@ namespace Blendity.LiveLink
         readonly Dictionary<long, Dictionary<string, object>> colliderMsgs = new Dictionary<long, Dictionary<string, object>>();
         readonly Dictionary<long, double> colliderStale = new Dictionary<long, double>();  // (a deformed mesh's collider: when it was last deformed)
 
+        // Unity unwrapping can renumber seam vertices. Match ordered triangle corners
+        // within each material, never a bag of positions or the first coincident vertex.
+        static bool AlignNativeOrder(GlbMesh source, Vector3[] vertices, int[][] triangles)
+        {
+            int count = vertices.Length;
+            if (count == 0 || count != source.VertexCount || triangles.Length != source.Submeshes.Count)
+                return false;
+            var toNative = new int[count];
+            var used = new bool[count];
+            int mapped = 0;
+            bool reordered = false;
+            for (int part = 0; part < triangles.Length; ++part)
+            {
+                var incoming = source.Submeshes[part];
+                var native = triangles[part];
+                if (native.Length != incoming.Length || native.Length % 3 != 0) return false;
+                for (int corner = 0; corner < native.Length; ++corner)
+                {
+                    int i = incoming[corner], j = native[corner];
+                    if ((uint)i >= count || (uint)j >= count) return false;
+                    if (toNative[i] != 0)
+                    {
+                        if (toNative[i] != j + 1) return false;
+                        continue;
+                    }
+                    var v = vertices[j];
+                    if (used[j] || v.x != source.Positions[3*i] || v.y != source.Positions[3*i+1] ||
+                        v.z != source.Positions[3*i+2]) return false;
+                    used[j] = true;
+                    toNative[i] = j + 1;
+                    reordered |= i != j;
+                    ++mapped;
+                }
+            }
+            if (mapped != count) return false;
+            if (!reordered) return true;
+
+            // Deformation, normal smoothing and bulk lightmap corners index the
+            // cached GLB by the actual renderer vertex, including after a cold load.
+            T[] Reorder<T>(T[] values, int width)
+            {
+                var output = new T[values.Length];
+                for (int i = 0; i < count; ++i)
+                    System.Array.Copy(values, width*i, output, width*(toNative[i]-1), width);
+                return output;
+            }
+            source.Positions = Reorder(source.Positions, 3);
+            source.Normals = Reorder(source.Normals, 3);
+            source.Uvs = Reorder(source.Uvs, 2);
+            source.VertexOf = Reorder(source.VertexOf, 1);
+            source.NormalGroup = Reorder(source.NormalGroup, 1);
+            for (int i = 0; i < count; ++i) source.NormalGroup[i] = toNative[source.NormalGroup[i]] - 1;
+            source.Submeshes.Clear();
+            source.Submeshes.AddRange(triangles);
+            return true;
+        }
+
+        // The native-chart path can still update UV0 and normals. Apply the same
+        // paired ownership and fingerprint checks as a complete replacement.
+        NativeMesh CheckedMeshSlot(BlendityLink link, int level, Mesh owned)
+        {
+            if (scope == null) return null;
+            var row = ReadMesh(link.MeshAssetGuid(level));
+            if (row == null || row.owner != link.Id || row.level != level || !owned ||
+                !CanUpdate(row, link.gameObject, owned))
+                throw new System.InvalidOperationException("Keeping an edited or unverified Unity mesh.");
+            return row;
+        }
+
+        bool KeepNativeMesh(long id, GameObject go, GlbMesh source)
+        {
+            var renderer = go.GetComponent<MeshRenderer>();
+            var link = go.GetComponent<BlendityLink>();
+            if (!renderer || !link || link.Id != id || link.Kind != "mesh" || !go.transform.IsChildOf(root) ||
+                go.scene != root.gameObject.scene || go.GetComponent<SkinnedMeshRenderer>() ||
+                source.Joints != null || source.Targets.Count != 0) return false;
+            int slot = renderer.lightmapIndex;
+            if (slot < 0 || slot >= 65534) return false;
+            var maps = LightmapSettings.lightmaps;
+            if (slot >= maps.Length || maps[slot] == null || !maps[slot].lightmapColor) return false;
+
+            var mesh = OwnMesh(go);
+            if (!mesh || !mesh.isReadable || mesh.blendShapeCount != 0 ||
+                mesh.vertexCount != source.VertexCount || mesh.subMeshCount != source.Submeshes.Count ||
+                !mesh.HasVertexAttribute(UnityEngine.Rendering.VertexAttribute.TexCoord1)) return false;
+            string path = AssetDatabase.GetAssetPath(mesh);
+            if (!path.StartsWith(MeshFolder + "/", System.StringComparison.Ordinal) ||
+                !path.EndsWith(".asset", System.StringComparison.OrdinalIgnoreCase) ||
+                AssetDatabase.AssetPathToGUID(path) != link.MeshAssetGuid(0) ||
+                AssetDatabase.LoadMainAssetAtPath(path) != mesh) return false;
+
+            var row = CheckedMeshSlot(link, 0, mesh);
+            var triangles = new int[mesh.subMeshCount][];
+            for (int i = 0; i < triangles.Length; ++i)
+            {
+                if (mesh.GetTopology(i) != MeshTopology.Triangles) return false;
+                triangles[i] = mesh.GetTriangles(i);
+            }
+            if (!AlignNativeOrder(source, mesh.vertices, triangles)) return false;
+
+            // Preserve the native buffer and chart. An ordinary message cannot
+            // authorize a lighting override, but UV0 and normals still belong to it.
+            source.LightmapUvs.Clear();
+            var normals = ToVectors(source.Normals);
+            var uv = new Vector2[source.VertexCount];
+            for (int i = 0; i < uv.Length; ++i)
+                uv[i] = new Vector2(source.Uvs[2*i], source.Uvs[2*i+1]);
+            bool updateNormals = !mesh.normals.SequenceEqual(normals);
+            bool updateUV = !mesh.uv.SequenceEqual(uv);
+            if (updateNormals) mesh.normals = normals;
+            if (updateUV) mesh.uv = uv;
+            if (updateNormals || updateUV) PersistChange(row, mesh);
+            return true;
+        }
+
         // The scene's GUID for this slot is the ownership record. A renderer can reference any mesh.
         Mesh StoreMesh(GameObject go, int level, Mesh mesh)
         {
@@ -34,14 +150,7 @@ namespace Blendity.LiveLink
                             path.EndsWith(".asset", System.StringComparison.OrdinalIgnoreCase)
                     ? AssetDatabase.LoadMainAssetAtPath(path) as Mesh
                     : null;
-                NativeMesh row = null;
-                if (scope != null && !string.IsNullOrEmpty(guid))
-                {
-                    row = ReadMesh(guid);
-                    if (row == null || row.owner != link.Id || row.level != level || !owned ||
-                        !CanUpdate(row, go, owned))
-                        throw new System.InvalidOperationException("Keeping an edited or unverified Unity mesh.");
-                }
+                var row = string.IsNullOrEmpty(guid) ? null : CheckedMeshSlot(link, level, owned);
                 if (owned)
                 {
                     // After the base mesh has rendered, CopySerialized can leave Unity drawing

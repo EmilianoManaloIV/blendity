@@ -165,6 +165,8 @@ namespace Blendity.LiveLink.Tests
                     "{" + header + "," + peer + ",'revision126':{'type':'revision126'," + source +
                     ",'object':'42','component':'" + component + "','asset':'" + asset +
                     "','op':'" + op + "','revision':'" + revision + "'}}";
+                string rowKey = journal + "mesh." + nativeGuid;
+                string beforeChart = EditorPrefs.GetString(rowKey);
                 var exact = TwoSubmeshes(true);
                 string head = "'t':'mesh','id':42,'bin':" + exact.Length;
                 Send(Frame("preview", "2", "mesh", "", head), exact);
@@ -175,6 +177,37 @@ namespace Blendity.LiveLink.Tests
                 Assert.AreEqual(new Vector2(.25f, .5f), native.uv2[0]);
                 Send(Frame("preview", "2", "mesh", "", head), exact);
                 Assert.IsNull(type.GetField("previewMaterials", method).GetValue(a));
+                // An ordinary replay with a valid native chart can still write UV0.
+                // Require the paired ownership checks even when retaining the mesh.
+                var mapped = go.GetComponent<MeshRenderer>();
+                var savedMaps = LightmapSettings.lightmaps;
+                int savedIndex = mapped.lightmapIndex;
+                string afterChart = EditorPrefs.GetString(rowKey);
+                var chart = native.uv2;
+                var uv0 = native.uv;
+                var shared = new GameObject("Artist chart user", typeof(MeshFilter));
+                try
+                {
+                    LightmapSettings.lightmaps = new[] { new LightmapData { lightmapColor = Texture2D.whiteTexture } };
+                    mapped.lightmapIndex = 0;
+                    shared.GetComponent<MeshFilter>().sharedMesh = native;
+                    void Ordinary() => Send("{'t':'mesh','id':42,'bin':" + mesh.Length + "}", mesh);
+                    Assert.Throws<InvalidOperationException>(() => Ordinary(), "Shared native chart");
+                    shared.GetComponent<MeshFilter>().sharedMesh = null;
+                    Assert.AreNotEqual(beforeChart, afterChart);
+                    EditorPrefs.SetString(rowKey, beforeChart);
+                    Assert.Throws<InvalidOperationException>(() => Ordinary(), "Stale mesh fingerprint");
+                    CollectionAssert.AreEqual(uv0, native.uv);
+                    CollectionAssert.AreEqual(chart, native.uv2);
+                    Assert.AreEqual(beforeChart, EditorPrefs.GetString(rowKey));
+                }
+                finally
+                {
+                    EditorPrefs.SetString(rowKey, afterChart);
+                    UnityEngine.Object.DestroyImmediate(shared);
+                    mapped.lightmapIndex = savedIndex;
+                    LightmapSettings.lightmaps = savedMaps;
+                }
                 var pixel = new Texture2D(2, 2);
                 var png = pixel.EncodeToPNG();
                 UnityEngine.Object.DestroyImmediate(pixel);
