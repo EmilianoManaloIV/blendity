@@ -148,6 +148,68 @@ public static class Control {
                                 capture_output=True, text=True, timeout=30)
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_only_normal_first_session_saves_the_intact_leaf_before_polling(self):
+        probe = paired.PROBE.read_text(encoding="utf-8")
+        trial = probe[probe.index("static IEnumerator Trial()"):probe.index("[Serializable] class Removal")]
+        self.assertIn("Remove(a, id, proof, p.sameUpdate && id == 71)", trial)
+        self.assertIn("Remove(a, 71, proof, false)", trial)
+        self.assertEqual(trial.count("Save(Cases)"), 1)
+        final_save = trial[trial.index('"Restore/Unlink"'):trial.index("Recovery(a, proof, true)")]
+        self.assertRegex(final_save, r"if \(first\)\s*\{\s*Seed\(a\);[\s\S]*Save\(Cases\);")
+        remove = probe[probe.index("static IEnumerator Remove("):probe.index("static void DestroyLeaf(")]
+        self.assertEqual(remove.count("Save(Cases)"), 1)
+        self.assertRegex(remove, r"if \(!immediate\)\s*\{[^}]*if \(first && id == 71\) Save\(Cases\);")
+        self.assertLess(remove.index("Save(Cases)"), remove.index("previous == a.nextCheck"))
+
+    def test_reload_checks_cleanliness_before_switching_recovery_and_removal(self):
+        probe = paired.PROBE.read_text(encoding="utf-8")
+        reopen = probe[probe.index("OpenScene(Room)"):probe.index("wrong local scene")]
+        self.assertLess(reopen.index("CheckReloadScene(Room)"), reopen.index("OpenScene(Cases)"))
+        self.assertLess(reopen.index("OpenScene(Cases)"), reopen.index("CheckReloadScene(Cases)"))
+        self.assertNotIn("Save(", reopen)
+        recovery = probe[probe.index("Recovery(a, proof, true)"):probe.index('a.Submit("reverse"')]
+        self.assertLess(recovery.index("CheckReloadScene(Cases)"), recovery.index("Recovery(a, proof, false)"))
+        self.assertNotIn("Save(", recovery)
+        remove = probe[probe.index("static IEnumerator Remove("):probe.index("static void DestroyLeaf(")]
+        guard = remove.index("if (!first) CheckReloadScene(Cases)")
+        self.assertLess(remove.index("previous == a.nextCheck"), guard)
+        self.assertLess(guard, remove.index("DestroyLeaf("))
+        self.assertNotIn("CheckReloadScene(", remove[remove.index("DestroyLeaf("):])
+
+    @unittest.skipUnless(shutil.which("pwsh"), "PowerShell with Roslyn required")
+    def test_reopened_scene_rejects_dirty_or_wrong_active_scene(self):
+        probe = paired.PROBE.read_text(encoding="utf-8")
+        check = probe[probe.index("static void Check(bool"):probe.index("static void Write(")]
+        guard = probe[probe.index("static void CheckReloadScene("):probe.index("static void New(")]
+        script = """$ErrorActionPreference = "Stop"
+Add-Type -TypeDefinition @'
+using System;
+public static class Control {
+    static class SceneManager {
+        public static (string path, bool isDirty) active;
+        public static (string path, bool isDirty) GetActiveScene() => active;
+    }
+""" + check + guard + """
+    public static void Run() {
+        foreach (string path in new[] { "Room", "Cases" }) {
+            SceneManager.active = (path, false);
+            CheckReloadScene(path);
+            foreach (var invalid in new[] { (path, true), ("other", false) }) {
+                SceneManager.active = invalid;
+                try { CheckReloadScene(path); }
+                catch (InvalidOperationException) { continue; }
+                throw new Exception("Accepted " + invalid);
+            }
+        }
+    }
+}
+'@
+[Control]::Run()
+"""
+        result = subprocess.run(["pwsh", "-NoProfile", "-NonInteractive", "-Command", script],
+                                capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_probe_gates_reverse_on_completion_and_removes_the_observer_on_exit(self):
         probe = paired.PROBE.read_text(encoding="utf-8")
         self.assertNotIn("ObserveDestruction(", probe)
@@ -294,8 +356,8 @@ class PairedUnityEvidenceTest(unittest.TestCase):
             trial = Path(directory).resolve()
             assets = trial / "room/unity/Assets"
             assets.mkdir(parents=True)
-            for name in ("Room", "Cases"):
-                (assets / (name + ".unity")).write_text(name, encoding="utf-8")
+            (assets / "Room.unity").write_bytes(b"Room")
+            (assets / "Cases.unity").write_bytes(b"  m_IndirectSpecularColor: {r: 0.1, g: 0.2, b: 0.3, a: 1}\n")
             sender = trial / "sender.exe"
             unity = trial / "unity.exe"
             sender.write_bytes(b"offline sender stand-in")
@@ -324,6 +386,13 @@ class PairedUnityEvidenceTest(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, "drift"):
                         paired.verify(trial, sender, unity)
                     (assets / "Room.unity").write_text("Room", encoding="utf-8")
+                    # A single lighting component changed during the redundant reload save.
+                    cases = assets / "Cases.unity"
+                    baseline = cases.read_bytes()
+                    cases.write_bytes(baseline.replace(b"0.1", b"0.2"))
+                    with self.assertRaisesRegex(ValueError, "drift"):
+                        paired.verify(trial, sender, unity)
+                    cases.write_bytes(baseline)
                     (trial / "reload.json").unlink()
                     with self.assertRaises((FileNotFoundError, ValueError)):
                         paired.verify(trial, sender, unity)

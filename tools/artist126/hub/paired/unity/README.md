@@ -65,12 +65,17 @@ A missing receipt, timeout, mismatch or failed process invalidates the trial.
 
 ## Isolating a missed removal (1363)
 
-Run the normal command first. In Cases the probe saves the intact baseline and
+Run the normal command first. In the first session the probe saves the intact Cases baseline and
 waits for a new receiver poll before deleting 71. It waits for another poll
 before 72. Each deletion uses a separate Undo group. The baseline poll and
 the event receipt each have a five second limit within the overall deadline.
 A disconnect, pending decision or invalid inventory ends the trial. Keep the
 failed directory intact. Never set preferences or replay a missing event to resume.
+
+Both modes save the final Cases scene before packaging. Reload uses the saved
+baseline and polls without resaving. A dirty reloaded scene before recovery
+or the planned removal fails the trial. Both scene files must still match the
+first-session hashes byte for byte, including lighting fields.
 
 For a separately reserved comparison, create a new project and remove 71 in
 the same update as its creation and the initial complete inventory. The interrupted

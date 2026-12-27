@@ -100,6 +100,12 @@ namespace Blendity.LiveLink
                 AssetDatabase.SaveAssets();
             }
 
+            static void CheckReloadScene(string path)
+            {
+                var scene = SceneManager.GetActiveScene();
+                Check(scene.path == path && !scene.isDirty, "Expected clean reload of " + path);
+            }
+
             static void New(string path, string pair)
             {
                 Check(!File.Exists(path), "existing scene");
@@ -167,7 +173,9 @@ namespace Blendity.LiveLink
                     offline.Hello();
                     Capture(offline, proof);
                     offline.CloseReceiver();
+                    CheckReloadScene(Room);
                     EditorSceneManager.OpenScene(Cases);
+                    CheckReloadScene(Cases);
                 }
                 Check(EditorPrefs.GetString(SceneKey()) == Pair && !Client.Busy, "wrong local scene");
                 // This listener only reads. Scripted frames enter Apply directly, as in ProjectSyncTests.
@@ -260,7 +268,7 @@ namespace Blendity.LiveLink
                         }
                         else
                         {
-                            if (SceneManager.GetActiveScene().isDirty) Save(Cases);
+                            CheckReloadScene(Cases);
                             Recovery(a, proof, false);
                             var removal = Remove(a, 71, proof, false);
                             while (removal.MoveNext()) yield return null;
@@ -368,7 +376,8 @@ namespace Blendity.LiveLink
                 Debug.Log("baseline " + State());
                 if (!immediate)
                 {
-                    if (id == 71) Save(Cases);
+                    // The reload baseline is already on disk. Resaving can serialize new lighting.
+                    if (first && id == 71) Save(Cases);
                     double previous = a.nextCheck;
                     do
                     {
@@ -377,6 +386,7 @@ namespace Blendity.LiveLink
                             throw new InvalidOperationException("baseline poll failed " + State());
                     } while (previous == a.nextCheck);
                 }
+                if (!first) CheckReloadScene(Cases);
                 Check(Valid() && a.Objects[id] && RecordId(NativeId(a.Objects[id])) == row.instance &&
                     !a.removals.ContainsKey(id) && !EditorPrefs.HasKey(pending) &&
                     row.before == (first ? "0" : "1") && EditorPrefs.GetString(counter, "0") == row.before,
