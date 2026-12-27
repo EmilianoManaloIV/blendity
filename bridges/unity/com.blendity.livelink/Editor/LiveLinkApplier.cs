@@ -665,12 +665,13 @@ namespace Blendity.LiveLink
                     UnityEditor.PrefabUtility.RecordPrefabInstancePropertyModifications(filter);
                 }
             }
+            meshes.TryGetValue(id, out var previousGeometry);
             meshes[id] = gm;
             appliedMeshes[id] = OwnMesh(go);
             if (replace && !skinned) OverridePage(go, appliedMeshes[id], page);
             else if (baked && !skinned) ApplyPage(go, appliedMeshes[id], page);
             topology[id] = j.GetNumber("topology").ToString("R") + "/" + j.GetNumber("verts");
-            AssignMaterials(id);
+            AssignMaterials(id, skinned ? null : previousGeometry);
             ColliderAgain(id);
             MeshSceneChanged(go);
             if (skinned)
@@ -873,7 +874,17 @@ namespace Blendity.LiveLink
             return true;
         }
 
-        void AssignMaterials(long id)
+        // Ordinary and UV2 meshes carry slot indices. Only a material update should
+        // supersede an unchanged bulk binding. Legacy keys and bulk handles are distinct.
+        bool KeepBulkSlot(long id, GlbMesh previousGeometry, int index, int slot, Material current)
+        {
+            return current && previousGeometry != null && index < previousGeometry.Slots.Count &&
+                previousGeometry.Slots[index] == slot && assignments.TryGetValue(id, out var assignment) &&
+                slot >= 0 && slot < assignment.Keys.Length &&
+                instances.TryGetValue(assignment.Keys[slot], out var applied) && applied == current;
+        }
+
+        void AssignMaterials(long id, GlbMesh previousGeometry = null)
         {
             GameObject go;
             int[] keys;
@@ -910,7 +921,10 @@ namespace Blendity.LiveLink
                     (priorMaterials == null || i >= priorMaterials.Length || !priorMaterials[i]) &&
                     BlankLegacySurface(previous))
                     previous = null;
-                Resolve1093(key, previous, ref m);
+                if (KeepBulkSlot(id, previousGeometry, i, slot, previous))
+                    m = previous;
+                else
+                    Resolve1093(key, previous, ref m);
                 mats[i] = m;
                 string f;
                 toon[i] = toonFields.TryGetValue(key, out f) ? f : "";
