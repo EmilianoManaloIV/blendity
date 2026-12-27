@@ -192,8 +192,10 @@ namespace Blendity.LiveLink.Tests
             Bulk(a, "assets", 1, AssetBody(true), Array.Empty<byte>(), partial:true);
             Assert.AreSame(original, renderer.sharedMaterial);
             Apply(a, "{\"t\":\"sync\"}");
+            Apply(a, "{\"t\":\"material\",\"key\":2,\"name\":\"Floor\",\"gltf\":{}}");
             MakeObject(a, 42, "Owner");
             Apply(a, "{\"t\":\"sync_end\"}");
+            Assert.IsTrue(renderer.sharedMaterials[1]);
             Bulk(a, "assets", 2, AssetBody(true), Array.Empty<byte>(), corrupt:true);
             Assert.AreSame(original, renderer.sharedMaterial);
             var identity = renderer.GetComponent<BlendityLink>();
@@ -210,6 +212,10 @@ namespace Blendity.LiveLink.Tests
             Assert.IsNotEmpty(MeshGuid(renderer.GetComponent<MeshFilter>().sharedMesh));
             Assert.AreEqual(.75f, applied.GetFloat(a.Pipeline == "builtin" ? "_Glossiness" : "_Smoothness"), .001f);
             Assert.AreEqual(1, applied.mainTexture.width);
+            // The relay omits legacy materials (slot 0), while production supplies them (slot 1).
+            ApplyMesh(a, 42);
+            Assert.AreSame(applied, renderer.sharedMaterials[0]);
+            Assert.AreSame(applied, renderer.sharedMaterials[1]);
             Bulk(a, "assets", 2, AssetBody(false), Array.Empty<byte>());
             StringAssert.Contains("Stale", Diagnostic(a));
             Bulk(a, "assets", 4, AssetBody(false), Array.Empty<byte>());
@@ -228,6 +234,15 @@ namespace Blendity.LiveLink.Tests
             Bulk(a, "assets", 5, AssetBody(false), Array.Empty<byte>());
             StringAssert.Contains("local", Diagnostic(a));
             Assert.AreSame(local, renderer.sharedMaterial);
+            float priorMetallic = applied.GetFloat("_Metallic");
+            ApplyMesh(a, 42);
+            Assert.AreEqual(priorMetallic, applied.GetFloat("_Metallic"), .001f);
+            Assert.AreSame(local, renderer.sharedMaterials[0]);
+            Assert.AreSame(applied, renderer.sharedMaterials[1]);
+            Apply(a, "{\"t\":\"material\",\"key\":2,\"name\":\"Floor\",\"gltf\":{\"pbrMetallicRoughness\":{\"metallicFactor\":0.7}}}");
+            Assert.AreSame(local, renderer.sharedMaterials[0]);
+            Assert.AreNotSame(applied, renderer.sharedMaterials[1]);
+            Assert.AreEqual(.7f, renderer.sharedMaterials[1].GetFloat("_Metallic"), .001f);
             UnityEngine.Object.DestroyImmediate(local);
         }
 
