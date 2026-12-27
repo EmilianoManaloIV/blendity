@@ -29,6 +29,8 @@ Use only one lighting contribution per lamp on each surface. If a wall doubles i
 
 ### Unity
 
+> **Back up the saved scene before enabling [Override Unity Lightmaps](../../packaging/changes-1.2.5.md).** An incoming Blendity bake, including one sent on reconnect, can detach Unity baked lighting from the whole scene, including unlinked objects. Lighting files stay on disk. Turning the option off stops future overrides but does not restore previous lighting.
+
 Open **Window > Blendity Live Link** and expand the linked GameObject. For Built-in or URP try a scene with no existing bake and a compatible shader. Check the renderer's lightmap assignment, the mesh's second UV channel and **Assets/Blendity Live Link/Lightmaps**. Save the scene. If a directional bake or local assignment blocks transfer, keep it. For HDRP or rejected pages, disconnect, leave one saved scene open under Assets and finish other bakes. Use **Tools > Blendity > Bake Lighting in Scene Copy** with active, readable linked meshes marked Contribute GI. Confirm only if you want to bake the whole copy. Materials stay shared. Check `Assets/BlendityBake-<id>/Lighting.unity` before saving and use Connect to resume. If no meshes qualify, keep lights live. See [Unity bake limits](../../bridges/unity/README.md#bring-in-baked-lighting).
 
 For display evidence, use the Camera component menu **Blendity Capture Display PNG** with a full-frame mono camera. Pick a new filename. Keep the 1920 × 1080 PNG and adjacent `.png.json` together.
