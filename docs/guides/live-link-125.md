@@ -21,7 +21,7 @@ Move the lamp sideways. Check that one lamp moved, then undo in Blendity and che
 
 ## Minutes 4–7 • Bake the room
 
-Select the wall in Blendity. In the Live Link bake details, **Reveal** selects and frames it. With more than 16 objects selected only the active object appears there. **No destination bake worker connected** means you need to run the bake separately. The presets below are manual choices.
+Select the wall in Blendity. In the Live Link bake details, **Reveal** selects and frames it. With more than 16 objects selected only the active object appears there. In Live Link, **Start Bake** replaces the local bake for the entire scene. Choose **Keep Current** to cancel. The presets below are manual choices.
 
 Outside Play, select the wall and floor meshes and enable **Contribute GI**. Open **Window > Lighting**, enable **Baked Global Illumination**, set **Max Lightmap Size** to 1024 (Unity transfer supports up to 2048 × 2048) and choose **Generate Lighting**. If no surfaces qualify, check the mesh flags and remove animation from the test surfaces. Wait for completion. Save the source scene. A source bake exercises the sender even when the destination stays live.
 
