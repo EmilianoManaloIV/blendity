@@ -153,7 +153,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -164,13 +164,8 @@ jobs:
         with:
           python-version: '3.12'
       - name: Package the committed sources and verify both Unity formats and all ZIPs
-        run: |
-          mkdir clean
-          git archive HEAD bridges tools tests/fixtures/livelink_stream.bin | tar -xf - -C clean
-          cd clean
-          python tools/unity_meta.py --check
-          python tools/test_package_bridges.py
-          python tools/package_bridges.py --joined --out dist/bridges
+        shell: bash
+        run: bash packaging/check_bridges.sh
       - uses: actions/upload-artifact@v4
         if: matrix.os == 'ubuntu-latest'
         with:
@@ -273,6 +268,13 @@ jobs:
       BLENDITY_BUILD: ${{ needs.meta.outputs.tag }}
     steps:
       - uses: actions/checkout@v4
+      # Share this Apple Silicon runner with the bridge checks to avoid a second queue.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Package the committed sources and verify both Unity formats and all ZIPs
+        shell: bash
+        run: bash packaging/check_bridges.sh
       - name: Blender's libraries (cached by their pinned commits)
         uses: actions/cache@v4
         with:
