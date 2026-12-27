@@ -24,6 +24,8 @@ namespace Blendity.LiveLink.Tests
         string wavePath;
         Scene testScene;
         Scene originalScene;
+        LightmapData[] originalMaps;
+        LightmapsMode originalMode;
         string scenePath;
         string manualMeshPath;
 
@@ -56,6 +58,10 @@ namespace Blendity.LiveLink.Tests
                 string startup = AssetDatabase.GenerateUniqueAssetPath("Assets/BlendityReplayStartup.unity");
                 Assert.IsTrue(EditorSceneManager.SaveScene(originalScene, startup));
             }
+            // Atlas Undo can leave shared pages installed even after the additive
+            // scratch scene closes and Unity restores the startup mode.
+            originalMaps = LightmapSettings.lightmaps;
+            originalMode = LightmapSettings.lightmapsMode;
             testScene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive);
             if (SceneManager.GetActiveScene() != testScene)
                 SceneManager.SetActiveScene(testScene);
@@ -69,6 +75,12 @@ namespace Blendity.LiveLink.Tests
                 SceneManager.SetActiveScene(originalScene);
             if (testScene.IsValid() && testScene.isLoaded)
                 EditorSceneManager.CloseScene(testScene, true);
+            if (originalMaps != null)
+            {
+                LightmapSettings.lightmapsMode = originalMode;
+                LightmapSettings.lightmaps = originalMaps;
+                originalMaps = null;
+            }
             if (!string.IsNullOrEmpty(scenePath))
                 AssetDatabase.DeleteAsset(scenePath);
             if (!string.IsNullOrEmpty(manualMeshPath))
