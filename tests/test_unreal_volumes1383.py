@@ -215,19 +215,24 @@ class UnrealVolumeProbe(unittest.TestCase):
         self.assertFalse(any(topic == "events" for topic, _ in sampled))
         self.assertTrue(any("did not complete" in data["reason"] for topic, data in sampled if topic == "gaps"))
 
-        targets = [f"target {frame} Pawn X=0" for frame in range(1, 25)]
+        route = (-2000, 0, 0, -2000, 500, -2000, 1000, -2000)
+        targets = [f"target {frame} Pawn X=0 Y={route[(frame-1)//3]} Z=100" for frame in range(1, 25)]
         callbacks = [
             "callback 4 Enter 200 Pawn 43 -1", "callback 5 Stay 200 Pawn 43 -1",
-            "callback 6 Stay 200 Pawn 43 -1", "callback 7 Exit 200 Pawn 43 -1",
+            "callback 6 Stay 200 Pawn 43 -1", "callback 10 Exit 200 Pawn 43 -1",
         ]
+        for row in reversed(callbacks):
+            targets.insert(int(row.split()[1])-1, row)
         for end, is_complete in (("incomplete", False), ("end", True)):
             with self.subTest(end=end):
-                records = outputs("begin 1", "binding 200 43 0 1", *targets, *callbacks, end)
+                records = outputs("begin 1", "binding 200 43 0 1", "alarm 1 1 1 1 1",
+                                  "profile 200 43 trigger alarm 1 {}", *targets, "alarm-end 1", end)
                 events = [data for topic, data in records if topic == "events"]
                 self.assertEqual(events, [{"events": ["Enter", "Stay", "Stay", "Exit"], "observed": is_complete}])
 
     def test_unrelated_binding_target_or_callback_cannot_complete_restored_crossing(self):
-        targets = [f"target {frame} Pawn X=0" for frame in range(1, 25)]
+        route = (-2000, 0, 0, -2000, 500, -2000, 1000, -2000)
+        targets = [f"target {frame} Pawn X=0 Y={route[(frame-1)//3]} Z=100" for frame in range(1, 25)]
         binding = "binding 200 43 0 1"
         callback = "callback 4 Enter 200 Pawn 43 -1"
         cases = {
@@ -237,14 +242,15 @@ class UnrealVolumeProbe(unittest.TestCase):
             "binding remained unavailable": ("binding 200 43 0 0", targets, [callback]),
             "missing target frame": (binding, targets[:-1], [callback]),
             "reordered target frames": (binding, targets[::-1], [callback]),
-            "target changed actors": (binding, [*targets[:-1], "target 24 OtherPawn X=0"], [callback]),
+            "target changed actors": (binding, [*targets[:-1], "target 24 OtherPawn X=0 Y=-2000 Z=100"], [callback]),
             "unrelated callback group": (binding, targets, ["callback 4 Enter 201 Pawn 43 -1"]),
             "unrelated callback target": (binding, targets, ["callback 4 Enter 200 OtherPawn 43 -1"]),
             "unrelated callback profile": (binding, targets, ["callback 4 Enter 200 Pawn 42 -1"]),
         }
         for name, (bound, poses, delegates) in cases.items():
             with self.subTest(name=name):
-                native = ["begin 1", bound, *poses, *delegates, "end"]
+                native = ["begin 1", bound, "alarm 1 1 1 1 1", "profile 200 43 trigger alarm 1 {}",
+                          *poses[:3], *delegates, *poses[3:], "alarm-end 1", "end"]
                 observed = list(HELPERS["observations"]("controls", 8, [
                     line.split() for line in native
                 ]))
@@ -310,13 +316,13 @@ site 22 0 0 0 0 component point
             mapSha256=hashlib.sha256(saved).hexdigest(),
         )))
         (base / "ue_volume.py").write_bytes((PROBES / "ue_volume.py").read_bytes())
-        native = ["step 4 offline 0 0", "owner saved Wall /Game/Wall.Wall 3 2 transform"]
-        native += [
-            f"box saved BlendityLink:{part} 0 -25.125 0 5 5 5 rotation"
-            for part in range(1, 67)
-        ]
+        with patch.object(sys, "path", [str(PROBES.parent), *sys.path]):
+            native = runpy.run_path(str(PROBES.parent/"test_journal.py"))["native_wall"](4)
         manual_id = "a" * 32
-        native.append(f"manual HubLocalBox {manual_id} 12.5 1 transform extent")
+        asset = "SM_Blendity_616ec9a899a4f75ee5ace7e86db5dacf_3.uasset"
+        (project/"Hub").mkdir()
+        (project/"Hub"/asset).write_bytes(b"mesh")
+        (out/asset).write_bytes(b"mesh")
 
         load, new, save = Mock(return_value=True), Mock(return_value=True), Mock(return_value=True)
         loop = Mock()
@@ -352,7 +358,7 @@ site 22 0 0 0 0 component point
         data = observed["data"]
         self.assertEqual((observed["phase"], observed["session"], observed["generation"]), ("offline", "offline", 0))
         self.assertEqual(data["parts"], [str(part) for part in range(1, 67)])
-        self.assertEqual((data["manualId"], data["manualCenterMm"], data["firstXmm"]), (manual_id, 125, -251.25))
+        self.assertEqual((data["manualId"], data["manualCenterMm"], data["firstXmm"]), (manual_id, 125, -5250))
         self.assertEqual(data["savedSha256"], hashlib.sha256(saved).hexdigest())
         self.assertEqual(json.loads((wall / observed["raw"]).read_text(encoding="utf8"))["native"], native)
         self.assertFalse(data["networkConnected"])

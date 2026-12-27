@@ -2,6 +2,7 @@
 // Only included by the headless application entry point.
 #pragma once
 #include "../editor/editor.h"
+#include "mansion_materials.h"
 #include "../editor/ll125/ll125_session.h"
 #include "../editor/ll125/mansion_sender.h"
 #include "../core/net.h"
@@ -187,11 +188,14 @@ inline bool Editor::capture_mansion(const std::string &directory) {
         frozen = live;
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
       }
+      std::string material_text;
       auto state = [&] {
         auto live = observe(link, false);
         live.revision = scene_state();
         live.state = net::sha256(live.revision + bake + std::to_string(anim_.frame) +
                                  "/" + std::to_string(play_time_) + "/" + std::to_string(notice_revision_));
+        material_text = sender_materials(*scene_, link, mansion_reference_id_, live.state);
+        live.state = net::sha256(material_text);
         return live;
       };
       const auto before = state();
@@ -252,6 +256,7 @@ inline bool Editor::capture_mansion(const std::string &directory) {
       sender["seed"] = int64_t(sampling["seed"].number());
       sender["exposure_ev"] = int64_t(observed["exposure_ev"].number());
       sender["view"] = observed["view"].str + "-sRGB";
+      publish(folder / "sender-materials.txt", material_text);
       shot.write("sender", sender);
       auto receiver = shot.wait("receiver", poll);
       verify_images(folder, sender, true);

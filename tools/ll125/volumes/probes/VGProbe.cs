@@ -29,6 +29,7 @@ public static class VGProbe {
   public static bool Connect(int port){
    socket=new TcpClient("127.0.0.1",port);
    stream=new LiveLinkStream();
+   if(Evidence.Enabled&&name=="controls")Evidence.Arm();
    Applier=new LiveLinkApplier();
    Messages=0;
    byte[] hello=Applier.Hello();
@@ -43,7 +44,12 @@ public static class VGProbe {
    var timer=System.Diagnostics.Stopwatch.StartNew();
    while(timer.ElapsedMilliseconds<20){
     var msg=stream.Next();
-    if(msg!=null){Applier.Apply(msg);Messages++;if(Evidence.Enabled)Evidence.Message(msg);continue;}
+    if(msg!=null){
+     if(Evidence.Enabled&&name=="controls")Evidence.CheckListeners();
+     Applier.Apply(msg);Messages++;
+     if(Evidence.Enabled)Evidence.Message(msg);
+     continue;
+    }
     if(!net.DataAvailable)break;
     int n=net.Read(chunk,0,chunk.Length);
     if(n==0)throw new EndOfStreamException();
@@ -86,7 +92,9 @@ public static class VGProbe {
   EditorApplication.update+=Update;
  }
  static void End(int code){
-  SessionState.EraseBool("VGProbe");EditorApplication.update-=Update;L.Disconnect();EditorApplication.Exit(code);
+  SessionState.EraseBool("VGProbe");EditorApplication.update-=Update;L.Disconnect();
+  if(code==0&&name=="controls")Evidence.Finish();
+  EditorApplication.Exit(code);
  }
  static bool Read(string f,out int v){
   v=0;
@@ -478,9 +486,11 @@ public static class VGProbe {
   }
   public static void Message(LiveLinkMessage m){
    frames.Add(m.Type);
+   if(name=="controls"&&(m.Type=="sync"||m.Type=="sync_end"||m.Type=="vg1"))
+    Trace("dispatched "+m.Type+" "+m.Json.GetString("group"));
    if(m.Type=="sync")syncEnd=false;
    if(m.Type=="sync_end")syncEnd=true;
-   if(name=="controls"&&m.Type=="vg1")Bind();
+   if(name=="controls")CheckListeners();
   }
   static void Receipt(){
    var caps=new List<string>();
@@ -491,14 +501,16 @@ public static class VGProbe {
     ",\"syncEnd\":"+Bool(syncEnd)+",\"messages\":"+L.Messages+",\"receiverSession\":"+Str(L.Applier.Session??"")+"}",
     hello+string.Join("\n",frames));
    Require(syncEnd&&frames.Contains("sync"),"missing snapshot");
-   if(tick==1||Phase=="disabledReconnect"||Phase=="reconnected")
+   if(name!="controls"&&(tick==1||Phase=="reconnected"))
     Gap("No complete pre-apply callback window",string.Join("\n",frames));
   }
   public static bool Barrier(){
    if(File.Exists(FileAt("done.txt")))Require(tick==plan.phases.Length+1,"premature done");
    if(!closing)return false;
    if(!L.Eof){L.Pump();return true;}
+   if(name=="controls")Trace("EOF before receiver disconnect");
    L.Disconnect();
+   if(name=="controls")CheckListeners();
    Log("EOF generation "+Generation);
    Publish(FileAt("unity.closed"),Token);
    Generation++;closing=false;state=0;msgs=-1;
@@ -510,8 +522,10 @@ public static class VGProbe {
    L.Applier.Settle();
    Receipt();
    if(Edit)Wall();
-   else if(name=="effects"||Phase=="mansion")Profiles();
-   else Cross();
+   else{
+    if(name=="effects"||Phase=="mansion")Profiles();
+    if(name!="effects")Cross();
+   }
    closing=Phase=="disabled"||Phase=="before";
    Publish(FileAt("unity-"+tick+".ok"),Token);
    tick++;start=EditorApplication.timeSinceStartup;
@@ -609,22 +623,64 @@ public static class VGProbe {
   static readonly List<string> callbacks=new List<string>();
   static BlendityVolumeEffect[] Effects(G group)=>
    (BlendityVolumeEffect[])typeof(G).GetField("effects",hidden).GetValue(group);
+  // These are local binding slots only. The applier indexes them by serialized ID
+  // and is solely responsible for installing profiles, activation and geometry.
+  static readonly Dictionary<string,G> slots=new Dictionary<string,G>();
+  static readonly List<Func<bool>> listeners=new List<Func<bool>>();
+  static readonly VGCallbackAudit siteAudit=new VGCallbackAudit();
+  static readonly StringBuilder window=new StringBuilder();
+  static int cursor;
+  static GameObject crossing;
+  static string target;
+  static bool otherActor;
+  static int siteIndex=-1;
+  static void Trace(string detail){
+   string line=DateTime.UtcNow.ToString("o")+" tick="+tick+" generation="+Generation+" "+detail;
+   window.AppendLine(line);
+   File.AppendAllText(Dir("listener-windows.txt"),line+"\n",utf);
+  }
+  public static void Finish(){
+   CheckListeners();
+   Trace("receiver disconnected");
+   Require(cursor==callbacks.Count,"late callbacks after final crossing");
+  }
+  public static void Arm(){
+   if(Generation==1)Bind();
+   CheckListeners();
+   Trace("armed before receiver construction");
+  }
+  public static void CheckListeners(){
+   Require(listeners.Count==2&&listeners.All(check=>check()),"lost alarm observer");
+  }
   static void Bind(){
-   foreach(var group in Groups()){
-    foreach(var effect in Effects(group)){
-     if(effect.purpose!="trigger"||string.IsNullOrEmpty(effect.key)||group.bindings.Any(b=>b.key==effect.key))continue;
-     var binding=new BlendityVolumeBinding{key=effect.key};
-     void Capture(string kind,GameObject actor){
-      var row=Row(DateTime.UtcNow.ToString("o"),tick.ToString(),group.GroupId,binding.key,kind,actor?actor.name:"<removed>");
-      File.AppendAllText(Dir("callbacks.txt"),row+"\n",utf);
-      callbacks.Add(kind);
-     }
-     binding.enter.AddListener(a=>Capture("Enter",a));
-     binding.stay.AddListener(a=>Capture("Stay",a));
-     binding.exit.AddListener(a=>Capture("Exit",a));
-     binding.cancel.AddListener(a=>Capture("Cancel",a));
-     group.bindings=group.bindings.Concat(new[]{binding}).ToArray();
+   Require(!GameObject.Find(LiveLinkApplier.RootName)&&Groups().Length==0,"expected empty controls scene");
+   var parent=new GameObject(LiveLinkApplier.RootName).transform;
+   foreach(string id in new[]{"101","200"}){
+    var group=new GameObject("Local alarm slot "+id).AddComponent<G>();
+    group.transform.SetParent(parent,false);
+    typeof(G).GetField("groupId",hidden).SetValue(group,id);
+    slots.Add(id,group);
+    var binding=new BlendityVolumeBinding{key="alarm",purpose="trigger"};
+    void Capture(string kind,GameObject actor){
+     var row=A(new[]{DateTime.UtcNow.ToString("o"),tick.ToString(),group.GroupId,binding.key,kind,actor?actor.name:"<removed>"}.Select(Str));
+     File.AppendAllText(Dir("callbacks.txt"),row+"\n",utf);
+     Trace("site="+siteIndex+" "+row);
+     callbacks.Add(kind);
+     if(crossing&&(actor!=crossing||id!=target||siteIndex!=0))otherActor=true;
     }
+    binding.enter.AddListener(a=>Capture("Enter",a));
+    binding.stay.AddListener(a=>Capture("Stay",a));
+    binding.exit.AddListener(a=>Capture("Exit",a));
+    binding.cancel.AddListener(a=>Capture("Cancel",a));
+    group.bindings=new[]{binding};
+    var hooks=new[]{binding.enter,binding.stay,binding.exit,binding.cancel};
+    var field=typeof(BlendityActorEvent).GetField("listeners",hidden);
+    var actions=hooks.Select(h=>((System.Collections.IEnumerable)field.GetValue(h)).Cast<object>().Single()).ToArray();
+    listeners.Add(()=>group&&group.isActiveAndEnabled&&group.transform.parent==parent&&group.GroupId==id&&
+     group.bindings.Length==1&&group.bindings[0]==binding&&binding.key=="alarm"&&binding.purpose=="trigger"&&
+     hooks.SequenceEqual(new[]{binding.enter,binding.stay,binding.exit,binding.cancel})&&hooks.Select((h,i)=>
+      ((System.Collections.IEnumerable)field.GetValue(h)).Cast<object>().Contains(actions[i])).All(ok=>ok));
+    Trace("listener "+id+" instance="+group.GetInstanceID()+" key="+binding.key);
    }
   }
   static void Profiles(){
@@ -649,6 +705,7 @@ public static class VGProbe {
    raw.AppendLine("site "+id+" ray "+origin+" +z 6 count "+hits.Length);
    foreach(var hit in hits)raw.AppendLine("hit "+hit.collider.GetInstanceID()+" "+hit.point.ToString("F7"));
    if(!L.Applier.Objects.TryGetValue(id,out var owner)||!owner){
+    Require(id!=20||name!="controls","missing trigger owner");
     raw.AppendLine("owner missing");return false;
    }
    bool found=false;
@@ -661,22 +718,38 @@ public static class VGProbe {
     if(id==20?c.isTrigger&&part.ColliderId=="1":!c.isTrigger&&(id==22?c is MeshCollider:c is BoxCollider))
      found=true;
    }
+   if(name=="controls"&&id==20){
+    var triggers=hits.Where(h=>h.collider.isTrigger).ToArray();
+    Require(found?triggers.Length==1&&slots["200"].Triggers.Contains(triggers[0].collider):
+     triggers.Length==0&&!owner.GetComponentsInChildren<Collider>().Any(c=>c.enabled&&c.isTrigger),
+     "unexpected or misplaced site trigger");
+   }
    return found;
   }
   static void Cross(){
    var raw=new StringBuilder();
    var current=Groups();
+   bool controls=name=="controls", mansion=controls&&tick==1;
+   target=mansion?"101":"200";
+   if(controls){
+    CheckListeners();
+    Require(current.Single(g=>g.GroupId==target)==slots[target],"replaced alarm group");
+    Trace("crossing start group="+target+" instance="+slots[target].GetInstanceID());
+   }
    bool ready=false;
    foreach(var g in current){
     raw.AppendLine(g.name+" active="+g.Active);
     foreach(var e in Effects(g)){
      var status=g.GetBindingStatus(e.id);
      raw.AppendLine(JsonUtility.ToJson(e)+" "+status);
-     ready|=g.GroupId=="200"&&e.purpose=="trigger"&&status==BlendityVolumeStatus.Ready;
+     if(controls&&e.purpose=="trigger")
+      Require(g==slots[target]&&e.key=="alarm"&&e.id=="43","unexpected trigger mapping");
+     ready|=controls&&g==slots[target]&&e.id=="43"&&e.key=="alarm"&&e.purpose=="trigger"&&status==BlendityVolumeStatus.Ready;
     }
    }
    int first=callbacks.Count;
    var actor=new GameObject("Crossing");
+   crossing=actor;otherActor=false;
    var body=actor.AddComponent<Rigidbody>();body.isKinematic=true;
    actor.AddComponent<SphereCollider>().radius=.05f;
    var old=Physics.simulationMode;
@@ -684,11 +757,18 @@ public static class VGProbe {
    bool[] hit=new bool[3];
    try{
     var advance=typeof(G).GetMethod("AdvanceContacts",hidden);
-    for(int i=0;i<(name=="freight"?2:3);i++){
+    for(int i=0;i<(mansion?1:name=="freight"?2:3);i++){
+     siteIndex=i;
      bool freight=name=="freight";
      var center=new Vector3(i*(freight?10:5),1,freight?10:0);
      Physics.SyncTransforms();
-     if(!freight)hit[i]=Site(20+i,center,raw);
+     if(mansion){
+      Require(ready,"missing mansion alarm");
+      var trigger=slots[target].Triggers.First(c=>c&&c.isTrigger&&c.enabled&&c.gameObject.activeInHierarchy);
+      center=trigger.bounds.center;
+      hit[i]=Physics.OverlapSphere(center,.05f,~0,QueryTriggerInteraction.Collide).Contains(trigger);
+      raw.AppendLine("alarm "+trigger.GetInstanceID()+" "+trigger.bounds);
+     }else if(!freight)hit[i]=Site(20+i,center,raw);
      else{
       var sensor=L.Applier.Objects[9001+i].GetComponentsInChildren<BlendityPart>()
        .Single(p=>p.ColliderId=="2").GeneratedCollider;
@@ -706,17 +786,48 @@ public static class VGProbe {
    }finally{
     Physics.simulationMode=old;actor.SetActive(false);UnityEngine.Object.Destroy(actor);
    }
+   crossing=null;siteIndex=-1;
    var kinds=callbacks.Skip(first).ToArray();
    raw.AppendLine("crossing callbacks "+string.Join(",",kinds));
-   if(name=="controls")Record("toggles","{\"trigger\":"+Bool(hit[0])+",\"primitive\":"+Bool(hit[1])+
+   if(controls&&!mansion)Record("toggles","{\"trigger\":"+Bool(hit[0])+",\"primitive\":"+Bool(hit[1])+
      ",\"mesh\":"+Bool(hit[2])+"}",raw.ToString());
    if(name=="legacy"){
     Record("legacy","{\"traffic\":"+Bool(L.Messages>0&&L.Applier.Objects.Count>0)+
      ",\"vgFrames\":"+frames.Count(f=>f=="vg1")+"}",raw.ToString());
     Gap("No bound legacy actions observer",raw.ToString());
-   }else if(ready)Record("events","{\"events\":"+A(kinds.Select(Str))+",\"observed\":true}",raw.ToString());
-   else Gap("No ready trigger callback for crossing",raw.ToString());
+   }else if(controls){
+    CheckListeners();
+    var prior=callbacks.Skip(cursor).Take(first-cursor).ToArray();
+    var group=slots[target];
+    var audit=mansion?new VGCallbackAudit():siteAudit;
+    bool retired=!group.Active&&group.Triggers.Length==0&&Effects(group).Length==0;
+    bool disabled=Phase=="triggerOff"||Phase=="disabled"||Phase=="disabledReconnect";
+    bool sync=mansion||Phase=="disabledReconnect";
+    Trace("crossing end ready="+ready+" retired="+retired+" sync="+sync+" prior="+prior.Length);
+    raw.Append(window);
+    string syncData=sync?",\"syncObserved\":true,\"syncEvents\":"+A(prior.Select(Str)):"";
+    string data="{\"events\":"+A(kinds.Select(Str))+",\"observed\":true"+syncData+"}";
+    if(ready)Record("events",data,raw.ToString());
+    else if(disabled&&retired&&audit.Proven&&!hit[0])Record("events",data,raw.ToString());
+    else Gap("No verified alarm listener for crossing",raw.ToString());
+    if(!audit.Accept(disabled,ready,retired,hit[0],otherActor,prior,kinds))
+     Gap("Alarm control or callback sequence failed",raw.ToString());
+    window.Clear();cursor=callbacks.Count;
+   }else Gap("No ready trigger callback for crossing",raw.ToString());
   }
+ }
+}
+
+// A retired group loses its effect. Only a previously demonstrated listener
+// can cover that interval. The restored crossing must independently pass again.
+public sealed class VGCallbackAudit {
+ public bool Proven {get;private set;}
+ public bool Accept(bool disabled,bool ready,bool retired,bool hit,bool foreign,string[] prior,string[] events){
+  if(foreign||prior.Length!=0)return false;
+  if(disabled)return Proven&&retired&&!ready&&!hit&&events.Length==0;
+  if(!ready||retired||!hit||!events.SequenceEqual(new[]{"Enter","Exit"}))return false;
+  Proven=true;
+  return true;
  }
 }
 

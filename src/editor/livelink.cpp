@@ -3609,6 +3609,18 @@ void Link::pause_meshes_for_test(bool paused) {
   d_->wcv.notify_all();
 }
 
+int Link::capture_default_slot(uint64_t owner, uint64_t &stamp) const {
+  const auto &object = d_->sent.at(owner);
+  if (!object.active || object.kind != "mesh" || object.materials.size() != 1) return 0;
+  const int key = object.materials.front();
+  const auto &sent = d_->materials.at(key);
+  const auto material = sent.ptr.lock();
+  if (!material || material != default_material() || material->name != sent.name) return 0;
+  // Recompute the same stamp as material_hash without consulting its per-tick cache.
+  stamp = hash_reflect([&](Reflector &r) { material->reflect(r); }) ^ std::hash<std::string>()(material->name);
+  return stamp == sent.hash ? key : 0;
+}
+
 bool Link::capture_meshes_idle() const {
   std::lock_guard<std::mutex> lk(d_->wm);
   return d_->order.empty() && !d_->busy && d_->done.empty() && !d_->pending_surfaces;

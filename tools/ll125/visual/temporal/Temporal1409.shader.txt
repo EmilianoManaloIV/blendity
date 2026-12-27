@@ -1,0 +1,24 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+Shader "Hidden/Blendity/Temporal1409" {
+    SubShader {
+        Pass {
+            ZTest Always ZWrite Off Cull Off
+            CGPROGRAM
+            #pragma target 4.5
+            #pragma editor_sync_compilation
+            #pragma vertex vert_img
+            #pragma fragment frag
+            #include "UnityCG.cginc"
+
+            float _BlendityCaptureSeconds;
+            float _TemporalTags[8];
+            float4 frag(v2f_img input) : SV_Target {
+                uint lane = (uint)input.pos.x;
+                float red = 0.125 + 0.5 * _BlendityCaptureSeconds + lane / 64.0;
+                return float4(red, 1.0 - red, _TemporalTags[lane], 1.0);
+            }
+            ENDCG
+        }
+    }
+    Fallback Off
+}

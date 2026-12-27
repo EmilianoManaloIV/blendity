@@ -41,6 +41,10 @@ public:
 	void Receipt(const blendity_link::Json& J, bool Applied);
 	bool SendEdit(const std::string& JsonLine);
 	const FMeshDescription* ImportedDescription(AActor* Selected);
+	bool ReadRefreshPair(std::string& Out) const;
+	std::string PositionStamp(int64 Id) const;
+	std::string CompoundSource(int64 Id) const;
+	bool CurrentRefreshMesh(int64 Id, UStaticMesh* Mesh) const;
 	void ClearPreviews();
 	bool ResolveMissing126(bool bRestore, FString& Result);
 	void Apply(const blendity_link::Message& M);
@@ -66,6 +70,9 @@ public:
 
 private:
 	friend class FBlendityLinkClient;
+#if WITH_DEV_AUTOMATION_TESTS
+	friend class FBlenditySavedPairTest;
+#endif
 	friend struct FBlendityProjectSync;
 	TSharedPtr<struct FBlendityProjectSync> ProjectSync;
 	std::string InheritedPair;
@@ -134,6 +141,8 @@ private:
 	// The exact body installed by this session. A name or copied actor tag cannot establish ownership.
 	TMap<int64, TWeakObjectPtr<UStaticMesh>> AppliedBodies;
 	TMap<int64, blendity_link::GlbMesh> Meshes;
+	// Only a successful mesh frame in the current sync can authorize a saved refresh.
+	TMap<int64, TWeakObjectPtr<UStaticMesh>> RefreshMeshes;
 	TMap<int64, FString> Topology;
 	struct FDeformation
 	{
