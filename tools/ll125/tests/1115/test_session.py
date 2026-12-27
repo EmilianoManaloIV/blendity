@@ -47,7 +47,7 @@ class Receiver(unittest.TestCase):
         offer = json.loads(line)
         self.assertEqual(offer.pop("ll125"), "1|blender-a|ready|lights=1,transport=1")
         self.assertEqual(offer, json.loads(discovery.hello("Blender")))
-        self.assertEqual(offer["bridge"], "1.2.5")
+        self.assertEqual(offer["bridge"], "1.2.6")
         old = dict(t="mesh", id=7, bin=3)
         wire = stream.Stream()
         wire.feed(json.dumps(old).encode() + b"\nA")

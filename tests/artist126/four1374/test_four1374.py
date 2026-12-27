@@ -73,7 +73,7 @@ class Controls(unittest.IsolatedAsyncioTestCase):
             await t.wait(lambda: True, "late")
 
     async def test_held_binary_and_peer_loss(self):
-        hello = b'{"t":"client","app":"Unity 1","bridge":"1.2.5"}\n'
+        hello = b'{"t":"client","app":"Unity 1","bridge":"1.2.6"}\n'
         payload = b'{"t":"mesh","bin":4}\n\x00\xff\nA{"t":"sync_end"}\n{"t":"delete","id":12}\n'
         incoming = asyncio.Queue()
         server = await asyncio.start_server(lambda r, w: incoming.put_nowait((r, w)), "127.0.0.1", 0)
@@ -101,6 +101,22 @@ class Controls(unittest.IsolatedAsyncioTestCase):
             await asyncio.gather(*peer.tasks)
             with self.assertRaises(ValueError):
                 peer.check()
+
+    async def test_candidate_peer_rejects_other_bridge_versions_before_forwarding(self):
+        for version in ("1.2.5", "9.9.9"):
+            with self.subTest(version=version):
+                peer = room.Peer("unity", 0, self.t.log)
+                peer.allowed = 1
+                reader = asyncio.StreamReader()
+                hello = {"t": "client", "app": "Unity 1", "bridge": version}
+                reader.feed_data(json.dumps(hello).encode() + b"\n")
+                writer = Mock()
+                with patch("asyncio.open_connection") as connect:
+                    await peer.handle(reader, writer)
+                connect.assert_not_called()
+                writer.close.assert_called_once()
+                with self.assertRaisesRegex(ValueError, "unexpected candidate bridge version"):
+                    peer.check()
 
     def test_wrong_or_duplicate_deletion(self):
         peer = room.Peer("unity", 0, self.t.log)
@@ -216,7 +232,7 @@ class Controls(unittest.IsolatedAsyncioTestCase):
         async def connect():
             client, writer = await asyncio.open_connection("127.0.0.1", peer.port)
             self.addCleanup(writer.close)
-            writer.write(b'{"t":"client","app":"Unity 2022","bridge":"1.2.5"}\n')
+            writer.write(b'{"t":"client","app":"Unity 2022","bridge":"1.2.6"}\n')
             await writer.drain()
             return client, writer
 

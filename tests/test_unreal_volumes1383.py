@@ -41,7 +41,7 @@ class UnrealVolumeProbe(unittest.TestCase):
 
     def hello(self, peer, legacy=False):
         data = dict(
-            t="client", app="Unreal 5.8.0", bridge="1.2.5",
+            t="client", app="Unreal 5.8.0", bridge="1.2.6",
             ac=dict(versions=[2], mode="native", features=["hull", "trigger", "filter"],
                     parts=65535, vertices=64, triangles=124),
             ll125=f"1|{peer}|ready|materials=1,ack=1,assets=1,atlas=1,transport=1",

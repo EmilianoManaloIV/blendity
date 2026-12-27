@@ -38,7 +38,7 @@ int main() {
   auto line = receiver.offer("Unreal 5.8", "unreal-a", lights);
   check(!line.empty() && line.back() == '\n' && line.size() < 512, "bounded discovery");
   auto hello_json = decode(line.substr(0, line.size() - 1));
-  check(hello_json["bridge"].str == "1.2.5" && hello_json["vg"].num == 1 &&
+  check(hello_json["bridge"].str == "1.2.6" && hello_json["vg"].num == 1 &&
         hello_json["ac"]["parts"].num == 65535, "legacy VG1 and AC2 discovery");
   check(hello_json["ll125"].str == "1|unreal-a|ready|lights=1", "only offer installed features");
 

@@ -16,7 +16,7 @@ import package_bridges
 import unity_meta
 
 
-VERSION = "1.2.5"  # Bridge release, independent of the application VERSION.
+VERSION = "1.2.6"  # Bridge release, independent of the application VERSION.
 ROOT = Path(package_bridges.BRIDGES)
 BLENDER = ROOT / "blender/blendity_livelink"
 GODOT = ROOT / "godot/addons/blendity_livelink"
@@ -36,7 +36,9 @@ class BridgePackages(unittest.TestCase):
             self.assertEqual(re.findall(r'^version\s*=\s*"([^"]+)"', path.read_text("utf-8"), re.M), [VERSION], path)
         self.assertIn('"version": ' + str(tuple(map(int, VERSION.split(".")))), (BLENDER / "__init__.py").read_text("utf-8"))
         self.assertEqual(json.loads((UNITY / "package.json").read_bytes())["version"], VERSION)
-        self.assertEqual(json.loads((UNREAL / "BlendityLiveLink.uplugin").read_bytes())["VersionName"], VERSION)
+        unreal = json.loads((UNREAL / "BlendityLiveLink.uplugin").read_bytes())
+        self.assertEqual(unreal["VersionName"], VERSION)
+        self.assertEqual(unreal["Version"], 6)
 
         protocol = UNREAL / "Source/BlendityLiveLink"
         for path, symbol in [(BLENDER / "discovery.py", "BRIDGE_VERSION"),
@@ -136,6 +138,12 @@ class BridgePackages(unittest.TestCase):
                            "unreal/BlendityLiveLink"):
                 shutil.copytree(Path(package_bridges.BRIDGES) / folder, root / folder)
             godot = root / "godot/addons/blendity_livelink"
+            descriptor = godot / "plugin.cfg"
+            original = descriptor.read_bytes()
+            descriptor.write_bytes(original.replace(VERSION.encode(), b"1.2.5"))
+            with self.assertRaisesRegex(SystemExit, "manifest versions"):
+                package_bridges.validate(root, unity_meta, False)
+            descriptor.write_bytes(original)
             for path in (godot / "plugin.cfg", godot / "link_client.gd",
                          root / "unity/com.blendity.livelink/Runtime.meta",
                          root / "blender/blendity_livelink/__init__.py",
