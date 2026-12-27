@@ -7,6 +7,7 @@
 #include "BlendityLinkBulk.h"
 #include "PhysicsEngine/BodySetup.h"
 #include "BlendityColliderSet.h"
+#include "Misc/SecureHash.h"
 #include "UObject/UObjectIterator.h"
 
 #include "Camera/CameraActor.h"
@@ -251,6 +252,7 @@ void FBlendityLinkApplier::ResetFeatures()
 void FBlendityLinkApplier::ClearPreviews()
 {
 	ResetFeatures();
+	RefreshMeshes.Reset();
 	Session = {};
 	OwnerToken.Reset();
 	if (UWorld* W = World.Get())
@@ -290,6 +292,15 @@ AActor* FBlendityLinkApplier::FindByName(const FString& Name) const
 
 void FBlendityLinkApplier::Apply(const blendity_link::Message& M)
 {
+	// Paired finals bypass OnMesh. Retire the prior refresh proof before decode,
+	// but never let a stale or foreign revision revoke a current binding.
+	if (ProjectSync && M.type == "mesh" && M.json.has("revision126") &&
+		!ProjectSync->bFailed && IsCurrent() && blendity_link::project126::unique(M.json))
+	{
+		FBlendityProjectSync::FChange Change;
+		if (ProjectSync->State.read(M.json, GetSession(), Change) && Change.component == "mesh" && Change.op == "final")
+			RefreshMeshes.Remove(Change.id);
+	}
 	if (ProjectSync && ProjectSync->Consume(*this, M)) return;
 	// A scoped revision requires a trusted project/branch binding. Never fall back to a legacy numeric ID.
 	if (M.type == "revision126" || M.json["type"].str == "revision126" ||
@@ -366,6 +377,7 @@ void FBlendityLinkApplier::Apply(const blendity_link::Message& M)
 	{
 		if (Bulk) Bulk->Jobs.clear();
 		ClearVolumePreviews();
+		RefreshMeshes.Reset();
 		LastSet.Reset();
 		bNeedsSync = false;
 		for (const auto& Entry : Objects)
@@ -581,6 +593,7 @@ void FBlendityLinkApplier::Remove(int64 Id, bool bReplacing)
 	Slots.Remove(Id);
 	AppliedMaterials.Remove(Id);
 	AppliedBodies.Remove(Id);
+	RefreshMeshes.Remove(Id);
 	Meshes.Remove(Id);
 	Topology.Remove(Id);
 	Descriptions.Remove(Id);
@@ -734,6 +747,7 @@ void FBlendityLinkApplier::OnMesh(const blendity_link::Json& J, const TArray<uin
 	AStaticMeshActor* A = Cast<AStaticMeshActor>(Alive(Id));
 	if (!A)
 		return;  // (a mesh for an object already gone)
+	RefreshMeshes.Remove(Id);
 	blendity_link::GlbMesh G;
 	if (!blendity_link::read_glb(Bin.GetData(), Bin.Num(), G))
 		return;
@@ -749,6 +763,49 @@ static bool IsLinkBody(UStaticMesh* Mesh, int64 Id)
 {
 	return Mesh && Mesh->HasAnyFlags(RF_Transient) && Mesh->GetOuter() == GetTransientPackage() &&
 		Mesh->GetName().StartsWith(FString::Printf(TEXT("BlendityBody_%lld_Mesh"), Id));
+}
+
+bool FBlendityLinkApplier::ReadRefreshPair(std::string& Out) const
+{
+	Out.clear();
+	if (!ProjectSync) return InheritedPair.empty();
+	const auto& State = ProjectSync->State;
+	// A configured pair alone is insufficient. Only sync126 binds the mode.
+	if (ProjectSync->bFailed || State.mode.empty() || State.pair != InheritedPair ||
+		!blendity_link::project126::valid_pair(State.pair) || State.pair.substr(66) != GetSession()["scene"].str)
+		return false;
+	Out = State.pair;
+	return true;
+}
+
+// Mesh and collision messages may arrive in either order, even across reconnect.
+// A new collider source by itself must not advance the old vertex positions.
+std::string FBlendityLinkApplier::PositionStamp(int64 Id) const
+{
+	const auto* G = Meshes.Find(Id);
+	if (!G || G->positions.empty() || G->positions.size() > MAX_int32 / sizeof(blendity_link::Vec3)) return {};
+	const auto Bytes = static_cast<int32>(G->positions.size() * sizeof(blendity_link::Vec3));
+	const FString Stamp = FMD5::HashBytes(reinterpret_cast<const uint8*>(G->positions.data()), Bytes);
+	return TCHAR_TO_UTF8(*Stamp);
+}
+
+std::string FBlendityLinkApplier::CompoundSource(int64 Id) const
+{
+	const auto* Applied = ColliderMsgs.Find(Id);
+	return Applied && (*Applied)["t"].str == "colliderSet" ? (*Applied)["source"].str : std::string{};
+}
+
+bool FBlendityLinkApplier::CurrentRefreshMesh(int64 Id, UStaticMesh* Mesh) const
+{
+	if (!IsLinkBody(Mesh, Id) || AppliedBodies.FindRef(Id).Get() != Mesh || RefreshMeshes.FindRef(Id).Get() != Mesh ||
+		DirtyMesh.Contains(Id) || DirtyCollision.Contains(Id) || Deforming.Contains(Id)) return false;
+	if (const auto* Set = LastSet.Find(Id))
+	{
+		const auto* Applied = ColliderMsgs.Find(Id);
+		if (!Applied || (*Applied)["t"].str != "colliderSet" || !Mesh->GetBodySetup() ||
+			(*Set)["parts"].size() != size_t(Mesh->GetBodySetup()->AggGeom.GetElementCount())) return false;
+	}
+	return true;
 }
 
 static bool IsLinkPrimitive(const FKShapeElem& Elem)
@@ -845,6 +902,7 @@ bool FBlendityLinkApplier::Rebuild(int64 Id, TSharedPtr<FMeshDescription> Incomi
 		LinkResponses(Component, nullptr);
 		Component->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 		AppliedBodies.Remove(Id);
+		RefreshMeshes.Remove(Id);
 		Component->SetStaticMesh(nullptr);
 		AssignMaterials(Id);
 		return true;
@@ -910,6 +968,9 @@ bool FBlendityLinkApplier::Rebuild(int64 Id, TSharedPtr<FMeshDescription> Incomi
 	Component->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 	Component->SetStaticMesh(Mesh);
 	AppliedBodies.Add(Id, Mesh);
+	// Both ordinary and paired final meshes arrive here. A deferred collision or
+	// LOD rebuild may carry forward refresh eligibility, never establish it.
+	if (Incoming || RefreshMeshes.Contains(Id)) RefreshMeshes.Add(Id, Mesh);
 	LinkCollisionMode(Component, Mesh, Applied);
 	AssignMaterials(Id);
 	return true;
@@ -1211,6 +1272,7 @@ void FBlendityLinkApplier::OnDeform(const blendity_link::Json& J, const TArray<u
 	AStaticMeshActor* A = Cast<AStaticMeshActor>(Alive(Id));
 	blendity_link::GlbMesh* G = Meshes.Find(Id);
 	const FString* Topo = Topology.Find(Id);
+	const bool bCurrent = RefreshMeshes.Remove(Id) > 0;
 	if (!A || !G || G->sections.empty() || !Topo || J["verts"].number() != Bin.Num() / 12.)
 		return;
 	if (*Topo != FString::Printf(TEXT("%.17g/%.17g"), J["topology"].number(0), J["verts"].number(0)))
@@ -1225,6 +1287,7 @@ void FBlendityLinkApplier::OnDeform(const blendity_link::Json& J, const TArray<u
 	A->GetStaticMeshComponent()->SetCollisionEnabled(ECollisionEnabled::NoCollision);  // (first: setting the mesh would ask for its collision)
 	A->GetStaticMeshComponent()->SetStaticMesh(BuildMesh(**Desc, *G, A->GetActorLabel(), false));  // (no CPU copy, no cooking: Settle)
 	Deforming.FindChecked(Id).Time = FPlatformTime::Seconds();
+	if (bCurrent) RefreshMeshes.Add(Id);
 	AssignMaterials(Id);
 }
 

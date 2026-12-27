@@ -39,6 +39,48 @@ def controller(run, engine, walks):
         (folder / "unreal-flat.txt").write_text("-1 1 X=-60 Y=0 Z=0\n-1 2 X=60 Y=0 Z=0\nPASS\n")
 
 
+def native_wall(tick):
+    """Temporary HubObserve-format test rows, never emitted into a capture."""
+    rev = 1 if tick < 3 else 3
+    name = f"SM_Blendity_616ec9a899a4f75ee5ace7e86db5dacf_{rev}"
+    mesh = f"/Game/Hub/{name}.{name}"
+    material = "/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial"
+    stamp = f"v1/hub/asset/wall:{rev}:wall{rev}:{material}:" + str(rev)*32
+    lines = ["step 4 offline 0 0" if tick == 4 else f"step {tick} wall 1 20"]
+    if tick == 1:
+        lines.append(f"copy {mesh} copied. Disconnect previews and save the level to retain the new actor.")
+    if tick == 3:
+        lines.append(f"copy {mesh} refreshed. Save the level to retain the change.")
+    lines.append(f"owner saved Wall {mesh} 3 2 0 0 0 0 0 0 1 1 1")
+    for i in range(66):
+        level, col = divmod(i, 11)
+        y = 100*col - 500 - (25 if not col and tick >= 3 else 0)
+        lines.append(f"box saved BlendityLink:{i+1} 0 {y} {50+100*level} 25 75 75 0 0 0")
+    lines += [f"saved-root {'b'*32} StaticMeshComponent0 10 11 1 66 1 {stamp}",
+              "saved-local 12 1", f"manual HubLocalBox {'a'*32} 12.5 1 0 12.5 0 0 0 0 1 1 1 5 5 5"]
+    return lines
+
+
+def unreal_sample(folder, tick, pid):
+    from probes.ue_volume import wall_data
+    native = native_wall(tick)
+    row = wall_data([line.split() for line in native])
+    package = folder/row["meshPath"]
+    package.write_bytes(package.name.encode())
+    row["meshSha256"] = hashlib.sha256(package.read_bytes()).hexdigest()
+    path = "unreal/Probe_wall.umap"
+    if tick >= 3:
+        (folder/path).write_bytes(b"test map")
+        row.update(savedPath=path, savedSha256=hashlib.sha256(b"test map").hexdigest())
+    if tick == 4:
+        row["networkConnected"] = False
+    raw = f"unreal/{tick}.raw"
+    write(folder/raw, dict(native=native, pid=pid, tick=tick, session=None, state=[],
+                           plan=check.read(folder/"plan.json"),
+                           meshSha256=row["meshSha256"], mapSha256=row.get("savedSha256")))
+    return raw, row
+
+
 def sample(run, engine, case, values):
     phases = journal.PHASES[case]
     baseline = case in ("mixed", "freight")
@@ -84,7 +126,7 @@ def sample(run, engine, case, values):
         if case == "controls" and tick >= 2:
             sites = values["toggles"] + [[False]*3]*2 + [[True]*3]
             data["toggles"] = dict(zip(journal.SITES, sites[tick-2]))
-        if case == "wall":
+        if case == "wall" and engine != "unreal":
             saved = engine + "/save"
             (folder / saved).write_bytes(b"test project")
             data["wall"] = dict(parts=values["parts"], manualId="box", manualManaged=False,
@@ -106,7 +148,10 @@ def sample(run, engine, case, values):
                     installations.append(row)
                 data["cells"] = dict(installations=installations)
         raw = f"{engine}/{tick}.raw"
-        write(folder / raw, data)
+        if engine == "unreal" and case == "wall":
+            raw, data["wall"] = unreal_sample(folder, tick, 2 if offline else 1)
+        else:
+            write(folder / raw, data)
         for topic, payload in data.items():
             row = dict(engine=engine, case=case, phase=phase, session=session, tick=tick,
                        generation=gen, pid=2 if offline else 1, raw=raw, data=payload)

@@ -328,7 +328,7 @@ namespace Blendity.LiveLink
             state.Append(EditorJsonUtility.ToJson(GraphicsSettings.currentRenderPipeline))
                 .Append(shot.projectionMatrix.ToString("R")).Append(shot.worldToCameraMatrix.ToString("R"))
                 .Append(JsonUtility.ToJson(evidence));
-            return evidence.state = Fingerprint(state.ToString());
+            return evidence.state = ObserveMaterials(Fingerprint(state.ToString()));
         }
 
         (int tick, int micros) SaveMansion(string folder, string id)
@@ -340,6 +340,7 @@ namespace Blendity.LiveLink
                 if (camera != shot) return;
                 ++count;
                 observed = ReadClock();
+                CheckRenderMaterials();
             }
             string png = Path.Combine(folder, "receiver.png");
             RenderPipelineManager.beginCameraRendering += AtRender;
@@ -356,6 +357,7 @@ namespace Blendity.LiveLink
                 linear.GetDict("camera").GetString("camera") == shot.name &&
                 controls.GetNumber("exposure_ev", -1) == 0 && controls.GetString("view") == "Standard-sRGB",
                 "unverified render or output");
+            SaveMaterials(folder);
             evidence.capture_id = id;
             using (var stream = new FileStream(Path.Combine(folder, "receiver-state.json"), FileMode.CreateNew))
             using (var writer = new StreamWriter(stream)) writer.Write(JsonUtility.ToJson(evidence));

@@ -200,7 +200,10 @@ def tick(delta):
   if time.monotonic()>deadline:raise TimeoutError()
   next(steps);return
  except StopIteration:pass
- except Exception:(root/'unreal.failure').write_text(traceback.format_exc())
+ except Exception:
+  (root/'unreal.failure').write_text(traceback.format_exc())
+  if supplement and not offline:
+   ue.SystemLibrary.execute_console_command(world,'Blendity.EndHubListeners')
  ue.unregister_slate_post_tick_callback(handle)
  ue.EditorPythonScripting.set_keep_python_script_alive(False)
 handle=ue.register_slate_post_tick_callback(tick)

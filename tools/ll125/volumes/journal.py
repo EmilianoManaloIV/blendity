@@ -7,12 +7,56 @@ from pathlib import Path
 import tempfile
 
 import check
+from probes.ue_volume import wall_data
 from check import exact, require
 from journal_inputs import artifact, Case, Evidence, ERRORS, PHASES, REJOIN, walks
 
 HEADER = ("engine", "revision", "binary", "session", "mode", "source", "bridge")
 SITES = ("trigger", "primitive", "mesh")
 INDEX = "volume-evidence.json"
+
+
+def unreal_wall(case, rows, map_digest):
+    evidence = case.evidence
+    plan = evidence.record(case.folder, "plan.json")
+    for tick, row in enumerate(rows, 1):
+        raw_path = f"unreal/{tick}.raw"
+        key = f"unreal/wall/wall/{tick}"
+        exact(evidence.fields[key][1], f"supplement/wall/{raw_path}", "wall sidecar")
+        raw = evidence.record(case.folder, raw_path)
+        exact(raw["tick"], tick, "wall tick")
+        exact(raw["pid"], case.pids[tick == 4], "wall pid")
+        exact(raw["plan"], plan, "wall plan")
+        exact(raw["mapSha256"], map_digest if tick >= 3 else None, "native map digest")
+        if tick == 4:
+            exact(raw["session"], None, "offline session")
+            exact(raw["state"], [], "offline state")
+        native = raw["native"]
+        require(isinstance(native, list) and native and all(
+            isinstance(line, str) and line.splitlines() == [line] for line in native), "wall records")
+        records = [line.split() for line in native]
+        exact(records[0][:4], ["step", str(tick), "offline" if tick == 4 else "wall",
+                               "0" if tick == 4 else "1"], "wall step")
+        try:
+            parsed = wall_data(records)
+        except RuntimeError as exc:
+            raise ValueError(str(exc)) from exc
+        for key, value in parsed.items():
+            exact(row[key], value, "native wall " + key)
+        package = evidence.read(case.folder, parsed["meshPath"])
+        digest = hashlib.sha256(package).hexdigest()
+        exact(row["meshSha256"], digest, "mesh digest")
+        exact(raw["meshSha256"], digest, "native mesh digest")
+        require(digest != map_digest, "mesh cannot be the saved map")
+        exact(row["savedIdentity"], rows[0]["savedIdentity"], "saved actor or component")
+        if tick <= 3:
+            exact(row["runtimeIds"], rows[0]["runtimeIds"], "live component replacement")
+        if tick in (2, 4):
+            for key in ("mesh", "stamp", "meshSha256"):
+                exact(row[key], rows[tick-2][key], "mesh changed during reconnect or reopen")
+    require(rows[0]["meshSha256"] != rows[2]["meshSha256"], "unchanged mesh package")
+    require(rows[0]["stamp"].split(":")[-1] != rows[2]["stamp"].split(":")[-1],
+            "unchanged mesh payload")
 
 
 def wall(case):
@@ -37,6 +81,9 @@ def wall(case):
     digest = hashlib.sha256(case.evidence.read(case.folder, path)).hexdigest()
     for row in (refresh, offline):
         exact(row["savedSha256"], digest, "saved project")
+    if case.engine == "unreal":
+        exact(path, "unreal/Probe_wall.umap", "saved wall map")
+        unreal_wall(case, rows, digest)
     return dict(parts=reconnect["parts"],
                 manualCentersMm=[int(row["manualCenterMm"]) for row in (before, refresh, offline)])
 

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "LinkStaticAssets.h"
+#include "LinkRefreshIdentity.h"
 
 #include "Components/StaticMeshComponent.h"
 #include "Editor.h"
@@ -24,6 +25,7 @@
 #include "Serialization/MemoryWriter.h"
 #include "Serialization/ObjectAndNameAsStringProxyArchive.h"
 #include "StaticMeshAttributes.h"
+#include "StaticMeshComponentLODInfo.h"
 #include "StaticMeshCompiler.h"
 #include "StaticMeshResources.h"
 #include "UObject/MetaData.h"
@@ -188,6 +190,8 @@ static FString MaterialMismatch(const UStaticMesh& Mesh, const FRequest& R)
 	const FStaticMeshRenderData* Render = Mesh.GetRenderData();
 	if (Mesh.IsCompiling() || !Render)
 		return TEXT("Mesh has no completed render data.");
+	if (Mesh.GetNumLODs() != R.Lods.Num())
+		return FString::Printf(TEXT("Expected %d LODs, mesh reports %d."), R.Lods.Num(), Mesh.GetNumLODs());
 	if (Render->LODResources.Num() != R.Lods.Num() || Mesh.GetNumSourceModels() != R.Lods.Num())
 		return FString::Printf(TEXT("Expected %d authored LODs, found %d source and %d render LODs."),
 			R.Lods.Num(), Mesh.GetNumSourceModels(), Render->LODResources.Num());
@@ -401,6 +405,20 @@ bool MatchesSavedNativeState(UStaticMesh& Mesh)
 	return !Stored.IsEmpty() && Stored.Equals(NativeFingerprint(Mesh));
 }
 
+// Never adopt preexisting package metadata as refresh authority. Remember only
+// bytes we actually wrote during this editor session, including shared revisions.
+static TMap<TWeakObjectPtr<UStaticMesh>, FMD5Hash> Written;
+
+static bool Unchanged(UStaticMesh* Mesh)
+{
+	if (!IsValid(Mesh) || !Mesh->IsAsset() || Mesh->GetPackage()->IsDirty()) return false;
+	const auto* Hash = Written.Find(TWeakObjectPtr<UStaticMesh>(Mesh));
+	FString Filename;
+	return Hash && Hash->IsValid() && MatchesSavedNativeState(*Mesh) &&
+		FPackageName::DoesPackageExist(Mesh->GetPackage()->GetName(), &Filename) &&
+		FMD5Hash::HashFile(*Filename) == *Hash;
+}
+
 UStaticMesh* Save(const FRequest& R, FString& Error)
 {
 	Error.Reset();
@@ -450,7 +468,13 @@ UStaticMesh* Save(const FRequest& R, FString& Error)
 		Package->GetMetaData().SetValue(Mesh, NativeTag, *NativeStamp);
 		FSavePackageArgs Args;
 		Args.TopLevelFlags = RF_Public | RF_Standalone;
-		if (UPackage::SavePackage(Package, Mesh, *Filename, Args)) return Mesh;
+		if (UPackage::SavePackage(Package, Mesh, *Filename, Args))
+		{
+			for (auto It = Written.CreateIterator(); It; ++It)
+				if (!It.Key().IsValid()) It.RemoveCurrent();
+			Written.Add(TWeakObjectPtr<UStaticMesh>(Mesh), FMD5Hash::HashFile(*Filename));
+			return Mesh;
+		}
 		Error = TEXT("Could not save the mesh package. Check folder permissions and free space.");
 	}
 	Mesh->ClearFlags(RF_Public | RF_Standalone);
@@ -482,7 +506,64 @@ bool Bind(UStaticMeshComponent& Target, UStaticMesh& Mesh, FString& Error)
 	return true;
 }
 
-static bool CopySelected(const TArray<FString>& Args, FBlendityLinkApplier& Link, FString& Result)
+struct FOwnerProof
+{
+	FRefreshIdentity Identity;
+	TWeakObjectPtr<UStaticMeshComponent> Component;
+	TWeakObjectPtr<UStaticMesh> Mesh;
+	FTransform Placement;
+};
+
+// Weak native identities deliberately expire on level reload. Copying tags,
+// duplicating an actor or swapping its mesh never grants write authority.
+static TMap<TWeakObjectPtr<AStaticMeshActor>, FOwnerProof> Copies;
+
+static FRefreshIdentity IdentityFor(const FBlendityLinkApplier& Link, int64 Owner, const TArray<FString>& Args)
+{
+	FRefreshIdentity Id;
+	Id.Scene = Link.GetSession()["scene"].str;
+	Id.Owner = Owner;
+	Id.Compound = Link.CompoundSource(Owner);
+	Id.Positions = Link.PositionStamp(Owner);
+	LexTryParseString(Id.Revision, *Args[2]);
+	for (int32 I = 0; I < Args.Num(); ++I)
+	{
+		if (I == 2 || I == 3) continue; // revision and content change together
+		Id.Family += TCHAR_TO_UTF8(*Args[I]);
+		Id.Family += '\0';
+	}
+	return Id;
+}
+
+static bool MatchesCopy(AStaticMeshActor* Actor, AStaticMeshActor* Preview, UWorld* World,
+	const FRefreshIdentity& Next, const FName& OwnerTag, UStaticMesh* Original)
+{
+	if (!IsValid(Actor) || Actor->GetLevel() != World->GetCurrentLevel() ||
+		Actor->GetPackage()->IsDirty() || Actor->ActorHasTag(TEXT("BlendityLiveLink")) ||
+		!Actor->ActorHasTag(OwnerTag) || Actor->IsLockLocation() || Actor->GetAttachParentActor()) return false;
+	int32 Ids = 0;
+	for (const auto& Tag : Actor->Tags)
+		if (Tag.ToString().StartsWith(TEXT("BlendityId:"))) ++Ids;
+	const auto* Proof = Copies.Find(TWeakObjectPtr<AStaticMeshActor>(Actor));
+	auto* Target = Actor->GetStaticMeshComponent();
+	if (Ids != 1 || !Proof || !Proof->Identity.Accepts(Next) || !IsValid(Target) ||
+		Proof->Component.Get() != Target || Actor->GetRootComponent() != Target ||
+		Target->Mobility != EComponentMobility::Static || Target->GetNumOverrideMaterials() ||
+		Target->GetMeshPaintTexture() ||
+		!Actor->GetActorTransform().Equals(Proof->Placement) ||
+		!Preview->GetActorTransform().Equals(Proof->Placement)) return false;
+	for (const auto& LOD : Target->LODData)
+		if (LOD.OverrideVertexColors || LOD.PaintedVertices.Num() || LOD.OverrideMapBuildData ||
+			Target->GetMeshMapBuildData(LOD)) return false;
+	UStaticMesh* Old = Target->GetStaticMesh().Get();
+	if (!Old || Proof->Mesh.Get() != Old || !Unchanged(Old)) return false;
+	const auto* Prior = Old->GetBodySetup();
+	const auto* Body = Original->GetBodySetup();
+	return !Prior || !Prior->AggGeom.GetElementCount() ||
+		(Body && Body->AggGeom.GetElementCount() == Prior->AggGeom.GetElementCount());
+}
+
+static bool CopySelected(const TArray<FString>& Args, FBlendityLinkApplier& Link, FString& Result, bool bRefresh)
 {
 	if (!IsInGameThread() || !GEditor || GEditor->PlayWorld || Args.Num() < 7 ||
 		(Args[4] != TEXT("generate") && Args[4] != TEXT("preserve")) ||
@@ -506,14 +587,35 @@ static bool CopySelected(const TArray<FString>& Args, FBlendityLinkApplier& Link
 	// Snapshot the receiver identity before save/spawn callbacks can change the map.
 	const int64 OwnerId = *FoundId;
 	const FName OwnerTag(*FString::Printf(TEXT("BlendityId:%lld"), OwnerId));
-	for (TActorIterator<AActor> It(World); It; ++It)
+	auto FindOwner = [&]() -> AActor*
 	{
-		if (!It->HasAnyFlags(RF_Transient) && It->ActorHasTag(OwnerTag))
+		AActor* Found = nullptr;
+		for (TActorIterator<AActor> It(World); It; ++It)
 		{
-			Result = FString::Printf(TEXT("Ambiguous owner %lld. A saved actor already has this ID."), OwnerId);
-			return false;
+			if (It->HasAnyFlags(RF_Transient) || !It->ActorHasTag(OwnerTag)) continue;
+			if (Found) return Preview; // ambiguous, never eligible as a durable actor
+			Found = *It;
 		}
+		return Found;
+	};
+	AActor* Found = FindOwner();
+	if (Found == Preview || (Found && !bRefresh))
+	{
+		Result = FString::Printf(TEXT("Ambiguous owner %lld. A saved actor already has this ID."), OwnerId);
+		return false;
 	}
+	auto* Existing = Cast<AStaticMeshActor>(Found);
+	auto Next = IdentityFor(Link, OwnerId, Args);
+	if (!Link.ReadRefreshPair(Next.Pair))
+	{
+		Result = TEXT("Reconnect to the paired project and branch before copying or refreshing.");
+		return false;
+	}
+	auto SameSource = [&]()
+	{
+		std::string Pair;
+		return Link.ReadRefreshPair(Pair) && Next.SameSource(Link.GetSession()["scene"].str, Pair);
+	};
 	UStaticMeshComponent* Source = Preview->GetStaticMeshComponent();
 	UStaticMesh* Original = Source->GetStaticMesh().Get();
 	if (!Original || !Original->GetRenderData() || Args.Num() - 6 != Original->GetStaticMaterials().Num())
@@ -539,8 +641,54 @@ static bool CopySelected(const TArray<FString>& Args, FBlendityLinkApplier& Link
 		Request.Lods.Add(Imported ? Imported : Original->GetMeshDescription(I));
 		Request.ScreenSizes.Add(Original->GetRenderData()->ScreenSize[I].Default);
 	}
+	auto CanRefresh = [&]()
+	{
+		return IsValid(Preview) && Link.Alive(OwnerId) == Preview && IsValid(Original) &&
+			Preview->GetStaticMeshComponent()->GetStaticMesh().Get() == Original &&
+			Link.CurrentRefreshMesh(OwnerId, Original) &&
+			Link.CompoundSource(OwnerId) == Next.Compound && Link.PositionStamp(OwnerId) == Next.Positions &&
+			FindOwner() == Existing && MatchesCopy(Existing, Preview, World, Next, OwnerTag, Original);
+	};
+	auto CanSave = [&]()
+	{
+		if (!Link.CanWrite(Result)) return false;
+		if (SameSource()) return true;
+		Result = TEXT("Project, branch or scene changed. Reconnect before copying or refreshing.");
+		return false;
+	};
+	if (!CanSave()) return false;
+	if (bRefresh && !CanRefresh())
+	{
+		Result = TEXT("Refresh needs the original unchanged saved copy, current preview, same project, branch, scene and asset options, and a newer revision.");
+		return false;
+	}
 	UStaticMesh* Saved = Save(Request, Result);
 	if (!Saved) return false;
+	// Package save can invoke editor callbacks. Recheck both copy and refresh.
+	if (!CanSave()) return false;
+	if (bRefresh)
+	{
+		if (!CanRefresh() || !Unchanged(Saved))
+		{
+			Result = TEXT("Owner or revision changed during save. No actor was updated.");
+			return false;
+		}
+		auto* Component = Existing->GetStaticMeshComponent();
+		FScopedTransaction Refresh(NSLOCTEXT("Blendity", "RefreshMesh", "Refresh saved Blendity mesh"));
+		Component->Modify();
+		if (!Component->SetStaticMesh(Saved))
+		{
+			Refresh.Cancel();
+			Result = TEXT("Could not assign the new mesh revision.");
+			return false;
+		}
+		auto& Proof = Copies.FindChecked(TWeakObjectPtr<AStaticMeshActor>(Existing));
+		Proof.Mesh = Saved;
+		Proof.Identity = Next; // Undo never lowers the accepted revision.
+		Existing->MarkPackageDirty();
+		Result = Saved->GetPathName() + TEXT(" refreshed. Save the level to retain the change.");
+		return true;
+	}
 
 	FScopedTransaction Transaction(NSLOCTEXT("Blendity", "CopyMesh", "Copy Blendity mesh preview"));
 	FActorSpawnParameters Params;
@@ -576,6 +724,11 @@ static bool CopySelected(const TArray<FString>& Args, FBlendityLinkApplier& Link
 	Target->SetVisibility(Source->IsVisible());
 	Actor->SetActorHiddenInGame(Preview->IsHidden());
 	Actor->SetActorLabel(Preview->GetActorLabel() + TEXT(" (Static)"));
+	for (auto It = Copies.CreateIterator(); It; ++It)
+		if (!It.Key().IsValid()) It.RemoveCurrent();
+	if (SameSource() && Link.CurrentRefreshMesh(OwnerId, Original) && Link.Alive(OwnerId) == Preview &&
+		Source->GetStaticMesh().Get() == Original)
+		Copies.Add(TWeakObjectPtr<AStaticMeshActor>(Actor), FOwnerProof{Next, Target, Saved, Actor->GetActorTransform()});
 	Actor->MarkPackageDirty();
 	Result = Saved->GetPathName() + TEXT(" copied. Disconnect previews and save the level to retain the new actor.");
 	return true;
@@ -585,18 +738,24 @@ static TArray<FString> CopyOptions;
 
 static bool CopyAction(FBlendityLinkApplier& Link, FString& Result)
 {
-	return Link.CanWrite(Result) && CopySelected(CopyOptions, Link, Result);
+	return Link.CanWrite(Result) && CopySelected(CopyOptions, Link, Result, false);
 }
 
+static bool RefreshAction(FBlendityLinkApplier& Link, FString& Result)
+{
+	return Link.CanWrite(Result) && CopySelected(CopyOptions, Link, Result, true);
+}
+
+static const bool RegisteredRefresh = FBlendityLinkApplier::RegisterAction(TEXT("Refresh saved mesh"), RefreshAction);
 static const bool RegisteredCopy = FBlendityLinkApplier::RegisterAction(TEXT("Copy selected mesh"), CopyAction);
 
 // Stage arguments only. The receiver owns the connection and level-write checks.
 static FAutoConsoleCommand CopyCommand(TEXT("Blendity.Mesh.Copy"),
-	TEXT("Prepare Copy selected mesh: Folder AssetKey Revision ContentId preserve|generate classic|nanite MaterialPath [...]"),
+	TEXT("Prepare Copy selected mesh or Refresh saved mesh: Folder AssetKey Revision ContentId preserve|generate classic|nanite MaterialPath [...]"),
 	FConsoleCommandWithArgsDelegate::CreateLambda([](const TArray<FString>& Args)
 	{
 		CopyOptions = Args;
-		UE_LOG(LogTemp, Display, TEXT("Select a preview and click Copy selected mesh in Live Link to apply."));
+		UE_LOG(LogTemp, Display, TEXT("Select a preview and choose Copy selected mesh or Refresh saved mesh in Live Link."));
 	}));
 }
 

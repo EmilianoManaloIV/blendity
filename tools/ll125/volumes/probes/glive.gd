@@ -361,6 +361,7 @@ func crossing(state,kind):
 		elif i%3==1: point=Vector3(0,7,0)
 		else: point=Vector3(-1,1,0)
 		actor.set_meta("actor_id",str(400+i))
+		if extra and kind=="freight": extra.begin_trigger(actor)
 		for k in 4:
 			step=i*4+k
 			actor.position=point if k in [1,2] else point+Vector3.UP*50
@@ -377,6 +378,7 @@ func crossing(state,kind):
 					for e in runtime._groups[id].data.effects:
 						if e.fields.has("gain") and abs(e.fields.gain.value-gain)<.0001: win=id
 				winner.append(win)
+		if extra and kind=="freight": extra.end_trigger("300",true)
 	save("godot-crossings.json",samples)
 	state.events=events.duplicate(true)
 	if kind=="festival": state.winners=winner

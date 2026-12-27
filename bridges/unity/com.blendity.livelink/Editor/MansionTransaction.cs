@@ -21,6 +21,7 @@ namespace Blendity.LiveLink
         bool closed;
         int tick;
         public bool Frozen { get; private set; }
+        internal string CaptureId => previousId;
         public string DirectoryName => Path.Combine(root, tick == 0 ? "0" : "66");
         string FileName(string name) => Path.Combine(DirectoryName, name);
         static bool Present(string path) => File.Exists(path) || Directory.Exists(path);
