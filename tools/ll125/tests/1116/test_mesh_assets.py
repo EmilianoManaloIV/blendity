@@ -24,12 +24,16 @@ def fixture(case="valid"):
         accessors.append(dict(bufferView=len(views)-1, componentType=component, count=len(rows), type=kind))
         return len(accessors)-1
 
-    bind = add([np.eye(4).ravel()], "MAT4")
+    rigged = case != "joined"
+    if rigged:
+        bind = add([np.eye(4).ravel()], "MAT4")
     for i, ids in enumerate(([0, 1, 2], [0, 2, 3])):
         pos = [(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)]
         at = dict(POSITION=add([pos[v] for v in ids]), _VERT=add(ids, "SCALAR"),
-                  NORMAL=add([(0, i, 1-i)] * 3), TEXCOORD_0=add([(0, 0)] * 3, "VEC2"),
-                  WEIGHTS_0=add([(1, 0, 0, 0)] * 3, "VEC4"), JOINTS_0=add([(0,)*4]*3, "VEC4", 5125))
+                  NORMAL=add([(0, i, 1-i)] * 3), TEXCOORD_0=add([(0, 0)] * 3, "VEC2"))
+        if rigged:
+            at["WEIGHTS_0"] = add([(1, 0, 0, 0)] * 3, "VEC4")
+            at["JOINTS_0"] = add([(0,)*4]*3, "VEC4", 5125)
         if case != "legacy" and not (i and case == "partial"):
             uv = [[.25, .75], [.25, .25], [.75, .75]]
             if i:
@@ -42,11 +46,16 @@ def fixture(case="valid"):
         indices = [0, 1, 2, 0, 0, 1] if not i else [2, 1, 0]
         if case == "index":
             indices[0] = 3
-        primitives.append(dict(attributes=at, indices=add(indices, "SCALAR", 5125),
-                               targets=[dict(POSITION=add([(1, 0, 0)]*3))], extras=dict(slot=i+2)))
+        primitive = dict(attributes=at, indices=add(indices, "SCALAR", 5125))
+        if rigged:
+            primitive["targets"] = [dict(POSITION=add([(1, 0, 0)]*3))]
+        primitive["extras"] = dict(slot=i+2 if rigged else 0)
+        primitives.append(primitive)
     doc = dict(asset=dict(version="2.0"), buffers=[dict(byteLength=len(binary))],
-               meshes=[dict(primitives=primitives)], skins=[dict(inverseBindMatrices=bind)],
-               accessors=accessors, bufferViews=views)
+               meshes=[dict(primitives=primitives)])
+    if rigged:
+        doc["skins"] = [dict(inverseBindMatrices=bind)]
+    doc.update(accessors=accessors, bufferViews=views)
     data = json.dumps(doc).encode()
     data += b" " * (-len(data) % 4)
     return (struct.pack("<4s4I", b"glTF", 2, 28+len(data)+len(binary), len(data), 0x4E4F534A)
