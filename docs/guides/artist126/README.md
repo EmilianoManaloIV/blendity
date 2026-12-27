@@ -6,7 +6,7 @@ Use a disposable room and destination project copies for this rehearsal. Record 
 
 1. Save and close the source and destination editors. Keep a closed backup of the complete source project, each destination project and their external dependencies. Retain the previous editor and matching bridge packages. Record the original entry scenes and hash the source textures and saved project files.
 2. Make separate working copies. Keep settings, generated files, saved lighting and external resources with their associated scenes. Make sure external references in the working copy resolve to copies or to read-only originals. Open the older version offline first and check the room, existing local edits and material assignments. See [opening and copying projects](../projects.md#start-or-reopen-a-project).
-3. Open the working copy with the candidate. In **Window > Live Link**, use **Preview Bridge Changes** to review the selected destination, versions and paths. If a required dependency or backup is missing, the path points to an original, or a conversion would remove required data such as alpha, cancel or close the prompt. Choose a separate output and a format that preserves the required data before trying again.
+3. Open the working copy with the candidate. Choose your destination under **Window > Live Link > Preview Bridge Changes**. Review the versions and paths. If a required dependency or backup is missing, the path points to an original, or a conversion would remove required data such as alpha, cancel or close the prompt. Choose a separate output and a format that preserves the required data before trying again.
 4. Blender installation targets the detected application. Copying a `.blend` file leaves the extension shared. Use a disposable virtual machine with an isolated Blender installation and user profile for this rehearsal. Otherwise skip Blender installation and mark the route unverified.
 5. In the isolated installer rehearsal, apply only the matching candidate bridge to the disposable destination. Keep unrelated projects closed. Compare the first sync with the copies opened offline, then save and reopen the updated copies. Compare the untouched original file hashes with the baseline. Reopen a fresh copy of the originals offline with the previous version.
 
@@ -47,6 +47,15 @@ Use [the 1.2.5 guide](../live-link-125.md) for baseline fallback steps. Rerun th
 - In the Console, `livelink status` reports sender activity. Use **Compare captures** in Live Link, then **Copy JSON report** or the Console command `livelink compare report`. Check that each slot has an actual capture. An empty queue or successful connection leaves the rendered result unverified.
 - Keep the expected and observed scene revisions, receiver version, renderer, warning, native object and asset details, source hashes and matching source and destination images. At the same camera, exposure and frame size, compare the ceiling pattern and face boundaries against both the reference and a flat control. Inspect the wall and floor, seams and shadows, and repeat after moving the light. Keep only disposable project data in evidence bundles.
 
+### Keep a Unity mesh after an interruption
+
+Open **Window > Blendity Live Link** in Unity with the correct project and scene connected. Leave **Expire after** off while investigating a missing mesh. If enabled, cleanup can permanently delete eligible recovery copies once the displayed period has elapsed. **Recheck unused Unity meshes** runs cleanup and can move eligible meshes into Recovery. Match the object number and level of detail (LOD) before choosing an action.
+
+- **Keep original mesh** leaves the unchanged mesh in place and protects it from future paired writes. This option can appear when Unity cannot confirm that removing the original is safe.
+- If the original is missing, use **Restore mesh** when offered to recover it from the saved copy. If Unity reports a conflict, leave the files in place and check the scene references before trying again.
+
+Keeping a mesh leaves your expiry setting unchanged. To enable expiry, select **Expire after** for the displayed retention period and confirm **Enable**.
+
 ## Cancel and roll back
 
 Cancel unsafe conversions before accepting a replacement. If the operation was interrupted or a package or saved file changed before cancellation, disconnect and close both editors. Keep the failed working copy for diagnosis. Restore a fresh copy of the pre-upgrade project, settings, external dependencies and generated data together, then reopen offline with the previous editor and bridge.
@@ -71,6 +80,6 @@ The following changes are planned for 1.2.6. Confirm each on the frozen revision
 - Live Link aims to show texture and mesh previews while editing and preserve exact final geometry, UVs and assignments. Planned artist controls include per-texture quality overrides, consent for lossy format changes, adaptive performance profiles and automatic baking for incompatible materials by default.
 - New projects are intended to start with Protected Sync for destination deletions. The proposed default retention for unused generated assets in Recovery is seven days. Check the Restore and Unlink paths, and verify shared assets and local modifications before describing cleanup.
 - Hybrid lighting and Smart Automatic bake timing are the planned defaults. Verify each renderer, compatible package, local bake and fallback before listing support.
-- Branch changes are intended to pause Live Link until the artist reviews the differences and chooses to sync. Planned editor changes include Simple and Advanced views, searchable Add Component, Blockout placement for new projects and Adaptive collision updates.
+- Branch changes are intended to pause Live Link until the artist reviews the differences and chooses to sync. Use **Inspector > Add Component > Auto Colliders** to open setup on an eligible mesh. In **Advanced Preview**, saved compounds offer **Collision updates**. Choose **Adaptive**, **Continuous** or **Manual**. For Manual, choose **Regenerate** and then **Apply Pending Parts**.
 
 Confirm exact control labels, defaults, supported versions, renderer routes and performance against matching native, rendered and recovery evidence. Record limitations with their verified fallbacks.
