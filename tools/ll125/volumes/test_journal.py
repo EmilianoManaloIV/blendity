@@ -159,6 +159,26 @@ def sample(run, engine, case, values):
                 print(json.dumps(row), file=stream)
 
 
+class WallCoordinates(unittest.TestCase):
+    def check_tokens(self, *tokens):
+        journal.wall_coordinates(['{"data":{"firstXmm":' + x + '}}' for x in tokens])
+
+    def test_exact_millimetres(self):
+        self.check_tokens("-5000", "-5000.0", "-5250.0", "-5250")
+        self.check_tokens("0.1", "1e-1", "-249.9", "-249.90")
+
+    def test_invalid_witnesses(self):
+        for i, token in [(0, '"-5000"'), (1, "false"), (1, "-5000.0000000000001"),
+                         (2, "-5249.9999999999999"), (3, "-5250.0000000000001"),
+                         (0, "Infinity"), (0, "NaN"), (0, "1e-999999999")]:
+            sample = ["-5000", "-5000", "-5250", "-5250"]
+            sample[i] = token
+            with self.subTest(token=token), self.assertRaises(ValueError):
+                self.check_tokens(*sample)
+        with self.assertRaises(ValueError):
+            self.check_tokens(*(["1e30"] * 4))
+
+
 class Export(unittest.TestCase):
     def test_staged_export_and_reaudit(self):
         with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as tmp:
