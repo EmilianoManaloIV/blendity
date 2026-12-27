@@ -28,7 +28,8 @@ class TestRelay(unittest.IsolatedAsyncioTestCase):
         self.connections = {}
         self.clients = []
         self.sender = await asyncio.start_server(self.send, relay.HOST, 0)
-        self.relay = relay.Relay(self.root / "wire", self.sender.sockets[0].getsockname()[1], "unity")
+        self.relay = relay.Relay(self.root / "wire", self.sender.sockets[0].getsockname()[1], "unity",
+                                 bridge_version=relay.CANDIDATE_BRIDGE)
         self.server = await asyncio.start_server(self.relay.accept, relay.HOST, 0, limit=512)
 
     async def asyncTearDown(self):
@@ -40,7 +41,7 @@ class TestRelay(unittest.IsolatedAsyncioTestCase):
             await writer.wait_closed()
 
     async def send(self, reader, writer):
-        app, peer = relay.offer(await reader.readline())
+        app, peer = relay.offer(await reader.readline(), relay.CANDIDATE_BRIDGE)
         self.connections[peer] = writer
         writer.write(frame(t="hello", protocol="blendity-livelink/1") +
                      frame(t="mesh", bin=3) + b"a\nb" + frame(t="sync_end") +
@@ -125,6 +126,16 @@ class TestRelay(unittest.IsolatedAsyncioTestCase):
         self.connections["x"].write(frame(t="ll125_lights", peer="x", scene="room", session="old"))
         self.assertEqual(await asyncio.wait_for(reader.read(), 3), b"")
         self.assertIn("misrouted", self.relay.error)
+
+    def test_baseline_and_candidate_hellos_are_distinct(self):
+        candidate = hello("Blender 1", "b", {"lights": 1})
+        self.assertEqual(relay.offer(candidate, relay.CANDIDATE_BRIDGE), ("blender", "b"))
+        baseline = candidate.replace(b"1.2.6", b"1.2.5")
+        self.assertEqual(relay.offer(baseline), ("blender", "b"))
+        with self.assertRaisesRegex(ValueError, "wrong client"):
+            relay.offer(candidate)
+        with self.assertRaisesRegex(ValueError, "wrong client"):
+            relay.offer(baseline, relay.CANDIDATE_BRIDGE)
 
     def test_stage(self):
         root = self.root / "scratch"

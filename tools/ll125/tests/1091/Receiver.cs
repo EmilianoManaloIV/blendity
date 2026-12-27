@@ -40,7 +40,7 @@ static class Receiver
         var offer = Parse(Encoding.UTF8.GetString(hello)).Json;
         Check(hello.Length <= 512 && offer.GetString("ll125").Contains("unity_urp=1")
             && offer.GetNumber("vg") == 1 && offer.GetDict("ac") != null
-            && offer.GetString("bridge") == "1.2.5", "bounded backward compatible offer");
+            && offer.GetString("bridge") == "1.2.6", "bounded backward compatible offer");
         Check(r.Receive(Parse("{'t':'sync'}")).Type == "sync", "legacy before announcement");
         string binding = ",'peer':'" + r.Peer + "','scene':'room','session':'s1'";
         string helloLine = "{'t':'ll125','v':1,'ready':true" + binding + "}";

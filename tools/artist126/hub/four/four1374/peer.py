@@ -67,7 +67,7 @@ class Peer:
             hello = json.loads(line)
             require(hello["t"] == "client" and hello["app"].split()[0].lower() == self.name,
                     "wrong native client")
-            require(hello.get("bridge") == "1.2.5", "unexpected bridge protocol version")
+            require(hello.get("bridge") == "1.2.6", "unexpected candidate bridge version")
             self.log("connect", self.name, self.connected, hello["app"], hello.get("bridge"))
             source, upstream = await asyncio.open_connection(HOST, self.upstream, limit=4 << 20)
             upstream.write(line)

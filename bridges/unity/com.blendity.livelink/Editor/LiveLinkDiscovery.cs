@@ -18,7 +18,7 @@ namespace Blendity.LiveLink
     public static class LiveLinkDiscovery
     {
         public const string Protocol = "blendity-livelink/1";
-        public const string BridgeVersion = "1.2.5";
+        public const string BridgeVersion = "1.2.6";
 
         public static string FilePath()
         {

@@ -11,16 +11,19 @@ from verify import APPS, SCENES, label, require, unique
 
 HOST = "127.0.0.1"
 STEPS = "initial changed down isolated up rejoined deleted end".split()
+BASELINE_BRIDGE = "1.2.5"
+CANDIDATE_BRIDGE = "1.2.6"
 
 
 def now():
     return time.time_ns() // 1_000_000
 
 
-def offer(line):
+def offer(line, bridge_version=BASELINE_BRIDGE):
     require(line.endswith(b"\n") and len(line) <= 512, "invalid hello length")
     hello = json.loads(line, object_pairs_hook=unique)
-    require(hello["t"] == "client" and hello["bridge"] == "1.2.5", "wrong client")
+    require(bridge_version in (BASELINE_BRIDGE, CANDIDATE_BRIDGE)
+            and hello["t"] == "client" and hello["bridge"] == bridge_version, "wrong client")
     app = hello["app"].split()[0].lower()
     version, peer, status, features = hello["ll125"].split("|")
     require(app in APPS and version == "1" and status == "ready" and
@@ -29,9 +32,10 @@ def offer(line):
 
 
 class Relay:
-    def __init__(self, folder, port, drop, limit=512 << 20):
+    def __init__(self, folder, port, drop, limit=512 << 20, *, bridge_version=BASELINE_BRIDGE):
         folder.mkdir()
         self.folder, self.port, self.drop = folder, port, drop
+        self.bridge_version = bridge_version
         self.remaining = limit
         self.active = {}
         self.history = {app: [] for app in APPS}
@@ -48,7 +52,7 @@ class Relay:
         app = upstream = None
         try:
             line = await asyncio.wait_for(reader.readline(), 10)
-            name, peer = offer(line)
+            name, peer = offer(line, self.bridge_version)
             history = self.history[name]
             if name in self.active or (history and
                     (name != self.drop or "up" not in self.ms or len(history) != 1)):
@@ -164,7 +168,7 @@ class Relay:
 
 async def run(args):
     require(0 < args.sender < 65536 and args.listen != args.sender, "invalid sender port")
-    relay = Relay(args.output / args.scene, args.sender, args.drop)
+    relay = Relay(args.output / args.scene, args.sender, args.drop, bridge_version=args.bridge_version)
     server = await asyncio.start_server(relay.accept, HOST, args.listen, limit=512)
     try:
         async with server:
@@ -190,4 +194,6 @@ if __name__ == "__main__":
     parser.add_argument("sender", type=int)
     parser.add_argument("--listen", type=int, default=0)
     parser.add_argument("--drop", choices=APPS, default="unity")
+    parser.add_argument("--bridge-version", choices=(BASELINE_BRIDGE, CANDIDATE_BRIDGE),
+                        default=BASELINE_BRIDGE)
     asyncio.run(run(parser.parse_args()))

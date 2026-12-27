@@ -19,7 +19,7 @@
 namespace blendity_link {
 
 constexpr const char *kProtocol = "blendity-livelink/1";
-constexpr const char *kBridgeVersion = "1.2.5";
+constexpr const char *kBridgeVersion = "1.2.6";
 
 /* ------------------------------------------------------------------------------------------------ JSON */
 
