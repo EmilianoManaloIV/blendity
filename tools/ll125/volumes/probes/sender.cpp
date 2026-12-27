@@ -6,19 +6,69 @@
 #include "src/scene/ac123/save.h"
 #include "src/scene/blockout_object.h"
 #include "src/editor/vg124/integration.h"
-#include <thread>
-#include <iostream>
-#include <fstream>
+// BEGIN volume_marker
 #include <chrono>
+#include <cstdio>
+#include <fstream>
+#include <string>
+#include <thread>
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
+
+namespace volume_marker {
+enum class Result { success, transient, failed };
+
+template<class Attempt>
+bool retry_replace(Attempt attempt) {
+    for (int i = 0; i < 50; ++i) {
+        if (i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        const Result result = attempt();
+        if (result != Result::transient) return result == Result::success;
+    }
+    return false;
+}
+
+// One sender per fresh case directory. Keep the old tick readable until commit.
+inline bool publish(const std::string& name, int value) {
+    const std::string temp = name + ".tmp";
+    std::ofstream out(temp);
+    out << value << '\n';
+    out.close();
+    if (!out) return false;
+#ifdef _WIN32
+    return retry_replace([&] {
+        if (MoveFileExA(temp.c_str(), name.c_str(), MOVEFILE_REPLACE_EXISTING))
+            return Result::success;
+        const DWORD error = GetLastError();
+        if (error == ERROR_SHARING_VIOLATION || error == ERROR_LOCK_VIOLATION ||
+            error == ERROR_ACCESS_DENIED) return Result::transient;
+        return Result::failed;
+    });
+#else
+    return std::rename(temp.c_str(), name.c_str()) == 0;
+#endif
+}
+} // namespace volume_marker
+// END volume_marker
+
+#include <iostream>
 namespace v=bl::vg124;
 using namespace bl;
 using namespace std;
 static void require_ok(bool ok,const char *why){if(!ok){cerr<<why<<endl;exit(3);}}
 static bool exists_file(const string& name){return ifstream(name).good();}
-static void put(string name,int n){
- string t=name+".tmp";ofstream(t)<<n<<endl;
- for(int i=0;i<500;i++){if(exists_file(name))remove(name.c_str());if(rename(t.c_str(),name.c_str())==0)return;this_thread::sleep_for(chrono::milliseconds(10));}
- require_ok(rename(t.c_str(),name.c_str())==0,"marker failure");
+static void put(const string& name,int n){
+ if(!volume_marker::publish(name,n)){
+  cerr<<"marker failure "<<name<<" value "<<n<<endl;
+  exit(3);
+ }
 }
 static void mansion(Editor&ed,bool mixed){
  auto&s=ed.scene();ed.select_for_test(0,false);s.clear();
