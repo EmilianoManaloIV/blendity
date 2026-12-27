@@ -579,7 +579,10 @@ namespace Blendity.LiveLink
                     {
                         if (obj && EditorUtility.IsPersistent(obj) && EditorUtility.IsDirty(obj) &&
                             !IsDefaultLeaf(obj))
-                            dirty.Add("dirty persistent " + Describe(obj));
+                        {
+                            string reason = DirtyReason(obj);
+                            if (reason != null) dirty.Add(reason + " " + Describe(obj));
+                        }
                     }
                     catch (Exception error) { dirty.Add("object inspection failed " + error.GetType().Name); }
                 }
@@ -625,13 +628,28 @@ namespace Blendity.LiveLink
                 return report.Length == 0 ? Changed : report;
             }
 
+            static void ObserveUsage(string reason, UnityEngine.Object obj)
+            {
+                // Snapshot in the production call, before the independent replay.
+                string detail = reason;
+                if (obj)
+                {
+                    try { detail += " " + Describe(obj); }
+                    catch (Exception error) { detail += " description failed " + error.GetType().Name; }
+                }
+                if (detail.Length > 512) detail = detail.Substring(0, 509) + "...";
+                Debug.Log("PairRecovery owner=75 phase=" + phase + " guard=Unused " +
+                    (reason == "prior dirty candidate" ? "baseline=" : "decision=") +
+                    detail.Replace('\r', ' ').Replace('\n', ' '));
+            }
+
             static void Recovery(LiveLinkApplier a, Proof proof, bool first)
             {
                 NativeMesh Row(int id) => a.NativeInventory().Single(r => r.owner == id);
                 var row = Row(75);
                 Guard("Retired", () => a.Retired(row), () => Retirement(a, row));
                 Guard("Imported", () => a.Imported(row), () => Import(a, row));
-                Guard("Unused", () => Unused(row), () => Usage(row));
+                Guard("Unused", () => Unused(row, ObserveUsage), () => Usage(row));
                 if (first)
                 {
                     // Stop between durable package write and CommitRecovery, then restart Unity.

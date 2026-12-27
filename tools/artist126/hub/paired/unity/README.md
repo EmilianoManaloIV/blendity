@@ -109,10 +109,21 @@ For owner 75 the first rejected or throwing production guard stops the trial
 in order Retired, Imported, Unused. Only a false result triggers a read-only
 replay of that guard. The replay describes a later observation and can differ
 from the original failure. Never treat it as authorization to continue.
-The dirty-object scan continues past exact MonoScript and Texture2D types
-only with the exact `Library/unity default resources` path and exact
-`HideAndDontSave` flags. Names and instance IDs confer no trust. Every
-other dirty persistent object blocks recovery, even without a file path.
+For Unused, capture all PairRecovery lines from the first decision.
+`baseline=` identifies the first dirty persistent object the earlier
+1417 rule would have stopped on in this run, even if the new check accepts
+it. `decision=` records the reason for an actual false result inside the
+current production check, before `replay=`. A throw also fails the trial.
+Do not infer an earlier trial's exact decision from a later observation.
+
+The original default-resource checks still require exact hidden script
+or texture types. The additional cases are non-editable built-in shaders
+and hidden editor textures at their respective exact Unity paths. The
+EventSystem script requires built-in uGUI 1.0.0 provenance, matching
+main asset and GUID, a clean importer and the pinned 2022.3.22f1 source
+and metadata bytes. A different package copy or editor revision with
+different bytes stays protected. New cases also check loaded dependencies.
+Package dependencies remain part of the normal scan.
 
 After Unused rejects, keep the complete PairRecovery line. Its read-only
 replay lists up to eight findings each for scene/mesh state, loaded links,
