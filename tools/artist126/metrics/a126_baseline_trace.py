@@ -74,7 +74,8 @@ def _edit_summary(stages):
 
     initial = start["revision"]
     final = stages["applied"]["revision"]
-    if final < initial or (not preview and final != initial):
+    can_advance = release and preview
+    if final < initial or (not can_advance and final != initial):
         raise ValueError("invalid final revision")
     final_names = ("release", *FINAL_STAGES) if release else FINAL_STAGES
     if any(stages[name]["revision"] != final for name in final_names):
@@ -108,6 +109,15 @@ def _edit_summary(stages):
     }
 
 
+def check_receiver_epochs(history):
+    """Check one run and destination, ordered by timestamp then epoch."""
+    epoch_seen = 0
+    for _, epoch, *_ in history:
+        if epoch < epoch_seen:
+            raise ValueError("stale receiver epoch")
+        epoch_seen = epoch
+
+
 def _validate_history(groups):
     histories = defaultdict(list)
     steps = ("input", *PREVIEW_STAGES, "release", *FINAL_STAGES)
@@ -119,14 +129,11 @@ def _validate_history(groups):
                     (event["ns"], epoch, edit, order, alias, event["revision"], name)
                 )
     for history in histories.values():
-        epoch_seen = 0
-        displayed = {}
         # Ties use the producer's epoch and edit, then intra-edit stage order.
-        for _, epoch, edit, _, alias, revision, name in sorted(history):
-            if epoch < epoch_seen:
-                raise ValueError("stale receiver epoch")
-            epoch_seen = epoch
-
+        history.sort()
+        check_receiver_epochs(history)
+        displayed = {}
+        for _, epoch, edit, _, alias, revision, name in history:
             preview = name.startswith("preview_")
             current = (revision, epoch, edit, preview)
             previous = displayed.get(alias)
