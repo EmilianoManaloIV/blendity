@@ -187,6 +187,61 @@ def check_quiet(raw, data, identity, sync):
         require(times[1] <= frames[0][0] <= times[2] <= frames[1][0] <= times[3], "sync interval")
 
 
+def check_ac2(payload):
+    from journal_inputs import decode
+    offer = decode(payload.decode("utf8"))
+    ac = offer["ac"]
+    require(offer["t"] == "client" and offer["app"] == "Godot" and len(payload) <= 511,
+            "Godot client")
+    features = ac["features"]
+    require(ac["mode"] == "native" and isinstance(features, list)
+            and all(isinstance(item, str) for item in features) and "trigger" in features,
+            "trigger capability")
+    # wire.cpp tokens() checks these lexemes before binary64 conversion.
+    limits = [ac[k] for k in ("parts", "vertices", "triangles")]
+    if "bytes" in ac:
+        limits.append(ac["bytes"])
+    require(2 in ac["versions"] and all(type(n) is int for n in limits + ac["versions"]),
+            "AC2 integer tokens")
+    require(1 <= ac["parts"] <= 65535 and all(1 <= n <= 65535 for n in ac["versions"])
+            and all(0 <= ac[k] <= 65535 for k in ("vertices", "triangles"))
+            and 256 <= ac.get("bytes", 256) <= 4294967295, "AC2 limits")
+    return offer
+
+
+def trigger_set(wire):
+    from sync_proof import Stream
+    stream = Stream()
+    stream.feed(wire)
+    messages = [message for message, _ in stream.messages()]
+    require(not stream.pending_bytes(), "partial wire")
+    require(not any(m["t"] == "vg1" for m in messages), "legacy VG1")
+    updates = [m for m in messages if m.get("id") == 20 and m["t"] in ("collider", "colliderSet")]
+    # A hello arriving after initial sync can upgrade a legacy removal once.
+    # Never accept a removal after the set or a disabled final state.
+    if len(updates) == 2 and updates[0]["t"] == "collider" and updates[0].get("shape") == "none":
+        updates.pop(0)
+    require(len(updates) == 1 and updates[0]["t"] == "colliderSet"
+            and updates[0]["op"] == "set" and updates[0]["v"] == 2, "owner 20 AC2 set")
+    parts = updates[0]["parts"]
+    require(len(parts) == 1 and parts[0]["part"] == "1" and parts[0]["trigger"] is True
+            and parts[0]["shape"] == "box", "owner 20 trigger")
+
+
+def audit_legacy(evidence, case, raw):
+    original = evidence.read(case.folder.parent / "controls", "godot/1.hello")
+    sent = evidence.read(case.folder, "godot/1.hello")
+    require(check_ac2(original).get("vg") == 1 and original.endswith(b',"vg":1}\n'), "control VG1")
+    offer = check_ac2(sent)
+    require(sent == original.removesuffix(b',"vg":1}\n') + b'}\n' and "vg" not in offer
+            and raw["offer"] == offer, "only VG1 omitted")
+    trigger_set(evidence.read(case.folder, "godot/1.wire"))
+    shapes = [row for row in raw["shapes"] if row["owner"] == "20"]
+    require(len(shapes) == 1 and shapes[0]["area"] is True and shapes[0]["disabled"] is False
+            and shapes[0]["part"] == "1" and shapes[0]["shape"] == "BoxShape3D"
+            and shapes[0]["generated"] is True and shapes[0]["members"] == {}, "applied trigger")
+
+
 def audit_silence(run):
     from journal_inputs import Case, Evidence, PHASES
     # Positive group-200 visits must exercise the same local alarm implementation.
@@ -208,6 +263,7 @@ def audit_silence(run):
                 identity = raw["listenerId"]
             check_quiet(raw, data, identity, tick <= 2)
             if name == "legacy":
+                audit_legacy(evidence, case, raw)
                 legacy = case.get("legacy", 1)
                 require(evidence.fields["godot/legacy/legacy/1"][1] == location, "legacy sidecar")
                 require(legacy["traffic"] is True and legacy["actions"] == [] and
@@ -220,6 +276,54 @@ def audit_silence(run):
 
 
 class Controls(unittest.TestCase):
+    def test_remove_only_volume_offer(self):
+        body = function("open_generation")
+        self.assertNotIn("JSON.stringify(offer)", body)
+        self.assertIn("text.trim_suffix(suffix)", body)
+        self.assertIn("JSON.parse_string(text) != offer", body)
+        self.assertIn("cs.disabled", function("legacy_crossing"))
+        self.assertIn("sensor.overlaps_body(actor)", function("legacy_crossing"))
+
+    def test_integer_offer_survives_legacy_edit(self):
+        # Exercise the literal used by the probe against the bridge offer.
+        import ast
+        gd = PROBES.parents[3] / "bridges/godot/addons/blendity_livelink/link_colliders.gd"
+        declaration = gd.read_text(encoding="utf8").split("const OFFER := ", 1)[1]
+        ac = json.loads(declaration.split("}", 1)[0] + "}")
+        client = dict(t="client", app="Godot", ac=ac, vg=1, caps=["skins"])
+        text = json.dumps(client, sort_keys=True, separators=(",", ":")) + "\n"
+        body = function("open_generation")
+        suffix = ast.literal_eval(body.split("var suffix = ", 1)[1].splitlines()[0])
+        self.assertTrue(text.endswith(suffix))
+        self.assertIn(r'text.trim_suffix(suffix) + "}\n"', body)
+        sent = (text.removesuffix(suffix) + "}\n").encode()
+        del client["vg"]
+        self.assertEqual(check_ac2(sent), client)
+
+    def test_trigger_requires_exact_feature_in_array(self):
+        for features in ("notrigger", ["notrigger"], [True, "trigger"]):
+            ac = dict(mode="native", features=features, versions=[2], parts=1, triangles=0, vertices=0)
+            with self.assertRaisesRegex(ValueError, "trigger capability"):
+                check_ac2(json.dumps(dict(t="client", app="Godot", ac=ac)).encode())
+
+    def test_reject_decimal_ac2_tokens(self):
+        # Shape of the retained d3d9 legacy error, including numerically equal 2.0.
+        ac = dict(mode="native", features=["trigger"], versions=[2], parts=65535,
+                  triangles=124, vertices=64)
+        for name, value in ac.items():
+            if name not in ("versions", "parts", "triangles", "vertices"):
+                continue
+            bad = {**ac, name: [2.0] if name == "versions" else float(value)}
+            payload = json.dumps(dict(t="client", app="Godot", ac=bad)).encode()
+            with self.assertRaisesRegex(ValueError, "AC2 integer tokens"):
+                check_ac2(payload)
+
+    def test_removal_is_not_a_legacy_crossing(self):
+        for payload in (b'{"t":"collider","id":20,"shape":"none"}\n',
+                        b'{"t":"colliderSet","id":20,"op":"remove","v":2}\n'):
+            with self.assertRaisesRegex(ValueError, "owner 20 AC2 set"):
+                trigger_set(payload)
+
     def test_group_free_listener(self):
         self.assertIn('"wall","legacy"', function("watch"))
         self.assertNotIn("set_meta", function("watch"))
