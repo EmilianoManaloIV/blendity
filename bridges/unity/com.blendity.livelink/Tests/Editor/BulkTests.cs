@@ -287,7 +287,11 @@ namespace Blendity.LiveLink.Tests
             var actual = LightmapSettings.lightmaps[renderer.lightmapIndex].lightmapColor;
             Assert.IsTrue(expected && actual);
             Assert.IsTrue(expected == actual);
+#if UNITY_6000_5_OR_NEWER
+            Assert.AreEqual(expected.GetEntityId(), actual.GetEntityId());
+#else
             Assert.AreEqual(expected.GetInstanceID(), actual.GetInstanceID());
+#endif
             Assert.IsTrue(AssetDatabase.TryGetGUIDAndLocalFileIdentifier(expected, out string guid, out long local));
             Assert.IsTrue(AssetDatabase.TryGetGUIDAndLocalFileIdentifier(actual, out string actualGuid, out long actualLocal));
             Assert.AreEqual(guid, actualGuid);
