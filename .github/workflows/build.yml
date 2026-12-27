@@ -5,7 +5,7 @@
 # Since round 492 (ADR 0133) each of them is a last job that passes only when its parts passed:
 #   changes             what the pull request touches: nothing a program, test or check reads -> no build at all
 #   <os>-build          one build, its programs uploaded
-#   <os>-unit, -stress  the unit tests and the quick stress pass, side by side, from that build
+#   <os>-unit, -stress  Windows and Linux run in parallel. macos-build runs both suites on its one runner.
 #   sanitizers-build    the sanitizer test binary, once
 #   sanitizers-shard    the test groups split over machines (tools/dev/test_shards.py holds the table)
 # The four names must stay as they are: branch protection asks for them by name.
@@ -357,21 +357,28 @@ jobs:
     needs: changes
     if: needs.changes.outputs.build == 'true'
     runs-on: macos-15
+    outputs:
+      unit: ${{ steps.unit.outcome }}
+      stress: ${{ steps.stress.outcome }}
     steps:
+      # Keep the build and each artifact consumer in separate clean trees (ADR 0133).
       - uses: actions/checkout@v4
+        with:
+          path: mac-build
       - name: Install ccache
         run: brew install ccache
       - name: Build the pinned collaboration SDK
-        run: |
-          bash packaging/build_collab_sdk.sh "$RUNNER_TEMP/blendity-rtc"
-          echo "BLENDITY_RTC_ROOT=$RUNNER_TEMP/blendity-rtc" >> "$GITHUB_ENV"
+        working-directory: mac-build
+        run: bash packaging/build_collab_sdk.sh "$RUNNER_TEMP/blendity-rtc"
       - uses: actions/cache@v4
         with:
           path: .ccache
-          key: ccache-macos-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('main-{0}', hashFiles('src/**', 'tests/**', 'stress/**', 'extern/**', 'build.sh', 'VERSION')) }}
+          key: ccache-macos-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('main-{0}', hashFiles('mac-build/src/**', 'mac-build/tests/**', 'mac-build/stress/**', 'mac-build/extern/**', 'mac-build/build.sh', 'mac-build/VERSION')) }}
           restore-keys: ccache-macos-main-
       - name: Build
+        working-directory: mac-build
         env:
+          BLENDITY_RTC_ROOT: ${{ runner.temp }}/blendity-rtc
           CXX: ccache clang++
           CC: ccache clang
           CCACHE_DIR: ${{ github.workspace }}/.ccache
@@ -381,36 +388,46 @@ jobs:
           ./build.sh release all
           ccache --show-stats
       - name: Zip app bundle
+        working-directory: mac-build
         run: cd dist/macos && zip -r Blendity-macos.zip Blendity.app
       - uses: actions/upload-artifact@v4
+        id: package
         with:
           name: blendity-macos
+          if-no-files-found: error
           overwrite: true
           path: |
-            dist/macos/Blendity-macos.zip
-            dist/macos/Blendity
-            dist/macos/blendity_stress
-            dist/macos/blendity_tests
-            dist/macos/lib/libdatachannel*.dylib
-            dist/macos/licenses
+            mac-build/dist/macos/Blendity-macos.zip
+            mac-build/dist/macos/Blendity
+            mac-build/dist/macos/blendity_stress
+            mac-build/dist/macos/blendity_tests
+            mac-build/dist/macos/lib/libdatachannel*.dylib
+            mac-build/dist/macos/licenses
       - name: Headless screenshot
+        working-directory: mac-build
         run: ./dist/macos/Blendity --headless-screenshot screenshot-macos.png
       - uses: actions/upload-artifact@v4
         with:
           name: screenshot-macos
           overwrite: true
-          path: screenshot-macos.png
+          path: mac-build/screenshot-macos.png
 
-  macos-unit:
-    needs: macos-build
-    runs-on: macos-15
-    steps:
+      # Explicit status checks let this suite run even if an earlier independent step failed.
       - uses: actions/checkout@v4
+        id: unit_checkout
+        if: "!cancelled() && steps.package.outcome == 'success'"
+        with:
+          path: mac-unit
       - uses: actions/download-artifact@v4
+        id: unit_download
+        if: "!cancelled() && steps.unit_checkout.outcome == 'success'"
         with:
           name: blendity-macos
-          path: dist/macos
+          path: mac-unit/dist/macos
       - name: Unit tests
+        id: unit
+        if: "!cancelled() && steps.unit_download.outcome == 'success'"
+        working-directory: mac-unit
         shell: bash
         # Each failing check also becomes an annotation, readable without signing in. (An artifact keeps no file modes.)
         run: |
@@ -425,17 +442,22 @@ jobs:
             status=1
           fi
           exit $status
-
-  macos-stress:
-    needs: macos-build
-    runs-on: macos-15
-    steps:
+      # Explicit status checks let this suite run even if an earlier independent step failed.
       - uses: actions/checkout@v4
+        id: stress_checkout
+        if: "!cancelled() && steps.package.outcome == 'success'"
+        with:
+          path: mac-stress
       - uses: actions/download-artifact@v4
+        id: stress_download
+        if: "!cancelled() && steps.stress_checkout.outcome == 'success'"
         with:
           name: blendity-macos
-          path: dist/macos
+          path: mac-stress/dist/macos
       - name: Quick stress test
+        id: stress
+        if: "!cancelled() && steps.stress_download.outcome == 'success'"
+        working-directory: mac-stress
         shell: bash
         timeout-minutes: 20
         # 15 minutes at most (it takes about one); where it stopped is shown as annotations.
@@ -451,39 +473,43 @@ jobs:
           fi
           exit $status
       - name: Performance against this runner's baseline (informative)
-        if: always()
+        if: always() && steps.stress_download.outcome == 'success'
+        working-directory: mac-stress
         continue-on-error: true
         shell: bash
         # Round 432 (ADR 0105): the quick stress's tables against stress/results/ci-macOS.md when one is committed (a CI
         # runner isn't the developer's machine: its own baseline); findings as warnings, never a failure yet.
         run: python3 tools/perf_suite.py --compare stress/results/ci/latest.md --baseline stress/results/ci-macOS.md --annotate || true
       - uses: actions/upload-artifact@v4
-        if: always()
+        if: always() && steps.stress_download.outcome == 'success'
         with:
           name: stress-results-macos
           overwrite: true
-          path: stress/results/ci
+          path: mac-stress/stress/results/ci
 
   macos:
     if: always()
-    needs: [changes, macos-build, macos-unit, macos-stress]
+    needs: [changes, macos-build]
     runs-on: ubuntu-latest
     steps:
       - name: Every part passed, or nothing needed building
         env:
           CHANGES: ${{ needs.changes.result }}
           BUILD: ${{ needs.changes.outputs.build }}
-          RESULTS: ${{ join(needs.*.result, ' ') }}
+          PACKAGE_JOB: ${{ needs.macos-build.result }}
+          UNIT: ${{ needs.macos-build.outputs.unit }}
+          STRESS: ${{ needs.macos-build.outputs.stress }}
         run: |
-          echo "changes: $CHANGES, build: $BUILD, parts: $RESULTS"
+          echo "changes: $CHANGES, build: $BUILD, job: $PACKAGE_JOB, unit: $UNIT, stress: $STRESS"
           if [ "$CHANGES" != success ]; then echo "::error::the changes job did not pass"; exit 1; fi
-          for r in $RESULTS; do
-            if [ "$r" = success ]; then continue; fi
-            if [ "$r" = skipped ] && [ "$BUILD" = false ]; then continue; fi
-            echo "::error::a part of this check ended as '$r' (see the jobs it needs)"
+          if [ "$BUILD" = false ] && [ "$PACKAGE_JOB" = skipped ]; then
+            echo "::notice::nothing to build: passed without building"
+            exit 0
+          fi
+          if [ "$BUILD" != true ] || [ "$PACKAGE_JOB" != success ] || [ "$UNIT" != success ] || [ "$STRESS" != success ]; then
+            echo "::error::macOS requires a successful build, unit tests and quick stress"
             exit 1
-          done
-          if [ "$BUILD" = false ]; then echo "::notice::nothing to build: passed without building"; fi
+          fi
 
   # --------------------------------------------------------------------------------------------- Sanitizers
   # Unit tests under AddressSanitizer + UndefinedBehaviorSanitizer: out-of-range indices, use after free and
