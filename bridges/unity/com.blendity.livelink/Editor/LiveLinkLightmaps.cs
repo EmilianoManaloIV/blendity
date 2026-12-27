@@ -482,11 +482,7 @@ namespace Blendity.LiveLink
             if (!link || (!link.BakedPage && !link.BakedMesh)) return;
             DetachSlot(link);
             // Batch global lookups across all objects sharing a page.
-            if (!trimQueued)
-            {
-                trimQueued = true;
-                EditorApplication.delayCall += TrimUnusedPages;
-            }
+            QueueLighting(trim: true);
             if (link.BakedDirectLights != null)
                 foreach (var source in link.BakedDirectLights)
                 {
@@ -507,10 +503,8 @@ namespace Blendity.LiveLink
             MeshSceneChanged(go);
         }
 
-        static bool trimQueued;
         static void TrimUnusedPages()
         {
-            trimQueued = false;
             var maps = LightmapSettings.lightmaps;
             int length = maps.Length;
             if (length == 0 || !appended.ContainsKey(length - 1)) return;
@@ -584,11 +578,7 @@ namespace Blendity.LiveLink
         {
             var renderer = go.GetComponent<MeshRenderer>();
             if (!renderer || !page || Lightmapping.isRunning) return false;
-            if (trimQueued)
-            {
-                EditorApplication.delayCall -= TrimUnusedPages;
-                TrimUnusedPages();
-            }
+            TrimBeforeReplacement(go.scene);
             var maps = LightmapSettings.lightmaps;
             // Do not displace a Unity bake or reinterpret another scene's directional slots.
             int current = renderer.lightmapIndex;
@@ -635,44 +625,123 @@ namespace Blendity.LiveLink
             return true;
         }
 
+        // Unity tears down its LightmapSettings manager between closing and replacing
+        // scenes. Even querying Lightmapping.isRunning in sceneClosed can abort the editor.
+        static readonly HashSet<Scene> pendingLighting = new HashSet<Scene>();
+        static bool lightingQueued, trimPending, activationPending, restoreLoaded, sceneTransition;
+
+        static void QueueLighting(bool trim = false, bool activation = false)
+        {
+            trimPending |= trim;
+            activationPending |= activation;
+            if (lightingQueued) return;
+            lightingQueued = true;
+            EditorApplication.delayCall += FlushLighting;
+        }
+
+        static void ResetLightingOwnership()
+        {
+            appended.Clear();
+            pendingLighting.Clear();
+            trimPending = activationPending = restoreLoaded = false;
+        }
+
+        // Live delivery can clear and replace a page in a single message. Waiting
+        // until after append would strand the old tail inside the atlas. Only
+        // drain an ordinary ClearPage request, never a pending scene transition.
+        static void TrimBeforeReplacement(Scene scene)
+        {
+            if (!trimPending || sceneTransition || restoreLoaded || activationPending ||
+                pendingLighting.Count != 0 || !scene.IsValid() || !scene.isLoaded ||
+                scene != SceneManager.GetActiveScene() || EditorApplication.isPlayingOrWillChangePlaymode ||
+                EditorApplication.isCompiling || EditorApplication.isUpdating ||
+                PrefabStageUtility.GetCurrentPrefabStage() != null || Lightmapping.isRunning ||
+                Lightmapping.lightingDataAsset) return;
+            trimPending = false;
+            TrimUnusedPages();
+        }
+
         [InitializeOnLoadMethod]
         static void WatchBakedScenes()
         {
-            // Activating an additively opened scene can reset the mode after
-            // sceneOpened restored the pages. Only correct an entirely owned atlas.
-            EditorSceneManager.activeSceneChangedInEditMode += (previous, active) =>
-            {
-                if (appended.Count == 0 || Lightmapping.isRunning || Lightmapping.lightingDataAsset ||
-                    LightmapSettings.lightmapsMode == LightmapsMode.NonDirectional) return;
-                var maps = LightmapSettings.lightmaps;
-                if (maps.Length == 0) return;
-                for (int i = 0; i < maps.Length; i++)
-                {
-                    var map = maps[i];
-                    if (!appended.TryGetValue(i, out var page) || !page || map == null ||
-                        map.lightmapColor != page || map.lightmapDir || map.shadowMask) return;
-                }
-                LightmapSettings.lightmapsMode = LightmapsMode.NonDirectional;
-            };
-            // Closing an additive scene can reset Unity's mode while leaving our
-            // color slots behind. Release only unused bridge-owned trailing pages
-            // before a synchronous reopen checks for directional lighting.
             EditorSceneManager.sceneClosed += scene =>
             {
-                if (appended.Count == 0 || Lightmapping.isRunning) return;
-                EditorApplication.delayCall -= TrimUnusedPages;
-                TrimUnusedPages();
+                sceneTransition = true;
+                pendingLighting.Remove(scene);
+                QueueLighting(trim: true);
+            };
+            EditorSceneManager.newSceneCreated += (scene, setup, mode) =>
+            {
+                if (mode == NewSceneMode.Single) ResetLightingOwnership();
             };
             EditorSceneManager.sceneOpened += (scene, mode) =>
             {
-                if (mode == OpenSceneMode.Single) appended.Clear();
-                RestorePages(scene);
+                if (mode == OpenSceneMode.Single) ResetLightingOwnership();
+                pendingLighting.Add(scene);
+                QueueLighting(activation: true);
             };
-            EditorApplication.delayCall += () =>
+            EditorSceneManager.activeSceneChangedInEditMode += (previous, active) =>
+                QueueLighting(activation: true);
+            restoreLoaded = true;
+            QueueLighting();
+        }
+
+        static void FlushLighting()
+        {
+            lightingQueued = false;
+            if (!restoreLoaded && pendingLighting.Count == 0 &&
+                (appended.Count == 0 || (!trimPending && !activationPending)))
             {
+                sceneTransition = trimPending = activationPending = false;
+                return;
+            }
+            if (EditorApplication.isPlayingOrWillChangePlaymode || EditorApplication.isCompiling ||
+                EditorApplication.isUpdating || SceneManager.sceneCount == 0)
+            {
+                QueueLighting();
+                return;
+            }
+            var active = SceneManager.GetActiveScene();
+            if (!active.IsValid() || !active.isLoaded || PrefabStageUtility.GetCurrentPrefabStage() != null ||
+                Lightmapping.isRunning)
+            {
+                QueueLighting();
+                return;
+            }
+            if (restoreLoaded)
                 for (int i = 0; i < SceneManager.sceneCount; i++)
-                    RestorePages(SceneManager.GetSceneAt(i));
-            };
+                    pendingLighting.Add(SceneManager.GetSceneAt(i));
+            var scenes = new List<Scene>(pendingLighting);
+            pendingLighting.Clear();
+            sceneTransition = false;
+            bool trim = trimPending, activation = activationPending;
+            trimPending = activationPending = restoreLoaded = false;
+
+            // A native bake supersedes any previous bridge claims on the global array.
+            if (Lightmapping.lightingDataAsset)
+            {
+                appended.Clear();
+                return;
+            }
+            // A close, additive reopen and activation can all arrive in one editor tick.
+            // Release stale tails first, then correct only a fully owned color atlas.
+            if (trim && appended.Count != 0) TrimUnusedPages();
+            if (activation && appended.Count != 0) RepairOwnedMode();
+            foreach (var scene in scenes) RestorePages(scene);
+        }
+
+        static void RepairOwnedMode()
+        {
+            if (LightmapSettings.lightmapsMode == LightmapsMode.NonDirectional) return;
+            var maps = LightmapSettings.lightmaps;
+            if (maps.Length == 0) return;
+            for (int i = 0; i < maps.Length; i++)
+            {
+                var map = maps[i];
+                if (!appended.TryGetValue(i, out var page) || !page || map == null ||
+                    map.lightmapColor != page || map.lightmapDir || map.shadowMask) return;
+            }
+            LightmapSettings.lightmapsMode = LightmapsMode.NonDirectional;
         }
 
         static void RestorePages(Scene scene)
