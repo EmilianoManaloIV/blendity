@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Audit volume journals offline. --export creates new supplements only after joint validation."""
 import argparse
+from fractions import Fraction
 import hashlib
+from decimal import Decimal, InvalidOperation
 import json
 from pathlib import Path
 import tempfile
@@ -59,6 +61,24 @@ def unreal_wall(case, rows, map_digest):
             "unchanged mesh payload")
 
 
+def wall_coordinates(lines):
+    # Case.load already validates ticks, duplicate keys and native evidence.
+    # Parse the original decimal tokens again only for the measured coordinate.
+    values = []
+    for line in lines:
+        try:
+            x = json.loads(line, parse_float=Decimal)["data"]["firstXmm"]
+        except InvalidOperation as error:
+            raise ValueError("first column") from error
+        require(type(x) is int or (type(x) is Decimal and x.is_finite()
+                and abs(x.as_tuple().exponent) <= 4096), "first column")
+        values.append(Fraction(x))
+    before, reconnect, refresh, offline = values
+    require(before == reconnect, "reconnected column")
+    require(refresh == before - 250, "refresh displacement")
+    require(offline == refresh, "offline displacement")
+
+
 def wall(case):
     rows = [case.get("wall", tick) for tick in range(1, 5)]
     before, reconnect, refresh, offline = rows
@@ -70,10 +90,7 @@ def wall(case):
         exact(row["manualManaged"], False, "manual ownership")
         require(type(row["manualCenterMm"]) in (float, int) and row["manualCenterMm"] == 125,
                 "manual center")
-        require(type(row["firstXmm"]) in (int, float), "first column")
-    exact(before["firstXmm"], reconnect["firstXmm"], "reconnected column")
-    exact(refresh["firstXmm"], before["firstXmm"] - 250, "refresh displacement")
-    exact(offline["firstXmm"], refresh["firstXmm"], "offline displacement")
+    wall_coordinates(case.evidence.text(case.folder, f"{case.engine}/wall.jsonl").splitlines())
     exact(offline["networkConnected"], False, "offline network")
     path = refresh["savedPath"]
     require(isinstance(path, str) and path.startswith(case.engine + "/"), "saved project path")
