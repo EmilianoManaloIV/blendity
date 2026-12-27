@@ -255,6 +255,152 @@ class MeshAcceptance(unittest.TestCase):
                 phase["observed"]["geometry"][0]["corners"][0]["uv1"][0] = value
                 self.rejects("invalid position, split normal or corner UV")
 
+    def test_editable_room_uses_original_faces_slots_and_ceiling_mapping(self):
+        row = self.edit_row(scenario="editable-blockout")
+        slots = [3] * 6 + [0, 2] + [1] * 4 + [4] * 10
+        for phase in row["phases"].values():
+            for snapshot in phase.values():
+                counts = defaultdict(int)
+                ceiling = set()
+                for triangle in snapshot["geometry"]:
+                    face = triangle["face"]
+                    counts[face] += 1
+                    slot = slots[int(face)]
+                    self.assertEqual((triangle["object"], triangle["slot"], triangle["material"]),
+                                     ("10", slot, str(slot)))
+                    if face == "7":
+                        for corner in triangle["corners"]:
+                            x, y, z = corner["position"]
+                            ceiling.add((x, y, z))
+                            self.assertEqual(corner["uv0"], [-x, z])
+                self.assertEqual(counts, {str(i): 6 if i in (12, 13) else 2 for i in range(22)})
+                self.assertEqual(ceiling, set(product((-4, 4), (3.5,), (-3, 3))))
+
+    def test_each_phase_checks_clean_and_received_uvs_independently(self):
+        row = self.edit_row(scenario="editable-blockout")
+        for name, phase in row["phases"].items():
+            for side, snapshot in phase.items():
+                with self.subTest(phase=name, side=side):
+                    triangle = next(t for t in snapshot["geometry"] if t["face"] == "12")
+                    uv = triangle["corners"][0]["uv0"]
+                    original = uv[0]
+                    uv[0] += 0.00006
+                    with self.assertRaisesRegex(ValueError, f"{name}.{side}: .*face 12: source UV0"):
+                        mesh.check_row(row, self.capture["source_hashes"], "room")
+                    uv[0] = original
+
+    def test_agreeing_exports_cannot_hide_wrong_ceiling_bindings_or_uvs(self):
+        original = self.edit_row(scenario="editable-blockout", mode="independent")
+        for fault in ("material", "slot", "sign", "scale", "constant", "paint-and-zero"):
+            with self.subTest(fault=fault):
+                row = deepcopy(original)
+                for phase in row["phases"].values():
+                    for snapshot in phase.values():
+                        for triangle in snapshot["geometry"]:
+                            if triangle["face"] != "7":
+                                continue
+                            if fault in ("material", "paint-and-zero"):
+                                triangle["material"] = "wall-paint"
+                            if fault == "slot":
+                                triangle["slot"] = 5
+                            for corner in triangle["corners"]:
+                                u, v = corner["uv0"]
+                                if fault == "sign":
+                                    corner["uv0"] = [-u, v]
+                                elif fault == "scale":
+                                    corner["uv0"] = [u, v * 2]
+                                elif fault in ("constant", "paint-and-zero"):
+                                    corner["uv0"] = [0, 0]
+                with self.assertRaisesRegex(ValueError, "editable room 10"):
+                    mesh.check_row(row, self.capture["source_hashes"], "room")
+
+    def test_simultaneous_receivers_cannot_agree_on_missing_stair_profile(self):
+        session = self.edit_row(scenario="editable-blockout", mode="simultaneous")["session"]
+        for index, row in enumerate(self.capture["rows"]):
+            if row["session"] != session:
+                continue
+            row = deepcopy(row)
+            self.capture["rows"][index] = row
+            for phase in row["phases"].values():
+                for snapshot in phase.values():
+                    snapshot["geometry"] = [t for t in snapshot["geometry"] if t["face"] != "13"]
+        self.rejects("simultaneous/.*editable room 10 source face")
+
+    def test_matching_corrupt_geometry_cannot_replace_a_source_face(self):
+        original = self.edit_row(scenario="editable-blockout", mode="independent")
+        for fault in ("displaced", "relabeled", "duplicated", "collapsed", "reversed"):
+            with self.subTest(fault=fault):
+                row = deepcopy(original)
+                for phase in row["phases"].values():
+                    for snapshot in phase.values():
+                        faces = [t for t in snapshot["geometry"] if t["face"] == "8"]
+                        corners = faces[0]["corners"]
+                        if fault == "displaced":
+                            corners[0]["position"][1] += 0.25
+                        elif fault == "relabeled":
+                            for triangle in faces:
+                                triangle["face"] = "08"
+                        elif fault == "duplicated":
+                            faces[1]["corners"] = deepcopy(corners)
+                        elif fault == "collapsed":
+                            corners[1] = deepcopy(corners[0])
+                        else:
+                            corners.reverse()
+                with self.assertRaisesRegex(ValueError, "editable room 10"):
+                    mesh.check_row(row, self.capture["source_hashes"], "room")
+
+    def test_equivalent_stair_and_ceiling_diagonals_preserve_corner_attributes(self):
+        row = self.edit_row(scenario="editable-blockout", mode="independent")
+        for phase in row["phases"].values():
+            for snapshot in phase.values():
+                for face, diagonal in (("7", {(-4, -3), (4, 3)}),
+                                       ("12", {(-1.5, 0), (-0.5, 0.5)})):
+                    pair = [t for t in snapshot["geometry"] if t["face"] == face
+                            and diagonal <= {tuple(c["uv0"]) for c in t["corners"]}]
+                    first, second = pair
+                    # Rotate around the unshared corner b, then flip the diagonal.
+                    corners = first["corners"]
+                    b = next(i for i, corner in enumerate(corners)
+                             if tuple(corner["uv0"]) not in diagonal)
+                    d = next(corner for corner in second["corners"]
+                             if tuple(corner["uv0"]) not in diagonal)
+                    first["corners"] = [corners[b - 1], corners[b], d]
+                    second["corners"] = [corners[b], corners[(b + 1) % 3], d]
+                    if snapshot is phase["observed"]:
+                        second["corners"] = second["corners"][1:] + second["corners"][:1]
+                snapshot["geometry"].reverse()
+        mesh.check(self.capture)
+
+    def test_noise_does_not_validate_collinear_stair_corners(self):
+        row = self.edit_row(scenario="editable-blockout")
+        for phase in row["phases"].values():
+            for snapshot in phase.values():
+                stairs = [t for t in snapshot["geometry"] if t["face"] == "12"]
+                a, b, g = stairs[0]["corners"]
+                d = stairs[3]["corners"][1]
+                stairs[0]["corners"] = [a, b, d]
+                stairs[3]["corners"] = [a, d, g]
+                g["position"][1] += 0.000001
+        with self.assertRaisesRegex(ValueError, "face 12: collapsed"):
+            mesh.check_row(row, self.capture["source_hashes"], "room")
+
+    def test_editable_material_edit_cannot_be_a_revision_only(self):
+        row = self.edit_row(scenario="editable-blockout")
+        for phase in row["phases"].values():
+            for side, snapshot in phase.items():
+                snapshot["pixels"] = deepcopy(row["phases"]["baseline"][side]["pixels"])
+        with self.assertRaisesRegex(ValueError, "visible change"):
+            mesh.check_row(row, self.capture["source_hashes"], "room")
+
+    def test_untextured_geometry_can_keep_constant_uv0(self):
+        row = self.edit_row(scenario="baked-blockout", mode="independent", engine="unreal")
+        for phase in row["phases"].values():
+            for snapshot in phase.values():
+                for triangle in snapshot["geometry"]:
+                    for corner in triangle["corners"]:
+                        corner["uv0"] = [0, 0]
+        mesh.check(self.capture)
+
     def test_cli_checks_read_only_evidence_and_requires_native_candidate(self):
         with TemporaryDirectory() as folder:
             path = Path(folder) / "capture.json"

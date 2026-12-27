@@ -2,8 +2,9 @@
 """Check normalized patterned-room geometry and displayed pixels on four receivers."""
 
 import argparse
-from collections import defaultdict, deque
+from collections import Counter, defaultdict, deque
 from copy import deepcopy
+from functools import lru_cache
 import hashlib
 import json
 import math
@@ -27,6 +28,8 @@ GEOMETRY = ("editable-blockout", "baked-blockout", "joined-blockout", "ngons",
 PHASES = ("baseline", "edit", "save", "reconnect", "restart")
 SURFACES = {"ceiling", "wall", "floor"}
 GEOMETRY_TOLERANCE = 5e-5
+ROOM_SCENE = Path(__file__).resolve().parents[3] / "examples/artist126/room/room.scene"
+ROOM_SURFACES = ("floor", "wall", "ceiling", "exterior", "stair")
 
 
 def require(condition, message):
@@ -91,6 +94,98 @@ def read_geometry(raw, path):
                 slots.setdefault((obj, slot), material) == material,
                 f"{path}: ambiguous face or slot binding on {obj}/{face}")
     return triangles
+
+
+def cross(a, b, c):
+    u = tuple(y - x for x, y in zip(a, b))
+    v = tuple(y - x for x, y in zip(a, c))
+    return (u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2],
+            u[0] * v[1] - u[1] * v[0])
+
+
+@lru_cache(maxsize=1)
+def editable_room():
+    # Read only the checked-in cache and its identity-transform renderer.
+    lines = ROOM_SCENE.read_text(encoding="utf-8").splitlines()
+    start = lines.index('mesh 0 "Editable Room Cache" 1 32 22')
+    mesh = lines[start + 1:lines.index("end", start)]
+    owner = lines.index('object 10 0 "Editable Room" 1')
+    require(lines[owner + 1:owner + 7] == [
+        "transform 0 0 0 0 0 0 1 1 1 1 0 0 0", "component MeshFilter 1", "Mesh 0",
+        "end", "component MeshRenderer 1", "Materials 6 0 1 2 3 4 -1"
+    ], "unexpected editable room source renderer")
+    require('material 2 "Assets/room/materials/Office Ceiling.mat"' in lines,
+            "unexpected editable room source material 2")
+    vertices = [tuple(map(float, line.split()[1:])) for line in mesh if line.startswith("v ")]
+    require(len(vertices) == 32 and all(len(v) == 3 and all(map(finite, v)) for v in vertices),
+            "invalid editable room source vertices")
+    faces = []
+    for line in mesh:
+        if not line.startswith("f "):
+            continue
+        arity, *indices = map(int, line.split()[1:])
+        expected = 8 if len(faces) in (12, 13) else 4
+        require(arity == expected == len(indices) == len(set(indices))
+                and all(0 <= i < len(vertices) for i in indices),
+                "invalid editable room source face indices or arity")
+        faces.append(indices)
+    uvs = iter(tuple(map(float, line.split()[1:])) for line in mesh if line.startswith("t "))
+    slots = [int(line[2:]) for line in mesh if line.startswith("g ")]
+    require(slots == [3] * 6 + [0, 2] + [1] * 4 + [4] * 10 and len(faces) == len(slots),
+            "unexpected editable room source faces")
+    source = {}
+    for face, (indices, slot) in enumerate(zip(faces, slots)):
+        identity = ("10", str(face), ROOM_SURFACES[slot], slot, str(slot))
+        corners = tuple((vertices[i], uv) for i, uv in zip(indices, uvs))
+        require(len(corners) == len(indices)
+                and all(len(uv) == 2 and all(map(finite, uv)) for _, uv in corners),
+                "invalid editable room source UV0")
+        if face == 7:
+            require(all(uv == (-point[0], point[2]) for point, uv in corners),
+                    "invalid editable room source Office Ceiling UV0")
+        normal = cross(corners[0][0], corners[1][0], corners[-1][0])
+        source[identity] = corners, normal
+    require(next(uvs, None) is None, "extra editable room source UV0")
+    return source
+
+
+def source_corner(corner, corners, path):
+    for index, (position, uv) in enumerate(corners):
+        if all(abs(corner[i] - value) <= GEOMETRY_TOLERANCE for i, value in enumerate(position)):
+            require(all(abs(corner[i + 6] - value) <= GEOMETRY_TOLERANCE
+                        for i, value in enumerate(uv)), f"{path}: source UV0 differs at {position}")
+            return index
+    raise ValueError(f"{path}: position {corner[:3]} is not a source corner")
+
+
+def check_editable_room(geometry, path):
+    source = editable_room()
+    require(geometry.keys() == source.keys(),
+            f"{path}: editable room 10 source face, surface, slot or material identities differ")
+    for identity, (corners, normal) in source.items():
+        face_path = f"{path}: editable room 10 face {identity[1]}"
+        triangles = geometry[identity]
+        require(len(triangles) == len(corners) - 2, f"{face_path}: wrong source triangle count")
+        edges = Counter()
+        for triangle in triangles:
+            indices = tuple(source_corner(corner, corners, face_path) for corner in triangle)
+            if identity[1] == "7":
+                require(all(abs(c[6] + c[0]) <= GEOMETRY_TOLERANCE
+                            and abs(c[7] - c[2]) <= GEOMETRY_TOLERANCE for c in triangle),
+                        f"{face_path}: Office Ceiling UV0 must follow (-X, +Z)")
+            # Measurement noise must not give collinear source corners a positive area.
+            source_area = cross(*(corners[i][0] for i in indices))
+            require(sum(a * b for a, b in zip(source_area, normal)) > 0,
+                    f"{face_path}: collapsed or reversed source triangle")
+            area = cross(*(corner[:3] for corner in triangle))
+            require(len(set(indices)) == 3 and sum(a * b for a, b in zip(area, normal)) > 0,
+                    f"{face_path}: collapsed or reversed source triangle")
+            edges.update(zip(indices, indices[1:] + indices[:1]))
+        # Interior diagonals occur once in each direction. Only the original
+        # wound perimeter may remain, including the recesses in the stair profile.
+        boundary = Counter((i, (i + 1) % len(corners)) for i in range(len(corners)))
+        reverse = Counter({(b, a): count for (a, b), count in edges.items()})
+        require(edges - reverse == boundary, f"{face_path}: source boundary differs")
 
 
 def triangles_match(first, second):
@@ -171,7 +266,7 @@ def read_pixels(raw, surfaces, path):
     return pixels
 
 
-def read_snapshot(snapshot, source_hashes, path):
+def read_snapshot(snapshot, source_hashes, path, editable=False):
     fields(snapshot, "revision frame_revision geometry_revision source_hashes geometry view pixels",
            path)
     revision = snapshot["revision"]
@@ -184,7 +279,10 @@ def read_snapshot(snapshot, source_hashes, path):
     require(finite(view["exposure"]) and all(string(view[key]) for key in
             ("camera", "color_transform", "lighting")), f"{path}: invalid render settings")
     geometry = read_geometry(snapshot["geometry"], f"{path}.geometry")
-    pixels = read_pixels(snapshot["pixels"], {identity[2] for identity in geometry}, f"{path}.pixels")
+    if editable:
+        check_editable_room(geometry, path)
+    surfaces = SURFACES if editable else {identity[2] for identity in geometry}
+    pixels = read_pixels(snapshot["pixels"], surfaces, f"{path}.pixels")
     return geometry, pixels
 
 
@@ -246,6 +344,11 @@ def check_action(scenario, baseline, edited, old_view, new_view, path):
             require(old_view["lighting"] != new_view["lighting"] and
                     any(old_pixels[key][0] != new_pixels[key][0] for key in old_pixels),
                     f"{path}: moved light must change the lighting and displayed pixels")
+    elif scenario == "editable-blockout":
+        compare_geometry(before, after, path)
+        require(old_pixels.keys() == new_pixels.keys() and
+                any(old_pixels[key][0] != new_pixels[key][0] for key in old_pixels),
+                f"{path}: editable material edit needs a visible change at matched samples")
     elif scenario == "changed-topology":
         old_count = sum(map(len, before.values()))
         new_count = sum(map(len, after.values()))
@@ -262,8 +365,9 @@ def check_row(row, source_hashes, path):
         step = fields(phases[phase], "reference observed", location)
         reference = step["reference"]
         observed = step["observed"]
-        expected = read_snapshot(reference, source_hashes, f"{location}.reference")
-        actual = read_snapshot(observed, source_hashes, f"{location}.observed")
+        editable = row["scenario"] == "editable-blockout"
+        expected = read_snapshot(reference, source_hashes, f"{location}.reference", editable)
+        actual = read_snapshot(observed, source_hashes, f"{location}.observed", editable)
         compare_snapshot(reference, observed, expected, actual, location)
         observations[phase] = actual
         references[phase] = expected
@@ -368,8 +472,27 @@ def json_float(value):
     return result
 
 
+def fixture_room():
+    # Cut the three steps from the low side, then reverse the opposite cap.
+    stairs = ((0, 1, 6), (1, 2, 4), (2, 3, 4), (1, 4, 6), (4, 5, 6), (0, 6, 7))
+    for (obj, face, surface, slot, material), (corners, normal) in editable_room().items():
+        triangles = ((0, 1, 2), (0, 2, 3))
+        if face == "12":
+            triangles = stairs
+        elif face == "13":
+            triangles = tuple((7 - c, 7 - b, 7 - a) for a, b, c in stairs)
+        unit = [value / math.hypot(*normal) for value in normal]
+        for indices in triangles:
+            yield {"object": obj, "face": face, "surface": surface, "slot": slot,
+                   "material": material, "corners": [
+                       {"position": list(corners[i][0]), "normal": list(unit),
+                        "uv0": list(corners[i][1]), "uv1": [0, 0]} for i in indices
+                   ]}
+
+
 def fixture_snapshot(scenario, revision, hashes, edited):
-    geometry = []
+    editable = scenario == "editable-blockout"
+    geometry = list(fixture_room()) if editable else []
     pixels = []
     for index, surface in enumerate(sorted(SURFACES)):
         offset = 0.5 if scenario == "wall-drag" and edited and surface == "wall" else 0
@@ -377,7 +500,7 @@ def fixture_snapshot(scenario, revision, hashes, edited):
         if scenario == "ceiling-only" and edited and surface == "ceiling":
             material = "office-ceiling"
         count = 2 if scenario == "changed-topology" and edited and surface == "wall" else 1
-        for face in range(count):
+        for face in range(0 if editable else count):
             corners = [
                 {"position": [x + offset, y, index + face], "normal": [0, 0, 1],
                  "uv0": [x, y], "uv1": [x / 2, y / 2]}
@@ -386,7 +509,8 @@ def fixture_snapshot(scenario, revision, hashes, edited):
             geometry.append({"object": surface, "face": f"{surface}-{face}", "surface": surface,
                              "slot": index, "material": material, "corners": corners})
         value = 120 + index
-        if edited and (scenario == "moved-light" or material == "office-ceiling"):
+        if edited and (scenario == "moved-light" or material == "office-ceiling"
+                       or (editable and surface == "ceiling")):
             value += 20
         pixels.append({"surface": surface, "xy": [index + 1, index + 2],
                        "rgba": [value, 110, 100, 200], "flat": [100, 100, 100, 200]})
