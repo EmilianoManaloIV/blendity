@@ -1,13 +1,14 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Validate evidence for 1248. Run with --plan for the capture template."""
 import argparse
+from itertools import product
 import json
 import math
 from pathlib import Path
 import re
 from statistics import median
 
-from fixture import PLAYER, RECEIVERS, STAGES, cases
+from fixture import MINIMUM_TICKS, PLAYER, RECEIVERS, STAGES, cases, stair_cases
 
 SCHEMA = "artist126-walk-v1"
 REVISION = re.compile(r"[0-9a-f]{40}")
@@ -128,6 +129,10 @@ def check_rows(rows, expected_cases, label, issues):
         for key, expected in expected_fields.items():
             if not field_matches(key, row.get(key), expected):
                 issues.append(f"{prefix}: {key} invalid or differs from fixture")
+        if "ticks" in expected_fields and positive_int(row.get("ticks")):
+            minimum = MINIMUM_TICKS[case.split("/")[1]]
+            if row["ticks"] < minimum:
+                issues.append(f"{prefix}: ticks below minimum {minimum}")
         if case.startswith("lifecycle/") and row.get("source_before") != row.get("receiver_before"):
             issues.append(f"{prefix}: starting source and receiver counts differ")
     for case in expected_cases.keys() - seen.keys():
@@ -161,6 +166,22 @@ def comparisons(captures, issues):
             for key in ("final_inventory_sha256", "version"):
                 if baseline.get(key) != entry.get(key):
                     issues.append(f"{receiver}/{stage}: {key} differs from solo")
+
+
+def compare_stair_counts(rows, issues):
+    # Use fixture order so a shuffled capture still compares against solo ascent.
+    counts = {}
+    for receiver, stage in product(RECEIVERS, STAGES):
+        observations = rows.get((receiver, stage), {})
+        for case, _ in stair_cases(receiver == "blender"):
+            count = observations.get(case, {}).get("owned_count")
+            if not positive_int(count):
+                continue
+            fit = case.rsplit("/", 1)[0] if receiver != "blender" else case
+            label = f"{receiver}/{stage}/{case}"
+            reference, expected = counts.setdefault((receiver, fit), (label, count))
+            if count != expected:
+                issues.append(f"{label}: owned_count {count} differs from {reference} ({expected})")
 
 
 def timing_statistics(samples):
@@ -233,6 +254,7 @@ def evaluate(data, pinned_revision=None, pinned_run=None):
             if (receiver, stage) not in captures:
                 issues.append(f"{receiver}/{stage}: missing capture")
     comparisons(captures, issues)
+    compare_stair_counts(rows, issues)
     status = "failed" if issues else "passed" if provenance == "live" else "fixture"
     return {
         "status": status, "revision": revision if isinstance(revision, str) else None,

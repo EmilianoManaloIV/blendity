@@ -1,12 +1,26 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Independent observations for the 1248 capture fixture. See README.md."""
+import math
+
 RECEIVERS = ("unity", "unreal", "godot", "blender")
 STAGES = ("solo", "simultaneous", "slow", "reconnect", "reopen", "clean_import")
 PLAYER = {
     "radius_m": 0.20, "height_m": 1.80, "step_up_m": 0.20,
     "snap_down_m": 0.20, "speed_m_s": 2, "tick_hz": 60,
 }
-STAIRS = ("straight", "l_turn", "u_turn", "spiral")
+# Count only the gaps between risers. A spiral flight spans at least
+# the inner quarter-turn chord, rounded down to whole millimetres.
+FLIGHT_DISTANCE_MM = {
+    "straight": 9 * 300,
+    "l_turn": 2 * 4 * 300,
+    "u_turn": 2 * 4 * 300,
+    "spiral": 3 * math.isqrt(2 * 1500**2),
+}
+STAIRS = tuple(FLIGHT_DISTANCE_MM)
+MINIMUM_TICKS = {
+    stair: math.ceil(distance * PLAYER["tick_hz"] / (1000 * PLAYER["speed_m_s"]))
+    for stair, distance in FLIGHT_DISTANCE_MM.items()
+}
 FIT_MODES = ("adaptive", "continuous", "manual")
 
 # Source component inventories, checked before confirmation, after Apply and Undo.
