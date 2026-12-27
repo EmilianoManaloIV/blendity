@@ -831,7 +831,9 @@ clip, blend seconds) jump to a clip in Play, blending from the pose of the momen
 
 ## 10. Files: import and export
 
-**Keep a doorway open.** In the Inspector, use **Auto Colliders** and **Preview Colliders** on a static mesh. Check that the red outlines leave room to pass. In the advanced **Collision** preview, green outlines mark trigger volumes. Adjust individual parts before applying the compound. Enable **Apply Modifiers** when exporting a fit made on modified geometry. Older Live Link receivers may show no collision. Test passage in the destination engine before shipping.
+**Keep a doorway open.** Select a static mesh outside Play and Edit Mode. If setup is hidden, choose **Inspector > Add Component > Auto Colliders**. Opening setup assigns no collider. Choose **Preview Colliders** for a basic preview. Check that the red outlines leave room to pass. In the advanced **Collision only** preview, green outlines mark trigger volumes. Adjust individual parts before applying the compound. Enable **Apply Modifiers** when exporting a fit made on modified geometry. Older Live Link receivers may show no collision. Test passage in the destination engine before shipping.
+
+For one eligible mesh, **Auto Fit Collision** applies the chosen fit immediately. For several meshes, choose **Preview Selected Objects**. Review the results and check the ready rows you want. Choose **Apply Checked Objects** to save those fits or **Cancel Batch** to discard the preview.
 
 **Show Preview** hides pending shapes without losing edits. Play requires an enabled collider component. Choose **Add Box Collider** for a simple shape or apply a compound preview. **Collision Enabled** turns the saved collider off or on and supports Undo. To remove it, choose **Remove Component** from the component header menu.
 
@@ -839,11 +841,15 @@ clip, blend seconds) jump to a clip in Play, blending from the pose of the momen
 
 Press **F1** and open **Modifiers vs Components > Keep a doorway open**. For a first test, use a new scratch scene outside Play and Edit Mode. Press **Ctrl+K**, search for **Console** and open it. Run `create Cube`, select only that cube and run `position 10 0 0`. Frame the selection.
 
-1. In **Inspector > Auto Colliders > Advanced Preview** choose **Props**. Use zero padding, avatar radius 0.30 m and height 1.80 m. Choose **Generate Preview**. When the parts appear, set **Preview** to **Collision** and leave **Trigger (overlap only)** off.
+1. If setup is hidden, choose **Inspector > Add Component > Auto Colliders**. In **Advanced Preview**, choose **Props**. Use zero padding, avatar radius 0.30 m and height 1.80 m. Choose **Generate Preview**. When the parts appear, set **Preview** to **Collision only** and leave **Trigger (overlap only)** off.
 2. Open **Route clearance**. Set **Start feet** to `7 0 0` and **End feet** to `13 0 0` in world metres. Choose **Check Supported Segment**. Expect **Blocked** through the cube. Set both Z values to 4 and check again. Expect **Clear** beside it.
 3. Choose **Apply Pending Parts** on the object you want to keep. If you see **Stale preview. Generate again.**, generate and inspect a fresh preview before applying. To test Undo, undo once, check the previous state and then regenerate and apply again. Save, reopen, reselect the cube and use **Check Applied Geometry**. If Jolt skips an enabled advanced compound, refit it or correct the Rigidbody and preset. Do not rely on triangle fallback. The dependency-free simulator ignores advanced contacts.
 
-Try **Architecture** on a doorway or **Stairs** on a flight with a landing. Check both sides of the opening and each turn. Only the pending object's shapes count. A floor in that fit counts as an obstacle. Try a diagnostic line 0.03 m above a level floor to clear the 0.02 m reserve. This raises the head too. Check actual support and headroom in Play.
+On a fresh mesh, **Automatic refit preview** in **Advanced Preview** can refresh a pending fit after a geometry change. For a Basic fit, return to **Preview Colliders**. For a saved compound created in **Advanced Preview**, choose **Collision updates** there. **Adaptive** waits for the edit to finish. **Continuous** can start a preview during editing. With **Manual**, choose **Regenerate** after editing. Review the new preview and choose **Apply Pending Parts** to update the saved shapes.
+
+Try **Architecture** on a doorway or **Stairs** on a flight with a landing. Under **Stair shape**, **Automatic** tries a ramp first. Choose **Ramp** for a slope or **Individual Steps** for treads. **Hybrid** uses one shared shape for players and props because separate filters are unavailable. For **Mesh** on a static stair, choose **Use Mesh Collider** to apply triangles directly and skip the preview.
+
+For a compound preview, check both sides of the opening and each turn. Only the pending object's shapes count. A floor in that fit counts as an obstacle. Try a diagnostic line 0.03 m above a level floor to clear the 0.02 m reserve. This raises the head too. Check actual support and headroom in Play.
 
 Test movement again in the receiving engine. A queued Live Link update has no acknowledgement. Blender stores metadata only. See the [Auto Colliders walkthrough](guides/auto-colliders.md) for scene commands, repairs, file export restrictions and bridge capabilities.
 
