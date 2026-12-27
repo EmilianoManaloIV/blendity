@@ -136,6 +136,11 @@ jobs:
             (cd "$RUNNER_TEMP" && "$APP/Blendity.exe" --headless-screenshot "$(cygpath -w "$SHOT")")  # (away from the repo: a fresh project)
             for i in $(seq 1 30); do [ -e "$SHOT" ] && break; sleep 1; done  # (the full install hands over: the picture comes from Blendity-full)
             [ -e "$SHOT" ] || { echo "::error::the $type install made no picture"; exit 1; }
+            if [ "$type" = lite ]; then
+              mkdir installed-windows-lite
+              cp "$APP/Blendity.exe" installed-windows-lite/Blendity.exe
+              printf '%s  installed-windows-lite/Blendity.exe\n' "${digest%% *}" | sha256sum --check -
+            fi
             UNINS=$(ls "$APP"/unins*.exe | tail -1)
             "$UNINS" //VERYSILENT //SUPPRESSMSGBOXES
             # (the uninstaller runs on from %TEMP%: wait for it to remove itself too before the next install)
@@ -149,6 +154,7 @@ jobs:
           path: |
             dist/installers/*
             installed-windows-*.png
+            installed-windows-lite/Blendity.exe
 
   # The Live Link bridges as files to install (task 0278): built on every run and kept as this run's artifacts.
   # Attaching them to a release is the maintainer's decision (the release step publishes the installers only).
