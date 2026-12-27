@@ -36,8 +36,8 @@ py -3 -B "$four/unreal1378/adapter.py" $env:BLENDITY_UE1378_STAGE
 Stop at any failure. Inspect link.json and both build logs. The sender uses
 the real headless editor with a verification entry point. It exercises in-memory
 material replacement and the editor delete command. It cannot qualify installed
-binaries. Verify the exact binaries and plugin copies independently. The bridge
-hello version in this tree is still 1.2.5 and cannot identify a build.
+binaries. This candidate trial requires 1.2.6 bridge hellos. Verify the exact
+binaries and plugin copies independently because a version alone cannot identify a build.
 
 ## Run only with exclusive Hub editor and GPU clearance
 
