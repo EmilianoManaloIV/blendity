@@ -22,6 +22,7 @@ class DirtyResourceTest(unittest.TestCase):
         code = """
 using System;
 using System.IO;
+using UnityEditor.PackageManager;
 using Obj = UnityEngine.Object;
 using System.Linq;
 using System.Text;
@@ -35,12 +36,27 @@ namespace UnityEditor.SceneManagement {
 namespace UnityEngine {
     public class Object {
         public bool dirty = true, persistent = true;
-        public string path = Control.Default;
+        public string path = Control.Default, name = "";
         public HideFlags hideFlags = HideFlags.HideAndDontSave;
         public static implicit operator bool(Object obj) => obj != null;
     }
 }
-public enum HideFlags { None, HideAndDontSave, Other }
+namespace UnityEditor.PackageManager {
+    public enum PackageSource { BuiltIn, Embedded, Local, Registry }
+    public class PackageInfo {
+        public string name = "com.unity.ugui", version = "1.0.0", resolvedPath = Path.GetTempPath();
+        public PackageSource source;
+        public static PackageInfo current = new PackageInfo();
+        public static PackageInfo FindForAssetPath(string path) => current;
+    }
+}
+public enum HideFlags { None, HideAndDontSave, Other, NotEditable }
+public class Shader : Obj {}
+public class AssetImporter : Obj {
+    public static AssetImporter importer = new MonoImporter { dirty = false };
+    public static AssetImporter GetAtPath(string path) => importer;
+}
+public class MonoImporter : AssetImporter {}
 public class MonoScript : Obj {}
 public class OtherScript : MonoScript {}
 public class Texture2D : Obj {}
@@ -72,13 +88,17 @@ public static class Control {
         public static T[] FindObjectsOfTypeAll<T>() => typeof(T) == typeof(Obj) ? (T[])(object)loaded : loaded.OfType<T>().ToArray();
     }
     static class EditorUtility {
-        public static Obj[] CollectDependencies(Obj[] roots) => Array.Empty<Obj>();
+        public static Obj[] dependencies = Array.Empty<Obj>();
+        public static Obj[] CollectDependencies(Obj[] roots) => dependencies;
         public static bool IsDirty(Obj obj) => obj.dirty;
         public static bool IsPersistent(Obj obj) => obj.persistent;
     }
     static class AssetDatabase {
-        public static Obj LoadMainAssetAtPath(string path) => null;
-        public static Obj[] LoadAllAssetsAtPath(string path) => Array.Empty<Obj>();
+        public static Obj script, mesh;
+        public static string guid = "76c392e42b5098c458856cdf6ecaaaa1";
+        public static string AssetPathToGUID(string path) => guid;
+        public static Obj LoadMainAssetAtPath(string path) => path == EventPath ? script : mesh;
+        public static Obj[] LoadAllAssetsAtPath(string path) => new[] { mesh };
         public static string[] paths = Array.Empty<string>();
         public static string GetAssetPath(Obj obj) =>
             obj.path == "throw" ? throw new IOException() : obj.path;
@@ -86,7 +106,22 @@ public static class Control {
         public static bool IsValidFolder(string path) => false;
         public static string[] GetDependencies(string path, bool recursive) => new[] { "Assets/private.asset" };
     }
-    static class RecoveryBundle { public static void CheckPath(string path) {} }
+    const string EventPath = "Packages/com.unity.ugui/Runtime/EventSystem/EventSystem.cs";
+    const string phase = "first";
+    static class Debug {
+        public static string log;
+        public static void Log(string message) => log += message;
+    }
+    static class RecoveryBundle {
+        public static string changed;
+        public static void CheckPath(string path) {}
+        public static string Digest(string path) {
+            if (path.EndsWith("EventSystem.cs" + changed) && changed != null) return "edited";
+            return path.EndsWith(".meta") ?
+                "413C933162AA0D1D06D41C78EDDDFE4139108B4A100FE947B5579FCCF13E8557" :
+                "EA30343EDCFFD30F9CF3B8828A209CB5B2BC5EEA07775394CB316F1D372847CB";
+        }
+    }
     static string Describe(Obj obj) => AssetDatabase.GetAssetPath(obj);
 """ + production + replay + """
     public static void Run() {
@@ -96,6 +131,87 @@ public static class Control {
             if (Unused(row) != (reason == Changed) || Usage(row) != reason)
                 throw new Exception("Unexpected decision for " + reason);
         }
+        const string extra = "Resources/unity_builtin_extra";
+        var shaders = new[] { "Standard", "Legacy Shaders/Diffuse", "Hidden/Internal-GUIRoundedRect",
+            "Hidden/Internal-GUIRoundedRectWithColorPerBorder" }.Select(name =>
+                new Shader { name = name, path = extra, hideFlags = HideFlags.NotEditable });
+        var gizmo = new Texture2D { name = "DirectionalLight Gizmo", path = "Library/unity editor resources" };
+        var system = new MonoScript { name = "EventSystem", path = EventPath, hideFlags = HideFlags.None };
+        AssetDatabase.script = system;
+        var six = shaders.Cast<Obj>().Concat(new Obj[] { gizmo, system }).ToArray();
+        Expect(Changed, six);
+        Expect(Changed, six.Reverse().ToArray());
+        void Block(string label, params Obj[] objects) {
+            Resources.loaded = objects;
+            if (Unused(row) || Usage(row) == Changed) throw new Exception(label);
+        }
+        foreach (var obj in six) {
+            var path = obj.path;
+            var flags = obj.hideFlags;
+            obj.path = "Assets/" + path;
+            Block("artist path", obj);
+            obj.path = "Packages/foreign/" + path;
+            Block("package path", obj);
+            obj.path = path;
+            obj.hideFlags = HideFlags.Other;
+            Block("flags", obj);
+            obj.hideFlags = flags;
+            EditorUtility.dependencies = new Obj[] { obj, new Mesh() };
+            Block("loaded dependency", obj);
+            EditorUtility.dependencies = Array.Empty<Obj>();
+        }
+        foreach (var source in new[] { PackageSource.Embedded, PackageSource.Local, PackageSource.Registry }) {
+            PackageInfo.current.source = source;
+            Block("package provenance", system);
+        }
+        PackageInfo.current = null;
+        Block("missing package", system);
+        PackageInfo.current = new PackageInfo { version = "2.0.0" };
+        Block("version", system);
+        PackageInfo.current = new PackageInfo();
+        AssetDatabase.script = new MonoScript();
+        Block("main asset", system);
+        AssetDatabase.script = system;
+        string originalGuid = AssetDatabase.guid;
+        AssetDatabase.guid = "other";
+        Block("guid", system);
+        AssetDatabase.guid = originalGuid;
+        AssetImporter.importer.dirty = true;
+        Block("dirty importer", system);
+        AssetImporter.importer.dirty = false;
+        foreach (var suffix in new[] { "", ".meta" }) {
+            RecoveryBundle.changed = suffix;
+            Block("changed package " + suffix, system);
+        }
+        RecoveryBundle.changed = null;
+        var artist = new Obj { path = "Assets/artist" };
+        Resources.loaded = six.Concat(new[] { artist }).ToArray();
+        if (Unused(row, ObserveUsage)) throw new Exception("dirty artist ignored");
+        Resources.loaded = six;
+        if (Usage(row) != Changed || !Debug.log.Contains("baseline=prior dirty candidate " + extra) ||
+            !Debug.log.Contains("decision=dirty persistent Assets/artist"))
+            throw new Exception("original result lost after state changed " + Debug.log);
+        void Original(string reason) {
+            Debug.log = "";
+            if (Unused(row, ObserveUsage) || !Debug.log.Contains("decision=" + reason))
+                throw new Exception("missing decision " + reason);
+        }
+        AssetDatabase.paths = new[] { EventPath };
+        Original("asset dependency " + EventPath);
+        AssetDatabase.paths = Array.Empty<string>();
+        Resources.loaded = new Obj[] { new BlendityLink { dirty = false } };
+        Original("loaded link level=0");
+        Resources.loaded = six;
+        AssetDatabase.mesh = new Mesh();
+        Original("dirty mesh");
+        AssetDatabase.mesh.dirty = false;
+        EditorUtility.dependencies = new[] { AssetDatabase.mesh };
+        Original("scene dependency");
+        EditorUtility.dependencies = Array.Empty<Obj>();
+        AssetDatabase.mesh = null;
+        SceneManager.scene.isDirty = true;
+        Original("dirty scene");
+        SceneManager.scene.isDirty = false;
         var builtin = new MonoScript();
         Expect(Changed, builtin, new MonoScript(), null,
             new Obj { dirty = false }, new Obj { persistent = false });
@@ -163,7 +279,7 @@ public static class Control {
     }
 }
 """
-        script = "$ErrorActionPreference='Stop'\nAdd-Type -TypeDefinition @'\n" + code + "'@\n[Control]::Run()"
+        script = "$ErrorActionPreference='Stop'; Add-Type -TypeDefinition ([Console]::In.ReadToEnd()); [Control]::Run()"
         result = subprocess.run(["pwsh", "-NoProfile", "-NonInteractive", "-Command", script],
-                                capture_output=True, text=True, timeout=30)
+                                input=code, capture_output=True, text=True, timeout=30)
         self.assertEqual(result.returncode, 0, result.stderr)

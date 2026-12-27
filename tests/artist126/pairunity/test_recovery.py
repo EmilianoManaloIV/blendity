@@ -16,7 +16,7 @@ class RecoveryTest(unittest.TestCase):
         recovery = PROBE[PROBE.index("static void Recovery("):]
         order = ['Guard("Retired", () => a.Retired(row), () => Retirement(a, row))',
                  'Guard("Imported", () => a.Imported(row), () => Import(a, row))',
-                 'Guard("Unused", () => Unused(row), () => Usage(row))',
+                 'Guard("Unused", () => Unused(row, ObserveUsage), () => Usage(row))',
                  "if (first)", "RecoveryBundle.Pack(", "a.MaintainRecovery()",
                  "row.committed && Vacant(row)", "a.RestoreNative(row)", "Row(75).pinned",
                  "!a.Imported(edited)", "!Unused(shared)"]

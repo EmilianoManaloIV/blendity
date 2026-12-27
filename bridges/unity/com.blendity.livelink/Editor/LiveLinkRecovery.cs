@@ -153,29 +153,95 @@ namespace Blendity.LiveLink
                 string.Equals(AssetDatabase.GetAssetPath(obj), "Library/unity default resources", StringComparison.Ordinal);
         }
 
-        static bool Unused(NativeMesh row)
+        // Only editor-owned shader and texture resources. Never trust a name,
+        // a negative instance ID, a general hide flag or an arbitrary package.
+        static bool BuiltInResource(UnityEngine.Object obj)
         {
+            if (obj.GetType() == typeof(Shader) && obj.hideFlags == HideFlags.NotEditable)
+                return AssetDatabase.GetAssetPath(obj) == "Resources/unity_builtin_extra";
+            return obj.GetType() == typeof(Texture2D) && obj.hideFlags == HideFlags.HideAndDontSave &&
+                AssetDatabase.GetAssetPath(obj) == "Library/unity editor resources";
+        }
+
+        // Called only for dirty persistent objects outside the original default
+        // leaves. Null means this resource cannot account for a mesh reference.
+        static string DirtyReason(UnityEngine.Object obj)
+        {
+            bool resource = BuiltInResource(obj);
+            if (!resource)
+            {
+                const string script = "Runtime/EventSystem/EventSystem.cs";
+                const string path = "Packages/com.unity.ugui/" + script;
+                if (obj.GetType() != typeof(MonoScript) || obj.hideFlags != HideFlags.None ||
+                    AssetDatabase.GetAssetPath(obj) != path) return "dirty persistent";
+                var package = UnityEditor.PackageManager.PackageInfo.FindForAssetPath(path);
+                if (package == null || package.source != UnityEditor.PackageManager.PackageSource.BuiltIn ||
+                    package.name != "com.unity.ugui" || package.version != "1.0.0" ||
+                    string.IsNullOrEmpty(package.resolvedPath) || !Path.IsPathRooted(package.resolvedPath))
+                    return "unverified uGUI origin";
+                if (AssetDatabase.LoadMainAssetAtPath(path) != obj ||
+                    AssetDatabase.AssetPathToGUID(path) != "76c392e42b5098c458856cdf6ecaaaa1")
+                    return "unverified EventSystem identity";
+                var importer = AssetImporter.GetAtPath(path) as MonoImporter;
+                if (!importer || EditorUtility.IsDirty(importer)) return "uncertain EventSystem importer";
+                // Pinned Unity 2022.3.22f1 built-in source and empty defaultReferences
+                // metadata. A different release or any local change stays protected.
+                string source = Path.Combine(package.resolvedPath, script);
+                if (RecoveryBundle.Digest(source) != "EA30343EDCFFD30F9CF3B8828A209CB5B2BC5EEA07775394CB316F1D372847CB" ||
+                    RecoveryBundle.Digest(source + ".meta") != "413C933162AA0D1D06D41C78EDDDFE4139108B4A100FE947B5579FCCF13E8557")
+                    return "changed EventSystem source or metadata";
+            }
+            // A loaded reference takes precedence over a known resource identity.
+            foreach (var dependency in EditorUtility.CollectDependencies(new[] { obj }))
+            {
+                if (!dependency) return "unknown resource dependency";
+                if (dependency == obj) continue;
+                if (!resource || !EditorUtility.IsPersistent(dependency) ||
+                    !(IsDefaultLeaf(dependency) || BuiltInResource(dependency))) return "resource dependency";
+            }
+            return null;
+        }
+
+        static bool Unused(NativeMesh row, Action<string, UnityEngine.Object> observe = null)
+        {
+            bool Reject(string reason, UnityEngine.Object obj = null)
+            {
+                observe?.Invoke(reason, obj);
+                return false;
+            }
+
             // Never rely on the receiver's current object dictionary for offline references.
             RecoveryBundle.CheckPath(row.Path);
             RecoveryBundle.CheckPath(row.Path + ".meta");
-            if (EditorSettings.serializationMode != SerializationMode.ForceText ||
-                SceneManager.sceneCount != 1 || SceneManager.GetActiveScene().isDirty ||
-                UnityEditor.SceneManagement.PrefabStageUtility.GetCurrentPrefabStage() != null) return false;
+            if (EditorSettings.serializationMode != SerializationMode.ForceText) return Reject("serialization");
+            if (SceneManager.sceneCount != 1) return Reject("scene count");
+            if (SceneManager.GetActiveScene().isDirty) return Reject("dirty scene");
+            if (UnityEditor.SceneManagement.PrefabStageUtility.GetCurrentPrefabStage() != null) return Reject("prefab stage");
             foreach (var link in Resources.FindObjectsOfTypeAll<BlendityLink>())
                 for (int i = 0; i < MaxLevels; ++i)
-                    if (link.MeshAssetGuid(i) == row.guid) return false;
+                    if (link.MeshAssetGuid(i) == row.guid) return Reject("loaded link level=" + i, link);
             var mesh = AssetDatabase.LoadMainAssetAtPath(row.Path) as Mesh;
-            if (mesh && (EditorUtility.IsDirty(mesh) || AssetDatabase.LoadAllAssetsAtPath(row.Path).Length != 1 ||
-                Array.IndexOf(EditorUtility.CollectDependencies(SceneManager.GetActiveScene().GetRootGameObjects()), mesh) >= 0))
-                return false;
+            if (mesh)
+            {
+                if (EditorUtility.IsDirty(mesh)) return Reject("dirty mesh", mesh);
+                if (AssetDatabase.LoadAllAssetsAtPath(row.Path).Length != 1) return Reject("asset count", mesh);
+                if (Array.IndexOf(EditorUtility.CollectDependencies(SceneManager.GetActiveScene().GetRootGameObjects()), mesh) >= 0)
+                    return Reject("scene dependency", mesh);
+            }
+            bool first = true;
             foreach (var obj in Resources.FindObjectsOfTypeAll<UnityEngine.Object>())
-                if (obj && EditorUtility.IsPersistent(obj) && EditorUtility.IsDirty(obj) &&
-                    !IsDefaultLeaf(obj)) return false;
+            {
+                if (!obj || !EditorUtility.IsPersistent(obj) || !EditorUtility.IsDirty(obj) || IsDefaultLeaf(obj)) continue;
+                if (first) observe?.Invoke("prior dirty candidate", obj);
+                first = false;
+                string reason = DirtyReason(obj);
+                if (reason != null) return Reject(reason, obj);
+            }
             foreach (string path in AssetDatabase.GetAllAssetPaths())
             {
                 if (path == row.Path || AssetDatabase.IsValidFolder(path) ||
                     !(path.StartsWith("Assets/", StringComparison.Ordinal) || path.StartsWith("Packages/", StringComparison.Ordinal))) continue;
-                if (Array.IndexOf(AssetDatabase.GetDependencies(path, false), row.Path) >= 0) return false;
+                if (Array.IndexOf(AssetDatabase.GetDependencies(path, false), row.Path) >= 0) return Reject("asset dependency " + path);
                 // Missing GUIDs can disappear from GetDependencies after recovery.
                 if (!path.StartsWith("Assets/", StringComparison.Ordinal)) continue;
                 switch (Path.GetExtension(path).ToLowerInvariant())
@@ -185,9 +251,9 @@ namespace Blendity.LiveLink
                         using (var reader = File.OpenText(path))
                         {
                             string line = reader.ReadLine();
-                            if (line == null || !line.StartsWith("%YAML", StringComparison.Ordinal)) return false;
+                            if (line == null || !line.StartsWith("%YAML", StringComparison.Ordinal)) return Reject("non-YAML " + path);
                             while ((line = reader.ReadLine()) != null)
-                                if (line.IndexOf(row.guid, StringComparison.OrdinalIgnoreCase) >= 0) return false;
+                                if (line.IndexOf(row.guid, StringComparison.OrdinalIgnoreCase) >= 0) return Reject("serialized GUID " + path);
                         }
                         break;
                 }
