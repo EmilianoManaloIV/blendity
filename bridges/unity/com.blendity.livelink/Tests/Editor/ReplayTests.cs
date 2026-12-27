@@ -540,19 +540,36 @@ namespace Blendity.LiveLink.Tests
             }
         }
 
-        [Test]
-        public void PendingLightmapKeepsInstalledHdrPageUntilItsMatchingMeshArrives()
+        [UnityTest]
+        public IEnumerator PendingLightmapKeepsInstalledHdrPageUntilItsMatchingMeshArrives()
         {
-            ReplayPendingLightmap(false);
+            yield return ReplayPendingLightmap(false);
         }
 
-        [Test]
-        public void ImportedColorPagePreservesLocalDirectionalLighting()
+        [UnityTest]
+        public IEnumerator ImportedColorPagePreservesLocalDirectionalLighting()
         {
-            ReplayPendingLightmap(true);
+            yield return ReplayPendingLightmap(true);
         }
 
-        void ReplayPendingLightmap(bool directional)
+        static IEnumerator WaitForLightingPass()
+        {
+            var queued = typeof(LiveLinkApplier).GetField("lightingQueued",
+                System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
+            Assert.NotNull(queued);
+            Assert.IsTrue((bool)queued.GetValue(null), "Expected deferred lightmap work");
+            return WaitForLightingIdle(queued);
+        }
+
+        static IEnumerator WaitForLightingIdle(System.Reflection.FieldInfo queued)
+        {
+            double deadline = EditorApplication.timeSinceStartup + 10;
+            while ((bool)queued.GetValue(null) && EditorApplication.timeSinceStartup < deadline)
+                yield return null;
+            Assert.IsFalse((bool)queued.GetValue(null), "Lightmap work did not settle");
+        }
+
+        IEnumerator ReplayPendingLightmap(bool directional)
         {
             if (NativeBake.ImportIssue(UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline ?
                 UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline.GetType().Name : "", false, false, false) != null)
@@ -570,6 +587,9 @@ namespace Blendity.LiveLink.Tests
             string mesh = "{\"t\":\"mesh\",\"id\":17,\"verts\":6,\"lightmap\":\"3\",\"binding\":\"7\",\"bin\":" + chart.Length + "}";
             if (directional)
             {
+                // Queue activation explicitly even if setup ran on a previous editor tick.
+                Assert.IsTrue(SceneManager.SetActiveScene(originalScene));
+                Assert.IsTrue(SceneManager.SetActiveScene(testScene));
                 LightmapSettings.lightmapsMode = LightmapsMode.CombinedDirectional;
                 LightmapSettings.lightmaps = new[] { new LightmapData {
                     lightmapColor = Texture2D.whiteTexture, lightmapDir = Texture2D.grayTexture
@@ -582,13 +602,14 @@ namespace Blendity.LiveLink.Tests
             Apply(a, mesh, chart);
             if (directional)
             {
+                yield return WaitForLightingPass();
                 Assert.IsFalse(link.BakedPage);
                 Assert.AreEqual(LightmapsMode.CombinedDirectional, LightmapSettings.lightmapsMode);
                 var local = LightmapSettings.lightmaps;
                 Assert.AreEqual(1, local.Length);
                 Assert.AreSame(Texture2D.whiteTexture, local[0].lightmapColor);
                 Assert.AreSame(Texture2D.grayTexture, local[0].lightmapDir);
-                return;
+                yield break;
             }
             var original = link.BakedPage;
             Assert.IsTrue(original);
@@ -598,6 +619,7 @@ namespace Blendity.LiveLink.Tests
             string guid = AssetDatabase.AssetPathToGUID(path);
             Assert.IsNotEmpty(guid);
             SaveAndReopen();
+            yield return WaitForLightingPass();
             a = new LiveLinkApplier();
             link = a.Objects[17].GetComponent<BlendityLink>();
             renderer = link.GetComponent<MeshRenderer>();
@@ -630,6 +652,10 @@ namespace Blendity.LiveLink.Tests
             Assert.IsFalse(link.BakedPage);
             Apply(a, mesh, chart);
             Assert.IsFalse(link.BakedPage);
+            yield return WaitForLightingPass();
+            Assert.IsTrue(renderer.lightmapIndex == -1 || renderer.lightmapIndex == 0xffff);
+            if (originalMaps.Length == 0)
+                Assert.IsEmpty(LightmapSettings.lightmaps, "Unused bridge page remained after detach");
         }
 
         [Test]
