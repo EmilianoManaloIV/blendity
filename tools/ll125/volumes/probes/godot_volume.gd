@@ -220,8 +220,15 @@ func open_generation():
 	var hello = tree.Discovery.hello("Godot")
 	offer = JSON.parse_string(hello.get_string_from_utf8())
 	if kind == "legacy":
+		# Discovery emits sorted compact JSON. Parsing and re-encoding converts
+		# AC2 integer limits to decimal tokens, which the sender rejects.
+		var text = hello.get_string_from_utf8()
+		var suffix = ',"vg":1}\n'
+		if not text.ends_with(suffix) or not offer.has("ac"): return false
+		text = text.trim_suffix(suffix) + "}\n"
 		offer.erase("vg")
-		hello = (JSON.stringify(offer)+"\n").to_utf8_buffer()
+		if JSON.parse_string(text) != offer: return false
+		hello = text.to_utf8_buffer()
 	if peer.put_data(hello) != OK: return false
 	wire = FileAccess.open(folder+"godot/%s.wire"%generation,FileAccess.WRITE)
 	return wire != null and publish("godot/%s.hello"%generation,hello.get_string_from_utf8())
