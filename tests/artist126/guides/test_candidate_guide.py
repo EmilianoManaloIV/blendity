@@ -44,7 +44,7 @@ def local_link_errors(text, directory):
 
 
 def compatibility_rows(text):
-    table = section(text, "Destination compatibility checks")
+    table = section(text, "Choose a lighting fallback")
     return [
         tuple(cell.strip() for cell in line.strip("|").split("|"))
         for line in table.splitlines()
@@ -52,8 +52,40 @@ def compatibility_rows(text):
     ]
 
 
-def unsupported_statuses(text):
-    return [(row[0], row[-1]) for row in compatibility_rows(text) if row[-1] != "Unverified"]
+# The old status column and planned release notes were removed in 1448.
+# Check the actual claims in each trial and the shared limits instead.
+def room_claim_errors(text):
+    room = section(text, "What the room tests showed")
+    trials = dict(re.findall(r"^- \*\*(\w+)\*\* (.+)$", room, re.M))
+    required = {
+        "3559": ("1.2.5 bridge handshakes", "Independent review", "all four",
+                 "ceiling texture change", "stair deletion", "reconnected separately",
+                 "offline", "fresh import", "checked room data"),
+        "901f": ("1.2.6 bridges", "dedicated sender", "that revision’s Full build objects",
+                 "all four automated observation checks passed", "Manual review is pending"),
+        "e9ae": ("1.2.6 bridge archives", "dedicated sender", "e9ae source",
+                 "901f Full build objects", "extra test instrumentation", "all four automated observation checks passed",
+                 "Independent review confirmed the first room trial only",
+                 "changed ceiling", "unchanged walls", "individual reconnects", "save",
+                 "offline reopen", "fresh import", "removed the editable stair", "kept the baked stair"),
+    }
+    errors = []
+    for revision, terms in required.items():
+        if any(term.casefold() not in trials.get(revision, "").casefold() for term in terms):
+            errors.append(revision)
+    if len(re.findall(r"^- \*\*\w+\*\* ", room, re.M)) != len(required):
+        errors.append("trial count")
+    if "independent review" in trials.get("901f", "").casefold():
+        errors.append("901f review")
+    limits = room.partition("\n- ")[0]
+    if not re.search(
+        r"collider removal, renderer and package compatibility, matched renders, "
+        r"paired recovery and the installed GUI unverified", limits
+    ):
+        errors.append("limits")
+    if re.search(r"\b(supported|qualified|certified|release[- ]ready|release approved)\b", room, re.I):
+        errors.append("support claim")
+    return errors
 
 
 class CandidateGuideTests(unittest.TestCase):
@@ -90,30 +122,87 @@ class CandidateGuideTests(unittest.TestCase):
         self.assertEqual(len(rows), len(DESTINATIONS))
         destinations = []
         for row in rows:
-            self.assertEqual(len(row), 4)
-            destination, native, rendered, _ = row
+            self.assertEqual(len(row), 3)
+            destination, native, rendered = row
             name = destination.split("]", 1)[0].removeprefix("[")
+            self.assertEqual(destination, f"[{name}](../../../bridges/{name.lower()}/README.md)")
             destinations.append(name)
             self.assertTrue(native)
             self.assertTrue(rendered)
             self.assert_terms(native + " " + rendered, *DESTINATIONS[name])
         self.assertCountEqual(destinations, DESTINATIONS.keys())
 
-    def test_support_and_release_claims_wait_for_frozen_evidence(self):
-        self.assertEqual(unsupported_statuses(self.guide), [])
+    def test_each_destination_has_a_local_fallback(self):
+        fallback = {
+            "Unity": ("disconnect", "Bake Lighting in Scene Copy", "keep lights live"),
+            "Unreal": ("transient", "Lightmass", "saved Static Mesh", "lightmap UVs"),
+            "Godot": ("live lights", "Forward+", "LightmapGI", "persistent meshes", "UV2"),
+            "Blender": ("EEVEE", "Cycles", "disconnect", "duplicate", "outside the linked collection"),
+        }
         self.assert_terms(
-            section(self.guide, "Destination compatibility checks"),
-            "native and rendered evidence", "frozen revision", "offline reopening",
+            section(self.guide, "Choose a lighting fallback"),
+            "material UVs", "non-overlapping UV2", "baked lighting",
         )
+        for destination, _, action in compatibility_rows(self.guide):
+            name = destination.split("]", 1)[0].removeprefix("[")
+            self.assert_terms(action, *fallback[name])
+
+    def test_room_trials_distinguish_handshakes_observations_and_review(self):
+        self.assertEqual(room_claim_errors(self.guide), [])
         self.assert_terms(
-            section(self.guide, "Candidate release notes"),
-            "planned", "frozen revision", "supported versions", "recovery evidence",
+            section(self.guide, "What the room tests showed"),
+            "Unity 2022.3.22f1", "Unreal 5.8.4", "Godot 4.7.2-stable", "Blender 5.2.2 LTS",
+            "one room fixture", "dedicated test sender", "Godot", "shutdown",
+            "live editor reported four", "clean import reported two", "cause is unknown",
+        )
+        self.assertNotIn("## Candidate release notes", self.guide)
+        self.assertNotIn("frozen revision", self.guide)
+
+    def test_overstated_room_claims_are_detected(self):
+        for before, after, error in (
+            ("1.2.5 bridge handshakes", "1.2.6 bridge handshakes", "3559"),
+            ("Manual review is pending", "Independent review passed", "901f"),
+            ("901f Full build objects", "e9ae Full build objects", "e9ae"),
+            ("first room trial only", "all recovery trials", "e9ae"),
+            ("matched renders", "matched renders verified", "limits"),
+            ("paired recovery", "paired recovery passed", "limits"),
+            ("installed GUI unverified", "installed GUI verified", "limits"),
+            ("one room fixture", "one supported release", "support claim"),
+            ("one room fixture", "one release-ready fixture", "support claim"),
+        ):
+            with self.subTest(claim=after):
+                changed = self.temporary_copy(self.guide.replace(before, after, 1))
+                self.assertIn(error, room_claim_errors(changed))
+
+    def test_unity_lighting_override_warns_before_connecting(self):
+        migration = section(self.guide, "Migrate on copies")
+        self.assert_terms(
+            migration, "Before connecting Unity", "back up the saved scene and its lighting",
+            "Window > Blendity Live Link > Override Unity Lightmaps", "Leave it off",
+            "incoming bake", "on reconnect", "whole scene", "including unlinked objects",
+            "stops future overrides", "does not restore previous lighting",
+        )
+        self.assertLess(migration.index("Override Unity Lightmaps"), migration.index("first sync"))
+
+    def test_keep_original_mesh_preserves_the_copy_and_expiry_setting(self):
+        recovery = section(self.guide, "Diagnose an update").split(
+            "### Keep a Unity mesh after an interruption", 1
+        )[1]
+        self.assert_terms(
+            recovery, "Expire after", "off while investigating", "permanently delete",
+            "Recheck unused Unity meshes", "object number", "level of detail",
+            "Keep original mesh", "unchanged mesh in place", "future paired writes",
+            "original is missing", "Restore mesh", "conflict", "leave the files in place",
+            "recovery copy and expiry setting unchanged", "Recovery retention (days)", "confirm **Enable**",
         )
 
-    def test_positive_compatibility_claim_is_detected(self):
-        changed = self.temporary_copy(self.guide.replace("| Unverified |", "| Supported |", 1))
-        self.assertEqual(
-            unsupported_statuses(changed), [("[Unity](../../../bridges/unity/README.md)", "Supported")]
+    def test_collision_changes_require_a_fit_and_contact_check(self):
+        self.assert_terms(
+            section(self.guide, "Check collision after a mesh edit"),
+            "Inspector > Add Component > Auto Colliders", "Advanced Preview",
+            "Automatic refit preview", "Basic fit", "Preview Colliders",
+            "saved advanced compound", "Collision updates", "Adaptive", "Continuous",
+            "Manual", "Regenerate", "Apply Pending Parts", "fit in Play", "test contacts",
         )
 
     def test_office_ceiling_steps_cover_preview_edit_save_and_reopen(self):
