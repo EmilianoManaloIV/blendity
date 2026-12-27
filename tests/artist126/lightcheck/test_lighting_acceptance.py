@@ -29,8 +29,9 @@ TRACES = {
         ["cancel", "retained"],
     ],
     "fully-automatic": [
-        ["cheap-edit", "updated"], ["expensive-edit", "rebuilt"],
-        ["editing-stopped", "current"], ["full-scene", "rebuilt"],
+        # BakeQueue::next defers affected work until the drag ends, even in Automatic.
+        ["cheap-edit", "updated"], ["expensive-edit", "queued"],
+        ["editing-stopped", "rebuilt"], ["full-scene", "rebuilt"],
     ],
     "manual": [
         ["cheap-edit", "outdated"], ["expensive-edit", "outdated"],
@@ -268,6 +269,67 @@ class LightingAcceptanceTest(unittest.TestCase):
         other["protected_bake"]["reopen"] = first["protected_bake"]["reopen"]
         self.assert_result(2, "protected bake reopen: capture file reused", error=True)
 
+    def test_automatic_queues_expensive_work_until_release(self):
+        row = self.bundle.case(schedule="fully-automatic")
+        self.assert_result(1, "1 passed, 0 unsupported, 0 failed")
+        for index, premature in ((1, "rebuilt"), (2, "current"), (3, "prompted")):
+            with self.subTest(event=row["schedule_trace"][index][0]):
+                row["schedule_trace"][index][1] = premature
+                self.assert_result(1, "bake schedule did not follow the selected policy")
+                row["schedule_trace"] = deepcopy(TRACES["fully-automatic"])
+
+    def test_native_guidance_and_metadata_follow_each_object_policy(self):
+        local = ("Needs Local Bake", "none")
+        source = ("Needs Source Bake", "source-bake")
+        metadata = ("Metadata Only", "none")
+        guidance = {"hybrid": local, "engine": local, "blendity": source}
+        choices = [(project, selected) for project in POLICIES for selected in POLICIES
+                   if project != selected]
+        for (project, selected), native in product(choices, (True, False)):
+            # Keep the matrix key unique for each object policy and support pair.
+            route = ROUTES[POLICIES.index(selected)]
+            row = self.bundle.case(route, policy=project, mode="solo" if native else "joined")
+            row["capabilities"].update(native=native, compatible_data=False, can_rebuild=False)
+            status, action = guidance[project] if native else metadata
+            row.update(outcome="unsupported", native_created=native, status=status, action=action)
+            status, action = guidance[selected] if native else metadata
+            row["policy_override"].update(selected=selected, effective=selected, status=status, action=action)
+            for field in ("probe", "atlas", "frames"):
+                del row[field]
+            kind = "native-editable" if native else "prior-bake"
+            row["fallback"] = {
+                "kind": kind, "notes": "fallback trace", "log": self.bundle.fallback_log(row["capture_id"], kind),
+            }
+        self.assert_result(1, "0 passed, 12 unsupported, 0 failed")
+        for row in self.bundle.report["cases"]:
+            if row["capabilities"]["native"]:
+                row["policy_override"]["status"] = "Metadata Only"
+        result = self.assert_result(1, "0 passed, 6 unsupported, 6 failed")
+        self.assertEqual(result.stdout.count("per-object ownership override or reset did not follow policy"), 6)
+
+    def test_guidance_cannot_pass_as_a_completed_bake(self):
+        for policy, status, action in (
+            ("blendity", "Needs Source Bake", "source-bake"),
+            ("engine", "Needs Local Bake", "none"),
+        ):
+            row = self.bundle.case(policy=policy)
+            row["capabilities"].update(compatible_data=False, can_rebuild=False)
+            row.update(status=status, action=action)
+            row["policy_override"].update(
+                status="Needs Local Bake" if policy == "blendity" else "Needs Source Bake",
+                action="none" if policy == "blendity" else "source-bake",
+            )
+        result = self.assert_result(1, "0 passed, 0 unsupported, 2 failed")
+        self.assertEqual(result.stdout.count("passing route requires applied lighting or a local rebuild"), 2)
+        self.bundle.report["cases"][1]["action"] = "rebuild"
+        self.assert_result(1, "expected normalized Needs Local Bake and action none")
+
+    def test_package_precedence_also_blocks_object_work(self):
+        row = self.bundle.case("unity/vrchat-mismatched", policy="engine")
+        self.assert_result(1, "0 passed, 1 unsupported, 0 failed")
+        row["policy_override"].update(status="Applied", action="transfer")
+        self.assert_result(1, "per-object ownership override or reset did not follow policy")
+
     def test_manual_schedule_and_reopened_settings(self):
         row = self.bundle.case(policy="engine", schedule="manual")
         row["schedule_trace"][1][1] = "rebuilt"
@@ -276,12 +338,13 @@ class LightingAcceptanceTest(unittest.TestCase):
         row["reopened_settings"]["schedule"] = "smart-automatic"
         self.assert_result(1, "policy or schedule changed after reopen")
 
-    def test_rebuild_requires_retained_override_and_matching_displayed_status(self):
+    def test_rebuild_requires_retained_override_and_matching_normalized_status(self):
         row = self.bundle.case(policy="engine")
         row["status"] = "Applied"
         row["override"]["writes"] = True
         row["policy_override"]["reset"] = "blendity"
-        result = self.assert_result(1, "expected displayed Needs Local Bake and action rebuild")
+        # The diagnostic names the normalized status because receiver wording varies.
+        result = self.assert_result(1, "expected normalized Needs Local Bake and action rebuild")
         self.assertIn("local override was ineffective or received writes", result.stdout)
         self.assertIn("per-object ownership override or reset did not follow policy", result.stdout)
 
@@ -325,8 +388,9 @@ class LightingAcceptanceTest(unittest.TestCase):
     def test_receiver_without_rebuild_support_cannot_claim_a_local_bake_fallback(self):
         row = self.bundle.case("godot/mobile", policy="blendity")
         row["capabilities"].update(compatible_data=False, can_rebuild=False)
-        row.update(outcome="unsupported", status="Metadata Only", action="source-bake")
-        row["policy_override"].update(status="Metadata Only", action="none")
+        # Native-only support gives source guidance under Blendity and local guidance under Engine.
+        row.update(outcome="unsupported", status="Needs Source Bake", action="source-bake")
+        row["policy_override"].update(status="Needs Local Bake", action="none")
         for field in ("probe", "atlas", "frames"):
             del row[field]
         row["fallback"] = {

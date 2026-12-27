@@ -8,6 +8,7 @@ Run from the checkout root with Python 3.9 or later. On Windows, use
 python -B tools/artist126/lightcheck/check.py --matrix
 python -B tools/artist126/lightcheck/check.py /scratch/lightcheck/report.json
 python -B -m unittest discover -s tests/artist126/lightcheck
+python -B tests/artist126/lightcheck/parity.py
 ~~~
 
 `--matrix` prints 234 case keys. Unity covers Built-in, URP, HDRP and VRChat
@@ -42,13 +43,13 @@ review corroborates reported observations against original logs and captures.
    and shadowmask `[0.125,0.375,0.625,0.875]`. For a local rebuild, verify
    the same normalized binding and recover all three planes, with at least
    one channel above linear 1.
-4. Log negotiated support, receiver operations and the displayed per-object
-   status before servicing any requested bake. Complete a supported local
-   rebuild and inspect the result where applicable. Select a different
-   ownership policy for the object, observe its behavior, then clear it.
-   Separately protect the receiver's local bake with a local override.
-   Exercise the schedule using cheap and expensive edits during a drag,
-   the end of the drag and the schedule-specific action listed below.
+4. Log negotiated support, receiver operations and the exact per-object
+   display text before servicing any requested bake. Complete a supported
+   local rebuild and inspect its result. Select a different ownership policy
+   for the object, record its display and operations, then clear it. Separately
+   protect the receiver's local bake with a local override. Exercise the
+   schedule with cheap and expensive edits during a drag, the end of the
+   drag and the schedule-specific action listed below.
 5. Keep a known-good protected bake. Save separate byte-for-byte bake
    snapshots before the negative cases and after a partial transfer, a
    stale atlas replay, a UV or owner mismatch, Undo, reconnect, reopening
@@ -66,9 +67,12 @@ review corroborates reported observations against original logs and captures.
    state, flat control with lighting application disabled, and both lit
    states from a clean import. Keep UI chrome outside the frame and
    frame the surfaces affected by the edit.
-8. Have an independent reviewer inspect the trace, status, native data,
-   protection checkpoints, captures, visual seams and shadows. Include
-   their conclusion and trace locations in the report.
+8. For live review, retain the original display captures and quote the raw
+   messages with their locations in the case log. The independent reviewer
+   must verify both policy observations against these originals, the trace,
+   native data, protection checkpoints, frames, seams and shadows. Record
+   the conclusion and evidence locations in the report. Use `blocked` if
+   the required display evidence is unavailable.
 
 ## Report format v1
 
@@ -109,19 +113,62 @@ For `passed` and `unsupported`, add the following.
 | Field | Value |
 | --- | --- |
 | `capabilities` | Booleans `native`, `compatible_data`, `can_rebuild`, `package_missing`. Use `package_missing: true` for absent or mismatched VRChat. |
-| `status` | Observed label `Applied`, `Needs Local Bake`, `Metadata Only` or `Missing Package`. |
-| `action` | `transfer`, `rebuild`, `source-bake` or `none`. Record an actual transfer or rebuild where expected. `source-bake` records a request for compatible Blendity data in Blendity policy. |
+| `status`, `action` | Normalize the observed guidance and operations using the policy table below. |
 | `native_created` | Boolean recording native lighting creation. |
 | `override` | Booleans `effective` and `writes` recording whether the local override took effect and whether the receiver wrote protected data. |
-| `policy_override` | `selected`, `effective` and `reset` policies, plus observed `status` and `action` for the override. `selected` must differ from the project setting and `reset` must equal it. |
+| `policy_override` | `selected`, `effective` and `reset` policies, plus normalized `status` and `action` for the override. `selected` must differ from the project setting and `reset` must equal it. |
 | `reopened_settings` | `policy` and `schedule` after reopening. |
 | `schedule_trace` | Ordered `[event,result]` pairs from the table below. Log source scheduling even when the receiver cannot consume its output. |
 | `protected_bake` | File references keyed by `before`, `partial_import`, `stale_import`, `mismatched_import`, `undo`, `reconnect`, `reopen` and `override`. Use snapshots of the same bake with matching hashes and paths unique across the report. |
 
+### Policy and display evidence
+
+Run the separate parity check with a C++17 compiler on PATH to compare all 384 policy decisions and three queue traces with production code.
+
+The checker uses the first matching row below for both the project and
+selected object policy. These are report labels. Capture the actual wording
+and operation for each receiver. The rules follow `resolve` in
+`src/editor/artist126/lighting/a126_lighting_policy.cpp`.
+
+| Condition in precedence order | Policy result | Report status | Action |
+| --- | --- | --- | --- |
+| Package absent or mismatched | PackageMissing | Missing Package | `none` |
+| Hybrid or Blendity with compatible data | Transfer | Applied | `transfer` |
+| Hybrid or Engine with rebuild support | Rebuild | Needs Local Bake | `rebuild` |
+| Native lighting available under Blendity | NeedsSourceBake | Needs Source Bake | `source-bake` |
+| Native lighting available under Hybrid or Engine | NeedsLocalBake | Needs Local Bake | `none` |
+| Remaining combinations | Unsupported | Metadata Only | `none` |
+
+Native creation follows `native` unless a missing package blocks it. A local
+protection override takes precedence even over a missing package. Record
+that separate checkpoint in `override` and verify that no writes occurred.
+Only a completed transfer or rebuild with destination readbacks and matching
+frames can pass. `source-bake` records a request for Blendity output.
+A local bake reminder alone calls for `none` when automatic work is unavailable.
+Both guidance paths require a demonstrated fallback for an unsupported case.
+
+For example, `route_name` in `src/editor/ll125/ll125_bake_ui.cpp` uses
+“Blendity bake” and “Destination bake”. `linked_scene_bake_allowed` in
+`src/editor/livelink_window.cpp` directs Engine lighting to the destination.
+Unity's `LiveLinkLightVolumes.cs` can report “Probe configuration only.
+Bake probes locally.” Godot's `local_probe_bake_status` in `link_applier.gd`
+advises rebaking LightmapGI. Unreal's `LinkLighting.cpp` logs a native bake
+requirement for static or mixed lighting. These examples identify guidance.
+Check actual receiver work separately before recording a transfer or rebuild.
+
+### Bake schedule
+
+`BakeQueue::next` in `src/editor/artist126/lighting/a126_lighting_timing.cpp`
+defers noncheap work during editing. Record the affected rebuild after
+release, then exercise full-scene work separately. The linked editor's
+`poll_linked_bake` currently submits full-scene work after interaction.
+Capture evidence for each cost class. Use `blocked` if the live path cannot
+demonstrate a required event.
+
 | Schedule | Ordered event/result pairs |
 | --- | --- |
 | `smart-automatic` | `cheap-edit` / `updated`, `expensive-edit` / `queued`, `editing-stopped` / `rebuilt`, `full-scene` / `prompted`, `cancel` / `retained` |
-| `fully-automatic` | `cheap-edit` / `updated`, `expensive-edit` / `rebuilt`, `editing-stopped` / `current`, `full-scene` / `rebuilt` |
+| `fully-automatic` | `cheap-edit` / `updated`, `expensive-edit` / `queued`, `editing-stopped` / `rebuilt`, `full-scene` / `rebuilt` |
 | `manual` | `cheap-edit` / `outdated`, `expensive-edit` / `outdated`, `editing-stopped` / `outdated`, `bake-changes` / `rebuilt` |
 
 A `passed` case includes three more fields.

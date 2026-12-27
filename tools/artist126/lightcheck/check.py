@@ -26,7 +26,7 @@ MATRIX = tuple(product(ROUTES, POLICIES, SCHEDULES, MODES))
 AXES = ("route", "policy", "schedule", "mode")
 DESTINATIONS = {route.split("/")[0] for route in ROUTES}
 CAPABILITIES = ("native", "compatible_data", "can_rebuild", "package_missing")
-STATUSES = ("Applied", "Needs Local Bake", "Metadata Only", "Missing Package")
+STATUSES = ("Applied", "Needs Local Bake", "Needs Source Bake", "Metadata Only", "Missing Package")
 NEGATIVE_PACKAGES = {"unity/vrchat-missing", "unity/vrchat-mismatched"}
 PROTECTION = ("before", "partial_import", "stale_import", "mismatched_import",
               "undo", "reconnect", "reopen", "override")
@@ -37,8 +37,8 @@ SCHEDULE_TRACE = {
         ("cancel", "retained"),
     ),
     "fully-automatic": (
-        ("cheap-edit", "updated"), ("expensive-edit", "rebuilt"),
-        ("editing-stopped", "current"), ("full-scene", "rebuilt"),
+        ("cheap-edit", "updated"), ("expensive-edit", "queued"),
+        ("editing-stopped", "rebuilt"), ("full-scene", "rebuilt"),
     ),
     "manual": (
         ("cheap-edit", "outdated"), ("expensive-edit", "outdated"),
@@ -217,15 +217,20 @@ def check_frames(root, evidence, capture_files):
 
 
 def decision(policy, support):
+    # The report tests local protection separately from the unprotected policy.
+    if support.get("local_override"):
+        return "Local Override", "none"
     if support["package_missing"]:
         return "Missing Package", "none"
     if policy != "engine" and support["compatible_data"]:
         return "Applied", "transfer"
     if policy != "blendity" and support["can_rebuild"]:
         return "Needs Local Bake", "rebuild"
+    if not support["native"]:
+        return "Metadata Only", "none"
     if policy == "blendity":
-        return "Metadata Only", "source-bake"
-    return "Metadata Only", "none"
+        return "Needs Source Bake", "source-bake"
+    return "Needs Local Bake", "none"
 
 
 def check_schedule(schedule, trace):
@@ -327,7 +332,7 @@ def check_outcome(root, row, route, policy, schedule, outcome, capture_files):
         errors.append("policy or schedule changed after reopen")
     override = booleans(row["override"], ("effective", "writes"), "per-object local override")
     if observed != status or work != action:
-        errors.append(f"expected displayed {status} and action {action}; observed {observed} and {work}")
+        errors.append(f"expected normalized {status} and action {action}; observed {observed} and {work}")
     if not override["effective"] or override["writes"]:
         errors.append("local override was ineffective or received writes")
     if not check_schedule(schedule, row["schedule_trace"]):
