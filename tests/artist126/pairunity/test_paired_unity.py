@@ -168,6 +168,20 @@ public static class Control {
 
 
 class PairedUnityEvidenceTest(unittest.TestCase):
+    def test_keep_in_place_never_counts_as_cleanup(self):
+        sample = proof_sample()
+        with self.assertRaises(ValueError):
+            paired.validate(*sample, expect_retained=True)
+        sample[-1]["state"] = "retained-pinned-reverse-cancel"
+        with self.assertRaises(ValueError):
+            paired.validate(*sample)
+        paired.validate(*sample, expect_retained=True)
+        for field in ("assets", "events", "deletions", "room", "bundle"):
+            altered = deepcopy(sample)
+            altered[-1][field] = altered[-1][field][:-1]
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                paired.validate(*altered, expect_retained=True)
+
     def test_valid_evidence_binds_live_and_restart_processes_to_one_trial(self):
         paired.validate(*proof_sample())
 

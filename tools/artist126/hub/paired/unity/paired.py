@@ -43,7 +43,7 @@ def budget(seconds):
     return min(seconds, remaining - 10)
 
 
-def run(root, sender, unity, authorize, frames, same_update=False):
+def run(root, sender, unity, authorize, frames, same_update=False, expect_retained=False):
     require(authorize is True, "explicit local --authorize-fixture required")
     budget(1)
     import pairbase
@@ -75,7 +75,7 @@ def run(root, sender, unity, authorize, frames, same_update=False):
             receipt["scenes"] = scenes(project)
     receipt["proof"] = evidence(root)
     publish(root / "receipt.json", receipt)
-    verify(root, sender, unity)
+    verify(root, sender, unity, expect_retained)
 
 
 def scenes(project):
@@ -96,7 +96,7 @@ def check_connection(info):
             info["pair126"] == "/".join(info[k] for k in ("project", "branch", "scene")), "sender mismatch")
 
 
-def validate(r, info, live, first, reload):
+def validate(r, info, live, first, reload, *, expect_retained=False):
     check_connection(info)
     require(live["run"] == info["run"] and live["pair"] == info["pair126"], "sender mismatch")
     require(len(set(r["pids"])) == 2 and re.fullmatch("[a-f0-9]{32}", r["token"]), "restart missing")
@@ -112,7 +112,8 @@ def validate(r, info, live, first, reload):
                 and all(re.fullmatch("[0-9a-f]{32}:[0-9A-F]{64}:[0-9A-F]{64}", v)
                         for v in values), key + " GUID or bytes changed")
     require(first["state"] == "interrupted-restored-unlinked-packed" and
-            reload["state"] == "committed-pinned-reverse-cancel" and
+            reload["state"] == ("retained-pinned-reverse-cancel" if expect_retained else
+                                "committed-pinned-reverse-cancel") and
             first["bundle"] == reload["bundle"] and re.fullmatch("[0-9A-F]{64}", first["bundle"]),
             "incomplete recovery")
     require(type(r["sameUpdate"]) is bool and first["sameUpdate"] is reload["sameUpdate"]
@@ -142,7 +143,7 @@ def validate(r, info, live, first, reload):
             and cancel == dict(reverse, action="cancel"), "wrong reverse/cancellation")
 
 
-def verify(root, sender, unity):
+def verify(root, sender, unity, expect_retained=False):
     r = read(root / "receipt.json")
     info = read(root / "connect.json")
     import pairbase
@@ -151,7 +152,8 @@ def verify(root, sender, unity):
     require(r["bridge"] == hashes(smoke.BRIDGE) and r["probe"] == digest(PROBE)
             and r["unity"] == digest(unity) and r["sender"] == digest(sender)
             and r["scenes"] == scenes(root / "room/unity") and r["proof"] == evidence(root), "drift")
-    validate(r, info, *(read(root / (name + ".json")) for name in ("live", "first", "reload")))
+    validate(r, info, *(read(root / (name + ".json")) for name in ("live", "first", "reload")),
+             expect_retained=expect_retained)
 
 
 if __name__ == "__main__":
@@ -159,6 +161,7 @@ if __name__ == "__main__":
     parser.add_argument("action", choices=["stage", "run", "verify"])
     parser.add_argument("root", type=Path)
     parser.add_argument("--authorize-fixture", action="store_true")
+    parser.add_argument("--expect-retained", action="store_true", help="require keep in place, no cleanup credit")
     parser.add_argument("--same-update", action="store_true")
     parser.add_argument("--frames", type=int, default=30000)
     for key in ("sender", "unity"):
@@ -171,7 +174,7 @@ if __name__ == "__main__":
             parser.error("provide --sender and --unity")
         paths = args.root, args.sender.resolve(strict=True), args.unity.resolve(strict=True)
         if args.action == "run":
-            run(*paths, args.authorize_fixture, args.frames, args.same_update)
+            run(*paths, args.authorize_fixture, args.frames, args.same_update, args.expect_retained)
         else:
-            verify(*paths)
-    print(args.action, "passed", args.root)
+            verify(*paths, args.expect_retained)
+    print(args.action, "passed", args.root, "retained only" if args.expect_retained else "")

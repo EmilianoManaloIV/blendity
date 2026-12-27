@@ -649,7 +649,7 @@ namespace Blendity.LiveLink
                 var row = Row(75);
                 Guard("Retired", () => a.Retired(row), () => Retirement(a, row));
                 Guard("Imported", () => a.Imported(row), () => Import(a, row));
-                Guard("Unused", () => Unused(row, ObserveUsage), () => Usage(row));
+                if (first) Guard("Unused", () => Unused(row, ObserveUsage), () => Usage(row));
                 if (first)
                 {
                     // Stop between durable package write and CommitRecovery, then restart Unity.
@@ -661,12 +661,29 @@ namespace Blendity.LiveLink
                 else
                 {
                     Check(!row.committed && !string.IsNullOrEmpty(row.package), "missing interrupted transaction");
-                    a.MaintainRecovery();
+                    string refusal = null;
+                    a.MaintainRecovery((candidate, reason, obj) => {
+                        if (candidate.guid != row.guid) return;
+                        ObserveUsage(reason, obj);
+                        if (reason != "prior dirty candidate") refusal = reason;
+                    });
+                    var offered = a.available.Single(r => r.guid == row.guid);
                     row = Row(75);
-                    Check(row.committed && Vacant(row), "retry did not commit");
-                    a.RestoreNative(row);
+                    if (offered.cleanupDeferred)
+                    {
+                        Check(!string.IsNullOrEmpty(refusal) && !row.committed && a.Imported(row) &&
+                            a.Retired(row), "unproven deferral");
+                        a.KeepOriginal(offered);
+                        Check(Row(75).superseded && !Row(75).committed, "unexpected removal");
+                        proof.state = "retained-pinned-reverse-cancel";
+                    }
+                    else
+                    {
+                        Check(refusal == null && row.committed && Vacant(row), "retry did not commit");
+                        a.RestoreNative(row);
+                        proof.state = "committed-pinned-reverse-cancel";
+                    }
                     Check(Row(75).pinned && a.Imported(row), "native restore");
-                    proof.state = "committed-pinned-reverse-cancel";
                 }
                 var edited = Row(73);
                 var shared = Row(74);

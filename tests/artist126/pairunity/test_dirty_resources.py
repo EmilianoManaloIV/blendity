@@ -145,6 +145,10 @@ public static class Control {
             Resources.loaded = objects;
             if (Unused(row) || Usage(row) == Changed) throw new Exception(label);
         }
+        foreach (string name in new[] { "ShaderNameRegistry", "EditorUserSettings", "", "SceneVisibilityState" }) {
+            Block("pathless unknown", new Obj { name = name, path = "", hideFlags = HideFlags.None });
+            Block("user asset", new Obj { name = name, path = "Assets/User.asset", hideFlags = HideFlags.None });
+        }
         foreach (var obj in six) {
             var path = obj.path;
             var flags = obj.hideFlags;

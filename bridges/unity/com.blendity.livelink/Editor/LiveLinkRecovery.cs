@@ -15,6 +15,7 @@ namespace Blendity.LiveLink
         {
             public long owner, since;
             public bool committed, pinned, superseded;
+            [NonSerialized] public bool cleanupDeferred;
             public int level;
             public string guid, token, data, meta, retired, package, scope;
             public string Path => MeshFolder + "/Mesh " + owner + " LOD " + level + " " + token + ".asset";
@@ -278,7 +279,7 @@ namespace Blendity.LiveLink
 
         double nextMaintenance;
 
-        void MaintainRecovery()
+        void MaintainRecovery(Action<NativeMesh, string, UnityEngine.Object> observe = null)
         {
             if (!Current() || !LiveLinkClient.Drained(this)) return;
             nextMaintenance = EditorApplication.timeSinceStartup + 3600;
@@ -296,7 +297,7 @@ namespace Blendity.LiveLink
                         available.Add(row);
                         if (!row.committed && Imported(row) && Retired(row))
                         {
-                            CommitRecovery(row);
+                            CommitRecovery(row, observe);
                             continue;
                         }
                         if (row.committed && Vacant(row) && Retired(row) && EditorPrefs.GetBool(Authority, false) &&
@@ -321,9 +322,14 @@ namespace Blendity.LiveLink
             }
         }
 
-        void CommitRecovery(NativeMesh row)
+        void CommitRecovery(NativeMesh row, Action<NativeMesh, string, UnityEngine.Object> observe = null)
         {
-            if (Unused(row) && RecoveryBundle.Digest(row.Bundle) == row.package &&
+            // Only an actual refusal permits offering Keep. Never infer it from a
+            // failed deletion, an exception, or a second diagnostic scan.
+            Action<string, UnityEngine.Object> report = null;
+            if (observe != null) report = (reason, obj) => observe(row, reason, obj);
+            row.cleanupDeferred = !Unused(row, report);
+            if (!row.cleanupDeferred && RecoveryBundle.Digest(row.Bundle) == row.package &&
                 Imported(row) && Retired(row) && AssetDatabase.DeleteAsset(row.Path) && Vacant(row))
             {
                 row.committed = true;
@@ -333,10 +339,30 @@ namespace Blendity.LiveLink
             else if (!LiveLinkClient.Drained(this)) nextMaintenance = 0;
         }
 
+        // Explicit alternative to deleting and recreating identical bytes. No
+        // filesystem writes, imports, reference exemptions or expiry permission.
+        void KeepOriginal(NativeMesh row)
+        {
+            if (!row.cleanupDeferred || row.committed || !available.Contains(row) ||
+                !Imported(row) || RecoveryBundle.Digest(row.Bundle) != row.package || !Retired(row))
+                throw new IOException("Original mesh changed. Recheck before keeping it.");
+            // A future paired write must not reclaim an uncertain reference.
+            row.superseded = true;
+            PinNative(row);
+        }
+
+        // A failed commit with an intact original is never a restore. A crash
+        // after deletion but before journaling can leave a genuinely vacant slot.
+        bool CanRestore(NativeMesh row)
+        {
+            return !row.cleanupDeferred && (row.committed || (Retired(row) && Vacant(row)));
+        }
+
         void RestoreNative(NativeMesh row)
         {
             if (!Current() || EditorPrefs.GetString(MeshKey(row.guid)) != JsonUtility.ToJson(row)) return;
-            if (!File.Exists(row.Path) && string.IsNullOrEmpty(AssetDatabase.GUIDToAssetPath(row.guid)))
+            if (!CanRestore(row)) throw new IOException("Mesh recovery is uncertain. Recheck before restoring.");
+            if (!row.committed || (!File.Exists(row.Path) && string.IsNullOrEmpty(AssetDatabase.GUIDToAssetPath(row.guid))))
             {
                 AssetDatabase.DisallowAutoRefresh();
                 try { RecoveryBundle.Restore(row.Path, row.Bundle, row.package, row.data, row.meta); }
@@ -345,7 +371,11 @@ namespace Blendity.LiveLink
             }
             if (!Imported(row) || !Current() || RecoveryBundle.Digest(row.Bundle) != row.package)
                 throw new IOException("Restore conflict. The recovery copy was retained.");
-            // The restored native file is pinned against subsequent automatic retirement.
+            PinNative(row);
+        }
+
+        void PinNative(NativeMesh row)
+        {
             row.pinned = true;
             row.retired = "";
             SaveMesh(row);
@@ -362,9 +392,15 @@ namespace Blendity.LiveLink
                 EditorPrefs.SetBool(Authority, next);
             if (GUILayout.Button("Recheck unused Unity meshes")) MaintainRecovery();
             foreach (var row in available)
-                if (GUILayout.Button("Restore mesh " + row.owner + " LOD " + row.level))
+                if ((row.cleanupDeferred || CanRestore(row)) &&
+                    GUILayout.Button((row.cleanupDeferred ? "Keep original mesh " : "Restore mesh ") +
+                    row.owner + " LOD " + row.level))
                 {
-                    try { RestoreNative(row); }
+                    try
+                    {
+                        if (row.cleanupDeferred) KeepOriginal(row);
+                        else RestoreNative(row);
+                    }
                     catch (Exception error) { Debug.LogWarning(error.Message); }
                     break;
                 }

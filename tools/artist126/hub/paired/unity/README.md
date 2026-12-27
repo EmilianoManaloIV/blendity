@@ -56,7 +56,7 @@ A missing receipt, timeout, mismatch or failed process invalidates the trial.
   tombstones for 73–75. Local fixture actions remove the linked leaves.
   first.json records an edited mesh, an independent MeshFilter reference, and a private
   recovery bundle saved before CommitRecovery. On restart the probe checks the scene
-  before replay, retries maintenance, restores the private GUID and checks its pin.
+  before replay, retries maintenance and checks the restored or retained GUID and its pin.
   It then uses the locally authorized two-way branch and compares the emitted reverse
   and cancel lines for the same durable event. Review both receipts and receipt.json.
 - The interruption is a controlled transaction boundary. This does not test a disk
@@ -105,7 +105,7 @@ Get-ChildItem -LiteralPath $trial -Filter '*.log' |
     Select-String -Pattern 'PairRemoval|PairRecovery|Exception' -Context 0,3
 ~~~
 
-For owner 75 the first rejected or throwing production guard stops the trial
+During initial packing for owner 75 the first rejected or throwing production guard stops the trial
 in order Retired, Imported, Unused. Only a false result triggers a read-only
 replay of that guard. The replay describes a later observation and can differ
 from the original failure. Never treat it as authorization to continue.
@@ -125,7 +125,7 @@ and metadata bytes. A different package copy or editor revision with
 different bytes stays protected. New cases also check loaded dependencies.
 Package dependencies remain part of the normal scan.
 
-After Unused rejects, keep the complete PairRecovery line. Its read-only
+After initial Unused rejects, keep the complete PairRecovery line. Its read-only
 replay lists up to eight findings each for scene/mesh state, loaded links,
 dirty objects and saved files. Each detail is capped at 240 characters.
 An omitted count marks additional findings in that group. Inspection errors
@@ -134,3 +134,17 @@ Unknown attributes do not establish writability. Do not clear flags, force a
 save, change serialization or ignore packages. Saved YAML alone cannot exclude
 loaded links or scene dependencies. Keep the full exception stack and both
 phase logs if present. Only a completed run and successful verify count.
+
+## Interrupted cleanup on restart (1429)
+
+On reload, Retired and Imported remain mandatory. Maintenance checks Unused at the actual commit. When that check returns false, retain the decision line. The probe exercises the same **Keep original mesh** operation as the recovery panel. This pins the unchanged original, removes it from future paired writes and keeps its package. It never deletes or recreates the file. Failed deletion, exceptions, edited bytes, stale retirement or mismatched package cannot qualify. No diagnostic replay authorizes an operation.
+
+The default verifier still requires a committed removal, vacancy and restore. Use a distinct fresh root for each reserved trial. For the retained outcome use the same reservation, environment, executable pins and authorization described above.
+
+~~~powershell
+$retained = 'D:/blab/rooms126/retain-' + [guid]::NewGuid().ToString('N')
+py -B $tool run $retained --sender $sender --unity $unity --authorize-fixture --frames 30000 --expect-retained
+py -B $tool verify $retained --sender $sender --unity $unity --expect-retained
+~~~
+
+Repeat on a fresh root with --same-update on run for comparison. The expectation only selects verification. A mismatch leaves the receipt for offline verification of the actual result. Report retained-pinned-reverse-cancel separately. It earns no deletion, vacancy, file reconstruction or expiry credit.
