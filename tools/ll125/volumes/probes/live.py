@@ -1,5 +1,5 @@
 import unreal as ue
-import os, time, traceback, math, json
+import errno, os, time, traceback, math, json
 from pathlib import Path
 root=Path(os.environ["VG_FOLDER"])
 case=os.environ["VG_CASE"]
@@ -147,6 +147,26 @@ def baseline(step):
      rays.append(h is not None)
   result['rays']=rays
  return result
+def next_tick(path,last):
+ # No existence check. A missing marker or Windows sharing conflict can
+ # wait for the next Slate frame under the same overall deadline.
+ try:
+  data=path.read_bytes()
+ except FileNotFoundError:
+  return last
+ except OSError as error:
+  code=getattr(error,'winerror',None)
+  if code in (32,33):return last
+  # Windows CRT open may report a sharing violation as EACCES alone.
+  if os.name=='nt' and code is None and error.errno==errno.EACCES:return last
+  raise
+ digits=data.removesuffix(b'\r\n' if data.endswith(b'\r\n') else b'\n')
+ if digits==data or not digits.isdigit() or digits.startswith(b'0'):
+  raise ValueError(f'invalid tick marker {data!r}')
+ step=int(digits)
+ if step>last+1:raise ValueError(f'skipped tick after {last}: {step}')
+ return max(last,step)
+
 def run():
  global actorid
  if offline:
@@ -161,8 +181,7 @@ def run():
  last=0
  while not (root/'done.txt').exists():
   cmd()
-  path=root/'tick.txt'
-  step=int(path.read_text().strip() or '0') if path.exists() else 0
+  step=next_tick(root/'tick.txt',last)
   if step>last:
    start=time.monotonic()
    while time.monotonic()-start<1.25:
