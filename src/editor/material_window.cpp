@@ -229,19 +229,11 @@ void Editor::draw_materials_window(const Recti &r) {
   const bool of_type_fits = bar.w >= u.px(330);
   const Recti tb{bar.x + u.px(162), bar.y + u.px(3), of_type_fits ? u.px(90) : 0, bh - u.px(6)};
   if (of_type_fits) draw_material_of_type(tb);
-  const int slot_width = u.font.text_width("Slot 0") + u.px(12);
-  const int right_buttons = bar.w > u.px(640) ? u.px(258) + slot_width : (material_selected_ && bar.w > u.px(480)) ? u.px(102) : 0;
-  if (material_selected_ && bar.w > u.px(480)) {  // (task 0186: the UV Editor on this material's faces)
-    if (u.button({bar.right() - u.px(96), bar.y + u.px(3), u.px(90), bh - u.px(6)}, "Edit UVs")) uv_edit_material(material_selected_);
-    u.tooltip("The UV Editor on the selected object's faces of this material (the others dimmed).");
-  }
-  if (bar.w > u.px(640)) {  // (task 0257: Assign to Selection as a button, not only the right-click item)
-    u.label({bar.right() - u.px(252) - slot_width, bar.y, slot_width, bh}, "Slot 0", u.theme.text_dim);
-    const bool can = material_selected_ && !selection_.empty();
-    if (u.button_enabled({bar.right() - u.px(96) - u.px(156), bar.y + u.px(3), u.px(150), bh - u.px(6)}, "Assign to Selection", can,
-                         material_selected_ ? "Select an object to assign it to." : "Select a material first."))
-      for (GameObject *g : selected_objects(false)) assign_material(g, 0, material_selected_);
-    u.tooltip("Replace Slot 0 (Element 0) on selected meshes. Other slots stay unchanged.");
+  // With a material selected, the same scrollable action panel owns all widths.
+  const int right_buttons = !material_selected_ && bar.w > u.px(640) ? u.px(162) : 0;
+  if (right_buttons) {
+    u.button_enabled({bar.right() - u.px(156), bar.y + u.px(3), u.px(150), bh - u.px(6)},
+                     "Assign to Selection", false, "Select a material first.");
   }
   int search_x = (of_type_fits ? tb.right() : bar.x + u.px(156)) + u.px(6);
   // Do not make an existing filter impossible to clear when the inspector opens.
@@ -381,7 +373,7 @@ void Editor::draw_materials_window(const Recti &r) {
     q.on_close = [this] { material_delete_ = nullptr; };  // (clicking away now cancels it, as in the other windows)
     ask_delete(q);
   }
-  if (!editing) return;
+  if (!editing || !material_selected_) return;
   /* The material's own inspector, outside any object. */
   Recti ed{r.x, grid.bottom() + 1, r.w, r.bottom() - grid.bottom() - 1};
   if (ed.h < 1 || ed.w <= u.px(18)) return;
@@ -396,6 +388,16 @@ void Editor::draw_materials_window(const Recti &r) {
   (void)p;
   u.label(head, material_selected_->name + (material_selected_->asset_path.empty() ? "  (scene material)" : "  (" + material_selected_->asset_path + ")"),
           u.theme.text_bright);
+  if (material_selected_) {
+    const auto action = workspace_controls(lay, "materials", {
+        {"assign", "Assign to Selection", selection_.empty() ? "Select an object to assign it to."
+             : "Replace Slot 0 (Element 0) on selected meshes. Other slots stay unchanged.",
+         false, selection_.empty(), !selection_.empty()},
+        {"uv", "Edit UVs", "Edit UVs for faces using this material."}});
+    if (action == "assign")
+      for (GameObject *g : selected_objects(false)) assign_material(g, 0, material_selected_);
+    if (action == "uv") uv_edit_material(material_selected_);
+  }
   u.push_id((uint64_t)(uintptr_t)material_selected_.get());
   draw_material_fields(lay, material_selected_, material_multi_.items.size() > 1 ? &material_multi_.items : nullptr);  // several selected: all of them (task 0147)
   u.pop_id();

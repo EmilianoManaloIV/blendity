@@ -1,0 +1,2 @@
+# The room verifier compares the generated source bytes across checkouts.
+room/** -text

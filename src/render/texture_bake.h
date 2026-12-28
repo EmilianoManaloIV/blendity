@@ -5,6 +5,7 @@
 // Blender: Cycles' Bake panel (Diffuse Color, Roughness, Normal) onto a Smart UV Project + Pack Islands layout.
 #pragma once
 
+#include "../texture/artist126/a126_codec_outputs.h"
 #include "../core/math.h"
 #include "../scene/material.h"
 
@@ -54,7 +55,8 @@ TextureBakeResult bake_textures(const Mesh &mesh, const Mat4 &model, const std::
 
 /* The four images as PNGs: <base>_albedo.png, _roughness.png, _metallic.png, _normal.png (base: an absolute path
  * without extension). False (and *error) when one can't be written. */
-bool write_baked_textures(const TextureBakeResult &r, const std::string &base, std::string *error = nullptr);
+bool write_baked_textures(const TextureBakeResult &r, const std::string &base, std::string *error = nullptr,
+                          artist126::codec::BakeCompression compression = {-1, -1, -1, -1});
 
 /* A material that shows them: maps named <ref_base>_<map>.png (ref_base project-relative or absolute), factors 1
  * (the maps hold the values), Extend wrap; specular, Unlit, shadows, double-sidedness and a uniform emission from

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "controller.h"
 #include "../editor.h"
+#include "../../core/edit_epoch.h"
 #include "../../scene/ac123/budget.h"
 #include "../../scene/ac123/fit.h"
 #include "../../scene/ac123/input.h"
@@ -129,7 +130,7 @@ void fail_row(FitResult &result, const std::string &why) {
 }
 
 bool same_settings(const InspectorOptions &a, const InspectorOptions &b) {
-  return a.limit == b.limit && a.padding == b.padding && a.preset == b.preset &&
+  return a.limit == b.limit && a.padding == b.padding && a.preset == b.preset && a.stair_choice == b.stair_choice &&
          a.max_missed == b.max_missed && a.max_excess == b.max_excess &&
          !b.tools.invalid_missed && !b.tools.invalid_excess &&
          a.radius == b.radius && a.height == b.height;
@@ -203,11 +204,15 @@ bool Controller::refuse(const std::string &why) {
 void Controller::reset_document() {
   cancel();
   committed_floors_.clear();
+  options.choice_owner = 0;
+  tracked_.clear();
+  tracked_scene_ = tracked_epoch_ = 0;
 }
 
 void Controller::remember_replaced(const GameObject &old_owner, const GameObject *replacement) {
   // Imported and duplicated components can disappear without a controller
   // Apply. Only decode a record when the history transition replaces it.
+  if (!replacement || !replacement->get<CompoundColliderComponent>()) tracked_.erase(old_owner.id);
   const auto *old = old_owner.get<CompoundColliderComponent>();
   if (!old || old->data.empty()) return;
   const auto *next = replacement ? replacement->get<CompoundColliderComponent>() : nullptr;
@@ -228,7 +233,8 @@ void Controller::cancel() {
   owners_.clear();
   sources_.clear();
   next_ = 0;
-  watch_ = watched_uid_ = watched_version_ = retained_ = 0;
+  watch_ = watched_uid_ = watched_version_ = watched_deform_ = retained_ = 0;
+  watch_saved_ = false;
   cache_.reset();
   result_ = {};
   overlay.refresh(result_);
@@ -301,10 +307,13 @@ bool Controller::snapshot(Editor &ed, uint64_t id) {
   in.moving = profile.moving;
   in.options = encode_profile(profile);
   Source source;
+  source.deform = mesh->deform_version;
   source.body = BodyState(*g);
   source.body_frame = body_frame(*g);
   if (auto *saved = g->get<CompoundColliderComponent>()) {
     source.saved = saved->data;
+    source.saved_choice = saved->stair_choice;
+    source.timing = saved->collision_timing;
     source.had_component = true;
     if (!source.saved.empty()) {
       in.previous.emplace();
@@ -324,6 +333,8 @@ bool Controller::snapshot(Editor &ed, uint64_t id) {
   }
   if (in.options.empty() || validate_input(in) != Status::Ready)
     return refuse("Check evaluated geometry, exclusions and preset limits.");
+  if (profile.id == ProfileId::Stairs)
+    source.stair_choice = multiple_ ? source.saved_choice : requested_.stair_choice;
   source.input = input;
   source.faces = std::make_shared<PartFaces>();
   retained_ += bytes;
@@ -353,10 +364,12 @@ void Controller::submit_next(Editor &ed) {
 }
 
 void Controller::submit(const Source &source) {
-  auto run = [faces = source.faces, previous = source.exclusions.provenance, cache = cache_, check = verifier(requested_)](
+  auto run = [faces = source.faces, previous = source.exclusions.provenance, cache = cache_,
+              choice = source.stair_choice, check = verifier(requested_)](
                  const FitInput &input, const Cancellation &stop, const JobProgress &progress) {
     FitOptions settings;
     settings.cache = cache.get();
+    settings.stair_choice = choice;
     settings.check_route = check;
     settings.result_faces = faces.get();
     settings.previous_faces = previous;
@@ -378,16 +391,193 @@ bool Controller::current(Editor &ed, const Source &source, bool deep) const {
   if (!g || body_problem(*g, options.preset) || !source.body.matches(*g)) return false;
   if (deep && !collider_source_current(*g)) return false;
   const auto *saved = g->get<CompoundColliderComponent>();
-  if (source.had_component != bool(saved) || (saved && saved->data != source.saved)) return false;
+  if (source.had_component != bool(saved) || (saved && (saved->data != source.saved ||
+      saved->stair_choice != source.saved_choice || saved->collision_timing != source.timing))) return false;
   auto *m = g->evaluated_mesh();
   if (!m || g->evaluation_pending(0) || m->uid.v != in.token.mesh_uid || m->version != in.token.mesh_version ||
+      m->deform_version != source.deform ||
       std::memcmp(in.world.m, g->world_matrix().m, sizeof(in.world.m))) return false;
   return !deep || (m->corner_verts == in.corner_verts && m->face_offsets == in.face_offsets &&
                    m->positions.size() == in.positions.size() &&
                    !std::memcmp(m->positions.data(), in.positions.data(), in.positions.size() * sizeof(Vec3)));
 }
 
+namespace {
+Vec3 dimensions(const ColliderComponent &c) {
+  return c.shape == 0 ? c.size : Vec3{c.radius, c.shape == 2 ? c.height : 0.f, 0.f};
+}
+
+void remember_dimensions(ColliderComponent &c) {
+  c.fitted_shape = c.shape;
+  c.fitted_center = c.center;
+  c.fitted_dimensions = dimensions(c);
+}
+}  // namespace
+
+void Controller::primitive_fitted(GameObject &owner) {
+  auto *single = owner.get<ColliderComponent>();
+  if (!single || single->shape < 0 || single->shape > 2) return;
+  remember_dimensions(*single);
+  tracked_.erase(owner.id);
+  tracked_epoch_ = 0;
+}
+
+bool Controller::set_timing(Editor &ed, uint64_t owner, int timing) {
+  if (!ed.scene_ || ed.playing_ || ed.collaboration_view_only() || timing < 0 || timing > 2) return false;
+  auto *g = ed.scene().find(owner);
+  auto *saved = g ? g->get<CompoundColliderComponent>() : nullptr;
+  if (!saved || saved->collision_timing == timing) return false;
+  cancel();
+  saved->collision_timing = timing;
+  ed.mark_changed("Change collision updates");
+  ed.commit_undo();
+  return true;
+}
+
+bool Controller::collision_stale(uint64_t owner) const {
+  const auto found = tracked_.find(owner);
+  return found != tracked_.end() && found->second.schedule.stale();
+}
+
+// Pose changes already propagate through the owner's transform. Only inspect
+// local geometry here. Display proxies never enter evaluated_mesh().
+void Controller::observe(Editor &ed) {
+  using namespace artist126::physics;
+  if (!ed.scene_ || ed.playing_ || ed.collaboration_view_only()) return;
+  const uint64_t epoch = edit_epoch::now();
+  if (tracked_scene_ != ed.scene().serial) {
+    tracked_.clear();
+    tracked_scene_ = ed.scene().serial;
+    tracked_epoch_ = 0;
+  }
+  const auto *active = ed.active_object();
+  const uint64_t selected = active ? active->id : 0;
+  const bool editing = ed.pending_change_ || ed.interacting();
+  if (tracked_epoch_ == epoch && was_editing_ == editing && active_owner_ == selected) return;
+  const bool switched = active_owner_ != selected;
+  was_editing_ = editing;
+  active_owner_ = selected;
+  tracked_epoch_ = epoch;
+  std::set<uint64_t> alive;
+  ed.scene().for_each([&](GameObject &g) {
+    auto *single = g.get<ColliderComponent>();
+    const auto *compound = g.get<CompoundColliderComponent>();
+    if (single && (!single->enabled || single->shape < 0 || single->shape > 2)) return;
+    if (!single && (!compound || !compound->enabled || compound->data.empty() ||
+                    (!compound->solids_enabled && !compound->triggers_enabled))) return;
+    alive.insert(g.id);
+    if (g.evaluation_pending(0) || !collider_source_current(g)) {
+      // The evaluation completion bumps the structure epoch.
+      return;
+    }
+    const auto *mesh = g.evaluated_mesh();
+    if (!mesh || g.evaluation_pending(0)) return;
+    auto &record = tracked_[g.id];
+    const int shape = single ? single->shape : 3;
+    const int mode = single ? single->collision_timing : compound->collision_timing;
+    if (mode < 0 || mode > 2) return;
+    if (record.shape != shape || record.component != (single ? static_cast<const void *>(single) : compound)) record = {};
+    record.component = single ? static_cast<const void *>(single) : compound;
+    bool changed = record.uid && (record.uid != mesh->uid.v || record.version != mesh->version ||
+                                  record.deform != mesh->deform_version);
+    // Reopen, Undo and cancelled deformations can restore the exact saved
+    // source with a different transient mesh ID. Check only the selected fit.
+    if (!single && active == &g && (switched || !record.uid || (changed && !editing)) &&
+        mesh->positions.size() <= 1000000 && mesh->corner_count() <= 4000000) {
+      Compound saved;
+      if (decode_compound(compound->data, g.id, saved)) {
+        FitInput check;
+        check.positions = mesh->positions;
+        check.face_offsets = mesh->face_offsets;
+        check.corner_verts = mesh->corner_verts;
+        changed = geometry_source(check) != saved.source;
+        if (!changed) {
+          record.schedule = {};
+          record.queued = false;
+          record.revision = 0;
+        }
+      }
+    }
+    if (single) {
+      // Never take ownership of a hand-sized primitive on a later mesh edit.
+      if (!record.uid || single->fit || single->center != record.center || single->size != record.size ||
+          single->radius != record.radius || single->height != record.height) {
+        ColliderComponent expected;
+        expected.shape = single->shape;
+        fit_collider(expected, *mesh);
+        const bool matches = single->center == expected.center && dimensions(*single) == dimensions(expected);
+        const bool retained = single->fitted_shape == shape && single->center == single->fitted_center &&
+                              dimensions(*single) == single->fitted_dimensions;
+        record.fitted = single->fit || retained || (single->fitted_shape == -1 && matches);
+        if (!record.uid && retained && !matches) changed = true;
+      }
+      // Legacy fitted dimensions are still available before the first
+      // Manual geometry change. Persist that baseline with the edit.
+      if (changed && record.fitted && single->fitted_shape == -1 && !single->fit) {
+        remember_dimensions(*single);
+        ed.scene_dirty_ = true;
+      }
+    }
+    if (!record.revision || changed || record.mode != mode || record.editing != editing ||
+        (single && single->fit)) ++record.revision;
+    record.mode = mode;
+    record.editing = editing;
+    record.shape = shape;
+    record.uid = mesh->uid.v;
+    record.version = mesh->version;
+    record.deform = mesh->deform_version;
+    if (mode == 2) record.queued = false;
+    const auto kind = !single ? CollisionShape::Complex :
+                      record.fitted ? CollisionShape::Primitive : CollisionShape::AuthoredPrimitive;
+    const auto source = editing ? CollisionSource::AccurateDrag : CollisionSource::AccurateFinal;
+    auto action = record.schedule.update({record.revision, static_cast<CollisionTiming>(mode),
+                                          kind, source, false, changed});
+    if (!single) {
+      if (record.schedule.stale() && ed.active_object() == &g)
+        status = "Collision is outdated. Choose Regenerate.";
+      // Compound fitting runs through the normal detached job and Apply gate.
+      if (action.fit && watch_ != g.id && !sources_.count(g.id)) record.queued = true;
+      if (record.queued && owners_.empty() && !watch_ && active == &g && (!editing || mode == 1)) {
+        record.queued = false;
+        Compound set;
+        ProfileSettings settings;
+        if (decode_compound(compound->data, g.id, set) && decode_profile(set.options, settings)) {
+          options.preset = int(settings.id);
+          options.limit = settings.limit;
+          options.padding = settings.padding;
+          options.max_missed = settings.max_missed;
+          options.max_excess = settings.max_excess;
+          options.stair_choice = compound->stair_choice;
+          scene_ = ed.scene().serial;
+          project_ = ed.project_root_;
+          watch_ = g.id;
+          watch_saved_ = true;
+          watched_uid_ = watched_version_ = 0;
+        }
+      }
+      // Remain dirty until install() commits the replacement or the saved source matches.
+      return;
+    }
+    if (single->fit) record.schedule = {};
+    if (action.fit && !single->fit) {
+      fit_collider(*single, *mesh);
+      remember_dimensions(*single);
+      record.schedule.finish(*action.fit, true);
+      ed.scene_dirty_ = true;
+    }
+    record.center = single->center;
+    record.size = single->size;
+    record.radius = single->radius;
+    record.height = single->height;
+  });
+  for (auto it = tracked_.begin(); it != tracked_.end();) {
+    if (!alive.count(it->first)) it = tracked_.erase(it);
+    else ++it;
+  }
+}
+
 void Controller::tick(Editor &ed) {
+  observe(ed);
   if (redraw_) {
     ed.overlay_keep_.valid = false;
     ed.scene_cache_.key = 0;
@@ -399,21 +589,33 @@ void Controller::tick(Editor &ed) {
   if (!ed.scene_ || ed.playing_ || ed.project_root_ != project_ || ed.scene().serial != scene_) return cancel();
   if (watch_) {
     auto *g = ed.scene().find(watch_);
-    if (!auto_refit || !g || body_problem(*g, options.preset)) return cancel();
-    if (ed.pending_change_ || ed.interacting() || g->evaluation_pending(0)) return;
+    if (!g || body_problem(*g, options.preset)) return cancel();
+    const auto *saved = g->get<CompoundColliderComponent>();
+    if ((!saved && (watch_saved_ || !auto_refit)) || (saved && !saved->solids_enabled && !saved->triggers_enabled))
+      return cancel();
+    const int timing = saved ? saved->collision_timing : 0;
+    if (timing == 2) return cancel();
+    if (g->evaluation_pending(0) || !collider_source_current(*g)) return;
+    if (timing != 1 && (ed.pending_change_ || ed.interacting())) return;
     auto *mesh = g->evaluated_mesh();
     if (!mesh) return cancel();
-    if (!watched_uid_ || mesh->uid.v != watched_uid_ || mesh->version != watched_version_)
+    if (g->evaluation_pending(0)) return;
+    if (!watched_uid_ || mesh->uid.v != watched_uid_ || mesh->version != watched_version_ ||
+        mesh->deform_version != watched_deform_)
       preview(ed, watch_);
     return;
   }
   for (const auto &entry : sources_) {
     if (current(ed, entry.second, false)) continue;
-    const auto retry = auto_refit && !multiple_ ? entry.first : 0;
+    auto *g = ed.scene().find(entry.first);
+    const auto *saved = g ? g->get<CompoundColliderComponent>() : nullptr;
+    const bool refit = entry.second.had_component ? (saved && saved->enabled && saved->collision_timing != 2) : auto_refit;
+    const auto retry = refit && !multiple_ ? entry.first : 0;
     auto route = std::move(required_);
     cancel();
     if (retry) required_ = std::move(route);
     watch_ = retry;
+    watch_saved_ = saved != nullptr;
     status = retry ? "Waiting to refit." : "Inputs changed. Preview again.";
     return;
   }
@@ -488,6 +690,8 @@ void Controller::refresh() {
     status = unresolved;
     return;
   }
+  for (const auto &d : result_.diagnostics)
+    if (d.code == "stairs.hybrid_shared") status += ". " + d.repair;
   const auto &faces = *sources_.at(result_.token.owner).faces;
   for (const auto &part : result_.compound.parts) {
     const auto it = faces.find(part.id);
@@ -667,11 +871,15 @@ bool Controller::install(Editor &ed, const BatchPreview::Rows &rows) {
     auto *component = g->get<CompoundColliderComponent>();
     if (!component) component = g->add<CompoundColliderComponent>();
     component->data = std::move(entry.second);
+    if (requested_.preset == static_cast<int>(ProfileId::Stairs))
+      component->stair_choice = sources_.at(entry.first).stair_choice;
   }
   ed.mark_changed("Apply Auto Colliders");
   ed.commit_undo();
   for (const auto *row : rows) {
     const auto &installed = row->result.compound;
+    tracked_.erase(installed.owner);
+    tracked_epoch_ = 0;
     auto &floor = committed_floors_[installed.owner];
     floor = std::max(floor, installed.high_water);
   }
@@ -684,11 +892,15 @@ bool Controller::apply(Editor &ed) {
   BatchRow row{source.input, result_, Status::Ready, true};
   if (!install(ed, {&row})) return false;
   const auto token = result_.token;
+  const int source_timing = source.timing;
+  const auto source_deform = source.deform;
   cancel();
-  if (auto_refit) {
+  if (auto_refit && source_timing != 2) {
+    watch_saved_ = true;
     watch_ = token.owner;
     watched_uid_ = token.mesh_uid;
     watched_version_ = token.mesh_version;
+    watched_deform_ = source_deform;
   }
   status = "Applied Auto Colliders.";
   return true;

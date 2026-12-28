@@ -1037,7 +1037,7 @@ static void tests_round297() {
     CHECK(!ul::read_discovery(file, ep));
     const std::string h = ul::hello("Unreal 5.4 \"Editor\"");
     ul::Json hj;
-    CHECK(ul::parse_json(h.data(), h.size() - 1, hj) && hj["t"].string() == "client" && hj["app"].string() == "Unreal 5.4 \"Editor\"" && hj["bridge"].string() == "1.2.5" &&
+    CHECK(ul::parse_json(h.data(), h.size() - 1, hj) && hj["t"].string() == "client" && hj["app"].string() == "Unreal 5.4 \"Editor\"" && hj["bridge"].string() == "1.2.6" &&
           hj["vg"].number() == 1 && hj["ac"]["parts"].number() == 65535);
   });
   test("the Unreal plugin's protocol (round 317): a JSON array indexed by a literal, a negative number and any integer type - as the plugin's applier does (B[0] didn't compile in Unreal 5.8)", [] {
@@ -2483,13 +2483,16 @@ static void tests_round382() {
     const int frames = 120;
     for (int f = 0; f < frames; f++) {
       MeshPtr d = mesh_make_mutable(dense->mesh_filter()->mesh);
-      const float s = 1.0f + 0.001f * (float)(f % 10);
+      // Start one step past the synced sphere. A version bump alone leaves positions unchanged.
+      const float s = 1.0f + 0.001f * (float)((f + 1) % 10);
       for (size_t v = 0; v < verts; v++) d->positions[v] = base->positions[v] * s;
       d->deform_version++;
       for (GameObject *b : bones) b->set_local_rotation(Quat::euler(Vec3(0, 0, (float)(f % 30))));
       clip->track("Bone 0", "Rotation", 2).set_key((float)(f % 600), (float)f);
       clip->touch();
+      const auto deforms_before = ed.livelink_for_test()->stats().deforms;
       ed.livelink_for_test()->tick(ed.scene(), false, 1e7 + f / 60.0);  // (a clock past any real one: the suite may have run for minutes)
+      CHECK(ed.livelink_for_test()->stats().deforms > deforms_before);
       const double ms = ed.livelink_for_test()->stats().tick_ms;
       total += ms;
       worst = std::max(worst, ms);

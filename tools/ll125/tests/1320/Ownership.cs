@@ -17,6 +17,12 @@ namespace Blendity.LiveLink
 
         class BlendityLink
         {
+#if PAIRED
+            public long Id;
+            public string ProjectScope;
+            public BlendityLink transform => this;
+            public bool IsChildOf(BlendityLink parent) => true;
+#endif
             public bool BakedPage = true;
             public T GetComponent<T>() where T : class => this as T;
             public static implicit operator bool(BlendityLink link) => link != null;
@@ -29,6 +35,12 @@ namespace Blendity.LiveLink
         Dictionary<long, string> charts = new();
         void ClearPage(BlendityLink go) => go.BakedPage = false;
 
+#if PAIRED
+        readonly BlendityLink root = new();
+        readonly object scope = new();
+        readonly string journal = "paired";
+        // OWNER CHECKS
+#endif
         // BIND
         // SIGNATURE
 
@@ -53,10 +65,28 @@ namespace Blendity.LiveLink
         void Run()
         {
             var mesh = new Mesh();
+#if PAIRED
+            foreach (var pair in Objects)
+            {
+                pair.Value.Id = pair.Key;
+                pair.Value.ProjectScope = journal;
+            }
+#endif
             Bind(10, "early");
             Bind(11, "other");
+#if PAIRED
+            try { BindPage(new() { ["id"] = 10.5 }); throw new Exception("fractional owner accepted"); }
+            catch (FormatException) {}
+            Objects[10].ProjectScope = "foreign";
+            try { Bind(10, ""); throw new Exception("foreign owner accepted"); }
+            catch (InvalidOperationException) {}
+            Objects[10].ProjectScope = journal;
+            Require(ExpectsPage(10, "legacy", "early"), "invalid owners preserve pending token");
+            Require(Objects[10].BakedPage, "replacement waits for a validated mesh");
+#else
             Require(ExpectsPage(10, "legacy", "early") && !Objects[10].BakedPage, "legacy first");
             Objects[10].BakedPage = true;
+#endif
             Commit(new long[] {10}, new() { [10] = GeometrySignature(mesh) });
             Require(!ExpectsPage(10, "legacy", "early"), "pending worker superseded");
             Require(ExpectsPage(11, "legacy", "other"), "unrelated owner");
@@ -76,6 +106,8 @@ namespace Blendity.LiveLink
             Require(!ExpectsPage(10, "legacy", "retry"), "no stale worker after clear");
             Bind(10, "fresh");
             Require(ExpectsPage(10, "legacy", "fresh"), "legacy resumes after clear");
+            Bind(10, "");
+            Require(!Objects[10].BakedPage && !ExpectsPage(10, "legacy", "fresh"), "explicit legacy clear");
         }
     }
 }

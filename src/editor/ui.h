@@ -235,7 +235,7 @@ class Context {
    * Tab over a window - and a mouse press lets it go. While something has it, Tab, Shift+Tab, Space, Enter, Esc and the
    * arrows are the toolkit's: they are taken out of `in` when the frame begins, so nothing else acts on them. */
   static constexpr int kFocused = 1, kActivated = 3;  // (focus_stop: has the focus; has it and Space or Enter was pressed)
-  enum StopKind { StopControl = 0, StopMenuRow = 1, StopMenuBar = 2 };
+  enum StopKind { StopControl = 0, StopMenuRow = 1, StopMenuBar = 2, StopStable = 3 };
   /* Every focusable widget calls this where it is drawn: registers it in the Tab walk (drawing order, one layer), tells it
    * whether it has the focus, and draws the ring. A text or number field uses walk_stop instead (it edits, no ring). */
   int focus_stop(Id i, const Recti &r, StopKind kind = StopControl);
@@ -469,6 +469,7 @@ class Context {
     bool tab = false, shift = false, activate = false, esc = false, up = false, down = false, left = false, right = false;
   } fk_;
   Id focus_id_ = 0, focus_start_id_ = 0, focus_from_ = 0, reveal_id_ = 0, walk_first_ = 0, walk_last_ = 0, stop_before_ = 0;
+  Id stable_focus_ = 0;
   Recti focus_rect_, focus_area_;
   int focus_layer_ = 0, walk_layer_ = 0, pending_layer_ = 0, menu_step_ = 0, reveal_left_ = 0;
   bool focus_seen_ = false, focus_wrap_back_ = false, focus_area_pending_ = false, pending_at_start_ = false, focus_from_field_ = false;

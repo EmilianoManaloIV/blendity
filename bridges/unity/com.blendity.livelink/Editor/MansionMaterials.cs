@@ -35,7 +35,7 @@ namespace Blendity.LiveLink
                     shader.name == "Universal Render Pipeline/Lit" && link.LinkedMaterials.Length == 1 &&
                     link.LinkedMaterials[0] == material && link.LinkedShaders.Length == 1 &&
                     link.LinkedShaders[0] == shader && !renderer.HasPropertyBlock() &&
-                    materialStamps[material] == EditorUtility.GetDirtyCount(material) &&
+                    materialStamps.TryGetValue(material, out var stamp) && stamp.Matches(material) &&
                     materialRevisions[(id, key)] > 0, "local material override");
                 // A property edit on the original material can retain the same object and shader.
                 var input = Read1093(materialMsgs[key]);

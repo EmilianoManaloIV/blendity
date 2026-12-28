@@ -18,6 +18,8 @@ struct BakeDelta {
   uint64_t generation = 0;
   std::map<uint64_t, std::vector<uint8_t>> pages, bindings;
   std::vector<uint64_t> clears;
+  // Sender-only independent manifest. Never added to the BAP1 wire.
+  std::map<int, uint64_t> page_content;
 };
 
 // One serialized worker per negotiated peer/scene/session. Supply a complete

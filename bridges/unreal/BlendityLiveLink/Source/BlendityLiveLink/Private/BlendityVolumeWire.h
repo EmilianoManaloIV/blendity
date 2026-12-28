@@ -237,6 +237,26 @@ class Receiver {
     }
   }
 
+  bool remove_owner(const std::string &owner) {
+    const auto references_owner = [&](const Json &group) {
+      for (const auto &member : group["members"].arr)
+        if (member["owner"].str == owner) return true;
+      return false;
+    };
+    bool changed = false;
+    for (auto it = groups.begin(); it != groups.end();) {
+      if (references_owner(it->second)) {
+        it = groups.erase(it);
+        changed = true;
+      } else ++it;
+    }
+    for (auto it = pending.begin(); it != pending.end();) {
+      if (references_owner(it->second.data)) it = pending.erase(it);
+      else ++it;
+    }
+    return changed;
+  }
+
   void reset() {
     pending.clear();
     latest.clear();

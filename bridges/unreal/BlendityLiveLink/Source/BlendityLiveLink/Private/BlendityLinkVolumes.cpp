@@ -254,6 +254,13 @@ bool FBlendityLinkApplier::IsForWorld(const UWorld* InWorld) const
 	return World.Get() == InWorld;
 }
 
+void FBlendityLinkApplier::InvalidateVolumeOwner(int64 Id)
+{
+	// A newly created actor may reuse a legacy numeric ID. Only a new group
+	// snapshot can authorize a replacement preview. Baked actors are explicit copies.
+	bVolumesDirty |= Volumes.remove_owner(std::to_string(Id));
+}
+
 void FBlendityLinkApplier::ClearVolumePreviews()
 {
 	if (UWorld* W = World.Get())

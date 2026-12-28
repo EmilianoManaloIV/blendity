@@ -87,7 +87,7 @@ namespace Blendity.LiveLink
                 if (strict && d.ContainsKey(k)) throw new FormatException("Duplicate Live Link key " + k);
                 // Extensions use signed probe masks. Keep collider and volume token rules separate.
                 bool integer = extension ? depth == 1 && (k == "v" || k == "version" || k == "bin" ||
-                    k == "raw" || k == "total" || k == "crc") :
+                    k == "id" || k == "key" || k == "raw" || k == "total" || k == "crc") :
                     strict && (k == "v" || k == "id" || k == "layer" || k == "mask" || k == "triangles");
                 // Check vg1 integer tokens before binary64 rounding can hide fractions.
                 // Profile field names can themselves be "priority", "version", etc.

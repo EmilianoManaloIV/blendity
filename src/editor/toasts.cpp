@@ -274,7 +274,12 @@ void Editor::draw_toasts(const Recti &view) {
     if (u.record_buttons) u.button_rects["toast:" + t.text] = r;  // (for the tests: a toast hovered or clicked by its text)
     if (bw) {
       const Recti fb{r.right() - pad - bw, r.y + u.px(3), bw, r.h - u.px(6)};
-      u.button(fb, "Fix: " + t.fix_label, false, ui::Icon::Play);  // (drawn and recorded here; the click is toasts_update's)
+      // Pointer presses were consumed in toasts_update. Also allow keyboard activation.
+      if (artist126::ui126::draw_accessible_control(u, fb,
+          {"notice." + std::to_string(t.notice), "Fix: " + t.fix_label, text, false, true}, ui::Icon::Play))
+        notice_request(t.notice);
+      // Give keyboard readers the same time to read the fix as pointer users.
+      if (u.has_focus() && u.focus_rect() == fb) t.born = clock_now() - 0.5;
       rects.fix = fb;
     }
     toast_rects_.push_back(rects);

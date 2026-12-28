@@ -1,0 +1,6 @@
+blendity_material 1
+Name "Office Ceiling"
+Base_Color 1 1 1
+Filter 0
+Unlit 1
+Base_Map "Assets/room/ceiling/albedo.png" 0

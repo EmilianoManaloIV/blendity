@@ -21,6 +21,7 @@
 
 #include <memory>
 #include <string>
+#include <string_view>
 
 namespace bl {
 
@@ -217,6 +218,19 @@ struct Material {
   /* Project-relative .mat file when this is a Material asset (Unity: a material in the
    * Project window, shared by every renderer that uses it); empty for a scene material. */
   std::string asset_path;
+  // Resource ownership survives rename, reload and Undo. An independent copy renews it.
+  std::string live_link_id = new_live_link_id();
+  bool live_link_id_persisted = false;  // Read from a native file, or written to one.
+  bool live_link_id_conflicted = false;
+  std::string_view live_link_token() const {
+    return live_link_id_conflicted ? std::string_view{} : std::string_view(live_link_id);
+  }
+  static std::string new_live_link_id();
+  void ensure_live_link_id() { if (live_link_id.empty()) renew_live_link_id(); }
+  void renew_live_link_id() {
+    live_link_id = new_live_link_id();
+    live_link_id_persisted = live_link_id_conflicted = false;
+  }
   // Session-only redirect cutoff for a .mat recreated after deletion. Undo copies keep the cutoff.
   uint64_t asset_redirect_start = 0;
   /* Round 371: read from another engine's file (a Unity .mat) - never written over it; the outline its shader drew,

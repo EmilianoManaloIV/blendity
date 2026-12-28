@@ -6,7 +6,12 @@
 // file - ~/.blendity/livelink.json, beside the preferences - says where, so a bridge in Blender, Unity, Godot or Unreal
 // connects without a port typed and finds it again after Blendity restarts. Port 40100 taken: the next free of
 // 40100-40109.
+#include "ll125/ll125_session.h"
 #include "editor.h"
+#include "artist126/capabilities/a126_capabilities_exchange.h"
+#include "../core/hash.h"
+#include "../scene/blockout_piece_stack.h"
+#include "artist126/lighting/a126_lighting_policy.h"
 #include "ll125/ll125_diagnostics.h"
 #include "ll125/ll125_streaming.h"
 #include <cmath>
@@ -180,9 +185,27 @@ void show_session(T &sessions, const P &peer, ll125::Workspace &ws, ui::Context 
   u.pop_id();
 }
 
+std::string lighting_owner(const ll125::Workspace &ws, uint64_t id) {
+  return ws.token.empty() || !id ? std::string() : ws.token + "_" + std::to_string(id);
+}
+
+bool allow_source_atlas(const artist126::settings::Store &store, const ll125::Workspace &ws, uint64_t id) {
+  using artist126::settings::Scope;
+  using namespace artist126::lighting;
+  const auto owner = lighting_owner(ws, id);
+  const auto project = parse_policy(store.get(Scope::Project, "", "lighting"));
+  std::optional<Policy> object;
+  if (!owner.empty() && store.has_override(Scope::Object, owner, "lighting")) {
+    object = parse_policy(store.get(Scope::Object, owner, "lighting"));
+    if (!object) return false;
+  }
+  return project && resolve(*project, object, {false, true}).transfer;
+}
+
 template<class T, class P>
 void atlas_control(T &sessions, const P &peer, ll125::Workspace &ws, ui::Context &u, ui::Layout &lay,
-                   Scene &scene, const LightingData &data, bool current) {
+                   Scene &scene, const LightingData &data, bool current,
+                   const artist126::settings::Store &store) {
   if constexpr (JoinedSender<T>::value) {
     if (!current || peer.bake_pending || !peer.transport || !peer.persistent || peer.binding.scene != ws.token ||
         !sessions.allows(peer.client, peer.binding, "atlas", 1) ||
@@ -198,6 +221,10 @@ void atlas_control(T &sessions, const P &peer, ll125::Workspace &ws, ui::Context
       return;
     }
     for (const auto &entry : data.entries) {
+      if (!allow_source_atlas(store, ws, entry.first)) {
+        ws.notice = "This shared atlas includes Engine lighting. Bake it in the destination or change the object policy.";
+        return;
+      }
       if (entry.second.tri_uv.empty() || entry.second.page < 0 || size_t(entry.second.page) >= data.pages.size()) {
         ws.notice = "Missing baked UVs or page. Regenerate lighting first.";
         return;
@@ -224,7 +251,8 @@ void atlas_control(T &sessions, const P &peer, ll125::Workspace &ws, ui::Context
 template<class T, class P>
 void show_sessions(T &sessions, const std::vector<P> &peers, ll125::Workspace &ws,
                    ui::Context &u, ui::Layout &lay, bool writable, Scene &scene, GameObject *active,
-                   const LightingData &data, bool current, const std::function<bool()> &can_save) {
+                   const LightingData &data, bool current, const artist126::settings::Store &store,
+                   const std::function<bool()> &can_save) {
   if (!ws.preset_session.empty() && std::none_of(peers.begin(), peers.end(), [&](const auto &p) {
         return ws.editing(p);
       })) {
@@ -232,9 +260,28 @@ void show_sessions(T &sessions, const std::vector<P> &peers, ll125::Workspace &w
     ws.notice = "Preset session ended. Reload for the new connection.";
   }
   for (const auto &peer : peers) {
-    if (!ll125::matches(peer.binding, peer.binding)) continue;
     if constexpr (JoinedSender<T>::value) {
       if (peer_app(peer) != to_lower(ws.apps[ws.active])) continue;
+      if (!ll125::matches(peer.binding, peer.binding)) {
+        u.label(lay.row(), "Session inactive. Reconnect the bridge.");
+        continue;
+      }
+      const auto features = artist126::capabilities::list(peer.offer);
+      std::string offered, unavailable;
+      size_t count = 0;
+      for (const auto &row : features) {
+        if (row.decision.supported) {
+          if (!offered.empty()) offered += ", ";
+          offered += row.name;
+          ++count;
+        } else {
+          unavailable += "\n" + std::string(row.name) + " - " + row.decision.reason;
+        }
+      }
+      u.label(lay.row(), "Bridge features " + std::to_string(count) + " / " + std::to_string(features.size()));
+      const auto details = (offered.empty() ? std::string("No 1.2.6 features offered") : "Available - " + offered)
+                         + (unavailable.empty() ? std::string() : "\nUnavailable" + unavailable);
+      u.tooltip(details.c_str());
     } else {
       u.label(lay.row(), "Sender session details unavailable");
       return;
@@ -243,7 +290,7 @@ void show_sessions(T &sessions, const std::vector<P> &peers, ll125::Workspace &w
       return p.binding.peer == peer.binding.peer;
     }) == 1;
     show_session(sessions, peer, ws, u, lay, scene, active, unique, writable, can_save);
-    if (unique && writable) atlas_control(sessions, peer, ws, u, lay, scene, data, current);
+    if (unique && writable) atlas_control(sessions, peer, ws, u, lay, scene, data, current, store);
   }
 }
 
@@ -294,6 +341,12 @@ void Editor::clear_livelink_session_ui() {
 }
 
 bool Editor::livelink_start(int port) {
+  // Explicit starts (including headless commands) can skip startup preferences.
+  restore_branch_review();
+  if (branch_gate_.state() != artist126::branch::State::Live) {
+    livelink_error_ = "Review the branch in Version Control before restarting Live Link.";
+    return false;
+  }
   clear_livelink_session_ui();
   livelink_names_.clear();
   livelink_connections_ = 0;
@@ -320,6 +373,7 @@ bool Editor::livelink_start(int port) {
 }
 
 void Editor::livelink_stop() {
+  recovery_.reset();
   clear_livelink_session_ui();
   livelink_remove_discovery();
   if (!livelink_ || !livelink_->running()) return;
@@ -330,6 +384,8 @@ void Editor::livelink_stop() {
 
 /* At start: on unless the preference is off; a check or a test only when asked (BLENDITY_LIVELINK_AUTOSTART=1). */
 void Editor::livelink_autostart() {
+  restore_branch_review();
+  if (branch_ticket_) return;
   const char *env = std::getenv("BLENDITY_LIVELINK_AUTOSTART");
   const bool asked = env && std::atoi(env) != 0;
   if (headless_ && !asked) return;
@@ -348,16 +404,355 @@ std::string Editor::livelink_prefs_text() const {
   return strprintf("livelink_autostart=%d\nlivelink_port=%d\n", livelink_autostart_ ? 1 : 0, livelink_port_) + (blender_path_.empty() ? "" : "blender_path=" + blender_path_ + "\n");
 }
 
+bool Editor::linked_lighting_transfer(uint64_t owner) const {
+  return artist_ready_[0] && allow_source_atlas(artist_project_, livelink_workspace_, owner);
+}
+
+bool Editor::linked_scene_bake_allowed() {
+  bool allowed = true;
+  scene_->for_each([&](GameObject &g) {
+    if (!allowed || !g.active_in_hierarchy()) return;
+    auto *mesh = g.get<MeshRenderer>();
+    auto *light = g.get<Light>();
+    if ((light && light->enabled && light->mode != 0) ||
+        (mesh && mesh->enabled && mesh->contribute_gi && mesh->show_in_renders) ||
+        g.probe_group() || g.get<ReflectionProbeComponent>() || g.get<LightVolumeComponent>() || g.get<ProbeVolume>())
+      allowed = linked_lighting_transfer(g.id);
+  });
+  if (!allowed) livelink_workspace_.notice = "This scene includes Engine lighting. Bake it in the destination.";
+  return allowed;
+}
+
+void Editor::poll_linked_bake() {
+  using artist126::settings::Scope;
+  using namespace artist126::lighting;
+  if (!scene_) return;
+  if (livelink_ && livelink_->running())
+    livelink_workspace_.scope(project_root_, scene_->path, scene_ident_);
+  const auto &ws = livelink_workspace_;
+  if (!livelink_ || !livelink_->running()) {
+    linked_approval_ = 0;
+    auto_generate_step();
+    return;
+  }
+  settle_since_ = 0;
+  // Falling back to Auto Generate without a linked policy could bypass
+  // Manual timing or an Engine override.
+  if (!artist_ready_[0] || ws.token.empty()) {
+    linked_approval_ = 0;
+    linked_initial_ = false;
+    return;
+  }
+  if (linked_scene_ != scene_ident_) {
+    linked_scene_ = scene_ident_;
+    linked_empty_view_ = linked_empty_key_ = 0;
+    linked_initial_ = false;
+    linked_bakes_ = {};
+    linked_key_ = linked_revision_ = linked_active_ = linked_approval_ = 0;
+  }
+  if (bake_job_ || baking_ || playing_ || interacting() || collaboration_view_only() || unity_lighting_job_ ||
+      !scene_->lighting.baked_gi || lighting_from_unity_) return;
+  if (lighting_data_.empty()) {
+    const auto view = scene_render_hash() ^ hash_reflect([this](Reflector &r) { scene_->lighting.reflect(r); }) * 31;
+    if (!linked_empty_key_ || linked_empty_view_ != view) {
+      linked_empty_view_ = view;
+      linked_empty_key_ = lightmap_scene_key();
+      linked_initial_ = false;
+      scene_->for_each([&](GameObject &g) {
+        auto *mesh = g.get<MeshRenderer>();
+        if (mesh && mesh->enabled && mesh->contribute_gi && mesh->show_in_renders && !mesh->receive_gi &&
+            g.active_in_hierarchy() && !blockout_uses_as_piece(g)) linked_initial_ = true;
+      });
+    }
+  } else {
+    linked_empty_key_ = 0;
+    linked_initial_ = false;
+  }
+  const bool stale = linked_initial_ || lighting_out_of_date();
+  const uint64_t current_key = linked_initial_ ? linked_empty_key_ : bake_key_;
+  if (linked_active_) {
+    linked_bakes_.finish(linked_active_, !stale && !lighting_data_.empty());
+    linked_active_ = 0;
+  }
+  if (!stale) {
+    linked_key_ = linked_approval_ = 0;
+    linked_bakes_ = {};
+    return;
+  }
+  auto mode = parse_bake_timing(artist_project_.get(Scope::Project, "", "bake_timing"));
+  if (!mode) return;
+  linked_bakes_.set_timing(*mode);
+  if (linked_key_ != current_key || !linked_revision_) {
+    linked_key_ = current_key;
+    linked_approval_ = 0;
+    linked_settle_ = clock_now() + 0.5;
+    // The queue is local to this editor scene, never transmitted as a revision126 identity.
+    linked_bakes_.mark_dirty({{"local", "working", ws.token, "scene", "lighting"},
+                              ++linked_revision_, BakeCost::FullScene});
+  }
+  const bool settling = clock_now() < linked_settle_;
+  if (settling && (ui_.next_wakeup <= 0 || ui_.next_wakeup > linked_settle_))
+    ui_.next_wakeup = linked_settle_;
+  auto offer = linked_bakes_.next(settling);
+  linked_approval_ = offer && offer->needs_approval ? offer->ticket : 0;
+  if (!offer || offer->needs_approval || version_control_save_blocked()) return;
+  if (!linked_scene_bake_allowed()) {
+    linked_bakes_.cancel(offer->ticket);
+    return;
+  }
+  if (!linked_bakes_.start(offer->ticket)) return;
+  linked_active_ = offer->ticket;
+  bake_start();
+}
+
+bool Editor::recovery_current() {
+  using artist126::settings::Scope;
+  if (!recovery_) return false;
+  const auto &ws = livelink_workspace_;
+  const auto &r = *recovery_;
+  if (scene_ && artist_ready_[0] && !playing_ && !collaboration_view_only() &&
+      !version_control_save_blocked() && livelink_ && livelink_->running() &&
+      ws.project == project_root_ && ws.path == scene_->path && ws.generation == scene_ident_ &&
+      r.generation == scene_ident_ && ws.active < ws.apps.size() &&
+      livelink_->recovery_ready(r.manifest.client, scene_ident_, ws.token,
+                                r.manifest.inventory.project, r.manifest.inventory.branch) &&
+      r.policy == artist_project_.get(Scope::Project, "", "deletion") &&
+      r.days == artist_project_.get(Scope::Project, "", "retention_days")) {
+    if (r.manifest.accepts(livelink_->sessions().status(), ws.token, ws.apps[ws.active])) return true;
+  }
+  recovery_.reset();
+  return false;
+}
+
+bool Editor::asset_sync_complete(artist126::recoverywire::Manifest manifest, uint64_t utc_now,
+                                 std::optional<std::string_view> checkpoint) {
+  using artist126::settings::Scope;
+  recovery_.reset();
+  if (!utc_now || !artist_ready_[0]) return false;
+  Recovery next{std::move(manifest), {}, {}, scene_ident_,
+                artist_project_.get(Scope::Project, "", "deletion"),
+                artist_project_.get(Scope::Project, "", "retention_days")};
+  if (checkpoint && !next.choices.load(*checkpoint)) return false;
+  recovery_ = std::move(next);
+  if (!recovery_current()) return false;
+  recovery_->dispatch = recovery_->manifest.dispatch(
+      [](const std::string &message) { Log::warn("%s", message.c_str()); });
+  if (artist126::assets::queue_maintenance(recovery_->dispatch, utc_now, recovery_->days,
+      [verified = recovery_->verified](const artist126::assets::Maintenance &result) {
+        if (!result.recovery.admitted || !result.expiry.admitted)
+          Log::warn("Asset maintenance deferred. Check sync status, retention and system time.");
+        else verified->store(true);
+      })) return true;
+  recovery_.reset();
+  return false;
+}
+
+void Editor::draw_recovery(ui::Layout &lay) {
+  namespace del = artist126::deletion;
+  using artist126::settings::Scope;
+  auto &u = ui_;
+  const auto policy = artist_project_.get(Scope::Project, "", "deletion");
+  if (!livelink_workspace_.token.empty() && livelink_ && livelink_->running() && u.clipboard_set) {
+    if (u.button(lay.row(), "Enable Pairing and Copy Code")) {
+      const auto code = livelink_->enable_pairing();
+      if (code.empty()) livelink_error_ = "Save the project scene and verify its branch before pairing.";
+      else {
+        u.clipboard_set(code);
+        livelink_note_ = "Paste the code in the destination project and reconnect.";
+        livelink_error_.clear();
+      }
+    }
+    u.tooltip("Enable project sync for this scene until Live Link stops. Pair only trusted projects.");
+  }
+  if (livelink_ && active_object() && livelink_workspace_.active < livelink_workspace_.apps.size()) {
+    const auto &ws = livelink_workspace_;
+    for (const auto &peer : livelink_->sessions().status()) {
+      if (peer.paused || peer_app(peer) != to_lower(ws.apps[ws.active]) ||
+          !livelink_->sessions().allows(peer.client, peer.binding, "recovery126", 1)) continue;
+      u.push_id(peer.binding.session.c_str());
+      const auto label = "Restore Selected in " + peer.binding.peer;
+      if (u.button(lay.row(), label.c_str())) {
+        const bool sent = livelink_->restore_linked(peer.client, peer.binding.session, scene_ident_, active_object()->id);
+        livelink_note_ = sent ? "Restore requested. Check the destination." : "Pair again before restoring.";
+      }
+      u.tooltip("Ask this paired destination to restore the selected linked object after reconnecting.");
+      u.pop_id();
+    }
+  }
+  u.label(lay.row(), "When deleted in a destination", u.theme.text_dim);
+  auto choose = [&](const char *value, const char *label, const char *hint) {
+    const Recti button = lay.row();
+    if (u.record_buttons) u.button_rects[std::string("livelink:deletion:") + value] = button;
+    if (u.button(button, label, policy == value) && policy != value &&
+        !edit_artist_setting(Scope::Project, "", "deletion", value))
+      Log::warn("Cannot save the deletion policy. Reopen the project and try again.");
+    u.tooltip(hint);
+  };
+  choose("protected", "Protected Sync", "Ask whether to restore the linked copy or unlink this destination.");
+  choose("two_way", "Two-way sync", "Ask before deleting the original in Blendity.");
+  choose("restore", "Automatic restore", "Recreate the linked copy from Blendity.");
+  const auto days = artist_project_.get(Scope::Project, "", "retention_days");
+  const char *options[] = {"7 days", "14 days", "30 days", "90 days"};
+  const char *values[] = {"7", "14", "30", "90"};
+  int selected = -1;
+  for (int i = 0; i < 4; ++i) if (days == values[i]) selected = i;
+  u.label(lay.row(), "Recovery retention (days): " + days);
+  if (u.combo(u.id("recovery_days"), lay.row(), selected, options, 4) && selected >= 0 &&
+      !edit_artist_setting(Scope::Project, "", "retention_days", values[selected]))
+    Log::warn("Cannot save Recovery retention.");
+  u.tooltip("Unused generated files are permanently removed after this period. Set other durations with preferences project retention_days.");
+  bool native = false;
+  const auto &ws = livelink_workspace_;
+  if (scene_ && artist_ready_[0] && livelink_ && livelink_->running() && !playing_ &&
+      !collaboration_view_only() && !version_control_save_blocked() &&
+      branch_gate_.state() == artist126::branch::State::Live && ws.active < ws.apps.size() &&
+      ws.generation == scene_ident_ && ws.project == project_root_ && ws.path == scene_->path) {
+    for (const auto &peer : livelink_->sessions().status()) {
+      if (peer.paused || peer_app(peer) != to_lower(ws.apps[ws.active])) continue;
+      const auto request = livelink_->catalog(peer.client, peer.binding.session, notice_revision_);
+      if (!request.epoch) continue;
+      native = true;
+      u.label(lay.row(), "Native Recovery in " + peer.binding.peer + " / " + request.destination);
+      if (!request.owner || policy != "two_way") continue;
+      auto *object = scene_->find(request.owner);
+      if (!object) continue;
+      const auto id = peer.binding.session + "/" + std::to_string(request.epoch) + "/" +
+                      std::to_string(request.owner) + "/" + std::to_string(request.event);
+      u.push_id(id.c_str());
+      u.label(lay.row(), "Remove source " + object->name + " (#" + std::to_string(request.owner) + ")?");
+      const bool keep = u.button(lay.row(), "Keep Source");
+      const bool eligible = !pending_change_ && !edit_mode_ && !interacting() && !collab_follow_ &&
+                            selection_.size() == 1 && active_object() == object &&
+                            selection_.front() == request.owner && object->children.empty();
+      if (!eligible) u.label(lay.row(), "Select only this object. Parents must be handled manually.");
+      const bool remove = eligible && !keep && u.button(lay.row(), "Confirm Delete Source");
+      u.pop_id();
+      if (!keep && !remove) continue;
+      if (remove) {
+        size_t matches = 0;
+        scene_->for_each([&](GameObject &candidate) { matches += candidate.id == request.owner; });
+        if (matches != 1) {
+          livelink_note_ = "Ambiguous source identity. Repair the scene before syncing.";
+          return;
+        }
+      }
+      const auto history = livelink_->root_scope(project_root_, scene_->path, ws.token, scene_ident_);
+      if (history.empty() || !livelink_->resolve(peer.client, peer.binding.session, scene_ident_, notice_revision_, request, remove)) {
+        livelink_note_ = "Request changed. Reconnect and check the linked copy.";
+        return;
+      }
+      if (remove) {
+        linked_scope_ = history;
+        linked_deletes_.push_back(request.owner);
+        scene_->destroy(object);
+        finish_object_change("Delete Linked Source", {});
+        commit_undo();
+      }
+      return;
+    }
+  }
+  if (!recovery_current() || !recovery_->verified->load()) {
+    if (!native) u.label(lay.row(), "Waiting for verified Recovery sync", u.theme.text_dim);
+    return;
+  }
+  if (u.button(lay.row(), "List Managed Assets")) livelink_command({"livelink", "assets"});
+  u.tooltip("See the console. Use livelink assets restore <asset ID> to recover a file.");
+  if (u.button(lay.row(), "Preview Folder Changes")) livelink_command({"livelink", "assets", "preview"});
+  u.tooltip("Review proposed moves in the console before running livelink assets apply.");
+  if (!recovery_current()) return;
+  auto &r = *recovery_;
+  const auto evidence = r.manifest.removal();
+  if (!evidence) return;
+  const auto prompt = r.choices.pending(evidence->key, evidence->source_revision);
+  if (!prompt || prompt->local_event != evidence->local_event) return;
+  const auto current = del::deletion_policy(r.policy);
+  if (prompt->policy != current) {
+    u.label(lay.row(), "Resume the previous deletion policy to resolve this request.");
+    return;
+  }
+  const auto options_prompt = del::policy_prompt(current);
+  if (!options_prompt) return;
+  u.label(lay.row(), prompt->key.destination + " / " + prompt->key.scene + " / " + prompt->key.owner);
+  u.label(lay.row(), options_prompt->message);
+  const auto event_id = r.manifest.binding.session + "/" + prompt->key.owner + "/" +
+                        std::to_string(prompt->local_event) + "/" + std::to_string(prompt->source_revision);
+  u.push_id(event_id.c_str());
+  for (size_t i = 0; i < options_prompt->choices.size(); ++i) {
+    if (!u.button(lay.row(), options_prompt->labels[i])) continue;
+    const auto fresh = r.manifest.removal();
+    if (!fresh || !recovery_current() ||
+        r.choices.resolve(*prompt, *fresh, current, options_prompt->choices[i], r.manifest.commit) != del::Result::applied)
+      Log::warn("The removal changed or could not be saved. Recheck the linked copy.");
+    break;
+  }
+  u.pop_id();
+}
+
 void Editor::livelink_tick() {
   bridge_job_poll();  // (task 0278)
   blend_job_poll();   // (round 374)
+  if (branch_gate_.state() != artist126::branch::State::Live) return;
   if (livelink_ && livelink_->running() && scene_) poll_snapshot_inbox(false);
   if (livelink_ && scene_) livelink_->set_light_volume_bakes(&light_volume_bakes_, lv_bake_gen_);  // (round 398)
-  if (!livelink_ || !scene_ || !livelink_->running()) return;
+  if (!livelink_ || !scene_ || !livelink_->running()) {
+    recovery_.reset();
+    return;
+  }
   livelink_workspace_.scope(project_root_, scene_->path, scene_ident_);
+  livelink_->revision_context(fs::join(fs::parent(prefs_path_), "ll126-revisions"), project_root_,
+                              scene_->path, livelink_workspace_.token, scene_ident_);
+  livelink_->catalog_context(notice_revision_, artist_ready_[0] ?
+      artist_project_.get(artist126::settings::Scope::Project, "", "retention_days") : "");
+  livelink_->destination_policy(artist_project_.get(artist126::settings::Scope::Project, "", "deletion"));
+  if (!livelink_->running()) {
+    livelink_stop();
+    livelink_note_ = "Scene or sync policy changed. Restart Live Link and pair again.";
+    return;
+  }
   bind_editor(livelink_->sessions(), this, fs::join(fs::parent(prefs_path_), "ll125-receipts"));
+  using MeshEvent = artist126::mesh::Event;
+  MeshEvent event = link_history_;
+  link_history_ = MeshEvent::Edit;
+  // Match the end-of-frame Undo boundary, including modal confirmation.
+  const bool dragging = modal_.active || drag_ == Drag::Gizmo || (pending_change_ && (any_button_down() || bone_drag_.modal));
+  if (event == MeshEvent::Edit && !dragging) {
+    if (pending_change_) event = MeshEvent::Release;
+    else if (link_drag_) event = MeshEvent::Cancel;
+  }
+  link_drag_ = dragging;
+  using artist126::settings::Scope;
+  using namespace artist126::transport;
+  const auto *active = active_object();
+  const auto id = active ? active->id : 0;
+  const auto owner = lighting_owner(livelink_workspace_, id);
+  const auto performance = artist_project_.get(Scope::Project, "", "performance");
+  const auto preview = artist_project_.get(Scope::Object, owner, "preview");
+  const auto profile = performance == "maximum" ? Profile::Maximum : performance == "efficient" ? Profile::Efficient :
+                       performance == "custom" ? Profile::Custom : Profile::Balanced;
+  const auto mode = preview == "last" ? MeshMode::LastAccurate : preview == "full" ? MeshMode::Full : MeshMode::Simplified;
+  livelink_->texture_settings(artist_project_, texture_settings_revision_, artist_ready_[0]);
+  livelink_->transport_edit(id, dragging && event == MeshEvent::Edit, profile, mode);
+  livelink_->set_material_policy([this](const std::string &id) {
+    return artist_project_.get(artist126::settings::Scope::Material, id, "unsupported");
+  });
+  livelink_->sessions().hybrid_probe = [this](uint64_t object) {
+    const auto key = lighting_owner(livelink_workspace_, object);
+    return (key.empty() ? artist_project_.get(Scope::Project, "", "lighting")
+                        : artist_project_.get(Scope::Object, key, "lighting")) == "hybrid";
+  };
   livelink_->tick(*scene_, playing_, clock_now(),
-      scene_->lighting.baked_gi && !lighting_from_unity_ ? &lighting_data_ : nullptr, scene_ident_, livelink_workspace_.token);
+      scene_->lighting.baked_gi && !lighting_from_unity_ ? &lighting_data_ : nullptr, scene_ident_, livelink_workspace_.token, event,
+      [this](uint64_t id) { return linked_lighting_transfer(id); });
+  if (!livelink_->running()) {
+    livelink_stop();
+    livelink_note_ = "Sync stopped. Check pairing, the saved scene and revision storage.";
+    return;
+  }
+  if (recovery_current() && recovery_->verified->load()) {
+    auto &r = *recovery_;
+    if (const auto event = r.manifest.removal())
+      r.choices.observe_removal(event->key, *event, artist126::deletion::deletion_policy(r.policy), r.manifest.commit);
+  }
 }
 
 void Editor::livelink_status() {
@@ -380,6 +775,13 @@ void Editor::livelink_status() {
 /* livelink start [port] | stop | status | install ... */
 void Editor::livelink_command(const std::vector<std::string> &t) {
   const std::string verb = t.size() > 1 ? to_lower(t[1]) : "status";
+  if (verb == "assets") {
+    if (!recovery_current() || !recovery_->verified->load() ||
+        !artist126::assets::queue_command(recovery_->dispatch, t, recovery_->days,
+        [](const std::string &row) { Log::info("%s", row.c_str()); }))
+      Log::warn("Select a connected destination with verified Recovery support.");
+    return;
+  }
   if (verb == "identity" && t.size() == 3 && t[2] == "enable") {
     if (!scene_ || playing_ || collaboration_view_only() || version_control_save_blocked()) return;
     livelink_workspace_.scope(project_root_, scene_->path, scene_ident_);
@@ -391,7 +793,10 @@ void Editor::livelink_command(const std::vector<std::string> &t) {
     auto &sessions = livelink_->sessions();
     for (const auto &peer : sessions.status()) {
       if (peer.binding.session != t[2]) continue;
-      if (livelink_workspace_.transfer(sessions, peer, verb == "pause")) return;
+      if (livelink_workspace_.transfer(sessions, peer, verb == "pause")) {
+        recovery_current();
+        return;
+      }
     }
     Log::warn("No matching staged transfer session for %s.", verb.c_str());
     return;
@@ -401,6 +806,7 @@ void Editor::livelink_command(const std::vector<std::string> &t) {
       Log::warn("Use livelink peer unity|unreal|godot|blender");
       return;
     }
+    recovery_current();
     livelink_scroll_peer_ = true;
     dock_open(WindowKind::LiveLink);
     return;
@@ -522,8 +928,9 @@ void Editor::draw_livelink_window(const Recti &r) {
   const bool wrap_start = row.w < u.px(232);
   const Recti sb = wrap_start ? lay.row() : Recti{row.x + u.px(142), row.y, u.px(90), row.h};
   if (u.record_buttons) u.button_rects["livelink:start"] = sb;
-  const bool hit = u.button(sb, on ? "Stop" : "Start");
-  u.tooltip(on ? "Stop listening: the bridges lose the link (they wait and connect again when it starts)." : "Listen on the port: the bridges in Blender, Unity, Godot and Unreal connect by themselves.");
+  const bool hit = artist126::ui126::draw_accessible_control(u, sb,
+      {on ? "link.stop" : "link.start", on ? "Stop" : "Start", on ? "Stop listening. Bridges reconnect when you start again."
+                                                      : "Listen on this computer. Blender, Unity, Godot and Unreal bridges connect automatically."});
   if (hit) {
     if (on) livelink_stop();
     else livelink_start(livelink_port_);
@@ -549,6 +956,7 @@ void Editor::draw_livelink_window(const Recti &r) {
   draw_livelink_workspace(lay, r.y - off);
   lay.space(u.px(4));
   if (!livelink_ || !livelink_->running()) {
+    if (!livelink_note_.empty()) u.label(lay.row(), livelink_note_, u.theme.accent);
     u.label(lay.row(), "Off. Start it, and the bridges (Blender, Unity, Godot, Unreal) connect by themselves.", u.theme.text_dim);
     u.label(lay.row(), "The protocol is docs/LIVELINK.md: one way, lines of JSON and glTF binaries.", u.theme.text_dim);
     finish();
@@ -639,6 +1047,11 @@ void Editor::draw_livelink_workspace(ui::Layout &lay, int scroll_origin) {
   if (running) {
     text(strprintf("All bridges: %zu B queued, %llu dropped connections", stats.queued_bytes,
                    (unsigned long long)stats.dropped));
+    const auto &transfer = livelink_->stats();
+    if (transfer.texture_file)
+      text(strprintf("Last texture copy %llu B, queued frames %llu B, estimated GPU %llu B (RGBA8 or RGBA32F with mips)",
+                     (unsigned long long)transfer.texture_file, (unsigned long long)transfer.texture_frames,
+                     (unsigned long long)transfer.texture_gpu));
     const Recti restart = lay.row();
     if (u.record_buttons) u.button_rects["livelink:reconnect"] = restart;
     if (u.button(restart, u.font.text_width("Reconnect All") + u.px(12) <= restart.w ? "Reconnect All" : "Retry All")) {
@@ -655,7 +1068,10 @@ void Editor::draw_livelink_workspace(ui::Layout &lay, int scroll_origin) {
       u.button_rects["livelink:peer:" + to_lower(card.app)] = button;
       if (workspace.active == i) u.button_rects["livelink:selected:" + to_lower(card.app)] = button;
     }
-    if (u.button(button, card.app, workspace.active == i)) workspace.select(card.app);
+    if (u.button(button, card.app, workspace.active == i)) {
+      if (workspace.active != i) recovery_.reset();
+      workspace.select(card.app);
+    }
     u.tooltip("Inspect " + card.app + " without changing any transfers.");
     if (workspace.active == i && livelink_scroll_peer_) {
       u.scroll_to(u.id("livelink_panel"), button.y - scroll_origin);
@@ -684,8 +1100,43 @@ void Editor::draw_livelink_workspace(ui::Layout &lay, int scroll_origin) {
   if (running && scene_) {
     text("Legacy sync covers the full scene. Preset filters and limits apply only to extensions.");
     auto &sessions = livelink_->sessions();
-    show_sessions(sessions, sessions.status(), workspace, u, lay, writable, *scene_, active_object(), lighting_data_, current,
+    show_sessions(sessions, sessions.status(), workspace, u, lay, writable, *scene_, active_object(), lighting_data_, current && artist_ready_[0], artist_project_,
                   [this] { return !version_control_save_blocked(); });
+  }
+  if (writable && artist_ready_[0] && !version_control_save_blocked()) draw_recovery(lay);
+  if (writable && artist_ready_[0]) {
+    using artist126::settings::Scope;
+    auto choice = [&](Scope scope, const std::string &owner, const char *key, const char *label,
+                      const char *const *names, const char *const *values) {
+      const auto value = artist_project_.get(scope, owner, key);
+      int selected = value == values[2] ? 2 : value == values[1] ? 1 : 0;
+      text(label);
+      u.push_id(label);
+      if (u.combo(u.id("policy"), lay.row(), selected, names, 3) &&
+          !edit_artist_setting(scope, owner, key, values[selected]))
+        workspace.notice = "Could not save lighting settings. Reopen the project and retry.";
+      u.pop_id();
+    };
+    const char *names[] = {"Hybrid", "Blendity", "Engine"};
+    const char *values[] = {"hybrid", "blendity", "engine"};
+    choice(Scope::Project, "", "lighting", "Project lighting", names, values);
+    auto *selected = active_object();
+    const auto owner = lighting_owner(workspace, selected ? selected->id : 0);
+    if (!owner.empty()) {
+      const char *options[] = {"Use Project Lighting", "Hybrid", "Blendity", "Engine"};
+      const auto value = artist_project_.get(Scope::Object, owner, "lighting");
+      int index = artist_project_.has_override(Scope::Object, owner, "lighting")
+          ? (value == "engine" ? 3 : value == "blendity" ? 2 : 1) : 0;
+      text("Active object lighting");
+      u.push_id(owner.c_str());
+      if (u.combo(u.id("object-lighting"), lay.row(), index, options, 4) &&
+          !edit_artist_setting(Scope::Object, owner, "lighting", index ? values[index - 1] : "", !index))
+        workspace.notice = "Could not save the lighting override.";
+      u.pop_id();
+    }
+    const char *timings[] = {"Smart Automatic", "Fully Automatic", "Manual"};
+    const char *keys[] = {"smart", "automatic", "manual"};
+    choice(Scope::Project, "", "bake_timing", "Bake timing", timings, keys);
   }
   if (!workspace.notice.empty()) text(workspace.notice);
   if (!bake_status_.empty()) text(bake_status_);
@@ -693,14 +1144,27 @@ void Editor::draw_livelink_workspace(ui::Layout &lay, int scroll_origin) {
     if (u.button(lay.row(), "Cancel Bake")) bake_cancel();
     u.tooltip("Request cancellation of the running Blendity lighting bake.");
   } else if (writable && scene_->lighting.baked_gi && !lighting_from_unity_) {
-    if (!workspace.confirm_bake) {
-      if (u.button(lay.row(), "Bake Scene...")) workspace.confirm_bake = true;
+    if ((stale || linked_initial_) && linked_approval_) {
+      text("Lighting changed. Bake the whole scene and replace the previous bake?");
+      if (u.button(lay.row(), "Bake Changes") && !version_control_save_blocked() &&
+          !interacting() && linked_key_ == lightmap_scene_key() && linked_scene_bake_allowed() &&
+          linked_bakes_.start(linked_approval_, true)) {
+        linked_active_ = linked_approval_;
+        linked_approval_ = 0;
+        bake_start();
+      }
+      if (u.button(lay.row(), "Keep Previous Bake")) {
+        linked_bakes_.cancel(linked_approval_);
+        linked_approval_ = 0;
+      }
+    } else if (!workspace.confirm_bake) {
+      if (u.button(lay.row(), (stale || linked_initial_) ? "Bake Changes" : "Bake Scene...")) workspace.confirm_bake = true;
       u.tooltip("Review the whole-scene lighting bake. Nothing changes until you choose Start Bake.");
     } else {
       text("Generate lighting for the entire Blendity scene and replace the local bake?");
       if (u.button(lay.row(), "Start Bake")) {
         workspace.confirm_bake = false;
-        if (!version_control_save_blocked()) bake_start();
+        if (!version_control_save_blocked() && linked_scene_bake_allowed()) bake_start();
       }
       u.tooltip("Bake lighting for the entire Blendity scene and replace the local bake.");
       if (u.button(lay.row(), "Keep Current")) workspace.confirm_bake = false;

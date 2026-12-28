@@ -105,6 +105,27 @@ static void check_profiles() {
     check_rejected(std::string("p1/props/") + fields);
 }
 
+static void check_stairs_distances() {
+  using namespace bl::ac123;
+  const auto stairs = profile_defaults(ProfileId::Stairs);
+  CHECK(stairs.max_missed == .20 && stairs.max_excess == .005);
+  const auto summary = describe_profile(stairs);
+  CHECK(summary.find("max missed 0.2 m") != std::string::npos);
+  CHECK(summary.find("max excess 0.005 m") != std::string::npos);
+  CHECK(summary.find("(was ") == std::string::npos);
+
+  ProfileSettings saved{};
+  const auto legacy = "p1/stairs/48/0/0.005/0.005/0";
+  CHECK(decode_profile(legacy, saved));
+  CHECK(saved.id == ProfileId::Stairs && saved.max_missed == .005 && saved.max_excess == .005);
+  CHECK(encode_profile(saved) == legacy);
+  const auto custom = "p1/stairs/17/0.125/0.25/0.01/1";
+  CHECK(decode_profile(custom, saved));
+  CHECK(saved.id == ProfileId::Stairs && saved.max_missed == .25 && saved.max_excess == .01);
+  CHECK(encode_profile(saved) == custom);
+}
+
 void run_ac123_profiles_tests() {
   test("Auto Colliders profiles preserve customized budgets and reject invalid saves", check_profiles);
+  test("Stairs allows a 0.2 m rise and preserves saved distances", check_stairs_distances);
 }

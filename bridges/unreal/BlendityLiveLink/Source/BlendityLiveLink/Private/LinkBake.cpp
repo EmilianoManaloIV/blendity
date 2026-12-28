@@ -18,6 +18,7 @@
 #include "HAL/IConsoleManager.h"
 #include "Interfaces/Interface_PostProcessVolume.h"
 #include "LightingBuildOptions.h"
+#include "Materials/MaterialInterface.h"
 #include "Misc/PackageName.h"
 #include "UObject/Package.h"
 #endif
@@ -41,8 +42,8 @@ const char* Reject(const Stage& S)
 	if (S.Partition) return "World Partition requires a separate build workflow";
 	if (S.Lumen) return "Lumen GI or unknown GI settings. Keep dynamic lighting or inspect the atlas";
 	if (!S.StaticLighting) return "Precomputed static lighting unavailable";
-	if (S.InvalidMesh || !S.Mesh) return "Require saved static meshes with lightmap coordinate 1 and UV2";
-	if (!S.Light) return "Require an enabled static light";
+	if (S.InvalidMesh || !S.Mesh) return "Require saved static mesh and material references with lightmap coordinate 1 and UV2";
+	if (!S.Light) return "Require an enabled static or stationary light";
 	return nullptr;
 }
 
@@ -170,6 +171,17 @@ static bool Saved(UPackage* Package)
 	return Package && !Package->IsDirty() && FPackageName::DoesPackageExist(Package->GetName());
 }
 
+static bool SavedMaterialReferences(const UStaticMeshComponent& Renderer)
+{
+	for (int32 Index = 0; Index < Renderer.GetNumMaterials(); ++Index)
+	{
+		const UMaterialInterface* Material = Renderer.GetMaterial(Index);
+		if (Material && (!Material->IsAsset() || Material->HasAnyFlags(RF_Transient) ||
+			!Saved(Material->GetPackage()))) return false;
+	}
+	return true;
+}
+
 static Stage Qualify(UWorld& World)
 {
 	const AWorldSettings* Settings = World.GetWorldSettings();
@@ -206,7 +218,7 @@ static Stage Qualify(UWorld& World)
 		for (UActorComponent* Component : It->GetComponents())
 		{
 			auto* Scene = Cast<USceneComponent>(Component);
-			if (!Scene || !Scene->IsRegistered() || Scene->Mobility != EComponentMobility::Static ||
+			if (!Scene || !Scene->IsRegistered() || Scene->Mobility == EComponentMobility::Movable ||
 			    Scene->IsEditorOnly()) continue;
 			if (auto* Light = Cast<ULightComponent>(Scene))
 			{
@@ -216,10 +228,12 @@ static Stage Qualify(UWorld& World)
 			}
 			if (auto* Renderer = Cast<UStaticMeshComponent>(Scene))
 			{
+				if (Scene->Mobility != EComponentMobility::Static) continue;
 				UStaticMesh* Mesh = Renderer->GetStaticMesh();
 				if (!Mesh) continue;
 				S.Mesh = true;
-				S.InvalidMesh |= It->HasAnyFlags(RF_Transient) || Scene->HasAnyFlags(RF_Transient);
+				S.InvalidMesh |= It->HasAnyFlags(RF_Transient) || Scene->HasAnyFlags(RF_Transient) ||
+					!SavedMaterialReferences(*Renderer);
 				if (Checked.Contains(Mesh)) continue;
 				Checked.Add(Mesh);
 				S.InvalidMesh |= Mesh->HasAnyFlags(RF_Transient) || !Saved(Mesh->GetPackage()) ||

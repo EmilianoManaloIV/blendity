@@ -3,6 +3,7 @@
 // the section limit (MSVC C1128); the two entry points are called from run_blockout_tests so they stay in the blockout group, in the same order.
 #include "test_common.h"
 
+#include "../src/editor/artist126/components/a126_components_picker.h"
 #include "../src/scene/blockout.h"
 #include "../src/scene/raycast.h"
 #include "../src/render/canvas.h"
@@ -771,7 +772,7 @@ static void tests_round515_follow() {
 
 static void tests_round515_object() {
   /* ---- Criterion 7: a dynamic object ---- */
-  test("blockout door leaf (515): a leaf is not Contribute GI, has a Box collider fitted to its slab and takes the Blockout's Leaf material", [] {
+  test("blockout door leaf (515): a leaf is not Contribute GI, can add a Box collider fitted to its slab and takes the Blockout's Leaf material", [] {
     Editor ed;
     const R499Scene s = r515_door(ed, kDoorSingle);
     CHECK(s.door != nullptr);
@@ -779,6 +780,7 @@ static void tests_round515_object() {
     const std::vector<GameObject *> leaves = r515_leaves(*s.door);
     CHECK(leaves.size() == 1);
     if (leaves.empty()) return;
+    CHECK(artist126::components::apply_choice(*leaves[0], "Physics Door", false));
     const GameObject &leaf = *leaves[0];
     const MeshRenderer *mr = leaf.get<MeshRenderer>();
     const ColliderComponent *col = leaf.get<ColliderComponent>();
@@ -802,6 +804,65 @@ static void tests_round515_object() {
     const std::vector<GameObject *> again = r515_leaves(*s.door);
     CHECK(again.size() == 1 && again[0]->get<MeshRenderer>() && again[0]->get<MeshRenderer>()->materials.size() == 1 && again[0]->get<MeshRenderer>()->materials[0] &&
           again[0]->get<MeshRenderer>()->materials[0]->asset_path == leaf_mat);
+  });
+
+  test("blockout door leaf (1231): resizing preserves custom and disabled physics and respects both removals", [] {
+    Editor ed;
+    const R499Scene s = r515_door(ed, kDoorSingle);
+    CHECK(s.door != nullptr);
+    if (!s.door) return;
+    const auto leaves = r515_leaves(*s.door);
+    CHECK(leaves.size() == 1);
+    if (leaves.empty()) return;
+    GameObject &leaf = *leaves[0];
+    const uint64_t leaf_id = leaf.id;
+    const size_t visual_only_wires = ed.collider_lines_for_test().ops.size();
+    CHECK(artist126::components::apply_choice(leaf, "Physics Door", false));
+    auto *collider = leaf.get<ColliderComponent>();
+    auto *body = leaf.get<Rigidbody>();
+    CHECK(collider && body);
+    if (!collider || !body) return;
+    collider->shape = (int)ColliderShape::Sphere;
+    collider->radius = 0.25f;
+    collider->center = Vec3(0.2f, 0.3f, 0.04f);
+    collider->fit = false;
+    body->is_kinematic = false;
+    body->use_gravity = true;
+    auto resize = [&](float thickness) {
+      const auto old = leaf.get<MeshFilter>()->mesh;
+      s.door->get<BlockoutPiece>()->leaf_thickness = thickness;
+      ed.mark_changed_for_test("Change Leaf Thickness");
+      r515_settle(ed);
+      const auto *current = ed.scene().find(leaf_id);
+      CHECK(current == &leaf && current && current->get<MeshFilter>() && current->get<MeshFilter>()->mesh != old);
+      return current == &leaf;
+    };
+    auto check_collider = [&](bool enabled) {
+      const auto *current = leaf.get<ColliderComponent>();
+      CHECK(current == collider);
+      if (!current) return;
+      CHECK(current->enabled == enabled && !current->fit && current->shape == (int)ColliderShape::Sphere);
+      CHECK_NEAR(current->radius, 0.25f, 1e-6f);
+      CHECK(length(current->center - Vec3(0.2f, 0.3f, 0.04f)) < 1e-6f);
+    };
+    if (!resize(0.025f)) return;
+    check_collider(true);
+    CHECK(ed.collider_lines_for_test().ops.size() > visual_only_wires);
+    CHECK(leaf.get<Rigidbody>() == body && !body->is_kinematic && body->use_gravity);
+    if (leaf.get<ColliderComponent>() != collider || leaf.get<Rigidbody>() != body) return;
+    collider->enabled = false;
+    leaf.remove_component(body);
+    if (!resize(0.035f)) return;
+    CHECK(ed.collider_lines_for_test().ops.size() == visual_only_wires);
+    check_collider(false);
+    CHECK(!leaf.get<Rigidbody>());
+    if (leaf.get<ColliderComponent>() != collider) return;
+    leaf.remove_component(collider);
+    auto *new_body = leaf.add<Rigidbody>();
+    new_body->enabled = false;
+    if (!resize(0.045f)) return;
+    CHECK(!leaf.get<ColliderComponent>());
+    CHECK(leaf.get<Rigidbody>() == new_body && !new_body->enabled);
   });
 
   /* ---- Criterion 8: export ---- */
@@ -983,12 +1044,16 @@ static void tests_round515_review() {
     }
   });
 
-  test("blockout door leaf (515, review): a leaf has a kinematic Rigidbody without gravity, and in Play mode a leaf moved by a script moves its body - a box dropped on it lands on it where it is now", [] {
+  test("blockout door leaf (515, review): a Physics Door leaf has a kinematic Rigidbody without gravity, and in Play mode a leaf moved by a script moves its body - a box dropped on it lands on it where it is now", [] {
     Editor ed;
     const R499Scene s = r515_door(ed, kDoorSingle);
     CHECK(s.door != nullptr);
     if (!s.door) return;
-    const GameObject *l0 = r515_leaves(*s.door)[0];
+    const auto leaves = r515_leaves(*s.door);
+    CHECK(leaves.size() == 1);
+    if (leaves.empty()) return;
+    CHECK(artist126::components::apply_choice(*leaves[0], "Physics Door", false));
+    const GameObject *l0 = leaves[0];
     CHECK(l0->get<Rigidbody>() && l0->get<Rigidbody>()->is_kinematic && !l0->get<Rigidbody>()->use_gravity);
     const uint64_t door_id = s.door->id, leaf_id = l0->id;
     /* The script's pose: the leaf laid flat about its own X (its width) and its hinge lifted 5 m - well clear of the room,
@@ -1495,6 +1560,7 @@ static void tests_round515_te_numbers() {
         std::printf("    Leaf Thickness %g: slab %.4f m thick\n", (double)v, (double)(hi.z - lo.z));
         CHECK(hi.z - lo.z >= kBlockoutMinSize - 1e-6f && hi.z - lo.z <= s.door->get<BlockoutPiece>()->frame_depth + 1e-3f);
       }
+      CHECK(artist126::components::apply_choice(*leaves[0], "Physics Door", false));
       const ColliderComponent *col = leaves[0]->get<ColliderComponent>();
       CHECK(col && std::isfinite(col->size.z) && col->size.z > 0.0f);
       CHECK(r515te_still(ed, *s.bo, s.door->id));

@@ -35,6 +35,9 @@ struct InspectorOptions {
   double max_missed = 0.02, max_excess = 0.01;
   bool advanced = false, failures_only = false;
   InspectorTools tools;
+  int stair_choice = 0;
+  uint64_t choice_owner = 0;
+  int saved_choice = 0;
 };
 
 void choose_preset(InspectorOptions &options, int preset);

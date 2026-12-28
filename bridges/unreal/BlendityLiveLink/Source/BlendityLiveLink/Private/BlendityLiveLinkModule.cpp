@@ -146,6 +146,18 @@ private:
 					return FReply::Handled();
 				})
 			]
+			+ SVerticalBox::Slot().AutoHeight().Padding(6)
+			[
+				SNew(SButton).Text(LOCTEXT("BakeScene", "Bake Scene Assets and Disconnect"))
+				.IsEnabled_Lambda([this] { return Client.IsConnected(); })
+				.ToolTipText(LOCTEXT("BakeSceneTip", "Write new assets under /Game/Blendity, keep linked actors and disconnect. Save the level separately."))
+				.OnClicked_Lambda([this]
+				{
+					FString Error;
+					BakeStatus = Client.BakeScene(Error) ? LOCTEXT("BakedScene", "Scene baked. Save the level to keep the actors.") : FText::FromString(Error);
+					return FReply::Handled();
+				})
+			]
 			+ SVerticalBox::Slot().AutoHeight()[Buttons]
 			+ SVerticalBox::Slot().AutoHeight().Padding(6)[SNew(STextBlock).AutoWrapText(true).Text_Lambda([this] { return BakeStatus; })]
 			+ SVerticalBox::Slot().AutoHeight().Padding(6)

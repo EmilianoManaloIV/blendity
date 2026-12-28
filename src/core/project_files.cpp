@@ -19,6 +19,7 @@
 #include <io.h>
 #else
 #include <fcntl.h>
+#include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
@@ -30,6 +31,11 @@ using Path = disk::path;
 constexpr char manifest[] = "Blendity.project";
 constexpr char signature[] = "Blendity Project 1\n";
 constexpr char recovery[] = ".blendity-recovery";
+constexpr size_t max_settings_bytes = 4 * 1024 * 1024;
+
+Path artist_settings_path(const std::string &dir, bool local) {
+  return disk::u8path(dir) / (local ? "Blendity.local.settings" : "Blendity.settings");
+}
 
 bool safe_relative(const Path &path) {
   if (path.empty() || path.has_root_path()) return false;
@@ -142,7 +148,75 @@ std::string header(const Path &p) {
       !fs::read_file(p.u8string(), text) || text.find('\0') != text.npos || text.compare(0, sizeof(signature)-1, signature)) return {};
   return text;
 }
+
+// Hold the OS guard from the byte comparison through publication.
+class ArtistSettingsWriter {
+ public:
+  explicit ArtistSettingsWriter(const Path &path) {
+#ifdef _WIN32
+    Path lock = path;
+    lock += ".lock";
+    handle_ = CreateFileW(lock.c_str(), DELETE, 0, nullptr, CREATE_NEW,
+                          FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
+    if (handle_ == INVALID_HANDLE_VALUE) throw std::runtime_error("Settings file busy or inaccessible");
+#else
+    fd_ = ::open(path.parent_path().c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (fd_ < 0) throw std::runtime_error("Cannot open settings directory");
+    if (flock(fd_, LOCK_EX | LOCK_NB) != 0) {
+      ::close(fd_);
+      throw std::runtime_error("Settings directory busy or inaccessible");
+    }
+#endif
+  }
+
+  ~ArtistSettingsWriter() {
+#ifdef _WIN32
+    CloseHandle(handle_);
+#else
+    ::close(fd_);
+#endif
+  }
+
+  ArtistSettingsWriter(const ArtistSettingsWriter &) = delete;
+  ArtistSettingsWriter &operator=(const ArtistSettingsWriter &) = delete;
+
+ private:
+#ifdef _WIN32
+  HANDLE handle_;
+#else
+  int fd_;
+#endif
+};
+
+bool read_artist_settings_file(const Path &path, std::string &bytes) {
+  const auto status = disk::symlink_status(path);
+  if (!disk::exists(status)) { bytes.clear(); return true; }
+  if (!disk::is_regular_file(status)) return false;
+  const auto n = disk::file_size(path);
+  if (!n || n > max_settings_bytes) return false;
+  std::ifstream input(path, std::ios::binary);
+  std::string data(static_cast<size_t>(n), '\0');
+  if (!input.read(&data[0], static_cast<std::streamsize>(n)) ||
+      input.peek() != std::char_traits<char>::eof() || input.bad()) return false;
+  bytes.swap(data);
+  return true;
+}
 }  // namespace
+
+bool read_artist_settings(const std::string &dir, std::string &bytes, bool local) try {
+  if (dir.empty() || !disk::is_directory(disk::u8path(dir))) return false;
+  return read_artist_settings_file(artist_settings_path(dir, local), bytes);
+} catch (...) { return false; }
+
+bool save_artist_settings(const std::string &dir, const std::string &expected, const std::string &bytes, bool local) try {
+  if (dir.empty() || bytes.empty() || bytes.size() > max_settings_bytes) return false;
+  const auto path = artist_settings_path(dir, local);
+  const ArtistSettingsWriter writer(path);
+  std::string current;
+  if (!read_artist_settings_file(path, current) || current != expected) return false;
+  publish(path, bytes);
+  return true;
+} catch (...) { return false; }
 
 bool create(const std::string &folder, std::string &error) try {
   if (folder.empty()) return error = "Choose an empty project folder.", false;

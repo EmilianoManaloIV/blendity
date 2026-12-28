@@ -22,6 +22,7 @@ public:
 	void Shutdown();
 
 	bool IsConnected() const { return Socket != nullptr && !bPending; }
+	bool BakeScene(FString& Error);
 	FString BakeVolumes();
 	FString RunAction(FBlendityLinkApplier::FRun Run);
 	bool HasSocket() const { return Socket != nullptr; }

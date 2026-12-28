@@ -23,6 +23,9 @@ struct FitOptions {
   float sheet_thickness = 0;  // Zero refuses open meshes.
   SheetSide sheet_side = SheetSide::Centered;
   bool convert_to_ramp = false;  // Only with the Stairs profile.
+  int stair_choice = 0;  // Automatic, Ramp, Individual Steps, Hybrid, Mesh.
+  // Masks in player, prop order. Supply only with verified separate filters.
+  std::optional<std::array<uint32_t, 2>> stair_hybrid_masks;
   RouteCheck check_route;
 };
 

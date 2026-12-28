@@ -28,6 +28,8 @@ namespace Blendity.LiveLink
         readonly Dictionary<int, Texture2D> texByKey = new Dictionary<int, Texture2D>();  // (round 377: from PNG bytes)
         readonly Dictionary<int, Dictionary<string, object>> materialMsgs = new Dictionary<int, Dictionary<string, object>>();
         HashSet<long> seen;
+        int expectedObjects;
+        const long MaxSceneId = 9007199254740991L; // MiniJson stores numeric IDs as doubles.
         readonly Transform root;
 
         readonly ReceiverSession receiver;
@@ -97,7 +99,7 @@ namespace Blendity.LiveLink
             Offer1096(features);
             Offer1097(features);
             Offer1098(features);
-            return receiver.Hello(LiveLinkDiscovery.Hello("Unity " + Application.unityVersion), Pipeline);
+            return ProjectHello(LiveLinkDiscovery.Hello("Unity " + Application.unityVersion));
         }
 
         internal bool Matches(Dictionary<string, object> json) { return receiver.Matches(json); }
@@ -128,6 +130,7 @@ namespace Blendity.LiveLink
         internal void CloseReceiver()
         {
             AbortMansionCapture();
+            ClearPreview();
             receiver.Clear();
             CloseModules();
         }
@@ -150,9 +153,22 @@ namespace Blendity.LiveLink
             if (!go) go = new GameObject(RootName);
             root = go.transform;
             IndexVolumes();
+            var claimed = new HashSet<string>(System.StringComparer.OrdinalIgnoreCase);
             foreach (var link in go.GetComponentsInChildren<BlendityLink>(true))
             {
-                Objects[link.Id] = link.gameObject;  // (from an earlier session: the next sync updates them)
+                // Duplicating a linked hierarchy copies its serialized ownership records.
+                // Traversal order must never decide which copy receives edits or deletes.
+                if (link.transform == root || link.Id <= 0 || link.Id > MaxSceneId || Objects.ContainsKey(link.Id))
+                    throw new System.InvalidOperationException("Invalid or duplicate BlendityLink ID " + link.Id +
+                        ". Resolve the copied link before reconnecting.");
+                for (int level = 0; level < MaxLevels; level++)
+                {
+                    string guid = link.MeshAssetGuid(level);
+                    if (!string.IsNullOrEmpty(guid) && !claimed.Add(guid))
+                        throw new System.InvalidOperationException("Multiple linked mesh slots claim " + guid +
+                            ". Resolve the copied link before reconnecting.");
+                }
+                Objects.Add(link.Id, link.gameObject);
                 if (!link.BakedPage || link.BakedDirectLights == null) continue;
                 foreach (var lamp in link.BakedDirectLights)
                 {
@@ -207,6 +223,7 @@ namespace Blendity.LiveLink
         {
             if (mansion != null && (mansion.Frozen || m.Type == "sync" || m.Type == "ll125"))
                 AbortMansionCapture();
+            if (RouteProject(m)) return;
             if (m.Type == "ll125")
             {
                 // Repeating the ready announcement must not reset revision checks.
@@ -239,8 +256,9 @@ namespace Blendity.LiveLink
             {
                 var frame = m.Json;
                 bool light = m.Type == "ll125_lights";
-                bool probe = light && frame.GetDict("body").GetString("type") == "probe";
-                var revisions = probe ? probeRevisions : lightRevisions;
+                string type = light ? frame.GetDict("body").GetString("type") : "";
+                var revisions = type == "probe_group" ? groupRevisions :
+                    type == "probe" ? probeRevisions : lightRevisions;
                 int key = (int)frame.GetNumber("key");
                 if (!long.TryParse(frame.GetString("owner"), out long owner) || owner <= 0 ||
                     !ulong.TryParse(frame.GetString("revision"), out ulong revision) || revision == 0 ||
@@ -265,6 +283,7 @@ namespace Blendity.LiveLink
         void Dispatch(LiveLinkMessage m)
         {
             bool handled = false;
+            CheckSceneTarget(m);
             // Invalidate return baselines even when another module consumes the update.
             Receive1097(m, ref handled);
             if (!handled) Receive1092(m, ref handled);
@@ -287,7 +306,7 @@ namespace Blendity.LiveLink
             switch (t)
             {
                 case "vg1": OnVolumeGroup(m); break;
-                case "sync": ResetVolumeGroups(); ResetColliderSets(); ResetLightmaps(); seen = new HashSet<long>(); Playing = j.GetBool("playing"); EnsureSceneDescriptor(); break;
+                case "sync": BeginSync(j); break;
                 case "sync_end": EndSync(); break;
                 case "play": Playing = j.GetBool("playing"); break;
                 case "object": OnObject(j); break;
@@ -328,14 +347,85 @@ namespace Blendity.LiveLink
         static Quaternion Rotation(float[] q) { return new Quaternion(q[0], -q[1], -q[2], q[3]); }
         static Vector3 Scale(float[] s) { return new Vector3(s[0], s[1], s[2]); }
 
+        void CheckOwner(long id)
+        {
+            if (!Objects.TryGetValue(id, out var go) || !go) return;
+            var link = go.GetComponent<BlendityLink>();
+            if (!link || link.Id != id || !root || !go.transform.IsChildOf(root) ||
+                (scope != null && link.ProjectScope != journal))
+                throw new System.InvalidOperationException("Linked object " + id + " changed ownership. Reconnect.");
+        }
+
+        static long SceneNumber(Dictionary<string, object> j, string key, bool optional = false)
+        {
+            if (optional && !j.ContainsKey(key)) return 0;
+            double value = j.GetNumber(key, -1);
+            if (value < (optional ? 0 : 1) || value > MaxSceneId || value != (long)value)
+                throw new System.FormatException("Invalid Live Link " + key + ". Reconnect.");
+            return (long)value;
+        }
+
+        void CheckSceneTarget(LiveLinkMessage m)
+        {
+            switch (m.Type)
+            {
+                case "object":
+                    if (seen != null && (seen.Contains(SceneNumber(m.Json, "id")) ||
+                        (expectedObjects >= 0 && seen.Count >= expectedObjects)))
+                        throw new System.FormatException("Duplicate or unexpected object in Live Link snapshot.");
+                    CheckOwner(SceneNumber(m.Json, "parent", true));
+                    goto case "mesh";
+                case "transform": case "delete": case "lod": case "lodmesh":
+                case "deform": case "collider": case "colliderSet": case "weights":
+                case "mesh":
+                    CheckOwner(SceneNumber(m.Json, "id"));
+                    break;
+            }
+        }
+
+        void BeginSync(Dictionary<string, object> j)
+        {
+            expectedObjects = j.ContainsKey("objects") ? checked((int)SceneNumber(j, "objects", true)) : -1;
+            foreach (var id in Objects.Keys)
+                CheckOwner(id);
+            // A paired snapshot can omit protected owners. Never reset their saved lighting or volume groups.
+            if (scope == null)
+            {
+                ResetVolumeGroups();
+                ResetLightmaps();
+            }
+            else
+            {
+                // Material frames precede membership. Discard all previous snapshot aliases
+                // before any of those frames can target omitted renderers.
+                slots.Clear();
+                materialMsgs.Clear();
+                materials.Clear();
+                texByKey.Clear();
+                toonFields.Clear();
+                Close1093();
+            }
+            ResetColliderSets();
+            seen = new HashSet<long>();
+            Playing = j.GetBool("playing");
+            EnsureSceneDescriptor();
+        }
+
         void EndSync()
         {
+            if (seen == null) return;
+            // A truncated snapshot cannot authorize pruning objects omitted from the stream.
+            if (expectedObjects >= 0 && seen.Count != expectedObjects)
+                throw new System.FormatException("Incomplete Live Link scene. Reconnect before deleting objects.");
             var gone = new List<long>();
             foreach (var id in Objects.Keys)
                 if (!seen.Contains(id))
                     gone.Add(id);
-            foreach (var id in gone)
-                Remove(id);
+            foreach (var id in Objects.Keys)
+                CheckOwner(id);
+            if (scope == null)
+                foreach (var id in gone) Remove(id);
+            FinishColliderSync();
             seen = null;
         }
 
@@ -344,6 +434,7 @@ namespace Blendity.LiveLink
             var go = new GameObject(j.GetString("name", "Object"));
             var link = go.AddComponent<BlendityLink>();
             link.Id = id;
+            MarkCreated(id, link);
             link.Kind = kind;
             link.BoneOf = j.GetId("bone_of");
             if (kind == "mesh")
@@ -530,7 +621,7 @@ namespace Blendity.LiveLink
 
         // ------------------------------------------------------------ meshes
 
-        void OnMesh(Dictionary<string, object> j, byte[] bin)
+        void OnMesh(Dictionary<string, object> j, byte[] bin, GlbMesh decoded = null)
         {
             long id = j.GetId("id");
             GameObject go;
@@ -555,7 +646,7 @@ namespace Blendity.LiveLink
                 if (replace && !NeedsSceneDetach() && LightmapSettings.lightmaps.Length >= 65534) return;
                 if (!SupportsDirect(page, replace) || (!replace && !CanInstall(go, pages[page], false))) return;
             }
-            var gm = GlbReader.ReadMesh(bin);
+            var gm = decoded ?? GlbReader.ReadMesh(bin);
             if (baked && !ValidChart(gm)) return;
             ClearPage(go);
 
@@ -747,12 +838,18 @@ namespace Blendity.LiveLink
             var into = new float[gm.Positions.Length];
             if (!GlbReader.Deform(gm, bin, into))
                 return;
+            NativeMesh row = null;
+            if (scope != null)
+            {
+                row = ReadMesh(go.GetComponent<BlendityLink>().MeshAssetGuid(0));
+                if (row == null || row.owner != id || row.level != 0 || !CanUpdate(row, go, mesh)) return;
+            }
             bindings.Remove(id);
             ClearPage(go);
             mesh.vertices = ToVectors(into);
             mesh.normals = ToVectors(GlbReader.SmoothNormals(gm, into));  // (not RecalculateNormals: UV seams stay smooth)
             mesh.RecalculateBounds();
-            MeshChanged(mesh);
+            PersistChange(row, mesh);
             ColliderDeformed(id);  // (review 380: a Mesh or Convex collider cooked again once it stands still)
         }
 
@@ -803,6 +900,7 @@ namespace Blendity.LiveLink
             int count = gm != null ? gm.Submeshes.Count : keys.Length;
             var existing = mr.sharedMaterials;
             var owner = go.GetComponent<BlendityLink>();
+            CheckProjectMaterials(go);
             var priorMaterials = owner.LinkedMaterials;
             var priorShaders = owner.LinkedShaders;
             var mats = new Material[count];
@@ -843,6 +941,11 @@ namespace Blendity.LiveLink
                 }
             UnityEditor.EditorUtility.SetDirty(owner);
             UnityEditor.PrefabUtility.RecordPrefabInstancePropertyModifications(owner);
+            if (scope != null)
+            {
+                owner.ProjectTextures = ProjectMaps(mats);
+                owner.ProjectSurfaceState = SurfaceState(mats);
+            }
             RememberSlots(mr, mats);
             var bt = go.GetComponent<BlendityToon>();
             if (anyToon && bt == null)
@@ -925,8 +1028,13 @@ namespace Blendity.LiveLink
         void OnMaterial(Dictionary<string, object> j)
         {
             int key = (int)j.GetNumber("key");
+            if (scope != null)
+                foreach (var owner in slots)
+                    if (System.Array.IndexOf(owner.Value, key) >= 0 && Objects.TryGetValue(owner.Key, out var target))
+                        CheckProjectMaterials(target);
             Material m;
-            if (!materials.TryGetValue(key, out m) || m == null)
+            // A retired renderer can still display the old material. Never mutate it in place.
+            if (scope != null || !materials.TryGetValue(key, out m) || m == null)
             {
                 m = new Material(LitShader());
                 materials[key] = m;
@@ -1020,7 +1128,7 @@ namespace Blendity.LiveLink
             }
             Texture2D tex;
             if (!texByKey.TryGetValue((int)entry.GetNumber("texture", 0), out tex) || tex == null)
-                tex = LoadTexture(entry.GetString("path"), normal || entry.GetBool("non_color"));
+                tex = scope == null ? LoadTexture(entry.GetString("path"), normal || entry.GetBool("non_color")) : null;
             if (tex == null)
                 return false;
             m.SetTexture(urp, tex);
@@ -1037,7 +1145,7 @@ namespace Blendity.LiveLink
             int key = (int)j.GetNumber("key");
             bool linear = j.GetBool("non_color");
             Texture2D tex;
-            if (!texByKey.TryGetValue(key, out tex) || tex == null || tex.isDataSRGB == linear)
+            if (scope != null || !texByKey.TryGetValue(key, out tex) || tex == null || tex.isDataSRGB == linear)
             {
                 tex = new Texture2D(2, 2, TextureFormat.RGBA32, true, linear);
                 texByKey[key] = tex;

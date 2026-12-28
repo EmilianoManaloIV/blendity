@@ -5,7 +5,7 @@ import json
 import os
 
 PROTOCOL = "blendity-livelink/1"
-BRIDGE_VERSION = "1.2.5"
+BRIDGE_VERSION = "1.2.6"
 
 
 def path():

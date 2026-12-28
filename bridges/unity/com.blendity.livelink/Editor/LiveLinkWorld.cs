@@ -80,6 +80,18 @@ namespace Blendity.LiveLink
             return true;
         }
 
+        // The native-chart path can still update UV0 and normals. Apply the same
+        // paired ownership and fingerprint checks as a complete replacement.
+        NativeMesh CheckedMeshSlot(BlendityLink link, int level, Mesh owned)
+        {
+            if (scope == null) return null;
+            var row = ReadMesh(link.MeshAssetGuid(level));
+            if (row == null || row.owner != link.Id || row.level != level || !owned ||
+                !CanUpdate(row, link.gameObject, owned))
+                throw new System.InvalidOperationException("Keeping an edited or unverified Unity mesh.");
+            return row;
+        }
+
         bool KeepNativeMesh(long id, GameObject go, GlbMesh source)
         {
             var renderer = go.GetComponent<MeshRenderer>();
@@ -102,6 +114,7 @@ namespace Blendity.LiveLink
                 AssetDatabase.AssetPathToGUID(path) != link.MeshAssetGuid(0) ||
                 AssetDatabase.LoadMainAssetAtPath(path) != mesh) return false;
 
+            var row = CheckedMeshSlot(link, 0, mesh);
             var triangles = new int[mesh.subMeshCount][];
             for (int i = 0; i < triangles.Length; ++i)
             {
@@ -121,7 +134,7 @@ namespace Blendity.LiveLink
             bool updateUV = !mesh.uv.SequenceEqual(uv);
             if (updateNormals) mesh.normals = normals;
             if (updateUV) mesh.uv = uv;
-            if (updateNormals || updateUV) MeshChanged(mesh);
+            if (updateNormals || updateUV) PersistChange(row, mesh);
             return true;
         }
 
@@ -137,6 +150,7 @@ namespace Blendity.LiveLink
                             path.EndsWith(".asset", System.StringComparison.OrdinalIgnoreCase)
                     ? AssetDatabase.LoadMainAssetAtPath(path) as Mesh
                     : null;
+                var row = string.IsNullOrEmpty(guid) ? null : CheckedMeshSlot(link, level, owned);
                 if (owned)
                 {
                     // After the base mesh has rendered, CopySerialized can leave Unity drawing
@@ -147,17 +161,28 @@ namespace Blendity.LiveLink
                     EditorUtility.CopySerialized(mesh, owned);
                     if (mesh.HasVertexAttribute(chart)) owned.uv2 = mesh.uv2;
                     else if (hadChart) owned.uv2 = System.Array.Empty<Vector2>();
-                    MeshChanged(owned);
+                    PersistChange(row, owned);
                     return owned;
                 }
 
                 EnsureAssetFolder("Assets", "Blendity Live Link");
                 EnsureAssetFolder("Assets/Blendity Live Link", "Meshes");
-                path = AssetDatabase.GenerateUniqueAssetPath(MeshFolder + "/Mesh " + link.Id + " LOD " + level + ".asset");
+                if (scope == null)
+                    path = AssetDatabase.GenerateUniqueAssetPath(MeshFolder + "/Mesh " + link.Id + " LOD " + level + ".asset");
+                else
+                {
+                    row = new NativeMesh { owner = link.Id, level = level, scope = journal, token = System.Guid.NewGuid().ToString("N") };
+                    path = row.Path;
+                    RecoveryBundle.CheckPath(path);
+                    if (System.IO.File.Exists(path) || System.IO.File.Exists(path + ".meta") ||
+                        AssetDatabase.GenerateUniqueAssetPath(path) != path)
+                        throw new System.IO.IOException("Occupied Unity mesh path.");
+                }
                 AssetDatabase.CreateAsset(mesh, path);
                 guid = AssetDatabase.AssetPathToGUID(path);
                 if (string.IsNullOrEmpty(guid) || AssetDatabase.LoadMainAssetAtPath(path) != mesh)
                     throw new System.IO.IOException("Live Link could not create a mesh asset at " + path);
+                if (row != null) RegisterMesh(row, guid);
                 link.SetMeshAssetGuid(level, guid);
                 EditorUtility.SetDirty(link);
                 PrefabUtility.RecordPrefabInstancePropertyModifications(link);
@@ -355,7 +380,12 @@ namespace Blendity.LiveLink
             return link && link.Id == id && link.LightingCopyStamp == LightStamp(id, json);
         }
 
-        partial void Offer1094(Dictionary<string, int> features) { features["lights"] = 1; features["probes"] = 1; features["environment"] = 1; }
+        partial void Offer1094(Dictionary<string, int> features)
+        {
+            features["lights"] = features["probes"] = features["environment"] = 1;
+            features["lighting126"] = 1;
+            if (SupportsVolumePackage()) features["volumes126"] = 1;
+        }
 
         partial void Inspect1094()
         {
@@ -386,6 +416,8 @@ namespace Blendity.LiveLink
             lightRevisions.Clear();
             newLights.Clear();
             probeRevisions.Clear();
+            groupRevisions.Clear();
+            volumeTargets.Clear();
             probeBounds.Clear();
             ImportedProbeBounds = default;
             pendingOwner = 0;
@@ -440,6 +472,8 @@ namespace Blendity.LiveLink
                 lightRevisions.Remove(key);
                 newLights.Remove(key);
                 ForgetProbe(key);
+                groupRevisions.Remove(key);
+                volumeTargets.Remove(key);
                 return;
             }
             if (m.Type == "light")
@@ -480,6 +514,7 @@ namespace Blendity.LiveLink
             try
             {
                 if (body.GetString("type") == "probe") ReceiveProbe(id, revision, body);
+                else if (body.GetString("type") == "probe_group") ReceiveGroup(id, revision, owner, body);
                 else if (body.GetString("type") == "lights") ReceiveEmitters(id, revision, owner, body);
                 else LightingNotice = "Unsupported lighting record. Keeping native settings.";
             }

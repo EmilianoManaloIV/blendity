@@ -248,7 +248,7 @@ namespace Blendity.LiveLink
                 AssetDatabase.GetAssetPath(material.shader) == "Packages/com.unity.render-pipelines.universal/Shaders/Lit.shader" &&
                 renderer.sharedMaterials.Length == 1 &&
                 importedSlots[renderer].SequenceEqual(renderer.sharedMaterials) && materialRevisions.ContainsKey((id, 1)) &&
-                materialStamps.TryGetValue(material, out int stamp) && stamp == EditorUtility.GetDirtyCount(material) &&
+                materialStamps.TryGetValue(material, out var stamp) && stamp.Matches(material) &&
                 AppliedMaterial(id, 1) && slots[id].SequenceEqual(new[] { 1 }), "material " + id);
             foreach (string property in material.GetTexturePropertyNames())
                 ExpectShot(!material.GetTexture(property), "unexpected texture " + property);

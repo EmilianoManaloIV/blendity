@@ -112,6 +112,7 @@ bool BakeTransfer::prepare(const LightingData &data, const std::vector<BakeOwner
   pending_ = std::move(next);
   awaiting_ = true;
   delta.generation = ++generation_;
+  delta.page_content = std::move(hashes);
   out = std::move(delta);
   return true;
 }

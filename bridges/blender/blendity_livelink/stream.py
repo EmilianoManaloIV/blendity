@@ -81,6 +81,13 @@ def _token(value, pattern):
     return isinstance(value, str) and re.fullmatch(pattern, value)
 
 
+def reject_revision126(msg):
+    # revision126 is negotiated separately. A wrapped legacy handler cannot
+    # apply revision-scoped data until this bridge implements that contract.
+    if "revision126" in msg or msg.get("type") == "revision126" or msg.get("t") == "revision126":
+        raise ValueError("Unsupported revision126 record")
+
+
 class Session:
     """One socket's offer and unfinished transfers. Legacy records pass separately."""
 
@@ -118,6 +125,7 @@ class Session:
                         revision=str(msg["revision"]), status="applied" if accepted else "rejected"))
 
     def dispatch(self, target, msg, att, reset=None):
+        reject_revision126(msg)
         kind = msg["t"]
         if kind == "ll125":
             if (msg.get("peer") != self.peer or type(msg.get("v")) is not int or msg["v"] != 1
@@ -146,6 +154,7 @@ class Session:
             if record is None:
                 return
             msg, att = record
+            reject_revision126(msg)
             self._check(msg)
         feature = msg.get("feature", msg.get("t"))
         if not isinstance(feature, str):

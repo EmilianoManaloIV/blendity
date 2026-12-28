@@ -14,3 +14,5 @@ tests/fixtures/source_workshop/layout/** -text
 docs/perf/0630-inventory.tsv text eol=lf
 # Signed TSV has intentional empty final gap cells. Preserve their tab delimiters.
 docs/perf/0656-lighting-evidence.tsv text eol=lf whitespace=-blank-at-eol
+# Preserve the pinned upstream SHA-256 on Windows.
+packaging/plog-LICENSE.txt -text

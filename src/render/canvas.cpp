@@ -5,6 +5,7 @@
 #include "../core/jobs.h"
 #include "../image/icc_profile.h"
 
+#include <array>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -890,56 +891,70 @@ const int kLenExtra[29] = {0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3,
 const int kDistBase[30] = {1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577};
 const int kDistExtra[30] = {0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13};
 
-std::string zlib_compress(const std::string &in) {
+std::string zlib_compress(const std::string &in, int level) {
   BitWriter bw;
   bw.out += (char)0x78;
   bw.out += (char)0x01;
-  bw.bits(1, 1);  // final block
-  bw.bits(1, 2);  // fixed Huffman
-  const int kWin = 32768, kHash = 1 << 15, kChain = 16;
-  std::vector<int> head(kHash, -1), prev(in.size(), -1);
-  auto hash = [&](size_t i) {
-    return (((uint8_t)in[i] << 10) ^ ((uint8_t)in[i + 1] << 5) ^ (uint8_t)in[i + 2]) & (kHash - 1);
-  };
-  size_t i = 0, n = in.size();
-  while (i < n) {
-    int best_len = 0, best_dist = 0;
-    if (i + 2 < n) {
-      int h = hash(i);
-      int cand = head[h];
-      for (int c = 0; c < kChain && cand >= 0 && (int)i - cand <= kWin; c++, cand = prev[cand]) {
-        int l = 0, maxl = (int)std::min<size_t>(258, n - i);
-        while (l < maxl && in[cand + l] == in[i + l]) l++;
-        if (l > best_len) { best_len = l; best_dist = (int)i - cand; if (l == maxl) break; }
-      }
-    }
-    auto insert = [&](size_t k) {
-      if (k + 2 < n) {
-        int h = hash(k);
-        prev[k] = head[h];
-        head[h] = (int)k;
-      }
-    };
-    if (best_len >= 3) {
-      int li = 28;
-      while (kLenBase[li] > best_len) li--;
-      lit(bw, 257 + li);
-      bw.bits(best_len - kLenBase[li], kLenExtra[li]);
-      int di = 29;
-      while (kDistBase[di] > best_dist) di--;
-      bw.huff(di, 5);
-      bw.bits(best_dist - kDistBase[di], kDistExtra[di]);
-      for (int k = 0; k < best_len; k++) insert(i + k);
-      i += best_len;
-    }
-    else {
-      lit(bw, (uint8_t)in[i]);
-      insert(i);
-      i++;
-    }
+  if (level == 0) {
+    size_t pos = 0;
+    do {
+      const size_t n = std::min<size_t>(65535, in.size() - pos);
+      bw.out += char(pos + n == in.size());
+      bw.bits(uint32_t(n), 16);
+      bw.bits(uint32_t(n) ^ 65535u, 16);
+      bw.out.append(in, pos, n);
+      pos += n;
+    } while (pos < in.size());
   }
-  lit(bw, 256);
-  bw.flush();
+  else {
+    bw.bits(1, 1);  // final block
+    bw.bits(1, 2);  // fixed Huffman
+    static constexpr int chains[] = {0, 1, 2, 4, 8, 12, 16, 32, 64, 128};
+    const int kWin = 32768, kHash = 1 << 15, kChain = chains[level];
+    std::vector<int> head(kHash, -1), prev(in.size(), -1);
+    auto hash = [&](size_t i) {
+      return (((uint8_t)in[i] << 10) ^ ((uint8_t)in[i + 1] << 5) ^ (uint8_t)in[i + 2]) & (kHash - 1);
+    };
+    size_t i = 0, n = in.size();
+    while (i < n) {
+      int best_len = 0, best_dist = 0;
+      if (i + 2 < n) {
+        int h = hash(i);
+        int cand = head[h];
+        for (int c = 0; c < kChain && cand >= 0 && (int)i - cand <= kWin; c++, cand = prev[cand]) {
+          int l = 0, maxl = (int)std::min<size_t>(258, n - i);
+          while (l < maxl && in[cand + l] == in[i + l]) l++;
+          if (l > best_len) { best_len = l; best_dist = (int)i - cand; if (l == maxl) break; }
+        }
+      }
+      auto insert = [&](size_t k) {
+        if (k + 2 < n) {
+          int h = hash(k);
+          prev[k] = head[h];
+          head[h] = (int)k;
+        }
+      };
+      if (best_len >= 3) {
+        int li = 28;
+        while (kLenBase[li] > best_len) li--;
+        lit(bw, 257 + li);
+        bw.bits(best_len - kLenBase[li], kLenExtra[li]);
+        int di = 29;
+        while (kDistBase[di] > best_dist) di--;
+        bw.huff(di, 5);
+        bw.bits(best_dist - kDistBase[di], kDistExtra[di]);
+        for (int k = 0; k < best_len; k++) insert(i + k);
+        i += best_len;
+      }
+      else {
+        lit(bw, (uint8_t)in[i]);
+        insert(i);
+        i++;
+      }
+    }
+    lit(bw, 256);
+    bw.flush();
+  }
   uint32_t a = 1, b = 0;
   for (unsigned char c : in) { a = (a + c) % 65521; b = (b + a) % 65521; }
   uint32_t adler = (b << 16) | a;
@@ -948,16 +963,15 @@ std::string zlib_compress(const std::string &in) {
 }
 
 uint32_t crc32(const std::string &s) {
-  static uint32_t table[256];
-  static bool init = false;
-  if (!init) {
+  static const auto table = [] {
+    std::array<uint32_t, 256> values{};
     for (uint32_t i = 0; i < 256; i++) {
       uint32_t c = i;
       for (int k = 0; k < 8; k++) c = (c & 1) ? 0xEDB88320u ^ (c >> 1) : c >> 1;
-      table[i] = c;
+      values[i] = c;
     }
-    init = true;
-  }
+    return values;
+  }();
   uint32_t c = 0xFFFFFFFFu;
   for (unsigned char ch : s) c = table[(c ^ ch) & 255] ^ (c >> 8);
   return c ^ 0xFFFFFFFFu;
@@ -978,16 +992,16 @@ void chunk(std::string &png, const char *type, const std::string &data) {
 
 /* zlib (level 6, dynamic Huffman) when built with Blender's libraries; else
  * Blendity's LZ77 + fixed-Huffman encoder. */
-static std::string png_deflate(const std::string &raw) {
+static std::string png_deflate(const std::string &raw, int level = 6) {
 #ifdef BL_WITH_LIBPNG
   uLongf len = compressBound((uLong)raw.size());
   std::string out(len, 0);
-  if (compress2((Bytef *)out.data(), &len, (const Bytef *)raw.data(), (uLong)raw.size(), 6) == Z_OK) {
+  if (compress2((Bytef *)out.data(), &len, (const Bytef *)raw.data(), (uLong)raw.size(), level) == Z_OK) {
     out.resize(len);
     return out;
   }
 #endif
-  return zlib_compress(raw);
+  return zlib_compress(raw, level);
 }
 
 /* PNG row filters (PNG spec 9.2), chosen per row by the smallest sum of
@@ -1043,6 +1057,11 @@ static std::string png_filtered_rows(const uint32_t *pixels, int width, int heig
 }
 
 std::string encode_png(const uint32_t *pixels, int width, int height, int stride, bool alpha) {
+  return encode_png_copy(pixels, width, height, stride, alpha, 6, true);
+}
+
+std::string encode_png_copy(const uint32_t *pixels, int width, int height, int stride, bool alpha, int level, bool srgb) {
+  if (level < 0 || level > 9) return {};
   std::string raw = png_filtered_rows(pixels, width, height, stride, alpha ? 4 : 3);
   std::string png("\x89PNG\r\n\x1a\n", 8);
   std::string ihdr;
@@ -1057,8 +1076,8 @@ std::string encode_png(const uint32_t *pixels, int width, int height, int stride
   /* Round 542 (task 0522, Blender 5.3): the sRGB ICC profile - its name, compression method 0, the zlib stream - before
    * the pixels, as the PNG specification places iCCP. Compressed once. */
   static const std::string iccp = std::string(kSrgbIccName) + '\0' + '\0' + png_deflate(srgb_icc_profile());
-  chunk(png, "iCCP", iccp);
-  chunk(png, "IDAT", png_deflate(raw));
+  if (srgb) chunk(png, "iCCP", iccp);
+  chunk(png, "IDAT", png_deflate(raw, level));
   chunk(png, "IEND", "");
   return png;
 }

@@ -13,6 +13,7 @@
 #include <cstring>
 #include <algorithm>
 #include <fstream>
+#include <limits>
 #include <map>
 #include <sstream>
 
@@ -290,20 +291,40 @@ float f32(const uint8_t *p) {
 
 int components(const std::string &type) { return type == "SCALAR" ? 1 : type == "VEC2" ? 2 : type == "VEC3" ? 3 : type == "VEC4" ? 4 : 0; }
 
-/* Accessor `index` as floats (float or unsigned-int components): false when it points outside the binary. */
-bool floats(const Json &doc, const std::vector<uint8_t> &bin, int index, std::vector<float> &out, int &n) {
-  const Json &a = doc["accessors"][(size_t)index];
-  const Json &view = doc["bufferViews"][(size_t)a["bufferView"].number(-1)];
-  n = components(a["type"].string());
-  if (!a["count"].integer_token || a["count"].num > bin.size() / 4 ||
-      !(view["byteOffset"].number(0) >= 0 && view["byteOffset"].number(0) <= bin.size()) ||
-      !(a["byteOffset"].number(0) >= 0 && a["byteOffset"].number(0) <= bin.size())) return false;
-  const size_t count = (size_t)a["count"].number(0);
-  const int type = (int)a["componentType"].number(0);
-  const size_t start = (size_t)view["byteOffset"].number(0) + (size_t)a["byteOffset"].number(0);
-  if (n == 0 || start + count * (size_t)n * 4 > bin.size()) return false;
-  out.resize(count * (size_t)n);
-  for (size_t i = 0; i < out.size(); i++) out[i] = type == 5126 ? f32(&bin[start + i * 4]) : (float)u32(&bin[start + i * 4]);
+/* The Live Link exporter writes contiguous 32-bit accessors in GLB buffer zero. */
+template<class T>
+bool floats(const Json &doc, const std::vector<uint8_t> &bin, const Json &index,
+            std::vector<T> &out, int n, int type = 5126) {
+  const auto &accessors = doc["accessors"], &views = doc["bufferViews"];
+  if (!index.integer_token || index.num >= accessors.size()) return false;
+  const auto &a = accessors[(size_t)index.num];
+  const auto &view_index = a["bufferView"];
+  if (!view_index.integer_token || view_index.num >= views.size() ||
+      components(a["type"].string()) != n || a["componentType"].number() != type ||
+      !a["count"].integer_token || !a["count"].num || a.has("sparse")) return false;
+  const auto &view = views[(size_t)view_index.num];
+  const auto &length = view["byteLength"];
+  if (view.type != Json::Obj || (view.has("buffer") && view["buffer"].number(-1) != 0) ||
+      view.has("byteStride")) return false;
+  const auto offset = [](const Json &v, size_t max) {
+    return v.type == Json::Null || (v.integer_token && v.num <= max);
+  };
+  if (!offset(view["byteOffset"], bin.size())) return false;
+  const size_t base = (size_t)view["byteOffset"].number();
+  // Early replay fixtures omit view lengths. Enforce the BIN boundary for those streams.
+  if (!offset(length, bin.size() - base)) return false;
+  const size_t bytes = (size_t)length.number((double)(bin.size() - base));
+  if (!offset(a["byteOffset"], bytes)) return false;
+  const size_t inner = (size_t)a["byteOffset"].number();
+  if (a["count"].num > (bytes - inner) / (4 * n)) return false;
+  const size_t start = base + inner;
+  out.resize((size_t)a["count"].num * n);
+  for (size_t i = 0; i < out.size(); ++i) {
+    const uint8_t *data = &bin[start + i * 4];
+    const double value = type == 5126 ? (double)f32(data) : (double)u32(data);
+    if (!std::isfinite(value)) return false;
+    out[i] = (T)value;
+  }
   return true;
 }
 
@@ -322,69 +343,117 @@ void normal_groups(GlbMesh &m) {
 
 bool read_primitive(const Json &doc, const std::vector<uint8_t> &bin, const Json &prim, GlbMesh &m, std::string *error) {
   const Json &attr = prim["attributes"];
-  std::vector<float> p, nm, t, v, idx;
-  int n = 0;
-  if (!floats(doc, bin, (int)attr["POSITION"].number(-1), p, n) || n != 3) return fail(error, "a primitive without its positions");
+  if (prim.has("mode") && prim["mode"].number() != 4) return fail(error, "not triangles");
+  std::vector<float> p, nm, t, lightmap, v;
+  std::vector<uint32_t> idx;
+  if (!floats(doc, bin, attr["POSITION"], p, 3)) return fail(error, "invalid positions");
   const size_t verts = p.size() / 3, first = m.positions.size();
-  if (!attr.has("NORMAL") || !floats(doc, bin, (int)attr["NORMAL"].number(-1), nm, n)) nm.assign(verts * 3, 0.0f);
-  if (!attr.has("TEXCOORD_0") || !floats(doc, bin, (int)attr["TEXCOORD_0"].number(-1), t, n)) t.assign(verts * 2, 0.0f);
-  if (attr.has("_VERT")) floats(doc, bin, (int)attr["_VERT"].number(-1), v, n);
-  if (!verts || nm.size() != verts * 3 || t.size() != verts * 2) return fail(error, "inconsistent vertex arrays");
-  for (size_t i = 0; i < verts; i++) {
+  if (verts > (size_t)std::numeric_limits<int>::max() - first) return fail(error, "too many vertices");
+  if (!attr.has("NORMAL")) nm.assign(verts * 3, 0.0);
+  else if (!floats(doc, bin, attr["NORMAL"], nm, 3) || nm.size() != verts * 3)
+    return fail(error, "invalid normals");
+  if (!attr.has("TEXCOORD_0")) t.assign(verts * 2, 0.0);
+  else if (!floats(doc, bin, attr["TEXCOORD_0"], t, 2) || t.size() != verts * 2)
+    return fail(error, "invalid texture UVs");
+  if (attr.has("TEXCOORD_1") &&
+      (!floats(doc, bin, attr["TEXCOORD_1"], lightmap, 2) || lightmap.size() != verts * 2))
+    return fail(error, "invalid secondary UVs");
+  if (attr.has("_VERT") && (!floats(doc, bin, attr["_VERT"], v, 1) || v.size() != verts))
+    return fail(error, "invalid source vertices");
+  if (!floats(doc, bin, prim["indices"], idx, 1, 5125) || idx.size() % 3)
+    return fail(error, "incomplete triangles");
+  for (uint32_t index : idx)
+    if (index >= verts) return fail(error, "invalid triangle vertex");
+  const auto &slot = prim["extras"]["slot"];
+  if (slot.type != Json::Null && (!slot.integer_token || slot.num > std::numeric_limits<int>::max()))
+    return fail(error, "invalid material slot");
+  const double max_position = std::numeric_limits<float>::max() / 100.0;
+  for (size_t i = 0; i < verts; ++i) {
     const Vec3 pos = direction_to_unreal(p[i * 3], p[i * 3 + 1], p[i * 3 + 2]);
+    if (std::max({std::abs(pos.x), std::abs(pos.y), std::abs(pos.z)}) > max_position)
+      return fail(error, "vertex position outside Unreal range");
+    if (!v.empty() && (!(v[i] >= 0 && (double)v[i] <= std::numeric_limits<int>::max()) ||
+                       v[i] != std::floor(v[i]))) return fail(error, "invalid source vertex");
     m.positions.push_back({pos.x * 100.0, pos.y * 100.0, pos.z * 100.0});
     m.normals.push_back(direction_to_unreal(nm[i * 3], nm[i * 3 + 1], nm[i * 3 + 2]));
-    m.uvs.push_back(t[i * 2]);
-    m.uvs.push_back(t[i * 2 + 1]);
-    m.vertex_of.push_back(v.size() >= verts ? (int)v[i] : (int)(first + i));
+    m.vertex_of.push_back(v.empty() ? (int)(first + i) : (int)v[i]);
   }
-  if (!floats(doc, bin, (int)prim["indices"].number(-1), idx, n)) return fail(error, "a primitive without its indices");
-  if (idx.empty() || idx.size() % 3) return fail(error, "incomplete triangle");
-  for (float index : idx)
-    if (!(index >= 0 && index < verts) || index != size_t(index)) return fail(error, "invalid triangle vertex");
+  m.uvs.insert(m.uvs.end(), t.begin(), t.end());
+  if (!lightmap.empty()) {
+    m.uvs1.resize(first * 2, 0.0f);
+    m.uvs1.insert(m.uvs1.end(), lightmap.begin(), lightmap.end());
+  } else if (!m.uvs1.empty()) m.uvs1.resize((first + verts) * 2, 0.0f);
   std::vector<int> tris(idx.size());
-  for (size_t i = 0; i + 2 < idx.size(); i += 3) {  // (the mirror reverses the winding)
+  for (size_t i = 0; i < idx.size(); i += 3) {  // Mirror the winding.
+    if (idx[i] == idx[i + 1] || idx[i] == idx[i + 2] || idx[i + 1] == idx[i + 2])
+      return fail(error, "triangle repeats a vertex");
     tris[i] = (int)(first + (size_t)idx[i]);
     tris[i + 1] = (int)(first + (size_t)idx[i + 2]);
     tris[i + 2] = (int)(first + (size_t)idx[i + 1]);
   }
   m.sections.push_back(std::move(tris));
-  m.slots.push_back((int)prim["extras"]["slot"].number((double)m.slots.size()));
+  m.slots.push_back((int)slot.number((double)m.slots.size()));
   return true;
 }
 
 }  // namespace
 
 bool read_glb(const uint8_t *glb, size_t size, GlbMesh &out, std::string *error) {
-  out = GlbMesh();
-  if (size < 20 || u32(glb) != 0x46546C67u || u32(glb + 4) != 2u) return fail(error, "not a glTF 2.0 binary");
+  if (size < 20 || u32(glb) != 0x46546C67u || u32(glb + 4) != 2u || u32(glb + 8) != size)
+    return fail(error, "not a complete glTF 2.0 binary");
   Json doc;
   std::vector<uint8_t> bin;
-  const size_t length = std::min<size_t>(u32(glb + 8), size);
-  for (size_t off = 12; off + 8 <= length;) {
+  bool have_bin = false;
+  for (size_t off = 12; off < size;) {
+    if (size - off < 8) return fail(error, "incomplete GLB chunk header");
     const size_t n = u32(glb + off);
     const uint32_t kind = u32(glb + off + 4);
     off += 8;
-    if (off + n > length) break;
-    if (kind == 0x4E4F534Au) parse_json((const char *)glb + off, n, doc);
-    if (kind == 0x004E4942u) bin.assign(glb + off, glb + off + n);
+    if (n > size - off || n % 4) return fail(error, "incomplete GLB chunk");
+    if (off == 20) {
+      if (kind != 0x4E4F534Au) return fail(error, "a glTF binary without its JSON chunk");
+      const char *text = (const char *)glb + off;
+      Parser parser{text, text + n};
+      doc = parser.value(0);
+      parser.ws();
+      if (!parser.ok || !parser.strict || parser.p != parser.e)
+        return fail(error, "invalid GLB JSON chunk");
+    } else if (kind == 0x4E4F534Au || (kind == 0x004E4942u && have_bin))
+      return fail(error, "duplicate GLB chunk");
+    else if (kind == 0x004E4942u) {
+      bin.assign(glb + off, glb + off + n);
+      have_bin = true;
+    }
     off += n;
   }
-  if (doc.type != Json::Obj) return fail(error, "a glTF binary without its JSON chunk");
-  const Json &prims = doc["meshes"][(size_t)0]["primitives"];
-  for (size_t i = 0; i < prims.size(); i++)
-    if (!read_primitive(doc, bin, prims[i], out, error)) return false;
-  normal_groups(out);
+  const auto &meshes = doc["meshes"];
+  if (meshes.type != Json::Arr ||
+      ((doc.has("asset") || meshes.arr.empty()) && doc["asset"]["version"].str != "2.0"))
+    return fail(error, "invalid glTF mesh list");
+  GlbMesh mesh;
+  if (!meshes.arr.empty()) {
+    const auto &prims = meshes[0]["primitives"];
+    if (prims.type != Json::Arr || prims.arr.empty())
+      return fail(error, "missing mesh primitives");
+    for (const auto &prim : prims.arr)
+      if (!read_primitive(doc, bin, prim, mesh, error)) return false;
+    normal_groups(mesh);
+  }
+  out = std::move(mesh);  // An empty mesh list is the exporter's valid clear.
   return true;
 }
 
 bool apply_deform(GlbMesh &m, const uint8_t *data, size_t n) {
+  if (n % 12) return false;
   const size_t count = n / 12;
+  const double limit = std::numeric_limits<float>::max() / 100.0;
   std::vector<Vec3> moved(m.positions.size());
   for (size_t i = 0; i < m.vertex_of.size(); i++) {
     const int v = m.vertex_of[i];
     if (v < 0 || (size_t)v >= count) return false;
     const Vec3 d = direction_to_unreal(f32(data + v * 12), f32(data + v * 12 + 4), f32(data + v * 12 + 8));
+    if (!std::isfinite(d.x) || !std::isfinite(d.y) || !std::isfinite(d.z) ||
+        std::max({std::abs(d.x), std::abs(d.y), std::abs(d.z)}) > limit) return false;
     moved[i] = {d.x * 100.0, d.y * 100.0, d.z * 100.0};
   }
   m.positions = std::move(moved);

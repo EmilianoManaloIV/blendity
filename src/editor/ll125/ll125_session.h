@@ -8,10 +8,12 @@
 #include "ll125_presets.h"
 #include "ll125_routing.h"
 
+#include <functional>
+#include <optional>
 #include <memory>
 #include <vector>
 
-namespace bl { class Scene; class GameObject; struct LightingData; struct Json; }
+namespace bl { class Scene; class GameObject; struct LightingData; struct LightVolumeSH; struct Json; }
 
 namespace bl::ll125 {
 
@@ -40,18 +42,26 @@ class Sessions {
   bool receive(int client, const std::string &line);
   int origin(const GameObject &object);
   bool wants_materials() const;
+  bool policy_material(int client, bool active_only, bool alpha = false) const;
   bool resume_descriptors();
   void removed(uint64_t owner);
   bool material(net::Server &server, uint64_t owner, int slot, int key, uint64_t hash,
-                const std::function<std::string(bool)> &fields);
+                const std::function<std::string(bool)> &fields, const std::function<void(int)> &before = {},
+                bool alpha = false, const std::function<uint64_t(int)> &godot_surface = {});
   std::string observe(int client, const std::string &hello, const std::string &scene);
+  void legacy_project(int client);
   bool allows(int client, const Binding &binding, const std::string &feature, int version) const;
   const Binding *binding(int client) const;
   bool push(int client, const Binding &binding, const std::string &feature, int version,
             const std::string &key, uint64_t revision, const std::string &bytes, bool interactive);
+  std::function<bool(int, const std::string &)> catalog_line;
+  std::function<bool(uint64_t)> allow_probe_data, hybrid_probe;
+  std::string volume_error(const GameObject &owner, const LightVolumeSH &bake,
+                           std::optional<uint64_t> &scene_key) const;
   bool wants_lighting() const;
   void lighting(net::Server &server, Scene &scene, const std::vector<GameObject *> &owners);
   std::vector<SessionStatus> status() const;
+  bool unpaused(int client) const;
   bool pause(int client, const Binding &active, bool paused);
   void pump(net::Server &server);
   void forget(int client);
@@ -70,7 +80,11 @@ class Sessions {
     bool paused = false;
     std::unique_ptr<monitor::Monitor> meter;
     presets::Preset filter;
-    std::map<std::pair<uint64_t, int>, std::pair<int, uint64_t>> materials;
+    struct Descriptor {
+      int key = 0;
+      uint64_t hash = 0, surface = 0;
+    };
+    std::map<std::pair<uint64_t, int>, Descriptor> materials;
     std::map<uint64_t, std::pair<std::string, std::string>> pending;
     uint64_t applied = 0, rejected = 0;
     bool deferred = false;

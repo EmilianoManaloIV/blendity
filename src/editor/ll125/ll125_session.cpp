@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "ll125_session.h"
+#include "../artist126/capabilities/a126_capabilities_exchange.h"
 #include "ll125_emitters.h"
 #include "ll125_asset_adapter.h"
 #include "ll125_bake_adapter.h"
@@ -93,9 +94,22 @@ const Binding *Sessions::binding(int client) const {
   return it == peers_.end() || it->second.binding.session.empty() ? nullptr : &it->second.binding;
 }
 
+// Retain unrelated lighting, collision and legacy offers on an unpaired connection.
+void Sessions::legacy_project(int client) {
+  auto it = peers_.find(client);
+  if (it == peers_.end()) return;
+  for (auto feature : {"geometry126", "texture126", "material126", "recovery126"})
+    it->second.offer.features.erase(feature);
+}
+
 bool Sessions::allows(int client, const Binding &active, const std::string &feature, int version) const {
   auto it = peers_.find(client);
-  return it != peers_.end() && matches(it->second.binding, active) && check(it->second.offer, feature, version).supported;
+  if (it == peers_.end()) return false;
+  const auto &peer = it->second;
+  if (feature.size() >= 3 && feature.compare(feature.size() - 3, 3, "126") == 0) {
+    return artist126::capabilities::preflight(peer.offer, peer.binding, active, feature, version).supported;
+  }
+  return matches(peer.binding, active) && check(peer.offer, feature, version).supported;
 }
 
 bool Sessions::push(int client, const Binding &active, const std::string &feature, int version,
@@ -119,6 +133,11 @@ std::vector<SessionStatus> Sessions::status() const {
   return rows;
 }
 
+bool Sessions::unpaused(int client) const {
+  auto it = peers_.find(client);
+  return it != peers_.end() && it->second.persistent() && !it->second.paused;
+}
+
 bool Sessions::pause(int client, const Binding &active, bool paused) {
   if (!allows(client, active, "transport", 1)) return false;
   auto &p = peers_.at(client);
@@ -126,6 +145,17 @@ bool Sessions::pause(int client, const Binding &active, bool paused) {
   else p.meter->resume(active);
   p.paused = paused;
   return true;
+}
+
+std::string Sessions::volume_error(const GameObject &owner, const LightVolumeSH &bake,
+                                   std::optional<uint64_t> &scene_key) const {
+  if (!editor_) return "Rebake in Blendity to verify the Light Volume placement.";
+  if (!scene_key) scene_key = editor_->linked_probe_key(false);
+  const auto &proofs = editor_->linked_volumes();
+  auto found = proofs.find(owner.id);
+  const auto *proof = found == proofs.end() ? nullptr : &found->second;
+  return artist126::probes::validate_light_volume_transfer(
+      true, true, owner, *scene_key, &bake, proof).reason;
 }
 
 bool Sessions::wants_lighting() const {
@@ -136,28 +166,59 @@ bool Sessions::wants_lighting() const {
 
 void Sessions::lighting(net::Server &server, Scene &scene, const std::vector<GameObject *> &owners) {
   std::vector<int> clients;
-  bool probes = false, environment = false;
+  bool groups = false, godot_groups_needed = false, probes = false, environment = false;
   for (const auto &[id, peer] : peers_) {
     if (!allows(id, peer.binding, "lights", 1)) continue;
     const bool wants_probes = peer.filter.allows("probes") && allows(id, peer.binding, "probes", 1);
     if (!peer.filter.allows("lights") && !wants_probes) continue;
     clients.push_back(id);
     probes |= wants_probes;
+    if (wants_probes && allows(id, peer.binding, "lighting126", 1)) {
+      groups = true;
+      godot_groups_needed |= peer.app.find("Godot") != std::string::npos;
+    }
     environment |= peer.filter.allows("lights") && allows(id, peer.binding, "environment", 1);
   }
   if (clients.empty()) return;
 
   // Evaluate once across peers. Never transmit captures without matching provenance.
-  enum { Emitter, Reflection, Irradiance, Environment };
+  enum { Emitter, Reflection, Irradiance, Environment, Group };
   std::map<std::pair<uint64_t, int>, std::string> current;
   std::map<std::pair<uint64_t, int>, ProbePlacement> placements;
   // The legacy world already goes to every receiver. Some light adapters only
   // support resolved panoramas and cannot consume a general sky preview.
   if (environment) current[{0, Environment}] = environment_body(scene, 0);
+  std::map<uint64_t, std::string> godot_groups;
+  auto source_allowed = [&](uint64_t owner) {
+    return editor_ && editor_->linked_lighting_transfer(owner) && (!allow_probe_data || allow_probe_data(owner));
+  };
+  const uint64_t reflection_key = probes && editor_ && !editor_->linked_reflections().empty()
+      ? editor_->linked_probe_key(true) : 0;
+  auto reflection = [&](const ProbePlacement &p) -> const artist126::probes::ReflectionCapture * {
+    if (!reflection_key || !source_allowed(p.owner)) return nullptr;
+    const auto &cubes = editor_->linked_reflections();
+    auto found = cubes.find(p.owner);
+    return found == cubes.end() ? nullptr : &found->second;
+  };
+  const uint64_t group_key = groups && editor_ && !editor_->linked_groups().empty()
+      ? editor_->linked_probe_key(false) : 0;
   for (GameObject *owner : owners) {
     GameObject &g = *owner;
     if (g.light()) current[{g.id, Emitter}] = emitter_body(g, false);
     if (!probes) continue;
+    if (groups && g.probe_group() && g.probe_group()->enabled && g.active_in_hierarchy()) {
+      const artist126::probes::LightProbeGroupBake *bake = nullptr;
+      if (group_key && source_allowed(g.id)) {
+        const auto &records = editor_->linked_groups();
+        auto found = records.find(g.id);
+        if (found != records.end()) bake = &found->second;
+      }
+      current[{g.id, Group}] = artist126::probes::light_probe_group_body(
+          *g.probe_group(), g.world_matrix(), scene.lighting, group_key, bake);
+      if (godot_groups_needed && g.probe_group()->positions.size() <= 4096)
+        godot_groups[g.id] = bake ? artist126::probes::light_probe_group_body(
+            *g.probe_group(), g.world_matrix(), scene.lighting, 0, nullptr) : current[{g.id, Group}];
+    }
     auto probe = [&](ProbeKind kind, int role) {
       // Compare with a normalized revision. Only send a freshly numbered placement.
       if (auto p = probe_placement(g, kind, 1)) {
@@ -165,14 +226,19 @@ void Sessions::lighting(net::Server &server, Scene &scene, const std::vector<Gam
         placements.emplace(std::make_pair(g.id, role), *p);
       }
     };
-    if (g.get<ReflectionProbeComponent>()) probe(ProbeKind::Reflection, Reflection);
+    if (auto *r = g.get<ReflectionProbeComponent>(); r && r->enabled && g.active_in_hierarchy()) {
+      current[{g.id, Reflection}] = {};  // malformed placement leaves previous copy intact
+      probe(ProbeKind::Reflection, Reflection);
+    }
     if (g.get<ProbeVolume>()) probe(ProbeKind::Irradiance, Irradiance);
   }
   for (int client : clients) {
     auto &peer = peers_.at(client);
     const Binding &b = peer.binding;
+    const bool godot = peer.app.find("Godot") != std::string::npos;
     const bool accepts_probes = peer.filter.allows("probes") && allows(client, b, "probes", 1);
     auto enabled = [&](int role) {
+      if (role == Group) return accepts_probes && allows(client, b, "lighting126", 1);
       if (role == Environment) return peer.filter.allows("lights") && allows(client, b, "environment", 1);
       return role == Reflection || role == Irradiance ? accepts_probes : peer.filter.allows("lights");
     };
@@ -190,6 +256,7 @@ void Sessions::lighting(net::Server &server, Scene &scene, const std::vector<Gam
       if (!enabled(it->first.second) || current.count(it->first)) ++it;
       else {
         const auto [owner, role] = it->first;
+        if (role == Group) send(owner, artist126::probes::light_probe_group_retire_body());
         if (role == Emitter) send(owner, R"({"type":"lights","lights":[]})");
         if (role == Reflection || role == Irradiance) {
           JsonWriter retire;
@@ -205,15 +272,33 @@ void Sessions::lighting(net::Server &server, Scene &scene, const std::vector<Gam
       if (!peer.available()) break;
       if (body.empty() || !enabled(key.second)) continue;
       const auto placement = placements.find(key);
+      if (godot && key.second == Group) {
+        auto group = godot_groups.find(key.first);
+        if (group == godot_groups.end() || group->second.empty()) continue;
+        auto &last = peer.lighting[key];
+        if (last != group->second) {
+          send(key.first, group->second);
+          last = group->second;
+        }
+        continue;
+      }
       auto &last = peer.lighting[key];
-      if (last == body) continue;
+      const bool enhanced = !godot && key.second == Reflection && allows(client, b, "lighting126", 1);
+      const auto *cube = enhanced ? reflection(placement->second) : nullptr;
+      std::string signature;
+      if (cube && cube->matches(reflection_key, body))
+        signature = body + "#" + std::to_string(editor_->linked_reflection_generation());
+      const auto &comparison = signature.empty() ? body : signature;
+      if (last == comparison) continue;
       if (placement == placements.end()) send(key.first, body);
+      else if (enhanced) send(key.first, artist126::probes::reflection_probe_transfer(
+          placement->second, reflection_key, peer.revision + 1, cube).body);
       else {
         auto p = placement->second;
         p.spec.revision = peer.revision + 1;
         send(key.first, probe_body(p));
       }
-      last = body;
+      last = comparison;
     }
   }
 }
@@ -262,7 +347,8 @@ std::string Sessions::submit_bake(int client, const Binding &active, Scene &scen
   Peer &p = peers_.at(client);
   if (!p.persistent() || !p.queue || p.paused || !p.filter.allows("atlas") || playing_)
     return "A saved, active scene and an unpaused transfer queue are required.";
-  return p.modules->bake.submit(scene, data, request, density, padding, active, p.offer, *p.queue);
+  const auto allow = [&](uint64_t id) { return !editor_ || !scene.find(id) || editor_->linked_lighting_transfer(id); };
+  return p.modules->bake.submit(scene, data, request, density, padding, active, p.offer, *p.queue, allow);
 }
 
 void Sessions::Peer::expect(const std::string &feature, uint64_t owner) {
@@ -349,6 +435,16 @@ void Sessions::removed(uint64_t owner) {
   }
 }
 
+bool Sessions::policy_material(int client, bool active_only, bool alpha) const {
+  auto it = peers_.find(client);
+  if (it == peers_.end()) return false;
+  const auto &p = it->second;
+  return (!active_only || (!p.paused && p.filter.allows("materials"))) &&
+         allows(client, p.binding, "materials", 1) && allows(client, p.binding, "material126", 1) &&
+         allows(client, p.binding, "texture126", 1) &&
+         (!alpha || allows(client, p.binding, "alpha126", 1));
+}
+
 bool Sessions::wants_materials() const {
   for (const auto &[id, p] : peers_)
     if (allows(id, p.binding, "materials", 1) && p.filter.allows("materials")) return true;
@@ -356,15 +452,18 @@ bool Sessions::wants_materials() const {
 }
 
 bool Sessions::material(net::Server &server, uint64_t owner, int slot, int key, uint64_t hash,
-                        const std::function<std::string(bool)> &fields) {
+                        const std::function<std::string(bool)> &fields, const std::function<void(int)> &before,
+                        bool alpha, const std::function<uint64_t(int)> &godot_surface) {
   std::string payloads[2];
   bool sent = false;
   for (auto &[id, p] : peers_) {
     if (!allows(id, p.binding, "materials", 1) || !p.filter.allows("materials")) continue;
-    if (!p.available()) continue;
-    auto &last = p.materials[{owner, slot}];
-    if (last.first == key && last.second == hash) continue;
+    if (before && !policy_material(id, true, alpha)) continue;
     const bool godot = p.app.find("Godot") != std::string::npos;
+    const uint64_t surface = godot && godot_surface ? godot_surface(id) : 1;
+    if (!surface || !p.available()) continue;
+    auto &last = p.materials[{owner, slot}];
+    if (last.key == key && last.hash == hash && last.surface == surface) continue;
     auto &payload = payloads[godot ? 1 : 0];
     if (payload.empty()) payload = fields(godot);
     if (payload.size() < 3) continue;
@@ -374,9 +473,10 @@ bool Sessions::material(net::Server &server, uint64_t owner, int slot, int key, 
         .key("revision").str(std::to_string(++p.revision)).end();
     w.out.back() = ',';
     w.out.append(payload, 1, std::string::npos);
+    if (before) before(id);
     server.send_to(id, w.out);
     p.expect("materials", owner);
-    last = {key, hash};
+    last = {key, hash, surface};
     sent = true;
   }
   return sent;
@@ -535,7 +635,8 @@ void Sessions::update(net::Server &server, Scene &scene, const LightingData *dat
     // A decision made in the UI must arrive before a new baseline resets the receiver's pending batch.
     reply();
     if (compare || playing || m.announce) refresh_edits(client, peer, scene, server);
-    for (const auto &line : server.take_lines(client)) receive(client, line);
+    for (const auto &line : server.take_lines(client))
+      if (!catalog_line || !catalog_line(client, line)) receive(client, line);
     reply();
     if (!compare || !peer.persistent() || !peer.queue || peer.paused || playing ||
         !allows(client, peer.binding, "ack", 1)) continue;
@@ -548,7 +649,9 @@ void Sessions::update(net::Server &server, Scene &scene, const LightingData *dat
       m.assets.tick(scene, data, peer.offer, peer.binding, server, client, peer.queue.get());
     }
     if (peer.filter.allows("atlas") && allows(client, peer.binding, "atlas", 1))
-      m.bake.tick(scene, data, peer.offer, peer.binding, server, client, peer.queue.get());
+      m.bake.tick(scene, data, peer.offer, peer.binding, server, client, peer.queue.get(), [&](uint64_t id) {
+        return !editor_ || !scene.find(id) || editor_->linked_lighting_transfer(id);
+      });
     // Charge measured work, never sleep the editor or delay application receipts.
     if (duty) m.next_compare = start + (Modules::Clock::now() - start) * 100 / duty;
   }
@@ -557,6 +660,10 @@ void Sessions::update(net::Server &server, Scene &scene, const LightingData *dat
 void Sessions::pump(net::Server &server) {
   for (auto &[client, peer] : peers_) {
     if (!peer.paused && peer.queue && peer.queue->depth()) {
+      if (editor_ && peer.modules->bake.pending())
+        peer.modules->bake.check_pending(*peer.queue, [this](uint64_t id) {
+          return editor_->linked_lighting_transfer(id);
+        });
       auto &next = peer.modules->next_chunk;
       const auto rate = uint64_t(peer.filter.bandwidth_kib_s) * 1024;
       size_t wire = 0;

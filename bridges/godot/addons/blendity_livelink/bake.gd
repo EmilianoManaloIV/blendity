@@ -3,11 +3,13 @@
 extends RefCounted
 
 const PREVIEW := preload("atlas_preview.gdshader")
+const ResourcePaths := preload("resource_paths.gd")
 
 var _stage: Node
 var _gi: LightmapGI
 var _revision := ""
 var _destination := ""
+var _inputs := {}
 
 
 func ll125_features(_renderer: String) -> Dictionary:
@@ -158,6 +160,69 @@ func _contributors(root: Node, gi: LightmapGI) -> Dictionary:
 	return {"route": "eligible", "paths": paths, "meshes": paths.size()}
 
 
+static func _resource_signature(resource: Resource, resources: Dictionary) -> int:
+	if resource == null:
+		return 0
+	var id := resource.get_instance_id()
+	if resources.has(id):
+		return id
+	# Reserve the resource before following references to handle shared or cyclic resources.
+	resources[id] = {}
+	var signature := _stored_inputs(resource, resources)
+	if resource is Mesh:
+		var surfaces := []
+		for i in resource.get_surface_count():
+			surfaces.append([hash(resource.surface_get_arrays(i)),
+					_resource_signature(resource.surface_get_material(i), resources)])
+		signature["surfaces"] = surfaces
+	resources[id] = signature
+	return id
+
+
+static func _stored_inputs(object: Object, resources: Dictionary) -> Dictionary:
+	var values := {}
+	for property in object.get_property_list():
+		if not (property.usage & PROPERTY_USAGE_STORAGE):
+			continue
+		var name: String = property.name
+		if name in ["script", "light_data", "resource_name", "editor_description", "_surfaces"] or name.begins_with("metadata/"):
+			continue
+		var value: Variant = object.get(name)
+		if value is Image:
+			# ImageTexture can expose a new Image instance on each read.
+			values[name] = [value.get_size(), value.get_format(), value.has_mipmaps(), hash(value.get_data())]
+		elif value is Resource:
+			values[name] = _resource_signature(value, resources)
+		elif value is Array or value is Dictionary or typeof(value) >= TYPE_PACKED_BYTE_ARRAY:
+			# Retain a value signature, as the editor may change a stored array in place.
+			values[name] = hash(value)
+		else:
+			values[name] = value
+	if object is Node3D:
+		values["world_transform"] = object.global_transform
+		values["visible_in_tree"] = object.is_visible_in_tree()
+	return values
+
+
+# Called only when staging and checking. The LightmapGI data assignment is an expected bake output.
+static func bake_scene_snapshot(root: Node, gi: LightmapGI, contributor_paths: Array) -> Dictionary:
+	var resources := {}
+	var lighting := {}
+	var contributors := {}
+	for path in contributor_paths:
+		var node := gi.get_node(path) as MeshInstance3D
+		var values := _stored_inputs(node, resources)
+		var materials := []
+		for surface in node.mesh.get_surface_count():
+			materials.append(_resource_signature(node.get_active_material(surface), resources))
+		values["active_materials"] = materials
+		contributors[path] = [node.get_instance_id(), values]
+	for node in root.find_children("*", "", true, false):
+		if node is Light3D or node is LightmapProbe or node is ReflectionProbe or node is WorldEnvironment:
+			lighting[root.get_path_to(node)] = [node.get_instance_id(), _stored_inputs(node, resources)]
+	return {"gi": _stored_inputs(gi, resources), "contributors": contributors, "lighting": lighting, "resources": resources}
+
+
 func preflight(root: Node, gi: LightmapGI, facilities_available: bool,
 		static_charts_verified := false) -> Dictionary:
 	if is_instance_valid(gi) and gi.light_data:
@@ -175,12 +240,12 @@ func begin(root: Node, gi: LightmapGI, facilities_available: bool, confirmed: bo
 		revision: String, destination := "", static_charts_verified := false) -> Dictionary:
 	if _revision != "" or not confirmed or revision.is_empty():
 		return _live("Finish any pending job and confirm a versioned staging copy.")
-	if not destination.begins_with("res://") or destination.simplify_path() != destination \
-			or destination.get_extension() != "lmbake" or FileAccess.file_exists(destination):
+	if not ResourcePaths.safe_file(destination, ["lmbake"]) or FileAccess.file_exists(destination):
 		return _live("Choose a fresh .lmbake path in the staging project.")
 	var result := preflight(root, gi, facilities_available, static_charts_verified)
 	if result.route != "eligible":
 		return result
+	_inputs = bake_scene_snapshot(root, gi, result.paths)
 	_stage = root
 	_gi = gi
 	_revision = revision
@@ -194,6 +259,7 @@ func cancel() -> Dictionary:
 	_gi = null
 	_revision = ""
 	_destination = ""
+	_inputs = {}
 	return _live("Stop any active bake in Godot and discard the staging copy.")
 
 
@@ -202,14 +268,18 @@ func finish(current_revision: String) -> Dictionary:
 	var gi := _gi
 	var revision := _revision
 	var destination := _destination
+	var inputs := _inputs
 	cancel()
 	if revision.is_empty() or revision != current_revision:
 		return _live("Discard the stale bake and stage the current scene.")
 	var result := _contributors(root, gi)
 	if result.route != "eligible":
 		return result
+	if bake_scene_snapshot(root, gi, result.paths) != inputs:
+		return _live("Stale bake. Mesh, material, lighting, probe or LightmapGI inputs changed after staging. Stage a fresh copy.")
 	var data := gi.light_data
-	if not data or data.resource_path != destination or not FileAccess.file_exists(data.resource_path):
+	if not data or data.resource_path != destination or not ResourcePaths.safe_file(destination, ["lmbake"]) \
+			or not FileAccess.file_exists(destination):
 		return _live("Complete the bake to a new project resource before accepting.")
 	if not data.has_method("get_lightmap_textures") or not data.has_method("get_user_count"):
 		return _live("Use a Godot version exposing native lightmap textures and users.")

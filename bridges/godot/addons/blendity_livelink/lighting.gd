@@ -5,6 +5,7 @@ extends RefCounted
 const PHYSICAL := "rendering/lights_and_shadows/use_physical_light_units"
 const MARK := &"blendity_lighting"
 const LIMIT := 64
+const PROBE_LIMIT := 4096
 var _latest := {}
 var _pending_sky := 0
 var hdr_assets := {}  # Session-owned decimal asset ID -> decoded ImageTexture.
@@ -47,7 +48,8 @@ static func _probe(r: Dictionary, eye: Vector3) -> Dictionary:
 	if r.kind == 0:
 		return _result(null, "Irradiance volume unavailable. Bake LightmapGI locally.", "skipped")
 	var size := _vector(r.get("size_m"))
-	var center := _vector(r.get("center", r.position))
+	var center := _godot_position(_vector(r.get("center", r.position)))
+	eye = _godot_position(eye)
 	var offset := eye - center
 	if not size.is_finite() or size[size.min_axis_index()] < 0.01 or not center.is_finite():
 		return _result(null, "Invalid reflection box or size below Godot minimum.")
@@ -65,6 +67,10 @@ static func _probe(r: Dictionary, eye: Vector3) -> Dictionary:
 	else:
 		warning += " Capture eye outside box, using center."
 	return _result(probe, warning)
+
+
+static func _godot_position(position: Vector3) -> Vector3:
+	return Vector3(-position.x, position.y, position.z)
 
 
 static func _valid_light(r: Dictionary) -> bool:
@@ -179,7 +185,7 @@ static func panorama(texture: Texture2D, strength: float) -> Sky:
 
 
 func ll125_features(_renderer: String) -> Dictionary:
-	return {"lights": 1, "probes": 1, "environment": 1}
+	return {"lights": 1, "probes": 1, "environment": 1, "lighting126": 1}
 
 
 func ll125_reset() -> void:
@@ -233,6 +239,80 @@ static func _stage(records: Array, family: String) -> Variant:
 	if not messages.is_empty():
 		push_warning("Blendity: " + " ".join(messages))
 	return nodes
+
+
+static func _group_positions(body: Dictionary) -> Variant:
+	if body.has("retire"):
+		return PackedVector3Array() if body.size() == 2 and is_same(body.retire, true) else null
+	var positions: Variant = body.get("positions")
+	var samples: Variant = body.get("sh", [])
+	var enabled: Variant = body.get("enabled", true)
+	if not positions is Array or positions.size() > PROBE_LIMIT or not enabled is bool:
+		return null
+	if not samples is Array or (not samples.is_empty() and samples.size() != positions.size()):
+		return null
+	if body.has("dering"):
+		var dering: Variant = body.dering
+		if not dering is Dictionary or not _code(dering.get("mode"), 2) or not _number(dering.get("width"), 3, 16):
+			return null
+	for row in samples:
+		if not row is Array or row.size() != 27:
+			return null
+		for coefficient in row:
+			if not _number(coefficient, -3.402823466e38, 3.402823466e38):
+				return null
+	var points := PackedVector3Array()
+	for entry in positions:
+		var point := _vector(entry)
+		if not point.is_finite():
+			return null
+		if enabled:
+			points.append(_godot_position(point))
+	return points
+
+
+static func _apply_group(applier, parent: Node3D, body: Dictionary) -> bool:
+	var points: Variant = _group_positions(body)
+	if points == null:
+		return false
+	var local := PackedVector3Array()
+	if not points.is_empty():
+		var inverse := _owner_inverse(applier.root, parent)
+		if not inverse.is_finite():
+			return false
+		for point: Vector3 in points:
+			var placement := inverse * point
+			if not placement.is_finite():
+				return false
+			local.append(placement)
+	var had_probes := false
+	for child in parent.get_children():
+		if child.get_meta(MARK, "") == "probe_group":
+			had_probes = true
+	_retire(parent, "probe_group", false)
+	for i in local.size():
+		var probe := LightmapProbe.new()
+		probe.name = "Blendity LightmapProbe %d" % (i + 1)
+		probe.position = local[i]
+		probe.set_meta(MARK, "probe_group")
+		parent.add_child(probe, true)
+		applier._own(probe)
+	if had_probes or not local.is_empty():
+		applier.mark_local_probe_bake()
+	return true
+
+
+# Accumulate local transforms through the link root even in a detached snapshot.
+static func _owner_inverse(root: Node, parent: Node3D) -> Transform3D:
+	var frame := parent.transform
+	var ancestor := parent.get_parent()
+	while ancestor is Node3D and ancestor != root:
+		frame = ancestor.transform * frame
+		ancestor = ancestor.get_parent()
+	var determinant := frame.basis.determinant()
+	if ancestor != root or not frame.is_finite() or not is_finite(determinant) or absf(determinant) < 1e-10:
+		return Transform3D(Basis.IDENTITY, Vector3.INF)
+	return frame.affine_inverse()
 
 
 # The caller supplies a session-resolved HDR image. Never load a peer path or
@@ -291,7 +371,9 @@ func ll125_receive(applier, j: Dictionary, bin: PackedByteArray) -> bool:
 	var family: Variant = body.get("type")
 	var id := _revision(j.get("owner"))
 	var rev := _revision(j.get("revision"))
-	if family not in ["environment", "lights", "probe"]:
+	if family not in ["environment", "lights", "probe", "probe_group"]:
+		return false
+	if family == "probe_group" and (j.get("owner") != str(id) or j.get("revision") != str(rev)):
 		return false
 	var key := str(family, "/", id)
 	if rev <= _latest.get(key, 0):
@@ -327,12 +409,18 @@ func ll125_receive(applier, j: Dictionary, bin: PackedByteArray) -> bool:
 	if parent == null or parent.get_meta("blendity_override", false):
 		return false
 	for child in parent.get_children():
-		if not child.get_meta("blendity_override", false):
+		var managed_probe: bool = family in ["probe", "probe_group"] and child.get_meta(MARK, "") == family
+		if not child.get_meta("blendity_override", false) and not (managed_probe and child.get_child_count() > 0):
 			continue
 		if child.get_meta(MARK, "") == family:
 			return false
 		if family == "lights" and child is Light3D and is_same(child.get_meta("blendity_part", false), true):
 			return false
+	if family == "probe_group":
+		if not _apply_group(applier, parent, body):
+			return false
+		_latest[key] = rev
+		return true
 	if family == "probe" and body.has("retire"):
 		if is_same(body.retire, true):
 			_retire(parent, family, false)
@@ -347,18 +435,12 @@ func ll125_receive(applier, j: Dictionary, bin: PackedByteArray) -> bool:
 		_retire(parent, family, true)
 		_latest[key] = rev
 		return true
-	# Staged snapshots are detached. Accumulate local transforms up to the link root.
-	var frame := parent.transform
-	var ancestor := parent.get_parent()
-	while ancestor is Node3D and ancestor != applier.root:
-		frame = ancestor.transform * frame
-		ancestor = ancestor.get_parent()
-	if not frame.is_finite() or absf(frame.basis.determinant()) < 1e-10:
+	var inverse := _owner_inverse(applier.root, parent)
+	if not inverse.is_finite():
 		return false
 	var nodes: Variant = _stage(records, family)
 	if nodes == null:
 		return false
-	var inverse := frame.affine_inverse()
 	for node in nodes:
 		node.transform = inverse * node.transform
 		if not node.transform.is_finite():

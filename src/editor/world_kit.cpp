@@ -43,10 +43,12 @@ void Editor::update_collider_fits() {
   scene_->for_each([&](GameObject &g) {
     ColliderComponent *c = g.get<ColliderComponent>();
     if (!c || !c->fit) return;
-    c->fit = false;
     const Mesh *m = g.evaluated_mesh();
-    if (!m) return;
+    if (g.evaluation_pending(0) || !collider_source_current(g)) return;
+    c->fit = false;
+    if (!m || !m->bounds().valid()) return;
     fit_collider(*c, *m);
+    auto_colliders_.primitive_fitted(g);
     any = true;
   });
   if (any) scene_dirty_ = true;
@@ -348,6 +350,14 @@ void Editor::draw_compound_tools(GameObject &g, ui::Layout &lay) {
   auto *saved = g.get<CompoundColliderComponent>();
   auto *single = g.get<ColliderComponent>();
   auto &controller = auto_colliders();
+  if (single && single->enabled && single->collision_timing == 2 && controller.collision_stale(g.id)) {
+    u.label(lay.row(), "Collision is outdated.");
+    if (u.button(lay.row(), "Regenerate") && !playing_ && !collaboration_view_only()) {
+      single->fit = true;
+      mark_changed("Regenerate primitive collider");
+      return;
+    }
+  }
   if (fit.parts.empty() && !controller.pending(g.id) && !controller.busy()) {
     if (!single && (!saved || (saved->enabled && saved->data.compare(0, 4, "cc1 ") == 0))) {
       if (u.button(lay.row(), "Auto Fit Collision")) {
@@ -402,6 +412,8 @@ void Editor::draw_compound_tools(GameObject &g, ui::Layout &lay) {
     }
   }
   if (single || saved) {
+    if (u.toggle_row(lay.row(), "Show Applied Colliders", show_applied_colliders_)) invalidate_wires();
+    u.tooltip("Show or hide applied collision wires in the Scene view.");
     bool enabled = single ? single->enabled : saved->enabled;
     if (u.toggle_row(lay.row(), "Collision Enabled", enabled) && set_collision_enabled(g.id, enabled)) {
       invalidate_wires();
@@ -597,39 +609,27 @@ void Editor::draw_compound_tools(GameObject &g, ui::Layout &lay) {
   }
 }
 
-/* Basic previews contain only solids. Outside preview, keep the usual green Scene wires. */
+/* Applied wires and the Basic preview can be visible at the same time. */
 void Editor::draw_colliders() {
   const auto *focus = active_object();
   scene_->for_each([&](GameObject &g) {
     const auto &fit = compound_preview_;
-    const bool preview = g.id == fit.owner && !fit.parts.empty() && notice_revision_ == compound_revision_ && is_selected(g.id) && !playing_;
+    const bool preview = compound_preview_visible_ && g.id == fit.owner && !fit.parts.empty() &&
+                         notice_revision_ == compound_revision_ && is_selected(g.id) && !playing_;
+    const auto *c = show_applied_colliders_ ? g.get<ColliderComponent>() : nullptr;
+    const auto *compound = show_applied_colliders_ && !c ? g.get<CompoundColliderComponent>() : nullptr;
+    if ((!preview && (!c || !c->enabled) && (!compound || !compound->enabled)) || !g.active_in_hierarchy()) return;
     const bool inspecting = &g == focus;
     // Draw a faint silhouette behind the ordinary depth-tested edge. Keep
     // other rooms out of the foreground when inspecting a large scene.
-    auto line = [&](Vec3 a, Vec3 b, uint32_t color) {
-      if (inspecting || preview) scene_r3d_.line(a, b, Color::hex(color, 75), false);
+    auto line = [&](Vec3 a, Vec3 b, uint32_t color, bool silhouette) {
+      if (silhouette) scene_r3d_.line(a, b, Color::hex(color, 75), false);
       scene_r3d_.line(a, b, color, true, 3e-4f);
     };
-    if ((preview || g.get<CompoundColliderComponent>()) && g.active_in_hierarchy()) {
-      const auto *mesh = g.evaluated_mesh();
-      const bool current = preview && mesh && !g.evaluation_pending(0) && mesh->uid.v == fit.mesh_uid && mesh->version == fit.mesh_version;
-      if (current && !compound_preview_visible_) return;
-      const auto *compound = g.get<CompoundColliderComponent>();
-      if (!current && compound && !g.get<ColliderComponent>() && compound->data.compare(0, 3, "cc2") == 0) {
-        if ((inspecting || (compound->managed_trigger && focus && g.parent == focus)) && !auto_colliders_.pending(g.id)) {
-          ac123::Compound set;
-          if (ac123::installed_compound(g, set))
-            ac123::draw_saved_wires(scene_r3d_, g.world_matrix(), set);
-        }
-        return;
-      }
-      std::vector<ColliderPart> saved;
-      if (!current) compound_parts(g, saved);
-      const auto &parts = current ? fit.parts : saved;
+    auto draw_parts = [&](const std::vector<ColliderPart> &parts, uint32_t color, bool silhouette) {
       for (const auto &p : parts) {
-        const auto color = current ? ac123::preview_wire_color(false, 230) : Color::hex(0x7CFC6C, 230);
         auto pt = [&](Vec3 v) { return g.world_matrix().point(p.center + p.rotation.rotate(v)); };
-        auto edge = [&](Vec3 a, Vec3 b) { line(pt(a), pt(b), color); };
+        auto edge = [&](Vec3 a, Vec3 b) { line(pt(a), pt(b), color, silhouette); };
         if (!p.shape) {
           for (int i = 0; i < 8; i++) {
             auto corner = [&](int j) { return p.size * Vec3(j & 1 ? 0.5f : -0.5f, j & 2 ? 0.5f : -0.5f, j & 4 ? 0.5f : -0.5f); };
@@ -661,9 +661,24 @@ void Editor::draw_colliders() {
           }
         }
       }
+    };
+    const bool advanced = compound && compound->data.compare(0, 3, "cc2") == 0;
+    const bool inspect_compound = inspecting || (compound && compound->managed_trigger && focus && g.parent == focus);
+    if (compound && compound->enabled && advanced && inspect_compound) {
+      ac123::Compound set;
+      if (ac123::installed_compound(g, set))
+        ac123::draw_saved_wires(scene_r3d_, g.world_matrix(), set);
     }
-    const ColliderComponent *c = g.get<ColliderComponent>();
-    if (!c || !c->enabled || !g.active_in_hierarchy()) return;
+    if (compound && compound->enabled && !advanced) {
+      std::vector<ColliderPart> parts;
+      if (compound_parts(g, parts)) draw_parts(parts, Color::hex(0x7CFC6C, 230), inspecting);
+    }
+    if (preview) {
+      const auto *mesh = g.evaluated_mesh();
+      if (mesh && !g.evaluation_pending(0) && mesh->uid.v == fit.mesh_uid && mesh->version == fit.mesh_version)
+        draw_parts(fit.parts, ac123::preview_wire_color(false, 230), true);
+    }
+    if (!c || !c->enabled) return;
     const bool mesh = c->shape == (int)ColliderShape::Mesh;
     // Dynamic Mesh colliders are cooked as hulls. Source triangles could
     // falsely suggest an opening in a moving wall.
@@ -674,7 +689,7 @@ void Editor::draw_colliders() {
     const Mat4 &w = g.world_matrix();
     const uint32_t col = Color::hex(0x7CFC6C, is_selected(g.id) ? 255 : 160);
     for (const auto &e : shape->edge_cache())
-      line(w.point(shape->positions[e.first]), w.point(shape->positions[e.second]), col);
+      line(w.point(shape->positions[e.first]), w.point(shape->positions[e.second]), col, inspecting);
   });
 }
 

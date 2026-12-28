@@ -12,9 +12,12 @@
 #include "Engine/StaticMeshActor.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
+#include "HAL/FileManager.h"
 #include "HAL/IConsoleManager.h"
 #include "Materials/MaterialInterface.h"
 #include "Materials/Material.h"
+#include "MeshReductionSettings.h"
+#include "PhysicalMaterials/PhysicalMaterial.h"
 #include "Misc/PackageName.h"
 #include "Misc/SecureHash.h"
 #include "NaniteSceneProxy.h"
@@ -52,6 +55,18 @@ static bool ValidKey(const FRequest& R)
 		LexToString(Revision) == R.Revision;
 }
 
+static FName SlotName(const FRequest& R, int32 Index)
+{
+	return R.MaterialSlots.IsEmpty() ? FName(*FString::Printf(TEXT("Slot_%d"), Index)) : R.MaterialSlots[Index];
+}
+
+static int32 MaterialIndex(const FRequest& R, FName GroupName, int32 GroupIndex)
+{
+	if (!R.MaterialSlots.IsEmpty())
+		return GroupName.IsNone() ? INDEX_NONE : R.MaterialSlots.IndexOfByKey(GroupName);
+	return GroupName.IsNone() && R.Materials.IsValidIndex(GroupIndex) ? GroupIndex : INDEX_NONE;
+}
+
 static bool ValidLod(const FMeshDescription* Lod, const FRequest& R)
 {
 	if (!Lod || !Lod->Triangles().Num()) return false;
@@ -59,8 +74,14 @@ static bool ValidLod(const FMeshDescription* Lod, const FRequest& R)
 	const auto UV = Attributes.GetVertexInstanceUVs();
 	if (!UV.IsValid() || UV.GetNumChannels() < (R.bGenerateMissing ? 1 : 2) ||
 		!Attributes.GetPolygonGroupMaterialSlotNames().IsValid()) return false;
+	const auto Names = Attributes.GetPolygonGroupMaterialSlotNames();
+	TSet<int32> UsedSlots;
 	for (FPolygonGroupID Group : Lod->PolygonGroups().GetElementIDs())
-		if (!R.Materials.IsValidIndex(Group.GetValue())) return false;
+	{
+		const int32 Slot = MaterialIndex(R, Names[Group], Group.GetValue());
+		if (Slot == INDEX_NONE || UsedSlots.Contains(Slot)) return false;
+		UsedSlots.Add(Slot);
+	}
 	for (FVertexID V : Lod->Vertices().GetElementIDs())
 		if (Attributes.GetVertexPositions()[V].ContainsNaN()) return false;
 	for (FVertexInstanceID V : Lod->VertexInstances().GetElementIDs())
@@ -93,10 +114,22 @@ static bool Validate(const FRequest& R, FString& Error)
 	else if (R.Lods.IsEmpty() || R.Lods.Num() > MAX_STATIC_MESH_LODS ||
 		(!R.ScreenSizes.IsEmpty() && R.ScreenSizes.Num() != R.Lods.Num()))
 		Error = TEXT("Invalid LOD count or screen thresholds.");
+	else if (!R.MaterialSlots.IsEmpty() && R.MaterialSlots.Num() != R.Materials.Num())
+		Error = TEXT("Provide one source slot name per material.");
 	else if (R.bNanite && R.Collision && R.Collision->CollisionTraceFlag == CTF_UseComplexAsSimple)
 		Error = TEXT("Use simple collision before enabling Nanite to avoid fallback mesh collision.");
 	if (!Error.IsEmpty()) return false;
 
+	TSet<FName> UniqueNames;
+	for (FName Slot : R.MaterialSlots)
+	{
+		if (Slot.IsNone() || UniqueNames.Contains(Slot))
+		{
+			Error = TEXT("Source material slot names must be unique and nonempty.");
+			return false;
+		}
+		UniqueNames.Add(Slot);
+	}
 	for (UMaterialInterface* Material : R.Materials)
 	{
 		if (!IsValid(Material) || !Material->IsAsset() || Material->HasAnyFlags(RF_Transient) ||
@@ -115,7 +148,7 @@ static bool Validate(const FRequest& R, FString& Error)
 	{
 		if (!ValidLod(R.Lods[I], R))
 		{
-			Error = TEXT("Check triangles, material indices, UV0 and normalized UV2.");
+			Error = TEXT("Check triangles, source material slot names, UV0 and normalized UV2.");
 			return false;
 		}
 		if (R.ScreenSizes.IsEmpty()) continue;
@@ -154,13 +187,63 @@ static bool BuiltCharts(const FStaticMeshLODResources& Level)
 	return true;
 }
 
+static FString MaterialMismatch(const UStaticMesh& Mesh, const FRequest& R)
+{
+	const FStaticMeshRenderData* Render = Mesh.GetRenderData();
+	if (Mesh.IsCompiling() || !Render)
+		return TEXT("Mesh has no completed render data.");
+	if (Mesh.GetNumLODs() != R.Lods.Num())
+		return FString::Printf(TEXT("Expected %d LODs, mesh reports %d."), R.Lods.Num(), Mesh.GetNumLODs());
+	if (Render->LODResources.Num() != R.Lods.Num() || Mesh.GetNumSourceModels() != R.Lods.Num())
+		return FString::Printf(TEXT("Expected %d authored LODs, found %d source and %d render LODs."),
+			R.Lods.Num(), Mesh.GetNumSourceModels(), Render->LODResources.Num());
+	if (Mesh.GetStaticMaterials().Num() != R.Materials.Num())
+		return FString::Printf(TEXT("Expected %d material slots, found %d."),
+			R.Materials.Num(), Mesh.GetStaticMaterials().Num());
+	for (int32 Index = 0; Index < R.Materials.Num(); ++Index)
+	{
+		const FStaticMaterial& Slot = Mesh.GetStaticMaterials()[Index];
+		const FName Name = SlotName(R, Index);
+		if (Slot.MaterialInterface != R.Materials[Index] || Slot.MaterialSlotName != Name ||
+			Slot.ImportedMaterialSlotName != Name)
+			return FString::Printf(TEXT("Slot %d expected %s (%s), found %s imported as %s (%s)."),
+				Index, *Name.ToString(), *GetPathNameSafe(R.Materials[Index]),
+				*Slot.MaterialSlotName.ToString(), *Slot.ImportedMaterialSlotName.ToString(),
+				*GetPathNameSafe(Slot.MaterialInterface.Get()));
+	}
+	const auto& Current = Mesh.GetSectionInfoMap();
+	const auto& Original = Mesh.GetOriginalSectionInfoMap();
+	for (int32 LOD = 0; LOD < R.Lods.Num(); ++LOD)
+	{
+		const auto Names = FStaticMeshConstAttributes(*R.Lods[LOD]).GetPolygonGroupMaterialSlotNames();
+		const auto& Sections = Render->LODResources[LOD].Sections;
+		const int32 Expected = R.Lods[LOD]->PolygonGroups().Num();
+		if (Sections.Num() != Expected)
+			return FString::Printf(TEXT("LOD %d expected %d sections, found %d."), LOD, Expected, Sections.Num());
+		int32 Section = 0;
+		for (FPolygonGroupID Group : R.Lods[LOD]->PolygonGroups().GetElementIDs())
+		{
+			const int32 Slot = MaterialIndex(R, Names[Group], Group.GetValue());
+			const int32 CurrentSlot = Current.IsValidSection(LOD, Section) ?
+				Current.Get(LOD, Section).MaterialIndex : INDEX_NONE;
+			const int32 OriginalSlot = Original.IsValidSection(LOD, Section) ?
+				Original.Get(LOD, Section).MaterialIndex : INDEX_NONE;
+			if (Sections[Section].MaterialIndex != Slot || CurrentSlot != Slot || OriginalSlot != Slot)
+				return FString::Printf(TEXT("LOD %d section %d expected slot %d, found render %d, current %d, original %d."),
+					LOD, Section, Slot, Sections[Section].MaterialIndex, CurrentSlot, OriginalSlot);
+			++Section;
+		}
+	}
+	return {};
+}
+
 static void Build(UStaticMesh& Mesh, const FRequest& R, FString& Error)
 {
 	Mesh.InitResources();
 	Mesh.SetLightingGuid();
 	for (int32 I = 0; I < R.Materials.Num(); ++I)
 	{
-		const FName Slot(*FString::Printf(TEXT("Slot_%d"), I));
+		const FName Slot = SlotName(R, I);
 		Mesh.GetStaticMaterials().Add(FStaticMaterial(R.Materials[I], Slot, Slot));
 	}
 	Mesh.SetNumSourceModels(R.Lods.Num());
@@ -168,12 +251,23 @@ static void Build(UStaticMesh& Mesh, const FRequest& R, FString& Error)
 	for (int32 I = 0; I < R.Lods.Num(); ++I)
 	{
 		FStaticMeshSourceModel& Source = Mesh.GetSourceModel(I);
+		// SetNumSourceModels seeds generated LODs with reduction from the base mesh.
+		Source.ReductionSettings = FMeshReductionSettings();
+		Source.ReductionSettings.BaseLODModel = I;
 		if (!R.ScreenSizes.IsEmpty()) Source.ScreenSize.Default = R.ScreenSizes[I];
 		FMeshDescription* Desc = Mesh.CreateMeshDescription(I, *R.Lods[I]);
 		FStaticMeshAttributes Attributes(*Desc);
 		auto Names = Attributes.GetPolygonGroupMaterialSlotNames();
+		int32 Section = 0;
 		for (FPolygonGroupID Group : Desc->PolygonGroups().GetElementIDs())
-			Names[Group] = Mesh.GetStaticMaterials()[Group.GetValue()].ImportedMaterialSlotName;
+		{
+			const int32 Slot = MaterialIndex(R, Names[Group], Group.GetValue());
+			Names[Group] = SlotName(R, Slot);
+			const FMeshSectionInfo Info(Slot);
+			Mesh.GetSectionInfoMap().Set(I, Section, Info);
+			Mesh.GetOriginalSectionInfoMap().Set(I, Section, Info);
+			++Section;
+		}
 		Source.BuildSettings.bRecomputeNormals = false;
 		Source.BuildSettings.bRecomputeTangents = true;
 		Source.BuildSettings.bUseFullPrecisionUVs = true;
@@ -209,9 +303,8 @@ static void Build(UStaticMesh& Mesh, const FRequest& R, FString& Error)
 	if (!Problems.IsEmpty()) Error = Problems[0].ToString();
 	else if (R.bNanite && !Mesh.HasValidNaniteData()) Error = TEXT("Nanite build unavailable for this mesh.");
 	else if (Mesh.GetLightMapCoordinateIndex() != 1) Error = TEXT("Mesh build changed the lightmap channel.");
-	else if (!Mesh.GetRenderData() || Mesh.GetNumLODs() != R.Lods.Num())
-		Error = TEXT("Mesh build lost LODs.");
-	else
+	else Error = MaterialMismatch(Mesh, R);
+	if (Error.IsEmpty())
 		for (const FStaticMeshLODResources& Level : Mesh.GetRenderData()->LODResources)
 		{
 			const int32 Expected = R.Lods[LOD]->Triangles().Num();
@@ -225,6 +318,21 @@ static void Build(UStaticMesh& Mesh, const FRequest& R, FString& Error)
 		}
 }
 
+static void WriteDescription(FArchive& Archive, const FMeshDescription& Description)
+{
+	FMeshDescription Copy(Description);
+	Copy.Serialize(Archive);
+}
+
+static void WriteSimpleCollision(FArchive& Archive, const UBodySetup& Body)
+{
+	FKAggregateGeom Shapes = Body.AggGeom;
+	FKAggregateGeom::StaticStruct()->SerializeItem(Archive, &Shapes, nullptr);
+	uint8 Trace = uint8(Body.CollisionTraceFlag);
+	uint8 DoubleSided = Body.bDoubleSidedGeometry;
+	Archive << Trace << DoubleSided;
+}
+
 // Compare the actual payload as well as the sender's revision. A second instance
 // with different collision or materials must not silently reuse the first body.
 static FString Payload(const FRequest& R)
@@ -233,25 +341,86 @@ static FString Payload(const FRequest& R)
 	FMemoryWriter Writer(Bytes);
 	FObjectAndNameAsStringProxyArchive Archive(Writer, false);
 	for (const FMeshDescription* Lod : R.Lods)
-	{
-		FMeshDescription Copy(*Lod);
-		Copy.Serialize(Archive);
-	}
+		WriteDescription(Archive, *Lod);
 	auto Sizes = R.ScreenSizes;
 	Archive << Sizes;
-	if (R.Collision)
+	if (!R.MaterialSlots.IsEmpty())
 	{
-		FKAggregateGeom Shapes = R.Collision->AggGeom;
-		FKAggregateGeom::StaticStruct()->SerializeItem(Archive, &Shapes, nullptr);
-		Bytes.Add(uint8(R.Collision->CollisionTraceFlag));
-		Bytes.Add(R.Collision->bDoubleSidedGeometry);
+		auto Names = R.MaterialSlots;
+		Archive << Names;
 	}
+	if (R.Collision) WriteSimpleCollision(Archive, *R.Collision);
 	Bytes.Add(R.bGenerateMissing);
 	Bytes.Add(R.bNanite);
 	FString Stamp = R.AssetKey + TEXT(":") + R.Revision + TEXT(":") + R.ContentId;
 	for (const UMaterialInterface* Material : R.Materials)
 		Stamp += TEXT(":") + Material->GetPathName();
 	return Stamp + TEXT(":") + FMD5::HashBytes(Bytes.GetData(), Bytes.Num());
+}
+
+static void WriteSectionMap(FArchive& Archive, const FMeshSectionInfoMap& Sections)
+{
+	TArray<uint32> Keys;
+	Sections.Map.GetKeys(Keys);
+	Keys.Sort();
+	Archive << Keys;
+	for (const uint32 Key : Keys)
+	{
+		FMeshSectionInfo Info = Sections.Map.FindChecked(Key);
+		FMeshSectionInfo::StaticStruct()->SerializeItem(Archive, &Info, nullptr);
+	}
+}
+
+// The source stamp alone cannot distinguish a saved local edit from the original
+// build. Fingerprint the native source state, excluding generated render/cook caches.
+static FString NativeFingerprint(UStaticMesh& Mesh)
+{
+	const UBodySetup* Body = Mesh.GetBodySetup();
+	if (!Body || !Mesh.GetNumSourceModels()) return {};
+
+	TArray<uint8> Bytes;
+	FMemoryWriter Writer(Bytes, true);
+	FObjectAndNameAsStringProxyArchive Archive(Writer, false);
+	int32 Count = Mesh.GetNumSourceModels();
+	int32 LightmapCoordinate = Mesh.GetLightMapCoordinateIndex();
+	int32 LightmapResolution = Mesh.GetLightMapResolution();
+	bool AutoScreenSize = Mesh.GetAutoComputeLODScreenSize();
+	bool CustomCollision = Mesh.GetCustomizedCollision();
+	Archive << Count << LightmapCoordinate << LightmapResolution << AutoScreenSize << CustomCollision;
+	auto Nanite = Mesh.GetNaniteSettings();
+	FMeshNaniteSettings::StaticStruct()->SerializeItem(Archive, &Nanite, nullptr);
+	for (int32 LOD = 0; LOD < Count; ++LOD)
+	{
+		const FMeshDescription* Description = Mesh.GetMeshDescription(LOD);
+		if (!Description) return {};
+		WriteDescription(Archive, *Description);
+		const FStaticMeshSourceModel& Model = Mesh.GetSourceModel(LOD);
+		auto BuildSettings = Model.BuildSettings;
+		auto ReductionSettings = Model.ReductionSettings;
+		auto ScreenSize = Model.ScreenSize;
+		FMeshBuildSettings::StaticStruct()->SerializeItem(Archive, &BuildSettings, nullptr);
+		FMeshReductionSettings::StaticStruct()->SerializeItem(Archive, &ReductionSettings, nullptr);
+		FPerPlatformFloat::StaticStruct()->SerializeItem(Archive, &ScreenSize, nullptr);
+	}
+	WriteSectionMap(Archive, Mesh.GetSectionInfoMap());
+	WriteSectionMap(Archive, Mesh.GetOriginalSectionInfoMap());
+	WriteSimpleCollision(Archive, *Body);
+	FBodyInstance Settings;
+	Settings.CopyBodyInstancePropertiesFrom(&Body->DefaultInstance);
+	FBodyInstance::StaticStruct()->SerializeItem(Archive, &Settings, nullptr);
+	auto Slope = Body->WalkableSlopeOverride;
+	FWalkableSlopeOverride::StaticStruct()->SerializeItem(Archive, &Slope, nullptr);
+	FString PhysicalMaterial = GetPathNameSafe(Body->PhysMaterial.Get());
+	Archive << PhysicalMaterial;
+	return Archive.IsError() ? FString() : FMD5::HashBytes(Bytes.GetData(), Bytes.Num());
+}
+
+static constexpr const TCHAR* NativeTag = TEXT("BlendityStaticAssetNativeV1");
+
+bool MatchesSavedNativeState(UStaticMesh& Mesh)
+{
+	const FString Stored = Mesh.GetPackage()->GetMetaData().GetValue(&Mesh, NativeTag);
+	return !Stored.IsEmpty() && Stored.Equals(NativeFingerprint(Mesh));
 }
 
 // Never adopt preexisting package metadata as refresh authority. Remember only
@@ -263,7 +432,8 @@ static bool Unchanged(UStaticMesh* Mesh)
 	if (!IsValid(Mesh) || !Mesh->IsAsset() || Mesh->GetPackage()->IsDirty()) return false;
 	const auto* Hash = Written.Find(TWeakObjectPtr<UStaticMesh>(Mesh));
 	FString Filename;
-	return Hash && Hash->IsValid() && FPackageName::DoesPackageExist(Mesh->GetPackage()->GetName(), &Filename) &&
+	return Hash && Hash->IsValid() && MatchesSavedNativeState(*Mesh) &&
+		FPackageName::DoesPackageExist(Mesh->GetPackage()->GetName(), &Filename) &&
 		FMD5Hash::HashFile(*Filename) == *Hash;
 }
 
@@ -284,24 +454,36 @@ UStaticMesh* Save(const FRequest& R, FString& Error)
 	if (FPackageName::DoesPackageExist(Path))
 	{
 		UStaticMesh* Existing = LoadObject<UStaticMesh>(nullptr, *(Path + TEXT(".") + Name));
-		if (Existing && !Existing->GetPackage()->IsDirty() &&
+		if (Existing && Existing->IsAsset() && Existing->GetPackage()->GetName() == Path &&
+			!Existing->GetPackage()->IsDirty() &&
 			Existing->GetPackage()->GetMetaData().GetValue(Existing, Tag).Equals(Stamp))
-			return Existing;
+		{
+			UStaticMesh* Pending[] = {Existing};
+			FStaticMeshCompilingManager::Get().FinishCompilation(Pending);
+			if (MaterialMismatch(*Existing, R).IsEmpty() && MatchesSavedNativeState(*Existing) &&
+				!Existing->GetPackage()->IsDirty()) return Existing;
+		}
 		Error = TEXT("Asset revision occupied or modified. Choose a new revision.");
 		return nullptr;
 	}
-	if (FindPackage(nullptr, *Path))
+	if (FindPackage(nullptr, *Path) || IFileManager::Get().FileExists(*Filename))
 	{
-		Error = TEXT("An unsaved package already owns this path.");
+		Error = TEXT("An existing file or unsaved package already owns this path.");
 		return nullptr;
 	}
 	UPackage* Package = CreatePackage(*Path);
 	Package->FullyLoad();
 	UStaticMesh* Mesh = NewObject<UStaticMesh>(Package, *Name, RF_Public | RF_Standalone | RF_Transactional);
 	Build(*Mesh, R, Error);
+	if (Error.IsEmpty() && (FPackageName::DoesPackageExist(Path) || IFileManager::Get().FileExists(*Filename)))
+		Error = TEXT("The Content destination became occupied during the build.");
+	const FString NativeStamp = Error.IsEmpty() ? NativeFingerprint(*Mesh) : FString();
+	if (Error.IsEmpty() && NativeStamp.IsEmpty())
+		Error = TEXT("Could not fingerprint the native mesh source state.");
 	if (Error.IsEmpty())
 	{
 		Package->GetMetaData().SetValue(Mesh, Tag, *Stamp);
+		Package->GetMetaData().SetValue(Mesh, NativeTag, *NativeStamp);
 		FSavePackageArgs Args;
 		Args.TopLevelFlags = RF_Public | RF_Standalone;
 		if (UPackage::SavePackage(Package, Mesh, *Filename, Args))
@@ -441,7 +623,17 @@ static bool CopySelected(const TArray<FString>& Args, FBlendityLinkApplier& Link
 		return false;
 	}
 	auto* Existing = Cast<AStaticMeshActor>(Found);
-	const auto Next = IdentityFor(Link, OwnerId, Args);
+	auto Next = IdentityFor(Link, OwnerId, Args);
+	if (!Link.ReadRefreshPair(Next.Pair))
+	{
+		Result = TEXT("Reconnect to the paired project and branch before copying or refreshing.");
+		return false;
+	}
+	auto SameSource = [&]()
+	{
+		std::string Pair;
+		return Link.ReadRefreshPair(Pair) && Next.SameSource(Link.GetSession()["scene"].str, Pair);
+	};
 	UStaticMeshComponent* Source = Preview->GetStaticMeshComponent();
 	UStaticMesh* Original = Source->GetStaticMesh().Get();
 	if (!Original || !Original->GetRenderData() || Args.Num() - 6 != Original->GetStaticMaterials().Num())
@@ -457,6 +649,8 @@ static bool CopySelected(const TArray<FString>& Args, FBlendityLinkApplier& Link
 	Request.bGenerateMissing = Args[4] == TEXT("generate");
 	Request.bNanite = Args[5] == TEXT("nanite");
 	Request.Collision = Original->GetBodySetup();
+	for (const FStaticMaterial& Material : Original->GetStaticMaterials())
+		Request.MaterialSlots.Add(Material.ImportedMaterialSlotName);
 	for (int32 I = 6; I < Args.Num(); ++I)
 		Request.Materials.Add(LoadObject<UMaterialInterface>(nullptr, *Args[I]));
 	for (int32 I = 0; I < Original->GetNumLODs(); ++I)
@@ -469,21 +663,29 @@ static bool CopySelected(const TArray<FString>& Args, FBlendityLinkApplier& Link
 	{
 		return IsValid(Preview) && Link.Alive(OwnerId) == Preview && IsValid(Original) &&
 			Preview->GetStaticMeshComponent()->GetStaticMesh().Get() == Original &&
-			Link.CurrentRefreshMesh(OwnerId, Original) && Link.GetSession()["scene"].str == Next.Scene &&
+			Link.CurrentRefreshMesh(OwnerId, Original) &&
 			Link.CompoundSource(OwnerId) == Next.Compound && Link.PositionStamp(OwnerId) == Next.Positions &&
 			FindOwner() == Existing && MatchesCopy(Existing, Preview, World, Next, OwnerTag, Original);
 	};
+	auto CanSave = [&]()
+	{
+		if (!Link.CanWrite(Result)) return false;
+		if (SameSource()) return true;
+		Result = TEXT("Project, branch or scene changed. Reconnect before copying or refreshing.");
+		return false;
+	};
+	if (!CanSave()) return false;
 	if (bRefresh && !CanRefresh())
 	{
-		Result = TEXT("Refresh needs the original unchanged saved copy, current preview, same scene and asset options, and a newer revision.");
+		Result = TEXT("Refresh needs the original unchanged saved copy, current preview, same project, branch, scene and asset options, and a newer revision.");
 		return false;
 	}
 	UStaticMesh* Saved = Save(Request, Result);
 	if (!Saved) return false;
+	// Package save can invoke editor callbacks. Recheck both copy and refresh.
+	if (!CanSave()) return false;
 	if (bRefresh)
 	{
-		// Package save can invoke editor callbacks. Check ownership again before mutation.
-		if (!Link.CanWrite(Result)) return false;
 		if (!CanRefresh() || !Unchanged(Saved))
 		{
 			Result = TEXT("Owner or revision changed during save. No actor was updated.");
@@ -542,7 +744,7 @@ static bool CopySelected(const TArray<FString>& Args, FBlendityLinkApplier& Link
 	Actor->SetActorLabel(Preview->GetActorLabel() + TEXT(" (Static)"));
 	for (auto It = Copies.CreateIterator(); It; ++It)
 		if (!It.Key().IsValid()) It.RemoveCurrent();
-	if (Link.CurrentRefreshMesh(OwnerId, Original) && Link.Alive(OwnerId) == Preview &&
+	if (SameSource() && Link.CurrentRefreshMesh(OwnerId, Original) && Link.Alive(OwnerId) == Preview &&
 		Source->GetStaticMesh().Get() == Original)
 		Copies.Add(TWeakObjectPtr<AStaticMeshActor>(Actor), FOwnerProof{Next, Target, Saved, Actor->GetActorTransform()});
 	Actor->MarkPackageDirty();

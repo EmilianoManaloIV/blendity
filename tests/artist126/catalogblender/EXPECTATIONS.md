@@ -1,0 +1,8 @@
+# Round 1318 offline acceptance expectations
+
+- A matching paired handshake and completed snapshot plus valid inventory emit one v1 ready with the stable native destination identity. A new receiver reading saved native metadata keeps the identity. Legacy traffic retains existing behavior. An incomplete, wrong-scope, cancelled or stale operation cannot acquire authority. Duplicate inventory and absent owners cannot manufacture a local removal.
+- Protected local removal requires explicit confirmation, then allows Restore or Unlink. Automatic policy requests authoritative replay for the explicit event. Two-way sends a separately chosen reverse request only on matching ready state, leaves the object/source decision pending, and cancels with the original identity. A replayed event or duplicate cannot manufacture another request.
+- Only an owned, unchanged and unreferenced generated mesh with positive replacement evidence is retained after a complete matching sync. Keep its stable ID and native data through recovery and synthetic reopen. A later explicit local restore preserves native identity. Shared, edited, external, uncertain and partially received data stay safe. Interrupted operations do not grant expiry authority.
+- Seven-day default or configured retention only permits expiry after the threshold and with fresh local authorization for the current scope and revision, unchanged content and zero references. Reopen, reconnect or revision changes revoke stale authority.
+
+Use the production dispatcher and public confirmation entry points with a synthetic native data fixture. These tests model serialization and interruption offline. Blender process launch, native blend reopen and real sender acceptance are Hub verification.

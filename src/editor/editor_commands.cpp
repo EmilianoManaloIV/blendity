@@ -1037,6 +1037,17 @@ void Editor::run_console_command(const std::string &line) {
   Log::info("> %s", line.c_str());
   const std::string &c = t[0];
   auto arg = [&](size_t i, const std::string &def) { return t.size() > i ? t[i] : def; };
+  if (c == "preferences" && arg(1, "") == "project") {
+    using artist126::settings::Scope;
+    if (t.size() < 3 || t.size() > 4) return Log::warn("preferences project <key> [value|reset]");
+    if (!artist_ready_[0]) return Log::warn("Project settings unavailable. Check the settings file and reopen.");
+    if (t.size() == 4 && !edit_artist_setting(Scope::Project, "", t[2], t[3], t[3] == "reset"))
+      return Log::warn("Invalid setting or project settings unavailable or changed. Reopen and check before retrying.");
+    const auto value = artist_project_.get(Scope::Project, "", t[2]);
+    if (value.empty()) return Log::warn("Unknown project setting");
+    Log::info("%s = %s", t[2].c_str(), value.c_str());
+    return;
+  }
   if (c == "gpu" && arg(1, "") == "list") {  // (task 0169; up here: the chain below is at MSVC's nesting limit)
     gpu_list();
     return;

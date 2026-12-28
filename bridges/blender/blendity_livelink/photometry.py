@@ -131,12 +131,22 @@ def environment_plan(body):
                 rotation_z=-math.radians(math.remainder(_number(body["rotation_deg"], -3.4e38), 360)))
 
 
+def _boolean(value):
+    _require(type(value) is bool, "invalid probe flag")
+    return value
+
+
+def _integer(value, low, high):
+    _require(type(value) is int and low <= value <= high, "invalid probe setting")
+    return value
+
+
 def probe_plan(body, engine):
     kind = _enum(body["kind"], 2)
     size = _vector(body["size_m"], 0)
     _require(min(size) > 0, "empty probe")
     revision = _id(body["revision"])
-    capture = body["capture"]
+    capture = body.get("capture")
     source = "configuration"
     if capture is not None:
         _require(isinstance(capture, dict) and capture.get("source") == "blendity"
@@ -145,9 +155,68 @@ def probe_plan(body, engine):
         source = capture["format"] + " ignored"
     remedy = ("recapture with EEVEE " + ("Volume", "Sphere")[kind] if _eevee(engine)
               else "use Cycles path tracing")
-    return dict(**_frame(body), center=_axes(body["center"]), size=(size[0], size[2], size[1]),
+    plan = dict(**_frame(body), center=_axes(body["center"]), size=(size[0], size[2], size[1]),
                 kind=("irradiance", "reflection")[kind], revision=str(revision),
                 status=f"metadata only ({source}), {remedy}")
+    if "global" in body:
+        plan["global"] = _boolean(body["global"])
+    if kind == 1:
+        settings = {"projection": _boolean, "hdr": _boolean, "blend_m": _number, "intensity": _number,
+                    "near_m": _number, "far_m": _number, "mode": lambda v: _enum(v, 3),
+                    "importance": lambda v: _integer(v, -(2**31), 2**31 - 1),
+                    "mask": lambda v: _integer(v, -(2**31), 2**31 - 1),
+                    "resolution": lambda v: _integer(v, 1, 2**31 - 1)}
+        plan.update((key, check(body[key])) for key, check in settings.items() if key in body)
+        if "near_m" in plan and "far_m" in plan:
+            _require(plan["near_m"] < plan["far_m"], "invalid probe clip range")
+    return plan
+
+
+def probe_group_plan(body, engine, revision):
+    positions = body["positions"]
+    _require(isinstance(positions, list), "invalid probe group positions")
+    positions = [_axes(point) for point in positions]
+    samples = body.get("sh", [])
+    _require(isinstance(samples, list) and (not samples or len(samples) == len(positions)),
+             "probe group sample count differs from positions")
+    for row in samples:
+        _require(isinstance(row, list) and len(row) == 27, "invalid probe group SH row")
+        for value in row:
+            _number(value, -3.4e38)
+    settings = body.get("dering", {"mode": 0, "width": 4})
+    _require(isinstance(settings, dict), "invalid probe group deringing")
+    dering = dict(mode=_enum(settings["mode"], 3), width=_number(settings["width"], 3, 16))
+    source = "source SH ignored" if samples else "placement only"
+    remedy = "bake a local EEVEE Volume" if _eevee(engine) else "use Cycles path tracing"
+    return dict(positions=positions, enabled=_boolean(body.get("enabled", True)), dering=dering,
+                revision=str(revision), status=f"metadata only ({source}), {remedy}")
+
+
+_PROBE_GROUP = "blendity_probe_group"
+_PROBE_KEYS = (_PROBE_GROUP, "blendity_probe_irradiance", "blendity_probe_reflection")
+
+
+def _protected_probe(obj):
+    return (obj.get("blendity_override") or getattr(obj, "library", None)
+            or getattr(obj, "override_library", None))
+
+
+def clear_probe_metadata(obj):
+    if not _protected_probe(obj):
+        # A new sender has no removal history for saved probe owners.
+        for key in _PROBE_KEYS:
+            obj.pop(key, None)
+
+
+def _apply_probe_group(obj, body, engine, revision):
+    if "retire" in body:
+        _require(body["retire"] is True and body.keys() == {"type", "retire"},
+                 "invalid probe group retirement")
+        obj.pop(_PROBE_GROUP, None)
+        return "Retired probe group metadata"
+    plan = probe_group_plan(body, engine, revision)
+    obj[_PROBE_GROUP] = json.dumps(plan)
+    return plan["status"]
 
 
 _LIGHT = "blendity_photometry"
@@ -418,10 +487,14 @@ def _receive(applier, msg):
             applier.return_edit = None
     elif kind == "environment":
         status = _apply_world(applier.scene.world, body)
+    elif kind == "probe_group":
+        obj = applier._get(owner)
+        _require(obj is not None and not _protected_probe(obj), "missing or overridden probe group")
+        status = _apply_probe_group(obj, body, engine, revision)
     else:
         _require(kind == "probe" and _id(body["owner"]) == owner, "unknown lighting body or owner")
         obj = applier._get(owner)
-        _require(obj is not None and not obj.get("blendity_override"), "missing or overridden probe")
+        _require(obj is not None and not _protected_probe(obj), "missing or overridden probe")
         if "retire" in body:
             _require(body["retire"] is True and _id(body["revision"]) == revision,
                      "invalid probe retirement")
@@ -450,3 +523,10 @@ def receive(applier, msg, att):
 
 
 LL125_HANDLERS = {"lights": (1, receive)}
+
+# Probe groups and reflection metadata use the lights handler and its existing binding.
+LL125_FEATURES = {"probes": 1, "environment": 1, "lighting126": 1}
+
+
+def offer_features(handlers):
+    return LL125_FEATURES if handlers.get("lights") == LL125_HANDLERS["lights"] else {}

@@ -3795,6 +3795,8 @@ void run_hci_tests() {
     u.color_ramp(u.id("d"), rp, stops, 0, sel_r);
     u.mark_widget(mk);  // (half on the curve and half off it: a cover finding - first drawn wholly inside it, which the sweep rightly takes for a row and its own button)
     u.button_enabled(dis, "Off", false, "Because.");
+    const auto reason = u.tooltip_texts.find(rect_str(dis));
+    CHECK(reason != u.tooltip_texts.end() && reason->second == "Because.");
     u.end_frame();
     std::map<std::string, std::vector<Recti>> by_kind;
     for (const auto &c : u.controls) by_kind[c.kind].push_back(c.r);

@@ -147,7 +147,8 @@ std::string message(const Binding &b, const BakeDelta &delta, const LightingData
 
 std::string BakeAdapter::submit(Scene &scene, const LightingData &data, const BakeRequest &request,
                                 float density, uint32_t padding, const Binding &binding,
-                                const Offer &offer, TransferQueue &queue) {
+                                const Offer &offer, TransferQueue &queue,
+                                const std::function<bool(uint64_t)> &allow) {
   if (session_line(offer, binding).empty() || !check(offer, "atlas", 1).supported ||
       !check(offer, "transport", 1).supported || !check(offer, "ack", 1).supported)
     return "Receiver lacks acknowledged atlas transport.";
@@ -166,7 +167,22 @@ std::string BakeAdapter::submit(Scene &scene, const LightingData &data, const Ba
   auto next = transfer_;
   BakeDelta delta;
   if (!next.prepare(data, owners, route.direction, route.mask, delta)) return "Invalid baked atlas.";
+  for (auto &owner : owners) {
+    auto known = delta.page_content.find(owner.page);
+    if (known == delta.page_content.end()) return "Missing atlas page identity.";
+    owner.binding.page = known->second;
+    // Equal pixels can move to a different index during repacking.
+    auto old = confirmed_atlas_.find(owner.owner);
+    if (old == confirmed_atlas_.end() || delta.bindings.count(owner.owner)) continue;
+    const auto &ref = old->second.record().current;
+    if (ref && ref->binding && ref->binding->page != uint32_t(owner.page) &&
+        !encode_binding(owner.binding, delta.bindings[owner.owner])) return "Invalid repacked binding.";
+  }
   if (delta.pages.empty() && delta.bindings.empty() && delta.clears.empty()) return {};
+  artist126::lighting::AtlasHistory staged;
+  if (!artist126::lighting::stage_atlas(binding.scene, owners, uint32_t(data.pages.size()), delta,
+                                       {true, route.direction, route.mask}, confirmed_atlas_, staged, allow))
+    return "Atlas bindings or lighting channels changed. Previous lighting kept.";
   std::map<uint64_t, uint64_t> geometry;
   for (const auto &owner : owners) {
     const auto known = confirmed_geometry_.find(owner.owner);
@@ -175,8 +191,12 @@ std::string BakeAdapter::submit(Scene &scene, const LightingData &data, const Ba
         (!pending_ && known != confirmed_geometry_.end() && known->second == owner.binding.geometry))
       streams.erase(owner.owner);
   }
+  auto touched = delta.clears;
+  for (const auto &entry : delta.bindings) touched.push_back(entry.first);
   if (!queue.push("atlas", delta.generation, message(binding, delta, data, streams)))
     return "Atlas queue full. Retry after pending transfers.";
+  pending_owners_ = std::move(touched);
+  staged_atlas_ = std::move(staged);
   transfer_ = std::move(next);
   staged_geometry_ = std::move(geometry);
   pending_ = delta.generation;
@@ -185,12 +205,27 @@ std::string BakeAdapter::submit(Scene &scene, const LightingData &data, const Ba
   return {};
 }
 
+void BakeAdapter::check_pending(TransferQueue &queue, const std::function<bool(uint64_t)> &allow) {
+  if (!pending_ || !allow) return;
+  for (auto owner : pending_owners_) {
+    if (allow(owner)) continue;
+    // An already transmitted transaction must still receive its actual acknowledgement.
+    const auto before = queue.depth();
+    queue.cancel("atlas");
+    if (queue.depth() < before) receipt(pending_, false);
+    return;
+  }
+}
+
 bool BakeAdapter::receipt(uint64_t revision, bool applied) {
   if (!pending_ || revision != pending_) return false;
   if (applied && !transfer_.confirm(revision)) return false;
+  if (applied) confirmed_atlas_ = std::move(staged_atlas_);
+  else staged_atlas_.clear();
   if (applied) confirmed_geometry_ = std::move(staged_geometry_);
   else confirmed_geometry_.clear(); // A superseded transaction may already have retired the old UVs.
   assigned_ = !applied || !clearing_;
+  pending_owners_.clear();
   pending_ = 0;
   return true;
 }
@@ -205,10 +240,10 @@ bool BakeAdapter::ack(const Json &line) {
 }
 
 bool BakeAdapter::tick(Scene &scene, const LightingData *data, const Offer &offer, const Binding &binding,
-                       net::Server &, int, TransferQueue *queue) {
+                       net::Server &, int, TransferQueue *queue, const std::function<bool(uint64_t)> &allow) {
   if (!matches(binding_, binding)) *this = BakeAdapter{};
   if (!queue || !assigned_ || (clearing_ && pending_) || (data && !data->entries.empty())) return false;
-  return submit(scene, {}, {}, 0, 0, binding, offer, *queue).empty() && pending_;
+  return submit(scene, {}, {}, 0, 0, binding, offer, *queue, allow).empty() && pending_;
 }
 
 }  // namespace bl::ll125

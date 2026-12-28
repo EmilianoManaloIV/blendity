@@ -124,3 +124,9 @@ Live Link is active. An absent record alone cannot identify a deliberate removal
 The **Blendity.LiveLink.VolumeBake** automation exercises the editor actor path
 in a scratch world. Run the existing **Blendity.LiveLink.Replay** alongside it
 when checking collision and legacy scenes.
+
+## Bake a linked scene (1313)
+
+For a permanent snapshot, connect a saved scene to a clean, unlocked, non-partitioned editor level. Wait for synchronization and deformation to finish. Choose **Bake Scene Assets and Disconnect** in Live Link. This writes new mesh, material and texture packages under a fresh folder in /Game/Blendity. **Save the level** to keep the actors, hierarchy and camera or light parts. Until you choose Bake, the linked previews stay transient.
+
+The snapshot is independent of future connections. Use a separate level for another snapshot with the same owner IDs. Local overrides, conflicting IDs and incomplete mesh bindings block baking. A failed write can leave new assets in the generated folder. Check references before removing them. Environment previews and volume groups are separate from this operation.

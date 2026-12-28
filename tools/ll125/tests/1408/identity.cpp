@@ -36,6 +36,35 @@ int main()
     assert(!saved.Accepts(bad));
     bad.Revision = std::numeric_limits<std::uint64_t>::max();
     assert(saved.Accepts(bad));
+    // 1423: a loaded owner can outlive the applier that supplied its preview.
+    // Keep scene, owner, placement-independent mesh facts and revision eligible.
+    const std::string project(32, 'a'), branch(32, 'b');
+    const auto pair = project + "/" + branch + "/" + saved.Scene;
+    auto loaded = saved;
+    loaded.Pair = pair;
+    auto reconnect = moved;
+    reconnect.Pair = pair;
+    assert(loaded.Accepts(reconnect));
+    assert(!saved.Accepts(reconnect)); // legacy to paired
+    assert(!loaded.Accepts(moved));    // paired to legacy
+
+    // Save callbacks may replace the connection after eligibility was checked.
+    // SameSource guards both new copy proof creation and saved mesh refresh.
+    assert(moved.SameSource(moved.Scene, ""));
+    assert(!moved.SameSource(moved.Scene, pair));
+    assert(!reconnect.SameSource(reconnect.Scene, ""));
+    assert(!reconnect.SameSource(std::string(32, 'f'), pair));
+    for (const auto& other : {project.substr(0, 31) + "d/" + branch + "/" + saved.Scene,
+                              project + "/" + branch.substr(0, 31) + "d/" + saved.Scene})
+    {
+        auto foreign = reconnect;
+        foreign.Pair = other;
+        assert(!loaded.Accepts(foreign));
+        assert(!reconnect.SameSource(foreign.Scene, foreign.Pair));
+    }
+    assert(reconnect.SameSource(reconnect.Scene, pair));
+    assert(loaded.Accepts(reconnect)); // refusals preserve the original proof
+
     auto simple = saved;
     simple.Compound.clear();
     auto next = simple;

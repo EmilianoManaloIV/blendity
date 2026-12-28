@@ -1948,11 +1948,11 @@ void tests_round514_engineer() {
     ed.command("select " + a->name);
     ed.command("selectadd " + room->name);
     ed.command("selectadd " + src->name);  // (the last selected: the Inspector's object)
-    ed.command("component BevelModifier");  // (the console adds to every selected object: take it off the others)
-    for (GameObject *g : {a, room})
-      for (size_t i = 0; i < g->components.size(); i++)
-        if (std::string(g->components[i]->type_name()) == "BevelModifier") g->components.erase(g->components.begin() + (std::ptrdiff_t)i), i--;
+    // #1230. Set up only the source before reviewing Copy to Selected.
+    src->add<BevelModifier>();
+    ed.commit_change("Add source bevel");
     CHECK(r514_count(*src, "BevelModifier") == 1 && r514_count(*a, "BevelModifier") == 0);
+    CHECK(r514_count(*room, "BevelModifier") == 0);
     ed.record_buttons_for_test(true);
     r514_settle(ed, 2);
     size_t at = 0;
@@ -1964,6 +1964,8 @@ void tests_round514_engineer() {
     r514_settle(ed, 2);
     const size_t mark = r514e_mark();
     CHECK(r514_click_key(ed, "menu:Copy to Selected"));
+    CHECK(r514_count(*a, "BevelModifier") == 0 && r514_count(*room, "BevelModifier") == 0);
+    CHECK(r514_click_key(ed, "Apply to Compatible"));
     CHECK(r514e_log_since(mark).find("not to '" + room->name + "'") == std::string::npos);
     CHECK(r514_count(*a, "BevelModifier") == 1);     // (a piece takes it)
     CHECK(r514_count(*room, "BevelModifier") == 1);

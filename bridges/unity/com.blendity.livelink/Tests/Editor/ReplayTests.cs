@@ -399,36 +399,277 @@ namespace Blendity.LiveLink.Tests
             }
         }
 
-        static byte[] TwoSubmeshes()
+        [Test]
+        public void ReconnectPreservesBothUvChannelsMeshColliderAndLocalComponents()
         {
-            const string document = @"{""asset"":{""version"":""2.0""},""buffers"":[{""byteLength"":84}],
+            var a = new LiveLinkApplier();
+            MakeObject(a, 71, "Wall");
+            MakeObject(a, 72, "Wall");
+            ApplyMesh(a, 71);
+            var go = a.Objects[71];
+            var local = go.AddComponent<AudioSource>();
+            var guid = MeshGuid(go.GetComponent<MeshFilter>().sharedMesh);
+            var sibling = a.Objects[72];
+            a = new LiveLinkApplier();
+            Apply(a, "{\"t\":\"sync\",\"objects\":1}");
+            Apply(a, "{\"t\":\"material\",\"key\":1,\"name\":\"Brick\",\"gltf\":{}}");
+            Apply(a, "{\"t\":\"material\",\"key\":2,\"name\":\"Plaster\",\"gltf\":{}}");
+            MakeObject(a, 71, "Exterior");
+            Apply(a, "{\"t\":\"collider\",\"id\":71,\"shape\":\"mesh\"}");
+            Apply(a, "{\"t\":\"sync_end\"}");
+            var bytes = TwoSubmeshes(true);
+            Apply(a, "{\"t\":\"mesh\",\"id\":71,\"verts\":6,\"bin\":" + bytes.Length + "}", bytes);
+            Assert.IsTrue(sibling == null);
+            Assert.AreSame(go, a.Objects[71]);
+            Assert.AreSame(local, go.GetComponent<AudioSource>());
+            var mesh = go.GetComponent<MeshFilter>().sharedMesh;
+            Assert.AreEqual(guid, MeshGuid(mesh));
+            Assert.AreSame(mesh, go.GetComponentInChildren<MeshCollider>().sharedMesh);
+            Assert.AreEqual(2, mesh.subMeshCount);
+            Assert.AreEqual(6, mesh.uv2.Length);
+            Assert.AreEqual(new Vector2(0, 1), mesh.uv[3]);
+            Assert.AreEqual(new Vector2(.25f, .5f), mesh.uv2[3]);
+            var slots = go.GetComponent<MeshRenderer>().sharedMaterials;
+            Assert.AreEqual(2, slots.Length);
+            Assert.IsTrue(slots[0] && slots[1] && slots[0] != slots[1]);
+        }
+
+        [Test]
+        public void CopiedLinksCannotCompeteForAnIdOrMeshOnReconnect()
+        {
+            var a = new LiveLinkApplier();
+            MakeObject(a, 71, "Panel");
+            ApplyMesh(a, 71);
+            var go = a.Objects[71];
+            var copy = Object.Instantiate(go, go.transform.parent);
+            copy.SetActive(false);
+            Assert.Throws<System.InvalidOperationException>(() => new LiveLinkApplier());
+            copy.GetComponent<BlendityLink>().Id = 72;
+            Assert.Throws<System.InvalidOperationException>(() => new LiveLinkApplier());
+            Assert.AreSame(go.GetComponent<MeshFilter>().sharedMesh, copy.GetComponent<MeshFilter>().sharedMesh);
+            Object.DestroyImmediate(copy);
+            Assert.AreSame(go, new LiveLinkApplier().Objects[71]);
+        }
+
+        [Test]
+        public void PartialSyncAndInvalidDeletesKeepTheLastColliderAndItsOwner()
+        {
+            var a = new LiveLinkApplier();
+            MakeObject(a, 71, "Panel");
+            Apply(a, "{\"t\":\"collider\",\"id\":71,\"shape\":\"box\",\"center\":[0,0,0],\"size\":[1,1,1]}");
+            var go = a.Objects[71];
+            var box = go.GetComponentInChildren<BoxCollider>();
+            Assert.IsTrue(box);
+            Apply(a, "{\"t\":\"sync\",\"objects\":2}");
+            MakeObject(a, 71, "Panel");
+            Assert.Throws<System.FormatException>(() => MakeObject(a, 71, "Duplicate"));
+            Assert.AreEqual("Panel", go.name);
+            Assert.Throws<System.FormatException>(() => Apply(a, "{\"t\":\"sync_end\"}"));
+            Assert.IsTrue(box);
+            a = new LiveLinkApplier();
+            Assert.Throws<System.FormatException>(() => Apply(a, "{\"t\":\"delete\",\"id\":71.5}"));
+            go.GetComponent<BlendityLink>().Id = 72;
+            Assert.Throws<System.InvalidOperationException>(() => Apply(a, "{\"t\":\"delete\",\"id\":71}"));
+            Assert.IsTrue(go && box);
+            a = new LiveLinkApplier();
+            Apply(a, "{\"t\":\"sync\",\"objects\":1}");
+            MakeObject(a, 72, "Panel");
+            Apply(a, "{\"t\":\"sync_end\"}");
+            Assert.IsTrue(go && box == null);
+        }
+
+        [Test]
+        public void LegacySyncChecksAllOwnersBeforePruningAnySibling()
+        {
+            var a = new LiveLinkApplier();
+            MakeObject(a, 71, "Wall");
+            MakeObject(a, 72, "Stairs");
+            var wall = a.Objects[71];
+            var stairs = a.Objects[72];
+            Apply(a, "{\"t\":\"sync\"}");
+            MakeObject(a, 71, "Wall");
+            wall.GetComponent<BlendityLink>().Id = 73;
+            Assert.Throws<System.InvalidOperationException>(() => Apply(a, "{\"t\":\"sync_end\"}"));
+            Assert.IsTrue(wall && stairs);
+            wall.GetComponent<BlendityLink>().Id = 71;
+            a = new LiveLinkApplier();
+            Apply(a, "{\"t\":\"sync\"}");
+            MakeObject(a, 71, "Wall");
+            Apply(a, "{\"t\":\"sync_end\"}");
+            Assert.IsTrue(wall && stairs == null);
+        }
+
+        static byte[] TwoSubmeshes(bool charts = false)
+        {
+            int size = charts ? 132 : 84;
+            string view = charts ? @",{""buffer"":0,""byteOffset"":84,""byteLength"":48}" : "";
+            string channels = charts ? @",
+                {""bufferView"":3,""componentType"":5126,""count"":3,""type"":""VEC2""},
+                {""bufferView"":3,""byteOffset"":24,""componentType"":5126,""count"":3,""type"":""VEC2""}" : "";
+            string uv = charts ? @",""TEXCOORD_0"":4,""TEXCOORD_1"":5" : "";
+            string document = @"{""asset"":{""version"":""2.0""},""buffers"":[{""byteLength"":" + size + @"}],
                 ""bufferViews"":[{""buffer"":0,""byteOffset"":0,""byteLength"":72},
                                   {""buffer"":0,""byteOffset"":72,""byteLength"":6},
-                                  {""buffer"":0,""byteOffset"":78,""byteLength"":6}],
+                                  {""buffer"":0,""byteOffset"":78,""byteLength"":6}" + view + @"],
                 ""accessors"":[{""bufferView"":0,""componentType"":5126,""count"":3,""type"":""VEC3""},
                                {""bufferView"":0,""byteOffset"":36,""componentType"":5126,""count"":3,""type"":""VEC3""},
                                {""bufferView"":1,""componentType"":5123,""count"":3,""type"":""SCALAR""},
-                               {""bufferView"":2,""componentType"":5123,""count"":3,""type"":""SCALAR""}],
-                ""meshes"":[{""primitives"":[{""attributes"":{""POSITION"":0},""indices"":2,""extras"":{""slot"":0}},
-                                           {""attributes"":{""POSITION"":1},""indices"":3,""extras"":{""slot"":1}}]}]}";
+                               {""bufferView"":2,""componentType"":5123,""count"":3,""type"":""SCALAR""}" + channels + @"],
+                ""meshes"":[{""primitives"":[{""attributes"":{""POSITION"":0" + uv + @"},""indices"":2,""extras"":{""slot"":0}},
+                                           {""attributes"":{""POSITION"":1" + uv + @"},""indices"":3,""extras"":{""slot"":1}}]}]}";
             var json = Encoding.UTF8.GetBytes(document.PadRight((document.Length + 3) & ~3));
             using (var stream = new MemoryStream())
             using (var writer = new BinaryWriter(stream))
             {
                 writer.Write(0x46546C67u);
                 writer.Write(2u);
-                writer.Write(28 + json.Length + 84);
+                writer.Write(28 + json.Length + size);
                 writer.Write(json.Length);
                 writer.Write(0x4E4F534Au);
                 writer.Write(json);
-                writer.Write(84);
+                writer.Write(size);
                 writer.Write(0x004E4942u);
                 foreach (var p in new float[] { 0, 0, 0, 1, 0, 0, 0, 1, 0, 2, 0, 0, 3, 0, 0, 2, 1, 0 })
                     writer.Write(p);
                 foreach (var i in new ushort[] { 0, 1, 2, 0, 1, 2 })
                     writer.Write(i);
+                if (charts)
+                    foreach (var v in new float[] { 0, 0, 1, 0, 0, 1, .25f, .5f, .75f, .5f, .25f, .75f })
+                        writer.Write(v);
                 return stream.ToArray();
             }
+        }
+
+        [UnityTest]
+        public IEnumerator PendingLightmapKeepsInstalledHdrPageUntilItsMatchingMeshArrives()
+        {
+            yield return ReplayPendingLightmap(false);
+        }
+
+        [UnityTest]
+        public IEnumerator ImportedColorPagePreservesLocalDirectionalLighting()
+        {
+            yield return ReplayPendingLightmap(true);
+        }
+
+        static IEnumerator WaitForLightingPass()
+        {
+            var queued = typeof(LiveLinkApplier).GetField("lightingQueued",
+                System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
+            Assert.NotNull(queued);
+            Assert.IsTrue((bool)queued.GetValue(null), "Expected deferred lightmap work");
+            return WaitForLightingIdle(queued);
+        }
+
+        static IEnumerator WaitForLightingIdle(System.Reflection.FieldInfo queued)
+        {
+            double deadline = EditorApplication.timeSinceStartup + 10;
+            while ((bool)queued.GetValue(null) && EditorApplication.timeSinceStartup < deadline)
+                yield return null;
+            Assert.IsFalse((bool)queued.GetValue(null), "Lightmap work did not settle");
+        }
+
+        IEnumerator ReplayPendingLightmap(bool directional)
+        {
+            if (NativeBake.ImportIssue(UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline ?
+                UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline.GetType().Name : "", false, false, false) != null)
+                Assert.Ignore("Color page import is not supported in this pipeline.");
+            var a = new LiveLinkApplier();
+            MakeObject(a, 17, "Ceiling");
+            ApplyMesh(a, 17);
+            var link = a.Objects[17].GetComponent<BlendityLink>();
+            var renderer = link.GetComponent<MeshRenderer>();
+            var pixels = new byte[12];
+            System.Buffer.BlockCopy(new float[] { 8, 2, .5f }, 0, pixels, 0, 12);
+            const string page = "{\"t\":\"lightmap\",\"page\":\"3\",\"width\":1,\"height\":1,\"bin\":12}";
+            const string bind = "{\"t\":\"lightmapbind\",\"id\":17,\"page\":\"3\",\"binding\":\"7\"}";
+            var chart = TwoSubmeshes(true);
+            string mesh = "{\"t\":\"mesh\",\"id\":17,\"verts\":6,\"lightmap\":\"3\",\"binding\":\"7\",\"bin\":" + chart.Length + "}";
+            if (directional)
+            {
+                // Queue activation explicitly even if setup ran on a previous editor tick.
+                Assert.IsTrue(SceneManager.SetActiveScene(originalScene));
+                Assert.IsTrue(SceneManager.SetActiveScene(testScene));
+                LightmapSettings.lightmapsMode = LightmapsMode.CombinedDirectional;
+                LightmapSettings.lightmaps = new[] { new LightmapData {
+                    lightmapColor = Texture2D.whiteTexture, lightmapDir = Texture2D.grayTexture
+                } };
+                LogAssert.Expect(LogType.Warning, new System.Text.RegularExpressions.Regex(
+                    "^Live Link kept Unity's directional lighting"));
+            }
+            Apply(a, page, pixels);
+            Apply(a, bind);
+            Apply(a, mesh, chart);
+            if (directional)
+            {
+                yield return WaitForLightingPass();
+                Assert.IsFalse(link.BakedPage);
+                Assert.AreEqual(LightmapsMode.CombinedDirectional, LightmapSettings.lightmapsMode);
+                var local = LightmapSettings.lightmaps;
+                Assert.AreEqual(1, local.Length);
+                Assert.AreSame(Texture2D.whiteTexture, local[0].lightmapColor);
+                Assert.AreSame(Texture2D.grayTexture, local[0].lightmapDir);
+                yield break;
+            }
+            var original = link.BakedPage;
+            Assert.IsTrue(original);
+            Assert.AreEqual(8f, original.GetPixel(0, 0).r);
+            string path = AssetDatabase.GetAssetPath(original);
+            StringAssert.StartsWith("Assets/Blendity Live Link/Lightmaps/", path);
+            string guid = AssetDatabase.AssetPathToGUID(path);
+            Assert.IsNotEmpty(guid);
+            SaveAndReopen();
+            yield return WaitForLightingPass();
+            a = new LiveLinkApplier();
+            link = a.Objects[17].GetComponent<BlendityLink>();
+            renderer = link.GetComponent<MeshRenderer>();
+            original = link.BakedPage;
+            Assert.AreEqual(guid, AssetDatabase.AssetPathToGUID(AssetDatabase.GetAssetPath(original)));
+            int slot = renderer.lightmapIndex;
+            Assert.That(slot, Is.InRange(0, LightmapSettings.lightmaps.Length - 1),
+                $"Restored slot {slot}, count {LightmapSettings.lightmaps.Length}, mode {LightmapSettings.lightmapsMode}");
+            Assert.AreSame(original, LightmapSettings.lightmaps[slot].lightmapColor);
+            Assert.AreEqual(LightmapsMode.NonDirectional, LightmapSettings.lightmapsMode);
+            Apply(a, page, pixels);
+            Apply(a, bind.Replace("\"3\"", "\"9\""));
+            Assert.AreSame(original, link.BakedPage);
+            Apply(a, bind);
+            Apply(a, mesh.Replace("\"7\"", "\"6\""), chart);
+            Assert.AreEqual(slot, renderer.lightmapIndex);
+            Assert.AreSame(original, link.BakedPage);
+            Apply(a, mesh, chart);
+            Assert.AreEqual(guid, AssetDatabase.AssetPathToGUID(AssetDatabase.GetAssetPath(link.BakedPage)));
+            Apply(a, bind);
+            Apply(a, "{\"t\":\"lightmapdrop\",\"page\":\"3\"}");
+            Apply(a, page, pixels);
+            // A retired binding must be rejected before even attempting GLB decode.
+            Apply(a, mesh, new byte[chart.Length]);
+            Apply(a, bind);
+            Assert.Throws<System.FormatException>(() => Apply(a, page.Replace("\"width\":1", "\"width\":2"), pixels));
+            Apply(a, mesh, new byte[chart.Length]);
+            Assert.AreSame(original, link.BakedPage);
+            Apply(a, "{\"t\":\"lightmapbind\",\"id\":17,\"page\":\"\"}");
+            Assert.IsFalse(link.BakedPage);
+            Apply(a, mesh, chart);
+            Assert.IsFalse(link.BakedPage);
+            yield return WaitForLightingPass();
+            Assert.IsTrue(renderer.lightmapIndex == -1 || renderer.lightmapIndex == 0xffff);
+            if (originalMaps.Length == 0)
+                Assert.IsEmpty(LightmapSettings.lightmaps, "Unused bridge page remained after detach");
+        }
+
+        [Test]
+        public void UnavailableVolumePackageLeavesTheObjectAlone()
+        {
+            if (LiveLinkApplier.FindType(LiveLinkApplier.LightVolumeType) != null)
+                Assert.Ignore("Run on a scratch project without VRC Light Volumes.");
+            var a = new LiveLinkApplier();
+            MakeObject(a, 17, "Hall");
+            var owner = a.Objects[17];
+            var before = owner.GetComponents<Component>();
+            Apply(a, "{\"t\":\"lightvolume\",\"id\":17}");
+            CollectionAssert.AreEqual(before, owner.GetComponents<Component>());
+            StringAssert.Contains("3.0.1", a.LightingNotice);
         }
 
         [Test]
@@ -565,8 +806,82 @@ namespace Blendity.LiveLink.Tests
                 Assert.AreSame(local, r.sharedMaterials[1]);
             }
             finally { Object.DestroyImmediate(local); }
+
+            CheckExplicitSurfaceNames(bytes);
         }
 
+        static void CheckExplicitSurfaceNames(byte[] bytes)
+        {
+            var a = Session();
+            Apply(a, "{\"t\":\"object\",\"id\":74,\"kind\":\"mesh\",\"materials\":[4,5]}");
+            ApplyMesh(a, 74);
+            var renderer = a.Objects[74].GetComponent<MeshRenderer>();
+            string texture = "{\"t\":\"texture\",\"key\":7,\"bin\":" + bytes.Length;
+            Apply(a, texture + "}", bytes);
+
+            void Surface(int key, int revision, string gltfName = null, string topName = null,
+                         string roughness = "0.25", bool textured = true)
+            {
+                string binding = ",'peer':'" + a.Peer + "','scene':'" + a.Scene + "','session':'" + a.Session + "'";
+                string name = topName == null ? "" : ",'name':'" + topName + "'";
+                string gltf = gltfName == null ? "" : "'name':'" + gltfName + "',";
+                string maps = textured ? "{'Base Map':{'texture':7}}" : "{}";
+                string frame = "{'t':'ll125_materials','v':1,'version':1,'feature':'materials'" + binding +
+                    ",'owner':'74','key':" + key + ",'revision':'" + revision + "'" + name +
+                    ",'gltf':{" + gltf + "'pbrMetallicRoughness':{'baseColorFactor':[0.25,0.5,0.75,1]," +
+                    "'metallicFactor':0.625,'roughnessFactor':" + roughness + "}}," +
+                    "'surface':{'version':1,'scale':[2,3],'offset':[0.25,0.5]}," +
+                    "'maps':" + maps + "}";
+                Apply(a, frame.Replace('\'','"'));
+            }
+
+            Surface(4, 1, "Room Exterior", textured: false);
+            Assert.AreEqual("Room Exterior", renderer.sharedMaterials[0].name);
+            Surface(4, 2, "Ignored glTF Name", "Room Exterior Painted Oak");
+            Assert.AreEqual("Room Exterior Painted Oak", renderer.sharedMaterials[0].name);
+            Surface(4, 3, "Room Exterior  Brushed Stone", "  ");
+            Assert.AreEqual("Room Exterior  Brushed Stone", renderer.sharedMaterials[0].name);
+            Surface(4, 4);
+            Assert.AreEqual("Room Exterior  Brushed Stone", renderer.sharedMaterials[0].name);
+
+            var valid = renderer.sharedMaterials[0];
+            Surface(4, 5, "Rejected Name", roughness: "2");
+            Assert.AreSame(valid, renderer.sharedMaterials[0]);
+
+            Surface(4, 6, roughness: "0.125");
+            Assert.AreEqual("Room Exterior  Brushed Stone", renderer.sharedMaterials[0].name);
+            Surface(5, 1);
+            Apply(a, texture + ",\"name\":\"Refreshed Base Map\"}", bytes);
+            var mats = renderer.sharedMaterials;
+            Assert.AreEqual("Room Exterior  Brushed Stone", mats[0].name);
+            Assert.AreEqual("Blendity surface 5", mats[1].name);
+            Assert.AreEqual(.875f, mats[0].GetFloat(a.Pipeline == "builtin" ? "_Glossiness" : "_Smoothness"), .001f);
+            Assert.AreEqual(.625f, mats[0].GetFloat("_Metallic"), .001f);
+            Assert.AreEqual(Mathf.LinearToGammaSpace(.25f), mats[0].color.r, .001f);
+            Assert.AreEqual(new Vector2(2,3), mats[0].mainTextureScale);
+            Assert.AreEqual(new Vector2(.25f,.5f), mats[0].mainTextureOffset);
+            var baseMap = mats[0].mainTexture as Texture2D;
+            Assert.IsNotNull(baseMap);
+            Assert.AreEqual("Refreshed Base Map", baseMap.name);
+            Assert.AreEqual(Color.red, baseMap.GetPixel(0,0));
+
+            var localShader = Shader.Find("Unlit/Color");
+            Assert.IsNotNull(localShader);
+            mats[0].shader = localShader;
+            var local = new Material(mats[1]) { name = "Local Floor" };
+            try
+            {
+                renderer.sharedMaterials = new[] { mats[0], local };
+                Surface(4, 7, "Remote Exterior");
+                Surface(5, 2, "Remote Floor");
+                Assert.AreSame(mats[0], renderer.sharedMaterials[0]);
+                Assert.AreSame(localShader, renderer.sharedMaterials[0].shader);
+                Assert.AreEqual("Room Exterior  Brushed Stone", renderer.sharedMaterials[0].name);
+                Assert.AreSame(local, renderer.sharedMaterials[1]);
+                Assert.AreEqual("Local Floor", renderer.sharedMaterials[1].name);
+            }
+            finally { Object.DestroyImmediate(local); }
+        }
 
         [TestCase("tint")]
         [TestCase("queue")]

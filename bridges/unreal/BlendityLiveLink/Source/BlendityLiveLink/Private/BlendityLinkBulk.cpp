@@ -280,6 +280,23 @@ bool Surface(const Json& Template, const TArray<const FAsset*>& Images, TStrongO
 
 bool BlendityUneditedMaterial(UMaterialInstanceDynamic* Material);
 
+void FBlendityBulk::InvalidateGeometry(int64 Owner)
+{
+	if (auto* Instance = Instances.Find(Owner)) Instance->Mesh.Reset();
+	InvalidateChart(Owner);
+}
+
+void FBlendityBulk::InvalidateChart(int64 Owner)
+{
+	const auto* Chart = Charts.Find(Owner);
+	if (!Chart) return;
+	const uint64 Page = Chart->Page;
+	Charts.Remove(Owner);
+	for (const auto& Entry : Charts)
+		if (Entry.Value.Page == Page) return;
+	Pages.Remove(Page);
+}
+
 void FBlendityBulk::Restore(FBlendityLinkApplier& Link, int64 Owner)
 {
 	auto* Actor = Cast<AStaticMeshActor>(Link.Alive(Owner));
@@ -303,10 +320,18 @@ void FBlendityBulk::Restore(FBlendityLinkApplier& Link, int64 Owner)
 	Link.AssignMaterials(Owner);
 }
 
+bool FBlendityBulk::SameChartAttributes(const blendity_link::GlbMesh& G, const blendity_link::GlbMesh& Other)
+{
+	return G.uvs1 == Other.uvs1 &&
+		std::equal(G.normals.begin(), G.normals.end(), Other.normals.begin(), Other.normals.end(),
+			[](const auto& A, const auto& B) { return A.x == B.x && A.y == B.y && A.z == B.z; });
+}
+
 bool FBlendityBulk::Matches(const blendity_link::GlbMesh& G, const blendity_link::GlbMesh& Other)
 {
 	if (G.vertex_of != Other.vertex_of || G.sections != Other.sections || G.slots != Other.slots ||
-		G.positions.size() != Other.positions.size() || G.uvs != Other.uvs) return false;
+		G.positions.size() != Other.positions.size() || G.uvs != Other.uvs ||
+		(!G.uvs1.empty() && G.uvs1 != Other.uvs1)) return false;
 	for (size_t I = 0; I < G.positions.size(); ++I)
 	{
 		const auto A = G.positions[I], B = Other.positions[I];

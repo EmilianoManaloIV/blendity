@@ -170,6 +170,7 @@ bool Editor::scatter_dab(const Recti &, float x, float y, bool erase) {
     if (const MeshRenderer *smr = src->get<MeshRenderer>())
       if (!smr->materials.empty() && smr->materials[0]) {
         tinted = std::make_shared<Material>(*smr->materials[0]);
+        tinted->renew_live_link_id();
         tinted->asset_path.clear();
         tinted->name = smr->materials[0]->name + " Tinted";
         tinted->base_color = tinted->base_color * b.tint_color;

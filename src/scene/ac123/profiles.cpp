@@ -17,11 +17,11 @@ struct Preset {
   ProfileSettings defaults;
 };
 
-// Keep v1 defaults stable so saved overrides retain their meaning.
+// New fits use these defaults. Saved p1 records supply every setting explicitly.
 constexpr Preset presets[] = {
     {"architecture", "Architecture", {ProfileId::Architecture, 32, 0, .02, .01, false}},
     {"furniture", "Furniture", {ProfileId::Furniture, 16, 0, .025, .015, false}},
-    {"stairs", "Stairs", {ProfileId::Stairs, 48, 0, .005, .005, false}},
+    {"stairs", "Stairs", {ProfileId::Stairs, 48, 0, .20, .005, false}},
     {"terrain", "Terrain", {ProfileId::Terrain, 64, 0, .05, .03, false}},
     {"props", "Props", {ProfileId::Props, 8, 0, .03, .02, false}},
     {"quest", "VRChat Quest", {ProfileId::VRChatQuest, 4, 0, .05, .03, false}},

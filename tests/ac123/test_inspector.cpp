@@ -45,11 +45,15 @@ void run_ac123_inspector_tests() {
       r34_steps(ed, 2);
       return true;
     };
+    ed.command("component Auto Colliders");
+    r34_steps(ed, 2);
     CHECK(click("Select Blockout Result"));
     CHECK(ed.selection_size_for_test() == 1 && ed.active_object_for_test() == result);
     CHECK(ed.button_rect_for_test("Preview Colliders", row));
     CHECK(!ed.button_rect_for_test("Select Blockout Result", row));
     ed.select_for_test(folder->id, false);
+    r34_steps(ed, 2);
+    ed.command("component Auto Colliders");
     r34_steps(ed, 2);
     CHECK(click("Pin"));
     CHECK(!ed.button_rect_for_test("Select Blockout Result", row));
@@ -96,6 +100,8 @@ void run_ac123_inspector_tests() {
     r34_steps(ed, 3);
     const auto before = ed.undo_depth_for_test();
     Recti row;
+    ed.command("component Auto Colliders");
+    r34_steps(ed, 2);
     const bool shown = ed.button_rect_for_test("Select Blockout Results", row);
     CHECK(shown);
     if (!shown) return;
@@ -108,6 +114,7 @@ void run_ac123_inspector_tests() {
     CHECK(ed.button_rect_for_test("Preview Selected Objects", row));
     CHECK(ed.undo_depth_for_test() == before);
     ed.select_for_test(inactive->id, false);
+    ed.command("component Auto Colliders");
     r34_steps(ed, 2);
     CHECK(!ed.button_rect_for_test("Select Blockout Results", row));
     CHECK(!ed.button_rect_for_test("Select Blockout Result", row));
@@ -247,6 +254,11 @@ void run_ac123_inspector_tests() {
       r34_click(ed, r.x + r.w / 2, r.y + r.h / 2);
       r34_steps(ed, 2);
     };
+    CHECK(!shown("Preview Colliders") && !shown("Advanced Preview"));
+    ed.command("component Auto Colliders");
+    r34_steps(ed, 2);
+    CHECK(!g->get<ColliderComponent>() && !g->get<CompoundColliderComponent>());
+    CHECK(ed.undo_depth_for_test() == before);
     CHECK(shown("Preview Colliders"));
     c.options.height = 0.1f;
     click("Advanced Preview");
@@ -639,6 +651,8 @@ void run_ac123_inspector_tests() {
       r34_steps(ed, 2);
     };
     r34_steps(ed, 3);
+    ed.command("component Auto Colliders");
+    r34_steps(ed, 2);
     CHECK(shown("Preview Colliders") && shown("Advanced Preview"));
     body->enabled = true;
     ed.commit_change("Enable Rigidbody");
@@ -658,6 +672,8 @@ void run_ac123_inspector_tests() {
     ed.select_for_test(first, true);
     r34_steps(ed, 3);
     CHECK(ed.selection_size_for_test() == 2);
+    ed.command("component Auto Colliders");
+    r34_steps(ed, 2);
     CHECK(options.preset == initial && !shown("Preview Selected Objects"));
     click("Use Moving Objects");
     CHECK(options.preset == moving && shown("Preview Selected Objects"));
@@ -819,6 +835,9 @@ void run_ac123_inspector_tests() {
     const auto second = other->id;
     ed.select_for_test(id, true);
     r34_steps(ed, 3);
+    ed.command("component Auto Colliders");
+    r34_steps(ed, 2);
+    CHECK(ed.button_rect_for_test("Preview Selected Objects", r));
     o.tools.invalid_missed = "bad";
     r34_steps(ed, 2);
     CHECK(!ed.button_rect_for_test("Preview Selected Objects", r));
@@ -834,5 +853,50 @@ void run_ac123_inspector_tests() {
     o.max_excess = .03;
     ed.step_frame_headless();
     CHECK(c.batch.rows().empty() && !c.apply_batch(ed));
+  });
+
+  test("1263: Auto Colliders preview excludes a locked trigger beside an eligible mesh", [] {
+    Editor ed;
+    ed.init_headless(1360, 2100);
+    ed.viewport_device_for_test(1);
+    ed.set_render_cache_verify(false);
+    auto *mesh = create_primitive(ed.scene(), "Cube");
+    auto *trigger = ed.scene().create("Locked trigger");
+    auto *locked = trigger->add<CompoundColliderComponent>();
+    locked->managed_trigger = true;
+    ed.commit_change("Mixed collision setup");
+    ed.select_for_test(trigger->id, false);
+    ed.select_for_test(mesh->id, true);
+    ed.record_buttons_for_test(true);
+    r34_steps(ed, 3);
+    Recti row;
+    CHECK(!ed.button_rect_for_test("Preview Selected Objects", row));
+    const auto depth = ed.undo_depth_for_test();
+    const auto saved_trigger = hash_component(*locked);
+    ed.command("component Auto Colliders");
+    r34_steps(ed, 3);
+    const auto reason = trigger->name + " (#" + std::to_string(trigger->id) + ")  Object is locked.";
+    const auto &tips = ed.ui_for_test().tooltip_texts;
+    CHECK(std::any_of(tips.begin(), tips.end(), [&](const auto &tip) { return tip.second == reason; }));
+    auto click = [&](const char *label) {
+      if (!ed.button_rect_for_test(label, row) || row.empty()) return false;
+      r34_click(ed, row.x + row.w / 2, row.y + row.h / 2);
+      r34_steps(ed, 2);
+      return true;
+    };
+    const bool previewed = click("Preview Selected Objects");
+    CHECK(previewed);
+    if (!previewed) return;
+    auto &controller = ed.auto_colliders();
+    for (int i = 0; i < 1000 && controller.busy(); ++i) ed.step_frame_headless();
+    CHECK(!controller.busy());
+    const auto rows = controller.batch.rows();
+    CHECK(rows.size() == 1 && rows.front()->input->token.owner == mesh->id && rows.front()->status == Status::Ready);
+    CHECK(click("Cancel Batch"));
+    CHECK(controller.batch.rows().empty());
+    CHECK(!mesh->get<ColliderComponent>() && !mesh->get<CompoundColliderComponent>());
+    auto *preserved = trigger->get<CompoundColliderComponent>();
+    CHECK(preserved && preserved->managed_trigger && hash_component(*preserved) == saved_trigger);
+    CHECK(ed.undo_depth_for_test() == depth);
   });
 }

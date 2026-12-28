@@ -23,6 +23,12 @@ from test_decode import PAGE, BINDING
 from preview_test import AC, SNAP, TRUST
 
 
+def joined_packet(trs):
+    # Both capture routes replace slot zero on the same static mesh.
+    obj = dict(t="object", id=3, kind="mesh", materials=[9], **trs)
+    return obj, dict(t="mesh", id=3, verts=4, topology=1), fixture("joined")
+
+
 def connect(server):
     link = addon.LINK
     assert link.connect(server.getsockname()[1])
@@ -69,8 +75,9 @@ def run(server):
     trs = dict(position=[0, 0, 0], rotation=[0, 0, 0, 1], scale=[1, 1, 1])
     send(dict(t="object", id=7, kind="light", **trs))
     send(dict(t="material", key=9, name="Receiver"))
-    send(dict(t="object", id=3, kind="mesh", materials=[9], **trs))
-    send(dict(t="mesh", id=3, verts=4, topology=1), fixture())
+    obj, header, attachment = joined_packet(trs)
+    send(obj)
+    send(header, attachment)
     send(dict(t="sync_end"))
     send(dict(binding, t="ll125", v=1, ready=True))
     send(feature("lights", dict(type="lights", lights=[ROW])))
