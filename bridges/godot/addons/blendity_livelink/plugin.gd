@@ -16,9 +16,12 @@ var counts_label: Label
 var auto_box: CheckBox
 var port_box: SpinBox
 var button: Button
+var stage: Button
+var send_edit: Button
 
 
 func _enter_tree() -> void:
+	client.undo_manager = get_undo_redo()
 	var es := EditorInterface.get_editor_settings()
 	if not es.has_setting(SETTING_AUTO):
 		es.set_setting(SETTING_AUTO, true)
@@ -66,6 +69,14 @@ func _build_dock() -> void:
 	button = Button.new()
 	button.pressed.connect(_on_button)
 	dock.add_child(button)
+	stage = Button.new()
+	stage.text = "Stage selected transform"
+	stage.pressed.connect(_stage_transform)
+	dock.add_child(stage)
+	send_edit = Button.new()
+	send_edit.text = "Send staged transform for review"
+	send_edit.pressed.connect(_send_transform)
+	dock.add_child(send_edit)
 	status_label = Label.new()
 	status_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	dock.add_child(status_label)
@@ -76,9 +87,7 @@ func _build_dock() -> void:
 func _on_scene_changed(root: Node) -> void:
 	if client.scene_parent == root:
 		return
-	client.disconnect_link("Another scene is open: connecting it")
-	client.scene_parent = root
-	client.scene_owner = root
+	client.change_scene(root)
 
 
 func _on_auto_toggled(on: bool) -> void:
@@ -104,8 +113,26 @@ func _on_button() -> void:
 
 
 func _process(_delta: float) -> void:
+	_on_scene_changed(EditorInterface.get_edited_scene_root())
 	client.poll()
 	button.text = "Disconnect" if client.peer != null else "Connect"
-	status_label.text = client.status
+	stage.visible = client.edits_ready()
+	send_edit.visible = stage.visible
+	status_label.text = client.status + "\n" + client.profile_status + "\n" + client.edit_status()
 	var a = client.applier
 	counts_label.text = "" if a == null else "%d messages, %d objects%s" % [client.messages, a.objects.size(), " - Blendity is in Play mode" if a.playing else ""]
+
+
+func _stage_transform() -> void:
+	var selected := EditorInterface.get_selection().get_selected_nodes()
+	if selected.size() == 1 and client.stage_transform(selected[0] as Node3D, get_undo_redo()):
+		client.status = "Staged %s. Undo to cancel." % selected[0].name
+	else:
+		client.status = "Select one changed linked object with a current transform base."
+
+
+func _send_transform() -> void:
+	if client.send_transform():
+		client.status = "Submitted transform"
+	else:
+		client.status = "No current staged transform. Check the selection and base."

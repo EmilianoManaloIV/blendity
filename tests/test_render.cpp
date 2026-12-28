@@ -2,6 +2,7 @@
 // blendity_tests: the render tests (task 0177: one file a subsystem; the groups keep their rounds' order).
 #include <set>
 #include "test_common.h"
+#include "../src/core/json.h"
 #include "../src/texture/smart_material.h"
 #include "../src/texture/paint_layer.h"
 #include <map>
@@ -14661,6 +14662,277 @@ static void tests_paint_mips_0921() {
   });
 }
 
+namespace r1336 {
+constexpr const char *key = "BLENDITY_REFERENCE_ID";
+constexpr const char *nonce = "0123456789abcdef0123456789abcdef";
+struct Reference {
+  std::string old = std::getenv(key) ? std::getenv(key) : "";
+  Editor ed;
+  Reference() {
+    r57_open(ed);
+    RenderSettings &rs = ed.scene().render;
+    rs.width = 80;
+    rs.height = 64;
+    rs.percent = 50;
+    rs.samples = 2;
+    rs.engine = 1;
+    rs.use_embree = false;
+    rs.view_transform = 0;
+    rs.exposure = 1.25f;
+    rs.shadows = false;
+    set_env(key, nonce);
+  }
+  ~Reference() {
+    if (old.empty()) clear_env(key);
+    else set_env(key, old);
+  }
+  Json save(const std::string &name, bool expect = true) {
+    std::vector<LogEntry> log;
+    const size_t start = Log::fetch(0, log);
+    log.clear();
+    const std::string path = fs::join(test_dir(), name);
+    ed.command("saverender " + path);
+    Log::fetch(start, log);
+    const std::string prefix = "BLENDITY_REFERENCE_V1 ";
+    Json receipt;
+    int count = 0;
+    for (const LogEntry &entry : log) {
+      if (entry.text.rfind(prefix, 0) != 0) continue;
+      ++count;
+      CHECK(entry.text.find(name) == std::string::npos && entry.text.find(test_dir()) == std::string::npos);
+      JsonParser parser{entry.text.data() + prefix.size(), entry.text.data() + entry.text.size()};
+      receipt = parser.value();
+      CHECK(parser.ok && parser.p == parser.e);
+    }
+    CHECK(count == (expect ? 1 : 0));
+    if (expect) {
+      std::string bytes;
+      CHECK(fs::read_file(path, bytes) && !bytes.empty());
+      CHECK(receipt["sha256"].str == net::sha256(bytes));
+      CHECK(receipt["sha256"].str != net::sha256(bytes + "changed"));
+      CHECK(receipt["run"].str == nonce && receipt["version"].integer() == 1 && receipt["job"].integer() > 0);
+    }
+    return receipt;
+  }
+};
+}  // namespace r1336
+
+static void tests_reference_1336() {
+  using namespace r1336;
+  test("1336: ordinary saves, invalid IDs, incomplete renders and previews have no reference receipt", [] {
+    Reference f;
+    clear_env(key);
+    f.ed.command("render wait");
+    f.save("ordinary1336.png", false);
+    set_env(key, "0123456789abcdef0123456789abcdeZ");
+    f.ed.command("render wait");
+    set_env(key, nonce);  // Enabling diagnostics after rendering cannot certify old pixels.
+    f.save("invalid1336.png", false);
+    f.ed.command("render");
+    f.save("partial1336.png", false);
+    f.ed.command("render wait");
+    f.save("explicit1336.png");
+    std::string ordinary, diagnostic;
+    CHECK(fs::read_file(fs::join(test_dir(), "ordinary1336.png"), ordinary));
+    CHECK(fs::read_file(fs::join(test_dir(), "explicit1336.png"), diagnostic) && ordinary == diagnostic);
+    f.save("explicit1336.png/blocked.png", false);  // A file cannot be a parent directory.
+    f.ed.scene().render.engine = 0;
+    f.ed.command("preview");
+    f.save("preview1336.png", false);
+  });
+
+  test("1336: saved reference pixels retain the completed camera and CPU sampling after scene edits", [] {
+    Reference f;
+    GameObject *owner = f.ed.scene().find_by_name("Main Camera");
+    Camera *cam = owner ? owner->get<Camera>() : nullptr;
+    CHECK(cam);
+    if (!cam) return;
+    cam->fov = 47;
+    const Mat4 proj = cam->projection(40.0f / 32);
+    const Vec3 eye = owner->world_position();
+    const Quat q = owner->world_rotation();
+    const Mat4 view = Mat4::look_at(eye, eye + q.rotate({0, 0, 1}), q.rotate({0, 1, 0}));
+    f.ed.command("render wait");
+    CHECK(!f.ed.rendering_for_test());
+    cam->orthographic = true;
+    owner->set_world_position({0, 2, -4});
+    RenderSettings &rs = f.ed.scene().render;
+    rs.samples = 7;
+    rs.width = 120;
+    rs.exposure = -2;
+    rs.view_transform = 1;
+    const Json png = f.save("paired1336.png");
+    CHECK(png["format"].str == "PNG8" && png["output"].str == "Display");
+    CHECK(png["width"].integer() == 40 && png["height"].integer() == 32);
+    CHECK(png["view"].str == "Standard" && png["exposure_ev"].number() == 1.25);
+    CHECK(png["play_time_s"].number(-1) == 0 && png["filters"].type == Json::Arr && png["filters"].size() == 0);
+    const Json &camera = png["camera"], &sampling = png["sampling"];
+    CHECK(camera["id"].str == std::to_string(owner->id) && camera["projection"].str == "Perspective");
+    CHECK(camera["vertical_fov_deg"].number() == 47 && camera["lens_mm"].type == Json::Null);
+    CHECK(camera["view_matrix"].size() == 16 && camera["projection_matrix"].size() == 16);
+    for (int i = 0; i < 16; ++i) {
+      CHECK_NEAR(camera["view_matrix"][i].number(), view.m[i], 1e-5);
+      CHECK_NEAR(camera["projection_matrix"][i].number(), proj.m[i], 1e-5);
+    }
+    CHECK(sampling["device"].str == "CPU" && sampling["engine"].str == "Path" && sampling["backend"].str == "Blendity BVH");
+    CHECK(sampling["samples"].integer() == 2 && sampling["target"].integer() == 2 && sampling["denoise"].str == "off");
+    CHECK(sampling["seed"].type == Json::Null && sampling["seed_rule"].str == "pcg_hash(pixel*9781+sample*6271+1)");
+    const Json exr = f.save("paired1336.exr", exr_available());
+    if (exr_available()) {
+      CHECK(exr["format"].str == "EXR-half" && exr["output"].str == "Linear");
+      CHECK(exr["job"].integer() == png["job"].integer() && exr["sha256"].str != png["sha256"].str);
+    }
+    f.ed.command("render wait");
+    const Json next = f.save("next1336.png");
+    CHECK(next["job"].integer() != png["job"].integer() && next["camera"]["projection"].str == "Orthographic");
+    CHECK(next["sampling"]["samples"].integer() == 7);
+  });
+
+  test("1336: a raster reference retains camera filter order at render time", [] {
+    Reference f;
+    f.ed.scene().render.engine = 0;
+    f.ed.command("select Main Camera");
+    f.ed.command("filter add Vignette");
+    f.ed.command("filter add Film Grain");
+    f.ed.command("render wait");
+    f.ed.command("filter remove 0");
+    const Json png = f.save("filters1336.png");
+    CHECK(png["filtered"].b && png["filters"].size() == 2);
+    CHECK(png["filters"][0]["kind"].integer() == PostPass::Vignette);
+    CHECK(png["filters"][1]["kind"].integer() == PostPass::FilmGrain);
+    CHECK(png["sampling"]["engine"].str == "Rasterized");
+    f.ed.command("select Main Camera");
+    f.ed.command("filter add Grayscale / Sepia");
+    f.ed.command("render wait");
+    const Json opaque = f.save("opaque1336.png");
+    CHECK(opaque["filtered"].b && opaque["filters"].type == Json::Null);
+    if (exr_available()) f.save("fallback1336.exr", false);  // No linear plane. A fallback PNG is not a paired EXR.
+  });
+}
+
+namespace r1368 {
+constexpr const char *mode = "BLENDITY_REFERENCE_SAMPLING";
+struct Centered : r1336::Reference {
+  std::string prior = std::getenv(mode) ? std::getenv(mode) : "";
+  Centered() {
+    RenderSettings &rs = ed.scene().render;
+    rs.percent = 100;
+    rs.samples = 1;
+    rs.exposure = 0;
+    set_env(mode, "center-v1");
+  }
+  ~Centered() {
+    if (prior.empty()) clear_env(mode);
+    else set_env(mode, prior);
+  }
+};
+}  // namespace r1368
+
+static void tests_reference_1368() {
+  using namespace r1368;
+  test("1368: the CPU reference hits pixel centers while normal Path retains its PCG sample positions", [] {
+    // One world unit per pixel. Place tiny targets at the first and last centers
+    // and at pixel 6's original sample-zero PCG offsets (0.731939, 0.225154).
+    auto cube = primitives::cube(0.02f);
+    const RenderMesh &mesh = cube->render_mesh_tangents();
+    // Pixel 5 draws 0.777 and 0.887 for the two faces, so both pass
+    // through at half opacity. Spending two draws on jitter would hit (0.215).
+    std::vector<MaterialPtr> veil{make_material("veil", {1, 1, 1})};
+    veil[0]->surface = (int)MaterialSurface::Transparent;
+    veil[0]->double_sided = true;
+    veil[0]->alpha = 0.5f;
+    auto coverage = [&](PTSettings ps) {
+      PathTracer pt;
+      ps.use_embree = false;
+      ps.denoise = false;
+      pt.set_settings(ps);
+      pt.build({{&mesh, Mat4::translate({-1.5f, 0.5f, 2}), nullptr, 1},
+                {&mesh, Mat4::translate({1.5f, -0.5f, 2}), nullptr, 2},
+                {&mesh, Mat4::translate({0.731939f, -0.225154f, 2}), nullptr, 3},
+                {&mesh, Mat4::translate({-0.5f, -0.5f, 2}), &veil, 4}}, {}, Environment{});
+      pt.set_camera(Mat4::identity(), Mat4::ortho(1, 2, 0.1f, 4), 4, 2);
+      CHECK(pt.render(0, 1) == 1);
+      return pt.coverage();
+    };
+    PTSettings ps;
+    CHECK(coverage(ps) == std::vector<float>({0, 0, 0, 0, 0, 0, 1, 0}));
+    ps.centered_reference = true;
+    CHECK(coverage(ps) == std::vector<float>({1, 0, 0, 0, 0, 0, 0, 1}));
+    veil[0]->alpha = 1.0f;
+    CHECK(coverage(ps) == std::vector<float>({1, 0, 0, 0, 0, 1, 0, 1}));
+  });
+
+  test("1368: one centered sample repeats exactly and keeps its seed after the opt-in is cleared", [] {
+    Centered f;
+    f.ed.command("render wait");
+    clear_env(mode);
+    const Json first = f.save("center1368.png");
+    const Json &sampling = first["sampling"];
+    CHECK(sampling["samples"].integer() == 1 && sampling["target"].integer() == 1);
+    CHECK(sampling["algorithm"].str == "path-center" && sampling["jitter"].str == "center");
+    CHECK(sampling["seed"].number() == 1 && sampling["seed_rule"].str == "pcg_hash(pixel*9781+sample*6271+1)");
+    CHECK(sampling["device"].str == "CPU" && sampling["denoise"].str == "off");
+    f.ed.command("render wait");
+    const Json legacy = f.save("legacy1368.png");
+    CHECK(legacy["sampling"]["jitter"].str == "pcg-xy" && legacy["sampling"]["seed"].type == Json::Null);
+    CHECK(first["sha256"].str != legacy["sha256"].str);
+    set_env(mode, "center-v1");
+    f.ed.command("render wait");
+    const Json repeat = f.save("repeat1368.png");
+    CHECK(first["job"].integer() != repeat["job"].integer() && first["sha256"].str == repeat["sha256"].str);
+    clear_env(r1336::key);
+    f.ed.command("render wait");
+    f.save("ordinary1368.png", false);
+    std::string bytes;
+    CHECK(fs::read_file(fs::join(test_dir(), "ordinary1368.png"), bytes) && net::sha256(bytes) == legacy["sha256"].str);
+  });
+
+  test("1368: incompatible or incomplete centered renders cannot issue a reference receipt", [] {
+    Centered f;
+    RenderSettings &rs = f.ed.scene().render;
+    const RenderSettings valid = rs;
+    auto refuse = [&] {
+      f.ed.command("render wait");
+      f.save("refused1368.png", false);
+      rs = valid;
+    };
+    f.ed.command("render");
+    f.save("unfinished1368.png", false);
+    f.ed.command("render wait");
+    f.save("complete1368.png");
+    set_env(mode, "center-v2");
+    refuse();
+    set_env(mode, "center-v1");
+    rs.samples = 2;
+    refuse();
+    rs.percent = 50;
+    refuse();
+    rs.exposure = 1;
+    refuse();
+    rs.view_transform = 1;
+    refuse();
+    rs.transparent = true;
+    refuse();
+    rs.engine = 0;
+    refuse();
+    rs.denoise = true;
+    rs.denoiser = 1;  // CPU A-Trous only.
+    refuse();
+    rs.path_guiding = true;
+    refuse();
+    GameObject *owner = f.ed.scene().find_by_name("Main Camera");
+    Camera *cam = owner ? owner->get<Camera>() : nullptr;
+    CHECK(cam);
+    if (!cam) return;
+    cam->dof = true;
+    refuse();
+    cam->dof = false;
+    f.ed.command("select Main Camera");
+    f.ed.command("filter add Film Grain");
+    refuse();
+  });
+}
+
 void run_render_tests() {
   tests_paint_mips_0919();
   tests_paint_mips_0921();
@@ -14786,4 +15058,6 @@ void run_render_tests() {
     CHECK(im.cover == std::vector<uint8_t>(6, 192));
   });
   tests_sampling_0922();
+  tests_reference_1336();
+  tests_reference_1368();
 }

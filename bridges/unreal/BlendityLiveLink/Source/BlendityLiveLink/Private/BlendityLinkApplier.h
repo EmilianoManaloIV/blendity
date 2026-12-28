@@ -12,6 +12,7 @@
 #include "UObject/WeakObjectPtr.h"
 
 class AActor;
+class UMaterialInterface;
 class UWorld;
 class UStaticMesh;
 struct FBlendityVolumeMember;
@@ -23,6 +24,27 @@ class FBlendityLinkApplier
 public:
 	explicit FBlendityLinkApplier(UWorld* InWorld);
 	~FBlendityLinkApplier();
+	using FReceive = void (*)(FBlendityLinkApplier&, const blendity_link::Message&);
+	using FReset = void (*)(FBlendityLinkApplier&);
+	using FRun = bool (*)(FBlendityLinkApplier&, FString&);
+	static bool RegisterFeature(const char* Key, int32 Version, FReceive Receive, FReset Reset = nullptr);
+	static bool RegisterAction(const TCHAR* Label, FRun Run);
+	static const TMap<FString, FRun>& Actions();
+	static bool EditorReady();
+	bool IsCurrent() const;
+	bool CanWrite(FString& Reason) const;
+	UWorld* GetWorld() const;
+	AActor* Alive(int64 Id) const;
+	AActor* GetLightPart(int64 Id) const;
+	const blendity_link::Json& GetSession() const { return Session.current(); }
+	std::string Hello(const std::string& App);
+	void Receipt(const blendity_link::Json& J, bool Applied);
+	bool SendEdit(const std::string& JsonLine);
+	const FMeshDescription* ImportedDescription(AActor* Selected);
+	std::string PositionStamp(int64 Id) const;
+	std::string CompoundSource(int64 Id) const;
+	bool CurrentRefreshMesh(int64 Id, UStaticMesh* Mesh) const;
+	void ClearPreviews();
 	void Apply(const blendity_link::Message& M);
 	bool IsForWorld(const UWorld* InWorld) const;
 	int32 BakeVolumes();
@@ -45,6 +67,24 @@ public:
 	void Flush();
 
 private:
+	friend class FBlendityLinkClient;
+	friend struct FBlendityBulk;
+	TSharedPtr<struct FBlendityBulk> Bulk;
+	// Lifetime token for handing transient references to a replacement applier.
+	struct FPreviewOwner
+	{
+		FBlendityLinkApplier* Source;
+	};
+	TSharedPtr<FPreviewOwner> OwnerToken;
+	bool bSynchronized = false;
+	bool bAnnounced = false;
+	blendity_link::ReceiverSession Session;
+	std::string Outbound;
+	int32 SentBytes = 0;
+	TMap<int32, uint64> MaterialRevisions;
+	TWeakObjectPtr<class ULevel> Destination;
+	TMap<int64, TMap<int32, TWeakObjectPtr<UMaterialInterface>>> AppliedMaterials;
+	void ResetFeatures();
 	bool ResolveVolumeMembers(const blendity_link::Json& Group, TArray<FBlendityVolumeMember>& Members) const;
 	void RefreshVolumePreviews();
 	blendity_link::vg1::Receiver Volumes;
@@ -56,7 +96,7 @@ private:
 	void OnPose(const blendity_link::Json& J);
 	void OnMesh(const blendity_link::Json& J, const TArray<uint8>& Bin);
 	void OnDeform(const blendity_link::Json& J, const TArray<uint8>& Bin);
-	void OnMaterial(const blendity_link::Json& J);
+	bool OnMaterial(const blendity_link::Json& J);
 	void OnTexture(const blendity_link::Json& J, const TArray<uint8>& Bin);
 	void OnLight(const blendity_link::Json& J);
 	void OnCamera(const blendity_link::Json& J);
@@ -73,13 +113,11 @@ private:
 	void UpdateCollision(int64 Id);
 	const blendity_link::Json* ApplyCollision(int64 Id, UStaticMesh* Mesh) const;
 	AActor* LookActor(TWeakObjectPtr<AActor>& Slot, UClass* Class, const TCHAR* Label);
-	void AdoptLook(AActor* A);
 	void ApplyPost();
 	void Remove(int64 Id);
 	void EndSync();
 	void Reparent(int64 Id);
 	void AssignMaterials(int64 Id);
-	AActor* Alive(int64 Id) const;
 	AActor* Spawn(int64 Id, const FString& Kind);
 	static void FillDescription(const blendity_link::GlbMesh& G, FMeshDescription& Desc);
 	static bool DeformDescription(const blendity_link::GlbMesh& G, FMeshDescription& Desc);
@@ -92,6 +130,8 @@ private:
 	TMap<int64, int64> Parents;
 	TMap<int64, TArray<int32>> Slots;
 	TMap<int64, blendity_link::GlbMesh> Meshes;
+	// Only a successful mesh frame in the current sync can authorize a saved refresh.
+	TMap<int64, TWeakObjectPtr<UStaticMesh>> RefreshMeshes;
 	TMap<int64, FString> Topology;
 	TMap<int64, double> Deforming;  // (the time of each deforming mesh's last deform: Settle)
 	TMap<int64, TSharedPtr<FMeshDescription>> Descriptions;  // (round 318: a deform changes the positions in place)

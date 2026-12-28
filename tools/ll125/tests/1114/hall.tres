@@ -1,0 +1,19 @@
+[gd_resource type="Resource" load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://addons/blendity_livelink/volumes/binding.gd" id="1"]
+
+[resource]
+script = ExtResource("1")
+group_id = "12"
+profile_id = "42"
+purpose = "audio"
+key = "hall"
+fields = {
+"bus": {"type": "string", "value": ""},
+"fade_in": {"type": "number", "value": 0.0},
+"fade_out": {"type": "number", "value": 0.0},
+"gain": {"type": "number", "value": 0.5},
+"loop": {"type": "bool", "value": true},
+"reverb": {"type": "number", "value": 0.0}
+}
+bus = "Hall"

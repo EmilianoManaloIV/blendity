@@ -1,0 +1,23 @@
+{
+  "session": "e5edc13d-b",
+  "receiver_modes": {
+    "unity": "2022.3.22f1 -nographics",
+    "unreal": "5.8.4 -NullRHI",
+    "godot": "4.7.2 headless",
+    "blender": "5.2.2 LTS background metadata only"
+  },
+  "unavailable": [
+    "matched renderer profiles, camera, exposure, output transform and image pairs",
+    "bake parity and persistent runtime parity",
+    "player traversal beyond recorded stair support probes",
+    "fresh 1.2.5 or mixed-version sessions"
+  ],
+  "prior_events": [
+    {"kind": "abandoned", "case": "macOS aggregate 158202844229", "resolution": "requires independent evidence"},
+    {"kind": "test_failure", "case": "Linux unit 158207498071 at dd6aa49, tests/test_hci.cpp:1220, Volume Groups missing tooltip in humanoid puppet posing", "resolution": "requires joined retest"},
+    {"kind": "product", "case": "Godot Freight untagged contacts", "resolution": "corrected before retained run"},
+    {"kind": "product", "case": "Blender stale owner membership", "resolution": "corrected before retained run"},
+    {"kind": "harness", "case": "Godot Northlight short wall probe", "resolution": "probe extended"},
+    {"kind": "environment", "case": "pilot Unity licence unavailable", "resolution": "serial retry succeeded"}
+  ]
+}

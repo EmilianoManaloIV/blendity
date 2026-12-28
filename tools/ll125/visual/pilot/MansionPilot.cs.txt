@@ -1,0 +1,126 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+using System;
+using System.IO;
+using Blendity.LiveLink;
+using UnityEditor;
+using UnityEditor.SceneManagement;
+using UnityEngine;
+using UnityEngine.Rendering;
+using UnityEngine.Rendering.Universal;
+
+// Compiled only in the disposable project. Hold discovery before the first editor update,
+// including on domain reload. Never write the user's AutoConnect or manual port preferences.
+[InitializeOnLoad]
+public static class MansionPilot
+{
+    static MansionPilot() { LiveLinkClient.Held = true; }
+
+    enum Step { Card, Port, Bind, Capture, Drain }
+    static Step step;
+    static string root, run;
+    static LiveLinkApplier receiver;
+    static double deadline;
+
+    public static void Run()
+    {
+        root = Directory.GetParent(Application.dataPath).Parent.FullName;
+        run = Path.Combine(root, "run");
+        try
+        {
+            if (!Application.isBatchMode || LiveLinkClient.Busy || !Directory.Exists(run)
+                || Application.unityVersion != "6000.6.7f1"
+                || QualitySettings.activeColorSpace != ColorSpace.Linear)
+                throw new Exception("Expected fresh linear URP pilot");
+            var renderer = ScriptableObject.CreateInstance<UniversalRendererData>();
+            AssetDatabase.CreateAsset(renderer, "Assets/VisualRenderer.asset");
+            var asset = UniversalRenderPipelineAsset.Create(renderer);
+            asset.msaaSampleCount = 1;
+            asset.renderScale = 1;
+            asset.supportsHDR = true;
+            AssetDatabase.CreateAsset(asset, "Assets/Visual.asset");
+            AssetDatabase.SaveAssets();
+            GraphicsSettings.defaultRenderPipeline = asset;
+            QualitySettings.renderPipeline = asset;
+            deadline = EditorApplication.timeSinceStartup + 600;
+            EditorApplication.update += Update;
+        }
+        catch (Exception error) { Fail(error); }
+    }
+
+    static void Fail(Exception error)
+    {
+        EditorApplication.update -= Update;
+        Debug.LogException(error);
+        try { File.WriteAllText(Path.Combine(run, "pilot.abort"), "Unity"); }
+        finally
+        {
+            try { receiver?.AbortMansionCapture(); }
+            finally { EditorApplication.Exit(1); }
+        }
+    }
+
+    static void Empty(string name)
+    {
+        var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+        if (!EditorSceneManager.SaveScene(scene, "Assets/" + name + ".unity"))
+            throw new Exception("Failed to save " + name);
+    }
+
+    static void Update()
+    {
+        try { Advance(); }
+        catch (Exception error) { Fail(error); }
+    }
+
+    static void Advance()
+    {
+        if (EditorApplication.timeSinceStartup >= deadline || File.Exists(Path.Combine(run, "pilot.abort")))
+            throw new Exception("Pilot stopped");
+        if (step == Step.Card)
+        {
+            if (RenderProfiles.Profile != "UnityUrp") return;
+            Empty("Card");
+            Card.Run(Path.Combine(root, "card"));
+            Empty("Shot");
+            File.WriteAllText(Path.Combine(root, "card.ready"), "1125");
+            step = Step.Port;
+            return;
+        }
+        if (step == Step.Drain)
+        {
+            // The sender must observe ack.json before we are allowed to close its socket.
+            if (!File.Exists(Path.Combine(root, "sender.exited"))) return;
+            EditorApplication.update -= Update;
+            LiveLinkClient.Hold();
+            EditorApplication.Exit(0);
+            return;
+        }
+        if (RenderProfiles.Profile != "UnityUrp") throw new Exception("Lost URP");
+        if (step == Step.Port)
+        {
+            var port = Path.Combine(root, "port");
+            if (!File.Exists(port)) return;
+            if (LiveLinkClient.Busy || !LiveLinkClient.Connect(int.Parse(File.ReadAllText(port))))
+                throw new Exception("Failed to start pilot connection");
+            step = Step.Bind;
+            return;
+        }
+        if (!LiveLinkClient.Busy) throw new Exception(LiveLinkClient.Status);
+        if (step == Step.Bind)
+        {
+            if (!LiveLinkClient.Connected) return;
+            // Opened clears Held. Keep this one socket and suppress automatic reconnect.
+            LiveLinkClient.Held = true;
+            if (!LiveLinkClient.Applier.Bound) return;
+            receiver = LiveLinkClient.Applier;
+            receiver.BeginMansionCapture(run);
+            step = Step.Capture;
+        }
+        if (!LiveLinkClient.Connected || LiveLinkClient.Applier != receiver)
+            throw new Exception("Lost pilot receiver");
+        if (!receiver.AdvanceMansionCapture()) return;
+        LiveLinkClient.Held = true;
+        File.WriteAllText(Path.Combine(root, "receiver.done"), "66");
+        step = Step.Drain;
+    }
+}

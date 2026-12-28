@@ -114,7 +114,7 @@ def main():
     scene2.world = prev
     a2 = apply.Applier(scene2)
     a2.apply({"t": "world", "mode": "color", "color": [0.1, 0.1, 0.1], "fog": {"enabled": True, "start": 1, "end": 9}})
-    check(scene2.world.name == apply.WORLD and prev.use_fake_user, "the scene's own world isn't kept while Blendity's is on")
+    check(scene2.world != world and scene2.world.get("blendity_look") and prev.use_fake_user, "the scene's own world isn't kept while Blendity's is on")
     a2.restore_look()
     check(scene2.world == prev and not prev.use_fake_user and scene2.compositing_node_group is None, "the scene's own world and compositor didn't come back")
 

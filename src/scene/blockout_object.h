@@ -84,6 +84,7 @@ bool blockout_surface_side(uint32_t side);
 
 struct BlockoutSurface {
   float scale = 1.0f;                       // metres a texture tile
+  float class_scale[kBlockoutClasses] = {};
   std::string materials[kBlockoutClasses];  // the Blockout's
   struct Piece {
     uint64_t id = 0;
@@ -186,6 +187,7 @@ struct Blockout : ComponentBase<Blockout> {
    * texture tile covers on every face. */
   std::string material[kBlockoutClasses];
   float texture_scale = 1.0f;
+  float class_scale[kBlockoutClasses] = {};  // zero inherits Texture Scale
   /* Whether a landing has put its slots in the renderer (saved; kept through Bake and Unbake). A build with nothing but the default material
    * leaves the renderer's own materials alone until then (a scene from before round 482 may have set one by hand); once set, every build
    * writes the list - the default alone clears it. */
@@ -205,6 +207,7 @@ struct BlockoutBaked : ComponentBase<BlockoutBaked> {
   int blend_detail = 1;
   float default_wall = 0.2f;
   float texture_scale = 1.0f;
+  float class_scale[kBlockoutClasses] = {};  // zero inherits Texture Scale
   std::string material[kBlockoutClasses];
   std::string mesh_hash;  // blockout_mesh_hash of the baked mesh, as text (files hold no 64-bit numbers)
   std::string pieces_id;  // the disabled child's object id as text (its name is the fallback)

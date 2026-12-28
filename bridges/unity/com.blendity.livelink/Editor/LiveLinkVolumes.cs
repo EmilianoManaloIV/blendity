@@ -88,9 +88,10 @@ namespace Blendity.LiveLink
         void InvalidateVolumes(GameObject owner, bool deleting)
         {
             if (installedVolumes.Count == 0) return;
+            var colliders = ColliderGroup(owner.transform);
             foreach (var group in installedVolumes.Where(g => g).ToArray())
                 foreach (var c in group.Triggers)
-                    if (c && c.transform.parent == owner.transform &&
+                    if (c && (c.transform.parent == owner.transform || (colliders && c.transform.parent == colliders)) &&
                         (deleting || c.GetComponent<BlendityPart>()?.Role == BlendityPart.ColliderRole))
                     {
                         RetireVolume(group);
@@ -181,6 +182,56 @@ namespace Blendity.LiveLink
             }
         }
 
+        static bool AdapterProfile(BlendityVolumeEffect p)
+        {
+            if (!p.valid || p.version != 1 || string.IsNullOrEmpty(p.fieldsJson)) return false;
+            if (string.IsNullOrEmpty(p.key) && p.purpose != "post_processing" &&
+                p.purpose != "water" && p.purpose != "environment") return false;
+            try { return VolumeAdapters.ValidFields(p.purpose, MiniJson.Parse(p.fieldsJson) as Map); }
+            catch (System.FormatException) { return false; }
+        }
+
+        [MenuItem("CONTEXT/BlendityVolumeGroup/Prepare Local Volume Adapters")]
+        static void PrepareAdapters(MenuCommand command)
+        {
+            var group = (BlendityVolumeGroup)command.context;
+            if (Application.isPlaying || !group.persisted || EditorUtility.IsPersistent(group)) return;
+            var adapter = group.GetComponent<VolumeAdapters>();
+            if (!adapter) adapter = Undo.AddComponent<VolumeAdapters>(group.gameObject);
+            Undo.RecordObject(adapter, "Prepare Local Volume Adapters");
+            var source = new SerializedObject(group);
+            SerializedProperty Read(string field) => source.FindProperty(field);
+            var effects = Read("effects");
+            var profiles = new List<BlendityVolumeEffect>();
+            var bindings = adapter.bindings.ToList();
+            var existing = new HashSet<string>(bindings.Where(b => b != null).Select(b => b.id));
+            for (int i = 0; i < effects.arraySize; ++i)
+            {
+                var row = effects.GetArrayElementAtIndex(i);
+                string Text(string name) => row.FindPropertyRelative(name).stringValue;
+                var profile = new BlendityVolumeEffect {
+                    id = Text("id"), key = Text("key"), purpose = Text("purpose"), fieldsJson = Text("fieldsJson"),
+                    valid = row.FindPropertyRelative("valid").boolValue,
+                    version = row.FindPropertyRelative("version").intValue
+                };
+                if (!AdapterProfile(profile)) continue;
+                profiles.Add(profile);
+                if (!existing.Add(profile.id))
+                    continue;
+                bindings.Add(new VolumeAdapters.Binding {
+                    group = group.GroupId, id = profile.id, purpose = profile.purpose,
+                    key = profile.key, fieldsJson = profile.fieldsJson
+                });
+            }
+            adapter.bindings = bindings.ToArray();
+            adapter.Install(group.GroupId, Read("priority").intValue, Read("weight").floatValue,
+                Read("distance").floatValue, Read("transition").floatValue, (uint)Read("mask").longValue,
+                Read("actors").boolValue, Read("cameras").boolValue, Read("listeners").boolValue, profiles.ToArray());
+            PrefabUtility.RecordPrefabInstancePropertyModifications(adapter);
+            EditorUtility.SetDirty(adapter);
+            EditorSceneManager.MarkSceneDirty(group.gameObject.scene);
+        }
+
         void InstallVolume(string id, Map j, List<Map> members)
         {
             Check(j.Get("name") is string && j.Get("enabled") is bool && j.Get("actors") is bool &&
@@ -236,6 +287,13 @@ namespace Blendity.LiveLink
                     foreach (var part in created) part.GeneratedCollider.enabled = active;
                     group.Configure(id, active, priority, weight, distance, transition, mask,
                         j.GetBool("actors"), j.GetBool("cameras"), j.GetBool("listeners"), colliders, effects);
+                    var adapter = group.GetComponent<VolumeAdapters>();
+                    if (adapter)
+                    {
+                        adapter.Install(id, priority, weight, distance, transition, mask,
+                            j.GetBool("actors"), j.GetBool("cameras"), j.GetBool("listeners"), effects.Where(AdapterProfile).ToArray());
+                        EditorUtility.SetDirty(adapter);
+                    }
                     group.persisted = persist;
                     EditorUtility.SetDirty(group);
                 }
@@ -258,7 +316,7 @@ namespace Blendity.LiveLink
         static Dictionary<string, Collider> TriggerIndex(Transform owner)
         {
             var parts = new Dictionary<string, Collider>();
-            foreach (Transform child in owner)
+            foreach (Transform child in ColliderGroup(owner) ?? owner)
             {
                 var marker = child.GetComponent<BlendityPart>();
                 if (!marker || marker.Role != BlendityPart.ColliderRole) continue;

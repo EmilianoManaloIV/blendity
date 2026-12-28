@@ -18,7 +18,7 @@ on:
     tags: ['v*']
     branches: [main]
   pull_request:
-    paths: ['packaging/**', '.github/workflows/release.yml', 'tools/dev/hosted_msvc.*', 'VERSION', 'build.bat', 'build.sh', 'CMakeLists.txt']
+    paths: ['bridges/**', 'tools/package_bridges.py', 'tools/test_package_bridges.py', 'tools/unity_meta.py', 'tools/ll125/packages/**', 'tests/fixtures/livelink_stream.bin', 'packaging/**', '.github/workflows/release.yml', 'tools/dev/hosted_msvc.*', 'VERSION', 'build.bat', 'build.sh', 'CMakeLists.txt']
   workflow_dispatch:
     inputs:
       stable_artifacts:
@@ -128,10 +128,19 @@ jobs:
             else
               test ! -e "$APP/datachannel.dll" || exit 1
             fi
+            editor=Blendity.exe
+            if [ "$type" = full ]; then editor=Blendity-full.exe; fi
+            digest=$(sha256sum < "$APP/$editor") || exit 1
+            printf 'BLENDITY_INSTALLED_SHA256 %s %s %s\n' "$type" "$editor" "${digest%% *}"
             SHOT="$PWD/installed-windows-$type.png"
             (cd "$RUNNER_TEMP" && "$APP/Blendity.exe" --headless-screenshot "$(cygpath -w "$SHOT")")  # (away from the repo: a fresh project)
             for i in $(seq 1 30); do [ -e "$SHOT" ] && break; sleep 1; done  # (the full install hands over: the picture comes from Blendity-full)
             [ -e "$SHOT" ] || { echo "::error::the $type install made no picture"; exit 1; }
+            if [ "$type" = lite ]; then
+              mkdir installed-windows-lite
+              cp "$APP/Blendity.exe" installed-windows-lite/Blendity.exe
+              printf '%s  installed-windows-lite/Blendity.exe\n' "${digest%% *}" | sha256sum --check -
+            fi
             UNINS=$(ls "$APP"/unins*.exe | tail -1)
             "$UNINS" //VERYSILENT //SUPPRESSMSGBOXES
             # (the uninstaller runs on from %TEMP%: wait for it to remove itself too before the next install)
@@ -145,22 +154,34 @@ jobs:
           path: |
             dist/installers/*
             installed-windows-*.png
+            installed-windows-lite/Blendity.exe
 
   # The Live Link bridges as files to install (task 0278): built on every run and kept as this run's artifacts.
   # Attaching them to a release is the maintainer's decision (the release step publishes the installers only).
   bridges:
     needs: meta
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v4
-      - name: Unity's .meta files complete
-        run: python3 tools/unity_meta.py --check
-      - name: The five bridge packages
-        run: python3 tools/package_bridges.py --out dist/bridges
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Package the committed sources and verify both Unity formats and all ZIPs
+        shell: bash
+        run: bash packaging/check_bridges.sh
       - uses: actions/upload-artifact@v4
+        if: matrix.os == 'ubuntu-latest'
         with:
           name: bridges
-          path: dist/bridges/*
+          path: clean/dist/bridges/*
+          if-no-files-found: error
 
   # The two books (task 0386, ADR 0104): the reference list regenerated from the sources as they stand (so a release's
   # books carry every citation added since the committed PDFs), then both PDFs with lualatex + biber. The release step
@@ -257,6 +278,13 @@ jobs:
       BLENDITY_BUILD: ${{ needs.meta.outputs.tag }}
     steps:
       - uses: actions/checkout@v4
+      # Share this Apple Silicon runner with the bridge checks to avoid a second queue.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Package the committed sources and verify both Unity formats and all ZIPs
+        shell: bash
+        run: bash packaging/check_bridges.sh
       - name: Blender's libraries (cached by their pinned commits)
         uses: actions/cache@v4
         with:
@@ -302,7 +330,7 @@ jobs:
             installed-macos.png
 
   release:
-    needs: [meta, windows, linux, macos, books]
+    needs: [meta, windows, linux, macos, books, bridges]
     if: needs.meta.outputs.release == 'true'
     runs-on: ubuntu-latest
     permissions:

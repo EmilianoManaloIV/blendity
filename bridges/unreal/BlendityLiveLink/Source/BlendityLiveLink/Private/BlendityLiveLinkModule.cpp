@@ -47,7 +47,7 @@ public:
 		FTSTicker::GetCoreTicker().RemoveTicker(TickHandle);
 		if (FSlateApplication::IsInitialized())
 			FGlobalTabmanager::Get()->UnregisterNomadTabSpawner(TabName);
-		Client.Disconnect();
+		Client.Shutdown();
 		BlendityReleaseTexturedBase();
 	}
 
@@ -74,6 +74,20 @@ private:
 
 	TSharedRef<SDockTab> SpawnTab(const FSpawnTabArgs&)
 	{
+		TSharedRef<SVerticalBox> Buttons = SNew(SVerticalBox);
+		for (const auto& Entry : FBlendityLinkApplier::Actions())
+		{
+			Buttons->AddSlot().AutoHeight().Padding(6)
+			[
+				SNew(SButton).Text(FText::FromString(Entry.Key))
+				.IsEnabled_Lambda([this] { return Client.IsConnected(); })
+				.OnClicked_Lambda([this, Run = Entry.Value]
+				{
+					BakeStatus = FText::FromString(Client.RunAction(Run));
+					return FReply::Handled();
+				})
+			];
+		}
 		return SNew(SDockTab).TabRole(ETabRole::NomadTab)
 		[
 			SNew(SVerticalBox)
@@ -128,11 +142,12 @@ private:
 				.ToolTipText(LOCTEXT("BakeVolumesTip", "Save resolved Blendity volumes as reusable actors in the current level."))
 				.OnClicked_Lambda([this]
 				{
-					BakeStatus = FText::Format(LOCTEXT("BakeVolumesResult", "{0} volume groups baked or updated."), Client.BakeVolumes());
+					BakeStatus = FText::FromString(Client.BakeVolumes());
 					return FReply::Handled();
 				})
 			]
-			+ SVerticalBox::Slot().AutoHeight().Padding(6)[SNew(STextBlock).Text_Lambda([this] { return BakeStatus; })]
+			+ SVerticalBox::Slot().AutoHeight()[Buttons]
+			+ SVerticalBox::Slot().AutoHeight().Padding(6)[SNew(STextBlock).AutoWrapText(true).Text_Lambda([this] { return BakeStatus; })]
 			+ SVerticalBox::Slot().AutoHeight().Padding(6)
 			[
 				SNew(SHorizontalBox)
@@ -155,7 +170,10 @@ private:
 
 	FReply Send(bool bSelectedOnly)
 	{
-		BlendityWriteSnapshot(bSelectedOnly, SendStatus);
+		if (FBlendityLinkApplier::EditorReady())
+			BlendityWriteSnapshot(bSelectedOnly, SendStatus);
+		else
+			SendStatus = TEXT("Stop Play and unlock the editor level before sending.");
 		UE_LOG(LogTemp, Display, TEXT("%s"), *SendStatus);
 		return FReply::Handled();
 	}

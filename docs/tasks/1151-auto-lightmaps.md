@@ -1,0 +1,3 @@
+# 1151 Automatic Unity lightmap override
+
+Owner wants an explicit toggle to let incoming Blendity bakes replace Unity assignments automatically. Default off, scoped to a saved scene in the local project. Explain scene-wide native lighting loss before opt-in. Only a validated incoming baked mesh or atlas can trigger replacement. Preserve guards for missing lights, invalid charts, unsupported pipelines, additive scenes, Play mode and active Unity bakes. Leave native assets on disk and do not auto-save. Turning off prevents future overrides without undoing an import. Exercise both settings, rebakes, and restart in the isolated test project. Never edit the original project or publish private captures. Update PR #555.

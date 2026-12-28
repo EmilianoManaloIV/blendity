@@ -5,15 +5,18 @@ import io
 import json
 from pathlib import Path
 import re
+import shutil
+from unittest.mock import patch
 import tarfile
 import tempfile
 import unittest
 import zipfile
 
 import package_bridges
+import unity_meta
 
 
-VERSION = "1.2.1"  # Bridge release, independent of the application VERSION.
+VERSION = "1.2.5"  # Bridge release, independent of the application VERSION.
 ROOT = Path(package_bridges.BRIDGES)
 BLENDER = ROOT / "blender/blendity_livelink"
 GODOT = ROOT / "godot/addons/blendity_livelink"
@@ -46,13 +49,8 @@ class BridgePackages(unittest.TestCase):
                 self.assertEqual(re.findall(r'\b' + symbol + r'\s*:?=\s*"([^"]+)"', src), [VERSION])
                 if symbol == "kBridgeVersion":
                     src = (protocol / "Private/BlendityLinkProtocol.cpp").read_text("utf-8")
-                hello, = (line for line in src.replace('\\', '').splitlines() if '"bridge":' in line)
-                self.assertRegex(hello, r'"bridge":\s*(?:""\s*\+\s*)?' + symbol + r'\b')
-                if symbol == "kBridgeVersion":
-                    self.assertNotIn('"caps"', hello)
-                else:
-                    caps = '["skins","lightmaps"]' if symbol == "BridgeVersion" else '["skins"]'
-                    self.assertIn('"caps":' + caps, hello.replace(" ", ""))
+                # Capabilities are negotiated independently of the package version.
+                self.assertRegex(src.replace("\\", ""), r'"bridge":\s*(?:""\s*\+\s*)?' + symbol + r'\b')
 
     def unity_assets(self):
         entries = {}
@@ -62,6 +60,7 @@ class BridgePackages(unittest.TestCase):
                 continue
             meta = Path(str(path) + ".meta").read_bytes()
             guid, = re.findall(r"^guid: ([0-9a-f]{32})\s*$", meta.decode(), re.M)
+            self.assertEqual(guid, unity_meta.guid(rel))
             self.assertNotIn(guid, entries, rel)
             entries[guid] = None
             entries[guid + "/asset.meta"] = meta
@@ -80,7 +79,8 @@ class BridgePackages(unittest.TestCase):
             f"com.blendity.livelink-{VERSION}.tgz": sources(UNITY, "package/"),
             f"BlendityLiveLink-{VERSION}.unitypackage": self.unity_assets(),
         }
-        with tempfile.TemporaryDirectory() as out:
+        with tempfile.TemporaryDirectory() as temp:
+            out = Path(temp) / "caf\u00e9"
             with contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(package_bridges.main(["--out", out]), 0)
             self.assertCountEqual((p.name for p in Path(out).iterdir()), expected.keys())
@@ -102,6 +102,50 @@ class BridgePackages(unittest.TestCase):
                                 else:
                                     self.assertTrue(item.isfile(), item.name)
                                     self.assertEqual(archive.extractfile(item).read(), data, item.name)
+
+            first = sources(out)
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(package_bridges.main(["--out", out]), 0)
+            self.assertEqual(first, sources(out))
+            with patch.object(package_bridges, "FIXTURE", out / "absent"), self.assertRaises(FileNotFoundError):
+                package_bridges.main(["--out", out])
+            self.assertEqual(first, sources(out))
+
+    def test_joined_inventory(self):
+        # Omit whole modules as well as companions. A source/archive byte
+        # comparison alone would accept both sides missing the same module.
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / "bridges"
+            for folder in (UNITY, GODOT, BLENDER, UNREAL):
+                shutil.copytree(folder, root / folder.relative_to(ROOT))
+            absent = (UNITY / "Editor/Photometry.cs.meta", GODOT / "link_skin_follow.gd.uid",
+                      GODOT / "capture.gd", GODOT / "capture.gd.uid", BLENDER / "compare_capture.py",
+                      UNREAL / "Source/BlendityLiveLink/Private/LinkRender.cpp")
+            for path in absent:
+                (root / path.relative_to(ROOT)).unlink(missing_ok=True)
+            with self.assertRaises(SystemExit) as rejected:
+                package_bridges.validate(root, unity_meta, True)
+            for path in absent:
+                if path.name != "capture.gd.uid":
+                    self.assertIn(path.name, str(rejected.exception))
+
+    def test_bad_sources(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / "bridges"
+            for folder in ("unity/com.blendity.livelink", "godot/addons", "blender/blendity_livelink",
+                           "unreal/BlendityLiveLink"):
+                shutil.copytree(Path(package_bridges.BRIDGES) / folder, root / folder)
+            godot = root / "godot/addons/blendity_livelink"
+            for path in (godot / "plugin.cfg", godot / "link_client.gd",
+                         root / "unity/com.blendity.livelink/Runtime.meta",
+                         root / "blender/blendity_livelink/__init__.py",
+                         root / "unreal/BlendityLiveLink/Source/BlendityVolumes/BlendityVolumes.Build.cs"):
+                with self.subTest(path=path):
+                    data = path.read_bytes()
+                    path.unlink()
+                    with self.assertRaises(SystemExit):
+                        package_bridges.validate(root, unity_meta, False)
+                    path.write_bytes(data)
 
 
 if __name__ == "__main__":

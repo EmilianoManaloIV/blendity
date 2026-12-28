@@ -72,6 +72,13 @@
 #include "paint_automask.h"  // (task 0525: what Weight Paint and Vertex Paint share)
 #include "ui.h"
 #include "livelink.h"
+#include "ll125/ll125_workspace.h"
+#if __has_include("ll125/ll125_compare_ui.h")
+#include "ll125/ll125_compare_ui.h"
+#endif
+#if __has_include("ll125/ll125_bake_ui.h")
+#include "ll125/ll125_bake_ui.h"
+#endif
 #include "../scene/partfield.h"
 #include "../image/edit_doc.h"
 
@@ -1480,6 +1487,7 @@ class Editor {
     return n ? n->rect : Recti{0, 0, 0, 0};
   }
   /* Live Link (task 0172): start on a port (0: any free one), stop; the link for tests. */
+  bool capture_mansion(const std::string &directory);  // headless app only (1366)
   bool livelink_start(int port);
   void livelink_stop();
   livelink::Link *livelink_for_test() { return livelink_.get(); }
@@ -2914,7 +2922,7 @@ class Editor {
   uint64_t camera_render_hash(const GameObject *owner, Camera *cam, uint64_t scene_hash);
   void draw_camera_preview(const Recti &view);  // Unity's Camera Preview inset
   void step_final_render();
-  void save_render(const std::string &to = "");
+  void save_render(const std::string &to = "", std::string *reference_digest = nullptr);
   uint64_t scene_render_hash(bool memo = true);
   uint64_t scene_render_hash_walk(bool memo);  // (round 435: every object, every time - what the kept hash is checked against)
   uint64_t scene_hash_tail();                  // (the environment and the editor's generations: cheap, read every call)
@@ -3869,6 +3877,7 @@ class Editor {
   /* Object > Bake Textures (task 0036): the active object's look baked into Assets/Textures/Baked, its mesh on the
    * baked UVs and a "<Object> Baked" material on every slot; one undo step. False when nothing was baked. */
   bool bake_object_textures(int size, bool keep_uvs = false);
+  bool start_texture_bake(GameObject *g, int size, bool keep_uvs);
   /* The Textures window (task 0028, texture_window.cpp). */
   void draw_textures_window(const Recti &r);
   /* The Rigging window (task 0052, rigging_window.cpp). */
@@ -5557,8 +5566,26 @@ class Editor {
 
   /* ---- Live Link (task 0172) ---- */
   std::unique_ptr<livelink::Link> livelink_;
+  ll125::Workspace livelink_workspace_;
+  bool livelink_scroll_peer_ = false;
+  bool livelink_panel_drawn_ = false;
+  uint64_t livelink_connections_ = 0;
+  std::vector<std::string> livelink_names_;
+  void clear_livelink_session_ui();
+  net::Server::Stats refresh_livelink_clients();
+  void draw_livelink_workspace(ui::Layout &lay, int scroll_origin);
+#if __has_include("ll125/ll125_compare_ui.h")
+  ll125::CompareWorkspace comparison_;
+  uint64_t comparison_scene_ = 0;
+  std::string comparison_project_;
+  void refresh_comparison_scope();
+#endif
+#if __has_include("ll125/ll125_bake_ui.h")
+  ll125::BakeUiState livelink_bake_ui_;
+#endif
   int livelink_content_h_ = 0;
   int livelink_port_ = livelink::kDefaultPort;
+  int livelink_requested_port_ = livelink::kDefaultPort;
   std::string livelink_error_;
   std::string livelink_note_;        // (a fallback port said in the window)
   bool livelink_autostart_ = true;   // (task 0274: Live Link starts with Blendity unless turned off)
@@ -7190,6 +7217,8 @@ class Editor {
   struct TexBakeJob {
     uint64_t notice_id = 0;
     uint64_t obj = 0, mesh_uid = 0, version = 0, deform_version = 0;
+    uint64_t section = 0;
+    std::vector<std::pair<uint64_t, uint64_t>> remaining;
     std::shared_ptr<Mesh> input;
     Mat4 model;
     std::vector<MaterialPtr> materials;
@@ -7483,7 +7512,11 @@ class Editor {
    * copy), the materials copied and resolved, the lights, the world, the shadow map and the realtime lightmaps copied -
    * and points at the lightmaps, the probes and the GI grid, which the main thread leaves alone while a job holds them
    * (render_job_holds_lighting / _gi). The worker publishes its picture, status and stats under `mutex`. ---- */
+  std::string mansion_reference_id_;
+  uint64_t reference_serial_ = 0;
+  std::string completed_reference_;
   struct RenderJob {
+    std::string reference_snapshot;
     std::vector<DrawItem> items;
     std::vector<SplatDraw> splats;  // (round 532: the point clouds, their arrays held - drawn by the worker's rasterizer)
     std::vector<std::shared_ptr<const Mesh>> meshes;
@@ -7557,6 +7590,8 @@ class Editor {
   float render_progress();  // negative when the job has no measurable fraction
   uint64_t render_img_serial_ = 0;  // (the published picture render_img_ holds)
   int render_shadow_res_ = 0;        // (the last F12's shadow map resolution; a test's)
+  void snapshot_reference(RenderJob &job, const GameObject &owner, const Camera &camera);
+  std::string completed_reference(const RenderJob &job) const;
   std::unique_ptr<RenderJob> render_snapshot(bool preview, bool traced, int w, int h, const Mat4 &v, const Mat4 &p, Vec3 eye, GameObject *owner, Camera *cam);
   void render_job_start(std::unique_ptr<RenderJob> job);
   void render_job_poll();    // (each frame: the worker's picture and status taken; its end landed)

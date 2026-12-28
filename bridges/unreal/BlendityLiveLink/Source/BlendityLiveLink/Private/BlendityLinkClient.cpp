@@ -60,8 +60,33 @@ void FBlendityLinkClient::Disconnect(const FString& Why)
 	}
 	Socket = nullptr;
 	bPending = false;
-	if (Applier) Applier->ClearVolumePreviews();
+	bResume = false;
+	bRetirePending = Applier.IsValid();
+	if (bRetirePending && FBlendityLinkApplier::EditorReady()) RetireSession();
+	Stream = {};
 	Status = Why;
+}
+
+void FBlendityLinkClient::RetireSession()
+{
+	bRetirePending = false;
+	Applier->ResetFeatures();
+	Applier->Session = {};
+	Applier->ClearVolumePreviews();
+}
+
+void FBlendityLinkClient::Shutdown()
+{
+	Disconnect();
+	if (Applier)
+	{
+		if (FBlendityLinkApplier::EditorReady())
+			Applier->ClearPreviews();
+		else
+			Applier->World.Reset();  // destructor must not edit a locked, playing or tearing-down world
+	}
+	Applier.Reset();
+	bRetirePending = false;
 }
 
 void FBlendityLinkClient::Hold()
@@ -91,15 +116,15 @@ void FBlendityLinkClient::FinishConnect()
 	if (State == SCS_Connected)
 	{
 		bPending = false;
-		const std::string Hello = blendity_link::hello(TCHAR_TO_UTF8(*(TEXT("Unreal ") + FEngineVersion::Current().ToString(EVersionComponent::Patch))));
+		Applier = MakeUnique<FBlendityLinkApplier>(GEditor->GetEditorWorldContext().World());
+		const std::string Hello = Applier->Hello(TCHAR_TO_UTF8(*(TEXT("Unreal ") + FEngineVersion::Current().ToString(EVersionComponent::Patch))));
 		int32 Sent = 0;
-		if (!Socket->Send((const uint8*)Hello.data(), (int32)Hello.size(), Sent) || Sent != (int32)Hello.size())
+		if (Hello.empty() || !Socket->Send((const uint8*)Hello.data(), (int32)Hello.size(), Sent) || Sent != (int32)Hello.size())
 		{
 			Disconnect(TEXT("Blendity could not send the receiver capabilities"));
 			return;
 		}
 		Stream = blendity_link::Stream();
-		Applier = MakeUnique<FBlendityLinkApplier>(GEditor ? GEditor->GetEditorWorldContext().World() : nullptr);
 		Messages = 0;
 		bHeld = false;
 		Status = PendingScene.IsEmpty() ? FString::Printf(TEXT("Connected to 127.0.0.1:%d"), Port) : FString::Printf(TEXT("Connected to Blendity (%s)"), *PendingScene);
@@ -134,14 +159,47 @@ bool FBlendityLinkClient::ReadSome()
 	return true;
 }
 
+FString FBlendityLinkClient::BakeVolumes()
+{
+	FString Reason;
+	if (bResume || !IsConnected() || !Applier) return TEXT("Connect to Blendity first.");
+	if (!Applier->CanWrite(Reason)) return Reason;
+	return FString::Printf(TEXT("%d volume groups baked or updated."), Applier->BakeVolumes());
+}
+
+FString FBlendityLinkClient::RunAction(FBlendityLinkApplier::FRun Run)
+{
+	FString Result;
+	if (!Run || bResume || !IsConnected() || !Applier) return TEXT("Connect to Blendity first.");
+	if (!Applier->CanWrite(Result)) return Result;
+	const bool bOk = Run(*Applier, Result);
+	if (!bOk) return TEXT("Action refused. ") + Result;
+	return Result.IsEmpty() ? FString(TEXT("Action completed.")) : Result;
+}
+
 void FBlendityLinkClient::Tick()
 {
-	if (IsConnected() && Applier && GEditor && !Applier->IsForWorld(GEditor->GetEditorWorldContext().World()))
+	// Do not mutate the level during PIE, a save, or a lock. Discard accumulated
+	// deltas on resume and request a fresh snapshot, even for a manual connection.
+	if (!FBlendityLinkApplier::EditorReady())
+	{
+		bResume = Socket != nullptr;
+		Status = TEXT("Waiting for an unlocked editor level outside Play and save.");
+		return;
+	}
+	if (bRetirePending) RetireSession();
+	if (Applier && !Applier->IsCurrent())
+	{
+		Applier->ClearPreviews();
+		Applier.Reset();
+		bResume = Socket != nullptr;
+	}
+	if (bResume)
 	{
 		ConnectTo(Port, PendingScene);
 		return;
 	}
-	if (Applier)
+	if (IsConnected() && Applier)
 		Applier->Settle();  // (round 318: collision back on a mesh that stopped deforming)
 	if (!Socket)
 	{
@@ -158,23 +216,46 @@ void FBlendityLinkClient::Tick()
 		FinishConnect();
 		return;
 	}
+	if (!Applier->Outbound.empty())
+	{
+		int32 Count = 0;
+		const int32 Remaining = static_cast<int32>(Applier->Outbound.size()) - Applier->SentBytes;
+		const uint8* Data = reinterpret_cast<const uint8*>(Applier->Outbound.data());
+		if (!Socket->Send(Data + Applier->SentBytes, Remaining, Count))
+		{
+			Disconnect(TEXT("Edit transmission interrupted. Check the sender before retrying."));
+			return;
+		}
+		Applier->SentBytes += Count;
+		if (Count == Remaining)
+		{
+			Applier->Outbound.clear();
+			Applier->SentBytes = 0;
+		}
+	}
 	const double Start = FPlatformTime::Seconds();
 	blendity_link::Message M;
-	while (Socket && FPlatformTime::Seconds() - Start < BudgetSeconds)
+	// Apply backpressure rather than dropping receipts or growing the return queue.
+	while (Socket && Applier->Outbound.size() < 65536 && FPlatformTime::Seconds() - Start < BudgetSeconds)
 	{
 		if (Stream.next(M))
 		{
+			if (M.type == "ll125" && Applier->SentBytes)
+			{
+				Disconnect(TEXT("Session changed during an edit. Reconnect to resync."));
+				return;
+			}
 			Applier->Apply(M);
 			Messages++;
 			continue;
 		}
 		if (Stream.framing_error())
 		{
-			Disconnect(TEXT("Invalid volume attachment. Reconnect to resync."));
+			Disconnect(TEXT("Invalid Live Link frame. Reconnect to resync."));
 			return;
 		}
 		if (!ReadSome())
 			break;
 	}
-	Applier->Flush();
+	if (IsConnected() && Applier) Applier->Flush();
 }

@@ -2223,6 +2223,12 @@ static void tests_round987_surfaces() {
       blockout_snapshot(*bo,pieces,settings,&notes);
       return blockout_snapshot_hash(pieces,settings,&notes);
     };
+    const auto shared = snapshot();
+    owner->class_scale[kClassSolid] = 3;
+    CHECK(snapshot() != shared);
+    CHECK(notes.surface.class_scale[kClassSolid] == 3);
+    owner->class_scale[kClassSolid] = 0;
+    CHECK(snapshot() == shared);
     auto prior = snapshot();
     CHECK(a->set_face_surface(3,"Tile.mat",0.5f));
     auto assigned = snapshot();

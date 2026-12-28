@@ -17829,6 +17829,161 @@ static void tests_interchange_0867() {
   });
 }
 
+/* Round 1322: decode the writer's unsigned 32-bit primitive index accessor. */
+static std::vector<uint32_t> r1322_glb_indices(const std::string &glb, const Json &json, const Json &primitive) {
+  const Json &acc = json["accessors"][(size_t)primitive["indices"].integer()];
+  const Json &view = json["bufferViews"][(size_t)acc["bufferView"].integer()];
+  if (glb.size() < 28 || acc["componentType"].integer() != 5125 || acc["type"].str != "SCALAR") return {};
+  uint32_t json_size = 0;
+  std::memcpy(&json_size, glb.data() + 12, sizeof(json_size));
+  const size_t start = 28 + size_t(json_size) + size_t(view["byteOffset"].integer(0)) + size_t(acc["byteOffset"].integer(0));
+  const size_t count = size_t(acc["count"].integer());
+  if (start > glb.size() || count > (glb.size() - start) / sizeof(uint32_t)) return {};
+  std::vector<uint32_t> out(count);
+  std::memcpy(out.data(), glb.data() + start, count * sizeof(uint32_t));
+  return out;
+}
+
+static std::vector<float> r1322_glb_attribute(const std::string &glb, const Json &json, const Json &primitive,
+                                            const char *name, size_t components) {
+  const Json &acc = primitive["attributes"][name];
+  if (acc.type != Json::Num) return {};
+  const auto values = r351_glb_floats(glb, json, (size_t)acc.integer());
+  std::vector<float> out;
+  for (uint32_t index : r1322_glb_indices(glb, json, primitive)) {
+    const size_t start = size_t(index) * components;
+    if (start + components > values.size()) return {};
+    out.insert(out.end(), values.begin() + start, values.begin() + start + components);
+  }
+  return out;
+}
+
+static Mesh r1322_link_mesh() {
+  Mesh mesh;
+  mesh.name = "Lightmapped panels";
+  mesh.positions = {{1, 0, 2}, {3, 0, 2}, {3, 2, 2}, {1, 2, 2}, {2, -2, 2},
+                    {6, 0, 2}, {9, 0, 2}, {9, 3, 2}, {7, 1, 2}, {6, 3, 2},
+                    {1, 4, 2}, {4, 4, 2}, {3, 6, 2}};
+  mesh.add_face({0, 1, 2, 3});  // Equal diagonals expose retessellation after mirroring.
+  mesh.add_face({10, 11, 12});
+  mesh.add_face({5, 6, 7, 8, 9});  // A reflex corner changes which ears can be clipped.
+  mesh.add_face({1, 0, 4});  // Shares an edge with the quad on the same material.
+  mesh.add_face({3, 2, 10});
+  mesh.set_face_hidden(4, true);  // Hidden faces have no baked triangles, including in slot 0.
+  mesh.face_material = {5, 0, 5, 5, 0};
+  for (uint32_t vert : mesh.corner_verts) mesh.uvs.emplace_back(float(vert) / 32.0f, float(vert + 1) / 32.0f);
+  mesh.uvs[mesh.face_offsets[3]].x += 0.5f;  // A primary UV seam at source vertex 1.
+  return mesh;
+}
+
+static std::string r1322_link_glb(const Mesh &mesh, bool link, const std::vector<Vec2> *chart) {
+  ExportItem item;
+  item.mesh = &mesh;
+  item.world = Mat4::identity();
+  item.baked_uv = chart;
+  ExportOptions options = export_defaults((int)ExportFormat::GLB);
+  options.materials = options.skins = options.shape_keys = false;
+  options.vertex_ids = link;
+  return export_gltf({item}, options, true, "", nullptr);
+}
+
+static std::vector<Vec2> r1322_bake_chart(const Mesh &mesh, bool seam) {
+  const auto &bake = mesh.render_mesh();
+  std::vector<Vec2> chart;
+  for (size_t i = 0; i < bake.tri_corner.size(); ++i) {
+    const uint32_t vert = mesh.corner_verts[bake.tri_corner[i]];
+    const float chart_offset = seam && bake.tri_face[i / 3] == 3 ? 0.5f : 0.0f;
+    chart.emplace_back(chart_offset + float(vert) / 32.0f, float(vert + 2) / 32.0f);
+  }
+  return chart;
+}
+
+static void tests_round1322() {
+  test("1322: ordinary and reusable Live Link meshes match the baked triangles in each material slot", [] {
+    Mesh mesh = r1322_link_mesh();
+    const auto &bake = mesh.render_mesh();
+    const auto chart = r1322_bake_chart(mesh, false);
+    const std::string linked = r1322_link_glb(mesh, true, nullptr);
+    const std::string supplemental = r1322_link_glb(mesh, true, &chart);
+    const Json linked_json = r351_glb_json(linked), supplemental_json = r351_glb_json(supplemental);
+    const Json &linked_prims = linked_json["meshes"][0]["primitives"];
+    const Json &supplemental_prims = supplemental_json["meshes"][0]["primitives"];
+    CHECK(linked_prims.size() == 2 && supplemental_prims.size() == 2);
+    CHECK(bake.tri_face == std::vector<uint32_t>({0, 0, 1, 2, 2, 2, 3}));
+    for (size_t p = 0; p < 2; ++p) {
+      const int slot = p == 0 ? 0 : 5;
+      const Json &base = linked_prims[p], &baked = supplemental_prims[p];
+      CHECK(base["extras"]["slot"].integer() == slot && baked["extras"]["slot"].integer() == slot);
+      const auto indices = r1322_glb_indices(linked, linked_json, base);
+      CHECK(indices.size() == (p == 0 ? 3 : 18));
+      CHECK(indices == r1322_glb_indices(supplemental, supplemental_json, baked));
+      std::vector<float> ids, positions, primary, secondary;
+      for (size_t t = 0; t < bake.tri_face.size(); ++t) {
+        if (mesh.material_of(bake.tri_face[t]) != slot) continue;
+        for (size_t k : {0u, 2u, 1u}) {
+          const size_t i = 3 * t + k;
+          const uint32_t corner = bake.tri_corner[i], vert = mesh.corner_verts[corner];
+          const Vec3 pos = mesh.positions[vert];
+          ids.push_back(float(vert));
+          positions.insert(positions.end(), {-pos.x, pos.y, pos.z});
+          primary.insert(primary.end(), {mesh.uvs[corner].x, 1.0f - mesh.uvs[corner].y});
+          secondary.insert(secondary.end(), {chart[i].x, 1.0f - chart[i].y});
+        }
+      }
+      CHECK(r1322_glb_attribute(linked, linked_json, base, "_VERT", 1) == ids);
+      CHECK(r1322_glb_attribute(supplemental, supplemental_json, baked, "_VERT", 1) == ids);
+      CHECK(r1322_glb_attribute(linked, linked_json, base, "POSITION", 3) == positions);
+      CHECK(r1322_glb_attribute(supplemental, supplemental_json, baked, "POSITION", 3) == positions);
+      CHECK(r1322_glb_attribute(linked, linked_json, base, "TEXCOORD_0", 2) == primary);
+      CHECK(r1322_glb_attribute(supplemental, supplemental_json, baked, "TEXCOORD_0", 2) == primary);
+      CHECK(base["attributes"]["TEXCOORD_1"].type != Json::Num);
+      CHECK(r1322_glb_attribute(supplemental, supplemental_json, baked, "TEXCOORD_1", 2) == secondary);
+    }
+  });
+
+  test("1322: a lightmap seam preserves source vertex IDs and primary UVs", [] {
+    Mesh mesh = r1322_link_mesh();
+    const auto chart = r1322_bake_chart(mesh, true);
+    const std::string linked = r1322_link_glb(mesh, true, nullptr);
+    const std::string supplemental = r1322_link_glb(mesh, true, &chart);
+    const Json linked_json = r351_glb_json(linked), supplemental_json = r351_glb_json(supplemental);
+    const Json &base = linked_json["meshes"][0]["primitives"][1];
+    const Json &baked = supplemental_json["meshes"][0]["primitives"][1];
+    const auto base_indices = r1322_glb_indices(linked, linked_json, base);
+    const auto chart_indices = r1322_glb_indices(supplemental, supplemental_json, baked);
+    const auto ids = r1322_glb_attribute(supplemental, supplemental_json, baked, "_VERT", 1);
+    const auto primary = r1322_glb_attribute(supplemental, supplemental_json, baked, "TEXCOORD_0", 2);
+    const auto secondary = r1322_glb_attribute(supplemental, supplemental_json, baked, "TEXCOORD_1", 2);
+    CHECK(ids == r1322_glb_attribute(linked, linked_json, base, "_VERT", 1));
+    CHECK(primary == r1322_glb_attribute(linked, linked_json, base, "TEXCOORD_0", 2));
+    CHECK(base_indices.size() == 18 && chart_indices.size() == 18 && ids.size() == 18);
+    CHECK(primary.size() == 36 && secondary.size() == 36);
+    if (base_indices.size() != 18 || chart_indices.size() != 18 || ids.size() != 18 ||
+        primary.size() != 36 || secondary.size() != 36) return;
+    // Source vertex 0 starts the quad's first triangle and ends the attached triangle.
+    CHECK(ids.front() == 0.0f && ids.back() == 0.0f);
+    CHECK(base_indices.front() == base_indices.back());
+    CHECK(chart_indices.front() != chart_indices.back());
+    CHECK(primary[0] == primary[34] && primary[1] == primary[35]);
+    CHECK(secondary[0] == 0.0f && secondary[34] == 0.5f);
+    CHECK(secondary[1] == 1.0f - 2.0f / 32.0f && secondary[1] == secondary[35]);
+  });
+
+  test("1322: ordinary GLB file export keeps its diagonal on a square", [] {
+    Mesh mesh = r1322_link_mesh();
+    const std::string glb = r1322_link_glb(mesh, false, nullptr);
+    const Json json = r351_glb_json(glb);
+    const Json &primitive = json["meshes"][0]["primitives"][1];
+    CHECK(primitive["extras"]["slot"].integer() == 5);
+    CHECK(primitive["attributes"]["_VERT"].type != Json::Num);
+    const auto positions = r1322_glb_attribute(glb, json, primitive, "POSITION", 3);
+    // An ordinary file tessellates after reversing the face, choosing the 3-1 diagonal.
+    const std::vector<float> square = {-1, 2, 2, -3, 2, 2, -3, 0, 2,
+                                       -1, 2, 2, -3, 0, 2, -1, 0, 2};
+    CHECK(positions.size() == 54 && std::equal(square.begin(), square.end(), positions.begin()));
+  });
+}
+
 #include "asset_recovery_0996.h"
 
 void run_assets_tests() {
@@ -18115,4 +18270,5 @@ void run_assets_tests() {
     CHECK(import_model(path, result));
     CHECK(result.nodes.size() == 1 && result.nodes[0].mesh && result.nodes[0].mesh->face_count() == 1 && result.nodes[0].mesh->has_uvs());
   });
+  tests_round1322();
 }

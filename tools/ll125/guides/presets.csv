@@ -1,0 +1,12 @@
+destination,profile,route,fallback
+Unity,Built-in,imported,live
+Unity,URP,imported,live
+Unity,HDRP,native,live
+Unreal,Lumen,live,preview
+Unreal,Static lighting,native,live
+Unreal,Path tracing,live,preview
+Godot,Forward+,native,live
+Godot,Mobile,live,preview
+Godot,Compatibility,live,preview
+Blender,EEVEE,live,preview
+Blender,Cycles,native,live

@@ -38,18 +38,18 @@ def meta_text(rel, is_dir):
     return head + IMPORTERS.get(os.path.splitext(rel)[1].lower(), "DefaultImporter:\n" + TAIL)
 
 
-def wanted():
+def wanted(package=PACKAGE):
     out = {}
-    for root, dirs, files in os.walk(PACKAGE):
+    for root, dirs, files in os.walk(package):
         dirs[:] = sorted(d for d in dirs if not d.startswith("."))
         for d in dirs:
-            rel = os.path.relpath(os.path.join(root, d), PACKAGE)
-            out[os.path.join(PACKAGE, rel + ".meta")] = meta_text(rel, True)
+            rel = os.path.relpath(os.path.join(root, d), package)
+            out[os.path.join(package, rel + ".meta")] = meta_text(rel, True)
         for f in sorted(files):
             if f.endswith(".meta") or f.startswith("."):
                 continue
-            rel = os.path.relpath(os.path.join(root, f), PACKAGE)
-            out[os.path.join(PACKAGE, rel + ".meta")] = meta_text(rel, False)
+            rel = os.path.relpath(os.path.join(root, f), package)
+            out[os.path.join(package, rel + ".meta")] = meta_text(rel, False)
     return out
 
 

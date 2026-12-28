@@ -297,6 +297,9 @@ static const TestGroup kTestGroups[] = {
 #define VG124_TEST(id) {"vg124_" #id, [] { extern void run_vg124_##id##_tests(); run_vg124_##id##_tests(); }},
 #include "vg124_groups.inc"
 #undef VG124_TEST
+#define LL125_TEST(id) {"ll125_" #id, [] { extern void run_ll125_##id##_tests(); run_ll125_##id##_tests(); }},
+#include "ll125_groups.inc"
+#undef LL125_TEST
 };
 
 int ac123_group_count(const char *name) {

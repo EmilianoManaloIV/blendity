@@ -3,6 +3,7 @@
 // to the scene, and which drawn objects get theirs (Unity: the Lighting window's Generate Lighting,
 // Lighting Data Asset, "Lighting out of date").
 #include "editor.h"
+#include "ll125/ll125_dirty.h"
 
 #include "../core/core.h"
 #include "../core/jobs.h"
@@ -70,7 +71,7 @@ static uint64_t world_paint_hash(const TextureLayerList &layers, int size, uint6
  * the Baked and Mixed lights, the world and the lighting settings. Different from the bake's = out of date. */
 uint64_t Editor::lightmap_scene_key(bool probe_capture) {
   const LightBakeKeys bake_keys(*scene_);
-  bool directional_sun = false;
+  const GameObject *directional_sun = nullptr;
   uint64_t h = kFnvBasisLegacy;  // (saved with every bake: a new value would mark them all out of date)
   auto mix = [&](uint64_t v) { h = hash_mix(h, v); };
   auto mixf = [&](const float *p, size_t n) {
@@ -82,11 +83,33 @@ uint64_t Editor::lightmap_scene_key(bool probe_capture) {
   if (probe_capture) {
     mix(material_textures_generation());
     mix(unity_lights_gamma());
-    for (const auto &cloud : scene_splat_views(*scene_)) {
-      mix(cloud.uid);
-      mix(cloud.key);
-      mixf(cloud.model.m, 16);
+  }
+  // Splats emit and occlude in the full bake too.
+  const auto clouds = scene_splat_views(*scene_);
+  for (const auto &cloud : clouds) {
+    // Runtime UIDs change on reopen. Cache by UID/version, persist only the content hash.
+    struct Digest {
+      uint64_t version, hash;
+    };
+    static thread_local std::unordered_map<uint64_t, Digest> cache;
+    if (cache.size() > 256 + 2 * clouds.size()) cache.clear();
+    auto entry = cache.try_emplace(cloud.uid, Digest{});
+    Digest &d = entry.first->second;
+    if (entry.second || d.version != cloud.key) {
+      d.version = cloud.key;
+      d.hash = hash_mix(kFnvBasis, cloud.count);
+      auto append = [&](const auto *data, size_t count) {
+        if (data) d.hash = mix_bytes(d.hash, data, sizeof(*data) * count);
+      };
+      append(cloud.position, cloud.count);
+      append(cloud.color, cloud.count);
+      append(cloud.opacity, cloud.count);
+      append(cloud.scale, cloud.count);
+      append(cloud.rotation, cloud.count);
+      append(cloud.sh_rest, cloud.count * cloud.sh_rest_per_point);
     }
+    mix(d.hash);
+    mixf(cloud.model.m, 16);
   }
   // 0873: Preview and Generate must agree when an emitter changes its map, color space or UV mapping.
   std::unordered_map<std::string, uint64_t> sources;
@@ -157,7 +180,7 @@ uint64_t Editor::lightmap_scene_key(bool probe_capture) {
         }
     }
     if (auto *l = g.light()) {
-      if (l->enabled && l->type == 0) directional_sun = true;
+      if (l->enabled && l->type == 0) directional_sun = &g;
       if (!l->enabled || (!probe_capture && l->mode == 0)) return;
       mix(g.id);
       mix(hash_component(*l));
@@ -170,6 +193,11 @@ uint64_t Editor::lightmap_scene_key(bool probe_capture) {
   });
   // A saved bake must keep its historical key unless the new angles change its sky.
   auto &world = scene_->environment;
+  // update_environment follows the last active directional even in Realtime mode.
+  if (!probe_capture && world.mode == 1 && directional_sun && directional_sun->get<Light>()->mode == 0) {
+    const Vec3 sun = -normalize(directional_sun->world_rotation().rotate({0, 0, 1}));
+    mixf(&sun.x, 3);
+  }
   const bool use_angles = world.mode == 1 && !directional_sun && finite_bits(world.sun_elevation) && finite_bits(world.sun_rotation) &&
                           (world.sun_elevation != world.default_sun_elevation || world.sun_rotation != world.default_sun_rotation);
   mix(hash_reflect([&](Reflector &r) { world.reflect(r, use_angles); }));
@@ -247,7 +275,8 @@ bool Editor::lighting_out_of_date() {
     ProfileScope prof{prof_.ms_lighting_key, {}};
     prof_.lightmap_key_hashes++;
     ood_key_ = k;
-    ood_ = lighting_data_.scene_key != lightmap_scene_key() || wants_directions();
+    bake_key_ = lightmap_scene_key();
+    ood_ = !ll125::lighting_current(lighting_data_.scene_key, bake_key_) || wants_directions();
   }
   return ood_;
 }
@@ -316,6 +345,7 @@ void Editor::load_lighting_data() {
     const std::unique_ptr<LightingMove> m = std::move(lighting_move_);
     m->moved.wait();
   }
+  settle_since_ = 0;
   scene_ident_++;  // a new or opened scene: nothing published for the last one shows
   if (preview_running_) preview_baker_.cancel();
   preview_running_ = false;
@@ -644,7 +674,10 @@ void Editor::bake_start(uint64_t probe_only) {
   part(2);
   job->probe_only = probe_only;
   job->key = lightmap_scene_key(probe_only != 0);
-  if (!probe_only) bake_key_ = job->key;
+  if (!probe_only) {
+    settle_key_ = s.directional ? hash_mix(job->key, 1) : job->key;
+    settle_since_ = -1;  // suppress automatic retry after manual cancellation too
+  }
   job->probe_box_ok = probe_volume_box(job->probe_box);
   job->group_points = probe_group_points();  // (round 455, ADR 0119: hand-placed probes replace the grid)
   if (!job->group_points.empty() && job->probe_box_ok) Log::info("Generate Lighting: Light Probe Groups bake the probes; the Probe Volume component is ignored");
@@ -1022,6 +1055,14 @@ void Editor::bake_job_land(BakeJob &j) {
   } land_timer{*this, j, land_t};
   const bool cancelled = j.cancel.load();
   std::error_code ec;
+  // Recheck after the last upload before publishing any probes, maps or files.
+  if (!j.discard && j.scene_ident == scene_ident_ &&
+      (!ll125::lighting_current(j.key, lightmap_scene_key()) ||
+       (scene_->lighting.directional_mode != 0 && !j.settings.directional))) {
+    j.discard = true;
+    jobs_note_cancelled(kBakeJobKey);
+    bake_status_ = "Lighting changed during bake. Previous lighting kept.";
+  }
   if (j.discard || j.scene_ident != scene_ident_) {  // (Clear Baked Data, or another scene since: nothing of it lands - review 412)
     if (!j.saved_tmp.empty()) std::filesystem::remove_all(std::filesystem::u8path(j.saved_tmp), ec);
     baking_ = false;
@@ -1279,25 +1320,32 @@ void Editor::update_realtime_lightmaps() {
  * bake again. Until then realtime GI (if on) keeps the picture right. */
 void Editor::auto_generate_step() {
   const LightingSettings &ls = scene_->lighting;
-  if (!ls.auto_generate || !ls.baked_gi || baking_ || playing_ || lighting_data_.empty() || lighting_manual()) {
+  if (!ls.auto_generate || !ls.baked_gi || lighting_data_.empty() || lighting_manual() || lighting_from_unity_) {
     settle_since_ = 0;
+    return;
+  }
+  if (bake_job_ || baking_ || playing_ || unity_lighting_job_ || interacting()) {
+    if (settle_since_ > 0) settle_since_ = 0;
     return;
   }
   if (!lighting_out_of_date()) {
     settle_since_ = 0;
     return;
   }
-  const double now = clock_now();  // (the test clock when a test sets one: a slow build's frames no longer pass the second)
-  if (settle_since_ == 0 || ood_key_ != settle_key_) {  // still changing: wait for it to settle
-    settle_key_ = ood_key_;
-    settle_since_ = now;
-  }
-  if (now - settle_since_ >= 1.0) {
-    settle_since_ = 0;
+  // View changes and dynamic-only lights must neither restart the wait nor undo Cancel.
+  ll125::RebakeTimer timer{settle_key_, settle_since_};
+  // Directional mode affects the required output even though old non-directional
+  // scenes can reuse a directional bake with the same persisted key.
+  const uint64_t revision = ls.directional_mode ? hash_mix(bake_key_, 1) : bake_key_;
+  const bool ready = timer.poll(revision, clock_now());
+  settle_key_ = timer.revision;
+  settle_since_ = timer.deadline;
+  if (ready) {
     Log::info("Auto Generate: the lighting changed, baking again");
     bake_start();
   }
-  else ui_.next_wakeup = ui_.next_wakeup > 0 ? std::min(ui_.next_wakeup, settle_since_ + 1.0) : settle_since_ + 1.0;
+  else if (timer.deadline > 0)
+    ui_.next_wakeup = ui_.next_wakeup > 0 ? std::min(ui_.next_wakeup, timer.deadline) : timer.deadline;
 }
 
 /* Task 0020: Update Lighting. Realtime GI runs once - the grid, the RSM, the realtime lightmaps and the live

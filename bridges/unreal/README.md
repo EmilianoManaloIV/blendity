@@ -1,5 +1,7 @@
 # Blendity Live Link for Unreal
 
+[First sync, lighting presets, recovery and downgrade](../../docs/guides/live-link-125.md#unreal)
+
 An Unreal Engine 5.3+ editor plugin (C++) that keeps actors in the open level in step with the scene open in Blendity,
 as you work (task 0277; the protocol is [docs/LIVELINK.md](../../docs/LIVELINK.md)). One way: Blendity is the source.
 
@@ -10,6 +12,11 @@ or newer (Visual Studio Installer > Individual components > .NET Framework 4.8.1
 refuses paths over 260 characters (`-Package=C:\uebl\pkg` works).
 
 ## Install
+
+In Blendity, open **Window > Live Link > Preview Bridge Changes** and choose the destination
+to inspect versions and file changes before installing. To check the connection afterwards,
+enter `livelink peer unreal` in the Blendity console. Verify a lamp move in the destination.
+**Reconnect all** interrupts the other bridges too.
 
 The project must be a C++ project (a content-only one: Tools > New C++ Class once), so Unreal can build the plugin.
 

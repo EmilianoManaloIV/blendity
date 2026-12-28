@@ -124,6 +124,9 @@ struct PTSettings {
     int width = 0, height = 0;
     bool active() const { return width > 0 && height > 0 && (affine_uv || screen_door || tex.active()); }
   } retro;
+  // Headless CPU reference only. The editor admits one unfiltered pinhole sample.
+  bool centered_reference = false;
+  static constexpr uint32_t path_seed = 1u;
 };
 
 struct PTStats {

@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """The Live Link bridges as files to install (task 0278): one per program, from bridges/.
 
-    python tools/package_bridges.py [--out dist/bridges]
+    python tools/package_bridges.py [--out dist/bridges] [--joined]
+    --joined requires synchronized client reports and all Godot UIDs (release CI).
 
   blendity_livelink-<v>.zip                Blender 4.2+ extension (Edit > Preferences > Get Extensions > Install from Disk)
   com.blendity.livelink-<v>.tgz            Unity package (Package Manager > + > Add package from tarball)
@@ -16,11 +17,19 @@ bytes. Prints each file with its size and SHA-256.
 import gzip
 import hashlib
 import io
-import json
 import os
 import sys
 import tarfile
 import zipfile
+import tempfile
+from pathlib import Path
+
+if __package__:
+    from .ll125.packages.validate import validate
+    from . import unity_meta
+else:
+    from ll125.packages.validate import validate
+    import unity_meta
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, ".."))
@@ -109,9 +118,17 @@ def unitypackage(path, package_dir, into):
 
 def main(argv):
     out = os.path.abspath(argv[argv.index("--out") + 1]) if "--out" in argv else os.path.join(ROOT, "dist", "bridges")
+    version = validate(Path(BRIDGES), unity_meta, "--joined" in argv)
     os.makedirs(out, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=out) as stage:
+        made = build(stage, version)
+        for path in made:
+            os.replace(path, os.path.join(out, os.path.basename(path)))
+    return 0
+
+
+def build(out, version):
     unity_dir = os.path.join(BRIDGES, "unity", "com.blendity.livelink")
-    version = json.loads(read(os.path.join(unity_dir, "package.json")).decode("utf-8"))["version"]
     made = []
 
     blender_dir = os.path.join(BRIDGES, "blender", "blendity_livelink")
@@ -142,7 +159,7 @@ def main(argv):
     for path in made:
         data = read(path)
         print("%-44s %9d bytes  sha256 %s" % (os.path.basename(path), len(data), hashlib.sha256(data).hexdigest()))
-    return 0
+    return made
 
 
 if __name__ == "__main__":

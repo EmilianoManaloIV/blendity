@@ -20,6 +20,14 @@ namespace Blendity.LiveLink
         [TextArea(3, 12)]
         public string Filters = "[]";
 
+        [Tooltip("Skip future lighting and volume updates. Use Restore Scene Lighting to remove applied overrides.")]
+        public bool PreserveLocalLook;
+        [TextArea] public string ProfileStatus, WorldStatus;
+        [HideInInspector] public Behaviour LinkedVolume;
+        [HideInInspector] public ScriptableObject LinkedProfile;
+        [HideInInspector] public bool HasReflection;
+        [HideInInspector] public float ReflectionIntensity;
+
         [Header("The scene's own lighting, before Live Link's world")]
         public bool HasSceneLighting;
         public AmbientMode AmbientMode;
@@ -37,6 +45,8 @@ namespace Blendity.LiveLink
             if (HasSceneLighting)
                 return;
             HasSceneLighting = true;
+            HasReflection = true;
+            ReflectionIntensity = RenderSettings.reflectionIntensity;
             AmbientMode = RenderSettings.ambientMode;
             AmbientSky = RenderSettings.ambientSkyColor;
             AmbientEquator = RenderSettings.ambientEquatorColor;
@@ -52,9 +62,29 @@ namespace Blendity.LiveLink
             FogColor = RenderSettings.fogColor;
         }
 
+        public bool OwnsVolume()
+        {
+            if (!LinkedVolume || LinkedVolume.gameObject != gameObject || !LinkedProfile)
+                return false;
+            var instance = LinkedVolume.GetType().GetMethod("HasInstantiatedProfile", System.Type.EmptyTypes);
+            if (instance != null && (bool)instance.Invoke(LinkedVolume, null))
+                return false;
+            var field = LinkedVolume.GetType().GetField("sharedProfile");
+            return field != null && (Object)field.GetValue(LinkedVolume) == LinkedProfile;
+        }
+
         [ContextMenu("Restore Scene Lighting")]
         public void RestoreSceneLighting()
         {
+            if (gameObject.scene != UnityEngine.SceneManagement.SceneManager.GetActiveScene())
+            {
+                Debug.LogWarning("Activate the linked scene before restoring lighting.", this);
+                return;
+            }
+            PreserveLocalLook = true;
+            if (OwnsVolume())
+                LinkedVolume.enabled = false;
+            ProfileStatus = WorldStatus = "Local look preserved. Clear Preserve Local Look and resync to resume.";
             if (!HasSceneLighting)
                 return;
             RenderSettings.ambientMode = AmbientMode;
@@ -70,6 +100,9 @@ namespace Blendity.LiveLink
             RenderSettings.fogEndDistance = FogEnd;
             RenderSettings.fogDensity = FogDensity;
             RenderSettings.fogColor = FogColor;
+            if (HasReflection)
+                RenderSettings.reflectionIntensity = ReflectionIntensity;
+            HasReflection = false;
             HasSceneLighting = false;
         }
     }

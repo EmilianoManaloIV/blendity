@@ -89,11 +89,16 @@ const char *const kMaterialHelp[kBlockoutClasses] = {
 float safe_scale(float v) { return finite_bits(v) && v > 0.0f ? std::min(1000.0f, std::max(0.001f, v)) : 1.0f; }
 
 /* The materials of a Blockout, as its reflect and the baked record's show them. */
-void reflect_materials(Reflector &r, std::string *materials, int only_classes_mask) {
+void reflect_materials(Reflector &r, std::string *materials, int only_classes_mask, float *scales = nullptr) {
   for (int k = 0; k < kBlockoutClasses; k++) {
     if (!(only_classes_mask & (1 << k))) continue;
     r.asset(kMaterialFieldNames[k], materials[k], ".mat", "Material");
     r.help(kMaterialHelp[k]);
+    if (scales) {
+      const std::string name = std::string(kBlockoutClassNames[k]) + " Texture Scale";
+      r.field(name.c_str(), scales[k], 0.01f, 0.0f, 1000.0f);
+      r.help("Metres per tile for this material slot. Zero inherits Texture Scale. Piece and face overrides take priority.");
+    }
   }
 }
 
@@ -116,7 +121,7 @@ void Blockout::reflect(Reflector &r) {
   r.field("Texture Scale", texture_scale, 0.01f, 0.001f, 1000.0f);
   r.help("How many metres a texture tile covers on every face (each face is projected on its own plane - a turned wall and a ramp's slope too): a wall\n"
          "and a floor of different pieces show a texture at one size, its pattern runs on across pieces that meet in a plane, and it stays put when a piece moves.");
-  reflect_materials(r, material, (1 << kBlockoutClasses) - 1);
+  reflect_materials(r, material, (1 << kBlockoutClasses) - 1, class_scale);
   if (r.serializing()) r.field("Slots Set", slots_set);  // (the record that the renderer's materials follow the build, not for hand editing)
 }
 
@@ -127,7 +132,7 @@ void BlockoutBaked::reflect(Reflector &r) {
   r.enumeration("Blend Detail", blend_detail, kBlockoutBlendDetailNames, 3);
   r.field("Default Wall Thickness", default_wall, 0.01f, 0.0f, 100.0f);
   r.field("Texture Scale", texture_scale, 0.01f, 0.001f, 1000.0f);
-  reflect_materials(r, material, (1 << kBlockoutClasses) - 1);
+  reflect_materials(r, material, (1 << kBlockoutClasses) - 1, class_scale);
   if (!r.serializing()) return;  // (the records of the bake, not for hand editing)
   r.text("Baked Mesh", mesh_hash);
   r.text("Pieces Id", pieces_id);
@@ -1327,6 +1332,7 @@ void blockout_snapshot(const GameObject &blockout, std::vector<blockout::Piece> 
   settings = b ? b->settings() : blockout::Settings();
   if (notes && b) {
     notes->surface.scale = b->safe_texture_scale();
+    for (int k = 0; k < kBlockoutClasses; ++k) notes->surface.class_scale[k] = local_scale(b->class_scale[k]);
     for (int k = 0; k < kBlockoutClasses; k++)
       if (k != kClassLeaf) notes->surface.materials[k] = b->material[k];  // (the Leaf material is the leaf object's)
   }
@@ -1363,6 +1369,8 @@ uint64_t blockout_snapshot_hash(const std::vector<blockout::Piece> &pieces, cons
   if (notes) {  // (round 482: a material, the scale or a piece's offset changes the slots and the UVs: the mesh is built again)
     const BlockoutSurface &s = notes->surface;
     h = mix_float(h, s.scale);
+    for (int k = 0; k < kBlockoutClasses; ++k)
+      if (s.class_scale[k] > 0) h = mix_float(hash_mix(h, k), s.class_scale[k]);
     for (const std::string &m : s.materials) h = hash_mix(h, fnv1a(m.data(), m.size()));
     for (const BlockoutSurface::Piece &sp : s.pieces) {
       h = hash_mix(h, sp.id);
@@ -2164,7 +2172,7 @@ void transfer_field_boxes(Mesh &mesh, const blockout::Faces &faces, const std::v
     for (size_t f = s.range.first; f < s.range.first + s.range.count; ++f)
       if (faces.flat[f] && faces.piece[f] == pieces[s.range.piece].id) {
         const int cls = blockout_face_class(pieces[s.range.piece],faces.side[f]);
-        const bool keep_uv = override_scale(surface.pieces[s.range.piece],cls,faces.side[f]) <= 0;
+        const bool keep_uv = surface.class_scale[cls] <= 0 && override_scale(surface.pieces[s.range.piece],cls,faces.side[f]) <= 0;
         s.box.transfer(mesh, f, allow_color, keep_uv, points);
       }
 }
@@ -2216,6 +2224,7 @@ std::vector<std::string> blockout_finish_mesh(Mesh &mesh, const blockout::Faces 
           face_candidate[f] = (uint32_t)(first[at->second]+(size_t)(face-sp->face_surfaces.begin()));
         tile_scale = override_scale(*sp,cls,faces.side[f]);
       }
+      if (!(tile_scale > 0)) tile_scale = surface.class_scale[cls];
     }
     used[face_candidate[f]] = 1;
     project_face(mesh, f, tile_scale > 0 ? tile_scale : scale, sp);
@@ -2944,6 +2953,9 @@ void blockout_scale_apply(Scene &scene, const BlockoutScaleSet &set, const Mat4 
       if (fold)
         if (Blockout *b = g->get<Blockout>()) {  // (a texture tile keeps its size in the world; the Field Cell is left as it is: it only sets how fine the build is)
           const float u = std::cbrt(e.outer.x * e.outer.y * e.outer.z);
+          if (finite_bits(u) && u > 0)
+            for (float &v : b->class_scale)
+              if (v > 0) v = std::min(1000.0f, std::max(0.001f, v * u));
           if (finite_bits(u) && finite_bits(b->texture_scale) && std::fabs(u - 1.0f) > 1e-6f) b->texture_scale = std::min(1000.0f, std::max(0.001f, b->texture_scale * u));
         }
       continue;

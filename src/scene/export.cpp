@@ -277,6 +277,7 @@ struct Prepared {
   std::vector<Vec2> uv2;             // (round 353) per corner of `mesh`: the lightmap UVs, when asked for
   const std::vector<Vec2> *baked_uv = nullptr;
   const RenderMesh *baked = nullptr;
+  const Mesh *linked_source = nullptr;
   Mesh mesh;                  // output space and scale, winding reversed (its shape keys' offsets turned likewise)
   std::vector<Vec3> normals;  // per corner, output space
   std::vector<MaterialPtr> materials;
@@ -504,6 +505,9 @@ std::vector<Prepared> prepare(const std::vector<ExportItem> &items, const Export
         if (!m.has_uvs()) m.uvs.assign(m.corner_verts.size(), Vec2());
       }
     }
+    // Both Live Link mesh jobs and reusable assets carry source IDs. Tessellate
+    // before the handedness flip, which can change a tied diagonal or an ear.
+    if (o.vertex_ids && !open_shape && !o.triangulate && det > 0) p.linked_source = &src;
     if (o.lightmap_uvs && !it.outline) p.uv2 = lightmap_uvs(m, true, kLightmapRes, kLightmapPadding);  // (round 353: on the mesh as written, its corners)
     if (!p.uv2.empty() && !(o.uvs && m.has_uvs()))
       Log::info("Export: %s has no UVs - its lightmap UVs go as its first set (UV0), so its textures follow them", p.name.c_str());
@@ -2005,6 +2009,14 @@ std::string export_gltf(const std::vector<ExportItem> &items, const ExportOption
       else for (size_t r = 0; r < count; r++) {
         const size_t f = group ? (*group)[r] : r;
         if (!group && m.material_of(f) != slot) continue;
+        if (p.linked_source) {
+          if (p.linked_source->face_hidden(f)) continue;
+          meshops::triangulate_face_local(*p.linked_source, f, local);
+          const uint32_t last = m.face_offsets[f + 1] - 1;
+          for (size_t i = 0; i < local.size(); i += 3)
+            for (size_t k : {0u, 2u, 1u}) idx.push_back(sv.add(p, last - local[i + k], o.normals, uv));
+          continue;
+        }
         meshops::triangulate_face_local(m, f, local);
         for (uint32_t l : local) idx.push_back(sv.add(p, m.face_offsets[f] + l, o.normals, uv));
       }

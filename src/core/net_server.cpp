@@ -138,25 +138,6 @@ template<class Go> bool send_all(sock_t s, const std::string &data, Go go) {
   return true;
 }
 
-/* True when the peer has closed. What it sent is read on the way: the first line (up to 512 bytes, a bridge's hello -
- * task 0274) is kept in `first`, everything else dropped. */
-bool peer_closed(sock_t s, std::string &first, bool &first_done) {
-  char drain[4096];
-  for (int i = 0; i < 16; i++) {
-    const int r = wait_readable(s, 0);
-    if (r < 0) return true;
-    if (r == 0) return false;
-    const int n = (int)::recv(s, drain, sizeof(drain), 0);
-    if (n < 0 && would_block()) return false;
-    if (n <= 0) return true;
-    for (int k = 0; k < n && !first_done; k++) {
-      if (drain[k] == '\n' || first.size() >= 512) first_done = true;
-      else first += drain[k];
-    }
-  }
-  return false;
-}
-
 /* The line with ,"bin":N added before its closing brace when there is an attachment, its newline, the attachment. */
 std::shared_ptr<const std::string> frame(const std::string &line, const std::string &bin) {
   auto out = std::make_shared<std::string>();
@@ -187,19 +168,53 @@ struct Client {
   std::condition_variable cv;
   std::deque<Msg> q;
   size_t queued = 0;
-  /* Coalescing without a search: the queue's entries are numbered head, head + 1, ...; `where` holds the number a key
-   * was last queued at, and a keyed message replaces it only while it is still queued and after `barrier` (the
-   * number after the last message without a key). */
-  uint64_t head = 0, tail = 0, barrier = 0;
+  // Only queued keys after the last unkeyed barrier have sequence numbers here.
+  uint64_t head = 0, tail = 0;
   std::unordered_map<uint64_t, uint64_t> where;
   bool ready = false;  // (guarded by the server's mutex)
-  std::chrono::steady_clock::time_point poll_hello{};  // sender only
+  std::chrono::steady_clock::time_point next_read{};  // sender only
   std::string first;   // the client's first line, read by its thread (task 0274); `hello` holds it once whole
   bool first_done = false;
   std::string hello;   // (guarded by m)
+  bool returns = false, discard = false;
+  std::string partial;
+  std::vector<std::string> lines;
+  size_t inbound = 0;
+  Server::Stats stats;
   std::atomic<bool> alive{true};
   std::atomic<bool> done{false};
 };
+
+// Called with the client lock. Never reinterpret the suffix of a discarded
+// frame as a new message, even across a scene switch.
+bool accept_bytes(Client &c, const char *data, int n) {
+  for (int i = 0; i < n; ++i) {
+    const char ch = data[i];
+    if (!c.first_done) {
+      if (ch == '\n' || c.first.size() >= 512) {
+        c.hello = c.first;
+        c.first_done = true;
+        c.discard = ch != '\n';
+      } else c.first += ch;
+      continue;
+    }
+    if (!c.returns || c.discard) {
+      c.discard = ch != '\n';
+      continue;
+    }
+    if (ch != '\n') {
+      if (!ch || c.partial.size() == 4096 || c.partial.size() >= 131072 - c.inbound) return false;
+      c.partial += ch;
+      continue;
+    }
+    if (c.partial.empty()) continue;
+    if (c.lines.size() >= 64) return false;
+    c.inbound += c.partial.size();
+    c.lines.push_back(std::move(c.partial));
+    c.partial.clear();
+  }
+  return true;
+}
 
 }  // namespace
 
@@ -219,7 +234,7 @@ struct Server::Impl {
   void sender(const std::shared_ptr<Client> &c);
   void enqueue(Client &c, const std::shared_ptr<const std::string> &data, uint64_t key);
   void enqueue_locked(Client &c, const std::shared_ptr<const std::string> &data, uint64_t key);
-  bool try_coalesce(Client &c, const std::shared_ptr<const std::string> &data, uint64_t key);
+  bool drain(Client &c);
   bool take_next(Client &c, Msg &out);
   void reap_locked();
   std::vector<std::shared_ptr<Client>> targets(const std::vector<int> &ids, bool and_ready) const;
@@ -244,27 +259,46 @@ void Server::Impl::accept_loop() {
   }
 }
 
-/* Poll on sender startup and the first outgoing wake. After that, keep polling for a late
- * hello even with a permanently busy outgoing queue. A legacy client can stay silent, so
- * limit these nonblocking probes rather than polling the socket for every object. */
+// Sender thread only. Poll even under sustained outbound traffic and
+// during a blocked write. Bound each pass so input cannot starve output.
+bool Server::Impl::drain(Client &c) {
+  c.next_read = std::chrono::steady_clock::now() + std::chrono::milliseconds(10);
+  char buf[4096];
+  for (int i = 0; i < 16; ++i) {
+    const int r = wait_readable(c.s, 0);
+    if (r <= 0) return r == 0;
+    std::lock_guard<std::mutex> lk(c.m);
+    if (!c.alive || stopping) return false;
+    const int n = (int)::recv(c.s, buf, sizeof(buf), 0);
+    if (n < 0 && would_block()) return true;
+    if (n <= 0) return false;
+    if (!accept_bytes(c, buf, n)) {
+      ++dropped;
+      ++c.stats.dropped;
+      c.alive = false;
+      return false;
+    }
+  }
+  return true;
+}
+
 bool Server::Impl::take_next(Client &c, Msg &out) {
   using Clock = std::chrono::steady_clock;
   for (;;) {
     std::unique_lock<std::mutex> lk(c.m);
-    c.cv.wait_for(lk, std::chrono::milliseconds(100), [&] { return (!c.q.empty() && !paused) || !c.alive || stopping; });
+    c.cv.wait_for(lk, std::chrono::milliseconds(c.returns ? 10 : 100), [&] { return (!c.q.empty() && !paused) || !c.alive || stopping; });
     if (!c.alive || stopping) return false;
-    if (c.q.empty() || paused || (!c.first_done && Clock::now() >= c.poll_hello)) {
+    if (c.q.empty() || paused || Clock::now() >= c.next_read) {
       lk.unlock();
-      const bool was_done = c.first_done;
-      if (peer_closed(c.s, c.first, c.first_done)) return false;
-      c.poll_hello = Clock::now() + std::chrono::milliseconds(10);
+      if (!drain(c)) return false;
       lk.lock();
       if (!c.alive || stopping) return false;
-      if (c.first_done && !was_done) c.hello = c.first;
     }
     if (!c.q.empty() && !paused) {
       out = std::move(c.q.front());
       c.q.pop_front();
+      auto pos = c.where.find(out.key);
+      if (pos != c.where.end() && pos->second == c.head) c.where.erase(pos);
       c.head++;
       c.queued -= out.data->size();
       return true;
@@ -274,13 +308,16 @@ bool Server::Impl::take_next(Client &c, Msg &out) {
 
 void Server::Impl::sender(const std::shared_ptr<Client> &c) {
   Msg msg;
-  const bool closed = peer_closed(c->s, c->first, c->first_done);
-  if (c->first_done) {
-    std::lock_guard<std::mutex> hk(c->m);
-    c->hello = c->first;
-  }
-  while (!closed && take_next(*c, msg)) {
-    if (!send_all(c->s, *msg.data, [&] { return c->alive && !stopping; })) break;
+  auto writable = [&] { return c->alive && !stopping && drain(*c); };
+  const bool connected = drain(*c);
+  c->next_read = {};  // Probe again on the first outgoing wake for a late hello.
+  while (connected && take_next(*c, msg)) {
+    if (!send_all(c->s, *msg.data, writable)) break;
+    {
+      std::lock_guard<std::mutex> lk(c->m);
+      ++c->stats.messages;
+      c->stats.bytes += msg.data->size();
+    }
     messages++;
     bytes += msg.data->size();
     msg = Msg();
@@ -300,31 +337,42 @@ void Server::Impl::enqueue(Client &c, const std::shared_ptr<const std::string> &
   c.cv.notify_one();
 }
 
-/* Replaces the queued message with this key, when it is still queued and after the last message without a key. */
-bool Server::Impl::try_coalesce(Client &c, const std::shared_ptr<const std::string> &data, uint64_t key) {
-  auto it = c.where.find(key);
-  if (it == c.where.end() || it->second < c.head || it->second < c.barrier) return false;
-  Msg &old = c.q[(size_t)(it->second - c.head)];
-  c.queued = c.queued + data->size() - old.data->size();
-  old.data = data;
-  coalesced++;
-  return true;
-}
-
 void Server::Impl::enqueue_locked(Client &c, const std::shared_ptr<const std::string> &data, uint64_t key) {
   if (!c.alive) return;
-  if (key && try_coalesce(c, data, key)) return;
-  if (!key) c.where.clear();  // (nothing before a barrier can be replaced: its places are forgotten)
-  const uint64_t seq = c.tail++;
-  if (key) c.where[key] = seq;
-  else c.barrier = seq + 1;
-  c.q.push_back({data, key});
-  c.queued += data->size();
-  if (c.queued > limit) {  // too far behind: closed (its thread wakes from the shutdown)
+  const auto it = c.where.find(key);
+  Msg *old = it == c.where.end() ? nullptr : &c.q[(size_t)(it->second - c.head)];
+  const size_t remaining = c.queued - (old ? old->data->size() : 0);
+  const size_t cap = limit;
+  if (remaining > cap || data->size() > cap - remaining) {
     c.alive = false;
+    ++c.stats.dropped;
     dropped++;
     shut_sock(c.s);
+    return;
   }
+  c.queued = remaining + data->size();
+  if (old) {
+    old->data = data;
+    ++c.stats.coalesced;
+    coalesced++;
+    return;
+  }
+  if (key) c.where[key] = c.tail;
+  else c.where.clear();  // Never replace across an unkeyed barrier.
+  ++c.tail;
+  c.q.push_back({data, key});
+}
+
+bool Server::try_send_idle(int client, const std::string &line, const std::string &bin) {
+  const auto to = d_->targets({client}, false);
+  if (to.empty()) return false;
+  const auto data = frame(line, bin);
+  auto &c = *to.front();
+  std::lock_guard<std::mutex> lk(c.m);
+  if (!c.alive || !c.q.empty() || data->size() > d_->limit) return false;
+  d_->enqueue_locked(c, data, 0);
+  c.cv.notify_one();
+  return c.alive;
 }
 
 /* Drops the clients whose threads have ended (never waits for one still sending). */
@@ -494,6 +542,47 @@ void Server::send_batch(const std::vector<int> &clients, bool and_ready, const s
   }
 }
 
+void Server::reset_lines(int client) {
+  const auto to = d_->targets({client}, false);
+  if (to.empty()) return;
+  Client &c = *to.front();
+  std::lock_guard<std::mutex> lk(c.m);
+  c.returns = true;
+  c.discard = c.discard || !c.partial.empty();
+  c.partial.clear();
+  c.lines.clear();
+  c.inbound = 0;
+}
+
+std::vector<std::string> Server::take_lines(int client) {
+  const auto to = d_->targets({client}, false);
+  std::vector<std::string> result;
+  if (to.empty()) return result;
+  Client &c = *to.front();
+  std::lock_guard<std::mutex> lk(c.m);
+  if (c.alive) result.swap(c.lines);
+  c.inbound = 0;
+  return result;
+}
+
+Server::Stats Server::client_stats(int client) const {
+  std::lock_guard<std::mutex> lk(d_->m);
+  // Retain a drop for inspection until the disconnected client is reaped.
+  for (const auto &c : d_->clients) {
+    if (c->id != client) continue;
+    std::lock_guard<std::mutex> cl(c->m);
+    auto stats = c->stats;
+    stats.accepted = 1;
+    if (c->alive) {
+      stats.queued_bytes = c->queued;
+      stats.inbound_lines = c->lines.size();
+      stats.inbound_bytes = c->inbound + c->partial.size();
+    }
+    return stats;
+  }
+  return {};
+}
+
 Server::Stats Server::stats() const {
   Stats s;
   s.messages = d_->messages, s.bytes = d_->bytes, s.coalesced = d_->coalesced, s.dropped = d_->dropped, s.accepted = d_->accepted;
@@ -501,6 +590,8 @@ Server::Stats Server::stats() const {
   for (const auto &c : d_->clients) {
     std::lock_guard<std::mutex> cl(c->m);
     s.queued_bytes += c->queued;
+    if (c->alive) s.inbound_lines += c->lines.size();
+    if (c->alive) s.inbound_bytes += c->inbound + c->partial.size();
   }
   return s;
 }
@@ -579,10 +670,12 @@ bool LineClient::read(std::string &line, std::string &bin, int timeout_ms) {
   return true;
 }
 
-/* A line to the server (its newline added): a bridge's hello. */
 bool LineClient::send(const std::string &line) {
-  if (sock_ == -1) return false;
-  return send_all(to_sock(sock_), line + "\n", [] { return true; });
+  return send_bytes(line + "\n");
+}
+
+bool LineClient::send_bytes(const std::string &bytes) {
+  return sock_ != -1 && send_all(to_sock(sock_), bytes, [] { return true; });
 }
 
 void LineClient::close() {

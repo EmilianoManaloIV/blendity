@@ -7,6 +7,20 @@
 // connects without a port typed and finds it again after Blendity restarts. Port 40100 taken: the next free of
 // 40100-40109.
 #include "editor.h"
+#include "ll125/ll125_diagnostics.h"
+#include "ll125/ll125_streaming.h"
+#include <cmath>
+#include <type_traits>
+#include <utility>
+#include <functional>
+#include <thread>
+#include <sstream>
+#if __has_include("ll125/ll125_monitor.h")
+#include "ll125/ll125_monitor.h"
+#endif
+#if __has_include("ll125/ll125_review_ui.h")
+#include "ll125/ll125_review_ui.h"
+#endif
 
 #include "../core/json.h"
 #include "../core/releases.h"
@@ -26,6 +40,213 @@
 namespace bl {
 
 namespace {
+// Keep partial stacks usable while 1071 adds the editor adapter.
+template<class T, class = void> struct JoinedSender : std::false_type {};
+template<class T> struct JoinedSender<T, std::void_t<decltype(std::declval<T &>().review())>> : std::true_type {};
+
+template<class T> ll125::ReviewProject *review_for(T &sessions) {
+  if constexpr (JoinedSender<T>::value) return sessions.review();
+  return nullptr;
+}
+
+template<class T> void bind_editor(T &sessions, Editor *editor, const std::string &dir) {
+  if constexpr (JoinedSender<T>::value) sessions.editor_context(editor, dir);
+}
+
+template<class T> std::string peer_app(const T &peer) {
+  return to_lower(peer.app.substr(0, peer.app.find(' ')));
+}
+
+void preset_region(ll125::Workspace &ws, ui::Context &u, ui::Layout &lay, Scene &scene,
+                   GameObject *active, const std::function<void(const std::string &)> &text) {
+  auto &p = ws.draft;
+  text("Supplemental assets: " + p.scope + ". Dependencies and global lighting can cross regions.");
+  auto choose = [&](const char *label, const char *mode, uint64_t id) {
+    if (!u.button(lay.row(), label, !ws.reselect_root && p.scope == mode && p.scope_id == id)) return;
+    ws.reselect_root = false;
+    p.scope = mode;
+    p.scope_id = id;
+  };
+  choose("Whole scene", "scene", 0);
+  choose("Follow selection", "selected", 0);
+  choose("Visible renderers", "visible", 0);
+  if (p.scope == "visible") text("Active, enabled renderers, including those outside the camera.");
+  if (p.scope == "room" || p.scope == "collection") {
+    const auto *root = scene.find(p.scope_id);
+    text("Root in this scene: " + std::to_string(p.scope_id) + (root ? " " + root->name : " (missing)"));
+  }
+  if (active) {
+    text("Use " + active->name + " and its descendants");
+    choose("Room root", "room", active->id);
+    choose("Collection root", "collection", active->id);
+    if (u.button(lay.row(), "Cell at Selection")) {
+      const auto pos = active->world_position();
+      const double x = std::floor(pos.x / 32.0), z = std::floor(pos.z / 32.0);
+      if (std::abs(x) <= 1000000 && std::abs(z) <= 1000000) {
+        ws.cell_x = static_cast<int>(x);
+        ws.cell_z = static_cast<int>(z);
+        ws.reselect_root = false;
+        p.scope = "cell";
+        p.scope_id = ll125::streaming::cell_id(ws.cell_x, ws.cell_z);
+      } else ws.notice = "Selection outside the supported grid.";
+    }
+  } else text("Select a hierarchy object to choose a room or collection.");
+  choose("Grid cell", "cell", ll125::streaming::cell_id(ws.cell_x, ws.cell_z));
+  if (p.scope != "cell") return;
+  text("Cell X (32 world units)");
+  bool changed = u.int_field(u.id("cell_x"), lay.row(), ws.cell_x, -1000000, 1000000);
+  text("Cell Z");
+  changed |= u.int_field(u.id("cell_z"), lay.row(), ws.cell_z, -1000000, 1000000);
+  if (changed) p.scope_id = ll125::streaming::cell_id(ws.cell_x, ws.cell_z);
+}
+
+template<class T, class P>
+void show_session(T &sessions, const P &peer, ll125::Workspace &ws, ui::Context &u, ui::Layout &lay,
+                  Scene &scene, GameObject *active, bool unique, bool writable, const std::function<bool()> &can_save) {
+  auto text = [&](const std::string &s) {
+    for (const auto &line : u.wrap_lines(s, std::max(1, lay.area.w - u.px(6))))
+      u.label(lay.row(), s.substr(line.first, line.second - line.first));
+  };
+  u.push_id(peer.binding.session.c_str());
+  text(peer.binding.peer + (peer.offer.ready ? " - ready" : " - busy"));
+  text("Session " + peer.binding.session);
+  text(std::to_string(peer.depth) + " jobs, " + std::to_string(peer.bytes) + " B staged");
+  if constexpr (JoinedSender<T>::value) {
+    text(std::to_string(peer.applied) + " applied, " + std::to_string(peer.rejected) +
+         " rejected, " + std::to_string(peer.pending) + " awaiting receipt");
+    if (peer.bake_pending) text("Atlas awaiting receipt " + std::to_string(peer.bake_pending));
+    if (peer.transport) {
+      const auto *monitor = sessions.monitor(peer.client);
+      if (monitor && ll125::matches(monitor->binding(), peer.binding)) {
+        text("Staged transfers only. Legacy sync continues.");
+        const auto action = ll125::monitor::draw_monitor(u, lay, monitor, nullptr, false);
+        if (action == ll125::monitor::Action::Pause || action == ll125::monitor::Action::Resume)
+          ws.transfer(sessions, peer, action == ll125::monitor::Action::Pause);
+      }
+    }
+  }
+  if (!peer.transport) text("Staged transfers unavailable.");
+  if (!unique) text("Duplicate peer ID. Project presets disabled.");
+  if (unique && writable && peer.offer.ready && !ws.token.empty() && peer.binding.scene == ws.token) {
+    if (u.button(lay.row(), "Load Preset")) ws.preset(peer, false);
+    if (ws.editing(peer)) {
+      text("Draft filters for extensions. Apply again after reconnecting.");
+      preset_region(ws, u, lay, scene, active, text);
+      text("Extension categories. Probe placement also requires lights and receiver support.");
+      for (const std::string key : {"assets", "lights", "probes", "materials", "atlas", "edits"}) {
+        auto &p = ws.draft;
+        if (!u.button(lay.row(), key, p.allows(key))) continue;
+        if (p.allows(key)) {
+          if (p.include.size() == 1 && p.include.count(key)) {
+            ws.notice = "Enable another category before removing the last included category.";
+            continue;
+          }
+          p.include.erase(key);
+          p.exclude.insert(key);
+        } else {
+          p.exclude.erase(key);
+          if (!p.include.empty()) p.include.insert(key);
+        }
+      }
+      text("Renderer preference only");
+      u.text_field(u.id("renderer"), lay.row(), ws.draft.renderer);
+      text("Quality preference only");
+      u.text_field(u.id("quality"), lay.row(), ws.draft.quality);
+      text("Zero inherits. Limits exclude control messages, descriptors, bake preparation and working memory.");
+      text("Asset and atlas comparison CPU duty (%)");
+      u.int_field(u.id("cpu"), lay.row(), ws.draft.cpu_percent, 0, 100);
+      text("Queue and asset cache (MiB, half each, up to 64 MiB each)");
+      u.int_field(u.id("memory"), lay.row(), ws.draft.memory_mib, 0);
+      text("Framed chunks (KiB/s)");
+      u.int_field(u.id("bandwidth"), lay.row(), ws.draft.bandwidth_kib_s, 0);
+      if (u.button(lay.row(), "Save Preset") && can_save()) ws.preset(peer, true);
+      const auto reason = ws.preset_blocker(peer, scene);
+      if (!reason.empty()) text(reason);
+      else if (u.button(lay.row(), "Apply to Session")) ws.apply_preset(sessions, peer, scene);
+    }
+  }
+  std::vector<ll125::DiagnosticRequest> requests;
+  for (const std::string key : {"transport", "ack", "assets", "lights", "probes", "materials", "atlas", "edits"}) {
+    ll125::DiagnosticRequest request;
+    request.feature = key;
+    requests.push_back(request);
+    text(key + (ll125::check(peer.offer, key, 1).supported ? " v1 offered" : " v1 unavailable"));
+  }
+  text("Renderer unverified. Offers do not establish visual fidelity.");
+  if (u.clipboard_set && u.button(lay.row(), "Copy Diagnostics")) {
+    const auto rows = ll125::diagnose(peer.offer, ll125::LookProfile::Unknown, false, requests);
+    u.clipboard_set(ll125::export_diagnostics(rows));
+  }
+  u.pop_id();
+}
+
+template<class T, class P>
+void atlas_control(T &sessions, const P &peer, ll125::Workspace &ws, ui::Context &u, ui::Layout &lay,
+                   Scene &scene, const LightingData &data, bool current) {
+  if constexpr (JoinedSender<T>::value) {
+    if (!current || peer.bake_pending || !peer.transport || !peer.persistent || peer.binding.scene != ws.token ||
+        !sessions.allows(peer.client, peer.binding, "atlas", 1) ||
+        !sessions.allows(peer.client, peer.binding, "ack", 1)) return;
+    u.push_id(peer.binding.session.c_str());
+    const bool submit = u.button(lay.row(), "Send Scene Atlas");
+    u.tooltip("Stage all current Blendity pages. The receiver must verify geometry and protect local lighting.");
+    u.pop_id();
+    if (!submit) return;
+    ll125::BakeRequest request;
+    if (data.entries.empty() || scene.lighting.padding < 0) {
+      ws.notice = "No eligible baked owners or invalid atlas padding.";
+      return;
+    }
+    for (const auto &entry : data.entries) {
+      if (entry.second.tri_uv.empty() || entry.second.page < 0 || size_t(entry.second.page) >= data.pages.size()) {
+        ws.notice = "Missing baked UVs or page. Regenerate lighting first.";
+        return;
+      }
+    }
+    request.ready = request.static_gi = request.current = request.atlas = request.uv2 = true;
+    request.shader = request.composition = true;  // atlas v1 receiver checks these before applying
+    request.direction = sessions.allows(peer.client, peer.binding, "direction", 1);
+    request.mask = sessions.allows(peer.client, peer.binding, "mask", 1);
+    request.flags = (data.dir_pages.empty() ? 0u : 1u) | (data.mask_pages.empty() ? 0u : 2u);
+    request.width = data.pages.front().width;
+    request.height = data.pages.front().height;
+    const auto plan = ll125::plan_bake(request);
+    if (plan.route != ll125::BakeRoute::Import) {
+      ws.notice = plan.reason;
+      return;
+    }
+    ws.notice = sessions.submit_bake(peer.client, peer.binding, scene, data, request,
+                                     scene.lighting.texels_per_unit, scene.lighting.padding);
+    if (ws.notice.empty()) ws.notice = "Atlas checked. See pending receipts for changes.";
+  }
+}
+
+template<class T, class P>
+void show_sessions(T &sessions, const std::vector<P> &peers, ll125::Workspace &ws,
+                   ui::Context &u, ui::Layout &lay, bool writable, Scene &scene, GameObject *active,
+                   const LightingData &data, bool current, const std::function<bool()> &can_save) {
+  if (!ws.preset_session.empty() && std::none_of(peers.begin(), peers.end(), [&](const auto &p) {
+        return ws.editing(p);
+      })) {
+    ws.preset_session.clear();
+    ws.notice = "Preset session ended. Reload for the new connection.";
+  }
+  for (const auto &peer : peers) {
+    if (!ll125::matches(peer.binding, peer.binding)) continue;
+    if constexpr (JoinedSender<T>::value) {
+      if (peer_app(peer) != to_lower(ws.apps[ws.active])) continue;
+    } else {
+      u.label(lay.row(), "Sender session details unavailable");
+      return;
+    }
+    const bool unique = std::count_if(peers.begin(), peers.end(), [&](const auto &p) {
+      return p.binding.peer == peer.binding.peer;
+    }) == 1;
+    show_session(sessions, peer, ws, u, lay, scene, active, unique, writable, can_save);
+    if (unique && writable) atlas_control(sessions, peer, ws, u, lay, scene, data, current);
+  }
+}
+
 constexpr int kPortTries = 10;  // 40100-40109: the bridges' discovery file says which
 }
 
@@ -58,7 +279,24 @@ void Editor::livelink_remove_discovery() {
   fs::remove_file(livelink_discovery_path());
 }
 
+void Editor::clear_livelink_session_ui() {
+  if (livelink_workspace_.loading) livelink_workspace_.loading->cancel = true;
+  livelink_workspace_.capture_notice.clear();
+  livelink_workspace_.preset_session.clear();
+  livelink_workspace_.confirm_bake = false;
+  livelink_workspace_.notice.clear();
+#if __has_include("ll125/ll125_bake_ui.h")
+  livelink_bake_ui_ = {};
+#endif
+#if __has_include("ll125/ll125_compare_ui.h")
+  comparison_ = {};
+#endif
+}
+
 bool Editor::livelink_start(int port) {
+  clear_livelink_session_ui();
+  livelink_names_.clear();
+  livelink_connections_ = 0;
   if (!livelink_) livelink_ = std::make_unique<livelink::Link>();
   livelink_remove_discovery();  // (a restart on another port: the old file goes first)
   std::string err;
@@ -72,6 +310,7 @@ bool Editor::livelink_start(int port) {
     Log::warn("Live Link: couldn't listen on port %d%s: %s", port, range && port != last ? strprintf("-%d", last).c_str() : "", err.c_str());
     return false;
   }
+  livelink_requested_port_ = port;  // Reconnect preserves port 0 and the discovery range.
   livelink_error_.clear();
   livelink_note_ = tried != port ? strprintf("Port %d was taken: listening on %d (the bridges read it from the discovery file).", port, tried) : std::string();
   livelink_write_discovery();
@@ -81,6 +320,7 @@ bool Editor::livelink_start(int port) {
 }
 
 void Editor::livelink_stop() {
+  clear_livelink_session_ui();
   livelink_remove_discovery();
   if (!livelink_ || !livelink_->running()) return;
   livelink_->stop();
@@ -113,8 +353,11 @@ void Editor::livelink_tick() {
   blend_job_poll();   // (round 374)
   if (livelink_ && livelink_->running() && scene_) poll_snapshot_inbox(false);
   if (livelink_ && scene_) livelink_->set_light_volume_bakes(&light_volume_bakes_, lv_bake_gen_);  // (round 398)
-  if (livelink_ && scene_) livelink_->tick(*scene_, playing_, clock_now(),
-      scene_->lighting.baked_gi && !lighting_from_unity_ ? &lighting_data_ : nullptr, scene_ident_);
+  if (!livelink_ || !scene_ || !livelink_->running()) return;
+  livelink_workspace_.scope(project_root_, scene_->path, scene_ident_);
+  bind_editor(livelink_->sessions(), this, fs::join(fs::parent(prefs_path_), "ll125-receipts"));
+  livelink_->tick(*scene_, playing_, clock_now(),
+      scene_->lighting.baked_gi && !lighting_from_unity_ ? &lighting_data_ : nullptr, scene_ident_, livelink_workspace_.token);
 }
 
 void Editor::livelink_status() {
@@ -137,6 +380,94 @@ void Editor::livelink_status() {
 /* livelink start [port] | stop | status | install ... */
 void Editor::livelink_command(const std::vector<std::string> &t) {
   const std::string verb = t.size() > 1 ? to_lower(t[1]) : "status";
+  if (verb == "identity" && t.size() == 3 && t[2] == "enable") {
+    if (!scene_ || playing_ || collaboration_view_only() || version_control_save_blocked()) return;
+    livelink_workspace_.scope(project_root_, scene_->path, scene_ident_);
+    if (!livelink_workspace_.enable_identity()) Log::warn("%s", livelink_workspace_.notice.c_str());
+    else Log::info("Live Link persistent identity enabled.");
+    return;
+  }
+  if ((verb == "pause" || verb == "resume") && t.size() == 3 && livelink_ && livelink_->running()) {
+    auto &sessions = livelink_->sessions();
+    for (const auto &peer : sessions.status()) {
+      if (peer.binding.session != t[2]) continue;
+      if (livelink_workspace_.transfer(sessions, peer, verb == "pause")) return;
+    }
+    Log::warn("No matching staged transfer session for %s.", verb.c_str());
+    return;
+  }
+  if (verb == "peer") {
+    if (t.size() != 3 || !livelink_workspace_.select(t[2])) {
+      Log::warn("Use livelink peer unity|unreal|godot|blender");
+      return;
+    }
+    livelink_scroll_peer_ = true;
+    dock_open(WindowKind::LiveLink);
+    return;
+  }
+  if (verb == "reconnect") {
+    if (t.size() != 3 || to_lower(t[2]) != "all") {
+      Log::warn("Use livelink reconnect all to interrupt all bridges.");
+      return;
+    }
+    livelink_start(livelink_ && livelink_->running() ? livelink_requested_port_ : livelink_port_);
+    return;
+  }
+#if __has_include("ll125/ll125_compare_ui.h")
+  if (verb == "compare" && t.size() == 3 && t[2] == "cancel") {
+    if (livelink_workspace_.loading) livelink_workspace_.loading->cancel = true;
+    return;
+  }
+  if (verb == "compare" && t.size() >= 4 && t[2] == "load") {
+    auto &ws = livelink_workspace_;
+    ws.scope(project_root_, scene_ ? scene_->path : std::string(), scene_ident_);
+    refresh_livelink_clients();
+    refresh_comparison_scope();
+    if (ws.loading) {
+      Log::warn("A comparison is already loading.");
+      return;
+    }
+    std::string folders = t[3];
+    for (size_t i = 4; i < t.size(); ++i) folders += " " + t[i];
+    auto job = std::make_shared<ll125::CaptureLoad>();
+    ws.loading = job;
+    ws.capture_notice = "Loading recorded display images...";
+    dock_open(WindowKind::LiveLink);
+    std::thread([job, folders] {
+      try {
+        std::array<ll125::CompareInput, 5> inputs;
+        std::istringstream stream(folders);
+        std::string dir;
+        size_t count = 0;
+        while (!job->cancel && std::getline(stream, dir, '|')) {
+          dir.erase(0, dir.find_first_not_of(' '));
+          dir.erase(dir.find_last_not_of(' ') + 1);
+          if (++count > 4 || !ll125::load_capture_pair(dir, inputs)) {
+            count = 0;
+            break;
+          }
+        }
+        if (count && !job->cancel) {
+          job->prepared.prepare(std::move(inputs), &job->cancel);
+          job->prepared.command("toggle");
+          job->valid = true;
+        }
+      } catch (...) {
+        job->valid = false;
+      }
+      job->done = true;
+    }).detach();
+    return;
+  }
+  if (verb == "compare" && t.size() == 3) {
+    livelink_workspace_.scope(project_root_, scene_ ? scene_->path : std::string(), scene_ident_);
+    refresh_livelink_clients();
+    refresh_comparison_scope();
+    if (t[2] == "report") Log::info("%s", comparison_.report().c_str());
+    else comparison_.command(t[2]);
+    return;
+  }
+#endif
   if (verb == "start") {
     livelink_start(t.size() > 2 ? std::atoi(t[2].c_str()) : livelink_port_);
     return;
@@ -215,6 +546,8 @@ void Editor::draw_livelink_window(const Recti &r) {
   lay.space(u.px(4));
   draw_bridge_install(lay);  // (task 0278)
   lay.space(u.px(4));
+  draw_livelink_workspace(lay, r.y - off);
+  lay.space(u.px(4));
   if (!livelink_ || !livelink_->running()) {
     u.label(lay.row(), "Off. Start it, and the bridges (Blender, Unity, Godot, Unreal) connect by themselves.", u.theme.text_dim);
     u.label(lay.row(), "The protocol is docs/LIVELINK.md: one way, lines of JSON and glTF binaries.", u.theme.text_dim);
@@ -225,7 +558,7 @@ void Editor::draw_livelink_window(const Recti &r) {
   const net::Server::Stats n = livelink_->net_stats();
   u.label(lay.row(), strprintf("Listening on 127.0.0.1:%d - %d client(s)", livelink_->port(), livelink_->clients()), u.theme.text_bright);
   if (!livelink_note_.empty()) u.label(lay.row(), livelink_note_, u.theme.text_dim);
-  for (const std::string &c : livelink_->client_names()) {
+  for (const std::string &c : livelink_names_) {
     const Recti cr = lay.row();
     if (u.record_buttons) u.button_rects["livelink:client " + c] = cr;
     u.label({cr.x + u.px(12), cr.y, cr.w - u.px(12), cr.h}, "Connected: " + c);
@@ -255,6 +588,182 @@ void Editor::draw_livelink_window(const Recti &r) {
   stat("Replaced before sending", strprintf("%llu", (unsigned long long)n.coalesced));
   stat("Comparing the scene", strprintf("%.2f ms (most %.2f)", s.tick_ms, s.tick_ms_max));
   finish();
+}
+
+#if __has_include("ll125/ll125_compare_ui.h")
+void Editor::refresh_comparison_scope() {
+  auto &ws = livelink_workspace_;
+  if (comparison_scene_ != scene_ident_ || comparison_project_ != project_root_ ||
+      (ws.capture_notice.empty() && !ws.loading && comparison_.status(0) != "Missing")) {
+    comparison_ = {};
+    comparison_scene_ = scene_ident_;
+    comparison_project_ = project_root_;
+    ws.capture_notice.clear();
+    if (ws.loading) ws.loading->cancel = true;
+  }
+  if (!ws.loading || !ws.loading->done) return;
+  auto job = std::move(ws.loading);
+  if (job->cancel) ws.capture_notice = "Comparison cancelled.";
+  else if (!job->valid) ws.capture_notice = "Invalid pair, digest or shared reference. Previous views unchanged.";
+  else {
+    comparison_ = std::move(job->prepared);
+    ws.capture_notice = "Recorded display images only. Current scene, depth and HDR not verified.";
+  }
+}
+#endif
+
+net::Server::Stats Editor::refresh_livelink_clients() {
+  const bool running = livelink_ && livelink_->running();
+  auto clients = running ? livelink_->client_names() : std::vector<std::string>{};
+  const auto stats = running ? livelink_->net_stats() : net::Server::Stats{};
+  if (livelink_connections_ != stats.accepted || clients != livelink_names_) {
+    livelink_connections_ = stats.accepted;
+    livelink_names_.swap(clients);
+    clear_livelink_session_ui();
+  }
+  return stats;
+}
+
+void Editor::draw_livelink_workspace(ui::Layout &lay, int scroll_origin) {
+  auto &u = ui_;
+  auto &workspace = livelink_workspace_;
+  workspace.scope(project_root_, scene_ ? scene_->path : std::string(), scene_ident_);
+  const bool running = livelink_ && livelink_->running();
+  const auto stats = refresh_livelink_clients();
+  livelink_panel_drawn_ = true;
+  const auto cards = workspace.cards(livelink_names_, stats.queued_bytes, livelink_error_);
+  auto text = [&](const std::string &s) {
+    for (const auto &line : u.wrap_lines(s, std::max(1, lay.area.w - u.px(6))))
+      u.label(lay.row(), s.substr(line.first, line.second - line.first));
+  };
+  if (running) {
+    text(strprintf("All bridges: %zu B queued, %llu dropped connections", stats.queued_bytes,
+                   (unsigned long long)stats.dropped));
+    const Recti restart = lay.row();
+    if (u.record_buttons) u.button_rects["livelink:reconnect"] = restart;
+    if (u.button(restart, u.font.text_width("Reconnect All") + u.px(12) <= restart.w ? "Reconnect All" : "Retry All")) {
+      livelink_command({"livelink", "reconnect", "all"});
+      return;
+    }
+    u.tooltip("Restart the listener using the same port setting. All transfers are interrupted. Bridges must connect again.");
+  }
+  for (size_t i = 0; i < cards.size(); ++i) {
+    const auto &card = cards[i];
+    lay.space(u.px(4));
+    const Recti button = lay.row();
+    if (u.record_buttons) {
+      u.button_rects["livelink:peer:" + to_lower(card.app)] = button;
+      if (workspace.active == i) u.button_rects["livelink:selected:" + to_lower(card.app)] = button;
+    }
+    if (u.button(button, card.app, workspace.active == i)) workspace.select(card.app);
+    u.tooltip("Inspect " + card.app + " without changing any transfers.");
+    if (workspace.active == i && livelink_scroll_peer_) {
+      u.scroll_to(u.id("livelink_panel"), button.y - scroll_origin);
+      livelink_scroll_peer_ = false;
+    }
+    const std::string prefix = workspace.active == i ? "Selected - " : "";
+    text(prefix + (card.clients.empty() ? "Offline" : "Connected"));
+    if (card.clients.empty() && workspace.active == i)
+      text(running ? "Open the bridge in " + card.app + " or reconnect all." : "Start Live Link to connect.");
+    for (const auto &name : card.clients) text(name);
+    if (!card.pending.empty()) text("Legacy: " + card.pending);
+    if (!card.error.empty()) text(card.clients.empty() ? card.error : "Legacy: " + card.error);
+  }
+  lay.space(u.px(6));
+  const bool writable = scene_ && !playing_ && !collaboration_view_only();
+  const bool stale = scene_ && !lighting_data_.empty() && lighting_out_of_date();
+  const bool current = scene_ && scene_->lighting.baked_gi && !lighting_from_unity_ && !baking_ &&
+                       !lighting_data_.empty() && !stale;
+  if (workspace.token.empty()) {
+    text("Temporary scene. Enable Identity to store an ID beside this saved scene for future sessions.");
+    if (writable) {
+      if (u.button(lay.row(), "Enable Identity") && !version_control_save_blocked()) workspace.enable_identity();
+      u.tooltip("Save the scene inside this project first. Create a persistent ID beside it so bridges can recognize it after reconnecting.");
+    }
+  } else text("Persistent scene identity");
+  if (running && scene_) {
+    text("Legacy sync covers the full scene. Preset filters and limits apply only to extensions.");
+    auto &sessions = livelink_->sessions();
+    show_sessions(sessions, sessions.status(), workspace, u, lay, writable, *scene_, active_object(), lighting_data_, current,
+                  [this] { return !version_control_save_blocked(); });
+  }
+  if (!workspace.notice.empty()) text(workspace.notice);
+  if (!bake_status_.empty()) text(bake_status_);
+  if (baking_) {
+    if (u.button(lay.row(), "Cancel Bake")) bake_cancel();
+    u.tooltip("Request cancellation of the running Blendity lighting bake.");
+  } else if (writable && scene_->lighting.baked_gi && !lighting_from_unity_) {
+    if (!workspace.confirm_bake) {
+      if (u.button(lay.row(), "Bake Scene...")) workspace.confirm_bake = true;
+      u.tooltip("Review the whole-scene lighting bake. Nothing changes until you choose Start Bake.");
+    } else {
+      text("Generate lighting for the entire Blendity scene and replace the local bake?");
+      if (u.button(lay.row(), "Start Bake")) {
+        workspace.confirm_bake = false;
+        if (!version_control_save_blocked()) bake_start();
+      }
+      u.tooltip("Bake lighting for the entire Blendity scene and replace the local bake.");
+      if (u.button(lay.row(), "Keep Current")) workspace.confirm_bake = false;
+      u.tooltip("Dismiss the confirmation and keep the current lighting.");
+    }
+  } else {
+    workspace.confirm_bake = false;
+    if (lighting_from_unity_) text("Imported Unity lighting protected.");
+  }
+#if __has_include("ll125/ll125_bake_ui.h")
+  // Page transfers are whole-scene operations. Inspect individual owner bindings separately.
+  std::vector<ll125::BakeUiRoom> rooms;
+  // Keep rendering bounded even when an entire level is selected.
+  const bool large = selection_.size() > 16;
+  if (large) text("Bake details show the active object. Select up to 16 objects to inspect them together.");
+  const auto add_room = [&](uint64_t id) {
+    const auto *object = scene_ ? scene_->find(id) : nullptr;
+    if (!object) return;
+    auto &room = rooms.emplace_back();
+    room.owner = std::to_string(id);
+    room.scope = project_root_ + "/" + std::to_string(scene_ident_) + "/" + cards[workspace.active].app + "/" + room.owner;
+    room.name = object->name;
+    room.source = lighting_from_unity_ ? "Unity" : "Blendity";
+    room.request.origin_echo = room.request.protected_bake = lighting_from_unity_;
+    const auto found = lighting_data_.entries.find(id);
+    if (found != lighting_data_.entries.end() && found->second.page >= 0 &&
+        size_t(found->second.page) < lighting_data_.pages.size()) {
+      const auto &page = lighting_data_.pages[found->second.page];
+      room.request.width = page.width;
+      room.request.height = page.height;
+      room.request.uv2 = !found->second.tri_uv.empty();
+      room.request.current = current && room.request.uv2;
+    }
+    if (stale) room.stale = "Scene changed since the last bake";
+    room.skip = "Use the scene controls for whole-atlas operations";
+  };
+  if (large) add_room(active_);
+  else for (uint64_t id : selection_) add_room(id);
+  const auto action = ll125::draw_bake_ui(u, lay, livelink_bake_ui_, rooms);
+  if (action.kind == ll125::BakeUiKind::Reveal) {
+    for (const auto &room : rooms) {
+      if (room.owner != action.owner || room.scope != action.scope) continue;
+      select(std::strtoull(room.owner.c_str(), nullptr, 10));
+      frame_selected();
+      break;
+    }
+  }
+#endif
+#if __has_include("ll125/ll125_review_ui.h")
+  ll125::set_review_provider([](Editor &editor) -> ll125::ReviewProject * {
+    if (!editor.livelink_ || !editor.livelink_->running() || editor.livelink_workspace_.token.empty()) return nullptr;
+    auto *project = review_for(editor.livelink_->sessions());
+    return project && project->project() == editor.livelink_workspace_.token ? project : nullptr;
+  });
+  ll125::draw_review(*this, u, lay, playing_ || !writable);
+#endif
+#if __has_include("ll125/ll125_compare_ui.h")
+  refresh_comparison_scope();
+  if (!workspace.capture_notice.empty()) text(workspace.capture_notice);
+  if (workspace.loading && u.button(lay.row(), "Cancel Load")) workspace.loading->cancel = true;
+  text("Console: livelink compare load <pair folder> | <next folder>");
+  ll125::draw_compare_ui(u, lay, comparison_);
+#endif
 }
 
 }  // namespace bl

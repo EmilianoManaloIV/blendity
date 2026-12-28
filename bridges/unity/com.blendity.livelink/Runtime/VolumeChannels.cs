@@ -47,6 +47,14 @@ namespace Blendity.LiveLink
         readonly Dictionary<Component, Layer> owned = new Dictionary<Component, Layer>();
         readonly List<Component> stale = new List<Component>();
 
+        internal static bool Supports(Component target)
+        {
+            if (!(target is Behaviour behaviour) || !behaviour.isActiveAndEnabled ||
+                target.GetType().FullName != "UnityEngine.Rendering.Volume") return false;
+            var field = target.GetType().GetField("weight");
+            return field != null && field.FieldType == typeof(float) && !field.IsStatic && !field.IsInitOnly;
+        }
+
         public void Begin()
         {
             foreach (var l in owned.Values) l.used = false;
@@ -73,6 +81,8 @@ namespace Blendity.LiveLink
                 owned.Add(target, layer);
             }
             if (layer.used) return;
+            layer.priority = priority;
+            layer.group = group;
             layer.value = Mathf.Clamp01(value);
             if (spatial >= 0) layer.spatial = weight * spatial;
             layer.progress = Mathf.MoveTowards(layer.progress, spatial >= 0 ? 1 : 0,

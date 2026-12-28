@@ -1,0 +1,3 @@
+# 1152 Unity live mesh refresh for incoming lightmaps
+
+Reproduce the difference between a single-frame replay and a live receiver that draws a base mesh before its charted replacement. Compare chart placement, direction and actual rendered samples using the isolated project. Refresh existing owned mesh data while preserving GUIDs, renderer ownership, materials, scene lighting protections and collider references. Verify an already stale mesh on reconnect, add a regression and publish the receiver to #555. Update local Preview with rollback. Keep user scenes untouched and all private assets outside the repository.

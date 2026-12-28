@@ -19,7 +19,7 @@
 namespace blendity_link {
 
 constexpr const char *kProtocol = "blendity-livelink/1";
-constexpr const char *kBridgeVersion = "1.2.4";
+constexpr const char *kBridgeVersion = "1.2.5";
 
 /* ------------------------------------------------------------------------------------------------ JSON */
 
@@ -57,6 +57,21 @@ struct Message {
   std::string type;            // json["t"]
   std::vector<uint8_t> bin;    // the attachment ("bin": N bytes after the line), empty when none
   size_t line_bytes = 0;
+};
+
+class ReceiverSession {
+ public:
+  using Features = std::vector<std::pair<std::string, int>>;
+  std::string offer(const std::string &app, const std::string &peer, const Features &features);
+  void bind(const Json &announcement);
+  bool accepts(const Json &message) const;
+  const Json &current() const { return binding_; }
+
+ private:
+  std::string peer_;
+  Features features_;
+  std::vector<std::string> sessions_;
+  Json binding_;
 };
 
 class Stream {

@@ -158,6 +158,7 @@ endif()
 
 file(GLOB BLENDITY_SOURCES CONFIGURE_DEPENDS
   src/core/*.cpp src/image/*.cpp src/render/*.cpp src/scene/*.cpp src/scene/ac123/*.cpp src/editor/ac123/*.cpp
+  src/scene/ll125/ll125_*.cpp src/editor/ll125/ll125_*.cpp
   src/scene/vg124/*.cpp src/editor/vg124/*.cpp src/render/vg124/*.cpp
   src/texture/*.cpp src/editor/*.cpp src/research/*.cpp src/deps/*.cpp)
 # Blender's own bundled dependencies (extern/README.md)
@@ -294,6 +295,15 @@ foreach(source IN LISTS BL_VG124_TESTS)
 endforeach()
 file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/vg124_groups.inc" CONTENT "${BL_VG124_GROUPS}")
 list(APPEND BLENDITY_TEST_SOURCES ${BL_VG124_TESTS})
+file(GLOB BL_LL125_TESTS CONFIGURE_DEPENDS tests/ll125/test_[0-9][0-9][0-9][0-9].cpp)
+set(BL_LL125_GROUPS "")
+foreach(source IN LISTS BL_LL125_TESTS)
+  get_filename_component(stem "${source}" NAME_WE)
+  string(SUBSTRING "${stem}" 5 4 id)
+  string(APPEND BL_LL125_GROUPS "LL125_TEST(${id})\n")
+endforeach()
+file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/ll125_groups.inc" CONTENT "${BL_LL125_GROUPS}")
+list(APPEND BLENDITY_TEST_SOURCES ${BL_LL125_TESTS})
 add_executable(blendity_tests ${BLENDITY_TEST_SOURCES})
 target_include_directories(blendity_tests PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 # Refresh test dispatch when optional test sources appear or disappear.

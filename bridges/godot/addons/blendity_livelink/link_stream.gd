@@ -2,13 +2,26 @@
 # Live Link's framing (docs/LIVELINK.md): a line of JSON, and when it ends in "bin": N, N bytes after its newline.
 extends RefCounted
 
+const MAX_LINE := 4 << 20
+const MAX_BIN := 64 << 20
+var error := ""
+var _scan := 0
+var _header := {}
+var _length := 0
+var frame_bytes := 0
 var _buf := PackedByteArray()
 var _pos := 0
 
 
 func feed(data: PackedByteArray) -> void:
+	if not error.is_empty():
+		return
+	if pending_bytes() + data.size() > MAX_LINE + MAX_BIN + (1 << 20) + 1:
+		error = "Live Link receive buffer full"
+		return
 	if _pos > 0 and _pos >= _buf.size() / 2:  # (what was read goes, now and then: no copy per message)
 		_buf = _buf.slice(_pos)
+		_scan -= _pos
 		_pos = 0
 	_buf.append_array(data)
 
@@ -19,14 +32,33 @@ func pending_bytes() -> int:
 
 ## The next whole message as [Dictionary, PackedByteArray], or null until more bytes come.
 func next_message():
-	var nl := _buf.find(10, _pos)
+	if not error.is_empty():
+		return null
+	if not _header.is_empty():
+		return _attachment()
+	var nl := _buf.find(10, _scan)
+	var end := _buf.size() if nl < 0 else nl
+	if end - _pos > MAX_LINE:
+		error = "Live Link header too large"
+		return null
 	if nl < 0:
+		_scan = end
 		return null
 	var line := _buf.slice(_pos, nl).get_string_from_utf8()
 	var j = JSON.parse_string(line)
-	if typeof(j) != TYPE_DICTIONARY:
-		_pos = nl + 1  # (a line that isn't an object: skipped, as unknown messages are)
-		return [{}, PackedByteArray()]
+	if not j is Dictionary or not j.get("t") is String:
+		error = "Invalid Live Link header"
+		return null
+	var size = j.get("bin", 0)
+	if not (size is float or size is int) or not (size >= 0 and size <= MAX_BIN and size == int(size)):
+		error = "Invalid Live Link attachment size"
+		return null
+	if j.get("t") == "ll125_chunk":
+		if size > 65536 or nl - _pos > 4096 or not _valid_envelope(line, j, true):
+			error = "Invalid Live Link bulk header"
+			return null
+	_length = int(size)
+	frame_bytes = nl - _pos + 1 + _length
 	if j.get("t") == "colliderSet" and (nl - _pos > 1048576 or not _valid_envelope(line, j)):
 		# No trustworthy owner. Invalidate the stream without authorizing a deletion.
 		j = {"t":"colliderSet"}
@@ -36,11 +68,20 @@ func next_message():
 			j = {"t":"vg1"}
 		# JSON keys are strings. This local key cannot come from the wire.
 		j[0] = nl - _pos
-	var n := int(j.get("bin", 0))
-	if _buf.size() < nl + 1 + n:
+	_header = j
+	_pos = nl + 1
+	_scan = _pos
+	return _attachment()
+
+
+func _attachment():
+	if pending_bytes() < _length:
 		return null
-	var att := _buf.slice(nl + 1, nl + 1 + n) if n > 0 else PackedByteArray()
-	_pos = nl + 1 + n
+	var att := _buf.slice(_pos, _pos + _length) if _length else PackedByteArray()
+	_pos += _length
+	_scan = _pos
+	var j := _header
+	_header = {}
 	return [j, att]
 
 

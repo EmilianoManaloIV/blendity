@@ -1,0 +1,8 @@
+config_version=5
+
+[application]
+config/name="Blendity 1114"
+run/main_scene="res://game.tscn"
+
+[rendering]
+renderer/rendering_method="gl_compatibility"
