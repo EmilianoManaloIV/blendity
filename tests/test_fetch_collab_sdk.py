@@ -19,9 +19,8 @@ spec.loader.exec_module(sdk)
 
 FILES = ("bin/datachannel.dll", "lib/datachannel.lib", "include/rtc/rtc.h",
          "LICENSE", "share/licenses/OpenSSL.txt")
-NOTICE = b"fixture license"
+NOTICE = sdk.PLOG_LICENSE.read_bytes()
 ARCHIVE = call(sdk.URL, timeout=90)
-LICENSE = call(sdk.PLOG_LICENSE, timeout=30)
 
 
 def archive(omit=None):
@@ -53,7 +52,6 @@ class FetchSDK(unittest.TestCase):
         output = io.StringIO()
         with patch.object(sys, "argv", [str(script), str(self.dest)]), \
                 patch.object(sdk, "SHA256", hashlib.sha256(self.zip).hexdigest()), \
-                patch.object(sdk, "PLOG_SHA256", hashlib.sha256(NOTICE).hexdigest()), \
                 patch("urllib.request.urlopen", side_effect=responses) as request, \
                 patch("time.sleep", side_effect=wait) as sleep, redirect_stdout(output):
             try:
@@ -68,26 +66,30 @@ class FetchSDK(unittest.TestCase):
         self.assertEqual((self.dest / "share/licenses/plog.txt").read_bytes(), NOTICE)
 
     def test_success_without_delay(self):
-        self.stage([io.BytesIO(self.zip), io.BytesIO(NOTICE)], [ARCHIVE, LICENSE])
+        self.stage([io.BytesIO(self.zip)], [ARCHIVE])
 
-    def test_each_resource_gets_its_own_backoff(self):
-        notice = io.BytesIO(NOTICE)
-        with patch.object(notice, "read", wraps=notice.read) as read:
-            self.stage([unavailable(sdk.URL), unavailable(sdk.URL), io.BytesIO(self.zip),
-                        unavailable(sdk.PLOG_LICENSE), unavailable(sdk.PLOG_LICENSE), notice],
-                       [ARCHIVE] * 3 + [LICENSE] * 3, [2, 4, 2, 4])
-            read.assert_called_once_with(8192)
+    def test_archive_backoff(self):
+        self.stage([unavailable(sdk.URL), unavailable(sdk.URL), io.BytesIO(self.zip)],
+                   [ARCHIVE] * 3, [2, 4])
 
     def test_exhaustion_propagates_last_error(self):
-        for url, prefix, opens in ((sdk.URL, [], [ARCHIVE] * 3),
-                                   (sdk.PLOG_LICENSE, [io.BytesIO(self.zip)], [ARCHIVE] + [LICENSE] * 3)):
-            with self.subTest(url=url):
-                errors = [unavailable(url) for _ in range(3)]
-                with self.assertRaises(HTTPError) as caught:
-                    self.stage(prefix + errors, opens, [2, 4])
-                self.assertIs(caught.exception, errors[-1])
-                self.assertTrue(all(error.closed for error in errors))
-                self.assertFalse(self.dest.exists())
+        errors = [unavailable(sdk.URL) for _ in range(3)]
+        with self.assertRaises(HTTPError) as caught:
+            self.stage(errors, [ARCHIVE] * 3, [2, 4])
+        self.assertIs(caught.exception, errors[-1])
+        self.assertTrue(all(error.closed for error in errors))
+        self.assertFalse(self.dest.exists())
+
+    def test_missing_or_changed_notice_blocks_staging(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "license"
+            with patch.object(sdk, "PLOG_LICENSE", path):
+                with self.assertRaises(FileNotFoundError):
+                    self.stage([io.BytesIO(self.zip)], [ARCHIVE])
+                path.write_bytes(NOTICE + b"changed")
+                with self.assertRaisesRegex(ValueError, "license SHA-256"):
+                    self.stage([io.BytesIO(self.zip)], [ARCHIVE])
+        self.assertFalse(self.dest.exists())
 
     def test_other_open_errors_are_final(self):
         gateway = HTTPError(sdk.URL, 502, "gateway", {}, io.BytesIO())
@@ -110,8 +112,6 @@ class FetchSDK(unittest.TestCase):
     def test_reject_invalid_payloads_without_retry(self):
         with self.assertRaisesRegex(ValueError, "archive SHA-256"):
             self.stage([io.BytesIO(b"corrupt")], [ARCHIVE])
-        with self.assertRaisesRegex(ValueError, "license SHA-256"):
-            self.stage([io.BytesIO(self.zip), io.BytesIO(b"wrong")], [ARCHIVE, LICENSE])
         self.zip = b"not a zip"
         with self.assertRaises(zipfile.BadZipFile):
             self.stage([io.BytesIO(self.zip)], [ARCHIVE])
@@ -123,7 +123,7 @@ class FetchSDK(unittest.TestCase):
 
     def test_local_rename_failure_cleans_scratch(self):
         with patch.object(Path, "rename", side_effect=PermissionError), self.assertRaises(PermissionError):
-            self.stage([io.BytesIO(self.zip), io.BytesIO(NOTICE)], [ARCHIVE, LICENSE])
+            self.stage([io.BytesIO(self.zip)], [ARCHIVE])
         self.assertFalse(self.dest.exists())
 
     def test_existing_destination_is_untouched(self):
