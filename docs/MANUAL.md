@@ -86,7 +86,6 @@ works:
 | One finger drags a list or panel | scrolls it (sideways still moves sliders and numbers) | as the mouse |
 | The pen | selects, moves, draws, paints, as the mouse | the same |
 | The pen's side button held while dragging | orbits; Shift pans, Ctrl zooms | the same |
-| The pen in the **Draw tab** (Window > Draw) | Choose **Canvas** for the Scene Camera, Game Camera or Paper. The arrows, A / D and W / S orbit and dolly the Scene camera and Shift+arrows pan while the pen is up. Place in 3D puts each stroke at the depth under the pen. The toolbar includes Undo, Redo, Brush, color, Size, Ink, Erase, Canvas, Layers, Ruler, Ellipse, Curve, Symmetry, Perspective, Steady Stroke, Predictive Stroke, the zoom (click: fit) and More (Source: Scene Camera / Game Camera / Paper, Paper Color, Pen, Guides, Build, Place in 3D, Fit, Zoom, Turn, Flip Canvas, Hide the Tools). The wheel zooms about the pointer, a middle-drag or Space+drag pans, Shift with either turns (Ctrl: 15 degree steps), two fingers pinch and twist, Home or a double middle-click fits, a tap of Space opens the Wheel; Tab hides the tools (Tab or Esc brings them back). The brush palette (round 320; the toolbar's Brush shows and hides it): the puck - drag sideways for the size, up and down for the opacity - and a tile a brush (Pencil, Pen, Inker, Felt Pen, Marker, Airbrush, Eraser, Stroke Eraser; double-click for Brush Properties: Size, Opacity, Edge, Pressure, Min Size, Steadiness; Duplicate, Reset). Over the pad: B the last brush, E the Eraser (it cuts what it crosses; the pen's eraser end too), [ ] the size, Shift+[ ] the opacity, B held and dragged the puck at the pen. Space tapped over the pad, or the pen held still on it half a second, opens the Wheel's draw set (Pencil, Inker, Marker, Eraser, Ruler, Fit, Hide Tools, More; round 321). Over the pad, Photoshop's view keys: Ctrl+= / Ctrl+- zoom about the pen, Ctrl+1 is 100%, Ctrl+0 fits; 4 / 6 turn the canvas, 5 sets it upright; More > Wheel / Dial makes the wheel zoom, size the brush, turn the canvas or fade the brush (Ctrl+wheel always zooms; round 323) | the same |
 | The pen in **Sculpt Mode** (Modeling Tools > Sculpt; `sculpt on`) | drags a brush over the mesh: Draw raises along the normal (Alt carves), Shift smooths keeping the volume, Grab pulls what is under the first dab; the pen's pressure drives the strength or the size (Pressure); only the vertices in the circle move; a stroke is one undo step (task 0236) | the same with the mouse |
 | The pen with the **brush set** (the Sculpt section; the Wheel's Brushes and Symmetry rings; `sculpt brush|symmetry|lazy|alpha|stroke`) | ten brushes (Clay Buildup, Inflate, Flatten, Scrape, Pinch, Crease, Snake Hook join Draw, Smooth, Grab); Mirror X / Y / Z and Radial apply each dab at its instances, summed where they overlap; Lazy Mouse steadies the stroke; an image alpha shapes the dab, turned to the stroke; Dots, Drag Dot, Drag Rect, Freehand and Spray lay the dabs down (task 0237) | the same with the mouse |
 | The pen with **Ctrl in Sculpt Mode** (the Sculpt section's mask and group rows; the Wheel's Masks ring; `sculpt mask|group|hide|show`) | paints the mask that holds the surface (Ctrl+Alt takes it away; off the model a click inverts, a drag masks a rectangle); Ctrl+Shift on a face shows its polygroup alone, off the model shows all; hidden faces leave the picture, the id plane and the brush (task 0238) | the same with the mouse |
@@ -94,7 +93,6 @@ works:
 | **DynaMesh** (the Sculpt section's Resolution, Smooth and button; `sculpt dynamesh [res] [smooth]`; the Wheel's Brushes ring) | rebuilds the mesh as a closed shell of even quads at the resolution, overlaps merged and inner walls gone, the mask kept, one undo step (task 0240) | the same with the mouse |
 | **Quad Remesh** (the Sculpt section's Target Faces and button; `sculpt remesh [faces] ...`) | QuadriFlow on a worker: quads that follow the form at about the count, the mask kept, one undo step when it lands; Esc cancels (task 0241) | the same with the mouse |
 | The pen with **Dyntopo** on (the Sculpt section's Dyntopo and Detail; `sculpt dyntopo on|off|<detail>`; the Wheel's Size ring) | tessellates under the brush as it moves: edges longer than Detail x the radius split, shorter than two fifths collapsed, then the brush moves; one undo step a stroke holding the mesh (task 0242) | the same with the mouse |
-| The pen in the **Layers window** (Window > Layers; Draw tab > Layers > Open Layers Panel) | a press on a row picks the layer, a drag on its name reorders, the eye hides (Alt: solo), the lock keeps the pen and the eraser off it, the slider is the layer's opacity (two overlapping strokes stay one tone), the combo its blend mode; held still on a row it opens the Wheel's layers set (task 0234) | the same, with double-click to rename and right-click for the row's menu |
 | The pen's side button clicked, or the pen or a finger held still half a second | the Wheel: flick or tap Undo, Delete, Extrude, Face... (Space opens it with a keyboard; right-click any menu row > Add to the Wheel puts a command on it) | the same |
 | Drag the Scene Gizmo / its hand / its magnifier | orbits / pans / zooms | the gizmo orbits (the hand and magnifier show with Preferences > Pen and touch > Navigation buttons: Always) |
 
@@ -144,8 +142,8 @@ surface offers one); a button that cannot work now is dim, and its tooltip says 
 bar's right slot with its progress, the time it has run and an estimate left, and a Cancel; when it ends a toast says so.
 Every shortcut you see in a menu or a tooltip is the one your keymap preset binds (Preferences > Keymap), and New or Open
 asks "Save changes?" when the scene has changes since its last save. Window > History lists every undo step; a click goes
-back to it. Ctrl snaps a drag (the increment is the dropdown beside the magnet), keeps Push/Pull's original face or a Sketch
-stroke freehand - the hint says which - and `]` / `[` set a modal's segments or count when you have no wheel. The sky, fog and ambient light are edited in one place, the
+back to it. Ctrl snaps a drag (the increment is the dropdown beside the magnet) or keeps Push/Pull's original face.
+The hint says which. Use `]` / `[` to set a modal's segments or count when you have no wheel. The sky, fog and ambient light are edited in one place, the
 Lighting window (the Render window points there); the Render window's Render Devices section is where every device choice
 is read, Auto meaning the GPU when there is one. The Render window's image pans with a left drag (a pen has no middle
 button), a Tone Curve point goes by Alt+click, the Materials toolbar has Assign to Selection, and the Textures toolbar's
@@ -257,28 +255,6 @@ UModeler and Plasticity: **Follow** (sweep a face along a path), **Spin / Lathe*
 **Snapping.** Hold Ctrl for grid snapping; drawing snaps to the faces' own axes and to parallel and perpendicular
 edges; X / Y / Z lay construction lines while drawing.
 
-**Drawing in perspective, building from the construction.** Open **Window > Draw** and choose
-**Canvas > Scene Camera**. The [Draw tab](guides/drawing.md) has drawing aids under **More > Guides** - a ruler, an ellipse (its minor axis shown), French
-curves, symmetry, and 1-, 2- and 3-point perspective with draggable vanishing points. The pen's pressure is the width,
-its eraser erases, Ctrl keeps a stroke freehand. When the pen lifts the stroke is corrected to what it meant: split at
-its corners, each piece a line, an arc, an ellipse or a curve, pulled vertical, horizontal or onto a vanishing line,
-its ends joined to other strokes' (an arch is two lines and an arc). The 3-point guide *is* the camera: orbit and its
-points move; drag a point and the camera turns to put it there. A **canvas** can be a plane in the scene - the ground,
-a face, a wall through a point (`sketchcanvas ground|face|plane`) - and a stroke on it is corrected in the plane's
-metres and sits in the scene from every view; a line along the plane's axis becomes a construction line. **More > Build >
-Build from Sketch** makes solids from the strokes that fix them, 3-Sweep's way: a box from three lines at a corner,
-a cylinder or cone from two circles (or a circle and a line), a sweep from two circles and a path, a face from a
-closed outline and its Push/Pull from a line along its normal - boxes and cylinders with their numbers in F9. **More > Build >
-Sketch over the Model** keeps the drawing true from its view (a layer fades as you orbit away; Back to the Layer's
-View), projects a stroke onto the face under it and traces it into a cut or a curve, and shows the model's edges to
-draw against. `sketchlift` lifts a whole scaffold drawn under the 3-point guide into a wire object to build from.
-
-**Example: a box from a drawing**
-1. Open Window > Draw and select More > Pen > Canvas > The Ground. Draw two lines from one point along the red and the blue axis (they
-   snap along the axes and become construction lines).
-2. `sketchcanvas plane z 0 0 0` (a wall through the origin) and draw the upright from the same corner.
-3. More > Build > Build from Sketch > Box: the box stands on the three lines; F9 corrects its lengths.
-
 **Example: a doorway in a wall**
 1. GameObject > Shapes (Parametric) > Box; in the Inspector make it 4 x 3 x 0.2.
 2. Select the box, Draw > Rectangle (Mesh menu or Inspector), and draw a rectangle about 1 x 2.1 on its front face
@@ -292,7 +268,7 @@ draw against. `sketchlift` lifts a whole scaffold drawn under the 3-point guide 
 
 **Use cases:** level greyboxing; architectural massing; quick props.
 
-> Learn: *Points, Lines, N-gons and Booleans*, *Move, Rotate, Scale*, *Drawing in Perspective*.
+> Learn: *Points, Lines, N-gons and Booleans > Drawing onto faces*, *Move, Rotate, Scale*.
 
 ---
 
@@ -483,8 +459,8 @@ shared by other objects changes on them too: give the object its own first (the 
 
 **The 2D look - Camera Flatten** (round 334): Add Component > Rendering > Camera Flatten squashes the object's depth
 toward the camera about a pivot, as Guilty Gear Xrd does: the near parts no longer swell, so the picture is the drawn
-shape, and the shading stays as modelled (piloting a camera and the Draw tab's camera picture show it too, being
-through a camera). Put it on a character's root and drag the head bone from the Hierarchy onto **Pivot Object** (or pick
+shape, and the shading stays as modelled. You can see the effect while piloting a camera. Put it on a character's
+root and drag the head bone from the Hierarchy onto **Pivot Object** (or pick
 it with the circle at the field's right - the character's own bones come first; any object works, an empty you move by
 hand too) - `flatten preset anime` does that; Amount 0.5-0.7 is the usual range. The Scene view shows the true shape; the Game
 view and renders the flattened one. A child with its own Camera Flatten (a separate face mesh) uses that. Below 0,
@@ -1035,24 +1011,6 @@ Unity's import size; `budget list` shows each object's share. `import Assets/...
 - **The left stick, flicked sideways,** picks one of 8 colours, shown round your left hand. **The right stick, flicked up or down,** makes the brush bigger or smaller (`vr brush <cm>`).
 - **Strokes** go into a Stroke object of their own, "VR Sketch", each colour its own material, so they render and export like any mesh. A undoes only VR strokes.
 
-**Draw: blend modes, masks and selections** (round 388):
-- **A layer's blend list** has Photoshop's 27 modes (`sketch layer blend <mode>`).
-- **Clip** (Layers) shows a layer only where the layer under it is; again releases it.
-- **More > Select > Rectangle or Lasso**, then drag on the pad: Alt+Backspace fills the selection with the pen's colour, Delete cuts it out of the active layer, Ctrl+D deselects.
-- **Add Mask** (Layers) shows the layer only inside the selection (no selection: all of it); `sketch layer mask hide|invert|off|delete`.
-- **A new or opened paper** becomes the pad's canvas.
-
-**Draw: Free Transform, Space and tilt** (round 389):
-- **Ctrl+T** (More > Select > Free Transform) puts the active layer's drawing, or the selection's, in a box: corners scale (Shift: freely), edges stretch, Ctrl+corner distorts, Ctrl+edge skews, outside a corner turns (Shift: 15-degree steps), inside moves; Enter keeps it, Esc undoes it.
-- **The Adobe keymap:** H is the Hand tool, Space held with a drag pans, Shift+Space opens the Wheel.
-- **A brush's Tilt** (Brushes window, `sketch brush tilt <0-1>`) widens the line as the pen tilts; the Pencil's is 0.8.
-
-**Draw: shapes, the Pen and SVG** (round 390):
-- **More > Shapes > Rectangle, Ellipse, Polygon or Star**, then drag on the pad: Shift makes it even, Alt draws it from the middle. Sides: 5, 6 or 8 (`sketch shape polygon <n> ...` for any).
-- **More > Shapes > Pen:** click for a corner, drag for a curve (the handles mirrored), click the first anchor to close; Enter or Esc ends an open path.
-- **Fill: Pen Color / Fill: None and Stroke: None** set what the shapes and the Pen make (`sketch fillcolor|strokecolor <hex>|none`); **Restyle Selection** applies them to the strokes inside the selection.
-- **Artboards:** `sketch artboard add <name> x0 y0 x1 y1`; **SVG:** `sketch svg export <file.svg> [artboard]` and `sketch svg import <file.svg>` - Blendity's file comes back as its layers, another program's on one layer fitted to the view.
-
 **Painting in VR** (round 386): turn Paint on for an object at the desk, then `vr paint on`:
 - **The right trigger** paints where the right controller's ray meets the object; the harder you press, the stronger (or bigger, by the brush's Pressure).
 - **Hold the right grip** while painting to erase.
@@ -1166,7 +1124,7 @@ your results so they can be read back and the slow ones improved first.
 
 Every tool can be driven from the Console's command line (type `help`), which is also how scripts and the tests drive
 the editor. None needs it any more: since round 310 every verb an artist uses has a menu item, a button or a field
-(Window > Draw for the sketch pen, Puppet > Contacts and Ragdoll Events, the Render window's range, Preferences' paths). A few that are handy by hand:
+(Window > Board for reference images, Puppet > Contacts and Ragdoll Events, the Render window's range, Preferences' paths). A few that are handy by hand:
 
 | Command | Does |
 |---|---|
@@ -1183,8 +1141,6 @@ the editor. None needs it any more: since round 310 every verb an artist uses ha
 | `paint brush bristle`, `paint wet 0.5`, `paint bakelight key 1 1 0.5` | a bristle tip, wet mixing, the light baked into a layer to paint over |
 | `strokeobj on`, `strokeobj grass 40 0.25 1`, `scatter Rock`, `set world.Fog 1` | cards and ribbons as geometry, grass on the ground, rocks scattered by density, distance fog |
 | `libs` | which of Blender's libraries this build uses |
-| `sketch on`, `sketchguide perspective 3`, `sketchcanvas ground` | the legacy Scene and Game pen overlay, its guides and canvases |
-| `sketchbuild box`, `sketchtrace edge`, `sketchlift` | solids, cuts and a scaffold from the construction lines |
 | `sculpt on`, `sculpt brush clay`, `sculpt dynamesh 128`, `sculpt remesh 2000`, `sculpt dyntopo on` | Sculpt Mode, a brush, the remeshers, Sculptris Pro |
 | `meshmaps 1024 16`, `surface new`, `surface mask preset 1 edgewear`, `paint on`, `smat apply Worn Steel`, `export textures unity Exports/Crate` | the paint pipeline from the bake to the texture set |
 | `paint brush bristle`, `paint wet 0.5`, `paint bakelight`, `strokeobj grass 40 0.25 1`, `scatter Rock`, `set world.Fog 1` | the hand-painted look and a stylized scene |
@@ -1200,39 +1156,32 @@ the editor. None needs it any more: since round 310 every verb an artist uses ha
 how it's built and why - are in [`ARCHITECTURE.md`](ARCHITECTURE.md), [`decisions/`](decisions/),
 [`tasks/`](tasks/), [`PERFORMANCE.md`](PERFORMANCE.md) and the [`CHANGELOG`](../CHANGELOG.md).*
 
-## A pen display's dial and express keys (round 323)
-Pen displays such as XPPen's Artist 13.3 Pro V2 send their express keys as keyboard shortcuts (Photoshop's, by
-default) and their dial as a key pair or the scroll wheel. Blendity answers them where the pen draws, over the Draw
-tab's pad and the reference board.
+## A pen display's dial and express keys
+
+Pen displays send their express keys as keyboard shortcuts and their dial as a key pair or the scroll wheel.
+Choose the bindings in the tablet driver to match your keymap and the window under the pen.
 
 | Control | Set in the tablet's driver | What it does in Blendity |
 |---|---|---|
-| Dial (key mode) | KL `Ctrl -`, KR `Ctrl =` (the default zoom pair) | zoom about the pen |
-| Dial (key mode) | KL `[`, KR `]` | the brush's size |
-| Dial (key mode) | KL `4`, KR `6` | turn the canvas (`5` sets it upright) |
-| Dial | Mouse wheel scroll | whatever More > Wheel / Dial says: zoom, brush size, turn, opacity (Ctrl+wheel zooms) |
-| Express keys | `B`, `E`, `Ctrl Z`, `Ctrl Y`, `Space` (held), `[`, `]`, `Ctrl 0` | brush, Eraser, undo, redo, pan while the pen drags, size, fit |
+| Dial (key mode) | KL `Ctrl -`, KR `Ctrl =` | zoom on the Board |
+| Dial (key mode) | KL `[`, KR `]` | adjust the active brush size in Sculpt or Paint |
+| Dial | Mouse wheel scroll | zoom the Scene view or Board |
+| Express keys | `Ctrl Z`, `Ctrl Y`, `Ctrl 0` | undo, redo or fit the Board |
 | Pen side button | Right click or "Mouse button" | the Wheel at the pen |
 
 ## Papers (round 324)
-The Draw tab's More > Source > Paper draws on a paper: a page of its own in `Assets/Papers`, not in the scene. While
-the pad is on Paper the Scene and Game views show no sketch and take no pen, and a paper's perspective guide never
-moves a camera.
 
-| To | Do |
-|---|---|
-| Start another paper | More > Paper > New Paper (or `paper new <name>`) |
-| Go back to one | More > Paper > Open Paper (`paper open <name>`) |
-| Copy or remove it | More > Paper > Duplicate Paper / Delete Paper (to the system's trash) |
-| Undo on the paper | Ctrl+Z / Ctrl+Y over the pad or the Layers window, or the toolbar's Undo / Redo |
-| Draw in the scene again | More > Source > Scene Camera: the scene's own sketch, as it was |
+Blendity preserves the artwork in older scenes and existing `.paper` files. The 2D drawing editor has retired.
+Saved scene sketches stay in the file and the Scene and Game views no longer show their overlays.
+To edit the artwork, open a copy of the project in the editor version that created it.
 
-A paper saves itself a second after each change and on closing; the paper used last opens again. Place in 3D, Build
-and Lift need a camera source.
+**Papers on the Board.** Open **Window > Board** and choose **Boards > Add Paper** for a saved file in
+`Assets/Papers`, or drag an existing `.paper` file from the Project window onto the Board.
+Double-click to select the reference. Moving or scaling it changes the Board arrangement only.
+To use a paper as a card, drag it from the Project window onto a Sequencer lane. Its picture appears in
+the Game view and Render Animation for the duration of the card.
 
-**Papers on the board (round 325):** Boards > New Paper Here or Add Paper, a `.paper` dragged from the Project window,
-or More > Paper > Pin to the Board. The board shows the drawing and keeps it up to date; double-click it to draw on it.
-One paper can be on many boards; a rename keeps them linked.
+> Learn: *Paper references and export*, *Reference images on the Board*.
 
 **Export a board (round 326):** Boards > Export... - What, Format (PNG, JPEG, PDF), Size, Background - then Export...
 It is written in the background, at full sharpness. `board export <path> [png|jpg|pdf] [size <px>] [selection|view]
@@ -1252,7 +1201,7 @@ elbow), and with Record on the switch is keyed at the playhead. IK solves from t
 FK loses its twist when switched to IK (the Console says so).
 
 ## The reference board (round 322)
-Window > Board (a tab beside the Draw tab in the Drawing layout; beside it in Drawing with References).
+Open **Window > Board** or select the Board tab in the **Reference & Planning** layout.
 
 | To | Do |
 |---|---|
