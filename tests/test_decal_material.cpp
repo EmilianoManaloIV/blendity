@@ -186,4 +186,34 @@ void run_decal_material_tests() {
     CHECK(!bake(images, nullptr, base, 2, 1, 1, error));
     CHECK(!error.empty() && base[0].rgba8 == original);
   });
+
+  test("1706 a shared diagonal remains paintable with unequal UV coordinate scales", [] {
+    Mesh wall = square();
+    // The diagonal's products can round differently when the compiler fuses
+    // a multiply and subtract. Its two endpoints still match exactly.
+    constexpr float low = .0197999999f, high = .980200052f;
+    wall.uvs = {{low, low}, {high, low}, {high, high}, {low, low}, {high, high}, {low, high}};
+    CHECK(uv_issue(wall).empty());
+    wall.uvs[0] = wall.uvs[3] = {1e-9f, 5e-10f};
+    wall.uvs[2] = wall.uvs[4] = {.900001f, .979999f};
+    CHECK(uv_issue(wall).empty());
+    wall.uvs[5] = wall.uvs[1];
+    CHECK(uv_issue(wall).find("Overlapping") != std::string::npos);
+
+    Mesh original = square();
+    for (auto &uv : original.uvs) uv = uv * 2;
+    Mesh derived = original;
+    CHECK(unique_uv(derived));
+    CHECK(uv_issue(derived).empty());
+    CHECK(original.uvs[1].x == 2);
+    for (auto uv : derived.uvs)
+      CHECK(uv.x >= 0 && uv.x <= 1 && uv.y >= 0 && uv.y <= 1);
+    Maps maps;
+    maps[0] = solid(4, 11, 77, 153);
+    maps[0].rgba8.pop_back();
+    const auto before = maps[0].rgba8;
+    std::string error;
+    CHECK(!remap(original, derived, 0, maps, 64, error));
+    CHECK(!error.empty() && maps[0].rgba8 == before);
+  });
 }

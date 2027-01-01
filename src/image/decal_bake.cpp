@@ -48,8 +48,12 @@ bool separated(const Triangle &a, const Triangle &b) {
   const double sign = area(a.p[0], a.p[1], a.p[2]) > 0 ? 1 : -1;
   for (int i = 0; i < 3; ++i) {
     const Vec2 start = a.p[i], end = a.p[(i + 1) % 3];
-    if (sign * area(start, end, b.p[0]) <= 0 && sign * area(start, end, b.p[1]) <= 0 &&
-        sign * area(start, end, b.p[2]) <= 0) return true;
+    // A fused multiply-subtract can leave a nonzero determinant when
+    // the third point is the edge endpoint. Contact there is exact.
+    auto outside = [&](Vec2 p) {
+      return (p.x == end.x && p.y == end.y) || sign * area(start, end, p) <= 0;
+    };
+    if (outside(b.p[0]) && outside(b.p[1]) && outside(b.p[2])) return true;
   }
   return false;
 }
