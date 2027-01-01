@@ -4,6 +4,7 @@
 #include <thread>
 #include <chrono>
 #include "../src/core/json.h"
+#include "../src/core/link_history_path.h"
 #include "../src/core/net_server.h"
 #include "../src/editor/livelink.h"
 #include "../src/editor/history_session.h"
@@ -212,9 +213,11 @@ void test_link_history_session() {
     }
     CHECK(session.prepare(old));
     for (auto &ticket : old) ticket->accepted = true;
-    const auto cache = hs::cache(prefs, root);
-    const auto broken = fs::join(cache, net::sha256("1199") + ".blob");
-    CHECK(fs::make_dirs(cache) && fs::write_file(broken, "damaged"));
+    const auto cache = history_cache_path(hs::cache(prefs, root));
+    CHECK(!cache.empty());
+    if (cache.empty()) return;
+    const auto broken = (cache / (net::sha256("1199") + ".blob")).u8string();
+    CHECK(fs::make_dirs(cache.u8string()) && fs::write_file(broken, "damaged"));
     CHECK(!session.prepare(next));
     for (auto &ticket : next) CHECK(ticket->decision == Decision::Retry && !ticket->accepted);
     next.push_back(hs::stage("arrival", 1, std::make_shared<const std::string>("new")));
@@ -363,9 +366,11 @@ void test_link_history_session() {
     const auto original_position = g->mesh_filter()->mesh->positions[0];
     std::map<std::string, std::string> ordered;
     for (const auto &[id, hash] : received) ordered[hs::stream(link.instance_scope(), id)] = hash;
-    const auto cache = hs::cache(root.u8string(), project.u8string());
-    const auto broken = fs::join(cache, ordered.rbegin()->second + ".blob");
-    CHECK(fs::make_dirs(cache) && fs::write_file(broken, "damaged"));
+    const auto cache = history_cache_path(hs::cache(root.u8string(), project.u8string()));
+    CHECK(!cache.empty());
+    if (cache.empty()) return;
+    const auto broken = (cache / (ordered.rbegin()->second + ".blob")).u8string();
+    CHECK(fs::make_dirs(cache.u8string()) && fs::write_file(broken, "damaged"));
     received.clear();
     level.clear();
     for (const auto &[id, wall] : walls) {
