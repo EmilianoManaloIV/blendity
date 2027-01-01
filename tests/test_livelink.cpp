@@ -3808,12 +3808,18 @@ static void tests_round1570() {
     ed.clear_toasts_for_test();
     ed.set_async_jobs_for_test(true);
     ed.command("livelink install preview unity " + root);
-    CHECK(last_toast(ed) == "Inspecting the Unity bridge...");
+    // last_toast advances a frame, which can already publish a fast worker's result.
+    CHECK(ed.bridge_job_running_for_test());
+    const auto &progress = ed.toasts_for_test();
+    CHECK(!progress.empty() && progress.front().text == "Inspecting the Unity bridge...");
     for (int i = 0; i < 1200 && ed.bridge_job_running_for_test(); ++i) {
       ed.bridge_job_poll_for_test();
       std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
     CHECK(!ed.bridge_job_running_for_test());
+    const auto &result = ed.toasts_for_test();
+    CHECK(!result.empty() && result.front().text.find("unity unknown | missing none -> ") == 0);
+    CHECK(!result.empty() && result.front().text.find(", replace 0 | ") != std::string::npos);
     CHECK(!fs::exists(root + "/Packages/com.blendity.livelink"));
   });
 }
