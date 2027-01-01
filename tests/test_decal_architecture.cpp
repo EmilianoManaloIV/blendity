@@ -266,8 +266,14 @@ void doorway_test() {
   ed.select_object(shell->id);
   auto *window = add_piece(ed, "window 0.8 1.9 0.9");
   if (!window) return;
-  window->set_local_position(window->local().position + Vec3(0, 0, 1.25f));
+  // The editor already slides a new window clear of the door. Place it at
+  // the fixture's intended centre instead of offsetting that automatic choice.
+  Vec3 centre = window->local().position;
+  centre.z = 1.25f;
+  window->set_local_position(centre);
   ed.command("blockout wait");
+  CHECK_NEAR(door->world_position().z, 0, .001f);
+  CHECK_NEAR(window->world_position().z, 1.25f, .001f);
   auto *rear = panel(ed.scene(), "Inside", {-1.7f, 0, 0}, 4, 3);
   const Quat outward = Quat::axis_angle({0, 1, 0}, -kPi * .5f);
   rear->set_world_rotation(outward);
@@ -294,7 +300,10 @@ void doorway_test() {
   ed.command("save SignDoor");
   m = overlay(*g);
   CHECK(m);
-  if (m) CHECK_NEAR(coverage(*m, 2, -.5f), open + .72f, .02f);
+  if (m) {
+    CHECK_NEAR(coverage(*m, 2, -.5f), open + .72f, .02f);
+    CHECK_NEAR(coverage(*m, 2, 0), 3.8f * 2.4f - (open + .72f), .02f);
+  }
   ed.command("open SignDoor");
   ed.step_frame_headless();
   g = ed.scene().find(sign_id);
