@@ -98,4 +98,28 @@ void test_link_history() {
     CHECK(reopened.erase(a) && reopened.read(b, output));
     CHECK(reopened.erase(b) && !fs::exists(blob));
   });
+
+  test("1714 Mesh history restores and expires a backup beyond the Windows path limit", [] {
+    namespace disk = std::filesystem;
+    auto root = disk::u8path(history_scratch());
+    // Keep the directory itself accessible to the ordinary directory iterator.
+    // The full digest and extension take the blob beyond the legacy limit.
+    if (root.native().size() < 210)
+      root /= std::string(210 - root.native().size(), 'a');
+    const ChangeRecord wall{"wall", 1, "first"};
+    const std::string mesh("uv\0xyz", 6);
+    const auto blob = root / (net::sha256(mesh) + ".blob");
+    CHECK(blob.native().size() > 260);
+    CHECK(LinkHistory(root.u8string()).store(wall, mesh));
+    LinkHistory reopened(root.u8string());
+    std::vector<LinkHistoryEntry> rows;
+    CHECK(reopened.list(rows) && rows.size() == 1 && rows.front().sha256 == net::sha256(mesh));
+    std::string bytes;
+    CHECK(reopened.read(wall, bytes) && bytes == mesh);
+    CHECK(reopened.erase(wall));
+    CHECK(reopened.list(rows) && rows.empty());
+    CHECK(disk::is_regular_file(root / "history-v1.index"));
+    for (const auto &entry : disk::directory_iterator(root))
+      CHECK(entry.path().filename() == "history-v1.index");
+  });
 }

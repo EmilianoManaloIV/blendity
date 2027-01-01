@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "link_history.h"
+#include "link_history_path.h"
 #include "net.h"
 
 #include <algorithm>
@@ -41,7 +42,18 @@ bool cache_path(const std::string &root, Path &path) {
   if (!path.is_absolute() || !outside_imports(path)) return false;
   std::error_code ec;
   path = disk::weakly_canonical(path, ec);
-  return !ec && path != path.root_path() && outside_imports(path);
+  if (ec || path == path.root_path() || !outside_imports(path)) return false;
+#ifdef _WIN32
+  // A valid cache directory can still exceed MAX_PATH once a SHA-256
+  // filename is appended. Extend the checked native path for all file I/O.
+  const auto full = path.make_preferred().native();
+  if (full.compare(0, 4, L"\\\\?\\") == 0) return true;
+  if (full.compare(0, 2, L"\\\\") == 0)
+    path = Path(L"\\\\?\\UNC\\" + full.substr(2));
+  else
+    path = Path(L"\\\\?\\" + full);
+#endif
+  return true;
 }
 
 bool valid(const ChangeRecord &change) {
@@ -131,6 +143,11 @@ std::uint64_t next_use(const Entries &entries) {
 }
 
 }  // namespace
+
+std::filesystem::path history_cache_path(const std::string &root) {
+  Path path;
+  return cache_path(root, path) ? path : Path{};
+}
 
 bool LinkHistory::verify(const LinkHistoryEntry &entry, const std::string &payload) {
   return valid(entry.change) && !payload.empty() && payload.size() == entry.bytes &&

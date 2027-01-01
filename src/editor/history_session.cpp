@@ -2,6 +2,7 @@
 #include "history_session.h"
 
 #include "../core/core.h"
+#include "../core/link_history_path.h"
 #include "../core/net.h"
 #include "../scene/link_update.h"
 
@@ -102,8 +103,10 @@ Pending stage(const std::string &key, uint64_t revision, std::shared_ptr<const s
 // A frozen placement keeps the revision it saw at freeze time, even if its
 // original owner subsequently changes or another scene opens in this project.
 bool Session::pins(const Placements &placements, HistoryLimits &limits) try {
-  const auto dir = disk::u8path(local_) / "frozen";
   if (local_.empty()) return true;
+  const auto root = history_cache_path(local_);
+  if (root.empty()) return false;
+  const auto dir = root / "frozen";
   std::set<std::string> thawed;
   for (const auto &[placement, source] : placements) {
     const auto name = net::sha256(placement) + ".pin";
