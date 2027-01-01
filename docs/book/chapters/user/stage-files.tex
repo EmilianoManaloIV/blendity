@@ -56,13 +56,11 @@ That action can replace companion files. Use a fresh folder and keep a native sc
 \end{itemize}
 
 \subsection*{Keeping a doorway open}
-Select a static mesh outside Play and Edit Mode. Under \ui{Auto Colliders} in the Inspector, set the
-part limit and padding, then choose \ui{Preview Colliders}. Look through the doorway from both sides.
+Select a static mesh outside Play and Edit Mode. If the setup is hidden, choose \menu{Add Component > Auto Colliders} in the Inspector. Set the padding, then choose \ui{Preview Colliders}. Look through the doorway from both sides.
 The red outlines should follow the jambs and lintel. A sampled vertex count cannot prove passage.
 Use \ui{Show Preview} to hide pending outlines without discarding them.
 Play requires an enabled collider component. Toggle \ui{Collision Enabled} to switch the saved collision off or on.
-If the fit runs out of parts, increase the limit or simplify the mesh. Adjust individual shapes and choose
-\ui{Apply Compound}. The saved outlines turn green. Undo reverses the whole change.
+Adjust individual shapes and choose \ui{Apply Compound}. Red outlines show solids and green outlines show triggers. Undo reverses the whole change.
 
 Use \ui{Apply Modifiers} when exporting collision fitted to a modified mesh. A different export mesh
 can omit the fit. Check the receiving editor's collider settings and test passage through the opening.
@@ -105,11 +103,11 @@ engine. Blender retains metadata only. The full walkthrough is in
 \code{docs/guides/auto-colliders.md}.
 
 \section{Unity projects, VRChat, Godot, Blender, Unreal}
-\textbf{Unity:} \menu{File > Import Unity Package\ldots} unpacks a \code{.unitypackage} into
-\code{Assets/Imported/<package>/} with Unity's GUIDs kept; a prefab or a \code{.unity} scene comes in with its hierarchy,
+\textbf{Unity.} Choose \menu{File > Import Unity Package\ldots} to unpack a package. Blendity keeps the original GUIDs and places the files in
+\code{Assets/Imported/<package>/}. A prefab or a \code{.unity} scene comes in with its hierarchy,
 meshes, materials (converted by shader: Standard, URP, lilToon, Poiyomi, MToon, UTS2), lights, cameras, colliders,
-nested prefabs and overrides, and every other component as an Engine Component you can edit under Unity's names;
-\menu{File > Open (Unity Scene)} opens a \code{.unity} as the scene with the look Unity gives it (chapter~\ref{ch:light});
+nested prefabs and overrides, and every other component as an Engine Component you can edit under Unity's names.
+Choose \menu{File > Open Scene...}, then \ui{Unity Scene} to open a \code{.unity} file with the look Unity gives it (chapter~\ref{ch:light});
 Unity \code{.anim} clips import and export; \menu{File > Export Unity Package\ldots} writes the work back under the same
 GUIDs. Nothing of Unity's is ever written over: an edit of a Unity clip or material saves to a Blendity copy beside it.
 
@@ -145,14 +143,29 @@ Push sends committed history. For a live session, check the access shown in Netw
 The Live Link window identifies the open scene and connected bridges separately.
 
 \section{Live Link}
-Live Link sends the scene to Blender, Unity, Godot or Unreal \emph{as you work}: objects, transforms, meshes (a drag in
-Edit Mode streams while it happens), materials, textures by their pixels, lights, cameras, a rig's poses and skins,
-clips baked as the engine's own, colliders and LODs, the world and the render camera's look, VRChat's components where
-the SDK is there. It starts with Blendity (Preferences $>$ Live Link) and writes where it listens, so a bridge connects
-by itself. To put a bridge in: \menu{Window > Live Link > Install a Bridge} $>$ Blender (found and enabled for you), or
-Unity / Godot / Unreal Project\ldots\ and pick the project's folder (in Unity: Package Manager $>$ Add package from
-disk $>$ the bridge's \code{package.json}). The window lists who is connected. It is one way: edits on the other side
-are not sent back. Work on a copy of a project you care about.
+Use \menu{Window > Live Link} to send saved changes to Blender, Unity, Godot or Unreal.
+Start with a copy of the destination project and save the source scene inside your project.
+
+\begin{enumerate}
+  \item Under \ui{Preview Bridge Changes}, choose the destination and inspect the proposed changes.
+    Use \ui{Install a Bridge} to install the package. For Unity, Godot or Unreal select the project
+    folder. For Blender the installer finds and enables the add-on.
+  \item Choose \ui{Start} in Live Link if it is off. Open the destination scene.
+    In Unity, open \menu{Window > Blendity Live Link} and check \ui{Auto Connect} or choose \ui{Connect}.
+    Check the scene name, connected bridge and project pairing.
+    In Unity, save both scenes and reconnect. If Unity asks to pair existing objects, check the
+    two scene names before choosing \ui{Pair and connect}.
+  \item Edit a wall and watch for \ui{Changes pending. Save to sync.} Save with \key{Ctrl+S}.
+    Wait for delivery, then inspect the opening, material and collision in the destination.
+    A new connection starts from the last saved scene.
+\end{enumerate}
+
+By default, use an explicit save to send edits. Automatic saves require the project's
+autosave option. A paired Unity scene can send saved geometry back as mesh references. Check the pairing if
+the window reports a one-way connection. Live Link exports position, rotation and scale tracks
+for clips. Set up light intensity animation separately in the destination. For VRChat worlds,
+add the required components explicitly. Install VRC Light Volumes 3.0.1 and use a compatible
+shader on the receiving material. Check the scene in a local build.
 
 \begin{fromnote}{Where it comes from}
 The formats follow Blender's importers and exporters \cite{Blender2026} and their specifications

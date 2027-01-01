@@ -42,7 +42,7 @@ Tools} window, \textbf{F9} to adjust the last operation, materials evaluating Bl
 stack of textures instead of a shader graph, two render engines in F12, and the \textbf{Learn} tab. What is not there:
 C\# scripts (Play has a few built-in behaviours and the Sequencer's triggers) and the Animator state machine (the
 Sequencer's tracks and triggers do the job). A Unity scene opened here looks as its Game view does, and Live Link sends
-your work back into a Unity project as you edit (chapter~\ref{ch:files}).
+the saved scene to the connected Unity project (chapter~\ref{ch:files}).
 
 \section{From Blender}
 \begin{fromnote}{What carries over}
@@ -61,7 +61,7 @@ What is different in kind: windows dock as Unity's and layouts replace workspace
 and the redo panel (tool numbers live in F9 or the drag helper, not the Inspector); the axes are Unity's (Y up,
 left-handed: OBJ and FBX mirror X on the way out as Unity's importer does); there is no node editor (chapter~\ref{ch:surface}
 maps Blender's texture and converter nodes to layers), no Python (the console), no \code{.blend} except through your
-installed Blender (\code{import file.blend}), and Live Link sends the scene into Blender live.
+installed Blender (\code{import file.blend}), and Live Link sends saved scene changes to Blender.
 
 \section{From Maya}
 Pick the \textbf{Maya} preset and feel: Alt+LMB orbit, Alt+MMB pan, \key{Q W E R} tools, \key{F8} toggles components
@@ -96,13 +96,10 @@ Sequencer is here under the same name (clips, cards, camera cuts, sound), Post P
 Link sends the scene into a level through the Unreal bridge (lights, cameras, LODs and UCX collision as Unreal names
 them), and \ui{Send to Blendity} brings a level back.
 
-\section{From Photoshop, Substance Painter and SketchBook}
+\section{From Photoshop and Substance Painter}
 Pick the \textbf{Adobe} preset: Unity's keys with Photoshop's brush keys on top \cite{PhotoshopHelp2026}: \key{B}
 enters Paint Mode (and leaves Sculpt), \key{E} toggles the eraser (or Carve in Sculpt), \key{V} is the Move tool, \key{H}
-the Hand tool, \key{[} / \key{]} the brush size (in every preset), \key{Shift+[} / \key{]} its opacity, \key{Ctrl+T}
-Free Transform, \key{Space} held pans, \key{Ctrl+0} fits. The \textbf{Draw tab} works like SketchBook Pro's canvas
-\cite{SketchBookDocs2026} with Photoshop's 27 blend modes, clipping and layer masks, rectangle and lasso selections
-and Illustrator's shapes and Pen (chapter~\ref{ch:pen}). The \textbf{Textures} window's surfaces are Substance
+the Hand tool, \key{[} / \key{]} the brush size (in every preset), \key{Shift+[} / \key{]} its opacity, \key{Space} held pans and \key{Ctrl+0} fits. The \textbf{Textures} window's surfaces are Substance
 Painter's pipeline \cite{SubstancePainterDocs2026}: bake mesh maps, fill layers with mask stacks reading them, smart
 masks and smart materials, a material brush that paints colour, roughness, metallic, height and emission at once, and
 a texture set exported in the glTF, Unity, URP, HDRP, Unreal, Poiyomi or lilToon packing (chapter~\ref{ch:surface}).

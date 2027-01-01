@@ -31,6 +31,23 @@ drag the tile to that slot in the Inspector. Undo reverses assignment and leaves
 The editor can save a PNG only when the source and CC0 information agree. Other results remain links.
 Check the original page for restrictions before using the image.
 
+\section{Surface decals}
+\begin{enumerate}
+  \item Leave Play and Edit Mode. Choose \menu{GameObject > Decal\ldots} and select an image with transparency.
+    Point at a surface and click or press \key{Enter}. Press \key{Esc} to cancel.
+    For an existing image plane, select it and choose \ui{Decal from Image Plane}.
+  \item Select the decal in the Hierarchy. Set \ui{Width} and \ui{Height} in metres.
+    Under \ui{Projection}, try \ui{Cylindrical} on a column, \ui{Spherical} on a dome or
+    \ui{Surface Conforming} on an uneven wall. Use \ui{Pick Surface} to move the decal.
+  \item For a sign on a tiled wall, choose \ui{Wrapped Mesh}. It has its own UVs and
+    follows the surface. Choose \ui{Freeze} to hold its shape or \ui{Auto Conform} to
+    follow changes again.
+  \item For a unique UV layout, choose \ui{Project to UV} to add an editable texture layer.
+    Shared UVs can repeat the sign. Check the preview and choose \ui{Approve fallback}
+    to wrap incompatible surfaces, or change \ui{Compatibility}. Use \ui{Bake} to refresh
+    the flattened texture for export. Save the scene to send changes through Live Link.
+\end{enumerate}
+
 \section{Procedural textures: Blender's nodes as layers}
 Procedural textures (\code{Assets/Textures/<name>.ptex}) are a stack of layers, like Blender's modifier stack:
 generators (Brick, Wood Floor, Tiles, Voronoi, Noise with Musgrave's types, Perlin Noise \cite{Perlin2002Improving},

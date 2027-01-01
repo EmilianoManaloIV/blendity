@@ -2,8 +2,8 @@
 \label{ch:install}
 
 Blendity is free. You don't need Blender or anything else: the installer brings everything Blendity uses. Version
-1.2.3 lets you preview collision shapes on a static mesh and check whether a doorway stays open before you apply them. See the
-changelog. Save your work often.
+1.2.7 opens the project Hub first. Start a new project or migrate an older one before editing.
+This guide explains how to edit linked Blockouts, place decals and send saved changes through Live Link.
 
 \section{Download}
 Open the Releases page, \url{https://github.com/EmilianoManaloIV/blendity/releases}, or click the link for your
@@ -33,10 +33,10 @@ developers.
 desktop shortcut if you want one, \ui{Install}, \ui{Finish}. Next time, open it from the Start menu. To uninstall:
 Settings $>$ Apps $>$ Installed apps $>$ Blendity $>$ Uninstall; your projects are kept.
 
-\textbf{Mac.} Double-click the \code{.dmg}, drag \ui{Blendity} onto \ui{Applications}, open it from Applications. The
+\textbf{Mac.} Double-click the \code{.dmg}, drag \ui{Blendity 1.2.7} onto \ui{Applications}, open it from Applications. The
 first time macOS says it can't check the app: on macOS 15 or newer click \ui{Done}, then System Settings $>$ Privacy \&
 Security $>$ \ui{Open Anyway}; on macOS 14 or older right-click Blendity $>$ \ui{Open} $>$ \ui{Open}. If macOS says
-Blendity ``is damaged'', run \code{xattr -dr com.apple.quarantine /Applications/Blendity.app} in Terminal once. To
+the app is damaged, stop and download a fresh copy from the release page. To
 uninstall, drag it to the Bin.
 
 \textbf{Linux.} Right-click the \code{.AppImage} $>$ Properties $>$ Permissions $>$ \ui{Allow executing file as program},
@@ -45,10 +45,14 @@ then double-click it. If nothing happens, download the plain folder (\code{blend
 
 \section{The first start}
 \begin{itemize}
-  \item The welcome asks \textbf{where you come from} (Unity, Unreal, Blender, Photoshop \& Substance) and sets the keys and
-    the editor feel together; Help $>$ Welcome asks again, and chapter~\ref{ch:comingfrom} explains each choice.
-  \item In the \textbf{project Hub}, create a project in an empty folder or open a folder containing
-    \code{Assets}. Pin projects you use often. Check the release notes before updating.
+  \item In the Hub's \ui{Projects} page choose \ui{Create Project}, select an empty folder and
+    choose \ui{Create and Open Project}. For an existing project use \ui{Open Folder} and select
+    the folder containing \code{Assets}. Choose \ui{Favorite} for quick access.
+  \item To upgrade, close the older project and choose \ui{Migrate to 1.2.7}. Select its folder.
+    The Hub verifies a backup and creates a converted copy beside the original. Check both paths,
+    then choose \ui{Open Migrated Project}. Inspect the entry scene, materials and baked lighting.
+  \item The welcome asks \textbf{where you come from} and sets the keys and editor feel together.
+    Help $>$ Welcome asks again. See chapter~\ref{ch:comingfrom} for each preset.
   \item Use \textbf{File $>$ Save Project}. Keep the whole folder together when moving it.
     The \code{Blendity.project} file records the active scene. Textures and other dependencies must travel with it.
   \item During local editing, Blendity keeps up to 24 distinct scene snapshots at ten-minute intervals.

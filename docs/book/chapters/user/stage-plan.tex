@@ -2,10 +2,10 @@
 \label{ch:plan}
 
 \section{Reference images and the board}
-\menu{GameObject > Reference Image\ldots} puts a picture into the scene as an unlit plane facing the front, sized to
+\menu{GameObject > Reference Image > Front > Browse\ldots} puts a picture into the scene as an unlit plane facing the front, sized to
 the picture, kept out of renders and shadows (\code{refimage <path> front|side|top} picks the view). A picture from
 outside the project is copied into \code{Assets/Textures/References}, so the scene keeps it on another machine. The
-\textbf{Board} (\menu{Window > Board}, or the Drawing with References layout) is a reference board in PureRef's way
+\textbf{Board} (\menu{Window > Board}) is a reference board in PureRef's way
 \cite{PureRef2026}: drop images from the system, paste a screenshot with \key{Ctrl+V} or drag them from the Project
 window onto an endless canvas; move, scale and turn them by their handles; it saves itself to \code{Assets/Boards} and
 opens again next time. \menu{Boards > Export\ldots} writes it as PNG, JPEG or PDF.
@@ -13,17 +13,16 @@ opens again next time. \menu{Boards > Export\ldots} writes it as PNG, JPEG or PD
 \begin{example}{model from a front and a side drawing}
 \begin{enumerate}
   \item Layout $>$ Reference \& Planning.
-  \item \menu{GameObject > Reference Image\ldots}, pick the front drawing; for the side drawing type \code{refimage
+  \item \menu{GameObject > Reference Image > Front > Browse\ldots}, pick the front drawing. For the side drawing type \code{refimage
     <path> side} in the Console.
   \item Scale and move the planes so the drawings line up (the Inspector's Scale field takes \code{*=2}).
   \item Switch to Blocking Out and start with primitives over them.
 \end{enumerate}
 \end{example}
 
-\paragraph{Drawing on a pad.} Open \menu{Window > Draw}. Check the camera or Paper, the tool and
-the numbered layer before the first stroke. Choose \ui{Canvas} to switch the source and \ui{Layers}
-to change the destination. The stroke ends at the last point inside the pad if the pen leaves it.
-The Board has its own Undo for reference edits.
+The 2D Draw and Layers tabs have been retired. Existing papers remain readable on the Board and
+in Sequencer. To edit an old drawing, open a copy of the project in its original editor.
+For new work use the modeling shapes below or paint directly on a mesh in the Textures window.
 
 \section{Cameras and shots}
 Add a Camera (\menu{GameObject > Camera}: it is placed at the view, looking its way) and pick it in the Game view's
@@ -149,16 +148,24 @@ piece made from its numbers: \key{F9} changes them, and scaling one grows its si
 
 \subsection*{Snap, join, modifiers and finishing}
 \begin{itemize}
-  \item \textbf{Snap and join.} Dragging a piece or a handle snaps it to the planes and corners of other Blockouts; lay one
-    Blockout's wall flush against another's and the Inspector of either says it \emph{touches} the other and offers
-    \ui{Join Blockouts} (also \menu{Mesh > Join Blockouts}): the two become one mesh, in one undo step.
+  \item \textbf{Snapping.} Select a Blockout or a piece. In the Scene view or Inspector,
+    choose \ui{Free} for continuous motion, \ui{Blockout} to align with nearby architecture
+    or \ui{Editor} to follow the toolbar grid.
+  \item \textbf{Join.} Select two pieces in the same editable Blockout. Press \key{Ctrl+J}
+    or choose \menu{GameObject > Blockout > Combine\ldots}. Choose \ui{Selected pieces} and
+    \ui{Join Blockouts}. Check the preview for existing openings and the gold cross for the pivot.
+    Use \ui{Highlight Conflict} to locate a problem before applying. The joined group stays under
+    its parent and keeps the individual pieces and their handles.
+    For separate Blockouts, select the roots. \ui{Compound} groups them and \ui{Smart Combine}
+    lets you review each shared wall. \ui{Boolean Union} needs Blendity Full.
   \item \textbf{Modifiers.} The Inspector's Modifiers section works on a whole Blockout (a Bevel on the building, a Mirror
     over half a plan, an Array of a bay) and on a single piece (bevel just the arches, array one column into ten).
     They stay live. \ui{Apply} needs \ui{Bake to Mesh} first.
   \item \textbf{Blend Radius} on a piece rounds its join with what it touches. \textbf{Materials} are set for each class of
     face (walls, floor, ceiling, outside, glass, leaf), with a Texture Scale in metres so a tile is the same size
     everywhere. \ui{Bake to Mesh} keeps the mesh, its materials and UVs and puts the pieces under a disabled child;
-    \ui{Unbake} brings the Blockout back from them.
+    \ui{Unbake} rebuilds from the pieces. If you edited the baked mesh, cancel the rebuild
+    to preserve those edits.
 \end{itemize}
 
 \begin{figure}[H]
@@ -179,8 +186,14 @@ piece made from its numbers: \key{F9} changes them, and scaling one grows its si
     Select the first room and press \ui{Window}: it goes into that room's first wall, an outside wall; set its sill to 0.9~m in the Inspector.
   \item Select the door, set \ui{Open Amount} to 0.5 and watch its leaf swing; press \key{Ctrl+Z} and leaf and number go back
     together.
-  \item Add a column from the Architecture dropdown, then \ui{Bake to Mesh} when the plan is right: the result is an
-    ordinary mesh with your materials, ready for Edit Mode.
+  \item Add a column from the Architecture dropdown. Select the room with the doorway and
+    choose \menu{GameObject > Blockout > Convert to Mesh\ldots}. Select \ui{Selected pieces}
+    and \ui{Finished Geometry} to keep the cuts. \ui{Individual Shape} can close openings
+    shared with another piece. Inspect the preview and choose \ui{Apply Convert to Mesh}.
+  \item Select the mesh. Use \ui{Show Original Piece} to return to the editable source and
+    \ui{Show Editable Mesh} to switch back. For a whole Blockout, the Inspector offers
+    \ui{Convert to Editable Mesh} and \ui{Show Original Blockout}. Use \ui{Check Seams} to
+    examine shared boundaries. Review proposed geometry before replacing manual edits.
 \end{enumerate}
 \end{example}
 
@@ -190,33 +203,4 @@ piece made from its numbers: \key{F9} changes them, and scaling one grows its si
 \emph{Materials, baking and export of a Blockout}, \emph{Snapping and joining Blockouts}, \emph{Modifiers on a Blockout},
 \emph{Modifiers on a piece}, \emph{Building rooms with Blockout}, \emph{Windows with a style}, \emph{Doors with a style} and
 \emph{Architectural pieces}.
-\end{fromnote}
-
-\section{Drawing in perspective, building from the construction}
-For a drawing pad or a pen: \menu{Draw > Sketch (pen)} draws over the Scene view with SketchBook's aids under
-\menu{Draw > Guides} \cite{SketchBookDocs2026}: a ruler, an ellipse, French curves, symmetry, and 1-, 2- and 3-point
-perspective with draggable vanishing points. When the pen lifts the stroke is corrected to what it meant
-\cite{Igarashi1997Interactive}: split at its corners, each piece a line, an arc, an ellipse or a curve, pulled
-vertical, horizontal or onto a vanishing line, its ends joined to other strokes'. The 3-point guide \emph{is} the
-camera: orbit and its points move; drag a point and the camera turns to put it there. A \textbf{canvas} can be a plane
-in the scene (the ground, a face, a wall through a point) and a stroke on it sits in the scene from every view; a line
-along the plane's axis becomes a construction line. \menu{Draw > Build from Sketch} makes solids from the strokes that
-fix them, 3-Sweep's way \cite{Chen2013Sweep}: a box from three lines at a corner, a cylinder or cone from two
-circles, a sweep from two circles and a path, a face from a closed outline and its Push/Pull from a line along its
-normal, with their numbers in F9. \menu{Draw > Sketch over the Model} keeps a drawing true from its view and traces a
-stroke into a cut or a curve; \code{sketchlift} lifts a whole scaffold drawn under the 3-point guide into a wire object
-\cite{Gryaditskaya2020Lifting}. Nothing is guessed: the model is built by the artist's own steps.
-
-\begin{example}{a box from a drawing}
-\begin{enumerate}
-  \item \menu{Draw > Sketch (pen)}; \code{sketchcanvas ground}. Draw two lines from one point along the red and the blue
-    axis (they snap along the axes and become construction lines).
-  \item \code{sketchcanvas plane z 0 0 0} (a wall through the origin) and draw the upright from the same corner.
-  \item \menu{Draw > Build from Sketch > Box}: the box stands on the three lines; \key{F9} corrects its lengths.
-\end{enumerate}
-\end{example}
-
-\begin{fromnote}{Learn}
-\emph{Cameras and Projection}, \emph{Points, Lines, N-gons and Booleans}, \emph{Move, Rotate, Scale}, \emph{Drawing in
-Perspective}, \emph{Papers}.
 \end{fromnote}
